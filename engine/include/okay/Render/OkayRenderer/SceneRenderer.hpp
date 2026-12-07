@@ -20,12 +20,18 @@
 // again while the renderer runs and the new program replaces the old one (hot reload).
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
+#include "okay/Render/OkayRenderer/EnvironmentLight.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
+#include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Render/OkayRenderer/ScreenEffects.hpp"
+#include "okay/Render/OkayRenderer/VolumetricFog.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
+#include "okay/Optimize/OcclusionBuffer.hpp"
+#include "okay/Render/Visibility.hpp"
 
 #include <array>
 #include <chrono>
@@ -33,6 +39,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace okay {
@@ -42,6 +49,9 @@ class GameObject;
 class Mesh;
 class SkinnedMesh;
 struct LightSample;
+struct ShadowPlan;
+
+namespace visibility { struct Item; }
 
 namespace okr {
 
@@ -130,8 +140,65 @@ public:
         std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour and shadow)
         std::uint32_t instances = 0;       ///< copies drawn by those
         std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
+        std::uint32_t streamedTextures = 0;    ///< pictures resident from a level below their top (TextureStreamer)
+        std::uint32_t compressedTextures = 0;  ///< pictures block-compressed on the device (DDS)
+        std::uint32_t textureRemakes = 0;      ///< pictures made (again) this frame at a new base level
+        bool taa = false;                      ///< temporal anti-aliasing resolved this frame
+        bool ssr = false;                      ///< screen-space reflections drawn this frame
+        std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
+        bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
+        std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
+        std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
+        std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
+        bool occlusionReady = false;             ///< an occluder depth from an earlier frame was there to test against
+        std::uint32_t gpuCasters = 0;            ///< sun casters handed to the GPU culling pass (GpuShadowCulling)
+        std::uint32_t gpuCasterGroups = 0;       ///< their mesh groups: one indirect draw per group and cascade
+        bool environment = false;          ///< the environment atlas lit the frame (image-based light)
+        bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
+        bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
     };
+    /// The environment atlas's bakes so far (a still scene bakes once).
+    std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
+    /// The light-probe grid's uploads so far (an unchanged grid is uploaded once).
+    std::uint32_t ProbeUploads() const { return m_probes.Uploads(); }
+    /// The sun's instanceable casters culled on the GPU (stage 5, piece 4): gathered once per frame instead of tested on
+    /// the CPU against every cascade; a compute pass (assets/shaders/okr/cull.okayshader) tests each against each
+    /// cascade's frustum and the small-caster rule and writes the draw commands and copies; one indirect draw per mesh
+    /// and cascade. Used where the device has compute and indirect draws and the frame has at least GpuShadowCullMin()
+    /// such casters; skinned, deformed and single-mesh casters stay on the CPU path. On by default.
+    static bool& GpuShadowCulling() { static bool on = true; return on; }
+    static std::uint32_t& GpuShadowCullMin() { static std::uint32_t casters = 64; return casters; }
+    /// Occlusion against the depth of the big objects of an earlier frame (stage 5, piece 3): each frame the items that
+    /// cover at least OccluderScreenSize() of the view height draw their distance into a small picture, read back without
+    /// waiting; when it arrives (a frame or two later) it becomes an OcclusionBuffer, and items hidden behind it in that
+    /// frame's view are left out of the colour pass (they still cast shadows). On by default.
+    static bool& OcclusionCulling() { static bool on = true; return on; }
+    static float& OccluderScreenSize() { static float fraction = 0.15f; return fraction; }
+    /// Occlusion runs only in frames with at least this many visible items: the occluder pass and its read-back cost a
+    /// little every frame (the read-back waits for the GPU on OpenGL and Direct3D through bgfx), which a small scene
+    /// never wins back.
+    static std::uint32_t& OcclusionMinItems() { static std::uint32_t items = 256; return items; }
+    /// After a test that hides less than 1 / 20 of the items, occlusion rests this many frames before it tries again
+    /// (a view with nothing big in front costs one occluder pass in that many frames, not one every frame).
+    static int& OcclusionRestFrames() { static int frames = 30; return frames; }
+    /// A caster whose bounding sphere is narrower than this many texels of a sun cascade is left out of that cascade (its
+    /// shadow there would be under a texel: the filter could not show it). 0 keeps every caster. Stage 5, piece 2.
+    static float& SmallCasterTexels() { static float texels = 1.0f; return texels; }
     const Stats& LastStats() const { return m_stats; }
+    /// The pictures on the device: DDS pictures block-compressed, every picture streamed by mip level (Textures.hpp).
+    TextureStreamer& Textures() { return *m_streamer; }
+
+    // ---- anti-aliasing mode, temporal anti-aliasing and screen-space reflections (ScreenEffects.hpp) ----
+    struct ScreenSettings {
+        AntiAliasing antiAliasing = AntiAliasing::Temporal;  ///< OKAY_ANTIALIAS=taa|msaa|edge|host|off
+        TaaSettings taa;
+        SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
+        VolumetricFogSettings fog;                           ///< on with the scene's fog; OKAY_VOLUMETRIC_FOG=0 turns it off
+        ScreenSettings();
+    };
+    ScreenSettings& Screen() { return m_screenSettings; }
+    /// The volumetric fog's passes (tests read its atlas back for diagnostics).
+    VolumetricFog& VolumetricFogPasses() { return m_volFog; }
 
 private:
     struct MeshEntry {
@@ -158,8 +225,11 @@ private:
         const void* up = nullptr; std::size_t un = 0;
         std::uint64_t sampleHash = 0;
         std::uint64_t lastUse = 0;
-        std::uint64_t key = 0;        // the content hash: m_meshes' key
+        std::uint64_t key = 0;        // the content hash: m_meshes' key (or the link's own key once animated)
         MeshEntry* entry = nullptr;   // null: the mesh has nothing to draw
+        std::uint64_t changedFrame = 0;   // the last frame its content changed
+        std::uint32_t changeRun = 0;      // frames in a row it changed; from kAnimatedRun on it is animated: its own
+                                          // entry, refilled as plain corners (no content hash, no IndexCorners)
     };
     /// Set `e`'s buffers for the next draw: all of it, or corners [first, first + count).
     void BindEntry(const MeshEntry& e, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu);
@@ -167,12 +237,18 @@ private:
     void DropLinkEntry(MeshLink& l);
     /// The shadow casters of one view (a cascade or a local tile): `lightVp` the light's view-projection, `range` the
     /// light whose range limits the casters (local tiles), null for the sun. Copies of one static mesh draw instanced.
+    /// `minDiameter` (world units, sun cascades only; 0 = none): casters whose bounding sphere is narrower are left out.
     void DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
-                     const Mat4& toDevice, const LightSample* range);
+                     const Mat4& toDevice, const LightSample* range, float minDiameter = 0.0f);
+    /// GpuShadowCulling: gather the instanceable sun casters, upload them and dispatch the culling into view 0 (before
+    /// cascade 0's draws). False (nothing done) when the path does not apply; then every caster takes the CPU path.
+    bool GpuCastersPrepare(const Scene& scene, const GameObject* ignore, const ShadowPlan& plan);
+    /// The GPU-culled casters of cascade `c`: one indirect draw per mesh group.
+    void GpuCastersDraw(std::uint16_t view, int c, const Mat4& toDeviceLightVp);
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     TextureHandle TextureFor(const std::string& name);
     SamplerDesc SamplerFor(TextureHandle t, bool pixel) const;
-    std::unordered_map<std::uint16_t, TextureSampling> m_textureSampling;   // texture id -> its import settings
+    std::unique_ptr<TextureStreamer> m_streamer;   // the pictures (made in the constructor)
     static TextureHandle TextureForCb(void* self, const std::string& name);
     bool EnsureTargets(int w, int h, bool hdr, int samples, bool needOut);
     /// The frame up to its finished picture (every view submitted, nothing run yet). The picture's target in `picture`.
@@ -182,7 +258,12 @@ private:
     bool EnsureDepthTarget(int w, int h);
     bool EnsureLocalAtlas(int size);
     bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched, const MeshEntry** entry = nullptr);
-    void DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h);
+    /// Opaque items' distance from `eye` into `target` (w x h) in `view`; `minScreen` > 0 keeps only the items covering at
+    /// least that fraction of the view height (the occluders).
+    void DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h, float minScreen);
+    /// Occlusion culling: the occluder depth that has arrived becomes m_occ; the items it hides are left out of m_occItems;
+    /// this frame's occluders are drawn and their read-back started. Returns the colour pass's item list.
+    const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
     bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
@@ -230,6 +311,30 @@ private:
     ProgramHandle m_bindProg;                                                     // the program Bind finds new samplers in
     void Bind(const char* sampler, TextureHandle tex, const SamplerDesc& s);
 
+    // ---- screen effects (TAA, SSR): the motion / surface passes and the previous frame's matrices ----
+    ScreenSettings m_screenSettings;
+    ScreenEffects m_screenFx;
+    VolumetricFog m_volFog;
+    bool m_volTried = false, m_volOk = false;
+    RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)
+    int m_fdw = 0, m_fdh = 0;
+    PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
+    bool m_screenTried = false, m_screenOk = false;
+    // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
+    // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
+    struct PrevModel { Mat4 model; std::uint64_t frame = 0; };
+    struct ViewState {
+        Mat4 vp;
+        int w = 0, h = 0;
+        std::uint64_t lastFrame = 0;   // 0: free
+        std::unordered_map<const GameObject*, PrevModel> models;
+    };
+    ViewState m_views[ScreenEffects::kViews];
+    int m_viewSlot = 0;
+    int PickViewSlot(const Mat4& vp, int w, int h);
+    PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned);
+    void DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h);
+
     Device& m_dev;
     std::string m_error;
     ProgramHandle m_prog, m_shadowProg;
@@ -249,21 +354,44 @@ private:
     int m_libId[2] = {-1, -1};
     std::unordered_map<const Mesh*, MeshLink> m_meshLinks;      // per mesh object
     std::unordered_map<std::uint64_t, MeshEntry> m_meshes;      // per content (MeshFull); node addresses stay put
-    std::unordered_map<std::string, TextureHandle> m_textures;
-    std::unordered_map<std::string, std::uint64_t> m_textureSerials;
     TextureHandle m_white;
     RenderTargetHandle m_colorTarget, m_shadow, m_noShadow;
     int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;
     bool m_tHdr = false, m_tOut = false;
+    bool m_envFrame = false;    ///< this frame's environment atlas lit it (the SSR weight and SSR read it as lit does)
+    bool m_litLinear = false;   ///< this frame's lit works in linear light (the filmic output)
     int m_tSamples = 1;
     RenderTargetHandle m_out;                 // the post chain's display picture (RGBA8, read back)
     RenderTargetHandle m_depthRt;             // linear depth (half size) for AO / depth of field
+    RenderTargetHandle m_occRt;               // the occluders' distance (kOccW x kOccH), read back without waiting
+    bool m_occReading = false;                // a read-back of m_occRt is under way
+    Mat4 m_occReadVp;                         // the view the picture under way was drawn with
+    bool m_occValid = false;                  // m_occ holds an arrived picture
+    int m_occPause = 0;                       // frames left without occlusion (the last test hid almost nothing)
+    optimize::OcclusionBuffer m_occ{160, 90};
+    std::vector<std::uint8_t> m_occPixels;
+    std::vector<float> m_occInv;
+    std::vector<visibility::Item> m_occItems;
+    // GpuShadowCulling
+    bool m_cullTried = false;
+    ProgramHandle m_cullReset, m_cull;
+    int m_cullStage[4] = {0, 1, 2, 3};        // casters, groups, copies, draws: their binding stages
+    ComputeBufferHandle m_cullCasters, m_cullGroups, m_cullCopies;
+    IndirectBufferHandle m_cullDraws;
+    std::uint32_t m_cullCastersCap = 0, m_cullGroupsCap = 0, m_cullCopiesCap = 0, m_cullDrawsCap = 0;
+    std::vector<float> m_cullCasterData, m_cullGroupData;
+    std::vector<const MeshEntry*> m_cullGroupEntries;
+    std::unordered_set<const GameObject*> m_cullOnGpu;   // casters the GPU draws this frame (DrawCasters skips them)
+    bool m_cullActive = false;
     int m_dw = 0, m_dh = 0;
     RenderTargetHandle m_local;               // spot / point / area shadow tiles
     int m_localSize = 0;
     // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
     ScreenQuad m_quad;
     SkyPass m_sky;
+    EnvironmentLight m_env;          // the image-based light's atlas (built with the passes; baked when the sky changes)
+    ProbeGridTexture m_probes;       // the scene's baked light probes on the device
+    bool m_envTried = false, m_envOk = false;
     PostPasses m_post;
     ParticleFramePass m_particles;
     PassProgram m_depthProg;

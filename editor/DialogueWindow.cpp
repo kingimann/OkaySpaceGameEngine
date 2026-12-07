@@ -1433,7 +1433,7 @@ bool QuestDefEditor(EditorState& ed, QuestDef& q, const std::vector<std::string>
     ImGui::SeparatorText("Prerequisites");
     for (std::size_t i = 0; i < q.prerequisites.size(); ++i) {
         ImGui::PushID((int)i);
-        ImGui::SetNextItemWidth(-40.0f);
+        ImGui::SetNextItemWidth(UiEdgeLess(40.0f));
         if (ImGui::BeginCombo("##pre", q.prerequisites[i].c_str())) {
             for (const auto& id : ids) if (id != q.id && ImGui::Selectable(id.c_str(), id == q.prerequisites[i])) { before(); q.prerequisites[i] = id; changed = true; }
             ImGui::EndCombo();

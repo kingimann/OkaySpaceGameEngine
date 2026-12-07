@@ -218,6 +218,54 @@ int main() {
         }
     }
 
+    RUN_SUITE("LOD levels made at import (generateLods, lodMinTriangles)");
+    {
+        Dir d;
+        // A rippled 40 x 40 grid (3,200 triangles) as an OBJ, and a small one (2 triangles).
+        auto grid = [&](const std::string& name, int n, const std::string& meta) {
+            std::string o = "o Part\n";
+            for (int z = 0; z <= n; ++z)
+                for (int x = 0; x <= n; ++x)
+                    o += "v " + std::to_string(x * 0.1f) + " " + std::to_string(0.05f * std::sin(x * 0.7f) * std::cos(z * 0.5f)) + " " + std::to_string(z * 0.1f) + "\n";
+            for (int z = 0; z < n; ++z)
+                for (int x = 0; x < n; ++x) {
+                    const int a = z * (n + 1) + x + 1, b = a + 1, c = a + n + 1, e = c + 1;
+                    o += "f " + std::to_string(a) + " " + std::to_string(c) + " " + std::to_string(b) + "\n";
+                    o += "f " + std::to_string(b) + " " + std::to_string(c) + " " + std::to_string(e) + "\n";
+                }
+            const std::string path = d.at(name);
+            Write(path, o);
+            if (!meta.empty()) Write(path + ".okaymeta", "okaymeta 1\ntype model\n" + meta);
+            return path;
+        };
+        const std::string big = grid("big.obj", 40, ""), small = grid("small.obj", 1, "");
+        const std::string off = grid("off.obj", 40, "importer model 1\nset generateLods 0\n");
+        const std::string high = grid("high.obj", 40, "importer model 1\nset lodMinTriangles 5000\n");
+        auto lodOf = [](const std::string& path, Scene& s) -> LODGroup* {
+            bool ok = false;
+            GameObject* r = ImportModelScene(s, path, &ok);
+            if (!ok || !r) return nullptr;
+            for (MeshRenderer* mr : r->GetComponentsInChildren<MeshRenderer>(true))
+                if (LODGroup* g = mr->gameObject->GetComponent<LODGroup>()) return g;
+            return nullptr;
+        };
+        {
+            Scene s("big");
+            LODGroup* g = lodOf(big, s);
+            CHECK(g != nullptr);
+            if (g) {
+                MeshRenderer* mr = g->gameObject->GetComponent<MeshRenderer>();
+                CHECK(g->levels.size() >= 2 && !g->lodMeshes.empty() && g->cullDistance == 0.0f);
+                CHECK(mr && g->lodMeshes[0].TriangleCount() < mr->mesh.TriangleCount());
+                std::printf("  3,200-triangle grid: %zu levels, the first coarser one %d triangles\n", g->levels.size(),
+                            g->lodMeshes.empty() ? 0 : g->lodMeshes[0].TriangleCount());
+            }
+        }
+        { Scene s("small"); CHECK(lodOf(small, s) == nullptr); }   // under the threshold
+        { Scene s("off"); CHECK(lodOf(off, s) == nullptr); }       // generateLods 0
+        { Scene s("high"); CHECK(lodOf(high, s) == nullptr); }     // lodMinTriangles above its count
+    }
+
     RUN_SUITE("sidecar travels with the asset");
     {
         Dir d;

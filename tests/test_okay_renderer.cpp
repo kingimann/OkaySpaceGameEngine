@@ -7,6 +7,12 @@
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Optimize/MipBudget.hpp"
+#include "okay/Render/SoftwareRenderer.hpp"
+#include "okay/Texture/Bc.hpp"
+#include "okay/Texture/Mip.hpp"
+#include "okay/Texture/Texture.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -25,6 +31,17 @@ void SetEnv(const char* k, const char* v) {
 #endif
 }
 bool Has(const std::vector<Backend>& v, Backend b) { for (Backend x : v) if (x == b) return true; return false; }
+}
+
+// A scene's last steps for the scene-path tests: a sun, Start / Update, the lights gathered.
+static void SunAndStart(Scene& s) {
+    s.CreateGameObject("Sun")->AddComponent<Light>();
+    s.Start(); s.Update(0.0f);
+    ApplySceneLight(s);
+}
+// The test camera: 50 degrees, 4:3, looking at the origin from `eye`.
+static Mat4 TestView(const Vec3& eye) {
+    return Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
 }
 
 int main() {
@@ -101,9 +118,13 @@ int main() {
             }
         }
         const ProgramBinaries lit = BuildSceneProgram("lit", ShaderTarget::Glsl);
-        int samplers = 0;
-        for (const UniformDecl& u : ToProgramDesc(lit).uniforms) samplers += u.type == UniformType::Sampler;
-        CHECK(samplers == 9);   // albedo, normal, metal-roughness, emissive, AO, the sun and local shadow atlases, gloss, light masks
+        int samplers = 0, shadowSamplers = 0;
+        for (const UniformDecl& u : ToProgramDesc(lit).uniforms) {
+            samplers += u.type == UniformType::Sampler;
+            if (u.type == UniformType::ShadowSampler) { ++shadowSamplers; CHECK(u.name == "s_shadowMap" || u.name == "s_localShadowMap"); }
+        }
+        CHECK(samplers == 9);         // albedo, normal, metal-roughness, emissive, AO, gloss, light masks, environment, probes
+        CHECK(shadowSamplers == 2);   // the sun and local shadow atlases, read with the hardware depth compare
         CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
         CHECK(SceneVertexLayout().Stride() == 60);
         Mesh cube = Mesh::Cube(1.0f);
@@ -154,7 +175,8 @@ int main() {
         Config cfg; cfg.backend = Backend::Noop;
         auto r = OkayRenderer::Create(cfg);
         CHECK(r->ActiveBackend() == Backend::Software);
-        CHECK(r->GetChoice().requestedFrom == "OKAY_RENDERER");
+        // OKAY_RENDERER_ADAPTER=warp (the Windows WARP job) adds ", WARP from OKAY_RENDERER_ADAPTER" after it.
+        CHECK(r->GetChoice().requestedFrom.rfind("OKAY_RENDERER", 0) == 0);
         r.reset();
         // A value that names no backend: Auto, with the text kept for the report. Auto would start a real device here, so
         // the request is checked with fallback only: on a machine without a working GPU API it lands on software.
@@ -210,6 +232,18 @@ int main() {
             CHECK(LegacyRequested() && !RendererWanted() && FromEnvironment() == nullptr);
             SetEnv("OKAY_RENDERER", nullptr);
             CHECK(!LegacyRequested());
+        }
+        {
+            // OKAY_RENDERER_ADAPTER=warp asks Direct3D for Windows' software adapter; it is said in the report and other
+            // backends ignore it (Noop starts as usual).
+            SetEnv("OKAY_RENDERER", "noop");
+            SetEnv("OKAY_RENDERER_ADAPTER", "warp");
+            auto r = OkayRenderer::Create(Config{});
+            CHECK(r->ActiveBackend() == Backend::Noop);
+            CHECK(r->GetChoice().Summary().find("WARP from OKAY_RENDERER_ADAPTER") != std::string::npos);
+            r.reset();
+            SetEnv("OKAY_RENDERER_ADAPTER", nullptr);
+            SetEnv("OKAY_RENDERER", nullptr);
         }
     }
 
@@ -267,6 +301,9 @@ int main() {
         if (Device* dev = r->GetDevice()) {
             CHECK(dev->GetCaps().backend == Backend::Noop);
             CHECK(dev->GetCaps().rendererName == "Noop");
+            // The draw counts below are the colour and shadow passes': TAA and SSR (on by default) add their own passes, so
+            // they are off here; the "screen effects" step turns them on and counts them.
+            if (SceneRenderer* s0 = r->Scene3D()) { s0->Screen().antiAliasing = AntiAliasing::Host; s0->Screen().ssr.on = false; s0->Screen().fog.on = false; }
             rhitest::BoxScene b;
             const float clear[4] = {0.1f, 0.2f, 0.3f, 1.0f};
             const std::uint32_t* px = r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
@@ -290,6 +327,152 @@ int main() {
             if (sc) CHECK(sc->LastStats().meshUploads == 0);
             CHECK(r->GpuFrames() == 2);
 
+            TEST_STEP("texture streaming (Noop): a far picture keeps its small levels, close up level 0; a DDS plan's chain");
+            if (sc) {
+                Image img(128, 128);
+                for (int y = 0; y < 128; ++y) for (int x = 0; x < 128; ++x) img.SetPixel(x, y, Color::FromBytes((std::uint8_t)x, (std::uint8_t)y, 90));
+                RegisterTexture("@okr_noop_stream", img);
+                Scene s{"stream"};
+                GameObject* q = s.CreateGameObject("Box");
+                auto* mr = q->AddComponent<MeshRenderer>();
+                mr->mesh = Mesh::Cube(1.0f);
+                mr->texture = "@okr_noop_stream";
+                s.Start(); s.Update(0.0f);
+                auto at = [&](float dist) {
+                    const Vec3 eye{0, 0, dist};
+                    const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                    r->RenderScene(s, vp, eye, 64, 64, clear);
+                };
+                at(80.0f);
+                const int farMip = sc->Textures().ResidentMip("@okr_noop_stream");
+                at(1.5f);
+                const int nearMip = sc->Textures().ResidentMip("@okr_noop_stream");
+                std::printf("  resident level far %d, near %d\n", farMip, nearMip);
+                CHECK(farMip >= 4 && nearMip == 0);
+                // The tiling counts: a picture repeated 8 times across the box needs finer levels at the same distance.
+                CHECK(sc->Textures().UvScale(&mr->mesh, 8.0f, 1.0f, false, 1.0f) > 7.9f);
+                // A DDS whose chain stops at 4 x 4 gets its last levels made (BC1, 16 x 16: 5 levels, 3 in the file).
+                tex::DdsImage d;
+                d.format = tex::DdsFormat::BC1; d.width = d.height = 16;
+                std::vector<std::uint8_t> px(16 * 16 * 4, 128);
+                const auto chain = tex::GenerateMipsRGBA8(px.data(), 16, 16);
+                for (int l = 0; l < 3; ++l) { int w = 0, h = 0; tex::MipSize(16, 16, l, &w, &h); d.mips.push_back(tex::EncodeBc(chain[(std::size_t)l].data(), w, h, tex::BcFormat::BC1)); }
+                TextureUpload up;
+                std::string why;
+                CHECK(PlanDdsUpload(d, dev->GetCaps(), 0, &up, &why));
+                CHECK(up.compressed && up.format == TextureFormat::BC1 && up.levels.size() == 5 && up.madeLevels == 2);
+                CHECK(CreateUploadTexture(*dev, up, SamplerDesc()).Valid());
+                // From level 2 (4 x 4) on: still compressed; from level 1 of a 12 x 12 picture (6 x 6): decoded to RGBA8.
+                CHECK(PlanDdsUpload(d, dev->GetCaps(), 2, &up, &why) && up.width == 4 && up.compressed && up.levels.size() == 3);
+                tex::DdsImage odd;
+                odd.format = tex::DdsFormat::BC1; odd.width = odd.height = 12;
+                for (int l = 0; l < 4; ++l) { int w = 0, h = 0; tex::MipSize(12, 12, l, &w, &h); odd.mips.push_back(tex::EncodeBc(px.data(), w, h, tex::BcFormat::BC1)); }
+                CHECK(PlanDdsUpload(odd, dev->GetCaps(), 1, &up, &why) && up.width == 6 && !up.compressed && up.format == TextureFormat::RGBA8);
+                CHECK(up.levels.size() == 3 && up.levels[0].size() == 6u * 6u * 4u);
+                r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);   // the box scene's frame again for the steps below
+            }
+
+            TEST_STEP("screen effects (Noop): the Halton jitter, TAA and SSR passes run and are counted");
+            if (sc) {
+                CHECK(std::fabs(Halton(1, 2) - 0.5f) < 1e-6f && std::fabs(Halton(2, 2) - 0.25f) < 1e-6f && std::fabs(Halton(3, 2) - 0.75f) < 1e-6f);
+                CHECK(std::fabs(Halton(4, 2) - 0.125f) < 1e-6f && std::fabs(Halton(5, 2) - 0.625f) < 1e-6f);
+                CHECK(std::fabs(Halton(1, 3) - 1.0f / 3.0f) < 1e-6f && std::fabs(Halton(2, 3) - 2.0f / 3.0f) < 1e-6f);
+                CHECK(std::fabs(Halton(3, 3) - 1.0f / 9.0f) < 1e-6f && std::fabs(Halton(4, 3) - 4.0f / 9.0f) < 1e-6f && std::fabs(Halton(5, 3) - 7.0f / 9.0f) < 1e-6f);
+                float jx = 0, jy = 0;
+                TaaJitter(0, 8, &jx, &jy);
+                CHECK(std::fabs(jx - 0.0f) < 1e-6f && std::fabs(jy + 1.0f / 6.0f) < 1e-6f);
+                TaaJitter(8, 8, &jx, &jy);   // the cycle starts again
+                CHECK(std::fabs(jx) < 1e-6f && std::fabs(jy + 1.0f / 6.0f) < 1e-6f);
+                float sx = 0, sy = 0;   // over a cycle the offsets average near the pixel's centre
+                for (int f = 0; f < 8; ++f) { TaaJitter((std::uint64_t)f, 8, &jx, &jy); sx += jx; sy += jy; CHECK(std::fabs(jx) <= 0.5f && std::fabs(jy) <= 0.5f); }
+                CHECK(std::fabs(sx / 8.0f) < 0.07f && std::fabs(sy / 8.0f) < 0.07f);
+                const Mat4 j = JitterMatrix(0.25f, -0.5f);
+                const Vec4 c = j * Vec4{1.0f, 2.0f, 3.0f, 2.0f};
+                CHECK(std::fabs(c.x - 1.5f) < 1e-6f && std::fabs(c.y - 1.0f) < 1e-6f && std::fabs(c.z - 3.0f) < 1e-6f && std::fabs(c.w - 2.0f) < 1e-6f);
+                AntiAliasing aa = AntiAliasing::Host;
+                CHECK(ParseAntiAliasing("TAA", aa) && aa == AntiAliasing::Temporal && ParseAntiAliasing("fxaa", aa) && aa == AntiAliasing::EdgeSmoothing);
+                CHECK(!ParseAntiAliasing("smaa", aa));
+                CHECK(ParseAntiAliasing("default", aa) && aa == AntiAliasing::Temporal && ParseAntiAliasing("host", aa) && aa == AntiAliasing::Host);
+                SceneRenderer::ScreenSettings keep = sc->Screen();
+                sc->Screen().antiAliasing = AntiAliasing::Temporal;
+                sc->Screen().ssr.on = true;
+                for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
+                CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 5);   // motion, surface, weight, SSR, TAA
+                CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
+                // Volumetric fog: with the scene's fog on and compute on the device it replaces the analytic fog.
+                b.s.renderSettings.fog = true;
+                b.s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+                b.s.renderSettings.fogDensity = 0.05f;
+                sc->Screen().fog.on = true;
+                CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                std::printf("  volumetric fog on Noop: %d (compute %d)\n", (int)sc->LastStats().volumetricFog, (int)dev->GetComputeCaps().compute);
+                if (dev->GetComputeCaps().compute) CHECK(sc->LastStats().volumetricFog);
+                sc->Screen().fog.on = false;
+                CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                CHECK(!sc->LastStats().volumetricFog);
+                b.s.renderSettings.fog = false;
+                sc->Screen() = keep;
+                r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
+                CHECK(!sc->LastStats().taa && !sc->LastStats().ssr);
+            }
+
+            TEST_STEP("casters smaller than a texel of a cascade are left out of it (SceneRenderer::SmallCasterTexels)");
+            {
+                Scene sc2{"small casters"};
+                GameObject* floor = sc2.CreateGameObject("Floor");
+                floor->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                floor->transform->localScale = Vec3{40, 0.2f, 40};
+                GameObject* big = sc2.CreateGameObject("Big");
+                big->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                big->transform->localPosition = Vec3{0, 1, 0};
+                for (int i = 0; i < 40; ++i) {   // grains of 1 mm: far below a texel of any cascade
+                    GameObject* g = sc2.CreateGameObject("Grain");
+                    g->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(0.001f);
+                    g->transform->localPosition = Vec3{(float)(i % 8) - 4.0f, 0.2f, (float)(i / 8) - 2.0f};
+                }
+                SunAndStart(sc2);
+                const Vec3 eye2{0, 6, 10};
+                const Mat4 vp2 = TestView(eye2);
+                CHECK(r->RenderScene(sc2, vp2, eye2, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats on = sc ? sc->LastStats() : SceneRenderer::Stats{};
+                SceneRenderer::SmallCasterTexels() = 0.0f;
+                CHECK(r->RenderScene(sc2, vp2, eye2, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats off = sc ? sc->LastStats() : SceneRenderer::Stats{};
+                SceneRenderer::SmallCasterTexels() = 1.0f;
+                std::printf("  cascades %u: casters %u with the rule (%u left out), %u without\n", on.cascades, on.shadowCasters,
+                            on.smallCastersSkipped, off.shadowCasters);
+                CHECK(on.cascades >= 1);
+                CHECK(on.smallCastersSkipped >= 40);              // every grain, in every cascade that sees it
+                CHECK(off.smallCastersSkipped == 0);
+                CHECK(on.shadowCasters + on.smallCastersSkipped == off.shadowCasters);
+                CHECK(on.shadowCasters >= on.cascades);           // the floor and the big cube still cast
+            }
+
+            TEST_STEP("a mesh that changes every frame is animated: one plain upload per frame, then still once it stops");
+            {
+                MeshRenderer* boxMr = nullptr;
+                for (const auto& up : b.s.Objects()) if (up->name == "Box") boxMr = up->GetComponent<MeshRenderer>();
+                CHECK(boxMr != nullptr);
+                if (boxMr && sc) {
+                    CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);   // the box scene's own draw count
+                    const std::uint32_t draws0 = dev->LastFrame().draws;
+                    for (int f = 0; f < 6; ++f) {   // a wave: every vertex moves each frame
+                        for (Vec3& v : boxMr->mesh.vertices) v.y += 0.01f;
+                        CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                        CHECK(sc->LastStats().meshUploads == 1);   // the box only (the floor is unchanged)
+                        CHECK(sc->LastStats().items == 2);
+                        CHECK(dev->LastFrame().draws == draws0);   // drawn in the colour pass and every shadow view as before
+                    }
+                    for (int f = 0; f < 2; ++f) {   // it stops: nothing is uploaded again
+                        CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                        CHECK(sc->LastStats().meshUploads == 0);
+                    }
+                    for (Vec3& v : boxMr->mesh.vertices) v.y -= 0.06f;   // as it was
+                    CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                }
+            }
+
             TEST_STEP("instancing: copies of one mesh with one material are one draw (colour and shadows)");
             {
                 Scene many{"many cubes"};
@@ -301,11 +484,9 @@ int main() {
                     mr->color = Color::FromBytes(90, 160, 220);
                     go->transform->localPosition = Vec3{(float)(i % 6) - 2.5f, 0.0f, (float)(i / 6) - 1.5f};
                 }
-                many.CreateGameObject("Sun")->AddComponent<Light>();
-                many.Start(); many.Update(0.0f);
-                ApplySceneLight(many);
+                SunAndStart(many);
                 const Vec3 eye{0, 6, 8};
-                const Mat4 vp = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                const Mat4 vp = TestView(eye);
                 CHECK(r->RenderScene(many, vp, eye, 64, 48, clear) != nullptr);
                 if (sc) {
                     const SceneRenderer::Stats& st = sc->LastStats();
@@ -338,6 +519,32 @@ int main() {
             CHECK(dev->LastError().find("keeps for itself") != std::string::npos);
             RenderTargetDesc bad; bad.width = 0;
             CHECK(!dev->CreateRenderTarget(bad).Valid());
+
+            TEST_STEP("device calls: textures from levels (2D and cube), sizes checked");
+            {
+                CHECK(optimize::FullMipCount(4, 4) == 3 && optimize::FullMipCount(5, 1) == 3 && optimize::FullMipCount(1, 1) == 1);
+                CHECK(TextureLevelBytes(TextureFormat::RGBA8, 3, 2) == 24 && TextureLevelBytes(TextureFormat::RGBA16F, 3, 2) == 48);
+                CHECK(TextureLevelBytes(TextureFormat::Depth24, 4, 4) == 0 && TextureLevelBytes(TextureFormat::RGBA8, 0, 4) == 0);
+                const Caps& c = dev->GetCaps();
+                CHECK(TextureFormatUsable(c, TextureFormat::RGBA8) && TextureFormatUsable(c, TextureFormat::RGBA8, true));
+                std::vector<std::uint8_t> px(4 * 4 * 4, 200);
+                std::vector<TextureLevel> lv;
+                for (int f = 0; f < 6; ++f)
+                    for (int l = 0, sz = 4; l < 3; ++l, sz /= 2) lv.push_back(TextureLevel{px.data(), (std::uint32_t)(sz * sz * 4)});
+                TextureDesc td; td.width = td.height = 4; td.cube = true;
+                const okr::TextureHandle cube = dev->CreateTextureLevels(td, lv.data(), 3);
+                CHECK(cube.Valid());
+                dev->Destroy(cube);
+                lv[4].bytes = 15;   // face 1, level 1: one byte short
+                CHECK(!dev->CreateTextureLevels(td, lv.data(), 3).Valid());
+                CHECK(dev->LastError().find("level 1 of face 1") != std::string::npos);
+                td.cube = false; td.width = 4; td.height = 2;
+                CHECK(dev->CreateTextureLevels(td, lv.data(), 1).Valid() == false);   // 4 x 2 needs 32 bytes, the level has 64
+                const TextureLevel one{px.data(), 32};
+                const okr::TextureHandle flat = dev->CreateTextureLevels(td, &one, 1);
+                CHECK(flat.Valid());
+                dev->Destroy(flat);
+            }
         }
         r.reset();   // the device goes: the C interface below can start its own
 

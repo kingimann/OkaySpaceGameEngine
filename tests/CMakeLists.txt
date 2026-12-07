@@ -893,11 +893,15 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME okay_renderer_isolation
              COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/branch_lint.py bgfx --root ${PROJECT_SOURCE_DIR})
 endif()
-if(NOT WIN32 AND NOT EMSCRIPTEN)
+# Also built for Windows (not a ctest there): CI's "OkayRenderer on Windows (WARP)" job runs it on Direct3D 11 and 12 with
+# OKAY_RENDERER_TEST_BACKEND and OKAY_RENDERER_ADAPTER=warp (.github/workflows/ci.yml).
+if(NOT EMSCRIPTEN)
     add_executable(test_okay_renderer_gl test_okay_renderer_gl.cpp)
     target_link_libraries(test_okay_renderer_gl PRIVATE okay::engine okay::platform)
-    add_test(NAME okay_renderer_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okay_renderer_gl>)
-    set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    if(NOT WIN32)
+        add_test(NAME okay_renderer_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okay_renderer_gl>)
+        set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    endif()
 endif()
 # The shader pipeline's programs through bgfx itself: every program and target on the Noop renderer (bgfx's own reader and
 # stage pairing), then the clear and lit programs drawn on bgfx's OpenGL under Xvfb (that part skips without a display).

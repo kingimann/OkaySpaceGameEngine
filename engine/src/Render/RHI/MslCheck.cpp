@@ -56,7 +56,8 @@ const std::unordered_set<std::string>& Keywords() {
 // Scalar, vector, matrix, texture and sampler types (MSL specification, section 2).
 bool BuiltinType(const std::string& s) {
     static const std::unordered_set<std::string> base = {"void", "bool", "char", "uchar", "short", "ushort", "int", "uint",
-                                                          "long", "ulong", "half", "float", "size_t", "sampler"};
+                                                          "long", "ulong", "half", "float", "size_t", "sampler",
+                                                          "atomic_uint", "atomic_int"};   // section 2.5 atomic types
     if (base.count(s)) return true;
     static const char* const vec[] = {"bool", "char", "uchar", "short", "ushort", "int", "uint", "half", "float"};
     for (const char* v : vec) {
@@ -81,6 +82,7 @@ const std::unordered_set<std::string>& LibraryFunctions() {
         "length_squared", "distance", "distance_squared", "dot", "cross", "normalize", "reflect", "refract", "faceforward",
         "select", "all", "any", "isnan", "isinf", "isfinite", "discard_fragment", "dfdx", "dfdy", "fwidth",
         "level",   // a sampling option (section 6.12: texture.sample(s, coord, level(lod))), used by OkayShader programs' sampleLevel
+        "atomic_fetch_add_explicit", "memory_order_relaxed",   // section 6.15 atomics (OkayShader compute programs' addInstance)
     };
     return f;
 }

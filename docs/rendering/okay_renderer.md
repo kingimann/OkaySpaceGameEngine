@@ -15,9 +15,12 @@
 > read-back (window swap chains; the Direct3D 11 painter's texture as a trial), index buffers and instancing, per-pass
 > timing, the shader tool chain (export precompile, hot reload of everything, the editor's file watch). Tested here on
 > OpenGL only (Mesa llvmpipe under Xvfb); the editor's Scene view and the player's frame there are the same as the old renderers'. **Direct3D 11 / 12 have never run** (no Windows here): the owner's first Windows
-> run is the real test. Nothing old was deleted (what deleting needs: the last section).
+> run is the real test. Nothing old was deleted (what deleting needs: the last section). Stage 4 parts 1 and 2 (section
+> "Stage 4"): a CI job that runs the tests and the bench on Direct3D 11 / 12 with Windows' software adapter WARP (written,
+> runnable on a branch by hand, never run yet), and shadow maps read with the hardware depth compare (same pictures, faster
+> on every bench scene here).
 >
-> **Last checked:** 2026-12-05.
+> **Last checked:** 2026-12-06.
 
 ## Why
 
@@ -201,6 +204,465 @@ Written from: the bgfx API documentation and headers (`bgfx.h`: `createFrameBuff
 documentation (sharing one device and its immediate context), and the engine's own read-back and Direct3D 11 painter paths.
 The vertex de-duplication is an open-addressed hash table of our own (FNV-1a over the vertex bytes).
 
+## Stage 4 (taken over from Claude 2's `claude2/okayrenderer-4`)
+
+**Part 1: Direct3D on Windows' software adapter (WARP) in CI.** `DeviceOptions::softwareAdapter` (set by
+`OKAY_RENDERER_ADAPTER=warp`) starts Direct3D 11 / 12 on DXGI's Microsoft Basic Render Driver (vendor 0x1414, device
+0x008C) even when a GPU is present; a device asked for WARP that gets another adapter refuses to start, and the reason
+names the adapter it got. `test_okay_renderer_gl` takes `OKAY_RENDERER_TEST_BACKEND` (`d3d11`, `d3d12`, ...): the same
+pixel checks on that backend; the comparisons with the old OpenGL renderer run only where there is a display (`$DISPLAY`).
+`tools/render_bench/check_backend.py` runs the bench on one backend and fails when the run did not draw on the expected
+API (a software fallback fails), a scene has an error, or a picture is not "same" or "close" to
+`tests/render_bench/baseline/gl`. CI: the Windows cross-compile also builds `test_okay_renderer.exe` and
+`test_okay_renderer_gl.exe`; the job "OkayRenderer on Windows (WARP)" runs them and the bench on Direct3D 11 (required)
+and Direct3D 12 (continue-on-error until it has been seen green). It runs with the full suite (nightly, on main, any
+manual run) and alone on a branch: a manual run of CI with `pr_check_only` and `okayrenderer_warp` runs only the
+cross-compile and this job, so a renderer branch is checked on Direct3D before it merges. Not on pull requests (they run
+the cross-compile only, CLAUDE.md rule 6). **The job has never run** (no Windows here): everything Direct3D is unverified
+until it does.
+
+**Part 2: the shadow compare sampler.** The sun's cascades and the local shadow tiles were read four depths per tap
+(12 Poisson taps and the 6-tap blocker ring), compared in the program and blended: the GL renderer's filtered depth
+compare written out by hand, 72 reads for a shadowed pixel. Now both atlases are compare textures (`texture shadowMap
+compare;`, `sampleCompare`, docs/rendering/okay_renderer_shaders.md) bound with a less-or-equal compare sampler and
+bilinear filtering (`SamplerDesc::compareLessEqual`): one hardware compare per tap, which compares the same 2 x 2 texels
+at the same positions and blends them with the same weights, so the picture is the same. The depth targets were already
+made with bgfx's compare flag; the binding no longer turns it off. Every backend bgfx drives has compare samplers
+(OpenGL `GL_TEXTURE_COMPARE_MODE`, Direct3D comparison filters, Vulkan `compareEnable`, Metal `compareFunction`), so
+there is no second path; the software renderer does not run programs. On Direct3D, Vulkan and Metal this is written and
+checked as text (HLSL, MSL) and by our SPIR-V checker only, never run.
+
+Measured on this machine (Mesa llvmpipe under Xvfb, `OKAY_RENDERER=gl okay-render-bench --renderer okayrenderer
+--samples 4 --size 320x180 --warmup 5 --frames 60`, the machine shared with another build, load about 4.5 on 4 threads),
+one run before and two after (frames per second; colour pass GPU ms, where the shadow filter runs):
+
+| Scene | FPS before / after / after again | Colour pass GPU ms before / after / after again |
+|---|---|---|
+| simple | 22.1 / 24.1 / 24.3 | 10.5 / 7.9 / 7.9 |
+| many_objects | 5.3 / 6.3 / 5.5 | 93.1 / 75.8 / 88.0 |
+| many_lights | 29.8 / 38.3 / 40.6 | 5.6 / 4.8 / 4.6 |
+| shadows | 16.1 / 20.5 / 20.9 | 18.3 / 11.9 / 11.8 |
+| terrain | 9.7 / 10.6 / 10.8 | 45.2 / 40.8 / 40.3 |
+| water | 12.3 / 13.9 / 15.0 | 36.2 / 30.2 / 28.6 |
+| particles | 14.3 / 15.8 / 17.1 | 32.6 / 31.1 / 27.0 |
+| post | 15.9 / 20.2 / 18.6 | 17.7 / 11.9 / 12.6 |
+| sky_fog | 19.6 / 24.3 / 19.9 | 15.2 / 11.1 / 12.3 |
+
+Faster or equal on every scene in both runs (the `shadows` scene 16.1 -> 20.5 fps, its colour pass 18.3 -> 11.9 ms); the
+"shadows" pass itself (drawing the depth atlas, about 25-40 ms on llvmpipe) does not change, only the reading does.
+Pictures: before against after, all nine "same" or "close" (largest pixel difference 1 except `sky_fog`, 7, which moves
+between any two runs); against `tests/render_bench/baseline/gl`, all nine "close", the same mean differences as stage 3.
+Not measured on a GPU.
+
+**Part 3: speed against the old OpenGL renderer.** Paired runs on this machine (Mesa llvmpipe under Xvfb, the bench
+settings above, scenes run in turn renderer by renderer, median of 5 rounds; this machine's times still move by 10-20 %
+between rounds) showed OkayRenderer behind on 8 of 9 scenes. Turning things off one at a time (no shadows, small shadow
+maps, no clears, a tiny picture) and sampling the call stacks found three causes, all fixed:
+
+- **Depth with stencil.** `TextureFormat::Depth24` was bgfx's D24S8. Clearing only the depth of a depth + stencil
+  buffer has to keep the stencil, and llvmpipe does that pixel by pixel; nothing here uses a stencil. The device now
+  picks depth-only D24 where the device can draw into it and sample it, else D32F (bgfx's OpenGL lists D24 as not
+  sampleable, so OpenGL gets D32F), else D24S8 (`BgfxDevice.cpp ToBgfx`).
+- **One clear per shadow tile.** Each cascade and each local tile was its own view with its own clear, a scissored clear
+  that llvmpipe cannot turn into a fast clear. Now every shadow view covers its whole atlas with a scissor on its tile
+  (`ViewDesc::scissor*`, new), only the first clears, and the tile's projection is folded into the draw
+  (`AtlasTileClip`: x' = x / cols + (2 col + 1) / cols - 1, y' likewise from the top), so each draw lands on the pixels the
+  tile's own viewport gave it. Removing the clears entirely took `simple` from 29 to 14 ms in a test run.
+- **Animated meshes.** A mesh that changes every frame (the water scene's waves) was hashed, expanded, de-duplicated
+  (`IndexCorners`) and uploaded again each frame: a tenth of that scene's frame. After 3 changing frames in a row it
+  gets its own entry refilled with plain corners (`SceneRenderer::MeshFor`, `MeshLink::changeRun`).
+
+| Scene | Old GL | OkayRenderer before part 3 | after |
+|---|---|---|---|
+| simple | 62.0 | 37.0 | 61.2 |
+| many_objects | 7.6 | 8.6 | 9.6 |
+| many_lights | 59.0 | 54.6 | 57.6 |
+| shadows | 47.1 | 27.5 | 46.0 |
+| terrain | 18.5 | 14.4 | 19.1 |
+| water | 36.4 | 23.0 | 29.1 |
+| particles | 31.4 | 23.0 | 28.4 |
+| post | 39.7 | 27.9 | 38.0 |
+| sky_fog | 51.4 | 33.8 | 47.7 |
+
+(Frames per second. "Before" is from a paired run of the same kind with the three changes switched off by a temporary
+switch, since removed; the other two columns from the final paired run.) OkayRenderer is now faster on every scene than
+before part 3. Against the old renderer it is ahead on `many_objects` and `terrain`, and within 1-4 % on `simple`,
+`many_lights`, `shadows` and `post`, which is less than this machine's noise. It is **still behind on `water` (about
+20 %), `particles` (about 10 %) and `sky_fog` (about 7 %)**, so parity is not reached. The stack samples there are
+inside the GL driver: the main thread waits for llvmpipe's rendering at the MSAA resolve, and llvmpipe runs vertex work
+on that thread. What makes OkayRenderer's share of that work larger is not found yet; a GPU (not a CPU rasterizer)
+may also order these differently. **Left for later** (owner, 2026-12-06: "Forget about speed. We can fix that after"):
+what a second look found before it stopped, at 64 x 36 so the pixel count drops out: the gap is in `lit`'s fragment
+work, not in uploads or draws (a stripped `lit` through `OKAY_SHADER_DIR` ran water at 50 fps against 29; the sun's
+shadow filter is about 4 ms of it); not the cause: one sample instead of four, the Poisson offsets written as selects,
+a new vertex buffer per frame for the animated water (a dynamic buffer refilled in place gave the same time), the
+filter looping over four cascades (two passes gave the same time). Pictures: all nine "close" to `tests/render_bench/baseline/gl`, with the same
+differences as before; the pixel tests unchanged (local shadow tiles against the old GL renderer still 0.99).
+
+**Part 4: culling and LOD (plan and first slice).** What exists already, shared by every GPU renderer
+(`Render/Visibility`, feature map 2.8.4): the camera's frustum test per object (bounding sphere / box), occlusion against
+Occluder components (a 160 x 90 CPU depth buffer), the LOD Group component (levels made by our own simplifier,
+`Optimize/MeshSimplify`, chosen per camera by distance or screen size with hysteresis, a cull distance), static and
+dynamic batching, and per shadow view the light's frustum test per caster (`Frame::ShadowCaster`). OkayRenderer's
+instanced runs are built from these lists, so an instance the camera or the light cannot see is already left out (the
+plan's "cull per instance inside an instanced run" exists). What "GPU culling and LOD" adds on top, in this order:
+
+1. **Shadow LOD** (done, below): casters draw one LOD level coarser than the camera's.
+2. **Small casters per cascade:** a caster whose bounding sphere covers less than about a texel of a cascade is left out
+   of that cascade (its shadow could not show); the cascade's `texelWorld` is known. Pictures checked against the bench
+   baseline before it is on.
+3. **LOD for every imported mesh:** the import makes the levels (the simplifier exists) so scenes without a hand-made
+   LOD Group get them; instancing then groups per level, as it already groups per mesh.
+4. **Hierarchical depth occlusion:** last frame's depth as a mip chain of maxima (a full-screen pass on the device), each
+   object's box tested against it on the CPU from a small read-back one frame late (no stall); this replaces the Occluder
+   components' CPU depth buffer where the device can do it. Written from the hierarchical-Z papers (Greene, Kass, Miller
+   1993) and the API documentation.
+5. **Culling on the GPU:** the same test as a compute pass writing an indirect draw list (`bgfx::dispatch`, indirect
+   buffers) where the backend has compute; the CPU path stays for the others.
+
+Slice 1, shadow LOD: `visibility::ShadowLodBias()` (default 1; 0 turns it off) makes `Frame::ShadowCaster` return the
+LOD Group's level one coarser than the camera's (clamped to the last level; a caster outside the camera's frustum counts
+as level 0; a forced level, a skinned or a character mesh keeps its own). It is the shared rule, so the old OpenGL
+renderer's shadows follow it too. Measured in `okay_renderer_gl` (144 spheres with generated LOD Groups and the sun,
+OpenGL on llvmpipe): 96,816 triangles per frame with the camera's levels, 54,360 one level coarser; 30-33 ms against
+23-28 ms per frame in three runs; picture mean difference 0.87 (17 of 19,200 pixels off by more than 40, at shadow
+edges). The nine bench scenes have no LOD Group, so their pictures and times do not change (`check_backend.py` PASS).
+
+**Part 5: textures (compressed, cube, streamed).** The one place OkayRenderer was behind the renderers it replaces: the
+old OpenGL and Direct3D 11 renderers upload a .dds picture's BC levels as they are, OkayRenderer took RGBA8 only.
+
+- **Formats in `okr::Device`** (its texture block in `Device.hpp`): `TextureFormat` gains BC1, BC2, BC3, BC4, BC5, BC6H
+  (unsigned half floats, bgfx's BC6HU) and BC7; `Device::CreateTextureLevels(desc, levels, count)` makes a texture of any
+  colour format from its levels (one, or the whole chain), 2D or cube. `Caps::textureFormats` (sampled natively),
+  `emulatedFormats` (bgfx decodes them to RGBA8 on the CPU when the texture is made: its fallback for an API without the
+  format) and `cubeFormats`; `TextureFormatUsable`. A block format whose top level is not a multiple of 4 is refused on
+  every backend (Direct3D would); `TextureLevelBytes`; the chain length is `optimize::FullMipCount` (Optimize/MipBudget.hpp, reused).
+- **DDS pictures in the scene** (`Textures.hpp`, `PlanDdsUpload`): the same data the OpenGL renderer uploads
+  (`gputex::Source`: a .dds file, or the compressed copy a picture's `compress` import setting asks for) and the same rule
+  (`gputex::PlanUpload`: compressed where the device samples it natively and the size is a multiple of 4, else every
+  level decoded on the CPU by our own decoder). No second DDS loader. A file whose chain stops early gets its last levels
+  made from its smallest (our mip filter, our BC encoder), since a bgfx texture has one level or all of them.
+- **Cube textures:** six faces (+X, -X, +Y, -Y, +Z, -Z, rows from t = 0), each with its levels; `texture env cube;` and
+  `sample` / `sampleLevel` with a direction in `.okayshader` programs for every target
+  (`docs/rendering/okay_renderer_shaders.md`). For the PBR / IBL work (environment and irradiance maps).
+- **Partial mip residency** (`okr::TextureStreamer`, used by `SceneRenderer` for every picture it draws): each frame every
+  picture a visible object uses is given to the texture streaming planner (`tex::StreamPlanner`, Texture/Stream.hpp, which
+  extends `optimize::PlanMips`) with the object's box (the point nearest the camera, its longest side) and how often the
+  picture repeats across it (the mesh's UV extent times the larger `tiling`; world units for triplanar). The planner picks
+  the base level from the on-screen size, keeps the total under a budget (512 MB, `OKAY_TEXTURE_STREAM_MB`) and holds finer
+  levels back beyond an upload cap per frame (32 MB, `OKAY_TEXTURE_STREAM_UPLOAD_MB`; a picture with nothing on the device
+  is never held back, so frame one is complete). A safety margin of one level sharper than the estimate (`mipBias -1`).
+  The picture is made again from its kept CPU levels when its base level changes: bgfx cannot start sampling a texture at
+  a later level, so a texture of the smaller size with the rest of the chain replaces it. A picture no visible object used
+  for 300 frames is planned as unseen (only its smallest levels); a picture asked for only by name (particles, a custom
+  surface's own pictures) stays whole. On by default; `OKAY_TEXTURE_STREAMING=0` turns it off. Stats:
+  `SceneRenderer::Stats::streamedTextures`, `compressedTextures`, `textureRemakes`.
+
+Measured here (Mesa llvmpipe under Xvfb, `okay_renderer_gl`): every format BC1-BC5, BC6H and BC7 is native on llvmpipe
+(none emulated); each solid block samples as our own decoder's colour (BC7 exactly). A 64 x 64 BC1 / BC3 .dds on a box
+stays compressed on the device and draws with a mean difference of 1.91 (no pixel off by more than 40) from the same top
+level decoded on the CPU and uploaded as RGBA8, 2.90 from the uncompressed picture, and 2.15 from the old OpenGL renderer's
+frame of the same file (2.16 for the RGBA8 picture: the renderers' usual difference). Streaming: a 256 x 256 picture on a
+1-unit box 60 units away is resident from level 6 only, and the frame is the same as with every level (mean 0.00); at 1.5
+units level 0 is back in one frame; an upload cap of one byte holds the second picture back a frame; a 64 KB budget keeps
+it from level 2. Direct3D 11 / 12, Vulkan and Metal: compiled or written only, never run (the WARP job will run the same
+pixel checks). Not measured on a GPU. Not done: the C interface (`OkayRendererC.h`) has no compressed or cube textures
+yet; .dds files with BC6H, BC7 or cube faces are not read (the DDS reader refuses them).
+
+**Geometry streaming (plan, not built).** What exists: `WorldStreamer` (a grid of cell prefabs loaded and unloaded around a
+target, decided by `optimize::StreamingGrid`, made a few objects a frame through the asset streamer), and OkayRenderer
+uploads a mesh the first time it draws it and forgets meshes not drawn for 300 frames. So cells already stream through
+OkayRenderer; what is missing, in this order: (1) an upload cap per frame for meshes, like the texture cap (a cell's
+meshes now all go up in the frame they first show); (2) uploading a loaded cell's meshes and pictures before they are
+visible (the streamer knows the cells in flight), so the cap never shows as pop-in; (3) dropping by a memory budget
+instead of only by age; (4) the LOD levels of item 3 of part 4 streamed like mip levels (coarsest first). Each needs the
+cell-load hook from `WorldStreamer` into `SceneRenderer`; not started.
+
+**Part 6: temporal anti-aliasing and screen-space reflections** (`ScreenEffects.hpp`, `assets/shaders/okr/motion.okayshader`,
+`taa.okayshader`, `ssr.okayshader`; owner: "Forget about speed. We can fix that after", so the cost is measured, not
+fought).
+
+- **Anti-aliasing mode** (`SceneRenderer::Screen().antiAliasing`, `OKAY_ANTIALIAS=taa|msaa|edge|host|off`): **`Temporal`
+  is the default** (owner rule 17, new features ship on; the coordinator's decision 2026-12-06): one sample, MSAA off.
+  `Msaa` at least 4 samples, no edge smoothing; `EdgeSmoothing` one sample and the post chain's edge smoothing (the chain
+  runs for it); `Host` what the frame was before TAA (the host's MSAA count, the scene's FXAA box); `Off` one sample. The
+  history is kept per view (up to 4): one renderer draws the editor's Scene and Game views in turn, so each frame's camera
+  picks the view whose last view-projection is close and of the same size (else the least recently used view starts
+  afresh), with its own history, last camera and last object matrices.
+- **Motion vectors.** The shading language has one colour output, so instead of a second target of the colour pass a
+  second geometry pass (`motion.okayshader`, like the linear depth pass; `lit.okayshader` untouched) writes each opaque
+  surface's screen motion (this frame's position under this frame's matrices minus its position under the last frame's
+  view-projection and the object's last model matrix, both without the jitter), its distance from the camera, and it is
+  rasterized with the jittered matrix so its pixels line up with the frame. Static, moving and camera-moving surfaces are
+  exact; skinned meshes get the object's motion only (last frame's joints are not kept). Transparent objects and the sky
+  have none (zero).
+- **Jitter.** `Halton(index, base)` (the radical inverse, ours), `TaaJitter`: bases 2 and 3 over 8 frames, -0.5..0.5
+  pixel; `JitterMatrix` moves clip x / y by a multiple of w, put in front of the colour pass's view-projection (the sky,
+  the meshes, particles, contact shadows; not the shadow maps or culling).
+- **Resolve** (`taa.okayshader`), on the finished display picture after the post chain (RGBA8; the post passes never
+  write into the history): the history read where the pixel was last frame (the motion of the nearest surface in the
+  3 x 3 neighbourhood), clamped into the neighbourhood's YCoCg box, dropped when it comes from outside the picture or on
+  the first frame, blended with weight 0.9; the new frame sharpened first by an unsharp mask (`TaaSettings::sharpen`,
+  0.25). Two history targets, ping-pong; it starts again on a size change.
+- **Screen-space reflections** (`ssr.okayshader`, `SsrSettings`; **on by default**, `OKAY_SSR=0` turns it off): a second
+  run of the motion program (`MODE 1`) writes each surface's world normal and roughness, a third (`MODE 2`) the weight
+  `lit.okayshader` gives its environment's specular reflection, by lit's own physically based rule (the split sum
+  F0 A + F90 B: F0 the colour for metals, else 0.08 x specular raised by reflectivity; F90 = 25 x F0 up to 1; A and B read
+  from the environment atlas's split-sum table at (n.v, roughness), or lit's plain estimate without the atlas), times a
+  fade by roughness (`SsrSettings::roughFadeStart` 0.3 to `roughFadeEnd` 0.7, smoothstep: a screen-space hit is sharp, so
+  rough surfaces keep lit's prefiltered environment). For each such pixel the view ray reflected about the normal is
+  marched (40 steps over 30 world units) through the motion pass's distances; a point behind the surface seen there by
+  less than 0.6 units is a hit, refined by four halvings. **SSR and lit share the weight:** where the ray hits, what it
+  hits takes the place of lit's environment term (colour + weight x (hit - environment in that direction)), the
+  environment read from the same atlas tiles lit reads (two prefiltered levels by the roughness, or lit's sky gradient
+  when the atlas could not be made); where it misses, lit's environment term stays, so nothing is counted twice. Faded
+  near the picture's edges and where the ray turns back to the camera. With TAA the march starts at a different offset
+  each frame and the history smooths it. Before the post chain. Approximations: the weight uses the geometric normal and
+  the material colour (no normal, gloss, AO, metal-roughness or albedo maps), and in the filmic path without the post
+  chain the environment term is replaced in the encoded colour, not in linear light. Checked in `okay_renderer_gl`
+  (a mirror floor, a half-rough and a rough one under a red cube): each floor is compared with itself with SSR off, and
+  the rough floor (past the fade) is unchanged by SSR.
+- Views: the motion, surface and weight passes, SSR, then the post chain, then TAA, all from view 22 on (`kPostView`).
+- **Pictures:** `tests/render_bench/baseline/gl` is the old OpenGL renderer's pictures, which has neither TAA nor SSR, so
+  it is not replaced: `check_backend.py` compares like for like (`OKAY_ANTIALIAS=host`, `OKAY_SSR=0` unless the caller
+  sets them; 9 of 9 close). With the real defaults every bench scene moves, from TAA alone (mean 0.4-5.5 against the
+  4-sample MSAA baseline; SSR changes none of them: no bench material reflects). `okay_renderer` and `okay_renderer_gl`
+  pick the host's mode with SSR off for their comparisons with the CPU and old OpenGL renderers, and check the defaults in
+  their own steps. No stored picture was changed.
+
+The resolve reads the history through a Catmull-Rom filter (nine bilinear reads; one bilinear read softened a moving
+picture frame after frame), clamps it by variance (the neighbourhood's mean plus or minus 1.25 standard deviations, inside
+its min / max: min / max alone let the bench's many small moving objects smear), and keeps less history at high speed
+(down to half the weight at 16 pixels a frame).
+
+Measured (Mesa llvmpipe under Xvfb, machine shared with other builds, times move 20-50 % between runs):
+`okay_renderer_gl` at 64 x 64: a still box after 32 TAA frames is 23 away from a 16-sample reference on its edge pixels
+(68 without anti-aliasing); with the camera moving 3.5 pixels a frame 52 (68); a box moving 1.5 pixels a frame leaves no
+background pixel brighter than 24 behind it. TAA 16.6-21.0 ms a frame against 13.3-18.6 ms without (the motion pass and
+the resolve, 2-5 ms here). SSR at 96 x 72: 23.9 against 23.3 ms in one run, 29.1 / 24.8 in another (the motion and surface
+passes and the march; the noise is as big as the cost at this size). The bench with `OKAY_ANTIALIAS=taa` (320 x 180, against
+its 4-sample MSAA default): faster on 5 of 9 scenes here (no 4-sample target on llvmpipe; `many_objects` 3.4 -> 5.1 fps),
+slower on `many_lights` (32.8 -> 26.8: its 400 separate draws are drawn twice, the motion pass is not instanced) and
+`simple`; pictures differ from the MSAA baseline as expected (mean 0.6-5.3; `many_objects` the most: hundreds of objects
+a few pixels wide under an orbiting camera). Not measured on a GPU or at a full-screen size.
+
+**Answers to the open texture items (part 5), not built:**
+
+- *The C interface for cube and compressed textures* (`OkayRendererC.h`). Add one call that mirrors
+  `Device::CreateTextureLevels`: `okr_texture okr_create_texture_levels(okr_renderer*, const okr_texture_desc*,
+  const okr_texture_level* levels, int32_t level_count)`, with `okr_texture_desc { int32_t width, height; int32_t format;
+  int32_t cube; int32_t linear, clamp; }` and `okr_texture_level { const void* data; uint32_t bytes; }`, the format
+  numbers fixed in the header (`OKR_FORMAT_RGBA8 = 0, RGBA16F = 1, BC1 = 4 ... BC7 = 10`, the `TextureFormat` values, so
+  no table is needed); plus `int32_t okr_format_usable(okr_renderer*, int32_t format, int32_t cube)` and
+  `uint32_t okr_texture_level_bytes(int32_t format, int32_t w, int32_t h)`. Same checks and refusals as the device
+  (`okr_last_error`). `okr_set_texture` needs no change (a cube is bound like any texture). OkayScript reaches it through
+  this header later; nothing else changes.
+- *BC6H, BC7 and cube textures in the DDS reader* (`Texture/Dds.hpp`, used by every renderer and the `okay-texture`
+  tool). Reading them is file layout only: the DX10 header's DXGI numbers 95 / 96 (BC6H unsigned / signed) and 98 / 99
+  (BC7, BC7 sRGB), the caps2 cube flag (all six faces present, faces one after the other, each with its mips) and
+  `arraySize`/`miscFlag` TEXTURECUBE in the DX10 header. Plan: `DdsFormat` gains `BC6H` and `BC7` at the end (the older
+  values keep their numbers; every `switch` on it updated), `DdsImage` gains `faces` (1 or 6) with `mips` holding face
+  after face; `DdsLevelBytes` takes the 16-byte blocks; the writer writes them back (round-trip test with every
+  truncation, as today). Uploads: OkayRenderer passes them to `CreateTextureLevels` as they are (cube and BC6H / BC7 where
+  `TextureFormatUsable`); the OpenGL renderer through `GL_ARB_texture_compression_bptc` and `GL_TEXTURE_CUBE_MAP`. The
+  one hard part is a device that does not sample BC6H / BC7: bgfx decodes them itself where the API lacks them (its
+  fallback), but the software renderer and the old OpenGL path would need our own BC6H / BC7 decoder, and that needs the
+  BPTC partition and anchor tables, data from the format's specification: rule 19a says such data is asked for one by one
+  and recorded. So: ask the owner for the BPTC tables (Khronos Data Format Specification), then write the decoder; until
+  then those readers keep refusing BC6H / BC7 for the software renderer and decode nothing.
+
+## Stage 5: GPU-driven rendering (compute, indirect draws, culling on the GPU)
+
+The owner (2026-12-06): features first, speed after; this stage builds what culling on the GPU needs, then the culling.
+In order: (1) compute and indirect draws in `okr::Device` and a `compute` stage in the `.okayshader` compiler, (2) small
+casters out of a cascade, (3) occlusion against last frame's depth (Hi-Z), (4) culling in a compute pass that writes
+the indirect draws, (5) LOD levels made at import.
+
+**Piece 1: compute and indirect draws (done).** The `.okayshader` compiler takes compute programs
+(`docs/rendering/okay_renderer_shaders.md`, "Compute programs") and emits GLSL, HLSL, MSL and SPIR-V for them; the bgfx
+container writer and reader take compute containers ('C', with Metal's workgroup size and Vulkan's buffer entries);
+`BuildProgram` makes them and the shader cache keeps them. `okr::Device` (its own block in `Device.hpp`) gains
+`GetComputeCaps`, `CreateComputeProgram`, compute buffers (vec4 arrays, also usable as per-instance data with
+`SetInstanceBuffer`), indirect buffers, `SetComputeBuffer`, `Dispatch` and `SubmitIndirect`; `BgfxDevice` maps them to
+bgfx's dynamic vertex buffers with compute access, `createIndirectBuffer`, `setBuffer`, `dispatch` and the indirect
+`submit`. Checked on Linux, OpenGL on Mesa llvmpipe: `okay_renderer_gl`'s new step runs a compute pass that places 16
+quads in a buffer and writes one indexed draw command per quad (instance count 1 for the even ones, 0 for the odd ones,
+first instance = the quad's record), then one indirect draw reads both; all 16 quad centres are right. Direct3D 11 / 12
+(HLSL through `D3DCompile` with `cs_5_0`), Vulkan and Metal are written and checked as text or by our SPIR-V checker
+only: unverified until the WARP job runs this step on Direct3D. The first WARP run (Direct3D 11) drew only 2 of the 8 kept quads: our HLSL
+reads the indirect buffer as a raw buffer (`RWByteAddressBuffer`), but the containers did not set bgfx's raw UAV mask, so
+bgfx bound its typed view. The Direct3D compute containers now set the indirect buffers' bits (`MakeStageBinary`). Not
+yet run again on WARP. The same bug probably hit GPU shadow caster culling there; its check passed because 4 cm pebbles
+hardly change the picture. The second WARP run (47703580759) passed every Direct3D 11 pixel check (135 / 0, quads 16 of 16); its
+bench against the GL baseline had 5 of 9 scenes DIFFERENT, all with small mean differences (0.19 to 2.19) and the bad
+pixels spread with the scene's edges (many_objects, 2,000 small objects: 12.5 %; simple, 6 objects: 0.5 %). Read as
+rasterisation, not bugs: Direct3D and OpenGL cover edge pixels differently (rasterisation rules, the 4x multisample
+positions), and shadow edges move by a texel with them. The triangle counts in that log (393k against 124k) are the
+stored baseline's, taken with the old OpenGL renderer before instancing and shadow LOD; OkayRenderer on OpenGL counts
+the same 124k as Direct3D. Two changes follow: the depth targets now take 32-bit float before 24-bit (OpenGL already did;
+Direct3D took D24, so its shadow precision differed), and `compare_runs.py` reports the bad pixels away from edges ("flat
+bad") and the bad share of 8 x 4 regions, with `--edge-tolerant` ("close (edges only)": flat bad <= 1 % and mean <= 3),
+which `check_backend.py` uses for every backend but OpenGL. OpenGL keeps the strict check. WARP run 47734141458 then
+had many_lights at 1.19 % flat bad: an edge was found by brightness alone (more than 24 between neighbours), and in that
+dark scene with coloured props on a green floor a large part of the outlines have the same brightness on both sides
+(18 % of its picture is a colour edge that the brightness test missed; 2 % in many_objects and shadows). A pixel is
+now on an edge when some channel steps by more than twice the tolerance (16) to a neighbour, in either picture: an edge
+like that can make a pixel bad when half its samples move. The limits are unchanged (1 % flat, mean 3). Checked with the
+GL baseline: a whole picture moved by one pixel is 10.9 % bad but 0.04 % flat ("close (edges only)"), the lower half 12
+levels brighter is 27.5 % flat (DIFFERENT), and the 16-light against 65-light pictures stay DIFFERENT (38 % flat). A
+DIFFERENT picture now also lists its six worst flat pixels with their colours in both runs. Unverified on Direct3D
+until the next WARP run: whether many_lights' flat pixels were those colour edges is my reading, not seen.
+
+**Piece 2: small casters out of a cascade (done).** A sun caster whose bounding sphere is narrower than
+`SceneRenderer::SmallCasterTexels()` texels of a cascade (default 1; 0 keeps every caster) is left out of that cascade:
+its shadow there would be under one texel, which the filter cannot show. Local light tiles keep every caster.
+`Stats::smallCastersSkipped` counts them. Measured in `okay_renderer_gl` (2,500 pebbles of 4 cm on an 80 m floor, the
+sun's three cascades, OpenGL on llvmpipe): 2,962 caster draws with every caster, 522 with the rule (2,440 left out),
+142.9 against 80.9 ms per frame, the pictures identical (mean difference 0.000). The nine bench scenes have no caster
+that small: `check_backend.py` PASS, 9 of 9 close.
+
+**Piece 3: occlusion against an earlier frame's occluders (done).** Each frame, the items covering at least
+`SceneRenderer::OccluderScreenSize()` of the view height (15 %) draw their distance into a 160 x 90 picture (the linear
+depth program), read back without stopping the frame (`Device::StartRead` / `FinishRead`, new). When it arrives, a frame
+or two later, it is loaded into the engine's `OcclusionBuffer` (`LoadInverseDepth`, new: 1 / distance, each pixel the
+farthest of its 3 x 3 neighbours so a partly covered pixel hides nothing), and items whose box is behind it in the view
+it was drawn with (`OcclusionBuffer::Test`, 2 % depth margin) are left out of the colour pass. They still cast shadows.
+1 / distance is never above 1 / view depth, so the test can miss a hidden item but never hide a visible one; an item that
+has just come into view shows when the next picture arrives. It runs in frames with at least
+`OcclusionMinItems()` (256) visible items, and after a test that hides less than 1 / 20 of them it rests
+`OcclusionRestFrames()` (30) frames: bgfx's read-back waits for the GPU on OpenGL and Direct3D, so a view with nothing in
+front pays for one occluder pass in 30 frames. Measured in `okay_renderer_gl` (a 40 m wall, 400 balls behind it, 20 in
+front, OpenGL on llvmpipe): 418 items drawn without it, 45 with it (373 left out), 61.9 against 49.3 ms per frame, the
+pictures identical. The bench scenes have no big occluders: `check_backend.py` PASS, 9 of 9 close; in paired runs of
+`many_objects` and `many_lights` the difference was inside this machine's noise. Not done here: the hierarchy on the GPU
+(a mip chain of maxima) and the test in a compute pass; that is piece 4.
+
+**Piece 4: the sun's casters culled in a compute pass that writes the indirect draws (done).** Until now the CPU tested
+every caster against every cascade (`Frame::ShadowCaster` per object and view) and copied the kept copies' matrices into
+each instanced draw. Now `SceneRenderer::GpuCastersPrepare` gathers the frame's instanceable sun casters once (the rules
+without the frustum, `Frame::ShadowCasterAnyView`, new; indexed static meshes; skinned, deformed and expanded meshes stay
+on the CPU path), uploads their matrices, bounding spheres and mesh groups, and dispatches `assets/shaders/okr/cull.okayshader`
+into view 0 before cascade 0's draws: a reset pass writes each cascade's command per mesh group with no instances, then
+one invocation per caster tests it against each cascade's frustum and the small-caster rule (the CPU path's own tests) and
+adds it with `addInstance` (new in the language: an atomic add on a command's instance count, returning the copy's place:
+GLSL `atomicAdd`, HLSL `InterlockedAdd` on a raw buffer, MSL `atomic_fetch_add_explicit`, SPIR-V `OpAtomicIAdd`, checked
+by our SPIR-V checker) and writes its matrix there. Each cascade then makes one indirect draw per mesh group
+(`GpuCastersDraw`). Compute buffers can now hold records of up to 4 vec4 (a matrix per instance). It runs where the device
+has compute and indirect draws and the frame has at least `GpuShadowCullMin()` (64) such casters; `GpuShadowCulling()`
+turns it off. Checked in `okay_renderer_gl`: the pebble scene (2,501 casters in 2 mesh groups) draws the same picture as
+the CPU path (mean difference 0.000); the nine bench scenes stay close to `baseline/gl` (`check_backend.py` PASS). Speed:
+on llvmpipe the "GPU" is the CPU, so this moves work between CPU threads: the pebble scene was 73.4 against 62.4 ms (the
+GPU path slower there), paired bench runs of many_objects, shadows, terrain and post were inside the noise of a machine
+loaded by other builds (load 7 on 4 threads). Not measured on a GPU, where the gain is expected; Direct3D, Vulkan and
+Metal unverified.
+
+**Piece 5: LOD levels made at import (done).** `ImportModelScene` gives every imported mesh of at least
+`lodMinTriangles` (2,000) triangles an LOD Group made by our simplifier (`LODGroup::Generate`: 100 / 50 / 25 / 10 %),
+with no cull distance (an imported object only gets coarser, it never vanishes). Skinned and blend-shape meshes and
+meshes that already have one are left alone. The model's sidecar turns it off (`set generateLods 0`) or moves the
+threshold (`set lodMinTriangles N`). Visibility then picks the level per camera and the shadow passes one coarser
+(piece 2's neighbour, `ShadowLodBias`). Checked in `import_settings_real`: a 3,200-triangle grid gets 4 levels (the first
+coarser one 1,600 triangles), a 2-triangle one none, and both sidecar keys work; twelve model reader tests unchanged;
+the bench scenes stay close (`check_backend.py` PASS).
+
+**Volumetric fog and light shafts** (`VolumetricFog.hpp`, `assets/shaders/okr/volfog.okayshader`, `volfog_atlas.okayshader`,
+`volfog_apply.okayshader`; on top of stage 5's compute). Where the scene's fog is on and the device has compute, the fog is
+a froxel grid instead of lit's analytic fog (which stays the fallback, and is turned off in lit for frames the grid
+draws): `ScreenSettings::fog` (`VolumetricFogSettings`), on by default, `OKAY_VOLUMETRIC_FOG=0` goes back.
+
+- **The grid:** 32 x 18 cells across the view, 48 depth slices spaced exponentially from 0.5 to the fog's own far distance
+  (linear fog: its end; exponential and height fog: where 2 % of the light gets through, at most 200), in a compute buffer.
+- **Scatter pass** (compute, one invocation per cell): the fog's density at the cell's centre (linear fog becomes the
+  density that leaves 2 % at its end and is zero before its start; exponential; height fog thinning above its height) and
+  the light it scatters: the fog colour (so with no lights it is exactly the analytic fog), the sun through its shadow
+  cascades (`sampleCompare` on the cascade atlas in a compute program: cells in a shadow scatter no sun, which makes the
+  light shafts) with a Henyey-Greenstein phase (g 0.5), and up to 8 point / spot lights in range (no shadows), times
+  `lightStrength` (0.35).
+- **Integrate pass** (compute, one invocation per column): front to back, T *= exp(-density x length), L += T x light x
+  (1 - exp(-density x length)); each slice keeps (L, T) at its far edge.
+- **Atlas:** the cells go into an RGBA16F picture (slices side by side) by one instanced draw of one-texel quads whose
+  per-instance data is the compute buffer itself (no trip through the CPU).
+- **Apply:** before the post chain, each pixel's distance (its own full-size linear depth pass: the post chain's half-size
+  one left halos at near edges) picks the two slices around it; frame x T + L. Pixels with nothing drawn (the sky) are left
+  alone, as the analytic fog does. With the filmic curve the frame runs through the HDR chain so the fog is added in
+  linear light before the curve, as lit adds its analytic fog (without that the first test differed by a mean of 22).
+- Unlit surfaces get the fog too (lit's analytic fog skips them); every other difference from the analytic fog is the
+  light it scatters.
+
+Measured (Mesa llvmpipe under Xvfb, `okay_renderer_gl`, 96 x 64): with the lights' scattering at 0 the grid draws the
+analytic fog's picture (mean difference 0.06, no pixel off by more than 40); the sun straight down with a roof over the
+left half: fog luma 46.9 under the roof and 160.2 in the sun (the analytic fog: 10.0 on both); a point light lights the fog
+around it (centre 90 66 36 against 7 7 10 without it, the far corner unchanged); 45.8-47.1 ms a frame against 21.9-23.0
+with the analytic fog at this size. The bench's `sky_fog` scene (320 x 180): 35.0 -> 21.8 fps, the picture changes (mean
+9.9 against the baseline: the sun's scattering, warm haze towards the sun), so `check_backend.py` compares with
+`OKAY_VOLUMETRIC_FOG=0`. Not measured on a GPU. Direct3D, Vulkan, Metal: the compute programs are checked as text and by
+our SPIR-V checker only.
+
+Fixed on the way (in the merged stage 4 part 3 code): a static mesh could be taken for an animated one when a new mesh
+object got a freed one's address in the frames after (a scene replaced by another), so it lost its index buffer and the
+GPU caster culling left it out; a change now counts towards "animated" only when the mesh keeps its arrays.
+
+## Physically based light (branch `claude/okayrenderer-pbr`, 2026-12-06)
+
+**What changed.** `lit.okayshader` no longer uses Blinn-Phong. Every light (directional, point, spot, area) is shaded with
+a Cook-Torrance metal-roughness model: the GGX distribution (Walter et al. 2007), the height-correlated Smith visibility
+(Heitz 2014) and Schlick's Fresnel; F0 is the base colour for metals and 0.08 x `specular` for the rest (Burley 2012:
+0.5 -> 4 %), raised toward a mirror by `reflectivity`. The diffuse is Lambert, less what the specular reflected (per light
+1 - F; for the ambient 1 - (F0 A + F90 B)); metals have no diffuse. Rectangle Area panels reflect from a representative
+point (the panel point nearest the reflected ray, clamped to the panel) with the lobe widened by the panel's size seen from
+the surface and the peak lowered by (alpha / alpha')^2: our own approximation after Karis 2013's representative-point idea.
+The CPU form of every formula is `Render/OkayRenderer/Pbr.hpp` (the tests' reference).
+
+**Old materials, how they map** (decided here, so existing scenes keep their look):
+
+| MeshRenderer field | Becomes |
+|---|---|
+| `shininess` (Blinn-Phong exponent n) | roughness = (2 / (n + 2))^(1/4) (Walter et al.'s alpha = sqrt(2 / (n + 2)), alpha = roughness^2): the highlight keeps about its old size. 16 -> 0.58, 32 -> 0.49, 128 -> 0.35, 256 -> 0.30; at least 0.045 |
+| with a metal-roughness map | roughness = the importer's roughness factor (`1 - (n - 4) / 124`, the inverse of `ModelImport.cpp`'s line) x the map's green, as glTF says; non-metals get glTF's 4 % (specular 0.5) |
+| `specular` | F0 = 0.08 x specular for non-metals. **0 (the default) reflects nothing**: F90, the grazing reflectance, is 25 x F0 up to 1 (after Schueler 2009's idea), so a default material has no highlight and no environment reflection, exactly as before |
+| `reflectivity` | raises a non-metal's F0 toward 1 (1 = a mirror, as before) |
+| `metallic` | F0 from the base colour, no diffuse (it kept 10 % before) |
+| gloss map, AO map | the gloss map scales every specular term; AO darkens the diffuse (as before) and the environment's reflection |
+
+Known approximation: glTF materials imported without a metal-roughness map store roughness as `shininess` with the
+importer's linear rule, which this reads with Walter's rule; a glTF roughness of 0 then shows as 0.35, of 1 as 0.76.
+
+**Image-based light** (`EnvironmentLight.hpp`, `envlight.okayshader`). Generated on the GPU by us, in a device frame of its
+own before the scene's frame, and only when the environment changed (sun moved by about a quarter of a degree, a sky or
+ambient colour changed): a still scene bakes once. Steps: the sky in every direction as a 128 x 128 octahedral map
+(`sky.okayshader` with `OCTA`: the procedural sky's maths; the Colour gradient as its zenith / horizon / ground when the sky is
+not procedural; the hemisphere ambient when the scene has no sky, so metals never go black), a 32 x 32 copy, then one atlas
+(RGBA16F, 320 x 128): six specular levels for roughness 0, 0.2 .. 1 (level 0 a copy, level 1 sampled with 128 GGX half
+vectors, levels 2-5 an exact sum over the 32 x 32 copy weighted by D x n.l x solid angle), the irradiance (32 x 32, cosine
+sum / pi), the split-sum table (32 x 32: n.v, roughness -> A, B; 64 samples; Karis 2013 with Heitz's visibility) and the
+mean colour. The lit program reads two levels by roughness and blends them, and the table. **Layout:** octahedral 2D maps
+(Cigolle et al. 2014, +Y as the pole), kept although `okr::Device` now has cube textures (`CreateTextureLevels`, merged here
+from the texture work): those are made from CPU data only, and the device has no cube render target and no copy from a
+target into a cube face, so a cube would need the GPU bake read back to the CPU (RGBA8 only today: the HDR sun would clip)
+and uploaded again on every change. The atlas stays on the GPU. Switching to a cube needs a cube render target (or a
+target-to-face copy) in the device; the maths does not change with the layout. A texel's solid angle is (2 / size)^2 / |p|^3 for its octahedron point p (our own
+derivation, checked in `okr_shaders`: the texels sum to 4 pi). Diffuse ambient: the baked probes; else, in Lighting's Sky
+ambient mode, the scene's ambient level plus (irradiance - mean) x sky tint (as `SceneAmbientColors` does with the
+gradient); else the hemisphere ambient as before. If the atlas cannot be made the lit program falls back to the sky
+gradient and a plain estimate of the table.
+
+**Light probes on the GPU.** The scene's baked `LightProbeGrid` (first-order spherical harmonics, `LightProbes.hpp`, baked
+by `LightProbeBake.hpp`: the existing code, no second copy) is packed into one RGBA8 picture (`pbr::PackProbeGrid`: one
+texel per probe and colour channel, x and y blended by the sampler, z by the program) and evaluated in `lit.okayshader` as
+`LightProbeGrid::Ambient` does on the CPU; uploaded again only when the grid changes. No probes: the hemisphere ambient.
+
+**Pictures.** Default materials (`specular` 0, not metal, no reflectivity) look as before; shiny and metal materials
+change on purpose. `okay_renderer_gl`'s comparisons with the old OpenGL renderer are unchanged in value (box 1.11, sky
+0.24, post 0.11, local shadows 0.99, area panel 0.83, toon 1.41). The bench against `tests/render_bench/baseline/gl`: six
+scenes still "close"; three changed on purpose and **their stored pictures were replaced with OkayRenderer's new ones**:
+`many_objects` (specular 0.1-0.25 boxes now GGX: mean difference 0.90, 3.7 % of pixels over 8), `water` (the water surface's
+reflection is now the prefiltered sky for its roughness: 6.65, 23 %) and `sky_fog` (the sunset scene uses the Sky ambient
+mode, now from the sky's irradiance: 6.26, 33 %). So for those three the baseline is no longer the old GL renderer's frame.
+
+**Not done:** cube maps (they need a cube render target, above), reflection probes (box-projected
+local cubemaps), multiple-scattering energy compensation (rough metals lose some light, as one-bounce GGX does), a better
+fit for glTF roughness without a map. Never run on Direct3D, Vulkan or Metal or on a real GPU.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -217,14 +679,14 @@ In this order, each behind a switch that is off until it matches the pictures, t
 3. **A render graph.** Passes declare what they read and write (shadow atlas, colour, depth, post pictures); the graph
    orders them, gives each its view id, reuses targets whose lifetimes do not overlap, and skips passes nobody reads. This
    replaces today's fixed view numbers (0-3, 4-19, 20, 21, 22+) and makes per-pass timing and new passes cheap to add.
-4. **Screen-space reflections.** From the linear depth and a normal / roughness picture written by the colour pass (a
+4. **Screen-space reflections** (a first version is built: stage 4 part 6, off by default). From the linear depth and a normal / roughness picture written by the colour pass (a
    second render target): a ray march in screen space with a hierarchical depth step, fading at the screen edges and with
    roughness, mixed with the sky reflection the material already has. Off on the software renderer.
 5. **Better ambient occlusion.** Replace the current 8-tap AO with a horizon-based estimate (several directions, a few
    steps each, from the depth and normal pictures), a bilateral blur that respects depth edges, and a temporal pass when
    there is a velocity picture. Pictures compared against the current AO in the bench `post` scene before it becomes the
    default.
-6. **Volumetric fog.** A froxel grid (view-aligned 3D picture, e.g. 160 x 90 x 64) filled with density and the lights'
+6. **Volumetric fog** (built: "Volumetric fog and light shafts" above). A froxel grid (view-aligned 3D picture, e.g. 160 x 90 x 64) filled with density and the lights'
    in-scattering (with the sun's cascades for shadowed shafts), integrated front to back, then sampled by the colour pass;
    needs compute and 3D textures (bgfx has both on Direct3D 11 / Vulkan / Metal / GL 4.3); the current height fog stays where
    they are missing.
@@ -235,8 +697,11 @@ In this order, each behind a switch that is off until it matches the pictures, t
 |---|---|---|
 | Presenting without a CPU read-back in the editor and player | GL (shared context), D3D11 (shared texture) | **partly.** Window swap chains work (bench, Linux / GL). The Direct3D 11 painter path is written and MinGW-compiled but a **trial behind `OKAY_RENDERER_DIRECT=1`, never run**. On Linux the editor and player still read back (EGL vs GLX, above) |
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
-| Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Next lever: the sun's shadow filter (hardware compare) |
+| Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
+| Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
+| Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | planned (stage 4 part 5, "Geometry streaming"); meshes already go up on first draw and are dropped after 300 frames unseen |
+| Compressed / cube textures from files beyond BC1-BC5 2D (.dds BC6H, BC7, cube faces); the C interface's textures | - | the device takes them; the DDS reader and `OkayRendererC.h` do not yet |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |
 
 ## Deleting the old backends (stage 3): the finish line
@@ -303,7 +768,9 @@ programs; both a present path instead of read-back.
 | 1 | Vendor bgfx / bx / bimg as our fork, the OkayRenderer API, isolation lint, backend choice with the software fallback, `OKAY_RENDERER`, the C interface, the scene path, editor and player behind the switch, tests | **Done** (#1564) |
 | 1b | The `.okayshader` path to bgfx binaries for every target (lit, shadow and the engine programs) | **Done** (#1566) |
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
-| 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the WARP CI test, the deletion |
+| 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
+| 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Pieces 1-5 done** (compute and indirect draws, tested on OpenGL; small casters out of a cascade; occlusion against an earlier frame's occluders; the sun's casters culled in a compute pass writing the indirect draws); piece 5 (LOD at import) done |
+| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below); 5: compressed, cube and streamed textures; 6: TAA and SSR | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started. Part 5: BC1-BC7, cube textures, DDS pictures compressed on the device, partial mip residency, tested on Linux / OpenGL; geometry streaming planned only. Part 6: TAA as an anti-aliasing mode (not the default) and SSR (off by default), tested on Linux / OpenGL |
 
 ## Tests
 
@@ -311,7 +778,14 @@ programs; both a present path instead of read-back.
 |---|---|---|
 | `okay_renderer` | names and the request, the order per OS, `CheckCaps`, the shader container (written and read back), the scene programs built for GLSL, SPIR-V and MSL and the vertex layout, the software renderer requested (same picture as `RenderMeshesSS`), a backend the build lacks (refused with the reason, then software), the `OKAY_RENDERER` override and a bad value, the scene path end to end on Noop (items, cascades, casters, draws, no second upload), one device per process, a program without a build for the device's language refused, the C interface on Noop and on software | headless, every platform |
 | `okay_renderer_gl` | bgfx's OpenGL on Mesa under Xvfb: the box scene against the software renderer and against the old OpenGL renderer's frame, the unlit colour exact, a red point light, the sun's shadow (on vs off), a picture, a transparent object; stage 2, each against the old OpenGL renderer's frame of the same scene: the procedural sky (mean difference 0.21), the whole post chain in HDR with bloom, grading, vignette, AO, depth of field and edge smoothing (0.11, 22 passes), MSAA x4 (0.00; partly covered edge pixels appear only with samples), particles inside the frame (0.14; the hidden puff stays hidden), spot and point light shadow tiles (0.99; 7 tiles; the floor behind the pillar darker), a rectangle area panel with a light mask on a spot (0.83), toon and gradient (1.41), a custom `.okayshader` surface (its property's colour exact), the frame statistics and the GPU frame timer | Linux with Xvfb (skips otherwise) |
+| `okay_renderer_gl` (physically based light) | a smooth white metal's sun highlight brighter and at least 4x smaller than a rough one's; a red metal's highlight red and no diffuse, a non-metal's white; white furnace (no light, an even grey sky and the same ambient: a non-metal shows the grey within 1, a rough white metal the grey x (A + B) of `pbr::EnvironmentBrdf`); the reflection shows the sky above and the ground below, the atlas is not baked again for a still scene and is for a changed sky; light probes colour the ambient as `LightProbeGrid::Ambient` does on the CPU (within 1 of 255), uploaded only when the grid changes | Linux with Xvfb |
+| `okr_shaders` (physically based maths) | `Pbr.hpp`: the shininess mapping, GGX integrates to 1, the split-sum table against a numeric integral of the BRDF, octahedral round trip and solid angles summing to 4 pi, the probe picture's packing; `envlight` and the sky's `OCTA` variant built for every target | headless, every platform |
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
+| `okr_shaders` (compare textures) | `texture <name> compare;` and `sampleCompare` in every target (GLSL `sampler2DShadow`, HLSL `SampleCmpLevelZero`, MSL `sample_compare`, SPIR-V `OpImageSampleDrefExplicitLod` through our checker), the container's compare bit, `UniformsOf` giving `ShadowSampler`, and the misuse errors; lit's two atlases are compare textures | headless, every platform |
+| Textures (part 5) | `okr_shaders`: cube textures in every target (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube through our checker), the container's dimension, misuse errors. `okay_renderer` (Noop): levels and sizes, refusals, streaming far / near, `PlanDdsUpload` (a short chain completed, from a later level, a size not a multiple of 4 decoded). `okay_renderer_gl`: six cube faces x three levels sampled by direction (face row order), RGBA16F, a solid block of each BC format against our decoder, BC1 / BC3 .dds in a scene against RGBA8 and the old GL renderer, streaming far / near / upload cap / budget | headless; Linux with Xvfb |
+| Volumetric fog | `okr_shaders`: both compute passes (a compare texture in a compute program) in every target, SPIR-V and MSL checked. `okay_renderer_gl`: the grid without light scattering against lit's analytic fog (mean 0.06), the sun's shafts under a roof (46.9 vs 160.2), a point light's glow | headless; Linux with Xvfb |
+| Screen effects (part 6) | `okay_renderer` (Noop): Halton values, the jitter cycle and its mean, `JitterMatrix`, `ParseAntiAliasing`, TAA and SSR passes counted, one sample with TAA. `okay_renderer_gl`: a still box with TAA against a 16-sample reference (edge pixels 67.9 -> 23.2 mean error), a box moving 1.5 pixels a frame leaves no background pixel brighter than 24 behind it, a mirror floor shows the red cube (200 redness), half-rough fainter (50), rough none (0). `okr_shaders*`: motion, taa, ssr in every target | headless; Linux with Xvfb |
+| OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)
 

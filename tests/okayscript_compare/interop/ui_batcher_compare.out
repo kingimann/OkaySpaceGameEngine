@@ -1,0 +1,3 @@
+draw calls: 80000; backend calls: 34615 (Geometry: 14184 with 1373040 vertices, uploads: 4285 of a grown page: 145, of a 4096 page: 111, own textures: 1477, clips: 5227)
+batch rounds: 500 compared, 0 differ
+identical

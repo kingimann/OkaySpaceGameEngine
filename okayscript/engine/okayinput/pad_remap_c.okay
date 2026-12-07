@@ -1,0 +1,41 @@
+module engine.okayinput.pad_remap_c
+import engine.okayinput.pad_remap as pr
+
+// The C interface of pad_remap.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The structs
+// have the C layouts the comments in pad_remap.okay give.
+//   V2    okay_input_pad_process_stick(V2 raw, StickSettings s)
+//   float okay_input_pad_process_trigger(float raw, TriggerSettings s)
+//   bool  okay_input_pad_has_outputs(const Entry* e, uint64_t layerCount)
+//   void  okay_input_pad_remap_controls(const Entry* e, Frame raw, Frame* out)
+//   void  okay_input_pad_process_remapped(const Entry* e, const Layer* layers, uint64_t n, const PadSettings* player,
+//                                         Frame raw, Frame* out)
+//   void  okay_input_pad_process_with_outputs(const Entry* e, const Layer* layers, uint64_t n,
+//                                             const PadSettings* player, Frame raw, float dt, Emit* out)
+//   V2    okay_input_pad_pointer_apply(Pointer* p, V2 system, V2 move, float w, float h)
+// Our own code.
+
+function HasOutputs(ref pr.Entry e, unsigned long layerCount) -> bool { return pr.HasOutputs(e, layerCount) }
+function RemapControls(ref pr.Entry e, pr.Frame raw, ref pr.Frame out) { out = pr.RemapControls(e, raw) }
+function ProcessRemapped(ref pr.Entry e, pr.Layer[] layers, ref pr.PadSettings player, pr.Frame raw, ref pr.Frame out) {
+    out = pr.ProcessRemapped(e, layers, player, raw)
+}
+function ProcessWithOutputs(ref pr.Entry e, pr.Layer[] layers, ref pr.PadSettings player, pr.Frame raw, float dt,
+                            ref pr.Emit out) {
+    out = pr.ProcessWithOutputs(e, layers, player, raw, dt)
+}
+
+function ProcessStick(pr.V2 raw, pr.StickSettings s) -> pr.V2 { return pr.ProcessStick(raw, s) }
+function ProcessTrigger(float raw, pr.TriggerSettings s) -> float { return pr.ProcessTrigger(raw, s) }
+function PointerApply(ref pr.Pointer p, pr.V2 system, pr.V2 move, float w, float h) -> pr.V2 {
+    return pr.PointerApply(ref p, system, move, w, h)
+}
+
+export "C" "okay_input_pad_" {
+    process_stick = ProcessStick
+    process_trigger = ProcessTrigger
+    has_outputs = HasOutputs
+    remap_controls = RemapControls
+    process_remapped = ProcessRemapped
+    process_with_outputs = ProcessWithOutputs
+    pointer_apply = PointerApply
+}

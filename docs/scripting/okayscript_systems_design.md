@@ -7699,6 +7699,64 @@ Format specification (the .tls section, the TLS directory, IMAGE_REL_AMD64_SECRE
 pages, the Intel SDM vol. 2 encodings. Our own code; no code from GCC, LLVM, glibc, musl, MinGW's runtime or any other
 project. **Possible IP conflicts:** none found.
 
+## 97. OkayInput port: gestures, pad remapping and timing (2026-12-07)
+
+The first step of the OkayInput row (`docs/status/okayscript_migration.md`): parts of `okayinput/` that read no device
+and call no OS, ported and compared with the C++; not switched on in `okay_input`. Three modules in
+`okayscript/engine/okayinput/`, each with a `*_c.okay` C interface (an `export "C"` list of small local wrappers: a list
+may only name its own module's functions, OS2180):
+
+- **`gestures.okay`** (`engine.okayinput.gestures`): all of `GestureRecognizer.cpp` (tap, double tap, long press, swipe
+  and its direction, pinch, two-finger rotate; the eight-finger cap, the setting fallbacks, the double-precision times
+  and their float casts in the C++'s order), the name side of `Gestures.cpp` (`Fold`, `NameIndex`, `NameKey`,
+  `NameLabel`, `Matches`) and `TouchMath.hpp` (`FlingTrack`, `FlingStep`, `TouchTargetReach`). The recogniser is a
+  handle for C; an event's direction name is a number (none, up, down, left, right).
+- **`pad_remap.okay`**: Input's stick and trigger model (`Input::ProcessStick`, `ProcessTrigger` with `Ramp`, `Curve`,
+  `Clamp01` of `Input.cpp`) and a remapping block applied to a frame (`PadRemap.cpp`: `RemapControls`,
+  `ProcessRemapped`, `ProcessWithOutputs` with its layers, keys and mouse buttons, stick keys and stick mouse;
+  `PadRemapEntry::HasOutputs`; `PadPointer::Apply`). A block crosses as plain structs (`Entry`, `Layer`: the
+  processing fields without the device line and names, C layout); the C++ keeps the file format, the device match and
+  the active profiles.
+- **`timing.okay`**: `InputBuffer` and `CoyoteTime` (`InputBuffer.hpp`), on the caller's state structs.
+
+**Floats.** Three C library calls in the C++: `atan2f` (the twist angle), `expf` (the fling's slowing) and `powf` (the
+response curve). okay.math's float versions are correctly rounded; glibc's are sometimes one unit in the last place off
+(first run: 11 of 60,000 curve calls, 17 of 40,000 fling steps, and twists that drifted by it in 10,002 of 119,707
+recogniser calls). The tests therefore compute those three on the C++ side in double and round once, on every platform
+(what physics_collide_compare does on Windows); the engine's C++ with the C library's float functions can differ from
+the port in that last bit. A NaN made from two infinities in `FlingTrack` comes out with the other sign bit (the C++
+`ffc00000`, the port `7fc00000`); the fling check takes any NaN as equal to any NaN there.
+
+**Results** (`tests/okayscript_compare/interop/okayinput_gestures_compare.cpp`, `okayinput_pad_remap_compare.cpp`,
+`okayinput_timing_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`): 119,943 recogniser calls over 3,000
+random touch streams (14,266 gestures: 1,533 taps, 418 double taps, 1,644 long presses, 1,760 swipes, 4,599 pinches,
+4,312 rotates; exact edge times, up to ten fingers, cancels, drops, resets, odd settings), 20,408 gesture names, 40,000
+finger-maths cases; 60,000 stick and trigger calls, 120,000 frames through random blocks (39,736 with outputs, 20,080
+in a layer), 60,000 pointer frames; 360,000 buffer and coyote calls. 0 differences, every float the same bits. Run as
+linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; the linux-arm64 objects build.
+
+**Planted bugs.** 8 one-line changes (`<=` made `<`, a separator dropped from the name fold, the finger cap, the
+double-tap gap, "past half", the layer number, a stick-key threshold, the stall cap): 7 caught. The one missed is
+equivalent (`dt > 0.25` made `>=`: at exactly 0.25 both give the same step). The first version of the tests missed the
+`<=` edges; exact setting times and exact half pulls were added to the inputs and they are caught now.
+
+**Speed** (default level, each call through the C boundary against the C++): a gesture sample 3.9x the C++ time, a
+remapped frame 2.5x. Not tuned.
+
+**Language gaps found.** None blocked the port. (1) An `export "C"` list names only its own module's functions, so each
+`*_c.okay` has one-line wrappers. (2) A struct field with no starting value must be named in every literal (OS2010), so
+the recogniser's state fields all carry starting values.
+
+**Not done.** `ActionSet` and `InputActions` (bindings and action evaluation, about 1,950 lines of C++ with string
+keys), the remap file (`ParsePadRemap`, `WritePadRemap`), `PadProfiles`, `RemapModel`, `ControllerMapping`, the
+recorder's encoding (`InputRecorder.cpp`), `VirtualOutput`'s pure logic; then switches in `okay_input` as the engine's
+Input row has. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`okayinput/src/GestureRecognizer.cpp`, `Gestures.cpp`, `Input.cpp`, `PadRemap.cpp`,
+`okayinput/include/okay/Input/TouchMath.hpp`, `InputBuffer.hpp`), itself written from plain physics (exponential decay)
+and the platforms' public touch-target guidance named in `TouchMath.hpp`. Our own code; no other project's code.
+**Possible IP conflicts:** none found.
+
 ## 98. Two `ref`s to different parts of one value (2026-12-07)
 
 Ported engine code copied values out and back because the checker treated a lent place as its whole variable: in
@@ -7828,3 +7886,89 @@ argument is worked out. It was so before this section; closing it needs the same
 and the ports should be checked against it first.
 
 Written from our own checker; general compiler ideas only. **Possible IP conflicts:** none found.
+
+**The Game UI port's other two findings (section 99), fixed with this.** The `switch` in `RingStep` that crashed
+through the export list: not the switch itself but x86-64's frame (OkayCodegen `x64/select.cpp`, slotCount), which
+gave a slot only to values seen in integer operands; the float parameter `t`, seen only as a call's float argument,
+had none, so its spill before the call wrote over the saved rbx, and the C wrapper then read through a float's bits.
+The jump table only made the function small enough for the two to meet. Slots now come from the register homes and
+the float parameters, as on ARM64 (test: interop/float_param_spill, which crashed before). `fo.First(...)` through an
+alias was the query-step read of 98.3, already fixed there; a chain on such a function's result
+(`s.First(6).Keep(..)`) is now a query too (test: run/module_alias_names). The port's original `switch`, `First` and
+`Last` compiled and compared with ui_focus_compare: the same output as the C++.
+
+## 99. Game UI port, step 1: focus, frame transforms, the keyboard lift, inventory hit tests, batching (2026-12-07)
+
+The first step of the Game UI row (`docs/status/okayscript_migration.md`): the pure logic of `engine/src/UI/`, ported
+and compared with the C++ bit for bit; not switched on in the engine (the C++ stays the engine's code). Five modules in
+`okayscript/engine/ui/`, each with a `*_c.okay` C interface:
+
+- **`focus.okay`**: all of `FocusGraph.cpp` (nodes, links, traps, tab and reading orders, directional moves with the
+  three wrap modes, FocusScore) and the pure parts of `UIFocus.cpp` (which device moved focus and so whether the ring
+  shows, the manual pulse clock, the pulse alpha, the accessibility rules applied to a ring style). `std::stable_sort`
+  is an insertion sort, which gives the same order for any strict weak order. ResolveUIFocusStyle's theme lookup (a
+  walk of GameObjects) stays C++; the port takes the theme's style as input.
+- **`frame_transform.okay`**: all of `UIFrameTransform.cpp`. The scene facts it reads (each widget's resolved rect, its
+  UIFrame's rotation, scale and pivot, its UI parent) come in as a slice of `Frame` records with the parent as an index.
+- **`layout.okay`**: `UIKeyboardLift` from `UILayoutUpdate.cpp`; the rest of that file walks the scene.
+- **`inventory_input.okay`**: the hit tests of `InventoryInput.cpp` (HotbarLayout, ChestLayout and CraftingLayout's slot
+  positions and picks). The layout builders and the mouse and drag handlers read components, Input and InventoryOps
+  and wait for the scene's C boundary (note 92).
+- **`batcher.okay`**: the batching decisions of `UIBatcher.cpp`'s BatchPainter: every draw call into quads (rects,
+  outlines, Bresenham runs for lines, points, image copies turned and flipped, raw triangles), shelf packing on the
+  atlas pages with doubling up to 4096, when the pending triangles are handed over, and the backend's clip. Instead of
+  calling a backend it writes a list of events. Not ported: pass-through mode, font atlases, LoadTextureSized and the
+  path cache (the caller keeps the entry), the pixel copies.
+
+**Tests** (`tests/okayscript_compare/interop/ui_*_compare.cpp`). The engine's own `.cpp` files are compiled into each
+test unchanged. Three tricks keep the rest of the engine out: `FocusGraph.cpp` and `UIBatcher.cpp` need almost nothing
+(the batcher test gives a recording backend and stubs `Image::Load` and `UIDownscaleImage`; the focus test holds the
+accessibility settings); `UIFrameTransform.cpp` is included after macros rename `GameObject`, `GetUIScreenRect` and
+`OwningUIParent` to a table of random test widgets; `UILayoutUpdate.cpp` and `InventoryInput.cpp` are linked with one
+section per function and `--gc-sections`, so their uncalled scene code and its missing symbols are dropped. That works
+with the GNU linker on ELF only, and four of the tests need okayinput's headers (`.cxxflags`, which the MinGW run does
+not read), so only the batcher test is in the windows-x64 run; the windows-x64 code of all five runs through the
+stand-ins.
+
+**Results**, 0 differences each, every float the same bits (a NaN only as a NaN: its sign is not the source's choice):
+focus: 300 random graphs, 36,000 calls of 11 kinds (adds with new, automatic and repeated ids on grids so rows tie,
+removes, enabling, links, traps pushed and popped, focus set and moved with random wrap options), 4,800 whole-graph
+checks (nodes, candidates, both orders, First, Last and 330,726 moves from every node in six directions); 50,000
+FocusScores with NaN, infinities and -0; 20,000 accessibility settings; 50,000 pulses; 20,000 UIFocus calls. Frames:
+44,692 widgets in 6,000 random forests (loops back to an ancestor, missing rects, NaN, infinite, zero and negative
+rotations, scales and pivots), their maps and corners and 268,152 screen points, and 60,000 sets of Mul, RotateScale
+and Invert. Keyboard lift: 200,000 fields. Inventory hit tests: 60,000 layouts and 1,800,000 points. Batcher: 500
+random sequences (80,000 draw calls), 34,615 backend calls with 1,373,040 vertices, page 1 grown 145 times and to 4096
+in 111 uploads, 1,477 own textures, 5,227 clips. Run as linux-x64 objects, as a shared library and as windows-x64 code
+through the stand-ins; linux-arm64 objects built. The batcher program also links with MinGW as a windows-x64
+program and passes `check_pe --linked`; it was not run (no Windows here).
+
+**Speed** (`--release` objects, each call through the C boundary against the C++ compiled into the test, best of 5, a
+shared and loaded machine): a focus move on a 48-node grid 1.85x the C++ time, a screen point into a widget under 8
+turned frames 1.45x, a filled rect into the batch 6.2x (each vertex is a 20-byte struct pushed onto a `List` one at a
+time, against the C++'s one `resize` and four stores; a `List` reserve-and-write path would be the fix). So this
+port is a proof of the same results, not a replacement yet.
+
+**glibc's sinf and cosf are not correctly rounded.** okay.math's float `Sin` and `Cos` are; glibc's differed in the last
+bit on 25,837 of 2,000,000 probed angles (degrees times pi/180, up to a million degrees), so the first runs of the
+frame, batcher and pulse comparisons differed by one or two units in the last place (2,748 of 60,000 rotations). The
+tests now compile the engine's code with `sin` and `cos` of a float computed in double and rounded once (equal to
+okay.math's on all 2,000,000), as the physics test already did on Windows (note 95). The engine itself keeps the C
+library's, so an engine switched to this port would turn UI frames by up to an ulp differently; nothing visible.
+
+**Language findings.** (1) OS2049 three times: a `List` push cannot read the same struct in its arguments
+(`g.traps.Push(Trap { restore = g.focus })`, `b.outVerts.Push(b.v[k])`); a local first. (2) A function named `First`
+or `Last` in a module could not be called as `fo.First(...)` from another module ("`fo` is a module, not a value",
+OS2001); renamed `FirstNode` and `LastNode`. (3) A `switch` on module constants with `default: return` in `RingStep`
+crashed (SIGSEGV inside the function) when called through the export list; a small program with the same shape did
+not crash, so it is not reduced yet; written as `if`/`else if`. The compiler was not changed.
+
+**Not done.** UILayoutUpdate's scene walk and UIKeyboardAvoid, ResolveUIFocusStyle's theme lookup, InventoryInput's
+layout builders and handlers, the batcher's font atlases and pass-through mode, and the drawing files (`UIRenderer.cpp`,
+`UIScenePass.cpp`, `UIGameHudDraw.cpp`, `UIAppPartsDraw.cpp`, `UIWidgetsMoreDraw.cpp`, `UIImageScale.cpp`), which call
+the renderer and stay C++. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/src/UI/`), itself written from the W3C's descriptions of sequential focus
+navigation and tabindex, textbook 2D affine maps, the platforms' documented keyboard behaviour (Android's adjustPan),
+SDL's documented drawing rules and Bresenham (1965). No other engine's or UI library's code was read. Our own code.
+Possible IP conflicts: none found.

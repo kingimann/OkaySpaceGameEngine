@@ -1,0 +1,42 @@
+module inventory_input_c
+import engine.ui.inventory_input as ii
+
+// The C interface of inventory_input.okay (an `export "C"` list), as the other ports' `*_c.okay`. Hotbar is ii.Hotbar
+// (56 bytes), Chest ii.Chest (108 bytes), Crafting ii.Crafting (24 bytes).
+//   float   okay_ui_inv_row_y(const Hotbar* l, int32_t row)
+//   void    okay_ui_inv_slot_xy(const Hotbar* l, int32_t idx, float* x, float* y)
+//   int32_t okay_ui_inv_pick(const Hotbar* l, float px, float py)
+//   void    okay_ui_inv_equip_xy(const Hotbar* l, int32_t i, float* x, float* y)
+//   int32_t okay_ui_inv_pick_equip(const Hotbar* l, float px, float py)
+//   void    okay_ui_inv_chest_slot_xy(const Chest* l, int32_t side, int32_t i, float* x, float* y)
+//   bool    okay_ui_inv_chest_pick(const Chest* l, float px, float py, int32_t* side, int32_t* idx)
+//   int32_t okay_ui_inv_hit_button(const Chest* l, float px, float py)
+//   float   okay_ui_inv_craft_row_y(const Crafting* l, int32_t i)
+//   int32_t okay_ui_inv_craft_pick(const Crafting* l, float x, float y)
+// Our own code.
+
+function RowY(ref ii.Hotbar l, int row) -> float { return ii.RowY(l, row) }
+function SlotXY(ref ii.Hotbar l, int idx, ref float x, ref float y) { ii.SlotXY(l, idx, ref x, ref y) }
+function Pick(ref ii.Hotbar l, float px, float py) -> int { return ii.Pick(l, px, py) }
+function EquipXY(ref ii.Hotbar l, int i, ref float x, ref float y) { ii.EquipXY(l, i, ref x, ref y) }
+function PickEquip(ref ii.Hotbar l, float px, float py) -> int { return ii.PickEquip(l, px, py) }
+function ChestSlotXY(ref ii.Chest l, int side, int i, ref float x, ref float y) { ii.ChestSlotXY(l, side, i, ref x, ref y) }
+function ChestPick(ref ii.Chest l, float px, float py, ref int side, ref int idx) -> bool {
+    return ii.ChestPick(l, px, py, ref side, ref idx)
+}
+function HitButton(ref ii.Chest l, float px, float py) -> int { return ii.HitButton(l, px, py) }
+function CraftRowY(ref ii.Crafting l, int i) -> float { return ii.CraftRowY(l, i) }
+function CraftPick(ref ii.Crafting l, float x, float y) -> int { return ii.CraftPick(l, x, y) }
+
+export "C" "okay_ui_inv_" {
+    row_y = RowY
+    slot_xy = SlotXY
+    pick = Pick
+    equip_xy = EquipXY
+    pick_equip = PickEquip
+    chest_slot_xy = ChestSlotXY
+    chest_pick = ChestPick
+    hit_button = HitButton
+    craft_row_y = CraftRowY
+    craft_pick = CraftPick
+}

@@ -1,0 +1,1048 @@
+module engine.physics.shape
+import okay.math
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+import engine.physics.dynamic_tree as dt
+
+// The physics core's convex shapes (engine/src/Physics/Core/Shape.cpp and Shape.hpp, okay::phys::Shape, HullData and
+// SortPolygon; the horizon of Horizon.hpp) in OkayScript, a comparative port (docs/status/okayscript_migration.md,
+// "Physics"; design note 95). Every shape is a core plus a radius in its own frame (long axis +Y): support points,
+// the feature (face, edge or point) facing a direction, world bounds, mass properties, outer and inner radius,
+// convex hulls built from points or taken from triangles, and the static triangle sources of a mesh shape (a triangle
+// list with its own dynamic tree, a height grid, either seen through a per-axis scale). Every function does the same float operations in the same
+// order as the C++; three places call a C library function there: SortPolygon's atan2f (only the order of the corners
+// depends on it) and the cylinder and cone caps' cosf and sinf (12 angles); okay.math's are correctly rounded, glibc's
+// can be 1 ulp off; tests/okayscript_compare/interop/physics_collide_compare.cpp found no difference from them. The
+// C++'s TriangleSource is an interface with three kinds; here MeshSource is one struct with a kind (a scaled source
+// over another scaled one, which the C++ allows, is not supported: the scale is one layer). The C++ stays the engine's code; nothing in the engine calls this yet. Its C interface is shape_c.okay.
+//
+// Written from our own C++, itself written from: support mappings (G. van den Bergen, J. Graphics Tools 4(2), 1999);
+// feature clipping (C. Ericson, "Real-Time Collision Detection", 8.3.4); mass properties of the closed-form solids
+// (textbook formulas) and of hulls by the covariance of tetrahedra (J. Blow and A. Binstock, 2004); hulls by the
+// incremental algorithm (de Berg et al., "Computational Geometry", ch. 11). No outside source. Our own code.
+
+public const int SPHERE = 0
+public const int BOX = 1
+public const int CAPSULE = 2
+public const int CYLINDER = 3
+public const int CONE = 4
+public const int HULL = 5
+public const int TRIANGLE = 6
+public const int PLANE = 7
+public const int MESH = 8
+
+const float PI = 3.14159265358979323846
+const int RIM_POINTS = 12      // a cylinder or cone cap is clipped as a 12-sided polygon
+const float FACE_COS = 0.995   // a face "faces" d when its normal is within about 5.7 degrees of d
+const float EDGE_SIN = 0.1     // an edge or the side of a round shape faces d within about 5.7 degrees
+public const unsigned long MAX_INPUT = 4096   // HullData::kMaxInput
+
+// One hull triangle; laid out as HullData::Tri (24 bytes): plane dot(n, x) == d.
+public struct HullTri {
+    public unsigned short a
+    public unsigned short b
+    public unsigned short c
+    public v3.Vec3 n
+    public float d
+}
+
+// HullData: the hull's corners and outward triangles, the solid's centroid and volume.
+public struct Hull {
+    public List<v3.Vec3> verts
+    public List<HullTri> tris
+    public v3.Vec3 centroid
+    public float volume
+}
+
+public struct Tri3 {
+    public v3.Vec3 a
+    public v3.Vec3 b
+    public v3.Vec3 c
+}
+
+public const int SOURCE_NONE = 0
+public const int SOURCE_TRIANGLES = 1   // TriMeshSource: a triangle list and its tree
+public const int SOURCE_GRID = 2        // HeightGridSource
+
+// A mesh shape's static triangles (okay::phys::TriangleSource): TriMeshSource or HeightGridSource, and with `scaled`
+// that source seen through ScaledTriangleSource's per-axis scale.
+public struct MeshSource {
+    public int kind
+    public List<Tri3> tris        // SOURCE_TRIANGLES
+    public dt.Tree tree
+    public int cols               // SOURCE_GRID: vertex (i, j) at (x0 + i cx, h[j cols + i], z0 + j cz)
+    public int rows
+    public float x0
+    public float z0
+    public float cx
+    public float cz
+    public List<float> h
+    public pm.Aabb bounds         // of the source itself
+    public bool scaled
+    public v3.Vec3 scale
+    public v3.Vec3 inv
+    public pm.Aabb scaledBounds
+}
+
+// okay::phys::Shape.
+public struct Shape {
+    public int kind
+    public v3.Vec3 halfExtents   // Box
+    public float radius          // Sphere, Capsule, Cylinder and Cone (base)
+    public float halfHeight      // Capsule (segment), Cylinder, Cone
+    public Hull hull             // Hull
+    public v3.Vec3[3] tri        // Triangle
+    public v3.Vec3 planeNormal   // Plane: the solid side is dot(n, x) <= planeOffset
+    public float planeOffset
+    public MeshSource mesh       // Mesh (static only)
+}
+
+// Up to 40 points: a feature, a clipped polygon (the C++'s V3 out[32] and bufA[40]).
+public struct Points {
+    public v3.Vec3[40] p
+}
+
+public function EmptyHull() -> Hull {
+    return Hull { verts = List<v3.Vec3>(), tris = List<HullTri>(), centroid = pm.Zero(), volume = 0.0 }
+}
+function ZeroBox() -> pm.Aabb { return pm.Aabb { lo = pm.Zero(), hi = pm.Zero() } }
+public function NoSource() -> MeshSource {
+    return MeshSource { kind = SOURCE_NONE, tris = List<Tri3>(), tree = dt.New(), cols = 0, rows = 0, x0 = 0.0, z0 = 0.0,
+                        cx = 0.0, cz = 0.0, h = List<float>(), bounds = ZeroBox(), scaled = false, scale = pm.Zero(),
+                        inv = pm.Zero(), scaledBounds = ZeroBox() }
+}
+function Base(int kind) -> Shape {
+    v3.Vec3 z = pm.Zero()
+    Shape s = Shape { kind = kind, halfExtents = pm.V(0.5, 0.5, 0.5), radius = 0.5, halfHeight = 0.5,
+                      hull = EmptyHull(), tri = [z, z, z], planeNormal = pm.V(0.0, 1.0, 0.0), planeOffset = 0.0,
+                      mesh = NoSource() }
+    return s
+}
+public function MeshShape(own MeshSource m) -> Shape {
+    Shape s = Base(MESH)
+    s.radius = 0.0
+    s.mesh = m
+    return s
+}
+
+// ---- triangle sources
+// TriMeshSource: the triangles and a tree of their boxes (margin 0, built once, in order).
+public function TriangleList(List<Tri3> tris) -> MeshSource {
+    MeshSource m = NoSource()
+    m.kind = SOURCE_TRIANGLES
+    m.tris = tris.Copy()
+    m.tree.margin = 0.0
+    m.bounds = pm.Aabb { lo = pm.V(1e30, 1e30, 1e30), hi = pm.V(-1e30, -1e30, -1e30) }
+    for (unsigned long i = 0; i < m.tris.Length(); i++) {
+        Tri3 t = m.tris[i]
+        pm.Aabb b = pm.Aabb { lo = pm.Min(pm.Min(t.a, t.b), t.c), hi = pm.Max(pm.Max(t.a, t.b), t.c) }
+        m.bounds = pm.Union(m.bounds, b)
+        dt.Create(ref m.tree, b, i)
+    }
+    if (m.tris.Length() == 0) { m.bounds = ZeroBox() }
+    return m
+}
+// HeightGridSource: at least 2 x 2 vertices, cells at least 1e-6 wide, missing heights 0, non-finite ones 0.
+public function HeightGrid(int cols, int rows, float x0, float z0, float cx, float cz, List<float> heights) -> MeshSource {
+    MeshSource m = NoSource()
+    m.kind = SOURCE_GRID
+    m.cols = if (cols < 2) 2 else cols
+    m.rows = if (rows < 2) 2 else rows
+    m.x0 = x0
+    m.z0 = z0
+    m.cx = pm.MaxF(cx, 0.000001)
+    m.cz = pm.MaxF(cz, 0.000001)
+    unsigned long n = (m.cols as unsigned long) * (m.rows as unsigned long)
+    float lo = 1e30
+    float hi = -1e30
+    for (unsigned long i = 0; i < n; i++) {
+        float v = if (i < heights.Length()) heights[i] else 0.0
+        if (!math.IsFinite(v)) { v = 0.0 }
+        m.h.Push(v)
+        lo = pm.MinF(lo, v)
+        hi = pm.MaxF(hi, v)
+    }
+    m.bounds = pm.Aabb { lo = pm.V(m.x0, lo, m.z0),
+                         hi = pm.V(m.x0 + ((m.cols - 1) as float) * m.cx, hi, m.z0 + ((m.rows - 1) as float) * m.cz) }
+    return m
+}
+// ScaledTriangleSource over `m`: each scale at least 1e-6 from zero.
+public function Scaled(own MeshSource m, v3.Vec3 scale) -> MeshSource {
+    MeshSource r = m
+    r.scaled = true
+    r.scale = scale
+    for k in 0..3 {
+        float sk = pm.Get(r.scale, k)
+        if (math.Abs(sk) < 0.000001) {
+            sk = if (sk < 0.0) -0.000001 else 0.000001
+            pm.Set(ref r.scale, k, sk)
+        }
+        pm.Set(ref r.inv, k, 1.0 / sk)
+    }
+    pm.Aabb b = if (r.kind == SOURCE_NONE) ZeroBox() else r.bounds
+    v3.Vec3 p = pm.Mul(b.lo, r.scale)
+    v3.Vec3 q = pm.Mul(b.hi, r.scale)
+    r.scaledBounds = pm.Aabb { lo = pm.Min(p, q), hi = pm.Max(p, q) }
+    return r
+}
+public function CopySource(MeshSource m) -> MeshSource {
+    return MeshSource { kind = m.kind, tris = m.tris.Copy(), tree = dt.Copy(m.tree), cols = m.cols, rows = m.rows,
+                        x0 = m.x0, z0 = m.z0, cx = m.cx, cz = m.cz, h = m.h.Copy(), bounds = m.bounds,
+                        scaled = m.scaled, scale = m.scale, inv = m.inv, scaledBounds = m.scaledBounds }
+}
+public function HasSource(MeshSource m) -> bool { return m.kind != SOURCE_NONE || m.scaled }
+// TriangleSource::Bounds
+public function SourceBounds(MeshSource m) -> pm.Aabb {
+    if (m.scaled) { return m.scaledBounds }
+    return m.bounds
+}
+public const unsigned long MAX_GRID_TRIANGLES = 200000   // HeightGridSource::kMaxTriangles
+
+// (int)std::floor(v) as x86-64 converts it: a value out of int's range, or a NaN, gives INT_MIN.
+function FloorInt(float v) -> int {
+    float f = math.Floor(v)
+    if (!(f >= -2147483648.0 && f < 2147483648.0)) { return -2147483648 }
+    return f as int
+}
+function GridPoint(MeshSource m, int i, int j) -> v3.Vec3 {
+    return pm.V(m.x0 + (i as float) * m.cx, m.h[(j as unsigned long) * (m.cols as unsigned long) + (i as unsigned long)],
+                m.z0 + (j as float) * m.cz)
+}
+function CollectUnscaled(ref MeshSource m, pm.Aabb box, ref List<Tri3> out, ref List<int> found) {
+    if (m.kind == SOURCE_TRIANGLES) {
+        found.Clear()
+        dt.QueryInto(ref m.tree, box, ref found, 0)
+        for (unsigned long i = 0; i < found.Length(); i++) {
+            unsigned long u = dt.User(m.tree, found[i])
+            out.Push(m.tris[u])
+        }
+        return
+    }
+    if (m.kind != SOURCE_GRID) { return }
+    if (!pm.Overlaps(box, m.bounds)) { return }
+    int i0 = FloorInt((box.lo.x - m.x0) / m.cx)
+    if (i0 < 0) { i0 = 0 }
+    int i1 = FloorInt((box.hi.x - m.x0) / m.cx)
+    if (m.cols - 2 < i1) { i1 = m.cols - 2 }
+    int j0 = FloorInt((box.lo.z - m.z0) / m.cz)
+    if (j0 < 0) { j0 = 0 }
+    int j1 = FloorInt((box.hi.z - m.z0) / m.cz)
+    if (m.rows - 2 < j1) { j1 = m.rows - 2 }
+    unsigned long made = 0
+    for (int j = j0; j <= j1; j++) {
+        for (int i = i0; i <= i1; i++) {
+            if (made >= MAX_GRID_TRIANGLES) { return }
+            v3.Vec3 a = GridPoint(m, i, j)
+            v3.Vec3 b = GridPoint(m, i + 1, j)
+            v3.Vec3 c = GridPoint(m, i, j + 1)
+            v3.Vec3 d = GridPoint(m, i + 1, j + 1)
+            float lo = pm.MinF(pm.MinF(pm.MinF(a.y, b.y), c.y), d.y)
+            float hi = pm.MaxF(pm.MaxF(pm.MaxF(a.y, b.y), c.y), d.y)
+            if (hi < box.lo.y || lo > box.hi.y) { continue }
+            out.Push(Tri3 { a = a, b = b, c = c })
+            out.Push(Tri3 { a = b, b = d, c = c })
+            made += 2
+        }
+    }
+}
+// TriangleSource::Collect: the triangles (shape frame) that may overlap `box`, appended to `out`, in the C++'s order.
+public function Collect(ref MeshSource m, pm.Aabb box, ref List<Tri3> out) {
+    List<int> found = List<int>()
+    if (!m.scaled) {
+        CollectUnscaled(ref m, box, ref out, ref found)
+        return
+    }
+    v3.Vec3 p = pm.Mul(box.lo, m.inv)
+    v3.Vec3 q = pm.Mul(box.hi, m.inv)
+    unsigned long first = out.Length()
+    CollectUnscaled(ref m, pm.Aabb { lo = pm.Min(p, q), hi = pm.Max(p, q) }, ref out, ref found)
+    v3.Vec3 sc = m.scale
+    for (unsigned long i = first; i < out.Length(); i++) {
+        Tri3 t = out[i]
+        out[i] = Tri3 { a = pm.Mul(t.a, sc), b = pm.Mul(t.b, sc), c = pm.Mul(t.c, sc) }
+    }
+}
+public function Sphere(float r) -> Shape {
+    Shape s = Base(SPHERE)
+    s.radius = r
+    return s
+}
+public function Box(v3.Vec3 h) -> Shape {
+    Shape s = Base(BOX)
+    s.halfExtents = h
+    s.radius = 0.0
+    return s
+}
+public function Capsule(float r, float halfLen) -> Shape {
+    Shape s = Base(CAPSULE)
+    s.radius = r
+    s.halfHeight = halfLen
+    return s
+}
+public function Cylinder(float r, float halfH) -> Shape {
+    Shape s = Base(CYLINDER)
+    s.radius = r
+    s.halfHeight = halfH
+    return s
+}
+public function Cone(float r, float halfH) -> Shape {
+    Shape s = Base(CONE)
+    s.radius = r
+    s.halfHeight = halfH
+    return s
+}
+public function HullShape(own Hull h) -> Shape {
+    Shape s = Base(HULL)
+    s.radius = 0.0
+    s.hull = h
+    return s
+}
+public function Triangle(v3.Vec3 a, v3.Vec3 b, v3.Vec3 c) -> Shape {
+    Shape s = Base(TRIANGLE)
+    s.radius = 0.0
+    s.tri[0] = a
+    s.tri[1] = b
+    s.tri[2] = c
+    return s
+}
+public function Plane(v3.Vec3 n, float offset) -> Shape {
+    Shape s = Base(PLANE)
+    s.radius = 0.0
+    s.planeNormal = pm.Normalize(n)
+    s.planeOffset = offset
+    return s
+}
+
+public function CoreRadius(Shape s) -> float {
+    if (s.kind == SPHERE || s.kind == CAPSULE) { return s.radius }
+    return 0.0
+}
+public function IsConvexSolid(Shape s) -> bool { return s.kind != PLANE && s.kind != MESH }
+
+function Sgn(float v) -> float { return if (v < 0.0) -1.0 else 1.0 }
+
+// ---- SortPolygon: counter-clockwise as seen from the side n points to, around the points' average
+public function SortPolygon(ref Points pts, int count, v3.Vec3 n) {
+    if (count < 3) { return }
+    v3.Vec3 c = pm.Zero()
+    for i in 0..count { c += pts.p[i] }
+    c *= 1.0 / (count as float)
+    v3.Vec3 t1 = pm.Zero()
+    v3.Vec3 t2 = pm.Zero()
+    pm.Basis(n, ref t1, ref t2)
+    float[32] ang
+    int[32] idx
+    for i in 0..count {
+        v3.Vec3 d = pts.p[i] - c
+        ang[i] = math.Atan2(pm.Dot(d, t2), pm.Dot(d, t1))
+        idx[i] = i
+    }
+    // insertion sort by (angle, index): the same order as the C++'s std::sort with that strict order
+    for (int i = 1; i < count; i++) {
+        int k = idx[i]
+        int j = i - 1
+        while (j >= 0 && (ang[k] < ang[idx[j]] || (ang[k] == ang[idx[j]] && k < idx[j]))) {
+            idx[j + 1] = idx[j]
+            j -= 1
+        }
+        idx[j + 1] = k
+    }
+    v3.Vec3[32] tmp
+    for i in 0..count { tmp[i] = pts.p[idx[i]] }
+    for i in 0..count { pts.p[i] = tmp[i] }
+}
+
+// ---- the horizon of the visible faces (Horizon.hpp): edges of visible triangles not shared by two visible ones,
+// each in its triangle's winding; `corner(f, k)` comes from the caller's face list (three ints per face here)
+public function HorizonEdges(List<int> visible, List<int> corners, ref List<int> out) {
+    out.Clear()
+    unsigned long nv = visible.Length()
+    for (unsigned long vi = 0; vi < nv; vi++) {
+        unsigned long vf = (visible[vi] as unsigned long) * 3
+        for k in 0..3 {
+            int a = corners[vf + (k as unsigned long)]
+            int b = corners[vf + (((k + 1) % 3) as unsigned long)]
+            bool shared = false
+            for (unsigned long oi = 0; oi < nv; oi++) {
+                if (visible[oi] == visible[vi]) { continue }
+                unsigned long of = (visible[oi] as unsigned long) * 3
+                for (int m = 0; m < 3 && !shared; m++) {
+                    if (corners[of + (m as unsigned long)] == b && corners[of + (((m + 1) % 3) as unsigned long)] == a) {
+                        shared = true
+                    }
+                }
+                if (shared) { break }
+            }
+            if (!shared) {
+                out.Push(a)
+                out.Push(b)
+            }
+        }
+    }
+}
+
+// ---- convex hull (HullData::Build)
+struct BuildFace {
+    internal int a
+    internal int b
+    internal int c
+    internal v3.Vec3 n
+    internal float d
+    internal bool alive
+}
+
+function MakeFace(List<v3.Vec3> pts, int a, int b, int c) -> BuildFace {
+    v3.Vec3 pa = pts[a as unsigned long]
+    v3.Vec3 n = pm.Normalize(pm.Cross(pts[b as unsigned long] - pa, pts[c as unsigned long] - pa))
+    return BuildFace { a = a, b = b, c = c, n = n, d = pm.Dot(n, pa), alive = true }
+}
+
+function PushCorners(ref List<int> corners, BuildFace f) {
+    corners.Push(f.a)
+    corners.Push(f.b)
+    corners.Push(f.c)
+}
+
+// A thin box around [lo, hi] (fewer than 4 useful points, or all on a line).
+function BoxAround(v3.Vec3 lo, v3.Vec3 hi, float thick) -> Hull {
+    List<v3.Vec3> b = List<v3.Vec3>()
+    pm.Aabb a = pm.Grown(pm.Aabb { lo = lo, hi = hi }, thick * 0.5)
+    for i in 0..8 {
+        b.Push(pm.V(if ((i & 1) != 0) a.hi.x else a.lo.x, if ((i & 2) != 0) a.hi.y else a.lo.y,
+                    if ((i & 4) != 0) a.hi.z else a.lo.z))
+    }
+    return BuildHull(b)
+}
+
+// Volume and centroid by tetrahedra from the vertex average (both Build and FromTriangles).
+function MassOfHull(ref Hull h) {
+    v3.Vec3 c0 = pm.Zero()
+    for (unsigned long i = 0; i < h.verts.Length(); i++) { c0 += h.verts[i] }
+    c0 *= 1.0 / (h.verts.Length() as float)
+    float vol = 0.0
+    v3.Vec3 m1 = pm.Zero()
+    for (unsigned long i = 0; i < h.tris.Length(); i++) {
+        HullTri tr = h.tris[i]
+        v3.Vec3 a = h.verts[tr.a as unsigned long] - c0
+        v3.Vec3 b = h.verts[tr.b as unsigned long] - c0
+        v3.Vec3 c = h.verts[tr.c as unsigned long] - c0
+        float v6 = pm.Dot(a, pm.Cross(b, c))
+        vol += v6
+        m1 += (a + b + c) * (v6 * 0.25)
+    }
+    h.volume = vol / 6.0
+    h.centroid = if (vol > 0.0) c0 + m1 * (1.0 / vol) else c0
+}
+
+// Build from points; fewer than 4, or all on a plane or a line, is grown into a thin solid. At most MAX_INPUT points.
+public function BuildHull(List<v3.Vec3> input) -> Hull {
+    List<v3.Vec3> pts = List<v3.Vec3>()
+    for (unsigned long i = 0; i < input.Length(); i++) {
+        if (pts.Length() >= MAX_INPUT) { break }
+        if (pm.Finite(input[i])) { pts.Push(input[i]) }
+    }
+    v3.Vec3 lo = pm.V(1e30, 1e30, 1e30)
+    v3.Vec3 hi = pm.V(-1e30, -1e30, -1e30)
+    for (unsigned long i = 0; i < pts.Length(); i++) {
+        lo = pm.Min(lo, pts[i])
+        hi = pm.Max(hi, pts[i])
+    }
+    if (pts.Length() == 0) {
+        lo = pm.V(-0.5, -0.5, -0.5)
+        hi = pm.V(0.5, 0.5, 0.5)
+    }
+    float scale = pm.MaxF(pm.Len(hi - lo), 0.0001)
+    float eps = 0.00001 * scale
+    float thick = pm.MaxF(0.001, 0.01 * scale)
+    if (pts.Length() < 4) { return BoxAround(lo, hi, thick) }
+
+    unsigned long np = pts.Length()
+    unsigned long i0 = 0
+    for (unsigned long i = 1; i < np; i++) {
+        if (pts[i].x < pts[i0].x) { i0 = i }
+    }
+    unsigned long i1 = i0
+    float best = -1.0
+    for (unsigned long i = 0; i < np; i++) {
+        float d = pm.LenSq(pts[i] - pts[i0])
+        if (d > best) {
+            best = d
+            i1 = i
+        }
+    }
+    v3.Vec3 axis = pm.Normalize(pts[i1] - pts[i0])
+    unsigned long i2 = i0
+    best = -1.0
+    for (unsigned long i = 0; i < np; i++) {
+        v3.Vec3 v = pts[i] - pts[i0]
+        float d = pm.LenSq(v - axis * pm.Dot(v, axis))
+        if (d > best) {
+            best = d
+            i2 = i
+        }
+    }
+    if (best < eps * eps) { return BoxAround(lo, hi, thick) }
+    v3.Vec3 pn = pm.Normalize(pm.Cross(pts[i1] - pts[i0], pts[i2] - pts[i0]))
+    unsigned long i3 = i0
+    best = -1.0
+    for (unsigned long i = 0; i < np; i++) {
+        float d = math.Abs(pm.Dot(pts[i] - pts[i0], pn))
+        if (d > best) {
+            best = d
+            i3 = i
+        }
+    }
+    if (best < eps) {   // flat: a little thickness on both sides, then build again
+        List<v3.Vec3> thickPts = List<v3.Vec3>()
+        for (unsigned long i = 0; i < np; i++) {
+            thickPts.Push(pts[i] + pn * (thick * 0.5))
+            thickPts.Push(pts[i] - pn * (thick * 0.5))
+        }
+        return BuildHull(thickPts)
+    }
+
+    List<BuildFace> faces = List<BuildFace>()
+    v3.Vec3 inner = (pts[i0] + pts[i1] + pts[i2] + pts[i3]) * 0.25
+    int[4] t = [i0 as int, i1 as int, i2 as int, i3 as int]
+    int[12] tf = [0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]
+    for k in 0..4 {
+        BuildFace f = MakeFace(pts, t[tf[k * 3]], t[tf[k * 3 + 1]], t[tf[k * 3 + 2]])
+        if (pm.Dot(f.n, inner) - f.d > 0.0) { f = MakeFace(pts, t[tf[k * 3]], t[tf[k * 3 + 2]], t[tf[k * 3 + 1]]) }
+        faces.Push(f)
+    }
+    List<int> visible = List<int>()
+    List<int> corners = List<int>()   // three per face, in step with `faces`
+    for (unsigned long f = 0; f < faces.Length(); f++) { PushCorners(ref corners, faces[f]) }
+    List<int> horizon = List<int>()
+    for (unsigned long pi = 0; pi < np; pi++) {
+        if (pi == i0 || pi == i1 || pi == i2 || pi == i3) { continue }
+        v3.Vec3 p = pts[pi]
+        visible.Clear()
+        for (unsigned long f = 0; f < faces.Length(); f++) {
+            if (faces[f].alive && pm.Dot(faces[f].n, p) - faces[f].d > eps) { visible.Push(f as int) }
+        }
+        if (visible.Length() == 0) { continue }
+        HorizonEdges(visible, corners, ref horizon)
+        for (unsigned long v = 0; v < visible.Length(); v++) { faces[visible[v] as unsigned long].alive = false }
+        for (unsigned long h = 0; h + 1 < horizon.Length(); h += 2) {
+            BuildFace nf = MakeFace(pts, horizon[h], horizon[h + 1], pi as int)
+            PushCorners(ref corners, nf)
+            faces.Push(nf)
+        }
+        if (faces.Length() > 4 * MAX_INPUT) {   // keep the face list short: drop dead faces now and then
+            List<BuildFace> live = List<BuildFace>()
+            corners.Clear()
+            for (unsigned long f = 0; f < faces.Length(); f++) {
+                if (faces[f].alive) {
+                    PushCorners(ref corners, faces[f])
+                    live.Push(faces[f])
+                }
+            }
+            faces = live
+        }
+    }
+
+    // keep only used vertices, in first-use order
+    Hull out = EmptyHull()
+    List<int> remap = List<int>()
+    for (unsigned long i = 0; i < np; i++) { remap.Push(-1) }
+    for (unsigned long f = 0; f < faces.Length(); f++) {
+        if (!faces[f].alive) { continue }
+        int[3] vs = [faces[f].a, faces[f].b, faces[f].c]
+        for k in 0..3 {
+            unsigned long v = vs[k] as unsigned long
+            if (remap[v] < 0) {
+                remap[v] = out.verts.Length() as int
+                out.verts.Push(pts[v])
+            }
+        }
+    }
+    for (unsigned long f = 0; f < faces.Length(); f++) {
+        if (!faces[f].alive) { continue }
+        BuildFace x = faces[f]
+        out.tris.Push(HullTri { a = remap[x.a as unsigned long] as unsigned short, b = remap[x.b as unsigned long] as unsigned short,
+                                c = remap[x.c as unsigned long] as unsigned short, n = x.n, d = x.d })
+    }
+    MassOfHull(ref out)
+    return out
+}
+
+// A hull that is already built (corners and triangles, three indices each), turned to face outward; Build when there
+// are too few triangles or an index is out of range.
+public function HullFromTriangles(List<v3.Vec3> verts, List<int> tris) -> Hull {
+    if (verts.Length() < 4 || tris.Length() < 12 || verts.Length() > 65535) { return BuildHull(verts) }
+    Hull out = EmptyHull()
+    out.verts = verts.Copy()
+    v3.Vec3 c0 = pm.Zero()
+    for (unsigned long i = 0; i < verts.Length(); i++) { c0 += verts[i] }
+    c0 *= 1.0 / (verts.Length() as float)
+    unsigned long nv = verts.Length()
+    for (unsigned long i = 0; i + 2 < tris.Length(); i += 3) {
+        int a = tris[i]
+        int b = tris[i + 1]
+        int c = tris[i + 2]
+        if (a < 0 || b < 0 || c < 0 || (a as unsigned long) >= nv || (b as unsigned long) >= nv || (c as unsigned long) >= nv) {
+            return BuildHull(verts)
+        }
+        v3.Vec3 va = verts[a as unsigned long]
+        v3.Vec3 n = pm.Cross(verts[b as unsigned long] - va, verts[c as unsigned long] - va)
+        if (!(pm.LenSq(n) > 1e-24)) { continue }   // a sliver: no plane
+        if (pm.Dot(n, va - c0) < 0.0) {
+            int s = b
+            b = c
+            c = s
+            n = -n
+        }
+        v3.Vec3 un = pm.Normalize(n)
+        out.tris.Push(HullTri { a = a as unsigned short, b = b as unsigned short, c = c as unsigned short, n = un,
+                                d = pm.Dot(un, va) })
+    }
+    if (out.tris.Length() < 4) { return BuildHull(verts) }
+    // the C++ measures from the vertex average with the given corners (the same steps as MassOfHull)
+    float vol = 0.0
+    v3.Vec3 m1 = pm.Zero()
+    for (unsigned long i = 0; i < out.tris.Length(); i++) {
+        HullTri tr = out.tris[i]
+        v3.Vec3 a = verts[tr.a as unsigned long] - c0
+        v3.Vec3 b = verts[tr.b as unsigned long] - c0
+        v3.Vec3 c = verts[tr.c as unsigned long] - c0
+        float v6 = pm.Dot(a, pm.Cross(b, c))
+        vol += v6
+        m1 += (a + b + c) * (v6 * 0.25)
+    }
+    out.volume = vol / 6.0
+    out.centroid = if (vol > 0.0) c0 + m1 * (1.0 / vol) else c0
+    return out
+}
+
+// ---- support mappings
+public function Support(Shape s, v3.Vec3 d) -> v3.Vec3 {
+    int k = s.kind
+    if (k == SPHERE) { return pm.Zero() }
+    if (k == BOX) { return pm.V(Sgn(d.x) * s.halfExtents.x, Sgn(d.y) * s.halfExtents.y, Sgn(d.z) * s.halfExtents.z) }
+    if (k == CAPSULE) { return pm.V(0.0, Sgn(d.y) * s.halfHeight, 0.0) }
+    if (k == CYLINDER) {
+        float q = math.Sqrt(d.x * d.x + d.z * d.z)
+        float y = Sgn(d.y) * s.halfHeight
+        if (q > 1e-12) { return pm.V(s.radius * d.x / q, y, s.radius * d.z / q) }
+        return pm.V(0.0, y, 0.0)
+    }
+    if (k == CONE) {
+        float H = 2.0 * s.halfHeight
+        float sinA = s.radius / math.Sqrt(s.radius * s.radius + H * H)
+        float len = pm.Len(d)
+        if (d.y > len * sinA) { return pm.V(0.0, s.halfHeight, 0.0) }
+        float q = math.Sqrt(d.x * d.x + d.z * d.z)
+        if (q > 1e-12) { return pm.V(s.radius * d.x / q, -s.halfHeight, s.radius * d.z / q) }
+        return pm.V(0.0, -s.halfHeight, 0.0)
+    }
+    if (k == HULL) {
+        unsigned long bi = 0
+        float bd = pm.Dot(s.hull.verts[0], d)
+        for (unsigned long i = 1; i < s.hull.verts.Length(); i++) {
+            float x = pm.Dot(s.hull.verts[i], d)
+            if (x > bd) {
+                bd = x
+                bi = i
+            }
+        }
+        return s.hull.verts[bi]
+    }
+    if (k == TRIANGLE) {
+        int bi = 0
+        float bd = pm.Dot(s.tri[0], d)
+        for i in 1..3 {
+            float x = pm.Dot(s.tri[i], d)
+            if (x > bd) {
+                bd = x
+                bi = i
+            }
+        }
+        return s.tri[bi]
+    }
+    if (k == MESH) {
+        if (!HasSource(s.mesh)) { return pm.Zero() }
+        return pm.Center(SourceBounds(s.mesh))
+    }
+    if (k == PLANE) {   // not bounded: pushed far out (the narrow phase special-cases planes)
+        v3.Vec3 t1 = pm.Zero()
+        v3.Vec3 t2 = pm.Zero()
+        pm.Basis(s.planeNormal, ref t1, ref t2)
+        float big = 1000000.0
+        return s.planeNormal * s.planeOffset + t1 * (if (pm.Dot(d, t1) >= 0.0) big else -big) +
+               t2 * (if (pm.Dot(d, t2) >= 0.0) big else -big) - s.planeNormal * (if (pm.Dot(d, s.planeNormal) >= 0.0) 0.0 else big)
+    }
+    return pm.Zero()
+}
+
+function RimPoint(float radius, float y, int i) -> v3.Vec3 {
+    float a = 2.0 * PI * (i as float) / (RIM_POINTS as float)
+    return pm.V(radius * math.Cos(a), y, radius * math.Sin(a))
+}
+
+// The core feature facing dIn: 1 point, 2 (an edge) or a convex polygon (counter-clockwise seen from d); `normal` gets
+// a face's outward normal, else d normalised. At most 16 points.
+public function SupportFeature(Shape s, v3.Vec3 dIn, ref Points out, ref v3.Vec3 normal) -> int {
+    v3.Vec3 d = pm.Normalize(dIn)
+    normal = d
+    int k = s.kind
+    if (k == SPHERE) {
+        out.p[0] = pm.Zero()
+        return 1
+    }
+    if (k == CAPSULE) {
+        if (math.Abs(d.y) < EDGE_SIN) {
+            out.p[0] = pm.V(0.0, -s.halfHeight, 0.0)
+            out.p[1] = pm.V(0.0, s.halfHeight, 0.0)
+            return 2
+        }
+        out.p[0] = pm.V(0.0, Sgn(d.y) * s.halfHeight, 0.0)
+        return 1
+    }
+    if (k == BOX) {
+        int freeAxes = 0
+        bool[3] fr = [false, false, false]
+        for a in 0..3 {
+            fr[a] = math.Abs(pm.Get(d, a)) < EDGE_SIN
+            if (fr[a]) { freeAxes += 1 }
+        }
+        if (freeAxes == 3) {
+            fr[0] = false
+            fr[1] = false
+            fr[2] = false
+            freeAxes = 0
+        }
+        if (freeAxes >= 2) {   // a face: the axis that is not free
+            int ax = 0
+            for a in 0..3 {
+                if (!fr[a]) { ax = a }
+            }
+            int u = (ax + 1) % 3
+            int w = (ax + 2) % 3
+            float sg = Sgn(pm.Get(d, ax))
+            float[4] su = [-1.0, 1.0, 1.0, -1.0]
+            float[4] sw = [-1.0, -1.0, 1.0, 1.0]
+            for i in 0..4 {
+                v3.Vec3 p = pm.Zero()
+                pm.Set(ref p, ax, sg * pm.Get(s.halfExtents, ax))
+                pm.Set(ref p, u, su[i] * pm.Get(s.halfExtents, u))
+                pm.Set(ref p, w, sw[i] * pm.Get(s.halfExtents, w))
+                out.p[i] = p
+            }
+            normal = pm.Zero()
+            pm.Set(ref normal, ax, sg)
+            SortPolygon(ref out, 4, normal)
+            return 4
+        }
+        if (freeAxes == 1) {   // an edge along the free axis
+            int ax = 0
+            for a in 0..3 {
+                if (fr[a]) { ax = a }
+            }
+            v3.Vec3 p = Support(s, d)
+            pm.Set(ref p, ax, -pm.Get(s.halfExtents, ax))
+            out.p[0] = p
+            pm.Set(ref p, ax, pm.Get(s.halfExtents, ax))
+            out.p[1] = p
+            return 2
+        }
+        out.p[0] = Support(s, d)
+        return 1
+    }
+    if (k == CYLINDER) {
+        if (math.Abs(d.y) > FACE_COS) {
+            float y = Sgn(d.y) * s.halfHeight
+            for i in 0..RIM_POINTS { out.p[i] = RimPoint(s.radius, y, i) }
+            normal = pm.V(0.0, Sgn(d.y), 0.0)
+            SortPolygon(ref out, RIM_POINTS, normal)
+            return RIM_POINTS
+        }
+        if (math.Abs(d.y) < EDGE_SIN) {
+            float q = math.Sqrt(d.x * d.x + d.z * d.z)
+            v3.Vec3 r = pm.V(s.radius * d.x / q, 0.0, s.radius * d.z / q)
+            out.p[0] = r + pm.V(0.0, -s.halfHeight, 0.0)
+            out.p[1] = r + pm.V(0.0, s.halfHeight, 0.0)
+            return 2
+        }
+        out.p[0] = Support(s, d)
+        return 1
+    }
+    if (k == CONE) {
+        if (d.y < -FACE_COS) {
+            for i in 0..RIM_POINTS { out.p[i] = RimPoint(s.radius, -s.halfHeight, i) }
+            normal = pm.V(0.0, -1.0, 0.0)
+            SortPolygon(ref out, RIM_POINTS, normal)
+            return RIM_POINTS
+        }
+        float q = math.Sqrt(d.x * d.x + d.z * d.z)
+        if (q > 0.000001) {
+            float H = 2.0 * s.halfHeight
+            v3.Vec3 u = pm.V(d.x / q, 0.0, d.z / q)
+            v3.Vec3 side = pm.Normalize(pm.V(H * u.x, s.radius, H * u.z))   // outward normal of the slanted side
+            if (pm.Dot(side, d) > FACE_COS) {
+                out.p[0] = pm.V(0.0, s.halfHeight, 0.0)
+                out.p[1] = pm.V(s.radius * u.x, -s.halfHeight, s.radius * u.z)
+                return 2
+            }
+        }
+        out.p[0] = Support(s, d)
+        return 1
+    }
+    if (k == HULL) {
+        unsigned long bt = 0
+        float bd = -2.0
+        for (unsigned long i = 0; i < s.hull.tris.Length(); i++) {
+            float x = pm.Dot(s.hull.tris[i].n, d)
+            if (x > bd) {
+                bd = x
+                bt = i
+            }
+        }
+        float maxD = -1e30
+        for (unsigned long i = 0; i < s.hull.verts.Length(); i++) { maxD = pm.MaxF(maxD, pm.Dot(s.hull.verts[i], d)) }
+        float ext = 0.0
+        for (unsigned long i = 0; i < s.hull.verts.Length(); i++) {
+            ext = pm.MaxF(ext, pm.Len(s.hull.verts[i] - s.hull.centroid))
+        }
+        float tol = 0.0001 * pm.MaxF(ext, 0.001)
+        if (bd > FACE_COS) {
+            HullTri t = s.hull.tris[bt]
+            int n = 0
+            for (unsigned long i = 0; i < s.hull.verts.Length(); i++) {
+                v3.Vec3 v = s.hull.verts[i]
+                if (math.Abs(pm.Dot(t.n, v) - t.d) < tol && n < 16) {
+                    out.p[n] = v
+                    n += 1
+                }
+            }
+            normal = t.n
+            SortPolygon(ref out, n, normal)
+            return n
+        }
+        // an edge or a vertex: the vertices (nearly) as far along d as the support point
+        int n = 0
+        float etol = EDGE_SIN * 0.1 * pm.MaxF(ext, 0.001)
+        for (unsigned long i = 0; i < s.hull.verts.Length(); i++) {
+            v3.Vec3 v = s.hull.verts[i]
+            if (maxD - pm.Dot(v, d) < etol && n < 2) {
+                out.p[n] = v
+                n += 1
+            }
+        }
+        if (n == 0) {
+            out.p[0] = Support(s, d)
+            n = 1
+        }
+        return n
+    }
+    if (k == TRIANGLE) {
+        v3.Vec3 n = pm.Normalize(pm.Cross(s.tri[1] - s.tri[0], s.tri[2] - s.tri[0]))
+        float x = pm.Dot(n, d)
+        if (math.Abs(x) > FACE_COS) {
+            if (x < 0.0) { n = -n }
+            out.p[0] = s.tri[0]
+            out.p[1] = s.tri[1]
+            out.p[2] = s.tri[2]
+            normal = n
+            SortPolygon(ref out, 3, normal)
+            return 3
+        }
+        float maxD = -1e30
+        for i in 0..3 { maxD = pm.MaxF(maxD, pm.Dot(s.tri[i], d)) }
+        float ext = pm.MaxF(pm.MaxF(pm.MaxF(pm.Len(s.tri[1] - s.tri[0]), pm.Len(s.tri[2] - s.tri[1])),
+                                    pm.Len(s.tri[0] - s.tri[2])), 0.001)
+        int c = 0
+        for i in 0..3 {
+            if (maxD - pm.Dot(s.tri[i], d) < EDGE_SIN * 0.1 * ext && c < 2) {
+                out.p[c] = s.tri[i]
+                c += 1
+            }
+        }
+        return c
+    }
+    out.p[0] = Support(s, d)   // plane, mesh
+    return 1
+}
+
+// World box of the whole shape (radius included) at transform x.
+public function Bounds(Shape s, pm.Xf x) -> pm.Aabb {
+    pm.M33 R = pm.FromQ(x.q)
+    int k = s.kind
+    if (k == SPHERE) { return pm.Grown(pm.Aabb { lo = x.p, hi = x.p }, s.radius) }
+    if (k == BOX) {
+        v3.Vec3 e = pm.Zero()
+        for a in 0..3 {
+            pm.Set(ref e, a, math.Abs(R.m[a * 3]) * s.halfExtents.x + math.Abs(R.m[a * 3 + 1]) * s.halfExtents.y +
+                             math.Abs(R.m[a * 3 + 2]) * s.halfExtents.z)
+        }
+        return pm.Aabb { lo = x.p - e, hi = x.p + e }
+    }
+    if (k == CAPSULE) {
+        v3.Vec3 a = pm.Col(R, 1) * s.halfHeight
+        v3.Vec3 e = pm.Abs(a) + pm.V(s.radius, s.radius, s.radius)
+        return pm.Aabb { lo = x.p - e, hi = x.p + e }
+    }
+    if (k == CYLINDER) {
+        v3.Vec3 a = pm.Col(R, 1)
+        v3.Vec3 e = pm.Zero()
+        for i in 0..3 {
+            float ak = pm.Get(a, i)
+            pm.Set(ref e, i, s.halfHeight * math.Abs(ak) + s.radius * math.Sqrt(pm.MaxF(0.0, 1.0 - ak * ak)))
+        }
+        return pm.Aabb { lo = x.p - e, hi = x.p + e }
+    }
+    if (k == PLANE) {
+        v3.Vec3 big = pm.V(1000000.0, 1000000.0, 1000000.0)
+        return pm.Aabb { lo = x.p - big, hi = x.p + big }
+    }
+    if (k == MESH) {
+        if (!HasSource(s.mesh)) { return pm.Aabb { lo = x.p, hi = x.p } }
+        pm.Aabb lb = SourceBounds(s.mesh)
+        v3.Vec3 c = pm.Apply(x, pm.Center(lb))
+        v3.Vec3 h = (lb.hi - lb.lo) * 0.5
+        v3.Vec3 e = pm.Zero()
+        for a in 0..3 {
+            pm.Set(ref e, a, math.Abs(R.m[a * 3]) * h.x + math.Abs(R.m[a * 3 + 1]) * h.y + math.Abs(R.m[a * 3 + 2]) * h.z)
+        }
+        return pm.Aabb { lo = c - e, hi = c + e }
+    }
+    // cone, hull, triangle: the support along each world axis
+    pm.Aabb b = pm.Aabb { lo = pm.Zero(), hi = pm.Zero() }
+    for a in 0..3 {
+        v3.Vec3 e = pm.Zero()
+        pm.Set(ref e, a, 1.0)
+        v3.Vec3 hiP = pm.Apply(x, Support(s, pm.InvRotate(x.q, e)))
+        v3.Vec3 loP = pm.Apply(x, Support(s, pm.InvRotate(x.q, -e)))
+        pm.Set(ref b.hi, a, pm.Get(hiP, a))
+        pm.Set(ref b.lo, a, pm.Get(loP, a))
+    }
+    return b
+}
+
+// okay::phys::MassProps: mass, centre of mass and inertia about it (shape frame).
+public struct MassProps {
+    public float mass
+    public v3.Vec3 com
+    public pm.M33 inertia
+}
+
+function InertiaFromCovariance(pm.M33 c) -> pm.M33 {
+    float tr = c.m[0] + c.m[4] + c.m[8]
+    pm.M33 r = pm.ScaleM(c, -1.0)
+    r.m[0] += tr
+    r.m[4] += tr
+    r.m[8] += tr
+    return r
+}
+
+// Mass properties at the given density. Triangles and planes have none.
+public function Mass(Shape s, float density) -> MassProps {
+    MassProps mp = MassProps { mass = 0.0, com = pm.Zero(), inertia = pm.M33Identity() }
+    int k = s.kind
+    if (k == SPHERE) {
+        mp.mass = density * 4.0 / 3.0 * PI * s.radius * s.radius * s.radius
+        float i = 0.4 * mp.mass * s.radius * s.radius
+        mp.inertia = pm.Diagonal(pm.V(i, i, i))
+    } else if (k == BOX) {
+        v3.Vec3 h = s.halfExtents
+        mp.mass = density * 8.0 * h.x * h.y * h.z
+        float q = mp.mass / 3.0
+        mp.inertia = pm.Diagonal(pm.V(q * (h.y * h.y + h.z * h.z), q * (h.x * h.x + h.z * h.z), q * (h.x * h.x + h.y * h.y)))
+    } else if (k == CAPSULE) {
+        float r = s.radius
+        float h = s.halfHeight
+        float mc = density * PI * r * r * 2.0 * h
+        float ms = density * 4.0 / 3.0 * PI * r * r * r
+        mp.mass = mc + ms
+        float iy = mc * r * r * 0.5 + ms * 0.4 * r * r
+        float ix = mc * (r * r / 4.0 + (2.0 * h) * (2.0 * h) / 12.0) + ms * (0.4 * r * r + h * h + 0.75 * h * r)
+        mp.inertia = pm.Diagonal(pm.V(ix, iy, ix))
+    } else if (k == CYLINDER) {
+        float r = s.radius
+        float H = 2.0 * s.halfHeight
+        mp.mass = density * PI * r * r * H
+        float iy = mp.mass * r * r * 0.5
+        float ix = mp.mass * (3.0 * r * r + H * H) / 12.0
+        mp.inertia = pm.Diagonal(pm.V(ix, iy, ix))
+    } else if (k == CONE) {
+        float r = s.radius
+        float H = 2.0 * s.halfHeight
+        mp.mass = density * PI * r * r * H / 3.0
+        mp.com = pm.V(0.0, -s.halfHeight + H * 0.25, 0.0)   // a quarter of the height above the base
+        float iy = 0.3 * mp.mass * r * r
+        float ix = mp.mass * (3.0 / 20.0 * r * r + 3.0 / 80.0 * H * H)
+        mp.inertia = pm.Diagonal(pm.V(ix, iy, ix))
+    } else if (k == HULL) {
+        v3.Vec3 c0 = s.hull.centroid
+        float[9] canon = [2.0 / 120.0, 1.0 / 120.0, 1.0 / 120.0, 1.0 / 120.0, 2.0 / 120.0, 1.0 / 120.0, 1.0 / 120.0,
+                          1.0 / 120.0, 2.0 / 120.0]
+        pm.M33 cov = pm.M33Zero()
+        float vol = 0.0
+        for (unsigned long ti = 0; ti < s.hull.tris.Length(); ti++) {
+            HullTri t = s.hull.tris[ti]
+            v3.Vec3 a = s.hull.verts[t.a as unsigned long] - c0
+            v3.Vec3 b = s.hull.verts[t.b as unsigned long] - c0
+            v3.Vec3 c = s.hull.verts[t.c as unsigned long] - c0
+            float det = pm.Dot(a, pm.Cross(b, c))
+            vol += det / 6.0
+            // A * canon * A^T * det, A = [a b c] as columns
+            v3.Vec3[3] col = [a, b, c]
+            for i in 0..3 {
+                for j in 0..3 {
+                    float sum = 0.0
+                    for p in 0..3 {
+                        for q in 0..3 { sum += pm.Get(col[p], i) * canon[p * 3 + q] * pm.Get(col[q], j) }
+                    }
+                    cov.m[i * 3 + j] += sum * det
+                }
+            }
+        }
+        mp.mass = density * vol
+        mp.com = c0
+        mp.inertia = InertiaFromCovariance(pm.ScaleM(cov, density))
+    } else {
+        mp.mass = 0.0
+        mp.inertia = pm.M33Zero()
+    }
+    return mp
+}
+
+// The largest distance from the origin to any point of the shape.
+public function OuterRadius(Shape s) -> float {
+    int k = s.kind
+    if (k == SPHERE) { return s.radius }
+    if (k == BOX) { return pm.Len(s.halfExtents) }
+    if (k == CAPSULE) { return s.halfHeight + s.radius }
+    if (k == CYLINDER || k == CONE) { return math.Sqrt(s.halfHeight * s.halfHeight + s.radius * s.radius) }
+    if (k == HULL) {
+        float m = 0.0
+        for (unsigned long i = 0; i < s.hull.verts.Length(); i++) { m = pm.MaxF(m, pm.Len(s.hull.verts[i])) }
+        return m
+    }
+    if (k == TRIANGLE) { return pm.MaxF(pm.MaxF(pm.Len(s.tri[0]), pm.Len(s.tri[1])), pm.Len(s.tri[2])) }
+    if (k == PLANE) { return 1000000.0 }
+    if (k == MESH) {
+        if (!HasSource(s.mesh)) { return 0.0 }
+        pm.Aabb b = SourceBounds(s.mesh)
+        return pm.Len(pm.Max(pm.Abs(b.lo), pm.Abs(b.hi)))
+    }
+    return 0.0
+}
+
+// The smallest half-size.
+public function InnerRadius(Shape s) -> float {
+    int k = s.kind
+    if (k == SPHERE || k == CAPSULE) { return s.radius }
+    if (k == BOX) { return pm.MinF(pm.MinF(s.halfExtents.x, s.halfExtents.y), s.halfExtents.z) }
+    if (k == CYLINDER) { return pm.MinF(s.radius, s.halfHeight) }
+    if (k == CONE) { return 0.5 * pm.MinF(s.radius, s.halfHeight) }
+    if (k == HULL) {
+        float m = 1e30
+        for (unsigned long i = 0; i < s.hull.tris.Length(); i++) {
+            HullTri t = s.hull.tris[i]
+            m = pm.MinF(m, t.d - pm.Dot(t.n, s.hull.centroid))
+        }
+        return pm.MaxF(m, 0.0)
+    }
+    return 0.0
+}

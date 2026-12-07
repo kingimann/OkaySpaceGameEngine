@@ -203,6 +203,18 @@ std::vector<DockTabInfo> GetDockTabs();
 /// ends in "..." when its strip is squeezed, as before. Kept until changed.
 void SetDockTabIcons(bool on);
 bool DockTabIcons();
+/// How the dock draws its strips and the room between panels. The default (every field 0 / false) is the plain look: a strip in the track
+/// colour, an outline round each panel, the gap between panels in the border colour, tabs side by side from the strip's left end.
+/// `seamless` (the editor, UI round 5): no outline round a panel, the strip a step darker than the panel, the gap between panels in the
+/// empty-dock colour (a soft groove instead of a line, the accent while dragged), and the chosen tab drawn in the panel's own colour with
+/// round top corners, so it runs into the panel under it; `tabGap` px between two tabs, `stripInset` px before the first tab, and
+/// `tabTopGap` px of strip above the tabs; `tabRightPad` (above 0) the room after a tab's text before its close box, when the host's
+/// left padding (StyleVar_FramePadding x, which also holds its icon) is more than the right side needs; `tabCloseWidth` (above 0) the
+/// close box's width (otherwise 0.7 x the strip's height, wide in a tall strip). Kept until changed.
+struct DockLook { bool seamless = false; float tabGap = 0.0f; float stripInset = 0.0f; float tabTopGap = 0.0f; float tabRightPad = 0.0f;
+                  float tabCloseWidth = 0.0f; };
+void SetDockLook(const DockLook& look);
+DockLook GetDockLook();
 /// The area given to the last DockSpace (zero size before the first one) and the height of a tab strip.
 Rect GetDockArea();
 float GetDockTabHeight();

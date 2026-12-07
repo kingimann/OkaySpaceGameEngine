@@ -4422,7 +4422,8 @@ void ApplyTheme() {
     s.WindowMenuButtonPosition = ImGuiDir_None;
     s.ButtonTextAlign = ImVec2(0.5f, 0.5f);
     s.DockingSeparatorSize = 1.5f;
-    okaytheme::ApplyDensity(s, tok);
+    // No okaytheme::ApplyDensity: the editor has one look (UI round 5, owner: "remove compact and comfortable"); the design's Density
+    // (still in appearance.json for the launcher) is ignored here. The spacing grows with the UI scale every frame (ApplyEditorSpacing).
     // The design's colours, rounding and borders (shared with the launcher), in both schemes.
     okaytheme::ApplyDesign(s, tok);
     s.WindowBorderSize = 0.0f;   // docked panels: no outline (floating ones get the popup border)
@@ -4452,7 +4453,40 @@ void ApplyTheme() {
     c[ImGuiCol_TabDimmed]           = okaytheme::kSunken;
     c[ImGuiCol_TabDimmedSelected]   = okaytheme::kBase;
     c[ImGuiCol_TabDimmedSelectedOverline] = okaytheme::WithAlpha(okaytheme::kTextDim, 0.35f);
+    // Calm surfaces (UI round 5): selected rows and section headers are a soft tint of the accent over the panel, not a saturated bar;
+    // hover is a faint lift; separators are thin and low contrast. Component headers draw no fill at all (CompHeader).
+    {
+        const ImVec4 acc = okaytheme::DesignAccent(tok);
+        const ImVec4 ink = okaytheme::InkV(1.0f);
+        c[ImGuiCol_Header]        = okaytheme::Mix(okaytheme::kBase, acc, g_darkMode ? 0.22f : 0.16f);
+        c[ImGuiCol_HeaderHovered] = okaytheme::Mix(okaytheme::kBase, ImVec4(ink.x, ink.y, ink.z, 1.0f), g_darkMode ? 0.06f : 0.05f);
+        c[ImGuiCol_HeaderActive]  = okaytheme::Mix(okaytheme::kBase, acc, g_darkMode ? 0.32f : 0.24f);
+        c[ImGuiCol_Separator]     = okaytheme::InkV(g_darkMode ? 0.06f : 0.08f);
+        c[ImGuiCol_Border]        = okaytheme::InkV(g_darkMode ? 0.06f : 0.08f);
+        // In-panel tab bars: the chosen tab a soft chip; the dock's own strips draw theirs in the panel's colour (SetDockLook seamless).
+        c[ImGuiCol_Tab]               = ImVec4(0, 0, 0, 0);
+        c[ImGuiCol_TabHovered]        = okaytheme::Mix(okaytheme::kBase, ImVec4(ink.x, ink.y, ink.z, 1.0f), 0.06f);
+        c[ImGuiCol_TabSelected]       = okaytheme::Mix(okaytheme::kBase, ImVec4(ink.x, ink.y, ink.z, 1.0f), 0.07f);
+        c[ImGuiCol_TabDimmed]         = ImVec4(0, 0, 0, 0);
+        c[ImGuiCol_TabDimmedSelected] = okaytheme::Mix(okaytheme::kBase, ImVec4(ink.x, ink.y, ink.z, 1.0f), 0.07f);
+        c[ImGuiCol_DockingEmptyBg]    = okaytheme::Mix(okaytheme::kDeep, okaytheme::kSunken, 0.35f);   // the soft groove between panels
+    }
     s_themeRevision = OkayUI::design::Revision();
+}
+
+// The editor's spacing for this frame (UI round 5): one 4 px scale times the UI scale (EditorLayoutMath.hpp ComputeEditorSpacing),
+// put into OkayUI's theme so every window, row and gap of every panel follows it. Called after NewFrame (the text size is known then).
+static void ApplyEditorSpacing() {
+    const okay::edlayout::EditorSpacing sp = okay::edlayout::ComputeEditorSpacing(g_uiScaleAll, ImGui::GetTextLineHeight());
+    oked::SetEditorSpacing(sp);
+    OkayUI::Theme& th = OkayUI::Style();
+    th.spacing = sp.themeSpacing;            // item gaps (set at each window's start) and the default row padding
+    th.windowPadding = sp.windowPadding;     // generous room inside every panel
+    ImGui::GetStyle().IndentSpacing = sp.indent;
+    OkayUI::DockLook look;
+    look.seamless = true; look.tabGap = sp.tabGap; look.stripInset = sp.tabInset; look.tabTopGap = sp.tabTopGap; look.tabRightPad = sp.tabRightPad;
+    look.tabCloseWidth = sp.tabCloseWidth;
+    OkayUI::SetDockLook(look);
 }
 
 // ---- Panel tabs, layouts and the panel switcher ------------------------------
@@ -4690,10 +4724,10 @@ static void DrawPanelIcon(ImDrawList* dl, ImVec2 c, float s, int icon, ImU32 col
 // every other widget keeps the normal padding.
 static float g_tabIconPx = 0.0f;     // icon size on panel tabs (from the font, updated each frame)
 static float TabIconPx()    { return g_tabIconPx > 0.0f ? g_tabIconPx : std::round(12.0f * g_uiScaleAll); }
-static float TabIconInset() { return std::round(7.0f * g_uiScaleAll); }
-static float TabPadX()      { return TabIconInset() + TabIconPx() + std::round(6.0f * g_uiScaleAll); }
-struct TabPaddingScope {
-    TabPaddingScope() { ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(TabPadX(), ImGui::GetStyle().FramePadding.y)); }
+static float TabIconInset() { return oked::EditorSpacingNow().tabIconInset; }   // UI round 5: room before the icon and after it
+static float TabPadX()      { return TabIconInset() + TabIconPx() + oked::EditorSpacingNow().tabIconGap; }
+struct TabPaddingScope {   // the strip is 40 px tall at 100% (the tabs' vertical padding sets it: OkayUI's dock takes the frame height)
+    TabPaddingScope() { ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(TabPadX(), oked::EditorSpacingNow().tabPadding.y)); }
     ~TabPaddingScope() { ImGui::PopStyleVar(); }
     TabPaddingScope(const TabPaddingScope&) = delete;
     TabPaddingScope& operator=(const TabPaddingScope&) = delete;
@@ -6861,7 +6895,7 @@ static void DrawMenuSlot(EditorState& ed, const std::string& id) {
         ImGui::TextDisabled("Design");
         bool changed = okayappearance::DesignPicker(560.0f);
         ImGui::Separator();
-        changed = okayappearance::Customization(560.0f, true) || changed;
+        changed = okayappearance::Customization(560.0f, true, false) || changed;   // no Density row: the editor has one look (UI round 5)
         if (changed) ApplyTheme();
     }
     else if (id.rfind("create.", 0) == 0) DrawCreateSlot(ed, id, nullptr);
@@ -14226,6 +14260,10 @@ void DrawHierarchy(EditorState& ed) {
     ImGui::Separator();
     // The search bar and scene header stay put; only the rows scroll.
     ImGui::BeginChild("##hiertree", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    // UI round 5: list rows 32 px tall at 100% that sit close together (a 2 px gap), so a row is easy to hit and the list reads as one column
+    const okay::edlayout::EditorSpacing& hsp = oked::EditorSpacingNow();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round(4.0f * g_uiScaleAll), hsp.listRowPadY));   // a narrow arrow zone: names keep their room
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, hsp.listGap));
 
     // When searching, show a flat list of every matching object. The search also
     // matches TYPE words ("camera", "light", "mesh", "sprite", "script", ...), so
@@ -14283,6 +14321,7 @@ void DrawHierarchy(EditorState& ed) {
         }
         if (hits == 0) oked::EmptyState((std::string("No objects match '") + g_hierFilter + "'").c_str(), "Check the spelling, or clear the search.");
         else           ImGui::TextDisabled("%d match(es)", hits);
+        ImGui::PopStyleVar(2);
         ImGui::EndChild();
         ImGui::End();
         return;
@@ -14350,7 +14389,7 @@ void DrawHierarchy(EditorState& ed) {
         // and selecting an object opens its parents so it's visible (revealSel, above).
         std::function<void(GameObject*)> drawNode = [&](GameObject* node) {
             ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
-                                       ImGuiTreeNodeFlags_SpanAvailWidth;
+                                       ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding;   // a frame-tall row
             if (!node->transform->Parent()) flags |= ImGuiTreeNodeFlags_DefaultOpen;
             if (ed.IsSelected(node)) flags |= ImGuiTreeNodeFlags_Selected;
             int childCount = node->transform->ChildCount();
@@ -14410,11 +14449,8 @@ void DrawHierarchy(EditorState& ed) {
                 HierKindIcon(node, ip, isz, ImGui::GetWindowDrawList());
                 HierPrefabBadge(node, ip, isz, ImGui::GetWindowDrawList());
             }
-            // Accent bar on the selected row — matches the Inspector's component cards
-            // so the selection reads consistently across the editor.
-            if (ed.IsSelected(node))
-                ImGui::GetWindowDrawList()->AddRectFilled(
-                    rowMin, ImVec2(rowMin.x + 3.0f, rowMax.y), ImGui::GetColorU32(AccentCol(1.0f)));
+            // (The selected row: a soft accent tint with OkayUI's own thin accent mark at its left end; UI round 5 dropped the second,
+            // wider bar drawn here.)
             if (rowShown) {   // badges only where the name leaves room
                 const float labelEnd = rowMin.x + ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f +
                                        ImGui::CalcTextSize(("     " + shown + tail).c_str()).x + 8.0f;
@@ -14770,6 +14806,7 @@ void DrawHierarchy(EditorState& ed) {
             ImGui::EndPopup();
         }
     }
+    ImGui::PopStyleVar(2);   // the list's row padding and gap
     ImGui::EndChild();   // ##hiertree
     ImGui::End();
 }
@@ -20710,6 +20747,15 @@ static bool ParticleCurveEditor(EditorState& ed, const char* id, okay::ParticleC
 static const char* sCompHeaderTip = nullptr;
 static float g_inspSectionGap = 0.0f;   // space above a component header inside the Inspector (density; 0 elsewhere)
 
+// A section header with no fill (UI round 5, owner: "no filled bars behind component headers"): only a faint lift under the pointer.
+static void PushCalmHeaderColors() {
+    const ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    ImGui::PushStyleColor(ImGuiCol_Header,        ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(ink.x, ink.y, ink.z, 0.05f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive,  ImVec4(ink.x, ink.y, ink.z, 0.09f));
+}
+static void PopCalmHeaderColors() { ImGui::PopStyleColor(3); }
+
 static bool CompHeader(const char* label, okay::Component* comp, okay::Component** toRemove,
                        bool removable = true) {
     const char* managed = sManagedFor == comp ? sManagedNote : nullptr;   // set by the Inspector loop for components the Character Model manages
@@ -20740,9 +20786,16 @@ static bool CompHeader(const char* label, okay::Component* comp, okay::Component
     bool want = it == sCompOpen.end() ? managed == nullptr : it->second;   // managed ones start folded
     if (sCompForceOpen != -1) want = sCompForceOpen == 1;   // Expand/Collapse All
     if (g_inspSectionGap > 0.0f) ImGui::Dummy(ImVec2(0, g_inspSectionGap));   // air between components
+    {   // UI round 5: one faint hairline between two parts, half the gap above the header
+        const ImVec2 lp = ImGui::GetCursorScreenPos();
+        const float ly = std::round(lp.y - g_inspSectionGap * 0.5f) + 0.5f;
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(lp.x, ly), ImVec2(lp.x + barW, ly), ImGui::GetColorU32(ImGuiCol_Separator));
+    }
     ImGui::SetNextItemOpen(want, ImGuiCond_Always);
     if (!en) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.60f, 0.62f, 0.66f, 1.0f));
+    PushCalmHeaderColors();   // a quiet row, no filled bar (UI round 5)
     bool open = ImGui::CollapsingHeader(title.c_str(), ImGuiTreeNodeFlags_AllowOverlap);
+    PopCalmHeaderColors();
     if (sCompHeaderTip) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", sCompHeaderTip);
         sCompHeaderTip = nullptr;
@@ -20762,11 +20815,10 @@ static bool CompHeader(const char* label, okay::Component* comp, okay::Component
     if (managed && ImGui::IsItemHovered())
         ImGui::SetTooltip("Managed by Character Model: you normally don't edit this.\n%s", managed);
     const ImVec2 hmn = ImGui::GetItemRectMin(), hmx = ImGui::GetItemRectMax();
-    {   // accent bar down the left edge: each component reads as a titled card
-        ImVec4 barCol = CategoryColor(label); barCol.w = 0.95f;
-        if (oked::PrefabChangedFor(comp)) barCol = ImVec4(0.30f, 0.62f, 1.0f, 1.0f);   // changed from its prefab
-        ImGui::GetWindowDrawList()->AddRectFilled(hmn, ImVec2(hmn.x + 3.0f, hmx.y),
-            ImGui::GetColorU32(en ? barCol : ImVec4(0.45f, 0.47f, 0.51f, 0.8f)), 1.5f);
+    if (oked::PrefabChangedFor(comp)) {   // changed from its prefab: a short blue mark at the row's left end (the one bar left; UI round 5)
+        const float inset = std::round((hmx.y - hmn.y) * 0.25f);
+        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(hmn.x, hmn.y + inset), ImVec2(hmn.x + 2.0f, hmx.y - inset),
+            ImGui::GetColorU32(ImVec4(0.30f, 0.62f, 1.0f, 1.0f)), 1.0f);
     }
     const bool hdrRightClick = ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right);
     // Enable box, inside the bar after the fold arrow.
@@ -23468,11 +23520,11 @@ static void ColliderLayerField(const char* label, int& layer) {
 
 void DrawInspector(EditorState& ed) {
     ImGui::Begin("Inspector", &g_showInspector);
-    // Row spacing, field height and the value / label split come from the density setting (Appearance > Density)
-    // and the panel's width (EditorLayoutMath.hpp): readable at the 440 px narrow width, consistent row heights.
+    // Row spacing, field height and the label / value split come from the editor's one spacing scale and the panel's width
+    // (EditorLayoutMath.hpp ComputeInspectorMetrics): 34 px rows with 10 px between them at 100%, one label column. Until UI round 5
+    // the Inspector always drew with the old Compact numbers (rows the text + 8 px): a setting meant to say Comfortable said 0.
     {
-        const auto im = okay::edlayout::ComputeInspectorMetrics((okay::edlayout::Density)g_view.density, g_uiScaleAll,
-                                                                ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().x);
+        const auto im = okay::edlayout::ComputeInspectorMetrics(g_uiScaleAll, ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().x);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(im.itemSpacing.x, im.itemSpacing.y));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,     ImVec2(im.framePadding.x, im.framePadding.y));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(im.innerSpacing.x, im.innerSpacing.y));
@@ -23563,10 +23615,11 @@ void DrawInspector(EditorState& ed) {
     // a tinted bar, then a Tag field + Save-as-Prefab, then a divider. The child
     // auto-sizes to its contents so there's no empty gap at the top.
     {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.16f, 0.17f, 0.20f, 1.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14, 10));
-    ImGui::BeginChild("##objheader", ImVec2(0, 0),
-                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders);
+    // UI round 5 (owner: "no card or frame around the object header"): the header is part of the Inspector's one surface, no fill and
+    // no outline; the child stays (it is the drop target for assets) with no padding of its own, so its rows line up with the parts.
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, std::round(4.0f * g_uiScaleAll)));
+    ImGui::BeginChild("##objheader", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY);
 
     // Row 1: active toggle · type chip · editable name (fills the rest).
     // Toggling an object switches only its own flag. Its children follow it (ActiveInHierarchy) and keep
@@ -23603,7 +23656,7 @@ void DrawInspector(EditorState& ed) {
     // then an "Add Tag" field that creates a new tag AND applies it in one step.
     std::string curTag = go->tag.empty() ? "Untagged" : go->tag;
     const float tagLblW = ImGui::CalcTextSize("Layer").x + ImGui::GetStyle().ItemInnerSpacing.x;
-    const float comboW = std::clamp(ImGui::GetContentRegionAvail().x - tagLblW, 90.0f, 150.0f);
+    const float comboW = std::clamp(ImGui::GetContentRegionAvail().x - tagLblW, UiPx(90.0f), UiPx(170.0f));   // grows with the UI scale
     ImGui::SetNextItemWidth(comboW);
     if (ImGui::BeginCombo("Tag", curTag.c_str())) {
         if (ImGui::Selectable("Untagged", curTag == "Untagged")) { go->SetTag(""); ed.dirty = true; }
@@ -23730,7 +23783,7 @@ void DrawInspector(EditorState& ed) {
         ImGui::SetTooltip("Drop a script/material/image here to attach it");
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
-    ImGui::Spacing();
+    ImGui::Dummy(ImVec2(0, std::round(8.0f * g_uiScaleAll)));   // room under the object's own rows, before the first part
     }   // the Dear ImGui card
 
     // ---- Networked: one tick puts this object on the network (a Network Sync: its transform follows
@@ -23952,7 +24005,9 @@ void DrawInspector(EditorState& ed) {
     {
     // The plain name "Position, Rotation & Size" (or "Transform" with Show technical names); "###Transform" keeps the id.
     const std::string tfTitle = okay::displaynames::ShownName("Transform", g_view.technicalNames) + "###Transform";
+    PushCalmHeaderColors();   // the same quiet row as every part's header (UI round 5)
     bool tfOpen = ImGui::CollapsingHeader(tfTitle.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+    PopCalmHeaderColors();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
         ImGui::SetTooltip("%s", okay::displaynames::HeaderTooltip("Transform").c_str());
     if (ImGui::BeginDragDropSource()) {
@@ -24063,17 +24118,30 @@ void DrawInspector(EditorState& ed) {
             ImGui::EndDragDropSource();
         }
         if (isCam) { ImGui::EndDisabled(); ImGui::TextDisabled("(camera scale is locked)"); }
-        // Quick resets.
-        if (ImGui::SmallButton("Reset Pos")) { ed.PushUndo(); t->localPosition = {0, 0, 0}; ed.dirty = true; }
-        SameLineOrWrap(ButtonW("Reset Rot"));
-        if (ImGui::SmallButton("Reset Rot")) { ed.PushUndo(); g_euler[go] = {0, 0, 0}; t->localRotation = Quat::Euler({0, 0, 0}); ed.dirty = true; }
-        if (!isCam) SameLineOrWrap(ButtonW("Reset Scale"));
-        if (!isCam && ImGui::SmallButton("Reset Scale")) { ed.PushUndo(); t->localScale = {1, 1, 1}; ed.dirty = true; }
-        if (!isCam) {
-            SameLineOrWrap(ImGui::GetFrameHeight() + ImGui::CalcTextSize("Uniform").x + 8.0f);
-            ImGui::Checkbox("Uniform##scl", &s_uniformScale);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Link the scale axes: dragging X/Y/Z scales all three by the same ratio.");
+        // Quick resets (UI round 5): one neat row of equal flat buttons with room above it, and Uniform at the row's right end.
+        {
+            ImGui::Dummy(ImVec2(0, std::round(2.0f * g_uiScaleAll)));
+            const int nb = isCam ? 2 : 3;
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float uniW = isCam ? 0.0f : ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Uniform").x + gap;
+            const float bw = std::floor((ImGui::GetContentRegionAvail().x - uniW - gap * (float)(nb - 1)) / (float)nb);
+            const ImVec2 bsz(std::max(1.0f, bw), 0.0f);
+            const ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(ink.x, ink.y, ink.z, 0.045f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(ink.x, ink.y, ink.z, 0.10f));
+            OkayUI::PushStyleVar(OkayUI::StyleVar_LabelColumn, 0.0f);
+            if (ImGui::Button("Reset Pos", bsz)) { ed.PushUndo(); t->localPosition = {0, 0, 0}; ed.dirty = true; }
+            ImGui::SameLine(0, gap);
+            if (ImGui::Button("Reset Rot", bsz)) { ed.PushUndo(); g_euler[go] = {0, 0, 0}; t->localRotation = Quat::Euler({0, 0, 0}); ed.dirty = true; }
+            if (!isCam) {
+                ImGui::SameLine(0, gap); if (ImGui::Button("Reset Scale", bsz)) { ed.PushUndo(); t->localScale = {1, 1, 1}; ed.dirty = true; }
+                ImGui::SameLine(0, gap);
+                ImGui::Checkbox("Uniform##scl", &s_uniformScale);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Link the scale axes: dragging X/Y/Z scales all three by the same ratio.");
+            }
+            OkayUI::PopStyleVar();
+            ImGui::PopStyleColor(2);
         }
     }
     }   // the Dear ImGui Transform
@@ -35549,7 +35617,8 @@ void DrawInspector(EditorState& ed) {
         ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
         // The Inspector's main action: the full width of the panel's content (round 6; it was a 260-pixel button over a full-width red
         // Delete bar, the owner: "the delete gameobject is bigger then the add component").
-        acClicked = ImGui::Button(("+  " + okay::displaynames::Word("Add Component")).c_str(), ImVec2(-1, UiPx(32)));   // "Add Part"
+        ImGui::Dummy(ImVec2(0, std::round(16.0f * g_uiScaleAll)));   // room above the Inspector's main action (UI round 5)
+        acClicked = ImGui::Button(("+  " + okay::displaynames::Word("Add Component")).c_str(), ImVec2(-1, UiPx(36)));   // "Add Part"
         ImGui::PopStyleColor(4);
     }
     if (acClicked) {
@@ -36179,18 +36248,15 @@ void DrawInspector(EditorState& ed) {
 
     // Delete GameObject: a dangerous action, so a quiet one, well apart from Add Component: red text on an outline, the same width and a
     // normal height, and it asks first (Ctrl+Z also brings the object back).
-    ImGui::Dummy(ImVec2(0, 18));
+    // UI round 5 (owner: "Delete GameObject is quieter, not a loud red box"): no outline, soft red text, red only under the pointer.
+    ImGui::Dummy(ImVec2(0, std::round(24.0f * g_uiScaleAll)));
     {
-        const ImVec4 red(0.93f, 0.42f, 0.40f, 1.0f);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.93f, 0.42f, 0.40f, 0.14f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.93f, 0.42f, 0.40f, 0.24f));
-        ImGui::PushStyleColor(ImGuiCol_Text, red);
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.93f, 0.42f, 0.40f, 0.55f));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.93f, 0.42f, 0.40f, 0.12f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.93f, 0.42f, 0.40f, 0.22f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.90f, 0.50f, 0.48f, 0.80f));
         if (ImGui::Button("Delete GameObject", ImVec2(-1, 0))) ImGui::OpenPopup("##deletego");
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(5);
+        ImGui::PopStyleColor(4);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delete this object and its children (asks first; Ctrl+Z brings it back).");
         if (ImGui::BeginPopup("##deletego")) {
             const int n = (int)std::max<std::size_t>(1, ed.MultiSelection().size());
@@ -41869,23 +41935,22 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
     // Tools are icon buttons (tooltips carry the names + shortcuts); view toggles,
     // camera alignment and help live in the "..." menu so the row never wraps.
     const ImGuiStyle& vst = ImGui::GetStyle();
-    if (ImGui::Button(ed.view3D ? "3D" : "2D", ImVec2(ImGui::GetFrameHeight() * 1.6f, 0))) ed.view3D = !ed.view3D;
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch between the 2D and 3D scene view");
-    if (!uiPanel) {   // UI editing view, one click away (was buried in the "..." menu)
-        ImGui::SameLine();
-        if (AccentToggleButton("UI##uimodebtn", g_uiOnlyMode, ImVec2(ImGui::GetFrameHeight() * 1.6f, 0))) g_uiOnlyMode = !g_uiOnlyMode;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip(g_uiOnlyMode ? "UI editing view: the game screen with only the UI. Click to go back to the scene."
-                                                                   : "UI editing view: edit the HUD / menus on a flat game screen");
+    // UI round 5: the toolbar is flat buttons grouped into soft segments (one band behind each group, the chosen tool a soft accent tint),
+    // with a clear gap between segments instead of a hairline, so the bar reads as part of the panel.
+    const okay::edlayout::EditorSpacing& tsp = oked::EditorSpacingNow();
+    {   // [3D | UI]: the view switch, one segment
+        const float vw = ImGui::GetFrameHeight() * 1.6f;
+        oked::ToolbarSegment(uiPanel ? vw : vw * 2.0f + tsp.toolInner);
+        if (oked::FlatToggleButton(ed.view3D ? "3D" : "2D", false, ImVec2(vw, 0))) ed.view3D = !ed.view3D;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch between the 2D and 3D scene view");
+        if (!uiPanel) {   // UI editing view, one click away (was buried in the "..." menu)
+            ImGui::SameLine(0, tsp.toolInner);
+            if (oked::FlatToggleButton("UI##uimodebtn", g_uiOnlyMode, ImVec2(vw, 0))) g_uiOnlyMode = !g_uiOnlyMode;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(g_uiOnlyMode ? "UI editing view: the game screen with only the UI. Click to go back to the scene."
+                                                                       : "UI editing view: edit the HUD / menus on a flat game screen");
+        }
     }
-    auto toolGap = [&] {   // a hairline divider between toolbar groups
-        ImGui::SameLine(0, vst.ItemSpacing.x * 1.5f);
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        float h = ImGui::GetFrameHeight();
-        ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y + h * 0.2f), ImVec2(p.x, p.y + h * 0.8f),
-                                            ImGui::GetColorU32(ImGuiCol_Separator));
-        ImGui::Dummy(ImVec2(1, h));
-        ImGui::SameLine(0, vst.ItemSpacing.x * 1.5f);
-    };
+    auto toolGap = [&] { ImGui::SameLine(0, tsp.toolGap); };   // the gap between two segments
     toolGap();
     // The tools, planned as one row: [Move Rotate Scale IK] | [Space Snap] | [Frame]. Each has a tooltip (name +
     // shortcut) always; "Toolbar labels" (the ... menu) adds the name beside the icon. A narrow view first drops
@@ -41949,23 +42014,31 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
     else if (uiPanel) tbReserve += ImGui::CalcTextSize("UI Editing").x + vst.ItemSpacing.x;
     if (g_max.on && !uiPanel) tbReserve += ImGui::CalcTextSize("Restore panels").x + vst.FramePadding.x * 2.0f + vst.ItemSpacing.x;
     const float tbAvail = ImGui::GetWindowContentRegionMax().x - ImGui::GetCursorPosX();
-    const okay::edlayout::ToolbarPlan tbPlan = okay::edlayout::PlanToolbar(planIn, tbAvail, g_view.toolbarLabels, 2.0f, vst.ItemSpacing.x * 3.0f + 1.0f, tbReserve);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y));
+    const okay::edlayout::ToolbarPlan tbPlan = okay::edlayout::PlanToolbar(planIn, tbAvail, g_view.toolbarLabels, tsp.toolInner, tsp.toolGap, tbReserve);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(tsp.toolInner, vst.ItemSpacing.y));
     bool tbFirst = true;
+    auto segmentFrom = [&](std::size_t k0) {   // the backdrop of the segment that starts at tool k0: its shown tools and the gaps between them
+        float w = 0.0f; bool any = false;
+        for (std::size_t j = k0; j < tools.size() && tools[j].group == tools[k0].group; ++j) {
+            if (!tbPlan.shown[j]) continue;
+            if (any) w += tsp.toolInner;
+            w += (int)j < tbPlan.labelCount ? planIn[j].labelW : planIn[j].iconW;
+            any = true;
+        }
+        oked::ToolbarSegment(w);
+    };
     for (std::size_t k = 0; k < tools.size(); ++k) {
         if (!tbPlan.shown[k]) continue;
         const ToolEntry& te = tools[k];
         if (!tbFirst) {
-            if (tbPlan.dividerBefore[k]) { ImGui::PopStyleVar(); toolGap(); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y)); }
+            if (tbPlan.dividerBefore[k]) { toolGap(); segmentFrom(k); }
             else ImGui::SameLine();
-        }
+        } else segmentFrom(k);
         tbFirst = false;
         bool hit;
         if (te.textBtn) {
-            ImGui::PopStyleVar();   // the IK toggle keeps the normal spacing round it
-            hit = AccentToggleButton(te.id, te.active, ImVec2(0, ImGui::GetFrameHeight()));
+            hit = oked::FlatToggleButton(te.id, te.active, ImVec2(planIn[k].iconW, ImGui::GetFrameHeight()));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", te.tip.c_str());
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, vst.ItemSpacing.y));
         } else if ((int)k < tbPlan.labelCount) {
             hit = IconLabelButton(te.id, te.icon, te.label, te.tip.c_str(), te.active);
         } else {
@@ -41974,9 +42047,11 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         if (hit) runTool((int)k);
         if (k == 5) {   // Snap: the little arrow holds the increments
             ImGui::SameLine(0, 1);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, vst.FramePadding.y));
             if (ImGui::ArrowButton("##snapsettings", ImGuiDir_Down)) ImGui::OpenPopup("##snapsettingspop");
             ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Snap settings");
         }
     }
@@ -45132,7 +45207,6 @@ int main(int argc, char** argv) {
     LoadSettings();
     oked::scriptui::g_scriptDensity = oked::scriptui::ClampDensity(g_view.scriptDensity);   // the saved Density of the script windows
     ResolveAutoRendering();   // the saved Auto / Off / On modes are known now
-    g_view.density = 0;   // the Density choice is gone: always Comfortable, even if an old settings file saved Compact
     LoadUserLayouts();     // named panel layouts (okay_layouts.txt)
     LoadDockLayout();      // the dock arrangement from the last run (imgui.ini in the per-user folder)
     StartSignInGate();     // the OkaySpace sign-in is checked before any project opens (editor/SignInGate.hpp)
@@ -46008,6 +46082,11 @@ int main(int argc, char** argv) {
         // Dear ImGui's framed widgets and text rows for the whole frame (the editor's code is written for them; as the launcher does)
         OkayUI::PushStyleVar(OkayUI::StyleVar_FramedWidgets, 1.0f);
         OkayUI::PushStyleVar(OkayUI::StyleVar_TextRowHeight, -1.0f);
+        ApplyEditorSpacing();   // the one spacing scale for this frame (UI round 5)
+        {   // every field, button and menu row is 32 px at 100% (the frame's padding; panels that push their own keep theirs)
+            const okay::edlayout::EditorSpacing& sp = oked::EditorSpacingNow();
+            OkayUI::PushStyleVar(OkayUI::StyleVar_FramePadding, OkayUI::Vec2{sp.framePadding.x, sp.framePadding.y});
+        }
         ModalGuardFrame();   // undrawn modals closed, lost ones brought back, every modal opening and closing in the breadcrumbs
 
         // Clear editor globals still pointing at an object deleted last frame (hierarchy
@@ -46833,7 +46912,7 @@ int main(int argc, char** argv) {
 
         okay::filedialog::DrawBuiltin();   // the built-in file browser, when no system dialog is available
         InputProbeEndFrame();   // clicks arriving and landing nowhere: what Dear ImGui thinks, to okay_editor_perf.log
-        OkayUI::PopStyleVar(2);   // the frame's framed widgets and text rows (pushed after NewFrame)
+        OkayUI::PopStyleVar(3);   // the frame's framed widgets, text rows and padding (pushed after NewFrame)
         { OKAY_PROFILE("ImGui.Render"); ImGui::Render(); }
         SaveDockLayout(false); SavePanelStateIfChanged();   // the layout and the open panels survive a restart (and a forced close)
         okay::pb::SetScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);

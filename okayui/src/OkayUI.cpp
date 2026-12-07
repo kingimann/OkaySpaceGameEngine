@@ -3412,7 +3412,7 @@ StyleInfo& GetStyle() {
     s.WindowPadding = Vec2{g_theme.windowPadding, g_theme.windowPadding};
     s.FramePadding = Vec2{framePadXNow(), (rh - th) * 0.5f};
     s.ItemSpacing = Vec2{g_lay.spacingX, g_lay.spacingY};
-    s.ItemInnerSpacing = Vec2{g_lay.spacingX * 0.5f, g_lay.spacingY};
+    s.ItemInnerSpacing = Vec2{g_innerX >= 0.0f ? g_innerX : g_lay.spacingX * 0.5f, g_lay.spacingY};   // a pushed ItemInnerSpacing reads back
     s.CellPadding = Vec2{6.0f, 3.0f};
     s.ScrollbarSize = kScrollbarW;
     s.IndentSpacing = styleIndentSpacing();

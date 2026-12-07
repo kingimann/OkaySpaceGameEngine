@@ -694,6 +694,7 @@ enum TreeNodeFlags {
     TreeNode_NoTreePushOnOpen = 128, // an open node does not indent: no TreePop() for it
     TreeNode_SpanAvailWidth = 0,     // the row already runs from the node to the right edge: the default, accepted for ported code
     TreeNode_Framed      = 256,      // drawn with a header-style background (the Col_Header colours)
+    TreeNode_FramePadding = 512,     // Dear ImGui's look: an unframed node a frame tall (the frame's vertical padding round its text), not one line
 };
 /// TreeNode with flags (TreeNodeFlags).
 bool TreeNodeEx(const char* label, unsigned flags = 0);

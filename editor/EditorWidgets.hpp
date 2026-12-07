@@ -2,6 +2,7 @@
 // Shared editor widgets (EditorWidgets.cpp): the theme accent, component category
 // tints, drawn toolbar icons, and the icon / search / toggle buttons.
 #include "imgui.h"
+#include "EditorLayoutMath.hpp"   // okay::edlayout::EditorSpacing: the editor's one spacing scale
 #include <cstddef>
 
 namespace oked {
@@ -16,6 +17,16 @@ ImVec4 CategoryColor(const char* label);
 int CategoryGlyph(const char* label);
 // A button with an accent "pressed" look while `active` (toolbar toggles).
 bool AccentToggleButton(const char* label, bool active, const ImVec2& size = ImVec2(0, 0));
+// The editor's spacing for this frame (UI round 5: one 4 px scale times the UI scale; main.cpp sets it after NewFrame). Before the
+// first frame (and in tests that draw editor panels without main.cpp) it is the 100% spacing for an 18 px font.
+const okay::edlayout::EditorSpacing& EditorSpacingNow();
+void SetEditorSpacing(const okay::edlayout::EditorSpacing& sp);
+// A flat toolbar button (UI round 5): no box at rest, a soft lift under the pointer, a soft accent tint while `active` (the selected tool
+// in a segment). The Scene toolbar and every IconButton use it.
+bool FlatToggleButton(const char* label, bool active, const ImVec2& size = ImVec2(0, 0));
+// A toolbar segment's backdrop: one soft rounded band behind the buttons of a group, `w` wide from the cursor, frame height. Draw it
+// before the group's buttons.
+void ToolbarSegment(float w);
 
 // Drawn vector glyphs for compact toolbar buttons (the UI font has no icons).
 enum class TbIcon { More, Plus, Move, Rotate, Scale, Global, Local, Snap, Frame, Search, Clear, Expand, Collapse, Sort, Folder, Grid, List,

@@ -12,6 +12,15 @@
 #include "okay/UI/OkayUIDesign.hpp"   // the accent of the design in force
 
 namespace oked {
+namespace {
+// The accent as a glyph colour on the panel: lighter on a dark panel, darker on a light one (so a selected tool reads on its soft tint).
+ImVec4 AccentText() {
+    const ImVec4 a = AccentCol(1.0f), bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+    const bool light = (bg.x + bg.y + bg.z) > 1.5f;
+    const float t = light ? 0.30f : 0.40f, to = light ? 0.0f : 1.0f;
+    return ImVec4(a.x + (to - a.x) * t, a.y + (to - a.y) * t, a.z + (to - a.z) * t, 1.0f);
+}
+}
 
 // The current accent colour, for panels that want to tint their own widgets to
 // match the theme (component headers, the Add Component button, ...).
@@ -59,6 +68,29 @@ int CategoryGlyph(const char* label) {
 // A button that shows an accent "pressed" look while `active` — for toolbar
 // toggles (transform tools, Local/Global, Snap, edit modes) so the active state
 // reads consistently in the theme colour instead of ad-hoc blues.
+namespace { okay::edlayout::EditorSpacing g_edSpacing = okay::edlayout::ComputeEditorSpacing(1.0f, 21.0f); }
+const okay::edlayout::EditorSpacing& EditorSpacingNow() { return g_edSpacing; }
+void SetEditorSpacing(const okay::edlayout::EditorSpacing& sp) { g_edSpacing = sp; }
+
+bool FlatToggleButton(const char* label, bool active, const ImVec2& size) {
+    const ImVec4 a = AccentCol(1.0f);
+    const ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    ImGui::PushStyleColor(ImGuiCol_Button,        active ? ImVec4(a.x, a.y, a.z, 0.28f) : ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? ImVec4(a.x, a.y, a.z, 0.36f) : ImVec4(ink.x, ink.y, ink.z, 0.08f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  active ? ImVec4(a.x, a.y, a.z, 0.44f) : ImVec4(ink.x, ink.y, ink.z, 0.14f));
+    const bool clicked = ImGui::Button(label, size);
+    ImGui::PopStyleColor(3);
+    return clicked;
+}
+void ToolbarSegment(float w) {
+    if (!(w > 0.0f)) return;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float h = ImGui::GetFrameHeight();
+    const ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(ImVec4(ink.x, ink.y, ink.z, 0.045f)),
+                                              ImGui::GetStyle().FrameRounding);
+}
+
 bool AccentToggleButton(const char* label, bool active, const ImVec2& size) {
     if (active) {
         ImGui::PushStyleColor(ImGuiCol_Button,        AccentCol(0.90f));
@@ -248,9 +280,9 @@ void DrawTbIcon(ImDrawList* dl, TbIcon ic, ImVec2 c, float s, ImU32 col) {
 // Square icon button (frame-height); accent-tinted while `active`. `tip` shows on hover.
 bool IconButton(const char* id, TbIcon ic, const char* tip, bool active) {
     float h = ImGui::GetFrameHeight();
-    bool clicked = AccentToggleButton(id, active, ImVec2(h, h));
+    bool clicked = FlatToggleButton(id, active, ImVec2(h, h));   // flat: no box at rest (UI round 5)
     ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-    ImU32 col = ImGui::GetColorU32(active ? ImVec4(1, 1, 1, 1)
+    ImU32 col = ImGui::GetColorU32(active ? AccentText()
                                           : ImGui::GetStyleColorVec4(ImGuiCol_Text));
     if (!active && !ImGui::IsItemHovered()) col = ImGui::GetColorU32(ImGuiCol_Text, 0.8f);
     DrawTbIcon(ImGui::GetWindowDrawList(), ic, ImVec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f),
@@ -262,10 +294,10 @@ bool IconButton(const char* id, TbIcon ic, const char* tip, bool active) {
 bool IconLabelButton(const char* id, TbIcon ic, const char* label, const char* tip, bool active) {
     const float h = ImGui::GetFrameHeight();
     const float textW = ImGui::CalcTextSize(label).x;
-    bool clicked = AccentToggleButton(id, active, ImVec2(h + textW + ImGui::GetStyle().FramePadding.x * 1.4f, h));
+    bool clicked = FlatToggleButton(id, active, ImVec2(h + textW + ImGui::GetStyle().FramePadding.x * 1.4f, h));
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     const bool hot = ImGui::IsItemHovered();
-    ImU32 col = ImGui::GetColorU32(active ? ImVec4(1, 1, 1, 1) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+    ImU32 col = ImGui::GetColorU32(active ? AccentText() : ImGui::GetStyleColorVec4(ImGuiCol_Text));
     if (!active && !hot) col = ImGui::GetColorU32(ImGuiCol_Text, 0.8f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     DrawTbIcon(dl, ic, ImVec2(mn.x + h * 0.5f, (mn.y + mx.y) * 0.5f), h * 0.5f, col);

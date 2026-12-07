@@ -3,7 +3,7 @@
 > **What this is:** a list of concrete problems in how the editor looks and feels, each with its file and line, what was fixed and what is
 > left. Owner request (2026-12-06): "focus an agent on improving the UI of the editor." Small, testable fixes, not a redesign.
 >
-> **Status:** batches 1 to 4 fixed (below). Item 6 is mostly done (what is left is listed under Open); items 8 and 12b are open.
+> **Status:** batches 1 to 5 fixed (below). Item 6 is mostly done (what is left is listed under Open); items 8 and 12b are open.
 >
 > **How it was done:** by reading the code (`editor/`, `okayui/`, `shared/`) and the earlier screenshot audits (`docs/ui/own_ui_toolkit.md`
 > sections 39 and 42, round 10, which looked at the running editor at 100%, 125% and 150%). **No new screenshots were taken this time.**
@@ -68,6 +68,28 @@
 | 6 (part 8) | `editor/main.cpp` Scene view (the UI Editing toolbar), Sprite Editor, Game view | 18 widths, and the toolbar's "does the next control fit" widths (`rowNext(150 / 140 / 64)`) that must match them. | `UiPx`. | compiled |
 | 12a | `editor/AnimatorWindow.cpp` state boxes | At 150% a state's name and its second line (the clip) touched: the text grows, the line's place (y 27) did not. | The second line starts at 27 or 1 unit under the name, whichever is lower (`okay::edlayout::AnimStateSubLineY`). The box's size and where boxes sit are unchanged, so saved graphs keep their spacing. With the editor's 18 px font at 100% the line stays at 27. Above about 200% the line can reach the box's bottom and is clipped there (the box does not grow). | `editor_layout`: 27 for 100% fonts; never touching the name at 125%, 150%, 200% and zooms 0.6 to 1.3; never above 27 |
 
+## Batch 5: one roomy, seamless look, on `claude2/editor-ui-5`
+
+Owner (2026-12-06), comparing with another editor's screenshot: "not the color scheme, the style, it's not cramped, it's spaced out and
+easy to use ... i want everything to blend in and be seamless", then "remove compact and comfortable" (one look), "the UI and tabs still
+feel too cramped" and "i want the inspector to blend in more". Our own design from general UI rules (a 4 px spacing grid, one surface,
+quiet headers); nothing was copied from that editor's look, layout, icons or code. **This round was checked by eye**: the editor was built
+on Linux and photographed under Xvfb (OpenGL on Mesa, `OKAY_UI_SHOT`) at 100% and 150%, before and after, with a Cube that has a 3D Look
+and a Collision Box selected.
+
+| # | Where | Problem | Fix | Test |
+|---|---|---|---|---|
+| 14 | `editor/main.cpp` (`g_view.density = 0` at start-up) | Since #964 the Inspector drew with the old **Compact** numbers (rows the text + 8 px, 5 px gaps): the line meant "always Comfortable" but 0 is Compact. This was most of the Inspector's cramped look. | The Density choice is gone: `ComputeInspectorMetrics(scale, text, width)` has one set of numbers, 34 px rows and 10 px gaps at 100%, a label column of 36% between 100 and 170 px, values the rest. An old settings file's `density` line is read and ignored. | `editor_layout` |
+| 15 | `editor/main.cpp` `ApplyTheme`, `okayui/src/OkayUI.cpp` `GetStyle` | The editor's paddings and gaps (written through `ImGui::GetStyle()`) never reached OkayUI: only colours, rounding, window padding and borders are taken from a style write, and `ScaleAllSizes` does nothing. So gaps stayed 100% at 150%. | `ApplyEditorSpacing` (every frame): one spacing scale (`okay::edlayout::ComputeEditorSpacing`, 4 px steps times the UI scale) put straight into OkayUI's theme (`spacing`, `windowPadding`) and the frame's padding (rows 32 px at 100%). `GetStyle().ItemInnerSpacing` now reads a pushed `ItemInnerSpacing` back (the X / Y / Z boxes use it). | `editor_layout`; screenshots |
+| 16 | `okayui/src/OkayUIDock.cpp`, `okayui/include/okay/UI/OkayUIDock.hpp` (`SetDockLook`) | Each tab strip a darker band, an outline round every panel, bright lines between panels, tabs touching, a 32 px strip. | `DockLook` (off by default, so other OkayUI programs and the golden pictures are unchanged): the editor turns on `seamless` (no outlines, the gap between panels a soft groove that lights in the accent under the pointer, the chosen tab drawn in the panel's colour with round top corners so it runs into the panel), a gap between tabs, an inset before the first tab and room above the tabs. The editor's strip is 40 px at 100% with more room round the icon and title and a 24 px close box (`tabCloseWidth`; the old 0.7 x strip height made it 28 px and cut "Console" to its icon in the bottom strip). The icon-only fallback (batch 3) still works. | `okayui_dock` (new `TestDockLook`) |
+| 17 | `editor/main.cpp` `DrawInspector` (object header), `CompHeader`, the Transform header | The object header was a card (its own fill and outline) inside the panel; part headers were saturated accent bars with a coloured edge. | No card (the child stays as the asset drop target, no fill, no border, no padding). Headers are quiet rows with no fill (`PushCalmHeaderColors`), one faint hairline between parts; a part changed from its prefab keeps a thin blue mark. | screenshots |
+| 18 | `editor/main.cpp` Transform resets, Add Part, Delete GameObject; `editor/InspectorPanel.cpp` `AdvancedToggle` | Three small buttons squeezed onto a line; Add Part and Delete close together; a loud red outlined Delete; Advanced rows as bright as fields. | One row of three equal buttons with room above, the Uniform box at its right end; 16 px above Add Part (36 px tall); 24 px above Delete, soft red text with no outline; Advanced in the dim text colour. | screenshots |
+| 19 | `editor/main.cpp` `DrawHierarchy`; `okayui` `TreeNode_FramePadding` (new, Dear ImGui's flag) | Rows were one text line tall (about 21 px) with 8 px gaps; a hard 3 px bar on the selected row on top of OkayUI's own mark. | Frame-tall rows (32 px at 100%) 2 px apart, a narrow arrow zone so names keep their room, the soft accent tint and OkayUI's thin mark only. | `okayui_widgets` (frame-tall tree row) |
+| 20 | `editor/main.cpp` Scene toolbar, `editor/EditorWidgets.cpp` `IconButton`, `IconLabelButton` | Every tool a separate boxed button, hairlines between groups. | Flat buttons (`FlatToggleButton`: no box at rest, a soft lift under the pointer, a soft accent tint for the chosen tool) on one soft band per group (`ToolbarSegment`), 12 px between groups. Every `IconButton` in the editor is flat now. | screenshots; the port tests' pictures (below) |
+| 21 | `shared/AppearanceUI.hpp` `Customization`, `editor/main.cpp` Edit > Appearance | A Density row (Compact / Comfortable / Spacious) the editor half ignored. | Not shown in the editor (`showDensity` false); the editor ignores the saved value. The launcher's Settings page keeps its row for now. | |
+
+Pictures: `before_100.png`, `before_150.png`, `after_100.png`, `after_150.png` (outside the repository, in the session's scratch folder).
+
 ## Open: found, not fixed yet
 
 | # | Where | Problem | Size |
@@ -78,4 +100,4 @@
 
 ## How to try
 
-Batch 1: `docs/try_it/editor-ui-1.md`. Batch 2: `docs/try_it/editor-ui-2.md`. Batch 3: `docs/try_it/editor-ui-3.md`. Batch 4: `docs/try_it/editor-ui-4.md`.
+Batch 1: `docs/try_it/editor-ui-1.md`. Batch 2: `docs/try_it/editor-ui-2.md`. Batch 3: `docs/try_it/editor-ui-3.md`. Batch 4: `docs/try_it/editor-ui-4.md`. Batch 5: `docs/try_it/editor-ui-5.md`.

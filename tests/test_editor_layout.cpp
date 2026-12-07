@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-// The editor's layout maths: overlay anchoring, label placement and fading, Inspector density,
+// The editor's layout maths: overlay anchoring, label placement and fading, the editor's and the Inspector's spacing,
 // toolbar planning, maximize bookkeeping and the view preferences file.
 using namespace okay::edlayout;
 
@@ -247,31 +247,62 @@ int main() {
         CHECK(CrowdFade(60, 480000) >= CrowdFade(100, 480000));
     }
 
-    {   // Density: Comfortable is roomier than Compact in every metric; row height follows the padding.
-        const auto c = ComputeInspectorMetrics(Density::Compact, 1.0f, 16.0f, 560.0f);
-        const auto k = ComputeInspectorMetrics(Density::Comfortable, 1.0f, 16.0f, 560.0f);
-        CHECK(k.itemSpacing.y > c.itemSpacing.y && k.framePadding.y > c.framePadding.y);
-        CHECK(k.sectionGap > c.sectionGap && k.rowHeight > c.rowHeight);
-        CHECK_NEAR(k.rowHeight, 16.0f + k.framePadding.y * 2, 1e-4);
-        // Scaling follows the UI scale.
-        const auto k2 = ComputeInspectorMetrics(Density::Comfortable, 2.0f, 32.0f, 1120.0f);
+    {   // The Inspector's spacing (one look, UI round 5): 34 px rows and 10 px gaps at 100%, scaled with the UI scale.
+        const auto k = ComputeInspectorMetrics(1.0f, 21.0f, 560.0f);
+        CHECK_NEAR(k.rowHeight, 34.0f, 1.01);   // 34, or 35 when the text's height is odd (whole-pixel padding)
+        CHECK_NEAR(ComputeInspectorMetrics(1.0f, 20.0f, 560.0f).rowHeight, 34.0f, 1e-4);
+        CHECK_NEAR(k.rowHeight, 21.0f + k.framePadding.y * 2, 1e-4);
+        CHECK_NEAR(k.itemSpacing.y, 10.0f, 1e-4);
+        CHECK(k.innerSpacing.x >= 8.0f);            // a clear gap between the X / Y / Z boxes
+        CHECK(k.sectionGap >= 12.0f);
+        // Roomier than the old Compact numbers it replaces (rows text + 8, 5 px gaps, 3 px between components).
+        CHECK(k.rowHeight >= 21.0f + 8.0f + 4.0f && k.itemSpacing.y > 5.0f && k.sectionGap > 3.0f);
+        // Scaling follows the UI scale, in whole pixels.
+        const auto k2 = ComputeInspectorMetrics(2.0f, 42.0f, 1120.0f);
         CHECK_NEAR(k2.itemSpacing.y, k.itemSpacing.y * 2, 1e-3);
-        // Wide panel: both columns, label at least its minimum, value + label + gap = the width.
-        CHECK(!k.stacked && k.labelWidth >= 96.0f);
+        CHECK_NEAR(k2.rowHeight, 68.0f, 1.01);   // 34 px at 100%, doubled (whole-pixel padding round any text height)
+        const auto k15 = ComputeInspectorMetrics(1.5f, 31.5f, 840.0f);
+        CHECK(k15.framePadding.y == std::round(k15.framePadding.y) && k15.itemSpacing.y == std::round(k15.itemSpacing.y));
+        // Label column: 36% of the width between 100 and 170 px; the value takes the rest.
+        CHECK(!k.stacked && k.labelWidth >= 100.0f && k.labelWidth <= 170.0f);
         CHECK_NEAR(k.valueWidth + k.labelWidth + k.innerSpacing.x, 560.0f, 1e-2);
+        const auto wide = ComputeInspectorMetrics(1.0f, 21.0f, 900.0f);
+        CHECK_NEAR(wide.labelWidth, 170.0f, 1e-4);   // capped: a wide panel gives its room to the values
+        CHECK(wide.valueWidth > 700.0f);
         // 440 px panel (content ~ 400): still two readable columns.
-        const auto n = ComputeInspectorMetrics(Density::Comfortable, 1.0f, 16.0f, 400.0f);
-        CHECK(!n.stacked && n.labelWidth >= 96.0f && n.valueWidth >= 120.0f);
+        const auto n = ComputeInspectorMetrics(1.0f, 21.0f, 400.0f);
+        CHECK(!n.stacked && n.labelWidth >= 100.0f && n.valueWidth >= 120.0f);
         // Narrower than both minimums: the value gets everything.
-        const auto t = ComputeInspectorMetrics(Density::Comfortable, 1.0f, 16.0f, 200.0f);
+        const auto t = ComputeInspectorMetrics(1.0f, 21.0f, 200.0f);
         CHECK(t.stacked && t.valueWidth == 200.0f);
-        // Every width keeps value <= width and labels never negative.
+        // Every width keeps value <= width, labels never negative, the two columns and the gap fill the width.
         for (float w = 50; w < 1500; w += 37) {
-            auto m = ComputeInspectorMetrics(Density::Compact, 1.0f, 16.0f, w);
+            auto m = ComputeInspectorMetrics(1.0f, 21.0f, w);
             CHECK(m.valueWidth <= w + 1e-3f && m.labelWidth >= 0.0f);
+            if (!m.stacked) CHECK_NEAR(m.valueWidth + m.labelWidth + m.innerSpacing.x, w, 1e-2);
         }
-        CHECK(std::string(DensityName(0)) == "Compact" && std::string(DensityName(1)) == "Comfortable");
-        CHECK(ClampDensity(-4) == 0 && ClampDensity(9) == 1);
+        // a bad scale counts as 1
+        CHECK_NEAR(ComputeInspectorMetrics(std::nanf(""), 20.0f, 560.0f).rowHeight, 34.0f, 1e-4);
+    }
+    {   // The editor's spacing scale: 4 px steps times the UI scale, whole pixels; rows, tabs and lists sized round the text.
+        CHECK(SpaceStep(1, 1.0f) == 4.0f && SpaceStep(4, 1.0f) == 16.0f && SpaceStep(3, 1.5f) == 18.0f && SpaceStep(0, 1.0f) == 0.0f);
+        CHECK(SpaceStep(2, -1.0f) == 8.0f && SpaceStep(1, 0.1f) == 1.0f);
+        const auto e = ComputeEditorSpacing(1.0f, 21.0f);
+        CHECK_NEAR(e.rowHeight, 32.0f, 1.01);
+        CHECK_NEAR(e.tabPadding.y * 2.0f + 21.0f, e.tabStripHeight, 1.01);   // the strip is 40 px
+        CHECK(e.tabStripHeight == 40.0f && e.windowPadding == 16.0f && e.tabGap > 0.0f && e.tabInset > 0.0f);
+        CHECK(e.themeSpacing > 1.0f);
+        CHECK(e.listRowPadY * 2.0f + 21.0f >= 30.0f);
+        // a tab: room round the icon and the name, a close box narrower than the old 0.7 x strip (28 px) so four tabs fit a 590 px strip
+        CHECK(e.tabIconInset >= 8.0f && e.tabIconGap >= 8.0f && e.tabRightPad >= 8.0f);
+        CHECK(e.tabCloseWidth == 24.0f && e.tabCloseWidth < e.tabStripHeight * 0.7f);
+        const auto e15 = ComputeEditorSpacing(1.5f, 31.5f);
+        CHECK(e15.tabStripHeight == 60.0f && e15.windowPadding == 24.0f);
+        CHECK_NEAR(e15.themeSpacing, e.themeSpacing * 1.5f, 1e-4);
+        CHECK(e15.framePadding.y >= e.framePadding.y);
+        // big text never gets less than one step of padding
+        const auto big = ComputeEditorSpacing(1.0f, 60.0f);
+        CHECK(big.framePadding.y >= 4.0f && big.listRowPadY >= 4.0f && big.tabPadding.y >= 4.0f);
     }
 
     {   // Toolbar: three groups of icons. Wide: every label. Tighter: labels on the leading tools only. Tighter: none.
@@ -353,17 +384,20 @@ int main() {
 
     {   // Preferences: defaults, round-trip, clamps, unknown keys left alone.
         ViewPrefs d;
-        CHECK(!d.camHud && d.statsLine && d.showNames && !d.toolbarLabels && d.density == (int)Density::Comfortable);
+        CHECK(!d.camHud && d.statsLine && d.showNames && !d.toolbarLabels);
         ViewPrefs p;
         p.camHud = true; p.camHudCollapsed = true; p.camHudCorner = (int)Corner::BottomLeft; p.camHudOpacityPct = 35;
-        p.statsLine = false; p.showNames = false; p.toolbarLabels = true; p.density = (int)Density::Compact;
+        p.statsLine = false; p.showNames = false; p.toolbarLabels = true;
         ViewPrefs q = ViewPrefs::Parse("settingsver 3\nvsync 1\n" + p.Write() + "theme 1\n");
         CHECK(q.camHud && q.camHudCollapsed && q.camHudCorner == (int)Corner::BottomLeft && q.camHudOpacityPct == 35);
-        CHECK(!q.statsLine && !q.showNames && q.toolbarLabels && q.density == (int)Density::Compact);
-        ViewPrefs c = ViewPrefs::Parse("camhudcorner 77\ncamhudopacity 5\ndensity 9\n");
-        CHECK(c.camHudCorner == kCornerCount - 1 && c.camHudOpacityPct == 20 && c.density == 1);
-        c = ViewPrefs::Parse("camhudcorner -3\ncamhudopacity 900\ndensity -1\n");
-        CHECK(c.camHudCorner == 0 && c.camHudOpacityPct == 100 && c.density == 0);
+        CHECK(!q.statsLine && !q.showNames && q.toolbarLabels);
+        CHECK(p.Write().find("\ndensity ") == std::string::npos && p.Write().rfind("density ", 0) != 0);   // no Density line is written (scriptdensity is the Script Editor's own)
+        // An old file's "density" line (the choice is gone) is read and ignored: the lines after it still load.
+        ViewPrefs c = ViewPrefs::Parse("density 9\ncamhudcorner 77\ncamhudopacity 5\n");
+        CHECK(c.camHudCorner == kCornerCount - 1 && c.camHudOpacityPct == 20);
+        c = ViewPrefs::Parse("camhudcorner -3\ndensity -1\ncamhudopacity 900\ndensity 0\n");
+        CHECK(c.camHudCorner == 0 && c.camHudOpacityPct == 100);
+        CHECK(ViewPrefs().Apply("density", 1));
         // Modeling window: there is no Advanced switch any more. An old saved "modelingadvanced" line is read and ignored:
         // it does not break the lines around it and it is never written back.
         CHECK(ViewPrefs::Parse("modelingadvanced 1\nmodelingmirror 0\ndensity 0\n").modelingMirror == false);

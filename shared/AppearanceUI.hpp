@@ -115,7 +115,8 @@ inline const AccentChoice* AccentChoices(int* count) {
 
 /// The person's options. `showScale`: the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
 /// Returns true when something changed (already applied and saved).
-inline bool Customization(float width, bool showScale = true) {
+// `showDensity` false: no Density row (the editor has one look since UI round 5 and ignores the choice; the launcher still shows it).
+inline bool Customization(float width, bool showScale = true, bool showDensity = true) {
     D::Options o = D::Current();
     const D::Design& d = D::DesignAt(D::DesignIndexOf(o));
     bool ch = false;
@@ -173,7 +174,7 @@ inline bool Customization(float width, bool showScale = true) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Any colour");
         ImGui::EndGroup();
     }
-    {
+    if (showDensity) {
         row("Density");
         const char* names[] = {"Compact", "Comfortable", "Spacious"};
         int v = (int)o.density;

@@ -528,7 +528,10 @@ bool AdvancedToggle(const std::string& typeName, int count) {
     if (count > 0) std::snprintf(text, sizeof text, "Advanced (%d more)###adv_%s", count, typeName.c_str());
     else std::snprintf(text, sizeof text, "Advanced (all settings)###adv_%s", typeName.c_str());
     ImGui::SetNextItemOpen(was, ImGuiCond_Always);
+    // UI round 5: a quiet row (the secondary text colour, no fill) so it does not compete with the fields above it
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     const bool open = ImGui::TreeNodeEx(text, ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+    ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) {
         const okay::displaynames::EditorWord* w = okay::displaynames::FindWord("Advanced");
         ImGui::SetTooltip("%s", w ? w->tooltip.c_str() : "Settings most games never change.");

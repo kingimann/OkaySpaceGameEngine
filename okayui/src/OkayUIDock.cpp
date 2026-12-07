@@ -46,6 +46,7 @@ struct Ctx {
     std::vector<Rect> floatPrev, floatCur;
     std::vector<std::string> closed;
     bool tabIcons = false;   // SetDockTabIcons: the host draws an icon on each tab, so a tab whose label does not fit shows its icon only
+    DockLook look;           // SetDockLook: the seamless look, the gap between tabs and the strip's insets (all off by default)
 
     // TabPress: a tab is held (a move inside its strip reorders); TabDrag: a docked tab pulled out of its strip, still docked where it was
     // until the button comes up (a drop docks it, a release away from every target floats it, Escape or the right button cancels);
@@ -91,12 +92,21 @@ struct Ctx {
     }
 };
 Ctx& C() { static Ctx c; return c; }
+// A step from colour `a` toward `b` (each byte, alpha too): the seamless strip's shade.
+Color32 ColorLerp(Color32 a, Color32 b, float t) {
+    Color32 out = 0;
+    for (int k = 0; k < 32; k += 8) {
+        const float x = (float)((a >> k) & 0xffu), y = (float)((b >> k) & 0xffu);
+        out |= ((Color32)(x + (y - x) * t + 0.5f) & 0xffu) << k;
+    }
+    return out;
+}
 float TabTextInset() { return ui_core::g_framePadX >= 0.0f && std::isfinite(ui_core::g_framePadX) ? std::min(ui_core::g_framePadX, 64.0f) : 10.0f; }
 
 void BuildTabs(Ctx& c) {
     c.tabs.clear();
     // a pushed StyleVar_FramePadding (x) is the text's inset on each side of a tab (Dear ImGui's tabs: room for an icon the host draws there)
-    const float pad = TabTextInset(), closeW = c.tabH * 0.7f;
+    const float pad = TabTextInset(), closeW = c.look.tabCloseWidth > 0.0f ? std::min(c.look.tabCloseWidth, c.tabH) : c.tabH * 0.7f;
     // Windows not submitted get no tab, as in Dear ImGui, not even on a layout's first frame (DockSpace runs before the DockBegin calls, so
     // the strips are empty for that one frame): a tab of a closed window has nothing behind it. The editor's right column showed empty Stats
     // and Lighting tabs once the Inspector was closed, and on a slow first frame at launch.
@@ -108,8 +118,15 @@ void BuildTabs(Ctx& c) {
         std::vector<float> w;
         float total = 0.0f;
         auto shown = [&](const std::string& t) { return c.Submitted(t); };
-        for (const std::string& t : n.tabs) { const float tw = shown(t) ? CalcTextSize(Display(t).c_str()).x + 2.0f * pad + closeW : 0.0f; w.push_back(tw); total += tw; }
-        const float room = n.rect.w - keep;
+        const float rpad = c.look.tabRightPad > 0.0f ? c.look.tabRightPad : pad;   // SetDockLook: the room after the text
+        for (const std::string& t : n.tabs) { const float tw = shown(t) ? CalcTextSize(Display(t).c_str()).x + pad + rpad + closeW : 0.0f; w.push_back(tw); total += tw; }
+        // SetDockLook: the first tab starts `stripInset` in and tabs stand `tabGap` apart; that room is taken off what the tabs share.
+        int shownCount = 0;
+        for (const std::string& t : n.tabs) if (shown(t)) ++shownCount;
+        const float inset = std::min(c.look.stripInset, n.rect.w * 0.25f);
+        const float gaps = shownCount > 1 ? c.look.tabGap * (float)(shownCount - 1) : 0.0f;
+        const float room = std::max(1.0f, n.rect.w - keep - inset - std::min(gaps, n.rect.w * 0.25f));
+        const float gap = shownCount > 1 ? std::min(gaps, n.rect.w * 0.25f) / (float)(shownCount - 1) : 0.0f;
         const float scale = total > room && total > 0.0f ? room / total : 1.0f;
         // With the host's icons (SetDockTabIcons): a tab whose whole label does not fit drops its label and keeps the icon's room (the
         // left inset, which holds the icon) and the close box; the room it gives back keeps the other labels whole (editor UI audit, item 9).
@@ -119,7 +136,8 @@ void BuildTabs(Ctx& c) {
             for (size_t i = 0; i < n.tabs.size(); ++i) icon.push_back(w[i] > 0.0f ? std::min(w[i], pad + closeW) : 0.0f);
             fit = tabfit::FitTabs(w, icon, room);
         }
-        float x = n.rect.x;
+        float x = n.rect.x + inset;
+        const float stripH = std::min(c.tabH, n.rect.h), top = std::min(c.look.tabTopGap, stripH * 0.4f);
         for (size_t i = 0; i < n.tabs.size(); ++i) {
             if (!shown(n.tabs[i])) continue;
             TabRect t;
@@ -127,13 +145,13 @@ void BuildTabs(Ctx& c) {
             const bool fitted = i < fit.width.size();
             const float tw = fitted ? fit.width[i] : w[i] * scale;
             t.iconOnly = fitted && fit.iconOnly[i];
-            t.r = Rect{x, n.rect.y, tw, std::min(c.tabH, n.rect.h)};
+            t.r = Rect{x, n.rect.y + top, tw, stripH - top};
             const float cw = std::min(closeW, tw * 0.4f);
             t.close = Rect{x + tw - cw, t.r.y, cw, t.r.h};
             t.ideal = w[i];
             t.shownX = x;
             c.tabs.push_back(t);
-            x += tw;
+            x += tw + gap;
         }
     }
 }
@@ -505,6 +523,10 @@ void DockSpace(Rect area) {
     const Color32 panel = GetColorU32(Col_Panel), track = GetColorU32(Col_Track), emptyBg = GetColorU32(Col_DockingEmptyBg), border = GetColorU32(Col_Border), acc = GetColorU32(Col_Accent);
     const Color32 dim = GetColorU32(Col_Text, 0.62f), txt = GetColorU32(Col_Text);
     const char* dropHint = "Drop windows here";
+    // SetDockLook seamless: the strip is the panel a step toward the empty-dock colour; panels have softly rounded corners
+    const bool seamless = c.look.seamless;
+    const Color32 strip = ColorLerp(panel, emptyBg, 0.45f);
+    const float panelRound = seamless ? std::min(6.0f, ui_core::g_theme.rounding) : 0.0f;
     if (!c.layout.Shown(c.layout.Root()) && c.area.w > 0.0f && c.area.h > 0.0f) {   // every window of the dock is closed: an empty dock space
         const Rect& r = c.area;
         dl.AddRectFilled(V(r.x, r.y), V(r.x + r.w, r.y + r.h), emptyBg);
@@ -515,9 +537,12 @@ void DockSpace(Rect area) {
         if (n.IsSplit()) continue;
         const Rect& r = n.rect;
         if (r.w <= 0.0f || r.h <= 0.0f) continue;   // no room (none of its windows is drawn)
-        dl.AddRectFilled(V(r.x, r.y), V(r.x + r.w, r.y + r.h), n.tabs.empty() ? emptyBg : panel);
-        if (!n.noTabBar) dl.AddRectFilled(V(r.x, r.y), V(r.x + r.w, r.y + std::min(c.tabH, r.h)), track);
-        dl.AddRect(V(r.x, r.y), V(r.x + r.w, r.y + r.h), border);
+        dl.AddRectFilled(V(r.x, r.y), V(r.x + r.w, r.y + r.h), n.tabs.empty() ? emptyBg : panel, seamless ? panelRound : 0.0f);
+        if (!n.noTabBar) {
+            if (seamless) dl.AddRectFilled(V(r.x, r.y), V(r.x + r.w, r.y + std::min(c.tabH, r.h)), strip, panelRound, DrawFlags_RoundCornersTop);
+            else dl.AddRectFilled(V(r.x, r.y), V(r.x + r.w, r.y + std::min(c.tabH, r.h)), track);
+        }
+        if (!seamless) dl.AddRect(V(r.x, r.y), V(r.x + r.w, r.y + r.h), border);
         if (n.tabs.empty()) {
             const Vec2 ts = CalcTextSize(dropHint);
             dl.AddText(V(r.x + (r.w - ts.x) * 0.5f, r.y + (r.h - ts.y) * 0.5f), dim, dropHint);
@@ -552,7 +577,14 @@ void DockSpace(Rect area) {
         const bool occluded = underFloat && In(t.r, m);
         if (occluded) BeginDisabled(true);
         const std::string label = Display(t.name);
-        Tab((int)(HashName(t.name) | 0x20000000u), t.r.x, t.r.y, t.r.w, t.r.h, "", &cur, t.index);   // the tab body; the label is ours, so it clears the close box
+        if (seamless && n && n->active == t.index && !(c.kind == Ctx::TabDrag && c.dragWin == t.name)) {
+            // the chosen tab is the panel's own colour from its top to the strip's bottom edge, round at the top: it runs into the panel
+            const float bottom = n->rect.y + std::min(c.tabH, n->rect.h);
+            dl.AddRectFilled(V(t.r.x, t.r.y), V(t.r.x + t.r.w, bottom), panel, std::min(6.0f, t.r.h * 0.3f), DrawFlags_RoundCornersTop);
+        }
+        if (seamless) { PushStyleColor(Col_Tab, RGBA(0, 0, 0, 0)); PushStyleColor(Col_TabActive, RGBA(0, 0, 0, 0)); }   // the chip above is the chosen tab
+        Tab((int)(HashName(t.name) | 0x20000000u), t.r.x, t.r.y, t.r.w, t.r.h, "", &cur, t.index);
+        if (seamless) PopStyleColor(2);   // the tab body; the label is ours, so it clears the close box
         if (occluded) EndDisabled();
         const bool chosen = n && n->active == t.index, overTab = !underFloat && c.kind == Ctx::None && In(t.r, m);
         const bool dragged = c.kind == Ctx::TabDrag && c.dragWin == t.name;
@@ -599,7 +631,7 @@ void DockSpace(Rect area) {
         Rect hot = s;
         if (n.horizontal) { hot.x -= 2.0f; hot.w += 4.0f; } else { hot.y -= 2.0f; hot.h += 4.0f; }
         const bool over = (c.kind == Ctx::None && !underFloat && c.hoverArmed && In(hot, m)) || (c.kind == Ctx::Splitter && c.splitNode == n.id);
-        dl.AddRectFilled(V(s.x, s.y), V(s.x + s.w, s.y + s.h), over ? acc : border);
+        dl.AddRectFilled(V(s.x, s.y), V(s.x + s.w, s.y + s.h), over ? acc : (seamless ? emptyBg : border));
         if (over) SetMouseCursor(n.horizontal ? MouseCursor_ResizeEW : MouseCursor_ResizeNS);
     }
     if (c.drop.active || c.drop.floats) DrawGuides(c, c.drop);
@@ -690,6 +722,18 @@ std::vector<DockTabInfo> GetDockTabs() {
     return out;
 }
 void SetDockTabIcons(bool on) { C().tabIcons = on; }
+void SetDockLook(const DockLook& look) {
+    DockLook l = look;
+    auto sane = [](float v) { return std::isfinite(v) && v > 0.0f ? std::min(v, 64.0f) : 0.0f; };
+    l.tabGap = sane(l.tabGap); l.stripInset = sane(l.stripInset); l.tabTopGap = sane(l.tabTopGap); l.tabRightPad = sane(l.tabRightPad);
+    l.tabCloseWidth = sane(l.tabCloseWidth);
+    Ctx& c = C();
+    const bool moved = l.tabGap != c.look.tabGap || l.stripInset != c.look.stripInset || l.tabTopGap != c.look.tabTopGap ||
+                       l.tabRightPad != c.look.tabRightPad || l.tabCloseWidth != c.look.tabCloseWidth;
+    c.look = l;
+    if (moved) BuildTabs(c);
+}
+DockLook GetDockLook() { return C().look; }
 bool DockTabIcons() { return C().tabIcons; }
 Rect GetDockArea() { return C().area; }
 float GetDockTabHeight() { return C().tabH; }

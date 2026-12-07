@@ -275,6 +275,8 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         list.push_back({"raytrace", "", {{"MODE", mode}, {"INSTANCED", 1.0f}}, "raytrace (MODE " + m + ", INSTANCED)", ""});
     }
     list.push_back({"rtresolve", "", none, "rtresolve", ""});   // compute
+    list.push_back({"raytrace", "", {{"MODE", 4.0f}}, "raytrace (MODE 4)", ""});   // the light probes' rays
+    list.push_back({"ddgi", "", none, "ddgi", ""});                                 // compute
     for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "ssr", "ssrblur", "volfog_atlas", "volfog_apply", "envlight"})
         list.push_back({n, "", none, n, ""});
     list.push_back({"sky", "", {{"CUBE", 1.0f}}, "sky (CUBE)", ""});

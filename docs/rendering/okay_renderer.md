@@ -843,6 +843,54 @@ levels over instances), B. Smits 1998 (escape pointers, a walk without a stack),
 J. Jimenez 2014 (interleaved gradient noise), C. Tomasi and R. Manduchi 1998 (bilateral filter). Our own code; no other
 project's code read or used.
 
+## Ray-traced global illumination (branch `claude/okayrenderer-rt`, 2026-12-07)
+
+Light bounces off walls onto the surfaces near them, and follows lights and objects as they move: the scene's light-probe
+grid is lit by rays every frame. The idea is dynamic diffuse global illumination (Z. Majercik, J.-P. Guertin,
+D. Nowrouzezahrai, M. McGuire, "Dynamic Diffuse Global Illumination with Ray-Traced Irradiance Fields", JCGT 8(2), 2019);
+the code is our own, on the ray scene above.
+
+**One probe system.** The grid is the scene's `LightProbeGrid` (its origin, spacing and counts; when a scene has none, a
+grid of at most 8 x 4 x 8 probes is placed over everything the rays can hit, half a spacing in from its box). The rays are
+a new way to keep that grid lit, next to the CPU bake (`LightProbeBake`) and the GPU cube bake of the physically based
+light round (`realtime`): in a traced frame lit reads the traced probes; without rays (no compute, `OKAY_RAYTRACING=0`,
+`OKAY_RAYTRACED_GI=0`) it reads the baked first-order harmonics as before. **Why the format was extended:** a probe of
+the existing grid holds 12 floats of first-order spherical harmonics, which can give neither the sharp irradiance near a
+wall nor, above all, the distances lit needs to know whether a probe can see a point (without them light leaks through
+every wall thinner than the spacing). Each traced probe keeps instead an 8 x 8 octahedral map (Cigolle et al. 2014's
+mapping: x and z across, folded for y < 0) of irradiance and of the mean and mean square of its rays' distances. These
+live in the rays' results buffer (the light clusters' buffer, after its lists; before the pixels' records), not in the
+`lightData` picture: the GPU writes them from a compute pass, which a picture cannot be written by here, and lit has no
+texture stage to spare. 129 records a probe (2 KB); 256 probes 528 KB.
+
+**Each frame.** `RayTracedGIProbes()` probes (256; in turn when the grid has more) shoot `kRayTracedGIRays` (64) rays each,
+a spherical Fibonacci set turned by a new rotation every frame (raytrace.okayshader MODE 4: a full-screen quad of 64 x
+probes, one pixel per ray, in the second-last local tile view). A ray that hits is shaded like a reflected hit (its
+picture, the sun with a shadow ray, the frame's first 16 lights, its emission) with the probes' own last irradiance as its
+ambient, so each update adds one more bounce; a miss brings the sky's hemisphere colour; a back face is flagged (negative
+distance). ddgi.okayshader (compute, the last local tile view) then blends the rays into every texel of those probes: the
+cosine-weighted mean radiance, the distance moments weighted by cos^50, with `RayTracedGIHysteresis()` (0.9) of the old
+kept (none the first time). It also classifies each probe: off when more than a quarter of its rays met back faces (it is
+buried in a wall or a floor), and moved off a front face nearer than a third of the spacing (at most 0.45 spacing from its
+grid point).
+
+**Reading the probes in lit (`u_probeDims.w` 2, `u_ddgi`).** The 8 probes around the point (moved off the surface a tenth
+of the spacing along the normal and toward the eye), each read bilinearly in the normal's direction, weighted by trilinear
+position, by how much the probe faces the surface ((cos + 1) / 2 squared, plus 0.2), and by a Chebyshev test on its
+distance moments toward the point (as variance shadow maps use it, Donnelly and Lauritzen 2006; cubed): a probe that sees
+a wall nearer than the point adds almost nothing. Probes not yet updated or turned off are skipped; where no probe
+counts, the hemisphere ambient stays. The traced ambient occlusion still multiplies the result (contact detail the probes
+are too coarse for). Reflected hits (MODE 1) take their ambient from the probes too.
+
+GI_RESULTS_PLACEHOLDER
+
+**Not done:** the probes' rays see the sun with a sharp shadow and the local lights without shadows; glossy (specular)
+indirect light (the reflections stay MODE 1's); probe relocation is the simple push above, not a search; the grid is
+one per scene (no cascades of grids for large worlds); the traced probes are not written back into the harmonics the
+volumetric fog reads; a grid change (an auto grid when the scene's box changes) starts every probe again. With TAA (merged
+branch) nothing changes for GI: its noise is already averaged by the hysteresis. Direct3D, Vulkan, Metal unverified; not
+measured on a GPU.
+
 ## Physically based light (branch `claude/okayrenderer-pbr`, 2026-12-06)
 
 **What changed.** `lit.okayshader` no longer uses Blinn-Phong. Every light (directional, point, spot, area) is shaded with

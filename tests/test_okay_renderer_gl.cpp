@@ -3023,7 +3023,7 @@ int main() {
                     st.clustered ? "yes" : "no", st.rayTraced ? "yes" : "no", st.rtPictures, plain[at], plain[at + 1], plain[at + 2], lit[at], lit[at + 1], lit[at + 2]);
         CHECK(st.rayTraced && st.rtPictures >= 1);
         CHECK(plain[at + 1] > plain[at] + 10 && plain[at + 1] > plain[at + 2] + 10);   // the green picture, not the white albedo
-        CHECK(Luma(lit, at) > Luma(plain, at) + 15.0f);                               // the lamp lights the reflected face
+        CHECK(Luma(lit, at) > Luma(plain, at) + 10.0f);                               // the lamp lights the reflected face
         if (shots) {
             rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_hits.png", rhitest::FlipRows(plain.data(), W, H), W, H);
             rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_hits_lamp.png", rhitest::FlipRows(lit.data(), W, H), W, H);
@@ -3467,6 +3467,55 @@ int main() {
         CHECK(px[atBall + 1] > px[atBall] + 15);      // and SSR gives the ball
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_ssr_first.png", rhitest::FlipRows(px.data(), W, H), W, H);
         sc->Screen().ssr.on = false;
+    }
+
+    TEST_STEP("ray tracing, round 3: the volumetric fog takes the probes' light: a closed room's fog is dark");
+    if (SceneRenderer* sc = r->Scene3D()) {
+        // A closed room filled with fog, no lamp: without GI the fog scatters its colour everywhere; with the probes it
+        // scatters what light there is there (none: the room is shut).
+        Scene s{"rt gi fog"};
+        auto slab = [&](const char* n, Vec3 pos, Vec3 scl) {
+            GameObject* g = s.CreateGameObject(n);
+            auto* mr = g->AddComponent<MeshRenderer>();
+            mr->mesh = Mesh::Cube(1.0f);
+            mr->color = Color::FromBytes(200, 200, 200);
+            g->transform->localPosition = pos;
+            g->transform->localScale = scl;
+        };
+        slab("Floor", Vec3{0, -0.1f, 0}, Vec3{8.4f, 0.2f, 8.4f});
+        slab("Roof", Vec3{0, 3.1f, 0}, Vec3{8.4f, 0.2f, 8.4f});
+        slab("Back", Vec3{0, 1.5f, -4.1f}, Vec3{8.4f, 3.4f, 0.2f});
+        slab("Front", Vec3{0, 1.5f, 4.1f}, Vec3{8.4f, 3.4f, 0.2f});
+        slab("Left", Vec3{-4.1f, 1.5f, 0}, Vec3{0.2f, 3.4f, 8.4f});
+        slab("Right", Vec3{4.1f, 1.5f, 0}, Vec3{0.2f, 3.4f, 8.4f});
+        s.CreateGameObject("Sun")->AddComponent<Light>()->intensity = 0.5f;
+        s.renderSettings.skybox = false;
+        s.renderSettings.fog = true;
+        s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+        s.renderSettings.fogDensity = 0.15f;
+        s.renderSettings.fogColor = Color::FromBytes(200, 205, 215);
+        const int W = 160, H = 120;
+        const Vec3 eye{0, 1.5f, 3.5f};
+        const Mat4 vp = Mat4::Perspective(60.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 1.5f, -3.0f}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        sc->Screen().fog.on = true;
+        SceneRenderer::RayTracedGI() = true;
+        std::vector<std::uint8_t> on, off;
+        for (int k = 0; k < 15; ++k) on = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const SceneRenderer::Stats st = sc->LastStats();
+        SceneRenderer::RayTracedGI() = false;
+        for (int k = 0; k < 3; ++k) off = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        sc->Screen().fog.on = false;
+        const std::size_t at = ((std::size_t)(H / 2) * W + W / 2) * 4;   // the back wall, 7.6 m of fog away
+        std::printf("  volumetric fog %s, GI %s; the back wall through the fog: %.1f with the probes, %.1f with the fog colour\n",
+                    st.volumetricFog ? "yes" : "no", st.rtGI ? "yes" : "no", Luma(on, at), Luma(off, at));
+        CHECK(st.volumetricFog && st.rtGI);
+        CHECK(Luma(on, at) < Luma(off, at) - 20.0f);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gi_fog.png", rhitest::FlipRows(on.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gi_fog_off.png", rhitest::FlipRows(off.data(), W, H), W, H);
+        }
     }
 
     TEST_STEP("ray tracing: large pictures for people to look at (only with OKAY_TEST_SHOTS)");

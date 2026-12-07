@@ -2599,6 +2599,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         vi.eye = eye;
         auto toFrame = [&](float c) { return hdr ? std::pow(std::max(c, 0.0f), 2.2f) : c; };   // the frame's light
         vi.fogColor[0] = toFrame(fc.x); vi.fogColor[1] = toFrame(fc.y); vi.fogColor[2] = toFrame(fc.z);
+        if (m_giFrame) {   // ray-traced GI: the probes' light scales the fog's (their mean radiance against the ambient's)
+            vi.giProbes = m_stats.clustered ? m_clusterLists : m_rtOut;
+            vi.giGrid[0] = (float)m_giN[0]; vi.giGrid[1] = (float)m_giN[1]; vi.giGrid[2] = (float)m_giN[2]; vi.giGrid[3] = (float)m_giBaseRec;
+            std::copy(m_giOrigin, m_giOrigin + 4, vi.giOrigin);
+            vi.giStride = (float)(2 + 2 * kRayTracedGITexels * kRayTracedGITexels);
+            vi.giAmbient = 0.2126f * amb.x + 0.7152f * amb.y + 0.0722f * amb.z;
+        }
         vi.fogMode = rs.fogMode; vi.fogStart = rs.fogStart; vi.fogEnd = rs.fogEnd; vi.fogDensity = rs.fogDensity;
         vi.fogHeight = rs.fogHeight; vi.fogFalloff = rs.fogFalloff;
         if (sun) {
@@ -3073,6 +3080,7 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     // The probes' rays and their update (views kGIRayView, kGIUpdateView: after views 0-4, before the colour pass).
     if (m_giFrame) {
         RayTracingGIDraw(out, giBase, toSun, sunColorU, ambSky, ambGround, lightsBuf);
+        m_giBaseRec = giBase;
         m_giLitU[0] = (float)giBase; m_giLitU[1] = (float)kRayTracedGITexels;
         m_giLitU[2] = m_giLitU[3] = 0.1f * m_giOrigin[3];   // biases: a tenth of the spacing along the normal and to the eye
     }
@@ -3170,7 +3178,7 @@ bool SceneRenderer::RayTracingGIPrepare(const Scene& scene) {
         m_giReset = true;
         m_giNext = 0;
     }
-    m_giRecords = total * (1u + 2u * (std::uint32_t)(kRayTracedGITexels * kRayTracedGITexels));
+    m_giRecords = total * (2u + 2u * (std::uint32_t)(kRayTracedGITexels * kRayTracedGITexels));
     m_stats.rtGIProbes = total;
     return true;
 }

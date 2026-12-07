@@ -9,8 +9,10 @@
 // (u_ddgiMix.x of the old kept, 0.6 of that after a change of more than a quarter; none the first time a texel is written). Texel 0 also classifies the probe: off when more
 // than a quarter of its rays met back faces (it is inside something), and moved away from a front face nearer than a
 // third of the spacing (its offset, at most 0.45 of the spacing from its grid point).
-// Records (vec4) per probe, from u_ddgiInfo.x + probe * (1 + 2 n^2): (offset xyz, state: 0 never updated, 1 on, 2 off),
-// then per texel (row-major, n x n): (irradiance rgb, mean distance), (mean square distance, 0, 0, 1 once written).
+// Records (vec4) per probe, from u_ddgiInfo.x + probe * (2 + 2 n^2): (offset xyz, state: 0 never updated, 1 on, 2 off),
+// then per texel (row-major, n x n): (irradiance rgb, mean distance), (mean square distance, 0, 0, 1 once written), then
+// (the mean radiance over every direction, 2 + the share of the sun the probe sees: ray 0 goes to the sun): what the
+// volumetric fog scatters there (volfog).
 // Octahedral directions: x and z across, folded for y < 0 (the same as lit's and raytrace's).
 shader "Okay/ProbeUpdate";
 program;
@@ -29,7 +31,7 @@ compute(64) {
     if (row < u_ddgiInfo.w) {
         float total = u_ddgiGrid.x * u_ddgiGrid.y * u_ddgiGrid.z;
         float probe = mod(u_ddgiGrid.w + row, total);
-        float stride = 1.0 + n * n * 2.0;
+        float stride = 2.0 + n * n * 2.0;   // (the header, the texels, the mean radiance)
         float rec = u_ddgiInfo.x + probe * stride;
         // The texel's direction (the centre of its octahedral cell).
         float ty = floor(texel / n);
@@ -44,6 +46,8 @@ compute(64) {
         float m2 = 0.0;
         float wd = 0.0;
         float back = 0.0;
+        vec3 meanRad = vec3(0.0);
+        float sunSeen = 1.0;
         float near = 1000000.0;
         vec3 nearDir = vec3(0.0);
         for r in 0..64 {   // the rays per probe (u_ddgiInfo.z must be 64)
@@ -53,7 +57,14 @@ compute(64) {
             vec3 rd = normalize((u_ddgiRot * vec4(fr * cos(fp), fz, fr * sin(fp), 0.0)).xyz);
             vec4 v = sampleLevel(probeRays, vec2((r + 0.5) / 64.0, (row + 0.5) / u_ddgiInfo.w), 0.0);
             float c = max(dot(dir, rd), 0.0);
-            if (v.w >= 0.0) {
+            if (r < 0.5) {   // ray 0 went toward the sun (raytrace MODE 4): seen when it went the whole way
+                sunSeen = v.w > 999.0 ? 1.0 : 0.0;   // (a miss comes back at 1000)
+                c = -1.0;
+            }
+            if (c < -0.5) {
+                // (the sun ray: not one of the probe's directions)
+            } else if (v.w >= 0.0) {
+                meanRad += v.rgb;
                 irr += v.rgb * c;
                 wi += c;
                 if (v.w < near) {
@@ -64,7 +75,7 @@ compute(64) {
                 back += 1.0;
             }
             float dist = min(abs(v.w), u_ddgiMix.y);
-            float dwt = pow(c, u_ddgiMix.w);
+            float dwt = c < -0.5 ? 0.0 : pow(c, u_ddgiMix.w);
             m1 += dist * dwt;
             m2 += dist * dist * dwt;
             wd += dwt;
@@ -94,6 +105,9 @@ compute(64) {
             float ol = length(off);
             if (ol > u_ddgiMix.z * 0.45) off *= u_ddgiMix.z * 0.45 / ol;
             probes[rec] = vec4(off, state);
+            vec4 oldM = probes[rec + 1.0 + n * n * 2.0];
+            float hm = oldM.w > 1.5 ? u_ddgiMix.x : 0.0;
+            probes[rec + 1.0 + n * n * 2.0] = vec4(mix(meanRad / 63.0, oldM.rgb, hm), 2.0 + mix(sunSeen, oldM.w - 2.0, hm));
         }
     }
 }

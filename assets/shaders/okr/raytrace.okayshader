@@ -155,7 +155,7 @@ fragment {
     float probe = 0.0;
     vec3 probePos = vec3(0.0);
     vec3 probeDir = vec3(0.0, 1.0, 0.0);
-    float probeStride = 1.0 + u_ddgiInfo.y * u_ddgiInfo.y * 2.0;
+    float probeStride = 2.0 + u_ddgiInfo.y * u_ddgiInfo.y * 2.0;
     if (MODE > 3.5) {
         float total = u_ddgiGrid.x * u_ddgiGrid.y * u_ddgiGrid.z;
         probe = mod(u_ddgiGrid.w + floor(fragcoord.y), total);
@@ -170,6 +170,7 @@ fragment {
         float fr = sqrt(max(1.0 - fz * fz, 0.0));
         float fp = ri * 2.39996323;
         probeDir = normalize((u_ddgiRot * vec4(fr * cos(fp), fz, fr * sin(fp), 0.0)).xyz);
+        if (ri < 0.5 && dot(u_rtSun.xyz, u_rtSun.xyz) > 0.5) probeDir = u_rtSun.xyz;   // ray 0: does the probe see the sun?
     }
     // The walk's state.
     float ray = 0.0;          // the ray being walked

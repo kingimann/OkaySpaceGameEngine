@@ -385,7 +385,7 @@ fragment {
                 // whether it can see the point (a Chebyshev test on its distance moments: a probe behind a wall sees the
                 // wall nearer than the point, so it adds nothing and light does not leak through). The point is moved off
                 // the surface along its normal and toward the eye first (u_ddgi.z, w).
-                float pstride = 1.0 + u_ddgi.y * u_ddgi.y * 2.0;
+                float pstride = 2.0 + u_ddgi.y * u_ddgi.y * 2.0;
                 vec3 pb = v_world + n0 * u_ddgi.z + V * u_ddgi.w;
                 vec3 g = clamp((pb - u_probeOrigin.xyz) * u_probeOrigin.w, vec3(0.0), u_probeDims.xyz - 1.0);
                 vec3 gb = min(floor(g), max(u_probeDims.xyz - 2.0, vec3(0.0)));

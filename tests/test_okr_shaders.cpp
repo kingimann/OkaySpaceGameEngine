@@ -508,7 +508,7 @@ int main() {
             ProgramOptions co; co.defines = {{"MODE", mode}};
             const CompiledProgram vf = oshader::CompileProgram(ReadFile(kDir + "volfog.okayshader"), co);
             if (!vf.ok) std::cerr << "  volfog.okayshader: " << vf.FirstError() << "\n";
-            CHECK(vf.ok && vf.isCompute && vf.buffers.size() == 3);
+            CHECK(vf.ok && vf.isCompute && vf.buffers.size() == 4);   // (+ probes: ray-traced GI)
             // Direct3D: no pass loads from a read-write buffer (a typed UAV load of four floats is not in Direct3D 11);
             // the pass that reads the cells reads them through a read-only Buffer (an SRV).
             if (vf.ok) {

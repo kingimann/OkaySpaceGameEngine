@@ -651,6 +651,7 @@ private:
     bool m_giReset = true;
     std::uint64_t m_giTurn = 0;
     float m_giLitU[4] = {0, 0, 0, 0};          // lit's u_ddgi
+    std::uint32_t m_giBaseRec = 0;             // the probes' first record this frame (the fog reads them too)
     // ---- end of the ray tracing block ----
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;

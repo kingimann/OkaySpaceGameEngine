@@ -1,0 +1,267 @@
+module poly_mesh_c
+import okay.mem
+import engine.math.vec3 as v3
+import engine.modeling.poly_mesh as pm
+
+// The C interface of poly_mesh.okay (design note 89; an `export "C"` list), in its own file as the other ports' are.
+// A mesh is a handle (0 is no mesh; every call takes 0 and does nothing, or gives 0 or an empty answer). Vec3, Vec2,
+// Color, EdgeCrease, PolyMesh::Edge and PolyMesh::Report have the C++ layouts; text and arrays are a pointer and a count.
+//   uint64_t okay_polymesh_new()                                   an empty mesh
+//   void     okay_polymesh_destroy(uint64_t h)
+//   uint64_t okay_polymesh_parse(const char* text, uint64_t n, char* err, uint64_t room, uint64_t* errLen)
+//            PolyMesh::Parse: a new mesh, or 0 with the error text (its length in *errLen; `room` bytes copied)
+//   uint64_t okay_polymesh_serialize(uint64_t h, char* out, uint64_t room)       the text's length (`room` copied)
+//   void     okay_polymesh_add_vert(uint64_t h, Vec3 v)
+//   void     okay_polymesh_add_face(uint64_t h, const int32_t* v, uint64_t nv, const Vec2* uv, uint64_t nuv,
+//                                   int32_t material, bool hasColor, Color color)
+//   void     okay_polymesh_add_slot(uint64_t h, Color c), okay_polymesh_add_vcolor(uint64_t h, Color c)
+//   void     okay_polymesh_set_seam(h, a, b, bool on), _set_crease(h, a, b, float w), _set_bevel(h, a, b, float w)
+//   bool     okay_polymesh_is_seam(h, a, b); float okay_polymesh_crease_of(h, a, b), _bevel_of(h, a, b)
+//   void     okay_polymesh_counts(uint64_t h, uint64_t* out, uint64_t n)   verts, faces, slots, vertex colours, seams,
+//                                                                          creases, bevel weights
+//   Vec3     okay_polymesh_vert(h, uint64_t i); Color okay_polymesh_slot(h, i), _vcolor(h, i)
+//   uint64_t okay_polymesh_face(h, uint64_t i, int32_t* v, uint64_t room, Vec2* uv, uint64_t uvRoom, uint64_t* nuv,
+//                               int32_t* material, bool* hasColor, Color* color)      the corner count
+//   void     okay_polymesh_seam(h, i, int32_t* a, int32_t* b); EdgeCrease okay_polymesh_crease(h, i), _bevel(h, i)
+//   uint64_t okay_polymesh_edges(h, Edge* out, uint64_t room)       PolyMesh::Edges (the count; `room` copied)
+//   void     okay_polymesh_check(h, Report* out)
+//   int32_t  okay_polymesh_euler(h), okay_polymesh_count_faces(h, int32_t corners), okay_polymesh_count_ngons(h)
+//   Vec3     okay_polymesh_face_normal(h, int32_t face)
+//   uint64_t okay_polymesh_triangulate(h, int32_t face, int32_t* out, uint64_t room)   the corner count (`room` copied)
+//   bool     okay_polymesh_is_path(const char* path, uint64_t n)    IsOkayMeshPath
+// Our own code.
+
+unsafe function Of(unsigned long h) -> ptr<pm.PolyMesh> { return h as ptr<pm.PolyMesh> }
+
+function Keep(own pm.PolyMesh m) -> unsigned long {
+    unsafe {
+        ptr<pm.PolyMesh> h = mem.Alloc(SizeOf<pm.PolyMesh>()) as ptr<pm.PolyMesh>
+        *h = m
+        return h as unsigned long
+    }
+}
+
+function New() -> unsigned long { return Keep(pm.NewPolyMesh()) }
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<pm.PolyMesh> p = Of(h)
+        pm.PolyMesh m = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<pm.PolyMesh>())
+    }
+}
+
+function Text(unsigned char[] bytes) -> string {
+    var s = string()
+    unsafe {
+        if (bytes.length > 0) { s.AppendBytes(&bytes[0], bytes.length) }
+    }
+    return s
+}
+
+function CopyOut(string_view t, unsigned char[] out) -> unsigned long {
+    for (unsigned long k = 0; k < t.length && k < out.length; k++) { out[k] = t[k] }
+    return t.length
+}
+
+function Parse(unsigned char[] text, unsigned char[] err, ref unsigned long errLen) -> unsigned long {
+    string t = Text(text)
+    var m = pm.NewPolyMesh()
+    var error = string()
+    errLen = 0
+    if (!pm.Parse(t.AsStr(), ref m, ref error)) {
+        errLen = CopyOut(error.AsStr(), err)
+        return 0
+    }
+    return Keep(m)
+}
+
+function Serialize(unsigned long h, unsigned char[] out) -> unsigned long {
+    if (h == 0) { return 0 }
+    unsafe {
+        string t = (*Of(h)).Serialize()
+        return CopyOut(t.AsStr(), out)
+    }
+}
+
+function AddVert(unsigned long h, v3.Vec3 v) {
+    if (h == 0) { return }
+    unsafe { (*Of(h)).verts.Push(v) }
+}
+function AddFace(unsigned long h, int[] verts, pm.Vec2[] uvs, int material, bool hasColor, pm.Color color) {
+    if (h == 0) { return }
+    var f = pm.NewFace()
+    for (unsigned long i = 0; i < verts.length; i++) { f.verts.Push(verts[i]) }
+    for (unsigned long i = 0; i < uvs.length; i++) { f.uvs.Push(uvs[i]) }
+    f.material = material
+    f.hasColor = hasColor
+    f.color = color
+    unsafe { (*Of(h)).faces.Push(f) }
+}
+function AddSlot(unsigned long h, pm.Color c) {
+    if (h == 0) { return }
+    unsafe { (*Of(h)).slotColors.Push(c) }
+}
+function AddVcolor(unsigned long h, pm.Color c) {
+    if (h == 0) { return }
+    unsafe { (*Of(h)).vertColors.Push(c) }
+}
+function SetSeam(unsigned long h, int a, int b, bool on) {
+    if (h == 0) { return }
+    unsafe { (*Of(h)).SetSeam(a, b, on) }
+}
+function SetCrease(unsigned long h, int a, int b, float w) {
+    if (h == 0) { return }
+    unsafe { (*Of(h)).SetCrease(a, b, w) }
+}
+function SetBevel(unsigned long h, int a, int b, float w) {
+    if (h == 0) { return }
+    unsafe { (*Of(h)).SetBevelWeight(a, b, w) }
+}
+function IsSeam(unsigned long h, int a, int b) -> bool {
+    if (h == 0) { return false }
+    unsafe { return (*Of(h)).IsSeam(a, b) }
+}
+function CreaseOf(unsigned long h, int a, int b) -> float {
+    if (h == 0) { return 0.0 }
+    unsafe { return (*Of(h)).CreaseOf(a, b) }
+}
+function BevelOf(unsigned long h, int a, int b) -> float {
+    if (h == 0) { return 0.0 }
+    unsafe { return (*Of(h)).BevelWeightOf(a, b) }
+}
+
+function Counts(unsigned long h, unsigned long[] out) {
+    for (unsigned long i = 0; i < out.length; i++) { out[i] = 0 }
+    if (h == 0 || out.length < 7) { return }
+    unsafe {
+        ptr<pm.PolyMesh> m = Of(h)
+        out[0] = (*m).verts.Length()
+        out[1] = (*m).faces.Length()
+        out[2] = (*m).slotColors.Length()
+        out[3] = (*m).vertColors.Length()
+        out[4] = (*m).seams.Length()
+        out[5] = (*m).creases.Length()
+        out[6] = (*m).bevelWeights.Length()
+    }
+}
+
+function Vert(unsigned long h, unsigned long i) -> v3.Vec3 {
+    if (h == 0) { return v3.Zero() }
+    unsafe { return (*Of(h)).verts[i] }
+}
+function Slot(unsigned long h, unsigned long i) -> pm.Color {
+    if (h == 0) { return pm.White() }
+    unsafe { return (*Of(h)).slotColors[i] }
+}
+function Vcolor(unsigned long h, unsigned long i) -> pm.Color {
+    if (h == 0) { return pm.White() }
+    unsafe { return (*Of(h)).vertColors[i] }
+}
+function Face(unsigned long h, unsigned long i, int[] verts, pm.Vec2[] uvs, ref unsigned long nuv, ref int material,
+              ref bool hasColor, ref pm.Color color) -> unsigned long {
+    nuv = 0
+    if (h == 0) { return 0 }
+    unsafe { return FaceOf(ref *Of(h), i, verts, uvs, ref nuv, ref material, ref hasColor, ref color) }
+}
+function FaceOf(ref pm.PolyMesh m, unsigned long i, int[] verts, pm.Vec2[] uvs, ref unsigned long nuv, ref int material,
+                ref bool hasColor, ref pm.Color color) -> unsigned long {
+    ref pm.PolyFace f = m.faces.At(i)
+    for (unsigned long k = 0; k < f.verts.Length() && k < verts.length; k++) { verts[k] = f.verts.Get(k) }
+    for (unsigned long k = 0; k < f.uvs.Length() && k < uvs.length; k++) { uvs[k] = f.uvs.Get(k) }
+    nuv = f.uvs.Length()
+    material = f.material
+    hasColor = f.hasColor
+    color = f.color
+    return f.verts.Length()
+}
+function SeamAt(unsigned long h, unsigned long i, ref int a, ref int b) {
+    if (h == 0) { return }
+    unsafe {
+        pm.Seam s = (*Of(h)).seams[i]
+        a = s.a
+        b = s.b
+    }
+}
+function Crease(unsigned long h, unsigned long i) -> pm.EdgeCrease {
+    if (h == 0) { return pm.EdgeCrease { a = 0, b = 0, w = 0.0 } }
+    unsafe { return (*Of(h)).creases[i] }
+}
+function Bevel(unsigned long h, unsigned long i) -> pm.EdgeCrease {
+    if (h == 0) { return pm.EdgeCrease { a = 0, b = 0, w = 0.0 } }
+    unsafe { return (*Of(h)).bevelWeights[i] }
+}
+
+function Edges(unsigned long h, pm.Edge[] out) -> unsigned long {
+    if (h == 0) { return 0 }
+    unsafe {
+        List<pm.Edge> e = (*Of(h)).Edges()
+        for (unsigned long i = 0; i < e.Length() && i < out.length; i++) { out[i] = e.Get(i) }
+        return e.Length()
+    }
+}
+function Check(unsigned long h, ref pm.Report out) {
+    if (h == 0) { return }
+    unsafe { out = (*Of(h)).Check() }
+}
+function Euler(unsigned long h) -> int {
+    if (h == 0) { return 0 }
+    unsafe { return (*Of(h)).EulerCharacteristic() }
+}
+function CountFaces(unsigned long h, int corners) -> int {
+    if (h == 0) { return 0 }
+    unsafe { return (*Of(h)).CountFaces(corners) }
+}
+function CountNgons(unsigned long h) -> int {
+    if (h == 0) { return 0 }
+    unsafe { return (*Of(h)).CountNgons() }
+}
+function FaceNormal(unsigned long h, int face) -> v3.Vec3 {
+    if (h == 0) { return v3.Zero() }
+    unsafe { return (*Of(h)).FaceNormal(face) }
+}
+function Triangulate(unsigned long h, int face, int[] out) -> unsigned long {
+    if (h == 0) { return 0 }
+    unsafe {
+        List<int> t = (*Of(h)).TriangulateFace(face)
+        for (unsigned long i = 0; i < t.Length() && i < out.length; i++) { out[i] = t.Get(i) }
+        return t.Length()
+    }
+}
+function IsPath(unsigned char[] path) -> bool {
+    string t = Text(path)
+    return pm.IsOkayMeshPath(t.AsStr())
+}
+
+export "C" "okay_polymesh_" {
+    new = New
+    destroy = Destroy
+    parse = Parse
+    serialize = Serialize
+    add_vert = AddVert
+    add_face = AddFace
+    add_slot = AddSlot
+    add_vcolor = AddVcolor
+    set_seam = SetSeam
+    set_crease = SetCrease
+    set_bevel = SetBevel
+    is_seam = IsSeam
+    crease_of = CreaseOf
+    bevel_of = BevelOf
+    counts = Counts
+    vert = Vert
+    slot = Slot
+    vcolor = Vcolor
+    face = Face
+    seam = SeamAt
+    crease = Crease
+    bevel = Bevel
+    edges = Edges
+    check = Check
+    euler = Euler
+    count_faces = CountFaces
+    count_ngons = CountNgons
+    face_normal = FaceNormal
+    triangulate = Triangulate
+    is_path = IsPath
+}

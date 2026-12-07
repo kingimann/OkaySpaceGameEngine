@@ -642,6 +642,20 @@ difference 0.000); 160 lights: all 160 shade with clusters (mean brightness 129.
 scenes stay close. Speed: "Known, for later" below. Written from Olsson, Billeter and Assarsson 2012 ("Clustered
 Deferred and Forward Shading") as an idea; the code is our own. Direct3D, Vulkan and Metal unverified.
 
+**Which lights a capped list keeps (2026-12-07).** The fixed list took the first 16 lights in scene order, so in
+`many_lights` the sun (the 65th light) was dropped wherever there is no compute. Now `ChooseLights` (ShadowSetup.hpp)
+chooses for every capped list, the same rule everywhere: the fixed list's 16, the clusters' 1,024 (and, by their order,
+each cluster's 32) and the local shadow tiles (`PlanShadows`' `importance`). Directional lights come first; a local light
+counts for its brightness x reach^2 / (reach^2 + distance^2), a thousandth of that when its reach misses the view; a light
+kept last frame counts 1.25 times as much, so lights do not pop in and out as the camera moves. The older OpenGL and
+Direct3D 11 renderers keep their first-16 rule (they are being retired). Checked in `light_shadows`: 64 lamps and the sun
+last: the sun is kept and first, every kept lamp is nearer than every dropped one, and a 3 m camera move changes no
+choice (2 changes without the memory of last frame). `okay_renderer_gl`: 160 lamps on the fixed list are 115.2 bright
+against 113.9 with the first 16. Pictures: with clusters the bench is unchanged (many_lights the same, bit for bit); the
+fixed list's many_lights (`OKAY_RENDERER_CLUSTERS=0`) is now the sun and the 15 nearest lamps, still DIFFERENT from the
+65-light baseline (mean 2.13, against 52.4 with the first 16). No test compares the fixed list's picture with a stored one:
+the WARP job runs Direct3D 11, which has compute.
+
 **Piece 3: more lights cast local shadows (done).** With the light clusters, every light (not only the first 16) may cast
 spot / point / area shadows, and when the casting lights want more than 16 tiles the local atlas grows from 4 x 4 to
 8 x 8 tiles (`PlanShadows`' new `maxLocalGrid` and `maxLocalLights`; `ShadowPlan::localGrid`) at the same tile size,

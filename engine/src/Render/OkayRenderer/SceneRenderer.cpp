@@ -1798,19 +1798,36 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     m_streamer->Plan();
 
     // ---- the lights: the gathered list, or the global sun when the scene has none (as the GL renderer does) ----------
-    std::vector<LightSample> lights = SceneLights::List();
-    int sunIndex = SceneLights::SunIndex();
-    if (lights.empty()) {
+    std::vector<LightSample> lights;
+    int sunIndex = -1;
+    m_lightPlace.clear();   // a light's place in SceneLights::List() -> its place in `lights` (-1: not kept)
+    if (SceneLights::List().empty()) {
         LightSample s;
         s.type = 0;
         s.dir = SceneLight::Direction();
         s.color = Vec3{0.85f, 0.85f, 0.85f};
         lights.push_back(s);
         sunIndex = 0;
+        m_lightImportance.clear();
+    } else {
+        // The fixed list takes 16 lights, the light clusters up to kMaxClusterLights (ClusteredLighting): the most
+        // important to this view (ChooseLights: directional lights first, then by brightness, reach and distance, a light
+        // kept last frame counting a little more), most important first (the clusters keep the first 32 per cluster).
+        const std::vector<LightSample>& all = SceneLights::List();
+        const std::size_t maxLights = m_clusterOn ? (std::size_t)kMaxClusterLights : 16u;
+        ChooseLights(all, vp, eye, maxLights, m_lightKept, m_lightOrder, &m_lightImportance);
+        m_lightPlace.assign(all.size(), -1);
+        for (std::size_t k = 0; k < m_lightOrder.size(); ++k) {
+            m_lightPlace[(std::size_t)m_lightOrder[k]] = (int)k;
+            lights.push_back(all[(std::size_t)m_lightOrder[k]]);
+        }
+        m_stats.lightsDropped = (std::uint32_t)(all.size() - lights.size());
+        const int si = SceneLights::SunIndex();
+        sunIndex = si >= 0 && si < (int)all.size() ? m_lightPlace[(std::size_t)si] : -1;
     }
-    // The fixed list takes 16 lights; the light clusters up to kMaxClusterLights (ClusteredLighting).
-    const std::size_t maxLights = m_clusterOn ? (std::size_t)kMaxClusterLights : 16u;
-    if (lights.size() > maxLights) { m_stats.lightsDropped = (std::uint32_t)(lights.size() - maxLights); lights.resize(maxLights); }
+    auto placeOf = [&](int sceneIndex) {   // SceneLights::List() place -> `lights` place (-1: not kept)
+        return sceneIndex >= 0 && sceneIndex < (int)m_lightPlace.size() ? m_lightPlace[(std::size_t)sceneIndex] : -1;
+    };
     m_stats.lights = (std::uint32_t)lights.size();
 
     // ---- the sun's cascades -------------------------------------------------------------------------------------------
@@ -1820,7 +1837,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const int maxTex = (int)std::min<std::uint32_t>(caps.maxTextureSize ? caps.maxTextureSize : 4096u, 8192u);
         // With the light clusters every light may cast and the local atlas may grow to 8 x 8 tiles; the fixed list: 16, 4 x 4.
         PlanShadows(scene, vp, eye, plan, maxTex, m_clusterOn ? ShadowPlan::kMaxLocalGrid : ShadowPlan::kLocalGrid,
-                    m_clusterOn ? (int)lights.size() : 16);
+                    &m_lightImportance);
         const int S = plan.cascadeSize;
         if (plan.cascades > 0 && S > 0 && EnsureShadowAtlas(S * plan.cascades, S)) {
             shadowOn = true;
@@ -1948,7 +1965,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     }
     const float masksU[4] = {(float)kMaskRows, 0.0f, 0.0f, 0.0f};
     (void)anyMask;   // the masks are in the data picture (LightDataTarget), copied when the store changes
-    const int shadowSun = plan.sunLight >= 0 ? plan.sunLight : sunIndex;
+    const int shadowSun = plan.sunLight >= 0 ? placeOf(plan.sunLight) : sunIndex;
     const LightSample* sun = (shadowSun >= 0 && shadowSun < (int)lights.size()) ? &lights[shadowSun] : nullptr;
     const Vec3 toSun = sun ? (sun->dir.Normalized() * -1.0f) : Vec3{0, 1, 0};
     const float shadowU[4] = {shadowOn ? 1.0f : 0.0f, (float)plan.cascades, (float)std::max(plan.cascadeSize, 1), std::max(ShadowSoftness(), 0.0f)};
@@ -1972,11 +1989,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     for (std::size_t i = 0; i < NL; ++i) localL[i * 4] = -1.0f;
     if (localOn) {
         for (const LocalShadowGpu& ls : plan.local) {
-            if (ls.light < 0 || ls.light >= (int)lights.size()) continue;
-            localL[ls.light * 4 + 0] = (float)ls.firstTile;
-            localL[ls.light * 4 + 1] = lights[ls.light].shadowStrength;
-            localL[ls.light * 4 + 2] = lights[ls.light].shadowBias;
-            localL[ls.light * 4 + 3] = ls.texelAt1;
+            const int li = placeOf(ls.light);   // PlanShadows names SceneLights::List() places
+            if (li < 0 || li >= (int)lights.size()) continue;
+            localL[li * 4 + 0] = (float)ls.firstTile;
+            localL[li * 4 + 1] = lights[(std::size_t)li].shadowStrength;
+            localL[li * 4 + 2] = lights[(std::size_t)li].shadowBias;
+            localL[li * 4 + 3] = ls.texelAt1;
             for (int f = 0; f < ls.tiles && ls.firstTile + f < plan.localGrid * plan.localGrid; ++f) {
                 const Mat4 m = toTexture * ls.vp[f];
                 std::memcpy(&localM[(ls.firstTile + f) * 16], m.m, sizeof(float) * 16);

@@ -883,9 +883,25 @@ a wall nearer than the point adds almost nothing. Probes not yet updated or turn
 counts, the hemisphere ambient stays. The traced ambient occlusion still multiplies the result (contact detail the probes
 are too coarse for). Reflected hits (MODE 1) take their ambient from the probes too.
 
-GI_RESULTS_PLACEHOLDER
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb, `okay_renderer_gl`): the box room (a white floor, ceiling and back
+wall of 75 % white, a red and a green wall, the sun through a window in the ceiling; 256 probes, all updated every frame):
+the floor beside the red wall turns red (red minus green +13; 0 with GI off), beside the green wall green (-8); two closed
+rooms sharing a wall, a bright lamp in one: the other room's floor 0.0 without the lamp and 3.0 with it (the lamp's own
+floor 188.6). It was 23 before the visibility test was also applied where the probes' rays hit: a ray hitting the dark
+side's floor near the wall took the lit side's probes' light. After the sun moves, the change in the bounce beside the red
+wall is half way after 11 frames (one more bounce arrives each frame; a change of more than a quarter keeps only 0.6 of
+the usual hysteresis). The picture's mean brightness from a fresh start: 37.2, 56.0 after 10 frames, 59.9 after 20, 62.0
+after 40, never above where it settles (frames 31-40 within 61.1..62.0). The CPU test (`okay_renderer`) and the shader
+tests pass unchanged; the bench check (`OKAY_RAYTRACING=0`) stays 9 of 9 close. Pictures: the room at 960 x 540 with GI on
+and off (`OKAY_TEST_SHOTS`).
 
-**Not done:** the probes' rays see the sun with a sharp shadow and the local lights without shadows; glossy (specular)
+**Cost** (llvmpipe; not GPU numbers): the room at 960 x 540, 798 ms a frame with GI against 699 ms without (256 probes x 64
+rays = 16,384 rays a frame, and lit's 8-probe read with its visibility tests). The bench (320 x 180) on a machine shared by
+four builds was too noisy to separate GI's cost (paired runs differed by up to 2x either way); not measured on a GPU.
+Memory: 2 KB a probe; the rays' picture 64 x 256 RGBA16F (128 KB).
+
+**Not done:** the probes' rays see the sun with a sharp shadow and the local lights without shadows (a lamp's light at a hit
+is not blocked by a wall between them; the distance test keeps it from leaking into the probes behind the wall); glossy (specular)
 indirect light (the reflections stay MODE 1's); probe relocation is the simple push above, not a search; the grid is
 one per scene (no cascades of grids for large worlds); the traced probes are not written back into the harmonics the
 volumetric fog reads; a grid change (an auto grid when the scene's box changes) starts every probe again. With TAA (merged

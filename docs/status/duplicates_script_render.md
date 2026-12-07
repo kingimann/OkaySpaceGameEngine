@@ -388,7 +388,33 @@ VM's `nav_move_to`, `nav_stop`, `nav_arrived`, `nav_remaining`, `grid_move_to`, 
 hand-written (the scene's first BuildMode is a different object, not just a different argument order). Checked in
 `test_script_vm_aliases` (suite "navigation names").
 
-What is left of step 5 is the 62 "component" rows (the same check against the generated bindings) and the 858
+Group 8 (inventory slots and equipment, branch `claude2/okayscript-one-front-9`): eleven new `Okay.Inventory`
+entries written from Inventory, InventoryUI, InventoryOps, Equipment and ItemPickup: `has`, `slot`, `set_slot`,
+`capacity`, `select_slot`, `move_stack`, `give`, `equip`, `unequip`, `equipped`, `drop`. The existing `add`, `take`,
+`count`, `is_full` and `empty_out` now also find the Inventory on the object's root and read item names through the
+item database, as the old names always did (ids work as before). The VM's `inv_remove`, `inv_count`, `inv_has`,
+`inv_clear`, `inv_slot`, `inv_set_slot`, `inv_capacity`, `inv_select`, `inv_move`, `inv_transfer`, `equip`, `unequip`,
+`equipped` and `drop_item` are aliases; they already took the object last. A third alias helper, `aliasNumberBool`,
+keeps the old names' 1 / 0 answers where the shared entry answers yes / no. `slot` still answers `["", 0]` without an
+Inventory (scripts index it straight away); the others now warn once when the Inventory, Equipment or Inventory UI is
+missing or the equipment slot name is unknown, and answer what the old names answered (0, "" or nothing). Checked in
+`test_script_vm_aliases` (suite "inventory slots and equipment") and `test_inventory_script`, which still uses every
+old name with its exact answers.
+
+Group 9 (item info, crafting, pickups, loot and behavior trees, branch `claude2/okayscript-one-front-10`): three new
+`Okay.Inventory` entries written from ItemDatabase, ItemPickup and LootTable (`item_info`, `spawn_pickup`,
+`roll_loot`), and a new `Okay.Behavior` area written from BehaviorTreeRunner (`set_value`, `value`, `run`, `stop`).
+`Okay.Inventory.craft` and `can_craft` now read item names through the item database and craft at least once, as
+`craft` always did, so `craft` and `can_craft` left the "differs" list. The VM's `item_def`, `craft`, `can_craft`,
+`spawn_pickup`, `loot_roll`, `bt_set`, `bt_get`, `bt_run` and `bt_stop` are aliases. `bt_set` / `bt_get` take the
+object first, but only when an argument is extra (their first argument is a text key anyway), so a fourth helper,
+`aliasNameFirstIfExtra`, keeps that rule. Without a Crafting or Behavior Tree Runner the old names answer 0 as
+before and now warn once; a tree file that does not load warns once instead of every call. The navmesh queries
+(`nav_path_exists` and the rest) stay hand-written: their from / to points are counted, not named. Checked in
+`test_script_vm_aliases` (suites "item info, crafting, pickups and loot" and "behavior tree names"),
+`test_inventory_script` and `test_behavior_tree`, which still use the old names with their exact answers.
+
+What is left of step 5 is the 61 "component" rows (the same check against the generated bindings) and the 838
 "missing" ones (the API has to grow first).
 
 Not aliased, because running or reading them showed they differ: `action_held` (the VM gives seconds held, the API a

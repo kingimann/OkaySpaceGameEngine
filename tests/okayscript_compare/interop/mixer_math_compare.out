@@ -1,0 +1,13 @@
+attenuation: 300000 compared, 0 differ
+pan gains: 200000 compared, 0 differ
+motion velocity: 200000 compared, 0 differ
+duck step: 200000 compared, 0 differ
+frame at: 200000 compared, 0 differ
+mix voice: 20000 voices (20412364 output samples) compared, 0 differ
+low pass coefficient: 200000 compared, 0 differ
+one pole: 2557883 samples in 5000 buffers compared, 0 differ
+occlusion follow: 200000 compared, 0 differ
+fade towards: 200000 compared, 0 differ
+master out: 2978969 samples in 5000 buffers compared, 0 differ
+group names: 20020 compared, 0 differ
+identical

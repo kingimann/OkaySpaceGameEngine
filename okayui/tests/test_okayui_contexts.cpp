@@ -34,6 +34,8 @@ const char* const kShared[] = {
     "g_nTtfs", "KeptFontFiles()::keep", "g_boxes",
     // one clipboard for the program; the platform callbacks are the program's
     "g_clip", "GetPlatformIO()::pio",
+    // the system's double-click time, read once from the platform: the same for the whole program
+    "DoubleClickSeconds()::sys",
     // scratch and answers valid until the next call; constant tables
     "MergePendingIo(OkayUI::Input&)::text", "textSlot(int)::sink", "floatState(int, float)::sink", "openState(int, bool)::sink",
     "TextField(int, float, float, float, float, char*, int, unsigned int)::maskBuf", "unitCircle(int)::table", "cornerFan(float, float, float, int, unsigned char const*)::T",

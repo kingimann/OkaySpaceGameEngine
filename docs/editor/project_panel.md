@@ -24,7 +24,8 @@ The Project panel is the editor's asset browser: a folder tree on the left, the 
   do not. The strip under the files shares the space with them: the list keeps at least 110 pixels (60% of a very short dock) and the
   strip scrolls (`editor/ProjectLayout.hpp`: `DetailsStripHeight`, `ToolbarFitsOnRow`, `BreadcrumbFirstShown`). Paths go to the asset
   database as UTF-8 (`ToNative` / `FromNative` in `editor/ProjectPaths.hpp`), so on Windows folders with accented or non-Latin names
-  are listed and drawn correctly (2026-12-06; not yet seen on Windows).
+  are listed and drawn correctly, and a new scene, script or prefab keeps a name such as `日本` or `Café` as typed (`Utf8Stem`)
+  (2026-12-06; not yet seen on Windows). A double-click follows the system's double-click speed (0.5 s on Windows by default).
   In the tree, the arrow only opens or closes a folder and the name shows it. Cut-off names in the list view show whole on hover. An
   empty folder, an empty search and a project still being read each say so in words.
 - **Look.** Grid or list (the button in the toolbar), and a tile-size slider; the **...** menu has Small, Medium and Large and shows

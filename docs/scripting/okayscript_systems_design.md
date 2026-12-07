@@ -4065,7 +4065,7 @@ called the f64 function with its double-double work for 0.5 ulp f64 results, and
 needs about 24 good bits, the f64 path computes 53. They now compute with f64 arithmetic and short polynomials sized
 for f32 (`okayscript/okay/math.okay`, four shared cores):
 
-- `TrigF32` (sin, cos, tan): three-part Cody-Waite reduction by pi/2 (`k = round(x * 2/pi)`), then a polynomial to r^11
+- `TrigF32` (sin, cos, tan; replaced by a correctly rounded version in 43.1): three-part Cody-Waite reduction by pi/2 (`k = round(x * 2/pi)`), then a polynomial to r^11
   for sin and r^12 for cos on |r| <= pi/4 (the first terms of the f64 functions' `SIN_C`/`COS_C` coefficients); the quadrant picks sin, cos or their quotient. Inputs with |x| >= 524288
   (where three parts no longer reduce exactly enough) go to the f64 functions, as do -0 for sin and tan.
 - `Exp2F32Core` (exp, exp2, pow): `2^w = 2^(n/64) * 2^r` with the existing 64-entry table and a degree-4 polynomial.
@@ -4121,6 +4121,52 @@ Manual for the Elementary Functions" (1980, the split constant reduction); the i
 acos(v) = 2 atan(sqrt((1-v)/(1+v))), atan(a) = pi/2 - atan(1/a) and atan(a) = pi/6 + atan((a sqrt3 - 1)/(a + sqrt3));
 IEEE 754-2019. The exp, log and atan coefficients are 1/n! and 1/n; sin and cos reuse the f64 functions' existing constants. Our own code; nothing taken from glibc, musl, fdlibm or any
 other library. Possible IP conflicts: none found.
+
+## 43.1 float Sin, Cos and Tan correctly rounded (2026-12-06)
+
+**Why.** Section 43's short polynomial gave a float within 1 ulp, but not always the nearest float: the clip port
+(`clip_compare`) found nine arguments, such as sin(194.045166), where `math.Sin(float)` was one ulp from
+`(float)sin((double)x)`. A port that must match C++ bit for bit needs the nearest float every time.
+
+**How** (`TrigFloat`, `TrigParts`, `RoundDDToFloat` in `okayscript/okay/math.okay`). The float is widened exactly and
+run through the double functions' own steps, keeping their low parts: `Reduce` (Cody and Waite, or Payne and Hanek for
+huge arguments) gives r in [-pi/4, pi/4] as hi + lo, then sin r = r + `SinLo`, cos r = `CosHi` + `CosLo`, and tan is
+their quotient with `DivDD`. That hi + lo is within about 2^-58 of the exact value, relative to it. `RoundDDToFloat`
+rounds hi to a float and, only when hi is exactly halfway between two floats, lets lo decide. So the answer is the
+nearest float unless the exact value lies within 2^-58 of a halfway point. NaN, infinities and zeros still go to the
+double functions (sin and tan of -0 stay -0). The old 2^19 limit for huge arguments is gone: every finite float takes
+this path.
+
+**Checked.**
+- `tests/math/trig_float_scan.okay` runs every positive finite float (2,139,095,039 of them) through all three
+  functions. Where the double result is farther than 2^-45 of itself from every halfway point, the nearest float is
+  simply the double result rounded once, and the float function must give exactly that. Every other case is printed,
+  with any break of sin(-x) = -sin(x), cos(-x) = cos(x), tan(-x) = -tan(x). Result (four parts at once, about 15
+  minutes in all): 2,601 cases printed (924 cos, 1,677 sin and tan), no symmetry breaks; all 2,601 are the correctly
+  rounded float by the next check.
+- `tests/math/trig_float_ref.py` works the printed cases out exactly: pi from Machin's formula, Taylor series at 150
+  decimal digits, then the nearest float chosen by exact distance. No C library function is used for a reference.
+- `tests/run/math_trig_float.okay` (in `build.sh --test`) holds 507 arguments with their exact answers from that
+  script: the nine clip cases, subnormals, values near pi/4, pi/2, pi, 2 pi, huge values up to the largest float, and
+  a spread over all exponents with both signs; plus zeros, NaN and infinities. 0 wrong.
+
+**Cost.** The float functions now do the double functions' work, plus one bit test to see whether hi is exactly
+halfway (a normal float keeps 24 of the double's 53 bits, so hi is halfway only when the 29 bits below are 1 and then
+zeros; only then is the slower check run). Only the needed one of sin and cos is computed. A rough timing (a
+`--release` loop of 20 million calls, x in 0..100, wall clock on a shared, loaded machine): `Sin(float)` about 37 ns,
+`Sin(double)` about 21 ns. Section 43's figures for SinF32, CosF32 and TanF32 no longer hold; the other eleven float
+functions are unchanged. `run_math.sh --bench` did not build on this day (its bench.okay reads a private field,
+OS2190), so the table was not re-measured. `bench_check.py`: no benchmark above its baseline (none calls trig).
+
+**Against glibc** (`run_math.sh --only "38 39 40" --count 1000000`): largest true error 0.500 ulp for all three, against
+glibc 2.39's `sinf` 0.559, `cosf` 0.560 and `tanf` 1.286; 0.77%, 0.72% and 2.1% of the results differ from glibc's
+by one ulp, every time with okay.math the nearer. So a C++ original that calls `std::sin` on a float still differs from
+the port in those cases; one that computes `(float)std::sin((double)x)` agrees except in rare cases very close to a halfway
+point, where rounding twice (to double, then to float) differs from rounding once.
+
+**Written from**, and IP: the double functions' existing kernels (sections 24 and 32.3); IEEE 754-2019 round to
+nearest, ties to even; the reference from Machin's formula and the Taylor series. Our own code; nothing taken from any
+C library. Possible IP conflicts: none found.
 
 ## 44. Unwind tables in OkayScript's own programs (2026-12-03)
 
@@ -6946,3 +6992,50 @@ running its C++; nothing calls the OkayScript copies yet.
 constants, the same order of hook calls), plain geometry (the distance from a point to an axis-aligned box, an object's
 height on screen under a perspective view), binary search over a sorted list, and the general binary min-heap. Our own
 code. Possible IP conflicts: none found.
+
+## 83. Comparative ports: audio spatial effects, WAV decoding and mixer arithmetic (2026-12-06)
+
+The first pieces of "Audio" (`docs/status/okayscript_migration.md`), ported the way of sections 59 and 80: written
+again in OkayScript beside the C++, linked into one C++ test program with the C++ original, run on the same inputs.
+The engine keeps running its C++; nothing calls the OkayScript copies yet. The output device (WASAPI, ALSA) is not
+part of this.
+
+| Port (`okayscript/engine/audio/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `spatial_fx.okay` (C interface `spatial_fx_c.okay`, the reverb as a `uint64_t` handle) | all of `Audio/SpatialFx.cpp`: `PresetSettings`, `ReverbPresetName`, `RoomReverb` (`Prepare`, `Clear`, `Configure`, `BeginBlock`, `Process`, `Silent`, `DecaySeconds`, `LineLength`), `DopplerRatio`, `DistanceLowPassHz`, `OcclusionAttenuation` | `spatial_fx_compare` (includes `SpatialFx.cpp`) | 8 presets (in and out of range), 200,000 each of Doppler ratios (NaN, infinite and past-sound speeds), distance cutoffs (empty and reversed ranges), occlusion tones; 60 reverbs at 12 fixed and random rates, used before `Prepare` too, 2,400 blocks of noise, impulses, tiny values (the denormal snap), NaN, infinities and huge values, with random settings: 1,451,688 output samples (693,996 not zero), every block's silence flag, decay time, rate and line lengths |
+| `wav.okay` (C interface `wav_c.okay`) | `Audio/WavDecoder.cpp`: `DecodeWav` (the chunk walk, the format checks, PCM 1-32 bit, float 32 and 64 bit, A-law, mu-law, Microsoft ADPCM with standard or own coefficients, IMA ADPCM), `ToS16`, `ImaAdpcmSteps`, `ImaAdpcmIndexAdjust`; not `WavStream` | `wav_compare` (includes `WavDecoder.cpp`; `-Wno-subobject-linkage` in its `.cxxflags` because a `.cpp` is included) | 30,000 files made by the test from the RIFF layout (every encoding, extensible with right and wrong GUIDs, odd and junk chunks, data before fmt, second fmt and data chunks, data longer than the file, cuts, bit flips, noise) under default and small `Limits`: success or the same error text, the format, every sample's bits, every warning's text in order (12,410 decoded, 36,313,284 samples, 7,538 warnings; 17,590 refused); `ToS16` on 362,416 values on and beside every rounding half |
+| `mixer_math.okay` (C interface `mixer_math_c.okay`) | the new header `Audio/MixerMath.hpp`: the mixer's arithmetic moved unchanged out of `AudioMixer.cpp` (which now calls it): `Attenuation` for the three rolloffs, `PanGains`, `MotionVelocity`, `DuckStep`, `FrameAt`, `MixVoice`, `LowPassCoefficient`, `OnePole`, `OcclusionFollow`, `FadeTowards`, `MasterOut`, `GroupFromName` | `mixer_math_compare` | 300,000 fades; 200,000 each of pan, motion, duck, frame, low-pass coefficient, occlusion and fade cases; 20,000 voices (mono, stereo, three channels; looping, running out, starting past the end; steps 0.01-4) with 20,412,364 output samples and the playhead's bits; 2,557,883 low-pass and 2,978,969 master-out samples (NaN and infinities among them, peaks too); 20,020 group names in mixed case |
+
+- **Storage.** The C++ reverb keeps each of its ten rings (eight delay lines, two diffusers) in its own `std::vector`;
+  the port keeps them in one `List<float>` with a start, a length and a position per ring. `Prepare` wipes every ring
+  in both (it calls `Clear`), so the change cannot be seen.
+- **std::min, std::max, nearbyint.** `std::min(a, b)` is `b < a ? b : a`; `okay.math`'s `Min` is IEEE minimumNumber,
+  which answers differently for a NaN, so `mixer_math.okay` writes `StdMin` and `StdMax` the C++ way. `ToS16` rounds
+  with `std::nearbyint` (halves to even); the port writes it with `Floor` and `Fmod`.
+- **logf and expf.** The distance fade's logarithms and the low-pass and occlusion exponentials are the C library's
+  float functions in the C++, which glibc does not round correctly in every case; `okay.math`'s float `Log` and `Exp`
+  work in double and round once. `mixer_math_compare` recomputes a differing case with `(float)log((double)x)` or
+  `(float)exp((double)x)`; 244 cases needed it, none differed otherwise (the count goes to standard error with
+  `OKAY_INTEROP_TIMING=1` only, since it depends on the C library). The reverb's `std::pow` is in double, where glibc
+  and `okay.math` agreed on every case tried.
+- **Mutations seen failing:** the reverb's input level 0.226 made 0.2261, 1,232 of 2,400 blocks; `ToS16`'s
+  half-to-even test made 0.75, 893 files.
+- **Time** (`OKAY_INTEROP_TIMING=1`, debug objects, best of 5, a machine shared with other builds): the reverb 3.3x the
+  C++ time per sample, 16-bit PCM decoding 2.7x per byte, IMA ADPCM decoding 10x, voice mixing 5.9x per frame. No speed
+  work was done.
+- **The demo.** `examples/okayscript_audio/audio_demo.okay` imports the three ports (the release copies them beside it,
+  `scripts/build-windows-dist.sh`; `okayscript/native/tests/shipped_examples.sh` lays them out the same way and checks
+  `audio_demo.out` in debug, `--release` and through the Windows stand-ins): a WAV made in memory and decoded, a cut one
+  refused, a Hall reverb's impulse response, a Doppler ratio, cutoffs, occlusion, fades, pan, a group name and a voice
+  mixed at half speed.
+- **Language gaps found** (listed in the tracker row): no `~`; no constant arrays; `for i in 0..fx.LINES {` is read as
+  a struct literal `fx.LINES { ... }` (a range that ends in an imported constant needs a C-style `for`); no
+  round-half-to-even in `okay.math`; `okay.math`'s `Min`/`Max` differ from `std::min`/`std::max` on NaN; C-library float
+  functions cannot be matched bit for bit.
+
+**Written from** our own C++ (the functions named above, the same float, double and integer operations in the same
+order and the same constants and messages), the papers `SpatialFx.hpp` cites for the reverb (Stautner and Puckette
+1982, Jot and Chaigne 1991, Schroeder 1962), the public WAV documents `WavDecoder.hpp` cites (RIFF/WAVE and the
+WAVEFORMAT layouts, ITU-T G.711, the Microsoft and IMA ADPCM block layouts with the IMA step table), and plain
+arithmetic for the mixer (linear interpolation, a one-pole low-pass, an exponential follower). No other program's code
+was read. Our own code. Possible IP conflicts: none found.

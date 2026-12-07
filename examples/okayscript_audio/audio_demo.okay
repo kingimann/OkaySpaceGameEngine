@@ -1,0 +1,113 @@
+// The engine's audio maths, written in OkayScript: ports of the C++ WAV decoder (okay::wav::DecodeWav, ToS16), the
+// spatial effects (RoomReverb, DopplerRatio, DistanceLowPassHz, OcclusionAttenuation) and the mixer's arithmetic
+// (distance fade, pan, voice mixing at another rate, low-pass). The ports are okayscript/engine/audio/wav.okay,
+// spatial_fx.okay and mixer_math.okay in the source tree; the release puts copies beside this file
+// (scripts/build-windows-dist.sh).
+// Run it with: Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay   (it prints audio_demo.out)
+// The engine itself still uses its C++ copies; tests/okayscript_compare/interop/wav_compare.cpp,
+// spatial_fx_compare.cpp and mixer_math_compare.cpp check that both give the same answers on many thousands of cases.
+// Our own code.
+import wav
+import spatial_fx as fx
+import mixer_math as mm
+
+// ---- a WAV file made here: RIFF, a 16-byte "fmt " chunk (PCM, mono, 8000 Hz, 16 bit) and 8 samples of data
+function Put16(ref List<unsigned char> b, unsigned int v) {
+    b.Push((v & 255) as unsigned char)
+    b.Push(((v >> 8) & 255) as unsigned char)
+}
+function Put32(ref List<unsigned char> b, unsigned int v) {
+    Put16(ref b, v & 65535)
+    Put16(ref b, v >> 16)
+}
+function Tag(ref List<unsigned char> b, string_view t) {
+    for (unsigned long i = 0; i < t.length; i++) { b.Push(t[i] as unsigned char) }
+}
+
+int[8] wave = [0, 16384, 32767, 16384, 0, -16384, -32768, -8192]
+var file = List<unsigned char>()
+Tag(ref file, "RIFF")
+Put32(ref file, 4 + 8 + 16 + 8 + 16)
+Tag(ref file, "WAVE")
+Tag(ref file, "fmt ")
+Put32(ref file, 16)
+Put16(ref file, 1)       // PCM
+Put16(ref file, 1)       // mono
+Put32(ref file, 8000)    // samples a second
+Put32(ref file, 16000)   // bytes a second
+Put16(ref file, 2)       // bytes a frame
+Put16(ref file, 16)      // bits
+Tag(ref file, "data")
+Put32(ref file, 16)
+for k in 0..8 { Put16(ref file, (wave[k] & 65535) as unsigned int) }
+
+unsigned char[60] bytes
+for (unsigned long i = 0; i < 60; i++) { bytes[i] = file[i] }
+var sound = wav.NewAudio()
+int code = wav.DecodeWav(bytes, wav.DefaultLimits(), ref sound)
+print($"WAV: result {code} (0 is success), {sound.channels} channel, {sound.sampleRate} Hz, {sound.bitsPerSample} bit, {sound.samples.Length()} samples")
+float[8] decoded
+for (unsigned long i = 0; i < 8; i++) { decoded[i] = sound.samples[i] }
+string line = string()
+for k in 0..8 { line.Append($" {decoded[k]:.4}") }
+print($"  samples:{line}")
+short[8] back
+wav.ToS16(decoded, back)
+line = string()
+for k in 0..8 { line.Append($" {back[k]}") }
+print($"  back to 16 bit:{line}")
+// The same file cut after 20 bytes: refused with the C++'s message.
+int cut = wav.DecodeWav(bytes[0..20], wav.DefaultLimits(), ref sound)
+print($"Cut file: result {cut} ({wav.Message(cut)})")
+
+// ---- the room reverb: a Hall at 48 kHz, one click in, then 2 seconds of tail
+var hall = fx.RoomReverb()
+hall.Prepare(48000)
+hall.Configure(fx.PresetSettings(fx.PRESET_HALL))
+line = string()
+for (int i = 0; i < fx.LINES; i++) { line.Append($" {hall.LineLength(i)}") }
+print($"Reverb {fx.ReverbPresetName(fx.PRESET_HALL)}: decay {hall.DecaySeconds():.2} s, delay lines (samples):{line}")
+float loudest = 0.0
+int loudestAt = 0
+float lastL = 0.0
+hall.BeginBlock()
+for (int i = 0; i < 96000; i++) {
+    float l = 0.0
+    float r = 0.0
+    hall.Process(if (i == 0) 1.0 else 0.0, ref l, ref r)
+    float a = if (l < 0.0) -l else l
+    if (a > loudest) {
+        loudest = a
+        loudestAt = i
+    }
+    lastL = l
+}
+print($"  loudest echo {loudest:.5} at sample {loudestAt}; after 2 s the tail is {lastL:.8}; silent: {hall.Silent()}")
+
+// ---- motion and distance
+var still = fx.Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+var toward = fx.Vec3 { x = 0.0, y = 0.0, z = -30.0 }   // the source drives at the listener at 30 m/s
+var dir = fx.Vec3 { x = 0.0, y = 0.0, z = 1.0 }       // listener to source
+print($"Doppler, source coming at 30 m/s: pitch x{fx.DopplerRatio(still, toward, dir, 1.0, fx.SPEED_OF_SOUND):.4}")
+print($"Distance low-pass at 5, 15, 25 m (range 2..25, far 1500 Hz): {fx.DistanceLowPassHz(5.0, 2.0, 25.0, 1500.0, true, 22000.0):.0} {fx.DistanceLowPassHz(15.0, 2.0, 25.0, 1500.0, true, 22000.0):.0} {fx.DistanceLowPassHz(25.0, 2.0, 25.0, 1500.0, true, 22000.0):.0} Hz")
+var wall = fx.OcclusionAttenuation(true, 0.4, 900.0, 22000.0)
+print($"Behind a wall: volume {wall.volume:.2}, cutoff {wall.lowPassHz:.0} Hz")
+print($"Fade at 10 m (range 1..25): linear {mm.Attenuation(1.0, 25.0, 0, 10.0):.4}, inverse {mm.Attenuation(1.0, 25.0, 1, 10.0):.4}, logarithmic {mm.Attenuation(1.0, 25.0, 2, 10.0):.4}")
+float gl = 0.0
+float gr = 0.0
+mm.PanGains(0.5, ref gl, ref gr)
+print($"Pan 0.5 right: left {gl:.2}, right {gr:.2}")
+string_view asked = "MUSIC"
+unsigned char[5] name
+for (unsigned long i = 0; i < 5; i++) { name[i] = asked[i] as unsigned char }
+print($"Group \"{asked}\" is number {mm.GroupFromName(name)} ({mm.GroupName(mm.GroupFromName(name))})")
+
+// ---- a voice mixed at another rate: the 8 decoded samples played at half speed (8 kHz clip, 16 kHz out)
+float[12] left
+float[12] right
+double pos = 0.0
+bool more = mm.MixVoice(decoded, 8, 1, ref pos, false, 0.5, 1.0, left, right, 12)
+line = string()
+for k in 0..12 { line.Append($" {left[k]:.4}") }
+print($"Half speed:{line}")
+print($"  still playing: {more}, at frame {pos:.1}")

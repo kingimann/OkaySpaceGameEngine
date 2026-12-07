@@ -12,7 +12,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-AI | 8 | 42 | [code_index/engine-AI.md](code_index/engine-AI.md) |
 | engine-Animation | 15 | 181 | [code_index/engine-Animation.md](code_index/engine-Animation.md) |
 | engine-AntiCheat | 19 | 256 | [code_index/engine-AntiCheat.md](code_index/engine-AntiCheat.md) |
-| engine-Audio | 12 | 36 | [code_index/engine-Audio.md](code_index/engine-Audio.md) |
+| engine-Audio | 13 | 48 | [code_index/engine-Audio.md](code_index/engine-Audio.md) |
 | engine-Automation | 6 | 95 | [code_index/engine-Automation.md](code_index/engine-Automation.md) |
 | engine-Backend | 10 | 80 | [code_index/engine-Backend.md](code_index/engine-Backend.md) |
 | engine-Browser | 15 | 206 | [code_index/engine-Browser.md](code_index/engine-Browser.md) |
@@ -43,5 +43,5 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Texture | 8 | 75 | [code_index/engine-Texture.md](code_index/engine-Texture.md) |
 | engine-UI | 15 | 74 | [code_index/engine-UI.md](code_index/engine-UI.md) |
 | engine-VisualScript | 33 | 659 | [code_index/engine-VisualScript.md](code_index/engine-VisualScript.md) |
-| okayui | 13 | 718 | [code_index/okayui.md](code_index/okayui.md) |
+| okayui | 14 | 727 | [code_index/okayui.md](code_index/okayui.md) |
 | shared | 92 | 1196 | [code_index/shared.md](code_index/shared.md) |

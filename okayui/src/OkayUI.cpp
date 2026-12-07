@@ -1585,7 +1585,7 @@ void BeginFrame(const Input& rawIn) {
     g_dblClick = false;
     if (g_pressed) {
         const float dx = in.mouseX - g_lastPressX, dy = in.mouseY - g_lastPressY;
-        g_dblClick = g_lastPressTime >= 0.0 && g_clock - g_lastPressTime < 0.30 && dx * dx + dy * dy < 36.0f;
+        g_dblClick = g_lastPressTime >= 0.0 && g_clock - g_lastPressTime < DoubleClickSeconds() && dx * dx + dy * dy < 36.0f;
         g_lastPressTime = g_dblClick ? -1.0 : g_clock;     // a third click is a new first click
         g_lastPressX = in.mouseX; g_lastPressY = in.mouseY;
         g_pressX = in.mouseX; g_pressY = in.mouseY;
@@ -2312,6 +2312,17 @@ void MergePendingIo(Input& in) {
     if (g_pendKeyEdge[KeyId_Home]) in.home = true;
     if (g_pendKeyEdge[KeyId_End]) in.end = true;
     for (int k = 0; k < KeyId_COUNT; ++k) g_pendKeyEdge[k] = false;
+}
+// The double-click time: IO::MouseDoubleClickTime when a host or test set it, else the system's (asked once), else 0.5 s.
+double DoubleClickSeconds() {
+    const float set = g_io.MouseDoubleClickTime;
+    if (std::isfinite(set) && set > 0.0f) return std::min(5.0, (double)set);
+    static const double sys = [] {
+        okay::platform::Backend* b = okay::platform::Default();
+        const double v = b ? b->DoubleClickSeconds() : 0.5;
+        return (std::isfinite(v) && v >= 0.05 && v <= 10.0) ? v : 0.5;
+    }();
+    return sys;
 }
 IO& IoRaw() { return g_io; }   // what a host wrote into the IO (DisplaySize, DeltaTime ...), before GetIO() overwrites those fields with this frame's values
 IO& GetIO() {

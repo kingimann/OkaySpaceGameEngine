@@ -87,5 +87,30 @@ int main() {
     }
 
     std::remove(path.c_str());
+        // --- The save text without a file (savefmt::SaveText / ParseSaveText: what Save writes and Load reads) ----
+    {
+        SaveFile sf;
+        sf.SetInt("b", 2);
+        sf.SetString("a=key\n", "line\nbreak\\");
+        const std::string text = savefmt::SaveText(sf.Raw());
+        CHECK(text.rfind("okaysave 3\n", 0) == 0 && text.find("#end\n#sum ") != std::string::npos);
+        CHECK(text.find("a\\=key\\n=s:line\\nbreak\\\\\n") < text.find("b=i:2\n"));   // keys in order, escaped
+        CHECK(sf.Save("/tmp/okay_test_save_text.okaysave"));
+        std::string disk;
+        CHECK(savefmt::ReadFileCapped("/tmp/okay_test_save_text.okaysave", 1 << 20, disk) && disk == text);
+        std::remove("/tmp/okay_test_save_text.okaysave");
+        std::remove("/tmp/okay_test_save_text.okaysave.bak");
+        std::unordered_map<std::string, std::string> back;
+        std::string why;
+        CHECK(savefmt::ParseSaveText(text, back) && back == sf.Raw());
+        std::string cut = text.substr(0, text.size() - 3);
+        CHECK(!savefmt::ParseSaveText(cut, back, &why) && why.find("cut short") != std::string::npos);
+        std::string edited = text;
+        edited[text.find("i:2")] = 'j';
+        CHECK(!savefmt::ParseSaveText(edited, back, &why) && why.find("checksum") != std::string::npos);
+        CHECK(savefmt::ParseSaveText("okaysave 1\nx=s:1\n", back) && back.at("x") == "s:1");
+        CHECK(!savefmt::ParseSaveText("okaysave 4\n", back, &why) && why.find("newer") != std::string::npos);
+    }
+
     TEST_MAIN_RESULT();
 }

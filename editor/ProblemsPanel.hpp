@@ -24,7 +24,9 @@ void DrawProblems(okay::editor::EditorState& ed);
 
 DiagTotals ProjectDiagTotals();
 // Hierarchy / Inspector markers. `label` is the component header text.
-void DrawObjectDiagMarker(const okay::GameObject* go, ImVec2 rowMin, ImVec2 rowMax);
+/// `fromRight`: the marker's centre this far left of the row's right end (the Hierarchy passes HierRowMetrics::diagFromRight, so it
+/// stays clear of the padlock at any UI scale); `scale` sizes the dot.
+void DrawObjectDiagMarker(const okay::GameObject* go, ImVec2 rowMin, ImVec2 rowMax, float fromRight = 48.0f, float scale = 1.0f);
 void DrawComponentDiagMarker(const okay::GameObject* go, const char* label, ImVec2 headerMin, ImVec2 headerMax);
 bool ObjectHasDiag(const okay::GameObject* go);
 bool ComponentHasDiag(const okay::GameObject* go, const char* label);

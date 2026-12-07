@@ -126,6 +126,8 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
     target_include_directories(test_okayui_port_devframe PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
     # editor/ModalGuard.hpp's OkayUI part (the editor built on OkayUI): one question at a time, undrawn modals closed, the trail.
     okayui_port_test(okayui_port_modalguard)
+    # The Inspector's Add Part browser (editor/main.cpp "AddComponent"): rows in a child of the popup add a part when clicked (owner, 2026-12-06).
+    okayui_port_test(okayui_port_addpart)
     okayui_port_test(okayui_port_versions ../launcher/VersionsUI.cpp ../launcher/VersionsManager.cpp ../shared/ProgramLink.cpp ../shared/FileLock.cpp ../launcher/VersionsInstall.cpp
                      ../launcher/VersionsNet.cpp ../launcher/InstallVerify.cpp ../launcher/VerifyFilesJob.cpp)   # VersionsUI.cpp uses "Verify files" (#1458)
     target_link_libraries(test_okayui_port_versions PRIVATE okayinstall_core)   # Verify files and installing go through OkayInstaller's core
@@ -137,7 +139,7 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
     endif()
     # Build Settings > Android (editor/AndroidBuildPage.cpp, editor/AndroidBuild.cpp over platform/android): no SDK, then a stand-in SDK.
     if(TARGET okay::engine)
-        okayui_port_test(okayui_port_android ../editor/AndroidBuildPage.cpp ../editor/AndroidBuild.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+        okayui_port_test(okayui_port_android ../editor/AndroidBuildPage.cpp ../editor/AndroidBuild.cpp ../editor/EditorWidgets.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)   # EditorWidgets: oked::UiPx
         target_include_directories(test_okayui_port_android PRIVATE ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/engine/include)
         target_link_libraries(test_okayui_port_android PRIVATE okay::engine)
     endif()
@@ -151,7 +153,7 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
     # The editor's AI chat (editor/AutomationPanel.cpp: Connect to Claude > AI Agent) against a fake streaming Messages API: a question, a
     # follow-up with a code block, Allow on a change, the Settings page (docs/editor/ai_assistant.md). OKAY_AI_CHAT_SHOTS=<folder> saves pictures.
     if(TARGET okay::engine AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)   # okay_editor_core: made after this folder (the root CMakeLists.txt)
-        okayui_port_test(okayui_port_ai_chat ../editor/AutomationPanel.cpp)
+        okayui_port_test(okayui_port_ai_chat ../editor/AutomationPanel.cpp ../editor/EditorWidgets.cpp)   # EditorWidgets: oked::UiPx
         target_include_directories(test_okayui_port_ai_chat PRIVATE ${CMAKE_SOURCE_DIR}/engine/include ${CMAKE_SOURCE_DIR}/tools/okay-cli)
         target_link_libraries(test_okayui_port_ai_chat PRIVATE okay_editor_core okay::engine okayscript::lang)
         set_tests_properties(okayui_port_ai_chat PROPERTIES TIMEOUT 120)

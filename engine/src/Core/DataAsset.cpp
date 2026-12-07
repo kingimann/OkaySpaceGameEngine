@@ -2,6 +2,7 @@
 #include "okay/Core/FileStamp.hpp"
 #include "okay/Core/SaveData.hpp"
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <unordered_map>
 #include <algorithm>
@@ -110,10 +111,14 @@ std::string EncodeField(const std::string& v, bool key) {
 }
 } // namespace
 
-bool DataAsset::Save(const std::string& path) const {
+std::string DataAsset::ToText() const {
     std::string out = std::string(kHeader) + "\n";
     for (const auto& f : m_fields) out += EncodeField(f.first, true) + " = " + EncodeField(f.second, false) + "\n";
-    if (!savefmt::AtomicWrite(path, out)) return false;
+    return out;
+}
+
+bool DataAsset::Save(const std::string& path) const {
+    if (!savefmt::AtomicWrite(path, ToText())) return false;
     // The cache entry for this same path now matches the file it wrote, so Cached() keeps the
     // fields in memory (later unsaved Set()s too) instead of reading the file back. A copy saved
     // under another name leaves its own entry alone.
@@ -126,14 +131,15 @@ bool DataAsset::Save(const std::string& path) const {
     return true;
 }
 
-bool DataAsset::Load(const std::string& path) {
-    std::ifstream in(ReadablePath(path));   // the path itself, or that path under the game's base dir
-    if (!in) return false;
-    // Only a file that opened replaces the fields.
+void DataAsset::FromText(const std::string& text) {
     std::vector<Field> fields;
     bool escaped = false, first = true;
-    std::string line;
-    while (std::getline(in, line)) {
+    std::size_t at = 0;
+    while (at < text.size()) {   // the lines as std::getline splits them: a last line needs no '\n'
+        const std::size_t nl = text.find('\n', at);
+        const std::size_t stop = nl == std::string::npos ? text.size() : nl;
+        std::string line = text.substr(at, stop - at);
+        at = nl == std::string::npos ? text.size() : nl + 1;
         if (first && line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);   // a byte order mark from a text editor
         if (!line.empty() && line.back() == '\r') line.pop_back();
         std::string t = Trim(line);
@@ -146,8 +152,16 @@ bool DataAsset::Load(const std::string& path) {
         if (escaped) { k = savefmt::Unescape(k); v = savefmt::Unescape(v); }
         fields.emplace_back(std::move(k), std::move(v));
     }
-    if (in.bad()) return false;
     m_fields = std::move(fields);
+}
+
+bool DataAsset::Load(const std::string& path) {
+    std::ifstream in(ReadablePath(path));   // the path itself, or that path under the game's base dir
+    if (!in) return false;
+    // Only a file that opened (and was read without an error) replaces the fields.
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (in.bad()) return false;
+    FromText(text);
     return true;
 }
 

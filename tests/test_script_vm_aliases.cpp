@@ -20,11 +20,14 @@
 //   toast_push, set_modal_title ...) -> Okay.UI.* (which takes the widget last; aliasTargetFirst moves it there)
 //   start_dialogue / set_story / get_story / set_story_flag / story_flag / start_quest / complete_objective /
 //   add_quest_progress / complete_quest / fail_quest / quest_state / quest_active / quest_completed ... -> Okay.Story.*
+//   item_def / craft / can_craft / spawn_pickup / loot_roll -> Okay.Inventory.item_info / craft / can_craft / spawn_pickup /
+//   roll_loot, and bt_set / bt_get / bt_run / bt_stop -> Okay.Behavior.set_value / value / run / stop
 #include "test_framework.hpp"
 #include "okayscript_test_object.hpp"
 #include <Okay.hpp>
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Components/MusicPlayer.hpp"
+#include "okay/Components/Equipment.hpp"
 #include "okay/Components/GridCostLayer.hpp"
 #include "okay/Components/GridInventory.hpp"
 #include "okay/Components/GridObstacle2D.hpp"
@@ -37,6 +40,9 @@
 #include "okay/Components/StoryState.hpp"
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Components/Crosshair.hpp"
+#include "okay/Components/BehaviorTreeRunner.hpp"
+#include "okay/Components/Crafting.hpp"
+#include "okay/Components/ItemPickup.hpp"
 #include "okay/Components/UIBottomSheet.hpp"
 #include "okay/Components/UIInputField.hpp"
 #include "okay/Components/UIModal.hpp"
@@ -627,6 +633,147 @@ static void NavigationNames() {
     CHECK(!G("m3").AsBool());                                       // Map has no Nav Mesh Agent
 }
 
+static void InventorySlotNames() {
+    RUN_SUITE("inventory slots and equipment: old names keep 1 / 0, Okay.Inventory answers yes / no");
+    ItemDatabase::Get().LoadText("okayitems 1\nitem \"helm\"\n  name \"Iron Helm\"\n  equip head\nend\n");
+    Scene scene("S");
+    GameObject* hero = scene.CreateGameObject("Hero");
+    Inventory* inv = hero->AddComponent<Inventory>();
+    inv->capacity = 4;
+    InventoryUI* ui = hero->AddComponent<InventoryUI>();
+    ui->hotbarSlots = 4;
+    Equipment* eq = hero->AddComponent<Equipment>();
+    GameObject* chest = scene.CreateGameObject("Chest");
+    Inventory* box = chest->AddComponent<Inventory>();
+    scene.CreateGameObject("Rock");                                  // no Inventory
+    ScriptComponent* sc = hero->AddComponent<ScriptComponent>();
+    std::string err;
+    CHECK(sc->LoadSource(
+        "var h1 = -1; var h2 = false; var t1 = -1; var t2 = false; var t3 = -1; var c1 = -1; var c2 = -1; var cap = -1;\n"
+        "var s1 = 0; var s2 = 0; var none = 0; var ss1 = -1; var ss2 = true; var m1 = -1; var moved = 0; var g1 = -1; var g2 = -1;\n"
+        "var e1 = -1; var w1 = \"\"; var w2 = \"\"; var u1 = -1; var e2 = false; var d1 = -1; var d2 = -1;\n"
+        "function on_start() {\n"
+        "  inv_add(\"stone\", 5); inv_add(\"Iron Helm\", 1);\n"
+        "  h1 = inv_has(\"stone\", 5); h2 = Okay.Inventory.has(\"stone\", 6);\n"
+        "  t1 = inv_remove(\"stone\", 9); t2 = Okay.Inventory.take(\"stone\", 1); t3 = inv_remove(\"stone\", 1);\n"
+        "  c1 = inv_count(\"stone\"); c2 = Okay.Inventory.count(\"stone\"); cap = Okay.Inventory.capacity();\n"
+        "  s1 = inv_slot(0); s2 = Okay.Inventory.slot(1); none = inv_slot(0, \"Rock\");\n"
+        "  ss1 = inv_set_slot(3, \"stone\", 2); ss2 = Okay.Inventory.set_slot(9, \"stone\", 2);\n"
+        "  m1 = inv_move(3, 2); moved = Okay.Inventory.slot(2); inv_select(2); Okay.Inventory.select_slot(1);\n"
+        "  g1 = inv_transfer(\"Chest\", \"stone\", 2); g2 = Okay.Inventory.give(\"Rock\", \"stone\", 1);\n"
+        "  e1 = equip(\"Head\", \"helm\"); w1 = equipped(\"Head\"); u1 = unequip(\"Head\");\n"
+        "  e2 = Okay.Inventory.equip(\"Head\", \"Iron Helm\"); w2 = Okay.Inventory.equipped(\"Head\");\n"
+        "  d1 = drop_item(\"stone\", 1); d2 = Okay.Inventory.drop(\"stone\", 5);\n"
+        "}\n", &err));
+    scene.Start();
+    auto V = [&](const char* n) { return sc->VM()->GetGlobal(n); };
+    CHECK(V("h1").IsNumber() && V("h1").AsFloat() == 1.0f && V("h2").IsBool() && !V("h2").AsBool());
+    CHECK(V("t1").AsFloat() == 0.0f && V("t1").IsNumber() && V("t2").AsBool() && V("t3").AsFloat() == 1.0f);
+    CHECK(V("c1").AsFloat() == 3.0f && V("c2").AsFloat() == 3.0f && V("cap").AsFloat() == 4.0f);
+    CHECK(V("s1").IsArray() && V("s1").AsArray()->size() == 2 && (*V("s1").AsArray())[0].AsString() == "stone");
+    CHECK(V("s2").IsArray() && (*V("s2").AsArray())[0].AsString() == "helm");
+    CHECK(V("none").IsArray() && (*V("none").AsArray())[0].AsString().empty() && (*V("none").AsArray())[1].AsFloat() == 0.0f);
+    CHECK(V("ss1").AsFloat() == 1.0f && !V("ss2").AsBool());          // slot 9 is past the capacity of 4
+    CHECK(V("m1").AsFloat() == 1.0f && V("moved").IsArray() && (*V("moved").AsArray())[0].AsString() == "stone");
+    CHECK(ui->selected == 1);
+    CHECK(V("g1").AsFloat() == 2.0f && box->Count("stone") == 2 && V("g2").AsFloat() == 0.0f);
+    CHECK(V("e1").AsFloat() == 1.0f && V("w1").AsString() == "helm" && V("u1").AsFloat() == 1.0f);
+    CHECK(V("e2").AsBool() && V("w2").AsString() == "helm" && eq->ItemIn(eq->Find("Head")) == "helm");
+    CHECK(V("d1").AsFloat() == 1.0f && V("d2").AsFloat() == 2.0f && inv->Count("stone") == 0);
+}
+
+static void CraftingLootNames() {
+    RUN_SUITE("item info, crafting, pickups and loot: old names keep 1 / 0, Okay.Inventory answers yes / no");
+    ItemDatabase::Get().LoadText("okayitems 1\nitem \"wood\"\n  name \"Wood\"\n  weight 0.5\n  custom \"value\" \"3\"\nend\n"
+                                 "item \"plank\"\n  name \"Plank\"\nend\nitem \"helm\"\n  name \"Iron Helm\"\n  equip head\nend\n");
+    const std::string loot = "okay_alias_loot.okayloot";   // relative: the script names it as plain text
+    { std::ofstream(loot) << "okayloot 1\nrolls 1 1\nentry \"wood\" 1 2 2 1\n"; }
+    LootTable::Forget(loot);
+    Scene scene("S");
+    GameObject* hero = scene.CreateGameObject("Hero");
+    Inventory* inv = hero->AddComponent<Inventory>();
+    inv->capacity = 4;
+    Crafting* cr = hero->AddComponent<Crafting>();
+    cr->recipes.push_back(Recipe({{"wood", 2}}, "plank", 1));
+    inv->Add("wood", 4);
+    Inventory* box = scene.CreateGameObject("Chest")->AddComponent<Inventory>();
+    scene.CreateGameObject("Rock");                                  // no Crafting
+    ScriptComponent* sc = hero->AddComponent<ScriptComponent>();
+    std::string err;
+    CHECK(sc->LoadSource(
+        "var i1 = \"\"; var i2 = \"\"; var i3 = -1; var i4 = -1; var i5 = \"\"; var i6 = \"x\"; var i7 = \"x\"; var i8 = \"\"; var i9 = \"x\";\n"
+        "var k1 = -1; var k2 = -1; var k3 = false; var k4 = -1; var k5 = true;\n"
+        "var p1 = \"\"; var p2 = \"\"; var l1 = -1; var l2 = -1; var path = \"okay_alias_loot.okayloot\";\n"
+        "function on_start() {\n"
+        "  i1 = item_def(\"wood\"); i2 = Okay.Inventory.item_info(\"Wood\");\n"
+        "  i3 = item_def(\"wood\", \"weight\"); i4 = Okay.Inventory.item_info(\"wood\", \"weight\");\n"
+        "  i5 = item_def(\"Iron Helm\", \"equip\"); i6 = Okay.Inventory.item_info(\"helm\", \"value\");\n"
+        "  i7 = item_def(\"nothing\"); i9 = Okay.Inventory.item_info(\"nothing\"); i8 = Okay.Inventory.item_info(\"wood\", \"value\");\n"
+        "  k1 = can_craft(\"plank\"); k2 = craft(\"Plank\", 0); k3 = Okay.Inventory.craft(\"plank\");\n"
+        "  k4 = can_craft(\"plank\"); k5 = Okay.Inventory.can_craft(\"plank\", \"Rock\");\n"
+        "  p1 = spawn_pickup(\"plank\", 2, 5, 0, 0); p2 = Okay.Inventory.spawn_pickup(\"wood\", 1, Vector3(1, 2, 3));\n"
+        "  l1 = loot_roll(path, \"Chest\"); l2 = Okay.Inventory.roll_loot(path);\n"
+        "}\n", &err));
+    scene.Start();
+    auto V = [&](const char* n) { return sc->VM()->GetGlobal(n); };
+    CHECK(V("i1").AsString() == "Wood" && V("i2").AsString() == "Wood");
+    CHECK(V("i3").AsFloat() == 0.5f && V("i4").AsFloat() == 0.5f);
+    CHECK(V("i5").AsString() == "head" && V("i6").AsString().empty() && V("i8").AsString() == "3");
+    CHECK(V("i7").AsString() == V("i9").AsString());                 // an unknown item: both names give the same answer
+    CHECK(V("k1").IsNumber() && V("k1").AsFloat() == 1.0f);
+    CHECK(V("k2").IsNumber() && V("k2").AsFloat() == 1.0f);          // 0 times crafts once, as craft always did
+    CHECK(V("k3").IsBool() && V("k3").AsBool() && inv->Count("plank") == 2);   // the wood left later comes from the loot roll
+    CHECK(V("k4").IsNumber() && V("k4").AsFloat() == 0.0f);          // the wood is used up
+    CHECK(V("k5").IsBool() && !V("k5").AsBool());                     // Rock has no Crafting
+    GameObject* pk1 = scene.Find(V("p1").AsString());
+    GameObject* pk2 = scene.Find(V("p2").AsString());
+    CHECK(pk1 && pk1->GetComponent<ItemPickup>() && pk1->GetComponent<ItemPickup>()->count == 2 && pk1->transform->Position().x == 5.0f);
+    CHECK(pk2 && pk2->GetComponent<ItemPickup>() && pk2->transform->Position().z == 3.0f);
+    CHECK(V("l1").AsFloat() == 2.0f && box->Count("wood") == 2);
+    CHECK(V("l2").AsFloat() == 2.0f && inv->Count("wood") == 2);
+    LootTable::Forget(loot);
+    std::remove(loot.c_str());
+}
+
+static void BehaviorNames() {
+    RUN_SUITE("behavior tree names: the object may come first when an argument is extra, yes / no stays 1 / 0");
+    const std::string tree = "okay_alias_guard.okaybt";
+    std::string err;
+    CHECK(BehaviorTree::GuardSample().SaveToFile(tree, &err));
+    BehaviorTree::Forget(tree);
+    Scene scene("S");
+    GameObject* hero = scene.CreateGameObject("Hero");
+    BehaviorTreeRunner* mine = hero->AddComponent<BehaviorTreeRunner>();
+    GameObject* guard = scene.CreateGameObject("Guard");
+    BehaviorTreeRunner* theirs = guard->AddComponent<BehaviorTreeRunner>();
+    scene.CreateGameObject("Rock");                                  // no Behavior Tree Runner
+    ScriptComponent* sc = hero->AddComponent<ScriptComponent>();
+    CHECK(sc->LoadSource(
+        "var s1 = -1; var s2 = -1; var s3 = false; var s4 = -1; var g1 = 0; var g2 = \"\"; var g3 = 0; var g4 = 0; var g5 = \"x\";\n"
+        "var r0 = -1; var r1 = -1; var r2 = false; var t1 = -1; var t2 = false; var t3 = -1; var path = \"okay_alias_guard.okaybt\";\n"
+        "function on_start() {\n"
+        "  s1 = bt_set(\"hp\", 7); s2 = bt_set(\"Guard\", \"name\", \"Bob\"); s3 = Okay.Behavior.set_value(\"hp\", 8, \"Guard\");\n"
+        "  s4 = bt_set(\"Rock\", \"hp\", 1);\n"
+        "  g1 = bt_get(\"hp\"); g2 = bt_get(\"Guard\", \"name\"); g3 = Okay.Behavior.value(\"hp\", \"Guard\"); g4 = Okay.Behavior.value(\"hp\");\n"
+        "  g5 = bt_get(\"Guard\");\n"
+        "  r0 = bt_run(\"no_such_tree.okaybt\"); r1 = bt_run(path); r2 = Okay.Behavior.run(path, \"Guard\");\n"
+        "  t1 = bt_stop(); t2 = Okay.Behavior.stop(\"Guard\"); t3 = bt_stop();\n"
+        "}\n", &err));
+    scene.Start();
+    auto V = [&](const char* n) { return sc->VM()->GetGlobal(n); };
+    CHECK(V("s1").IsNumber() && V("s1").AsFloat() == 1.0f && V("s2").IsNumber() && V("s2").AsFloat() == 1.0f);
+    CHECK(V("s3").IsBool() && V("s3").AsBool());
+    CHECK(V("s4").IsNumber() && V("s4").AsFloat() == 0.0f);          // no runner: 0, as before (now with a warning)
+    CHECK(V("g1").AsFloat() == 7.0f && V("g2").AsString() == "Bob" && V("g3").AsFloat() == 8.0f && V("g4").AsFloat() == 7.0f);
+    CHECK(V("g5").IsNumber() && V("g5").AsFloat() == 0.0f);           // one argument is the key: "Guard" is not a key here
+    CHECK(V("r0").IsNumber() && V("r0").AsFloat() == 0.0f);          // a missing tree does not start
+    CHECK(V("r1").IsNumber() && V("r1").AsFloat() == 1.0f && V("r2").IsBool() && V("r2").AsBool());
+    CHECK(V("t1").IsNumber() && V("t1").AsFloat() == 1.0f && V("t2").AsBool() && V("t3").AsFloat() == 1.0f);
+    CHECK(!mine->IsRunning() && !theirs->IsRunning() && mine->Tree() && theirs->Tree());
+    BehaviorTree::Forget(tree);
+    std::remove(tree.c_str());
+}
+
 int main() {
     RUN_SUITE("script_vm_aliases");
     MouseNames();
@@ -645,5 +792,8 @@ int main() {
     SpawnerLogicNames();
     InventoryNames();
     NavigationNames();
+    InventorySlotNames();
+    CraftingLootNames();
+    BehaviorNames();
     TEST_MAIN_RESULT();
 }

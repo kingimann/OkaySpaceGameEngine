@@ -532,11 +532,11 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
     ImGui::TextUnformatted(fs::path(dir).filename().string().c_str());
     ImGui::TextDisabled("%s", FitEnd(dir, textW).c_str());
     ImGui::Dummy(ImVec2(0, 4));
-    ImGui::TextDisabled("Project format"); ImGui::SameLine(150);
+    ImGui::TextDisabled("Project format"); ImGui::SameLine(oked::UiPx(150));
     ImGui::TextUnformatted(st.format <= 0 ? "can't be read" : (std::to_string(st.format) + (st.hasFormat ? "" : "  (no format line yet: worked out from the version that saved it)")).c_str());
-    ImGui::TextDisabled("This editor");    ImGui::SameLine(150);
+    ImGui::TextDisabled("This editor");    ImGui::SameLine(oked::UiPx(150));
     ImGui::TextUnformatted(((rv.empty() ? std::string("a development build") : "v" + rv) + ", format " + std::to_string(runFormat)).c_str());
-    ImGui::TextDisabled("Last saved with"); ImGui::SameLine(150); ImGui::TextUnformatted(st.version.empty() ? "no version recorded" : ("v" + st.version).c_str());
+    ImGui::TextDisabled("Last saved with"); ImGui::SameLine(oked::UiPx(150)); ImGui::TextUnformatted(st.version.empty() ? "no version recorded" : ("v" + st.version).c_str());
     switch (d) {
         case okayver::FormatDecision::Same: ImGui::TextColored(kGreen, "Up to date: same project format. Nothing to upgrade, and no backup is needed."); break;
         case okayver::FormatDecision::Older: ImGui::TextColored(kAmber, "An older project format: it can be upgraded to format %d.", runFormat); break;
@@ -589,23 +589,23 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
         const okayup::BackupInfo& b = list[i];
         ImGui::PushID((int)i);
         ImGui::BeginGroup();
-        ImGui::TextUnformatted(FitEnd(b.name, rowW - 312).c_str());
+        ImGui::TextUnformatted(FitEnd(b.name, rowW - oked::UiPx(312)).c_str());
         std::string sub;
         if (!b.restorable) sub = "Not made by the editor: open the folder to copy files by hand.";
         else if (b.mode == "backup") sub = "A safety copy made before opening a newer project.  " + Plural((int)b.files, "file", "files") + ", " + okayup::Megabytes(b.bytes);
         else sub = (b.fromVersion.empty() ? std::string("unknown version") : "v" + b.fromVersion) + " to v" + b.toVersion + "  \xC2\xB7  " +
                    Plural((int)b.files, "file", "files") + ", " + okayup::Megabytes(b.bytes) + "  \xC2\xB7  " + Plural((int)(b.changed.size()), "file", "files") + " rewritten";
-        ImGui::TextDisabled("%s", FitEnd(sub, rowW - 312).c_str());
+        ImGui::TextDisabled("%s", FitEnd(sub, rowW - oked::UiPx(312)).c_str());
         ImGui::EndGroup();
-        ImGui::SameLine(rowW - 300);
-        if (ImGui::Button("Open folder", ImVec2(104, 0))) OpenFolder(b.dir.string());
+        ImGui::SameLine(rowW - oked::UiPx(300));   // the three buttons (104 + 88 + 88 and gaps at 100%)
+        if (ImGui::Button("Open folder", ImVec2(oked::UiPx(104), 0))) OpenFolder(b.dir.string());
         ImGui::SameLine();
         ImGui::BeginDisabled(!b.restorable || b.mode == "backup" || g_gate.Busy());
-        if (ImGui::Button("Restore...", ImVec2(88, 0))) { g_restoreAsk = b; g_restoreAskOpen = true; }
+        if (ImGui::Button("Restore...", ImVec2(oked::UiPx(88), 0))) { g_restoreAsk = b; g_restoreAskOpen = true; }
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(!b.restorable || g_gate.Busy());
-        if (ImGui::Button("Delete...", ImVec2(88, 0))) { g_deleteAsk = b; g_deleteAskOpen = true; }
+        if (ImGui::Button("Delete...", ImVec2(oked::UiPx(88), 0))) { g_deleteAsk = b; g_deleteAskOpen = true; }
         ImGui::EndDisabled();
         if (!b.restorable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Only backups the editor made (they carry its marker) can be deleted from here.");
         ImGui::Dummy(ImVec2(0, 6));
@@ -613,7 +613,7 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
     }
     if (!list.empty()) ImGui::EndChild();
     ImGui::Dummy(ImVec2(0, 6));
-    if (ImGui::Button("Close", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Close", ImVec2(oked::UiPx(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
 
     // the confirmation, on top
     if (g_restoreAskOpen) { g_restoreAskOpen = false; ImGui::OpenPopup("Restore from backup?"); }

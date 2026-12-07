@@ -371,5 +371,24 @@ int main() {
         CHECK(ReadImportSetting(pic, "texture", "compress") == "0");
     }
 
+    // --- ParseMetaBlock: the block reader the sidecar uses, on a text without a file -------------------------------
+    {
+        int version = 7;
+        ImportSettings::Pairs p;
+        const std::string meta = "importer model 1\r\nset scale 2\n"
+                                 "importer Texture 2\nset maxSize\t 512\nset filter point\nset\nset name a\\nb\n"
+                                 "importer texture\nset maxSize 1024\n";   // the block again: later lines win
+        CHECK(ParseMetaBlock(meta, "texture", version, p));
+        CHECK(version == 2);                                // the second texture line has no version: kept
+        CHECK(p.size() == 3);
+        CHECK(p[0].first == "maxSize" && p[0].second == "1024");
+        CHECK(p[1].first == "filter" && p[1].second == "point");
+        CHECK(p[2].first == "name" && p[2].second == "a\nb");   // unescaped
+        ImportSettings::Pairs none;
+        int v2 = 1;
+        CHECK(!ParseMetaBlock(meta, "audio", v2, none));
+        CHECK(none.empty() && v2 == 1);
+    }
+
     TEST_MAIN_RESULT();
 }

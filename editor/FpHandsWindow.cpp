@@ -4,6 +4,7 @@
 #include "okay/Components/ProceduralObjectHolding.hpp"
 #include "imgui.h"
 #include "PainterBridge.hpp"
+#include "EditorWidgets.hpp"   // oked::UiPx
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -361,7 +362,7 @@ void DrawFpHandsPreviewWindow(EditorState& ed) {
         return;
     }
     const char* items[] = {"One-handed block", "Two-handed crate", "Empty hands"};
-    ImGui::SetNextItemWidth(180.0f);
+    ImGui::SetNextItemWidth(oked::UiPx(180.0f));
     const bool picked = ImGui::Combo("Preview item", &g_example, items, 3);
     auto preset = [&](const char* label, HoldableObject::Preset p) {
         ImGui::SameLine();

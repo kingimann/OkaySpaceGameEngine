@@ -1,0 +1,10 @@
+fuse: went off on frame 180
+fuse: went off 1 time(s); done true, progress 1.0
+jump buffer, landed 0.1 s after the press: jumps true; again false
+jump buffer, landed 0.2 s after the press: jumps false
+held fire at 30 fps for 10 s: 40 shots
+held fire at 60 fps for 10 s: 40 shots
+held fire at 144 fps for 10 s: 40 shots
+a day-long countdown after one hour of frames: 82800 s left
+a countdown of -5 s: duration 0.0, goes off on the next tick: true
+saved and loaded: remaining 1.5, paused true, running false

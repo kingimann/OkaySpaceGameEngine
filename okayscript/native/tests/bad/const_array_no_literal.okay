@@ -1,0 +1,8 @@
+module bad_const_array
+
+const int[] E = Make()
+
+function Make() -> int[2] { return [1, 2] }
+
+function main() {
+}

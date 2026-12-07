@@ -2,6 +2,7 @@
 // Shared editor widgets (EditorWidgets.cpp): the theme accent, component category
 // tints, drawn toolbar icons, and the icon / search / toggle buttons.
 #include "imgui.h"
+#include "EditorLayoutMath.hpp"   // okay::edlayout::EditorSpacing: the editor's one spacing scale
 #include <cstddef>
 
 namespace oked {
@@ -16,6 +17,16 @@ ImVec4 CategoryColor(const char* label);
 int CategoryGlyph(const char* label);
 // A button with an accent "pressed" look while `active` (toolbar toggles).
 bool AccentToggleButton(const char* label, bool active, const ImVec2& size = ImVec2(0, 0));
+// The editor's spacing for this frame (UI round 5: one 4 px scale times the UI scale; main.cpp sets it after NewFrame). Before the
+// first frame (and in tests that draw editor panels without main.cpp) it is the 100% spacing for an 18 px font.
+const okay::edlayout::EditorSpacing& EditorSpacingNow();
+void SetEditorSpacing(const okay::edlayout::EditorSpacing& sp);
+// A flat toolbar button (UI round 5): no box at rest, a soft lift under the pointer, a soft accent tint while `active` (the selected tool
+// in a segment). The Scene toolbar and every IconButton use it.
+bool FlatToggleButton(const char* label, bool active, const ImVec2& size = ImVec2(0, 0));
+// A toolbar segment's backdrop: one soft rounded band behind the buttons of a group, `w` wide from the cursor, frame height. Draw it
+// before the group's buttons.
+void ToolbarSegment(float w);
 
 // Drawn vector glyphs for compact toolbar buttons (the UI font has no icons).
 enum class TbIcon { More, Plus, Move, Rotate, Scale, Global, Local, Snap, Frame, Search, Clear, Expand, Collapse, Sort, Folder, Grid, List,
@@ -43,6 +54,23 @@ bool FitCombo(const char* label, int* current, const char* zeroSeparatedItems);
 void SameLineIfFits(float w);
 // A button's width for SameLineIfFits.
 float ButtonWidth(const char* label, bool small = false);
+
+// A size written for 100% at the editor's UI scale (the display's times Edit > Appearance > UI scale), in whole pixels
+// (okay::edlayout::ScalePx). 0 and negative sizes ("automatic", "to the edge less this") pass through. For fixed widths and
+// heights that must grow with the text (editor UI audit item 6).
+float UiPx(float px);
+
+// ---- Empty panels and lists ------------------------------------------------------------------------------------
+// One look for a panel or a list with nothing in it (editor UI audit item 10; before, three looks were mixed: this centred one,
+// grey text in the top-left corner, and grey text with hand-made line breaks). The title in a soft text colour, an optional
+// hint under it (dimmer, wrapped to the width, each line centred) and an optional button under that. Returns true when the
+// button was clicked. Flags:
+//   EmptyState_Fill: the block sits a third of the way down the rest of the area (a panel, or a list in a child of its own);
+//                    without it the block starts where the cursor is (a list with more under it).
+//   EmptyState_Mark: a small drawn diamond above the title (the Hierarchy's and the Inspector's).
+// The line breaks and the place are okay::edlayout::WrapWords / EmptyStateTop (editor/EditorLayoutMath.hpp, unit tested).
+enum EmptyStateFlags { EmptyState_None = 0, EmptyState_Fill = 1, EmptyState_Mark = 2 };
+bool EmptyState(const char* title, const char* hint = nullptr, const char* action = nullptr, int flags = EmptyState_Fill);
 
 // ---- Controls with a state you can see -------------------------------------------------------------------------
 // An on / off switch drawn as a button with a check box inside it: the box is empty and outlined when off, filled with

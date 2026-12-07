@@ -1,0 +1,8 @@
+module fx
+
+public const int LINES = 3
+public const int WIDE = 2
+
+public struct Span {
+    public int n
+}

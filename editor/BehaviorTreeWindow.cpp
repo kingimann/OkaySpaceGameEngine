@@ -1141,7 +1141,7 @@ bool ParamField(Ctx& c, BtNode& n, const BtParamDef& p) {
                     }
                     ImGui::TextDisabled(p.kind == BtParamDef::Waypoints ? "Add a scene object" : "Scene objects");
                     static char objFilter[32] = "";
-                    ImGui::SetNextItemWidth(180);
+                    ImGui::SetNextItemWidth(UiPx(180));
                     ImGui::InputTextWithHint("##objf", "Filter", objFilter, sizeof(objFilter));
                     const std::string of = Lower(objFilter);
                     int shown = 0;
@@ -1251,7 +1251,7 @@ void DrawKeyMap(Ctx& c, BtNode& n) {
     for (std::size_t i = 0; i < links.size(); ++i) {
         ImGui::PushID((int)i);
         BtKeyLink& link = links[i];
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(UiPx(110));
         if (ImGui::BeginCombo("##parent", link.parent.empty() ? "(key)" : link.parent.c_str())) {
             for (const auto& k : c.t.keys)
                 if (ImGui::Selectable(k.name.c_str(), k.name == link.parent)) { link.parent = k.name; write(); }
@@ -1259,13 +1259,13 @@ void DrawKeyMap(Ctx& c, BtNode& n) {
         }
         ImGui::SameLine(0, 4);
         int way = link.way == '>' ? 0 : link.way == '<' ? 1 : 2;
-        ImGui::SetNextItemWidth(118);
+        ImGui::SetNextItemWidth(UiPx(118));
         if (ImGui::Combo("##way", &way, "into sub-tree\0back here\0both ways\0")) {
             link.way = way == 0 ? '>' : way == 1 ? '<' : '=';
             write();
         }
         ImGui::SameLine(0, 4);
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(UiPx(110));
         const char* childShown = link.child.empty() ? "(key)" : link.child.c_str();
         if (!childKeys.empty()) {
             if (ImGui::BeginCombo("##child", childShown)) {
@@ -1523,7 +1523,7 @@ void DrawBlackboardTab(Ctx& c, Ui& u) {
 }
 
 void DrawIssuesTab(Ctx& c, Ui& u) {
-    if (c.issues.empty()) { ImGui::TextDisabled("No problems."); return; }
+    if (c.issues.empty()) { EmptyState("No problems", "The tree has no errors or warnings."); return; }
     for (std::size_t i = 0; i < c.issues.size(); ++i) {
         const auto& is = c.issues[i];
         ImGui::PushID((int)i);
@@ -1650,7 +1650,7 @@ void DrawToolbar(Ctx& c, Ui& u) {
     {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%s", d.tree.name.c_str());
-        ImGui::SetNextItemWidth(140);
+        ImGui::SetNextItemWidth(UiPx(140));
         if (ImGui::InputTextWithHint("##btname", "Tree name", buf, sizeof(buf))) { EditPush(); d.tree.name = buf; DocTouch(); }
     }
     ImGui::SameLine();
@@ -1673,7 +1673,7 @@ void DrawToolbar(Ctx& c, Ui& u) {
     ImGui::SameLine();
     ImGui::Checkbox("Palette##bt", &u.showPalette);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(130);
+    ImGui::SetNextItemWidth(UiPx(130));
     const bool findGo = ImGui::InputTextWithHint("##btfind", "Find node", u.find, sizeof(u.find), ImGuiInputTextFlags_EnterReturnsTrue);
     Tip("Matching nodes light up; Enter selects and centres the first");
     if (findGo) {
@@ -1879,7 +1879,7 @@ void DrawBehaviorTreeInspector(EditorState& ed, GameObject* go, Component* comp,
         char kb[64], vb[128];
         std::snprintf(kb, sizeof(kb), "%s", ov.first.c_str());
         std::snprintf(vb, sizeof(vb), "%s", ov.second.c_str());
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(UiPx(110));
         if (tree && !tree->keys.empty()) {
             if (ImGui::BeginCombo("##ok", ov.first.empty() ? "(key)" : ov.first.c_str())) {
                 for (const auto& k : tree->keys) if (ImGui::Selectable(k.name.c_str(), k.name == ov.first)) { ov.first = k.name; ed.dirty = true; }

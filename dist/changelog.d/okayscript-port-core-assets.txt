@@ -1,0 +1,9 @@
+section: OkayScript
+---
+- The engine's save-file text (how saves are written, the checksum that
+  catches edited or damaged saves, and the older save formats), the
+  asset import settings (.okaymeta files) and data assets (.okaydata
+  files) now also exist in OkayScript,
+  side by side with the C++ (which stays in use). Tests show both give
+  the same answers. Try the demo:
+  Tools\okayscript.exe run examples\okayscript_core\assets_demo.okay

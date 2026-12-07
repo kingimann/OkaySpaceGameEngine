@@ -3,6 +3,8 @@
 #include "EditorCommon.hpp"
 #include "EditorWidgets.hpp"
 #include "EditorPanelModels.hpp"   // okaypanels::ComboFieldWidth, FitsOnLine (the editor's sizing rules)
+#include "EditorLayoutMath.hpp"    // WrapWords, EmptyStateTop, CentredX: where an empty state's lines go
+#include <vector>
 #include <algorithm>
 #include <cstring>
 #include <string>
@@ -10,6 +12,15 @@
 #include "okay/UI/OkayUIDesign.hpp"   // the accent of the design in force
 
 namespace oked {
+namespace {
+// The accent as a glyph colour on the panel: lighter on a dark panel, darker on a light one (so a selected tool reads on its soft tint).
+ImVec4 AccentText() {
+    const ImVec4 a = AccentCol(1.0f), bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+    const bool light = (bg.x + bg.y + bg.z) > 1.5f;
+    const float t = light ? 0.30f : 0.40f, to = light ? 0.0f : 1.0f;
+    return ImVec4(a.x + (to - a.x) * t, a.y + (to - a.y) * t, a.z + (to - a.z) * t, 1.0f);
+}
+}
 
 // The current accent colour, for panels that want to tint their own widgets to
 // match the theme (component headers, the Add Component button, ...).
@@ -57,6 +68,29 @@ int CategoryGlyph(const char* label) {
 // A button that shows an accent "pressed" look while `active` — for toolbar
 // toggles (transform tools, Local/Global, Snap, edit modes) so the active state
 // reads consistently in the theme colour instead of ad-hoc blues.
+namespace { okay::edlayout::EditorSpacing g_edSpacing = okay::edlayout::ComputeEditorSpacing(1.0f, 21.0f); }
+const okay::edlayout::EditorSpacing& EditorSpacingNow() { return g_edSpacing; }
+void SetEditorSpacing(const okay::edlayout::EditorSpacing& sp) { g_edSpacing = sp; }
+
+bool FlatToggleButton(const char* label, bool active, const ImVec2& size) {
+    const ImVec4 a = AccentCol(1.0f);
+    const ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    ImGui::PushStyleColor(ImGuiCol_Button,        active ? ImVec4(a.x, a.y, a.z, 0.28f) : ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? ImVec4(a.x, a.y, a.z, 0.36f) : ImVec4(ink.x, ink.y, ink.z, 0.08f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  active ? ImVec4(a.x, a.y, a.z, 0.44f) : ImVec4(ink.x, ink.y, ink.z, 0.14f));
+    const bool clicked = ImGui::Button(label, size);
+    ImGui::PopStyleColor(3);
+    return clicked;
+}
+void ToolbarSegment(float w) {
+    if (!(w > 0.0f)) return;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float h = ImGui::GetFrameHeight();
+    const ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(ImVec4(ink.x, ink.y, ink.z, 0.045f)),
+                                              ImGui::GetStyle().FrameRounding);
+}
+
 bool AccentToggleButton(const char* label, bool active, const ImVec2& size) {
     if (active) {
         ImGui::PushStyleColor(ImGuiCol_Button,        AccentCol(0.90f));
@@ -246,9 +280,9 @@ void DrawTbIcon(ImDrawList* dl, TbIcon ic, ImVec2 c, float s, ImU32 col) {
 // Square icon button (frame-height); accent-tinted while `active`. `tip` shows on hover.
 bool IconButton(const char* id, TbIcon ic, const char* tip, bool active) {
     float h = ImGui::GetFrameHeight();
-    bool clicked = AccentToggleButton(id, active, ImVec2(h, h));
+    bool clicked = FlatToggleButton(id, active, ImVec2(h, h));   // flat: no box at rest (UI round 5)
     ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-    ImU32 col = ImGui::GetColorU32(active ? ImVec4(1, 1, 1, 1)
+    ImU32 col = ImGui::GetColorU32(active ? AccentText()
                                           : ImGui::GetStyleColorVec4(ImGuiCol_Text));
     if (!active && !ImGui::IsItemHovered()) col = ImGui::GetColorU32(ImGuiCol_Text, 0.8f);
     DrawTbIcon(ImGui::GetWindowDrawList(), ic, ImVec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f),
@@ -260,10 +294,10 @@ bool IconButton(const char* id, TbIcon ic, const char* tip, bool active) {
 bool IconLabelButton(const char* id, TbIcon ic, const char* label, const char* tip, bool active) {
     const float h = ImGui::GetFrameHeight();
     const float textW = ImGui::CalcTextSize(label).x;
-    bool clicked = AccentToggleButton(id, active, ImVec2(h + textW + ImGui::GetStyle().FramePadding.x * 1.4f, h));
+    bool clicked = FlatToggleButton(id, active, ImVec2(h + textW + ImGui::GetStyle().FramePadding.x * 1.4f, h));
     const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     const bool hot = ImGui::IsItemHovered();
-    ImU32 col = ImGui::GetColorU32(active ? ImVec4(1, 1, 1, 1) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+    ImU32 col = ImGui::GetColorU32(active ? AccentText() : ImGui::GetStyleColorVec4(ImGuiCol_Text));
     if (!active && !hot) col = ImGui::GetColorU32(ImGuiCol_Text, 0.8f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     DrawTbIcon(dl, ic, ImVec2(mn.x + h * 0.5f, (mn.y + mx.y) * 0.5f), h * 0.5f, col);
@@ -295,7 +329,10 @@ bool SearchField(const char* id, char* buf, std::size_t bufSize, const char* hin
     if (w < h * 3.0f) w = h * 3.0f;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(h * 0.95f, st.FramePadding.y));
     ImGui::SetNextItemWidth(w);
-    bool changed = ImGui::InputTextWithHint(id, hint, buf, bufSize);
+    // UI round 5: a hint that does not fit whole is not shown cut ("Se..."): the field shows its magnifier only, the hint is the tooltip
+    const bool hintFits = !hint || ImGui::CalcTextSize(hint).x <= w - h * 0.95f * 2.0f;   // the padding is on both sides
+    bool changed = ImGui::InputTextWithHint(id, hintFits ? hint : "", buf, bufSize);
+    if (!hintFits && hint && hint[0] && !buf[0] && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", hint);
     ImGui::PopStyleVar();
     ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -435,6 +472,58 @@ void SameLineIfFits(float w) {
 float ButtonWidth(const char* label, bool small) {
     (void)small;   // a small button only loses its vertical padding
     return VisibleTextWidth(label) + 2.0f * ImGui::GetStyle().FramePadding.x;
+}
+
+extern float g_uiScaleAll;   // main.cpp (MainShared.hpp)
+float UiPx(float px) { return okay::edlayout::ScalePx(px, g_uiScaleAll); }
+
+bool EmptyState(const char* title, const char* hint, const char* action, int flags) {
+    namespace L = okay::edlayout;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float maxW = std::max(40.0f, avail.x - 2.0f * st.WindowPadding.x);
+    auto measure = [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; };
+    const std::vector<std::string> head = L::WrapWords(title ? title : "", maxW, measure);
+    const std::vector<std::string> body = hint ? L::WrapWords(hint, maxW, measure) : std::vector<std::string>{};
+    const float lineH = ImGui::GetTextLineHeightWithSpacing();
+    const bool mark = (flags & EmptyState_Mark) != 0;
+    const float markH = mark ? std::round(ImGui::GetFontSize() * 2.1f) : 0.0f;
+    const float gap = st.ItemSpacing.y;
+    const float blockH = markH + lineH * (float)head.size() + (body.empty() ? 0.0f : gap + lineH * (float)body.size()) +
+                         (action ? gap + ImGui::GetFrameHeightWithSpacing() : 0.0f);
+    const bool fill = (flags & EmptyState_Fill) != 0;
+    // Too short to centre (a strip a line high): the title alone, where the cursor is.
+    if (fill && avail.y < lineH * 1.5f) { ImGui::TextDisabled("%s", title ? title : ""); return false; }
+    const float x0 = ImGui::GetCursorPosX();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (fill ? L::EmptyStateTop(avail.y, blockH) : st.ItemSpacing.y));
+    if (mark) {   // a soft diamond with a dot: drawn, as the UI font has no such glyph
+        const float gs = ImGui::GetFontSize() * 1.6f;
+        const ImVec2 cp = ImGui::GetCursorScreenPos();
+        const ImVec2 c(cp.x + avail.x * 0.5f, cp.y + gs * 0.6f);
+        const ImU32 col = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddQuad(ImVec2(c.x, c.y - gs * 0.55f), ImVec2(c.x + gs * 0.55f, c.y), ImVec2(c.x, c.y + gs * 0.55f), ImVec2(c.x - gs * 0.55f, c.y), col, 2.0f);
+        dl->AddCircleFilled(c, gs * 0.14f, col);
+        ImGui::Dummy(ImVec2(0, markH - gap));
+    }
+    const ImVec4 tc = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    const ImVec4 titleCol(tc.x, tc.y, tc.z, tc.w * 0.72f);
+    const ImVec4 hintCol = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+    auto lines = [&](const std::vector<std::string>& ls, const ImVec4& col) {
+        for (const std::string& l : ls) {
+            ImGui::SetCursorPosX(x0 + L::CentredX(avail.x, ImGui::CalcTextSize(l.c_str()).x));
+            ImGui::TextColored(col, "%s", l.c_str());
+        }
+    };
+    lines(head, titleCol);
+    if (!body.empty()) { ImGui::Spacing(); lines(body, hintCol); }
+    bool hit = false;
+    if (action) {
+        ImGui::Spacing();
+        ImGui::SetCursorPosX(x0 + L::CentredX(avail.x, ButtonWidth(action)));
+        hit = ImGui::Button(action);
+    }
+    return hit;
 }
 
 } // namespace oked

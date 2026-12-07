@@ -106,6 +106,7 @@ release job or the installer build for this change.
 | content-delivery | Downloadable game content: signed models, textures, scripts and data that an exported game fetches (off by default) | `okay-content.exe` in `Tools/`, or `content.okayconfig` / `OKAY_CONTENT_URL` for the player | Built; Linux-tested only |
 | editor-fps | Editor frame-time overlay and speed switches | Editor menu **View > Rendering**: Frame-time overlay, Frame rate limit, Slow down when idle, Viewport resolution, Performance mode. Heavy test scenes: `examples\perf\` | New in this change. Real Direct3D 11 numbers on a Windows machine are unverified; sent back by the owner |
 | fast1 | Fast release: one workflow dispatch, no version-bump PR | GitHub: Actions > "Fast release" > Run workflow (tick dry_run first); a change adds `dist/changelog.d/<id>.txt` | Built and tested offline with fake data; never run on GitHub; off until `FAST_RELEASE_ENABLED=1` |
+| fix-add-part | + Add Part adds the part you click (bug fix) | Editor: select an object, Inspector > + Add Part | Tested on the branch (okayui_port_addpart); not opened on Windows |
 | hw | Hardware detection (okay::hw, infrastructure H1-H2): CPU, instruction sets, cores, memory, Windows version, drives, graphics cards, quality profile | Editor: Help > System Information; player: F3, Settings > Quality "(recommended)", `OKAY_QUALITY=low` | Linux-tested only |
 | hygiene1 | Account address and key in one config file; no built programs in git | Nothing to open: build or release as usual, optional key rotation in Supabase | Verified on Linux (tests, configure); no release or Windows run |
 | input | Input upgrade: input playground, rumble patterns, vibration setting, key positions (AZERTY) | Editor: File > Open, `examples\input\input_playground.okayscene`, then Play | Tested headless on Linux; nothing run on Windows or with a real controller or AZERTY keyboard |
@@ -817,8 +818,6 @@ checked for syntax. Nothing was run in a real editor or on Windows, so every "yo
 * **The toolbar covered the path.** The buttons on the right (+, Import, type filter, view, ..., search) were always placed after the
   folder path on the same row. In a narrow dock, or with a deep folder, they ran past the right edge and over the path.
 * **Back and Forward were "<" and ">" text and there was no Up button** (only Backspace or a menu).
-* **A slow double-click on a folder did nothing.** The editor counted two clicks as a double-click only within 0.3 seconds; Windows
-  allows 0.5 seconds by default (and you can set it longer in Windows' mouse settings).
 * **Windows: folders and files with accented or non-Latin names** (for example `Café`, `日本`) showed as garbled text or an empty
   folder, and a project inside such a folder showed no files at all. The panel handed Windows' ANSI text to the asset database,
   which reads UTF-8. A name the ANSI code page cannot hold could even stop the editor while the panel was drawn.
@@ -834,8 +833,6 @@ checked for syntax. Nothing was run in a real editor or on Windows, so every "yo
 * Paths go to the asset database as UTF-8, and folder names in the tree, the path and the strip are drawn as UTF-8.
 * In the folder tree, a click on a folder's arrow only opens or closes it; a click on its name shows it (an arrow click used to jump
   into the folder as well).
-* A double-click now follows Windows' own double-click speed (Settings > Bluetooth & devices > Mouse > Additional mouse settings),
-  0.5 seconds by default, so a slow double-click on a folder tile opens it.
 * In the list view, hover a name that is cut off to see the whole name (the grid already did this).
 * An empty folder says so and how to fill it ("Right-click here (or press +) ... or drag files here"); a search or type filter that
   finds nothing says how to clear it; while the project is first being read it says "Reading the project's files...".
@@ -854,18 +851,13 @@ checked for syntax. Nothing was run in a real editor or on Windows, so every "yo
 5. Click the small arrow in front of a folder in the tree on the left: it opens and closes, and the right side does not change. Click
    the folder's name: the right side shows it. Make an empty folder and open it: the hint text explains how to add files. Switch to the
    list view (toolbar button) and make the panel narrow: hovering a cut-off name shows it whole.
-5a. Double-click a folder tile slowly (about half a second between the clicks): the folder opens. Before, only a fast double-click
-   did.
 6. Windows: in File Explorer, make a folder `Café` inside the project's `Assets` folder and put a picture in it, and a folder `日本`
    with a file in it. Wait two seconds (the panel looks at the disk every few seconds). **You should see** both folders with their
    names written correctly in the tree and the grid, and their files inside. Click them: the path at the top shows the names correctly.
-7. Windows: right-click in the Project panel > Create > Scene and type the name `日本` (or `Café`), then Create. **You should see** a
-   new scene `日本.okayscene` in the folder, and the editor keeps running. Before, a name the Windows code page cannot hold stopped the
-   editor, and an accented name became a garbled scene name or script class. The same goes for Create > Script and Create > Prefab.
 
 **Verified and not.** The layout rules (`DetailsStripHeight`, `ToolbarFitsOnRow`, `BreadcrumbFirstShown` in `editor/ProjectLayout.hpp`)
 are tested headless (`ctest -R project_layout`), and the UTF-8 / ANSI path text (`ToNative`, `FromNative` in `editor/ProjectPaths.hpp`)
-in `ctest -R project_context_model`, and the names typed for a new scene or script (`Utf8Stem`, `Utf8FileName`), which CI now also runs on a real Windows machine (the `windows-export` job). The double-click time is tested in `ctest -R okayui_values`; reading Windows' own setting (`GetDoubleClickTime`) is only compiled, not run. `editor/main.cpp` was
+in `ctest -R project_context_model`, which CI now also runs on a real Windows machine (the `windows-export` job). `editor/main.cpp` was
 compiled (syntax check) on Linux only. The editor could not be run on the machine that made this change (it was too loaded to build
 the editor), so **nothing above was seen in a real window**, and nothing was run on Windows except that CI test. Favourites (the star list) also use UTF-8 now. Not changed yet:
 other editor windows that open a file by a non-Latin path on Windows (they still use the ANSI code page).
@@ -2241,6 +2233,33 @@ Test: `ctest -R fix_140_141_142_131` (runs each repro headless: fade at 30, 60 a
 EditorState and files on disk; the quit prompt's state machine; the input field with a real Input feed).
 Not verified on Windows; the editor GUI steps above were not run here (the editor files were only syntax-checked).
 
+## + Add Part adds the part you click (bug fix)
+
+**What was wrong** (owner, 2026-12-06: "add part doesnt work"): the **+ Add Part** list opened, but clicking a part did nothing.
+The editor asked for a 680-pixel-wide list window. Our UI toolkit (OkayUI) ignored that size for this kind of pop-up, so the window
+was only as wide as its title and search box. The list of parts sits to the right of the groups, so it got no width at all. The rows
+were drawn, but no click could land on them. Two more problems were in the same place. The search box did not get the keys when the
+list opened, so typing did nothing until you clicked in it. Rows scrolled out of view inside a pop-up list could still catch a click
+meant for something drawn over them.
+
+**Try it** (editor, `Tools\OkayEngine.exe`):
+
+1. Open any scene, or **File > New Scene**, and select an object in the **Hierarchy** (for example a cube).
+2. In the **Inspector**, click **+ Add Part** at the bottom. The Part browser opens **in the middle of the window, about 680 pixels
+   wide**. Groups are on the left and that group's parts on the right.
+3. Click **Physics** on the left, then click **Physics Body** on the right. The browser closes, and a **Physics Body** section is now
+   in the Inspector.
+4. Select another object and click **+ Add Part** again. Without clicking anywhere, type `rigid` and press **Enter**. The first
+   match is added (Physics Body, or the 2D one if the object is 2D), and the browser closes.
+5. The same browser opens from the Hierarchy: right-click an object > **Add Component...**. Clicking a row adds the part there too.
+6. Optional, a list inside a pop-up: in a project with many folders, right-click a file in the **Project** panel > **Move to...**.
+   Scroll the folder list down, then click the grey line "Pick a folder..." just above the list. **No folder is picked** (the line
+   under the list still says "No folder picked yet."). Before the fix, a folder scrolled out of view under that line could be picked.
+
+**Checked:** the test `okayui_port_addpart` (a headless copy of the browser drawn through the same UI code as the editor, with the
+editor's settings) clicks a row, a group, types a search with Enter, and clicks above a scrolled list in a pop-up and in a modal.
+Before the fix 9 of its checks failed; now all 28 pass. **Not checked:** the real editor on Windows (not opened there).
+
 ## hw. Hardware detection: what this PC is, and the quality profile that fits
 
 **Read this first: built and tested on Linux only. The Windows part (graphics cards through DXGI, Direct3D 11 / 12 checks, the Windows version from the registry, drive types) is compiled but has never run on Windows. Please tell us what it shows on your PC, and anything that looks wrong.** Full text: `docs/engine/hardware_detection.md`.
@@ -3089,7 +3108,7 @@ window is opened in these sessions), in particular whether the capsule walks wit
 What it is: the engine's inventory rules (stacking, splitting, slot and weight limits, moves, shift-click, chest
 transfers, sorting, crafting, wear and repair) and combat maths (damage after armor and resistance, healing, weapon
 clean-up, melee combo, timing and reach, gun magazine and reload) written a second time in OkayScript
-(`okayscript/engine/gameplay/`). The engine still runs the C++; nothing in a game changes. Design note 82 of
+(`okayscript/engine/gameplay/`). The engine still runs the C++; nothing in a game changes. Design note 91 of
 `docs/scripting/okayscript_systems_design.md` has the details.
 
 How to try it on Windows (needs the source and MinGW's g++, for example from MSYS2; it is not part of a release):

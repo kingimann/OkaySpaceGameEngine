@@ -6,7 +6,7 @@
 // texel's direction), so a surface can tell whether a probe sees it (lit.okayshader's visibility test).
 // One invocation per texel of each probe updated this frame (the rows of probeRays, raytrace.okayshader MODE 4): it
 // weighs every ray of its probe by the texel's direction and blends the result into the probe's maps with hysteresis
-// (u_ddgiMix.x of the old kept; none the first time a texel is written). Texel 0 also classifies the probe: off when more
+// (u_ddgiMix.x of the old kept, 0.6 of that after a change of more than a quarter; none the first time a texel is written). Texel 0 also classifies the probe: off when more
 // than a quarter of its rays met back faces (it is inside something), and moved away from a front face nearer than a
 // third of the spacing (its offset, at most 0.45 of the spacing from its grid point).
 // Records (vec4) per probe, from u_ddgiInfo.x + probe * (1 + 2 n^2): (offset xyz, state: 0 never updated, 1 on, 2 off),
@@ -74,10 +74,17 @@ compute(64) {
         vec4 oldB = probes[trec + 1.0];
         float h = oldB.w > 0.5 ? u_ddgiMix.x : 0.0;
         vec3 newIrr = wi > 0.0001 ? irr / wi : oldA.rgb;
-        float newM1 = wd > 0.0001 ? m1 / wd : u_ddgiMix.y;
-        float newM2 = wd > 0.0001 ? m2 / wd : u_ddgiMix.y * u_ddgiMix.y;
-        probes[trec] = vec4(mix(newIrr, oldA.rgb, h), mix(newM1, oldA.w, h));
-        probes[trec + 1.0] = vec4(mix(newM2, oldB.x, h), 0.0, 0.0, 1.0);
+        // A big change (a light moved, switched, an object came) is taken faster: less of the old kept, so the bounce
+        // follows within a few updates instead of fading in over tens.
+        float change = length(newIrr - oldA.rgb) / max(length(oldA.rgb), 0.05);
+        if (change > 0.25) h *= 0.6;
+        // A texel no ray came near this time keeps its distances (the first time: the longest distance kept).
+        float hd = wd > 0.001 ? h : 1.0;
+        float newM1 = wd > 0.001 ? m1 / wd : u_ddgiMix.y;
+        float newM2 = wd > 0.001 ? m2 / wd : u_ddgiMix.y * u_ddgiMix.y;
+        if (oldB.w < 0.5) hd = 0.0;
+        probes[trec] = vec4(mix(newIrr, oldA.rgb, h), mix(newM1, oldA.w, hd));
+        probes[trec + 1.0] = vec4(mix(newM2, oldB.x, hd), 0.0, 0.0, 1.0);
         if (texel < 0.5) {
             vec4 hdr = probes[rec];
             vec3 off = hdr.xyz;

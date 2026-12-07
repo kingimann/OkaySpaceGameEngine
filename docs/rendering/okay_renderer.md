@@ -870,7 +870,7 @@ probes, one pixel per ray, in the second-last local tile view). A ray that hits 
 picture, the sun with a shadow ray, the frame's first 16 lights, its emission) with the probes' own last irradiance as its
 ambient, so each update adds one more bounce; a miss brings the sky's hemisphere colour; a back face is flagged (negative
 distance). ddgi.okayshader (compute, the last local tile view) then blends the rays into every texel of those probes: the
-cosine-weighted mean radiance, the distance moments weighted by cos^50, with `RayTracedGIHysteresis()` (0.9) of the old
+cosine-weighted mean radiance, the distance moments weighted by cos^12 (DDGI uses a sharper lobe with more rays; with 64 rays a frame many texels got no weight), with `RayTracedGIHysteresis()` (0.9) of the old
 kept (none the first time). It also classifies each probe: off when more than a quarter of its rays met back faces (it is
 buried in a wall or a floor), and moved off a front face nearer than a third of the spacing (at most 0.45 spacing from its
 grid point).

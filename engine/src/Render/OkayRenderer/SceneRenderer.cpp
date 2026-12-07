@@ -2115,7 +2115,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     }
     // Ray tracing's local lights: no tile, but their shadow strength (lit reads it with the traced visibility).
     for (int k = 0; k < 4; ++k) {
-        const int li = m_rtLocal[k];
+        const int li = m_rtLocal[k] >= 0 ? (int)m_rtLocalU[k] : -1;   // its place in `lights`
         if (li < 0 || li >= (int)lights.size()) continue;
         localL[(std::size_t)li * 4 + 0] = -1.0f;
         localL[(std::size_t)li * 4 + 1] = lights[(std::size_t)li].shadowStrength;
@@ -2926,13 +2926,16 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
 void SceneRenderer::RayTracingPickLocal(const ShadowPlan& plan, const std::vector<LightSample>& lights) {
     const int budget = std::min(std::max(RayTracedLocalLights(), 0), 4);
     int n = 0;
+    const auto& all = SceneLights::List();   // PlanShadows names SceneLights::List() places; lit counts `lights`' places
     for (const LocalShadowGpu& ls : plan.local) {
         if (n >= budget) break;
-        if (ls.light < 0 || ls.light >= (int)lights.size()) continue;
-        const int type = lights[(std::size_t)ls.light].type;
+        if (ls.light < 0 || ls.light >= (int)all.size()) continue;
+        const int type = all[(std::size_t)ls.light].type;
         if (type != 1 && type != 2) continue;   // point and spot lights (area lights keep their tiles)
+        const int place = ls.light < (int)m_lightPlace.size() ? m_lightPlace[(std::size_t)ls.light] : -1;
+        if (place < 0 || place >= (int)lights.size()) continue;
         m_rtLocal[n] = ls.light;
-        m_rtLocalU[n] = (float)ls.light;
+        m_rtLocalU[n] = (float)place;
         ++n;
     }
     m_stats.rtLocalLights = (std::uint32_t)n;
@@ -3181,7 +3184,7 @@ void SceneRenderer::RayTracingGIDraw(ComputeBufferHandle probes, std::uint32_t b
     m_dev.SetTexture((std::uint8_t)m_giStage[0], m_dev.FindUniform(m_giUpdate, "s_probeRays"), m_dev.RenderTargetColor(m_giRaysRt), nearest);
     m_dev.SetComputeBuffer((std::uint8_t)m_giStage[1], probes, BufferAccess::ReadWrite);
     const float uInfo[4] = {(float)base, (float)kRayTracedGITexels, (float)kRayTracedGIRays, (float)rows};
-    const float mix[4] = {std::min(std::max(RayTracedGIHysteresis(), 0.0f), 0.99f), 2.0f * m_giOrigin[3], m_giOrigin[3], 50.0f};
+    const float mix[4] = {std::min(std::max(RayTracedGIHysteresis(), 0.0f), 0.99f), 2.0f * m_giOrigin[3], m_giOrigin[3], 12.0f};
     m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiGrid"), grid);
     m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiInfo"), uInfo);
     m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiMix"), mix);

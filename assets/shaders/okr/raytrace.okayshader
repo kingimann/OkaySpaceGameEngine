@@ -422,8 +422,8 @@ fragment {
     }
     if (((MODE > 0.5 && MODE < 1.5) || MODE > 3.5) && u_ddgiInfo.w > 0.5) {
         if (reflHit > 0.5 && reflHit < 1.5) {
-            // The probes' irradiance at the hit (their last update) in place of the flat ambient: the 8 around it, blended
-            // trilinearly, each read at the texel of the hit's normal (no visibility here).
+            // The probes' irradiance at the hit (their last update) in place of the flat ambient: the 8 around it in front of
+            // the hit's surface, blended trilinearly, each read at the texel of the hit's normal (no distance test here).
             // dup-allow: .okayshader has no functions; lit.okayshader's probe read, without visibility
             vec3 hg = clamp((hitP - u_ddgiOrigin.xyz) / u_ddgiOrigin.w, vec3(0.0), u_ddgiGrid.xyz - 1.0);
             vec3 hb = min(floor(hg), max(u_ddgiGrid.xyz - 2.0, vec3(0.0)));
@@ -442,6 +442,27 @@ fragment {
                 vec4 hh = probes[hrec];
                 vec3 tw3 = mix(vec3(1.0) - hf, hf, hoff);
                 float tw = tw3.x * tw3.y * tw3.z;
+                // Only probes in front of the hit's surface (a probe behind a wall must not light its other side).
+                vec3 hpp = u_ddgiOrigin.xyz + gi * u_ddgiOrigin.w + hh.xyz;
+                if (dot(hpp - hitP, hitShadeN) < 0.0) tw = 0.0;
+                if (hh.w > 0.5 && hh.w < 1.5 && tw > 0.0) {
+                    // ... and that see it: the Chebyshev test on the probe's distance moments toward the hit (lit's).
+                    vec3 hq = hitP + hitShadeN * (0.1 * u_ddgiOrigin.w) - hpp;
+                    float hd = max(length(hq), 0.0001);
+                    vec3 hv = hq / hd;
+                    float hvs = abs(hv.x) + abs(hv.y) + abs(hv.z);
+                    vec2 hvo = hv.xz / max(hvs, 0.000001);
+                    if (hv.y < 0.0) hvo = (vec2(1.0) - abs(hvo.yx)) * vec2(hvo.x >= 0.0 ? 1.0 : -1.0, hvo.y >= 0.0 ? 1.0 : -1.0);
+                    vec2 hvt = clamp(floor((hvo * 0.5 + 0.5) * u_ddgiInfo.y), vec2(0.0), vec2(u_ddgiInfo.y - 1.0));
+                    vec4 hmA = probes[hrec + 1.0 + (hvt.y * u_ddgiInfo.y + hvt.x) * 2.0];
+                    vec4 hmB = probes[hrec + 2.0 + (hvt.y * u_ddgiInfo.y + hvt.x) * 2.0];
+                    if (hd > hmA.w) {
+                        float hvar = abs(hmB.x - hmA.w * hmA.w);
+                        float hdd = hd - hmA.w;
+                        float hch = hvar / max(hvar + hdd * hdd, 0.000001);
+                        tw *= hch * hch * hch;
+                    }
+                }
                 if (hh.w > 0.5 && hh.w < 1.5 && tw > 0.0) {
                     hirr += probes[hrec + 1.0 + htex * 2.0].rgb * tw;
                     hw += tw;

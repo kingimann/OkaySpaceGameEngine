@@ -248,7 +248,7 @@ also: Spline Mesh | SplineMesh
 
 part Decal = Sticker
 in: Shapes & Looks
-about: Paints a picture onto the surfaces inside its box, like a sticker. It can also add bumps and make the surface shinier or rougher.
+about: Paints a picture onto the surfaces inside its box, like a sticker. It can add bumps or change the shine.
 example: Use it to add a crack, a puddle or a painted sign on a wall.
 also: Decal Projector | Decal
 

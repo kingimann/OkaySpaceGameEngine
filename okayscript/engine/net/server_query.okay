@@ -1,0 +1,109 @@
+module engine.net.server_query
+import okay.text
+import engine.net.packet as pk
+
+// The parts of the engine's server browser queries that need no socket (engine/src/Net/ServerQuery.cpp and
+// engine/include/okay/Net/ServerQuery.hpp: SplitHostPort, the query and player-query datagrams, the dotted address
+// text) in OkayScript, a comparative port (docs/status/okayscript_migration.md, "Networking, backend and web browser").
+// The C++ stays the engine's code. A query is [17]["OKQ1"][u32 nonce] and a player query [20]["OKQ1"][u32 challenge],
+// each padded with zero bytes to 160 bytes so an answer is never larger than the question (no traffic amplification
+// at a spoofed address). The rounds that send them and read the answers (ServerQueryRound, PlayerQueryRound) are not
+// ported yet: their answer parsing sits inside the C++ round, so it moves out first (as the audio mixer's arithmetic did).
+// Written from our own C++. No outside source. Our own code. tests/okayscript_compare/interop/net_compare.cpp checks it.
+
+public const unsigned char MSG_QUERY = 17
+public const unsigned char MSG_QUERY_INFO = 18
+public const unsigned char MSG_PLAYER_QUERY = 20
+public const unsigned char MSG_PLAYER_LIST = 21
+public const unsigned char MSG_PLAYER_CHALLENGE = 22
+public const unsigned int LAN_NONCE = 2147483648
+public const unsigned long QUERY_MIN_SIZE = 160
+public const unsigned char QUERY_PROTOCOL = 1
+public const unsigned short LAN_PORT_FIRST = 45000
+public const unsigned short LAN_PORT_LAST = 45015
+public const unsigned char QUERY_PASSWORD = 1
+public const unsigned char QUERY_DEDICATED = 2
+public const unsigned char QUERY_AUTH = 4
+public const unsigned char QUERY_ENCRYPTED = 8
+
+// [type]["OKQ1"][u32 n], zero bytes after it up to 160.
+function Padded(unsigned char type, unsigned int n) -> string {
+    pk.Packet p = pk.OfType(type)
+    p.WriteString("OKQ1")
+    p.WriteU32(n)
+    string out = p.data.Copy()
+    while (out.Length() < QUERY_MIN_SIZE) {
+        out.PushByte(0)
+    }
+    return out
+}
+
+// The "who are you?" datagram (nonce: the target's number from 1, or LAN_NONCE for the LAN scan).
+public function BuildQuery(unsigned int nonce) -> string {
+    return Padded(MSG_QUERY, nonce)
+}
+
+// The "who is playing?" datagram (challenge 0 at first, then the one the server gave).
+public function BuildPlayerQuery(unsigned int challenge) -> string {
+    return Padded(MSG_PLAYER_QUERY, challenge)
+}
+
+// "a.b.c.d" of an IPv4 address in host order.
+public function Dotted(unsigned int a) -> string {
+    string s = string()
+    s.AppendU64(((a >> 24) & 255) as unsigned long)
+    s.PushByte(46)
+    s.AppendU64(((a >> 16) & 255) as unsigned long)
+    s.PushByte(46)
+    s.AppendU64(((a >> 8) & 255) as unsigned long)
+    s.PushByte(46)
+    s.AppendU64((a & 255) as unsigned long)
+    return s
+}
+
+// "host:port" into its parts ("host" alone takes `defaultPort`). Spaces, tabs and slashes at the end and spaces and
+// tabs at the start go; the port is 1 to 5 digits, 1 to 65535; the host is not empty. False (and `host` and `port` as
+// they were, or `host` set when only the port is wrong, as the C++ leaves them) when it is not one.
+public function SplitHostPort(string_view text, ref string host, ref unsigned short port, unsigned short defaultPort) -> bool {
+    unsigned long e = text.length
+    while (e > 0 && (text[e - 1] == 32 || text[e - 1] == 9 || text[e - 1] == 47)) {
+        e--
+    }
+    unsigned long b = 0
+    while (b < e && (text[b] == 32 || text[b] == 9)) {
+        b++
+    }
+    if (b == e) {
+        return false
+    }
+    string_view t = text.ByteRange(b, e)
+    long colon = -1
+    for (unsigned long i = 0; i < t.length; i++) {
+        if (t[i] == 58) {
+            colon = i as long
+        }
+    }
+    if (colon < 0) {
+        host = string(t)
+        port = defaultPort
+        return true
+    }
+    unsigned long c = colon as unsigned long
+    host = string(t.ByteRange(0, c))
+    string_view ps = t.ByteRange(c + 1, t.length)
+    if (c == 0 || ps.length == 0 || ps.length > 5) {
+        return false
+    }
+    long v = 0
+    for (unsigned long i = 0; i < ps.length; i++) {
+        if (ps[i] < 48 || ps[i] > 57) {
+            return false
+        }
+        v = v * 10 + ((ps[i] - 48) as long)
+    }
+    if (v <= 0 || v > 65535) {
+        return false
+    }
+    port = v as unsigned short
+    return true
+}

@@ -1,0 +1,125 @@
+module engine.net.packet
+import okay.math
+
+// The engine's network message buffer (engine/include/okay/Net/Packet.hpp: okay::net::Packet, StoreU32LE, LoadU32LE)
+// in OkayScript, a comparative port (docs/status/okayscript_migration.md, "Networking, backend and web browser"). A
+// little-endian byte buffer: values are written in, the bytes are sent, and read back out in the same order. 32-bit
+// values (int, unsigned int, float) are always four bytes, lowest first, whatever the machine; a float travels as its
+// IEEE 754 binary32 bits; a text as its 4-byte length and then its bytes. Reading past the end gives 0 (or the empty
+// text) and marks the packet bad (Ok() false), as the C++ does; a text whose length runs past the end is bad too, not
+// short. The bytes are held in a `string` (any bytes, not only UTF-8).
+// Written from our own C++ (the same layout and the same checks). No outside source. Our own code.
+// Used by channels.okay and server_query.okay; tests/okayscript_compare/interop/net_compare.cpp checks the bytes.
+
+// kMaxDatagram and kFragmentThreshold of Packet.hpp.
+public const unsigned long MAX_DATAGRAM = 65536
+public const unsigned long FRAGMENT_THRESHOLD = 1200
+
+// StoreU32LE: v as four bytes, lowest first, added to `out`.
+public function PutU32(ref string out, unsigned int v) {
+    out.PushByte((v & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte(((v >> 24) & 255) as unsigned char)
+}
+
+// LoadU32LE: the four bytes of `b` at `at`, lowest first (the caller checks there are four).
+public function GetU32(string_view b, unsigned long at) -> unsigned int {
+    return (b[at] as unsigned int) | ((b[at + 1] as unsigned int) << 8) | ((b[at + 2] as unsigned int) << 16) |
+           ((b[at + 3] as unsigned int) << 24)
+}
+
+public struct Packet {
+    public string data
+    internal unsigned long read
+    internal bool overflow
+
+    // ---- writing
+    public function WriteU8(ref this, unsigned char v) {
+        data.PushByte(v)
+    }
+    public function WriteU32(ref this, unsigned int v) {
+        PutU32(ref data, v)
+    }
+    public function WriteI32(ref this, int v) {
+        PutU32(ref data, v as unsigned int)
+    }
+    public function WriteF32(ref this, float v) {
+        PutU32(ref data, math.Bits(v))
+    }
+    // The length (4 bytes) and the bytes.
+    public function WriteString(ref this, string_view s) {
+        PutU32(ref data, s.length as unsigned int)
+        data.Append(s)
+    }
+
+    // ---- reading
+    public function ReadU8(ref this) -> unsigned char {
+        if (read + 1 > data.Length()) {
+            overflow = true
+            return 0
+        }
+        unsigned char v = data.AsStr()[read]
+        read = read + 1
+        return v
+    }
+    public function ReadU32(ref this) -> unsigned int {
+        if (read + 4 > data.Length()) {
+            overflow = true
+            return 0
+        }
+        unsigned int v = GetU32(data.AsStr(), read)
+        read = read + 4
+        return v
+    }
+    public function ReadI32(ref this) -> int {
+        return ReadU32() as int
+    }
+    public function ReadF32(ref this) -> float {
+        return math.FromBits(ReadU32())
+    }
+    // A text: its length, then that many bytes; the empty text (and the packet bad) when they are not all there.
+    public function ReadString(ref this) -> string {
+        unsigned int n = ReadU32()
+        if (overflow) {
+            return string()
+        }
+        if ((n as unsigned long) > data.Length() - read) {
+            overflow = true
+            return string()
+        }
+        string s = string(data.AsStr().ByteRange(read, read + (n as unsigned long)))
+        read = read + (n as unsigned long)
+        return s
+    }
+
+    public function Ok(this) -> bool {
+        return !overflow
+    }
+    public function Size(this) -> unsigned long {
+        return data.Length()
+    }
+    public function Remaining(this) -> unsigned long {
+        return if (read < data.Length()) data.Length() - read else 0
+    }
+    public function Bytes(this) -> string_view {
+        return data.AsStr()
+    }
+}
+
+// Packet(): empty.
+public function Empty() -> Packet {
+    return Packet { data = string(), read = 0, overflow = false }
+}
+
+// Packet(messageType): the type byte first.
+public function OfType(unsigned char messageType) -> Packet {
+    Packet p = Empty()
+    p.WriteU8(messageType)
+    return p
+}
+
+// Packet(data, size): a copy of received bytes, to read.
+public function Of(string_view bytes) -> Packet {
+    return Packet { data = string(bytes), read = 0, overflow = false }
+}

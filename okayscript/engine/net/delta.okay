@@ -1,0 +1,437 @@
+module engine.net.delta
+import okay.math
+
+// The engine's binary delta snapshots for networked transforms (engine/src/Net/NetDelta.cpp and
+// engine/include/okay/Net/NetDelta.hpp: QuantizePose, DequantizePose, SameBase, EncodeSnapshot, PeekSnapshot,
+// DecodeSnapshot, EncodeSnapAck, DecodeSnapAck) in OkayScript, a comparative port (docs/status/okayscript_migration.md,
+// "Networking, backend and web browser"). The C++ stays the engine's code.
+// Poses are quantized (positions in millimetres as 32-bit numbers, quaternion parts to 15 bits). A sender keeps the
+// baseline the receiver acknowledged and sends only what moved from it: a 16-bit move when every axis fits, else the
+// whole position ("key"); the extra text when it changed. The datagram:
+//   [33][u32 baseline][u32 snapshot][f64 tick][u16 count] then per object [u8 id length][id][u8 flags: 1 key, 2 extra]
+//   [3 x i32 position | 3 x i16 move][4 x i16 rotation][u16 extra length][extra] (the extra only with flag 2)
+// all little-endian. An ack is [34][u32 snapshot].
+// The C++ keeps a baseline's poses in std::unordered_map and encodes them in that map's order; here a Base keeps its
+// poses in a List in the order they were set (with a Map from id to place), and encodes in that order: the caller says
+// the order (tests/okayscript_compare/interop/net_compare.cpp passes the C++ map's own order and gets the same bytes).
+// Written from our own C++ (the same limits, rounding and checks). No outside source. Our own code.
+
+public const unsigned char SNAP_DELTA = 33
+public const unsigned char SNAP_ACK = 34
+const unsigned long MAX_ID = 64
+const unsigned long MAX_EXTRA = 512
+const unsigned long MAX_OBJECTS = 256
+
+// QPose: millimetres, and the rotation's parts times 32767.
+public struct QPose : Equality {
+    public int x = 0
+    public int y = 0
+    public int z = 0
+    public short qx = 0
+    public short qy = 0
+    public short qz = 0
+    public short qw = 32767
+}
+
+public function SamePose(QPose a, QPose b) -> bool {
+    return a.x == b.x && a.y == b.y && a.z == b.z && a.qx == b.qx && a.qy == b.qy && a.qz == b.qz && a.qw == b.qw
+}
+
+// A position (x, y, z) and a rotation quaternion (x, y, z, w), as okay::Vec3 and okay::Quat hold them.
+public struct Pose {
+    public float px
+    public float py
+    public float pz
+    public float qx
+    public float qy
+    public float qz
+    public float qw
+}
+
+// Metres to millimetres, rounded half away from zero (llround), held within +-2147483647; not finite: 0.
+function QuantMm(float m) -> int {
+    if (!math.IsFinite(m)) {
+        return 0
+    }
+    double mm = (m as double) * 1000.0
+    if (mm >= 2147483647.0) {
+        return 2147483647
+    }
+    if (mm <= -2147483647.0) {
+        return -2147483647
+    }
+    return math.Round(mm) as int
+}
+
+// A quaternion part times 32767 (in float), held within +-32767, rounded half away from zero; not finite: 0.
+function QuantUnit(float c) -> short {
+    if (!math.IsFinite(c)) {
+        return 0
+    }
+    float x = c * 32767.0
+    if (x > 32767.0) {
+        x = 32767.0
+    }
+    if (x < -32767.0) {
+        x = -32767.0
+    }
+    return math.Round(x) as short
+}
+
+public function QuantizePose(Pose p) -> QPose {
+    return QPose {
+        x = QuantMm(p.px), y = QuantMm(p.py), z = QuantMm(p.pz),
+        qx = QuantUnit(p.qx), qy = QuantUnit(p.qy), qz = QuantUnit(p.qz), qw = QuantUnit(p.qw)
+    }
+}
+
+// Back to metres and a unit quaternion (a rotation of almost no length is the identity), as Quat::Normalize does.
+public function DequantizePose(QPose q) -> Pose {
+    Pose p = Pose {
+        px = (q.x as float) / 1000.0, py = (q.y as float) / 1000.0, pz = (q.z as float) / 1000.0,
+        qx = (q.qx as float) / 32767.0, qy = (q.qy as float) / 32767.0, qz = (q.qz as float) / 32767.0,
+        qw = (q.qw as float) / 32767.0
+    }
+    bool identity = p.qx * p.qx + p.qy * p.qy + p.qz * p.qz + p.qw * p.qw < 0.00000001
+    if (!identity) {
+        float m = math.Sqrt(p.qx * p.qx + p.qy * p.qy + p.qz * p.qz + p.qw * p.qw)
+        if (!(m >= 0.000001)) {
+            identity = true  // Quat::Normalized: tiny, zero or NaN
+        } else {
+            p.qx = p.qx / m
+            p.qy = p.qy / m
+            p.qz = p.qz / m
+            p.qw = p.qw / m
+        }
+    }
+    if (identity) {
+        p.qx = 0.0
+        p.qy = 0.0
+        p.qz = 0.0
+        p.qw = 1.0
+    }
+    return p
+}
+
+struct Entry {
+    internal string id
+    internal QPose pose
+}
+
+// DeltaBase: one generation of absolute poses (id 0: nothing acknowledged yet) and each object's extra text.
+public struct Base {
+    public unsigned int id
+    internal List<Entry> poses
+    internal Map<string, unsigned long> at
+    internal Map<string, string> extra
+
+    // Set the pose of `id` (a new id goes last in the order).
+    public function SetPose(ref this, string_view name, QPose p) {
+        string key = string(name)
+        if (at.Has(key)) {
+            poses.At(at.Get(key)).pose = p
+            return
+        }
+        at.Set(key.Copy(), poses.Length())
+        poses.Push(Entry { id = key, pose = p })
+    }
+    public function SetExtra(ref this, string_view name, string_view text) {
+        extra.Set(string(name), string(text))
+    }
+    public function HasPose(this, string_view name) -> bool {
+        return at.Has(string(name))
+    }
+    public function PoseOf(this, string_view name) -> QPose {
+        return poses[at.Get(string(name))].pose
+    }
+    // The extra text of `name` ("" when it has none), and whether it has one.
+    public function ExtraOf(this, string_view name, ref string out) -> bool {
+        string key = string(name)
+        if (!extra.Has(key)) {
+            return false
+        }
+        out.Append(extra.Get(key))
+        return true
+    }
+    public function Count(this) -> unsigned long {
+        return poses.Length()
+    }
+}
+
+public function NewBase(unsigned int id) -> Base {
+    return Base { id = id, poses = List<Entry>(), at = Map<string, unsigned long>(), extra = Map<string, string>() }
+}
+
+// The same poses and the same extras (the ids may differ; so may the order).
+public function SameBase(Base a, Base b) -> bool {
+    if (a.poses.Length() != b.poses.Length() || a.extra.Length() != b.extra.Length()) {
+        return false
+    }
+    for (unsigned long i = 0; i < a.poses.Length(); i++) {
+        string_view name = a.poses[i].id.AsStr()
+        if (!b.HasPose(name) || !SamePose(a.poses[i].pose, b.PoseOf(name))) {
+            return false
+        }
+    }
+    for (unsigned long s = 0; s < a.extra.Slots(); s++) {
+        if (a.extra.Filled(s)) {
+            if (!b.extra.Has(a.extra.KeyAt(s)) || !(b.extra.Get(a.extra.KeyAt(s)).AsStr() == a.extra.Get(a.extra.KeyAt(s)).AsStr())) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// SnapChange: an object's absolute pose and its extra text (hasExtra: the packet carried one).
+public struct Change {
+    public string id
+    public QPose pose
+    public string extra
+    public bool hasExtra
+}
+
+function PutU16(ref string out, unsigned int v) {
+    out.PushByte((v & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+}
+function PutU32(ref string out, unsigned int v) {
+    PutU16(ref out, v & 65535)
+    PutU16(ref out, v >> 16)
+}
+
+function FitI16(long v) -> bool {
+    return v >= -32768 && v <= 32767
+}
+
+// The datagram that brings a receiver holding `base` to `current`, or the empty text when nothing differs.
+public function EncodeSnapshot(Base base, Base current, unsigned int snapId, double tick) -> string {
+    string body = string()
+    unsigned long count = 0
+    for (unsigned long i = 0; i < current.poses.Length(); i++) {
+        string_view id = current.poses[i].id.AsStr()
+        if (id.length == 0 || id.length > MAX_ID) {
+            continue
+        }
+        QPose pose = current.poses[i].pose
+        string extra = string()
+        current.ExtraOf(id, ref extra)
+        string oldExtra = string()
+        base.ExtraOf(id, ref oldExtra)
+        bool had = base.HasPose(id)
+        QPose old = QPose {}
+        if (had) {
+            old = base.PoseOf(id)
+        }
+        bool sameExtra = extra.AsStr() == oldExtra.AsStr()
+        if (had && SamePose(old, pose) && sameExtra) {
+            continue
+        }
+        bool key = true
+        long dx = 0
+        long dy = 0
+        long dz = 0
+        if (had) {
+            dx = (pose.x as long) - (old.x as long)
+            dy = (pose.y as long) - (old.y as long)
+            dz = (pose.z as long) - (old.z as long)
+            key = !(FitI16(dx) && FitI16(dy) && FitI16(dz))
+        }
+        body.PushByte(id.length as unsigned char)
+        body.Append(id)
+        body.PushByte(((if (key) 1 else 0) | (if (sameExtra) 0 else 2)) as unsigned char)
+        if (key) {
+            PutU32(ref body, pose.x as unsigned int)
+            PutU32(ref body, pose.y as unsigned int)
+            PutU32(ref body, pose.z as unsigned int)
+        } else {
+            PutU16(ref body, (dx & 65535) as unsigned int)
+            PutU16(ref body, (dy & 65535) as unsigned int)
+            PutU16(ref body, (dz & 65535) as unsigned int)
+        }
+        PutU16(ref body, (pose.qx as unsigned int) & 65535)
+        PutU16(ref body, (pose.qy as unsigned int) & 65535)
+        PutU16(ref body, (pose.qz as unsigned int) & 65535)
+        PutU16(ref body, (pose.qw as unsigned int) & 65535)
+        if (!sameExtra) {
+            unsigned long n = if (extra.Length() > MAX_EXTRA) MAX_EXTRA else extra.Length()
+            PutU16(ref body, n as unsigned int)
+            body.Append(extra.AsStr().ByteRange(0, n))
+        }
+        count++
+        if (count >= MAX_OBJECTS) {
+            break
+        }
+    }
+    string out = string()
+    if (count == 0) {
+        return out
+    }
+    out.PushByte(SNAP_DELTA)
+    PutU32(ref out, base.id)
+    PutU32(ref out, snapId)
+    unsigned long t = math.Bits(if (math.IsFinite(tick)) tick else 0.0)
+    PutU32(ref out, (t & 4294967295) as unsigned int)
+    PutU32(ref out, (t >> 32) as unsigned int)
+    PutU16(ref out, count as unsigned int)
+    out.Append(body)
+    return out
+}
+
+// A little-endian reader that stops at the end: a read past it gives 0 and `ok` turns false (NetDelta.cpp's R).
+struct Reader {
+    internal string_view b
+    internal unsigned long at
+    internal bool ok
+
+    internal function Need(ref this, unsigned long n) {
+        if (ok && b.length - at < n) {
+            ok = false
+        }
+    }
+    internal function U8(ref this) -> unsigned int {
+        Need(1)
+        if (!ok) {
+            return 0
+        }
+        unsigned int v = b[at] as unsigned int
+        at = at + 1
+        return v
+    }
+    internal function U16(ref this) -> unsigned int {
+        unsigned int lo = U8()
+        return lo | (U8() << 8)
+    }
+    internal function U32(ref this) -> unsigned int {
+        unsigned int lo = U16()
+        return lo | (U16() << 16)
+    }
+    internal function I16(ref this) -> int {
+        unsigned int v = U16()
+        return if (v >= 32768) (v as int) - 65536 else v as int
+    }
+    internal function F64(ref this) -> double {
+        unsigned long lo = U32() as unsigned long
+        return math.FromBits(lo | ((U32() as unsigned long) << 32))
+    }
+    internal function Raw(ref this, unsigned long n, ref string out) {
+        Need(n)
+        if (!ok) {
+            return
+        }
+        out.Append(b.ByteRange(at, at + n))
+        at = at + n
+    }
+}
+
+// The header only, so a receiver can move its baseline on before decoding: false when it is not a snapshot.
+public function PeekSnapshot(string_view data, ref unsigned int baselineId, ref unsigned int snapId) -> bool {
+    if (data.length < 9) {
+        return false
+    }
+    Reader r = Reader { b = data, at = 0, ok = true }
+    if (r.U8() != (SNAP_DELTA as unsigned int)) {
+        return false
+    }
+    baselineId = r.U32()
+    snapId = r.U32()
+    return r.ok && snapId != 0
+}
+
+// base + delta held within +-2147483647 (a saturated baseline and a large or hostile move do not overflow).
+function AddSat(int base, int delta) -> int {
+    long s = (base as long) + (delta as long)
+    if (s > 2147483647) {
+        return 2147483647
+    }
+    if (s < -2147483647) {
+        return -2147483647
+    }
+    return s as int
+}
+
+// The changes of a snapshot decoded against `have`, as absolute poses. False when it is cut short, is not a snapshot,
+// names another baseline, or moves an object the baseline does not have (`changes` then holds what was read).
+public function DecodeSnapshot(string_view data, Base have, ref unsigned int baselineId, ref unsigned int snapId,
+                               ref double tick, ref List<Change> changes) -> bool {
+    changes.Clear()
+    if (data.length < 19) {
+        return false
+    }
+    Reader r = Reader { b = data, at = 0, ok = true }
+    if (r.U8() != (SNAP_DELTA as unsigned int)) {
+        return false
+    }
+    baselineId = r.U32()
+    snapId = r.U32()
+    tick = r.F64()
+    unsigned int n = r.U16()
+    if (!r.ok || (n as unsigned long) > MAX_OBJECTS || snapId == 0) {
+        return false
+    }
+    if (baselineId != have.id) {
+        return false
+    }
+    for (unsigned int i = 0; i < n; i++) {
+        unsigned long idLen = r.U8() as unsigned long
+        if (!r.ok || idLen == 0 || idLen > MAX_ID) {
+            return false
+        }
+        string id = string()
+        r.Raw(idLen, ref id)   // cut short: r.ok is false and the object is refused below, whatever its id
+        unsigned int flags = r.U8()
+        Change c = Change { id = id, pose = QPose {}, extra = string(), hasExtra = (flags & 2) != 0 }
+        if ((flags & 1) != 0) {
+            c.pose.x = r.U32() as int
+            c.pose.y = r.U32() as int
+            c.pose.z = r.U32() as int
+        } else {
+            if (!have.HasPose(c.id)) {
+                return false
+            }
+            QPose b = have.PoseOf(c.id)
+            c.pose.x = AddSat(b.x, r.I16())
+            c.pose.y = AddSat(b.y, r.I16())
+            c.pose.z = AddSat(b.z, r.I16())
+        }
+        c.pose.qx = r.I16() as short
+        c.pose.qy = r.I16() as short
+        c.pose.qz = r.I16() as short
+        c.pose.qw = r.I16() as short
+        if (c.hasExtra) {
+            unsigned long el = r.U16() as unsigned long
+            if (!r.ok || el > MAX_EXTRA) {
+                return false
+            }
+            r.Raw(el, ref c.extra)
+        } else {
+            string old = string()
+            have.ExtraOf(c.id, ref old)
+            c.extra = old
+        }
+        if (!r.ok) {
+            return false
+        }
+        changes.Push(c)
+    }
+    return r.ok
+}
+
+public function EncodeSnapAck(unsigned int snapId) -> string {
+    string out = string()
+    out.PushByte(SNAP_ACK)
+    PutU32(ref out, snapId)
+    return out
+}
+
+public function DecodeSnapAck(string_view data, ref unsigned int snapId) -> bool {
+    if (data.length < 5) {
+        return false
+    }
+    Reader r = Reader { b = data, at = 0, ok = true }
+    if (r.U8() != (SNAP_ACK as unsigned int)) {
+        return false
+    }
+    snapId = r.U32()
+    return r.ok && snapId != 0
+}

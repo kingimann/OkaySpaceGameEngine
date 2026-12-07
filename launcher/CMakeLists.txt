@@ -15,6 +15,7 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
     NewsHistory.cpp       # What's New history, news.cfg (moved out of main.cpp)
     BrowserPage.cpp       # the Browser page: our own web pages shown with our own page engine (engine/include/okay/Browser/)
     AdminPage.cpp         # reports, Admin > Reports, the Admin page, the ban banner (moved out of main.cpp)
+    PublishingPage.cpp    # Admin > Publishing: the Publishing Manager's page (logic in Publishing/, below)
     PublicProfilePage.cpp # public profiles: the page, showcase, badges (moved out of main.cpp)
     MemberModerationUI.cpp   # kick / ban / unban / admin role for servers and group chats (moved out of main.cpp)
     GroupConversation.cpp    # the open group conversation (moved out of main.cpp)
@@ -28,6 +29,11 @@ set(OKAY_LAUNCHER_SOURCES main.cpp
     CommandLine.cpp       # the Command line page's rules: words, Tab completion, history, running okay (no ImGui; tested by launcher_cli)
     CommandLineUI.cpp     # the Command line page and the "Open command line" action
     Terminal.cpp          # the Command line page's terminal emulator: screen, scrollback, VT parser, selection, keys (no ImGui; tested by launcher_terminal)
+    # The Publishing Manager core (no UI; tested by publishing): products, storefront adapters, SteamPipe, steamcmd, the
+    # Steamworks Web API, store page checks, the guided steps, the audit hook, the export helper. Entry: Publishing/Publishing.hpp.
+    Publishing/PublishingModel.cpp Publishing/Storefronts.cpp Publishing/SteamPipe.cpp Publishing/SteamCmd.cpp
+    Publishing/SteamCmdDownload.cpp Publishing/SteamWebApi.cpp Publishing/StorePage.cpp Publishing/PublishingWizard.cpp
+    Publishing/SteamFeatures.cpp Publishing/PublishingAudit.cpp Publishing/PublishingExport.cpp Publishing/Publishing.cpp
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/CommandTable.cpp   # okay's own command list (Tab completion), std only
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/CommandInput.cpp   # okay's typed-line rules: words, Tab completion, history, output lines (shared with the editor's panel)
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp        # okay's one place that starts a program (no shell)

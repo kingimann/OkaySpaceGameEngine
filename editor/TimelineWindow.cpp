@@ -46,6 +46,8 @@ void ScaleSizes() {
     const float sc = g_uiScaleAll > 0.0f && std::isfinite(g_uiScaleAll) ? g_uiScaleAll : 1.0f;
     kRulerH = std::round(22.0f * sc); kRowH = std::round(26.0f * sc); kPad = std::round(8.0f * sc);
     kLeftW = std::round(268.0f * sc); kRightW = std::round(400.0f * sc);
+    // The ruler (and the track list's header band beside it, audit item 12b) holds a line of text: never shorter than one.
+    kRulerH = std::max(kRulerH, std::ceil(ImGui::GetTextLineHeight()) + 2.0f);
 }
 
 enum class Kind { None = -1, Camera = 0, Transform, Animation, Audio, Events, Letterbox, Shake, Fade, Nest };
@@ -746,36 +748,68 @@ void TimeField(State& s) {
 // ---- The track list (left) --------------------------------------------------------------
 void DrawTracks(EditorState& ed, const std::vector<Row>& rows) {
     State& s = S();
+    // The list lines up with the grid beside it (editor UI audit item 12b): its "Tracks" header is a band as tall as the grid's
+    // ruler, drawn the same way, and row i covers the same kRowH-tall band as the grid's row i, at every UI scale. Before, the
+    // header was a line of text and a separator and each row a Selectable plus the item spacing, so the rows drifted off the grid's.
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 top = ImGui::GetCursorScreenPos();
+    const float listW = std::max(40.0f, ImGui::GetContentRegionAvail().x);
+    const ImGuiStyle& st = ImGui::GetStyle();
+    dl->AddRectFilled(top, ImVec2(top.x + listW, top.y + kRulerH), ImGui::GetColorU32(ImGuiCol_FrameBg));
+    ImGui::SetCursorScreenPos(ImVec2(top.x + kPad, top.y + std::max(0.0f, (kRulerH - ImGui::GetTextLineHeight()) * 0.5f)));
     ImGui::TextDisabled("Tracks");
-    ImGui::Separator();
+    const float rowsTop = top.y + kRulerH;
+    // "+" and "x" sit at the row's right end; the name gets the rest of the row.
+    // Their widths as drawn on the last frame (a small button's padding is the UI library's own; the first frame guesses).
+    static float s_plusW = 0.0f, s_xW = 0.0f, s_btnH = 0.0f;
+    const float plusW = s_plusW > 0.0f ? s_plusW : ButtonWidth("+", true), xW = s_xW > 0.0f ? s_xW : ButtonWidth("x", true);
+    const float btnX = std::max(kPad, listW - plusW - st.ItemSpacing.x - xW);
+    const float bar = std::round(4.0f * (kRowH / 26.0f)), nameX = bar + std::round(6.0f * (kRowH / 26.0f));
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const Row& r = rows[i];
         ImGui::PushID((int)i);
         const bool selected = s.rowKind == r.kind && s.rowTrack == r.track;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        dl->AddRectFilled(ImVec2(p.x, p.y + 4.0f), ImVec2(p.x + 4.0f, p.y + kRowH - 4.0f), KindColor(r.kind), 2.0f);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 10.0f);
+        const float y = rowsTop + (float)i * kRowH;
+        const okay::edlayout::RowBox box = okay::edlayout::ListRowInGrid(y, kRowH, st.ItemSpacing.y);
+        if (i % 2) dl->AddRectFilled(ImVec2(top.x, y), ImVec2(top.x + listW, y + kRowH), IM_COL32(255, 255, 255, 7));   // as the grid's rows
+        dl->AddRectFilled(ImVec2(top.x, y + bar), ImVec2(top.x + bar, y + kRowH - bar), KindColor(r.kind), bar * 0.5f);
+        ImGui::SetCursorScreenPos(ImVec2(top.x + nameX, box.y));
         const bool titled = r.kind == Kind::Camera || r.kind == Kind::Events || r.kind == Kind::Letterbox
                          || r.kind == Kind::Shake || r.kind == Kind::Fade;
         std::string label = titled ? r.label
                           : r.kind == Kind::Nest ? std::string("Nested: ") + (r.label.empty() ? "(unnamed)" : r.label)
                           : std::string(KindName(r.kind)) + ": " + (r.label.empty() ? "(no object)" : r.label);
-        if (ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(kLeftW - 70.0f, kRowH - 2.0f))) {
+        const float nameW = std::max(8.0f, btnX - nameX - st.ItemSpacing.x);
+        if (ImGui::Selectable("##track", selected, ImGuiSelectableFlags_AllowOverlap, ImVec2(nameW, box.h))) {
             s.rowKind = r.kind; s.rowTrack = r.track; s.sel = Sel{};
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.kind == Kind::Camera ? "The main camera's shots" : r.kind == Kind::Events ? "Named events and built-in actions" : "Select to edit the object; + adds an entry at the playhead");
-        ImGui::SameLine(kLeftW - 56.0f);
+        // The name is drawn by hand, clipped at the "+" button (a long name ran under it); a cut name shows whole in the tooltip.
+        const float textW = ImGui::CalcTextSize(label.c_str()).x;
+        dl->PushClipRect(ImVec2(top.x + nameX, y), ImVec2(top.x + nameX + nameW, y + kRowH), true);
+        dl->AddText(ImVec2(top.x + nameX, y + std::round((kRowH - ImGui::GetTextLineHeight()) * 0.5f)), ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
+        dl->PopClipRect();
+        const char* hint = r.kind == Kind::Camera ? "The main camera's shots" : r.kind == Kind::Events ? "Named events and built-in actions" : "Select to edit the object; + adds an entry at the playhead";
+        if (ImGui::IsItemHovered()) { if (textW > nameW) ImGui::SetTooltip("%s\n%s", label.c_str(), hint); else ImGui::SetTooltip("%s", hint); }
+        // "+" and "x" at the row's right end, centred in the row
+        const float btnH = s_btnH > 0.0f ? s_btnH : ImGui::GetTextLineHeight();
+        ImGui::SetCursorScreenPos(ImVec2(top.x + btnX, y + std::round((kRowH - btnH) * 0.5f)));
         if (ImGui::SmallButton("+")) AddEntry(ed, r.kind, r.track, Snapped(s.t));
+        s_plusW = ImGui::GetItemRectSize().x; s_btnH = ImGui::GetItemRectSize().y;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add at the playhead (or double-click the row)");
         ImGui::SameLine();
         if (ImGui::SmallButton("x")) RemoveTrack(s, r.kind, r.track);
+        s_xW = ImGui::GetItemRectSize().x;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove this track");
         ImGui::PopID();
     }
+    dl->AddLine(ImVec2(top.x, rowsTop), ImVec2(top.x + listW, rowsTop), ImGui::GetColorU32(ImGuiCol_Separator, 0.5f));
+    for (std::size_t i = 0; i < rows.size(); ++i) {   // the same faint line under each row as the grid draws
+        const float yb = rowsTop + (float)(i + 1) * kRowH;
+        dl->AddLine(ImVec2(top.x, yb), ImVec2(top.x + listW, yb), ImGui::GetColorU32(ImGuiCol_Separator, 0.5f));
+    }
+    ImGui::SetCursorScreenPos(ImVec2(top.x, rowsTop + (float)rows.size() * kRowH + st.ItemSpacing.y));
     if (rows.empty()) EmptyState("No tracks yet", "Add one with + Add Track below, then double-click its row to place entries.", nullptr, EmptyState_None);
-    ImGui::Spacing();
-    if (ImGui::Button("+ Add Track", ImVec2(kLeftW - 16.0f, 0))) ImGui::OpenPopup("##tladd");
+    if (ImGui::Button("+ Add Track", ImVec2(listW, 0))) ImGui::OpenPopup("##tladd");
     if (ImGui::BeginPopup("##tladd")) {
         if (!s.seq.cameraTrack && ImGui::MenuItem("Camera")) AddTrack(ed, Kind::Camera, false);
         if (ImGui::MenuItem("Transform (object)")) AddTrack(ed, Kind::Transform, false);
@@ -1481,6 +1515,12 @@ void DrawTimeline(EditorState& ed) {
     ImGui::Separator();
     const std::vector<Row> rows = Rows(s.seq);
     const float bodyH = ImGui::GetContentRegionAvail().y;
+    {   // at 150% in a small window the track list and the settings column would leave the grid a sliver: they give up room first
+        const float sc = g_uiScaleAll > 0.0f && std::isfinite(g_uiScaleAll) ? g_uiScaleAll : 1.0f;
+        const okay::edlayout::SideColumns cols = okay::edlayout::FitSideColumns(ImGui::GetContentRegionAvail().x, kLeftW, kRightW,
+            std::round(ImGui::GetContentRegionAvail().x * 0.34f), std::round(180.0f * sc), 2.0f * ImGui::GetStyle().ItemSpacing.x);
+        kLeftW = cols.left; kRightW = cols.right;
+    }
     ImGui::BeginChild("##tltracks", ImVec2(kLeftW, bodyH), ImGuiChildFlags_Borders);
     DrawTracks(ed, rows);
     ImGui::EndChild();

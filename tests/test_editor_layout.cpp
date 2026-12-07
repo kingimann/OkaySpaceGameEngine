@@ -594,6 +594,51 @@ int main() {
         CHECK_NEAR(AnimStateSubLineY(1.0f, 30.0f), 38.0f, 1e-4);                       // 7 + 30 + 1
         CHECK_NEAR(AnimStateSubLineY(0.0f, 10.0f), 27.0f, 1e-4);                       // a bad zoom counts as 1
         CHECK_NEAR(AnimStateSubLineY(1.0f, std::nanf("")), 27.0f, 1e-4);
+        // "To the edge less a room" (audit item 6a): exactly as written at 100%, the room grows with the scale, whole pixels.
+        CHECK_NEAR(EdgeLessPx(78.0f, 1.0f), -78.0f, 1e-4);
+        CHECK_NEAR(EdgeLessPx(78.0f, 1.25f), -98.0f, 1e-4);                             // 97.5 rounds to a whole pixel
+        CHECK_NEAR(EdgeLessPx(78.0f, 1.5f), -117.0f, 1e-4);
+        CHECK_NEAR(EdgeLessPx(28.0f, 1.5f), -42.0f, 1e-4);
+        CHECK_NEAR(EdgeLessPx(0.0f, 1.5f), -1.0f, 1e-4);                                // no room: to the edge
+        CHECK_NEAR(EdgeLessPx(-5.0f, 1.5f), -1.0f, 1e-4);
+        CHECK_NEAR(EdgeLessPx(std::nanf(""), 1.5f), -1.0f, 1e-4);
+        CHECK_NEAR(EdgeLessPx(40.0f, 0.0f), -40.0f, 1e-4);                             // no scale yet: as written
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f})                                     // always a negative width (never "automatic")
+            for (float room : {12.0f, 28.0f, 90.0f}) CHECK(EdgeLessPx(room, sc) <= -room + 1e-3f);
+        // A list row beside a grid row (audit item 12b, the Timeline): its highlight (the box plus half a spacing above and below) is
+        // the grid row exactly, at the Timeline's 100%, 125% and 150% row heights and the editor's spacing at each.
+        {
+            const float rowH[3] = {26.0f, 33.0f, 39.0f}, sp[3] = {8.0f, 10.0f, 12.0f};
+            for (int k = 0; k < 3; ++k) {
+                const float top = 140.0f;
+                for (int i = 0; i < 12; ++i) {
+                    const float gridTop = top + (float)i * rowH[k];
+                    const RowBox b = ListRowInGrid(gridTop, rowH[k], sp[k]);
+                    CHECK_NEAR(b.y - sp[k] * 0.5f, gridTop, 1e-3);                      // the highlight starts at the grid row's top
+                    CHECK_NEAR(b.y + b.h + sp[k] * 0.5f, gridTop + rowH[k], 1e-3);     // and ends at its bottom
+                    CHECK(b.h >= 1.0f);
+                }
+            }
+            const RowBox tight = ListRowInGrid(0.0f, 6.0f, 20.0f);                       // spacing bigger than the row: shrunk to fit
+            CHECK_NEAR(tight.h, 1.0f, 1e-4);
+            CHECK_NEAR(tight.y, 2.5f, 1e-4);
+            // The Timeline's side columns (round 6): unchanged when the grid keeps its room, shared out evenly when it would not.
+            const SideColumns same = FitSideColumns(1216.0f, 268.0f, 400.0f, 405.0f, 180.0f, 16.0f);       // 100% in the usual window
+            CHECK_NEAR(same.left, 268.0f, 1e-4); CHECK_NEAR(same.right, 400.0f, 1e-4);
+            const SideColumns big = FitSideColumns(1216.0f, 402.0f, 600.0f, 405.0f, 270.0f, 24.0f);        // 150%: 1002 px of sides
+            CHECK(big.left < 402.0f && big.right < 600.0f);
+            CHECK(1216.0f - 24.0f - big.left - big.right >= 405.0f - 1e-3f);                              // the grid keeps its room
+            CHECK_NEAR(big.left / big.right, 402.0f / 600.0f, 0.01);                                        // both give up the same share
+            CHECK(big.left == std::floor(big.left) && big.right == std::floor(big.right));
+            const SideColumns tiny = FitSideColumns(500.0f, 402.0f, 600.0f, 405.0f, 270.0f, 24.0f);        // never below the floor
+            CHECK_NEAR(tiny.left, 270.0f, 1e-4); CHECK_NEAR(tiny.right, 270.0f, 1e-4);
+            const SideColumns small = FitSideColumns(500.0f, 100.0f, 120.0f, 405.0f, 270.0f, 24.0f);       // a column under the floor keeps its width
+            CHECK_NEAR(small.left, 100.0f, 1e-4); CHECK_NEAR(small.right, 120.0f, 1e-4);
+            const SideColumns nan = FitSideColumns(std::nanf(""), 268.0f, 400.0f, 405.0f, 180.0f, 16.0f);
+            CHECK_NEAR(nan.left, 268.0f, 1e-4); CHECK_NEAR(nan.right, 400.0f, 1e-4);
+            const RowBox bad = ListRowInGrid(10.0f, std::nanf(""), std::nanf(""));
+            CHECK(bad.h >= 1.0f && std::isfinite(bad.y));
+        }
     }
     TEST_MAIN_RESULT();
 }

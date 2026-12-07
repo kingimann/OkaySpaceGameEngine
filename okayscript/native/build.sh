@@ -175,6 +175,9 @@ if [[ "${1:-}" == "--test" ]]; then
   # copied, by the OkayScript program on each target and by fs_walk.cpp; the outputs must be equal.
   TARGETS="${TARGETS:-linux-x64 linux-arm64 windows-x64}" bash tests/compare/fs/run_fs_compare.sh "$BP/okayscript" \
     "$BP/arm64_run" || status=1
+  # The engine's UdpSocket against its OkayScript port (okayscript/engine/net/udp_socket.okay) over loopback: datagrams
+  # echoed and channel packets made in OkayScript checked by the C++ (tests/okayscript_compare/net, beside the engine).
+  bash "$ROOT/tests/okayscript_compare/net/run_udp_loopback.sh" "$BP/okayscript" "$BP/arm64_run" || status=1
   # `okayscript lsp` (section 31): JSON-RPC requests piped in, the replies checked.
   python3 -I tests/lsp/test_lsp.py "$BP/okayscript" || status=1
   # stage 12 tools: a scripted gdb session over the DWARF types and variables (skipped without gdb), `okayscript debug`,

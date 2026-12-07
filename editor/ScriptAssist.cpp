@@ -8,6 +8,7 @@
 #include "ScriptIde.hpp"   // scriptide::FuzzyScore
 #include "MainShared.hpp"          // g_showScriptDocs, g_codeFont, SectionHeader (main.cpp)
 #include "ConsolePanel.hpp"        // ConsoleLog
+#include "EditorWidgets.hpp"       // UiPx, UiEdgeLess: sizes that follow the UI scale
 #include "okay/Lua/Lua.hpp"         // okay::lua::kKeywords
 #include "okay/Lua/LuaScriptVM.hpp" // LuaLanguageWords: the bound engine names and their docs for Lua scripts
 #include "okay/JavaScript/JavaScript.hpp"   // okay::js::kKeywords
@@ -161,7 +162,7 @@ void DrawScriptDocs() {
 
     // Live filter so a long, complete reference stays searchable.
     static char s_docFilter[64] = "";
-    ImGui::SetNextItemWidth(-70.0f);
+    ImGui::SetNextItemWidth(UiEdgeLess(70.0f));
     ImGui::InputTextWithHint("##docfilter", "Filter functions (e.g. 'net', 'tween', 'ui_')...",
                              s_docFilter, sizeof(s_docFilter));
     ImGui::SameLine();

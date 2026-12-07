@@ -223,6 +223,22 @@ int main() {
         CHECK(cells <= rowRight - 140.0f);                           // the cells leave the label column free
         CHECK(labelX <= rowRight + 0.5f);                            // and the label fits in it
     }
+    {   // A negative one-shot width on a widget leaves that room at the right (editor UI audit 6a): a field, then a small button after it
+        Reset(); Sim s(500, 100);
+        float fieldRight = 0, rowRight = 0, plainRight = 0;
+        s.Frame([&] {
+            UI::BareNextWindow();
+            if (UI::Begin("w", 0, 0, 500, 100)) {
+                rowRight = UI::GetWindowPos().x + UI::GetWindowContentRegionMax().x;
+                float v = 0;
+                UI::SetNextItemWidth(-60.0f); UI::DragFloat("##f", &v); fieldRight = UI::GetItemRectMax().x;
+                UI::SetNextItemWidth(-1.0f); UI::DragFloat("##g", &v); plainRight = UI::GetItemRectMax().x;
+            }
+            UI::End();
+        });
+        CHECK(std::fabs(fieldRight - (rowRight - 60.0f)) <= 1.0f);   // stops 60 px before the edge
+        CHECK(std::fabs(plainRight - rowRight) <= 1.0f);             // -1: to the edge, as before
+    }
     {   // FindRenderedTextEnd
         const char* a = "Name##id"; CHECK(UI::FindRenderedTextEnd(a) == a + 4);
         const char* b = "Plain"; CHECK(UI::FindRenderedTextEnd(b) == b + 5);

@@ -59,6 +59,9 @@ float ButtonWidth(const char* label, bool small = false);
 // (okay::edlayout::ScalePx). 0 and negative sizes ("automatic", "to the edge less this") pass through. For fixed widths and
 // heights that must grow with the text (editor UI audit item 6).
 float UiPx(float px);
+// A negative item width "to the right edge less `roomPx`", with the room written for 100% and grown with the UI scale
+// (okay::edlayout::EdgeLessPx; audit item 6a). At 100% it is -roomPx; the label or small button kept in that room no longer gets cut.
+float UiEdgeLess(float roomPx);
 
 // ---- Empty panels and lists ------------------------------------------------------------------------------------
 // One look for a panel or a list with nothing in it (editor UI audit item 10; before, three looks were mixed: this centred one,

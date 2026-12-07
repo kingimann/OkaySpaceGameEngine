@@ -8,6 +8,7 @@
 #include "ProjectPanelUI.hpp"
 #include "okay/Core/ImageWrite.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,7 @@ namespace fs = std::filesystem;
 using namespace okayuitest;
 namespace UI = OkayUI;
 namespace pp = oked::projectpanel;
+namespace oked { float g_uiScaleAll = 1.0f; }   // the UI scale main.cpp keeps (oked::UiPx in editor/EditorWidgets.cpp); 100% for the goldens
 
 static void Golden(const char* name, const Bitmap& b) {
     std::string why; const bool ok = MatchesGolden(name, b, &why);
@@ -31,6 +33,12 @@ static bool FindColour(const Bitmap& b, unsigned rgba, float& cx, float& cy) {
     for (int y = 0; y < b.h; ++y) for (int x = 0; x < b.w; ++x) if (PixelAt(b, x, y) == rgba) { if (x0 < 0 || x < x0) x0 = x; if (x1 < x) x1 = x; if (y0 < 0) y0 = y; if (y1 < y) y1 = y; }
     if (x0 < 0) return false;
     cx = (x0 + x1) * 0.5f; cy = (y0 + y1) * 0.5f; return true;
+}
+// How wide the widest row of exactly this colour is (a button's fill), or 0.
+static int ColourWidth(const Bitmap& b, unsigned rgba) {
+    int best = 0;
+    for (int y = 0; y < b.h; ++y) { int x0 = -1, x1 = -1; for (int x = 0; x < b.w; ++x) if (PixelAt(b, x, y) == rgba) { if (x0 < 0) x0 = x; x1 = x; } if (x0 >= 0) best = std::max(best, x1 - x0 + 1); }
+    return best;
 }
 static void Write(const fs::path& p, const std::string& text) { fs::create_directories(p.parent_path()); std::ofstream(p, std::ios::binary) << text; }
 
@@ -148,6 +156,21 @@ int main() {
         okay::ImportSettings after; CHECK(browser.GetImportSettings(wavp, after));
         CHECK(applied && after.audio.forceMono != before.audio.forceMono);
         Sim s4(520, 300); s4.Frames(2, [&] { UI::BareNextWindow(); if (UI::Begin("Import", 0, 0, 520, 300)) { pp::DrawImportSettings(browser, hero); } UI::End(); });   // a material has none: nothing is drawn
+    }
+    {   // the dialogs follow the UI scale (editor UI audit item 6c): at 150% the Delete button is half as wide again, at 100% as before
+        auto deleteWidth = [&](float scale) {
+            oked::g_uiScaleAll = scale;
+            pp::AskDelete(browser, {hero}, [] {});
+            s.Move(2, 2); s.Frames(4, ui);                     // the pointer off the button (a hovered button is a lighter red)
+            const int w = ColourWidth(s.Draw(26, 28, 34), Rgba(166, 56, 56));   // the red Delete button (0.65, 0.22, 0.22)
+            s.Press(Key_Escape); s.Frames(3, ui);
+            return w;
+        };
+        const int w100 = deleteWidth(1.0f), w150 = deleteWidth(1.5f), again = deleteWidth(1.0f);
+        oked::g_uiScaleAll = 1.0f;
+        CHECK(w100 >= 100 && w100 <= 120);                     // 110 px asked for (112 px of this red are drawn at 100%)
+        CHECK(w150 * 10 >= w100 * 14 && w150 <= 180);          // 165 px asked for at 150%: about half as wide again
+        CHECK(again == w100);                                  // back at 100%: the same size
     }
     {   // hostile input: a path that is not in the project, no paths, an empty picker
         pp::AskDelete(browser, {}, [] {}); s.Frames(3, ui); s.Press(Key_Escape); s.Frames(3, ui);

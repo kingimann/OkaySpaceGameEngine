@@ -1,0 +1,468 @@
+module engine.physics.dynamic_tree
+import okay.math
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+
+// The physics core's broad phase, the dynamic AABB tree (engine/src/Physics/Core/DynamicTree.cpp and the queries in
+// engine/include/okay/Physics/Core/DynamicTree.hpp, okay::phys::DynamicTree) in OkayScript, a comparative port
+// (docs/status/okayscript_migration.md, "Physics"; design note 95). A binary tree of boxes: each leaf holds a collider's
+// "fat" box (its real box grown by `margin`), each inner node the union of its two children. Create, Destroy and Move
+// change it with the same node numbers, free list, boxes, heights and rotations as the C++, so the tree is the same tree
+// after every call; Query and RayCast visit the leaves in the same order. The C++ stays the engine's code; nothing in the
+// engine calls this yet. Its C interface is dynamic_tree_c.okay; tests/okayscript_compare/interop/physics_tree_compare.cpp
+// checks both against the C++ on random sequences of calls.
+//
+// Written from our own C++, itself written from published descriptions: bounding volume hierarchies and the slab ray
+// test (C. Ericson, "Real-Time Collision Detection", 2005, ch. 5.3.3 and 6); the sibling with the least added surface
+// area by branch and bound (Goldsmith and Salmon 1987; Bittner, Hapala and Havran 2015); local tree rotations (Kopta et
+// al. 2012). No outside source. Our own code.
+
+public const int NULL = -1
+
+// One node; laid out as the C++ DynamicTree::Node (40 bytes).
+public struct Node {
+    public pm.Aabb box
+    public unsigned long user
+    public int parent    // also the next free node while free
+    public int child1
+    public int child2
+    public int height    // leaf 0, free -1
+}
+
+public struct Tree {
+    public float margin              // a leaf's box is grown this much on every side when (re)inserted
+    public float displacementScale   // and stretched this many times its last displacement ahead
+    public List<Node> nodes
+    public int root
+    public int free
+    public unsigned long freeCount
+    public int leaves
+    // scratch lists kept between calls (BestSibling's, RayCast's, Query's overflow)
+    internal List<SiblingItem> items
+    internal List<int> stack
+    internal List<int> big
+}
+
+struct SiblingItem {
+    internal int id
+    internal float inherited
+}
+
+public function New() -> Tree {
+    return Tree { margin = 0.1, displacementScale = 2.0, nodes = List<Node>(), root = NULL, free = NULL, freeCount = 0,
+                  leaves = 0, items = List<SiblingItem>(), stack = List<int>(), big = List<int>() }
+}
+
+function U(int i) -> unsigned long { return i as unsigned long }
+
+function EmptyNode() -> Node {
+    return Node { box = pm.Aabb { lo = pm.Zero(), hi = pm.Zero() }, user = 0, parent = NULL, child1 = NULL,
+                  child2 = NULL, height = 0 }
+}
+
+function Alloc(ref Tree t) -> int {
+    if (t.free != NULL) {
+        int id = t.free
+        t.free = t.nodes[U(id)].parent
+        t.freeCount -= 1
+        t.nodes[U(id)] = EmptyNode()
+        return id
+    }
+    t.nodes.Push(EmptyNode())
+    return (t.nodes.Length() - 1) as int
+}
+
+function Free(ref Tree t, int id) {
+    ref Node n = t.nodes.At(U(id))
+    n.parent = t.free
+    n.child1 = NULL
+    n.child2 = NULL
+    n.height = -1
+    t.free = id
+    t.freeCount += 1
+}
+
+function MaxI(int a, int b) -> int { return if (a < b) b else a }
+
+// Add a leaf for `tight` (grown by margin); returns its proxy id.
+public function Create(ref Tree t, pm.Aabb tight, unsigned long user) -> int {
+    int id = Alloc(ref t)
+    ref Node n = t.nodes.At(U(id))
+    n.box = pm.Grown(tight, t.margin)
+    n.user = user
+    n.height = 0
+    InsertLeaf(ref t, id)
+    t.leaves += 1
+    return id
+}
+
+public function Destroy(ref Tree t, int proxy) {
+    if (proxy < 0 || U(proxy) >= t.nodes.Length() || t.nodes[U(proxy)].height != 0) { return }
+    RemoveLeaf(ref t, proxy)
+    Free(ref t, proxy)
+    t.leaves -= 1
+}
+
+// The leaf's real box is now `tight` after moving by `displacement`. True when it was re-inserted.
+public function Move(ref Tree t, int proxy, pm.Aabb tight, v3.Vec3 displacement) -> bool {
+    if (pm.Contains(t.nodes[U(proxy)].box, tight)) { return false }
+    RemoveLeaf(ref t, proxy)
+    pm.Aabb fat = pm.Grown(tight, t.margin)
+    v3.Vec3 ahead = displacement * t.displacementScale
+    if (ahead.x < 0.0) { fat.lo.x += ahead.x } else { fat.hi.x += ahead.x }
+    if (ahead.y < 0.0) { fat.lo.y += ahead.y } else { fat.hi.y += ahead.y }
+    if (ahead.z < 0.0) { fat.lo.z += ahead.z } else { fat.hi.z += ahead.z }
+    t.nodes[U(proxy)].box = fat
+    InsertLeaf(ref t, proxy)
+    return true
+}
+
+public function FatAabb(Tree t, int proxy) -> pm.Aabb { return t.nodes[U(proxy)].box }
+public function User(Tree t, int proxy) -> unsigned long { return t.nodes[U(proxy)].user }
+public function NodeCount(Tree t) -> int { return (t.nodes.Length() - t.freeCount) as int }
+public function Height(Tree t) -> int {
+    if (t.root == NULL) { return 0 }
+    return t.nodes[U(t.root)].height
+}
+
+// The sibling whose pairing with `box` adds the least total area (branch and bound): cost(S) = area(S u L) + the growth
+// of every ancestor of S; a subtree is skipped when its cheapest possible placement cannot beat the best found.
+function BestSibling(ref Tree t, pm.Aabb box) -> int {
+    float leafArea = pm.HalfArea(box)
+    int best = t.root
+    float bestCost = pm.HalfArea(pm.Union(t.nodes[U(t.root)].box, box))
+    int root = t.root
+    t.items.Clear()
+    t.items.Push(SiblingItem { id = root, inherited = 0.0 })
+    while (t.items.Length() > 0) {
+        SiblingItem it = t.items.Pop()
+        Node n = t.nodes[U(it.id)]
+        float direct = pm.HalfArea(pm.Union(n.box, box))
+        float cost = direct + it.inherited
+        if (cost < bestCost) {
+            bestCost = cost
+            best = it.id
+        }
+        if (n.child1 == NULL) { continue }
+        float childInherited = it.inherited + direct - pm.HalfArea(n.box)
+        if (leafArea + childInherited < bestCost) {
+            int c2 = n.child2
+            int c1 = n.child1
+            t.items.Push(SiblingItem { id = c2, inherited = childInherited })
+            t.items.Push(SiblingItem { id = c1, inherited = childInherited })
+        }
+    }
+    return best
+}
+
+// Box and height of inner node `id` from its children.
+function Refit(ref Tree t, int id) {
+    int c1 = t.nodes[U(id)].child1
+    int c2 = t.nodes[U(id)].child2
+    pm.Aabb b = pm.Union(t.nodes[U(c1)].box, t.nodes[U(c2)].box)
+    int h = 1 + MaxI(t.nodes[U(c1)].height, t.nodes[U(c2)].height)
+    ref Node n = t.nodes.At(U(id))
+    n.box = b
+    n.height = h
+}
+
+function InsertLeaf(ref Tree t, int leaf) {
+    if (t.root == NULL) {
+        t.root = leaf
+        t.nodes[U(leaf)].parent = NULL
+        return
+    }
+    pm.Aabb box = t.nodes[U(leaf)].box
+    int sibling = BestSibling(ref t, box)
+    int oldParent = t.nodes[U(sibling)].parent
+    int parent = Alloc(ref t)
+    pm.Aabb pbox = pm.Union(box, t.nodes[U(sibling)].box)
+    int ph = t.nodes[U(sibling)].height + 1
+    {
+        ref Node p = t.nodes.At(U(parent))
+        p.parent = oldParent
+        p.box = pbox
+        p.height = ph
+        p.child1 = sibling
+        p.child2 = leaf
+    }
+    if (oldParent != NULL) {
+        ref Node op = t.nodes.At(U(oldParent))
+        if (op.child1 == sibling) { op.child1 = parent } else { op.child2 = parent }
+    } else {
+        t.root = parent
+    }
+    t.nodes[U(sibling)].parent = parent
+    t.nodes[U(leaf)].parent = parent
+    // walk up: refit boxes and heights, and rotate where that shrinks the tree
+    int id = parent
+    while (id != NULL) {
+        Refit(ref t, id)
+        Rotate(ref t, id)
+        id = t.nodes[U(id)].parent
+    }
+}
+
+function RemoveLeaf(ref Tree t, int leaf) {
+    if (leaf == t.root) {
+        t.root = NULL
+        return
+    }
+    int parent = t.nodes[U(leaf)].parent
+    int grand = t.nodes[U(parent)].parent
+    int sibling = if (t.nodes[U(parent)].child1 == leaf) t.nodes[U(parent)].child2 else t.nodes[U(parent)].child1
+    if (grand == NULL) {
+        t.root = sibling
+        t.nodes[U(sibling)].parent = NULL
+        Free(ref t, parent)
+        return
+    }
+    {
+        ref Node g = t.nodes.At(U(grand))
+        if (g.child1 == parent) { g.child1 = sibling } else { g.child2 = sibling }
+    }
+    t.nodes[U(sibling)].parent = grand
+    Free(ref t, parent)
+    int id = grand
+    while (id != NULL) {
+        Refit(ref t, id)
+        Rotate(ref t, id)
+        id = t.nodes[U(id)].parent
+    }
+}
+
+// One candidate of Rotate: `mover` (a child of the rotated node) into `inner` (its other child) in place of one of
+// inner's children; the best so far is kept in the refs.
+function Consider(ref Tree t, int mover, int inner, ref float bestGain, ref int bestMove, ref int bestInner,
+                  ref int bestOut) {
+    ref Node inn = t.nodes.At(U(inner))
+    if (inn.child1 == NULL) { return }
+    float before = pm.HalfArea(inn.box)
+    int k0 = inn.child1
+    int k1 = inn.child2
+    pm.Aabb mb = t.nodes[U(mover)].box
+    // k = 0: out k0, stay k1; k = 1: out k1, stay k0
+    float after0 = pm.HalfArea(pm.Union(mb, t.nodes[U(k1)].box))
+    float gain0 = before - after0
+    if (gain0 > bestGain) {
+        bestGain = gain0
+        bestMove = mover
+        bestInner = inner
+        bestOut = k0
+    }
+    float after1 = pm.HalfArea(pm.Union(mb, t.nodes[U(k0)].box))
+    float gain1 = before - after1
+    if (gain1 > bestGain) {
+        bestGain = gain1
+        bestMove = mover
+        bestInner = inner
+        bestOut = k1
+    }
+}
+
+// One local rotation at inner node `id` with children B and C: swapping B with a grandchild under C (or C with one under
+// B) changes only that child's box; take the swap that shrinks it most, if any does.
+function Rotate(ref Tree t, int id) {
+    if (t.nodes[U(id)].child1 == NULL) { return }
+    int b = t.nodes[U(id)].child1
+    int c = t.nodes[U(id)].child2
+    if (t.nodes[U(b)].height < 1 && t.nodes[U(c)].height < 1) { return }
+    float bestGain = 0.0
+    int bestMove = NULL
+    int bestInner = NULL
+    int bestOut = NULL
+    Consider(ref t, b, c, ref bestGain, ref bestMove, ref bestInner, ref bestOut)
+    Consider(ref t, c, b, ref bestGain, ref bestMove, ref bestInner, ref bestOut)
+    if (bestMove == NULL) { return }
+    {
+        ref Node na = t.nodes.At(U(id))
+        if (na.child1 == bestMove) { na.child1 = bestOut } else { na.child2 = bestOut }
+    }
+    t.nodes[U(bestOut)].parent = id
+    {
+        ref Node inn = t.nodes.At(U(bestInner))
+        if (inn.child1 == bestOut) { inn.child1 = bestMove } else { inn.child2 = bestMove }
+    }
+    t.nodes[U(bestMove)].parent = bestInner
+    Refit(ref t, bestInner)
+    int a1 = t.nodes[U(id)].child1
+    int a2 = t.nodes[U(id)].child2
+    t.nodes[U(id)].height = 1 + MaxI(t.nodes[U(a1)].height, t.nodes[U(a2)].height)
+}
+
+// Sum of inner-node areas over the root area (lower is a better tree).
+public function AreaRatio(Tree t) -> float {
+    if (t.root == NULL) { return 0.0 }
+    float rootArea = pm.HalfArea(t.nodes[U(t.root)].box)
+    if (!(rootArea > 0.0)) { return 0.0 }
+    float sum = 0.0
+    for (unsigned long i = 0; i < t.nodes.Length(); i++) {
+        if (t.nodes[i].height > 0) { sum += pm.HalfArea(t.nodes[i].box) }
+    }
+    return sum / rootArea
+}
+
+// Every structural rule (parents, heights, boxes enclose children); false on a broken tree.
+public function Validate(Tree t) -> bool {
+    if (t.root == NULL) { return t.leaves == 0 }
+    if (t.nodes[U(t.root)].parent != NULL) { return false }
+    int leaves = 0
+    int visited = 0
+    List<int> stack = List<int>()
+    stack.Push(t.root)
+    while (stack.Length() > 0) {
+        int id = stack.Pop()
+        visited += 1
+        Node n = t.nodes[U(id)]
+        if (n.height < 0) { return false }
+        if (n.child1 == NULL) {
+            if (n.child2 != NULL || n.height != 0) { return false }
+            leaves += 1
+            continue
+        }
+        Node c1 = t.nodes[U(n.child1)]
+        Node c2 = t.nodes[U(n.child2)]
+        if (c1.parent != id || c2.parent != id) { return false }
+        if (n.height != 1 + MaxI(c1.height, c2.height)) { return false }
+        if (!pm.Contains(n.box, c1.box) || !pm.Contains(n.box, c2.box)) { return false }
+        stack.Push(n.child1)
+        stack.Push(n.child2)
+    }
+    return leaves == t.leaves && U(visited) + t.freeCount == t.nodes.Length()
+}
+
+// Every leaf whose fat box overlaps `box`, in the C++'s order (a 256-entry stack, then an overflow list that is emptied
+// first), into `out`; `limit` (0: none) stops after that many, as a callback returning false would.
+public function QueryInto(ref Tree t, pm.Aabb box, ref List<int> out, unsigned long limit) {
+    if (t.root == NULL) { return }
+    int[256] stack
+    int sp = 0
+    stack[0] = t.root
+    sp = 1
+    t.big.Clear()
+    while (sp > 0 || t.big.Length() > 0) {
+        int id = 0
+        if (t.big.Length() > 0) {
+            id = t.big.Pop()
+        } else {
+            sp -= 1
+            id = stack[sp]
+        }
+        Node n = t.nodes[U(id)]
+        if (!pm.Overlaps(n.box, box)) { continue }
+        if (n.child1 == NULL) {
+            out.Push(id)
+            if (limit != 0 && out.Length() >= limit) { return }
+        } else {
+            if (sp + 2 <= 256) {
+                stack[sp] = n.child1
+                stack[sp + 1] = n.child2
+                sp += 2
+            } else {
+                t.big.Push(n.child1)
+                t.big.Push(n.child2)
+            }
+        }
+    }
+}
+
+// The same walk with a C callback per leaf (`visit(ctx, proxy)` returns false to stop): DynamicTree::Query.
+public unsafe function Query(ref Tree t, pm.Aabb box, extern "C" (ptr<unsigned char>, int) => bool visit,
+                             ptr<unsigned char> ctx) {
+    if (t.root == NULL) { return }
+    int[256] stack
+    int sp = 0
+    stack[0] = t.root
+    sp = 1
+    t.big.Clear()
+    while (sp > 0 || t.big.Length() > 0) {
+        int id = 0
+        if (t.big.Length() > 0) {
+            id = t.big.Pop()
+        } else {
+            sp -= 1
+            id = stack[sp]
+        }
+        Node n = t.nodes[U(id)]
+        if (!pm.Overlaps(n.box, box)) { continue }
+        if (n.child1 == NULL) {
+            if (!visit(ctx, id)) { return }
+        } else {
+            if (sp + 2 <= 256) {
+                stack[sp] = n.child1
+                stack[sp + 1] = n.child2
+                sp += 2
+            } else {
+                t.big.Push(n.child1)
+                t.big.Push(n.child2)
+            }
+        }
+    }
+}
+
+// Slab test: does the ray o + d t enter `b` for some t in [0, maxT]? `inv` is 1/d per axis (1e30 where d is 0).
+public function RayHitsBox(v3.Vec3 o, v3.Vec3 d, v3.Vec3 inv, pm.Aabb b, float maxT) -> bool {
+    float t0 = 0.0
+    float t1 = maxT
+    for k in 0..3 {
+        float dk = pm.Get(d, k)
+        float ok = pm.Get(o, k)
+        float lo = pm.Get(b.lo, k)
+        float hi = pm.Get(b.hi, k)
+        if (dk == 0.0) {
+            if (ok < lo || ok > hi) { return false }
+            continue
+        }
+        float ik = pm.Get(inv, k)
+        float a = (lo - ok) * ik
+        float c = (hi - ok) * ik
+        if (a > c) {
+            float s = a
+            a = c
+            c = s
+        }
+        if (a > t0) { t0 = a }
+        if (c < t1) { t1 = c }
+        if (t0 > t1) { return false }
+    }
+    return true
+}
+
+function InvDir(float d) -> float {
+    if (d != 0.0) { return 1.0 / d }
+    return if (d >= 0.0) 1e30 else -1e30
+}
+
+// Ray from `o` along `d` for t in [0, maxT]: `hit(ctx, proxy, maxT)` is called for each leaf whose box (widened by
+// `grow` on each side) the ray enters before maxT, and returns the new clip distance (negative: stop).
+public unsafe function RayCast(ref Tree t, v3.Vec3 o, v3.Vec3 d, float maxT0, v3.Vec3 grow,
+                               extern "C" (ptr<unsigned char>, int, float) => float hit, ptr<unsigned char> ctx) {
+    if (t.root == NULL) { return }
+    float maxT = maxT0
+    v3.Vec3 inv = pm.V(InvDir(d.x), InvDir(d.y), InvDir(d.z))
+    t.stack.Clear()
+    t.stack.Push(t.root)
+    while (t.stack.Length() > 0) {
+        int id = t.stack.Pop()
+        Node n = t.nodes[U(id)]
+        pm.Aabb wide = pm.Aabb { lo = n.box.lo - grow, hi = n.box.hi + grow }
+        if (!RayHitsBox(o, d, inv, wide, maxT)) { continue }
+        if (n.child1 == NULL) {
+            float r = hit(ctx, id, maxT)
+            if (r < 0.0) { return }
+            maxT = r
+        } else {
+            int c2 = n.child2
+            int c1 = n.child1
+            t.stack.Push(c2)
+            t.stack.Push(c1)
+        }
+    }
+}
+
+// A copy of the whole tree (the same nodes, free list and settings).
+public function Copy(Tree t) -> Tree {
+    return Tree { margin = t.margin, displacementScale = t.displacementScale, nodes = t.nodes.Copy(), root = t.root,
+                  free = t.free, freeCount = t.freeCount, leaves = t.leaves, items = List<SiblingItem>(),
+                  stack = List<int>(), big = List<int>() }
+}

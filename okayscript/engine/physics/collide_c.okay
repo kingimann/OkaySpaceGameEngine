@@ -1,0 +1,52 @@
+module collide_c
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+import engine.physics.shape as sh
+import engine.physics.collide as co
+
+// The C interface of collide.okay (round E8: an `export "C"` list), in its own file as the other ports' `*_c.okay`.
+// Shapes are the handles of shape_c.okay (okay_phys_shape_make); Xf is a V3 and a quaternion (28 bytes); the results are
+// laid out as okay::phys::DistanceResult (48 bytes), PenetrationResult (44) and Manifold (180).
+//   void    okay_phys_gjk_distance(uint64_t a, Xf xa, uint64_t b, Xf xb, DistanceResult* out)
+//   void    okay_phys_epa_penetration(uint64_t a, Xf xa, uint64_t b, Xf xb, PenetrationResult* out)
+//   bool    okay_phys_collide(uint64_t a, Xf xa, uint64_t b, Xf xb, float speculative, Manifold* out)
+//   int32_t okay_phys_reduce_contacts(ContactPoint* pts, uint64_t count, V3 n)    (count <= 64; pts rewritten)
+// Our own code.
+
+function Distance(unsigned long a, pm.Xf xa, unsigned long b, pm.Xf xb, ref co.DistanceResult out) {
+    unsafe {
+        ptr<sh.Shape> pa = a as ptr<sh.Shape>
+        ptr<sh.Shape> pb = b as ptr<sh.Shape>
+        out = co.GjkDistance(*pa, xa, *pb, xb)
+    }
+}
+function Penetration(unsigned long a, pm.Xf xa, unsigned long b, pm.Xf xb, ref co.PenetrationResult out) {
+    unsafe {
+        ptr<sh.Shape> pa = a as ptr<sh.Shape>
+        ptr<sh.Shape> pb = b as ptr<sh.Shape>
+        out = co.EpaPenetration(*pa, xa, *pb, xb)
+    }
+}
+function Collide(unsigned long a, pm.Xf xa, unsigned long b, pm.Xf xb, float speculative, ref co.Manifold out) -> bool {
+    unsafe {
+        ptr<sh.Shape> pa = a as ptr<sh.Shape>
+        ptr<sh.Shape> pb = b as ptr<sh.Shape>
+        return co.Collide(ref *pa, xa, ref *pb, xb, speculative, ref out)
+    }
+}
+function Reduce(co.ContactPoint[] pts, v3.Vec3 n) -> int {
+    co.Contacts c = co.Contacts()
+    unsigned long count = pts.length
+    if (count > 64) { count = 64 }
+    for (unsigned long i = 0; i < count; i++) { c.c[i] = pts[i] }
+    int k = co.ReduceContacts(ref c, count as int, n)
+    for i in 0..k { pts[i as unsigned long] = c.c[i] }
+    return k
+}
+
+export "C" "okay_phys_" {
+    gjk_distance = Distance
+    epa_penetration = Penetration
+    collide = Collide
+    reduce_contacts = Reduce
+}

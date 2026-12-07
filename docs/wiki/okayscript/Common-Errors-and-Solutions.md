@@ -117,7 +117,7 @@ program. Codes not in this list are not used.
 | OS2084 | data race on a module variable | `\`counter\` is a module variable that every thread shares, and \`Bump\` runs on the thread ... (a data race)` |
 | OS2085 | `threadlocal` misused | `\`threadlocal\` goes with a module variable, not a constant`; `a threadlocal variable cannot hold a string` |
 | OS2086 | `Atomic` of a wrong type | `Atomic<Pair>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes` |
-| OS2087 | threads in `--emit obj` | `threads are not done yet in an object for a C or C++ program` |
+| OS2087 | setting the thread pointer (or, on Linux, starting or ending a thread by hand) in `--emit obj` | `` `sys.SetThreadPointer` is not for an object for a C or C++ program (--emit obj): the C library owns the thread pointer and the threads there `` |
 | OS2088 | a `Guard` kept outside its function | `List<Guard<long>> cannot hold a Guard<long>: a Guard points into its Mutex` |
 | OS2089 | `try`/`catch` not on a call | `\`try\` goes before a call of a function that can fail: try F(x)`; `a call has \`try\` or \`catch\`, not both` |
 | OS2090 | an error ignored | `\`Get\` can fail with E, and the error cannot be ignored: write \`try Get(..)\` ... or \`Get(..) catch value\` ...` |

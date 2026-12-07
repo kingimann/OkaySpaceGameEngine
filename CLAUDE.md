@@ -414,6 +414,15 @@ then this file gets updated. Keep this file short and true.
     Signing passwords are never stored in a project; they come from environment variables or the OS credential store
     at build time (rule 15). Say "unverified" for anything not run on a real device. Rule 19a still holds for everything
     else.
+24f. **Exception: SteamCMD and the Steamworks Web API for the launcher's Publishing Manager** (owner 2026-12-06: "Integrate
+    SteamCMD, SteamPipe and supported Steamworks APIs"). SteamCMD is Valve's own command-line uploader: the Publishing
+    Manager may find it, download it from Valve on the admin's request, and run it as an outside program, like MSVC
+    (rule 24d). Nothing from it is copied into the repository, linked or shipped to players. The Steamworks Web API is
+    reached over plain HTTPS with our own code; the Steamworks SDK stays unlinked (rule 19a). Publisher keys and Steam
+    passwords stay on the admin's own PC in the OS-protected secret store, never in a project, a log or chat (rule 15).
+    Every other storefront (Epic, GOG, itch.io, Microsoft, Apple, Google, OkayStore) follows the same pattern: its
+    official tool run as a program, or its web API, through one storefront adapter each. Say "unverified" for anything
+    not run against a real storefront account.
 25. **Claude 2 and Claude 3 report their usage.** With each result each of them posts `Usage: about N% left` on issue #422, and
     `HANDOFF SOON` at about 20% and `HANDOFF NOW` at about 5%, naming its branches and what is unfinished, so the
     coordinator can take its branches over. Each pushes only its own lane's branches (`claude2/*` or `claude3/*`), and starts a

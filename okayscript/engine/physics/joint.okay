@@ -1,0 +1,673 @@
+module engine.physics.joint
+import okay.math
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+import engine.physics.world_data as wd
+
+// The joints of the physics core's world (engine/src/Physics/Core/Joint.cpp, okay::phys) in OkayScript, for the
+// physics port (docs/status/okayscript_migration.md, "Physics"; design note 95, part 2): one general joint (per-axis
+// lock, limit or free, motors, springs, a cone limit, an orientation drive and a position drive) that the Fixed, Ball,
+// Hinge, Slider, ConeTwist, Distance and SixDof types are presets of. A joint is a set of scalar velocity rows solved
+// one after another with the accumulated impulse clamped, the point constraint as one 3x3 block; then a position pass.
+// Every function does the same float operations in the same order as the C++. Two changes of shape, not of result: a
+// row names its accumulated impulse by its index in the joint's impulse array (the C++ keeps a float* into JointData),
+// and a JointSolver carries a copy of that array, read in JointsPrepare and written back in JointsFinish (each joint is
+// in one island and nothing else reads it in between). The C++'s lambdas (moveLin, turn, pushAlong, addPivot) are
+// functions here.
+//
+// Written from our own C++ (Joint.cpp), itself written from: E. Catto, "Iterative Dynamics with Temporal Coherence"
+// (2005) and "Modeling and Solving Constraints" (GDC 2009); E. Catto, "Soft Constraints: Reinventing the Spring"
+// (GDC 2011); the swing-twist split of a rotation with the swing as a rotation vector (F. S. Grassia, J. Graphics Tools
+// 1998); K. Erleben, PhD thesis (2004) for the position pass. No outside source. Our own code.
+
+const float PI = 3.14159265358979323846
+const float MAX_ANGULAR_CORRECTION = 0.5   // radians per position iteration
+
+// One scalar constraint row: J v = dot(lin, vB - vA) + dot(angB, wB) - dot(angA, wA).
+public struct JointRow {
+    public v3.Vec3 lin
+    public v3.Vec3 angA
+    public v3.Vec3 angB
+    public float mass      // 1 / (J M^-1 J^T + gamma)
+    public float bias      // velocity bias (target, speculative limit room, spring pull)
+    public float gamma     // softness (springs, drives)
+    public float lo        // accumulated impulse bounds
+    public float hi
+    public int acc         // its accumulated impulse: an index into JointSolver.acc
+    public bool angular    // for the reported force and torque
+}
+
+public struct JointSolver {
+    public unsigned int id
+    public int a                  // solver body slots (0 = the fixed world)
+    public int b
+    public v3.Vec3 rA             // arms from the centres of mass to the anchors
+    public v3.Vec3 rB
+    public bool point             // all three linear axes locked: one 3x3 block
+    public pm.M33 pointInvK
+    public v3.Vec3 pointAcc       // the point block's accumulated impulse (JointData.linImpulse)
+    public float[32] acc          // the rows' accumulated impulses (JointData.imp)
+    public JointRow[24] rows
+    public int rowCount
+}
+
+struct Frames {
+    internal v3.Vec3 pA        // anchors, arms from the centres of mass, d = pB - pA
+    internal v3.Vec3 pB
+    internal v3.Vec3 rA
+    internal v3.Vec3 rB
+    internal v3.Vec3 d
+    internal pm.Q RA           // joint frames (world) and B's frame in A's
+    internal pm.Q RB
+    internal pm.Q rel
+    internal v3.Vec3[3] ax     // A's joint axes (world)
+    internal v3.Vec3 bx0       // B's X axis (world)
+    internal float twist
+    internal float sy
+    internal float sz
+}
+
+function V0() -> v3.Vec3 { return pm.Zero() }
+
+function NewRow() -> JointRow {
+    return JointRow { lin = V0(), angA = V0(), angB = V0(), mass = 0.0, bias = 0.0, gamma = 0.0, lo = -1e30, hi = 1e30,
+                      acc = 0, angular = false }
+}
+
+// The inverse of the point constraint's matrix K = sum over both bodies of (1/m per axis) - [r] I^-1 [r]; a world axis
+// that neither body can move along leaves an empty row, which is left out (nothing is pushed along it).
+function PointInverse(wd.SolverBody A, wd.SolverBody B, v3.Vec3 rA, v3.Vec3 rB) -> pm.M33 {
+    pm.M33 K = pm.M33Zero()
+    for k in 0..3 { K.m[k * 4] = pm.Get(A.invMassAxis, k) + pm.Get(B.invMassAxis, k) }
+    if (A.dynamic) {
+        pm.M33 S = pm.Skew(rA)
+        K = pm.AddM(K, pm.ScaleM(pm.MulM(pm.MulM(S, A.invI), S), -1.0))
+    }
+    if (B.dynamic) {
+        pm.M33 S = pm.Skew(rB)
+        K = pm.AddM(K, pm.ScaleM(pm.MulM(pm.MulM(S, B.invI), S), -1.0))
+    }
+    float size = K.m[0] + K.m[4] + K.m[8]
+    bool[3] empty = [false, false, false]
+    for k in 0..3 {
+        empty[k] = !(K.m[k * 4] > 0.000000001 * size)
+        if (!empty[k]) { continue }
+        for i in 0..3 {
+            K.m[k * 3 + i] = 0.0
+            K.m[i * 3 + k] = 0.0
+        }
+        K.m[k * 4] = 1.0
+    }
+    pm.M33 inv = pm.Inverse(K)
+    for k in 0..3 {
+        if (empty[k]) {
+            for i in 0..3 {
+                inv.m[k * 3 + i] = 0.0
+                inv.m[i * 3 + k] = 0.0
+            }
+        }
+    }
+    return inv
+}
+
+function Wrap(float a0) -> float {
+    float a = a0
+    float pi = PI
+    while (a > pi) { a -= 2.0 * pi }
+    while (a < -pi) { a += 2.0 * pi }
+    return a
+}
+
+function SwingTwist(pm.Q rel, ref float twist, ref float sy, ref float sz) {
+    pm.Q qt = pm.Q { x = rel.x, y = 0.0, z = 0.0, w = rel.w }
+    float l = math.Sqrt(qt.x * qt.x + qt.w * qt.w)
+    if (l < 0.000000001) {
+        qt = pm.QIdentity()
+        twist = PI
+    } else {
+        qt = pm.Q { x = qt.x / l, y = 0.0, z = 0.0, w = qt.w / l }
+        if (qt.w < 0.0) { qt = pm.Q { x = -qt.x, y = 0.0, z = 0.0, w = -qt.w } }
+        twist = Wrap(2.0 * math.Atan2(qt.x, qt.w))
+    }
+    pm.Q qs = pm.QMul(rel, pm.Conj(qt))
+    v3.Vec3 s = pm.ToRotationVector(qs)
+    sy = s.y
+    sz = s.z
+}
+
+function MakeFrames(wd.SolverBody A, wd.SolverBody B, wd.JointDef d) -> Frames {
+    Frames f = Frames()
+    pm.Xf xa = pm.Xf { p = A.com - pm.Rotate(A.q, A.localCom), q = A.q }
+    pm.Xf xb = pm.Xf { p = B.com - pm.Rotate(B.q, B.localCom), q = B.q }
+    f.pA = pm.Apply(xa, d.frameA.p)
+    f.pB = pm.Apply(xb, d.frameB.p)
+    f.rA = f.pA - A.com
+    f.rB = f.pB - B.com
+    f.d = f.pB - f.pA
+    f.RA = pm.NormalizeQ(pm.QMul(A.q, d.frameA.q))
+    f.RB = pm.NormalizeQ(pm.QMul(B.q, d.frameB.q))
+    f.rel = pm.NormalizeQ(pm.QMul(pm.Conj(f.RA), f.RB))
+    f.ax[0] = pm.Rotate(f.RA, pm.V(1.0, 0.0, 0.0))
+    f.ax[1] = pm.Rotate(f.RA, pm.V(0.0, 1.0, 0.0))
+    f.ax[2] = pm.Rotate(f.RA, pm.V(0.0, 0.0, 1.0))
+    f.bx0 = pm.Rotate(f.RB, pm.V(1.0, 0.0, 0.0))
+    float t = 0.0
+    float y = 0.0
+    float z = 0.0
+    SwingTwist(f.rel, ref t, ref y, ref z)
+    f.twist = t
+    f.sy = y
+    f.sz = z
+    return f
+}
+
+function RowK(wd.SolverBody A, wd.SolverBody B, JointRow r) -> float {
+    float k = 0.0
+    if (A.dynamic) { k += pm.Dot(r.lin, pm.Mul(A.invMassAxis, r.lin)) + pm.Dot(r.angA, pm.MulV(A.invI, r.angA)) }
+    if (B.dynamic) { k += pm.Dot(r.lin, pm.Mul(B.invMassAxis, r.lin)) + pm.Dot(r.angB, pm.MulV(B.invI, r.angB)) }
+    return k
+}
+
+function ApplyRow(ref wd.SolverBody A, ref wd.SolverBody B, JointRow r, float l) {
+    if (A.dynamic) {
+        A.v -= pm.Mul(A.invMassAxis, r.lin) * l
+        A.w -= pm.MulV(A.invI, r.angA) * l
+    }
+    if (B.dynamic) {
+        B.v += pm.Mul(B.invMassAxis, r.lin) * l
+        B.w += pm.MulV(B.invI, r.angB) * l
+    }
+}
+
+function Soft(float k, float c, float dt, ref float gamma, ref float beta) {
+    float den = c + dt * k
+    if (!(den > 0.0)) {
+        gamma = 0.0
+        beta = 0.0
+        return
+    }
+    gamma = 1.0 / (dt * den)
+    beta = dt * k / den
+}
+
+// Adds a row; its index, or -1 when full or it has no effective mass.
+function AddRow(ref JointSolver j, wd.SolverBody A, wd.SolverBody B, v3.Vec3 lin, v3.Vec3 angA, v3.Vec3 angB, int acc,
+                bool angular) -> int {
+    if (j.rowCount >= 24) { return -1 }
+    JointRow r = NewRow()
+    r.lin = lin
+    r.angA = angA
+    r.angB = angB
+    r.acc = acc
+    r.angular = angular
+    float k = RowK(A, B, r)
+    if (!(k > 0.000000000001)) { return -1 }
+    r.mass = 1.0 / k
+    int i = j.rowCount
+    j.rows[i] = r
+    j.rowCount += 1
+    return i
+}
+function MakeSoft(ref JointSolver j, int r, float k, float c, float C, float dt) {
+    if (r < 0) { return }
+    float gamma = 0.0
+    float beta = 0.0
+    Soft(k, c, dt, ref gamma, ref beta)
+    float keff = 1.0 / j.rows[r].mass
+    j.rows[r].gamma = gamma
+    j.rows[r].mass = 1.0 / (keff + gamma)
+    j.rows[r].bias += beta / dt * C
+}
+// Spring constants from a frequency (Hz) and damping ratio for a row of effective mass m.
+function FreqToKC(float m, float hz, float zeta, ref float k, ref float c) {
+    float pi = PI
+    float om = 2.0 * pi * hz
+    k = m * om * om
+    c = 2.0 * m * zeta * om
+}
+function SetLimits(ref JointSolver j, int r, float lo, float bias) {
+    if (r < 0) { return }
+    j.rows[r].lo = lo
+    j.rows[r].bias = bias
+}
+function MaxF(float a, float b) -> float { return pm.MaxF(a, b) }
+function MinF(float a, float b) -> float { return pm.MinF(a, b) }
+
+// Relative rotation of B's joint frame in A's (twist about X, swing about Y and Z, radians): World::JointAngles.
+public function JointAnglesOf(pm.Q qa, pm.Q qb, wd.JointDef d) -> v3.Vec3 {
+    pm.Q RA = pm.NormalizeQ(pm.QMul(qa, d.frameA.q))
+    pm.Q RB = pm.NormalizeQ(pm.QMul(qb, d.frameB.q))
+    float t = 0.0
+    float y = 0.0
+    float z = 0.0
+    SwingTwist(pm.NormalizeQ(pm.QMul(pm.Conj(RA), RB)), ref t, ref y, ref z)
+    return pm.V(t, y, z)
+}
+
+// The pivot inertia of one body about the anchor, added to `invPivot` (the C++'s addPivot).
+function AddPivot(ref pm.M33 invPivot, wd.SolverBody b, v3.Vec3 r) {
+    if (!b.dynamic || b.invMass <= 0.0) { return }
+    pm.M33 I = pm.Inverse(b.invI)
+    pm.M33 pa = pm.M33Zero()
+    float rr = pm.LenSq(r)
+    float m = 1.0 / b.invMass
+    for x in 0..3 {
+        for y in 0..3 {
+            float diag = if (x == y) rr else 0.0
+            pa.m[x * 3 + y] = m * (diag - pm.Get(r, x) * pm.Get(r, y))
+        }
+    }
+    invPivot = pm.AddM(invPivot, pm.Inverse(pm.AddM(I, pa)))
+}
+
+function AllLockedAngular(wd.JointDef d) -> bool {
+    return d.angular[0].mode == wd.LOCKED && d.angular[1].mode == wd.LOCKED && d.angular[2].mode == wd.LOCKED
+}
+
+// Builds the rows of one joint (JointsPrepare's loop body).
+public function PrepareJoint(ref wd.JointData jd, unsigned int id, wd.SolverBody A, wd.SolverBody B, int a, int b,
+                             wd.SolveSettings s) -> JointSolver {
+    float dt = s.dt
+    JointSolver j = JointSolver()
+    j.id = id
+    j.a = a
+    j.b = b
+    Frames f = MakeFrames(A, B, jd.def)
+    j.rA = f.rA
+    j.rB = f.rB
+    if (!s.warmStarting) {
+        jd.linImpulse = V0()
+        for k in 0..32 { jd.imp[k] = 0.0 }
+    }
+    j.acc = jd.imp
+    j.pointAcc = jd.linImpulse
+
+    // ---- linear part ----
+    if (jd.def.type == wd.DISTANCE) {
+        float L = pm.Len(f.d)
+        v3.Vec3 n = if (L > 0.000001) f.d * (1.0 / L) else f.ax[0]
+        v3.Vec3 ca = pm.Cross(f.rA, n)
+        v3.Vec3 cb = pm.Cross(f.rB, n)
+        bool spring = jd.def.distanceSpring > 0.0 || jd.def.distanceStiffness > 0.0
+        bool rod = jd.def.minLength >= jd.def.maxLength && !spring
+        if (rod) {
+            AddRow(ref j, A, B, n, ca, cb, wd.IMP_DIST, false)
+        } else {
+            if (spring) {
+                int r = AddRow(ref j, A, B, n, ca, cb, wd.IMP_DIST, false)
+                if (r >= 0) {
+                    float k = jd.def.distanceStiffness
+                    float c = jd.def.distanceDamper
+                    if (jd.def.distanceSpring > 0.0) {
+                        FreqToKC(j.rows[r].mass, jd.def.distanceSpring, jd.def.distanceDamping, ref k, ref c)
+                    }
+                    MakeSoft(ref j, r, k, c, L - jd.def.maxLength, dt)
+                }
+            } else {   // L <= max
+                int r = AddRow(ref j, A, B, -n, -ca, -cb, wd.IMP_LIN_HIGH, false)
+                SetLimits(ref j, r, 0.0, MaxF(jd.def.maxLength - L, 0.0) / dt)
+            }
+            if (jd.def.minLength > 0.0) {   // L >= min
+                int r = AddRow(ref j, A, B, n, ca, cb, wd.IMP_LIN_LOW, false)
+                SetLimits(ref j, r, 0.0, MaxF(L - jd.def.minLength, 0.0) / dt)
+            }
+        }
+    } else {
+        bool allLocked = !jd.def.linearDrive
+        for k in 0..3 {
+            wd.JointAxis ax = jd.def.linear[k]
+            if (ax.mode != wd.LOCKED || ax.springFrequency > 0.0 || ax.motor) { allLocked = false }
+        }
+        if (allLocked) {
+            j.point = true
+            j.pointInvK = PointInverse(A, B, f.rA, f.rB)
+        } else {
+            v3.Vec3 armA = f.rA + f.d   // B's anchor seen from A's centre (so a slider's arm grows with travel)
+            for k in 0..3 {
+                wd.JointAxis ax = jd.def.linear[k]
+                v3.Vec3 n = f.ax[k]
+                v3.Vec3 ca = pm.Cross(armA, n)
+                v3.Vec3 cb = pm.Cross(f.rB, n)
+                float x = pm.Dot(f.d, n)
+                if (ax.springFrequency > 0.0) {
+                    int r = AddRow(ref j, A, B, n, ca, cb, wd.IMP_LIN_AXIS + k, false)
+                    if (r >= 0) {
+                        float kk = 0.0
+                        float c = 0.0
+                        FreqToKC(j.rows[r].mass, ax.springFrequency, ax.springDamping, ref kk, ref c)
+                        MakeSoft(ref j, r, kk, c, x - ax.springTarget, dt)
+                    }
+                } else if (ax.mode == wd.LOCKED) {
+                    AddRow(ref j, A, B, n, ca, cb, wd.IMP_LIN_AXIS + k, false)
+                }
+                if (ax.mode == wd.LIMITED) {
+                    int r1 = AddRow(ref j, A, B, n, ca, cb, wd.IMP_LIN_LOW + k, false)
+                    SetLimits(ref j, r1, 0.0, MaxF(x - ax.lower, 0.0) / dt)
+                    int r2 = AddRow(ref j, A, B, -n, -ca, -cb, wd.IMP_LIN_HIGH + k, false)
+                    SetLimits(ref j, r2, 0.0, MaxF(ax.upper - x, 0.0) / dt)
+                }
+                if (ax.motor && ax.mode != wd.LOCKED) {
+                    int r = AddRow(ref j, A, B, n, ca, cb, wd.IMP_LIN_MOTOR + k, false)
+                    if (r >= 0) {
+                        j.rows[r].bias = -ax.motorSpeed
+                        j.rows[r].lo = -ax.motorMaxForce * dt
+                        j.rows[r].hi = ax.motorMaxForce * dt
+                    }
+                }
+            }
+            if (jd.def.linearDrive) {   // soft pull of B's anchor toward the target point in A's frame
+                v3.Vec3 T = f.pA + pm.Rotate(f.RA, jd.def.linearTarget)
+                v3.Vec3 armT = T - A.com
+                for k in 0..3 {
+                    v3.Vec3 n = f.ax[k]
+                    int r = AddRow(ref j, A, B, n, pm.Cross(armT, n), pm.Cross(f.rB, n), wd.IMP_LIN_DRIVE + k, false)
+                    if (r < 0) { continue }
+                    float kk = 0.0
+                    float c = 0.0
+                    FreqToKC(j.rows[r].mass, jd.def.linearFrequency, jd.def.linearDampingRatio, ref kk, ref c)
+                    MakeSoft(ref j, r, kk, c, pm.Dot(f.pB - T, n), dt)
+                    j.rows[r].lo = -jd.def.linearMaxForce * dt
+                    j.rows[r].hi = jd.def.linearMaxForce * dt
+                }
+            }
+        }
+    }
+
+    // ---- angular part ----
+    if (jd.def.type != wd.DISTANCE) {
+        v3.Vec3 twistAxis = pm.NormalizeOr(f.ax[0] + f.bx0, f.ax[0])
+        bool allLocked = AllLockedAngular(jd.def)
+        v3.Vec3 rv = pm.ToRotationVector(f.rel)   // (fixed joints: the whole relative rotation)
+        float[3] value = [f.twist, f.sy, f.sz]
+        for k in 0..3 {
+            wd.JointAxis ax = jd.def.angular[k]
+            v3.Vec3 n = if (k == 0 && !allLocked) twistAxis else f.ax[k]
+            float v = if (allLocked) pm.Get(rv, k) else value[k]
+            if (ax.springFrequency > 0.0) {
+                int r = AddRow(ref j, A, B, V0(), n, n, wd.IMP_ANG_AXIS + k, true)
+                if (r >= 0) {
+                    float kk = 0.0
+                    float c = 0.0
+                    FreqToKC(j.rows[r].mass, ax.springFrequency, ax.springDamping, ref kk, ref c)
+                    MakeSoft(ref j, r, kk, c, Wrap(v - ax.springTarget), dt)
+                }
+            } else if (ax.mode == wd.LOCKED) {
+                AddRow(ref j, A, B, V0(), n, n, wd.IMP_ANG_AXIS + k, true)
+            }
+            if (ax.mode == wd.LIMITED && !(jd.def.useCone && k > 0)) {
+                int r1 = AddRow(ref j, A, B, V0(), n, n, wd.IMP_ANG_LOW + k, true)
+                SetLimits(ref j, r1, 0.0, MaxF(v - ax.lower, 0.0) / dt)
+                int r2 = AddRow(ref j, A, B, V0(), -n, -n, wd.IMP_ANG_HIGH + k, true)
+                SetLimits(ref j, r2, 0.0, MaxF(ax.upper - v, 0.0) / dt)
+            }
+            if (ax.motor && ax.mode != wd.LOCKED) {
+                int r = AddRow(ref j, A, B, V0(), n, n, wd.IMP_ANG_MOTOR + k, true)
+                if (r >= 0) {
+                    j.rows[r].bias = -ax.motorSpeed
+                    j.rows[r].lo = -ax.motorMaxForce * dt
+                    j.rows[r].hi = ax.motorMaxForce * dt
+                }
+            }
+        }
+        if (jd.def.useCone) {   // elliptical swing cone: |swing| <= the cone's radius in the swing's direction
+            float sw = math.Sqrt(f.sy * f.sy + f.sz * f.sz)
+            if (sw > 0.000001) {
+                float cy = f.sy / sw
+                float cz = f.sz / sw
+                float s1 = MaxF(jd.def.swingSpan1, 0.001)
+                float s2 = MaxF(jd.def.swingSpan2, 0.001)
+                float limit = 1.0 / math.Sqrt(cy * cy / (s1 * s1) + cz * cz / (s2 * s2))
+                v3.Vec3 n = pm.Rotate(f.RA, pm.V(0.0, cy, cz))
+                int r = AddRow(ref j, A, B, V0(), -n, -n, wd.IMP_CONE, true)
+                SetLimits(ref j, r, 0.0, MaxF(limit - sw, 0.0) / dt)
+            } else {
+                j.acc[wd.IMP_CONE] = 0.0
+            }
+        }
+        if (jd.def.drive) {   // orientation drive toward driveTarget
+            v3.Vec3 delta = pm.Rotate(f.RA, pm.ToRotationVector(pm.NormalizeQ(pm.QMul(jd.def.driveTarget, pm.Conj(f.rel)))))
+            v3.Vec3 tv = pm.Rotate(f.RA, jd.def.driveTargetVelocity)
+            // a frequency is turned into a stiffness with the inertia each body has about the joint anchor
+            pm.M33 invPivot = pm.M33Zero()
+            if (j.point) {
+                AddPivot(ref invPivot, A, f.rA)
+                AddPivot(ref invPivot, B, f.rB)
+            }
+            for k in 0..3 {
+                v3.Vec3 n = f.ax[k]
+                int r = AddRow(ref j, A, B, V0(), n, n, wd.IMP_DRIVE + k, true)
+                if (r < 0) { continue }
+                float kk = jd.def.driveStiffness
+                float c = jd.def.driveDamping
+                if (jd.def.driveFrequency > 0.0) {
+                    float kp = pm.Dot(n, pm.MulV(invPivot, n))
+                    float m = if (j.point && kp > 0.000000000001) 1.0 / kp else j.rows[r].mass
+                    FreqToKC(m, jd.def.driveFrequency, jd.def.driveDampingRatio, ref kk, ref c)
+                }
+                if (kk <= 0.0 && c <= 0.0) {
+                    j.rowCount -= 1
+                    continue
+                }
+                j.rows[r].bias = -pm.Dot(tv, n)
+                MakeSoft(ref j, r, kk, c, -pm.Dot(delta, n), dt)
+                j.rows[r].lo = -jd.def.driveMaxTorque * dt
+                j.rows[r].hi = jd.def.driveMaxTorque * dt
+            }
+        }
+    }
+    return j
+}
+
+function ApplyPoint(ref wd.SolverBody A, ref wd.SolverBody B, v3.Vec3 rA, v3.Vec3 rB, v3.Vec3 l) {
+    if (A.dynamic) {
+        A.v -= pm.Mul(A.invMassAxis, l)
+        A.w -= pm.MulV(A.invI, pm.Cross(rA, l))
+    }
+    if (B.dynamic) {
+        B.v += pm.Mul(B.invMassAxis, l)
+        B.w += pm.MulV(B.invI, pm.Cross(rB, l))
+    }
+}
+
+// The joint's two bodies are taken out of the solver's list, changed and put back (two refs into one list cannot be
+// held at once, design note 95); A and B are never the same slot (a joint joins two different bodies).
+public function WarmStart(ref List<JointSolver> js, ref List<wd.SolverBody> sb) {
+    for (unsigned long i = 0; i < js.Length(); i++) {
+        ref JointSolver j = js.At(i)
+        wd.SolverBody A = sb[j.a as unsigned long]
+        wd.SolverBody B = sb[j.b as unsigned long]
+        for r in 0..j.rowCount { ApplyRow(ref A, ref B, j.rows[r], j.acc[j.rows[r].acc]) }
+        if (j.point) { ApplyPoint(ref A, ref B, j.rA, j.rB, j.pointAcc) }
+        sb[j.a as unsigned long] = A
+        sb[j.b as unsigned long] = B
+    }
+}
+
+public function SolveVelocity(ref List<JointSolver> js, ref List<wd.SolverBody> sb) {
+    for (unsigned long i = 0; i < js.Length(); i++) {
+        ref JointSolver j = js.At(i)
+        wd.SolverBody A = sb[j.a as unsigned long]
+        wd.SolverBody B = sb[j.b as unsigned long]
+        for r in 0..j.rowCount {
+            JointRow row = j.rows[r]
+            float jv = pm.Dot(row.lin, B.v - A.v) + pm.Dot(row.angB, B.w) - pm.Dot(row.angA, A.w)
+            float l = -row.mass * (jv + row.bias + row.gamma * j.acc[row.acc])
+            float o = j.acc[row.acc]
+            float nw = MinF(MaxF(o + l, row.lo), row.hi)
+            j.acc[row.acc] = nw
+            l = nw - o
+            ApplyRow(ref A, ref B, row, l)
+        }
+        if (j.point) {   // the anchor last: it matters most
+            v3.Vec3 cdot = wd.VelAt(B, j.rB) - wd.VelAt(A, j.rA)
+            v3.Vec3 l = pm.MulV(j.pointInvK, cdot) * -1.0
+            j.pointAcc += l
+            ApplyPoint(ref A, ref B, j.rA, j.rB, l)
+        }
+        sb[j.a as unsigned long] = A
+        sb[j.b as unsigned long] = B
+    }
+}
+
+function MoveLin(ref wd.SolverBody A, ref wd.SolverBody B, v3.Vec3 P, v3.Vec3 rA, v3.Vec3 rB) {
+    if (A.dynamic) {
+        A.com -= pm.Mul(A.invMassAxis, P)
+        A.q = pm.Integrate(A.q, pm.MulV(A.invI, pm.Cross(rA, P)) * -1.0, 1.0)
+    }
+    if (B.dynamic) {
+        B.com += pm.Mul(B.invMassAxis, P)
+        B.q = pm.Integrate(B.q, pm.MulV(B.invI, pm.Cross(rB, P)), 1.0)
+    }
+}
+// Rotate B relative to A by -err about axis (split by inertia); with an anchor point each body turns about it.
+function Turn(ref wd.SolverBody A, ref wd.SolverBody B, wd.JointDef d, bool point, float share, v3.Vec3 axis, float err) {
+    JointRow r = NewRow()
+    r.angA = axis
+    r.angB = axis
+    float k = RowK(A, B, r)
+    if (!(k > 0.000000000001)) { return }
+    float mc = MAX_ANGULAR_CORRECTION
+    float e = MinF(MaxF(err * share, -mc), mc)
+    float l = -e / k
+    Frames g = if (point) MakeFrames(A, B, d) else Frames()
+    if (A.dynamic) {
+        pm.Q q0 = A.q
+        A.q = pm.Integrate(A.q, pm.MulV(A.invI, axis) * -l, 1.0)
+        if (point) { A.com += g.rA - pm.Rotate(A.q, pm.InvRotate(q0, g.rA)) }
+    }
+    if (B.dynamic) {
+        pm.Q q0 = B.q
+        B.q = pm.Integrate(B.q, pm.MulV(B.invI, axis) * l, 1.0)
+        if (point) { B.com += g.rB - pm.Rotate(B.q, pm.InvRotate(q0, g.rB)) }
+    }
+}
+// Move B relative to A by -err along n.
+function PushAlong(ref wd.SolverBody A, ref wd.SolverBody B, float share, float maxCorrection, v3.Vec3 n, v3.Vec3 rA,
+                   v3.Vec3 rB, float err) {
+    JointRow r = NewRow()
+    r.lin = n
+    r.angA = pm.Cross(rA, n)
+    r.angB = pm.Cross(rB, n)
+    float k = RowK(A, B, r)
+    if (!(k > 0.000000000001)) { return }
+    float e = MinF(MaxF(err * share, -maxCorrection), maxCorrection)
+    MoveLin(ref A, ref B, n * (-e / k), rA, rB)
+}
+
+function PositionOne(JointSolver j, wd.JointDef d, ref wd.SolverBody A, ref wd.SolverBody B, wd.SolveSettings s) {
+    float share = MinF(MaxF(d.positionCorrection, 0.0), 1.0)
+    Frames f = MakeFrames(A, B, d)
+    if (d.type == wd.DISTANCE) {
+        float L = pm.Len(f.d)
+        if (L < 0.000001) { return }
+        v3.Vec3 n = f.d * (1.0 / L)
+        if (d.distanceSpring > 0.0 || d.distanceStiffness > 0.0) {
+            if (d.minLength > 0.0 && L < d.minLength) { PushAlong(ref A, ref B, share, s.maxCorrection, n, f.rA, f.rB, L - d.minLength) }
+            return
+        }
+        if (L > d.maxLength) {
+            PushAlong(ref A, ref B, share, s.maxCorrection, n, f.rA, f.rB, L - d.maxLength)
+        } else if (L < d.minLength) {
+            PushAlong(ref A, ref B, share, s.maxCorrection, n, f.rA, f.rB, L - d.minLength)
+        }
+        return
+    }
+    // linear
+    if (j.point) {
+        v3.Vec3 C = f.d
+        if (pm.LenSq(C) > 0.000000000001) {
+            v3.Vec3 Cc = C * share
+            float l = pm.Len(Cc)
+            if (l > s.maxCorrection) { Cc = Cc * (s.maxCorrection / l) }
+            v3.Vec3 P = pm.MulV(PointInverse(A, B, f.rA, f.rB), Cc) * -1.0
+            MoveLin(ref A, ref B, P, f.rA, f.rB)
+        }
+    } else {
+        v3.Vec3 armA = f.rA + f.d
+        for k in 0..3 {
+            wd.JointAxis ax = d.linear[k]
+            float x = pm.Dot(f.d, f.ax[k])
+            if (ax.mode == wd.LOCKED && ax.springFrequency <= 0.0) {
+                PushAlong(ref A, ref B, share, s.maxCorrection, f.ax[k], armA, f.rB, x)
+            } else if (ax.mode == wd.LIMITED) {
+                if (x < ax.lower) {
+                    PushAlong(ref A, ref B, share, s.maxCorrection, f.ax[k], armA, f.rB, x - ax.lower)
+                } else if (x > ax.upper) {
+                    PushAlong(ref A, ref B, share, s.maxCorrection, f.ax[k], armA, f.rB, x - ax.upper)
+                }
+            }
+        }
+    }
+    // angular
+    f = MakeFrames(A, B, d)
+    if (AllLockedAngular(d) && d.angular[0].springFrequency <= 0.0 && d.angular[1].springFrequency <= 0.0 &&
+        d.angular[2].springFrequency <= 0.0) {
+        v3.Vec3 rv = pm.Rotate(f.RA, pm.ToRotationVector(f.rel))   // B's frame relative to A's, as a world rotation vector
+        for k in 0..3 { Turn(ref A, ref B, d, j.point, share, f.ax[k], pm.Dot(rv, f.ax[k])) }
+        return
+    }
+    v3.Vec3 twistAxis = pm.NormalizeOr(f.ax[0] + f.bx0, f.ax[0])
+    float[3] value = [f.twist, f.sy, f.sz]
+    for k in 0..3 {
+        wd.JointAxis ax = d.angular[k]
+        if (ax.springFrequency > 0.0) { continue }
+        v3.Vec3 n = if (k == 0) twistAxis else f.ax[k]
+        if (ax.mode == wd.LOCKED) {
+            Turn(ref A, ref B, d, j.point, share, n, value[k])
+        } else if (ax.mode == wd.LIMITED && !(d.useCone && k > 0)) {
+            if (value[k] < ax.lower) {
+                Turn(ref A, ref B, d, j.point, share, n, value[k] - ax.lower)
+            } else if (value[k] > ax.upper) {
+                Turn(ref A, ref B, d, j.point, share, n, value[k] - ax.upper)
+            }
+        }
+    }
+    if (d.useCone) {
+        f = MakeFrames(A, B, d)
+        float sw = math.Sqrt(f.sy * f.sy + f.sz * f.sz)
+        if (sw > 0.000001) {
+            float cy = f.sy / sw
+            float cz = f.sz / sw
+            float s1 = MaxF(d.swingSpan1, 0.001)
+            float s2 = MaxF(d.swingSpan2, 0.001)
+            float limit = 1.0 / math.Sqrt(cy * cy / (s1 * s1) + cz * cz / (s2 * s2))
+            if (sw > limit) { Turn(ref A, ref B, d, j.point, share, pm.Rotate(f.RA, pm.V(0.0, cy, cz)), sw - limit) }
+        }
+    }
+}
+
+public function SolvePosition(ref wd.World w, ref List<JointSolver> js, ref List<wd.SolverBody> sb, wd.SolveSettings s) {
+    for (unsigned long i = 0; i < js.Length(); i++) {
+        wd.SolverBody A = sb[js[i].a as unsigned long]
+        wd.SolverBody B = sb[js[i].b as unsigned long]
+        if (!A.dynamic && !B.dynamic) { continue }
+        PositionOne(js[i], w.joints[wd.Ix(js[i].id)].def, ref A, ref B, s)
+        sb[js[i].a as unsigned long] = A
+        sb[js[i].b as unsigned long] = B
+    }
+}
+
+// The reported force and torque, the break test, and the impulses back into the joints.
+public function Finish(ref wd.World w, ref List<JointSolver> js, wd.SolveSettings s) {
+    float invDt = 1.0 / s.dt
+    for (unsigned long i = 0; i < js.Length(); i++) {
+        ref JointSolver j = js.At(i)
+        ref wd.JointData jd = w.joints.At(wd.Ix(j.id))
+        v3.Vec3 F = V0()
+        v3.Vec3 T = V0()
+        if (j.point) { F += j.pointAcc }
+        for r in 0..j.rowCount {
+            JointRow row = j.rows[r]
+            if (row.angular) {
+                T += row.angB * j.acc[row.acc]
+            } else {
+                F += row.lin * j.acc[row.acc]
+            }
+        }
+        jd.imp = j.acc
+        jd.linImpulse = j.pointAcc
+        jd.lastForce = F * invDt
+        jd.lastTorque = T * invDt
+        if (pm.Len(jd.lastForce) > jd.def.breakForce || pm.Len(jd.lastTorque) > jd.def.breakTorque) { jd.broken = true }
+    }
+}

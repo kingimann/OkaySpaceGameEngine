@@ -7481,6 +7481,97 @@ Goldsmith and Salmon (1987); Bittner, Hapala and Havran (2015); Kopta et al. (20
 et al., "Computational Geometry"; D. Gregorius (GDC 2015). No other engine's code (Box2D, Bullet, Jolt, PhysX) was read.
 Our own code. Possible IP conflicts: none found.
 
+### 95.2 Part 2: the world, its island solver and its joints (2026-12-07)
+
+The rest of the core: `Core/World.cpp`, `Core/Solver.cpp`, `Core/Joint.cpp` and the state they share
+(`WorldInternal.hpp`), 2,135 C++ lines, ported and compared; not switched on in the engine. Five more modules in
+`okayscript/engine/physics/` (they import part 1, nothing is copied):
+
+- **`world_data.okay`**: the world's state as plain structs, as the scene port did for GameObject (note 93). A body,
+  a collider, a contact pair and a joint are each one struct of numbers with no list inside: the C++'s BodyData keeps
+  its collider and joint lists inline; here they are the World's `links`, one per body slot. The structs a caller fills
+  or reads (BodyDef, JointAxis, JointDef, ContactPair, ContactEvent) have the C++'s layouts (88, 36, 424, 336 and 48
+  bytes), so `world_c.okay` takes and gives them by pointer and the test reads them in place. A joint's accumulated
+  impulses are one `float[32]` with named entries (the C++'s twelve fields). A collider's shape is a heap Shape the world
+  owns, a handle as in `shape_c.okay` (see gap 2 below).
+- **`joint.okay`** (all of Joint.cpp): a row names its accumulated impulse by its index in the joint's impulse array
+  (the C++ keeps a `float*` into JointData), and a JointSolver carries a copy of that array, read when the island is set
+  up and written back in JointsFinish; the C++'s lambdas (moveLin, turn, pushAlong, addPivot) are functions.
+- **`solver.okay`** (all of Solver.cpp): a contact point keeps a copy of its pair's impulses (the C++ keeps a pointer
+  into the ContactPair), written back at the end. Each contact and joint is in exactly one island and nothing reads them
+  in between, so both copies give the same bits.
+- **`world.okay`** (World.cpp): ids with generations, bodies, colliders, joints and their setters, SetupJoint,
+  UpdateMass, and the whole Step: the boxes stretched over this step's motion, new pairs from the tree, the sorted
+  contact list, the narrow phase with speculative margins and warm-start matching, begin and end events, waking through
+  contacts and joints, the late narrow phase, islands by union-find, kinematic motion, the solve, sleeping, the
+  non-finite guard and the tree moves; Advance, InterpolatedTransform and JointAngles. Not ported (callbacks, timing or
+  queries, not the simulation): SetParallelFor (islands are solved one after another, which the C++ promises gives the
+  same bits), shouldCollide, contactEnabled and combineMaterials (unset, as in a world that does not set them), the
+  stats' timings, ForEachTouching, GetManifold, Overlap and StateHash.
+- **`world_c.okay`**: 38 functions `okay_phys_world_*` (a world is a handle).
+- `pmath.okay` gets `ToRotationVector` (okay.math's Atan2).
+
+**Results.** `tests/okayscript_compare/interop/physics_world_compare.cpp` builds 400 random worlds on both sides by the
+same calls (random settings: iterations, warm starting, cone or pyramid friction, block solver, sleeping, continuous
+margins, still pairs, speed caps; a ground that is a tilted plane, a box or a height grid; 3 to 28 bodies, dynamic,
+kinematic and static, of every convex kind, some with two colliders, sensors, contact offsets, materials, locks,
+bullets, set masses; joints of all seven types with random limits, motors, springs, drives, cones, ropes, rods and
+springs, break forces; no-collide pairs) and steps them 60 to 240 frames with random actions between steps (forces,
+impulses, velocities, teleports, wake and sleep, type and mass changes, bodies, colliders and joints removed and added,
+joint edits, materials, sensors, locks, Advance with a frame time). After every step every body slot, every joint slot
+(impulses, force, torque, broken), every contact pair (points, impulses, materials, flags), the events and the counts
+must be the same bits, and now and then the joint angles and interpolated poses. Result: 400 worlds, 60,074 steps,
+9,905 actions, 969,624 body states, 250,626 joint states (62,409 broken), 946,024 contact pairs, 695,916 points
+(513,897 warm-started), 22,907 events, 551,793 islands: 0 differences. Run as linux-x64 objects (default level and
+`--release`), as a shared library and as windows-x64 code through the stand-ins. Not run: a real Windows or ARM64 machine.
+
+**atan2, cos and sin.** The first run computed the C++'s atan2 in double and rounded once: 395 of 400 worlds were the
+same bits, 5 parted (a few units in the last place) after 41 to 93 frames. okay.math's float Atan2 is a series in
+double, about 1e-11 from the true value, then rounded: it can round differently from a correctly rounded atan2, and a
+world is chaotic, so one unit grows. As `animation_compare` does, the test now gives the C++ okay.math's own atan2,
+cos and sin (`physics_world_compare.okay` exports them); then every float operation is the same. With the C library's
+(`-DOKAY_TEST_LIBM`), 378 of 400 worlds part, most in the first step (not traced further; the shapes' cosf, sinf and atan2f
+run before any joint, so part 1's "decided nothing" held only for the shape tests' inputs): so a
+switch to the port must move the engine's C++ to okay.math's functions too, or accept that the two are only alike.
+
+**Planted bugs.** 12 one-line changes to the port, each run against the 400 worlds (the first input set, before each
+random value got its own statement): 7 caught (the block solver's
+regularisation, the warm-start match `<` made `<=`, the bullet margin, the angular correction cap, the sleep time `>=`
+made `>`, the moved-flag reset, the cone's smallest span: 1 to 346 worlds part). The 5 missed all move an exact float
+equality that random worlds do not reach: a closing speed exactly at the restitution threshold, an angle exactly pi in
+Wrap, a closing distance exactly equal to the gap in the waking test, a sliding speed exactly at the still-grip speed,
+and a drive with exactly zero stiffness and zero damping (the test gives a zero stiffness one time in ten but almost
+never a zero damping with it).
+
+**Speed** (120 steps of a scene, one call per step through the C boundary, a loaded 4-core machine): a pile of 100
+bodies 6.9-8.1x the C++'s time, 250 bodies 8.1-9.8x, a chain of 60 ball joints 6.1-7.5x at the default level; with
+`--release` 5.4-5.6x, 4.4-5.8x and 2.5-3.7x (two runs each; the machine was shared with other builds). Slower than part 1's kernels because the port copies: two solver bodies out of their list and
+back for every contact and joint in every iteration (gap 2), a 1.6 KB JointSolver read through a `ref` but its rows
+copied, whole contact pairs (336 bytes) copied in and out of the narrow phase. Until the language closes gap 2 the port
+is a proof of the same results, not a replacement.
+
+**Language gaps found.**
+1. *Fixed:* a `ref` local outlived its block in the checker: after `for .. { ref Item b = w.items.At(0) .. }`, lending
+   `w` in a later loop was refused (OS2059 "`b` moves out here inside a loop"). Check.cpp's loop rule now skips a name
+   that points into a variable once its block has ended; `run/ref_local_scope_loop.okay` and
+   `bad/ref_local_loop_lend.okay` (still refused while the `ref` is in scope); the wiki's ref-locals section says so.
+2. *Open:* two places in one value cannot be lent at once: `Apply(ref sb.At(a), ref sb.At(b))` and
+   `Basis(c.n, ref c.t1, ref c.t2)` are OS2049 (the whole list, the whole struct is lent). Field-level and
+   element-level borrows (with a run-time check that a != b for elements) would remove the copies above. Here: locals,
+   copy-out and write-back, and shapes behind handles so Collide can take two of them by `ref`.
+3. *Open:* a module alias and a parameter share one name space: a parameter `dt` hides `import ... as dt` (OS2010
+   "float has no method FatAabb"); the tree is imported as `bvh` in world.okay.
+4. Still open from part 1: no type alias; a `ref` into a list across a change to another field of the same struct.
+
+**Not done.** The callbacks, the parallel island solve, Overlap, GetManifold, ForEachTouching and StateHash (above);
+the 2D shapes, `TriMesh.cpp`, `MeshCollider3D.cpp`; running any of it in the engine (Physics3D's C++ still owns the
+world); a real Windows and ARM64 run; the speed (gap 2 first).
+
+**Written from** our own C++ (`engine/src/Physics/Core/World.cpp`, `Solver.cpp`, `Joint.cpp`, `WorldInternal.hpp`),
+itself written from E. Catto's papers and GDC talks (2005, 2006, 2009, 2011, 2013: sequential impulses, soft
+constraints, speculative contacts), K. Erleben's thesis (2004: islands, sleeping, the position pass), D. Baraff's
+SIGGRAPH notes (2001), F. S. Grassia (1998, the exponential map) and K. Murty (1988, small LCPs). No other engine's
+code (Box2D, Bullet, Jolt, PhysX) was read. Possible IP conflicts: none found.
 ## 96. Threads in objects for C and C++ programs (2026-12-07)
 
 Until now an object for a C or C++ program (`--emit obj`, `--shared-runtime`, `--emit runtime`) refused `spawn`,
@@ -7606,3 +7697,61 @@ Format specification (the .tls section, the TLS directory, IMAGE_REL_AMD64_SECRE
 (ThreadLocalStoragePointer at gs:0x58), POSIX `pthread_create` and `pthread_detach`, the Linux futex(2) and mmap(2)
 pages, the Intel SDM vol. 2 encodings. Our own code; no code from GCC, LLVM, glibc, musl, MinGW's runtime or any other
 project. **Possible IP conflicts:** none found.
+
+## 97. OkayInput port: gestures, pad remapping and timing (2026-12-07)
+
+The first step of the OkayInput row (`docs/status/okayscript_migration.md`): parts of `okayinput/` that read no device
+and call no OS, ported and compared with the C++; not switched on in `okay_input`. Three modules in
+`okayscript/engine/okayinput/`, each with a `*_c.okay` C interface (an `export "C"` list of small local wrappers: a list
+may only name its own module's functions, OS2180):
+
+- **`gestures.okay`** (`engine.okayinput.gestures`): all of `GestureRecognizer.cpp` (tap, double tap, long press, swipe
+  and its direction, pinch, two-finger rotate; the eight-finger cap, the setting fallbacks, the double-precision times
+  and their float casts in the C++'s order), the name side of `Gestures.cpp` (`Fold`, `NameIndex`, `NameKey`,
+  `NameLabel`, `Matches`) and `TouchMath.hpp` (`FlingTrack`, `FlingStep`, `TouchTargetReach`). The recogniser is a
+  handle for C; an event's direction name is a number (none, up, down, left, right).
+- **`pad_remap.okay`**: Input's stick and trigger model (`Input::ProcessStick`, `ProcessTrigger` with `Ramp`, `Curve`,
+  `Clamp01` of `Input.cpp`) and a remapping block applied to a frame (`PadRemap.cpp`: `RemapControls`,
+  `ProcessRemapped`, `ProcessWithOutputs` with its layers, keys and mouse buttons, stick keys and stick mouse;
+  `PadRemapEntry::HasOutputs`; `PadPointer::Apply`). A block crosses as plain structs (`Entry`, `Layer`: the
+  processing fields without the device line and names, C layout); the C++ keeps the file format, the device match and
+  the active profiles.
+- **`timing.okay`**: `InputBuffer` and `CoyoteTime` (`InputBuffer.hpp`), on the caller's state structs.
+
+**Floats.** Three C library calls in the C++: `atan2f` (the twist angle), `expf` (the fling's slowing) and `powf` (the
+response curve). okay.math's float versions are correctly rounded; glibc's are sometimes one unit in the last place off
+(first run: 11 of 60,000 curve calls, 17 of 40,000 fling steps, and twists that drifted by it in 10,002 of 119,707
+recogniser calls). The tests therefore compute those three on the C++ side in double and round once, on every platform
+(what physics_collide_compare does on Windows); the engine's C++ with the C library's float functions can differ from
+the port in that last bit. A NaN made from two infinities in `FlingTrack` comes out with the other sign bit (the C++
+`ffc00000`, the port `7fc00000`); the fling check takes any NaN as equal to any NaN there.
+
+**Results** (`tests/okayscript_compare/interop/okayinput_gestures_compare.cpp`, `okayinput_pad_remap_compare.cpp`,
+`okayinput_timing_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`): 119,943 recogniser calls over 3,000
+random touch streams (14,266 gestures: 1,533 taps, 418 double taps, 1,644 long presses, 1,760 swipes, 4,599 pinches,
+4,312 rotates; exact edge times, up to ten fingers, cancels, drops, resets, odd settings), 20,408 gesture names, 40,000
+finger-maths cases; 60,000 stick and trigger calls, 120,000 frames through random blocks (39,736 with outputs, 20,080
+in a layer), 60,000 pointer frames; 360,000 buffer and coyote calls. 0 differences, every float the same bits. Run as
+linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; the linux-arm64 objects build.
+
+**Planted bugs.** 8 one-line changes (`<=` made `<`, a separator dropped from the name fold, the finger cap, the
+double-tap gap, "past half", the layer number, a stick-key threshold, the stall cap): 7 caught. The one missed is
+equivalent (`dt > 0.25` made `>=`: at exactly 0.25 both give the same step). The first version of the tests missed the
+`<=` edges; exact setting times and exact half pulls were added to the inputs and they are caught now.
+
+**Speed** (default level, each call through the C boundary against the C++): a gesture sample 3.9x the C++ time, a
+remapped frame 2.5x. Not tuned.
+
+**Language gaps found.** None blocked the port. (1) An `export "C"` list names only its own module's functions, so each
+`*_c.okay` has one-line wrappers. (2) A struct field with no starting value must be named in every literal (OS2010), so
+the recogniser's state fields all carry starting values.
+
+**Not done.** `ActionSet` and `InputActions` (bindings and action evaluation, about 1,950 lines of C++ with string
+keys), the remap file (`ParsePadRemap`, `WritePadRemap`), `PadProfiles`, `RemapModel`, `ControllerMapping`, the
+recorder's encoding (`InputRecorder.cpp`), `VirtualOutput`'s pure logic; then switches in `okay_input` as the engine's
+Input row has. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`okayinput/src/GestureRecognizer.cpp`, `Gestures.cpp`, `Input.cpp`, `PadRemap.cpp`,
+`okayinput/include/okay/Input/TouchMath.hpp`, `InputBuffer.hpp`), itself written from plain physics (exponential decay)
+and the platforms' public touch-target guidance named in `TouchMath.hpp`. Our own code; no other project's code.
+**Possible IP conflicts:** none found.

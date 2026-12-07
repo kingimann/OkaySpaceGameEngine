@@ -1,0 +1,52 @@
+module engine.okayinput.timing
+
+// OkayInput's two gameplay timing helpers in OkayScript (okayinput/include/okay/Input/InputBuffer.hpp: InputBuffer and
+// CoyoteTime; docs/status/okayscript_migration.md, row "OkayInput"; design note 97 of
+// docs/scripting/okayscript_systems_design.md): a press remembered for a moment ("jump pressed just before landing"),
+// and "can jump" kept for a moment after walking off a ledge. No clock of their own: the game passes the frame time.
+// tests/okayscript_compare/interop/okayinput_timing_compare.cpp checks both give the same answers and times, bit for
+// bit. Written from our own C++ (the header named above); no outside source. Our own code.
+
+// InputBuffer's state (the C++ fields in their order: since, has).
+public struct Buffer {
+    public float since
+    public bool has
+}
+
+public function BufferPress(ref Buffer b) {
+    b.since = 0.0
+    b.has = true
+}
+public function BufferUpdate(ref Buffer b, float dt) {
+    if (b.has) { b.since = b.since + dt }
+}
+// A press happened within `window` seconds and has not been used.
+public function BufferPending(Buffer b, float window) -> bool { return b.has && b.since <= window }
+// Use the press: true once per press.
+public function BufferConsume(ref Buffer b, float window) -> bool {
+    if (!BufferPending(b, window)) { return false }
+    b.has = false
+    return true
+}
+public function BufferClear(ref Buffer b) { b.has = false }
+
+// CoyoteTime's state (off, used, grounded).
+public struct Coyote {
+    public float off
+    public bool used
+    public bool grounded = true
+}
+
+public function CoyoteUpdate(ref Coyote c, bool grounded, float dt) {
+    if (grounded) {
+        c.off = 0.0
+        c.used = false
+        c.grounded = true
+    } else {
+        c.grounded = false
+        c.off = c.off + dt
+    }
+}
+// Grounded, or off the ground for no longer than `window` seconds and not used since.
+public function CoyoteCanUse(Coyote c, float window) -> bool { return c.grounded || (!c.used && c.off <= window) }
+public function CoyoteUse(ref Coyote c) { c.used = true }

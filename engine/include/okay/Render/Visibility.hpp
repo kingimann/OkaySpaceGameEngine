@@ -51,6 +51,9 @@ struct Frame {
     /// every GPU renderer's shadow pass uses (GLRenderer, OkayRenderer); `mrOut` receives the MeshRenderer.
     const Mesh* ShadowCaster(const GameObject* go, const GameObject* ignore, const Frustum& lightFr,
                              const MeshRenderer** mrOut = nullptr) const;
+    /// ShadowCaster without the light's frustum test: the mesh `go` casts into any shadow view (a GPU pass tests the
+    /// frusta itself, OkayRenderer's culling of the sun's casters).
+    const Mesh* ShadowCasterAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut = nullptr) const;
     /// False when this camera should not draw the object (mask, frustum, occlusion, LOD).
     bool Visible(const GameObject* go) const;
     /// LOD (or display) mesh for a visible object. Null when not visible.
@@ -62,6 +65,11 @@ struct Frame {
 inline float& RenderViewFovY() { static float v = 60.0f; return v; }
 
 inline bool& OcclusionCullingEnabled() { static bool on = true; return on; }
+/// How many LOD levels coarser than the camera's a shadow caster with an LOD Group draws (clamped to its last level;
+/// 0: the camera's own level). A shadow is a dark area with soft edges: the coarser mesh changes it little and the
+/// shadow passes draw every caster once per cascade and tile (docs/rendering/okay_renderer.md, stage 4 part 4). A caster
+/// the camera's frustum dropped (no level chosen this frame) counts as level 0.
+inline int& ShadowLodBias() { static int levels = 1; return levels; }
 inline bool& StaticBatchingEnabled() { static bool on = true; return on; }
 inline bool& DynamicBatchingEnabled() { static bool on = true; return on; }
 

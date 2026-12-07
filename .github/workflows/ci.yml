@@ -12,6 +12,8 @@ on:
   # Manual run on a branch: lets the MSVC job (skipped on pull requests) be run on demand to read real MSVC errors.
   # With pr_check_only, only the jobs a pull request runs are run (the Windows cross-compile), to time or test that check
   # on a branch without starting the whole suite.
+  # pr_check_only plus okayrenderer_warp runs the cross-compile and then "OkayRenderer on Windows (WARP)" only: the
+  # renderer's Direct3D check on a branch before merging, in about the time of a PR check.
   workflow_dispatch:
     inputs:
       pr_check_only:
@@ -30,6 +32,10 @@ on:
         description: "Oldest Android app build still supported (empty = keep the listed one)"
         type: string
         default: ""
+      okayrenderer_warp:
+        description: "With pr_check_only: also run OkayRenderer on Windows (WARP) after the cross-compile (try a renderer branch before merging)"
+        type: boolean
+        default: false
 
 # A new push cancels the older run of the same PR, or the older run of main, so stale runs don't hold the runners
 # (2026-11-23: seven old runs of main, about 110 jobs, were queued in front of every PR). The nightly run has its own group.
@@ -733,11 +739,13 @@ jobs:
             -DCMAKE_FIND_ROOT_PATH="/usr/x86_64-w64-mingw32" \
             -DOKAY_SODIUM_PREFIX="$OKAY_SODIUM_MINGW_PREFIX"
           cmake --build build-win-tests -j --target test_vs_acceptance test_vs_debug test_game_fiber \
-            test_polymesh test_mesh_asset test_poly_ops test_project_context_model
+            test_polymesh test_mesh_asset test_poly_ops test_okay_renderer test_okay_renderer_gl \
+            test_project_context_model
           mkdir -p win-tests
           cp build-win-tests/tests/test_vs_acceptance.exe build-win-tests/tests/test_vs_debug.exe \
              build-win-tests/tests/test_game_fiber.exe build-win-tests/tests/test_polymesh.exe \
              build-win-tests/tests/test_mesh_asset.exe build-win-tests/tests/test_poly_ops.exe \
+             build-win-tests/tests/test_okay_renderer.exe build-win-tests/tests/test_okay_renderer_gl.exe \
              build-win-tests/tests/test_project_context_model.exe win-tests/
 
       # How well the compiler cache worked and which files took longest (read these to find what slows the job).
@@ -801,6 +809,88 @@ jobs:
       - name: Export a game and check its visual scripts
         shell: pwsh
         run: ./tests/export/verify.ps1 -Editor winbuild/build-win-dist/Tools/OkayEngine.exe -Work "$env:RUNNER_TEMP/export"
+
+  # OkayRenderer on real Windows with WARP, Microsoft's software Direct3D (part of Windows; the runners have no GPU):
+  # docs/rendering/okay_renderer.md, "Deleting the old backends" item 3. With OKAY_RENDERER_ADAPTER=warp the device starts
+  # on DXGI's software adapter and refuses any other. Runs the MinGW programs the job above built:
+  #   * test_okay_renderer (headless: the backend choice, the shader container, the C interface);
+  #   * test_okay_renderer_gl with OKAY_RENDERER_TEST_BACKEND=d3d11: its pixel checks (the box scene against the software
+  #     renderer, lights, the sun's shadow, pictures, the post chain, MSAA, particles, local shadows, area lights, shading
+  #     modes, a custom .okayshader, statistics) on Direct3D 11; the old GL renderer's comparisons are skipped (no GL here);
+  #   * okay-render-bench on all nine scenes, every picture "close" to tests/render_bench/baseline/gl
+  #     (tools/render_bench/check_backend.py; the run must name Direct3D 11: a software fallback fails).
+  # Direct3D 12 on WARP runs the same steps, continue-on-error until it has been seen green (never run before).
+  # No compiling here (the MinGW build comes from windows-cross and its compiler cache), so a run takes a few minutes.
+  windows-okayrenderer:
+    # Full suite (nightly, on main, any dispatch), or alone after the cross-compile: dispatch on a branch with
+    # pr_check_only and okayrenderer_warp. Not on pull requests (they run the cross-compile only, CLAUDE.md rule 6).
+    if: github.event_name != 'pull_request' && (!inputs.pr_check_only || inputs.okayrenderer_warp)
+    name: OkayRenderer on Windows (WARP)
+    needs: windows-cross
+    runs-on: windows-latest
+    timeout-minutes: 45   # two bench runs at the GL baseline's 5 + 60 frames per scene on a CPU rasterizer (about 2-3 minutes each on Mesa here)
+    env:
+      OKAY_RENDERER_ADAPTER: warp
+      OKAY_EXAMPLES_DIR: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download Windows build
+        uses: actions/download-artifact@v6
+        with:
+          name: windows-ci-build
+          path: winbuild
+
+      - name: OkayRenderer headless test
+        shell: pwsh
+        run: |
+          & "winbuild/win-tests/test_okay_renderer.exe"
+          if ($LASTEXITCODE -ne 0) { throw "test_okay_renderer failed ($LASTEXITCODE)" }
+
+      - name: OkayRenderer pixel checks on Direct3D 11 (WARP)
+        shell: pwsh
+        env:
+          OKAY_RENDERER_TEST_BACKEND: d3d11
+        run: |
+          & "winbuild/win-tests/test_okay_renderer_gl.exe"
+          if ($LASTEXITCODE -ne 0) { throw "test_okay_renderer_gl on Direct3D 11 failed ($LASTEXITCODE)" }
+
+      - name: Bench on Direct3D 11 (WARP) against the GL baseline
+        shell: pwsh
+        env:
+          OKAY_RENDERER: d3d11
+        run: |
+          python tools/render_bench/check_backend.py --bench winbuild/build-win-dist/Tools/okay-render-bench.exe --expect "Direct3D 11" --baseline tests/render_bench/baseline/gl --out "$env:RUNNER_TEMP/bench-d3d11"
+          if ($LASTEXITCODE -ne 0) { throw "the Direct3D 11 bench check failed" }
+
+      - name: OkayRenderer pixel checks on Direct3D 12 (WARP, not required yet)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          OKAY_RENDERER_TEST_BACKEND: d3d12
+        run: |
+          & "winbuild/win-tests/test_okay_renderer_gl.exe"
+          if ($LASTEXITCODE -ne 0) { throw "test_okay_renderer_gl on Direct3D 12 failed ($LASTEXITCODE)" }
+
+      - name: Bench on Direct3D 12 (WARP, not required yet)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          OKAY_RENDERER: d3d12
+        run: |
+          python tools/render_bench/check_backend.py --bench winbuild/build-win-dist/Tools/okay-render-bench.exe --expect "Direct3D 12" --baseline tests/render_bench/baseline/gl --out "$env:RUNNER_TEMP/bench-d3d12"
+          if ($LASTEXITCODE -ne 0) { throw "the Direct3D 12 bench check failed" }
+
+      - name: Upload the bench pictures and diffs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: okayrenderer-windows-warp
+          path: |
+            ${{ runner.temp }}/bench-d3d11/
+            ${{ runner.temp }}/bench-d3d12/
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Real Windows process restart: the test holds a named mutex and a file lock
   # (the same kind of single-instance lock the launcher uses), exits, and the

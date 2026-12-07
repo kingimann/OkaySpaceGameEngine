@@ -195,7 +195,10 @@ private:
 // =====================================================================================
 // Program-only kinds (CompileProgram): Attribute (vertex input), Varying, Uniform (an engine value, maybe an array),
 // StageIn (fragcoord), StageOut (clip, color), Define (a read-only float with a fixed value).
-enum class SymKind : std::uint8_t { Input, Output, Property, Texture, Local, LoopVar, Attribute, Varying, Uniform, StageIn, StageOut, Define };
+// Compute programs: Buffer (vec4 elements; index = its place among the buffers, `access` its access), Indirect (draw
+// commands), ComputeIn (globalId).
+enum class SymKind : std::uint8_t { Input, Output, Property, Texture, Local, LoopVar, Attribute, Varying, Uniform, StageIn, StageOut, Define,
+                                    Buffer, Indirect, ComputeIn };
 struct Symbol {
     std::string name;
     SymKind kind = SymKind::Local;
@@ -208,6 +211,7 @@ struct Symbol {
     float value = 0.0f; // Define
     bool predefined = false;   // Uniform: one of bgfx's own
     bool fromSurface = false;  // declared by a surface spliced into a program
+    std::uint8_t access = 0;   // Buffer: 0 read, 1 write, 2 readwrite (ProgramBuffer::Access)
 };
 
 // Fixed inputs and outputs, in CPU slot order.
@@ -238,6 +242,8 @@ enum class Bi : std::uint8_t {
     Length, Distance, Dot, Luminance,
     Cross, Noise, Hash, Sample,
     SampleLod,   // programs only: sampleLevel(texture, uv, lod)
+    SampleCmp,   // programs only: sampleCompare(compare texture, uv, depth), the hardware depth compare (0..1)
+    AddInstance, // compute only: addInstance(indirect, command): one more instance in a draw command, atomically; the old count
 };
 struct BiInfo { const char* name; Bi id; int args; };
 const BiInfo kBuiltins[] = {
@@ -251,7 +257,7 @@ const BiInfo kBuiltins[] = {
     {"clamp", Bi::Clamp, 3}, {"mix", Bi::Mix, 3}, {"smoothstep", Bi::Smoothstep, 3},
     {"length", Bi::Length, 1}, {"distance", Bi::Distance, 2}, {"dot", Bi::Dot, 2}, {"luminance", Bi::Luminance, 1},
     {"cross", Bi::Cross, 2}, {"noise", Bi::Noise, 1}, {"hash", Bi::Hash, 1}, {"sample", Bi::Sample, 2},
-    {"sampleLevel", Bi::SampleLod, 3},
+    {"sampleLevel", Bi::SampleLod, 3}, {"sampleCompare", Bi::SampleCmp, 3},
 };
 const BiInfo* FindBuiltin(const std::string& n) {
     for (const BiInfo& b : kBuiltins) if (n == b.name) return &b;
@@ -259,7 +265,8 @@ const BiInfo* FindBuiltin(const std::string& n) {
 }
 
 // Index: element of a uniform array (sym = the array, kids[0] = a Num or a loop-variable Var).
-enum class NK : std::uint8_t { Num, Bool, Var, Neg, Not, Bin, Cond, Call, Ctor, Swz, Index };
+// BufLoad: an element of a compute buffer (sym = the buffer, kids[0] = the float index).
+enum class NK : std::uint8_t { Num, Bool, Var, Neg, Not, Bin, Cond, Call, Ctor, Swz, Index, BufLoad };
 struct Node {
     NK k = NK::Num;
     Type t = Type::Void;
@@ -275,7 +282,9 @@ struct Node {
     Type promote = Type::Void;    // calls: generic type every numeric argument is widened to
 };
 
-enum class SK : std::uint8_t { Decl, Assign, If, For, Block, Discard };
+// BufStore: buffer[a] = expr (sym = the buffer). DrawCmd: a draw command into an indirect buffer (sym; list = the
+// float arguments after the buffer: slot, then counts; op "indexed" or "plain").
+enum class SK : std::uint8_t { Decl, Assign, If, For, Block, Discard, BufStore, DrawCmd };
 struct Stmt {
     SK k = SK::Block;
     int line = 0, col = 0;
@@ -342,8 +351,11 @@ public:
 
     // ---- programs (CompileProgram) ----
     int vbody = -1, fbody = -1;          // the vertex and fragment blocks
+    int cbody = -1;                      // a compute program's block
+    int localSize[3] = {1, 1, 1};
     std::vector<int> attrSyms, varySyms, uniformSyms;   // declared (uniforms: bgfx's own first, then the file's)
-    std::vector<int> used[3];            // symbols each stage reads or writes (index 1 vertex, 2 fragment), first use order
+    std::vector<int> bufSyms;            // compute buffers and indirect buffers, in declaration order
+    std::vector<int> used[4];            // symbols each stage reads or writes (index 1 vertex, 2 fragment, 3 compute), first use order
     bool writesColor = false, writesClip = false, hasSurface = false, surfaceUnlit = false, surfaceWritesAlpha = false;
 
     /// The whole program: `surf` is the surface to splice at `surface;` (null: none), `defines` the read-only names.
@@ -364,6 +376,7 @@ public:
         AddSym("clip", SymKind::StageOut, Type::Vec4, 0);
         AddSym("color", SymKind::StageOut, Type::Vec4, 1);
         AddSym("fragcoord", SymKind::StageIn, Type::Vec4, 0);
+        AddSym("globalId", SymKind::ComputeIn, Type::Vec3, 0);
         const Token& at0 = Peek();
         auto define = [&](const std::string& n, float v) {
             bool okName = !n.empty() && n.size() <= 64 && (std::isalpha((unsigned char)n[0]) || n[0] == '_');
@@ -480,6 +493,43 @@ public:
                 const int u = AddSym(n.text, SymKind::Uniform, ty, (int)uniformSyms.size());
                 syms[(std::size_t)u].arrayLen = len;
                 uniformSyms.push_back(u);
+            } else if (IsWord("buffer") || IsWord("indirect")) {
+                // buffer <name> read|write|readwrite;   indirect <name>;   (compute programs)
+                const bool ind = t.text == "indirect";
+                Next();
+                const Token& n = Expect(Tk::Ident, ind ? "an indirect buffer name" : "a buffer name");
+                CheckNewName(n);
+                std::uint8_t acc = 1;
+                if (!ind) {
+                    const Token& a = Expect(Tk::Ident, "read, write or readwrite after the buffer name");
+                    if (a.text == "read") acc = 0;
+                    else if (a.text == "write") acc = 1;
+                    else if (a.text == "readwrite") acc = 2;
+                    else Error(a, "a buffer is read, write or readwrite, not '" + a.text + "'");
+                }
+                ExpectP(";", ind ? "after the indirect buffer" : "after the buffer");
+                if ((int)(m_out.textures.size() + bufSyms.size()) >= kMaxProgramTextures)
+                    Error(n, "too many textures and buffers together (at most " + std::to_string(kMaxProgramTextures) + ")");
+                const int b = AddSym(n.text, ind ? SymKind::Indirect : SymKind::Buffer, Type::Vec4, (int)bufSyms.size());
+                syms[(std::size_t)b].access = acc;
+                bufSyms.push_back(b);
+            } else if (IsWord("compute")) {
+                if (cbody >= 0) Error(t, "only one compute block is allowed");
+                Next();
+                ExpectP("(", "after compute (the workgroup size: compute(64) or compute(8, 8, 1))");
+                for (int k = 0; k < 3; ++k) {
+                    if (k > 0 && !IsP(",")) break;
+                    if (k > 0) Next();
+                    const Token& nt = Expect(Tk::Number, "a workgroup size");
+                    if (nt.num != std::floor(nt.num) || nt.num < 1 || nt.num > 1024) Error(nt, "a workgroup size is a whole number from 1 to 1024");
+                    localSize[k] = (int)nt.num;
+                }
+                ExpectP(")", "after the workgroup size");
+                if ((long)localSize[0] * localSize[1] * localSize[2] > 1024) Error(t, "a workgroup has at most 1024 invocations (x * y * z)");
+                if (!IsP("{")) Error(Peek(), "expected '{' after compute(...)");
+                m_stage = 3;
+                cbody = ParseBlock();
+                m_stage = 0;
             } else if (IsWord("vertex") || IsWord("fragment")) {
                 const bool vert = t.text == "vertex";
                 if ((vert ? vbody : fbody) >= 0) Error(t, std::string("only one ") + t.text + " block is allowed");
@@ -492,10 +542,16 @@ public:
             } else if (IsWord("surface") || IsWord("mode")) {
                 Error(t, "'" + t.text + "' belongs in a surface file; a program splices a surface with the statement surface;");
             } else {
-                Error(t, "expected shader, program, property, texture, attribute, varying, uniform, vertex or fragment, found " + Describe(t));
+                Error(t, "expected shader, program, property, texture, attribute, varying, uniform, buffer, indirect, vertex, fragment or compute, found " + Describe(t));
             }
         }
         if (!sawProgram) Error(at0, "a program file says 'program;' (a file without it is a surface)");
+        if (cbody >= 0) {
+            if (vbody >= 0 || fbody >= 0) Error(Peek(), "a compute program has no vertex or fragment block");
+            if (!attrSyms.empty() || !varySyms.empty()) Error(Peek(), "a compute program has no attributes or varyings");
+            return;
+        }
+        if (!bufSyms.empty()) Error(Peek(), "buffers belong to a compute program (compute(...) { })");
         if (vbody < 0) Error(Peek(), "the program has no vertex block");
         if (fbody < 0) Error(Peek(), "the program has no fragment block");
         if (!writesClip) Error(Peek(), "the vertex block never writes clip (the clip-space position)");
@@ -509,7 +565,7 @@ private:
     int m_scope = 0;
     long m_loopProduct = 1;
     bool m_program = false;
-    int m_stage = 0;                          // programs: 1 inside vertex { }, 2 inside fragment { }
+    int m_stage = 0;                          // programs: 1 inside vertex { }, 2 inside fragment { }, 3 inside compute { }
     bool m_inSurface = false;                 // parsing the spliced surface's text
     const std::vector<Token>* m_surf = nullptr;
     std::size_t m_surfBody = SIZE_MAX;        // where the surface's block starts in m_surf
@@ -528,7 +584,15 @@ private:
         CheckNewName(n);
         if ((int)m_out.textures.size() >= maxTextures) Error(n, "too many textures (at most " + std::to_string(maxTextures) + ")");
         TextureSlot ts; ts.name = n.text;
-        if (IsP("=")) { Next(); ts.defaultPath = Expect(Tk::String, "a quoted picture path").text; }
+        if (IsWord("compare")) {   // a depth texture read with the hardware depth compare (sampleCompare), programs only
+            if (!m_program) Error(Peek(), "a compare texture is only in programs");
+            Next();
+            ts.compare = true;
+        } else if (IsWord("cube")) {   // a cube texture read with a direction (sample / sampleLevel with a vec3), programs only
+            if (!m_program) Error(Peek(), "a cube texture is only in programs");
+            Next();
+            ts.cube = true;
+        } else if (IsP("=")) { Next(); ts.defaultPath = Expect(Tk::String, "a quoted picture path").text; }
         ExpectP(";", "after the texture");
         AddSym(n.text, SymKind::Texture, Type::Texture, (int)m_out.textures.size());
         m_out.textures.push_back(ts);
@@ -734,10 +798,42 @@ private:
                 m_t = save; m_p = saveP; m_inSurface = false;
                 return b;
             }
+            if (t.text == "drawIndexedIndirect" || t.text == "drawIndirect") return ParseDrawCmd();
             if (IsTypeWord(t.text)) return ParseDecl();
             return ParseAssign();
         }
         Error(t, "expected a statement, found " + Describe(t));
+    }
+
+    // drawIndexedIndirect(buf, slot, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+    // drawIndirect(buf, slot, vertexCount, instanceCount, firstVertex, firstInstance);   (compute programs)
+    int ParseDrawCmd() {
+        const Token& t = Next();
+        const bool indexed = t.text == "drawIndexedIndirect";
+        if (!m_program || m_stage != 3) Error(t, t.text + " is only in a compute program's compute block");
+        ExpectP("(", "after the draw command's name");
+        const Token& bn = Expect(Tk::Ident, "an indirect buffer");
+        const int b = Lookup(bn.text);
+        if (b < 0 || syms[(std::size_t)b].kind != SymKind::Indirect) Error(bn, "'" + bn.text + "' is not an indirect buffer (indirect " + bn.text + ";)");
+        Use(b);
+        const int id = NewStmt(SK::DrawCmd, t);
+        stmts[(std::size_t)id].sym = b;
+        stmts[(std::size_t)id].op = indexed ? "indexed" : "plain";
+        const int want = indexed ? 6 : 5;
+        std::vector<int> args;
+        while (IsP(",")) {
+            Next();
+            const int e = ParseExpr();
+            if (T(e) != Type::Float && T(e) != Type::Void) TypeError(nodes[(std::size_t)e].line, nodes[(std::size_t)e].col, std::string("the arguments of ") + t.text + " are floats, not " + TypeName(T(e)));
+            args.push_back(e);
+        }
+        ExpectP(")", "after the arguments");
+        ExpectP(";", "after the draw command");
+        if ((int)args.size() != want)
+            Error(t, t.text + " takes the buffer and " + std::to_string(want) + (indexed ? " values (slot, index count, instance count, first index, base vertex, first instance)"
+                                                                                        : " values (slot, vertex count, instance count, first vertex, first instance)"));
+        stmts[(std::size_t)id].list = args;
+        return id;
     }
 
     int ParseDecl() {
@@ -784,14 +880,38 @@ private:
         return true;
     }
 
+    // buf[i] = vec4;   (a compute buffer opened for write or readwrite)
+    int ParseBufStore(const Token& n, int s) {
+        const Symbol& sy = syms[(std::size_t)s];
+        if (m_stage != 3) Error(n, "buffer '" + n.text + "' is used in the compute block");
+        if (sy.access == 0) Error(n, "buffer '" + n.text + "' is read-only (declare it write or readwrite)");
+        Use(s);
+        ExpectP("[", "after the buffer name (write buf[i] = value;)");
+        const int idx = ParseExpr();
+        if (T(idx) != Type::Float && T(idx) != Type::Void) TypeError(nodes[(std::size_t)idx].line, nodes[(std::size_t)idx].col, std::string("a buffer index is a float, not ") + TypeName(T(idx)));
+        ExpectP("]", "after the buffer index");
+        if (!IsP("=")) Error(Peek(), "a buffer element is written with '=' (a whole vec4)");
+        Next();
+        const int e = ParseExpr();
+        if (T(e) != Type::Vec4 && T(e) != Type::Void) TypeError(nodes[(std::size_t)e].line, nodes[(std::size_t)e].col, std::string("a buffer element is a vec4, not ") + TypeName(T(e)));
+        ExpectP(";", "after the buffer write");
+        const int id = NewStmt(SK::BufStore, n);
+        stmts[(std::size_t)id].sym = s;
+        stmts[(std::size_t)id].a = idx;
+        stmts[(std::size_t)id].expr = e;
+        return id;
+    }
+
     int ParseAssign() {
         const Token& n = Next();
         const int s = Lookup(n.text);
         if (s < 0) Error(n, "unknown name '" + n.text + "'");
         const Symbol& sy = syms[(std::size_t)s];
+        if (sy.kind == SymKind::Buffer) return ParseBufStore(n, s);
         if (sy.kind == SymKind::Input || sy.kind == SymKind::Property || sy.kind == SymKind::LoopVar || sy.kind == SymKind::Texture ||
-            sy.kind == SymKind::Attribute || sy.kind == SymKind::Uniform || sy.kind == SymKind::StageIn || sy.kind == SymKind::Define)
-            Error(n, "'" + n.text + "' is read-only");
+            sy.kind == SymKind::Attribute || sy.kind == SymKind::Uniform || sy.kind == SymKind::StageIn || sy.kind == SymKind::Define ||
+            sy.kind == SymKind::ComputeIn || sy.kind == SymKind::Indirect)
+            Error(n, "'" + n.text + "' is read-only" + (sy.kind == SymKind::Indirect ? " (write it with drawIndexedIndirect or drawIndirect)" : ""));
         if (sy.kind == SymKind::Varying && m_stage != 1) Error(n, "varying '" + n.text + "' is written by the vertex stage and only read here");
         if (sy.kind == SymKind::StageOut && sy.index == 0 && m_stage != 1) Error(n, "clip is written by the vertex stage");
         if (sy.kind == SymKind::StageOut && sy.index == 1 && m_stage != 2) Error(n, "color is written by the fragment stage");
@@ -1084,6 +1204,21 @@ private:
         if (sy.kind == SymKind::StageIn && m_stage != 2) Error(t, "fragcoord is read in the fragment stage");
         if (sy.kind == SymKind::StageOut && sy.index == 0 && m_stage != 1) Error(t, "clip belongs to the vertex stage");
         if (sy.kind == SymKind::StageOut && sy.index == 1 && m_stage != 2) Error(t, "color belongs to the fragment stage");
+        if (sy.kind == SymKind::ComputeIn && m_stage != 3) Error(t, "globalId is read in a compute block");
+        if (sy.kind == SymKind::Indirect) Error(t, "indirect buffer '" + t.text + "' is only written, with drawIndexedIndirect or drawIndirect");
+        if (sy.kind == SymKind::Buffer) {
+            if (m_stage != 3) Error(t, "buffer '" + t.text + "' is used in the compute block");
+            if (sy.access == 1) Error(t, "buffer '" + t.text + "' is write-only (declare it read or readwrite)");
+            Use(s);
+            ExpectP("[", "after the buffer name (read buf[i])");
+            const int idx = ParseExpr();
+            if (T(idx) != Type::Float && T(idx) != Type::Void) TypeError(nodes[(std::size_t)idx].line, nodes[(std::size_t)idx].col, std::string("a buffer index is a float, not ") + TypeName(T(idx)));
+            ExpectP("]", "after the buffer index");
+            const int id = NewNode(NK::BufLoad, t, Type::Vec4);
+            nodes[(std::size_t)id].sym = s;
+            nodes[(std::size_t)id].kids[0] = idx; nodes[(std::size_t)id].nk = 1;
+            return id;
+        }
         Use(s);
         if (sy.arrayLen > 0) return ParseIndex(t, s);
         if (IsP("[")) Error(Peek(), "'" + t.text + "' is not an array");
@@ -1155,7 +1290,27 @@ private:
             if (a.t == Type::Texture) TypeError(a.line, a.col, "texture '" + syms[(std::size_t)a.sym].name + "' can only be used in sample(texture, uv)");
         }
     }
+    // addInstance(indirect, command): the command's instance count goes up by one, atomically (many invocations may add to
+    // one command at once); the value is the count before, the new instance's place in that command (compute only).
+    int ParseAddInstance(const Token& fn) {
+        if (!m_program || m_stage != 3) Error(fn, "addInstance is only in a compute program's compute block");
+        ExpectP("(", "after addInstance");
+        const Token& bn = Expect(Tk::Ident, "an indirect buffer");
+        const int b = Lookup(bn.text);
+        if (b < 0 || syms[(std::size_t)b].kind != SymKind::Indirect) Error(bn, "'" + bn.text + "' is not an indirect buffer (indirect " + bn.text + ";)");
+        Use(b);
+        ExpectP(",", "after the indirect buffer (addInstance(buffer, command))");
+        const int c = ParseExpr();
+        if (T(c) != Type::Float && T(c) != Type::Void) TypeError(nodes[(std::size_t)c].line, nodes[(std::size_t)c].col, std::string("a command number is a float, not ") + TypeName(T(c)));
+        ExpectP(")", "after the arguments");
+        const int id = NewNode(NK::Call, fn, Type::Float);
+        Node& nd = nodes[(std::size_t)id];
+        nd.bi = Bi::AddInstance; nd.sym = b; nd.promote = Type::Float;
+        nd.kids[0] = c; nd.nk = 1;
+        return id;
+    }
     int ParseCall(const Token& fn) {
+        if (fn.text == "addInstance") return ParseAddInstance(fn);
         const Type ctorT = TypeFromWord(fn.text);
         if (ctorT == Type::Mat4) Error(fn, "mat4 values come from uniforms (mat4(...) is not written here)");
         if (ctorT != Type::Void && ctorT != Type::Bool) {
@@ -1183,6 +1338,7 @@ private:
         }
         const BiInfo* bi = FindBuiltin(fn.text);
         if (bi && bi->id == Bi::SampleLod && !m_program) Error(fn, "sampleLevel is only in programs (a surface uses sample)");
+        if (bi && bi->id == Bi::SampleCmp && !m_program) Error(fn, "sampleCompare is only in programs");
         std::vector<int> args = ParseArgs();
         if (!bi) {
             TypeError(fn.line, fn.col, "unknown function '" + fn.text + "'");
@@ -1194,11 +1350,20 @@ private:
             return NewNode(NK::Num, fn, Type::Void);
         }
         for (int a : args) if (T(a) == Type::Void) return NewNode(NK::Num, fn, Type::Void);
-        const bool sampling = bi->id == Bi::Sample || bi->id == Bi::SampleLod;
+        const bool sampling = bi->id == Bi::Sample || bi->id == Bi::SampleLod || bi->id == Bi::SampleCmp;
+        bool cubeTex = false;   // a cube texture: sampled with a vec3 direction instead of a vec2 coordinate
         if (bi->id == Bi::Sample && m_program && m_stage != 2) Error(fn, "sample needs the fragment stage (the vertex stage uses sampleLevel(texture, uv, lod))");
         if (sampling) {
             const Node& t0 = nodes[(std::size_t)args[0]];
             if (t0.t != Type::Texture) { TypeError(t0.line, t0.col, "the first argument of " + std::string(bi->name) + " must be a texture"); return NewNode(NK::Num, fn, Type::Void); }
+            // A compare texture (a shadow map) is read only with sampleCompare, and sampleCompare reads only those.
+            const bool cmpTex = m_out.textures[(std::size_t)syms[(std::size_t)t0.sym].index].compare;
+            if (cmpTex != (bi->id == Bi::SampleCmp)) {
+                TypeError(t0.line, t0.col, cmpTex ? "compare texture '" + syms[(std::size_t)t0.sym].name + "' is read with sampleCompare(texture, uv, depth)"
+                                                  : "sampleCompare needs a texture declared `texture <name> compare;`");
+                return NewNode(NK::Num, fn, Type::Void);
+            }
+            cubeTex = m_out.textures[(std::size_t)syms[(std::size_t)t0.sym].index].cube;
         }
         RejectTextures(args, sampling ? 1 : 0);
         for (int a : args) if (T(a) == Type::Texture && !sampling) return NewNode(NK::Num, fn, Type::Void);
@@ -1246,10 +1411,13 @@ private:
                 if (at[0] == Type::Vec2 || at[0] == Type::Vec3) { ty = Type::Float; promote = at[0]; } else noVersion();
                 break;
             case Bi::Sample:
-                if (at[1] == Type::Vec2) { ty = Type::Vec4; promote = Type::Vec2; } else noVersion();
+                if (at[1] == (cubeTex ? Type::Vec3 : Type::Vec2)) { ty = Type::Vec4; promote = at[1]; } else noVersion();
                 break;
             case Bi::SampleLod:
-                if (at[1] == Type::Vec2 && at[2] == Type::Float) { ty = Type::Vec4; promote = Type::Vec2; } else noVersion();
+                if (at[1] == (cubeTex ? Type::Vec3 : Type::Vec2) && at[2] == Type::Float) { ty = Type::Vec4; promote = at[1]; } else noVersion();
+                break;
+            case Bi::SampleCmp:   // the share of the 2 x 2 nearest texels whose depth passes `depth <= texel`, bilinearly blended
+                if (at[1] == Type::Vec2 && at[2] == Type::Float) { ty = Type::Float; promote = Type::Vec2; } else noVersion();
                 break;
             default:   // one generic argument
                 if (G(at[0])) ty = promote = at[0]; else noVersion();
@@ -1278,7 +1446,105 @@ public:
     Emitter(const Parser& p, const Compiled& c, Lang lang, bool rhi = false) : P(p), C(c), H(lang == Lang::Hlsl), M(lang == Lang::Msl), R(rhi) {}
     /// A program stage (CompileProgram): `cp` holds the attributes, varyings and this stage's uniform layout.
     Emitter(const Parser& p, const Compiled& c, Lang lang, const CompiledProgram& cp, Stage st)
-        : P(p), C(c), H(lang == Lang::Hlsl), M(lang == Lang::Msl), R(false), m_cp(&cp), m_vert(st == Stage::Vertex) {}
+        : P(p), C(c), H(lang == Lang::Hlsl), M(lang == Lang::Msl), R(false), m_cp(&cp), m_vert(st == Stage::Vertex),
+          m_comp(st == Stage::Compute) {}
+
+    // ---- the declarations every program stage shares (one copy for the graphics and the compute stages) ----
+    std::string decl(const ProgramUniform& u) const {
+        const std::string ty = u.kind == ProgramUniform::Kind::Mat4 ? Ty(Type::Mat4) : Ty(Type::Vec4);
+        return ty + " " + u.name + (u.count > 1 || IsArrayUniform(u.name) ? "[" + std::to_string(u.count) + "]" : std::string());
+    }
+    // GLSL: the uniforms and samplers.
+    std::string GlslUniforms(const ProgramStage& L) const {
+        std::string o;
+        for (const ProgramUniform& u : L.uniforms)
+            o += u.kind != ProgramUniform::Kind::Sampler ? "uniform " + decl(u) + ";\n"
+                 : u.compare ? "uniform highp sampler2DShadow " + u.name + ";\n"   // ESSL has no default precision for it
+                 : u.cube    ? "uniform samplerCube " + u.name + ";\n"
+                             : "uniform sampler2D " + u.name + ";\n";
+        return o;
+    }
+    // HLSL: the uniform block and the textures with their samplers.
+    std::string HlslResources(const ProgramStage& L) const {
+        std::string o;
+        if (L.blockSize > 0) {
+            o += "cbuffer OkayUniforms : register(b0) {\n";   // dup-allow: the HLSL emitter writes this text (not a pasted shader)
+            for (const ProgramUniform& u : L.uniforms)
+                if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + " : packoffset(c" + std::to_string(u.offset / 16) + ");\n";
+            o += "};\n";
+        }
+        for (const ProgramUniform& u : L.uniforms)
+            if (u.kind == ProgramUniform::Kind::Sampler)
+                o += (u.cube ? "TextureCube " : "Texture2D ") + u.name + "Texture : register(t" + std::to_string(u.offset) + ");\n" +
+                     (u.compare ? "SamplerComparisonState " : "SamplerState ") + u.name + "Sampler : register(s" + std::to_string(u.offset) + ");\n";
+        return o;
+    }
+    // MSL: the uniform struct (bgfx's _Global).
+    std::string MslGlobals(const ProgramStage& L) const {
+        std::string o = "#include <metal_stdlib>\nusing namespace metal;\n";
+        if (L.blockSize > 0) {
+            o += "struct _Global {\n";
+            for (const ProgramUniform& u : L.uniforms) if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + ";\n";
+            o += "};\n";
+        }
+        return o;
+    }
+    // MSL: the entry point's uniform buffer and texture parameters.
+    std::string MslResourceParams(const ProgramStage& L) const {
+        std::string o;
+        if (L.blockSize > 0) o += ", constant _Global& _mtl_u [[buffer(0)]]";
+        for (const ProgramUniform& u : L.uniforms)
+            if (u.kind == ProgramUniform::Kind::Sampler)
+                o += std::string(u.compare ? ", depth2d<float> " : u.cube ? ", texturecube<float> " : ", texture2d<float> ") + u.name + " [[texture(" + std::to_string(u.offset) +
+                     ")]], sampler " + u.name + "Sampler [[sampler(" + std::to_string(u.offset) + ")]]";
+        return o;
+    }
+
+    // ---- a compute program (see OkayShader.hpp "A compute program") ----
+    std::string RunCompute() {
+        const CompiledProgram& cp = *m_cp;
+        const ProgramStage& L = cp.compute;
+        const bool G = !H && !M;
+        std::string o = "// generated from an .okayshader program (compute stage)\n";
+        const std::string ls = std::to_string(cp.localSize[0]) + ", " + std::to_string(cp.localSize[1]) + ", " + std::to_string(cp.localSize[2]);
+        if (G) {
+            // No #version (bgfx's OpenGL renderer writes `#version 430`, its OpenGL ES renderer `#version 310 es` for compute).
+            o += "precision highp float;\n";
+            o += "layout(local_size_x = " + std::to_string(cp.localSize[0]) + ", local_size_y = " + std::to_string(cp.localSize[1]) +
+                 ", local_size_z = " + std::to_string(cp.localSize[2]) + ") in;\n";
+            for (const ProgramBuffer& b : cp.buffers) {
+                // An indirect buffer is read too (addInstance's atomic add): no qualifier.
+                const char* q = b.indirect ? "" : b.access == ProgramBuffer::Access::Write ? "writeonly " : b.access == ProgramBuffer::Access::Read ? "readonly " : "";
+                o += "layout(std430, binding = " + std::to_string(b.stage) + ") " + q + "buffer OkayBuf_" + b.name + " { " +
+                     (b.indirect ? "uvec4" : "vec4") + " okb_" + b.name + "[]; };\n";
+            }
+            o += GlslUniforms(L);
+            o += Helpers();
+            o += "void main() {\n";
+        } else if (H) {
+            o += HlslResources(L);
+            for (const ProgramBuffer& b : cp.buffers) {
+                if (b.indirect)   // raw: draw commands are stored 16 bytes at a time and counted with InterlockedAdd
+                    o += "RWByteAddressBuffer okb_" + b.name + " : register(u" + std::to_string(b.stage) + ");\n"
+                         "uint ok_addInstance_" + b.name + "(uint cmd) { uint old; okb_" + b.name + ".InterlockedAdd(cmd * 32u + 4u, 1u, old); return old; }\n";
+                else if (b.access == ProgramBuffer::Access::Read) o += "Buffer<float4> okb_" + b.name + " : register(t" + std::to_string(b.stage) + ");\n";
+                else o += "RWBuffer<float4> okb_" + b.name + " : register(u" + std::to_string(b.stage) + ");\n";
+            }
+            o += Helpers();
+            o += "[numthreads(" + ls + ")]\nvoid main(uint3 okGlobalId : SV_DispatchThreadID) {\n";
+        } else {
+            o += MslGlobals(L);
+            o += Helpers();
+            o += "kernel void xlatMtlMain(uint3 okGlobalId [[thread_position_in_grid]]" + MslResourceParams(L);
+            for (const ProgramBuffer& b : cp.buffers)
+                o += std::string(b.indirect ? ", device uint* okb_" : b.access == ProgramBuffer::Access::Read ? ", const device float4* okb_" : ", device float4* okb_") +
+                     b.name + " [[buffer(" + std::to_string(b.stage + 1) + ")]]";
+            o += ") {\n";
+        }
+        if (P.cbody >= 0) for (int st : P.stmts[(std::size_t)P.cbody].list) Stmt(st, 1, o);
+        o += "}\n";
+        return o;
+    }
 
     // ---- a program stage (see OkayShader.hpp "Programs" and docs/rendering/okay_renderer_shaders.md) ----
     std::string RunProgram() {
@@ -1286,10 +1552,6 @@ public:
         const ProgramStage& L = cp.StageOf(m_vert ? Stage::Vertex : Stage::Fragment);
         const bool G = !H && !M;
         std::string o = "// generated from an .okayshader program (" + std::string(m_vert ? "vertex" : "fragment") + " stage)\n";
-        auto decl = [&](const ProgramUniform& u) {
-            const std::string ty = u.kind == ProgramUniform::Kind::Mat4 ? Ty(Type::Mat4) : Ty(Type::Vec4);
-            return ty + " " + u.name + (u.count > 1 || IsArrayUniform(u.name) ? "[" + std::to_string(u.count) + "]" : std::string());
-        };
         if (G) {
             // No #version: bgfx's OpenGL renderer writes `#version 430`, its OpenGL ES renderer `#version 300 es`.
             o += "precision highp float;\n";
@@ -1300,21 +1562,11 @@ public:
                 for (const ProgramVarying& v : cp.varyings) o += "in " + Ty(v.type) + " " + v.name + ";\n";
                 if (cp.writesColor) o += "out vec4 bgfx_FragColor;\n";
             }
-            for (const ProgramUniform& u : L.uniforms)
-                o += u.kind == ProgramUniform::Kind::Sampler ? "uniform sampler2D " + u.name + ";\n" : "uniform " + decl(u) + ";\n";
+            o += GlslUniforms(L);
             o += Helpers();
             o += "void main() {\n";
         } else if (H) {
-            if (L.blockSize > 0) {
-                o += "cbuffer OkayUniforms : register(b0) {\n";   // dup-allow: the HLSL emitter writes this text (not a pasted shader)
-                for (const ProgramUniform& u : L.uniforms)
-                    if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + " : packoffset(c" + std::to_string(u.offset / 16) + ");\n";
-                o += "};\n";
-            }
-            for (const ProgramUniform& u : L.uniforms)
-                if (u.kind == ProgramUniform::Kind::Sampler)
-                    o += "Texture2D " + u.name + "Texture : register(t" + std::to_string(u.offset) + ");\nSamplerState " + u.name +
-                         "Sampler : register(s" + std::to_string(u.offset) + ");\n";
+            o += HlslResources(L);
             if (m_vert) {
                 o += "struct OkayVsIn {\n";
                 for (const ProgramAttribute& a : cp.attributes) o += "  " + Ty(a.type) + " " + a.name + " : " + HlslSemantic(a.name) + ";\n";
@@ -1329,12 +1581,7 @@ public:
             else if (cp.writesColor) o += "float4 main(OkayPsIn _in) : SV_TARGET0 {\n  float4 _color = float4(0.0, 0.0, 0.0, 0.0);\n";
             else o += "void main(OkayPsIn _in) {\n";
         } else {
-            o += "#include <metal_stdlib>\nusing namespace metal;\n";
-            if (L.blockSize > 0) {
-                o += "struct _Global {\n";
-                for (const ProgramUniform& u : L.uniforms) if (u.kind != ProgramUniform::Kind::Sampler) o += "  " + decl(u) + ";\n";
-                o += "};\n";
-            }
+            o += MslGlobals(L);
             if (m_vert) {
                 o += "struct xlatMtlMain_in {\n";
                 for (std::size_t i = 0; i < cp.attributes.size(); ++i)
@@ -1352,12 +1599,8 @@ public:
             }
             o += Helpers();
             const bool retOut = m_vert || cp.writesColor;
-            o += std::string(m_vert ? "vertex " : "fragment ") + (retOut ? "xlatMtlMain_out" : "void") + " xlatMtlMain(xlatMtlMain_in _in [[stage_in]]";
-            if (L.blockSize > 0) o += ", constant _Global& _mtl_u [[buffer(0)]]";
-            for (const ProgramUniform& u : L.uniforms)
-                if (u.kind == ProgramUniform::Kind::Sampler)
-                    o += ", texture2d<float> " + u.name + " [[texture(" + std::to_string(u.offset) + ")]], sampler " + u.name + "Sampler [[sampler(" +
-                         std::to_string(u.offset) + ")]]";
+            o += std::string(m_vert ? "vertex " : "fragment ") + (retOut ? "xlatMtlMain_out" : "void") + " xlatMtlMain(xlatMtlMain_in _in [[stage_in]]" +
+                 MslResourceParams(L);
             o += ") {\n";
             if (retOut) o += "  xlatMtlMain_out _out = {};\n";
         }
@@ -1428,6 +1671,7 @@ private:
     int m_loop = 0;
     const CompiledProgram* m_cp = nullptr;   // a program stage (else a surface)
     bool m_vert = false;
+    bool m_comp = false;
     bool IsArrayUniform(const std::string& name) const {   // declared as an array (even of length 1)
         for (int u : P.uniformSyms) if (P.syms[(std::size_t)u].name == name) return P.syms[(std::size_t)u].arrayLen > 0;
         return false;
@@ -1516,8 +1760,15 @@ private:
                 if (sy.index == 0) return H || M ? "_out.gl_Position" : "gl_Position";
                 return H ? "_color" : M ? "_out.bgfx_FragColor" : "bgfx_FragColor";
             case SymKind::Define: return Num(sy.value);
+            case SymKind::ComputeIn: return H ? "((float3)okGlobalId)" : M ? "float3(okGlobalId)" : "vec3(gl_GlobalInvocationID)";
+            case SymKind::Buffer: case SymKind::Indirect: return "okb_" + sy.name;
             default: return "l_" + sy.name;
         }
+    }
+    // A buffer element number from a float: its whole part, never below 0.
+    std::string BufIndex(int n) const {
+        const std::string e = Expr(n);
+        return H ? "((uint)max(" + e + ", 0.0))" : "uint(max(" + e + ", 0.0))";
     }
     // A value of type `from` widened to `to` (scalar broadcast).
     std::string Widen(const std::string& e, Type from, Type to) const {
@@ -1544,6 +1795,7 @@ private:
                 else i = ix.k == NK::Num ? std::to_string((int)ix.num) : (H ? "(int)(" : "int(") + SymName(ix.sym) + ")";
                 return SymName(nd.sym) + "[" + i + "]";
             }
+            case NK::BufLoad: return SymName(nd.sym) + "[" + BufIndex(nd.kids[0]) + "]";
             case NK::Cond: return "(" + Expr(nd.kids[0]) + " ? " + Expr(nd.kids[1]) + " : " + Expr(nd.kids[2]) + ")";
             case NK::Swz: {
                 static const char xyzw[] = "xyzw";
@@ -1562,6 +1814,12 @@ private:
         return "0.0";
     }
     std::string Call(const Node& nd) const {
+        if (nd.bi == Bi::AddInstance) {   // the instance count is the second uint of the command's first uint4
+            const std::string cmd = BufIndex(nd.kids[0]), buf = SymName(nd.sym);
+            if (H) return "((float)ok_addInstance_" + P.syms[(std::size_t)nd.sym].name + "(" + cmd + "))";
+            if (M) return "float(atomic_fetch_add_explicit((device atomic_uint*)(" + buf + " + " + cmd + " * 8u + 1u), 1u, memory_order_relaxed))";
+            return "float(atomicAdd(" + buf + "[" + cmd + " * 2u].y, 1u))";
+        }
         auto arg = [&](int i) { const Node& a = P.nodes[(std::size_t)nd.kids[i]]; return Widen(Expr(nd.kids[i]), a.t, nd.promote); };
         auto f1 = [&](const char* name) { return std::string(name) + "(" + arg(0) + ")"; };
         auto f2 = [&](const char* name) { return std::string(name) + "(" + arg(0) + ", " + arg(1) + ")"; };
@@ -1610,6 +1868,12 @@ private:
                 if (M) return tex + ".sample(" + tex + "Sampler, " + arg(1) + ", level(" + lod + "))";
                 if (H) return tex + "Texture.SampleLevel(" + tex + "Sampler, " + arg(1) + ", " + lod + ")";
                 return "textureLod(" + tex + ", " + arg(1) + ", " + lod + ")";
+            }
+            case Bi::SampleCmp: {   // programs only; level 0 (a shadow map has one), so any stage and any control flow
+                const std::string tex = Expr(nd.kids[0]), ref = Expr(nd.kids[2]);
+                if (M) return tex + ".sample_compare(" + tex + "Sampler, " + arg(1) + ", " + ref + ", level(0))";
+                if (H) return tex + "Texture.SampleCmpLevelZero(" + tex + "Sampler, " + arg(1) + ", " + ref + ")";
+                return "textureLod(" + tex + ", vec3(" + arg(1) + ", " + ref + "), 0.0)";
             }
             case Bi::Sample: {
                 const std::string tex = Expr(nd.kids[0]);
@@ -1673,6 +1937,31 @@ private:
             case SK::Discard:
                 o += pad + (M ? "discard_fragment();\n" : "discard;\n");
                 break;
+            case SK::BufStore:
+                o += pad + SymName(st.sym) + "[" + BufIndex(st.a) + "] = " + Expr(st.expr) + ";\n";
+                break;
+            case SK::DrawCmd: {
+                // One command = two uint4 (32 bytes, bgfx's indirect stride): indexed {count, instances, first index,
+                // base vertex (signed), first instance}, plain {count, instances, first vertex, first instance}.
+                const std::string u4 = H || M ? "uint4" : "uvec4", ui = H ? "(uint)" : "uint", ii = H ? "(int)" : "int";
+                auto cnt = [&](int k) { return ui + "(max(" + Expr(st.list[(std::size_t)k]) + ", 0.0))"; };
+                const std::string buf = SymName(st.sym);
+                std::string w[8];
+                if (st.op == "indexed") { w[0] = cnt(1); w[1] = cnt(2); w[2] = cnt(3); w[3] = ui + "(" + ii + "(" + Expr(st.list[4]) + "))"; w[4] = cnt(5); }
+                else { w[0] = cnt(1); w[1] = cnt(2); w[2] = cnt(3); w[3] = cnt(4); w[4] = "0u"; }
+                w[5] = w[6] = w[7] = "0u";
+                const std::string at = BufIndex(st.list[0]);
+                if (H) {          // raw buffer: two 16-byte stores at command * 32
+                    o += pad + buf + ".Store4(" + at + " * 32u, " + u4 + "(" + w[0] + ", " + w[1] + ", " + w[2] + ", " + w[3] + "));\n";
+                    o += pad + buf + ".Store4(" + at + " * 32u + 16u, " + u4 + "(" + w[4] + ", " + w[5] + ", " + w[6] + ", " + w[7] + "));\n";
+                } else if (M) {   // device uint*: eight words at command * 8
+                    for (int k = 0; k < 8; ++k) o += pad + buf + "[" + at + " * 8u + " + std::to_string(k) + "u] = " + w[k] + ";\n";
+                } else {
+                    o += pad + buf + "[" + at + " * 2u] = " + u4 + "(" + w[0] + ", " + w[1] + ", " + w[2] + ", " + w[3] + ");\n";
+                    o += pad + buf + "[" + at + " * 2u + 1u] = " + u4 + "(" + w[4] + ", " + w[5] + ", " + w[6] + ", " + w[7] + ");\n";
+                }
+                break;
+            }
         }
     }
 };
@@ -1693,12 +1982,13 @@ public:
     /// stage's uniform block at binding 0 (vertex) or 1 (fragment); texture stage t is a separate image at binding 2 + t
     /// and its sampler at binding 18 + t; attribute i at location i; varying i at location i; colour at location 0.
     SpirvEmitter(const Parser& p, const Compiled& c, const CompiledProgram& cp, Stage st)
-        : P(p), C(c), S(false), M(st == Stage::Vertex ? spirv::ExecModel::Vertex : spirv::ExecModel::Fragment), m_cp(&cp), m_vert(st == Stage::Vertex) {}
+        : P(p), C(c), S(false),
+          M(st == Stage::Vertex ? spirv::ExecModel::Vertex : st == Stage::Fragment ? spirv::ExecModel::Fragment : spirv::ExecModel::GLCompute),
+          m_cp(&cp), m_vert(st == Stage::Vertex), m_comp(st == Stage::Compute) {}
 
-    std::vector<std::uint32_t> RunProgram() {
+    /// The stage's uniform block (at `blockBinding`) and its textures: image at binding 2 + stage, sampler at 18 + stage.
+    void Resources(const ProgramStage& L, std::uint32_t blockBinding) {
         using spirv::BlockMember; using spirv::MemberType;
-        const CompiledProgram& cp = *m_cp;
-        const ProgramStage& L = cp.StageOf(m_vert ? Stage::Vertex : Stage::Fragment);
         std::vector<BlockMember> mem;
         for (const ProgramUniform& u : L.uniforms) {
             if (u.kind == ProgramUniform::Kind::Sampler) continue;
@@ -1707,12 +1997,44 @@ public:
             m_member[u.name] = (std::uint32_t)mem.size();
             mem.push_back(bm);
         }
-        if (!mem.empty()) m_ubo = M.UniformBlock(mem, 0, m_vert ? 0u : 1u, "_Global");
+        if (!mem.empty()) m_ubo = M.UniformBlock(mem, 0, blockBinding, "_Global");
         for (const ProgramUniform& u : L.uniforms) {
             if (u.kind != ProgramUniform::Kind::Sampler) continue;
             const std::uint32_t b = 2u + (std::uint32_t)u.offset;
-            m_imgs[u.index] = {M.ImageVar(0, b, (u.name + "Texture").c_str()), M.SamplerVar(0, b + 16u, (u.name + "Sampler").c_str())};
+            m_imgs[u.index] = {M.ImageVar(0, b, (u.name + "Texture").c_str(), u.compare, u.cube), M.SamplerVar(0, b + 16u, (u.name + "Sampler").c_str())};
         }
+    }
+    /// A compute program: the uniform block at binding 0, textures as in the other stages, buffer i (stage s) a
+    /// BufferBlock at binding 2 + s (bgfx's Vulkan model shifts every texture and buffer stage by 2), the workgroup size
+    /// as LocalSize, globalId from GlobalInvocationId.
+    std::vector<std::uint32_t> RunCompute() {
+        using spirv::BlockMember; using spirv::MemberType;
+        const CompiledProgram& cp = *m_cp;
+        const ProgramStage& L = cp.compute;
+        Resources(L, 0u);
+        for (std::size_t i = 0; i < cp.buffers.size(); ++i) {
+            const ProgramBuffer& b = cp.buffers[i];
+            const bool ro = !b.indirect && b.access == ProgramBuffer::Access::Read;
+            const bool wo = !b.indirect && b.access == ProgramBuffer::Access::Write;   // indirect: addInstance reads it
+            m_bufs[(int)i] = M.StorageBuffer(0, 2u + (std::uint32_t)b.stage, b.indirect ? M.TUVec(4) : M.TVec(4), ro, wo, ("okb_" + b.name).c_str());
+        }
+        for (int sIdx : P.used[3])
+            if (P.syms[(std::size_t)sIdx].kind == SymKind::ComputeIn)
+                m_globalId = M.BuiltInVar(spirv::Input, M.TUVec(3), spirv::BuiltInGlobalInvocationId, "gl_GlobalInvocationID");
+        M.SetLocalSize((std::uint32_t)cp.localSize[0], (std::uint32_t)cp.localSize[1], (std::uint32_t)cp.localSize[2]);
+        M.BeginMain();
+        if (P.cbody >= 0) Stmt(P.cbody);
+        M.EndMain();
+        return M.Finish();
+    }
+    // A buffer element number: the whole part of a float, never below 0.
+    spirv::Id BufIndex(spirv::Id f) { return M.Emit(spirv::OpConvertFToU, M.TUInt(), {Ext(spirv::GlslFMax, M.TFloat(), {f, M.CFloat(0.0f)})}); }
+
+    std::vector<std::uint32_t> RunProgram() {
+        using spirv::BlockMember; using spirv::MemberType;
+        const CompiledProgram& cp = *m_cp;
+        const ProgramStage& L = cp.StageOf(m_vert ? Stage::Vertex : Stage::Fragment);
+        Resources(L, m_vert ? 0u : 1u);
         if (m_vert) {
             for (std::size_t i = 0; i < cp.attributes.size(); ++i)
                 m_attr[cp.attributes[i].name] = M.Input(Ty(cp.attributes[i].type), (int)i, cp.attributes[i].name.c_str());
@@ -1808,8 +2130,11 @@ private:
     // Program stages.
     const CompiledProgram* m_cp = nullptr;
     bool m_vert = false;
+    bool m_comp = false;
     std::unordered_map<std::string, std::uint32_t> m_member;      // uniform name -> block member
     std::unordered_map<int, std::pair<spirv::Id, spirv::Id>> m_imgs;   // texture index -> image and sampler variables
+    std::unordered_map<int, spirv::Id> m_bufs;                          // compute buffer index -> its variable
+    spirv::Id m_globalId = 0;
     std::unordered_map<std::string, spirv::Id> m_attr, m_vary;
     spirv::Id m_clip = 0, m_color = 0, m_fragCoord = 0;
     bool IsArrayUniform(const std::string& name) const {
@@ -1901,6 +2226,7 @@ private:
             case SymKind::Varying: { auto it = m_vary.find(sy.name); return it == m_vary.end() ? Scalar(0.0f, Width(sy.type)) : M.Load(it->second); }
             case SymKind::StageIn: return m_fragCoord ? M.Load(m_fragCoord) : Scalar(0.0f, 4);
             case SymKind::StageOut: { const spirv::Id v = sy.index == 0 ? m_clip : m_color; return v ? M.Load(v) : Scalar(0.0f, 4); }
+            case SymKind::ComputeIn: return m_globalId ? M.Emit(spirv::OpConvertUToF, M.TVec(3), {M.Load(m_globalId)}) : Scalar(0.0f, 3);
             default: {
                 auto it = m_vars.find(s);
                 if (it == m_vars.end()) return sy.type == Type::Mat4 ? M.Construct(M.TMat4(), std::vector<spirv::Id>(4, Scalar(0.0f, 4))) : Scalar(0.0f, Width(sy.type));
@@ -1961,6 +2287,11 @@ private:
                 return M.Construct(Ty(nd.t), parts);
             }
             case NK::Call: return Call(nd);
+            case NK::BufLoad: {
+                auto it = m_bufs.find(P.syms[(std::size_t)nd.sym].index);
+                if (it == m_bufs.end()) return Scalar(0.0f, 4);
+                return M.Load(M.BufferElement(it->second, BufIndex(Expr(nd.kids[0]))));
+            }
             case NK::Index: {
                 const Node& ix = P.nodes[(std::size_t)nd.kids[0]];
                 spirv::Id i = 0;
@@ -1976,6 +2307,13 @@ private:
     }
 
     spirv::Id Call(const Node& nd) {
+        if (nd.bi == Bi::AddInstance) {   // OpAtomicIAdd on the command's instance count (element 2 * cmd, component 1)
+            auto it = m_bufs.find(P.syms[(std::size_t)nd.sym].index);
+            if (it == m_bufs.end()) return M.CFloat(0.0f);
+            const spirv::Id at = M.Emit(spirv::OpIMul, M.TUInt(), {BufIndex(Expr(nd.kids[0])), M.CUInt(2)});
+            const spirv::Id old = M.AtomicAddOne(M.BufferComponent(it->second, at, 1));
+            return M.Emit(spirv::OpConvertUToF, M.TFloat(), {old});
+        }
         const Type pt = nd.promote;
         const int pw = Width(pt);
         const spirv::Id rt = Ty(pt);
@@ -2039,6 +2377,12 @@ private:
                     return M.SampleSeparate(it->second.first, it->second.second, uv, lod);
                 }
                 return M.Sample(m_tex[(std::size_t)slot], uv);
+            }
+            case Bi::SampleCmp: {   // programs only (m_cp)
+                const int slot = P.syms[(std::size_t)P.nodes[(std::size_t)nd.kids[0]].sym].index;
+                auto it = m_imgs.find(slot);
+                if (it == m_imgs.end()) return M.CFloat(1.0f);
+                return M.SampleCompare(it->second.first, it->second.second, arg(1), Expr(nd.kids[2]));
             }
             default: break;
         }
@@ -2141,6 +2485,33 @@ private:
                 break;
             }
             case SK::Discard: M.Kill(); break;
+            case SK::BufStore: {
+                auto it = m_bufs.find(P.syms[(std::size_t)st.sym].index);
+                if (it == m_bufs.end()) break;
+                const spirv::Id idx = BufIndex(Expr(st.a));
+                M.Store(M.BufferElement(it->second, idx), Expr(st.expr));
+                break;
+            }
+            case SK::DrawCmd: {   // two uvec4 per command (bgfx's 32-byte indirect stride); see the text emitter
+                auto it = m_bufs.find(P.syms[(std::size_t)st.sym].index);
+                if (it == m_bufs.end()) break;
+                auto cnt = [&](int k) { return BufIndex(Expr(st.list[(std::size_t)k])); };
+                const spirv::Id at = M.Emit(spirv::OpIMul, M.TUInt(), {BufIndex(Expr(st.list[0])), M.CUInt(2)});
+                const spirv::Id at1 = M.Emit(spirv::OpIAdd, M.TUInt(), {at, M.CUInt(1)});
+                const spirv::Id z = M.CUInt(0);
+                spirv::Id a = 0, b = 0;
+                if (st.op == "indexed") {
+                    const spirv::Id bv = M.Emit(spirv::OpBitcast, M.TUInt(), {M.Emit(spirv::OpConvertFToS, M.TInt(), {Expr(st.list[4])})});
+                    a = M.Construct(M.TUVec(4), {cnt(1), cnt(2), cnt(3), bv});
+                    b = M.Construct(M.TUVec(4), {cnt(5), z, z, z});
+                } else {
+                    a = M.Construct(M.TUVec(4), {cnt(1), cnt(2), cnt(3), cnt(4)});
+                    b = M.Construct(M.TUVec(4), {z, z, z, z});
+                }
+                M.Store(M.BufferElement(it->second, at), a);
+                M.Store(M.BufferElement(it->second, at1), b);
+                break;
+            }
         }
     }
 };
@@ -2284,7 +2655,7 @@ private:
                 return d;
             }
             case NK::Call: return Call(nd);
-            case NK::Index: break;   // programs only (never in a surface)
+            case NK::Index: case NK::BufLoad: break;   // programs only (never in a surface)
         }
         return Const(0.0f, nd.line, nd.col);
     }
@@ -2395,6 +2766,7 @@ private:
                 break;
             }
             case SK::Discard: Emit(Op::Discard, 1, 0, 0, 0, 0); break;
+            case SK::BufStore: case SK::DrawCmd: break;   // compute programs only (never in a surface)
         }
     }
 };
@@ -2507,11 +2879,23 @@ CompiledProgram CompileProgram(const std::string& source, const ProgramOptions& 
     for (int a : p.attrSyms)
         if (usedIn(1, a)) out.attributes.push_back({p.syms[(std::size_t)a].name, p.syms[(std::size_t)a].type});
     for (int v : p.varySyms) out.varyings.push_back({p.syms[(std::size_t)v].name, p.syms[(std::size_t)v].type});
+    out.isCompute = p.cbody >= 0;
+    for (int k = 0; k < 3; ++k) out.localSize[k] = p.localSize[k];
+    for (std::size_t i = 0; i < p.bufSyms.size(); ++i) {   // buffer stages follow the texture stages (bgfx shares them)
+        const Symbol& sy = p.syms[(std::size_t)p.bufSyms[i]];
+        ProgramBuffer b;
+        b.name = sy.name;
+        b.indirect = sy.kind == SymKind::Indirect;
+        b.access = b.indirect ? ProgramBuffer::Access::Write : (ProgramBuffer::Access)sy.access;
+        b.stage = (int)out.textures.size() + (int)i;
+        out.buffers.push_back(b);
+    }
+    const std::vector<int> stages = out.isCompute ? std::vector<int>{3} : std::vector<int>{1, 2};
     // Each stage's uniform block: bgfx's own uniforms, then the file's, then the properties; 16 bytes per vec4, 64 per
     // mat4, in that order (every member starts on a 16-byte boundary, which is also std140's and Metal's layout of
     // float4 / float4x4 and their arrays). Then the textures the stage samples.
-    for (int stage = 1; stage <= 2; ++stage) {
-        ProgramStage& L = stage == 1 ? out.vertex : out.fragment;
+    for (int stage : stages) {
+        ProgramStage& L = stage == 1 ? out.vertex : stage == 2 ? out.fragment : out.compute;
         int off = 0;
         for (int u : p.uniformSyms) {
             const Symbol& sy = p.syms[(std::size_t)u];
@@ -2543,22 +2927,30 @@ CompiledProgram CompileProgram(const std::string& source, const ProgramOptions& 
             pu.kind = ProgramUniform::Kind::Sampler;
             pu.offset = sy.index;
             pu.index = sy.index;
+            pu.compare = out.textures[(std::size_t)sy.index].compare;
+            pu.cube = out.textures[(std::size_t)sy.index].cube;
             L.uniforms.push_back(pu);
         }
         L.blockSize = off;
         if (off > 65535) { out.errors.push_back({1, 1, "the uniform block is too big (bgfx keeps its size in 16 bits)", ""}); return out; }
     }
-    for (int stage = 0; stage < 2; ++stage) {
-        const Stage st = stage == 0 ? Stage::Vertex : Stage::Fragment;
-        ProgramStage& L = stage == 0 ? out.vertex : out.fragment;
-        L.glsl = Emitter(p, scratch, Lang::Glsl, out, st).RunProgram();
-        L.hlsl = Emitter(p, scratch, Lang::Hlsl, out, st).RunProgram();
-        L.msl = Emitter(p, scratch, Lang::Msl, out, st).RunProgram();
+    for (int stage : stages) {
+        const Stage st = stage == 1 ? Stage::Vertex : stage == 2 ? Stage::Fragment : Stage::Compute;
+        ProgramStage& L = stage == 1 ? out.vertex : stage == 2 ? out.fragment : out.compute;
+        if (st == Stage::Compute) {
+            L.glsl = Emitter(p, scratch, Lang::Glsl, out, st).RunCompute();
+            L.hlsl = Emitter(p, scratch, Lang::Hlsl, out, st).RunCompute();
+            L.msl = Emitter(p, scratch, Lang::Msl, out, st).RunCompute();
+        } else {
+            L.glsl = Emitter(p, scratch, Lang::Glsl, out, st).RunProgram();
+            L.hlsl = Emitter(p, scratch, Lang::Hlsl, out, st).RunProgram();
+            L.msl = Emitter(p, scratch, Lang::Msl, out, st).RunProgram();
+        }
         if (options.spirv) {
-            L.spirv = SpirvEmitter(p, scratch, out, st).RunProgram();
+            L.spirv = st == Stage::Compute ? SpirvEmitter(p, scratch, out, st).RunCompute() : SpirvEmitter(p, scratch, out, st).RunProgram();
             const std::string bad = spirv::Validate(L.spirv);
             if (!bad.empty()) {   // a compiler bug, never the file's fault: say so plainly
-                out.errors.push_back({1, 1, std::string("internal error: the ") + (stage == 0 ? "vertex" : "fragment") +
+                out.errors.push_back({1, 1, std::string("internal error: the ") + (stage == 1 ? "vertex" : stage == 2 ? "fragment" : "compute") +
                                                 " SPIR-V module did not pass our checker: " + bad, ""});
                 return out;
             }

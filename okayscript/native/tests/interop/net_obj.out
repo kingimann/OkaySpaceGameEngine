@@ -1,0 +1,7 @@
+udp 210020
+tcp 35005
+async 610001760
+thread 0: udp 210020, tcp 35005, async 144000440
+thread 1: udp 210020, tcp 35005, async 144000440
+thread 2: udp 210020, tcp 35005, async 144000440
+thread 3: udp 210020, tcp 35005, async 144000440

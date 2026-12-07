@@ -90,6 +90,7 @@ struct CachedBatch {
 struct Store {
     Frame frame;
     std::unordered_map<const GameObject*, const Mesh*> lodMesh;
+    std::unordered_map<const GameObject*, const Mesh*> shadowMesh;   ///< a coarser level for the shadow passes (ShadowLodBias)
     std::unordered_set<const GameObject*> lodCulled;
     std::unordered_set<const GameObject*> visible;
     std::unordered_map<std::uint64_t, CachedBatch> batches;   ///< item pointers address these meshes
@@ -162,6 +163,16 @@ const Mesh* ChooseLod(GameObject* go, MeshRenderer* mr, const Vec3& eye, float f
     return group->MeshForLevel(sel.level, mr);
 }
 
+// The shadow passes' mesh for an object whose camera level is `level` (ShadowLodBias levels coarser, clamped to the
+// group's last level). Nothing is stored when that is the camera's own level.
+void ShadowLevel(Store& st, const GameObject* go, const MeshRenderer* mr, const LODGroup& group, int level) {
+    const int n = std::min((int)group.levels.size(), LODGroup::kMaxLevels);
+    const int want = std::min(std::max(level, 0) + ShadowLodBias(), n - 1);
+    if (want <= std::max(level, 0)) return;
+    const Mesh* m = group.MeshForLevel(want, mr);
+    if (m && !m->vertices.empty() && m->triangles.size() >= 3) st.shadowMesh[go] = m;
+}
+
 } // namespace
 
 const Frame& Current() { return S().frame; }
@@ -169,20 +180,29 @@ const Frame& Current() { return S().frame; }
 const Mesh* Frame::ShadowMesh(const GameObject* go, const MeshRenderer* mr) const {
     if (!ready || !go) return mr ? &mr->DisplayMesh() : nullptr;
     if (S().lodCulled.count(go)) return nullptr;
+    auto sh = S().shadowMesh.find(go);
+    if (sh != S().shadowMesh.end()) return sh->second;
     auto it = S().lodMesh.find(go);
     if (it != S().lodMesh.end() && it->second) return it->second;
     return mr ? &mr->DisplayMesh() : nullptr;
 }
 
-const Mesh* Frame::ShadowCaster(const GameObject* go, const GameObject* ignore, const Frustum& lightFr,
-                                const MeshRenderer** mrOut) const {
+const Mesh* Frame::ShadowCasterAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
     if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) return nullptr;
     const auto* mr = go->GetComponent<MeshRenderer>();
     if (!mr || mr->wireframe || !mr->enabled || !mr->castShadows) return nullptr;
     if (mr->color.a < 0.999f) return nullptr;   // transparent meshes don't cast
     const Mesh* mesh = ShadowMesh(go, mr);
     if (!mesh || mesh->vertices.empty() || mesh->triangles.size() < 3) return nullptr;   // LOD dropped it, or nothing to draw
-    if (CulledByFrustum(lightFr, go, mr)) return nullptr;
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
+const Mesh* Frame::ShadowCaster(const GameObject* go, const GameObject* ignore, const Frustum& lightFr,
+                                const MeshRenderer** mrOut) const {
+    const MeshRenderer* mr = nullptr;
+    const Mesh* mesh = ShadowCasterAnyView(go, ignore, &mr);
+    if (!mesh || CulledByFrustum(lightFr, go, mr)) return nullptr;
     if (mrOut) *mrOut = mr;
     return mesh;
 }
@@ -202,6 +222,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
     Store& st = S();
     st.frame = Frame{};
     st.lodMesh.clear();
+    st.shadowMesh.clear();
     st.lodCulled.clear();
     st.visible.clear();
     ++st.builds;
@@ -248,11 +269,20 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         if (!mr || !mr->enabled || mr->wireframe) continue;
         const Mesh& shown = mr->DisplayMesh();
         if (shown.vertices.empty() || shown.triangles.size() < 3) continue;
-        if (CulledByFrustum(fr, go, mr)) { ++st.frame.frustumCulled; continue; }
+        // Shadow casters with an LOD Group draw a coarser level (ShadowLodBias); a skinned or forced group keeps its own.
+        const LODGroup* group = ShadowLodBias() > 0 ? go->GetComponent<LODGroup>() : nullptr;
+        if (group && (group->levels.empty() || group->forceLevel >= 0 || go->GetComponent<SkinnedMesh>() || go->GetComponent<Character>()))
+            group = nullptr;
+        if (CulledByFrustum(fr, go, mr)) {
+            ++st.frame.frustumCulled;
+            if (group) ShadowLevel(st, go, mr, *group, 0);   // off screen: no camera level this frame
+            continue;
+        }
         int lod = -1; bool lodOff = false;
         const Mesh* mesh = ChooseLod(go, mr, eye, fovY, viewH, lod, lodOff);
         if (lodOff || !mesh) { ++st.frame.lodCulled; st.lodCulled.insert(go); continue; }
         st.lodMesh[go] = mesh;
+        if (group && lod >= 0) ShadowLevel(st, go, mr, *group, lod);
         if (haveOcc && !go->GetComponent<Occluder>()) {
             const Bounds box = WorldBox(go, *mesh);
             if (!box.IsEmpty() && occ.IsOccluded(box)) { ++st.frame.occluded; continue; }

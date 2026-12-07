@@ -3039,10 +3039,6 @@ private:
                     g.mapped = true;
                     P.usesMappedGlobals = true;
                 }
-                if (d.isThreadLocal && P.objectMode)
-                    Fail("OS2087", g.decl->line, g.decl->col,
-                         "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C "
-                         "library owns the thread pointer there");
                 if (d.isThreadLocal && NeedsCleanup(t))
                     Fail("OS2085", g.decl->line, g.decl->col,
                          "a threadlocal variable cannot hold " + A(t->name) + ": it needs cleanup, and nothing cleans up a "
@@ -7645,11 +7641,14 @@ private:
             args(0);
             return voidT;
         }
-        // ThreadPointer stays allowed: it is 0 in a program without threads, as an object is (okay.core's panics read it)
-        if (P.objectMode && (b == kSetThreadPointer || b == kStartThread || b == kEndThread))
+        // In an object for a C or C++ program (design note 96) the C library owns the thread pointer and, on Linux, makes
+        // the threads (okay.thread calls pthread_create there): its own thread pointer cannot be set, and a thread
+        // cloned or ended behind its back would have no C library state. Windows' CreateThread and ExitThread are fine.
+        if (P.objectMode && (b == kSetThreadPointer ||
+                             ((b == kStartThread || b == kEndThread) && target != native::Target::WindowsX64)))
             Fail("OS2087", callee.line, callee.col,
-                 "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns "
-                 "the thread pointer there");
+                 "`" + full + "` is not for an object for a C or C++ program (--emit obj): the C library owns the thread "
+                 "pointer and the threads there (okay.thread starts threads through it)");
         if (b == kThreadPointer || b == kTlsImage || b == kTlsSize) {
             args(0);
             return u64;
@@ -7684,10 +7683,6 @@ private:
         ModScope* ts = FindScope("okay.thread");
         if (!ts || !ts->structs.count("Handle"))
             Fail("OS2080", e.line, e.col, "`spawn` needs `import okay.thread` (its Handle is the value of a spawn)");
-        if (P.objectMode)
-            Fail("OS2087", e.line, e.col,
-                 "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns "
-                 "the thread pointer there");
         const Type* r = Call(e);
         if (e.callee < 0 || e.builtin != kNoBuiltin)
             Fail("OS2080", callee.line, callee.col, "`spawn` takes a call of a function of the program: spawn Worker(x)");
@@ -7828,8 +7823,6 @@ private:
         if (!g.decl || !g.decl->isAsync) return r;
         ModScope* as = AsyncScope();
         if (!as) FailAt("OS2200", e, "calling an `async function` needs `import okay.async` (its Task is the value of the call)");
-        if (P.objectMode)
-            FailAt("OS2200", e, "async functions are not done yet in an object for a C or C++ program (--emit obj)");
         if (&e == discardAt_ && g.error)
             FailAt("OS2209", e, "`" + g.display + "` can fail with " + g.error->name + ", and its task is thrown away here, "
                                 "so the error would be lost: keep the task and `try await` it (or `try t.Wait()`)");
@@ -7926,7 +7919,9 @@ private:
             off += g.type->size > 0 ? g.type->size : 1;
             P.usesThreads = true;
         }
-        P.tlsSize = (off + 15) / 16 * 16;
+        // An object (design note 96): each threadlocal variable is a thread-local item of its own (.tdata, .tls$) that the
+        // C library copies for every thread; nothing of it is in the thread's block.
+        P.tlsSize = P.objectMode ? 0 : (off + 15) / 16 * 16;
         if (P.usesThreads && !P.cleanupGlobals.empty()) {  // main's end would clean up what a thread may still use
             const GlobalInfo& g = P.globals[static_cast<std::size_t>(P.cleanupGlobals[0])];
             Fail("OS2060", g.decl->line, g.decl->col,

@@ -684,7 +684,8 @@ round once; the old names are listed [below](#names-kept-for-now)). The constrai
 **Accuracy** (measured against the C library of the build machine, glibc 2.39, on 1,000,000 inputs per function; the
 table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `RoundEven`, `Fmod`, `Abs`, `Min`,
 `Max`, `MinOrFirst`, `MaxOrFirst`, `Clamp` and `CopySign` are exact. The others are within 1 ulp (one unit in the last place), most of them correctly
-rounded in nearly every case. Results can differ from the C library's in the last bit; they are the same on every
+rounded in nearly every case. `Sin`, `Cos` and `Tan` on a `float` are always correctly rounded (the nearest float to
+the exact value; checked on every float, design note section 43.1). Results can differ from the C library's in the last bit; they are the same on every
 target.
 
 | Name | Signature | What it does |

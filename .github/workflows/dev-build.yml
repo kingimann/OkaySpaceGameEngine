@@ -28,7 +28,7 @@ run-name: Test build of ${{ inputs.ref || github.ref_name }}
 # The build steps below are a COPY of the first job of release.yml (same toolchain, same libsodium download with the same pin, same
 # own-crypto refusal, same build script, same trusted keys), because sharing them would mean editing release.yml. tests/scripts/test_dev_workflow.py
 # fails when the copied steps drift apart, so a change to one is a reminder to change the other. Two deliberate differences: the compiler cache is
-# only RESTORED (a test build never writes the release job's cache), and there is no signing, zip or GitHub step.
+# the test builds' own (ccache-devmingw-*; a test build never writes the release job's cache), and there is no signing, zip or GitHub step.
 on:
   workflow_dispatch:
     inputs:
@@ -44,6 +44,13 @@ on:
         type: string
         required: false
         default: ''
+
+# One test build per branch at a time; a newer one for the same branch waits (GitHub keeps only the newest waiting one, which
+# has everything the replaced one had), so pushes close together do not stack up test builds on the shared runners.
+# A running build is never cancelled.
+concurrency:
+  group: dev-build-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read          # nothing in this workflow writes to GitHub
@@ -208,13 +215,17 @@ jobs:
           prefix="$(bash scripts/fetch-libsodium-mingw.sh "$PWD")"
           echo "OKAY_SODIUM_MINGW_PREFIX=$prefix" >> "$GITHUB_ENV"
 
-      # The compiler cache of the release job: restored, never saved (a test build must not push the release job's cache out).
+      # Test builds keep their own compiler cache (ccache-devmingw-*), because releases are rare and the release job's cache
+      # (ccache-mingw-*) goes stale: test builds took 37-43 minutes on 2026-12-07 instead of about 11. The newest test-build cache is
+      # used first, then the release job's. The release job never reads a test build's cache: its prefix does not match this one.
       - name: Restore compiler cache
         uses: actions/cache/restore@v5
         with:
           path: .ccache
-          key: ccache-mingw-${{ github.sha }}
-          restore-keys: ccache-mingw-
+          key: ccache-devmingw-${{ github.sha }}
+          restore-keys: |
+            ccache-devmingw-
+            ccache-mingw-
 
       - name: Refuse own crypto and the own-stack switch
         run: |
@@ -232,6 +243,14 @@ jobs:
           ccache -z || true
           scripts/build-windows-dist.sh
           ccache -s || true
+
+      # Saved under a key of its own per run, so the next test build starts warm (see "Restore compiler cache").
+      - name: Save the test builds' compiler cache
+        if: success() || failure()
+        uses: actions/cache/save@v5
+        with:
+          path: .ccache
+          key: ccache-devmingw-${{ github.sha }}-${{ github.run_id }}
 
       # The version is in the programs: CMake baked it in, and the build script wrote the release's three-number VERSION.txt, which is replaced here
       # by the test version. (A launcher that is not the published version fails its start-up check and is rolled back, so say so now.)

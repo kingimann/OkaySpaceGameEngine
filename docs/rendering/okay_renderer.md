@@ -878,7 +878,8 @@ picture as the CPU path (mean difference 0.25, the same as two frames' own noise
 RayScene's records exactly (744 triangles, 511 nodes, 9 depths). `okr_shaders`: rtskin and ssr `MASK` build in every target.
 
 **Round 3 costs** (llvmpipe: what the CPU pays, not a GPU's numbers): history 58.6 ms a frame against 56.8 without
-(192 x 192); SSR first with its mask 67.0 ms against 60.5 with the rays alone (160 x 120); GPU skinning of a 30,720-triangle
+(192 x 192; a second run on a quieter machine 23.8 against 24.6, so within noise); SSR first with its mask 67.0 ms against
+60.5 with the rays alone (160 x 120; second run 23.3 against 20.1, about 15 % for the SSR pass and its mask); GPU skinning of a 30,720-triangle
 mesh 50.1 ms a frame against 44.1 ms skinned on the CPU (llvmpipe runs the "GPU" on the CPU, so this says nothing about a
 GPU; real-GPU speed unverified). Memory: the history is 2 buffers x 3 records x 16 bytes = 96 bytes a pixel, about 199 MB
 at 1920 x 1080 (large: half-float records would halve it; not done). GPU skinning: 48 bytes a triangle of corners and

@@ -7698,6 +7698,7 @@ Format specification (the .tls section, the TLS directory, IMAGE_REL_AMD64_SECRE
 pages, the Intel SDM vol. 2 encodings. Our own code; no code from GCC, LLVM, glibc, musl, MinGW's runtime or any other
 project. **Possible IP conflicts:** none found.
 
+<<<<<<< HEAD
 ## 99. Game UI port, step 1: focus, frame transforms, the keyboard lift, inventory hit tests, batching (2026-12-07)
 
 The first step of the Game UI row (`docs/status/okayscript_migration.md`): the pure logic of `engine/src/UI/`, ported
@@ -7773,3 +7774,62 @@ the renderer and stay C++. A real Windows and a real ARM64 run.
 navigation and tabindex, textbook 2D affine maps, the platforms' documented keyboard behaviour (Android's adjustPan),
 SDL's documented drawing rules and Bresenham (1965). No other engine's or UI library's code was read. Our own code.
 Possible IP conflicts: none found.
+=======
+## 97. OkayInput port: gestures, pad remapping and timing (2026-12-07)
+
+The first step of the OkayInput row (`docs/status/okayscript_migration.md`): parts of `okayinput/` that read no device
+and call no OS, ported and compared with the C++; not switched on in `okay_input`. Three modules in
+`okayscript/engine/okayinput/`, each with a `*_c.okay` C interface (an `export "C"` list of small local wrappers: a list
+may only name its own module's functions, OS2180):
+
+- **`gestures.okay`** (`engine.okayinput.gestures`): all of `GestureRecognizer.cpp` (tap, double tap, long press, swipe
+  and its direction, pinch, two-finger rotate; the eight-finger cap, the setting fallbacks, the double-precision times
+  and their float casts in the C++'s order), the name side of `Gestures.cpp` (`Fold`, `NameIndex`, `NameKey`,
+  `NameLabel`, `Matches`) and `TouchMath.hpp` (`FlingTrack`, `FlingStep`, `TouchTargetReach`). The recogniser is a
+  handle for C; an event's direction name is a number (none, up, down, left, right).
+- **`pad_remap.okay`**: Input's stick and trigger model (`Input::ProcessStick`, `ProcessTrigger` with `Ramp`, `Curve`,
+  `Clamp01` of `Input.cpp`) and a remapping block applied to a frame (`PadRemap.cpp`: `RemapControls`,
+  `ProcessRemapped`, `ProcessWithOutputs` with its layers, keys and mouse buttons, stick keys and stick mouse;
+  `PadRemapEntry::HasOutputs`; `PadPointer::Apply`). A block crosses as plain structs (`Entry`, `Layer`: the
+  processing fields without the device line and names, C layout); the C++ keeps the file format, the device match and
+  the active profiles.
+- **`timing.okay`**: `InputBuffer` and `CoyoteTime` (`InputBuffer.hpp`), on the caller's state structs.
+
+**Floats.** Three C library calls in the C++: `atan2f` (the twist angle), `expf` (the fling's slowing) and `powf` (the
+response curve). okay.math's float versions are correctly rounded; glibc's are sometimes one unit in the last place off
+(first run: 11 of 60,000 curve calls, 17 of 40,000 fling steps, and twists that drifted by it in 10,002 of 119,707
+recogniser calls). The tests therefore compute those three on the C++ side in double and round once, on every platform
+(what physics_collide_compare does on Windows); the engine's C++ with the C library's float functions can differ from
+the port in that last bit. A NaN made from two infinities in `FlingTrack` comes out with the other sign bit (the C++
+`ffc00000`, the port `7fc00000`); the fling check takes any NaN as equal to any NaN there.
+
+**Results** (`tests/okayscript_compare/interop/okayinput_gestures_compare.cpp`, `okayinput_pad_remap_compare.cpp`,
+`okayinput_timing_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`): 119,943 recogniser calls over 3,000
+random touch streams (14,266 gestures: 1,533 taps, 418 double taps, 1,644 long presses, 1,760 swipes, 4,599 pinches,
+4,312 rotates; exact edge times, up to ten fingers, cancels, drops, resets, odd settings), 20,408 gesture names, 40,000
+finger-maths cases; 60,000 stick and trigger calls, 120,000 frames through random blocks (39,736 with outputs, 20,080
+in a layer), 60,000 pointer frames; 360,000 buffer and coyote calls. 0 differences, every float the same bits. Run as
+linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; the linux-arm64 objects build.
+
+**Planted bugs.** 8 one-line changes (`<=` made `<`, a separator dropped from the name fold, the finger cap, the
+double-tap gap, "past half", the layer number, a stick-key threshold, the stall cap): 7 caught. The one missed is
+equivalent (`dt > 0.25` made `>=`: at exactly 0.25 both give the same step). The first version of the tests missed the
+`<=` edges; exact setting times and exact half pulls were added to the inputs and they are caught now.
+
+**Speed** (default level, each call through the C boundary against the C++): a gesture sample 3.9x the C++ time, a
+remapped frame 2.5x. Not tuned.
+
+**Language gaps found.** None blocked the port. (1) An `export "C"` list names only its own module's functions, so each
+`*_c.okay` has one-line wrappers. (2) A struct field with no starting value must be named in every literal (OS2010), so
+the recogniser's state fields all carry starting values.
+
+**Not done.** `ActionSet` and `InputActions` (bindings and action evaluation, about 1,950 lines of C++ with string
+keys), the remap file (`ParsePadRemap`, `WritePadRemap`), `PadProfiles`, `RemapModel`, `ControllerMapping`, the
+recorder's encoding (`InputRecorder.cpp`), `VirtualOutput`'s pure logic; then switches in `okay_input` as the engine's
+Input row has. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`okayinput/src/GestureRecognizer.cpp`, `Gestures.cpp`, `Input.cpp`, `PadRemap.cpp`,
+`okayinput/include/okay/Input/TouchMath.hpp`, `InputBuffer.hpp`), itself written from plain physics (exponential decay)
+and the platforms' public touch-target guidance named in `TouchMath.hpp`. Our own code; no other project's code.
+**Possible IP conflicts:** none found.
+>>>>>>> origin/main

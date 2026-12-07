@@ -1,0 +1,402 @@
+module engine.okayinput.pad_remap
+import okay.math
+
+// OkayInput's controller remapping, the part that runs every frame, in OkayScript (docs/status/okayscript_migration.md,
+// row "OkayInput"; design note 97 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++:
+//   - Input's stick and trigger model (okayinput/src/Input.cpp: Input::ProcessStick, Input::ProcessTrigger and their
+//     Clamp01, Curve and Ramp): dead zone, outer zone and response curve, radial or axial;
+//   - a remapping block applied to one controller frame (okayinput/src/PadRemap.cpp: RemapControls, ProcessRemapped,
+//     ProcessWithOutputs and their RemapWith, StickWith, Sensitive, TriggerWith, ShapeAndFeed; PadRemapEntry::HasOutputs):
+//     button moves, swapped and inverted sticks, the block's own zones, curves and sensitivity, layers held by a
+//     button, and buttons and sticks sent to the game's keys and mouse;
+//   - PadPointer::Apply (the same file): the pad's push on a free pointer, kept inside the window.
+// The C++ keeps the profile file (ParsePadRemap, WritePadRemap), which block matches which device, and the active
+// profiles; it hands this file a block as plain numbers (Entry and Layer below).
+// tests/okayscript_compare/interop/okayinput_pad_remap_compare.cpp checks both give the same results, bit for bit.
+// Written from our own C++ (the functions named above); no outside source. Our own code.
+
+// Input::PadButton numbers.
+public const int BUTTONS = 17
+public const int PAD_LT = 14
+public const int PAD_RT = 15
+
+public const int SHAPE_RADIAL = 0
+public const int SHAPE_AXIAL = 1
+
+public const unsigned char OUT_NONE = 0
+public const unsigned char OUT_KEY = 1
+public const unsigned char OUT_MOUSE = 2
+
+public const unsigned char STICK_PAD = 0
+public const unsigned char STICK_KEYS = 1
+public const unsigned char STICK_MOUSE = 2
+
+// Input::StickSettings (shape, deadZone, outerZone, curve), TriggerSettings and PadSettings: the C++ layouts.
+public struct StickSettings {
+    public int shape
+    public float deadZone = 0.18
+    public float outerZone = 1.0
+    public float curve = 1.0
+}
+public struct TriggerSettings {
+    public float deadZone
+    public float threshold = 0.5
+    public float curve = 1.0
+}
+public struct PadSettings {
+    public StickSettings left
+    public StickSettings right
+    public TriggerSettings triggers
+}
+
+// RemapAxisShape.
+public struct AxisShape {
+    public bool hasInner
+    public bool hasOuter
+    public bool hasCurve
+    public bool hasShape
+    public float inner
+    public float outer = 1.0
+    public float curve = 1.0
+    public float sensitivity = 1.0
+    public int shape
+}
+
+// PadOutput: kind, the key (an Input key char), the mouse button. The C++ layout (8 bytes).
+public struct PadOut {
+    public unsigned char kind
+    public unsigned char key
+    public int mouse
+}
+
+// StickOutput: kind, the keys up, left, down, right, the mouse speed. The C++ layout (12 bytes).
+public struct StickOut {
+    public unsigned char kind
+    public unsigned char[4] keys
+    public float speed
+}
+
+// What a block does with a frame (PadRemapEntry without the device line and the layers).
+public struct Entry {
+    public int[17] target
+    public bool swapSticks
+    public bool[4] invert
+    public AxisShape[2] stick
+    public AxisShape[2] trigger
+    public PadOut[17] out
+    public StickOut[2] stickOut
+}
+
+// RemapLayer without its name.
+public struct Layer {
+    public int hold
+    public bool[17] set
+    public int[17] target
+    public PadOut[17] out
+    public bool[2] stickSet
+    public StickOut[2] stick
+}
+
+public struct V2 {
+    public float x
+    public float y
+}
+
+// PadRawFrame and PadFedFrame (the same fields).
+public struct Frame {
+    public V2 left
+    public V2 right
+    public float lt
+    public float rt
+    public unsigned int mask
+}
+
+// PadEmitFrame with its keys in a fixed array (at most 17 buttons and two sticks of four keys).
+public struct Emit {
+    public Frame fed
+    public unsigned int mouse
+    public V2 mouseMove
+    public int layer
+    public int keyCount
+    public unsigned char[32] keys
+}
+
+// ---- Input's stick and trigger model ------------------------------------------------------------------------------
+
+function Clamp01(float v) -> float {
+    if (v < 0.0) { return 0.0 }
+    if (v > 1.0) { return 1.0 }
+    return v
+}
+
+function Curve(float t, float curve) -> float {
+    if (curve > 0.0 && curve != 1.0) { return math.Pow(t, curve) }
+    return t
+}
+
+// The dead zone and outer zone as a 0..1 ramp for a magnitude.
+function Ramp(float mag, float dead0, float outer0) -> float {
+    float dead = dead0
+    float outer = outer0
+    if (dead < 0.0) { dead = 0.0 }
+    if (dead > 0.95) { dead = 0.95 }
+    if (outer > 1.0) { outer = 1.0 }
+    if (outer < dead + 0.01) { outer = dead + 0.01 }
+    if (mag <= dead) { return 0.0 }
+    return Clamp01((mag - dead) / (outer - dead))
+}
+
+function Axis(float v, StickSettings s) -> float {
+    float t = Curve(Ramp(math.Abs(v), s.deadZone, s.outerZone), s.curve)
+    if (v < 0.0) { return -t }
+    return t
+}
+
+// Input::ProcessStick.
+public function ProcessStick(V2 raw, StickSettings s) -> V2 {
+    if (!math.IsFinite(raw.x) || !math.IsFinite(raw.y)) { return V2 { x = 0.0, y = 0.0 } }
+    if (s.shape == SHAPE_AXIAL) {
+        float ax = Axis(raw.x, s)
+        float ay = Axis(raw.y, s)
+        return V2 { x = ax, y = ay }
+    }
+    float len = math.Sqrt(raw.x * raw.x + raw.y * raw.y)
+    float t = Curve(Ramp(len, s.deadZone, s.outerZone), s.curve)
+    if (t <= 0.0 || len <= 0.0) { return V2 { x = 0.0, y = 0.0 } }
+    return V2 { x = raw.x / len * t, y = raw.y / len * t }
+}
+
+// Input::ProcessTrigger.
+public function ProcessTrigger(float raw, TriggerSettings s) -> float {
+    return Curve(Ramp(Clamp01(raw), s.deadZone, 1.0), s.curve)
+}
+
+// ---- A block applied to a frame -----------------------------------------------------------------------------------
+
+// PadRemapEntry::HasOutputs (with the layer count, which the C++ keeps in the entry).
+public function HasOutputs(Entry e, unsigned long layers) -> bool {
+    if (layers > 0) { return true }
+    for (int b = 0; b < BUTTONS; b++) {
+        if (e.out[b].kind != OUT_NONE) { return true }
+    }
+    return e.stickOut[0].kind != STICK_PAD || e.stickOut[1].kind != STICK_PAD
+}
+
+// The physical state of every button (a trigger counts as pressed past half).
+function DownButtons(Frame raw) -> bool[17] {
+    bool[17] down
+    for (int b = 0; b < BUTTONS; b++) {
+        down[b] = ((raw.mask >> (b as unsigned int)) & 1) != 0
+    }
+    down[PAD_LT] = raw.lt > 0.5
+    down[PAD_RT] = raw.rt > 0.5
+    return down
+}
+
+// RemapWith: the buttons go where `target` sends them, then the sticks are swapped and inverted.
+function RemapWith(Entry e, int[17] target, Frame raw) -> Frame {
+    Frame o = Frame()
+    bool[17] down = DownButtons(raw)
+    if (target[PAD_LT] == PAD_LT) { o.lt = raw.lt }   // a trigger moved elsewhere no longer pulls
+    if (target[PAD_RT] == PAD_RT) { o.rt = raw.rt }
+    for (int b = 0; b < BUTTONS; b++) {
+        int t = target[b]
+        if (!down[b] || t < 0 || t >= BUTTONS) { continue }
+        if (t == PAD_LT) {
+            if (b != PAD_LT) { o.lt = 1.0 }
+        } else if (t == PAD_RT) {
+            if (b != PAD_RT) { o.rt = 1.0 }
+        } else {
+            o.mask = o.mask | ((1 as unsigned int) << (t as unsigned int))
+        }
+    }
+    if (e.swapSticks) {
+        o.left = raw.right
+        o.right = raw.left
+    } else {
+        o.left = raw.left
+        o.right = raw.right
+    }
+    if (e.invert[0]) { o.left.x = -o.left.x }
+    if (e.invert[1]) { o.left.y = -o.left.y }
+    if (e.invert[2]) { o.right.x = -o.right.x }
+    if (e.invert[3]) { o.right.y = -o.right.y }
+    return o
+}
+
+// RemapControls: the block's button moves, stick swap and inversions (no shaping).
+public function RemapControls(Entry e, Frame raw) -> Frame {
+    return RemapWith(e, e.target, raw)
+}
+
+function StickWith(StickSettings s0, AxisShape r) -> StickSettings {
+    StickSettings s = s0
+    if (r.hasInner) { s.deadZone = r.inner }
+    if (r.hasOuter) { s.outerZone = r.outer }
+    if (r.hasCurve) { s.curve = r.curve }
+    if (r.hasShape) { s.shape = r.shape }
+    return s
+}
+
+function Sensitive(V2 v0, float k, int shape) -> V2 {
+    if (k == 1.0) { return v0 }
+    V2 v = V2 { x = v0.x * k, y = v0.y * k }
+    if (shape == SHAPE_AXIAL) {
+        if (v.x > 1.0) { v.x = 1.0 } else if (v.x < -1.0) { v.x = -1.0 }
+        if (v.y > 1.0) { v.y = 1.0 } else if (v.y < -1.0) { v.y = -1.0 }
+    } else {
+        float len = math.Sqrt(v.x * v.x + v.y * v.y)
+        if (len > 1.0) {
+            v.x = v.x / len
+            v.y = v.y / len
+        }
+    }
+    return v
+}
+
+function TriggerWith(float raw0, TriggerSettings s0, AxisShape r) -> float {
+    float raw = raw0
+    TriggerSettings s = s0
+    if (r.hasOuter && r.outer > 0.0) { raw = raw / r.outer }
+    if (raw < 0.0) { raw = 0.0 } else if (raw > 1.0) { raw = 1.0 }
+    if (r.hasInner) { s.deadZone = r.inner }
+    if (r.hasCurve) { s.curve = r.curve }
+    float v = ProcessTrigger(raw, s) * r.sensitivity
+    if (v > 1.0) { return 1.0 }
+    return v
+}
+
+function ShapeAndFeed(Entry e, int[17] target, PadSettings player, Frame raw) -> Frame {
+    Frame m = RemapWith(e, target, raw)
+    Frame f = Frame()
+    StickSettings ls = StickWith(player.left, e.stick[0])
+    StickSettings rs = StickWith(player.right, e.stick[1])
+    f.left = Sensitive(ProcessStick(m.left, ls), e.stick[0].sensitivity, ls.shape)
+    f.right = Sensitive(ProcessStick(m.right, rs), e.stick[1].sensitivity, rs.shape)
+    f.lt = TriggerWith(m.lt, player.triggers, e.trigger[0])
+    f.rt = TriggerWith(m.rt, player.triggers, e.trigger[1])
+    unsigned int one = 1
+    f.mask = m.mask & ~((one << 14) | (one << 15))
+    if (f.lt >= player.triggers.threshold && f.lt > 0.0) { f.mask = f.mask | (one << 14) }   // Input::FeedGamepadRaw's rule
+    if (f.rt >= player.triggers.threshold && f.rt > 0.0) { f.mask = f.mask | (one << 15) }
+    return f
+}
+
+function PushKey(ref Emit out, unsigned char k) {
+    if (out.keyCount < 32) {
+        out.keys[out.keyCount] = k
+        out.keyCount = out.keyCount + 1
+    }
+}
+
+// ProcessWithOutputs: ProcessRemapped plus the layer in use and what goes to the game's keys and mouse. `dt` scales
+// the stick-to-mouse movement (at most 0.25 s of it).
+public function ProcessWithOutputs(Entry e, Layer[] layers, PadSettings player, Frame raw, float dt) -> Emit {
+    Emit out = Emit()
+    if (!HasOutputs(e, layers.length)) {   // the usual case
+        out.fed = ShapeAndFeed(e, e.target, player, raw)
+        return out
+    }
+    bool[17] down = DownButtons(raw)
+    // The layer in use: the first one whose hold button is held.
+    long li = -1
+    for (unsigned long i = 0; i < layers.length; i++) {
+        int h = layers[i].hold
+        if (h >= 0 && h < BUTTONS && down[h]) {
+            li = i as long
+            out.layer = (i as int) + 1
+            break
+        }
+    }
+    // The rule in force for each button. A layer's hold button does nothing else; a button that sends a key or a mouse
+    // button is no pad button.
+    int[17] target
+    PadOut[17] rule
+    for (int b = 0; b < BUTTONS; b++) {
+        bool fromLayer = li >= 0 && layers[li as unsigned long].set[b]
+        if (fromLayer) {
+            target[b] = layers[li as unsigned long].target[b]
+            rule[b] = layers[li as unsigned long].out[b]
+        } else {
+            target[b] = e.target[b]
+            rule[b] = e.out[b]
+        }
+        if (rule[b].kind != OUT_NONE) { target[b] = -1 }
+    }
+    for (unsigned long i = 0; i < layers.length; i++) {
+        int h = layers[i].hold
+        if (h >= 0 && h < BUTTONS) {
+            target[h] = -1
+            rule[h] = PadOut()
+        }
+    }
+    out.fed = ShapeAndFeed(e, target, player, raw)
+    for (int b = 0; b < BUTTONS; b++) {
+        if (!down[b] || rule[b].kind == OUT_NONE) { continue }
+        if (rule[b].kind == OUT_KEY) {
+            PushKey(ref out, rule[b].key)
+        } else if (rule[b].mouse >= 0 && rule[b].mouse < 5) {
+            out.mouse = out.mouse | ((1 as unsigned int) << (rule[b].mouse as unsigned int))
+        }
+    }
+    // Sticks, as the game would get them (after swap, inversion, dead zone, curve and sensitivity).
+    for (int st = 0; st < 2; st++) {
+        StickOut so = e.stickOut[st]
+        if (li >= 0 && layers[li as unsigned long].stickSet[st]) { so = layers[li as unsigned long].stick[st] }
+        if (so.kind == STICK_PAD) { continue }
+        V2 v = out.fed.left
+        if (st == 1) { v = out.fed.right }
+        if (so.kind == STICK_KEYS) {
+            if (v.y > 0.5 && so.keys[0] != 0) { PushKey(ref out, so.keys[0]) }
+            if (v.x < -0.5 && so.keys[1] != 0) { PushKey(ref out, so.keys[1]) }
+            if (v.y < -0.5 && so.keys[2] != 0) { PushKey(ref out, so.keys[2]) }
+            if (v.x > 0.5 && so.keys[3] != 0) { PushKey(ref out, so.keys[3]) }
+        } else if (dt > 0.0) {
+            float step = so.speed * dt
+            if (dt > 0.25) { step = so.speed * 0.25 }   // a long stall does not throw the pointer across the screen
+            out.mouseMove.x = out.mouseMove.x + v.x * step
+            out.mouseMove.y = out.mouseMove.y - v.y * step   // stick up (+y) moves the pointer up the screen
+        }
+        if (st == 0) {
+            out.fed.left = V2 { x = 0.0, y = 0.0 }
+        } else {
+            out.fed.right = V2 { x = 0.0, y = 0.0 }
+        }
+    }
+    return out
+}
+
+// ProcessRemapped: what Input is fed.
+public function ProcessRemapped(Entry e, Layer[] layers, PadSettings player, Frame raw) -> Frame {
+    return ProcessWithOutputs(e, layers, player, raw, 0.0).fed
+}
+
+// ---- PadPointer -----------------------------------------------------------------------------------------------------
+
+// PadPointer's state: the C++ layout (offset, lastSystem, seen).
+public struct Pointer {
+    public V2 offset
+    public V2 lastSystem
+    public bool seen
+}
+
+// PadPointer::Apply: the position to feed Input. `w`, `h`: the area (0: no limit).
+public function PointerApply(ref Pointer p, V2 system, V2 move, float w, float h) -> V2 {
+    if (p.seen && (system.x != p.lastSystem.x || system.y != p.lastSystem.y)) {
+        p.offset = V2 { x = 0.0, y = 0.0 }   // the real mouse moved: it wins
+    }
+    p.seen = true
+    p.lastSystem = system
+    if (move.x == 0.0 && move.y == 0.0 && p.offset.x == 0.0 && p.offset.y == 0.0) { return system }
+    p.offset.x = p.offset.x + move.x
+    p.offset.y = p.offset.y + move.y
+    V2 q = V2 { x = system.x + p.offset.x, y = system.y + p.offset.y }
+    if (w > 0.0) {
+        if (q.x < 0.0) { q.x = 0.0 } else if (q.x > w - 1.0) { q.x = w - 1.0 }
+    }
+    if (h > 0.0) {
+        if (q.y < 0.0) { q.y = 0.0 } else if (q.y > h - 1.0) { q.y = h - 1.0 }
+    }
+    p.offset = V2 { x = q.x - system.x, y = q.y - system.y }   // no push builds up past the edge
+    return q
+}

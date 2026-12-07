@@ -503,7 +503,16 @@ the same 124k as Direct3D. Two changes follow: the depth targets now take 32-bit
 Direct3D took D24, so its shadow precision differed), and `compare_runs.py` reports the bad pixels away from edges ("flat
 bad") and the bad share of 8 x 4 regions, with `--edge-tolerant` ("close (edges only)": flat bad <= 1 % and mean <= 3),
 which `check_backend.py` uses for every backend but OpenGL. OpenGL keeps the strict check. The 65-light baseline
-picture's hash in `baseline/gl/results.json` now matches the retaken picture.
+picture's hash in `baseline/gl/results.json` now matches the retaken picture. WARP run 47734141458 then
+had many_lights at 1.19 % flat bad: an edge was found by brightness alone (more than 24 between neighbours), and in that
+dark scene with coloured props on a green floor a large part of the outlines have the same brightness on both sides
+(18 % of its picture is a colour edge that the brightness test missed; 2 % in many_objects and shadows). A pixel is
+now on an edge when some channel steps by more than twice the tolerance (16) to a neighbour, in either picture: an edge
+like that can make a pixel bad when half its samples move. The limits are unchanged (1 % flat, mean 3). Checked with the
+GL baseline: a whole picture moved by one pixel is 10.9 % bad but 0.04 % flat ("close (edges only)"), the lower half 12
+levels brighter is 27.5 % flat (DIFFERENT), and the 16-light against 65-light pictures stay DIFFERENT (38 % flat). A
+DIFFERENT picture now also lists its six worst flat pixels with their colours in both runs. Unverified on Direct3D
+until the next WARP run: whether many_lights' flat pixels were those colour edges is my reading, not seen.
 
 **Piece 2: small casters out of a cascade (done).** A sun caster whose bounding sphere is narrower than
 `SceneRenderer::SmallCasterTexels()` texels of a cascade (default 1; 0 keeps every caster) is left out of that cascade:

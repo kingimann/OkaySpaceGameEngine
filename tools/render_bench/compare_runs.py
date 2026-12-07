@@ -11,8 +11,10 @@ state changes) with the ratio B / A, and compares the two pictures pixel by pixe
   mean_abs   mean absolute difference per channel (0..255)
   max_abs    the largest channel difference
   bad        the fraction of pixels where some channel differs by more than --tolerance
-  flat bad   the bad pixels that are not on an edge: a pixel is on an edge when it or one of its 8 neighbours differs in
-             brightness from a neighbour (left, right, up, down) by more than 24 in either picture. Rasterisation differences between graphics APIs
+  flat bad   the bad pixels that are not on an edge: a pixel is on an edge when it or one of its 8 neighbours differs from
+             a neighbour (left, right, up, down) by more than 2 x --tolerance in some channel, in either picture (a pixel
+             whose samples move half across such an edge is bad). Colour counts, not only brightness: a red object on a
+             green floor of the same brightness has an edge (many_lights: brightness alone missed 18 % of its picture). Rasterisation differences between graphics APIs
              (which pixels a triangle's edge covers, the multisample positions, a shadow map's texels) land on edges; a
              missing or wrongly lit surface lands mostly off them.
   regions    for a picture with bad pixels: the bad share of each of 8 x 4 blocks, top row first, to say where they are
@@ -129,15 +131,17 @@ def image_diff(a_path, b_path, tolerance):
     bad_flat = 0
     gx, gy = 8, 4
     region_bad = [0] * (gx * gy)
-    la = [(54 * pa[k * 3] + 183 * pa[k * 3 + 1] + 19 * pa[k * 3 + 2]) >> 8 for k in range(n)]
-    lb = [(54 * pb[k * 3] + 183 * pb[k * 3 + 1] + 19 * pb[k * 3 + 2]) >> 8 for k in range(n)]
+    worst_flat = []
+    edge_step = 2 * tolerance   # an edge whose sides differ by more than this can make a pixel bad when half its samples move
+
+    def step(px, i, j):
+        return max(abs(px[i * 3] - px[j * 3]), abs(px[i * 3 + 1] - px[j * 3 + 1]), abs(px[i * 3 + 2] - px[j * 3 + 2]))
 
     def edge_at(i):
         x, y = i % wa, i // wa
-        for lum in (la, lb):
-            c = lum[i]
-            if (x > 0 and abs(c - lum[i - 1]) > 24) or (x + 1 < wa and abs(c - lum[i + 1]) > 24) or \
-               (y > 0 and abs(c - lum[i - wa]) > 24) or (y + 1 < ha and abs(c - lum[i + wa]) > 24):
+        for px in (pa, pb):
+            if (x > 0 and step(px, i, i - 1) > edge_step) or (x + 1 < wa and step(px, i, i + 1) > edge_step) or \
+               (y > 0 and step(px, i, i - wa) > edge_step) or (y + 1 < ha and step(px, i, i + wa) > edge_step):
                 return True
         return False
 
@@ -165,12 +169,15 @@ def image_diff(a_path, b_path, tolerance):
             bad += 1
             if not on_edge(i):
                 bad_flat += 1
+                if len(worst_flat) < 400:
+                    worst_flat.append((m, i % wa, i // wa, tuple(pa[j:j + 3]), tuple(pb[j:j + 3])))
             region_bad[min(gy - 1, (i // wa) * gy // ha) * gx + min(gx - 1, (i % wa) * gx // wa)] += 1
         diff[i] = 255 if m >= 32 else m * 8
     per_region = (wa * ha) / float(gx * gy)
     regions = [round(100.0 * c / per_region, 1) for c in region_bad]
     return {"mean_abs": total / (3.0 * n), "max_abs": worst, "bad_fraction": bad / float(n),
-            "flat_bad_fraction": bad_flat / float(n), "regions": regions, "region_grid": [gx, gy]}, (wa, ha, bytes(diff))
+            "flat_bad_fraction": bad_flat / float(n), "regions": regions, "region_grid": [gx, gy],
+            "worst_flat": sorted(worst_flat, reverse=True)[:6]}, (wa, ha, bytes(diff))
 
 
 def get(d, *keys):
@@ -278,6 +285,8 @@ def main():
                     print(f"   bad % per region ({gx} x {gy}, top row first):")
                     for row in range(gy):
                         print("     " + " ".join(f"{v:5.1f}" for v in res["regions"][row * gx:(row + 1) * gx]))
+                    for m, x, y, ca, cb in res.get("worst_flat", []):
+                        print(f"   flat bad pixel ({x}, {y}) from the top left: A {ca}  B {cb}  (difference {m})")
             if verdict == "DIFFERENT":
                 different += 1
                 for side, s in (("A", sa), ("B", sb)):

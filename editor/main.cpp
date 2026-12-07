@@ -4497,6 +4497,10 @@ static void ApplyEditorSpacing() {
     th.spacing = sp.themeSpacing;            // item gaps (set at each window's start) and the default row padding
     th.windowPadding = sp.windowPadding;     // generous room inside every panel
     ImGui::GetStyle().IndentSpacing = sp.indent;
+    // UI round 8 (audit item 27): a window that opens at its first size, or that a SetNextWindowPos / Size places, is held inside the
+    // editor's window, 8 px (times the UI scale) from its edges, so at 150% in a small editor window no close box or button opens off
+    // screen. One rule for every floating window (OkayUI's Begin, okay/UI/OkayUIWindowFit.hpp); a window already on screen is not moved.
+    OkayUI::SetKeepWindowsOnDisplay(std::round(8.0f * g_uiScaleAll));
     OkayUI::DockLook look;
     look.seamless = true; look.tabGap = sp.tabGap; look.stripInset = sp.tabInset; look.tabTopGap = sp.tabTopGap; look.tabRightPad = sp.tabRightPad;
     look.tabCloseWidth = sp.tabCloseWidth;
@@ -12241,11 +12245,21 @@ void DrawFileDialogs(EditorState& ed) {
         float buildFooterH = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() + 10.0f + UiPx(150);   // 150 at 100% = the summary panel (UiPx(140)) and its gap
         if (!g_vsBuildErrors.empty() || !g_buildWarnings.empty())   // room for the Problems block above the buttons
             buildFooterH += UiPx(kVsErrListH) + ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * 3.0f + UiPx(16.0f);
-        ImGui::BeginChild("##bnav", ImVec2(UiPx(200), -buildFooterH), ImGuiChildFlags_Borders);
+        // UI round 8 (audit item 27): positive heights, and the summary box gives up room before the columns vanish, so at 150% in a
+        // small editor window the Build buttons stay inside the dialog (EditorLayoutMath.hpp SplitBuildPanes).
+        // The footer's height: the worked-out one above, or, when that leaves the columns squeezed, the one drawn last frame (its
+        // summary box taken out), which is smaller: the estimate keeps room for lines that are not always there. At 100% in the usual
+        // window the estimate is used, so nothing moves there.
+        static float s_buildFootRest = 0.0f;   // last frame's footer without its summary box (0: not drawn yet)
+        const float bpaneAvail = ImGui::GetContentRegionAvail().y, bpaneLeast = ImGui::GetFrameHeightWithSpacing() * 4.0f;
+        const float bfooter = s_buildFootRest > 0.0f && bpaneAvail - buildFooterH < bpaneLeast ? s_buildFootRest + UiPx(140) : buildFooterH;
+        const okay::edlayout::BuildPaneSplit bsplit = okay::edlayout::SplitBuildPanes(bpaneAvail, bfooter,
+            UiPx(140), ImGui::GetTextLineHeightWithSpacing() * 2.0f + UiPx(12), bpaneLeast);
+        ImGui::BeginChild("##bnav", ImVec2(UiPx(200), bsplit.pane), ImGuiChildFlags_Borders);
         oked::DrawBuildNav(bctx, s_buildSec);   // search box, pages with a dot when changed
         ImGui::EndChild();
         ImGui::SameLine();
-        ImGui::BeginChild("##bpane", ImVec2(0, -buildFooterH), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::BeginChild("##bpane", ImVec2(0, bsplit.pane), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
         oked::DrawBuildPageHeader(bctx, s_buildSec);   // the page tip and "Reset page to defaults"
         ImGui::Separator();
         oked::DrawBuildPageExtra(bctx, s_buildSec);    // the Game and Advanced pages
@@ -12649,10 +12663,11 @@ void DrawFileDialogs(EditorState& ed) {
         }
         oked::DrawBuildPageMore(bctx, s_buildSec);   // settings added after the older pages were written
         ImGui::EndChild();
+        const float bfootTop = ImGui::GetCursorScreenPos().y;   // the footer starts here (measured for s_buildFootRest)
 
         ImGui::Spacing();
         // What will happen, in plain words, and the checks with Fix buttons (BuildSettingsWindow.cpp).
-        ImGui::BeginChild("##bsummary", ImVec2(0, UiPx(140)), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##bsummary", ImVec2(0, bsplit.summary), ImGuiChildFlags_Borders);
         oked::DrawBuildSummary(bctx);
         ImGui::EndChild();
         ImGui::Spacing();
@@ -12743,6 +12758,7 @@ void DrawFileDialogs(EditorState& ed) {
         ImGui::BeginDisabled(xboxBlocked);
 #endif
         if (ImGui::Button(buildLabel, ImVec2(bw, 0))) doBuild = true;
+        s_buildFootRest = std::max(0.0f, ImGui::GetItemRectMax().y + ImGui::GetStyle().ItemSpacing.y - bfootTop - bsplit.summary);
 #if defined(OKAY_XBOX_UWP_EXPORT)
         ImGui::EndDisabled();
         if (xboxBlocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", xboxChecking ? "Checking your PC for the Xbox tools... (a few seconds; the button turns on when it is done)" : (g_xboxRunner && g_xboxRunner->Running()) ? "An Xbox build is already running (see the log on the Xbox page)." : "Xbox export is unavailable: a required Windows tool is missing (see the Xbox page).");
@@ -20861,18 +20877,11 @@ static bool CompHeader(const char* label, okay::Component* comp, okay::Component
     const float barW = ImGui::GetContentRegionAvail().x;
     // Room after the fold arrow for the enable box + glyph, and before the "..." menu.
     const float arrowW = ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float lead = fh + 4.0f + fh * 0.66f + 6.0f;
-    const float spaceW = std::max(1.0f, ImGui::CalcTextSize(" ").x);
-    std::string title = std::string((std::size_t)std::ceil(lead / spaceW), ' ');
-    {   // fit the name between the glyph and the "..." button
-        std::string nm = oked::PartHeaderTitle(comp, label);   // the plain name (okay/Scene/DisplayNames.hpp); `label` stays the id
-        const float badgeW = ComponentHasDiag(comp->gameObject, label) ? 22.0f : 0.0f;
-        const float room = barW - arrowW - lead - fh - 10.0f - badgeW;
-        // cut to fit with an ellipsis, whole characters only (shared with the OkayUI bar: shared/InspectorPanelModel.hpp)
-        nm = okaypanels::CompHeaderTitle(nm, room, [](const char* t) { return ImGui::CalcTextSize(t).x; });
-        title += nm;
-    }
-    title += "###hdr";
+    // UI round 8 (audit item 28): the header draws no label of its own; the name is drawn below, a fixed gap after the family glyph.
+    // It used to be the header's label pushed right with spaces worked out from fh, but the header puts its label a fixed 28 px in
+    // (OkayUI CollapsingHeader) while the enable box starts at arrowW, which grows with the UI scale: at 150% the name ran into the glyph.
+    // Its place is taken from where the glyph is really drawn, so it follows the enable box and the glyph at every scale.
+    const std::string title = "###hdr";
     // Default to open the first time we see this component, then honor what the user
     // toggled it to (per INSTANCE, so several Actions don't fold together).
     char okey[32]; std::snprintf(okey, sizeof(okey), "%p", (void*)comp);
@@ -20955,6 +20964,19 @@ static bool CompHeader(const char* label, okay::Component* comp, okay::Component
                 break;
             case 6: dl->AddCircle(ctr, r, ic, 16, 2.0f); dl->AddCircleFilled(ctr, r * 0.35f, ic, 10); break;
             default: dl->AddCircleFilled(ctr, r * 0.75f, ic, 12); break;
+        }
+        // The part's name: 8 px (times the UI scale) after the glyph (where it was at 100%), centred in the row like a header's own label, grey when the part
+        // is off; cut with an ellipsis to the room before the "..." button (and the problem badge), whole characters only (shared with
+        // the OkayUI bar: shared/InspectorPanelModel.hpp).
+        const float nameX = std::round(b2.x + 8.0f * g_uiScaleAll);
+        const float badgeW = ComponentHasDiag(comp->gameObject, label) ? 22.0f : 0.0f;
+        const float room = hmn.x + barW - nameX - fh - 10.0f - badgeW;
+        const std::string nm = okaypanels::CompHeaderTitle(oked::PartHeaderTitle(comp, label), room,   // the plain name (okay/Scene/DisplayNames.hpp)
+                                                           [](const char* t) { return ImGui::CalcTextSize(t).x; });
+        if (!nm.empty()) {
+            const float ty = std::round(hmn.y + (hmx.y - hmn.y - ImGui::GetTextLineHeight()) * 0.5f);
+            const ImVec4 tc = en ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : ImVec4(0.60f, 0.62f, 0.66f, 1.0f);
+            dl->AddText(ImVec2(nameX, ty), ImGui::GetColorU32(tc), nm.c_str());
         }
     }
     // "..." menu button at the right end of the bar.
@@ -44889,6 +44911,9 @@ int main(int argc, char** argv) {
     // frame while hidden and then reveal the window already showing the splash.
     okay::platform::WindowDesc mainDesc;
     mainDesc.title = "OkayEngine"; mainDesc.width = 1280; mainDesc.height = 800;
+    if (int ww = 0, wh = 0; okay::edlayout::ParseWindowSize(std::getenv("OKAY_UI_WINDOW_SIZE"), ww, wh)) {   // screenshots: e.g. 1920x1080
+        mainDesc.width = ww; mainDesc.height = wh;
+    }
     mainDesc.resizable = true; mainDesc.highDpi = true; mainDesc.hidden = true;
 #if defined(_WIN32)
     // Direct3D 11 draws the views' 3D on Windows: the Direct3D 11 painter first, on one device with the renderer, so the views get

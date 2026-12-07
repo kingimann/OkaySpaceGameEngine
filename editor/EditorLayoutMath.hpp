@@ -550,6 +550,64 @@ inline SideColumns FitSideColumns(float total, float left, float right, float mi
     return SideColumns{std::floor(std::max(std::min(left, minSide), left * k)), std::floor(std::max(std::min(right, minSide), right * k))};
 }
 
+/// OKAY_UI_WINDOW_SIZE ("WxH", e.g. "1920x1080"; also "1920X1080" or "1920*1080"): the editor's main window size for screenshots.
+/// True and the size, clamped to 640 x 480 .. 7680 x 4320, when the text is two whole numbers with one separator and nothing else;
+/// false for anything else (no text, letters, a missing or zero side, a number too long), and the window keeps its usual size.
+inline bool ParseWindowSize(const char* text, int& w, int& h) {
+    if (!text) return false;
+    long v[2] = {0, 0};
+    int k = 0, digits = 0;
+    for (const char* p = text; ; ++p) {
+        const char c = *p;
+        if (c >= '0' && c <= '9') {
+            if (++digits > 6) return false;
+            v[k] = v[k] * 10 + (c - '0');
+        } else if ((c == 'x' || c == 'X' || c == '*') && k == 0 && digits > 0) {
+            k = 1; digits = 0;
+        } else if (c == '\0' && k == 1 && digits > 0) {
+            break;
+        } else {
+            return false;
+        }
+    }
+    if (v[0] <= 0 || v[1] <= 0) return false;
+    w = (int)std::clamp(v[0], 640L, 7680L);
+    h = (int)std::clamp(v[1], 480L, 4320L);
+    return true;
+}
+
+/// True when text `textW` wide fits a box `boxW` wide that pads its text by `padX` on each side, with `air` more on each side
+/// (UI round 8: the Inspector's "X 1.000" number boxes drop the "X" when it does not fit, rather than cut the number).
+inline bool TextFitsBox(float textW, float boxW, float padX, float air) {
+    if (!std::isfinite(textW) || !std::isfinite(boxW)) return true;   // nothing to measure against: as before
+    padX = std::isfinite(padX) && padX > 0.0f ? padX : 0.0f;
+    air = std::isfinite(air) && air > 0.0f ? air : 0.0f;
+    return textW + 2.0f * (padX + air) <= boxW;
+}
+
+/// Build Settings' two page columns and the summary box under them (UI round 8, audit item 27). The dialog is as tall as the editor's
+/// window allows; at 150% in a 1280 x 800 window the rows above the columns and the footer (summary, buttons) left the columns no room,
+/// and a column asked for "all but the footer" with no room left fills everything, which pushed the Build buttons out of the dialog.
+/// `avail` is the height left for the columns and the footer, `footer` the footer's height with the full summary box `summaryFull`
+/// in it. While the columns get at least `paneLeast` nothing changes; otherwise the summary gives up room, down to `summaryLeast`
+/// (its box then scrolls). The columns always get a positive height (at least 1 px), so they never fill the footer's room.
+struct BuildPaneSplit { float pane = 0.0f; float summary = 0.0f; };
+inline BuildPaneSplit SplitBuildPanes(float avail, float footer, float summaryFull, float summaryLeast, float paneLeast) {
+    auto fin = [](float v, float d) { return std::isfinite(v) ? v : d; };
+    summaryFull = std::max(0.0f, fin(summaryFull, 0.0f));
+    summaryLeast = std::clamp(fin(summaryLeast, summaryFull), 0.0f, summaryFull);
+    paneLeast = std::max(1.0f, fin(paneLeast, 1.0f));
+    footer = std::max(0.0f, fin(footer, 0.0f));
+    avail = fin(avail, 0.0f);
+    BuildPaneSplit r{avail - footer, summaryFull};
+    if (r.pane < paneLeast) {
+        const float give = std::min(paneLeast - r.pane, summaryFull - summaryLeast);
+        r.summary -= give; r.pane += give;
+    }
+    r.pane = std::max(1.0f, r.pane);   // (not rounded: at 100% the columns are exactly as tall as before)
+    return r;
+}
+
 /// A list row that must line up with a row `rowH` tall drawn beside it (the Timeline's track list and its grid, audit item 12b).
 /// The UI library's list row (a Selectable) reaches half the item spacing past its box above and below, so consecutive rows touch.
 /// The box therefore starts half a spacing under the row's top and is one spacing shorter: its highlight and click zone then cover

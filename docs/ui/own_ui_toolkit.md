@@ -3871,6 +3871,8 @@ the same three scales. Pictures are outside the repository.
   with `test_okayui_render_gl` and the editor's font set.
 - The editor's software screenshot path (`OKAY_UI_SHOT` without `OKAY_UI_GPU`) draws no text at any scale: the software painter
   skips the per-size font textures (a known gap of the software painter).
+- `OKAY_UI_WINDOW_SIZE=WxH` (for example `1920x1080`, added 2026-12-07) makes the editor's main window that size instead of 1280 x 800, for
+  full-window screenshots with `OKAY_UI_SHOT` on an Xvfb screen at least as big; bad values are ignored, sizes are kept to 640 x 480 .. 7680 x 4320.
 - Not reached: the launcher's pages after sign-in (needs an account), the editor with a project open, Tab through the Inspector in
   the running editor (the Tab order itself is covered by the headless tests above).
 

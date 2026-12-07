@@ -1530,7 +1530,11 @@ void DrawTimeline(EditorState& ed) {
     DrawGrid(ed, rows);
     ImGui::EndChild();
     ImGui::SameLine();
+    // UI round 8 (audit item 26): 10 px (times the UI scale) inside the column's left and right edges, not the bordered child's 6, so the
+    // labels after the fields ("Name", "Length") do not end against the edge. This one moves at 100% too (6 -> 10 px each side).
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UiPx(10.0f), UiPx(6.0f)));
     ImGui::BeginChild("##tlinsp", ImVec2(0, bodyH), ImGuiChildFlags_Borders);
+    ImGui::PopStyleVar();   // only the column's own padding: popups opened inside it keep theirs
     DrawInspector(ed, rows);
     ImGui::EndChild();
 

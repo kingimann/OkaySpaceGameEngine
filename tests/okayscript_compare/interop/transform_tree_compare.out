@@ -1,0 +1,3 @@
+transform tree: 400 forests (80 wide), 100000 steps, 2 edge cases, 0 differ
+counters: 107711 walk steps, 26379 rebuilds, 100295 child-list work
+identical

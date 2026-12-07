@@ -40,45 +40,64 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins" "--releas
     echo "FAIL shipped example async_echo_server demo ($flags): got '$got'"; fail=$((fail + 1)); fi
 done
 echo "shipped examples (examples/okayscript_native, okayscript_async echo): $pass passed, $fail failed"
-# The demos that import engine ports (examples/okayscript_ai, docs/try_it/osai-*.md; examples/okayscript_stream,
-# docs/try_it.md "osstream"): the release copies the ports beside the demo (scripts/build-windows-dist.sh); laid out the
-# same way here. Each must print its .out exactly, debug, --release and as Windows code through the stand-ins.
-#   port_demo <examples folder> <demo name> <okayscript/engine folder> <port module>...
-port_demo() {
-  local dir="$1" demo="$2" ports="$3" src flags ok=0
+# Demos that import engine ports, which the release copies next to them (scripts/build-windows-dist.sh): each is laid out
+# the same way in a work folder and built three ways, and must print its .out exactly.
+#   ported_demo <folder in examples/> <demo name> <folder beside the demo for the ports> <port files in the repository>
+ported_demo() {
+  local dir="$1" demo="$2" sub="$3"
   shift 3
+  local src work="$W/$dir" built=0
   src="$(cd "$EX/../$dir" && pwd)"
-  mkdir -p "$W/$dir"
-  cp "$src"/*.okay "$W/$dir/"
-  for f in "$@"; do cp "$EX/../../okayscript/engine/$ports/$f.okay" "$W/$dir/"; done
+  mkdir -p "$work/$sub"
+  cp "$src"/*.okay "$work/"
+  for f in "$@"; do cp "$EX/../../$f" "$work/$sub/"; done
   for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
     # shellcheck disable=SC2086
-    if ! "$OK" build $flags "$W/$dir/$demo.okay" -o "$W/$dir/$demo" > "$W/err" 2>&1; then
+    if ! "$OK" build $flags "$work/$demo.okay" -o "$work/$demo" > "$W/err" 2>&1; then
       echo "FAIL shipped example $dir/$demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
     fi
-    if "$W/$dir/$demo" | cmp -s - "$src/$demo.out"; then pass=$((pass + 1)); ok=$((ok + 1)); else
+    if "$work/$demo" | cmp -s - "$src/$demo.out"; then pass=$((pass + 1)); built=$((built + 1)); else
       echo "FAIL shipped example $dir/$demo ($flags): output differs from $demo.out"; fail=$((fail + 1)); fi
   done
-  echo "shipped examples (examples/$dir): $ok of 3 builds print $demo.out"
+  echo "shipped examples (examples/$dir): $built of 3 builds print $demo.out"
 }
-port_demo okayscript_ai path_demo ai grid_path perception navmesh
-port_demo okayscript_stream stream_demo stream streaming_grid lod mip_budget
-port_demo okayscript_audio audio_demo audio wav spatial_fx mixer_math
-# examples/okayscript_core (docs/try_it/oscore-*.md): the demo imports the engine's Core ports (text_util, css_color),
-# which the release copies into engine/core beside it (scripts/build-windows-dist.sh; `import engine.core.text_util`
-# finds engine/core/text_util.okay there); laid out the same way here.
-CORE="$(cd "$EX/../okayscript_core" && pwd)"
-mkdir -p "$W/core/engine/core"
-cp "$CORE"/*.okay "$W/core/"
-for f in text_util css_color; do cp "$EX/../../okayscript/engine/core/$f.okay" "$W/core/engine/core/"; done
-core_pass=0
-for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
-  # shellcheck disable=SC2086
-  if ! "$OK" build $flags "$W/core/text_demo.okay" -o "$W/core/text_demo" > "$W/err" 2>&1; then
-    echo "FAIL shipped example okayscript_core/text_demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
-  fi
-  if "$W/core/text_demo" | cmp -s - "$CORE/text_demo.out"; then pass=$((pass + 1)); core_pass=$((core_pass + 1)); else
-    echo "FAIL shipped example okayscript_core/text_demo ($flags): output differs from text_demo.out"; fail=$((fail + 1)); fi
+# examples/okayscript_ai (docs/try_it/osai-*.md): the AI ports beside the demo.
+ported_demo okayscript_ai path_demo . okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay \
+  okayscript/engine/ai/navmesh.okay
+# examples/okayscript_stream (docs/try_it.md, "osstream"): the streaming grid, LOD and mip budget ports beside the demo.
+ported_demo okayscript_stream stream_demo . okayscript/engine/stream/streaming_grid.okay okayscript/engine/stream/lod.okay \
+  okayscript/engine/stream/mip_budget.okay
+# examples/okayscript_audio: the audio ports (the WAV reader, the room and distance effects, the mixer maths) beside the demo.
+ported_demo okayscript_audio audio_demo . okayscript/engine/audio/wav.okay okayscript/engine/audio/spatial_fx.okay \
+  okayscript/engine/audio/mixer_math.okay
+# examples/okayscript_core (docs/try_it/oscore-*.md, oscore2-*.md, oscore3-*.md): the Core ports in engine/core beside the demos (`import
+# engine.core.text_util` finds engine/core/text_util.okay there): text_demo the text helpers and the CSS colour reader,
+# config_demo JSON, the tolerant float reader and the command line, timers_demo the Countdown and Cooldown timers,
+# assets_demo the save-file text, the import settings and data assets.
+ported_demo okayscript_core text_demo engine/core okayscript/engine/core/text_util.okay okayscript/engine/core/css_color.okay
+ported_demo okayscript_core config_demo engine/core okayscript/engine/core/json.okay \
+  okayscript/engine/core/tolerant_numbers.okay okayscript/engine/core/command_line.okay
+ported_demo okayscript_core timers_demo engine/core okayscript/engine/core/countdown.okay
+ported_demo okayscript_core assets_demo engine/core okayscript/engine/core/save_text.okay \
+  okayscript/engine/core/import_settings.okay okayscript/engine/core/cxx_stream.okay okayscript/engine/core/data_asset.okay
+# examples/okayscript_scene (docs/try_it/osscene-*.md): the demos import the engine's transform and component-list ports
+# and the vector maths they use, which the release copies beside it (scripts/build-windows-dist.sh); laid out the same way here.
+SC="$(cd "$EX/../okayscript_scene" && pwd)"
+mkdir -p "$W/scene"
+cp "$SC"/*.okay "$W/scene/"
+cp "$EX/../../okayscript/engine/scene/transform_tree.okay" "$EX/../../okayscript/engine/scene/component_lists.okay" "$W/scene/"
+mkdir -p "$W/scene/engine/math"
+cp "$EX/../../okayscript/engine/math/vec3.okay" "$W/scene/engine/math/"
+scene_pass=0
+for demo in transform_demo objects_demo; do
+  for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
+    # shellcheck disable=SC2086
+    if ! "$OK" build $flags "$W/scene/$demo.okay" -o "$W/scene/$demo" > "$W/err" 2>&1; then
+      echo "FAIL shipped example okayscript_scene/$demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
+    fi
+    if "$W/scene/$demo" | cmp -s - "$SC/$demo.out"; then pass=$((pass + 1)); scene_pass=$((scene_pass + 1)); else
+      echo "FAIL shipped example okayscript_scene/$demo ($flags): output differs from $demo.out"; fail=$((fail + 1)); fi
+  done
 done
-echo "shipped examples (examples/okayscript_core): $core_pass of 3 builds print text_demo.out"
+echo "shipped examples (examples/okayscript_scene): $scene_pass of 6 builds print their .out"
 [[ "$fail" == 0 ]]

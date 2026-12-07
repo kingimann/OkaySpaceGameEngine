@@ -45,6 +45,11 @@ public:
     bool Save(const std::string& path) const;
     /// False (fields untouched) if the file can't be opened.
     bool Load(const std::string& path);
+    /// The text Save writes: `# okaydata 2`, then one escaped `key = value` line per field.
+    std::string ToText() const;
+    /// Replace the fields with those of a file's text (what Load does once the file is read): either format, a byte
+    /// order mark, '\r' line ends, blank and `#` lines skipped, lines without '=' ignored.
+    void FromText(const std::string& text);
 
     /// Base directory prepended to relative paths when a bare path isn't found
     /// (the windowed runtime sets this to where the game's files live).

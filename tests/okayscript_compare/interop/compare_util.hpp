@@ -52,6 +52,20 @@ struct InputRandom {
     uint32_t Below(uint32_t n) { return uint32_t(Next() % n); }
 };
 
+// `t` with one character changed, added or removed; with `several`, now and then up to four such changes. The new
+// character is one of the first `count` of `others` or, one time in four, any byte. (The damaged inputs of the compares.)
+inline std::string DamagedText(InputRandom& rnd, std::string t, const char* others, uint32_t count, bool several) {
+    for (uint32_t r = 0, n = several ? 1 + (rnd.Below(4) == 0 ? rnd.Below(4) : 0) : 1; r < n; ++r) {
+        char c = rnd.Below(4) == 0 ? char(rnd.Next() >> 56) : others[rnd.Below(count)];
+        switch (rnd.Below(3)) {
+        case 0: if (!t.empty()) t[rnd.Below(uint32_t(t.size()))] = c; break;
+        case 1: t.insert(t.begin() + rnd.Below(uint32_t(t.size() + 1)), c); break;
+        default: if (!t.empty()) t.erase(t.begin() + rnd.Below(uint32_t(t.size())));
+        }
+    }
+    return t;
+}
+
 // A float in [lo, hi) on a grid of 2^20 steps (the audio ports' tests: spatial_fx_compare, mixer_math_compare).
 inline float RandomRange(InputRandom& r, float lo, float hi) {
     return lo + (hi - lo) * float(r.Below(1u << 20)) / float(1u << 20);
@@ -132,6 +146,42 @@ bool SameDecode(const R& a, const R& b, const char* what, int i) {
         std::printf("  %s #%d: C++ %s \"%s\" %zu bytes used %zu; OkayScript %s \"%s\" %zu bytes used %zu\n", what, i,
                     a.ok ? "ok" : "fail", a.why.c_str(), a.out.size(), size_t(a.consumed), b.ok ? "ok" : "fail",
                     b.why.c_str(), b.out.size(), size_t(b.consumed));
+    return false;
+}
+
+// A text from a C function that fills a buffer and returns the whole length (called twice: the length, then the bytes).
+template <class F>
+std::string BufferText(F f) {
+    const uint64_t n = f(nullptr, 0);
+    std::string s(n, '\0');
+    if (n) f(&s[0], n);
+    return s;
+}
+
+// Bytes for a difference line: printable ASCII as it is, every other byte as \xNN.
+inline std::string ShownBytes(const std::string& s) {
+    std::string o;
+    for (unsigned char c : s) {
+        if (c >= 32 && c < 127) { o += char(c); continue; }
+        char b[8];
+        std::snprintf(b, sizeof b, "\\x%02x", c);
+        o += b;
+    }
+    return o;
+}
+
+// The same bytes, else (the first 10 times) the byte where they part with the text around it.
+inline bool SameTextShown(const std::string& a, const std::string& b, const char* what, int i) {
+    if (a == b) return true;
+    static int shown = 0;
+    if (shown++ < 10) {
+        size_t k = 0;
+        while (k < a.size() && k < b.size() && a[k] == b[k]) ++k;
+        const size_t from = k > 40 ? k - 40 : 0;
+        std::printf("  %s #%d: differ at byte %zu (C++ %zu bytes, OkayScript %zu)\n    C++:        [%s]\n    OkayScript: [%s]\n",
+                    what, i, k, a.size(), b.size(), ShownBytes(a.substr(from, 90)).c_str(),
+                    ShownBytes(b.substr(from, 90)).c_str());
+    }
     return false;
 }
 

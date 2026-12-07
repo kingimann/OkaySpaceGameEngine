@@ -1,0 +1,16 @@
+module strtod_prefix
+
+// okay.text's ReadF64Prefix (design note 94) for strtod_prefix.cpp, which checks it against the C library's strtod on
+// many texts: the value's bits, the bytes used and ERANGE. Text crosses as bytes and a length. Our own code.
+
+function Read(unsigned char[] text, ref double out, ref int status) -> unsigned long {
+    var s = string()
+    unsafe {
+        if (text.length > 0) { s.AppendBytes(&text[0], text.length) }
+    }
+    return ReadF64Prefix(s.AsStr(), ref out, ref status)
+}
+
+export "C" "okay_strtod_prefix_" {
+    read = Read
+}

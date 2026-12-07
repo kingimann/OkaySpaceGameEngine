@@ -1,0 +1,23 @@
+module engine.core.tolerant_numbers_c
+import okay.text
+import engine.core.tolerant_numbers as tn
+
+// The C interface of tolerant_numbers.okay and of okay.text's ParseF32Status (design note 87), in its own file (OS2040).
+//   bool    okay_tolerant_parse_float(const uint8_t* p, uint64_t n, float* out)
+//   int32_t okay_tolerant_parse_f32(const uint8_t* p, uint64_t n, float* out)   (text.ParseF32Status)
+// Our own code.
+
+function ParseFloat(unsigned char[] text, ref float out) -> bool { return tn.ParseTolerantFloat(text, ref out) }
+
+function ParseF32(unsigned char[] bytes, ref float out) -> int {
+    string s = string()
+    unsafe {
+        s.AppendBytes(bytes.Data(), bytes.length)
+    }
+    return text.ParseF32Status(s.AsStr(), ref out)
+}
+
+export "C" "okay_tolerant_" {
+    parse_float = ParseFloat
+    parse_f32 = ParseF32
+}

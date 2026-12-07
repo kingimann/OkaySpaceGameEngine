@@ -1,5 +1,6 @@
 #pragma once
 #include "okay/Scene/Component.hpp"
+#include "okay/Scene/ComponentListLogic.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Scene/Tags.hpp"
 #include <atomic>
@@ -396,8 +397,8 @@ T* GameObject::AddComponent(Args&&... args) {
 // dynamic_cast at all), and an exact type match skips the dynamic_cast walk.
 template <typename T>
 inline std::size_t FirstComponentToSearch(const std::vector<std::unique_ptr<Component>>& cs, const Transform* t) {
-    if constexpr (std::is_base_of<T, Transform>::value) return 0;
-    else return (!cs.empty() && cs[0].get() == static_cast<const Component*>(t)) ? 1 : 0;
+    return component_list::FirstToSearch(std::is_base_of<T, Transform>::value,
+                                         !cs.empty() && cs[0].get() == static_cast<const Component*>(t));
 }
 
 template <typename T>

@@ -226,7 +226,9 @@ const char* const kPresentSurfaceText =
 namespace {
 // What PrecompileScenePrograms builds: an engine program by name, with a surface spliced in and defines. `engineSurface`
 // names the engine surface file (assets/shaders/okr) it carries, if any.
-struct PrecompileItem { const char* builtin; std::string surface; std::vector<std::pair<std::string, float>> defines; std::string label; std::string engineSurface; };
+// `optional`: a surface's CLUSTERED variant, which a surface with many pictures cannot have (lit's samplers and the two light
+// buffers past 16); the renderer then draws that surface with the fixed light list (CustomFor), so a failure is no error.
+struct PrecompileItem { const char* builtin; std::string surface; std::vector<std::pair<std::string, float>> defines; std::string label; std::string engineSurface; bool optional = false; };
 
 std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>& customShaders, std::vector<std::string>* errors) {
     // The same texts and options the renderer builds at run time (Init, PassProgram::Build, CustomFor, the compute passes),
@@ -273,8 +275,8 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         if (EngineShaderSource(n, src, nullptr)) {
             list.push_back({"lit", src, none, std::string("lit + ") + n, n});
             list.push_back({"lit", src, skinned, std::string("lit + ") + n + " (SKINNED)", n});
-            list.push_back({"lit", src, clustered, std::string("lit + ") + n + " (CLUSTERED)", n});
-            list.push_back({"lit", src, clusteredSkinned, std::string("lit + ") + n + " (SKINNED, CLUSTERED)", n});
+            list.push_back({"lit", src, clustered, std::string("lit + ") + n + " (CLUSTERED)", n, true});
+            list.push_back({"lit", src, clusteredSkinned, std::string("lit + ") + n + " (SKINNED, CLUSTERED)", n, true});
         } else if (errors) errors->push_back(std::string("no engine surface '") + n + "'");
     }
     for (const std::string& file : customShaders) {
@@ -284,8 +286,8 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         ss << f.rdbuf();
         list.push_back({"lit", ss.str(), none, file, ""});
         list.push_back({"lit", ss.str(), skinned, file + " (SKINNED)", ""});
-        list.push_back({"lit", ss.str(), clustered, file + " (CLUSTERED)", ""});
-        list.push_back({"lit", ss.str(), clusteredSkinned, file + " (SKINNED, CLUSTERED)", ""});
+        list.push_back({"lit", ss.str(), clustered, file + " (CLUSTERED)", "", true});
+        list.push_back({"lit", ss.str(), clusteredSkinned, file + " (SKINNED, CLUSTERED)", "", true});
     }
     return list;
 }
@@ -316,7 +318,10 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
             o.defines = it.defines;
             o.spirv = t == ShaderTarget::Spirv;
             const ProgramBinaries b = cache.Build(src, o, t, it.label);
-            if (!b.ok) { if (errors) errors->push_back(std::string(ShaderTargetName(t)) + ": " + it.label + ": " + b.error); continue; }
+            if (!b.ok) {
+                if (errors && !it.optional) errors->push_back(std::string(ShaderTargetName(t)) + ": " + it.label + ": " + b.error);
+                continue;
+            }
             ++stored;
         }
     }
@@ -638,8 +643,16 @@ SceneRenderer::CustomLit* SceneRenderer::CustomFor(const std::string& path, bool
     opt.surface = ss.str();
     opt.spirv = m_target == ShaderTarget::Spirv;
     if (skinned) opt.defines = {{"SKINNED", 1.0f}};
+    const std::vector<std::pair<std::string, float>> plain = opt.defines;
     opt.defines = LitDefines(opt.defines);
-    const ProgramBinaries b = BuildProgram(litSrc, opt, m_target, path);
+    ProgramBinaries b = BuildProgram(litSrc, opt, m_target, path);
+    if (!b.ok && opt.defines.size() != plain.size()) {
+        // With the light clusters lit needs two more stages for its light buffers; a surface with many pictures can leave
+        // no room (16 in all). It is then built with the fixed list: the first 16 lights, the first 16 local shadow tiles.
+        Log::Warning("[OkayRenderer] custom shader ", path, ": ", b.error, " (drawn with the first 16 lights, no light clusters)");
+        opt.defines = plain;
+        b = BuildProgram(litSrc, opt, m_target, path);
+    }
     if (!b.ok) { Log::Error("[OkayRenderer] custom shader ", path, ": ", b.error, " (drawn with the Standard material)"); return nullptr; }
     c.prog = m_dev.CreateProgram(ToProgramDesc(b));
     if (!c.prog.Valid()) { Log::Error("[OkayRenderer] custom shader ", path, ": ", m_dev.LastError()); return nullptr; }

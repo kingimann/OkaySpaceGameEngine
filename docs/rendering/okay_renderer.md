@@ -657,6 +657,15 @@ farthest pillar 165 against 201 (in its lamp's shadow only with the clusters). T
 renderer (7 tiles) is unchanged; bench `check_backend.py` PASS, 9 of 9 close. The bigger atlas is 4096 x 4096 depth
 (64 MB at 32 bits) only while more than 16 tiles are wanted.
 
+**With physically based light (merged later):** lit has 13 samplers (the environment and two reflection probe cubes, the
+light data picture, the screen AO), so with the two light buffers a surface with three pictures (the engine's
+`terrain.okayshader`) needs 18 stages, past bgfx's 16. Such a surface is built without `CLUSTERED` (`CustomFor` tries
+the clustered program first, then the plain one, with a warning) and lit's plain form then reads at most the fixed
+list's 16 lights and only the first 16 local shadow tiles (a light whose tile lies past them is unshadowed there). The
+export precompile marks those surfaces' `CLUSTERED` variants optional. Lit's own plain and clustered forms fit (13 and
+15). The volumetric fog reads the local atlas by its tiles per side too (4, or 8 with the clusters) and gives a light its
+shadow only when its tiles are among the first 16.
+
 ## Physically based light (branch `claude/okayrenderer-pbr`, 2026-12-06)
 
 **What changed.** `lit.okayshader` no longer uses Blinn-Phong. Every light (directional, point, spot, area) is shaded with

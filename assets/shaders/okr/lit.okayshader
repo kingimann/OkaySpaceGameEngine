@@ -512,7 +512,9 @@ fragment {
 
         // ---- the lights ----
         // CLUSTERED: the cluster this pixel is in (the same sums as cluster.okayshader) and its light count.
-        float lightTotal = u_lightCount.x;
+        // Without CLUSTERED at most the fixed list's 16 (a program built without clusters in a clustered frame: a surface
+        // whose pictures leave no room for the two light buffers).
+        float lightTotal = min(u_lightCount.x, 16.0);
         float cbase = 0.0;
         if (CLUSTERED > 0.5) {
             vec4 wp = vec4(v_world, 1.0);
@@ -674,7 +676,7 @@ fragment {
                     if (CLUSTERED > 0.5) {   // the tile's matrix, column by column, after the lights
                         float tr = u_clusterGrid.w * 8.0 + tile * 4.0;
                         sc = lights[tr] * sp0.x + lights[tr + 1.0] * sp0.y + lights[tr + 2.0] * sp0.z + lights[tr + 3.0];
-                    } else {
+                    } else if (tile < 15.5) {   // the fixed list holds 16 tiles' matrices (a later tile: no shadow here)
                         sc = u_localMatrix[tile] * vec4(sp0, 1.0);
                     }
                     if (sc.w > 0.00001) {

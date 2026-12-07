@@ -108,6 +108,12 @@ static_assert(sizeof(DistanceResult) == 48 && sizeof(PenetrationResult) == 44 &&
 namespace {
 
 V3 RandV(InputRandom& r, float lo, float hi) { return V3{RandIn(r, lo, hi), RandIn(r, lo, hi), RandIn(r, lo, hi)}; }
+// t1 * a + t2 * b + nrm * c with a, b, c drawn in that order (C++ leaves the order of a sum's operands open, and GCC
+// picks differently on arm64 and x86-64).
+V3 Spread(InputRandom& r, V3 t1, V3 t2, V3 nrm) {
+    const float a = RandIn(r, -3, 3), b = RandIn(r, -3, 3), c = RandIn(r, -0.01f, 0.01f);
+    return t1 * a + t2 * b + nrm * c;
+}
 Q RandQ(InputRandom& r) {
     if (r.Below(6) == 0) return Q{};
     return NormalizeQ(Q{RandIn(r, -1, 1), RandIn(r, -1, 1), RandIn(r, -1, 1), RandIn(r, -1, 1)});
@@ -119,7 +125,7 @@ V3 RandDir(InputRandom& r) {
     case 1: { V3 d = RandV(r, -0.05f, 0.05f); d[(int)r.Below(3)] = r.Below(2) ? 1.0f : -1.0f; return d; }
     case 2: return r.Below(2) ? V3{} : V3{-0.0f, -0.0f, -0.0f};
     case 3: { V3 d = RandV(r, -1, 1); d[(int)r.Below(3)] = 0.0f; return d; }
-    default: return RandV(r, -1, 1) * (r.Below(4) == 0 ? 100.0f : 1.0f);
+    default: { const V3 d = RandV(r, -1, 1); return d * (r.Below(4) == 0 ? 100.0f : 1.0f); }
     }
 }
 
@@ -135,7 +141,10 @@ std::vector<V3> RandCloud(InputRandom& r, uint32_t& kindOut) {
     case 1: { const V3 d = RandV(r, -1, 1); for (int i = 0; i < 8; ++i) p.push_back(at + d * RandIn(r, -s, s)); break; }   // a line
     case 2: {   // a plane
         const V3 u = RandV(r, -1, 1), v = RandV(r, -1, 1);
-        for (int i = 0, n = 4 + int(r.Below(30)); i < n; ++i) p.push_back(at + u * RandIn(r, -s, s) + v * RandIn(r, -s, s));
+        for (int i = 0, n = 4 + int(r.Below(30)); i < n; ++i) {
+            const float a = RandIn(r, -s, s), b = RandIn(r, -s, s);
+            p.push_back(at + u * a + v * b);
+        }
         break;
     }
     case 3: for (int i = 0; i < 8; ++i) p.push_back(at + V3{(i & 1) ? s : -s, (i & 2) ? s : -s, (i & 4) ? s : -s}); break;
@@ -234,8 +243,8 @@ Shape RandShape(InputRandom& r, const std::vector<std::shared_ptr<HullData>>& hu
     case 3: return Shape::Cylinder(size(), size());
     case 4: return Shape::Cone(size(), size());
     case 5: hullIndex = r.Below(uint32_t(hulls.size())); return Shape::Hull(hulls[hullIndex]);
-    case 6: return Shape::Triangle(RandV(r, -2, 2) * big, RandV(r, -2, 2) * big, RandV(r, -2, 2) * big);
-    default: return Shape::Plane(RandV(r, -1, 1), RandIn(r, -5, 5));
+    case 6: { const V3 a = RandV(r, -2, 2) * big, b = RandV(r, -2, 2) * big, c = RandV(r, -2, 2) * big; return Shape::Triangle(a, b, c); }
+    default: { const V3 n = RandV(r, -1, 1); const float d = RandIn(r, -5, 5); return Shape::Plane(n, d); }
     }
 }
 
@@ -314,7 +323,7 @@ int ComparePolygonOrder() {
         V3 pc[32], po[32];
         for (int k = 0; k < count; ++k) {   // points around a centre in the plane, some repeated, a little off it
             pc[k] = r.Below(8) == 0 && k > 0 ? pc[r.Below(uint32_t(k))]
-                                              : t1 * RandIn(r, -3, 3) + t2 * RandIn(r, -3, 3) + nrm * RandIn(r, -0.01f, 0.01f);
+                                              : Spread(r, t1, t2, nrm);
             po[k] = pc[k];
         }
         SortPolygon(pc, count, nrm);
@@ -394,7 +403,8 @@ int CompareCollide(const std::vector<std::shared_ptr<HullData>>& hulls, const st
         const uint64_t ob = okay_phys_shape_make(ShapeDescFor(b, hullsO[hb]));
         const float reach = (a.type == ShapeType::Plane ? 1.0f : a.OuterRadius()) + (b.type == ShapeType::Plane ? 1.0f : b.OuterRadius());
         const Xf xa{r.Below(3) == 0 ? V3{} : RandV(r, -50, 50), RandQ(r)};
-        V3 off = RandV(r, -1, 1) * (reach * RandIn(r, 0.0f, 1.3f));
+        V3 off = RandV(r, -1, 1);
+        off = off * (reach * RandIn(r, 0.0f, 1.3f));
         if (r.Below(10) == 0) off = V3{};   // the same centre
         Xf xb{xa.p + off, RandQ(r)};
         if (r.Below(8) == 0) xb.q = xa.q;   // the same rotation (faces parallel)
@@ -548,7 +558,9 @@ int CompareMeshSources(const std::vector<std::shared_ptr<HullData>>& hulls, cons
             const Xf xm{RandV(r, -3, 3), r.Below(3) == 0 ? Q{} : RandQ(r)};
             const Aabb lb = src.c->Bounds();
             const V3 inside = xm.Apply(lb.lo + Mul(lb.hi - lb.lo, V3{RandIn(r, 0, 1), RandIn(r, 0, 1), RandIn(r, 0, 1)}));
-            const Xf xo{inside + RandV(r, -1, 1) * RandIn(r, 0.0f, 1.0f), RandQ(r)};
+            const V3 push = RandV(r, -1, 1);
+            const float far = RandIn(r, 0.0f, 1.0f);
+            const Xf xo{inside + push * far, RandQ(r)};
             const float speculative = r.Below(3) == 0 ? 0.0f : RandIn(r, 0.0f, 0.3f);
             const bool meshFirst = r.Below(2) == 0;
             Manifold m1, m2;

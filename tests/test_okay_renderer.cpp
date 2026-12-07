@@ -865,7 +865,7 @@ int main() {
         // _anisotropy, _emissive_strength, _diffuse_transmission, _volume).
         const std::string tri = "{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":%d}]}";
         std::string meshes, nodes;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             char buf[160];
             std::snprintf(buf, sizeof buf, tri.c_str(), i);
             meshes += (i ? "," : "") + std::string(buf);
@@ -873,7 +873,7 @@ int main() {
             nodes += (i ? "," : "") + std::string(buf);
         }
         const std::string gltf =
-            "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1,2,3]}],"
+            "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1,2,3,4]}],"
             "\"extensionsUsed\":[\"KHR_materials_clearcoat\",\"KHR_materials_sheen\",\"KHR_materials_anisotropy\","
             "\"KHR_materials_emissive_strength\",\"KHR_materials_diffuse_transmission\",\"KHR_materials_volume\"],"
             "\"nodes\":[" + nodes + "],\"meshes\":[" + meshes + "],"
@@ -884,7 +884,13 @@ int main() {
             "\"KHR_materials_emissive_strength\":{\"emissiveStrength\":4.0}},\"emissiveFactor\":[1,0.5,0]},"
             "{\"extensions\":{\"KHR_materials_diffuse_transmission\":{\"diffuseTransmissionFactor\":0.5,"
             "\"diffuseTransmissionColorFactor\":[1.0,0.5,0.25]},\"KHR_materials_volume\":{\"thicknessFactor\":0.25,"
-            "\"attenuationColor\":[0.2,0.2,0.2]}}}],"
+            "\"attenuationColor\":[0.2,0.2,0.2]}}},"
+            "{\"extensions\":{\"KHR_materials_transmission\":{\"transmissionFactor\":0.9},\"KHR_materials_ior\":{\"ior\":1.33},"
+            "\"KHR_materials_volume\":{\"thicknessFactor\":0.5,\"attenuationColor\":[0.5,0.75,1.0],\"attenuationDistance\":2.0},"
+            "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":1.0,\"clearcoatTexture\":{\"index\":0},\"clearcoatRoughnessTexture\":{\"index\":1}},"
+            "\"KHR_materials_sheen\":{\"sheenColorTexture\":{\"index\":0},\"sheenRoughnessTexture\":{\"index\":1}},"
+            "\"KHR_materials_anisotropy\":{\"anisotropyStrength\":0.5,\"anisotropyTexture\":{\"index\":1}}}}],"
+            "\"images\":[{\"uri\":\"coat.png\"},{\"uri\":\"rough.png\"}],\"textures\":[{\"source\":0},{\"source\":1}],"
             "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
             "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
             "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]}";
@@ -927,6 +933,22 @@ int main() {
             CHECK(m0->sheenColor.r == 0.0f && m0->anisotropy == 0.0f && m0->subsurface == 0.0f && m0->emissiveStrength == 1.0f);
         };
         checkAll(s, "imported");
+        auto checkGlass = [&](Scene& sc, const char* label) {
+            MeshRenderer* m4 = find(sc, "M4");
+            CHECK(m4 != nullptr);
+            if (!m4) return;
+            auto ends = [](const std::string& a, const char* b) { const std::string t(b); return a.size() >= t.size() && a.compare(a.size() - t.size(), t.size(), t) == 0; };
+            std::printf("  %s glass: transmission %.2f, ior %.2f, thickness %.2f, tint %.2f %.2f %.2f after %.2f m; maps %s %s %s %s %s\n", label,
+                        m4->transmission, m4->ior, m4->thickness, m4->attenuationColor.r, m4->attenuationColor.g, m4->attenuationColor.b,
+                        m4->attenuationDistance, m4->clearCoatMap.c_str(), m4->clearCoatRoughnessMap.c_str(), m4->sheenColorMap.c_str(),
+                        m4->sheenRoughnessMap.c_str(), m4->anisotropyMap.c_str());
+            CHECK(std::fabs(m4->transmission - 0.9f) < 1e-5f && std::fabs(m4->ior - 1.33f) < 1e-5f && std::fabs(m4->thickness - 0.5f) < 1e-5f);
+            CHECK(std::fabs(m4->attenuationColor.g - 0.75f) < 1e-5f && std::fabs(m4->attenuationDistance - 2.0f) < 1e-5f);
+            CHECK(ends(m4->clearCoatMap, "coat.png") && ends(m4->clearCoatRoughnessMap, "rough.png"));
+            CHECK(ends(m4->sheenColorMap, "coat.png") && ends(m4->sheenRoughnessMap, "rough.png") && ends(m4->anisotropyMap, "rough.png"));
+            if (MeshRenderer* m0 = find(sc, "M0")) CHECK(m0->transmission == 0.0f && m0->ior == 1.5f && m0->clearCoatMap.empty());
+        };
+        checkGlass(s, "imported");
         // Saved and loaded (the "matx" record), and the same text again; glow in nits too.
         if (MeshRenderer* m2 = find(s, "M2")) m2->emissiveNits = 500.0f;
         const std::string text = SceneSerializer::Serialize(s);
@@ -934,6 +956,7 @@ int main() {
         Scene back{"back"};
         CHECK(SceneSerializer::Deserialize(back, text));
         checkAll(back, "saved and loaded");
+        checkGlass(back, "saved and loaded");
         if (MeshRenderer* m2 = find(back, "M2")) CHECK(m2->emissiveNits == 500.0f);
         CHECK(SceneSerializer::Serialize(back) == text);
         // A plain material writes no matx record.

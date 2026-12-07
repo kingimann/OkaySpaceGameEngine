@@ -261,6 +261,31 @@ inline bool ProbeGridPicture(const LightProbeGrid& g, std::vector<float>& out, i
     return true;
 }
 
+// ---- transmission (lit.okayshader "transmission"; glTF KHR_materials_transmission, _volume, _ior) ----
+/// The direction a ray from the eye takes inside a surface of index `ior` (from air): Snell's law n1 sin t1 = n2 sin t2,
+/// in vector form (the refracted direction is eta (-V) + (eta cos ti - cos tt) N, eta = 1 / ior). `toEye` and `n` unit,
+/// `n` facing the eye. Total internal reflection cannot happen going in, so this always bends.
+inline Vec3 RefractInto(const Vec3& toEye, const Vec3& n, float ior) {
+    const float eta = 1.0f / std::max(ior, 1.0f);
+    const float ci = Vec3::Dot(n, toEye);
+    const float k = 1.0f - eta * eta * (1.0f - ci * ci);
+    if (k <= 0.0f) return toEye * -1.0f;
+    return (toEye * -eta + n * (eta * ci - std::sqrt(k))).Normalized();
+}
+/// Where that ray leaves a slab `thickness` thick (measured along -n): the path is thickness / cos(tt); `path` gets it.
+inline Vec3 TransmissionExit(const Vec3& p, const Vec3& toEye, const Vec3& n, float ior, float thickness, float* path = nullptr) {
+    const Vec3 rd = RefractInto(toEye, n, ior);
+    const float len = std::max(thickness, 0.0f) / std::max(Vec3::Dot(rd, n * -1.0f), 0.05f);
+    if (path) *path = len;
+    return p + rd * len;
+}
+/// Beer-Lambert absorption as KHR_materials_volume defines it: white light has `attenuationColor` after
+/// `attenuationDistance` metres, so after `path` metres it keeps attenuationColor ^ (path / attenuationDistance) (0: none).
+inline float VolumeTransmittance(float attenuationColor, float attenuationDistance, float path) {
+    if (attenuationDistance <= 0.0f) return 1.0f;
+    return std::pow(std::max(attenuationColor, 0.0001f), path / attenuationDistance);
+}
+
 } // namespace pbr
 } // namespace okr
 } // namespace okay

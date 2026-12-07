@@ -999,7 +999,7 @@ fragment {
                 vec2 suv = ec.xy / max(ec.w, 0.00001) * 0.5 + 0.5;
                 if (u_refract.z > 0.5) suv.y = 1.0 - suv.y;
                 suv = clamp(suv, vec2(0.004), vec2(0.996));
-                float lv = clamp(rough * 3.0, 0.0, 2.0);
+                float lv = clamp((rough - 0.05) * 3.2, 0.0, 2.0);   // smooth glass (rough at its 0.045 floor) reads the full copy only
                 vec3 s0 = sampleLevel(sceneColor, u_refractRect[0].xy + suv * u_refractRect[0].zw, 0.0).rgb;
                 vec3 s1 = sampleLevel(sceneColor, u_refractRect[1].xy + suv * u_refractRect[1].zw, 0.0).rgb;
                 vec3 s2 = sampleLevel(sceneColor, u_refractRect[2].xy + suv * u_refractRect[2].zw, 0.0).rgb;

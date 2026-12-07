@@ -539,7 +539,15 @@ on and off when `OKAY_TEST_SHOTS` is set.
 shadow-map frame (31.9 against 42.3 ms: no cascades to draw); at 960 x 540 it was slower, about 200-270 ms against 70-95 ms
 (four rays per pixel walked in a fragment program, a mirror ray per reflective pixel, a second draw of every visible item
 twice). Memory: 16 bytes a record; a 100,000-triangle mesh is about 5.6 MB (3 records a triangle, about 1 node pair per 2
-triangles), two RGBA16F pictures and their depth at the frame size, two records a pixel for the results.
+triangles), two RGBA16F pictures and their depth at the frame size, two records a pixel for the results. The nine bench scenes (320 x 180, 4x MSAA, one
+run each, ray tracing on against off, a machine loaded by other builds): simple 25.7 / 34.7 fps, many_objects 3.6 / 5.9,
+many_lights 11.1 / 24.1, shadows 18.7 / 20.0, terrain 4.1 / 7.9, water 9.4 / 12.5, particles 17.9 / 17.1, post 12.3 /
+14.6, sky_fog 24.0 / 20.1. The trace passes draw every visible item one by one (no instancing yet: many_objects 3,771
+draws against 30), which is the first thing to fix for speed. **Bench pictures:** with the rays on, 6 of 9 scenes are
+DIFFERENT from `baseline/gl` (the shadows' edges and the occlusion change on purpose); with `OKAY_RAYTRACING=0` all nine
+are close. `check_backend.py` therefore runs the bench with `OKAY_RAYTRACING=0` (the baseline is the old renderer's look;
+`--raytracing` keeps them on); the traced pictures are checked by `okay_renderer_gl` instead. No baseline picture was
+retaken.
 
 **Not done (known gaps):** meshes skinned on the GPU are not in the ray scene (their bind pose would be wrong), so they
 cast no traced shadow and are not seen in reflections (they do receive traced shadows and occlusion: the trace passes have
@@ -653,7 +661,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
 | Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
 | Known, for later: clustered lighting's speed | - | on by default (owner, 2026-12-06: features first, speed after). On llvmpipe, paired bench runs (load 7-10, noisy): simple about 15 against 19 fps, shadows about 9 against 12.5 fps (the cluster pass costs about 20 % here: 3,456 invocations on the CPU); many_lights 10.5 against 16 fps while shading all 65 lights instead of 16. `OKAY_RENDERER_CLUSTERS=0` gives the fixed list to compare. Not measured on a GPU (stage 6, piece 2) |
-| Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). On llvmpipe: 31.9 against 42.3 ms at 160 x 120 (no cascades to draw), about 200-270 against 70-95 ms at 960 x 540 (rays per pixel in a fragment program). `OKAY_RAYTRACING=0` gives the shadow maps. Not measured on a GPU ("Ray tracing") |
+| Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). On llvmpipe: 31.9 against 42.3 ms at 160 x 120 (no cascades to draw), about 200-270 against 70-95 ms at 960 x 540 (rays per pixel in a fragment program); the bench scenes 0.5-1.2x the fps (the trace passes draw every item one by one, no instancing yet). `OKAY_RAYTRACING=0` gives the shadow maps. Not measured on a GPU ("Ray tracing") |
 | Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |

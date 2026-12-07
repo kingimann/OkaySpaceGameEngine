@@ -1197,7 +1197,7 @@ void DrawTreeSlot(Ctx& c, BtNode& n) {
     ImGui::TextUnformatted("Tree");
     Tip("The behavior tree this node runs. Pick one from the project, or drag a .okaybt from the Project panel.");
     ImGui::TableNextColumn();
-    ImGui::SetNextItemWidth(-28.0f);
+    ImGui::SetNextItemWidth(UiEdgeLess(28.0f));
     if (ImGui::BeginCombo("##bttree", shown.c_str())) {
         if (ImGui::Selectable("None", cur.empty())) { EditPush(); n.params.erase("tree"); DocTouch(); }
         for (const std::string& path : ListTreeFiles(c.ed)) {
@@ -1826,7 +1826,7 @@ void DrawBehaviorTreeInspector(EditorState& ed, GameObject* go, Component* comp,
     {
         char buf[260];
         std::snprintf(buf, sizeof(buf), "%s", r->treePath.c_str());
-        ImGui::SetNextItemWidth(-60);
+        ImGui::SetNextItemWidth(UiEdgeLess(60));
         if (ImGui::InputText("Tree##btr", buf, sizeof(buf))) { r->treePath = buf; ed.dirty = true; }
         Tip("The .okaybt file, relative to the project folder (Assets/Guard.okaybt).");
         ImGui::SameLine();
@@ -1843,7 +1843,7 @@ void DrawBehaviorTreeInspector(EditorState& ed, GameObject* go, Component* comp,
         else OpenBehaviorTreeFile(ed, BehaviorTree::ResolvePath(r->treePath));
         U().liveObj = go->name;
     }
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth("Guard sample##btr", true));   // in a narrow Inspector (150%) it goes under, not past the edge
     if (ImGui::SmallButton("Guard sample##btr")) {
         // Write the sample into the project and point the runner at it.
         const std::string dir = ProjectAssetsDir(ed);
@@ -1887,7 +1887,7 @@ void DrawBehaviorTreeInspector(EditorState& ed, GameObject* go, Component* comp,
             }
         } else if (ImGui::InputTextWithHint("##ok", "key", kb, sizeof(kb))) { ov.first = kb; ed.dirty = true; }
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(-30);
+        ImGui::SetNextItemWidth(UiEdgeLess(30));
         if (ImGui::InputTextWithHint("##ov", "value", vb, sizeof(vb))) { ov.second = vb; ed.dirty = true; }
         ImGui::SameLine();
         if (ImGui::SmallButton("x")) removeAt = (int)i;
@@ -1896,9 +1896,14 @@ void DrawBehaviorTreeInspector(EditorState& ed, GameObject* go, Component* comp,
     if (removeAt >= 0) { ed.PushUndo(); r->overrides.erase(r->overrides.begin() + removeAt); ed.dirty = true; }
     if (ImGui::SmallButton("+ Override##btr")) { ed.PushUndo(); r->overrides.emplace_back(tree && !tree->keys.empty() ? tree->keys.front().name : std::string(), std::string()); ed.dirty = true; }
     if (!tree && !r->treePath.empty()) ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.35f, 1), "Cannot read %s", r->treePath.c_str());
-    if (go->GetComponent<NavMeshAgent>()) ImGui::TextDisabled("Moves through the Nav Mesh Agent.");
-    else if (go->GetComponent<NPCController>()) ImGui::TextDisabled("Moves through the NPC Controller (its states stand down).");
-    else ImGui::TextDisabled("Moves over the navigation on its own (add a Nav Mesh Agent for avoidance).");
+    {   // a dim note wrapped to the panel (it ran past the Inspector's edge at every scale)
+        const char* note = go->GetComponent<NavMeshAgent>() ? "Moves through the Nav Mesh Agent."
+                         : go->GetComponent<NPCController>() ? "Moves through the NPC Controller (its states stand down)."
+                         : "Moves over the navigation on its own (add a Nav Mesh Agent for avoidance).";
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", note);
+        ImGui::PopStyleColor();
+    }
     if (ed.isPlaying()) {
         ImGui::Text("%s", r->IsRunning() ? "Running" : "Stopped");
         ImGui::SameLine();

@@ -13261,7 +13261,7 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("Location"); ImGui::SameLine(labelW);
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 96);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - UiPx(96));
     if (locBad) { ImGui::PushStyleColor(ImGuiCol_Border, red); ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f); }
     ImGui::InputText("##nploc", f.loc, sizeof(f.loc));
     if (locBad) { ImGui::PopStyleVar(); ImGui::PopStyleColor(); }
@@ -13846,7 +13846,7 @@ void DrawUpdatePopup(EditorState& ed) {
                 ImGui::TextWrapped("%s", g_updateStatus.c_str());
             ImGui::BeginDisabled(g_installingUpdate);
             if (ImGui::Button(g_installingUpdate ? "Installing..." : "Download & Install",
-                              ImVec2(180, 0))) {
+                              ImVec2(UiPx(180), 0))) {
                 // Save first so nothing is lost when the new build relaunches. The download runs on its own thread.
                 SaveAllBeforeExit(ed);
                 StartUpdateInstall(u.latest, u.ref);
@@ -20159,7 +20159,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
             std::string joined;
             for (std::size_t k = 1; k < it.args.size(); ++k) { if (!joined.empty()) joined += ' '; joined += it.args[k]; }
             char buf[128]; std::strncpy(buf, joined.c_str(), sizeof(buf) - 1); buf[sizeof(buf) - 1] = '\0';
-            ImGui::SetNextItemWidth(-78);
+            ImGui::SetNextItemWidth(UiEdgeLess(78));
             if (ImGui::InputTextWithHint("##oval", ops[cur].hint, buf, sizeof(buf))) {
                 std::string name = getArg(0);
                 it.args.clear(); it.args.push_back(name);
@@ -20202,7 +20202,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
             std::string joined;
             for (std::size_t k = 1; k < it.args.size(); ++k) { if (!joined.empty()) joined += ' '; joined += it.args[k]; }
             char buf[128]; std::strncpy(buf, joined.c_str(), sizeof(buf) - 1); buf[sizeof(buf) - 1] = '\0';
-            ImGui::SetNextItemWidth(-78);
+            ImGui::SetNextItemWidth(UiEdgeLess(78));
             if (ImGui::InputTextWithHint("##vval", "value", buf, sizeof(buf))) {
                 std::string name = getArg(0);
                 it.args.clear(); it.args.push_back(name);
@@ -20226,7 +20226,7 @@ static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nop
     for (auto& a : it.args) { if (!joined.empty()) joined += ' '; joined += a; }
     char buf[256];
     std::strncpy(buf, joined.c_str(), sizeof(buf) - 1); buf[sizeof(buf) - 1] = '\0';
-    ImGui::SetNextItemWidth(-78);
+    ImGui::SetNextItemWidth(UiEdgeLess(78));
     const char* hint = ops[cur].hint[0] ? ops[cur].hint : "(no values needed)";
     if (ImGui::InputTextWithHint("##args", hint, buf, sizeof(buf))) {
         it.args.clear();
@@ -21726,7 +21726,7 @@ void DrawModeling(EditorState& ed) {
     g_mdlCurPage = s_mdlPage;
     {   // Find a tool: type "bevel" or "round"; matches are listed with their page and outlined on that page.
         static char s_find[40] = "";
-        ImGui::SetNextItemWidth(-90.0f * g_uiScaleAll);
+        ImGui::SetNextItemWidth(UiEdgeLess(90.0f));
         if (ImGui::InputTextWithHint("##mdlfind", "Find a tool (try: bevel, round, mirror, uv)...", s_find, sizeof(s_find))) g_mdlFind = s_find;
         ImGui::SameLine();
         if (ImGui::Button("Clear##mdlfind")) { s_find[0] = 0; g_mdlFind.clear(); }
@@ -23310,7 +23310,7 @@ void DrawModeling(EditorState& ed) {
                     const char* group = "";
                     for (const auto& lm : pmo::MaterialLibrary()) {
                         if (std::strcmp(group, lm.group) != 0) { group = lm.group; ImGui::SeparatorText(group); }
-                        ImGui::ColorButton((std::string("##lc") + lm.name).c_str(), ImVec4(lm.color.r, lm.color.g, lm.color.b, 1), ImGuiColorEditFlags_NoTooltip, ImVec2(14, 14));
+                        ImGui::ColorButton((std::string("##lc") + lm.name).c_str(), ImVec4(lm.color.r, lm.color.g, lm.color.b, 1), ImGuiColorEditFlags_NoTooltip, ImVec2(UiPx(14), UiPx(14)));
                         ImGui::SameLine();
                         if (ImGui::Selectable(lm.name)) {
                             EditUndoPoint(ed, mr);
@@ -24202,18 +24202,27 @@ void DrawInspector(EditorState& ed) {
             const int nb = isCam ? 2 : 3;
             const float gap = ImGui::GetStyle().ItemSpacing.x;
             const float uniW = isCam ? 0.0f : ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Uniform").x + gap;
-            const float bw = std::floor((ImGui::GetContentRegionAvail().x - uniW - gap * (float)(nb - 1)) / (float)nb);
-            const ImVec2 bsz(std::max(1.0f, bw), 0.0f);
+            // A narrow Inspector (150%): Uniform goes to the next line before the buttons get narrower than "Reset Scale" needs; if even
+            // that does not fit, each button takes its own width and the row wraps (before, Uniform ran past the panel's edge).
+            const float needW = ImGui::CalcTextSize(isCam ? "Reset Pos" : "Reset Scale").x + UiPx(16.0f);   // the name and 8 px each side
+            const float availW = ImGui::GetContentRegionAvail().x;
+            float bw = std::floor((availW - uniW - gap * (float)(nb - 1)) / (float)nb);
+            const bool uniOwnLine = !isCam && bw < needW;
+            if (uniOwnLine) bw = std::floor((availW - gap * (float)(nb - 1)) / (float)nb);
+            const bool natural = bw < needW;
+            const ImVec2 bsz(natural ? 0.0f : std::max(1.0f, bw), 0.0f);
+            auto nextOnRow = [&](const char* label) { if (natural) oked::SameLineIfFits(oked::ButtonWidth(label)); else ImGui::SameLine(0, gap); };
             const ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(ink.x, ink.y, ink.z, 0.045f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(ink.x, ink.y, ink.z, 0.10f));
             OkayUI::PushStyleVar(OkayUI::StyleVar_LabelColumn, 0.0f);
             if (ImGui::Button("Reset Pos", bsz)) { ed.PushUndo(); t->localPosition = {0, 0, 0}; ed.dirty = true; }
-            ImGui::SameLine(0, gap);
+            nextOnRow("Reset Rot");
             if (ImGui::Button("Reset Rot", bsz)) { ed.PushUndo(); g_euler[go] = {0, 0, 0}; t->localRotation = Quat::Euler({0, 0, 0}); ed.dirty = true; }
             if (!isCam) {
-                ImGui::SameLine(0, gap); if (ImGui::Button("Reset Scale", bsz)) { ed.PushUndo(); t->localScale = {1, 1, 1}; ed.dirty = true; }
-                ImGui::SameLine(0, gap);
+                nextOnRow("Reset Scale"); if (ImGui::Button("Reset Scale", bsz)) { ed.PushUndo(); t->localScale = {1, 1, 1}; ed.dirty = true; }
+                if (natural) oked::SameLineIfFits(uniW - gap);   // the wrapped row: Uniform beside Reset Scale when it fits
+                else if (!uniOwnLine) ImGui::SameLine(0, gap);
                 ImGui::Checkbox("Uniform##scl", &s_uniformScale);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Link the scale axes: dragging X/Y/Z scales all three by the same ratio.");
@@ -24650,7 +24659,7 @@ void DrawInspector(EditorState& ed) {
                     for (const std::string& pn : okay::ProcTextureNames()) {
                         std::string id = "proc:" + pn;
                         if (okay::ui2d::Tex th = GetThumb(id)) {
-                            if (ImGui::ImageButton(("##pt" + pn).c_str(), (ImTextureID)th, ImVec2(48, 48))) {
+                            if (ImGui::ImageButton(("##pt" + pn).c_str(), (ImTextureID)th, ImVec2(UiPx(48), UiPx(48)))) {
                                 ed.PushUndo(); mr->texture = id; ed.dirty = true; ImGui::CloseCurrentPopup();
                             }
                         } else if (ImGui::Button((pn + "##pt").c_str(), ImVec2(UiPx(54), UiPx(54)))) {
@@ -25496,7 +25505,7 @@ void DrawInspector(EditorState& ed) {
                 auto& sh = bsh->shapes[i];
                 if (!flt.empty() && Lower(sh.name).find(flt) == std::string::npos) continue;
                 ImGui::PushID(i);
-                ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - 150.0f));
+                ImGui::SetNextItemWidth(std::max(UiPx(80.0f), ImGui::GetContentRegionAvail().x - UiPx(150.0f)));
                 if (ImGui::SliderFloat("##w", &sh.weight, 0.0f, 1.0f, "%.2f")) changed = true;
                 oked::FieldTip("##w");
                 if (ImGui::IsItemActivated()) ed.PushUndo();
@@ -26047,7 +26056,7 @@ void DrawInspector(EditorState& ed) {
             for (int i = 0; i < (int)s.spawnAllowlist.size(); ++i) {
                 ImGui::PushID(i);
                 char p[256]; std::snprintf(p, sizeof(p), "%s", s.spawnAllowlist[i].c_str());
-                ImGui::SetNextItemWidth(-40);
+                ImGui::SetNextItemWidth(UiEdgeLess(40));
                 if (ImGui::InputText("##acspawn", p, sizeof(p))) { s.spawnAllowlist[i] = p; ed.dirty = true; }
                 oked::FieldTip("##acspawn");
                 ImGui::SameLine(); if (ImGui::SmallButton("x")) del = i;
@@ -26061,7 +26070,7 @@ void DrawInspector(EditorState& ed) {
             for (int i = 0; i < (int)s.serverVars.size(); ++i) {
                 ImGui::PushID(1000 + i);
                 char v[128]; std::snprintf(v, sizeof(v), "%s", s.serverVars[i].c_str());
-                ImGui::SetNextItemWidth(-40);
+                ImGui::SetNextItemWidth(UiEdgeLess(40));
                 if (ImGui::InputText("##acsvar", v, sizeof(v))) { s.serverVars[i] = v; ed.dirty = true; }
                 oked::FieldTip("##acsvar");
                 ImGui::SameLine(); if (ImGui::SmallButton("x")) delVar = i;
@@ -26075,7 +26084,7 @@ void DrawInspector(EditorState& ed) {
             for (int i = 0; i < (int)s.weapons.size(); ++i) {
                 ImGui::PushID(2000 + i);
                 char w[64]; std::snprintf(w, sizeof(w), "%s", s.weapons[i].c_str());
-                ImGui::SetNextItemWidth(-40);
+                ImGui::SetNextItemWidth(UiEdgeLess(40));
                 if (ImGui::InputText("##acweapon", w, sizeof(w))) { s.weapons[i] = w; ed.dirty = true; }
                 oked::FieldTip("##acweapon");
                 ImGui::SameLine(); if (ImGui::SmallButton("x")) delWeapon = i;
@@ -26986,10 +26995,10 @@ void DrawInspector(EditorState& ed) {
                     {"Sky", 0.36f, 0.58f, 0.85f}, {"Dusk", 0.16f, 0.12f, 0.24f},
                     {"Night", 0.02f, 0.03f, 0.07f}, {"White", 1, 1, 1}, {"Black", 0, 0, 0}};
                 for (int bgi = 0; bgi < 5; ++bgi) {
-                    if (bgi) ImGui::SameLine(0, 4);
+                    if (bgi) ImGui::SameLine(0, UiPx(4));
                     ImGui::PushID(bgi);
                     if (ImGui::ColorButton("##bgp", ImVec4(kBgs[bgi].r, kBgs[bgi].g, kBgs[bgi].b, 1.0f),
-                                           0, ImVec2(22, 18))) {
+                                           0, ImVec2(UiPx(22), UiPx(18)))) {
                         cam->backgroundColor = {kBgs[bgi].r, kBgs[bgi].g, kBgs[bgi].b, 1.0f}; ed.dirty = true;
                     }
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kBgs[bgi].n);
@@ -28460,7 +28469,7 @@ void DrawInspector(EditorState& ed) {
                             for (char& c : inside) if (c == ',') c = ' ';
                             std::istringstream is(inside); is >> v[0] >> v[1] >> v[2];
                         }
-                        ImGui::SetNextItemWidth(-28);
+                        ImGui::SetNextItemWidth(UiEdgeLess(28));
                         if (ImGui::DragFloat3("##v", v, 0.05f)) {
                             char nb[96]; std::snprintf(nb, sizeof(nb), "new Vector3(%g, %g, %g)", v[0], v[1], v[2]);
                             cur = nb; changed = true;
@@ -28491,7 +28500,7 @@ void DrawInspector(EditorState& ed) {
                         if (!num.empty() && (num.back()=='f'||num.back()=='F'||num.back()=='d'||num.back()=='D')) num.pop_back();
                         double dv = std::strtod(num.c_str(), &endp);
                         bool isNum = endp && *endp == '\0' && !num.empty();
-                        ImGui::SetNextItemWidth(-28);
+                        ImGui::SetNextItemWidth(UiEdgeLess(28));
                         if (isNum) {
                             float v = (float)dv;
                             bool e = f.hasRange ? ImGui::SliderFloat("##v", &v, f.rmin, f.rmax)
@@ -29257,7 +29266,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::TreeNodeEx("Tips##ls", ImGuiTreeNodeFlags_DefaultOpen)) {
                 for (std::size_t i = 0; i < ls->tips.size(); ++i) {
                     char tipb[160]; std::snprintf(tipb, sizeof(tipb), "%s", ls->tips[i].c_str());
-                    ImGui::SetNextItemWidth(-30);
+                    ImGui::SetNextItemWidth(UiEdgeLess(30));
                     if (lsLoc) LocKeyInput(ed, (std::string("##tipkey") + std::to_string(i)).c_str(), ls->tips[i]);
                     else if (ImGui::InputText((std::string("##tip") + std::to_string(i)).c_str(), tipb, sizeof(tipb))) { ls->tips[i] = tipb; ed.dirty = true; }
                     ImGui::SameLine();
@@ -33064,10 +33073,10 @@ void DrawInspector(EditorState& ed) {
                 {"White", 1, 1, 1}, {"Black", 0, 0, 0}, {"Gold", 1.0f, 0.84f, 0.30f},
                 {"Red", 0.95f, 0.30f, 0.28f}, {"Green", 0.35f, 0.85f, 0.42f}, {"Blue", 0.35f, 0.62f, 0.98f}};
             for (int tci = 0; tci < 6; ++tci) {
-                if (tci) ImGui::SameLine(0, 4);
+                if (tci) ImGui::SameLine(0, UiPx(4));
                 ImGui::PushID(400 + tci);
                 if (ImGui::ColorButton("##txtc", ImVec4(kTxtCols[tci].r, kTxtCols[tci].g, kTxtCols[tci].b, 1.0f),
-                                       0, ImVec2(20, 16))) {
+                                       0, ImVec2(UiPx(20), UiPx(16)))) {
                     tr->color = {kTxtCols[tci].r, kTxtCols[tci].g, kTxtCols[tci].b, tr->color.a}; ed.dirty = true;
                 }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kTxtCols[tci].n);
@@ -33434,7 +33443,7 @@ void DrawInspector(EditorState& ed) {
             for (int i = 0; i < (int)nm->spawnablePrefabs.size(); ++i) {
                 ImGui::PushID(i);
                 char pf[256]; std::snprintf(pf, sizeof(pf), "%s", nm->spawnablePrefabs[i].c_str());
-                ImGui::SetNextItemWidth(-30);
+                ImGui::SetNextItemWidth(UiEdgeLess(30));
                 if (ImGui::InputText("##nmpf", pf, sizeof(pf))) { nm->spawnablePrefabs[i] = pf; ed.dirty = true; }
                 oked::FieldTip("##nmpf");
                 ImGui::SameLine();
@@ -35534,7 +35543,7 @@ void DrawInspector(EditorState& ed) {
             // Playback scrubber: drag to preview the clip at any time.
             float len = anm->clip.Length();
             float t = anm->Time();
-            ImGui::SetNextItemWidth(-90);
+            ImGui::SetNextItemWidth(UiEdgeLess(90));
             if (ImGui::SliderFloat("Time##anm", &t, 0.0f, len > 0 ? len : 1.0f, "%.2fs")) {
                 anm->SetTime(t); ed.dirty = true;
             }
@@ -42898,7 +42907,7 @@ void DrawSpriteEditor(EditorState& ed) {
         ImGui::SameLine();
         ImVec4 c = ImGui::ColorConvertU32ToFloat4(kPal[i]);
         ImGui::PushID(1000 + i);
-        if (ImGui::ColorButton("##pal", c, ImGuiColorEditFlags_AlphaPreview, ImVec2(16, 16))) { pri[0] = c.x; pri[1] = c.y; pri[2] = c.z; pri[3] = c.w; }
+        if (ImGui::ColorButton("##pal", c, ImGuiColorEditFlags_AlphaPreview, ImVec2(UiPx(16), UiPx(16)))) { pri[0] = c.x; pri[1] = c.y; pri[2] = c.z; pri[3] = c.w; }
         ImGui::PopID();
     }
 

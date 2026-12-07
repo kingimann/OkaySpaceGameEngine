@@ -139,9 +139,9 @@ void DrawEasyModeling(Host& h) {
         const bool cu = h.canUndo && h.canUndo(), cr = h.canRedo && h.canRedo();
         const float rowH = std::max(40.0f, ImGui::GetFrameHeight() * 1.3f);
         // StateButton: a usable button is filled with an accent outline, an unusable one is an empty dim outline.
-        if (StateButton("Undo##easy", cu, ImVec2(96, rowH), "Take back the last thing you did.  Ctrl+Z", "Nothing to take back yet.") && h.undo) h.undo();
+        if (StateButton("Undo##easy", cu, ImVec2(UiPx(96), rowH), "Take back the last thing you did.  Ctrl+Z", "Nothing to take back yet.") && h.undo) h.undo();
         ImGui::SameLine();
-        if (StateButton("Redo##easy", cr, ImVec2(96, rowH), "Put back what you took back.  Ctrl+Y", "Nothing to put back.") && h.redo) h.redo();
+        if (StateButton("Redo##easy", cr, ImVec2(UiPx(96), rowH), "Put back what you took back.  Ctrl+Y", "Nothing to put back.") && h.redo) h.redo();
         ImGui::SameLine();
         const std::string rep = RepeatId(g_ui.recent);
         const Tool* rt = rep.empty() ? nullptr : FindTool(rep);
@@ -282,7 +282,7 @@ void DrawEasyModeling(Host& h) {
                 for (int i = 0; i < 12; ++i) {
                     if (i) ImGui::SameLine();
                     char l[24]; std::snprintf(l, sizeof(l), "##easy_sw%d", i);
-                    if (ImGui::ColorButton(l, ImVec4(sw[i][0], sw[i][1], sw[i][2], 1), 0, ImVec2(36, 36))) { g_ui.col[0] = sw[i][0]; g_ui.col[1] = sw[i][1]; g_ui.col[2] = sw[i][2]; }
+                    if (ImGui::ColorButton(l, ImVec4(sw[i][0], sw[i][1], sw[i][2], 1), 0, ImVec2(UiPx(36), UiPx(36)))) { g_ui.col[0] = sw[i][0]; g_ui.col[1] = sw[i][1]; g_ui.col[2] = sw[i][2]; }
                 }
                 ImGui::SetNextItemWidth(UiPx(260));
                 ImGui::ColorEdit3("Any colour##easy", g_ui.col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);

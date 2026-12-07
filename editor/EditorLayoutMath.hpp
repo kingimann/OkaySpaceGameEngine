@@ -523,6 +523,45 @@ inline float ScalePx(float px, float scale) {
     return std::max(1.0f, std::round(px * scale));
 }
 
+/// "Up to the right edge less `room` px", with the room written for 100% and grown with the UI scale `scale` (editor UI audit item 6a).
+/// The UI library reads a negative item width as "the edge less this much", and the room is usually kept for a label or a small
+/// button after the field, which grows with the text; a fixed room cut that label at 150%. Returns the negative width to pass on:
+/// at 100% exactly -room. A room of 0 or less (or not a number) means "to the edge": -1, as the editor writes it.
+inline float EdgeLessPx(float room, float scale) {
+    if (!(room > 0.0f) || !std::isfinite(room)) return -1.0f;
+    return -ScalePx(room, scale);
+}
+
+/// Three columns side by side (the Timeline: track list, grid, settings): the two side columns keep their widths `left` and `right`
+/// while the middle one still gets `minMiddle`; in a narrower window both side columns give up room by the same factor, never
+/// below `minSide` each, so the middle (the part you work in) is not squeezed to a sliver at 150% (editor UI audit, round 6).
+/// `total` is the whole width and `gaps` the room between the columns. Whole pixels; at 100% in the usual window nothing changes.
+struct SideColumns { float left = 0.0f; float right = 0.0f; };
+inline SideColumns FitSideColumns(float total, float left, float right, float minMiddle, float minSide, float gaps) {
+    auto ok = [](float v) { return v > 0.0f && std::isfinite(v); };
+    if (!ok(left) || !ok(right)) return SideColumns{ok(left) ? left : 0.0f, ok(right) ? right : 0.0f};
+    if (!ok(total)) return SideColumns{left, right};
+    if (!(minMiddle >= 0.0f) || !std::isfinite(minMiddle)) minMiddle = 0.0f;
+    if (!(minSide >= 0.0f) || !std::isfinite(minSide)) minSide = 0.0f;
+    if (!(gaps >= 0.0f) || !std::isfinite(gaps)) gaps = 0.0f;
+    const float room = total - gaps - minMiddle;   // what the two side columns may have together
+    if (left + right <= room) return SideColumns{left, right};
+    const float k = std::max(0.0f, room) / (left + right);
+    return SideColumns{std::floor(std::max(std::min(left, minSide), left * k)), std::floor(std::max(std::min(right, minSide), right * k))};
+}
+
+/// A list row that must line up with a row `rowH` tall drawn beside it (the Timeline's track list and its grid, audit item 12b).
+/// The UI library's list row (a Selectable) reaches half the item spacing past its box above and below, so consecutive rows touch.
+/// The box therefore starts half a spacing under the row's top and is one spacing shorter: its highlight and click zone then cover
+/// the row exactly, and the next row starts `rowH` lower. A spacing that would leave the box under 1 px is shrunk to fit.
+struct RowBox { float y = 0.0f; float h = 0.0f; };
+inline RowBox ListRowInGrid(float rowTop, float rowH, float spacingY) {
+    if (!(rowH > 0.0f) || !std::isfinite(rowH)) rowH = 1.0f;
+    if (!(spacingY >= 0.0f) || !std::isfinite(spacingY)) spacingY = 0.0f;
+    spacingY = std::min(spacingY, std::max(0.0f, rowH - 1.0f));
+    return RowBox{rowTop + spacingY * 0.5f, rowH - spacingY};
+}
+
 /// The Animator's state box (editor/AnimatorWindow.cpp): where its second line (the clip) starts, measured down from the box's top,
 /// in screen pixels. `zoom` is the graph's zoom and `titleH` the height of the state's name as drawn (its font size). The box is
 /// 52 graph units high with the name at 7 and the second line at 27, as written for the 100% font; a bigger UI scale makes the name

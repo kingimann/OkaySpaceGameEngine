@@ -79,7 +79,8 @@ void SceneRenderer::UpdateDecals(const Scene& scene, const Mat4& vp, const Vec3&
         const Mat4 toBox = S * W.Inverse();
         std::memcpy(&m_decals.toBox[k * 16], toBox.m, sizeof(float) * 16);
         const int ct = tileFor(d->texture), nt = tileFor(d->normalMap);
-        m_decals.tex[k * 4 + 0] = (float)ct;
+        // No colour picture but a normal picture: a bump-only decal, the surface keeps its colour (-2).
+        m_decals.tex[k * 4 + 0] = d->texture.empty() && !d->normalMap.empty() ? -2.0f : (float)ct;
         m_decals.tex[k * 4 + 1] = (float)nt;
         m_decals.tex[k * 4 + 2] = d->roughness >= 0.0f ? std::min(d->roughness, 1.0f) : -1.0f;
         m_decals.tex[k * 4 + 3] = std::max(0.0f, d->normalStrength);

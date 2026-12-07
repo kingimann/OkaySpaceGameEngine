@@ -22,7 +22,8 @@ public:
     float maxAngle = 75.0f;            ///< surfaces turned more than this many degrees away from the projector get none
     float lift = 0.01f;                ///< how far the decal floats above the surface (stops flicker)
     // OkayRenderer's projected decal:
-    std::string normalMap;             ///< a tangent-space normal picture (bumps: cracks, dents); empty = none
+    std::string normalMap;             ///< a tangent-space normal picture (bumps: cracks, dents; its alpha masks it); empty = none.
+                                       ///< With a normal picture and no `texture` the decal only bumps (the colour stays)
     float normalStrength = 1.0f;       ///< how strongly the normal picture tilts the surface
     float roughness = -1.0f;           ///< the surface's roughness where the decal is (0 wet / glossy .. 1); -1 unchanged
     float angleFade = 15.0f;           ///< degrees before maxAngle over which the decal fades out (soft side walls)

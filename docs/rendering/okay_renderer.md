@@ -856,7 +856,7 @@ darker contacts), so `check_backend.py` compares with `OKAY_AO=legacy`. Not meas
 **Decals.** The existing `Decal` component (a box that projects a picture along its +Z) is now drawn by OkayRenderer itself,
 every frame, in `lit.okayshader`: no cut mesh (its `Project` mesh is left out in OkayRenderer; the old renderers still draw
 it). Inside the box the decal changes the **base colour** (picture x tint, its alpha and the tint's alpha the strength), the
-**normal** (`normalMap`, a tangent-space picture along the box's right and up, `normalStrength`) and the **roughness**
+**normal** (`normalMap`, a tangent-space picture along the box's right and up, its alpha a mask, `normalStrength`; with a normal picture and no colour picture the decal only bumps) and the **roughness**
 (`roughness`, -1 leaves it). It fades **by angle** (none where the surface turns more than `maxAngle` from the projector,
 full before `maxAngle - angleFade`, smoothstep between), toward the far end of the box (the last 15 %), and **by distance**
 from the camera (`fadeDistance`, 0 never). A decal on a child object follows its parent: the box is read from the object's

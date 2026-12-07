@@ -1199,10 +1199,10 @@ int main() {
                 auto intoWall = [&](Decal* d) { GameObject* g = d->gameObject; if (g->transform->Forward().z > -0.9f) g->transform->localRotation = Quat::Euler(0, 180.0f, 0); };
                 Decal* s1 = put("Floor stain", Vec3{-2.5f, 0.5f, 2.2f}, 90.0f, 0, Vec3{2.0f, 2.0f, 1.0f}); s1->texture = "@okr_decal_stain"; down(s1);
                 Decal* s2 = put("Wet patch", Vec3{0.3f, 0.5f, 2.2f}, 90.0f, 0, Vec3{2.5f, 1.6f, 1.0f}); s2->tint = Color{0.6f, 0.6f, 0.65f, 0.6f}; s2->roughness = 0.05f; down(s2);
-                Decal* s3 = put("Floor bumps", Vec3{2.8f, 0.5f, 2.2f}, 90.0f, 0, Vec3{1.8f, 1.8f, 1.0f}); s3->tint = Color{0.55f, 0.55f, 0.58f, 1.0f};
+                Decal* s3 = put("Floor bumps", Vec3{2.8f, 0.5f, 2.2f}, 90.0f, 0, Vec3{1.8f, 1.8f, 1.0f});
                 s3->normalMap = "@okr_decal_bumps"; s3->normalStrength = 1.5f; down(s3);
                 Decal* w1 = put("Wall stain", Vec3{-1.5f, 2.2f, -1.6f}, 0, 180.0f, Vec3{2.2f, 2.2f, 1.5f}); w1->texture = "@okr_decal_stain"; intoWall(w1);
-                Decal* w2 = put("Wall bumps", Vec3{1.8f, 2.0f, -1.6f}, 0, 180.0f, Vec3{2.0f, 2.0f, 1.5f}); w2->tint = Color{0.7f, 0.68f, 0.62f, 1.0f};
+                Decal* w2 = put("Wall bumps", Vec3{1.8f, 2.0f, -1.6f}, 0, 180.0f, Vec3{2.0f, 2.0f, 1.5f});
                 w2->normalMap = "@okr_decal_bumps"; w2->normalStrength = 1.5f; intoWall(w2);
             }
             shoot(sc, on ? "okr_showcase_decals_on.png" : "okr_showcase_decals_off.png");

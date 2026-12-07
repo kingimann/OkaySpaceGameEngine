@@ -55,7 +55,7 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 - `DesignPicker` function, line 74: The design cards. Returns true when the person picked another design (already applied and saved).
 - `AccentChoice` struct, line 106: The accents offered besides the design's own (our own picks; one row of swatches).
 - `AccentChoices` function, line 107
-- `Customization` function, line 118: The person's options. 'showScale': the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
+- `Customization` function, line 119: The person's options. 'showScale': the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
 
 ## `shared/BrowserApp.hpp`
 

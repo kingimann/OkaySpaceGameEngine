@@ -74,7 +74,7 @@ bool SameBox(const Aabb& a, const Aabb& b, const char* name, int i) {
 
 V3 RandV(InputRandom& r, float lo, float hi) { return V3{RandIn(r, lo, hi), RandIn(r, lo, hi), RandIn(r, lo, hi)}; }
 
-Aabb RandBox(InputRandom& r, const V3& clusterAt) {
+Aabb RandomLeafBox(InputRandom& r, const V3& clusterAt) {
     V3 c;
     switch (r.Below(5)) {
     case 0: c = clusterAt + RandV(r, -2.0f, 2.0f); break;
@@ -109,7 +109,7 @@ int CompareTrees() {
         for (int s = 0; s < ops; ++s, ++steps) {
             const uint32_t pick = r.Below(10);
             if (live.empty() || pick < 4) {
-                Aabb b = RandBox(r, cluster);
+                Aabb b = RandomLeafBox(r, cluster);
                 if (!live.empty() && r.Below(4) == 0) {   // a copy of a leaf's box, or one inside it: equal costs and gains
                     b = tight[(size_t)live[r.Below(uint32_t(live.size()))]];
                     if (r.Below(2)) { const V3 in = (b.hi - b.lo) * RandIn(r, 0.0f, 0.4f); b.lo += in; b.hi -= in; }
@@ -166,7 +166,7 @@ int CompareTrees() {
                 ++boxesSeen;
             }
             for (int q = 0; q < 3; ++q, ++queries) {
-                Aabb box = RandBox(r, cluster);
+                Aabb box = RandomLeafBox(r, cluster);
                 if (q == 2) box = Aabb{V3{-1e9f, -1e9f, -1e9f}, V3{1e9f, 1e9f, 1e9f}};   // every leaf, in walk order
                 Visits vc, vo;
                 vc.stopAfter = vo.stopAfter = r.Below(3) == 0 ? 1 + r.Below(4) : 0;

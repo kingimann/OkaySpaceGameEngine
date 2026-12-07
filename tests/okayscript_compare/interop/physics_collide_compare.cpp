@@ -239,7 +239,7 @@ Shape RandShape(InputRandom& r, const std::vector<std::shared_ptr<HullData>>& hu
     }
 }
 
-Desc DescOf(const Shape& s, uint64_t hull, uint64_t mesh = 0) {
+Desc ShapeDescFor(const Shape& s, uint64_t hull, uint64_t mesh = 0) {
     Desc d;
     d.kind = int32_t(s.type);
     d.halfExtents = s.halfExtents;
@@ -259,7 +259,7 @@ int CompareShapes(const std::vector<std::shared_ptr<HullData>>& hulls, const std
         InputRandom r(0xbeefULL + uint64_t(i) * 15485863u);
         size_t hi = 0;
         const Shape c = RandShape(r, hulls, hi);
-        const uint64_t o = okay_phys_shape_make(DescOf(c, hullsO[hi]));
+        const uint64_t o = okay_phys_shape_make(ShapeDescFor(c, hullsO[hi]));
         bool ok = true;
         for (int k = 0; k < 24; ++k) {
             const V3 d = RandDir(r);
@@ -303,7 +303,7 @@ int CompareShapes(const std::vector<std::shared_ptr<HullData>>& hulls, const std
     return bad;
 }
 
-int CompareSort() {
+int ComparePolygonOrder() {
     int bad = 0, n = 0;
     for (int i = 0; i < 20000; ++i) {
         InputRandom r(0x50a7ULL + uint64_t(i) * 7u);
@@ -337,7 +337,7 @@ void Timing(const std::vector<std::shared_ptr<HullData>>& hulls, const std::vect
         size_t hi = 0;
         Shape s = RandShape(r, hulls, hi);
         if (s.type == ShapeType::Plane) s = Shape::Box(V3{1, 2, 3});
-        os.push_back(okay_phys_shape_make(DescOf(s, hullsO[hi])));
+        os.push_back(okay_phys_shape_make(ShapeDescFor(s, hullsO[hi])));
         cs.push_back(s);
     }
     std::vector<V3> dirs;
@@ -390,8 +390,8 @@ int CompareCollide(const std::vector<std::shared_ptr<HullData>>& hulls, const st
         size_t ha = 0, hb = 0;
         const Shape a = RandShape(r, hulls, ha);
         const Shape b = RandShape(r, hulls, hb);
-        const uint64_t oa = okay_phys_shape_make(DescOf(a, hullsO[ha]));
-        const uint64_t ob = okay_phys_shape_make(DescOf(b, hullsO[hb]));
+        const uint64_t oa = okay_phys_shape_make(ShapeDescFor(a, hullsO[ha]));
+        const uint64_t ob = okay_phys_shape_make(ShapeDescFor(b, hullsO[hb]));
         const float reach = (a.type == ShapeType::Plane ? 1.0f : a.OuterRadius()) + (b.type == ShapeType::Plane ? 1.0f : b.OuterRadius());
         const Xf xa{r.Below(3) == 0 ? V3{} : RandV(r, -50, 50), RandQ(r)};
         V3 off = RandV(r, -1, 1) * (reach * RandIn(r, 0.0f, 1.3f));
@@ -507,7 +507,7 @@ MeshPairSource RandSource(InputRandom& r) {
     return m;
 }
 
-int CompareMeshes(const std::vector<std::shared_ptr<HullData>>& hulls, const std::vector<uint64_t>& hullsO) {
+int CompareMeshSources(const std::vector<std::shared_ptr<HullData>>& hulls, const std::vector<uint64_t>& hullsO) {
     int bad = 0, n = 0, collects = 0, trisSeen = 0, pairs = 0, hits = 0, mixed = 0, points = 0;
     for (int i = 0; i < 1500; ++i) {
         InputRandom r(0x3e5bULL + uint64_t(i) * 40503u);
@@ -531,7 +531,7 @@ int CompareMeshes(const std::vector<std::shared_ptr<HullData>>& hulls, const std
                      SameVec3(tc[t].c, to[t].c, "collect", i) && ok;
         }
         const Shape mc = Shape::Mesh(src.c);
-        const uint64_t mo = okay_phys_shape_make(DescOf(mc, 0, src.o));
+        const uint64_t mo = okay_phys_shape_make(ShapeDescFor(mc, 0, src.o));
         for (int k = 0; k < 4; ++k) {
             const Xf x{RandV(r, -10, 10), RandQ(r)};
             Aabb b;
@@ -544,7 +544,7 @@ int CompareMeshes(const std::vector<std::shared_ptr<HullData>>& hulls, const std
         for (int k = 0; k < 8; ++k) {
             size_t hi = 0;
             const Shape oc = RandShape(r, hulls, hi);
-            const uint64_t oo = okay_phys_shape_make(DescOf(oc, hullsO[hi]));
+            const uint64_t oo = okay_phys_shape_make(ShapeDescFor(oc, hullsO[hi]));
             const Xf xm{RandV(r, -3, 3), r.Below(3) == 0 ? Q{} : RandQ(r)};
             const Aabb lb = src.c->Bounds();
             const V3 inside = xm.Apply(lb.lo + Mul(lb.hi - lb.lo, V3{RandIn(r, 0, 1), RandIn(r, 0, 1), RandIn(r, 0, 1)}));
@@ -610,8 +610,8 @@ void TimingCollide(const std::vector<std::shared_ptr<HullData>>& hulls, const st
     for (int i = 0; i < 2000; ++i) {
         size_t ha = 0, hb = 0;
         Pair p{RandShape(r, hulls, ha), RandShape(r, hulls, hb), 0, 0, {}, {}};
-        p.oa = okay_phys_shape_make(DescOf(p.a, hullsO[ha]));
-        p.ob = okay_phys_shape_make(DescOf(p.b, hullsO[hb]));
+        p.oa = okay_phys_shape_make(ShapeDescFor(p.a, hullsO[ha]));
+        p.ob = okay_phys_shape_make(ShapeDescFor(p.b, hullsO[hb]));
         const float reach = (p.a.type == ShapeType::Plane ? 1.0f : p.a.OuterRadius()) + (p.b.type == ShapeType::Plane ? 1.0f : p.b.OuterRadius());
         p.xa = Xf{RandV(r, -5, 5), RandQ(r)};
         p.xb = Xf{p.xa.p + RandV(r, -1, 1) * (reach * 0.6f), RandQ(r)};
@@ -632,10 +632,10 @@ int main() {
     std::vector<uint64_t> hullsO;
     CompareHulls(hulls, hullsO);
     CompareShapes(hulls, hullsO);
-    CompareSort();
+    ComparePolygonOrder();
     CompareCollide(hulls, hullsO);
     CompareReduce();
-    CompareMeshes(hulls, hullsO);
+    CompareMeshSources(hulls, hullsO);
     Timing(hulls, hullsO);
     TimingCollide(hulls, hullsO);
     for (uint64_t o : hullsO) okay_phys_hull_destroy(o);

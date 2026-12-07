@@ -1,0 +1,194 @@
+module engine.net.udp_socket
+import okay.net
+
+// The engine's UDP socket (engine/src/Net/UdpSocket.cpp and engine/include/okay/Net/UdpSocket.hpp: okay::net::Endpoint,
+// UdpSocket) in OkayScript on okay.net, a comparative port (docs/status/okayscript_migration.md, "Networking, backend
+// and web browser"). The C++ stays the engine's code. The same calls with the same answers: a non-blocking IPv4 UDP
+// socket; Open, Bind (any address of this machine, port 0: one the system picks), EnableBroadcast, LocalPort, SendTo
+// (true when the whole datagram went), RecvFrom (the bytes read, 0 when nothing waits, -1 on an error), WaitReadable,
+// Resolve and Endpoint.ToString. Endpoints are IPv4 numbers in host order, as in the C++.
+// Differences of plumbing, not of answers: okay.net starts Winsock itself (the C++ Startup/Shutdown count is not needed),
+// and Resolve asks okay.net's Lookup (/etc/hosts, then our own DNS client on Linux; GetAddrInfoW on Windows) where the
+// C++ calls getaddrinfo. Windows' "port unreachable" errors on a later receive are switched off in okay.net's Windows
+// layer (SIO_UDP_CONNRESET), as the C++ does in Open; a Reset that still comes is skipped as the C++ skips it.
+// Written from our own C++ and okay.net. No outside source. Our own code.
+// tests/okayscript_compare/interop/udp_socket_compare.cpp sends datagrams between this and the C++ over loopback.
+
+// Endpoint: an IPv4 address (host order) and a port.
+public struct Endpoint {
+    public unsigned int address
+    public unsigned short port
+
+    // "a.b.c.d:port".
+    public function ToString(this) -> string {
+        string s = string()
+        s.AppendU64(((address >> 24) & 255) as unsigned long)
+        s.PushByte(46)
+        s.AppendU64(((address >> 16) & 255) as unsigned long)
+        s.PushByte(46)
+        s.AppendU64(((address >> 8) & 255) as unsigned long)
+        s.PushByte(46)
+        s.AppendU64((address & 255) as unsigned long)
+        s.PushByte(58)
+        s.AppendU64(port as unsigned long)
+        return s
+    }
+}
+
+public function SameEndpoint(Endpoint a, Endpoint b) -> bool {
+    return a.address == b.address && a.port == b.port
+}
+
+function ToAddress(Endpoint e) -> net.Address {
+    return net.V4(((e.address >> 24) & 255) as unsigned char, ((e.address >> 16) & 255) as unsigned char,
+                  ((e.address >> 8) & 255) as unsigned char, (e.address & 255) as unsigned char, e.port)
+}
+
+function FromAddress(net.Address a) -> Endpoint {
+    unsigned int v = ((a.bytes[0] as unsigned int) << 24) | ((a.bytes[1] as unsigned int) << 16) |
+                     ((a.bytes[2] as unsigned int) << 8) | (a.bytes[3] as unsigned int)
+    return Endpoint { address = v, port = a.port }
+}
+
+public struct UdpSocket {
+    internal net.UdpSocket sock
+
+    public function IsOpen(this) -> bool {
+        return sock.IsOpen()
+    }
+
+    // Make the socket (closing any old one) and switch it to non-blocking.
+    public function Open(ref this) -> bool {
+        Close()
+        try {
+            sock = try net.OpenUdp(false)
+            try sock.SetNonBlocking(true)
+        } catch (net.NetError e) {
+            Close()
+            return false
+        }
+        return true
+    }
+
+    // Bind to `port` on every address of this machine (port 0: the system picks one).
+    public function Bind(ref this, unsigned short port) -> bool {
+        if (!IsOpen()) {
+            return false
+        }
+        try {
+            try sock.Bind(net.Any4(port))
+        } catch (net.NetError e) {
+            return false
+        }
+        return true
+    }
+
+    public function Close(ref this) {
+        try {
+            try sock.Close()
+        } catch (net.NetError e) {
+            // closed either way
+        }
+    }
+
+    // Allow sending to 255.255.255.255 (LAN discovery).
+    public function EnableBroadcast(ref this) -> bool {
+        if (!IsOpen()) {
+            return false
+        }
+        try {
+            try sock.SetBroadcast(true)
+        } catch (net.NetError e) {
+            return false
+        }
+        return true
+    }
+
+    // The local port bound (after Bind(0): the one picked), or 0.
+    public function LocalPort(this) -> unsigned short {
+        if (!IsOpen()) {
+            return 0
+        }
+        try {
+            return (try sock.LocalAddress()).port
+        } catch (net.NetError e) {
+            return 0
+        }
+    }
+
+    // True when the whole datagram went.
+    public function SendTo(this, Endpoint to, string_view data) -> bool {
+        if (!IsOpen()) {
+            return false
+        }
+        try {
+            return (try sock.SendTo(data, ToAddress(to))) == data.length
+        } catch (net.NetError e) {
+            return false
+        }
+    }
+
+    // One datagram into `out` (cleared first; at most `capacity` bytes, the rest of a longer one lost): the bytes read,
+    // 0 when none waits, -1 on an error. `from` is the sender.
+    public function RecvFrom(this, ref string out, unsigned long capacity, ref Endpoint from) -> long {
+        if (!IsOpen()) {
+            return -1
+        }
+        net.Address a = net.Any4(0)
+        for (int tries = 0; tries < 64; tries++) {   // bounded, as the C++: a flood of stale errors cannot hold the caller
+            out.Clear()
+            try {
+                unsigned long n = try sock.ReceiveFrom(ref out, capacity, ref a)
+                from = FromAddress(a)
+                return n as long
+            } catch (net.NetError e) {
+                if (e == net.NetError.WouldBlock) {
+                    return 0
+                }
+                bool stale = false
+                when os == windows {
+                    stale = e == net.NetError.Reset  // an earlier send's "port unreachable", not a broken socket
+                }
+                if (!stale) {
+                    return -1
+                }
+            }
+        }
+        return 0
+    }
+
+    // Wait until a datagram waits or `timeoutMs` passes: true when one is ready to read. A negative time is false at
+    // once, as the C++'s select(2) refuses it.
+    public function WaitReadable(this, int timeoutMs) -> bool {
+        if (!IsOpen() || timeoutMs < 0) {
+            return false
+        }
+        try {
+            return try sock.WaitReadable(timeoutMs as long)
+        } catch (net.NetError e) {
+            return false
+        }
+    }
+}
+
+public function NewUdpSocket() -> UdpSocket {
+    return UdpSocket { sock = net.UdpSocket() }
+}
+
+
+// `host` (a name or a dotted IPv4 address) and `port` as an Endpoint: the first IPv4 address the lookup gives.
+public function Resolve(string_view host, unsigned short port, ref Endpoint out) -> bool {
+    try {
+        List<net.Address> all = try net.Lookup(host)
+        for (unsigned long i = 0; i < all.Length(); i++) {
+            if (all[i].IsV4()) {
+                out = FromAddress(all[i])
+                out.port = port
+                return true
+            }
+        }
+    } catch (net.NetError e) {
+        return false
+    }
+    return false
+}

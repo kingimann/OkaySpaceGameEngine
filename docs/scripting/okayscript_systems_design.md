@@ -7406,6 +7406,81 @@ WAVEFORMAT layouts, ITU-T G.711, the Microsoft and IMA ADPCM block layouts with 
 arithmetic for the mixer (linear interpolation, a one-pole low-pass, an exponential follower). No other program's code
 was read. Our own code. Possible IP conflicts: none found.
 
+## 95. Physics port: the core's broad and narrow phase (2026-12-07)
+
+The first step of the Physics row (`docs/status/okayscript_migration.md`): the scene-free part of the physics core,
+`engine/src/Physics/Core/` without the world and its solver, ported and compared with the C++; not switched on in the
+engine. Four modules in `okayscript/engine/physics/`, each with a `*_c.okay` C interface:
+
+- **`pmath.okay`** (`engine.physics.pmath`): what `Core/PMath.hpp` adds to a vector. The vector itself is
+  `engine.math.vec3`'s `Vec3` (rule 19d: its `+`, `-`, `*` by a float, unary `-`, `Dot` and `Cross` are the same float
+  operations in the same order as PMath's `V3`, so it is reused, not copied); here are only the parts that differ: the
+  normalisation with a fallback, `a < b ? a : b` per component, the exact `==` (vec3's `Equals` is approximate, so the
+  port never uses `==` on vectors), the basis, quaternions, the row-major 3x3 matrix (`float[9]`, the layout of
+  `float m[3][3]`), transforms and boxes. `ToRotationVector` waits for the solver (it calls `atan2`).
+- **`dynamic_tree.okay`**: the whole of `DynamicTree.cpp` and the two query templates. The tree is the same tree after
+  every call: the same node numbers (the free list is kept the same way), boxes, heights and rotations. `Query` takes a
+  C callback (`extern "C" (ptr<unsigned char>, int) => bool`), and `QueryInto` fills a list for OkayScript callers;
+  both keep the C++'s order (a 256-entry stack, then an overflow list that is emptied first). `RayCast` takes the
+  clipping callback.
+- **`shape.okay`**: all of `Shape.cpp` and `Horizon.hpp`. `TriangleSource` is a C++ interface with three kinds; here
+  one `MeshSource` struct carries a kind (a triangle list with its own `dynamic_tree`, or a height grid) and an
+  optional scale. One layer of scale only: the C++ allows a scaled source over a scaled source, which nothing in the
+  engine makes. `(int)std::floor(x)` in the height grid is written as x86-64 converts it (out of range gives
+  `INT_MIN`), which the C++ leaves to the CPU.
+- **`collide.okay`**: all of `Collide.cpp`. The C++'s lambdas became small structs (`Sat` for the box-box axes) and
+  fixed arrays became struct fields (`Points`: 40 vectors; `Contacts`: 64 points), passed by `ref`. `Collide` takes its
+  shapes by `ref` because a mesh source's tree keeps its search lists between calls.
+
+**Floats.** Everything is single precision, written in the C++'s order (`a * b * c` as `(a * b) * c`, `std::min` as
+`b < a ? b : a`, `std::max({...})` as a left-to-right chain). Three calls go to the C library in the C++: `atan2f` in
+`SortPolygon` (only the order of a face's corners depends on it) and `cosf`/`sinf` for the 12 corners of a cylinder or
+cone cap. okay.math's are correctly rounded and glibc's can be one unit off; in these runs that decided nothing. On
+Windows the test computes them in double and rounds once on the C++ side too, so MinGW's library cannot fail it.
+
+**Results** (`tests/okayscript_compare/interop/physics_tree_compare.cpp` and `physics_collide_compare.cpp`, run by
+`okayscript/native/tests/run_interop.sh`): trees: 90,491 random calls on 300 trees, every answer and count, 529,200
+fat boxes, 33,525 queries and 33,525 ray casts in visiting order with their clip distances; shapes and collisions: 3,000
+hulls (random clouds, cube corners, spheres, fewer than 4 points, lines, planes, repeats, NaN and infinite points,
+4,200-point clouds) and 3,000 taken from triangles (flipped, slivers, bad indices), 6,000 shapes of every convex kind
+(supports, features, world boxes, masses, radii), 20,000 polygons sorted, 40,000 shape pairs of every kind pair (GJK,
+EPA, manifolds), 20,000 contact reductions, 1,500 mesh sources (15,000 collects, 12,000 pairs with a mesh on either
+side). 0 differences: every float is the same bits. Run as linux-x64 objects, as a shared library and as windows-x64
+code through the stand-ins; the linux-arm64 objects build.
+
+**Planted bugs.** 17 one-line changes to the port (mostly `<` made `<=` and constants nudged), each run against the
+tests: 10 caught. The 7 missed: two are equivalent (the inverse of a zero ray direction is never read, the slab test
+takes the zero branch first; a zero displacement stretches neither side of the fat box); four move a boundary that
+random floats do not hit exactly (the basis switch at |n.x| = 0.57735, the hull's line test at best = eps^2, a hull
+face's corner tolerance, the tree search's pruning bound, which changes the work but not the answer); one is never
+reached (the height grid's 200,000-triangle cap). The first tree test missed ties in the sibling cost and the rotation
+gain; copies of a leaf's box and boxes inside one were added to its inputs, and both are caught now.
+
+**Speed** (`--release`, each call through the C boundary against inlined C++, a loaded 4-core machine): building a
+4,000-leaf tree and moving leaves 16,000 times 1.13-1.45x the C++ time, box queries 1.08-1.15x; a support point 2.5-4.4x (one
+call does very little), a feature 1.9-2.5x, a 200-point hull 1.6-2.0x, a whole `Collide` 2.0-2.6x. At the default
+level (no inlining) the tree is 4.0x and 1.7x. `okayscript profile --release` on a collide loop: EPA's face loops, the
+horizon search and the Minkowski support calls lead; the algorithms are the C++'s, so the gap is the code generator
+(struct copies of 40-byte nodes and 480-byte point arrays, bounds checks, no inlining across modules at the default
+level). Until that closes, the port is a proof of the same results, not a replacement.
+
+**Language gaps found.** (1) No type alias: `type V3 = v3.Vec3` is refused (OS2001 where it is used), so the port spells
+`v3.Vec3` everywhere. (2) A `ref` local into a `List` (`ref Node n = t.nodes.At(i)`) cannot be held while another field
+of the same struct changes (`t.big.Push(...)`, OS2059), so the tree walks copy each 40-byte node; field-level borrows
+would remove the copy. Neither blocked the port.
+
+**Not done.** The island solver and joints (`Core/Solver.cpp`, `Core/Joint.cpp`): they read and write the world's body
+and contact state (`WorldInternal.hpp`), which needs plain structs at a C boundary first, as the scene port did for
+GameObject (note 93); then `Core/World.cpp` (steps, islands, sleeping, queries). Outside the core: the 2D shapes
+(`ColliderShapes2D.cpp`), `TriMesh.cpp` and `MeshCollider3D.cpp` (pure parts), and the engine's Physics2D/Physics3D and
+colliders, which are scene code. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/src/Physics/Core/`), itself written from the papers its headers name: C. Ericson,
+"Real-Time Collision Detection" (2005); G. van den Bergen (1999, 2001, 2003); Gilbert, Johnson and Keerthi (1988);
+Goldsmith and Salmon (1987); Bittner, Hapala and Havran (2015); Kopta et al. (2012); Blow and Binstock (2004); de Berg
+et al., "Computational Geometry"; D. Gregorius (GDC 2015). No other engine's code (Box2D, Bullet, Jolt, PhysX) was read.
+Our own code. Possible IP conflicts: none found.
+
 ## 96. Threads in objects for C and C++ programs (2026-12-07)
 
 Until now an object for a C or C++ program (`--emit obj`, `--shared-runtime`, `--emit runtime`) refused `spawn`,

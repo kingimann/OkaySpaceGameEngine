@@ -1,0 +1,200 @@
+module engine.net.delta_c
+import okay.math
+import engine.net.delta as dl
+
+// The C interface of delta.okay, in its own file (OS2040, as the other ports). A baseline crosses as bytes: u32 id,
+// u32 count, then per pose [u8 id length][id][3 x i32][4 x i16]; u32 count, then per extra [u8 id length][id][u16
+// length][text]; poses in the order they are to be encoded (the C++ map's own order). Outputs are a buffer and its room:
+// as much as fits is written and the whole length returned.
+//   uint64_t okay_netdelta_encode(base, n, current, n, uint32_t snapId, double tick, uint8_t* out, uint64_t room)
+//   uint64_t okay_netdelta_decode(data, n, have, n, uint8_t* out, uint64_t room)   the answer as text: "ok baseline
+//            snapshot tick-bits count", then a line per change "id-hex x y z qx qy qz qw hasExtra extra-hex"
+//   bool okay_netdelta_peek(data, n, uint32_t* baseline, uint32_t* snapshot)
+//   uint64_t okay_netdelta_ack_encode(uint32_t snapId, uint8_t* out, uint64_t room)
+//   bool okay_netdelta_ack_decode(data, n, uint32_t* snapId)
+//   void okay_netdelta_quantize(Pose p, QPose* out)   void okay_netdelta_dequantize(QPose q, Pose* out)
+//   bool okay_netdelta_same_base(a, n, b, n)
+//   uint64_t okay_netdelta_bench_encode(base, n, current, n, uint64_t reps), okay_netdelta_bench_decode(data, n, have, n,
+//            uint64_t reps): the timings' loops (the baselines read once)
+// Our own code.
+
+struct Reader {
+    internal unsigned char[] b
+    internal unsigned long at
+}
+
+function Byte(ref Reader r) -> unsigned int {
+    unsigned int v = 0
+    if (r.at < r.b.length) { v = r.b[r.at] as unsigned int }
+    r.at = r.at + 1
+    return v
+}
+function U16(ref Reader r) -> unsigned int {
+    unsigned int lo = Byte(ref r)
+    return lo | (Byte(ref r) << 8)
+}
+function U32(ref Reader r) -> unsigned int {
+    unsigned int lo = U16(ref r)
+    return lo | (U16(ref r) << 16)
+}
+function Text(ref Reader r, unsigned long n) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < n && r.at < r.b.length; i++) {
+        s.PushByte(r.b[r.at])
+        r.at = r.at + 1
+    }
+    return s
+}
+
+function ReadBase(unsigned char[] bytes) -> dl.Base {
+    Reader r = Reader { b = bytes, at = 0 }
+    dl.Base base = dl.NewBase(U32(ref r))
+    unsigned int n = U32(ref r)
+    for (unsigned int i = 0; i < n; i++) {
+        string id = Text(ref r, Byte(ref r) as unsigned long)
+        dl.QPose p = dl.QPose {}
+        p.x = U32(ref r) as int
+        p.y = U32(ref r) as int
+        p.z = U32(ref r) as int
+        p.qx = U16(ref r) as short
+        p.qy = U16(ref r) as short
+        p.qz = U16(ref r) as short
+        p.qw = U16(ref r) as short
+        base.SetPose(id, p)
+    }
+    unsigned int m = U32(ref r)
+    for (unsigned int i = 0; i < m; i++) {
+        string id = Text(ref r, Byte(ref r) as unsigned long)
+        string text = Text(ref r, U16(ref r) as unsigned long)
+        base.SetExtra(id, text)
+    }
+    return base
+}
+
+// The bytes of `b` as a string_view (the same memory; a view of any bytes, as text.ByteRange makes).
+function View(unsigned char[] b) -> string_view {
+    string_view v = ""
+    unsafe {
+        ptr<unsigned long> w = &v as ptr<unsigned long>
+        w[0] = b.Data() as unsigned long
+        w[1] = b.length
+    }
+    return v
+}
+
+function Give(string_view s, unsigned char[] out) -> unsigned long {
+    unsigned long n = s.length
+    unsigned long fits = if (n > out.length) out.length else n
+    if (fits > 0) {
+        unsafe {
+            CopyBytes(out.Data(), s.Data(), fits)
+        }
+    }
+    return n
+}
+
+function Hex(string_view b, ref string out) {
+    out.PushByte(32)
+    if (b.length == 0) {
+        out.PushByte(45)
+        return
+    }
+    for (unsigned long i = 0; i < b.length; i++) {
+        out.AppendHex(b[i] as unsigned long, 2)
+    }
+}
+
+function Num(long v, ref string out) {
+    out.PushByte(32)
+    out.AppendI64(v)
+}
+
+function Encode(unsigned char[] base, unsigned char[] current, unsigned int snapId, double tick, unsigned char[] out) -> unsigned long {
+    return Give(dl.EncodeSnapshot(ReadBase(base), ReadBase(current), snapId, tick), out)
+}
+
+function Decode(unsigned char[] data, unsigned char[] have, unsigned char[] out) -> unsigned long {
+    unsigned int baseline = 0
+    unsigned int snap = 0
+    double tick = 0.0
+    List<dl.Change> changes = List<dl.Change>()
+    bool ok = dl.DecodeSnapshot(View(data), ReadBase(have), ref baseline, ref snap, ref tick, ref changes)
+    string s = string(if (ok) "ok" else "no")
+    Num(baseline as long, ref s)
+    Num(snap as long, ref s)
+    s.PushByte(32)
+    s.AppendHex(math.Bits(tick))
+    Num(changes.Length() as long, ref s)
+    s.PushByte(10)
+    for (unsigned long i = 0; i < changes.Length(); i++) {
+        ref dl.Change c = changes.At(i)
+        Hex(c.id, ref s)
+        Num(c.pose.x as long, ref s)
+        Num(c.pose.y as long, ref s)
+        Num(c.pose.z as long, ref s)
+        Num(c.pose.qx as long, ref s)
+        Num(c.pose.qy as long, ref s)
+        Num(c.pose.qz as long, ref s)
+        Num(c.pose.qw as long, ref s)
+        Num(if (c.hasExtra) 1 else 0, ref s)
+        Hex(c.extra, ref s)
+        s.PushByte(10)
+    }
+    return Give(s, out)
+}
+
+function Peek(unsigned char[] data, ref unsigned int baseline, ref unsigned int snap) -> bool {
+    return dl.PeekSnapshot(View(data), ref baseline, ref snap)
+}
+function AckEncode(unsigned int snapId, unsigned char[] out) -> unsigned long {
+    return Give(dl.EncodeSnapAck(snapId), out)
+}
+function AckDecode(unsigned char[] data, ref unsigned int snapId) -> bool {
+    return dl.DecodeSnapAck(View(data), ref snapId)
+}
+function Quantize(dl.Pose p, ref dl.QPose out) {
+    out = dl.QuantizePose(p)
+}
+function Dequantize(dl.QPose q, ref dl.Pose out) {
+    out = dl.DequantizePose(q)
+}
+function SameBase(unsigned char[] a, unsigned char[] b) -> bool {
+    return dl.SameBase(ReadBase(a), ReadBase(b))
+}
+
+// For the timings: the baselines read once, then `reps` encodes (the bytes made, summed) or decodes (the changes).
+function BenchEncode(unsigned char[] base, unsigned char[] current, unsigned long reps) -> unsigned long {
+    dl.Base b = ReadBase(base)
+    dl.Base c = ReadBase(current)
+    unsigned long total = 0
+    for (unsigned long i = 0; i < reps; i++) {
+        total = total + dl.EncodeSnapshot(b, c, 9, 1.0).Length()
+    }
+    return total
+}
+function BenchDecode(unsigned char[] data, unsigned char[] have, unsigned long reps) -> unsigned long {
+    dl.Base h = ReadBase(have)
+    unsigned long total = 0
+    for (unsigned long i = 0; i < reps; i++) {
+        unsigned int baseline = 0
+        unsigned int snap = 0
+        double tick = 0.0
+        List<dl.Change> changes = List<dl.Change>()
+        dl.DecodeSnapshot(View(data), h, ref baseline, ref snap, ref tick, ref changes)
+        total = total + changes.Length()
+    }
+    return total
+}
+
+export "C" "okay_netdelta_" {
+    bench_encode = BenchEncode
+    bench_decode = BenchDecode
+    encode = Encode
+    decode = Decode
+    peek = Peek
+    ack_encode = AckEncode
+    ack_decode = AckDecode
+    quantize = Quantize
+    dequantize = Dequantize
+    same_base = SameBase
+}

@@ -476,6 +476,7 @@ float ButtonWidth(const char* label, bool small) {
 
 extern float g_uiScaleAll;   // main.cpp (MainShared.hpp)
 float UiPx(float px) { return okay::edlayout::ScalePx(px, g_uiScaleAll); }
+float UiEdgeLess(float roomPx) { return okay::edlayout::EdgeLessPx(roomPx, g_uiScaleAll); }
 
 bool EmptyState(const char* title, const char* hint, const char* action, int flags) {
     namespace L = okay::edlayout;

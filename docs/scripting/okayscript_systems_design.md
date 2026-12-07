@@ -7755,3 +7755,68 @@ Input row has. A real Windows and a real ARM64 run.
 `okayinput/include/okay/Input/TouchMath.hpp`, `InputBuffer.hpp`), itself written from plain physics (exponential decay)
 and the platforms' public touch-target guidance named in `TouchMath.hpp`. Our own code; no other project's code.
 **Possible IP conflicts:** none found.
+
+### 97.2 OkayInput port, part 2: actions, bindings and the remap file (2026-12-07)
+
+The second step of the OkayInput row: the action layer and the remapping profile file, ported and compared with the
+C++; still not switched on in `okay_input`. In `okayscript/engine/okayinput/`:
+
+- **`actions.okay`** (`engine.okayinput.actions`, C interface `actions_c.okay`): `ActionSet.cpp` (processors: parse,
+  text, apply with Smooth's memory per controller slot; interactions: parse, text, progress and the phase machine of
+  `RunInteractions`; the player's response, `ShapeResponse`; the set itself: maps, schemes, actions, composite and chord
+  bindings, `Eval`/`EvalAction`/`Update` with consuming and blocking maps, held chords that keep their keys,
+  per-controller reads, on-screen contributions, hold-to-toggle, press timing and phase events; `PushMap`, `PopMap`,
+  `Consumed`; the editing calls; `Rebind`, `Conflicts`, `SetBindings`, `AuthoredBindings`, `ExportOverrides`,
+  `ImportOverrides`, `ResetOverrides`, `ResetOverride`) and the `InputBinding` part of `InputActions.cpp` (`Parse`,
+  `ToString`, `Label`, `Value`, `Vector`, the saved "a;b" list, `SetResponse`'s limits). No device is read: what Input
+  and Gestures report this frame comes in as one plain struct (`Devices`: each key as `GetKeyGameExact` sees it, mouse
+  buttons, wheels and movement, each controller's buttons, triggers and sticks, the gestures that happened, the device
+  used last), and the accessibility setting as a `toggle` flag per action. Phase events carry the action's index; the
+  callbacks (`Subscribe`) and the Prefs store (`SaveOverrides`/`LoadOverrides`) stay C++, as does InputActions' global
+  glue (its registry of code definitions, the read-only view, InputRuntime's players).
+- **`keys.okay`**: Input's key and button names (`KeyFromName`, `IsKnownKeyName` and its table, `KeyName`,
+  `GamepadButtonFromName`, `GamepadButtonKey`, `GamepadButtonName`, `GamepadButtonLabel` for each pad family).
+- **`text_bytes.okay`**: cutting text byte by byte (see the gaps below), shared by actions.okay and pad_remap.okay.
+- **`pad_remap.okay`**, extended in place: the profile file (`ParsePadRemap` with its error text, line numbers and
+  warnings; `WritePadRemap`; `ParseDecimal`, `Decimal`, `KeyToken`, the device line), on `Profile`/`Block`/`NamedLayer`
+  built from part 1's `Entry` and `Layer`.
+
+**Floats.** As in 97: `expf` (Smooth) and `powf` (Curve) are computed on the C++ side in double and rounded once. One
+more case: a set adds up readings, and when two NaNs of opposite sign meet in a `+` or a `*` the one that comes out is
+the one the compiler put first (C++ lets it swap the operands; GCC does, in `x*x + y*y`), so the sets check takes any
+NaN as equal to any NaN; every other value has the same bits. Two C++ details are kept as the x86-64 build gives them:
+`std::atoi` as glibc's (`(int)strtol` with a 64-bit long), and `(int)` of a float that does not fit (a multitap count)
+as `cvttss2si` (INT_MIN).
+
+**Results** (`tests/okayscript_compare/interop/okayinput_actions_compare.cpp`, `okayinput_pad_remap_file_compare.cpp`):
+20,340 key and button names; 106,000 binding cases (40,000 texts, 19,431 of them bindings, in other cases, spacing,
+with "@n", damaged with any byte; their text and label in every pad family; the saved list; 60,000 readings on 3,000
+fed device frames); 30,000 processor, step-list, interaction and response cases (14,112 steps accepted, each applied
+to runs of values with NaN and infinities on random slots); 1,500 random sets over 60,000 frames (87,573 phase events,
+19,928 presses) with 20,047 random calls between frames (contexts, contributions, schemes, rebinds, conflicts,
+override text exported and imported and damaged: 323 lines applied, resets, removing and renaming actions, maps and
+schemes) and the timing questions after every frame; 37,916 profile texts and written profiles (15,667 read, 14,333
+refused with the same error and line, every statement's right and wrong arguments, damaged texts, profiles written and
+read again, and 4,000 profiles built field by field with odd values). 0 differences. Run as linux-x64 objects, as a
+shared library and as windows-x64 code through the stand-ins; the linux-arm64 objects build.
+
+**Speed** (default level, through the C boundary): an action set's frame 8.6x the C++ time, a binding parsed 3.3x, a
+profile read, dumped and written 3.8x. Not tuned (the claim lists are rebuilt as lists per call, and interactions are
+copied to be changed).
+
+**Language gaps found** (worked around, the compiler not changed): (1) okay.text's `Trim` and `s[a..b]` panic when a
+cut is not on a UTF-8 character boundary, and engine.core.text_util's byte helpers take `unsigned char[]`, which a
+`string_view` cannot be passed as, so `text_bytes.okay` cuts with `ByteRange`; (2) `string == string_view` is refused
+(OS2002): `.AsStr()` on the left; (3) `ref` cannot name a place inside a place (`s.actions.At(i).bindings.At(j)`,
+OS2161): two `ref var`s; (4) a `ref var` that is still alive when its owner is lent to a call is a move (OS2059):
+scoped blocks; (5) a module function named `Joined` is read as the query method of that name (`a.Joined(..)`, OS2001):
+named `JoinList`; (6) `in` is a keyword, so not a parameter name.
+
+**Not done.** `PadProfiles.cpp`, `RemapModel.cpp`, `ControllerMapping.cpp`, the recorder's text (`InputRecorder::Text`
+and `StartPlayback`), `VirtualOutput`'s pure logic; InputActions' glue around the table; then switches in `okay_input`.
+A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`okayinput/src/ActionSet.cpp`, `InputActions.cpp`, `Input.cpp`, `PadRemap.cpp`,
+`okayinput/include/okay/Input/Input.hpp`, `ActionSet.hpp`, `PadRemap.hpp`) and the C++ standard library's descriptions
+of the calls it uses (`std::isspace`, `std::tolower`, `std::atoi`, `std::atof`, `printf`'s `%g`). Our own code; no
+other project's code. **Possible IP conflicts:** none found.

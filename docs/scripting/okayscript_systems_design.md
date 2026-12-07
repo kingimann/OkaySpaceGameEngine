@@ -6981,6 +6981,23 @@ linked into one C++ test program with the C++ original, run on the same inputs. 
   whole string. A NUL can reach these from a response file or a launcher passing bytes through. New test
   `tests/test_command_line_strict.cpp`: 4 of 8 checks failed before, 8 of 8 pass now. This is the same kind of bug as
   section 86's CSS colour fix: a C function that stops at NUL given a `std::string` that may hold one.
+- **Windows run (2026-12-07): the C++ read numbers differently on Windows.** The first run on the Windows runner
+  (PR #1630) found two things the C library decided, not our code. `long` is 32 bits on Windows, so `ParseIntStrict`
+  refused 2147483648 there (the getters' int range check hid it). And MinGW's `strtod` (mingw-w64's own: libstdc++
+  turns on `__USE_MINGW_ANSI_STDIO`) gives no ERANGE for a hexadecimal subnormal such as `-0xb8b596ecbC733A0Fp-1098`,
+  which glibc refuses; the C standard leaves that to each library (7.22.1.3p10). Now `ParseIntStrict` reads a 64-bit
+  `long long` with `strtoll`, and `ParseFloatStrict` judges the range from the value: refused are a NaN, an infinity
+  from a finite text, any subnormal result (exact ones too, which glibc accepted) and a nonzero text that rounds to
+  zero. The port's `InRange` is the same rule. A Linux model of the Windows behaviour (`long` cut to 32 bits, ERANGE
+  dropped for hex subnormals) gave 25 of 25 command-line differences and 3,931 against Windows' 3,895 number
+  differences (the 36 are hex subnormals mingw-w64 does refuse; not worked out further, the rule no longer depends on
+  it). `test_command_line_strict` pins the cases: 4 checks fail on that model before the fix, 1 on glibc (the exact
+  subnormal), all pass after. The tolerant float test also met a wrong answer in MinGW's `strtof` (2^-126 without
+  ERANGE for 54 long texts at halfway points between tiny subnormals): `tolerant_numbers_compare` now checks
+  OkayScript against strtod's pair of floats where the C library's `strtof` falls outside it, and prints that count
+  (`tolerant_numbers_compare.windows-x64.out`). The engine's own `ParseTolerantFloat` reads through libstdc++'s
+  stream reader, which calls the same `strtof`, so it likely misreads those texts on Windows too (not seen in its own
+  compare, whose inputs are short; `docs/status/UNFINISHED.md`).
 - **Bytes, not text.** Arguments and JSON input may hold any bytes. The ports never cut a `string_view` at a byte that
   may be inside a character (that panics); they copy byte ranges (`Sub`, `AppendBytes`).
 - **Planted bugs** (each changed in the port, seen failing, put back): JSON depth limit one higher: 245 + 191 + 801

@@ -15,6 +15,7 @@
 #include "compare_util.hpp"
 
 #include <cerrno>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -62,13 +63,47 @@ int CStrtof(const std::string& s, float& out) {
     return errno == ERANGE ? 2 : 0;
 }
 
+// The C library's strtof is the reference, but it can be wrong: MinGW's (the Windows build; libstdc++ there turns on
+// __USE_MINGW_ANSI_STDIO, so strtof is mingw-w64's own, not Microsoft's) gave the smallest normal float, 2^-126, without
+// ERANGE for some long texts at the halfway points between tiny subnormal floats (the Windows runner, 2026-12-07: 54 of
+// 100,000). A correct strtof can only give one of the two floats around strtod's correctly rounded double d (the text
+// and d are within half a double apart, and no float lies strictly between them). When strtof's answer is outside that
+// pair, the C library is wrong there: OkayScript is checked against the pair instead (its float one of the two; ERANGE
+// when it is infinite, or below 2^-126 and not d itself) and the input is counted, and the count is printed.
+int g_crtWrong = 0;
+
+bool InPair(float r, double d) {
+    float f = float(d);
+    if (double(f) == d) return Bits(r) == Bits(f);
+    float lo = double(f) < d ? f : std::nextafter(f, -INFINITY), hi = double(f) < d ? std::nextafter(f, INFINITY) : f;
+    return Bits(r) == Bits(lo) || Bits(r) == Bits(hi);
+}
+
 bool CheckF32(const std::string& s) {
     float a = 1.25f, b = 1.25f;
     int sa = CStrtof(s, a), sb = okay_tolerant_parse_f32(P(s), s.size(), &b);
     if (sa == sb && Bits(a) == Bits(b)) return true;
+    if (sa != 1 && sb != 1) {
+        double d = std::strtod(s.c_str(), nullptr);
+        if (!InPair(a, d)) {   // the C library's strtof is wrong here
+            ++g_crtWrong;
+            bool rangeOk;
+            if (std::isinf(b)) rangeOk = sb == 2;
+            else if (std::fabs(b) < FLT_MIN && double(b) != d) rangeOk = sb == 2;
+            else if (std::fabs(b) == FLT_MIN || double(b) == d) rangeOk = true;   // tininess before rounding, or exact
+            else rangeOk = sb == 0;
+            if (InPair(b, d) && rangeOk) return true;
+        }
+    }
     static int shown = 0;
     if (shown++ < 10) std::printf("  ParseF32Status(\"%s\"): strtof %d %08x, OkayScript %d %08x\n", Shown(s).c_str(), sa, Bits(a), sb, Bits(b));
     return false;
+}
+
+// The count line for one strtof section, when the C library was wrong in it (only on Windows so far).
+void ReportCrtWrong(const char* name) {
+    if (g_crtWrong) std::printf("%s: %d where the C library's strtof is wrong, checked against strtod instead\n", name, g_crtWrong);
+    g_crtWrong = 0;
 }
 
 std::string Pick(std::initializer_list<const char*> l) { return *(l.begin() + rnd.Below(uint32_t(l.size()))); }
@@ -172,11 +207,13 @@ int main() {
         int bad = 0;
         for (int i = 0; i < kCount; ++i) bad += !CheckF32(Decimal());
         ReportCount("strtof: decimals", kCount, bad);
+        ReportCrtWrong("strtof: decimals");
     }
     {
         int bad = 0;
         for (int i = 0; i < kCount; ++i) bad += !CheckF32(Midpoint());
         ReportCount("strtof: halfway points", kCount, bad);
+        ReportCrtWrong("strtof: halfway points");
     }
     {
         // Every float written with 9 significant digits (always enough to read back) and with the shortest %g.
@@ -192,6 +229,7 @@ int main() {
             ++n;
         }
         ReportCount("strtof: floats written out", n, bad);
+        ReportCrtWrong("strtof: floats written out");
     }
     if (TimingWanted()) {
         std::vector<std::string> in;

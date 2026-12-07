@@ -225,7 +225,7 @@ int main() {
         int bad2 = 0;
         for (int i = 0; i < 200000; ++i) {
             std::string v = rnd.Below(3) == 0 ? HexFloat() : GenValue();
-            long ia = 11;
+            long long ia = 11;
             int64_t ib = 11;
             bool oa = okay::ParseIntStrict(v, ia), ob = okay_cmdline_int_strict(reinterpret_cast<const uint8_t*>(v.data()), v.size(), &ib);
             bad2 += !SameIntShown(oa ? (long long)ia : -77, ob ? (long long)ib : -77, "ParseIntStrict", i);

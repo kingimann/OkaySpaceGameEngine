@@ -6,8 +6,8 @@ import okay.text
 // (docs/scripting/okayscript_systems_design.md section 87). Declare the options, Parse, read them back; Usage builds the
 // --help text from the same declarations. Accepted forms: `--flag`, `--key=value`, `--key value`, `-k`, `-k value`,
 // `-abc` (grouped short flags), bare positionals, `--` (everything after it a positional); a lone `-` is a positional.
-// Numbers are read as the C++ reads them: strtol (base 10) and strtod (decimal, hexadecimal with a 'p' exponent,
-// "inf"/"infinity"; NaN refused), the whole text, out of range refused. Written from the C++ (the same steps in the same
+// Numbers are read as the C++ reads them: strtoll (base 10) and strtod (decimal, hexadecimal with a 'p' exponent,
+// "inf"/"infinity"; NaN refused), the whole text, out of range refused (InRange: the same rule on every platform). Written from the C++ (the same steps in the same
 // order), the C standard's strtol and strtod (7.22.1.3, 7.22.1.4) and IEEE 754's rounding. Our own code.
 // tests/okayscript_compare/interop/command_line_compare.cpp checks it against the C++.
 
@@ -388,8 +388,8 @@ function HexValue(unsigned char c) -> int {
     return -1
 }
 
-// strtol(s, &end, 10) read the whole of `s` without going out of range (a 64-bit long, as on Linux; on Windows long is
-// 32 bits, but every caller here checks the int range after, which gives the same answer).
+// strtoll(s, &end, 10) read the whole of `s` without going out of range (a 64-bit number on every platform, as the C++
+// reads it).
 public function ParseIntStrict(string_view s, ref long v) -> bool {
     if (s.length == 0) { return false }
     unsigned long i = 0
@@ -497,7 +497,27 @@ function LowerIs(string_view s, unsigned long at, string_view word) -> bool {
     return true
 }
 
-// strtod(s, &end) read the whole of `s`, without ERANGE, and not a NaN (ParseFloatStrict of the C++).
+// The C++'s range rule (ParseFloatStrict in CommandLine.cpp), the same on every platform and judged from the value, not
+// from strtod's ERANGE (which the C standard leaves to each C library for tiny results; glibc and MinGW differ): out of
+// range is a finite text that overflowed to an infinity, a nonzero text that rounded to zero, and any subnormal result
+// (below 2^-1022, exact or not). `status` is HexToDouble's or ParseF64Status's.
+function InRange(double d, int status) -> bool {
+    if (status == 1) { return false }
+    double x = d
+    unsigned long b = 0
+    unsafe {
+        b = (&x as ptr<unsigned long>)[0]
+    }
+    unsigned long expBits = b & 9218868437227405312
+    if (expBits == 9218868437227405312) { return false }  // an infinity from a finite text (the words are read above)
+    if (expBits == 0) {
+        if ((b & 4503599627370495) != 0) { return false }  // a subnormal
+        return status == 0                                  // zero: refused when a nonzero text rounded to it
+    }
+    return true
+}
+
+// strtod(s, &end) read the whole of `s`, in range (InRange) and not a NaN (ParseFloatStrict of the C++).
 public function ParseFloatStrict(string_view s, ref double v) -> bool {
     if (s.length == 0) { return false }
     unsigned long i = 0
@@ -563,13 +583,15 @@ public function ParseFloatStrict(string_view s, ref double v) -> bool {
         }
         if (j != s.length) { return false }
         double d = 0.0
-        if (HexToDouble(mant, sticky, e2, neg, ref d) != 0) { return false }
+        int status = HexToDouble(mant, sticky, e2, neg, ref d)
+        if (!InRange(d, status)) { return false }
         v = d
         return true
     }
     double d = 0.0
     string rest = Sub(s, signAt, s.length)
-    if (text.ParseF64Status(rest.AsStr(), ref d) != 0) { return false }
+    int status = text.ParseF64Status(rest.AsStr(), ref d)
+    if (!InRange(d, status)) { return false }
     if (!(d == d)) { return false }
     v = d
     return true

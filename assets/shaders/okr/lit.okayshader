@@ -304,13 +304,15 @@ fragment {
         bool rtHere = false;
         vec4 rtA = vec4(1.0, 1.0, 0.0, 0.0);
         vec4 rtB = vec4(0.0);
-        if (RAYTRACED > 0.5 && u_rt.x > 0.5) {
-            float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 2.0;
-            rtA = clusters[rtRec];
-            float own = length(u_eye.xyz - v_world);
-            if (rtA.w > 0.5 && abs(rtA.z - own) < own * 0.03 + 0.05) {
-                rtHere = true;
-                rtB = clusters[rtRec + 1.0];
+        if (RAYTRACED > 0.5) {   // (decided when compiling: without RAYTRACED nothing here reads a buffer)
+            if (u_rt.x > 0.5) {
+                float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 2.0;
+                rtA = clusters[rtRec];
+                float own = length(u_eye.xyz - v_world);
+                if (rtA.w > 0.5 && abs(rtA.z - own) < own * 0.03 + 0.05) {
+                    rtHere = true;
+                    rtB = clusters[rtRec + 1.0];
+                }
             }
         }
 

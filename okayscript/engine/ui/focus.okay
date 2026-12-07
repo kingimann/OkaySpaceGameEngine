@@ -1,7 +1,7 @@
 module engine.ui.focus
 import okay.math
 
-// Game UI focus in OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design note 98): the focus graph
+// Game UI focus in OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design note 99): the focus graph
 // of engine/src/UI/FocusGraph.cpp and engine/include/okay/UI/FocusGraph.hpp (okay::FocusGraph: which widget gets focus
 // when the player presses an arrow, Tab or Shift+Tab, with focus traps for modals, explicit links and edge wrapping)
 // and the pure parts of engine/src/UI/UIFocus.cpp (which device last moved focus, so whether the ring shows; the ring's

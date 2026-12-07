@@ -2,7 +2,7 @@ module engine.ui.frame_transform
 import okay.math
 
 // A UI widget's turn and scale (engine/src/UI/UIFrameTransform.cpp and engine/include/okay/UI/UIFrameTransform.hpp) in
-// OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design note 98): a frame's rotation and scale around
+// OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design note 99): a frame's rotation and scale around
 // its pivot as a 2D affine map, the map from a widget's own pixels to the screen through every turned or scaled UI
 // ancestor, its inverse (a screen point into the widget, for clicks), its four screen corners, and whether anything on
 // the way up is turned at all. A comparative port: the same IEEE 754 single-precision operations in the same order, so

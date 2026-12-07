@@ -1,7 +1,7 @@
 module engine.ui.layout
 
 // The pure part of the per-frame UI layout (engine/src/UI/UILayoutUpdate.cpp, engine/include/okay/UI/UILayoutUpdate.hpp)
-// in OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design note 98): UIKeyboardLift, how far a focused
+// in OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design note 99): UIKeyboardLift, how far a focused
 // text field moves up to stay above an on-screen keyboard. The rest of that file walks the scene (UIFrame settling,
 // flex layouts, scroll view extents, list views, the scroll view and screen pan of UIKeyboardAvoid) and stays C++ until
 // the scene's C boundary exists (design note 92). A comparative port: the same single-precision operations in the same

@@ -7698,7 +7698,7 @@ Format specification (the .tls section, the TLS directory, IMAGE_REL_AMD64_SECRE
 pages, the Intel SDM vol. 2 encodings. Our own code; no code from GCC, LLVM, glibc, musl, MinGW's runtime or any other
 project. **Possible IP conflicts:** none found.
 
-## 98. Game UI port, step 1: focus, frame transforms, the keyboard lift, inventory hit tests, batching (2026-12-07)
+## 99. Game UI port, step 1: focus, frame transforms, the keyboard lift, inventory hit tests, batching (2026-12-07)
 
 The first step of the Game UI row (`docs/status/okayscript_migration.md`): the pure logic of `engine/src/UI/`, ported
 and compared with the C++ bit for bit; not switched on in the engine (the C++ stays the engine's code). Five modules in

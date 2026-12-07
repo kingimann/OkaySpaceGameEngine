@@ -2,7 +2,7 @@ module engine.ui.inventory_input
 
 // The hit tests of the inventory screens (engine/src/UI/InventoryInput.cpp and engine/include/okay/Inventory/
 // InventoryInput.hpp: HotbarLayout, ChestLayout and CraftingLayout's slot positions and picks) in OkayScript
-// (docs/status/okayscript_migration.md, row "Game UI"; design note 98): where each hotbar, backpack, equipment, chest
+// (docs/status/okayscript_migration.md, row "Game UI"; design note 99): where each hotbar, backpack, equipment, chest
 // and player slot and each recipe row sits, and which one a mouse point picks (the slot it is inside, else for the
 // hotbar the nearest centre within reach). A comparative port: the same single-precision operations in the same order,
 // so the same answers; tests/okayscript_compare/interop/ui_inventory_input_compare.cpp checks it on random layouts and

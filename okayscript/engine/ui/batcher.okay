@@ -3,7 +3,7 @@ import okay.math
 
 // The batching decisions of the game UI's batch painter (engine/src/UI/UIBatcher.cpp and engine/include/okay/UI/
 // UIBatcher.hpp, okay::ui2d::BatchPainter) in OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design
-// note 98): how every UI draw call (filled and outlined rectangles, lines, points, image copies turned and flipped,
+// note 99): how every UI draw call (filled and outlined rectangles, lines, points, image copies turned and flipped,
 // raw triangles) becomes triangles in one vertex list, where images are placed on the two atlas pages (shelf packing,
 // pages doubling up to 4096), when the pending triangles must be handed over (a page change, a clip change, a scale
 // change under a clip, a page that grew, an image with its own texture, the image filter), and what clip the backend

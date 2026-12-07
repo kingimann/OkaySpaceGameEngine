@@ -8,6 +8,7 @@
 // Two levels:
 //   * bottom: one tree per distinct mesh (by geometry), in the mesh's own space: the physics TriMesh's tree
 //     (okay/Physics/TriMesh.hpp, median split, at most 4 triangles a leaf), built once and kept while the mesh is used;
+//     (a deforming mesh, such as a character skinned on the GPU, keeps its tree and has its boxes refitted each frame);
 //   * top: one tree over the frame's instances (a mesh and its object-to-world matrix), built again only when an
 //     instance was added, removed or moved, with the surface area heuristic over binned centroids.
 // A ray that reaches a top-level leaf is moved into the instance's own space (the world-to-local matrix: its
@@ -40,24 +41,40 @@ class TriMesh;
 
 namespace okr {
 
-/// Instance flags (record 3's z of an instance).
+/// Instance flags (record 3's z of an instance): which rays see it.
 enum RayInstanceFlag : std::uint32_t {
-    kRayCastsShadow = 1,   ///< shadow rays stop at it
+    kRayCastsShadow = 1,   ///< shadow rays stop at it (the object casts shadows)
+    kRayReflects = 2,      ///< reflection and camera rays see it
+    kRayAll = 3,
+};
+
+/// How a reflected ray shades an instance it hits: its colour, and optionally its base-colour picture's tile in the
+/// renderer's atlas (u, v, width, height in atlas coordinates; width 0: no picture) with the material's tiling and offset.
+struct RayMaterial {
+    Vec3 albedo{1, 1, 1};
+    float tile[4] = {0, 0, 0, 0};
+    float tiling[2] = {1, 1};
+    float offset[2] = {0, 0};
 };
 
 struct RayHit {
     float t = 0.0f;            ///< along the ray, in units of its direction
     int instance = -1;         ///< the instance's place in the order Add was called this frame
     int triangle = -1;         ///< the triangle's place in its mesh's tree (TriMesh leaf order)
+    float u = 0.0f, v = 0.0f;  ///< the hit's barycentric weights of corners 1 and 2 (corner 0: 1 - u - v)
     Vec3 normal{0, 1, 0};      ///< world-space unit geometric normal, facing the ray's origin
+    Vec3 shadingNormal{0, 1, 0};   ///< the mesh's vertex normals blended at the hit (world, facing the origin)
 };
 
 /// The frame's ray-traceable scene. Each frame: Begin, Add every instance, Commit; then upload Data() (or only the
 /// records DirtyFirst() / DirtyCount() name) and hand the walk's entry points (TopRoot, TopEnd) to the programs.
 class RayScene {
 public:
-    /// vec4 records per node, per triangle and per instance in Data().
-    static constexpr std::uint32_t kNodeRecords = 2, kTriangleRecords = 3, kInstanceRecords = 5;
+    /// vec4 records per node, per triangle and per instance in Data(). A triangle: its corners (xyz) with the uv of
+    /// corner 0 in the first two w's, then the corners' normals with the uvs of corners 1 and 2 in their w's. An
+    /// instance: three world-to-local rows, (tree root, tree end, flags, index), (albedo, 0), (picture tile),
+    /// (tiling, offset).
+    static constexpr std::uint32_t kNodeRecords = 2, kTriangleRecords = 6, kInstanceRecords = 7;
     /// Bottom-level trees not used for this many frames are dropped (their space is packed away at the next change).
     static constexpr std::uint32_t kKeepFrames = 120;
 
@@ -65,9 +82,15 @@ public:
     ~RayScene();
 
     void Begin();
-    /// One instance of `mesh` (its vertices and triangles; degenerate triangles are left out) placed by `model`. `albedo`
-    /// is the colour a reflected ray shades it with. Meshes are told apart by their geometry: copies share one tree.
-    void Add(const Mesh& mesh, const Mat4& model, const Vec3& albedo, std::uint32_t flags = kRayCastsShadow);
+    /// One instance of `mesh` (its vertices, normals, uvs and triangles; degenerate triangles are left out) placed by
+    /// `model`. Meshes are told apart by their geometry: copies share one tree.
+    void Add(const Mesh& mesh, const Mat4& model, const RayMaterial& material, std::uint32_t flags = kRayAll);
+    /// A mesh whose positions change every frame (a skinned character): `owner` names it. `bind` gives its triangles and
+    /// uvs, `positions` and `normals` (empty: face normals) this frame's shape in its own space. Its tree is built from the
+    /// first shape and then only refitted (the boxes grown or shrunk around the moved triangles, the same tree) while the
+    /// triangles stay the same; new triangles build it again.
+    void AddDeforming(const void* owner, const Mesh& bind, const std::vector<Vec3>& positions, const std::vector<Vec3>& normals,
+                      const Mat4& model, const RayMaterial& material, std::uint32_t flags = kRayAll);
     /// Build what changed. False (and nothing to trace) when the distinct meshes hold more than `triangleBudget`
     /// triangles or there is nothing to trace.
     bool Commit(std::uint64_t triangleBudget);
@@ -76,7 +99,8 @@ public:
     /// instances. Valid after a Commit that returned true.
     const std::vector<float>& Data() const { return m_data; }
     std::uint32_t Records() const { return (std::uint32_t)(m_data.size() / 4); }
-    /// The records that changed in the last Commit (a mesh came or went: all of them; only a move: the top level).
+    /// The records that changed in the last Commit (a mesh came or went: all of them; a refit: from that mesh on; only a
+    /// move: the top level).
     std::uint32_t DirtyFirst() const { return m_dirtyFirst; }
     std::uint32_t DirtyCount() const { return m_dirtyCount; }
     /// The walk starts at record TopRoot() and ends at TopEnd() (the top-level tree's records).
@@ -86,6 +110,7 @@ public:
     std::uint64_t Triangles() const { return m_triangles; }        ///< in the distinct meshes' trees
     std::uint32_t Meshes() const { return (std::uint32_t)m_blas.size(); }
     std::uint32_t MeshesBuilt() const { return m_built; }            ///< trees built in the last Commit
+    std::uint32_t MeshesRefit() const { return m_refit; }            ///< deforming meshes' trees refitted this frame
     bool TopRebuilt() const { return m_topRebuilt; }                 ///< the top level was built again in the last Commit
 
     /// The nearest hit (or, with `anyHit`, the first one found: shadow rays) of the ray (o, d) within (0, tMax], walking
@@ -100,10 +125,13 @@ private:
     struct Blas {
         std::unique_ptr<TriMesh> tree;
         std::vector<float> nodes;      // flattened depth first, records relative to the tree's start
+        std::vector<float> tris;       // kTriangleRecords records per triangle (tree order)
         std::uint32_t triangles = 0;
         std::uint32_t root = 0;        // its first record in Data() (nodes, then triangles)
         std::uint32_t end = 0;         // the record after its nodes
         std::uint64_t lastUse = 0;
+        std::uint64_t topology = 0;    // deforming meshes: the triangles' hash (refit while it stays)
+        bool packed = false;           // has its place in Data()
         Vec3 mn, mx;
     };
     struct Link {                      // a Mesh object and the geometry key it had
@@ -114,11 +142,13 @@ private:
     struct Instance {
         std::uint64_t key = 0;
         Mat4 model, worldToLocal;
-        Vec3 albedo;
+        RayMaterial material;
         std::uint32_t flags = 0;
         Vec3 mn, mx;                   // world bounds
     };
     std::uint64_t KeyFor(const Mesh& mesh);
+    void AddInstance(std::uint64_t key, Blas& b, const Mat4& model, const RayMaterial& material, std::uint32_t flags);
+    void WriteBottom(const Blas& b);   // its records into m_data at b.root
     void PackBottom();
     void BuildTop();
     int BuildTopRange(std::vector<int>& idx, int lo, int hi);
@@ -133,7 +163,8 @@ private:
     std::uint32_t m_bottomRecords = 0; // records of the bottom levels (the top level follows)
     std::uint32_t m_topRoot = 0, m_topEnd = 0, m_instBase = 0;
     std::uint32_t m_dirtyFirst = 0, m_dirtyCount = 0;
-    std::uint32_t m_built = 0;
+    std::uint32_t m_built = 0, m_refit = 0;
+    std::uint32_t m_refitFirst = 0xffffffffu;   // the first record a refit rewrote this frame
     bool m_bottomDirty = true, m_topRebuilt = false, m_valid = false;
 };
 

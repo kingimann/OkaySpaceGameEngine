@@ -166,6 +166,12 @@ public:
         std::uint32_t rtUploadRecords = 0;       ///< vec4 records of the hierarchy sent to the device this frame
         std::uint32_t rtReflectors = 0;          ///< objects drawn into the reflection pass (smooth, reflective)
         bool rtOverBudget = false;               ///< the scene had more than RayTracingTriangleBudget(): shadow maps
+        std::uint32_t rtDeforming = 0;           ///< skinned meshes in the ray scene (skinned on the CPU for it, refitted)
+        std::uint32_t rtDraws = 0;               ///< draws of the trace passes (instanced groups count once)
+        std::uint32_t rtInstancedDraws = 0;      ///< of those: draws of several copies at once
+        std::uint32_t rtLocalLights = 0;         ///< spot / point lights whose shadows the rays traced (no shadow tiles)
+        std::uint32_t rtSeeThrough = 0;          ///< see-through items traced for their sun shadow
+        std::uint32_t rtPictures = 0;            ///< base-colour pictures in the reflection atlas
     };
     /// Geometry streaming (stage 4 part 5): at most this many mesh bytes go to the device in one frame (the first mesh of
     /// a frame always goes, so a big one still arrives); the rest wait for the next frames, and an object with an LOD
@@ -214,6 +220,9 @@ public:
     static std::uint64_t& RayTracingTriangleBudget() { static std::uint64_t triangles = 1000000; return triangles; }
     /// The occlusion rays' length in metres (0: no ray-traced ambient occlusion).
     static float& RayTracedOcclusion() { static float metres = 1.0f; return metres; }
+    /// Spot / point lights (those the shadow plan gives tiles to, in its order) whose shadows are traced instead of drawn
+    /// into tiles: at most 4 a frame (0: none; the rest keep their tiles).
+    static int& RayTracedLocalLights() { static int lights = 4; return lights; }
     /// The ray-traced programs were built (the device has compute and the driver took them).
     bool RayTracingReady() const { return m_rtOn; }
     // ---- end of the ray tracing block ----
@@ -439,15 +448,32 @@ private:
                         const Vec3& ambient);
     /// Draw the visible opaque items (not wireframe, not see-through) for which `pick` says yes into `view` with `prog`
     /// (`skinProg` for meshes skinned on the GPU), after `set` gave the item's uniforms. DrawLinearDepth's loop.
+    /// `instProg` (optional): copies of one static mesh go in one instanced draw (their matrices as per-instance data).
+    /// `seeThrough`: the see-through items instead of the opaque ones.
     void DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
                          const std::function<bool(const visibility::Item&)>& pick,
-                         const std::function<void(PassProgram&, const visibility::Item&)>& set);
+                         const std::function<void(PassProgram&, const visibility::Item&)>& set,
+                         PassProgram* instProg = nullptr, bool seeThrough = false);
+    /// The reflection atlas's tile of a base-colour picture (u, v, width, height; width 0: none), made on first use.
+    void RayAtlasTile(const std::string& name, float tile[4]);
+    /// Pick the spot / point lights whose shadows are traced this frame (from the shadow plan's lights with tiles).
+    void RayTracingPickLocal(const ShadowPlan& plan, const std::vector<LightSample>& lights);
     std::unique_ptr<RayScene> m_rt;
     bool m_rtOn = false;                       // the programs were built
     bool m_rtFrame = false;                    // this frame traces
     PassProgram m_rtShadowProg, m_rtReflectProg, m_rtShadowSkin, m_rtReflectSkin;
+    PassProgram m_rtShadowInst, m_rtReflectInst;                  // INSTANCED
+    PassProgram m_rtLocalProg, m_rtLocalSkin, m_rtLocalInst;      // MODE 3: local lights' shadow rays
     ProgramHandle m_rtResolve;
-    int m_rtResolveStage[3] = {0, 1, 2};       // rtShadow, rtReflect, rtOut
+    int m_rtResolveStage[5] = {0, 1, 2, 3, 4};   // rtShadow, rtReflect, rtLocal, rtClear, rtOut
+    RenderTargetHandle m_rtLocalRt, m_rtClearRt;
+    TextureHandle m_rtAtlas;                   // base-colour pictures, 64 x 64 tiles in 1024 x 1024 (reflected hits)
+    std::vector<std::uint8_t> m_rtAtlasPixels;
+    std::unordered_map<std::string, int> m_rtTiles;   // picture name -> tile (-1: could not be made)
+    bool m_rtAtlasDirty = false;
+    int m_rtLocal[4] = {-1, -1, -1, -1};       // the traced local lights (light indices) this frame
+    float m_rtLocalU[4] = {-1, -1, -1, -1};    // lit's u_rtLocal
+    std::vector<Vec3> m_rtSkinPos, m_rtSkinNrm;   // a GPU-skinned mesh skinned on the CPU for the rays
     ComputeBufferHandle m_rtScene, m_rtOut;    // the hierarchy; the results (when the light clusters do not hold them)
     std::uint32_t m_rtSceneCap = 0, m_rtOutCap = 0, m_clusterListsCap = 0;
     RenderTargetHandle m_rtShadowRt, m_rtReflectRt;

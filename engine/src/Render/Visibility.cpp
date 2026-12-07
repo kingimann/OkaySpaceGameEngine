@@ -188,9 +188,17 @@ const Mesh* Frame::ShadowMesh(const GameObject* go, const MeshRenderer* mr) cons
 }
 
 const Mesh* Frame::ShadowCasterAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
+    const MeshRenderer* mr = nullptr;
+    const Mesh* mesh = OpaqueAnyView(go, ignore, &mr);
+    if (!mesh || !mr->castShadows) return nullptr;
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
+const Mesh* Frame::OpaqueAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
     if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) return nullptr;
     const auto* mr = go->GetComponent<MeshRenderer>();
-    if (!mr || mr->wireframe || !mr->enabled || !mr->castShadows) return nullptr;
+    if (!mr || mr->wireframe || !mr->enabled) return nullptr;
     if (mr->color.a < 0.999f) return nullptr;   // transparent meshes don't cast
     const Mesh* mesh = ShadowMesh(go, mr);
     if (!mesh || mesh->vertices.empty() || mesh->triangles.size() < 3) return nullptr;   // LOD dropped it, or nothing to draw

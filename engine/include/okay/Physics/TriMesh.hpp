@@ -44,6 +44,9 @@ public:
         mn = n.mn; mx = n.mx; first = n.first; count = n.count;
     }
 
+    /// Triangle i's place in the Mesh it was built from (its first index at mesh.triangles[3 * SourceTriangle(i)]).
+    int SourceTriangle(int i) const { return m_src[(std::size_t)i]; }
+
     /// Nearest ray hit in LOCAL space. `d` need not be unit length; the returned t is
     /// in units of d. Triangles are two-sided. Returns the hit triangle in `tri`.
     bool RayLocal(const Vec3& o, const Vec3& d, float maxT, float& t, int& tri) const;
@@ -110,6 +113,7 @@ private:
         int count = 0;    // > 0 for a leaf
     };
     std::vector<Vec3> m_tri;       // 3 corners per triangle, in BVH leaf order
+    std::vector<int> m_src;        // per triangle (leaf order): its triangle in the source mesh
     std::vector<Node> m_nodes;
     Vec3 m_bmin, m_bmax;
     int  m_dropped = 0;

@@ -656,7 +656,7 @@ int main() {
                 const Vec3 pos{rnd() * 20.0f - 10.0f, rnd() * 6.0f - 3.0f, rnd() * 20.0f - 10.0f};
                 const Vec3 scl = i % 5 == 0 ? Vec3{0.5f + rnd(), 0.5f + rnd() * 2.0f, 0.5f + rnd()} : Vec3{1, 1, 1} * (0.5f + rnd());
                 const Mat4 model = Mat4::TRS(pos, Quat::Euler(rnd() * 360.0f, rnd() * 360.0f, rnd() * 360.0f), scl);
-                rs.Add(m, model, Vec3{0.5f, 0.5f, 0.5f}, i % 7 == 0 ? 0u : (std::uint32_t)kRayCastsShadow);
+                rs.Add(m, model, RayMaterial{}, i % 7 == 0 ? (std::uint32_t)kRayReflects : (std::uint32_t)kRayAll);
             }
             return rs.Commit(1000000);
         };
@@ -696,7 +696,7 @@ int main() {
         CHECK(rs.TopRebuilt() && rs.MeshesBuilt() == 0 && rs.DirtyFirst() > 0 && rs.DirtyFirst() + rs.DirtyCount() == rs.Records());
         // Over the triangle budget: nothing to trace.
         rs.Begin();
-        rs.Add(grid, Mat4::Identity(), Vec3{1, 1, 1});
+        rs.Add(grid, Mat4::Identity(), RayMaterial{});
         CHECK(!rs.Commit(10));
         RayHit none;
         CHECK(!rs.Trace(Vec3{0, 5, 0}, Vec3{0, -1, 0}, 100.0f, false, none));
@@ -711,6 +711,68 @@ int main() {
                     std::acos(std::min(Vec3::Dot(mean.Normalized(), axis), 1.0f)));
         CHECK(minCos >= std::cos(0.1001f) && minCos < std::cos(0.05f));
         CHECK(Vec3::Dot(mean.Normalized(), axis) > std::cos(0.02f));
+    }
+
+    TEST_STEP("ray tracing: a deforming mesh is refitted, vertex normals are blended, and each ray sees what its mask lets it");
+    {
+        // A wavy sheet whose vertices move every frame (as a skinned character's would): its tree is built once and then
+        // refitted; after each refit the packed walk must still match testing every triangle.
+        Mesh sheet;
+        for (int z = 0; z <= 16; ++z)
+            for (int x = 0; x <= 16; ++x) sheet.vertices.push_back(Vec3{x * 0.25f - 2.0f, 0.0f, z * 0.25f - 2.0f});
+        for (int z = 0; z < 16; ++z)
+            for (int x = 0; x < 16; ++x) {
+                const int a = z * 17 + x;
+                sheet.triangles.insert(sheet.triangles.end(), {a, a + 17, a + 1, a + 1, a + 17, a + 18});
+            }
+        Mesh ball = Mesh::Sphere(0.5f, 24, 16);
+        RayScene rs;
+        int built = 0, refit = 0, wrong = 0, hits = 0;
+        std::uint32_t seed = 31u;
+        auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };
+        std::vector<Vec3> pos = sheet.vertices, nrm;
+        std::uint32_t firstDirty = 0, topRoot = 0;
+        for (int frame = 0; frame < 5; ++frame) {
+            for (std::size_t v = 0; v < pos.size(); ++v) {
+                const Vec3 b = sheet.vertices[v];
+                pos[v] = Vec3{b.x, 0.6f * std::sin(b.x * 1.3f + frame * 0.8f) * std::cos(b.z * 0.9f), b.z + 0.3f * frame};
+            }
+            rs.Begin();
+            rs.AddDeforming(&sheet, sheet, pos, nrm, Mat4::TRS(Vec3{0, 1, 0}, Quat::Euler(0, 20, 0), Vec3{1, 1, 1}), RayMaterial{});
+            rs.Add(ball, Mat4::TRS(Vec3{3, 1, 0}, Quat::Identity, Vec3{1, 1, 1}), RayMaterial{}, kRayReflects);   // casts no shadow
+            CHECK(rs.Commit(1000000));
+            built += (int)rs.MeshesBuilt(); refit += (int)rs.MeshesRefit();
+            if (frame == 2) { firstDirty = rs.DirtyFirst(); topRoot = rs.TopRoot(); }
+            for (int k = 0; k < 300; ++k) {
+                const Vec3 o{rnd() * 8.0f - 4.0f, 4.0f, rnd() * 8.0f - 2.0f};
+                const Vec3 d = Vec3{rnd() - 0.5f, -1.0f, rnd() - 0.5f}.Normalized();
+                RayHit a, b;
+                const bool ha = rs.Trace(o, d, 100.0f, false, a), hb = rs.TraceBruteForce(o, d, 100.0f, b);
+                if (ha != hb || (ha && std::fabs(a.t - b.t) > 1e-4f * std::max(1.0f, b.t))) ++wrong;
+                hits += ha;
+            }
+        }
+        std::printf("  deforming sheet over 5 frames: trees built %d, refitted %d; 1500 rays, %d hit, %d wrong; a refit uploads"
+                    " from record %u (the top level starts at %u)\n", built, refit, hits, wrong, firstDirty, topRoot);
+        CHECK(built == 2 && refit == 4 && wrong == 0 && hits > 300);
+        CHECK(firstDirty < topRoot);
+        // The ball: reflection rays see it, shadow rays pass through it.
+        RayHit r, sh;
+        CHECK(rs.Trace(Vec3{3, 5, 0}, Vec3{0, -1, 0}, 100.0f, false, r, kRayReflects));
+        CHECK(!rs.Trace(Vec3{3, 5, 0}, Vec3{0, -1, 0}, 100.0f, true, sh, kRayCastsShadow) || sh.instance != r.instance);
+        // Blended vertex normals: on the sphere, the shading normal is the true one (the point's direction from the
+        // centre) far closer than the flat face's.
+        float faceErr = 0.0f, shadeErr = 0.0f;
+        for (int k = 0; k < 50; ++k) {
+            const Vec3 o{3.0f + rnd() * 0.6f - 0.3f, 5.0f, rnd() * 0.6f - 0.3f};
+            RayHit h;
+            if (!rs.Trace(o, Vec3{0, -1, 0}, 100.0f, false, h, kRayReflects)) continue;
+            const Vec3 truth = (o + Vec3{0, -1, 0} * h.t - Vec3{3, 1, 0}).Normalized();
+            faceErr += 1.0f - Vec3::Dot(h.normal, truth);
+            shadeErr += 1.0f - Vec3::Dot(h.shadingNormal, truth);
+        }
+        std::printf("  sphere hits: flat normal off by %.5f, blended normal by %.5f (1 - cos, summed over 50)\n", faceErr, shadeErr);
+        CHECK(shadeErr < faceErr * 0.5f);
     }
 
     TEST_MAIN_RESULT();

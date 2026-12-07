@@ -1,7 +1,7 @@
 // OkayRenderer: ray-traced shadows, ambient occlusion and reflections (docs/rendering/okay_renderer.md, "Ray tracing").
-// Drawn over the opaque meshes before the colour pass: each pixel walks the scene's two-level hierarchy (the rtScene
-// buffer, made on the CPU by okay/Render/OkayRenderer/RayTracing.hpp, which walks it the same way) and writes what its
-// rays found; rtresolve.okayshader then smooths it into the buffer lit.okayshader reads (RAYTRACED).
+// Drawn over the meshes before the colour pass: each pixel walks the scene's two-level hierarchy (the rtScene buffer,
+// made on the CPU by okay/Render/OkayRenderer/RayTracing.hpp, which walks it the same way) and writes what its rays
+// found; rtresolve.okayshader then smooths it into the buffer lit.okayshader reads (RAYTRACED).
 //
 // The walk has no stack (the language has none): both levels are stored depth first with "escape" records (Smits 1998),
 // so a box that is hit goes on to the next node and a box that is missed jumps to its escape; a top-level leaf moves the
@@ -9,20 +9,29 @@
 // triangles are tested one per step. One loop of at most 4096 steps serves all of the pixel's rays in turn; a ray still
 // walking when the steps run out counts as having hit nothing.
 // Records (vec4): node = (min, escape or first triangle record), (max, triangle count; 0 = inner); triangle = its three
-// corners; instance = three world-to-local rows, (tree root, tree end, flags, index), (albedo, 0).
+// corners (w: corner 0's uv, corner 1's u), then their normals (w: corner 1's v, corner 2's uv); instance = three
+// world-to-local rows, (tree root, tree end, flags, index), (albedo, 0), (picture tile in the atlas), (tiling, offset).
+// Flags: 1 shadow rays stop at it, 2 reflection and camera rays see it.
 // Box test: the slab test (Kay and Kajiya 1986). Triangle test: Moller and Trumbore 1997, two-sided, with the CPU side's
 // tolerances (okay/Physics/TriMesh.hpp trimesh::RayTri). Cone samples: a golden-angle spiral (Vogel 1979), turned per pixel
 // by interleaved gradient noise (Jimenez 2014), as okr::ConeSample.
 // MODE 0: the sun's visibility through a cone of SUN_RAYS rays (its half angle u_rtSun.w: hard at contact, softer with
 //         distance from the caster, as a real penumbra) and one ambient-occlusion ray (u_rtAmbient.w long; 0: none).
-//         Out: (sun visible share, ambient not blocked, distance from the eye, 1).
-// MODE 1: one mirror reflection ray, and a shadow ray toward the sun from what it hit; the hit is shaded simply:
-//         albedo x (sun x N.L x visible + ambient). Out: (colour, 1) where it hit, (0, 0, 0, 0) where it missed.
+//         Out: (sun visible share, ambient not blocked, distance from the eye, 1). Also drawn for see-through items.
+// MODE 1: one mirror reflection ray; where it hits, the hit is shaded: its albedo times its picture (the atlas tile) and
+//         the blended vertex normal, lit by the sun (with a shadow ray from the hit), the ambient light and the first
+//         u_rtLights.x of the frame's lights (the `lights` buffer, lit's CLUSTERED layout; no shadows for those).
+//         Out: (colour, 1) where it hit, (0, 0, 0, 0) where it missed.
 // MODE 2: (tests) one ray per pixel from the camera through u_rtInvViewProj. Out: (t / u_rtScene.w, (instance + 1) / 255,
 //         steps / 4096, 1 when hit).
+// MODE 3: shadow rays toward up to four spot / point lights (u_rtLocalPos[k]: position, range; u_rtLocalSize[k].x the
+//         light's size for a soft edge): one ray each, toward a point of a disk of that size turned per pixel. Out: each
+//         light's visibility (1 where it is out of reach or the surface faces away).
+// INSTANCED: many copies of one mesh in one draw (the copy's model matrix in i_data0..3, as lit's INSTANCED).
 shader "Okay/RayTrace";
 program;
 define SKINNED = 0;
+define INSTANCED = 0;
 define MODE = 0;
 define SUN_RAYS = 3;
 
@@ -30,24 +39,37 @@ attribute vec3 a_position;
 attribute vec3 a_normal;
 attribute vec4 a_indices;
 attribute vec4 a_weight;
+attribute vec4 i_data0;   // INSTANCED: the copy's model matrix, column by column
+attribute vec4 i_data1;
+attribute vec4 i_data2;
+attribute vec4 i_data3;
 varying vec3 v_world;
 varying vec3 v_normal;
 
 uniform mat4 u_rtViewProj;     // the camera's view-projection in the device's clip space
-uniform mat4 u_rtModel;        // object -> world (not used when SKINNED)
+uniform mat4 u_rtModel;        // object -> world (not used when SKINNED or INSTANCED)
 uniform mat4 u_rtInvViewProj;  // MODE 2: clip (OpenGL's) -> world
 uniform vec4 u_rtEye;          // xyz the camera
 uniform vec4 u_rtScene;        // x first top-level record, y the record after it, z rays' longest reach, w MODE 2's scale
 uniform vec4 u_rtSun;          // xyz toward the sun (unit), w the cone's half angle (radians); xyz 0: no sun
 uniform vec4 u_rtSunColor;     // rgb the sun's colour (MODE 1's shading)
 uniform vec4 u_rtAmbient;      // rgb the ambient light (MODE 1's shading), w the occlusion ray's length (0: none)
+uniform vec4 u_rtLights;       // MODE 1: x lights to shade a hit with (from the lights buffer), y the atlas is bound
+uniform vec4 u_rtLocalPos[4];  // MODE 3: xyz a light's position, w its range (0: the slot is empty)
+uniform vec4 u_rtLocalSize[4]; // MODE 3: x the light's size (metres)
 buffer rtScene read;
+buffer lights read;            // MODE 1: the frame's lights, 8 records each (lit.okayshader CLUSTERED's layout)
+texture rtAtlas;               // MODE 1: the scene's base-colour pictures, one 64 x 64 tile each
 
 vertex {
     vec4 p = vec4(a_position, 1.0);
     vec4 n = vec4(a_normal, 0.0);
     vec4 world = u_rtModel * p;
     vec3 wn = (u_rtModel * n).xyz;
+    if (INSTANCED > 0.5) {   // the copy's model matrix, column by column
+        world = i_data0 * p.x + i_data1 * p.y + i_data2 * p.z + i_data3;
+        wn = (i_data0 * n.x + i_data1 * n.y + i_data2 * n.z).xyz;
+    }
     if (SKINNED > 0.5) {   // dup-allow: .okayshader has no shared functions; the four-joint blend of lit and lineardepth
         world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
               + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
@@ -57,7 +79,7 @@ vertex {
     v_world = world.xyz;
     v_normal = wn;
     clip = u_rtViewProj * world;
-    if (MODE > 1.5) {   // a full-screen quad: a_position.xy is the clip position
+    if (MODE > 1.5 && MODE < 2.5) {   // a full-screen quad: a_position.xy is the clip position
         v_world = vec3(a_position.xy, 0.0);
         v_normal = vec3(0.0, 1.0, 0.0);
         clip = vec4(a_position.xy, 0.0, 1.0);
@@ -71,7 +93,7 @@ fragment {
     vec3 V = normalize(u_rtEye.xyz - P);
     if (dot(N, V) < 0.0) N = -N;   // both faces: the side the camera sees
     float dist = length(u_rtEye.xyz - P);
-    if (MODE > 1.5) {
+    if (MODE > 1.5 && MODE < 2.5) {
         vec4 a = u_rtInvViewProj * vec4(v_world.xy, -1.0, 1.0);
         vec4 b = u_rtInvViewProj * vec4(v_world.xy, 1.0, 1.0);
         P = a.xyz / a.w;
@@ -94,11 +116,13 @@ fragment {
     float rays = 1.0;   // MODE 2
     if (MODE < 0.5) rays = SUN_RAYS + 1.0;
     if (MODE > 0.5 && MODE < 1.5) rays = 2.0;
+    if (MODE > 2.5) rays = 4.0;
     // The walk's state.
     float ray = 0.0;          // the ray being walked
     bool setup = true;        // the next step starts ray `ray`
     bool want = false;        // the ray is walked (false: it is skipped)
     bool anyHit = false;
+    float need = 2.0;         // the flag an instance needs for this ray (1 shadow rays, 2 the others)
     vec3 ow = vec3(0.0);
     vec3 dw = vec3(0.0, 1.0, 0.0);
     vec3 o = ow;
@@ -116,6 +140,11 @@ fragment {
     vec4 r2 = vec4(0.0, 0.0, 1.0, 0.0);
     bool found = false;
     float hitInst = 0.0;
+    float hitTri = 0.0;       // the hit triangle's first record
+    vec2 hitBary = vec2(0.0);
+    vec4 hitR0 = r0;
+    vec4 hitR1 = r1;
+    vec4 hitR2 = r2;
     vec3 hitN = vec3(0.0, 1.0, 0.0);
     float steps = 0.0;
     // What the rays found.
@@ -126,8 +155,10 @@ fragment {
     float reflHit = 0.0;
     vec3 hitP = vec3(0.0);
     vec3 hitAlbedo = vec3(0.0);
+    vec3 hitShadeN = vec3(0.0, 1.0, 0.0);
     float hitT = 0.0;
     float cam = 0.0;
+    vec4 localSeen = vec4(1.0);
 
     for s0 in 0..64 {
       if (ray < rays) {
@@ -137,6 +168,7 @@ fragment {
                 setup = false;
                 want = true;
                 anyHit = true;
+                need = 1.0;
                 ow = start;
                 best = u_rtScene.z;
                 if (MODE < 0.5) {
@@ -156,16 +188,31 @@ fragment {
                     if (ray < 0.5) {              // the mirror ray
                         dw = reflect(-V, N);
                         anyHit = false;
+                        need = 2.0;
                     } else {                      // from what it hit toward the sun
                         ow = hitP + hitN * max(0.002, hitT * 0.0006);
                         dw = sunAxis;
                         want = reflHit > 0.5 && sunOn && dot(hitN, sunAxis) > 0.0;
                     }
-                } else {
+                } else if (MODE < 2.5) {
                     ow = P;
                     dw = -V;
                     anyHit = false;
-                    best = u_rtScene.z;
+                    need = 2.0;
+                } else {
+                    // A local light's shadow ray: toward a point of a disk of the light's size, across the ray.
+                    vec4 lpos = u_rtLocalPos[ray];
+                    vec3 toL = lpos.xyz - start;
+                    float ld = length(toL);
+                    vec3 lz = toL / max(ld, 0.0001);
+                    vec3 lx = normalize(cross(abs(lz.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), lz));
+                    vec3 ly = cross(lz, lx);
+                    float rr = sqrt(turn2) * u_rtLocalSize[ray].x;
+                    float ph = turn * 6.28318531;
+                    vec3 target = lpos.xyz + (lx * cos(ph) + ly * sin(ph)) * rr;
+                    dw = normalize(target - start);
+                    best = max(length(target - start) - 0.01, 0.0);
+                    want = lpos.w > 0.0 && ld < lpos.w && dot(dw, N) > 0.0;
                 }
                 o = ow;
                 d = dw;
@@ -210,12 +257,12 @@ fragment {
                 } else if (!leaf) {
                     node = node + 2.0;
                 } else if (!inMesh) {
-                    // An instance: into its space (t stays the same) and its mesh's tree.
+                    // An instance: into its space (t stays the same) and its mesh's tree, if this ray sees it.
                     inst = A.w;
                     vec4 info = rtScene[inst + 3.0];
                     node = node + 2.0;
-                    bool casts = mod(info.z, 2.0) > 0.5;
-                    if (casts || !anyHit) {
+                    bool sees = need < 1.5 ? mod(info.z, 2.0) > 0.5 : mod(floor(info.z / 2.0), 2.0) > 0.5;
+                    if (sees) {
                         r0 = rtScene[inst];
                         r1 = rtScene[inst + 1.0];
                         r2 = rtScene[inst + 2.0];
@@ -228,7 +275,7 @@ fragment {
                     }
                 } else {
                     // One triangle of the leaf per step (Moller and Trumbore).
-                    float tr = A.w + tri * 3.0;
+                    float tr = A.w + tri * 6.0;
                     vec3 va = rtScene[tr].xyz;
                     vec3 e1 = rtScene[tr + 1.0].xyz - va;
                     vec3 e2 = rtScene[tr + 2.0].xyz - va;
@@ -245,6 +292,11 @@ fragment {
                             best = t;
                             found = true;
                             hitInst = inst;
+                            hitTri = tr;
+                            hitBary = vec2(u, v);
+                            hitR0 = r0;
+                            hitR1 = r1;
+                            hitR2 = r2;
                             vec3 nl = cross(e1, e2);   // to world by the inverse transpose: the rows' columns
                             hitN = normalize(r0.xyz * nl.x + r1.xyz * nl.y + r2.xyz * nl.z);
                             if (dot(hitN, dw) > 0.0) hitN = -hitN;
@@ -279,18 +331,43 @@ fragment {
                             reflHit = 1.0;
                             hitT = best;
                             hitP = ow + dw * best;
+                            // The hit's blended vertex normal and uv, its albedo times its picture.
+                            float w0 = 1.0 - hitBary.x - hitBary.y;
+                            vec4 c0 = rtScene[hitTri];
+                            vec4 c1 = rtScene[hitTri + 1.0];
+                            vec4 c2 = rtScene[hitTri + 2.0];
+                            vec4 n0 = rtScene[hitTri + 3.0];
+                            vec4 n1 = rtScene[hitTri + 4.0];
+                            vec4 n2 = rtScene[hitTri + 5.0];
+                            vec3 nl = n0.xyz * w0 + n1.xyz * hitBary.x + n2.xyz * hitBary.y;
+                            hitShadeN = normalize(hitR0.xyz * nl.x + hitR1.xyz * nl.y + hitR2.xyz * nl.z);
+                            if (dot(hitShadeN, dw) > 0.0) hitShadeN = -hitShadeN;
+                            vec2 huv = vec2(c0.w, c1.w) * w0 + vec2(c2.w, n0.w) * hitBary.x + vec2(n1.w, n2.w) * hitBary.y;
                             hitAlbedo = rtScene[hitInst + 4.0].rgb;
+                            vec4 tile = rtScene[hitInst + 5.0];
+                            if (u_rtLights.y > 0.5 && tile.z > 0.0) {
+                                vec4 tt = rtScene[hitInst + 6.0];
+                                vec2 tuv = fract(huv * tt.xy + tt.zw);
+                                vec2 auv = tile.xy + clamp(tuv, vec2(0.5 / 64.0), vec2(1.0 - 0.5 / 64.0)) * tile.zw;
+                                hitAlbedo *= sampleLevel(rtAtlas, auv, 0.0).rgb;
+                            }
                             refl = hitAlbedo * u_rtAmbient.rgb;
                         }
                     } else {
-                        if (want && !found) refl += hitAlbedo * u_rtSunColor.rgb * max(dot(hitN, sunAxis), 0.0);
+                        if (want && !found) refl += hitAlbedo * u_rtSunColor.rgb * max(dot(hitShadeN, sunAxis), 0.0);
                     }
-                } else {
+                } else if (MODE < 2.5) {
                     if (found) {
                         cam = 1.0;
                         hitT = best;
                         hitInst = (rtScene[hitInst + 3.0].w + 1.0) / 255.0;
                     }
+                } else {
+                    float seen = (want && found) ? 0.0 : 1.0;
+                    if (ray < 0.5) localSeen.x = seen;
+                    if (ray > 0.5 && ray < 1.5) localSeen.y = seen;
+                    if (ray > 1.5 && ray < 2.5) localSeen.z = seen;
+                    if (ray > 2.5) localSeen.w = seen;
                 }
                 ray += 1.0;
                 setup = true;
@@ -298,6 +375,37 @@ fragment {
           }
         }
       }
+    }
+    if (MODE > 0.5 && MODE < 1.5) {
+        // The frame's local lights at the hit (lit's falloff and cone; no shadows for them here).
+        for li in 0..16 {
+            if (reflHit > 0.5 && li < u_rtLights.x) {
+                vec4 lp = lights[li * 8.0];
+                vec4 ldr = lights[li * 8.0 + 1.0];
+                vec4 lc = lights[li * 8.0 + 2.0];
+                vec4 cone = lights[li * 8.0 + 3.0];
+                if (lp.w > 0.5) {
+                    vec3 toL = lp.xyz - hitP;
+                    float ld = length(toL);
+                    vec3 L = toL / max(ld, 0.0001);
+                    float rng = max(ldr.w, 0.0001);
+                    float at = 0.0;
+                    if (lc.w > 0.5) {
+                        float dr = ld / rng;
+                        float win = max(1.0 - dr * dr * dr * dr, 0.0);
+                        at = win * win / (1.0 + 8.0 * ld * ld / (rng * rng));
+                    } else {
+                        at = max(1.0 - ld / rng, 0.0);
+                        at = at * at;
+                    }
+                    if (lp.w > 1.5 && lp.w < 2.5) {   // a spot: its cone
+                        float cd = dot(normalize(ldr.xyz), -L);
+                        at *= smoothstep(cone.x, max(cone.y, cone.x + 0.0001), cd);
+                    }
+                    refl += hitAlbedo * lc.rgb * (max(dot(hitShadeN, L), 0.0) * at);
+                }
+            }
+        }
     }
     if (MODE < 0.5) {
         // A ray still walking when the steps ran out counts as open sky; a face turned from the sun is in its own shadow.
@@ -310,7 +418,9 @@ fragment {
         color = vec4(vis, open, dist, 1.0);
     } else if (MODE < 1.5) {
         color = vec4(refl, reflHit);
-    } else {
+    } else if (MODE < 2.5) {
         color = vec4(clamp(hitT / u_rtScene.w, 0.0, 1.0), cam > 0.5 ? hitInst : 0.0, steps / 4096.0, cam);
+    } else {
+        color = localSeen;
     }
 }

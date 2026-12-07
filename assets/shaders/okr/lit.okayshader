@@ -38,10 +38,12 @@
 //          RAYTRACED (1: this frame's ray-traced results may stand in for the sun's shadow map, add ambient occlusion and
 //          give the mirror reflection (docs/rendering/okay_renderer.md, "Ray tracing"): raytrace.okayshader traced them
 //          per pixel before this pass and rtresolve.okayshader smoothed them into the `clusters` buffer from record
-//          u_rt.z, two records per pixel: (sun visible share, ambient not blocked, distance from the eye, 1 where a
-//          surface was traced), (reflected colour, 1 where the reflected ray hit). A pixel uses them only when its own
-//          distance is the traced one (an object in front, such as a transparent one, keeps the plain light). With
-//          u_rt.x 0 the frame has none and the shadow map path runs as before.)
+//          u_rt.z, four records per pixel: (sun visible share, ambient not blocked, distance from the eye, 1 where a
+//          surface was traced), (reflected colour, 1 where the reflected ray hit), (the visibility of the four traced local
+//          lights, u_rtLocal), (the nearest see-through surface's sun share, 1, its distance, 1 where one was traced). A
+//          pixel uses the first three when its own distance is the traced one, the last when its distance is the
+//          see-through surface's, and the plain light otherwise. With u_rt.x 0 the frame has none and the shadow map path
+//          runs as before.)
 //
 // Engine uniforms (the renderer fills them; vec4 unless noted):
 //   u_eye.xyz camera position          u_time.x seconds
@@ -143,6 +145,7 @@ buffer lights read;     // CLUSTERED: 8 records per light (above)
 buffer clusters read;   // CLUSTERED: the per-cluster light lists (cluster.okayshader); RAYTRACED: the traced results
 uniform vec4 u_rt;      // RAYTRACED: x 1 when this frame has traced results, y the picture's width, z their first record,
                         // w 1 when the rays give the sun's shadow (else the shadow map's u_shadow path)
+uniform vec4 u_rtLocal; // RAYTRACED: the light index of each of the four traced local lights' slots (-1: empty)
 uniform vec4 u_lightMasks;        // x rows in the light-mask atlas        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
 uniform vec4 u_env;
 uniform vec4 u_envRect[9];
@@ -304,14 +307,23 @@ fragment {
         bool rtHere = false;
         vec4 rtA = vec4(1.0, 1.0, 0.0, 0.0);
         vec4 rtB = vec4(0.0);
+        vec4 rtC = vec4(1.0);   // the traced local lights' visibility (u_rtLocal's slots)
         if (RAYTRACED > 0.5) {   // (decided when compiling: without RAYTRACED nothing here reads a buffer)
             if (u_rt.x > 0.5) {
-                float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 2.0;
+                float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 4.0;
                 rtA = clusters[rtRec];
                 float own = length(u_eye.xyz - v_world);
                 if (rtA.w > 0.5 && abs(rtA.z - own) < own * 0.03 + 0.05) {
                     rtHere = true;
                     rtB = clusters[rtRec + 1.0];
+                    rtC = clusters[rtRec + 2.0];
+                } else {
+                    // A see-through surface in front: its own traced sun share (no occlusion, reflection or local lights).
+                    vec4 rtT = clusters[rtRec + 3.0];
+                    if (rtT.w > 0.5 && abs(rtT.z - own) < own * 0.03 + 0.05) {
+                        rtHere = true;
+                        rtA = vec4(rtT.x, 1.0, rtT.z, 1.0);
+                    }
                 }
             }
         }
@@ -678,6 +690,15 @@ fragment {
                             lsh = 1.0 - linfo.y * (1.0 - ls / 12.0);
                         }
                     }
+                }
+                if (rtHere && lp.w > 0.5 && receiveShadows > 0.5) {   // a local light whose shadow the rays traced
+                    float rv = 1.0;
+                    bool traced = false;
+                    if (abs(i - u_rtLocal.x) < 0.5) { rv = rtC.x; traced = true; }
+                    if (abs(i - u_rtLocal.y) < 0.5) { rv = rtC.y; traced = true; }
+                    if (abs(i - u_rtLocal.z) < 0.5) { rv = rtC.z; traced = true; }
+                    if (abs(i - u_rtLocal.w) < 0.5) { rv = rtC.w; traced = true; }
+                    if (traced) lsh = 1.0 - linfo.y * (1.0 - rv);
                 }
                 vec3 fl = f0;
                 if (specOn && at * lsh > 0.0) {

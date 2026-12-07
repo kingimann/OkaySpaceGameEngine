@@ -549,14 +549,59 @@ are close. `check_backend.py` therefore runs the bench with `OKAY_RAYTRACING=0` 
 `--raytracing` keeps them on); the traced pictures are checked by `okay_renderer_gl` instead. No baseline picture was
 retaken.
 
-**Not done (known gaps):** meshes skinned on the GPU are not in the ray scene (their bind pose would be wrong), so they
-cast no traced shadow and are not seen in reflections (they do receive traced shadows and occlusion: the trace passes have
-SKINNED variants); objects that cast no shadow are not in reflections;
-transparent objects get no sun shadow in a traced frame; local lights keep their shadow tiles (traced local shadows not
-done); no temporal denoise (this branch has no TAA history); the traced reflection is a mirror ray only (rough surfaces
-fade to the environment); reflected hits are shaded with the albedo colour and flat triangle normals only (no textures, no local lights, faceted on round meshes); MSAA
-edges read the nearest pixel's traced value. Direct3D 11 / 12, Vulkan and Metal: unverified (written and compiled only);
-not measured on a real GPU.
+**Round 2 (same branch, 2026-12-07): the gaps closed.**
+1. *The trace passes are instanced.* Copies of one static mesh (the colour pass's rule: not skinned, not deforming, not
+   batched) are grouped by their mesh entry and drawn in one draw each with raytrace's `INSTANCED` variant (the copies'
+   matrices as per-instance data, as lit's). `Stats::rtDraws`, `rtInstancedDraws`. ROUND2_INSTANCING
+2. *Meshes skinned on the GPU are in the ray scene.* Each frame such a mesh is skinned on the CPU for the rays (the
+   palette's linear blend, the SKINNED programs' maths) and handed to `RayScene::AddDeforming`, which builds its tree once
+   from the first pose (the physics `TriMesh`, now keeping each triangle's source index) and afterwards only refits it:
+   the triangles' corners and normals are written again and every box is grown or shrunk around them, walking the
+   depth-first nodes backwards so children are done before their parent. The upload then starts at that mesh's records
+   (`DirtyFirst`), not at 0. New triangles (another mesh) build it again. `Stats::rtDeforming`. Skinning on the GPU into a
+   buffer (a compute pass) is the next step once the device can read a compute buffer as vertices of a draw and the CPU
+   copy shows up in a profile; it is not done.
+3. *Masks per ray.* An instance's flags now say which rays see it: 1 shadow rays (it casts shadows), 2 reflection and
+   camera rays. Every opaque object is in the ray scene (`visibility::Frame::OpaqueAnyView`, new: `ShadowCasterAnyView`
+   without the cast-shadows switch), so an object that casts no shadow still shows in reflections. *See-through items get
+   the sun's traced shadow:* they are drawn with MODE 0 into a target of their own in view 0 (the nearest per pixel); lit
+   uses that record when its pixel's distance is the see-through surface's (no occlusion, reflection or traced local
+   lights for them).
+4. *Better reflected hits.* A triangle is now 6 records: its corners, then its vertex normals, with the three uvs in the
+   w's. A hit is shaded with the blended vertex normal (no facets on round meshes), its material's base-colour picture
+   from an atlas (each picture box-filtered once to a 64 x 64 tile of a 1024 x 1024 RGBA8 texture, made when a picture is
+   first seen: up to 256 pictures; the material's tiling and offset in the instance's records; one bilinear tap, no
+   mips), and the frame's first 16 lights from the light clusters' `lights` buffer (lit's falloff and spot cone; no
+   shadows for them at the hit). A texture array would avoid the atlas's fixed tile size, but the device has no array
+   textures yet (`TextureDesc` has 2D and cube only), so the atlas is the portable path. `Stats::rtPictures`.
+5. *Traced shadows for spot and point lights.* Up to `RayTracedLocalLights()` (4) of the lights the shadow plan gives
+   tiles to, in its order, have their shadows traced instead: MODE 3 shoots one ray per light per pixel toward a point
+   of a disk of the light's size (from its Soft Edges) in view 3; their tiles are not drawn, and lit reads the smoothed
+   visibility from the third record by the light's slot (`u_rtLocal`). Area lights and lights past the budget keep their
+   tiles. `Stats::rtLocalLights`.
+
+The views of a traced frame: 0 see-through items (and the clusters' compute pass), 1 opaque items' sun and occlusion,
+2 reflections, 3 local lights' shadows, the resolve in view 4 (the first local tile's view: after 0-3, before the colour
+pass); four records per pixel now.
+
+**Merging onto the branch with TAA, SSR, clusters and PBR.**
+- *TAA history:* the trace passes turn their sample pattern per pixel with interleaved gradient noise from `fragcoord`
+  only, so the pattern is still. With TAA, add the frame index to the noise (rotate the cone and the occlusion ray by a
+  golden-ratio step each frame) and let TAA's history accumulate: the resolve's 5 x 5 spatial filter can then shrink to
+  3 x 3, or the shadow / occlusion records can be blended with the previous frame's, reprojected with TAA's motion and
+  rejected where the distance (record 0's z) changed. The hook is `RayTracingDraw` (a frame index in `u_rtScene.w`, unused
+  outside MODE 2) and `rtresolve.okayshader` (a history buffer bound beside `rtOut`).
+- *SSR:* SSR goes first; the reflection pass (MODE 1) then runs only for pixels whose screen-space ray missed: give
+  raytrace MODE 1 SSR's hit mask as a texture and skip the mirror ray where it hit (or keep both and let lit prefer
+  SSR's hit). lit's mix of the reflection into `envS` is unchanged.
+- *Clusters:* already here (the results live after the cluster lists; the reflected hits read the `lights` buffer).
+- *PBR:* already here (lit's GGX `envS` is what the traced reflection replaces).
+
+**Not done (known gaps):** GPU skinning into a buffer (the rays' copy is skinned on the CPU); glossy reflections (one
+mirror ray; rough surfaces fade to the environment); shadows of local lights at reflected hits; local-light shadows and
+occlusion on see-through surfaces; normal maps and texture mips at reflected hits; more than 4 traced local lights or
+area lights; no temporal denoise (no TAA history here); MSAA edges read the nearest pixel's traced value. Direct3D 11 /
+12, Vulkan and Metal: unverified (written and compiled only); not measured on a real GPU.
 
 Written from: T. Kay and J. Kajiya 1986 (slab test), T. Moller and B. Trumbore 1997 (ray-triangle test), J. D.
 MacDonald and K. S. Booth 1990 (surface area heuristic), I. Wald 2007 (binned SAH build), I. Wald et al. 2001 (two

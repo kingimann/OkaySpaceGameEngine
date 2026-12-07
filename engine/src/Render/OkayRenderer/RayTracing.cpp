@@ -5,6 +5,7 @@
 #include "okay/Render/Mesh.hpp"
 #include "okay/Render/MeshHash.hpp"
 #include "okay/Math/Bounds.hpp"
+#include "okay/Math/Vec2.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +42,65 @@ void Flatten(const TriMesh& t, int n, std::vector<float>& out) {
     out[at + 3] = (float)(out.size() / 4);   // the escape: the record after this node's whole subtree
 }
 
+// The triangles of `t` in its order, kTriangleRecords records each: corners (uv of corner 0 in the w's of the first two),
+// then the corners' normals (uv of corner 1 in the w's of normals 0 and 1, of corner 2 in normal 2's w and corner 2's w).
+// `pos` / `nrm` / `uv` are per vertex of the source mesh `tri`; missing normals: the face's, missing uvs: 0.
+void FillTriangles(const TriMesh& t, const std::vector<Vec3>& pos, const std::vector<Vec3>& nrm, const std::vector<Vec2>& uv,
+                   const std::vector<int>& tri, std::vector<float>& out) {
+    const int n = t.TriangleCount();
+    out.resize((std::size_t)n * 24);
+    const std::size_t nv = pos.size();
+    for (int i = 0; i < n; ++i) {
+        const int s = t.SourceTriangle(i);
+        int idx[3] = {tri[(std::size_t)s * 3], tri[(std::size_t)s * 3 + 1], tri[(std::size_t)s * 3 + 2]};
+        Vec3 p[3];
+        for (int k = 0; k < 3; ++k) p[k] = (idx[k] >= 0 && (std::size_t)idx[k] < nv) ? pos[(std::size_t)idx[k]] : Vec3{0, 0, 0};
+        Vec3 face = Vec3::Cross(p[1] - p[0], p[2] - p[0]);
+        face = face.SqrMagnitude() > 1e-30f ? face.Normalized() : Vec3{0, 1, 0};
+        Vec3 nn[3];
+        Vec2 tc[3];
+        for (int k = 0; k < 3; ++k) {
+            const std::size_t v = (std::size_t)idx[k];
+            nn[k] = (nrm.size() == nv && v < nv && nrm[v].SqrMagnitude() > 1e-20f) ? nrm[v].Normalized() : face;
+            tc[k] = (uv.size() == nv && v < nv) ? uv[v] : Vec2{0, 0};
+        }
+        float* o = &out[(std::size_t)i * 24];
+        const float w[6] = {tc[0].x, tc[0].y, tc[1].x, tc[1].y, tc[2].x, tc[2].y};
+        for (int k = 0; k < 3; ++k) { o[k * 4] = p[k].x; o[k * 4 + 1] = p[k].y; o[k * 4 + 2] = p[k].z; o[k * 4 + 3] = w[k]; }
+        for (int k = 0; k < 3; ++k) { o[12 + k * 4] = nn[k].x; o[12 + k * 4 + 1] = nn[k].y; o[12 + k * 4 + 2] = nn[k].z; o[12 + k * 4 + 3] = w[3 + k]; }
+    }
+}
+
+// The boxes of a flattened tree made again around its triangles' current corners (a refit: the same tree, the triangles
+// moved). Children come after their parent in depth-first order, so walking the nodes backwards finds them done.
+void RefitNodes(std::vector<float>& nodes, const std::vector<float>& tris, Vec3& mn, Vec3& mx) {
+    const std::size_t count = nodes.size() / 8;
+    for (std::size_t k = count; k-- > 0;) {
+        float* A = &nodes[k * 8];
+        float* B = A + 4;
+        Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+        if (B[3] > 0.5f) {
+            const std::size_t first = (std::size_t)A[3], n = (std::size_t)B[3];
+            for (std::size_t t = first; t < first + n; ++t)
+                for (int c = 0; c < 3; ++c) {
+                    const float* q = &tris[t * 24 + (std::size_t)c * 4];
+                    lo = Vec3::Min(lo, Vec3{q[0], q[1], q[2]}); hi = Vec3::Max(hi, Vec3{q[0], q[1], q[2]});
+                }
+        } else {
+            const std::size_t left = k + 1;   // records r + 2: the next node
+            const float* L = &nodes[left * 8];
+            const std::size_t right = L[7] > 0.5f ? left + 1 : (std::size_t)L[3] / 2;   // after the left subtree
+            for (std::size_t c : {left, right}) {
+                const float* C = &nodes[c * 8];
+                lo = Vec3::Min(lo, Vec3{C[0], C[1], C[2]}); hi = Vec3::Max(hi, Vec3{C[4], C[5], C[6]});
+            }
+        }
+        A[0] = lo.x; A[1] = lo.y; A[2] = lo.z;
+        B[0] = hi.x; B[1] = hi.y; B[2] = hi.z;
+    }
+    if (count) { mn = Vec3{nodes[0], nodes[1], nodes[2]}; mx = Vec3{nodes[4], nodes[5], nodes[6]}; }
+}
+
 } // namespace
 
 RayScene::RayScene() = default;
@@ -51,6 +111,8 @@ void RayScene::Begin() {
     m_prevInst.swap(m_inst);
     m_inst.clear();
     m_built = 0;
+    m_refit = 0;
+    m_refitFirst = 0xffffffffu;
 }
 
 std::uint64_t RayScene::KeyFor(const Mesh& mesh) {
@@ -59,20 +121,22 @@ std::uint64_t RayScene::KeyFor(const Mesh& mesh) {
     const bool same = l.key != 0 && l.vp == mesh.vertices.data() && l.vn == mesh.vertices.size() &&
                       l.tp == mesh.triangles.data() && l.tn == mesh.triangles.size() && l.sample == sample;
     if (!same) {
-        // Only what the rays see: the positions and the triangles (colours and uvs do not change a tree).
+        // What the rays see: the positions, the triangles, and the normals and uvs a reflected hit is shaded with.
         std::uint64_t h = meshhash::kSeed;
         if (!mesh.vertices.empty()) h = meshhash::Bytes(mesh.vertices.data(), mesh.vertices.size() * sizeof(mesh.vertices[0]), h);
         if (!mesh.triangles.empty()) h = meshhash::Bytes(mesh.triangles.data(), mesh.triangles.size() * sizeof(mesh.triangles[0]), h);
+        if (!mesh.normals.empty()) h = meshhash::Bytes(mesh.normals.data(), mesh.normals.size() * sizeof(mesh.normals[0]), h);
+        if (!mesh.uvs.empty()) h = meshhash::Bytes(mesh.uvs.data(), mesh.uvs.size() * sizeof(mesh.uvs[0]), h);
         l.vp = mesh.vertices.data(); l.vn = mesh.vertices.size();
         l.tp = mesh.triangles.data(); l.tn = mesh.triangles.size();
         l.sample = sample;
-        l.key = h | 1u;
+        l.key = (h & ~(std::uint64_t{1} << 63)) | 1u;   // the high bit stays clear: deforming meshes' keys have it set
     }
     l.lastUse = m_frame;
     return l.key;
 }
 
-void RayScene::Add(const Mesh& mesh, const Mat4& model, const Vec3& albedo, std::uint32_t flags) {
+void RayScene::Add(const Mesh& mesh, const Mat4& model, const RayMaterial& material, std::uint32_t flags) {
     if (mesh.vertices.empty() || mesh.triangles.size() < 3) return;
     const std::uint64_t key = KeyFor(mesh);
     auto it = m_blas.find(key);
@@ -82,6 +146,7 @@ void RayScene::Add(const Mesh& mesh, const Mat4& model, const Vec3& albedo, std:
         b.tree->Build(mesh);
         if (!b.tree->Empty()) {
             Flatten(*b.tree, 0, b.nodes);
+            FillTriangles(*b.tree, mesh.vertices, mesh.normals, mesh.uvs, mesh.triangles, b.tris);
             b.triangles = (std::uint32_t)b.tree->TriangleCount();
             b.mn = b.tree->BoundsMin(); b.mx = b.tree->BoundsMax();
         }
@@ -89,7 +154,48 @@ void RayScene::Add(const Mesh& mesh, const Mat4& model, const Vec3& albedo, std:
         m_bottomDirty = true;
         ++m_built;
     }
-    Blas& b = it->second;
+    AddInstance(key, it->second, model, material, flags);
+}
+
+void RayScene::AddDeforming(const void* owner, const Mesh& bind, const std::vector<Vec3>& positions, const std::vector<Vec3>& normals,
+                            const Mat4& model, const RayMaterial& material, std::uint32_t flags) {
+    if (positions.size() != bind.vertices.size() || bind.triangles.size() < 3) return;
+    // Its own tree, named by the owner (the high bit set: geometry keys have it clear, so the two kinds never meet).
+    const std::uint64_t key = meshhash::Bytes(&owner, sizeof owner, 0x5bd1e995ull) | (std::uint64_t{1} << 63);
+    const std::uint64_t topo = meshhash::Bytes(bind.triangles.data(), bind.triangles.size() * sizeof(bind.triangles[0]));
+    auto it = m_blas.find(key);
+    if (it == m_blas.end() || it->second.topology != topo || !it->second.tree || it->second.tree->Empty()) {
+        Blas b;
+        Mesh shaped;
+        shaped.vertices = positions;
+        shaped.triangles = bind.triangles;
+        b.tree = std::make_unique<TriMesh>();
+        b.tree->Build(shaped);
+        b.topology = topo;
+        if (!b.tree->Empty()) {
+            Flatten(*b.tree, 0, b.nodes);
+            FillTriangles(*b.tree, positions, normals, bind.uvs, bind.triangles, b.tris);
+            b.triangles = (std::uint32_t)b.tree->TriangleCount();
+            b.mn = b.tree->BoundsMin(); b.mx = b.tree->BoundsMax();
+        }
+        if (it != m_blas.end()) m_blas.erase(it);
+        it = m_blas.emplace(key, std::move(b)).first;
+        m_bottomDirty = true;
+        ++m_built;
+    } else if (it->second.lastUse != m_frame) {   // the same triangles, moved: refit (once a frame)
+        Blas& b = it->second;
+        FillTriangles(*b.tree, positions, normals, bind.uvs, bind.triangles, b.tris);
+        RefitNodes(b.nodes, b.tris, b.mn, b.mx);
+        if (b.packed && !m_bottomDirty) {
+            WriteBottom(b);
+            m_refitFirst = std::min(m_refitFirst, b.root);
+        }
+        ++m_refit;
+    }
+    AddInstance(key, it->second, model, material, flags);
+}
+
+void RayScene::AddInstance(std::uint64_t key, Blas& b, const Mat4& model, const RayMaterial& material, std::uint32_t flags) {
     b.lastUse = m_frame;
     if (b.triangles == 0) return;
     Instance in;
@@ -97,7 +203,7 @@ void RayScene::Add(const Mesh& mesh, const Mat4& model, const Vec3& albedo, std:
     in.model = model;
     in.worldToLocal = model.Inverse();
     for (float v : in.worldToLocal.m) if (!std::isfinite(v)) return;   // a zero scale: nothing to hit
-    in.albedo = albedo;
+    in.material = material;
     in.flags = flags;
     const Bounds wb = Bounds::FromMinMax(b.mn, b.mx).Transform(model);
     in.mn = wb.Min(); in.mx = wb.Max();
@@ -105,32 +211,32 @@ void RayScene::Add(const Mesh& mesh, const Mat4& model, const Vec3& albedo, std:
     m_inst.push_back(in);
 }
 
+void RayScene::WriteBottom(const Blas& b) {
+    float* o = &m_data[(std::size_t)b.root * 4];
+    const std::uint32_t triBase = b.end;
+    for (std::size_t r = 0; r < b.nodes.size(); r += 8, o += 8) {
+        const bool leaf = b.nodes[r + 7] > 0.5f;
+        std::memcpy(o, &b.nodes[r], 8 * sizeof(float));
+        o[3] = leaf ? (float)(triBase + kTriangleRecords * (std::uint32_t)b.nodes[r + 3]) : (float)b.root + b.nodes[r + 3];
+    }
+    if (!b.tris.empty()) std::memcpy(o, b.tris.data(), b.tris.size() * sizeof(float));
+}
+
 void RayScene::PackBottom() {
     std::vector<std::uint64_t> keys;
     keys.reserve(m_blas.size());
     for (const auto& kv : m_blas) keys.push_back(kv.first);
     std::sort(keys.begin(), keys.end());   // the same layout for the same meshes, whatever the map's order
-    m_data.clear();
+    std::uint32_t cursor = 0;
     for (std::uint64_t k : keys) {
         Blas& b = m_blas[k];
-        const std::uint32_t root = (std::uint32_t)(m_data.size() / 4);
-        const std::uint32_t nodeRecords = (std::uint32_t)(b.nodes.size() / 4);
-        b.root = root;
-        b.end = root + nodeRecords;
-        const std::uint32_t triBase = b.end;
-        for (std::size_t r = 0; r < b.nodes.size(); r += 8) {
-            const bool leaf = b.nodes[r + 7] > 0.5f;
-            Push4(m_data, b.nodes[r], b.nodes[r + 1], b.nodes[r + 2],
-                  leaf ? (float)(triBase + kTriangleRecords * (std::uint32_t)b.nodes[r + 3]) : (float)root + b.nodes[r + 3]);
-            Push4(m_data, b.nodes[r + 4], b.nodes[r + 5], b.nodes[r + 6], b.nodes[r + 7]);
-        }
-        for (std::uint32_t t = 0; t < b.triangles; ++t) {
-            Vec3 p[3];
-            b.tree->Triangle((int)t, p[0], p[1], p[2]);
-            for (const Vec3& q : p) Push4(m_data, q.x, q.y, q.z, 0.0f);
-        }
+        b.root = cursor;
+        b.end = cursor + (std::uint32_t)(b.nodes.size() / 4);
+        cursor = b.end + kTriangleRecords * b.triangles;
     }
-    m_bottomRecords = (std::uint32_t)(m_data.size() / 4);
+    m_data.assign((std::size_t)cursor * 4, 0.0f);
+    for (std::uint64_t k : keys) { Blas& b = m_blas[k]; WriteBottom(b); b.packed = true; }
+    m_bottomRecords = cursor;
 }
 
 // The top-level tree over instances idx[lo, hi), written depth first into m_top (this range's root first). Returns the
@@ -226,7 +332,10 @@ void RayScene::BuildTop() {
         const float* w = in.worldToLocal.m;   // column-major: row r is (m[r], m[4 + r], m[8 + r], m[12 + r])
         for (int r = 0; r < 3; ++r) Push4(m_data, w[r], w[4 + r], w[8 + r], w[12 + r]);
         Push4(m_data, (float)b.root, (float)b.end, (float)in.flags, (float)i);
-        Push4(m_data, in.albedo.x, in.albedo.y, in.albedo.z, 0.0f);
+        const RayMaterial& m = in.material;
+        Push4(m_data, m.albedo.x, m.albedo.y, m.albedo.z, 0.0f);
+        Push4(m_data, m.tile[0], m.tile[1], m.tile[2], m.tile[3]);
+        Push4(m_data, m.tiling[0], m.tiling[1], m.offset[0], m.offset[1]);
     }
 }
 
@@ -250,16 +359,20 @@ bool RayScene::Commit(std::uint64_t triangleBudget) {
         const Instance& a = m_inst[i];
         const Instance& b = m_prevInst[i];
         topChanged = a.key != b.key || a.flags != b.flags || std::memcmp(a.model.m, b.model.m, sizeof a.model.m) != 0 ||
-                     a.albedo.x != b.albedo.x || a.albedo.y != b.albedo.y || a.albedo.z != b.albedo.z;
+                     std::memcmp(&a.material, &b.material, sizeof a.material) != 0 ||
+                     std::memcmp(&a.mn, &b.mn, sizeof a.mn) != 0 || std::memcmp(&a.mx, &b.mx, sizeof a.mx) != 0;
     }
     const bool bottom = m_bottomDirty;
     if (bottom) { PackBottom(); m_bottomDirty = false; }
     if (topChanged) {
         BuildTop();
         m_topRebuilt = true;
-        m_dirtyFirst = bottom ? 0u : m_bottomRecords;
-        m_dirtyCount = Records() - m_dirtyFirst;
     }
+    if (bottom) m_dirtyFirst = 0;
+    else if (m_refitFirst != 0xffffffffu) m_dirtyFirst = m_refitFirst;   // refitted meshes, and everything after them
+    else if (topChanged) m_dirtyFirst = m_bottomRecords;
+    else m_dirtyFirst = Records();
+    m_dirtyCount = Records() - m_dirtyFirst;
     m_valid = true;
     return true;
 }
@@ -319,13 +432,26 @@ bool RayScene::Trace(const Vec3& ow, const Vec3& dw, float tMax, bool anyHit, Ra
                 hit.instance = (int)rec(inst + 3)[3];
                 const std::uint32_t triBase = (std::uint32_t)rec(inst + 3)[1];
                 hit.triangle = (int)((first + kTriangleRecords * k - triBase) / kTriangleRecords);
-                const Vec3 nl = Vec3::Cross(vb - va, vc - va);
+                // The barycentric weights at the hit (Moller and Trumbore's u and v, worked out again from the point).
+                const Vec3 e1 = vb - va, e2 = vc - va, pq = o + d * t - va;
+                const float d00 = Vec3::Dot(e1, e1), d01 = Vec3::Dot(e1, e2), d11 = Vec3::Dot(e2, e2);
+                const float d20 = Vec3::Dot(pq, e1), d21 = Vec3::Dot(pq, e2), den = d00 * d11 - d01 * d01;
+                hit.u = std::fabs(den) > 1e-30f ? (d11 * d20 - d01 * d21) / den : 0.0f;
+                hit.v = std::fabs(den) > 1e-30f ? (d00 * d21 - d01 * d20) / den : 0.0f;
                 const float* R0 = rec(inst); const float* R1 = rec(inst + 1); const float* R2 = rec(inst + 2);
-                Vec3 nw{R0[0] * nl.x + R1[0] * nl.y + R2[0] * nl.z, R0[1] * nl.x + R1[1] * nl.y + R2[1] * nl.z,
-                        R0[2] * nl.x + R1[2] * nl.y + R2[2] * nl.z};   // the inverse transpose: normals stay normal
-                nw = nw.Normalized();
-                if (Vec3::Dot(nw, dw) > 0.0f) nw = nw * -1.0f;
-                hit.normal = nw;
+                auto toWorld = [&](const Vec3& nl) {   // the inverse transpose: normals stay normal
+                    Vec3 nw{R0[0] * nl.x + R1[0] * nl.y + R2[0] * nl.z, R0[1] * nl.x + R1[1] * nl.y + R2[1] * nl.z,
+                            R0[2] * nl.x + R1[2] * nl.y + R2[2] * nl.z};
+                    nw = nw.Normalized();
+                    return Vec3::Dot(nw, dw) > 0.0f ? nw * -1.0f : nw;
+                };
+                hit.normal = toWorld(Vec3::Cross(e1, e2));
+                const float* n0 = rec(first + kTriangleRecords * k + 3);
+                const float* n1 = rec(first + kTriangleRecords * k + 4);
+                const float* n2 = rec(first + kTriangleRecords * k + 5);
+                const float w0 = 1.0f - hit.u - hit.v;
+                hit.shadingNormal = toWorld(Vec3{n0[0] * w0 + n1[0] * hit.u + n2[0] * hit.v, n0[1] * w0 + n1[1] * hit.u + n2[1] * hit.v,
+                                                 n0[2] * w0 + n1[2] * hit.u + n2[2] * hit.v});
                 if (anyHit) break;
             }
         }
@@ -346,8 +472,8 @@ bool RayScene::TraceBruteForce(const Vec3& ow, const Vec3& dw, float tMax, RayHi
         const Blas& b = m_blas.at(in.key);
         const Vec3 o = in.worldToLocal.MultiplyPoint(ow), d = in.worldToLocal.MultiplyVector(dw);
         for (std::uint32_t t = 0; t < b.triangles; ++t) {
-            Vec3 va, vb, vc;
-            b.tree->Triangle((int)t, va, vb, vc);
+            const float* q = &b.tris[(std::size_t)t * 24];
+            const Vec3 va{q[0], q[1], q[2]}, vb{q[4], q[5], q[6]}, vc{q[8], q[9], q[10]};
             float tt = 0.0f;
             if (trimesh::RayTri(o, d, va, vb, vc, tt) && tt < best) {
                 best = tt; found = true;

@@ -121,7 +121,7 @@ int TriMesh::ClosedWinding() const {
 
 void TriMesh::Clear() {
     m_winding = -2;
-    m_tri.clear(); m_nodes.clear();
+    m_tri.clear(); m_nodes.clear(); m_src.clear();
     m_bmin = m_bmax = Vec3{0, 0, 0};
     m_dropped = 0;
 }
@@ -131,6 +131,7 @@ void TriMesh::Build(const Mesh& mesh) {
     const int nv = static_cast<int>(mesh.vertices.size());
     const std::size_t nt = mesh.triangles.size() / 3;
     std::vector<Vec3> tris; tris.reserve(nt * 3);
+    std::vector<int> src; src.reserve(nt);
     for (std::size_t t = 0; t < nt; ++t) {
         int i0 = mesh.triangles[3 * t], i1 = mesh.triangles[3 * t + 1], i2 = mesh.triangles[3 * t + 2];
         if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= nv || i1 >= nv || i2 >= nv) { ++m_dropped; continue; }
@@ -138,6 +139,7 @@ void TriMesh::Build(const Mesh& mesh) {
         if (!Finite3(a) || !Finite3(b) || !Finite3(c) ||
             Vec3::Cross(b - a, c - a).SqrMagnitude() <= 1e-24f) { ++m_dropped; continue; }
         tris.push_back(a); tris.push_back(b); tris.push_back(c);
+        src.push_back((int)t);
     }
     const int n = static_cast<int>(tris.size() / 3);
     if (n == 0) return;
@@ -186,8 +188,11 @@ void TriMesh::Build(const Mesh& mesh) {
         jobs.push_back({left + 1, mid, j.hi, j.depth + 1});
     }
     m_tri.resize(static_cast<std::size_t>(n) * 3);
-    for (int k = 0; k < n; ++k)
+    m_src.resize(static_cast<std::size_t>(n));
+    for (int k = 0; k < n; ++k) {
         for (int v = 0; v < 3; ++v) m_tri[3 * k + v] = tris[3 * idx[k] + v];
+        m_src[(std::size_t)k] = src[(std::size_t)idx[k]];
+    }
     m_bmin = m_nodes[0].mn; m_bmax = m_nodes[0].mx;
 }
 

@@ -545,7 +545,7 @@ void DrawPopups(EditorState& ed) {
         const bool exists = t.Has(s_newKey);
         if (exists) ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "That key exists already.");
         ImGui::BeginDisabled(s_newKey.empty() || exists);
-        if (ImGui::Button("Add", ImVec2(120, 0)) || (ImGui::IsKeyPressed(ImGuiKey_Enter) && !s_newKey.empty() && !exists)) {
+        if (ImGui::Button("Add", ImVec2(oked::UiPx(120), 0)) || (ImGui::IsKeyPressed(ImGuiKey_Enter) && !s_newKey.empty() && !exists)) {
             const std::string before = t.Write();
             const std::string lang = EnsureLanguage(t);
             t.Add(s_newKey);
@@ -564,7 +564,7 @@ void DrawPopups(EditorState& ed) {
         if (clash) ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "That key exists already.");
         ImGui::TextDisabled("The scene's texts follow; scripts that name the key need it changed too.");
         ImGui::BeginDisabled(s_renameTo.empty() || clash || s_renameTo == s_renameFrom);
-        if (ImGui::Button("Rename", ImVec2(120, 0))) {
+        if (ImGui::Button("Rename", ImVec2(oked::UiPx(120), 0))) {
             const std::string before = t.Write();
             if (t.Rename(s_renameFrom, s_renameTo)) {
                 Commit(ed, before);
@@ -585,7 +585,7 @@ void DrawPopups(EditorState& ed) {
         const bool exists = t.FindLanguage(s_newCode) != nullptr;
         if (exists) ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "The table has that language.");
         ImGui::BeginDisabled(s_newCode.empty() || exists || s_newCode == Localization::kPseudo);
-        if (ImGui::Button("Add", ImVec2(120, 0))) {
+        if (ImGui::Button("Add", ImVec2(oked::UiPx(120), 0))) {
             const std::string before = t.Write();
             const bool first = t.languages.empty();
             t.AddLanguage(s_newCode, s_newName.empty() ? s_newCode : s_newName);
@@ -706,10 +706,10 @@ void DrawImportConfirm(const EditorState& ed) {
     if (!s_importPlan.warnings.empty())
         ImGui::TextDisabled("%d lines will be skipped (listed in the Console after importing).", (int)s_importPlan.warnings.size());
     ImGui::BeginDisabled(!s_importPlan.Changes());
-    if (ImGui::Button("Import", ImVec2(120, 0))) { ApplyImport(ed); ImGui::CloseCurrentPopup(); }
+    if (ImGui::Button("Import", ImVec2(oked::UiPx(120), 0))) { ApplyImport(ed); ImGui::CloseCurrentPopup(); }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    if (ImGui::Button("Cancel", ImVec2(oked::UiPx(120), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         ConsoleLog("Localization: import of " + s_importPath + " cancelled");
         ImGui::CloseCurrentPopup();
     }
@@ -860,7 +860,7 @@ void DrawLocalizationWindow(EditorState& ed) {
     // Search and filter.
     SearchField("##locsearch", s_search, sizeof(s_search), "Search keys and text", 260.0f);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(210.0f);
+    ImGui::SetNextItemWidth(UiPx(210.0f));
     if (ImGui::BeginCombo("##locfilter", FilterLabel().c_str())) {
         if (ImGui::Selectable("Every key", s_filter == LocWindowFilter::All)) s_filter = LocWindowFilter::All;
         for (const LocLanguage& l : t.languages) {
@@ -1002,7 +1002,7 @@ bool LocKeyInput(EditorState& ed, const char* label, std::string& key) {
     if (ImGui::BeginPopup("##keypick")) {
         static char find[96] = "";
         if (ImGui::IsWindowAppearing()) { find[0] = 0; ImGui::SetKeyboardFocusHere(); }
-        ImGui::SetNextItemWidth(320.0f);
+        ImGui::SetNextItemWidth(UiPx(320.0f));
         ImGui::InputTextWithHint("##find", "Search", find, sizeof(find));
         const std::string needle = Lower(find), def = t.DefaultLanguage();
         ImGui::BeginChild("##keys", ImVec2(420.0f, 260.0f));
@@ -1016,7 +1016,7 @@ bool LocKeyInput(EditorState& ed, const char* label, std::string& key) {
                 changed = true;
                 ImGui::CloseCurrentPopup();
             }
-            if (txt) { ImGui::SameLine(190.0f); ImGui::TextDisabled("%s", ToCell(*txt).c_str()); }
+            if (txt) { ImGui::SameLine(oked::UiPx(190.0f)); ImGui::TextDisabled("%s", ToCell(*txt).c_str()); }
         }
         if (t.Size() == 0) ImGui::TextDisabled("The string table is empty (View > Editors & Tools > Localization).");
         ImGui::EndChild();

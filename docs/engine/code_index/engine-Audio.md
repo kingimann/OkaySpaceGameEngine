@@ -2,7 +2,7 @@
 
 # Code index: engine-Audio
 
-Back to the [code index](../code_index.md). 12 headers, 36 names.
+Back to the [code index](../code_index.md). 13 headers, 48 names.
 
 ## `engine/include/okay/Audio/AudioByteSource.hpp`
 
@@ -38,6 +38,21 @@ Back to the [code index](../code_index.md). 12 headers, 36 names.
 
 - `FlacAudio` struct, line 17: Decoded FLAC audio: interleaved float samples (the integer sample divided by
 - `FlacStream` class, line 42: The same decoder as DecodeFlac, pulling bytes from an AudioByteSource so a
+
+## `engine/include/okay/Audio/MixerMath.hpp`
+
+- `Attenuation` function, line 23: Distance fade [0..1] at 'dist' for a source with this range and rolloff (AudioRolloff: 0 Linear, 1 Inverse,
+- `PanGains` function, line 46: Left/right gains for a pan in [-1, 1]. The centre is 1 on both sides.
+- `MotionVelocity` function, line 53: Velocity from two positions 'dt' seconds apart; zero for no time or a jump faster than 0.9 x the speed of sound.
+- `DuckStep` function, line 63: The Music group's duck multiplier after one buffer of 'dt' seconds: toward 'target' over 'attack' seconds when
+- `FrameAt` function, line 72: The two channels of interleaved samples 's' ('channels' 1 or 2 and more; only the first two are read) at a
+- `LowPassCoefficient` function, line 105: The one-pole low-pass coefficient for a cutoff (at least 10 Hz) at 'outRate'.
+- `OnePole` function, line 111: Runs the one-pole low-pass y += a (x - y) over 'buf' in place; 'y' is the state carried between buffers.
+- `OcclusionFollow` function, line 119: The occlusion amount followed toward 1 (blocked) or 0 (clear) with a 50 ms time constant over 'dt' seconds.
+- `FadeTowards` function, line 126: One sample's step of a fade toward 'target' by 'step'.
+- `MasterOut` function, line 133: The master gain on 'n' interleaved stereo samples: scaled, the loudest of each channel into peak[0] and peak[1]
+- `GroupName` function, line 143: The group names, in AudioGroup order.
+- `GroupFromName` function, line 149: "music", "SFX", ... (any case, ASCII) -> the group's number; -1 when the name is unknown.
 
 ## `engine/include/okay/Audio/Mp3Decoder.hpp`
 

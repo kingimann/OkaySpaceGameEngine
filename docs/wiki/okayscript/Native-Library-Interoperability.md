@@ -727,6 +727,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `export_list` | an `export "C"` list (round E8): a method through a pointer and by value, slices read and written, `ref` parameters |
 | `grid_path_compare` | the port of the engine's 2D grid pathfinding (A*, line test, smoothing): slices of structs (`GridCell`) both ways; the export list in its own file (`grid_path_c.okay`) so a windows-x64 program can import the port (design note 80) |
 | `json_compare` | the port of the engine's JSON reader and writer: a recursive value (structs holding lists of themselves) dumped with every number's bits; the repository's JSON files as inputs; `to_chars`' shortest number text (design note 87) |
+| `mixer_math_compare` | the port of the audio mixer's arithmetic (`Audio/MixerMath.hpp`): `ref` float and `double` parameters, float slices written in place, a `Vec3` returned by value; where glibc's `logf`/`expf` rounding decides, compared with the correctly rounded value (design note 83) |
 | `navmesh_compare` | the port of the engine's navmesh queries: the C++ mesh's own arrays (structs holding a fixed array, `int[4]`) read as slices, a 132-byte struct by value, results written into two slices (design note 80); a kept mesh behind a `uint64_t` handle (an OkayScript struct of lists on the `okay.mem` heap, made by `create`, ended by `destroy`), its `Finalize`, paths, nearest polygons and raycasts (design note 81) |
 | `data_asset_compare` | the port of the engine's data assets (`.okaydata`): an asset behind a `uint64_t` handle, values with 0 bytes, numbers read as C's strtod reads them (design note 90) |
 | `import_settings_compare` | the port of the engine's asset kinds and import settings: lists of texts both ways as "<length>:<bytes>" items, a whole settings block compared as one report (every field, floats by their bits, the kept unknown keys, notes) (design note 90) |
@@ -734,6 +735,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `panic_in_host` | a panic inside an object: message, position, exit code 70 |
 | `perception_compare` | the port of the engine's sight and hearing check: structs with `bool` fields passed and returned by value; where the C library's `acosf` rounding decides, compared with a correctly rounded acos (design note 80) |
 | `save_text_compare` | the port of the engine's save-file text: a store of typed values behind a `uint64_t` handle, texts with any bytes (0 bytes included) both ways, the refusal message of a damaged file returned through a buffer (design note 90) |
+| `spatial_fx_compare` | the port of the engine's distance, motion and room effects: a reverb (an OkayScript struct holding a `List<float>` and fixed arrays) behind a `uint64_t` handle, driven sample by sample and a block at a time; 16-byte structs by value both ways (design note 83) |
 | `text_util_compare` | the port of the engine's text helpers, path checks and StringId hash: texts of any bytes in, texts and lists of texts out through a caller's buffer (each piece with a 4-byte length; asked again with more room when it is too small); the first compare that reads repository files (`ReadRepoFile`, `OKAY_INTEROP_ROOT`; design note 86) |
 | `strtod_prefix` | okay.text's ReadF64Prefix against the C library's strtod: the value's bits, the bytes used and ERANGE on decimal, hexadecimal, inf and nan texts (design note 94) |
 | `shared_runtime` | two systems built with `--shared-runtime` and one `--emit runtime` object: blocks freed by the other system both ways, one heap count, a direct call through `import` |
@@ -746,6 +748,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `typed_errors` | errors caught inside exports and returned as values |
 | `varargs` | calls of a C function with `...` and the promotions |
 | `vec3_compare` | the port of the engine's `Vec3`, 23 functions compared on 100,000 inputs |
+| `wav_compare` | the port of the engine's WAV decoder: a byte slice in, a 32-byte `Limits` struct by value, samples and warning codes written into caller slices (a first call with no room asks for the sizes), error texts copied out (design note 83) |
 
 `bash okayscript/native/tests/interop_windows.sh` links the Windows objects with MinGW and checks the resulting
 programs' structure; running them on Windows is the `okaycodegen-run` workflow's job.

@@ -139,7 +139,7 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
     endif()
     # Build Settings > Android (editor/AndroidBuildPage.cpp, editor/AndroidBuild.cpp over platform/android): no SDK, then a stand-in SDK.
     if(TARGET okay::engine)
-        okayui_port_test(okayui_port_android ../editor/AndroidBuildPage.cpp ../editor/AndroidBuild.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+        okayui_port_test(okayui_port_android ../editor/AndroidBuildPage.cpp ../editor/AndroidBuild.cpp ../editor/EditorWidgets.cpp ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp)   # EditorWidgets: oked::UiPx
         target_include_directories(test_okayui_port_android PRIVATE ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/engine/include)
         target_link_libraries(test_okayui_port_android PRIVATE okay::engine)
     endif()
@@ -153,7 +153,7 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
     # The editor's AI chat (editor/AutomationPanel.cpp: Connect to Claude > AI Agent) against a fake streaming Messages API: a question, a
     # follow-up with a code block, Allow on a change, the Settings page (docs/editor/ai_assistant.md). OKAY_AI_CHAT_SHOTS=<folder> saves pictures.
     if(TARGET okay::engine AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT OKAY_IOS)   # okay_editor_core: made after this folder (the root CMakeLists.txt)
-        okayui_port_test(okayui_port_ai_chat ../editor/AutomationPanel.cpp)
+        okayui_port_test(okayui_port_ai_chat ../editor/AutomationPanel.cpp ../editor/EditorWidgets.cpp)   # EditorWidgets: oked::UiPx
         target_include_directories(test_okayui_port_ai_chat PRIVATE ${CMAKE_SOURCE_DIR}/engine/include ${CMAKE_SOURCE_DIR}/tools/okay-cli)
         target_link_libraries(test_okayui_port_ai_chat PRIVATE okay_editor_core okay::engine okayscript::lang)
         set_tests_properties(okayui_port_ai_chat PROPERTIES TIMEOUT 120)

@@ -7,8 +7,8 @@
 //   - Label placement: the selected object's name, camera / light names and gizmo hints
 //     are placed so they do not sit on each other, and fade when the view is crowded; the
 //     selected object's name sits just above the object, clear of the gizmo's handles
-//   - Density metrics: Compact / Comfortable spacing for the Inspector, and the width the
-//     value column gets at the Inspector's narrow widths
+//   - The editor's spacing (one 4 px scale, UI round 5) and the Inspector's: row heights, gaps, tab strips, and the
+//     label / value columns at every width
 //   - Toolbar planning: icons only or icons + text, and what moves into the "..." menu; a search box that takes its own row
 //   - Maximize: Shift+Space keeps the layout to come back to
 //   - The view preferences those features save in okay_settings.txt
@@ -286,37 +286,99 @@ inline float CrowdFade(int count, float areaPx) {
     return 0.35f + 0.65f * (perLabel - tight) / (roomy - tight);
 }
 
-// ---- Density (Inspector spacing) ---------------------------------------------------------------
+// ---- The editor's spacing (one roomy look; UI round 5) ------------------------------------------------------------------------
+// Owner, 2026-12-06: "it's not cramped, it's spaced out and easy to use ... everything should blend in and be seamless", then "remove
+// compact and comfortable": one look, no Density choice. Every gap is a step of one spacing scale, 4 px at 100% (4, 8, 12, 16 ...), times
+// the UI scale, in whole pixels. Written by us from the general 4-pixel-grid rule (docs/ui/okayui_design.md); no numbers were taken from
+// another editor. (Old settings files may still hold a "density" line: ViewPrefs reads it and ignores it.)
 
-enum class Density { Compact = 0, Comfortable = 1 };
-inline int ClampDensity(int d) { return d <= 0 ? 0 : 1; }
-inline const char* DensityName(int d) { return d <= 0 ? "Compact" : "Comfortable"; }
+/// `steps` steps of the spacing scale (4 px each at 100%) at UI scale `scale`, in whole pixels; a bad scale counts as 1.
+inline float SpaceStep(int steps, float scale) {
+    if (steps <= 0) return 0.0f;
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    return std::max(1.0f, std::round(4.0f * (float)steps * scale));
+}
+/// The vertical padding that makes a row `rowSteps` steps tall around one line of text `textHeight` high, never under `minSteps` steps.
+inline float RowPadY(int rowSteps, float scale, float textHeight, int minSteps = 1) {
+    if (!(textHeight > 0.0f) || !std::isfinite(textHeight)) textHeight = 0.0f;
+    return std::max(SpaceStep(minSteps, scale), std::ceil((SpaceStep(rowSteps, scale) - textHeight) * 0.5f));
+}
+
+/// The editor's spacing everywhere (the frame's padding, the gaps in every panel, the tab strips, the lists, the toolbars).
+struct EditorSpacing {
+    Pt framePadding;          // inside a field or button: rows are 32 px at 100%
+    float rowHeight = 0;      // text + 2 x framePadding.y
+    float themeSpacing = 0;   // OkayUI's spacing factor (its item gaps 9 x 8 times this, set at every window's start): 1.25 x the UI scale
+    float windowPadding = 0;  // inside a panel, round its content: 16 px
+    Pt tabPadding;            // a dock tab: the text's inset left and right (after the panel icon), and its vertical padding (the strip's height)
+    float tabStripHeight = 0; // the tab strip: 40 px
+    float tabGap = 0;         // between two tabs
+    float tabInset = 0;       // before the first tab
+    float tabTopGap = 0;      // strip above the tabs (the chosen tab runs from there into its panel)
+    float tabIconInset = 0;   // the panel icon's left edge in a tab
+    float tabIconGap = 0;     // between the icon and the title
+    float tabRightPad = 0;    // after the title, before the close box
+    float tabCloseWidth = 0;  // the close box (its cross is 7 px; the box is the click target)
+    float listRowPadY = 0;    // a Hierarchy row's padding above and below its name: rows 30 px at 100%
+    float listGap = 0;        // between list rows (they sit close, each one tall)
+    float indent = 0;         // one level of a tree (16 px at 100%)
+    float toolGap = 0;        // between two segments of a toolbar
+    float toolInner = 0;      // between the buttons inside one segment
+    float sectionGap = 0;     // between groups (a section header and what came before it)
+};
+inline EditorSpacing ComputeEditorSpacing(float scale, float textHeight) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    if (!(textHeight > 0.0f) || !std::isfinite(textHeight)) textHeight = 18.0f * scale;
+    EditorSpacing e;
+    e.framePadding = Pt{SpaceStep(3, scale), RowPadY(8, scale, textHeight)};
+    e.rowHeight = textHeight + 2.0f * e.framePadding.y;
+    e.themeSpacing = 1.25f * scale;
+    e.windowPadding = std::max(SpaceStep(3, scale), std::round(12.0f + 4.0f * scale));   // 16 px at 100%, 18 at 150%: narrow panels keep their room
+    e.tabStripHeight = SpaceStep(10, scale);
+    e.tabPadding = Pt{SpaceStep(4, scale), RowPadY(10, scale, textHeight)};
+    e.tabGap = SpaceStep(1, scale);
+    e.tabInset = SpaceStep(2, scale);
+    e.tabTopGap = SpaceStep(2, scale);
+    e.tabIconInset = SpaceStep(3, scale);
+    e.tabIconGap = SpaceStep(2, scale);
+    e.tabRightPad = SpaceStep(2, scale);
+    e.tabCloseWidth = SpaceStep(6, scale);
+    e.listRowPadY = RowPadY(8, scale, textHeight, 1);
+    e.listGap = std::round(2.0f * scale);
+    e.indent = SpaceStep(4, scale);
+    e.toolGap = SpaceStep(3, scale);
+    e.toolInner = SpaceStep(1, scale);
+    e.sectionGap = SpaceStep(4, scale);
+    return e;
+}
 
 struct InspectorMetrics {
     Pt itemSpacing;        // between rows and between controls on a row
     Pt framePadding;       // inside a field: sets the row height
-    Pt innerSpacing;       // between a control and its label
-    float sectionGap = 0;  // extra space above a component's header
+    Pt innerSpacing;       // between a control and its label, and between the X / Y / Z boxes of a row
+    float sectionGap = 0;  // space above a component's header
     float rowHeight = 0;   // one row, text line + 2 x vertical padding
-    float valueWidth = 0;  // width of the value column; the label goes right of it
-    float labelWidth = 0;  // what is left for the label
+    float valueWidth = 0;  // width of the value column; the label goes left of it
+    float labelWidth = 0;  // the label column
     bool stacked = false;  // too narrow for a value column and a label side by side
 };
 
-/// Spacing and the value / label split for the Inspector. `textHeight` is one line of text (font size x scale),
-/// `uiScale` the editor's UI scale (the metrics are for 100% and scale with it), `contentWidth` the room inside
-/// the panel. At narrow widths (a 440 px panel) the label keeps a readable minimum and the value column gives way.
-inline InspectorMetrics ComputeInspectorMetrics(Density d, float uiScale, float textHeight, float contentWidth) {
+/// Spacing and the label / value split for the Inspector. `textHeight` is one line of text (font size x scale), `uiScale` the editor's
+/// UI scale (the metrics are for 100% and scale with it), `contentWidth` the room inside the panel. Rows are 34 px at 100% with 10 px
+/// between them; the label column is 36% of the width, never under 100 px or over 170 px (times the scale), and the value takes the rest,
+/// so a wide Inspector gives its room to the fields. At narrow widths the label keeps its minimum and the value column gives way.
+inline InspectorMetrics ComputeInspectorMetrics(float uiScale, float textHeight, float contentWidth) {
     InspectorMetrics m;
-    const float s = uiScale > 0.25f ? uiScale : 1.0f;
-    const bool comfy = d == Density::Comfortable;
-    m.itemSpacing  = Pt{(comfy ? 10.0f : 7.0f) * s, (comfy ? 12.0f : 5.0f) * s};
-    m.framePadding = Pt{(comfy ? 9.0f : 6.0f) * s,  (comfy ? 8.0f : 4.0f) * s};
-    m.innerSpacing = Pt{(comfy ? 8.0f : 6.0f) * s,  (comfy ? 6.0f : 4.0f) * s};
-    m.sectionGap   = (comfy ? 10.0f : 3.0f) * s;
+    const float s = uiScale > 0.25f && std::isfinite(uiScale) ? uiScale : 1.0f;
+    m.itemSpacing  = Pt{SpaceStep(2, s), std::round(10.0f * s)};
+    {   // 34 px rows at 100% (the text plus at least one step above and below)
+        const float th = textHeight > 0.0f && std::isfinite(textHeight) ? textHeight : 0.0f;
+        m.framePadding = Pt{SpaceStep(3, s), std::max(SpaceStep(1, s), std::ceil((std::round(34.0f * s) - th) * 0.5f))};
+    }
+    m.innerSpacing = Pt{SpaceStep(2, s), SpaceStep(1, s)};
+    m.sectionGap   = SpaceStep(3, s);
     m.rowHeight    = textHeight + m.framePadding.y * 2;
-    // Label column: wide enough for a typical name ("Rotation", "Angular Drag"), more room when there is more.
-    const float minLabel = 96.0f * s, minValue = 120.0f * s;
+    const float minLabel = std::round(100.0f * s), maxLabel = std::round(170.0f * s), minValue = std::round(120.0f * s);
     const float w = std::max(contentWidth, 1.0f);
     if (w < minLabel + minValue + m.innerSpacing.x) {
         // Too narrow for both side by side: the value takes the whole width and the caller leaves the label out
@@ -325,12 +387,9 @@ inline InspectorMetrics ComputeInspectorMetrics(Density d, float uiScale, float 
         m.valueWidth = w;
         return m;
     }
-    const float frac = comfy ? 0.58f : 0.62f;
-    float value = std::floor(w * frac);
-    value = std::min(value, w - minLabel - m.innerSpacing.x);
-    value = std::max(value, minValue);
-    m.valueWidth = value;
-    m.labelWidth = w - value - m.innerSpacing.x;
+    const float label = std::min(maxLabel, std::max(minLabel, std::floor(w * 0.36f)));
+    m.labelWidth = std::min(label, w - minValue - m.innerSpacing.x);
+    m.valueWidth = w - m.labelWidth - m.innerSpacing.x;
     return m;
 }
 
@@ -414,6 +473,71 @@ inline float DefaultBottomRatio(float dockH, float frameH, float base = 0.22f, f
     return std::min(cap, std::max(base, need));
 }
 
+// ---- Empty states ---------------------------------------------------------------------------------
+// One look for a panel or list with nothing in it (oked::EmptyState, editor/EditorWidgets.cpp; editor UI audit item 10): a title,
+// a hint wrapped to the width and centred line by line, and an optional button under them. These say where the lines break and
+// how far down the block starts; the drawing code only measures text.
+
+/// Break `text` at spaces into lines no wider than `maxW` (`measure(s)`: the drawn width of s). A word wider than `maxW` gets a
+/// line of its own (it is not split). A '\n' in the text always ends a line. Empty text gives no lines.
+template <class Measure>
+inline std::vector<std::string> WrapWords(const std::string& text, float maxW, Measure measure) {
+    std::vector<std::string> out;
+    std::string line;
+    bool any = false;   // something on this line (an empty paragraph still ends a line)
+    std::size_t i = 0;
+    auto flush = [&]() { out.push_back(line); line.clear(); any = false; };
+    while (i <= text.size()) {
+        const std::size_t sp = text.find_first_of(" \n", i);
+        const std::size_t j = sp == std::string::npos ? text.size() : sp;
+        const std::string word = text.substr(i, j - i);
+        if (!word.empty()) {
+            const std::string trial = line.empty() ? word : line + " " + word;
+            if (!line.empty() && measure(trial) > maxW) { flush(); line = word; }
+            else line = trial;
+            any = true;
+        }
+        if (j >= text.size()) break;
+        if (text[j] == '\n') flush();
+        i = j + 1;
+    }
+    if (any || !line.empty()) flush();
+    return out;
+}
+
+/// Where an empty state's block starts, measured down from the top of the area it fills (`availH` high, the block `blockH` high):
+/// a third of the way down, as the Hierarchy's and Inspector's always were, but never so low that the block runs off the bottom,
+/// and never above the top. With `fill` false (a list inside a panel, with more under it) it starts at the top.
+inline float EmptyStateTop(float availH, float blockH, bool fill = true) {
+    if (!fill || !(availH > 0.0f) || !std::isfinite(availH)) return 0.0f;
+    if (!(blockH >= 0.0f) || !std::isfinite(blockH)) blockH = 0.0f;
+    return std::max(0.0f, std::min(availH * 0.34f, availH - blockH));
+}
+
+/// A size written for 100% (`px`), at UI scale `scale` (the display's times Edit > Appearance > UI scale), in whole pixels: a fixed
+/// width or height that grows with the text (editor UI audit item 6). 0 and negative sizes mean "automatic" or "up to the edge less
+/// this" in the UI library and pass through unchanged; a bad scale counts as 1.
+inline float ScalePx(float px, float scale) {
+    if (!(px > 0.0f) || !std::isfinite(px)) return px;
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    return std::max(1.0f, std::round(px * scale));
+}
+
+/// The Animator's state box (editor/AnimatorWindow.cpp): where its second line (the clip) starts, measured down from the box's top,
+/// in screen pixels. `zoom` is the graph's zoom and `titleH` the height of the state's name as drawn (its font size). The box is
+/// 52 graph units high with the name at 7 and the second line at 27, as written for the 100% font; a bigger UI scale makes the name
+/// taller, so the line moves down to stay 1 unit under it (editor UI audit item 12a). The box and where boxes sit are unchanged, so
+/// saved graphs keep their spacing. With the editor's 18 px font at 100% the name ends at 25.9, so the line stays at 27; it moves
+/// only for bigger text, or far zoomed out (the name's size stops shrinking below a zoom of 0.55).
+inline float AnimStateSubLineY(float zoom, float titleH) {
+    if (!(zoom > 0.0f) || !std::isfinite(zoom)) zoom = 1.0f;
+    if (!(titleH >= 0.0f) || !std::isfinite(titleH)) titleH = 0.0f;
+    return std::max(27.0f * zoom, 7.0f * zoom + titleH + 1.0f * zoom);
+}
+
+/// The x of a line `w` wide centred in `availW` (from the area's left); a line wider than the area starts at its left.
+inline float CentredX(float availW, float w) { return std::max(0.0f, (availW - w) * 0.5f); }
+
 // ---- Maximize the viewport ------------------------------------------------------------------------
 
 /// Shift+Space: the Scene fills the editor; pressing it again brings the previous panels back. This holds what
@@ -448,7 +572,6 @@ struct ViewPrefs {
     bool statsLine = true;          // the "3D | 5 objects | 25 FPS" line at the top left
     bool showNames = true;          // names beside the selected object, cameras and lights
     bool toolbarLabels = false;     // Scene view toolbar: icon + text
-    int density = (int)Density::Comfortable;
     int scriptDensity = 1;          // Visual Script + Script editor spacing: 0 Compact, 1 Comfortable, 2 Spacious (ScriptingDensity.hpp)
     bool modelingMirror = true;     // simple Modeling view: edits are mirrored left to right while editing (one switch)
     int modelingRecent[4] = {0, 0, 0, 0};   // simple Modeling view: the last four tools used (stable codes, see ModelingEasy.hpp)
@@ -466,7 +589,7 @@ struct ViewPrefs {
         if (k == "statsline")          { statsLine = v != 0; return true; }
         if (k == "shownames")          { showNames = v != 0; return true; }
         if (k == "toolbarlabels")      { toolbarLabels = v != 0; return true; }
-        if (k == "density")            { density = ClampDensity(v); return true; }
+        if (k == "density")            return true;   // old settings files: the Density choice is gone (one look); read and ignored
         if (k == "scriptdensity")      { scriptDensity = v <= 0 ? 0 : (v >= 2 ? 2 : v); return true; }
         if (k == "modelingmirror")     { modelingMirror = v != 0; return true; }
         if (k.size() == 15 && k.compare(0, 14, "modelingrecent") == 0 && k[14] >= '0' && k[14] <= '3') { modelingRecent[k[14] - '0'] = v < 0 ? 0 : v; return true; }
@@ -487,7 +610,6 @@ struct ViewPrefs {
           << "statsline " << (statsLine ? 1 : 0) << "\n"
           << "shownames " << (showNames ? 1 : 0) << "\n"
           << "toolbarlabels " << (toolbarLabels ? 1 : 0) << "\n"
-          << "density " << density << "\n"
           << "scriptdensity " << scriptDensity << "\n"
           << "modelingmirror " << (modelingMirror ? 1 : 0) << "\n"
           << "modelingrecent0 " << modelingRecent[0] << "\nmodelingrecent1 " << modelingRecent[1] << "\nmodelingrecent2 " << modelingRecent[2] << "\nmodelingrecent3 " << modelingRecent[3] << "\n"

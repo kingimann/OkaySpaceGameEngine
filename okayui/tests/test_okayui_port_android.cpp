@@ -14,8 +14,9 @@
 #include <string>
 #include <unistd.h>
 
-namespace oked {   // what ConsolePanel.cpp gives the editor; the page's log goes here
+namespace oked {   // what ConsolePanel.cpp and main.cpp give the editor; the page's log goes here
 int g_consoleLines = 0;
+float g_uiScaleAll = 1.0f;   // the UI scale main.cpp keeps (oked::UiPx in editor/EditorWidgets.cpp); 100% here
 void ConsoleLog(const std::string&, int) { ++g_consoleLines; }
 }
 

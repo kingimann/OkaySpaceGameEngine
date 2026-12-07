@@ -20,7 +20,9 @@
 // animation_compare does, the C++ here calls okay.math's own atan2, cos and sin (physics_world_compare.okay exports them):
 // then every float operation is the same on both sides. With -DOKAY_TEST_LIBM the C++ keeps the C library's (the test
 // then shows how soon worlds part; it is not a test of the port).
-// With OKAY_INTEROP_TIMING=1 it also times both sides. Our own code.
+// Each random value is drawn in its own statement (or a braced initialiser, or ?:): C++ leaves the order of function
+// arguments and operands open, and GCC picks differently on arm64 and x86-64. With OKAY_INTEROP_TIMING=1 it also
+// times both sides. Our own code.
 #include "c_abi.hpp"
 
 #include <algorithm>
@@ -367,9 +369,9 @@ Shape BodyShape(InputRandom& r, uint64_t& handle) {
     switch (r.Below(6)) {
     case 0: s = Shape::Sphere(RandIn(r, 0.1f, 0.7f)); break;
     case 1: s = Shape::Box(RV(r, 0.08f, 0.7f)); break;
-    case 2: s = Shape::Capsule(RandIn(r, 0.08f, 0.45f), RandIn(r, 0.05f, 0.6f)); break;
-    case 3: s = Shape::Cylinder(RandIn(r, 0.1f, 0.6f), RandIn(r, 0.05f, 0.6f)); break;
-    case 4: s = Shape::Cone(RandIn(r, 0.1f, 0.6f), RandIn(r, 0.1f, 0.6f)); break;
+    case 2: { const float rad = RandIn(r, 0.08f, 0.45f); const float half = RandIn(r, 0.05f, 0.6f); s = Shape::Capsule(rad, half); break; }
+    case 3: { const float rad = RandIn(r, 0.1f, 0.6f); const float half = RandIn(r, 0.05f, 0.6f); s = Shape::Cylinder(rad, half); break; }
+    case 4: { const float rad = RandIn(r, 0.1f, 0.6f); const float half = RandIn(r, 0.1f, 0.6f); s = Shape::Cone(rad, half); break; }
     default: {
         std::vector<V3> pts;
         for (int i = 0, n = 6 + int(r.Below(16)); i < n; ++i) pts.push_back(RV(r, -0.6f, 0.6f));
@@ -419,7 +421,10 @@ BodyId AddBody(Pair& p, InputRandom& r, bool& same, int i) {
     d.type = kind == 0 ? BodyType::Static : (kind == 1 ? BodyType::Kinematic : BodyType::Dynamic);
     d.position = V3{RandIn(r, -3, 3), RandIn(r, 0.2f, 5.0f), RandIn(r, -3, 3)};
     d.rotation = RQ(r);
-    if (Chance(r, 2)) d.linearVelocity = RV(r, -3, 3) * (Chance(r, 8) ? 15.0f : 1.0f);
+    if (Chance(r, 2)) {
+        const V3 v = RV(r, -3, 3);
+        d.linearVelocity = v * (Chance(r, 8) ? 15.0f : 1.0f);
+    }
     if (Chance(r, 3)) d.angularVelocity = RV(r, -4, 4);
     if (Chance(r, 4)) d.linearDamping = RandIn(r, 0, 1);
     if (Chance(r, 4)) d.angularDamping = RandIn(r, 0, 2);

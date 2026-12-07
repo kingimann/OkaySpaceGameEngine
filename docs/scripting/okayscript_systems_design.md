@@ -7521,8 +7521,8 @@ impulses, velocities, teleports, wake and sleep, type and mass changes, bodies, 
 joint edits, materials, sensors, locks, Advance with a frame time). After every step every body slot, every joint slot
 (impulses, force, torque, broken), every contact pair (points, impulses, materials, flags), the events and the counts
 must be the same bits, and now and then the joint angles and interpolated poses. Result: 400 worlds, 60,074 steps,
-9,905 actions, 969,624 body states, 250,626 joint states (62,199 broken), 926,048 contact pairs, 670,887 points
-(500,004 warm-started), 22,123 events, 558,667 islands: 0 differences. Run as linux-x64 objects (default level and
+9,905 actions, 969,624 body states, 250,626 joint states (62,409 broken), 946,024 contact pairs, 695,916 points
+(513,897 warm-started), 22,907 events, 551,793 islands: 0 differences. Run as linux-x64 objects (default level and
 `--release`), as a shared library and as windows-x64 code through the stand-ins. Not run: a real Windows or ARM64 machine.
 
 **atan2, cos and sin.** The first run computed the C++'s atan2 in double and rounded once: 395 of 400 worlds were the
@@ -7534,7 +7534,8 @@ cos and sin (`physics_world_compare.okay` exports them); then every float operat
 run before any joint, so part 1's "decided nothing" held only for the shape tests' inputs): so a
 switch to the port must move the engine's C++ to okay.math's functions too, or accept that the two are only alike.
 
-**Planted bugs.** 12 one-line changes to the port, each run against the 400 worlds: 7 caught (the block solver's
+**Planted bugs.** 12 one-line changes to the port, each run against the 400 worlds (the first input set, before each
+random value got its own statement): 7 caught (the block solver's
 regularisation, the warm-start match `<` made `<=`, the bullet margin, the angular correction cap, the sleep time `>=`
 made `>`, the moved-flag reset, the cone's smallest span: 1 to 346 worlds part). The 5 missed all move an exact float
 equality that random worlds do not reach: a closing speed exactly at the restitution threshold, an angle exactly pi in
@@ -7543,8 +7544,8 @@ and a drive with exactly zero stiffness and zero damping (the test gives a zero 
 never a zero damping with it).
 
 **Speed** (120 steps of a scene, one call per step through the C boundary, a loaded 4-core machine): a pile of 100
-bodies 6.9x the C++'s time, 250 bodies 8.1x, a chain of 60 ball joints 7.5x at the default level; with `--release`
-5.6x, 5.8x and 3.7x. Slower than part 1's kernels because the port copies: two solver bodies out of their list and
+bodies 6.9-8.1x the C++'s time, 250 bodies 8.1-9.8x, a chain of 60 ball joints 6.1-7.5x at the default level; with
+`--release` 5.4-5.6x, 4.4-5.8x and 2.5-3.7x (two runs each; the machine was shared with other builds). Slower than part 1's kernels because the port copies: two solver bodies out of their list and
 back for every contact and joint in every iteration (gap 2), a 1.6 KB JointSolver read through a `ref` but its rows
 copied, whole contact pairs (336 bytes) copied in and out of the narrow phase. Until the language closes gap 2 the port
 is a proof of the same results, not a replacement.

@@ -31,6 +31,8 @@ struct ProgramInfo {
     std::vector<oshader::TextureSlot> textures;  ///< sampler "s_<name>" at texture stage i
     bool writesColor = true;
     bool hasSurface = false, surfaceUnlit = false, surfaceWritesAlpha = false;
+    bool isCompute = false;                      ///< a compute program (its container is ProgramBinaries::compute)
+    std::vector<oshader::ProgramBuffer> buffers; ///< a compute program's buffers (their stages)
 };
 
 struct ProgramBinaries {
@@ -38,6 +40,7 @@ struct ProgramBinaries {
     std::string error;                     ///< first problem ("file:line:col: error: ..." for a source error)
     ShaderTarget target = ShaderTarget::Glsl;
     std::vector<std::uint8_t> vertex, fragment;   ///< bgfx shader containers (WriteShaderBinary)
+    std::vector<std::uint8_t> compute;            ///< a compute program's one container (vertex and fragment stay empty)
     ProgramInfo info;
     bool fromCache = false;                ///< filled from ShaderCache without compiling
 };
@@ -48,7 +51,7 @@ struct ProgramBinaries {
 bool CanCompileTarget(ShaderTarget target, std::string* why = nullptr);
 
 /// One HLSL stage (CompiledProgram's hlsl text) to Shader Model 5 bytecode with D3DCompile, entry point "main",
-/// profile vs_5_0 / ps_5_0. False with `error` set on failure, and always false off Windows desktop.
+/// profile vs_5_0 / ps_5_0 / cs_5_0. False with `error` set on failure, and always false off Windows desktop.
 bool CompileHlsl(const std::string& hlsl, oshader::Stage stage, std::vector<std::uint8_t>& out, std::string& error);
 
 /// Compile and wrap both stages. `file` names the source in error messages.
@@ -81,6 +84,8 @@ ShaderLanguage LanguageOf(ShaderTarget t);
 /// A ProgramDesc holding the two built containers (ProgramDesc::binaries) and every uniform they read (UniformsOf), what
 /// Device::CreateProgram takes.
 ProgramDesc ToProgramDesc(const ProgramBinaries& b);
+/// The same for a compute program: what Device::CreateComputeProgram takes.
+ComputeProgramDesc ToComputeProgramDesc(const ProgramBinaries& b);
 /// Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
 /// shader cache holds them. `why` says what is missing. The capability check: a backend that is false here is not offered.
 bool BackendShadersAvailable(Backend b, bool inCache, std::string* why = nullptr);

@@ -55,6 +55,9 @@ then this file gets updated. Keep this file short and true.
     features continue, but every change to the OkayScript compiler, OkayCodegen or `okayscript/okay` runs the benchmark
     check, and a slower result than its stored baseline fails it; if a benchmark falls out of the target, features stop
     again until it is back. Parts still outside the target (okay.math, about 6x of the C library) are worked on alongside.
+    **Renderer exception** (owner, 2026-12-06: "Forget about speed. We can fix that after"): OkayRenderer's remaining
+    gap to the old GL renderer (water, particles, sky_fog on llvmpipe) does not block renderer features; it is listed
+    and fixed later, with any slowdown that new renderer features cause.
 3. **Explain plainly.** Short, simple sentences. Say what you did, what it means and what is left. No jargon
    without a word of explanation.
 4. **Be honest.** Say exactly what was run and what was not. Say "unverified" when it is. Never call something

@@ -1,0 +1,21 @@
+// OkayRenderer: the integrated froxel grid (volfog.okayshader MODE 1) copied into a picture the apply pass samples: one
+// instance per cell, each a one-texel quad at the cell's place in the atlas (the depth slices side by side in tiles), its
+// colour the cell's (light, transmittance). The cells come as per-instance data straight from the compute buffer, so the
+// grid never goes through the CPU. Our own code.
+shader "Okay/VolumetricFogAtlas";
+program;
+
+attribute vec2 a_position;    // the full-screen quad's corners (-1..1): a texel's corners here
+attribute vec4 i_data0;       // (L rgb, T)
+attribute vec4 i_data1;       // (atlas x, atlas y, 0, 0) in texels
+varying vec4 v_cell;
+uniform vec4 u_vfAtlas;       // xy the atlas size in texels
+
+vertex {
+    v_cell = i_data0;
+    vec2 px = i_data1.xy + (a_position * 0.5 + 0.5);
+    clip = vec4(px / u_vfAtlas.xy * 2.0 - 1.0, 0.0, 1.0);
+}
+fragment {
+    color = v_cell;
+}

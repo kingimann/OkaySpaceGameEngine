@@ -12,6 +12,7 @@
 // The pulse calls sin, correctly rounded on both sides here (below).
 // With OKAY_INTEROP_TIMING=1 it also times both sides. Our own code.
 #include "c_abi.hpp"
+#include "compare_util.hpp"
 
 #include "../../../engine/src/UI/FocusGraph.cpp"
 #include "okay/UI/UIFocus.hpp"
@@ -24,24 +25,13 @@
 #include <chrono>
 #include <cmath>
 
-// The engine's code below calls the C library's float sinf and cosf, which glibc rounds to within one unit but not
-// always correctly (about 1 call in 80 for these angles differs from the correctly rounded result); the port calls
-// okay.math's, which are correctly rounded. So that the check stays bit for bit, the C++ is compiled here with sin and
-// cos of a float computed in double and rounded once (the same result as okay.math's on 2,000,000 probed angles), on
-// every platform. The engine itself keeps the C library's.
-namespace std {
-inline float OkayTestSin(float x) { return float(std::sin(double(x))); }
-inline float OkayTestCos(float x) { return float(std::cos(double(x))); }
-inline double OkayTestSin(double x) { return std::sin(x); }
-inline double OkayTestCos(double x) { return std::cos(x); }
-}  // namespace std
-#define sin OkayTestSin
-#define cos OkayTestCos
+// sin and cos correctly rounded (compare_util.hpp)
+#define sin OkayRoundedSin
+#define cos OkayRoundedCos
 #include "../../../engine/src/UI/UIFocus.cpp"
 #undef sin
 #undef cos
 
-#include "compare_util.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -108,16 +98,8 @@ const float kNaN = std::numeric_limits<float>::quiet_NaN();
 const float kInf = std::numeric_limits<float>::infinity();
 
 int g_bad = 0;
-bool SameI(long long a, long long b, const char* what, int i) {
-    if (SameIntShown(a, b, what, i)) return true;
-    ++g_bad;
-    return false;
-}
-bool SameF(float a, float b, const char* what, int i) {
-    if (SameFloat(a, b, what, i, true)) return true;   // or both a NaN (its sign is not the source's choice)
-    ++g_bad;
-    return false;
-}
+bool SameI(long long a, long long b, const char* what, int i) { return SameIntCounted(a, b, what, i, g_bad); }
+bool SameF(float a, float b, const char* what, int i) { return SameFloatCounted(a, b, what, i, g_bad); }
 
 // A coordinate on a coarse grid (so centres and edges tie) or anywhere.
 float Coord(float lo, float hi) {

@@ -61,21 +61,10 @@ namespace {
 
 InputRandom rnd(0x1A7E5C0FFEE0B0A7ULL);
 int g_bad = 0;
-bool SameI(long long a, long long b, const char* what, int i) {
-    if (SameIntShown(a, b, what, i)) return true;
-    ++g_bad;
-    return false;
-}
-bool SameF(float a, float b, const char* what, int i) {
-    if (SameFloat(a, b, what, i, true)) return true;
-    ++g_bad;
-    return false;
-}
-int RI(int lo, int hi) { return lo + int(rnd.Below(uint32_t(hi - lo + 1))); }
-float RF(float lo, float hi) {
-    if (rnd.Below(3) == 0) return float(RI(int(lo), int(hi)));
-    return RandIn(rnd, lo, hi);
-}
+bool SameI(long long a, long long b, const char* what, int i) { return SameIntCounted(a, b, what, i, g_bad); }
+bool SameF(float a, float b, const char* what, int i) { return SameFloatCounted(a, b, what, i, g_bad); }
+int RI(int lo, int hi) { return RandInt(rnd, lo, hi); }
+float RF(float lo, float hi) { return RandPixel(rnd, lo, hi); }
 
 long long g_picks = 0, g_hits = 0, g_near = 0, g_equipHits = 0, g_chestHits = 0, g_buttons = 0, g_rowsHit = 0;
 

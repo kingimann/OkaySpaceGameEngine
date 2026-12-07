@@ -10,6 +10,7 @@
 // are compared on their own too. The C++ is compiled with correctly rounded sinf and cosf (below).
 // With OKAY_INTEROP_TIMING=1 it also times both sides. Our own code.
 #include "c_abi.hpp"
+#include "compare_util.hpp"
 
 #include "okay/Components/UIElement.hpp"
 #include "okay/Components/UIFrame.hpp"
@@ -35,19 +36,9 @@ bool TestRect(TestGO* go, float sw, float sh, Vec2& o, Vec2& sz);
 TestGO* TestParent(TestGO* go);
 } // namespace okay
 
-// The engine's code below calls the C library's float sinf and cosf, which glibc rounds to within one unit but not
-// always correctly (about 1 call in 80 for these angles differs from the correctly rounded result); the port calls
-// okay.math's, which are correctly rounded. So that the check stays bit for bit, the C++ is compiled here with sin and
-// cos of a float computed in double and rounded once (the same result as okay.math's on 2,000,000 probed angles), on
-// every platform. The engine itself keeps the C library's.
-namespace std {
-inline float OkayTestSin(float x) { return float(std::sin(double(x))); }
-inline float OkayTestCos(float x) { return float(std::cos(double(x))); }
-inline double OkayTestSin(double x) { return std::sin(x); }
-inline double OkayTestCos(double x) { return std::cos(x); }
-}  // namespace std
-#define sin OkayTestSin
-#define cos OkayTestCos
+// sin and cos correctly rounded (compare_util.hpp)
+#define sin OkayRoundedSin
+#define cos OkayRoundedCos
 #define GameObject TestGO
 #define GetUIScreenRect TestRect
 #define OwningUIParent TestParent
@@ -58,7 +49,6 @@ inline double OkayTestCos(double x) { return std::cos(x); }
 #undef sin
 #undef cos
 
-#include "compare_util.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -119,16 +109,8 @@ const float kNaN = std::numeric_limits<float>::quiet_NaN();
 const float kInf = std::numeric_limits<float>::infinity();
 int g_bad = 0;
 
-bool SameF(float a, float b, const char* what, int i) {
-    if (SameFloat(a, b, what, i, true)) return true;
-    ++g_bad;
-    return false;
-}
-bool SameI(long long a, long long b, const char* what, int i) {
-    if (SameIntShown(a, b, what, i)) return true;
-    ++g_bad;
-    return false;
-}
+bool SameI(long long a, long long b, const char* what, int i) { return SameIntCounted(a, b, what, i, g_bad); }
+bool SameF(float a, float b, const char* what, int i) { return SameFloatCounted(a, b, what, i, g_bad); }
 bool SameAff(const UIFrameAffine& a, const UIFrameAffine& b, const char* what, int i) {
     bool ok = SameF(a.a, b.a, what, i);
     ok = SameF(a.b, b.b, what, i) && ok;

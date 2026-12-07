@@ -13,6 +13,7 @@
 // are not part of the batching); turned copies call sin and cos, correctly rounded on both sides here (below).
 // With OKAY_INTEROP_TIMING=1 it also times both sides. Our own code.
 #include "c_abi.hpp"
+#include "compare_util.hpp"
 
 #include "okay/UI/UIBatcher.hpp"
 #include "okay/Graphics/TtfFont.hpp"
@@ -21,24 +22,13 @@
 #include <cmath>
 #include <cstring>
 
-// The engine's code below calls the C library's float sinf and cosf, which glibc rounds to within one unit but not
-// always correctly (about 1 call in 80 for these angles differs from the correctly rounded result); the port calls
-// okay.math's, which are correctly rounded. So that the check stays bit for bit, the C++ is compiled here with sin and
-// cos of a float computed in double and rounded once (the same result as okay.math's on 2,000,000 probed angles), on
-// every platform. The engine itself keeps the C library's.
-namespace std {
-inline float OkayTestSin(float x) { return float(std::sin(double(x))); }
-inline float OkayTestCos(float x) { return float(std::cos(double(x))); }
-inline double OkayTestSin(double x) { return std::sin(x); }
-inline double OkayTestCos(double x) { return std::cos(x); }
-}  // namespace std
-#define sin OkayTestSin
-#define cos OkayTestCos
+// sin and cos correctly rounded (compare_util.hpp)
+#define sin OkayRoundedSin
+#define cos OkayRoundedCos
 #include "../../../engine/src/UI/UIBatcher.cpp"
 #undef sin
 #undef cos
 
-#include "compare_util.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -239,22 +229,11 @@ InputRandom rnd(0xBA7C4E5D0011A2F3ULL);
 const float kNaN = std::numeric_limits<float>::quiet_NaN();
 int g_bad = 0;
 
-bool SameI(long long a, long long b, const char* what, int i) {
-    if (SameIntShown(a, b, what, i)) return true;
-    ++g_bad;
-    return false;
-}
-bool SameF(float a, float b, const char* what, int i) {
-    if (SameFloat(a, b, what, i, true)) return true;
-    ++g_bad;
-    return false;
-}
+bool SameI(long long a, long long b, const char* what, int i) { return SameIntCounted(a, b, what, i, g_bad); }
+bool SameF(float a, float b, const char* what, int i) { return SameFloatCounted(a, b, what, i, g_bad); }
 
-int RI(int lo, int hi) { return lo + int(rnd.Below(uint32_t(hi - lo + 1))); }
-float RF(float lo, float hi) {
-    if (rnd.Below(3) == 0) return float(RI(int(lo), int(hi)));   // whole numbers too: pixel-exact edges
-    return RandIn(rnd, lo, hi);
-}
+int RI(int lo, int hi) { return RandInt(rnd, lo, hi); }
+float RF(float lo, float hi) { return RandPixel(rnd, lo, hi); }
 Rect RRect() {
     Rect r;
     r.x = RI(-40, 500);

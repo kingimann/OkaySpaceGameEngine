@@ -1,0 +1,4 @@
+worlds: 400 compared, 0 differ
+steps: 60074, actions between steps: 9905
+compared after every step: bodies 969624 (asleep 34489), joints 250626 (broken 62199), contact pairs 926048 (touching 286376), points 670887 (warm-started 500004), events 22123, islands 558667
+identical

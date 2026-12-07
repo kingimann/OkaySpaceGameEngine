@@ -970,7 +970,9 @@ variable, a field or item of one, a slice's item, or a call with a `ref` result 
 `map.At(key)`). Changing x changes the place. Like a `match` name, x points into its variable: after that variable is
 changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees memory that moved. x can change the
 place when the place can be changed (`At`, or `[ ]` on a List the function may change); otherwise it is read only
-(OS2006). A new value or a field of a class object is OS2161.
+(OS2006). A new value or a field of a class object is OS2161. x ends with its block: once the block is left, its
+variable can be changed or lent again freely, also inside a later loop (since 2026-12-07; before, a `ref` local from
+an earlier loop made `for ... { Change(ref list) }` fail with OS2059, design note 95).
 
 ```okayscript run
 List<long> xs = List<long>()

@@ -1,0 +1,16 @@
+module physics_world_compare
+
+import okay.math
+
+// okay.math's single-precision atan2, cos and sin as C functions: physics_world_compare.cpp compiles the engine's
+// physics core (PMath's ToRotationVector, Joint.cpp's swing-twist split, Shape.cpp's cylinder and cone caps) with these
+// in place of the C library's, so the C++ and the OkayScript worlds must then agree to the bit. Our own code.
+export "C" function okay_test_phys_atan2(float y, float x) -> float {
+    return math.Atan2(y, x)
+}
+export "C" function okay_test_phys_cos(float x) -> float {
+    return math.Cos(x)
+}
+export "C" function okay_test_phys_sin(float x) -> float {
+    return math.Sin(x)
+}

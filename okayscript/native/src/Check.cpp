@@ -4155,6 +4155,13 @@ private:
         if (static_cast<std::size_t>(v) >= flow.moved.size()) flow.moved.resize(static_cast<std::size_t>(v) + 1, {0, 0});
         flow.moved[static_cast<std::size_t>(v)] = {line, col};
     }
+    // Whether local variable v can still be named here (its block has not ended).
+    bool InScope(int v) const {
+        for (const auto& sc : scopes)
+            for (const auto& kv : sc)
+                if (kv.second == v) return true;
+        return false;
+    }
     // Design note 3.1 rule 2 in a loop: a variable from before the loop whose value moves out in the body (and is not
     // set again by the end of the round) would be used moved in the next round.
     void LoopMoves(const Flow& before, const Flow& end, std::size_t outer) {
@@ -4163,6 +4170,10 @@ private:
             if (!end.moved[i].first) continue;
             if (i < before.moved.size() && before.moved[i].first) continue;
             if (!fn->vars[i].viewRoots.empty()) continue;  // a view: ViewLoopEnd decides (only one read in the loop matters)
+            // a name that points into another variable (a `ref` local, a pattern name) whose block ended before this loop:
+            // lending or changing that variable in the loop "moves" it (ChangedRoot), but it can never be used again
+            // (design note 95: a `ref` into a list in one loop, then the list's owner lent in the next loop)
+            if (fn->vars[i].lentFrom >= 0 && !InScope(static_cast<int>(i))) continue;
             Fail("OS2059", end.moved[i].first, end.moved[i].second,
                  "`" + fn->vars[i].name + "` moves out here inside a loop, so the next round would use it moved (set it "
                  "again before the round ends, or `break` after the move)");

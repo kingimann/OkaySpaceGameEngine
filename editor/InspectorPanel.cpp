@@ -158,7 +158,7 @@ bool AssetPickerPopup(const char* popupId, std::string& value, const char* kind,
         const std::string needle = LowerS(filter);
         if (ImGui::Selectable("None", value.empty())) { value.clear(); changed = true; ImGui::CloseCurrentPopup(); }
         ImGui::Separator();
-        ImGui::BeginChild("##files", ImVec2(0, 260));
+        ImGui::BeginChild("##files", ImVec2(0, oked::UiPx(260.0f)));
         int shown = 0;
         for (const std::string& f : files) {
             std::string rel = f;
@@ -247,7 +247,7 @@ bool ObjectField(const char* label, std::string& guid, okay::Scene& scene, bool 
         const std::string needle = LowerS(filter);
         if (ImGui::Selectable("None", guid.empty())) { guid.clear(); changed = true; ImGui::CloseCurrentPopup(); }
         ImGui::Separator();
-        ImGui::BeginChild("##objs", ImVec2(0, 260));
+        ImGui::BeginChild("##objs", ImVec2(0, oked::UiPx(260.0f)));
         int shown2 = 0;
         for (const auto& up : scene.Objects()) {
             GameObject* g = up.get();

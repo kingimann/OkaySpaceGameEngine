@@ -1529,8 +1529,8 @@ void DrawIssuesTab(Ctx& c, Ui& u) {
         ImGui::PushID((int)i);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        DrawWarnGlyph(dl, ImVec2(p.x + 8.0f, p.y + ImGui::GetTextLineHeight() * 0.5f), 6.0f, is.severity >= 2 ? ErrCol() : WarnCol());
-        ImGui::Dummy(ImVec2(18.0f, 0.0f));
+        DrawWarnGlyph(dl, ImVec2(p.x + oked::UiPx(8.0f), p.y + ImGui::GetTextLineHeight() * 0.5f), oked::UiPx(6.0f), is.severity >= 2 ? ErrCol() : WarnCol());
+        ImGui::Dummy(ImVec2(oked::UiPx(18.0f), 0.0f));
         ImGui::SameLine();
         if (ImGui::Selectable(is.text.c_str(), false, 0, ImVec2(0, 0)) && is.node >= 0) { Select(u, is.node); u.focusX = 1.0f; u.forceSideTab = 0; }
         ImGui::PopID();

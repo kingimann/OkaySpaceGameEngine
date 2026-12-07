@@ -382,7 +382,7 @@ void DrawConsole() {
             ImGui::PushStyleColor(ImGuiCol_Text, levelCol[lvl]);
             std::string label = RowLabel(row) + "##c" + std::to_string(e.seq);
             const bool isSel = selectedSeq == e.seq;
-            if (ImGui::Selectable(label.c_str(), isSel, 0, ImVec2(0, ImGui::GetTextLineHeight() + 10.0f))) {
+            if (ImGui::Selectable(label.c_str(), isSel, 0, ImVec2(0, ImGui::GetTextLineHeight() + UiPx(10.0f)))) {   // the row's air grows with the UI scale
                 selectedSeq = e.seq;
                 if (e.source.Valid()) ActivateBoundConsoleSource(e.source);
             }
@@ -390,7 +390,7 @@ void DrawConsole() {
             {
                 float dr = ImGui::GetFontSize() * 0.22f;
                 ImGui::GetWindowDrawList()->AddCircleFilled(
-                    ImVec2(rp.x + dr + 7.0f, rp.y + ImGui::GetTextLineHeight() * 0.55f),
+                    ImVec2(rp.x + dr + UiPx(7.0f), rp.y + ImGui::GetTextLineHeight() * 0.55f),
                     dr, ImGui::GetColorU32(levelCol[lvl]));
             }
             if (ImGui::BeginPopupContextItem()) {
@@ -408,7 +408,7 @@ void DrawConsole() {
                 cdl->AddRectFilled(rmn, ImVec2(rmx.x, rmx.y),
                                    ImGui::GetColorU32(ImVec4(lc.x, lc.y, lc.z, lvl == 2 ? 0.09f : 0.05f)));
             }
-            cdl->AddRectFilled(rmn, ImVec2(rmn.x + 3.0f, rmx.y), ImGui::GetColorU32(levelCol[lvl]));
+            cdl->AddRectFilled(rmn, ImVec2(rmn.x + UiPx(3.0f), rmx.y), ImGui::GetColorU32(levelCol[lvl]));
             ImGui::PopStyleColor();
         }
         clipper.End();

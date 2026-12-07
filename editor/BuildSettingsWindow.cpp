@@ -179,7 +179,7 @@ bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
         Header("Last build log");
         if (s_log.empty()) ImGui::TextDisabled("Nothing built yet in this session. The log of each build appears here.");
         else {
-            ImGui::BeginChild("##blog", ImVec2(0, std::min(180.0f, 12.0f + 20.0f * (float)s_log.size())), ImGuiChildFlags_Borders);
+            ImGui::BeginChild("##blog", ImVec2(0, std::min(UiPx(180.0f), UiPx(12.0f) + UiPx(20.0f) * (float)s_log.size())), ImGuiChildFlags_Borders);
             for (const std::string& l : s_log) {
                 const LogKind k = ClassifyLogLine(l);
                 const ImVec4 col = k == LogKind::Error ? kErr : k == LogKind::Warning ? kWarn : k == LogKind::Good ? ImVec4(0.5f, 0.9f, 0.55f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_Text);
@@ -196,7 +196,7 @@ bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
         const std::vector<HistoryEntry>& h = History(c.projectDir);
         if (h.empty()) ImGui::TextDisabled("No builds yet. Each finished build is listed here with its time and size.");
         else {
-            ImGui::BeginChild("##bhist", ImVec2(0, std::min(200.0f, 24.0f + 20.0f * (float)h.size())), ImGuiChildFlags_Borders);
+            ImGui::BeginChild("##bhist", ImVec2(0, std::min(UiPx(200.0f), UiPx(24.0f) + UiPx(20.0f) * (float)h.size())), ImGuiChildFlags_Borders);
             for (auto it = h.rbegin(); it != h.rend(); ++it) {
                 ImGui::PushStyleColor(ImGuiCol_Text, it->ok ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : kErr);
                 ImGui::Text("%s   v%s (build %d)   %s   %s%s", it->time.c_str(), it->version.c_str(), it->buildNumber, it->platform.c_str(), HumanSize(it->bytes).c_str(), it->ok ? "" : "   FAILED");

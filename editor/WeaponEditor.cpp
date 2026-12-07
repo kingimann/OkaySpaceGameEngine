@@ -1,5 +1,6 @@
 #include "WeaponEditor.hpp"
 #include "ConsolePanel.hpp"
+#include "EditorWidgets.hpp"   // oked::UiPx
 #include "imgui.h"
 #include "okay/Combat/WeaponDefinition.hpp"
 #include "okay/Inventory/ItemDatabase.hpp"
@@ -203,7 +204,7 @@ void DrawWeaponEditor(okay::editor::EditorState& ed) {
         ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.35f, 1.0f), "%s", issue.c_str());
 
     static char filter[64] = "";
-    ImGui::BeginChild("##weaponlist", ImVec2(220, 0), true);
+    ImGui::BeginChild("##weaponlist", ImVec2(oked::UiPx(220.0f), 0), true);
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##wflt", "Search", filter, sizeof(filter));
     const std::string f = Lower(filter);

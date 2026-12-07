@@ -83,7 +83,7 @@ PageListResult DrawPageList(SidebarState& s, int current, const std::function<co
             ImGui::PopID();
             continue;
         }
-        if (std::string(pi.job) != lastJob) { lastJob = pi.job; ImGui::Dummy(ImVec2(0, 2)); ImGui::TextDisabled("%s", pi.job); }
+        if (std::string(pi.job) != lastJob) { lastJob = pi.job; ImGui::Dummy(ImVec2(0, oked::UiPx(2.0f))); ImGui::TextDisabled("%s", pi.job); }
         ImGui::BeginDisabled(!usable);
         if (ImGui::Selectable("##pg", sel, 0, ImVec2(0, RowHeight(uiScale, lineH)))) r.clicked = i;
         ImGui::EndDisabled();

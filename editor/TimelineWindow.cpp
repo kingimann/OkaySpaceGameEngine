@@ -720,13 +720,13 @@ template <class E> bool KindCombo(const char* label, E& value, const char* const
 }
 
 void Help(const char* text) {
-    ImGui::Dummy(ImVec2(0.0f, 2.0f));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(2.0f)));
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + ImGui::GetContentRegionAvail().x);
     ImGui::TextUnformatted(text);
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
-    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
 }
 
 bool ColorField(const char* label, Color& c, bool alpha) {
@@ -1220,7 +1220,7 @@ void LetterboxInspector(State& s) {
     Help("How tall each bar is. 0 is no bar. About 12% is a wide film frame.");
     EaseCombo("Curve##lb", keys[(std::size_t)i].ease);
     Help("How the bars grow or shrink from this key to the next one.");
-    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
     ColorField("Bar colour##lb", s.seq.letterbox.color, true);
     Help("The colour of both bars. Leave it black for a normal film look.");
     if (ImGui::Button("Delete key##lb")) DeleteSel(s);
@@ -1232,7 +1232,7 @@ void ShakeInspector(State& s) {
     TimeField(s);
     auto channel = [&](const char* id, const char* label, std::vector<SeqFloatKey>& keys, float speed, float lo, float hi, const char* fmt, float fresh, const char* help) {
         ImGui::PushID(id);
-        ImGui::Dummy(ImVec2(0.0f, 4.0f));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
         int i = Sequence::FloatKeyAt(keys, s.sel.time);
         bool keyed = i >= 0;
         if (ImGui::Checkbox(label, &keyed)) {

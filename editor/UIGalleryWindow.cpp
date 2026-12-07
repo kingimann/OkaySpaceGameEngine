@@ -194,9 +194,10 @@ void DrawStylePreview(const S::StyleSpec& sp, const S::Palette& pal, float width
 void Chip(const char* text, ImU32 col) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    dl->AddRectFilled(p, ImVec2(p.x + 22, p.y + 14), col, 3.0f);
-    ImGui::Dummy(ImVec2(22, 14));
-    ImGui::SameLine(0, 4);
+    const float cw = oked::UiPx(22.0f), ch = oked::UiPx(14.0f);   // grows with the UI scale, like the text after it
+    dl->AddRectFilled(p, ImVec2(p.x + cw, p.y + ch), col, oked::UiPx(3.0f));
+    ImGui::Dummy(ImVec2(cw, ch));
+    ImGui::SameLine(0, oked::UiPx(4.0f));
     ImGui::TextUnformatted(text);
 }
 

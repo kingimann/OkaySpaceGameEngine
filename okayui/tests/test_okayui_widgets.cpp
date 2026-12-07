@@ -671,6 +671,61 @@ void TestImGuiLookColorEdit() {
     CHECK(c[1] == 0.6f && c[2] == 1.0f && c[3] == 1.0f);
 }
 
+// The colour row at a large text size in a narrow panel (UI audit item 23: the editor's Inspector at 150% showed "20" for 204 because
+// the four cells were narrower than their numbers). Each cell drawn is at least as wide as "255" plus air; a narrower row drops the
+// alpha cell, then shows one hex box. A wide row at the toolkit's usual size keeps its four cells exactly as wide as before.
+void TestColorEditNarrowCells() {
+    RUN_SUITE("ColorEdit4 (Dear ImGui's look): cells never narrower than their numbers");
+    struct Seen { UI::Rect rc{}; float numW = 0.0f, gap = 0.0f; int red = -1, green = -1, alpha = -1; int swatch = 0; };
+    auto look = [](float textScale, float width, float* c) {
+        Seen s; Rig r;
+        const float keep = UI::Style().textScale;
+        UI::Style().textScale = textScale;
+        r.body = [&] {
+            UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); UI::PushStyleVar(UI::StyleVar_TextRowHeight, -1.0f);
+            s.numW = UI::CalcTextSize("255").x; s.gap = UI::GetStyle().ItemInnerSpacing.x;
+            UI::SetNextItemWidth(width); UI::ColorEdit4("##col", c); s.rc = UI::GetItemRect();
+            UI::PopStyleVar(2);
+        };
+        r.Frames(3);
+        const Bitmap b = r.sim.Draw(12, 14, 20);
+        const int y = (int)(s.rc.y + s.rc.h * 0.5f);
+        for (int x = (int)s.rc.x; x < (int)(s.rc.x + s.rc.w); ++x) {   // the first column of each channel's marker, and the swatch
+            const unsigned p = PixelAt(b, x, y);
+            if (p == Rgba(230, 70, 70) && s.red < 0) s.red = x;
+            if (p == Rgba(90, 200, 90) && s.green < 0) s.green = x;
+            if (p == Rgba(200, 200, 200) && s.alpha < 0) s.alpha = x;
+            if (p == Rgba(204, 51, 102)) ++s.swatch;
+        }
+        UI::Style().textScale = keep;
+        return s;
+    };
+    float c[4] = {0.8f, 0.2f, 0.4f, 1.0f};   // 204, 51, 102
+    {   // the toolkit's usual size, a wide row: four cells, each a quarter of the cells' room as before
+        const Seen s = look(2.0f, 440.0f, c);
+        CHECK(s.red >= 0 && s.green > s.red && s.alpha > s.green && s.swatch > 0);
+        const float cellsW = 440.0f - s.rc.h - s.gap;                     // no label: the row less the swatch and its gap
+        const float cw = (cellsW - 3.0f * s.gap) / 4.0f;
+        CHECK(std::fabs((float)(s.green - s.red) - (cw + s.gap)) <= 1.0f);
+    }
+    {   // half as big again (the editor at 150%), a narrow row: no cell narrower than "255" and its air; alpha gives way first
+        const Seen s = look(3.0f, 300.0f, c);
+        if (s.green - s.red < s.numW + 8.0f) std::fprintf(stderr, "  a cell is %d px for a %.0f px number\n", s.green - s.red, s.numW);
+        CHECK(s.red >= 0 && s.green > s.red);
+        CHECK((float)(s.green - s.red) - s.gap >= s.numW + 8.0f - 1.0f);  // the cell (marker to marker less the gap) holds "255" with air
+        CHECK(s.alpha < 0);                                               // three cells: alpha is in the swatch and its picker
+        CHECK(s.swatch > 0);
+        CHECK(s.rc.w <= 300.5f);                                          // and the row still ends where it was asked to
+    }
+    {   // narrower still: one hex box, no channel cells cut to a digit or two
+        const Seen s = look(3.0f, 170.0f, c);
+        CHECK(s.red < 0 && s.green < 0 && s.alpha < 0);
+        CHECK(s.swatch > 0);
+        CHECK(s.rc.w <= 170.5f);
+    }
+    CHECK(c[0] == 0.8f && c[1] == 0.2f && c[2] == 0.4f && c[3] == 1.0f);   // drawing alone changes nothing
+}
+
 // A tab bar inside a tab item of another (the editor's Dialogue window: Node / Graph / Problems / Test inside its Dialogue tab). The inner
 // BeginTabBar used to return false while the outer bar was open, so the side panel was empty.
 void TestNestedTabBars() {
@@ -918,6 +973,7 @@ int main() {
     TestTreeFlags();
     TestImGuiLookTree();
     TestImGuiLookColorEdit();
+    TestColorEditNarrowCells();
     TestNestedTabBars();
     TestTabRightClickMenu();
     TestPopupSubMenuChainNoOverlap();

@@ -26,6 +26,11 @@ on:
       - 'scripts/build-windows-dist.sh'
       - '.github/workflows/okaycodegen-run.yml'
 
+# A newer push to the same branch replaces an older run that is still going, so stale runs do not hold runners.
+concurrency:
+  group: okaycodegen-run-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

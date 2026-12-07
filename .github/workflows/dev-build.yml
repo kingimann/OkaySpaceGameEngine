@@ -45,6 +45,13 @@ on:
         required: false
         default: ''
 
+# One test build per branch at a time; a newer one for the same branch waits (GitHub keeps only the newest waiting one, which
+# has everything the replaced one had), so pushes close together do not stack up test builds on the shared runners.
+# A running build is never cancelled.
+concurrency:
+  group: dev-build-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read          # nothing in this workflow writes to GitHub
 

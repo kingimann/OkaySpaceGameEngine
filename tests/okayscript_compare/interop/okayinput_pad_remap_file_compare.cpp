@@ -26,6 +26,7 @@
 #include "../../../okayinput/src/Haptics.cpp"
 
 #include "compare_util.hpp"
+#include "okayinput_remap_c.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -34,29 +35,7 @@
 #include <vector>
 
 using namespace okay;
-
-namespace {
-struct AxisC { bool hasInner, hasOuter, hasCurve, hasShape; float inner, outer, curve, sensitivity; int32_t shape; };
-struct PadOutC { uint8_t kind; uint8_t key; int32_t mouse; };
-struct StickOutC { uint8_t kind; uint8_t keys[4]; float speed; };
-struct EntryC {
-    int32_t target[17];
-    bool swapSticks;
-    bool invert[4];
-    AxisC stick[2], trigger[2];
-    PadOutC out[17];
-    StickOutC stickOut[2];
-};
-struct LayerC {
-    int32_t hold;
-    bool set[17];
-    int32_t target[17];
-    PadOutC out[17];
-    bool stickSet[2];
-    StickOutC stick[2];
-};
-static_assert(sizeof(EntryC) == 332 && sizeof(LayerC) == 256, "pad_remap.okay's Entry and Layer have these layouts");
-}  // namespace
+using namespace okay_remap_c;
 
 extern "C" {
 OKAY_C uint64_t okay_input_remap_parse(const uint8_t* t, uint64_t n, uint8_t* out, uint64_t room);
@@ -366,17 +345,6 @@ RemapAxisShape RandAxis(InputRandom& r) {
     a.shape = r.Below(2) == 0 ? Input::StickSettings::Shape::Radial : Input::StickSettings::Shape::Axial;
     return a;
 }
-PadOutC OutC(const PadOutput& o) { return PadOutC{(uint8_t)o.kind, (uint8_t)o.key, o.mouse}; }
-StickOutC StickOf(const StickOutput& s) {
-    StickOutC c{};
-    c.kind = (uint8_t)s.kind;
-    for (int k = 0; k < 4; ++k) c.keys[k] = (uint8_t)s.keys[k];
-    c.speed = s.speed;
-    return c;
-}
-AxisC AxisOf(const RemapAxisShape& a) {
-    return AxisC{a.hasInner, a.hasOuter, a.hasCurve, a.hasShape, a.inner, a.outer, a.curve, a.sensitivity, (int32_t)a.shape};
-}
 std::string RandName(InputRandom& r) {
     static const std::vector<std::string> kOdd = {"", "Pad", " My\nPad\r ", "a b\tc", "\n", "x\ry", "fn", "  "};
     return Pick(r, kOdd);
@@ -420,7 +388,7 @@ int CompareWrite(InputRandom& r, int& compared) {
             for (int v = 0; v < 2; ++v) {
                 ec.stick[v] = AxisOf(e.stick[v]);
                 ec.trigger[v] = AxisOf(e.trigger[v]);
-                ec.stickOut[v] = StickOf(e.stickOut[v]);
+                ec.stickOut[v] = StickC(e.stickOut[v]);
             }
             okay_input_remap_block(h, (int)e.match, (int)e.style, e.vendor, e.product, U(e.name), e.name.size(), e.id, &ec);
             for (uint32_t l = 0, nl = r.Below(11) == 0 ? 9 + r.Below(2) : r.Below(3); l < nl; ++l) {
@@ -442,7 +410,7 @@ int CompareWrite(InputRandom& r, int& compared) {
                     L.stickSet[s] = r.Below(2) == 0;
                     L.stick[s] = RandStick(r);
                     lc.stickSet[s] = L.stickSet[s];
-                    lc.stick[s] = StickOf(L.stick[s]);
+                    lc.stick[s] = StickC(L.stick[s]);
                 }
                 e.layers.push_back(L);
                 okay_input_remap_layer(h, U(L.name), L.name.size(), &lc);

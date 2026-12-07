@@ -6,6 +6,7 @@
 // the OkayUI and OkayUI::CodeEdit interfaces; no code, names, icons or look from any other editor (rule 19a).
 #include "okay/UI/OkayUIDesign.hpp"
 #include "ScriptIdeAppImpl.hpp"
+#include "ScriptIdeRows.hpp"   // the menu row, tabs and status line grow when their text would be cut (UI round 10)
 
 #include "okay/Components/ScriptComponent.hpp"   // TestRunScript: the script on a sandbox object
 #include "okay/Scene/Scene.hpp"
@@ -872,7 +873,10 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
 
     pumpWork(cfg.workBudgetMs);   // the loading bars' work: a slice of it every frame
     pumpRun();                    // a running program's new output
-    const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f + workHeight();
+    // The menu row, the tab strip and the status line grow when their text would be cut (UI round 10, audit item 40, ScriptIdeRows.hpp):
+    // in the editor at 150% the text line is 27 px and the menu bar 48, so the 26 px menu row cut the menu's words in half.
+    const okayscriptide::FixedRows rows = okayscriptide::FitFixedRows(UI::GetTextLineHeight(), UI::GetFrameHeight());
+    const float menuH = rows.menu, tabH = rows.tabs, stH = rows.status, statusH = stH + workHeight();
     const float panelH = panel == P_None ? 0.0f : std::min(240.0f, std::max(120.0f, H * 0.3f));
     const float treeW = sideWidthFor(W);   // the sidebar (ScriptIdeAppSide.cpp): a thin rail when it is collapsed
     const float bodyY = Y + menuH, bodyH = std::max(40.0f, H - menuH - statusH);
@@ -886,8 +890,8 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (cfH > 0) drawConflict(cx, bodyY + tabH + fbH, cw, cfH, modal);
     if (panelH > 0) drawPanel(cx, bodyY + bodyH - panelH, cw, panelH, modal);
     if (settings.showTree && treeW > 0) drawSideSplitter(X + treeW, bodyY, bodyH, treeW, modal);   // over the code's edge, so it gets the pointer
-    if (statusH > 24.0f) drawWork(X, Y + H - statusH, W, statusH - 24.0f);
-    drawStatus(X, Y + H - 24.0f, W, 24.0f);
+    if (statusH > stH) drawWork(X, Y + H - statusH, W, statusH - stH);
+    drawStatus(X, Y + H - stH, W, stH);
     if (goOpen) drawGoToFile(X, Y, W, H);
     if (folderOpen) drawOpenFolder(X, Y, W, H);
     if (newOpen) drawNewScript(X, Y, W, H);

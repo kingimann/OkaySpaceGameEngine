@@ -652,6 +652,25 @@ inline int LeadSpaces(float need, float spaceW, int least) {
     return std::max(lo, std::min(64, (int)std::ceil(need / spaceW - 1e-3f)));
 }
 
+/// A list row that shows a name and then a dim one-line note (the New Project form's template list, UI round 10, audit item 36).
+/// The rows were a fixed 22 px with the text 3 px down and the note at a fixed 196 px: at 150% the text was taller than the row,
+/// and long names ("Driving World (open-world cars)") ran into their note even at 100%. Now the row is at least the text line and
+/// 4 px (times `scale`) tall, the text sits 3 px (times the scale) down but never closer than 1 px (times the scale) to the row's
+/// bottom, and a note starts at 196 px (times the scale) or 16 px (times the scale) after its own name, whichever is further.
+/// At 100% with the editor's 18 px line the row, the text and a short name's note are where they were. Whole pixels.
+struct TitleNoteRow { float h = 0.0f; float textY = 0.0f; float titleX = 0.0f; float noteX = 0.0f; };
+inline TitleNoteRow LayTitleNoteRow(float lineH, float titleW, float scale) {
+    const float s = std::isfinite(scale) && scale > 0.0f ? scale : 1.0f;
+    lineH = std::isfinite(lineH) && lineH > 0.0f ? lineH : 0.0f;
+    titleW = std::isfinite(titleW) && titleW > 0.0f ? titleW : 0.0f;
+    TitleNoteRow r;
+    r.h = std::max(std::round(22.0f * s), std::ceil(lineH + 4.0f * s));
+    r.textY = std::floor(std::max(0.0f, std::min(3.0f * s, r.h - lineH - 1.0f * s)));
+    r.titleX = std::round(8.0f * s);
+    r.noteX = std::max(std::round(196.0f * s), std::ceil(r.titleX + titleW + 16.0f * s));
+    return r;
+}
+
 /// A list row that must line up with a row `rowH` tall drawn beside it (the Timeline's track list and its grid, audit item 12b).
 /// The UI library's list row (a Selectable) reaches half the item spacing past its box above and below, so consecutive rows touch.
 /// The box therefore starts half a spacing under the row's top and is one spacing shorter: its highlight and click zone then cover

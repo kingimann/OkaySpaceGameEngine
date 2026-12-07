@@ -6914,10 +6914,12 @@ static void DrawMenuSlot(EditorState& ed, const std::string& id) {
     else if (id == "view.rendering") DrawRenderingMenuItems(ed);
     else if (id == "view.layout") DrawLayoutMenuItems();
     else if (id == "edit.appearance") {   // the design picker and the person's options (shared/AppearanceUI.hpp, as the launcher's Settings)
+        // Sized with the UI scale (UI round 10, audit item 37): at 150% the names ran over the cards' bottom edges and "Corner roundness"
+        // into its slider. Taller than the window, the list keeps 8 px clear of its edges and scrolls with a thin bar (audit item 38).
         ImGui::TextDisabled("Design");
-        bool changed = okayappearance::DesignPicker(560.0f);
+        bool changed = okayappearance::DesignPicker(UiPx(560.0f), g_uiScaleAll);
         ImGui::Separator();
-        changed = okayappearance::Customization(560.0f, true, false) || changed;   // no Density row: the editor has one look (UI round 5)
+        changed = okayappearance::Customization(UiPx(560.0f), true, false, g_uiScaleAll) || changed;   // no Density row: the editor has one look (UI round 5)
         if (changed) ApplyTheme();
     }
     else if (id.rfind("create.", 0) == 0) DrawCreateSlot(ed, id, nullptr);
@@ -13297,6 +13299,19 @@ static std::string FitPathEnd(const std::string& where, float maxW) {
     }
     return dots + where.substr(cut);
 }
+// A line that keeps its start: cut at the end with "..." to fit `maxW` (a template's note in the New Project form, UI round 10).
+static std::string FitTextStart(const char* text, float maxW) {
+    if (!text) return std::string();
+    if (ImGui::CalcTextSize(text).x <= maxW) return text;
+    const std::string dots = "\xE2\x80\xA6", all = text;
+    std::size_t keep = all.size();
+    while (keep > 0) {
+        do { --keep; } while (keep > 0 && ((unsigned char)all[keep] & 0xC0) == 0x80);   // one whole character less
+        while (keep > 0 && all[keep - 1] == ' ') --keep;                                // no space before the dots
+        if (ImGui::CalcTextSize((all.substr(0, keep) + dots).c_str()).x <= maxW) break;
+    }
+    return all.substr(0, keep) + dots;
+}
 // Draw the form. True on the frame "Create project" is pressed with a usable plan (f.plan, and the template in f.tpl).
 static bool DrawNewProjectForm(NewProjectForm& f) {
     // the label column: 84 pixels, or the widest label and a gap when the text is bigger (at 150% "Location" ran into its field)
@@ -13365,8 +13380,14 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
     ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
     ImGui::TextDisabled("TEMPLATE");
     // The list takes what is left of the window (the dialog never taller than the editor window, or it would
-    // spill into an OS window of its own), at most 178 px and at least 72; the Create row below needs ~64.
-    const float listH = std::min(178.0f, std::max(72.0f, ImGui::GetMainViewport()->Size.y - 24.0f - ImGui::GetCursorPosY() - 64.0f - 26.0f));   // 26: the Modules line
+    // spill into an OS window of its own), at most 178 px (times the UI scale); the Create row below needs ~64 and the Modules line 26.
+    // At least its first heading and three rows (UI round 10, audit item 36: it was at least 72 px, a heading and one row, so in a
+    // 800 px window the list showed one template at 100% and less than two at 150%).
+    const float lineH = ImGui::GetTextLineHeight();
+    const okay::edlayout::TitleNoteRow rowL = okay::edlayout::LayTitleNoteRow(lineH, 0.0f, g_uiScaleAll);
+    const float listLeast = std::max(UiPx(72.0f), UiPx(2.0f) + lineH + 3.0f * (rowL.h + ImGui::GetStyle().ItemSpacing.y) + 2.0f * ImGui::GetStyle().WindowPadding.y);
+    const float listH = std::min(std::max(UiPx(178.0f), listLeast),
+                                 std::max(listLeast, ImGui::GetMainViewport()->Size.y - 24.0f - ImGui::GetCursorPosY() - UiPx(64.0f) - UiPx(26.0f)));
     ImGui::BeginChild("##nptpl", ImVec2(0, listH), ImGuiChildFlags_Borders);
     {
         const auto& all = okayproj::Templates();
@@ -13377,11 +13398,18 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
             for (int i = 0; i < (int)all.size(); ++i) {
                 if (all[(std::size_t)i].group != g) continue;
                 ImGui::PushID(i);
-                if (ImGui::Selectable("##tpl", f.tpl == i, 0, ImVec2(0, 22))) f.tpl = i;
-                const ImVec2 mn = ImGui::GetItemRectMin();
+                // The row fits its text at every UI scale, and a long name pushes its note right instead of running into it (UI round 10,
+                // audit item 36: rows were a fixed 22 px and notes started at a fixed 196 px). A note too long for the row ends in "...".
+                const okay::edlayout::TitleNoteRow L = okay::edlayout::LayTitleNoteRow(lineH, ImGui::CalcTextSize(all[(std::size_t)i].title).x, g_uiScaleAll);
+                if (ImGui::Selectable("##tpl", f.tpl == i, 0, ImVec2(0, L.h))) f.tpl = i;
+                const bool rowHovered = ImGui::IsItemHovered();
+                const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
                 ImDrawList* dl = ImGui::GetWindowDrawList();
-                dl->AddText(ImVec2(mn.x + 8, mn.y + 3), ImGui::GetColorU32(ImGuiCol_Text), all[(std::size_t)i].title);
-                dl->AddText(ImVec2(mn.x + 196, mn.y + 3), ImGui::GetColorU32(ImGuiCol_TextDisabled), all[(std::size_t)i].blurb);
+                dl->AddText(ImVec2(mn.x + L.titleX, mn.y + L.textY), ImGui::GetColorU32(ImGuiCol_Text), all[(std::size_t)i].title);
+                const float noteRoom = (mx.x - mn.x) - L.noteX - L.titleX;
+                const std::string note = FitTextStart(all[(std::size_t)i].blurb, noteRoom);
+                dl->AddText(ImVec2(mn.x + L.noteX, mn.y + L.textY), ImGui::GetColorU32(ImGuiCol_TextDisabled), note.c_str());
+                if (rowHovered && note != all[(std::size_t)i].blurb) ImGui::SetTooltip("%s", all[(std::size_t)i].blurb);
                 ImGui::PopID();
             }
         }
@@ -43269,12 +43297,24 @@ void DrawGameView(EditorState& ed) {
     // The toolbar: the Device dropdown and, with a device picked, its own controls (DeviceEmulator.cpp), else the Screen
     // dropdown; then on / off switches that show their state (ToggleChip); what does not fit the row moves into a "..."
     // menu (PlanToolbar, like the Scene toolbar), so nothing runs off the right edge.
-    const bool devOn = DevEmuToolbar(ed.isPlaying());
+    // With no device the row starts with two dropdowns (Device, Screen). In a narrow Game view at 150% they took the whole row and the
+    // "..." button the switches fold into was past the view's right edge, so Capture mouse, Stats and Physics could not be reached (UI
+    // round 10, audit item 39). Now both give up room by the same factor (never under 96 px, times the UI scale) so "..." stays on the
+    // row; a dropdown that is narrower than its text cuts the text, and its tooltip says what it is. In a wide view nothing changes.
+    char resPv[64]; std::snprintf(resPv, sizeof resPv, "Screen: %s", kGameResPresets[s_aspect].name);
+    float devDropW = UiPx(170.0f), resDropW = std::max(150.0f, ImGui::CalcTextSize(resPv).x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2);
+    if (!DevEmuActive()) {
+        const float sx = ImGui::GetStyle().ItemSpacing.x;
+        const okay::edlayout::SideColumns fit = okay::edlayout::FitSideColumns(ImGui::GetContentRegionAvail().x, devDropW, resDropW, ImGui::GetFrameHeight() + sx, UiPx(96.0f), 2.0f * sx);
+        devDropW = fit.left; resDropW = fit.right;
+        if (ImGui::CalcTextSize(resPv).x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2 > resDropW)   // narrowed: the name alone
+            std::snprintf(resPv, sizeof resPv, "%s", kGameResPresets[s_aspect].name);
+    }
+    const bool devOn = DevEmuToolbar(ed.isPlaying(), devDropW);
     ImGui::SameLine();
     int curW = 0, curH = 0;
     if (!devOn) {
-    char resPv[64]; std::snprintf(resPv, sizeof resPv, "Screen: %s", kGameResPresets[s_aspect].name);
-    ImGui::SetNextItemWidth(std::max(150.0f, ImGui::CalcTextSize(resPv).x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2));
+    ImGui::SetNextItemWidth(resDropW);
     if (BeginDropdown("##gameres", resPv)) {
         for (int i = 0; i < kGameResCount; ++i) {
             if (i == 1 || i == 8 || i == kGameResCustomIdx) ImGui::Separator();  // group: aspects / fixed / custom

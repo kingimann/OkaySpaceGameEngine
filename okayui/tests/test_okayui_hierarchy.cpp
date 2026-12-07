@@ -518,7 +518,7 @@ int main() {
         CHECK(ext.empty() && !UI::IsDragging());
         sim.blocked = false;
     }
-    {   // Menus in a short window: the row menu opened at the bottom moves up to fit; a sub-menu longer than the display starts at the
+    {   // Menus in a short window: the row menu opened at the bottom moves up to fit; a sub-menu longer than the display starts 12 px under the
         // top and scrolls (the wheel), with rows as tall as the popup's own (Dear ImGui's menu rows); Escape closes the open sub-menu,
         // then the menu; what lies under a menu does not show through it.
         HRig r(hierfix::Village(), 720.0f, 320.0f);
@@ -551,10 +551,12 @@ int main() {
         };
         openSub();
         UI::Rect list = subList();
-        CHECK(list.w > 50.0f && list.y >= -0.5f && list.y + list.h <= 320.5f && list.h > 300.0f);   // inside the display, filling it
+        // inside the display, filling it but 12 px from its top and bottom (UI round 10, audit item 38: the box 8 px clear of the edges)
+        CHECK(list.w > 50.0f && list.y >= 12.0f - 0.5f && list.y + list.h <= 320.0f - 12.0f + 0.5f && list.h > 320.0f - 24.0f - 1.0f);
         {   // opaque: on a white canvas the list's background is exactly the menu colour
             const Bitmap& b = r.sim.Draw(255, 255, 255);
-            const unsigned px = PixelAt(b, (int)(list.x + list.w - 4.0f), (int)(list.y + copy.h * 0.5f));
+            // (14 px in from the right: since round 10 the list's last 10 px hold its scroll bar)
+            const unsigned px = PixelAt(b, (int)(list.x + list.w - 14.0f), (int)(list.y + copy.h * 0.5f));
             const unsigned char* ov = UI::Style().overlay;   // the design's popover surface
             CHECK((px >> 8) == (((unsigned)ov[0] << 16) | ((unsigned)ov[1] << 8) | (unsigned)ov[2]));
         }

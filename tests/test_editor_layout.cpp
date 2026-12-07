@@ -5,6 +5,8 @@
 #include "okay/UI/OkayUITabFit.hpp"    // okayui/include: dock tabs that show their icon only when the title does not fit
 #include "okay/UI/OkayUIWindowFit.hpp" // okayui/include: a window that opens is held inside the editor window (audit item 27)
 #include "okay/UI/OkayUIPopupFit.hpp"  // okayui/include: right-click menu rows and a popup taller than the display (audit item 29)
+#include "ScriptIdeRows.hpp"          // shared/: the Script Editor's menu row, tabs and status line (audit item 40)
+#include "AppearanceLayout.hpp"        // shared/: Edit > Appearance's cards and option rows at a UI scale (audit item 37)
 #include <cmath>
 #include <string>
 #include <vector>
@@ -813,6 +815,71 @@ int main() {
         CHECK(LeadSpaces(20.0f, 0.0f, 5) == 5 && LeadSpaces(std::nanf(""), 3.0f, 2) == 2 && LeadSpaces(20.0f, 3.0f, -4) == 7);
         for (float sp = 2.0f; sp < 9.0f; sp += 0.37f)       // the spaces always reach the room asked for
             for (float need = 1.0f; need < 80.0f; need += 3.1f) CHECK(LeadSpaces(need, sp, 0) * sp >= need - 1e-2f);
+    }
+    {   // A name and a dim note in one list row (the New Project form's templates; UI round 10, audit item 36)
+        const TitleNoteRow a = LayTitleNoteRow(18.0f, 60.0f, 1.0f);   // 100%, a short name: as before
+        CHECK(a.h == 22.0f && a.textY == 3.0f && a.titleX == 8.0f && a.noteX == 196.0f);
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            const float lineH = 18.0f * sc;
+            const TitleNoteRow r = LayTitleNoteRow(lineH, 60.0f * sc, sc);
+            CHECK(r.h >= lineH + 4.0f * sc - 1e-3f);                  // the text fits the row with room
+            CHECK(r.textY + lineH <= r.h - 1.0f * sc + 1e-3f);        // and never touches its bottom
+            CHECK(r.textY >= 1.0f);
+            CHECK(r.noteX >= 196.0f * sc - 0.5f);
+            const TitleNoteRow longName = LayTitleNoteRow(lineH, 250.0f * sc, sc);   // "Driving World (open-world cars)"
+            CHECK(longName.noteX >= longName.titleX + 250.0f * sc + 16.0f * sc - 1e-3f);
+            CHECK(longName.h == r.h && longName.textY == r.textY);
+        }
+        const TitleNoteRow bad = LayTitleNoteRow(std::nanf(""), -4.0f, std::nanf(""));
+        CHECK(bad.h == 22.0f && bad.noteX == 196.0f && std::isfinite(bad.textY));
+    }
+    {   // Edit > Appearance's design cards and option rows (UI round 10, audit item 37; shared/AppearanceLayout.hpp)
+        using namespace okayappearance;
+        const CardLayout c1 = FitDesignCards(560.0f, 11, 18.0f, 1.0f);   // 100%: as before (3 a row, 180 x 133, the name 2 px into a 22 px strip)
+        CHECK(c1.perRow == 3 && c1.w == 180.0f && c1.h == 133.0f && c1.strip == 22.0f && c1.nameY == 2.0f);
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            const float lineH = 18.0f * sc;
+            const CardLayout c = FitDesignCards(560.0f * sc, 11, lineH, sc);
+            CHECK(c.perRow == 3);                                          // the same cards a row at every scale
+            CHECK(c.nameY + lineH <= c.strip - 1.0f);                      // the name stays inside its card
+            CHECK(c.w * (float)c.perRow + c.gap * (float)(c.perRow - 1) <= 560.0f * sc + 1e-3f);
+            const OptionColumns o = FitOptionColumns(560.0f * sc, 130.0f * sc, sc);   // "Corner roundness"
+            CHECK(o.labelW >= 130.0f * sc + 12.0f * sc - 1e-3f);           // the widest label has its gap before the control
+            CHECK(o.ctrlW >= 120.0f * sc - 1e-3f && o.labelW + o.ctrlW <= 560.0f * sc);
+        }
+        const OptionColumns o1 = FitOptionColumns(560.0f, 125.0f, 1.0f);   // 100%: the old 170 px column and 320 px controls
+        CHECK(o1.labelW == 170.0f && o1.ctrlW == 320.0f);
+        const OptionColumns wide = FitOptionColumns(560.0f, 190.0f, 1.0f);  // a label wider than the column widens it
+        CHECK(wide.labelW == 202.0f);
+        const CardLayout bad = FitDesignCards(std::nanf(""), 0, -1.0f, std::nanf(""));
+        CHECK(bad.perRow == 1 && std::isfinite(bad.h) && bad.strip == 22.0f);
+        const OptionColumns badO = FitOptionColumns(std::nanf(""), std::nanf(""), -2.0f);
+        CHECK(std::isfinite(badO.labelW) && badO.ctrlW == 120.0f);
+    }
+    {   // The Script Editor's fixed rows grow only when their text would be cut (UI round 10, audit item 40; shared/ScriptIdeRows.hpp)
+        using namespace okayscriptide;
+        const FixedRows e100 = FitFixedRows(18.0f, 32.0f);                // the editor at 100%: as before
+        CHECK(e100.menu == 26.0f && e100.tabs == 30.0f && e100.status == 24.0f);
+        const FixedRows small = FitFixedRows(15.0f, 24.0f);               // smaller text (the standalone program): as before
+        CHECK(small.menu == 26.0f && small.tabs == 30.0f && small.status == 24.0f);
+        const FixedRows e150 = FitFixedRows(27.0f, 48.0f);                // the editor at 150%: the whole bar, roomier tabs and status
+        CHECK(e150.menu == 48.0f && e150.tabs == 39.0f && e150.status == 33.0f);
+        for (float sc = 1.0f; sc <= 2.01f; sc += 0.25f) {                  // the text always fits each row
+            const float lh = 18.0f * sc, bh = 32.0f * sc;
+            const FixedRows r = FitFixedRows(lh, bh);
+            CHECK((bh + lh) * 0.5f <= r.menu + 0.5f && lh + 8.0f <= r.tabs + 1e-3f && lh + 4.0f <= r.status + 1e-3f);
+        }
+        const FixedRows bad = FitFixedRows(std::nanf(""), -3.0f);
+        CHECK(bad.menu == 26.0f && bad.tabs == 30.0f && bad.status == 24.0f);
+    }
+    {   // The Game view's Device and Screen dropdowns leave room for the "..." button (UI round 10, audit item 39; FitSideColumns)
+        const float sp = 12.0f, fh = 39.0f, least = 144.0f;                 // 150%: item spacing, button, 96 px least
+        const SideColumns roomy = FitSideColumns(1200.0f, 255.0f, 268.0f, fh + sp, least, 2.0f * sp);
+        CHECK(roomy.left == 255.0f && roomy.right == 268.0f);             // a wide view: unchanged
+        const SideColumns narrow = FitSideColumns(553.0f, 255.0f, 268.0f, fh + sp, least, 2.0f * sp);
+        CHECK(narrow.left + narrow.right + 2.0f * sp + fh + sp <= 553.0f);  // the "..." button fits after them
+        CHECK(narrow.left >= least && narrow.right >= least);
+        CHECK(std::fabs(narrow.left / narrow.right - 255.0f / 268.0f) < 0.02f);   // both give up room by the same factor
     }
     TEST_MAIN_RESULT();
 }

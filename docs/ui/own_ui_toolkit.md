@@ -4045,3 +4045,23 @@ From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 29). Our own co
 Tests: `okayui_compat` (off by default, 40-px rows, a click in a row's added room, 30 rows in a 480 px display scrolled to the last
 row and picked, a sub-menu's box beside the scrolled popup, which failed before the clip fix, bad heights); `editor_layout`
 (`RowHeight`, `FitTallPopup`). **Unverified:** Windows, a real GPU.
+
+## 45. Sub-menus taller than the display: a margin, a scroll bar and a clip (editor UI round 10, 2026-12-07)
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 38). Our own code, written from the rules below; the drawing is in
+`okayui/src/OkayUI_Menus.cpp` (`menuListBegin`, `menuBodyBegin`), the height rule is round 9's `popfit::FitTallPopup`.
+
+- A sub-menu's list (a `BeginMenu` inside a menu) that is taller than the display used to take the whole display: its first line
+  against the display's top, its last against the bottom, and nothing said it scrolled (the editor's **Edit > Appearance** at 150%,
+  and at 100% in an 800 px window). Now its box keeps 8 px clear of the display's top and bottom (its rows 12 px), its content
+  scrolls with the wheel as before, and it shows the thin scroll bar the menu bar's lists have, in 10 px of its own at the right: the
+  list is 10 px wider than its content, and its rows and widgets stop 10 px short of its right edge. A sub-menu that fits is not touched.
+- A menu list that scrolls (a sub-menu as above, or a menu bar's list under the bar, round 8) now cuts the widgets drawn in it (any
+  widget between `BeginMenu` and `EndMenu`, not only its rows, which are drawn whole or not at all) to the band it shows, so a
+  scrolled-away widget is not drawn over the menu bar or in the margin. A sub-menu opened from a row of a scrolled sub-menu draws its
+  box unclipped, as round 9 did for a scrolled popup.
+- A list keeps its scroll while it is closed: it opens where it was left (as the menu bar's lists already did).
+
+Tests: `okayui_values` (`TallSubMenuTests`: a short sub-menu unchanged, a 40-row one 12 px from the top with its rows as wide as
+before, scrolled to its last row 12 px from the bottom and picked, its bar drawn right of the rows, a button scrolled one row up not
+drawn above the box). **Unverified:** Windows, a real GPU.

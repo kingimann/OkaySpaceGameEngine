@@ -162,16 +162,29 @@ void menuListBegin(int id, float y, bool nested) {
     float* scroll = floatState(id ^ 0x6d1b0c, 0.0f);
     g_curMenu.heightSlot = full; g_curMenu.scrollSlot = scroll;
     g_curMenu.clipY0 = g_curMenu.clipY1 = 0.0f;
+    g_curMenu.barRoom = 0.0f;
     float top = y, off = 0.0f;
     // A menu bar's list that is taller than the room under the bar (the editor's File menu at 150% in a 1280 x 800 window, UI round 8)
     // stays under the bar and scrolls in that room, as a combo's list does (round 9), instead of being pushed up over the bar and its
-    // own button. Sub-menus keep the rule below: moved up, or the whole display when even that is too short.
+    // own button. A sub-menu is moved up to fit; taller than the display, it used to take the whole display, its first line against the
+    // display's top and its last against the bottom, with no bar to say it scrolls (the editor's Edit > Appearance at 150%). Now (UI
+    // round 10, audit item 38) its box keeps 8 px clear of the top and the bottom, as a tall plain popup does (round 9), and shows a thin
+    // scroll bar in 10 px of its own at the right (okay/UI/OkayUIPopupFit.hpp FitTallPopup). A sub-menu that fits is not touched.
     const bool underBar = !nested && y > 0.0f && g_dispH - y > menuRowH() * 3.0f;
-    const float bandTop = underBar ? y : 0.0f, band = g_dispH - bandTop;
+    const float edge = nested ? 12.0f : 0.0f;   // the rows 12 px from the edges: the box (4 px past them) 8 px clear
+    const popfit::TallBox tall = popfit::FitTallPopup(top, *full, 0.0f, g_dispH, edge);
+    const bool subTall = nested && tall.scrolls;
+    const float bandTop = underBar ? y : subTall ? tall.y : 0.0f, bandBottom = subTall ? tall.y + tall.contentH : g_dispH, band = bandBottom - bandTop;
     if (g_dispH > 0.0f && *full > 0.0f) {
-        if (*full > g_dispH || (underBar && *full > band)) {   // does not fit: the band it may use, scrolled
+        if (*full > g_dispH || subTall || (underBar && *full > band)) {   // does not fit: the band it may use, scrolled
             top = bandTop;
-            g_curMenu.clipY0 = bandTop; g_curMenu.clipY1 = g_dispH;
+            g_curMenu.clipY0 = bandTop; g_curMenu.clipY1 = bandBottom;
+            if (subTall) {   // the bar's own room: the list grows 10 px, on the side away from the row it was opened from
+                g_curMenu.barRoom = 10.0f;
+                g_curMenu.w += g_curMenu.barRoom;
+                if (g_curMenu.leftward) g_curMenu.x = std::max(0.0f, g_curMenu.anchorR - g_curMenu.w);
+                else if (g_dispW > 0.0f && g_curMenu.x + g_curMenu.w > g_dispW) g_curMenu.x = std::max(0.0f, g_dispW - g_curMenu.w);
+            }
             const float maxOff = *full - band, rh = menuRowH();
             *scroll = std::clamp(*scroll, 0.0f, maxOff);
             off = *scroll >= maxOff ? maxOff : std::floor(*scroll / rh + 0.5f) * rh;   // whole rows (the last step shows the end)
@@ -190,11 +203,13 @@ void menuListBegin(int id, float y, bool nested) {
         g_toOverlay = true;
         // A sub-menu opened from a row of a popup whose content scrolls (round 9): the popup's box clip is still on here, and it cut this
         // list's box away (its rows were drawn with nothing behind them). The box is drawn unclipped; the popup's clip comes back after.
-        const bool inScrolledPopup = nested && g_popupTop > 0 && g_popupStack[g_popupTop - 1].scrolls && !g_popupStack[g_popupTop - 1].menu;
+        // The same for a sub-menu opened from a row of a sub-menu that scrolls (round 10): that list's body is cut to its band.
+        const bool inScrolledPopup = nested && g_popupTop > 0 && ((g_popupStack[g_popupTop - 1].scrolls && !g_popupStack[g_popupTop - 1].menu) ||
+                                                                  (g_menuDepth > 0 && g_menuStack[g_menuDepth - 1].clipY1 > g_menuStack[g_menuDepth - 1].clipY0));
         if (inScrolledPopup) overlayClipOff();
         const float bh = g_curMenu.clipY1 > g_curMenu.clipY0 ? g_curMenu.clipY1 - g_curMenu.clipY0 : *full;
         popoverBox(g_curMenu.x, top - 4.0f, g_curMenu.w, bh + 8.0f, pick(Col_PopupBg, g_theme.overlay));
-        if (g_curMenu.clipY1 > g_curMenu.clipY0 && underBar) popupScrollBar(g_curMenu.x, top - 4.0f, g_curMenu.w, bh, 4.0f, *full, off);   // where the rows are
+        if (g_curMenu.clipY1 > g_curMenu.clipY0 && (underBar || subTall)) popupScrollBar(g_curMenu.x, top - 4.0f, g_curMenu.w, bh, 4.0f, *full, off);   // where the rows are
         if (inScrolledPopup) overlayClipToStack();
         g_toOverlay = wasOverlay;
     }
@@ -220,13 +235,16 @@ void menuBodyBegin() {
     g_lay.winX = g_curMenu.x; g_lay.winY = g_curMenu.itemStartY; g_lay.winW = g_curMenu.w;
     g_lay.winH = g_curMenu.heightSlot ? *g_curMenu.heightSlot : 0.0f; g_lay.baseX = g_curMenu.x; g_lay.baseY = g_curMenu.itemStartY;
     g_lay.cx = ox; g_lay.cy = g_curMenu.itemY;
-    g_lay.contentW = g_curMenu.w - 2.0f * g_curMenu.textInset;
+    g_lay.contentW = g_curMenu.w - 2.0f * g_curMenu.textInset - g_curMenu.barRoom;
     g_lay.indent = 0.0f; g_lay.seed = g_curMenu.menuId;
     g_lay.pendingSameLine = false; g_lay.hasLineTop = false;
     // GetItemRect right after BeginMenu is the menu's row (or bar button), as in Dear ImGui
     g_lay.prevX = g_curMenu.bx; g_lay.prevY = g_curMenu.by; g_lay.prevW = g_curMenu.bw; g_lay.prevH = g_curMenu.bh;
     g_lay.maxRight = g_curMenu.x;
     if (g_dispH > 0.0f) g_lay.bottom = g_dispH;   // a menu reaches down to the display's bottom at most
+    // A list that scrolls: the widgets in it (not only its rows, which are drawn whole or not at all) are cut to the band it shows, so a
+    // scrolled-away widget is not drawn over the menu bar or in the margin above and below the list (round 10). menuBodyEnd pops it.
+    if (g_curMenu.clipY1 > g_curMenu.clipY0) PushClipRect(g_curMenu.x, g_curMenu.clipY0, g_curMenu.w, g_curMenu.clipY1 - g_curMenu.clipY0);
 }
 // The body ends (EndMenu): the list's height and width for next frame take in the widgets, the layout of what the menu was opened from
 // comes back.
@@ -369,7 +387,7 @@ bool BeginMenu(const char* label) {
         menuRowSync(false);
         menuRowWant(label, nullptr, true);
         const float h = menuRowH(), s = g_theme.textScale;
-        const float x = g_curMenu.x, w = g_curMenu.w, y = g_curMenu.itemY;
+        const float x = g_curMenu.x, w = g_curMenu.w - g_curMenu.barRoom, y = g_curMenu.itemY;
         g_curMenu.itemY += h;
         menuRowSync(true);
         g_lay.prevX = x; g_lay.prevY = y; g_lay.prevW = w; g_lay.prevH = h; g_lastId = id; g_prevInOverlay = true;
@@ -523,7 +541,7 @@ bool menuItemImpl(const char* label, const char* shortcut, bool selected, bool e
     menuRowSync(false);
     menuRowWant(label, shortcut, selected && g_framedWidgets);   // (a tick at the right end needs the room an arrow does)
     const float h = menuRowH(), s = g_theme.textScale;
-    const float x = g_curMenu.x, w = g_curMenu.w, y = g_curMenu.itemY;
+    const float x = g_curMenu.x, w = g_curMenu.w - g_curMenu.barRoom, y = g_curMenu.itemY;
     g_curMenu.itemY += h;
     menuRowSync(true);
     const int iid = hashLabel(label) ^ g_curMenu.menuId;
@@ -570,7 +588,7 @@ bool MenuItem(const char* label, const char* shortcut, bool selected, bool enabl
 void MenuSeparator() {
     if (!g_lay.active || !g_curMenu.active) return;
     menuRowSync(false);
-    const float x = g_curMenu.x, w = g_curMenu.w, y = g_curMenu.itemY, h = 8.0f;
+    const float x = g_curMenu.x, w = g_curMenu.w - g_curMenu.barRoom, y = g_curMenu.itemY, h = 8.0f;
     g_curMenu.itemY += h;
     menuRowSync(true);
     if (!menuRowShown(y, h)) return;

@@ -1,0 +1,51 @@
+#pragma once
+// A plain popup (a right-click menu, a small list a button opens): how tall its rows are, and how it is kept on the display when it
+// is taller than the display. Pure maths with no UI in it, so it is unit tested (tests/test_editor_layout.cpp;
+// okayui/tests/test_okayui_compat.cpp checks it through BeginPopup and MenuItem). Written for OkayUI from the editor UI audit
+// (docs/editor/editor_ui_audit.md, item 29): the editor's right-click menus had rows of one text line and the item spacing (18 px at
+// 100%), much tighter than its menu bar's lists, and a plain popup taller than the display ran off its bottom, because only modals,
+// combo lists and menu bar lists scrolled.
+//
+// The rules:
+//   Rows. A popup row (MenuItem and a sub-menu's row inside a plain popup, in Dear ImGui's look, StyleVar_FramedWidgets) is `asked`
+//   pixels tall (SetPopupRowHeight), never shorter than a text line and the item spacing (the old height, which is also the height
+//   when nothing was asked: 0 or less, or not finite). Its text is centred in the row; its highlight fills the row.
+//   Height. A plain popup whose box (its content and the padding above and below) is taller than the display less `margin` above and
+//   below is made that tall, placed `margin` from the top, and its content scrolls in it (the wheel; the keys bring the chosen row
+//   into view), as a tall modal's does. A popup that fits is left where it is. A display too short to leave any room (64 px or less)
+//   keeps the old behaviour.
+#include <algorithm>
+#include <cmath>
+
+namespace OkayUI {
+/// The height of a plain popup's rows in Dear ImGui's look (MenuItem and BeginMenu inside BeginPopup / BeginPopupContext*), in pixels.
+/// 0 (the default) or less: one text line and the item spacing, as before. Never shorter than that. OkayUI's own; the editor sets it
+/// once a frame from its spacing scale (UI round 9).
+void SetPopupRowHeight(float px);
+float GetPopupRowHeight();
+}
+
+namespace OkayUI::popfit {
+
+/// A popup row's height: `asked` (when above 0 and finite), never under `textH + spacingY`.
+inline float RowHeight(float asked, float textH, float spacingY) {
+    const float base = (std::isfinite(textH) ? std::max(0.0f, textH) : 0.0f) + (std::isfinite(spacingY) ? std::max(0.0f, spacingY) : 0.0f);
+    return std::isfinite(asked) && asked > base ? std::min(asked, 4096.0f) : base;
+}
+
+/// Where a plain popup's box goes when it may be taller than the display. `y` is where it would start, `contentH` its content's
+/// height, `padY` the padding above and below the content, `dispH` the display's height. Returns the box's top, the content height
+/// shown (the rest scrolls) and whether it scrolls.
+struct TallBox { float y = 0.0f; float contentH = 0.0f; bool scrolls = false; };
+inline TallBox FitTallPopup(float y, float contentH, float padY, float dispH, float margin) {
+    TallBox r{y, contentH, false};
+    if (!std::isfinite(y) || !std::isfinite(contentH) || !std::isfinite(dispH) || dispH <= 64.0f) return r;
+    const float pad = std::isfinite(padY) ? std::max(0.0f, padY) : 0.0f;
+    const float m = std::isfinite(margin) ? std::clamp(margin, 0.0f, dispH * 0.25f) : 0.0f;
+    const float room = dispH - 2.0f * m - 2.0f * pad;   // the content height the display can show
+    if (contentH <= room + 0.5f || room <= 0.0f) return r;
+    r.contentH = room; r.y = m; r.scrolls = true;
+    return r;
+}
+
+} // namespace OkayUI::popfit

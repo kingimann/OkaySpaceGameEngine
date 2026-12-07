@@ -4,6 +4,7 @@
 #include "HierarchyPanelModel.hpp"   // shared/: the Hierarchy row marks and their sizes at a UI scale
 #include "okay/UI/OkayUITabFit.hpp"    // okayui/include: dock tabs that show their icon only when the title does not fit
 #include "okay/UI/OkayUIWindowFit.hpp" // okayui/include: a window that opens is held inside the editor window (audit item 27)
+#include "okay/UI/OkayUIPopupFit.hpp"  // okayui/include: right-click menu rows and a popup taller than the display (audit item 29)
 #include <cmath>
 #include <string>
 #include <vector>
@@ -731,6 +732,87 @@ int main() {
         CHECK_NEAR(negMargin.x, 1180.0f, 1e-4);
         const Rect zero = FitRectInside(Rect{1300.0f, 900.0f, 0.0f, 0.0f}, disp, 12.0f);
         CHECK(zero.w >= 1.0f && zero.h >= 1.0f && inside(zero, 12.0f));
+    }
+    {   // Right-click menus' rows and a popup taller than the display (UI round 9, audit item 29; okay/UI/OkayUIPopupFit.hpp)
+        using OkayUI::popfit::RowHeight;
+        using OkayUI::popfit::FitTallPopup;
+        CHECK_NEAR(RowHeight(0.0f, 14.0f, 4.0f), 18.0f, 1e-4);                 // nothing asked: a text line and the spacing, as before
+        CHECK_NEAR(RowHeight(26.0f, 14.0f, 4.0f), 26.0f, 1e-4);                // asked: that tall
+        CHECK_NEAR(RowHeight(10.0f, 14.0f, 4.0f), 18.0f, 1e-4);                // never shorter than before
+        CHECK_NEAR(RowHeight(std::nanf(""), 14.0f, 4.0f), 18.0f, 1e-4);
+        CHECK_NEAR(RowHeight(1e9f, 14.0f, 4.0f), 4096.0f, 1e-4);
+        CHECK_NEAR(RowHeight(30.0f, std::nanf(""), -3.0f), 30.0f, 1e-4);
+        // The Hierarchy's menu at 150% (25 rows and its separators) in a 800 px window: as tall as the window less 8 px above and
+        // below, from 8 px down, and it scrolls.
+        const auto tall = FitTallPopup(300.0f, 1050.0f, 6.0f, 800.0f, 8.0f);
+        CHECK(tall.scrolls);
+        CHECK_NEAR(tall.y, 8.0f, 1e-4);
+        CHECK_NEAR(tall.contentH, 800.0f - 16.0f - 12.0f, 1e-4);
+        CHECK(tall.y + tall.contentH + 12.0f <= 800.0f - 8.0f + 1e-3f);
+        const auto fits = FitTallPopup(300.0f, 600.0f, 6.0f, 800.0f, 8.0f);   // it fits: where it was, not scrolled
+        CHECK(!fits.scrolls && fits.y == 300.0f && fits.contentH == 600.0f);
+        const auto edge = FitTallPopup(0.0f, 772.0f, 6.0f, 800.0f, 8.0f);     // exactly the room: still fits
+        CHECK(!edge.scrolls);
+        CHECK(FitTallPopup(0.0f, 773.0f, 6.0f, 800.0f, 8.0f).scrolls);
+        CHECK(!FitTallPopup(0.0f, 5000.0f, 6.0f, 60.0f, 8.0f).scrolls);           // a display too short: old behaviour
+        CHECK(!FitTallPopup(std::nanf(""), 5000.0f, 6.0f, 800.0f, 8.0f).scrolls);
+        const auto badPad = FitTallPopup(10.0f, 5000.0f, std::nanf(""), 800.0f, -4.0f);
+        CHECK(badPad.scrolls && badPad.y == 0.0f && badPad.contentH == 800.0f);
+        for (float h = 100.0f; h <= 3000.0f; h += 37.0f)                          // never past the display's bottom
+            for (float y = 0.0f; y <= 800.0f; y += 50.0f) {
+                const auto b = FitTallPopup(y, h, 6.0f, 800.0f, 8.0f);
+                if (b.scrolls) CHECK(b.y + b.contentH + 12.0f <= 800.0f + 1e-3f && b.contentH > 0.0f && b.contentH < h);
+            }
+        // the editor asks for a text line with one spacing step above and below: roomier than before, at every scale
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            const float text = 18.0f * sc;
+            const auto e = ComputeEditorSpacing(sc, text);
+            CHECK_NEAR(e.popupRowHeight, std::round(text + 2.0f * SpaceStep(1, sc)), 1e-4);
+            CHECK(e.popupRowHeight > text + 4.0f * sc);
+            CHECK(e.popupRowHeight < e.rowHeight + 1.0f);   // no taller than the menu bar's rows (a frame)
+        }
+    }
+    {   // Build Settings: the description line gives its room when the columns are short (UI round 9, audit item 30; FitBuildDialog)
+        // 100% in the usual window: plenty of room, nothing changes (the line stays, the summary keeps its 140 px)
+        const BuildDialogFit roomy = FitBuildDialog(560.0f, 30.0f, 240.0f, 140.0f, 40.0f, 160.0f);
+        CHECK(!roomy.introHidden); CHECK_NEAR(roomy.pane, 320.0f, 1e-4); CHECK_NEAR(roomy.summary, 140.0f, 1e-4);
+        // a little short: the summary gives up room and that is enough; the line stays
+        const BuildDialogFit some = FitBuildDialog(420.0f, 30.0f, 300.0f, 140.0f, 40.0f, 160.0f);
+        CHECK(!some.introHidden); CHECK_NEAR(some.pane, 160.0f, 1e-4); CHECK_NEAR(some.summary, 100.0f, 1e-4);
+        // 150% in 1280 x 800: the summary at its least is not enough, so the line goes and its room joins the columns
+        const BuildDialogFit tight = FitBuildDialog(377.0f, 63.0f, 380.0f, 210.0f, 58.0f, 232.0f);
+        CHECK(tight.introHidden);
+        CHECK_NEAR(tight.summary, 58.0f, 1e-4);
+        CHECK_NEAR(tight.pane, 377.0f + 63.0f - (380.0f - 210.0f + 58.0f), 1e-4);
+        CHECK(tight.pane > SplitBuildPanes(377.0f, 380.0f, 210.0f, 58.0f, 232.0f).pane + 62.0f);
+        // the choice depends only on the room with the line shown, so the same numbers give the same answer every frame
+        const BuildDialogFit again = FitBuildDialog(377.0f, 63.0f, 380.0f, 210.0f, 58.0f, 232.0f);
+        CHECK(again.introHidden == tight.introHidden && again.pane == tight.pane);
+        // no line measured yet (first frame): nothing to hide; bad numbers stay positive and finite
+        CHECK(!FitBuildDialog(100.0f, 0.0f, 380.0f, 210.0f, 58.0f, 232.0f).introHidden);
+        const BuildDialogFit bad = FitBuildDialog(std::nanf(""), std::nanf(""), std::nanf(""), 140.0f, std::nanf(""), std::nanf(""));
+        CHECK(bad.pane >= 1.0f && std::isfinite(bad.summary));
+    }
+    {   // A drawn icon, then a word (the menu bar's Build button; UI round 9): the gap is the same at every scale
+        for (float sc : {1.0f, 1.5f, 2.0f}) {
+            const float tb = 32.0f * sc, iconW = tb * 0.34f, wordW = 40.0f * sc;
+            const IconLabelRow r = LayIconLabel(iconW, wordW, 10.0f * sc, 8.0f * sc, 12.0f * sc);
+            CHECK(r.labelX - (r.iconX + iconW) >= 8.0f * sc - 0.5f);      // the word starts 8 px (times the scale) after the icon
+            CHECK(r.width >= r.labelX + wordW + 12.0f * sc - 1e-3f);       // and the box ends 12 px after the word
+            CHECK_NEAR(r.iconX, 10.0f * sc, 1e-4);
+        }
+        const IconLabelRow bad = LayIconLabel(std::nanf(""), -5.0f, -1.0f, std::nanf(""), 4.0f);
+        CHECK(bad.iconX == 0.0f && bad.labelX == 0.0f && bad.width == 4.0f);
+    }
+    {   // Room for a mark drawn in front of a row's label (the Console's dot, the Hierarchy's icon; UI round 9)
+        CHECK(LeadSpaces(10.0f, 3.5f, 5) == 5);            // already enough: never fewer than before
+        CHECK(LeadSpaces(31.7f, 5.3f, 5) == 6);            // the Hierarchy at 150%: one more space
+        CHECK(LeadSpaces(21.0f, 3.5f, 5) == 6);            // 21 / 3.5 is exactly 6
+        CHECK(LeadSpaces(21.1f, 3.5f, 5) == 7);
+        CHECK(LeadSpaces(1e9f, 1.0f, 5) == 64);            // capped
+        CHECK(LeadSpaces(20.0f, 0.0f, 5) == 5 && LeadSpaces(std::nanf(""), 3.0f, 2) == 2 && LeadSpaces(20.0f, 3.0f, -4) == 7);
+        for (float sp = 2.0f; sp < 9.0f; sp += 0.37f)       // the spaces always reach the room asked for
+            for (float need = 1.0f; need < 80.0f; need += 3.1f) CHECK(LeadSpaces(need, sp, 0) * sp >= need - 1e-2f);
     }
     TEST_MAIN_RESULT();
 }

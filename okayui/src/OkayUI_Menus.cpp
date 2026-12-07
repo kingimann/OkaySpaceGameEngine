@@ -7,9 +7,14 @@
 #include "okay/UI/OkayUI.hpp"
 #include "okay/UI/OkayUICompat.hpp"
 #include "okay/UI/OkayUIInternals.hpp"
+#include "okay/UI/OkayUIPopupFit.hpp"
 
 namespace OkayUI {
 using namespace ui_core;
+
+namespace { float g_popupRowH = 0.0f; }   // SetPopupRowHeight: a plain popup's row height in Dear ImGui's look; 0 = a text line and the item spacing
+void SetPopupRowHeight(float px) { g_popupRowH = std::isfinite(px) && px > 0.0f ? std::min(px, 4096.0f) : 0.0f; }
+float GetPopupRowHeight() { return g_popupRowH; }
 
 Vec2 GetMousePosOnOpeningCurrentPopup() {
     if (g_popupTop > 0) { const PopupSlot* p = popupSlot(g_popupStack[g_popupTop - 1].id, false); if (p) return Vec2{p->x, p->y}; }
@@ -183,9 +188,14 @@ void menuListBegin(int id, float y, bool nested) {
     if (g_curMenu.boxed) {
         const bool wasOverlay = g_toOverlay;
         g_toOverlay = true;
+        // A sub-menu opened from a row of a popup whose content scrolls (round 9): the popup's box clip is still on here, and it cut this
+        // list's box away (its rows were drawn with nothing behind them). The box is drawn unclipped; the popup's clip comes back after.
+        const bool inScrolledPopup = nested && g_popupTop > 0 && g_popupStack[g_popupTop - 1].scrolls && !g_popupStack[g_popupTop - 1].menu;
+        if (inScrolledPopup) overlayClipOff();
         const float bh = g_curMenu.clipY1 > g_curMenu.clipY0 ? g_curMenu.clipY1 - g_curMenu.clipY0 : *full;
         popoverBox(g_curMenu.x, top - 4.0f, g_curMenu.w, bh + 8.0f, pick(Col_PopupBg, g_theme.overlay));
         if (g_curMenu.clipY1 > g_curMenu.clipY0 && underBar) popupScrollBar(g_curMenu.x, top - 4.0f, g_curMenu.w, bh, 4.0f, *full, off);   // where the rows are
+        if (inScrolledPopup) overlayClipToStack();
         g_toOverlay = wasOverlay;
     }
     menuBodyBegin();
@@ -330,6 +340,9 @@ bool BeginMenu(const char* label) {
         const bool ih = popupRow(label, nullptr, false, true, *open, true, x, y, w, h);
         g_lastId = id;
         if (ih) { g_hot = id; *open = true; }   // hovering the row opens its list
+        // the popup's rows scroll under a still pointer (the wheel, round 9): a list opened from a row that moved away closes, as moving
+        // the pointer off the row would close it
+        else if (*open && g_in.wheel != 0.0f && g_popupStack[g_popupTop - 1].scrolls) *open = false;
         if (!*open) return false;
         CurMenu from;                           // the popup's row: an inactive menu the sub-menu returns to
         from.popupId = g_popupStack[g_popupTop - 1].id;
@@ -445,11 +458,15 @@ namespace {
 // A menu row inside a popup body (a context menu), Dear ImGui's way: the item is one text line in the popup's layout and its highlight
 // reaches half the item spacing past it on each side, so consecutive rows touch. The label starts at the row; a shortcut is right-aligned
 // and dim; a checked item has a tick at the right end; a disabled one is dim and takes no clicks. `arrow` draws a sub-menu's arrow.
+// With SetPopupRowHeight (UI round 9, audit item 29) the row is that tall (never shorter than before) and its text is centred in it.
 // Returns whether the row is under the pointer; (x, y, w, h) is the highlight rectangle.
 bool popupRow(const char* label, const char* shortcut, bool selected, bool enabled, bool lit, bool arrow, float& x, float& y, float& w, float& h) {
     const float s = g_theme.textScale, th = textH();
-    float ix, iy; w = fullW(); place(w, th, ix, iy);
-    x = ix - g_lay.spacingX * 0.5f; y = iy - g_lay.spacingY * 0.5f; w += g_lay.spacingX; h = th + g_lay.spacingY;
+    const float rh = popfit::RowHeight(g_popupRowH, th, g_lay.spacingY);   // the row, highlight included
+    const bool taller = rh > th + g_lay.spacingY;                           // (not: every number exactly as before)
+    float ix, iy; w = fullW(); place(w, taller ? rh - g_lay.spacingY : th, ix, iy);
+    x = ix - g_lay.spacingX * 0.5f; y = iy - g_lay.spacingY * 0.5f; w += g_lay.spacingX; h = taller ? rh : th + g_lay.spacingY;
+    if (taller) iy = y + std::floor((h - th) * 0.5f + 0.5f);               // the text line, centred in the row
     const bool ih = enabled && hit(x, y, w, h);
     g_lay.prevX = x; g_lay.prevY = y; g_lay.prevW = w; g_lay.prevH = h;
     {   // the row's real need (label, a gap and the shortcut, the tick or arrow): the popup grows to it, so a long row keeps a margin
@@ -795,7 +812,7 @@ bool ui_core::beginPopupBody(int id) {
     if (p->modal && g_dispW > 0.0f) { p->x = (g_dispW - w) * 0.5f; if (!p->fixedW) p->w = w; }
     p->shownW = w;   // a modal stays centred when it grew (and reports the width it has)
     float px = p->x, py = p->y;
-    float boxH = *hSlot, scroll = 0.0f;
+    float boxH = *hSlot, scroll = 0.0f, barRoom = 0.0f;
     bool scrolls = false;
     // A combo's list goes where Dear ImGui's documented combo placement puts it: under the box toward the right; if that does not fit
     // in the display, above the box toward the right; then under it toward the left (its right edge on the box's right edge); then
@@ -829,6 +846,18 @@ bool ui_core::beginPopupBody(int id) {
     if (p->modal && !(p->fixedH > 0.0f) && g_dispH > 64.0f && *hSlot > g_dispH - 16.0f - 2.0f * padY + 0.5f) {
         boxH = g_dispH - 16.0f - 2.0f * padY;
         scrolls = true;
+    } else if (!p->modal && !p->combo && !(p->fixedH > 0.0f) && !placed) {
+        // A plain popup taller than the display (round 9, audit item 29: the editor's Hierarchy right-click menu, with its roomier rows,
+        // at 150% in a 1280 x 800 window) ran off the display's bottom with no way to reach its last rows. Now it is as tall as the display
+        // allows (8 px clear of the top and the bottom), and its content scrolls with the wheel, cut to the box, as a tall modal's does
+        // (okay/UI/OkayUIPopupFit.hpp). A popup that fits is not touched.
+        const popfit::TallBox tb = popfit::FitTallPopup(py, *hSlot, padY, g_dispH, 8.0f);
+        if (tb.scrolls) {
+            boxH = tb.contentH; py = tb.y; scrolls = true;
+            barRoom = 10.0f;   // its scroll bar gets its own room at the right, so it never covers a row's shortcut
+            w += barRoom;
+            if (g_dispW > 0.0f && px + w > g_dispW) px = std::max(0.0f, g_dispW - w);
+        }
     }
     if (scrolls) {
         scroll = popupWheelScroll(id, px, py, w, boxH, padY, *hSlot);
@@ -852,7 +881,7 @@ bool ui_core::beginPopupBody(int id) {
     g_lay.ox = px + padX; g_lay.oy = py + padY;
     g_lay.winX = px; g_lay.winY = py; g_lay.winW = w; g_lay.winH = boxH + padY * 2.0f; g_lay.baseX = px; g_lay.baseY = py - scroll;
     g_lay.cx = g_lay.ox; g_lay.cy = g_lay.oy - scroll;
-    g_lay.contentW = w - 2.0f * padX;
+    g_lay.contentW = w - 2.0f * padX - barRoom;
     g_lay.indent = 0.0f; g_lay.seed = id;
     g_lay.pendingSameLine = false;
     g_lay.prevX = g_lay.ox; g_lay.prevY = g_lay.oy; g_lay.prevW = 0.0f; g_lay.prevH = 0.0f;
@@ -1079,6 +1108,7 @@ OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(g_barKeyFrame),
     OKAYUI_CTX_VAR(g_barSavedLay),
     OKAYUI_CTX_VAR(g_comboCloseId),
+    OKAYUI_CTX_VAR(g_popupRowH),
     OKAYUI_CTX_VAR(g_modalNoTitle),
     OKAYUI_CTX_VAR(g_modalAutoFit))
 } // namespace OkayUI

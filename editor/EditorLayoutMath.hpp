@@ -325,6 +325,7 @@ struct EditorSpacing {
     float toolGap = 0;        // between two segments of a toolbar
     float toolInner = 0;      // between the buttons inside one segment
     float sectionGap = 0;     // between groups (a section header and what came before it)
+    float popupRowHeight = 0; // a right-click menu's row (UI round 9, audit item 29): the text with one step above and below (26 px at 100%)
 };
 inline EditorSpacing ComputeEditorSpacing(float scale, float textHeight) {
     if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
@@ -349,6 +350,10 @@ inline EditorSpacing ComputeEditorSpacing(float scale, float textHeight) {
     e.toolGap = SpaceStep(3, scale);
     e.toolInner = SpaceStep(1, scale);
     e.sectionGap = SpaceStep(4, scale);
+    // Right-click menus (and every plain popup's MenuItem rows): roomier than one text line and the item spacing (18 px at 100%, 27 at
+    // 150%), shorter than the menu bar's lists (a frame, 32 px) because these menus are long: the Hierarchy's has 25 rows, and at this
+    // height it still fits a 800 px window at 100% and a 1080 px one at 150% (taller ones scroll, okay/UI/OkayUIPopupFit.hpp).
+    e.popupRowHeight = std::round(textHeight + 2.0f * SpaceStep(1, scale));
     return e;
 }
 
@@ -606,6 +611,45 @@ inline BuildPaneSplit SplitBuildPanes(float avail, float footer, float summaryFu
     }
     r.pane = std::max(1.0f, r.pane);   // (not rounded: at 100% the columns are exactly as tall as before)
     return r;
+}
+
+/// Build Settings' whole dialog (UI round 9, audit item 30): at 150% in a 1280 x 800 window the page columns were about two rows tall even
+/// with the summary at its least, because the rows above them (the one-line description, profiles, Start from, Platform) and the footer
+/// took the rest. `availShown` is the height the columns and the footer would have with the description line shown, `introH` that
+/// line's height with its spacing. First the summary gives up room (SplitBuildPanes); when the columns would still get less than
+/// `paneLeast`, the description line is left out (the dialog shows it as the Platform label's tooltip instead) and its room goes to the
+/// columns. Worked out from the height with the line shown, so the choice does not flip from one frame to the next.
+struct BuildDialogFit { float pane = 0.0f; float summary = 0.0f; bool introHidden = false; };
+inline BuildDialogFit FitBuildDialog(float availShown, float introH, float footer, float summaryFull, float summaryLeast, float paneLeast) {
+    const BuildPaneSplit shown = SplitBuildPanes(availShown, footer, summaryFull, summaryLeast, paneLeast);
+    const float least = std::isfinite(paneLeast) ? std::max(1.0f, paneLeast) : 1.0f;
+    const float line = std::isfinite(introH) ? std::max(0.0f, introH) : 0.0f;
+    if (shown.pane >= least || line <= 0.0f) return BuildDialogFit{shown.pane, shown.summary, false};
+    const BuildPaneSplit hidden = SplitBuildPanes((std::isfinite(availShown) ? availShown : 0.0f) + line, footer, summaryFull, summaryLeast, paneLeast);
+    return BuildDialogFit{hidden.pane, hidden.summary, true};
+}
+
+/// A button or row that shows a drawn icon and then a word (the menu bar's Build button, UI round 9): the icon starts `padL` in, the
+/// word `gap` after the icon's right edge, and the box ends `padR` after the word. Laid out by width, so the gap is the same at every
+/// UI scale (before, the icon was placed from the button's height and the word centred after spaces, and at 150% they touched).
+/// Negative or non-finite numbers count as 0.
+struct IconLabelRow { float iconX = 0.0f; float labelX = 0.0f; float width = 0.0f; };
+inline IconLabelRow LayIconLabel(float iconW, float labelW, float padL, float gap, float padR) {
+    auto pos = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    IconLabelRow r;
+    r.iconX = pos(padL);
+    r.labelX = std::round(r.iconX + pos(iconW) + pos(gap));
+    r.width = std::ceil(r.labelX + pos(labelW) + pos(padR));
+    return r;
+}
+
+/// How many spaces put a row's text at least `need` pixels from where the text starts (a drawn icon or dot sits in that room), never
+/// fewer than `least`. `spaceW` is one space's width in the font as drawn. Used where a list row (a Selectable, a tree node) draws its
+/// own mark in front of its label and the label is pushed right with spaces (the Console's level dot, the Hierarchy's type icon).
+inline int LeadSpaces(float need, float spaceW, int least) {
+    const int lo = std::max(0, least);
+    if (!(spaceW > 0.0f) || !std::isfinite(spaceW) || !std::isfinite(need) || need <= 0.0f) return lo;
+    return std::max(lo, std::min(64, (int)std::ceil(need / spaceW - 1e-3f)));
 }
 
 /// A list row that must line up with a row `rowH` tall drawn beside it (the Timeline's track list and its grid, audit item 12b).

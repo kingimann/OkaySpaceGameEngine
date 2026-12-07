@@ -4024,3 +4024,23 @@ op picker (320 x 380), the Layout menu (under its button, right-aligned), the me
 `okayui_port_addpart` 28/28 (9 failures before), `okayui_windows`, `behaviour`, `calls`, `imcompat`, `scopes`, `names`, `itemedit`,
 `widgets`, `values`, `compat`, `internals`, `tables`, `dockaware`, `contexts`, `fuzz`, `windows_fuzz`, `port_modalguard`: 0 failures.
 Not run here: the golden pictures, the screens and launcher tests (CI runs them). **Unverified:** the editor on Windows.
+
+## 44. Plain popups: a row height, and popups taller than the display scroll (editor UI round 9, 2026-12-07)
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 29). Our own code, written from the rules below; the maths is in
+`okay/UI/OkayUIPopupFit.hpp` (tested in `tests/test_editor_layout.cpp`), the drawing in `okayui/src/OkayUI_Menus.cpp`.
+
+- `SetPopupRowHeight(px)` / `GetPopupRowHeight()`: the height of a plain popup's `MenuItem` and sub-menu rows in Dear ImGui's look
+  (`StyleVar_FramedWidgets`). 0 (the default), a negative or a non-finite value: one text line and the item spacing, as before. A
+  value is never made shorter than that. The text is centred in the row and the highlight fills it. A sub-menu list opened from such
+  a row takes the same height. The editor sets it every frame from its spacing scale (24 px at 100%, 36 at 150%).
+- A plain popup (not a modal, not a combo's list, no height asked for) whose box would be taller than the display less 8 px above and
+  below is made that tall, placed 8 px from the top, and its content scrolls with the wheel, cut to the box, as a tall modal's does.
+  Its scroll bar gets 10 px of its own at the right (the content is that much narrower than the box), so it never covers a shortcut.
+  A popup that fits is not touched, so every golden picture is unchanged.
+- A sub-menu list opened from a row of such a scrolling popup draws its box unclipped (the popup's clip had cut the box away, leaving
+  its rows drawn over whatever was behind), and closes when the wheel scrolls its row away from a still pointer.
+
+Tests: `okayui_compat` (off by default, 40-px rows, a click in a row's added room, 30 rows in a 480 px display scrolled to the last
+row and picked, a sub-menu's box beside the scrolled popup, which failed before the clip fix, bad heights); `editor_layout`
+(`RowHeight`, `FitTallPopup`). **Unverified:** Windows, a real GPU.

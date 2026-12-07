@@ -790,6 +790,7 @@ int main(int argc, char** argv) {
 #include "AnimatorPreview.hpp"          // inspector / graph live preview (not the Animation window's)
 #include "imgui_internal.h" // DockBuilder for the default layout
 #include "okay/UI/OkayUIDock.hpp"   // GetDockTabs: which docked tab is being dragged (its icon is drawn over its neighbours')
+#include "okay/UI/OkayUIPopupFit.hpp"   // SetPopupRowHeight: the right-click menus' row height (UI round 9, audit item 29)
 #include "EditorTabs.hpp"   // panel tabs: saved layouts, presets, Ctrl+Tab order
 #include "SignInGate.hpp"   // the OkaySpace sign-in the editor needs before a project opens
 #include "ModalGuard.hpp"   // one question at a time; undrawn or hidden modals closed or named; clicks that land nowhere logged
@@ -4501,6 +4502,9 @@ static void ApplyEditorSpacing() {
     // editor's window, 8 px (times the UI scale) from its edges, so at 150% in a small editor window no close box or button opens off
     // screen. One rule for every floating window (OkayUI's Begin, okay/UI/OkayUIWindowFit.hpp); a window already on screen is not moved.
     OkayUI::SetKeepWindowsOnDisplay(std::round(8.0f * g_uiScaleAll));
+    // UI round 9 (audit item 29): right-click menus' rows are a text line with one spacing step above and below (26 px at 100%), and a
+    // menu taller than the window scrolls (OkayUI's BeginPopup, okay/UI/OkayUIPopupFit.hpp).
+    OkayUI::SetPopupRowHeight(sp.popupRowHeight);
     OkayUI::DockLook look;
     look.seamless = true; look.tabGap = sp.tabGap; look.stripInset = sp.tabInset; look.tabTopGap = sp.tabTopGap; look.tabRightPad = sp.tabRightPad;
     look.tabCloseWidth = sp.tabCloseWidth;
@@ -7016,7 +7020,10 @@ void DrawMenuAndToolbar(EditorState& ed) {
     const ImU32 kIconWhite = IM_COL32(255, 255, 255, 235);
     const float tb = ImGui::GetFrameHeight();
     const float bw = tb * 1.7f;                  // transport button width (a real hit target)
-    const float buildW = ImGui::CalcTextSize("Build").x + tb * 0.9f + 10.0f;
+    // The Build button: its box glyph, a gap and the word, laid out by width (UI round 9: the glyph was placed by the button's height and
+    // the word centred with two spaces before it, so at 150% the glyph touched the "B"). EditorLayoutMath.hpp IconLabelRow.
+    const okay::edlayout::IconLabelRow buildRow = okay::edlayout::LayIconLabel(tb * 0.34f, ImGui::CalcTextSize("Build").x, UiPx(10), UiPx(8), UiPx(12));
+    const float buildW = buildRow.width;
     ImGui::SameLine(ImGui::GetWindowWidth() * 0.5f - (bw * 3.0f) * 0.5f);
     {
         ImVec2 gp = ImGui::GetCursorScreenPos();
@@ -7112,13 +7119,14 @@ void DrawMenuAndToolbar(EditorState& ed) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetStyleColorVec4(ImGuiCol_Separator));
-    if (ImGui::Button("  Build", ImVec2(buildW, tb))) g_showBuildGame = true;
-    {   // little hammer-ish box glyph: a package outline
+    if (ImGui::Button("##tbbuild", ImVec2(buildW, tb))) g_showBuildGame = true;
+    {   // little hammer-ish box glyph: a package outline, then the word
         ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
         float s = tb * 0.17f;
-        ImVec2 c(mn.x + tb * 0.45f, (mn.y + mx.y) * 0.5f);
+        ImVec2 c(mn.x + buildRow.iconX + s, (mn.y + mx.y) * 0.5f);
         ImU32 col = ImGui::GetColorU32(ImGuiCol_Text, 0.85f);
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddText(ImVec2(mn.x + buildRow.labelX, std::floor((mn.y + mx.y - ImGui::GetTextLineHeight()) * 0.5f)), ImGui::GetColorU32(ImGuiCol_Text), "Build");
         dl->AddRect(ImVec2(c.x - s, c.y - s * 0.7f), ImVec2(c.x + s, c.y + s), col, 1.0f, 0, 1.4f);
         dl->AddLine(ImVec2(c.x - s, c.y - s * 0.7f), ImVec2(c.x - s * 0.6f, c.y - s * 1.3f), col, 1.4f);
         dl->AddLine(ImVec2(c.x + s, c.y - s * 0.7f), ImVec2(c.x + s * 0.6f, c.y - s * 1.3f), col, 1.4f);
@@ -12081,9 +12089,19 @@ void DrawFileDialogs(EditorState& ed) {
         bctx.androidBuild = [](int then) { s_androidThen = then; };
         bctx.mobile = &g_project.mobile;                   // one set of Android values: Project Settings > Mobile
         bctx.mobileChanged = [] { SaveProjectSettings(); };
-        if (g_buildPlatform == 3) ImGui::TextDisabled("Export a dedicated server:  the game with no window, plus server.cfg and deploy scripts");
-        else ImGui::TextDisabled("Export a standalone game:  <Name>.exe + <Name>_Data/ (scenes, only the assets they use, StreamingAssets, build.json)");
-        ImGui::Spacing();
+        // UI round 9 (audit item 30): when the page columns would be short (150% in a small editor window), this one-line description is
+        // left out and shown as the Platform label's tooltip instead, and its room goes to the columns (EditorLayoutMath.hpp
+        // FitBuildDialog). Decided from last frame's room with the line shown, so it does not flip from frame to frame.
+        static float s_buildIntroH = 0.0f;       // the line and its spacing, as drawn (0: not drawn yet)
+        static bool s_buildIntroHidden = false;  // last frame's choice
+        const char* buildIntro = g_buildPlatform == 3 ? "Export a dedicated server:  the game with no window, plus server.cfg and deploy scripts"
+                                                      : "Export a standalone game:  <Name>.exe + <Name>_Data/ (scenes, only the assets they use, StreamingAssets, build.json)";
+        if (!s_buildIntroHidden) {
+            const float introTop = ImGui::GetCursorPosY();
+            ImGui::TextDisabled("%s", buildIntro);
+            ImGui::Spacing();
+            s_buildIntroH = ImGui::GetCursorPosY() - introTop;
+        }
 
         // ---- Build profiles bar ----------------
         // Save the whole dialog as a named profile and switch between setups.
@@ -12183,6 +12201,7 @@ void DrawFileDialogs(EditorState& ed) {
                 "EXPERIMENTAL, UNVERIFIED. A UWP package folder for an Xbox One in Developer Mode.\n"
                 "Not a native console game, not for publishing, never tested on hardware."};
             ImGui::TextDisabled("Platform");
+            if (s_buildIntroHidden && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", buildIntro);   // the description line, when there is no room for it
             ImGui::SameLine();
             for (int pi = 0; pi < kPlatCount; ++pi) {
                 if (pi) ImGui::SameLine(0, 2);
@@ -12252,9 +12271,17 @@ void DrawFileDialogs(EditorState& ed) {
         // window the estimate is used, so nothing moves there.
         static float s_buildFootRest = 0.0f;   // last frame's footer without its summary box (0: not drawn yet)
         const float bpaneAvail = ImGui::GetContentRegionAvail().y, bpaneLeast = ImGui::GetFrameHeightWithSpacing() * 4.0f;
-        const float bfooter = s_buildFootRest > 0.0f && bpaneAvail - buildFooterH < bpaneLeast ? s_buildFootRest + UiPx(140) : buildFooterH;
-        const okay::edlayout::BuildPaneSplit bsplit = okay::edlayout::SplitBuildPanes(bpaneAvail, bfooter,
-            UiPx(140), ImGui::GetTextLineHeightWithSpacing() * 2.0f + UiPx(12), bpaneLeast);
+        const float bpaneAvailShown = bpaneAvail - (s_buildIntroHidden ? s_buildIntroH : 0.0f);   // as it would be with the description line
+        const float bfooter = s_buildFootRest > 0.0f && bpaneAvailShown - buildFooterH < bpaneLeast ? s_buildFootRest + UiPx(140) : buildFooterH;
+        // UI round 9 (audit item 30): the summary box may shrink to its heading row alone (it scrolls), then the description line goes.
+        const float bsumLeast = ImGui::GetFrameHeight() + UiPx(8);
+        const okay::edlayout::BuildDialogFit bfit = okay::edlayout::FitBuildDialog(bpaneAvailShown, s_buildIntroH, bfooter, UiPx(140), bsumLeast, bpaneLeast);
+        okay::edlayout::BuildDialogFit bsplit = bfit;
+        if (bfit.introHidden != s_buildIntroHidden) {   // the line is above, already drawn or left out: the change shows from next frame
+            const okay::edlayout::BuildPaneSplit now = okay::edlayout::SplitBuildPanes(bpaneAvail, bfooter, UiPx(140), bsumLeast, bpaneLeast);
+            bsplit.pane = now.pane; bsplit.summary = now.summary;
+        }
+        s_buildIntroHidden = bfit.introHidden;
         ImGui::BeginChild("##bnav", ImVec2(UiPx(200), bsplit.pane), ImGuiChildFlags_Borders);
         oked::DrawBuildNav(bctx, s_buildSec);   // search box, pages with a dot when changed
         ImGui::EndChild();
@@ -14379,16 +14406,18 @@ void DrawHierarchy(EditorState& ed) {
         if (!filter.PathText().empty())
             for (GameObject* g : ed.scene().FindAllByPath(filter.PathText())) pathHits.insert(g);
         int hits = 0;
+        // Room for the type icon before each result's name (as the tree's rows, below; UI round 9).
+        const std::string searchLead((std::size_t)okay::edlayout::LeadSpaces(2.0f + ImGui::GetFontSize() * 0.86f + UiPx(5.0f), ImGui::CalcTextSize(" ").x, 5), ' ');
         for (const auto& up : ed.scene().Objects()) {
             GameObject* go = up.get();
             if (!filter.Matches(*go, &pathHits)) continue;
             ++hits;
             bool sel = ed.IsSelected(go);
             ImGui::PushID(go);
-            const float searchRoom = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("     ").x -
+            const float searchRoom = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(searchLead.c_str()).x -
                                      (ObjectHasDiag(go) ? 28.0f : 6.0f);
             const std::string searchName = EllipsizeToWidth(go->name, searchRoom);
-            if (ImGui::Selectable(("     " + searchName).c_str(), sel)) {
+            if (ImGui::Selectable((searchLead + searchName).c_str(), sel)) {
                 if (ImGui::GetIO().KeyCtrl) ed.ToggleSelect(go);   // add to / remove from the selection
                 else ed.Select(go);
             }
@@ -14407,7 +14436,7 @@ void DrawHierarchy(EditorState& ed) {
                     if (t->gameObject) ppath = t->gameObject->name + (ppath.empty() ? "" : " / ") + ppath;
                 if (!ppath.empty()) {
                     ImVec2 smn = ImGui::GetItemRectMin();
-                    float nx = smn.x + ImGui::CalcTextSize(("     " + searchName).c_str()).x + 12.0f;
+                    float nx = smn.x + ImGui::CalcTextSize((searchLead + searchName).c_str()).x + 12.0f;
                     ImGui::GetWindowDrawList()->AddText(ImVec2(nx, smn.y + 1.0f),
                         ImGui::GetColorU32(ImGuiCol_TextDisabled, 0.75f),
                         ("in " + ppath).c_str());
@@ -14490,6 +14519,10 @@ void DrawHierarchy(EditorState& ed) {
         // folding: top-level objects start open, everything deeper starts
         // closed (a prebuilt UI screen or an imported model no longer floods the list),
         // and selecting an object opens its parents so it's visible (revealSel, above).
+        // The room for the type icon in front of each name: spaces, as many as put the name 5 px (times the UI scale) after the icon's
+        // drawn right edge (HierKindIcon draws within 86% of a font size). UI round 9: five spaces left 2 to 4 px, and at 150% the
+        // icon touched the name.
+        const std::string hierLead((std::size_t)okay::edlayout::LeadSpaces(ImGui::GetFontSize() * 0.86f + UiPx(5.0f), ImGui::CalcTextSize(" ").x, 5), ' ');
         std::function<void(GameObject*)> drawNode = [&](GameObject* node) {
             ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
                                        ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding;   // a frame-tall row
@@ -14535,12 +14568,12 @@ void DrawHierarchy(EditorState& ed) {
             const bool diag = rowShown && ObjectHasDiag(node);
             const float nameRoom = rowShown ? ImGui::GetContentRegionAvail().x
                 - (ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f)
-                - ImGui::CalcTextSize("     ").x
+                - ImGui::CalcTextSize(hierLead.c_str()).x
                 - ImGui::CalcTextSize(tail.c_str()).x
                 - HierNameReserve()
                 - (diag ? HierRowMarks().diagReserve() : 0.0f) : 0.0f;
             const std::string shown = rowShown ? EllipsizeToWidth(node->name, nameRoom) : node->name;
-            bool open = ImGui::TreeNodeEx(node, flags, "     %s%s", shown.c_str(), tail.c_str());
+            bool open = ImGui::TreeNodeEx(node, flags, "%s%s%s", hierLead.c_str(), shown.c_str(), tail.c_str());
             if (shown != node->name && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", node->name.c_str());
             if (dim || prefabRoot) ImGui::PopStyleColor();
             ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
@@ -14556,7 +14589,7 @@ void DrawHierarchy(EditorState& ed) {
             // wider bar drawn here.)
             if (rowShown) {   // badges only where the name leaves room
                 const float labelEnd = rowMin.x + ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f +
-                                       ImGui::CalcTextSize(("     " + shown + tail).c_str()).x + 8.0f;
+                                       ImGui::CalcTextSize((hierLead + shown + tail).c_str()).x + 8.0f;
                 const okaypanels::HierRowMetrics marks = HierRowMarks();
                 if (g_hierNarrow) {   // no eye column: the letters run to the row's end, a set padlock sits there instead
                     const bool locked = node->editorLocked;

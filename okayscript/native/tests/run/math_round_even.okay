@@ -1,0 +1,86 @@
+module math_round_even
+import okay.math
+
+// design note 82: math.RoundEven, IEEE 754-2019 roundToIntegralTiesToEven, against the rule worked out another way
+// (Floor and the distance to it, exact below 2^52) on halves, values one bit off halves, huge values, zeros, NaN and
+// infinities; and the float version against the double one (a float's halves are doubles).
+
+function Rule(double x) -> double {
+    if (!(math.Abs(x) < 4503599627370496.0)) {
+        return x
+    }
+    double lo = math.Floor(x)
+    double d = x - lo
+    double r = lo
+    if (d > 0.5) {
+        r = lo + 1.0
+    } else if (d == 0.5) {
+        r = if (math.Fmod(lo, 2.0) == 0.0) lo else lo + 1.0
+    }
+    return if (r == 0.0) math.CopySign(0.0, x) else r
+}
+
+unsigned long state = 88172645463325252
+
+function Next() -> unsigned long {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    return state
+}
+
+function Same(double a, double b) -> bool {
+    if (a != a) {
+        return b != b
+    }
+    return math.Bits(a) == math.Bits(b)
+}
+
+function main() {
+    double[18] shown = [0.5, 1.5, 2.5, 3.5, -0.5, -1.5, -2.5, 0.49999999999999994, 2.5000000000000004, -0.0, 0.0,
+                        4503599627370495.5, 4503599627370497.0, 1.0e300, -1.0 / 0.0, 1.0 / 0.0, 0.0 / 0.0, -7.25]
+    foreach (v in shown) {
+        print(math.RoundEven(v))
+    }
+    float f = 2.5
+    print(math.RoundEven(f))
+    print(math.RoundEven(-3.5 as float))
+    print(math.RoundEven(8388607.5 as float))
+    long bad = 0
+    long halves = 0
+    long i = 0
+    while (i < 200000) {
+        unsigned long r = Next()
+        double x = 0.0
+        long kind = (r & 3) as long
+        if (kind == 0) {
+            x = math.FromBits(Next())  // any bits: NaNs, infinities, subnormals, huge values
+        } else {
+            // k + 0.5 with k up to 2^((r >> 8) % 54), either sign; kind 2 moves it one bit up or down
+            double k = math.Trunc(((Next() >> 11) as long as double) / math.Exp2(((r >> 8) % 54) as double))
+            x = k + 0.5
+            if (((r >> 2) & 1) == 1) {
+                x = -x
+            }
+            if (kind == 2) {
+                x = math.FromBits(if (((r >> 3) & 1) == 1) math.Bits(x) + 1 else math.Bits(x) - 1)
+            }
+            if (kind == 1 && math.Fmod(x, 1.0) != 0.0) {
+                halves++
+            }
+        }
+        if (!Same(math.RoundEven(x), Rule(x))) {
+            bad++
+            if (bad < 5) {
+                print(math.Bits(x))
+            }
+        }
+        float y = x as float
+        if (!Same(math.RoundEven(y) as double, Rule(y as double))) {
+            bad++
+        }
+        i++
+    }
+    print(bad)
+    print(halves > 40000)
+}

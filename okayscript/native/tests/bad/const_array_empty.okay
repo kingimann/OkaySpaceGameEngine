@@ -1,0 +1,6 @@
+module bad_const_array
+
+const int[] E = []
+
+function main() {
+}

@@ -146,6 +146,30 @@ Rules that differ from C++:
 - `print` of a float writes the shortest text that reads back as the same number, and always shows it is a float
   (`3.0`, `2.5`, not `3.000000`).
 - `+ - *` overflow panics in a debug build and wraps with `--release`; see the last row of this page's first table.
+- `~x` is C++'s `~x` without the promotion: on an `unsigned char` it stays an `unsigned char` (`~(uint8_t)15` is the
+  `int` -16 in C++, 240 here).
+- `std::min(a, b)` and `std::max(a, b)` are `math.MinOrFirst(a, b)` and `math.MaxOrFirst(a, b)` (the first argument
+  when neither is smaller, so the same NaN and -0 answers); `math.Min`/`Max` are IEEE 754's minimumNumber/
+  maximumNumber, which differ from them only on NaN and two zeros. `std::nearbyint(x)` and `std::rint(x)` (default
+  rounding) are `math.RoundEven(x)`; `std::round(x)` is `math.Round(x)`.
+- `static constexpr int kTable[] = {..};` is `const int[] kTable = [..]` at module level (read only; copy it to change
+  it).
+
+```okayscript run
+import okay.math
+
+const unsigned char[] kMasks = [1, 2, 4, 8]
+unsigned char m = kMasks[3]
+print(~m)
+print(math.MinOrFirst(math.NAN, 2.0))
+print(math.RoundEven(2.5))
+```
+
+```output
+247
+nan
+2.0
+```
 
 ## Structs and methods
 

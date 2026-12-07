@@ -3108,7 +3108,7 @@ window is opened in these sessions), in particular whether the capsule walks wit
 What it is: the engine's inventory rules (stacking, splitting, slot and weight limits, moves, shift-click, chest
 transfers, sorting, crafting, wear and repair) and combat maths (damage after armor and resistance, healing, weapon
 clean-up, melee combo, timing and reach, gun magazine and reload) written a second time in OkayScript
-(`okayscript/engine/gameplay/`). The engine still runs the C++; nothing in a game changes. Design note 82 of
+(`okayscript/engine/gameplay/`). The engine still runs the C++; nothing in a game changes. Design note 91 of
 `docs/scripting/okayscript_systems_design.md` has the details.
 
 How to try it on Windows (needs the source and MinGW's g++, for example from MSYS2; it is not part of a release):

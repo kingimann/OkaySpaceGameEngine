@@ -855,6 +855,54 @@ print(limit)
 300
 ```
 
+### Constant arrays
+
+Status: **Implemented** (2026-12-06, design note 82), native compiler, linux-x64, linux-arm64 and windows-x64; not in
+game scripts.
+
+`const T[N] NAME = value` and `const T[] NAME = [a, b, c]` declare, at module level, an array the program only reads: a
+lookup table, a list of names, a CRC table. With `T[]` the length is the number of items in the literal; with `T[N]`
+the value may be a literal or a call run while compiling ([below](#starting-values-computed-while-compiling)). The
+items are numbers, `bool`, `char`, `string_view` or structs of them, as for a module variable's starting value.
+
+- Read it: `NAME[i]` (checked against the length like any array), `NAME.length`, `foreach (x in NAME)`, and as a
+  value: `var t = NAME` makes a copy that can change. `public const` makes it readable from other modules
+  (`tables.NAMES[2]`).
+- Not allowed (OS2022, "is a constant array"): changing an item (`=`, `+=`, `++`), assigning the whole array, `ref` to
+  an item, `&NAME[i]`, lending it where a slice `T[]` is wanted (a slice can change its items) and `NAME[a..b]`. Copy it
+  into a variable first.
+- `const T[] NAME = []` and `const T[] NAME = F()` are OS2020 (the length comes from a literal with at least one item;
+  write `T[N]` for a call). Inside a function a constant array is OS2011: declare it in the module.
+
+```okayscript run
+const int[] kPrimes = [2, 3, 5, 7, 11]
+const string_view[3] kNames = ["red", "green", "blue"]
+
+long sum = 0
+foreach (p in kPrimes) {
+    sum += p
+}
+print(sum)
+print(kPrimes.length)
+print(kNames[1])
+var copy = kPrimes
+copy[0] = 1
+print(copy[0] + kPrimes[0])
+```
+
+```output
+28
+5
+green
+3
+```
+
+```okayscript error=OS2022
+const int[] kTable = [1, 2, 3]
+
+kTable[0] = 9
+```
+
 ## Module variables
 
 Status: **Implemented**.

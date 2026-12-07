@@ -1,0 +1,12 @@
+module bad_for_head
+import okay.math
+
+struct P {
+    public int n
+}
+
+function main() {
+    for i in 0..P { n = 2 } {
+        print(i)
+    }
+}

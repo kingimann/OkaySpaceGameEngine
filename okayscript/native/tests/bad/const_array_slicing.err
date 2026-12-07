@@ -1,0 +1,1 @@
+bad/const_array_slicing.okay:9:14: error OS2022: `K` is a constant array: a part of it is not lent as a slice (a slice can change its items) (copy it into a variable to change the copy: `var t = K`)

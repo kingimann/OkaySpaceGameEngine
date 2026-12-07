@@ -94,7 +94,9 @@ so agents compile only what they touch; the full suite runs on GitHub on every p
 `.github/workflows/windows-tests.yml` builds the whole unit-test suite with the release compiler (MinGW, cross-compiled on
 Ubuntu) and runs it on a real Windows runner (`scripts/run_windows_tests.py`). It runs on pushes to main, nightly at 03:17 UTC
 and by hand (input `ref`). It never runs on pull requests, so it blocks no merge or release; the owner decides later whether
-to make it required. Results: the run's summary page and the `windows-tests-log` artifact.
+to make it required. Results: the run's summary page and the `windows-tests-log` artifact. The test job checks out the
+exact commit the executables were built from (`wt/source-sha.txt` in the bundle), not the branch: on 2026-12-07 a run built
+11d9da58a but tested against newer main's examples and docs, and four visual-script tests failed for that reason alone.
 
 History: PR #1074 (`claude/windows-tests-fix-1`, merged), the last 7 failures of the run on 2026-11-22, fixed 2026-11-23 (later Windows fixes: #1391):
 engine bugs: prefabs were saved with CRLF (`SaveObjectToFile` in text mode); scenes and prefabs under a non-ASCII folder could not be

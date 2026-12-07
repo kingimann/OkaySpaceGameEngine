@@ -2,15 +2,15 @@
 REM Publish the whole OkaySpace application to Steam (App 1172560, Depot 1172561)
 REM via SteamPipe, so installed copies auto-update.
 REM
-REM It uploads the distribution from build-win-dist\ (OkaySpace.exe + SDL2.dll +
-REM Tools\). Build that first (on Windows, run cmake to produce the exes and copy
-REM them + SDL2.dll into ..\build-win-dist\ in the docs/release/packaging.md layout), then:
+REM It uploads the distribution from build-win-dist\ (OkaySpace.exe, the other programs
+REM and Tools\). Build that first (on Windows, run cmake to produce the exes and copy
+REM them into ..\build-win-dist\ in the docs/release/packaging.md layout), then:
 REM
 REM   set STEAM_USER=your-builder-account
 REM   upload.bat
 REM
 REM By default the build uploads but is NOT live - set it live on the Steamworks
-REM "Builds" page. To auto-publish, set "setlive" "default" in app_build_1172560.vdf.
+REM "Builds" page. Steam refuses "setlive" "default"; a beta branch name works.
 REM
 REM Needs steamcmd on PATH: https://developer.valvesoftware.com/wiki/SteamCMD
 setlocal

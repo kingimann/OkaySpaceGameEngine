@@ -3051,6 +3051,33 @@ add_test(NAME official_game COMMAND test_official_game)
 add_executable(test_official_publish test_official_publish.cpp)
 target_include_directories(test_official_publish PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
 add_test(NAME official_publish COMMAND test_official_publish)
+
+# The launcher's Publishing Manager core (launcher/Publishing/): the product model, storefront adapters, SteamPipe scripts,
+# steamcmd runs through a fake steamcmd (tests/fake_steamcmd.cpp, test only), the Steamworks Web API client against a recording
+# transport, confirmations, store page checks, the wizard, credentials and the audit sinks. Threads in the test: not for Windows.
+if(NOT WIN32)
+    add_executable(fake_steamcmd fake_steamcmd.cpp)
+    target_compile_features(fake_steamcmd PRIVATE cxx_std_17)
+    set(OKAY_PUBLISHING_SOURCES
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingModel.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/Storefronts.cpp
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamPipe.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamCmd.cpp
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamCmdDownload.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamWebApi.cpp
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/StorePage.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingWizard.cpp
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamFeatures.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingAudit.cpp
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingExport.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/Publishing.cpp
+        ${PROJECT_SOURCE_DIR}/shared/DownloadQueue.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp
+        ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecode.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeJpeg.cpp
+        ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeWebp.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeSvg.cpp)
+    add_executable(test_publishing test_publishing.cpp test_publishing_web.cpp test_publishing_flow.cpp ${OKAY_PUBLISHING_SOURCES}
+        ${PROJECT_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+    target_include_directories(test_publishing PRIVATE ${PROJECT_SOURCE_DIR}/launcher/Publishing ${PROJECT_SOURCE_DIR}/launcher
+        ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/tools/okay-cli ${PROJECT_SOURCE_DIR}/engine/include)
+    target_compile_definitions(test_publishing PRIVATE FAKE_STEAMCMD="$<TARGET_FILE:fake_steamcmd>")
+    target_compile_features(test_publishing PRIVATE cxx_std_17)
+    add_dependencies(test_publishing fake_steamcmd)
+    add_test(NAME publishing COMMAND test_publishing)
+    set_tests_properties(publishing PROPERTIES TIMEOUT 120)
+endif()
 # ...and scripts/publish-official-game.sh, against a stub curl (no network).
 if(UNIX)
     add_test(NAME publish_official_cleanup COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_publish_official_cleanup.sh)

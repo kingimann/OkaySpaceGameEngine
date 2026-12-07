@@ -5,6 +5,7 @@
 // that prints the first 10 differences, a fixed pseudo-random sequence for inputs, the per-port count line and the
 // timing of both sides. Our own code.
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -221,3 +222,38 @@ inline void ReportRepo(const char* name, long long compared, long long bad, long
     std::printf("%s: %lld differ\n", name, bad);
     DifferTotal() += int(bad);
 }
+
+// The same checks counted: one more in CountedBad() for each that differs (the Game UI ports' tests, ui_*_compare).
+// A float matches the same bits or, as a NaN, any NaN.
+inline int& CountedBad() {
+    static int bad = 0;
+    return bad;
+}
+inline bool CountedSameFloat(float a, float b, const char* name, int i) {
+    if (SameFloat(a, b, name, i, true)) return true;
+    ++CountedBad();
+    return false;
+}
+inline bool CountedSameInt(long long a, long long b, const char* name, int i) {
+    if (SameIntShown(a, b, name, i)) return true;
+    ++CountedBad();
+    return false;
+}
+// A whole number in lo..hi.
+inline int RandInt(InputRandom& r, int lo, int hi) { return lo + int(r.Below(uint32_t(hi - lo + 1))); }
+// A float in lo..hi, one time in three a whole number (so pixel edges are hit exactly).
+inline float RandPixel(InputRandom& r, float lo, float hi) {
+    if (r.Below(3) == 0) return float(RandInt(r, int(lo), int(hi)));
+    return RandIn(r, lo, hi);
+}
+
+// glibc's float sinf and cosf are within one unit but not always correctly rounded (about 1 call in 80 for angles in
+// degrees times pi/180); OkayScript's okay.math rounds them correctly. A test that compiles engine code calling them
+// and compares bit for bit defines `sin` and `cos` as these before including that code (and undefines them after):
+// a float's sine and cosine computed in double and rounded once, which equals okay.math's on 2,000,000 probed angles.
+namespace std {
+inline float OkayRoundedSin(float x) { return float(std::sin(double(x))); }
+inline float OkayRoundedCos(float x) { return float(std::cos(double(x))); }
+inline double OkayRoundedSin(double x) { return std::sin(x); }
+inline double OkayRoundedCos(double x) { return std::cos(x); }
+}  // namespace std

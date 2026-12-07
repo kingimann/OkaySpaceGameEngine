@@ -9,12 +9,11 @@
 //    clamped to the new frame's 3 x 3 neighbourhood in YCoCg and dropped where it comes from outside the picture. It runs
 //    on the finished display picture (after the post chain), so its history is never touched by the post passes.
 //  * Screen-space reflections (SSR): ssr.okayshader marches the reflected view ray through the motion pass's distances;
-//    where it hits, what it hits takes the place of the environment's specular term lit.okayshader added (the same
-//    split-sum weight: the motion pass's MODE 2), where it misses lit's environment term stays. Before the post chain.
+//    where it hits, what it hits takes the place of the sky term lit.okayshader added (the same weight: the motion pass's
+//    MODE 2), where it misses lit's sky term stays. Before the post chain.
 // Our own code, written from the general descriptions of these techniques (see each .okayshader file).
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
-#include "okay/Render/OkayRenderer/EnvironmentLight.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
@@ -55,11 +54,7 @@ struct TaaSettings {
 
 struct SsrSettings {
     bool on = true;               ///< OKAY_SSR=0 turns it off
-    float strength = 1.0f;        ///< times lit's own environment-reflection weight (split sum F0 A + F90 B, faded by roughness)
-    /// The GGX roughness where the reflection starts to fade and where it is gone (smoothstep between): a screen-space hit
-    /// is sharp, so rough surfaces keep lit's prefiltered (blurred) environment instead.
-    float roughFadeStart = 0.3f;
-    float roughFadeEnd = 0.7f;
+    float strength = 1.0f;        ///< times lit's own sky-reflection weight (reflectivity or metalness, Fresnel, faded by roughness)
     float maxDistance = 30.0f;    ///< the march length in world units
     float thickness = 0.6f;       ///< how far behind a surface a ray point still counts as a hit (world units)
     int steps = 40;               ///< march steps (at most 48)
@@ -83,16 +78,13 @@ public:
     bool EnsureTargets(int w, int h, bool surface);
     RenderTargetHandle Motion() const { return m_motion; }
     RenderTargetHandle Surface() const { return m_surface; }
-    RenderTargetHandle Weight() const { return m_weight; }   ///< lit's environment-reflection weight (motion.okayshader MODE 2)
+    RenderTargetHandle Weight() const { return m_weight; }   ///< lit's sky-reflection weight (motion.okayshader MODE 2)
 
     /// SSR from `frame` (its colour texture) into a target of the same size and format; returns it (invalid on failure).
     /// `vp` / `eye` the frame's camera (OpenGL clip space, without the jitter); `startOffset` 0..1 moves the first step.
-    /// The environment lit reflects: `env`'s atlas when `envOn` (`fallback` bound otherwise), else the sky gradient
-    /// (`skyTop` .. `skyBottom`, in lit's light); `litLinear` when lit works in linear light (the filmic output).
     RenderTargetHandle ApplySsr(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, const Mat4& vp,
                                 const Vec3& eye, const SsrSettings& s, float startOffset, const float skyTop[3],
-                                const float skyHorizon[3], const float skyBottom[3], bool litLinear,
-                                const EnvironmentLight& env, bool envOn, TextureHandle fallback);
+                                const float skyHorizon[3], const float skyBottom[3], bool litSkyReflection);
     /// Views one renderer draws in turn (the editor's Scene and Game views share it) each keep their own history: `slot`
     /// 0 .. kViews - 1 (SceneRenderer picks it by the camera).
     static constexpr int kViews = 4;
@@ -106,7 +98,10 @@ public:
 private:
     void Pass(std::uint16_t view, RenderTargetHandle dst, int w, int h, PassProgram& p);
     Device* m_dev = nullptr;
-    PassProgram m_taa, m_ssr;
+    PassProgram m_taa, m_ssr, m_ssrBlur;
+    RenderTargetHandle m_blur[2];   // the frame blurred at half and quarter size (rough reflections)
+    int m_bw = 0, m_bh = 0;
+    TextureFormat m_bf = TextureFormat::RGBA8;
     ScreenQuad m_quad;
     RenderTargetHandle m_motion, m_surface, m_weight;
     int m_mw = 0, m_mh = 0;

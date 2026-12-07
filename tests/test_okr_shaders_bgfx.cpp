@@ -6,6 +6,7 @@
 //   2. bgfx's OpenGL renderer on Mesa under Xvfb (skipped without a display): the clear program and the lit program with
 //      one light drawn into a read-back target, pixels checked against hand-worked values.
 #include "test_framework.hpp"
+#include "okr_engine_programs.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/ShaderCache.hpp"
@@ -65,7 +66,7 @@ int main() {
         Device& dev = *r->GetDevice();
         int made = 0;
         std::vector<std::pair<std::string, std::string>> cases;   // program, surface
-        for (const char* n : {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "volfog_atlas", "volfog_apply"}) cases.push_back({n, ""});
+        for (const std::string& n : okrtest::EnginePrograms()) cases.push_back({n, ""});
         cases.push_back({"lit", ReadFile(kDir + "terrain.okayshader")});
         cases.push_back({"lit", ReadFile(kDir + "water.okayshader")});
         for (const rhi::PostSource& ps : rhi::PostSources()) cases.push_back({"post", ps.text});

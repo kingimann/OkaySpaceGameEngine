@@ -60,13 +60,19 @@ class ShaderLibrary;
 class ShaderCache;
 
 /// Every program the scene path builds, compiled into `cache` for each of `targets` (the exporter's step: the game ships
-/// the cache folder and its player never compiles them; SetRuntimeShaderCache): lit and shadow with their SKINNED and
-/// INSTANCED variants, sky, particles, linear depth and contact shadows (and their SKINNED variants), every post pass, the
-/// present copy, and the lit program with each custom surface file in `customShaders` (and its SKINNED variant). Targets
-/// this machine cannot compile (Direct3D off Windows) are named in `skipped`. Returns the programs now in the cache.
+/// the cache folder and its player never compiles them; SetRuntimeShaderCache): every engine program of assets/shaders/okr
+/// with the variants the renderer makes (lit and shadow SKINNED / INSTANCED; linear depth, contact shadows, motion SKINNED;
+/// gtao and motion per MODE; the compute passes volfog and cull per MODE / RESET), every post pass, the present copy,
+/// lit with the engine surfaces (terrain, water) and with each custom surface file in `customShaders` (and their SKINNED
+/// variants). Targets this machine cannot compile (Direct3D off Windows) are named in `skipped`. Returns the programs
+/// now in the cache.
 int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>& targets,
                             const std::vector<std::string>& customShaders, std::vector<std::string>* errors = nullptr,
                             std::vector<std::string>* skipped = nullptr);
+
+/// The engine program and surface names PrecompileScenePrograms covers (a test checks every file of assets/shaders/okr is
+/// among them).
+std::vector<std::string> ScenePrecompileNames();
 
 /// One of the scene's programs ("lit", "shadow") built for `target` from the engine programs (EngineShaders.hpp).
 ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target,
@@ -149,6 +155,7 @@ public:
         bool ssr = false;                      ///< screen-space reflections drawn this frame
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
         bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
+        bool aoHorizon = false;                ///< the ambient occlusion was the horizon-based one this frame
         std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
         std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
         std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
@@ -218,6 +225,9 @@ public:
         TaaSettings taa;
         SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
         VolumetricFogSettings fog;                           ///< on with the scene's fog; OKAY_VOLUMETRIC_FOG=0 turns it off
+        /// Ambient occlusion by horizons with normals (gtao.okayshader) where AO is on; false (OKAY_AO=legacy): the old
+        /// depth-only SSAO surface the old renderers share, kept until they are deleted (like-for-like bench comparisons).
+        bool aoHorizon = true;
         ScreenSettings();
     };
     ScreenSettings& Screen() { return m_screenSettings; }
@@ -352,6 +362,9 @@ private:
     RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)
     int m_fdw = 0, m_fdh = 0;
     PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
+    PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
+    bool DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp,
+                            const Vec3& eye);
     bool m_screenTried = false, m_screenOk = false;
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
     // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
@@ -361,6 +374,10 @@ private:
         int w = 0, h = 0;
         std::uint64_t lastFrame = 0;   // 0: free
         std::unordered_map<const GameObject*, PrevModel> models;
+        struct PrevJoints { std::vector<float> m; std::uint64_t frame = 0; };   // a GPU-skinned object's joint matrices
+        std::unordered_map<const GameObject*, PrevJoints> joints;
+        struct PrevCorners { std::vector<float> world; std::uint64_t frame = 0; };   // a CPU-deformed mesh's corners (world)
+        std::unordered_map<const GameObject*, PrevCorners> corners;
     };
     ViewState m_views[ScreenEffects::kViews];
     int m_viewSlot = 0;

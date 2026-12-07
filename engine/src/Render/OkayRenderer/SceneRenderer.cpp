@@ -222,56 +222,93 @@ const char* const kPresentSurfaceText =
     "}\n";
 }
 
-int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>& targets,
-                            const std::vector<std::string>& customShaders, std::vector<std::string>* errors,
-                            std::vector<std::string>* skipped) {
-    // The same texts and options the renderer builds at run time (Init, PassProgram::Build, CustomFor), so the keys match.
-    struct Item { const char* builtin; std::string surface; std::vector<std::pair<std::string, float>> defines; std::string label; };
-    std::vector<Item> list;
+namespace {
+// What PrecompileScenePrograms builds: an engine program by name, with a surface spliced in and defines. `engineSurface`
+// names the engine surface file (assets/shaders/okr) it carries, if any.
+struct PrecompileItem { const char* builtin; std::string surface; std::vector<std::pair<std::string, float>> defines; std::string label; std::string engineSurface; };
+
+std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>& customShaders, std::vector<std::string>* errors) {
+    // The same texts and options the renderer builds at run time (Init, PassProgram::Build, CustomFor, the compute passes),
+    // so the keys match. Every program file of assets/shaders/okr is here (okr_shaders checks it), the ones only tests and
+    // tools build (clear, ui, shadow_cutout) too, so a game never compiles one at first use.
+    std::vector<PrecompileItem> list;
     const std::vector<std::pair<std::string, float>> none, skinned = {{"SKINNED", 1.0f}}, instanced = {{"INSTANCED", 1.0f}};
     for (const char* n : {"lit", "shadow"}) {
-        list.push_back({n, "", none, n});
-        list.push_back({n, "", skinned, std::string(n) + " (SKINNED)"});
-        list.push_back({n, "", instanced, std::string(n) + " (INSTANCED)"});
+        list.push_back({n, "", none, n, ""});
+        list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
+        list.push_back({n, "", instanced, std::string(n) + " (INSTANCED)", ""});
     }
     // ClusteredLighting: where the device has compute, lit and its variants are built CLUSTERED (and the cluster program).
     const std::vector<std::pair<std::string, float>> clustered = {{"CLUSTERED", 1.0f}},
         clusteredSkinned = {{"SKINNED", 1.0f}, {"CLUSTERED", 1.0f}}, clusteredInstanced = {{"INSTANCED", 1.0f}, {"CLUSTERED", 1.0f}};
-    list.push_back({"lit", "", clustered, "lit (CLUSTERED)"});
-    list.push_back({"lit", "", clusteredSkinned, "lit (SKINNED, CLUSTERED)"});
-    list.push_back({"lit", "", clusteredInstanced, "lit (INSTANCED, CLUSTERED)"});
-    list.push_back({"cluster", "", none, "cluster"});
-    list.push_back({"sky", "", none, "sky"});
-    list.push_back({"sky", "", {{"OCTA", 1.0f}}, "sky (OCTA)"});
-    list.push_back({"envlight", "", none, "envlight"});
-    list.push_back({"particles", "", none, "particles"});
+    list.push_back({"lit", "", clustered, "lit (CLUSTERED)", ""});
+    list.push_back({"lit", "", clusteredSkinned, "lit (SKINNED, CLUSTERED)", ""});
+    list.push_back({"lit", "", clusteredInstanced, "lit (INSTANCED, CLUSTERED)", ""});
+    list.push_back({"cluster", "", none, "cluster", ""});   // compute
+    list.push_back({"sky", "", {{"OCTA", 1.0f}}, "sky (OCTA)", ""});
+    list.push_back({"envlight", "", none, "envlight", ""});
+    for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "ssr", "ssrblur", "volfog_atlas", "volfog_apply"})
+        list.push_back({n, "", none, n, ""});
     for (const char* n : {"lineardepth", "contactshadow"}) {
-        list.push_back({n, "", none, n});
-        list.push_back({n, "", skinned, std::string(n) + " (SKINNED)"});
+        list.push_back({n, "", none, n, ""});
+        list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
     }
-    for (const char* n : {"taa", "ssr", "volfog_atlas", "volfog_apply"}) list.push_back({n, "", none, n});
-    for (float mode : {0.0f, 1.0f, 2.0f}) {
-        const std::string label = mode > 0.5f ? std::string("motion (MODE ") + (mode > 1.5f ? "2" : "1") : std::string("motion (MODE 0");
-        list.push_back({"motion", "", {{"MODE", mode}}, label + ")"});
-        list.push_back({"motion", "", {{"MODE", mode}, {"SKINNED", 1.0f}}, label + ", SKINNED)"});
+    list.push_back({"motion", "", {{"MODE", 0.0f}, {"DEFORMED", 1.0f}}, "motion (MODE 0, DEFORMED)", ""});
+    auto modes = [&](const char* name, const char* define, int count, bool alsoSkinned) {
+        for (int m = 0; m < count; ++m) {
+            const std::string label = std::string(name) + " (" + define + " " + std::to_string(m);
+            list.push_back({name, "", {{define, (float)m}}, label + ")", ""});
+            if (alsoSkinned) list.push_back({name, "", {{define, (float)m}, {"SKINNED", 1.0f}}, label + ", SKINNED)", ""});
+        }
+    };
+    modes("gtao", "MODE", 3, false);
+    modes("motion", "MODE", 3, true);
+    modes("volfog", "MODE", 2, false);   // compute
+    modes("cull", "RESET", 2, false);    // compute
+    for (const rhi::PostSource& ps : rhi::PostSources()) list.push_back({"post", ps.text, none, std::string("post: ") + ps.name, ""});
+    list.push_back({"post", kPresentSurfaceText, none, "post: present", ""});
+    // The engine's own surfaces (terrain, water) spliced into lit, as a custom surface is.
+    for (const char* n : {"terrain", "water"}) {
+        std::string src;
+        if (EngineShaderSource(n, src, nullptr)) {
+            list.push_back({"lit", src, none, std::string("lit + ") + n, n});
+            list.push_back({"lit", src, skinned, std::string("lit + ") + n + " (SKINNED)", n});
+            list.push_back({"lit", src, clustered, std::string("lit + ") + n + " (CLUSTERED)", n});
+            list.push_back({"lit", src, clusteredSkinned, std::string("lit + ") + n + " (SKINNED, CLUSTERED)", n});
+        } else if (errors) errors->push_back(std::string("no engine surface '") + n + "'");
     }
-    for (const rhi::PostSource& ps : rhi::PostSources()) list.push_back({"post", ps.text, none, std::string("post: ") + ps.name});
-    list.push_back({"post", kPresentSurfaceText, none, "post: present"});
     for (const std::string& file : customShaders) {
         std::ifstream f(file, std::ios::binary);
         if (!f) { if (errors) errors->push_back(file + ": cannot read the shader file"); continue; }
         std::ostringstream ss;
         ss << f.rdbuf();
-        list.push_back({"lit", ss.str(), none, file});
-        list.push_back({"lit", ss.str(), skinned, file + " (SKINNED)"});
-        list.push_back({"lit", ss.str(), clustered, file + " (CLUSTERED)"});
-        list.push_back({"lit", ss.str(), clusteredSkinned, file + " (SKINNED, CLUSTERED)"});
+        list.push_back({"lit", ss.str(), none, file, ""});
+        list.push_back({"lit", ss.str(), skinned, file + " (SKINNED)", ""});
+        list.push_back({"lit", ss.str(), clustered, file + " (CLUSTERED)", ""});
+        list.push_back({"lit", ss.str(), clusteredSkinned, file + " (SKINNED, CLUSTERED)", ""});
     }
+    return list;
+}
+} // namespace
+
+std::vector<std::string> ScenePrecompileNames() {
+    std::vector<std::string> out;
+    for (const PrecompileItem& it : ScenePrecompileItems({}, nullptr)) {
+        const std::string n = it.engineSurface.empty() ? std::string(it.builtin) : it.engineSurface;
+        if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(n);
+    }
+    return out;
+}
+
+int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>& targets,
+                            const std::vector<std::string>& customShaders, std::vector<std::string>* errors,
+                            std::vector<std::string>* skipped) {
+    const std::vector<PrecompileItem> list = ScenePrecompileItems(customShaders, errors);
     int stored = 0;
     for (ShaderTarget t : targets) {
         std::string why;
         if (!CanCompileTarget(t, &why)) { if (skipped) skipped->push_back(std::string(ShaderTargetName(t)) + ": " + why); continue; }
-        for (const Item& it : list) {
+        for (const PrecompileItem& it : list) {
             std::string src, path;
             if (!EngineShaderSource(it.builtin, src, &path)) { if (errors) errors->push_back(std::string("no engine program '") + it.builtin + "'"); continue; }
             oshader::ProgramOptions o;
@@ -290,6 +327,7 @@ SceneRenderer::ScreenSettings::ScreenSettings() {
     if (const char* a = std::getenv("OKAY_ANTIALIAS")) ParseAntiAliasing(a, antiAliasing);
     if (const char* v = std::getenv("OKAY_SSR")) ssr.on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O');   // 0 / off
     if (const char* v = std::getenv("OKAY_VOLUMETRIC_FOG")) fog.on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O');
+    if (const char* v = std::getenv("OKAY_AO")) aoHorizon = !(v[0] == 'l' || v[0] == 'L' || v[0] == 'o' || v[0] == 'O' || v[0] == '0');   // legacy / old
 }
 
 SceneRenderer::SceneRenderer(Device& dev) : m_dev(dev) { m_streamer.reset(new TextureStreamer(dev)); }
@@ -502,6 +540,7 @@ void SceneRenderer::BuildPasses() {
     // The screen effects are made again on their next use (they are off unless asked for).
     m_screenFx.Destroy();
     for (int i = 0; i < 3; ++i) { m_motionProg[i].Destroy(); m_motionSkinProg[i].Destroy(); }
+    m_motionDeformProg.Destroy();
     m_screenTried = m_screenOk = false;
     m_volFog.Destroy();
     m_volTried = m_volOk = false;
@@ -525,7 +564,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "envlight", "motion", "taa", "ssr", "volfog", "volfog_atlas", "volfog_apply"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "envlight", "motion", "taa", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "cluster"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -882,6 +921,7 @@ int SceneRenderer::PickViewSlot(const Mat4& vp, int w, int h) {
     for (int i = 1; i < ScreenEffects::kViews; ++i) if (m_views[i].lastFrame < m_views[old].lastFrame) old = i;
     m_views[old] = ViewState{};
     m_screenFx.ResetHistory(old);
+    m_post.ResetAoHistory(old);
     return old;
 }
 
@@ -900,8 +940,59 @@ PassProgram* SceneRenderer::BindOpaqueItem(const visibility::Item& it, PassProgr
     return &prog;
 }
 
-// The motion pass (mode 0: screen motion and distance), the surface pass (mode 1: normal and roughness) or the weight pass
-// (mode 2: the share lit gives its environment reflection) of
+// A mesh deformed on the CPU (a CPU-skinned rig: dual quaternion, or more joints than the GPU path takes; a Character) in
+// the motion pass: its corners as this frame expands them, each with its world position of last frame (this view's
+// record; the same corner count is the same mesh), so the motion is the vertices' own. False: not such an item (the
+// ordinary path draws it).
+bool SceneRenderer::DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp,
+                                       const Mat4& prevVp, const Vec3& eye) {
+    GameObject* go = it.go;
+    MeshRenderer* mr = it.mr;
+    if (!m_motionDeformProg.Valid() || it.batched || !go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f) return false;
+    if (go->GetComponent<Character>() == nullptr && go->GetComponent<SkinnedMesh>() == nullptr) return false;
+    const Mesh& mesh = *it.mesh;
+    if (mesh.vertices.empty() || mesh.triangles.size() < 3 || GpuSkin(go, mesh, it.batched) != nullptr) return false;
+    ExpandMesh(mesh, m_scratch);
+    const std::size_t corners = m_scratch.size() / kFloatsPerVertex;
+    if (corners == 0) return true;
+    ViewState& vs = m_views[m_viewSlot];
+    std::vector<float> world(corners * 3);
+    for (std::size_t c = 0; c < corners; ++c) {
+        const float* v = &m_scratch[c * kFloatsPerVertex];
+        const Vec4 w = it.model * Vec4{v[0], v[1], v[2], 1.0f};
+        world[c * 3 + 0] = w.x; world[c * 3 + 1] = w.y; world[c * 3 + 2] = w.z;
+    }
+    auto f = vs.corners.find(go);
+    const bool havePrev = f != vs.corners.end() && f->second.frame == vs.lastFrame && f->second.world.size() == world.size();
+    const std::vector<float>& prev = havePrev ? f->second.world : world;
+    std::vector<float> data(corners * 9);
+    for (std::size_t c = 0; c < corners; ++c) {
+        const float* v = &m_scratch[c * kFloatsPerVertex];
+        for (int k = 0; k < 6; ++k) data[c * 9 + (std::size_t)k] = v[k];   // position, normal
+        for (int k = 0; k < 3; ++k) data[c * 9 + 6 + (std::size_t)k] = prev[c * 3 + (std::size_t)k];
+    }
+    VertexLayout L;
+    L.Add(Attrib::Position, 3).Add(Attrib::Normal, 3).Add(Attrib::TexCoord1, 3);
+    if (!m_dev.SetTransientVertices(L, data.data(), (std::uint32_t)corners)) return true;
+    PassProgram& prog = m_motionDeformProg;
+    const Mat4 id;
+    prog.Uniform("u_mJitViewProj", jitDevice.m);
+    prog.Uniform("u_mViewProj", vp.m);
+    prog.Uniform("u_mPrevViewProj", prevVp.m);
+    prog.Uniform("u_mModel", it.model.m);
+    prog.Uniform("u_mPrevFromCur", id.m);
+    prog.Uniform4("u_mEye", eye.x, eye.y, eye.z, 0.0f);
+    RenderState st;
+    st.depth = RenderState::Depth::LessEqual;
+    st.cull = RenderState::Cull::None;
+    prog.Submit(view, st);
+    ViewState::PrevCorners& rec = vs.corners[go];
+    rec.world = std::move(world);
+    rec.frame = m_frame;
+    return true;
+}
+
+// The motion pass (mode 0: screen motion and distance) or the surface pass (mode 1: normal and how much it mirrors) of
 // the opaque items, into the screen effects' targets (motion.okayshader). Rasterized with the jittered matrix; the motion
 // from this and the last frame's matrices without the jitter, and each object's last model matrix (skinned objects: the
 // object's motion only).
@@ -917,6 +1008,7 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
     ViewState& vs = m_views[m_viewSlot];
     const Mat4 prevVp = vs.lastFrame ? vs.vp : vp;
     for (const visibility::Item& it : visibility::Current().items) {
+        if (mode == 0 && DrawDeformedMotion(view, it, jit, vp, prevVp, eye)) continue;
         PassProgram* pp = BindOpaqueItem(it, m_motionProg[mode], m_motionSkinProg[mode]);
         if (!pp) continue;
         PassProgram& prog = *pp;
@@ -928,32 +1020,32 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
             if (pm != vs.models.end() && pm->second.frame == vs.lastFrame) prevFromCur = pm->second.model * it.model.Inverse();
             vs.models[go] = PrevModel{it.model, m_frame};
         }
+        if (pp == &m_motionSkinProg[mode]) {
+            // GPU skinned: BindSkinned left this frame's joint matrices (object -> world) in m_jointScratch; last frame's
+            // come from this view's record (none or another rig: this frame's, so the skin has no motion of its own).
+            const std::size_t n = std::min<std::size_t>(m_jointScratch.size() / 16, 32);
+            const ViewState::PrevJoints* pj = nullptr;
+            auto f = vs.joints.find(go);
+            if (f != vs.joints.end() && f->second.frame == vs.lastFrame && f->second.m.size() == m_jointScratch.size()) pj = &f->second;
+            prog.Uniform("u_mPrevJoints", pj ? pj->m.data() : m_jointScratch.data(), (std::uint16_t)n);
+            if (mode == 0) { ViewState::PrevJoints& rec = vs.joints[go]; rec.m = m_jointScratch; rec.frame = m_frame; }
+        }
         prog.Uniform("u_mJitViewProj", jit.m);
         prog.Uniform("u_mViewProj", vp.m);
         prog.Uniform("u_mPrevViewProj", prevVp.m);
         prog.Uniform("u_mModel", it.model.m);
         prog.Uniform("u_mPrevFromCur", prevFromCur.m);
         prog.Uniform4("u_mEye", eye.x, eye.y, eye.z, 0.0f);
-        // Modes 1 and 2: lit's reflectance (Pbr.hpp: the roughness from the shininess, or the importer's factor when a
-        // metal-roughness map scales it; the dielectric F0 from specular and reflectivity; the metalness and the colour
-        // that is a metal's F0), and the fade by roughness that leaves rough surfaces to lit's blurred environment. No
-        // reflection for unlit and custom surfaces.
-        if (mode > 0) {
-            const bool unlit = mr->unlit || mr->shader == MeshRenderer::Shader::Unlit || mr->shader == MeshRenderer::Shader::Custom;
-            const float rough = mr->metallicRoughnessMap.empty() ? pbr::RoughnessFromShininess(mr->shininess)
-                                : std::max(pbr::kMinRoughness, pbr::RoughnessFromImportedShininess(mr->shininess));
-            const float metal = std::min(std::max(mr->metallic, 0.0f), 1.0f);
-            const float f0 = mr->metallicRoughnessMap.empty() ? pbr::DielectricF0(mr->specular, mr->reflectivity)
-                                                              : pbr::DielectricF0(0.5f, mr->reflectivity);
-            const SsrSettings& ss = m_screenSettings.ssr;
-            const float span = std::max(ss.roughFadeEnd - ss.roughFadeStart, 1e-4f);
-            const float ft = std::min(std::max((rough - ss.roughFadeStart) / span, 0.0f), 1.0f);
-            const float fade = unlit ? 0.0f : 1.0f - ft * ft * (3.0f - 2.0f * ft);
-            prog.Uniform4("u_mMat", rough, fade, metal, f0);
-            auto lin = [&](float c) { return m_litLinear ? std::pow(std::max(c, 0.0f), 2.2f) : c; };
-            prog.Uniform4("u_mBase", lin(mr->color.r), lin(mr->color.g), lin(mr->color.b), 1.0f);
-            if (mode == 2) m_env.Bind(prog, m_envFrame, m_white);
-        }
+        // Mode 2: lit's sky-reflection weight (its reflK = max(reflectivity, metalness), none when unlit or a custom
+        // surface), the fade by the roughness its gloss implies, the metalness and the colour that tints a metal's f0.
+        const bool unlit = mr->unlit || mr->shader == MeshRenderer::Shader::Unlit || mr->shader == MeshRenderer::Shader::Custom;
+        const float rough = std::min(std::max(1.0f - (mr->shininess - 4.0f) / 124.0f, 0.0f), 1.0f);
+        const float metal = std::min(std::max(mr->metallic, 0.0f), 1.0f);
+        const float reflK = unlit ? 0.0f : std::min(std::max(std::max(mr->reflectivity, metal), 0.0f), 1.0f);
+        // The fade: a rough surface's reflection is blurred by SSR (ssr.okayshader), so only the roughest fade out.
+        prog.Uniform4("u_mMat", reflK, 1.0f - 0.7f * rough * rough, metal, rough);
+        auto lin = [&](float c) { return m_tHdr ? std::pow(std::max(c, 0.0f), 2.2f) : c; };
+        prog.Uniform4("u_mBase", lin(mr->color.r), lin(mr->color.g), lin(mr->color.b), 1.0f);
         RenderState st;
         st.depth = RenderState::Depth::LessEqual;
         st.cull = RenderState::Cull::None;
@@ -1132,6 +1224,7 @@ bool SceneRenderer::GpuCastersPrepare(const Scene& scene, const GameObject* igno
             for (int reset = 0; reset < 2; ++reset) {
                 oshader::ProgramOptions o;
                 o.defines = {{"RESET", reset ? 1.0f : 0.0f}};
+                o.spirv = target == ShaderTarget::Spirv;   // the same options as the exporter's precompile (its cache key)
                 const ProgramBinaries b = BuildProgram(src, o, target, path.empty() ? "cull.okayshader (built in)" : path);
                 if (!b.ok) { Log::Error("[OkayRenderer] shadow culling: ", b.error); continue; }
                 (reset ? m_cullReset : m_cull) = m_dev.CreateComputeProgram(ToComputeProgramDesc(b));
@@ -2180,7 +2273,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
     // ---- screen effects before the chain: the motion (and surface) pass, screen-space reflections ----------------------
     std::uint16_t postView = kPostView;
-    const bool screenFx = (taaOn || ssrOn) &&
+    // Ambient occlusion by horizons (PostPasses, gtao.okayshader) needs the motion pass's distances and normals.
+    const bool aoWanted = chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled();
+    const bool aoHorizon = aoWanted && m_screenSettings.aoHorizon;
+    const bool needSurface = ssrOn || aoHorizon;
+    const bool screenFx = (taaOn || ssrOn || aoHorizon) &&
         ensure(m_screenTried, m_screenOk, "screen effects", [&](std::string& why) {
             bool k = m_screenFx.Init(m_dev);
             if (!k) { why = m_screenFx.Error(); return false; }
@@ -2190,14 +2287,24 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 // The SKINNED variant only where the lit program has one (GPU skinning on this device).
                 if (m_skinProg.Valid()) m_motionSkinProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}, {"SKINNED", 1.0f}});
             }
+            if (k) m_motionDeformProg.Build(m_dev, "motion", std::string(), {{"MODE", 0.0f}, {"DEFORMED", 1.0f}});
             return k;
-        }) && m_screenFx.EnsureTargets(w, h, ssrOn);
+        }) && m_screenFx.EnsureTargets(w, h, needSurface);
     if (screenFx) {
         m_viewSlot = PickViewSlot(vp, w, h);
         DrawMotion(postView++, 0, cvp, vp, eye, w, h);
-        m_stats.screenPasses += 1;
+        m_stats.screenPasses += needSurface ? 2 : 1;
+        if (needSurface) DrawMotion(postView++, 1, cvp, vp, eye, w, h);
+        if (aoHorizon) {
+            pt.motion = m_dev.RenderTargetColor(m_screenFx.Motion());
+            pt.surface = m_dev.RenderTargetColor(m_screenFx.Surface());
+            pt.invViewProj = vp.Inverse();
+            pt.eye = eye;
+            pt.focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);   // P[1][1] / 2
+            pt.slot = m_viewSlot;
+            pt.frameNumber = m_frame;
+        }
         if (ssrOn) {
-            DrawMotion(postView++, 1, cvp, vp, eye, w, h);
             DrawMotion(postView++, 2, cvp, vp, eye, w, h);
             // lit's sky gradient (EnvSky), its environment when the atlas could not be made, in lit's light: linear when
             // lit works linearly (the filmic output), else as lit adds it.
@@ -2210,9 +2317,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             const float start = taaOn ? Halton((std::uint32_t)(m_frame % 8u) + 1u, 5) : 0.5f;
             const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
-                                                             m_screenSettings.ssr, start, top, hor, bot, m_litLinear,
-                                                             m_env, m_envFrame, m_white);
-            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 3; }
+                                                             m_screenSettings.ssr, start, top, hor, bot, sky.enabled);
+            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 1 + (std::uint32_t)m_screenFx.LastPasses(); }
             else Log::Error("[OkayRenderer] screen-space reflections: ", m_screenFx.Error());
         }
     }
@@ -2250,9 +2356,24 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             vi.cascadeSpheres = casSphere;
             vi.shadowMap = shadowTex;
         }
-        for (const LightSample& ls : lights) {
+        if (localOn) {
+            vi.localMatrices = localM;
+            vi.localShadowMap = localTex;
+            vi.localRowsFromBottom = caps.originBottomLeft;
+            vi.localGrid = plan.localGrid;
+        }
+        for (std::size_t li = 0; li < lights.size(); ++li) {
+            const LightSample& ls = lights[li];
             if ((ls.type != 1 && ls.type != 2) || vi.lights >= 8) continue;
             const int k = vi.lights++;
+            // Its shadow tiles (PlanShadows), when they are among the first 16 the fog's matrices hold (the light clusters'
+            // 8 x 8 atlas can place a light's tiles past them: that light lights the fog without its shadow).
+            const int tiles = ls.type == 2 ? 1 : 6;
+            if (localOn && li < 16 && localL[li * 4] > -0.5f && localL[li * 4] + (float)tiles <= 16.0f) {
+                vi.lightShadow[k * 4 + 0] = localL[li * 4];
+                vi.lightShadow[k * 4 + 1] = ls.type == 2 ? 1.0f : 6.0f;
+                vi.lightShadow[k * 4 + 2] = localL[li * 4 + 1];
+            }
             const Vec3 d = ls.dir.Normalized();
             vi.lightPos[k * 4 + 0] = ls.pos.x; vi.lightPos[k * 4 + 1] = ls.pos.y; vi.lightPos[k * 4 + 2] = ls.pos.z; vi.lightPos[k * 4 + 3] = (float)ls.type;
             vi.lightDir[k * 4 + 0] = d.x; vi.lightDir[k * 4 + 1] = d.y; vi.lightDir[k * 4 + 2] = d.z; vi.lightDir[k * 4 + 3] = ls.range;
@@ -2278,6 +2399,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         postEnd = end;
         m_stats.postChain = true;
         m_stats.postPasses = (std::uint32_t)m_post.LastPasses();
+        m_stats.aoHorizon = m_post.LastAoHorizon();
         readFrom = m_out;
     } else {
         // Without the chain: ambient occlusion, then the glow, from the process-wide switches (View > Lighting), as the
@@ -2289,6 +2411,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             if (wantAo && withDepth()) {
                 view = m_post.ApplyAo(view, pt, SSAORadius(), SSAOStrength(), 1.0f, ssao::kFar);
                 m_stats.postPasses += (std::uint32_t)m_post.LastPasses();
+                m_stats.aoHorizon = m_post.LastAoHorizon();
             }
             if (wantBloom) {
                 view = m_post.ApplyBloom(view, pt, BloomThreshold(), BloomIntensity());
@@ -2310,6 +2433,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if ((m_frame % 300u) == 0u)
             for (auto it = vs.models.begin(); it != vs.models.end();)
                 it = m_frame - it->second.frame > 300u ? vs.models.erase(it) : std::next(it);
+        if ((m_frame % 300u) == 0u)
+            for (auto it = vs.joints.begin(); it != vs.joints.end();)
+                it = m_frame - it->second.frame > 300u ? vs.joints.erase(it) : std::next(it);
+        if ((m_frame % 300u) == 0u)
+            for (auto it = vs.corners.begin(); it != vs.corners.end();)
+                it = m_frame - it->second.frame > 300u ? vs.corners.erase(it) : std::next(it);
     }
 
     picture = readFrom;

@@ -159,7 +159,7 @@ bool AreaCombo(Scene& sc, const char* label, int* area) {
     if (ImGui::BeginCombo(label, AreaLabel(sc, *area).c_str())) {
         for (int i = 0; i < kNavAreaCount; ++i) {
             ImGui::PushID(i);
-            ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(10, 10));
+            ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(UiPx(10), UiPx(10)));
             ImGui::SameLine();
             if (ImGui::Selectable(AreaLabel(sc, i).c_str(), i == *area)) { *area = i; changed = true; }
             ImGui::PopID();
@@ -204,7 +204,7 @@ bool AreasUI(EditorState& ed, NavMeshSurface* ns, const char* id) {
         if (open) {
             for (int i = 0; i < kNavAreaCount; ++i) {
                 ImGui::PushID(i);
-                ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(12, 12));
+                ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(UiPx(12), UiPx(12)));
                 ImGui::SameLine();
                 ImGui::Text("%2d", i);
                 ImGui::SameLine();

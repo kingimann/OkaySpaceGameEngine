@@ -519,6 +519,9 @@ float availW() {
     // a negative one-shot width (SetNextItemWidth(-1)) reaches the right edge whatever width is pushed (CalcItemWidth takes its margin off)
     float over = g_nextItemW > 0.0f ? g_nextItemW : (g_nextItemW != kItemWUnset ? -1.0f : (g_itemWTop > 0 ? g_itemWStack[g_itemWTop - 1] : -1.0f));
     if (over > 0.0f && over < real) return over;
+    // a negative one-shot width other than -1 (SetNextItemWidth(-60)) is "that far before the right edge", as CalcItemWidth reads it: the
+    // field leaves room for the small button after it (editor UI audit 6a: the Behavior Tree Runner's "..." was cut at the panel's edge)
+    if (g_nextItemW != kItemWUnset && g_nextItemW < -1.0f && std::isfinite(g_nextItemW)) return std::max(1.0f, real + g_nextItemW);
     return real;
 }
 

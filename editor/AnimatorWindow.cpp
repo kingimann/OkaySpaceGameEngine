@@ -1826,7 +1826,7 @@ void DrawStateInspector(Ctx& c, Ui& u, int i) {
         }
         Tip("A blend tree mixes several clips by a parameter (idle / walk / run by speed).");
         if (!st.blendTree) {
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 70.0f);
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - UiPx(70.0f));
             ClipCombo(c, "##agclip", st.clip, "(none)");
             ImGui::SameLine();
             StatePreview(c, st);

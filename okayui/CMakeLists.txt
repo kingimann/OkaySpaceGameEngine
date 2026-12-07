@@ -143,8 +143,8 @@ if(OKAY_BUILD_OKAYUI_TESTS AND OKAY_BUILD_TESTS)
         target_include_directories(test_okayui_port_android PRIVATE ${CMAKE_SOURCE_DIR}/tools/okay-cli ${CMAKE_SOURCE_DIR}/engine/include)
         target_link_libraries(test_okayui_port_android PRIVATE okay::engine)
     endif()
-    okayui_port_test(okayui_port_project ../editor/ProjectPanelUI.cpp ../editor/ProjectMenuDraw.cpp ../editor/ProjectBrowser.cpp)
-    okayui_port_test(okayui_port_project2 ../editor/ProjectPanelUI.cpp ../editor/ProjectMenuDraw.cpp ../editor/ProjectBrowser.cpp)
+    okayui_port_test(okayui_port_project ../editor/ProjectPanelUI.cpp ../editor/ProjectMenuDraw.cpp ../editor/ProjectBrowser.cpp ../editor/EditorWidgets.cpp)   # EditorWidgets: oked::UiPx
+    okayui_port_test(okayui_port_project2 ../editor/ProjectPanelUI.cpp ../editor/ProjectMenuDraw.cpp ../editor/ProjectBrowser.cpp ../editor/EditorWidgets.cpp)   # EditorWidgets: oked::UiPx
     # The Scene Manager panel over a small stand-in EditorState (tests/shadow/EditorState.hpp, switched on by the macro; the real class owns the engine's scene and play loop).
     # (Window mode, OKAY_UI_HOST=okayui, and its tests okayui_hostmode, hoststate, hostpanels, hostobjects, hostmenu, hostdialogs and hostviews were
     # deleted on 2026-11-27: the whole editor is drawn by OkayUI now, so the second, OkayUI-owned editor window was a copy. docs/ui/own_ui_toolkit.md 33.)

@@ -16,6 +16,7 @@
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "imgui.h"
+#include "EditorWidgets.hpp"   // oked::UiPx
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -408,7 +409,7 @@ static void FoliageInspector(EditorState& ed, Foliage* f) {
     int prop = 0;
     for (int i = 0; i < kPropCount; ++i) if (f->mesh == kProps[i]) prop = i;
     ImGui::SeparatorText("What to plant");
-    ImGui::SetNextItemWidth(170);
+    ImGui::SetNextItemWidth(oked::UiPx(170));
     if (ImGui::Combo("Prop##fol", &prop, kProps, kPropCount)) { f->mesh = kProps[prop]; shape = true; }
     Tip("A built-in plant or rock. Used when no mesh file or prefab is set below.");
     if (PathField("Mesh File##fol", f->meshPath, "model")) shape = true;
@@ -429,7 +430,7 @@ static void FoliageInspector(EditorState& ed, Foliage* f) {
     }
     Tip("Drag on a terrain or any surface in the Scene view. Shift while painting erases. Esc leaves the brush.");
     const char* tools[] = {"Paint", "Erase", "Rescale"};
-    ImGui::SetNextItemWidth(170);
+    ImGui::SetNextItemWidth(oked::UiPx(170));
     ImGui::Combo("Tool##fol", &s_tool, tools, 3);
     Tip("Paint plants copies. Erase removes the copies under the brush. Rescale gives them new random sizes.");
     ImGui::SliderFloat("Radius##fol", &f->radius, 0.5f, 60.0f, "%.1f");
@@ -599,14 +600,14 @@ void DrawTerrainLayersUI(EditorState& ed, Terrain& t) {
         Tip("Paint with this layer.");
         ImGui::SameLine();
         char nm[64]; std::strncpy(nm, L.name.c_str(), sizeof(nm) - 1); nm[sizeof(nm) - 1] = '\0';
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(oked::UiPx(110));
         if (ImGui::InputText("##lname", nm, sizeof(nm))) { L.name = nm; ed.dirty = true; }
         ImGui::SameLine();
         float c4[4] = {L.tint.r, L.tint.g, L.tint.b, 1.0f};
         if (ImGui::ColorEdit3("##ltint", c4, ImGuiColorEditFlags_NoInputs)) { L.tint = {c4[0], c4[1], c4[2], 1.0f}; t.MarkSplatDirty(); t.Apply(); ed.dirty = true; }
         Tip("Tint. With a picture it multiplies it; without one this is the layer's colour.");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(oked::UiPx(70));
         if (ImGui::DragFloat("##ltile", &L.tiling, 0.1f, 0.1f, 400.0f, "x%.1f")) { t.MarkSplatDirty(); t.Apply(); ed.dirty = true; }
         Tip("How many times the picture repeats across the whole terrain.");
         if (t.layers.size() > 1) { ImGui::SameLine(); if (ImGui::SmallButton("Remove")) removeAt = i; }
@@ -627,7 +628,7 @@ void DrawTerrainLayersUI(EditorState& ed, Terrain& t) {
     int ri = 1;
     for (int i = 0; i < 4; ++i) if (resv[i] == res) ri = i;
     const char* rn[] = {"256", "512", "1024", "2048"};
-    ImGui::SetNextItemWidth(100);
+    ImGui::SetNextItemWidth(oked::UiPx(100));
     if (ImGui::Combo("Detail (px)##tl", &ri, rn, 4)) { t.splatResolution = resv[ri]; t.MarkSplatDirty(); t.Apply(); ed.dirty = true; }
     Tip("Size of the ground picture the layers are blended into. Bigger is sharper and uses more memory.");
     if (ImGui::Checkbox("Paint layers in the 3D view##tl", &s_layerPaint)) SetLayerPaint(ed);
@@ -640,7 +641,7 @@ void DrawTerrainLayersUI(EditorState& ed, Terrain& t) {
 
 void DrawTerrainScatterUI(EditorState& ed, Terrain& t) {
     ImGui::SeparatorText(kScatterTitle);
-    ImGui::SetNextItemWidth(170);
+    ImGui::SetNextItemWidth(oked::UiPx(170));
     ImGui::Combo("Prop##scat", &s_scatterProp, kProps, kPropCount);
     ImGui::SliderInt("Count##scat", &s_scatterCount, 1, 5000);
     ImGui::DragFloatRange2("Scale##scat", &s_scatterMinScale, &s_scatterMaxScale, 0.02f, 0.1f, 6.0f, "%.2f", "%.2f");

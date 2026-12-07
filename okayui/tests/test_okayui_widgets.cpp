@@ -362,6 +362,23 @@ void TestTreeFlags() {
         const Bitmap b = r.sim.Draw(12, 14, 20);
         CHECK(P(b, rn.x + rn.w - 6, CenterY(rn)) == ThemeRgba(UI::Style().track));   // the framed row's background
     }
+    {   // Dear ImGui's look (StyleVar_FramedWidgets): an unframed node is one text line tall; with TreeNode_FramePadding it is a frame
+        // tall (the editor's Hierarchy rows, UI round 5), with its label centred in it
+        Rig r; UI::Rect a, f; float fh = 0.0f, th = 0.0f;
+        r.body = [&] {
+            UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
+            UI::PushStyleVar(UI::StyleVar_FramePadding, V(8, 9));
+            if (UI::TreeNodeEx("plain", UI::TreeNode_Leaf)) UI::TreePop();
+            a = UI::GetItemRect();
+            if (UI::TreeNodeEx("padded", UI::TreeNode_Leaf | UI::TreeNode_FramePadding)) UI::TreePop();
+            f = UI::GetItemRect();
+            fh = UI::GetFrameHeight(); th = UI::GetTextLineHeight();
+            UI::PopStyleVar(2);
+        };
+        r.Frames(2);
+        CHECK(std::fabs(a.h - th) < 0.5f);
+        CHECK(std::fabs(f.h - fh) < 0.5f && f.h > a.h + 10.0f);
+    }
 }
 
 // ---- plots --------------------------------------------------------------------------------------------------------------

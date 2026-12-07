@@ -21,6 +21,8 @@
 #include <memory>
 #include <string>
 
+namespace oked { float g_uiScaleAll = 1.0f; }   // the UI scale main.cpp keeps (oked::UiPx in editor/EditorWidgets.cpp); 100% here
+
 using namespace okayuitest;
 namespace oa = oked::automation;
 namespace automation = okay::automation;

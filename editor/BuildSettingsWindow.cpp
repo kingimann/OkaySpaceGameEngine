@@ -93,18 +93,18 @@ bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
     if (page == kAndroid) { DrawAndroidPage(c); return true; }
     if (page == kGame) {
         Header("Speed and physics");
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(UiPx(220));
         ImGui::SliderFloat("Game speed", &b.timeScale, 0.1f, 4.0f, "%.2fx");
         Tip("How fast the whole game runs. 1 is normal, 0.5 is slow motion, 2 is twice as fast.");
         b.timeScale = std::max(0.0f, std::min(100.0f, b.timeScale));
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(UiPx(220));
         ImGui::InputInt("Most physics steps per frame", &b.maxFixedSteps);
         b.maxFixedSteps = std::max(0, std::min(1000, b.maxFixedSteps));
         Tip("When the game falls behind, physics catches up with at most this many small steps in one frame.\n0 means the engine's own limit (5). A lower number keeps a slow computer from spiralling.");
         Header("Sound at the start");
-        ImGui::SetNextItemWidth(220); ImGui::SliderFloat("Music volume", &b.musicVolume, 0.0f, 1.0f, "%.2f");
+        ImGui::SetNextItemWidth(UiPx(220)); ImGui::SliderFloat("Music volume", &b.musicVolume, 0.0f, 1.0f, "%.2f");
         Tip("How loud music starts. The player can change it later in the game's settings; their choice is kept.");
-        ImGui::SetNextItemWidth(220); ImGui::SliderFloat("Sound effects volume", &b.sfxVolume, 0.0f, 1.0f, "%.2f");
+        ImGui::SetNextItemWidth(UiPx(220)); ImGui::SliderFloat("Sound effects volume", &b.sfxVolume, 0.0f, 1.0f, "%.2f");
         Tip("How loud sound effects start. The player can change it later in the game's settings.");
         Header("Language");
         Text("Starting language##dl", b.defaultLanguage, "computer's language (for example en, de, fr)", 120);
@@ -115,7 +115,7 @@ bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
             static const char* words[] = {"", "trace", "info", "warn", "error"};
             int cur = 0;
             for (int i = 1; i < 5; ++i) if (std::strcmp(b.logLevel, words[i]) == 0) cur = i;
-            ImGui::SetNextItemWidth(220);
+            ImGui::SetNextItemWidth(UiPx(220));
             if (ImGui::Combo("Log detail", &cur, names, 5)) std::snprintf(b.logLevel, sizeof b.logLevel, "%s", words[cur]);
             Tip("How much the game writes to its log. Default leaves it as the engine decides.");
         }
@@ -135,12 +135,12 @@ bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
         Tip("The PUBLIC key your updates are signed with (okay-content pubkey). An update without a valid signature is refused.\nNever put the signing key (the seed) here: it stays with whoever publishes.");
         {
             static const char* when[] = {"At the next start", "Immediately", "At the next scene load", "Between matches"};
-            ImGui::SetNextItemWidth(220);
+            ImGui::SetNextItemWidth(UiPx(220));
             ImGui::Combo("Apply updates##liveapply", &b.liveApply, when, 4);
             b.liveApply = std::max(0, std::min(3, b.liveApply));
             Tip("When a downloaded update shows, if its publisher did not say. Between matches waits for the game's scripts to say a match ended\n(LiveUpdate.SetInMatch, LiveUpdate.ApplyPending).");
         }
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(UiPx(220));
         ImGui::InputInt("Check every (minutes)##livecheck", &b.liveCheckMinutes);
         b.liveCheckMinutes = std::max(0, std::min(100000, b.liveCheckMinutes));
         Tip("How often the running game looks for a newer version in the background. 0 = only once, when it starts.");
@@ -217,10 +217,10 @@ void DrawBuildPageMore(BuildWindowCtx& c, int page) {
     if (page == kGraphics) {
         Header("3D renderer and effects");
         static const char* names[] = {"Automatic (best for the computer)", "Direct3D 11 only", "OpenGL only", "Software only"};
-        ImGui::SetNextItemWidth(300);
+        ImGui::SetNextItemWidth(UiPx(300));
         ImGui::Combo("3D renderer", &b.renderer, names, 4);
         Tip("Automatic tries Direct3D 12 (if chosen above), Direct3D 11, then OpenGL, then software.\nThe other choices try only that one. Any choice that cannot start falls back to software, so the game always shows.");
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(UiPx(220));
         ImGui::InputInt("Particle limit", &b.particleCap, 50, 500);
         b.particleCap = std::max(0, std::min(100000, b.particleCap));
         Tip("The most particles any one effect may keep alive. 0 means no extra limit. Lower it for weaker computers.");
@@ -241,14 +241,14 @@ void DrawBuildPageMore(BuildWindowCtx& c, int page) {
     }
     if (page == kAudioInput) {
         Header("Controller and sound quality");
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(UiPx(220));
         ImGui::SliderFloat("Gamepad dead zone", &b.gamepadDeadzone, 0.0f, 0.95f, "%.2f");
         b.gamepadDeadzone = std::max(0.0f, std::min(0.95f, b.gamepadDeadzone));
         Tip("How far a stick must move before the game notices. Raise it if sticks drift. 0.18 is the engine's usual value.");
         static const int rates[] = {0, 22050, 44100, 48000};
         static const char* rateNames[] = {"Default (44100 Hz)", "22050 Hz (smaller, duller)", "44100 Hz", "48000 Hz"};
         int cur = 0; for (int i = 0; i < 4; ++i) if (rates[i] == b.sampleRate) cur = i;
-        ImGui::SetNextItemWidth(260);
+        ImGui::SetNextItemWidth(UiPx(260));
         if (ImGui::Combo("Sound quality (sample rate)", &cur, rateNames, 4)) b.sampleRate = rates[cur];
         Tip("The rate the game asks the sound card for. The sound card may still use its own.");
     }

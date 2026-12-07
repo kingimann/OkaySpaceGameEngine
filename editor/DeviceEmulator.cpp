@@ -441,7 +441,7 @@ void DeviceMenu() {
     if (ImGui::Selectable(kNoDevice, s_set.device.empty())) { s_set.device.clear(); DevEmuSave(); }
     // Grouped by maker, newest first, with a search box (PickerOrder in the model).
     static char s_search[64] = "";
-    ImGui::SetNextItemWidth(220);
+    ImGui::SetNextItemWidth(oked::UiPx(220));
     ImGui::InputTextWithHint("##devsearch", "Search devices (name, maker, year)", s_search, (int)sizeof s_search, 0, nullptr);
     std::string maker = "\x01";
     for (const dm::DeviceSpec* d : dm::PickerOrder(s_search)) {
@@ -470,7 +470,7 @@ void DeviceMenu() {
 bool DeviceCombo(const char* id, std::string& pick) {
     bool changed = false;
     const dm::DeviceSpec* cur = dm::FindDevice(pick, s_set);
-    ImGui::SetNextItemWidth(220);
+    ImGui::SetNextItemWidth(oked::UiPx(220));
     if (BeginDropdown(id, cur ? cur->name.c_str() : "(none)")) {
         if (ImGui::Selectable("(none)", pick.empty())) { pick.clear(); changed = true; }
         for (const dm::DeviceSpec* d : dm::PickerOrder(""))   // grouped by maker, newest first
@@ -550,7 +550,7 @@ bool SectionTurn(const dm::DeviceSpec& d) {
         ImGui::BeginDisabled(!Allowed(d, o));
         if (ImGui::RadioButton(dm::OrientationName(o), s_set.orientation == o)) Turn(o);
         ImGui::EndDisabled();
-        if (i % 2 == 0) ImGui::SameLine(170);
+        if (i % 2 == 0) ImGui::SameLine(oked::UiPx(170));
     }
     bool autoRot = !s_set.rotationLock;
     if (ImGui::Checkbox("Auto-rotate (follows the tilt)", &autoRot)) { s_set.rotationLock = !autoRot; ch = true; }
@@ -567,7 +567,7 @@ bool SectionDisplay() {
     // The Physical zoom's monitor density, with a card to check it against.
     const float fb = ImGui::GetIO().DisplayFramebufferScale.x > 0.25f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;
     float ppi = s_set.monitorPpi > 0.0f ? s_set.monitorPpi : 96.0f * fb;
-    ImGui::SetNextItemWidth(160);
+    ImGui::SetNextItemWidth(oked::UiPx(160));
     if (ImGui::DragFloat("Monitor pixels per inch", &ppi, 0.25f, 40.0f, 1000.0f, "%.1f")) { s_set.monitorPpi = ppi; ch = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("For the Physical size zoom. Hold a bank card against the screen and drag this\nuntil the outline below is exactly the card's width (85.6 mm).");
     const float cardW = dm::kCardWidthMm / 25.4f * ppi / fb, cardH = 53.98f / 25.4f * ppi / fb;
@@ -605,9 +605,9 @@ bool SectionMotion() {
     ImGui::SameLine();
     if (ImGui::Button("Shake")) s_motion.Shake(Now());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shake the device for a moment: the accelerometer swings side to side (up to 2 g).");
-    ImGui::SetNextItemWidth(200);
+    ImGui::SetNextItemWidth(oked::UiPx(200));
     ch |= ImGui::SliderFloat("Roll##tilt", &s_set.tiltRoll, -180.0f, 180.0f, "%.0f deg");
-    ImGui::SetNextItemWidth(200);
+    ImGui::SetNextItemWidth(oked::UiPx(200));
     ch |= ImGui::SliderFloat("Tip back##tilt", &s_set.tiltPitch, -90.0f, 90.0f, "%.0f deg");
     for (int i = 0; i < dm::kTiltPresetCount; ++i) {
         if (i) SameLineIfFits(ButtonWidth(dm::TiltPresetName((dm::TiltPreset)i), true));   // wrap instead of running off the panel
@@ -624,9 +624,9 @@ bool SectionLocation() {
     ch |= ImGui::Checkbox("Location on", &s_set.locationOn);
     ImGui::BeginDisabled(!s_set.locationOn);
     float lat = (float)s_set.latitude, lon = (float)s_set.longitude;
-    ImGui::SetNextItemWidth(130);
+    ImGui::SetNextItemWidth(oked::UiPx(130));
     if (ImGui::DragFloat("Latitude", &lat, 0.001f, -90.0f, 90.0f, "%.4f")) { s_set.latitude = lat; ch = true; }
-    ImGui::SetNextItemWidth(130);
+    ImGui::SetNextItemWidth(oked::UiPx(130));
     if (ImGui::DragFloat("Longitude", &lon, 0.001f, -180.0f, 180.0f, "%.4f")) { s_set.longitude = lon; ch = true; }
     const auto& presets = dm::LocationPresets();
     for (std::size_t i = 0; i < presets.size(); ++i) {
@@ -640,7 +640,7 @@ bool SectionLocation() {
 
 bool SectionSystem() {
     bool ch = false;
-    ImGui::SetNextItemWidth(160);
+    ImGui::SetNextItemWidth(oked::UiPx(160));
     ch |= ImGui::SliderInt("Battery", &s_set.battery, 0, 100, "%d%%");
     ch |= ImGui::Checkbox("Charging", &s_set.charging);
     ch |= ImGui::Checkbox("Dark system theme", &s_set.darkTheme);
@@ -702,7 +702,7 @@ void SectionPermissions() {
         ImGui::PushID(i);
         const mo::PermissionStatus st = sim.asked[i] ? sim.status[i] : mo::PermissionStatus::NotDetermined;
         ImGui::Text("%-13s %s", mo::PermissionName(p), mo::PermissionStatusName(st));
-        ImGui::SameLine(200);
+        ImGui::SameLine(oked::UiPx(200));
         if (ImGui::SmallButton("Reset")) { sim.asked[i] = false; sim.status[i] = mo::PermissionStatus::NotDetermined; LogEvent(std::string(mo::PermissionName(p)) + " reset (never asked)"); }
         ImGui::SameLine();
         if (ImGui::SmallButton("Grant")) { sim.asked[i] = true; sim.status[i] = mo::PermissionStatus::Granted; mo::PostPermissionResult(p, sim.status[i]); LogEvent(std::string(mo::PermissionName(p)) + " granted in the settings"); }
@@ -781,7 +781,7 @@ bool SectionCustomDevices() {
     std::vector<dm::DeviceSpec*> all{&s_set.custom};
     for (dm::DeviceSpec& c : s_set.moreCustom) all.push_back(&c);
     s_editCustom = std::clamp(s_editCustom, 0, (int)all.size() - 1);
-    ImGui::SetNextItemWidth(200);
+    ImGui::SetNextItemWidth(oked::UiPx(200));
     if (BeginDropdown("##editcustom", all[(std::size_t)s_editCustom]->name.c_str())) {
         for (int i = 0; i < (int)all.size(); ++i)
             if (ImGui::Selectable((all[(std::size_t)i]->name + "##ec" + all[(std::size_t)i]->id).c_str(), i == s_editCustom)) s_editCustom = i;
@@ -1036,7 +1036,7 @@ void DevEmuSave() {
 // ---- the Game view ----
 bool DevEmuToolbar(bool playing) {
     const dm::DeviceSpec* d = Device();
-    ImGui::SetNextItemWidth(170);
+    ImGui::SetNextItemWidth(oked::UiPx(170));
     if (BeginDropdown("##device", d ? d->name.c_str() : "Device: off")) { DeviceMenu(); ImGui::EndCombo(); }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Device simulator: play the game on a phone or tablet screen: its real resolution and pixel density,\n"
@@ -1524,7 +1524,7 @@ void DevEmuMarkSimulatorDrawn() { s_simDrawnFrame = ImGui::GetFrameCount(); }
 
 void DevEmuSimulatorToolbar(bool playing) {
     const dm::DeviceSpec* d = Device();
-    ImGui::SetNextItemWidth(190);
+    ImGui::SetNextItemWidth(oked::UiPx(190));
     if (BeginDropdown("##simdevice", d ? d->name.c_str() : "Pick a device")) { DeviceMenu(); ImGui::EndCombo(); }
     d = Device();
     if (!d) return;
@@ -1650,7 +1650,7 @@ void DevEmuUIEditOverlay(ImDrawList* dl) {
 
 bool DevEmuUIEditToolbar() {
     const dm::DeviceSpec* d = Device();
-    ImGui::SetNextItemWidth(150);
+    ImGui::SetNextItemWidth(oked::UiPx(150));
     if (BeginDropdown("##uidevice", d ? d->name.c_str() : "Device: off")) { DeviceMenu(); ImGui::EndCombo(); }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Lay the UI out on a phone or tablet: its resolution, density, safe area, notch and rounded corners.\n"

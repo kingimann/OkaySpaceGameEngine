@@ -146,7 +146,7 @@ bool CurveRows(EditorState& ed, const char* id, ParticleCurve& c) {
         for (int i = 0; i < c.count; ++i) {
             ImGui::PushID(i);
             float kv[2] = {c.keys[i].time, c.keys[i].value};
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 30.0f);
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - oked::UiPx(30.0f));
             if (ImGui::DragFloat2("##k", kv, 0.01f, 0.0f, 10.0f, "%.2f")) {
                 BeforeChange(ed, &c.keys[i]); c.keys[i].time = Mathf::Clamp01(kv[0]); c.keys[i].value = std::max(0.0f, kv[1]); changed = true;
             }
@@ -178,7 +178,7 @@ bool GradientRows(EditorState& ed, const char* id, ParticleGradient& g) {
         }
         ImGui::SameLine();
         float t = g.stops[i].time;
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 30.0f);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - oked::UiPx(30.0f));
         if (ImGui::SliderFloat("##t", &t, 0.0f, 1.0f, "at %.2f")) { BeforeChange(ed, &g.stops[i].time); g.stops[i].time = t; changed = true; }
         ImGui::SameLine();
         if (g.count > 1 && ImGui::SmallButton("x")) { ed.PushUndo(); g.Remove(i); changed = true; ImGui::PopID(); break; }
@@ -606,7 +606,7 @@ void DrawSplineInspector(EditorState& ed, GameObject* go, Component* comp, Compo
             Tip("Join the last point back to the first (a loop).");
             ImGui::SameLine();
             static const char* kUp[] = {"Minimal twist", "World up"};
-            ImGui::SetNextItemWidth(150.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(150.0f));
             EnumCombo(ed, "Up##spl", sp->upMode, kUp, 2);
             Tip("How the up direction runs along the curve. Minimal twist never flips (loops, corkscrews); World up keeps it as level as it can (roads, fences).");
             ImGui::TextDisabled("%d points, %.2f m long", sp->Count(), sp->Length());
@@ -632,7 +632,7 @@ void DrawSplineInspector(EditorState& ed, GameObject* go, Component* comp, Compo
                 char lbl[16]; std::snprintf(lbl, sizeof lbl, "%d", i);
                 if (ImGui::Selectable(lbl, picked, 0, ImVec2(22, 0)) && ed.selected() == go) s_pick.point = picked ? -1 : i;
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 50.0f);
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - oked::UiPx(50.0f));
                 DragV3(ed, "##pos", sp->points[(std::size_t)i].position, 0.05f);
                 ImGui::SameLine();
                 if (ImGui::SmallButton("+")) { InsertAfter(ed, sp, i); ImGui::PopID(); break; }
@@ -705,7 +705,7 @@ void DrawSplineInspector(EditorState& ed, GameObject* go, Component* comp, Compo
                     ImGui::TextDisabled("Points across (x) and up (y), left to right over the top:");
                     for (int i = 0; i < (int)sm->customProfile.size(); ++i) {
                         ImGui::PushID(i);
-                        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 30.0f);
+                        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - oked::UiPx(30.0f));
                         DragV2(ed, "##cp", sm->customProfile[(std::size_t)i], 0.01f);
                         ImGui::SameLine();
                         if (ImGui::SmallButton("x")) { ed.PushUndo(); sm->customProfile.erase(sm->customProfile.begin() + i); ed.dirty = true; ImGui::PopID(); break; }
@@ -804,7 +804,7 @@ void DrawSplineInspector(EditorState& ed, GameObject* go, Component* comp, Compo
                 Check(ed, "Loop##lr", lr->loop);
                 for (int i = 0; i < lr->PositionCount(); ++i) {
                     ImGui::PushID(i);
-                    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 30.0f);
+                    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - oked::UiPx(30.0f));
                     DragV3(ed, "##p", lr->positions[(std::size_t)i], 0.05f);
                     ImGui::SameLine();
                     if (ImGui::SmallButton("x")) { ed.PushUndo(); lr->positions.erase(lr->positions.begin() + i); ed.dirty = true; ImGui::PopID(); break; }

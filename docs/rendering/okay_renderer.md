@@ -806,7 +806,7 @@ The views of a traced frame: 0 see-through items (and the clusters' compute pass
 2 reflections, 3 local lights' shadows, the resolve in view 4 (the first local tile's view: after 0-3, before the colour
 pass); four records per pixel now.
 
-**Merging onto the branch with TAA, SSR, clusters and PBR.**
+**Merging onto the branch with TAA, SSR, clusters and PBR** (the plan of round 2; done in round 3 below).
 - *TAA history:* the trace passes turn their sample pattern per pixel with interleaved gradient noise from `fragcoord`
   only, so the pattern is still. With TAA, add the frame index to the noise (rotate the cone and the occlusion ray by a
   golden-ratio step each frame) and let TAA's history accumulate: the resolve's 5 x 5 spatial filter can then shrink to
@@ -832,16 +832,70 @@ frames, loaded machine): simple 25.0 / 22.9, many_objects 4.5 / 5.7, many_lights
 terrain 4.6 / 9.8, water 6.0 / 15.7, particles 18.8 / 19.0, post 12.2 / 17.2, sky_fog 16.5 / 20.6. Large showcase
 pictures (960 x 540): 180-380 ms a frame traced against 50-95 ms with the maps here.
 
-**Not done (known gaps):** GPU skinning into a buffer (the rays' copy is skinned on the CPU); glossy reflections (one
-mirror ray; rough surfaces fade to the environment); shadows of local lights at reflected hits; local-light shadows and
+**Not done after round 2 (known gaps; round 3 closed GPU skinning, glossy reflections and the temporal denoise):**
+shadows of local lights at reflected hits; local-light shadows and
 occlusion on see-through surfaces; normal maps and texture mips at reflected hits; more than 4 traced local lights or
-area lights; no temporal denoise (no TAA history here); MSAA edges read the nearest pixel's traced value. Direct3D 11 /
+area lights; MSAA edges read the nearest pixel's traced value. Direct3D 11 /
 12, Vulkan and Metal: unverified (written and compiled only); not measured on a real GPU.
+
+**Round 3 (same branch, 2026-12-07, with stage 6's TAA, SSR, clusters and physically based light merged in).**
+1. *Temporal denoise.* The trace passes turn their noise every frame (`u_rtFrame.x`: the frame times the golden ratio,
+   fractional part, added to the interleaved gradient noise). rtresolve.okayshader keeps a history: two buffers of 3
+   records a pixel (sun and occlusion, local shadows, reflection), swapped every frame. Each pixel finds where it was last
+   frame with last frame's view-projection (with its TAA jitter) and takes that history only if the distance from the
+   eye there matches (a point hidden last frame starts again). The history is clipped to this frame's 3 x 3 neighbourhood
+   (mean plus or minus 3 standard deviations, plus 0.05; Salvi 2016's variance clipping), then `RayTracedHistory()` (0.85)
+   of it is kept. With history the spatial filter shrinks from 5 x 5 to 3 x 3. A new scene (address and name) or a new
+   size starts the history again. 0 turns it off.
+2. *Glossy reflections.* MODE 1's ray is spread over a cone around the mirror ray, half-angle roughness squared x 1.2,
+   with a new direction each frame. It is still one ray a pixel a frame: the resolve smooths the reflection over a window
+   that grows with roughness, and the history adds up the frames. lit fades the traced colour to the environment only
+   above roughness 0.8 (smoothstep 0.8 to 1); items rougher than 0.95 are not drawn into the pass.
+3. *SSR first.* When SSR is on, ssr.okayshader `MASK=1` writes its hit mask after the SSR pass. The reflection pass reads
+   last frame's mask (reprojected with last frame's view-projection) and skips the pixels SSR hit; lit keeps SSR there.
+   `Stats::rtSsrMask`.
+4. *GI in the volumetric fog.* The fog has no harmonics grid to write into (it never read one), so the traced probes
+   go to it directly: volfog reads the probes buffer (`u_vfGi*`), and each froxel's in-scattered light is scaled by its
+   probes' mean radiance. In a traced frame there are no sun cascades, so the probes' first ray goes to the sun and its
+   share of hits is stored in the probe; the fog uses that for the sun. Its light shafts are as fine as the probe spacing.
+5. *Skinning on the GPU for the rays.* rtskin.okayshader (compute) replaces the CPU copy. MODE 0 runs once a triangle:
+   it blends each corner by its four joints' matrices (the same sum as the SKINNED programs) and writes the triangle's
+   records into the ray scene buffer. MODE 1 then refits the tree one depth at a time from the deepest: a leaf's box is
+   made from its triangles' corners, an inner node's from its children's boxes made by the dispatch before. Two box
+   buffers swap between depths, so no pass reads what it writes (Direct3D 11 cannot load four floats from a read-write
+   buffer). The tree is built once from the bind pose; the mesh's box over every pose is the bind box moved by each joint.
+   Fixed tables go up once; only the palettes go up each frame. A mesh with a leaf of more than 64 triangles stays on the
+   CPU path. `RayTracedGpuSkinning()` or `OKAY_RT_GPU_SKIN=0` switch back. `Stats::rtGpuSkinned`, `rtSkinDispatches`.
+
+**Round 3 checked** (Linux, OpenGL on llvmpipe under Xvfb; `okay_renderer_gl` 337 checks): a still scene's flicker (the
+mean change of a pixel from one frame to the next) 0.089 without history, 0.012 at frame 2 and 0.009 at frame 12 with
+it. A box moved 2.5 m: the floor where it was is 224 (open floor 226), no trail. Glossy: red in the mirror 199 / 146 / 13
+at shininess 2000 / 60 / 2, the reflection's edge 5 / 21 / 29 pixels wide. SSR first: SSR gives the on-screen ball
+(green), the rays give the box above the view (red), mask read. Fog: a closed room's fog 0.0 with the probes against
+235.1 with the fog's own colour. GPU skinning: a 768-triangle ball with its top half on a second joint gives the same
+picture as the CPU path (mean difference 0.25, the same as two frames' own noise, 0.29); the shadow follows the pose
+(163 under the moved top, 230 open floor). `okay_renderer` (CPU): rtskin's two steps worked on the CPU give back
+RayScene's records exactly (744 triangles, 511 nodes, 9 depths). `okr_shaders`: rtskin and ssr `MASK` build in every target.
+
+**Round 3 costs** (llvmpipe: what the CPU pays, not a GPU's numbers): history 58.6 ms a frame against 56.8 without
+(192 x 192); SSR first with its mask 67.0 ms against 60.5 with the rays alone (160 x 120); GPU skinning of a 30,720-triangle
+mesh 50.1 ms a frame against 44.1 ms skinned on the CPU (llvmpipe runs the "GPU" on the CPU, so this says nothing about a
+GPU; real-GPU speed unverified). Memory: the history is 2 buffers x 3 records x 16 bytes = 96 bytes a pixel, about 199 MB
+at 1920 x 1080 (large: half-float records would halve it; not done). GPU skinning: 48 bytes a triangle of corners and
+2 x 32 bytes a node of boxes, plus its tables.
+
+**Round 3 not done:** the history is rejected only by distance (a camera cut at the same distance keeps a frame of old
+light until the clip catches it); glossy is one ray a pixel a frame, so rough reflections are grainy while the camera
+moves (the 960 x 540 glossy picture shows dither at the reflection's edges); the fog's light shafts in traced frames are
+only as fine as the probes; GPU skinning keeps the CPU copy's bind-pose records in RayScene's own data (`RayScene::Trace`
+on the CPU sees the bind pose for these meshes). Direct3D 11 / 12, Vulkan, Metal: unverified (compiled only).
 
 Written from: T. Kay and J. Kajiya 1986 (slab test), T. Moller and B. Trumbore 1997 (ray-triangle test), J. D.
 MacDonald and K. S. Booth 1990 (surface area heuristic), I. Wald 2007 (binned SAH build), I. Wald et al. 2001 (two
 levels over instances), B. Smits 1998 (escape pointers, a walk without a stack), H. Vogel 1979 (golden-angle spiral),
-J. Jimenez 2014 (interleaved gradient noise), C. Tomasi and R. Manduchi 1998 (bilateral filter). Our own code; no other
+J. Jimenez 2014 (interleaved gradient noise), C. Tomasi and R. Manduchi 1998 (bilateral filter); round 3: M. Salvi 2016
+(variance clipping of temporal history), B. Karis 2014 (temporal reprojection with neighbourhood clamps), the definition of
+linear blend skinning and of bounding-volume refitting. Our own code; no other
 project's code read or used.
 
 ## Ray-traced global illumination (branch `claude/okayrenderer-rt`, 2026-12-07)
@@ -903,8 +957,8 @@ Memory: 2 KB a probe; the rays' picture 64 x 256 RGBA16F (128 KB).
 **Not done:** the probes' rays see the sun with a sharp shadow and the local lights without shadows (a lamp's light at a hit
 is not blocked by a wall between them; the distance test keeps it from leaking into the probes behind the wall); glossy (specular)
 indirect light (the reflections stay MODE 1's); probe relocation is the simple push above, not a search; the grid is
-one per scene (no cascades of grids for large worlds); the traced probes are not written back into the harmonics the
-volumetric fog reads; a grid change (an auto grid when the scene's box changes) starts every probe again. With TAA (merged
+one per scene (no cascades of grids for large worlds); the volumetric fog reads the traced probes directly (round 3; it
+never read harmonics); a grid change (an auto grid when the scene's box changes) starts every probe again. With TAA (merged
 branch) nothing changes for GI: its noise is already averaged by the hysteresis. Direct3D, Vulkan, Metal unverified; not
 measured on a GPU.
 

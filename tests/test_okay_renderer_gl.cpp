@@ -3404,6 +3404,17 @@ int main() {
         std::printf("  flicker (mean change of a pixel's brightness from the frame before): without history %.3f; with it"
                     " frame 2 %.3f, 4 %.3f, 8 %.3f, 12 %.3f (history used %s); single-frame noise %.3f, after 12 frames %.3f\n",
                     n0, noise[1], noise[3], noise[7], noise[11], st.rtHistory ? "yes" : "no", noiseOf(raw, W, 0, 0, W, H), noiseOf(px, W, 0, 0, W, H));
+        // The cost of the history: 8 frames without it, 8 with it (llvmpipe: what the CPU pays, not a GPU's numbers).
+        double msOff = 0.0, msOn = 0.0;
+        for (int pass = 0; pass < 2; ++pass) {
+            SceneRenderer::RayTracedHistory() = pass == 0 ? 0.0f : keep;
+            r->RenderScene(s, vp, eye, W, H, clear);
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int k = 0; k < 8; ++k) r->RenderScene(s, vp, eye, W, H, clear);
+            (pass == 0 ? msOff : msOn) = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 8.0;
+        }
+        SceneRenderer::RayTracedHistory() = keep;
+        std::printf("  %.1f ms a frame with the history, %.1f without (%d x %d)\n", msOn, msOff, W, H);
         CHECK(st.rtHistory);
         CHECK(noise[11] < n0 * 0.5);
         CHECK(noise[11] <= noise[1] + 0.01 && noise[7] <= noise[1] + 0.01);
@@ -3545,6 +3556,16 @@ int main() {
         CHECK(px[at] > px[at + 1] + 15);              // the rays still give what SSR cannot see
         CHECK(px[atBall + 1] > px[atBall] + 15);      // and SSR gives the ball
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_ssr_first.png", rhitest::FlipRows(px.data(), W, H), W, H);
+        // The cost: 8 frames with SSR and its mask, 8 with the rays alone (llvmpipe).
+        double ms[2] = {0.0, 0.0};
+        for (int pass = 0; pass < 2; ++pass) {
+            sc->Screen().ssr.on = pass == 0;
+            r->RenderScene(s, vp, eye, W, H, clear);
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int k = 0; k < 8; ++k) r->RenderScene(s, vp, eye, W, H, clear);
+            ms[pass] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 8.0;
+        }
+        std::printf("  %.1f ms a frame with SSR first and its mask, %.1f with the rays alone\n", ms[0], ms[1]);
         sc->Screen().ssr.on = false;
     }
 

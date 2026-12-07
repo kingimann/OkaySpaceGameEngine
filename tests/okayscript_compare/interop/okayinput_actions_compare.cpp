@@ -728,13 +728,11 @@ std::string DumpC(const ActionSet& s) {
 }
 std::string DumpO() { return BufferText([&](char* p, uint64_t n) { return okay_input_actions_dump(g_h, (uint8_t*)p, n); }); }
 
-// The same bits, or both a NaN. A set's values add up readings, and when two NaNs of opposite sign meet in a + or a *
-// the one that comes out is the one the compiler put first (C++ lets it swap the operands of + and *; GCC does on
-// x86-64 in places), so the sign of such a NaN is not fixed by the source. Every other value must have the same bits.
-bool SameF(float a, float b, const char* what, int i) {
-    if (a != a && b != b) return true;
-    return SameBits(a, b, what, i);
-}
+// The same bits, or both a NaN (compare_util's SameFloat): a set's values add up readings, and when two NaNs of opposite
+// sign meet in a + or a * the one that comes out is the one the compiler put first (C++ lets it swap the operands of +
+// and *; GCC does on x86-64 in places), so the sign of such a NaN is not fixed by the source. Every other value must
+// have the same bits.
+bool SameF(float a, float b, const char* what, int i) { return SameFloat(a, b, what, i, true); }
 bool SameValue3(const InputValue& c, const Value3C& o, const char* what, int i) {
     return SameF(c.x, o.x, what, i) && SameF(c.y, o.y, what, i) && SameF(c.z, o.z, what, i);
 }

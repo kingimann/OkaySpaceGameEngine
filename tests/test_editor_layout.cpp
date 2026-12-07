@@ -1,6 +1,7 @@
 #include <algorithm>
 #include "test_framework.hpp"
 #include "EditorLayoutMath.hpp"
+#include "HierarchyPanelModel.hpp"   // shared/: the Hierarchy row marks and their sizes at a UI scale
 #include <cmath>
 #include <string>
 #include <vector>
@@ -383,5 +384,57 @@ int main() {
         CHECK(std::string(CornerName(1)) == "Top right" && CornerName(9)[0] == '\0');
     }
 
+    {   // The Default layout's bottom row: 22% at 100%, enough for the Console's rows at 125% and 150% (it had no log line left at
+        // 1280 x 800), never more than the cap.
+        const float dockH = 740.0f;   // a 1280 x 800 window less the menu bar, toolbar and status bar
+        CHECK_NEAR(DefaultBottomRatio(dockH, 22.0f), 0.22f, 1e-5);           // 100%: unchanged
+        const float r125 = DefaultBottomRatio(dockH, 27.0f), r150 = DefaultBottomRatio(dockH, 33.0f);
+        CHECK(r125 * dockH >= 27.0f * 7.0f - 0.01f);
+        CHECK(r150 * dockH >= 33.0f * 7.0f - 0.01f);
+        CHECK(r150 > r125 && r125 > 0.22f);
+        CHECK_NEAR(DefaultBottomRatio(300.0f, 33.0f), 0.42f, 1e-5);          // a short window: capped, the Scene keeps most
+        CHECK_NEAR(DefaultBottomRatio(1400.0f, 33.0f), 0.22f, 1e-5);         // a tall window: the usual share is plenty
+        CHECK_NEAR(DefaultBottomRatio(0.0f, 22.0f), 0.22f, 1e-5);            // not measured yet
+        CHECK_NEAR(DefaultBottomRatio(std::nanf(""), 22.0f), 0.22f, 1e-5);
+    }
+    {   // Hierarchy row marks: the sizes they always had at 100%, grown with the UI scale at 125% and 150% (they stayed 100% size)
+        using namespace okaypanels;
+        const HierRowMetrics m1 = HierMetrics(1.0f);
+        CHECK(m1.eyeW == kHierEyeW && m1.badgeW == 13.0f && m1.badgeHalfH == 7.0f && m1.badgeGap == 3.0f);
+        CHECK(m1.diagFromRight == 48.0f && m1.nameReserve() == 48.0f && m1.diagReserve() == 22.0f);
+        const HierRowMetrics m15 = HierMetrics(1.5f);
+        CHECK(m15.eyeW == 30.0f && m15.badgeW == 20.0f && m15.diagFromRight == 72.0f);
+        CHECK(HierMetrics(1.25f).eyeW == 25.0f);
+        CHECK(HierMetrics(std::nanf("")).eyeW == 20.0f && HierMetrics(100.0f).eyeW == 80.0f && HierMetrics(0.0f).eyeW == 10.0f);
+        // What is drawn stays in its hot zone: the eye in the last eyeW, the padlock in the eyeW left of it, the problems marker left
+        // of the padlock, and the letters left of all three, at every scale.
+        struct Box { float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+                     void add(float ax, float ay, float bx, float by) { x0 = std::min({x0, ax, bx}); x1 = std::max({x1, ax, bx}); y0 = std::min({y0, ay, by}); y1 = std::max({y1, ay, by}); } };
+        struct RecPen {
+            Box b;
+            void line(float x0, float y0, float x1, float y1, std::uint32_t, float t) { b.add(x0 - t * 0.5f, y0 - t * 0.5f, x1 + t * 0.5f, y1 + t * 0.5f); }
+            void rect(float x0, float y0, float x1, float y1, std::uint32_t, float, float) { b.add(x0, y0, x1, y1); }
+            void rectFilled(float x0, float y0, float x1, float y1, std::uint32_t, float) { b.add(x0, y0, x1, y1); }
+            void circle(float cx, float cy, float r, std::uint32_t, int, float t) { b.add(cx - r - t * 0.5f, cy - r - t * 0.5f, cx + r + t * 0.5f, cy + r + t * 0.5f); }
+            void circleFilled(float cx, float cy, float r, std::uint32_t, int) { b.add(cx - r, cy - r, cx + r, cy + r); }
+            void text(float x, float y, std::uint32_t, const char*) { b.add(x, y, x, y); }
+        };
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            const HierRowMetrics m = HierMetrics(sc);
+            const float x1 = 300.0f, y0 = 100.0f, y1 = 100.0f + 22.0f * sc;
+            RecPen eye; HierDrawEye(eye, false, x1, y0, y1, m);
+            CHECK(eye.b.x0 >= x1 - m.eyeW && eye.b.x1 <= x1 && eye.b.y0 >= y0 && eye.b.y1 <= y1);
+            CHECK(eye.b.x1 - eye.b.x0 >= 10.0f * sc);                                   // it grew with the scale
+            RecPen lock; HierDrawLock(lock, true, false, x1, y0, y1, m);
+            CHECK(lock.b.x0 >= x1 - 2.0f * m.eyeW && lock.b.x1 <= x1 - m.eyeW && lock.b.y0 >= y0 && lock.b.y1 <= y1);
+            RecPen diag; HierDrawDiag(diag, 2, x1 - m.diagFromRight, (y0 + y1) * 0.5f, 4.0f * sc, 16.0f * sc, m);
+            CHECK(diag.b.x1 <= x1 - 2.0f * m.eyeW);                                       // clear of the padlock
+            RecPen letters; HierDrawBadges(letters, HierBadgeScript | HierBadgeCollider | HierBadgeLight, x1 - 2.0f * m.eyeW, y0, y1, 0.0f, m);
+            CHECK(letters.b.x1 <= x1 - 2.0f * m.eyeW && letters.b.y0 >= y0 && letters.b.y1 <= y1);
+            CHECK(letters.b.x1 - letters.b.x0 >= 3.0f * m.badgeW + 2.0f * m.badgeGap - 0.01f);
+            RecPen cut; HierDrawBadges(cut, HierBadgeScript | HierBadgeCollider | HierBadgeLight, x1 - 2.0f * m.eyeW, y0, y1, x1 - 2.0f * m.eyeW - m.badgeW * 1.5f, m);
+            CHECK(cut.b.x0 >= x1 - 2.0f * m.eyeW - m.badgeW * 1.5f);                     // a long name wins: only the letters that fit
+        }
+    }
     TEST_MAIN_RESULT();
 }

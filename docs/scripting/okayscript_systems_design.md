@@ -6937,3 +6937,58 @@ they take plain bytes and give plain bytes or numbers.
 steps and the same float operations in the same order), the FNV-1a description (offset basis 14695981039346656037,
 prime 1099511628211), the CSS Color Module Level 4 specification (hex forms, the colour functions, HSL to RGB, the named
 colours) and the C standard's description of `strtod`. Our own code. Possible IP conflicts: none found.
+
+## 84. Comparative ports: the streaming cell grid, LOD choice and the mip budget (2026-12-06)
+
+(Numbers 82 and 83 are left to the gameplay and animation ports on their branches.) The first pieces of "Streaming and
+optimization" (`docs/status/okayscript_migration.md`), ported the way of sections 59 and 80: written again in OkayScript
+beside the C++, linked into one C++ test program with the C++ original, run on the same inputs. The engine keeps
+running its C++; nothing calls the OkayScript copies yet.
+
+| Port (`okayscript/engine/stream/`) | C++ original | What is compared (`stream_compare`) |
+|---|---|---|
+| `streaming_grid.okay` (C interface `streaming_grid_c.okay`) | all of `okay::optimize::StreamingGrid` (`Optimize/StreamingGrid.cpp`) | `CellOf`, `DistanceToCell`, `Reach`, `Priority` on 200,000 random cases; 400 worlds of 200 frames run on both sides at once: every frame's three lists and six counts, every hook call in order, the loaded and loading cells, the resident cost's bits, states, failure counts |
+| `lod.okay` (C interface `lod_c.okay`) | `LodGroup.cpp` but `MakeLodGroup`, with `LodScreenHeightFor` and `LodDistanceFor` (`MeshSimplify.cpp`) | `Valid`, `FovHeightPx`, the screen heights, `SelectLod`, `SelectLodByHeight`, `LodSwitchDistance` on 40,000 random groups (valid and broken) x 4; 2,000 walks of 200 frames feeding the state back; 60,000 `SelectLodByDistance` cases |
+| `mip_budget.okay` (C interface `mip_budget_c.okay`) | all of `MipBudget.cpp` | `FullMipCount`, `MipChainBytes`, `DesiredMip` on 100,000 textures; 20,000 `PlanMips` runs (up to 48 textures, copies of a few to force equal scores, budgets from none to far too small): every choice and total |
+
+- **Ordered containers.** The C++ grid keeps its cells in a `std::map` and its loading and loaded cells in a `std::set`,
+  both ordered by (x, y, z); the port keeps two Lists sorted the same way and searched by halves. So every walk over
+  them, every float sum (`ResidentCost` adds in that order) and every hook call comes in the C++'s order. The three
+  sorts of `Update` all end on the coordinate, so their order is total and any sort algorithm gives it.
+- **The hooks.** `StreamingHooks` (four optional `std::function`s) became an interface, `streaming_grid.Hooks`, and
+  `Update` and `UnregisterCell` take `ref H hooks` with `H: Hooks`; a missing hook is a method that does what the C++
+  does without it (`NoHooks`). The C interface keeps one C function pointer, called with which hook it is, and a bit
+  mask of the hooks the world has (there is no null test for a C function pointer, section 41). In the test both
+  sides' hooks are the same C++ function writing into its own log and answering from a hash of the call and the
+  frame, so a refused load or a kept cell happens at the same call on both sides, and the logs must be equal.
+- **The mip heap.** The C++ demotes from a `std::priority_queue` of (score, index), the smallest score first, the
+  smaller index on a tie. A texture has at most one entry at a time, so all entries differ and every correct heap pops
+  the same sequence; the port's binary heap keeps that order. Textures copied within one plan give equal scores, so
+  the tie rule is tested (reversing it changes 1,218 of 20,000 plans).
+- **The C library's tanf and log2f.** The C++ calls `std::tan` and `std::log2` on floats; glibc 2.39's `tanf` is one
+  unit off in its last bit for about 5% of view angles (measured: 53,995 of 1,000,000 fields of view between 20 and
+  120 degrees), while `math.Tan` and `math.Log2` compute in double and round once. The test includes the engine's
+  `.cpp` files with `std::tan` and `std::log2` sent through a switch that calls the C library unless
+  `g_roundedLibm` is set; a differing answer is run again with the switch set and must then equal OkayScript's exactly.
+  28,039 LOD answers needed that, none of the mips; the count goes to standard error only with
+  `OKAY_INTEROP_TIMING=1`, since it depends on the C library.
+- **Results.** 0 differences on every line, as objects and as a shared library, debug and `--release`, and as Windows
+  code through the stand-ins. Mutations seen failing: the wanted cells' tie order 370 of 400 worlds, eviction's strict
+  `>` made `>=` 54 worlds, the LOD hysteresis `>=` made `>` 1,167 groups, the mip heap's tie order 1,218 plans.
+- **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, a machine loaded by other builds): one update of a 64 x 64 world with a
+  circling viewer 2.9x (`--release`) to 5.2x (debug) the C++ time; `PlanMips` of 500 textures 2.1x to 6.8x. No speed
+  work was done.
+- **The example.** `examples/okayscript_stream/stream_demo.okay` (shipped; the release copies the three ports beside it,
+  `scripts/build-windows-dist.sh`) streams a 9 x 9 world with hooks that print, picks LOD levels at seven distances and
+  in distance mode with hysteresis, and plans three textures' mips; `okayscript/native/tests/shipped_examples.sh`
+  checks its output (`stream_demo.out`), debug, `--release` and Windows code through the stand-ins.
+- **Language gaps found** (listed in the tracker row): a lambda inside a generic function with an interface
+  constraint is not emitted (`function F<H: Hooks>(..) { l.SortBy((a, b) => ..) }` stops at "missing symbol
+  F<H>.lambda"; without the constraint it works), so `Update` sorts with named functions; no ordered map or set in the
+  library; no null test for C function pointers; no priority queue (again, as in section 80); C-library float
+  functions cannot be matched bit for bit.
+
+**Written from** our own C++ (the functions named above: the same float operations in the same order, the same
+constants, the same order of hook calls), plain geometry (the distance from a point to an axis-aligned box, an object's
+height on screen under a perspective view), binary search over a sorted list, and the general binary min-heap. Our own
+code. Possible IP conflicts: none found.

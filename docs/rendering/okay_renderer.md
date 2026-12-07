@@ -654,7 +654,10 @@ choice (2 changes without the memory of last frame). `okay_renderer_gl`: 160 lam
 against 113.9 with the first 16. Pictures: with clusters the bench is unchanged (many_lights the same, bit for bit); the
 fixed list's many_lights (`OKAY_RENDERER_CLUSTERS=0`) is now the sun and the 15 nearest lamps, still DIFFERENT from the
 65-light baseline (mean 2.13, against 52.4 with the first 16). No test compares the fixed list's picture with a stored one:
-the WARP job runs Direct3D 11, which has compute.
+the WARP job runs Direct3D 11, which has compute. The volumetric fog's 8 point / spot lights follow the same rule
+(`VolumetricFog::ChooseLights`: ChooseLights over the frame's point and spot lights, with the fog's own memory of last
+frame), not the first 8 in the list; checked in `okay_renderer`: the sun is left out, the nearest lamps and a spot win over
+far lamps listed first, and a small camera move keeps the same eight.
 
 **Piece 3: more lights cast local shadows (done).** With the light clusters, every light (not only the first 16) may cast
 spot / point / area shadows, and when the casting lights want more than 16 tiles the local atlas grows from 4 x 4 to

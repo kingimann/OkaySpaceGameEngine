@@ -2,7 +2,7 @@
 
 # Code index: engine-Scene
 
-Back to the [code index](../code_index.md). 30 headers, 155 names.
+Back to the [code index](../code_index.md). 31 headers, 163 names.
 
 ## `engine/include/okay/Scene/ClearSpawn.hpp`
 
@@ -18,6 +18,17 @@ Back to the [code index](../code_index.md). 30 headers, 155 names.
 
 - `ComponentCacheDisabled` function, line 25: Diagnostic switch (tests, the benchmark): true makes CachedComponents walk the scene on every call, as before.
 - `CachedComponents` function, line 28
+
+## `engine/include/okay/Scene/ComponentListLogic.hpp`
+
+- `InstanceTable` class, line 17: The run-wide id table: ids from 1 up, never reused; an id is looked up until it is removed.
+- `AddRequirementTo` function, line 38: RequireComponent's list for one owner type: false (nothing added) when it already names 'req.type'.
+- `ApplyRequirements` function, line 48: AddComponent's RequireComponent step for an 'owner' type being added: each required type that the object does not
+- `IndexOf` function, line 82: The position of 'p' in 'list', or -1.
+- `MoveTarget` function, line 90: MoveComponent's target for the item at 'index' moved by 'delta' in a list of 'count' whose slot 0 is pinned (the
+- `MoveItem` function, line 100: Take the item at 'index' out and put it back at 'target'.
+- `Reorder` function, line 110: ReorderComponents: the items of 'list' named in 'first' (not null, not 'pinned', once each, members only) come
+- `FirstToSearch` function, line 147: Where a component lookup starts: 0 when the type asked for could be the Transform itself (Transform or a type it
 
 ## `engine/include/okay/Scene/ComponentSerializer.hpp`
 
@@ -57,13 +68,13 @@ Back to the [code index](../code_index.md). 30 headers, 155 names.
 
 ## `engine/include/okay/Scene/GameObject.hpp`
 
-- `SceneFileLoadScope` class, line 22: While one of these is alive, AddComponent does not also add the components a
-- `ActiveFlag` class, line 42: The type of GameObject::active: a bool that notes every change of its value, so
-- `ComponentRules` class, line 63: Process-wide, data-driven rules for AddComponent: components a type needs next to
-- `GameObject` class, line 83: A named container of Components living in a Scene — the engine's primary
-- `FirstComponentToSearch` function, line 398: Component lookups run every frame all over the engine. Every object's first
-- `RequireComponent` function, line 431: Declare that every 'T' needs a 'Req' on its object: AddComponent<T> adds one first
-- `DisallowMultipleComponent` function, line 442: Declare that an object holds at most one 'T': a second AddComponent<T> returns the
+- `SceneFileLoadScope` class, line 23: While one of these is alive, AddComponent does not also add the components a
+- `ActiveFlag` class, line 43: The type of GameObject::active: a bool that notes every change of its value, so
+- `ComponentRules` class, line 64: Process-wide, data-driven rules for AddComponent: components a type needs next to
+- `GameObject` class, line 84: A named container of Components living in a Scene — the engine's primary
+- `FirstComponentToSearch` function, line 399: Component lookups run every frame all over the engine. Every object's first
+- `RequireComponent` function, line 432: Declare that every 'T' needs a 'Req' on its object: AddComponent<T> adds one first
+- `DisallowMultipleComponent` function, line 443: Declare that an object holds at most one 'T': a second AddComponent<T> returns the
 
 ## `engine/include/okay/Scene/Layers.hpp`
 

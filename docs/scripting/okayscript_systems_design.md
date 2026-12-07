@@ -6946,3 +6946,50 @@ running its C++; nothing calls the OkayScript copies yet.
 constants, the same order of hook calls), plain geometry (the distance from a point to an axis-aligned box, an object's
 height on screen under a perspective view), binary search over a sorted list, and the general binary min-heap. Our own
 code. Possible IP conflicts: none found.
+
+## 83. Comparative ports: audio spatial effects, WAV decoding and mixer arithmetic (2026-12-06)
+
+The first pieces of "Audio" (`docs/status/okayscript_migration.md`), ported the way of sections 59 and 80: written
+again in OkayScript beside the C++, linked into one C++ test program with the C++ original, run on the same inputs.
+The engine keeps running its C++; nothing calls the OkayScript copies yet. The output device (WASAPI, ALSA) is not
+part of this.
+
+| Port (`okayscript/engine/audio/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `spatial_fx.okay` (C interface `spatial_fx_c.okay`, the reverb as a `uint64_t` handle) | all of `Audio/SpatialFx.cpp`: `PresetSettings`, `ReverbPresetName`, `RoomReverb` (`Prepare`, `Clear`, `Configure`, `BeginBlock`, `Process`, `Silent`, `DecaySeconds`, `LineLength`), `DopplerRatio`, `DistanceLowPassHz`, `OcclusionAttenuation` | `spatial_fx_compare` (includes `SpatialFx.cpp`) | 8 presets (in and out of range), 200,000 each of Doppler ratios (NaN, infinite and past-sound speeds), distance cutoffs (empty and reversed ranges), occlusion tones; 60 reverbs at 12 fixed and random rates, used before `Prepare` too, 2,400 blocks of noise, impulses, tiny values (the denormal snap), NaN, infinities and huge values, with random settings: 1,451,688 output samples (693,996 not zero), every block's silence flag, decay time, rate and line lengths |
+| `wav.okay` (C interface `wav_c.okay`) | `Audio/WavDecoder.cpp`: `DecodeWav` (the chunk walk, the format checks, PCM 1-32 bit, float 32 and 64 bit, A-law, mu-law, Microsoft ADPCM with standard or own coefficients, IMA ADPCM), `ToS16`, `ImaAdpcmSteps`, `ImaAdpcmIndexAdjust`; not `WavStream` | `wav_compare` (includes `WavDecoder.cpp`; `-Wno-subobject-linkage` in its `.cxxflags` because a `.cpp` is included) | 30,000 files made by the test from the RIFF layout (every encoding, extensible with right and wrong GUIDs, odd and junk chunks, data before fmt, second fmt and data chunks, data longer than the file, cuts, bit flips, noise) under default and small `Limits`: success or the same error text, the format, every sample's bits, every warning's text in order (12,410 decoded, 36,313,284 samples, 7,538 warnings; 17,590 refused); `ToS16` on 362,416 values on and beside every rounding half |
+| `mixer_math.okay` (C interface `mixer_math_c.okay`) | the new header `Audio/MixerMath.hpp`: the mixer's arithmetic moved unchanged out of `AudioMixer.cpp` (which now calls it): `Attenuation` for the three rolloffs, `PanGains`, `MotionVelocity`, `DuckStep`, `FrameAt`, `MixVoice`, `LowPassCoefficient`, `OnePole`, `OcclusionFollow`, `FadeTowards`, `MasterOut`, `GroupFromName` | `mixer_math_compare` | 300,000 fades; 200,000 each of pan, motion, duck, frame, low-pass coefficient, occlusion and fade cases; 20,000 voices (mono, stereo, three channels; looping, running out, starting past the end; steps 0.01-4) with 20,412,364 output samples and the playhead's bits; 2,557,883 low-pass and 2,978,969 master-out samples (NaN and infinities among them, peaks too); 20,020 group names in mixed case |
+
+- **Storage.** The C++ reverb keeps each of its ten rings (eight delay lines, two diffusers) in its own `std::vector`;
+  the port keeps them in one `List<float>` with a start, a length and a position per ring. `Prepare` wipes every ring
+  in both (it calls `Clear`), so the change cannot be seen.
+- **std::min, std::max, nearbyint.** `std::min(a, b)` is `b < a ? b : a`; `okay.math`'s `Min` is IEEE minimumNumber,
+  which answers differently for a NaN, so `mixer_math.okay` writes `StdMin` and `StdMax` the C++ way. `ToS16` rounds
+  with `std::nearbyint` (halves to even); the port writes it with `Floor` and `Fmod`.
+- **logf and expf.** The distance fade's logarithms and the low-pass and occlusion exponentials are the C library's
+  float functions in the C++, which glibc does not round correctly in every case; `okay.math`'s float `Log` and `Exp`
+  work in double and round once. `mixer_math_compare` recomputes a differing case with `(float)log((double)x)` or
+  `(float)exp((double)x)`; 244 cases needed it, none differed otherwise (the count goes to standard error with
+  `OKAY_INTEROP_TIMING=1` only, since it depends on the C library). The reverb's `std::pow` is in double, where glibc
+  and `okay.math` agreed on every case tried.
+- **Mutations seen failing:** the reverb's input level 0.226 made 0.2261, 1,232 of 2,400 blocks; `ToS16`'s
+  half-to-even test made 0.75, 893 files.
+- **Time** (`OKAY_INTEROP_TIMING=1`, debug objects, best of 5, a machine shared with other builds): the reverb 3.3x the
+  C++ time per sample, 16-bit PCM decoding 2.7x per byte, IMA ADPCM decoding 10x, voice mixing 5.9x per frame. No speed
+  work was done.
+- **The demo.** `examples/okayscript_audio/audio_demo.okay` imports the three ports (the release copies them beside it,
+  `scripts/build-windows-dist.sh`; `okayscript/native/tests/shipped_examples.sh` lays them out the same way and checks
+  `audio_demo.out` in debug, `--release` and through the Windows stand-ins): a WAV made in memory and decoded, a cut one
+  refused, a Hall reverb's impulse response, a Doppler ratio, cutoffs, occlusion, fades, pan, a group name and a voice
+  mixed at half speed.
+- **Language gaps found** (listed in the tracker row): no `~`; no constant arrays; `for i in 0..fx.LINES {` is read as
+  a struct literal `fx.LINES { ... }` (a range that ends in an imported constant needs a C-style `for`); no
+  round-half-to-even in `okay.math`; `okay.math`'s `Min`/`Max` differ from `std::min`/`std::max` on NaN; C-library float
+  functions cannot be matched bit for bit.
+
+**Written from** our own C++ (the functions named above, the same float, double and integer operations in the same
+order and the same constants and messages), the papers `SpatialFx.hpp` cites for the reverb (Stautner and Puckette
+1982, Jot and Chaigne 1991, Schroeder 1962), the public WAV documents `WavDecoder.hpp` cites (RIFF/WAVE and the
+WAVEFORMAT layouts, ITU-T G.711, the Microsoft and IMA ADPCM block layouts with the IMA step table), and plain
+arithmetic for the mixer (linear interpolation, a one-pole low-pass, an exponential follower). No other program's code
+was read. Our own code. Possible IP conflicts: none found.

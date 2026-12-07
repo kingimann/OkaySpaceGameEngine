@@ -1,0 +1,191 @@
+module mixer_math
+import okay.math
+
+// The audio mixer's arithmetic (engine/include/okay/Audio/MixerMath.hpp, which engine/src/Audio/AudioMixer.cpp calls:
+// distance fade, pan gains, motion velocity, the music duck, stepping through a clip at another rate with linear
+// interpolation, the one-pole low-pass, the occlusion follower, the fade ramp, the master gain with its peak meter and
+// clamp, and the group names) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md, "Audio
+// port"; docs/status/okayscript_migration.md, "Audio"). The C++ stays the engine's code; nothing in the engine calls
+// this yet. The scene walk around it (finding sources, the occlusion ray, the reverb zones, streams) stays in C++.
+//
+// Written from our own C++ (the same float and double operations in the same order) and plain arithmetic: linear
+// interpolation between two frames, a one-pole low-pass y += a (x - y) with a = 1 - e^(-2 pi fc / rate), an
+// exponential follower with a 50 ms time constant. No outside source. Our own code.
+//
+// std::min and std::max are not IEEE minimum and maximum (okay.math's Min and Max): std::min(a, b) is `b < a ? b : a`,
+// so a NaN picks the first argument. StdMin and StdMax below are written that way so NaNs come out the same.
+// tests/okayscript_compare/interop/mixer_math_compare.cpp checks every function against the C++ (same bits). Its C
+// interface is mixer_math_c.okay beside it.
+
+public const float SPEED_OF_SOUND = 343.0   // kSpeedOfSound
+public const float PI = 3.14159265358979323846   // Mathf::PI, rounded to a float
+
+// okay::Vec3: three floats.
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+
+// AudioRolloff
+public const int ROLLOFF_LINEAR = 0
+public const int ROLLOFF_INVERSE = 1
+public const int ROLLOFF_LOGARITHMIC = 2
+
+function Clamp(float v, float lo, float hi) -> float {   // Mathf::Clamp
+    if (v < lo) { return lo }
+    return if (v > hi) hi else v
+}
+function StdMin(float a, float b) -> float { return if (b < a) b else a }
+function StdMax(float a, float b) -> float { return if (a < b) b else a }
+
+// Distance fade [0..1] at `dist` for a source with this range and rolloff (anything unknown is Linear).
+public function Attenuation(float lo, float hi, int rolloff, float dist) -> float {
+    if (dist <= lo) { return 1.0 }
+    if (dist >= hi) { return 0.0 }
+    if (rolloff == ROLLOFF_INVERSE) {
+        // Physical 1/d falloff, with a fade over the last 10% so it reaches 0 at max.
+        float inv = if (lo > 0.0001) lo / dist else 0.0
+        float edge = 0.9 * hi + 0.1 * lo
+        float tail = if (dist > edge) (hi - dist) / (hi - edge) else 1.0
+        return Clamp(inv * tail, 0.0, 1.0)
+    }
+    if (rolloff == ROLLOFF_LOGARITHMIC) {
+        if (lo <= 0.0001) { return Clamp(1.0 - dist / hi, 0.0, 1.0) }
+        return Clamp(1.0 - math.Log(dist / lo) / math.Log(hi / lo), 0.0, 1.0)
+    }
+    float span = hi - lo
+    return if (span > 0.0001) Clamp(1.0 - (dist - lo) / span, 0.0, 1.0) else 0.0
+}
+
+// Left/right gains for a pan in [-1, 1]. The centre is 1 on both sides.
+public function PanGains(float panIn, ref float left, ref float right) {
+    float pan = Clamp(panIn, -1.0, 1.0)
+    left = if (pan > 0.0) 1.0 - pan else 1.0
+    right = if (pan < 0.0) 1.0 + pan else 1.0
+}
+
+// Velocity from two positions `dt` seconds apart; zero for no time or a jump faster than 0.9 x the speed of sound.
+public function MotionVelocity(Vec3 now, Vec3 then, float dt) -> Vec3 {
+    Vec3 zero = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+    if (!(dt > 0.000001)) { return zero }
+    float k = 1.0 / dt
+    Vec3 vel = Vec3 { x = (now.x - then.x) * k, y = (now.y - then.y) * k, z = (now.z - then.z) * k }
+    float limit = 0.9 * SPEED_OF_SOUND
+    if (vel.x * vel.x + vel.y * vel.y + vel.z * vel.z > limit * limit) { return zero }   // a teleport, not motion
+    return vel
+}
+
+// The Music group's duck multiplier after one buffer of `dt` seconds.
+public function DuckStep(float duckGain, float target, float attack, float release, float dt) -> float {
+    float duckTime = if (target < duckGain) attack else release
+    if (duckTime <= 0.0) { return target }
+    float stepD = dt / duckTime
+    return if (duckGain < target) StdMin(target, duckGain + stepD) else StdMax(target, duckGain - stepD)
+}
+
+// The two channels of interleaved samples at a fractional frame position, linearly interpolated (mono: the same on
+// both). `frames` is at least 1.
+public function FrameAt(float[] s, int channels, double pos, unsigned long frames, ref float l, ref float r) {
+    unsigned long i = pos as unsigned long
+    unsigned long ia = if (i < frames) i else frames - 1
+    unsigned long ib = if (i + 1 < frames) i + 1 else ia
+    float t = if (i + 1 >= frames) 0.0 else (pos - (i as double)) as float
+    if (channels >= 2) {
+        l = s[2 * ia] + (s[2 * ib] - s[2 * ia]) * t
+        r = s[2 * ia + 1] + (s[2 * ib + 1] - s[2 * ia + 1]) * t
+    } else {
+        float v = s[ia] + (s[ib] - s[ia]) * t
+        l = v
+        r = v
+    }
+}
+
+// Adds one in-memory voice (`n` frames) into left and right with `gain`, stepping `step` frames per output frame.
+// False when the voice ran out (and does not loop).
+public function MixVoice(float[] s, unsigned long n, int channels, ref double pos, bool loop, float step, float gain,
+                         float[] left, float[] right, int frames) -> bool {
+    double len = n as double
+    for (int i = 0; i < frames; i++) {
+        if (pos >= len) {
+            if (!loop) { return false }
+            pos = math.Fmod(pos, len)
+        }
+        float l = 0.0
+        float r = 0.0
+        FrameAt(s, channels, pos, n, ref l, ref r)
+        left[i as unsigned long] += l * gain
+        right[i as unsigned long] += r * gain
+        pos += step as double
+    }
+    return true
+}
+
+// The one-pole low-pass coefficient for a cutoff (at least 10 Hz) at `outRate`.
+public function LowPassCoefficient(float cutoff, int outRate) -> float {
+    float fc = StdMax(10.0, cutoff)
+    float m = -2.0 * PI
+    return 1.0 - math.Exp(m * fc / (outRate as float))
+}
+
+// The one-pole low-pass y += a (x - y) over `buf` in place; `y` is the state carried between buffers.
+public function OnePole(float a, ref float y, float[] buf) {
+    for (unsigned long i = 0; i < buf.length; i++) {
+        y += a * (buf[i] - y)
+        buf[i] = y
+    }
+}
+
+// The occlusion amount followed toward 1 (blocked) or 0 (clear) with a 50 ms time constant over `dt` seconds.
+public function OcclusionFollow(float occlusion, bool blocked, float dt) -> float {
+    float target = if (blocked) 1.0 else 0.0
+    float follow = 1.0 - math.Exp(-dt / 0.05)
+    return occlusion + (target - occlusion) * follow
+}
+
+// One sample's step of a fade toward `target` by `step`.
+public function FadeTowards(float fade, float target, float step) -> float {
+    if (fade == target) { return fade }
+    return if (fade < target) StdMin(target, fade + step) else StdMax(target, fade - step)
+}
+
+// The master gain on interleaved stereo samples: scaled, the loudest of each channel into peakL and peakR (before the
+// clamp), then clamped to [-1, 1].
+public function MasterOut(float[] out, float gain, ref float peakL, ref float peakR) {
+    peakL = 0.0
+    peakR = 0.0
+    for (unsigned long i = 0; i < out.length; i++) {
+        float v = out[i] * gain
+        if ((i & 1) == 0) { peakL = StdMax(peakL, math.Abs(v)) } else { peakR = StdMax(peakR, math.Abs(v)) }
+        out[i] = Clamp(v, -1.0, 1.0)
+    }
+}
+
+// The group names, in AudioGroup order (SFX, Music, UI, Voice); "SFX" out of range.
+public function GroupName(int i) -> string_view {
+    if (i == 1) { return "Music" }
+    if (i == 2) { return "UI" }
+    if (i == 3) { return "Voice" }
+    return "SFX"
+}
+
+function Lower(unsigned char c) -> unsigned char {
+    return if (c >= 65 && c <= 90) c + 32 else c
+}
+
+// A group's name in any case (ASCII) -> its number; -1 when unknown.
+public function GroupFromName(unsigned char[] name) -> int {
+    for (int g = 0; g < 4; g++) {
+        string_view want = GroupName(g)
+        if (want.length != name.length) { continue }
+        bool same = true
+        for (unsigned long k = 0; k < name.length; k++) {
+            if (Lower(name[k]) != Lower(want[k] as unsigned char)) {
+                same = false
+                break
+            }
+        }
+        if (same) { return g }
+    }
+    return -1
+}

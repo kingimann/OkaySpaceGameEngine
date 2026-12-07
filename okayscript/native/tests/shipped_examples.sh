@@ -63,6 +63,7 @@ port_demo() {
 }
 port_demo okayscript_ai path_demo ai grid_path perception navmesh
 port_demo okayscript_stream stream_demo stream streaming_grid lod mip_budget
+port_demo okayscript_audio audio_demo audio wav spatial_fx mixer_math
 # examples/okayscript_core (docs/try_it/oscore-*.md): the demo imports the engine's Core ports (text_util, css_color),
 # which the release copies into engine/core beside it (scripts/build-windows-dist.sh; `import engine.core.text_util`
 # finds engine/core/text_util.okay there); laid out the same way here.

@@ -1,0 +1,573 @@
+module wav
+import okay.math
+
+// The engine's WAV decoder (engine/src/Audio/WavDecoder.cpp, engine/include/okay/Audio/WavDecoder.hpp: DecodeWav with its
+// chunk walk, format checks and per-encoding decode, ToS16, and the IMA tables) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md, "Audio port"; docs/status/okayscript_migration.md, "Audio"). The C++ stays
+// the engine's code; nothing in the engine calls this yet. WavStream (the same decode fed from a byte source a window
+// at a time) is not ported.
+//
+// Written from our own C++ (the same steps, the same integer and float arithmetic, the same messages) and the public
+// format documents it was written from: the RIFF/WAVE container and the "fmt " layouts (WAVEFORMAT, WAVEFORMATEX,
+// WAVEFORMATEXTENSIBLE and its sub-format GUID), ITU-T G.711 (A-law and mu-law), and the Microsoft ADPCM and IMA/DVI
+// ADPCM block layouts with the IMA step table. No other decoder was read. Our own code.
+//
+// Reads PCM 1 to 32 bit (also in WAVE_FORMAT_EXTENSIBLE), IEEE float 32 and 64 bit, A-law, mu-law, Microsoft ADPCM and
+// IMA ADPCM, up to Limits.maxChannels channels. Errors and warnings are numbers here (the C++ keeps strings); Message
+// gives each one's text, the same text as the C++. tests/okayscript_compare/interop/wav_compare.cpp checks it against
+// the C++ on made-up files of every encoding, damaged and cut ones too. Its C interface is wav_c.okay beside it.
+
+// ---- encodings (okay::wav::Encoding)
+public const int PCM = 0
+public const int FLOAT = 1
+public const int ALAW = 2
+public const int MULAW = 3
+public const int MS_ADPCM = 4
+public const int IMA_ADPCM = 5
+
+// ---- errors (0 is success)
+public const int OK = 0
+public const int E_NOT_WAVE = 1
+public const int E_TOO_BIG = 2
+public const int E_TOO_MANY_CHUNKS = 3
+public const int E_FMT_SHORT = 4
+public const int E_EXT_SHORT = 5
+public const int E_EXT_SUBFORMAT = 6
+public const int E_MS_COEF_CUT = 7
+public const int E_NO_FMT = 8
+public const int E_NO_DATA = 9
+public const int E_ZERO_CHANNELS = 10
+public const int E_TOO_MANY_CHANNELS = 11
+public const int E_RATE = 12
+public const int E_FLOAT_BITS = 13
+public const int E_LAW_BITS = 14
+public const int E_PCM_BITS = 15
+public const int E_MS_CHANNELS = 16
+public const int E_MS_BITS = 17
+public const int E_MS_ALIGN = 18
+public const int E_IMA_BITS = 19
+public const int E_IMA_CHANNELS = 20
+public const int E_IMA_ALIGN = 21
+public const int E_FORMAT_TAG = 22
+public const int E_OUTPUT_BUDGET = 23
+public const int E_MS_PREDICTOR = 24
+// ---- warnings
+public const int W_DATA_CUT = 101
+public const int W_BLOCK_ALIGN = 102
+public const int W_HALF_FRAME = 103
+public const int W_SPB = 104
+public const int W_IMA_CLAMP = 105
+
+public function Message(int code) -> string_view {
+    switch (code) {
+        case 0: return ""
+        case 1: return "not a RIFF/WAVE file"
+        case 2: return "input larger than the size budget"
+        case 3: return "too many chunks"
+        case 4: return "fmt chunk too short"
+        case 5: return "extensible fmt chunk too short"
+        case 6: return "unknown extensible sub-format"
+        case 7: return "MS ADPCM coefficient table cut"
+        case 8: return "missing fmt chunk"
+        case 9: return "missing data chunk"
+        case 10: return "zero channels"
+        case 11: return "too many channels"
+        case 12: return "sample rate out of range"
+        case 13: return "float WAV must be 32 or 64 bit"
+        case 14: return "A-law and mu-law WAV must be 8 bit"
+        case 15: return "unsupported PCM bit depth"
+        case 16: return "MS ADPCM supports one or two channels"
+        case 17: return "MS ADPCM must be 4 bit"
+        case 18: return "bad MS ADPCM block align"
+        case 19: return "IMA ADPCM must be 4 bit"
+        case 20: return "IMA ADPCM supports up to 32 channels here"
+        case 21: return "bad IMA ADPCM block align"
+        case 22: return "unsupported WAV format tag"
+        case 23: return "decoded size over the budget"
+        case 24: return "MS ADPCM predictor index out of range"
+        case 101: return "data chunk longer than the file: cut at the end of the file"
+        case 102: return "block align smaller than one frame: ignored"
+        case 103: return "half a frame at the end of the data dropped"
+        case 104: return "samplesPerBlock disagrees with the block align: block align wins"
+        case 105: return "IMA step index above 88 clamped"
+    }
+    return "unknown"
+}
+
+// okay::wav::Limits, laid out the same (budgets for hostile input).
+public struct Limits {
+    public unsigned long maxInputBytes      // larger input is refused
+    public unsigned long maxOutputSamples   // total floats (frames * channels)
+    public int maxChannels
+    public unsigned int maxSampleRate
+    public int maxChunks                    // chunks walked before giving up
+}
+
+public function DefaultLimits() -> Limits {
+    return Limits { maxInputBytes = 1 << 30, maxOutputSamples = 1 << 27, maxChannels = 32, maxSampleRate = 768000,
+                    maxChunks = 4096 }
+}
+
+// The decoded sound: interleaved samples in -1 .. 1 (float files are not clamped, NaN and infinities become 0).
+public struct WavAudio {
+    public int sampleRate
+    public int channels
+    public int encoding
+    public int bitsPerSample   // as the file states it
+    public List<float> samples
+    public List<int> warnings  // W_ codes, in the order the C++ adds its strings
+}
+
+public function NewAudio() -> WavAudio {
+    return WavAudio { sampleRate = 0, channels = 0, encoding = PCM, bitsPerSample = 0, samples = List<float>(),
+                      warnings = List<int>() }
+}
+
+// ---- the tables
+// IMA / DVI ADPCM (the public recommended practice): the step-index change for each 3-bit code magnitude, and the 89
+// steps.
+public function ImaIndexAdjust(int i) -> int {
+    if (i < 4) { return -1 }
+    return 2 * (i - 3)   // 2, 4, 6, 8
+}
+int[89] IMA_STEP = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
+    118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+    6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+    32767]
+public function ImaStep(int i) -> int { return IMA_STEP[i] }
+
+// Microsoft ADPCM: the adaptation table and the seven standard coefficient pairs.
+int[16] MS_ADAPT = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230]
+int[7] MS_COEF1 = [256, 512, 0, 192, 240, 460, 392]
+int[7] MS_COEF2 = [0, -256, 0, 64, 0, -208, -232]
+
+// ---- little-endian reads
+function U32(unsigned char[] d, unsigned long p) -> unsigned int {
+    return (d[p] as unsigned int) | ((d[p + 1] as unsigned int) << 8) | ((d[p + 2] as unsigned int) << 16) |
+           ((d[p + 3] as unsigned int) << 24)
+}
+function U16(unsigned char[] d, unsigned long p) -> unsigned int {
+    return (d[p] as unsigned int) | ((d[p + 1] as unsigned int) << 8)
+}
+function S16(unsigned char[] d, unsigned long p) -> int {
+    int v = U16(d, p) as int
+    return if (v >= 32768) v - 65536 else v
+}
+function Is4(unsigned char[] d, unsigned long p, unsigned char a, unsigned char b, unsigned char c, unsigned char e) -> bool {
+    return d[p] == a && d[p + 1] == b && d[p + 2] == c && d[p + 3] == e
+}
+
+function Clamp16(long v) -> int {
+    if (v < -32768) { return -32768 }
+    if (v > 32767) { return 32767 }
+    return v as int
+}
+
+// G.711, 16-bit linear output (A-law spans +-32256, mu-law +-32124).
+function ALawToLinear(unsigned int input) -> int {
+    unsigned int a = input ^ 0x55
+    int t = ((a & 0x0F) as int) << 4
+    int seg = ((a & 0x70) >> 4) as int
+    if (seg == 0) {
+        t += 8
+    } else {
+        t += 0x108
+        if (seg > 1) { t = t << (seg - 1) }
+    }
+    return if ((a & 0x80) != 0) t else -t
+}
+function MuLawToLinear(unsigned int input) -> int {
+    unsigned int u = (input ^ 0xFF) & 0xFF   // ~input & 0xFF (no `~` operator yet)
+    int e = ((u & 0x70) >> 4) as int
+    int t = ((((u & 0x0F) as int) << 3) + 0x84) << e
+    t -= 0x84
+    return if ((u & 0x80) != 0) -t else t
+}
+
+// ---- the layout: what the chunk walk and the format checks found
+struct Fmt {
+    internal unsigned int tag          // effective format tag (the sub-format for extensible)
+    internal int channels
+    internal unsigned int rate
+    internal unsigned int blockAlign
+    internal int bits
+    internal bool haveCoef
+    internal int numCoef
+    internal int[256] coef1
+    internal int[256] coef2
+    internal unsigned int samplesPerBlock
+}
+
+struct Layout {
+    internal Fmt f
+    internal unsigned long dataOff
+    internal unsigned long dataLen
+    internal int enc
+    internal int bits
+    internal unsigned long ch
+    internal unsigned long sampleBytes   // flat formats: container bytes per sample
+    internal unsigned long stride        // flat formats: bytes per frame
+    internal unsigned long hdr           // ADPCM: block header bytes
+    internal unsigned long spb           // ADPCM: frames in a full block
+    internal unsigned long fullBlocks    // ADPCM: whole blocks in the data
+    internal unsigned long lastLen       // ADPCM: bytes of the short block at the end (0 when none)
+    internal unsigned long lastFrames    // ADPCM: frames in that short block
+    internal unsigned long frames        // frames in the whole data chunk
+}
+
+function NewLayout() -> Layout {
+    int[256] zeros
+    for (int i = 0; i < 256; i++) { zeros[i] = 0 }
+    Fmt f = Fmt { tag = 0, channels = 0, rate = 0, blockAlign = 0, bits = 0, haveCoef = false, numCoef = 0,
+                  coef1 = zeros, coef2 = zeros, samplesPerBlock = 0 }
+    return Layout { f = f, dataOff = 0, dataLen = 0, enc = PCM, bits = 0, ch = 0, sampleBytes = 0, stride = 0, hdr = 0,
+                    spb = 0, fullBlocks = 0, lastLen = 0, lastFrames = 0, frames = 0 }
+}
+
+function Adpcm(Layout lay) -> bool { return lay.enc == MS_ADPCM || lay.enc == IMA_ADPCM }
+function Blocks(Layout lay) -> unsigned long { return lay.fullBlocks + (if (lay.lastFrames != 0) 1 else 0) }
+function BlockLen(Layout lay, unsigned long blk) -> unsigned long {
+    return if (blk < lay.fullBlocks) lay.f.blockAlign as unsigned long else lay.lastLen
+}
+
+// The largest fmt body ever looked at: 22 bytes of MS ADPCM header and 256 coefficient pairs.
+const unsigned long FMT_MAX = 22 + 256 * 4
+
+// A byte of the fmt body as the C++ sees it: its copy of the first n bytes (at most FMT_MAX), zeros after.
+function FmtByte(unsigned char[] d, unsigned long body, unsigned long n, unsigned long k) -> unsigned int {
+    return if (k < n) d[body + k] as unsigned int else 0
+}
+function FmtU16(unsigned char[] d, unsigned long body, unsigned long n, unsigned long k) -> unsigned int {
+    return FmtByte(d, body, n, k) | (FmtByte(d, body, n, k + 1) << 8)
+}
+function FmtU32(unsigned char[] d, unsigned long body, unsigned long n, unsigned long k) -> unsigned int {
+    return FmtU16(d, body, n, k) | (FmtU16(d, body, n, k + 2) << 16)
+}
+function FmtS16(unsigned char[] d, unsigned long body, unsigned long n, unsigned long k) -> int {
+    int v = FmtU16(d, body, n, k) as int
+    return if (v >= 32768) v - 65536 else v
+}
+
+// Walks the chunks once and keeps the first "fmt " and the first "data" (either order).
+function ReadLayout(unsigned char[] d, Limits L, ref Layout lay, ref List<int> warnings) -> int {
+    unsigned long size = d.length
+    if (size < 12) { return E_NOT_WAVE }
+    // "RIFF" and "WAVE"; "fmt " and "data" below
+    if (!Is4(d, 0, 0x52, 0x49, 0x46, 0x46) || !Is4(d, 8, 0x57, 0x41, 0x56, 0x45)) { return E_NOT_WAVE }
+    bool haveFmt = false
+    bool haveData = false
+    unsigned long pos = 12
+    int chunks = 0
+    while (pos + 8 <= size) {
+        chunks++
+        if (chunks > L.maxChunks) { return E_TOO_MANY_CHUNKS }
+        unsigned long sz = U32(d, pos + 4) as unsigned long
+        unsigned long body = pos + 8
+        if (Is4(d, pos, 0x66, 0x6D, 0x74, 0x20) && !haveFmt) {
+            if (sz < 16 || body + 16 > size) { return E_FMT_SHORT }
+            unsigned long avail = math.Min(sz, size - body)
+            unsigned long n = math.Min(avail, FMT_MAX)
+            lay.f.tag = FmtU16(d, body, n, 0)
+            lay.f.channels = FmtU16(d, body, n, 2) as int
+            lay.f.rate = FmtU32(d, body, n, 4)
+            lay.f.blockAlign = FmtU16(d, body, n, 12)
+            lay.f.bits = FmtU16(d, body, n, 14) as int
+            if (avail >= 18) {
+                unsigned int cb = FmtU16(d, body, n, 16)
+                if (lay.f.tag == 0xFFFE) {
+                    if (cb < 22 || avail < 40) { return E_EXT_SHORT }
+                    // The sub-format GUID is {tag as a 32-bit value, 0000-0010-8000-00AA00389B71}: bytes 2 to 15 fixed.
+                    unsigned int[14] tail = [0, 0, 0, 0, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]
+                    for (unsigned long i = 0; i < 14; i++) {
+                        if (FmtByte(d, body, n, 26 + i) != tail[i]) { return E_EXT_SUBFORMAT }
+                    }
+                    lay.f.tag = FmtU16(d, body, n, 24)
+                } else if (lay.f.tag == 0x0002 && avail >= 22) {
+                    lay.f.samplesPerBlock = FmtU16(d, body, n, 18)
+                    unsigned int nc = FmtU16(d, body, n, 20)
+                    if (nc > 256 || avail < 22 + (nc as unsigned long) * 4) { return E_MS_COEF_CUT }
+                    lay.f.numCoef = nc as int
+                    lay.f.haveCoef = nc > 0
+                    for (unsigned long i = 0; i < (nc as unsigned long); i++) {
+                        lay.f.coef1[i] = FmtS16(d, body, n, 22 + i * 4)
+                        lay.f.coef2[i] = FmtS16(d, body, n, 24 + i * 4)
+                    }
+                } else if (lay.f.tag == 0x0011 && avail >= 20) {
+                    lay.f.samplesPerBlock = FmtU16(d, body, n, 18)
+                }
+            }
+            haveFmt = true
+        } else if (Is4(d, pos, 0x64, 0x61, 0x74, 0x61) && !haveData) {
+            lay.dataOff = body
+            lay.dataLen = if (body + sz <= size) sz else size - body
+            if (body + sz > size) { warnings.Push(W_DATA_CUT) }
+            haveData = true
+        }
+        pos = body + sz + (sz & 1)
+    }
+    if (!haveFmt) { return E_NO_FMT }
+    if (!haveData) { return E_NO_DATA }
+    return OK
+}
+
+// Checks the format against what this decoder reads and counts the frames.
+function CheckFormat(ref Layout lay, Limits L, ref List<int> warnings) -> int {
+    if (lay.f.channels < 1) { return E_ZERO_CHANNELS }
+    if (lay.f.channels > L.maxChannels) { return E_TOO_MANY_CHANNELS }
+    if (lay.f.rate < 1 || lay.f.rate > L.maxSampleRate) { return E_RATE }
+    unsigned long ch = lay.f.channels as unsigned long
+    lay.ch = ch
+    lay.bits = lay.f.bits
+    unsigned long dataLen = lay.dataLen
+    unsigned int tag = lay.f.tag
+    unsigned long blockAlign = lay.f.blockAlign as unsigned long
+
+    if (tag == 0x0001 || tag == 0x0003 || tag == 0x0006 || tag == 0x0007) {
+        bool isFloat = tag == 0x0003
+        bool isA = tag == 0x0006
+        bool isMu = tag == 0x0007
+        lay.enc = if (isFloat) FLOAT else if (isA) ALAW else if (isMu) MULAW else PCM
+        if (isFloat) {
+            if (lay.f.bits != 32 && lay.f.bits != 64) { return E_FLOAT_BITS }
+        } else if (isA || isMu) {
+            if (lay.f.bits != 8) { return E_LAW_BITS }
+        } else if (lay.f.bits < 1 || lay.f.bits > 32) {
+            return E_PCM_BITS
+        }
+        lay.sampleBytes = ((lay.f.bits + 7) / 8) as unsigned long
+        lay.stride = blockAlign
+        if (lay.stride < lay.sampleBytes * ch) {   // missing or wrong block align: use the natural one
+            if (blockAlign != 0) { warnings.Push(W_BLOCK_ALIGN) }
+            lay.stride = lay.sampleBytes * ch
+        }
+        lay.frames = dataLen / lay.stride
+        if (dataLen % lay.stride != 0) { warnings.Push(W_HALF_FRAME) }
+        return OK
+    }
+
+    if (tag == 0x0002) {   // Microsoft ADPCM
+        lay.enc = MS_ADPCM
+        lay.bits = if (lay.f.bits != 0) lay.f.bits else 4
+        if (ch > 2) { return E_MS_CHANNELS }
+        if (lay.f.bits != 4) { return E_MS_BITS }
+        lay.hdr = 7 * ch
+        if (blockAlign < lay.hdr || blockAlign > 65535) { return E_MS_ALIGN }
+        lay.spb = (blockAlign - lay.hdr) * 2 / ch + 2   // frames in a full block
+        unsigned long declared = lay.f.samplesPerBlock as unsigned long
+        if (declared != 0 && declared != lay.spb) { warnings.Push(W_SPB) }
+        lay.fullBlocks = dataLen / blockAlign
+        unsigned long rest = dataLen % blockAlign
+        if (rest >= lay.hdr) {
+            lay.lastLen = rest
+            lay.lastFrames = 2 + (rest - lay.hdr) * 2 / ch
+        }
+        lay.frames = lay.fullBlocks * lay.spb + lay.lastFrames
+        return OK
+    }
+
+    if (tag == 0x0011) {   // IMA / DVI ADPCM
+        lay.enc = IMA_ADPCM
+        lay.bits = if (lay.f.bits != 0) lay.f.bits else 4
+        if (lay.f.bits != 4) { return E_IMA_BITS }
+        if (ch > 32) { return E_IMA_CHANNELS }
+        lay.hdr = 4 * ch
+        if (blockAlign < lay.hdr || blockAlign > 65535 || (blockAlign - lay.hdr) % lay.hdr != 0) { return E_IMA_ALIGN }
+        lay.spb = 1 + 8 * ((blockAlign - lay.hdr) / lay.hdr)
+        unsigned long declared = lay.f.samplesPerBlock as unsigned long
+        if (declared != 0 && declared != lay.spb) { warnings.Push(W_SPB) }
+        lay.fullBlocks = dataLen / blockAlign
+        unsigned long rest = dataLen % blockAlign
+        if (rest >= lay.hdr) {
+            lay.lastLen = rest
+            lay.lastFrames = 1 + 8 * ((rest - lay.hdr) / lay.hdr)
+        }
+        lay.frames = lay.fullBlocks * lay.spb + lay.lastFrames
+        return OK
+    }
+
+    return E_FORMAT_TAG
+}
+
+// `frames` frames of a flat (non-ADPCM) encoding starting at byte `at` to interleaved floats in out.samples.
+function DecodeFlatFrames(Layout lay, unsigned char[] d, unsigned long at, unsigned long frames, ref List<float> out) {
+    unsigned long ch = lay.ch
+    unsigned long sb = lay.sampleBytes
+    unsigned long stride = lay.stride
+    int e = lay.enc
+    for (unsigned long i = 0; i < frames; i++) {
+        for (unsigned long c = 0; c < ch; c++) {
+            unsigned long s = at + i * stride + c * sb
+            float v = 0.0
+            if (e == FLOAT) {
+                if (sb == 4) {
+                    float x = math.FromBits(U32(d, s))
+                    v = if (math.IsFinite(x)) x else 0.0
+                } else {
+                    unsigned long bits = (U32(d, s) as unsigned long) | ((U32(d, s + 4) as unsigned long) << 32)
+                    double x = math.FromBits(bits)
+                    v = if (math.IsFinite(x)) x as float else 0.0
+                }
+            } else if (e == ALAW) {
+                v = (ALawToLinear(d[s] as unsigned int) as float) / 32768.0
+            } else if (e == MULAW) {
+                v = (MuLawToLinear(d[s] as unsigned int) as float) / 32768.0
+            } else if (sb == 1) {
+                v = (((d[s] as int) - 128) as float) / 128.0
+            } else {
+                // Little-endian, left-justified in the container, signed; scaled by the container width.
+                long x = 0
+                for (unsigned long b = 0; b < sb; b++) { x = x | ((d[s + b] as long) << (8 * b)) }
+                if ((x & ((1 as long) << (8 * sb - 1))) != 0) { x -= (1 as long) << (8 * sb) }
+                v = ((x as double) / (((1 as long) << (8 * sb - 1)) as double)) as float
+            }
+            out[i * ch + c] = v
+        }
+    }
+}
+
+// One ADPCM block of `len` bytes at byte `at` (a full block, or the short one at the end) into out.samples from float
+// `first`. Sets `frames`; counts IMA step indexes above 88 that were clamped in `clamped`. OK or E_MS_PREDICTOR.
+function DecodeAdpcmBlock(Layout lay, unsigned char[] d, unsigned long at, unsigned long len, ref List<float> out,
+                          unsigned long first, ref unsigned long frames, ref int clamped) -> int {
+    unsigned long ch = lay.ch
+    unsigned long hdr = lay.hdr
+    frames = 0
+    if (len < hdr) { return OK }
+    if (lay.enc == MS_ADPCM) {
+        int nco = if (lay.f.haveCoef) lay.f.numCoef else 7
+        int[2] c1
+        int[2] c2
+        int[2] delta
+        int[2] s1
+        int[2] s2
+        for (unsigned long c = 0; c < ch; c++) {
+            int pi = d[at + c] as int
+            if (pi >= nco) { return E_MS_PREDICTOR }
+            c1[c] = if (lay.f.haveCoef) lay.f.coef1[pi] else MS_COEF1[pi]
+            c2[c] = if (lay.f.haveCoef) lay.f.coef2[pi] else MS_COEF2[pi]
+            delta[c] = S16(d, at + ch + 2 * c)
+            s1[c] = S16(d, at + 3 * ch + 2 * c)
+            s2[c] = S16(d, at + 5 * ch + 2 * c)
+        }
+        unsigned long k0 = first
+        for (unsigned long c = 0; c < ch; c++) {
+            out[k0] = (s2[c] as float) / 32768.0
+            k0++
+        }
+        for (unsigned long c = 0; c < ch; c++) {
+            out[k0] = (s1[c] as float) / 32768.0
+            k0++
+        }
+        unsigned long nib = (len - hdr) * 2 / ch * ch   // whole frames only
+        for (unsigned long k = 0; k < nib; k++) {
+            unsigned long c = k % ch
+            unsigned int byte = d[at + hdr + k / 2] as unsigned int
+            int n = if ((k & 1) != 0) (byte & 15) as int else (byte >> 4) as int
+            int sn = if (n >= 8) n - 16 else n
+            long pred = ((s1[c] as long) * (c1[c] as long) + (s2[c] as long) * (c2[c] as long)) >> 8
+            int smp = Clamp16(pred + (sn as long) * (delta[c] as long))
+            s2[c] = s1[c]
+            s1[c] = smp
+            long nd = ((MS_ADAPT[n] as long) * (delta[c] as long)) >> 8
+            delta[c] = if (nd < 16) 16 else if (nd > 1000000) 1000000 else nd as int
+            out[k0] = (smp as float) / 32768.0
+            k0++
+        }
+        frames = 2 + nib / ch
+        return OK
+    }
+    // IMA / DVI ADPCM
+    unsigned long groups = (len - hdr) / hdr
+    int[32] pred
+    int[32] idx
+    for (unsigned long c = 0; c < ch; c++) {
+        pred[c] = S16(d, at + 4 * c)
+        idx[c] = d[at + 4 * c + 2] as int
+        if (idx[c] > 88) {
+            idx[c] = 88
+            clamped++
+        }
+        out[first + c] = (pred[c] as float) / 32768.0
+    }
+    for (unsigned long g = 0; g < groups; g++) {
+        for (unsigned long c = 0; c < ch; c++) {
+            unsigned long gb = at + hdr + (g * ch + c) * 4
+            for (unsigned long j = 0; j < 8; j++) {
+                unsigned int byte = d[gb + j / 2] as unsigned int
+                int n = if ((j & 1) != 0) (byte >> 4) as int else (byte & 15) as int   // low nibble first
+                int step = IMA_STEP[idx[c]]
+                int diff = step >> 3
+                if ((n & 1) != 0) { diff += step >> 2 }
+                if ((n & 2) != 0) { diff += step >> 1 }
+                if ((n & 4) != 0) { diff += step }
+                pred[c] = Clamp16((pred[c] as long) + (if ((n & 8) != 0) -diff else diff) as long)
+                idx[c] += ImaIndexAdjust(n & 7)
+                idx[c] = if (idx[c] < 0) 0 else if (idx[c] > 88) 88 else idx[c]
+                out[first + (1 + g * 8 + j) * ch + c] = (pred[c] as float) / 32768.0
+            }
+        }
+    }
+    frames = 1 + groups * 8
+    return OK
+}
+
+// Decodes a whole in-memory WAV file into `out` (reset first). OK, or the error code; never reads outside `d`, never
+// allocates more than the limits allow.
+public function DecodeWav(unsigned char[] d, Limits L, ref WavAudio out) -> int {
+    out = NewAudio()
+    unsigned long size = d.length
+    if (size < 12) { return E_NOT_WAVE }
+    if (size > L.maxInputBytes) { return E_TOO_BIG }
+    Layout lay = NewLayout()
+    int r = ReadLayout(d, L, ref lay, ref out.warnings)
+    if (r != OK) { return r }
+    r = CheckFormat(ref lay, L, ref out.warnings)
+    if (r != OK) { return r }
+    out.sampleRate = lay.f.rate as int
+    out.channels = lay.f.channels
+    out.encoding = lay.enc
+    out.bitsPerSample = lay.bits
+    // The output size checked against the budget BEFORE allocating.
+    if (lay.frames > L.maxOutputSamples / lay.ch) { return E_OUTPUT_BUDGET }
+    unsigned long total = lay.frames * lay.ch
+    out.samples.Reserve(total)
+    for (unsigned long i = 0; i < total; i++) { out.samples.Push(0.0) }
+    if (!Adpcm(lay)) {
+        DecodeFlatFrames(lay, d, lay.dataOff, lay.frames, ref out.samples)
+        return OK
+    }
+    unsigned long outFrame = 0
+    unsigned long blocks = Blocks(lay)
+    for (unsigned long blk = 0; blk < blocks; blk++) {
+        unsigned long got = 0
+        int clamped = 0
+        r = DecodeAdpcmBlock(lay, d, lay.dataOff + blk * (lay.f.blockAlign as unsigned long), BlockLen(lay, blk),
+                             ref out.samples, outFrame * lay.ch, ref got, ref clamped)
+        if (r != OK) { return r }
+        for (int i = 0; i < clamped; i++) { out.warnings.Push(W_IMA_CLAMP) }
+        outFrame += got
+    }
+    return OK
+}
+
+// std::nearbyint in the default rounding mode: the nearest whole number, halves to the even one.
+function RoundHalfEven(float v) -> float {
+    float f = math.Floor(v)
+    float rest = v - f   // exact: f and v are within one unit of each other
+    if (rest > 0.5) { return f + 1.0 }
+    if (rest == 0.5 && math.Fmod(f, 2.0) != 0.0) { return f + 1.0 }
+    return f
+}
+
+// Interleaved signed 16-bit samples (the launcher's playback format): rounds to the nearest (halves to even) and
+// clamps. `out` has room for samples.length values. NaN samples are the caller's to avoid (the C++ leaves them
+// undefined; DecodeWav never makes one).
+public function ToS16(float[] samples, short[] out) {
+    for (unsigned long i = 0; i < samples.length && i < out.length; i++) {
+        float v = samples[i] * 32768.0
+        float r = RoundHalfEven(v)
+        out[i] = if (r <= -32768.0) -32768 as short else if (r >= 32767.0) 32767 as short else r as short
+    }
+}

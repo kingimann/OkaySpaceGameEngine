@@ -1,0 +1,134 @@
+module udp_peer
+import okay.os
+import okay.text
+import engine.net.udp_socket as us
+import engine.net.channels as ch
+
+// The OkayScript side of udp_loopback.cpp (run_udp_loopback.sh): the engine's UdpSocket ported to OkayScript
+// (okayscript/engine/net/udp_socket.okay) talking to the C++ UdpSocket over loopback only (127.0.0.1).
+//   udp_peer <C++ port> <count>
+// 1. Open, Bind(0), EnableBroadcast; send "hello <port>" to the C++ side.
+// 2. Echo `count` datagrams back to their sender (each checked to come from the C++ socket).
+// 3. On "gen <n>", send n channel packets (engine.net.channels.BuildChanRel) made from the shared pseudo-random
+//    sequence (xorshift64*, as compare_util.hpp's InputRandom): the C++ builds the same packets and compares the bytes.
+// 4. Print the answers of the calls' edge cases (nothing waiting, a second Bind, after Close, Resolve, ToString); the
+//    C++ prints its own and the two texts must be equal.
+// Our own code.
+
+// xorshift64* (Marsaglia's xorshift with a multiply), the same sequence as the C++ InputRandom.
+struct Rand {
+    internal unsigned long s
+    internal function Next(ref this) -> unsigned long {
+        s = s ^ (s >> 12)
+        s = s ^ (s << 25)
+        s = s ^ (s >> 27)
+        return s *% 2685821657736338717
+    }
+    internal function Below(ref this, unsigned long n) -> unsigned long {
+        return Next() % n
+    }
+}
+
+function Wait(us.UdpSocket u, ref string got, ref us.Endpoint from) -> long {
+    for (int tries = 0; tries < 400; tries++) {
+        long n = u.RecvFrom(ref got, 65536, ref from)
+        if (n != 0) {
+            return n
+        }
+        u.WaitReadable(10)
+    }
+    return 0
+}
+
+function main() {
+    List<string> args = os.Args()
+    long cppPort = 0
+    long count = 0
+    if (args.Length() < 3 || !text.ParseI64(args[1], ref cppPort) || !text.ParseI64(args[2], ref count)) {
+        print("usage: udp_peer <C++ port> <count>")
+        os.Exit(2)
+    }
+    us.Endpoint cpp = us.Endpoint { address = 2130706433, port = cppPort as unsigned short }  // 127.0.0.1
+    us.UdpSocket u = us.NewUdpSocket()
+    print($"open {u.Open()} bind {u.Bind(0)} broadcast {u.EnableBroadcast()}")
+    unsigned short mine = u.LocalPort()
+    string hello = string("hello ")
+    hello.AppendU64(mine as unsigned long)
+    u.SendTo(cpp, hello)
+
+    // 2. echo
+    long echoed = 0
+    long strangers = 0
+    for (long i = 0; i < count; i++) {
+        string got = string()
+        us.Endpoint from = us.Endpoint { address = 0, port = 0 }
+        long n = Wait(u, ref got, ref from)
+        if (n < 0) {
+            break
+        }
+        if (!us.SameEndpoint(from, cpp)) {
+            strangers++
+        }
+        if (u.SendTo(from, got)) {
+            echoed++
+        }
+    }
+    print($"echoed {echoed} from others {strangers}")
+
+    // 3. packets made here, checked there
+    string got = string()
+    us.Endpoint from = us.Endpoint { address = 0, port = 0 }
+    Wait(u, ref got, ref from)
+    long gen = 0
+    if (got.AsStr().StartsWith("gen ")) {
+        text.ParseI64(got.AsStr().ByteRange(4, got.Length()), ref gen)
+    }
+    Rand r = Rand { s = 7310818793455478137 }
+    long sent = 0
+    for (long i = 0; i < gen; i++) {
+        unsigned int seq = (r.Next() & 4294967295) as unsigned int
+        string chan = string("chan")
+        chan.AppendU64(r.Below(20))
+        string data = string()
+        unsigned long len = r.Below(1200)
+        for (unsigned long k = 0; k < len; k++) {
+            data.PushByte((r.Next() >> 56) as unsigned char)
+        }
+        unsigned long cookie = if (r.Below(2) == 0) 0 else r.Next()
+        if (u.SendTo(cpp, ch.BuildChanRel(seq, chan, data, cookie))) {
+            sent++
+        }
+        if (i % 64 == 63) {
+            Wait(u, ref got, ref from)   // the C++ side says it has read them (keeps the socket buffers small)
+        }
+    }
+    print($"packets sent {sent}")
+    Wait(u, ref got, ref from)   // "done"
+
+    // 4. edge cases (the C++ prints the same lines)
+    string none = string()
+    print($"nothing waiting: recv {u.RecvFrom(ref none, 100, ref from)} readable {u.WaitReadable(30)} negative wait {u.WaitReadable(-1)}")
+    print($"second bind: {u.Bind(0)}")
+    us.UdpSocket fresh = us.NewUdpSocket()
+    print($"before open: open {fresh.IsOpen()} port {fresh.LocalPort()} send {fresh.SendTo(cpp, "x")} recv {fresh.RecvFrom(ref none, 10, ref from)} bind {fresh.Bind(0)}")
+    print($"opened, not bound: port {if (fresh.Open()) fresh.LocalPort() else 1}")
+    fresh.Close()
+    u.Close()
+    print($"closed: open {u.IsOpen()} port {u.LocalPort()} send {u.SendTo(cpp, "x")} recv {u.RecvFrom(ref none, 10, ref from)} wait {u.WaitReadable(0)} broadcast {u.EnableBroadcast()}")
+    List<string> hosts = List<string>()
+    hosts.Push(string("127.0.0.1"))
+    hosts.Push(string("10.1.2.3"))
+    hosts.Push(string("255.255.255.255"))
+    hosts.Push(string("localhost"))
+    hosts.Push(string("0.0.0.0"))
+    for (unsigned long i = 0; i < hosts.Length(); i++) {
+        us.Endpoint e = us.Endpoint { address = 0, port = 0 }
+        bool ok = us.Resolve(hosts[i], 4500, ref e)
+        print($"resolve {hosts[i].AsStr()}: {ok} {e.ToString().AsStr()}")
+    }
+    Rand t = Rand { s = 99 }
+    for (int i = 0; i < 5; i++) {
+        us.Endpoint e = us.Endpoint { address = (t.Next() & 4294967295) as unsigned int, port = (t.Next() & 65535) as unsigned short }
+        print(e.ToString().AsStr())
+    }
+}

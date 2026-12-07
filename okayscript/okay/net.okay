@@ -899,8 +899,36 @@ public struct UdpSocket {
     public function SetTimeout(ref this, long ms) {
         timeoutMs = ms
     }
+    // Bind a socket from OpenUdp to `at` (port 0: the system picks one; LocalAddress says which). A port in use is
+    // NetError.AddressInUse; a socket bound already is NetError.InvalidArgument.
+    public function Bind(this, Address at) throws NetError {
+        if (handle < 0) {
+            throw NetError.Closed
+        }
+        unsigned char[128] sa
+        unsafe {
+            long length = ToSockaddr(at, &sa[0])
+            try Checked(layer.Bind(handle, &sa[0], length))
+        }
+    }
     public function SetNonBlocking(ref this, bool on) throws NetError {
         try Checked(layer.SetNonBlocking(handle, on))
+    }
+    // Allow (or stop) sending to a broadcast address such as 255.255.255.255 (SO_BROADCAST): LAN discovery.
+    public function SetBroadcast(ref this, bool on) throws NetError {
+        if (handle < 0) {
+            throw NetError.Closed
+        }
+        try Checked(layer.SetBroadcast(handle, on))
+    }
+    // Wait at most `ms` milliseconds (less than 0: as long as it takes) for a datagram to read: true when one is there
+    // (or an error waits, which the next ReceiveFrom gives), false when the time ran out. A server waits here instead
+    // of sleeping between polls.
+    public function WaitReadable(this, long ms) -> bool throws NetError {
+        if (handle < 0) {
+            throw NetError.Closed
+        }
+        return try Checked(layer.WaitReady(handle, false, ms)) > 0
     }
     // `data` as one datagram to `to`: how many bytes went (all of them, or NetError.MessageTooLong).
     public function SendTo(this, string_view data, Address to) -> unsigned long throws NetError {
@@ -959,15 +987,18 @@ public struct UdpSocket {
 
 // A UDP socket bound to `at` (port 0: the system picks one). An IPv6 address takes IPv6 only.
 public function BindUdp(Address at) -> UdpSocket throws NetError {
+    UdpSocket u = try OpenUdp(at.family == 6)
+    try u.Bind(at)
+    return u
+}
+
+// A UDP socket that is not bound yet: IPv4, or with `v6` IPv6 (IPv6 only). Bind binds it; else the system binds it to
+// a port of its own at its first SendTo (a client that only talks to one server needs no port of its own choosing).
+public function OpenUdp(bool v6) -> UdpSocket throws NetError {
     UdpSocket u = UdpSocket()
-    u.handle = try NewSocket(at, 2)
-    if (at.family == 6) {
+    u.handle = try NewSocket(Empty(if (v6) 6 else 4, 0), 2)
+    if (v6) {
         try Checked(layer.SetV6Only(u.handle))
-    }
-    unsigned char[128] sa
-    unsafe {
-        long length = ToSockaddr(at, &sa[0])
-        try Checked(layer.Bind(u.handle, &sa[0], length))
     }
     return u
 }

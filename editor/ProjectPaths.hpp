@@ -193,5 +193,21 @@ inline std::string FromNative(const std::string& native) {
     catch (const std::exception&) { std::string s = native; for (char& c : s) if (c == '\\') c = '/'; return s; }
 }
 
+/// The last part of a UTF-8 path ("Assets/日本.okayscene" -> "日本.okayscene") and that part without its extension ("日本"), as UTF-8.
+/// For a name typed in a dialog (New scene, New script) or a database path. path::string() would give the ANSI code page on Windows,
+/// and throws for a character it cannot hold: typing "日本" as a new scene's name stopped the editor. Never throws.
+inline std::string Utf8FileName(const std::string& utf8) {
+    try { return std::filesystem::u8path(utf8).filename().u8string(); }
+    catch (const std::exception&) { const std::size_t k = utf8.find_last_of("/\\"); return k == std::string::npos ? utf8 : utf8.substr(k + 1); }
+}
+inline std::string Utf8Stem(const std::string& utf8) {
+    try { return std::filesystem::u8path(utf8).stem().u8string(); }
+    catch (const std::exception&) {
+        const std::string f = Utf8FileName(utf8);
+        const std::size_t d = f.find_last_of('.');
+        return (d == std::string::npos || d == 0) ? f : f.substr(0, d);
+    }
+}
+
 } // namespace paths
 } // namespace okaypb

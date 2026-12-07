@@ -4,6 +4,8 @@ v2.904.1
   A web browser, JavaScript, a new graphics layer and better editors
   - Editor Project panel: the files stay in view when you click one in a short dock (the info strip under them now scrolls), the toolbar moves to its own row instead of covering the folder path, new Back / Forward / Up arrow buttons, long paths are shortened with a "..." button, and on Windows folders and files with accented or non-Latin names (Café, 日本) are listed and shown correctly.
   - Editor Project panel: clicking a folder's arrow in the tree only opens or closes it, cut-off names in the list view show in full when you hover them, and an empty folder tells you how to add files.
+  - Editor: a double-click follows the Windows double-click speed (0.5 seconds by default, it was a fixed 0.3 seconds), so a slow double-click on a Project panel folder tile opens it.
+  - Editor Project panel (Windows): naming a new scene, script or prefab with non-Latin letters (日本) no longer stops the editor, and accented names (Café) are kept as typed.
   - Browser: our own web browser, in the launcher (Browser in the menu) and as its own program (OkaySpaceBrowser.exe in the Tools folder).
   - Browser look: rounded tabs with a coloured site badge, tabs you can drag to reorder, round icon buttons, and a rounded address bar with a lock or "Not secure".
   - Browser address bar: suggestions while you type (search, open tabs, bookmarks, history); Up/Down to pick, Enter to open.

@@ -537,6 +537,24 @@ int main() {
         CHECK(!IsMultiByteUtf8("\xC0\x80"));               // overlong
         CHECK(!IsMultiByteUtf8("\xED\xA0\x80"));           // a surrogate
     }
+    // ---- names typed in the New scene / New script dialogs (Utf8Stem, Utf8FileName) ----
+    // The panel took the stem with path::string(): on Windows that is the ANSI code page and throws for "日本", which stopped the editor
+    // when a scene or script got a non-Latin name; an accented name became a garbled scene name or script class.
+    {
+        using namespace okaypb::paths;
+        bool threw = false;
+        std::string stem, file, stem2;
+        try {
+            stem  = Utf8Stem("\xE6\x97\xA5\xE6\x9C\xAC.okayscene");                          // 日本.okayscene
+            file  = Utf8FileName("C:/Proj/Assets/Caf\xC3\xA9/\xE6\x97\xA5.png");               // Café/日.png
+            stem2 = Utf8Stem("Caf\xC3\xA9 Level.okayscene");
+        } catch (...) { threw = true; }
+        CHECK(!threw);
+        CHECK(stem == "\xE6\x97\xA5\xE6\x9C\xAC");
+        CHECK(file == "\xE6\x97\xA5.png");
+        CHECK(stem2 == "Caf\xC3\xA9 Level");
+        CHECK(Utf8Stem("NewScript.okay") == "NewScript" && Utf8FileName("Assets") == "Assets" && Utf8Stem("") == "");
+    }
 
     // ---- path text: Normalize, SameOrInside, Outermost, NearestFolder ----
     {

@@ -659,6 +659,18 @@ void TooltipAndHelperTests() {
     r.sim.Down(); r.Frame(); r.sim.Up(); r.Frame(); CHECK(clicks == 0);
     r.Frames(30); r.sim.Move(260, 200); r.sim.Down(); r.Frame(); r.sim.Up(); r.Frame(); r.sim.Move(300, 200); r.sim.Down(); r.Frame(); r.sim.Up(); r.Frame();
     CHECK(clicks == 0);                                                       // the second press is far from the first
+    // the double-click time follows IO::MouseDoubleClickTime (the system setting when 0; Windows' default is 0.5 s).
+    // A second press 27 frames (0.45 s) after the first counts with 0.5 s, and does not with 0.3 s (the old fixed time).
+    auto pressGap = [&](int gapFrames) { clicks = 0; r.Frames(40); r.sim.Move(200, 200); r.Frame();
+        r.sim.Down(); r.Frame(); r.sim.Up(); r.Frames(gapFrames - 1); r.sim.Down(); r.Frame(); r.sim.Up(); r.Frame(); return clicks; };
+    UI::GetIO().MouseDoubleClickTime = 0.5f;
+    CHECK_NEAR(UI::DoubleClickSeconds(), 0.5, 1e-6);
+    CHECK(pressGap(27) == 1);
+    CHECK(pressGap(33) == 0);                                                 // 0.55 s: too slow
+    UI::GetIO().MouseDoubleClickTime = 0.3f;
+    CHECK(pressGap(27) == 0);
+    UI::GetIO().MouseDoubleClickTime = 0.0f;                                  // back to the system setting
+    { const double sys = UI::DoubleClickSeconds(); CHECK(sys >= 0.05 && sys <= 10.0); }
     // dragging: held and moved more than the threshold
     r.sim.Move(100, 100); r.Frame(); r.sim.Down(); r.Frame();
     CHECK(!UI::IsMouseDragging());

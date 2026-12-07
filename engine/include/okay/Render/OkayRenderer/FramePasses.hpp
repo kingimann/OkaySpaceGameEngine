@@ -138,6 +138,7 @@ private:
     bool m_cloudsInFrame = false;
     bool m_cubeClouds = false;   // DrawDirections: the clouds follow in the cube face
     Vec3 m_cloudEye{0, 0, 0};    // the last camera the clouds were drawn for (the environment's clouds use its height)
+    double m_fixedClock = -1.0;  // >= 0: SkySettings::clockSeconds (the sky's time and the clouds' drift)
     bool m_clockSet = false;
     double m_clock0 = 0.0;
     float m_time = 0.0f;

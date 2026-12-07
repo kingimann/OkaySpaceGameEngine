@@ -66,6 +66,9 @@ struct SkySettings {
     float cloudHistory = 0.88f;            ///< how much of the reprojected last frames each frame keeps (0: none)
     float cloudShadowSize = 8.0f;          ///< km across the cloud shadow map
     float cloudShadowStrength = 0.85f;     ///< 1: a fully dense cloud leaves no sunlight on the ground
+    /// >= 0: the sky's clock in seconds (the clouds' drift, the stars' twinkle) instead of real time, so a frame depends
+    /// on nothing but its inputs (tests pin it); < 0: real time.
+    double clockSeconds = -1.0;
     bool cloudShadowShape = true;          ///< the shadow follows the clouds' shapes (false: their coverage only, cheaper)
     bool cloudsInFrame = true;             ///< depth-tested against the meshes (false: always behind them, as the sky)
     bool cloudsInEnvironment = true;       ///< in the environment light and reflections (false: the flat layer there)

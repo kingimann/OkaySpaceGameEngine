@@ -2092,6 +2092,7 @@ int main() {
         SceneRenderer* sc = r->Scene3D();
         const SceneRenderer::ScreenSettings keep = sc->Screen();
         sc->Screen().sky = SkySettings();
+        sc->Screen().sky.clockSeconds = 0.0;   // a pinned clock: no drift, the same clouds on every run
         SkyPassEnabled() = true;   // an earlier step may have turned the sky pass off (the host's "no sky")
         sc->Screen().sky.atmosphere = true;
         sc->Screen().sky.clouds = true;

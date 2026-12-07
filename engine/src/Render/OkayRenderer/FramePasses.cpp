@@ -156,6 +156,7 @@ std::uint32_t SkyPass::PhysicalGeneration() const { return m_phys && m_physOn ? 
 bool SkyPass::UpdatePhysical(const Scene& scene, const SkySettings& s, const Vec3& eye, const ScreenQuad& quad) {
     m_physOn = false;
     m_cloudsOn = false;
+    m_fixedClock = s.clockSeconds;
     if (!m_phys || !m_dev) return false;
     SkyPhysical& ph = *m_phys;
     ph.settings = s;
@@ -249,15 +250,25 @@ bool SkyPass::Wanted(const Scene& scene, bool postChain) {
 void SkyPass::SetSkyUniforms(PassProgram& p, const Scene& scene, const Vec3& eye, int w, int h) {
     const auto& rs = scene.renderSettings;
     const bool procedural = rs.skyMode == Scene::RenderSettings::SkyProcedural;
-    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (!m_clockSet) { m_clock0 = now; m_clockSet = true; }
-    const float t = (float)(now - m_clock0);
-    const float dt = t - m_time;
-    m_time = t;
-    // The clouds drift with the wind (and a little on their own), as a running offset so a new speed never jumps.
     const Vec3 wind = WindVector();
-    m_cloud[0] += (0.012f * rs.cloudSpeed + wind.x * 0.004f) * dt;
-    m_cloud[1] += (0.005f * rs.cloudSpeed + wind.z * 0.004f) * dt;
+    const float driftX = 0.012f * rs.cloudSpeed + wind.x * 0.004f, driftZ = 0.005f * rs.cloudSpeed + wind.z * 0.004f;
+    if (m_fixedClock >= 0.0) {
+        // A set clock (SkySettings::clockSeconds, tests): the time and the drift are functions of it alone, so the same
+        // clock gives the same sky whatever ran before.
+        m_time = (float)m_fixedClock;
+        m_cloud[0] = driftX * m_time;
+        m_cloud[1] = driftZ * m_time;
+    } else {
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (!m_clockSet) { m_clock0 = now; m_clockSet = true; }
+        const float t = (float)(now - m_clock0);
+        const float dt = t - m_time;
+        m_time = t;
+        // The clouds drift with the wind (and a little on their own), as a running offset so a new speed never jumps.
+        m_cloud[0] += driftX * dt;
+        m_cloud[1] += driftZ * dt;
+    }
+    const float t = m_time;
     const Vec3 sun = SunDirection();
     const SkyPalette pal = SkyPaletteFor(sun.y);
     p.Uniform4("u_eye", eye.x, eye.y, eye.z, t);

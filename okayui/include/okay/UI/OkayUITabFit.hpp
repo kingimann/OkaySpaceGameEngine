@@ -10,9 +10,10 @@
 //   room     the strip's width for the tabs
 //
 // Steps: if every whole title fits, nothing changes. Otherwise tabs drop their titles one at a time, the one that
-// gives back the most room first (on a tie, the one further right), until the strip fits. The chosen tab is treated
-// like the others, so clicking a tab never moves the strip around under the pointer. If even icons only do not fit,
-// every tab is made narrower by the same factor (as the strip did before, for every tab).
+// gives back the most room first (on a tie, the one further right), until the strip fits. `keep` (the chosen tab, UI
+// round 5: the owner wants the open panel's name always shown) never drops its title while another tab can; clicking an
+// icon-only tab therefore gives it its name back and the others move, but the tab still covers the pointer. If even icons
+// only do not fit, every tab is made narrower by the same factor (as the strip did before, for every tab).
 #include <cstddef>
 #include <vector>
 
@@ -23,7 +24,7 @@ struct TabFit {
     std::vector<bool> iconOnly;    // true: draw no title on this tab (the host's icon stands for it)
 };
 
-inline TabFit FitTabs(const std::vector<float>& full, const std::vector<float>& icon, float room) {
+inline TabFit FitTabs(const std::vector<float>& full, const std::vector<float>& icon, float room, std::size_t keep = (std::size_t)-1) {
     TabFit out;
     const std::size_t n = full.size();
     out.width.assign(n, 0.0f);
@@ -36,12 +37,13 @@ inline TabFit FitTabs(const std::vector<float>& full, const std::vector<float>& 
         out.width[i] = f;
         total += f;
     }
+    for (int pass = 0; pass < 2 && total > room; ++pass)   // pass 0: every tab but `keep`; pass 1: `keep` too, if still too wide
     while (total > room) {
         // the tab that gives back the most room by dropping its title; ties go to the one further right
         std::size_t best = n;
         float bestSave = 0.0f;
         for (std::size_t i = 0; i < n; ++i) {
-            if (out.iconOnly[i]) continue;
+            if (out.iconOnly[i] || (pass == 0 && i == keep)) continue;
             const float ic = i < icon.size() && icon[i] > 0.0f ? icon[i] : 0.0f;
             const float save = out.width[i] - ic;
             if (save > 0.0f && save >= bestSave) { best = i; bestSave = save; }

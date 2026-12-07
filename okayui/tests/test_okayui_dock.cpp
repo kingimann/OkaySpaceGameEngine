@@ -861,7 +861,7 @@ void TestTabIconsOnly() {
     CHECK(icons >= 1 && whole >= 1);
     CHECK(TabInfo("Problems").iconOnly);   // the longest name goes first
     CHECK(right <= 230.0f + 0.01f);        // the strip still fits
-    // a click on an icon-only tab chooses it, and the strip does not change under the pointer. Tabs slide to new places over a few
+    // a click on an icon-only tab chooses it and gives it its name back. Tabs slide to new places over a few
     // frames (the drawn place is `shown`), so the click waits until Problems is drawn where it now stands.
     for (int i = 0; i < 120 && std::fabs(TabInfo("Problems").shown.x - TabInfo("Problems").rect.x) > 0.01f; ++i) r.Frame();
     CHECK(std::fabs(TabInfo("Problems").shown.x - TabInfo("Problems").rect.x) < 0.01f);
@@ -869,7 +869,13 @@ void TestTabIconsOnly() {
     r.Move(before.rect.x + before.rect.w * 0.3f, before.rect.y + before.rect.h * 0.5f);
     r.sim.Down(); r.Frame(); r.sim.Up(); r.Frames(2);
     CHECK(TabInfo("Problems").selected);
-    CHECK(std::fabs(TabInfo("Problems").rect.x - before.rect.x) < 0.01f && TabInfo("Problems").iconOnly);
+    {   // chosen, it gets its name back (UI round 5) and still covers the pointer
+        for (int i = 0; i < 120 && std::fabs(TabInfo("Problems").shown.x - TabInfo("Problems").rect.x) > 0.01f; ++i) r.Frame();
+        const UI::DockTabInfo after = TabInfo("Problems");
+        const float px = before.rect.x + before.rect.w * 0.3f;
+        CHECK(!after.iconOnly && !after.cut && px >= after.rect.x && px <= after.rect.x + after.rect.w);
+        CHECK(TabInfo("Console").iconOnly);   // the room came from the other tabs
+    }
     // room for every name again: icons off by themselves
     r.area = R(0, 0, 600, 300);
     r.Frames(3);

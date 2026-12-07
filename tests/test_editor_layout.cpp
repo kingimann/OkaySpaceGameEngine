@@ -498,6 +498,15 @@ int main() {
             CHECK_NEAR(f.width[2], full[2], 1e-4);
             CHECK(TotalWidth(f) <= room + 1e-3f);
         }
+        {   // the chosen tab keeps its title (UI round 5): with Problems chosen, Console and Project go instead
+            const float room = full[1] + 2 * (pad + close) + 1.0f;
+            const auto f = FitTabs(full, icon, room, 1);
+            CHECK(f.iconOnly[0] && !f.iconOnly[1] && f.iconOnly[2]);
+            CHECK_NEAR(f.width[1], full[1], 1e-4);
+            CHECK(TotalWidth(f) <= room + 1e-3f);
+            const auto g = FitTabs(full, icon, 3.0f * (pad + close), 1);   // no room for any title: the chosen one goes too
+            CHECK(g.iconOnly[0] && g.iconOnly[1] && g.iconOnly[2]);
+        }
         {   // icons only still too wide: every tab is narrower by the same factor and the strip exactly fills the room
             const float room = 2.0f * (pad + close);
             const auto f = FitTabs(full, icon, room);

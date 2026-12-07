@@ -13994,6 +13994,10 @@ static int  g_hierOpenVal = 0;               // 1 = expand, 0 = collapse (one fr
 // 150% they grew with nothing else and stayed 100% size next to bigger names (round 10 audit). The row-click handler below treats
 // the eye zone as "toggle active" and the zone left of it as "toggle lock".
 static okaypanels::HierRowMetrics HierRowMarks() { return okaypanels::HierMetrics(g_uiScaleAll); }
+// UI round 5: a narrow Hierarchy (less than ten letters' room, e.g. 150% in a small window) hides the eye column and the padlock's empty
+// zone so names keep their room; a locked object still shows its padlock at the row's end. The right-click menu still has both.
+static bool g_hierNarrow = false;
+static float HierNameReserve() { return g_hierNarrow ? std::round(8.0f * HierRowMarks().scale) : HierRowMarks().nameReserve(); }
 
 // Component letters at a Hierarchy row's right edge: a quick read of what's attached. Drawn via the draw list so they don't
 // interfere with the row's own click/drag handling. "C" is any collider, 2D or 3D (it used to miss the 3D ones).
@@ -14330,6 +14334,7 @@ void DrawHierarchy(EditorState& ed) {
     const okay::edlayout::EditorSpacing& hsp = oked::EditorSpacingNow();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round(4.0f * g_uiScaleAll), hsp.listRowPadY));   // a narrow arrow zone: names keep their room
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, hsp.listGap));
+    g_hierNarrow = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 10.0f;
 
     // When searching, show a flat list of every matching object. The search also
     // matches TYPE words ("camera", "light", "mesh", "sprite", "script", ...), so
@@ -14500,7 +14505,7 @@ void DrawHierarchy(EditorState& ed) {
                 - (ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f)
                 - ImGui::CalcTextSize("     ").x
                 - ImGui::CalcTextSize(tail.c_str()).x
-                - HierRowMarks().nameReserve()
+                - HierNameReserve()
                 - (diag ? HierRowMarks().diagReserve() : 0.0f) : 0.0f;
             const std::string shown = rowShown ? EllipsizeToWidth(node->name, nameRoom) : node->name;
             bool open = ImGui::TreeNodeEx(node, flags, "     %s%s", shown.c_str(), tail.c_str());
@@ -14521,15 +14526,22 @@ void DrawHierarchy(EditorState& ed) {
                 const float labelEnd = rowMin.x + ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f +
                                        ImGui::CalcTextSize(("     " + shown + tail).c_str()).x + 8.0f;
                 const okaypanels::HierRowMetrics marks = HierRowMarks();
-                HierComponentBadges(node, rowMin, ImVec2(rowMax.x - marks.eyeW * 2.0f, rowMax.y), labelEnd);
-                DrawObjectDiagMarker(node, rowMin, rowMax, marks.diagFromRight, marks.scale);
-                HierEye(node, rowMin, rowMax);
-                HierLock(node, ImGui::IsItemHovered(), rowMin, rowMax);
+                if (g_hierNarrow) {   // no eye column: the letters run to the row's end, a set padlock sits there instead
+                    const bool locked = node->editorLocked;
+                    HierComponentBadges(node, rowMin, ImVec2(rowMax.x - (locked ? marks.eyeW : 0.0f), rowMax.y), labelEnd);
+                    DrawObjectDiagMarker(node, rowMin, rowMax, marks.diagFromRight - marks.eyeW * 2.0f + std::round(8.0f * marks.scale), marks.scale);
+                    if (locked) HierLock(node, false, rowMin, ImVec2(rowMax.x + marks.eyeW, rowMax.y));
+                } else {
+                    HierComponentBadges(node, rowMin, ImVec2(rowMax.x - marks.eyeW * 2.0f, rowMax.y), labelEnd);
+                    DrawObjectDiagMarker(node, rowMin, rowMax, marks.diagFromRight, marks.scale);
+                    HierEye(node, rowMin, rowMax);
+                    HierLock(node, ImGui::IsItemHovered(), rowMin, rowMax);
+                }
             }
             float mx = ImGui::GetIO().MousePos.x;
             const float eyeW = HierRowMarks().eyeW;
-            bool inEye  = mx >= rowMax.x - eyeW && mx <= rowMax.x;
-            bool inLock = mx >= rowMax.x - eyeW * 2.0f && mx < rowMax.x - eyeW;
+            bool inEye  = !g_hierNarrow && mx >= rowMax.x - eyeW && mx <= rowMax.x;
+            bool inLock = !g_hierNarrow && mx >= rowMax.x - eyeW * 2.0f && mx < rowMax.x - eyeW;
             if (ImGui::IsItemHovered() && inEye)
                 ImGui::SetTooltip(node->active ? "Hide (deactivate) this object and its children"
                                                : "Show (activate) this object (its children keep their own setting)");

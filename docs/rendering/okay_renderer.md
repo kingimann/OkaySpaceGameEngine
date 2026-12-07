@@ -911,6 +911,11 @@ behind the glass, approximate further away); see-through items do not see each o
 CPU forms in `Pbr.hpp` (`RefractInto`, `TransmissionExit`, `VolumeTransmittance`). Written from the glTF extension specs,
 Snell's law and the Beer-Lambert law; our own code.
 
+**Uniforms.** The material models' fields reach lit packed four to a property (`matCoat`, `matSheen`, `matSss`,
+`matExtra`, `matVolume`, `matTiles`, `matTiles2`) instead of one each: bgfx keeps each program's uniforms in a fixed
+1 KB record that silently cut off what did not fit, and lit had reached it (the next draw crashed on OpenGL). The record
+is now 8 KB in our bgfx fork (`third_party/bgfx/README.okay.md`, "Our changes").
+
 **Material maps.** `clearCoatMap` (red: coat strength), `clearCoatRoughnessMap` (green), `sheenColorMap` (rgb),
 `sheenRoughnessMap` (alpha) and `anisotropyMap` (red-green the direction -1..1 in the tangent plane, blue the strength, as
 KHR_materials_anisotropy) are copied, like decal pictures, into 128 x 128 picture tiles of the data picture when a visible

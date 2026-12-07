@@ -90,7 +90,10 @@ std::string Text() {
         const int ed = int(Below(4));
         for (int i = 0; i < ed; ++i) t += char('0' + Below(10));
     }
-    if (Below(25) == 0) t.insert(Below(uint32_t(t.size() + 1)), 1, "x. e-+"[Below(6)]);
+    if (Below(25) == 0) {   // one junk character somewhere: two draws, in a fixed order (C++ leaves argument order open)
+        const char junk = "x. e-+"[Below(6)];
+        t.insert(Below(uint32_t(t.size() + 1)), 1, junk);
+    }
     return t;
 }
 } // namespace
@@ -128,7 +131,10 @@ int main() {
             std::memcpy(&f, &b, 4);
             v = f;
         } else if (kind == 2) {   // round numbers and halves, where a tie can happen
-            v = double(int64_t(Next() % 2000001) - 1000000) / double(1u << Below(12)) * std::pow(10.0, int(Below(20)) - 10);
+            const int64_t whole = int64_t(Next() % 2000001) - 1000000;   // three draws, in a fixed order
+            const uint32_t halves = Below(12);
+            const int ten = int(Below(20)) - 10;
+            v = double(whole) / double(1u << halves) * std::pow(10.0, ten);
         } else {
             v = double(int64_t(Next() % 100000)) * std::pow(10.0, int(Below(40)) - 20);
         }

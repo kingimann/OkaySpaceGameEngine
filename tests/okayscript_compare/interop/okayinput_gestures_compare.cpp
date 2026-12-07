@@ -297,7 +297,10 @@ void CompareNames() {
             for (char& ch : t) if (r.Below(2) && ch >= 'a' && ch <= 'z') ch = char(ch - 32);
         } else if (how == 1) {
             const char seps[] = {' ', '_', '-'};
-            t.insert(t.begin() + r.Below((uint32_t)t.size() + 1), seps[r.Below(3)]);
+            // two draws, in a fixed order (C++ leaves argument order open; GCC on arm64 differs from x86-64)
+            const char sep = seps[r.Below(3)];
+            const uint32_t at = r.Below((uint32_t)t.size() + 1);
+            t.insert(t.begin() + at, sep);
         } else if (how == 2) {
             t = DamagedText(r, t, " _-aeiouxyz", 11, true);
         }

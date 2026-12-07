@@ -195,6 +195,10 @@ public:
         std::uint32_t rtLocalLights = 0;         ///< spot / point lights whose shadows the rays traced (no shadow tiles)
         std::uint32_t rtSeeThrough = 0;          ///< see-through items traced for their sun shadow
         std::uint32_t rtPictures = 0;            ///< base-colour pictures in the reflection atlas
+        bool rtGI = false;                       ///< the ray-traced probes lit this frame's ambient (RayTracedGI)
+        std::uint32_t rtGIProbes = 0;            ///< probes in their grid
+        std::uint32_t rtGIUpdated = 0;           ///< probes that shot their rays this frame
+        bool rtGIReset = false;                  ///< the grid changed: every probe starts again
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
     std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
@@ -254,6 +258,16 @@ public:
     /// Spot / point lights (those the shadow plan gives tiles to, in its order) whose shadows are traced instead of drawn
     /// into tiles: at most 4 a frame (0: none; the rest keep their tiles).
     static int& RayTracedLocalLights() { static int lights = 4; return lights; }
+    /// Ray-traced global illumination (docs/rendering/okay_renderer.md, "Ray-traced global illumination"): the scene's
+    /// light-probe grid (LightProbeGrid; one is placed over the scene when it has none) is lit by rays each frame instead of
+    /// a bake, light bouncing off every surface, and lit reads it with a visibility test so light does not leak through
+    /// walls. On wherever the rays are (RayTracing()); OKAY_RAYTRACED_GI=0 when the renderer starts, or this switch, turns
+    /// it off. RayTracedGIProbes() probes shoot RayTracedGIRays (64) rays a frame, in turn; RayTracedGIHysteresis() of a
+    /// probe's old light is kept at each update.
+    static bool& RayTracedGI() { static bool on = true; return on; }
+    static int& RayTracedGIProbes() { static int probes = 256; return probes; }
+    static float& RayTracedGIHysteresis() { static float keep = 0.9f; return keep; }
+    static constexpr int kRayTracedGIRays = 64, kRayTracedGITexels = 8;
     /// The ray-traced programs were built (the device has compute and the driver took them).
     bool RayTracingReady() const { return m_rtOn; }
     // ---- end of the ray tracing block ----
@@ -566,7 +580,7 @@ private:
     /// The traced passes (views 1 and 2, where the sun's cascades would be) and their smoothing into the results buffer
     /// (view 3): `sun` null for none; `sunShadows` the rays give the sun's shadow.
     void RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h, const LightSample* sun, bool sunShadows,
-                        const Vec3& ambient);
+                        const Vec3& ambient, const Vec3& ambSky, const Vec3& ambGround);
     /// Draw the visible opaque items (not wireframe, not see-through) for which `pick` says yes into `view` with `prog`
     /// (`skinProg` for meshes skinned on the GPU), after `set` gave the item's uniforms. DrawLinearDepth's loop.
     /// `instProg` (optional): copies of one static mesh go in one instanced draw (their matrices as per-instance data).
@@ -600,6 +614,25 @@ private:
     RenderTargetHandle m_rtShadowRt, m_rtReflectRt;
     int m_rtW = 0, m_rtH = 0;
     float m_rtU[4] = {0, 0, 0, 0};             // lit's u_rt this frame
+    // Ray-traced global illumination (the probes' rays in view kGIRayView, their update in kGIUpdateView)
+    bool RayTracingGIInit();
+    /// The probe grid this frame (the scene's, or one placed over the ray scene) and its records. False: no GI this frame.
+    bool RayTracingGIPrepare(const Scene& scene);
+    void RayTracingGIDraw(ComputeBufferHandle probes, std::uint32_t base, const Vec3& toSun, const float sunColor[4],
+                          const Vec3& ambSky, const Vec3& ambGround, bool lightsBuf);
+    bool m_giOn = false, m_giFrame = false;
+    PassProgram m_giRayProg;                   // raytrace.okayshader MODE 4
+    ProgramHandle m_giUpdate;                  // ddgi.okayshader
+    int m_giStage[2] = {0, 1};                 // probeRays, probes
+    RenderTargetHandle m_giRaysRt;
+    int m_giRows = 0;
+    VertexBufferHandle m_giQuad;
+    float m_giOrigin[4] = {0, 0, 0, 1};        // probe (0, 0, 0), spacing
+    int m_giN[3] = {0, 0, 0};
+    std::uint32_t m_giRecords = 0, m_giNext = 0;
+    bool m_giReset = true;
+    std::uint64_t m_giTurn = 0;
+    float m_giLitU[4] = {0, 0, 0, 0};          // lit's u_ddgi
     // ---- end of the ray tracing block ----
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;

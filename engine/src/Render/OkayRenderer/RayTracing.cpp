@@ -339,6 +339,7 @@ void RayScene::BuildTop() {
         Push4(m_data, m.albedo.x, m.albedo.y, m.albedo.z, 0.0f);
         Push4(m_data, m.tile[0], m.tile[1], m.tile[2], m.tile[3]);
         Push4(m_data, m.tiling[0], m.tiling[1], m.offset[0], m.offset[1]);
+        Push4(m_data, m.emission.x, m.emission.y, m.emission.z, 0.0f);
     }
 }
 
@@ -377,6 +378,13 @@ bool RayScene::Commit(std::uint64_t triangleBudget) {
     else m_dirtyFirst = Records();
     m_dirtyCount = Records() - m_dirtyFirst;
     m_valid = true;
+    return true;
+}
+
+bool RayScene::WorldBounds(Vec3& mn, Vec3& mx) const {
+    if (!m_valid || m_inst.empty()) return false;
+    mn = m_inst[0].mn; mx = m_inst[0].mx;
+    for (const Instance& in : m_inst) { mn = Vec3::Min(mn, in.mn); mx = Vec3::Max(mx, in.mx); }
     return true;
 }
 

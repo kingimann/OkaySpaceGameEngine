@@ -51,6 +51,9 @@ constexpr std::uint16_t kLocalViewBase = 4;
 constexpr std::uint16_t kColorView = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;   // 68: after up to 64 local tiles
 constexpr std::uint16_t kDepthView = kColorView + 1;   // linear depth for the post chain
 constexpr std::uint16_t kPostView = kColorView + 2;    // the post chain's first pass
+// Ray-traced global illumination: the probes' rays and their update take the last two local-tile views (a traced frame
+// then draws at most 62 local tiles).
+constexpr std::uint16_t kGIRayView = kColorView - 2, kGIUpdateView = kColorView - 1;
 constexpr int kFloatsPerVertex = kSceneFloatsPerVertex;   // SceneVertexLayout: position 3, normal 3, tangent 3, uv 2, colour 4
 
 // The engine's clip space (OpenGL's: z from -w to w) to the device's: 0..w where the device wants it (Caps::homogeneousDepth).
@@ -1301,7 +1304,7 @@ bool SceneRenderer::ClustersPrepare(const std::vector<LightSample>& lights, cons
         m_clusterLights = m_dev.CreateComputeBuffer(m_clusterLightsCap);
     }
     // (ray tracing's results follow the lists when this frame traces: lit reads both through one buffer)
-    const std::uint32_t listRecords = clusters * stride + (m_rtFrame ? 4u * (std::uint32_t)m_rtW * (std::uint32_t)m_rtH : 0u);
+    const std::uint32_t listRecords = clusters * stride + (m_rtFrame ? m_giRecords + 4u * (std::uint32_t)m_rtW * (std::uint32_t)m_rtH : 0u);
     if (!m_clusterLists.Valid() || m_clusterListsCap < listRecords) {
         m_dev.Destroy(m_clusterLists);
         m_clusterListsCap = listRecords;
@@ -1969,6 +1972,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 if (traced) continue;
                 for (int f = 0; f < ls.tiles; ++f) {
                     const int t = ls.firstTile + f;
+                    if (m_giFrame && kLocalViewBase + t >= kGIRayView) continue;   // (those views are the probes')
                     if (t < 0 || t >= G * G) continue;
                     const std::uint16_t view = (std::uint16_t)(kLocalViewBase + t);
                     ViewDesc v;   // the whole atlas, scissored to the tile; the first tile's view clears it once
@@ -2025,8 +2029,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     m_lightData.Rects(ldTable, ldMasks, ldProbes);
     const LightProbeGrid& pg = rs.probes;
     const float pgSpacing = pg.spacing > 1e-4f ? pg.spacing : 1.0f;
-    const float probeOrigin[4] = {pg.origin.x, pg.origin.y, pg.origin.z, 1.0f / pgSpacing};
-    const float probeDims[4] = {(float)pg.nx, (float)pg.ny, (float)pg.nz, probesOn ? 1.0f : 0.0f};
+    float probeOrigin[4] = {pg.origin.x, pg.origin.y, pg.origin.z, 1.0f / pgSpacing};
+    float probeDims[4] = {(float)pg.nx, (float)pg.ny, (float)pg.nz, probesOn ? 1.0f : 0.0f};
+    if (m_giFrame) {   // ray-traced global illumination: its grid (u_probeDims.w 2: lit reads the traced probes)
+        probeOrigin[0] = m_giOrigin[0]; probeOrigin[1] = m_giOrigin[1]; probeOrigin[2] = m_giOrigin[2];
+        probeOrigin[3] = 1.0f / m_giOrigin[3];
+        probeDims[0] = (float)m_giN[0]; probeDims[1] = (float)m_giN[1]; probeDims[2] = (float)m_giN[2]; probeDims[3] = 2.0f;
+    }
     const TextureHandle lightDataTex = m_lightData.Texture().Valid() ? m_lightData.Texture() : m_white;
     const float skyTop[4] = {sky.top.x, sky.top.y, sky.top.z, 0}, skyHor[4] = {sky.horizon.x, sky.horizon.y, sky.horizon.z, 0},
                 skyBot[4] = {sky.bottom.x, sky.bottom.y, sky.bottom.z, 0};
@@ -2127,7 +2136,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const bool sunCasts = !sunL || (sunL->castShadows && sunL->shadowStrength > 0.0f);
     const bool rtSunShadow = m_rtFrame && ShadowsEnabled() && sunCasts;   // the rays give the sun's shadow
     const bool mapsWork = ShadowsEnabled() && (plan.cascades == 0 || shadowOn || m_rtFrame);
-    if (m_rtFrame) RayTracingDraw(vp, eye, w, h, sun, rtSunShadow, amb);   // views 1-3, after the clusters' buffer is ready
+    if (m_rtFrame) RayTracingDraw(vp, eye, w, h, sun, rtSunShadow, amb, ambSky, ambGround);   // views 1-3, after the clusters' buffer is ready
     const bool planarShadows = sunCasts && !mapsWork;
     const Vec3 lightTravel = SceneLight::Direction();
     const TextureHandle shadowTex = m_dev.RenderTargetDepth(shadowOn ? m_shadow : m_noShadow);
@@ -2176,6 +2185,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         }
         Uniform("u_rt", m_rtU);   // RAYTRACED: this frame's traced results (x 0: none)
         Uniform("u_rtLocal", m_rtLocalU);   // ... and which lights' shadows were traced
+        Uniform("u_ddgi", m_giLitU);        // ... and where the traced probes are
         Uniform("u_lightMasks", masksU);
         Uniform("u_sunSoft", sunSoftU);
         Uniform("u_env", envU);
@@ -2736,7 +2746,10 @@ bool SceneRenderer::RayTracingInit() {
         if (m_dev.GetCaps().instancing) in.Build(m_dev, "raytrace", std::string(), {{"MODE", mode}, {"INSTANCED", 1.0f}});
     }
     m_rtOut = m_dev.CreateComputeBuffer(m_rtOutCap = 4);   // lit RAYTRACED always has a buffer bound
-    return m_rtOut.Valid();
+    if (!m_rtOut.Valid()) return false;
+    const char* giEnv = std::getenv("OKAY_RAYTRACED_GI");   // "0": no ray-traced global illumination
+    m_giOn = !(giEnv && giEnv[0] == '0') && RayTracingGIInit();
+    return true;
 }
 
 void SceneRenderer::RayTracingOff() {
@@ -2751,6 +2764,12 @@ void SceneRenderer::RayTracingOff() {
     for (RenderTargetHandle* t : {&m_rtShadowRt, &m_rtReflectRt, &m_rtLocalRt, &m_rtClearRt}) { m_dev.Destroy(*t); *t = RenderTargetHandle{}; }
     m_dev.Destroy(m_rtAtlas); m_rtAtlas = TextureHandle{};
     m_rtAtlasPixels.clear();
+    m_giOn = m_giFrame = false;
+    m_giRayProg.Destroy();
+    m_dev.Destroy(m_giUpdate); m_giUpdate = ProgramHandle{};
+    m_dev.Destroy(m_giRaysRt); m_giRaysRt = RenderTargetHandle{};
+    m_dev.Destroy(m_giQuad); m_giQuad = VertexBufferHandle{};
+    m_giRows = 0; m_giRecords = 0; m_giReset = true;
     m_rtTiles.clear();
     m_rtW = m_rtH = 0;
     m_rt.reset();
@@ -2798,7 +2817,10 @@ void SceneRenderer::RayAtlasTile(const std::string& name, float tile[4]) {
 
 bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* ignore, int w, int h) {
     for (float& v : m_rtU) v = 0.0f;
+    for (float& v : m_giLitU) v = 0.0f;
     for (int k = 0; k < 4; ++k) { m_rtLocal[k] = -1; m_rtLocalU[k] = -1.0f; }
+    m_giFrame = false;
+    m_giRecords = 0;
     if (!m_rtOn || !RayTracing() || m_dev.GetCaps().backend == Backend::Noop) return false;
     if (!m_rt) m_rt = std::make_unique<RayScene>();
     // Every opaque object, wherever it is (a shadow or a reflection may come from outside the view): shadow rays see the
@@ -2815,6 +2837,7 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         RayAtlasTile(mr->texture, mat.tile);
         mat.tiling[0] = mr->tiling.x; mat.tiling[1] = mr->tiling.y;
         mat.offset[0] = mr->texOffset.x; mat.offset[1] = mr->texOffset.y;
+        mat.emission = Vec3{mr->emissive.r, mr->emissive.g, mr->emissive.b};
         const std::uint32_t flags = kRayReflects | (mr->castShadows ? (std::uint32_t)kRayCastsShadow : 0u);
         const Mat4 model = go->transform->LocalToWorldMatrix();
         if (const SkinnedMesh* skin = GpuSkin(go, *mesh, false)) {
@@ -2884,8 +2907,11 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         if (!all) { m_rtW = m_rtH = 0; return false; }
         m_rtW = w; m_rtH = h;
     }
+    // Ray-traced global illumination: its probe grid and records (in the results buffer, before the pixels' records).
+    m_giFrame = m_giOn && RayTracedGI() && RayTracingGIPrepare(scene);
+    if (!m_giFrame) m_giRecords = 0;
     // Without the light clusters the results have a buffer of their own.
-    const std::uint32_t outRecords = 4u * (std::uint32_t)w * (std::uint32_t)h;
+    const std::uint32_t outRecords = m_giRecords + 4u * (std::uint32_t)w * (std::uint32_t)h;
     if (!m_clusterOn && m_rtOutCap < outRecords) {
         m_dev.Destroy(m_rtOut);
         m_rtOutCap = outRecords;
@@ -2911,7 +2937,7 @@ void SceneRenderer::RayTracingPickLocal(const ShadowPlan& plan, const std::vecto
 }
 
 void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h, const LightSample* sun, bool sunShadows,
-                                   const Vec3& ambient) {
+                                   const Vec3& ambient, const Vec3& ambSky, const Vec3& ambGround) {
     const Caps& caps = m_dev.GetCaps();
     const Mat4 clipVp = DeviceClip(vp, caps);
     // The sun: toward it, and the cone's half angle from its Soft Edges (0: about the real sun's 0.27 degrees).
@@ -2938,6 +2964,12 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
         localPos[k * 4] = ls.pos.x; localPos[k * 4 + 1] = ls.pos.y; localPos[k * 4 + 2] = ls.pos.z; localPos[k * 4 + 3] = ls.range;
         localSize[k * 4] = 0.02f + 0.3f * std::min(std::max(ls.shadowSoftness, 0.0f), 1.0f);
     }
+    // The results buffer: the light clusters' (after their lists) or the rays' own; the probes first, then the pixels.
+    const std::uint32_t giBase = m_stats.clustered ? kClusterTiles * kClusterTilesY * kClusterSlices * (1 + kMaxClusterList) : 0u;
+    const std::uint32_t base = giBase + m_giRecords;
+    const ComputeBufferHandle out = m_stats.clustered ? m_clusterLists : m_rtOut;
+    const float giInfo[4] = {(float)giBase, (float)kRayTracedGITexels, (float)kRayTracedGIRays, m_giFrame ? 1.0f : 0.0f};
+    const float giGrid[4] = {(float)m_giN[0], (float)m_giN[1], (float)m_giN[2], (float)m_giNext};
     SamplerDesc atlasSmp;
     atlasSmp.clamp = true;
     auto set = [&](PassProgram& p, const visibility::Item& it) {
@@ -2953,6 +2985,10 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
         p.Uniform("u_rtLocalSize", localSize, 4);
         p.Buffer("rtScene", m_rtScene);
         p.Buffer("lights", lightsBuf ? m_clusterLights : m_rtOut);
+        p.Buffer("probes", out);
+        p.Uniform("u_ddgiInfo", giInfo);
+        p.Uniform("u_ddgiGrid", giGrid);
+        p.Uniform("u_ddgiOrigin", m_giOrigin);
         p.Texture("rtAtlas", m_rtAtlas.Valid() ? m_rtAtlas : m_white, atlasSmp);
     };
     auto all = [](const visibility::Item&) { return true; };
@@ -2989,8 +3025,12 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     m_dev.SetView(3, v);
     if (m_stats.rtLocalLights > 0) DrawOpaqueItems(3, m_rtLocalProg, m_rtLocalSkin, all, set, &m_rtLocalInst);
     // View 4 (the first local tile's: after views 0-3, before the colour pass): smoothed into the buffer lit reads.
-    const std::uint32_t base = m_stats.clustered ? kClusterTiles * kClusterTilesY * kClusterSlices * (1 + kMaxClusterList) : 0u;
-    const ComputeBufferHandle out = m_stats.clustered ? m_clusterLists : m_rtOut;
+    // The probes' rays and their update (views kGIRayView, kGIUpdateView: after views 0-4, before the colour pass).
+    if (m_giFrame) {
+        RayTracingGIDraw(out, giBase, toSun, sunColorU, ambSky, ambGround, lightsBuf);
+        m_giLitU[0] = (float)giBase; m_giLitU[1] = (float)kRayTracedGITexels;
+        m_giLitU[2] = m_giLitU[3] = 0.1f * m_giOrigin[3];   // biases: a tenth of the spacing along the normal and to the eye
+    }
     SamplerDesc nearest;
     nearest.linear = false; nearest.clamp = true;
     static const char* const kSamplers[4] = {"s_rtShadow", "s_rtReflect", "s_rtLocal", "s_rtClear"};
@@ -3004,6 +3044,151 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     m_rtU[0] = 1.0f; m_rtU[1] = (float)w; m_rtU[2] = (float)base;
     m_rtU[3] = (sunShadows ? 1.0f : 0.0f) + (RayTracedOcclusion() > 0.0f ? 2.0f : 0.0f);
     m_stats.rayTraced = true;
+}
+
+// ---- Ray-traced global illumination (docs/rendering/okay_renderer.md, "Ray-traced global illumination") ---------------
+// The scene's light-probe grid (LightProbeGrid's placement; one placed over the ray scene when the scene has none) lit by
+// rays: each frame RayTracedGIProbes() probes shoot kRayTracedGIRays rays through the ray scene (raytrace.okayshader MODE 4,
+// a full-screen quad of rays x probes in view kGIRayView), and ddgi.okayshader (view kGIUpdateView) blends what they found
+// into each probe's octahedral irradiance and distance maps in the results buffer, before the pixels' records. lit reads
+// them (u_probeDims.w 2, u_ddgi) with a visibility test. The ray hits are lit with the probes' own last irradiance, so
+// every update adds one more bounce.
+
+bool SceneRenderer::RayTracingGIInit() {
+    if (!m_giRayProg.Build(m_dev, "raytrace", std::string(), {{"MODE", 4.0f}})) {
+        Log::Warning("[OkayRenderer] ray-traced global illumination: ", m_giRayProg.Error(), " (left out)");
+        return false;
+    }
+    std::string src, path;
+    if (!EngineShaderSource("ddgi", src, &path)) return false;
+    const ProgramBinaries cb = BuildProgram(src, oshader::ProgramOptions(), m_target, path.empty() ? "ddgi.okayshader (built in)" : path);
+    if (cb.ok) m_giUpdate = m_dev.CreateComputeProgram(ToComputeProgramDesc(cb));
+    if (!m_giUpdate.Valid()) {
+        Log::Warning("[OkayRenderer] ray-traced global illumination: ", cb.ok ? m_dev.LastError() : cb.error, " (left out)");
+        m_giRayProg.Destroy();
+        return false;
+    }
+    if (!cb.info.buffers.empty()) m_giStage[1] = cb.info.buffers[0].stage;
+    m_giStage[0] = 0;   // probeRays, its only texture
+    // The rays' quad: three floats a corner (the trace program's a_position), clip space.
+    const float quad[18] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0};
+    VertexLayout vl;
+    vl.Add(Attrib::Position, 3);
+    m_giQuad = m_dev.CreateVertexBuffer(vl, quad, 6);
+    return m_giQuad.Valid();
+}
+
+bool SceneRenderer::RayTracingGIPrepare(const Scene& scene) {
+    // The grid: the scene's own probe grid when it has one, else one over everything the rays can hit, at most 8 x 4 x 8
+    // probes with even spacing (half a spacing in from the scene's box, so few start inside a floor or a wall).
+    const LightProbeGrid& pg = scene.renderSettings.probes;
+    float origin[4];
+    int n[3];
+    if (pg.nx > 0 && pg.ny > 0 && pg.nz > 0 && pg.spacing > 1e-3f) {
+        origin[0] = pg.origin.x; origin[1] = pg.origin.y; origin[2] = pg.origin.z; origin[3] = pg.spacing;
+        n[0] = pg.nx; n[1] = pg.ny; n[2] = pg.nz;
+    } else {
+        Vec3 mn, mx;
+        if (!m_rt || !m_rt->WorldBounds(mn, mx)) return false;
+        const Vec3 ext = mx - mn, mid = (mn + mx) * 0.5f;
+        const float sp = std::max(std::max(ext.x / 8.0f, ext.z / 8.0f), std::max(ext.y / 4.0f, 0.25f));
+        n[0] = std::min(8, std::max(2, (int)std::ceil(ext.x / sp)));
+        n[1] = std::min(4, std::max(2, (int)std::ceil(ext.y / sp)));
+        n[2] = std::min(8, std::max(2, (int)std::ceil(ext.z / sp)));
+        origin[3] = sp;
+        origin[0] = mid.x - (float)(n[0] - 1) * sp * 0.5f;
+        origin[1] = mid.y - (float)(n[1] - 1) * sp * 0.5f;
+        origin[2] = mid.z - (float)(n[2] - 1) * sp * 0.5f;
+    }
+    const std::uint32_t total = (std::uint32_t)n[0] * (std::uint32_t)n[1] * (std::uint32_t)n[2];
+    if (total == 0 || total > 65536u) return false;
+    // A different grid starts again (every probe "never updated": the history is someone else's light).
+    if (std::memcmp(origin, m_giOrigin, sizeof origin) != 0 || n[0] != m_giN[0] || n[1] != m_giN[1] || n[2] != m_giN[2]) {
+        std::memcpy(m_giOrigin, origin, sizeof origin);
+        m_giN[0] = n[0]; m_giN[1] = n[1]; m_giN[2] = n[2];
+        m_giReset = true;
+        m_giNext = 0;
+    }
+    m_giRecords = total * (1u + 2u * (std::uint32_t)(kRayTracedGITexels * kRayTracedGITexels));
+    m_stats.rtGIProbes = total;
+    return true;
+}
+
+void SceneRenderer::RayTracingGIDraw(ComputeBufferHandle probes, std::uint32_t base, const Vec3& toSun, const float sunColor[4],
+                                     const Vec3& ambSky, const Vec3& ambGround, bool lightsBuf) {
+    const std::uint32_t total = (std::uint32_t)m_giN[0] * (std::uint32_t)m_giN[1] * (std::uint32_t)m_giN[2];
+    const int rows = (int)std::min<std::uint32_t>(total, (std::uint32_t)std::max(RayTracedGIProbes(), 1));
+    if (m_giReset) {   // every probe back to "never updated"
+        std::vector<float> zeros((std::size_t)m_giRecords * 4, 0.0f);
+        m_dev.UpdateComputeBuffer(probes, base, zeros.data(), m_giRecords);
+        m_giReset = false;
+        m_stats.rtGIReset = true;
+    }
+    if (!m_giRaysRt.Valid() || m_giRows != rows) {
+        m_dev.Destroy(m_giRaysRt);
+        RenderTargetDesc d;
+        d.width = kRayTracedGIRays; d.height = rows;
+        d.colorFormat = TextureFormat::RGBA16F;
+        d.depth = false;
+        m_giRaysRt = m_dev.CreateRenderTarget(d);
+        m_giRows = m_giRaysRt.Valid() ? rows : 0;
+        if (!m_giRaysRt.Valid()) return;
+    }
+    // This frame's turn of the rays (a golden-ratio walk of rotations, so successive updates see different directions).
+    ++m_giTurn;
+    const float a = (float)m_giTurn * 137.50776f, b = (float)m_giTurn * 61.80340f;
+    const Mat4 rot = Mat4::TRS(Vec3{0, 0, 0}, Quat::Euler(std::fmod(b, 360.0f), std::fmod(a, 360.0f), std::fmod(a * 0.5f + b, 360.0f)), Vec3{1, 1, 1});
+    const float grid[4] = {(float)m_giN[0], (float)m_giN[1], (float)m_giN[2], (float)m_giNext};
+    const float info[4] = {(float)base, (float)kRayTracedGITexels, (float)kRayTracedGIRays, 1.0f};
+    const float sky[4] = {ambSky.x, ambSky.y, ambSky.z, 1000.0f};
+    const float ground[4] = {ambGround.x, ambGround.y, ambGround.z, 0.0f};
+    const float sunU[4] = {toSun.x, toSun.y, toSun.z, 0.0f};   // (a sharp sun for the probes' rays)
+    const float sceneU[4] = {(float)m_rt->TopRoot(), (float)m_rt->TopEnd(), 1000.0f, 1.0f};
+    const float lightsU[4] = {lightsBuf ? (float)std::min<std::size_t>(SceneLights::List().size(), 16) : 0.0f, m_rtAtlas.Valid() ? 1.0f : 0.0f, 0, 0};
+    const float zero4[4] = {0, 0, 0, 0};
+    // View kGIRayView: one pixel per ray.
+    ViewDesc v;
+    v.target = m_giRaysRt;
+    v.width = kRayTracedGIRays; v.height = rows;
+    m_dev.SetView(kGIRayView, v);
+    PassProgram& p = m_giRayProg;
+    p.Uniform("u_ddgiGrid", grid);
+    p.Uniform("u_ddgiInfo", info);
+    p.Uniform("u_ddgiOrigin", m_giOrigin);
+    p.Uniform("u_ddgiRot", rot.m);
+    p.Uniform("u_rtSky", sky);
+    p.Uniform("u_rtGround", ground);
+    p.Uniform("u_rtSun", sunU);
+    p.Uniform("u_rtSunColor", sunColor);
+    p.Uniform("u_rtAmbient", zero4);
+    p.Uniform("u_rtScene", sceneU);
+    p.Uniform("u_rtLights", lightsU);
+    p.Buffer("rtScene", m_rtScene);
+    p.Buffer("lights", lightsBuf ? m_clusterLights : m_rtOut);
+    p.Buffer("probes", probes);
+    SamplerDesc atlasSmp;
+    atlasSmp.clamp = true;
+    p.Texture("rtAtlas", m_rtAtlas.Valid() ? m_rtAtlas : m_white, atlasSmp);
+    m_dev.SetVertexBuffer(m_giQuad);
+    RenderState st;
+    st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+    p.Submit(kGIRayView, st);
+    // View kGIUpdateView: the rays blended into the probes.
+    SamplerDesc nearest;
+    nearest.linear = false; nearest.clamp = true;
+    m_dev.SetTexture((std::uint8_t)m_giStage[0], m_dev.FindUniform(m_giUpdate, "s_probeRays"), m_dev.RenderTargetColor(m_giRaysRt), nearest);
+    m_dev.SetComputeBuffer((std::uint8_t)m_giStage[1], probes, BufferAccess::ReadWrite);
+    const float uInfo[4] = {(float)base, (float)kRayTracedGITexels, (float)kRayTracedGIRays, (float)rows};
+    const float mix[4] = {std::min(std::max(RayTracedGIHysteresis(), 0.0f), 0.99f), 2.0f * m_giOrigin[3], m_giOrigin[3], 50.0f};
+    m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiGrid"), grid);
+    m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiInfo"), uInfo);
+    m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiMix"), mix);
+    m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiRot"), rot.m);
+    const std::uint32_t inv = (std::uint32_t)rows * (std::uint32_t)(kRayTracedGITexels * kRayTracedGITexels);
+    m_dev.Dispatch(kGIUpdateView, m_giUpdate, (inv + 63u) / 64u);
+    m_giNext = (m_giNext + (std::uint32_t)rows) % total;
+    m_stats.rtGI = true;
+    m_stats.rtGIUpdated = (std::uint32_t)rows;
 }
 // ---- end of the ray tracing block ----
 

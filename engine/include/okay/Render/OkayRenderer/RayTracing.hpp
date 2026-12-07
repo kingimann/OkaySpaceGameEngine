@@ -55,6 +55,7 @@ struct RayMaterial {
     float tile[4] = {0, 0, 0, 0};
     float tiling[2] = {1, 1};
     float offset[2] = {0, 0};
+    Vec3 emission{0, 0, 0};   ///< light it gives off (the probes' rays see it)
 };
 
 struct RayHit {
@@ -73,8 +74,8 @@ public:
     /// vec4 records per node, per triangle and per instance in Data(). A triangle: its corners (xyz) with the uv of
     /// corner 0 in the first two w's, then the corners' normals with the uvs of corners 1 and 2 in their w's. An
     /// instance: three world-to-local rows, (tree root, tree end, flags, index), (albedo, 0), (picture tile),
-    /// (tiling, offset).
-    static constexpr std::uint32_t kNodeRecords = 2, kTriangleRecords = 6, kInstanceRecords = 7;
+    /// (tiling, offset), (emission, 0).
+    static constexpr std::uint32_t kNodeRecords = 2, kTriangleRecords = 6, kInstanceRecords = 8;
     /// Bottom-level trees not used for this many frames are dropped (their space is packed away at the next change).
     static constexpr std::uint32_t kKeepFrames = 120;
 
@@ -106,6 +107,8 @@ public:
     /// The walk starts at record TopRoot() and ends at TopEnd() (the top-level tree's records).
     std::uint32_t TopRoot() const { return m_topRoot; }
     std::uint32_t TopEnd() const { return m_topEnd; }
+    /// The world box around every instance (false: nothing to trace).
+    bool WorldBounds(Vec3& mn, Vec3& mx) const;
     int Instances() const { return (int)m_inst.size(); }
     std::uint64_t Triangles() const { return m_triangles; }        ///< in the distinct meshes' trees
     std::uint32_t Meshes() const { return (std::uint32_t)m_blas.size(); }

@@ -223,7 +223,11 @@ int main() {
         CHECK(p.hasSurface);
         const CompiledProgram sk = CompileFile("lit", s, {{"SKINNED", 1.0f}});
         CheckProgram(sk, "lit skinned + surface");
-        CheckProgram(CompileFile("lit", s, {{"CLUSTERED", 1.0f}}), "lit clustered + surface");
+        // CLUSTERED adds two buffer stages after lit's and the surface's pictures: a surface that would pass 16 is refused
+        // with the reason (the renderer then builds it without clusters, CustomFor), every other one compiles.
+        const CompiledProgram cs = CompileFile("lit", s, {{"CLUSTERED", 1.0f}});
+        if (p.ok && p.textures.size() + 2 > 16) CHECK(!cs.ok && Has(cs.FirstError(), "too many textures and buffers"));
+        else CheckProgram(cs, "lit clustered + surface");
     }
     {   // CLUSTERED: the lights from the two buffers (stages after the textures), none of the fixed list's per-light
         // uniforms; without it, no buffer at all (a device without compute builds that one).
@@ -232,7 +236,8 @@ int main() {
             const CompiledProgram cl = CompileFile("lit", "", defs);
             CheckProgram(cl, "lit clustered");
             CHECK(cl.buffers.size() == 2 && cl.buffers[0].name == "lights" && cl.buffers[0].inFragment && cl.buffers[1].inFragment &&
-                  cl.buffers[0].stage == 11 && cl.buffers[1].stage == 12);
+                  cl.buffers[0].stage == (int)cl.textures.size() && cl.buffers[1].stage == (int)cl.textures.size() + 1 &&
+                  cl.buffers[1].stage < 16);
             CHECK(Has(cl.fragment.glsl, "okb_clusters") && !Has(cl.fragment.glsl, "u_lightPos") && !Has(cl.fragment.glsl, "u_localShadow"));
         }
         const CompiledProgram fixed = CompileFile("lit");

@@ -228,12 +228,15 @@ namespace {
 // names the engine surface file (assets/shaders/okr) it carries, if any.
 struct PrecompileItem { const char* builtin; std::string surface; std::vector<std::pair<std::string, float>> defines; std::string label; std::string engineSurface; };
 
-// A surface's CLUSTERED variant: a surface with many pictures cannot have one (lit's samplers and the two light buffers
-// past 16), and the renderer then draws it with the fixed light list (CustomFor), so its failure is no error.
-bool OptionalPrecompile(const PrecompileItem& it) {
-    if (it.surface.empty()) return false;
-    for (const auto& d : it.defines) if (d.first == "CLUSTERED") return true;
-    return false;
+// Whether lit CLUSTERED takes this surface: a surface with many pictures leaves no room for the two light buffers (16
+// stages in all), and the renderer then draws it with the fixed light list (CustomFor), so that variant is not made.
+bool ClusteredTakes(const std::string& surface) {
+    std::string lit;
+    if (!EngineShaderSource("lit", lit, nullptr)) return false;
+    oshader::ProgramOptions o;
+    o.surface = surface;
+    o.defines = {{"CLUSTERED", 1.0f}};
+    return oshader::CompileProgram(lit, o).ok;
 }
 
 std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>& customShaders, std::vector<std::string>* errors) {
@@ -281,8 +284,10 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         if (EngineShaderSource(n, src, nullptr)) {
             list.push_back({"lit", src, none, std::string("lit + ") + n, n});
             list.push_back({"lit", src, skinned, std::string("lit + ") + n + " (SKINNED)", n});
-            list.push_back({"lit", src, clustered, std::string("lit + ") + n + " (CLUSTERED)", n});
-            list.push_back({"lit", src, clusteredSkinned, std::string("lit + ") + n + " (SKINNED, CLUSTERED)", n});
+            if (ClusteredTakes(src)) {
+                list.push_back({"lit", src, clustered, std::string("lit + ") + n + " (CLUSTERED)", n});
+                list.push_back({"lit", src, clusteredSkinned, std::string("lit + ") + n + " (SKINNED, CLUSTERED)", n});
+            }
         } else if (errors) errors->push_back(std::string("no engine surface '") + n + "'");
     }
     for (const std::string& file : customShaders) {
@@ -292,8 +297,10 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         ss << f.rdbuf();
         list.push_back({"lit", ss.str(), none, file, ""});
         list.push_back({"lit", ss.str(), skinned, file + " (SKINNED)", ""});
-        list.push_back({"lit", ss.str(), clustered, file + " (CLUSTERED)", ""});
-        list.push_back({"lit", ss.str(), clusteredSkinned, file + " (SKINNED, CLUSTERED)", ""});
+        if (ClusteredTakes(ss.str())) {
+            list.push_back({"lit", ss.str(), clustered, file + " (CLUSTERED)", ""});
+            list.push_back({"lit", ss.str(), clusteredSkinned, file + " (SKINNED, CLUSTERED)", ""});
+        }
     }
     return list;
 }
@@ -325,7 +332,7 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
             o.spirv = t == ShaderTarget::Spirv;
             const ProgramBinaries b = cache.Build(src, o, t, it.label);
             if (!b.ok) {
-                if (errors && !OptionalPrecompile(it)) errors->push_back(std::string(ShaderTargetName(t)) + ": " + it.label + ": " + b.error);
+                if (errors) errors->push_back(std::string(ShaderTargetName(t)) + ": " + it.label + ": " + b.error);
                 continue;
             }
             ++stored;

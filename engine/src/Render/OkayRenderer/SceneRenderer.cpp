@@ -1765,7 +1765,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     SceneAmbientColors(rs, amb, ambSky, ambGround);
     // The physical sky's tables (Sky.hpp), drawn again when the sun or the camera's height moved: in a device frame of their
     // own, before the environment bake (which draws that sky into its cube).
-    const bool physSky = m_skyOk && m_sky.UpdatePhysical(scene, m_screenSettings.sky, eye, m_quad);
+    // This frame's sky settings: the renderer's (the switches, OKAY_ATMOSPHERE / OKAY_CLOUDS) with the scene's own
+    // (Scene::RenderSettings skyAtmosphere, skySunStrength, skyGroundAlbedo; the editor's Sky panel).
+    m_skyFrame = m_screenSettings.sky;
+    m_skyFrame.atmosphere = m_skyFrame.atmosphere && rs.skyAtmosphere;
+    m_skyFrame.sunIlluminance = std::max(rs.skySunStrength, 0.0f);
+    m_skyFrame.model.groundAlbedo = Vec3{rs.skyGroundAlbedo.r, rs.skyGroundAlbedo.g, rs.skyGroundAlbedo.b};
+    const bool physSky = m_skyOk && m_sky.UpdatePhysical(scene, m_skyFrame, eye, m_quad);
     m_stats.atmosphere = physSky;
     const std::uint32_t bakesBefore = m_env.Bakes();
     const bool envOn = m_envOk && m_skyOk && m_env.Update(scene, ambSky, ambGround, m_sky, m_quad);
@@ -1919,7 +1925,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             cf.shadowTargetSize[1] = m_lightData.Height();
             m_lightData.Region(3, cf.shadowRegion[0], cf.shadowRegion[1], cf.shadowRegion[2], cf.shadowRegion[3]);
         }
-        m_stats.clouds = m_sky.DrawClouds(kSkyViewBase, scene, m_screenSettings.sky, cf, m_quad);
+        m_stats.clouds = m_sky.DrawClouds(kSkyViewBase, scene, m_skyFrame, cf, m_quad);
     }
     ViewDesc cv;
     cv.target = m_colorTarget;
@@ -2525,7 +2531,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             if (physSky && m_sky.Parts()) {
                 // The sun's colour through the atmosphere: the light's colour is taken as the overhead sun's, the air's
                 // transmittance for the sun's height now (over the overhead one's) reddens it towards the horizon.
-                const SkySettings& ss = m_screenSettings.sky;
+                const SkySettings& ss = m_skyFrame;
                 const float alt = std::max(eye.y * ss.metresPerUnit * 0.001f, 0.002f);
                 const Vec3 tNow = atmosphere::SunTransmittance(ss.model, alt, toSun);
                 const Vec3 tUp = atmosphere::SunTransmittance(ss.model, alt, Vec3{0, 1, 0});
@@ -2536,7 +2542,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         }
         if (physSky && m_sky.Parts()) {
             vi.atmosphere = &m_sky.Parts()->luts;
-            vi.sky = &m_screenSettings.sky;
+            vi.sky = &m_skyFrame;
         }
         if (cloudShadowOn && cloudRect) {   // the clouds' shadow on the fog's sunlight (the same map lit reads)
             vi.cloudShadow = lightDataTex;

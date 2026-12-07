@@ -394,6 +394,7 @@ private:
         struct PrevCorners { std::vector<float> world; std::uint64_t frame = 0; };   // a CPU-deformed mesh's corners (world)
         std::unordered_map<const GameObject*, PrevCorners> corners;
     };
+    SkySettings m_skyFrame;   // this frame's: ScreenSettings::sky with the scene's sky settings
     ViewState m_views[ScreenEffects::kViews];
     int m_viewSlot = 0;
     int PickViewSlot(const Mat4& vp, int w, int h);

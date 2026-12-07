@@ -57,7 +57,8 @@ struct SkySettings {
     bool atmosphere = true;
     bool clouds = true;
     AtmosphereModel model;
-    float sunIlluminance = 16.0f;          ///< the sun's brightness above the atmosphere (the sky's linear light scale)
+    float sunIlluminance = 16.0f;          ///< the sun's brightness above the atmosphere (the sky's linear light scale);
+                                           ///< the scene renderer sets it, and the ground albedo, from the scene each frame
     float metresPerUnit = 1.0f;            ///< world units to the atmosphere's metres (the camera's height, the clouds)
     float aerialScale = 1.0f;              ///< stretches distances for the aerial perspective in the volumetric fog
     float cloudBottom = 1.5f, cloudTop = 4.0f;   ///< the cloud layer, km above the ground

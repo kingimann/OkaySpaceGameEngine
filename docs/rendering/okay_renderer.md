@@ -896,7 +896,7 @@ sky mode is unchanged. The old renderers do not have it, so `check_backend.py` s
   profile (not the shape noise), so it is a little larger than the clouds' eroded edges. NoiseField gained a period (Perlin2/3,
   Worley3) so the noise textures tile.
 
-Views: the clouds' three passes run in views 68-70 (`PassOfView` "clouds"), before the colour view (now 71).
+Views: the clouds' three passes (shadow, march, resolve) run in views 68-70 (`PassOfView` "clouds"), before the colour view (now 71).
 
 Measured (Mesa llvmpipe under Xvfb, `okay_renderer_gl`, "the physical sky"; `okay_renderer` for the CPU maths):
 the CPU's transmittance straight up from the ground equals the hand-worked closed form (0.9359, 0.8635, 0.7587) to 2e-4
@@ -911,11 +911,39 @@ clouds 45-46 ms (the machine was shared and noisy); the sun moving every frame c
 nearly all of it the environment bake drawn again each frame, as before). Pictures (960 x 540, not in the repository):
 noon, sunset and cloudy, each with the atmosphere and the clouds on and off.
 
-Not done: never run on Direct3D / Vulkan / Metal; the clouds are not in the environment light or reflections (the flat
-layer stands in), are drawn behind every mesh (a distant mountain in front of a cloud is right, a cloud in front of a far
-mountain is not) and are not in the volumetric fog; the cloud shadow covers 8 km around the camera; no night sky from the
-atmosphere (the moon), the stars stay as they were; the atmosphere's settings are not in the editor yet (code and
-environment variables only).
+**Second round (2026-12-07):**
+
+- **Clouds in the environment light and reflections:** the environment bake draws the clouds into each cube face after the
+  sky (`clouds.okayshader` MODE 3: the same march for the texel's direction, 16 steps and 2 towards the sun, no history,
+  blended as light + background x transmittance), seen from the camera's height with the scene's drift. Switch:
+  `SkySettings::cloudsInEnvironment`. A mirror ball under a 0.7 cover: mean picture difference 5.6-6.0 with them in or left
+  out.
+- **Clouds inside the frame:** while the camera is below the layer, the resolved clouds are put on a dome at the layer's
+  base (MODE 4: a 64 x 16 grid of directions placed in the vertex program, its depth held inside the far plane) drawn after
+  the meshes with the depth test, so a mesh nearer than the clouds' base along a pixel's ray hides them and a farther one
+  (a mountain) is covered; the sky pass then leaves the clouds out. The base is used as the clouds' depth (their bottoms sit
+  there; a mountain inside the layer is a little wrong). Switch: `cloudsInFrame` (off: behind everything, as before). A
+  dark wall 10 km away seen from the ground: 2535 of its 3586 pixels covered, 0 with the switch off; a box 20 m away: 0 of
+  62 pixels changed.
+- **The fog under the clouds:** the froxel fog's sunlight is multiplied by the cloud shadow map (the light data picture's
+  region, a compute texture in the scatter pass). The fog's scattered light (its atlas, read back): 33.7 clear, 6.6 under
+  an overcast sky (the pinned clock below).
+- **Shadows from the cloud shapes:** the shadow map runs the march's density with the shape noise (16 steps). Cover 0.3 /
+  0.6 shades 0.207 / 0.425 of the ground (0.297 / 0.593 by coverage only, `cloudShadowShape` off).
+- **A settable clock:** `SkySettings::clockSeconds` >= 0 makes the sky's time and the clouds' drift a function of it alone
+  (real time otherwise). The tests pin it at 0, and every cloud number above is the same on every run (two runs compared).
+- **Editor:** the Sky panel (Procedural mode) has "Realistic Sky" (on/off), "Sun Strength" and "Ground Colour", with the
+  accurate terms in their tooltips (rule 19f), and tooltips on the cloud controls ("Cloud Scale" is now shown as "Cloud
+  Size"). They are scene settings (`Scene::RenderSettings::skyAtmosphere`, `skySunStrength`, `skyGroundAlbedo`), saved
+  as a `skyair` record only when they differ from the defaults; the renderer takes them each frame
+  (`OKAY_ATMOSPHERE=0` still turns the atmosphere off).
+- **Frame buffers:** bgfx frees a destroyed frame buffer only after the next frame, and an environment bake makes about 60
+  (one per cube face and level) of its 128; with a resized frame in the same frame the device ran out (the OpenGL test fell
+  back to software). The bake now ends with one empty frame.
+
+Not done: never run on Direct3D / Vulkan / Metal; the clouds are not in the volumetric fog as a medium (only their shadow
+is); the cloud shadow covers 8 km around the camera; from above or inside the layer the clouds stay behind every mesh; the
+environment's clouds do not drift between bakes; no night sky from the atmosphere (the moon), the stars stay as they were.
 
 ## Next: the plan after stage 3 (item 6)
 

@@ -2462,6 +2462,21 @@ int main() {
             rhitest::Bytes(r->RenderScene(s, vp, eye, 48, 32, black), 48, 32);
             CHECK(sc->LastStats().sky && !sc->LastStats().atmosphere && !sc->LastStats().clouds);
             sc->Screen().sky.atmosphere = true;
+            // The scene's own switch (the editor's Realistic Sky) does the same; its Sun Strength brightens the sky.
+            s.renderSettings.skyAtmosphere = false;
+            rhitest::Bytes(r->RenderScene(s, vp, eye, 48, 32, black), 48, 32);
+            CHECK(sc->LastStats().sky && !sc->LastStats().atmosphere);
+            s.renderSettings.skyAtmosphere = true;
+            s.renderSettings.cloudCover = 0.0f;
+            double bright[2] = {};
+            for (int k = 0; k < 2; ++k) {
+                s.renderSettings.skySunStrength = k == 0 ? 8.0f : 16.0f;
+                const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, 48, 32, black), 48, 32);
+                CHECK(sc->LastStats().atmosphere);
+                for (int i = 0; i < 48 * 32; ++i) bright[k] += Luma(px, (std::size_t)i * 4);
+            }
+            std::printf("  the sky's mean brightness: sun strength 8 %.1f, 16 %.1f\n", bright[0] / (48 * 32), bright[1] / (48 * 32));
+            CHECK(bright[1] > bright[0] * 1.1);
         }
         // Pictures (OKAY_TEST_SHOTS): noon, sunset and cloudy at 960 x 540, the atmosphere and the clouds each on and off.
         if (shots) {

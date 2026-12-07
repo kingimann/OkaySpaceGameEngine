@@ -1,0 +1,996 @@
+module engine.physics.collide
+import okay.math
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+import engine.physics.shape as sh
+
+// The physics core's narrow phase (engine/src/Physics/Core/Collide.cpp and Collide.hpp, okay::phys: GjkDistance,
+// EpaPenetration, Collide and ReduceContacts) in OkayScript, a comparative port (docs/status/okayscript_migration.md,
+// "Physics"; design note 90): the distance between two convex cores (GJK), the penetration of overlapping ones (EPA),
+// and the contact manifold of up to four points between two shapes (exact pairs for spheres and capsules, the
+// separating-axis test for two boxes, planes against anything, the rest by GJK or EPA and feature clipping). Every
+// function does the same float operations in the same order as the C++, so the results are bit for bit the same
+// (tests/okayscript_compare/interop/physics_collide_compare.cpp). Not here: a Mesh shape (MeshPair; shape.okay has no
+// mesh sources yet): Collide gives false for one, as the C++ does for a mesh shape without a source. The C++ stays the
+// engine's code; nothing in the engine calls this yet. Its C interface is collide_c.okay.
+//
+// Written from our own C++, itself written from: GJK with the Voronoi-region sub-simplex search (Gilbert, Johnson and
+// Keerthi 1988; van den Bergen 1999 for the stopping test); closest points on segments, triangles and tetrahedra
+// (C. Ericson, "Real-Time Collision Detection", 5.1 and 9.5); the expanding polytope algorithm (van den Bergen, GDC
+// 2001); the separating axis test for boxes (Ericson 4.4.1); clipping the incident feature against the reference face
+// (Sutherland-Hodgman, Ericson 8.3.4) and keeping the four points that span the largest area (D. Gregorius, GDC 2015).
+// No outside source. Our own code.
+
+// A point of the Minkowski difference A - B and the two support points it came from.
+public struct SPt {
+    public v3.Vec3 w
+    public v3.Vec3 a
+    public v3.Vec3 b
+}
+
+// okay::phys::DistanceResult (48 bytes).
+public struct DistanceResult {
+    public bool overlap
+    public float distance
+    public v3.Vec3 pA
+    public v3.Vec3 pB
+    public v3.Vec3 normal
+    public int iterations
+}
+
+// okay::phys::PenetrationResult (44 bytes).
+public struct PenetrationResult {
+    public bool ok
+    public v3.Vec3 normal
+    public float depth
+    public v3.Vec3 pA
+    public v3.Vec3 pB
+}
+
+// okay::phys::ContactPoint (40 bytes).
+public struct ContactPoint {
+    public v3.Vec3 pA
+    public v3.Vec3 pB
+    public float separation
+    public v3.Vec3 normal
+}
+
+// okay::phys::Manifold (180 bytes).
+public struct Manifold {
+    public v3.Vec3 normal
+    public int count
+    public ContactPoint[4] pts
+    public bool mixedNormals
+}
+
+// Up to 64 contact points (the C++'s ContactPoint pts[40], pool[64] and pts[32]).
+public struct Contacts {
+    public ContactPoint[64] c
+}
+
+// A GJK simplex: up to four points, their barycentric weights and the closest point v.
+struct Simplex {
+    internal SPt[4] s
+    internal int n
+    internal float[4] lam
+    internal v3.Vec3 v
+}
+
+function Z() -> v3.Vec3 { return pm.Zero() }
+function EmptyPoint() -> ContactPoint { return ContactPoint { pA = Z(), pB = Z(), separation = 0.0, normal = Z() } }
+public function EmptyManifold() -> Manifold {
+    ContactPoint e = EmptyPoint()
+    return Manifold { normal = Z(), count = 0, pts = [e, e, e, e], mixedNormals = false }
+}
+function EmptySimplex() -> Simplex {
+    SPt e = SPt { w = Z(), a = Z(), b = Z() }
+    return Simplex { s = [e, e, e, e], n = 0, lam = [0.0, 0.0, 0.0, 0.0], v = Z() }
+}
+
+// The Minkowski support along d.
+function Support(sh.Shape sa, pm.Xf xa, sh.Shape sb, pm.Xf xb, v3.Vec3 d) -> SPt {
+    v3.Vec3 a = pm.Apply(xa, sh.Support(sa, pm.InvRotate(xa.q, d)))
+    v3.Vec3 b = pm.Apply(xb, sh.Support(sb, pm.InvRotate(xb.q, -d)))
+    return SPt { w = a - b, a = a, b = b }
+}
+
+// Closest point to the origin on the simplex; reduces it to the smallest sub-simplex holding that point and sets the
+// weights. False when the origin is inside a tetrahedron.
+function ClosestOnSimplex(ref Simplex x) -> bool {
+    if (x.n == 1) {
+        x.lam[0] = 1.0
+        x.v = x.s[0].w
+        return true
+    }
+    if (x.n == 2) {
+        v3.Vec3 a = x.s[0].w
+        v3.Vec3 ab = x.s[1].w - a
+        float den = pm.LenSq(ab)
+        float t = if (den > 0.0) -pm.Dot(a, ab) / den else 0.0
+        if (t <= 0.0) {
+            x.n = 1
+            x.lam[0] = 1.0
+            x.v = a
+            return true
+        }
+        if (t >= 1.0) {
+            x.s[0] = x.s[1]
+            x.n = 1
+            x.lam[0] = 1.0
+            x.v = x.s[0].w
+            return true
+        }
+        x.lam[0] = 1.0 - t
+        x.lam[1] = t
+        x.v = a + ab * t
+        return true
+    }
+    if (x.n == 3) {
+        v3.Vec3 a = x.s[0].w
+        v3.Vec3 b = x.s[1].w
+        v3.Vec3 c = x.s[2].w
+        v3.Vec3 ab = b - a
+        v3.Vec3 ac = c - a
+        v3.Vec3 ap = -a
+        float d1 = pm.Dot(ab, ap)
+        float d2 = pm.Dot(ac, ap)
+        if (d1 <= 0.0 && d2 <= 0.0) {
+            x.n = 1
+            x.lam[0] = 1.0
+            x.v = a
+            return true
+        }
+        v3.Vec3 bp = -b
+        float d3 = pm.Dot(ab, bp)
+        float d4 = pm.Dot(ac, bp)
+        if (d3 >= 0.0 && d4 <= d3) {
+            x.s[0] = x.s[1]
+            x.n = 1
+            x.lam[0] = 1.0
+            x.v = b
+            return true
+        }
+        float vc = d1 * d4 - d3 * d2
+        if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+            float t = d1 / (d1 - d3)
+            x.n = 2
+            x.lam[0] = 1.0 - t
+            x.lam[1] = t
+            x.v = a + ab * t
+            return true
+        }
+        v3.Vec3 cp = -c
+        float d5 = pm.Dot(ab, cp)
+        float d6 = pm.Dot(ac, cp)
+        if (d6 >= 0.0 && d5 <= d6) {
+            x.s[0] = x.s[2]
+            x.n = 1
+            x.lam[0] = 1.0
+            x.v = c
+            return true
+        }
+        float vb = d5 * d2 - d1 * d6
+        if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+            float t = d2 / (d2 - d6)
+            x.s[1] = x.s[2]
+            x.n = 2
+            x.lam[0] = 1.0 - t
+            x.lam[1] = t
+            x.v = a + ac * t
+            return true
+        }
+        float va = d3 * d6 - d5 * d4
+        if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+            float t = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+            x.s[0] = x.s[1]
+            x.s[1] = x.s[2]
+            x.n = 2
+            x.lam[0] = 1.0 - t
+            x.lam[1] = t
+            x.v = b + (c - b) * t
+            return true
+        }
+        float den = va + vb + vc
+        if (!(math.Abs(den) > 0.0)) {
+            x.n = 1
+            x.lam[0] = 1.0
+            x.v = a
+            return true
+        }
+        float inv = 1.0 / den
+        float tv = vb * inv
+        float tw = vc * inv
+        x.lam[0] = 1.0 - tv - tw
+        x.lam[1] = tv
+        x.lam[2] = tw
+        x.v = a + ab * tv + ac * tw
+        return true
+    }
+    // tetrahedron: the origin is inside unless it is outside one of the four faces
+    int[16] faces = [0, 1, 2, 3, 0, 3, 1, 2, 0, 2, 3, 1, 1, 3, 2, 0]
+    bool anyOutside = false
+    float best = 1e30
+    Simplex bestS = EmptySimplex()
+    for f in 0..4 {
+        v3.Vec3 a = x.s[faces[f * 4]].w
+        v3.Vec3 b = x.s[faces[f * 4 + 1]].w
+        v3.Vec3 c = x.s[faces[f * 4 + 2]].w
+        v3.Vec3 d = x.s[faces[f * 4 + 3]].w
+        v3.Vec3 nrm = pm.Cross(b - a, c - a)
+        float sideO = pm.Dot(-a, nrm)
+        float sideD = pm.Dot(d - a, nrm)
+        bool flat = math.Abs(sideD) < 1e-12
+        if (!flat && sideO * sideD >= 0.0) { continue }   // origin on the same side as the fourth point
+        anyOutside = true
+        Simplex t = EmptySimplex()
+        t.s[0] = x.s[faces[f * 4]]
+        t.s[1] = x.s[faces[f * 4 + 1]]
+        t.s[2] = x.s[faces[f * 4 + 2]]
+        t.n = 3
+        ClosestOnSimplex(ref t)
+        float dd = pm.LenSq(t.v)
+        if (dd < best) {
+            best = dd
+            bestS = t
+        }
+    }
+    if (!anyOutside) { return false }
+    x.n = bestS.n
+    for i in 0..x.n {
+        x.s[i] = bestS.s[i]
+        x.lam[i] = bestS.lam[i]
+    }
+    x.v = bestS.v
+    return true
+}
+
+// The size the tolerances are measured against: the smaller shape, but never below what float rounding on the bigger
+// one allows.
+function TolScale(sh.Shape a, sh.Shape b) -> float {
+    float ra = sh.OuterRadius(a)
+    float rb = sh.OuterRadius(b)
+    float smaller = pm.MinF(ra, rb)
+    float big = pm.MaxF(ra, rb)
+    return pm.MaxF(pm.MaxF(smaller, 0.05 * big), 0.001)
+}
+
+// GJK (the C++ calls it with A at the origin); the final simplex is left in `x`.
+function Gjk(sh.Shape a, pm.Xf xa, sh.Shape b, pm.Xf xb, ref Simplex x) -> DistanceResult {
+    DistanceResult r = DistanceResult { overlap = false, distance = 0.0, pA = Z(), pB = Z(), normal = Z(), iterations = 0 }
+    x.n = 1
+    v3.Vec3 d = xa.p - xb.p
+    if (pm.LenSq(d) < 1e-12) { d = pm.V(1.0, 0.0, 0.0) }
+    x.s[0] = Support(a, xa, b, xb, -d)
+    x.lam[0] = 1.0
+    x.lam[1] = 0.0
+    x.lam[2] = 0.0
+    x.lam[3] = 0.0
+    x.v = x.s[0].w
+    float prev = 1e30
+    float scale = TolScale(a, b)
+    float tolSq = (0.000001 * scale) * (0.000001 * scale)
+    for it in 0..64 {
+        r.iterations = it + 1
+        if (!ClosestOnSimplex(ref x)) {
+            r.overlap = true
+            break
+        }
+        float vv = pm.LenSq(x.v)
+        if (vv <= tolSq) {
+            r.overlap = true
+            break
+        }
+        if (vv >= prev) { break }   // no progress (rounding)
+        prev = vv
+        SPt w = Support(a, xa, b, xb, -x.v)
+        if (vv - pm.Dot(x.v, w.w) <= 0.000001 * vv) { break }   // converged
+        bool dup = false
+        for i in 0..x.n {
+            if (pm.LenSq(x.s[i].w - w.w) < 1e-14 * scale * scale) { dup = true }
+        }
+        if (dup) { break }
+        x.s[x.n] = w
+        x.n += 1
+        x.lam[x.n - 1] = 0.0
+    }
+    if (!r.overlap) {
+        v3.Vec3 pa = Z()
+        v3.Vec3 pb = Z()
+        for i in 0..x.n {
+            pa += x.s[i].a * x.lam[i]
+            pb += x.s[i].b * x.lam[i]
+        }
+        r.pA = pa
+        r.pB = pb
+        r.distance = math.Sqrt(pm.LenSq(x.v))
+        r.normal = pm.NormalizeOr(pb - pa, pm.NormalizeOr(xb.p - xa.p, pm.V(0.0, 1.0, 0.0)))
+    }
+    return r
+}
+
+// The distance between the cores of two shapes (GJK in a frame where A is at the origin).
+public function GjkDistance(sh.Shape a, pm.Xf xa, sh.Shape b, pm.Xf xb) -> DistanceResult {
+    pm.Xf la = pm.Xf { p = Z(), q = xa.q }
+    pm.Xf lb = pm.Xf { p = xb.p - xa.p, q = xb.q }
+    Simplex x = EmptySimplex()
+    DistanceResult r = Gjk(a, la, b, lb, ref x)
+    r.pA += xa.p
+    r.pB += xa.p
+    return r
+}
+
+// The closest points between segments p1-q1 and p2-q2 (Ericson 5.1.9).
+function ClosestSegSeg(v3.Vec3 p1, v3.Vec3 q1, v3.Vec3 p2, v3.Vec3 q2, ref v3.Vec3 c1, ref v3.Vec3 c2) {
+    v3.Vec3 d1 = q1 - p1
+    v3.Vec3 d2 = q2 - p2
+    v3.Vec3 r = p1 - p2
+    float a = pm.Dot(d1, d1)
+    float e = pm.Dot(d2, d2)
+    float f = pm.Dot(d2, r)
+    float s = 0.0
+    float t = 0.0
+    if (a <= 1e-12 && e <= 1e-12) {
+        c1 = p1
+        c2 = p2
+        return
+    }
+    if (a <= 1e-12) {
+        t = Clamp01(f / e)
+    } else {
+        float c = pm.Dot(d1, r)
+        if (e <= 1e-12) {
+            s = Clamp01(-c / a)
+        } else {
+            float b = pm.Dot(d1, d2)
+            float den = a * e - b * b
+            s = if (den > 1e-12) Clamp01((b * f - c * e) / den) else 0.0
+            t = (b * s + f) / e
+            if (t < 0.0) {
+                t = 0.0
+                s = Clamp01(-c / a)
+            } else if (t > 1.0) {
+                t = 1.0
+                s = Clamp01((b - c) / a)
+            }
+        }
+    }
+    c1 = p1 + d1 * s
+    c2 = p2 + d2 * t
+}
+// std::min(std::max(v, 0.0f), 1.0f)
+function Clamp01(float v) -> float { return pm.MinF(pm.MaxF(v, 0.0), 1.0) }
+
+function IsRound(sh.Shape s) -> bool { return s.kind == sh.SPHERE || s.kind == sh.CAPSULE }
+
+function CoreSegment(sh.Shape s, pm.Xf x, ref v3.Vec3 p, ref v3.Vec3 q) {
+    if (s.kind == sh.CAPSULE) {
+        p = pm.Apply(x, pm.V(0.0, -s.halfHeight, 0.0))
+        q = pm.Apply(x, pm.V(0.0, s.halfHeight, 0.0))
+    } else {
+        p = x.p
+        q = x.p
+    }
+}
+
+// Clip a polygon (count >= 3, closed), a segment (2) or a point (1) to the half-space dot(n, x) <= d.
+function ClipToPlane(ref sh.Points pin, int count, v3.Vec3 n, float d, ref sh.Points out) -> int {
+    int m = 0
+    if (count == 1) {
+        if (pm.Dot(n, pin.p[0]) <= d) {
+            out.p[m] = pin.p[0]
+            m += 1
+        }
+        return m
+    }
+    if (count == 2) {
+        float da = pm.Dot(n, pin.p[0]) - d
+        float db = pm.Dot(n, pin.p[1]) - d
+        if (da <= 0.0) {
+            out.p[m] = pin.p[0]
+            m += 1
+        }
+        if ((da < 0.0) != (db < 0.0) && da != db) {
+            out.p[m] = pin.p[0] + (pin.p[1] - pin.p[0]) * (da / (da - db))
+            m += 1
+        }
+        if (db <= 0.0) {
+            out.p[m] = pin.p[1]
+            m += 1
+        }
+        return if (m < 2) m else 2
+    }
+    for i in 0..count {
+        v3.Vec3 p = pin.p[i]
+        v3.Vec3 q = pin.p[(i + 1) % count]
+        float dp = pm.Dot(n, p) - d
+        float dq = pm.Dot(n, q) - d
+        if (dp <= 0.0) {
+            out.p[m] = p
+            m += 1
+        }
+        if ((dp < 0.0) != (dq < 0.0) && dp != dq && m < 32) {
+            out.p[m] = p + (q - p) * (dp / (dp - dq))
+            m += 1
+        }
+        if (m >= 32) { break }
+    }
+    return m
+}
+
+// The face, edge or point of `s` facing world direction `dir`, in world space.
+function WorldFeature(sh.Shape s, pm.Xf x, v3.Vec3 dir, ref sh.Points out, ref v3.Vec3 normal) -> int {
+    v3.Vec3 ln = Z()
+    int n = sh.SupportFeature(s, pm.InvRotate(x.q, dir), ref out, ref ln)
+    for i in 0..n { out.p[i] = pm.Apply(x, out.p[i]) }
+    normal = pm.Rotate(x.q, ln)
+    return n
+}
+
+function Single(ref Manifold m, v3.Vec3 n, v3.Vec3 pA, v3.Vec3 pB) {
+    m.normal = n
+    m.count = 1
+    m.pts[0].pA = pA
+    m.pts[0].pB = pB
+    m.pts[0].separation = pm.Dot(pB - pA, n)
+}
+
+// The manifold from the normal n (A to B) and one witness pair, by clipping the features facing each other.
+function BuildManifold(sh.Shape a, pm.Xf xa, sh.Shape b, pm.Xf xb, v3.Vec3 n, v3.Vec3 wA, v3.Vec3 wB, float speculative,
+                       ref Manifold m) {
+    float rA = sh.CoreRadius(a)
+    float rB = sh.CoreRadius(b)
+    sh.Points fa = sh.Points()
+    sh.Points fb = sh.Points()
+    v3.Vec3 na = Z()
+    v3.Vec3 nb = Z()
+    int ca = WorldFeature(a, xa, n, ref fa, ref na)
+    int cb = WorldFeature(b, xb, -n, ref fb, ref nb)
+    float alignA = if (ca >= 3) pm.Dot(na, n) else -1.0
+    float alignB = if (cb >= 3) pm.Dot(nb, -n) else -1.0
+    m.count = 0
+    if (alignA > 0.95 || alignB > 0.95) {
+        bool refIsA = alignA >= alignB
+        int rc = if (refIsA) ca else cb
+        v3.Vec3 refN = if (refIsA) na else nb   // outward normal of the reference face
+        int ic = if (refIsA) cb else ca
+        sh.Points ref0 = if (refIsA) fa else fb
+        sh.Points cur = if (refIsA) fb else fa   // the incident feature, clipped in turn into nxt and back
+        sh.Points nxt = sh.Points()
+        int cnt = ic
+        for (int i = 0; i < rc && cnt > 0; i++) {
+            v3.Vec3 e = ref0.p[(i + 1) % rc] - ref0.p[i]
+            v3.Vec3 sn = pm.NormalizeOr(pm.Cross(e, refN), Z())   // side plane, outward
+            if (pm.LenSq(sn) == 0.0) { continue }
+            cnt = ClipToPlane(ref cur, cnt, sn, pm.Dot(sn, ref0.p[i]), ref nxt)
+            sh.Points t = cur
+            cur = nxt
+            nxt = t
+        }
+        v3.Vec3 nAB = if (refIsA) refN else -refN
+        float refD = pm.Dot(refN, ref0.p[0])
+        Contacts pts = Contacts()
+        int k = 0
+        for (int i = 0; i < cnt && k < 40; i++) {
+            v3.Vec3 q = cur.p[i]
+            float dist = pm.Dot(refN, q) - refD   // incident core point above the reference face
+            v3.Vec3 onRef = q - refN * dist
+            ContactPoint cp = EmptyPoint()
+            if (refIsA) {
+                cp.pA = onRef + nAB * rA
+                cp.pB = q - nAB * rB
+            } else {
+                cp.pB = onRef - nAB * rB
+                cp.pA = q + nAB * rA
+            }
+            cp.separation = pm.Dot(cp.pB - cp.pA, nAB)
+            if (cp.separation <= speculative) {
+                pts.c[k] = cp
+                k += 1
+            }
+        }
+        if (k > 0) {
+            k = ReduceContacts(ref pts, k, nAB)
+            m.normal = nAB
+            m.count = k
+            for i in 0..k { m.pts[i] = pts.c[i] }
+            return
+        }
+    }
+    if (ca == 2 && cb == 2) {
+        v3.Vec3 da = pm.Normalize(fa.p[1] - fa.p[0])
+        v3.Vec3 db = pm.Normalize(fb.p[1] - fb.p[0])
+        if (math.Abs(pm.Dot(da, db)) > 0.995) {   // parallel edges: up to two points where they overlap
+            float l = pm.Dot(fa.p[1] - fa.p[0], da)
+            ContactPoint[2] pts = [EmptyPoint(), EmptyPoint()]
+            int k = 0
+            sh.Points seg = sh.Points()
+            sh.Points tmp = sh.Points()
+            seg.p[0] = fb.p[0]
+            seg.p[1] = fb.p[1]
+            int c = ClipToPlane(ref seg, 2, -da, -pm.Dot(da, fa.p[0]), ref tmp)
+            c = ClipToPlane(ref tmp, c, da, pm.Dot(da, fa.p[0]) + l, ref seg)
+            for i in 0..c {
+                v3.Vec3 q = seg.p[i]
+                v3.Vec3 onA = fa.p[0] + da * pm.MinF(pm.MaxF(pm.Dot(q - fa.p[0], da), 0.0), l)
+                ContactPoint cp = EmptyPoint()
+                cp.pA = onA + n * rA
+                cp.pB = q - n * rB
+                cp.separation = pm.Dot(cp.pB - cp.pA, n)
+                if (cp.separation <= speculative) {
+                    pts[k] = cp
+                    k += 1
+                }
+            }
+            if (k > 0) {
+                m.normal = n
+                m.count = k
+                for i in 0..k { m.pts[i] = pts[i] }
+                return
+            }
+        }
+    }
+    Single(ref m, n, wA + n * rA, wB - n * rB)
+}
+
+// Exact contact between two round shapes (sphere and capsule cores are a point or a segment).
+function RoundPair(sh.Shape a, pm.Xf xa, sh.Shape b, pm.Xf xb, float speculative, ref Manifold m) -> bool {
+    v3.Vec3 p1 = Z()
+    v3.Vec3 q1 = Z()
+    v3.Vec3 p2 = Z()
+    v3.Vec3 q2 = Z()
+    CoreSegment(a, xa, ref p1, ref q1)
+    CoreSegment(b, xb, ref p2, ref q2)
+    v3.Vec3 c1 = Z()
+    v3.Vec3 c2 = Z()
+    ClosestSegSeg(p1, q1, p2, q2, ref c1, ref c2)
+    float rA = a.radius
+    float rB = b.radius
+    float dist = pm.Len(c2 - c1)
+    if (dist - rA - rB > speculative) { return false }
+    v3.Vec3 n = Z()
+    if (dist > 0.000001) {
+        n = (c2 - c1) * (1.0 / dist)
+    } else {   // the cores cross: push apart across both segments
+        n = pm.NormalizeOr(pm.Cross(q1 - p1, q2 - p2), Z())
+        if (pm.LenSq(n) == 0.0) { n = pm.NormalizeOr(xb.p - xa.p, pm.V(0.0, 1.0, 0.0)) }
+        if (pm.Dot(n, xb.p - xa.p) < 0.0) { n = -n }
+    }
+    m.count = 0
+    if (a.kind == sh.CAPSULE && b.kind == sh.CAPSULE) {
+        v3.Vec3 da = pm.Normalize(q1 - p1)
+        v3.Vec3 db = pm.Normalize(q2 - p2)
+        if (math.Abs(pm.Dot(da, db)) > 0.995) {   // side by side: two points
+            float l = pm.Dot(q1 - p1, da)
+            sh.Points seg = sh.Points()
+            sh.Points tmp = sh.Points()
+            seg.p[0] = p2
+            seg.p[1] = q2
+            int c = ClipToPlane(ref seg, 2, -da, -pm.Dot(da, p1), ref tmp)
+            c = ClipToPlane(ref tmp, c, da, pm.Dot(da, p1) + l, ref seg)
+            if (c == 2) {
+                for i in 0..2 {
+                    v3.Vec3 q = seg.p[i]
+                    v3.Vec3 onA = p1 + da * pm.MinF(pm.MaxF(pm.Dot(q - p1, da), 0.0), l)
+                    v3.Vec3 nn = pm.NormalizeOr(q - onA, n)
+                    m.pts[i].pA = onA + nn * rA
+                    m.pts[i].pB = q - nn * rB
+                    m.pts[i].separation = pm.Dot(m.pts[i].pB - m.pts[i].pA, n)
+                }
+                m.normal = n
+                m.count = 2
+                return true
+            }
+        }
+    }
+    Single(ref m, n, c1 + n * rA, c2 - n * rB)
+    return true
+}
+
+// The separating-axis search of BoxBox: the best face axis and the best edge axis so far.
+struct Sat {
+    internal float bestFace
+    internal float bestEdge
+    internal v3.Vec3 nFace
+    internal v3.Vec3 nEdge
+    internal int edgeI
+    internal int edgeJ
+}
+
+// One axis of BoxBox; false when it separates the boxes by more than `speculative`.
+function TestAxis(ref Sat st, v3.Vec3 axisIn, bool face, int ei, int ej, v3.Vec3[3] ua, v3.Vec3[3] ub, v3.Vec3 ha,
+                  v3.Vec3 hb, v3.Vec3 T, float speculative) -> bool {
+    float l = pm.Len(axisIn)
+    if (l < 0.00001) { return true }   // parallel edges: covered by the face axes
+    v3.Vec3 L = axisIn * (1.0 / l)
+    float ra = ha.x * math.Abs(pm.Dot(ua[0], L)) + ha.y * math.Abs(pm.Dot(ua[1], L)) + ha.z * math.Abs(pm.Dot(ua[2], L))
+    float rb = hb.x * math.Abs(pm.Dot(ub[0], L)) + hb.y * math.Abs(pm.Dot(ub[1], L)) + hb.z * math.Abs(pm.Dot(ub[2], L))
+    float tl = pm.Dot(T, L)
+    float sep = math.Abs(tl) - (ra + rb)
+    if (sep > speculative) { return false }
+    v3.Vec3 n = if (tl < 0.0) -L else L
+    if (face) {
+        if (sep > st.bestFace) {
+            st.bestFace = sep
+            st.nFace = n
+        }
+    } else if (sep > st.bestEdge) {
+        st.bestEdge = sep
+        st.nEdge = n
+        st.edgeI = ei
+        st.edgeJ = ej
+    }
+    return true
+}
+
+// Box against box by the separating axis test (the 3 + 3 face normals and the 9 edge-pair cross products).
+function BoxBox(sh.Shape a, pm.Xf xa, sh.Shape b, pm.Xf xb, float speculative, ref Manifold m) -> bool {
+    pm.M33 Ra = pm.FromQ(xa.q)
+    pm.M33 Rb = pm.FromQ(xb.q)
+    v3.Vec3[3] ua = [pm.Col(Ra, 0), pm.Col(Ra, 1), pm.Col(Ra, 2)]
+    v3.Vec3[3] ub = [pm.Col(Rb, 0), pm.Col(Rb, 1), pm.Col(Rb, 2)]
+    v3.Vec3 ha = a.halfExtents
+    v3.Vec3 hb = b.halfExtents
+    v3.Vec3 T = xb.p - xa.p
+    Sat st = Sat { bestFace = -1e30, bestEdge = -1e30, nFace = Z(), nEdge = Z(), edgeI = -1, edgeJ = -1 }
+    for i in 0..3 {
+        if (!TestAxis(ref st, ua[i], true, -1, -1, ua, ub, ha, hb, T, speculative)) { return false }
+    }
+    for i in 0..3 {
+        if (!TestAxis(ref st, ub[i], true, -1, -1, ua, ub, ha, hb, T, speculative)) { return false }
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            if (!TestAxis(ref st, pm.Cross(ua[i], ub[j]), false, i, j, ua, ub, ha, hb, T, speculative)) { return false }
+        }
+    }
+    float faceTol = 0.005 + 0.02 * pm.MinF(pm.MinF(pm.MinF(pm.MinF(pm.MinF(ha.x, ha.y), ha.z), hb.x), hb.y), hb.z)
+    if (st.edgeI >= 0 && st.bestEdge > st.bestFace + faceTol) {
+        // edge against edge: the two edges that face each other along n, and their closest points
+        v3.Vec3 n = st.nEdge
+        v3.Vec3 pa = xa.p
+        v3.Vec3 pb = xb.p
+        for k in 0..3 {
+            if (k != st.edgeI) { pa += ua[k] * (if (pm.Dot(ua[k], n) > 0.0) pm.Get(ha, k) else -pm.Get(ha, k)) }
+            if (k != st.edgeJ) { pb += ub[k] * (if (pm.Dot(ub[k], n) < 0.0) pm.Get(hb, k) else -pm.Get(hb, k)) }
+        }
+        v3.Vec3 c1 = Z()
+        v3.Vec3 c2 = Z()
+        v3.Vec3 ea = ua[st.edgeI] * pm.Get(ha, st.edgeI)
+        v3.Vec3 eb = ub[st.edgeJ] * pm.Get(hb, st.edgeJ)
+        ClosestSegSeg(pa - ea, pa + ea, pb - eb, pb + eb, ref c1, ref c2)
+        m.normal = n
+        m.count = 1
+        m.pts[0].pA = c1
+        m.pts[0].pB = c2
+        m.pts[0].separation = pm.Dot(c2 - c1, n)
+        return m.pts[0].separation <= speculative
+    }
+    v3.Vec3 n = st.nFace
+    BuildManifold(a, xa, b, xb, n, pm.Apply(xa, sh.Support(a, pm.InvRotate(xa.q, n))),
+                  pm.Apply(xb, sh.Support(b, pm.InvRotate(xb.q, -n))), speculative, ref m)
+    return m.count > 0
+}
+
+// A plane (A) against any convex shape (B).
+function PlanePair(sh.Shape plane, pm.Xf xp, sh.Shape b, pm.Xf xb, float speculative, ref Manifold m) -> bool {
+    v3.Vec3 n = pm.Rotate(xp.q, plane.planeNormal)
+    float off = plane.planeOffset + pm.Dot(n, xp.p)
+    sh.Points f = sh.Points()
+    v3.Vec3 fn = Z()
+    int c = WorldFeature(b, xb, -n, ref f, ref fn)
+    float rB = sh.CoreRadius(b)
+    Contacts pts = Contacts()
+    int k = 0
+    for i in 0..c {
+        ContactPoint cp = EmptyPoint()
+        cp.pB = f.p[i] - n * rB
+        float h = pm.Dot(n, cp.pB) - off
+        cp.pA = cp.pB - n * h
+        cp.separation = h
+        if (h <= speculative) {
+            pts.c[k] = cp
+            k += 1
+        }
+    }
+    if (k == 0) { return false }
+    k = ReduceContacts(ref pts, k, n)
+    m.normal = n
+    m.count = k
+    for i in 0..k { m.pts[i] = pts.c[i] }
+    return true
+}
+
+function Flip(ref Manifold m) {
+    m.normal = -m.normal
+    for i in 0..m.count {
+        v3.Vec3 t = m.pts[i].pA
+        m.pts[i].pA = m.pts[i].pB
+        m.pts[i].pB = t
+        m.pts[i].normal = -m.pts[i].normal
+    }
+}
+
+struct EpaFace {
+    internal int i
+    internal int j
+    internal int k
+    internal v3.Vec3 n
+    internal float d
+    internal bool alive
+}
+
+function MakeEpaFace(List<SPt> verts, int i, int j, int k, ref EpaFace f) -> bool {
+    v3.Vec3 wi = verts[i as unsigned long].w
+    v3.Vec3 nn = pm.Cross(verts[j as unsigned long].w - wi, verts[k as unsigned long].w - wi)
+    float l = pm.Len(nn)
+    if (!(l > 0.00000000000000000001)) { return false }
+    nn *= 1.0 / l
+    f = EpaFace { i = i, j = j, k = k, n = nn, d = pm.Dot(nn, wi), alive = true }
+    return true
+}
+
+function AddIfNew(ref List<SPt> verts, SPt p, float eps) -> bool {
+    for (unsigned long i = 0; i < verts.Length(); i++) {
+        if (pm.LenSq(verts[i].w - p.w) < eps * eps) { return false }
+    }
+    verts.Push(p)
+    return true
+}
+
+// Penetration of overlapping cores (EPA), in a frame where A is at the origin.
+public function EpaPenetration(sh.Shape a, pm.Xf xaIn, sh.Shape b, pm.Xf xbIn) -> PenetrationResult {
+    PenetrationResult res = PenetrationResult { ok = false, normal = Z(), depth = 0.0, pA = Z(), pB = Z() }
+    pm.Xf xa = pm.Xf { p = Z(), q = xaIn.q }
+    pm.Xf xb = pm.Xf { p = xbIn.p - xaIn.p, q = xbIn.q }
+    Simplex simplex = EmptySimplex()
+    DistanceResult g = Gjk(a, xa, b, xb, ref simplex)
+    if (!g.overlap) { return res }
+    float scale = TolScale(a, b)
+    float eps = 0.00001 * scale
+
+    List<SPt> verts = List<SPt>()
+    for i in 0..simplex.n { verts.Push(simplex.s[i]) }
+    // grow the GJK simplex into a tetrahedron around the origin
+    if (verts.Length() == 1) {
+        v3.Vec3[6] axes = [pm.V(1.0, 0.0, 0.0), pm.V(-1.0, 0.0, 0.0), pm.V(0.0, 1.0, 0.0), pm.V(0.0, -1.0, 0.0),
+                           pm.V(0.0, 0.0, 1.0), pm.V(0.0, 0.0, -1.0)]
+        for i in 0..6 {
+            if (AddIfNew(ref verts, Support(a, xa, b, xb, axes[i]), eps)) { break }
+        }
+    }
+    if (verts.Length() == 2) {
+        v3.Vec3 l = verts[1].w - verts[0].w
+        v3.Vec3 t1 = Z()
+        v3.Vec3 t2 = Z()
+        pm.Basis(pm.NormalizeOr(l, pm.V(1.0, 0.0, 0.0)), ref t1, ref t2)
+        v3.Vec3[4] dirs = [t1, -t1, t2, -t2]
+        for i in 0..4 {
+            SPt p = Support(a, xa, b, xb, dirs[i])
+            v3.Vec3 r = p.w - verts[0].w
+            if (pm.LenSq(pm.Cross(r, l)) > eps * eps * pm.LenSq(l)) {
+                verts.Push(p)
+                break
+            }
+        }
+    }
+    if (verts.Length() == 3) {
+        v3.Vec3 nn = pm.Cross(verts[1].w - verts[0].w, verts[2].w - verts[0].w)
+        SPt p = Support(a, xa, b, xb, nn)
+        if (math.Abs(pm.Dot(p.w - verts[0].w, nn)) < eps * pm.Len(nn)) { p = Support(a, xa, b, xb, -nn) }
+        if (math.Abs(pm.Dot(p.w - verts[0].w, nn)) >= eps * pm.Len(nn)) { verts.Push(p) }
+    }
+    if (verts.Length() < 4) { return res }
+
+    List<EpaFace> faces = List<EpaFace>()
+    List<int> corners = List<int>()   // three per face, in step with `faces` (HorizonEdges reads them)
+    v3.Vec3 inner = (verts[0].w + verts[1].w + verts[2].w + verts[3].w) * 0.25
+    int[12] tf = [0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]
+    for t in 0..4 {
+        EpaFace f = EpaFace { i = 0, j = 0, k = 0, n = Z(), d = 0.0, alive = false }
+        if (!MakeEpaFace(verts, tf[t * 3], tf[t * 3 + 1], tf[t * 3 + 2], ref f)) { return res }
+        if (pm.Dot(f.n, inner) > f.d) {
+            if (!MakeEpaFace(verts, tf[t * 3], tf[t * 3 + 2], tf[t * 3 + 1], ref f)) { return res }
+        }
+        corners.Push(f.i)
+        corners.Push(f.j)
+        corners.Push(f.k)
+        faces.Push(f)
+    }
+    EpaFace best = EpaFace { i = 0, j = 0, k = 0, n = Z(), d = 0.0, alive = false }
+    List<int> horizon = List<int>()
+    List<int> vis = List<int>()
+    List<EpaFace> fresh = List<EpaFace>()
+    for it in 0..64 {
+        int bi = -1
+        float bd = 1e30
+        for (unsigned long i = 0; i < faces.Length(); i++) {
+            if (faces[i].alive && faces[i].d < bd) {
+                bd = faces[i].d
+                bi = i as int
+            }
+        }
+        if (bi < 0) { break }
+        best = faces[bi as unsigned long]
+        SPt p = Support(a, xa, b, xb, best.n)
+        float gain = pm.Dot(p.w, best.n) - best.d
+        if (gain < eps) { break }
+        bool dup = false
+        for (unsigned long i = 0; i < verts.Length(); i++) {
+            if (pm.LenSq(verts[i].w - p.w) < eps * eps) {
+                dup = true
+                break
+            }
+        }
+        if (dup) { break }
+        verts.Push(p)
+        int pi = (verts.Length() - 1) as int
+        // faces the new point sees (the face being expanded always counts); a small tolerance keeps nearly coplanar
+        // neighbours out, so the horizon stays one clean loop
+        vis.Clear()
+        for (unsigned long i = 0; i < faces.Length(); i++) {
+            if (faces[i].alive && ((i as int) == bi || pm.Dot(faces[i].n, p.w) - faces[i].d > eps * 0.1)) { vis.Push(i as int) }
+        }
+        sh.HorizonEdges(vis, corners, ref horizon)
+        // the new faces must all keep the origin inside; if rounding broke that, stop with what we have
+        fresh.Clear()
+        bool broken = horizon.Length() < 6
+        for (unsigned long h = 0; h + 1 < horizon.Length(); h += 2) {
+            EpaFace f = EpaFace { i = 0, j = 0, k = 0, n = Z(), d = 0.0, alive = false }
+            if (!MakeEpaFace(verts, horizon[h], horizon[h + 1], pi, ref f)) { continue }
+            if (f.d < -eps) { broken = true }
+            fresh.Push(f)
+        }
+        if (broken || fresh.Length() == 0) { break }
+        for (unsigned long v = 0; v < vis.Length(); v++) { faces[vis[v] as unsigned long].alive = false }
+        for (unsigned long i = 0; i < fresh.Length(); i++) {
+            corners.Push(fresh[i].i)
+            corners.Push(fresh[i].j)
+            corners.Push(fresh[i].k)
+            faces.Push(fresh[i])
+        }
+        if (faces.Length() > 512) { break }
+    }
+    // the origin projected on the best face, in barycentric coordinates of its three points
+    SPt A = verts[best.i as unsigned long]
+    SPt B = verts[best.j as unsigned long]
+    SPt C = verts[best.k as unsigned long]
+    v3.Vec3 p = best.n * best.d
+    v3.Vec3 v0 = B.w - A.w
+    v3.Vec3 v1 = C.w - A.w
+    v3.Vec3 v2 = p - A.w
+    float d00 = pm.Dot(v0, v0)
+    float d01 = pm.Dot(v0, v1)
+    float d11 = pm.Dot(v1, v1)
+    float d20 = pm.Dot(v2, v0)
+    float d21 = pm.Dot(v2, v1)
+    float den = d00 * d11 - d01 * d01
+    float u = 1.0 / 3.0
+    float v = 1.0 / 3.0
+    if (math.Abs(den) > 1e-20) {
+        u = (d11 * d20 - d01 * d21) / den
+        v = (d00 * d21 - d01 * d20) / den
+    }
+    float w0 = 1.0 - u - v
+    res.ok = true
+    res.normal = best.n
+    res.depth = pm.MaxF(best.d, 0.0)
+    res.pA = A.a * w0 + B.a * u + C.a * v + xaIn.p
+    res.pB = A.b * w0 + B.b * u + C.b * v + xaIn.p
+    return res
+}
+
+function Pos(ContactPoint p) -> v3.Vec3 { return (p.pA + p.pB) * 0.5 }
+
+// Reduce contact points to at most four: the deepest, then the ones that span the largest area.
+public function ReduceContacts(ref Contacts pts, int count, v3.Vec3 n) -> int {
+    if (count <= 4) { return count }
+    int i0 = 0
+    for i in 1..count {
+        if (pts.c[i].separation < pts.c[i0].separation) { i0 = i }
+    }
+    v3.Vec3 p0 = Pos(pts.c[i0])
+    int i1 = -1
+    float best = -1.0
+    for i in 0..count {
+        if (i == i0) { continue }
+        float d = pm.LenSq(Pos(pts.c[i]) - p0)
+        if (d > best) {
+            best = d
+            i1 = i
+        }
+    }
+    v3.Vec3 p1 = Pos(pts.c[i1])
+    int i2 = -1
+    best = -1.0
+    float sign = 1.0
+    for i in 0..count {
+        if (i == i0 || i == i1) { continue }
+        float x = pm.Dot(pm.Cross(p1 - p0, Pos(pts.c[i]) - p0), n)
+        if (math.Abs(x) > best) {
+            best = math.Abs(x)
+            i2 = i
+            sign = if (x < 0.0) -1.0 else 1.0
+        }
+    }
+    int i3 = -1
+    best = 0.0
+    int[3] tri = [i0, i1, i2]
+    for i in 0..count {
+        if (i == i0 || i == i1 || i == i2) { continue }
+        for e in 0..3 {   // area of the triangle this point adds outside each edge
+            v3.Vec3 p = Pos(pts.c[tri[e]])
+            v3.Vec3 q = Pos(pts.c[tri[(e + 1) % 3]])
+            float x = -sign * pm.Dot(pm.Cross(q - p, Pos(pts.c[i]) - p), n)
+            if (x > best) {
+                best = x
+                i3 = i
+            }
+        }
+    }
+    ContactPoint[4] keep = [pts.c[i0], pts.c[i1], EmptyPoint(), EmptyPoint()]
+    int k = 2
+    if (i2 >= 0) {
+        keep[k] = pts.c[i2]
+        k += 1
+    }
+    if (i3 >= 0) {
+        keep[k] = pts.c[i3]
+        k += 1
+    }
+    for i in 0..k { pts.c[i] = keep[i] }
+    return k
+}
+
+function CollideConvex(sh.Shape a, pm.Xf xa, sh.Shape b, pm.Xf xb, float speculative, ref Manifold m) -> bool {
+    m.count = 0
+    if (a.kind == sh.PLANE && b.kind == sh.PLANE) { return false }
+    if (b.kind == sh.PLANE) {
+        if (!PlanePair(b, xb, a, xa, speculative, ref m)) { return false }
+        Flip(ref m)
+        return true
+    }
+    if (a.kind == sh.PLANE) { return PlanePair(a, xa, b, xb, speculative, ref m) }
+    if (IsRound(a) && IsRound(b)) { return RoundPair(a, xa, b, xb, speculative, ref m) }
+    if (a.kind == sh.BOX && b.kind == sh.BOX) { return BoxBox(a, xa, b, xb, speculative, ref m) }
+
+    float rA = sh.CoreRadius(a)
+    float rB = sh.CoreRadius(b)
+    DistanceResult d = GjkDistance(a, xa, b, xb)
+    if (!d.overlap) {
+        if (d.distance - rA - rB > speculative) { return false }
+        BuildManifold(a, xa, b, xb, d.normal, d.pA, d.pB, speculative, ref m)
+        return m.count > 0
+    }
+    PenetrationResult p = EpaPenetration(a, xa, b, xb)
+    v3.Vec3 n = p.normal
+    v3.Vec3 wA = p.pA
+    v3.Vec3 wB = p.pB
+    if (!p.ok) {   // flat Minkowski difference: a face normal or the centres
+        if (a.kind == sh.TRIANGLE) {
+            n = pm.Rotate(xa.q, pm.Normalize(pm.Cross(a.tri[1] - a.tri[0], a.tri[2] - a.tri[0])))
+            if (pm.Dot(n, xb.p - xa.p) < 0.0) { n = -n }
+        } else if (b.kind == sh.TRIANGLE) {
+            n = -pm.Rotate(xb.q, pm.Normalize(pm.Cross(b.tri[1] - b.tri[0], b.tri[2] - b.tri[0])))
+            if (pm.Dot(n, xb.p - xa.p) < 0.0) { n = -n }
+        } else {
+            n = pm.NormalizeOr(xb.p - xa.p, pm.V(0.0, 1.0, 0.0))
+        }
+        wA = pm.Apply(xa, sh.Support(a, pm.InvRotate(xa.q, n)))
+        wB = pm.Apply(xb, sh.Support(b, pm.InvRotate(xb.q, -n)))
+    }
+    BuildManifold(a, xa, b, xb, n, wA, wB, speculative, ref m)
+    return m.count > 0
+}
+
+// The contact manifold between two shapes when they are closer than `speculative`; false when they are farther apart.
+// (A mesh shape gives false: its triangle sources are not ported.)
+public function Collide(sh.Shape a, pm.Xf xa, sh.Shape b, pm.Xf xb, float speculative, ref Manifold m) -> bool {
+    m.count = 0
+    m.mixedNormals = false
+    if (a.kind == sh.MESH || b.kind == sh.MESH) { return false }
+    bool hit = CollideConvex(a, xa, b, xb, speculative, ref m)
+    if (hit) {
+        for i in 0..m.count { m.pts[i].normal = m.normal }
+    }
+    return hit
+}

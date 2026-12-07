@@ -1,0 +1,186 @@
+module shape_c
+import okay.mem
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+import engine.physics.shape as sh
+
+// The C interface of shape.okay (round E8: an `export "C"` list), in its own file as the other ports' `*_c.okay`. A hull
+// and a shape are handles (0 is none); a shape is made from a Desc, the fields of okay::phys::Shape with its hull as a
+// hull handle (the shape keeps its own copy of the hull). V3 is three floats, Xf a V3 and a quaternion (28 bytes),
+// HullData::Tri 24 bytes, MassProps 52 bytes.
+//   uint64_t okay_phys_hull_build(const V3* pts, uint64_t n)                        HullData::Build
+//   uint64_t okay_phys_hull_from_triangles(const V3* v, uint64_t nv, const int32_t* t, uint64_t nt)
+//   void     okay_phys_hull_destroy(uint64_t h)
+//   uint64_t okay_phys_hull_verts(uint64_t h, V3* out, uint64_t room)               the count; `room` copied
+//   uint64_t okay_phys_hull_tris(uint64_t h, HullData::Tri* out, uint64_t room)
+//   void     okay_phys_hull_info(uint64_t h, V3* centroid, float* volume)
+//   uint64_t okay_phys_shape_make(Desc d)  /  void okay_phys_shape_destroy(uint64_t s)
+//   V3       okay_phys_shape_support(uint64_t s, V3 d)
+//   int32_t  okay_phys_shape_feature(uint64_t s, V3 d, V3* out40, V3* normal)       Shape::SupportFeature
+//   void     okay_phys_shape_bounds(uint64_t s, Xf x, Aabb* out)
+//   void     okay_phys_shape_mass(uint64_t s, float density, MassProps* out)
+//   float    okay_phys_shape_outer_radius(uint64_t s)  /  okay_phys_shape_inner_radius(uint64_t s)
+//   void     okay_phys_sort_polygon(V3* pts, uint64_t count, V3 n)                 SortPolygon (count <= 32)
+// Our own code.
+
+// okay::phys::Shape's fields with the hull as a handle (88 bytes).
+public struct Desc {
+    public int kind
+    public v3.Vec3 halfExtents
+    public float radius
+    public float halfHeight
+    public v3.Vec3[3] tri
+    public v3.Vec3 planeNormal
+    public float planeOffset
+    public unsigned long hull
+}
+
+function ToList(v3.Vec3[] pts) -> List<v3.Vec3> {
+    List<v3.Vec3> l = List<v3.Vec3>()
+    l.Reserve(pts.length)
+    for (unsigned long i = 0; i < pts.length; i++) { l.Push(pts[i]) }
+    return l
+}
+function Keep(own sh.Hull h) -> unsigned long {
+    unsafe {
+        ptr<sh.Hull> p = mem.Alloc(SizeOf<sh.Hull>()) as ptr<sh.Hull>
+        *p = h
+        return p as unsigned long
+    }
+}
+function HullBuild(v3.Vec3[] pts) -> unsigned long { return Keep(sh.BuildHull(ToList(pts))) }
+function HullFromTriangles(v3.Vec3[] verts, int[] tris) -> unsigned long {
+    List<int> t = List<int>()
+    for (unsigned long i = 0; i < tris.length; i++) { t.Push(tris[i]) }
+    return Keep(sh.HullFromTriangles(ToList(verts), t))
+}
+function HullDestroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<sh.Hull> p = h as ptr<sh.Hull>
+        sh.Hull x = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<sh.Hull>())
+    }
+}
+function HullVerts(unsigned long h, v3.Vec3[] out) -> unsigned long {
+    unsafe {
+        ptr<sh.Hull> p = h as ptr<sh.Hull>
+        unsigned long n = (*p).verts.Length()
+        for (unsigned long i = 0; i < n && i < out.length; i++) { out[i] = (*p).verts[i] }
+        return n
+    }
+}
+function HullTris(unsigned long h, sh.HullTri[] out) -> unsigned long {
+    unsafe {
+        ptr<sh.Hull> p = h as ptr<sh.Hull>
+        unsigned long n = (*p).tris.Length()
+        for (unsigned long i = 0; i < n && i < out.length; i++) { out[i] = (*p).tris[i] }
+        return n
+    }
+}
+function HullInfo(unsigned long h, ref v3.Vec3 centroid, ref float volume) {
+    unsafe {
+        ptr<sh.Hull> p = h as ptr<sh.Hull>
+        centroid = (*p).centroid
+        volume = (*p).volume
+    }
+}
+
+// A shape from its description (its own copy of the hull).
+public function FromDesc(Desc d) -> sh.Shape {
+    sh.Shape s = sh.Sphere(0.5)
+    s.kind = d.kind
+    s.halfExtents = d.halfExtents
+    s.radius = d.radius
+    s.halfHeight = d.halfHeight
+    s.tri[0] = d.tri[0]
+    s.tri[1] = d.tri[1]
+    s.tri[2] = d.tri[2]
+    s.planeNormal = d.planeNormal
+    s.planeOffset = d.planeOffset
+    if (d.hull != 0) {
+        unsafe {
+            ptr<sh.Hull> p = d.hull as ptr<sh.Hull>
+            s.hull = sh.Hull { verts = (*p).verts.Copy(), tris = (*p).tris.Copy(), centroid = (*p).centroid,
+                               volume = (*p).volume }
+        }
+    }
+    return s
+}
+function ShapeMake(Desc d) -> unsigned long {
+    unsafe {
+        ptr<sh.Shape> p = mem.Alloc(SizeOf<sh.Shape>()) as ptr<sh.Shape>
+        *p = FromDesc(d)
+        return p as unsigned long
+    }
+}
+function ShapeDestroy(unsigned long s) {
+    if (s == 0) { return }
+    unsafe {
+        ptr<sh.Shape> p = s as ptr<sh.Shape>
+        sh.Shape x = *p
+        mem.Free(p as ptr<unsigned char>, SizeOf<sh.Shape>())
+    }
+}
+function Support(unsigned long s, v3.Vec3 d) -> v3.Vec3 {
+    unsafe {
+        ptr<sh.Shape> p = s as ptr<sh.Shape>
+        return sh.Support(*p, d)
+    }
+}
+function Feature(unsigned long s, v3.Vec3 d, ref sh.Points out, ref v3.Vec3 normal) -> int {
+    unsafe {
+        ptr<sh.Shape> p = s as ptr<sh.Shape>
+        return sh.SupportFeature(*p, d, ref out, ref normal)
+    }
+}
+function Bounds(unsigned long s, pm.Xf x, ref pm.Aabb out) {
+    unsafe {
+        ptr<sh.Shape> p = s as ptr<sh.Shape>
+        out = sh.Bounds(*p, x)
+    }
+}
+function Mass(unsigned long s, float density, ref sh.MassProps out) {
+    unsafe {
+        ptr<sh.Shape> p = s as ptr<sh.Shape>
+        out = sh.Mass(*p, density)
+    }
+}
+function Outer(unsigned long s) -> float {
+    unsafe {
+        ptr<sh.Shape> p = s as ptr<sh.Shape>
+        return sh.OuterRadius(*p)
+    }
+}
+function Inner(unsigned long s) -> float {
+    unsafe {
+        ptr<sh.Shape> p = s as ptr<sh.Shape>
+        return sh.InnerRadius(*p)
+    }
+}
+function SortPolygon(v3.Vec3[] pts, v3.Vec3 n) {
+    sh.Points p = sh.Points()
+    unsigned long c = pts.length
+    if (c > 32) { c = 32 }
+    for (unsigned long i = 0; i < c; i++) { p.p[i] = pts[i] }
+    sh.SortPolygon(ref p, c as int, n)
+    for (unsigned long i = 0; i < c; i++) { pts[i] = p.p[i] }
+}
+
+export "C" "okay_phys_" {
+    hull_build = HullBuild
+    hull_from_triangles = HullFromTriangles
+    hull_destroy = HullDestroy
+    hull_verts = HullVerts
+    hull_tris = HullTris
+    hull_info = HullInfo
+    shape_make = ShapeMake
+    shape_destroy = ShapeDestroy
+    shape_support = Support
+    shape_feature = Feature
+    shape_bounds = Bounds
+    shape_mass = Mass
+    shape_outer_radius = Outer
+    shape_inner_radius = Inner
+    sort_polygon = SortPolygon
+}

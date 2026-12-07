@@ -115,6 +115,7 @@ void RayScene::Begin() {
     m_inst.clear();
     m_built = 0;
     m_refit = 0;
+    m_skinRefs.clear();
     m_refitFirst = 0xffffffffu;
 }
 
@@ -198,7 +199,72 @@ void RayScene::AddDeforming(const void* owner, const Mesh& bind, const std::vect
     AddInstance(key, it->second, model, material, flags);
 }
 
-void RayScene::AddInstance(std::uint64_t key, Blas& b, const Mat4& model, const RayMaterial& material, std::uint32_t flags) {
+bool RayScene::AddSkinnedGpu(const void* owner, const Mesh& bind, const Mat4& model, const Vec3& localMn, const Vec3& localMx,
+                             const RayMaterial& material, std::uint32_t flags) {
+    if (bind.vertices.empty() || bind.triangles.size() < 3) return true;
+    const std::uint64_t key = meshhash::Bytes(&owner, sizeof owner, 0x2545f491ull) | (std::uint64_t{1} << 63);
+    const std::uint64_t topo = meshhash::Bytes(bind.triangles.data(), bind.triangles.size() * sizeof(bind.triangles[0]),
+                                               meshhash::Bytes(bind.vertices.data(), bind.vertices.size() * sizeof(bind.vertices[0])));
+    const auto refused = m_skinRefused.find(key);
+    if (refused != m_skinRefused.end() && refused->second == topo) return false;
+    auto it = m_blas.find(key);
+    if (it == m_blas.end() || it->second.topology != topo || !it->second.tree) {
+        Blas b;
+        b.tree = std::make_unique<TriMesh>();
+        b.tree->Build(bind);
+        for (int k = 0, n = b.tree->Empty() ? 0 : b.tree->NodeCount(); k < n; ++k) {
+            Vec3 lo, hi;
+            int first = 0, count = 0;
+            b.tree->NodeAt(k, lo, hi, first, count);
+            if (count > kRaySkinLeafMost) {   // too many for the refit's loop: the CPU path for this mesh
+                m_skinRefused[key] = topo;
+                if (it != m_blas.end()) { m_blas.erase(it); m_bottomDirty = true; }
+                return false;
+            }
+        }
+        b.topology = topo;
+        if (!b.tree->Empty()) {
+            Flatten(*b.tree, 0, b.nodes);
+            FillTriangles(*b.tree, bind.vertices, bind.normals, bind.uvs, bind.triangles, b.tris);
+            b.triangles = (std::uint32_t)b.tree->TriangleCount();
+            b.mn = b.tree->BoundsMin(); b.mx = b.tree->BoundsMax();
+            // The corners' bind vertices, and the refit table: per node (left child or first triangle, triangle count,
+            // right child, 0), (its record's w: escape or first triangle, relative; count, 0, 0); the nodes by depth.
+            for (int t = 0; t < (int)b.triangles; ++t) {
+                const int src = b.tree->SourceTriangle(t);
+                for (int k = 0; k < 3; ++k) b.corners.push_back(bind.triangles[(std::size_t)src * 3 + (std::size_t)k]);
+            }
+            const int count = (int)(b.nodes.size() / 8);
+            b.nodeTable.assign((std::size_t)count * 8, 0.0f);
+            std::vector<int> depth((std::size_t)count, 0);
+            for (int k = 0; k < count; ++k) {
+                const float* n = &b.nodes[(std::size_t)k * 8];
+                float* t = &b.nodeTable[(std::size_t)k * 8];
+                if (n[7] > 0.5f) { t[0] = n[3]; t[1] = n[7]; }
+                else {
+                    const int left = k + 1;
+                    const int right = b.nodes[(std::size_t)left * 8 + 7] > 0.5f ? left + 1 : (int)b.nodes[(std::size_t)left * 8 + 3] / 2;
+                    t[0] = (float)left; t[2] = (float)right;
+                    depth[(std::size_t)left] = depth[(std::size_t)k] + 1;
+                    depth[(std::size_t)right] = depth[(std::size_t)k] + 1;
+                }
+                t[4] = n[3]; t[5] = n[7];
+                if ((int)b.levels.size() <= depth[(std::size_t)k]) b.levels.resize((std::size_t)depth[(std::size_t)k] + 1);
+                b.levels[(std::size_t)depth[(std::size_t)k]].push_back(k);
+            }
+        }
+        if (it != m_blas.end()) m_blas.erase(it);
+        it = m_blas.emplace(key, std::move(b)).first;
+        m_bottomDirty = true;
+        ++m_built;
+    }
+    m_skinRefs.push_back(SkinRef{owner, &bind, key});
+    AddInstance(key, it->second, model, material, flags, &localMn, &localMx);
+    return true;
+}
+
+void RayScene::AddInstance(std::uint64_t key, Blas& b, const Mat4& model, const RayMaterial& material, std::uint32_t flags,
+                           const Vec3* localMn, const Vec3* localMx) {
     b.lastUse = m_frame;
     if (b.triangles == 0) return;
     Instance in;
@@ -208,7 +274,7 @@ void RayScene::AddInstance(std::uint64_t key, Blas& b, const Mat4& model, const 
     for (float v : in.worldToLocal.m) if (!std::isfinite(v)) return;   // a zero scale: nothing to hit
     in.material = material;
     in.flags = flags;
-    const Bounds wb = Bounds::FromMinMax(b.mn, b.mx).Transform(model);
+    const Bounds wb = Bounds::FromMinMax(localMn ? *localMn : b.mn, localMx ? *localMx : b.mx).Transform(model);
     in.mn = wb.Min(); in.mx = wb.Max();
     if (!Finite(in.mn) || !Finite(in.mx)) return;
     m_inst.push_back(in);
@@ -377,6 +443,18 @@ bool RayScene::Commit(std::uint64_t triangleBudget) {
     else if (topChanged) m_dirtyFirst = m_bottomRecords;
     else m_dirtyFirst = Records();
     m_dirtyCount = Records() - m_dirtyFirst;
+    m_skinned.clear();
+    for (const SkinRef& r : m_skinRefs) {
+        auto it = m_blas.find(r.key);
+        if (it == m_blas.end() || it->second.triangles == 0) continue;
+        const Blas& b = it->second;
+        GpuSkinned g;
+        g.owner = r.owner; g.bind = r.bind;
+        g.root = b.root; g.triBase = b.end;
+        g.nodes = (std::uint32_t)(b.nodes.size() / 8); g.triangles = b.triangles;
+        g.corners = &b.corners; g.tris = &b.tris; g.nodeTable = &b.nodeTable; g.levels = &b.levels;
+        m_skinned.push_back(g);
+    }
     m_valid = true;
     return true;
 }

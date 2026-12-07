@@ -190,6 +190,8 @@ public:
         std::uint32_t rtReflectors = 0;          ///< objects drawn into the reflection pass (smooth, reflective)
         bool rtOverBudget = false;               ///< the scene had more than RayTracingTriangleBudget(): shadow maps
         std::uint32_t rtDeforming = 0;           ///< skinned meshes in the ray scene (skinned on the CPU for it, refitted)
+        std::uint32_t rtGpuSkinned = 0;          ///< of the GPU-skinned ones: skinned and refitted on the GPU (rtskin)
+        std::uint32_t rtSkinDispatches = 0;      ///< rtskin.okayshader dispatches this frame (one skin, one per tree depth)
         std::uint32_t rtDraws = 0;               ///< draws of the trace passes (instanced groups count once)
         std::uint32_t rtInstancedDraws = 0;      ///< of those: draws of several copies at once
         std::uint32_t rtLocalLights = 0;         ///< spot / point lights whose shadows the rays traced (no shadow tiles)
@@ -264,6 +266,10 @@ public:
     /// keep each frame (0: none, only the spatial filter; it is clamped to this frame's neighbourhood and dropped where the
     /// point was hidden last frame).
     static float& RayTracedHistory() { static float keep = 0.85f; return keep; }
+    /// Meshes skinned on the GPU for drawing are skinned on the GPU for the rays too (rtskin.okayshader: no CPU copy, the
+    /// tree refitted level by level on the GPU). Off (this switch, or OKAY_RT_GPU_SKIN=0 when the renderer starts): skinned
+    /// on the CPU for the rays and refitted there, as before.
+    static bool& RayTracedGpuSkinning() { static bool on = true; return on; }
     /// Ray-traced global illumination (docs/rendering/okay_renderer.md, "Ray-traced global illumination"): the scene's
     /// light-probe grid (LightProbeGrid; one is placed over the scene when it has none) is lit by rays each frame instead of
     /// a bake, light bouncing off every surface, and lit reads it with a visibility test so light does not leak through
@@ -626,7 +632,21 @@ private:
     bool m_rtAtlasDirty = false;
     int m_rtLocal[4] = {-1, -1, -1, -1};       // the traced local lights (light indices) this frame
     float m_rtLocalU[4] = {-1, -1, -1, -1};    // lit's u_rtLocal
-    std::vector<Vec3> m_rtSkinPos, m_rtSkinNrm;   // a GPU-skinned mesh skinned on the CPU for the rays
+    std::vector<Vec3> m_rtSkinPos, m_rtSkinNrm;   // a GPU-skinned mesh skinned on the CPU for the rays (no rtskin)
+    // GPU skinning for the rays (rtskin.okayshader): MODE 0 skins the triangles, MODE 1 refits one tree depth.
+    /// The frame's GPU-skinned meshes skinned into m_rtScene (view 0's compute, before every trace pass).
+    void RayTracingSkin();
+    ProgramHandle m_rtSkinProg[2];
+    int m_rtSkinStage[2][6] = {{0, 1, 2, 3, 4, 5}, {0, 1, 2, 3, 4, 5}};   // skin, rtScene, corners, cornersIn, boxesIn, boxesOut
+    struct RtSkinJob { const void* owner; const SkinnedMesh* skin; };
+    std::vector<RtSkinJob> m_rtSkinJobs;       // this frame's AddSkinnedGpu calls
+    ComputeBufferHandle m_rtSkinBuf, m_rtSkinCorners, m_rtSkinBoxes[2];
+    std::uint32_t m_rtSkinCap = 0, m_rtSkinCornersCap = 0, m_rtSkinBoxesCap = 0;
+    std::uint32_t m_rtSkinStatic = 0;          // records of the meshes' fixed tables (the palettes follow)
+    std::uint64_t m_rtSkinKey = 0;             // which meshes those tables are for
+    std::uint64_t m_rtSkinUploadedKey = 0;     // ... and the tables on the device
+    std::vector<float> m_rtSkinData;
+    std::vector<std::uint32_t> m_rtSkinBase;   // per job: its tables' first record (vertices, corners, node table, levels)
     ComputeBufferHandle m_rtScene, m_rtOut;    // the hierarchy; the results (when the light clusters do not hold them)
     std::uint32_t m_rtSceneCap = 0, m_rtOutCap = 0, m_clusterListsCap = 0;
     RenderTargetHandle m_rtShadowRt, m_rtReflectRt;

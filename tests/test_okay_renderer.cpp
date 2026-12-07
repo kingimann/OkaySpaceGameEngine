@@ -907,6 +907,76 @@ int main() {
         CHECK(shadeErr < faceErr * 0.5f);
     }
 
+    TEST_STEP("ray tracing: a GPU-skinned mesh's tables rebuild its own records (rtskin.okayshader's steps, done here)");
+    {
+        // rtskin.okayshader's two steps worked here on the bind pose (every joint the identity): skinning each tree triangle
+        // from its corners' vertices and uvs, then the boxes depth by depth from the deepest through the node table, must
+        // give back exactly the records RayScene packed for the mesh. And every node is in one depth, its children one deeper.
+        Mesh ball = Mesh::Sphere(0.6f, 16, 24);
+        RayScene rs;
+        rs.Begin();
+        CHECK(rs.AddSkinnedGpu(&ball, ball, Mat4::Identity(), Vec3{-1, -1, -1}, Vec3{1, 1, 1}, RayMaterial{}));
+        CHECK(rs.Commit(1000000));
+        CHECK(rs.SkinnedGpu().size() == 1);
+        if (rs.SkinnedGpu().size() == 1) {
+            const RayScene::GpuSkinned& g = rs.SkinnedGpu()[0];
+            const std::vector<float>& data = rs.Data();
+            std::vector<float> out(data.size(), 0.0f);
+            std::vector<Vec3> corner((std::size_t)g.triangles * 3);
+            // MODE 0
+            for (std::uint32_t t = 0; t < g.triangles; ++t) {
+                const float* uv = &(*g.tris)[(std::size_t)t * 24];
+                float* o = &out[((std::size_t)g.triBase + 6u * t) * 4];
+                for (int k = 0; k < 3; ++k) {
+                    const int v = (*g.corners)[(std::size_t)t * 3 + (std::size_t)k];
+                    const Vec3 p = ball.vertices[(std::size_t)v], n = ball.normals[(std::size_t)v].Normalized();
+                    corner[(std::size_t)t * 3 + (std::size_t)k] = p;
+                    o[k * 4] = p.x; o[k * 4 + 1] = p.y; o[k * 4 + 2] = p.z; o[k * 4 + 3] = uv[k * 4 + 3];
+                    o[12 + k * 4] = n.x; o[12 + k * 4 + 1] = n.y; o[12 + k * 4 + 2] = n.z; o[12 + k * 4 + 3] = uv[12 + k * 4 + 3];
+                }
+            }
+            // MODE 1
+            std::vector<float> boxes((std::size_t)g.nodes * 6, 0.0f);
+            std::vector<int> seen(g.nodes, 0), depthOf(g.nodes, -1);
+            for (std::size_t lv = 0; lv < g.levels->size(); ++lv)
+                for (int nd : (*g.levels)[lv]) { ++seen[(std::size_t)nd]; depthOf[(std::size_t)nd] = (int)lv; }
+            bool levelsOk = (*g.levels)[0].size() == 1 && (*g.levels)[0][0] == 0;
+            for (std::size_t lv = g.levels->size(); lv-- > 0;)
+                for (int nd : (*g.levels)[lv]) {
+                    const float* T = &(*g.nodeTable)[(std::size_t)nd * 8];
+                    Vec3 mn{1e30f, 1e30f, 1e30f}, mx{-1e30f, -1e30f, -1e30f};
+                    if (T[1] > 0.5f) {
+                        for (int k = 0; k < (int)T[1]; ++k)
+                            for (int c = 0; c < 3; ++c) {
+                                const Vec3 q = corner[(std::size_t)(T[0] + k) * 3 + (std::size_t)c];
+                                mn = Vec3::Min(mn, q); mx = Vec3::Max(mx, q);
+                            }
+                    } else {
+                        for (int ch : {(int)T[0], (int)T[2]}) {
+                            levelsOk = levelsOk && depthOf[(std::size_t)ch] == (int)lv + 1;
+                            const float* b = &boxes[(std::size_t)ch * 6];
+                            mn = Vec3::Min(mn, Vec3{b[0], b[1], b[2]}); mx = Vec3::Max(mx, Vec3{b[3], b[4], b[5]});
+                        }
+                    }
+                    float* b = &boxes[(std::size_t)nd * 6];
+                    b[0] = mn.x; b[1] = mn.y; b[2] = mn.z; b[3] = mx.x; b[4] = mx.y; b[5] = mx.z;
+                    float* o = &out[((std::size_t)g.root + 2u * (std::uint32_t)nd) * 4];
+                    o[0] = mn.x; o[1] = mn.y; o[2] = mn.z;
+                    o[3] = T[1] > 0.5f ? (float)g.triBase + 6.0f * T[4] : (float)g.root + T[4];
+                    o[4] = mx.x; o[5] = mx.y; o[6] = mx.z; o[7] = T[5];
+                }
+            for (int c : seen) levelsOk = levelsOk && c == 1;
+            int mismatched = 0;
+            for (std::size_t r = (std::size_t)g.root * 4; r < ((std::size_t)g.triBase + 6u * g.triangles) * 4; ++r)
+                if (std::fabs(out[r] - data[r]) > 1e-5f) ++mismatched;
+            std::printf("  GPU-skinned ball: %u triangles, %u nodes in %zu depths; %d floats differ from RayScene's records\n",
+                        g.triangles, g.nodes, g.levels->size(), mismatched);
+            CHECK(levelsOk);
+            CHECK(g.levels->size() >= 4);
+            CHECK(mismatched == 0);
+        }
+    }
+
     TEST_STEP("volumetric fog: its 8 point / spot lights are ChooseLights' most important, and stay chosen as the camera moves");
     {
         // A sun first (the fog takes none: it has its own sun term), then 12 lamps in a row down -z, 2 m apart, the far ones

@@ -2902,7 +2902,86 @@ int main() {
         CHECK(st.rayTraced && st.rtDeforming == 1);
         CHECK(a < b - 25.0f && c < d - 25.0f);
         CHECK(st2.rtMeshesBuilt == 0);   // the second pose refitted the tree
+        std::printf("  skinned for the rays on the GPU: %u mesh(es), %u dispatches\n", st.rtGpuSkinned, st.rtSkinDispatches);
+        CHECK(st.rtGpuSkinned == 1 && st2.rtGpuSkinned == 1 && st.rtSkinDispatches >= 2);
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_skinned.png", rhitest::FlipRows(px.data(), W, H), W, H);
+    }
+
+    TEST_STEP("ray tracing, round 3: a mesh of many triangles skinned for the rays on the GPU matches the CPU's skinning");
+    {
+        // A ball of 768 triangles (a tree several levels deep), its top half on a second joint moved 2.5 m along x: the
+        // GPU's skinning and level-by-level refit give the same picture as the CPU copy they replace.
+        Scene s{"rt gpu skin"};
+        AddLightFloor(s, 16.0f);
+        GameObject* rig = s.CreateGameObject("Rig");
+        GameObject* hip = s.CreateGameObject("Hip");
+        GameObject* top = s.CreateGameObject("Top");
+        hip->transform->SetParent(rig->transform);
+        top->transform->SetParent(rig->transform);
+        auto* mr = rig->AddComponent<MeshRenderer>();
+        Mesh ball = Mesh::Sphere(0.7f, 16, 24);
+        for (Vec3& v : ball.vertices) v.y += 1.5f;
+        mr->mesh = ball;
+        auto* sk = rig->AddComponent<SkinnedMesh>();
+        sk->bind = ball;
+        sk->jointIdx.assign(ball.vertices.size(), {0, 1, 0, 0});
+        sk->jointWt.assign(ball.vertices.size(), {1.0f, 0.0f, 0.0f, 0.0f});
+        for (std::size_t v = 0; v < ball.vertices.size(); ++v) {
+            const float t = std::min(std::max((ball.vertices[v].y - 1.4f) / 0.2f, 0.0f), 1.0f);   // blended across the middle
+            sk->jointWt[v] = {1.0f - t, t, 0.0f, 0.0f};
+        }
+        sk->joints = {hip->transform, top->transform};
+        sk->inverseBind = {Mat4::Identity(), Mat4::Identity()};
+        GameObject* sun = rtSun(s, 90.0f, 0.0f, 0.1f);
+        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+        s.renderSettings.skybox = false;
+        const bool gpuSkin = SkinnedMesh::GpuSkinning();
+        SkinnedMesh::GpuSkinning() = r->SupportsGpuSkinning();
+        const int W = 160, H = 120;
+        const Vec3 eye{0, 9, 6};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        s.Start();
+        top->transform->localPosition = Vec3{2.5f, 0, 0};
+        s.Update(0.0f);
+        sk->Skin();
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const float keep = SceneRenderer::RayTracedHistory();
+        SceneRenderer::RayTracedHistory() = 0.0f;   // each picture on its own (no history from the other path)
+        // Two GPU frames first: the trace's noise turns every frame, so their difference is what noise alone gives.
+        std::vector<std::uint8_t> gpu0 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        std::vector<std::uint8_t> gpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const SceneRenderer::Stats sg = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        SceneRenderer::RayTracedGpuSkinning() = false;
+        std::vector<std::uint8_t> cpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const SceneRenderer::Stats sc = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        SceneRenderer::RayTracedGpuSkinning() = true;
+        SceneRenderer::RayTracedHistory() = keep;
+        ShadowsEnabled() = wasOn;
+        SkinnedMesh::GpuSkinning() = gpuSkin;
+        const auto compare = [](const std::vector<std::uint8_t>& x, const std::vector<std::uint8_t>& y, int& big) {
+            double sum = 0.0;
+            big = 0;
+            for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) {
+                const int dd = std::abs((int)x[i] - (int)y[i]);
+                sum += dd;
+                big += dd > 24 ? 1 : 0;
+            }
+            return sum / (double)std::max<std::size_t>(x.size(), 1);
+        };
+        int bigNoise = 0, big = 0;
+        const double noise = compare(gpu0, gpu, bigNoise), diff = compare(gpu, cpu, big);
+        const float under = Luma(gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, -0.35f}));
+        const float open = Luma(gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, 2.5f}));
+        std::printf("  GPU path: %u mesh(es), %u dispatches, %u deforming; CPU path: %u on the GPU; mean difference %.2f,"
+                    " channels off by more than 24: %d (two GPU frames: %.2f, %d); floor under the moved top %.1f, open floor %.1f\n",
+                    sg.rtGpuSkinned, sg.rtSkinDispatches, sg.rtDeforming, sc.rtGpuSkinned, diff, big, noise, bigNoise, under, open);
+        CHECK(sg.rayTraced && sc.rayTraced);
+        CHECK(sg.rtGpuSkinned == 1 && sg.rtSkinDispatches >= 4 && sc.rtGpuSkinned == 0);
+        CHECK(diff < 1.0 && big <= bigNoise * 2 + 40);   // no more than the frames' own noise
+        CHECK(under < open - 25.0f);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gpu_skin.png", rhitest::FlipRows(gpu.data(), W, H), W, H);
     }
 
     TEST_STEP("ray tracing, round 2: a non-caster shows in the mirror; a see-through surface gets the sun's traced shadow");

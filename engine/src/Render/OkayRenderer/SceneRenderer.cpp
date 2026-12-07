@@ -277,9 +277,12 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     list.push_back({"rtresolve", "", none, "rtresolve", ""});   // compute
     list.push_back({"raytrace", "", {{"MODE", 4.0f}}, "raytrace (MODE 4)", ""});   // the light probes' rays
     list.push_back({"ddgi", "", none, "ddgi", ""});                                 // compute
+    list.push_back({"rtskin", "", {{"MODE", 0.0f}}, "rtskin (MODE 0)", ""});        // compute: skinning for the rays
+    list.push_back({"rtskin", "", {{"MODE", 1.0f}}, "rtskin (MODE 1)", ""});        // compute: their boxes
     for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "ssr", "ssrblur", "volfog_atlas", "volfog_apply", "envlight"})
         list.push_back({n, "", none, n, ""});
     list.push_back({"sky", "", {{"CUBE", 1.0f}}, "sky (CUBE)", ""});
+    list.push_back({"ssr", "", {{"MASK", 1.0f}}, "ssr (MASK)", ""});   // the hit mask the ray-traced reflections read
     for (const char* n : {"lineardepth", "contactshadow"}) {
         list.push_back({n, "", none, n, ""});
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
@@ -2761,6 +2764,24 @@ bool SceneRenderer::RayTracingInit() {
         sk.Build(m_dev, "raytrace", std::string(), {{"MODE", mode}, {"SKINNED", 1.0f}});
         if (m_dev.GetCaps().instancing) in.Build(m_dev, "raytrace", std::string(), {{"MODE", mode}, {"INSTANCED", 1.0f}});
     }
+    // GPU-skinned meshes skinned for the rays on the GPU (without these programs: on the CPU, as before).
+    const char* skinEnv = std::getenv("OKAY_RT_GPU_SKIN");   // "0": skinned on the CPU for the rays
+    for (int mode = 0; mode < 2 && !(skinEnv && skinEnv[0] == '0'); ++mode) {
+        std::string ssrc, spath;
+        if (!EngineShaderSource("rtskin", ssrc, &spath)) break;
+        oshader::ProgramOptions so;
+        so.defines = {{"MODE", (float)mode}};
+        const ProgramBinaries sb = BuildProgram(ssrc, so, m_target, spath.empty() ? "rtskin.okayshader (built in)" : spath);
+        if (sb.ok) m_rtSkinProg[mode] = m_dev.CreateComputeProgram(ToComputeProgramDesc(sb));
+        if (!m_rtSkinProg[mode].Valid()) {
+            Log::Warning("[OkayRenderer] ray tracing, GPU skinning: ", sb.ok ? m_dev.LastError() : sb.error, " (skinned on the CPU instead)");
+            for (ProgramHandle& h : m_rtSkinProg) { m_dev.Destroy(h); h = ProgramHandle{}; }
+            break;
+        }
+        static const char* const kSkinBuf[6] = {"skin", "rtScene", "corners", "cornersIn", "boxesIn", "boxesOut"};
+        for (const oshader::ProgramBuffer& pb : sb.info.buffers)
+            for (int k = 0; k < 6; ++k) if (pb.name == kSkinBuf[k]) m_rtSkinStage[mode][k] = pb.stage;
+    }
     m_rtOut = m_dev.CreateComputeBuffer(m_rtOutCap = 4);   // lit RAYTRACED always has a buffer bound
     if (!m_rtOut.Valid()) return false;
     const char* giEnv = std::getenv("OKAY_RAYTRACED_GI");   // "0": no ray-traced global illumination
@@ -2776,6 +2797,11 @@ void SceneRenderer::RayTracingOff() {
                            &m_rtLocalProg, &m_rtLocalSkin, &m_rtLocalInst})
         p->Destroy();
     m_dev.Destroy(m_rtScene); m_rtScene = ComputeBufferHandle{}; m_rtSceneCap = 0;
+    for (ProgramHandle& h : m_rtSkinProg) { m_dev.Destroy(h); h = ProgramHandle{}; }
+    for (ComputeBufferHandle* b : {&m_rtSkinBuf, &m_rtSkinCorners, &m_rtSkinBoxes[0], &m_rtSkinBoxes[1]}) { m_dev.Destroy(*b); *b = ComputeBufferHandle{}; }
+    m_rtSkinCap = m_rtSkinCornersCap = m_rtSkinBoxesCap = m_rtSkinStatic = 0;
+    m_rtSkinKey = m_rtSkinUploadedKey = 0;
+    m_rtSkinJobs.clear();
     m_dev.Destroy(m_rtOut); m_rtOut = ComputeBufferHandle{}; m_rtOutCap = 0;
     for (RenderTargetHandle* t : {&m_rtShadowRt, &m_rtReflectRt, &m_rtLocalRt, &m_rtClearRt}) { m_dev.Destroy(*t); *t = RenderTargetHandle{}; }
     m_dev.Destroy(m_rtAtlas); m_rtAtlas = TextureHandle{};
@@ -2855,6 +2881,8 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
     // ones that cast shadows, reflection rays all of them.
     const visibility::Frame& vis = visibility::Current();
     m_rt->Begin();
+    m_rtSkinJobs.clear();
+    const bool gpuSkin = RayTracedGpuSkinning() && m_rtSkinProg[0].Valid() && m_rtSkinProg[1].Valid();
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
         const MeshRenderer* mr = nullptr;
@@ -2869,7 +2897,24 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         const std::uint32_t flags = kRayReflects | (mr->castShadows ? (std::uint32_t)kRayCastsShadow : 0u);
         const Mat4 model = go->transform->LocalToWorldMatrix();
         if (const SkinnedMesh* skin = GpuSkin(go, *mesh, false)) {
-            // Skinned on the GPU for drawing: skinned here on the CPU for the rays (the palette's linear blend, as the
+            ++m_stats.rtDeforming;
+            if (gpuSkin) {
+                // Skinned on the GPU for the rays too (RayTracingSkin): its tree is built once from the bind pose; its
+                // box over every pose is the bind box moved by each joint's matrix (a vertex is a weighted mean of those).
+                Vec3 bmn = mesh->vertices[0], bmx = bmn;
+                for (const Vec3& v : mesh->vertices) { bmn = Vec3::Min(bmn, v); bmx = Vec3::Max(bmx, v); }
+                Vec3 lmn{1e30f, 1e30f, 1e30f}, lmx{-1e30f, -1e30f, -1e30f};
+                for (const Mat4& m : skin->palette)
+                    for (int c = 0; c < 8; ++c) {
+                        const Vec3 q = m.MultiplyPoint(Vec3{(c & 1) ? bmx.x : bmn.x, (c & 2) ? bmx.y : bmn.y, (c & 4) ? bmx.z : bmn.z});
+                        lmn = Vec3::Min(lmn, q); lmx = Vec3::Max(lmx, q);
+                    }
+                if (m_rt->AddSkinnedGpu(go, *mesh, model, lmn, lmx, mat, flags)) {
+                    m_rtSkinJobs.push_back(RtSkinJob{go, skin});
+                    continue;
+                }
+            }
+            // Without the rtskin programs (or with a tree they cannot refit): skinned here on the CPU for the rays (the palette's linear blend, as the
             // SKINNED programs do), and its tree refitted.
             const std::size_t nv = mesh->vertices.size();
             const int maxJ = (int)skin->palette.size() - 1;
@@ -2886,7 +2931,6 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
                 }
             }
             m_rt->AddDeforming(go, *mesh, m_rtSkinPos, m_rtSkinNrm, model, mat, flags);
-            ++m_stats.rtDeforming;
             continue;
         }
         m_rt->Add(*mesh, model, mat, flags);
@@ -2920,6 +2964,7 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         m_dev.UpdateComputeBuffer(m_rtScene, m_rt->DirtyFirst(), m_rt->Data().data() + (std::size_t)m_rt->DirtyFirst() * 4, m_rt->DirtyCount());
         m_stats.rtUploadRecords = m_rt->DirtyCount();
     }
+    if (!m_rt->SkinnedGpu().empty()) RayTracingSkin();
     // The traced pictures: linear values in 16-bit floats, each with its own depth buffer.
     if (!(m_rtShadowRt.Valid() && m_rtReflectRt.Valid() && m_rtLocalRt.Valid() && m_rtClearRt.Valid() && m_rtW == w && m_rtH == h)) {
         for (RenderTargetHandle* t : {&m_rtShadowRt, &m_rtReflectRt, &m_rtLocalRt, &m_rtClearRt}) m_dev.Destroy(*t);
@@ -2955,6 +3000,138 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         if (!m_rtOut.Valid()) { m_rtOutCap = 0; return false; }
     }
     return true;
+}
+
+// The frame's GPU-skinned meshes skinned into the ray scene (rtskin.okayshader), in view 0: compute work sorts before that
+// view's draws, so every trace pass after it sees this frame's pose. One dispatch skins every triangle of a mesh, then one
+// per depth of its tree makes the boxes again from the deepest up. Their fixed tables go up once; the palettes every frame.
+void SceneRenderer::RayTracingSkin() {
+    const auto& meshes = m_rt->SkinnedGpu();
+    // The jobs in SkinnedGpu()'s order (each has its SkinnedMesh), and the key of their fixed tables.
+    std::vector<const SkinnedMesh*> skins(meshes.size(), nullptr);
+    std::uint64_t key = 0x9e3779b97f4a7c15ull;
+    for (std::size_t j = 0; j < meshes.size(); ++j) {
+        for (const RtSkinJob& job : m_rtSkinJobs)
+            if (job.owner == meshes[j].owner) { skins[j] = job.skin; break; }
+        if (!skins[j]) return;   // (cannot happen: every AddSkinnedGpu has its job)
+        const std::uint64_t parts[6] = {(std::uint64_t)(std::uintptr_t)meshes[j].owner, (std::uint64_t)(std::uintptr_t)meshes[j].corners,
+                                        meshes[j].triangles, meshes[j].nodes, (std::uint64_t)skins[j]->bindVersion,
+                                        meshhash::MeshSample(*meshes[j].bind)};
+        key = meshhash::Bytes(parts, sizeof parts, key);
+    }
+    // The fixed tables: per mesh its vertices (4 records), triangles (3), node table (2 a node), levels (4 nodes a record).
+    std::vector<float>& d = m_rtSkinData;
+    if (key != m_rtSkinKey || m_rtSkinBase.size() != meshes.size() * 4) {
+        d.clear();
+        m_rtSkinBase.clear();
+        for (std::size_t j = 0; j < meshes.size(); ++j) {
+            const RayScene::GpuSkinned& g = meshes[j];
+            const Mesh& mesh = *g.bind;
+            const SkinnedMesh& sk = *skins[j];
+            const std::size_t nv = mesh.vertices.size();
+            const int maxJ = (int)sk.palette.size() - 1;
+            m_rtSkinBase.push_back((std::uint32_t)(d.size() / 4));
+            for (std::size_t v = 0; v < nv; ++v) {
+                const Vec3& p = mesh.vertices[v];
+                const Vec3 n = mesh.normals.size() == nv ? mesh.normals[v] : Vec3{0, 0, 0};
+                const float rec[8] = {p.x, p.y, p.z, 0, n.x, n.y, n.z, 0};
+                d.insert(d.end(), rec, rec + 8);
+                for (int part = 0; part < 2; ++part)
+                    for (int k = 0; k < 4; ++k) {
+                        const int ji = sk.jointIdx[v][k];
+                        const bool ok = ji >= 0 && ji <= maxJ;   // an index outside the palette: no weight, as drawn
+                        d.push_back(part == 0 ? (ok ? (float)ji : 0.0f) : (ok ? sk.jointWt[v][k] : 0.0f));
+                    }
+            }
+            m_rtSkinBase.push_back((std::uint32_t)(d.size() / 4));
+            for (std::uint32_t t = 0; t < g.triangles; ++t) {
+                const int* c = &(*g.corners)[(std::size_t)t * 3];
+                const float* tr = &(*g.tris)[(std::size_t)t * 24];
+                const float rec[12] = {(float)c[0], (float)c[1], (float)c[2], 0, tr[3], tr[7], tr[11], tr[15], tr[19], tr[23], 0, 0};
+                d.insert(d.end(), rec, rec + 12);
+            }
+            m_rtSkinBase.push_back((std::uint32_t)(d.size() / 4));
+            d.insert(d.end(), g.nodeTable->begin(), g.nodeTable->end());
+            m_rtSkinBase.push_back((std::uint32_t)(d.size() / 4));
+            for (const std::vector<int>& level : *g.levels)
+                for (std::size_t k = 0; k < level.size(); k += 4)
+                    for (std::size_t q = 0; q < 4; ++q) d.push_back(k + q < level.size() ? (float)level[k + q] : 0.0f);
+        }
+        m_rtSkinStatic = (std::uint32_t)(d.size() / 4);
+        m_rtSkinKey = key;
+    }
+    // The palettes after them, every frame (4 records a joint, its matrix's columns).
+    d.resize((std::size_t)m_rtSkinStatic * 4);
+    std::vector<std::uint32_t> paletteAt(meshes.size(), 0);
+    std::uint32_t corners = 0, boxes = 0;
+    for (std::size_t j = 0; j < meshes.size(); ++j) {
+        paletteAt[j] = (std::uint32_t)(d.size() / 4);
+        for (const Mat4& m : skins[j]->palette) d.insert(d.end(), m.m, m.m + 16);
+        corners += 3u * meshes[j].triangles;
+        boxes += 2u * meshes[j].nodes;
+    }
+    const std::uint32_t records = (std::uint32_t)(d.size() / 4);
+    const auto grow = [&](ComputeBufferHandle& b, std::uint32_t& cap, std::uint32_t need) {
+        if (b.Valid() && cap >= need) return true;
+        m_dev.Destroy(b);
+        cap = need + need / 4 + 64;
+        b = m_dev.CreateComputeBuffer(cap);
+        if (!b.Valid()) cap = 0;
+        return b.Valid();
+    };
+    const bool fresh = !m_rtSkinBuf.Valid() || m_rtSkinCap < records;
+    if (!grow(m_rtSkinBuf, m_rtSkinCap, records) || !grow(m_rtSkinCorners, m_rtSkinCornersCap, corners)) return;
+    if (!m_rtSkinBoxes[0].Valid() || !m_rtSkinBoxes[1].Valid() || m_rtSkinBoxesCap < boxes) {   // the pair, one size
+        m_rtSkinBoxesCap = boxes + boxes / 4 + 64;
+        for (ComputeBufferHandle& b : m_rtSkinBoxes) { m_dev.Destroy(b); b = m_dev.CreateComputeBuffer(m_rtSkinBoxesCap); }
+        if (!m_rtSkinBoxes[0].Valid() || !m_rtSkinBoxes[1].Valid()) { m_rtSkinBoxesCap = 0; return; }
+    }
+    // All of it when the tables changed or the buffer is new; else only the palettes.
+    if (fresh || m_rtSkinUploadedKey != m_rtSkinKey) {
+        m_dev.UpdateComputeBuffer(m_rtSkinBuf, 0, d.data(), records);
+        m_rtSkinUploadedKey = m_rtSkinKey;
+    } else if (records > m_rtSkinStatic) {
+        m_dev.UpdateComputeBuffer(m_rtSkinBuf, m_rtSkinStatic, d.data() + (std::size_t)m_rtSkinStatic * 4, records - m_rtSkinStatic);
+    }
+    std::uint32_t cornerAt = 0, boxAt = 0;
+    for (std::size_t j = 0; j < meshes.size(); ++j) {
+        const RayScene::GpuSkinned& g = meshes[j];
+        const std::uint32_t* base = &m_rtSkinBase[j * 4];
+        const float mesh[4] = {(float)g.root, (float)g.triBase, (float)g.triangles, (float)g.nodes};
+        const float data[4] = {(float)base[0], (float)base[1], (float)base[2], (float)paletteAt[j]};
+        const float cornersU[4] = {(float)cornerAt, 0, 0, 0};
+        // MODE 0: the triangles.
+        m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[0][0], m_rtSkinBuf, BufferAccess::Read);
+        m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[0][1], m_rtScene, BufferAccess::Write);
+        m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[0][2], m_rtSkinCorners, BufferAccess::Write);
+        m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[0], "u_skMesh"), mesh);
+        m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[0], "u_skData"), data);
+        m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[0], "u_skCorners"), cornersU);
+        m_dev.Dispatch(0, m_rtSkinProg[0], (g.triangles + 63u) / 64u);
+        ++m_stats.rtSkinDispatches;
+        // MODE 1: the boxes, one depth at a time from the deepest; the two box buffers swap between depths.
+        std::uint32_t levelAt = base[3];
+        std::vector<std::uint32_t> levelFirst;
+        for (const std::vector<int>& level : *g.levels) { levelFirst.push_back(levelAt); levelAt += ((std::uint32_t)level.size() + 3u) / 4u; }
+        for (std::size_t lv = g.levels->size(); lv-- > 0;) {
+            const std::uint32_t n = (std::uint32_t)(*g.levels)[lv].size();
+            const float levelU[4] = {(float)levelFirst[lv], (float)n, (float)boxAt, 0};
+            m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[1][0], m_rtSkinBuf, BufferAccess::Read);
+            m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[1][1], m_rtScene, BufferAccess::Write);
+            m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[1][3], m_rtSkinCorners, BufferAccess::Read);
+            m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[1][4], m_rtSkinBoxes[(lv + 1) % 2], BufferAccess::Read);
+            m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[1][5], m_rtSkinBoxes[lv % 2], BufferAccess::Write);
+            m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[1], "u_skMesh"), mesh);
+            m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[1], "u_skData"), data);
+            m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[1], "u_skLevel"), levelU);
+            m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[1], "u_skCorners"), cornersU);
+            m_dev.Dispatch(0, m_rtSkinProg[1], (n + 63u) / 64u);
+            ++m_stats.rtSkinDispatches;
+        }
+        cornerAt += 3u * g.triangles;
+        boxAt += 2u * g.nodes;
+        ++m_stats.rtGpuSkinned;
+    }
 }
 
 void SceneRenderer::RayTracingPickLocal(const ShadowPlan& plan, const std::vector<LightSample>& lights) {

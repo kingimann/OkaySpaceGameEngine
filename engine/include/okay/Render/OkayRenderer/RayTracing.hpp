@@ -92,6 +92,28 @@ public:
     /// triangles stay the same; new triangles build it again.
     void AddDeforming(const void* owner, const Mesh& bind, const std::vector<Vec3>& positions, const std::vector<Vec3>& normals,
                       const Mat4& model, const RayMaterial& material, std::uint32_t flags = kRayAll);
+    /// A mesh skinned on the GPU for the rays (rtskin.okayshader): its tree is built once from `bind` and kept; each frame
+    /// the GPU writes its skinned triangles and refits its boxes in place, level by level. `localMn` / `localMx` must hold
+    /// every pose's vertex in the mesh's own space (the bind box moved by every joint's matrix), for the tree over objects.
+    /// False (nothing added: skin it on the CPU with AddDeforming) when a leaf of its tree holds more than kRaySkinLeafMost
+    /// triangles (rtskin.okayshader's refit loop).
+    bool AddSkinnedGpu(const void* owner, const Mesh& bind, const Mat4& model, const Vec3& localMn, const Vec3& localMx,
+                       const RayMaterial& material, std::uint32_t flags = kRayAll);
+    static constexpr int kRaySkinLeafMost = 64;
+    /// This frame's GPU-skinned meshes (after Commit): where their records are, and their static tables.
+    struct GpuSkinned {
+        const void* owner = nullptr;
+        const Mesh* bind = nullptr;
+        std::uint32_t root = 0;              ///< first node record in Data()
+        std::uint32_t triBase = 0;           ///< first triangle record
+        std::uint32_t nodes = 0, triangles = 0;
+        const std::vector<int>* corners = nullptr;               ///< 3 per tree triangle: the bind mesh's vertex indices
+        const std::vector<float>* tris = nullptr;                ///< the bind pose's triangle records (24 floats each: the uvs)
+        const std::vector<float>* nodeTable = nullptr;           ///< 8 floats per node (rtskin.okayshader MODE 1's table)
+        const std::vector<std::vector<int>>* levels = nullptr;   ///< node indices by depth (root first)
+    };
+    const std::vector<GpuSkinned>& SkinnedGpu() const { return m_skinned; }
+
     /// Build what changed. False (and nothing to trace) when the distinct meshes hold more than `triangleBudget`
     /// triangles or there is nothing to trace.
     bool Commit(std::uint64_t triangleBudget);
@@ -136,6 +158,10 @@ private:
         std::uint64_t topology = 0;    // deforming meshes: the triangles' hash (refit while it stays)
         bool packed = false;           // has its place in Data()
         Vec3 mn, mx;
+        // GPU skinning (AddSkinnedGpu): the bind mesh's vertex of each corner, the refit table, the nodes by depth.
+        std::vector<int> corners;
+        std::vector<float> nodeTable;
+        std::vector<std::vector<int>> levels;
     };
     struct Link {                      // a Mesh object and the geometry key it had
         const void* vp = nullptr; std::size_t vn = 0;
@@ -150,7 +176,12 @@ private:
         Vec3 mn, mx;                   // world bounds
     };
     std::uint64_t KeyFor(const Mesh& mesh);
-    void AddInstance(std::uint64_t key, Blas& b, const Mat4& model, const RayMaterial& material, std::uint32_t flags);
+    void AddInstance(std::uint64_t key, Blas& b, const Mat4& model, const RayMaterial& material, std::uint32_t flags,
+                     const Vec3* localMn = nullptr, const Vec3* localMx = nullptr);
+    struct SkinRef { const void* owner; const Mesh* bind; std::uint64_t key; };
+    std::vector<SkinRef> m_skinRefs;    // this frame's AddSkinnedGpu calls
+    std::vector<GpuSkinned> m_skinned;
+    std::unordered_map<std::uint64_t, std::uint64_t> m_skinRefused;   // GPU-skinned meshes sent to the CPU: key -> topology
     void WriteBottom(const Blas& b);   // its records into m_data at b.root
     void PackBottom();
     void BuildTop();

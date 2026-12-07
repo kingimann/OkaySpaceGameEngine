@@ -88,20 +88,6 @@ float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
 // Draw one full-screen pass of `program` (an .okayshader program text with `attribute vec2 a_position;` and a texture
 // slot `tex`) into a w x 1 RGBA8 target and read it back: the device-level probe of the texture checks (cube faces and
 // levels, compressed formats). `lod` goes to the program's u_lod.x. Empty when anything fails (printed).
-// The start of a program that samples a cube texture in pixel i of one row along +X, -X, +Y, -Y, +Z, -Z (then the
-// caller's own directions and its sampleLevel).
-const char* const kCubeFacesProgram =
-            "program;\nattribute vec2 a_position;\ntexture tex cube;\nuniform vec4 u_lod;\n"
-            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
-            "fragment {\n"
-            "  float i = floor(fragcoord.x);\n"
-            "  vec3 d = vec3(1.0, 0.0, 0.0);\n"
-            "  if (i > 0.5) d = vec3(-1.0, 0.0, 0.0);\n"
-            "  if (i > 1.5) d = vec3(0.0, 1.0, 0.0);\n"
-            "  if (i > 2.5) d = vec3(0.0, -1.0, 0.0);\n"
-            "  if (i > 3.5) d = vec3(0.0, 0.0, 1.0);\n"
-            "  if (i > 4.5) d = vec3(0.0, 0.0, -1.0);\n";
-
 std::vector<std::uint8_t> Probe(Device& dev, const std::string& program, okr::TextureHandle tex, const SamplerDesc& sd, float lod, int w) {
     std::vector<std::uint8_t> out;
     ShaderTarget target;
@@ -157,6 +143,46 @@ std::size_t PixelOf(const Mat4& vp, const Vec3& p, int w, int h) {
     return ((std::size_t)y * (std::size_t)w + (std::size_t)x) * 4;
 }
 
+// A program that writes, at pixel x, the cube texture `tex` read in one direction: pixels 0..5 the six faces' centres
+// (+X -X +Y -Y +Z -Z), then whatever `more` adds (lines of the fragment block that set d by i), at level u_lod.x.
+std::string CubeFaceProgram(const std::string& more = std::string()) {
+    return "program;\nattribute vec2 a_position;\ntexture tex cube;\nuniform vec4 u_lod;\n"
+           "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+           "fragment {\n"
+           "  float i = floor(fragcoord.x);\n"
+           "  vec3 d = vec3(1.0, 0.0, 0.0);\n"
+           "  if (i > 0.5) d = vec3(-1.0, 0.0, 0.0);\n"
+           "  if (i > 1.5) d = vec3(0.0, 1.0, 0.0);\n"
+           "  if (i > 2.5) d = vec3(0.0, -1.0, 0.0);\n"
+           "  if (i > 3.5) d = vec3(0.0, 0.0, 1.0);\n"
+           "  if (i > 4.5) d = vec3(0.0, 0.0, -1.0);\n" + more +
+           "  color = sampleLevel(tex, d, u_lod.x);\n"
+           "}\n";
+}
+
+// The fog scenes' back wall: a dark unlit plane far behind, so the fog has a surface to sit in front of.
+void AddFogBackWall(Scene& s) {
+    GameObject* wall = s.CreateGameObject("Wall");
+    auto* wr = wall->AddComponent<MeshRenderer>();
+    wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(5, 5, 5);
+    wall->transform->localPosition = Vec3{0, 0, -20.0f};
+    wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
+}
+
+// The camera straight in front of a 2 m cube at the origin (the texture checks), the scene started and lit.
+void FrontOfCube(Scene& s, Vec3& eye, Mat4& vp) {
+    eye = Vec3{0, 0, 3.2f};
+    vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+}
+
+// A 64 x 64 frame of `s` (its lights applied first) and its centre pixel's byte offset.
+std::vector<std::uint8_t> Shot64(OkayRenderer& r, Scene& s, const Mat4& vp, const Vec3& eye, const float clear[4]) {
+    ApplySceneLight(s);
+    return rhitest::Bytes(r.RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
+}
+constexpr std::size_t kMid64 = ((std::size_t)32 * 64 + 32) * 4;
+
 bool Near(const std::uint8_t* px, int r, int g, int b, int tol) {
     return std::abs(px[0] - r) <= tol && std::abs(px[1] - g) <= tol && std::abs(px[2] - b) <= tol;
 }
@@ -199,11 +225,6 @@ int main() {
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
     rhitest::BoxScene b;
     const float clear[4] = {0, 0, 0, 0};
-    // A 64 x 64 frame of a scene, its lights applied first.
-    auto frame64 = [&](Scene& sc, const Mat4& vp, const Vec3& eye) {
-        ApplySceneLight(sc);
-        return rhitest::Bytes(r->RenderScene(sc, vp, eye, 64, 64, clear), 64, 64);
-    };
     std::vector<std::uint8_t> okr = rhitest::Bytes(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear), b.W, b.H);
     CHECK(r->GpuFrames() == 1 && !r->FellBack());
     rhitest::CheckAgainstSoftware(b, okr, (std::string("OkayRenderer ") + BackendName(want)).c_str(), shots, "okr_gl_box");
@@ -1244,8 +1265,8 @@ int main() {
             for (int p = 0; p < 8; ++p) { g.sh[p * 12 + 0] = c.x / LightProbeGrid::kY00; g.sh[p * 12 + 1] = c.y / LightProbeGrid::kY00; g.sh[p * 12 + 2] = c.z / LightProbeGrid::kY00; }
         };
         s.Start(); s.Update(0.0f);
-        auto shot = [&]() { return frame64(s, vp, eye); };
-        const std::size_t mid = ((std::size_t)32 * 64 + 32) * 4;
+        auto shot = [&]() { return Shot64(*r, s, vp, eye, clear); };
+        const std::size_t mid = kMid64;
         const std::vector<std::uint8_t> plain = shot();
         CHECK(!r->Scene3D()->LastStats().probes);
         fill(Vec3{0.8f, 0.1f, 0.05f});
@@ -1310,8 +1331,8 @@ int main() {
         const Vec3 eye{0, 2, 3.5f};
         const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 2, 0}, Vec3{0, 1, 0});
         s.Start(); s.Update(0.0f);
-        auto shot = [&]() { return frame64(s, vp, eye); };
-        const std::size_t mid = ((std::size_t)32 * 64 + 32) * 4;   // the ball's centre: it reflects what is behind the camera
+        auto shot = [&]() { return Shot64(*r, s, vp, eye, clear); };
+        const std::size_t mid = kMid64;   // the ball's centre: it reflects what is behind the camera
         const std::vector<std::uint8_t> sky = shot();
         GameObject* probeGo = s.CreateGameObject("Probe");
         auto* probe = probeGo->AddComponent<ReflectionProbe>();
@@ -1369,7 +1390,7 @@ int main() {
         CHECK(br.ok);
         const Vec3 eye{0, 3.5f, 6.0f};
         const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, -1.0f}, Vec3{0, 1, 0});
-        auto shot = [&]() { return frame64(s, vp, eye); };
+        auto shot = [&]() { return Shot64(*r, s, vp, eye, clear); };
         const std::vector<std::uint8_t> cpu = shot();
         CHECK(r->Scene3D()->LastStats().probes && r->Scene3D()->LastStats().lightProbeBakes == 0);
         // The GPU: every probe drawn in one frame (a large budget), from a zeroed start.
@@ -1438,8 +1459,8 @@ int main() {
         const Vec3 eye{1.0f, 1.5f, 3.0f};
         const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{1.0f, 1.5f, 0}, Vec3{0, 1, 0});
         s.Start(); s.Update(0.0f);
-        auto shot = [&]() { return frame64(s, vp, eye); };
-        const std::size_t mid = ((std::size_t)32 * 64 + 32) * 4;
+        auto shot = [&]() { return Shot64(*r, s, vp, eye, clear); };
+        const std::size_t mid = kMid64;
         const std::vector<std::uint8_t> grey = shot();
         GameObject* pg = s.CreateGameObject("Probe");
         auto* probe = pg->AddComponent<ReflectionProbe>();
@@ -1506,11 +1527,8 @@ int main() {
         TextureDesc bad = td; bad.height = 2;
         CHECK(!dev.CreateTextureLevels(bad, levels.data(), 3).Valid() && !dev.LastError().empty());
         CHECK(!dev.CreateTextureLevels(td, levels.data(), 2).Valid());   // neither 1 level nor the whole chain
-        const std::string program = std::string(kCubeFacesProgram) +
-            "  if (i > 5.5) d = vec3(1.0, -0.6, 0.0);\n"     // +X, below the middle: t = 0.8, the white last row
-            "  if (i > 6.5) d = vec3(0.0, 1.0, 0.6);\n"      // +Y, towards +Z: t = 0.8, the white last row
-            "  color = sampleLevel(tex, d, u_lod.x);\n"
-            "}\n";
+        // Pixels 6 and 7: +X below the middle and +Y towards +Z (t = 0.8, the white last row).
+        const std::string program = CubeFaceProgram("  if (i > 5.5) d = vec3(1.0, -0.6, 0.0);\n  if (i > 6.5) d = vec3(0.0, 1.0, 0.6);\n");
         SamplerDesc sd; sd.linear = false; sd.clamp = true;
         for (int lod = 0; lod < 3 && cube.Valid(); ++lod) {
             const std::vector<std::uint8_t> px = Probe(dev, program, cube, sd, (float)lod, 8);
@@ -1686,9 +1704,8 @@ int main() {
                 GameObject* q = s.CreateGameObject("Box");
                 auto* mr = q->AddComponent<MeshRenderer>();
                 mr->mesh = Mesh::Cube(2.0f); mr->unlit = true; mr->texture = path;
-                const Vec3 eye{0, 0, 3.2f};
-                const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                Vec3 eye; Mat4 vp;
+                FrontOfCube(s, eye, vp);
                 const std::vector<std::uint8_t> old = oldFrame(s, vp, eye, 64, 64, 1, false);
                 mr->texture = refName;   // the two renderers' usual difference on this scene, with an RGBA8 picture
                 const std::vector<std::uint8_t> oldRef = oldFrame(s, vp, eye, 64, 64, 1, false);
@@ -1729,10 +1746,9 @@ int main() {
         GameObject* q = s.CreateGameObject("Box");
         auto* mr = q->AddComponent<MeshRenderer>();
         mr->mesh = Mesh::Cube(2.0f); mr->unlit = true; mr->texture = p7;
-        const Vec3 eye{0, 0, 3.2f};
-        const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        s.Start(); s.Update(0.0f);
-        const std::vector<std::uint8_t> px = frame64(s, vp, eye);
+        Vec3 eye; Mat4 vp;
+        FrontOfCube(s, eye, vp);
+        const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
         const std::size_t c = ((std::size_t)32 * 64 + 32) * 4;
         std::printf("  BC7 .dds on a box: %s on the device, centre %d %d %d\n", sc->Textures().Describe(p7).c_str(), px[c], px[c + 1], px[c + 2]);
         if (TextureFormatUsable(r->GetDevice()->GetCaps(), TextureFormat::BC7)) {
@@ -1757,9 +1773,7 @@ int main() {
         const okr::TextureHandle cube = CreateDdsCube(*r->GetDevice(), rc, sd, &err);
         if (!cube.Valid()) std::printf("  cube map refused: %s\n", err.c_str());
         CHECK(cube.Valid());
-        const std::string program = std::string(kCubeFacesProgram) +
-            "  color = sampleLevel(tex, d, u_lod.x);\n"
-            "}\n";
+        const std::string program = CubeFaceProgram();
         const std::vector<std::uint8_t> faces = cube.Valid() ? Probe(*r->GetDevice(), program, cube, sd, 0.0f, 6) : std::vector<std::uint8_t>();
         CHECK(faces.size() == 24);
         for (int f = 0; f < 6 && faces.size() == 24; ++f) CHECK(Near(&faces[(std::size_t)f * 4], faceRgb[f][0], faceRgb[f][1], faceRgb[f][2], 8));
@@ -2383,20 +2397,12 @@ int main() {
             ShadowsEnabled() = wasOn;
             sc->Screen() = keep;
         }
-        // A dark, unlit wall far behind (the fog in front of it is what the steps below measure).
-        auto darkWall = [](Scene& s) {
-            GameObject* wall = s.CreateGameObject("Wall");
-            auto* wr = wall->AddComponent<MeshRenderer>();
-            wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(5, 5, 5);
-            wall->transform->localPosition = Vec3{0, 0, -20.0f};
-            wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
-        };
         // 3b. A spot light's shadow in the fog: a plate under the lamp covers the left half of its cone; with the lamp
         //     casting shadows the fog below the plate on the left gets none of its light, on the right it glows.
         if (cc.compute) {
             auto cone = [&](bool shadows, std::vector<std::uint8_t>& out) {
                 Scene s{"spot fog"};
-                darkWall(s);
+                AddFogBackWall(s);
                 GameObject* plate = s.CreateGameObject("Plate");
                 auto* pr = plate->AddComponent<MeshRenderer>();
                 pr->mesh = Mesh::Cube(1.0f); pr->unlit = true; pr->color = Color::FromBytes(5, 5, 5);
@@ -2441,7 +2447,7 @@ int main() {
         if (cc.compute) {
             auto frameWith = [&](bool light) {
                 Scene s{"glow"};
-                darkWall(s);
+                AddFogBackWall(s);
                 GameObject* sunGo = s.CreateGameObject("Dim sun");   // a light so the default sun does not light the fog
                 Light* dl = sunGo->AddComponent<Light>();
                 dl->type = Light::Type::Directional; dl->intensity = 0.0f;

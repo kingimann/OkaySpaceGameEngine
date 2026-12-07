@@ -1,0 +1,6 @@
+module bad_bit_not
+
+function main() {
+    bool b = true
+    print(~b)
+}

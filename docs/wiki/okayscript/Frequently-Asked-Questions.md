@@ -174,7 +174,7 @@ Not yet: TLS (encrypted connections), awaiting a socket from `async` code, and r
 Game scripts have no network access. See [Standard Library Reference](Standard-Library-Reference#okaynet).
 
 **What else is not there yet?**
-`const` type parameters, the `~` operator (use `^ -1`), number suffixes, the conditional operator `a ? b : c` (use
+`const` type parameters, number suffixes, the conditional operator `a ? b : c` (use
 `if` as a value), `repeat`, named arguments and properties in compiled programs, async methods, a cycle collector for
 classes (on purpose: use `weak`). Each is refused with an error rather than half working. Plans and their order:
 [Language Development Roadmap](Language-Development-Roadmap).

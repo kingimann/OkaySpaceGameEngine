@@ -476,7 +476,7 @@ From the tightest binding (1) to the loosest (13). Operators on one row group le
 |---|---|---|
 | 0 | `if (c) a else b` `match (v) { .. }` `throw E.Case` | a value chosen by a condition or a pattern; no value (round E1; the branches take whole expressions) |
 | 1 | `f(x)` `a[i]` `a[lo..hi]` `a.b` `a?.b` `F(x) catch v` `F(x) catch return v` `v with { f = x }` | call, index, slice, field or method, the same only when `a` holds a value, call with a fallback value or a way out, changed copy |
-| 2 | `-x` `!x` `*p` `&x` `(T)x` `try F(x)` `spawn F(x)` | negate, not, read through pointer, address of, C-style cast, pass an error on, start a thread |
+| 2 | `-x` `!x` `~x` `*p` `&x` `(T)x` `try F(x)` `spawn F(x)` | negate, not, bitwise not, read through pointer, address of, C-style cast, pass an error on, start a thread |
 | 3 | `x as T` `x is T` `x is Case(..)` | convert; test an interface value's struct; test an enum value against a pattern |
 | 4 | `*` `/` `%` `*%` | multiply, divide, remainder, multiply wrapping |
 | 5 | `+` `-` `+%` `-%` | add, subtract, and the same wrapping (two's complement, in every build) |
@@ -490,8 +490,12 @@ From the tightest binding (1) to the loosest (13). Operators on one row group le
 | 13 | `\|\|` | logical or (the right side runs only if the left is false) |
 | 14 | `??` | the value inside a `T?`, or the right side (run only for None); `a ?? b ?? c` is `a ?? (b ?? c)` |
 
-Not operators in OkayScript (each is refused): the ternary `c ? a : b`, `~` (bitwise not; write `x ^ -1` for a signed
-integer, `x ^ 0xFFFFFFFF` for an `unsigned int`), `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
+`~x` (bitwise not, design note 82) turns every bit of a whole number around; the result has `x`'s type (`~0` is
+4294967295 as an `unsigned int`, -1 as an `int`). It takes any integer type, and a type parameter with
+`T: math.Integer`; on a float, `bool` (use `!`), `char` or a SIMD vector (use its `Not()`) it is OS2012. Constants
+with `~` are worked out while compiling.
+
+Not operators in OkayScript (each is refused): the ternary `c ? a : b`, `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
 `<<=`, `>>=`, `&=`, `|=`, `^=`, `**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as long` is
 `a * (2 as long)`.
 
@@ -620,7 +624,7 @@ Status: **Implemented** unless marked.
 | `if` | `if (cond) stmt [else stmt]` | `cond` must be `bool`; braces optional |
 | `while` | `while (cond) stmt` | |
 | `for` | `for (init; cond; step) stmt` | each part may be left out; `for (;;)` loops forever; a variable declared in `init` lives in the loop only |
-| range `for` | `for i in a..b stmt` | round E6: a to b - 1, b worked out once, `i` read only ([Ranges](Arrays-and-Collections#ranges)) |
+| range `for` | `for i in a..b stmt` | round E6: a to b - 1, b worked out once, `i` read only ([Ranges](Arrays-and-Collections#ranges)); a `{` after `b` starts the body, so `b` may be `lib.COUNT`; a struct literal there goes in parentheses (design note 82) |
 | `foreach` | `foreach (x in e)`, `foreach (i, x in e)`, `foreach (k, v in map)`, `foreach (ref x in e)` | over arrays, slices, `string_view` (characters; `i` is the byte offset), `List`, `Map`, a range, a struct with `Next() -> T?`, and [queries](Arrays-and-Collections#queries); the names are read-only (OS2006) unless `ref` (round E6: changes the item in place); `var` may be written before a name |
 | `ref` local | `ref var x = place`, `ref T x = place` | round E6: x is the place itself ([below](#ref-locals)) |
 | tuple variables | `var (a, b) = tuple` | round E6: takes a tuple apart; `_` skips an item ([below](#tuples)) |
@@ -707,6 +711,7 @@ destructor() { body }                                            in a struct or 
 extend Type [: Iface, Iface] { methods }                        methods (and interfaces) added to a struct or class
 when cond { items } [else when cond { items }] [else { items }] items kept only for some targets or build kinds
 [public] const [T] NAME = value                                  constant, worked out while compiling
+[public] const T[N] NAME = value, [public] const T[] NAME = [..]  constant array: data that is only read
 [public] T name [= value]                                        module variable (zero when no value)
 [public] var name = value                                        module variable, type from the value
 [public] threadlocal T name [= value]                            one copy per thread
@@ -757,6 +762,12 @@ function main() -> int {
 ```
 
 `const N = 4` without a type acts like a literal: it takes the type it is used as. With a type it has that type.
+
+A **constant array** (design note 82, native compiler, every target) is written at module level as
+`const T[N] NAME = value` or `const T[] NAME = [a, b, c]` (the length is the literal's). It is data in the program that
+is only read: index it, read `.length`, walk it with `foreach`, copy it (`var t = NAME`). Changing an item, assigning
+it, `ref` to an item, `&` of it, lending it as a slice (a slice can change its items) and `NAME[a..b]` are refused
+(OS2022); copy it to do those. Details: [Data Types and Variables](Data-Types-and-Variables#constant-arrays).
 
 ## Generics and constraints
 

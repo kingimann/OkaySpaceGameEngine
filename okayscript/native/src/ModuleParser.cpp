@@ -485,6 +485,22 @@ private:
     std::vector<std::size_t> lineStart_;
     std::size_t pos_ = 0;
     int depth_ = 0;  // open ( [ { inside an expression: line breaks do not end it there
+    // In the head of `for i in a..b`, a `{` after an expression starts the loop's body, not a struct literal (design
+    // note 82): `for i in 0..fx.LINES {`. noStructAt_ is the depth_ of that head (-1: none); inside ( or [ deeper than
+    // it, inside any block (Block clears it) and in a `match` value's arms (MatchArms), struct literals are read as
+    // usual.
+    int noStructAt_ = -1;
+    bool StructLitHere() const { return noStructAt_ < 0 || depth_ > noStructAt_; }
+    // Where a `Name {` in that head was read as the end of the head; if what follows the body shows it was meant as a
+    // struct literal (`.` or `{` right after the body's `}`), ForStatement says to put it in parentheses.
+    bool refusedLit_ = false;
+    Token refusedAt_{};
+    bool StructLitHere(const Token& at) {
+        if (StructLitHere()) return true;
+        if (!refusedLit_) refusedAt_ = at;
+        refusedLit_ = true;
+        return false;
+    }
     // How deep the parse is right now: one for every expression, unary operator, statement, type or pattern being read
     // inside another, and one for every link of an operator, cast, call, index or field chain built so far. The parser
     // and everything after it (the checker, the lowering, the language server) walk the tree recursively, so a file
@@ -1149,13 +1165,34 @@ private:
             pending_.clear();
             g.isConst = true;
             g.isPublic = isPublic;
-            if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) g.type = Type();
+            if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line) {
+                // `const int[8] K = [...]`, `const int[] K = [...]`: a constant array (design note 82)
+                g.type = Type();
+                if (g.type->kind != TypeRef::Kind::Array && g.type->kind != TypeRef::Kind::Slice)
+                    Fail("OS1002", g.type->line, g.type->col, "a constant array is written `const T[N] name = [...]` or "
+                                                              "`const T[] name = [...]`");
+                g.isConst = false;
+                g.constArray = true;
+            } else if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) {
+                g.type = Type();
+            }
             g.line = Peek().line;
             g.col = Peek().column;
             g.name = ExpectPlainIdent("a constant name");
             if (!Is(Tok::Assign)) Expected("'=' (a constant needs its value)");
             Next();
             g.init = Expression();
+            if (g.constArray && g.type->kind == TypeRef::Kind::Slice) {  // `T[]`: the length is the literal's
+                if (g.init->kind != ExprKind::ArrayLit)
+                    Fail("OS2020", g.init->line, g.init->col,
+                         "`const T[] " + g.name + "` takes its length from an array literal `[...]`; with any other "
+                         "value write the length: `const T[N] " + g.name + "`");
+                if (g.init->kids.empty())
+                    Fail("OS2020", g.init->line, g.init->col, "a constant array holds at least one item");
+                g.type->kind = TypeRef::Kind::Array;
+                g.type->size = NewExpr(ExprKind::Int, g.type->line, g.type->col);
+                g.type->size->text = std::to_string(g.init->kids.size());
+            }
             EndOfStatement();
             m.globals.push_back(std::move(g));
             return;
@@ -1642,12 +1679,15 @@ private:
         StmtP b = NewStmt(StmtKind::Block, Peek());
         Expect(Tok::LBrace);
         int saved = depth_;
+        int savedNoStruct = noStructAt_;
         depth_ = 0;
+        noStructAt_ = -1;
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             b->body.push_back(Statement());
         }
         depth_ = saved;
+        noStructAt_ = savedNoStruct;
         Next();
         return b;
     }
@@ -1797,6 +1837,10 @@ private:
     StmtP ConstStatement(const Token& at) {
         StmtP s = NewStmt(StmtKind::Const, at);
         Next();  // const
+        if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line)
+            Fail("OS2011", Peek().line, Peek().column,
+                 "a constant array is declared in the module, outside functions: `const T[] name = [...]` (design "
+                 "note 82)");
         if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) s->declType = Type();
         s->nameLine = Peek().line;
         s->nameCol = Peek().column;
@@ -1971,11 +2015,22 @@ private:
             s->name = ExpectPlainIdent("a name for the number");
             Next();  // in
             ++depth_;
+            int savedNoStruct = noStructAt_;
+            noStructAt_ = depth_;
+            refusedLit_ = false;
             ExprP lo = Expression();
             if (!IsRange()) Expected("`..` (`for i in a..b`; a collection is walked with `foreach (x in xs)`)");
             s->expr = RangeRest(std::move(lo));
+            noStructAt_ = savedNoStruct;
+            bool refused = refusedLit_;
+            Token refusedAt = refusedAt_;
+            refusedLit_ = false;
             --depth_;
             s->loop = Statement();
+            if (refused && pos_ > 0 && (Is(Tok::Dot) || Is(Tok::LBrace)) && Peek().line == t_[pos_ - 1].line)
+                Fail("OS1002", refusedAt.line, refusedAt.column,
+                     "in the head of `for i in a..b`, the `{` after `" + refusedAt.text + "` starts the loop's body; "
+                     "a struct literal there goes in parentheses: `(" + refusedAt.text + " { ... })`");
             return s;
         }
         StmtP s = NewStmt(StmtKind::For, at);
@@ -2114,8 +2169,10 @@ private:
         Expect(Tok::RParen);
         Expect(Tok::LBrace);
         int saved = depth_;
+        int savedNoStruct = noStructAt_;  // a `match` value inside a `for` head: its arms read literals as usual
         bool savedArm = inArm_;
         depth_ = 0;
+        noStructAt_ = -1;
         while (!Is(Tok::RBrace)) {
             if (Is(Tok::End)) Expected("'}'");
             MatchArm arm;
@@ -2140,6 +2197,7 @@ private:
             s.arms.push_back(std::move(arm));
         }
         depth_ = saved;
+        noStructAt_ = savedNoStruct;
         Next();
         if (s.arms.empty()) Fail("OS1002", s.line, s.col, "a `match` needs at least one arm");
         return value;
@@ -2453,10 +2511,11 @@ private:
             e->kids.push_back(std::move(operand));
             return e;
         }
-        if (Is(Tok::Minus) || Is(Tok::Not) || Is(Tok::Star) || Is(Tok::BitAnd)) {
+        if (Is(Tok::Minus) || Is(Tok::Not) || Is(Tok::Star) || Is(Tok::BitAnd) || Is(Tok::BitNot)) {
             Token op = Next();
             ExprP e = NewExpr(ExprKind::Unary, op.line, op.column);
-            e->op = op.type == Tok::Minus ? "-" : op.type == Tok::Not ? "!" : op.type == Tok::Star ? "*" : "&";
+            e->op = op.type == Tok::Minus ? "-" : op.type == Tok::Not ? "!" : op.type == Tok::Star ? "*"
+                  : op.type == Tok::BitNot ? "~" : "&";  // `~x`: every bit of a whole number turned around (note 82)
             e->kids.push_back(Unary());
             return e;
         }
@@ -2645,7 +2704,8 @@ private:
                 ie->kids.push_back(std::move(rest));
                 ie->kids.push_back(std::move(none));
                 return ie;
-            } else if (IsWord("with") && Peek(1).type == Tok::LBrace && Peek(1).line == Peek().line && !AtLineStart()) {
+            } else if (IsWord("with") && Peek(1).type == Tok::LBrace && Peek(1).line == Peek().line && !AtLineStart() &&
+                       StructLitHere(Peek())) {
                 // `v with { y = 0.0 }` (round E1, X3): a copy of v with those fields changed
                 const Token& w = Next();
                 ExprP we = NewExpr(ExprKind::With, w.line, w.column);
@@ -2803,11 +2863,12 @@ private:
             Next();
             std::size_t dot = at.text.find('.');
             std::string head = at.text.substr(0, dot);
-            if (dot == std::string::npos && structs_.count(head) && Is(Tok::LBrace) && Peek().line == at.line)
+            if (dot == std::string::npos && structs_.count(head) && Is(Tok::LBrace) && Peek().line == at.line &&
+                StructLitHere(at))
                 return StructLiteral(at);
             // `lib.Point { x = 1 }`: a struct of another module (its name starts with a capital letter)
             if (dot != std::string::npos && Is(Tok::LBrace) && Peek().line == at.line &&
-                std::isupper(static_cast<unsigned char>(at.text[at.text.rfind('.') + 1])))
+                std::isupper(static_cast<unsigned char>(at.text[at.text.rfind('.') + 1])) && StructLitHere(at))
                 return StructLiteral(at);
             // `Max<long>(..)`, `List<int>()`, `Pair<int, string_view> { .. }`: a generic's type arguments, if what follows the
             // `>` is a call or a struct literal (otherwise `<` was a comparison)
@@ -2821,7 +2882,8 @@ private:
                 } catch (const CompileError&) {
                     ok = false;
                 }
-                bool lit = ok && Is(Tok::LBrace) && Peek().line == at.line && dot == std::string::npos && structs_.count(head);
+                bool lit = ok && Is(Tok::LBrace) && Peek().line == at.line && dot == std::string::npos && structs_.count(head) &&
+                           StructLitHere(at);
                 bool member = ok && Is(Tok::Dot) && Peek(1).type == Tok::Ident && types_.count(head);  // `Maybe<long>.Nothing`
                 if (!ok || !(Is(Tok::LParen) || lit || member)) {
                     pos_ = savePos;

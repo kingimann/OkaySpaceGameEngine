@@ -13,7 +13,7 @@ launcher's own Settings page still has it).
 no **Collision Box**, add one with **Add Part**, so the Inspector shows a few parts. Then **View > Layout > Reset Layout**.
 
 1. **Tab strips** (Hierarchy, Scene / Game, Inspector, Console / Project): the strip is taller (40 px at 100%), each tab has more
-   room round its icon and name (a narrower close box keeps four whole names in the bottom strip at 100%), and there is a small gap between tabs. The chosen tab is the panel's own colour and runs straight into
+   room round its icon and name (a narrower close box keeps four whole names in the bottom strip at 100%; when a strip is short of room the gaps and the room after each name go first, before any name is dropped to its icon), and there is a small gap between tabs. The chosen tab is the panel's own colour and runs straight into
    the panel under it: no line under the strip and no outline round any panel.
 2. **Between panels:** a soft dark groove instead of a bright line. Hover it: it lights up in the accent colour, and dragging it still
    resizes the panels.

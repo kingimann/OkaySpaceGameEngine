@@ -297,7 +297,7 @@ int main() {
         CHECK(e.tabIconInset >= 8.0f && e.tabIconGap >= 8.0f && e.tabRightPad >= 8.0f);
         CHECK(e.tabCloseWidth == 24.0f && e.tabCloseWidth < e.tabStripHeight * 0.7f);
         const auto e15 = ComputeEditorSpacing(1.5f, 31.5f);
-        CHECK(e15.tabStripHeight == 60.0f && e15.windowPadding == 24.0f);
+        CHECK(e15.tabStripHeight == 60.0f && e15.windowPadding == 18.0f);   // padding grows slower than the text: narrow panels keep room for names
         CHECK_NEAR(e15.themeSpacing, e.themeSpacing * 1.5f, 1e-4);
         CHECK(e15.framePadding.y >= e.framePadding.y);
         // big text never gets less than one step of padding

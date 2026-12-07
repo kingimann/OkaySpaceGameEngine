@@ -361,13 +361,13 @@ Back to the [code index](../code_index.md). 87 headers, 585 names.
 - `ModelImportScale` function, line 59: Model 'scale' from the sidecar: 1 when there is none or it is out of range.
 - `TextureSampling` struct, line 68: How a texture is sampled. A missing sidecar, or a missing key, gives the renderer's long-standing look
 - `TextureImportSampling` function, line 77
-- `ModelImportOptions` struct, line 96: What a model's sidecar asks for when it is brought into a scene.
-- `ReadModelImportOptions` function, line 103
-- `AudioImportOptions` struct, line 119: What an audio file's sidecar asks for when the file is loaded.
-- `ImportLower` function, line 124
-- `ImportFlagOn` function, line 129
-- `ReadAudioImportOptions` function, line 134
-- `ApplyTextureImportSettings` function, line 144: Apply the texture's 'maxSize' to a freshly loaded image (never enlarges).
+- `ImportFlagOn` function, line 95
+- `ModelImportOptions` struct, line 98: What a model's sidecar asks for when it is brought into a scene.
+- `ReadModelImportOptions` function, line 110
+- `AudioImportOptions` struct, line 130: What an audio file's sidecar asks for when the file is loaded.
+- `ImportLower` function, line 135
+- `ReadAudioImportOptions` function, line 145
+- `ApplyTextureImportSettings` function, line 155: Apply the texture's 'maxSize' to a freshly loaded image (never enlarges).
 
 ## `engine/include/okay/Core/Inflate.hpp`
 

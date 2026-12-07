@@ -7778,7 +7778,12 @@ two solver bodies out of the island's list and back; each loop body became a fun
 ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], ..)`, `WarmStartOne`, ..) with the same float operations
 in the same order. A contact's and a joint's two slots always differ (two different bodies), so the check never fires.
 
-RESULTS-PLACEHOLDER
+**Results** (`okayscript/native/build.sh --test`, after merging main with the physics part 2): native programs 329
+(linux-x64), 327 (linux-arm64, simulator), 330 (windows-x64, stand-ins) passed, 0 failed; panic programs 74 / 70 / 70,
+0 failed; bad programs 643 on each target, 0 failed; interop programs 61 (linux-x64), 61 (shared), 58 (stand-ins)
+passed, 0 failed, with `physics_world_compare` still 400 worlds, 0 differ (60,074 steps, every body, joint and contact
+pair the same bits); bench_check: no benchmark more than 2% above its baseline. The wiki examples: 423 of 423. The speed
+of the physics port without the copies was not measured.
 
 ### 97.5 Not done, unverified
 

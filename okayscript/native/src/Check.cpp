@@ -8379,7 +8379,10 @@ private:
     // has a size, and the call is one of the program's own (the lowering compares the two addresses before it).
     bool SameItemCheckable(const Expr& call, bool runtimeOk, std::size_t ka, const Loc& a, std::size_t kb, const Loc& b) const {
         if (!runtimeOk || !a.item || !b.item || !a.item->ty || !b.item->ty) return false;
-        if (a.item->ty->size <= 0 || b.item->ty->size <= 0) return false;
+        // an item of size 0 (two are never in conflict, and every index gives one address); a type parameter's size
+        // is known in each instance, which is checked again
+        auto sized = [](const Type* t) { return t->kind == Type::Kind::Param || t->size > 0; };
+        if (!sized(a.item->ty) || !sized(b.item->ty)) return false;
         // a class method's receiver is passed as the reference, not its place
         const Expr* recv = call.kids[0]->kind == ExprKind::Field && call.thisMode >= 0 ? call.kids[0]->kids[0].get() : nullptr;
         if ((ka == 0 || kb == 0) && (!recv || !recv->ty || recv->ty->isClass || call.thisMode == static_cast<int>(ParamMode::Own)))

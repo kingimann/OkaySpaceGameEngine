@@ -7772,6 +7772,12 @@ one item, items of two Lists of one struct, a `ref` local kept across changes to
 List), `ref_local_maybe_item` (a `ref` local that may be the item), `ref_map_at_twice` (a Map's At twice),
 `ref_same_item_const` (the check while compiling).
 
+**The physics port uses it** (merged from main, design note 95 part 2): solver.okay's four per-contact loops (warm
+start, velocity, restitution, position) and joint.okay's WarmStart, SolveVelocity and SolvePosition no longer copy the
+two solver bodies out of the island's list and back; each loop body became a function (`SolveContact(ref c,
+ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], ..)`, `WarmStartOne`, ..) with the same float operations
+in the same order. A contact's and a joint's two slots always differ (two different bodies), so the check never fires.
+
 RESULTS-PLACEHOLDER
 
 ### 97.5 Not done, unverified
@@ -7783,9 +7789,8 @@ RESULTS-PLACEHOLDER
   root variable says nothing. Unchanged by this note.
 - A place reached through a class object (`o.inner.v`) is compared by its root variable as before; two variables that
   refer to one object are not seen as the same (design note 38's busy flags guard objects while the program runs).
-- The physics part 2 port (`claude/okayscript-physics-2`) is not merged, so it does not use this yet: its copy-out and
-  write-back pairs (solver.okay `A = sb[c.a]`, `B = sb[c.b]` .. `sb[c.a] = A`, `sb[c.b] = B` in six places, joint.okay in
-  three) can become `F(ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], ..)` once it is.
+- Two read-only copies stay in the physics port (solver.okay's contact setup and joint setup read `A = sb[..]`,
+  `B = sb[..]` without writing back): two `ref` locals into one List are not allowed (above).
 - windows-x64 and linux-arm64 were run through the exit test only (stand-ins and the ARM64 simulator), not on a real
   machine.
 

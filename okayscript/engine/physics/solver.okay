@@ -203,6 +203,133 @@ function BlockNormal(ref CSolver c, ref wd.SolverBody A, ref wd.SolverBody B) ->
     return sum
 }
 
+// The steps of SolveIsland for one contact (design note 97: the two bodies are lent in place from the island's list,
+// `ref sb[c.a], ref sb[c.b]`, where the port copied them out and back; a contact's two slots always differ).
+function WarmStartContact(ref CSolver c, ref wd.SolverBody A, ref wd.SolverBody B) {
+    for k in 0..c.count {
+        CPoint p = c.p[k]
+        v3.Vec3 P = p.n * p.normalImpulse + p.t1 * p.tangentImpulse[0] + p.t2 * p.tangentImpulse[1]
+        Apply(ref A, ref B, P, p.rA, p.rB)
+    }
+}
+
+function SolveContact(ref CSolver c, ref wd.SolverBody A, ref wd.SolverBody B, int it, bool blockNormals, float ks,
+                      wd.SolveSettings s) {
+    // friction first (it is bounded by the normal impulse of the last pass), then the normal, which wins
+    for kk in 0..c.count {
+        int k = if ((it & 1) != 0) c.count - 1 - kk else kk
+        ref CPoint p = c.p[k]
+        v3.Vec3 dv = wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA)
+        // the still grip holds while the two barely slide against each other
+        float coef = c.friction
+        if (c.staticFriction > c.friction) {
+            float s1 = pm.Dot(dv, p.t1)
+            float s2 = pm.Dot(dv, p.t2)
+            if (s1 * s1 + s2 * s2 < ks * ks) { coef = c.staticFriction }
+        }
+        float maxF = coef * p.normalImpulse
+        if (s.frictionCone) {
+            float l1 = -p.tMass[0] * pm.Dot(dv, p.t1)
+            float l2 = -p.tMass[1] * pm.Dot(dv, p.t2)
+            float o1 = p.tangentImpulse[0]
+            float o2 = p.tangentImpulse[1]
+            float n1 = o1 + l1
+            float n2 = o2 + l2
+            float len = math.Sqrt(n1 * n1 + n2 * n2)
+            if (len > maxF) {
+                float sc = if (len > 0.0) maxF / len else 0.0
+                n1 *= sc
+                n2 *= sc
+            }
+            p.tangentImpulse[0] = n1
+            p.tangentImpulse[1] = n2
+            Apply(ref A, ref B, p.t1 * (n1 - o1) + p.t2 * (n2 - o2), p.rA, p.rB)
+        } else {
+            for t in 0..2 {
+                v3.Vec3 tn = if (t == 0) p.t1 else p.t2
+                v3.Vec3 dvt = wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA)
+                float l = -p.tMass[t] * pm.Dot(dvt, tn)
+                float o = p.tangentImpulse[t]
+                float nw = MinF(MaxF(o + l, -maxF), maxF)
+                p.tangentImpulse[t] = nw
+                Apply(ref A, ref B, tn * (nw - o), p.rA, p.rB)
+            }
+        }
+    }
+    float sumN = 0.0
+    if (c.count >= 2 && blockNormals && !c.mixed) {
+        sumN = BlockNormal(ref c, ref A, ref B)
+    } else {
+        // (the points are visited forward on even passes and backward on odd ones, so no corner is always first)
+        for kk in 0..c.count {
+            int k = if ((it & 1) != 0) c.count - 1 - kk else kk
+            ref CPoint p = c.p[k]
+            float vn = pm.Dot(wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA), p.n)
+            float l = -p.nMass * (vn + p.bias)
+            float o = p.normalImpulse
+            float nw = MaxF(o + l, 0.0)
+            p.normalImpulse = nw
+            p.maxNormalImpulse = MaxF(p.maxNormalImpulse, nw)
+            Apply(ref A, ref B, p.n * (nw - o), p.rA, p.rB)
+            sumN += nw
+        }
+    }
+    // rolling resistance: an angular friction that resists the relative spin, bounded by the normal push
+    // times rolling * radius (the round body's lever)
+    if (c.rolling > 0.0 && sumN > 0.0 && (A.dynamic || B.dynamic)) {
+        v3.Vec3 wr = B.w - A.w
+        float ws = pm.Len(wr)
+        if (ws > 0.000000001) {
+            v3.Vec3 dir = wr * (1.0 / ws)
+            float m = wd.AngEffMass(A, B, dir)
+            v3.Vec3 old = c.rollImpulse
+            v3.Vec3 nw = old - dir * (m * ws)
+            float maxR = c.rolling * sumN * MaxF(c.rollRadius, 0.05)
+            float l = pm.Len(nw)
+            if (l > maxR) { nw = nw * (maxR / l) }
+            v3.Vec3 d = nw - old
+            c.rollImpulse = nw
+            wd.ApplyAngular(ref A, -d)
+            wd.ApplyAngular(ref B, d)
+        }
+    }
+}
+
+function RestituteContact(ref CSolver c, ref wd.SolverBody A, ref wd.SolverBody B, wd.SolveSettings s) {
+    for k in 0..c.count {
+        ref CPoint p = c.p[k]
+        if (p.relVel > -s.restitutionThreshold || p.maxNormalImpulse <= 0.0) { continue }
+        float vn = pm.Dot(wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA), p.n)
+        float l = -p.nMass * (vn + c.restitution * p.relVel)
+        float o = p.normalImpulse
+        float nw = MaxF(o + l, 0.0)
+        p.normalImpulse = nw
+        Apply(ref A, ref B, p.n * (nw - o), p.rA, p.rB)
+    }
+}
+
+function PushApart(CSolver c, ref wd.SolverBody A, ref wd.SolverBody B, wd.SolveSettings s) {
+    if (!A.dynamic && !B.dynamic) { return }
+    for k in 0..c.count {
+        CPoint p = c.p[k]
+        v3.Vec3 rA = pm.Rotate(A.q, p.cA)
+        v3.Vec3 rB = pm.Rotate(B.q, p.cB)
+        float sep = pm.Dot((B.com + rB) - (A.com + rA), p.n)
+        float C = MaxF(MinF(c.positionCorrection * (sep + s.linearSlop), 0.0), -s.maxCorrection)
+        if (C >= 0.0) { continue }
+        float m = wd.EffMass(A, B, rA, rB, p.n)
+        v3.Vec3 P = p.n * (-C * m)
+        if (A.dynamic) {
+            A.com -= pm.Mul(A.invMassAxis, P)
+            A.q = pm.Integrate(A.q, pm.MulV(A.invI, pm.Cross(rA, P)) * -1.0, 1.0)
+        }
+        if (B.dynamic) {
+            B.com += pm.Mul(B.invMassAxis, P)
+            B.q = pm.Integrate(B.q, pm.MulV(B.invI, pm.Cross(rB, P)), 1.0)
+        }
+    }
+}
+
 // The solver slot of a body (0 = the fixed world): a dynamic body of this island has its own; any other body gets a
 // fixed slot the first time it is asked for.
 function SlotOf(ref wd.World w, ref List<wd.SolverBody> sb, ref List<FixedSlot> fixed, unsigned int id) -> int {
@@ -356,15 +483,7 @@ public function SolveIsland(ref wd.World w, wd.IslandWork is, wd.SolveSettings s
         jt.WarmStart(ref js, ref sb)
         for (unsigned long i = 0; i < cs.Length(); i++) {
             ref CSolver c = cs.At(i)
-            wd.SolverBody A = sb[c.a as unsigned long]
-            wd.SolverBody B = sb[c.b as unsigned long]
-            for k in 0..c.count {
-                CPoint p = c.p[k]
-                v3.Vec3 P = p.n * p.normalImpulse + p.t1 * p.tangentImpulse[0] + p.t2 * p.tangentImpulse[1]
-                Apply(ref A, ref B, P, p.rA, p.rB)
-            }
-            sb[c.a as unsigned long] = A
-            sb[c.b as unsigned long] = B
+            WarmStartContact(ref c, ref sb[c.a as unsigned long], ref sb[c.b as unsigned long])
         }
     }
 
@@ -375,88 +494,7 @@ public function SolveIsland(ref wd.World w, wd.IslandWork is, wd.SolveSettings s
         jt.SolveVelocity(ref js, ref sb)
         for (unsigned long i = 0; i < cs.Length(); i++) {
             ref CSolver c = cs.At(i)
-            wd.SolverBody A = sb[c.a as unsigned long]
-            wd.SolverBody B = sb[c.b as unsigned long]
-            // friction first (it is bounded by the normal impulse of the last pass), then the normal, which wins
-            for kk in 0..c.count {
-                int k = if ((it & 1) != 0) c.count - 1 - kk else kk
-                ref CPoint p = c.p[k]
-                v3.Vec3 dv = wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA)
-                // the still grip holds while the two barely slide against each other
-                float coef = c.friction
-                if (c.staticFriction > c.friction) {
-                    float s1 = pm.Dot(dv, p.t1)
-                    float s2 = pm.Dot(dv, p.t2)
-                    if (s1 * s1 + s2 * s2 < ks * ks) { coef = c.staticFriction }
-                }
-                float maxF = coef * p.normalImpulse
-                if (s.frictionCone) {
-                    float l1 = -p.tMass[0] * pm.Dot(dv, p.t1)
-                    float l2 = -p.tMass[1] * pm.Dot(dv, p.t2)
-                    float o1 = p.tangentImpulse[0]
-                    float o2 = p.tangentImpulse[1]
-                    float n1 = o1 + l1
-                    float n2 = o2 + l2
-                    float len = math.Sqrt(n1 * n1 + n2 * n2)
-                    if (len > maxF) {
-                        float sc = if (len > 0.0) maxF / len else 0.0
-                        n1 *= sc
-                        n2 *= sc
-                    }
-                    p.tangentImpulse[0] = n1
-                    p.tangentImpulse[1] = n2
-                    Apply(ref A, ref B, p.t1 * (n1 - o1) + p.t2 * (n2 - o2), p.rA, p.rB)
-                } else {
-                    for t in 0..2 {
-                        v3.Vec3 tn = if (t == 0) p.t1 else p.t2
-                        v3.Vec3 dvt = wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA)
-                        float l = -p.tMass[t] * pm.Dot(dvt, tn)
-                        float o = p.tangentImpulse[t]
-                        float nw = MinF(MaxF(o + l, -maxF), maxF)
-                        p.tangentImpulse[t] = nw
-                        Apply(ref A, ref B, tn * (nw - o), p.rA, p.rB)
-                    }
-                }
-            }
-            float sumN = 0.0
-            if (c.count >= 2 && blockNormals && !c.mixed) {
-                sumN = BlockNormal(ref c, ref A, ref B)
-            } else {
-                // (the points are visited forward on even passes and backward on odd ones, so no corner is always first)
-                for kk in 0..c.count {
-                    int k = if ((it & 1) != 0) c.count - 1 - kk else kk
-                    ref CPoint p = c.p[k]
-                    float vn = pm.Dot(wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA), p.n)
-                    float l = -p.nMass * (vn + p.bias)
-                    float o = p.normalImpulse
-                    float nw = MaxF(o + l, 0.0)
-                    p.normalImpulse = nw
-                    p.maxNormalImpulse = MaxF(p.maxNormalImpulse, nw)
-                    Apply(ref A, ref B, p.n * (nw - o), p.rA, p.rB)
-                    sumN += nw
-                }
-            }
-            // rolling resistance: an angular friction that resists the relative spin, bounded by the normal push
-            // times rolling * radius (the round body's lever)
-            if (c.rolling > 0.0 && sumN > 0.0 && (A.dynamic || B.dynamic)) {
-                v3.Vec3 wr = B.w - A.w
-                float ws = pm.Len(wr)
-                if (ws > 0.000000001) {
-                    v3.Vec3 dir = wr * (1.0 / ws)
-                    float m = wd.AngEffMass(A, B, dir)
-                    v3.Vec3 old = c.rollImpulse
-                    v3.Vec3 nw = old - dir * (m * ws)
-                    float maxR = c.rolling * sumN * MaxF(c.rollRadius, 0.05)
-                    float l = pm.Len(nw)
-                    if (l > maxR) { nw = nw * (maxR / l) }
-                    v3.Vec3 d = nw - old
-                    c.rollImpulse = nw
-                    wd.ApplyAngular(ref A, -d)
-                    wd.ApplyAngular(ref B, d)
-                }
-            }
-            sb[c.a as unsigned long] = A
-            sb[c.b as unsigned long] = B
+            SolveContact(ref c, ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], it, blockNormals, ks, s)
         }
     }
 
@@ -464,20 +502,7 @@ public function SolveIsland(ref wd.World w, wd.IslandWork is, wd.SolveSettings s
     for (unsigned long i = 0; i < cs.Length(); i++) {
         ref CSolver c = cs.At(i)
         if (c.restitution <= 0.0) { continue }
-        wd.SolverBody A = sb[c.a as unsigned long]
-        wd.SolverBody B = sb[c.b as unsigned long]
-        for k in 0..c.count {
-            ref CPoint p = c.p[k]
-            if (p.relVel > -s.restitutionThreshold || p.maxNormalImpulse <= 0.0) { continue }
-            float vn = pm.Dot(wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA), p.n)
-            float l = -p.nMass * (vn + c.restitution * p.relVel)
-            float o = p.normalImpulse
-            float nw = MaxF(o + l, 0.0)
-            p.normalImpulse = nw
-            Apply(ref A, ref B, p.n * (nw - o), p.rA, p.rB)
-        }
-        sb[c.a as unsigned long] = A
-        sb[c.b as unsigned long] = B
+        RestituteContact(ref c, ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], s)
     }
 
     // ---- integrate positions ----
@@ -496,30 +521,8 @@ public function SolveIsland(ref wd.World w, wd.IslandWork is, wd.SolveSettings s
     for (int it = 0; it < s.positionIterations; it++) {
         jt.SolvePosition(ref w, ref js, ref sb, s)
         for (unsigned long i = 0; i < cs.Length(); i++) {
-            CSolver c = cs[i]
-            wd.SolverBody A = sb[c.a as unsigned long]
-            wd.SolverBody B = sb[c.b as unsigned long]
-            if (!A.dynamic && !B.dynamic) { continue }
-            for k in 0..c.count {
-                CPoint p = c.p[k]
-                v3.Vec3 rA = pm.Rotate(A.q, p.cA)
-                v3.Vec3 rB = pm.Rotate(B.q, p.cB)
-                float sep = pm.Dot((B.com + rB) - (A.com + rA), p.n)
-                float C = MaxF(MinF(c.positionCorrection * (sep + s.linearSlop), 0.0), -s.maxCorrection)
-                if (C >= 0.0) { continue }
-                float m = wd.EffMass(A, B, rA, rB, p.n)
-                v3.Vec3 P = p.n * (-C * m)
-                if (A.dynamic) {
-                    A.com -= pm.Mul(A.invMassAxis, P)
-                    A.q = pm.Integrate(A.q, pm.MulV(A.invI, pm.Cross(rA, P)) * -1.0, 1.0)
-                }
-                if (B.dynamic) {
-                    B.com += pm.Mul(B.invMassAxis, P)
-                    B.q = pm.Integrate(B.q, pm.MulV(B.invI, pm.Cross(rB, P)), 1.0)
-                }
-            }
-            sb[c.a as unsigned long] = A
-            sb[c.b as unsigned long] = B
+            ref CSolver c = cs.At(i)
+            PushApart(c, ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], s)
         }
     }
 

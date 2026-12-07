@@ -469,43 +469,43 @@ function ApplyPoint(ref wd.SolverBody A, ref wd.SolverBody B, v3.Vec3 rA, v3.Vec
     }
 }
 
-// The joint's two bodies are taken out of the solver's list, changed and put back (two refs into one list cannot be
-// held at once, design note 95); A and B are never the same slot (a joint joins two different bodies).
+// The joint's two bodies are lent in place from the solver's list (`ref sb[j.a], ref sb[j.b]`, design note 97; the
+// call checks that the two slots differ, and they always do: a joint joins two different bodies).
+function WarmStartOne(ref JointSolver j, ref wd.SolverBody A, ref wd.SolverBody B) {
+    for r in 0..j.rowCount { ApplyRow(ref A, ref B, j.rows[r], j.acc[j.rows[r].acc]) }
+    if (j.point) { ApplyPoint(ref A, ref B, j.rA, j.rB, j.pointAcc) }
+}
+
 public function WarmStart(ref List<JointSolver> js, ref List<wd.SolverBody> sb) {
     for (unsigned long i = 0; i < js.Length(); i++) {
         ref JointSolver j = js.At(i)
-        wd.SolverBody A = sb[j.a as unsigned long]
-        wd.SolverBody B = sb[j.b as unsigned long]
-        for r in 0..j.rowCount { ApplyRow(ref A, ref B, j.rows[r], j.acc[j.rows[r].acc]) }
-        if (j.point) { ApplyPoint(ref A, ref B, j.rA, j.rB, j.pointAcc) }
-        sb[j.a as unsigned long] = A
-        sb[j.b as unsigned long] = B
+        WarmStartOne(ref j, ref sb[j.a as unsigned long], ref sb[j.b as unsigned long])
+    }
+}
+
+function SolveVelocityOne(ref JointSolver j, ref wd.SolverBody A, ref wd.SolverBody B) {
+    for r in 0..j.rowCount {
+        JointRow row = j.rows[r]
+        float jv = pm.Dot(row.lin, B.v - A.v) + pm.Dot(row.angB, B.w) - pm.Dot(row.angA, A.w)
+        float l = -row.mass * (jv + row.bias + row.gamma * j.acc[row.acc])
+        float o = j.acc[row.acc]
+        float nw = MinF(MaxF(o + l, row.lo), row.hi)
+        j.acc[row.acc] = nw
+        l = nw - o
+        ApplyRow(ref A, ref B, row, l)
+    }
+    if (j.point) {   // the anchor last: it matters most
+        v3.Vec3 cdot = wd.VelAt(B, j.rB) - wd.VelAt(A, j.rA)
+        v3.Vec3 l = pm.MulV(j.pointInvK, cdot) * -1.0
+        j.pointAcc += l
+        ApplyPoint(ref A, ref B, j.rA, j.rB, l)
     }
 }
 
 public function SolveVelocity(ref List<JointSolver> js, ref List<wd.SolverBody> sb) {
     for (unsigned long i = 0; i < js.Length(); i++) {
         ref JointSolver j = js.At(i)
-        wd.SolverBody A = sb[j.a as unsigned long]
-        wd.SolverBody B = sb[j.b as unsigned long]
-        for r in 0..j.rowCount {
-            JointRow row = j.rows[r]
-            float jv = pm.Dot(row.lin, B.v - A.v) + pm.Dot(row.angB, B.w) - pm.Dot(row.angA, A.w)
-            float l = -row.mass * (jv + row.bias + row.gamma * j.acc[row.acc])
-            float o = j.acc[row.acc]
-            float nw = MinF(MaxF(o + l, row.lo), row.hi)
-            j.acc[row.acc] = nw
-            l = nw - o
-            ApplyRow(ref A, ref B, row, l)
-        }
-        if (j.point) {   // the anchor last: it matters most
-            v3.Vec3 cdot = wd.VelAt(B, j.rB) - wd.VelAt(A, j.rA)
-            v3.Vec3 l = pm.MulV(j.pointInvK, cdot) * -1.0
-            j.pointAcc += l
-            ApplyPoint(ref A, ref B, j.rA, j.rB, l)
-        }
-        sb[j.a as unsigned long] = A
-        sb[j.b as unsigned long] = B
+        SolveVelocityOne(ref j, ref sb[j.a as unsigned long], ref sb[j.b as unsigned long])
     }
 }
 
@@ -638,12 +638,9 @@ function PositionOne(JointSolver j, wd.JointDef d, ref wd.SolverBody A, ref wd.S
 
 public function SolvePosition(ref wd.World w, ref List<JointSolver> js, ref List<wd.SolverBody> sb, wd.SolveSettings s) {
     for (unsigned long i = 0; i < js.Length(); i++) {
-        wd.SolverBody A = sb[js[i].a as unsigned long]
-        wd.SolverBody B = sb[js[i].b as unsigned long]
-        if (!A.dynamic && !B.dynamic) { continue }
-        PositionOne(js[i], w.joints[wd.Ix(js[i].id)].def, ref A, ref B, s)
-        sb[js[i].a as unsigned long] = A
-        sb[js[i].b as unsigned long] = B
+        ref JointSolver j = js.At(i)
+        if (!sb[j.a as unsigned long].dynamic && !sb[j.b as unsigned long].dynamic) { continue }
+        PositionOne(j, w.joints[wd.Ix(j.id)].def, ref sb[j.a as unsigned long], ref sb[j.b as unsigned long], s)
     }
 }
 

@@ -396,34 +396,6 @@ fragment {
                                 hitAlbedo *= sampleLevel(rtAtlas, auv, 0.0).rgb;
                             }
                             refl = hitAlbedo * u_rtAmbient.rgb + rtScene[hitInst + 7.0].rgb;   // ambient, emission
-                            if (u_ddgiInfo.w > 0.5) {
-                                // The probes' irradiance at the hit (their last update): the 8 around it, blended
-                                // trilinearly, each read at the texel of the hit's normal (no visibility here).
-                                // dup-allow: .okayshader has no functions; lit.okayshader's probe read, without visibility
-                                vec3 hg = clamp((hitP - u_ddgiOrigin.xyz) / u_ddgiOrigin.w, vec3(0.0), u_ddgiGrid.xyz - 1.0);
-                                vec3 hb = min(floor(hg), max(u_ddgiGrid.xyz - 2.0, vec3(0.0)));
-                                vec3 hf = clamp(hg - hb, vec3(0.0), vec3(1.0));
-                                float hs = abs(hitShadeN.x) + abs(hitShadeN.y) + abs(hitShadeN.z);
-                                vec2 ho = hitShadeN.xz / max(hs, 0.000001);
-                                if (hitShadeN.y < 0.0) ho = (vec2(1.0) - abs(ho.yx)) * vec2(ho.x >= 0.0 ? 1.0 : -1.0, ho.y >= 0.0 ? 1.0 : -1.0);
-                                vec2 ht = clamp(floor((ho * 0.5 + 0.5) * u_ddgiInfo.y), vec2(0.0), vec2(u_ddgiInfo.y - 1.0));
-                                float htex = ht.y * u_ddgiInfo.y + ht.x;
-                                vec3 hirr = vec3(0.0);
-                                float hw = 0.0;
-                                for hk in 0..8 {
-                                    vec3 hoff = vec3(mod(hk, 2.0), mod(floor(hk / 2.0), 2.0), floor(hk / 4.0));
-                                    vec3 gi = min(hb + hoff, u_ddgiGrid.xyz - 1.0);
-                                    float hrec = u_ddgiInfo.x + (gi.x + u_ddgiGrid.x * (gi.y + u_ddgiGrid.y * gi.z)) * probeStride;
-                                    vec4 hh = probes[hrec];
-                                    vec3 tw3 = mix(vec3(1.0) - hf, hf, hoff);
-                                    float tw = tw3.x * tw3.y * tw3.z;
-                                    if (hh.w > 0.5 && hh.w < 1.5 && tw > 0.0) {
-                                        hirr += probes[hrec + 1.0 + htex * 2.0].rgb * tw;
-                                        hw += tw;
-                                    }
-                                }
-                                if (hw > 0.0) refl = hitAlbedo * (hirr / hw) + rtScene[hitInst + 7.0].rgb;
-                            }
                         }
                     } else {
                         if (want && !found) refl += hitAlbedo * u_rtSunColor.rgb * max(dot(hitShadeN, sunAxis), 0.0);
@@ -447,6 +419,36 @@ fragment {
           }
         }
       }
+    }
+    if (((MODE > 0.5 && MODE < 1.5) || MODE > 3.5) && u_ddgiInfo.w > 0.5) {
+        if (reflHit > 0.5 && reflHit < 1.5) {
+            // The probes' irradiance at the hit (their last update) in place of the flat ambient: the 8 around it, blended
+            // trilinearly, each read at the texel of the hit's normal (no visibility here).
+            // dup-allow: .okayshader has no functions; lit.okayshader's probe read, without visibility
+            vec3 hg = clamp((hitP - u_ddgiOrigin.xyz) / u_ddgiOrigin.w, vec3(0.0), u_ddgiGrid.xyz - 1.0);
+            vec3 hb = min(floor(hg), max(u_ddgiGrid.xyz - 2.0, vec3(0.0)));
+            vec3 hf = clamp(hg - hb, vec3(0.0), vec3(1.0));
+            float hs = abs(hitShadeN.x) + abs(hitShadeN.y) + abs(hitShadeN.z);
+            vec2 ho = hitShadeN.xz / max(hs, 0.000001);
+            if (hitShadeN.y < 0.0) ho = (vec2(1.0) - abs(ho.yx)) * vec2(ho.x >= 0.0 ? 1.0 : -1.0, ho.y >= 0.0 ? 1.0 : -1.0);
+            vec2 ht = clamp(floor((ho * 0.5 + 0.5) * u_ddgiInfo.y), vec2(0.0), vec2(u_ddgiInfo.y - 1.0));
+            float htex = ht.y * u_ddgiInfo.y + ht.x;
+            vec3 hirr = vec3(0.0);
+            float hw = 0.0;
+            for hk in 0..8 {
+                vec3 hoff = vec3(mod(hk, 2.0), mod(floor(hk / 2.0), 2.0), floor(hk / 4.0));
+                vec3 gi = min(hb + hoff, u_ddgiGrid.xyz - 1.0);
+                float hrec = u_ddgiInfo.x + (gi.x + u_ddgiGrid.x * (gi.y + u_ddgiGrid.y * gi.z)) * probeStride;
+                vec4 hh = probes[hrec];
+                vec3 tw3 = mix(vec3(1.0) - hf, hf, hoff);
+                float tw = tw3.x * tw3.y * tw3.z;
+                if (hh.w > 0.5 && hh.w < 1.5 && tw > 0.0) {
+                    hirr += probes[hrec + 1.0 + htex * 2.0].rgb * tw;
+                    hw += tw;
+                }
+            }
+            if (hw > 0.0) refl += hitAlbedo * (hirr / hw - u_rtAmbient.rgb);
+        }
     }
     if ((MODE > 0.5 && MODE < 1.5) || MODE > 3.5) {
         // The frame's local lights at the hit (lit's falloff and cone; no shadows for them here).

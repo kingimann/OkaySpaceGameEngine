@@ -3259,7 +3259,7 @@ int main() {
             if (std::abs(red[(std::size_t)k] - r0) * 2 >= std::abs(rEnd - r0)) { half = k + 1; break; }
         std::printf("  mean brightness: frame 1 %.1f, 10 %.1f, 20 %.1f, 40 %.1f (peak %.1f; frames 31-40 within %.1f..%.1f);"
                     " after the sun moved: red-green by the red wall %d -> %d, half way after %d frames\n",
-                    mean[0], mean[9], mean[19], mean[39], peak, peak, lastMin, lastMax, r0, rEnd, half);
+                    mean[0], mean[9], mean[19], mean[39], peak, lastMin, lastMax, r0, rEnd, half);
         CHECK(lastMax - lastMin < 0.05 * lastMax + 1.0);   // settled
         CHECK(peak < lastMax * 1.15 + 2.0);               // never ran away above where it settles
         CHECK(std::abs(rEnd - r0) >= 8 && half >= 1 && half <= 12);

@@ -39,7 +39,9 @@ for cpp in "${programs[@]}"; do
     "$OK" build --emit runtime "${sources[@]}" --target windows-x64 "${flags[@]}" -o "$obj" --map "$obj.map"
     objs+=("$obj")
   fi
-  "$CXX" -std=c++17 -O2 -Wall -static "${INTEROP_INCLUDES[@]}" -Wl,--fatal-warnings -o "$OUT/$name.exe" "$cpp" "${objs[@]}"
+  # -lws2_32: Winsock's import library, for the programs whose OkayScript side uses okay.net (net_obj); unused otherwise
+  "$CXX" -std=c++17 -O2 -Wall -static "${INTEROP_INCLUDES[@]}" -Wl,--fatal-warnings -o "$OUT/$name.exe" "$cpp" "${objs[@]}" \
+    -lws2_32
   # interop/NAME.library: a DLL the program loads while it runs (okay.dylib, design note 60), beside it as NAME_lib.dll
   if [[ -f "$base.library" ]]; then
     "$CXX" -std=c++17 -O2 -Wall -shared -static -Wl,--fatal-warnings -o "$OUT/${name}_lib.dll" -x c++ "$base.library"

@@ -516,6 +516,17 @@ void DrawRailDivider(ImVec2 a, ImVec2 b) {
     ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), okaytheme::Ink(26), 2.0f);
 }
 
+void StatusPill(const char* text, ImU32 bg, ImU32 fg) {
+    ImDrawList* d = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const ImVec2 ts = ImGui::CalcTextSize(text);
+    const float sc = 0.78f, w = ts.x * sc + 12, h = ts.y * sc + 6;
+    const float y = p.y + (ImGui::GetFrameHeight() - h) * 0.5f;
+    d->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + h), bg, 8.0f);
+    d->AddText(ImGui::GetFont(), ImGui::GetFontSize() * sc, ImVec2(p.x + 6, y + 3), fg, text);
+    ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight()));
+}
+
 float FitButtonW(const char* label, float minW) {
     const char* end = std::strstr(label, "##");   // the visible part of the label
     return okay::launcherlayout::ButtonW(ImGui::CalcTextSize(label, end).x, UiPx(14.0f), minW);

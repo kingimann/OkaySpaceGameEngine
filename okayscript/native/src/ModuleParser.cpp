@@ -145,11 +145,12 @@ public:
             return v;
         }
         const Token& name = Peek();
-        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug` or `panic_hook`)");
+        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug`, `panic_hook` or `object`)");
         Next();
         if (name.text == "release") return build_.release;
         if (name.text == "debug") return !build_.release;
         if (name.text == "panic_hook") return build_.panicHook;
+        if (name.text == "object") return build_.object;
         const bool isOs = name.text == "os";
         if (!isOs && name.text != "arch" && (Is(Tok::Eq) || Is(Tok::Ne)) && Peek(1).type == Tok::Ident) {
             static const std::set<std::string> builtin = {"float", "double", "int", "long", "short", "char", "bool",
@@ -162,7 +163,7 @@ public:
         }
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
-                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug` or `panic_hook`");
+                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook` or `object`");
         if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
         const bool eq = Is(Tok::Eq);
         Next();

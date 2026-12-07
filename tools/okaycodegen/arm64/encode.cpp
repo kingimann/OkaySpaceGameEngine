@@ -395,6 +395,14 @@ void ldrLo12(Image& im, int rt, int rn, const std::string& symbol, int size, boo
     fixAt(im, kKind[sz], symbol);
     lsScaled(im, sz, 0, signExtend ? 2 : 1, rt, rn, 0);
 }
+void leaTls(Image& im, int rd, int scratch, const std::string& symbol) {
+    emit32(im, 0xD53BD040u | u(rd));  // mrs rd, tpidr_el0 (op0 3, op1 3, CRn 13, CRm 0, op2 2)
+    fixAt(im, FixKind::A64TlsIeHi21, symbol);
+    emit32(im, 0x90000000u | u(scratch));  // adrp
+    fixAt(im, FixKind::A64TlsIeLo12, symbol);
+    emit32(im, 0xF9400000u | u(scratch) << 5 | u(scratch));  // ldr (64-bit, unsigned offset)
+    addReg(im, rd, rd, scratch);
+}
 void strLo12(Image& im, int rt, int rn, const std::string& symbol, int size) {
     int sz = sizeLog(size);
     if (sz < 0) return bad(im, "bad access size");

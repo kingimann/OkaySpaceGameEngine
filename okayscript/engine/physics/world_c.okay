@@ -1,0 +1,233 @@
+module world_c
+import okay.mem
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+import engine.physics.world_data as wd
+import engine.physics.world as wo
+
+// The C interface of world.okay (round E8: an `export "C"` list), in its own file as the other ports' `*_c.okay`. A
+// world is a handle (0 is none). The state crosses as world_data.okay's plain structs, by pointer: BodyDef, JointDef,
+// ContactPair and ContactEvent have the C++'s layouts (okay::phys::BodyDef 88 bytes, JointDef 424, ContactPair 336,
+// ContactEvent 48); Settings, ColliderDef (the shape as a handle), Body, JointData and Stats are the port's own plain
+// structs (the test declares the same structs and checks their sizes). A collider's shape is a handle from
+// okay_phys_shape_make (shape_c.okay): the world takes it over (and frees it when the collider goes; when the body is
+// not valid the shape is freed at once).
+//   uint64_t okay_phys_world_create() / void okay_phys_world_destroy(uint64_t h)
+//   void     okay_phys_world_settings(uint64_t h, const Settings* s)
+//   uint32_t okay_phys_world_create_body(uint64_t h, const BodyDef* d) / void ..._destroy_body(uint64_t h, uint32_t id)
+//   uint32_t okay_phys_world_add_collider(uint64_t h, uint32_t body, const ColliderDef* d)
+//   void     okay_phys_world_remove_collider(uint64_t h, uint32_t id)
+//   void     okay_phys_world_setup_joint(JointDef* d)
+//   uint32_t okay_phys_world_create_joint(uint64_t h, const JointDef* d) / void ..._destroy_joint(uint64_t h, uint32_t id)
+//   void     okay_phys_world_set_joint(uint64_t h, uint32_t id, const JointDef* d)      (World::EditJoint)
+//   void     okay_phys_world_set_transform(uint64_t h, uint32_t id, V3 p, Q q)
+//   void     ..._set_linear_velocity / _set_angular_velocity / _apply_torque / _apply_angular_impulse
+//                (uint64_t h, uint32_t id, V3 v)
+//   void     ..._apply_force / _apply_impulse (uint64_t h, uint32_t id, V3 v, V3 point)
+//   void     ..._wake / _sleep (uint64_t h, uint32_t id)
+//   void     okay_phys_world_set_type(uint64_t h, uint32_t id, uint8_t type)
+//   void     okay_phys_world_set_mass(uint64_t h, uint32_t id, float mass)
+//   void     okay_phys_world_set_locks(uint64_t h, uint32_t id, uint8_t linear, uint8_t angular)
+//   void     okay_phys_world_set_bodies_collide(uint64_t h, uint32_t a, uint32_t b, bool collide)
+//   void     okay_phys_world_set_collider_material(uint64_t h, uint32_t id, float f, float r, float roll)
+//   void     okay_phys_world_set_collider_sensor(uint64_t h, uint32_t id, bool sensor)
+//   void     okay_phys_world_step(uint64_t h, float dt)
+//   int32_t  okay_phys_world_advance(uint64_t h, float frameDt, float fixedDt, int32_t maxSteps)
+//   uint64_t okay_phys_world_body_slots / joint_slots / contact_count (uint64_t h)
+//   bool     okay_phys_world_body(uint64_t h, uint64_t slot, Body* out)        (false past the end)
+//   bool     okay_phys_world_joint(uint64_t h, uint64_t slot, JointData* out)
+//   bool     okay_phys_world_contact(uint64_t h, uint64_t i, ContactPair* out)
+//   uint64_t okay_phys_world_events(uint64_t h, int32_t end, ContactEvent* out, uint64_t room)   (the count; room copied)
+//   void     okay_phys_world_stats(uint64_t h, Stats* out)
+//   V3       okay_phys_world_joint_angles(uint64_t h, uint32_t id)
+//   void     okay_phys_world_interpolated(uint64_t h, uint32_t id, float alpha, Xf* out)
+// Our own code.
+
+function W(unsigned long h) -> ptr<wd.World> {
+    unsafe { return h as ptr<wd.World> }
+}
+function Create() -> unsigned long {
+    unsafe {
+        ptr<wd.World> p = mem.Alloc(SizeOf<wd.World>()) as ptr<wd.World>
+        *p = wd.NewWorld()
+        return p as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<wd.World> p = W(h)
+        wd.World x = *p   // moved out: cleaned up (with its shapes) when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<wd.World>())
+    }
+}
+function SetSettings(unsigned long h, ref wd.Settings s) {
+    unsafe { (*W(h)).cfg = s }
+}
+function CreateBody(unsigned long h, ref wd.BodyDef d) -> unsigned int {
+    unsafe { return wo.CreateBody(ref *W(h), d) }
+}
+function DestroyBody(unsigned long h, unsigned int id) {
+    unsafe { wo.DestroyBody(ref *W(h), id) }
+}
+function AddCollider(unsigned long h, unsigned int body, ref wd.ColliderDef d) -> unsigned int {
+    unsafe {
+        unsigned int id = wo.AddCollider(ref *W(h), body, d)
+        if (id == wd.INVALID) { wd.FreeShape(d.shape) }
+        return id
+    }
+}
+function RemoveCollider(unsigned long h, unsigned int id) {
+    unsafe { wo.RemoveCollider(ref *W(h), id) }
+}
+function SetupJoint(ref wd.JointDef d) { wo.SetupJoint(ref d) }
+function CreateJoint(unsigned long h, ref wd.JointDef d) -> unsigned int {
+    unsafe { return wo.CreateJoint(ref *W(h), d) }
+}
+function DestroyJoint(unsigned long h, unsigned int id) {
+    unsafe { wo.DestroyJoint(ref *W(h), id) }
+}
+function SetJoint(unsigned long h, unsigned int id, ref wd.JointDef d) {
+    unsafe { wo.SetJoint(ref *W(h), id, d) }
+}
+function SetTransform(unsigned long h, unsigned int id, v3.Vec3 p, pm.Q q) {
+    unsafe { wo.SetTransform(ref *W(h), id, p, q) }
+}
+function SetLinearVelocity(unsigned long h, unsigned int id, v3.Vec3 v) {
+    unsafe { wo.SetLinearVelocity(ref *W(h), id, v) }
+}
+function SetAngularVelocity(unsigned long h, unsigned int id, v3.Vec3 v) {
+    unsafe { wo.SetAngularVelocity(ref *W(h), id, v) }
+}
+function ApplyForce(unsigned long h, unsigned int id, v3.Vec3 f, v3.Vec3 p) {
+    unsafe { wo.ApplyForce(ref *W(h), id, f, p) }
+}
+function ApplyImpulse(unsigned long h, unsigned int id, v3.Vec3 j, v3.Vec3 p) {
+    unsafe { wo.ApplyImpulse(ref *W(h), id, j, p) }
+}
+function ApplyTorque(unsigned long h, unsigned int id, v3.Vec3 t) {
+    unsafe { wo.ApplyTorque(ref *W(h), id, t) }
+}
+function ApplyAngularImpulse(unsigned long h, unsigned int id, v3.Vec3 j) {
+    unsafe { wo.ApplyAngularImpulse(ref *W(h), id, j) }
+}
+function Wake(unsigned long h, unsigned int id) {
+    unsafe { wo.Wake(ref *W(h), id) }
+}
+function Sleep(unsigned long h, unsigned int id) {
+    unsafe { wo.Sleep(ref *W(h), id) }
+}
+function SetType(unsigned long h, unsigned int id, unsigned char t) {
+    unsafe { wo.SetType(ref *W(h), id, t) }
+}
+function SetMass(unsigned long h, unsigned int id, float m) {
+    unsafe { wo.SetMass(ref *W(h), id, m) }
+}
+function SetLocks(unsigned long h, unsigned int id, unsigned char l, unsigned char a) {
+    unsafe { wo.SetLocks(ref *W(h), id, l, a) }
+}
+function SetBodiesCollide(unsigned long h, unsigned int a, unsigned int b, bool collide) {
+    unsafe { wo.SetBodiesCollide(ref *W(h), a, b, collide) }
+}
+function SetColliderMaterial(unsigned long h, unsigned int id, float f, float r, float roll) {
+    unsafe { wo.SetColliderMaterial(ref *W(h), id, f, r, roll) }
+}
+function SetColliderSensor(unsigned long h, unsigned int id, bool s) {
+    unsafe { wo.SetColliderSensor(ref *W(h), id, s) }
+}
+function Step(unsigned long h, float dt) {
+    unsafe { wo.Step(ref *W(h), dt) }
+}
+function Advance(unsigned long h, float frameDt, float fixedDt, int maxSteps) -> int {
+    unsafe { return wo.Advance(ref *W(h), frameDt, fixedDt, maxSteps) }
+}
+function BodySlots(unsigned long h) -> unsigned long {
+    unsafe { return (*W(h)).bodies.Length() }
+}
+function JointSlots(unsigned long h) -> unsigned long {
+    unsafe { return (*W(h)).joints.Length() }
+}
+function ContactCount(unsigned long h) -> unsigned long {
+    unsafe { return (*W(h)).contacts.Length() }
+}
+function Body(unsigned long h, unsigned long slot, ref wd.Body out) -> bool {
+    unsafe {
+        if (slot >= (*W(h)).bodies.Length()) { return false }
+        out = (*W(h)).bodies[slot]
+        return true
+    }
+}
+function Joint(unsigned long h, unsigned long slot, ref wd.JointData out) -> bool {
+    unsafe {
+        if (slot >= (*W(h)).joints.Length()) { return false }
+        out = (*W(h)).joints[slot]
+        return true
+    }
+}
+function Contact(unsigned long h, unsigned long i, ref wd.ContactPair out) -> bool {
+    unsafe {
+        if (i >= (*W(h)).contacts.Length()) { return false }
+        out = (*W(h)).contacts[i]
+        return true
+    }
+}
+function Events(unsigned long h, int end, wd.ContactEvent[] out) -> unsigned long {
+    unsafe {
+        ptr<wd.World> p = W(h)
+        unsigned long n = if (end != 0) (*p).end.Length() else (*p).begin.Length()
+        for (unsigned long i = 0; i < n && i < out.length; i++) {
+            out[i] = if (end != 0) (*p).end[i] else (*p).begin[i]
+        }
+        return n
+    }
+}
+function GetStats(unsigned long h, ref wd.Stats out) {
+    unsafe { out = (*W(h)).stats }
+}
+function JointAngles(unsigned long h, unsigned int id) -> v3.Vec3 {
+    unsafe { return wo.JointAngles(*W(h), id) }
+}
+function Interpolated(unsigned long h, unsigned int id, float alpha, ref pm.Xf out) {
+    unsafe { out = wo.InterpolatedTransform(*W(h), id, alpha) }
+}
+
+export "C" "okay_phys_world_" {
+    create = Create
+    destroy = Destroy
+    settings = SetSettings
+    create_body = CreateBody
+    destroy_body = DestroyBody
+    add_collider = AddCollider
+    remove_collider = RemoveCollider
+    setup_joint = SetupJoint
+    create_joint = CreateJoint
+    destroy_joint = DestroyJoint
+    set_joint = SetJoint
+    set_transform = SetTransform
+    set_linear_velocity = SetLinearVelocity
+    set_angular_velocity = SetAngularVelocity
+    apply_force = ApplyForce
+    apply_impulse = ApplyImpulse
+    apply_torque = ApplyTorque
+    apply_angular_impulse = ApplyAngularImpulse
+    wake = Wake
+    sleep = Sleep
+    set_type = SetType
+    set_mass = SetMass
+    set_locks = SetLocks
+    set_bodies_collide = SetBodiesCollide
+    set_collider_material = SetColliderMaterial
+    set_collider_sensor = SetColliderSensor
+    step = Step
+    advance = Advance
+    body_slots = BodySlots
+    joint_slots = JointSlots
+    contact_count = ContactCount
+    body = Body
+    joint = Joint
+    contact = Contact
+    events = Events
+    stats = GetStats
+    joint_angles = JointAngles
+    interpolated = Interpolated
+}

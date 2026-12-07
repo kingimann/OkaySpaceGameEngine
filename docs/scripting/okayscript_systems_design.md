@@ -4065,7 +4065,7 @@ called the f64 function with its double-double work for 0.5 ulp f64 results, and
 needs about 24 good bits, the f64 path computes 53. They now compute with f64 arithmetic and short polynomials sized
 for f32 (`okayscript/okay/math.okay`, four shared cores):
 
-- `TrigF32` (sin, cos, tan): three-part Cody-Waite reduction by pi/2 (`k = round(x * 2/pi)`), then a polynomial to r^11
+- `TrigF32` (sin, cos, tan; replaced by a correctly rounded version in 43.1): three-part Cody-Waite reduction by pi/2 (`k = round(x * 2/pi)`), then a polynomial to r^11
   for sin and r^12 for cos on |r| <= pi/4 (the first terms of the f64 functions' `SIN_C`/`COS_C` coefficients); the quadrant picks sin, cos or their quotient. Inputs with |x| >= 524288
   (where three parts no longer reduce exactly enough) go to the f64 functions, as do -0 for sin and tan.
 - `Exp2F32Core` (exp, exp2, pow): `2^w = 2^(n/64) * 2^r` with the existing 64-entry table and a degree-4 polynomial.
@@ -4121,6 +4121,52 @@ Manual for the Elementary Functions" (1980, the split constant reduction); the i
 acos(v) = 2 atan(sqrt((1-v)/(1+v))), atan(a) = pi/2 - atan(1/a) and atan(a) = pi/6 + atan((a sqrt3 - 1)/(a + sqrt3));
 IEEE 754-2019. The exp, log and atan coefficients are 1/n! and 1/n; sin and cos reuse the f64 functions' existing constants. Our own code; nothing taken from glibc, musl, fdlibm or any
 other library. Possible IP conflicts: none found.
+
+## 43.1 float Sin, Cos and Tan correctly rounded (2026-12-06)
+
+**Why.** Section 43's short polynomial gave a float within 1 ulp, but not always the nearest float: the clip port
+(`clip_compare`) found nine arguments, such as sin(194.045166), where `math.Sin(float)` was one ulp from
+`(float)sin((double)x)`. A port that must match C++ bit for bit needs the nearest float every time.
+
+**How** (`TrigFloat`, `TrigParts`, `RoundDDToFloat` in `okayscript/okay/math.okay`). The float is widened exactly and
+run through the double functions' own steps, keeping their low parts: `Reduce` (Cody and Waite, or Payne and Hanek for
+huge arguments) gives r in [-pi/4, pi/4] as hi + lo, then sin r = r + `SinLo`, cos r = `CosHi` + `CosLo`, and tan is
+their quotient with `DivDD`. That hi + lo is within about 2^-58 of the exact value, relative to it. `RoundDDToFloat`
+rounds hi to a float and, only when hi is exactly halfway between two floats, lets lo decide. So the answer is the
+nearest float unless the exact value lies within 2^-58 of a halfway point. NaN, infinities and zeros still go to the
+double functions (sin and tan of -0 stay -0). The old 2^19 limit for huge arguments is gone: every finite float takes
+this path.
+
+**Checked.**
+- `tests/math/trig_float_scan.okay` runs every positive finite float (2,139,095,039 of them) through all three
+  functions. Where the double result is farther than 2^-45 of itself from every halfway point, the nearest float is
+  simply the double result rounded once, and the float function must give exactly that. Every other case is printed,
+  with any break of sin(-x) = -sin(x), cos(-x) = cos(x), tan(-x) = -tan(x). Result (four parts at once, about 15
+  minutes in all): 2,601 cases printed (924 cos, 1,677 sin and tan), no symmetry breaks; all 2,601 are the correctly
+  rounded float by the next check.
+- `tests/math/trig_float_ref.py` works the printed cases out exactly: pi from Machin's formula, Taylor series at 150
+  decimal digits, then the nearest float chosen by exact distance. No C library function is used for a reference.
+- `tests/run/math_trig_float.okay` (in `build.sh --test`) holds 507 arguments with their exact answers from that
+  script: the nine clip cases, subnormals, values near pi/4, pi/2, pi, 2 pi, huge values up to the largest float, and
+  a spread over all exponents with both signs; plus zeros, NaN and infinities. 0 wrong.
+
+**Cost.** The float functions now do the double functions' work, plus one bit test to see whether hi is exactly
+halfway (a normal float keeps 24 of the double's 53 bits, so hi is halfway only when the 29 bits below are 1 and then
+zeros; only then is the slower check run). Only the needed one of sin and cos is computed. A rough timing (a
+`--release` loop of 20 million calls, x in 0..100, wall clock on a shared, loaded machine): `Sin(float)` about 37 ns,
+`Sin(double)` about 21 ns. Section 43's figures for SinF32, CosF32 and TanF32 no longer hold; the other eleven float
+functions are unchanged. `run_math.sh --bench` did not build on this day (its bench.okay reads a private field,
+OS2190), so the table was not re-measured. `bench_check.py`: no benchmark above its baseline (none calls trig).
+
+**Against glibc** (`run_math.sh --only "38 39 40" --count 1000000`): largest true error 0.500 ulp for all three, against
+glibc 2.39's `sinf` 0.559, `cosf` 0.560 and `tanf` 1.286; 0.77%, 0.72% and 2.1% of the results differ from glibc's
+by one ulp, every time with okay.math the nearer. So a C++ original that calls `std::sin` on a float still differs from
+the port in those cases; one that computes `(float)std::sin((double)x)` agrees except in rare cases very close to a halfway
+point, where rounding twice (to double, then to float) differs from rounding once.
+
+**Written from**, and IP: the double functions' existing kernels (sections 24 and 32.3); IEEE 754-2019 round to
+nearest, ties to even; the reference from Machin's formula and the Taylor series. Our own code; nothing taken from any
+C library. Possible IP conflicts: none found.
 
 ## 44. Unwind tables in OkayScript's own programs (2026-12-03)
 

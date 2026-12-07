@@ -106,6 +106,10 @@ release job or the installer build for this change.
 | content-delivery | Downloadable game content: signed models, textures, scripts and data that an exported game fetches (off by default) | `okay-content.exe` in `Tools/`, or `content.okayconfig` / `OKAY_CONTENT_URL` for the player | Built; Linux-tested only |
 | editor-fps | Editor frame-time overlay and speed switches | Editor menu **View > Rendering**: Frame-time overlay, Frame rate limit, Slow down when idle, Viewport resolution, Performance mode. Heavy test scenes: `examples\perf\` | New in this change. Real Direct3D 11 numbers on a Windows machine are unverified; sent back by the owner |
 | editor-ui-1 | Editor at 125% and 150%: Hierarchy marks, Inspector toggles, default layout, Add Part browser | Editor: Edit > Appearance > UI scale (or a 125% / 150% Windows display) | editor_layout tested on the branch; not opened on Windows |
+| editor-ui-2 | Edit > Appearance > UI scale grows tab icons, side tabs and Inspector spacing too | Editor: Edit > Appearance > UI scale | Compile-checked on the branch; not opened on Windows |
+| editor-ui-3 | Editor at 125% and 150%: icon-only tabs, one empty-panel look, Build Settings, Timeline, Dialogue and Layer sized for the UI scale | Editor: Edit > Appearance > UI scale (or a 125% / 150% Windows display) | editor_layout tested on the branch; the editor compiled, not opened on Windows |
+| editor-ui-4 | Editor at 125% and 150%: fields, buttons and dialogs grow with the UI scale; the Animator's state names no longer touch their second line | Editor: Edit > Appearance > UI scale (or a 125% / 150% Windows display) | editor_layout tested on the branch; the editor compiled (syntax only), not opened on Windows |
+| editor-ui-5 | Editor: one roomy, seamless look (tab strips, Inspector, Hierarchy, Scene toolbar); the Density choice is gone | Editor: open any project, select an object | editor_layout, okayui_dock and okayui_widgets on the branch; screenshots on Linux (Xvfb); not opened on Windows |
 | fast1 | Fast release: one workflow dispatch, no version-bump PR | GitHub: Actions > "Fast release" > Run workflow (tick dry_run first); a change adds `dist/changelog.d/<id>.txt` | Built and tested offline with fake data; never run on GitHub; off until `FAST_RELEASE_ENABLED=1` |
 | fix-add-part | + Add Part adds the part you click (bug fix) | Editor: select an object, Inspector > + Add Part | Tested on the branch (okayui_port_addpart); not opened on Windows |
 | hw | Hardware detection (okay::hw, infrastructure H1-H2): CPU, instruction sets, cores, memory, Windows version, drives, graphics cards, quality profile | Editor: Help > System Information; player: F3, Settings > Quality "(recommended)", `OKAY_QUALITY=low` | Linux-tested only |
@@ -133,6 +137,8 @@ release job or the installer build for this change.
 | osone6 | OkayScript: spawners, logic switches and Actions lists through `Okay.Spawners` and `Okay.Logic`; the old names (`spawner_start`, `logic_press`, `run_action` ...) still work | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-6`; tested headless (`script_vm_aliases`, `vs_registry_effect`), the editor steps are unverified |
 | osone7 | OkayScript: inventory leftovers, the selected hotbar item and the grid inventory through `Okay.Inventory`; the old names (`inv_add`, `inv_selected`, `grid_add` ...) still work | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-7`; tested headless (`script_vm_aliases`, `inventory_script`), the editor steps are unverified |
 | osone8 | OkayScript: walking agents, grid paths, grid costs and blocked cells through `Okay.Navigation`; the old names (`nav_move_to`, `grid_block` ...) still take a name first and answer 1 / 0 | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-8`; tested headless (`script_vm_aliases`), the editor steps are unverified |
+| osone9 | OkayScript: inventory slots, giving items, equipment and dropping through `Okay.Inventory`; the old names (`inv_has`, `inv_slot`, `equip`, `drop_item` ...) still answer 1 / 0 as before | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-9`; tested headless (`script_vm_aliases`, `inventory_script`), the editor steps are unverified |
+| osone10 | OkayScript: item info, crafting, pickups, loot and behavior trees through `Okay.Inventory` and the new `Okay.Behavior`; the old names (`item_def`, `craft`, `loot_roll`, `bt_set`, `bt_run` ...) still answer as before | A script on an object, in `Tools\OkayEngine.exe`; the shipped `examples\behavior_trees\GuardBrain.okaybt` | New on `claude2/okayscript-one-front-10`; tested headless (`script_vm_aliases`, `inventory_script`, `behavior_tree`), the editor steps are unverified |
 | osport-gameplay | The inventory rules and combat maths in OkayScript, beside the C++ (the engine still uses the C++); a comparison program runs both on the same inputs | Not in a release: GitHub's `okaycodegen-run` Windows job builds and runs `inventory_compare.exe` and `combat_compare.exe`; by hand from the source with MinGW (steps below); in the game, inventory and combat behave as before | New on `claude2/okayscript-port-gameplay`, not merged or released; compared on Linux and through the Windows stand-ins, real Windows unverified |
 | osstream | The engine's world streaming grid, LOD level choice and texture mip budget written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_stream\stream_demo.okay` | New on `claude2/okayscript-port-stream`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
@@ -822,6 +828,8 @@ checked for syntax. Nothing was run in a real editor or on Windows, so every "yo
 * **The toolbar covered the path.** The buttons on the right (+, Import, type filter, view, ..., search) were always placed after the
   folder path on the same row. In a narrow dock, or with a deep folder, they ran past the right edge and over the path.
 * **Back and Forward were "<" and ">" text and there was no Up button** (only Backspace or a menu).
+* **A slow double-click on a folder did nothing.** The editor counted two clicks as a double-click only within 0.3 seconds; Windows
+  allows 0.5 seconds by default (and you can set it longer in Windows' mouse settings).
 * **Windows: folders and files with accented or non-Latin names** (for example `Café`, `日本`) showed as garbled text or an empty
   folder, and a project inside such a folder showed no files at all. The panel handed Windows' ANSI text to the asset database,
   which reads UTF-8. A name the ANSI code page cannot hold could even stop the editor while the panel was drawn.
@@ -837,6 +845,8 @@ checked for syntax. Nothing was run in a real editor or on Windows, so every "yo
 * Paths go to the asset database as UTF-8, and folder names in the tree, the path and the strip are drawn as UTF-8.
 * In the folder tree, a click on a folder's arrow only opens or closes it; a click on its name shows it (an arrow click used to jump
   into the folder as well).
+* A double-click now follows Windows' own double-click speed (Settings > Bluetooth & devices > Mouse > Additional mouse settings),
+  0.5 seconds by default, so a slow double-click on a folder tile opens it.
 * In the list view, hover a name that is cut off to see the whole name (the grid already did this).
 * An empty folder says so and how to fill it ("Right-click here (or press +) ... or drag files here"); a search or type filter that
   finds nothing says how to clear it; while the project is first being read it says "Reading the project's files...".
@@ -855,13 +865,18 @@ checked for syntax. Nothing was run in a real editor or on Windows, so every "yo
 5. Click the small arrow in front of a folder in the tree on the left: it opens and closes, and the right side does not change. Click
    the folder's name: the right side shows it. Make an empty folder and open it: the hint text explains how to add files. Switch to the
    list view (toolbar button) and make the panel narrow: hovering a cut-off name shows it whole.
+5a. Double-click a folder tile slowly (about half a second between the clicks): the folder opens. Before, only a fast double-click
+   did.
 6. Windows: in File Explorer, make a folder `Café` inside the project's `Assets` folder and put a picture in it, and a folder `日本`
    with a file in it. Wait two seconds (the panel looks at the disk every few seconds). **You should see** both folders with their
    names written correctly in the tree and the grid, and their files inside. Click them: the path at the top shows the names correctly.
+7. Windows: right-click in the Project panel > Create > Scene and type the name `日本` (or `Café`), then Create. **You should see** a
+   new scene `日本.okayscene` in the folder, and the editor keeps running. Before, a name the Windows code page cannot hold stopped the
+   editor, and an accented name became a garbled scene name or script class. The same goes for Create > Script and Create > Prefab.
 
 **Verified and not.** The layout rules (`DetailsStripHeight`, `ToolbarFitsOnRow`, `BreadcrumbFirstShown` in `editor/ProjectLayout.hpp`)
 are tested headless (`ctest -R project_layout`), and the UTF-8 / ANSI path text (`ToNative`, `FromNative` in `editor/ProjectPaths.hpp`)
-in `ctest -R project_context_model`, which CI now also runs on a real Windows machine (the `windows-export` job). `editor/main.cpp` was
+in `ctest -R project_context_model`, and the names typed for a new scene or script (`Utf8Stem`, `Utf8FileName`), which CI now also runs on a real Windows machine (the `windows-export` job). The double-click time is tested in `ctest -R okayui_values`; reading Windows' own setting (`GetDoubleClickTime`) is only compiled, not run. `editor/main.cpp` was
 compiled (syntax check) on Linux only. The editor could not be run on the machine that made this change (it was too loaded to build
 the editor), so **nothing above was seen in a real window**, and nothing was run on Windows except that CI test. Favourites (the star list) also use UTF-8 now. Not changed yet:
 other editor windows that open a file by a non-Latin path on Windows (they still use the ANSI code page).
@@ -2182,6 +2197,151 @@ scale: a Windows display set to 125% or 150%, or Edit > Appearance > UI scale.
 click zone) and the Default layout's bottom row. The drawing code was compile-checked, not run. **Not checked:** the running editor
 (not built on this machine) and Windows.
 
+## Editor UI, batch 2: the UI scale slider grows everything
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 11). The editor has two scales: the Windows display's (125%, 150%)
+and the **UI scale** slider in **Edit > Appearance**. The slider grew the text but some parts drawn by hand only followed the
+display's scale, so they stayed small. Now they follow both.
+
+**Try it** (editor, `Tools\OkayEngine.exe`, on a display at 100%):
+
+1. Open any scene. Look at the small icons in the panel tabs (Hierarchy, Inspector, Console ...) and the gaps between the
+   Inspector's fields.
+2. **Edit > Appearance**, drag **UI scale** to **1.50x** and let go.
+3. The tab icons grow with the tab titles and keep their space before the title (before, they stayed 12 pixels and the title
+   crowded them). The Inspector's rows and gaps grow with the text.
+4. **View > Layout > Side Tabs > Left Edge**: the strip of tabs down the left edge is wider at 1.50x, so its icons and names fit.
+   Set it back to **Off** after.
+5. Press **Ctrl+Tab**: the panel switcher has more room around its list. **View > Layout > Save Layout...**: the name box is wider.
+6. Set **UI scale** back to **1.00x**: everything is as it was before this change.
+
+**Checked:** the changed files compile (`editor/main.cpp`, `editor/OkayPanels.cpp`). With the slider at 1.00x the sizes are the same
+numbers as before. **Not checked:** the running editor (not built on this machine) and Windows.
+
+## Editor UI, batch 3: tabs, empty panels and bigger UI scales
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, items 9, 10, 7, 12 and part of 6). Most of it shows at a bigger UI
+scale: a Windows display set to 125% or 150%, or **Edit > Appearance > UI scale**. At 1.00x on a 100% display the sizes are the
+same as before, except the empty panels' new look.
+
+**Try it** (editor, `Tools\OkayEngine.exe`, any project):
+
+1. **Tabs that show their icon only.** Set **Edit > Appearance > UI scale** to **1.50x**. Make the bottom row narrow: drag the
+   splitter between the Console / Problems / Project group and its neighbour until the tabs no longer fit.
+   - Before: every title was cut ("Consol...", "Pr...").
+   - Now: the tab with the longest title shows only its icon first; the others keep their whole titles. Narrower still, more tabs
+     go to icons. No tab shows "..." any more. Hover an icon-only tab: its full name shows in a tooltip. Click it: it opens as before.
+   - The tabs do not move when you click one (the chosen tab follows the same rule as the others).
+2. **One look for empty panels.** With an empty scene, the Hierarchy shows "Empty scene" in the middle with a hint under it, as
+   before. Now the same look is used in:
+   - **Hierarchy** search with no match ("No objects match ..."),
+   - **Scene Manager** with no scenes, or a filter with no match,
+   - **Asset Manager** with nothing downloaded, or a search with no match,
+   - **Behavior Tree > Problems** with none,
+   - **Timeline** with no tracks (left list),
+   - **Dialogue > Quests** with no quests, and a **Story State**'s variables when there are none.
+   Each is a soft title, a centred hint wrapped to the panel's width, and in the Inspector's "Locked object is gone" the
+   **Unlock Inspector** button under it.
+3. **Collider Layer.** Add a **Box Collider 2D**. Its **Layer** dropdown is as wide as the longest layer name (never narrower than
+   before), and grows at 1.50x instead of cutting the name.
+4. **Build Settings at 1.50x.** **File > Build Settings**. The window, the page list on the left, the fields and the summary box
+   grow with the text: "Automatic (best for the computer)" (Graphics), "22050 Hz (smaller, duller)" (Audio & Input) and "At the
+   next scene load" (Game > Apply updates) are no longer cut. On a small screen the window stays inside the editor's window.
+5. **Timeline at 1.50x.** **View > Timeline**: the rows are taller than the text (they were 26 pixels at every scale), and the
+   track list and the right column are wider.
+6. **Dialogue, Behavior Tree, Scene Manager, Navigation, Localization at 1.50x.** Their fields (condition and value boxes, the
+   filter boxes, the name and value boxes of a Story State) grow with the text, and the Dialogue's value columns move right so a
+   longer name no longer runs into its box.
+7. Set **UI scale** back to **1.00x**: the sizes are as they were before this change.
+
+**Checked:** `editor_layout` (the tab fitting, the empty-state line breaks and placement, and the scaled sizes; run on the branch).
+The changed files compile with the editor's flags (`-fsyntax-only`). **Not checked:** the running editor (not built on this machine:
+it was too loaded), screenshots, and Windows.
+
+## Editor UI, batch 4: fixed widths follow the UI scale
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 6 and item 12a). Many boxes, dropdowns and buttons in the editor
+had a fixed width in pixels. The text grows with **Edit > Appearance > UI scale**, but those widths did not, so at 125% and 150%
+the text inside them was cut. Now they grow by the same amount. At **1.00x** on a 100% display every size is the same as before.
+
+**Try it** (editor, `Tools\OkayEngine.exe`, any project). First set **Edit > Appearance > UI scale** to **1.50x**.
+
+1. **Dialogs.** Each of these opens wider, and its buttons and boxes are wider, so no label or button text is cut:
+   - **File > New Project...** (the form, **Create project**, **Cancel**),
+   - **Help > About OkaySpace** (**Close**, **Copy version info**),
+   - **Edit > Project Settings...** (**Save**, **Use in Build**),
+   - change something in a scene, then open another scene: the **Save / Don't Save / Cancel** question,
+   - **File > Project Upgrade...**: in the backups list, each row's **Open folder**, **Restore...** and **Delete...** buttons
+     and the name beside them (the name is shortened to leave room for the wider buttons).
+2. **Panels and tools.** Their dropdowns, number boxes and buttons grow with the text:
+   - **View > Simulator** (the device, orientation and setting fields; the orientation choices and setting labels sit further
+     right, so they no longer run into each other),
+   - **View > Editors & Tools > UI Gallery** (the filter and size fields, and the kind name on each card),
+   - **View > Editors & Tools > Items, Loot & Recipes** (the fields, and **Delete** / **Cancel** in "Delete this?"),
+   - **View > Editors & Tools > Localization** (**Add**, **Rename**, **Import** and the text column of a key's row),
+   - **View > Editors & Tools > Navigation** (**Add Nav Mesh Surface**, **Bake**, **Clear**),
+   - **View > Panels > Scene Manager**: the **Rename**, **Delete** and **Create** questions (right-click a scene),
+   - **View > Editors & Tools > Modeling**, the **Guided** page (its fields and **Create**), and the Easy page's pick buttons.
+   - **Inspector**: add a **Character Controller** (or a player from **GameObject > Player**) and look at its fields
+     (Max Jumps, Stance Pad Button, Toggle Pad Button, Hold For Prone), a **Rigidbody**'s mass and density boxes, and a UI
+     **Image** or a sprite part: their number boxes and dropdowns grow with the text, and the labels "Texture", "Prefab",
+     "Icon", "Image", "Background image" and "Logo" keep a wider column so the picker beside them does not cover the label.
+   - **View > Editors & Tools > Modeling**, the **Guided** page (its fields and **Create**), and the Easy page's pick buttons.
+   - **Inspector**: select objects with different parts (a Sprite Renderer, an Image, a Light, a Rigidbody, a Camera ...). The
+     dropdowns and number boxes that had a fixed width (blend mode, layer, sort order, the small X / Y boxes) grow with the text,
+     and the labels "Texture", "Prefab", "Icon", "Image", "Background image" and "Logo" keep a wider column, so the picker beside
+     them no longer covers a long label.
+   - **View > Editors & Tools > Modeling**: every page's fields (tool settings, sizes, counts) grow with the text.
+   - **View > Editors & Tools > Animation** and a character's animation part in the Inspector: the clip, speed and blend fields.
+   - an object's **actions** in the Inspector (the action dropdown, the X / Y / Z boxes, tag, clip and key pickers).
+   - **Scene view** with **View > UI Editing Mode** on: the screen dropdown and the custom W / H boxes grow, and the toolbar still
+     wraps onto a second line instead of running off a narrow view.
+   - **View > Editors & Tools > Sprite Editor** and the **Game** view's toolbar fields.
+3. **Animator.** **View > Editors & Tools > Animator (state graph)**, open any controller with states. At 1.50x each state box shows its name, and the clip line
+   under it no longer touches or overlaps the name. The boxes are the same size and in the same places as before, so a saved
+   graph looks laid out the same.
+4. Set **UI scale** back to **1.00x**: every size is as it was before.
+
+**Checked:** `editor_layout` (629 checks, 0 failures, including the new Animator rule); every changed file compiles with the
+editor's flags (`g++ -fsyntax-only`). **Not checked:** the running editor (not built on this machine: it was too loaded),
+screenshots, and Windows.
+
+## Editor UI, round 5: room to breathe, one calm surface
+
+Owner request (2026-12-06): the editor felt cramped and boxy; "everything should blend in and be seamless", then "remove compact and
+comfortable". There is now **one** look, roomier than before, at every UI scale. The colours are the same; the spacing, the edges and
+the headers changed. The **Density** row is no longer in the editor's **Edit > Appearance** (an old saved value is ignored; the
+launcher's own Settings page still has it).
+
+**Try it** (editor, `Tools\OkayEngine.exe`, any project). Make a cube (**GameObject > 3D Object > Cube**) and select it; if it has
+no **Collision Box**, add one with **Add Part**, so the Inspector shows a few parts. Then **View > Layout > Reset Layout**.
+
+1. **Tab strips** (Hierarchy, Scene / Game, Inspector, Console / Project): the strip is taller (40 px at 100%), each tab has more
+   room round its icon and name (a narrower close box keeps four whole names in the bottom strip at 100%; when a strip is short of room the gaps and the room after each name go first, before any name is dropped to its icon; the chosen tab always keeps its name), and there is a small gap between tabs. The chosen tab is the panel's own colour and runs straight into
+   the panel under it: no line under the strip and no outline round any panel.
+2. **Between panels:** a soft dark groove instead of a bright line. Hover it: it lights up in the accent colour, and dragging it still
+   resizes the panels.
+3. **Inspector, top:** the object's name, Tag, Layer, Static, Lock and **Save as Prefab** sit on the panel itself, with no box round them.
+4. **Inspector, parts:** **Position, Rotation & Size**, **3D Look** and **Collision Box** are quiet rows (arrow, on/off box, icon, name,
+   "..." menu), with no purple bar behind them and one faint line between two parts. Rows are taller (34 px at 100%) with 10 px between
+   them; the labels sit in one column on the left (never wider than 170 px) and the boxes fill the rest. The X / Y / Z boxes and the
+   colour boxes have a clear gap between them.
+5. **Reset row:** **Reset Pos**, **Reset Rot** and **Reset Scale** are three equal buttons on one row, with the **Uniform** box at
+   its right end.
+6. **Add Part** is a full-width button with space above it; **Delete GameObject** further down is soft red text with no red box (it
+   still asks first). **Advanced (all settings)** rows are in the dimmer text colour.
+7. **Hierarchy:** rows are taller (32 px at 100%) and sit close together; the selected row is a soft tint with a thin accent mark,
+   not a hard purple bar. When the panel is narrow (for example 150% in a small window) the eye column is hidden so names keep their
+   room (a locked object still shows its padlock; right-click an object for Hide and Lock), and a search box too narrow for its
+   "Search" hint shows only the magnifier (hover it for the hint).
+8. **Scene toolbar:** flat buttons in soft groups (**3D / UI**, then **Move Rotate Scale IK**, then **Global Snap**, then **Frame**); the
+   chosen tool is a soft accent tint. Hover a button for its name, as before.
+9. **Edit > Appearance > UI scale 1.50x:** all of this grows with the text (strips, rows, gaps, the label column). Back to 1.00x for
+   the normal size. **Edit > Appearance** has no Density row any more.
+
+**Checked:** `editor_layout`, `okayui_dock` (new: tab gap, strip inset, seamless look) and `okayui_widgets` (new: a frame-tall tree row);
+before / after screenshots of the editor on Linux (Xvfb, OpenGL on Mesa) at 100% and 150%. **Not checked:** Windows, a real GPU.
+
 ## fast1. Fast release: one dispatch, no version-bump PR
 
 **What it is.** A release without the version-bump PR and its extra hour of CI. One click on "Fast release" works out the next version,
@@ -3211,6 +3371,79 @@ Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene with a floor (a lar
 Verified here: the headless test `script_vm_aliases` (suite "navigation names": the old names with and without a
 leading name, their 1 / 0 answers, and the new names side by side). Not verified: the editor steps above (no editor
 window is opened in these sessions), in particular whether the capsule walks without a baked navmesh.
+
+## osone9. OkayScript: inventory slots and equipment through Okay.Inventory
+
+What changed: eleven more inventory functions are shared engine API entries, so OkayScript and the visual-script
+nodes use the same code: `Okay.Inventory.has`, `slot`, `set_slot`, `capacity`, `select_slot`, `move_stack`, `give`,
+`equip`, `unequip`, `equipped` and `drop`. The old OkayScript names (`inv_has`, `inv_remove`, `inv_count`,
+`inv_clear`, `inv_slot`, `inv_set_slot`, `inv_capacity`, `inv_select`, `inv_move`, `inv_transfer`, `equip`,
+`unequip`, `equipped`, `drop_item`) run the same code, take the same arguments and still answer 1 or 0 for yes / no.
+New: a missing Inventory, Equipment or Inventory UI, or an unknown equipment slot name, now writes one warning to the
+Console (the answer stays what it was).
+
+Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene with a floor.
+
+1. **GameObject > 3D Object > Capsule**, name it `Hero`. **Add Component > Inventory**, **Add Component > Inventory
+   UI** and **Add Component > Equipment**.
+2. Make a cube named `Chest` with **Add Component > Inventory**.
+3. On `Hero`, **Add Component > Script**, choose OkayScript, and type:
+   ```
+   function on_start() {
+     inv_add("stone", 5);
+     print(inv_has("stone", 5));
+     print(Okay.Inventory.has("stone", 6));
+     print(inv_transfer("Chest", "stone", 2));
+     print(Okay.Inventory.slot(0));
+     print(Okay.Inventory.drop("stone", 1));
+   }
+   ```
+   Press **Play**. The Console should show `1`, `false` (or `0`), `2` (two stones moved to the chest), the first slot
+   as `["stone", 2]`, and `1`; one stone lies on the ground in front of the capsule.
+4. Add `print(equip("Head", "stone"));` and press **Play** again. It prints `0` (a stone does not fit the Head slot).
+   Change it to `equip("Hat", "stone")`: it prints `0` and the Console warns that there is no equipment slot called
+   'Hat'.
+
+Verified here: the headless tests `script_vm_aliases` (suite "inventory slots and equipment": old and new names side
+by side) and `inventory_script` (every old name with its exact answers). Not verified: the editor steps above (no
+editor window is opened in these sessions), and exactly how the Console prints a list and a yes.
+
+## osone10. OkayScript: item info, crafting, loot and behavior trees through Okay.Inventory and Okay.Behavior
+
+**What it is.** Seven more functions are shared engine API entries, so OkayScript and the visual-script nodes use the
+same code: `Okay.Inventory.item_info`, `spawn_pickup` and `roll_loot`, and a new area `Okay.Behavior` with
+`set_value`, `value`, `run` and `stop` (the Behavior Tree Runner and its blackboard). The old OkayScript names
+`item_def`, `craft`, `can_craft`, `spawn_pickup`, `loot_roll`, `bt_set`, `bt_get`, `bt_run` and `bt_stop` run the same
+code, take the same arguments and still answer 1 or 0 for yes / no. New: a missing Crafting or Behavior Tree Runner,
+or a tree file that does not load, writes one warning to the Console (the answer stays 0).
+
+**Steps.** In the editor, `Tools\OkayEngine.exe`, open any 3D scene with a floor.
+1. **GameObject > 3D Object > Capsule**, name it `Hero`. **Add Component > Inventory** and **Add Component >
+   Behavior Tree Runner**.
+2. Copy `examples\behavior_trees\GuardBrain.okaybt` from the release folder into the project's `Assets` folder.
+3. On `Hero`, **Add Component > Script**, choose OkayScript, and type:
+   ```
+   function on_start() {
+     print(bt_set("hp", 7));
+     print(bt_get("hp"));
+     print(Okay.Behavior.value("hp"));
+     print(spawn_pickup("stone", 2, 2, 0, 0));
+     print(craft("plank"));
+     print(bt_run("Assets/GuardBrain.okaybt"));
+     print(Okay.Behavior.stop());
+   }
+   ```
+   Press **Play**.
+
+**What you should see.** The Console shows `1`, `7`, `7`, the name of a new pickup object (a stack of two stones
+lies on the floor two units to the side), then `0` and one warning that `Hero` has no Crafting, then `1` (the tree
+started) and `true` or `1` (it stopped). Add **Add Component > Crafting** with a recipe for `plank` and enough of its
+parts in the Inventory, and `craft("plank")` prints `1`.
+
+**Status.** Verified here: the headless tests `script_vm_aliases` (suites "item info, crafting, pickups and loot" and
+"behavior tree names": old and new names side by side), `inventory_script` and `behavior_tree` (every old name with its
+exact answers). Not verified: the editor steps above (no editor window is opened in these sessions), the exact
+warning text, how the Console prints a yes, and how a pickup of an item the project's item list does not define looks.
 
 ## osport-gameplay. Inventory and combat in OkayScript, compared with the C++ (branch `claude2/okayscript-port-gameplay`)
 

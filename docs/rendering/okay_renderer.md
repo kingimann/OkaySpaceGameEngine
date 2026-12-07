@@ -521,14 +521,32 @@ back. `Stats::rayTraced`, `rtInstances`, `rtTriangles`, `rtMeshesBuilt`, `rtTopR
 surfaces), both trace modes with SKINNED, and the resolve. Per-pass timing counts views 1-3 as "shadows" (they are
 the sun's shadow views in a traced frame).
 
-RESULTS_PLACEHOLDER
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb): `okay_renderer` (CPU): 60 turned and scaled objects of three
+meshes (672 triangles, 3,460 records), 2,000 random rays: the packed walk's nearest hit, any hit and shadow-only hit are
+the brute force's for every ray (0 wrong; 25.8 nodes a ray on average, 162 at most); the same frame again uploads
+nothing, a moved frame only the top level; over the budget nothing is traced. `okay_renderer_gl`: the GPU's walk
+(MODE 2, one camera ray per pixel, 96 x 72, 40 objects) against the CPU's: 1,710 hits each, 0 pixels differ in hit,
+object or distance (28 steps a ray on average); traced sun shadows against the shadow maps on a box and a ball: mean
+difference 0.43 of 255, the box's shadow 160 against 163, the open floor 227 both; a 5 m post under a low sun with
+Soft Edges 1: the edge's 10-90 % blur 0.10 m at its foot, 0.275 m 4.8 m along its shadow (hard at contact, softer with
+distance); a mirror floor shows a red box that is above the top of the view (red over green by 29 in the reflection,
+none without the rays); the floor beside a box 181 with traced occlusion, 192 without, the open floor 192 both. The
+steps before these take the shadow maps (`RayTracing() = false`): they test the shadow maps and compare with the old
+OpenGL renderer. Pictures (outside the repository): a large showcase step draws three scenes at 960 x 540 with the rays
+on and off when `OKAY_TEST_SHOTS` is set.
+
+**Cost** (llvmpipe: the "GPU" is the CPU, so these are not GPU numbers). At 160 x 120 the traced frame was faster than the
+shadow-map frame (31.9 against 42.3 ms: no cascades to draw); at 960 x 540 it was slower, about 200-270 ms against 70-95 ms
+(four rays per pixel walked in a fragment program, a mirror ray per reflective pixel, a second draw of every visible item
+twice). Memory: 16 bytes a record; a 100,000-triangle mesh is about 5.6 MB (3 records a triangle, about 1 node pair per 2
+triangles), two RGBA16F pictures and their depth at the frame size, two records a pixel for the results.
 
 **Not done (known gaps):** meshes skinned on the GPU are not in the ray scene (their bind pose would be wrong), so they
-cast no traced shadow and receive the plain light only where lit's distance check fails (it passes: they are drawn in
-the trace passes and receive traced shadows from others); objects that cast no shadow are not in reflections;
+cast no traced shadow and are not seen in reflections (they do receive traced shadows and occlusion: the trace passes have
+SKINNED variants); objects that cast no shadow are not in reflections;
 transparent objects get no sun shadow in a traced frame; local lights keep their shadow tiles (traced local shadows not
 done); no temporal denoise (this branch has no TAA history); the traced reflection is a mirror ray only (rough surfaces
-fade to the environment); reflected hits are shaded with the albedo colour only (no textures, no local lights); MSAA
+fade to the environment); reflected hits are shaded with the albedo colour and flat triangle normals only (no textures, no local lights, faceted on round meshes); MSAA
 edges read the nearest pixel's traced value. Direct3D 11 / 12, Vulkan and Metal: unverified (written and compiled only);
 not measured on a real GPU.
 
@@ -635,7 +653,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
 | Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
 | Known, for later: clustered lighting's speed | - | on by default (owner, 2026-12-06: features first, speed after). On llvmpipe, paired bench runs (load 7-10, noisy): simple about 15 against 19 fps, shadows about 9 against 12.5 fps (the cluster pass costs about 20 % here: 3,456 invocations on the CPU); many_lights 10.5 against 16 fps while shading all 65 lights instead of 16. `OKAY_RENDERER_CLUSTERS=0` gives the fixed list to compare. Not measured on a GPU (stage 6, piece 2) |
-| Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). COST_PLACEHOLDER |
+| Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). On llvmpipe: 31.9 against 42.3 ms at 160 x 120 (no cascades to draw), about 200-270 against 70-95 ms at 960 x 540 (rays per pixel in a fragment program). `OKAY_RAYTRACING=0` gives the shadow maps. Not measured on a GPU ("Ray tracing") |
 | Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |

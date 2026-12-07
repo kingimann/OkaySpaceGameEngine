@@ -1451,6 +1451,19 @@ int main() {
         const SceneRenderer::Stats st2 = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
         SceneRenderer::RayTracing() = true;
         ShadowsEnabled() = wasOn;
+        // The cost, roughly (llvmpipe: the "GPU" is the CPU): five frames of each after one to settle.
+        auto timeFrames = [&](bool traced) {
+            SceneRenderer::RayTracing() = traced;
+            ShadowsEnabled() = true;
+            r->RenderScene(s, vp, eye, W, H, clear);
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int k = 0; k < 5; ++k) r->RenderScene(s, vp, eye, W, H, clear);
+            ShadowsEnabled() = wasOn;
+            SceneRenderer::RayTracing() = true;
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 5.0;
+        };
+        const double msTraced = timeFrames(true), msMaps = timeFrames(false);
+        std::printf("  %d x %d, OpenGL here: %.1f ms per frame traced, %.1f ms with the shadow maps\n", W, H, msTraced, msMaps);
         int big = 0;
         const double mean = MeanAbs(rtPx, mapPx, &big);
         // The shadow of the box on the floor: under it toward away from the sun.
@@ -1616,6 +1629,74 @@ int main() {
         CHECK(Luma(ao, nearBox) < Luma(noAo, nearBox) - 8.0f);
         CHECK(std::fabs(Luma(ao, open) - Luma(noAo, open)) < 4.0f);
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_occlusion.png", rhitest::FlipRows(ao.data(), W, H), W, H);
+    }
+
+    TEST_STEP("ray tracing: large pictures for people to look at (only with OKAY_TEST_SHOTS)");
+    if (shots) {
+        // Three small showcases at 960 x 540, each with ray tracing on and off, saved as okr_rt_<name>_large_on/off.png.
+        const int W = 960, H = 540;
+        auto add = [](Scene& s, const char* n, const Mesh& m, Vec3 pos, Vec3 scl, Color c) {
+            GameObject* g = s.CreateGameObject(n);
+            auto* mr = g->AddComponent<MeshRenderer>();
+            mr->mesh = m; mr->color = c;
+            g->transform->localPosition = pos; g->transform->localScale = scl;
+            return mr;
+        };
+        auto shoot = [&](Scene& s, const char* name, Vec3 eye, Vec3 at) {
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 200.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            for (int on = 1; on >= 0; --on) {
+                SceneRenderer::RayTracing() = on != 0;
+                r->RenderScene(s, vp, eye, W, H, clear);   // settle (first-frame uploads)
+                const auto t0 = std::chrono::steady_clock::now();
+                std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                const SceneRenderer::Stats st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+                std::printf("  %s, ray tracing %s: %.0f ms (traced %s, %u objects, %llu triangles)\n", name, on ? "on" : "off", ms,
+                            st.rayTraced ? "yes" : "no", st.rtInstances, (unsigned long long)st.rtTriangles);
+                if (on) CHECK(st.rayTraced);
+                rhitest::SaveUpright(std::string(shots) + "/okr_rt_" + name + "_large_" + (on ? "on" : "off") + ".png",
+                                     rhitest::FlipRows(px.data(), W, H), W, H);
+            }
+            SceneRenderer::RayTracing() = true;
+            ShadowsEnabled() = wasOn;
+        };
+        {   // soft shadows: posts, a ball and a box under a low sun with wide Soft Edges
+            Scene s{"rt showcase shadows"};
+            AddLightFloor(s, 40.0f);
+            for (int i = 0; i < 4; ++i)
+                add(s, "Post", Mesh::Cube(1.0f), Vec3{-4.5f + i * 3.0f, 2.0f + i * 0.5f, -2.0f}, Vec3{0.3f, 4.0f + i, 0.3f}, Color::FromBytes(200, 190, 170));
+            add(s, "Ball", Mesh::Sphere(0.5f, 32, 24), Vec3{-1.5f, 1.6f, 1.5f}, Vec3{1.6f, 1.6f, 1.6f}, Color::FromBytes(90, 140, 220));
+            add(s, "Box", Mesh::Cube(1.0f), Vec3{2.5f, 0.75f, 1.8f}, Vec3{1.5f, 1.5f, 1.5f}, Color::FromBytes(220, 120, 80));
+            rtSun(s, 35.0f, 40.0f, 0.9f);
+            shoot(s, "shadows", Vec3{0, 6, 11}, Vec3{0, 0.5f, 0});
+        }
+        {   // a mirror floor: a lit red banner hangs high ahead, above the top of the picture; the mirror shows it
+            Scene s{"rt showcase mirror"};
+            auto* fr = add(s, "Mirror", Mesh::Cube(1.0f), Vec3{0, -0.1f, 0}, Vec3{40, 0.2f, 40}, Color::FromBytes(225, 225, 230));
+            fr->metallic = 1.0f; fr->specular = 1.0f; fr->shininess = 2000.0f;
+            add(s, "Banner", Mesh::Cube(1.0f), Vec3{0, 8.5f, -8.0f}, Vec3{14, 4.0f, 0.5f}, Color::FromBytes(220, 40, 40));
+            add(s, "Ball", Mesh::Sphere(0.5f, 32, 24), Vec3{-1.5f, 0.8f, -1.0f}, Vec3{1.6f, 1.6f, 1.6f}, Color::FromBytes(60, 200, 90));
+            add(s, "Box", Mesh::Cube(1.0f), Vec3{1.8f, 0.6f, -2.5f}, Vec3{1.2f, 1.2f, 1.2f}, Color::FromBytes(70, 110, 230));
+            rtSun(s, 40.0f, 180.0f, 0.3f);
+            shoot(s, "mirror", Vec3{0, 2.2f, 7.0f}, Vec3{0, 0, -3.0f});
+        }
+        {   // ambient occlusion: a box against a wall in soft, mostly ambient light
+            Scene s{"rt showcase occlusion"};
+            AddLightFloor(s, 30.0f);
+            add(s, "Wall", Mesh::Cube(1.0f), Vec3{0, 2.0f, -3.0f}, Vec3{12, 4.0f, 0.4f}, Color::FromBytes(220, 220, 220));
+            add(s, "Box", Mesh::Cube(1.0f), Vec3{-1.5f, 0.6f, -2.2f}, Vec3{1.2f, 1.2f, 1.2f}, Color::FromBytes(220, 220, 220));
+            add(s, "Step", Mesh::Cube(1.0f), Vec3{1.8f, 0.3f, -1.6f}, Vec3{2.0f, 0.6f, 2.4f}, Color::FromBytes(220, 220, 220));
+            add(s, "Ball", Mesh::Sphere(0.5f, 32, 24), Vec3{0.3f, 0.5f, 0.2f}, Vec3{1, 1, 1}, Color::FromBytes(220, 220, 220));
+            GameObject* sun = rtSun(s, 70.0f, 30.0f, 0.5f);
+            sun->GetComponent<Light>()->intensity = 0.25f;
+            shoot(s, "occlusion", Vec3{0, 3.5f, 6.5f}, Vec3{0, 0.8f, -1.5f});
+        }
+    } else {
+        std::printf("  (OKAY_TEST_SHOTS not set: not drawn)\n");
     }
 
     TEST_STEP("shut down");

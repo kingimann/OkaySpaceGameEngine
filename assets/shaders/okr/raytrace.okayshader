@@ -48,7 +48,7 @@ vertex {
     vec4 n = vec4(a_normal, 0.0);
     vec4 world = u_rtModel * p;
     vec3 wn = (u_rtModel * n).xyz;
-    if (SKINNED > 0.5) {
+    if (SKINNED > 0.5) {   // dup-allow: .okayshader has no shared functions; the four-joint blend of lit and lineardepth
         world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
               + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
         wn = ((u_model[a_indices.x] * n) * a_weight.x + (u_model[a_indices.y] * n) * a_weight.y

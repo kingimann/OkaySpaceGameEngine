@@ -1492,6 +1492,9 @@ bool hit(float x, float y, float w, float h) {
     if (g_disCount > 0) return false;   // inside BeginDisabled: no hover, no click
     if (!hitOverlay(x, y, w, h)) return false;
     if (g_popupTop > 0) {   // a widget inside a popup body: only a deeper popup above it can take the pointer
+        // ... and only where it is shown: a row scrolled out of a child list inside the popup (or past a tall modal's box) is cut away,
+        // so it must not take the click meant for what is drawn there (it used to: a click under the Add Part list added a hidden part)
+        if (!inClip()) return false;
         for (int i = 0; i < g_popPrevN; ++i) {
             const PopRect& r = g_popPrev[i];
             if (r.depth > g_popupTop && pointIn(g_in.mouseX, g_in.mouseY, r.x, r.y, r.w, r.h)) return false;

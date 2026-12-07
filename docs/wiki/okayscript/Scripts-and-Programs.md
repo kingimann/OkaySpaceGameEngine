@@ -106,6 +106,8 @@ explains it.
 | `if`, `while`, `for`, `do`-`while`, `switch`, `break`, `continue` | yes | yes | |
 | `foreach` | yes | yes | |
 | `for i in a..b` | yes | no (`for i in range(a, b)`) | |
+| `~x` (bitwise not) | yes | yes | [Language Reference](Language-Reference#operators-and-precedence) |
+| Constant arrays `const int[] K = [..]` | yes | no | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
 | `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
 | `??`, `?.` | yes (on `T?`) | yes (on `null`) | |
 | `match`, enums with data | yes | no | [Functions and Control Flow](Functions-and-Control-Flow) |

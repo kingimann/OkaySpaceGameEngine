@@ -1,0 +1,1 @@
+bad/const_array_local.okay:4:11: error OS2011: a constant array is declared in the module, outside functions: `const T[] name = [...]` (design note 82)

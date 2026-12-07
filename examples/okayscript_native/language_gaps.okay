@@ -1,0 +1,34 @@
+// New in the OkayScript language (design note 82): run with `Tools\okayscript.exe run language_gaps.okay`.
+// It must print exactly language_gaps.expected.txt.
+import okay.math
+
+enum Color { Red, Green, Blue }
+
+// a constant array: data the program only reads (the length comes from the list)
+const string_view[] kNames = ["red", "green", "blue"]
+const unsigned int[] kMasks = [1, 2, 4]
+
+// 1. `for i in 0..Color.Count {` used to be read as a struct literal `Color.Count { ... }`
+for i in 0..Color.Count {
+    print(kNames[i])
+}
+
+// 2. `~x`: every bit turned around, in the operand's own type
+unsigned int all = 7
+foreach (m in kMasks) {
+    print(all & ~m)
+}
+unsigned char b = 15
+print(~b)
+
+// 3. round half to even (IEEE 754), next to C's round (halves away from zero)
+print(math.RoundEven(0.5))
+print(math.RoundEven(1.5))
+print(math.RoundEven(2.5))
+print(math.RoundEven(-2.5))
+print(math.Round(2.5))
+
+// 4. C++'s std::min / std::max: the first argument when neither is smaller (a NaN, or -0.0 and 0.0)
+print(math.MinOrFirst(math.NAN, 1.0))
+print(math.MinOrFirst(1.0, math.NAN))
+print(math.Min(math.NAN, 1.0))

@@ -1,0 +1,1 @@
+bad/bit_not_vector.okay:5:13: error OS2012: `~` needs a whole number, found i32x4 (a vector's bits are turned around with its Not())

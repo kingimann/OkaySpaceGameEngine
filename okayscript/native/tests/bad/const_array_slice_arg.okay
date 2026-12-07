@@ -1,0 +1,10 @@
+module bad_const_array
+
+const int[] K = [1, 2, 3]
+
+function Sum(int[] xs) -> int { return xs[0] }
+function Inc(ref int x) { x += 1 }
+
+function main() {
+    print(Sum(K))
+}

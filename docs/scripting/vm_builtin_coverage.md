@@ -17,16 +17,16 @@
 | Mark | Built-ins | Meaning |
 |---|---|---|
 | same | 0 | the OkayEngine API (or the shared registry) already does this: becomes an alias, then a removed name |
-| differs | 76 | looked the same, but reading or running it showed another job or answer: needs its own entry first |
-| component | 95 | the same engine call as a generated component binding: becomes an alias of it |
+| differs | 86 | looked the same, but reading or running it showed another job or answer: needs its own entry first |
+| component | 62 | the same engine call as a generated component binding: becomes an alias of it |
 | language | 37 | calls nothing of the engine (text, maths, lists): belongs in the OkayScript standard library |
-| missing | 861 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
+| missing | 858 | an engine feature the OkayEngine API lacks: add the entry to okay_api.json first, then alias |
 | remove | 23 | a second copy: a name okay_api.json already retired, or the same body as another built-in |
-| **all** | **1092** | |
+| **all** | **1066** | |
 
-Read against 304 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 260 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
+Read against 330 OkayEngine API entries (and 205 names it retired), 50 shared-registry entries and 254 generated component classes. Plus 286 `alias(...)` second names (listed at the end): each is **remove** once scripts use one name.
 
-**Already aliases of the OkayEngine API: 135.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
+**Already aliases of the OkayEngine API: 161.** A built-in turned into `alias("name", "Okay.X.y")` calls the shared function itself; `tests/test_script_vm_aliases.cpp` runs each old name next to its `Okay.*` name.
 
 | Name | Now calls | Where |
 |---|---|---|
@@ -39,9 +39,31 @@ Read against 304 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `hit_stop` | `Okay.Time.hit_stop` | `OkayScriptVM_Gameplay.cpp:127` |
 | `mouse_wheel` | `Okay.Input.mouse_wheel` | `OkayScriptVM_Gameplay.cpp:137` |
 | `tag_of` | `Okay.Objects.tag` | `OkayScriptVM_Gameplay.cpp:302` |
+| `spawner_start` | `Okay.Spawners.start` | `OkayScriptVM_Gameplay.cpp:486` |
+| `spawner_stop` | `Okay.Spawners.stop` | `OkayScriptVM_Gameplay.cpp:487` |
+| `spawner_alive` | `Okay.Spawners.alive` | `OkayScriptVM_Gameplay.cpp:488` |
+| `logic_press` | `Okay.Logic.press` | `OkayScriptVM_Gameplay.cpp:572` |
+| `logic_state` | `Okay.Logic.state` | `OkayScriptVM_Gameplay.cpp:573` |
 | `mouse` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:254` |
 | `mouse_held` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:255` |
 | `mouse_down` | `Okay.Input.mouse_pressed` | `OkayScriptVM_Input.cpp:269` |
+| `inv_add` | `Okay.Inventory.add_some` | `OkayScriptVM_Inventory.cpp:28` |
+| `inv_selected` | `Okay.Inventory.selected_item` | `OkayScriptVM_Inventory.cpp:74` |
+| `grid_add` | `Okay.Inventory.grid_add` | `OkayScriptVM_Inventory.cpp:199` |
+| `grid_fits` | `Okay.Inventory.grid_fits` | `OkayScriptVM_Inventory.cpp:200` |
+| `grid_weight` | `Okay.Inventory.grid_weight` | `OkayScriptVM_Inventory.cpp:201` |
+| `nav_move_to` | `Okay.Navigation.move_to` | `OkayScriptVM_Navigation.cpp:11` |
+| `nav_stop` | `Okay.Navigation.stop` | `OkayScriptVM_Navigation.cpp:12` |
+| `nav_arrived` | `Okay.Navigation.arrived` | `OkayScriptVM_Navigation.cpp:13` |
+| `nav_remaining` | `Okay.Navigation.remaining` | `OkayScriptVM_Navigation.cpp:14` |
+| `grid_move_to` | `Okay.Navigation.grid_move_to` | `OkayScriptVM_Navigation.cpp:24` |
+| `grid_move_cell` | `Okay.Navigation.grid_move_cell` | `OkayScriptVM_Navigation.cpp:25` |
+| `grid_stop` | `Okay.Navigation.grid_stop` | `OkayScriptVM_Navigation.cpp:26` |
+| `grid_arrived` | `Okay.Navigation.grid_arrived` | `OkayScriptVM_Navigation.cpp:27` |
+| `grid_set_tile_cost` | `Okay.Navigation.set_tile_cost` | `OkayScriptVM_Navigation.cpp:28` |
+| `grid_set_cell_cost` | `Okay.Navigation.set_cell_cost` | `OkayScriptVM_Navigation.cpp:29` |
+| `grid_block` | `Okay.Navigation.block_cells` | `OkayScriptVM_Navigation.cpp:30` |
+| `grid_clear` | `Okay.Navigation.unblock_cells` | `OkayScriptVM_Navigation.cpp:31` |
 | `move3` | `Okay.Transform.move_local_by` | `OkayScriptVM_Physics.cpp:16` |
 | `set_pos3` | `Okay.Transform.set_local_position` | `OkayScriptVM_Physics.cpp:17` |
 | `rotate3` | `Okay.Transform.turn_by` | `OkayScriptVM_Physics.cpp:18` |
@@ -56,6 +78,10 @@ Read against 304 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `set_tag` | `Okay.Objects.set_tag` | `OkayScriptVM_Physics.cpp:161` |
 | `has_tag` | `Okay.Objects.has_tag` | `OkayScriptVM_Physics.cpp:162` |
 | `mouse_up` | `Okay.Input.mouse_released` | `OkayScriptVM_Physics.cpp:195` |
+| `send_message` | `Okay.Logic.send_message` | `OkayScriptVM_Physics.cpp:587` |
+| `fire_output` | `Okay.Logic.fire_output` | `OkayScriptVM_Physics.cpp:588` |
+| `run_action` | `Okay.Logic.run_action` | `OkayScriptVM_Physics.cpp:628` |
+| `actions_load` | `Okay.Logic.load_actions` | `OkayScriptVM_Physics.cpp:629` |
 | `move` | `Okay.Transform.move_local_by` | `OkayScriptVM_Ui.cpp:83` |
 | `set_pos` | `Okay.Transform.set_local_position` | `OkayScriptVM_Ui.cpp:84` |
 | `ui_get_text` | `Okay.UI.text` | `OkayScriptVM_Ui.cpp:113` |
@@ -173,13 +199,13 @@ Read against 304 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `OkayScriptVM_Alias.cpp` | 0 | 0 | 0 | 19 | 8 | 3 |
 | `OkayScriptVM_Animation.cpp` | 0 | 0 | 36 | 0 | 53 | 0 |
 | `OkayScriptVM_Camera.cpp` | 0 | 1 | 2 | 0 | 28 | 0 |
-| `OkayScriptVM_Gameplay.cpp` | 0 | 18 | 20 | 1 | 94 | 7 |
+| `OkayScriptVM_Gameplay.cpp` | 0 | 28 | 5 | 1 | 94 | 7 |
 | `OkayScriptVM_Input.cpp` | 0 | 7 | 1 | 3 | 85 | 1 |
-| `OkayScriptVM_Inventory.cpp` | 0 | 3 | 10 | 0 | 19 | 0 |
+| `OkayScriptVM_Inventory.cpp` | 0 | 3 | 5 | 0 | 19 | 0 |
 | `OkayScriptVM_Math.cpp` | 0 | 0 | 0 | 7 | 4 | 0 |
-| `OkayScriptVM_Navigation.cpp` | 0 | 0 | 10 | 0 | 10 | 0 |
+| `OkayScriptVM_Navigation.cpp` | 0 | 0 | 1 | 0 | 7 | 0 |
 | `OkayScriptVM_Network.cpp` | 0 | 11 | 0 | 0 | 236 | 2 |
-| `OkayScriptVM_Physics.cpp` | 0 | 17 | 4 | 2 | 78 | 0 |
+| `OkayScriptVM_Physics.cpp` | 0 | 17 | 0 | 2 | 78 | 0 |
 | `OkayScriptVM_Scene.cpp` | 0 | 2 | 0 | 5 | 7 | 10 |
 | `OkayScriptVM_Tween.cpp` | 0 | 0 | 0 | 0 | 83 | 0 |
 | `OkayScriptVM_Ui.cpp` | 0 | 7 | 3 | 0 | 74 | 0 |
@@ -431,71 +457,66 @@ Read against 304 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `npc_stop` | 464 | missing |  | no OkayEngine API entry does this yet |
 | `npc_busy` | 470 | missing |  | no OkayEngine API entry does this yet |
 | `npc_state` | 476 | missing |  | no OkayEngine API entry does this yet |
-| `spawner_start` | 494 | component | `Spawner.StartWaves` | same engine call as the generated binding |
-| `spawner_stop` | 499 | component | `Spawner.StopWaves` | same engine call as the generated binding |
-| `spawner_alive` | 505 | component | `Spawner.AliveCount` | same engine call as the generated binding |
-| `build_enter` | 522 | component | `BuildMode.SetActive` | same engine call as the generated binding |
-| `build_exit` | 526 | component | `BuildMode.SetActive` | same engine call as the generated binding |
-| `build_toggle` | 530 | component | `BuildMode.Active` | same engine call as the generated binding |
-| `build_active` | 534 | component | `BuildMode.Active` | same engine call as the generated binding |
-| `build_link_mode` | 538 | component | `BuildMode.LinkMode` | same engine call as the generated binding |
-| `build_palette_clear` | 542 | component | `BuildMode.ClearPalette` | same engine call as the generated binding |
-| `build_palette_add` | 547 | differs |  | -1 and quiet without BuildMode, three texts; the API reports a missing BuildMode and checks the prefab path |
-| `build_palette_select` | 551 | differs |  | answers yes / no and is quiet without BuildMode; the API answers nothing and reports it |
-| `build_selected` | 555 | component | `BuildMode.SelectedSlot` | same engine call as the generated binding |
-| `build_save` | 560 | missing |  | no OkayEngine API entry does this yet |
-| `build_load` | 567 | missing |  | no OkayEngine API entry does this yet |
-| `build_exists` | 574 | missing |  | no OkayEngine API entry does this yet |
-| `build_clear` | 580 | component | `BuildMode.ClearCreation` | same engine call as the generated binding |
-| `build_undo` | 585 | component | `BuildMode.Undo` | same engine call as the generated binding |
-| `build_redo` | 586 | component | `BuildMode.Redo` | same engine call as the generated binding |
-| `build_count` | 588 | missing |  | no OkayEngine API entry does this yet |
-| `logic_press` | 592 | component | `LogicSource.Output` | same engine call as the generated binding |
-| `logic_state` | 602 | component | `LogicSource.Output` | same engine call as the generated binding |
-| `dist_to` | 612 | missing |  | no OkayEngine API entry does this yet |
-| `vel_toward` | 623 | missing |  | no OkayEngine API entry does this yet |
-| `look_at` | 638 | missing |  | no OkayEngine API entry does this yet |
-| `aim` | 651 | missing |  | no OkayEngine API entry does this yet |
-| `grid_snap` | 661 | missing |  | no OkayEngine API entry does this yet |
-| `follow` | 681 | differs |  | this object chases a named one; Okay.Camera.follow points the camera |
-| `follow3` | 698 | missing |  | no OkayEngine API entry does this yet |
-| `flee` | 714 | missing |  | no OkayEngine API entry does this yet |
-| `platformer` | 734 | missing |  | no OkayEngine API entry does this yet |
-| `on_key` | 753 | missing |  | no OkayEngine API entry does this yet |
-| `smooth_follow` | 764 | missing |  | no OkayEngine API entry does this yet |
-| `spring_to` | 777 | missing |  | no OkayEngine API entry does this yet |
-| `patrol` | 786 | missing |  | no OkayEngine API entry does this yet |
-| `orbit` | 806 | missing |  | no OkayEngine API entry does this yet |
-| `on_key_move` | 819 | differs |  | reads WASD and moves on the XY plane (or drives a 2D body); no API entry does that |
-| `on_key_move3` | 834 | differs |  | reads WASD and moves on the XZ ground (or drives a 3D body); no API entry does that |
-| `shoot_at` | 849 | missing |  | no OkayEngine API entry does this yet |
-| `spawn_wave` | 869 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.SetSetting` | 903 | component | `VehicleController.SetSetting` | same engine call as the generated binding |
-| `Vehicle.GetSetting` | 907 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.ApplyPreset` | 911 | component | `VehicleController.ApplyPreset` | same engine call as the generated binding |
-| `Vehicle.SetThrottle` | 914 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.SetBrake` | 915 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.SetSteer` | 916 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.SetHandbrake` | 917 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Boost` | 918 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Horn` | 919 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Lights` | 920 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.ClearInput` | 921 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Recover` | 922 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Eject` | 923 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Enter` | 924 | component | `VehicleSeat.Enter` | same engine call as the generated binding |
-| `Vehicle.Speed` | 931 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Gear` | 932 | missing |  | no OkayEngine API entry does this yet |
-| `Vehicle.Rpm` | 933 | missing |  | no OkayEngine API entry does this yet |
-| `Quaternion.Euler` | 934 | remove | `Okay.Transform.set_rotation (degrees)` | okay_api.json retired this name |
-| `AddComponent` | 940 | remove | `Okay.Objects.add_component` | okay_api.json retired this name |
-| `Input.GetAxis` | 963 | remove | `Okay.Input.action_direction` | okay_api.json retired this name |
-| `gameObject.SetActive` | 968 | remove | `Okay.Objects.set_on` | okay_api.json retired this name |
-| `GetComponent` | 973 | remove | `Okay.Objects.component` | okay_api.json retired this name |
-| `math_repeat` | 986 | missing |  | no OkayEngine API entry does this yet |
-| `inverse_lerp` | 993 | missing |  | no OkayEngine API entry does this yet |
-| `approximately` | 1000 | language |  | calls nothing of the engine: standard library |
-| `delta_angle` | 1004 | missing |  | no OkayEngine API entry does this yet |
+| `build_enter` | 502 | differs |  | drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name |
+| `build_exit` | 506 | differs |  | drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name |
+| `build_toggle` | 510 | differs |  | drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name |
+| `build_active` | 514 | differs |  | drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name |
+| `build_link_mode` | 518 | differs |  | drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name |
+| `build_palette_clear` | 522 | differs |  | drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name |
+| `build_palette_add` | 527 | differs |  | -1 and quiet without BuildMode, three texts; the API reports a missing BuildMode and checks the prefab path |
+| `build_palette_select` | 531 | differs |  | answers yes / no and is quiet without BuildMode; the API answers nothing and reports it |
+| `build_selected` | 535 | differs |  | drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name |
+| `build_save` | 540 | missing |  | no OkayEngine API entry does this yet |
+| `build_load` | 547 | missing |  | no OkayEngine API entry does this yet |
+| `build_exists` | 554 | missing |  | no OkayEngine API entry does this yet |
+| `build_clear` | 560 | differs |  | drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name |
+| `build_undo` | 565 | differs |  | drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name |
+| `build_redo` | 566 | differs |  | drives the scene's first BuildMode (the player's) and is quiet without one; the Okay.Inventory build entries act on the target object's BuildMode, so old scripts keep this name |
+| `build_count` | 568 | missing |  | no OkayEngine API entry does this yet |
+| `dist_to` | 575 | missing |  | no OkayEngine API entry does this yet |
+| `vel_toward` | 586 | missing |  | no OkayEngine API entry does this yet |
+| `look_at` | 601 | missing |  | no OkayEngine API entry does this yet |
+| `aim` | 614 | missing |  | no OkayEngine API entry does this yet |
+| `grid_snap` | 624 | missing |  | no OkayEngine API entry does this yet |
+| `follow` | 644 | differs |  | this object chases a named one; Okay.Camera.follow points the camera |
+| `follow3` | 661 | missing |  | no OkayEngine API entry does this yet |
+| `flee` | 677 | missing |  | no OkayEngine API entry does this yet |
+| `platformer` | 697 | missing |  | no OkayEngine API entry does this yet |
+| `on_key` | 716 | missing |  | no OkayEngine API entry does this yet |
+| `smooth_follow` | 727 | missing |  | no OkayEngine API entry does this yet |
+| `spring_to` | 740 | missing |  | no OkayEngine API entry does this yet |
+| `patrol` | 749 | missing |  | no OkayEngine API entry does this yet |
+| `orbit` | 769 | missing |  | no OkayEngine API entry does this yet |
+| `on_key_move` | 782 | differs |  | reads WASD and moves on the XY plane (or drives a 2D body); no API entry does that |
+| `on_key_move3` | 797 | differs |  | reads WASD and moves on the XZ ground (or drives a 3D body); no API entry does that |
+| `shoot_at` | 812 | missing |  | no OkayEngine API entry does this yet |
+| `spawn_wave` | 832 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.SetSetting` | 866 | component | `VehicleController.SetSetting` | same engine call as the generated binding |
+| `Vehicle.GetSetting` | 870 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.ApplyPreset` | 874 | component | `VehicleController.ApplyPreset` | same engine call as the generated binding |
+| `Vehicle.SetThrottle` | 877 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.SetBrake` | 878 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.SetSteer` | 879 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.SetHandbrake` | 880 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Boost` | 881 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Horn` | 882 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Lights` | 883 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.ClearInput` | 884 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Recover` | 885 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Eject` | 886 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Enter` | 887 | component | `VehicleSeat.Enter` | same engine call as the generated binding |
+| `Vehicle.Speed` | 894 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Gear` | 895 | missing |  | no OkayEngine API entry does this yet |
+| `Vehicle.Rpm` | 896 | missing |  | no OkayEngine API entry does this yet |
+| `Quaternion.Euler` | 897 | remove | `Okay.Transform.set_rotation (degrees)` | okay_api.json retired this name |
+| `AddComponent` | 903 | remove | `Okay.Objects.add_component` | okay_api.json retired this name |
+| `Input.GetAxis` | 926 | remove | `Okay.Input.action_direction` | okay_api.json retired this name |
+| `gameObject.SetActive` | 931 | remove | `Okay.Objects.set_on` | okay_api.json retired this name |
+| `GetComponent` | 936 | remove | `Okay.Objects.component` | okay_api.json retired this name |
+| `math_repeat` | 949 | missing |  | no OkayEngine API entry does this yet |
+| `inverse_lerp` | 956 | missing |  | no OkayEngine API entry does this yet |
+| `approximately` | 963 | language |  | calls nothing of the engine: standard library |
+| `delta_angle` | 967 | missing |  | no OkayEngine API entry does this yet |
 
 ### `OkayScriptVM_Input.cpp`
 
@@ -603,38 +624,33 @@ Read against 304 OkayEngine API entries (and 205 names it retired), 50 shared-re
 
 | Built-in | Line | Mark | Same as / use | Why |
 |---|---|---|---|---|
-| `inv_add` | 27 | component | `Inventory.AddPartial` | same engine call as the generated binding |
-| `inv_remove` | 32 | missing |  | no OkayEngine API entry does this yet |
-| `inv_count` | 38 | differs |  | 0 without an Inventory; the API reports a missing Inventory |
-| `inv_has` | 42 | missing |  | no OkayEngine API entry does this yet |
-| `inv_clear` | 46 | missing |  | no OkayEngine API entry does this yet |
-| `inv_slot` | 47 | missing |  | no OkayEngine API entry does this yet |
-| `inv_set_slot` | 56 | missing |  | no OkayEngine API entry does this yet |
-| `inv_capacity` | 67 | missing |  | no OkayEngine API entry does this yet |
-| `inv_selected` | 77 | component | `InventoryUI.SelectedItem` | same engine call as the generated binding |
-| `inv_select` | 78 | missing |  | no OkayEngine API entry does this yet |
-| `inv_move` | 84 | missing |  | no OkayEngine API entry does this yet |
-| `inv_transfer` | 89 | missing |  | no OkayEngine API entry does this yet |
-| `item_def` | 110 | missing |  | no OkayEngine API entry does this yet |
-| `equip` | 128 | missing |  | no OkayEngine API entry does this yet |
-| `unequip` | 140 | missing |  | no OkayEngine API entry does this yet |
-| `equipped` | 147 | missing |  | no OkayEngine API entry does this yet |
-| `craft` | 151 | differs |  | 1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting |
-| `can_craft` | 156 | differs |  | 1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting |
-| `drop_item` | 161 | missing |  | no OkayEngine API entry does this yet |
-| `spawn_pickup` | 179 | missing |  | no OkayEngine API entry does this yet |
-| `loot_roll` | 186 | missing |  | no OkayEngine API entry does this yet |
-| `grid_add` | 205 | component | `GridInventory.AddDefined` | same engine call as the generated binding |
-| `grid_fits` | 209 | component | `GridInventory.WeightAllows` | same engine call as the generated binding |
-| `grid_weight` | 217 | component | `GridInventory.TotalWeight` | same engine call as the generated binding |
-| `ik_set_pole` | 219 | missing |  | no OkayEngine API entry does this yet |
-| `anim_prev_state` | 227 | component | `AnimStateMachine.Previous` | same engine call as the generated binding |
-| `anim_state_time` | 230 | component | `AnimStateMachine.StateTime` | same engine call as the generated binding |
-| `anim_normalized_time` | 233 | component | `AnimStateMachine.NormalizedTime` | same engine call as the generated binding |
-| `anim_goto` | 236 | component | `AnimStateMachine.GoTo` | same engine call as the generated binding |
-| `anim_event` | 240 | component | `Character.NextAnimEvent` | same engine call as the generated binding |
-| `net_host` | 249 | missing |  | no OkayEngine API entry does this yet |
-| `net_join` | 254 | missing |  | no OkayEngine API entry does this yet |
+| `inv_remove` | 29 | missing |  | no OkayEngine API entry does this yet |
+| `inv_count` | 35 | differs |  | 0 without an Inventory; the API reports a missing Inventory |
+| `inv_has` | 39 | missing |  | no OkayEngine API entry does this yet |
+| `inv_clear` | 43 | missing |  | no OkayEngine API entry does this yet |
+| `inv_slot` | 44 | missing |  | no OkayEngine API entry does this yet |
+| `inv_set_slot` | 53 | missing |  | no OkayEngine API entry does this yet |
+| `inv_capacity` | 64 | missing |  | no OkayEngine API entry does this yet |
+| `inv_select` | 75 | missing |  | no OkayEngine API entry does this yet |
+| `inv_move` | 81 | missing |  | no OkayEngine API entry does this yet |
+| `inv_transfer` | 86 | missing |  | no OkayEngine API entry does this yet |
+| `item_def` | 107 | missing |  | no OkayEngine API entry does this yet |
+| `equip` | 125 | missing |  | no OkayEngine API entry does this yet |
+| `unequip` | 137 | missing |  | no OkayEngine API entry does this yet |
+| `equipped` | 144 | missing |  | no OkayEngine API entry does this yet |
+| `craft` | 148 | differs |  | 1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting |
+| `can_craft` | 153 | differs |  | 1 / 0 and quiet without Crafting; the API answers yes / no and reports a missing Crafting |
+| `drop_item` | 158 | missing |  | no OkayEngine API entry does this yet |
+| `spawn_pickup` | 176 | missing |  | no OkayEngine API entry does this yet |
+| `loot_roll` | 183 | missing |  | no OkayEngine API entry does this yet |
+| `ik_set_pole` | 203 | missing |  | no OkayEngine API entry does this yet |
+| `anim_prev_state` | 211 | component | `AnimStateMachine.Previous` | same engine call as the generated binding |
+| `anim_state_time` | 214 | component | `AnimStateMachine.StateTime` | same engine call as the generated binding |
+| `anim_normalized_time` | 217 | component | `AnimStateMachine.NormalizedTime` | same engine call as the generated binding |
+| `anim_goto` | 220 | component | `AnimStateMachine.GoTo` | same engine call as the generated binding |
+| `anim_event` | 224 | component | `Character.NextAnimEvent` | same engine call as the generated binding |
+| `net_host` | 233 | missing |  | no OkayEngine API entry does this yet |
+| `net_join` | 238 | missing |  | no OkayEngine API entry does this yet |
 
 ### `OkayScriptVM_Math.cpp`
 
@@ -656,26 +672,14 @@ Read against 304 OkayEngine API entries (and 205 names it retired), 50 shared-re
 
 | Built-in | Line | Mark | Same as / use | Why |
 |---|---|---|---|---|
-| `nav_move_to` | 22 | component | `NavMeshAgent.SetDestination` | same engine call as the generated binding |
-| `nav_stop` | 28 | missing |  | no OkayEngine API entry does this yet |
-| `nav_arrived` | 33 | component | `NavMeshAgent.Arrived` | same engine call as the generated binding |
-| `nav_remaining` | 37 | component | `NavMeshAgent.RemainingDistance` | same engine call as the generated binding |
-| `grid_move_to` | 69 | component | `GridPathAgent2D.SetDestination` | same engine call as the generated binding |
-| `grid_move_cell` | 75 | component | `GridPathAgent2D.SetCell` | same engine call as the generated binding |
-| `grid_stop` | 81 | missing |  | no OkayEngine API entry does this yet |
-| `grid_arrived` | 86 | component | `GridPathAgent2D.Arrived` | same engine call as the generated binding |
-| `grid_set_tile_cost` | 90 | component | `GridCostLayer.SetTileCost` | same engine call as the generated binding |
-| `grid_set_cell_cost` | 98 | component | `GridCostLayer.SetCellCost` | same engine call as the generated binding |
-| `grid_block` | 106 | component | `GridObstacle2D.Place` | same engine call as the generated binding |
-| `grid_clear` | 114 | missing |  | no OkayEngine API entry does this yet |
-| `nav_path_exists` | 148 | missing |  | no OkayEngine API entry does this yet |
-| `nav_path_length` | 152 | missing |  | no OkayEngine API entry does this yet |
-| `nav_point_walkable` | 165 | missing |  | no OkayEngine API entry does this yet |
-| `nav_nearest_point` | 169 | missing |  | no OkayEngine API entry does this yet |
-| `bt_set` | 197 | missing |  | no OkayEngine API entry does this yet |
-| `bt_get` | 203 | missing |  | no OkayEngine API entry does this yet |
-| `bt_run` | 209 | component | `BehaviorTreeRunner.Run` | same engine call as the generated binding |
-| `bt_stop` | 221 | missing |  | no OkayEngine API entry does this yet |
+| `nav_path_exists` | 58 | missing |  | no OkayEngine API entry does this yet |
+| `nav_path_length` | 62 | missing |  | no OkayEngine API entry does this yet |
+| `nav_point_walkable` | 75 | missing |  | no OkayEngine API entry does this yet |
+| `nav_nearest_point` | 79 | missing |  | no OkayEngine API entry does this yet |
+| `bt_set` | 107 | missing |  | no OkayEngine API entry does this yet |
+| `bt_get` | 113 | missing |  | no OkayEngine API entry does this yet |
+| `bt_run` | 119 | component | `BehaviorTreeRunner.Run` | same engine call as the generated binding |
+| `bt_stop` | 131 | missing |  | no OkayEngine API entry does this yet |
 
 ### `OkayScriptVM_Network.cpp`
 
@@ -1014,28 +1018,24 @@ Read against 304 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `set_tiling` | 571 | missing |  | no OkayEngine API entry does this yet |
 | `gc_set` | 578 | missing |  | no OkayEngine API entry does this yet |
 | `gc_get` | 582 | missing |  | no OkayEngine API entry does this yet |
-| `send_message` | 587 | component | `ActionList.ReceiveMessage` | same engine call as the generated binding |
-| `fire_output` | 597 | component | `LogicSource.FireOutput` | same engine call as the generated binding |
-| `send_event` | 623 | missing |  | no OkayEngine API entry does this yet |
-| `raise` | 630 | missing |  | no OkayEngine API entry does this yet |
-| `run_action` | 644 | component | `ActionList.BeginRun` | same engine call as the generated binding |
-| `actions_load` | 656 | component | `ActionList.FromText` | same engine call as the generated binding |
-| `check_action` | 666 | missing |  | no OkayEngine API entry does this yet |
-| `broadcast_event` | 673 | missing |  | no OkayEngine API entry does this yet |
-| `set_object_var` | 683 | missing |  | no OkayEngine API entry does this yet |
-| `get_object_var` | 691 | missing |  | no OkayEngine API entry does this yet |
-| `set_object_position` | 700 | missing |  | no OkayEngine API entry does this yet |
-| `ui_show` | 714 | missing |  | no OkayEngine API entry does this yet |
-| `ui_hide` | 721 | missing |  | no OkayEngine API entry does this yet |
-| `ui_play` | 728 | missing |  | no OkayEngine API entry does this yet |
-| `pause_game` | 733 | missing |  | no OkayEngine API entry does this yet |
-| `quit` | 734 | missing |  | no OkayEngine API entry does this yet |
-| `show_cursor` | 735 | missing |  | no OkayEngine API entry does this yet |
-| `cursor_lock` | 738 | missing |  | no OkayEngine API entry does this yet |
-| `cursor_lock_mode` | 752 | missing |  | no OkayEngine API entry does this yet |
-| `set_glyph` | 759 | missing |  | no OkayEngine API entry does this yet |
-| `sprite_size` | 766 | missing |  | no OkayEngine API entry does this yet |
-| `call` | 775 | differs |  | also calls built-ins and answers none when missing; Okay.Scripts.call reports a missing function |
+| `send_event` | 608 | missing |  | no OkayEngine API entry does this yet |
+| `raise` | 615 | missing |  | no OkayEngine API entry does this yet |
+| `check_action` | 631 | missing |  | no OkayEngine API entry does this yet |
+| `broadcast_event` | 638 | missing |  | no OkayEngine API entry does this yet |
+| `set_object_var` | 648 | missing |  | no OkayEngine API entry does this yet |
+| `get_object_var` | 656 | missing |  | no OkayEngine API entry does this yet |
+| `set_object_position` | 665 | missing |  | no OkayEngine API entry does this yet |
+| `ui_show` | 679 | missing |  | no OkayEngine API entry does this yet |
+| `ui_hide` | 686 | missing |  | no OkayEngine API entry does this yet |
+| `ui_play` | 693 | missing |  | no OkayEngine API entry does this yet |
+| `pause_game` | 698 | missing |  | no OkayEngine API entry does this yet |
+| `quit` | 699 | missing |  | no OkayEngine API entry does this yet |
+| `show_cursor` | 700 | missing |  | no OkayEngine API entry does this yet |
+| `cursor_lock` | 703 | missing |  | no OkayEngine API entry does this yet |
+| `cursor_lock_mode` | 717 | missing |  | no OkayEngine API entry does this yet |
+| `set_glyph` | 724 | missing |  | no OkayEngine API entry does this yet |
+| `sprite_size` | 731 | missing |  | no OkayEngine API entry does this yet |
+| `call` | 740 | differs |  | also calls built-ins and answers none when missing; Okay.Scripts.call reports a missing function |
 
 ### `OkayScriptVM_Scene.cpp`
 
@@ -1486,10 +1486,32 @@ Read against 304 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `hit_stop` | `Okay.Time.hit_stop` | `OkayScriptVM_Gameplay.cpp:127` |
 | `mouse_wheel` | `Okay.Input.mouse_wheel` | `OkayScriptVM_Gameplay.cpp:137` |
 | `tag_of` | `Okay.Objects.tag` | `OkayScriptVM_Gameplay.cpp:302` |
-| `inverse_lerp_value` | `inverse_lerp` | `OkayScriptVM_Gameplay.cpp:1010` |
+| `spawner_start` | `Okay.Spawners.start` | `OkayScriptVM_Gameplay.cpp:486` |
+| `spawner_stop` | `Okay.Spawners.stop` | `OkayScriptVM_Gameplay.cpp:487` |
+| `spawner_alive` | `Okay.Spawners.alive` | `OkayScriptVM_Gameplay.cpp:488` |
+| `logic_press` | `Okay.Logic.press` | `OkayScriptVM_Gameplay.cpp:572` |
+| `logic_state` | `Okay.Logic.state` | `OkayScriptVM_Gameplay.cpp:573` |
+| `inverse_lerp_value` | `inverse_lerp` | `OkayScriptVM_Gameplay.cpp:973` |
 | `mouse` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:254` |
 | `mouse_held` | `Okay.Input.mouse_held` | `OkayScriptVM_Input.cpp:255` |
 | `mouse_down` | `Okay.Input.mouse_pressed` | `OkayScriptVM_Input.cpp:269` |
+| `inv_add` | `Okay.Inventory.add_some` | `OkayScriptVM_Inventory.cpp:28` |
+| `inv_selected` | `Okay.Inventory.selected_item` | `OkayScriptVM_Inventory.cpp:74` |
+| `grid_add` | `Okay.Inventory.grid_add` | `OkayScriptVM_Inventory.cpp:199` |
+| `grid_fits` | `Okay.Inventory.grid_fits` | `OkayScriptVM_Inventory.cpp:200` |
+| `grid_weight` | `Okay.Inventory.grid_weight` | `OkayScriptVM_Inventory.cpp:201` |
+| `nav_move_to` | `Okay.Navigation.move_to` | `OkayScriptVM_Navigation.cpp:11` |
+| `nav_stop` | `Okay.Navigation.stop` | `OkayScriptVM_Navigation.cpp:12` |
+| `nav_arrived` | `Okay.Navigation.arrived` | `OkayScriptVM_Navigation.cpp:13` |
+| `nav_remaining` | `Okay.Navigation.remaining` | `OkayScriptVM_Navigation.cpp:14` |
+| `grid_move_to` | `Okay.Navigation.grid_move_to` | `OkayScriptVM_Navigation.cpp:24` |
+| `grid_move_cell` | `Okay.Navigation.grid_move_cell` | `OkayScriptVM_Navigation.cpp:25` |
+| `grid_stop` | `Okay.Navigation.grid_stop` | `OkayScriptVM_Navigation.cpp:26` |
+| `grid_arrived` | `Okay.Navigation.grid_arrived` | `OkayScriptVM_Navigation.cpp:27` |
+| `grid_set_tile_cost` | `Okay.Navigation.set_tile_cost` | `OkayScriptVM_Navigation.cpp:28` |
+| `grid_set_cell_cost` | `Okay.Navigation.set_cell_cost` | `OkayScriptVM_Navigation.cpp:29` |
+| `grid_block` | `Okay.Navigation.block_cells` | `OkayScriptVM_Navigation.cpp:30` |
+| `grid_clear` | `Okay.Navigation.unblock_cells` | `OkayScriptVM_Navigation.cpp:31` |
 | `move3` | `Okay.Transform.move_local_by` | `OkayScriptVM_Physics.cpp:16` |
 | `set_pos3` | `Okay.Transform.set_local_position` | `OkayScriptVM_Physics.cpp:17` |
 | `rotate3` | `Okay.Transform.turn_by` | `OkayScriptVM_Physics.cpp:18` |
@@ -1504,6 +1526,10 @@ Read against 304 OkayEngine API entries (and 205 names it retired), 50 shared-re
 | `set_tag` | `Okay.Objects.set_tag` | `OkayScriptVM_Physics.cpp:161` |
 | `has_tag` | `Okay.Objects.has_tag` | `OkayScriptVM_Physics.cpp:162` |
 | `mouse_up` | `Okay.Input.mouse_released` | `OkayScriptVM_Physics.cpp:195` |
+| `send_message` | `Okay.Logic.send_message` | `OkayScriptVM_Physics.cpp:587` |
+| `fire_output` | `Okay.Logic.fire_output` | `OkayScriptVM_Physics.cpp:588` |
+| `run_action` | `Okay.Logic.run_action` | `OkayScriptVM_Physics.cpp:628` |
+| `actions_load` | `Okay.Logic.load_actions` | `OkayScriptVM_Physics.cpp:629` |
 | `move` | `Okay.Transform.move_local_by` | `OkayScriptVM_Ui.cpp:83` |
 | `set_pos` | `Okay.Transform.set_local_position` | `OkayScriptVM_Ui.cpp:84` |
 | `ui_get_text` | `Okay.UI.text` | `OkayScriptVM_Ui.cpp:113` |

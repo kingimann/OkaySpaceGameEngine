@@ -583,24 +583,9 @@ void OkayScriptVM::Impl::RegisterMaterialEventBuiltins(BuiltinCtx& c) {
             if (a.empty()) return Value{0.0f};
             return Value{ActionList::GetVar(a[0].AsString())};   // shares stats/prefs too
         };
-        // Broadcast a named signal to every Actions (OnMessage) list in the scene.
-        b["send_message"] = [this](std::vector<Value>& a) {
-            if (!a.empty() && rt.host && rt.host->gameObject && rt.host->gameObject->scene())
-                // dup-allow: the OkayScript send_message builtin moved here unchanged from OkayScriptVM.cpp (S2); it is not a new copy
-                for (ActionList* al : rt.host->gameObject->scene()->FindObjectsOfType<ActionList>())
-                    al->ReceiveMessage(a[0].AsString());
-            return Value{};
-        };
-
-        // fire_output("OnOpened", param): raise a named output on this object's Logic Source,
-        // running its I/O links. Returns how many links were delivered or queued.
-        b["fire_output"] = [this](std::vector<Value>& a) -> Value {
-            int n = 0;
-            if (!a.empty() && rt.host && rt.host->gameObject)
-                for (LogicSource* ls : rt.host->gameObject->GetComponents<LogicSource>())
-                    n += ls->FireOutput(a[0].AsString(), a.size() > 1 ? a[1].AsString() : std::string());
-            return Value{(float)n};
-        };
+        // send_message(name) and fire_output("OnOpened", param): old names of the shared Okay.Logic entries.
+        c.alias("send_message", "Okay.Logic.send_message");
+        c.alias("fire_output", "Okay.Logic.fire_output");
 
         // --- Custom events + object variables shared with visual-script graphs ---
         // send_event("Target", "Hit", value): runs the target's On Custom Event "Hit"
@@ -638,31 +623,11 @@ void OkayScriptVM::Impl::RegisterMaterialEventBuiltins(BuiltinCtx& c) {
             } catch (const std::exception& e) { Log::Error("OkayScript raise: ", e.what()); }
             return Value{};
         };
-        // run_action("move 1 0 0") / check_action("var_gt hp 0"): one step of the
-        // no-code Actions library, run on this object (what a graph's Action /
-        // Condition node exports to).
-        b["run_action"] = [this](std::vector<Value>& a) {
-            GameObject* me = rt.host ? rt.host->gameObject : nullptr;
-            if (a.empty() || !me) return Value{};
-            ActionList runner;
-            runner.gameObject = me; runner.transform = me->transform;
-            runner.instructions = ActionList::DecodeItems(a[0].AsString());
-            if (runner.BeginRun()) runner.Update(rt.host ? rt.host->deltaTime : 0.0f);
-            return Value{};
-        };
-        // actions_load(text): the Actions export. Adds the list described by `text`
-        // (ActionList::ToText) to this object. The scene starts it and ticks it, so
-        // every step, wait, branch, and trigger behaves as it does on an Actions component.
-        b["actions_load"] = [this](std::vector<Value>& a) {
-            GameObject* me = rt.host ? rt.host->gameObject : nullptr;
-            if (a.empty() || !me) return Value{};
-            const std::string text = a[0].AsString();
-            for (ActionList* have : me->GetComponents<ActionList>())
-                if (have->ToText() == text) return Value{};
-            ActionList* al = me->AddComponent<ActionList>();
-            al->FromText(text);
-            return Value{};
-        };
+        // run_action("move 1 0 0") and actions_load(text) (the Actions export): old names of the shared
+        // Okay.Logic entries, run on this object.
+        c.alias("run_action", "Okay.Logic.run_action");
+        c.alias("actions_load", "Okay.Logic.load_actions");
+        // check_action("var_gt hp 0"): one condition of the no-code Actions, tested on this object.
         b["check_action"] = [this](std::vector<Value>& a) {
             GameObject* me = rt.host ? rt.host->gameObject : nullptr;
             if (a.empty() || !me) return Value{false};

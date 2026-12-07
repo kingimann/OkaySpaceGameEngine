@@ -480,32 +480,12 @@ void OkayScriptVM::Impl::RegisterNpcBuiltins(BuiltinCtx& c) {
 }
 
 void OkayScriptVM::Impl::RegisterSpawnerBuiltins(BuiltinCtx& c) {
-        auto& b = c.b;
-        auto sceneOf = c.sceneOf;
         // ---- Spawner control: run enemy/pickup waves from a script ----------
-        // Omit the name ("" ) to drive a sibling Spawner on this object.
-        auto spawnerOf = [this, sceneOf](const std::string& name) -> Spawner* {
-            if (name.empty())
-                return (rt.host && rt.host->gameObject) ? rt.host->gameObject->GetComponent<Spawner>() : nullptr;
-            Scene* s = sceneOf(); if (!s) return nullptr;
-            GameObject* g = s->Find(name);
-            return g ? g->GetComponent<Spawner>() : nullptr;
-        };
-        b["spawner_start"] = [spawnerOf](std::vector<Value>& a) -> Value {
-            Spawner* s = spawnerOf(a.empty() ? std::string{} : a[0].AsString());
-            if (!s) return Value{false};
-            s->StartWaves(); return Value{true};
-        };
-        b["spawner_stop"] = [spawnerOf](std::vector<Value>& a) -> Value {
-            Spawner* s = spawnerOf(a.empty() ? std::string{} : a[0].AsString());
-            if (!s) return Value{false};
-            s->StopWaves(); return Value{true};
-        };
-        // Live objects a spawner created (wave HUDs: "3 enemies left").
-        b["spawner_alive"] = [spawnerOf](std::vector<Value>& a) -> Value {
-            Spawner* s = spawnerOf(a.empty() ? std::string{} : a[0].AsString());
-            return Value{(float)(s ? s->AliveCount() : 0)};
-        };
+        // Old names of the shared Okay.Spawners entries. They take the spawner's object first;
+        // left out, "" or "self" drive this object's own Spawner.
+        c.aliasTargetFirst("spawner_start", "Okay.Spawners.start");
+        c.aliasTargetFirst("spawner_stop", "Okay.Spawners.stop");
+        c.aliasTargetFirst("spawner_alive", "Okay.Spawners.alive");   // wave HUDs: "3 enemies left"
 }
 
 void OkayScriptVM::Impl::RegisterBuildModeBuiltins(BuiltinCtx& c) {
@@ -588,26 +568,9 @@ void OkayScriptVM::Impl::RegisterBuildModeBuiltins(BuiltinCtx& c) {
         b["build_count"] = [sceneOf](std::vector<Value>&) -> Value {
             Scene* s = sceneOf(); return Value{(float)(s ? BuildCreation::PlacedRoots(*s).size() : 0)};
         };
-        // logic_press(name): press a Logic Source button (any source: flip its output).
-        b["logic_press"] = [this, sceneOf, argStr](std::vector<Value>& a) -> Value {
-            Scene* s = sceneOf(); if (!s) return Value{false};
-            std::string n = argStr(a, 0);
-            GameObject* g = n.empty() ? (rt.host ? rt.host->gameObject : nullptr) : s->Find(n);
-            LogicSource* ls = g ? g->GetComponent<LogicSource>() : nullptr;
-            if (!ls) return Value{false};
-            if (ls->kind == LogicSource::Kind::Button) ls->Press(); else ls->SetOutput(!ls->Output());
-            return Value{true};
-        };
-        // logic_state(name): a source's output, or a target's on / off state.
-        b["logic_state"] = [this, sceneOf, argStr](std::vector<Value>& a) -> Value {
-            Scene* s = sceneOf(); if (!s) return Value{false};
-            std::string n = argStr(a, 0);
-            GameObject* g = n.empty() ? (rt.host ? rt.host->gameObject : nullptr) : s->Find(n);
-            if (!g) return Value{false};
-            if (auto* lt = g->GetComponent<LogicTarget>()) return Value{lt->State()};
-            if (auto* ls = g->GetComponent<LogicSource>()) return Value{ls->Output()};
-            return Value{false};
-        };
+        // logic_press(name) / logic_state(name): old names of the shared Okay.Logic entries ("" = this object).
+        c.aliasTargetFirst("logic_press", "Okay.Logic.press");
+        c.aliasTargetFirst("logic_state", "Okay.Logic.state");
         // Distance from this object to a named object (0 if missing).
         b["dist_to"] = [this, sceneOf](std::vector<Value>& a) -> Value {
             if (a.empty() || !rt.host || !rt.host->gameObject) return Value{0.0f};

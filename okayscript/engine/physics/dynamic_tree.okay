@@ -5,7 +5,7 @@ import engine.physics.pmath as pm
 
 // The physics core's broad phase, the dynamic AABB tree (engine/src/Physics/Core/DynamicTree.cpp and the queries in
 // engine/include/okay/Physics/Core/DynamicTree.hpp, okay::phys::DynamicTree) in OkayScript, a comparative port
-// (docs/status/okayscript_migration.md, "Physics"; design note 90). A binary tree of boxes: each leaf holds a collider's
+// (docs/status/okayscript_migration.md, "Physics"; design note 95). A binary tree of boxes: each leaf holds a collider's
 // "fat" box (its real box grown by `margin`), each inner node the union of its two children. Create, Destroy and Move
 // change it with the same node numbers, free list, boxes, heights and rotations as the C++, so the tree is the same tree
 // after every call; Query and RayCast visit the leaves in the same order. The C++ stays the engine's code; nothing in the
@@ -458,4 +458,11 @@ public unsafe function RayCast(ref Tree t, v3.Vec3 o, v3.Vec3 d, float maxT0, v3
             t.stack.Push(c1)
         }
     }
+}
+
+// A copy of the whole tree (the same nodes, free list and settings).
+public function Copy(Tree t) -> Tree {
+    return Tree { margin = t.margin, displacementScale = t.displacementScale, nodes = t.nodes.Copy(), root = t.root,
+                  free = t.free, freeCount = t.freeCount, leaves = t.leaves, items = List<SiblingItem>(),
+                  stack = List<int>(), big = List<int>() }
 }

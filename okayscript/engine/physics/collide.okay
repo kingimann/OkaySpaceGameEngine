@@ -6,12 +6,12 @@ import engine.physics.shape as sh
 
 // The physics core's narrow phase (engine/src/Physics/Core/Collide.cpp and Collide.hpp, okay::phys: GjkDistance,
 // EpaPenetration, Collide and ReduceContacts) in OkayScript, a comparative port (docs/status/okayscript_migration.md,
-// "Physics"; design note 90): the distance between two convex cores (GJK), the penetration of overlapping ones (EPA),
+// "Physics"; design note 95): the distance between two convex cores (GJK), the penetration of overlapping ones (EPA),
 // and the contact manifold of up to four points between two shapes (exact pairs for spheres and capsules, the
 // separating-axis test for two boxes, planes against anything, the rest by GJK or EPA and feature clipping). Every
 // function does the same float operations in the same order as the C++, so the results are bit for bit the same
-// (tests/okayscript_compare/interop/physics_collide_compare.cpp). Not here: a Mesh shape (MeshPair; shape.okay has no
-// mesh sources yet): Collide gives false for one, as the C++ does for a mesh shape without a source. The C++ stays the
+// (tests/okayscript_compare/interop/physics_collide_compare.cpp). A mesh shape collides as the union of the triangles
+// its source lists near the other shape (MeshPair), each with its own normal. The C++ stays the
 // engine's code; nothing in the engine calls this yet. Its C interface is collide_c.okay.
 //
 // Written from our own C++, itself written from: GJK with the Voronoi-region sub-simplex search (Gilbert, Johnson and
@@ -941,6 +941,67 @@ public function ReduceContacts(ref Contacts pts, int count, v3.Vec3 n) -> int {
     return k
 }
 
+// A static triangle source (A) against a convex shape (B): every nearby triangle is a convex piece; their points are
+// pooled and reduced to four, each keeping its own normal. Points from a triangle's edge or corner are dropped while
+// another triangle offers a face contact, unless clearly deeper (the "internal edge" bumps).
+function MeshPair(ref sh.Shape mesh, pm.Xf xm, sh.Shape b, pm.Xf xb, float speculative, ref Manifold m) -> bool {
+    if (!sh.HasSource(mesh.mesh)) { return false }
+    pm.Xf rel = pm.Xf { p = pm.InvRotate(xm.q, xb.p - xm.p), q = pm.NormalizeQ(pm.QMul(pm.Conj(xm.q), xb.q)) }
+    pm.Aabb box = pm.Grown(sh.Bounds(b, rel), speculative)
+    List<sh.Tri3> tris = List<sh.Tri3>()
+    sh.Collect(ref mesh.mesh, box, ref tris)
+    if (tris.Length() == 0) { return false }
+    Contacts pool = Contacts()
+    bool[64] face
+    int n = 0
+    bool anyFace = false
+    Manifold mt = EmptyManifold()
+    for (unsigned long ti = 0; ti < tris.Length(); ti++) {
+        sh.Tri3 t = tris[ti]
+        sh.Shape ts = sh.Triangle(t.a, t.b, t.c)
+        if (!CollideConvex(ts, xm, b, xb, speculative, ref mt)) { continue }
+        v3.Vec3 fn = pm.Normalize(pm.Rotate(xm.q, pm.Cross(t.b - t.a, t.c - t.a)))
+        bool isFace = math.Abs(pm.Dot(fn, mt.normal)) > 0.995
+        anyFace = anyFace || isFace
+        for (int i = 0; i < mt.count && n < 64; i++) {
+            pool.c[n] = mt.pts[i]
+            pool.c[n].normal = mt.normal
+            face[n] = isFace
+            n += 1
+        }
+    }
+    if (n == 0) { return false }
+    if (anyFace) {   // keep face contacts; an edge contact only when it is clearly deeper than every face contact
+        float faceMin = 1e30
+        for i in 0..n {
+            if (face[i]) { faceMin = pm.MinF(faceMin, pool.c[i].separation) }
+        }
+        int k = 0
+        for i in 0..n {
+            if (face[i] || pool.c[i].separation < faceMin - 0.02) {
+                pool.c[k] = pool.c[i]
+                face[k] = face[i]
+                k += 1
+            }
+        }
+        n = k
+    }
+    int deepest = 0
+    for i in 1..n {
+        if (pool.c[i].separation < pool.c[deepest].separation) { deepest = i }
+    }
+    v3.Vec3 mainN = pool.c[deepest].normal
+    n = ReduceContacts(ref pool, n, mainN)
+    m.count = n
+    m.normal = pool.c[0].normal
+    m.mixedNormals = false
+    for i in 0..n {
+        m.pts[i] = pool.c[i]
+        if (pm.Dot(pool.c[i].normal, m.normal) < 0.9999) { m.mixedNormals = true }
+    }
+    return true
+}
+
 function CollideConvex(sh.Shape a, pm.Xf xa, sh.Shape b, pm.Xf xb, float speculative, ref Manifold m) -> bool {
     m.count = 0
     if (a.kind == sh.PLANE && b.kind == sh.PLANE) { return false }
@@ -983,11 +1044,18 @@ function CollideConvex(sh.Shape a, pm.Xf xa, sh.Shape b, pm.Xf xb, float specula
 }
 
 // The contact manifold between two shapes when they are closer than `speculative`; false when they are farther apart.
-// (A mesh shape gives false: its triangle sources are not ported.)
-public function Collide(sh.Shape a, pm.Xf xa, sh.Shape b, pm.Xf xb, float speculative, ref Manifold m) -> bool {
+// The shapes are `ref` because a mesh source's tree keeps its search lists between calls.
+public function Collide(ref sh.Shape a, pm.Xf xa, ref sh.Shape b, pm.Xf xb, float speculative, ref Manifold m) -> bool {
     m.count = 0
     m.mixedNormals = false
-    if (a.kind == sh.MESH || b.kind == sh.MESH) { return false }
+    if (a.kind == sh.MESH && (b.kind == sh.MESH || b.kind == sh.PLANE)) { return false }
+    if (a.kind == sh.PLANE && b.kind == sh.MESH) { return false }
+    if (b.kind == sh.MESH) {
+        bool hitB = MeshPair(ref b, xb, a, xa, speculative, ref m)
+        if (hitB) { Flip(ref m) }
+        return hitB
+    }
+    if (a.kind == sh.MESH) { return MeshPair(ref a, xa, b, xb, speculative, ref m) }
     bool hit = CollideConvex(a, xa, b, xb, speculative, ref m)
     if (hit) {
         for i in 0..m.count { m.pts[i].normal = m.normal }

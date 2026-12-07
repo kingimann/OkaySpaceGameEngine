@@ -3,7 +3,7 @@ import okay.math
 import engine.math.vec3 as v3
 
 // The small math kit of the physics core (engine/include/okay/Physics/Core/PMath.hpp, okay::phys: v3.Vec3, Q, M33, Xf and
-// Aabb) in OkayScript, for the physics port (docs/status/okayscript_migration.md, "Physics"; design note 90). The
+// Aabb) in OkayScript, for the physics port (docs/status/okayscript_migration.md, "Physics"; design note 95). The
 // three-float vector is engine.math.vec3's Vec3 (its +, -, * by a float, unary - and Dot/Cross are the same IEEE 754
 // single-precision operations in the same order as PMath's, so nothing is copied; rules 19c and 19d). Only what PMath
 // does differently is here: Normalize with a fallback and a 1e-20 floor, `a < b ? a : b` per component, the basis,

@@ -2,17 +2,19 @@ module engine.physics.shape
 import okay.math
 import engine.math.vec3 as v3
 import engine.physics.pmath as pm
+import engine.physics.dynamic_tree as dt
 
 // The physics core's convex shapes (engine/src/Physics/Core/Shape.cpp and Shape.hpp, okay::phys::Shape, HullData and
 // SortPolygon; the horizon of Horizon.hpp) in OkayScript, a comparative port (docs/status/okayscript_migration.md,
-// "Physics"; design note 90). Every shape is a core plus a radius in its own frame (long axis +Y): support points,
-// the feature (face, edge or point) facing a direction, world bounds, mass properties, outer and inner radius, and
-// convex hulls built from points or taken from triangles. Every function does the same float operations in the same
+// "Physics"; design note 95). Every shape is a core plus a radius in its own frame (long axis +Y): support points,
+// the feature (face, edge or point) facing a direction, world bounds, mass properties, outer and inner radius,
+// convex hulls built from points or taken from triangles, and the static triangle sources of a mesh shape (a triangle
+// list with its own dynamic tree, a height grid, either seen through a per-axis scale). Every function does the same float operations in the same
 // order as the C++; three places call a C library function there: SortPolygon's atan2f (only the order of the corners
 // depends on it) and the cylinder and cone caps' cosf and sinf (12 angles); okay.math's are correctly rounded, glibc's
-// can be 1 ulp off; tests/okayscript_compare/interop/physics_collide_compare.cpp found no difference from them. Not here: the
-// mesh sources (TriangleSource and its triangle list, height grid and scaled kinds): a Mesh shape is not ported yet.
-// The C++ stays the engine's code; nothing in the engine calls this yet. Its C interface is shape_c.okay.
+// can be 1 ulp off; tests/okayscript_compare/interop/physics_collide_compare.cpp found no difference from them. The
+// C++'s TriangleSource is an interface with three kinds; here MeshSource is one struct with a kind (a scaled source
+// over another scaled one, which the C++ allows, is not supported: the scale is one layer). The C++ stays the engine's code; nothing in the engine calls this yet. Its C interface is shape_c.okay.
 //
 // Written from our own C++, itself written from: support mappings (G. van den Bergen, J. Graphics Tools 4(2), 1999);
 // feature clipping (C. Ericson, "Real-Time Collision Detection", 8.3.4); mass properties of the closed-form solids
@@ -52,7 +54,37 @@ public struct Hull {
     public float volume
 }
 
-// okay::phys::Shape (all but the mesh source).
+public struct Tri3 {
+    public v3.Vec3 a
+    public v3.Vec3 b
+    public v3.Vec3 c
+}
+
+public const int SOURCE_NONE = 0
+public const int SOURCE_TRIANGLES = 1   // TriMeshSource: a triangle list and its tree
+public const int SOURCE_GRID = 2        // HeightGridSource
+
+// A mesh shape's static triangles (okay::phys::TriangleSource): TriMeshSource or HeightGridSource, and with `scaled`
+// that source seen through ScaledTriangleSource's per-axis scale.
+public struct MeshSource {
+    public int kind
+    public List<Tri3> tris        // SOURCE_TRIANGLES
+    public dt.Tree tree
+    public int cols               // SOURCE_GRID: vertex (i, j) at (x0 + i cx, h[j cols + i], z0 + j cz)
+    public int rows
+    public float x0
+    public float z0
+    public float cx
+    public float cz
+    public List<float> h
+    public pm.Aabb bounds         // of the source itself
+    public bool scaled
+    public v3.Vec3 scale
+    public v3.Vec3 inv
+    public pm.Aabb scaledBounds
+}
+
+// okay::phys::Shape.
 public struct Shape {
     public int kind
     public v3.Vec3 halfExtents   // Box
@@ -62,6 +94,7 @@ public struct Shape {
     public v3.Vec3[3] tri        // Triangle
     public v3.Vec3 planeNormal   // Plane: the solid side is dot(n, x) <= planeOffset
     public float planeOffset
+    public MeshSource mesh       // Mesh (static only)
 }
 
 // Up to 40 points: a feature, a clipped polygon (the C++'s V3 out[32] and bufA[40]).
@@ -72,11 +105,162 @@ public struct Points {
 public function EmptyHull() -> Hull {
     return Hull { verts = List<v3.Vec3>(), tris = List<HullTri>(), centroid = pm.Zero(), volume = 0.0 }
 }
+function ZeroBox() -> pm.Aabb { return pm.Aabb { lo = pm.Zero(), hi = pm.Zero() } }
+public function NoSource() -> MeshSource {
+    return MeshSource { kind = SOURCE_NONE, tris = List<Tri3>(), tree = dt.New(), cols = 0, rows = 0, x0 = 0.0, z0 = 0.0,
+                        cx = 0.0, cz = 0.0, h = List<float>(), bounds = ZeroBox(), scaled = false, scale = pm.Zero(),
+                        inv = pm.Zero(), scaledBounds = ZeroBox() }
+}
 function Base(int kind) -> Shape {
     v3.Vec3 z = pm.Zero()
     Shape s = Shape { kind = kind, halfExtents = pm.V(0.5, 0.5, 0.5), radius = 0.5, halfHeight = 0.5,
-                      hull = EmptyHull(), tri = [z, z, z], planeNormal = pm.V(0.0, 1.0, 0.0), planeOffset = 0.0 }
+                      hull = EmptyHull(), tri = [z, z, z], planeNormal = pm.V(0.0, 1.0, 0.0), planeOffset = 0.0,
+                      mesh = NoSource() }
     return s
+}
+public function MeshShape(own MeshSource m) -> Shape {
+    Shape s = Base(MESH)
+    s.radius = 0.0
+    s.mesh = m
+    return s
+}
+
+// ---- triangle sources
+// TriMeshSource: the triangles and a tree of their boxes (margin 0, built once, in order).
+public function TriangleList(List<Tri3> tris) -> MeshSource {
+    MeshSource m = NoSource()
+    m.kind = SOURCE_TRIANGLES
+    m.tris = tris.Copy()
+    m.tree.margin = 0.0
+    m.bounds = pm.Aabb { lo = pm.V(1e30, 1e30, 1e30), hi = pm.V(-1e30, -1e30, -1e30) }
+    for (unsigned long i = 0; i < m.tris.Length(); i++) {
+        Tri3 t = m.tris[i]
+        pm.Aabb b = pm.Aabb { lo = pm.Min(pm.Min(t.a, t.b), t.c), hi = pm.Max(pm.Max(t.a, t.b), t.c) }
+        m.bounds = pm.Union(m.bounds, b)
+        dt.Create(ref m.tree, b, i)
+    }
+    if (m.tris.Length() == 0) { m.bounds = ZeroBox() }
+    return m
+}
+// HeightGridSource: at least 2 x 2 vertices, cells at least 1e-6 wide, missing heights 0, non-finite ones 0.
+public function HeightGrid(int cols, int rows, float x0, float z0, float cx, float cz, List<float> heights) -> MeshSource {
+    MeshSource m = NoSource()
+    m.kind = SOURCE_GRID
+    m.cols = if (cols < 2) 2 else cols
+    m.rows = if (rows < 2) 2 else rows
+    m.x0 = x0
+    m.z0 = z0
+    m.cx = pm.MaxF(cx, 0.000001)
+    m.cz = pm.MaxF(cz, 0.000001)
+    unsigned long n = (m.cols as unsigned long) * (m.rows as unsigned long)
+    float lo = 1e30
+    float hi = -1e30
+    for (unsigned long i = 0; i < n; i++) {
+        float v = if (i < heights.Length()) heights[i] else 0.0
+        if (!math.IsFinite(v)) { v = 0.0 }
+        m.h.Push(v)
+        lo = pm.MinF(lo, v)
+        hi = pm.MaxF(hi, v)
+    }
+    m.bounds = pm.Aabb { lo = pm.V(m.x0, lo, m.z0),
+                         hi = pm.V(m.x0 + ((m.cols - 1) as float) * m.cx, hi, m.z0 + ((m.rows - 1) as float) * m.cz) }
+    return m
+}
+// ScaledTriangleSource over `m`: each scale at least 1e-6 from zero.
+public function Scaled(own MeshSource m, v3.Vec3 scale) -> MeshSource {
+    MeshSource r = m
+    r.scaled = true
+    r.scale = scale
+    for k in 0..3 {
+        float sk = pm.Get(r.scale, k)
+        if (math.Abs(sk) < 0.000001) {
+            sk = if (sk < 0.0) -0.000001 else 0.000001
+            pm.Set(ref r.scale, k, sk)
+        }
+        pm.Set(ref r.inv, k, 1.0 / sk)
+    }
+    pm.Aabb b = if (r.kind == SOURCE_NONE) ZeroBox() else r.bounds
+    v3.Vec3 p = pm.Mul(b.lo, r.scale)
+    v3.Vec3 q = pm.Mul(b.hi, r.scale)
+    r.scaledBounds = pm.Aabb { lo = pm.Min(p, q), hi = pm.Max(p, q) }
+    return r
+}
+public function CopySource(MeshSource m) -> MeshSource {
+    return MeshSource { kind = m.kind, tris = m.tris.Copy(), tree = dt.Copy(m.tree), cols = m.cols, rows = m.rows,
+                        x0 = m.x0, z0 = m.z0, cx = m.cx, cz = m.cz, h = m.h.Copy(), bounds = m.bounds,
+                        scaled = m.scaled, scale = m.scale, inv = m.inv, scaledBounds = m.scaledBounds }
+}
+public function HasSource(MeshSource m) -> bool { return m.kind != SOURCE_NONE || m.scaled }
+// TriangleSource::Bounds
+public function SourceBounds(MeshSource m) -> pm.Aabb {
+    if (m.scaled) { return m.scaledBounds }
+    return m.bounds
+}
+public const unsigned long MAX_GRID_TRIANGLES = 200000   // HeightGridSource::kMaxTriangles
+
+// (int)std::floor(v) as x86-64 converts it: a value out of int's range, or a NaN, gives INT_MIN.
+function FloorInt(float v) -> int {
+    float f = math.Floor(v)
+    if (!(f >= -2147483648.0 && f < 2147483648.0)) { return -2147483648 }
+    return f as int
+}
+function GridPoint(MeshSource m, int i, int j) -> v3.Vec3 {
+    return pm.V(m.x0 + (i as float) * m.cx, m.h[(j as unsigned long) * (m.cols as unsigned long) + (i as unsigned long)],
+                m.z0 + (j as float) * m.cz)
+}
+function CollectUnscaled(ref MeshSource m, pm.Aabb box, ref List<Tri3> out, ref List<int> found) {
+    if (m.kind == SOURCE_TRIANGLES) {
+        found.Clear()
+        dt.QueryInto(ref m.tree, box, ref found, 0)
+        for (unsigned long i = 0; i < found.Length(); i++) {
+            unsigned long u = dt.User(m.tree, found[i])
+            out.Push(m.tris[u])
+        }
+        return
+    }
+    if (m.kind != SOURCE_GRID) { return }
+    if (!pm.Overlaps(box, m.bounds)) { return }
+    int i0 = FloorInt((box.lo.x - m.x0) / m.cx)
+    if (i0 < 0) { i0 = 0 }
+    int i1 = FloorInt((box.hi.x - m.x0) / m.cx)
+    if (m.cols - 2 < i1) { i1 = m.cols - 2 }
+    int j0 = FloorInt((box.lo.z - m.z0) / m.cz)
+    if (j0 < 0) { j0 = 0 }
+    int j1 = FloorInt((box.hi.z - m.z0) / m.cz)
+    if (m.rows - 2 < j1) { j1 = m.rows - 2 }
+    unsigned long made = 0
+    for (int j = j0; j <= j1; j++) {
+        for (int i = i0; i <= i1; i++) {
+            if (made >= MAX_GRID_TRIANGLES) { return }
+            v3.Vec3 a = GridPoint(m, i, j)
+            v3.Vec3 b = GridPoint(m, i + 1, j)
+            v3.Vec3 c = GridPoint(m, i, j + 1)
+            v3.Vec3 d = GridPoint(m, i + 1, j + 1)
+            float lo = pm.MinF(pm.MinF(pm.MinF(a.y, b.y), c.y), d.y)
+            float hi = pm.MaxF(pm.MaxF(pm.MaxF(a.y, b.y), c.y), d.y)
+            if (hi < box.lo.y || lo > box.hi.y) { continue }
+            out.Push(Tri3 { a = a, b = b, c = c })
+            out.Push(Tri3 { a = b, b = d, c = c })
+            made += 2
+        }
+    }
+}
+// TriangleSource::Collect: the triangles (shape frame) that may overlap `box`, appended to `out`, in the C++'s order.
+public function Collect(ref MeshSource m, pm.Aabb box, ref List<Tri3> out) {
+    List<int> found = List<int>()
+    if (!m.scaled) {
+        CollectUnscaled(ref m, box, ref out, ref found)
+        return
+    }
+    v3.Vec3 p = pm.Mul(box.lo, m.inv)
+    v3.Vec3 q = pm.Mul(box.hi, m.inv)
+    unsigned long first = out.Length()
+    CollectUnscaled(ref m, pm.Aabb { lo = pm.Min(p, q), hi = pm.Max(p, q) }, ref out, ref found)
+    v3.Vec3 sc = m.scale
+    for (unsigned long i = first; i < out.Length(); i++) {
+        Tri3 t = out[i]
+        out[i] = Tri3 { a = pm.Mul(t.a, sc), b = pm.Mul(t.b, sc), c = pm.Mul(t.c, sc) }
+    }
 }
 public function Sphere(float r) -> Shape {
     Shape s = Base(SPHERE)
@@ -476,6 +660,10 @@ public function Support(Shape s, v3.Vec3 d) -> v3.Vec3 {
         }
         return s.tri[bi]
     }
+    if (k == MESH) {
+        if (!HasSource(s.mesh)) { return pm.Zero() }
+        return pm.Center(SourceBounds(s.mesh))
+    }
     if (k == PLANE) {   // not bounded: pushed far out (the narrow phase special-cases planes)
         v3.Vec3 t1 = pm.Zero()
         v3.Vec3 t2 = pm.Zero()
@@ -676,7 +864,7 @@ public function SupportFeature(Shape s, v3.Vec3 dIn, ref Points out, ref v3.Vec3
     return 1
 }
 
-// World box of the whole shape (radius included) at transform x. (A mesh shape is not ported.)
+// World box of the whole shape (radius included) at transform x.
 public function Bounds(Shape s, pm.Xf x) -> pm.Aabb {
     pm.M33 R = pm.FromQ(x.q)
     int k = s.kind
@@ -707,7 +895,17 @@ public function Bounds(Shape s, pm.Xf x) -> pm.Aabb {
         v3.Vec3 big = pm.V(1000000.0, 1000000.0, 1000000.0)
         return pm.Aabb { lo = x.p - big, hi = x.p + big }
     }
-    if (k == MESH) { return pm.Aabb { lo = x.p, hi = x.p } }
+    if (k == MESH) {
+        if (!HasSource(s.mesh)) { return pm.Aabb { lo = x.p, hi = x.p } }
+        pm.Aabb lb = SourceBounds(s.mesh)
+        v3.Vec3 c = pm.Apply(x, pm.Center(lb))
+        v3.Vec3 h = (lb.hi - lb.lo) * 0.5
+        v3.Vec3 e = pm.Zero()
+        for a in 0..3 {
+            pm.Set(ref e, a, math.Abs(R.m[a * 3]) * h.x + math.Abs(R.m[a * 3 + 1]) * h.y + math.Abs(R.m[a * 3 + 2]) * h.z)
+        }
+        return pm.Aabb { lo = c - e, hi = c + e }
+    }
     // cone, hull, triangle: the support along each world axis
     pm.Aabb b = pm.Aabb { lo = pm.Zero(), hi = pm.Zero() }
     for a in 0..3 {
@@ -823,6 +1021,11 @@ public function OuterRadius(Shape s) -> float {
     }
     if (k == TRIANGLE) { return pm.MaxF(pm.MaxF(pm.Len(s.tri[0]), pm.Len(s.tri[1])), pm.Len(s.tri[2])) }
     if (k == PLANE) { return 1000000.0 }
+    if (k == MESH) {
+        if (!HasSource(s.mesh)) { return 0.0 }
+        pm.Aabb b = SourceBounds(s.mesh)
+        return pm.Len(pm.Max(pm.Abs(b.lo), pm.Abs(b.hi)))
+    }
     return 0.0
 }
 

@@ -6,7 +6,7 @@ import engine.physics.shape as sh
 
 // The C interface of shape.okay (round E8: an `export "C"` list), in its own file as the other ports' `*_c.okay`. A hull
 // and a shape are handles (0 is none); a shape is made from a Desc, the fields of okay::phys::Shape with its hull as a
-// hull handle (the shape keeps its own copy of the hull). V3 is three floats, Xf a V3 and a quaternion (28 bytes),
+// hull handle and its triangle source as a mesh handle (the shape keeps its own copies). V3 is three floats, Xf a V3 and a quaternion (28 bytes),
 // HullData::Tri 24 bytes, MassProps 52 bytes.
 //   uint64_t okay_phys_hull_build(const V3* pts, uint64_t n)                        HullData::Build
 //   uint64_t okay_phys_hull_from_triangles(const V3* v, uint64_t nv, const int32_t* t, uint64_t nt)
@@ -14,6 +14,13 @@ import engine.physics.shape as sh
 //   uint64_t okay_phys_hull_verts(uint64_t h, V3* out, uint64_t room)               the count; `room` copied
 //   uint64_t okay_phys_hull_tris(uint64_t h, HullData::Tri* out, uint64_t room)
 //   void     okay_phys_hull_info(uint64_t h, V3* centroid, float* volume)
+//   uint64_t okay_phys_mesh_triangles(const Tri3* t, uint64_t n)                    TriMeshSource
+//   uint64_t okay_phys_mesh_grid(int32_t cols, int32_t rows, float x0, float z0, float cx, float cz,
+//                                const float* h, uint64_t n)                          HeightGridSource
+//   uint64_t okay_phys_mesh_scaled(uint64_t m, V3 scale)                             ScaledTriangleSource over a copy
+//   void     okay_phys_mesh_destroy(uint64_t m)
+//   uint64_t okay_phys_mesh_collect(uint64_t m, Aabb box, Tri3* out, uint64_t room)  Collect: the count; `room` copied
+//   void     okay_phys_mesh_bounds(uint64_t m, Aabb* out)
 //   uint64_t okay_phys_shape_make(Desc d)  /  void okay_phys_shape_destroy(uint64_t s)
 //   V3       okay_phys_shape_support(uint64_t s, V3 d)
 //   int32_t  okay_phys_shape_feature(uint64_t s, V3 d, V3* out40, V3* normal)       Shape::SupportFeature
@@ -23,7 +30,7 @@ import engine.physics.shape as sh
 //   void     okay_phys_sort_polygon(V3* pts, uint64_t count, V3 n)                 SortPolygon (count <= 32)
 // Our own code.
 
-// okay::phys::Shape's fields with the hull as a handle (88 bytes).
+// okay::phys::Shape's fields with the hull and the mesh source as handles (96 bytes).
 public struct Desc {
     public int kind
     public v3.Vec3 halfExtents
@@ -33,6 +40,7 @@ public struct Desc {
     public v3.Vec3 planeNormal
     public float planeOffset
     public unsigned long hull
+    public unsigned long mesh
 }
 
 function ToList(v3.Vec3[] pts) -> List<v3.Vec3> {
@@ -86,6 +94,53 @@ function HullInfo(unsigned long h, ref v3.Vec3 centroid, ref float volume) {
     }
 }
 
+function KeepSource(own sh.MeshSource m) -> unsigned long {
+    unsafe {
+        ptr<sh.MeshSource> p = mem.Alloc(SizeOf<sh.MeshSource>()) as ptr<sh.MeshSource>
+        *p = m
+        return p as unsigned long
+    }
+}
+function MeshTriangles(sh.Tri3[] tris) -> unsigned long {
+    List<sh.Tri3> l = List<sh.Tri3>()
+    for (unsigned long i = 0; i < tris.length; i++) { l.Push(tris[i]) }
+    return KeepSource(sh.TriangleList(l))
+}
+function MeshGrid(int cols, int rows, float x0, float z0, float cx, float cz, float[] h) -> unsigned long {
+    List<float> l = List<float>()
+    for (unsigned long i = 0; i < h.length; i++) { l.Push(h[i]) }
+    return KeepSource(sh.HeightGrid(cols, rows, x0, z0, cx, cz, l))
+}
+function MeshScaled(unsigned long m, v3.Vec3 scale) -> unsigned long {
+    unsafe {
+        ptr<sh.MeshSource> p = m as ptr<sh.MeshSource>
+        return KeepSource(sh.Scaled(sh.CopySource(*p), scale))
+    }
+}
+function MeshDestroy(unsigned long m) {
+    if (m == 0) { return }
+    unsafe {
+        ptr<sh.MeshSource> p = m as ptr<sh.MeshSource>
+        sh.MeshSource x = *p
+        mem.Free(p as ptr<unsigned char>, SizeOf<sh.MeshSource>())
+    }
+}
+function MeshCollect(unsigned long m, pm.Aabb box, sh.Tri3[] out) -> unsigned long {
+    List<sh.Tri3> got = List<sh.Tri3>()
+    unsafe {
+        ptr<sh.MeshSource> p = m as ptr<sh.MeshSource>
+        sh.Collect(ref *p, box, ref got)
+    }
+    for (unsigned long i = 0; i < got.Length() && i < out.length; i++) { out[i] = got[i] }
+    return got.Length()
+}
+function MeshBounds(unsigned long m, ref pm.Aabb out) {
+    unsafe {
+        ptr<sh.MeshSource> p = m as ptr<sh.MeshSource>
+        out = sh.SourceBounds(*p)
+    }
+}
+
 // A shape from its description (its own copy of the hull).
 public function FromDesc(Desc d) -> sh.Shape {
     sh.Shape s = sh.Sphere(0.5)
@@ -103,6 +158,12 @@ public function FromDesc(Desc d) -> sh.Shape {
             ptr<sh.Hull> p = d.hull as ptr<sh.Hull>
             s.hull = sh.Hull { verts = (*p).verts.Copy(), tris = (*p).tris.Copy(), centroid = (*p).centroid,
                                volume = (*p).volume }
+        }
+    }
+    if (d.mesh != 0) {
+        unsafe {
+            ptr<sh.MeshSource> p = d.mesh as ptr<sh.MeshSource>
+            s.mesh = sh.CopySource(*p)
         }
     }
     return s
@@ -174,6 +235,12 @@ export "C" "okay_phys_" {
     hull_verts = HullVerts
     hull_tris = HullTris
     hull_info = HullInfo
+    mesh_triangles = MeshTriangles
+    mesh_grid = MeshGrid
+    mesh_scaled = MeshScaled
+    mesh_destroy = MeshDestroy
+    mesh_collect = MeshCollect
+    mesh_bounds = MeshBounds
     shape_make = ShapeMake
     shape_destroy = ShapeDestroy
     shape_support = Support

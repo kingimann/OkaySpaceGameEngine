@@ -12,13 +12,40 @@
 // Then pairs of every kind (planes too), placed apart, touching, overlapping and deep inside each other at random
 // rotations, with speculative distances from 0 to 1: GJK's result (overlap, distance, points, normal, iterations), EPA's
 // (ok, normal, depth, points) and Collide's (hit, normal, every contact point, separation and normal) must be the same
-// bits; and ReduceContacts on random point sets. SortPolygon's order depends on atan2f and the cylinder and cone caps'
+// bits; and ReduceContacts on random point sets. Mesh shapes: triangle lists (surfaces, closed boxes, soups),
+// height grids (NaN heights, too few rows, zero-wide cells) and both seen through scales (also zero and negative):
+// the same triangles in the same order for random boxes, the same bounds, and the same manifolds against every convex
+// kind on either side. SortPolygon's order depends on atan2f and the cylinder and cone caps'
 // corners on cosf and sinf, which okay.math rounds correctly where glibc may be 1 ulp off; no difference came from them
-// in these runs. With OKAY_INTEROP_TIMING=1 it also times both sides. Our own code.
+// in these runs (on Windows the test rounds them correctly on the C++ side too, see below). With OKAY_INTEROP_TIMING=1 it also times both sides. Our own code.
 #include "c_abi.hpp"
 
+#include <cmath>
+#include "okay/Physics/Core/PMath.hpp"
+#include "okay/Physics/Core/Shape.hpp"
+#include "okay/Physics/Core/DynamicTree.hpp"
+#include "okay/Physics/Core/Horizon.hpp"
+
+// On Windows, Shape.cpp's atan2f, cosf and sinf (SortPolygon and the cylinder and cone caps) are those of MinGW's C
+// library, which need not round as glibc's do; there they are computed in double and rounded once (what okay.math's
+// float versions do), so the check stays exact. On Linux the engine's code runs with the C library unchanged.
+#ifdef _WIN32
+namespace std {
+inline float OkayTestAtan2(float y, float x) { return float(std::atan2(double(y), double(x))); }
+inline float OkayTestCos(float x) { return float(std::cos(double(x))); }
+inline float OkayTestSin(float x) { return float(std::sin(double(x))); }
+}  // namespace std
+#define atan2 OkayTestAtan2
+#define cos OkayTestCos
+#define sin OkayTestSin
+#endif
 #include "../../../engine/src/Physics/Core/DynamicTree.cpp"
 #include "../../../engine/src/Physics/Core/Shape.cpp"
+#ifdef _WIN32
+#undef atan2
+#undef cos
+#undef sin
+#endif
 #include "../../../engine/src/Physics/Core/Collide.cpp"
 
 #include "compare_util.hpp"
@@ -41,8 +68,9 @@ struct Desc {
     V3 planeNormal;
     float planeOffset;
     uint64_t hull;
+    uint64_t mesh;
 };
-static_assert(sizeof(Desc) == 88 && sizeof(HullData::Tri) == 24 && sizeof(MassProps) == 52 && sizeof(Xf) == 28,
+static_assert(sizeof(Desc) == 96 && sizeof(HullData::Tri) == 24 && sizeof(MassProps) == 52 && sizeof(Xf) == 28,
               "shape_c.okay's Desc, HullTri, MassProps and Xf have these layouts");
 } // namespace
 
@@ -53,6 +81,13 @@ OKAY_C void okay_phys_hull_destroy(uint64_t h);
 OKAY_C uint64_t okay_phys_hull_verts(uint64_t h, V3* out, uint64_t room);
 OKAY_C uint64_t okay_phys_hull_tris(uint64_t h, HullData::Tri* out, uint64_t room);
 OKAY_C void okay_phys_hull_info(uint64_t h, V3* centroid, float* volume);
+OKAY_C uint64_t okay_phys_mesh_triangles(const Tri3* t, uint64_t n);
+OKAY_C uint64_t okay_phys_mesh_grid(int32_t cols, int32_t rows, float x0, float z0, float cx, float cz, const float* h,
+                                    uint64_t n);
+OKAY_C uint64_t okay_phys_mesh_scaled(uint64_t m, V3 scale);
+OKAY_C void okay_phys_mesh_destroy(uint64_t m);
+OKAY_C uint64_t okay_phys_mesh_collect(uint64_t m, Aabb box, Tri3* out, uint64_t room);
+OKAY_C void okay_phys_mesh_bounds(uint64_t m, Aabb* out);
 OKAY_C uint64_t okay_phys_shape_make(Desc d);
 OKAY_C void okay_phys_shape_destroy(uint64_t s);
 OKAY_C V3 okay_phys_shape_support(uint64_t s, V3 d);
@@ -116,11 +151,15 @@ std::vector<V3> RandCloud(InputRandom& r, uint32_t& kindOut) {
         break;
     }
     case 6: for (int i = 0; i < 4200; ++i) p.push_back(at + RandV(r, -s, s)); break;   // past kMaxInput
-    case 7: {   // a cylinder of points (rings: many points on each face plane)
+    case 7: {   // a cylinder of points (rings: many points on each face plane); the circle by its rational
+        // parametrisation ((1 - t^2, 2t) / (1 + t^2)), so the inputs need no C library function and are the same everywhere
         for (int i = 0; i < 16; ++i) {
-            const float a = 6.2831853f * float(i) / 16.0f;
-            p.push_back(at + V3{s * std::cos(a), s, s * std::sin(a)});
-            p.push_back(at + V3{s * std::cos(a), -s, s * std::sin(a)});
+            const float t = -1.0f + float(i) / 8.0f, w = 1.0f + t * t;
+            const float cx = (1.0f - t * t) / w, cz = 2.0f * t / w;
+            for (float sgn : {1.0f, -1.0f}) {
+                p.push_back(at + V3{s * cx * sgn, s, s * cz * sgn});
+                p.push_back(at + V3{s * cx * sgn, -s, s * cz * sgn});
+            }
         }
         break;
     }
@@ -200,7 +239,7 @@ Shape RandShape(InputRandom& r, const std::vector<std::shared_ptr<HullData>>& hu
     }
 }
 
-Desc DescOf(const Shape& s, uint64_t hull) {
+Desc DescOf(const Shape& s, uint64_t hull, uint64_t mesh = 0) {
     Desc d;
     d.kind = int32_t(s.type);
     d.halfExtents = s.halfExtents;
@@ -210,6 +249,7 @@ Desc DescOf(const Shape& s, uint64_t hull) {
     d.planeNormal = s.planeNormal;
     d.planeOffset = s.planeOffset;
     d.hull = s.type == ShapeType::Hull ? hull : 0;
+    d.mesh = s.type == ShapeType::Mesh ? mesh : 0;
     return d;
 }
 
@@ -407,6 +447,136 @@ int CompareCollide(const std::vector<std::shared_ptr<HullData>>& hulls, const st
     return bad;
 }
 
+
+// A mesh source made the same way on both sides: a triangle list, a height grid, or one of those scaled.
+struct MeshPairSource {
+    std::shared_ptr<const TriangleSource> c;
+    uint64_t o = 0;
+};
+
+MeshPairSource RandSource(InputRandom& r) {
+    MeshPairSource m;
+    const uint32_t kind = r.Below(3);
+    if (kind == 0) {
+        std::vector<Tri3> tris;
+        const uint32_t shape = r.Below(3);
+        if (shape == 0) {   // a bumpy surface of triangles
+            const int n = 2 + int(r.Below(10));
+            const float cell = RandIn(r, 0.2f, 3.0f);
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const V3 a{i * cell, RandIn(r, -0.3f, 0.3f), j * cell}, b{(i + 1) * cell, RandIn(r, -0.3f, 0.3f), j * cell};
+                    const V3 c{i * cell, RandIn(r, -0.3f, 0.3f), (j + 1) * cell}, d{(i + 1) * cell, RandIn(r, -0.3f, 0.3f), (j + 1) * cell};
+                    tris.push_back({a, c, b});
+                    tris.push_back({b, c, d});
+                }
+        } else if (shape == 1) {   // a closed box of 12 triangles
+            const V3 h = RandV(r, 0.3f, 4.0f);
+            V3 p[8];
+            for (int i = 0; i < 8; ++i) p[i] = V3{(i & 1) ? h.x : -h.x, (i & 2) ? h.y : -h.y, (i & 4) ? h.z : -h.z};
+            const int f[12][3] = {{0, 2, 1}, {1, 2, 3}, {4, 5, 6}, {5, 7, 6}, {0, 1, 4}, {1, 5, 4},
+                                  {2, 6, 3}, {3, 6, 7}, {0, 4, 2}, {2, 4, 6}, {1, 3, 5}, {3, 7, 5}};
+            for (const auto& t : f) tris.push_back({p[t[0]], p[t[1]], p[t[2]]});
+        } else {   // a soup, sometimes empty
+            for (int i = 0, n = int(r.Below(40)); i < n; ++i) {
+                const V3 a = RandV(r, -4, 4);
+                tris.push_back({a, a + RandV(r, -1, 1), a + RandV(r, -1, 1)});
+            }
+        }
+        m.c = std::make_shared<TriMeshSource>(tris);
+        m.o = okay_phys_mesh_triangles(tris.data(), tris.size());
+    } else {
+        const int cols = int(r.Below(12)), rows = int(r.Below(12));   // 0 and 1 become 2
+        const float x0 = RandIn(r, -10, 0), z0 = RandIn(r, -10, 0);
+        const float cx = r.Below(20) == 0 ? 0.0f : RandIn(r, 0.2f, 2.0f), cz = r.Below(20) == 0 ? 0.0f : RandIn(r, 0.2f, 2.0f);
+        std::vector<float> h;
+        for (int i = 0, n = int(r.Below(150)); i < n; ++i)
+            h.push_back(r.Below(30) == 0 ? std::numeric_limits<float>::quiet_NaN() : RandIn(r, -1.0f, 1.0f));
+        m.c = std::make_shared<HeightGridSource>(cols, rows, x0, z0, cx, cz, h);
+        m.o = okay_phys_mesh_grid(cols, rows, x0, z0, cx, cz, h.data(), h.size());
+    }
+    if (kind == 2 || r.Below(4) == 0) {
+        V3 sc = RandV(r, 0.3f, 2.5f);
+        if (r.Below(4) == 0) sc[(int)r.Below(3)] = -sc[(int)r.Below(3)];
+        if (r.Below(8) == 0) sc[(int)r.Below(3)] = 0.0f;
+        const uint64_t so = okay_phys_mesh_scaled(m.o, sc);
+        okay_phys_mesh_destroy(m.o);
+        m.o = so;
+        m.c = std::make_shared<ScaledTriangleSource>(m.c, sc);
+    }
+    return m;
+}
+
+int CompareMeshes(const std::vector<std::shared_ptr<HullData>>& hulls, const std::vector<uint64_t>& hullsO) {
+    int bad = 0, n = 0, collects = 0, trisSeen = 0, pairs = 0, hits = 0, mixed = 0, points = 0;
+    for (int i = 0; i < 1500; ++i) {
+        InputRandom r(0x3e5bULL + uint64_t(i) * 40503u);
+        MeshPairSource src = RandSource(r);
+        bool ok = true;
+        Aabb bo;
+        okay_phys_mesh_bounds(src.o, &bo);
+        ok = SameVec3(src.c->Bounds().lo, bo.lo, "mesh bounds", i) && SameVec3(src.c->Bounds().hi, bo.hi, "mesh bounds", i) && ok;
+        for (int k = 0; k < 10; ++k) {
+            const V3 at = RandV(r, -6, 6), h = RandV(r, 0.0f, k == 0 ? 50.0f : 2.0f);
+            const Aabb box{at - h, at + h};
+            std::vector<Tri3> tc;
+            src.c->Collect(box, tc);
+            std::vector<Tri3> to(tc.size() + 4);
+            const uint64_t no = okay_phys_mesh_collect(src.o, box, to.data(), to.size());
+            ++collects;
+            trisSeen += int(tc.size());
+            if (!SameIntShown((long long)tc.size(), (long long)no, "collect count", i)) { ok = false; continue; }
+            for (size_t t = 0; t < tc.size(); ++t)
+                ok = SameVec3(tc[t].a, to[t].a, "collect", i) && SameVec3(tc[t].b, to[t].b, "collect", i) &&
+                     SameVec3(tc[t].c, to[t].c, "collect", i) && ok;
+        }
+        const Shape mc = Shape::Mesh(src.c);
+        const uint64_t mo = okay_phys_shape_make(DescOf(mc, 0, src.o));
+        for (int k = 0; k < 4; ++k) {
+            const Xf x{RandV(r, -10, 10), RandQ(r)};
+            Aabb b;
+            okay_phys_shape_bounds(mo, x, &b);
+            ok = SameVec3(mc.Bounds(x).lo, b.lo, "mesh shape bounds", i) && SameVec3(mc.Bounds(x).hi, b.hi, "mesh shape bounds", i) && ok;
+            const V3 d = RandDir(r);
+            ok = SameVec3(mc.Support(d), okay_phys_shape_support(mo, d), "mesh support", i) && ok;
+        }
+        ok = SameBits(mc.OuterRadius(), okay_phys_shape_outer_radius(mo), "mesh outer radius", i) && ok;
+        for (int k = 0; k < 8; ++k) {
+            size_t hi = 0;
+            const Shape oc = RandShape(r, hulls, hi);
+            const uint64_t oo = okay_phys_shape_make(DescOf(oc, hullsO[hi]));
+            const Xf xm{RandV(r, -3, 3), r.Below(3) == 0 ? Q{} : RandQ(r)};
+            const Aabb lb = src.c->Bounds();
+            const V3 inside = xm.Apply(lb.lo + Mul(lb.hi - lb.lo, V3{RandIn(r, 0, 1), RandIn(r, 0, 1), RandIn(r, 0, 1)}));
+            const Xf xo{inside + RandV(r, -1, 1) * RandIn(r, 0.0f, 1.0f), RandQ(r)};
+            const float speculative = r.Below(3) == 0 ? 0.0f : RandIn(r, 0.0f, 0.3f);
+            const bool meshFirst = r.Below(2) == 0;
+            Manifold m1, m2;
+            const bool h1 = meshFirst ? Collide(mc, xm, oc, xo, speculative, m1) : Collide(oc, xo, mc, xm, speculative, m1);
+            const bool h2 = meshFirst ? okay_phys_collide(mo, xm, oo, xo, speculative, &m2) : okay_phys_collide(oo, xo, mo, xm, speculative, &m2);
+            ++pairs;
+            ok = SameIntShown(h1, h2, "mesh collide", i) && ok;
+            if (h1 && h2) {
+                ++hits;
+                mixed += m1.mixedNormals;
+                points += m1.count;
+                ok = SameIntShown(m1.count, m2.count, "mesh contact count", i) && SameVec3(m1.normal, m2.normal, "mesh normal", i) && ok;
+                ok = SameIntShown(m1.mixedNormals, m2.mixedNormals, "mesh mixed normals", i) && ok;
+                for (int q = 0; q < m1.count && q < m2.count; ++q) ok = SameContact(m1.pts[q], m2.pts[q], "mesh contact", i) && ok;
+            }
+            okay_phys_shape_destroy(oo);
+        }
+        okay_phys_shape_destroy(mo);
+        okay_phys_mesh_destroy(src.o);
+        ++n;
+        if (!ok) ++bad;
+    }
+    ReportCount("mesh sources", n, bad);
+    std::printf("collects: %d (triangles: %d), pairs with a mesh: %d, touching: %d (mixed normals: %d), contacts: %d\n",
+                collects, trisSeen, pairs, hits, mixed, points);
+    return bad;
+}
+
 int CompareReduce() {
     int bad = 0, n = 0;
     for (int i = 0; i < 20000; ++i) {
@@ -465,6 +635,7 @@ int main() {
     CompareSort();
     CompareCollide(hulls, hullsO);
     CompareReduce();
+    CompareMeshes(hulls, hullsO);
     Timing(hulls, hullsO);
     TimingCollide(hulls, hullsO);
     for (uint64_t o : hullsO) okay_phys_hull_destroy(o);

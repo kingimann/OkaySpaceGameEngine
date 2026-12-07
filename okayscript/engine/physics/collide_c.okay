@@ -31,7 +31,7 @@ function Collide(unsigned long a, pm.Xf xa, unsigned long b, pm.Xf xb, float spe
     unsafe {
         ptr<sh.Shape> pa = a as ptr<sh.Shape>
         ptr<sh.Shape> pb = b as ptr<sh.Shape>
-        return co.Collide(*pa, xa, *pb, xb, speculative, ref out)
+        return co.Collide(ref *pa, xa, ref *pb, xb, speculative, ref out)
     }
 }
 function Reduce(co.ContactPoint[] pts, v3.Vec3 n) -> int {

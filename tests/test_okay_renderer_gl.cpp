@@ -44,6 +44,15 @@ using namespace okay::okr;
 
 namespace {
 
+// Set or clear an environment variable; Windows has no setenv/unsetenv (an empty value clears it there).
+void PutEnv(const char* name, const char* value) {   // dup-allow: three-line portable setenv, local to this test
+#if defined(_WIN32)
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1); else unsetenv(name);
+#endif
+}
+
 // A light grey floor slab, 0.2 thick, its top at y = 0, `size` across (the shadow scenes below).
 void AddLightFloor(Scene& s, float size) {
     GameObject* floor = s.CreateGameObject("Floor");
@@ -1020,7 +1029,7 @@ int main() {
                 const int chk = ((x / 8) + (y / 8)) % 2 ? 40 : 0;
                 p[0] = (std::uint8_t)(x * 4); p[1] = (std::uint8_t)(y * 3 + chk); p[2] = (std::uint8_t)(200 - chk); p[3] = 255;
             }
-        const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+        const std::string dir = std::filesystem::temp_directory_path().string();   // /tmp does not exist on Windows
         SceneRenderer* sc = r->Scene3D();
         CHECK(sc != nullptr);
         for (tex::BcFormat bc : {tex::BcFormat::BC1, tex::BcFormat::BC3}) {
@@ -1120,7 +1129,7 @@ int main() {
             return rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
         };
         TextureStreamer& ts = sc->Textures();
-        const std::vector<std::uint8_t> far = at(60.0f);
+        const std::vector<std::uint8_t> farFrame = at(60.0f);
         const int farMip = ts.ResidentMip("@okr_stream");
         std::printf("  60 units away: resident from level %d (%u streamed)\n", farMip, sc->LastStats().streamedTextures);
         CHECK(farMip >= 4);
@@ -1130,7 +1139,7 @@ int main() {
         const std::vector<std::uint8_t> farWhole = at(60.0f);
         CHECK(ts.ResidentMip("@okr_stream") == 0);
         int big = 0;
-        const double mean = MeanAbs(far, farWhole, &big);
+        const double mean = MeanAbs(farFrame, farWhole, &big);
         std::printf("  far frame streamed vs whole: mean %.2f, %d pixels off by > 40\n", mean, big);
         CHECK(mean < 1.0 && big == 0);
         ts.GetSettings().on = true;
@@ -1299,16 +1308,16 @@ int main() {
         std::printf("  box scene, defaults (TAA, SSR) against the host's mode: mean %.2f, %d off by > 40\n", mean, big);
         CHECK(mean < 3.0);
         // The switches back: what the environment variables give a new renderer's settings.
-        setenv("OKAY_ANTIALIAS", "msaa", 1); setenv("OKAY_SSR", "0", 1);
+        PutEnv("OKAY_ANTIALIAS", "msaa"); PutEnv("OKAY_SSR", "0");
         const SceneRenderer::ScreenSettings fromEnv;
         CHECK(fromEnv.antiAliasing == AntiAliasing::Msaa && !fromEnv.ssr.on);
-        setenv("OKAY_ANTIALIAS", "host", 1); setenv("OKAY_SSR", "off", 1);
+        PutEnv("OKAY_ANTIALIAS", "host"); PutEnv("OKAY_SSR", "off");
         const SceneRenderer::ScreenSettings fromEnv2;
         CHECK(fromEnv2.antiAliasing == AntiAliasing::Host && !fromEnv2.ssr.on);
-        setenv("OKAY_ANTIALIAS", "edge", 1); setenv("OKAY_SSR", "1", 1);
+        PutEnv("OKAY_ANTIALIAS", "edge"); PutEnv("OKAY_SSR", "1");
         const SceneRenderer::ScreenSettings fromEnv3;
         CHECK(fromEnv3.antiAliasing == AntiAliasing::EdgeSmoothing && fromEnv3.ssr.on);
-        unsetenv("OKAY_ANTIALIAS"); unsetenv("OKAY_SSR");
+        PutEnv("OKAY_ANTIALIAS", nullptr); PutEnv("OKAY_SSR", nullptr);
     }
 
     TEST_STEP("screen-space reflections: a mirror floor reflects a red cube in place of the sky; a rough floor keeps the sky");

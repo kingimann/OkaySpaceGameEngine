@@ -69,10 +69,10 @@ void VolumetricFog::Destroy() {
 
 float VolumetricFog::FarDistance(const VolumetricFogSettings& s, const VolumetricFogInput& in) {
     if (s.farDistance > 0.0f) return s.farDistance;
-    float far = 200.0f;
-    if (in.fogMode == 0) far = in.fogEnd;
-    else if (in.fogDensity > 0.0f) far = 3.912f / in.fogDensity;   // 2 % left
-    return std::min(std::max(far, s.nearDistance * 2.0f + 1.0f), 200.0f);
+    float farDist = 200.0f;   // not "far": a macro in <windows.h>
+    if (in.fogMode == 0) farDist = in.fogEnd;
+    else if (in.fogDensity > 0.0f) farDist = 3.912f / in.fogDensity;   // 2 % left
+    return std::min(std::max(farDist, s.nearDistance * 2.0f + 1.0f), 200.0f);
 }
 
 bool VolumetricFog::EnsureResources(const VolumetricFogSettings& s, int w, int h, TextureFormat format) {

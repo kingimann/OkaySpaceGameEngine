@@ -344,11 +344,11 @@ int main() {
                     r->RenderScene(s, vp, eye, 64, 64, clear);
                 };
                 at(80.0f);
-                const int far = sc->Textures().ResidentMip("@okr_noop_stream");
+                const int farMip = sc->Textures().ResidentMip("@okr_noop_stream");
                 at(1.5f);
                 const int nearMip = sc->Textures().ResidentMip("@okr_noop_stream");
-                std::printf("  resident level far %d, near %d\n", far, nearMip);
-                CHECK(far >= 4 && nearMip == 0);
+                std::printf("  resident level far %d, near %d\n", farMip, nearMip);
+                CHECK(farMip >= 4 && nearMip == 0);
                 // The tiling counts: a picture repeated 8 times across the box needs finer levels at the same distance.
                 CHECK(sc->Textures().UvScale(&mr->mesh, 8.0f, 1.0f, false, 1.0f) > 7.9f);
                 // A DDS whose chain stops at 4 x 4 gets its last levels made (BC1, 16 x 16: 5 levels, 3 in the file).

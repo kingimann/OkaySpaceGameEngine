@@ -20,5 +20,9 @@ enum class Target { SysV, Win64, SysVOnWindows };
 // System V only built-ins (setjmp, atomics, syscall): it sets im.bad and im.why instead of guessing.
 void selectFunction(Image& im, const Function& f, Target target = Target::SysV);
 
+// d = the address of this thread's copy of the thread-local symbol `sym` (Inst::tls): the ELF initial-exec sequence, or
+// with im.coffTls the Windows COFF one through _tls_index (select.cpp has the encodings). Clobbers rax and rcx (COFF).
+void leaTls(Image& im, int d, const std::string& sym);
+
 }  // namespace x64
 }  // namespace okaycodegen

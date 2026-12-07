@@ -7405,3 +7405,129 @@ order and the same constants and messages), the papers `SpatialFx.hpp` cites for
 WAVEFORMAT layouts, ITU-T G.711, the Microsoft and IMA ADPCM block layouts with the IMA step table), and plain
 arithmetic for the mixer (linear interpolation, a one-pole low-pass, an exponential follower). No other program's code
 was read. Our own code. Possible IP conflicts: none found.
+
+## 96. Threads in objects for C and C++ programs (2026-12-07)
+
+Until now an object for a C or C++ program (`--emit obj`, `--shared-runtime`, `--emit runtime`) refused `spawn`,
+`threadlocal` and the thread intrinsics (OS2087), so nothing that imports `okay.async` or `okay.net` could be linked
+into the engine (the networking port, `okayscript/engine/net/`, was blocked on it), and the one heap of design note 78
+had no lock against the engine's own threads (C5). Built on the local branch `claude/okayscript-obj-threads`.
+
+### 96.1 What was missing
+
+An executable is all OkayScript's: its start code makes the main thread's block the thread pointer (`fs` through
+`arch_prctl`, `TPIDR_EL0`, a Windows TLS slot), `spawn` clones a thread with a stack from `mmap`, and `threadlocal`
+variables live in the block at a fixed offset. In an object none of that holds: the C or C++ program's C library
+already owns the thread pointer (glibc's thread control block is at `fs`; Windows' TEB at `gs`), every thread the
+program starts carries C library state (its `errno`, its allocator's per-thread caches, its own TLS), and a thread
+cloned behind its back has none of it, so it could not call back into C. And the program may call an `export "C"`
+function from any of its threads at any time, so the heap must be locked whether or not the object starts threads.
+
+### 96.2 The design: ask the C library
+
+- **The thread pointer is a thread-local item.** In an object, `sys.ThreadPointer()` is the address of this thread's
+  copy of `__okay_thread_self`, a 64-byte item the platform's loader or C library copies (as zeros) for every thread,
+  the C++ program's threads included. It is unique and never 0 for a live thread, so the heap lock (whose word holds
+  the holder's thread pointer) and `thread.Current()` (word 2: the thread's number) work on every thread with no setup.
+  It is listed under okay.core, so with a shared runtime (note 78) the runtime object has the one copy and every system
+  object reaches it as a hidden symbol.
+- **`threadlocal` variables are the platform's thread-local data**: each one is a thread-local item of its own, with
+  its starting value (and relocations: a `string_view` literal), not a slot in the thread's block. Per item, not one
+  area, so a shared runtime can split them like other module variables (a function inlined into another object still
+  names the variable, not an offset that only its own object knew). `ThreadLocalSize()` is 0 in an object.
+- **OkayCodegen** got thread-local data: `Global::tls` and `Inst::tls` (a `LeaSym` of a thread-local symbol: the
+  address of this thread's copy), laid out as their own run after the writable data (`Image::tlsStart`), written as:
+  - ELF, x86-64: `.tdata` (SHF_WRITE|SHF_ALLOC|SHF_TLS) and `.rela.tdata`, symbols STT_TLS (also the undefined ones a
+    TLS relocation names), and the initial-exec sequence `mov r, [rip+s@gottpoff]` (R_X86_64_GOTTPOFF) then
+    `add r, fs:[0]` (the thread pointer's first word is its own address on x86-64). A linker making a program turns the
+    load into a constant (local exec); in a shared library it stays a GOT entry. Initial exec works in programs and in
+    libraries loaded when the program starts; a library loaded later with `dlopen` uses the C library's spare static
+    TLS room (glibc keeps some; Android's bionic allows initial exec only for libraries loaded at start: unverified).
+  - ELF, AArch64: `mrs x0, tpidr_el0; adrp x1, :gottprel:s; ldr x1, [x1, :gottprel_lo12:s]; add x0, x0, x1`
+    (R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 541, R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC 542).
+  - COFF (Windows): a `.tls$` section, which the linker puts between the C runtime's `.tls` (`_tls_start`) and
+    `.tls$ZZZ`, and `mov eax, [rip+_tls_index]; mov rcx, gs:[0x58]; mov rcx, [rcx+rax*8]; lea r, [rcx+s@secrel]`
+    (the TEB's ThreadLocalStoragePointer, this module's block, IMAGE_REL_AMD64_SECREL). `_tls_index` and the TLS
+    directory come from the C runtime (MinGW's and MSVC's both have them).
+  - Executables OkayCodegen writes have no thread-local data (no loader would copy it): `resolveAll` refuses it.
+  Objects without threads still get the 64-byte `__okay_thread_self` (the heap lock reads it); objects of okay-cc are
+  unchanged byte for byte (no TLS item, no new section).
+- **Threads (okay.thread).** A new build constant `object` (`when object { }`, true for `--emit obj` and
+  `--emit runtime`) chooses: on Linux `SpawnStart` calls the C library's `pthread_create(&t, NULL, entry, block)` and
+  `pthread_detach(t)` (POSIX; the program's own C library, nothing new is linked), the spawn entry takes the block as
+  its first argument there, `ThreadEnter` writes the thread's number into its header instead of setting a thread
+  pointer, `ThreadLeave` sets the done word, wakes it and returns, so the C library's thread start ends the thread and
+  frees its stack; `Join` waits on the done word (as on Windows). On Windows `CreateThread` and `ExitThread` stay, as
+  in programs. The Linux stack guard handler (note 30.6) is not set up on such threads: the program owns its signals.
+- **The heap is locked from the start** in an object (`heapShared` is 1 and `sys.ThreadsUsed()` is true there), since
+  the program may call in from several threads whether or not the object starts any: one compare-exchange and one
+  release store per Alloc and Free. Executables are unchanged (the check still folds away without threads).
+- **Checks.** OS2087 now refuses only `sys.SetThreadPointer` in an object, and `sys.StartThread`/`sys.EndThread` in a
+  Linux one (the C library owns them); `spawn`, `threadlocal`, `okay.sync`, `okay.async` and `okay.net` are allowed.
+- **The Windows stand-ins** (`--windows-stand-ins --emit obj`, Windows code linked into a Linux C++ test) needed real C
+  library threads too: in objects their CreateThread calls `pthread_create` (a first function that keeps its stack
+  pointer in a thread-local word, frees the 16-byte record, calls the start routine the Microsoft way and returns),
+  and their ExitThread loads that stack pointer back and returns from it, so glibc ends and frees the thread
+  (`x64/windows_pe.cpp`, standInThreadForObject). The stand-ins of executables are unchanged.
+
+### 96.3 Tests and results
+
+- **Interop programs** (`okayscript/native/tests/interop/`, each a C++ program linked with OkayScript objects):
+  `threads_obj` (eight C++ threads at once call into OkayScript 2,000 times each: an Atomic count, Lists and Strings on
+  the shared heap, each thread's own `threadlocal` copy starting at 100; OkayScript `spawn` with a Channel pipeline, a
+  thread checking its fresh threadlocal copy and `thread.Gather`, started from the C++ threads too; the thread numbers;
+  the heap's live blocks back to where they were), `net_obj` (UDP datagrams over 127.0.0.1 to an echo thread
+  OkayScript starts, a TCP echo of okay.async tasks on okay.net's reactor thread, Fibonacci tasks on okay.async's
+  workers; from the main thread and four C++ threads), `threads_rt` (two systems with one shared runtime, note 78:
+  each its own threadlocal variable, one starting threads that call the other, from four C++ threads) and
+  `panic_thread_obj` (a failed check on a spawned thread: `panic in thread 2: ...`, exit code 70).
+  `OKAY_INTEROP_RUNS=N` (new in `run_interop.sh`) runs each program N times, every run checked.
+- **Results** (this machine, 4 cores): linux-x64: threads_obj and net_obj 2,000 runs each, threads_rt and
+  panic_thread_obj 1,000 each, 0 failed; the same counts as a shared library (`linux-x64-shared`), 0 failed; the
+  Windows stand-ins: threads_obj 2,000 runs, threads_rt and panic_thread_obj 1,000 each, 0 failed (net_obj is not a
+  stand-in program: okay.os's Winsock and environment stand-ins exist only for executables). windows-x64: all 47
+  interop programs linked by MinGW with `check_pe --linked` passing; the TLS directory, `_tls_index`, the `.tls` layout
+  (`_tls_start` at the section's start, `threads_obj.mine` holding 100) and the SECREL relocations checked with
+  objdump; not run (wine does not start in this container). linux-arm64: objects written for every program, and
+  linked by `ld.lld` as a program and as a shared library (`STATIC_TLS`, `R_AARCH64_TLS_TPREL64`); not run.
+- **The full test** (`bash okayscript/native/build.sh --test`): native programs 326 (linux-x64), 324 (linux-arm64),
+  327 (windows-x64), 0 failed; panic and bad programs passed but two expected files that this change moved (a line
+  number in okay/thread.okay, the new OS2087 test's column), fixed afterwards; interop 56 (linux-x64), 56 (shared),
+  53 (stand-ins), arm64 objects 55; the short thread stress, commands, shipped examples, lexer, lsp, fmt, math: as
+  before. `bench_check`: no benchmark above its baseline (executables do not change; json 0.6 to 0.8 percent from
+  other work on main, within the 2 percent rule).
+
+### 96.4 What it costs
+
+- **Executables:** nothing (the same code: `when object` is false, the heap check still folds away without threads).
+- **Objects:** the heap lock on every Alloc and Free. Measured (`--release`, 20,000,000 Alloc/Free pairs of 16 to 271
+  bytes from one C++ thread, best of 5, user time): 0.663 s locked against 0.155 s with the lock taken out by hand and
+  0.124 s in an executable, about 25 ns more per pair. None of the engine's integrated systems allocates from the
+  OkayScript heap today (checksum, inflate, deflate, Brotli, base64, input, animation use C++ buffers or none), so the
+  engine is not slower; heap-heavy ports linked into the engine will be until the heap has per-thread caches (below).
+- **Size:** 64 bytes of `.tdata` per object, or once in a shared runtime.
+
+### 96.5 Not done, unverified
+
+- Not done: per-thread caches of free blocks, so an object's Alloc and Free need no compare-exchange in the common case;
+  stopping okay.async's worker, timer and reactor threads (they run until the process ends, so a shared library with
+  them cannot be unloaded); the general-dynamic TLS model (initial exec relies on the C library's spare static TLS for
+  a library loaded with dlopen); okay-ld (our linker) and the AArch64 simulator know no TLS, so the
+  `linux-arm64-okaycc` interop run leaves these programs out (`.only`); the Windows stand-ins of okay.os and okay.net
+  for objects; a message for a thread that runs off its stack in an object.
+- Unverified: real Windows (CreateThread and COFF TLS in a MinGW program: linked and checked, not run) and real ARM64
+  (objects linked by lld, not run); Android's bionic with initial-exec TLS in a library loaded at run time.
+- Found on the way, not fixed: `return threads_rt.Total()` in another module is refused with "`threads_rt` is a module,
+  not a value" while `threads_rt.Count()` works (the module has a variable `total`; renamed in the test). Unconfirmed
+  cause; needs a test of its own.
+
+### 96.6 Written from, and IP
+
+The System V gABI (sections, symbol types STT_TLS, SHF_TLS), the System V AMD64 psABI and its thread-local storage
+supplement (R_X86_64_GOTTPOFF, the initial-exec sequence, the thread pointer's self pointer), ELF for the Arm 64-bit
+Architecture (R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 and TLSIE_LD64_GOTTPREL_LO12_NC) and the Arm ARM (MRS TPIDR_EL0,
+ADRP, LDR), Ulrich Drepper's "ELF Handling For Thread-Local Storage" (variants I and II, the models), Microsoft's PE
+Format specification (the .tls section, the TLS directory, IMAGE_REL_AMD64_SECREL) and its TEB documentation
+(ThreadLocalStoragePointer at gs:0x58), POSIX `pthread_create` and `pthread_detach`, the Linux futex(2) and mmap(2)
+pages, the Intel SDM vol. 2 encodings. Our own code; no code from GCC, LLVM, glibc, musl, MinGW's runtime or any other
+project. **Possible IP conflicts:** none found.

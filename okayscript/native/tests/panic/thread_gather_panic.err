@@ -1,4 +1,4 @@
 panic in thread 3: division by zero
   at thread_gather_panic.Divide (panic/thread_gather_panic.okay:8:14)
   at main.lambda (panic/thread_gather_panic.okay:13:44)
-  at okay.thread.RunIndex<long> (okay/thread.okay:464:12)
+  at okay.thread.RunIndex<long> (okay/thread.okay:504:12)

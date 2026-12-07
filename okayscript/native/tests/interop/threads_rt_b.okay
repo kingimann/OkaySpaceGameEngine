@@ -1,0 +1,34 @@
+module threads_rt_b
+import okay.thread
+import threads_rt
+
+// The second system of interop/threads_rt (see threads_rt.okay): its threadlocal variable is its own, and it starts
+// threads that call threads_rt directly through `import`; each new thread's copies start from their starting values.
+
+threadlocal long mark = 7
+
+function OnThread(long k) -> long {
+    long mine = 0
+    for (long i = 0; i < k; i++) {
+        mine = threads_rt.Count()
+    }
+    mark += mine
+    return mark
+}
+
+// `threads` threads, each calling okay_rt_count k times: the sum of their marks (7 + k each).
+export "C" function okay_rt_b_spawn(long threads, long k) -> long {
+    List<thread.Handle<long>> hs = List<thread.Handle<long>>()
+    for (long i = 0; i < threads; i++) {
+        hs.Push(spawn OnThread(k))
+    }
+    long sum = 0
+    while (hs.Length() > 0) {
+        sum += hs.Pop().Join()
+    }
+    return sum
+}
+
+export "C" function okay_rt_b_total() -> long {
+    return threads_rt.AllCalls()
+}

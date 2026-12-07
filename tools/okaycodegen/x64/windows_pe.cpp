@@ -362,6 +362,95 @@ bool standIn(Image& im, const std::string& name, bool own) {
     return true;
 }
 
+// Threads in a stand-in object (standInObject: Windows code linked into a C or C++ program on Linux, design note 96).
+// The C library of that program owns the thread pointer (fs) and each thread's thread-local copies, so CreateThread and
+// ExitThread cannot be the clone and exit of standIn above: a thread the C library did not make has none, and the
+// code's thread-local data (Inst::tls) would be another thread's. Here CreateThread asks the C library for the thread
+// (pthread_create, then pthread_detach: nobody joins it; the program's own code waits on its done word) and ExitThread
+// ends it by returning from the thread's first function, which the C library's thread start called, so the C library
+// frees the thread. The thread's first function, __okay_standin_thread_main(record), keeps its stack pointer in the
+// thread-local word kStandInExitRsp, frees the record (start and param, 16 bytes of a page from mmap), calls
+// start(param) the Microsoft way and returns 0; ExitThread loads that stack pointer back and jumps to its end. A
+// thread "handle" is 2^41 + 1 (CloseHandle's stand-in gives TRUE for anything). Encodings from the Intel SDM vol. 2;
+// pthread_create and pthread_detach as POSIX describes them; Linux mmap 9, munmap 11.
+const char* const kStandInExitRsp = "__okay_standin_exit_rsp";
+const char* const kStandInThreadMain = "__okay_standin_thread_main";
+
+bool standInThreadForObject(Image& im, const std::string& name) {
+    static const std::vector<unsigned char> kCheck = {
+        0x48, 0x89, 0xE0, 0x48, 0x83, 0xE0, 0x0F, 0x48, 0x83, 0xF8, 0x08, 0x74, 0x02, 0x0F, 0x0B,
+        0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10,
+        0x4C, 0x89, 0x44, 0x24, 0x18, 0x4C, 0x89, 0x4C, 0x24, 0x20};
+    auto bytes = [&](std::initializer_list<unsigned> b) {
+        for (unsigned c : b) u8(im, c);
+    };
+    const std::string done = std::string(kStandInThreadMain) + ".done";
+    if (name == "CreateThread") {
+        const std::string fail = "CreateThread.fail";
+        std::size_t at = im.bytes.size();
+        im.labels[name] = at;
+        note(im, [] { return std::string("stand-in for CreateThread (pthread_create)"); });
+        for (unsigned char c : kCheck) u8(im, c);
+        // push rsi; push rdi; push rbx; sub rsp, 16 (16-aligned; [rsp] the pthread_t). The shadow slots of the entry
+        // rsp E are at E + 8 .. E + 48, here rsp + 48 .. rsp + 88: start at rsp + 64, param at + 72, lpThreadId at + 88.
+        bytes({0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x10});
+        // mmap(0, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
+        bytes({0x31, 0xFF, 0xBE, 0x00, 0x10, 0x00, 0x00, 0xBA, 0x03, 0x00, 0x00, 0x00, 0x41, 0xBA, 0x22, 0x00, 0x00, 0x00,
+               0x49, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF, 0x45, 0x31, 0xC9, 0xB8, 0x09, 0x00, 0x00, 0x00, 0x0F, 0x05});
+        bytes({0x48, 0x85, 0xC0});  // test rax, rax
+        jccRel(im, 0x8, fail);      // js fail
+        // mov rbx, rax; mov rax, [rsp+64]; mov [rbx], rax; mov rax, [rsp+72]; mov [rbx+8], rax
+        bytes({0x48, 0x89, 0xC3, 0x48, 0x8B, 0x44, 0x24, 0x40, 0x48, 0x89, 0x03, 0x48, 0x8B, 0x44, 0x24, 0x48, 0x48, 0x89,
+               0x43, 0x08});
+        // pthread_create(&t (rsp), NULL, __okay_standin_thread_main, record)
+        bytes({0x48, 0x89, 0xE7, 0x31, 0xF6, 0x48, 0x8D, 0x15});
+        rel32(im, kStandInThreadMain, FixKind::Pc32);
+        bytes({0x48, 0x89, 0xD9, 0xE8});
+        rel32(im, "pthread_create", FixKind::Plt32);
+        bytes({0x85, 0xC0});  // test eax, eax
+        jneRel(im, fail);
+        bytes({0x48, 0x8B, 0x3C, 0x24, 0xE8});  // mov rdi, [rsp]; call pthread_detach
+        rel32(im, "pthread_detach", FixKind::Plt32);
+        // lpThreadId: 1 when given; the handle 2^41 + 1
+        bytes({0x48, 0x8B, 0x4C, 0x24, 0x58, 0x48, 0x85, 0xC9, 0x74, 0x06, 0xC7, 0x01, 0x01, 0x00, 0x00, 0x00,
+               0x48, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00});
+        bytes({0x48, 0x83, 0xC4, 0x10, 0x5B, 0x5F, 0x5E, 0xC3});
+        im.labels[fail] = im.bytes.size();
+        bytes({0x31, 0xC0, 0x48, 0x83, 0xC4, 0x10, 0x5B, 0x5F, 0x5E, 0xC3});
+        codeSymbol(im, name, at, im.bytes.size(), false);
+        // The thread's first function (System V, the record in rdi), called by the C library's thread start.
+        at = im.bytes.size();
+        im.labels[kStandInThreadMain] = at;
+        note(im, [] { return std::string("the first function of a stand-in thread"); });
+        // push rbp, rbx, r12-r15; sub rsp, 8 (16-aligned); mov rbx, rdi
+        bytes({0x55, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x08, 0x48, 0x89, 0xFB});
+        leaTls(im, Rax, kStandInExitRsp);
+        bytes({0x48, 0x89, 0x20});  // mov [rax], rsp
+        // mov r12, [rbx]; mov r13, [rbx+8]; munmap(record, 4096)
+        bytes({0x4C, 0x8B, 0x23, 0x4C, 0x8B, 0x6B, 0x08, 0x48, 0x89, 0xDF, 0xBE, 0x00, 0x10, 0x00, 0x00, 0xB8, 0x0B, 0x00,
+               0x00, 0x00, 0x0F, 0x05});
+        // mov rcx, r13; sub rsp, 32 (the shadow space); call r12; add rsp, 32
+        bytes({0x4C, 0x89, 0xE9, 0x48, 0x83, 0xEC, 0x20, 0x41, 0xFF, 0xD4, 0x48, 0x83, 0xC4, 0x20});
+        im.labels[done] = im.bytes.size();
+        // add rsp, 8; pop r15, r14, r13, r12, rbx, rbp; xor eax, eax; ret
+        bytes({0x48, 0x83, 0xC4, 0x08, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0x5D, 0x31, 0xC0, 0xC3});
+        codeSymbol(im, kStandInThreadMain, at, im.bytes.size(), true);
+        return true;
+    }
+    if (name == "ExitThread") {
+        std::size_t at = im.bytes.size();
+        im.labels[name] = at;
+        note(im, [] { return std::string("stand-in for ExitThread (back to the thread's first function)"); });
+        for (unsigned char c : kCheck) u8(im, c);
+        leaTls(im, Rax, kStandInExitRsp);
+        bytes({0x48, 0x8B, 0x20});  // mov rsp, [rax]
+        jmpRel(im, done);
+        codeSymbol(im, name, at, im.bytes.size(), false);
+        return true;
+    }
+    return false;
+}
+
 // The code and data of a systemVInside program in `im`: the functions, the adapters, (for standInElf) the stand-ins and
 // the pre-start, then _start, the trace table and the data. `entry` is where execution starts.
 bool systemVImage(const Module& m, const PeOptions& options, bool standIns, Image& im, std::size_t& entry,
@@ -594,6 +683,7 @@ bool unwindInfo(const Image::Frame& f, bool asPrologue, int extra, std::vector<u
 // (through its __imp_ pointer), the Microsoft x64 entry of each export and, for the stand-in object, the stand-ins and
 // their pointers. No start code: the C or C++ program owns main.
 bool systemVObjectImage(const Module& m, const WindowsObjectOptions& options, bool standIns, Image& im, std::string& error) {
+    im.coffTls = !standIns;  // thread-local data: COFF's .tls$ and _tls_index, or (stand-ins) ELF's initial exec
     for (const Function& f : m.funcs) selectFunction(im, f, Target::SysVOnWindows);
     if (im.bad) {
         error = im.why;
@@ -601,7 +691,17 @@ bool systemVObjectImage(const Module& m, const WindowsObjectOptions& options, bo
     }
     Module data = m;
     for (const std::string& n : options.imports) {
-        if (standIns && !standIn(im, n, false)) continue;  // no stand-in: a call of it fails to link (undefined name)
+        // no stand-in: a call of it fails to link (undefined name)
+        if (standIns && !standInThreadForObject(im, n) && !standIn(im, n, false)) continue;
+        if (standIns && n == "CreateThread") {
+            Global g;  // the stack pointer ExitThread's stand-in goes back to, one per thread
+            g.name = kStandInExitRsp;
+            g.localSym = true;
+            g.tls = true;
+            g.size = 8;
+            g.bytes.assign(8, 0);
+            data.globals.push_back(g);
+        }
         auto a = options.importArgs.find(n);
         adapter(im, n, a == options.importArgs.end() ? 0 : a->second, true);
         if (standIns) {

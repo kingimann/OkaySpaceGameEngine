@@ -97,9 +97,6 @@ InputRandom rnd(0x5EC0F0C05A11D00DULL);
 const float kNaN = std::numeric_limits<float>::quiet_NaN();
 const float kInf = std::numeric_limits<float>::infinity();
 
-int g_bad = 0;
-bool SameI(long long a, long long b, const char* what, int i) { return SameIntCounted(a, b, what, i, g_bad); }
-bool SameF(float a, float b, const char* what, int i) { return SameFloatCounted(a, b, what, i, g_bad); }
 
 // A coordinate on a coarse grid (so centres and edges tie) or anywhere.
 float Coord(float lo, float hi) {
@@ -150,15 +147,15 @@ FocusOptions RandomOptions() {
 }
 
 bool SameNode(const FocusNode& a, const FocusNode& b, int i) {
-    bool ok = SameI(a.id, b.id, "node id", i);
-    ok = SameF(a.x, b.x, "node x", i) && ok;
-    ok = SameF(a.y, b.y, "node y", i) && ok;
-    ok = SameF(a.w, b.w, "node w", i) && ok;
-    ok = SameF(a.h, b.h, "node h", i) && ok;
-    ok = SameI(a.enabled, b.enabled, "node enabled", i) && ok;
-    ok = SameI(a.group, b.group, "node group", i) && ok;
-    ok = SameI(a.tabIndex, b.tabIndex, "node tabIndex", i) && ok;
-    for (int d = 0; d < 4; ++d) ok = SameI(a.link[d], b.link[d], "node link", i) && ok;
+    bool ok = CountedSameInt(a.id, b.id, "node id", i);
+    ok = CountedSameFloat(a.x, b.x, "node x", i) && ok;
+    ok = CountedSameFloat(a.y, b.y, "node y", i) && ok;
+    ok = CountedSameFloat(a.w, b.w, "node w", i) && ok;
+    ok = CountedSameFloat(a.h, b.h, "node h", i) && ok;
+    ok = CountedSameInt(a.enabled, b.enabled, "node enabled", i) && ok;
+    ok = CountedSameInt(a.group, b.group, "node group", i) && ok;
+    ok = CountedSameInt(a.tabIndex, b.tabIndex, "node tabIndex", i) && ok;
+    for (int d = 0; d < 4; ++d) ok = CountedSameInt(a.link[d], b.link[d], "node link", i) && ok;
     return ok;
 }
 
@@ -169,9 +166,9 @@ bool SameList(const std::vector<int>& a, uint64_t h, ListGetter get, const char*
               int i) {
     int32_t buf[256];
     const uint64_t n = get(h, buf, 256);
-    if (!SameI((long long)a.size(), (long long)n, what, i)) return false;
+    if (!CountedSameInt((long long)a.size(), (long long)n, what, i)) return false;
     for (size_t k = 0; k < a.size() && k < 256; ++k)
-        if (!SameI(a[k], buf[k], what, i)) return false;
+        if (!CountedSameInt(a[k], buf[k], what, i)) return false;
     return true;
 }
 
@@ -182,13 +179,13 @@ void CheckAll(const FocusGraph& g, uint64_t h, int step) {
     ++g_graphChecks;
     FocusNode buf[256];
     const uint64_t n = okay_ui_focus_nodes(h, buf, 256);
-    if (SameI((long long)g.Size(), (long long)n, "node count", step))
+    if (CountedSameInt((long long)g.Size(), (long long)n, "node count", step))
         for (size_t k = 0; k < g.Size(); ++k) SameNode(g.Nodes()[k], buf[k], step);
     SameList(g.Candidates(), h, okay_ui_focus_candidates, "candidates", step);
     SameList(g.TabOrder(), h, okay_ui_focus_tab_order, "tab order", step);
     SameList(g.ReadingOrder(), h, okay_ui_focus_reading_order, "reading order", step);
-    SameI(g.First(), okay_ui_focus_first(h), "first", step);
-    SameI(g.Last(), okay_ui_focus_last(h), "last", step);
+    CountedSameInt(g.First(), okay_ui_focus_first(h), "first", step);
+    CountedSameInt(g.Last(), okay_ui_focus_last(h), "last", step);
     std::vector<int> froms{0, 9999};
     for (const FocusNode& nd : g.Nodes()) froms.push_back(nd.id);
     for (int from : froms)
@@ -196,7 +193,7 @@ void CheckAll(const FocusGraph& g, uint64_t h, int step) {
             const FocusOptions o = RandomOptions();
             const int a = g.Move(from, FocusDir(d), o);
             const int b = okay_ui_focus_move(h, from, d, o);
-            SameI(a, b, "move", step);
+            CountedSameInt(a, b, "move", step);
             if (a == from && d < 4) ++g_wrapped;
             ++g_moves;
         }
@@ -212,50 +209,50 @@ void Graphs(int rounds, int steps) {
             const uint32_t op = rnd.Below(100);
             if (op < 30) {
                 const FocusNode n = RandomNode(maxId);
-                SameI(g.Add(n), okay_ui_focus_add(h, n), "add", s);
+                CountedSameInt(g.Add(n), okay_ui_focus_add(h, n), "add", s);
             } else if (op < 36) {
                 const float x = Coord(0.0f, 500.0f);
                 const float y = Coord(0.0f, 300.0f);
                 const float w = Size();
                 const float hh = Size();
                 const int grp = int(rnd.Below(3));
-                SameI(g.Add(x, y, w, hh, grp), okay_ui_focus_add_rect(h, x, y, w, hh, grp), "add rect", s);
+                CountedSameInt(g.Add(x, y, w, hh, grp), okay_ui_focus_add_rect(h, x, y, w, hh, grp), "add rect", s);
             } else if (op < 42) {
                 const int id = int(rnd.Below(uint32_t(maxId + 2)));
-                SameI(g.Remove(id), okay_ui_focus_remove(h, id), "remove", s);
+                CountedSameInt(g.Remove(id), okay_ui_focus_remove(h, id), "remove", s);
             } else if (op < 48) {
                 const int id = int(rnd.Below(uint32_t(maxId + 2)));
                 const bool on = rnd.Below(2) == 0;
-                SameI(g.SetEnabled(id, on), okay_ui_focus_set_enabled(h, id, on), "set enabled", s);
+                CountedSameInt(g.SetEnabled(id, on), okay_ui_focus_set_enabled(h, id, on), "set enabled", s);
             } else if (op < 54) {
                 const int id = int(rnd.Below(uint32_t(maxId + 2)));
                 const int d = int(rnd.Below(6));
                 const int t = int(rnd.Below(uint32_t(maxId + 2))) - 1;
-                SameI(g.SetLink(id, FocusDir(d), t), okay_ui_focus_set_link(h, id, d, t), "set link", s);
+                CountedSameInt(g.SetLink(id, FocusDir(d), t), okay_ui_focus_set_link(h, id, d, t), "set link", s);
             } else if (op < 58) {
                 const int grp = int(rnd.Below(4));
                 g.PushTrap(grp);
                 okay_ui_focus_push_trap(h, grp);
                 ++g_trapsPushed;
             } else if (op < 62) {
-                SameI(g.PopTrap(), okay_ui_focus_pop_trap(h), "pop trap", s);
+                CountedSameInt(g.PopTrap(), okay_ui_focus_pop_trap(h), "pop trap", s);
             } else if (op < 68) {
                 const int id = int(rnd.Below(uint32_t(maxId + 2)));
-                SameI(g.SetFocus(id), okay_ui_focus_set_focus(h, id), "set focus", s);
+                CountedSameInt(g.SetFocus(id), okay_ui_focus_set_focus(h, id), "set focus", s);
             } else if (op < 69) {
                 g.ClearFocus();
                 okay_ui_focus_clear_focus(h);
             } else if (op < 98) {
                 const int d = int(rnd.Below(6));
                 const FocusOptions o = RandomOptions();
-                SameI(g.Navigate(FocusDir(d), o), okay_ui_focus_navigate(h, d, o), "navigate", s);
+                CountedSameInt(g.Navigate(FocusDir(d), o), okay_ui_focus_navigate(h, d, o), "navigate", s);
             } else {
                 g.Clear();
                 okay_ui_focus_clear(h);
             }
-            SameI(g.Focus(), okay_ui_focus_focus(h), "focus", s);
-            SameI(g.Trapped(), okay_ui_focus_trapped(h), "trapped", s);
-            SameI(g.ActiveTrap(), okay_ui_focus_active_trap(h), "active trap", s);
+            CountedSameInt(g.Focus(), okay_ui_focus_focus(h), "focus", s);
+            CountedSameInt(g.Trapped(), okay_ui_focus_trapped(h), "trapped", s);
+            CountedSameInt(g.ActiveTrap(), okay_ui_focus_active_trap(h), "active trap", s);
             if (s % 8 == 7) CheckAll(g, h, s);
         }
         CheckAll(g, h, steps);
@@ -277,7 +274,7 @@ float OddCoord() {
 }
 
 int Scores(int n) {
-    const int before = g_bad;
+    const int before = CountedBad();
     for (int i = 0; i < n; ++i) {
         FocusNode a, b;
         a.x = OddCoord();
@@ -291,24 +288,24 @@ int Scores(int n) {
         const float dirs[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
         const uint32_t d = rnd.Below(4);
         const float w = rnd.Below(5) == 0 ? OddCoord() : 2.0f;
-        SameF(FocusScore(a, b, dirs[d][0], dirs[d][1], w), okay_ui_focus_score(a, b, dirs[d][0], dirs[d][1], w), "score", i);
+        CountedSameFloat(FocusScore(a, b, dirs[d][0], dirs[d][1], w), okay_ui_focus_score(a, b, dirs[d][0], dirs[d][1], w), "score", i);
     }
-    return g_bad - before;
+    return CountedBad() - before;
 }
 
 bool SameStyle(const UIFocusStyle& a, const UIFocusStyle& b, int i) {
-    bool ok = SameF(a.color.r, b.color.r, "style r", i);
-    ok = SameF(a.color.g, b.color.g, "style g", i) && ok;
-    ok = SameF(a.color.b, b.color.b, "style b", i) && ok;
-    ok = SameF(a.color.a, b.color.a, "style a", i) && ok;
-    ok = SameF(a.thickness, b.thickness, "style thickness", i) && ok;
-    ok = SameF(a.padding, b.padding, "style padding", i) && ok;
-    ok = SameI(a.pulse, b.pulse, "style pulse", i) && ok;
-    return SameI(a.highVisibility, b.highVisibility, "style high visibility", i) && ok;
+    bool ok = CountedSameFloat(a.color.r, b.color.r, "style r", i);
+    ok = CountedSameFloat(a.color.g, b.color.g, "style g", i) && ok;
+    ok = CountedSameFloat(a.color.b, b.color.b, "style b", i) && ok;
+    ok = CountedSameFloat(a.color.a, b.color.a, "style a", i) && ok;
+    ok = CountedSameFloat(a.thickness, b.thickness, "style thickness", i) && ok;
+    ok = CountedSameFloat(a.padding, b.padding, "style padding", i) && ok;
+    ok = CountedSameInt(a.pulse, b.pulse, "style pulse", i) && ok;
+    return CountedSameInt(a.highVisibility, b.highVisibility, "style high visibility", i) && ok;
 }
 
 int Styles(int n) {
-    const int before = g_bad;
+    const int before = CountedBad();
     for (int i = 0; i < n; ++i) {
         const uint32_t k = rnd.Below(12);
         g_access.focusThicknessScale = k == 0 ? kNaN : k == 1 ? kInf : k == 2 ? -1.0f : k == 3 ? 0.0f : RandIn(rnd, 0.0f, 10.0f);
@@ -321,11 +318,11 @@ int Styles(int n) {
         SameStyle(cpp, okay_ui_focus_apply_access(UIFocusStyle{}, a), i);
     }
     g_access = AccessibilitySettings{};
-    return g_bad - before;
+    return CountedBad() - before;
 }
 
 int Pulses(int n) {
-    const int before = g_bad;
+    const int before = CountedBad();
     for (int i = 0; i < n; ++i) {
         UIFocusStyle s;
         s.pulse = rnd.Below(5) != 0;
@@ -335,14 +332,14 @@ int Pulses(int n) {
         UIFocus::SetPulseTime(t);
         const float a = UIFocusPulseAlpha(s);
         const float b = okay_ui_focus_pulse_alpha(s, t);
-        if (!(a != a && b != b)) SameF(a, b, "pulse alpha", i);
+        if (!(a != a && b != b)) CountedSameFloat(a, b, "pulse alpha", i);
     }
     UIFocus::Reset();
-    return g_bad - before;
+    return CountedBad() - before;
 }
 
 int Rings(int n) {
-    const int before = g_bad;
+    const int before = CountedBad();
     UIFocus::Reset();
     RingState st{0, false, 0.0f};
     for (int i = 0; i < n; ++i) {
@@ -357,12 +354,12 @@ int Rings(int n) {
         default: UIFocus::ClearManualPulse(); break;
         }
         const bool vis = okay_ui_focus_ring_step(&st, op, t);
-        SameI(UIFocus::RingVisible(), vis, "ring visible", i);
-        SameI((int)UIFocus::Current(), st.source, "ring source", i);
-        if (st.manualPulse) SameF(UIFocus::PulseTime(), st.pulseTime, "pulse time", i);
+        CountedSameInt(UIFocus::RingVisible(), vis, "ring visible", i);
+        CountedSameInt((int)UIFocus::Current(), st.source, "ring source", i);
+        if (st.manualPulse) CountedSameFloat(UIFocus::PulseTime(), st.pulseTime, "pulse time", i);
     }
     UIFocus::Reset();
-    return g_bad - before;
+    return CountedBad() - before;
 }
 
 void Timing() {
@@ -389,17 +386,17 @@ void Timing() {
 } // namespace
 
 int main() {
-    const int before = g_bad;
+    const int before = CountedBad();
     Graphs(300, 120);
     std::printf("graphs: 300, steps: %lld, full checks: %lld, moves: %lld (stayed put: %lld), traps pushed: %lld\n",
                 g_steps, g_graphChecks, g_moves, g_wrapped, g_trapsPushed);
-    ReportCount("focus graphs", int(g_steps + g_graphChecks), g_bad - before);
-    DifferTotal() = g_bad;
+    ReportCount("focus graphs", int(g_steps + g_graphChecks), CountedBad() - before);
+    DifferTotal() = CountedBad();
     ReportCount("focus scores", 50000, Scores(50000));
     ReportCount("ring styles", 20000, Styles(20000));
     ReportCount("ring pulses", 50000, Pulses(50000));
     ReportCount("ring calls", 20000, Rings(20000));
-    DifferTotal() = g_bad;
+    DifferTotal() = CountedBad();
     if (TimingWanted()) Timing();
     std::printf("%s\n", DifferTotal() == 0 ? "identical" : "DIFFERENT");
     return DifferTotal() == 0 ? 0 : 1;

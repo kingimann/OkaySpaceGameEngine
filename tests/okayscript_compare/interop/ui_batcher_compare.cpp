@@ -227,27 +227,22 @@ namespace {
 
 InputRandom rnd(0xBA7C4E5D0011A2F3ULL);
 const float kNaN = std::numeric_limits<float>::quiet_NaN();
-int g_bad = 0;
 
-bool SameI(long long a, long long b, const char* what, int i) { return SameIntCounted(a, b, what, i, g_bad); }
-bool SameF(float a, float b, const char* what, int i) { return SameFloatCounted(a, b, what, i, g_bad); }
 
-int RI(int lo, int hi) { return RandInt(rnd, lo, hi); }
-float RF(float lo, float hi) { return RandPixel(rnd, lo, hi); }
 Rect RRect() {
     Rect r;
-    r.x = RI(-40, 500);
-    r.y = RI(-40, 400);
-    r.w = rnd.Below(10) == 0 ? RI(-5, 0) : RI(1, 300);
-    r.h = rnd.Below(10) == 0 ? RI(-5, 0) : RI(1, 300);
+    r.x = RandInt(rnd, -40, 500);
+    r.y = RandInt(rnd, -40, 400);
+    r.w = rnd.Below(10) == 0 ? RandInt(rnd, -5, 0) : RandInt(rnd, 1, 300);
+    r.h = rnd.Below(10) == 0 ? RandInt(rnd, -5, 0) : RandInt(rnd, 1, 300);
     return r;
 }
 FRect RFRect() {
     FRect r;
-    r.x = RF(-40.0f, 500.0f);
-    r.y = RF(-40.0f, 400.0f);
-    r.w = rnd.Below(10) == 0 ? RF(-5.0f, 0.0f) : RF(0.0f, 300.0f);
-    r.h = rnd.Below(10) == 0 ? RF(-5.0f, 0.0f) : RF(0.0f, 300.0f);
+    r.x = RandPixel(rnd, -40.0f, 500.0f);
+    r.y = RandPixel(rnd, -40.0f, 400.0f);
+    r.w = rnd.Below(10) == 0 ? RandPixel(rnd, -5.0f, 0.0f) : RandPixel(rnd, 0.0f, 300.0f);
+    r.h = rnd.Below(10) == 0 ? RandPixel(rnd, -5.0f, 0.0f) : RandPixel(rnd, 0.0f, 300.0f);
     return r;
 }
 RGBA RColor() {
@@ -264,15 +259,15 @@ long long g_ops = 0, g_events = 0, g_geometry = 0, g_vertices = 0, g_uploads = 0
 void Compare(const Recorder& rec, uint64_t h, int round) {
     const uint64_t n = okay_ui_batch_event_count(h);
     g_events += (long long)rec.ev.size();
-    if (!SameI((long long)rec.ev.size(), (long long)n, "event count", round)) return;
+    if (!CountedSameInt((long long)rec.ev.size(), (long long)n, "event count", round)) return;
     for (size_t k = 0; k < rec.ev.size(); ++k) {
         Event o;
         okay_ui_batch_event(h, k, &o);
         const Event& c = rec.ev[k];
-        bool ok = SameI(c.kind, o.kind, "event kind", round) && SameI(c.tex, o.tex, "event texture", round);
-        for (int q = 0; ok && q < 8; ++q) ok = SameI(c.i[q], o.i[q], "event field", round);
-        for (int q = 0; ok && q < 6; ++q) ok = SameF(c.f[q], o.f[q], "event float", round);
-        if (ok && std::memcmp(&c.angle, &o.angle, 8) != 0) ok = SameI(1, 0, "event angle", round);
+        bool ok = CountedSameInt(c.kind, o.kind, "event kind", round) && CountedSameInt(c.tex, o.tex, "event texture", round);
+        for (int q = 0; ok && q < 8; ++q) ok = CountedSameInt(c.i[q], o.i[q], "event field", round);
+        for (int q = 0; ok && q < 6; ++q) ok = CountedSameFloat(c.f[q], o.f[q], "event float", round);
+        if (ok && std::memcmp(&c.angle, &o.angle, 8) != 0) ok = CountedSameInt(1, 0, "event angle", round);
         if (!ok) {
             std::printf("  (event %zu of round %d, kind %d)\n", k, round, c.kind);
             return;
@@ -284,15 +279,15 @@ void Compare(const Recorder& rec, uint64_t h, int round) {
                 Vertex ov;
                 okay_ui_batch_out_vertex(h, uint64_t(c.i[0] + v), &ov);
                 const Vertex& cv = rec.verts[size_t(c.i[0] + v)];
-                bool vk = SameF(cv.position.x, ov.position.x, "vertex x", round);
-                vk = SameF(cv.position.y, ov.position.y, "vertex y", round) && vk;
-                vk = SameF(cv.tex_coord.x, ov.tex_coord.x, "vertex u", round) && vk;
-                vk = SameF(cv.tex_coord.y, ov.tex_coord.y, "vertex v", round) && vk;
-                vk = SameI(std::memcmp(&cv.color, &ov.color, 4), 0, "vertex colour", round) && vk;
+                bool vk = CountedSameFloat(cv.position.x, ov.position.x, "vertex x", round);
+                vk = CountedSameFloat(cv.position.y, ov.position.y, "vertex y", round) && vk;
+                vk = CountedSameFloat(cv.tex_coord.x, ov.tex_coord.x, "vertex u", round) && vk;
+                vk = CountedSameFloat(cv.tex_coord.y, ov.tex_coord.y, "vertex v", round) && vk;
+                vk = CountedSameInt(std::memcmp(&cv.color, &ov.color, 4), 0, "vertex colour", round) && vk;
                 if (!vk) return;
             }
             for (int q = 0; q < c.i[3]; ++q)
-                if (!SameI(rec.idx[size_t(c.i[2] + q)], okay_ui_batch_out_index(h, uint64_t(c.i[2] + q)), "index", round))
+                if (!CountedSameInt(rec.idx[size_t(c.i[2] + q)], okay_ui_batch_out_index(h, uint64_t(c.i[2] + q)), "index", round))
                     return;
         }
         if (c.kind == EV_UPLOAD) {
@@ -322,10 +317,10 @@ void Rounds(int rounds, int steps) {
             if (op < 8) {
                 int w = 0, hh = 0;
                 const uint32_t sz = rnd.Below(12);
-                if (sz == 0) { w = RI(513, 900); hh = RI(1, 600); }
-                else if (sz == 1) { w = RI(1, 600); hh = RI(513, 900); }
-                else if (heavy) { w = RI(200, 512); hh = RI(200, 512); }
-                else { w = RI(1, 120); hh = RI(1, 120); }
+                if (sz == 0) { w = RandInt(rnd, 513, 900); hh = RandInt(rnd, 1, 600); }
+                else if (sz == 1) { w = RandInt(rnd, 1, 600); hh = RandInt(rnd, 513, 900); }
+                else if (heavy) { w = RandInt(rnd, 200, 512); hh = RandInt(rnd, 200, 512); }
+                else { w = RandInt(rnd, 1, 120); hh = RandInt(rnd, 1, 120); }
                 const std::string path = "img:" + std::to_string(w) + "x" + std::to_string(hh) + ":" + std::to_string(s);
                 texs.push_back(bp.LoadTexture(path));
                 entries.push_back(okay_ui_batch_load_image(h, w, hh));
@@ -355,16 +350,16 @@ void Rounds(int rounds, int steps) {
                 bp.DrawRect(&rr);
                 okay_ui_batch_draw_rect(h, rr);
             } else if (op < 44) {
-                const int x0 = RI(-50, 400);
-                const int y0 = RI(-50, 400);
+                const int x0 = RandInt(rnd, -50, 400);
+                const int y0 = RandInt(rnd, -50, 400);
                 const int kind = int(rnd.Below(4));
-                const int x1 = kind == 0 ? x0 : RI(-50, 400);
-                const int y1 = kind == 1 ? y0 : RI(-50, 400);
+                const int x1 = kind == 0 ? x0 : RandInt(rnd, -50, 400);
+                const int y1 = kind == 1 ? y0 : RandInt(rnd, -50, 400);
                 bp.DrawLine(x0, y0, x1, y1);
                 okay_ui_batch_draw_line(h, x0, y0, x1, y1);
             } else if (op < 47) {
-                const int x = RI(-10, 500);
-                const int y = RI(-10, 500);
+                const int x = RandInt(rnd, -10, 500);
+                const int y = RandInt(rnd, -10, 500);
                 bp.DrawPoint(x, y);
                 okay_ui_batch_draw_point(h, x, y);
             } else if (op < 53) {
@@ -392,10 +387,10 @@ void Rounds(int rounds, int steps) {
                 std::memset(&a, 0, sizeof a);
                 a.hasSrc = rnd.Below(3) == 0;
                 if (a.hasSrc) {
-                    a.src.x = RI(0, 40);
-                    a.src.y = RI(0, 40);
-                    a.src.w = RI(1, 80);
-                    a.src.h = RI(1, 80);
+                    a.src.x = RandInt(rnd, 0, 40);
+                    a.src.y = RandInt(rnd, 0, 40);
+                    a.src.w = RandInt(rnd, 1, 80);
+                    a.src.h = RandInt(rnd, 1, 80);
                 }
                 const uint32_t variant = rnd.Below(4);
                 const uint32_t ak = rnd.Below(5);
@@ -405,15 +400,15 @@ void Rounds(int rounds, int steps) {
                 const Rect* src = a.hasSrc ? &a.src : nullptr;
                 if (variant == 0 || variant == 2) {   // Copy, CopyEx: int rects and centre
                     const Rect d = RRect();
-                    const Point c{RI(-20, 100), RI(-20, 100)};
+                    const Point c{RandInt(rnd, -20, 100), RandInt(rnd, -20, 100)};
                     a.center = FPoint{(float)c.x, (float)c.y};
                     if (variant == 0) bp.Copy(t, src, &d);
                     else bp.CopyEx(t, src, &d, a.angle, a.hasCenter ? &c : nullptr, a.flip);
                     okay_ui_batch_copy(h, entry, &a, FRect{(float)d.x, (float)d.y, (float)d.w, (float)d.h});
                 } else {
                     const FRect d = RFRect();
-                    a.center.x = RF(-20.0f, 100.0f);
-                    a.center.y = RF(-20.0f, 100.0f);
+                    a.center.x = RandPixel(rnd, -20.0f, 100.0f);
+                    a.center.y = RandPixel(rnd, -20.0f, 100.0f);
                     if (variant == 1) bp.CopyF(t, src, &d);
                     else bp.CopyExF(t, src, &d, a.angle, a.hasCenter ? &a.center : nullptr, a.flip);
                     okay_ui_batch_copy(h, entry, &a, d);
@@ -425,8 +420,8 @@ void Rounds(int rounds, int steps) {
                 Vertex v[9];
                 const int nv = 1 + int(rnd.Below(9));
                 for (int k = 0; k < nv; ++k) {
-                    v[k].position.x = RF(-20.0f, 500.0f);
-                    v[k].position.y = RF(-20.0f, 500.0f);
+                    v[k].position.x = RandPixel(rnd, -20.0f, 500.0f);
+                    v[k].position.y = RandPixel(rnd, -20.0f, 500.0f);
                     v[k].color = RColor();
                     v[k].tex_coord.x = RandIn(rnd, 0.0f, 1.0f);
                     v[k].tex_coord.y = RandIn(rnd, 0.0f, 1.0f);
@@ -460,8 +455,8 @@ void Rounds(int rounds, int steps) {
             Rect ca{9, 9, 9, 9}, cb{9, 9, 9, 9};
             bp.GetClipRect(&ca);
             const bool on = okay_ui_batch_get_clip(h, &cb);
-            SameI(bp.IsClipEnabled(), on, "clip on", r);
-            SameI(std::memcmp(&ca, &cb, sizeof ca), 0, "clip rect", r);
+            CountedSameInt(bp.IsClipEnabled(), on, "clip on", r);
+            CountedSameInt(std::memcmp(&ca, &cb, sizeof ca), 0, "clip rect", r);
         }
         bp.Flush();
         okay_ui_batch_flush(h);
@@ -501,7 +496,7 @@ int main() {
     std::printf("draw calls: %lld; backend calls: %lld (Geometry: %lld with %lld vertices, uploads: %lld of a grown page: "
                 "%lld, of a 4096 page: %lld, own textures: %lld, clips: %lld)\n",
                 g_ops, g_events, g_geometry, g_vertices, g_uploads, g_grown, g_full, g_own, g_clips);
-    ReportCount("batch rounds", 500, g_bad);
+    ReportCount("batch rounds", 500, CountedBad());
     if (TimingWanted()) Timing();
     std::printf("%s\n", DifferTotal() == 0 ? "identical" : "DIFFERENT");
     return DifferTotal() == 0 ? 0 : 1;

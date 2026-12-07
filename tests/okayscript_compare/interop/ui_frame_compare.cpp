@@ -107,17 +107,14 @@ namespace {
 InputRandom rnd(0xF4A3E7A2B10C0DE5ULL);
 const float kNaN = std::numeric_limits<float>::quiet_NaN();
 const float kInf = std::numeric_limits<float>::infinity();
-int g_bad = 0;
 
-bool SameI(long long a, long long b, const char* what, int i) { return SameIntCounted(a, b, what, i, g_bad); }
-bool SameF(float a, float b, const char* what, int i) { return SameFloatCounted(a, b, what, i, g_bad); }
 bool SameAff(const UIFrameAffine& a, const UIFrameAffine& b, const char* what, int i) {
-    bool ok = SameF(a.a, b.a, what, i);
-    ok = SameF(a.b, b.b, what, i) && ok;
-    ok = SameF(a.tx, b.tx, what, i) && ok;
-    ok = SameF(a.c, b.c, what, i) && ok;
-    ok = SameF(a.d, b.d, what, i) && ok;
-    return SameF(a.ty, b.ty, what, i) && ok;
+    bool ok = CountedSameFloat(a.a, b.a, what, i);
+    ok = CountedSameFloat(a.b, b.b, what, i) && ok;
+    ok = CountedSameFloat(a.tx, b.tx, what, i) && ok;
+    ok = CountedSameFloat(a.c, b.c, what, i) && ok;
+    ok = CountedSameFloat(a.d, b.d, what, i) && ok;
+    return CountedSameFloat(a.ty, b.ty, what, i) && ok;
 }
 UIFrameAffine FromAff(const Aff& m) {
     UIFrameAffine u;
@@ -203,20 +200,20 @@ void Widgets(int forests) {
             ++g_widgets;
             okay::TestGO* go = &g_gos[(size_t)i];
             const bool t = okay::UIFrameTransformed(go);
-            SameI(t, okay_ui_frame_transformed(f, (uint64_t)n, i), "transformed", r);
+            CountedSameInt(t, okay_ui_frame_transformed(f, (uint64_t)n, i), "transformed", r);
             if (t) ++g_transformed;
             UIFrameAffine a, b;
             const bool la = okay::UIFrameLayoutToScreen(go, 1280.0f, 720.0f, a);
             const bool lb = okay_ui_frame_layout_to_screen(f, (uint64_t)n, i, &b);
             if (!la) ++g_noRect;
-            if (SameI(la, lb, "layout to screen", r)) SameAff(a, b, "layout to screen map", r);
+            if (CountedSameInt(la, lb, "layout to screen", r)) SameAff(a, b, "layout to screen map", r);
             Vec2 ca[4], cb[4];
             const bool ka = okay::UIFrameCorners(go, 1280.0f, 720.0f, ca);
             const bool kb = okay_ui_frame_corners(f, (uint64_t)n, i, cb, 4);
-            if (SameI(ka, kb, "corners", r) && ka)
+            if (CountedSameInt(ka, kb, "corners", r) && ka)
                 for (int k = 0; k < 4; ++k) {
-                    SameF(ca[k].x, cb[k].x, "corner x", r);
-                    SameF(ca[k].y, cb[k].y, "corner y", r);
+                    CountedSameFloat(ca[k].x, cb[k].x, "corner x", r);
+                    CountedSameFloat(ca[k].y, cb[k].y, "corner y", r);
                 }
             for (int p = 0; p < 6; ++p) {
                 ++g_points;
@@ -229,9 +226,9 @@ void Widgets(int forests) {
                 if (!pa) ++g_singular;
                 if (pa && qa.x >= 0.0f && qa.y >= 0.0f && qa.x < g_frames[(size_t)i].sw && qa.y < g_frames[(size_t)i].sh)
                     ++g_inside;
-                SameI(pa, pb, "point to local", r);
-                SameF(qa.x, qb.x, "local x", r);
-                SameF(qa.y, qb.y, "local y", r);
+                CountedSameInt(pa, pb, "point to local", r);
+                CountedSameFloat(qa.x, qb.x, "local x", r);
+                CountedSameFloat(qa.y, qb.y, "local y", r);
             }
         }
     }
@@ -250,7 +247,7 @@ UIFrameAffine RandomAff() {
 }
 
 int Helpers(int n) {
-    const int before = g_bad;
+    const int before = CountedBad();
     for (int i = 0; i < n; ++i) {
         const UIFrameAffine p = RandomAff();
         const UIFrameAffine l = RandomAff();
@@ -266,9 +263,9 @@ int Helpers(int n) {
         UIFrameAffine ib;
         const bool oa = okay::Invert(ToAff(p), ia);
         const bool ob = okay_ui_frame_invert(p, &ib);
-        if (SameI(oa, ob, "invert", i) && oa) SameAff(FromAff(ia), ib, "inverse", i);
+        if (CountedSameInt(oa, ob, "invert", i) && oa) SameAff(FromAff(ia), ib, "inverse", i);
     }
-    return g_bad - before;
+    return CountedBad() - before;
 }
 
 void Timing() {
@@ -311,11 +308,11 @@ int main() {
     Widgets(6000);
     std::printf("widgets: %lld (transformed: %lld, no rect: %lld), screen points: %lld (inside: %lld, not mapped: %lld)\n",
                 g_widgets, g_transformed, g_noRect, g_points, g_inside, g_singular);
-    ReportCount("frame widgets", int(g_widgets), g_bad);
-    DifferTotal() = g_bad;
+    ReportCount("frame widgets", int(g_widgets), CountedBad());
+    DifferTotal() = CountedBad();
     const int h = Helpers(60000);
     ReportCount("affine helpers", 60000, h);
-    DifferTotal() = g_bad;
+    DifferTotal() = CountedBad();
     if (TimingWanted()) Timing();
     std::printf("%s\n", DifferTotal() == 0 ? "identical" : "DIFFERENT");
     return DifferTotal() == 0 ? 0 : 1;

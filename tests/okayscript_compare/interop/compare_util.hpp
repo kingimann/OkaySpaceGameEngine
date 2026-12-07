@@ -223,16 +223,20 @@ inline void ReportRepo(const char* name, long long compared, long long bad, long
     DifferTotal() += int(bad);
 }
 
-// The same checks with the caller's count of differences: one more in `bad` for each that differs (the Game UI ports'
-// tests, ui_*_compare). A float matches the same bits or, as a NaN, any NaN.
-inline bool SameFloatCounted(float a, float b, const char* name, int i, int& bad) {
+// The same checks counted: one more in CountedBad() for each that differs (the Game UI ports' tests, ui_*_compare).
+// A float matches the same bits or, as a NaN, any NaN.
+inline int& CountedBad() {
+    static int bad = 0;
+    return bad;
+}
+inline bool CountedSameFloat(float a, float b, const char* name, int i) {
     if (SameFloat(a, b, name, i, true)) return true;
-    ++bad;
+    ++CountedBad();
     return false;
 }
-inline bool SameIntCounted(long long a, long long b, const char* name, int i, int& bad) {
+inline bool CountedSameInt(long long a, long long b, const char* name, int i) {
     if (SameIntShown(a, b, name, i)) return true;
-    ++bad;
+    ++CountedBad();
     return false;
 }
 // A whole number in lo..hi.

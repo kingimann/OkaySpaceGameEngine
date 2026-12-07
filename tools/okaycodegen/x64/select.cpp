@@ -185,6 +185,7 @@ std::string atomicText(const std::string& f) {
 
 int slotDisp(int reg) { return -8 * (reg + 1); }
 
+
 // The constant pool of the function being selected: the 8-byte float constants its instructions read, placed after its
 // return instruction (8-aligned, in .text, which is readable) and read rip-relative (sseRip). Each value once. The
 // scalar SSE forms that read them (movss, movsd, addsd, ucomisd, ...) need no alignment; XORPS and the other 16-byte
@@ -1553,7 +1554,11 @@ void emitMem(Image& im, const Inst& in, int localOff) {
     }
     case Inst::Op::LeaSym: {
         const int d = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
-        leaRip(im, d, in.func);
+        if (in.tls) {
+            leaTls(im, d, in.func);
+        } else {
+            leaRip(im, d, in.func);
+        }
         storeReg(im, in.dst, d);
         break;
     }
@@ -1632,6 +1637,43 @@ void recordDebug(Image& im, const Function& f, std::size_t start, const std::vec
 }
 
 }  // namespace
+
+// d = the address of this thread's copy of the thread-local symbol `sym` (Inst::tls). Encodings from the Intel SDM vol. 2.
+//  - ELF (Linux, and the Windows stand-ins' ELF objects), the initial-exec model of the System V AMD64 psABI's TLS
+//    supplement: mov d, [rip + sym@gottpoff] (REX.W 8B /r, R_X86_64_GOTTPOFF: the linker puts the symbol's offset from
+//    the thread pointer there, or into the instruction when it makes a program); add d, fs:[0] (64 REX.W 03 /r, SIB 25
+//    disp32 0: the thread pointer's first word is its own address on x86-64).
+//  - COFF (Windows objects), the PE/COFF specification's .tls section: mov eax, [rip + _tls_index] (8B 05); mov rcx,
+//    gs:[0x58] (65 48 8B 0C 25 58 00 00 00: the TEB's ThreadLocalStoragePointer); mov rcx, [rcx + rax*8] (48 8B 0C C1:
+//    this module's TLS block); lea d, [rcx + sym@secrel] (REX.W 8D /r, mod 10 base rcx, IMAGE_REL_AMD64_SECREL).
+//    rax and rcx are the selection's scratch.
+void leaTls(Image& im, int d, const std::string& sym) {
+    if (im.coffTls) {
+        note(im, [&] {
+            return "mov eax, [rip+_tls_index]; mov rcx, gs:[0x58]; mov rcx, [rcx+rax*8]; lea " + r64(d) + ", [rcx+" + sym +
+                   "@secrel]";
+        });
+        u8(im, 0x8B);
+        u8(im, 0x05);
+        rel32(im, "_tls_index", FixKind::Pc32);
+        for (unsigned char c : {0x65, 0x48, 0x8B, 0x0C, 0x25, 0x58, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x0C, 0xC1}) u8(im, c);
+        u8(im, static_cast<unsigned>(0x48 | ((d & 8) ? 4 : 0)));
+        u8(im, 0x8D);
+        u8(im, static_cast<unsigned>(modrm(2, d, Rcx)));
+        rel32(im, sym, FixKind::SecRel32);
+        return;
+    }
+    note(im, [&] { return "mov " + r64(d) + ", [rip+" + sym + "@gottpoff]; add " + r64(d) + ", fs:[0]"; });
+    rexW(im, d, Rbp);
+    u8(im, 0x8B);
+    u8(im, static_cast<unsigned>(modrm(0, d, Rbp)));
+    rel32(im, sym, FixKind::TlsIe32);
+    u8(im, 0x64);
+    u8(im, static_cast<unsigned>(0x48 | ((d & 8) ? 4 : 0)));
+    u8(im, 0x03);
+    u8(im, static_cast<unsigned>(modrm(0, d, Rsp)));
+    for (unsigned char c : {0x25, 0x00, 0x00, 0x00, 0x00}) u8(im, c);
+}
 
 void selectFunction(Image& im, const Function& original, Target target) {
     Function f = original;

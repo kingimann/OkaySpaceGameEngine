@@ -3,6 +3,7 @@
 #include "okay/Scene/UIGalleryIndex.hpp"
 #include "okay/Components/UIElement.hpp"
 #include "imgui.h"
+#include "EditorWidgets.hpp"   // oked::UiPx
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -225,17 +226,17 @@ void DrawUIGalleryWindow(EditorState& ed) {
     ImGui::TextDisabled("%d screens (%d layouts), %d components, %d styles, %d looks, %d icons. Search, pick, preview, add.",
                         counts.screens, counts.screenVariants, counts.components, counts.styles, counts.themes, counts.icons);
 
-    ImGui::SetNextItemWidth(260.0f);
+    ImGui::SetNextItemWidth(oked::UiPx(260.0f));
     ImGui::InputTextWithHint("##search", "Search (name, tag, what it does)...", g_search, sizeof g_search);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SetNextItemWidth(oked::UiPx(130.0f));
     const int prevKind = g_kind;
     ImGui::Combo("##kind", &g_kind, kKindLabels, 6);
     if (g_kind != prevKind) { g_category = 0; g_selected = -1; }
     const int kinds = kKinds[g_kind];
     const std::vector<std::string> cats = G::Categories(kinds);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(170.0f);
+    ImGui::SetNextItemWidth(oked::UiPx(170.0f));
     {
         const std::string cur = g_category == 0 || g_category > (int)cats.size() ? "Any category" : cats[(std::size_t)g_category - 1];
         if (ImGui::BeginCombo("##cat", cur.c_str())) {
@@ -269,7 +270,7 @@ void DrawUIGalleryWindow(EditorState& ed) {
             float tx = p.x + 4.0f;
             if (e.kind == G::kIcon) { DrawIconAt(dl, e.name, ImVec2(p.x + 3, p.y + 3), 16, IM_COL32(230, 235, 245, 255)); tx = p.x + 26.0f; }
             dl->AddText(ImVec2(tx, p.y + 3.0f), IM_COL32(230, 235, 245, 255), e.name.c_str());
-            if (g_kind == 0) { const char* kn = G::KindName(e.kind); dl->AddText(ImVec2(p.x + ImGui::GetContentRegionAvail().x - 70.0f, p.y + 3.0f), IM_COL32(130, 140, 160, 255), kn); }
+            if (g_kind == 0) { const char* kn = G::KindName(e.kind); dl->AddText(ImVec2(p.x + ImGui::GetContentRegionAvail().x - oked::UiPx(70.0f), p.y + 3.0f), IM_COL32(130, 140, 160, 255), kn); }
             ImGui::PopID();
         }
     (void)cur;
@@ -296,7 +297,7 @@ void DrawUIGalleryWindow(EditorState& ed) {
         const UIScreens::Def* d = UIScreens::Find(sel->id);
         int vcount = d ? UIScreens::VariantCount(*d) : 1;
         {   // the Look and the Style of THIS screen: picked here, stored on the screen, never changed by anything else
-            ImGui::SetNextItemWidth(190.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(190.0f));
             const std::string curLook = g_theme == 0 ? "(launcher colours)" : themes[(std::size_t)g_theme - 1].name;
             if (ImGui::BeginCombo("Look", curLook.c_str())) {
                 if (ImGui::Selectable("(launcher colours)", g_theme == 0)) g_theme = 0;
@@ -304,7 +305,7 @@ void DrawUIGalleryWindow(EditorState& ed) {
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("The colours, corners and spacing of this screen. Each screen has its own; a menu from the menu uses this one too.");
-            ImGui::SameLine(); ImGui::SetNextItemWidth(190.0f);
+            ImGui::SameLine(); ImGui::SetNextItemWidth(oked::UiPx(190.0f));
             if (ImGui::BeginCombo("Style", g_styleName.empty() ? "(none)" : g_styleName.c_str())) {
                 if (ImGui::Selectable("(none)", g_styleName.empty())) g_styleName.clear();
                 for (const auto& st : S::Styles().styles) if (ImGui::Selectable(st.name.c_str(), st.name == g_styleName)) g_styleName = st.name;
@@ -313,7 +314,7 @@ void DrawUIGalleryWindow(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("The shape, fill, border and effect of this screen's buttons and panels.");
         }
         if (vcount > 1 && d) {
-            ImGui::SetNextItemWidth(200.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(200.0f));
             if (g_variant >= vcount) g_variant = 0;
             if (ImGui::BeginCombo("Layout", d->variants[(std::size_t)g_variant].c_str())) {
                 for (int v = 0; v < vcount; ++v) if (ImGui::Selectable(d->variants[(std::size_t)v].c_str(), v == g_variant)) g_variant = v;
@@ -341,8 +342,8 @@ void DrawUIGalleryWindow(EditorState& ed) {
     } else if (sel->kind == G::kStyle) {
         static int size = 2, dens = 1;
         static const char* sizes[] = {"xs", "s", "m", "l", "xl"}; static const char* denss[] = {"compact", "cosy", "comfortable", "spacious"};
-        ImGui::SetNextItemWidth(80); ImGui::Combo("Size", &size, sizes, 5); ImGui::SameLine();
-        ImGui::SetNextItemWidth(130); ImGui::Combo("Density", &dens, denss, 4);
+        ImGui::SetNextItemWidth(oked::UiPx(80)); ImGui::Combo("Size", &size, sizes, 5); ImGui::SameLine();
+        ImGui::SetNextItemWidth(oked::UiPx(130)); ImGui::Combo("Density", &dens, denss, 4);
         const S::StyleSpec sp = S::SpecOf(sel->name, sizes[size], denss[dens]);
         DrawStylePreview(sp, pal, std::min(w, 420.0f));
         ImGui::TextDisabled("Shape %s, fill %s, border %s, effect %s; hover %s, press %s, disabled %s, focus %s.", sp.shape.c_str(), sp.fill.c_str(), sp.border.c_str(), sp.effect.c_str(), sp.hover.c_str(), sp.press.c_str(), sp.disabled.c_str(), sp.focus.c_str());
@@ -397,7 +398,7 @@ void DrawUIGalleryWindow(EditorState& ed) {
         const ImVec2 o = ImGui::GetCursorScreenPos();
         ImDrawList* dl = ImGui::GetWindowDrawList();
         static float tint[3] = {0.9f, 0.93f, 1.0f}; static int px = 64;
-        ImGui::ColorEdit3("Tint", tint, ImGuiColorEditFlags_NoInputs); ImGui::SameLine(); ImGui::SetNextItemWidth(160); ImGui::SliderInt("Size", &px, 12, 128);
+        ImGui::ColorEdit3("Tint", tint, ImGuiColorEditFlags_NoInputs); ImGui::SameLine(); ImGui::SetNextItemWidth(oked::UiPx(160)); ImGui::SliderInt("Size", &px, 12, 128);
         const ImVec2 o2 = ImGui::GetCursorScreenPos();
         dl->AddRectFilled(o2, ImVec2(o2.x + 140, o2.y + 140), IM_COL32(32, 35, 44, 255), 8.0f);
         DrawIconAt(dl, sel->name, ImVec2(o2.x + (140 - px) * 0.5f, o2.y + (140 - px) * 0.5f), px, IM_COL32((int)(tint[0] * 255), (int)(tint[1] * 255), (int)(tint[2] * 255), 255));

@@ -67,6 +67,7 @@ release job or the installer build for this change.
 | 7k | UI library slice 1: range slider, input validation, aspect-ratio box | File > Examples > UI library > ui_library_1 (then Play), or GameObject > UI > Controls and Layout & Overlays; file `examples\ui_library\ui_library_1.okayscene` | New in this change; headless pictures only, real window unverified |
 | 7lit | Lighting upgrade: presets, soft shadows, masks, panels, real-world units | Editor: **View > Lighting** (Lighting Presets), **File > Examples > Lighting presets**, any Light's Inspector | New in this change (branch `claude/lighting-2`); only the software renderer was run, no GPU, no Windows |
 | 7pl | Project panel: One column / Two columns | Editor: **View > Panels > Project**, buttons at the right end of the Assets / Favourites / Recent row | New in this change; unverified in the real window (only syntax-checked) |
+| 7pp | Project panel fixes: files stay visible in a short dock, toolbar and path never overlap, Up button, long paths shortened, accented and non-Latin names on Windows | Editor: **View > Panels > Project** (the default layout puts it at the bottom) | New in this change; layout rules and path text tested headless, the panel itself only compiled, not seen in a window and not run on Windows |
 | 7r | The character walks when you walk and runs when you hold Shift | New Project > Third Person (or First Person, press V), Play, W then Shift+W; older project: Player Controller > Use natural walk and run speeds | New in this change; the stride is measured by a test and drawn in pictures, the feel in the real editor and on Windows is unverified |
 | 7s | Digging the voxel terrain no longer drops the frame rate | `examples\voxel\voxel_big_world.okayscene`, or New Project > Sandbox; `OKAY_VOXEL_OLD_REMESH=1` for the old behaviour | New in this change; CPU numbers measured, GPU and Windows unverified |
 | 7scrc | Right-click in the Scene view to add objects | Editor > Scene view: right-click (no drag) on empty space or an object | Built, unverified in the real editor |
@@ -104,12 +105,19 @@ release job or the installer build for this change.
 | cam-up | Camera rigs and effects (Follow, Orbit, Look At, Group, walls, blends, shake presets, 2D rooms) | File > Open `examples\camera\camera_rigs.okayscene` and `examples\camera\camera_2d_rooms.okayscene`, then Play; GameObject > Camera > Camera Rig | Built and tested headless on Linux only; editor and Windows not run |
 | content-delivery | Downloadable game content: signed models, textures, scripts and data that an exported game fetches (off by default) | `okay-content.exe` in `Tools/`, or `content.okayconfig` / `OKAY_CONTENT_URL` for the player | Built; Linux-tested only |
 | editor-fps | Editor frame-time overlay and speed switches | Editor menu **View > Rendering**: Frame-time overlay, Frame rate limit, Slow down when idle, Viewport resolution, Performance mode. Heavy test scenes: `examples\perf\` | New in this change. Real Direct3D 11 numbers on a Windows machine are unverified; sent back by the owner |
+| editor-ui-1 | Editor at 125% and 150%: Hierarchy marks, Inspector toggles, default layout, Add Part browser | Editor: Edit > Appearance > UI scale (or a 125% / 150% Windows display) | editor_layout tested on the branch; not opened on Windows |
+| editor-ui-2 | Edit > Appearance > UI scale grows tab icons, side tabs and Inspector spacing too | Editor: Edit > Appearance > UI scale | Compile-checked on the branch; not opened on Windows |
+| editor-ui-3 | Editor at 125% and 150%: icon-only tabs, one empty-panel look, Build Settings, Timeline, Dialogue and Layer sized for the UI scale | Editor: Edit > Appearance > UI scale (or a 125% / 150% Windows display) | editor_layout tested on the branch; the editor compiled, not opened on Windows |
+| editor-ui-4 | Editor at 125% and 150%: fields, buttons and dialogs grow with the UI scale; the Animator's state names no longer touch their second line | Editor: Edit > Appearance > UI scale (or a 125% / 150% Windows display) | editor_layout tested on the branch; the editor compiled (syntax only), not opened on Windows |
+| editor-ui-5 | Editor: one roomy, seamless look (tab strips, Inspector, Hierarchy, Scene toolbar); the Density choice is gone | Editor: open any project, select an object | editor_layout, okayui_dock and okayui_widgets on the branch; screenshots on Linux (Xvfb); not opened on Windows |
 | fast1 | Fast release: one workflow dispatch, no version-bump PR | GitHub: Actions > "Fast release" > Run workflow (tick dry_run first); a change adds `dist/changelog.d/<id>.txt` | Built and tested offline with fake data; never run on GitHub; off until `FAST_RELEASE_ENABLED=1` |
+| fix-add-part | + Add Part adds the part you click (bug fix) | Editor: select an object, Inspector > + Add Part | Tested on the branch (okayui_port_addpart); not opened on Windows |
 | hw | Hardware detection (okay::hw, infrastructure H1-H2): CPU, instruction sets, cores, memory, Windows version, drives, graphics cards, quality profile | Editor: Help > System Information; player: F3, Settings > Quality "(recommended)", `OKAY_QUALITY=low` | Linux-tested only |
 | hygiene1 | Account address and key in one config file; no built programs in git | Nothing to open: build or release as usual, optional key rotation in Supabase | Verified on Linux (tests, configure); no release or Windows run |
 | input | Input upgrade: input playground, rumble patterns, vibration setting, key positions (AZERTY) | Editor: File > Open, `examples\input\input_playground.okayscene`, then Play | Tested headless on Linux; nothing run on Windows or with a real controller or AZERTY keyboard |
 | names1 | Plain part names: Physics Body instead of Rigidbody3D, Add Part in 14 groups, Basic settings first, Show technical names | Editor > select an object > the Inspector panel | Built and tested headless; not yet seen in a window or on Windows |
 | okayscript-fix-copies | OkayScript compiler fixes: a Mutex given to a function is no longer copied; a File field set in a constructor no longer closes standard input | `Tools\okayscript.exe run examples\okayscript_native\locks_and_fields.okay` | New on `claude2/okayscript-fix-copies`, not merged or released; tested on Linux (linux-x64, linux-arm64 in our simulator, windows-x64 through stand-ins); a real Windows PC unverified |
+| okayscript-lang-gaps-2 | OkayScript language: `for i in 0..Lib.COUNT {` reads right, `~x` (bitwise not), constant arrays `const int[] K = [..]`, `math.RoundEven`, `math.MinOrFirst`/`MaxOrFirst` (C++'s std::min/max) | `Tools\okayscript.exe run examples\okayscript_native\language_gaps.okay` | New on `claude2/okayscript-lang-gaps-2`, not merged or released; tested on Linux (linux-x64, linux-arm64 in our simulator, windows-x64 through stand-ins); a real Windows PC unverified |
 | okayui-freeze | OkayUI Inspector: every component answers clicks again; the slow-frame log | Editor with Settings > Experimental "OkayUI screens" + "OkayUI Inspector" on; `okay_editor_perf.log` beside `OkayEngine.exe` | Fixed and verified on Linux; Windows unverified |
 | okayui-round10 | OkayUI round 10: smooth edges, sharp text at every size, a status bar inside the window, a Console row that fits | Launcher sidebar and pages; editor status bar, menu bar and Console at 100%, 125% and 150% | Tested headless and by screenshots on Linux; Windows unverified |
 | one-controller | One Player Controller for first and third person; no Humanoid or separate First and Third Person entries | Editor: GameObject > Player, Add Component > Gameplay, File > New Project (First and Third Person) | Tests run on Linux only; not run in a real editor or on Windows |
@@ -118,6 +126,10 @@ release job or the installer build for this change.
 | osanim | The animation math with no scene (keyframe curves, the built-in humanoid's walk, run, crouch, crawl, gestures) in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Ctrl, Space: everything as before | Same results as the C++ on random inputs when both use the same sin/cos (Linux, and the Windows code through our stand-ins), within 0.05 degrees with the C library's; off by default (slower per call); nothing run on Windows |
 | osanimgraph | Clip sampling and blending, blend trees, layers and the Animator's transition tests in OkayScript | `set OKAY_OKAYSCRIPT_ANIMATION=1`, then `OkayEngine.exe`; Console line `[anim] animation math: OkayScript ...`; New Project > Third Person, Play: W, Shift+W, Space, Ctrl: the same states and motion as before; an imported model with clips blends as before | Same results as the C++ on about 2.6 million random cases when both use the same sin, cos and acos (Linux, and the Windows code through our stand-ins); within 0.00000015 with the C library's; off by default (slower per call); no animated imported model ships, so the blending part needs your own; nothing run on Windows |
 | osasyncio | OkayScript async I/O: `async` code awaits sockets (`ReadAsync`, `WriteAsync`, `AcceptAsync`, `ConnectAsync`), files (`async.ReadFile`, `WriteFile`, `AppendFile`) and other programs (`okay.process`) without a thread per waiting task | `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay demo` | New on `claude2/okayscript-async-io`, not merged or released; tested on Linux (all three targets; Windows through our stand-ins); real Windows is unverified |
+| osaudio | The engine's WAV reader, 3D sound effects (reverb, Doppler, muffling) and mixer arithmetic written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay` | New on `claude2/okayscript-port-audio`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
+| oscore | The engine's small text helpers, safe file-name check, StringId hash and CSS colour reader written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_core\text_demo.okay` | New on `claude2/okayscript-port-core-1`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
+| oscore2 | The engine's JSON reader and writer, its tolerant float reader, its command-line parser and its countdown and cooldown timers written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_core\config_demo.okay`, then `timers_demo.okay` | New on `claude2/okayscript-port-core-2`, not merged or released; tested on Linux (Windows code through stand-ins; real Windows run pending); the comparison with the C++ cannot be run from a release |
+| oscore3 | The engine's save-file text, asset import settings and data assets written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_core\assets_demo.okay` | New on `claude2/okayscript-port-core-assets`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osdebug | Debugging compiled OkayScript: `okayscript debug` opens a program in a debugger; every Windows .exe gets a .pdb beside it | `Tools\okayscript.exe debug examples\okayscript_native\debug_me.okay` (needs WinDbg or Visual Studio) | New on `claude2/okayscript-debug`, not merged or released; tested on Linux (gdb, LLDB) and on GitHub's Windows runner with the console debugger cdb (a breakpoint by source line, the variables, the stack); the WinDbg and Visual Studio windows are unverified |
 | osinput | The engine's input glue (keys, mouse buttons, touch controls, use and lean keys, tap-or-hold) in OkayScript | `set OKAY_OKAYSCRIPT_INPUT=1`, then `OkayEngine.exe`; Console line `[input] input glue: OkayScript ...`; Play `examples\input\input_playground.okayscene` and `examples\fp_hand\fp_hand_test.okayscene`: everything as before | Same results as the C++ on random inputs (Linux, and the Windows code through our stand-ins); off by default (slower per call); nothing run on Windows |
@@ -127,7 +139,11 @@ release job or the installer build for this change.
 | osone6 | OkayScript: spawners, logic switches and Actions lists through `Okay.Spawners` and `Okay.Logic`; the old names (`spawner_start`, `logic_press`, `run_action` ...) still work | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-6`; tested headless (`script_vm_aliases`, `vs_registry_effect`), the editor steps are unverified |
 | osone7 | OkayScript: inventory leftovers, the selected hotbar item and the grid inventory through `Okay.Inventory`; the old names (`inv_add`, `inv_selected`, `grid_add` ...) still work | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-7`; tested headless (`script_vm_aliases`, `inventory_script`), the editor steps are unverified |
 | osone8 | OkayScript: walking agents, grid paths, grid costs and blocked cells through `Okay.Navigation`; the old names (`nav_move_to`, `grid_block` ...) still take a name first and answer 1 / 0 | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-8`; tested headless (`script_vm_aliases`), the editor steps are unverified |
+| osone9 | OkayScript: inventory slots, giving items, equipment and dropping through `Okay.Inventory`; the old names (`inv_has`, `inv_slot`, `equip`, `drop_item` ...) still answer 1 / 0 as before | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-9`; tested headless (`script_vm_aliases`, `inventory_script`), the editor steps are unverified |
+| osone10 | OkayScript: item info, crafting, pickups, loot and behavior trees through `Okay.Inventory` and the new `Okay.Behavior`; the old names (`item_def`, `craft`, `loot_roll`, `bt_set`, `bt_run` ...) still answer as before | A script on an object, in `Tools\OkayEngine.exe`; the shipped `examples\behavior_trees\GuardBrain.okaybt` | New on `claude2/okayscript-one-front-10`; tested headless (`script_vm_aliases`, `inventory_script`, `behavior_tree`), the editor steps are unverified |
 | osport-gameplay | The inventory rules and combat maths in OkayScript, beside the C++ (the engine still uses the C++); a comparison program runs both on the same inputs | Not in a release: GitHub's `okaycodegen-run` Windows job builds and runs `inventory_compare.exe` and `combat_compare.exe`; by hand from the source with MinGW (steps below); in the game, inventory and combat behave as before | New on `claude2/okayscript-port-gameplay`, not merged or released; compared on Linux and through the Windows stand-ins, real Windows unverified |
+| osscene | The engine's transform hierarchy (parents, children, local and world positions) and its object ids and component lists written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay` and `objects_demo.okay` | New on `claude2/okayscript-port-scene-1` and `-scene-2`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
+| osstream | The engine's world streaming grid, LOD level choice and texture mip budget written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_stream\stream_demo.okay` | New on `claude2/okayscript-port-stream`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
 | pausemenu-save | Pause Menu keeps its Restart button, Volume sliders, hint and restart scene after save and reopen (data-loss fix) | Add > Pause Menu, set Restart, save, reopen | Tested here (headless) |
@@ -805,6 +821,68 @@ Code: `editor/ProjectLayout.hpp` (the decisions), `DrawProject` in `editor/main.
 **Verified and not.** The decisions are tested headless (`test_project_layout`, run by `ctest -R project_layout`): the divider clamp and widths,
 which rows an open-in-place list shows, what every key does, and that old settings files load as two columns. `DrawProject` was only
 checked for syntax. Nothing was run in a real editor or on Windows, so every "you should see" line above is unverified. Not in One column: the Smart Filters list (use the type filter button).
+
+## 7pp. Project panel fixes (owner report: "doesn't display files properly, the UI is hard to navigate")
+
+**What was wrong.**
+* **Files disappeared when you clicked one.** The strip under the files (name, type, size, GUID, buttons) was always 168 pixels tall.
+  The default layout makes the Project dock about 220 pixels tall, so selecting a file left the file area two rows high (or none) and
+  cut the strip off at the bottom.
+* **The toolbar covered the path.** The buttons on the right (+, Import, type filter, view, ..., search) were always placed after the
+  folder path on the same row. In a narrow dock, or with a deep folder, they ran past the right edge and over the path.
+* **Back and Forward were "<" and ">" text and there was no Up button** (only Backspace or a menu).
+* **A slow double-click on a folder did nothing.** The editor counted two clicks as a double-click only within 0.3 seconds; Windows
+  allows 0.5 seconds by default (and you can set it longer in Windows' mouse settings).
+* **Windows: folders and files with accented or non-Latin names** (for example `Café`, `日本`) showed as garbled text or an empty
+  folder, and a project inside such a folder showed no files at all. The panel handed Windows' ANSI text to the asset database,
+  which reads UTF-8. A name the ANSI code page cannot hold could even stop the editor while the panel was drawn.
+
+**What changed.**
+* The strip shares the space: the file list keeps at least 110 pixels (or 60% of a very short dock) and the strip gets the rest and
+  scrolls when its lines do not fit.
+* The toolbar stays at the right end of the path's row when both fit, else it moves to a row of its own under the path. In a very
+  narrow dock the search box gets narrower first.
+* Arrow buttons for **Back**, **Forward** and **Up** (Up is greyed in Assets, the top folder; in All Models and the other smart views
+  it goes back to the folder view). A deep path keeps the folder you are in and puts the oldest folders behind a **...** button
+  (click it to go to the folder it hides; hover it for the whole path).
+* Paths go to the asset database as UTF-8, and folder names in the tree, the path and the strip are drawn as UTF-8.
+* In the folder tree, a click on a folder's arrow only opens or closes it; a click on its name shows it (an arrow click used to jump
+  into the folder as well).
+* A double-click now follows Windows' own double-click speed (Settings > Bluetooth & devices > Mouse > Additional mouse settings),
+  0.5 seconds by default, so a slow double-click on a folder tile opens it.
+* In the list view, hover a name that is cut off to see the whole name (the grid already did this).
+* An empty folder says so and how to fill it ("Right-click here (or press +) ... or drag files here"); a search or type filter that
+  finds nothing says how to clear it; while the project is first being read it says "Reading the project's files...".
+
+**Steps.**
+1. Start the editor from the launcher and open a project (any template). Keep the default layout (View > Layout > Default if you
+   changed it): the Project panel is at the bottom.
+2. Click a picture or a script in the Project panel. **You should see** the files still listed above the strip, and the strip under
+   them (scroll it with the mouse wheel if the dock is short). Before: the files shrank to a sliver.
+3. Make the Project panel narrow (drag the dock's edge, or View > Layout > Scripting, which puts it in the left column).
+   **You should see** the path on the top row and the + / Import / filter / view / ... / search buttons on the row under it, nothing
+   drawn over anything else.
+4. Open a folder a few levels deep (make folders A > B > C > D with right-click > Create > Folder). In a narrow panel the path shows
+   `Assets / ... / C / D`; click **...** to go up to the hidden folder. Use the **up arrow** button to go up one folder, and the left
+   and right arrows for Back and Forward.
+5. Click the small arrow in front of a folder in the tree on the left: it opens and closes, and the right side does not change. Click
+   the folder's name: the right side shows it. Make an empty folder and open it: the hint text explains how to add files. Switch to the
+   list view (toolbar button) and make the panel narrow: hovering a cut-off name shows it whole.
+5a. Double-click a folder tile slowly (about half a second between the clicks): the folder opens. Before, only a fast double-click
+   did.
+6. Windows: in File Explorer, make a folder `Café` inside the project's `Assets` folder and put a picture in it, and a folder `日本`
+   with a file in it. Wait two seconds (the panel looks at the disk every few seconds). **You should see** both folders with their
+   names written correctly in the tree and the grid, and their files inside. Click them: the path at the top shows the names correctly.
+7. Windows: right-click in the Project panel > Create > Scene and type the name `日本` (or `Café`), then Create. **You should see** a
+   new scene `日本.okayscene` in the folder, and the editor keeps running. Before, a name the Windows code page cannot hold stopped the
+   editor, and an accented name became a garbled scene name or script class. The same goes for Create > Script and Create > Prefab.
+
+**Verified and not.** The layout rules (`DetailsStripHeight`, `ToolbarFitsOnRow`, `BreadcrumbFirstShown` in `editor/ProjectLayout.hpp`)
+are tested headless (`ctest -R project_layout`), and the UTF-8 / ANSI path text (`ToNative`, `FromNative` in `editor/ProjectPaths.hpp`)
+in `ctest -R project_context_model`, and the names typed for a new scene or script (`Utf8Stem`, `Utf8FileName`), which CI now also runs on a real Windows machine (the `windows-export` job). The double-click time is tested in `ctest -R okayui_values`; reading Windows' own setting (`GetDoubleClickTime`) is only compiled, not run. `editor/main.cpp` was
+compiled (syntax check) on Linux only. The editor could not be run on the machine that made this change (it was too loaded to build
+the editor), so **nothing above was seen in a real window**, and nothing was run on Windows except that CI test. Favourites (the star list) also use UTF-8 now. Not changed yet:
+other editor windows that open a file by a non-Latin path on Windows (they still use the ANSI code page).
 
 ## 7r. The walk looks like a walk, Shift looks like a run
 
@@ -2097,6 +2175,176 @@ frame limiter was seen working (a 10 FPS cap gave 99.7 ms frames with a "Frame l
 The overlay window was drawn only with the profiler data path (not looked at on screen), no scene viewport was exercised, and
 nothing was run on Windows or a real GPU, so the Direct3D 11 numbers are unverified until you send the report.
 
+## Editor UI, batch 1: the editor at 125% and 150%
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`). Everything here is about the same at 100%. It shows at a bigger UI
+scale: a Windows display set to 125% or 150%, or Edit > Appearance > UI scale.
+
+**Try it** (editor, `Tools\OkayEngine.exe`):
+
+1. Set the UI scale to 150%: **Edit > Appearance**, drag **UI scale** to **1.50x** and let go (or set Windows' display scale to 150%
+   and restart the editor). Then **View > Layout > Reset Layout** (also in the Layout drop-down at the top right).
+2. **Console at the bottom:** the bottom row is taller than before. Under the Console's search and tool rows you see a few log lines.
+   (At 150% in a 1280 x 800 window there used to be none.)
+3. **Hierarchy:** open `examples\physics\physics_playground.okayscene`. Look at the right end of the rows. The eye, the padlock (hover
+   a row to see it), the letters (S, L, R, C ...) and the red or amber problem dot are as big as the names, not small. Clicking the eye
+   hides the object, and clicking the padlock's spot locks it, at the new size. A 3D object with a collider now shows the **C**
+   letter (it only showed for 2D colliders before).
+4. **Inspector:** select any object. At the top, **Lock Inspector** and **Technical names** both show their full text: side by side
+   when the panel is wide enough, else one under the other. (At 150% the second one used to read "Show technic...".)
+5. **+ Add Part** (at the bottom of the Inspector): the browser is bigger at 150%. The group names on the left ("Items, Stats &
+   Quests") are not cut, and the numbers beside them are right-aligned.
+6. Set the UI scale back to 100%: everything looks as it did before this change.
+
+**Checked:** `editor_layout` (551 checks) covers the sizes of the Hierarchy marks at 100%, 125%, 150% and 200% (each stays in its own
+click zone) and the Default layout's bottom row. The drawing code was compile-checked, not run. **Not checked:** the running editor
+(not built on this machine) and Windows.
+
+## Editor UI, batch 2: the UI scale slider grows everything
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 11). The editor has two scales: the Windows display's (125%, 150%)
+and the **UI scale** slider in **Edit > Appearance**. The slider grew the text but some parts drawn by hand only followed the
+display's scale, so they stayed small. Now they follow both.
+
+**Try it** (editor, `Tools\OkayEngine.exe`, on a display at 100%):
+
+1. Open any scene. Look at the small icons in the panel tabs (Hierarchy, Inspector, Console ...) and the gaps between the
+   Inspector's fields.
+2. **Edit > Appearance**, drag **UI scale** to **1.50x** and let go.
+3. The tab icons grow with the tab titles and keep their space before the title (before, they stayed 12 pixels and the title
+   crowded them). The Inspector's rows and gaps grow with the text.
+4. **View > Layout > Side Tabs > Left Edge**: the strip of tabs down the left edge is wider at 1.50x, so its icons and names fit.
+   Set it back to **Off** after.
+5. Press **Ctrl+Tab**: the panel switcher has more room around its list. **View > Layout > Save Layout...**: the name box is wider.
+6. Set **UI scale** back to **1.00x**: everything is as it was before this change.
+
+**Checked:** the changed files compile (`editor/main.cpp`, `editor/OkayPanels.cpp`). With the slider at 1.00x the sizes are the same
+numbers as before. **Not checked:** the running editor (not built on this machine) and Windows.
+
+## Editor UI, batch 3: tabs, empty panels and bigger UI scales
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, items 9, 10, 7, 12 and part of 6). Most of it shows at a bigger UI
+scale: a Windows display set to 125% or 150%, or **Edit > Appearance > UI scale**. At 1.00x on a 100% display the sizes are the
+same as before, except the empty panels' new look.
+
+**Try it** (editor, `Tools\OkayEngine.exe`, any project):
+
+1. **Tabs that show their icon only.** Set **Edit > Appearance > UI scale** to **1.50x**. Make the bottom row narrow: drag the
+   splitter between the Console / Problems / Project group and its neighbour until the tabs no longer fit.
+   - Before: every title was cut ("Consol...", "Pr...").
+   - Now: the tab with the longest title shows only its icon first; the others keep their whole titles. Narrower still, more tabs
+     go to icons. No tab shows "..." any more. Hover an icon-only tab: its full name shows in a tooltip. Click it: it opens as before.
+   - The tabs do not move when you click one (the chosen tab follows the same rule as the others).
+2. **One look for empty panels.** With an empty scene, the Hierarchy shows "Empty scene" in the middle with a hint under it, as
+   before. Now the same look is used in:
+   - **Hierarchy** search with no match ("No objects match ..."),
+   - **Scene Manager** with no scenes, or a filter with no match,
+   - **Asset Manager** with nothing downloaded, or a search with no match,
+   - **Behavior Tree > Problems** with none,
+   - **Timeline** with no tracks (left list),
+   - **Dialogue > Quests** with no quests, and a **Story State**'s variables when there are none.
+   Each is a soft title, a centred hint wrapped to the panel's width, and in the Inspector's "Locked object is gone" the
+   **Unlock Inspector** button under it.
+3. **Collider Layer.** Add a **Box Collider 2D**. Its **Layer** dropdown is as wide as the longest layer name (never narrower than
+   before), and grows at 1.50x instead of cutting the name.
+4. **Build Settings at 1.50x.** **File > Build Settings**. The window, the page list on the left, the fields and the summary box
+   grow with the text: "Automatic (best for the computer)" (Graphics), "22050 Hz (smaller, duller)" (Audio & Input) and "At the
+   next scene load" (Game > Apply updates) are no longer cut. On a small screen the window stays inside the editor's window.
+5. **Timeline at 1.50x.** **View > Timeline**: the rows are taller than the text (they were 26 pixels at every scale), and the
+   track list and the right column are wider.
+6. **Dialogue, Behavior Tree, Scene Manager, Navigation, Localization at 1.50x.** Their fields (condition and value boxes, the
+   filter boxes, the name and value boxes of a Story State) grow with the text, and the Dialogue's value columns move right so a
+   longer name no longer runs into its box.
+7. Set **UI scale** back to **1.00x**: the sizes are as they were before this change.
+
+**Checked:** `editor_layout` (the tab fitting, the empty-state line breaks and placement, and the scaled sizes; run on the branch).
+The changed files compile with the editor's flags (`-fsyntax-only`). **Not checked:** the running editor (not built on this machine:
+it was too loaded), screenshots, and Windows.
+
+## Editor UI, batch 4: fixed widths follow the UI scale
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 6 and item 12a). Many boxes, dropdowns and buttons in the editor
+had a fixed width in pixels. The text grows with **Edit > Appearance > UI scale**, but those widths did not, so at 125% and 150%
+the text inside them was cut. Now they grow by the same amount. At **1.00x** on a 100% display every size is the same as before.
+
+**Try it** (editor, `Tools\OkayEngine.exe`, any project). First set **Edit > Appearance > UI scale** to **1.50x**.
+
+1. **Dialogs.** Each of these opens wider, and its buttons and boxes are wider, so no label or button text is cut:
+   - **File > New Project...** (the form, **Create project**, **Cancel**),
+   - **Help > About OkaySpace** (**Close**, **Copy version info**),
+   - **Edit > Project Settings...** (**Save**, **Use in Build**),
+   - change something in a scene, then open another scene: the **Save / Don't Save / Cancel** question,
+   - **File > Project Upgrade...**: in the backups list, each row's **Open folder**, **Restore...** and **Delete...** buttons
+     and the name beside them (the name is shortened to leave room for the wider buttons).
+2. **Panels and tools.** Their dropdowns, number boxes and buttons grow with the text:
+   - **View > Simulator** (the device, orientation and setting fields; the orientation choices and setting labels sit further
+     right, so they no longer run into each other),
+   - **View > Editors & Tools > UI Gallery** (the filter and size fields, and the kind name on each card),
+   - **View > Editors & Tools > Items, Loot & Recipes** (the fields, and **Delete** / **Cancel** in "Delete this?"),
+   - **View > Editors & Tools > Localization** (**Add**, **Rename**, **Import** and the text column of a key's row),
+   - **View > Editors & Tools > Navigation** (**Add Nav Mesh Surface**, **Bake**, **Clear**),
+   - **View > Panels > Scene Manager**: the **Rename**, **Delete** and **Create** questions (right-click a scene),
+   - **View > Editors & Tools > Modeling**, the **Guided** page (its fields and **Create**), and the Easy page's pick buttons.
+   - **Inspector**: add a **Character Controller** (or a player from **GameObject > Player**) and look at its fields
+     (Max Jumps, Stance Pad Button, Toggle Pad Button, Hold For Prone), a **Rigidbody**'s mass and density boxes, and a UI
+     **Image** or a sprite part: their number boxes and dropdowns grow with the text, and the labels "Texture", "Prefab",
+     "Icon", "Image", "Background image" and "Logo" keep a wider column so the picker beside them does not cover the label.
+   - **View > Editors & Tools > Modeling**, the **Guided** page (its fields and **Create**), and the Easy page's pick buttons.
+   - **Inspector**: select objects with different parts (a Sprite Renderer, an Image, a Light, a Rigidbody, a Camera ...). The
+     dropdowns and number boxes that had a fixed width (blend mode, layer, sort order, the small X / Y boxes) grow with the text,
+     and the labels "Texture", "Prefab", "Icon", "Image", "Background image" and "Logo" keep a wider column, so the picker beside
+     them no longer covers a long label.
+   - **View > Editors & Tools > Modeling**: every page's fields (tool settings, sizes, counts) grow with the text.
+   - **View > Editors & Tools > Animation** and a character's animation part in the Inspector: the clip, speed and blend fields.
+   - an object's **actions** in the Inspector (the action dropdown, the X / Y / Z boxes, tag, clip and key pickers).
+   - **Scene view** with **View > UI Editing Mode** on: the screen dropdown and the custom W / H boxes grow, and the toolbar still
+     wraps onto a second line instead of running off a narrow view.
+   - **View > Editors & Tools > Sprite Editor** and the **Game** view's toolbar fields.
+3. **Animator.** **View > Editors & Tools > Animator (state graph)**, open any controller with states. At 1.50x each state box shows its name, and the clip line
+   under it no longer touches or overlaps the name. The boxes are the same size and in the same places as before, so a saved
+   graph looks laid out the same.
+4. Set **UI scale** back to **1.00x**: every size is as it was before.
+
+**Checked:** `editor_layout` (629 checks, 0 failures, including the new Animator rule); every changed file compiles with the
+editor's flags (`g++ -fsyntax-only`). **Not checked:** the running editor (not built on this machine: it was too loaded),
+screenshots, and Windows.
+
+## Editor UI, round 5: room to breathe, one calm surface
+
+Owner request (2026-12-06): the editor felt cramped and boxy; "everything should blend in and be seamless", then "remove compact and
+comfortable". There is now **one** look, roomier than before, at every UI scale. The colours are the same; the spacing, the edges and
+the headers changed. The **Density** row is no longer in the editor's **Edit > Appearance** (an old saved value is ignored; the
+launcher's own Settings page still has it).
+
+**Try it** (editor, `Tools\OkayEngine.exe`, any project). Make a cube (**GameObject > 3D Object > Cube**) and select it; if it has
+no **Collision Box**, add one with **Add Part**, so the Inspector shows a few parts. Then **View > Layout > Reset Layout**.
+
+1. **Tab strips** (Hierarchy, Scene / Game, Inspector, Console / Project): the strip is taller (40 px at 100%), each tab has more
+   room round its icon and name (a narrower close box keeps four whole names in the bottom strip at 100%; when a strip is short of room the gaps and the room after each name go first, before any name is dropped to its icon; the chosen tab always keeps its name), and there is a small gap between tabs. The chosen tab is the panel's own colour and runs straight into
+   the panel under it: no line under the strip and no outline round any panel.
+2. **Between panels:** a soft dark groove instead of a bright line. Hover it: it lights up in the accent colour, and dragging it still
+   resizes the panels.
+3. **Inspector, top:** the object's name, Tag, Layer, Static, Lock and **Save as Prefab** sit on the panel itself, with no box round them.
+4. **Inspector, parts:** **Position, Rotation & Size**, **3D Look** and **Collision Box** are quiet rows (arrow, on/off box, icon, name,
+   "..." menu), with no purple bar behind them and one faint line between two parts. Rows are taller (34 px at 100%) with 10 px between
+   them; the labels sit in one column on the left (never wider than 170 px) and the boxes fill the rest. The X / Y / Z boxes and the
+   colour boxes have a clear gap between them.
+5. **Reset row:** **Reset Pos**, **Reset Rot** and **Reset Scale** are three equal buttons on one row, with the **Uniform** box at
+   its right end.
+6. **Add Part** is a full-width button with space above it; **Delete GameObject** further down is soft red text with no red box (it
+   still asks first). **Advanced (all settings)** rows are in the dimmer text colour.
+7. **Hierarchy:** rows are taller (32 px at 100%) and sit close together; the selected row is a soft tint with a thin accent mark,
+   not a hard purple bar. When the panel is narrow (for example 150% in a small window) the eye column is hidden so names keep their
+   room (a locked object still shows its padlock; right-click an object for Hide and Lock), and a search box too narrow for its
+   "Search" hint shows only the magnifier (hover it for the hint).
+8. **Scene toolbar:** flat buttons in soft groups (**3D / UI**, then **Move Rotate Scale IK**, then **Global Snap**, then **Frame**); the
+   chosen tool is a soft accent tint. Hover a button for its name, as before.
+9. **Edit > Appearance > UI scale 1.50x:** all of this grows with the text (strips, rows, gaps, the label column). Back to 1.00x for
+   the normal size. **Edit > Appearance** has no Density row any more.
+
+**Checked:** `editor_layout`, `okayui_dock` (new: tab gap, strip inset, seamless look) and `okayui_widgets` (new: a frame-tall tree row);
+before / after screenshots of the editor on Linux (Xvfb, OpenGL on Mesa) at 100% and 150%. **Not checked:** Windows, a real GPU.
+
 ## fast1. Fast release: one dispatch, no version-bump PR
 
 **What it is.** A release without the version-bump PR and its extra hour of CI. One click on "Fast release" works out the next version,
@@ -2176,6 +2424,33 @@ second (faster at higher frame rates), because the fade was multiplied again on 
 Test: `ctest -R fix_140_141_142_131` (runs each repro headless: fade at 30, 60 and 144 fps; rename with a real
 EditorState and files on disk; the quit prompt's state machine; the input field with a real Input feed).
 Not verified on Windows; the editor GUI steps above were not run here (the editor files were only syntax-checked).
+
+## + Add Part adds the part you click (bug fix)
+
+**What was wrong** (owner, 2026-12-06: "add part doesnt work"): the **+ Add Part** list opened, but clicking a part did nothing.
+The editor asked for a 680-pixel-wide list window. Our UI toolkit (OkayUI) ignored that size for this kind of pop-up, so the window
+was only as wide as its title and search box. The list of parts sits to the right of the groups, so it got no width at all. The rows
+were drawn, but no click could land on them. Two more problems were in the same place. The search box did not get the keys when the
+list opened, so typing did nothing until you clicked in it. Rows scrolled out of view inside a pop-up list could still catch a click
+meant for something drawn over them.
+
+**Try it** (editor, `Tools\OkayEngine.exe`):
+
+1. Open any scene, or **File > New Scene**, and select an object in the **Hierarchy** (for example a cube).
+2. In the **Inspector**, click **+ Add Part** at the bottom. The Part browser opens **in the middle of the window, about 680 pixels
+   wide**. Groups are on the left and that group's parts on the right.
+3. Click **Physics** on the left, then click **Physics Body** on the right. The browser closes, and a **Physics Body** section is now
+   in the Inspector.
+4. Select another object and click **+ Add Part** again. Without clicking anywhere, type `rigid` and press **Enter**. The first
+   match is added (Physics Body, or the 2D one if the object is 2D), and the browser closes.
+5. The same browser opens from the Hierarchy: right-click an object > **Add Component...**. Clicking a row adds the part there too.
+6. Optional, a list inside a pop-up: in a project with many folders, right-click a file in the **Project** panel > **Move to...**.
+   Scroll the folder list down, then click the grey line "Pick a folder..." just above the list. **No folder is picked** (the line
+   under the list still says "No folder picked yet."). Before the fix, a folder scrolled out of view under that line could be picked.
+
+**Checked:** the test `okayui_port_addpart` (a headless copy of the browser drawn through the same UI code as the editor, with the
+editor's settings) clicks a row, a group, types a search with Enter, and clicks above a scrolled list in a pop-up and in a modal.
+Before the fix 9 of its checks failed; now all 28 pass. **Not checked:** the real editor on Windows (not opened there).
 
 ## hw. Hardware detection: what this PC is, and the quality profile that fits
 
@@ -2323,6 +2598,46 @@ or a Channel is never copied") and design note 22.1 (`docs/scripting/okayscript_
 **Status.** Run on Linux: the compiler's whole test set on linux-x64, linux-arm64 (our simulator) and windows-x64
 (through our stand-ins of the Windows calls), and the shipped example through `tests/shipped_examples.sh`. Not run on
 a real Windows PC (unverified).
+
+## okayscript-lang-gaps-2. OkayScript: five language gaps closed (branch `claude2/okayscript-lang-gaps-2`, not merged or released yet)
+
+Compiled OkayScript programs (`okayscript run` and `okayscript build`) gain five things the engine ports needed
+(design note 82 in `docs/scripting/okayscript_systems_design.md`). Game scripts in the editor are not changed.
+
+1. **A loop up to another module's constant.** `for i in 0..fx.LINES {` used to fail: the compiler read
+   `fx.LINES { ... }` as a struct literal. Now, in the head of `for i in a..b`, a `{` starts the loop's body. A struct
+   literal there goes in parentheses, `for i in 0..(Span { n = 4 }).n {`, and the error says so when they are missing.
+2. **`~x`** turns every bit of a whole number around, in its own type (`~` of the `unsigned char` 15 is 240).
+3. **Constant arrays**: `const int[] kTable = [3, 1, 4]` at the top of a file. Read them like any array; changing one
+   is an error (OS2022) that says to copy it first.
+4. **`math.RoundEven(x)`** rounds halves to the even whole number (0.5 to 0, 1.5 and 2.5 to 2), the IEEE 754 rule and
+   C's `nearbyint`. `math.Round` still rounds halves away from zero.
+5. **`math.MinOrFirst(a, b)` and `math.MaxOrFirst(a, b)`** give exactly C++'s `std::min`/`std::max`: the first argument
+   when neither is smaller (a NaN, or 0.0 and -0.0). `math.Min`/`math.Max` are unchanged.
+
+**Steps (Windows, release or test build from the first release after this is merged; the program ships in the
+`examples` folder).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_native\language_gaps.okay`.
+
+**What you should see.** Exactly the 15 lines of `examples\okayscript_native\language_gaps.expected.txt`: `red`,
+`green`, `blue` (the loop up to `Color.Count`), then `6`, `5`, `3` (7 with each mask's bit cleared by `& ~m`), `240`
+(`~` of 15), then `0.0`, `2.0`, `2.0`, `-2.0` (RoundEven of 0.5, 1.5, 2.5, -2.5) and `3.0` (Round of 2.5), then `nan`
+(MinOrFirst(NaN, 1)), `1.0` (MinOrFirst(1, NaN)) and `1.0` (Min(NaN, 1)).
+
+**To see the new checks**, write a file `bad.okay` with the two lines `const int[] kTable = [1, 2, 3]` and
+`kTable[0] = 9`, then run `Tools\okayscript.exe check bad.okay`: error OS2022, "`kTable` is a constant array: its items
+cannot be changed (copy it into a variable to change the copy: `var t = kTable`)". A line `print(~1.5)` gives OS2012,
+"`~` needs a whole number, found double".
+
+**What was verified.** On Linux: the example on linux-x64 and as Windows code through our kernel32 stand-ins (debug and
+`--release`); the compiler's test programs on all three targets (linux-arm64 in our simulator); `math.RoundEven`,
+`MinOrFirst` and `MaxOrFirst` against the C library (`nearbyint`, `std::min`, `std::max`) on 1,000,000 inputs each,
+bit for bit. Running `okayscript.exe` on a real Windows PC is unverified.
+
+Guides: [Language Reference](../wiki/okayscript/Language-Reference.md#operators-and-precedence),
+[Data Types and Variables](../wiki/okayscript/Data-Types-and-Variables.md#constant-arrays),
+[Standard Library Reference](../wiki/okayscript/Standard-Library-Reference.md) (okay.math).
 
 ## OkayScript: object references, Rigidbody calls and Find (bug fixes, branch `claude2/okayscript-object-refs`, not merged or released yet)
 
@@ -2635,6 +2950,173 @@ Verified: all of the above on Linux (steps 1 to 3 run by hand with the compiler 
 through our stand-ins of the Windows calls (the echo test 1000 times on each). Unverified: a real Windows PC (`WSAPoll`,
 non-blocking sockets, `CreateProcessW` pipes, `TerminateProcess`), real ARM64 hardware, and that the release copies
 the two new example files (`examples/okayscript_async` is in `EXAMPLE_DIRS` of `scripts/build-windows-dist.sh`).
+
+## osaudio. OkayScript audio ports (comparative, not switched on)
+
+**What it is.** Three pieces of the engine's sound code were written again in OkayScript, beside the C++: the WAV file
+reader (every kind of WAV the engine reads: 1 to 32-bit PCM, float, A-law, mu-law and the two ADPCM kinds, with the
+same error messages), the 3D sound effects (the room reverb that Reverb volumes use, the Doppler pitch change, the
+distance muffling and the "behind a wall" sound) and the mixer's arithmetic (how loud a sound is at a distance, left
+and right pan, playing a sound at another speed, the low-pass filter, the music dip under voices, the master volume).
+The engine still runs the C++ copies. Test programs run both copies on the same inputs and show they give the same
+sound, bit for bit. Tracker row: "Audio" in `docs/status/okayscript_migration.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay`.
+   It compiles the demo (with the three port files the release puts beside it) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_audio\audio_demo.out`. The first lines read a tiny
+WAV file the demo builds in memory: `WAV: result 0 (0 is success), 1 channel, 8000 Hz, 16 bit, 8 samples`, the samples
+` 0.0000 0.5000 1.0000 0.5000 0.0000 -0.5000 -1.0000 -0.2500`, and back to 16 bit
+` 0 16384 32767 16384 0 -16384 -32768 -8192`. The same file cut short is refused:
+`Cut file: result 4 (fmt chunk too short)`. Then the Hall reverb: `decay 3.92 s`, its eight delay lines
+`1061 1163 1277 1381 1511 1657 1801 1973` and its loudest echo `0.01286 at sample 1575`. Then
+`Doppler, source coming at 30 m/s: pitch x1.0958`, the muffling cutoffs `21651 15451 1500 Hz`,
+`Behind a wall: volume 0.40, cutoff 900 Hz`, the fades at 10 m `linear 0.6250, inverse 0.1000, logarithmic 0.2847`,
+`Pan 0.5 right: left 0.50, right 1.00`, `Group "MUSIC" is number 1 (Music)`, and last the 8 samples played at half
+speed, each new step halfway between two samples: ` 0.0000 0.2500 0.5000 0.7500 1.0000 0.7500 ...`, then
+`still playing: true, at frame 6.0`.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so it is not something a release can
+run. It runs in GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", the interop programs
+`spatial_fx_compare.exe`, `wav_compare.exe` and `mixer_math_compare.exe`); every line must end in `0 differ` and the
+last line must say `identical`. On Linux: `bash okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="spatial_fx_compare wav_compare mixer_math_compare" bash okayscript/native/tests/run_interop.sh $PWD/okayscript/native/build/okayscript`.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
+Windows calls) and the three comparisons (30,000 WAV files, 1.45 million reverb samples, 20 million mixed samples and
+hundreds of thousands of single calls: 0 differences), as Linux objects, as a shared library and as Windows code
+through the stand-ins. Unverified: a real Windows run of the demo and of the comparison programs (they were linked for
+Windows with MinGW and checked here but not run), and the release packaging step that copies the three port files
+beside the demo (not run end to end).
+
+## oscore. OkayScript ports of Core text helpers and the CSS colour reader (comparative, not switched on)
+
+**What it is.** The first pieces of the engine's "Core" written again in OkayScript, beside the C++: the small text
+helpers (lower and upper case, trimming, splitting, `key=value` settings lines, escaping text for XML), the check
+that a save-file or asset name is safe on every system (no `..`, no drive letters, no `CON` or `NUL`), the StringId
+hash the engine uses for names, and the CSS colour reader the in-game browser and the SVG reader use (`#f80`,
+`rgb(...)`, `hsl(...)`, `rebeccapurple`). The engine still runs the C++ copies. A test program runs both copies on the
+same inputs, including the repository's own files, and shows they give the same answers. Tracker row: "Core" in
+`docs/status/okayscript_migration.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_core\text_demo.okay`.
+   It compiles the demo (with the two port files the release puts in `examples\okayscript_core\engine\core`) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_core\text_demo.out`: three settings
+(`setting 'volume ' -> ' 0.8' (trimmed: 6 and 3 bytes)`, then `name` and `fullscreen`; the comment line is skipped),
+the pieces `red`, `green`, `blue`, the XML line `&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&apos;s&lt;/a&gt;`, six
+file names with their verdicts (`slot1.sav: ok`, `../secret.sav: contains '..'`, `CON.txt: a reserved device name`,
+`saves/slot 2.sav: ok`, `c:boot.sav: contains ':'`, `dots.: a part ends in a dot or a space`),
+`StringId of 'PlayerSpawn': #d47391899405cdef`, and seven colours: `#f80` is `255 136 0 255`, `#11223344` is
+`17 34 51 68`, `rgb(255 128 0 / 50%)` is `255 128 0 128`, `hsl(120, 100%, 25%)` is `0 128 0 255`, `RebeccaPurple` is
+`102 51 153 255`, `transparent` is `0 0 0 0`, and `rgb(1, 2)` is `not a colour`.
+
+**The C++ fix in this change.** A colour with a NUL byte inside a number (`rgb(10<NUL>px, 0, 0)`) used to be read as
+`rgb(10, 0, 0)`; now it is not a colour. Nothing a person types can contain a NUL, so this is not visible in the
+editor; `tests/test_css_color.cpp` checks it.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. On Linux:
+`okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="text_util_compare css_color_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+Every line must end in `0 differ` and the last line must say `identical`. With `OKAY_INTEROP_TIMING=1` it also prints
+how long both take (and the number of repository inputs) to standard error. In GitHub's `okaycodegen-run` workflow the
+"Windows" job runs the same programs on a real Windows machine.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
+Windows calls) and both comparisons on linux-x64, as a shared library and as Windows code through the stand-ins
+(about 120,000 generated text inputs, 175,000 repository inputs, 400,000 colours: 0 differences). Unverified: a real
+Windows run of the demo and of the comparison programs. Not done: the engine does not use these copies.
+
+## oscore2. OkayScript ports of the JSON reader and writer, tolerant floats, the command line and the timers (comparative, not switched on)
+
+**What it is.** More of the engine's "Core" written again in OkayScript, beside the C++: the JSON reader and writer
+the engine uses for settings and data files, the forgiving float reader (it also accepts `nan` and `inf`), and the
+command-line parser the player and tools use (`--windowed`, `--width 1280`, `--cvar NAME=VALUE`, the usage text). The
+engine still runs the C++ copies. Test programs run both copies on the same inputs, including every JSON file in the
+repository, and show they give the same answers. Tracker row: "Core" in `docs/status/okayscript_migration.md`;
+design notes 87 and 88 in `docs/scripting/okayscript_systems_design.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_core\config_demo.okay`.
+   It compiles the demo (with the port files the release puts in `examples\okayscript_core\engine\core`) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_core\config_demo.out`: `read 5 keys; size has 2
+numbers`, then the settings written back indented (`"name": "Okay é"`, `"volume": 0.8`, `"size"` with `1280` and
+`720`, `"big": 1e+21`, `"tiny": 5e-324`); four broken documents with their messages (`leading zero at byte 7`,
+`bad number at byte 6`, `lone high surrogate at byte 7`, `expected ':' at byte 5`); six floats (`' 1.5 ' -> 1.5`,
+`'-inf' -> -inf`, `'NaN(1)' -> nan`, `'1e' -> not one number`, `'3.4e39' -> not one number`, `'0.1' -> 0.1`); the
+line `windowed true, width 1280, cvars 2, scene level1.okayscene`; and the usage text starting
+`Usage: OkaySpacePlayer [options]`.
+
+3. Run `Tools\okayscript.exe run examples\okayscript_core\timers_demo.okay` (the countdown and cooldown timers a game
+   polls each frame).
+
+**What you should see.** Exactly `examples\okayscript_core\timers_demo.out`: `fuse: went off on frame 180` (a
+3-second fuse at 60 frames a second, once), the jump buffer lines (`jumps true; again false`, then `jumps false`),
+`held fire at 30 fps for 10 s: 40 shots` and the same 40 at 60 and 144 fps, `a day-long countdown after one hour of
+frames: 82800 s left`, `a countdown of -5 s: duration 0.0, goes off on the next tick: true`, and
+`saved and loaded: remaining 1.5, paused true, running false`.
+
+**The C++ fix in this change.** A number option with a NUL byte inside (`--width 5<NUL>x`) used to be read as `5`;
+now it is refused. Nothing typed at a prompt can contain a NUL, so this is not visible by hand;
+`tests/test_command_line_strict.cpp` checks it.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. On Linux:
+`okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="json_compare tolerant_numbers_compare command_line_compare countdown_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+Every line must end in `0 differ` and the last line must say `identical`. In GitHub's `okaycodegen-run` workflow the
+"Windows" job runs the same programs on a real Windows machine.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins) and the
+four comparisons (about 1.1 million inputs: 0 differences). Unverified until the CI run is read: a real Windows and
+a real linux-arm64 run. Not done: the engine does not use these copies.
+
+## oscore3. OkayScript save-file text, import settings and data asset ports (comparative, not switched on)
+
+**What it is.** Two pieces of the engine's Core were written again in OkayScript, beside the C++: the text inside a
+save file (how values are written, the `okaysave 3` checksum that catches edited or damaged files, the older save
+formats that still load, and the message the game shows for each kind of damage), and the import settings kept in an
+asset's `.okaymeta` file (which kind an asset is by its file name, reading the stored settings, upgrading old layouts,
+bad values falling back to the default), and data assets (the `.okaydata` files that hold item, enemy and level
+definitions: their text, and reading numbers and flags from their fields). The engine still runs the C++ copies. A test program runs both copies on the
+same inputs and shows they give the same answers. Tracker row: "Core: assets and saves" in
+`docs/status/okayscript_migration.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_core\assets_demo.okay`.
+   It compiles the demo (with the port files the release puts in `examples\okayscript_core\engine\core`) and
+   runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_core\assets_demo.out`: the save file's text
+(`okaysave 3`, five lines `coins=i:1250`, `health=f:0.75`, `player.name=s:Ada`, `spawn=v:1.5,0,-3.25`,
+`tutorial.done=b:1`, then `#end` and `#sum ac6ce4d2ed455813`), then `Read back: ok, coins 1250, name Ada`,
+`Edited by hand: refused, the file doesn't match its checksum (damaged or edited)`, `Old format 1: ok, level 3`, then
+`Art/Hero.PNG is a texture, Music\theme.ogg is audio, notes.md is other`, then three settings lines: a v1 texture
+block upgraded (`texture v2 srgb=0 filter=point ... maxSize=16384 mipmaps=0` with the note
+`texture settings migrated from v1 to v2`), a model block with a bad value (note
+`model: bad value 'smooth' for 'normals', using the default`; the unknown key `lod.count=3` is kept), and an audio
+block from a newer layout (`audio v3 ...` with the note
+`audio settings were written by a newer layout (v3, this build reads v2)`). Last, a data asset's file text
+(`# okaydata 2`, then `name = Goblin`, `hp = 30`, `speed = 3.5 m/s`, `note = \stwo\nlines\s`) and
+`Read back: 4 fields, hp 30, speed as a number 3.5, strictly a number: no`.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so it is not something a release can
+run. On Linux: `okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="save_text_compare import_settings_compare data_asset_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+Every line must end in `0 differ` and the last line must say `identical`. The C++ reads numbers with GCC's library,
+which the port follows, so these two run on Linux (x86-64 and the ARM64 job of `okaycodegen-run`) and as Windows code
+through our stand-ins, not in the real Windows job.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins, in the
+release's folder layout) and the two comparisons (147,000 save-text cases and 100,029 import-settings cases: 0
+differences), and the data assets (70,000 cases: 0 differences). Unverified: a real Windows run of the demo, the ARM64 run of the comparisons (in CI), and the release
+packaging step that copies the port files (not run end to end).
 
 ## oscript. One table of engine functions for OkayScript and C#
 
@@ -2980,12 +3462,85 @@ Verified here: the headless test `script_vm_aliases` (suite "navigation names": 
 leading name, their 1 / 0 answers, and the new names side by side). Not verified: the editor steps above (no editor
 window is opened in these sessions), in particular whether the capsule walks without a baked navmesh.
 
+## osone9. OkayScript: inventory slots and equipment through Okay.Inventory
+
+What changed: eleven more inventory functions are shared engine API entries, so OkayScript and the visual-script
+nodes use the same code: `Okay.Inventory.has`, `slot`, `set_slot`, `capacity`, `select_slot`, `move_stack`, `give`,
+`equip`, `unequip`, `equipped` and `drop`. The old OkayScript names (`inv_has`, `inv_remove`, `inv_count`,
+`inv_clear`, `inv_slot`, `inv_set_slot`, `inv_capacity`, `inv_select`, `inv_move`, `inv_transfer`, `equip`,
+`unequip`, `equipped`, `drop_item`) run the same code, take the same arguments and still answer 1 or 0 for yes / no.
+New: a missing Inventory, Equipment or Inventory UI, or an unknown equipment slot name, now writes one warning to the
+Console (the answer stays what it was).
+
+Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene with a floor.
+
+1. **GameObject > 3D Object > Capsule**, name it `Hero`. **Add Component > Inventory**, **Add Component > Inventory
+   UI** and **Add Component > Equipment**.
+2. Make a cube named `Chest` with **Add Component > Inventory**.
+3. On `Hero`, **Add Component > Script**, choose OkayScript, and type:
+   ```
+   function on_start() {
+     inv_add("stone", 5);
+     print(inv_has("stone", 5));
+     print(Okay.Inventory.has("stone", 6));
+     print(inv_transfer("Chest", "stone", 2));
+     print(Okay.Inventory.slot(0));
+     print(Okay.Inventory.drop("stone", 1));
+   }
+   ```
+   Press **Play**. The Console should show `1`, `false` (or `0`), `2` (two stones moved to the chest), the first slot
+   as `["stone", 2]`, and `1`; one stone lies on the ground in front of the capsule.
+4. Add `print(equip("Head", "stone"));` and press **Play** again. It prints `0` (a stone does not fit the Head slot).
+   Change it to `equip("Hat", "stone")`: it prints `0` and the Console warns that there is no equipment slot called
+   'Hat'.
+
+Verified here: the headless tests `script_vm_aliases` (suite "inventory slots and equipment": old and new names side
+by side) and `inventory_script` (every old name with its exact answers). Not verified: the editor steps above (no
+editor window is opened in these sessions), and exactly how the Console prints a list and a yes.
+
+## osone10. OkayScript: item info, crafting, loot and behavior trees through Okay.Inventory and Okay.Behavior
+
+**What it is.** Seven more functions are shared engine API entries, so OkayScript and the visual-script nodes use the
+same code: `Okay.Inventory.item_info`, `spawn_pickup` and `roll_loot`, and a new area `Okay.Behavior` with
+`set_value`, `value`, `run` and `stop` (the Behavior Tree Runner and its blackboard). The old OkayScript names
+`item_def`, `craft`, `can_craft`, `spawn_pickup`, `loot_roll`, `bt_set`, `bt_get`, `bt_run` and `bt_stop` run the same
+code, take the same arguments and still answer 1 or 0 for yes / no. New: a missing Crafting or Behavior Tree Runner,
+or a tree file that does not load, writes one warning to the Console (the answer stays 0).
+
+**Steps.** In the editor, `Tools\OkayEngine.exe`, open any 3D scene with a floor.
+1. **GameObject > 3D Object > Capsule**, name it `Hero`. **Add Component > Inventory** and **Add Component >
+   Behavior Tree Runner**.
+2. Copy `examples\behavior_trees\GuardBrain.okaybt` from the release folder into the project's `Assets` folder.
+3. On `Hero`, **Add Component > Script**, choose OkayScript, and type:
+   ```
+   function on_start() {
+     print(bt_set("hp", 7));
+     print(bt_get("hp"));
+     print(Okay.Behavior.value("hp"));
+     print(spawn_pickup("stone", 2, 2, 0, 0));
+     print(craft("plank"));
+     print(bt_run("Assets/GuardBrain.okaybt"));
+     print(Okay.Behavior.stop());
+   }
+   ```
+   Press **Play**.
+
+**What you should see.** The Console shows `1`, `7`, `7`, the name of a new pickup object (a stack of two stones
+lies on the floor two units to the side), then `0` and one warning that `Hero` has no Crafting, then `1` (the tree
+started) and `true` or `1` (it stopped). Add **Add Component > Crafting** with a recipe for `plank` and enough of its
+parts in the Inventory, and `craft("plank")` prints `1`.
+
+**Status.** Verified here: the headless tests `script_vm_aliases` (suites "item info, crafting, pickups and loot" and
+"behavior tree names": old and new names side by side), `inventory_script` and `behavior_tree` (every old name with its
+exact answers). Not verified: the editor steps above (no editor window is opened in these sessions), the exact
+warning text, how the Console prints a yes, and how a pickup of an item the project's item list does not define looks.
+
 ## osport-gameplay. Inventory and combat in OkayScript, compared with the C++ (branch `claude2/okayscript-port-gameplay`)
 
 What it is: the engine's inventory rules (stacking, splitting, slot and weight limits, moves, shift-click, chest
 transfers, sorting, crafting, wear and repair) and combat maths (damage after armor and resistance, healing, weapon
 clean-up, melee combo, timing and reach, gun magazine and reload) written a second time in OkayScript
-(`okayscript/engine/gameplay/`). The engine still runs the C++; nothing in a game changes. Design note 82 of
+(`okayscript/engine/gameplay/`). The engine still runs the C++; nothing in a game changes. Design note 91 of
 `docs/scripting/okayscript_systems_design.md` has the details.
 
 How to try it on Windows (needs the source and MinGW's g++, for example from MSYS2; it is not part of a release):
@@ -3007,6 +3562,87 @@ What was run: on Linux, both comparisons (64,256 inventory and 254,000 combat ca
 as a shared library and as windows-x64 code through our stand-ins of the Windows calls; steps 2 and 3 were run with
 MinGW on Linux and made both `.exe` files (not run there). Unverified: a real Windows PC (GitHub's `okaycodegen-run`
 Windows job runs these programs once the branch is in a PR), and the game itself on Windows.
+
+## osscene. OkayScript transform hierarchy port (comparative, not switched on)
+
+**What it is.** The engine's transform hierarchy, the part of the scene that says where each object is (its parent,
+its children and their order, its position, rotation and scale, and the same values in the world), was written again in
+OkayScript beside the C++. The engine still runs the C++ copy. A test program runs both copies on the same steps and
+shows they give exactly the same numbers. Tracker row: "Scenes, objects and components" in
+`docs/status/okayscript_migration.md`; design note 92 in `docs/scripting/okayscript_systems_design.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay`.
+   It compiles the demo (with the port file the release puts beside it and the vector maths file it puts in `engine\math\` there) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_scene\transform_demo.out`: a car at (10, 0, 0),
+turned 90 degrees and scaled 2x, with a wheel one unit along its own x axis, so
+`Wheel in the world: (10.0, 0.0, -2.0)` and `A point 1 unit up from the wheel: (10.0, 2.0, -2.0)`; then
+`Children of the car: wheel, driver, box` and, after the box is moved first, `box, wheel, driver`; then the wheel
+falls off and keeps its place: `Wheel's own position now (a root): (10.0, 0.0, -2.0)`, scale `(2.0, 2.0, 2.0)`,
+children `box, driver`; then the car moves 5 along z and only what is still under it follows:
+`Driver after the car moved 5 along z: (10.0, 0.0, 5.0)`, `Wheel (not under the car any more): (10.0, 0.0, -2.0)`;
+last, `Put the car under its driver: false` (a loop is refused) and `Driver is under the car: true, depth 1`.
+
+**Second demo: object ids and component lists.** Run `Tools\okayscript.exe run examples\okayscript_scene\objects_demo.okay`.
+You should see exactly `examples\okayscript_scene\objects_demo.out`: two new objects with ids 1 and 2, each with its
+Transform; the crate gets `Collider#3 Rigidbody#4` (the rule "a Rigidbody needs a Collider" added the Collider first);
+the lamp gets `BoxCollider#5 Rigidbody#6` (a BoxCollider counts as a Collider, so no extra one); `Crate's Collider is
+needed by: #4` and `Lamp's BoxCollider is needed by: #0 (none)` (the C++ compares exact types there); two Lights asked
+for give `#7 and #7` (only one allowed); the Light moved up two places, then the Rigidbody put first, with the
+Transform always leading; `Remove the Transform: false`; the destroyed crate is `gone`; the next new object gets id 3.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. It runs in
+GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", the interop program
+`transform_tree_compare.exe` and `component_lists_compare.exe`); the first line of each must end in `0 differ` and the last line must say `identical`. On Linux:
+`okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="transform_tree_compare component_lists_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
+Windows calls) and the comparisons (400 random forests, 100,000 steps and 2 fixed edge cases; 300 objects and 18,000 component-list steps: 0 differences). Unverified:
+a real Windows run of the demos and of the comparison programs, and the release packaging step that copies the port files
+beside the demo (not run end to end).
+
+## osstream. OkayScript streaming grid, LOD and mip budget ports (comparative, not switched on)
+
+**What it is.** Three pieces of the engine's "Streaming and optimization" code were written again in OkayScript, beside
+the C++: the world streaming grid (which cells of a big world to load and unload around a moving player, nearest first,
+within per-frame and memory budgets), the LOD level choice (which detail level an object uses at a distance, with
+hysteresis and cross-fade) and the texture mip budget (which mip each texture keeps so all of them fit in memory). The
+engine still runs the C++ copies. A test program runs both copies on the same inputs and shows they give the same
+answers. Tracker row: "Streaming and optimization" in `docs/status/okayscript_migration.md`; design note 84.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_stream\stream_demo.okay`.
+   It compiles the demo (with the three port files the release puts beside it) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_stream\stream_demo.out`:
+- `registered 81 cells`, then three frames with the viewer at `(16.0, 16.0)` looking east: each frame asks for 3 cells
+  (`load cell_0_0_0`, `load cell_1_0_0`, `load cell_0_0_-1` first: the cell it stands in, then the one ahead), with
+  `6 waiting`, `3 waiting`, `0 waiting`; then `loaded: 9 cells, resident cost 9.0`.
+- The viewer moves to `(112.0, 16.0)`: frame 4 unloads the four western cells (`unload cell_-1_0_-1` ...), frame 5 two
+  more, and the cells around the new place load; `loaded: 12 cells, the cell under the viewer is (3, 0)` (the cells
+  between 64 and 40 units away stay loaded: that gap stops a player on a border from loading and dropping a cell every
+  frame).
+- LOD: `LOD0` at 1, 2 and 3 units, `LOD1` at 5, `LOD2` at 20 and 60, `culled` at 200, with how much of the screen the
+  object covers; `valid group: true; LOD0 is left at 3.46 units`.
+- Distance mode walking out and back: levels `0 0 1 1 2 2 1 -1` (at 28 units it is still level 2, because coming back
+  needs 30 / 1.1 = 27.3 units; at 26 it is level 1).
+- Mips: texture 1 kept one mip lower than asked (`demoted true`) to fit 6 MB, texture 2 at mip 2 (it is only 200 pixels
+  on screen), texture 3 pinned at full size; `total 3145725 of 6000000 bytes`.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. It runs in
+GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", the interop program `stream_compare.exe`);
+every line must end in `0 differ` and the last line must say `identical`. On Linux: `okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="stream_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
+Windows calls) and the comparison (200,000 grid distance cases, 400 worlds x 200 frames, 40,000 LOD groups, 2,000 LOD
+walks, 60,000 distance-mode cases, 100,000 textures, 20,000 mip plans: 0 differences). Unverified: a real Windows run
+of the demo and of the comparison program, and the release packaging step that copies the three port files beside the
+demo (not run end to end).
 
 ## ostools. OkayScript tools: fmt, rename, debugger variables, profile (branch `claude2/okayscript-tools`, not merged or released yet)
 

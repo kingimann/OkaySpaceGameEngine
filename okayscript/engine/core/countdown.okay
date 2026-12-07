@@ -1,0 +1,309 @@
+module engine.core.countdown
+import okay.math
+
+// The engine's pull-based timers (engine/include/okay/Core/Countdown.hpp: okay::Countdown, "count down once and say
+// when it gets there", and okay::Cooldown, "may I use this again yet", with its held-fire credit) in OkayScript, a
+// comparative port (docs/scripting/okayscript_systems_design.md section 88). You hand them time each tick; they own no
+// clock, callback or thread, so the same dt sequence gives the same answers everywhere. A bad number is never an error:
+// a duration that is not a finite number >= 0 counts as 0 (+inf as the cap), a dt that is not a finite number > 0 adds
+// no time. Times are kept in double and read and written as float, exactly as the C++ does (the casts are in the same
+// places, so every answer has the same bits).
+// Saving: the C++ Save/Load are templates over the save framework's writer and reader (Core/SaveFramework.hpp, ported on
+// another branch). Here Save gives the same fields as a `Saved` record and Load takes one, with a flag for each field
+// (a field an older save never wrote leaves the timer as it was). Written from our own C++ (the same steps and the same
+// float and double operations in the same order). Our own code.
+// tests/okayscript_compare/interop/countdown_compare.cpp checks it against the C++.
+
+public const int IDLE = 0
+public const int RUNNING = 1
+public const int DONE = 2
+
+// The longest duration (about 31 years); longer ones are cut to it. 1e9 is exact as a float.
+public const float MAX_SECONDS = 1000000000.0
+
+// What Save writes and Load reads: each field and whether it is there.
+public struct Saved {
+    public bool hasDuration
+    public float duration
+    public bool hasRemaining
+    public float remaining
+    public bool hasState
+    public int state
+    public bool hasPaused
+    public bool paused
+    public bool hasOvershoot
+    public float overshoot
+    public bool hasCredit
+    public float credit
+}
+
+public function NoFields() -> Saved {
+    return Saved {
+        hasDuration = false, duration = 0.0, hasRemaining = false, remaining = 0.0, hasState = false, state = 0,
+        hasPaused = false, paused = false, hasOvershoot = false, overshoot = 0.0, hasCredit = false, credit = 0.0
+    }
+}
+
+// v > 0 ? min(v, max) : 0 (NaN gives 0).
+function Clamp(float v) -> float {
+    if (v > 0.0) {
+        if (v < MAX_SECONDS) { return v }
+        return MAX_SECONDS
+    }
+    return 0.0
+}
+
+function ClampD(double v) -> double {
+    if (v > 0.0) {
+        if (v < MAX_SECONDS as double) { return v }
+        return MAX_SECONDS as double
+    }
+    return 0.0
+}
+
+// A duration: +inf -> the cap, -inf and NaN -> 0.
+function Clean(float v) -> float {
+    if (math.IsFinite(v)) { return Clamp(v) }
+    if (v > 0.0) { return MAX_SECONDS }
+    return 0.0
+}
+
+// The time a tick adds: a finite dt > 0, else nothing.
+function Step(float dt) -> double {
+    if (dt > 0.0 && math.IsFinite(dt)) { return dt as double }
+    return 0.0
+}
+
+// Counts down from a duration to 0 and reports once when it gets there.
+public struct Countdown {
+    double duration
+    double remaining
+    double overshoot
+    int state
+    bool paused
+
+    public constructor() {
+        duration = 0.0
+        remaining = 0.0
+        overshoot = 0.0
+        state = IDLE
+        paused = false
+    }
+
+    // Begin counting down (also from done, or while running: it starts over). 0 is allowed: the next Tick reports it.
+    public function Start(ref this, float seconds) {
+        duration = Clean(seconds) as double
+        remaining = duration
+        overshoot = 0.0
+        state = RUNNING
+        paused = false
+    }
+    public function Restart(ref this) {
+        float d = duration as float
+        Start(d)
+    }
+    public function Stop(ref this) {
+        state = IDLE
+        remaining = 0.0
+        overshoot = 0.0
+        paused = false
+    }
+    public function Pause(ref this) { paused = true }
+    public function Resume(ref this) { paused = false }
+    // Add (or take away) time while running; never below 0 or past the cap.
+    public function Extend(ref this, float seconds) {
+        if (state != RUNNING || !math.IsFinite(seconds)) { return }
+        remaining = ClampD(remaining + (seconds as double))
+        if (remaining > duration) { duration = remaining }
+    }
+    // True on the one tick that takes it to 0; Overshoot is then what was left of that dt.
+    public function Tick(ref this, float dt) -> bool {
+        if (state != RUNNING || paused) { return false }
+        double step = Step(dt)
+        if (step < remaining) {
+            remaining = remaining - step
+            return false
+        }
+        overshoot = step - remaining
+        remaining = 0.0
+        state = DONE
+        return true
+    }
+
+    public function Done(this) -> bool { return state == DONE }
+    public function Active(this) -> bool { return state == RUNNING }
+    public function Running(this) -> bool { return state == RUNNING && !paused }
+    public function Paused(this) -> bool { return paused }
+    public function State(this) -> int { return state }
+    public function Duration(this) -> float { return duration as float }
+    public function Remaining(this) -> float { return remaining as float }
+    public function Elapsed(this) -> float {
+        if (state == IDLE) { return 0.0 }
+        return (duration - remaining) as float
+    }
+    public function Progress(this) -> float {
+        if (state == IDLE) { return 0.0 }
+        if (state == DONE || duration <= 0.0) { return 1.0 }
+        double p = 1.0 - remaining / duration
+        if (p < 0.0) { return 0.0 }
+        if (p > 1.0) { return 1.0 }
+        return p as float
+    }
+    public function Overshoot(this) -> float { return overshoot as float }
+
+    // True, once, while active; it then goes idle (a jump buffer or coyote time).
+    public function Consume(ref this) -> bool {
+        if (state != RUNNING) { return false }
+        Stop()
+        return true
+    }
+
+    public function Save(this) -> Saved {
+        Saved s = NoFields()
+        s.hasDuration = true
+        s.duration = duration as float
+        s.hasRemaining = true
+        s.remaining = remaining as float
+        s.hasState = true
+        s.state = state
+        s.hasPaused = true
+        s.paused = paused
+        s.hasOvershoot = true
+        s.overshoot = overshoot as float
+        return s
+    }
+    public function Load(ref this, Saved r) {
+        float d = duration as float
+        if (r.hasDuration) { d = r.duration }
+        double newDuration = Clean(d) as double
+        float rem = remaining as float
+        if (r.hasRemaining) { rem = r.remaining }
+        double newRemaining = Clamp(rem) as double
+        int st = state
+        if (r.hasState) { st = r.state }
+        duration = newDuration
+        if (newRemaining > newDuration) { remaining = newDuration } else { remaining = newRemaining }
+        if (st == 1) { state = RUNNING } else if (st == 2) { state = DONE } else { state = IDLE }
+        if (state == DONE) { remaining = 0.0 }
+        if (state == IDLE) { remaining = 0.0 }
+        bool p = paused
+        if (r.hasPaused) { p = r.paused }
+        paused = p && state == RUNNING
+        float o = 0.0
+        if (r.hasOvershoot) { o = r.overshoot }
+        overshoot = Clamp(o) as double
+    }
+}
+
+// A Countdown started at once (the C++ `Countdown(seconds)`).
+public function StartedCountdown(float seconds) -> Countdown {
+    Countdown c = Countdown()
+    c.Start(seconds)
+    return c
+}
+
+// "May I use this again yet?" Ready at the start; Trigger (or TryUse) starts the wait. When the tick that made it ready
+// had time left over, a use in that same tick starts the next wait that much shorter (held fire is frame-rate free).
+public struct Cooldown {
+    double duration
+    double remaining
+    double credit
+    bool paused
+
+    public constructor() {
+        duration = 0.0
+        remaining = 0.0
+        credit = 0.0
+        paused = false
+    }
+
+    public function SetDuration(ref this, float seconds) { duration = Clean(seconds) as double }
+    public function Duration(this) -> float { return duration as float }
+    public function Ready(this) -> bool { return remaining <= 0.0 }
+    public function TryUse(ref this) -> bool {
+        if (!Ready()) { return false }
+        Trigger()
+        return true
+    }
+    public function Trigger(ref this) {
+        if (duration > credit) { remaining = duration - credit } else { remaining = 0.0 }
+        credit = 0.0
+    }
+    public function Reset(ref this) {
+        remaining = 0.0
+        credit = 0.0
+    }
+    // Take time off the wait; never below 0.
+    public function Reduce(ref this, float seconds) {
+        if (!(seconds > 0.0) || !math.IsFinite(seconds)) { return }
+        if (remaining > seconds as double) { remaining = remaining - (seconds as double) } else { remaining = 0.0 }
+    }
+    public function SetPaused(ref this, bool p) { paused = p }
+    public function Paused(this) -> bool { return paused }
+
+    public function Tick(ref this, float dt) {
+        if (paused) { return }
+        double step = Step(dt)
+        if (remaining <= 0.0) {
+            credit = 0.0  // ready already: an earlier tick's leftover is gone
+            return
+        }
+        if (remaining > step) {
+            remaining = remaining - step
+            return
+        }
+        credit = step - remaining  // became ready inside this tick
+        remaining = 0.0
+    }
+
+    public function Remaining(this) -> float { return remaining as float }
+    public function Progress(this) -> float {
+        if (remaining <= 0.0 || duration <= 0.0) { return 1.0 }
+        double p = 1.0 - remaining / duration
+        if (p < 0.0) { return 0.0 }
+        if (p > 1.0) { return 1.0 }
+        return p as float
+    }
+
+    public function Save(this) -> Saved {
+        Saved s = NoFields()
+        s.hasDuration = true
+        s.duration = duration as float
+        s.hasRemaining = true
+        s.remaining = remaining as float
+        s.hasPaused = true
+        s.paused = paused
+        if (credit > 0.0) {
+            s.hasCredit = true
+            s.credit = credit as float
+        }
+        return s
+    }
+    public function Load(ref this, Saved r) {
+        float d = duration as float
+        if (r.hasDuration) { d = r.duration }
+        duration = Clean(d) as double
+        float rem = remaining as float
+        if (r.hasRemaining) { rem = r.remaining }
+        if (rem > 0.0) {
+            if (rem < MAX_SECONDS) { remaining = rem as double } else { remaining = MAX_SECONDS as double }
+        } else {
+            remaining = 0.0
+        }
+        if (remaining > 0.0) {
+            credit = 0.0
+        } else {
+            float c = 0.0
+            if (r.hasCredit) { c = r.credit }
+            credit = Clean(c) as double
+        }
+        if (r.hasPaused) { paused = r.paused }
+    }
+}
+
+// A Cooldown with a duration (the C++ `Cooldown(seconds)`), ready at once.
+public function CooldownOf(float seconds) -> Cooldown {
+    Cooldown c = Cooldown()
+    c.SetDuration(seconds)
+    return c
+}

@@ -1,0 +1,196 @@
+module save_text_c
+import okay.mem
+import engine.core.save_text as st
+
+// The C interface of save_text.okay (design note 90; an `export "C"` list), in its own file as the other ports' are.
+// Text goes in as a pointer and a length and comes out into a buffer: the result is the whole length, `room` bytes are
+// copied. A store is a handle (0 does nothing and gives 0 or the default).
+//   uint64_t okay_save_escape(const char* s, uint64_t n, bool key, char* out, uint64_t room)
+//   uint64_t okay_save_unescape(const char* s, uint64_t n, char* out, uint64_t room)
+//   int64_t  okay_save_find_separator(const char* s, uint64_t n)                      -1: none
+//   uint64_t okay_save_format_float(float v, char* out, uint64_t room)
+//   bool     okay_save_try_parse_float(const char* s, uint64_t n, float* v)           *v kept when false
+//   int32_t  okay_save_parse_int(const char* s, uint64_t n, bool* ok)
+//   uint64_t okay_save_fnv1a(const char* s, uint64_t n)
+//   uint64_t okay_save_new(); void okay_save_destroy(uint64_t h)
+//   void     okay_save_set_raw(h, key, n, value, n), _set_float(h, key, n, float), _set_int(h, key, n, int32_t),
+//            _set_bool(h, key, n, bool), _set_string(h, key, n, value, n), _set_vec3(h, key, n, Vec3)
+//   float    okay_save_get_float(h, key, n, float def); int32_t _get_int(h, key, n, int32_t def);
+//   bool     _get_bool(h, key, n, bool def); uint64_t _get_string(h, key, n, def, n, char* out, uint64_t room);
+//   Vec3     _get_vec3(h, key, n, Vec3 def)
+//   bool     okay_save_has(h, key, n); void okay_save_delete(h, key, n); uint64_t okay_save_count(h)
+//   uint64_t okay_save_text(h, char* out, uint64_t room)                                SaveText of the keys
+//   bool     okay_save_read(h, text, n, char* why, uint64_t room, uint64_t* whyLen)     ParseSaveText into the store
+// Our own code.
+
+unsafe function Of(unsigned long h) -> ptr<st.Store> { return h as ptr<st.Store> }
+
+function Text(unsigned char[] bytes) -> string {
+    var s = string()
+    unsafe {
+        if (bytes.length > 0) { s.AppendBytes(&bytes[0], bytes.length) }
+    }
+    return s
+}
+
+function CopyOut(string_view t, unsigned char[] out) -> unsigned long {
+    for (unsigned long k = 0; k < t.length && k < out.length; k++) { out[k] = t[k] }
+    return t.length
+}
+
+function Escape(unsigned char[] s, bool key, unsigned char[] out) -> unsigned long {
+    string t = Text(s)
+    return CopyOut(st.Escape(t.AsStr(), key).AsStr(), out)
+}
+function Unescape(unsigned char[] s, unsigned char[] out) -> unsigned long {
+    string t = Text(s)
+    return CopyOut(st.Unescape(t.AsStr()).AsStr(), out)
+}
+function FindSeparator(unsigned char[] s) -> long {
+    string t = Text(s)
+    return st.FindSeparator(t.AsStr())
+}
+function FormatFloat(float v, unsigned char[] out) -> unsigned long { return CopyOut(st.FormatFloat(v).AsStr(), out) }
+function TryParseFloat(unsigned char[] s, ref float v) -> bool {
+    string t = Text(s)
+    return st.TryParseFloat(t.AsStr(), ref v)
+}
+function ParseInt(unsigned char[] s, ref bool ok) -> int {
+    string t = Text(s)
+    return st.ParseInt(t.AsStr(), ref ok)
+}
+function Fnv1a(unsigned char[] s) -> unsigned long {
+    string t = Text(s)
+    return st.Fnv1a(t.AsStr(), t.Length())
+}
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<st.Store> h = mem.Alloc(SizeOf<st.Store>()) as ptr<st.Store>
+        *h = st.NewStore()
+        return h as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<st.Store> p = Of(h)
+        st.Store s = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<st.Store>())
+    }
+}
+function SetRaw(unsigned long h, unsigned char[] k, unsigned char[] v) {
+    if (h == 0) { return }
+    string ks = Text(k)
+    string vs = Text(v)
+    unsafe { (*Of(h)).SetRaw(ks.AsStr(), vs.AsStr()) }
+}
+function SetFloat(unsigned long h, unsigned char[] k, float v) {
+    if (h == 0) { return }
+    string ks = Text(k)
+    unsafe { (*Of(h)).SetFloat(ks.AsStr(), v) }
+}
+function SetInt(unsigned long h, unsigned char[] k, int v) {
+    if (h == 0) { return }
+    string ks = Text(k)
+    unsafe { (*Of(h)).SetInt(ks.AsStr(), v) }
+}
+function SetBool(unsigned long h, unsigned char[] k, bool v) {
+    if (h == 0) { return }
+    string ks = Text(k)
+    unsafe { (*Of(h)).SetBool(ks.AsStr(), v) }
+}
+function SetString(unsigned long h, unsigned char[] k, unsigned char[] v) {
+    if (h == 0) { return }
+    string ks = Text(k)
+    string vs = Text(v)
+    unsafe { (*Of(h)).SetString(ks.AsStr(), vs.AsStr()) }
+}
+function SetVec3(unsigned long h, unsigned char[] k, st.Vec3 v) {
+    if (h == 0) { return }
+    string ks = Text(k)
+    unsafe { (*Of(h)).SetVec3(ks.AsStr(), v) }
+}
+function GetFloat(unsigned long h, unsigned char[] k, float def) -> float {
+    if (h == 0) { return def }
+    string ks = Text(k)
+    unsafe { return (*Of(h)).GetFloat(ks.AsStr(), def) }
+}
+function GetInt(unsigned long h, unsigned char[] k, int def) -> int {
+    if (h == 0) { return def }
+    string ks = Text(k)
+    unsafe { return (*Of(h)).GetInt(ks.AsStr(), def) }
+}
+function GetBool(unsigned long h, unsigned char[] k, bool def) -> bool {
+    if (h == 0) { return def }
+    string ks = Text(k)
+    unsafe { return (*Of(h)).GetBool(ks.AsStr(), def) }
+}
+function GetString(unsigned long h, unsigned char[] k, unsigned char[] def, unsigned char[] out) -> unsigned long {
+    string ks = Text(k)
+    string ds = Text(def)
+    if (h == 0) { return CopyOut(ds.AsStr(), out) }
+    unsafe { return CopyOut((*Of(h)).GetString(ks.AsStr(), ds.AsStr()).AsStr(), out) }
+}
+function GetVec3(unsigned long h, unsigned char[] k, st.Vec3 def) -> st.Vec3 {
+    if (h == 0) { return def }
+    string ks = Text(k)
+    unsafe { return (*Of(h)).GetVec3(ks.AsStr(), def) }
+}
+function Has(unsigned long h, unsigned char[] k) -> bool {
+    if (h == 0) { return false }
+    string ks = Text(k)
+    unsafe { return (*Of(h)).Has(ks.AsStr()) }
+}
+function Delete(unsigned long h, unsigned char[] k) {
+    if (h == 0) { return }
+    string ks = Text(k)
+    unsafe { (*Of(h)).Delete(ks.AsStr()) }
+}
+function Count(unsigned long h) -> unsigned long {
+    if (h == 0) { return 0 }
+    unsafe { return (*Of(h)).Count() }
+}
+function SaveTextOf(unsigned long h, unsigned char[] out) -> unsigned long {
+    if (h == 0) { return 0 }
+    unsafe { return CopyOut((*Of(h)).Text().AsStr(), out) }
+}
+function Read(unsigned long h, unsigned char[] text, unsigned char[] why, ref unsigned long whyLen) -> bool {
+    whyLen = 0
+    if (h == 0) { return false }
+    string t = Text(text)
+    var w = string()
+    unsafe {
+        bool ok = (*Of(h)).Read(t.AsStr(), ref w)
+        if (!ok) { whyLen = CopyOut(w.AsStr(), why) }
+        return ok
+    }
+}
+
+export "C" "okay_save_" {
+    escape = Escape
+    unescape = Unescape
+    find_separator = FindSeparator
+    format_float = FormatFloat
+    try_parse_float = TryParseFloat
+    parse_int = ParseInt
+    fnv1a = Fnv1a
+    new = New
+    destroy = Destroy
+    set_raw = SetRaw
+    set_float = SetFloat
+    set_int = SetInt
+    set_bool = SetBool
+    set_string = SetString
+    set_vec3 = SetVec3
+    get_float = GetFloat
+    get_int = GetInt
+    get_bool = GetBool
+    get_string = GetString
+    get_vec3 = GetVec3
+    has = Has
+    delete = Delete
+    count = Count
+    text = SaveTextOf
+    read = Read
+}

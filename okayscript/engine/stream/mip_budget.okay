@@ -1,0 +1,242 @@
+module mip_budget
+import okay.math
+
+// The engine's texture mip streaming budget (engine/src/Optimize/MipBudget.cpp: FullMipCount, MipChainBytes,
+// DesiredMip and PlanMips) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 84;
+// docs/status/okayscript_migration.md, "Streaming and optimization"). The C++ stays the engine's code; nothing in the
+// engine calls this yet. Per texture: the mip the screen size asks for (texels per pixel = 1 there, with a bias and
+// hysteresis), then, over the budget, demotions one mip at a time, always the texture that loses the least visible
+// detail per byte saved, until everything fits.
+//
+// Written from our own C++ (the same operations in the same order and precision: the chain sizes in double, the
+// totals in double, the per-texture bytes in float; the same constants) and the general binary min-heap. The C++ takes
+// demotions from a std::priority_queue of (score, index), the smallest score first, the smaller index on a tie; a
+// texture has at most one entry in it at a time, so every entry differs and any correct heap with that order pops them
+// in the same sequence. The base-2 logarithm is okay.math's (computed in double, rounded once); the C++ calls the C
+// library's log2f, which can differ in the last bit (the test checks such a case against a correctly rounded log2).
+// No outside source. Our own code. Its C interface is mip_budget_c.okay; tests/okayscript_compare/interop/
+// stream_compare.cpp checks it against the C++.
+
+// okay::optimize::MipTexture, laid out the same.
+public struct MipTexture {
+    public int id
+    public int width
+    public int height
+    public int mipCount            // 0: the full chain (down to 1 x 1)
+    public float bytesPerPixel
+    public float screenPixels      // largest on-screen size (pixels, longest side); 0: not visible
+    public float uvScale
+    public float importance
+    public int previousMip         // the last plan's choice, for hysteresis (-1: none)
+    public bool pinned             // always mip 0, never demoted
+}
+
+// okay::optimize::MipOptions.
+public struct MipOptions {
+    public float budgetBytes       // 0: unlimited
+    public float mipBias
+    public int minDimension
+    public float hysteresis
+}
+
+// okay::optimize::MipChoice.
+public struct MipChoice {
+    public int id
+    public int desiredMip
+    public int mip
+    public int width
+    public int height
+    public float bytes
+    public float fullBytes
+    public bool demotedForBudget
+}
+
+// okay::optimize::MipPlan.
+public struct MipPlan {
+    public List<MipChoice> choices
+    public float totalBytes
+    public float desiredBytes
+    public float fullBytes
+    public float budgetBytes
+    public int demotions
+    public bool overBudget
+}
+
+function MaxI(int a, int b) -> int {
+    if (a < b) { return b }
+    return a
+}
+function MinI(int a, int b) -> int {
+    if (b < a) { return b }
+    return a
+}
+function MaxF(float a, float b) -> float {
+    if (a < b) { return b }
+    return a
+}
+function MaxD(double a, double b) -> double {
+    if (a < b) { return b }
+    return a
+}
+
+// Number of mips in a full chain for a texture of this size.
+public function FullMipCount(int width, int height) -> int {
+    int m = MaxI(MaxI(width, height), 1)
+    int n = 1
+    while (m > 1) {
+        m = m >> 1
+        n++
+    }
+    return n
+}
+
+function MipsOf(MipTexture t) -> int {
+    int full = FullMipCount(t.width, t.height)
+    if (t.mipCount > 0) { return MinI(t.mipCount, full) }
+    return full
+}
+
+function MipDim(int v, int mip) -> int { return MaxI(1, v >> MinI(mip, 30)) }
+
+// The last mip the texture may be demoted to (the resident floor).
+function FloorMip(MipTexture t, MipOptions opt) -> int {
+    int n = MipsOf(t)
+    int dim = MaxI(opt.minDimension, 1)
+    int m = 0
+    while (m + 1 < n && MaxI(MipDim(t.width, m + 1), MipDim(t.height, m + 1)) >= dim) { m++ }
+    return m
+}
+
+// Resident bytes from `fromMip` down to the last mip.
+public function MipChainBytes(int width, int height, float bytesPerPixel, int fromMip, int mipCount) -> float {
+    double total = 0.0
+    for (int m = MaxI(fromMip, 0); m < mipCount; m++) {
+        total = total + (MipDim(width, m) as double) * (MipDim(height, m) as double) * (bytesPerPixel as double)
+    }
+    return total as float
+}
+
+// The mip the screen size asks for (before budgeting), clamped to what the texture has.
+public function DesiredMip(MipTexture t, MipOptions opt) -> int {
+    int last = MipsOf(t) - 1
+    if (t.pinned) { return 0 }
+    int floorMip = MinI(FloorMip(t, opt), last)
+    if (t.screenPixels <= 0.0) { return floorMip }
+    float texSize = (MaxI(t.width, t.height) as float) * MaxF(t.uvScale, 0.000001)
+    float d = math.Log2(MaxF(texSize / t.screenPixels, 0.000001)) + opt.mipBias
+    int m = math.Floor(d) as int
+    if (t.previousMip >= 0) {
+        float h = MaxF(opt.hysteresis, 0.0)
+        int prev = MinI(t.previousMip, last)
+        if (d >= (prev as float) - h && d < (prev as float) + 1.0 + h) { m = prev }   // stay put
+    }
+    return MinI(MaxI(m, 0), floorMip)
+}
+
+// A demotion candidate: lower scores are demoted first.
+struct Entry {
+    internal double score
+    internal int index
+    internal int mip
+}
+// (score, index) ascending: the C++ EntryGreater's order, top first.
+function Before(Entry a, Entry b) -> bool {
+    if (a.score != b.score) { return a.score < b.score }
+    return a.index < b.index
+}
+function HeapPush(ref List<Entry> h, Entry e) {
+    h.Push(e)
+    unsigned long i = h.Length() - 1
+    while (i > 0) {
+        unsigned long up = (i - 1) / 2
+        if (!Before(h[i], h[up])) { break }
+        h.Swap(i, up)
+        i = up
+    }
+}
+function HeapPop(ref List<Entry> h) -> Entry {
+    Entry top = h[0]
+    Entry last = h.Pop()
+    unsigned long n = h.Length()
+    if (n > 0) {
+        h[0] = last
+        unsigned long i = 0
+        while (true) {
+            unsigned long l = 2 * i + 1
+            if (l >= n) { break }
+            unsigned long best = l
+            if (l + 1 < n && Before(h[l + 1], h[l])) { best = l + 1 }
+            if (!Before(h[best], h[i])) { break }
+            h.Swap(i, best)
+            i = best
+        }
+    }
+    return top
+}
+
+function BytesAt(MipTexture[] textures, List<int> count, unsigned long i, int mip) -> float {
+    return MipChainBytes(textures[i].width, textures[i].height, textures[i].bytesPerPixel, mip, count[i])
+}
+
+// PlanMips's `push`: the texture's next demotion, unless it is pinned, at its floor, or saves nothing.
+function PushCandidate(MipTexture[] textures, ref MipPlan plan, List<int> floorMip, List<int> count,
+                       ref List<Entry> heap, unsigned long i) {
+    int m = plan.choices[i].mip
+    if (textures[i].pinned || m >= floorMip[i]) { return }
+    double saved = (plan.choices[i].bytes as double) - (BytesAt(textures, count, i, m + 1) as double)
+    if (saved <= 0.0) { return }
+    double visible = MaxD(textures[i].screenPixels as double, 1.0)
+    double score = (MaxF(textures[i].importance, 0.000001) as double) * visible / saved
+    HeapPush(ref heap, Entry { score = score, index = i as int, mip = m })
+}
+
+public function PlanMips(MipTexture[] textures, MipOptions opt) -> MipPlan {
+    var plan = MipPlan { choices = List<MipChoice>(), totalBytes = 0.0, desiredBytes = 0.0, fullBytes = 0.0,
+                         budgetBytes = opt.budgetBytes, demotions = 0, overBudget = false }
+    unsigned long n = textures.length
+    var floorMip = List<int>()
+    var count = List<int>()
+    plan.choices.Reserve(n)
+    for (unsigned long i = 0; i < n; i++) {
+        MipTexture t = textures[i]
+        count.Push(MipsOf(t))
+        int fl = 0
+        if (!t.pinned) { fl = MinI(FloorMip(t, opt), count[i] - 1) }
+        floorMip.Push(fl)
+        int want = DesiredMip(t, opt)
+        float full = MipChainBytes(t.width, t.height, t.bytesPerPixel, 0, count[i])
+        plan.choices.Push(MipChoice { id = t.id, desiredMip = want, mip = want, width = 1, height = 1, bytes = 0.0,
+                                      fullBytes = full, demotedForBudget = false })
+        plan.fullBytes = plan.fullBytes + full
+    }
+    double total = 0.0
+    for (unsigned long i = 0; i < n; i++) {
+        plan.choices[i].bytes = BytesAt(textures, count, i, plan.choices[i].mip)
+        total = total + (plan.choices[i].bytes as double)
+    }
+    plan.desiredBytes = total as float
+
+    if (opt.budgetBytes > 0.0 && total > (opt.budgetBytes as double)) {
+        var heap = List<Entry>()
+        for (unsigned long i = 0; i < n; i++) { PushCandidate(textures, ref plan, floorMip, count, ref heap, i) }
+        while (total > (opt.budgetBytes as double) && heap.Length() > 0) {
+            Entry e = HeapPop(ref heap)
+            unsigned long k = e.index as unsigned long
+            if (plan.choices[k].mip != e.mip) { continue }   // stale
+            float next = BytesAt(textures, count, k, plan.choices[k].mip + 1)
+            total = total - ((plan.choices[k].bytes as double) - (next as double))
+            plan.choices[k].mip = plan.choices[k].mip + 1
+            plan.choices[k].bytes = next
+            plan.choices[k].demotedForBudget = true
+            plan.demotions++
+            PushCandidate(textures, ref plan, floorMip, count, ref heap, k)
+        }
+        plan.overBudget = total > (opt.budgetBytes as double)
+    }
+    plan.totalBytes = total as float
+    for (unsigned long i = 0; i < n; i++) {
+        plan.choices[i].width = MipDim(textures[i].width, plan.choices[i].mip)
+        plan.choices[i].height = MipDim(textures[i].height, plan.choices[i].mip)
+    }
+    return plan
+}

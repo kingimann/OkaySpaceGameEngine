@@ -52,6 +52,9 @@ function Run64(long f, double x, double y) -> double {
     case 25: return Bool(math.IsNan(x))
     case 26: return Bool(math.IsInf(x))
     case 27: return Bool(math.IsFinite(x))
+    case 28: return math.RoundEven(x)
+    case 29: return math.MinOrFirst(x, y)
+    case 30: return math.MaxOrFirst(x, y)
     }
     return 0.0
 }
@@ -86,13 +89,16 @@ function Run32(long f, float x, float y) -> float {
     case 25: return Bool(math.IsNan(x)) as float
     case 26: return Bool(math.IsInf(x)) as float
     case 27: return Bool(math.IsFinite(x)) as float
+    case 28: return math.RoundEven(x)
+    case 29: return math.MinOrFirst(x, y)
+    case 30: return math.MaxOrFirst(x, y)
     }
     return 0.0
 }
 
 public function TwoArgs(long f) -> bool {
     long g = f % 32
-    return g >= 17 && g <= 24
+    return (g >= 17 && g <= 24) || g == 29 || g == 30
 }
 
 // ---- inputs
@@ -197,6 +203,16 @@ function Hard(long g, long slot) -> double {
             return Uniform(-1.0, 1.0) * math.Exp2(Trunc(Uniform(0.0, 1000.0)))
         }
         return Uniform(-1.0, 1.0) * math.Exp2(Trunc(Uniform(-100.0, 10.0)))
+    }
+    if (g == 28 || (g >= 2 && g <= 5)) {  // the rounding functions: halves k + 0.5 at every scale, and one bit off them
+        double h = Trunc(Unit() * math.Exp2(Trunc(Uniform(0.0, 53.0)))) + 0.5
+        if ((r & 16) == 16) {
+            h = -h
+        }
+        if ((r & 96) == 32) {
+            return math.FromBits(((math.Bits(h) as long) + nudge / 4) as unsigned long)
+        }
+        return h
     }
     if (g == 9 || g == 10) {  // near +-1
         return 1.0 - math.Exp2(-Trunc(Uniform(1.0, 52.0))) * Unit()

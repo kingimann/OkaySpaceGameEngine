@@ -528,7 +528,10 @@ bool AdvancedToggle(const std::string& typeName, int count) {
     if (count > 0) std::snprintf(text, sizeof text, "Advanced (%d more)###adv_%s", count, typeName.c_str());
     else std::snprintf(text, sizeof text, "Advanced (all settings)###adv_%s", typeName.c_str());
     ImGui::SetNextItemOpen(was, ImGuiCond_Always);
+    // UI round 5: a quiet row (the secondary text colour, no fill) so it does not compete with the fields above it
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     const bool open = ImGui::TreeNodeEx(text, ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+    ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) {
         const okay::displaynames::EditorWord* w = okay::displaynames::FindWord("Advanced");
         ImGui::SetTooltip("%s", w ? w->tooltip.c_str() : "Settings most games never change.");
@@ -884,7 +887,7 @@ void DrawPrefabHeader(okay::editor::EditorState& ed, okay::GameObject* go) {
     }
     if (ImGui::BeginPopupModal("Create Variant", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped("A variant is a prefab based on %s. It stores only what is different from it, so changes to the base reach it.", info.name.c_str());
-        ImGui::SetNextItemWidth(260.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(260.0f));
         const bool enter = ImGui::InputText("Name", s_variantName, sizeof(s_variantName), ImGuiInputTextFlags_EnterReturnsTrue);
         const std::string file = std::string(s_variantName) + ".okayprefab";
         const std::string full = (std::filesystem::path(info.source).parent_path() / file).string();
@@ -894,14 +897,14 @@ void DrawPrefabHeader(okay::editor::EditorState& ed, okay::GameObject* go) {
         if (taken) ImGui::TextColored(ImVec4(0.95f, 0.5f, 0.4f, 1.0f), "%s already exists.", file.c_str());
         else ImGui::TextDisabled("Saved next to the base: %s", file.c_str());
         ImGui::BeginDisabled(!ok);
-        if (ImGui::Button("Create", ImVec2(110, 0)) || (enter && ok)) {
+        if (ImGui::Button("Create", ImVec2(oked::UiPx(110), 0)) || (enter && ok)) {
             Queue(PrefabReq::Variant, root);
             s_req.path = full;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(110, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Cancel", ImVec2(oked::UiPx(110), 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 }

@@ -4065,7 +4065,7 @@ called the f64 function with its double-double work for 0.5 ulp f64 results, and
 needs about 24 good bits, the f64 path computes 53. They now compute with f64 arithmetic and short polynomials sized
 for f32 (`okayscript/okay/math.okay`, four shared cores):
 
-- `TrigF32` (sin, cos, tan): three-part Cody-Waite reduction by pi/2 (`k = round(x * 2/pi)`), then a polynomial to r^11
+- `TrigF32` (sin, cos, tan; replaced by a correctly rounded version in 43.1): three-part Cody-Waite reduction by pi/2 (`k = round(x * 2/pi)`), then a polynomial to r^11
   for sin and r^12 for cos on |r| <= pi/4 (the first terms of the f64 functions' `SIN_C`/`COS_C` coefficients); the quadrant picks sin, cos or their quotient. Inputs with |x| >= 524288
   (where three parts no longer reduce exactly enough) go to the f64 functions, as do -0 for sin and tan.
 - `Exp2F32Core` (exp, exp2, pow): `2^w = 2^(n/64) * 2^r` with the existing 64-entry table and a degree-4 polynomial.
@@ -4121,6 +4121,52 @@ Manual for the Elementary Functions" (1980, the split constant reduction); the i
 acos(v) = 2 atan(sqrt((1-v)/(1+v))), atan(a) = pi/2 - atan(1/a) and atan(a) = pi/6 + atan((a sqrt3 - 1)/(a + sqrt3));
 IEEE 754-2019. The exp, log and atan coefficients are 1/n! and 1/n; sin and cos reuse the f64 functions' existing constants. Our own code; nothing taken from glibc, musl, fdlibm or any
 other library. Possible IP conflicts: none found.
+
+## 43.1 float Sin, Cos and Tan correctly rounded (2026-12-06)
+
+**Why.** Section 43's short polynomial gave a float within 1 ulp, but not always the nearest float: the clip port
+(`clip_compare`) found nine arguments, such as sin(194.045166), where `math.Sin(float)` was one ulp from
+`(float)sin((double)x)`. A port that must match C++ bit for bit needs the nearest float every time.
+
+**How** (`TrigFloat`, `TrigParts`, `RoundDDToFloat` in `okayscript/okay/math.okay`). The float is widened exactly and
+run through the double functions' own steps, keeping their low parts: `Reduce` (Cody and Waite, or Payne and Hanek for
+huge arguments) gives r in [-pi/4, pi/4] as hi + lo, then sin r = r + `SinLo`, cos r = `CosHi` + `CosLo`, and tan is
+their quotient with `DivDD`. That hi + lo is within about 2^-58 of the exact value, relative to it. `RoundDDToFloat`
+rounds hi to a float and, only when hi is exactly halfway between two floats, lets lo decide. So the answer is the
+nearest float unless the exact value lies within 2^-58 of a halfway point. NaN, infinities and zeros still go to the
+double functions (sin and tan of -0 stay -0). The old 2^19 limit for huge arguments is gone: every finite float takes
+this path.
+
+**Checked.**
+- `tests/math/trig_float_scan.okay` runs every positive finite float (2,139,095,039 of them) through all three
+  functions. Where the double result is farther than 2^-45 of itself from every halfway point, the nearest float is
+  simply the double result rounded once, and the float function must give exactly that. Every other case is printed,
+  with any break of sin(-x) = -sin(x), cos(-x) = cos(x), tan(-x) = -tan(x). Result (four parts at once, about 15
+  minutes in all): 2,601 cases printed (924 cos, 1,677 sin and tan), no symmetry breaks; all 2,601 are the correctly
+  rounded float by the next check.
+- `tests/math/trig_float_ref.py` works the printed cases out exactly: pi from Machin's formula, Taylor series at 150
+  decimal digits, then the nearest float chosen by exact distance. No C library function is used for a reference.
+- `tests/run/math_trig_float.okay` (in `build.sh --test`) holds 507 arguments with their exact answers from that
+  script: the nine clip cases, subnormals, values near pi/4, pi/2, pi, 2 pi, huge values up to the largest float, and
+  a spread over all exponents with both signs; plus zeros, NaN and infinities. 0 wrong.
+
+**Cost.** The float functions now do the double functions' work, plus one bit test to see whether hi is exactly
+halfway (a normal float keeps 24 of the double's 53 bits, so hi is halfway only when the 29 bits below are 1 and then
+zeros; only then is the slower check run). Only the needed one of sin and cos is computed. A rough timing (a
+`--release` loop of 20 million calls, x in 0..100, wall clock on a shared, loaded machine): `Sin(float)` about 37 ns,
+`Sin(double)` about 21 ns. Section 43's figures for SinF32, CosF32 and TanF32 no longer hold; the other eleven float
+functions are unchanged. `run_math.sh --bench` did not build on this day (its bench.okay reads a private field,
+OS2190), so the table was not re-measured. `bench_check.py`: no benchmark above its baseline (none calls trig).
+
+**Against glibc** (`run_math.sh --only "38 39 40" --count 1000000`): largest true error 0.500 ulp for all three, against
+glibc 2.39's `sinf` 0.559, `cosf` 0.560 and `tanf` 1.286; 0.77%, 0.72% and 2.1% of the results differ from glibc's
+by one ulp, every time with okay.math the nearer. So a C++ original that calls `std::sin` on a float still differs from
+the port in those cases; one that computes `(float)std::sin((double)x)` agrees except in rare cases very close to a halfway
+point, where rounding twice (to double, then to float) differs from rounding once.
+
+**Written from**, and IP: the double functions' existing kernels (sections 24 and 32.3); IEEE 754-2019 round to
+nearest, ties to even; the reference from Machin's formula and the Taylor series. Our own code; nothing taken from any
+C library. Possible IP conflicts: none found.
 
 ## 44. Unwind tables in OkayScript's own programs (2026-12-03)
 
@@ -4645,7 +4691,8 @@ gained the shared input sequence, count line and timing helpers the five tests u
   `okayscript/engine/math/` is `okayscript/engine/math/engine/math/vec3.okay`. So `bounds.okay` declares the three-float
   `Vec3` layout itself (needed at the C boundary anyway) and writes its few vector steps per component, including
   Vec3::Normalized inside Raycast. When a package root exists it should import `engine.math.vec3` and drop them.
-- No `~` (bitwise not): written as `x ^ 0xFFFFFFFF` (CRC-32) and `WrappingSub(0, x)` (PCG32's rotation).
+- No `~` (bitwise not): written as `x ^ 0xFFFFFFFF` (CRC-32) and `WrappingSub(0, x)` (PCG32's rotation). (`~` done in
+  section 82.)
 - No values computed while compiling (the CRC and Base64 tables are built on first use, behind a flag).
 - An object (`--emit obj`) cannot hold a module variable over 1 MiB (section 56); none of these needed one.
 
@@ -6653,7 +6700,8 @@ The engine keeps running its C++; nothing calls the OkayScript copies yet.
   and three structs by value across the C boundary); navmesh paths 11.5x (`--release`) to 19-37x (debug), because the port builds the lookup grid (up to
   600 x 600 cells on the widest test meshes) and its scratch lists on every call, where the C++ keeps them in the mesh:
   the C interface has no mesh handle yet. No speed work was done.
-- **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002); no
+- **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002; done in
+  section 82); no
   priority queue in `okay.collections`; C-library float functions cannot be matched bit for bit; `export "C"` refused
   in windows-x64 programs; export lists only of the own module; no package root; no `List` of n copies of a value.
 
@@ -6707,7 +6755,87 @@ The second round of the navmesh port of section 80 (`okayscript/engine/ai/navmes
 the same float operations in the same order and the same constants), the general counting sort, and plain geometry
 (where a line crosses an axis-aligned rectangle's sides). Our own code. Possible IP conflicts: none found.
 
-## 82. Gameplay port: inventory rules and combat maths (2026-12-06)
+## 82. Language gaps from the ports: the `for` head, `~`, constant arrays, RoundEven, MinOrFirst (2026-12-06)
+
+Five gaps the comparative ports (sections 59, 80, 81 and the animation port) ran into, closed in the native compiler
+(`okayscript/native/`) and okay.math. Native programs on linux-x64, linux-arm64 and windows-x64; the script VM is not
+changed (it already had `~`; it has no `for i in a..b`, constant arrays or these okay.math functions).
+
+- **The head of `for i in a..b`.** `for i in 0..fx.LINES {` was read as the struct literal `fx.LINES { .. }` (a dotted
+  name whose last part starts with a capital, then `{` on the same line), so the body became the literal's fields and
+  the program failed to parse; `for i in 0..Color.Count {` (an enum's case count) failed the same way. The rule now:
+  while the head is read, a `{` after an expression starts the body, not a struct literal (nor `with { .. }`); inside
+  `( )` or `[ ]` deeper than the head, inside any block (a lambda's body) and in the arms of a `match` value,
+  literals are read as usual (`ModuleParser.cpp`: `noStructAt_`, the head's bracket depth, cleared by `Block` and
+  `MatchArms`). So a struct literal in the head goes
+  in parentheses: `for i in 0..(Span { n = 4 }).n {`. Written without them, the body is the literal's braces and a `.`
+  or `{` follows them on the same line; the parser then says so (OS1002, "the `{` after `P` starts the loop's body; a
+  struct literal there goes in parentheses") instead of a bare syntax error. `if`, `while`, `switch`, `match` and
+  `foreach` have their condition in parentheses in this grammar, so the question does not come up there; `when` takes
+  build constants only. This is the rule Rust and Swift use for their unparenthesised heads. Every `.okay` file in the
+  repository (1,199) was checked with the rule instrumented: none reaches it, so every existing program parses the same.
+- **`~x` (bitwise not).** The lexer already had the token (`Tok::BitNot`, also in `selfhost/lexer.okay`); the parser
+  now reads it with `-`, `!`, `*`, `&` (level 2). The checker takes every integer type and gives the operand's type
+  (`~` of an `unsigned char` is an `unsigned char`: no promotion to `int` as in C); a type parameter needs
+  `T: math.Integer` (OS2124); a float, `bool` (the message points to `!`), `char`, `string_view` or a SIMD vector (the
+  message points to `Not()`) is OS2012. Constants fold (`~v` on 128 bits, cut to the type: the same bits as at run
+  time; `const unsigned int ALL = ~0`), and the while-compiling interpreter already had it (section 57). Lowered as
+  `x XOR -1` cut to the width (`Fit`), one instruction.
+- **Constant arrays.** `const T[N] NAME = value` and `const T[] NAME = [a, b, ..]` at module level. The parser makes a
+  module variable marked `constArray` (`GlobalDecl`); `T[]` takes N from the literal (an empty one, or a value that is
+  not a literal, is OS2020: write `T[N]`, whose value may be a call run while compiling, section 57). It is laid out as
+  any module variable with a starting value (data, not a copy per use), so indexing, `.length`, `foreach` and copying
+  (`var t = NAME`) are what an array has. The checker refuses (OS2022, "`NAME` is a constant array: ...", ending "copy it
+  into a variable to change the copy: `var t = NAME`") every way it could change: assignment of an item or the whole
+  (also from another module, `tables.SEEDS[0] = 1`), `+=`, `++`, `ref` arguments, `ref var` locals, `foreach (ref ..)`,
+  `&` (a pointer could write), lending it where a slice `T[]` is wanted and `NAME[a..b]` (a slice can change its
+  items; there is no read-only slice type yet). One helper, `ConstArrayRoot`, walks fields and array items down to the
+  name, so a field of an item (`kPoints[1].x = 0`) is caught too. Inside a function a constant array is OS2011 (declare
+  it in the module). Not done: placing them in a read-only section (they are in `.data` like module variables; only
+  `unsafe` pointer casts could write them), and lending them as a read-only view.
+- **`math.RoundEven`.** IEEE 754-2019 roundToIntegralTiesToEven, on the bits as `Round` is: |x| >= 2^52 (and inf) is
+  returned, a NaN as `x + x` (so a signaling NaN comes back quiet, as the standard and `nearbyint` do); |x| < 0.5 gives
+  a zero of x's sign; 0.5 <= |x| < 1 gives a signed 0 for exactly 0.5 and 1 otherwise; otherwise the integer's lowest
+  bit is `unit = 2^52 >> e` (for 1 <= |x| < 2 that is the exponent's lowest bit, which is 1 there, so the integer 1 is
+  odd as it should be), the bits below it are the fraction, and the bits are cut and `unit` added when the fraction
+  is above half, or exactly half with `unit` set (the carry into the exponent gives the next power of two). The float
+  version rounds in double and converts back, exact because a float's halves and integers are doubles.
+- **`math.MinOrFirst` / `MaxOrFirst`.** C++'s `std::min` / `std::max` exactly: `b < a ? b : a` and `a < b ? b : a`, on
+  every `Ordered` type. When neither is smaller (equal values, two zeros of either sign, a NaN on either side) the
+  answer is the first argument, so the order of the arguments matters. `Min`/`Max` (IEEE 754 minimumNumber /
+  maximumNumber: a NaN counts as missing, -0 below +0, the same answer in either order) are unchanged. The names say
+  what they do; `MinNum` was not used because IEEE 754-2008's minNum ignores NaNs (it is `Min`'s rule, not std::min's).
+- **Tests.** `tests/run/for_range_qualified/` (another module's constants and struct type in the head, literals in
+  parentheses, a call with a literal argument, a body without braces, literals and `with` in the body),
+  `run/bit_not.okay` (every width signed and unsigned at run time, folded constants, `~a & b`, `~~x`, 2,001 values
+  against `-x - 1` and `MAX - x`, a generic over `math.Integer`, a CRC-32 step against Python's `binascii.crc32`),
+  `run/const_arrays/` (numbers, chars, bools, structs, `string_view`s, a public table read from another module, one
+  computed while compiling, copies changed and lent as slices), `run/math_round_even.okay` (18 shown values: halves,
+  one bit off them, 2^52 - 0.5, 1e300, zeros, infinities, NaN; then 200,000 random inputs, double and float, against the
+  rule worked out with Floor and the distance to it), `run/math_min_or_first.okay` (NaN and zero orders, float,
+  integers, text, a struct whose equal values differ in another field). All on the three targets (`build.sh --test`),
+  plus `--release`. Bad programs: `for_head_struct_literal`, `for_head_struct_literal_body`, `bit_not_float`, `_bool`,
+  `_char`, `_vector`, `_generic`, and `const_array_write`, `_step`, `_assign`, `_slice_arg`, `_slicing`, `_ref_arg`,
+  `_ref_local`, `_address`, `_foreach_ref`, `_empty`, `_no_literal`, `_local`, `_wrong_count`, `_other_module/`.
+  `tests/math/run_math.sh` has ids 28-30 (and 60-62 for float): `RoundEven` against `std::nearbyint`, which
+  `math_ref` itself checks against the ties-to-even rule written separately on every record; `MinOrFirst`/`MaxOrFirst`
+  against `std::min`/`std::max`; these three must match bit for bit (any difference fails, not only one over 1 ulp).
+  The input generator gives the rounding functions halves k + 0.5 at every scale up to 2^53 and values one to two bits
+  off them. 1,000,000 records each, linux-x64, 0 differences; `--quick` on linux-arm64 and windows-x64, 0 differences.
+  A mutation (ties away from zero) fails 488 of 20,000 float records.
+- **Docs.** Wiki: Language Reference (operators, the `for` row, declarations, constant arrays), Data Types and
+  Variables (Constant arrays), Functions and Control Flow (the head rule), Standard Library Reference (RoundEven,
+  MinOrFirst, MaxOrFirst, the exact list, the example), C++ migration guide (`~` without promotion, std::min/max,
+  nearbyint, constexpr tables), and the stale "no `~`" lines (Home, FAQ, Common Errors, Scripts and Programs).
+  Try it: `docs/try_it/okayscript-lang-gaps-2.md` with `examples/okayscript_native/language_gaps.okay`.
+
+**Written from** the IEEE 754-2019 standard (roundToIntegralTiesToEven, minimumNumber, the quiet-NaN rule), the C++
+standard's definitions of `std::min` and `std::max` (the comparison `b < a`, returning the first when false), the
+binary64 and binary32 layouts, and our own parser and checker. The `for`-head rule is the general idea of keeping a
+`{` for the body in an unparenthesised condition, written for our parser. No code was taken from another compiler or
+library. Our own code. Possible IP conflicts: none found.
+
+## 91. Gameplay port: inventory rules and combat maths (2026-12-06)
 
 The fourth group of comparative ports (section 59, docs/status/okayscript_migration.md row "Gameplay (inventory,
 combat)"): the engine's inventory rules and combat maths in OkayScript, beside the C++, which stays the engine's code.
@@ -6757,3 +6885,523 @@ combat)"): the engine's inventory rules and combat maths in OkayScript, beside t
 - **Not done:** the grid bag (GridInventory, the grid moves, ToGrid and FromGrid), Use (it walks the scene), loot
   tables, recipes, equipment, weapon file reading and writing; running the OkayScript side in the engine (a CMake
   switch like `OKAY_OKAYSCRIPT_INPUT`); a Windows run.
+
+## 86. Comparative ports: Core text helpers and the CSS colour reader (2026-12-06)
+
+The first pieces of the "Core" row (`docs/status/okayscript_migration.md`), ported the way of sections 59 and 80:
+written again in OkayScript beside the C++, linked into one C++ test program with the C++ original, run on the same
+inputs. The engine keeps running its C++; nothing calls the OkayScript copies yet. These are the pure parts first:
+they take plain bytes and give plain bytes or numbers.
+
+| Port (`okayscript/engine/core/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `text_util.okay` (C interface `text_util_c.okay`) | `okay::str` (`Core/StringUtil.hpp`: `LowerAscii`, `UpperAscii`, `LowerAsciiChar`, `XmlEscape`, `EqualsNoCaseAscii`, `Trim`, `SkipSpacesTabs`, `ForEachKeyValueLine`, `SplitTrimmed`, `SplitExact`, `HexDigitValue`), `okay::pathsafety` (`Core/PathSafety.hpp`: `Check` in its three modes, `Describe`, `IsSafeRelative`), `StringId::HashOf` and the `#hex` name of an id never interned (`Core/StringId.hpp`, `StringId.cpp`) | `text_util_compare` (includes `StringId.cpp`) | every byte for the one-character helpers; 20,000 generated texts, 20,000 settings-like texts, 20,000 path-like names (device names, `..`, drive letters, bad characters, trailing dots and spaces, NUL, near and over 240 bytes), 20,000 case-varied pairs, 20,000 ids; the repository: 15 files whole, each of their lines and words (169,876 inputs today), and the relative paths of every file under `docs`, `engine/include`, `okayscript/okay`, `examples` and `tests/data` with `/` and `\` (5,628 today): the same bytes, lengths and answers |
+| `css_color.okay` (C interface `css_color_c.okay`) | `okay::csscolor::Parse` (`Core/CssColor.hpp`; the browser's CSS and the SVG reader call it) | `css_color_compare` | 100,000 generated colours (`#hex` of every length, `rgb()`/`rgba()`/`hsl()`/`hsla()` with numbers in many forms: exponents, `inf`, `nan`, hex, huge, tiny, signs; units `%`, `deg` and wrong ones; every separator; missing or extra brackets; the 147 names in mixed case), 100,000 of them damaged (characters changed, added or removed), 100,000 random byte strings, every name four ways; the repository: every declaration value and word of the HTML pages in `tests/data/browser_pages` and five more files, each also damaged (29,668 today): the same true/false and four bytes, and on false the colour left as it was |
+
+- **Text as bytes.** The C++ takes `std::string`, which may hold any bytes. The ports take `unsigned char[]` and write
+  into `string`, so no text has to be valid UTF-8 (a `string_view` may need to be). A caller holding a `string_view`
+  copies it into a `List<unsigned char>` (the demo's `Bytes`): there is no checked byte view of a text on main yet.
+- **ForEachKeyValueLine** gives each line to a callback; the port returns a `List<KeyValue>`, because a slice cannot be
+  a parameter of a function type (OS2011). Same lines in the same order.
+- **Numbers in colours.** The C++ reads a number with `strtod` after checking it starts with a digit or a '.', and
+  refuses one with an 'x' in it. The port finds the same decimal prefix (digits, one '.', an exponent only when a digit
+  follows `e`) and reads it with okay.text's `ParseF64Status`, which rounds correctly as glibc's and Microsoft's strtod
+  do; overflow is refused (not finite), underflow kept (as strtod returns a tiny or zero value). `lround` is
+  `math.Round` (half away from zero) after the same float clamp.
+- **A C++ bug found and fixed.** `NumberWithUnit` took the unit with `std::string(stop)`, which ends at a NUL byte,
+  so `rgb(10\0px, 0, 0)` was read as `rgb(10, 0, 0)` with the rest of the word ignored. The unit is now the whole
+  rest of the word (`word.substr(stop - start)`), so a NUL makes it no colour. `tests/test_css_color.cpp` failed on
+  this before (4 of 11 checks) and passes now; the comparison found it (318 generated and 196 damaged colours
+  differed before the fix, 0 after).
+- **Planted bugs** (each changed in the port, seen failing, put back): `\r` not counted as white space
+  (`IsSpace` ending at 12): 7,187 + 14,453 texts; the `\r` before a line end kept: 558 + 2,772; the FNV prime off by 2: almost
+  every text, line and path; `COM0` counted as a device: 235 paths; rounding by `+ 0.49` instead of `lround`: 114 + 49
+  colours and 9 repository values; the number clamp at 1e6 instead of 1e7: 1 colour. One change was not seen and
+  cannot be: `t <= 0.5` for `t < 0.5` in the hue step gives the same byte (both branches give `hi` there).
+- **Time** (loaded machine, best of 5; ns per byte or per call; ratio = OkayScript / C++): `--release`: `XmlEscape`
+  0.99x, `StringId` hash 1.00x, `SplitExact` 3.3x (one string per piece on both sides; the port's pieces go through
+  the C interface's length-prefixed buffer), `LowerAscii` 3.8x (g++ makes the C++ loop vector code; OkayScript has no
+  SIMD for it yet, the gap of the PNG-filter row), `Parse` 1.4x. Debug objects: 1.0x to 5.2x, `Parse` 2.8x. The ports
+  copy runs of bytes with okay.text's `AppendBytes` and change case in place, which took `LowerAscii` from 5.3x to 3.8x.
+- **Repository inputs.** These compares are the first that read repository files. `run_interop.sh` now exports
+  `OKAY_INTEROP_ROOT` (the programs fall back to `../../..`, the runner's working folder being
+  `okayscript/native/tests`); `compare_util.hpp` has `ReadRepoFile` and `ReportRepo`, whose line has no count (it
+  changes with the repository) but fails when fewer than a minimum were compared or a file cannot be read; with
+  `OKAY_INTEROP_TIMING=1` the counts go to standard error.
+- **Not ported (not pure):** `StaysInside` (the file system), StringId's interning table (a lock and a global map).
+- **Demo:** `examples/okayscript_core/text_demo.okay` (the release copies `text_util.okay` and `css_color.okay` into
+  `engine/core` beside it, where `import engine.core.text_util` finds them; `scripts/build-windows-dist.sh`; `shipped_examples.sh` builds it the same way, debug, `--release` and as Windows
+  code through the stand-ins, and checks `text_demo.out`).
+
+**Written from** our own C++ (`StringUtil.hpp`, `PathSafety.hpp`, `StringId.hpp`/`.cpp`, `CssColor.hpp`: the same
+steps and the same float operations in the same order), the FNV-1a description (offset basis 14695981039346656037,
+prime 1099511628211), the CSS Color Module Level 4 specification (hex forms, the colour functions, HSL to RGB, the named
+colours) and the C standard's description of `strtod`. Our own code. Possible IP conflicts: none found.
+
+## 84. Comparative ports: the streaming cell grid, LOD choice and the mip budget (2026-12-06)
+
+(Numbers 82 and 83 are left to the gameplay and animation ports on their branches.) The first pieces of "Streaming and
+optimization" (`docs/status/okayscript_migration.md`), ported the way of sections 59 and 80: written again in OkayScript
+beside the C++, linked into one C++ test program with the C++ original, run on the same inputs. The engine keeps
+running its C++; nothing calls the OkayScript copies yet.
+
+| Port (`okayscript/engine/stream/`) | C++ original | What is compared (`stream_compare`) |
+|---|---|---|
+| `streaming_grid.okay` (C interface `streaming_grid_c.okay`) | all of `okay::optimize::StreamingGrid` (`Optimize/StreamingGrid.cpp`) | `CellOf`, `DistanceToCell`, `Reach`, `Priority` on 200,000 random cases; 400 worlds of 200 frames run on both sides at once: every frame's three lists and six counts, every hook call in order, the loaded and loading cells, the resident cost's bits, states, failure counts |
+| `lod.okay` (C interface `lod_c.okay`) | `LodGroup.cpp` but `MakeLodGroup`, with `LodScreenHeightFor` and `LodDistanceFor` (`MeshSimplify.cpp`) | `Valid`, `FovHeightPx`, the screen heights, `SelectLod`, `SelectLodByHeight`, `LodSwitchDistance` on 40,000 random groups (valid and broken) x 4; 2,000 walks of 200 frames feeding the state back; 60,000 `SelectLodByDistance` cases |
+| `mip_budget.okay` (C interface `mip_budget_c.okay`) | all of `MipBudget.cpp` | `FullMipCount`, `MipChainBytes`, `DesiredMip` on 100,000 textures; 20,000 `PlanMips` runs (up to 48 textures, copies of a few to force equal scores, budgets from none to far too small): every choice and total |
+
+- **Ordered containers.** The C++ grid keeps its cells in a `std::map` and its loading and loaded cells in a `std::set`,
+  both ordered by (x, y, z); the port keeps two Lists sorted the same way and searched by halves. So every walk over
+  them, every float sum (`ResidentCost` adds in that order) and every hook call comes in the C++'s order. The three
+  sorts of `Update` all end on the coordinate, so their order is total and any sort algorithm gives it.
+- **The hooks.** `StreamingHooks` (four optional `std::function`s) became an interface, `streaming_grid.Hooks`, and
+  `Update` and `UnregisterCell` take `ref H hooks` with `H: Hooks`; a missing hook is a method that does what the C++
+  does without it (`NoHooks`). The C interface keeps one C function pointer, called with which hook it is, and a bit
+  mask of the hooks the world has (there is no null test for a C function pointer, section 41). In the test both
+  sides' hooks are the same C++ function writing into its own log and answering from a hash of the call and the
+  frame, so a refused load or a kept cell happens at the same call on both sides, and the logs must be equal.
+- **The mip heap.** The C++ demotes from a `std::priority_queue` of (score, index), the smallest score first, the
+  smaller index on a tie. A texture has at most one entry at a time, so all entries differ and every correct heap pops
+  the same sequence; the port's binary heap keeps that order. Textures copied within one plan give equal scores, so
+  the tie rule is tested (reversing it changes 1,218 of 20,000 plans).
+- **The C library's tanf and log2f.** The C++ calls `std::tan` and `std::log2` on floats; glibc 2.39's `tanf` is one
+  unit off in its last bit for about 5% of view angles (measured: 53,995 of 1,000,000 fields of view between 20 and
+  120 degrees), while `math.Tan` and `math.Log2` compute in double and round once. The test includes the engine's
+  `.cpp` files with `std::tan` and `std::log2` sent through a switch that calls the C library unless
+  `g_roundedLibm` is set; a differing answer is run again with the switch set and must then equal OkayScript's exactly.
+  28,039 LOD answers needed that, none of the mips; the count goes to standard error only with
+  `OKAY_INTEROP_TIMING=1`, since it depends on the C library.
+- **Results.** 0 differences on every line, as objects and as a shared library, debug and `--release`, and as Windows
+  code through the stand-ins. Mutations seen failing: the wanted cells' tie order 370 of 400 worlds, eviction's strict
+  `>` made `>=` 54 worlds, the LOD hysteresis `>=` made `>` 1,167 groups, the mip heap's tie order 1,218 plans.
+- **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, a machine loaded by other builds): one update of a 64 x 64 world with a
+  circling viewer 2.9x (`--release`) to 5.2x (debug) the C++ time; `PlanMips` of 500 textures 2.1x to 6.8x. No speed
+  work was done.
+- **The example.** `examples/okayscript_stream/stream_demo.okay` (shipped; the release copies the three ports beside it,
+  `scripts/build-windows-dist.sh`) streams a 9 x 9 world with hooks that print, picks LOD levels at seven distances and
+  in distance mode with hysteresis, and plans three textures' mips; `okayscript/native/tests/shipped_examples.sh`
+  checks its output (`stream_demo.out`), debug, `--release` and Windows code through the stand-ins.
+- **Language gaps found** (listed in the tracker row): a lambda inside a generic function with an interface
+  constraint is not emitted (`function F<H: Hooks>(..) { l.SortBy((a, b) => ..) }` stops at "missing symbol
+  F<H>.lambda"; without the constraint it works), so `Update` sorts with named functions; no ordered map or set in the
+  library; no null test for C function pointers; no priority queue (again, as in section 80); C-library float
+  functions cannot be matched bit for bit.
+
+**Written from** our own C++ (the functions named above: the same float operations in the same order, the same
+constants, the same order of hook calls), plain geometry (the distance from a point to an axis-aligned box, an object's
+height on screen under a perspective view), binary search over a sorted list, and the general binary min-heap. Our own
+code. Possible IP conflicts: none found.
+## 87. Comparative ports: JSON, tolerant floats and the command line (2026-12-06)
+
+The second round of the "Core" row, ported the way of section 86: written again in OkayScript beside the C++,
+linked into one C++ test program with the C++ original, run on the same inputs. The engine keeps its C++.
+
+| Port (`okayscript/engine/core/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `json.okay` (C interface `json_c.okay`) | `okay::json` (`Core/Json.hpp`: `Parse` with its limits, `Write`, `Escape`, `AsIndex`) | `json_compare` | 30,000 generated documents (every value kind, escapes, surrogate pairs, numbers in every form, deep and wide), 30,000 damaged, 30,000 random byte strings, 2,000 deeply nested texts around the depth limit, 200,000 numbers written (random bits, whole numbers, powers of two, ties, subnormals) and read back with `AsIndex`, 30,000 texts escaped, and every `.json` file in the repository read three ways (as is, with a small limit, damaged; 78 files today, at least 60 required): the same result or the same error text and byte, a dump of the whole value with each number's bits, and the same written text |
+| `tolerant_numbers.okay` (C interface `tolerant_numbers_c.okay`) | `okay::ParseTolerantFloat` (`Core/TolerantNumbers.cpp`: `std::istream >> float` in the C locale, plus `nan`/`inf` words) | `tolerant_numbers_compare` (includes `TolerantNumbers.cpp`) | 100,000 generated texts (numbers, signs, the words in any case and with payloads, white space and text around them), 100,000 damaged, 100,000 random byte strings: the same true/false and float bits (NaN too); and okay.text's new `ParseF32Status` against the C library's `strtof`: 100,000 decimals, 100,000 halfway points between neighbouring floats written out exactly (and just above and below), 99,625 floats written with 9 digits: the same bits and the same out-of-range answer |
+| `command_line.okay` (C interface `command_line_c.okay`) | `okay::CommandLine` (`Core/CommandLine.hpp`/`.cpp`: flags, values, optional values, short names, unknown options, every getter, `Usage`; `ParseIntStrict`, `ParseFloatStrict`) | `command_line_compare` (includes `CommandLine.cpp`) | 30,000 generated declarations and argument lists (each argument's bytes, `--`, `-x`, `--name=value`, repeats, unknown options) with every getter's answer and the usage text dumped; 200,000 whole texts read by `strtol`/`strtod` (signs, white space, hex, hex floats with `p`, `inf`, `nan`, overflow, subnormals, NUL inside); 15 command lines like the player's |
+
+- **What the C++ number rules turned out to be.** `std::to_chars(double)` (the JSON writer) writes the shortest
+  digits that read back; it picks fixed or scientific (`d.ddde+XX`, at least two exponent digits) by length and fixed
+  on a tie; a whole number in fixed form gets its exact integer digits (`1e+21` is shorter, but `123456789012345680000`
+  is written in full when it wins); when two shortest texts are equally close it takes the even last digit, but only
+  if the lower one still reads back (at a power of two the lower gap is half as wide). The port uses okay.core's
+  `ShortestDigits`, an exact big-integer tie test (`IsTie`), and `AppendExactWhole`; a cheap test (the tie can only
+  happen when the value's power of two cancels exactly) keeps the slow test off almost every number.
+  `std::from_chars(double)` (the reader) refuses overflow and a number with a nonzero digit that comes out as 0, and
+  accepts subnormal results; the port reads with `ParseF64Status` and applies the same two rules.
+- **libstdc++'s `istream >> float`** collects characters first (digits, one '.', an 'e' only after a mantissa digit,
+  then an optional sign), reads them with `strtof`, and fails if `strtof` stops early or gives infinity. The port does
+  the same with the new `ParseF32Status`.
+- **Library feature used: `text.ParseF32Status(string_view, ref float) -> int`** (okay.text, section 89). This
+  round was first written with its own copy (a double read, then an exact big-integer test of the halfway point); when
+  it was combined with the section 89 branch the copy was deleted and the ports use section 89's one-rounding reader.
+  Test `okayscript/native/tests/run/parse_f32.okay` (13 cases, checked against glibc) still runs against it, with the
+  300,000 strtof inputs above.
+- **Negative zero and NaN signs.** The C++ negates a float with unary minus, which flips the sign bit. `0.0 - v` loses
+  `-0` and a NaN's sign, so the port flips the bit (`Negated`).
+- **A C++ bug found and fixed.** `ParseIntStrict` and `ParseFloatStrict` checked `*end == '\0'`, so a value with a
+  NUL inside (`--width 5<NUL>x`) was read as 5 with the rest ignored. They now check that `end` is the end of the
+  whole string. A NUL can reach these from a response file or a launcher passing bytes through. New test
+  `tests/test_command_line_strict.cpp`: 4 of 8 checks failed before, 8 of 8 pass now. This is the same kind of bug as
+  section 86's CSS colour fix: a C function that stops at NUL given a `std::string` that may hold one.
+- **Windows run (2026-12-07): the C++ read numbers differently on Windows.** The first run on the Windows runner
+  (PR #1630) found two things the C library decided, not our code. `long` is 32 bits on Windows, so `ParseIntStrict`
+  refused 2147483648 there (the getters' int range check hid it). And MinGW's `strtod` (mingw-w64's own: libstdc++
+  turns on `__USE_MINGW_ANSI_STDIO`) gives no ERANGE for a hexadecimal subnormal such as `-0xb8b596ecbC733A0Fp-1098`,
+  which glibc refuses; the C standard leaves that to each library (7.22.1.3p10). Now `ParseIntStrict` reads a 64-bit
+  `long long` with `strtoll`, and `ParseFloatStrict` judges the range from the value: refused are a NaN, an infinity
+  from a finite text, any subnormal result (exact ones too, which glibc accepted) and a nonzero text that rounds to
+  zero. The port's `InRange` is the same rule. A Linux model of the Windows behaviour (`long` cut to 32 bits, ERANGE
+  dropped for hex subnormals) gave 25 of 25 command-line differences and 3,931 against Windows' 3,895 number
+  differences (the 36 are hex subnormals mingw-w64 does refuse; not worked out further, the rule no longer depends on
+  it). `test_command_line_strict` pins the cases: 4 checks fail on that model before the fix, 1 on glibc (the exact
+  subnormal), all pass after. The tolerant float test also met a wrong answer in MinGW's `strtof` (2^-126 without
+  ERANGE for 54 long texts at halfway points between tiny subnormals): `tolerant_numbers_compare` now checks
+  OkayScript against strtod's pair of floats where the C library's `strtof` falls outside it, and prints that count
+  (`tolerant_numbers_compare.windows-x64.out`). The engine's own `ParseTolerantFloat` reads through libstdc++'s
+  stream reader, which calls the same `strtof`, so it likely misreads those texts on Windows too (not seen in its own
+  compare, whose inputs are short; `docs/status/UNFINISHED.md`).
+- **Bytes, not text.** Arguments and JSON input may hold any bytes. The ports never cut a `string_view` at a byte that
+  may be inside a character (that panics); they copy byte ranges (`Sub`, `AppendBytes`).
+- **Planted bugs** (each changed in the port, seen failing, put back): JSON depth limit one higher: 245 + 191 + 801
+  inputs; fixed-versus-scientific tie taken the other way: 80 + 35 + 1,586; tie to even off: 1 + 82; the lone low
+  surrogate check removed: 1,060 + 971; tolerant reader's white space without `\r`: 3,530 + 1,807 + 1; command line's
+  dash rule for optional values: 2; the subnormal edge of hex floats moved: 23; hex float rounding always up: 342.
+  One planted change (dropping a `!sci` test in the tolerant reader) gives the same answers on every input: the
+  condition it guards cannot happen there.
+- **Time** (`--release`, loaded machine, OkayScript / C++): JSON read, dump and write 5.3x; writing numbers 2.2-3.5x
+  (18x before the cheap tie filter); tolerant float 2.0x; command line parse and getters 3.0x.
+- **Counts are the same on every platform.** Every generated input comes from the fixed-seed `InputRandom`, and the
+  repository line prints no count (it changes with the repository, and the Windows job has no checkout; it has
+  `json_compare.windows-x64.out`).
+- **Demo:** `examples/okayscript_core/config_demo.okay` reads a JSON settings document and writes it indented, shows
+  four error messages, reads six tolerant floats, and parses a player-like command line and prints its usage text.
+  The release copies the five port files into `examples/okayscript_core/engine/core`; `shipped_examples.sh` builds
+  both demos debug, `--release` and as Windows code through the stand-ins (6 of 6).
+- **Not done in this round:** `LocTable`, the countdown and tween timers, time and number formatting. Save-file and
+  asset encoding belong to another port branch (`claude2/okayscript-port-core-assets`).
+
+**Written from** our own C++ (`Json.hpp`, `TolerantNumbers.cpp`, `CommandLine.hpp`/`.cpp`: the same steps in the same
+order), RFC 8259 (JSON), the C++ standard's description of `to_chars`/`from_chars` (shortest round trip, the
+fixed/scientific choice), the C standard's description of `strtof`, `strtod` and `strtol` (including hex floats with a
+binary exponent), and IEEE 754 binary32/binary64 rounding (round half to even). The tie rules were worked out with
+tests against the C++ library, not taken from its code. Our own code. Possible IP conflicts: none found.
+
+## 88. Comparative port: the Countdown and Cooldown timers (2026-12-06)
+
+| Port (`okayscript/engine/core/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `countdown.okay` (C interface `countdown_c.okay`) | `okay::Countdown` and `okay::Cooldown` (`Core/Countdown.hpp`: start, restart, stop, pause, resume, extend, tick, consume, use, trigger, reset, reduce, every getter, Save and Load) | `countdown_compare` | 30,000 generated lists of up to 40 operations on one countdown and one cooldown, with every kind of number (0, -0, frames at 30/60/144 fps, huge, past the cap, subnormal, infinities, NaNs, any bits), saves with any fields missing and any state number, unknown operations and arguments cut short; 20 long runs (3,000 ticks each at five frame rates, countdowns of 0.25 s to a week, a cooldown held down): after every operation, every answer and the saved fields, floats as bits |
+
+- **Same bits.** The C++ keeps time in `double` and reads and writes `float` (a float cannot take a frame off a long
+  timer). The port keeps the same fields and puts every cast where the C++ has one, so each answer has the same bits.
+- **Saves.** The C++ `Save`/`Load` are templates over the save framework's writer and reader (`Core/SaveFramework.hpp`,
+  ported on `claude2/okayscript-port-core-assets`). Here `Save` returns a `Saved` record of the same fields and `Load`
+  takes one, with a flag per field (a field an older save never wrote leaves the timer as it was). The test's C++
+  side gives the real `Save`/`Load` a small writer and reader over the same record.
+- **Planted bugs** (each seen failing, then put back): the cooldown keeping an old frame's credit: 1,310 lists; a
+  loaded countdown paused while not running: 3,923; `Extend` not lengthening the duration: 4,660; a tick of 0 or -0
+  counted: 549; reaching 0 exactly not finishing: 3,536.
+- **Demo:** `examples/okayscript_core/timers_demo.okay` (a fuse, a jump buffer, held fire at 30, 60 and 144 fps giving
+  40 shots in 10 s each, a day-long countdown keeping time, bad numbers, a save and load). The release copies
+  `countdown.okay` beside it; `shipped_examples.sh` now builds the three core demos three ways each (9 of 9).
+- **Not ported:** `Tween.hpp` (`okay::Tweener`): it is tied to the scene (game objects, the tween manager, shared
+  pointers, callbacks, the property system) and is not a pure part; it waits for those.
+
+**Written from** our own C++ (`Countdown.hpp`: the same steps and the same float and double operations in the same
+order). Our own code. Possible IP conflicts: none found.
+## 89. Library: float text as C writes and reads it, byte views, C exports in imported modules (2026-12-06)
+
+Language and library parts that the ports of C++ readers and writers needed (owner direction: "if you see you're
+missing something that is needed to port, add it"). Each was added with tests, not worked around in a port.
+
+- **`ParseF32Status` and `ParseF32`** (okay.text): the nearest float to a decimal text, read in one rounding from its
+  exact value as C's `strtof` does (reading a double and then rounding it to a float can land on the other side of a
+  halfway point). Status 0 (in range), 1 (not a number, the value unchanged), 2 (out of range, as `strtof`'s ERANGE:
+  an infinity, or below the smallest normal float and not exact). Written from IEEE 754's rounding rule and the C
+  standard's description of `strtof` (7.22.1.3), on the same exact quotient as `ParseF64Status`.
+- **`string.AppendGeneral(v, precision)`**: `printf("%.*g", precision, v)`, rounded from v's exact binary value
+  (ties to even), with C's choice between the plain and the exponent form, the trailing zeros removed, and glibc's
+  words for NaN and the infinities. `"%.9g"` of a float reads back as the same float.
+- **`ByteRange(s, a, b)`**: bytes a..b of a text as a view, also inside broken UTF-8 (`s[a..b]` asks for both ends to
+  start a character, which a byte-oriented reader cannot promise).
+- **A module with `export "C"` functions can be imported by a program on every target.** In a program the exports
+  are plain functions with no C symbol; in an object they are the C entry points (`okayscript/native/src/Check.cpp`).
+- Tests: `interop/float_text` (against the C library: 200,000 texts read and 200,000 floats written), `run/float_text_f32` (fixed
+  cases, 5,000 round trips: 100,000 passed the arm64 simulator's step limit), `run/byte_range`,
+  `run/m_export_in_module`.
+
+## 90. Comparative ports: the save-file text and the asset import settings (2026-12-06)
+
+The first ports of Core's asset and save layer (owner direction: "port the core engine first"; tracker row "Core:
+assets and saves"). The C++ stays the engine's code; nothing in the engine calls the ports yet.
+
+- **First, one C++ text the engine and the test share.** SaveFile's reader and writer were in an anonymous namespace
+  inside `engine/src/Core/SaveFile.cpp`. They are now `okay::savefmt::ParseSaveText(raw, out, why)` and
+  `okay::savefmt::SaveText(map)` (declared in `SaveData.hpp`), and `SaveFile::Save` and the file reader call them, so
+  the bytes on the disk are unchanged. They stayed in `SaveFile.cpp` because `tools/okaycodegen/tests/same_bytes.sh`
+  compiles that file with `test_backup.cpp`. A new block in `tests/test_savedata.cpp` ("The save text without a file")
+  checks them without a disk.
+- **`okayscript/engine/core/cxx_stream.okay`**: reading words and numbers as `std::istringstream >> x` does in the
+  "C" locale (GCC's library): skip white space; gather a number byte by byte (a sign, leading zeros collapsed, one
+  point, an exponent only after a digit); then convert all of the gathered text (`strtof`/`strtod` through
+  `ParseF32Status`/`ParseF64Status`, too large fails, too small is read; integers in base 10, too large fails, a
+  negative `size_t` wraps). Once a read fails, every later read fails. Written from the C++ standard's description of
+  `num_get` and checked by the comparisons that use it.
+- **`save_text.okay`**: the save file's text. The line helpers (Escape, Unescape, FindSeparator), the number texts
+  (FormatFloat, TryParseFloat, ParseInt: `strtoll` and, for a float's text, a stream read of the whole text, with
+  `strtod`'s ERANGE making the result clamp), the checksum (FNV-1a 64 and 16 hex digits), the text `Save` writes
+  (`okaysave 3`, keys in byte order, `#end`, `#sum`), the reader for formats 3, 2, 1 and none with every refusal
+  message, and the typed values of a store (`type:payload` for float, int, bool, string, Vec3).
+- **`import_settings.okay`**: asset kinds (names, the extension table, paths with `/` and `\`), and an asset's
+  import settings: FromPairs (bad values take the default with a note, unknown keys kept in byte order, ranges
+  clamped), ToPairs, Describe, Fingerprint, SameAs, the layout versions (Migrate from v1 for textures and audio,
+  AcceptOlderKeys for old names in a current block, a newer layout read best effort). `strtol` is followed to the
+  letter, including that the C++ sees a text only up to its first 0 byte; `std::min`/`std::max` are written as the
+  C++ library defines them, because that decides what a -0 becomes.
+- **Results.** `tests/okayscript_compare/interop/save_text_compare.cpp`: 147,000 cases (40,000 escapes and checksums,
+  60,000 numbers, 6,000 stores with every Get and the written text, then reading 2,000 written files, 3,000 files in
+  the older formats, 12,000 damaged copies and 12,000 random texts: the same answer, the same refusal message, the
+  same keys and values), 0 differences. `import_settings_compare.cpp`: 100,029 cases (kinds, extensions and paths;
+  40,000 FromPairs of random blocks of every kind and version with 10,000 read back from their own ToPairs; 30,000
+  Migrate and AcceptOlderKeys; 10,000 SameAs), every field compared, floats by their bits, 0 differences. Both pass
+  on linux-x64, as a shared library, as windows-x64 code through the stand-ins and with `--release`. Planted bugs:
+  every change that alters behaviour was caught (save text 11 of 11, import settings 15 of 15). Five more changes
+  were not caught and turned out not to change anything: the NaN check after a stream read (a stream never reads
+  a NaN), the clamp at exactly 2147483647.0, the sign test of a clamped value (never 0), and the end-of-name test of
+  an extension.
+- **Second step: data assets and the meta block reader.** `data_asset.okay` ports okay::DataAsset's fields and text
+  (the `.okaydata` files: Has, GetString, GetNumber, GetInt, GetBool, TryGetNumber, Set, Remove, the text Save writes
+  and the text Load reads, both formats, a byte order mark, `\r` line ends). Before it, the C++ got
+  `DataAsset::ToText` and `DataAsset::FromText` (Save and Load call them; the file bytes and what is read are
+  unchanged), and ImportSidecar.cpp's block reader moved into ImportSettings.cpp as the public `ParseMetaBlock` (the
+  sidecar reads the file into a text and calls it), ported into `import_settings.okay`. New blocks in
+  `tests/test_dataasset.cpp` and `tests/test_import_settings_real.cpp` check both without files. GetNumber needed C's
+  `strtod` on the start of a text (section 94). `data_asset_compare.cpp`: 70,000 cases (20,000 assets built by random
+  Set and Remove with every getter on present and missing keys, 10,000 ToText and read back, 20,000 hand-written texts,
+  20,000 damaged texts), 0 differences; `import_settings_compare.cpp` adds 30,000 `.okaymeta` texts through
+  ParseMetaBlock, 0 differences. Planted bugs: every change that alters behaviour was caught (DataAsset 10 of 10; two
+  more changed nothing). The C++'s own ToText then FromText gave the same fields back on all 10,000 random assets.
+- **Demo.** `examples/okayscript_core/assets_demo.okay` writes a save, reads it back, refuses a hand-edited copy,
+  reads an old format 1 file, names asset kinds by path and reads three import-settings blocks (a v1 upgrade, a bad
+  value, a newer layout). The release puts the three port files in `engine\core` beside it
+  (`scripts/build-windows-dist.sh`); `okayscript/native/tests/shipped_examples.sh` builds that layout three ways.
+- **C++ behaviour found and kept** (the port does the same, because files on disk depend on it):
+  1. The save checksum starts FNV-1a from 1469598103934665603, not FNV's published offset basis
+     14695981039346656037 (a digit is missing). Every `okaysave 3` file already written carries sums made that way.
+  2. ImportSettings' FloatText takes the fewest `%g` digits that read back, so 60 is written `6e+01` and 100 `1e+02`
+     in a `.okaymeta` file and in fingerprints. Its comment says the aim is readable files. Changing it would change
+     every fingerprint and cause reimports, so it is left for the owner.
+  3. `ParseInt` in ImportSettings accepts a value that starts with a 0 byte as 0 (strtol sees an empty C string).
+  4. ImportSettings' ParseInt/ParseFloat/FloatText and SaveData's ParseInt are separate copies with different rules
+     (strtol clamped to 1e9 against strtoll then a stream read clamped to int).
+  5. `ReadTextureSettings` (engine/src/Render/TextureAsset.cpp) reads the same `.okaymeta` lines with its own loop and
+     slightly different rules: `importer texturex` also counts as the texture block (only the first 7 letters are
+     compared, in their case), a tab does not end a key, and blanks before a value are kept. Not changed here (it is
+     the renderer's); one reader (ParseMetaBlock) would end the difference.
+- **Language notes** (each had a workaround; none was needed badly enough to add): a struct of strings has no
+  automatic `Copy`, so `List<Pair>.Copy()` needs a hand-written one; a global array's length must be written
+  (`string_view[45]`) and kept in step with its items by hand.
+- **Not done:** SaveFile's disk side (atomic writes, backups, Load/Save), DataAsset's files and cache, the sidecar
+  file cache, the asset database, SaveGame and GameSaves; a CMake switch to run the ports in the engine; real Windows and arm64 runs
+  (they run in `okaycodegen-run`).
+
+## 94. Library: C's strtod on the start of a text (2026-12-06)
+
+`ReadF64Prefix(s, ref out, ref status) -> bytes used` in okay.text, for the DataAsset port (section 90), whose C++
+reads numbers with `strtod`: "12abc" is 12, "0x1p4" is 16, "inf" and "nan(7)" are words it knows, and nothing at all is
+0 with no bytes used. Written from the C standard's description of strtod (7.22.1.3) and IEEE 754's rounding rule:
+white space first, an optional sign, then the longest of: a decimal number (exponent only when digits follow the `e`;
+the value through ParseF64Status), `inf`/`infinity`, `nan` with an optional `(letters, digits, _)`, or a hexadecimal
+number (`0x` with hex digits and an optional point, then an optional `p` exponent with digits; the first 15
+significant hex digits kept and the rest folded into one "more" bit, which is enough to round to 53 bits, to nearest
+with ties to even, subnormals included). `0x` with no hex digit after it reads as the 0 alone. `status` 2 matches
+strtod's ERANGE: an overflow, or a result below the smallest normal double after rounding to 53 bits and not exact.
+Test: `interop/strtod_prefix` against glibc's strtod on 300,000 texts (value bits, bytes used, ERANGE): 0 differences.
+Planted bugs: 6 of 6 that change behaviour were caught; two more changed nothing.
+## 92. The scene while it moves: a C boundary, and the transform hierarchy port (2026-12-06)
+
+The first step of the "Scenes, objects and components" row (docs/status/okayscript_migration.md). The scene is the
+part everything else reads (physics, rendering, audio, AI, gameplay all walk objects, transforms and components), so it
+cannot move in one go. This note says how C++ and OkayScript share it while it moves, then reports the first pure part
+ported: the transform hierarchy. The C++ scene stays the engine's scene; nothing here is switched on.
+
+**Who owns what, in three stages.**
+1. *Now: C++ owns the scene.* `okay::Scene` keeps its objects, transforms and components. A system ported to
+   OkayScript (an OkayScript physics step, an OkayScript animator, ...) does not reach into C++ objects: it calls a small
+   set of C functions the engine exports (below). The pure kernels (this note's transform tree) run only in the
+   comparison tests and the demo.
+2. *Next: the data moves, the C++ classes become views.* One table at a time moves into OkayScript behind the same C
+   functions: first the transform tree (a `transform_tree.Tree` holds every transform; `okay::Transform` keeps its
+   number in the tree and forwards to it), then the object table (ids, names, active flags), then component lists. Each
+   move is behind a CMake switch, off by default, like `OKAY_OKAYSCRIPT_INPUT`, and is switched on only with the owner's
+   approval, after the engine's own tests and the comparison tests pass with it on.
+3. *Last: C++ is the view.* The C functions are implemented in OkayScript, and what is left of the C++ classes calls them.
+
+**The C boundary** (proposed; written in C terms so either side can implement it; not built yet). Rules: no C++
+pointers cross it, only numbers; floats in `okay::Vec3` and `okay::Quat` layout by value (x y z; x y z w); one thread
+(the main thread; the C++ registry's mutex stays C++'s business); no callbacks into OkayScript in stage 1. Names start
+with `okay_scene_`.
+- *Objects.* An object is its InstanceId (`uint64_t`, from 1 up, never reused in a run; 0 means none), which the engine
+  already has (`GameObject::InstanceId`, `GameObject::FromInstanceId`). `okay_scene_alive(id)`,
+  `okay_scene_create(name) -> id`, `okay_scene_destroy(id)` (at the end of the frame, as `Scene::Destroy`),
+  `okay_scene_active_self(id)`, `okay_scene_active_in_hierarchy(id)`, `okay_scene_set_active(id, bool)`,
+  `okay_scene_layer(id)`, `okay_scene_structure_version()` (moves whenever objects or component lists change, as
+  `Scene::StructureVersion`, so an OkayScript system can keep its own lists and rebuild them only then).
+- *Transforms.* Through the object id, the same calls as `transform_tree_c.okay` below (local get and set, world
+  position, rotation and lossy scale, the matrix, set parent with or without keeping the world pose, child count and
+  child, sibling index and moves, the point and direction conversions), plus `okay_scene_world_version(id)`, the
+  transform's world stamp: a system that cached a world value can check it with one call instead of reading it again.
+- *Components.* A component type is a number the engine gives out by name (`okay_scene_type("Rigidbody") -> type`,
+  with `okay_scene_type_base(type)` for the parent type, so "this type or one derived from it" can be answered on
+  either side). A component is (object id, component serial): the serial is a new per-component number given out when
+  it is added, never reused, because a list position changes when a component before it is removed.
+  `okay_scene_get_component(id, type) -> serial` (the first of that type or a derived type, in list order, the Transform
+  first, as `GetComponent<T>`), `okay_scene_components(id, type, out, max) -> count`, `okay_scene_add_component(id,
+  type) -> serial` (applying RequireComponent and DisallowMultipleComponent as `AddComponent<T>` does),
+  `okay_scene_remove_component(id, serial) -> bool`, `okay_scene_component_alive(id, serial)`.
+- *Component data.* A ported component keeps its own fields in an OkayScript table indexed by serial; the C++ component
+  keeps the serial. A C++ system that reads a ported component's field calls a getter that component's port exports
+  (as the audio and AI ports do now). No general reflection crosses the boundary.
+
+**Why numbers and not pointers.** A pointer to an `okay::Transform` is only good while the object lives and the scene
+does not move it; an id can be checked (`okay_scene_alive`) and the C++ and OkayScript sides can each keep their own
+storage behind it. The transform port below already works this way (transforms are numbers in a Tree).
+
+**The transform hierarchy port.** `okayscript/engine/scene/transform_tree.okay` (module `transform_tree`, 727 lines)
+is `engine/src/Scene/Transform.cpp` and the maths it uses (Mat4 and Quat from `okay/Math`) written again from our own
+C++: transforms are numbers in a `Tree` instead of pointers; everything else is the C++'s steps in the C++'s order, so
+every float has the same bits:
+- local position, rotation and scale; the world matrix, rotation and lossy scale built root first;
+- the world cache: no dirty flag (the C++'s local fields are public and written directly), but a per-transform copy of
+  the local values' bits, the parent and the parent's stamp the cache was built from; a read checks the chain up to the
+  root and rebuilds from the first level that changed. The stamps and the C++'s three counters (walk steps, rebuilds,
+  child-list work) move exactly as the C++'s do, so the comparison checks the cost as well as the answers;
+- reparenting with and without keeping the world pose (the parent's inverse when it has one, else the per-axis undo),
+  loops refused; the child lists, where a child leaving a list of 64 or more leaves a hole that is swept out in bulk once
+  holes pass half the list; sibling index, move by one, move to an edge, reorder next to another child, detach all;
+- conversions of points, vectors and directions to and from the world (the pseudo-inverse for a collapsed axis).
+Not ported (they need the scene or the C library's sin and cos, or are not pure): the sibling order of a scene's root
+objects (the port gives -1 for a root's sibling index), names and Find, LookAt, Rotate by angles, Euler angles, and
+Translate in Self space (its two world reads are one C++ expression whose order the compiler picks, the problem of
+the audio ports' random draws, on the audio branches).
+
+`transform_tree_c.okay` exports it as `okay_tt_*` (a tree is a handle; 29 functions). This is the shape stage 2's
+`okay_scene_*` transform calls will have.
+
+The port imports `engine.math.vec3`. Its C interface (`okay_vec3_*` and the timing loop) moved out of `vec3.okay` into
+`vec3_c.okay`, as grid_path_c.okay did for the AI port: a program that imports vec3.okay could not be built for
+windows-x64 while it held `export "C"` functions (OS2040), and the shipped demo is built that way. An export list
+names only its own module's functions (OS2180), so vec3_c.okay has a one-line function per entry that calls
+vec3.okay's. `vec3_compare` now lists `vec3_c.okay` and gives the same output (linux-x64, shared, stand-ins).
+
+**Results.** `tests/okayscript_compare/interop/transform_tree_compare.cpp` includes the engine's own
+`engine/src/Scene/Transform.cpp` (with two stand-in definitions for the two Scene functions it names but that a
+parented transform never calls: the root sibling order) and runs both on 400 random forests (80 of them wide: 70 to
+150 children under one parent, to make holes), 250 random steps each over 22 kinds of step (locals with zero,
+negative, tiny and huge scales, and zero, NaN and non-unit quaternions; world sets; translate; parenting with and without keeping the pose,
+loops; every child-order call; every conversion), comparing after every step and in full at the end: parent, local
+values, child order and the three counters, floats bit for bit (a NaN's sign is not compared). Two fixed cases are
+added because random steps would not reach them: a rotation of length exactly Mathf::Epsilon (1e-6 as a float; it must
+be scaled up, not reset), and 60 children leaving a list of 100 with no lookup between (the sweep must happen exactly
+when holes pass half). Result: 100,000 steps and 2 fixed cases, 0 differences; counters 107,711 walk steps, 26,379
+rebuilds, 100,295 child-list work on both sides. Run on linux-x64, as a shared library and as windows-x64 code
+through the stand-ins.
+
+**Planted bugs.** 22 one-line changes to the port; the test catches 20. The 2 it misses cannot change any result:
+`rw != 1.0` before the perspective divide (dividing by exactly 1.0 changes no bits), and the sibling-index fast path
+that trusts a child's stored slot (the slot is always right; the C++ keeps a slow search behind it, "should always
+be", and both give the same number).
+
+**Speed.** Not measured yet.
+
+**Language gaps found.** None new. Two known ones cost lines here: a list index must be `unsigned long`, so every
+`nodes[i]` is `nodes[i as unsigned long]`; and a call that changes `this` cannot read `this` in its arguments (OS2049,
+the Gameplay port note's gap 2): `SetPosition(i, Position(i) + delta)` needs a local first.
+
+**Not done:** the object table (ids, registry, FromInstanceId), the component lists and their lookups and rules
+(the next step; their C++ first moves into a standard-library header the engine and the test share, as the Gameplay port note did for
+the inventory, because GameObject.cpp cannot be linked on its own), the C boundary itself (above is the design),
+running any of it in the engine, a Windows run of the comparison.
+
+## 93. Scene port step 2: object ids and component lists (2026-12-06)
+
+The second step of the scene port (note 92's stage 1: pure parts, compared with the C++, not switched on): the
+run-wide object ids and each object's component list, with the RequireComponent and DisallowMultipleComponent rules.
+
+- **First, one C++ text the engine and the test share.** GameObject.cpp cannot be linked into a test on its own: it
+  needs the scene (its constructor is private to `Scene`, whose constructor builds physics, tweens and the scheduler),
+  the component classes (a SpriteAnimator rule is declared there) and the renderer's types. So, as the Gameplay port
+  note did for the inventory, the pure rules moved unchanged into `engine/include/okay/Scene/ComponentListLogic.hpp`
+  (standard library only, no locks): `InstanceTable` (ids from 1, never reused; found until removed),
+  `AddRequirementTo` (one owner's rule list, no repeats), `ApplyRequirements` (needed types added first, with the
+  "A needs B needs A" stop), `RequiredBy`, `IndexOf`, `MoveTarget` and `MoveItem` (MoveComponent, the Transform pinned
+  first), `Reorder` (ReorderComponents) and `FirstToSearch` (where a lookup starts). `GameObject` calls them with its
+  own data; its mutexes, atomics, scene notices and callbacks stay where they were and happen at the same points.
+  Checked here: GameObject.cpp, Scene.cpp and SceneSerializer.cpp compile with the engine's flags and no new warning.
+  Not checked here: the engine's own test programs (a full engine build does not fit on this machine's disk); the
+  "Build & test (Ubuntu)" CI job runs them.
+- **The port.** `okayscript/engine/scene/component_lists.okay` (module `component_lists`): a `Store` with the id table
+  (an `okay.collections.Map` from id to object), component types as numbers with one base type each (0 Component,
+  1 Transform; "this type or a derived one" is a walk up the bases, where the C++ uses `dynamic_cast`), the rules with
+  their generation number, and per object a list of component serials (from 1, never reused; 0 is none) with the
+  Transform first. AddComponent (a second Transform gives back the first; a unique type's existing one comes back; the
+  needed types are added first), GetComponent and GetComponents (list order, past the Transform unless the type could
+  be it), RemoveComponent, MoveComponent, ReorderComponents, RequiredBy, StripToTransform (the end of Destroy), and id
+  lookups that find a destroyed object as none. `component_lists_c.okay` exports it as `okay_cl_*` (25 functions).
+- **Results.** `tests/okayscript_compare/interop/component_lists_compare.cpp` runs ComponentListLogic.hpp on plain data
+  (what GameObject does around those calls, the type check per component, the unique test, the Transform coming back
+  and the erases, is written as GameObject.hpp and .cpp write it) against the port: 14 random types (derived from
+  Component, from Transform and from each other), random rules (chains, loops, a type that needs itself, needs of
+  Component, unique types, rules cleared), 300 objects with 60 random steps each (add, get one, get all into a buffer
+  that may be too small, remove, move, reorder with nulls, repeats, the Transform and strangers, RequiredBy, destroy,
+  free, lookups of live, destroyed, freed and never-issued ids), the answers and the object's whole list compared after
+  every step: 18,000 steps, 3,250 components made, 0 differences. The outcomes that matter were reached: 293 components
+  added first by rules, 267 adds that gave back one already there, 469 removes, 251 moves, 472 reorders, 92 RequiredBy
+  answers that block. Run on linux-x64, as a shared library and as windows-x64 code through the stand-ins.
+- **Planted bugs.** 26 one-line changes to the port; the test catches 20. The 6 it misses cannot change a result, and
+  each says something true about the C++: the "A needs B needs A" stop at the top of ApplyRequirements never fires,
+  because a type already being added is never added again further down (the in-progress check stops it first); the
+  Transform is always at slot 0 (nothing can move or remove it), so StripToTransform's test and Reorder's first-slot
+  comparison could use the position; RequiredBy's "no rules" exit gives what the empty rule list gives anyway; the
+  unique test never sees a Transform (it comes back earlier); MoveComponent's null test is covered by "not found".
+- **C++ behaviour kept** (the port does the same, so the engine does not change): RequireComponent's rules compare
+  exact types. A Rigidbody that needs a Collider is satisfied by a BoxCollider when it is added (GetComponent finds
+  derived types), but RequiredBy does not protect that BoxCollider (it counts only exact Colliders). The demo shows it.
+- **Speed.** Not measured.
+- **Language gaps found.** None. A `Map` keyed by `unsigned long`, a list of structs that each hold a list, and an
+  `int[]` from C (pointer and length) all worked as written.
+- **Not done:** what happens around these calls in the C++ (the scene's pending and removal notices, OnDisable and
+  OnDestroy, a component's owned parts, the scene file load scope), names, tags, layers, the active flags and their
+  cached hierarchy answer, guids and Scene::FindByGuid's index, the structure and component version numbers; the C
+  boundary of note 92 itself; running any of it in the engine; a Windows run of the comparison.
+
+## 83. Comparative ports: audio spatial effects, WAV decoding and mixer arithmetic (2026-12-06)
+
+The first pieces of "Audio" (`docs/status/okayscript_migration.md`), ported the way of sections 59 and 80: written
+again in OkayScript beside the C++, linked into one C++ test program with the C++ original, run on the same inputs.
+The engine keeps running its C++; nothing calls the OkayScript copies yet. The output device (WASAPI, ALSA) is not
+part of this.
+
+| Port (`okayscript/engine/audio/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `spatial_fx.okay` (C interface `spatial_fx_c.okay`, the reverb as a `uint64_t` handle) | all of `Audio/SpatialFx.cpp`: `PresetSettings`, `ReverbPresetName`, `RoomReverb` (`Prepare`, `Clear`, `Configure`, `BeginBlock`, `Process`, `Silent`, `DecaySeconds`, `LineLength`), `DopplerRatio`, `DistanceLowPassHz`, `OcclusionAttenuation` | `spatial_fx_compare` (includes `SpatialFx.cpp`) | 8 presets (in and out of range), 200,000 each of Doppler ratios (NaN, infinite and past-sound speeds), distance cutoffs (empty and reversed ranges), occlusion tones; 60 reverbs at 12 fixed and random rates, used before `Prepare` too, 2,400 blocks of noise, impulses, tiny values (the denormal snap), NaN, infinities and huge values, with random settings: 1,451,688 output samples (693,996 not zero), every block's silence flag, decay time, rate and line lengths |
+| `wav.okay` (C interface `wav_c.okay`) | `Audio/WavDecoder.cpp`: `DecodeWav` (the chunk walk, the format checks, PCM 1-32 bit, float 32 and 64 bit, A-law, mu-law, Microsoft ADPCM with standard or own coefficients, IMA ADPCM), `ToS16`, `ImaAdpcmSteps`, `ImaAdpcmIndexAdjust`; not `WavStream` | `wav_compare` (includes `WavDecoder.cpp`; `-Wno-subobject-linkage` in its `.cxxflags` because a `.cpp` is included) | 30,000 files made by the test from the RIFF layout (every encoding, extensible with right and wrong GUIDs, odd and junk chunks, data before fmt, second fmt and data chunks, data longer than the file, cuts, bit flips, noise) under default and small `Limits`: success or the same error text, the format, every sample's bits, every warning's text in order (12,410 decoded, 36,313,284 samples, 7,538 warnings; 17,590 refused); `ToS16` on 362,416 values on and beside every rounding half |
+| `mixer_math.okay` (C interface `mixer_math_c.okay`) | the new header `Audio/MixerMath.hpp`: the mixer's arithmetic moved unchanged out of `AudioMixer.cpp` (which now calls it): `Attenuation` for the three rolloffs, `PanGains`, `MotionVelocity`, `DuckStep`, `FrameAt`, `MixVoice`, `LowPassCoefficient`, `OnePole`, `OcclusionFollow`, `FadeTowards`, `MasterOut`, `GroupFromName` | `mixer_math_compare` | 300,000 fades; 200,000 each of pan, motion, duck, frame, low-pass coefficient, occlusion and fade cases; 20,000 voices (mono, stereo, three channels; looping, running out, starting past the end; steps 0.01-4) with 20,412,364 output samples and the playhead's bits; 2,557,883 low-pass and 2,978,969 master-out samples (NaN and infinities among them, peaks too); 20,020 group names in mixed case |
+
+- **Storage.** The C++ reverb keeps each of its ten rings (eight delay lines, two diffusers) in its own `std::vector`;
+  the port keeps them in one `List<float>` with a start, a length and a position per ring. `Prepare` wipes every ring
+  in both (it calls `Clear`), so the change cannot be seen.
+- **std::min, std::max, nearbyint.** `std::min(a, b)` is `b < a ? b : a`; `okay.math`'s `Min` is IEEE minimumNumber,
+  which answers differently for a NaN, so `mixer_math.okay` writes `StdMin` and `StdMax` the C++ way. `ToS16` rounds
+  with `std::nearbyint` (halves to even); the port writes it with `Floor` and `Fmod`.
+- **logf and expf.** The distance fade's logarithms and the low-pass and occlusion exponentials are the C library's
+  float functions in the C++, which glibc does not round correctly in every case; `okay.math`'s float `Log` and `Exp`
+  work in double and round once. `mixer_math_compare` recomputes a differing case with `(float)log((double)x)` or
+  `(float)exp((double)x)`; 244 cases needed it, none differed otherwise (the count goes to standard error with
+  `OKAY_INTEROP_TIMING=1` only, since it depends on the C library). The reverb's `std::pow` is in double, where glibc
+  and `okay.math` agreed on every case tried.
+- **Mutations seen failing:** the reverb's input level 0.226 made 0.2261, 1,232 of 2,400 blocks; `ToS16`'s
+  half-to-even test made 0.75, 893 files.
+- **Time** (`OKAY_INTEROP_TIMING=1`, debug objects, best of 5, a machine shared with other builds): the reverb 3.3x the
+  C++ time per sample, 16-bit PCM decoding 2.7x per byte, IMA ADPCM decoding 10x, voice mixing 5.9x per frame. No speed
+  work was done.
+- **The demo.** `examples/okayscript_audio/audio_demo.okay` imports the three ports (the release copies them beside it,
+  `scripts/build-windows-dist.sh`; `okayscript/native/tests/shipped_examples.sh` lays them out the same way and checks
+  `audio_demo.out` in debug, `--release` and through the Windows stand-ins): a WAV made in memory and decoded, a cut one
+  refused, a Hall reverb's impulse response, a Doppler ratio, cutoffs, occlusion, fades, pan, a group name and a voice
+  mixed at half speed.
+- **Language gaps found** (listed in the tracker row): no `~`; no constant arrays; `for i in 0..fx.LINES {` is read as
+  a struct literal `fx.LINES { ... }` (a range that ends in an imported constant needs a C-style `for`); no
+  round-half-to-even in `okay.math`; `okay.math`'s `Min`/`Max` differ from `std::min`/`std::max` on NaN; C-library float
+  functions cannot be matched bit for bit.
+
+**Written from** our own C++ (the functions named above, the same float, double and integer operations in the same
+order and the same constants and messages), the papers `SpatialFx.hpp` cites for the reverb (Stautner and Puckette
+1982, Jot and Chaigne 1991, Schroeder 1962), the public WAV documents `WavDecoder.hpp` cites (RIFF/WAVE and the
+WAVEFORMAT layouts, ITU-T G.711, the Microsoft and IMA ADPCM block layouts with the IMA step table), and plain
+arithmetic for the mixer (linear interpolation, a one-pole low-pass, an exponential follower). No other program's code
+was read. Our own code. Possible IP conflicts: none found.

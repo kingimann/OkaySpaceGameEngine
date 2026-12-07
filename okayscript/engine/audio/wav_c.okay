@@ -1,0 +1,58 @@
+module wav_c
+import wav
+
+// The C interface of wav.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in its
+// own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. Limits is okay::wav::Limits, passed by value;
+// each slice is a pointer and a count.
+//   int32_t okay_wav_decode(const uint8_t* data, uint64_t n, Limits limits, float* out, uint64_t room,
+//                           int32_t* warnings, uint64_t warningRoom, WavInfo* info)
+//        0, or an error code (okay_wav_message gives its text). `info` gets the rate, channels, encoding, bits and the
+//        counts of samples and warnings; at most `room` samples and `warningRoom` warning codes are copied, so a first
+//        call with no room asks for the sizes.
+//   uint64_t okay_wav_message(int32_t code, char* buf, uint64_t cap)   the text's length (cap bytes copied)
+//   void okay_wav_to_s16(const float* samples, uint64_t n, int16_t* out, uint64_t room)
+//   int32_t okay_wav_ima_step(int32_t i)   (0 .. 88)      int32_t okay_wav_ima_index_adjust(int32_t i)   (0 .. 7)
+// Our own code.
+
+public struct WavInfo {
+    public int sampleRate
+    public int channels
+    public int encoding
+    public int bitsPerSample
+    public unsigned long samples
+    public unsigned long warnings
+}
+
+function Decode(unsigned char[] data, wav.Limits limits, float[] out, int[] warnings, ref WavInfo info) -> int {
+    wav.WavAudio a = wav.NewAudio()
+    int r = wav.DecodeWav(data, limits, ref a)
+    info.sampleRate = a.sampleRate
+    info.channels = a.channels
+    info.encoding = a.encoding
+    info.bitsPerSample = a.bitsPerSample
+    info.samples = a.samples.Length()
+    info.warnings = a.warnings.Length()
+    for (unsigned long i = 0; i < out.length && i < a.samples.Length(); i++) { out[i] = a.samples[i] }
+    for (unsigned long i = 0; i < warnings.length && i < a.warnings.Length(); i++) { warnings[i] = a.warnings[i] }
+    return r
+}
+
+function Message(int code, unsigned char[] buf) -> unsigned long {
+    string_view m = wav.Message(code)
+    unsigned long n = m.length
+    if (n > buf.length) { n = buf.length }
+    for (unsigned long i = 0; i < n; i++) { buf[i] = m[i] as unsigned char }
+    return m.length
+}
+
+function ToS16(float[] samples, short[] out) { wav.ToS16(samples, out) }
+function ImaStep(int i) -> int { return wav.ImaStep(i) }
+function ImaIndexAdjust(int i) -> int { return wav.ImaIndexAdjust(i) }
+
+export "C" "okay_wav_" {
+    decode = Decode
+    message = Message
+    to_s16 = ToS16
+    ima_step = ImaStep
+    ima_index_adjust = ImaIndexAdjust
+}

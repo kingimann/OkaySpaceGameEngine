@@ -486,6 +486,9 @@ struct GlobalDecl {
     bool isConst = false;
     bool isPublic = false;
     bool isThreadLocal = false;  // `threadlocal T name`: one per thread (design note 23.4, 30)
+    // `const T[N] name = [...]` / `const T[] name = [...]` (design note 82): a module variable that is only read (isConst
+    // stays false: it is data in memory, indexed at run time, not a number folded in)
+    bool constArray = false;
     std::string name;
     int line = 0;
     int col = 0;

@@ -20,7 +20,8 @@ extern bool g_clearConsoleOnPlay;  // wipe the Console each time Play starts
 extern bool g_consoleCollapse;     // Console 'Collapse' toggle: merge identical messages into one row with a count (okay_settings.txt)
 void SaveSettings();               // writes okay_settings.txt
 extern float g_editorFov;          // the Scene view's vertical field of view (degrees)
-extern float g_uiScale;            // the editor's UI scale (1.0 = 100%)
+extern float g_uiScale;            // the display's UI scale (1.0 = 100%), from its DPI
+extern float g_uiScaleAll;         // what the UI is scaled by in the end: g_uiScale x Edit > Appearance > UI scale (sizes drawn by hand use this)
 
 // The timeline widgets the Animation window's editors share (main.cpp): the
 // Timeline window draws its transport, ruler, playhead and keys with the same

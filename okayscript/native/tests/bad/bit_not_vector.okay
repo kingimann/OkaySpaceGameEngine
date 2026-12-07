@@ -1,0 +1,6 @@
+module bad_bit_not
+
+function main() {
+    i32x4 v = i32x4(1, 2, 3, 4)
+    var w = ~v
+}

@@ -1,0 +1,243 @@
+module lod
+import okay.math
+
+// The engine's LOD level selection (engine/src/Optimize/LodGroup.cpp: LodGroup::Valid, LodView::FovHeightPx,
+// LodGroupScreenHeight, SelectLodByHeight, SelectLod, LodSwitchDistance, SelectLodByDistance; and LodScreenHeightFor and
+// LodDistanceFor from engine/src/Optimize/MeshSimplify.cpp) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 84; docs/status/okayscript_migration.md, "Streaming and
+// optimization"). The C++ stays the engine's code; nothing in the engine calls this yet. MakeLodGroup is not ported: it
+// reads a LodChain from the mesh simplifier, which is not ported.
+//
+// Written from our own C++ (the same float operations in the same order, the same constants) and plain perspective
+// geometry: an object `size` tall at `distance` covers size / (2 * distance * tan(fovY / 2)) of the screen's height.
+// The tangent is okay.math's (computed in double, rounded once); the C++ calls the C library's tanf, so where that is
+// not correctly rounded the two can differ in the last bit (the test checks such a case against a correctly rounded
+// tangent). No outside source. Our own code. Its C interface is lod_c.okay; tests/okayscript_compare/interop/
+// stream_compare.cpp checks it against the C++.
+
+public const int FADE_NONE = 0    // LodFadeMode::None
+public const int FADE_CROSS = 1   // LodFadeMode::CrossFade
+
+const float DEG_TO_RAD = 0.01745329252
+
+// okay::optimize::LodLevel.
+public struct LodLevel {
+    public float screenHeight      // leave this level below this screen-relative height (unused on the last level)
+    public int meshIndex
+    public int triangles
+    public string name
+}
+
+// okay::optimize::LodGroup: levels best to worst, and the group's settings.
+public struct LodGroup {
+    public List<LodLevel> levels
+    public float size = 1.0
+    public float cullScreenHeight = 0.0
+    public float minPixelHeight = 0.0
+    public int fadeMode = 0
+    public float fadeWidth = 0.2
+    public float hysteresis = 0.1
+}
+
+// okay::optimize::LodView.
+public struct LodView {
+    public float viewportHeightPx = 1080.0
+    public float fovYDeg = 60.0
+}
+
+// okay::optimize::LodSelection, laid out the same.
+public struct LodSelection {
+    public int level
+    public int state
+    public bool culled
+    public int fadeTo
+    public float fade
+    public float screenHeight
+}
+
+// std::max / std::min as the C++ calls them (the first argument kept unless the second wins strictly).
+function MaxF(float a, float b) -> float {
+    if (a < b) { return b }
+    return a
+}
+function MinF(float a, float b) -> float {
+    if (b < a) { return b }
+    return a
+}
+function Clamp01(float v) -> float {
+    if (v < 0.0) { return 0.0 }
+    if (v > 1.0) { return 1.0 }
+    return v
+}
+
+function NewSelection() -> LodSelection {
+    return LodSelection { level = 0, state = 0, culled = false, fadeTo = -1, fade = 0.0, screenHeight = 0.0 }
+}
+
+public function NewGroup() -> LodGroup { return LodGroup { levels = List<LodLevel>() } }
+
+// A level with only its threshold (the C interface and SelectLodByDistance build groups from thresholds).
+public function Level(float screenHeight, int meshIndex) -> LodLevel {
+    return LodLevel { screenHeight = screenHeight, meshIndex = meshIndex, triangles = 0, name = string() }
+}
+
+function HalfFovTan(float fovYDeg) -> float { return math.Tan(MaxF(fovYDeg, 0.001) * 0.5 * DEG_TO_RAD) }
+
+// Screen-relative height of an object `size` tall at `distance`.
+public function LodScreenHeightFor(float size, float distance, float fovYDeg) -> float {
+    float t = HalfFovTan(fovYDeg)
+    float d = MaxF(distance, 0.000001)
+    return size / (2.0 * d * MaxF(t, 0.000001))
+}
+
+// Distance at which an object `size` tall covers `screenHeight` of the screen (infinite for a height of 0 or less).
+public function LodDistanceFor(float size, float screenHeight, float fovYDeg) -> float {
+    if (screenHeight <= 0.0) { return math.INF as float }
+    float t = HalfFovTan(fovYDeg)
+    return size / (2.0 * screenHeight * MaxF(t, 0.000001))
+}
+
+// Thresholds strictly falling and in (0, 1], the cull height below the last.
+public function Valid(LodGroup g) -> bool {
+    int n = g.levels.Length() as int
+    if (n == 0 || g.size <= 0.0 || g.cullScreenHeight < 0.0) { return false }
+    float prev = 2.0
+    for (int i = 0; i + 1 < n; i++) {
+        float t = g.levels[i as unsigned long].screenHeight
+        if (!(t > 0.0 && t <= 1.0 && t < prev)) { return false }
+        prev = t
+    }
+    return n < 2 || g.cullScreenHeight < prev
+}
+
+// Pixels covered by a one-unit tall object at distance one.
+public function FovHeightPx(LodView view) -> float {
+    float t = HalfFovTan(view.fovYDeg)
+    return view.viewportHeightPx / (2.0 * MaxF(t, 0.000001))
+}
+
+public function LodGroupScreenHeight(LodGroup g, float distance, LodView view, float bias) -> float {
+    return MaxF(bias, 0.0) * LodScreenHeightFor(g.size, distance, view.fovYDeg)
+}
+
+// The threshold for leaving level i (to i + 1, or to culled for the last level).
+function Thr(LodGroup g, int n, float cull, int i) -> float {
+    if (i < n - 1) { return g.levels[i as unsigned long].screenHeight }
+    return cull
+}
+
+// The level for a known screen-relative height. Pass the previous frame's `state` (or -1) for hysteresis; `cullHeight`
+// below 0 uses the group's own cull height.
+public function SelectLodByHeight(LodGroup g, float hIn, int previousLevel, float cullHeight) -> LodSelection {
+    var out = NewSelection()
+    int n = g.levels.Length() as int
+    float h = MaxF(hIn, 0.0)
+    out.screenHeight = h
+    if (n == 0) {
+        out.level = -1
+        out.culled = true
+        return out
+    }
+    float c0 = g.cullScreenHeight
+    if (cullHeight >= 0.0) { c0 = cullHeight }
+    float cull = MaxF(c0, 0.0)
+    float hy = MinF(MaxF(g.hysteresis, 0.0), 0.9)
+    int cur = 0
+    if (previousLevel < 0 || previousLevel > n) {
+        cur = 0
+        while (cur < n && Thr(g, n, cull, cur) > 0.0 && h < Thr(g, n, cull, cur)) { cur++ }
+    } else {
+        cur = previousLevel
+        while (cur < n && Thr(g, n, cull, cur) > 0.0 && h < Thr(g, n, cull, cur) * (1.0 - hy)) { cur++ }
+        while (cur > 0 && h >= Thr(g, n, cull, cur - 1) * (1.0 + hy)) { cur-- }
+    }
+    out.state = cur
+    if (cur >= n) {
+        out.level = -1
+        out.culled = true
+        return out
+    }
+    out.level = cur
+    if (g.fadeMode == FADE_CROSS && cur < n - 1) {
+        float t = Thr(g, n, cull, cur)
+        float band = t * MaxF(g.fadeWidth, 0.0)
+        if (band > 0.0) {
+            float f = Clamp01((t + band - h) / band)
+            if (f > 0.0) {
+                out.fadeTo = cur + 1
+                out.fade = f
+            }
+        }
+    }
+    return out
+}
+
+// The level for an object at `distance` (minPixelHeight raises the cull height to that many pixels).
+public function SelectLod(LodGroup g, float distance, LodView view, float bias, int previousLevel) -> LodSelection {
+    float h = LodGroupScreenHeight(g, distance, view, bias)
+    float cull = g.cullScreenHeight
+    if (g.minPixelHeight > 0.0 && view.viewportHeightPx > 0.0) {
+        cull = MaxF(cull, g.minPixelHeight / view.viewportHeightPx)
+    }
+    return SelectLodByHeight(g, h, previousLevel, cull)
+}
+
+// Distance at which a level is left for the next one (without hysteresis); 0 for no such level.
+public function LodSwitchDistance(LodGroup g, int level, LodView view, float bias) -> float {
+    int n = g.levels.Length() as int
+    if (level < 0 || level >= n) { return 0.0 }
+    float t = g.cullScreenHeight
+    if (level < n - 1) { t = g.levels[level as unsigned long].screenHeight }
+    if (t <= 0.0) { return math.INF as float }
+    return LodDistanceFor(g.size * MaxF(bias, 0.000001), t, view.fovYDeg)
+}
+
+// Distance mode: leave level i past switchDistances[i] (the last entry unused), cull past cullDistance (0: never),
+// whatever the object's size. Distances that do not rise are pushed out to twice the one before; levels at or past the
+// cull distance are never shown. It runs SelectLodByHeight on ref / distance, as the C++ does.
+public function SelectLodByDistance(float[] switchDistances, float cullDistance, float hysteresis, float distance,
+                                    int previousLevel) -> LodSelection {
+    float kMin = 0.05
+    int n = switchDistances.length as int
+    if (n == 0) {
+        var s = NewSelection()
+        s.level = -1
+        s.culled = true
+        return s
+    }
+    var d = List<float>()
+    d.Reserve(n as unsigned long)
+    for (int i = 0; i < n; i++) { d.Push(0.0) }
+    for (int i = 0; i + 1 < n; i++) {
+        unsigned long u = i as unsigned long
+        float v = MaxF(switchDistances[u], kMin)
+        if (i > 0 && !(v > d[u - 1])) { v = d[u - 1] * 2.0 }
+        d[u] = v
+    }
+    bool cull = cullDistance > kMin
+    if (cull) {
+        int keep = 1
+        while (keep < n && d[(keep - 1) as unsigned long] < cullDistance) { keep++ }
+        n = keep
+    }
+    float ref0 = 1.0
+    if (n >= 2) {
+        ref0 = d[0]
+    } else if (cull) {
+        ref0 = cullDistance
+    }
+    float refH = 0.5 * ref0
+    var g = NewGroup()
+    g.size = 1.0
+    g.hysteresis = hysteresis
+    for (int i = 0; i < n; i++) {
+        float t = 0.0
+        if (i + 1 < n) { t = refH / d[i as unsigned long] }
+        g.levels.Push(Level(t, 0))
+    }
+    g.cullScreenHeight = 0.0
+    if (cull) { g.cullScreenHeight = refH / cullDistance }
+    int prev = previousLevel
+    if (previousLevel > n) { prev = n }   // a level cut by the cull distance counts as culled
+    return SelectLodByHeight(g, refH / MaxF(distance, 0.0001), prev, -1.0)
+}

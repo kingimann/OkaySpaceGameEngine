@@ -722,9 +722,39 @@ void popupScrollBar(float px, float py, float w, float boxH, float padY, float c
 }
 } // namespace
 
+// SetNextWindowSize / SetNextWindowPos for a plain popup (not a modal, not a combo's list), as Dear ImGui's BeginPopup takes them. A
+// condition of Cond_Appearing, Cond_Once or Cond_FirstUseEver applies in the frame the popup was opened and the one after (the second
+// has last frame's measured height, so a pivot centres it on its real height); Cond_Always (or none) every frame. A width of 0 or less
+// keeps the content's width, a height of 0 or less the content's height. Both are kept inside the display.
+static void applyNextPopupGeometry(PopupSlot& p) {
+    const bool appearing = g_frameCount <= p.opened + 1;
+    auto applies = [&](int cond) { return cond == 0 || (cond & Cond_Always) != 0 || appearing; };
+    if (g_nextWinSize.set && applies(g_nextWinSize.cond)) {
+        if (g_nextWinSize.x > 0.0f && std::isfinite(g_nextWinSize.x)) {
+            p.w = g_dispW > 32.0f ? std::min(g_nextWinSize.x, g_dispW - 16.0f) : g_nextWinSize.x;
+            p.fixedW = true;
+        } else {
+            p.fixedW = false;
+        }
+        p.fixedH = g_nextWinSize.y > 0.0f && std::isfinite(g_nextWinSize.y)
+                       ? (g_dispH > 32.0f ? std::min(g_nextWinSize.y, g_dispH - 16.0f) : g_nextWinSize.y) : 0.0f;
+    }
+    if (g_nextWinPos.set && applies(g_nextWinPos.cond) && std::isfinite(g_nextWinPos.x) && std::isfinite(g_nextWinPos.y)) {
+        const float padY = g_popupPadY >= 0.0f ? g_popupPadY : 6.0f;
+        const float w = p.w > 0.0f ? p.w : (p.shownW > 0.0f ? p.shownW : 160.0f);
+        const float h = p.fixedH > 0.0f ? p.fixedH : *floatState(p.id ^ 0x9090, rowH() * 3.0f) + 2.0f * padY;
+        p.x = g_nextWinPos.x - w * g_nextWinPos.pivX;
+        p.y = g_nextWinPos.y - h * g_nextWinPos.pivY;
+    }
+}
+
 // Shared popup body setup: redirect layout into a floating overlay box at (px,py),
 // drawing the background using last frame's measured height. Returns true if open.
 bool ui_core::beginPopupBody(int id) {
+    // A plain popup takes the size and place SetNextWindowSize / SetNextWindowPos gave it. They used to be dropped: a popup asked to be
+    // 680 wide was only as wide as its content, so a child "the rest of the row" wide after SetCursorPos had no width at all. The
+    // Inspector's Add Part browser drew its rows with no width, and a click on one did nothing (owner, 2026-12-06).
+    if (PopupSlot* q = popupSlot(id, false); q && q->open && !q->modal && !q->combo) applyNextPopupGeometry(*q);
     clearNextWindowData();   // a popup uses up what SetNextWindow* set before it, open or not: it must not move or size the next window
     // Depth guard first: past the popup-stack capacity the parent layout cannot
     // be saved, so the popup cannot begin -- otherwise EndPopup would restore a
@@ -732,6 +762,7 @@ bool ui_core::beginPopupBody(int id) {
     if (g_popupTop >= kPopupStackMax) return false;
     PopupSlot* p = popupSlot(id, false);
     if (!p || !p->open) return false;
+    const bool appearing = p->drawn + 1 < g_frameCount || p->opened == g_frameCount;   // not shown in the frame before, or opened again now
     p->drawn = g_frameCount;
     // StyleVar_PopupWidth / StyleVar_PopupPadding (when pushed) give the size; with a pushed padding the height is the content's
     // exactly (no item spacing after the last item), as in Dear ImGui.
@@ -808,6 +839,7 @@ bool ui_core::beginPopupBody(int id) {
     c.clipBase = g_clipBase; g_clipBase = g_clipTop; overlayClipOff();
     c.padX = padX; c.padY = padY; c.exact = g_popupPadY >= 0.0f; c.childTop = g_childTop; c.capped = capped && p->modal;
     c.scrolls = scrolls; c.boxH = boxH; c.scroll = scroll; c.natural = !p->modal; c.tblId = g_tbl.active ? g_tbl.id : 0;
+    c.appearing = appearing;
     c.subX0 = c.subY0 = c.subX1 = c.subY1 = 0.0f;
     g_lay.active = true;
     g_lay.ox = px + padX; g_lay.oy = py + padY;

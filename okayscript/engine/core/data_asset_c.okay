@@ -1,0 +1,130 @@
+module data_asset_c
+import okay.mem
+import engine.core.data_asset as da
+
+// The C interface of data_asset.okay (design note 90; an `export "C"` list), in its own file as the other ports' are.
+// An asset is a handle (0 does nothing and gives 0 or the default). Text goes in as a pointer and a length and comes
+// out into a buffer: the result is the whole length, `room` bytes are copied.
+//   uint64_t okay_data_new(); void okay_data_destroy(uint64_t h)
+//   void     okay_data_set(h, key, n, value, n); void okay_data_remove(h, key, n); bool okay_data_has(h, key, n)
+//   uint64_t okay_data_get_string(h, key, n, def, n, char* out, uint64_t room)
+//   double   okay_data_get_number(h, key, n, double def); int32_t okay_data_get_int(h, key, n, int32_t def)
+//   bool     okay_data_get_bool(h, key, n, bool def); bool okay_data_try_get_number(h, key, n, double* out)
+//   uint64_t okay_data_to_text(h, char* out, uint64_t room); void okay_data_from_text(h, text, n)
+//   uint64_t okay_data_fields(h, char* out, uint64_t room)     the fields as items "<length>:<bytes>", key then value
+// Our own code.
+
+unsafe function Of(unsigned long h) -> ptr<da.DataAsset> { return h as ptr<da.DataAsset> }
+
+function Text(unsigned char[] bytes) -> string {
+    var s = string()
+    unsafe {
+        if (bytes.length > 0) { s.AppendBytes(&bytes[0], bytes.length) }
+    }
+    return s
+}
+
+function CopyOut(string_view t, unsigned char[] out) -> unsigned long {
+    for (unsigned long k = 0; k < t.length && k < out.length; k++) { out[k] = t[k] }
+    return t.length
+}
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<da.DataAsset> h = mem.Alloc(SizeOf<da.DataAsset>()) as ptr<da.DataAsset>
+        *h = da.NewDataAsset()
+        return h as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<da.DataAsset> p = Of(h)
+        da.DataAsset a = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<da.DataAsset>())
+    }
+}
+function Set(unsigned long h, unsigned char[] k, unsigned char[] v) {
+    if (h == 0) { return }
+    string ks = Text(k)
+    string vs = Text(v)
+    unsafe { (*Of(h)).Set(ks.AsStr(), vs.AsStr()) }
+}
+function Remove(unsigned long h, unsigned char[] k) {
+    if (h == 0) { return }
+    string ks = Text(k)
+    unsafe { (*Of(h)).Remove(ks.AsStr()) }
+}
+function Has(unsigned long h, unsigned char[] k) -> bool {
+    if (h == 0) { return false }
+    string ks = Text(k)
+    unsafe { return (*Of(h)).Has(ks.AsStr()) }
+}
+function GetString(unsigned long h, unsigned char[] k, unsigned char[] def, unsigned char[] out) -> unsigned long {
+    string ks = Text(k)
+    string ds = Text(def)
+    if (h == 0) { return CopyOut(ds.AsStr(), out) }
+    unsafe { return CopyOut((*Of(h)).GetString(ks.AsStr(), ds.AsStr()).AsStr(), out) }
+}
+function GetNumber(unsigned long h, unsigned char[] k, double def) -> double {
+    if (h == 0) { return def }
+    string ks = Text(k)
+    unsafe { return (*Of(h)).GetNumber(ks.AsStr(), def) }
+}
+function GetInt(unsigned long h, unsigned char[] k, int def) -> int {
+    if (h == 0) { return def }
+    string ks = Text(k)
+    unsafe { return (*Of(h)).GetInt(ks.AsStr(), def) }
+}
+function GetBool(unsigned long h, unsigned char[] k, bool def) -> bool {
+    if (h == 0) { return def }
+    string ks = Text(k)
+    unsafe { return (*Of(h)).GetBool(ks.AsStr(), def) }
+}
+function TryGetNumber(unsigned long h, unsigned char[] k, ref double out) -> bool {
+    if (h == 0) { return false }
+    string ks = Text(k)
+    unsafe { return (*Of(h)).TryGetNumber(ks.AsStr(), ref out) }
+}
+function ToText(unsigned long h, unsigned char[] out) -> unsigned long {
+    if (h == 0) { return 0 }
+    unsafe { return CopyOut((*Of(h)).ToText().AsStr(), out) }
+}
+function FromText(unsigned long h, unsigned char[] text) {
+    if (h == 0) { return }
+    string t = Text(text)
+    unsafe { (*Of(h)).FromText(t.AsStr()) }
+}
+function Item(ref string out, string_view s) {
+    out.AppendU64(s.length)
+    out.Append(":")
+    out.Append(s)
+}
+function FieldItems(ref da.DataAsset a, ref string o) {
+    for (unsigned long i = 0; i < a.fields.Length(); i++) {
+        Item(ref o, a.fields.Get(i).key.AsStr())
+        Item(ref o, a.fields.Get(i).value.AsStr())
+    }
+}
+function FieldsOf(unsigned long h, unsigned char[] out) -> unsigned long {
+    if (h == 0) { return 0 }
+    var o = string()
+    unsafe { FieldItems(ref *Of(h), ref o) }
+    return CopyOut(o.AsStr(), out)
+}
+
+export "C" "okay_data_" {
+    new = New
+    destroy = Destroy
+    set = Set
+    remove = Remove
+    has = Has
+    get_string = GetString
+    get_number = GetNumber
+    get_int = GetInt
+    get_bool = GetBool
+    try_get_number = TryGetNumber
+    to_text = ToText
+    from_text = FromText
+    fields = FieldsOf
+}

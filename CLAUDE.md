@@ -159,8 +159,8 @@ then this file gets updated. Keep this file short and true.
     runs", and "i want new test runs consistently as your pushing prs". This replaces 2026-11-15's and 2026-11-17's
     "release small and often".)
     - **Test builds are automatic.** `.github/workflows/test-build-on-push.yml` starts a test build (`dev-build.yml`,
-      the launcher's test channel) on every push to main and for every PR whose checks finish green. Start one by hand
-      for anything else the owner should try. Tell the owner what each one has; fix what they find and push again.
+      the launcher's test channel) on every push to main. Green PRs no longer start one (owner, 2026-12-07: they piled
+      up and made the owner's own test build wait). Start one by hand for anything else the owner should try. Tell the owner what each one has; fix what they find and push again.
     - **A release gathers many test builds into one big update, and only the owner starts one.** (Owner, 2026-11-25: "i
       will tell you when to send out releases, only send out test builds if i dont say release"; again 2026-11-26: "no
       more releases only test builds". An earlier "send out a release" was for that one release only.) Never dispatch

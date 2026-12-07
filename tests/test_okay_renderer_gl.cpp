@@ -1035,7 +1035,7 @@ int main() {
         floorScene(bPlain, true); floorScene(bDecal, true);
         Decal* bd = addDecal(bDecal, nullptr);
         bd->size = Vec3{3.0f, 3.0f, 3.0f};
-        bd->maxAngle = 60.0f; bd->angleFade = 30.0f;
+        bd->maxAngle = 40.0f; bd->angleFade = 20.0f;   // full up to 20 degrees, none past 40
         for (const auto& go : bDecal.Objects()) if (go->name == "Stain") go->transform->localPosition = Vec3{0, 1.6f, 0};
         const std::vector<std::uint8_t> b0 = render(bPlain), b1 = render(bDecal);
         // How much of the decal (0..1) at a point of the ball turned `deg` degrees from the top, averaged left and right.
@@ -1050,11 +1050,11 @@ int main() {
             }
             return sum * 0.5f;
         };
-        const float a15 = amount(15.0f), a45 = amount(45.0f), a72 = amount(72.0f);
-        std::printf("  decal amount on the ball: 15 degrees %.2f, 45 degrees %.2f, 72 degrees %.2f (max 60, fade 30)\n", a15, a45, a72);
-        CHECK(a15 > 0.9f);
-        CHECK(a45 > 0.15f && a45 < 0.85f);
-        CHECK(a72 < 0.05f);
+        const float a10 = amount(10.0f), a30 = amount(30.0f), a50 = amount(50.0f);
+        std::printf("  decal amount on the ball: 10 degrees %.2f, 30 degrees %.2f, 50 degrees %.2f (max 40, fade 20)\n", a10, a30, a50);
+        CHECK(a10 > 0.9f);
+        CHECK(a30 > 0.15f && a30 < 0.85f);
+        CHECK(a50 < 0.05f);
 
         // 3. Parented: the decal moves with its parent (no Project needed).
         Scene mv{"moving"};

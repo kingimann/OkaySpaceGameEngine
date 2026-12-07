@@ -803,7 +803,7 @@ fragment {
                     }
                 }
                 vec3 fl = f0;
-                if (specOn && at * lsh > 0.0) {
+                if ((specOn || ccK > 0.0 || sheenOn) && at * lsh > 0.0) {   // the coat and the sheen also on a material with no specular
                     // GGX x height-correlated Smith x Schlick (Pbr.hpp SpecularTerm), times pi: the light colours carry
                     // the 1 / pi of a Lambert surface.
                     vec3 sL = L;

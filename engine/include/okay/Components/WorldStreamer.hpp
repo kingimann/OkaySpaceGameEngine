@@ -76,6 +76,11 @@ public:
     /// Path of the cell file for grid coords (x, z).
     std::string CellFile(int x, int z) const;
 
+    /// The top-level objects (instance ids) of cells that finished loading, for a renderer to take: OkayRenderer uploads
+    /// their meshes before they come into view (SceneRenderer, geometry streaming). Main thread only; a renderer clears
+    /// what it took. Ids whose objects are gone by then are skipped by the taker.
+    static std::vector<std::uint64_t>& LoadedCellRoots() { static std::vector<std::uint64_t> roots; return roots; }
+
     /// Teleport / loading screen: list the folder again, re-evaluate around the target right now and finish every
     /// wanted cell in this call (no spreading). Cells to drop are still removed over the next frames.
     void SyncNow();

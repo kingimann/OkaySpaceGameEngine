@@ -6,6 +6,8 @@
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Components/WorldStreamer.hpp"
+#include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Optimize/MipBudget.hpp"
@@ -449,6 +451,95 @@ int main() {
                 CHECK(on.shadowCasters >= on.cascades);           // the floor and the big cube still cast
             }
 
+            TEST_STEP("geometry streaming: an upload cap per frame, coarse LOD levels meanwhile, a memory budget, loaded cells first");
+            {
+                const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes(), budget0 = SceneRenderer::MeshBudgetBytes();
+                auto distinct = [](int i) { Mesh m = Mesh::Sphere(0.4f, 24); for (Vec3& v : m.vertices) v.y += 0.001f * (float)i; return m; };
+                const std::uint64_t one = (std::uint64_t)distinct(0).triangles.size() * 64u;   // MeshFor's estimate of one
+                // 1. The cap: 30 different meshes, room for about 4 a frame.
+                Scene cs{"cap"};
+                for (int i = 0; i < 30; ++i) {
+                    GameObject* go = cs.CreateGameObject("Ball");
+                    go->AddComponent<MeshRenderer>()->mesh = distinct(i);
+                    go->transform->localPosition = Vec3{(float)(i % 6) - 2.5f, 0.0f, (float)(i / 6) - 2.0f};
+                }
+                SunAndStart(cs);
+                const Vec3 ce{0, 8, 9};
+                SceneRenderer::MeshUploadCapBytes() = one * 4;
+                CHECK(r->RenderScene(cs, TestView(ce), ce, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats first = sc->LastStats();
+                int frames = 1;
+                while (frames < 20 && sc->LastStats().meshDeferred > 0) { r->RenderScene(cs, TestView(ce), ce, 64, 48, clear); ++frames; }
+                std::printf("  cap of 4 meshes a frame: first frame %u drawn, %u uploads, %u put off; all 30 after %d frames (%u drawn)\n",
+                            first.items, first.meshUploads, first.meshDeferred, frames, sc->LastStats().items);
+                CHECK(first.meshDeferred > 0 && first.meshUploads <= 5 && first.items < 30);
+                CHECK(sc->LastStats().meshDeferred == 0 && sc->LastStats().items == 30 && frames <= 10);
+                // 2. Coarse LOD levels meanwhile: two LOD objects whose full meshes do not both fit in one frame.
+                Scene ls{"lod"};
+                for (int i = 0; i < 2; ++i) {
+                    GameObject* go = ls.CreateGameObject("Rock");
+                    auto* mr = go->AddComponent<MeshRenderer>();
+                    mr->mesh = Mesh::Sphere(0.5f + 0.1f * (float)i, 48);
+                    go->AddComponent<LODGroup>()->Generate(mr->mesh);
+                    go->transform->localPosition = Vec3{(float)i * 2.0f - 1.0f, 0.0f, 0.0f};
+                }
+                SunAndStart(ls);
+                const Vec3 le{0, 1, 3};   // near: the camera's level is the full mesh
+                SceneRenderer::MeshUploadCapBytes() = (std::uint64_t)Mesh::Sphere(0.5f, 48).triangles.size() * 64u;
+                CHECK(r->RenderScene(ls, TestView(le), le, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats lod1 = sc->LastStats();
+                r->RenderScene(ls, TestView(le), le, 64, 48, clear);
+                r->RenderScene(ls, TestView(le), le, 64, 48, clear);
+                const SceneRenderer::Stats lod3 = sc->LastStats();
+                std::printf("  LOD: first frame %u drawn, %u with a coarser level; third frame %u drawn, %u coarser\n", lod1.items,
+                            lod1.lodFallbacks, lod3.items, lod3.lodFallbacks);
+                CHECK(lod1.lodFallbacks >= 1 && lod1.items == 2);   // both show at once, one of them coarse
+                CHECK(lod3.lodFallbacks == 0 && lod3.items == 2);
+                SceneRenderer::MeshUploadCapBytes() = cap0;
+                // 3. The budget: the cap scene's 30 meshes are on the device; looking away, a small budget drops the unused.
+                const Vec3 away{0, 8, 9};
+                const Mat4 awayVp = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(away, Vec3{0, 8, 30}, Vec3{0, 1, 0});
+                r->RenderScene(cs, TestView(ce), ce, 64, 48, clear);
+                const std::uint64_t residentAll = sc->LastStats().meshResidentBytes;
+                SceneRenderer::MeshBudgetBytes() = one * 3;
+                r->RenderScene(cs, awayVp, away, 64, 48, clear);
+                const SceneRenderer::Stats ev = sc->LastStats();
+                std::printf("  budget of 3 meshes: %llu bytes on the device before, %llu after (%u entries dropped)\n",
+                            (unsigned long long)residentAll, (unsigned long long)ev.meshResidentBytes, ev.meshEvicted);
+                CHECK(ev.meshEvicted >= 20 && ev.meshResidentBytes <= one * 4 && ev.meshResidentBytes < residentAll);
+                SceneRenderer::MeshBudgetBytes() = budget0;
+                r->RenderScene(cs, TestView(ce), ce, 64, 48, clear);   // back: they upload again
+                CHECK(sc->LastStats().meshUploads > 0);
+                // 4. Loaded cells first: objects behind the camera, handed over as a loaded cell, are uploaded before they show.
+                Scene ps{"cell"};
+                GameObject* cell = ps.CreateGameObject("Cell");
+                for (int i = 0; i < 6; ++i) {
+                    GameObject* go = ps.CreateGameObject("Crate");
+                    auto* cmr = go->AddComponent<MeshRenderer>();
+                    cmr->mesh = distinct(100 + i);
+                    cmr->castShadows = false;   // only the camera would see them
+                    go->transform->SetParent(cell->transform);
+                    go->transform->localPosition = Vec3{(float)i * 4.0f - 10.0f, 0.0f, -250.0f};   // past the shadows' reach
+                }
+                GameObject* here = ps.CreateGameObject("Here");
+                here->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                here->transform->localPosition = Vec3{0, 0, 10};   // in front of the first view
+                SunAndStart(ps);
+                const Vec3 pe{0, 2, 5};
+                const Mat4 front = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, 10}, Vec3{0, 1, 0});
+                const Mat4 back = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, -250}, Vec3{0, 1, 0});
+                r->RenderScene(ps, front, pe, 64, 48, clear);   // the crates are behind: not drawn, not uploaded
+                WorldStreamer::LoadedCellRoots().push_back(cell->InstanceId());
+                r->RenderScene(ps, front, pe, 64, 48, clear);
+                const SceneRenderer::Stats pre = sc->LastStats();
+                r->RenderScene(ps, back, pe, 64, 48, clear);
+                const SceneRenderer::Stats turned = sc->LastStats();
+                std::printf("  loaded cell: %u meshes uploaded before they showed; on turning round %u drawn, %u uploads\n",
+                            pre.meshPrefetched, turned.items, turned.meshUploads);
+                CHECK(pre.meshPrefetched == 6);
+                CHECK(turned.items >= 6 && turned.meshUploads == 0);
+            }
+
             TEST_STEP("a mesh that changes every frame is animated: one plain upload per frame, then still once it stops");
             {
                 MeshRenderer* boxMr = nullptr;
@@ -469,6 +560,20 @@ int main() {
                         CHECK(sc->LastStats().meshUploads == 0);
                     }
                     for (Vec3& v : boxMr->mesh.vertices) v.y -= 0.06f;   // as it was
+                    CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                    // A new mesh object at the same address each frame (what a freed mesh's address reused by a new scene
+                    // looks like): new arrays every time, so it is not animation; the in-place change above is.
+                    const Mesh keep = boxMr->mesh;
+                    std::uint32_t animated = 0;
+                    for (int f = 0; f < 5; ++f) {
+                        Mesh fresh = Mesh::Cube(1.0f + 0.01f * (float)f);
+                        boxMr->mesh = Mesh();
+                        boxMr->mesh = std::move(fresh);
+                        CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                        animated += sc->LastStats().animatedMeshes;
+                    }
+                    CHECK(animated == 0);
+                    boxMr->mesh = keep;
                     CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 }
             }
@@ -499,6 +604,33 @@ int main() {
                     CHECK(st.shadowDraws >= 1 && st.shadowDraws <= st.cascades);   // at most one draw per cascade
                 }
                 CHECK(dev->LastFrame().draws < 24);
+            }
+
+            TEST_STEP("clustered lighting: past 16 lights where the device has compute (the fixed list of 16 elsewhere)");
+            {
+                Scene lamps{"lamps"};
+                GameObject* floor = lamps.CreateGameObject("Floor");
+                floor->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                floor->transform->localScale = Vec3{30.0f, 0.2f, 30.0f};
+                for (int i = 0; i < 40; ++i) {
+                    GameObject* lamp = lamps.CreateGameObject("Lamp");
+                    auto* l = lamp->AddComponent<Light>();
+                    l->type = Light::Type::Point;
+                    l->range = 2.0f;
+                    lamp->transform->localPosition = Vec3{(float)(i % 8) * 3.0f - 10.5f, 1.0f, (float)(i / 8) * 3.0f - 6.0f};
+                }
+                lamps.Start(); lamps.Update(0.0f);
+                ApplySceneLight(lamps);
+                const Vec3 eye{0, 10, 12};
+                CHECK(r->RenderScene(lamps, TestView(eye), eye, 64, 48, clear) != nullptr);
+                if (sc) {
+                    const SceneRenderer::Stats& st = sc->LastStats();
+                    const bool compute = dev->GetComputeCaps().compute;
+                    std::printf("  40 lights: clustered %s, %u lights, %u dropped\n", st.clustered ? "yes" : "no", st.lights, st.lightsDropped);
+                    CHECK(st.clustered == compute);
+                    CHECK(st.lights + st.lightsDropped == 40);
+                    CHECK(st.lights == (compute ? 40u : 16u));
+                }
             }
 
             TEST_STEP("one device per process");

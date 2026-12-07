@@ -55,7 +55,7 @@ rendering foundation are not used.
 |---|---|---|
 | `okr::Device` | `engine/include/okay/Render/OkayRenderer/Device.hpp` | Buffers, textures, render targets (colour and/or depth; a sampled depth is a shadow map; read-back), programs (built `.okayshader` containers per shading language, their uniforms), views (numbered passes drawn in order), draw state, submit, frame, read-back, caps, last-frame counts. Matrices column-major, clip space OpenGL's; pictures RGBA8 top-down. |
 | `okr::OkayRenderer` | `OkayRenderer.hpp`, `engine/src/Render/OkayRenderer/OkayRenderer.cpp` | Picks the backend (below), owns the device and the scene path, `RenderScene` (w*h RGBA8, the old renderers' `RenderToPixels` shape), drops to the software renderer for good when the device fails, `FromEnvironment` for the editor and player. |
-| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `assets/shaders/okr/lit.okayshader`, `shadow.okayshader` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the colour pass (view 4), read-back. |
+| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `assets/shaders/okr/lit.okayshader`, `shadow.okayshader` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the local light tiles (views 4-67), the colour pass (view 68), read-back. |
 | bgfx backend | `engine/src/Render/OkayRenderer/bgfx/BgfxDevice.cpp` | `okr::Device` on bgfx. Headless: no window, everything drawn into our targets and read back (blit to a read-back texture, `bgfx::read`). bgfx's fatal errors are caught by our callback (no abort): the device reports `Failed()`. |
 | Shader containers | `ShaderBinary.hpp`, `ShaderCompile.hpp` (the shader pipeline, `docs/rendering/okay_renderer_shaders.md`) | One writer of bgfx's shader binary (version 14) and one `CompileHlsl` (D3DCompile) for the engine; the device uses them for its programs. |
 | C interface | `OkayRendererC.h`, `OkayRendererC.cpp` | `okr_create(backend)`, caps, buffers, textures, targets, programs (`.okayshader` text, compiled for the backend), views, uniforms, textures, state, submit, frame, read-back, last-frame draws. Handles are 16-bit ids in structs. |
@@ -131,10 +131,10 @@ has run here (no Vulkan driver, no Mac): unverified.
 | Views | What | Program |
 |---|---|---|
 | 0-3 | the sun's cascades in one depth atlas (`PlanShadows`) | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters) |
-| 4-19 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (one tile per spot, six cube faces per point / area light) | the same |
-| 20 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
-| 21 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
-| 22+ | the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
+| 4-67 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light) | the same |
+| 68 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
+| 69 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
+| 70+ | the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
 | last - 1 | the present copy into a window or host texture (`PresentScene`) | `post` with a copy surface |
 | last | the read-back copy | (device) |
 
@@ -422,7 +422,7 @@ fought).
   chain the environment term is replaced in the encoded colour, not in linear light. Checked in `okay_renderer_gl`
   (a mirror floor, a half-rough and a rough one under a red cube): each floor is compared with itself with SSR off, and
   the rough floor (past the fade) is unchanged by SSR.
-- Views: the motion, surface and weight passes, SSR, then the post chain, then TAA, all from view 22 on (`kPostView`).
+- Views: the motion, surface and weight passes, SSR, then the post chain, then TAA, all from view 70 on (`kPostView`).
 - **Pictures:** `tests/render_bench/baseline/gl` is the old OpenGL renderer's pictures, which has neither TAA nor SSR, so
   it is not replaced: `check_backend.py` compares like for like (`OKAY_ANTIALIAS=host`, `OKAY_SSR=0` unless the caller
   sets them; 9 of 9 close). With the real defaults every bench scene moves, from TAA alone (mean 0.4-5.5 against the
@@ -502,7 +502,8 @@ stored baseline's, taken with the old OpenGL renderer before instancing and shad
 the same 124k as Direct3D. Two changes follow: the depth targets now take 32-bit float before 24-bit (OpenGL already did;
 Direct3D took D24, so its shadow precision differed), and `compare_runs.py` reports the bad pixels away from edges ("flat
 bad") and the bad share of 8 x 4 regions, with `--edge-tolerant` ("close (edges only)": flat bad <= 1 % and mean <= 3),
-which `check_backend.py` uses for every backend but OpenGL. OpenGL keeps the strict check.
+which `check_backend.py` uses for every backend but OpenGL. OpenGL keeps the strict check. The 65-light baseline
+picture's hash in `baseline/gl/results.json` now matches the retaken picture.
 
 **Piece 2: small casters out of a cascade (done).** A sun caster whose bounding sphere is narrower than
 `SceneRenderer::SmallCasterTexels()` texels of a cascade (default 1; 0 keeps every caster) is left out of that cascade:
@@ -593,6 +594,67 @@ Fixed on the way (in the merged stage 4 part 3 code): a static mesh could be tak
 object got a freed one's address in the frames after (a scene replaced by another), so it lost its index buffer and the
 GPU caster culling left it out; a change now counts towards "animated" only when the mesh keeps its arrays.
 
+
+## Stage 6: streaming, many lights, more shadowed lights
+
+**Piece 1: geometry streaming (done).** The plan (stage 4 part 5 on `local/okr-tex`) in four parts, all in the
+existing mesh cache (`SceneRenderer::MeshFor`, keyed by the mesh's content):
+(1) **an upload cap per frame**: `SceneRenderer::MeshUploadCapBytes()` (32 MB) of new vertex and index data per frame;
+a mesh whose upload would go over it waits for a later frame (the first upload of a frame always goes; once the cap is
+spent the rest are not even hashed). `Stats::meshUploadBytes`, `meshDeferred`.
+(2) **coarse LOD levels first**: while an object's full mesh waits, a coarser level of its LOD Group that is already
+resident (or fits) is drawn instead, coarsest first (`Stats::lodFallbacks`).
+(3) **a memory budget with eviction**: `MeshBudgetBytes()` (512 MB); at the end of a frame the entries not used for the
+longest time (never one used this frame) are dropped until the cache is under it (`Stats::meshEvicted`,
+`meshResidentBytes`).
+(4) **loaded cells first**: `WorldStreamer` puts the root of each cell it finishes loading into
+`WorldStreamer::LoadedCellRoots()`; the renderer takes them and, with what is left of the frame's cap, uploads their
+meshes (coarsest LOD levels first, then the full mesh) before they come into view (`Stats::meshPrefetched`).
+Checked in `okay_renderer` (Noop): 30 new spheres with a cap of 4 meshes: 4 drawn and uploaded in the first frame, all
+30 after 8 frames; two LOD rocks with a cap of one full mesh draw a coarser level first, then the full one; a budget of 3
+meshes drops 34 entries when the camera looks away (3,143,808 to 281,016 bytes); a loaded cell's 6 meshes are uploaded
+behind the camera and draw with 0 uploads when it turns round. Also the mesh-cache fix from `local/okr-tex` (a change
+counts toward "animated" only when the mesh keeps its arrays) with a test that frees a mesh and reuses its address 5
+frames running (0 animated). Measured in `okay_renderer_gl` (OpenGL on llvmpipe, 400 new meshes, about 29 MB, appearing
+at once): no cap, worst frame 271.0 ms (all in 1 frame); a 4 MB cap, worst frame 242.9 ms, all in after 5 frames. The
+gain is small here because llvmpipe's upload is cheap next to its drawing; not measured on a GPU. Bench scenes:
+`check_backend.py` PASS, 9 of 9 close.
+
+**Piece 2: clustered lighting, past 16 lights (done).** Where the device has compute, `assets/shaders/okr/cluster.okayshader`
+cuts the camera's view into 16 x 9 tiles times 24 depth slices (exponential between near and far) and, one invocation
+per cluster, lists the lights whose sphere (range, plus a rectangle panel's half diagonal, plus 1 % and 1 cm) is not wholly
+outside one of the cluster's six planes (the four side planes come from the view-projection's rows, the ends from the
+depth along its forward axis, so any projection works); a directional light is in every cluster. lit's new `CLUSTERED`
+define fetches the lights from the `lights` buffer (8 records per light, the fixed list's eight uniforms) and loops over
+its pixel's cluster's list only; the per-light shading is the same code, only the fetch changed. Up to 1,024 lights a frame
+(`SceneRenderer::kMaxClusterLights`), up to 32 per cluster (the first ones in the light list). The pass runs in view 0,
+before every view that reads it. lit and its SKINNED / INSTANCED / custom-surface variants are built CLUSTERED when the
+cluster program builds (`SceneRenderer::ClusteredLighting()`, on; `OKAY_RENDERER_CLUSTERS=0` turns it off to compare);
+without compute, or if the device refuses the CLUSTERED lit, lit takes the first 16 lights as before
+(`Stats::lightsDropped` counts the rest). The exporter precompiles both forms. New in the shader language: read buffers in
+vertex / fragment programs (`okay_renderer_shaders.md`). Checked: `okr_shaders` (lit CLUSTERED with every variant and
+surface in every target, the cluster program, read buffers, the cache); `okay_renderer` (40 lights on Noop: all 40 kept);
+`okay_renderer_gl` (OpenGL on llvmpipe): 16 lights draw the same picture with clusters as with the fixed list (mean
+difference 0.000); 160 lights: all 160 shade with clusters (mean brightness 129.3 against 113.9 with the fixed list's
+16). Bench: `many_lights` (65 lights) now shows all of them, so its GL baseline picture was taken again; the other eight
+scenes stay close. Speed: "Known, for later" below. Written from Olsson, Billeter and Assarsson 2012 ("Clustered
+Deferred and Forward Shading") as an idea; the code is our own. Direct3D, Vulkan and Metal unverified.
+
+**Piece 3: more lights cast local shadows (done).** With the light clusters, every light (not only the first 16) may cast
+spot / point / area shadows, and when the casting lights want more than 16 tiles the local atlas grows from 4 x 4 to
+8 x 8 tiles (`PlanShadows`' new `maxLocalGrid` and `maxLocalLights`; `ShadowPlan::localGrid`) at the same tile size,
+at most 4096 texels wide (the tiles halve only if they must): up to ten shadowed point lights instead of two. lit reads
+the grid from `u_localAtlas.w`, and with `CLUSTERED` the tiles' matrices from the lights buffer (after the lights), so
+the fixed list's 16 `u_localMatrix` uniforms stay as they were. The local tiles now take views 4-67, so the colour pass
+moved to view 68, the linear depth to 69 and the post chain to 70+ (`CheckCaps` asks for 128 views; this bgfx has
+4096). The old OpenGL and Direct3D 11 renderers call `PlanShadows` with the old values, unchanged. Also in the shader
+compiler: a read buffer no stage reads takes no texture stage, and the 16-stage limit is checked once the stages are
+known (lit's plain form with a 3-texture surface keeps its room). Checked in `okay_renderer_gl` (OpenGL on llvmpipe): five
+shadowed point lamps beside five pillars: 30 local tiles with the clusters, 12 with the fixed list; the floor behind the
+farthest pillar 165 against 201 (in its lamp's shadow only with the clusters). The local-shadow step against the old GL
+renderer (7 tiles) is unchanged; bench `check_backend.py` PASS, 9 of 9 close. The bigger atlas is 4096 x 4096 depth
+(64 MB at 32 bits) only while more than 16 tiles are wanted.
+
 ## Physically based light (branch `claude/okayrenderer-pbr`, 2026-12-06)
 
 **What changed.** `lit.okayshader` no longer uses Blinn-Phong. Every light (directional, point, spot, area) is shaded with
@@ -669,7 +731,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
    Instancing groups per LOD.
 3. **A render graph.** Passes declare what they read and write (shadow atlas, colour, depth, post pictures); the graph
    orders them, gives each its view id, reuses targets whose lifetimes do not overlap, and skips passes nobody reads. This
-   replaces today's fixed view numbers (0-3, 4-19, 20, 21, 22+) and makes per-pass timing and new passes cheap to add.
+   replaces today's fixed view numbers (0-3, 4-67, 68, 69, 70+) and makes per-pass timing and new passes cheap to add.
 4. **Screen-space reflections** (a first version is built: stage 4 part 6, off by default). From the linear depth and a normal / roughness picture written by the colour pass (a
    second render target): a ray march in screen space with a hierarchical depth step, fading at the screen edges and with
    roughness, mixed with the sky reflection the material already has. Off on the software renderer.
@@ -689,6 +751,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Presenting without a CPU read-back in the editor and player | GL (shared context), D3D11 (shared texture) | **partly.** Window swap chains work (bench, Linux / GL). The Direct3D 11 painter path is written and MinGW-compiled but a **trial behind `OKAY_RENDERER_DIRECT=1`, never run**. On Linux the editor and player still read back (EGL vs GLX, above) |
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
 | Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
+| Known, for later: clustered lighting's speed | - | on by default (owner, 2026-12-06: features first, speed after). On llvmpipe, paired bench runs (load 7-10, noisy): simple about 15 against 19 fps, shadows about 9 against 12.5 fps (the cluster pass costs about 20 % here: 3,456 invocations on the CPU); many_lights 10.5 against 16 fps while shading all 65 lights instead of 16. `OKAY_RENDERER_CLUSTERS=0` gives the fixed list to compare. Not measured on a GPU (stage 6, piece 2) |
 | Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
 | Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | planned (stage 4 part 5, "Geometry streaming"); meshes already go up on first draw and are dropped after 300 frames unseen |

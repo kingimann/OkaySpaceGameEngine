@@ -92,6 +92,14 @@ fragment {
   3.10 specifications (compute shaders, shader storage blocks), Microsoft's HLSL reference (compute shaders, typed
   buffers), Apple's MSL specification (kernel functions, device address space), the SPIR-V specification (sections on
   GLCompute, BufferBlock, OpTypeRuntimeArray) and bgfx's renderers for its binding numbers.
+- **Read buffers in a vertex / fragment program:** `buffer <name> read;` is allowed in a program too (write, readwrite
+  and indirect stay compute-only), read as `name[i]` in either stage. Each stage declares only the buffers it reads
+  (`ProgramBuffer::inVertex` / `inFragment`), so a read inside a branch a `define` turns off declares nothing: lit's
+  `CLUSTERED` variant reads its lights from two buffers, its plain form declares none (and still compiles as ESSL 3.00).
+  Per target as the compute ones, read-only: GLSL a `readonly buffer` std430 block at binding = stage, HLSL
+  `Buffer<float4>` at t = stage, MSL a `const device float4*` at buffer(stage + 1) (bgfx's Metal renderer binds a draw's
+  buffer there), SPIR-V a NonWritable BufferBlock at binding 2 + stage with the Vulkan table entry in that stage's
+  container. The shader cache keeps a program's buffers (flag 32, each buffer's stages in its bits byte).
 - **Compare textures (shadow maps):** `texture shadowMap compare;` declares a depth texture read with the hardware depth
   compare; `sampleCompare(shadowMap, uv, depth)` gives a float: the share of the 2 x 2 nearest texels whose stored depth
   passes the sampler's compare (the renderer binds it with less-or-equal), blended bilinearly; level 0, so any stage.

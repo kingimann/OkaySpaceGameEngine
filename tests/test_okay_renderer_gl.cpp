@@ -1685,6 +1685,163 @@ int main() {
         SceneRenderer::OcclusionCulling() = true;
     }
 
+    TEST_STEP("geometry streaming: the mesh upload cap spreads a burst of new meshes over frames");
+    {
+        auto burst = [&](std::uint64_t cap, float salt, double& worstMs, int& framesToAll) {
+            Scene s{"burst"};
+            AddLightFloor(s, 40.0f);
+            for (int i = 0; i < 400; ++i) {   // 400 different meshes appear at once (a cell's worth)
+                Mesh m = Mesh::Sphere(0.3f, 32);
+                for (Vec3& v : m.vertices) v.x += 0.0001f * (float)i + salt;   // new content each run: nothing on the device yet
+                GameObject* go = s.CreateGameObject("New");
+                go->AddComponent<MeshRenderer>()->mesh = m;
+                go->transform->localPosition = Vec3{(float)(i % 20) - 9.5f, 0.3f, (float)(i / 20) - 9.5f};
+            }
+            GameObject* sun = s.CreateGameObject("Sun");
+            sun->AddComponent<Light>();
+            sun->transform->localRotation = Quat::Euler(55.0f, 30.0f, 0);
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+            const Vec3 eye{0, 12, 16};
+            const Mat4 vp = Mat4::Perspective(55.0f, 160.0f / 90.0f, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            SceneRenderer::MeshUploadCapBytes() = cap;
+            worstMs = 0; framesToAll = 0;
+            for (int f = 0; f < 40; ++f) {
+                const auto t0 = std::chrono::steady_clock::now();
+                r->RenderScene(s, vp, eye, 160, 90, clear);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                worstMs = std::max(worstMs, ms);
+                ++framesToAll;
+                if (r->Scene3D() && r->Scene3D()->LastStats().meshDeferred == 0) break;
+            }
+        };
+        const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes();
+        double worstNoCap = 0, worstCap = 0;
+        int framesNoCap = 0, framesCap = 0;
+        burst(~0ull, 0.01f, worstNoCap, framesNoCap);
+        burst(4ull << 20, 0.02f, worstCap, framesCap);
+        SceneRenderer::MeshUploadCapBytes() = cap0;
+        std::printf("  400 new meshes (about 29 MB): no cap: worst frame %.1f ms, %d frame(s); a 4 MB cap: worst frame %.1f ms, all in after %d frames\n",
+                    worstNoCap, framesNoCap, worstCap, framesCap);
+        CHECK(framesNoCap == 1 && framesCap > 1 && framesCap < 40);
+    }
+
+    TEST_STEP("clustered lighting: the lights sorted into clusters on the GPU; past 16 lights, every one shows");
+    {
+        // A floor under a grid of coloured point lights. `lamps` lights; the fixed-list renderer (a second SceneRenderer on
+        // the same device, built without clusters) takes the first 16.
+        auto scene = [&](Scene& s, int lamps) {
+            AddLightFloor(s, 60.0f);
+            for (int i = 0; i < lamps; ++i) {
+                GameObject* lamp = s.CreateGameObject("Lamp");
+                auto* l = lamp->AddComponent<Light>();
+                l->type = Light::Type::Point;
+                l->color = Color::FromBytes((std::uint8_t)(80 + (i * 53) % 176), (std::uint8_t)(80 + (i * 97) % 176), (std::uint8_t)(80 + (i * 31) % 176));
+                l->intensity = 1.5f;
+                l->range = 3.5f;
+                l->castShadows = false;
+                lamp->transform->localPosition = Vec3{(float)(i % 16) * 3.0f - 22.5f, 0.8f, -(float)(i / 16) * 3.0f + 4.0f};
+            }
+            s.renderSettings.skybox = false;
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+        };
+        const int CW = 192, CH = 108;
+        const Vec3 eye{0, 14, 14};
+        const Mat4 vp = Mat4::Perspective(60.0f, (float)CW / (float)CH, 0.1f, 150.0f) * Mat4::LookAt(eye, Vec3{0, 0, -10}, Vec3{0, 1, 0});
+        SceneRenderer* clusteredR = r->Scene3D();
+        SceneRenderer::ClusteredLighting() = false;
+        SceneRenderer fixedR(*r->GetDevice());
+        const bool fixedOk = fixedR.Init();
+        SceneRenderer::ClusteredLighting() = true;
+        CHECK(fixedOk);
+        const bool canCluster = r->GetDevice()->GetComputeCaps().compute;
+        auto draw = [&](SceneRenderer& sr, Scene& s, std::vector<std::uint8_t>& px, double& ms) {
+            px.assign((std::size_t)CW * CH * 4, 0);
+            sr.Render(s, vp, eye, CW, CH, clear, nullptr, px.data());   // warm-up
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 5; ++f) sr.Render(s, vp, eye, CW, CH, clear, nullptr, px.data());
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 5.0;
+        };
+        auto meanLuma = [&](const std::vector<std::uint8_t>& px) {
+            double sum = 0;
+            for (std::size_t i = 0; i + 3 < px.size(); i += 4) sum += Luma(px, i);
+            return sum / (double)(px.size() / 4);
+        };
+        if (clusteredR && fixedOk) {
+            // 16 lights: both paths shade the same lights, so the pictures match.
+            Scene s16{"16 lamps"};
+            scene(s16, 16);
+            std::vector<std::uint8_t> a, b;
+            double msA = 0, msB = 0;
+            draw(*clusteredR, s16, a, msA);
+            const SceneRenderer::Stats st16 = clusteredR->LastStats();
+            draw(fixedR, s16, b, msB);
+            int big = 0;
+            const double mean = MeanAbs(a, b, &big);
+            std::printf("  16 lights: clustered %s, %.1f ms; the fixed list %.1f ms; pictures: mean difference %.3f, %d pixels off by more than 40\n",
+                        st16.clustered ? "yes" : "no", msA, msB, mean, big);
+            CHECK(st16.clustered == canCluster);
+            CHECK(mean < 0.5 && big == 0);
+            // 160 lights: the clusters take all of them, the fixed list 16; the floor far from the first 16 is lit only with
+            // clusters.
+            Scene s160{"160 lamps"};
+            scene(s160, 160);
+            double msC = 0, msD = 0;
+            draw(*clusteredR, s160, a, msC);
+            const SceneRenderer::Stats stC = clusteredR->LastStats();
+            draw(fixedR, s160, b, msD);
+            const SceneRenderer::Stats stD = fixedR.LastStats();
+            const double lumC = meanLuma(a), lumD = meanLuma(b);
+            std::printf("  160 lights: clustered %u lights (%u dropped), mean brightness %.1f, %.1f ms; the fixed list %u lights (%u dropped),"
+                        " mean brightness %.1f, %.1f ms\n", stC.lights, stC.lightsDropped, lumC, msC, stD.lights, stD.lightsDropped, lumD, msD);
+            CHECK(stD.lights == 16 && stD.lightsDropped == 144 && !stD.clustered);
+            if (canCluster) {
+                CHECK(stC.clustered && stC.lights == 160 && stC.lightsDropped == 0);
+                CHECK(lumC > lumD + 5.0);
+            }
+            // More than two shadowed point lights: the local atlas grows to 8 x 8 tiles with the clusters (the fixed list
+            // keeps 4 x 4: two point lights' twelve faces). Five lamps, each with a pillar beside it; the floor behind the
+            // farthest pillar is in its lamp's shadow only where that lamp has tiles.
+            Scene s5{"five shadowed lamps"};
+            AddLightFloor(s5, 40.0f);
+            for (int i = 0; i < 5; ++i) {
+                const float z = 4.0f - 4.0f * (float)i;
+                GameObject* lamp = s5.CreateGameObject("Lamp");
+                auto* l = lamp->AddComponent<Light>();
+                l->type = Light::Type::Point; l->range = 6.0f; l->intensity = 2.0f;
+                lamp->transform->localPosition = Vec3{0.0f, 2.0f, z};
+                GameObject* pillar = s5.CreateGameObject("Pillar");
+                pillar->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                pillar->transform->localPosition = Vec3{1.2f, 1.0f, z};
+                pillar->transform->localScale = Vec3{0.4f, 2.0f, 0.4f};
+            }
+            s5.renderSettings.skybox = false;
+            s5.Start(); s5.Update(0.0f); ApplySceneLight(s5);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            std::vector<std::uint8_t> withC(CW * CH * 4), withF(CW * CH * 4);
+            const Vec3 eye5{0, 12, 12};
+            const Mat4 vp5 = Mat4::Perspective(60.0f, (float)CW / (float)CH, 0.1f, 150.0f) * Mat4::LookAt(eye5, Vec3{0, 0, -4}, Vec3{0, 1, 0});
+            clusteredR->Render(s5, vp5, eye5, CW, CH, clear, nullptr, withC.data());
+            const SceneRenderer::Stats stT = clusteredR->LastStats();
+            fixedR.Render(s5, vp5, eye5, CW, CH, clear, nullptr, withF.data());
+            const SceneRenderer::Stats stF = fixedR.LastStats();
+            ShadowsEnabled() = wasOn;
+            auto pix5 = [&](Vec3 p) { const Vec4 c = vp5 * Vec4{p, 1.0f};
+                const int x = (int)((c.x / c.w * 0.5f + 0.5f) * CW), y = (int)((0.5f - c.y / c.w * 0.5f) * CH);
+                return ((std::size_t)y * CW + (std::size_t)x) * 4; };
+            const Vec3 behindFar{2.4f, 0.0f, -12.0f};   // behind the farthest pillar, seen from its lamp
+            std::printf("  five shadowed point lights: clustered %u local tiles, behind the far pillar %.1f; the fixed list %u tiles, %.1f\n",
+                        stT.localShadowTiles, Luma(withC, pix5(behindFar)), stF.localShadowTiles, Luma(withF, pix5(behindFar)));
+            CHECK(stF.localShadowTiles == 12);
+            if (canCluster) {
+                CHECK(stT.localShadowTiles == 30);
+                CHECK(Luma(withC, pix5(behindFar)) < Luma(withF, pix5(behindFar)) - 8.0f);
+            }
+        }
+    }
+
     TEST_STEP("compute: a compute pass writes per-instance data and indirect draw commands that a draw then reads");
     if (Device* dev = r->GetDevice()) {
         const ComputeCaps cc = dev->GetComputeCaps();

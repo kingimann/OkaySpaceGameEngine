@@ -59,6 +59,10 @@ struct ShadowPlan {
     static constexpr int kMaxCascades = 4;
     static constexpr int kLocalGrid = 4;                 // 4x4 tiles
     static constexpr int kMaxLocalTiles = kLocalGrid * kLocalGrid;
+    // PlanShadows' maxLocalGrid may let the atlas grow to 8 x 8 tiles (OkayRenderer with light clusters) when more tiles
+    // are wanted than 4 x 4 holds; `localGrid` is the grid this plan uses.
+    static constexpr int kMaxLocalGrid = 8;
+    static constexpr int kMaxLocalTilesAll = kMaxLocalGrid * kMaxLocalGrid;
     // Point-light cube faces are rendered slightly wider than 90 degrees so the
     // soft-shadow filter never reads past a face edge.
     static constexpr float kCubeTanHalf = kLocalCubeTanHalf;
@@ -70,6 +74,7 @@ struct ShadowPlan {
     std::vector<LocalShadowGpu> local;
     int tilesUsed = 0;
     int tileSize = 0;                   // texels per local tile (square)
+    int localGrid = kLocalGrid;         // tiles per side of the local atlas (4, or 8 when maxLocalGrid allows and they are wanted)
 };
 
 namespace detail {
@@ -111,8 +116,12 @@ inline void FitCascade(ShadowCascadeGpu& c, const Vec3& center, float R, const V
 
 /// Sun cascade + local light tile assignment for this frame. `camVp`/`eye` are the
 /// camera's; `maxAtlasWidth` caps count*S (the GPU's max texture size).
+/// `maxLocalGrid` (4 or 8): how many tiles per side the local atlas may have; above 4 the atlas grows to 8 x 8 when the
+/// lights want more than 16 tiles, at most 4096 texels wide (the tiles get smaller only if they must). `maxLocalLights`:
+/// how many of the first lights may cast local shadows (the renderer's light limit).
 inline void PlanShadows(const Scene& scene, const Mat4& camVp, const Vec3& eye,
-                        ShadowPlan& plan, int maxAtlasWidth = 8192) {
+                        ShadowPlan& plan, int maxAtlasWidth = 8192, int maxLocalGrid = ShadowPlan::kLocalGrid,
+                        int maxLocalLights = 16) {
     plan = ShadowPlan{};
     if (!ShadowsEnabled()) return;
     Vec3 lo, hi;
@@ -199,7 +208,7 @@ inline void PlanShadows(const Scene& scene, const Mat4& camVp, const Vec3& eye,
     struct Cand { int index; float key; };
     std::vector<Cand> cands;
     const Frustum camFr = Frustum::FromVP(camVp);
-    for (int i = 0; i < (int)lights.size() && i < 16; ++i) {
+    for (int i = 0; i < (int)lights.size() && i < maxLocalLights; ++i) {
         const LightSample& s = lights[i];
         if (s.type == 0 || !s.castShadows || s.shadowStrength <= 0.0f || s.range <= 0.0f) continue;
         if (s.color.x + s.color.y + s.color.z <= 1e-4f) continue;
@@ -209,10 +218,19 @@ inline void PlanShadows(const Scene& scene, const Mat4& camVp, const Vec3& eye,
     }
     std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.key < b.key; });
     plan.tileSize = std::clamp(ShadowMapResolution() / 4, 256, 1024);
+    int wanted = 0;
+    for (const Cand& c : cands) wanted += lights[c.index].type == 2 ? 1 : 6;
+    plan.localGrid = ShadowPlan::kLocalGrid;
+    if (wanted > ShadowPlan::kMaxLocalTiles && maxLocalGrid > ShadowPlan::kLocalGrid) {
+        plan.localGrid = std::min(maxLocalGrid, ShadowPlan::kMaxLocalGrid);
+        const int widest = std::min(maxAtlasWidth, 4096);
+        while (plan.localGrid * plan.tileSize > widest && plan.tileSize > 128) plan.tileSize /= 2;
+    }
+    const int maxTiles = plan.localGrid * plan.localGrid;
     for (const Cand& c : cands) {
         const LightSample& s = lights[c.index];
         int need = s.type == 2 ? 1 : 6;
-        if (plan.tilesUsed + need > ShadowPlan::kMaxLocalTiles) continue;   // a spot may still fit
+        if (plan.tilesUsed + need > maxTiles) continue;   // a spot may still fit
         LocalShadowGpu ls;
         ls.light = c.index;
         ls.firstTile = plan.tilesUsed;

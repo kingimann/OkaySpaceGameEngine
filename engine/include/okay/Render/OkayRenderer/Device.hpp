@@ -385,7 +385,7 @@ public:
     virtual IndirectBufferHandle CreateIndirectBuffer(std::uint32_t commands) = 0;
     virtual void Destroy(ComputeBufferHandle h) = 0;
     virtual void Destroy(IndirectBufferHandle h) = 0;
-    /// Bind a buffer for the next Dispatch at `stage` (the program's ProgramBuffer::stage).
+    /// Bind a buffer for the next Dispatch or draw at `stage` (the program's ProgramBuffer::stage; a draw's program reads it).
     virtual void SetComputeBuffer(std::uint8_t stage, ComputeBufferHandle b, BufferAccess access) = 0;
     virtual void SetComputeBuffer(std::uint8_t stage, IndirectBufferHandle b, BufferAccess access) = 0;
     /// Run `program` over x * y * z workgroups in `view` (in view order with the draws; uniforms and textures are set as

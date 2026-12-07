@@ -8142,7 +8142,7 @@ private:
             e = e->kids[0].get();
         return e && e->kind == ExprKind::Name ? e->var : -1;
     }
-    // Design note 97: a place as its root variable and the steps from it. A step is ".f" (a field), "[k]" (an array item
+    // Design note 98: a place as its root variable and the steps from it. A step is ".f" (a field), "[k]" (an array item
     // at a constant index), "" (an array item at an index not known while compiling) or "@k" / "@" (an item of a List
     // at a constant index / at the index expression idx, null when it is not known here). A List's At and Get never move
     // its items, so two items of one List are apart unless their indexes are equal; any other call with a `ref` result
@@ -8318,7 +8318,7 @@ private:
                 for (const Expr* o : places)
                     if (o != p) ClassLendCheck(*p, *o);
         }
-        // Design note 97: the places lent to be changed, as variables and steps. Two of one variable conflict unless
+        // Design note 98: the places lent to be changed, as variables and steps. Two of one variable conflict unless
         // they are apart (different fields, items at different constant indexes); when they are only maybe the same
         // item of a List, the call checks that while the program runs (a panic when they are).
         struct Lent {
@@ -8374,7 +8374,7 @@ private:
             }
         }
     }
-    // Design note 97: two places that may be the same List item can be checked while the program runs when both are
+    // Design note 98: two places that may be the same List item can be checked while the program runs when both are
     // that item or fields of it (struct fields only, so the item's address is the place's minus a constant), the item
     // has a size, and the call is one of the program's own (the lowering compares the two addresses before it).
     bool SameItemCheckable(const Expr& call, bool runtimeOk, std::size_t ka, const Loc& a, std::size_t kb, const Loc& b) const {
@@ -10675,7 +10675,7 @@ private:
         v.borrowed = true;
         v.readOnly = !changeable || s.rangeVar;
         v.lentFrom = lent;
-        if (lent >= 0) {  // design note 97: where in `lent` the place is (a change elsewhere in it leaves v usable)
+        if (lent >= 0) {  // design note 98: where in `lent` the place is (a change elsewhere in it leaves v usable)
             const Loc where = LocOf(&place, false);
             if (where.root == lent) {
                 VarInfo& w = fn->vars[static_cast<std::size_t>(s.var)];
@@ -12480,7 +12480,7 @@ private:
         if (v < 0) return;
         if (fn->vars[static_cast<std::size_t>(v)].refLocal && fn->vars[static_cast<std::size_t>(v)].lentFrom >= 0)
             StaleViews(fn->vars[static_cast<std::size_t>(v)].lentFrom, line, col);  // round E6: changed through a `ref` local
-        // design note 97: a `ref` local into another part of v (another field, another List) still names its place
+        // design note 98: a `ref` local into another part of v (another field, another List) still names its place
         const Loc changed = place.kind != ExprKind::Name ? LocOf(&place, false) : Loc{};
         for (std::size_t i = 0; i < fn->vars.size(); ++i) {
             const VarInfo& r = fn->vars[i];

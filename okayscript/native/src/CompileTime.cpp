@@ -829,7 +829,7 @@ private:
             arg(*e.kids[0]->kids[0], static_cast<ParamMode>(e.thisMode));
         }
         for (std::size_t i = 1; i < e.kids.size(); ++i) arg(*e.kids[i], g.modes[vals.size()]);
-        // design note 97: two places that may be one List item (an argument read is a copy here: only `ref` ones count)
+        // design note 98: two places that may be one List item (an argument read is a copy here: only `ref` ones count)
         for (const SameItemCheck& c : e.sameItem) {
             const std::size_t a = static_cast<std::size_t>(c.a) - (method ? 0 : 1);
             const std::size_t b = static_cast<std::size_t>(c.b) - (method ? 0 : 1);

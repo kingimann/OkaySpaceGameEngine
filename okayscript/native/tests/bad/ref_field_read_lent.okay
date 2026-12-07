@@ -1,6 +1,6 @@
 module ref_field_read_lent
 
-// Design note 97: a field lent to be changed cannot also be read in the same call (another field can).
+// Design note 98: a field lent to be changed cannot also be read in the same call (another field can).
 
 struct Vec2 {
     public float x

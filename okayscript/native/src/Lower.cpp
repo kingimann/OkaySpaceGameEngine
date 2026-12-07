@@ -4735,7 +4735,7 @@ private:
             in.args.push_back(R(result));
         }
         std::size_t first = 0;
-        // design note 97: the addresses of the places a same-item check compares (kid 0: the receiver)
+        // design note 98: the addresses of the places a same-item check compares (kid 0: the receiver)
         std::vector<Operand> placeAt(e.sameItem.empty() ? 0 : e.kids.size(), I(0));
         std::vector<Lend> lends = std::move(preLends_);  // places inside objects this call uses (design note 38)
         preLends_.clear();
@@ -4809,7 +4809,7 @@ private:
         }
         if (err) in.b = R(NewReg());  // the error word (design note 35)
         pos_ = SrcPos{F.file, e.line, e.col};
-        for (const SameItemCheck& c : e.sameItem) {  // design note 97: two places that may be one List item
+        for (const SameItemCheck& c : e.sameItem) {  // design note 98: two places that may be one List item
             int apart = Bin(Op::Sub, placeAt[static_cast<std::size_t>(c.a)], placeAt[static_cast<std::size_t>(c.b)]);
             PanicIf(R(Bin(Op::Ceq, R(apart), I(c.delta))), 0, kSameItemMessage);
             pos_ = SrcPos{F.file, e.line, e.col};

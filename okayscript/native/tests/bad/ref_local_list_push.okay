@@ -1,6 +1,6 @@
 module ref_local_list_push
 
-// Design note 97: a `ref` local into a List of a struct stays usable across a change to another field of the struct,
+// Design note 98: a `ref` local into a List of a struct stays usable across a change to another field of the struct,
 // but not across a change to that List (a push may move its items).
 
 struct Body {

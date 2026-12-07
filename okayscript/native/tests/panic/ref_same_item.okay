@@ -1,6 +1,6 @@
 module ref_same_item
 
-// Design note 97: two items of one List lent with `ref` in one call are checked while the program runs; here the
+// Design note 98: two items of one List lent with `ref` in one call are checked while the program runs; here the
 // indexes are equal, so the call panics before it starts (it would change one item through two names).
 
 struct Body {

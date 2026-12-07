@@ -1734,7 +1734,7 @@ when T allows it (OS2054 otherwise). `void Cleanup(ref this)` runs by itself (ca
 both ways (OS2048). Exclusive change (rule 5, OS2049): `Swap(ref a, ref a)` is refused, `Swap(ref c[0], ref c[3])` and
 different fields are allowed; a number, bool, char or pointer read from the lent value as another argument is allowed
 (`list.Push(list.Length())`: it is copied into a register before the call), an aggregate is not unless it is another
-part of the value. Two items of one List are allowed with a check while the program runs (design note 97).
+part of the value. Two items of one List are allowed with a check while the program runs (design note 98).
 
 **Enums and `match`** (2.1, 1.4): plain enums (`enum Dir : u8 { N, E = 5 }`, compared, `as` integer, `switch`) and
 enums with data (`Shape.Circle(2.0)`), laid out as the tag then the largest case. `match` takes enums, integers,
@@ -7699,13 +7699,13 @@ Format specification (the .tls section, the TLS directory, IMAGE_REL_AMD64_SECRE
 pages, the Intel SDM vol. 2 encodings. Our own code; no code from GCC, LLVM, glibc, musl, MinGW's runtime or any other
 project. **Possible IP conflicts:** none found.
 
-## 97. Two `ref`s to different parts of one value (2026-12-07)
+## 98. Two `ref`s to different parts of one value (2026-12-07)
 
 Ported engine code copied values out and back because the checker treated a lent place as its whole variable: in
 `Basis(c.n, ref c.t1, ref c.t2)` the read of `c.n` was OS2049, and a `ref` local into `w.bodies` ended when `w.steps`
 changed (OS2059). Built on the local branch `claude/okayscript-borrows`.
 
-### 97.1 What was there
+### 98.1 What was there
 
 `ExclusiveCheck` (Check.cpp) already let two `ref`s to different fields or different constant array items through
 (`Swap(ref c[0], ref c[3])`), but any aggregate read of the same variable was refused, and a place reached through a
@@ -7715,7 +7715,7 @@ and leave its first argument pointing at freed memory). The report said `Apply(r
 refused; on main it was accepted without any check. The ref-local rule (`ChangedPlace`) ended every `ref` local into a
 variable whenever any part of the variable changed.
 
-### 97.2 The design: places as steps, and one compare for List items
+### 98.2 The design: places as steps, and one compare for List items
 
 A place is its root variable and its steps from there: `.f` a field, `[k]` an array item at a constant index, `[?]`
 one at an index not known while compiling, and `@i` an item of a List reached through okay.collections' `At` or `Get`
@@ -7754,14 +7754,14 @@ changed place is not apart from it: after `ref var b = w.bodies.At(0)`, `w.steps
 loop rule of the physics part 2 branch (a `ref` local whose block ended is not counted), which only skips names out of
 scope.
 
-### 97.3 Also fixed
+### 98.3 Also fixed
 
 `stats.Total()` (a module's function whose name is also a query step: Total, Any, CountOf, ..) was read as a query over
 a value named `stats` and refused with "`stats` is a module, not a value"; `stats.Count()` worked because Count is not
 a query step. The report (`threads_rt.Total()`) reproduced. A query's source that is a module's name or an enum's name
 is now not a query (`NamesNoValue`).
 
-### 97.4 Tests and results
+### 98.4 Tests and results
 
 New: `run/ref_parts.okay` (fields read and lent together, two List items by `At` and `[ ]` at run-time indexes, fields of
 one item, items of two Lists of one struct, a `ref` local kept across changes to other fields and another List),
@@ -7785,7 +7785,7 @@ passed, 0 failed, with `physics_world_compare` still 400 worlds, 0 differ (60,07
 pair the same bits); bench_check: no benchmark more than 2% above its baseline. The wiki examples: 423 of 423. The speed
 of the physics port without the copies was not measured.
 
-### 97.5 Not done, unverified
+### 98.5 Not done, unverified
 
 - Two `ref` locals into one List at once (`ref var a = xs.At(i)`, `ref var b = xs.At(j)`): the second `At` still ends
   the first (OS2059). It would need the same compare when the second is made and a rule that the two stay items; the
@@ -7799,7 +7799,7 @@ of the physics port without the copies was not measured.
 - windows-x64 and linux-arm64 were run through the exit test only (stand-ins and the ARM64 simulator), not on a real
   machine.
 
-### 97.6 Written from, and IP
+### 98.6 Written from, and IP
 
 General compiler ideas: places as paths from a root variable (the access paths of alias analysis, as in textbooks on
 data-flow analysis) and a run-time exclusivity check where the compiler cannot prove two places apart. Our own code;

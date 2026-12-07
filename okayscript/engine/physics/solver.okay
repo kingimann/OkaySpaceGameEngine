@@ -203,7 +203,7 @@ function BlockNormal(ref CSolver c, ref wd.SolverBody A, ref wd.SolverBody B) ->
     return sum
 }
 
-// The steps of SolveIsland for one contact (design note 97: the two bodies are lent in place from the island's list,
+// The steps of SolveIsland for one contact (design note 98: the two bodies are lent in place from the island's list,
 // `ref sb[c.a], ref sb[c.b]`, where the port copied them out and back; a contact's two slots always differ).
 function WarmStartContact(ref CSolver c, ref wd.SolverBody A, ref wd.SolverBody B) {
     for k in 0..c.count {

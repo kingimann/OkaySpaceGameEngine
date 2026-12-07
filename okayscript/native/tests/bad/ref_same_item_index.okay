@@ -1,6 +1,6 @@
 module ref_same_item_index
 
-// Design note 97: two items of one List may be lent together (checked while the program runs), but the same index
+// Design note 98: two items of one List may be lent together (checked while the program runs), but the same index
 // expression twice is the same item for sure: refused while compiling.
 
 struct Body {

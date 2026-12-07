@@ -1,7 +1,7 @@
 module main
 import stats
 
-// Design note 97 (a report from the threads port): `return stats.Total()` was refused with "`stats` is a module, not a
+// Design note 98 (a report from the threads port): `return stats.Total()` was refused with "`stats` is a module, not a
 // value", because Total is also a query step (`xs.Total()`) and the query tried to read `stats` as its source.
 
 function Sum() -> long {

@@ -1,6 +1,6 @@
 module ref_parts
 
-// Design note 97: two `ref`s to different parts of one value in one call. Different fields of a struct never overlap,
+// Design note 98: two `ref`s to different parts of one value in one call. Different fields of a struct never overlap,
 // so `Basis(c.n, ref c.t1, ref c.t2)` is allowed (reading a third field too); two items of one List are allowed, with
 // a check while the program runs that they are not the same item (panic/ref_same_item.okay); and a `ref` local into
 // one part stays usable across a change to another part.

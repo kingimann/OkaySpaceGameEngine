@@ -1,6 +1,6 @@
 module ref_same_item_const
 
-// Design note 97: the same-item check also runs when a function runs while compiling (a constant's value).
+// Design note 98: the same-item check also runs when a function runs while compiling (a constant's value).
 
 struct Body {
     public long v

@@ -1,6 +1,6 @@
 module ref_same_field
 
-// Design note 97: different fields of one struct may be lent together; the same field twice may not.
+// Design note 98: different fields of one struct may be lent together; the same field twice may not.
 
 struct Vec2 {
     public float x

@@ -469,7 +469,7 @@ function ApplyPoint(ref wd.SolverBody A, ref wd.SolverBody B, v3.Vec3 rA, v3.Vec
     }
 }
 
-// The joint's two bodies are lent in place from the solver's list (`ref sb[j.a], ref sb[j.b]`, design note 97; the
+// The joint's two bodies are lent in place from the solver's list (`ref sb[j.a], ref sb[j.b]`, design note 98; the
 // call checks that the two slots differ, and they always do: a joint joins two different bodies).
 function WarmStartOne(ref JointSolver j, ref wd.SolverBody A, ref wd.SolverBody B) {
     for r in 0..j.rowCount { ApplyRow(ref A, ref B, j.rows[r], j.acc[j.rows[r].acc]) }

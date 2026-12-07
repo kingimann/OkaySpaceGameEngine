@@ -1,7 +1,7 @@
 module ref_item_and_list
 
-// Design note 97: an item of a List and the List itself cannot be lent together: Grow could move the items, and `a`
-// would point at memory that was freed. (Before note 97 this was not refused.)
+// Design note 98: an item of a List and the List itself cannot be lent together: Grow could move the items, and `a`
+// would point at memory that was freed. (Before note 98 this was not refused.)
 
 struct Body {
     public float v

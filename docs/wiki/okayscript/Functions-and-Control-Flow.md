@@ -903,8 +903,11 @@ when CONDITION { items or statements } [else when CONDITION { ... }] [else { ...
 ```
 
 - **The build constants.** `os` is `linux` or `windows`, and `arch` is `x64` or `arm64`; both come from
-  `okayscript build --target`. `release` is true with `--release`, `debug` is true without it.
-- **A condition** is made only of `os == v`, `os != v`, `arch == v`, `arch != v`, `release`, `debug`, `!`, `&&`, `||`
+  `okayscript build --target`. `release` is true with `--release`, `debug` is true without it. `panic_hook` is true
+  with `--panic-hook`, and `object` is true in an object for a C or C++ program (`--emit obj`, `--emit runtime`), whose
+  C library owns the threads (okay.thread uses it, design note 96).
+- **A condition** is made only of `os == v`, `os != v`, `arch == v`, `arch != v`, `release`, `debug`, `panic_hook`,
+  `object`, `!`, `&&`, `||`
   and parentheses. Any other name, or a value the constant does not have (a typo such as `linxu`), is refused
   (OS2099), so a misspelling cannot quietly turn a branch off.
 - **Where.** At the top of a file, among the items (functions, structs, constants, module variables, nested `when`;

@@ -6,6 +6,7 @@
 #include "NavIcons.hpp"   // SlateCombo, the launcher's dropdown
 #include "AdminPage.hpp"
 #include "AntiCheatPages.hpp"   // acb, AcMeJob, DrawAntiCheatAdmin
+#include "PublishingPage.hpp"   // DrawPublishingAdmin (Admin > Publishing)
 #include "UserReports.hpp"      // okayrep: report requests and outcomes
 #include "CoverArtAvatars.hpp"  // DrawAvatar
 #include "OkayTheme.hpp"
@@ -498,8 +499,8 @@ void DrawAdminPage(okay::account::AccountService& account) {
     // ---- Sub-tabs ----
     // "Official game" (publish OkaySpace's own game) is for admins only; the
     // server refuses everyone else anyway (docs/sql/official_game_admin.sql).
-    static const char* kSubs[] = {"Overview", "Players", "Marketplace", "Forums", "Bans", "Audit log", "Reports", "Official game", "Anti-cheat"};
-    const int nSubs = myRank >= 3 ? 9 : 7;   // Reports: every moderator (docs/sql/reports.sql); Official game and Anti-cheat: admins only
+    static const char* kSubs[] = {"Overview", "Players", "Marketplace", "Forums", "Bans", "Audit log", "Reports", "Official game", "Anti-cheat", "Publishing"};
+    const int nSubs = myRank >= 3 ? 10 : 7;   // Reports: every moderator (docs/sql/reports.sql); Official game, Anti-cheat and Publishing: admins only
     if (sub >= nSubs || sub < 0) sub = 0;
     {
         ImGui::Dummy(ImVec2(0, 8));
@@ -507,7 +508,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
         const ImVec2 base = ImGui::GetCursorScreenPos();
         // The tabs wrap onto a second row when the page is too narrow for them (okay::launcherlayout::Flow; round 9: at 150%
         // "Official game" and "Anti-cheat" ran off the page's right edge).
-        char lbls[9][64];
+        char lbls[10][64];
         std::vector<float> tabW;
         for (int i = 0; i < nSubs; ++i) {
             if (i == 2 && D.stats.pending > 0) std::snprintf(lbls[i], sizeof(lbls[i]), "%s  %ld", kSubs[i], D.stats.pending);
@@ -549,6 +550,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
     if (sub == 6) { DrawReportsAdmin(); return; }
     if (sub == 7) { DrawOfficialAdmin(account); return; }
     if (sub == 8) { DrawAntiCheatAdmin(); return; }
+    if (sub == 9) { DrawPublishingAdmin(account); return; }   // the server's publishing_can decides further (PublishingPage.cpp)
     if (sub == 3 && !kDemo && (loadedMask & kAdSections) && !(loadedMask & kAdThreads) && !g_adBusy) { loadedMask |= kAdThreads; queue(job(13)); }
 
     // Shared bits.

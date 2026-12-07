@@ -211,7 +211,12 @@ with defaults (permission, kind, description, roles) as (values
   ('profiles.edit',      'write',  'Edit a player''s profile fields from the allowed list',      '{owner,admin,staff,support}'),
   ('users.view_as',      'read',   'See what a player sees, read only (never their session)',    '{owner,admin,staff,support}'),
   ('servers.control',    'danger', 'Shut down or restart a listed game server',                  '{owner,admin}'),
-  ('rooms.kick',         'write',  'Kick everyone from a room',                                  '{owner,admin,staff,moderator}')
+  ('rooms.kick',         'write',  'Kick everyone from a room',                                  '{owner,admin,staff,moderator}'),
+  -- Launcher's Publishing Manager (log_publishing_action / publishing_can below)
+  ('publishing.view',    'read',   'Open the Publishing Manager and see builds and store status', '{owner,admin}'),
+  ('publishing.upload',  'write',  'Upload a build to a store (not live yet)',                   '{owner,admin}'),
+  ('publishing.golive',  'danger', 'Make an uploaded build live for players',                    '{owner}'),
+  ('publishing.secrets', 'danger', 'Set or change store sign-in details on this computer',       '{owner}')
 ), added as (
   insert into public.admin_permissions (permission, kind, description)
   select permission, kind, description from defaults
@@ -782,3 +787,82 @@ language sql volatile set search_path = public as $$
 $$;
 revoke execute on function public.admin_totp_use_step(uuid, bigint) from public, anon, authenticated;
 grant execute on function public.admin_totp_use_step(uuid, bigint) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Publishing Manager (launcher): the launcher asks publishing_can() before it
+-- offers upload or go-live, and logs each step with log_publishing_action()
+-- (direct RPCs, like official_game_admin.sql's log_official_publish; no
+-- gateway route). Store passwords and keys never reach the database: a detail
+-- with a key named like a secret, or a value that looks like a token, is
+-- refused, so a launcher bug cannot write one into the append-only log.
+-- Action -> permission: upload[_*] publishing.upload, golive[_*]
+-- publishing.golive, secrets[_*] publishing.secrets, anything else
+-- publishing.view. Logged as publishing_<action>; the target in detail, the
+-- detail object in after.
+-- ---------------------------------------------------------------------------
+create or replace function public.publishing_detail_unsafe(p_detail jsonb) returns boolean
+language sql immutable set search_path = public as $$
+  with recursive w(v) as (
+    select p_detail
+    union all
+    select e.v from w, lateral (
+      select value from jsonb_each(case when jsonb_typeof(w.v) = 'object' then w.v else '{}'::jsonb end)
+      union all
+      select value from jsonb_array_elements(case when jsonb_typeof(w.v) = 'array' then w.v else '[]'::jsonb end)
+    ) e(v))
+  select exists (select 1 from w, jsonb_object_keys(case when jsonb_typeof(w.v) = 'object' then w.v else '{}'::jsonb end) k
+                  where k ~* '(passw|secret|token|key|credential|authorization|cookie)')
+      or exists (select 1 from w where jsonb_typeof(w.v) = 'string'
+                  and (w.v #>> '{}' ~* '^\s*(bearer|basic)\s' or w.v #>> '{}' ~ '^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.'));
+$$;
+revoke execute on function public.publishing_detail_unsafe(jsonb) from public, anon, authenticated;
+
+create or replace function public.publishing_action_permission(p_action text) returns text
+language sql immutable set search_path = public as $$
+  select case
+    when p_action ~ '^upload(_|$)'  then 'publishing.upload'
+    when p_action ~ '^golive(_|$)'  then 'publishing.golive'
+    when p_action ~ '^secrets(_|$)' then 'publishing.secrets'
+    else 'publishing.view' end;
+$$;
+revoke execute on function public.publishing_action_permission(text) from public, anon, authenticated;
+
+-- May the signed-in caller do this? 'upload' and 'publishing.upload' both work.
+-- False when signed out or for anything that is not a publishing permission.
+create or replace function public.publishing_can(p_permission text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce(p_permission ~ '^(publishing\.)?(view|upload|golive|secrets)$'
+                  and public.admin_can(auth.uid(), 'publishing.' || regexp_replace(p_permission, '^publishing\.', '')), false);
+$$;
+revoke execute on function public.publishing_can(text) from public, anon;
+grant execute on function public.publishing_can(text) to authenticated, service_role;
+
+create or replace function public.log_publishing_action(p_action text, p_target text default null,
+                                                        p_detail jsonb default null, p_outcome text default 'ok')
+returns void language plpgsql security definer set search_path = public as $$
+declare a text := regexp_replace(coalesce(p_action, ''), '^publishing_', ''); perm text;
+begin
+  if a !~ '^[a-z][a-z0-9_]{0,47}$' then
+    raise exception 'Bad publishing action' using errcode = 'invalid_parameter_value';
+  end if;
+  perm := public.publishing_action_permission(a);
+  if not public.admin_can(auth.uid(), perm) then
+    raise exception 'Not allowed: %', perm using errcode = 'insufficient_privilege';
+  end if;
+  if coalesce(p_outcome, 'ok') not in ('ok', 'refused', 'failed') then
+    raise exception 'Bad outcome' using errcode = 'invalid_parameter_value';
+  end if;
+  if p_target is not null and (char_length(p_target) > 200 or p_target ~ '[[:cntrl:]]') then
+    raise exception 'Bad target' using errcode = 'invalid_parameter_value';
+  end if;
+  if p_detail is not null and (jsonb_typeof(p_detail) <> 'object' or octet_length(p_detail::text) > 4000) then
+    raise exception 'Detail must be a JSON object of at most 4000 bytes' using errcode = 'invalid_parameter_value';
+  end if;
+  if public.publishing_detail_unsafe(p_detail) then
+    raise exception 'Detail looks like it holds a secret; not logged' using errcode = 'invalid_parameter_value';
+  end if;
+  perform public.ac_rate_hit('publishing-log:' || auth.uid(), 60, interval '1 minute');
+  perform public.admin_log_write('publishing_' || a, null, p_target, null, p_detail, perm, coalesce(p_outcome, 'ok'));
+end $$;
+revoke execute on function public.log_publishing_action(text, text, jsonb, text) from public, anon;
+grant execute on function public.log_publishing_action(text, text, jsonb, text) to authenticated;

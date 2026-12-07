@@ -50,10 +50,9 @@ std::map<std::string, Owner> SharedSymbols(const Program& p, const okaycodegen::
         out[fi.symbol] = o;
         if (fi.cAbi) out[okaycodegen::x64::kExportBodyPrefix + fi.symbol] = Owner{fi.module, true, true};
     }
-    for (const GlobalInfo& gi : p.globals) {
-        if (gi.tlsOffset >= 0) continue;
-        out[gi.symbol] = Owner{gi.module, true};
-    }
+    // (a threadlocal variable too: in an object it is a thread-local item of its own, design note 96)
+    for (const GlobalInfo& gi : p.globals) out[gi.symbol] = Owner{gi.module, true};
+    out["__okay_thread_self"] = Owner{"okay.core", true};  // OkayScript's thread pointer in objects (Lower.cpp kThreadSelf)
     std::set<std::string> os;
     for (const okaycodegen::Function& f : WindowsOsFunctions(p.usesThreads)) os.insert(f.name);
     for (const okaycodegen::Global& g : WindowsOsGlobals(p.usesThreads)) os.insert(g.name);

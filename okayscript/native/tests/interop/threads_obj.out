@@ -1,0 +1,13 @@
+main thread number 0
+spawn 605515
+main's own count 105
+thread 0: own count 2100, spawn 125106, number 0
+thread 1: own count 2100, spawn 125307, number 0
+thread 2: own count 2100, spawn 125509, number 0
+thread 3: own count 2100, spawn 125712, number 0
+thread 4: own count 2100, spawn 125916, number 0
+thread 5: own count 2100, spawn 126121, number 0
+thread 6: own count 2100, spawn 126327, number 0
+thread 7: own count 2100, spawn 126534, number 0
+calls 16005
+heap blocks back: yes

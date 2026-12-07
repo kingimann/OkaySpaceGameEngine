@@ -20,9 +20,15 @@ namespace okaycodegen {
 // a symbol, A64Branch19 a B.cond or CBZ/CBNZ to a label of the image, A64AdrpHi21 an ADRP of a
 // symbol's page, A64AddLo12 an ADD of the symbol's offset in its page, A64Ldst8/16/32/64 a load or
 // store through that offset (scaled by the access size). Abs64 is shared.
+// Thread-local data (Global::tls, Inst::tls): TlsIe32 the 32-bit rip-relative operand of a load of the symbol's offset
+// from the thread pointer (R_X86_64_GOTTPOFF, initial exec); SecRel32 a 32-bit offset of the symbol from the start of the
+// program's .tls section (IMAGE_REL_AMD64_SECREL); A64TlsIeHi21 and A64TlsIeLo12 the ADRP and the 64-bit LDR of the
+// symbol's GOT entry that holds that offset (R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21, TLSIE_LD64_GOTTPREL_LO12_NC). They are
+// written only into objects.
 enum class FixKind {
-    Rel32, Plt32, Pc32, Abs64,
-    A64Jump26, A64Call26, A64Branch19, A64AdrpHi21, A64AddLo12, A64Ldst8, A64Ldst16, A64Ldst32, A64Ldst64
+    Rel32, Plt32, Pc32, Abs64, TlsIe32, SecRel32,
+    A64Jump26, A64Call26, A64Branch19, A64AdrpHi21, A64AddLo12, A64Ldst8, A64Ldst16, A64Ldst32, A64Ldst64,
+    A64TlsIeHi21, A64TlsIeLo12
 };
 
 // The machine an Image holds code for; the ELF writers (obj/elf.hpp) set e_machine and the
@@ -51,6 +57,13 @@ struct Image {
     std::size_t roEnd = 0;
     std::size_t dataStart = 0;
     std::size_t dataEnd = 0;
+    // The thread-local items (Global::tls), after the writable data: their starting values, [tlsStart, tlsEnd). Their
+    // symbols have Pub::sec 4. An object writer makes them .tdata (ELF) or .tls$ (COFF).
+    std::size_t tlsStart = 0;
+    std::size_t tlsEnd = 0;
+    // How the x86-64 selector reaches a thread-local symbol: the ELF initial-exec sequence (fs) or, for a Windows COFF
+    // object, _tls_index and the TLS array at gs:[0x58] (set before selecting).
+    bool coffTls = false;
     struct Pub {
         std::string name;
         std::size_t off = 0;

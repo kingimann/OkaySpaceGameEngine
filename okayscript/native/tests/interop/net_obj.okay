@@ -1,0 +1,144 @@
+module net_obj
+import okay.net
+import okay.thread
+import okay.async
+
+// okay.async and okay.net in an object linked into a C++ program (design note 96), over loopback only (127.0.0.1).
+// okay.async's tasks run on its worker threads, which start inside the object. okay.net imports
+// okay.async, whose reactor and worker threads start inside the object; before threads worked in objects none of this
+// compiled there (OS2087). The C++ side (net_obj.cpp) calls these from its main thread and from four of its own threads
+// at once.
+
+// Echoes `count` datagrams back to whoever sent them: the bytes received, or -1 on an error.
+function Echo(own net.UdpSocket s, long count) -> long {
+    long bytes = 0
+    try {
+        s.SetTimeout(5000)
+        for (long i = 0; i < count; i++) {
+            string got = string("")
+            net.Address from = net.Any4(0)
+            unsigned long n = try s.ReceiveFrom(ref got, 1500, ref from)
+            try s.SendTo($"echo {got.AsStr()}", from)
+            bytes += n as long
+        }
+    } catch (net.NetError e) {
+        return -1
+    }
+    return bytes
+}
+
+// `count` datagrams from one UDP socket to another that a thread of its own echoes: the bytes the echo thread
+// received times 1000, plus the answers that came back right (from the echo's address, with the right text).
+export "C" function os_udp(long count) -> long {
+    try {
+        net.UdpSocket server = try net.BindUdp(net.Loopback4(0))
+        net.Address at = try server.LocalAddress()
+        var echo = spawn Echo(server, count)
+        net.UdpSocket client = try net.BindUdp(net.Loopback4(0))
+        client.SetTimeout(5000)
+        long right = 0
+        for (long i = 0; i < count; i++) {
+            string text = $"datagram {i}"
+            try client.SendTo(text.AsStr(), at)
+            string back = string("")
+            net.Address from = net.Any4(0)
+            try client.ReceiveFrom(ref back, 1500, ref from)
+            if (back.AsStr() == $"echo {text.AsStr()}".AsStr() && from == at) {
+                right++
+            }
+        }
+        return echo.Join() * 1000 + right
+    } catch (net.NetError e) {
+        print($"udp: {net.ErrorText(e)}")
+        return -1
+    }
+}
+
+async function Answer(own net.TcpStream s) -> long throws net.NetError {
+    string got = try await s.ReadAsync(100)
+    try await s.WriteAsync($"echo: {got}")
+    return got.Length() as long
+}
+
+async function Server(own net.TcpListener l, long count) -> long throws net.NetError {
+    List<async.TaskThrows<long, net.NetError>> served = List<async.TaskThrows<long, net.NetError>>()
+    for (long i = 0; i < count; i++) {
+        net.TcpStream s = try await l.AcceptAsync()
+        served.Push(Answer(s))
+    }
+    long total = 0
+    while (served.Length() > 0) {
+        var t = served.Pop()
+        long n = try await t
+        total += n
+    }
+    return total
+}
+
+async function Ask(net.Address at, own string text) -> string throws net.NetError {
+    net.TcpStream c = try await net.ConnectAsync(at)
+    try await c.WriteAsync(text.AsStr())
+    string all = string("")
+    while (true) {
+        string part = try await c.ReadAsync(100)
+        if (part.Length() == 0) {
+            break
+        }
+        all.Append(part.AsStr())
+    }
+    return all
+}
+
+// A TCP echo server and `count` clients, all okay.async tasks waiting on okay.net's reactor thread: the bytes the
+// server read times 1000, plus the answers that came back right.
+export "C" function os_tcp_async(long count) -> long {
+    try {
+        net.TcpListener l = try net.Listen(net.Loopback4(0))
+        net.Address at = try l.LocalAddress()
+        var server = Server(l, count)
+        List<async.TaskThrows<string, net.NetError>> asks = List<async.TaskThrows<string, net.NetError>>()
+        for (long i = 0; i < count; i++) {
+            asks.Push(Ask(at, $"hello {i}"))
+        }
+        long right = 0
+        for (long i = count - 1; i >= 0; i--) {
+            string got = try asks.Pop().Wait()
+            if (got.AsStr() == $"echo: hello {i}".AsStr()) {
+                right++
+            }
+        }
+        return (try server.Wait()) * 1000 + right
+    } catch (net.NetError e) {
+        print($"tcp: {net.ErrorText(e)}")
+        return -1
+    }
+}
+
+async function Fib(long n) -> long {
+    if (n < 2) {
+        return n
+    }
+    var a = Fib(n - 1)
+    var b = Fib(n - 2)
+    long x = await a
+    long y = await b
+    return x + y
+}
+
+async function Fan(long n) -> long {
+    List<async.Task<long>> tasks = List<async.Task<long>>()
+    for (long i = 0; i < n; i++) {
+        tasks.Push(Fib(i % 10))
+    }
+    long total = 0
+    while (tasks.Length() > 0) {
+        long v = await tasks.Pop()
+        total += v
+    }
+    return total
+}
+
+// okay.async from the C++ program: fib(n) and a fan of `fan` tasks, waited for on the calling thread.
+export "C" function os_async(long n, long fan) -> long {
+    return Fib(n).Wait() * 1000000 + Fan(fan).Wait()
+}

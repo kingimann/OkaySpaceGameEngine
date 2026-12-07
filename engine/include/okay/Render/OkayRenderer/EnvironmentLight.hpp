@@ -122,6 +122,7 @@ private:
 class LightDataTarget {
 public:
     static constexpr int kTable = 32, kMaskWidth = 64, kMaskRows = 8, kMaskHeight = 64 * 8, kProbeRow = 32 + 64 * 8;
+    static constexpr int kClouds = 128;   ///< region 3: the volumetric clouds' shadow map (Sky.hpp CloudLayer), at the right edge
     ~LightDataTarget() { Destroy(); }
     void Destroy();
     /// The target for a grid of nx x ny x nz probes (0: none). True when it was made (again): every region must be drawn.
@@ -131,13 +132,15 @@ public:
     TextureHandle Texture() const;
     int Width() const { return m_w; }
     int Height() const { return m_h; }
-    /// Region `r` (0 table, 1 masks, 2 probes) in view coordinates.
+    /// Region `r` (0 table, 1 masks, 2 probes, 3 the clouds' shadow) in view coordinates.
     void Region(int r, int& x, int& y, int& w, int& h) const;
     /// The view rectangle (1 x 1) of logical texel (col, row) of the probe region (row 0 = the region's first row as the
     /// lit program counts it).
     void ProbeTexel(int col, int row, int& x, int& y) const;
     /// The lit program's u_ldTable, u_ldMasks, u_ldProbes: each region's origin (xy) and size (zw) in texture coordinates.
     void Rects(float table4[4], float masks4[4], float probes4[4]) const;
+    /// Region `r`'s origin and size in texture coordinates (Rects' for one region; lit's u_ldClouds for region 3).
+    void RectOf(int r, float out4[4]) const;
 
     bool tableDrawn = false;           ///< the split-sum table is in place
     std::size_t maskCount = (std::size_t)-1;   ///< the light masks copied (LightCookies::Store().size(); -1: none yet)

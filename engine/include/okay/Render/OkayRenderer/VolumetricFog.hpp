@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
+#include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Render/Lighting.hpp"   // LightSample
 #include "okay/Math/Vec3.hpp"
@@ -55,6 +56,10 @@ struct VolumetricFogInput {
     TextureHandle localShadowMap;           ///< the local atlas (a compare texture); invalid: no local shadows
     bool localRowsFromBottom = true;        ///< texture rows start at the bottom (OpenGL)
     float depthFar = 1.0f;          ///< the distance the linear depth picture's 1.0 stands for
+    /// The physical atmosphere (Sky.hpp; null: none): its air scatters the sun (through the transmittance table) and the
+    /// sky's light (the multiple scattering table) in every cell, the aerial perspective.
+    const AtmosphereLuts* atmosphere = nullptr;
+    const SkySettings* sky = nullptr;
 };
 
 class VolumetricFog {

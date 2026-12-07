@@ -14,6 +14,11 @@
 // direction through that texel of cube face u_skyCube.x (Pbr.hpp CubePoint, the OpenGL face table) instead of the camera's;
 // the renderer always picks the Procedural branch for it (the Colour gradient as zenith / horizon / ground when the scene's
 // sky is not procedural). u_skyCube.y 1: texture rows start at the top (Direct3D, Vulkan, Metal), so t runs down the face.
+// Physical (u_skyPhys.x = 1, the Procedural mode with the atmosphere on, Sky.hpp): the sky's colour comes from the sky-view
+// table (atmosphere.okayshader MODE 2) by the direction's elevation (the table's horizon-weighted mapping) and azimuth
+// from the sun, times the sun's illuminance, in linear light; the sun's disc through the transmittance table; the
+// volumetric clouds (clouds.okayshader, u_skyPhys.y = 1) over it as (light, transmittance). The stars stay as they are; the
+// flat cloud layer is drawn only without the volumetric clouds.
 shader "Okay/Sky";
 program;
 define CUBE = 0;
@@ -38,6 +43,14 @@ uniform vec4 u_gradHorizon;  // colour mode: rgb horizon
 uniform vec4 u_gradBottom;   // colour mode: rgb bottom
 uniform vec4 u_gradSun;      // colour mode: xy sun position (0..1, y from the top), zw the view size in pixels
 uniform vec4 u_skyCube;      // CUBE: x the face (0..5), y 1 where texture rows start at the top
+uniform vec4 u_skyPhys;      // x 1 physical, y 1 with the volumetric clouds, z the sun's illuminance, w the camera's height (km)
+uniform vec4 u_atmRadii;     // the atmosphere (Sky.hpp AtmosphereLuts::Bind): x ground radius, y top radius, z sqrt(top^2 - ground^2)
+uniform vec4 u_atmLut;       // x, y the transmittance table's size, w the sky view table's width
+uniform vec4 u_atmView;      // z the sky view table's height
+uniform vec4 u_atmFlip;      // x 1 where texture rows start at the top
+texture skyLut;
+texture transLut;
+texture cloudTex;
 
 vertex {
     v_ndc = a_position;
@@ -108,17 +121,45 @@ fragment {
             dir = normalize(p1.xyz / p1.w - p0.xyz / p0.w);
         }
         float y = dir.y;
-        col = y >= 0.0 ? mix(u_skyHorizon.rgb, u_skyZenith.rgb, pow(y, 0.55)) : mix(u_skyHorizon.rgb, u_skyGround.rgb, smoothstep(0.0, 0.25, -y));
-        float haze = u_skySun.w;
-        vec3 hazeCol = u_skyHorizon.rgb * 1.12 + 0.06;   // aerial haze brightens the horizon
-        col = mix(col, hazeCol, haze * 0.6 * exp(-abs(y) * 5.0));
         vec3 flatD = normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.00001));
         vec3 flatS = normalize(vec3(u_sunDir.x, 0.0, u_sunDir.z) + vec3(0.00001));
-        col += u_sunColor.rgb * (0.14 * haze * u_skySun.z * exp(-abs(y) * 4.0) * pow(max(dot(flatD, flatS), 0.0), 3.0));
         float ang = acos(clamp(dot(dir, u_sunDir.xyz), -1.0, 1.0));
         float disc = (1.0 - smoothstep(u_skySun.x * 0.85, u_skySun.x * 1.15, ang)) * u_skySun.z;
-        float halo = u_skySun.y * u_skySun.z * (0.6 * exp(-ang * 4.0) + 0.3 * exp(-ang * 1.2));
-        col += u_sunColor.rgb * (disc * 1.2 + halo);
+        if (u_skyPhys.x > 0.5) {
+            // ---- the atmosphere's tables (linear light), shown in the gradient's display units for what follows ----
+            float rg = u_atmRadii.x;
+            float rt = u_atmRadii.y;
+            float re = rg + u_skyPhys.w;
+            float hzn = sqrt(max(1.0 - (rg / re) * (rg / re), 0.0));
+            float eh = -asin(hzn);
+            float el = asin(clamp(y, -1.0, 1.0));
+            float lv = el >= eh ? 0.5 + 0.5 * sqrt((el - eh) / (1.5707963 - eh)) : 0.5 - 0.5 * sqrt((eh - el) / (eh + 1.5707963));
+            vec2 sv = vec2(acos(clamp(dot(flatD, flatS), -1.0, 1.0)) / 3.14159265, lv);
+            vec2 svs = vec2(u_atmLut.w, u_atmView.z);
+            vec3 lin = sampleLevel(skyLut, (sv * (svs - 1.0) + 0.5) / svs, 0.0).rgb * u_skyPhys.z;
+            if (disc > 0.0 && y > -hzn) {   // the sun's disc, through the air between it and the camera
+                float rho = sqrt(max(re * re - rg * rg, 0.0));
+                float dd = -re * y + sqrt(max(re * re * (y * y - 1.0) + rt * rt, 0.0));
+                float dmn = rt - re;
+                vec2 tq = vec2((dd - dmn) / max(rho + u_atmRadii.z - dmn, 0.0001), rho / u_atmRadii.z);
+                lin += sampleLevel(transLut, (tq * (u_atmLut.xy - 1.0) + 0.5) / u_atmLut.xy, 0.0).rgb * (u_skyPhys.z * 40.0 * disc);
+            }
+            if (u_skyPhys.y > 0.5 && CUBE < 0.5) {   // the volumetric clouds: (light, transmittance) at this pixel
+                vec2 cuv = vuv;
+                if (u_atmFlip.x > 0.5) cuv.y = 1.0 - cuv.y;
+                vec4 cl = sampleLevel(cloudTex, cuv, 0.0);
+                lin = lin * cl.a + cl.rgb;
+            }
+            col = pow(max(lin, vec3(0.0)), vec3(1.0 / 2.2));
+        } else {
+            col = y >= 0.0 ? mix(u_skyHorizon.rgb, u_skyZenith.rgb, pow(y, 0.55)) : mix(u_skyHorizon.rgb, u_skyGround.rgb, smoothstep(0.0, 0.25, -y));
+            float haze = u_skySun.w;
+            vec3 hazeCol = u_skyHorizon.rgb * 1.12 + 0.06;   // aerial haze brightens the horizon
+            col = mix(col, hazeCol, haze * 0.6 * exp(-abs(y) * 5.0));
+            col += u_sunColor.rgb * (0.14 * haze * u_skySun.z * exp(-abs(y) * 4.0) * pow(max(dot(flatD, flatS), 0.0), 3.0));
+            float halo = u_skySun.y * u_skySun.z * (0.6 * exp(-ang * 4.0) + 0.3 * exp(-ang * 1.2));
+            col += u_sunColor.rgb * (disc * 1.2 + halo);
+        }
         if (u_skyNight.x > 0.0 && y > 0.0) {   // stars: one hashed cell grid over the dome
             float az = atan2(dir.z, dir.x);
             float el = asin(clamp(y, -1.0, 1.0));
@@ -137,7 +178,7 @@ fragment {
             float tw = 0.7 + 0.3 * sin(u_eye.w * 3.0 + h * 40.0);
             col += vec3(star * u_skyNight.z * u_skyNight.x * tw * smoothstep(0.0, 0.15, y));
         }
-        if (u_skyClouds.x > 0.0 && y > 0.01) {   // a cloud layer on a plane above the camera
+        if (u_skyClouds.x > 0.0 && y > 0.01 && u_skyPhys.y < 0.5) {   // a cloud layer on a plane above the camera
             vec2 cuv = dir.xz / (y + 0.12) * (0.6 / max(u_skyClouds.z, 0.05)) + u_cloudOffset.xy;
             float n = 0.0;
             float n2 = 0.0;

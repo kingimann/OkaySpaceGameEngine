@@ -216,7 +216,7 @@ bool EnvironmentLight::Update(const Scene& scene, const Vec3& ambSky, const Vec3
         q(zenith.x), q(zenith.y), q(zenith.z), q(horizon.x), q(horizon.y), q(horizon.z), q(ground.x), q(ground.y), q(ground.z),
         sunOn ? 1.0f : 0.0f, clouds ? 1.0f : 0.0f, std::round(sun.x * 250.0f), std::round(sun.y * 250.0f), std::round(sun.z * 250.0f),
         q(rs.skySunDisc), q(rs.skySunHalo), q(rs.skyHaze), q(rs.cloudCover), q(rs.cloudDensity), q(rs.cloudScale),
-        q(rs.skyStarDensity), q(rs.skyStarBright)};
+        q(rs.skyStarDensity), q(rs.skyStarBright), sky.Physical() ? 1.0f : 0.0f};   // the physical atmosphere's sky (Sky.hpp)
     if (m_ready && key == m_key) return true;
 
     const bool fromTop = !m_originBottomLeft;
@@ -265,7 +265,7 @@ bool LightDataTarget::Ensure(Device& dev, int nx, int ny, int nz) {
     m_dev = &dev;
     m_originBottomLeft = dev.GetCaps().originBottomLeft;
     m_nx = nx; m_ny = ny; m_nz = nz;
-    m_w = std::max(kMaskWidth, 3 * nx);
+    m_w = std::max(kMaskWidth, 3 * nx) + kClouds;
     m_h = kProbeRow + std::max(1, ny * nz);
     RenderTargetDesc d;
     d.width = m_w;
@@ -284,7 +284,8 @@ void LightDataTarget::Region(int r, int& x, int& y, int& w, int& h) const {
     x = 0;
     if (r == 0) { y = 0; w = kTable; h = kTable; }
     else if (r == 1) { y = kTable; w = kMaskWidth; h = kMaskHeight; }
-    else { y = kProbeRow; w = std::max(1, 3 * m_nx); h = std::max(1, m_ny * m_nz); }
+    else if (r == 2) { y = kProbeRow; w = std::max(1, 3 * m_nx); h = std::max(1, m_ny * m_nz); }
+    else { x = m_w - kClouds; y = 0; w = h = kClouds; }
 }
 
 void LightDataTarget::ProbeTexel(int col, int row, int& x, int& y) const {
@@ -295,17 +296,20 @@ void LightDataTarget::ProbeTexel(int col, int row, int& x, int& y) const {
     y = m_originBottomLeft ? ry + (rh - 1 - row) : ry + row;
 }
 
+void LightDataTarget::RectOf(int r, float out[4]) const {
+    int x, y, w, h;
+    Region(r, x, y, w, h);
+    const float W = (float)std::max(1, m_w), H = (float)std::max(1, m_h);
+    out[0] = (float)x / W;
+    out[1] = m_originBottomLeft ? (float)(m_h - y - h) / H : (float)y / H;
+    out[2] = (float)w / W;
+    out[3] = (float)h / H;
+}
+
 void LightDataTarget::Rects(float t4[4], float m4[4], float p4[4]) const {
-    float* outs[3] = {t4, m4, p4};
-    for (int r = 0; r < 3; ++r) {
-        int x, y, w, h;
-        Region(r, x, y, w, h);
-        const float W = (float)std::max(1, m_w), H = (float)std::max(1, m_h);
-        outs[r][0] = (float)x / W;
-        outs[r][1] = m_originBottomLeft ? (float)(m_h - y - h) / H : (float)y / H;
-        outs[r][2] = (float)w / W;
-        outs[r][3] = (float)h / H;
-    }
+    RectOf(0, t4);
+    RectOf(1, m4);
+    RectOf(2, p4);
 }
 
 } // namespace okr

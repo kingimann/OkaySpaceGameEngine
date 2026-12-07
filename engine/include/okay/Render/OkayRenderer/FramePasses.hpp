@@ -78,10 +78,31 @@ private:
 
 /// The sky drawn behind the meshes (sky.okayshader): the procedural sky, or the Colour gradient while the post chain
 /// runs (as the OpenGL renderer). Owns its clock and the clouds' drift.
+struct SkyPhysical;      // Sky.hpp: the atmosphere's tables and the volumetric clouds
+struct SkySettings;
+struct CloudFrame;
+
 class SkyPass {
 public:
+    SkyPass();
+    ~SkyPass();
+    SkyPass(const SkyPass&) = delete;
+    SkyPass& operator=(const SkyPass&) = delete;
     bool Init(Device& dev);
     void Destroy();
+    /// The physical sky (Sky.hpp), before the frame's views and the environment bake: in the Procedural mode with
+    /// `s.atmosphere`, (re)draws the atmosphere's tables that changed (their own Frame()). Draw and DrawDirections then
+    /// draw the atmosphere; false (and the analytic sky) where it is off or could not be made (no RGBA16F targets).
+    bool UpdatePhysical(const Scene& scene, const SkySettings& s, const Vec3& eye, const ScreenQuad& quad);
+    bool Physical() const { return m_physOn; }
+    /// The volumetric clouds into views `view` .. `view + 2` (Sky.hpp CloudLayer::Draw) when the physical sky is on, the
+    /// clouds are on and the scene has cloud cover; the next Draw puts them in the sky. False when none were drawn.
+    bool DrawClouds(std::uint16_t view, const Scene& scene, const SkySettings& s, CloudFrame f, const ScreenQuad& quad);
+    bool CloudsDrawn() const { return m_cloudsOn; }
+    /// The parts (tests, the fog, lit's cloud shadow); null before Init.
+    SkyPhysical* Parts() { return m_phys; }
+    /// Counts the atmosphere's sky changes (the environment bake keys on it).
+    std::uint32_t PhysicalGeneration() const;
     /// Whether the scene wants the sky drawn in the frame this frame (skybox on, sky pass on, procedural or `postChain`).
     static bool Wanted(const Scene& scene, bool postChain);
     /// Submit the sky as the first draw of `view` (depth test off, nothing written but colour). `linearOut`: the frame is
@@ -98,13 +119,23 @@ public:
     const std::string& Error() const { return m_prog.Error(); }
 private:
     void SetSkyUniforms(PassProgram& p, const Scene& scene, const Vec3& eye, int w, int h);
+    void SetPhysicalUniforms(PassProgram& p, bool clouds);
     PassProgram m_prog;
     PassProgram m_cubeProg;   // the CUBE variant (built with Init; invalid when it could not be)
+    SkyPhysical* m_phys = nullptr;
+    Device* m_dev = nullptr;
+    bool m_physOn = false;
+    bool m_cloudsOn = false;
     bool m_clockSet = false;
     double m_clock0 = 0.0;
     float m_time = 0.0f;
     float m_cloud[2] = {0.0f, 0.0f};
 };
+
+/// Copy `tex` (w x h) into an RGBA8 picture and read it back top-down (tests' diagnostics), with `copy` (built on first use
+/// from post.okayshader) and `quad`, in the device's second-to-last views. False when the copy cannot be made or read.
+bool ReadTextureBack(Device& dev, PassProgram& copy, ScreenQuad& quad, TextureHandle tex, int w, int h,
+                     std::vector<std::uint8_t>& rgba);
 
 /// Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 /// quad, one instanced draw per system, alpha blended back to front, depth-tested against the frame's depth without

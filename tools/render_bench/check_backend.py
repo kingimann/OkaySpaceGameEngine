@@ -21,9 +21,9 @@ Timings are printed, never checked (they depend on the machine). Same settings a
 and frame counts: the water and particles scenes move with time, so a shorter run draws a different last picture (8
 frames against the 60-frame GL baseline made both DIFFERENT on Linux OpenGL, 2026-12-06). Like for like: the baseline is
 the old OpenGL renderer's pictures, which has neither temporal anti-aliasing, screen-space reflections, volumetric fog
-nor the horizon-based ambient occlusion (OkayRenderer's defaults since stage 4 part 6), so the check draws with
-OKAY_ANTIALIAS=host (the 4 samples asked for), OKAY_SSR=0, OKAY_VOLUMETRIC_FOG=0 and OKAY_AO=legacy unless the caller set
-them. Standard library only.
+nor the horizon-based ambient occlusion (OkayRenderer's defaults since stage 4 part 6), nor the physical atmosphere and
+volumetric clouds of the Procedural sky, so the check draws with OKAY_ANTIALIAS=host (the 4 samples asked for), OKAY_SSR=0,
+OKAY_VOLUMETRIC_FOG=0, OKAY_AO=legacy, OKAY_ATMOSPHERE=0 and OKAY_CLOUDS=0 unless the caller set them. Standard library only.
 """
 import argparse
 import json
@@ -63,7 +63,10 @@ def main():
     env.setdefault("OKAY_SSR", "0")
     env.setdefault("OKAY_VOLUMETRIC_FOG", "0")
     env.setdefault("OKAY_AO", "legacy")
+    env.setdefault("OKAY_ATMOSPHERE", "0")
+    env.setdefault("OKAY_CLOUDS", "0")
     print("anti-aliasing " + env["OKAY_ANTIALIAS"] + ", SSR " + env["OKAY_SSR"] + ", volumetric fog " + env["OKAY_VOLUMETRIC_FOG"] + ", AO " + env["OKAY_AO"] +
+          ", atmosphere " + env["OKAY_ATMOSPHERE"] + ", clouds " + env["OKAY_CLOUDS"] +
           " (the old renderer's baseline has none of them)", flush=True)
     try:
         r = subprocess.run(cmd, timeout=a.timeout, env=env)

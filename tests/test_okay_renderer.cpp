@@ -6,6 +6,7 @@
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
@@ -797,6 +798,108 @@ int main() {
         std::vector<LightSample> few = {sun, L[1], L[2]};
         std::vector<std::uint8_t> k2;
         CHECK(VolumetricFog::ChooseLights(few, vp, eye, k2).size() == 2);
+    }
+
+    TEST_STEP("the atmosphere's maths: transmittance against hand-worked integrals, the tables' mapping, a redder sunset");
+    {
+        const AtmosphereModel m;
+        // Straight up from the ground: each part's optical depth has a closed form. Rayleigh and Mie fall off
+        // exponentially: beta x H x (1 - exp(-100 km / H)); the ozone tent (1 at 25 km, 0 at 10 and 40 km) has area 15 km.
+        const float top = m.topRadius - m.groundRadius;
+        auto closedForm = [&](float h0) {
+            const float rayl = m.rayleighHeight * (std::exp(-h0 / m.rayleighHeight) - std::exp(-top / m.rayleighHeight));
+            const float mie = m.mieHeight * (std::exp(-h0 / m.mieHeight) - std::exp(-top / m.mieHeight));
+            // The tent's area above h0 (h0 below 10 km: all of it; 50 km: none).
+            const float oz = h0 <= m.ozoneCentre - m.ozoneHalfWidth ? m.ozoneHalfWidth : 0.0f;
+            const Vec3 od = m.rayleighScattering * rayl + Vec3{1, 1, 1} * ((m.mieScattering + m.mieAbsorption) * mie) + m.ozoneAbsorption * oz;
+            return Vec3{std::exp(-od.x), std::exp(-od.y), std::exp(-od.z)};
+        };
+        const Vec3 up0 = atmosphere::Transmittance(m, m.groundRadius, 1.0f, 2048);
+        const Vec3 hand0 = closedForm(0.0f);
+        std::printf("  zenith transmittance from the ground: %.4f %.4f %.4f (hand-worked %.4f %.4f %.4f)\n", up0.x, up0.y, up0.z,
+                    hand0.x, hand0.y, hand0.z);
+        CHECK(std::fabs(up0.x - hand0.x) < 2e-4f && std::fabs(up0.y - hand0.y) < 2e-4f && std::fabs(up0.z - hand0.z) < 2e-4f);
+        // About (0.93, 0.86, 0.75): blue is scattered most, the sun at noon is a little yellow.
+        CHECK(up0.z < up0.y && up0.y < up0.x && up0.x > 0.9f && up0.z > 0.7f);
+        const Vec3 up50 = atmosphere::Transmittance(m, m.groundRadius + 50.0f, 1.0f, 2048), hand50 = closedForm(50.0f);
+        CHECK(std::fabs(up50.x - hand50.x) < 1e-4f && std::fabs(up50.z - hand50.z) < 1e-4f);
+        CHECK(up50.z > 0.99f);   // little air above 50 km
+        // The table's mapping goes both ways, and its corners are the zenith (u 0) and the horizon (u 1) at the ground (v 0).
+        for (float v : {0.0f, 0.3f, 0.8f, 1.0f})
+            for (float u : {0.0f, 0.25f, 0.6f, 1.0f}) {
+                float r = 0, mu = 0, u2 = 0, v2 = 0;
+                atmosphere::TransmittanceRMu(m, u, v, r, mu);
+                atmosphere::TransmittanceUv(m, r, mu, u2, v2);
+                CHECK(std::fabs(u2 - u) < 2e-3f && std::fabs(v2 - v) < 2e-3f);
+            }
+        float r0 = 0, mu0 = 0;
+        atmosphere::TransmittanceRMu(m, 0.0f, 0.0f, r0, mu0);
+        CHECK(std::fabs(r0 - m.groundRadius) < 1e-3f && std::fabs(mu0 - 1.0f) < 1e-4f);
+        atmosphere::TransmittanceRMu(m, 1.0f, 0.0f, r0, mu0);
+        CHECK(std::fabs(mu0) < 1e-3f);
+        // The sun near the horizon comes through far more air: much redder than at noon; below it, none.
+        const float s3 = std::sin(3.0f * 3.14159265f / 180.0f);
+        const Vec3 sunLow{std::sqrt(1.0f - s3 * s3), s3, 0.0f}, sunHigh{0.5f, 0.8660254f, 0.0f};
+        const Vec3 tLow = atmosphere::SunTransmittance(m, 0.0f, sunLow), tHigh = atmosphere::SunTransmittance(m, 0.0f, sunHigh);
+        std::printf("  sun through the air: 60 degrees %.3f %.3f %.3f, 3 degrees %.3f %.3f %.3f\n", tHigh.x, tHigh.y, tHigh.z,
+                    tLow.x, tLow.y, tLow.z);
+        CHECK(tLow.x / tLow.z > 3.0f * (tHigh.x / tHigh.z));
+        CHECK(atmosphere::SunTransmittance(m, 0.0f, Vec3{1, -0.2f, 0}.Normalized()).x == 0.0f);
+        // The sky by single scattering: blue overhead at noon; at sunset the horizon towards the sun is redder than the sky
+        // above it and than the noon horizon.
+        const Vec3 zen = atmosphere::SingleScatteringRadiance(m, 0.0f, Vec3{0, 1, 0}, sunHigh);
+        CHECK(zen.z > zen.y && zen.y > zen.x);
+        const float e2 = std::sin(2.0f * 3.14159265f / 180.0f);
+        const Vec3 horizonDir{std::sqrt(1.0f - e2 * e2) * 0.8660254f, e2, std::sqrt(1.0f - e2 * e2) * 0.5f};   // 30 degrees off the sun
+        const Vec3 hzSunset = atmosphere::SingleScatteringRadiance(m, 0.0f, horizonDir, sunLow);
+        const Vec3 upSunset = atmosphere::SingleScatteringRadiance(m, 0.0f, Vec3{0, 1, 0}, sunLow);
+        const Vec3 hzNoon = atmosphere::SingleScatteringRadiance(m, 0.0f, horizonDir, sunHigh);
+        std::printf("  sunset horizon %.4f %.4f %.4f, sunset zenith %.4f %.4f %.4f, noon horizon %.4f %.4f %.4f\n", hzSunset.x,
+                    hzSunset.y, hzSunset.z, upSunset.x, upSunset.y, upSunset.z, hzNoon.x, hzNoon.y, hzNoon.z);
+        CHECK(hzSunset.x / hzSunset.z > upSunset.x / upSunset.z);
+        CHECK(hzSunset.x / hzSunset.z > hzNoon.x / hzNoon.z);
+        const Vec3 amb = atmosphere::SkyAmbient(m, 0.0f, sunHigh);
+        CHECK(amb.z > amb.x && amb.x > 0.0f);
+    }
+
+    TEST_STEP("the clouds' noise: the weather map covers exactly the asked fraction; the shape volume tiles");
+    {
+        const std::vector<std::uint8_t> wm = CloudNoise::WeatherMap(64, 7u);
+        CHECK(wm.size() == 64u * 64u * 4u);
+        for (float c : {0.1f, 0.3f, 0.5f, 0.75f}) {
+            const float f = CloudNoise::CoveredFraction(wm, c);
+            CHECK(std::fabs(f - c) < 0.01f);
+        }
+        CHECK(CloudNoise::CoveredFraction(wm, 0.0f) == 0.0f);
+        CHECK(CloudNoise::CoveredFraction(wm, 1.0f) == 1.0f);
+        // Neighbours are close (it is noise, not shuffled): the mean step between texels is a small part of the range.
+        double step = 0.0;
+        for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x)
+            step += std::abs((int)wm[((std::size_t)y * 64 + x) * 4] - (int)wm[((std::size_t)y * 64 + (x + 1) % 64) * 4]);
+        step /= 64.0 * 64.0;
+        std::printf("  weather map: mean step between neighbours %.1f of 255\n", step);
+        CHECK(step < 30.0);
+        const int S = 16, tiles = 4, T = S + 2;
+        const std::vector<std::uint8_t> sh = CloudNoise::ShapeAtlas(S, tiles, 3u);
+        const int W = T * tiles;
+        CHECK(sh.size() == (std::size_t)W * (std::size_t)(T * (S / tiles)) * 4u);
+        // The border texels repeat the far side of their slice.
+        auto at = [&](int slice, int x, int y) { return sh[((std::size_t)((slice / tiles) * T + y) * W + (std::size_t)((slice % tiles) * T + x)) * 4]; };
+        bool wraps = true;
+        for (int s2 = 0; s2 < S; ++s2)
+            for (int k = 1; k <= S; ++k) {
+                wraps = wraps && at(s2, 0, k) == at(s2, S, k) && at(s2, S + 1, k) == at(s2, 1, k);
+                wraps = wraps && at(s2, k, 0) == at(s2, k, S) && at(s2, k, S + 1) == at(s2, k, 1);
+            }
+        CHECK(wraps);
+        int lo = 255, hi = 0;
+        int loG = 255, hiG = 0;
+        for (std::size_t i = 0; i < sh.size(); i += 4) {
+            lo = std::min(lo, (int)sh[i]); hi = std::max(hi, (int)sh[i]);
+            loG = std::min(loG, (int)sh[i + 1]); hiG = std::max(hiG, (int)sh[i + 1]);
+        }
+        std::printf("  shape volume: Perlin-Worley %d..%d, Worley %d..%d (of 255)\n", lo, hi, loG, hiG);
+        CHECK(hi - lo > 100 && hiG - loG > 60);
     }
 
     TEST_STEP("glTF import: roughness as it is, F0 4 % for non-metals; saved and loaded; older materials keep -1");

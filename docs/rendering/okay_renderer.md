@@ -850,6 +850,72 @@ same place. The bench's `post` scene (320 x 180, its AO on): 21.6 fps with the o
 at full size, 2 x 2 x 6 distance reads plus the reconstruction: the costliest effect here); its picture moves (mean 3.4:
 darker contacts), so `check_backend.py` compares with `OKAY_AO=legacy`. Not measured on a GPU.
 
+## Sky: atmosphere and clouds (2026-12-07)
+
+`Sky.hpp` / `Sky.cpp`, `assets/shaders/okr/atmosphere.okayshader`, `clouds.okayshader`, `sky.okayshader`'s physical branch.
+It extends the sky pass (`SkyPass`, the Procedural sky mode): no second sky. `ScreenSettings::sky` (`SkySettings`), on by
+default (rule 17); `OKAY_ATMOSPHERE=0` goes back to the gradient sky, `OKAY_CLOUDS=0` to the flat cloud layer. The Colour
+sky mode is unchanged. The old renderers do not have it, so `check_backend.py` sets both to 0 for like-for-like pictures.
+
+- **The atmosphere** (`AtmosphereModel`: an Earth-like planet, 6360 km ground radius and a 100 km atmosphere; Rayleigh
+  scattering (5.802, 13.558, 33.1) per 1000 km with an 8 km scale height, Mie scattering 3.996 and absorption 4.40 per
+  1000 km with 1.2 km and g 0.8, an ozone tent from 10 to 40 km absorbing (0.650, 1.881, 0.085) per 1000 km: the values
+  quoted in Hillaire 2020). Three tables, each one full-screen pass into an RGBA16F target:
+  - transmittance (256 x 64), by height and angle with Bruneton and Neyret's mapping, 40 steps a texel;
+  - multiple scattering (32 x 32), by sun angle and height: Hillaire's second-order integral over 64 directions and
+    20 steps each, divided by 1 - f_ms (every order after the first), the ground's bounce included;
+  - sky view (192 x 108), the camera's whole sky for the sun as it is (azimuth from the sun, elevation squared towards the
+    horizon), 30 steps a texel with the sun through the transmittance table and the multiple scattering table.
+  The first two are drawn again only when the model changes, the sky view when the sun's height moves by 0.001 or the
+  camera's height by 10 m, all in a device frame of their own before the frame (as the environment bake). The sky pass
+  reads the sky view by direction, adds the sun's disc through the transmittance table, times `sunIlluminance` (16, in
+  the frame's linear light); the environment bake (`sky (CUBE)`) draws the same sky, so image-based light matches it.
+  Without RGBA16F targets the analytic sky stays.
+- **Aerial perspective and the fog:** where the volumetric fog runs, each froxel cell gets the air too: the Rayleigh and
+  Mie scattering of the sun (through the transmittance table and the sun's shadow cascades) and of the sky's light (the
+  multiple scattering table), with the air's mean extinction added to the fog's density (one grey transmittance, the
+  light chromatic). Distances in world units count as metres (`metresPerUnit`), stretched by `aerialScale` (1). The fog's
+  sun colour is the light's colour times the air's transmittance for the sun's height over the overhead sun's, so the fog
+  is lit redder at sunset.
+- **The clouds** (`CloudLayer`): one layer from 1.5 to 4 km over the round planet, ray-marched (48 steps over at most 24 km, 5 towards the
+  sun) at half the frame's width and height (a quarter of its pixels). The density is the weather map's coverage (128 x 128,
+  four octaves of periodic Perlin noise from `NoiseField`, equalised by rank so a cover of c covers exactly c of it) times a
+  height profile (rounded base, tops that rise with the coverage), eroded by a shape volume (32^3 Perlin-Worley and finer
+  Worley from `NoiseField`, packed as 32 tiles with a wrap-around border): where the noise is below 1 - coverage x
+  profile nothing is left, so edges break into puffs. Lit by the sun (its colour through the atmosphere at the
+  layer, from the CPU) with a two-lobe Henyey-Greenstein phase (g 0.75 and -0.25), three octaves of lower extinction for
+  multiple scattering, the powder term, and the sky's ambient light. Each frame's start along the ray is shifted (interleaved
+  gradient noise), and a resolve pass blends the last frames, reprojected with the camera's view slot's last
+  view-projection and clamped to the neighbourhood (a fixed start where the frame chain keeps no slot). The scene's
+  `cloudCover`, `cloudDensity`, `cloudScale` and `cloudSpeed` (with the wind) drive it: no new scene keys. The sky pass
+  puts the clouds over the atmosphere; the environment light keeps the flat layer.
+- **The cloud shadow:** a 128 x 128 top-down map over 8 km around the camera (snapped to its texels), from each ground
+  point towards the sun through the layer, drawn into the light data picture's new region 3 (lit's sampler limit: the
+  terrain surface already uses 16), and lit multiplies the sun's light by it. The shadow follows the coverage and height
+  profile (not the shape noise), so it is a little larger than the clouds' eroded edges. NoiseField gained a period (Perlin2/3,
+  Worley3) so the noise textures tile.
+
+Views: the clouds' three passes run in views 68-70 (`PassOfView` "clouds"), before the colour view (now 71).
+
+Measured (Mesa llvmpipe under Xvfb, `okay_renderer_gl`, "the physical sky"; `okay_renderer` for the CPU maths):
+the CPU's transmittance straight up from the ground equals the hand-worked closed form (0.9359, 0.8635, 0.7587) to 2e-4
+(and from 50 km); the GPU table's zenith texel 0.937 0.867 0.761 (8-bit read-back), every sampled texel within 0.004 of the
+CPU's numeric integral; the multiple scattering table grows with the sun's height. Looking level 30 degrees beside the sun,
+red over blue just above the horizon: 1.64 at sunset against 0.79 higher up and 0.97 at noon. With the sun overhead and
+one weather tile across the shadow map, a cover of 0.3 shades 0.296 of the ground and 0.6 shades 0.594 (the weather map:
+0.301 and 0.604). The floor seen from 3 km (one unit = 50 m): mean brightness 203.5 clear, 164.1 under a 0.7 cover, 203.5
+with the shadow's strength at 0. A dark wall 150 units away behind thin fog with the air stretched 300 times: red 28 /
+blue 27 becomes 176 / 237. A frame at 320 x 180 with the HDR chain: analytic sky 35-48 ms, atmosphere 40-43 ms, with the
+clouds 45-46 ms (the machine was shared and noisy); the sun moving every frame costs the same either way (about 760 ms,
+nearly all of it the environment bake drawn again each frame, as before). Pictures (960 x 540, not in the repository):
+noon, sunset and cloudy, each with the atmosphere and the clouds on and off.
+
+Not done: never run on Direct3D / Vulkan / Metal; the clouds are not in the environment light or reflections (the flat
+layer stands in), are drawn behind every mesh (a distant mountain in front of a cloud is right, a cloud in front of a far
+mountain is not) and are not in the volumetric fog; the cloud shadow covers 8 km around the camera; no night sky from the
+atmosphere (the moon), the stars stay as they were; the atmosphere's settings are not in the editor yet (code and
+environment variables only).
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:

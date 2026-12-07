@@ -48,7 +48,9 @@ namespace okr {
 namespace {
 // Views 0..3: the sun's cascades; 4..19: the local lights' shadow tiles (SceneRenderer.hpp).
 constexpr std::uint16_t kLocalViewBase = 4;
-constexpr std::uint16_t kColorView = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;   // 68: after up to 64 local tiles
+constexpr std::uint16_t kSkyViewBase = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;   // 68: after up to 64 local tiles,
+                                                                                        // the clouds' three passes (Sky.hpp)
+constexpr std::uint16_t kColorView = kSkyViewBase + 3;   // 71
 constexpr std::uint16_t kDepthView = kColorView + 1;   // linear depth for the post chain
 constexpr std::uint16_t kPostView = kColorView + 2;    // the post chain's first pass
 constexpr int kFloatsPerVertex = kSceneFloatsPerVertex;   // SceneVertexLayout: position 3, normal 3, tangent 3, uv 2, colour 4
@@ -201,7 +203,8 @@ void IndexCorners(const std::vector<float>& corners, int floatsPerVertex, std::v
 }
 
 const char* PassOfView(std::uint16_t view, std::uint32_t maxViews) {
-    if (view < kColorView) return "shadows";   // 0-3 the sun's cascades, kLocalViewBase.. the local light tiles
+    if (view < kSkyViewBase) return "shadows";   // 0-3 the sun's cascades, kLocalViewBase.. the local light tiles
+    if (view < kColorView) return "clouds";
     if (view == kColorView) return "colour";
     if (view == kDepthView) return "depth";
     const std::uint32_t present = maxViews >= 4 ? maxViews - 2 : 254;   // RenderTo's copy view
@@ -275,6 +278,8 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     modes("gtao", "MODE", 3, false);
     modes("motion", "MODE", 3, true);
     modes("volfog", "MODE", 2, false);   // compute
+    modes("atmosphere", "MODE", 3, false);
+    modes("clouds", "MODE", 3, false);
     modes("cull", "RESET", 2, false);    // compute
     for (const rhi::PostSource& ps : rhi::PostSources()) list.push_back({"post", ps.text, none, std::string("post: ") + ps.name, ""});
     list.push_back({"post", kPresentSurfaceText, none, "post: present", ""});
@@ -1757,6 +1762,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     if (amb.x + amb.y + amb.z < 1e-4f) amb = Vec3{0.35f, 0.36f, 0.40f};
     Vec3 ambSky, ambGround;
     SceneAmbientColors(rs, amb, ambSky, ambGround);
+    // The physical sky's tables (Sky.hpp), drawn again when the sun or the camera's height moved: in a device frame of their
+    // own, before the environment bake (which draws that sky into its cube).
+    const bool physSky = m_skyOk && m_sky.UpdatePhysical(scene, m_screenSettings.sky, eye, m_quad);
+    m_stats.atmosphere = physSky;
     const std::uint32_t bakesBefore = m_env.Bakes();
     const bool envOn = m_envOk && m_skyOk && m_env.Update(scene, ambSky, ambGround, m_sky, m_quad);
     m_stats.environment = envOn;
@@ -1891,6 +1900,26 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         TaaJitter(m_frame, m_screenSettings.taa.jitterFrames, &jx, &jy);
         cvp = JitterMatrix(2.0f * jx / (float)w, 2.0f * jy / (float)h) * vp;
     }
+    // The volumetric clouds (Sky.hpp), in the views before the colour view: a quarter of the pixels, steadied over frames
+    // with this camera's last view-projection (its view slot, when the frame chain keeps one).
+    if (physSky && !m_bakingProbe && SkyPass::Wanted(scene, chain)) {
+        CloudFrame cf;
+        cf.vp = vp;
+        cf.eye = eye;
+        cf.width = w; cf.height = h;
+        cf.frame = m_frame;
+        const int slot = FindViewSlot(vp, w, h);
+        cf.slot = slot >= 0 ? slot : 0;
+        cf.prevVp = slot >= 0 ? m_views[slot].vp : vp;
+        cf.historyOk = slot >= 0;
+        if (m_lightData.Valid()) {   // the shadow map into the light data picture's region 3, which lit reads
+            cf.shadowTarget = m_lightData.Target();
+            cf.shadowTargetSize[0] = m_lightData.Width();
+            cf.shadowTargetSize[1] = m_lightData.Height();
+            m_lightData.Region(3, cf.shadowRegion[0], cf.shadowRegion[1], cf.shadowRegion[2], cf.shadowRegion[3]);
+        }
+        m_stats.clouds = m_sky.DrawClouds(kSkyViewBase, scene, m_screenSettings.sky, cf, m_quad);
+    }
     ViewDesc cv;
     cv.target = m_colorTarget;
     cv.width = w; cv.height = h;
@@ -1972,6 +2001,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const float shadowSunU[4] = {(float)shadowSun, sun ? sun->shadowStrength : 1.0f, sun ? sun->shadowBias : 1.0f,
                                  ShadowDistance() > 0.0f ? ShadowDistance() : 0.0f};
     const float sunDirU[4] = {toSun.x, toSun.y, toSun.z, 0};
+    // The clouds' shadow on the sun's light (lit.okayshader u_cloudShadow): x on, y the sun's place among the lights; its
+    // square on the ground (u_cloudRect: corner x, z and side, world units).
+    const bool cloudShadowOn = m_stats.clouds && m_sky.Parts() && m_lightData.Valid();
+    const float* cloudRect = m_sky.Parts() ? m_sky.Parts()->clouds.ShadowRect() : nullptr;
+    const float cloudShadowU[4] = {cloudShadowOn ? 1.0f : 0.0f, (float)sunIndex, 0.0f, 0.0f};
+    const float cloudRectU[4] = {cloudRect ? cloudRect[0] : 0.0f, cloudRect ? cloudRect[1] : 0.0f,
+                                 cloudRect ? std::max(cloudRect[2], 1e-3f) : 1.0f, 0.0f};
+    float ldClouds[4] = {0, 0, 0, 0};
+    if (m_lightData.Valid()) m_lightData.RectOf(3, ldClouds);
     const float sunSoftU[4] = {sun ? sun->shadowSoftness : 0.5f, 0, 0, 0};
     float casM[16 * 4], casSphere[16], casInfo[16];
     std::memset(casM, 0, sizeof casM); std::memset(casSphere, 0, sizeof casSphere); std::memset(casInfo, 0, sizeof casInfo);
@@ -2050,6 +2088,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_lightCone", lcone.data(), 16);
         Uniform("u_shadow", shadowU);
         Uniform("u_shadowSun", shadowSunU);
+        Uniform("u_cloudShadow", cloudShadowU);
+        Uniform("u_cloudRect", cloudRectU);
+        Uniform("u_ldClouds", ldClouds);
         Uniform("u_sunDir", sunDirU);
         Uniform("u_cascadeMatrix", casM, 4);
         Uniform("u_cascadeSphere", casSphere, 4);
@@ -2478,6 +2519,21 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             vi.sun = true;
             vi.toSun = toSun;
             vi.sunColor[0] = sun->color.x; vi.sunColor[1] = sun->color.y; vi.sunColor[2] = sun->color.z;
+            if (physSky && m_sky.Parts()) {
+                // The sun's colour through the atmosphere: the light's colour is taken as the overhead sun's, the air's
+                // transmittance for the sun's height now (over the overhead one's) reddens it towards the horizon.
+                const SkySettings& ss = m_screenSettings.sky;
+                const float alt = std::max(eye.y * ss.metresPerUnit * 0.001f, 0.002f);
+                const Vec3 tNow = atmosphere::SunTransmittance(ss.model, alt, toSun);
+                const Vec3 tUp = atmosphere::SunTransmittance(ss.model, alt, Vec3{0, 1, 0});
+                vi.sunColor[0] *= tNow.x / std::max(tUp.x, 1e-4f);
+                vi.sunColor[1] *= tNow.y / std::max(tUp.y, 1e-4f);
+                vi.sunColor[2] *= tNow.z / std::max(tUp.z, 1e-4f);
+            }
+        }
+        if (physSky && m_sky.Parts()) {
+            vi.atmosphere = &m_sky.Parts()->luts;
+            vi.sky = &m_screenSettings.sky;
         }
         if (shadowOn) {
             vi.cascades = plan.cascades;

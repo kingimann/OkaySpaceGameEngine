@@ -10,6 +10,7 @@
 
 #include "okay/Core/Log.hpp"
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
+#include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Render/Atmosphere.hpp"
 #include "okay/Render/RHI/ParticlePass.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -125,13 +126,93 @@ void ScreenQuad::Bind() const { if (m_dev) m_dev->SetVertexBuffer(m_vb); }
 
 // ---- SkyPass ------------------------------------------------------------------------------------------------------------
 
+SkyPass::SkyPass() = default;
+SkyPass::~SkyPass() { Destroy(); }
+
 bool SkyPass::Init(Device& dev) {
+    m_dev = &dev;
     if (!m_prog.Build(dev, "sky")) return false;
     if (!m_cubeProg.Build(dev, "sky", std::string(), {{"CUBE", 1.0f}}))
         Log::Warning("[OkayRenderer] sky directions (environment light): ", m_cubeProg.Error(), " (left out)");
+    if (!m_phys) m_phys = new SkyPhysical();
+    const std::uint8_t black[4] = {0, 0, 0, 255};
+    TextureDesc td; td.width = td.height = 1;
+    if (!m_phys->black.Valid()) m_phys->black = dev.CreateTexture(td, black);
     return true;
 }
-void SkyPass::Destroy() { m_prog.Destroy(); m_cubeProg.Destroy(); }
+void SkyPass::Destroy() {
+    m_prog.Destroy();
+    m_cubeProg.Destroy();
+    if (m_phys) {
+        if (m_dev && m_phys->black.Valid()) m_dev->Destroy(m_phys->black);
+        delete m_phys;
+        m_phys = nullptr;
+    }
+    m_physOn = m_cloudsOn = false;
+}
+
+std::uint32_t SkyPass::PhysicalGeneration() const { return m_phys && m_physOn ? m_phys->luts.Generation() : 0u; }
+
+bool SkyPass::UpdatePhysical(const Scene& scene, const SkySettings& s, const Vec3& eye, const ScreenQuad& quad) {
+    m_physOn = false;
+    m_cloudsOn = false;
+    if (!m_phys || !m_dev) return false;
+    SkyPhysical& ph = *m_phys;
+    ph.settings = s;
+    const auto& rs = scene.renderSettings;
+    if (!s.atmosphere || !rs.skybox || rs.skyMode != Scene::RenderSettings::SkyProcedural) return false;
+    if (!ph.lutsTried) {
+        ph.lutsTried = true;
+        ph.lutsOk = ph.luts.Init(*m_dev);
+        if (!ph.lutsOk) Log::Warning("[OkayRenderer] physical sky: ", ph.luts.Error(), " (the analytic sky stays)");
+    }
+    if (!ph.lutsOk) return false;
+    const float alt = eye.y * std::max(s.metresPerUnit, 1e-6f) * 0.001f;
+    m_physOn = ph.luts.Update(s.model, SunDirection(), alt, quad);
+    return m_physOn;
+}
+
+bool SkyPass::DrawClouds(std::uint16_t view, const Scene& scene, const SkySettings& s, CloudFrame f, const ScreenQuad& quad) {
+    m_cloudsOn = false;
+    if (!m_physOn || !s.clouds || !m_phys) return false;
+    SkyPhysical& ph = *m_phys;
+    const auto& rs = scene.renderSettings;
+    if (rs.cloudCover <= 0.0f) return false;
+    if (!ph.cloudsTried) {
+        ph.cloudsTried = true;
+        ph.cloudsOk = ph.clouds.Init(*m_dev);
+        if (!ph.cloudsOk) Log::Warning("[OkayRenderer] volumetric clouds: ", ph.clouds.Error(), " (the flat cloud layer stays)");
+    }
+    if (!ph.cloudsOk) return false;
+    f.cover = rs.cloudCover;
+    f.density = rs.cloudDensity;
+    f.scale = rs.cloudScale;
+    f.toSun = SunDirection();
+    f.night = f.toSun.y < -0.1f;
+    // The drift: the flat layer's running offset (sky clock, wind), as km.
+    f.offset[0] = m_cloud[0] * 4.0f;
+    f.offset[1] = m_cloud[1] * 4.0f;
+    m_cloudsOn = ph.clouds.Draw(view, f, s, ph.luts, quad);
+    return m_cloudsOn;
+}
+
+void SkyPass::SetPhysicalUniforms(PassProgram& p, bool clouds) {
+    SamplerDesc lin; lin.linear = true; lin.clamp = true;
+    if (m_physOn && m_phys) {
+        const SkyPhysical& ph = *m_phys;
+        ph.luts.Bind(p, ph.settings.model);
+        p.Uniform4("u_atmView", ph.luts.EyeAltitude(), 0.0f, (float)AtmosphereLuts::kViewH, 0.0f);
+        const bool cl = clouds && m_cloudsOn && ph.clouds.Clouds().Valid();
+        p.Uniform4("u_skyPhys", 1.0f, cl ? 1.0f : 0.0f, ph.settings.sunIlluminance, ph.luts.EyeAltitude());
+        p.Texture("cloudTex", cl ? ph.clouds.Clouds() : ph.black, lin);
+    } else {
+        p.Uniform4("u_skyPhys", 0.0f, 0.0f, 0.0f, 0.0f);
+        const TextureHandle b = m_phys ? m_phys->black : TextureHandle{};
+        p.Texture("skyLut", b, lin);
+        p.Texture("transLut", b, lin);
+        p.Texture("cloudTex", b, lin);
+    }
+}
 
 bool SkyPass::Wanted(const Scene& scene, bool postChain) {
     const auto& rs = scene.renderSettings;
@@ -180,6 +261,7 @@ void SkyPass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const
     const Mat4 inv = vp.Inverse();
     m_prog.Uniform("u_skyInvVP", inv.m);
     m_prog.Uniform4("u_skyClouds", rs.cloudCover, rs.cloudDensity, rs.cloudScale, linearOut ? 1.0f : 0.0f);
+    SetPhysicalUniforms(m_prog, true);
     quad.Bind();
     RenderState st;
     st.depth = RenderState::Depth::Off;
@@ -202,6 +284,7 @@ bool SkyPass::DrawDirections(std::uint16_t view, const Scene& scene, const Vec3&
     m_cubeProg.Uniform4("u_skyNight", sunOn ? pal.night : 0.0f, rs.skyStarDensity, rs.skyStarBright, 0.0f);
     m_cubeProg.Uniform4("u_skyClouds", clouds ? rs.cloudCover : 0.0f, rs.cloudDensity, rs.cloudScale, 1.0f);   // linear light
     m_cubeProg.Uniform4("u_skyCube", (float)face, rowsFromTop ? 1.0f : 0.0f, 0.0f, 0.0f);
+    SetPhysicalUniforms(m_cubeProg, false);
     quad.Bind();
     RenderState st;
     st.depth = RenderState::Depth::Off;
@@ -209,6 +292,41 @@ bool SkyPass::DrawDirections(std::uint16_t view, const Scene& scene, const Vec3&
     st.cull = RenderState::Cull::None;
     m_cubeProg.Submit(view, st);
     return true;
+}
+
+// ---- reading a texture back (tests) -------------------------------------------------------------------------------------
+
+bool ReadTextureBack(Device& dev, PassProgram& copy, ScreenQuad& quad, TextureHandle tex, int w, int h,
+                     std::vector<std::uint8_t>& rgba) {
+    if (!tex.Valid() || w <= 0 || h <= 0) return false;
+    if (!quad.Valid() && !quad.Make(dev)) return false;
+    if (!copy.Valid() &&
+        !copy.Build(dev, "post", "shader \"okr debug copy\";\nmode unlit;\ntexture src;\nsurface {\n  vec4 c = sample(src, uv);\n"
+                                 "  albedo = c.rgb;\n  alpha = c.a;\n}\n"))
+        return false;
+    RenderTargetDesc d;
+    d.width = w; d.height = h; d.depth = false; d.readBack = true;
+    const RenderTargetHandle t = dev.CreateRenderTarget(d);
+    if (!t.Valid()) return false;
+    const std::uint16_t view = (std::uint16_t)(dev.GetCaps().maxViews >= 8 ? dev.GetCaps().maxViews - 4 : 200);
+    ViewDesc v;
+    v.target = t;
+    v.width = w; v.height = h;
+    dev.SetView(view, v);
+    copy.Uniform4("u_uvFlip", dev.GetCaps().originBottomLeft ? 0.0f : 1.0f);
+    copy.Uniform4("u_time", 0.0f);
+    SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
+    copy.Texture("src", tex, nearest);
+    quad.Bind();
+    RenderState st;
+    st.depth = RenderState::Depth::Off;
+    st.depthWrite = false;
+    st.cull = RenderState::Cull::None;
+    copy.Submit(view, st);
+    rgba.assign((std::size_t)w * (std::size_t)h * 4u, 0);
+    const bool ok = dev.ReadRenderTarget(t, rgba.data());
+    dev.Destroy(t);
+    return ok;
 }
 
 // ---- ParticleFramePass --------------------------------------------------------------------------------------------------

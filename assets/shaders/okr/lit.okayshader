@@ -146,6 +146,9 @@ uniform vec4 u_reflInfo;          // reflection probes of this draw: x how many 
 uniform vec4 u_reflMin[2];        // per probe: xyz its box's lower corner, w the blend distance (metres)
 uniform vec4 u_reflMax[2];        // xyz the box's upper corner, w intensity
 uniform vec4 u_reflPos[2];        // xyz where it was drawn from, w 1: box projection
+uniform vec4 u_cloudShadow;       // x 1 with the clouds' shadow, y the sun's place among the lights
+uniform vec4 u_cloudRect;         // the shadow map's square on the ground: xy its corner (world x, z), z its side
+uniform vec4 u_ldClouds;          // the shadow map in the light data picture (its region 3, Sky.hpp CloudLayer; r: the sunlight left)
 uniform vec4 u_probeOrigin;
 uniform vec4 u_probeDims;
 
@@ -654,6 +657,11 @@ fragment {
                 }
                 float lsh = 1.0;
                 if (lp.w < 0.5 && abs(i - u_shadowSun.x) < 0.5) lsh = sunShadow;
+                if (lp.w < 0.5 && u_cloudShadow.x > 0.5 && abs(i - u_cloudShadow.y) < 0.5) {   // under the clouds
+                    vec2 cq = (v_world.xz - u_cloudRect.xy) / u_cloudRect.z;   // outside the square: its edge
+                    cq = clamp(cq, vec2(0.004), vec2(0.996));   // inside the region: never the next one's texels
+                    lsh *= sampleLevel(lightData, u_ldClouds.xy + cq * u_ldClouds.zw, 0.0).r;
+                }
                 if (lp.w > 0.5 && linfo.x > -0.5 && u_localAtlas.x > 0.5 && receiveShadows > 0.5 && ndl * at > 0.0) {
                     // Spot / point / area light shadow tiles (the OpenGL renderer's localShadow): a spot has one tile, a
                     // point or area light six cube faces (the face the point lies on). Bias along the normal and toward

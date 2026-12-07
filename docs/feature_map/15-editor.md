@@ -11,7 +11,7 @@ Redesign plan (2026-11-29, owner: simpler, plain words, our own look, nothing ta
 - **System:** Editor
 - **What:** The tree of every object in the scene with search, drag and drop re-parenting, rename, and a large right-click menu.
 - **Parts:**
-  - 15.1.1 Tree, search and selection - `editor/main.cpp` (`DrawHierarchy` ~17259-18391) - rows with icons, expand and collapse, multi-select, flat search list that matches name or type ("camera", "light", "ui")
+  - 15.1.1 Tree, search and selection - `editor/main.cpp` (`DrawHierarchy` ~17259-18391) - rows with icons, expand and collapse, multi-select, flat search list that matches name or type ("camera", "light", "ui"); the eye, padlock, component letters and problems dot are drawn by the shared `shared/HierarchyPanelModel.hpp` code and sized for the UI scale (`HierMetrics`, tested in `editor_layout`; audit `docs/editor/editor_ui_audit.md`)
   - 15.1.2 Object context menu - `editor/HierarchyContextModel.hpp` (what is in it and when it is greyed out, tested), `editor/main.cpp` (`HierRowAction`) - Copy, Cut, Paste, Paste as Child, Rename, Duplicate and Delete (with counts: "Delete 3 Objects"), Delete Children, Create Empty Child, Create Child (every Create category), Create Parent or Group, Parent To, Unparent, Order, Select (children, below, parent, siblings, same name, same type), Expand and Collapse All Below, Activate, Lock, Focus, Isolate, Transform resets, Add Component (opens the Inspector's browser), Prefab, Save As Prefab, Copy Name or Path; greyed items say why (`docs/editor/editor_menus.md`)
   - 15.1.3 Empty-space context menu and [+] popup - `editor/HierarchyContextModel.hpp`, `editor/main.cpp` (`HierEmptyAction`) - Create Empty and the same Create categories as GameObject (2D, 3D, Player, Light, Camera, Audio, Effects, UI), Paste, Select All, Deselect, Expand/Collapse All, Sort A-Z
   - 15.1.4 Rig and character entries - `editor/main.cpp` (`HierModelToolsSlot`) - Rig & IK submenu: Use Built-in Animations, Map Humanoid Bones, Rig Model (Humanoid), Add IK Target, on objects that can be a model or a character
@@ -50,7 +50,7 @@ Redesign plan (2026-11-29, owner: simpler, plain words, our own look, nothing ta
 - **Code:** `editor/main.cpp`, `editor/EditorWidgets.*`, `editor/UIInspectorLayout.*`, `editor/UIInspectorOverlay.*`
 - **API:** View > Panels > Inspector; Add Component button under the component list
 - **Editor:** Inspector panel
-- **Docs:** `docs/editor/editor.md` (Add Component, Component headers)
+- **Docs:** `docs/editor/editor.md` (Add Component, Component headers), `docs/editor/editor_ui_audit.md` (the Inspector toggles and the Add Part browser at 125% and 150%)
 - **Tests:** `editor` (selftest), `char_editor_parts` (editor-built part rig of a Character)
 - **Status:** Works - one header per component type exists; the 9.8k-line function is the biggest part of `main.cpp`; the editor-wide undo hooks that watch Inspector fields (`WatchEditUndo`) are compiled but not run in the GUI (`docs/editor/editor_undo.md`); the model behind them is tested headless
 - **Open:** polish (carried from the earlier map); `DrawInspector` is one 9.8k-line function (a splitting candidate, 15.10); values edited during Play are discarded when Play stops, on purpose (the Inspector shows a note, `DrawPlayModeNote`); keeping them is a planned feature (area 34); prefab overrides are shown and edited in the Inspector header, per property and in the Hierarchy (area 21)

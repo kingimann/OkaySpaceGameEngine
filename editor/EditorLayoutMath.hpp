@@ -402,6 +402,18 @@ inline SearchRow PlanSearchRow(float avail, float fixedW, const std::vector<Tool
     return r;
 }
 
+// ---- The Default layout's bottom row --------------------------------------------------------------
+
+/// How much of the dock's height (`dockH`) the Default layout gives its bottom row (Console, Problems, Project ...), as the split
+/// ratio. It is `base` (22%) unless that leaves the Console less than `lines` frame heights (`frameH`: the tab bar, the Console's tool
+/// row, the search row it gets at 125% and 150% (PlanSearchRow) and a few log lines): then the row grows to that, up to `cap` of the
+/// dock. At 1280 x 800 and 125% or 150% the 22% row had no room left for a single log line (round 10 audit).
+inline float DefaultBottomRatio(float dockH, float frameH, float base = 0.22f, float lines = 7.0f, float cap = 0.42f) {
+    if (!(dockH > 0.0f) || !(frameH > 0.0f) || !std::isfinite(dockH) || !std::isfinite(frameH)) return base;
+    const float need = frameH * lines / dockH;
+    return std::min(cap, std::max(base, need));
+}
+
 // ---- Maximize the viewport ------------------------------------------------------------------------
 
 /// Shift+Space: the Scene fills the editor; pressing it again brings the previous panels back. This holds what

@@ -1,0 +1,690 @@
+module engine.ui.batcher
+import okay.math
+
+// The batching decisions of the game UI's batch painter (engine/src/UI/UIBatcher.cpp and engine/include/okay/UI/
+// UIBatcher.hpp, okay::ui2d::BatchPainter) in OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design
+// note 98): how every UI draw call (filled and outlined rectangles, lines, points, image copies turned and flipped,
+// raw triangles) becomes triangles in one vertex list, where images are placed on the two atlas pages (shelf packing,
+// pages doubling up to 4096), when the pending triangles must be handed over (a page change, a clip change, a scale
+// change under a clip, a page that grew, an image with its own texture, the image filter), and what clip the backend
+// gets. A comparative port: the same decisions and the same single-precision operations in the same order, so the same
+// vertices, indexes and backend calls; tests/okayscript_compare/interop/ui_batcher_compare.cpp checks it against the C++
+// with a recording backend. The C++ stays the engine's code; the drawing itself (the backend's GPU calls, copying
+// pixels into the pages) is not here.
+//
+// Instead of calling a backend, the batcher writes what it would call into a list of events (`Event`, the vertices and
+// indexes of each hand-over in `outVerts` and `outIdx`). The backend's side of the contract (UIPainter.hpp's
+// UploadAtlas: "update it in place, or replace it if the size changed") is assumed: a page's texture is new on its
+// first upload and when its size changed. Not ported: the pass-through mode (a backend without atlas support), font
+// atlases (FontAtlas, the glyph pages' regeneration), LoadTextureSized's downscaled copies and the texture cache by
+// path (the caller keeps the entry). Image4's turn calls okay.math's Cos and Sin (correctly rounded); the C++ calls the
+// C library's cosf and sinf. Its C interface is batcher_c.okay.
+//
+// Written from our own C++, itself written from SDL's documented drawing rules (outlines inside the rect, lines
+// including both ends) and Bresenham's line algorithm (J. E. Bresenham, IBM Systems Journal 4(1), 1965); shelf packing
+// is the textbook strip-packing method. No outside source. Our own code.
+
+const int FIRST_PAGE_SIZE = 1024
+const int MAX_PAGE_SIZE = 4096
+const int MAX_ATLAS_IMAGE = 512   // larger images keep their own texture
+const int PAD = 1                 // transparent gutter around each atlas entry
+
+public const int FLIP_H = 1
+public const int FLIP_V = 2
+
+// ui2d's Rect, FRect, FPoint, RGBA, Vertex and ColoredRect (C layouts).
+public struct Rect {
+    public int x
+    public int y
+    public int w
+    public int h
+}
+public struct FRect {
+    public float x
+    public float y
+    public float w
+    public float h
+}
+public struct FPoint {
+    public float x
+    public float y
+}
+public struct RGBA {
+    public unsigned char r
+    public unsigned char g
+    public unsigned char b
+    public unsigned char a
+}
+public struct Vertex {
+    public FPoint position
+    public RGBA color
+    public FPoint uv
+}
+public struct ColoredRect {
+    public FRect r
+    public RGBA c
+}
+
+// What the batcher hands the backend, in order (72 bytes). `tex` is a page (0 or 1) or an own texture's id (100 and
+// up, in the order they were made).
+public const int EV_UPLOAD = 1         // tex page, i0 width, i1 height, i2 1 when the page had a texture before
+public const int EV_FILTER = 2         // SetTextureFilter: tex, i0 linear
+public const int EV_IMAGE_FILTER = 3   // SetImageFilter: i0 linear
+public const int EV_CLIP = 4           // SetClipRect: i0 on, i1..i4 the rect (pixels)
+public const int EV_GEOMETRY = 5       // tex, i0 first vertex, i1 vertex count, i2 first index, i3 index count, i4 1 with indexes
+public const int EV_COLOR_MOD = 6      // tex, i0..i2 r, g, b
+public const int EV_ALPHA_MOD = 7      // tex, i0 a
+public const int EV_COPY = 8           // CopyExF: tex, i0 has src, i1..i4 src, i5 flip, i6 has center; f0..f3 dst, f4 f5 center; angle
+public const int EV_LOAD = 9           // the backend's own texture for an image too big for a page: tex its id, i0 w, i1 h
+
+public struct Event {
+    public int kind
+    public int tex
+    public int[8] i
+    public float[6] f
+    public double angle
+}
+
+function NewEvent(int kind, int tex) -> Event {
+    int[8] i = [0, 0, 0, 0, 0, 0, 0, 0]
+    float[6] f = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    return Event { kind = kind, tex = tex, i = i, f = f, angle = 0.0 }
+}
+
+// An image: a region of a page, or (page -1) the backend's own texture `own`.
+public struct Entry {
+    public int page
+    public int x
+    public int y
+    public int w
+    public int h
+    public int own
+    public RGBA mod
+}
+
+struct Page {
+    internal int width
+    internal int height
+    internal int shelfX
+    internal int shelfY
+    internal int shelfH
+    internal bool made        // has a texture
+    internal bool dirty
+    internal int whiteX
+    internal int whiteY
+    internal int uploadedW    // the size of its last upload
+    internal int uploadedH
+}
+
+function NewPage() -> Page {
+    return Page { width = 0, height = 0, shelfX = 0, shelfY = 0, shelfH = 0, made = false, dirty = true, whiteX = 0,
+        whiteY = 0, uploadedW = 0, uploadedH = 0 }
+}
+
+public struct Batcher {
+    internal Page[2] pages
+    public List<Entry> entries
+    internal List<Vertex> v
+    internal List<int> idx
+    internal int batchPage      // page of the pending triangles (-1 none)
+    internal RGBA color
+    internal float scale
+    internal bool imgLinear
+    internal bool clipOn
+    internal Rect clip          // logical, as the renderer set it
+    internal bool bClipOn
+    internal Rect bClip         // what the backend has (pixels)
+    internal int nextOwn
+    public List<Event> events
+    public List<Vertex> outVerts
+    public List<int> outIdx
+}
+
+public function New() -> Batcher {
+    Page[2] p = [NewPage(), NewPage()]
+    return Batcher { pages = p, entries = List<Entry>(), v = List<Vertex>(), idx = List<int>(), batchPage = -1,
+        color = RGBA { r = 255, g = 255, b = 255, a = 255 }, scale = 1.0, imgLinear = false,
+        clipOn = false, clip = Rect { x = 0, y = 0, w = 0, h = 0 }, bClipOn = false,
+        bClip = Rect { x = 0, y = 0, w = 0, h = 0 }, nextOwn = 100, events = List<Event>(),
+        outVerts = List<Vertex>(), outIdx = List<int>() }
+}
+
+function U(int i) -> unsigned long { return i as unsigned long }
+
+function Modulate(RGBA a, RGBA b) -> RGBA {
+    return RGBA { r = Mod1(a.r, b.r), g = Mod1(a.g, b.g), b = Mod1(a.b, b.b), a = Mod1(a.a, b.a) }
+}
+function Mod1(unsigned char x, unsigned char y) -> unsigned char {
+    return (((x as int) * (y as int) + 127) / 255) as unsigned char
+}
+
+// ---- Atlas pages -------------------------------------------------------------------------------------------------------
+
+// The backend uploads page `page`: a new texture on the first upload and when the size changed.
+function Upload(ref Batcher b, int page) -> bool {
+    Page pg = b.pages[U(page)]
+    Event e = NewEvent(EV_UPLOAD, page)
+    e.i[0] = pg.width
+    e.i[1] = pg.height
+    e.i[2] = if (pg.made) 1 else 0
+    b.events.Push(e)
+    bool fresh = !pg.made || pg.uploadedW != pg.width || pg.uploadedH != pg.height
+    b.pages[U(page)].made = true
+    b.pages[U(page)].uploadedW = pg.width
+    b.pages[U(page)].uploadedH = pg.height
+    return fresh
+}
+
+function Filter(ref Batcher b, int tex, bool linear) {
+    Event e = NewEvent(EV_FILTER, tex)
+    e.i[0] = if (linear) 1 else 0
+    b.events.Push(e)
+}
+
+function CreatePage(ref Batcher b, int page) -> bool {
+    Page pg = NewPage()
+    pg.width = FIRST_PAGE_SIZE
+    pg.height = FIRST_PAGE_SIZE
+    // a white 3x3 block for untextured shapes, sampled at its centre texel
+    pg.whiteX = PAD + 1
+    pg.whiteY = PAD + 1
+    pg.shelfX = PAD * 2 + 3
+    pg.shelfY = 0
+    pg.shelfH = PAD * 2 + 3
+    b.pages[U(page)] = pg
+    Upload(ref b, page)
+    bool linear = b.imgLinear
+    if (page == 1) { Filter(ref b, 1, linear) }
+    b.pages[U(page)].dirty = false
+    return true
+}
+
+function EnsurePage(ref Batcher b, int page) -> bool {
+    if (b.pages[U(page)].made) { return true }
+    return CreatePage(ref b, page)
+}
+
+// Shelf packing: room for a w x h image (plus its gutter) on page `page`, doubling the page (up to 4096) when full.
+function Place(ref Batcher b, int page, int w, int h, ref int x, ref int y) -> bool {
+    int pw = w + PAD * 2
+    int ph = h + PAD * 2
+    while (true) {
+        int bw = b.pages[U(page)].width
+        int bh = b.pages[U(page)].height
+        if (pw > bw) { return false }
+        ref Page pg = b.pages[U(page)]
+        if (pg.shelfX + pw > bw) {
+            pg.shelfY += pg.shelfH
+            pg.shelfX = 0
+            pg.shelfH = 0
+        }
+        if (pg.shelfY + ph <= bh) {
+            x = pg.shelfX + PAD
+            y = pg.shelfY + PAD
+            pg.shelfX += pw
+            pg.shelfH = if (pg.shelfH < ph) ph else pg.shelfH
+            return true
+        }
+        // Out of room: double the page; the pending triangles of this page carry the old UVs, so they go first.
+        if (bw * 2 > MAX_PAGE_SIZE) { return false }
+        if (b.batchPage == page) { Flush(ref b) }
+        b.pages[U(page)].width = bw * 2
+        b.pages[U(page)].height = bh * 2
+        b.pages[U(page)].dirty = true
+    }
+    return false
+}
+
+public function SetImageFilter(ref Batcher b, bool linear) {
+    if (linear == b.imgLinear) { return }
+    Flush(ref b)   // the pending triangles were meant for the old filter
+    b.imgLinear = linear
+    Event e = NewEvent(EV_IMAGE_FILTER, -1)
+    e.i[0] = if (linear) 1 else 0
+    b.events.Push(e)
+    if (b.pages[1].made) { Filter(ref b, 1, linear) }
+}
+
+// LoadTexture of a w x h image: its entry's index (-1 when it is empty). Small images go on page 1; an image that is
+// bigger than 512 or does not fit gets the backend's own texture.
+public function LoadImage(ref Batcher b, int w, int h) -> int {
+    if (w <= 0 || h <= 0) { return -1 }
+    int x = 0
+    int y = 0
+    RGBA white = RGBA { r = 255, g = 255, b = 255, a = 255 }
+    if (w <= MAX_ATLAS_IMAGE && h <= MAX_ATLAS_IMAGE && EnsurePage(ref b, 1) && Place(ref b, 1, w, h, ref x, ref y)) {
+        b.entries.Push(Entry { page = 1, x = x, y = y, w = w, h = h, own = 0, mod = white })
+        b.pages[1].dirty = true   // the image is copied in
+        return (b.entries.Length() - 1) as int
+    }
+    int own = b.nextOwn
+    b.nextOwn += 1
+    Event e = NewEvent(EV_LOAD, own)
+    e.i[0] = w
+    e.i[1] = h
+    b.events.Push(e)
+    b.entries.Push(Entry { page = -1, x = 0, y = 0, w = w, h = h, own = own, mod = white })
+    return (b.entries.Length() - 1) as int
+}
+
+public function SetTextureColorMod(ref Batcher b, int entry, unsigned char r, unsigned char g, unsigned char bl) {
+    if (entry < 0) { return }
+    ref Entry e = b.entries.At(U(entry))
+    e.mod.r = r
+    e.mod.g = g
+    e.mod.b = bl
+}
+
+public function SetTextureAlphaMod(ref Batcher b, int entry, unsigned char a) {
+    if (entry < 0) { return }
+    b.entries.At(U(entry)).mod.a = a
+}
+
+// ---- Batch building ----------------------------------------------------------------------------------------------------
+
+function UseTexture(ref Batcher b, int page) {
+    if (b.batchPage != page && b.idx.Length() != 0) { Flush(ref b) }
+    b.batchPage = page
+}
+
+// Hand the pending triangles to the backend (one Geometry call). Call after each pass.
+public function Flush(ref Batcher b) {
+    if (b.idx.Length() == 0 || b.batchPage < 0) {   // nothing pending: still hand over a cleared clip
+        b.batchPage = -1
+        ApplyBackendClip(ref b)
+        return
+    }
+    int page = b.batchPage
+    if (b.pages[U(page)].dirty) {
+        bool fresh = Upload(ref b, page)
+        bool linear = b.imgLinear
+        if (fresh && page == 1) { Filter(ref b, 1, linear) }   // a bigger page is a new texture
+        b.pages[U(page)].dirty = false
+    }
+    ApplyBackendClip(ref b)
+    Event e = NewEvent(EV_GEOMETRY, page)
+    e.i[0] = b.outVerts.Length() as int
+    e.i[1] = b.v.Length() as int
+    e.i[2] = b.outIdx.Length() as int
+    e.i[3] = b.idx.Length() as int
+    e.i[4] = 1
+    b.events.Push(e)
+    for (unsigned long k = 0; k < b.v.Length(); k++) {
+        Vertex q = b.v[k]   // (OS2049: a push cannot read the same struct in its arguments)
+        b.outVerts.Push(q)
+    }
+    for (unsigned long k = 0; k < b.idx.Length(); k++) {
+        int ix = b.idx[k]
+        b.outIdx.Push(ix)
+    }
+    b.v.Clear()
+    b.idx.Clear()
+    b.batchPage = -1
+}
+
+function ApplyBackendClip(ref Batcher b) {
+    Rect want = Rect { x = 0, y = 0, w = 0, h = 0 }
+    if (b.clipOn) {   // the renderer's clip is in logical units; the backend draws in pixels
+        Rect c = b.clip
+        float s = b.scale
+        want.x = math.Floor((c.x as float) * s) as int
+        want.y = math.Floor((c.y as float) * s) as int
+        want.w = (math.Ceil(((c.x + c.w) as float) * s) as int) - want.x
+        want.h = (math.Ceil(((c.y + c.h) as float) * s) as int) - want.y
+    }
+    if (b.clipOn == b.bClipOn && (!b.clipOn || (want.x == b.bClip.x && want.y == b.bClip.y && want.w == b.bClip.w &&
+                                               want.h == b.bClip.h))) {
+        return
+    }
+    b.bClipOn = b.clipOn
+    b.bClip = want
+    Event e = NewEvent(EV_CLIP, -1)
+    if (b.clipOn) {
+        e.i[0] = 1
+        e.i[1] = want.x
+        e.i[2] = want.y
+        e.i[3] = want.w
+        e.i[4] = want.h
+    }
+    b.events.Push(e)
+}
+
+function Vtx(float x, float y, RGBA c, float u, float v) -> Vertex {
+    return Vertex { position = FPoint { x = x, y = y }, color = c, uv = FPoint { x = u, y = v } }
+}
+
+function Quad(ref Batcher b, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, RGBA c) {
+    int base = b.v.Length() as int
+    float s = b.scale
+    b.v.Push(Vtx(x0 * s, y0 * s, c, u0, v0))
+    b.v.Push(Vtx(x1 * s, y0 * s, c, u1, v0))
+    b.v.Push(Vtx(x1 * s, y1 * s, c, u1, v1))
+    b.v.Push(Vtx(x0 * s, y1 * s, c, u0, v1))
+    PushQuadIndexes(ref b, base)
+}
+
+function PushQuadIndexes(ref Batcher b, int base) {
+    b.idx.Push(base)
+    b.idx.Push(base + 1)
+    b.idx.Push(base + 2)
+    b.idx.Push(base)
+    b.idx.Push(base + 2)
+    b.idx.Push(base + 3)
+}
+
+function PageU(Batcher b, int page, float px) -> float { return px / (b.pages[U(page)].width as float) }
+function PageV(Batcher b, int page, float py) -> float { return py / (b.pages[U(page)].height as float) }
+
+function CurrentPage(Batcher b) -> int { return if (b.batchPage >= 0) b.batchPage else 0 }
+
+function WhiteQuad(ref Batcher b, float x, float y, float w, float h) {
+    if (w <= 0.0 || h <= 0.0) { return }
+    // untextured shapes join whatever page is pending (both have a white texel)
+    int page = CurrentPage(b)
+    if (!EnsurePage(ref b, page)) { return }
+    UseTexture(ref b, page)
+    float u = PageU(b, page, (b.pages[U(page)].whiteX as float) + 0.5)
+    float v = PageV(b, page, (b.pages[U(page)].whiteY as float) + 0.5)
+    RGBA c = b.color
+    Quad(ref b, x, y, x + w, y + h, u, v, u, v, c)
+}
+
+// ---- Untextured primitives ---------------------------------------------------------------------------------------------
+
+public function SetDrawColor(ref Batcher b, unsigned char r, unsigned char g, unsigned char bl, unsigned char a) {
+    b.color = RGBA { r = r, g = g, b = bl, a = a }
+}
+
+public function FillRect(ref Batcher b, Rect r) {
+    EnsurePage(ref b, CurrentPage(b))
+    WhiteQuad(ref b, r.x as float, r.y as float, r.w as float, r.h as float)
+}
+
+public function FillRectF(ref Batcher b, FRect r) {
+    if (r.w <= 0.0 || r.h <= 0.0) { return }
+    EnsurePage(ref b, CurrentPage(b))
+    WhiteQuad(ref b, r.x, r.y, r.w, r.h)
+}
+
+public function FillRectsF(ref Batcher b, ColoredRect[] q) {
+    if (q.length == 0) { return }
+    int page = CurrentPage(b)
+    EnsurePage(ref b, page)
+    UseTexture(ref b, page)
+    float u = PageU(b, page, (b.pages[U(page)].whiteX as float) + 0.5)
+    float v = PageV(b, page, (b.pages[U(page)].whiteY as float) + 0.5)
+    float s = b.scale
+    for (unsigned long i = 0; i < q.length; i++) {
+        FRect r = q[i].r
+        float x0 = r.x * s
+        float y0 = r.y * s
+        float x1 = (r.x + r.w) * s
+        float y1 = (r.y + r.h) * s
+        RGBA c = q[i].c
+        int base = b.v.Length() as int
+        b.v.Push(Vtx(x0, y0, c, u, v))
+        b.v.Push(Vtx(x1, y0, c, u, v))
+        b.v.Push(Vtx(x1, y1, c, u, v))
+        b.v.Push(Vtx(x0, y1, c, u, v))
+        PushQuadIndexes(ref b, base)
+    }
+}
+
+// SDL outlines the border pixels inside the rect, one pixel wide.
+public function DrawRect(ref Batcher b, Rect r) {
+    if (r.w <= 0 || r.h <= 0) { return }
+    EnsurePage(ref b, CurrentPage(b))
+    float x = r.x as float
+    float y = r.y as float
+    float w = r.w as float
+    float h = r.h as float
+    WhiteQuad(ref b, x, y, w, 1.0)
+    if (h > 1.0) { WhiteQuad(ref b, x, y + h - 1.0, w, 1.0) }
+    if (h > 2.0) {
+        WhiteQuad(ref b, x, y + 1.0, 1.0, h - 2.0)
+        if (w > 1.0) { WhiteQuad(ref b, x + w - 1.0, y + 1.0, 1.0, h - 2.0) }
+    }
+}
+
+function AbsI(int a) -> int { return if (a < 0) -a else a }
+function MinI(int a, int b) -> int { return if (b < a) b else a }
+
+// One rect for a run of pixels along the major axis (DrawLine's `emit`).
+function EmitRun(ref Batcher b, bool xMajor, int sx, int sy, int runX, int runY, int runLen) {
+    if (runLen <= 0) { return }
+    if (xMajor) {
+        WhiteQuad(ref b, (if (sx > 0) runX else runX - runLen + 1) as float, runY as float, runLen as float, 1.0)
+    } else {
+        WhiteQuad(ref b, runX as float, (if (sy > 0) runY else runY - runLen + 1) as float, 1.0, runLen as float)
+    }
+}
+
+// SDL lines include both end pixels. Axis-aligned ones are one rect; diagonals step like Bresenham's, one rect per run
+// of pixels on the same row (or column).
+public function DrawLine(ref Batcher b, int x0, int y0, int x1, int y1) {
+    EnsurePage(ref b, CurrentPage(b))
+    if (y0 == y1) {
+        WhiteQuad(ref b, MinI(x0, x1) as float, y0 as float, (AbsI(x1 - x0) + 1) as float, 1.0)
+        return
+    }
+    if (x0 == x1) {
+        WhiteQuad(ref b, x0 as float, MinI(y0, y1) as float, 1.0, (AbsI(y1 - y0) + 1) as float)
+        return
+    }
+    int dx = AbsI(x1 - x0)
+    int dy = AbsI(y1 - y0)
+    bool xMajor = dx >= dy
+    int n = (if (xMajor) dx else dy) + 1
+    int d = if (xMajor) 2 * dy - dx else 2 * dx - dy
+    int dinc1 = if (xMajor) dy * 2 else dx * 2
+    int dinc2 = if (xMajor)(dy - dx) * 2 else (dx - dy) * 2
+    int sx = if (x0 > x1) -1 else 1
+    int sy = if (y0 > y1) -1 else 1
+    int x = x0
+    int y = y0
+    int runX = x
+    int runY = y
+    int runLen = 0   // pixels along the major axis since the last minor step
+    for (int i = 0; i < n; i++) {
+        if (runLen == 0) {
+            runX = x
+            runY = y
+        }
+        runLen += 1
+        if (d < 0) {
+            d += dinc1
+            if (xMajor) { x += sx } else { y += sy }
+        } else {
+            d += dinc2
+            x += sx
+            y += sy
+            EmitRun(ref b, xMajor, sx, sy, runX, runY, runLen)
+            runLen = 0
+        }
+    }
+    EmitRun(ref b, xMajor, sx, sy, runX, runY, runLen)
+}
+
+public function DrawPoint(ref Batcher b, int x, int y) {
+    EnsurePage(ref b, CurrentPage(b))
+    WhiteQuad(ref b, x as float, y as float, 1.0, 1.0)
+}
+
+// ---- Clip and scale ----------------------------------------------------------------------------------------------------
+
+public function SetClipRect(ref Batcher b, bool on, Rect r) {
+    if (on == b.clipOn && (!on || (r.x == b.clip.x && r.y == b.clip.y && r.w == b.clip.w && r.h == b.clip.h))) {
+        return   // unchanged (the renderer resets the clip for every widget)
+    }
+    Flush(ref b)   // the pending triangles were clipped by the old rect
+    b.clipOn = on
+    if (on) { b.clip = r }
+}
+
+// GetClipRect: false (and a zero rect) with no clip.
+public function GetClipRect(Batcher b, ref Rect r) -> bool {
+    r = if (b.clipOn) b.clip else Rect { x = 0, y = 0, w = 0, h = 0 }
+    return b.clipOn
+}
+
+// Applied to the vertices here, so a scale change does not break the batch; the backend keeps drawing at scale 1.
+public function SetScale(ref Batcher b, float sx) {
+    if (b.clipOn && sx != b.scale) { Flush(ref b) }
+    b.scale = if (sx > 0.0) sx else 1.0
+}
+
+// ---- Textured primitives -----------------------------------------------------------------------------------------------
+
+// The optional parts of a copy: a source rect, a turning centre.
+public struct CopyArgs {
+    public bool hasSrc
+    public Rect src
+    public double angle
+    public bool hasCenter
+    public FPoint center
+    public int flip
+}
+
+function ForwardCopy(ref Batcher b, Entry e, CopyArgs a, float x, float y, float w, float h) {
+    Flush(ref b)
+    ApplyBackendClip(ref b)
+    Mods(ref b, e)
+    float s = b.scale
+    Event ev = NewEvent(EV_COPY, e.own)
+    if (a.hasSrc) {
+        ev.i[0] = 1
+        ev.i[1] = a.src.x
+        ev.i[2] = a.src.y
+        ev.i[3] = a.src.w
+        ev.i[4] = a.src.h
+    }
+    ev.i[5] = a.flip
+    ev.f[0] = x * s
+    ev.f[1] = y * s
+    ev.f[2] = w * s
+    ev.f[3] = h * s
+    if (a.hasCenter) {
+        ev.i[6] = 1
+        ev.f[4] = a.center.x * s
+        ev.f[5] = a.center.y * s
+    }
+    ev.angle = a.angle
+    b.events.Push(ev)
+}
+
+function Mods(ref Batcher b, Entry e) {
+    Event c = NewEvent(EV_COLOR_MOD, e.own)
+    c.i[0] = e.mod.r as int
+    c.i[1] = e.mod.g as int
+    c.i[2] = e.mod.b as int
+    b.events.Push(c)
+    Event a = NewEvent(EV_ALPHA_MOD, e.own)
+    a.i[0] = e.mod.a as int
+    b.events.Push(a)
+}
+
+function Rot(float px, float py, float cx, float cy, float c, float sn, float s, RGBA m, float u, float v) -> Vertex {
+    float dx = px - cx
+    float dy = py - cy
+    return Vtx((cx + dx * c - dy * sn) * s, (cy + dx * sn + dy * c) * s, m, u, v)
+}
+
+// Image4: entry `entry` copied to (x, y, w, h), turned `a.angle` degrees around its centre (or `a.center`), flipped.
+public function Copy(ref Batcher b, int entry, CopyArgs a, float x, float y, float w, float h) {
+    if (entry < 0 || w <= 0.0 || h <= 0.0) { return }
+    Entry e = b.entries[U(entry)]
+    if (e.page < 0) {
+        ForwardCopy(ref b, e, a, x, y, w, h)
+        return
+    }
+    UseTexture(ref b, e.page)
+    int sx = if (a.hasSrc) a.src.x else 0
+    int sy = if (a.hasSrc) a.src.y else 0
+    int sw = if (a.hasSrc) a.src.w else e.w
+    int sh = if (a.hasSrc) a.src.h else e.h
+    float u0 = PageU(b, e.page, (e.x + sx) as float)
+    float v0 = PageV(b, e.page, (e.y + sy) as float)
+    float u1 = PageU(b, e.page, (e.x + sx + sw) as float)
+    float v1 = PageV(b, e.page, (e.y + sy + sh) as float)
+    if ((a.flip & FLIP_H) != 0) {
+        float t = u0
+        u0 = u1
+        u1 = t
+    }
+    if ((a.flip & FLIP_V) != 0) {
+        float t = v0
+        v0 = v1
+        v1 = t
+    }
+    if (a.angle == 0.0) {
+        Quad(ref b, x, y, x + w, y + h, u0, v0, u1, v1, e.mod)
+        return
+    }
+    float ang = ((a.angle * 3.14159265358979) / 180.0) as float
+    float c = math.Cos(ang)
+    float sn = math.Sin(ang)
+    float cx = x + (if (a.hasCenter) a.center.x else w * 0.5)
+    float cy = y + (if (a.hasCenter) a.center.y else h * 0.5)
+    float s = b.scale
+    int base = b.v.Length() as int
+    b.v.Push(Rot(x, y, cx, cy, c, sn, s, e.mod, u0, v0))
+    b.v.Push(Rot(x + w, y, cx, cy, c, sn, s, e.mod, u1, v0))
+    b.v.Push(Rot(x + w, y + h, cx, cy, c, sn, s, e.mod, u1, v1))
+    b.v.Push(Rot(x, y + h, cx, cy, c, sn, s, e.mod, u0, v1))
+    PushQuadIndexes(ref b, base)
+}
+
+// Geometry: raw triangles on entry `entry` (its 0..1 UVs mapped into the page, its colour mod applied) or, with -1,
+// untextured on the pending page. `hasIdx` false: the vertices in order.
+public function Geometry(ref Batcher b, int entry, Vertex[] verts, int[] idx, bool hasIdx) {
+    if (verts.length == 0) { return }
+    if (entry >= 0 && b.entries[U(entry)].page < 0) {   // the backend's own texture: submitted as is (scaled)
+        Entry e = b.entries[U(entry)]
+        Flush(ref b)
+        ApplyBackendClip(ref b)
+        Mods(ref b, e)
+        Event ev = NewEvent(EV_GEOMETRY, e.own)
+        ev.i[0] = b.outVerts.Length() as int
+        ev.i[1] = verts.length as int
+        ev.i[2] = b.outIdx.Length() as int
+        ev.i[3] = if (hasIdx) idx.length as int else 0
+        ev.i[4] = if (hasIdx) 1 else 0
+        b.events.Push(ev)
+        float s = b.scale
+        for (unsigned long i = 0; i < verts.length; i++) {
+            Vertex q = verts[i]
+            q.position.x *= s
+            q.position.y *= s
+            b.outVerts.Push(q)
+        }
+        if (hasIdx) {
+            for (unsigned long i = 0; i < idx.length; i++) { b.outIdx.Push(idx[i]) }
+        }
+        return
+    }
+    int page = if (entry >= 0) b.entries[U(entry)].page else CurrentPage(b)
+    EnsurePage(ref b, page)
+    UseTexture(ref b, page)
+    int base = b.v.Length() as int
+    float s = b.scale
+    for (unsigned long i = 0; i < verts.length; i++) {
+        Vertex q = verts[i]
+        q.position.x *= s
+        q.position.y *= s
+        if (entry >= 0) {   // the entry's 0..1 UVs into the page
+            Entry e = b.entries[U(entry)]
+            q.uv.x = PageU(b, page, (e.x as float) + q.uv.x * (e.w as float))
+            q.uv.y = PageV(b, page, (e.y as float) + q.uv.y * (e.h as float))
+            q.color = Modulate(q.color, e.mod)   // like a texture's colour/alpha mod
+        } else {
+            q.uv = FPoint { x = PageU(b, page, (b.pages[U(page)].whiteX as float) + 0.5),
+                y = PageV(b, page, (b.pages[U(page)].whiteY as float) + 0.5) }
+        }
+        b.v.Push(q)
+    }
+    if (hasIdx) {
+        for (unsigned long i = 0; i < idx.length; i++) { b.idx.Push(base + idx[i]) }
+    } else {
+        for (int i = 0; i < verts.length as int; i++) { b.idx.Push(base + i) }
+    }
+}

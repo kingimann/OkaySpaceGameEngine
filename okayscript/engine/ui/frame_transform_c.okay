@@ -1,0 +1,36 @@
+module frame_transform_c
+import engine.ui.frame_transform as ft
+
+// The C interface of frame_transform.okay (an `export "C"` list), as the other ports' `*_c.okay`. Frame is
+// ft.Frame (48 bytes: int32_t parent, bool hasRect, float ox, oy, sw, sh, bool hasFrame, float rotation, scaleX, scaleY,
+// pivotX, pivotY), UIFrameAffine ft.Affine (24 bytes), Vec2 two floats; a widget is an index into the frames.
+//   bool okay_ui_frame_transformed(const Frame* f, uint64_t n, int32_t i)                     UIFrameTransformed
+//   bool okay_ui_frame_layout_to_screen(const Frame* f, uint64_t n, int32_t i, UIFrameAffine* out)
+//   bool okay_ui_frame_point_to_local(const Frame* f, uint64_t n, int32_t i, Vec2 screen, Vec2* local)
+//   bool okay_ui_frame_corners(const Frame* f, uint64_t n, int32_t i, Vec2* out, uint64_t room)   room >= 4
+//   UIFrameAffine okay_ui_frame_mul(UIFrameAffine parent, UIFrameAffine local)
+//   UIFrameAffine okay_ui_frame_rotate_scale_around(Vec2 pivot, float degrees, Vec2 scale)
+//   bool okay_ui_frame_invert(UIFrameAffine m, UIFrameAffine* out)
+// Our own code.
+
+function Transformed(ft.Frame[] f, int i) -> bool { return ft.Transformed(f, i) }
+function LayoutToScreen(ft.Frame[] f, int i, ref ft.Affine out) -> bool { return ft.LayoutToScreen(f, i, ref out) }
+function PointToLocal(ft.Frame[] f, int i, ft.Vec2 screen, ref ft.Vec2 local) -> bool {
+    return ft.PointToLocal(f, i, screen, ref local)
+}
+function Corners(ft.Frame[] f, int i, ft.Vec2[] out) -> bool { return ft.Corners(f, i, out) }
+function Mul(ft.Affine p, ft.Affine l) -> ft.Affine { return ft.Mul(p, l) }
+function RotateScaleAround(ft.Vec2 pivot, float degrees, ft.Vec2 scale) -> ft.Affine {
+    return ft.RotateScaleAround(pivot, degrees, scale)
+}
+function Invert(ft.Affine m, ref ft.Affine out) -> bool { return ft.Invert(m, ref out) }
+
+export "C" "okay_ui_frame_" {
+    transformed = Transformed
+    layout_to_screen = LayoutToScreen
+    point_to_local = PointToLocal
+    corners = Corners
+    mul = Mul
+    rotate_scale_around = RotateScaleAround
+    invert = Invert
+}

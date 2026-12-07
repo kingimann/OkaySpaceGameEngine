@@ -1,0 +1,23 @@
+module engine.ui.layout
+
+// The pure part of the per-frame UI layout (engine/src/UI/UILayoutUpdate.cpp, engine/include/okay/UI/UILayoutUpdate.hpp)
+// in OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design note 98): UIKeyboardLift, how far a focused
+// text field moves up to stay above an on-screen keyboard. The rest of that file walks the scene (UIFrame settling,
+// flex layouts, scroll view extents, list views, the scroll view and screen pan of UIKeyboardAvoid) and stays C++ until
+// the scene's C boundary exists (design note 92). A comparative port: the same single-precision operations in the same
+// order; tests/okayscript_compare/interop/ui_layout_compare.cpp checks it bit for bit. Its C interface is layout_c.okay.
+//
+// Written from our own C++, itself written from the platforms' documented behaviour (Android's windowSoftInputMode
+// "adjustPan"; iOS apps scrolling the field's scroll view by the keyboard's height). No outside source. Our own code.
+
+// How far (screen pixels, never negative) to move a field whose top and bottom are `top`, `bottom` up so its bottom sits
+// `margin` above a keyboard `keyboardH` high at the bottom of a screen `screenH` high, never so far that its top goes
+// above `margin`. 0 with no keyboard.
+public function KeyboardLift(float top, float bottom, float screenH, float keyboardH, float margin) -> float {
+    if (!(keyboardH > 0.0) || !(screenH > 0.0)) { return 0.0 }
+    float visibleBottom = screenH - keyboardH - margin
+    float lift = bottom - visibleBottom
+    float maxLift = top - margin   // keep the top on screen
+    if (lift > maxLift) { lift = maxLift }
+    return if (lift > 0.0) lift else 0.0
+}

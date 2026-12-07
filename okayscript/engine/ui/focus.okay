@@ -1,0 +1,492 @@
+module engine.ui.focus
+import okay.math
+
+// Game UI focus in OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design note 98): the focus graph
+// of engine/src/UI/FocusGraph.cpp and engine/include/okay/UI/FocusGraph.hpp (okay::FocusGraph: which widget gets focus
+// when the player presses an arrow, Tab or Shift+Tab, with focus traps for modals, explicit links and edge wrapping)
+// and the pure parts of engine/src/UI/UIFocus.cpp (which device last moved focus, so whether the ring shows; the ring's
+// pulse; the accessibility settings applied to the theme's ring). A comparative port: every function makes the same
+// decisions with the same IEEE 754 single-precision operations in the same order as the C++, so every id, order and
+// float is the same; tests/okayscript_compare/interop/ui_focus_compare.cpp checks this on random graphs and random
+// sequences of calls. The C++ stays the engine's code; nothing in the engine calls this yet. Its C interface is
+// focus_c.okay.
+//
+// std::stable_sort becomes an insertion sort (stable, and the same order for any strict weak order; the positions it
+// sorts are finite on screen). The pulse's sine is okay.math's (correctly rounded); the C++ calls the C library's sinf.
+//
+// Written from our own C++, itself written from the W3C's descriptions of keyboard focus (HTML's sequential focus
+// navigation and tabindex; the CSS Spatial Navigation draft's "nearest in the direction" idea) and docs/engine/
+// accessibility.md. No outside source. Our own code.
+
+// ---- Directions and wrapping (FocusDir, FocusWrap: the C++ enums' values) --------------------------------------------
+public const int UP = 0
+public const int DOWN = 1
+public const int LEFT = 2
+public const int RIGHT = 3
+public const int NEXT = 4
+public const int PREVIOUS = 5
+
+public const int WRAP_NONE = 0
+public const int WRAP_EDGE = 1
+public const int WRAP_READING_ORDER = 2
+
+// One focusable thing; laid out as okay::FocusNode (48 bytes).
+public struct Node {
+    public int id                  // the caller's id, 1 or more (0: Add assigns one)
+    public float x
+    public float y
+    public float w
+    public float h                 // its rectangle on screen, pixels, y growing down
+    public bool enabled            // disabled nodes never take focus
+    public int group               // which focus trap it belongs to (0 = the page behind every trap)
+    public int tabIndex            // > 0 first (lowest first), 0 in reading order, < 0 skipped by Tab
+    public int[4] link             // Up, Down, Left, Right: a node id, -1 to stay put, 0 for the geometry
+
+    public function CenterX(this) -> float { return x + w * 0.5 }
+    public function CenterY(this) -> float { return y + h * 0.5 }
+}
+
+// FocusOptions (16 bytes).
+public struct Options {
+    public int vertical
+    public int horizontal
+    public float sidewaysWeight
+    public bool tabWraps
+}
+
+public function DefaultOptions() -> Options {
+    return Options { vertical = WRAP_EDGE, horizontal = WRAP_EDGE, sidewaysWeight = 2.0, tabWraps = true }
+}
+
+public function NewNode(float x, float y, float w, float h, int group) -> Node {
+    int[4] l = [0, 0, 0, 0]
+    return Node { id = 0, x = x, y = y, w = w, h = h, enabled = true, group = group, tabIndex = 0, link = l }
+}
+
+function OverlapGap(float a, float alen, float b, float blen) -> float {
+    float g = if (b - (a + alen) > a - (b + blen)) b - (a + alen) else a - (b + blen)
+    return if (g > 0.0) g else 0.0
+}
+
+// FocusScore: the distance ahead between the centres plus `sidewaysWeight` times the sideways gap; negative when `to`
+// is not ahead. (dx, dy) is a unit axis vector.
+public function Score(Node from, Node to, float dx, float dy, float sidewaysWeight) -> float {
+    float along = (to.CenterX() - from.CenterX()) * dx + (to.CenterY() - from.CenterY()) * dy
+    if (along < 1.0) { return -1.0 }
+    float gap = if (dx != 0.0) OverlapGap(from.y, from.h, to.y, to.h) else OverlapGap(from.x, from.w, to.x, to.w)
+    return along + sidewaysWeight * gap
+}
+
+struct Trap {
+    internal int group
+    internal int restore
+}
+
+public struct Graph {
+    public List<Node> nodes
+    internal List<Trap> traps
+    public int focus
+    internal int nextId
+}
+
+public function New() -> Graph {
+    return Graph { nodes = List<Node>(), traps = List<Trap>(), focus = 0, nextId = 1 }
+}
+
+function U(int i) -> unsigned long { return i as unsigned long }
+
+// ---- Nodes ------------------------------------------------------------------------------------------------------------
+
+public function Clear(ref Graph g) {
+    g.nodes.Clear()
+    g.traps.Clear()
+    g.focus = 0
+    g.nextId = 1
+}
+
+// Add a node; returns its id (assigned when node.id is 0 or less). An existing id is replaced.
+public function Add(ref Graph g, Node node0) -> int {
+    Node node = node0
+    if (node.id <= 0) { node.id = g.nextId }
+    if (node.id >= g.nextId) { g.nextId = node.id + 1 }
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        if (g.nodes[i].id == node.id) {
+            g.nodes[i] = node
+            return node.id
+        }
+    }
+    g.nodes.Push(node)
+    return node.id
+}
+
+public function AddRect(ref Graph g, float x, float y, float w, float h, int group) -> int {
+    return Add(ref g, NewNode(x, y, w, h, group))
+}
+
+public function Remove(ref Graph g, int id) -> bool {
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        if (g.nodes[i].id == id) {
+            g.nodes.RemoveAt(i)
+            if (g.focus == id) { g.focus = 0 }
+            return true
+        }
+    }
+    return false
+}
+
+// The index of node `id`, or the node count when there is none.
+public function IndexOf(Graph g, int id) -> unsigned long {
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        if (g.nodes[i].id == id) { return i }
+    }
+    return g.nodes.Length()
+}
+
+public function SetEnabled(ref Graph g, int id, bool enabled) -> bool {
+    unsigned long i = IndexOf(g, id)
+    if (i == g.nodes.Length()) { return false }
+    g.nodes[i].enabled = enabled
+    if (!enabled && g.focus == id) { g.focus = 0 }   // a disabled widget keeps no focus
+    return true
+}
+
+public function SetLink(ref Graph g, int id, int dir, int target) -> bool {
+    unsigned long i = IndexOf(g, id)
+    if (i == g.nodes.Length() || dir == NEXT || dir == PREVIOUS) { return false }
+    g.nodes[i].link[U(dir)] = target
+    return true
+}
+
+function Usable(Graph g, Node n) -> bool {
+    return n.enabled && (g.traps.Length() == 0 || n.group == g.traps[g.traps.Length() - 1].group)
+}
+
+// Node `id` exists and can take focus now.
+function UsableId(Graph g, int id) -> bool {
+    unsigned long i = IndexOf(g, id)
+    return i < g.nodes.Length() && Usable(g, g.nodes[i])
+}
+
+// ---- Traps ------------------------------------------------------------------------------------------------------------
+
+public function PushTrap(ref Graph g, int group) {
+    int restore = g.focus   // (OS2049: the list's push cannot read g itself)
+    g.traps.Push(Trap { group = group, restore = restore })
+    if (!UsableId(g, g.focus)) { g.focus = FirstNode(g) }
+}
+
+public function PopTrap(ref Graph g) -> int {
+    if (g.traps.Length() == 0) { return g.focus }
+    int restore = g.traps[g.traps.Length() - 1].restore
+    g.traps.Pop()
+    g.focus = if (UsableId(g, restore)) restore else FirstNode(g)
+    return g.focus
+}
+
+public function Trapped(Graph g) -> bool { return g.traps.Length() != 0 }
+public function ActiveTrap(Graph g) -> int { return if (g.traps.Length() == 0) -1 else g.traps[g.traps.Length() - 1].group }
+
+// ---- Orders -----------------------------------------------------------------------------------------------------------
+
+public function Candidates(Graph g) -> List<int> {
+    List<int> out = List<int>()
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        if (Usable(g, g.nodes[i])) { out.Push(g.nodes[i].id) }
+    }
+    return out
+}
+
+// std::stable_sort of node indexes, by key KEY_CY (CenterY), KEY_X (x) or KEY_TAB (tabIndex), ascending by `<`, over
+// [lo, hi). An insertion sort: an item moves before another only when strictly less, so equal ones keep their order.
+const int KEY_CY = 0
+const int KEY_X = 1
+const int KEY_TAB = 2
+function Less(Graph g, int key, unsigned long a, unsigned long b) -> bool {
+    if (key == KEY_CY) { return g.nodes[a].CenterY() < g.nodes[b].CenterY() }
+    if (key == KEY_X) { return g.nodes[a].x < g.nodes[b].x }
+    return g.nodes[a].tabIndex < g.nodes[b].tabIndex
+}
+function StableSort(Graph g, ref List<unsigned long> idx, unsigned long lo, unsigned long hi, int key) {
+    for (unsigned long i = lo + 1; i < hi; i++) {
+        unsigned long cur = idx[i]
+        unsigned long j = i
+        while (j > lo && Less(g, key, cur, idx[j - 1])) {
+            idx[j] = idx[j - 1]
+            j -= 1
+        }
+        idx[j] = cur
+    }
+}
+
+// Rows top to bottom (a node joins the row of the first node whose centre line it is within half a height of), each
+// row left to right. `idx` holds node indexes; it is put in that order.
+function InReadingOrder(Graph g, ref List<unsigned long> idx) {
+    StableSort(g, ref idx, 0, idx.Length(), KEY_CY)
+    unsigned long i = 0
+    while (i < idx.Length()) {
+        Node anchor = g.nodes[idx[i]]
+        unsigned long j = i + 1
+        while (j < idx.Length() && math.Abs(g.nodes[idx[j]].CenterY() - anchor.CenterY()) <= anchor.h * 0.5) { j++ }
+        StableSort(g, ref idx, i, j, KEY_X)
+        i = j
+    }
+}
+
+public function ReadingOrder(Graph g) -> List<int> {
+    List<unsigned long> usable = List<unsigned long>()
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        if (Usable(g, g.nodes[i])) { usable.Push(i) }
+    }
+    InReadingOrder(g, ref usable)
+    List<int> out = List<int>()
+    for (unsigned long k = 0; k < usable.Length(); k++) { out.Push(g.nodes[usable[k]].id) }
+    return out
+}
+
+public function TabOrder(Graph g) -> List<int> {
+    List<unsigned long> positive = List<unsigned long>()
+    List<unsigned long> plain = List<unsigned long>()
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        Node n = g.nodes[i]
+        if (!Usable(g, n) || n.tabIndex < 0) { continue }
+        if (n.tabIndex > 0) { positive.Push(i) } else { plain.Push(i) }
+    }
+    List<int> out = List<int>()
+    InReadingOrder(g, ref positive)
+    StableSort(g, ref positive, 0, positive.Length(), KEY_TAB)
+    for (unsigned long k = 0; k < positive.Length(); k++) { out.Push(g.nodes[positive[k]].id) }
+    InReadingOrder(g, ref plain)
+    for (unsigned long k = 0; k < plain.Length(); k++) { out.Push(g.nodes[plain[k]].id) }
+    return out
+}
+
+public function FirstNode(Graph g) -> int {
+    List<int> order = TabOrder(g)
+    if (order.Length() != 0) { return order[0] }
+    List<int> any = ReadingOrder(g)   // only nodes Tab skips: arrows still reach them
+    return if (any.Length() == 0) 0 else any[0]
+}
+
+public function LastNode(Graph g) -> int {
+    List<int> order = TabOrder(g)
+    if (order.Length() != 0) { return order[order.Length() - 1] }
+    List<int> any = ReadingOrder(g)
+    return if (any.Length() == 0) 0 else any[any.Length() - 1]
+}
+
+// ---- Moving -----------------------------------------------------------------------------------------------------------
+
+function Directional(Graph g, Node from, int dir, Options o) -> int {
+    float dx = if (dir == LEFT) -1.0 else (if (dir == RIGHT) 1.0 else 0.0)
+    float dy = if (dir == UP) -1.0 else (if (dir == DOWN) 1.0 else 0.0)
+
+    int link = from.link[U(dir)]
+    if (link == -1) { return from.id }
+    if (link > 0) {
+        if (UsableId(g, link) && link != from.id) { return link }
+    }
+
+    int best = 0
+    float bestScore = 0.0
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        Node n = g.nodes[i]
+        if (n.id == from.id || !Usable(g, n)) { continue }
+        float s = Score(from, n, dx, dy, o.sidewaysWeight)
+        if (s < 0.0) { continue }
+        if (best == 0 || s < bestScore) {
+            best = n.id
+            bestScore = s
+        }
+    }
+    if (best != 0) { return best }
+
+    int wrap = if (dy != 0.0) o.vertical else o.horizontal
+    if (wrap == WRAP_NONE) { return from.id }
+    if (wrap == WRAP_READING_ORDER) {
+        List<int> order = ReadingOrder(g)
+        if (order.Length() == 0) { return from.id }
+        return if (dir == DOWN || dir == RIGHT) order[0] else order[order.Length() - 1]
+    }
+    // Edge: look at the others as if they sat one layout further on, so the one at the far edge that lines up best
+    // with `from` comes out nearest.
+    float lo = 1.0e30
+    float hi = -1.0e30
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        Node n = g.nodes[i]
+        if (!Usable(g, n)) { continue }
+        float c = if (dy != 0.0) n.CenterY() else n.CenterX()
+        lo = if (c < lo) c else lo
+        hi = if (c > hi) c else hi
+    }
+    float shift = (hi - lo) + 2.0
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        Node n = g.nodes[i]
+        if (n.id == from.id || !Usable(g, n)) { continue }
+        Node moved = n
+        moved.x += dx * shift
+        moved.y += dy * shift
+        float s = Score(from, moved, dx, dy, o.sidewaysWeight)
+        if (s < 0.0) { continue }
+        if (best == 0 || s < bestScore) {
+            best = n.id
+            bestScore = s
+        }
+    }
+    return if (best != 0) best else from.id
+}
+
+// The node a move from `from` in `dir` lands on, or 0 when nothing can take focus (FocusGraph::Move).
+public function Move(Graph g, int from, int dir, Options o) -> int {
+    bool any = false
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        if (Usable(g, g.nodes[i])) {
+            any = true
+            break
+        }
+    }
+    if (!any) { return 0 }
+    unsigned long fi = IndexOf(g, from)
+    if (fi == g.nodes.Length() || !Usable(g, g.nodes[fi])) {
+        return if (dir == UP || dir == PREVIOUS) LastNode(g) else FirstNode(g)
+    }
+    if (dir == NEXT || dir == PREVIOUS) {
+        List<int> order = TabOrder(g)
+        if (order.Length() == 0) { return from }
+        unsigned long at = order.Length()
+        for (unsigned long k = 0; k < order.Length(); k++) {
+            if (order[k] == from) {
+                at = k
+                break
+            }
+        }
+        if (at == order.Length()) { return if (dir == NEXT) order[0] else order[order.Length() - 1] }
+        if (dir == NEXT && at + 1 < order.Length()) { return order[at + 1] }
+        if (dir == PREVIOUS && at > 0) { return order[at - 1] }
+        bool wraps = o.tabWraps && (o.vertical != WRAP_NONE || o.horizontal != WRAP_NONE)
+        if (!wraps) { return from }
+        return if (dir == NEXT) order[0] else order[order.Length() - 1]
+    }
+    return Directional(g, g.nodes[fi], dir, o)
+}
+
+public function SetFocus(ref Graph g, int id) -> bool {
+    if (!UsableId(g, id)) { return false }
+    g.focus = id
+    return true
+}
+
+public function Navigate(ref Graph g, int dir, Options o) -> int {
+    int to = Move(g, g.focus, dir, o)
+    g.focus = to
+    return g.focus
+}
+
+// ---- The ring: UIFocus (UIFocus.cpp's pure parts) ---------------------------------------------------------------------
+
+// UIFocus::Source
+public const int SOURCE_NONE = 0
+public const int SOURCE_KEYBOARD = 1
+public const int SOURCE_POINTER = 2
+public const int SOURCE_SCRIPT = 3
+
+// UIFocus's state (one per game in the C++: a static).
+public struct RingState {
+    public int source
+    public bool manualPulse
+    public float pulseTime
+}
+
+public function NewRingState() -> RingState { return RingState { source = SOURCE_NONE, manualPulse = false, pulseTime = 0.0 } }
+public function RingVisible(RingState s) -> bool { return s.source == SOURCE_KEYBOARD || s.source == SOURCE_SCRIPT }
+public function Reset(ref RingState s) {
+    s.source = SOURCE_NONE
+    s.manualPulse = false
+    s.pulseTime = 0.0
+}
+public function SetPulseTime(ref RingState s, float seconds) {
+    s.manualPulse = true
+    s.pulseTime = seconds
+}
+public function ClearManualPulse(ref RingState s) { s.manualPulse = false }
+// One UIFocus call by number: NOTE_KEYBOARD, NOTE_POINTER, NOTE_SCRIPT, RESET, SET_PULSE (with `t`), CLEAR_PULSE.
+public const int NOTE_KEYBOARD = 0
+public const int NOTE_POINTER = 1
+public const int NOTE_SCRIPT = 2
+public const int RESET = 3
+public const int SET_PULSE = 4
+public const int CLEAR_PULSE = 5
+public function RingStep(ref RingState s, int op, float t) {
+    if (op == NOTE_KEYBOARD) {
+        s.source = SOURCE_KEYBOARD
+    } else if (op == NOTE_POINTER) {
+        s.source = SOURCE_POINTER
+    } else if (op == NOTE_SCRIPT) {
+        s.source = SOURCE_SCRIPT
+    } else if (op == RESET) {
+        Reset(ref s)
+    } else if (op == SET_PULSE) {
+        SetPulseTime(ref s, t)
+    } else if (op == CLEAR_PULSE) {
+        ClearManualPulse(ref s)
+    }
+}
+
+// okay::Color (four floats) and UIFocusStyle (28 bytes).
+public struct Color {
+    public float r
+    public float g
+    public float b
+    public float a
+}
+public function ColorFromBytes(int r, int g, int b, int a) -> Color {
+    return Color { r = (r as float) / 255.0, g = (g as float) / 255.0, b = (b as float) / 255.0, a = (a as float) / 255.0 }
+}
+
+public struct Style {
+    public Color color
+    public float thickness
+    public float padding
+    public bool pulse
+    public bool highVisibility
+}
+
+// The style with no theme (UIFocusStyle's defaults).
+public function DefaultStyle() -> Style {
+    return Style { color = ColorFromBytes(120, 182, 255, 230), thickness = 2.0, padding = 3.0, pulse = false,
+        highVisibility = false }
+}
+
+// The accessibility settings the ring reads.
+public struct Access {
+    public float focusThicknessScale
+    public bool reduceMotion
+    public bool reduceFlashing
+    public bool focusHighVisibility
+}
+
+function Clamp(float v, float lo, float hi) -> float { return if (v < lo) lo else (if (v > hi) hi else v) }
+function StdMax(float a, float b) -> float { return if (a < b) b else a }
+
+// ResolveUIFocusStyle after the theme: `s` holds the theme's values (or the defaults with no theme).
+public function ApplyAccess(Style s0, Access a) -> Style {
+    Style s = s0
+    s.thickness *= a.focusThicknessScale
+    if (a.reduceMotion || a.reduceFlashing) { s.pulse = false }
+    if (a.focusHighVisibility) {
+        s.highVisibility = true
+        s.color = ColorFromBytes(255, 220, 0, 255)
+        s.thickness = StdMax(s.thickness * 2.0, 6.0)
+        s.padding = StdMax(s.padding + 2.0, 5.0)
+        s.pulse = false
+    }
+    s.thickness = Clamp(s.thickness, 1.0, 16.0)
+    s.padding = Clamp(s.padding, 0.0, 24.0)
+    return s
+}
+
+// UIFocusPulseAlpha at pulse time `t`: 1 when steady, else 0.55 to 1 over a one-second breath.
+public function PulseAlpha(Style style, float t) -> float {
+    if (!style.pulse) { return 1.0 }
+    float wave = math.Sin(t * 6.2831853)
+    return 0.55 + 0.45 * (wave * 0.5 + 0.5)
+}

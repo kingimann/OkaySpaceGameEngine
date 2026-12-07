@@ -46,7 +46,8 @@ namespace okay {
 namespace okr {
 
 namespace {
-// Views 0..3: the sun's cascades; 4..19: the local lights' shadow tiles (SceneRenderer.hpp).
+// Views 0..3: the sun's cascades; 4..67: the local lights' shadow tiles; 68..70 the clouds; 71 the colour pass; then the
+// depth and the post chain (73 on). ReflectionProbes copies in view 120, in frames of its own.
 constexpr std::uint16_t kLocalViewBase = 4;
 constexpr std::uint16_t kSkyViewBase = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;   // 68: after up to 64 local tiles,
                                                                                         // the clouds' three passes (Sky.hpp)

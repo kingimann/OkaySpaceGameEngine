@@ -674,7 +674,8 @@ spot / point / area shadows, and when the casting lights want more than 16 tiles
 at most 4096 texels wide (the tiles halve only if they must): up to ten shadowed point lights instead of two. lit reads
 the grid from `u_localAtlas.w`, and with `CLUSTERED` the tiles' matrices from the lights buffer (after the lights), so
 the fixed list's 16 `u_localMatrix` uniforms stay as they were. The local tiles now take views 4-67, so the colour pass
-moved to view 68, the linear depth to 69 and the post chain to 70+ (`CheckCaps` asks for 128 views; this bgfx has
+moved to view 68, the linear depth to 69 and the post chain to 70+ (the probe captures' face copy, which ran in view 40, moved to view 120: in view 40 it ran before the colour pass and
+copied the previous face) (`CheckCaps` asks for 128 views; this bgfx has
 4096). The old OpenGL and Direct3D 11 renderers call `PlanShadows` with the old values, unchanged. Also in the shader
 compiler: a read buffer no stage reads takes no texture stage, and the 16-stage limit is checked once the stages are
 known (lit's plain form with a 3-texture surface keeps its room). Checked in `okay_renderer_gl` (OpenGL on llvmpipe): five

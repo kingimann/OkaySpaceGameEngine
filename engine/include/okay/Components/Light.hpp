@@ -143,6 +143,7 @@ inline void ApplySceneLight(const Scene& scene) {
         }
         if (anyReal && scene.renderSettings.autoBrightness) referenceLux = AutoReferenceLux(brightest);
     }
+    SceneLights::ReferenceLux() = referenceLux;   // glowing surfaces in nits use the same scale (MeshRenderer::emissiveNits)
     for (const auto& go : scene.Objects()) {
         if (!go->ActiveInHierarchy()) continue;   // #888 finding 153: not only the lamp's own flag
         auto* l = go->GetComponent<Light>();

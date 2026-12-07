@@ -166,6 +166,34 @@ public:
     /// from glTF's roughness so it reads back exactly; with a metal-roughness map it is the factor the map multiplies.
     float roughness = -1.0f;
 
+    // ---- Richer material models (OkayRenderer, lit.okayshader; docs/rendering/okay_renderer.md "Material models") ----
+    // All 0 / black by default: a material looks as before until one is set. Model import fills them from glTF's
+    // KHR_materials_clearcoat / _sheen / _anisotropy / _emissive_strength / _diffuse_transmission / _volume.
+    /// Clear coat: a second, clear glossy layer on top (car paint, lacquer, varnish). 0 none .. 1 full.
+    float clearCoat = 0.0f;
+    /// The clear coat's own roughness (0 a mirror-like coat .. 1).
+    float clearCoatRoughness = 0.03f;
+    /// Sheen: the soft bright rim of cloth and velvet (its colour; black = none).
+    Color sheenColor = Color{0.0f, 0.0f, 0.0f, 1.0f};
+    /// How widely the sheen spreads (0 a tight rim .. 1 broad).
+    float sheenRoughness = 0.5f;
+    /// Subsurface: light that soaks into the surface and comes out further on (skin, wax, leaves). 0 none .. 1.
+    float subsurface = 0.0f;
+    /// The colour the light takes inside (skin: red).
+    Color subsurfaceColor = Color{1.0f, 0.35f, 0.25f, 1.0f};
+    /// How thick the object is where light passes through it, in metres (thin parts glow when lit from behind).
+    float thickness = 0.1f;
+    /// Anisotropy: highlights stretched along one direction (brushed metal, hair, satin). -1 .. 1 (0 none).
+    float anisotropy = 0.0f;
+    /// The stretch's direction, in degrees from the mesh's tangent (its texture's u direction).
+    float anisotropyRotation = 0.0f;
+    /// Multiplies the emissive colour (glTF's emissive strength): values above 1 glow past white and bloom.
+    float emissiveStrength = 1.0f;
+    /// The glow's brightness in real-world units, nits (candela per square metre: a phone screen about 500, a lamp's
+    /// shade a few thousand), on the same scale as lights in lux and lumens. 0 = off (the colour and strength alone);
+    /// above 0 it multiplies the emissive colour by pi * nits / the scene's reference lux (Lighting.hpp SimpleEmissionFromNits).
+    float emissiveNits = 0.0f;
+
     /// Optional matcap (lit-sphere) image, sampled by the camera-space normal.
     /// This is the technique MakeHuman uses for soft, skin-like shading: it bakes
     /// the entire lighting response into a sphere image, so subtle surface relief

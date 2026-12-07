@@ -183,6 +183,7 @@ add_library(okay_engine
     src/Render/OkayRenderer/EnvironmentLight.cpp
     src/Render/OkayRenderer/ReflectionProbes.cpp
     src/Render/OkayRenderer/LightProbesGpu.cpp
+    src/Render/OkayRenderer/Decals.cpp
     src/Render/OkayRenderer/PostPasses.cpp
     src/Render/OkayRenderer/Textures.cpp
     src/Render/OkayRenderer/ScreenEffects.cpp

@@ -1354,6 +1354,22 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         in >> r;
                         mr->roughness = (std::isfinite(r) && r >= 0.0f) ? std::min(r, 1.0f) : -1.0f;
                     }
+                } else if (field == "matx") {
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        KvIn k(in);
+                        k.f("coat", mr->clearCoat); k.f("coatRough", mr->clearCoatRoughness); k.col("sheen", mr->sheenColor);
+                        k.f("sheenRough", mr->sheenRoughness); k.f("sss", mr->subsurface); k.col("sssCol", mr->subsurfaceColor);
+                        k.f("thick", mr->thickness); k.f("aniso", mr->anisotropy); k.f("anisoRot", mr->anisotropyRotation);
+                        k.f("emisStr", mr->emissiveStrength);
+                        k.f("nits", mr->emissiveNits);
+                        auto clamp01 = [](float& v) { v = std::isfinite(v) ? std::min(1.0f, std::max(0.0f, v)) : 0.0f; };
+                        clamp01(mr->clearCoat); clamp01(mr->clearCoatRoughness); clamp01(mr->sheenRoughness); clamp01(mr->subsurface);
+                        mr->anisotropy = std::isfinite(mr->anisotropy) ? std::min(1.0f, std::max(-1.0f, mr->anisotropy)) : 0.0f;
+                        if (!std::isfinite(mr->thickness) || mr->thickness < 0.0f) mr->thickness = 0.1f;
+                        if (!std::isfinite(mr->anisotropyRotation)) mr->anisotropyRotation = 0.0f;
+                        if (!std::isfinite(mr->emissiveStrength) || mr->emissiveStrength < 0.0f) mr->emissiveStrength = 1.0f;
+                        if (!std::isfinite(mr->emissiveNits) || mr->emissiveNits < 0.0f) mr->emissiveNits = 0.0f;
+                    }
                 } else if (field == "specmap") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
                         in >> std::ws;

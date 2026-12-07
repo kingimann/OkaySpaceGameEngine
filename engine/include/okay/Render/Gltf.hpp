@@ -524,6 +524,16 @@ struct GltfMat {
     float emissive[3]  = {0, 0, 0};
     float metallic  = 1.0f, roughness = 1.0f;
     bool  hasBaseColorFactor = false, hasEmissiveFactor = false, hasMetalRough = false;
+    // Material extensions (factors only; their textures are not read), from the Khronos extension specifications:
+    float clearcoat = 0.0f, clearcoatRoughness = 0.0f;           // KHR_materials_clearcoat
+    float sheenColor[3] = {0, 0, 0}; float sheenRoughness = 0.0f; // KHR_materials_sheen
+    float anisotropyStrength = 0.0f, anisotropyRotation = 0.0f;   // KHR_materials_anisotropy (rotation in radians)
+    float emissiveStrength = 1.0f;                                // KHR_materials_emissive_strength
+    float diffuseTransmission = 0.0f;                             // KHR_materials_diffuse_transmission
+    float diffuseTransmissionColor[3] = {1, 1, 1};
+    float thickness = 0.0f;                                       // KHR_materials_volume
+    float attenuationColor[3] = {1, 1, 1};
+    bool  hasClearcoat = false, hasSheen = false, hasAnisotropy = false, hasDiffuseTransmission = false, hasVolume = false;
 };
 
 // The material index a mesh uses (its first primitive with a material), or -1.
@@ -568,6 +578,40 @@ inline GltfMat ResolveMaterial(const GltfDoc& doc, int matI, const std::string& 
     if (const JVal* ef = mat.Find("emissiveFactor"); ef && ef->type == JVal::Arr) {
         for (int i = 0; i < 3 && i < (int)ef->arr.size(); ++i) out.emissive[i] = (float)ef->arr[i].Number(0.0);
         out.hasEmissiveFactor = true;
+    }
+    // Material extensions: their factors, as each Khronos specification names them and gives their defaults.
+    if (const JVal* ext = mat.Find("extensions"); ext && ext->type == JVal::Obj) {
+        auto num = [](const JVal* o, const char* k, float def) { const JVal* v = o ? o->Find(k) : nullptr; return v ? (float)v->Number(def) : def; };
+        auto vec3 = [](const JVal* o, const char* k, float* out3) {
+            const JVal* v = o ? o->Find(k) : nullptr;
+            if (v && v->type == JVal::Arr) for (int i = 0; i < 3 && i < (int)v->arr.size(); ++i) out3[i] = (float)v->arr[i].Number(out3[i]);
+        };
+        if (const JVal* e = ext->Find("KHR_materials_clearcoat")) {
+            out.hasClearcoat = true;
+            out.clearcoat = num(e, "clearcoatFactor", 0.0f);
+            out.clearcoatRoughness = num(e, "clearcoatRoughnessFactor", 0.0f);
+        }
+        if (const JVal* e = ext->Find("KHR_materials_sheen")) {
+            out.hasSheen = true;
+            vec3(e, "sheenColorFactor", out.sheenColor);
+            out.sheenRoughness = num(e, "sheenRoughnessFactor", 0.0f);
+        }
+        if (const JVal* e = ext->Find("KHR_materials_anisotropy")) {
+            out.hasAnisotropy = true;
+            out.anisotropyStrength = num(e, "anisotropyStrength", 0.0f);
+            out.anisotropyRotation = num(e, "anisotropyRotation", 0.0f);
+        }
+        if (const JVal* e = ext->Find("KHR_materials_emissive_strength")) out.emissiveStrength = num(e, "emissiveStrength", 1.0f);
+        if (const JVal* e = ext->Find("KHR_materials_diffuse_transmission")) {
+            out.hasDiffuseTransmission = true;
+            out.diffuseTransmission = num(e, "diffuseTransmissionFactor", 0.0f);
+            vec3(e, "diffuseTransmissionColorFactor", out.diffuseTransmissionColor);
+        }
+        if (const JVal* e = ext->Find("KHR_materials_volume")) {
+            out.hasVolume = true;
+            out.thickness = num(e, "thicknessFactor", 0.0f);
+            vec3(e, "attenuationColor", out.attenuationColor);
+        }
     }
     return out;
 }

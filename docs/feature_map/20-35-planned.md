@@ -1075,15 +1075,16 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **What:** Small level-dressing pieces: a picture projected onto walls and floors, and a rope or wire that hangs between two points.
 - **Parts:**
   - 29.4.1 Decal projector - `Components/Decal` - projects a picture along the object's forward axis onto the surfaces inside its box, as a thin mesh cut from the triangles it touches (follows bumps and corners, draws in every renderer); built on Project, not every frame
+  - 29.4.3 Projected decal in OkayRenderer - `Components/Decal`, `Render/OkayRenderer/Decals` - drawn every frame in the lit program (no cut mesh there): base colour, a normal picture and roughness inside the box, fading by angle (`maxAngle`, `angleFade`), toward the box's far end and by camera distance (`fadeDistance`); follows a moving or parented object; the 8 in view that look largest, pictures in tiles of the lit program's data picture (no extra sampler)
   - 29.4.2 Cable - `Components/Cable` - a parabola with sag between this object (or a named one) and another, laid on a Line Renderer; follows its end objects in the editor and in Play; visual only
-- **Code:** `Components/Decal`, `Components/Cable`, `Render/SurfaceRaycast`, `editor/LevelTools.*`
+- **Code:** `Components/Decal`, `Components/Cable`, `Render/SurfaceRaycast`, `Render/OkayRenderer/Decals`, `editor/LevelTools.*`
 - **API:** `Decal::Project`, `Cable::Curve`, `Cable::Rebuild`, `Cable::Length`
 - **Editor:** GameObject > Effects > Decal Projector, GameObject > Effects > Cable, Add Component > Rendering, Inspector with a Project button
 - **Docs:** `docs/editor/level_tools.md`
-- **Tests:** `foliage`, `save_coverage`
-- **Status:** Works - both are covered by the `foliage` suite (geometry, save and load); the cable and decal were shown in the real editor.
-- **Exists today:** Decals do not follow surfaces that move after projection (press Project again); cables have no physics (Joint3D is the physical one).
-- **Open:** soft edge fade by angle, decals on skinned meshes, a rope that swings.
+- **Tests:** `foliage`, `save_coverage`, `okay_renderer_gl` (decals: only inside the box, the angle fade, a moving parent)
+- **Status:** Works - both are covered by the `foliage` suite (geometry, save and load); the cable and decal were shown in the real editor. OkayRenderer's projected decal is tested on Linux / OpenGL only.
+- **Exists today:** In the old renderers decals do not follow surfaces that move after projection (press Project again; OkayRenderer projects every frame); cables have no physics (Joint3D is the physical one); OkayRenderer draws at most 8 decals at once (the largest-looking).
+- **Open:** decals on skinned meshes in the old renderers, more than 8 decals at once (a clustered decal list), a rope that swings.
 - **Related:** 29.2, 2.6, 6.1
 - **Words:** decal, projector, stain, crack, bullet hole, sign, cable, rope, wire, sag, power line, hanging
 - **Seen as:** need a dirt patch on a wall; wires between poles are straight lines

@@ -330,6 +330,27 @@ static void ApplyGltfMaterial(MeshRenderer& mr, const gltf_detail::GltfMat& gm) 
         mr.reflectivity = 0.0f;   // metals reflect by their F0 alone; a raised F0 here would make the non-metal part shine
         mr.roughness    = std::fmin(1.0f, std::fmax(0.0f, 1.0f - smooth));              // OkayRenderer reads glTF's roughness as it is (MeshRenderer::roughness)
     }
+    // Material extensions (Khronos KHR_materials_* specifications), onto MeshRenderer's material models.
+    auto c01 = [](float v) { return std::isfinite(v) ? std::fmin(1.0f, std::fmax(0.0f, v)) : 0.0f; };
+    if (gm.hasClearcoat) { mr.clearCoat = c01(gm.clearcoat); mr.clearCoatRoughness = c01(gm.clearcoatRoughness); }
+    if (gm.hasSheen) {
+        mr.sheenColor = Color(c01(gm.sheenColor[0]), c01(gm.sheenColor[1]), c01(gm.sheenColor[2]), 1.0f);
+        mr.sheenRoughness = c01(gm.sheenRoughness);
+    }
+    if (gm.hasAnisotropy) {
+        mr.anisotropy = c01(gm.anisotropyStrength);
+        mr.anisotropyRotation = std::isfinite(gm.anisotropyRotation) ? gm.anisotropyRotation * 57.29577951f : 0.0f;   // radians -> degrees
+    }
+    if (std::isfinite(gm.emissiveStrength) && gm.emissiveStrength >= 0.0f) mr.emissiveStrength = gm.emissiveStrength;
+    if (gm.hasDiffuseTransmission) {
+        mr.subsurface = c01(gm.diffuseTransmission);
+        mr.subsurfaceColor = Color(c01(gm.diffuseTransmissionColor[0]), c01(gm.diffuseTransmissionColor[1]), c01(gm.diffuseTransmissionColor[2]), 1.0f);
+    }
+    if (gm.hasVolume) {
+        if (std::isfinite(gm.thickness) && gm.thickness > 0.0f) mr.thickness = gm.thickness;
+        if (!gm.hasDiffuseTransmission)   // the volume's colour tints the light inside when nothing else says
+            mr.subsurfaceColor = Color(c01(gm.attenuationColor[0]), c01(gm.attenuationColor[1]), c01(gm.attenuationColor[2]), 1.0f);
+    }
 }
 
 // Auto-normalize an imported model's size. Exporters disagree on units — Meshy AI /

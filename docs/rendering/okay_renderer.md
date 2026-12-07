@@ -850,6 +850,49 @@ same place. The bench's `post` scene (320 x 180, its AO on): 21.6 fps with the o
 at full size, 2 x 2 x 6 distance reads plus the reconstruction: the costliest effect here); its picture moves (mean 3.4:
 darker contacts), so `check_backend.py` compares with `OKAY_AO=legacy`. Not measured on a GPU.
 
+## Decals and richer material models (branch `local/okr-mat`, 2026-12-07)
+
+**Decals.** The existing `Decal` component (a box that projects a picture along its +Z) is now drawn by OkayRenderer itself,
+every frame, in `lit.okayshader`: no cut mesh (its `Project` mesh is left out in OkayRenderer; the old renderers still draw
+it). Inside the box the decal changes the **base colour** (picture x tint, its alpha and the tint's alpha the strength), the
+**normal** (`normalMap`, a tangent-space picture along the box's right and up, `normalStrength`) and the **roughness**
+(`roughness`, -1 leaves it). It fades **by angle** (none where the surface turns more than `maxAngle` from the projector,
+full before `maxAngle - angleFade`, smoothstep between), toward the far end of the box (the last 15 %), and **by distance**
+from the camera (`fadeDistance`, 0 never). A decal on a child object follows its parent: the box is read from the object's
+world matrix each frame. **Choice:** the branch has clusters for lights only, so decals use a capped list: the 8 in view
+with the largest box radius over distance (`Decals.cpp`, the same "how large does it look" ranking `ShadowSetup.hpp`'s
+`ChooseLights` uses for lights), `SceneRenderer::DecalBudget()`. **Samplers:** no new one. The pictures are copied once
+into 128 x 128 tiles (8 x 2 of them, least recently used given away) in the lit program's data picture (`LightDataTarget`,
+rows 544-799; the probe rows moved to 800), so lit still has 13 textures (+2 buffers with clusters). Written by us; the box
+test, fades and tile cache are our own design. The editor's Decal inspector has the new fields, the existing gizmo draws
+the box.
+
+**Material models** (all constants per material, no new maps: the 16-sampler budget is kept). Each is off by default (0 /
+black) and on the moment it is set (rule 17); the CPU forms are in `Pbr.hpp`.
+
+| MeshRenderer field | What it does | Written from |
+|---|---|---|
+| `clearCoat`, `clearCoatRoughness` | a second GGX lobe with F0 4 % on top; the layers below dimmed by 1 - coat x F(n.v); its environment from the prefiltered cube at the coat's roughness and the split-sum table | the KHR_materials_clearcoat spec's layering formula; GGX / Smith as above |
+| `sheenColor`, `sheenRoughness` | cloth's grazing rim: the "Charlie" distribution and Neubelt's visibility | Estevez and Kulla 2017 ("Production Friendly Microfacet Sheen BRDF"); Neubelt and Pettineo 2013; KHR_materials_sheen |
+| `subsurface`, `subsurfaceColor`, `thickness` | wrap lighting (the diffuse reaches past the terminator by `subsurface`) and light through the object from behind, `exp(-10 x thickness)` | our own approximation (wrap lighting as commonly described; a Beer-Lambert style thickness term) |
+| `anisotropy`, `anisotropyRotation` | GGX with two roughnesses along the mesh's tangent (turned by the rotation) and bitangent | Burley 2012 (anisotropic GGX), Heitz 2014 (anisotropic Smith); KHR_materials_anisotropy's alpha mapping |
+| `emissiveStrength` | multiplies the emissive colour (above 1 it passes white and blooms) | KHR_materials_emissive_strength |
+| `emissiveNits` | the glow in nits on the lights' real-world scale: x pi x nits / the scene's reference lux (`SimpleEmissionFromNits`) | Lambert's relation between illuminance and luminance (L = E / pi) |
+
+**glTF import** (`Gltf.hpp` ResolveMaterial, `ModelImport.cpp`), from the Khronos extension specs: KHR_materials_clearcoat
+(factor, roughness factor), _sheen (colour, roughness), _anisotropy (strength, rotation in radians -> degrees),
+_emissive_strength, _diffuse_transmission (factor -> `subsurface`, colour), _volume (thickness, attenuation colour when
+there is no diffuse transmission). Not mapped: KHR_materials_transmission (see-through glass needs a refraction pass; not
+built) and the extensions' textures (constants only). Saved in the scene file as one `matx` record, only when a field
+differs from its default.
+
+Tests (`okay_renderer_gl`, Mesa llvmpipe): a clear coat adds a sharp highlight on a rough base and the white furnace with a
+coat stays within 6 of the grey; sheen brightens the rim more than the middle; subsurface lets red light through a thin ball
+lit from behind, less through a thick one; the brushed highlight stretches and turns 90 degrees with the rotation; glow
+strength 3 is three times strength 1 and the nits match the same strength; a decal colours only inside its box, fades
+between its angles on a ball, and follows a moving parent. `okay_renderer`: glTF extension import and save / load round
+trip. Not run on Direct3D, Vulkan or Metal.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:

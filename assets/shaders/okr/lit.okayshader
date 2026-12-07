@@ -139,6 +139,17 @@ uniform vec4 u_env;
 uniform vec4 u_aoInfo;            // screen ambient occlusion (horizon-based, gtao.okayshader): x 1 on, y strength, z power,
                                   // w 1 where texture rows start at the top
 uniform mat4 u_aoPrevVP;          // last frame's view-projection (OpenGL clip space): where this point was in the AO picture
+uniform vec4 u_decalCount;        // decals (Decal) this frame: x how many (0..8), chosen by SceneRenderer
+uniform mat4 u_decalToBox[8];     // world -> the decal's box: x, y -0.5..0.5 across the picture, z 0..1 along the projection
+uniform vec4 u_decalTex[8];       // x colour tile in the data picture (-1: plain tint), y normal tile (-1: none),
+                                  // z roughness (-1: unchanged), w normal strength
+uniform vec4 u_decalTint[8];      // rgba: the picture's tint, alpha its strength
+uniform vec4 u_decalFade[8];      // x cos(max angle): none below, y cos(max angle - angle fade): full above, z camera fade
+                                  // distance (0: none)
+uniform vec4 u_decalFwd[8];       // xyz the projection's direction (the decal object's +Z)
+uniform vec4 u_decalRight[8];     // xyz the picture's right in the world
+uniform vec4 u_decalUp[8];        // xyz the picture's up in the world
+uniform vec4 u_ldDecals;          // the data picture's decal region (8 x 2 tiles of 128): xy origin, zw size
 uniform vec4 u_ldTable;
 uniform vec4 u_ldMasks;
 uniform vec4 u_ldProbes;
@@ -176,6 +187,17 @@ property color gradientTop = (1, 1, 1);
 property color gradientBottom = (0, 0, 0);
 property color rimGlowColor = (1, 1, 1);
 property float rimGlowStrength = 0;
+// The richer material models (MeshRenderer; docs/rendering/okay_renderer.md "Material models"):
+property float clearCoat = 0 range(0, 1);
+property float clearCoatRoughness = 0.03 range(0, 1);
+property color sheenColor = (0, 0, 0);
+property float sheenRoughness = 0.5 range(0, 1);
+property float subsurface = 0 range(0, 1);
+property color subsurfaceColor = (1, 0.35, 0.25);
+property float thickness = 0.1;
+property float anisotropy = 0 range(-1, 1);
+property float anisotropyRotation = 0;
+property float emissiveStrength = 1;
 
 texture albedoMap;
 texture normalMap;
@@ -292,11 +314,51 @@ fragment {
     specK = specular;
     shiny = shininess;
 
+    // ---- decals (Decal, projected every frame): within each chosen decal's box the picture changes the base colour,
+    // its normal picture tilts the normal and its roughness replaces the surface's, faded by the angle between the surface
+    // and the projection (none past the max angle, full before the angle fade), toward the box's far end and by the
+    // distance from the camera. The pictures are 128 x 128 tiles of the data picture (LightDataTarget). Our own code. ----
+    float decalRough = 0.0;
+    float decalRoughW = 0.0;
+    if (u_decalCount.x > 0.5) {
+        for k in 0..8 {
+            if (k < u_decalCount.x) {
+                vec3 dq = (u_decalToBox[k] * vec4(v_world, 1.0)).xyz;
+                if (abs(dq.x) <= 0.5 && abs(dq.y) <= 0.5 && dq.z >= 0.0 && dq.z <= 1.0) {
+                    vec4 dtx = u_decalTex[k];
+                    vec4 dfd = u_decalFade[k];
+                    float da = u_decalTint[k].a * smoothstep(dfd.x, dfd.y, dot(n0, -u_decalFwd[k].xyz));
+                    da *= 1.0 - smoothstep(0.85, 1.0, dq.z);
+                    if (dfd.z > 0.0) da *= 1.0 - smoothstep(dfd.z * 0.8, dfd.z, distance(u_eye.xyz, v_world));
+                    vec2 duv = clamp(vec2(dq.x + 0.5, 0.5 - dq.y), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
+                    vec3 dcol = u_decalTint[k].rgb;
+                    if (dtx.x > -0.5) {
+                        vec2 dtile = vec2(mod(dtx.x, 8.0), floor(dtx.x / 8.0 + 0.01));
+                        vec4 dpc = sampleLevel(lightData, u_ldDecals.xy + (dtile + duv) / vec2(8.0, 2.0) * u_ldDecals.zw, 0.0);
+                        da *= dpc.a;
+                        dcol *= dpc.rgb;
+                    }
+                    base = mix(base, dcol, da);
+                    if (dtx.y > -0.5) {
+                        vec2 ntile = vec2(mod(dtx.y, 8.0), floor(dtx.y / 8.0 + 0.01));
+                        vec3 dtn = sampleLevel(lightData, u_ldDecals.xy + (ntile + duv) / vec2(8.0, 2.0) * u_ldDecals.zw, 0.0).xyz * 2.0 - 1.0;
+                        N = normalize(N + (u_decalRight[k].xyz * dtn.x + u_decalUp[k].xyz * dtn.y) * (da * dtx.w));
+                    }
+                    if (dtx.z > -0.5) {
+                        decalRough = decalRoughW > 0.0 ? mix(decalRough, dtx.z, da) : dtx.z;
+                        decalRoughW = decalRoughW + da * (1.0 - decalRoughW);
+                    }
+                }
+            }
+        }
+    }
+
     bool lin = u_frame.x > 0.5;   // filmic: light in linear space, encode at the end
     if (lin) {
         base = pow(max(base, vec3(0.0)), vec3(2.2));
         emis = pow(max(emis, vec3(0.0)), vec3(2.2));
     }
+    emis *= max(emissiveStrength, 0.0);   // glTF's emissive strength: above 1 the glow passes white and blooms
     vec3 col = base + emis;
     bool flat = unlit > 0.5 || SURFACE_UNLIT > 0.5;
     if (flat) {
@@ -305,6 +367,7 @@ fragment {
         // ---- the material's reflectance ----
         float metal = clamp(metalK, 0.0, 1.0);
         float rough = mapRough >= 0.0 ? mapRough : (roughness >= 0.0 ? roughness : pow(2.0 / (max(shiny, 0.0) + 2.0), 0.25));
+        if (decalRoughW > 0.0) rough = mix(rough, decalRough, decalRoughW);   // a decal's roughness (wet patches)
         rough = clamp(rough, 0.045, 1.0);
         float galpha = rough * rough;   // GGX's alpha (Burley: alpha = roughness^2)
         float f0d = 0.08 * clamp(specK, 0.0, 1.0);
@@ -313,6 +376,41 @@ fragment {
         float f90 = clamp(max(f0.r, max(f0.g, f0.b)) * 25.0, 0.0, 1.0);
         float nv = max(dot(N, V), 0.0001);
         bool specOn = f90 > 0.0;
+
+        // ---- the richer material models (Pbr.hpp has their CPU forms and the papers) ----
+        // Clear coat: a second GGX lobe on top with glTF's F0 of 4 %; what it reflects toward the eye does not reach the
+        // layers below (they are scaled by 1 - coat x Fresnel(n.v)).
+        float ccK = clamp(clearCoat, 0.0, 1.0);
+        float ccRough = clamp(clearCoatRoughness, 0.045, 1.0);
+        float ccA2 = ccRough * ccRough * ccRough * ccRough;
+        float ccFm = 1.0 - nv;
+        float ccAtt = 1.0 - ccK * (0.04 + 0.96 * ccFm * ccFm * ccFm * ccFm * ccFm);
+        // Sheen (cloth): Estevez and Kulla's "Charlie" distribution with Neubelt and Pettineo's visibility.
+        bool sheenOn = max(sheenColor.r, max(sheenColor.g, sheenColor.b)) > 0.0;
+        float shA = max(sheenRoughness * sheenRoughness, 0.001);
+        // Subsurface: wrapped diffuse tinted by the subsurface colour, and light through thin parts lit from behind.
+        float sssK = clamp(subsurface, 0.0, 1.0);
+        // Anisotropy (glTF KHR_materials_anisotropy): alpha along the direction mix(alpha, 1, strength^2), across alpha;
+        // the direction is the mesh's tangent turned by the rotation (a negative strength turns it 90 degrees more).
+        float anK = clamp(anisotropy, -1.0, 1.0);
+        bool anOn = abs(anK) > 0.001;
+        vec3 anT = vec3(1.0, 0.0, 0.0);
+        vec3 anB = vec3(0.0, 0.0, 1.0);
+        float anAt = galpha;
+        float anAb = max(galpha, 0.001);
+        if (anOn) {
+            vec3 t0 = v_tangent - N * dot(N, v_tangent);
+            if (length(t0) < 0.00001) t0 = abs(N.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), N) : cross(vec3(1.0, 0.0, 0.0), N);
+            t0 = normalize(t0);
+            vec3 b0 = cross(N, t0);
+            float anR = radians(anisotropyRotation) + (anK < 0.0 ? 1.5707963 : 0.0);
+            anT = t0 * cos(anR) + b0 * sin(anR);
+            anB = cross(N, anT);
+            anAt = max(galpha, galpha + (1.0 - galpha) * anK * anK);
+        }
+        vec3 coat = vec3(0.0);
+        vec3 sheen = vec3(0.0);
+        vec3 trans = vec3(0.0);
 
         // ---- the reflection probes' shares (ReflectionProbe): 1 inside a box, fading to 0 over its blend distance at the box's
         // faces; the first (smaller) box takes its share first, the next of what is left, the sky (or the ambient) the rest ----
@@ -740,11 +838,44 @@ fragment {
                     float dd = nh * nh * (a2 - 1.0) + 1.0;
                     float ggxD = a2 / (3.14159265 * dd * dd);
                     float vis = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 0.000001);
+                    if (anOn) {   // the anisotropic GGX and its visibility (Pbr.hpp GgxAnisoD, SmithAnisoVisibility)
+                        float th = dot(anT, H);
+                        float bh = dot(anB, H);
+                        float ad = th * th / (anAt * anAt) + bh * bh / (anAb * anAb) + nh * nh;
+                        ggxD = 1.0 / (3.14159265 * anAt * anAb * ad * ad);
+                        float tv = dot(anT, V);
+                        float bv = dot(anB, V);
+                        float tl = dot(anT, sL);
+                        float bl = dot(anB, sL);
+                        vis = 0.5 / max(nl * sqrt(anAt * anAt * tv * tv + anAb * anAb * bv * bv + nv * nv)
+                                        + nv * sqrt(anAt * anAt * tl * tl + anAb * anAb * bl * bl + nl * nl), 0.000001);
+                    }
+                    if (ccK > 0.0) {   // the clear coat's own lobe
+                        float cdd = nh * nh * (ccA2 - 1.0) + 1.0;
+                        float cD = ccA2 / (3.14159265 * cdd * cdd);
+                        float cV = 0.5 / max(nl * sqrt(nv * nv * (1.0 - ccA2) + ccA2) + nv * sqrt(nl * nl * (1.0 - ccA2) + ccA2), 0.000001);
+                        float cm = 1.0 - vh;
+                        coat += lc.rgb * (ccK * (0.04 + 0.96 * cm * cm * cm * cm * cm) * 3.14159265 * cD * cV * nl * sAt * lsh);
+                    }
+                    if (sheenOn) {   // cloth: Charlie x Neubelt
+                        float sD = (2.0 + 1.0 / shA) * pow(max(1.0 - nh * nh, 0.0), 0.5 / shA) / 6.2831853;
+                        float sV = 0.25 / max(nl + nv - nl * nv, 0.000001);
+                        sheen += lc.rgb * sheenColor * (3.14159265 * sD * sV * nl * sAt * lsh);
+                    }
                     float fm = 1.0 - vh;
                     fl = f0 + (vec3(f90) - f0) * (fm * fm * fm * fm * fm);
                     spec += lc.rgb * fl * (3.14159265 * ggxD * vis * nl * sAt * lsh * msBoost);
                 }
-                lit += lc.rgb * (ndl * at * lsh) * (vec3(1.0) - fl);   // what the surface reflects does not also diffuse
+                vec3 dif = vec3(ndl);
+                if (sssK > 0.0) {
+                    // Wrapped diffuse (light reaching past the terminator, in the subsurface colour), and transmission:
+                    // a back-lit side glows, less through thicker parts (exp(-10 x metres)), most toward the light.
+                    float nlw = max((dot(N, L) + sssK) / (1.0 + sssK), 0.0);
+                    dif += subsurfaceColor * max(nlw - ndl, 0.0);
+                    float tvl = max(dot(V, -L), 0.0);
+                    trans += lc.rgb * subsurfaceColor * (sssK * exp(-10.0 * max(thickness, 0.0)) * max(-dot(N, L), 0.0) * (0.3 + 0.7 * tvl * tvl * tvl * tvl) * at);
+                }
+                lit += lc.rgb * dif * (at * lsh) * (vec3(1.0) - fl);   // what the surface reflects does not also diffuse
             }
         }
 
@@ -775,7 +906,21 @@ fragment {
         float gloss = 1.0;
         if (useGlossMap > 0.5) gloss = luminance(sample(glossMap, v_uv).rgb);
         // Metals have no diffuse; the environment's reflection is darkened by the ambient occlusion as well.
-        col = base * lit * (1.0 - metal) + (spec + envS * envE * ao * sao) * gloss + emis;
+        col = base * lit * (1.0 - metal) + (spec + envS * envE * ao * sao) * gloss;
+        col += base * trans * (1.0 - metal) + sheen;
+        if (ccK > 0.0) {   // the clear coat: the layers below dimmed by what it reflects, its lights and its environment
+            vec3 ccR = reflect(-V, N);
+            vec3 ccEnv = u_env.x > 0.5 ? sampleLevel(envMap, ccR, ccRough * u_env.y).rgb : vec3(0.0);
+            if (u_env.x < 0.5) {
+                float cry = clamp(ccR.y, -1.0, 1.0);
+                ccEnv = pow(max(mix(u_skyHorizon.rgb, cry >= 0.0 ? u_skyTop.rgb : u_skyBottom.rgb, abs(cry)), vec3(0.0)), vec3(2.2));
+            }
+            if (!lin) ccEnv = pow(max(ccEnv, vec3(0.0)), vec3(1.0 / 2.2));
+            vec2 clt = clamp(vec2(nv, ccRough), vec2(0.5 / 32.0), vec2(1.0 - 0.5 / 32.0)) * 32.0;
+            vec2 cab = sampleLevel(lightData, u_ldTable.xy + clt / 32.0 * u_ldTable.zw, 0.0).rg;
+            col = col * ccAtt + coat + ccEnv * (ccK * (0.04 * cab.x + cab.y) * ao * sao);
+        }
+        col += emis;
         float fz = 1.0 - max(dot(N, V), 0.0);   // the rim glow at grazing angles
         float rimK = rimGlowStrength;
         if ((fres || holo) && rimK < 0.8) rimK = 1.6;

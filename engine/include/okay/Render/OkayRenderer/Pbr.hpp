@@ -100,6 +100,43 @@ inline float SpecularTerm(const Vec3& n, const Vec3& v, const Vec3& l, float rou
     return kPi * GgxD(nh, alpha) * SmithVisibility(nv, nl, alpha) * FresnelSchlick(f0, vh);
 }
 
+// ---- the richer material models (lit.okayshader "Material models"; docs/rendering/okay_renderer.md) ---------------------
+
+/// The "Charlie" sheen distribution for cloth: D(h) = (2 + 1/a) sin(theta_h)^(1/a) / (2 pi), a = sheen roughness^2
+/// (A. Estevez, C. Kulla, "Production Friendly Microfacet Sheen BRDF", SIGGRAPH 2017 course notes).
+inline float SheenD(float nh, float sheenRoughness) {
+    const float a = std::max(1e-3f, sheenRoughness * sheenRoughness);
+    const float s2 = std::max(0.0f, 1.0f - nh * nh);
+    return (2.0f + 1.0f / a) * std::pow(s2, 0.5f / a) / (2.0f * kPi);
+}
+/// The cloth visibility 1 / (4 (n.l + n.v - n.l n.v)) (D. Neubelt, M. Pettineo, "Crafting a Next-Gen Material Pipeline
+/// for The Order: 1886", SIGGRAPH 2013 course notes).
+inline float SheenV(float nv, float nl) {
+    const float d = nl + nv - nl * nv;
+    return d > 1e-6f ? 0.25f / d : 0.0f;
+}
+/// GGX anisotropic distribution for alphas along the tangent `at` and bitangent `ab` (Burley 2012; Walter et al. 2007's
+/// GGX stretched per axis). `th`, `bh`, `nh`: the half vector in the surface frame.
+inline float GgxAnisoD(float th, float bh, float nh, float at, float ab) {
+    const float d = (th * th) / (at * at) + (bh * bh) / (ab * ab) + nh * nh;
+    return 1.0f / (kPi * at * ab * d * d);
+}
+/// The matching height-correlated Smith visibility (Heitz 2014, eq. 99 with the anisotropic Lambda).
+inline float SmithAnisoVisibility(float tv, float bv, float nv, float tl, float bl, float nl, float at, float ab) {
+    const float gv = nl * std::sqrt(at * at * tv * tv + ab * ab * bv * bv + nv * nv);
+    const float gl = nv * std::sqrt(at * at * tl * tl + ab * ab * bl * bl + nl * nl);
+    return gv + gl > 0.0f ? 0.5f / (gv + gl) : 0.0f;
+}
+/// The alphas of an anisotropic surface as the glTF KHR_materials_anisotropy specification defines them: along the
+/// direction alpha_t = mix(alpha, 1, strength^2), across it alpha_b = alpha.
+inline void AnisotropicAlphas(float alpha, float strength, float& at, float& ab) {
+    const float s = std::min(1.0f, std::fabs(strength));
+    at = std::max(alpha, alpha + (1.0f - alpha) * s * s);
+    ab = std::max(alpha, 1e-3f);
+}
+/// The clear coat's Fresnel at normal incidence: a 1.5 index of refraction (glTF KHR_materials_clearcoat's), ((1.5-1)/(1.5+1))^2.
+constexpr float kClearCoatF0 = 0.04f;
+
 /// Base-2 radical inverse of i (van der Corput), with floats as the shader does it (exact for i < 2^24).
 inline float RadicalInverse2(float i) {
     float r = 0.0f, f = 0.5f, x = i;

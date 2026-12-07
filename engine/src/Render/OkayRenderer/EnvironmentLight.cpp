@@ -252,6 +252,7 @@ void LightDataTarget::Destroy() {
     if (m_dev) m_dev->Destroy(m_rt);
     m_rt = RenderTargetHandle{};
     m_w = m_h = m_nx = m_ny = m_nz = 0;
+    decalTiles.clear();
     tableDrawn = false;
     maskCount = (std::size_t)-1;
     cpuProbeHash = 0;
@@ -265,7 +266,7 @@ bool LightDataTarget::Ensure(Device& dev, int nx, int ny, int nz) {
     m_dev = &dev;
     m_originBottomLeft = dev.GetCaps().originBottomLeft;
     m_nx = nx; m_ny = ny; m_nz = nz;
-    m_w = std::max(kMaskWidth, 3 * nx);
+    m_w = std::max(kDecalWidth, 3 * nx);
     m_h = kProbeRow + std::max(1, ny * nz);
     RenderTargetDesc d;
     d.width = m_w;
@@ -278,12 +279,32 @@ bool LightDataTarget::Ensure(Device& dev, int nx, int ny, int nz) {
     return true;
 }
 
+void LightDataTarget::DecalRect(float d4[4]) const {
+    int x, y, w, h;
+    Region(3, x, y, w, h);
+    const float W = (float)std::max(1, m_w), H = (float)std::max(1, m_h);
+    d4[0] = (float)x / W;
+    d4[1] = m_originBottomLeft ? (float)(m_h - y - h) / H : (float)y / H;
+    d4[2] = (float)w / W;
+    d4[3] = (float)h / H;
+}
+
+void LightDataTarget::DecalTileView(int tile, int& x, int& y) const {
+    int rx, ry, rw, rh;
+    Region(3, rx, ry, rw, rh);
+    const int col = tile % kDecalCols, row = tile / kDecalCols;
+    x = rx + col * kDecalTile;
+    // Where texture rows start at the bottom (OpenGL), the region's first tile row as the program reads it is its lower one.
+    y = m_originBottomLeft ? ry + rh - (row + 1) * kDecalTile : ry + row * kDecalTile;
+}
+
 TextureHandle LightDataTarget::Texture() const { return (m_dev && m_rt.Valid()) ? m_dev->RenderTargetColor(m_rt) : TextureHandle{}; }
 
 void LightDataTarget::Region(int r, int& x, int& y, int& w, int& h) const {
     x = 0;
     if (r == 0) { y = 0; w = kTable; h = kTable; }
     else if (r == 1) { y = kTable; w = kMaskWidth; h = kMaskHeight; }
+    else if (r == 3) { y = kDecalRow; w = kDecalWidth; h = kDecalHeight; }
     else { y = kProbeRow; w = std::max(1, 3 * m_nx); h = std::max(1, m_ny * m_nz); }
 }
 

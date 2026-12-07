@@ -124,6 +124,17 @@ field metallic: Metal | 0 looks like plastic or wood, 1 looks like polished meta
 field castShadows: Casts Shadows | The shape throws a shadow on things behind it.
 field emissive: Glow | Makes the surface give off its own light colour.
 field specular: Shine | How bright the shiny highlight is.
+field clearCoat: Clear Coat | A clear glossy layer on top, like car paint or varnish.
+field clearCoatRoughness: Clear Coat Roughness | How rough the clear layer is: 0 is a mirror.
+field sheenColor: Sheen | The soft bright edge of cloth and velvet. Black is none.
+field sheenRoughness: Sheen Spread | How widely the sheen spreads over the surface.
+field subsurface: Subsurface | Light that soaks into skin, wax or leaves and comes out further on.
+field subsurfaceColor: Subsurface Colour | The colour light takes inside the material.
+field thickness: Thickness | How thick the object is in metres where light passes through it.
+field anisotropy: Brushed Highlights | Stretches highlights along one direction, as on brushed metal or hair.
+field anisotropyRotation: Brushed Direction | The direction of the stretch, in degrees from the texture's u.
+field emissiveStrength: Glow Strength | Multiplies the glow colour. Above 1 it glows past white and blooms.
+field emissiveNits: Glow Brightness (nits) | The glow in real-world units: nits are candela per square metre (a phone screen is about 500), on the same scale as lights in lux and lumens. 0 leaves it off.
 field roughness: Roughness | 0 is a mirror, 1 is fully rough (no sharp reflection). -1 takes it from the highlight size (shininess).
 field normalMap: Bump Picture | A special picture that makes a flat surface look bumpy (a normal map).
 field shader: Style | How the surface is drawn: lit, cartoon, flat colour and more (the shader).
@@ -237,7 +248,7 @@ also: Spline Mesh | SplineMesh
 
 part Decal = Sticker
 in: Shapes & Looks
-about: Paints a picture onto the surfaces inside its box, like a sticker. Press Project again after moving them.
+about: Paints a picture onto the surfaces inside its box, like a sticker. It can also add bumps and make the surface shinier or rougher.
 example: Use it to add a crack, a puddle or a painted sign on a wall.
 also: Decal Projector | Decal
 

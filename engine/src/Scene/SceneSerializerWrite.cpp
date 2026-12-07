@@ -449,6 +449,21 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
         // Physically based roughness (separate record, only when set: older scenes and materials keep -1, from shininess).
         if (mr->roughness >= 0.0f)
             out << "  rough " << mr->roughness << "\n";
+        // The richer material models (separate key=value record, only when one differs from its default).
+        {
+            const MeshRenderer d;
+            auto SameColor = [](const Color& a, const Color& b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
+            if (mr->clearCoat != d.clearCoat || mr->clearCoatRoughness != d.clearCoatRoughness || !SameColor(mr->sheenColor, d.sheenColor) ||
+                mr->sheenRoughness != d.sheenRoughness || mr->subsurface != d.subsurface || !SameColor(mr->subsurfaceColor, d.subsurfaceColor) ||
+                mr->thickness != d.thickness || mr->anisotropy != d.anisotropy || mr->anisotropyRotation != d.anisotropyRotation ||
+                mr->emissiveStrength != d.emissiveStrength || mr->emissiveNits != d.emissiveNits) {
+                out << "  matx";
+                KvOut{out}("coat", mr->clearCoat)("coatRough", mr->clearCoatRoughness).col("sheen", mr->sheenColor)
+                    ("sheenRough", mr->sheenRoughness)("sss", mr->subsurface).col("sssCol", mr->subsurfaceColor)
+                    ("thick", mr->thickness)("aniso", mr->anisotropy)("anisoRot", mr->anisotropyRotation)("emisStr", mr->emissiveStrength)("nits", mr->emissiveNits);
+                out << "\n";
+            }
+        }
         // Specular/gloss map (separate record so older scenes still load).
         if (!mr->specularMap.empty())
             out << "  specmap " << Quote(mr->specularMap) << "\n";

@@ -187,6 +187,10 @@ public:
     std::uint32_t GpuProbeBakes() const { return m_gpuProbes.bakedTotal; }
     /// Light probes drawn on the GPU per frame at most, when the scene changed (none while it is still).
     static int& LightProbeBudget() { static int probes = 4; return probes; }
+    /// Decals the lit program projects per frame at most (the most important first: the largest seen from the eye).
+    static int& DecalBudget() { static int decals = 8; return decals; }
+    /// Decals the last frame projected.
+    int FrameDecalCount() const { return m_decals.count; }
     /// Geometry streaming (stage 4 part 5): at most this many mesh bytes go to the device in one frame (the first mesh of
     /// a frame always goes, so a big one still arrives); the rest wait for the next frames, and an object with an LOD
     /// Group draws with a coarser level that is already there meanwhile (levels upload coarsest first).
@@ -486,6 +490,15 @@ private:
     } m_gpuProbes;
     bool m_bakingLightProbe = false;   // inside a light probe's capture: no probes, no filmic curve, no AO in lit
     bool m_probesOn = false;           // this frame's lit reads the probe region
+    // Projected decals (Decal; Decals.cpp): this frame's chosen ones as the lit program's uniforms.
+    struct FrameDecals {
+        static constexpr int kMax = 8;
+        int count = 0;
+        float toBox[kMax * 16] = {}, tex[kMax * 4] = {}, tint[kMax * 4] = {}, fade[kMax * 4] = {};
+        float fwd[kMax * 4] = {}, right[kMax * 4] = {}, up[kMax * 4] = {};
+    } m_decals;
+    std::vector<std::uint64_t> m_decalTileUse;   // the frame each decal tile was last used
+    void UpdateDecals(const Scene& scene, const Mat4& vp, const Vec3& eye);
     std::uint32_t m_lightProbeBakesThisFrame = 0;
     /// The data picture's table, masks and probes up to date (frames of its own when something changed); true when lit
     /// should read the probes.

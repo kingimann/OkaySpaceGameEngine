@@ -10,6 +10,7 @@
 #include "okay/Render/OkayRenderer/ShaderCache.hpp"
 
 #include "okay/Components/Character.hpp"
+#include "okay/Components/Decal.hpp"
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/ParticleSystem.hpp"
@@ -1666,6 +1667,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     if (!m_bakingProbe && m_prog.Valid()) {
         UpdateReflectionProbes(scene);
         m_probesOn = UpdateLightData(scene);
+        UpdateDecals(scene, vp, eye);
     }
     m_error.clear();
     m_stats = Stats{};
@@ -2072,6 +2074,19 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_ldTable", ldTable);
         Uniform("u_ldMasks", ldMasks);
         Uniform("u_ldProbes", ldProbes);
+        // The frame's decals (Decals.cpp).
+        float ldDecals[4];
+        m_lightData.DecalRect(ldDecals);
+        Uniform("u_ldDecals", ldDecals);
+        const float decalCount[4] = {(float)m_decals.count, 0, 0, 0};
+        Uniform("u_decalCount", decalCount);
+        Uniform("u_decalToBox", m_decals.toBox, FrameDecals::kMax);
+        Uniform("u_decalTex", m_decals.tex, FrameDecals::kMax);
+        Uniform("u_decalTint", m_decals.tint, FrameDecals::kMax);
+        Uniform("u_decalFade", m_decals.fade, FrameDecals::kMax);
+        Uniform("u_decalFwd", m_decals.fwd, FrameDecals::kMax);
+        Uniform("u_decalRight", m_decals.right, FrameDecals::kMax);
+        Uniform("u_decalUp", m_decals.up, FrameDecals::kMax);
         Uniform("u_aoInfo", litAoU);
         Uniform("u_aoPrevVP", litAoPrevVp.m);
     };
@@ -2083,7 +2098,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         "okp_reflectivity", "okp_normalStrength", "okp_aoStrength", "okp_tiling", "okp_texOffset", "okp_unlit",
         "okp_receiveShadows", "okp_useAlbedoMap", "okp_useNormalMap", "okp_useMrMap", "okp_useEmissiveMap", "okp_useAoMap",
         "okp_useGlossMap", "okp_rimGlowColor", "okp_rimGlowStrength", "okp_shadingMode", "okp_toonBands",
-        "okp_gradientTop", "okp_gradientBottom", "okp_roughness"};
+        "okp_gradientTop", "okp_gradientBottom", "okp_roughness",
+        // the richer material models
+        "okp_clearCoat", "okp_clearCoatRoughness", "okp_sheenColor", "okp_sheenRoughness", "okp_subsurface",
+        "okp_subsurfaceColor", "okp_thickness", "okp_anisotropy", "okp_anisotropyRotation", "okp_emissiveStrength"};
     constexpr int kPropCount = (int)(sizeof kProps / sizeof kProps[0]);
     struct Material {
         float v[kPropCount][4];
@@ -2129,6 +2147,16 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         set(23, mr->gradientTop.r, mr->gradientTop.g, mr->gradientTop.b);
         set(24, mr->gradientBottom.r, mr->gradientBottom.g, mr->gradientBottom.b);
         set(25, mr->roughness < 0.0f ? -1.0f : std::min(mr->roughness, 1.0f));   // -1: from the shininess (older materials)
+        set(26, unlit ? 0.0f : mr->clearCoat);
+        set(27, mr->clearCoatRoughness);
+        set(28, unlit ? 0.0f : mr->sheenColor.r, unlit ? 0.0f : mr->sheenColor.g, unlit ? 0.0f : mr->sheenColor.b);
+        set(29, mr->sheenRoughness);
+        set(30, unlit ? 0.0f : mr->subsurface);
+        set(31, mr->subsurfaceColor.r, mr->subsurfaceColor.g, mr->subsurfaceColor.b);
+        set(32, mr->thickness);
+        set(33, unlit ? 0.0f : mr->anisotropy);
+        set(34, mr->anisotropyRotation);
+        set(35, mr->emissiveStrength * (mr->emissiveNits > 0.0f ? SimpleEmissionFromNits(mr->emissiveNits, SceneLights::ReferenceLux()) : 1.0f));
         const TextureHandle t6[6] = {tex, nTex, gTex, aoTex, mrTex, eTex};
         for (int k = 0; k < 6; ++k) m.tex[k] = t6[k].id;
         m.pixel = mr->texFilter == MeshRenderer::TexFilter::Pixel ? 1 : 0;
@@ -2188,6 +2216,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const Vec3 d = eye - it.box.center;
         return std::fabs(d.x) <= it.box.extents.x && std::fabs(d.y) <= it.box.extents.y && std::fabs(d.z) <= it.box.extents.z;
     };
+    // Left out of the colour pass: what enclosesEye says, and a Decal's own cut mesh (the older renderers' way of drawing
+    // it; here the lit program projects the decal itself).
+    auto leftOut = [&](const visibility::Item& it) {
+        return enclosesEye(it) || (it.go && !it.batched && it.go->GetComponent<Decal>() != nullptr);
+    };
     // Whether an item may share an instanced draw: a static mesh (not deformed, not skinned), opaque, the Standard
     // material without per-slot pictures, and no ground contact shadow drawn after it.
     auto instanceable = [&](const visibility::Item& it, const MeshEntry** entry) -> bool {
@@ -2195,7 +2228,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const MeshRenderer* mr = it.mr;
         if (mr->shader == MeshRenderer::Shader::Custom || mr->color.a < 0.999f) return false;
         if (it.mesh->vertices.empty() || it.mesh->triangles.size() < 3) return false;
-        if (enclosesEye(it)) return false;
+        if (leftOut(it)) return false;
         if (it.go->GetComponent<Character>() != nullptr || it.go->GetComponent<SkinnedMesh>() != nullptr) return false;
         const MeshEntry* e = MeshFor(*it.mesh, false);
         if (!e) return false;
@@ -2212,8 +2245,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     m_drawn.assign(items.size(), 0);
     // A reflection probe's pictures leave out every object whose box holds the probe (a mirror ball the probe sits in would
     // otherwise fill all six pictures: this renderer draws both faces of every triangle).
-    if (m_bakingProbe)
-        for (std::size_t i = 0; i < items.size(); ++i) if (enclosesEye(items[i])) m_drawn[i] = 1;
+    for (std::size_t i = 0; i < items.size(); ++i) if (leftOut(items[i])) m_drawn[i] = 1;
     bool instanceSpace = true;   // false once the frame's transient instance space ran out
     for (std::size_t i = 0; i < items.size();) {
         // A run of consecutive items with one material (the draw order groups equal materials), each a static mesh: its

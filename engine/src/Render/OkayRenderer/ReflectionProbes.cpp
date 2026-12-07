@@ -27,7 +27,11 @@ namespace {
 const Vec3 kFaceDir[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
 const Vec3 kFaceUp[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
 constexpr float kCaptureFov = 95.0f;
-constexpr std::uint16_t kProbeCopyView = 40;   // after every view of a Draw without the post chain (0..21)
+// After every view a Draw uses: the cascades 0..3, the local tiles 4..67 (up to 8 x 8 with the light clusters), the colour
+// pass 68, the linear depth 69 and the passes from 70 (at most 22 post passes); before the occluder, present and read-back
+// views at the end (CheckCaps asks for 128). bgfx runs views in order, so a copy in an earlier view would read the face
+// before its colour pass drew it.
+constexpr std::uint16_t kProbeCopyView = 120;
 constexpr int kMaxBakesPerFrame = 4;
 }
 

@@ -182,7 +182,7 @@ unsafe {
 The entries are separated by new lines or commas. A target must be a function or method of the list's own module
 (OS2180: write a function that calls another module's, and list it), not generic, not a constructor or destructor,
 not a C function already, not one that throws or has a `ref` or slice result (OS2181); the types are checked as for any
-`export "C"` function (OS2041, shown at the entry). The engine ports `engine/math/vec3.okay`, `bounds.okay`,
+`export "C"` function (OS2041, shown at the entry). The engine ports `engine/math/vec3.okay` (in `vec3_c.okay`), `bounds.okay`,
 `noise.okay` and `engine/core/rng.okay`, `utf8.okay`, `base64.okay`, `checksum.okay` write their C interface this way.
 
 ```okayscript error=OS2181
@@ -723,6 +723,7 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `command_line_compare` | the port of the engine's command-line parser: a whole parser driven through one call (declarations and arguments in, a dump of every getter out), and its strtol/strtod readers alone; found a C++ bug (a NUL inside a number value) (design note 87) |
 | `countdown_compare` | the port of the engine's Countdown and Cooldown timers: lists of operations run on both, every answer and the saved fields compared as bits after each (design note 88) |
 | `css_color_compare` | the port of the engine's CSS colour reader: a 4-byte struct (`Rgba`) written through a `ref` parameter, left as it was on false; generated, damaged and random inputs and the declaration values and words of repository HTML (design note 86) |
+| `component_lists_compare` | the port of the engine's object ids and component lists (`component_lists.okay`): the rules GameObject now takes from `ComponentListLogic.hpp` run on plain data against the port, an `int[]` from C (pointer and length), a `Map` inside a handle; 18,000 random steps, every list compared (design note 93) |
 | `export_list` | an `export "C"` list (round E8): a method through a pointer and by value, slices read and written, `ref` parameters |
 | `grid_path_compare` | the port of the engine's 2D grid pathfinding (A*, line test, smoothing): slices of structs (`GridCell`) both ways; the export list in its own file (`grid_path_c.okay`) so a windows-x64 program can import the port (design note 80) |
 | `json_compare` | the port of the engine's JSON reader and writer: a recursive value (structs holding lists of themselves) dumped with every number's bits; the repository's JSON files as inputs; `to_chars`' shortest number text (design note 87) |
@@ -734,9 +735,10 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `perception_compare` | the port of the engine's sight and hearing check: structs with `bool` fields passed and returned by value; where the C library's `acosf` rounding decides, compared with a correctly rounded acos (design note 80) |
 | `save_text_compare` | the port of the engine's save-file text: a store of typed values behind a `uint64_t` handle, texts with any bytes (0 bytes included) both ways, the refusal message of a damaged file returned through a buffer (design note 90) |
 | `text_util_compare` | the port of the engine's text helpers, path checks and StringId hash: texts of any bytes in, texts and lists of texts out through a caller's buffer (each piece with a 4-byte length; asked again with more room when it is too small); the first compare that reads repository files (`ReadRepoFile`, `OKAY_INTEROP_ROOT`; design note 86) |
-| `strtod_prefix` | okay.text's ReadF64Prefix against the C library's strtod: the value's bits, the bytes used and ERANGE on decimal, hexadecimal, inf and nan texts (design note 91) |
+| `strtod_prefix` | okay.text's ReadF64Prefix against the C library's strtod: the value's bits, the bytes used and ERANGE on decimal, hexadecimal, inf and nan texts (design note 94) |
 | `shared_runtime` | two systems built with `--shared-runtime` and one `--emit runtime` object: blocks freed by the other system both ways, one heap count, a direct call through `import` |
 | `text_util_compare` | the port of the engine's text helpers, path checks and StringId hash: texts of any bytes in, texts and lists of texts out through a caller's buffer (each piece with a 4-byte length; asked again with more room when it is too small); the first compare that reads repository files (`ReadRepoFile`, `OKAY_INTEROP_ROOT`; design note 86) |
+| `transform_tree_compare` | the port of the engine's transform hierarchy (`transform_tree.okay`): the engine's own `Transform.cpp` compiled into the test, a tree behind a handle, `Vec3` and `Quat` by value, `ref` struct results; 100,000 random steps and two fixed edge cases compared bit for bit, with the C++'s cache counters (design note 92) |
 | `throw_through` | a C++ exception through OkayScript frames |
 | `tolerant_numbers_compare` | the port of the engine's tolerant float reader (nan and inf allowed), and okay.text's `ParseF32Status` against the C library's strtof on the halfway points between floats (design note 87) |
 | `two_modules` | two OkayScript objects in one program, each with its own state |

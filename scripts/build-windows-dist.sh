@@ -238,6 +238,7 @@ okayscript_bytecode
 okayscript_native
 okayscript_old_project
 okayscript_net
+okayscript_scene
 old_project
 own_readers
 own_wav
@@ -293,6 +294,13 @@ cp okayscript/engine/core/text_util.okay okayscript/engine/core/css_color.okay o
    okayscript/engine/core/import_settings.okay okayscript/engine/core/cxx_stream.okay okayscript/engine/core/data_asset.okay \
    okayscript/engine/core/json.okay okayscript/engine/core/tolerant_numbers.okay okayscript/engine/core/command_line.okay \
    okayscript/engine/core/countdown.okay "$OUT_DIR/examples/okayscript_core/engine/core/"
+# examples/okayscript_scene/transform_demo.okay imports the engine's OkayScript transform port (`import transform_tree`),
+# objects_demo.okay its object ids and component lists (`import component_lists`),
+# and the vector maths it uses (`import engine.math.vec3`, found as engine/math/vec3.okay beside the importing file),
+# docs/try_it/osscene-*.md.
+cp okayscript/engine/scene/transform_tree.okay okayscript/engine/scene/component_lists.okay "$OUT_DIR/examples/okayscript_scene/"
+mkdir -p "$OUT_DIR/examples/okayscript_scene/engine/math"
+cp okayscript/engine/math/vec3.okay "$OUT_DIR/examples/okayscript_scene/engine/math/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).
 cp assets/textures/grid.png "$OUT_DIR/examples/obj_texture_paths/"
 

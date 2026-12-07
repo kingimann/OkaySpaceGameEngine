@@ -1,4 +1,4 @@
-// okay.text's ReadF64Prefix (strtod_prefix.okay, design note 91) against the C library's strtod: the value (its bits; a
+// okay.text's ReadF64Prefix (strtod_prefix.okay, design note 94) against the C library's strtod: the value (its bits; a
 // NaN only as a NaN with its sign), how many bytes were used (strtod's end pointer), and errno ERANGE. Texts: white
 // space, signs, the words inf, infinity and nan (with and without a "(chars)" part) in any case and cut short, hex
 // numbers with and without points and binary exponents (long mantissas, halfway cases, the edges of the range,

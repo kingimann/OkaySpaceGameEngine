@@ -965,7 +965,7 @@ public function ParseF32(string_view s, ref float out) -> bool {
     return ParseF32Status(s, ref out) != 1
 }
 
-// C's strtod on the start of s (design note 91): white space first (space, \t, \n, \v, \f, \r), then the longest
+// C's strtod on the start of s (design note 94): white space first (space, \t, \n, \v, \f, \r), then the longest
 // number there, and the number of bytes it used (0 when there is none: out is then 0, as strtod gives, and `status` 0).
 // A number is a decimal one (as ParseF64Status, with an exponent only when digits follow the `e`), `inf` or `infinity`,
 // `nan` or `nan(` letters, digits and `_` `)`, or a hexadecimal one (`0x`, hex digits with an optional point, an

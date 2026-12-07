@@ -74,4 +74,24 @@ ported_demo okayscript_core config_demo engine/core okayscript/engine/core/json.
 ported_demo okayscript_core timers_demo engine/core okayscript/engine/core/countdown.okay
 ported_demo okayscript_core assets_demo engine/core okayscript/engine/core/save_text.okay \
   okayscript/engine/core/import_settings.okay okayscript/engine/core/cxx_stream.okay okayscript/engine/core/data_asset.okay
+# examples/okayscript_scene (docs/try_it/osscene-*.md): the demos import the engine's transform and component-list ports
+# and the vector maths they use, which the release copies beside it (scripts/build-windows-dist.sh); laid out the same way here.
+SC="$(cd "$EX/../okayscript_scene" && pwd)"
+mkdir -p "$W/scene"
+cp "$SC"/*.okay "$W/scene/"
+cp "$EX/../../okayscript/engine/scene/transform_tree.okay" "$EX/../../okayscript/engine/scene/component_lists.okay" "$W/scene/"
+mkdir -p "$W/scene/engine/math"
+cp "$EX/../../okayscript/engine/math/vec3.okay" "$W/scene/engine/math/"
+scene_pass=0
+for demo in transform_demo objects_demo; do
+  for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
+    # shellcheck disable=SC2086
+    if ! "$OK" build $flags "$W/scene/$demo.okay" -o "$W/scene/$demo" > "$W/err" 2>&1; then
+      echo "FAIL shipped example okayscript_scene/$demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
+    fi
+    if "$W/scene/$demo" | cmp -s - "$SC/$demo.out"; then pass=$((pass + 1)); scene_pass=$((scene_pass + 1)); else
+      echo "FAIL shipped example okayscript_scene/$demo ($flags): output differs from $demo.out"; fail=$((fail + 1)); fi
+  done
+done
+echo "shipped examples (examples/okayscript_scene): $scene_pass of 6 builds print their .out"
 [[ "$fail" == 0 ]]

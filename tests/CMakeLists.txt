@@ -960,6 +960,14 @@ add_executable(test_path_safety test_path_safety.cpp)
 target_include_directories(test_path_safety PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
 add_test(NAME path_safety COMMAND test_path_safety)
 
+add_executable(test_command_line_strict test_command_line_strict.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/CommandLine.cpp)
+target_include_directories(test_command_line_strict PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME command_line_strict COMMAND test_command_line_strict)
+
+add_executable(test_css_color test_css_color.cpp)
+target_include_directories(test_css_color PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME css_color COMMAND test_css_color)
+
 add_executable(test_net_relay test_net_relay.cpp)
 target_link_libraries(test_net_relay PRIVATE okay::engine)
 add_test(NAME net_relay COMMAND test_net_relay)
@@ -4758,7 +4766,7 @@ target_compile_definitions(bench_fbx_reader PRIVATE OKAY_SOURCE_DIR="${PROJECT_S
 
 # The editor's layout maths (editor/EditorLayoutMath.hpp, UI-library free): overlay anchoring, label placement and crowd fading, Inspector density, toolbar planning, maximize bookkeeping, view preferences.
 add_executable(test_editor_layout test_editor_layout.cpp)
-target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor)
+target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/okayui/include)   # okay/UI/OkayUITabFit.hpp: header only
 add_test(NAME editor_layout COMMAND test_editor_layout)
 # The Scene view's light and camera gizmos (editor/SceneGizmos.hpp, header only, no UI library): camera frustum and
 # orthographic box, the far-plane cap, spot cone radii, the sphere outline, handle placement, handle drags to clamped

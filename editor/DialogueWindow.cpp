@@ -52,7 +52,7 @@ constexpr int kKinds = 11;
 bool TextEdit(const char* label, std::string& s, const char* hint = nullptr, float width = 0.0f) {
     char buf[1024];
     std::snprintf(buf, sizeof(buf), "%s", s.c_str());
-    if (width > 0.0f) ImGui::SetNextItemWidth(width);
+    if (width > 0.0f) ImGui::SetNextItemWidth(UiPx(width));   // width at 100%, grown with the UI scale
     const bool ch = hint ? ImGui::InputTextWithHint(label, hint, buf, sizeof(buf)) : ImGui::InputText(label, buf, sizeof(buf));
     if (ch) s = buf;
     return ch;
@@ -483,7 +483,7 @@ bool ConditionEditor(EditorState& ed, DialogueCondition& c, const char* id) {
     ImGui::PushID(id);
     int kind = (int)c.kind;
     const char* kinds[] = {"Always", "Story variable", "Quest state", "Has item", "Flag"};
-    ImGui::SetNextItemWidth(118);
+    ImGui::SetNextItemWidth(UiPx(118));
     if (ImGui::Combo("##ck", &kind, kinds, 5)) { PushUndo(); c.kind = (DialogueCondition::Kind)kind; changed = true; }
     if (c.kind == DialogueCondition::Kind::StoryVar) {
         ImGui::SameLine();
@@ -492,7 +492,7 @@ bool ConditionEditor(EditorState& ed, DialogueCondition& c, const char* id) {
         ImGui::SameLine();
         const char* ops[] = {"==", "!=", "<", "<=", ">", ">="};
         int op = 0; for (int i = 0; i < 6; ++i) if (c.op == ops[i]) op = i;
-        ImGui::SetNextItemWidth(48);
+        ImGui::SetNextItemWidth(UiPx(48));
         if (ImGui::Combo("##co", &op, ops, 6)) { PushUndo(); c.op = ops[op]; changed = true; }
         ImGui::SameLine();
         if (TextEdit("##cv", c.value, "value", 70)) changed = true;
@@ -503,26 +503,26 @@ bool ConditionEditor(EditorState& ed, DialogueCondition& c, const char* id) {
         ImGui::SameLine();
         const char* ops[] = {"is", "is not"};
         int op = c.op == "!=" ? 1 : 0;
-        ImGui::SetNextItemWidth(58);
+        ImGui::SetNextItemWidth(UiPx(58));
         if (ImGui::Combo("##cqo", &op, ops, 2)) { PushUndo(); c.op = op ? "!=" : "=="; changed = true; }
         ImGui::SameLine();
         const char* states[] = {"inactive", "active", "completed", "failed"};
         int st = 0; for (int i = 0; i < 4; ++i) if (c.value == states[i]) st = i;
-        ImGui::SetNextItemWidth(82);
+        ImGui::SetNextItemWidth(UiPx(82));
         if (ImGui::Combo("##cqs", &st, states, 4)) { PushUndo(); c.value = states[st]; changed = true; }
         if (c.value.empty()) c.value = "inactive";
     } else if (c.kind == DialogueCondition::Kind::HasItem) {
         ImGui::SameLine();
         if (ItemCombo("##ci", c.name, 140)) { PushUndo(); changed = true; }
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(UiPx(70));
         if (ImGui::DragInt("x##cc", &c.count, 0.2f, 1, 9999)) { changed = true; }
         if (ImGui::IsItemActivated()) PushUndo();
     } else if (c.kind == DialogueCondition::Kind::Flag) {
         ImGui::SameLine();
         const char* ops[] = {"is set", "is not set"};
         int op = c.op == "!=" ? 1 : 0;
-        ImGui::SetNextItemWidth(90);
+        ImGui::SetNextItemWidth(UiPx(90));
         if (ImGui::Combo("##cfo", &op, ops, 2)) { PushUndo(); c.op = op ? "!=" : "=="; changed = true; }
         ImGui::SameLine();
         if (TextEdit("##cf", c.name, "flag", 120)) changed = true;
@@ -561,7 +561,7 @@ void DrawNodeInspector(EditorState& ed, DialogueNode& n) {
                     if (ImGui::Selectable(s.c_str(), s == n.speaker)) { PushUndo(); n.speaker = s; Changed(ed); }
                 ImGui::Separator();
                 static char newSpeaker[64] = "";
-                ImGui::SetNextItemWidth(160);
+                ImGui::SetNextItemWidth(UiPx(160));
                 if (ImGui::InputTextWithHint("##newspk", "new speaker", newSpeaker, sizeof(newSpeaker), ImGuiInputTextFlags_EnterReturnsTrue) && newSpeaker[0]) {
                     PushUndo(); u.graph.speakers.push_back(newSpeaker); n.speaker = newSpeaker; newSpeaker[0] = 0; Changed(ed);
                 }
@@ -803,15 +803,15 @@ void DrawTest(EditorState& ed) {
         for (auto it = u.host.vars.begin(); it != u.host.vars.end();) {
             ImGui::PushID(it->first.c_str());
             std::string v = it->second.AsString();
-            ImGui::Text("%s", it->first.c_str()); ImGui::SameLine(140);
+            ImGui::Text("%s", it->first.c_str()); ImGui::SameLine(UiPx(140));
             if (TextEdit("##v", v, nullptr, 110)) it->second = DialogueValueFromText(v);
             ImGui::SameLine();
             if (ImGui::SmallButton("x")) { it = u.host.vars.erase(it); ImGui::PopID(); continue; }
             ImGui::PopID();
             ++it;
         }
-        ImGui::SetNextItemWidth(130); ImGui::InputTextWithHint("##nv", "name", u.varName, sizeof(u.varName));
-        ImGui::SameLine(); ImGui::SetNextItemWidth(90); ImGui::InputTextWithHint("##nvv", "value", u.varValue, sizeof(u.varValue));
+        ImGui::SetNextItemWidth(UiPx(130)); ImGui::InputTextWithHint("##nv", "name", u.varName, sizeof(u.varName));
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90)); ImGui::InputTextWithHint("##nvv", "value", u.varValue, sizeof(u.varValue));
         ImGui::SameLine();
         if (ImGui::SmallButton("Set") && u.varName[0]) { u.host.vars[u.varName] = DialogueValueFromText(u.varValue); }
         ImGui::SeparatorText("Flags");
@@ -828,8 +828,8 @@ void DrawTest(EditorState& ed) {
             ImGui::PopID();
             ++it;
         }
-        ImGui::SetNextItemWidth(130); ImGui::InputTextWithHint("##ni", "item id", u.itemName, sizeof(u.itemName));
-        ImGui::SameLine(); ImGui::SetNextItemWidth(60); ImGui::DragInt("##nic", &u.itemCount, 0.2f, 1, 999);
+        ImGui::SetNextItemWidth(UiPx(130)); ImGui::InputTextWithHint("##ni", "item id", u.itemName, sizeof(u.itemName));
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(60)); ImGui::DragInt("##nic", &u.itemCount, 0.2f, 1, 999);
         ImGui::SameLine();
         if (ImGui::SmallButton("Give") && u.itemName[0]) u.host.items[u.itemName] += u.itemCount;
         ImGui::SeparatorText("Quests");
@@ -837,12 +837,12 @@ void DrawTest(EditorState& ed) {
             ImGui::PushID(q.first.c_str());
             const char* states[] = {"inactive", "active", "completed", "failed"};
             int st = 0; for (int i = 0; i < 4; ++i) if (q.second == states[i]) st = i;
-            ImGui::Text("%s", q.first.c_str()); ImGui::SameLine(140);
-            ImGui::SetNextItemWidth(110);
+            ImGui::Text("%s", q.first.c_str()); ImGui::SameLine(UiPx(140));
+            ImGui::SetNextItemWidth(UiPx(110));
             if (ImGui::Combo("##qs", &st, states, 4)) q.second = states[st];
             ImGui::PopID();
         }
-        ImGui::SetNextItemWidth(130); ImGui::InputTextWithHint("##nq", "quest id", u.questName, sizeof(u.questName));
+        ImGui::SetNextItemWidth(UiPx(130)); ImGui::InputTextWithHint("##nq", "quest id", u.questName, sizeof(u.questName));
         ImGui::SameLine();
         if (ImGui::SmallButton("Add") && u.questName[0]) u.host.quests[u.questName] = "inactive";
         ImGui::SeparatorText("What happened");
@@ -1340,7 +1340,7 @@ void DrawDialogueTab(EditorState& ed) {
     if (ImGui::Button("Save As...")) SaveGraphFile(ed, true);
     ImGui::SameLine();
     ScanFiles(ed);
-    ImGui::SetNextItemWidth(220);
+    ImGui::SetNextItemWidth(UiPx(220));
     if (ImGui::BeginCombo("##dlgfiles", u.path.empty() ? (u.graph.name.empty() ? "(unsaved graph)" : u.graph.name.c_str()) : fs::path(u.path).filename().string().c_str())) {
         if (u.dialogFiles.empty()) ImGui::TextDisabled("No .okaydialog files in the project yet.");
         for (const auto& f : u.dialogFiles)
@@ -1351,7 +1351,7 @@ void DrawDialogueTab(EditorState& ed) {
     ImGui::SameLine();
     ImGui::TextDisabled("|");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(140);
+    ImGui::SetNextItemWidth(UiPx(140));
     ImGui::InputTextWithHint("##dlgfind", "find", u.find, sizeof(u.find));
     ImGui::SameLine();
     int errs = 0, warns = 0;
@@ -1433,7 +1433,7 @@ bool QuestDefEditor(EditorState& ed, QuestDef& q, const std::vector<std::string>
     ImGui::SeparatorText("Prerequisites");
     for (std::size_t i = 0; i < q.prerequisites.size(); ++i) {
         ImGui::PushID((int)i);
-        ImGui::SetNextItemWidth(-40.0f);
+        ImGui::SetNextItemWidth(UiEdgeLess(40.0f));
         if (ImGui::BeginCombo("##pre", q.prerequisites[i].c_str())) {
             for (const auto& id : ids) if (id != q.id && ImGui::Selectable(id.c_str(), id == q.prerequisites[i])) { before(); q.prerequisites[i] = id; changed = true; }
             ImGui::EndCombo();
@@ -1458,7 +1458,7 @@ bool QuestDefEditor(EditorState& ed, QuestDef& q, const std::vector<std::string>
         ImGui::Text("%d.", (int)i + 1);
         ImGui::SameLine();
         int kind = (int)ob.kind;
-        ImGui::SetNextItemWidth(100);
+        ImGui::SetNextItemWidth(UiPx(100));
         if (ImGui::Combo("##ok", &kind, kinds, 5)) { before(); ob.kind = (QuestObjective::Kind)kind; changed = true; }
         ImGui::SameLine();
         if (TextEdit("##od", ob.description, "description", -1.0f)) changed = true;
@@ -1473,7 +1473,7 @@ bool QuestDefEditor(EditorState& ed, QuestDef& q, const std::vector<std::string>
             case QuestObjective::Kind::Collect:
                 if (ItemCombo("Item##oi", ob.target, 150)) { before(); changed = true; }
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(70);
+                ImGui::SetNextItemWidth(UiPx(70));
                 if (ImGui::DragInt("x##oc", &ob.count, 0.2f, 1, 99999)) changed = true;
                 act();
                 Tip("Counted from the player's inventory while the quest is active.");
@@ -1482,7 +1482,7 @@ bool QuestDefEditor(EditorState& ed, QuestDef& q, const std::vector<std::string>
                 if (TextEdit("Tag##okt", ob.target, "tag (or name) of what dies", 150)) changed = true;
                 act();
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(70);
+                ImGui::SetNextItemWidth(UiPx(70));
                 if (ImGui::DragInt("x##okc", &ob.count, 0.2f, 1, 99999)) changed = true;
                 act();
                 Tip("Counts Health Stats that die with this tag.");
@@ -1490,11 +1490,11 @@ bool QuestDefEditor(EditorState& ed, QuestDef& q, const std::vector<std::string>
             case QuestObjective::Kind::Reach: {
                 std::vector<std::string> zones;
                 for (const auto& up : ed.scene().Objects()) if (up) if (auto* qt = up->GetComponent<QuestTrigger>()) zones.push_back(qt->ZoneName());
-                ImGui::SetNextItemWidth(150);
+                ImGui::SetNextItemWidth(UiPx(150));
                 if (ImGui::BeginCombo("Zone##oz", ob.target.empty() ? "(zone)" : ob.target.c_str())) {
                     for (const auto& z : zones) if (ImGui::Selectable(z.c_str(), z == ob.target)) { before(); ob.target = z; changed = true; }
                     static char zbuf[64] = "";
-                    ImGui::SetNextItemWidth(140);
+                    ImGui::SetNextItemWidth(UiPx(140));
                     if (ImGui::InputTextWithHint("##zn", "type a zone name", zbuf, sizeof(zbuf), ImGuiInputTextFlags_EnterReturnsTrue) && zbuf[0]) { before(); ob.target = zbuf; zbuf[0] = 0; changed = true; }
                     ImGui::EndCombo();
                 }
@@ -1518,7 +1518,7 @@ bool QuestDefEditor(EditorState& ed, QuestDef& q, const std::vector<std::string>
         ImGui::PushID(200 + (int)i);
         if (ItemCombo("##ri", q.reward.items[i].first, 150)) { before(); changed = true; }
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(UiPx(70));
         if (ImGui::DragInt("x##rc", &q.reward.items[i].second, 0.2f, 1, 99999)) changed = true;
         act();
         ImGui::SameLine();
@@ -1607,7 +1607,7 @@ void DrawQuestsTab(EditorState& ed) {
     ImGui::SameLine();
     if (ImGui::Button("Save As...")) SaveQuestFile(ed, true);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(240);
+    ImGui::SetNextItemWidth(UiPx(240));
     if (ImGui::BeginCombo("##qfiles", u.questPath.empty() ? "(unsaved quest file)" : fs::path(u.questPath).filename().string().c_str())) {
         if (u.questFiles.empty()) ImGui::TextDisabled("No .okayquest files in the project yet.");
         for (const auto& f : u.questFiles)
@@ -1653,7 +1653,7 @@ void DrawQuestsTab(EditorState& ed) {
         if (ImGui::Selectable(label.c_str(), (int)i == u.questSel)) u.questSel = (int)i;
         ImGui::PopID();
     }
-    if (u.quests.empty()) ImGui::TextDisabled("No quests. Add one.");
+    if (u.quests.empty()) EmptyState("No quests yet", "Add one with + Quest above.", nullptr, EmptyState_None);
     ImGui::Separator();
     ImGui::TextDisabled("Problems");
     for (const auto& is : u.questIssues) {
@@ -1808,10 +1808,10 @@ void DialogueRunnerInspector(EditorState& ed, DialogueRunner& dr) {
     if (ImGui::IsItemActivated()) ed.PushUndo();
     if (dr.startMode == 0) {
         char k[2] = {dr.interactKey, 0};
-        ImGui::SetNextItemWidth(60);
+        ImGui::SetNextItemWidth(UiPx(60));
         if (ImGui::InputText("Key##drk", k, sizeof(k))) { ed.PushUndo(); dr.interactKey = k[0]; ed.dirty = true; }
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(120);
+        ImGui::SetNextItemWidth(UiPx(120));
         if (ImGui::DragFloat("Range##drr", &dr.interactRange, 0.05f, 0.1f, 50.0f, "%.1f m")) ed.dirty = true;
         if (ImGui::IsItemActivated()) ed.PushUndo();
         if (TextEdit("Prompt##drp", dr.promptText, "(empty = \"E to talk\")")) ed.dirty = true;
@@ -1840,11 +1840,11 @@ void DialogueRunnerInspector(EditorState& ed, DialogueRunner& dr) {
         int remove = -1;
         for (std::size_t i = 0; i < dr.cameraShots.size(); ++i) {
             ImGui::PushID((int)i);
-            ImGui::SetNextItemWidth(70);
+            ImGui::SetNextItemWidth(UiPx(70));
             if (ImGui::DragInt("##node", &dr.cameraShots[i].node, 0.2f, 0, 9999, "#%d")) ed.dirty = true;
             if (ImGui::IsItemActivated()) ed.PushUndo();
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(160);
+            ImGui::SetNextItemWidth(UiPx(160));
             if (TextEdit("##cam", dr.cameraShots[i].camera, "Virtual camera name")) ed.dirty = true;
             if (ImGui::IsItemActivated()) ed.PushUndo();
             ImGui::SameLine();
@@ -1901,7 +1901,7 @@ void QuestLogInspector(EditorState& ed, QuestLog& ql) {
     ImGui::SameLine();
     {
         char k[2] = {ql.journalKey, 0};
-        ImGui::SetNextItemWidth(50);
+        ImGui::SetNextItemWidth(UiPx(50));
         if (ImGui::InputText("key##qlk", k, sizeof(k))) { ed.PushUndo(); ql.journalKey = k[0]; ed.dirty = true; }
     }
     if (ImGui::Checkbox("Built-in overlays##qlui", &ql.drawUI)) { ed.PushUndo(); ed.dirty = true; }
@@ -1937,7 +1937,7 @@ void QuestLogInspector(EditorState& ed, QuestLog& ql) {
             const QuestStatus st = ql.Status(q->id);
             const ImVec4 c = st == QuestStatus::Active ? ImVec4(0.5f, 0.85f, 0.55f, 1) : st == QuestStatus::Completed ? ImVec4(0.6f, 0.7f, 1.0f, 1) : st == QuestStatus::Failed ? ImVec4(0.95f, 0.45f, 0.4f, 1) : ImVec4(0.6f, 0.6f, 0.65f, 1);
             ImGui::TextColored(c, "%s", QuestStatusName(st));
-            ImGui::SameLine(90);
+            ImGui::SameLine(UiPx(90));
             ImGui::Text("%s", q->id.c_str());
             if (ed.isPlaying()) {
                 ImGui::SameLine();
@@ -1973,7 +1973,7 @@ void QuestTriggerInspector(EditorState& ed, QuestTrigger& qt) {
     Tip("Optional: an objective of this quest completes directly, whatever its kind.");
     if (!qt.questId.empty()) {
         int shown = qt.objective + 1;
-        ImGui::SetNextItemWidth(80);
+        ImGui::SetNextItemWidth(UiPx(80));
         if (ImGui::DragInt("objective##qtob", &shown, 0.2f, 0, 99)) { qt.objective = shown - 1; ed.dirty = true; }
         if (ImGui::IsItemActivated()) ed.PushUndo();
     }
@@ -1984,17 +1984,17 @@ void StoryStateInspector(EditorState& ed, StoryState& st) {
     ImGui::TextDisabled("The story's global variables and flags (dialogues, quests and scripts share them).");
     const bool playing = ed.isPlaying();
     if (playing) ImGui::TextDisabled("Live values (read-only while playing).");
-    if (st.vars.empty()) ImGui::TextDisabled("No variables yet.");
+    if (st.vars.empty()) EmptyState("No variables yet", playing ? nullptr : "Add one below; dialogues, quests and scripts can then read and set it.", nullptr, EmptyState_None);
     for (auto it = st.vars.begin(); it != st.vars.end();) {
         ImGui::PushID(it->first.c_str());
         const char* type = it->second.IsBool() ? "bool" : it->second.IsString() ? "text" : "number";
         if (playing) {
-            ImGui::Text("%s", it->first.c_str()); ImGui::SameLine(150);
+            ImGui::Text("%s", it->first.c_str()); ImGui::SameLine(UiPx(150));
             ImGui::TextDisabled("%s", it->second.AsString().c_str()); ImGui::SameLine();
             ImGui::TextDisabled("(%s)", type);
             ++it;
         } else {
-            ImGui::Text("%s", it->first.c_str()); ImGui::SameLine(150);
+            ImGui::Text("%s", it->first.c_str()); ImGui::SameLine(UiPx(150));
             std::string v = it->second.AsString();
             if (TextEdit("##v", v, nullptr, 120)) { it->second = DialogueValueFromText(v); ed.dirty = true; }
             if (ImGui::IsItemActivated()) ed.PushUndo();
@@ -2006,8 +2006,8 @@ void StoryStateInspector(EditorState& ed, StoryState& st) {
     }
     if (!playing) {
         static char name[64] = "", value[64] = "";
-        ImGui::SetNextItemWidth(130); ImGui::InputTextWithHint("##ssn", "name", name, sizeof(name));
-        ImGui::SameLine(); ImGui::SetNextItemWidth(100); ImGui::InputTextWithHint("##ssv", "value", value, sizeof(value));
+        ImGui::SetNextItemWidth(UiPx(130)); ImGui::InputTextWithHint("##ssn", "name", name, sizeof(name));
+        ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(100)); ImGui::InputTextWithHint("##ssv", "value", value, sizeof(value));
         ImGui::SameLine();
         if (ImGui::SmallButton("Add##ssa") && name[0]) { ed.PushUndo(); st.Set(name, DialogueValueFromText(value)); name[0] = 0; value[0] = 0; ed.dirty = true; }
     }
@@ -2017,7 +2017,7 @@ void StoryStateInspector(EditorState& ed, StoryState& st) {
     ImGui::TextWrapped("%s", flags.empty() ? "(none)" : flags.c_str());
     if (!playing) {
         static char flag[64] = "";
-        ImGui::SetNextItemWidth(130); ImGui::InputTextWithHint("##ssf", "flag", flag, sizeof(flag));
+        ImGui::SetNextItemWidth(UiPx(130)); ImGui::InputTextWithHint("##ssf", "flag", flag, sizeof(flag));
         ImGui::SameLine();
         if (ImGui::SmallButton("Set##ssfs") && flag[0]) { ed.PushUndo(); st.SetFlag(flag, true); ed.dirty = true; }
         ImGui::SameLine();

@@ -180,7 +180,7 @@ Back to the [code index](../code_index.md). 21 headers, 199 names.
 - `PolyFace` struct, line 26
 - `PolyFromMeshOptions` struct, line 35
 - `PolyMesh` class, line 41
-- `IsOkayMeshPath` function, line 110: True for paths ending in ".okaymesh" (any case).
+- `IsOkayMeshPath` function, line 112: True for paths ending in ".okaymesh" (any case).
 
 ## `engine/include/okay/Modeling/PolyOps.hpp`
 

@@ -39,9 +39,16 @@ on:
 
 # A new push cancels the older run of the same PR, or the older run of main, so stale runs don't hold the runners
 # (2026-11-23: seven old runs of main, about 110 jobs, were queued in front of every PR). The nightly run has its own group.
+# A full run started by hand on a branch (not main) takes about 20 runners, the whole pool, so test builds and other checks
+# waited 20-45 minutes behind them (2026-12-07: 7 such runs in 6 hours). They now share ONE group: one runs at a time and
+# the next waits without holding a runner. GitHub keeps only one waiting run per group, so starting another replaces the
+# waiting one (the running one is never cancelled). pr_check_only runs and main keep their own groups.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.pr_check_only)
+        && 'ci-branch-full-suite'
+        || format('ci-{0}-{1}', github.event_name, github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.pr_check_only) }}
 
 # Job time limits: the shared runners are often queued and slow (apt downloads alone took 5-10 minutes on busy days), so
 # the short limits (15/20/30 minutes) were cancelling healthy jobs (PR #969: 'Anti-cheat tests with libsodium' hit 15 minutes).
@@ -732,13 +739,14 @@ jobs:
             -DCMAKE_FIND_ROOT_PATH="/usr/x86_64-w64-mingw32" \
             -DOKAY_SODIUM_PREFIX="$OKAY_SODIUM_MINGW_PREFIX"
           cmake --build build-win-tests -j --target test_vs_acceptance test_vs_debug test_game_fiber \
-            test_polymesh test_mesh_asset test_poly_ops test_okay_renderer test_okay_renderer_gl
+            test_polymesh test_mesh_asset test_poly_ops test_okay_renderer test_okay_renderer_gl \
+            test_project_context_model
           mkdir -p win-tests
           cp build-win-tests/tests/test_vs_acceptance.exe build-win-tests/tests/test_vs_debug.exe \
              build-win-tests/tests/test_game_fiber.exe build-win-tests/tests/test_polymesh.exe \
              build-win-tests/tests/test_mesh_asset.exe build-win-tests/tests/test_poly_ops.exe \
              build-win-tests/tests/test_okay_renderer.exe build-win-tests/tests/test_okay_renderer_gl.exe \
-             win-tests/
+             build-win-tests/tests/test_project_context_model.exe win-tests/
 
       # How well the compiler cache worked and which files took longest (read these to find what slows the job).
       - name: Compiler cache and build time report
@@ -787,11 +795,11 @@ jobs:
           name: windows-ci-build
           path: winbuild
 
-      - name: Run the visual-scripting and mesh file tests
+      - name: Run the visual-scripting, mesh file and Project panel path tests
         shell: pwsh
         run: |
           $failed = @()
-          foreach ($t in "test_vs_acceptance", "test_vs_debug", "test_game_fiber", "test_polymesh", "test_mesh_asset", "test_poly_ops") {
+          foreach ($t in "test_vs_acceptance", "test_vs_debug", "test_game_fiber", "test_polymesh", "test_mesh_asset", "test_poly_ops", "test_project_context_model") {
             Write-Host "== $t"
             & "winbuild/win-tests/$t.exe"
             if ($LASTEXITCODE -ne 0) { $failed += $t }

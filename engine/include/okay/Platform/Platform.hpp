@@ -431,6 +431,10 @@ public:
     /// One line to the application log (stderr / debug console), "INFO: " prefixed.
     virtual void Log(const std::string& line);
 
+    /// The longest gap between two clicks that still makes a double click, in seconds, as the user set it for the system
+    /// (Windows: GetDoubleClickTime, 500 ms unless changed in the Mouse settings). 0.5 where the system has no such setting.
+    virtual double DoubleClickSeconds() { return 0.5; }
+
     // Clipboard (UTF-8 text).
     virtual bool SetClipboardText(const std::string& text) = 0;
     virtual std::string GetClipboardText() = 0;

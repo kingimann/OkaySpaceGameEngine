@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 87 headers, 572 names.
+Back to the [code index](../code_index.md). 87 headers, 585 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -61,13 +61,17 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 
 ## `engine/include/okay/Core/Base64.hpp`
 
-- `Alphabet` enum, line 24
-- `Chars` function, line 27: The 64 characters of an alphabet, in value order.
-- `Value` function, line 33: The value 0..63 of 'c' in the alphabet, or -1 when it is not one of its characters.
-- `Encode` function, line 43: Encode 'n' bytes. With 'pad' the text is padded with '=' to a multiple of 4 characters.
-- `DecodeLenient` function, line 69: Decode, skipping every character that is not in the alphabet; the bytes are APPENDED to 'out'. Whole groups of four
-- `DecodePadded` function, line 109: Strict decode of padded text (see the top of this file). 'out' is replaced. False on any broken rule.
-- `DecodeUnpadded` function, line 138: Strict decode of unpadded text (see the top of this file). 'out' is replaced. False on any broken rule.
+- `Alphabet` enum, line 43
+- `Chars` function, line 46: The 64 characters of an alphabet, in value order.
+- `Value` function, line 52: The value 0..63 of 'c' in the alphabet, or -1 when it is not one of its characters.
+- `EncodeCpp` function, line 63: The C++ encoder: the fallback while the OkayScript version (okayscript/engine/core/base64.okay) is being verified,
+- `DecodeLenientCpp` function, line 87: The C++ lenient decoder (fallback and reference, as EncodeCpp): skips every character that is not in the alphabet;
+- `DecodePaddedCpp` function, line 124: The C++ strict decoder of padded text (fallback and reference, as EncodeCpp). 'out' is replaced. False on any broken rule.
+- `DecodeUnpaddedCpp` function, line 150: The C++ strict decoder of unpadded text (fallback and reference, as EncodeCpp). 'out' is replaced. False on any broken rule.
+- `Encode` function, line 170: Encode 'n' bytes. With 'pad' the text is padded with '=' to a multiple of 4 characters.
+- `DecodeLenient` function, line 187: Decode, skipping every character that is not in the alphabet; the bytes are APPENDED to 'out'. Whole groups of four
+- `DecodePadded` function, line 195: Strict decode of padded text (see the top of this file). 'out' is replaced. False on any broken rule.
+- `DecodeUnpadded` function, line 211: Strict decode of unpadded text (see the top of this file). 'out' is replaced. False on any broken rule.
 
 ## `engine/include/okay/Core/Brotli.hpp`
 
@@ -182,7 +186,7 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 
 - `Rgba` struct, line 20
 - `Named` struct, line 22
-- `Parse` function, line 106: A colour value; false (and 'out' unchanged) when 'text' is not one.
+- `Parse` function, line 107: A colour value; false (and 'out' unchanged) when 'text' is not one.
 
 ## `engine/include/okay/Core/Cvar.hpp`
 
@@ -344,6 +348,7 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 - `ModelImportSettings` struct, line 62: Model import settings.
 - `AudioImportSettings` struct, line 71: Audio import settings.
 - `ImportSettings` class, line 80: All import settings of one asset. Only the block that matches 'kind' is stored; types
+- `ParseMetaBlock` function, line 130: The 'importer <kind> [version]' block of a '.okaymeta' text for the kind named 'kindName' (lower case): its version
 
 ## `engine/include/okay/Core/ImportSidecar.hpp`
 
@@ -609,8 +614,10 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 - `FacadeGuard` class, line 164: Holds the facade lock for the scope.
 - `IsReservedDeviceName` function, line 174: True for names a Windows file system treats as devices (CON, PRN, AUX, NUL, COM1-9,
 - `ReadFileCapped` function, line 177: Read a whole file, refusing one bigger than 'maxBytes' (error says why).
-- `SaveFile` class, line 211: A single save file — a typed key/value store you can write to disk and read
-- `Save` class, line 301: Easy-Save-style global facade: name a file once and Save/Load keys into it.
+- `SaveText` function, line 199: The text SaveFile::Save writes for these keys (format 'okaysave 3'): the header, one 'key=type:payload' line per key
+- `ParseSaveText` function, line 204: Read a save file's text into 'out' (what SaveFile::Load does with the file's bytes, before any backup): true for a
+- `SaveFile` class, line 220: A single save file — a typed key/value store you can write to disk and read
+- `Save` class, line 310: Easy-Save-style global facade: name a file once and Save/Load keys into it.
 
 ## `engine/include/okay/Core/SaveFramework.hpp`
 
@@ -817,22 +824,28 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 
 ## `engine/include/okay/Core/Utf8.hpp`
 
-- `Next` function, line 24: The code point at 'p', advancing 'p' past it (never past 'end'). Overlong forms,
-- `Length` function, line 58: Code points in 's'.
-- `Offset` function, line 65: Byte offset where code point 'n' starts (s.size() when 's' is shorter).
-- `Append` function, line 74: Append 'cp' encoded as UTF-8. Values that are not a Unicode scalar (above U+10FFFF
-- `IsAscii` function, line 87: True when every byte of 's' is ASCII.
-- `NextChecked` function, line 96: The code point at 'p' like Next, and whether the bytes were well formed. A genuine U+FFFD
-- `IsValid` function, line 106: True when every byte of 's' belongs to a well-formed sequence: no stray continuation byte, no
-- `Sanitize` function, line 122: 's' with every malformed sequence replaced by one U+FFFD per Next's reading (a well-formed
-- `Prev` function, line 138: Step back over one code point and return it (a text field's cursor left, its backspace).
-- `Substr` function, line 151: The first 'count' code points of 's' after skipping 'start' of them (clamped to the string).
-- `Truncate` function, line 159: At most 'maxCodePoints' code points of 's'.
-- `TruncateBytes` function, line 163: The longest prefix of 's' that is at most 'maxBytes' long and does not cut a character in
-- `CellWidth` function, line 180: How many cells of a fixed-width grid 'cp' takes: 0 for a combining mark or an invisible format character (it sits on
-- `ToUtf16` function, line 195: The text as UTF-16. A malformed sequence becomes U+FFFD.
-- `FromUtf16` function, line 215: UTF-16 to UTF-8. A surrogate that has no partner becomes U+FFFD.
-- `ToUtf32` function, line 231: The text as UTF-32 (one element per code point). A malformed sequence becomes U+FFFD.
-- `FromUtf32` function, line 241: UTF-32 to UTF-8. A value that is not a Unicode scalar becomes U+FFFD.
-- `ToWide` function, line 250: The platform's wide string (std::wstring): UTF-16 where wchar_t is 16 bits (Windows API calls
-- `FromWide` function, line 259
+- `Next` function, line 41: The code point at 'p', advancing 'p' past it (never past 'end'). Overlong forms,
+- `Length` function, line 75: Code points in 's'.
+- `Offset` function, line 82: Byte offset where code point 'n' starts (s.size() when 's' is shorter).
+- `Append` function, line 91: Append 'cp' encoded as UTF-8. Values that are not a Unicode scalar (above U+10FFFF
+- `IsAscii` function, line 104: True when every byte of 's' is ASCII.
+- `NextChecked` function, line 113: The code point at 'p' like Next, and whether the bytes were well formed. A genuine U+FFFD
+- `IsValid` function, line 123: True when every byte of 's' belongs to a well-formed sequence: no stray continuation byte, no
+- `SanitizeCpp` function, line 137: The C++ Sanitize (fallback and reference; see Sanitize below).
+- `Prev` function, line 153: Step back over one code point and return it (a text field's cursor left, its backspace).
+- `SubstrCpp` function, line 166: The C++ Substr (fallback and reference; see Substr below).
+- `TruncateBytesCpp` function, line 174: The C++ TruncateBytes (fallback and reference; see TruncateBytes below).
+- `CellWidth` function, line 191: How many cells of a fixed-width grid 'cp' takes: 0 for a combining mark or an invisible format character (it sits on
+- `ToUtf16Cpp` function, line 206: The C++ ToUtf16 (fallback and reference; see ToUtf16 below).
+- `FromUtf16Cpp` function, line 225: The C++ FromUtf16 (fallback and reference; see FromUtf16 below).
+- `ToUtf32Cpp` function, line 241: The C++ ToUtf32 (fallback and reference; see ToUtf32 below).
+- `FromUtf32` function, line 251: UTF-32 to UTF-8. A value that is not a Unicode scalar becomes U+FFFD.
+- `Sanitize` function, line 269: 's' with every malformed sequence replaced by one U+FFFD per Next's reading (a well-formed
+- `Substr` function, line 280: The first 'count' code points of 's' after skipping 'start' of them (clamped to the string).
+- `Truncate` function, line 291: At most 'maxCodePoints' code points of 's'.
+- `TruncateBytes` function, line 295: The longest prefix of 's' that is at most 'maxBytes' long and does not cut a character in
+- `ToUtf16` function, line 305: The text as UTF-16. A malformed sequence becomes U+FFFD.
+- `FromUtf16` function, line 317: UTF-16 to UTF-8. A surrogate that has no partner becomes U+FFFD.
+- `ToUtf32` function, line 328: The text as UTF-32 (one element per code point). A malformed sequence becomes U+FFFD.
+- `ToWide` function, line 340: The platform's wide string (std::wstring): UTF-16 where wchar_t is 16 bits (Windows API calls
+- `FromWide` function, line 349

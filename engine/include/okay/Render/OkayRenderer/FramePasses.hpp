@@ -91,18 +91,18 @@ public:
     /// linear light (HDR chain).
     void Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, bool linearOut,
               const ScreenQuad& quad);
-    /// The sky in every direction, as an octahedral map (sky.okayshader's OCTA variant, Pbr.hpp OctDecode) in linear light,
-    /// into `view` (its target and rectangle set by the caller): the environment image-based light reads it
+    /// The sky in every direction through cube face `face` (0..5, sky.okayshader's CUBE variant, Pbr.hpp CubePoint) in
+    /// linear light, into `view` (its target and rectangle set by the caller): the environment image-based light reads it
     /// (EnvironmentLight). Always the Procedural sky's maths; `zenith`, `horizon`, `ground` are its gradient, `sunOn` its
     /// disc and halo, `clouds` its cloud layer. `rowsFromTop`: the device's texture rows start at the top. False when the
-    /// OCTA program could not be built.
+    /// CUBE program could not be built.
     bool DrawDirections(std::uint16_t view, const Scene& scene, const Vec3& zenith, const Vec3& horizon, const Vec3& ground,
-                        bool sunOn, bool clouds, bool rowsFromTop, const ScreenQuad& quad);
+                        bool sunOn, bool clouds, int face, bool rowsFromTop, const ScreenQuad& quad);
     const std::string& Error() const { return m_prog.Error(); }
 private:
     void SetSkyUniforms(PassProgram& p, const Scene& scene, const Vec3& eye, int w, int h);
     PassProgram m_prog;
-    PassProgram m_octProg;   // the OCTA variant (built with Init; invalid when it could not be)
+    PassProgram m_cubeProg;   // the CUBE variant (built with Init; invalid when it could not be)
     bool m_clockSet = false;
     double m_clock0 = 0.0;
     float m_time = 0.0f;

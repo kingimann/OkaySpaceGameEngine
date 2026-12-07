@@ -1,0 +1,8 @@
+generated texts: 100000 compared, 0 differ
+damaged texts: 100000 compared, 0 differ
+random bytes: 100000 compared, 0 differ
+strtof: decimals: 100000 compared, 0 differ
+strtof: halfway points: 100000 compared, 0 differ
+strtof: halfway points: 54 where the C library's strtof is wrong, checked against strtod instead
+strtof: floats written out: 99625 compared, 0 differ
+identical

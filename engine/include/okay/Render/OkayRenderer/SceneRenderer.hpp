@@ -26,6 +26,9 @@
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
+#include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Render/OkayRenderer/ScreenEffects.hpp"
+#include "okay/Render/OkayRenderer/VolumetricFog.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
@@ -51,19 +54,27 @@ class SkinnedMesh;
 struct LightSample;
 struct ShadowPlan;
 
+namespace visibility { struct Item; }
+
 namespace okr {
 
 class ShaderLibrary;
 class ShaderCache;
 
 /// Every program the scene path builds, compiled into `cache` for each of `targets` (the exporter's step: the game ships
-/// the cache folder and its player never compiles them; SetRuntimeShaderCache): lit and shadow with their SKINNED and
-/// INSTANCED variants, sky, particles, linear depth and contact shadows (and their SKINNED variants), every post pass, the
-/// present copy, and the lit program with each custom surface file in `customShaders` (and its SKINNED variant). Targets
-/// this machine cannot compile (Direct3D off Windows) are named in `skipped`. Returns the programs now in the cache.
+/// the cache folder and its player never compiles them; SetRuntimeShaderCache): every engine program of assets/shaders/okr
+/// with the variants the renderer makes (lit and shadow SKINNED / INSTANCED; linear depth, contact shadows, motion SKINNED;
+/// gtao and motion per MODE; the compute passes volfog and cull per MODE / RESET), every post pass, the present copy,
+/// lit with the engine surfaces (terrain, water) and with each custom surface file in `customShaders` (and their SKINNED
+/// variants). Targets this machine cannot compile (Direct3D off Windows) are named in `skipped`. Returns the programs
+/// now in the cache.
 int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>& targets,
                             const std::vector<std::string>& customShaders, std::vector<std::string>* errors = nullptr,
                             std::vector<std::string>* skipped = nullptr);
+
+/// The engine program and surface names PrecompileScenePrograms covers (a test checks every file of assets/shaders/okr is
+/// among them).
+std::vector<std::string> ScenePrecompileNames();
 
 /// One of the scene's programs ("lit", "shadow") built for `target` from the engine programs (EngineShaders.hpp).
 ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target,
@@ -139,6 +150,21 @@ public:
         std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour and shadow)
         std::uint32_t instances = 0;       ///< copies drawn by those
         std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
+        bool environment = false;          ///< the environment cube lit the frame (image-based light)
+        bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
+        bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
+        std::uint32_t reflectionProbes = 0;    ///< ReflectionProbe cubes ready this frame
+        std::uint32_t reflectionProbeBakes = 0;   ///< of them drawn again before this frame
+        std::uint32_t lightProbeBakes = 0;     ///< light probes drawn on the GPU before this frame (LightProbeGrid::realtime)
+        bool aoInLit = false;                  ///< lit applied the horizon AO to the ambient light (not multiplied onto the frame)
+        std::uint32_t streamedTextures = 0;    ///< pictures resident from a level below their top (TextureStreamer)
+        std::uint32_t compressedTextures = 0;  ///< pictures block-compressed on the device (DDS)
+        std::uint32_t textureRemakes = 0;      ///< pictures made (again) this frame at a new base level
+        bool taa = false;                      ///< temporal anti-aliasing resolved this frame
+        bool ssr = false;                      ///< screen-space reflections drawn this frame
+        std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
+        bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
+        bool aoHorizon = false;                ///< the ambient occlusion was the horizon-based one this frame
         std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
         std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
         std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
@@ -154,9 +180,6 @@ public:
         std::uint32_t animatedMeshes = 0;        ///< meshes refilled as animated this frame (changing in place every frame)
         bool clustered = false;                  ///< lit read this frame's lights from the light clusters (ClusteredLighting)
         std::uint32_t lightsDropped = 0;         ///< lights past the limit (16 without clusters, kMaxClusterLights with)
-        bool environment = false;          ///< the environment atlas lit the frame (image-based light)
-        bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
-        bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
         // ---- ray tracing (RayTracing() below) ----
         bool rayTraced = false;                  ///< this frame's sun shadow, occlusion and reflections came from rays
         std::uint32_t rtInstances = 0;           ///< objects in the frame's ray-traced scene
@@ -173,6 +196,14 @@ public:
         std::uint32_t rtSeeThrough = 0;          ///< see-through items traced for their sun shadow
         std::uint32_t rtPictures = 0;            ///< base-colour pictures in the reflection atlas
     };
+    /// The environment atlas's bakes so far (a still scene bakes once).
+    std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
+    /// The light-probe grid's uploads so far (an unchanged grid is uploaded once).
+    std::uint32_t ProbeUploads() const { return m_lightData.uploads; }
+    /// Light probes drawn on the GPU so far (LightProbeGrid::realtime; LightProbesGpu.cpp).
+    std::uint32_t GpuProbeBakes() const { return m_gpuProbes.bakedTotal; }
+    /// Light probes drawn on the GPU per frame at most, when the scene changed (none while it is still).
+    static int& LightProbeBudget() { static int probes = 4; return probes; }
     /// Geometry streaming (stage 4 part 5): at most this many mesh bytes go to the device in one frame (the first mesh of
     /// a frame always goes, so a big one still arrives); the rest wait for the next frames, and an object with an LOD
     /// Group draws with a coarser level that is already there meanwhile (levels upload coarsest first).
@@ -226,11 +257,24 @@ public:
     /// The ray-traced programs were built (the device has compute and the driver took them).
     bool RayTracingReady() const { return m_rtOn; }
     // ---- end of the ray tracing block ----
-    /// The environment atlas's bakes so far (a still scene bakes once).
-    std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
-    /// The light-probe grid's uploads so far (an unchanged grid is uploaded once).
-    std::uint32_t ProbeUploads() const { return m_probes.Uploads(); }
     const Stats& LastStats() const { return m_stats; }
+    /// The pictures on the device: DDS pictures block-compressed, every picture streamed by mip level (Textures.hpp).
+    TextureStreamer& Textures() { return *m_streamer; }
+
+    // ---- anti-aliasing mode, temporal anti-aliasing and screen-space reflections (ScreenEffects.hpp) ----
+    struct ScreenSettings {
+        AntiAliasing antiAliasing = AntiAliasing::Temporal;  ///< OKAY_ANTIALIAS=taa|msaa|edge|host|off
+        TaaSettings taa;
+        SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
+        VolumetricFogSettings fog;                           ///< on with the scene's fog; OKAY_VOLUMETRIC_FOG=0 turns it off
+        /// Ambient occlusion by horizons with normals (gtao.okayshader) where AO is on; false (OKAY_AO=legacy): the old
+        /// depth-only SSAO surface the old renderers share, kept until they are deleted (like-for-like bench comparisons).
+        bool aoHorizon = true;
+        ScreenSettings();
+    };
+    ScreenSettings& Screen() { return m_screenSettings; }
+    /// The volumetric fog's passes (tests read its atlas back for diagnostics).
+    VolumetricFog& VolumetricFogPasses() { return m_volFog; }
 
 private:
     struct MeshEntry {
@@ -289,7 +333,7 @@ private:
     void EvictToBudget();
     TextureHandle TextureFor(const std::string& name);
     SamplerDesc SamplerFor(TextureHandle t, bool pixel) const;
-    std::unordered_map<std::uint16_t, TextureSampling> m_textureSampling;   // texture id -> its import settings
+    std::unique_ptr<TextureStreamer> m_streamer;   // the pictures (made in the constructor)
     static TextureHandle TextureForCb(void* self, const std::string& name);
     bool EnsureTargets(int w, int h, bool hdr, int samples, bool needOut);
     /// The frame up to its finished picture (every view submitted, nothing run yet). The picture's target in `picture`.
@@ -352,6 +396,39 @@ private:
     ProgramHandle m_bindProg;                                                     // the program Bind finds new samplers in
     void Bind(const char* sampler, TextureHandle tex, const SamplerDesc& s);
 
+    // ---- screen effects (TAA, SSR): the motion / surface passes and the previous frame's matrices ----
+    ScreenSettings m_screenSettings;
+    ScreenEffects m_screenFx;
+    VolumetricFog m_volFog;
+    bool m_volTried = false, m_volOk = false;
+    RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)
+    int m_fdw = 0, m_fdh = 0;
+    PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
+    PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
+    bool DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp,
+                            const Vec3& eye);
+    bool m_screenTried = false, m_screenOk = false;
+    // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
+    // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
+    struct PrevModel { Mat4 model; std::uint64_t frame = 0; };
+    struct ViewState {
+        Mat4 vp;
+        int w = 0, h = 0;
+        std::uint64_t lastFrame = 0;   // 0: free
+        std::unordered_map<const GameObject*, PrevModel> models;
+        struct PrevJoints { std::vector<float> m; std::uint64_t frame = 0; };   // a GPU-skinned object's joint matrices
+        std::unordered_map<const GameObject*, PrevJoints> joints;
+        struct PrevCorners { std::vector<float> world; std::uint64_t frame = 0; };   // a CPU-deformed mesh's corners (world)
+        std::unordered_map<const GameObject*, PrevCorners> corners;
+    };
+    ViewState m_views[ScreenEffects::kViews];
+    int m_viewSlot = 0;
+    int PickViewSlot(const Mat4& vp, int w, int h);
+    /// The slot PickViewSlot would pick for this camera, without taking one (-1: none matches).
+    int FindViewSlot(const Mat4& vp, int w, int h) const;
+    PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned, bool seeThrough = false);
+    void DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h);
+
     Device& m_dev;
     std::string m_error;
     ProgramHandle m_prog, m_shadowProg;
@@ -371,8 +448,6 @@ private:
     int m_libId[2] = {-1, -1};
     std::unordered_map<const Mesh*, MeshLink> m_meshLinks;      // per mesh object
     std::unordered_map<std::uint64_t, MeshEntry> m_meshes;      // per content (MeshFull); node addresses stay put
-    std::unordered_map<std::string, TextureHandle> m_textures;
-    std::unordered_map<std::string, std::uint64_t> m_textureSerials;
     TextureHandle m_white;
     RenderTargetHandle m_colorTarget, m_shadow, m_noShadow;
     int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;
@@ -394,6 +469,11 @@ private:
     std::uint64_t m_meshBytes = 0;          // mesh bytes on the device
     bool m_lastDeferred = false;            // the last MeshFor put its upload off (the cap)
     std::vector<std::uint64_t> m_prefetchRoots;   // loaded cells' roots still to upload (WorldStreamer::LoadedCellRoots)
+    // The capped light list's choice (ShadowSetup.hpp ChooseLights): steady across frames
+    std::vector<std::uint8_t> m_lightKept;
+    std::vector<std::uint8_t> m_fogLightKept;   // the volumetric fog's choice last frame (VolumetricFog::ChooseLights)
+    std::vector<int> m_lightOrder, m_lightPlace;
+    std::vector<float> m_lightImportance;
     // ClusteredLighting
     std::vector<std::pair<std::string, float>> LitDefines(std::vector<std::pair<std::string, float>> d) const;
     /// Upload the frame's lights and dispatch cluster.okayshader into view 0; false when the frame uses the fixed list.
@@ -425,8 +505,49 @@ private:
     // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
     ScreenQuad m_quad;
     SkyPass m_sky;
-    EnvironmentLight m_env;          // the image-based light's atlas (built with the passes; baked when the sky changes)
-    ProbeGridTexture m_probes;       // the scene's baked light probes on the device
+    EnvironmentLight m_env;          // the image-based light's cube (built with the passes; baked when the sky changes)
+    LightDataTarget m_lightData;     // the split-sum table, the light masks and the light probes on the device
+    // Light probes drawn on the GPU (LightProbeGrid::realtime; LightProbesGpu.cpp): the scene captured from each probe
+    // (CaptureCube) and projected onto its harmonics, a few probes a frame while the scene changes.
+    struct GpuProbeState {
+        std::vector<std::uint8_t> dirty;   // per probe of the grid
+        std::uint64_t sceneHash = 0, gridKey = 0;
+        std::size_t next = 0;
+        bool complete = false;             // every probe drawn at least once since the grid was made
+        bool started = false;              // the region holds data (a CPU bake copied in, or GPU probes)
+        std::uint32_t bakedTotal = 0;
+        TextureHandle capture;             // the 32 x 32 cube a probe's view of the scene is drawn into
+    } m_gpuProbes;
+    bool m_bakingLightProbe = false;   // inside a light probe's capture: no probes, no filmic curve, no AO in lit
+    bool m_probesOn = false;           // this frame's lit reads the probe region
+    std::uint32_t m_lightProbeBakesThisFrame = 0;
+    /// The data picture's table, masks and probes up to date (frames of its own when something changed); true when lit
+    /// should read the probes.
+    bool UpdateLightData(const Scene& scene);
+    /// The scene seen from `pos` drawn into the one-level cube `cube` (`size` per face): six pictures through Draw, each
+    /// laid into its face (envlight mode 6), one device frame each. `lightProbe`: the light probes' rules (no probes, no
+    /// filmic curve, no AO, colours kept as lit makes them, the sky scaled by `skyScale`); else display colours turned
+    /// linear (reflection probes).
+    bool CaptureCube(const Scene& scene, const Vec3& pos, int size, TextureHandle cube, bool lightProbe, float skyScale);
+    // Reflection probes (ReflectionProbe, ReflectionProbes.cpp): each one's prefiltered cube, drawn again (before the frame,
+    // in frames of their own: the scene seen from the probe through Draw, six times) when the probe moved, its box or
+    // resolution changed or it was asked to (bakeVersion).
+    struct ProbeCube {
+        TextureHandle cube;
+        int size = 0, bakeVersion = 0;
+        Vec3 centre{0, 0, 0}, half{0, 0, 0};
+        float blend = 0.0f, intensity = 1.0f;
+        bool boxProjection = true, baked = false;
+        std::uint64_t lastUse = 0;
+    };
+    std::unordered_map<const void*, ProbeCube> m_reflProbes;   // per ReflectionProbe component
+    std::vector<const ProbeCube*> m_frameProbes;             // this frame's ready ones, the smallest box first
+    bool m_bakingProbe = false;                              // inside a probe's Draw (no post chain, no probe update)
+    std::uint32_t m_probeBakesThisFrame = 0;
+    void UpdateReflectionProbes(const Scene& scene);
+    bool BakeReflectionProbe(const Scene& scene, ProbeCube& pc, int size);
+    /// The (up to) two probes whose boxes hold `p`, the smaller first. Returns how many.
+    int ProbesAt(const Vec3& p, const ProbeCube* out[2]) const;
     bool m_envTried = false, m_envOk = false;
     PostPasses m_post;
     ParticleFramePass m_particles;

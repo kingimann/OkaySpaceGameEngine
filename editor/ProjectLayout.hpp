@@ -56,6 +56,49 @@ inline Split SplitWidths(Columns c, float total, float wantTree) {
 /// The tree width while the divider is dragged by `dx` pixels.
 inline float DragTreeWidth(float total, float current, float dx) { return ClampTreeWidth(total, current + dx); }
 
+// ---- Heights and the top row ---------------------------------------------------------------------------
+
+inline constexpr float kMinListH = 110.0f;   ///< the file list above the details strip keeps at least this much
+
+/// How tall the details strip under the file list is. `avail` is the height the list and the strip share, `want` the strip's full
+/// height (about 168 px with a selection), `minStrip` the smallest strip worth drawing (one line). The list keeps kMinListH, or 60% of
+/// a very short panel, and the strip gets what is left, never more than `want`; the strip scrolls when its lines do not fit. (A fixed
+/// 168 px strip in the default bottom dock, about 220 px tall, left the files two rows high and cut the strip off.)
+inline float DetailsStripHeight(float avail, float want, float minStrip) {
+    if (!(avail > 0.0f)) return 0.0f;
+    const float keepList = std::min(kMinListH, avail * 0.6f);
+    float h = std::min(want, avail - keepList);
+    h = std::max(h, std::min(minStrip, avail * 0.4f));
+    return std::clamp(h, 0.0f, avail);
+}
+
+/// Does the toolbar (`toolbarW` wide) fit on the row after what is already there? `usedRight` is where the row's last item ends and
+/// `rowRight` where the row ends (from the same left edge), `gap` the space wanted between them. When it does not fit, the toolbar
+/// goes on a row of its own instead of running past the panel's right edge.
+inline bool ToolbarFitsOnRow(float usedRight, float rowRight, float toolbarW, float gap) {
+    return usedRight + gap + toolbarW <= rowRight;
+}
+
+/// The breadcrumb's folder parts (A / B / C under Assets) that fit in `avail` pixels: the index of the first part shown (0: all of
+/// them). The last part (the folder you are in) is always shown; older parts are dropped from the left and the panel draws a "..."
+/// button (`ellipsisW` wide) in their place. `widths[i]` is part i's width including its separator.
+inline int BreadcrumbFirstShown(const std::vector<float>& widths, float avail, float ellipsisW) {
+    const int n = (int)widths.size();
+    if (n <= 1) return 0;   // one part is always shown (clipped if it must be)
+    float total = 0.0f;
+    for (float w : widths) total += w;
+    if (total <= avail) return 0;
+    float used = ellipsisW;
+    int first = n - 1;
+    used += widths[(std::size_t)(n - 1)];
+    for (int i = n - 2; i >= 0; --i) {
+        if (used + widths[(std::size_t)i] > avail) break;
+        used += widths[(std::size_t)i];
+        first = i;
+    }
+    return std::max(first, 1);   // something was dropped, so at least part 0 is behind the "..."
+}
+
 // ---- Rows of the one-column list ---------------------------------------------------------------------
 
 inline constexpr float kIndentStep = 18.0f;   ///< how far each folder level moves right

@@ -13,6 +13,7 @@
 //      Precompile over the engine programs
 //   7. hot reload: an edit swaps the program, a broken edit keeps the last good one, a surface edit rebuilds the host
 #include "test_framework.hpp"
+#include "okr_engine_programs.hpp"
 #include "okay/Render/OkayShader.hpp"
 #include "okay/Render/Spirv.hpp"
 #include "okay/Render/OkayRenderer/ShaderBinary.hpp"
@@ -53,7 +54,7 @@ void WriteFile(const std::string& path, const std::string& text) {
     f << text;
 }
 const std::string kDir = std::string(OKAY_SOURCE_DIR) + "/assets/shaders/okr/";
-const std::vector<std::string> kPrograms = {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow", "envlight"};
+const std::vector<std::string> kPrograms = okrtest::EnginePrograms();
 
 int g_modules = 0, g_containers = 0, g_programs = 0;
 
@@ -222,7 +223,11 @@ int main() {
         CHECK(p.hasSurface);
         const CompiledProgram sk = CompileFile("lit", s, {{"SKINNED", 1.0f}});
         CheckProgram(sk, "lit skinned + surface");
-        CheckProgram(CompileFile("lit", s, {{"CLUSTERED", 1.0f}}), "lit clustered + surface");
+        // CLUSTERED adds two buffer stages after lit's and the surface's pictures: a surface that would pass 16 is refused
+        // with the reason (the renderer then builds it without clusters, CustomFor), every other one compiles.
+        const CompiledProgram cs = CompileFile("lit", s, {{"CLUSTERED", 1.0f}});
+        if (p.ok && p.textures.size() + 2 > 16) CHECK(!cs.ok && Has(cs.FirstError(), "too many textures and buffers"));
+        else CheckProgram(cs, "lit clustered + surface");
     }
     {   // CLUSTERED: the lights from the two buffers (stages after the textures), none of the fixed list's per-light
         // uniforms; without it, no buffer at all (a device without compute builds that one).
@@ -231,7 +236,8 @@ int main() {
             const CompiledProgram cl = CompileFile("lit", "", defs);
             CheckProgram(cl, "lit clustered");
             CHECK(cl.buffers.size() == 2 && cl.buffers[0].name == "lights" && cl.buffers[0].inFragment && cl.buffers[1].inFragment &&
-                  cl.buffers[0].stage == 11 && cl.buffers[1].stage == 12);
+                  cl.buffers[0].stage == (int)cl.textures.size() && cl.buffers[1].stage == (int)cl.textures.size() + 1 &&
+                  cl.buffers[1].stage < 16);
             CHECK(Has(cl.fragment.glsl, "okb_clusters") && !Has(cl.fragment.glsl, "u_lightPos") && !Has(cl.fragment.glsl, "u_localShadow"));
         }
         const CompiledProgram fixed = CompileFile("lit");
@@ -251,24 +257,30 @@ int main() {
         CHECK(hasAttr(skinned, "a_indices") && hasAttr(skinned, "a_weight"));
         CHECK(Has(skinned.vertex.glsl, "clamp(int(") && !Has(plain.vertex.glsl, "clamp(int("));
         CHECK(!plain.hasSurface);
-        // Lit's samplers: its eleven textures at stages 0..10 (the last two the environment atlas and the light probes); the
-        // two shadow atlases are compare textures, each tap one hardware depth compare at level 0.
-        CHECK(plain.textures.size() == 11);
-        CHECK(plain.textures[9].name == "envMap" && plain.textures[10].name == "probeGrid");
+        // Lit's samplers: its thirteen textures at stages 0..12 (the material's, the two shadow atlases, then the environment
+        // cube, the data picture with the split-sum table, light masks and light probes, the screen AO and the two
+        // reflection probes' cubes); the two shadow atlases are compare textures, each tap one hardware depth compare at
+        // level 0. A surface may add 3 (16 in all, bgfx's limit).
+        CHECK(plain.textures.size() == 13);
+        CHECK(plain.textures[8].name == "envMap" && plain.textures[8].cube && plain.textures[9].name == "lightData");
+        CHECK(plain.textures[10].name == "screenAo" && !plain.textures[10].cube);
+        CHECK(plain.textures[11].name == "reflProbe0" && plain.textures[11].cube && plain.textures[12].name == "reflProbe1" && plain.textures[12].cube);
         int compareTextures = 0;
         for (const auto& t : plain.textures) compareTextures += t.compare ? 1 : 0;
         CHECK(compareTextures == 2);
         CHECK(Has(plain.fragment.glsl, "textureLod(s_shadowMap, vec3(") && Has(plain.fragment.glsl, "textureLod(s_localShadowMap, vec3("));
         CHECK(Has(plain.fragment.hlsl, "s_shadowMapTexture.SampleCmpLevelZero(s_shadowMapSampler"));
         CHECK(Has(plain.fragment.msl, "s_shadowMap.sample_compare(s_shadowMapSampler"));
-        // A surface's textures come first: terrain's three, then lit's eleven.
+        // A surface's textures come first: terrain's three, then lit's thirteen.
         const CompiledProgram terr = CompileFile("lit", surfaces[3]);
-        CHECK(terr.textures.size() == 14 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
-        // The sky's OCTA variant (the environment's source): the octahedral direction instead of the camera's ray.
-        const CompiledProgram oct = CompileFile("sky", "", {{"OCTA", 1.0f}});
-        CheckProgram(oct, "sky (OCTA)");
-        CHECK(Has(oct.fragment.glsl, "u_skyOcta") && !Has(oct.fragment.glsl, "u_skyInvVP"));
-        CHECK(!Has(CompileFile("sky").fragment.glsl, "u_skyOcta"));
+        CHECK(terr.textures.size() == 16 && terr.textures[0].name == "grass" && terr.textures[3].name == "albedoMap");
+        // The sky's CUBE variant (the environment's source): the direction through a cube face instead of the camera's.
+        const CompiledProgram cub = CompileFile("sky", "", {{"CUBE", 1.0f}});
+        CheckProgram(cub, "sky (CUBE)");
+        CHECK(Has(cub.fragment.glsl, "u_skyCube") && !Has(cub.fragment.glsl, "u_skyInvVP"));
+        CHECK(!Has(CompileFile("sky").fragment.glsl, "u_skyCube"));
+        const CompiledProgram env = CompileFile("envlight");
+        CHECK(env.textures.size() == 3 && env.textures[0].cube && env.textures[1].cube && !env.textures[2].cube);
     }
 
     TEST_STEP("physically based maths (Pbr.hpp): the CPU form of lit's and envlight's formulas");
@@ -322,47 +334,55 @@ int main() {
             std::printf("  roughness %.1f n.v 0.7: integral %.4f, table A + B %.4f\n", r, sum, A + B);
             CHECK(sum <= 1.0 && std::fabs(sum - (A + B)) < 0.02);
         }
-        // Octahedral maps: encode / decode round trip, and the texels' solid angles cover the sphere.
+        // Cube maps: the face table and its inverse agree, every direction lands on a face, and the texels' solid angles
+        // cover the sphere.
         float worst = 0.0f;
         for (int i = 0; i < 2000; ++i) {
             const float y = 1.0f - 2.0f * (i + 0.5f) / 2000.0f, rr = std::sqrt(std::max(0.0f, 1.0f - y * y)), a = i * 2.39996323f;
             const Vec3 d{rr * std::cos(a), y, rr * std::sin(a)};
+            int face = -1;
             float u, v;
-            OctEncode(d, u, v);
-            CHECK(u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f);
-            worst = std::max(worst, (OctDecode(u, v) - d).Magnitude());
+            CubeFaceOf(d, face, u, v);
+            CHECK(face >= 0 && face < 6 && u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f);
+            worst = std::max(worst, (CubeDirection(face, u, v) - d).Magnitude());
         }
         CHECK(worst < 1e-4f);
-        float ux, vx;
-        OctEncode(Vec3{0, 1, 0}, ux, vx);
-        CHECK(std::fabs(ux - 0.5f) < 1e-6f && std::fabs(vx - 0.5f) < 1e-6f);   // the pole at the centre
-        for (int size : {32, 128}) {
+        // The OpenGL table's corners: +X face at s = 0, t = 0 and +Y face at s = 1, t = 1 both look along (1, 1, 1).
+        CHECK((CubeDirection(0, 0.0f, 0.0f) - Vec3{1, 1, 1}.Normalized()).Magnitude() < 1e-5f);
+        CHECK((CubeDirection(2, 1.0f, 1.0f) - Vec3{1, 1, 1}.Normalized()).Magnitude() < 1e-5f);
+        CHECK((CubeDirection(5, 0.5f, 0.5f) - Vec3{0, 0, -1}).Magnitude() < 1e-6f);
+        for (int size : {16, 128}) {
             double total = 0.0;
-            for (int y = 0; y < size; ++y)
-                for (int x = 0; x < size; ++x) total += OctTexelSolidAngle((x + 0.5f) / size, (y + 0.5f) / size, size);
-            std::printf("  octahedral %d x %d: solid angles sum to %.4f (4 pi = %.4f)\n", size, size, total, 4.0 * kPi);
+            for (int f = 0; f < 6; ++f)
+                for (int y = 0; y < size; ++y)
+                    for (int x = 0; x < size; ++x) total += CubeTexelSolidAngle(f, (x + 0.5f) / size, (y + 0.5f) / size, size);
+            std::printf("  cube %d x %d x 6: solid angles sum to %.4f (4 pi = %.4f)\n", size, size, total, 4.0 * kPi);
             CHECK(std::fabs(total - 4.0 * kPi) < 0.01 * 4.0 * kPi);
         }
-        // The probe grid's picture: every coefficient comes back within one step of the 8-bit code.
+        // The grid as a picture: every coefficient at its texel (column c nx + x, row z ny + y), as raw floats.
         LightProbeGrid g;
         g.nx = 3; g.ny = 2; g.nz = 2; g.origin = Vec3{-1, 0, -1}; g.spacing = 2.0f;
         g.sh.resize((std::size_t)g.nx * g.ny * g.nz * 12);
         for (std::size_t i = 0; i < g.sh.size(); ++i) g.sh[i] = std::sin((float)i * 1.7f) * 0.8f + (i % 12 < 3 ? 0.9f : 0.0f);
-        ProbeTexture pt;
-        CHECK(PackProbeGrid(g, pt));
-        CHECK(pt.width == 9 && pt.height == 4 && pt.rgba.size() == 9u * 4u * 4u);
-        float err = 0.0f;
+        std::vector<float> pic;
+        int pw = 0, ph = 0;
+        CHECK(ProbeGridPicture(g, pic, pw, ph));
+        CHECK(pw == 9 && ph == 4 && pic.size() == 9u * 4u * 4u);
+        int wrong = 0;
         for (int z = 0; z < g.nz; ++z) for (int y = 0; y < g.ny; ++y) for (int x = 0; x < g.nx; ++x)
             for (int c = 0; c < 3; ++c)
                 for (int k = 0; k < 4; ++k) {
-                    const std::uint8_t b = pt.rgba[((std::size_t)(z * g.ny + y) * pt.width + (std::size_t)(c * g.nx + x)) * 4 + (std::size_t)k];
-                    const float back = (b / 255.0f * 2.0f - 1.0f) * pt.scale;
-                    const float want = g.sh[((std::size_t)(z * g.ny + y) * g.nx + x) * 12 + (std::size_t)(k * 3 + c)];
-                    err = std::max(err, std::fabs(back - want));
+                    const float got = pic[((std::size_t)(z * g.ny + y) * pw + (std::size_t)(c * g.nx + x)) * 4 + (std::size_t)k];
+                    wrong += got != g.sh[((std::size_t)(z * g.ny + y) * g.nx + x) * 12 + (std::size_t)(k * 3 + c)];
                 }
-        CHECK(err <= pt.scale / 127.0f + 1e-6f);
+        CHECK(wrong == 0);
         LightProbeGrid none;
-        CHECK(!PackProbeGrid(none, pt));
+        CHECK(!ProbeGridPicture(none, pic, pw, ph) && pic.empty());
+        // The CPU table the GPU's is checked against (okay_renderer_gl): a mirror facing the eye keeps all, A + B <= 1.
+        const std::vector<float>& tb = BrdfTable();
+        CHECK(tb.size() == 32u * 32u * 2u);
+        CHECK(tb[(31u * 32u + 31u) * 2] + tb[(31u * 32u + 31u) * 2 + 1] < tb[(0u * 32u + 31u) * 2] + tb[(0u * 32u + 31u) * 2 + 1]);
+        for (std::size_t i = 0; i + 1 < tb.size(); i += 2) CHECK(tb[i] >= 0.0f && tb[i + 1] >= 0.0f && tb[i] + tb[i + 1] <= 1.001f);
     }
 
     TEST_STEP("post with every post-chain pass");
@@ -480,6 +500,27 @@ int main() {
             if (cull.ok) {
                 CHECK(spirv::Validate(cull.compute.spirv).empty());
                 CHECK(rhi::CheckMslText(cull.compute.msl).empty());
+            }
+        }
+        // The volumetric fog's two passes (scatter, integrate): a compare texture (the sun's cascades) read in a compute
+        // program, two buffers.
+        for (float mode : {0.0f, 1.0f}) {
+            ProgramOptions co; co.defines = {{"MODE", mode}};
+            const CompiledProgram vf = oshader::CompileProgram(ReadFile(kDir + "volfog.okayshader"), co);
+            if (!vf.ok) std::cerr << "  volfog.okayshader: " << vf.FirstError() << "\n";
+            CHECK(vf.ok && vf.isCompute && vf.buffers.size() == 3);
+            // Direct3D: no pass loads from a read-write buffer (a typed UAV load of four floats is not in Direct3D 11);
+            // the pass that reads the cells reads them through a read-only Buffer (an SRV).
+            if (vf.ok) {
+                CHECK(Has(vf.compute.hlsl, "Buffer<float4> okb_cellsIn : register(t") && Has(vf.compute.hlsl, "RWBuffer<float4> okb_cellsOut : register(u"));
+                CHECK(!Has(vf.compute.hlsl, "RWBuffer<float4> okb_cellsIn"));
+            }
+            if (vf.ok) {
+                const std::string bad = spirv::Validate(vf.compute.spirv);
+                if (!bad.empty()) std::cerr << "  volfog MODE " << mode << " SPIR-V: " << bad << "\n";
+                CHECK(bad.empty());
+                CHECK(rhi::CheckMslText(vf.compute.msl).empty());
+                if (mode < 0.5f) { CHECK(Has(vf.compute.glsl, "sampler2DShadow") && Has(vf.compute.hlsl, "SampleCmpLevelZero")); }
             }
         }
         {   // the light clusters (lit's CLUSTERED lists)
@@ -929,7 +970,7 @@ int main() {
         const int n = okr::PrecompileScenePrograms(pc, {okr::ShaderTarget::Glsl, okr::ShaderTarget::Spirv}, {custom.string()}, &errors, &skipped);
         for (const std::string& e : errors) std::cerr << "  precompile: " << e << "\n";
         CHECK(errors.empty() && skipped.empty());
-        CHECK(n >= 2 * 14 && pc.Hits() + pc.Misses() == n);   // lit/shadow x3, sky, particles, depth/contact x2, posts, present, custom x2
+        CHECK(n >= 2 * 40 && pc.Hits() + pc.Misses() == n);   // every engine program and its variants, posts, present, surfaces, custom x2
         okr::ShaderCache again(dir.string(), true);   // a second export finds every program already there
         CHECK(okr::PrecompileScenePrograms(again, {okr::ShaderTarget::Glsl}, {custom.string()}, &errors) == n / 2);
         CHECK(again.Hits() == n / 2 && again.Misses() == 0);
@@ -940,6 +981,34 @@ int main() {
         o.defines = {{"INSTANCED", 1.0f}};
         const okr::ProgramBinaries b = okr::BuildProgram(lit, o, okr::ShaderTarget::Glsl, "lit");
         CHECK(b.ok && b.fromCache && okr::RuntimeShaderCache()->Hits() == 1);   // the player compiles nothing
+        // The newer passes too, built the way the renderer builds them: the volumetric fog's compute pass, the AO's
+        // temporal pass, the motion pass of a skinned mesh, the SSR blur.
+        {
+            std::string src;
+            ProgramOptions vo; vo.defines = {{"MODE", 0.0f}};
+            CHECK(okr::EngineShaderSource("volfog", src) && okr::BuildProgram(src, vo, okr::ShaderTarget::Glsl, "volfog").fromCache);
+            ProgramOptions go; go.defines = {{"MODE", 1.0f}};
+            CHECK(okr::EngineShaderSource("gtao", src) && okr::BuildProgram(src, go, okr::ShaderTarget::Glsl, "gtao").fromCache);
+            ProgramOptions mo; mo.defines = {{"MODE", 0.0f}, {"SKINNED", 1.0f}};
+            CHECK(okr::EngineShaderSource("motion", src) && okr::BuildProgram(src, mo, okr::ShaderTarget::Glsl, "motion").fromCache);
+            CHECK(okr::EngineShaderSource("ssrblur", src) && okr::BuildProgram(src, ProgramOptions(), okr::ShaderTarget::Glsl, "ssrblur").fromCache);
+            ProgramOptions co; co.defines = {{"RESET", 1.0f}}; co.spirv = true;
+            CHECK(okr::EngineShaderSource("cull", src) && okr::BuildProgram(src, co, okr::ShaderTarget::Spirv, "cull").fromCache);
+        }
+        // Every file of assets/shaders/okr is in the precompile list: a new program missing from it fails here.
+        {
+            const std::vector<std::string> names = okr::ScenePrecompileNames();
+            int files = 0;
+            for (const auto& e : fs::directory_iterator(kDir)) {
+                if (e.path().extension() != ".okayshader") continue;
+                ++files;
+                const std::string n = e.path().stem().string();
+                const bool listed = std::find(names.begin(), names.end(), n) != names.end();
+                if (!listed) std::cerr << "  " << n << ".okayshader is not precompiled for exported games (PrecompileScenePrograms)\n";
+                CHECK(listed);
+            }
+            CHECK(files >= 20);
+        }
         okr::SetRuntimeShaderCache("", true);
         CHECK(okr::RuntimeShaderCache() == nullptr);
     }

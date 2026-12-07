@@ -1,0 +1,52 @@
+// OkayRenderer: the froxel grid's fog applied to the frame (VolumetricFog.hpp). Each pixel's distance (the linear depth
+// pass: r + g / 255 of the distance over u_vfDepth.x) picks the depth slice (the slices are spaced exponentially), the
+// atlas is read in the two slices around it (bilinear inside each) and blended, and the frame becomes
+// colour x transmittance + scattered light. Pixels with nothing drawn (the sky) are left alone, as the analytic fog does.
+// Our own code.
+shader "Okay/VolumetricFogApply";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;        // x = 1 when texture row 0 is the top
+uniform vec4 u_vfGrid;        // x columns, y rows, z slices, w atlas tiles across
+uniform vec4 u_vfRange;       // x near, y far, z log(far / near)
+uniform vec4 u_vfAtlas;       // xy the atlas size in texels
+uniform vec4 u_vfDepth;       // x the distance depth 1.0 stands for
+texture frame;
+texture depth;
+texture atlas;
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec2 uv = v_uv;
+    vec4 c = sampleLevel(frame, fl + uv * one, 0.0);
+    vec4 dd = sampleLevel(depth, fl + uv * one, 0.0);
+    float d01 = dd.r + dd.g / 255.0;
+    color = c;
+    if (d01 < 0.999) {
+        float dist = d01 * u_vfDepth.x;
+        float cols = u_vfGrid.x;
+        float rows = u_vfGrid.y;
+        float slices = u_vfGrid.z;
+        // Slice s holds the fog up to its far edge: near * exp(z (s + 1) / slices).
+        float f = log(max(dist, 0.0001) / u_vfRange.x) / u_vfRange.z * slices - 1.0;
+        float s0 = clamp(floor(f), 0.0, slices - 1.0);
+        float s1 = clamp(s0 + 1.0, 0.0, slices - 1.0);
+        float t = clamp(f - s0, 0.0, 1.0);
+        vec2 cell = clamp(uv * vec2(cols, rows), vec2(0.5), vec2(cols - 0.5, rows - 0.5));
+        float tiles = u_vfGrid.w;
+        vec2 a0 = (vec2(mod(s0, tiles) * cols, floor(s0 / tiles) * rows) + cell) / u_vfAtlas.xy;
+        vec2 a1 = (vec2(mod(s1, tiles) * cols, floor(s1 / tiles) * rows) + cell) / u_vfAtlas.xy;
+        vec4 v0 = sampleLevel(atlas, fl + a0 * one, 0.0);
+        vec4 v1 = sampleLevel(atlas, fl + a1 * one, 0.0);
+        vec4 v = mix(v0, v1, t);
+        if (f < 0.0) v = mix(vec4(0.0, 0.0, 0.0, 1.0), v0, clamp(f + 1.0, 0.0, 1.0));   // nearer than the first slice's edge
+        color = vec4(c.rgb * v.a + v.rgb, c.a);
+    }
+}

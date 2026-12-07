@@ -20,6 +20,7 @@
 
 #include "ClaudeConnect.hpp"
 #include "imgui.h"
+#include "EditorWidgets.hpp"   // oked::UiPx
 
 #include <algorithm>
 #include <cmath>
@@ -597,7 +598,7 @@ void DrawSettings(EditorAgent& a) {
             ImGui::TextWrapped("%s", "Paste a key and save it: it is kept for this computer's user only, protected by the operating system "
                                      "(Windows: DPAPI), never written into a project or a log. Or set OKAY_AI_API_KEY (or ANTHROPIC_API_KEY) "
                                      "before starting the editor.");
-            ImGui::SetNextItemWidth(-90.0f);
+            ImGui::SetNextItemWidth(oked::UiEdgeLess(90.0f));
             ImGui::InputTextWithHint("##agentkey", "sk-ant-...", v.keyBuf, sizeof v.keyBuf, ImGuiInputTextFlags_Password);
             ImGui::SameLine();
             if (ImGui::Button("Save key") && v.keyBuf[0]) {
@@ -615,7 +616,7 @@ void DrawSettings(EditorAgent& a) {
         ImGui::SameLine();
         if (PickCombo("##model", kModels, 4, st.model, 220.0f)) { std::snprintf(v.modelBuf, sizeof v.modelBuf, "%s", st.model.c_str()); changed = true; }
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(200.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(200.0f));
         if (ImGui::InputText("##modelfree", v.modelBuf, sizeof v.modelBuf, ImGuiInputTextFlags_EnterReturnsTrue) && v.modelBuf[0]) { st.model = v.modelBuf; changed = true; }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Any other model id; press Enter. Opus is the most capable, Haiku the quickest and cheapest.");
         ImGui::AlignTextToFramePadding();
@@ -638,13 +639,13 @@ void DrawSettings(EditorAgent& a) {
             ImGui::SameLine(0.0f, 18.0f);
             ImGui::TextUnformatted("Max output tokens");
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(130.0f));
             if (ImGui::InputInt("##maxout", &st.maxOutputTokens, 1000, 8000)) { st.maxOutputTokens = std::max(256, std::min(128000, st.maxOutputTokens)); changed = true; }
             if (ImGui::Checkbox("Temperature", &cs.useTemperature)) changed = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Off by default: Claude 4.7 and newer models refuse a temperature (the request fails).\nOnly for older models.");
             if (cs.useTemperature) {
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(160.0f);
+                ImGui::SetNextItemWidth(oked::UiPx(160.0f));
                 if (ImGui::SliderFloat("##temp", &cs.temperature, 0.0f, 1.0f)) changed = true;
             }
             ImGui::SameLine(0.0f, 18.0f);
@@ -696,7 +697,7 @@ void DrawSettings(EditorAgent& a) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Step limit");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(120.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(120.0f));
         if (ImGui::InputInt("##agentsteps", &st.maxSteps, 1, 10)) { st.maxSteps = std::max(1, st.maxSteps); changed = true; }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A reply stops after this many commands.");
         if (st.backend == AgentBackend::Api) {
@@ -704,20 +705,20 @@ void DrawSettings(EditorAgent& a) {
             ImGui::TextUnformatted("Cost limit ($)");
             ImGui::SameLine();
             float cost = (float)st.maxCostUsd;
-            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(130.0f));
             if (ImGui::InputFloat("##agentcost", &cost, 0.5f, 1.0f, "%.2f")) { st.maxCostUsd = cost < 0.05f ? 0.05f : cost; changed = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A reply stops when its estimated price (from the model's list price) reaches this.");
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted("Token limit");
             ImGui::SameLine();
             int tokens = (int)std::min<long long>(st.maxTokens, 100000000LL);
-            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(130.0f));
             if (ImGui::InputInt("##agenttokens", &tokens, 10000, 100000)) { st.maxTokens = std::max(10000, tokens); changed = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A reply stops when its requests have used this many tokens (in and out).");
             ImGui::SameLine(0.0f, 18.0f);
             ImGui::TextUnformatted("Answer size (characters)");
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(130.0f));
             if (ImGui::InputInt("##resultchars", &st.resultChars, 1000, 8000)) { st.resultChars = std::min(200000, std::max(500, st.resultChars)); changed = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A command's answer is cut to this many characters before Claude sees it.\nClaude is told how much was cut and can ask for less.");
         }
@@ -726,7 +727,7 @@ void DrawSettings(EditorAgent& a) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Text size");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(200.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(200.0f));
         if (ImGui::SliderFloat("##fontscale", &cs.fontScale, 0.8f, 1.6f)) { changed = true; v.layouts.clear(); }
         if (ImGui::Checkbox("Enter sends (Shift+Enter: new line)", &cs.enterSends)) changed = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Off: Ctrl+Enter sends and Enter starts a new line.");

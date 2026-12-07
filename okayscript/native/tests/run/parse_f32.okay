@@ -1,0 +1,38 @@
+// okay.text's ParseF32Status (design note 87): the nearest float, as strtof reads it, and what it found. The hard cases
+// are decimals on, just above and just below the halfway point between two floats, where reading through a double first
+// would round twice.
+import okay.text
+
+function Bits(float v) -> unsigned int {
+    float x = v
+    unsafe {
+        return (&x as ptr<unsigned int>)[0]
+    }
+}
+
+function Show(string_view s) {
+    float f = 9.0
+    int st = text.ParseF32Status(s, ref f)
+    string h = string()
+    h.AppendHex(Bits(f) as unsigned long)
+    print($"{s} -> {st} {h}")
+}
+
+function main() {
+    Show("1.5")
+    Show("-0")
+    Show("x")
+    Show("1e")
+    // 1 + 2^-24 is halfway between 1 and the next float: ties to even (1); a hair above goes up
+    Show("1.000000059604644775390625")
+    Show("1.0000000596046447753906250001")
+    Show("1.0000000596046447753906249999")
+    // the largest float, the halfway point above it (rounds to infinity) and just below that
+    Show("3.4028234663852886e38")
+    Show("3.40282356779733661637539395458142568448e38")
+    Show("3.40282356779733661637539395458142568447e38")
+    // subnormals: the smallest, exact (in range), and inexact (out of range)
+    Show("1.40129846432481707092372958328991613128026194187651577175706828388979108268586060148663818836212158203125e-45")
+    Show("1.4e-45")
+    Show("1e-50")
+}

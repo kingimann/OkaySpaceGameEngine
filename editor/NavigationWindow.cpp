@@ -159,7 +159,7 @@ bool AreaCombo(Scene& sc, const char* label, int* area) {
     if (ImGui::BeginCombo(label, AreaLabel(sc, *area).c_str())) {
         for (int i = 0; i < kNavAreaCount; ++i) {
             ImGui::PushID(i);
-            ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(10, 10));
+            ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(UiPx(10), UiPx(10)));
             ImGui::SameLine();
             if (ImGui::Selectable(AreaLabel(sc, i).c_str(), i == *area)) { *area = i; changed = true; }
             ImGui::PopID();
@@ -204,15 +204,15 @@ bool AreasUI(EditorState& ed, NavMeshSurface* ns, const char* id) {
         if (open) {
             for (int i = 0; i < kNavAreaCount; ++i) {
                 ImGui::PushID(i);
-                ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(12, 12));
+                ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(UiPx(12), UiPx(12)));
                 ImGui::SameLine();
                 ImGui::Text("%2d", i);
                 ImGui::SameLine();
                 char nm[48]; std::snprintf(nm, sizeof(nm), "%s", ns->areaName[i].c_str());
-                ImGui::SetNextItemWidth(110);
+                ImGui::SetNextItemWidth(UiPx(110));
                 if (ImGui::InputTextWithHint("##n", NavAreaDefaultName(i), nm, sizeof(nm))) { ns->areaName[i] = nm; changed = true; }
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(70);
+                ImGui::SetNextItemWidth(UiPx(70));
                 if (i == NavArea::NotWalkable) ImGui::TextDisabled("not baked");
                 else if (ImGui::DragFloat("##cost", &ns->areaCost[i], 0.05f, 0.0f, 100.0f, "x%.2f")) { ns->areaCost[i] = std::max(ns->areaCost[i], 0.0f); changed = true; }
                 ImGui::PopID();
@@ -350,7 +350,7 @@ void DrawNavigationWindow(EditorState& ed) {
                            "(floors, walls, crates, terrain) into walkable polygons that NPCs, click-to-move "
                            "and Nav Mesh Agents path over. Until it is baked they path over the probe grid.");
         ImGui::Spacing();
-        if (ImGui::Button("Add Nav Mesh Surface", ImVec2(-1, 30))) ns = AddSurface(ed);
+        if (ImGui::Button("Add Nav Mesh Surface", ImVec2(-1, oked::UiPx(30)))) ns = AddSurface(ed);
         if (!ns) { ImGui::End(); return; }
     }
     // A background bake that just finished: keep it.
@@ -373,13 +373,13 @@ void DrawNavigationWindow(EditorState& ed) {
         ImGui::PushStyleColor(ImGuiCol_Button, AccentCol(0.85f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, AccentCol(1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, AccentCol(0.75f));
-        if (ImGui::Button("Bake", ImVec2(120, 28))) {
+        if (ImGui::Button("Bake", ImVec2(oked::UiPx(120), oked::UiPx(28)))) {
             if (!ns->StartBake(sc)) ConsoleLog("Navigation: a bake is already running", 1);
         }
         ImGui::PopStyleColor(3);
         Tip("Bake on a background thread; the editor stays responsive. The result is written to the .okaynav file.");
         ImGui::SameLine();
-        if (ImGui::Button("Clear", ImVec2(90, 28))) {
+        if (ImGui::Button("Clear", ImVec2(oked::UiPx(90), oked::UiPx(28)))) {
             ed.PushUndo();
             ns->Clear();
             std::error_code ec;

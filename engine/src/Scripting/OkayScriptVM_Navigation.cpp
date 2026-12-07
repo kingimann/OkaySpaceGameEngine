@@ -3,122 +3,32 @@
 namespace okay {
 
 void OkayScriptVM::Impl::RegisterNavigationBuiltins(BuiltinCtx& c) {
-        auto& b = c.b;
-        auto sceneOf = c.sceneOf;
         // ---- Navigation: the Nav Mesh Agent on this object (or a named one) --------
         // nav_move_to(x, y, z) / nav_move_to("Name", x, y, z): walk there over the
         // navmesh; nav_stop(), nav_arrived() -> 1 once the point was reached,
         // nav_remaining() -> path length left (0 when idle).
-        auto navOf = [this, sceneOf](std::vector<Value>& a, std::size_t& first) -> NavMeshAgent* {
-            first = 0;
-            GameObject* g = rt.host ? rt.host->gameObject : nullptr;
-            if (!a.empty() && a[0].IsString()) {
-                first = 1;
-                Scene* s = sceneOf();
-                g = s ? ResolveObject(s, a[0]) : nullptr;
-            }
-            return g ? g->GetComponent<NavMeshAgent>() : nullptr;
-        };
-        b["nav_move_to"] = [navOf](std::vector<Value>& a) {
-            std::size_t i = 0; NavMeshAgent* n = navOf(a, i);
-            if (!n || a.size() < i + 3) return Value{0.0f};
-            n->SetDestination({a[i].AsFloat(), a[i + 1].AsFloat(), a[i + 2].AsFloat()});
-            return Value{1.0f};
-        };
-        b["nav_stop"] = [navOf](std::vector<Value>& a) {
-            std::size_t i = 0; NavMeshAgent* n = navOf(a, i);
-            if (!n) return Value{0.0f};
-            n->Stop(); return Value{1.0f};
-        };
-        b["nav_arrived"] = [navOf](std::vector<Value>& a) {
-            std::size_t i = 0; NavMeshAgent* n = navOf(a, i);
-            return Value{n && n->Arrived() ? 1.0f : 0.0f};
-        };
-        b["nav_remaining"] = [navOf](std::vector<Value>& a) {
-            std::size_t i = 0; NavMeshAgent* n = navOf(a, i);
-            return Value{n ? n->RemainingDistance() : 0.0f};
-        };
+        // Old names of the shared Okay.Navigation entries: the object may come first, and yes / no is still 1 / 0.
+        c.aliasNameFirst("nav_move_to", "Okay.Navigation.move_to");
+        c.aliasNameFirst("nav_stop", "Okay.Navigation.stop");
+        c.aliasNameFirst("nav_arrived", "Okay.Navigation.arrived");
+        c.aliasNameFirst("nav_remaining", "Okay.Navigation.remaining");
 }
 
 void OkayScriptVM::Impl::RegisterGridPathBuiltins(BuiltinCtx& c) {
-        auto& b = c.b;
-        auto sceneOf = c.sceneOf;
         // ---- 2D grid paths: the Grid Path Agent on this object (or a named one) ----
         // grid_move_to(x, y) walks to the cell that contains that world point.
         // grid_move_cell(x, y) walks to that cell. A leading name picks another object.
-        auto gridOf = [this, sceneOf](std::vector<Value>& a, std::size_t& first) -> GridPathAgent2D* {
-            first = 0;
-            GameObject* g = rt.host ? rt.host->gameObject : nullptr;
-            if (!a.empty() && a[0].IsString()) {
-                first = 1;
-                Scene* s = sceneOf();
-                g = s ? ResolveObject(s, a[0]) : nullptr;
-            }
-            return g ? g->GetComponent<GridPathAgent2D>() : nullptr;
-        };
-        auto namedObject = [this, sceneOf](std::vector<Value>& a, std::size_t& first) -> GameObject* {
-            first = 0;
-            GameObject* g = rt.host ? rt.host->gameObject : nullptr;
-            if (!a.empty() && a[0].IsString()) {
-                first = 1;
-                Scene* s = sceneOf();
-                g = s ? ResolveObject(s, a[0]) : nullptr;
-            }
-            return g;
-        };
-        b["grid_move_to"] = [gridOf](std::vector<Value>& a) {
-            std::size_t i = 0; GridPathAgent2D* n = gridOf(a, i);
-            if (!n || a.size() < i + 2) return Value{0.0f};
-            n->SetDestination(a[i].AsFloat(), a[i + 1].AsFloat());
-            return Value{1.0f};
-        };
-        b["grid_move_cell"] = [gridOf](std::vector<Value>& a) {
-            std::size_t i = 0; GridPathAgent2D* n = gridOf(a, i);
-            if (!n || a.size() < i + 2) return Value{0.0f};
-            n->SetCell((int)a[i].AsFloat(), (int)a[i + 1].AsFloat());
-            return Value{1.0f};
-        };
-        b["grid_stop"] = [gridOf](std::vector<Value>& a) {
-            std::size_t i = 0; GridPathAgent2D* n = gridOf(a, i);
-            if (!n) return Value{0.0f};
-            n->Stop(); return Value{1.0f};
-        };
-        b["grid_arrived"] = [gridOf](std::vector<Value>& a) {
-            std::size_t i = 0; GridPathAgent2D* n = gridOf(a, i);
-            return Value{n && n->Arrived() ? 1.0f : 0.0f};
-        };
-        b["grid_set_tile_cost"] = [namedObject](std::vector<Value>& a) {
-            std::size_t i = 0; GameObject* g = namedObject(a, i);
-            if (!g || a.size() < i + 2) return Value{0.0f};
-            auto* c = g->GetComponent<GridCostLayer>();
-            if (!c) c = g->AddComponent<GridCostLayer>();
-            c->SetTileCost((int)a[i].AsFloat(), a[i + 1].AsFloat());
-            return Value{1.0f};
-        };
-        b["grid_set_cell_cost"] = [namedObject](std::vector<Value>& a) {
-            std::size_t i = 0; GameObject* g = namedObject(a, i);
-            if (!g || a.size() < i + 3) return Value{0.0f};
-            auto* c = g->GetComponent<GridCostLayer>();
-            if (!c) c = g->AddComponent<GridCostLayer>();
-            c->SetCellCost((int)a[i].AsFloat(), (int)a[i + 1].AsFloat(), a[i + 2].AsFloat());
-            return Value{1.0f};
-        };
-        b["grid_block"] = [namedObject](std::vector<Value>& a) {
-            std::size_t i = 0; GameObject* g = namedObject(a, i);
-            if (!g || a.size() < i + 2) return Value{0.0f};
-            auto* o = g->GetComponent<GridObstacle2D>();
-            if (!o) o = g->AddComponent<GridObstacle2D>();
-            o->Place((int)a[i].AsFloat(), (int)a[i + 1].AsFloat());
-            return Value{1.0f};
-        };
-        b["grid_clear"] = [namedObject](std::vector<Value>& a) {
-            std::size_t i = 0; GameObject* g = namedObject(a, i);
-            if (!g) return Value{0.0f};
-            auto* o = g->GetComponent<GridObstacle2D>();
-            if (!o) return Value{0.0f};
-            o->Clear();
-            return Value{1.0f};
-        };
+        // grid_set_tile_cost(tile, cost), grid_set_cell_cost(x, y, cost) and grid_block(x, y) add the cost layer or
+        // the obstacle when the object has none; grid_clear() stops blocking. Old names of the shared Okay.Navigation
+        // entries, as above.
+        c.aliasNameFirst("grid_move_to", "Okay.Navigation.grid_move_to");
+        c.aliasNameFirst("grid_move_cell", "Okay.Navigation.grid_move_cell");
+        c.aliasNameFirst("grid_stop", "Okay.Navigation.grid_stop");
+        c.aliasNameFirst("grid_arrived", "Okay.Navigation.grid_arrived");
+        c.aliasNameFirst("grid_set_tile_cost", "Okay.Navigation.set_tile_cost");
+        c.aliasNameFirst("grid_set_cell_cost", "Okay.Navigation.set_cell_cost");
+        c.aliasNameFirst("grid_block", "Okay.Navigation.block_cells");
+        c.aliasNameFirst("grid_clear", "Okay.Navigation.unblock_cells");
 }
 
 void OkayScriptVM::Impl::RegisterNavmeshQueryBuiltins(BuiltinCtx& c) {
@@ -177,53 +87,15 @@ void OkayScriptVM::Impl::RegisterNavmeshQueryBuiltins(BuiltinCtx& c) {
 }
 
 void OkayScriptVM::Impl::RegisterBehaviorTreeBuiltins(BuiltinCtx& c) {
-        auto& b = c.b;
-        auto go = c.go;
-        auto sceneOf = c.sceneOf;
         // ---- Behavior trees: the Behavior Tree Runner on this object (or a named one) ----
         // bt_set(key, value) / bt_set("Name", key, value) writes the blackboard,
         // bt_get(key) / bt_get("Name", key) reads it, bt_run("Assets/Guard.okaybt")
         // loads and starts a tree (bt_run() starts the current one over), bt_stop().
-        auto btOf = [sceneOf, go](std::vector<Value>& a, std::size_t need, std::size_t& first) -> BehaviorTreeRunner* {
-            first = 0;
-            GameObject* g = go();
-            if (a.size() > need && a[0].IsString()) {
-                first = 1;
-                Scene* s = sceneOf();
-                g = s ? ResolveObject(s, a[0]) : nullptr;
-            }
-            return g ? g->GetComponent<BehaviorTreeRunner>() : nullptr;
-        };
-        b["bt_set"] = [btOf](std::vector<Value>& a) {
-            std::size_t i = 0; BehaviorTreeRunner* r = btOf(a, 2, i);
-            if (!r || a.size() < i + 2) return Value{0.0f};
-            r->blackboard.Set(a[i].AsString(), BtValue::FromVs(a[i + 1]));
-            return Value{1.0f};
-        };
-        b["bt_get"] = [btOf](std::vector<Value>& a) -> Value {
-            std::size_t i = 0; BehaviorTreeRunner* r = btOf(a, 1, i);
-            if (!r || a.size() < i + 1) return Value{};
-            const BtValue* v = r->blackboard.Find(a[i].AsString());
-            return v ? v->ToVs() : Value{};
-        };
-        b["bt_run"] = [go](std::vector<Value>& a) {
-            GameObject* g = go();
-            if (!g) return Value{0.0f};
-            auto* r = g->GetComponent<BehaviorTreeRunner>();
-            if (!r) r = g->AddComponent<BehaviorTreeRunner>();
-            if (!a.empty() && !a[0].AsString().empty()) {
-                std::string err;
-                if (!r->LoadTree(a[0].AsString(), &err)) { Log::Warning("[script] bt_run: ", err); return Value{0.0f}; }
-            }
-            r->Run();
-            return Value{r->IsRunning() ? 1.0f : 0.0f};
-        };
-        b["bt_stop"] = [go](std::vector<Value>&) {
-            GameObject* g = go();
-            auto* r = g ? g->GetComponent<BehaviorTreeRunner>() : nullptr;
-            if (r) r->Stop();
-            return Value{r ? 1.0f : 0.0f};
-        };
+        // Old names of the shared Okay.Behavior entries; yes / no stays 1 / 0.
+        c.aliasNameFirstIfExtra("bt_set", "Okay.Behavior.set_value");
+        c.aliasNameFirstIfExtra("bt_get", "Okay.Behavior.value");
+        c.aliasNumberBool("bt_run", "Okay.Behavior.run");
+        c.aliasNumberBool("bt_stop", "Okay.Behavior.stop");
 }
 
 } // namespace okay

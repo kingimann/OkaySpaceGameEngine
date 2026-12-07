@@ -7,6 +7,7 @@
 #include "okay/Scene/UIGallery.hpp"
 #include "okay/Components/UIOwnerData.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
+#include "EditorWidgets.hpp"   // oked::UiPx
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -236,7 +237,7 @@ void DrawUIThemeWindowBody(EditorState& ed) {
     for (const auto& o : scene.Objects()) if (GetUIRect(o.get()).valid) ++widgets;
     const bool hasSel = ed.selected() != nullptr;
     ImGui::BeginDisabled(widgets == 0);
-    if (ImGui::Button("Apply to all UI", ImVec2(150, 0))) {
+    if (ImGui::Button("Apply to all UI", ImVec2(oked::UiPx(150), 0))) {
         ed.PushUndo();
         UITheme* th = UIGallery::EnsureTheme(scene, sel);
         if (sel == 0) { UIThemeFromText(*th, UIThemeToText(pv)); th->global = true; }   // a look loaded from a file: use its values, not a preset
@@ -249,7 +250,7 @@ void DrawUIThemeWindowBody(EditorState& ed) {
     if (widgets == 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("This scene has no UI yet. Add some from GameObject > UI.");
     ImGui::SameLine();
     ImGui::BeginDisabled(!hasSel);
-    if (ImGui::Button("Apply to selected", ImVec2(150, 0))) {
+    if (ImGui::Button("Apply to selected", ImVec2(oked::UiPx(150), 0))) {
         ed.PushUndo();
         UITheme t; t.ApplyPreset(sel);
         if (sel == 0) UIThemeFromText(t, UIThemeToText(pv));   // a look loaded from a file
@@ -348,9 +349,9 @@ bool DrawRuntimeUIComponentInspector(Component* comp, EditorState& ed, Component
             int si = 2, di = 1;
             for (int i = 0; i < 5; ++i) if (sv->styleSize == sizes[i]) si = i;
             for (int i = 0; i < 4; ++i) if (sv->styleDensity == denss[i]) di = i;
-            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(90.0f));
             if (ImGui::Combo("Size##uisv", &si, sizes, 5)) { ed.PushUndo(); sv->styleSize = sizes[si]; if (!sv->style.empty()) applyNow(); ed.dirty = true; }
-            ImGui::SameLine(); ImGui::SetNextItemWidth(130.0f);
+            ImGui::SameLine(); ImGui::SetNextItemWidth(oked::UiPx(130.0f));
             if (ImGui::Combo("Density##uisv", &di, denss, 4)) { ed.PushUndo(); sv->styleDensity = denss[di]; if (!sv->style.empty()) applyNow(); ed.dirty = true; }
             if (!sv->style.empty()) {
                 const S::StyleSpec sp = S::SpecOf(sv->style, sizes[si], denss[di]);
@@ -383,7 +384,7 @@ bool DrawRuntimeUIComponentInspector(Component* comp, EditorState& ed, Component
                 }
                 // Presets: the look and style as a small file (.okaylook) in Assets/UI, and an old .okaytheme used as a look.
                 static char presetName[48] = "My look";
-                ImGui::SetNextItemWidth(140.0f); ImGui::InputText("##presetname", presetName, sizeof presetName); ImGui::SameLine();
+                ImGui::SetNextItemWidth(oked::UiPx(140.0f)); ImGui::InputText("##presetname", presetName, sizeof presetName); ImGui::SameLine();
                 namespace fs = std::filesystem;
                 const fs::path dir = (ed.projectDir().empty() ? fs::path("Assets") : fs::path(ed.projectDir()) / "Assets") / "UI";
                 if (ImGui::Button("Save preset##uisv")) {

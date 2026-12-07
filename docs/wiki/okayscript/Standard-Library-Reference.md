@@ -167,7 +167,7 @@ Everything works on all three targets.
 | `WriteAll` | `unsafe function WriteAll(long fd, ptr<unsigned char> p, unsigned long len)` | writes `len` bytes to file descriptor `fd` (1 output, 2 error), repeating until all are out; stops silently on an error |
 | `FormatF64` | `unsafe function FormatF64(double v, ptr<unsigned char> out) -> unsigned long` | writes the shortest text of `v` (without a newline) into `out` (room for 64 bytes); returns its length |
 | `Utf8Encode` | `unsafe function Utf8Encode(unsigned int cp, ptr<unsigned char> out) -> unsigned long` | the UTF-8 bytes of a code point into `out`; returns how many (1 to 4) |
-| `Utf8Decode` | `unsafe function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long` | decodes the character at `p` into `out`; returns its byte count. Invalid bytes give U+FFFD and count 1. (`unsafe` since round E8: it reads `left` bytes at `p`, which nothing checks) |
+| `Utf8Decode` | `unsafe function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long` | decodes the character at `p` into `out`; returns its byte count. Invalid bytes give U+FFFD and take their "maximal subpart" (the bytes of the sequence that were right so far, at least 1), as Unicode section 3.9 says. (`unsafe` since round E8: it reads `left` bytes at `p`, which nothing checks) |
 | `Utf8DecodeAt` | `function Utf8DecodeAt(unsigned char[] bytes, unsigned long at, ref unsigned int cp) -> unsigned long` | round E8, the safe form on a slice: the character at byte `at` into `cp`, and its byte count (at or past the end: 0, `cp` 0) |
 | `Utf8EncodeAt` | `function Utf8EncodeAt(unsigned int cp, unsigned char[] out, unsigned long at) -> unsigned long` | round E8, the safe form on a slice: `cp` as UTF-8 at byte `at` of `out` (U+FFFD for a value that is not a Unicode scalar); returns how many bytes; past the end of `out` is a panic |
 | `StrEq`, `StrFind`, `StrStarts`, `StrEnds` | `function StrEq(string_view a, string_view b) -> bool` and so on | what `==`, `Find`, `StartsWith`, `EndsWith` on `string_view` call |
@@ -314,6 +314,7 @@ the `string` exists and is not changed. **The compiler checks that** (round E5, 
 | `ParseI64` | `function ParseI64(string_view s, ref long out) -> bool` | an optional `+`/`-` and digits 0-9 into `out`; `false` (out unchanged) if not a number or it does not fit | |
 | `ParseF64` | `function ParseF64(string_view s, ref double out) -> bool` | a decimal number (optional sign, digits, optional `.` and digits, optional `e`/`E` exponent) into `out`, correctly rounded (ties to even); `false` if not a number | |
 | `ParseF64Status` | `function ParseF64Status(string_view s, ref double out) -> int` | `ParseF64` that says what it found: 0 in range, 1 not a number, 2 out of range (overflow to infinity, or a tiny inexact result) | |
+| `ParseF32Status` | `function ParseF32Status(string_view s, ref float out) -> int` | the nearest float, as C's strtof reads it (ties to even, never rounded twice through a double), and what it found: 0 in range, 1 not a number, 2 out of range (overflow to infinity, or below the smallest normal float and not exact) | design note 87 |
 | `AppendUtf16` (function) | `function AppendUtf16(ref List<unsigned short> out, string_view s) -> bool` | appends the UTF-16 units of `s` to `out`; `false` at the first invalid UTF-8 byte | |
 
 `ParseI64` and `ParseF64` take the whole text: spaces, `0x` prefixes, `inf` and `nan` are not numbers; `.5` and `5.`
@@ -682,9 +683,10 @@ round once; the old names are listed [below](#names-kept-for-now)). The constrai
 ([above](#built-in-functions-compiler-intrinsics)), and so do `Bits` and `FromBits`. Status: **Implemented**.
 
 **Accuracy** (measured against the C library of the build machine, glibc 2.39, on 1,000,000 inputs per function; the
-table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `Fmod`, `Abs`, `Min`, `Max`,
-`Clamp` and `CopySign` are exact. The others are within 1 ulp (one unit in the last place), most of them correctly
-rounded in nearly every case. Results can differ from the C library's in the last bit; they are the same on every
+table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `RoundEven`, `Fmod`, `Abs`, `Min`,
+`Max`, `MinOrFirst`, `MaxOrFirst`, `Clamp` and `CopySign` are exact. The others are within 1 ulp (one unit in the last place), most of them correctly
+rounded in nearly every case. `Sin`, `Cos` and `Tan` on a `float` are always correctly rounded (the nearest float to
+the exact value; checked on every float, design note section 43.1). Results can differ from the C library's in the last bit; they are the same on every
 target.
 
 | Name | Signature | What it does |
@@ -698,9 +700,11 @@ target.
 | `Abs` | `function Abs<T: Number>(T x) -> T` | absolute value: on `float` and `double` it also clears the sign of -0 and NaN; on a whole number `-x` below zero (which panics on the smallest value in a debug build, as `-x` does); an unsigned value as it is |
 | `CopySign` | `function CopySign<T: Floating>(T x, T s) -> T` | `x` with the sign of `s` |
 | `Min`, `Max` | `function Min<T: Ordered>(T a, T b) -> T` | on `float` and `double` IEEE 754-2019 minimumNumber/maximumNumber: a NaN counts as missing, -0 is below +0; on the other types the smaller (larger) one, the first when neither is |
+| `MinOrFirst`, `MaxOrFirst` | `function MinOrFirst<T: Ordered>(T a, T b) -> T` | design note 82: exactly C++'s `std::min` / `std::max`, `b < a ? b : a` and `a < b ? b : a`: when neither is smaller (equal, two zeros, or a NaN on either side, where every comparison is false) the answer is the **first** argument, so `MinOrFirst(NAN, 1.0)` is NaN and `MinOrFirst(1.0, NAN)` is 1. For ports that must give the C++ answer bit for bit; `Min`/`Max` give the same answer in either order. (Not named `MinNum`: IEEE 754-2008's minNum ignores NaNs, like `Min`.) |
 | `Clamp` | `function Clamp<T: Ordered>(T x, T lo, T hi) -> T` | `lo` when below, `hi` when above, else `x` (a NaN `x` stays NaN); `lo <= hi` is the caller's promise |
 | `Trunc`, `Ceil` | `function Trunc<T: Floating>(T x) -> T` | round toward zero / up |
 | `Round` | `function Round<T: Floating>(T x) -> T` | nearest whole number, halves away from zero (as C's `round`) |
+| `RoundEven` | `function RoundEven<T: Floating>(T x) -> T` | design note 82: nearest whole number, halves to the **even** one (IEEE 754 roundToIntegralTiesToEven; C's `nearbyint`/`rint` in the default rounding mode): 0.5 and -0.5 give 0.0 and -0.0, 1.5 and 2.5 give 2.0; infinities and whole numbers stay, a NaN comes back quiet |
 | `Fmod` | `function Fmod<T: Floating>(T x, T y) -> T` | `x - n*y` with `n = trunc(x/y)`, exact; the result has `x`'s sign |
 | `Hypot` | `function Hypot<T: Floating>(T x, T y) -> T` | `sqrt(x² + y²)` without overflow on the way; infinity if either is infinite |
 | `Sin`, `Cos`, `Tan` | `function Sin<T: Floating>(T x) -> T` | radians; exact argument reduction for every size of `x` |
@@ -725,8 +729,12 @@ print(math.Pow(-8.0, 1.0 / 3.0))
 print(math.Log10(1000.0))
 print(math.Atan2(1.0, -1.0))
 print(math.Round(-2.5))
+print(math.RoundEven(-2.5))
+print(math.RoundEven(3.5))
 print(math.Fmod(-7.0, 3.0))
 print(math.Min(math.NAN, 1.0))
+print(math.MinOrFirst(math.NAN, 1.0))
+print(math.MinOrFirst(1.0, math.NAN))
 print(math.IsNan(0.0 / 0.0))
 print(math.Hypot(3.0, 4.0))
 print(math.Sin(1.0 as float))
@@ -746,7 +754,11 @@ nan
 3.0
 2.356194490192345
 -3.0
+-2.0
+4.0
 -1.0
+1.0
+nan
 1.0
 true
 5.0
@@ -1257,7 +1269,8 @@ may wait on a socket. Not yet: time limits on the async calls, UDP async calls, 
 | `Listen` | `function Listen(Address at) -> TcpListener throws NetError` | listens (backlog 128). Port 0: the system picks one (`LocalAddress` says which). An IPv6 address takes IPv6 only | `AddressInUse`, ... |
 | `TcpListener` | `.Accept() -> TcpStream`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | the next connection (a blocking stream even when the listener is non-blocking) | `TimedOut`, `WouldBlock` |
 | `BindUdp` | `function BindUdp(Address at) -> UdpSocket throws NetError` | a UDP socket on `at` (port 0: picked) | `AddressInUse`, ... |
-| `UdpSocket` | `.SendTo(string_view data, Address to) -> unsigned long`, `.ReceiveFrom(ref string out, unsigned long max, ref Address from) -> unsigned long`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.Close()` | one datagram each way; a datagram longer than `max` is cut short (the rest is lost) | `MessageTooLong`, `TimedOut` |
+| `OpenUdp` | `function OpenUdp(bool v6) -> UdpSocket throws NetError` | a UDP socket not bound yet (IPv4, or IPv6 only): `.Bind(at)` binds it, else its first `SendTo` binds a port the system picks | `NotSupported`, ... |
+| `UdpSocket` | `.SendTo(string_view data, Address to) -> unsigned long`, `.ReceiveFrom(ref string out, unsigned long max, ref Address from) -> unsigned long`, `.Bind(Address at)`, `.WaitReadable(long ms) -> bool`, `.SetBroadcast(bool)`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.Close()` | one datagram each way; a datagram longer than `max` is cut short (the rest is lost). `WaitReadable`: true when a datagram waits within `ms` (less than 0: no limit), false when the time ran out. `SetBroadcast(true)`: sends to 255.255.255.255 are allowed (LAN discovery). On Windows a UDP socket does not report an earlier datagram's "port unreachable" on a later receive (`SIO_UDP_CONNRESET` off), as on Linux | `MessageTooLong`, `TimedOut`, `InvalidArgument` (a second `Bind`) |
 | `Lookup` | `function Lookup(string_view name) -> List<Address> throws NetError` | the addresses of a name (port 0), IPv4 first; an address written as text is itself. Linux: `/etc/hosts`, then `localhost` is loopback (RFC 6761), then DNS queries (UDP, TCP when cut short) to the servers in `/etc/resolv.conf`, our own code (RFC 1035, `okay.net.dns`), no C library. Windows: `GetAddrInfoW` | `NotFound`, `BadAddress`, `TimedOut` |
 | `QueryDns` | `function QueryDns(string_view name, Address server, long ms) -> List<Address> throws NetError` | asks one DNS server for A and AAAA records (follows CNAMEs; replies with the wrong id, question or sender are ignored) | `NotFound` (no such name), `BadReply`, `TimedOut` |
 | `NewPoller` | `function NewPoller() -> Poller throws NetError` | a readiness poller: epoll on Linux, `WSAPoll` on Windows | |
@@ -1447,7 +1460,7 @@ the IPv6 family number (10 on Linux, 23 on Windows). Results: 0 or a count, or a
 | `Connect`, `Bind`, `Listen`, `Accept` | `connect`, `bind`, `listen`, `accept4` | `connect`, `bind`, `listen`, `accept` |
 | `Send`, `Recv`, `SendTo`, `RecvFrom` | `sendto` (`MSG_NOSIGNAL`), `recvfrom` | `send`, `recv`, `sendto`, `recvfrom` |
 | `Close`, `Shutdown` | `close`, `shutdown` | `closesocket`, `shutdown` |
-| `SetNoDelay`, `SetReuseAddress`, `SetV6Only`, `SocketError` | `setsockopt`/`getsockopt` (`SO_REUSEADDR`) | the same (`SO_EXCLUSIVEADDRUSE` instead of `SO_REUSEADDR`) |
+| `SetNoDelay`, `SetReuseAddress`, `SetV6Only`, `SetBroadcast`, `SocketError` | `setsockopt`/`getsockopt` (`SO_REUSEADDR`, `SO_BROADCAST`) | the same (`SO_EXCLUSIVEADDRUSE` instead of `SO_REUSEADDR`); a UDP `Socket` also gets `WSAIoctl(SIO_UDP_CONNRESET)` off |
 | `SetNonBlocking` | `fcntl` | `ioctlsocket(FIONBIO)` |
 | `WaitReady`, `WaitConnected` | `ppoll` | `WSAPoll`, and `select` for a connection |
 | `Poller*` | `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `eventfd2` | `WSAPoll` over a list, a UDP socket on 127.0.0.1 to wake it |
@@ -1520,7 +1533,7 @@ exactly as described on this page, under these names, until the owner decides:
 
 | Kept name | Where | The type it is about |
 |---|---|---|
-| `ParseI64`, `ParseF64`, `ParseF64Status` | okay.text | `long`, `double` |
+| `ParseI64`, `ParseF64`, `ParseF64Status`, `ParseF32Status` | okay.text | `long`, `double`, `float` |
 | `AppendI64`, `AppendU64`, `AppendF64` | `string` methods | `long`, `unsigned long`, `double` |
 | `AsStr` | `string` method | `string_view` |
 | `PrintI64`, `PrintU64`, `PrintF64`, `PrintF32`, `PrintStr`, `FormatF64` | okay.core | `long`, `unsigned long`, `double`, `float`, `string_view` |

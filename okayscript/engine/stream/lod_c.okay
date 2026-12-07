@@ -1,0 +1,64 @@
+module lod_c
+import lod
+
+// The C interface of lod.okay (docs/scripting/okayscript_systems_design.md sections 21 and 84; an `export "C"` list),
+// in its own file for the reasons grid_path_c.okay gives. A LodGroup crosses as its levels' thresholds (a float array,
+// the last entry unused, as in the C++) and its settings (GroupParams); LodView and LodSelection have the C++ layout.
+// Our own code.
+
+// okay::optimize::LodGroup without its levels: size, cullScreenHeight, minPixelHeight, fadeMode, fadeWidth, hysteresis.
+public struct GroupParams {
+    public float size
+    public float cullScreenHeight
+    public float minPixelHeight
+    public int fadeMode
+    public float fadeWidth
+    public float hysteresis
+}
+
+function Group(float[] thresholds, GroupParams p) -> lod.LodGroup {
+    var g = lod.NewGroup()
+    g.levels.Reserve(thresholds.length)
+    for (unsigned long i = 0; i < thresholds.length; i++) { g.levels.Push(lod.Level(thresholds[i], i as int)) }
+    g.size = p.size
+    g.cullScreenHeight = p.cullScreenHeight
+    g.minPixelHeight = p.minPixelHeight
+    g.fadeMode = p.fadeMode
+    g.fadeWidth = p.fadeWidth
+    g.hysteresis = p.hysteresis
+    return g
+}
+
+function Valid(float[] thresholds, GroupParams p) -> bool { return lod.Valid(Group(thresholds, p)) }
+function FovHeightPx(lod.LodView view) -> float { return lod.FovHeightPx(view) }
+function ScreenHeightFor(float size, float distance, float fov) -> float { return lod.LodScreenHeightFor(size, distance, fov) }
+function DistanceFor(float size, float h, float fov) -> float { return lod.LodDistanceFor(size, h, fov) }
+function GroupScreenHeight(float[] thresholds, GroupParams p, float distance, lod.LodView view, float bias) -> float {
+    return lod.LodGroupScreenHeight(Group(thresholds, p), distance, view, bias)
+}
+function SelectByHeight(float[] thresholds, GroupParams p, float h, int previous, float cullHeight) -> lod.LodSelection {
+    return lod.SelectLodByHeight(Group(thresholds, p), h, previous, cullHeight)
+}
+function Select(float[] thresholds, GroupParams p, float distance, lod.LodView view, float bias,
+                int previous) -> lod.LodSelection {
+    return lod.SelectLod(Group(thresholds, p), distance, view, bias, previous)
+}
+function SwitchDistance(float[] thresholds, GroupParams p, int level, lod.LodView view, float bias) -> float {
+    return lod.LodSwitchDistance(Group(thresholds, p), level, view, bias)
+}
+function SelectByDistance(float[] distances, float cullDistance, float hysteresis, float distance,
+                          int previous) -> lod.LodSelection {
+    return lod.SelectLodByDistance(distances, cullDistance, hysteresis, distance, previous)
+}
+
+export "C" "okay_lod_" {
+    valid = Valid
+    fov_height_px = FovHeightPx
+    screen_height_for = ScreenHeightFor
+    distance_for = DistanceFor
+    group_screen_height = GroupScreenHeight
+    select_by_height = SelectByHeight
+    select = Select
+    switch_distance = SwitchDistance
+    select_by_distance = SelectByDistance
+}

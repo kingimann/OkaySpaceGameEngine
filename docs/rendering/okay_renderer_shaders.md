@@ -111,6 +111,14 @@ fragment {
   GLSL 4.30 and ESSL 3.00 specifications (shadow samplers, `textureLod`), Microsoft's HLSL reference
   (`SamplerComparisonState`, `SampleCmpLevelZero`), Apple's MSL specification (depth textures, `sample_compare`) and the
   SPIR-V specification (`OpTypeImage` Depth, `OpImageSampleDrefExplicitLod`).
+- **Cube textures:** `texture env cube;` declares a cube texture (six square faces, `okr::Device::CreateTextureLevels` with
+  `TextureDesc::cube`), read with a direction: `sample(env, dir)` (fragment stage) and `sampleLevel(env, dir, lod)` (any
+  stage) with a `vec3` `dir`; a 2D texture still takes a `vec2`, and `sampleCompare` does not take a cube. Programs only.
+  Per target: GLSL `samplerCube` with `texture` / `textureLod`; HLSL `TextureCube` with `Sample` / `SampleLevel`; MSL
+  `texturecube<float>` with `sample(s, dir)` / `level(lod)`; SPIR-V an image of Dim Cube (3), sampled with a 3-component
+  coordinate (our checker refuses anything else). The container's `texDimension` is 4 (cube) instead of 2, which bgfx
+  compares between the two stages and uses for the Direct3D and Vulkan views. Written from the same specifications
+  (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube) and bgfx's container layout.
 - **Array indexes are safe by construction:** a whole number or a loop variable is checked against the array when
   compiling; any other float (a bone index from an attribute) is truncated and clamped into the array on every backend.
 - **Defines and dead branches:** an `if` whose condition is only numbers and defines is decided when compiling. The branch
@@ -166,7 +174,7 @@ bgfx as of 2026-12-04. When the lead's vendored copy (`third_party/bgfx`) is a d
 | Clear | `clear.okayshader` | one colour at the far plane |
 | UI | `ui.okayshader` | textured, vertex-coloured quads; text uses the same program with the font atlas |
 | Shadow depth | `shadow.okayshader`, `shadow_cutout.okayshader` | depth only; the cutout version discards texels under `cutoff` |
-| Lit | `lit.okayshader` | the OpenGL renderer's Standard lighting (Blinn-Phong tinted by metalness, hemisphere ambient, 16 directional / point / spot / area lights with linear or windowed inverse-square falloff and smooth cones, normal, metallic-roughness, emissive and AO maps, sky reflection with Schlick, three fog modes, ACES + sRGB), sun shadows from up to 4 cascades with a 12-tap rotated golden-angle disk and the outer 18 % of each cascade blended into the next, `SKINNED` (4 of bgfx's 32 `u_model` joints), and `surface;` for custom surfaces |
+| Lit | `lit.okayshader` | the Standard lighting, physically based (GGX metal-roughness; image-based light from the environment atlas, the baked light probes or the hemisphere ambient; 16 directional / point / spot / area lights with linear or windowed inverse-square falloff and smooth cones, normal, metallic-roughness, emissive and AO maps, three fog modes, ACES + sRGB), sun shadows from up to 4 cascades with a 12-tap rotated golden-angle disk and the outer 18 % of each cascade blended into the next, `SKINNED` (4 of bgfx's 32 `u_model` joints), and `surface;` for custom surfaces |
 | Post | `post.okayshader` | full-screen host; every pass of `rhi::PostSources()` (bloom, blur, AO, AO apply, uber tone/grade/vignette, depth of field, edge smoothing) compiles into it unchanged |
 | Sky | `sky.okayshader` | the Physical sky: gradient, haze toward the sun, sun disc and halo, stars, a five-octave cloud layer (our noise, so a different pattern) |
 | Particles | `particles.okayshader` | the RHI particle pass: instanced camera-facing (or stretched) quads, picture or soft puff |
@@ -198,8 +206,10 @@ be bound to a 1x1 white picture by the renderer (bgfx binds nothing by itself).
 - **Export:** `okr::Precompile(cache, programs, targets)` builds every program for every target this machine can make,
   so the game ships the folder and needs no compiler; Direct3D entries must be made on Windows. **Wired** (stage 3): the
   exporter (`editor/BuildGame.cpp`) calls `okr::PrecompileScenePrograms` into the game's `data/ShaderCache` folder:
-  `lit` and `shadow` with their `SKINNED` and `INSTANCED` variants, `sky`, `particles`, `lineardepth` and `contactshadow`
-  (with `SKINNED`), every post pass, the present copy, and `lit` with every `.okayshader` file in the project's Assets
+  every program file of `assets/shaders/okr` with the variants the renderer makes (`lit` and `shadow` with `SKINNED` and
+  `INSTANCED`; `lineardepth`, `contactshadow` and `motion` with `SKINNED`; `gtao` and `motion` per `MODE`; the compute
+  passes `volfog` per `MODE` and `cull` per `RESET`; `clear`, `ui`, `shadow_cutout` too), every post pass, the present copy,
+  `lit` with the engine surfaces `terrain` and `water`, and `lit` with every `.okayshader` file in the project's Assets
   (and its `SKINNED` variant). Targets: Direct3D bytecode, SPIR-V and GLSL when the editor runs on Windows; GLSL and
   SPIR-V elsewhere (Direct3D is listed as skipped in the build report). The player sets that folder as the **runtime
   cache** (`okr::SetRuntimeShaderCache(dir, readOnly = true)`): every `BuildProgram` call reads it first, so a shipped game
@@ -219,7 +229,7 @@ spliced into. OkayRenderer calls `Poll` once a frame.
 **Stage 3 (wired):**
 
 - **The pass programs and the variants** reload too: with `OKAY_SHADER_DIR` set, `SceneRenderer` looks at the stamps of
-  `sky`, `post`, `particles`, `lineardepth` and `contactshadow` every 250 ms and builds the passes again when one changed;
+  `sky`, `post`, `particles`, `lineardepth`, `contactshadow`, `envlight`, `motion`, `taa`, `ssr` and the volumetric fog's three every 250 ms and builds the passes again when one changed;
   when `lit` or `shadow` is swapped, their `SKINNED` and `INSTANCED` variants (and the custom surfaces spliced into `lit`)
   are built again from the new text at the next frame.
 - **The editor watches the project's `.okayshader` files** (`oshader::ShaderFileWatch`, once a second, `Assets` and its

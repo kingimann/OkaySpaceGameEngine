@@ -1,0 +1,115 @@
+module engine.core.tolerant_numbers
+import okay.text
+
+// The engine's tolerant float reader (engine/src/Core/TolerantNumbers.cpp, okay::ParseTolerantFloat: what the scene loader
+// and the .okaymat reader use) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section
+// 87). One float from the whole text, white space around it allowed; "nan", "inf", "infinity" (any case, a sign before,
+// "nan(...)") are numbers here. The C++ reads through a stream with its own std::num_get: the sign is taken first (a
+// second sign fails), a word goes to the nan/inf branch, anything else to the standard reader, which (libstdc++) collects
+// digits, one '.', and an 'e' with an optional sign once a digit was seen, and reads that with strtof; a text strtof does
+// not read whole, or an infinity (overflow), fails. Written from the C++ standard's num_get stage 2 description, the C
+// standard's strtof and our own C++. Our own code. tests/okayscript_compare/interop/tolerant_numbers_compare.cpp checks it.
+
+// isspace in the "C" locale.
+function IsSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+function IsAlpha(unsigned char c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+
+function FromBits(unsigned int b) -> float {
+    unsigned int x = b
+    unsafe {
+        return (&x as ptr<float>)[0]
+    }
+}
+
+// -v as C++ writes it: the sign bit flipped (so 0 gives -0 and a NaN keeps its payload with the other sign).
+function Negated(float v) -> float {
+    float x = v
+    unsigned int b = 0
+    unsafe {
+        b = (&x as ptr<unsigned int>)[0]
+    }
+    return FromBits(b ^ 2147483648)
+}
+
+// Whether `word` (lower case already) is `t`.
+function Is(string_view word, string_view t) -> bool {
+    if (word.length != t.length) { return false }
+    for i in 0..t.length {
+        if (word[i] != t[i]) { return false }
+    }
+    return true
+}
+
+// One float from the whole of `input`: false, and `out` untouched, when `input` is not exactly one number.
+public function ParseTolerantFloat(unsigned char[] input, ref float out) -> bool {
+    unsigned long i = 0
+    unsigned long n = input.length
+    while (i < n && IsSpace(input[i])) { i++ }
+    if (i >= n) { return false }
+    bool neg = false
+    if (input[i] == 45 || input[i] == 43) {
+        neg = input[i] == 45
+        i++
+        if (i < n && (input[i] == 45 || input[i] == 43)) { return false }  // "--5" is not a number
+    }
+    float v = 0.0
+    if (i < n && (input[i] == 110 || input[i] == 78 || input[i] == 105 || input[i] == 73)) {
+        string word = string()
+        while (i < n && IsAlpha(input[i])) {
+            unsigned char c = input[i]
+            if (c <= 90) { c = c + 32 }
+            word.PushByte(c)
+            i++
+        }
+        if (i < n && input[i] == 40) {  // nan(payload)
+            while (i < n && input[i] != 41) { i++ }
+            if (i < n) { i++ }
+        }
+        if (Is(word.AsStr(), "nan")) {
+            v = FromBits(2143289344)  // quiet_NaN(): 0x7fc00000
+        } else if (Is(word.AsStr(), "inf") || Is(word.AsStr(), "infinity")) {
+            v = FromBits(2139095040)  // 0x7f800000
+        } else {
+            return false
+        }
+        if (neg) { v = Negated(v) }
+    } else {
+        // the standard reader's characters: digits, one '.', an 'e' (once a digit was seen) and a sign right after it
+        string num = string()
+        bool mantissa = false
+        bool dec = false
+        bool sci = false
+        while (i < n) {
+            unsigned char c = input[i]
+            if (IsDigit(c)) {
+                num.PushByte(c)
+                if (!sci) { mantissa = true }
+            } else if (c == 46 && !dec && !sci) {
+                num.PushByte(46)
+                dec = true
+            } else if ((c == 101 || c == 69) && !sci && mantissa) {
+                num.PushByte(101)
+                sci = true
+                if (i + 1 < n && (input[i + 1] == 43 || input[i + 1] == 45)) {
+                    i++
+                    num.PushByte(input[i])
+                }
+            } else {
+                break
+            }
+            i++
+        }
+        float f = 0.0
+        int st = text.ParseF32Status(num.AsStr(), ref f)
+        if (st == 1) { return false }
+        double fd = f as double
+        if (!(fd - fd == 0.0)) { return false }  // overflow: an infinity
+        v = f
+        if (neg) { v = Negated(v) }
+    }
+    while (i < n && IsSpace(input[i])) { i++ }
+    if (i != n) { return false }  // something after the number: "1.5abc" is not a number
+    out = v
+    return true
+}

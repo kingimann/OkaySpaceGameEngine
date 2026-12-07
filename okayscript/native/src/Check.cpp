@@ -2097,6 +2097,14 @@ private:
     // An `export "C"` or `extern "C"` function's C symbol: its own name (one C function of a name), where C functions may
     // be (sections 21, 33 and 37). Also for the functions of `export "C"` lists (round E8).
     void CSymbol(const FuncDecl& fd, const ModScope& ms, FuncInfo& fi, bool kernel32) {
+        // A module's C interface (an `export "C"` function or list in a file the program imports) does not keep a
+        // windows-x64 or linux-arm64 program that imports the module from building: no C program calls into an
+        // executable, so there it is an ordinary function with no C symbol (design note 89). In the program's own file
+        // it is still a mistake, below.
+        if (!kernel32 && target != Target::LinuxX64 && !P.objectMode && fd.cExport && !fd.cExtern && ms.file != 0) {
+            fi.symbol = ms.name + "." + fd.name;
+            return;
+        }
         if (!kernel32 && target != Target::LinuxX64 && !P.objectMode)
             Fail("OS2040", fd.line, fd.col,
                  "`export \"C\"` and `extern \"C\"` are for linux-x64, and for linux-arm64 and windows-x64 objects "
@@ -3012,6 +3020,11 @@ private:
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
                 }
                 g.type = t;
+                if (d.constArray && (t->kind != Type::Kind::Array || t->simd))
+                    Fail("OS2002", g.decl->line, g.decl->col, "a constant array has an array type `T[N]`, found " + t->name);
+                if (d.constArray && t->size > kMaxArrayBytes)
+                    Fail("OS2021", g.decl->line, g.decl->col, "a constant array is at most 1 MiB (`" + g.name + "` takes " +
+                                                                  std::to_string(t->size) + " bytes)");
                 if (t->size > kMaxArrayBytes) {  // design note 60: in memory mapped when the program starts
                     auto refuse = [&](const std::string& why) {
                         Fail("OS2021", g.decl->line, g.decl->col,
@@ -4952,7 +4965,9 @@ private:
         if (e.kind == ExprKind::Name && !e.qual.empty()) {
             if (ScopeOf(e.qual).consts.count(e.text))
                 FailAt("OS2022", e, "`" + e.text + "` is a constant: it cannot be changed");
-            return Check(e, nullptr);
+            const Type* qt = Check(e, nullptr);
+            if (const Expr* ca = ConstArrayRoot(e)) ConstArrayChanged(*ca, e, "it cannot be changed");
+            return qt;
         }
         if (e.kind == ExprKind::Name) {
             int raw = Lookup(e.text);
@@ -4967,7 +4982,9 @@ private:
                 e.ty = vi.type;
                 return vi.type;
             }
-            return Check(e, nullptr);  // a variable of the module, or an unknown name
+            const Type* gt = Check(e, nullptr);  // a variable of the module, or an unknown name
+            if (const Expr* ca = ConstArrayRoot(e)) ConstArrayChanged(*ca, e, "it cannot be changed");
+            return gt;
         }
         if (!(e.kind == ExprKind::Field || e.kind == ExprKind::Index || (e.kind == ExprKind::Unary && e.op == "*") ||
               e.kind == ExprKind::Call))
@@ -4977,6 +4994,23 @@ private:
         Changeable(e);
         return t;
     }
+    // The constant array (design note 82) that the checked expression `e` is, or is an item or field inside, or null.
+    const Expr* ConstArrayRoot(const Expr& e) const {
+        const Expr* root = &e;
+        while ((root->kind == ExprKind::Field && !root->kids.empty() && root->kids[0]->ty &&
+                !root->kids[0]->ty->isClass && root->kids[0]->ty->kind != Type::Kind::Ptr) ||
+               (root->kind == ExprKind::Index && root->kids[0]->ty && root->kids[0]->ty->kind == Type::Kind::Array))
+            root = root->kids[0].get();
+        if (root->kind == ExprKind::Name && root->global >= 0 &&
+            P.globals[static_cast<std::size_t>(root->global)].decl->constArray)
+            return root;
+        return nullptr;
+    }
+    [[noreturn]] void ConstArrayChanged(const Expr& root, const Expr& at, const std::string& how) {
+        FailAt("OS2022", at, "`" + root.text + "` is a constant array: " + how + " (copy it into a variable to change "
+                             "the copy: `var t = " + root.text + "`)");
+    }
+
     // The checked expression `e` names storage that may be changed here: a variable that is not read-only, or a
     // field or array element of one, *p, p[i], or an element of a slice. The root variable's index, or -1.
     int Changeable(const Expr& e) {
@@ -5040,6 +5074,7 @@ private:
         }
         if (root->kind == ExprKind::Name && root->isConst)
             FailAt("OS2022", *root, "`" + root->text + "` is a constant: it cannot be changed");
+        if (const Expr* ca = ConstArrayRoot(e)) ConstArrayChanged(*ca, e, "its items cannot be changed");
         return -1;
     }
     // The function being checked is the Init (or the starting values) of class t, which sets its fields.
@@ -5104,6 +5139,8 @@ private:
             return;
         }
         if (to->kind == Type::Kind::Slice && from->kind == Type::Kind::Array && from->elem == to->elem) {
+            if (const Expr* ca = ConstArrayRoot(e))
+                ConstArrayChanged(*ca, e, "it is not lent as a slice (a slice can change its items)");
             e.toSlice = true;
             return;
         }
@@ -5583,6 +5620,11 @@ private:
     void Fold(Expr& e) {
         if (e.isConst) return;
         if (FoldFloat(e)) return;
+        if (e.kind == ExprKind::Unary && e.op == "~" && e.kids[0]->isConst && e.ty->IsInt()) {
+            e.isConst = true;
+            e.value = Wrap(~e.kids[0]->value, e.ty);  // ~ on 128 bits, then cut to the type: the same bits
+            return;
+        }
         if (e.kind == ExprKind::Unary && (e.op == "-" || e.op == "!") && e.kids[0]->isConst) {
             i128 v = e.op == "-" ? -e.kids[0]->value : (e.kids[0]->value ? 0 : 1);
             if (e.op == "-" && !Fits(v, e.ty)) FailAt("OS2003", e, Dec(v) + " does not fit in " + e.ty->name);
@@ -6051,6 +6093,9 @@ private:
             }
             if (haveLo && haveHi && lo > hi)
                 FailAt("OS2023", *e.kids[1], "the range " + Dec(lo) + ".." + Dec(hi) + " runs backwards");
+            if (bt->kind == Type::Kind::Array)
+                if (const Expr* ca = ConstArrayRoot(*e.kids[0]))
+                    ConstArrayChanged(*ca, e, "a part of it is not lent as a slice (a slice can change its items)");
             return bt == strT ? strT : SliceOf(bt->elem);
         }
         case ExprKind::ArrayLit: {
@@ -6130,6 +6175,19 @@ private:
             if (t != boolT) Fail("OS2012", e.line, e.col, "`!` needs a bool, found " + t->name);
             return boolT;
         }
+        if (e.op == "~") {  // every bit turned around (design note 82); the result has the operand's type
+            const Type* t = Check(k, want);
+            if (t->kind == Type::Kind::Param) {
+                NeedParam(t, kInteger, "`~`", e.line, e.col);
+                return t;
+            }
+            if (t == boolT) Fail("OS2012", e.line, e.col, "`~` needs a whole number, found bool (`!` turns a bool around)");
+            if (t->simd)
+                Fail("OS2012", e.line, e.col, "`~` needs a whole number, found " + t->name +
+                                              " (a vector's bits are turned around with its Not())");
+            if (!t->IsInt()) Fail("OS2012", e.line, e.col, "`~` needs a whole number, found " + t->name);
+            return t;
+        }
         if (e.op == "*") {
             NeedUnsafe(e.line, e.col, "`*`");
             const Type* t = Check(k, nullptr);
@@ -6153,6 +6211,7 @@ private:
         }
         const Type* inner = Check(k, nullptr);
         if (k.kind == ExprKind::Field && k.isLength) FailAt("OS2019", k, "`length` has no address");
+        if (const Expr* ca = ConstArrayRoot(k)) ConstArrayChanged(*ca, k, "it has no address (a pointer could change it)");
         return PtrTo(inner);
     }
 
@@ -10452,6 +10511,7 @@ private:
         } else if (root->kind == ExprKind::Unary && root->op == "*") {
             changeable = true;  // unsafe code's own memory
         } else if (root->kind == ExprKind::Name && root->global >= 0) {
+            if (const Expr* ca = ConstArrayRoot(*root)) ConstArrayChanged(*ca, place, "`ref` cannot name a place in it");
             changeable = true;
         } else {
             FailAt("OS2161", place, "`ref` names a place that already exists (a variable, a field, an item, or a call with "

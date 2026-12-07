@@ -406,7 +406,7 @@ void TestDragDock() {
 }
 
 // The three windows as tabs of the root leaf, Alpha chosen, drawn for three frames.
-void DockThreeTabs(Rig& r) {
+static void DockThreeTabs(Rig& r) {
     r.L().Dock("Alpha", r.L().Root(), DockSide_Center);
     r.L().Dock("Beta", r.L().Root(), DockSide_Center);
     r.L().Dock("Gamma", r.L().Root(), DockSide_Center);
@@ -827,6 +827,126 @@ void TestGolden() {
 
 } // namespace
 
+// Console, Problems and Project as three tabs of one panel (the tab-strip tests).
+static void DockConsoleTabs(Rig& r) {
+    for (const char* w : {"Console", "Problems", "Project"}) r.L().Dock(w, r.L().Root(), DockSide_Center);
+}
+
+// A host that draws an icon on each tab (the editor) turns SetDockTabIcons on: in a strip too narrow for every whole name, a tab drops
+// its name (icon only) instead of every name ending in "...", and the room it gives back keeps the other names whole (editor UI audit,
+// item 9; the rule itself is okay/UI/OkayUITabFit.hpp, tested in tests/test_editor_layout.cpp). Off, nothing changes.
+void TestTabIconsOnly() {
+    RUN_SUITE("dock space: icon-only tabs when the names do not fit (SetDockTabIcons)");
+    Rig r({"Console", "Problems", "Project"}, 600, 300);   // the display is wide enough for the 600-wide strip at the end
+    r.area = R(0, 0, 230, 300);                            // (the dock clips its area to the display)
+    DockConsoleTabs(r);
+    r.L().SetActive("Console");
+    r.Frames(3);
+    auto tabs = [] { return UI::GetDockTabs(); };
+    float ideal = 0.0f;
+    int cutOff = 0;
+    for (const UI::DockTabInfo& t : tabs()) { ideal += t.idealWidth; if (t.cut) ++cutOff; CHECK(!t.iconOnly); }
+    CHECK(ideal > 230.0f);            // the names do not fit: the test is about a squeezed strip
+    CHECK(cutOff == 3);               // off (the default): every name is cut, as before
+    CHECK(!UI::DockTabIcons());
+    UI::SetDockTabIcons(true);
+    r.Frames(2);
+    int icons = 0, whole = 0;
+    float right = 0.0f;
+    for (const UI::DockTabInfo& t : tabs()) {
+        if (t.iconOnly) { ++icons; CHECK(t.cut); CHECK(t.rect.w < t.idealWidth); }
+        else { ++whole; CHECK(!t.cut); CHECK(std::fabs(t.rect.w - t.idealWidth) < 0.01f); }   // a name that shows is whole
+        right = std::max(right, t.rect.x + t.rect.w);
+    }
+    CHECK(icons >= 1 && whole >= 1);
+    CHECK(TabInfo("Problems").iconOnly);   // the longest name goes first
+    CHECK(right <= 230.0f + 0.01f);        // the strip still fits
+    // a click on an icon-only tab chooses it and gives it its name back. Tabs slide to new places over a few
+    // frames (the drawn place is `shown`), so the click waits until Problems is drawn where it now stands.
+    for (int i = 0; i < 120 && std::fabs(TabInfo("Problems").shown.x - TabInfo("Problems").rect.x) > 0.01f; ++i) r.Frame();
+    CHECK(std::fabs(TabInfo("Problems").shown.x - TabInfo("Problems").rect.x) < 0.01f);
+    const UI::DockTabInfo before = TabInfo("Problems");
+    r.Move(before.rect.x + before.rect.w * 0.3f, before.rect.y + before.rect.h * 0.5f);
+    r.sim.Down(); r.Frame(); r.sim.Up(); r.Frames(2);
+    CHECK(TabInfo("Problems").selected);
+    {   // chosen, it gets its name back (UI round 5) and still covers the pointer
+        for (int i = 0; i < 120 && std::fabs(TabInfo("Problems").shown.x - TabInfo("Problems").rect.x) > 0.01f; ++i) r.Frame();
+        const UI::DockTabInfo after = TabInfo("Problems");
+        const float px = before.rect.x + before.rect.w * 0.3f;
+        CHECK(!after.iconOnly && !after.cut && px >= after.rect.x && px <= after.rect.x + after.rect.w);
+        CHECK(TabInfo("Console").iconOnly);   // the room came from the other tabs
+    }
+    // room for every name again: icons off by themselves
+    r.area = R(0, 0, 600, 300);
+    r.Frames(3);
+    for (const UI::DockTabInfo& t : tabs()) { CHECK(!t.iconOnly); CHECK(!t.cut); }
+    UI::SetDockTabIcons(false);   // the rest of the tests (and the golden picture) use the default
+    CHECK(!UI::DockTabIcons());
+}
+
+// SetDockLook (the editor's seamless strips, UI round 5): the first tab starts `stripInset` in, tabs stand `tabGap` apart and sit
+// `tabTopGap` under the strip's top; a squeezed strip still fits, and with icon-only tabs on the rule still keeps whole names where it
+// can. The default look (every field off) leaves every tab where it was.
+void TestDockLook() {
+    RUN_SUITE("dock space: tab gap, strip inset and the seamless look (SetDockLook)");
+    Rig r({"Console", "Problems", "Project"}, 600, 300);
+    DockConsoleTabs(r);
+    r.Frames(3);
+    CHECK(!UI::GetDockLook().seamless && UI::GetDockLook().tabGap == 0.0f);
+    const UI::DockTabInfo c0 = TabInfo("Console"), p0 = TabInfo("Problems");
+    CHECK(std::fabs(c0.rect.x - 0.0f) < 0.01f);                            // plain: from the strip's left end, tabs touching
+    CHECK(std::fabs(p0.rect.x - (c0.rect.x + c0.rect.w)) < 0.01f);
+    UI::DockLook look; look.seamless = true; look.tabGap = 6.0f; look.stripInset = 8.0f; look.tabTopGap = 4.0f;
+    UI::SetDockLook(look);
+    r.Frames(2);
+    CHECK(UI::GetDockLook().seamless && UI::GetDockLook().tabGap == 6.0f);
+    const UI::DockTabInfo c1 = TabInfo("Console"), p1 = TabInfo("Problems"), j1 = TabInfo("Project");
+    CHECK(std::fabs(c1.rect.x - 8.0f) < 0.01f);
+    CHECK(std::fabs(p1.rect.x - (c1.rect.x + c1.rect.w + 6.0f)) < 0.01f);
+    CHECK(std::fabs(j1.rect.x - (p1.rect.x + p1.rect.w + 6.0f)) < 0.01f);
+    CHECK(std::fabs(c1.rect.y - 4.0f) < 0.01f && std::fabs(c1.rect.h - (UI::GetDockTabHeight() - 4.0f)) < 0.01f);
+    CHECK(std::fabs(c1.rect.w - c0.rect.w) < 0.01f);                       // room enough: whole tabs, as wide as before
+    look.tabRightPad = 2.0f;                                                // less room after the text: a narrower tab
+    UI::SetDockLook(look);
+    r.Frames(2);
+    CHECK(TabInfo("Console").rect.w < c0.rect.w - 1.0f && !TabInfo("Console").cut);
+    look.tabRightPad = 0.0f;
+    look.tabCloseWidth = 8.0f;                                              // a narrower close box: a narrower tab, its box at the right end
+    UI::SetDockLook(look);
+    r.Frames(2);
+    {
+        const UI::DockTabInfo cc = TabInfo("Console");
+        CHECK(cc.rect.w < c0.rect.w - 5.0f && !cc.cut);
+        CHECK(std::fabs(cc.rect.w - (c0.rect.w - (UI::GetDockTabHeight() * 0.7f - 8.0f))) < 0.01f);
+    }
+    look.tabCloseWidth = 0.0f;
+    UI::SetDockLook(look);
+    r.Frames(2);
+    // a little short of room: the gaps and the room after each name go first, so every name stays whole
+    {
+        const UI::DockTabInfo a = TabInfo("Console"), b = TabInfo("Problems"), j = TabInfo("Project");
+        const float need = a.rect.w + b.rect.w + j.rect.w + 8.0f;   // the tabs and the inset, without the two 6 px gaps
+        r.area = R(0, 0, need + 6.0f, 300);                          // room for one gap, not two
+        r.Frames(3);
+        for (const UI::DockTabInfo& t : UI::GetDockTabs()) CHECK(!t.cut);
+        CHECK(std::fabs(TabInfo("Problems").rect.x - (TabInfo("Console").rect.x + TabInfo("Console").rect.w)) < 0.01f);   // no gap now
+    }
+    // squeezed: every tab still inside the strip
+    r.area = R(0, 0, 200, 300);
+    r.Frames(3);
+    float right = 0.0f;
+    for (const UI::DockTabInfo& t : UI::GetDockTabs()) right = std::max(right, t.rect.x + t.rect.w);
+    CHECK(right <= 200.0f + 0.01f);
+    // nonsense values are taken as 0
+    UI::DockLook bad; bad.tabGap = -5.0f; bad.stripInset = std::nanf(""); bad.tabTopGap = 1.0e9f;
+    UI::SetDockLook(bad);
+    CHECK(UI::GetDockLook().tabGap == 0.0f && UI::GetDockLook().stripInset == 0.0f && UI::GetDockLook().tabTopGap == 64.0f);
+    UI::SetDockLook(UI::DockLook());   // the rest of the tests (and the golden pictures) use the default
+    r.area = R(0, 0, 600, 300);
+    r.Frames(3);
+    CHECK(std::fabs(TabInfo("Console").rect.x - c0.rect.x) < 0.01f && std::fabs(TabInfo("Console").rect.y - c0.rect.y) < 0.01f);
+}
+
 int main() {
     TestModelBasics();
     TestModelGeometry();
@@ -842,6 +962,8 @@ int main() {
     TestSplitters();
     TestSaveLoadThroughUi();
     TestSameIdOneWindow();
+    TestTabIconsOnly();
+    TestDockLook();
     TestGolden();
     TEST_MAIN_RESULT();
 }

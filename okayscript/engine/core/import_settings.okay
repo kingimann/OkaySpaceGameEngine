@@ -1,0 +1,690 @@
+module engine.core.import_settings
+import okay.math
+import engine.core.cxx_stream as cs
+import engine.core.save_text as st
+
+// The OkayScript port of engine/src/Core/ImportSettings.cpp (asset kinds and an asset's typed import settings, the
+// `.okaymeta` values; design note 90, the "Core: assets and saves" row). Ported: the kinds (names, extensions, paths),
+// the settings' text (ToPairs, Describe, Fingerprint, SameAs), reading stored pairs (FromPairs: bad values take the
+// default with a note, unknown keys are kept, ranges clamped), and the layout versions (CurrentVersion, Migrate from v1,
+// AcceptOlderKeys for old names in a current block, a newer layout read best effort), and the block reader of a
+// `.okaymeta` text (ParseMetaBlock, which ImportSidecar.cpp reads the files with). The C++ stays the engine's code;
+// nothing in the engine calls this yet.
+//
+// Written from our own C++ (the same checks in the same order, the same note texts) and from the C library's and the
+// C++ standard's descriptions of what the C++ calls: strtol (white space, a sign, base 10; the text stops at a 0 byte,
+// as a C string does), `stream >> float` (engine.core.cxx_stream), printf's "%.*g" (okay.text's AppendGeneral), strtof
+// (okay.text's ParseF32Status), std::min and std::max (`b < a ? b : a` and `a < b ? b : a`, which decide what a -0
+// becomes) and std::map's key order (bytes compared as unsigned). No outside source. Our own code. Its C interface is
+// import_settings_c.okay; tests/okayscript_compare/interop/import_settings_compare.cpp checks it against the C++.
+
+// AssetType, in the C++ order (the values are the C++ enum's).
+public const int UNKNOWN = 0
+public const int TEXTURE = 1
+public const int MODEL = 2
+public const int AUDIO = 3
+public const int MESH = 4
+public const int MATERIAL = 5
+public const int SCENE = 6
+public const int PREFAB = 7
+public const int ANIMATION = 8
+public const int DIALOGUE = 9
+public const int QUEST = 10
+public const int BEHAVIOR_TREE = 11
+public const int VISUAL_SCRIPT = 12
+public const int SEQUENCE = 13
+public const int SCRIPT = 14
+public const int DATA = 15
+public const int FONT = 16
+public const int OTHER = 17
+
+const unsigned long KIND_COUNT = 18
+string_view[18] KIND_NAMES = ["unknown", "texture", "model", "audio", "mesh", "material", "scene", "prefab", "animation",
+    "dialogue", "quest", "behaviortree", "visualscript", "sequence", "script", "data", "font", "other"]
+
+// The extension table, in the C++ order (ExtensionsOfType lists them in it).
+const unsigned long EXT_COUNT = 45
+string_view[45] EXT_NAMES = ["png", "jpg", "jpeg", "bmp", "tga", "gif", "psd", "hdr",
+    "glb", "gltf", "fbx", "obj", "dae",
+    "wav", "ogg", "mp3", "flac",
+    "okaymesh", "okaymat", "okayscene", "okayprefab",
+    "okayanim", "okayclip", "bvh",
+    "okaydialog", "okayquest", "okaybt", "okayvs", "okayseq",
+    "cs", "lua", "js", "mjs",
+    "okaydata", "okayitems", "okayloot", "okayweapon", "okayrecipes", "okayloc", "okaynav", "json", "txt", "bin",
+    "ttf", "otf"]
+int[45] EXT_KINDS = [1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2,
+    3, 3, 3, 3,
+    4, 5, 6, 7,
+    8, 8, 8,
+    9, 10, 11, 12, 13,
+    14, 14, 14, 14,
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    16, 16]
+
+string_view[3] FILTER_NAMES = ["point", "bilinear", "trilinear"]
+string_view[3] WRAP_NAMES = ["repeat", "clamp", "mirror"]
+string_view[3] NORMAL_NAMES = ["import", "calculate", "flat"]
+string_view[2] LOAD_NAMES = ["decode", "stream"]
+
+// TextureImportSettings::Filter, ::Wrap, ModelImportSettings::Normals, AudioImportSettings::LoadMode.
+public const int POINT = 0
+public const int BILINEAR = 1
+public const int TRILINEAR = 2
+public const int REPEAT = 0
+public const int CLAMP = 1
+public const int MIRROR = 2
+public const int NORMALS_IMPORT = 0
+public const int NORMALS_CALCULATE = 1
+public const int NORMALS_FLAT = 2
+public const int LOAD_DECODE = 0
+public const int LOAD_STREAM = 1
+
+// One stored key and its value.
+public struct Pair {
+    public string key
+    public string value
+
+    public function Copy(this) -> Pair { return MakePair(key.AsStr(), value.AsStr()) }
+}
+
+public function MakePair(string_view k, string_view v) -> Pair {
+    var a = string()
+    a.Append(k)
+    var b = string()
+    b.Append(v)
+    return Pair { key = a, value = b }
+}
+
+// ImportSettings: the block for `kind` is the one stored; `extra` is kept in byte order of its keys (std::map's).
+public struct Settings {
+    public int kind
+    public int version
+    public bool srgb
+    public int filter
+    public int wrap
+    public int maxSize
+    public bool mipmaps
+    public bool compress
+    public float scale
+    public int normals
+    public bool importAnimations
+    public float smoothingAngle
+    public int loadMode
+    public bool forceMono
+    public float quality
+    public List<Pair> extra
+    public bool fromNewerVersion
+
+    // extra[k] = v
+    public function SetExtra(ref this, string_view k, string_view v) {
+        unsigned long i = 0
+        while (i < extra.Length()) {
+            int c = ByteCompare(extra.Get(i).key.AsStr(), k)
+            if (c == 0) {
+                ref Pair p = extra.At(i)
+                p.value.Clear()
+                p.value.Append(v)
+                return
+            }
+            if (c > 0) { break }
+            i++
+        }
+        extra.Insert(i, MakePair(k, v))
+    }
+
+    // Pull every value into its legal range.
+    public function Clamp(ref this) {
+        if (maxSize != 0) { maxSize = MaxI(32, MinI(16384, maxSize)) }
+        if (!math.IsFinite(scale)) { scale = 1.0 }
+        scale = MaxF(0.0001, MinF(10000.0, scale))
+        if (!math.IsFinite(smoothingAngle)) { smoothingAngle = 60.0 }
+        smoothingAngle = MaxF(0.0, MinF(180.0, smoothingAngle))
+        if (!math.IsFinite(quality)) { quality = 0.7 }
+        quality = MaxF(0.0, MinF(1.0, quality))
+    }
+
+    // The settings as key/value text: current layout, stable order, `extra` last.
+    public function ToPairs(this) -> List<Pair> {
+        var p = List<Pair>()
+        if (kind == TEXTURE) {
+            p.Push(MakePair("srgb", Bit(srgb)))
+            p.Push(MakePair("filter", FILTER_NAMES[filter as unsigned long]))
+            p.Push(MakePair("wrap", WRAP_NAMES[wrap as unsigned long]))
+            var n = string()
+            n.AppendI64(maxSize)
+            p.Push(MakePair("maxSize", n.AsStr()))
+            p.Push(MakePair("mipmaps", Bit(mipmaps)))
+            p.Push(MakePair("compress", Bit(compress)))
+        } else if (kind == MODEL) {
+            p.Push(MakePair("scale", FloatText(scale).AsStr()))
+            p.Push(MakePair("normals", NORMAL_NAMES[normals as unsigned long]))
+            p.Push(MakePair("importAnimations", Bit(importAnimations)))
+            p.Push(MakePair("smoothingAngle", FloatText(smoothingAngle).AsStr()))
+        } else if (kind == AUDIO) {
+            p.Push(MakePair("loadMode", LOAD_NAMES[loadMode as unsigned long]))
+            p.Push(MakePair("forceMono", Bit(forceMono)))
+            p.Push(MakePair("quality", FloatText(quality).AsStr()))
+        }
+        for (unsigned long i = 0; i < extra.Length(); i++) {
+            p.Push(MakePair(extra.Get(i).key.AsStr(), extra.Get(i).value.AsStr()))
+        }
+        return p
+    }
+
+    // A stable text of the stored values: "kind;key=value;...".
+    public function Fingerprint(this) -> string {
+        var out = string()
+        out.Append(TypeName(kind))
+        List<Pair> p = ToPairs()
+        for (unsigned long i = 0; i < p.Length(); i++) {
+            out.Append(";")
+            out.Append(p.Get(i).key.AsStr())
+            out.Append("=")
+            out.Append(p.Get(i).value.AsStr())
+        }
+        return out
+    }
+
+    // Same kind and same stored values.
+    public function SameAs(this, Settings other) -> bool {
+        return kind == other.kind && SamePairs(ToPairs(), other.ToPairs())
+    }
+
+    // One line for logs: "texture v2 srgb=1 filter=bilinear ...".
+    public function Describe(this) -> string {
+        var out = string()
+        out.Append(TypeName(kind))
+        out.Append(" v")
+        out.AppendI64(version)
+        List<Pair> p = ToPairs()
+        for (unsigned long i = 0; i < p.Length(); i++) {
+            out.Append(" ")
+            out.Append(p.Get(i).key.AsStr())
+            out.Append("=")
+            out.Append(p.Get(i).value.AsStr())
+        }
+        return out
+    }
+}
+
+function Bit(bool b) -> string_view { return if (b) "1" else "0" }
+
+// std::string's operator< and ==: bytes compared as unsigned, a shorter prefix first.
+public function ByteCompare(string_view a, string_view b) -> int {
+    unsigned long n = if (a.length < b.length) a.length else b.length
+    for (unsigned long i = 0; i < n; i++) {
+        if (a[i] != b[i]) { return if (a[i] < b[i]) -1 else 1 }
+    }
+    if (a.length == b.length) { return 0 }
+    return if (a.length < b.length) -1 else 1
+}
+
+public function SamePairs(List<Pair> a, List<Pair> b) -> bool {
+    if (a.Length() != b.Length()) { return false }
+    for (unsigned long i = 0; i < a.Length(); i++) {
+        if (ByteCompare(a.Get(i).key.AsStr(), b.Get(i).key.AsStr()) != 0) { return false }
+        if (ByteCompare(a.Get(i).value.AsStr(), b.Get(i).value.AsStr()) != 0) { return false }
+    }
+    return true
+}
+
+// std::min and std::max as the C++ calls them (min(a, b) is `b < a ? b : a`; max(a, b) is `a < b ? b : a`).
+function MinI(int a, int b) -> int { return if (b < a) b else a }
+function MaxI(int a, int b) -> int { return if (a < b) b else a }
+function MinF(float a, float b) -> float { return if (b < a) b else a }
+function MaxF(float a, float b) -> float { return if (a < b) b else a }
+
+// 'A'..'Z' to lower case; every other byte as it is.
+public function Lower(string_view s) -> string {
+    var o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        o.PushByte(if (c >= 65 && c <= 90) c + 32 else c)
+    }
+    return o
+}
+
+// The shortest "%.*g" text (1 to 9 digits) that strtof reads back as `v`; "0" for an infinity or NaN.
+public function FloatText(float v) -> string {
+    var s = string()
+    if (!math.IsFinite(v)) {
+        s.Append("0")
+        return s
+    }
+    for (unsigned long p = 1; p <= 9; p++) {
+        s.Clear()
+        s.AppendGeneral(v as double, p)
+        float back = 0.0
+        ParseF32Status(s.AsStr(), ref back)
+        if (back == v) { break }
+    }
+    return s
+}
+
+// "1", "true", "yes", "on" and "0", "false", "no", "off" in any case; false (out unchanged) for anything else.
+public function ParseBool(string_view v, ref bool out) -> bool {
+    string s = Lower(v)
+    string_view t = s.AsStr()
+    if (t == "1" || t == "true" || t == "yes" || t == "on") {
+        out = true
+        return true
+    }
+    if (t == "0" || t == "false" || t == "no" || t == "off") {
+        out = false
+        return true
+    }
+    return false
+}
+
+// strtol (base 10) over all of the text, clamped to -1e9..1e9; false (out unchanged) when anything follows the number.
+public function ParseInt(string_view v, ref int out) -> bool {
+    if (v.length == 0) { return false }
+    unsigned long i = 0
+    while (i < v.length && cs.IsStreamSpace(v[i])) { i++ }
+    bool negative = false
+    if (i < v.length && (v[i] == 43 || v[i] == 45)) {
+        negative = v[i] == 45
+        i++
+    }
+    unsigned long first = i
+    unsigned long mag = 0
+    while (i < v.length && v[i] >= 48 && v[i] <= 57) {
+        if (mag <= 1000000000) { mag = mag * 10 + (v[i] - 48) as unsigned long }   // past 1e9 the result is clamped
+        i++
+    }
+    // strtol's end: after the digits, or the text's start when there are none; the C string ends at a 0 byte
+    unsigned long end = if (i > first) i else 0
+    if (end < v.length && v[end] != 0) { return false }
+    if (i == first) {
+        out = 0
+        return true
+    }
+    if (mag > 1000000000) {
+        out = if (negative) -1000000000 else 1000000000
+    } else {
+        out = if (negative) 0 - (mag as int) else mag as int
+    }
+    return true
+}
+
+// `stream >> float` over all of the text, only white space after it, and finite; false (out unchanged) otherwise.
+public function ParseFloat(string_view v, ref float out) -> bool {
+    if (v.length == 0) { return false }
+    var r = cs.Over(v)
+    float f = 0.0
+    if (!r.Float(ref f)) { return false }
+    while (r.at < r.end && cs.IsStreamSpace(v[r.at])) { r.at++ }
+    if (r.at < r.end) { return false }
+    if (!math.IsFinite(f)) { return false }
+    out = f
+    return true
+}
+
+// The index of `v` (lower-cased) in `names`, or -1.
+function EnumIndex(string_view v, string_view[] names) -> int {
+    string s = Lower(v)
+    for (unsigned long i = 0; i < names.length; i++) {
+        if (s.AsStr() == names[i]) { return i as int }
+    }
+    return -1
+}
+
+function ParseEnum(string_view v, string_view[] names, ref int out) -> bool {
+    int i = EnumIndex(v, names)
+    if (i < 0) { return false }
+    out = i
+    return true
+}
+
+function Note(ref List<string> notes, string_view s) {
+    var t = string()
+    t.Append(s)
+    notes.Push(t)
+}
+
+// --- Kinds ----------------------------------------------------------------------------
+
+// The lower-case name of a kind; "unknown" for a value outside the kinds.
+public function TypeName(int kind) -> string_view {
+    if (kind >= 0 && (kind as unsigned long) < KIND_COUNT) { return KIND_NAMES[kind as unsigned long] }
+    return "unknown"
+}
+
+// The kind with this name (any case); UNKNOWN when none.
+public function TypeFromName(string_view name) -> int {
+    string s = Lower(name)
+    for (unsigned long i = 1; i < KIND_COUNT; i++) {
+        if (s.AsStr() == KIND_NAMES[i]) { return i as int }
+    }
+    return UNKNOWN
+}
+
+// The kind of an extension (with or without one leading '.', any case); OTHER when it is not listed.
+public function TypeFromExtension(string_view extension) -> int {
+    string e = Lower(extension)
+    string_view t = e.AsStr()
+    if (t.length > 0 && t[0] == 46) { t = ByteRange(t, 1, t.length) }
+    for (unsigned long i = 0; i < EXT_COUNT; i++) {
+        if (t == EXT_NAMES[i]) { return EXT_KINDS[i] }
+    }
+    return OTHER
+}
+
+// The part after the last '/' or '\'.
+public function FileName(string_view path) -> string_view {
+    unsigned long i = path.length
+    while (i > 0) {
+        if (path[i - 1] == 47 || path[i - 1] == 92) { return ByteRange(path, i, path.length) }
+        i--
+    }
+    return path
+}
+
+// The lower-case extension of a path's file name without the dot ("" when there is none or it is empty).
+public function Extension(string_view path) -> string {
+    string_view name = FileName(path)
+    unsigned long i = name.length
+    while (i > 0 && name[i - 1] != 46) { i-- }
+    if (i == 0 || i >= name.length) { return string() }
+    return Lower(ByteRange(name, i, name.length))
+}
+
+public function TypeFromPath(string_view path) -> int {
+    string e = Extension(path)
+    return TypeFromExtension(e.AsStr())
+}
+
+// The extensions of a kind, in the table's order.
+public function ExtensionsOfType(int kind) -> List<string> {
+    var out = List<string>()
+    for (unsigned long i = 0; i < EXT_COUNT; i++) {
+        if (EXT_KINDS[i] == kind) {
+            var s = string()
+            s.Append(EXT_NAMES[i])
+            out.Push(s)
+        }
+    }
+    return out
+}
+
+// --- Settings ---------------------------------------------------------------------------
+
+// The layout version this build writes, per kind (0: the kind has no import settings).
+public function CurrentVersion(int kind) -> int {
+    if (kind == TEXTURE) { return 2 }
+    if (kind == MODEL) { return 1 }
+    if (kind == AUDIO) { return 2 }
+    return 0
+}
+
+public function HasSettings(int kind) -> bool { return CurrentVersion(kind) > 0 }
+
+// The defaults for a kind, at its current version.
+public function Defaults(int kind) -> Settings {
+    return Settings {
+        kind = kind, version = CurrentVersion(kind),
+        srgb = true, filter = TRILINEAR, wrap = REPEAT, maxSize = 0, mipmaps = true, compress = false,
+        scale = 1.0, normals = NORMALS_IMPORT, importAnimations = true, smoothingAngle = 60.0,
+        loadMode = LOAD_DECODE, forceMono = false, quality = 0.7,
+        extra = List<Pair>(), fromNewerVersion = false
+    }
+}
+
+// Texture v1 to v2: `linear` (the inverse of srgb), `filter` nearest|linear, `maxsize`, `mips`.
+function TextureV1ToV2(List<Pair> input, bool noting, ref List<string> notes) -> List<Pair> {
+    var out = List<Pair>()
+    for (unsigned long i = 0; i < input.Length(); i++) {
+        string_view key = input.Get(i).key.AsStr()
+        string_view value = input.Get(i).value.AsStr()
+        string k = Lower(key)
+        if (k.AsStr() == "linear") {
+            bool lin = false
+            if (ParseBool(value, ref lin)) {
+                out.Push(MakePair("srgb", if (lin) "0" else "1"))
+            } else if (noting) {
+                var t = string()
+                t.Append("texture: dropped unreadable 'linear' value '")
+                t.Append(value)
+                t.Append("'")
+                notes.Push(t)
+            }
+        } else if (k.AsStr() == "filter") {
+            string f = Lower(value)
+            if (f.AsStr() == "nearest") {
+                out.Push(MakePair("filter", "point"))
+            } else if (f.AsStr() == "linear") {
+                out.Push(MakePair("filter", "bilinear"))
+            } else {
+                out.Push(MakePair("filter", value))
+            }
+        } else if (k.AsStr() == "maxsize") {
+            out.Push(MakePair("maxSize", value))
+        } else if (k.AsStr() == "mips") {
+            out.Push(MakePair("mipmaps", value))
+        } else {
+            out.Push(MakePair(key, value))
+        }
+    }
+    if (noting) { Note(ref notes, "texture settings migrated from v1 to v2") }
+    return out
+}
+
+// Audio v1 to v2: `stream` 0/1, `mono` 0/1, `quality` as a percent.
+function AudioV1ToV2(List<Pair> input, bool noting, ref List<string> notes) -> List<Pair> {
+    var out = List<Pair>()
+    for (unsigned long i = 0; i < input.Length(); i++) {
+        string_view key = input.Get(i).key.AsStr()
+        string_view value = input.Get(i).value.AsStr()
+        string k = Lower(key)
+        if (k.AsStr() == "stream") {
+            bool s = false
+            if (ParseBool(value, ref s)) {
+                out.Push(MakePair("loadMode", if (s) "stream" else "decode"))
+            } else if (noting) {
+                var t = string()
+                t.Append("audio: dropped unreadable 'stream' value '")
+                t.Append(value)
+                t.Append("'")
+                notes.Push(t)
+            }
+        } else if (k.AsStr() == "mono") {
+            out.Push(MakePair("forceMono", value))
+        } else if (k.AsStr() == "quality") {
+            float q = 0.0
+            if (ParseFloat(value, ref q)) {
+                out.Push(MakePair("quality", FloatText(q / 100.0).AsStr()))
+            } else if (noting) {
+                var t = string()
+                t.Append("audio: dropped unreadable 'quality' value '")
+                t.Append(value)
+                t.Append("'")
+                notes.Push(t)
+            }
+        } else {
+            out.Push(MakePair(key, value))
+        }
+    }
+    if (noting) { Note(ref notes, "audio settings migrated from v1 to v2") }
+    return out
+}
+
+// Upgrade stored pairs from `fromVersion` to the current layout of `kind`.
+public function Migrate(int kind, int fromVersion, List<Pair> pairs, ref List<string> notes) -> List<Pair> {
+    int v = if (fromVersion < 1) 1 else fromVersion
+    int target = CurrentVersion(kind)
+    List<Pair> p = pairs.Copy()
+    while (v < target) {
+        if (kind == TEXTURE && v == 1) {
+            p = TextureV1ToV2(p, true, ref notes)
+        } else if (kind == AUDIO && v == 1) {
+            p = AudioV1ToV2(p, true, ref notes)
+        }
+        v++
+    }
+    return p
+}
+
+// A current block's pairs that still use an older layout's names, translated (the current name wins when both are there).
+public function AcceptOlderKeys(int kind, List<Pair> pairs) -> List<Pair> {
+    var older = List<Pair>()
+    var rest = List<Pair>()
+    for (unsigned long i = 0; i < pairs.Length(); i++) {
+        string k = Lower(pairs.Get(i).key.AsStr())
+        string v = Lower(pairs.Get(i).value.AsStr())
+        bool old = false
+        if (kind == TEXTURE) {
+            old = k.AsStr() == "mips" || (k.AsStr() == "filter" && (v.AsStr() == "nearest" || v.AsStr() == "linear"))
+        } else if (kind == AUDIO) {
+            old = k.AsStr() == "stream" || k.AsStr() == "mono"
+        }
+        if (old) {
+            older.Push(MakePair(pairs.Get(i).key.AsStr(), pairs.Get(i).value.AsStr()))
+        } else {
+            rest.Push(MakePair(pairs.Get(i).key.AsStr(), pairs.Get(i).value.AsStr()))
+        }
+    }
+    if (older.Length() == 0) { return rest }
+    var none = List<string>()
+    List<Pair> converted = if (kind == TEXTURE) TextureV1ToV2(older, false, ref none) else AudioV1ToV2(older, false, ref none)
+    for (unsigned long c = 0; c < converted.Length(); c++) {
+        string ck = Lower(converted.Get(c).key.AsStr())
+        bool present = false
+        for (unsigned long r = 0; r < rest.Length(); r++) {
+            string rk = Lower(rest.Get(r).key.AsStr())
+            if (rk.AsStr() == ck.AsStr()) { present = true }
+        }
+        if (!present) { rest.Push(MakePair(converted.Get(c).key.AsStr(), converted.Get(c).value.AsStr())) }
+    }
+    return rest
+}
+
+function Bad(ref List<string> notes, int kind, string_view key, string_view value) {
+    var t = string()
+    t.Append(TypeName(kind))
+    t.Append(": bad value '")
+    t.Append(value)
+    t.Append("' for '")
+    t.Append(key)
+    t.Append("', using the default")
+    notes.Push(t)
+}
+
+// Settings from stored pairs written at `version`: older layouts migrated, missing keys and bad values take the
+// defaults (bad values with a note), unknown keys kept in `extra`, ranges clamped. One note per problem or step.
+public function FromPairs(int kind, int version, List<Pair> pairsIn, ref List<string> notes) -> Settings {
+    Settings s = Defaults(kind)
+    int current = CurrentVersion(kind)
+    if (current == 0) {
+        s.version = 0
+        for (unsigned long i = 0; i < pairsIn.Length(); i++) {
+            s.SetExtra(pairsIn.Get(i).key.AsStr(), pairsIn.Get(i).value.AsStr())
+        }
+        return s
+    }
+    int ver = if (version < 1) 1 else version
+    List<Pair> pairs = pairsIn.Copy()
+    if (ver > current) {
+        s.fromNewerVersion = true
+        var t = string()
+        t.Append(TypeName(kind))
+        t.Append(" settings were written by a newer layout (v")
+        t.AppendI64(ver)
+        t.Append(", this build reads v")
+        t.AppendI64(current)
+        t.Append(")")
+        notes.Push(t)
+    } else if (ver < current) {
+        pairs = Migrate(kind, ver, pairs, ref notes)
+    } else {
+        pairs = AcceptOlderKeys(kind, pairs)
+    }
+    s.version = if (ver > current) ver else current
+    for (unsigned long i = 0; i < pairs.Length(); i++) {
+        string_view key = pairs.Get(i).key.AsStr()
+        string_view v = pairs.Get(i).value.AsStr()
+        string lk = Lower(key)
+        string_view k = lk.AsStr()
+        bool handled = true
+        bool ok = true
+        if (kind == TEXTURE) {
+            if (k == "srgb") { ok = ParseBool(v, ref s.srgb) }
+            else if (k == "filter") { ok = ParseEnum(v, FILTER_NAMES, ref s.filter) }
+            else if (k == "wrap") { ok = ParseEnum(v, WRAP_NAMES, ref s.wrap) }
+            else if (k == "maxsize") { ok = ParseInt(v, ref s.maxSize) }
+            else if (k == "mipmaps") { ok = ParseBool(v, ref s.mipmaps) }
+            else if (k == "compress") { ok = ParseBool(v, ref s.compress) }
+            else { handled = false }
+        } else if (kind == MODEL) {
+            if (k == "scale") { ok = ParseFloat(v, ref s.scale) }
+            else if (k == "normals") { ok = ParseEnum(v, NORMAL_NAMES, ref s.normals) }
+            else if (k == "importanimations") { ok = ParseBool(v, ref s.importAnimations) }
+            else if (k == "smoothingangle") { ok = ParseFloat(v, ref s.smoothingAngle) }
+            else { handled = false }
+        } else if (kind == AUDIO) {
+            if (k == "loadmode") { ok = ParseEnum(v, LOAD_NAMES, ref s.loadMode) }
+            else if (k == "forcemono") { ok = ParseBool(v, ref s.forceMono) }
+            else if (k == "quality") { ok = ParseFloat(v, ref s.quality) }
+            else { handled = false }
+        } else {
+            handled = false
+        }
+        if (!ok) { Bad(ref notes, kind, key, v) }
+        if (!handled) { s.SetExtra(key, v) }
+    }
+    s.Clamp()
+    return s
+}
+
+// The `importer <kind> [version]` block of a `.okaymeta` text for the kind named `kindName`: its version (kept when the
+// line has none) and its `set <key> <value>` lines, values unescaped, a key that comes again taking the later value.
+// Later blocks of the same kind add to it. False when there is none. Lines as std::getline splits them, one '\r' off
+// the end; the kind and the version read as a stream reads a word and an int.
+public function ParseMetaBlock(string_view text, string_view kindName, ref int version, ref List<Pair> pairs) -> bool {
+    bool right = false
+    bool found = false
+    unsigned long at = 0
+    while (at < text.length) {
+        unsigned long stop = at
+        while (stop < text.length && text[stop] != 10) { stop++ }
+        string_view line = ByteRange(text, at, stop)
+        at = if (stop < text.length) stop + 1 else text.length
+        if (line.length > 0 && line[line.length - 1] == 13) { line = ByteRange(line, 0, line.length - 1) }
+        if (line.length >= 9 && ByteRange(line, 0, 9) == "importer ") {
+            var r = cs.Over(ByteRange(line, 9, line.length))
+            string_view kind = ""
+            r.Word(ref kind)
+            string lk = Lower(kind)
+            right = lk.AsStr() == kindName
+            if (right) {
+                found = true
+                int v = 1
+                if (r.Int(ref v)) { version = v }
+            }
+            continue
+        }
+        if (!right || line.length < 4 || ByteRange(line, 0, 4) != "set ") { continue }
+        string_view rest = ByteRange(line, 4, line.length)
+        unsigned long sp = 0
+        while (sp < rest.length && rest[sp] != 32 && rest[sp] != 9) { sp++ }
+        string_view key = ByteRange(rest, 0, sp)
+        string_view val = if (sp < rest.length) ByteRange(rest, sp + 1, rest.length) else ""
+        unsigned long v0 = 0
+        while (v0 < val.length && (val[v0] == 32 || val[v0] == 9)) { v0++ }
+        val = ByteRange(val, v0, val.length)
+        if (key.length == 0) { continue }
+        string unescaped = st.Unescape(val)
+        bool replaced = false
+        for (unsigned long i = 0; i < pairs.Length(); i++) {
+            if (pairs.Get(i).key.AsStr() == key) {
+                ref Pair p = pairs.At(i)
+                p.value.Clear()
+                p.value.Append(unescaped.AsStr())
+                replaced = true
+            }
+        }
+        if (!replaced) { pairs.Push(MakePair(key, unescaped.AsStr())) }
+    }
+    return found
+}

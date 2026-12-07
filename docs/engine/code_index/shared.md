@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 92 headers, 1195 names.
+Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -55,7 +55,7 @@ Back to the [code index](../code_index.md). 92 headers, 1195 names.
 - `DesignPicker` function, line 74: The design cards. Returns true when the person picked another design (already applied and saved).
 - `AccentChoice` struct, line 106: The accents offered besides the design's own (our own picks; one row of swatches).
 - `AccentChoices` function, line 107
-- `Customization` function, line 118: The person's options. 'showScale': the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
+- `Customization` function, line 119: The person's options. 'showScale': the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
 
 ## `shared/BrowserApp.hpp`
 
@@ -703,10 +703,11 @@ Back to the [code index](../code_index.md). 92 headers, 1195 names.
 - `HierDrawAppIcon` function, line 319: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
 - `HierDrawIcon` function, line 559: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
 - `HierDrawPrefabMark` function, line 700: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
-- `HierDrawBadges` function, line 719: The component letters at the row's right edge, right to left from 'right' (stopping before 'minX', so a long name wins).
-- `HierDrawEye` function, line 742: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
-- `HierDrawLock` function, line 752: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
-- `HierDrawDiag` function, line 763: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
+- `HierRowMetrics` struct, line 721: The sizes of a row's right-hand marks (component letters, the problems marker, the padlock and the eye) at a UI scale. At 100%
+- `HierMetrics` function, line 730
+- `HierDrawEye` function, line 772: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
+- `HierDrawLock` function, line 783: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
+- `HierDrawDiag` function, line 795: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
 
 ## `shared/ImGuiDropdown.hpp`
 

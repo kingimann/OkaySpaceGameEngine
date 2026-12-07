@@ -68,6 +68,8 @@ struct Caps {
     std::uint32_t emulatedFormats = 0;
     /// Bit set: cube textures of that format can be made (natively or decoded as above).
     std::uint32_t cubeFormats = 0;
+    /// Bit set (1 << TextureFormat): CreateCubeTarget can make cube render targets of that format (cube render target block).
+    std::uint32_t cubeTargetFormats = 0;
 };
 
 /// Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
@@ -90,7 +92,11 @@ struct VertexLayout {
     std::uint32_t Stride() const { std::uint32_t s = 0; for (int i = 0; i < count; ++i) s += elements[i].floats * 4u; return s; }
 };
 
-enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F };
+/// Colour, depth and block-compressed formats. The block formats (4 x 4 texels a block, CreateTextureLevels only):
+/// BC1 (RGB + 1-bit alpha, 8 bytes a block), BC2 (explicit 4-bit alpha, 16), BC3 (interpolated alpha, 16), BC4 (one
+/// channel, read as red, 8), BC5 (two channels, red and green, 16), BC6H (unsigned half-float RGB, HDR, 16), BC7 (RGBA,
+/// 16). Which ones a device has: Caps::textureFormats / emulatedFormats (TextureFormatUsable).
+enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F, BC1, BC2, BC3, BC4, BC5, BC6H, BC7 };
 
 // ---- Compressed, cube and partly resident textures (CreateTextureLevels; docs/rendering/okay_renderer.md "Textures") ----
 /// One level of one face for CreateTextureLevels: its bytes in the texture's format (TextureLevelBytes).
@@ -98,10 +104,11 @@ struct TextureLevel {
     const void* data = nullptr;
     std::uint32_t bytes = 0;
 };
-/// Bytes of one w x h level of `f`: RGBA8 4 a texel, RGBA16F 8 (rows top-down, no padding). 0 for depth formats or a bad size.
+/// Bytes of one w x h level of `f`: RGBA8 4 a texel, RGBA16F 8 (rows top-down, no padding); a block format 8 or 16 per
+/// 4 x 4 block, edge blocks whole (a 1 x 1 level is one block). 0 for depth formats or a bad size.
 std::uint32_t TextureLevelBytes(TextureFormat f, int w, int h);
-/// Levels of a complete chain from w x h down to 1 x 1 (each level half the one before, rounded down, at least 1).
-int FullMipCount(int w, int h);
+/// True for BC1 ... BC7.
+inline bool IsBlockFormat(TextureFormat f) { return f >= TextureFormat::BC1 && f <= TextureFormat::BC7; }
 inline bool TextureFormatNative(const Caps& c, TextureFormat f) { return ((c.textureFormats >> (unsigned)f) & 1u) != 0; }
 /// The device takes `f` at all (natively or decoded at creation); `cube`: as a cube texture.
 inline bool TextureFormatUsable(const Caps& c, TextureFormat f, bool cube = false) {
@@ -304,10 +311,11 @@ public:
     /// `rgba` is width*height RGBA8, rows top-down (row 0 is texture coordinate v = 0); null leaves it undefined.
     virtual TextureHandle      CreateTexture(const TextureDesc& desc, const void* rgba) = 0;
     /// A texture from its levels in any colour format, 2D or cube (desc.cube): `levelCount` levels per face, 1 or the
-    /// complete chain (FullMipCount), largest first; a cube's faces one after the other (face 0's levels, then face
+    /// complete chain (optimize::FullMipCount, Optimize/MipBudget.hpp), largest first; a cube's faces one after the other (face 0's levels, then face
     /// 1's ...), so `levels` holds levelCount (2D) or 6 * levelCount (cube) entries, each exactly TextureLevelBytes long.
     /// desc.mipLevels / mipCount are not used. Invalid (LastError) for a wrong count or size, a cube that is not square,
-    /// or a format the device cannot take (TextureFormatUsable).
+    /// a format the device cannot take (TextureFormatUsable), or a block format whose top level is not a multiple of 4 on
+    /// both sides (Direct3D refuses those; decode such a picture to RGBA8).
     virtual TextureHandle      CreateTextureLevels(const TextureDesc& desc, const TextureLevel* levels, int levelCount) = 0;
     virtual RenderTargetHandle CreateRenderTarget(const RenderTargetDesc& desc) = 0;
     /// The colour or depth texture of a target, to sample in a later view.
@@ -364,6 +372,17 @@ public:
     /// or two later). False while unknown or when the device has no timer.
     virtual bool GpuTime(std::uint64_t apiFrame, double& ms) const = 0;
 
+    // ---- Cube render targets (the environment light's and the reflection probes' bakes; EnvironmentLight.hpp) ----
+    /// A cube texture views can draw into: `size` x `size` faces of `format` (RGBA8 or RGBA16F) with `mipCount` levels
+    /// (1 .. the full chain), sampled like any cube texture (`texture <name> cube;`). Invalid (LastError) where the device
+    /// cannot (Caps::cubeTargetFormats).
+    virtual TextureHandle      CreateCubeTarget(int size, TextureFormat format, int mipCount) = 0;
+    /// A render target on face `face` (0..5: +X, -X, +Y, -Y, +Z, -Z) and level `mip` of a cube made by CreateCubeTarget,
+    /// with its own depth buffer when `depth` (scenes drawn into the face). The face's row 0 is t = 0, as for uploaded cube
+    /// textures: a view drawing into it puts clip y = -1 at t = 0 where Caps::originBottomLeft, else at t = 1. Destroying
+    /// the target leaves the cube alone; destroy the cube (Destroy(TextureHandle)) after its face targets.
+    virtual RenderTargetHandle CubeFaceTarget(TextureHandle cube, int face, int mip, bool depth) = 0;
+    // ---- end of the cube render target block ----
     // ---- compute and indirect draws (the block above the class) ----
     virtual ComputeCaps GetComputeCaps() const = 0;
     /// Invalid (LastError) without compute, without a build for the device's language, or when the driver refuses it.

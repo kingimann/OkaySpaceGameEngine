@@ -194,6 +194,15 @@ inline bool ReadFileCapped(const std::string& path, std::size_t maxBytes, std::s
     return true;
 }
 
+/// The text SaveFile::Save writes for these keys (format `okaysave 3`): the header, one `key=type:payload` line per key
+/// (keys in byte order, escaped onto one line), `#end` and the `#sum` checksum line. Defined in SaveFile.cpp.
+std::string SaveText(const std::unordered_map<std::string, std::string>& data);
+/// Read a save file's text into `out` (what SaveFile::Load does with the file's bytes, before any backup): true for a
+/// good one, also for files of the older formats (`okaysave 2`, `okaysave 1`, no header) and for an empty text; false
+/// for a damaged one (cut short, failing its checksum, a damaged or newer header, not a save), with `why` saying what is
+/// wrong ("is cut short (no end marker)", ...). `out` may hold some keys after a false. Defined in SaveFile.cpp.
+bool ParseSaveText(const std::string& text, std::unordered_map<std::string, std::string>& out, std::string* why = nullptr);
+
 } // namespace savefmt
 
 /// A single save file — a typed key/value store you can write to disk and read

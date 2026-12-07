@@ -172,6 +172,11 @@ public function SetReuseAddress(long s) -> long {
     return SetInt(s, 1, 2, 1)
 }
 
+// SO_BROADCAST (SOL_SOCKET 1, option 6, socket(7)): a UDP socket may send to a broadcast address (255.255.255.255).
+public function SetBroadcast(long s, bool on) -> long {
+    return SetInt(s, 1, 6, if (on) 1 else 0)
+}
+
 // IPV6_V6ONLY (IPPROTO_IPV6 41, option 26): an IPv6 socket takes IPv6 only (the same on every system, not a setting).
 public function SetV6Only(long s) -> long {
     return SetInt(s, 41, 26, 1)

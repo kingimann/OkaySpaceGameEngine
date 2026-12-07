@@ -1,11 +1,13 @@
 #include <algorithm>
 #include "test_framework.hpp"
 #include "EditorLayoutMath.hpp"
+#include "HierarchyPanelModel.hpp"   // shared/: the Hierarchy row marks and their sizes at a UI scale
+#include "okay/UI/OkayUITabFit.hpp"    // okayui/include: dock tabs that show their icon only when the title does not fit
 #include <cmath>
 #include <string>
 #include <vector>
 
-// The editor's layout maths: overlay anchoring, label placement and fading, Inspector density,
+// The editor's layout maths: overlay anchoring, label placement and fading, the editor's and the Inspector's spacing,
 // toolbar planning, maximize bookkeeping and the view preferences file.
 using namespace okay::edlayout;
 
@@ -245,31 +247,62 @@ int main() {
         CHECK(CrowdFade(60, 480000) >= CrowdFade(100, 480000));
     }
 
-    {   // Density: Comfortable is roomier than Compact in every metric; row height follows the padding.
-        const auto c = ComputeInspectorMetrics(Density::Compact, 1.0f, 16.0f, 560.0f);
-        const auto k = ComputeInspectorMetrics(Density::Comfortable, 1.0f, 16.0f, 560.0f);
-        CHECK(k.itemSpacing.y > c.itemSpacing.y && k.framePadding.y > c.framePadding.y);
-        CHECK(k.sectionGap > c.sectionGap && k.rowHeight > c.rowHeight);
-        CHECK_NEAR(k.rowHeight, 16.0f + k.framePadding.y * 2, 1e-4);
-        // Scaling follows the UI scale.
-        const auto k2 = ComputeInspectorMetrics(Density::Comfortable, 2.0f, 32.0f, 1120.0f);
+    {   // The Inspector's spacing (one look, UI round 5): 34 px rows and 10 px gaps at 100%, scaled with the UI scale.
+        const auto k = ComputeInspectorMetrics(1.0f, 21.0f, 560.0f);
+        CHECK_NEAR(k.rowHeight, 34.0f, 1.01);   // 34, or 35 when the text's height is odd (whole-pixel padding)
+        CHECK_NEAR(ComputeInspectorMetrics(1.0f, 20.0f, 560.0f).rowHeight, 34.0f, 1e-4);
+        CHECK_NEAR(k.rowHeight, 21.0f + k.framePadding.y * 2, 1e-4);
+        CHECK_NEAR(k.itemSpacing.y, 10.0f, 1e-4);
+        CHECK(k.innerSpacing.x >= 8.0f);            // a clear gap between the X / Y / Z boxes
+        CHECK(k.sectionGap >= 12.0f);
+        // Roomier than the old Compact numbers it replaces (rows text + 8, 5 px gaps, 3 px between components).
+        CHECK(k.rowHeight >= 21.0f + 8.0f + 4.0f && k.itemSpacing.y > 5.0f && k.sectionGap > 3.0f);
+        // Scaling follows the UI scale, in whole pixels.
+        const auto k2 = ComputeInspectorMetrics(2.0f, 42.0f, 1120.0f);
         CHECK_NEAR(k2.itemSpacing.y, k.itemSpacing.y * 2, 1e-3);
-        // Wide panel: both columns, label at least its minimum, value + label + gap = the width.
-        CHECK(!k.stacked && k.labelWidth >= 96.0f);
+        CHECK_NEAR(k2.rowHeight, 68.0f, 1.01);   // 34 px at 100%, doubled (whole-pixel padding round any text height)
+        const auto k15 = ComputeInspectorMetrics(1.5f, 31.5f, 840.0f);
+        CHECK(k15.framePadding.y == std::round(k15.framePadding.y) && k15.itemSpacing.y == std::round(k15.itemSpacing.y));
+        // Label column: 36% of the width between 100 and 170 px; the value takes the rest.
+        CHECK(!k.stacked && k.labelWidth >= 100.0f && k.labelWidth <= 170.0f);
         CHECK_NEAR(k.valueWidth + k.labelWidth + k.innerSpacing.x, 560.0f, 1e-2);
+        const auto wide = ComputeInspectorMetrics(1.0f, 21.0f, 900.0f);
+        CHECK_NEAR(wide.labelWidth, 170.0f, 1e-4);   // capped: a wide panel gives its room to the values
+        CHECK(wide.valueWidth > 700.0f);
         // 440 px panel (content ~ 400): still two readable columns.
-        const auto n = ComputeInspectorMetrics(Density::Comfortable, 1.0f, 16.0f, 400.0f);
-        CHECK(!n.stacked && n.labelWidth >= 96.0f && n.valueWidth >= 120.0f);
+        const auto n = ComputeInspectorMetrics(1.0f, 21.0f, 400.0f);
+        CHECK(!n.stacked && n.labelWidth >= 100.0f && n.valueWidth >= 120.0f);
         // Narrower than both minimums: the value gets everything.
-        const auto t = ComputeInspectorMetrics(Density::Comfortable, 1.0f, 16.0f, 200.0f);
+        const auto t = ComputeInspectorMetrics(1.0f, 21.0f, 200.0f);
         CHECK(t.stacked && t.valueWidth == 200.0f);
-        // Every width keeps value <= width and labels never negative.
+        // Every width keeps value <= width, labels never negative, the two columns and the gap fill the width.
         for (float w = 50; w < 1500; w += 37) {
-            auto m = ComputeInspectorMetrics(Density::Compact, 1.0f, 16.0f, w);
+            auto m = ComputeInspectorMetrics(1.0f, 21.0f, w);
             CHECK(m.valueWidth <= w + 1e-3f && m.labelWidth >= 0.0f);
+            if (!m.stacked) CHECK_NEAR(m.valueWidth + m.labelWidth + m.innerSpacing.x, w, 1e-2);
         }
-        CHECK(std::string(DensityName(0)) == "Compact" && std::string(DensityName(1)) == "Comfortable");
-        CHECK(ClampDensity(-4) == 0 && ClampDensity(9) == 1);
+        // a bad scale counts as 1
+        CHECK_NEAR(ComputeInspectorMetrics(std::nanf(""), 20.0f, 560.0f).rowHeight, 34.0f, 1e-4);
+    }
+    {   // The editor's spacing scale: 4 px steps times the UI scale, whole pixels; rows, tabs and lists sized round the text.
+        CHECK(SpaceStep(1, 1.0f) == 4.0f && SpaceStep(4, 1.0f) == 16.0f && SpaceStep(3, 1.5f) == 18.0f && SpaceStep(0, 1.0f) == 0.0f);
+        CHECK(SpaceStep(2, -1.0f) == 8.0f && SpaceStep(1, 0.1f) == 1.0f);
+        const auto e = ComputeEditorSpacing(1.0f, 21.0f);
+        CHECK_NEAR(e.rowHeight, 32.0f, 1.01);
+        CHECK_NEAR(e.tabPadding.y * 2.0f + 21.0f, e.tabStripHeight, 1.01);   // the strip is 40 px
+        CHECK(e.tabStripHeight == 40.0f && e.windowPadding == 16.0f && e.tabGap > 0.0f && e.tabInset > 0.0f);
+        CHECK(e.themeSpacing > 1.0f);
+        CHECK(e.listRowPadY * 2.0f + 21.0f >= 30.0f);
+        // a tab: room round the icon and the name, a close box narrower than the old 0.7 x strip (28 px) so four tabs fit a 590 px strip
+        CHECK(e.tabIconInset >= 8.0f && e.tabIconGap >= 8.0f && e.tabRightPad >= 8.0f);
+        CHECK(e.tabCloseWidth == 24.0f && e.tabCloseWidth < e.tabStripHeight * 0.7f);
+        const auto e15 = ComputeEditorSpacing(1.5f, 31.5f);
+        CHECK(e15.tabStripHeight == 60.0f && e15.windowPadding == 18.0f);   // padding grows slower than the text: narrow panels keep room for names
+        CHECK_NEAR(e15.themeSpacing, e.themeSpacing * 1.5f, 1e-4);
+        CHECK(e15.framePadding.y >= e.framePadding.y);
+        // big text never gets less than one step of padding
+        const auto big = ComputeEditorSpacing(1.0f, 60.0f);
+        CHECK(big.framePadding.y >= 4.0f && big.listRowPadY >= 4.0f && big.tabPadding.y >= 4.0f);
     }
 
     {   // Toolbar: three groups of icons. Wide: every label. Tighter: labels on the leading tools only. Tighter: none.
@@ -351,17 +384,20 @@ int main() {
 
     {   // Preferences: defaults, round-trip, clamps, unknown keys left alone.
         ViewPrefs d;
-        CHECK(!d.camHud && d.statsLine && d.showNames && !d.toolbarLabels && d.density == (int)Density::Comfortable);
+        CHECK(!d.camHud && d.statsLine && d.showNames && !d.toolbarLabels);
         ViewPrefs p;
         p.camHud = true; p.camHudCollapsed = true; p.camHudCorner = (int)Corner::BottomLeft; p.camHudOpacityPct = 35;
-        p.statsLine = false; p.showNames = false; p.toolbarLabels = true; p.density = (int)Density::Compact;
+        p.statsLine = false; p.showNames = false; p.toolbarLabels = true;
         ViewPrefs q = ViewPrefs::Parse("settingsver 3\nvsync 1\n" + p.Write() + "theme 1\n");
         CHECK(q.camHud && q.camHudCollapsed && q.camHudCorner == (int)Corner::BottomLeft && q.camHudOpacityPct == 35);
-        CHECK(!q.statsLine && !q.showNames && q.toolbarLabels && q.density == (int)Density::Compact);
-        ViewPrefs c = ViewPrefs::Parse("camhudcorner 77\ncamhudopacity 5\ndensity 9\n");
-        CHECK(c.camHudCorner == kCornerCount - 1 && c.camHudOpacityPct == 20 && c.density == 1);
-        c = ViewPrefs::Parse("camhudcorner -3\ncamhudopacity 900\ndensity -1\n");
-        CHECK(c.camHudCorner == 0 && c.camHudOpacityPct == 100 && c.density == 0);
+        CHECK(!q.statsLine && !q.showNames && q.toolbarLabels);
+        CHECK(p.Write().find("\ndensity ") == std::string::npos && p.Write().rfind("density ", 0) != 0);   // no Density line is written (scriptdensity is the Script Editor's own)
+        // An old file's "density" line (the choice is gone) is read and ignored: the lines after it still load.
+        ViewPrefs c = ViewPrefs::Parse("density 9\ncamhudcorner 77\ncamhudopacity 5\n");
+        CHECK(c.camHudCorner == kCornerCount - 1 && c.camHudOpacityPct == 20);
+        c = ViewPrefs::Parse("camhudcorner -3\ndensity -1\ncamhudopacity 900\ndensity 0\n");
+        CHECK(c.camHudCorner == 0 && c.camHudOpacityPct == 100);
+        CHECK(ViewPrefs().Apply("density", 1));
         // Modeling window: there is no Advanced switch any more. An old saved "modelingadvanced" line is read and ignored:
         // it does not break the lines around it and it is never written back.
         CHECK(ViewPrefs::Parse("modelingadvanced 1\nmodelingmirror 0\ndensity 0\n").modelingMirror == false);
@@ -383,5 +419,226 @@ int main() {
         CHECK(std::string(CornerName(1)) == "Top right" && CornerName(9)[0] == '\0');
     }
 
+    {   // The Default layout's bottom row: 22% at 100%, enough for the Console's rows at 125% and 150% (it had no log line left at
+        // 1280 x 800), never more than the cap.
+        const float dockH = 740.0f;   // a 1280 x 800 window less the menu bar, toolbar and status bar
+        CHECK_NEAR(DefaultBottomRatio(dockH, 22.0f), 0.22f, 1e-5);           // 100%: unchanged
+        const float r125 = DefaultBottomRatio(dockH, 27.0f), r150 = DefaultBottomRatio(dockH, 33.0f);
+        CHECK(r125 * dockH >= 27.0f * 7.0f - 0.01f);
+        CHECK(r150 * dockH >= 33.0f * 7.0f - 0.01f);
+        CHECK(r150 > r125 && r125 > 0.22f);
+        CHECK_NEAR(DefaultBottomRatio(300.0f, 33.0f), 0.42f, 1e-5);          // a short window: capped, the Scene keeps most
+        CHECK_NEAR(DefaultBottomRatio(1400.0f, 33.0f), 0.22f, 1e-5);         // a tall window: the usual share is plenty
+        CHECK_NEAR(DefaultBottomRatio(0.0f, 22.0f), 0.22f, 1e-5);            // not measured yet
+        CHECK_NEAR(DefaultBottomRatio(std::nanf(""), 22.0f), 0.22f, 1e-5);
+    }
+    {   // Hierarchy row marks: the sizes they always had at 100%, grown with the UI scale at 125% and 150% (they stayed 100% size)
+        using namespace okaypanels;
+        const HierRowMetrics m1 = HierMetrics(1.0f);
+        CHECK(m1.eyeW == kHierEyeW && m1.badgeW == 13.0f && m1.badgeHalfH == 7.0f && m1.badgeGap == 3.0f);
+        CHECK(m1.diagFromRight == 48.0f && m1.nameReserve() == 48.0f && m1.diagReserve() == 22.0f);
+        const HierRowMetrics m15 = HierMetrics(1.5f);
+        CHECK(m15.eyeW == 30.0f && m15.badgeW == 20.0f && m15.diagFromRight == 72.0f);
+        CHECK(HierMetrics(1.25f).eyeW == 25.0f);
+        CHECK(HierMetrics(std::nanf("")).eyeW == 20.0f && HierMetrics(100.0f).eyeW == 80.0f && HierMetrics(0.0f).eyeW == 10.0f);
+        // What is drawn stays in its hot zone: the eye in the last eyeW, the padlock in the eyeW left of it, the problems marker left
+        // of the padlock, and the letters left of all three, at every scale.
+        struct Box { float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+                     void add(float ax, float ay, float bx, float by) { x0 = std::min({x0, ax, bx}); x1 = std::max({x1, ax, bx}); y0 = std::min({y0, ay, by}); y1 = std::max({y1, ay, by}); } };
+        struct RecPen {
+            Box b;
+            void line(float x0, float y0, float x1, float y1, std::uint32_t, float t) { b.add(x0 - t * 0.5f, y0 - t * 0.5f, x1 + t * 0.5f, y1 + t * 0.5f); }
+            void rect(float x0, float y0, float x1, float y1, std::uint32_t, float, float) { b.add(x0, y0, x1, y1); }
+            void rectFilled(float x0, float y0, float x1, float y1, std::uint32_t, float) { b.add(x0, y0, x1, y1); }
+            void circle(float cx, float cy, float r, std::uint32_t, int, float t) { b.add(cx - r - t * 0.5f, cy - r - t * 0.5f, cx + r + t * 0.5f, cy + r + t * 0.5f); }
+            void circleFilled(float cx, float cy, float r, std::uint32_t, int) { b.add(cx - r, cy - r, cx + r, cy + r); }
+            void text(float x, float y, std::uint32_t, const char*) { b.add(x, y, x, y); }
+        };
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            const HierRowMetrics m = HierMetrics(sc);
+            const float x1 = 300.0f, y0 = 100.0f, y1 = 100.0f + 22.0f * sc;
+            RecPen eye; HierDrawEye(eye, false, x1, y0, y1, m);
+            CHECK(eye.b.x0 >= x1 - m.eyeW && eye.b.x1 <= x1 && eye.b.y0 >= y0 && eye.b.y1 <= y1);
+            CHECK(eye.b.x1 - eye.b.x0 >= 10.0f * sc);                                   // it grew with the scale
+            RecPen lock; HierDrawLock(lock, true, false, x1, y0, y1, m);
+            CHECK(lock.b.x0 >= x1 - 2.0f * m.eyeW && lock.b.x1 <= x1 - m.eyeW && lock.b.y0 >= y0 && lock.b.y1 <= y1);
+            RecPen diag; HierDrawDiag(diag, 2, x1 - m.diagFromRight, (y0 + y1) * 0.5f, 4.0f * sc, 16.0f * sc, m);
+            CHECK(diag.b.x1 <= x1 - 2.0f * m.eyeW);                                       // clear of the padlock
+            RecPen letters; HierDrawBadges(letters, HierBadgeScript | HierBadgeCollider | HierBadgeLight, x1 - 2.0f * m.eyeW, y0, y1, 0.0f, m);
+            CHECK(letters.b.x1 <= x1 - 2.0f * m.eyeW && letters.b.y0 >= y0 && letters.b.y1 <= y1);
+            CHECK(letters.b.x1 - letters.b.x0 >= 3.0f * m.badgeW + 2.0f * m.badgeGap - 0.01f);
+            RecPen cut; HierDrawBadges(cut, HierBadgeScript | HierBadgeCollider | HierBadgeLight, x1 - 2.0f * m.eyeW, y0, y1, x1 - 2.0f * m.eyeW - m.badgeW * 1.5f, m);
+            CHECK(cut.b.x0 >= x1 - 2.0f * m.eyeW - m.badgeW * 1.5f);                     // a long name wins: only the letters that fit
+        }
+    }
+    {   // Dock tabs with icons (audit item 9): a strip too narrow for every whole title. Titles are dropped (icon only) until it fits,
+        // the one that gives back the most room first; the others keep their whole titles, so no tab ever shows "...".
+        using OkayUI::tabfit::FitTabs; using OkayUI::tabfit::TotalWidth;
+        // Console, Problems, Project at 150%: padding with icon room 39, close box 25, titles 84 / 96 / 81.
+        const float pad = 39.0f, close = 25.0f;
+        const std::vector<float> full = {pad * 2 + 84 + close, pad * 2 + 96 + close, pad * 2 + 81 + close};
+        const std::vector<float> icon = {pad + close, pad + close, pad + close};
+        {   // room for every title: nothing changes
+            const auto f = FitTabs(full, icon, 1000.0f);
+            CHECK(f.width.size() == 3 && !f.iconOnly[0] && !f.iconOnly[1] && !f.iconOnly[2]);
+            CHECK_NEAR(f.width[1], full[1], 1e-4);
+        }
+        {   // a little short: only the longest title (Problems) goes, the other two stay whole
+            const float room = full[0] + full[1] + full[2] - 20.0f;
+            const auto f = FitTabs(full, icon, room);
+            CHECK(!f.iconOnly[0] && f.iconOnly[1] && !f.iconOnly[2]);
+            CHECK_NEAR(f.width[0], full[0], 1e-4); CHECK_NEAR(f.width[2], full[2], 1e-4);
+            CHECK_NEAR(f.width[1], pad + close, 1e-4);
+            CHECK(TotalWidth(f) <= room + 1e-3f);
+        }
+        {   // shorter: two go (Problems, then Console, which gives back more than Project); Project keeps its whole title, not cut
+            const float room = full[0] + 2 * (pad + close) + 1.0f;
+            const auto f = FitTabs(full, icon, room);
+            CHECK(f.iconOnly[0] && f.iconOnly[1] && !f.iconOnly[2]);
+            CHECK_NEAR(f.width[2], full[2], 1e-4);
+            CHECK(TotalWidth(f) <= room + 1e-3f);
+        }
+        {   // the chosen tab keeps its title (UI round 5): with Problems chosen, Console and Project go instead
+            const float room = full[1] + 2 * (pad + close) + 1.0f;
+            const auto f = FitTabs(full, icon, room, 1);
+            CHECK(f.iconOnly[0] && !f.iconOnly[1] && f.iconOnly[2]);
+            CHECK_NEAR(f.width[1], full[1], 1e-4);
+            CHECK(TotalWidth(f) <= room + 1e-3f);
+            const auto g = FitTabs(full, icon, 3.0f * (pad + close), 1);   // no room for any title: the chosen one goes too
+            CHECK(g.iconOnly[0] && g.iconOnly[1] && g.iconOnly[2]);
+        }
+        {   // icons only still too wide: every tab is narrower by the same factor and the strip exactly fills the room
+            const float room = 2.0f * (pad + close);
+            const auto f = FitTabs(full, icon, room);
+            CHECK(f.iconOnly[0] && f.iconOnly[1] && f.iconOnly[2]);
+            CHECK_NEAR(TotalWidth(f), room, 1e-3);
+            CHECK_NEAR(f.width[0], f.width[1], 1e-4);
+        }
+        {   // equal titles: the one further right goes first (the left of a strip keeps its names)
+            const std::vector<float> same = {200.0f, 200.0f};
+            const auto f = FitTabs(same, {64.0f, 64.0f}, 300.0f);
+            CHECK(!f.iconOnly[0] && f.iconOnly[1]);
+        }
+        {   // a tab not drawn (width 0) is left alone; a short title that is no wider than its icon is never dropped
+            const auto f = FitTabs({0.0f, 150.0f, 60.0f}, {0.0f, 64.0f, 64.0f}, 140.0f);
+            CHECK(!f.iconOnly[0] && f.width[0] == 0.0f);
+            CHECK(f.iconOnly[1] && !f.iconOnly[2]);
+            CHECK(TotalWidth(f) <= 140.0f + 1e-3f);
+        }
+        {   // the order of the call does not matter to which tab the person clicked: same widths in, same answer out
+            const auto a = FitTabs(full, icon, 300.0f), b = FitTabs(full, icon, 300.0f);
+            CHECK(a.iconOnly == b.iconOnly);
+        }
+        {   // safe with nothing, or no room
+            CHECK(FitTabs({}, {}, 100.0f).width.empty());
+            const auto f = FitTabs(full, icon, 0.0f);
+            CHECK_NEAR(TotalWidth(f), 0.0f, 1e-4);
+            const auto g = FitTabs(full, {}, 100.0f);   // no icon widths given: a dropped title leaves a tab of 0, then scaled to the room
+            CHECK(TotalWidth(g) <= 100.0f + 1e-3f);
+        }
+    }
+    {   // Empty states (audit item 10): the hint's line breaks, where the block sits, and centring.
+        auto mono = [](const std::string& t) { return 7.0f * (float)t.size(); };   // 7 px a letter
+        const auto one = WrapWords("No plugins yet", 400.0f, mono);
+        CHECK(one.size() == 1 && one[0] == "No plugins yet");
+        const auto two = WrapWords("Create one to start or open a scene", 140.0f, mono);   // 20 letters a line at most
+        CHECK(two.size() >= 2);
+        for (const auto& l : two) CHECK(mono(l) <= 140.0f);
+        std::string joined; for (const auto& l : two) joined += (joined.empty() ? "" : " ") + l;
+        CHECK(joined == "Create one to start or open a scene");                      // nothing lost, nothing added
+        const auto longWord = WrapWords("see okay_settings_for_the_editor.txt now", 70.0f, mono);
+        CHECK(longWord.size() == 3 && longWord[1] == "okay_settings_for_the_editor.txt");   // a long word gets its own line, unsplit
+        const auto nl = WrapWords("Add one below.\nThen double-click it.", 1000.0f, mono);
+        CHECK(nl.size() == 2 && nl[0] == "Add one below." && nl[1] == "Then double-click it.");
+        CHECK(WrapWords("", 100.0f, mono).empty());
+        CHECK(WrapWords("   ", 100.0f, mono).empty());
+        const auto sp = WrapWords("a  b", 1000.0f, mono);                             // double spaces collapse
+        CHECK(sp.size() == 1 && sp[0] == "a b");
+        // Where the block starts: a third of the way down, but it never runs off the bottom or above the top.
+        CHECK_NEAR(EmptyStateTop(600.0f, 100.0f), 204.0f, 1e-3);
+        CHECK_NEAR(EmptyStateTop(150.0f, 120.0f), 30.0f, 1e-3);                        // pulled up to fit
+        CHECK_NEAR(EmptyStateTop(80.0f, 120.0f), 0.0f, 1e-3);                          // taller than the area: at the top
+        CHECK_NEAR(EmptyStateTop(600.0f, 100.0f, false), 0.0f, 1e-3);                  // a list with more under it: at the top
+        CHECK_NEAR(EmptyStateTop(-1.0f, 10.0f), 0.0f, 1e-3);
+        CHECK_NEAR(EmptyStateTop(std::nanf(""), 10.0f), 0.0f, 1e-3);
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {                                   // the block always fits a panel that can hold it
+            const float h = 400.0f, block = 5.0f * 18.0f * sc;
+            const float top = EmptyStateTop(h, block);
+            CHECK(top >= 0.0f && top + block <= h + 1e-3f);
+        }
+        CHECK_NEAR(CentredX(300.0f, 100.0f), 100.0f, 1e-4);
+        // Fixed sizes at a UI scale (audit item 6): unchanged at 100%, whole pixels, "automatic" sizes untouched.
+        CHECK_NEAR(ScalePx(220.0f, 1.0f), 220.0f, 1e-4);
+        CHECK_NEAR(ScalePx(220.0f, 1.25f), 275.0f, 1e-4);
+        CHECK_NEAR(ScalePx(220.0f, 1.5f), 330.0f, 1e-4);
+        CHECK_NEAR(ScalePx(75.0f, 1.25f), 94.0f, 1e-4);                                // 93.75 rounds to a whole pixel
+        CHECK_NEAR(ScalePx(0.0f, 1.5f), 0.0f, 1e-4);                                   // automatic
+        CHECK_NEAR(ScalePx(-1.0f, 1.5f), -1.0f, 1e-4);                                 // to the right edge
+        CHECK_NEAR(ScalePx(-60.0f, 2.0f), -60.0f, 1e-4);
+        CHECK_NEAR(ScalePx(100.0f, 0.0f), 100.0f, 1e-4);                               // no scale yet: as written
+        CHECK_NEAR(ScalePx(100.0f, std::nanf("")), 100.0f, 1e-4);
+        CHECK_NEAR(ScalePx(0.3f, 1.0f), 1.0f, 1e-4);                                   // never rounds to nothing
+        CHECK_NEAR(CentredX(100.0f, 300.0f), 0.0f, 1e-4);                             // wider than the area: from the left
+        // The Animator state box's second line (audit item 12a): at 27 for the 100% font, under the name when the name is taller.
+        for (float fsz : {13.0f, 15.0f, 18.0f})                                        // 100% fonts (the editor's is 18): 7 + name + 1 <= 27
+            CHECK_NEAR(AnimStateSubLineY(1.0f, fsz * 1.05f), 27.0f, 1e-4);
+        for (float sc : {1.25f, 1.5f, 2.0f}) {
+            for (float z : {0.6f, 1.0f, 1.3f}) {
+                const float name = 18.0f * sc * std::clamp(z, 0.55f, 1.3f) * 1.05f;    // as AnimatorWindow.cpp draws it
+                const float y = AnimStateSubLineY(z, name);
+                CHECK(y >= 7.0f * z + name + 1.0f * z - 1e-3f);                         // never touches the name
+                CHECK(y >= 27.0f * z - 1e-3f);                                          // never above where it was
+            }
+        }
+        CHECK_NEAR(AnimStateSubLineY(1.5f, 10.0f), 40.5f, 1e-4);                       // zoomed in: 27 x 1.5
+        CHECK_NEAR(AnimStateSubLineY(1.0f, 30.0f), 38.0f, 1e-4);                       // 7 + 30 + 1
+        CHECK_NEAR(AnimStateSubLineY(0.0f, 10.0f), 27.0f, 1e-4);                       // a bad zoom counts as 1
+        CHECK_NEAR(AnimStateSubLineY(1.0f, std::nanf("")), 27.0f, 1e-4);
+        // "To the edge less a room" (audit item 6a): exactly as written at 100%, the room grows with the scale, whole pixels.
+        CHECK_NEAR(EdgeLessPx(78.0f, 1.0f), -78.0f, 1e-4);
+        CHECK_NEAR(EdgeLessPx(78.0f, 1.25f), -98.0f, 1e-4);                             // 97.5 rounds to a whole pixel
+        CHECK_NEAR(EdgeLessPx(78.0f, 1.5f), -117.0f, 1e-4);
+        CHECK_NEAR(EdgeLessPx(28.0f, 1.5f), -42.0f, 1e-4);
+        CHECK_NEAR(EdgeLessPx(0.0f, 1.5f), -1.0f, 1e-4);                                // no room: to the edge
+        CHECK_NEAR(EdgeLessPx(-5.0f, 1.5f), -1.0f, 1e-4);
+        CHECK_NEAR(EdgeLessPx(std::nanf(""), 1.5f), -1.0f, 1e-4);
+        CHECK_NEAR(EdgeLessPx(40.0f, 0.0f), -40.0f, 1e-4);                             // no scale yet: as written
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f})                                     // always a negative width (never "automatic")
+            for (float room : {12.0f, 28.0f, 90.0f}) CHECK(EdgeLessPx(room, sc) <= -room + 1e-3f);
+        // A list row beside a grid row (audit item 12b, the Timeline): its highlight (the box plus half a spacing above and below) is
+        // the grid row exactly, at the Timeline's 100%, 125% and 150% row heights and the editor's spacing at each.
+        {
+            const float rowH[3] = {26.0f, 33.0f, 39.0f}, sp[3] = {8.0f, 10.0f, 12.0f};
+            for (int k = 0; k < 3; ++k) {
+                const float top = 140.0f;
+                for (int i = 0; i < 12; ++i) {
+                    const float gridTop = top + (float)i * rowH[k];
+                    const RowBox b = ListRowInGrid(gridTop, rowH[k], sp[k]);
+                    CHECK_NEAR(b.y - sp[k] * 0.5f, gridTop, 1e-3);                      // the highlight starts at the grid row's top
+                    CHECK_NEAR(b.y + b.h + sp[k] * 0.5f, gridTop + rowH[k], 1e-3);     // and ends at its bottom
+                    CHECK(b.h >= 1.0f);
+                }
+            }
+            const RowBox tight = ListRowInGrid(0.0f, 6.0f, 20.0f);                       // spacing bigger than the row: shrunk to fit
+            CHECK_NEAR(tight.h, 1.0f, 1e-4);
+            CHECK_NEAR(tight.y, 2.5f, 1e-4);
+            // The Timeline's side columns (round 6): unchanged when the grid keeps its room, shared out evenly when it would not.
+            const SideColumns same = FitSideColumns(1216.0f, 268.0f, 400.0f, 405.0f, 180.0f, 16.0f);       // 100% in the usual window
+            CHECK_NEAR(same.left, 268.0f, 1e-4); CHECK_NEAR(same.right, 400.0f, 1e-4);
+            const SideColumns big = FitSideColumns(1216.0f, 402.0f, 600.0f, 405.0f, 270.0f, 24.0f);        // 150%: 1002 px of sides
+            CHECK(big.left < 402.0f && big.right < 600.0f);
+            CHECK(1216.0f - 24.0f - big.left - big.right >= 405.0f - 1e-3f);                              // the grid keeps its room
+            CHECK_NEAR(big.left / big.right, 402.0f / 600.0f, 0.01);                                        // both give up the same share
+            CHECK(big.left == std::floor(big.left) && big.right == std::floor(big.right));
+            const SideColumns tiny = FitSideColumns(500.0f, 402.0f, 600.0f, 405.0f, 270.0f, 24.0f);        // never below the floor
+            CHECK_NEAR(tiny.left, 270.0f, 1e-4); CHECK_NEAR(tiny.right, 270.0f, 1e-4);
+            const SideColumns small = FitSideColumns(500.0f, 100.0f, 120.0f, 405.0f, 270.0f, 24.0f);       // a column under the floor keeps its width
+            CHECK_NEAR(small.left, 100.0f, 1e-4); CHECK_NEAR(small.right, 120.0f, 1e-4);
+            const SideColumns nan = FitSideColumns(std::nanf(""), 268.0f, 400.0f, 405.0f, 180.0f, 16.0f);
+            CHECK_NEAR(nan.left, 268.0f, 1e-4); CHECK_NEAR(nan.right, 400.0f, 1e-4);
+            const RowBox bad = ListRowInGrid(10.0f, std::nanf(""), std::nanf(""));
+            CHECK(bad.h >= 1.0f && std::isfinite(bad.y));
+        }
+    }
     TEST_MAIN_RESULT();
 }

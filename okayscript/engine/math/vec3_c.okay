@@ -1,0 +1,76 @@
+module vec3_c
+import engine.math.vec3 as v3
+
+// The C interface of vec3.okay (docs/scripting/okayscript_systems_design.md section 21; round E8: an `export "C"`
+// list), in its own file for the reasons okayscript/engine/ai/grid_path_c.okay gives: a program that imports vec3.okay
+// (the shipped transform demo, examples/okayscript_scene) can then be built for windows-x64. okay::Vec3 is three
+// floats, laid out as v3.Vec3; SmoothDamp's `ref` velocity is a pointer (Vec3*) in C. Our own code.
+// An export list names this module's own functions (OS2180), so each entry is a one-line call of vec3.okay's.
+function Add(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return a + b }
+function Sub(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return a - b }
+function Mul(v3.Vec3 a, float s) -> v3.Vec3 { return a * s }
+function Div(v3.Vec3 a, float s) -> v3.Vec3 { return a / s }
+function Neg(v3.Vec3 a) -> v3.Vec3 { return -a }
+function Equals(v3.Vec3 a, v3.Vec3 b) -> bool { return a.Equals(b) }
+function Dot(v3.Vec3 a, v3.Vec3 b) -> float { return v3.Dot(a, b) }
+function Cross(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return v3.Cross(a, b) }
+function Magnitude(v3.Vec3 a) -> float { return a.Magnitude() }
+function Normalized(v3.Vec3 a) -> v3.Vec3 { return a.Normalized() }
+function Distance(v3.Vec3 a, v3.Vec3 b) -> float { return v3.Distance(a, b) }
+function Lerp(v3.Vec3 a, v3.Vec3 b, float t) -> v3.Vec3 { return v3.Lerp(a, b, t) }
+function LerpUnclamped(v3.Vec3 a, v3.Vec3 b, float t) -> v3.Vec3 { return v3.LerpUnclamped(a, b, t) }
+function MoveTowards(v3.Vec3 a, v3.Vec3 b, float d) -> v3.Vec3 { return v3.MoveTowards(a, b, d) }
+function Reflect(v3.Vec3 v, v3.Vec3 n) -> v3.Vec3 { return v3.Reflect(v, n) }
+function Project(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return v3.Project(a, b) }
+function ProjectOnPlane(v3.Vec3 a, v3.Vec3 n) -> v3.Vec3 { return v3.ProjectOnPlane(a, n) }
+function ClampMagnitude(v3.Vec3 v, float m) -> v3.Vec3 { return v3.ClampMagnitude(v, m) }
+function Scale(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return a.Scale(b) }
+function MinV(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return v3.MinV(a, b) }
+function MaxV(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return v3.MaxV(a, b) }
+function Abs(v3.Vec3 a) -> v3.Vec3 { return a.Abs() }
+function SmoothDamp(v3.Vec3 current, v3.Vec3 target, ref v3.Vec3 velocity, float smoothTime, float deltaTime,
+                    float maxSpeed) -> v3.Vec3 {
+    return v3.SmoothDamp(current, target, ref velocity, smoothTime, deltaTime, maxSpeed)
+}
+
+export "C" "okay_vec3_" {
+    add = Add
+    sub = Sub
+    mul = Mul
+    div = Div
+    neg = Neg
+    equals = Equals
+    dot = Dot
+    cross = Cross
+    magnitude = Magnitude
+    normalized = Normalized
+    distance = Distance
+    lerp = Lerp
+    lerp_unclamped = LerpUnclamped
+    move_towards = MoveTowards
+    reflect = Reflect
+    project = Project
+    project_on_plane = ProjectOnPlane
+    clamp_magnitude = ClampMagnitude
+    scale = Scale
+    min = MinV
+    max = MaxV
+    abs = Abs
+    smooth_damp = SmoothDamp
+}
+// A loop on the OkayScript side, for the timing: n steps of a small simulation, the same as the C++ loop.
+export "C" function okay_vec3_bench(int n) -> float {
+    v3.Vec3 p = v3.V(1.0, 2.0, 3.0)
+    v3.Vec3 vel = v3.Zero()
+    v3.Vec3 target = v3.V(10.0, -4.0, 7.5)
+    float acc = 0.0
+    for i in 0..n {
+        p = v3.SmoothDamp(p, target, ref vel, 0.3, 0.016)
+        v3.Vec3 n2 = v3.Cross(p, target).Normalized()
+        acc = acc + v3.Dot(n2, v3.Reflect(p, v3.Vec3 { x = 0.0, y = 1.0, z = 0.0 })) + v3.Distance(p, target) * 0.001
+        if (i % 64 == 0) {
+            target = -target
+        }
+    }
+    return acc
+}

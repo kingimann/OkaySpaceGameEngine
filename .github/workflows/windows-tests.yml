@@ -47,9 +47,11 @@ jobs:
       CCACHE_COMPRESS: "1"
       CCACHE_MAXSIZE: 2G
     steps:
+      # github.sha, not github.ref: the branch can move while this run builds (each merge to main and each
+      # "Regenerate docs" commit moves it), and the test job must check out the very commit these tests were built from.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref || github.sha }}
 
       # Every run from 2026-12-03 on stopped with "No space left on device" while building (runs 47089095739,
       # 47194926190, 47218095908), so no test ever reached the Windows machine. Remove the big preinstalled SDKs this
@@ -108,13 +110,20 @@ jobs:
       # that does not compile for Windows; those are listed in the summary instead of stopping the whole run.
       - name: Configure and build the tests
         run: |
+          set -o pipefail
           cmake -S . -B build-wt -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake -DCMAKE_BUILD_TYPE=Release \
             -DOKAY_BUILD_TESTS=ON -DOKAY_BUILD_SANDBOX=OFF -DOKAY_BUILD_LAUNCHER=OFF \
             -DOKAY_BUILD_PLAYER=OFF -DOKAY_BUILD_EDITOR=OFF -DOKAY_BUILD_PLATFORM_SELFTEST=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_FIND_ROOT_PATH="/usr/x86_64-w64-mingw32" \
-            -DOKAY_SODIUM_PREFIX="$OKAY_SODIUM_MINGW_PREFIX" -DOKAY_TEST_SHARD=${{ matrix.shard }}/3
+            -DOKAY_SODIUM_PREFIX="$OKAY_SODIUM_MINGW_PREFIX" -DOKAY_TEST_SHARD=${{ matrix.shard }}/3 \
+            -DOKAY_OKAYSCRIPT_SYSTEMS=ON -DOKAY_OKAYSCRIPT_UTF8=ON 2>&1 | tee configure.log
+          # The engine systems written in OkayScript (cmake/OkayScriptSystems.cmake) must be compiled in: this run is
+          # their real-Windows test (docs/status/okayscript_migration.md). The configure step builds the host
+          # okayscript compiler only when bash and a host g++ are there; stop here if it turned them off.
+          grep -q "OkayScript engine systems: on (windows-x64)" configure.log || {
+            echo "OkayScript engine systems are off in this build:"; grep "OkayScript engine systems" configure.log; exit 1; }
           set +e
           cmake --build build-wt -j "$(nproc)" -- -k 0 2>&1 | tee build.log
           set -e
@@ -134,6 +143,7 @@ jobs:
           for f in /usr/lib/gcc/x86_64-w64-mingw32/*-win32/{libstdc++-6,libgcc_s_seh-1}.dll; do [ -f "$f" ] && cp "$f" wt/bin/; done
           cp tests.json build-failures.txt wt/
           echo "$PWD/build-wt" > wt/build-root.txt
+          git rev-parse HEAD > wt/source-sha.txt   # the test job checks out exactly this commit
           echo "bundle before strip: $(du -sh wt | cut -f1)"
           # Every test statically links the whole engine, and each .exe carried its own symbol table (names only: the
           # tests never read them, and Windows does not need them to run). Stripping only our own copies, never the
@@ -174,15 +184,33 @@ jobs:
       - name: Keep line endings as committed
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.ref || github.ref }}
-
+      # The tests read the source tree (examples, docs/engine_api.md, fixtures), so it must be the commit the
+      # executables were built from. Checking out the branch here instead picked up whatever main was by the time this
+      # job started: run 47747331852 built 11d9da58a but tested against 726e2e887's examples and docs, and
+      # vs_types, vs_editor_bugs, vs_saved_graphs and examples_work failed on nodes and API docs the older build did
+      # not have. The bundle is downloaded outside the workspace first (checkout would wipe it), and moved in after.
       - name: Download Windows tests
         uses: actions/download-artifact@v6
         with:
           name: windows-tests-bin-${{ matrix.shard }}
-          path: wt
+          path: ${{ runner.temp }}/wt
+
+      - name: Read the commit the tests were built from
+        id: src
+        shell: pwsh
+        run: |
+          $sha = (Get-Content "$env:RUNNER_TEMP/wt/source-sha.txt").Trim()
+          if ($sha -notmatch '^[0-9a-f]{40}$') { Write-Output "bad source-sha.txt: '$sha'"; exit 1 }
+          Write-Output "tests were built from $sha"
+          "sha=$sha" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.src.outputs.sha }}
+
+      - name: Move the tests into the workspace
+        shell: pwsh
+        run: Move-Item -Path "$env:RUNNER_TEMP/wt" -Destination wt
 
       - name: Run the tests
         shell: pwsh
@@ -190,6 +218,9 @@ jobs:
         # audio device instead (engine/src/Platform/NullAudio.cpp), as SDL_AUDIODRIVER=dummy did before SDL2 left.
         env:
           OKAY_AUDIO_DEVICE: "null"
+          # tests/test_okayscript_systems.cpp fails when the engine was built without its OkayScript systems, so the
+          # comparison it prints really ran the OkayScript code on this Windows machine.
+          OKAY_REQUIRE_OKAYSCRIPT_SYSTEMS: "1"
         run: |
           $root = (Get-Content wt/build-root.txt).Trim()
           python scripts/run_windows_tests.py --tests wt/tests.json --build-root $root --bin "$PWD/wt/bin" `

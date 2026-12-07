@@ -1,0 +1,11 @@
+Wheel in the world: (10.0, 0.0, -2.0)
+A point 1 unit up from the wheel: (10.0, 2.0, -2.0)
+Children of the car: wheel, driver, box
+After moving the box first: box, wheel, driver
+Wheel's own position now (a root): (10.0, 0.0, -2.0)
+Wheel's own scale now: (2.0, 2.0, 2.0)
+Children of the car: box, driver
+Driver after the car moved 5 along z: (10.0, 0.0, 5.0)
+Wheel (not under the car any more): (10.0, 0.0, -2.0)
+Put the car under its driver: false
+Driver is under the car: true, depth 1

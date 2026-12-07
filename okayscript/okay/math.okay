@@ -21,9 +21,9 @@ import okay.meta
 // own Remez fit). No code, table or coefficient was taken from another math library. Our own code.
 //
 // Accuracy (measured against g++'s <cmath> by okayscript/native/tests/math/run_math.sh, table in section 24): Sqrt,
-// Floor, Ceil, Trunc, Round, Fmod, Abs, Min, Max, Clamp and CopySign are exact; the others are within 1 ulp, most of
-// them correctly rounded in nearly every case (double-double evaluation, final error a little above half an ulp). The
-// float versions compute in double and round once.
+// Floor, Ceil, Trunc, Round, RoundEven, Fmod, Abs, Min, Max, MinOrFirst, MaxOrFirst, Clamp and CopySign are exact; the
+// others are within 1 ulp, most of them correctly rounded in nearly every case (double-double evaluation, final error a
+// little above half an ulp). The float versions compute in double and round once.
 // Names (round E2, design note 66): one generic function for every type it means something for (no overloading,
 // design note 23.4): `math.Sin(x)` is the float version for a float x and the double version for a double, each the
 // same code as the separate function it replaced (a `when T == float` choice keeps the float body, which works in double
@@ -70,6 +70,7 @@ const double TWO_M26 = 1.4901161193847656e-08
 const double TWO_M27 = 7.450580596923828e-09
 const double TWO_M60 = 8.673617379884035e-19
 const double CW_LIMIT = 262144.0
+const double FLT_MIN_NORMAL = 1.1754943508222875e-38   // 2^-126, the smallest normal float
 
 // The bits of a double (sign, 11 exponent bits, 52 fraction bits) as an unsigned long, and back; of a float (sign, 8,
 // 23) as an unsigned int. Called as math.Bits(x) and math.FromBits(b): the compiler picks the width (Check.cpp).
@@ -199,6 +200,19 @@ public function Max<T: Ordered>(T a, T b) -> T {
     }
 }
 
+// C++'s std::min and std::max, for code that must give their exact answers (a port compared bit for bit with C++):
+// MinOrFirst(a, b) is `b < a ? b : a` and MaxOrFirst(a, b) is `a < b ? b : a`, so when neither is smaller (equal,
+// two zeros of either sign, or a NaN on either side, where every comparison is false) the answer is the FIRST argument.
+// Min and Max above are IEEE 754's minimumNumber and maximumNumber instead: a NaN counts as missing and -0 is below +0,
+// the same answer whichever order the arguments come in. Not called MinNum: IEEE 754-2008's minNum ignores NaNs too.
+public function MinOrFirst<T: Ordered>(T a, T b) -> T {
+    return if (b < a) b else a
+}
+
+public function MaxOrFirst<T: Ordered>(T a, T b) -> T {
+    return if (a < b) b else a
+}
+
 // lo when x < lo, hi when x > hi, else x (a NaN x stays NaN). lo <= hi is the caller's promise. One body for every
 // ordered type; a float is clamped as a float (before round E2 ClampF32 went through double: the same values, except
 // that a signaling NaN came back quieted).
@@ -248,6 +262,43 @@ public function Round<T: Floating>(T x) -> T {
             return x
         }
         return if (e < -1) FromBits(b & SIGN) else Trunc(FromBits(b + (HIDDEN >> ((e + 1) as unsigned long))))
+    }
+}
+
+// The nearest integer, halves to the even one (IEEE 754-2019 roundToIntegralTiesToEven; C's nearbyint and rint in
+// the default rounding mode). -0.0, NaN and infinities stay; a result of zero keeps x's sign (-0.5 gives -0.0). Worked
+// on the bits as Round is: for 2^0 <= |x| < 2^52 the integer's lowest bit is `unit` (the hidden bit when |x| < 2), the
+// bits below it are the fraction, and adding `unit` to the bits carries into the exponent when it must (1.5 gives 2.0).
+public function RoundEven<T: Floating>(T x) -> T {
+    when T == float {
+        return RoundEven(x as double) as float  // exact: a float's halves and integers are doubles, the result a float
+    } else {
+        unsigned long b = Bits(x)
+        long e = (((b >> 52) & 2047) as long) - 1023
+        if (e >= 52) {
+            if (x != x) {
+                return x + x  // a NaN comes back quiet (a signaling one too, as IEEE 754 asks), its payload kept
+            }
+            return x  // already an integer, or inf
+        }
+        if (e < -1) {
+            return FromBits(b & SIGN)  // |x| < 0.5: a zero of x's sign
+        }
+        if (e == -1) {  // 0.5 <= |x| < 1: exactly a half goes to 0 (even), anything above to 1
+            if ((b & ABS_MASK) == 4602678819172646912) {
+                return FromBits(b & SIGN)
+            }
+            return FromBits((b & SIGN) | 4607182418800017408)
+        }
+        unsigned long unit = HIDDEN >> (e as unsigned long)
+        unsigned long below = unit - 1
+        unsigned long half = unit >> 1
+        unsigned long r = b & below
+        unsigned long t = b - r
+        if (r > half || (r == half && (b & unit) != 0)) {
+            return FromBits(t + unit)
+        }
+        return FromBits(t)
     }
 }
 
@@ -811,10 +862,10 @@ function CosLo(double rh, double rl) -> double {
 public function Sin<T: Floating>(T x) -> T {
     when T == float {
         double v = x as double
-        if (!(AbsNumber(v) < 524288.0) || v == 0.0) {
-            return Sin(v) as float  // NaN, infinities, huge arguments; a zero keeps its sign
+        if (!(AbsNumber(v) < INF) || v == 0.0) {
+            return Sin(v) as float  // NaN and infinities give NaN; a zero keeps its sign
         }
-        return TrigFloat(v, 0) as float
+        return TrigFloat(v, 0)
     } else {
         double ax = AbsNumber(x)
         if (ax <= PIO4) {
@@ -841,7 +892,7 @@ public function Sin<T: Floating>(T x) -> T {
 public function Cos<T: Floating>(T x) -> T {
     when T == float {
         double v = x as double
-        return if (!(AbsNumber(v) < 524288.0)) Cos(v) as float else TrigFloat(v, 1) as float
+        return if (!(AbsNumber(v) < INF)) Cos(v) as float else TrigFloat(v, 1)
     } else {
         double ax = AbsNumber(x)
         if (ax <= PIO4) {
@@ -866,10 +917,10 @@ public function Cos<T: Floating>(T x) -> T {
 public function Tan<T: Floating>(T x) -> T {
     when T == float {
         double v = x as double
-        if (!(AbsNumber(v) < 524288.0) || v == 0.0) {
-            return Tan(v) as float  // NaN, infinities, huge arguments; a zero keeps its sign
+        if (!(AbsNumber(v) < INF) || v == 0.0) {
+            return Tan(v) as float  // NaN and infinities give NaN; a zero keeps its sign
         }
-        return TrigFloat(v, 2) as float
+        return TrigFloat(v, 2)
     } else {
         double ax = AbsNumber(x)
         if (ax < TWO_M27) {
@@ -1110,34 +1161,95 @@ public function Acos<T: Floating>(T x) -> T {
 // once to float. For the rounding functions, Fmod, Abs, Min, Max and CopySign that is exact; for the others the double
 // result is within about half a double ulp, so the float result is the correctly rounded one except when the true value is
 // within about 2^-29 of a float ulp from a halfway point.
-// The float functions below compute in double with short polynomials and round once to float (design note 43). A float has 24
+// Sin, Cos and Tan on a float are correctly rounded (TrigFloat below, design note 43.1). The other float functions below
+// compute in double with short polynomials and round once to float (design note 43). A float has 24
 // bits; each core's own error stays below about 2^-33 of the result, so the float is within 1 ulp of the exact value
 // (half an ulp from the final rounding, plus that). The double functions above carry double-double work to be good to
 // about 2^-60, which a float does not need. Arguments a core does not take (NaN, infinities, zeros where they are
 // special, huge trigonometric arguments, a negative base of Pow) go to the double function, rounded once as before.
 
-// sin and cos of x for |x| < 2^19: r = x - k pi/2 in three parts (k CW_PIO2_1 is exact: k has under 20 bits and
-// CW_PIO2_1 33), then sin r = r + r^3 (-1/6 + ...) to r^11 and cos r = 1 - r^2/2 + r^4 (1/24 + ...) to r^12 on
-// |r| <= pi/4 (the double kernels' first coefficients; the terms left out are below 2^-36 of the result). A zero
-// argument does not come here: its sign must come back (sin -0 = -0), and the polynomial's sum gives +0.
+// sin, cos and tan of a float, correctly rounded (2026-12-06; before, a short polynomial in double was rounded once
+// and could miss the nearest float by one in cases close to halfway, such as sin(194.045166)). x is the float, widened
+// exactly, finite and not zero. The double functions' own steps give the value as hi + lo: Reduce (Cody and Waite, or
+// Payne and Hanek for huge x) to r in [-pi/4, pi/4] as hi + lo, then sin r = r + SinLo and cos r = CosHi + CosLo with
+// their low parts kept (tan: the quotient of the two, DivDD). That sum is within about 2^-58 of the exact value
+// relative to it. RoundDDToFloat rounds hi + lo to the nearest float, ties to even, deciding halfway cases of hi by
+// lo. The answer is the correctly rounded one unless the exact value lies within that error of a halfway point between
+// two floats; tests/math/trig_float_scan.okay checks every float for that and found no such argument (docs/scripting/okayscript_systems_design.md
+// section 43.1).
 // which: 0 sin, 1 cos, 2 tan.
-function TrigFloat(double x, long which) -> double {
-    double kf = (x * INV_PIO2 + MAGIC) - MAGIC
-    double r = ((x - kf * CW_PIO2_1) - kf * CW_PIO2_2) - kf * CW_PIO2_3
-    long q = ((kf as long) + which) & 3  // cos x = sin(x + pi/2): one quarter turn on
-    double z = r * r
-    double sn = r + r * z * (SIN_C0 + z * (SIN_C1 + z * (SIN_C2 + z * (SIN_C3 + z * SIN_C4))))
-    double cs = 1.0 - 0.5 * z + z * z * (COS_C0 + z * (COS_C1 + z * (COS_C2 + z * (COS_C3 + z * COS_C4))))
-    if (which == 2) {
-        return if ((q & 1) == 0) sn / cs else -cs / sn
+function TrigFloat(double x, long which) -> float {
+    double rh = x
+    double rl = 0.0
+    long n = 0
+    if (AbsNumber(x) > PIO4) {
+        var r = DD { hi = 0.0, lo = 0.0 }
+        n = Reduce(x, ref r)
+        rh = r.hi
+        rl = r.lo
     }
-    if (q == 0) {
-        return sn
+    var out = DD { hi = 0.0, lo = 0.0 }
+    TrigParts(rh, rl, n, which, ref out)
+    return RoundDDToFloat(out.hi, out.lo)
+}
+
+// sin, cos or tan of n pi/2 + (rh + rl) as hi + lo (|rh + rl| <= pi/4; see TrigFloat). Cos is sin a quarter turn on.
+function TrigParts(double rh, double rl, long n, long which, ref DD out) {
+    long q = (n + which) & 3
+    if (which == 2 || (q & 1) == 0) {
+        double sl = SinLo(rh, rl)
+        out.hi = rh + sl
+        out.lo = QuickSumLo(rh, sl, out.hi)
     }
-    if (q == 1) {
-        return cs
+    if (which == 2 || (q & 1) != 0) {
+        double ch = CosHi(rh)
+        double cl = CosLo(rh, rl)
+        double cnh = ch + cl
+        double cnl = QuickSumLo(ch, cl, cnh)
+        if (which == 2) {
+            double snh = out.hi
+            double snl = out.lo
+            if ((n & 1) == 0) {
+                DivDD(snh, snl, cnh, cnl, ref out)
+            } else {
+                DivDD(cnh, cnl, snh, snl, ref out)
+                out.hi = -out.hi
+                out.lo = -out.lo
+            }
+            return
+        }
+        out.hi = cnh
+        out.lo = cnl
     }
-    return if (q == 2) -sn else -cs
+    if (q >= 2) {
+        out.hi = -out.hi
+        out.lo = -out.lo
+    }
+}
+
+// hi + lo (|lo| at most half an ulp of hi, hi finite) rounded to the nearest float, ties to even. Rounding hi alone
+// gives that float unless hi is exactly halfway between two floats (a double can be: a float has 24 bits); then lo
+// says which way the exact sum lies.
+function RoundDDToFloat(double hi, double lo) -> float {
+    float f = hi as float
+    double fd = f as double
+    if (fd == hi || lo == 0.0 || !(AbsNumber(fd) < INF)) {
+        return f
+    }
+    // A normal float keeps 24 of the double's 53 significand bits: hi is halfway only when the 29 bits below are
+    // 1 followed by zeros. Nearly every call stops here.
+    if (AbsNumber(hi) >= FLT_MIN_NORMAL && (DoubleBits(hi) & 0x1FFFFFFF) != 0x10000000) {
+        return f
+    }
+    unsigned int fb = Bits(f)
+    // the float next to f on hi's side (away from zero when |hi| > |f|)
+    float g = if ((hi > fd) == (f > 0.0)) FromBits(fb + 1) else FromBits(fb - 1)
+    double mid = (fd + (g as double)) * 0.5
+    if (hi != mid) {
+        return f
+    }
+    bool up = lo > 0.0
+    return if (up == (g > f)) g else f
 }
 
 // 2^w for |w| < 1000: n = round(64 w), 2^w = 2^(n/64) 2^((w - n/64)), the first factor from Exp's table EXP_T_HI

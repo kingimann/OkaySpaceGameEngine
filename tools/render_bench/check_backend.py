@@ -19,10 +19,13 @@ strict check.
 Timings are printed, never checked (they depend on the machine). Same settings as the GL baseline: 320x180, 4 samples
 (docs/rendering/okay_renderer.md, "Benchmark against the old OpenGL renderer"), and by default the baseline's own warm-up
 and frame counts: the water and particles scenes move with time, so a shorter run draws a different last picture (8
-frames against the 60-frame GL baseline made both DIFFERENT on Linux OpenGL, 2026-12-06). The bench runs with
-OKAY_RAYTRACING=0 unless --raytracing is given: the baseline is the old OpenGL renderer's look (shadow maps, no traced
-occlusion), and ray tracing (on by default) changes the shadowed scenes on purpose (6 of 9 DIFFERENT on Linux OpenGL on
-2026-12-07, all "close" with it off); its own pictures are checked by test_okay_renderer_gl. Standard library only.
+frames against the 60-frame GL baseline made both DIFFERENT on Linux OpenGL, 2026-12-06). Like for like: the baseline is
+the old OpenGL renderer's pictures, which has neither temporal anti-aliasing, screen-space reflections, volumetric fog
+nor the horizon-based ambient occlusion (OkayRenderer's defaults since stage 4 part 6), so the check draws with
+OKAY_ANTIALIAS=host (the 4 samples asked for), OKAY_SSR=0, OKAY_VOLUMETRIC_FOG=0 and OKAY_AO=legacy unless the caller set
+them, and with OKAY_RAYTRACING=0 unless --raytracing is given (ray tracing, on by default, changes the shadowed scenes on
+purpose: 6 of 9 DIFFERENT on Linux OpenGL on 2026-12-07, all "close" with it off; its own pictures are checked by
+test_okay_renderer_gl). Standard library only.
 """
 import argparse
 import json
@@ -58,10 +61,16 @@ def main():
     if a.examples:
         cmd += ["--examples", a.examples]
     print("running: " + " ".join(cmd), flush=True)
+    env = dict(os.environ)
+    env.setdefault("OKAY_ANTIALIAS", "host")
+    env.setdefault("OKAY_SSR", "0")
+    env.setdefault("OKAY_VOLUMETRIC_FOG", "0")
+    env.setdefault("OKAY_AO", "legacy")
+    if not a.raytracing:
+        env["OKAY_RAYTRACING"] = "0"
+    print("anti-aliasing " + env["OKAY_ANTIALIAS"] + ", SSR " + env["OKAY_SSR"] + ", volumetric fog " + env["OKAY_VOLUMETRIC_FOG"] + ", AO " + env["OKAY_AO"] + ", ray tracing " + env.get("OKAY_RAYTRACING", "on") +
+          " (the old renderer's baseline has none of them)", flush=True)
     try:
-        env = dict(os.environ)
-        if not a.raytracing:
-            env["OKAY_RAYTRACING"] = "0"
         r = subprocess.run(cmd, timeout=a.timeout, env=env)
     except subprocess.TimeoutExpired:
         print(f"FAIL: okay-render-bench did not finish in {a.timeout} s")

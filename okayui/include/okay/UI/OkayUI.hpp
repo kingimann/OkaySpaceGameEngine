@@ -694,6 +694,7 @@ enum TreeNodeFlags {
     TreeNode_NoTreePushOnOpen = 128, // an open node does not indent: no TreePop() for it
     TreeNode_SpanAvailWidth = 0,     // the row already runs from the node to the right edge: the default, accepted for ported code
     TreeNode_Framed      = 256,      // drawn with a header-style background (the Col_Header colours)
+    TreeNode_FramePadding = 512,     // Dear ImGui's look: an unframed node a frame tall (the frame's vertical padding round its text), not one line
 };
 /// TreeNode with flags (TreeNodeFlags).
 bool TreeNodeEx(const char* label, unsigned flags = 0);
@@ -1476,7 +1477,9 @@ Vec2 GetItemRectSize();
 /// Seconds since the start (Input::time when the host sets it, otherwise frames / 60) and the number of frames begun.
 double GetTime();
 int GetFrameCount();
-/// The left button went down for the second time within 0.3 s and 6 px of the first press (this frame only).
+/// The double-click time in use, seconds: IO::MouseDoubleClickTime when set (> 0), else the system's setting, else 0.5.
+double DoubleClickSeconds();
+/// The left button went down for the second time within DoubleClickSeconds() and 6 px of the first press (this frame only).
 bool IsMouseDoubleClicked(int button = 0);
 /// The left button is held and has moved more than `threshold` pixels (default 4) since it went down.
 bool IsMouseDragging(int button = 0, float threshold = -1.0f);
@@ -1568,6 +1571,10 @@ struct IO {
     bool WantCaptureMouse = false, WantCaptureKeyboard = false, WantTextInput = false;
     float DeltaTime = 1.0f / 60.0f, Framerate = 60.0f;
     float MouseWheelH = 0.0f;                 // horizontal wheel: OkayUI has none (always 0)
+    /// The longest gap between two clicks that still counts as a double click, in seconds. 0 or less (the default): the system's setting
+    /// (okay::platform::Backend::DoubleClickSeconds: Windows' Mouse settings, 0.5 s there by default), or 0.5 s with no backend. A host
+    /// or a test sets a positive value to choose its own. (It was a fixed 0.30 s: a slower double click on a Project panel folder did nothing.)
+    float MouseDoubleClickTime = 0.0f;
     float MouseDragThreshold = 6.0f, MouseDragMaxDistanceSqr[3] = {0, 0, 0};   // accepted; the drag threshold OkayUI uses is the argument of IsMouseDragging
     Vec2 DisplayFramebufferScale{1.0f, 1.0f};
     int ConfigFlags = 0, BackendFlags = 0;

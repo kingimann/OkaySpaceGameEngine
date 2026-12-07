@@ -480,15 +480,15 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 - `DisplayInfo` struct, line 290: ---- Displays -----------------------------------------------------------------
 - `InitFlags` struct, line 305: ---- The backend ---------------------------------------------------------------
 - `Backend` class, line 309
-- `CpuCount` function, line 451: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
-- `SystemRamMB` function, line 452
-- `TicksMs` function, line 457: ---- Free functions on the default backend ------------------------------------
-- `TicksMs32` function, line 459: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
-- `PerfCounter` function, line 460
-- `PerfFrequency` function, line 461
-- `DelayMs` function, line 462
-- `WakeMainLoop` function, line 465: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
-- `Log` function, line 467: Log one line through the default backend (stderr when there is none).
+- `CpuCount` function, line 455: Logical processors and physical memory (megabytes) of this machine; 0 when unknown. No backend needed.
+- `SystemRamMB` function, line 456
+- `TicksMs` function, line 461: ---- Free functions on the default backend ------------------------------------
+- `TicksMs32` function, line 463: Drop-in for SDL_GetTicks(): the same 32-bit millisecond count (wraps after 49 days).
+- `PerfCounter` function, line 464
+- `PerfFrequency` function, line 465
+- `DelayMs` function, line 466
+- `WakeMainLoop` function, line 469: WakeWait on the default backend (nothing when there is none). Safe from any thread: a background job calls it when its
+- `Log` function, line 471: Log one line through the default backend (stderr when there is none).
 
 ## `engine/include/okay/Platform/PlayFab/PlayFab.hpp`
 

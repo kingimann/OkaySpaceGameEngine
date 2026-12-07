@@ -473,6 +473,9 @@ Status: **Implemented**. For a loop whose body runs at least once, see [do-while
 - `for i in a..b statement` (round E6): `i` takes the whole numbers from `a` up to, not including, `b`, which is worked
   out once before the loop; `i` is read only in the body and has the ends' type (int for two literals). It compiles to
   the `for (init; condition; step)` loop with the end in a variable, and never steps past `b`.
+  In its head a `{` after `b` starts the body (design note 82), so `b` may be a constant of another module:
+  `for i in 0..fx.LINES {` (before 2026-12-06 that was read as a struct literal `fx.LINES { .. }`). A struct literal in
+  the head goes in parentheses: `for i in 0..(Span { n = 4 }).n {`; written without them it is OS1002, which says so.
 
 ```okayscript run
 for (int i = 0; i < 3; i++) {

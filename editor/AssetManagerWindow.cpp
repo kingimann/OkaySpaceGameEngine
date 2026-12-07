@@ -154,13 +154,9 @@ void DrawAssetManager(EditorState& ed) {
     ImGui::Separator();
 
     if (s_items.empty()) {
-        ImGui::Spacing();
-        ImGui::TextUnformatted("No downloaded assets yet.");
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("Get models, textures, sounds and scripts from the Marketplace in the OkaySpace launcher "
-                           "and they show up here, ready to import into this project.");
-        ImGui::TextWrapped("Folder: %s", AssetDownloadsDir().c_str());
-        ImGui::PopStyleColor();
+        const std::string hint = "Get models, textures, sounds and scripts from the Marketplace in the OkaySpace launcher "
+                                 "and they show up here, ready to import into this project.\nFolder: " + AssetDownloadsDir();
+        EmptyState("No downloaded assets yet", hint.c_str(), nullptr, EmptyState_Fill | EmptyState_Mark);
         ImGui::End();
         return;
     }
@@ -299,7 +295,7 @@ void DrawAssetManager(EditorState& ed) {
             ++i;
         }
     }
-    if (vis.empty()) ImGui::TextDisabled("Nothing matches.");
+    if (vis.empty()) EmptyState("Nothing matches", "Try another word, or pick All above.");
     ImGui::EndChild();
     ImGui::End();
 }

@@ -10,7 +10,19 @@
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
+#include "okay/Render/ModelImport.hpp"
+#include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Scene/SceneSerializer.hpp"
+#include <filesystem>
+#include <fstream>
+#include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Optimize/MipBudget.hpp"
+#include "okay/Render/SoftwareRenderer.hpp"
+#include "okay/Texture/Bc.hpp"
+#include "okay/Texture/Mip.hpp"
+#include "okay/Texture/Texture.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -120,7 +132,8 @@ int main() {
             samplers += u.type == UniformType::Sampler;
             if (u.type == UniformType::ShadowSampler) { ++shadowSamplers; CHECK(u.name == "s_shadowMap" || u.name == "s_localShadowMap"); }
         }
-        CHECK(samplers == 9);         // albedo, normal, metal-roughness, emissive, AO, gloss, light masks, environment, probes
+        CHECK(samplers == 11);        // albedo, normal, metal-roughness, emissive, AO, gloss, light masks, environment cube,
+                                      // data picture (split-sum table, light probes), two reflection probes' cubes
         CHECK(shadowSamplers == 2);   // the sun and local shadow atlases, read with the hardware depth compare
         CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
         CHECK(SceneVertexLayout().Stride() == 60);
@@ -298,6 +311,9 @@ int main() {
         if (Device* dev = r->GetDevice()) {
             CHECK(dev->GetCaps().backend == Backend::Noop);
             CHECK(dev->GetCaps().rendererName == "Noop");
+            // The draw counts below are the colour and shadow passes': TAA and SSR (on by default) add their own passes, so
+            // they are off here; the "screen effects" step turns them on and counts them.
+            if (SceneRenderer* s0 = r->Scene3D()) { s0->Screen().antiAliasing = AntiAliasing::Host; s0->Screen().ssr.on = false; s0->Screen().fog.on = false; }
             rhitest::BoxScene b;
             const float clear[4] = {0.1f, 0.2f, 0.3f, 1.0f};
             const std::uint32_t* px = r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
@@ -320,6 +336,96 @@ int main() {
             r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
             if (sc) CHECK(sc->LastStats().meshUploads == 0);
             CHECK(r->GpuFrames() == 2);
+
+            TEST_STEP("texture streaming (Noop): a far picture keeps its small levels, close up level 0; a DDS plan's chain");
+            if (sc) {
+                Image img(128, 128);
+                for (int y = 0; y < 128; ++y) for (int x = 0; x < 128; ++x) img.SetPixel(x, y, Color::FromBytes((std::uint8_t)x, (std::uint8_t)y, 90));
+                RegisterTexture("@okr_noop_stream", img);
+                Scene s{"stream"};
+                GameObject* q = s.CreateGameObject("Box");
+                auto* mr = q->AddComponent<MeshRenderer>();
+                mr->mesh = Mesh::Cube(1.0f);
+                mr->texture = "@okr_noop_stream";
+                s.Start(); s.Update(0.0f);
+                auto at = [&](float dist) {
+                    const Vec3 eye{0, 0, dist};
+                    const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                    r->RenderScene(s, vp, eye, 64, 64, clear);
+                };
+                at(80.0f);
+                const int farMip = sc->Textures().ResidentMip("@okr_noop_stream");
+                at(1.5f);
+                const int nearMip = sc->Textures().ResidentMip("@okr_noop_stream");
+                std::printf("  resident level far %d, near %d\n", farMip, nearMip);
+                CHECK(farMip >= 4 && nearMip == 0);
+                // The tiling counts: a picture repeated 8 times across the box needs finer levels at the same distance.
+                CHECK(sc->Textures().UvScale(&mr->mesh, 8.0f, 1.0f, false, 1.0f) > 7.9f);
+                // A DDS whose chain stops at 4 x 4 gets its last levels made (BC1, 16 x 16: 5 levels, 3 in the file).
+                tex::DdsImage d;
+                d.format = tex::DdsFormat::BC1; d.width = d.height = 16;
+                std::vector<std::uint8_t> px(16 * 16 * 4, 128);
+                const auto chain = tex::GenerateMipsRGBA8(px.data(), 16, 16);
+                for (int l = 0; l < 3; ++l) { int w = 0, h = 0; tex::MipSize(16, 16, l, &w, &h); d.mips.push_back(tex::EncodeBc(chain[(std::size_t)l].data(), w, h, tex::BcFormat::BC1)); }
+                TextureUpload up;
+                std::string why;
+                CHECK(PlanDdsUpload(d, dev->GetCaps(), 0, &up, &why));
+                CHECK(up.compressed && up.format == TextureFormat::BC1 && up.levels.size() == 5 && up.madeLevels == 2);
+                CHECK(CreateUploadTexture(*dev, up, SamplerDesc()).Valid());
+                // From level 2 (4 x 4) on: still compressed; from level 1 of a 12 x 12 picture (6 x 6): decoded to RGBA8.
+                CHECK(PlanDdsUpload(d, dev->GetCaps(), 2, &up, &why) && up.width == 4 && up.compressed && up.levels.size() == 3);
+                tex::DdsImage odd;
+                odd.format = tex::DdsFormat::BC1; odd.width = odd.height = 12;
+                for (int l = 0; l < 4; ++l) { int w = 0, h = 0; tex::MipSize(12, 12, l, &w, &h); odd.mips.push_back(tex::EncodeBc(px.data(), w, h, tex::BcFormat::BC1)); }
+                CHECK(PlanDdsUpload(odd, dev->GetCaps(), 1, &up, &why) && up.width == 6 && !up.compressed && up.format == TextureFormat::RGBA8);
+                CHECK(up.levels.size() == 3 && up.levels[0].size() == 6u * 6u * 4u);
+                r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);   // the box scene's frame again for the steps below
+            }
+
+            TEST_STEP("screen effects (Noop): the Halton jitter, TAA and SSR passes run and are counted");
+            if (sc) {
+                CHECK(std::fabs(Halton(1, 2) - 0.5f) < 1e-6f && std::fabs(Halton(2, 2) - 0.25f) < 1e-6f && std::fabs(Halton(3, 2) - 0.75f) < 1e-6f);
+                CHECK(std::fabs(Halton(4, 2) - 0.125f) < 1e-6f && std::fabs(Halton(5, 2) - 0.625f) < 1e-6f);
+                CHECK(std::fabs(Halton(1, 3) - 1.0f / 3.0f) < 1e-6f && std::fabs(Halton(2, 3) - 2.0f / 3.0f) < 1e-6f);
+                CHECK(std::fabs(Halton(3, 3) - 1.0f / 9.0f) < 1e-6f && std::fabs(Halton(4, 3) - 4.0f / 9.0f) < 1e-6f && std::fabs(Halton(5, 3) - 7.0f / 9.0f) < 1e-6f);
+                float jx = 0, jy = 0;
+                TaaJitter(0, 8, &jx, &jy);
+                CHECK(std::fabs(jx - 0.0f) < 1e-6f && std::fabs(jy + 1.0f / 6.0f) < 1e-6f);
+                TaaJitter(8, 8, &jx, &jy);   // the cycle starts again
+                CHECK(std::fabs(jx) < 1e-6f && std::fabs(jy + 1.0f / 6.0f) < 1e-6f);
+                float sx = 0, sy = 0;   // over a cycle the offsets average near the pixel's centre
+                for (int f = 0; f < 8; ++f) { TaaJitter((std::uint64_t)f, 8, &jx, &jy); sx += jx; sy += jy; CHECK(std::fabs(jx) <= 0.5f && std::fabs(jy) <= 0.5f); }
+                CHECK(std::fabs(sx / 8.0f) < 0.07f && std::fabs(sy / 8.0f) < 0.07f);
+                const Mat4 j = JitterMatrix(0.25f, -0.5f);
+                const Vec4 c = j * Vec4{1.0f, 2.0f, 3.0f, 2.0f};
+                CHECK(std::fabs(c.x - 1.5f) < 1e-6f && std::fabs(c.y - 1.0f) < 1e-6f && std::fabs(c.z - 3.0f) < 1e-6f && std::fabs(c.w - 2.0f) < 1e-6f);
+                AntiAliasing aa = AntiAliasing::Host;
+                CHECK(ParseAntiAliasing("TAA", aa) && aa == AntiAliasing::Temporal && ParseAntiAliasing("fxaa", aa) && aa == AntiAliasing::EdgeSmoothing);
+                CHECK(!ParseAntiAliasing("smaa", aa));
+                CHECK(ParseAntiAliasing("default", aa) && aa == AntiAliasing::Temporal && ParseAntiAliasing("host", aa) && aa == AntiAliasing::Host);
+                SceneRenderer::ScreenSettings keep = sc->Screen();
+                sc->Screen().antiAliasing = AntiAliasing::Temporal;
+                sc->Screen().ssr.on = true;
+                for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
+                CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 7);   // motion, surface, weight, two blurs, SSR, TAA
+                CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
+                // Volumetric fog: with the scene's fog on and compute on the device it replaces the analytic fog.
+                b.s.renderSettings.fog = true;
+                b.s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+                b.s.renderSettings.fogDensity = 0.05f;
+                sc->Screen().fog.on = true;
+                CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                std::printf("  volumetric fog on Noop: %d (compute %d)\n", (int)sc->LastStats().volumetricFog, (int)dev->GetComputeCaps().compute);
+                if (dev->GetComputeCaps().compute) CHECK(sc->LastStats().volumetricFog);
+                sc->Screen().fog.on = false;
+                CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                CHECK(!sc->LastStats().volumetricFog);
+                b.s.renderSettings.fog = false;
+                sc->Screen() = keep;
+                r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
+                CHECK(!sc->LastStats().taa && !sc->LastStats().ssr);
+            }
 
             TEST_STEP("casters smaller than a texel of a cascade are left out of it (SceneRenderer::SmallCasterTexels)");
             {
@@ -556,7 +662,7 @@ int main() {
 
             TEST_STEP("device calls: textures from levels (2D and cube), sizes checked");
             {
-                CHECK(FullMipCount(4, 4) == 3 && FullMipCount(5, 1) == 3 && FullMipCount(1, 1) == 1 && FullMipCount(0, 4) == 0);
+                CHECK(optimize::FullMipCount(4, 4) == 3 && optimize::FullMipCount(5, 1) == 3 && optimize::FullMipCount(1, 1) == 1);
                 CHECK(TextureLevelBytes(TextureFormat::RGBA8, 3, 2) == 24 && TextureLevelBytes(TextureFormat::RGBA16F, 3, 2) == 48);
                 CHECK(TextureLevelBytes(TextureFormat::Depth24, 4, 4) == 0 && TextureLevelBytes(TextureFormat::RGBA8, 0, 4) == 0);
                 const Caps& c = dev->GetCaps();
@@ -619,6 +725,32 @@ int main() {
         CHECK(okr_last_frame_draws(c) == 1);
         std::vector<std::uint8_t> pixels(32 * 32 * 4, 7);
         CHECK(okr_read_target(c, t, pixels.data()) == 1);   // Noop: the call works; the bytes say nothing
+        // Textures of any format through the C interface: sizes, what the device takes, a BC1 2D chain, an RGBA8 cube,
+        // refusals with the reason.
+        CHECK(okr_texture_level_bytes(OKR_FORMAT_RGBA8, 3, 2) == 24 && okr_texture_level_bytes(OKR_FORMAT_RGBA16F, 2, 2) == 32);
+        CHECK(okr_texture_level_bytes(OKR_FORMAT_BC1, 5, 5) == 32 && okr_texture_level_bytes(OKR_FORMAT_BC7, 4, 4) == 16);
+        CHECK(okr_texture_level_bytes(2, 4, 4) == 0 && okr_texture_level_bytes(OKR_FORMAT_BC3, 0, 4) == 0);   // a depth format, a bad size
+        CHECK(okr_format_usable(c, OKR_FORMAT_RGBA8, 0) == 1 && okr_format_usable(c, OKR_FORMAT_RGBA8, 1) == 1);
+        CHECK(okr_format_usable(c, 3, 0) == 0);
+        {
+            std::vector<std::uint8_t> b8(8, 0x55);
+            const okr_texture_level bc[3] = {{b8.data(), 8}, {b8.data(), 8}, {b8.data(), 8}};   // 4 x 4, 2 x 2, 1 x 1
+            okr_texture_desc td{4, 4, OKR_FORMAT_BC1, 0, 1, 1};
+            const okr_texture bt = okr_create_texture_levels(c, &td, bc, 3);
+            CHECK(bt.id != 0xffff);
+            okr_destroy_texture(c, bt);
+            CHECK(okr_create_texture_levels(c, &td, bc, 2).id == 0xffff && std::strlen(okr_last_error(c)) > 0);   // neither 1 level nor the chain
+            std::vector<std::uint8_t> px(2 * 2 * 4, 9);
+            std::vector<okr_texture_level> faces(6, okr_texture_level{px.data(), 16});
+            okr_texture_desc cd{2, 2, OKR_FORMAT_RGBA8, 1, 0, 1};
+            const okr_texture ct = okr_create_texture_levels(c, &cd, faces.data(), 1);
+            CHECK(ct.id != 0xffff);
+            okr_destroy_texture(c, ct);
+            cd.height = 1;
+            CHECK(okr_create_texture_levels(c, &cd, faces.data(), 1).id == 0xffff && std::string(okr_last_error(c)).find("square") != std::string::npos);
+            okr_texture_desc bad{4, 4, 2, 0, 1, 1};   // a depth format
+            CHECK(okr_create_texture_levels(c, &bad, bc, 1).id == 0xffff && std::string(okr_last_error(c)).find("format") != std::string::npos);
+        }
         okr_destroy_program(c, p);
         okr_destroy_target(c, t);
         okr_destroy_vertex_buffer(c, vb);
@@ -773,6 +905,103 @@ int main() {
         }
         std::printf("  sphere hits: flat normal off by %.5f, blended normal by %.5f (1 - cos, summed over 50)\n", faceErr, shadeErr);
         CHECK(shadeErr < faceErr * 0.5f);
+    }
+
+    TEST_STEP("volumetric fog: its 8 point / spot lights are ChooseLights' most important, and stay chosen as the camera moves");
+    {
+        // A sun first (the fog takes none: it has its own sun term), then 12 lamps in a row down -z, 2 m apart, the far ones
+        // first in the list; one spot light near the eye.
+        std::vector<LightSample> L;
+        LightSample sun; sun.type = 0; L.push_back(sun);
+        for (int k = 11; k >= 0; --k) {
+            LightSample p; p.type = 1; p.range = 4.0f; p.pos = Vec3{0.0f, 1.0f, -2.0f * (float)k}; L.push_back(p);
+        }
+        LightSample spot; spot.type = 2; spot.range = 6.0f; spot.pos = Vec3{0.5f, 1.0f, 0.5f}; spot.dir = Vec3{0, -1, 0}; L.push_back(spot);
+        const Vec3 eye{0.0f, 1.5f, 3.0f};
+        const Mat4 vp = Mat4::Perspective(60.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 1, -10}, Vec3{0, 1, 0});
+        std::vector<std::uint8_t> kept;
+        const std::vector<int> pick = VolumetricFog::ChooseLights(L, vp, eye, kept);
+        CHECK(pick.size() == VolumetricFog::kMaxLights);
+        bool noSun = true, spotIn = false;
+        float farthest = 0.0f;
+        for (int i : pick) {
+            noSun = noSun && L[(std::size_t)i].type != 0;
+            spotIn = spotIn || L[(std::size_t)i].type == 2;
+            farthest = std::max(farthest, -L[(std::size_t)i].pos.z);
+        }
+        CHECK(noSun && spotIn);
+        CHECK(farthest <= 2.0f * 6.0f + 0.01f);   // the nearest seven lamps and the spot; the far lamps listed first are left out
+        CHECK(L[(std::size_t)pick[0]].pos.z > -2.5f);   // the most important first: one of the nearest
+        // A small move toward the lamps: the same eight stay (last frame's choice carried in `kept`).
+        const Vec3 eye2{0.0f, 1.5f, 2.6f};
+        const Mat4 vp2 = Mat4::Perspective(60.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye2, Vec3{0, 1, -10}, Vec3{0, 1, 0});
+        std::vector<int> a = pick, b = VolumetricFog::ChooseLights(L, vp2, eye2, kept);
+        std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
+        CHECK(a == b);
+        // Fewer lamps than the cap: all of them, no sun.
+        std::vector<LightSample> few = {sun, L[1], L[2]};
+        std::vector<std::uint8_t> k2;
+        CHECK(VolumetricFog::ChooseLights(few, vp, eye, k2).size() == 2);
+    }
+
+    TEST_STEP("glTF import: roughness as it is, F0 4 % for non-metals; saved and loaded; older materials keep -1");
+    {
+        // Two triangles, one smooth metal (roughness 0) and one rough (roughness 1), in a glTF with its buffer inline.
+        const std::string gltf =
+            "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],"
+            "\"nodes\":[{\"mesh\":0,\"name\":\"Smooth\"},{\"mesh\":1,\"name\":\"Rough\"}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]},{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":1}]}],"
+            "\"materials\":[{\"pbrMetallicRoughness\":{\"metallicFactor\":1.0,\"roughnessFactor\":0.0}},"
+            "{\"pbrMetallicRoughness\":{\"metallicFactor\":0.0,\"roughnessFactor\":1.0}}],"
+            "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
+            "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+            "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]}";
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "okr_roughness_test";
+        std::filesystem::create_directories(dir);
+        const std::string file = (dir / "two.gltf").string();
+        { std::ofstream f(file, std::ios::binary); f << gltf; }
+        Scene s{"rough"};
+        bool ok = false;
+        ImportModelScene(s, file, &ok);
+        CHECK(ok);
+        float smooth = -2.0f, rough = -2.0f;
+        for (const auto& go : s.Objects())
+            if (auto* mr = go->GetComponent<MeshRenderer>()) {
+                if (mr->metallic > 0.5f) smooth = mr->roughness; else rough = mr->roughness;
+                // glTF's non-metals reflect 4 %: specular 0.5 (F0 = 0.08 x specular), and no extra reflectivity.
+                CHECK(mr->specular == 0.5f && mr->reflectivity == 0.0f);
+                CHECK(std::fabs(pbr::DielectricF0(mr->specular, mr->reflectivity) - 0.04f) < 1e-6f);
+            }
+        std::printf("  imported roughness: smooth metal %.3f, rough %.3f\n", smooth, rough);
+        CHECK(smooth == 0.0f && rough == 1.0f);
+        // Saved and loaded: the field comes back; an older material (-1) writes nothing and stays -1.
+        GameObject* old = s.CreateGameObject("Older");
+        old->AddComponent<MeshRenderer>()->shininess = 32.0f;
+        const std::string text = SceneSerializer::Serialize(s);
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        float bs = -2.0f, br = -2.0f, bo = -2.0f;
+        for (const auto& go : back.Objects())
+            if (auto* mr = go->GetComponent<MeshRenderer>()) {
+                if (go->name == "Older") bo = mr->roughness;
+                else if (mr->metallic > 0.5f) bs = mr->roughness; else br = mr->roughness;
+            }
+        CHECK(bs == 0.0f && br == 1.0f && bo == -1.0f);
+        CHECK(SceneSerializer::Serialize(back) == text);   // save, load, save: the same text
+        // A light-probe grid kept up to date on the GPU (LightProbeGrid::realtime): on by default and then not written (a
+        // scene saved before the setting existed reads as on); off is saved after its grid and read back.
+        LightProbeGrid& pg = s.renderSettings.probes;
+        pg.nx = pg.ny = pg.nz = 1; pg.sh.assign(12, 0.25f);
+        CHECK(pg.realtime);
+        Scene back2{"back2"}, back3{"back3"};
+        const std::string text2 = SceneSerializer::Serialize(s);
+        CHECK(text2.find("probegridgpu") == std::string::npos && SceneSerializer::Deserialize(back2, text2));
+        CHECK(back2.renderSettings.probes.Baked() && back2.renderSettings.probes.realtime);
+        pg.realtime = false;
+        const std::string text3 = SceneSerializer::Serialize(s);
+        CHECK(text3.find("probegridgpu 0") != std::string::npos && SceneSerializer::Deserialize(back3, text3));
+        CHECK(back3.renderSettings.probes.Baked() && !back3.renderSettings.probes.realtime);
+        std::filesystem::remove_all(dir);
     }
 
     TEST_MAIN_RESULT();

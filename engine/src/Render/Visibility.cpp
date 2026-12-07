@@ -52,7 +52,7 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = Mix(h, (std::uint64_t)mr.texFilter);
     h = MixF(h, mr.color.r); h = MixF(h, mr.color.g); h = MixF(h, mr.color.b); h = MixF(h, mr.color.a);
     h = MixF(h, mr.emissive.r); h = MixF(h, mr.emissive.g); h = MixF(h, mr.emissive.b);
-    h = MixF(h, mr.metallic); h = MixF(h, mr.specular); h = MixF(h, mr.shininess);
+    h = MixF(h, mr.metallic); h = MixF(h, mr.specular); h = MixF(h, mr.shininess); h = MixF(h, mr.roughness);
     h = MixF(h, mr.reflectivity); h = MixF(h, mr.tiling.x); h = MixF(h, mr.tiling.y);
     h = MixF(h, mr.texOffset.x); h = MixF(h, mr.texOffset.y);
     h = Mix(h, std::hash<std::string>{}(mr.texture));

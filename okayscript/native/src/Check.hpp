@@ -169,6 +169,11 @@ struct VarInfo {
     int depth = 0;                  // how many scopes deep it was declared (a view cannot be kept in a shallower one)
     std::vector<int> closureCaps;   // a borrowing lambda kept here: the variables it captures (a call may change them)
     bool refLocal = false;          // `ref var x = place` (round E6, X21): x is that place (lentFrom its variable)
+    // Design note 97: where in lentFrom a `ref` local's place is, step by step (".f" a field, "[k]" an array item at a
+    // constant index, "" one at an index not known while compiling, "@k" / "@" an item of a List at a constant / other
+    // index); a change to a part of lentFrom that does not overlap it leaves x usable. Set only when it is known.
+    std::vector<std::string> lentPath;
+    bool lentPathKnown = false;
     bool threadShared = false;      // design note 71: a name a lambda on other threads (thread.Gather ..) uses: read only
     bool ctorField = false;         // hidden: a constructor's field that cannot start as zeros holds a value (Stmt::fieldSetVar)
 };

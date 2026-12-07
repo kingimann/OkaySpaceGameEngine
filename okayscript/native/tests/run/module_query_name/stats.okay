@@ -1,0 +1,20 @@
+module stats
+
+// Functions whose names are also query steps (Total, Any, CountOf): called through the module's name they are these
+// functions, not a query over a value named `stats`.
+
+long calls = 0
+
+public function Count() -> long {
+    calls += 1
+    return calls
+}
+
+public function Total() -> long {
+    return calls * 10
+}
+
+public function Any() -> bool {
+    return calls > 0
+}
+

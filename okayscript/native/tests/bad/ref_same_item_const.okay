@@ -1,0 +1,23 @@
+module ref_same_item_const
+
+// Design note 97: the same-item check also runs when a function runs while compiling (a constant's value).
+
+struct Body {
+    public long v
+}
+function Apply(ref Body a, ref Body b) {
+    a.v -= 1
+    b.v += 1
+}
+function Make(long i, long j) -> long {
+    List<Body> xs = List<Body>()
+    xs.Push(Body { v = 1 })
+    xs.Push(Body { v = 2 })
+    Apply(ref xs.At(i as unsigned long), ref xs.At(j as unsigned long))
+    return xs[1].v
+}
+const long K = Make(0, 1)
+const long L = Make(1, 1)
+function main() {
+    print(K)
+}

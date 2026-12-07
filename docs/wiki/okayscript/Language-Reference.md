@@ -968,7 +968,9 @@ rook
 Round E6 (X21). `ref var x = place` (or `ref T x = place`, T the place's own type) names a place that exists: a
 variable, a field or item of one, a slice's item, or a call with a `ref` result (`items.At(i)`, `items[i]`,
 `map.At(key)`). Changing x changes the place. Like a `match` name, x points into its variable: after that variable is
-changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees memory that moved. x can change the
+changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees memory that moved. Only a change that
+can reach x's place counts: after `ref var b = w.bodies.At(0)`, changing `w.steps` or pushing to another List of `w`
+leaves b usable, while `w.bodies.Push(..)` or `w = ..` ends it. x can change the
 place when the place can be changed (`At`, or `[ ]` on a List the function may change); otherwise it is read only
 (OS2006). A new value or a field of a class object is OS2161.
 
@@ -987,6 +989,39 @@ print(a[1])
 ```output
 14
 20
+```
+
+Two `ref`s to different parts of one value can be given to one call: different fields, and two items of one List,
+which the call checks while the program runs (a panic when they are the same item).
+
+```okayscript run
+struct Body {
+    public float v
+}
+struct World {
+    public List<Body> bodies
+    public int steps
+}
+function Apply(ref Body a, ref Body b, float j) {
+    a.v -= j
+    b.v += j
+}
+World w = World { bodies = List<Body>(), steps = 0 }
+w.bodies.Push(Body { v = 1.0 })
+w.bodies.Push(Body { v = 2.0 })
+long i = 0
+long k = 1
+Apply(ref w.bodies[i as unsigned long], ref w.bodies[k as unsigned long], 0.5)
+ref var first = w.bodies.At(0)
+w.steps += 1
+first.v += 10.0
+print(w.bodies[0].v)
+print(w.bodies[1].v)
+```
+
+```output
+10.5
+2.5
 ```
 
 ## Modules and imports

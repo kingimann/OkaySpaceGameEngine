@@ -1,0 +1,20 @@
+module main
+import stats
+
+// Design note 97 (a report from the threads port): `return stats.Total()` was refused with "`stats` is a module, not a
+// value", because Total is also a query step (`xs.Total()`) and the query tried to read `stats` as its source.
+
+function Sum() -> long {
+    return stats.Total()
+}
+
+function main() {
+    print(stats.Count())
+    print(stats.Count())
+    print(Sum())
+    print(stats.Any())
+    List<long> xs = List<long>()
+    xs.Push(3)
+    xs.Push(4)
+    print(xs.Total())
+}

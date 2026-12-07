@@ -890,7 +890,11 @@ Fix: write `public function Price() -> int` in `shop.okay`.
 ### OS2048 and OS2049: ref at the call
 
 A `ref` parameter needs `ref` at the call (OS2048), and one call cannot lend the same value twice to be changed
-(OS2049).
+(OS2049). Different parts of one value are fine: different fields (`Basis(c.n, ref c.t1, ref c.t2)`, which also reads
+a third field), array items at different constant indexes, and two items of one List (`Apply(ref xs[i], ref xs[j])`,
+checked while the program runs: a panic when i == j). Still refused: the same field twice, the same index expression
+twice (`ref xs[i], ref xs[i]`), an item with its whole List (`Grow(ref xs[0], ref xs)`: Grow could move the items), two
+`ref m.At(k)` of a Map (At may grow it), and a `ref` local that may be the same item as another argument.
 
 ```okayscript error=OS2049
 module twiceLent
@@ -2143,6 +2147,7 @@ innermost first. Panics cannot be caught.
 | `stack overflow: the calls went too deep (does a function call itself without end?)` | a call needed more stack than was left, usually a function that calls itself without end (linux-x64 only; elsewhere the system ends the program, exit status 139 on Linux); see [Memory Management](Memory-Management#what-panics) | yes |
 | `a Channel needs room for at least 1 item` | `Channel` made with size 0 | yes |
 | `an Atomic load cannot take Order.Release or Order.AcqRel`, `an Atomic store cannot take Order.Acquire or Order.AcqRel` | a wrong memory order | yes |
+| `the same List item is given twice to one call that changes it with \`ref\`` | `F(ref xs[i], ref xs[j])` (or `At`, or a field of an item) with i == j; the checker allows two items of one List only with this check | yes |
 | `okay_x: \`p\` is a null pointer` (`... with a count above 0` for a slice) | C gave a function of an `export "C"` list a null pointer for a `ref` parameter, a `ref this` or a slice with items (round E8) | yes |
 | your own text | `panic("text")` | yes |
 

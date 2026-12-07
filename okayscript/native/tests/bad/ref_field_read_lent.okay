@@ -1,0 +1,24 @@
+module ref_field_read_lent
+
+// Design note 97: a field lent to be changed cannot also be read in the same call (another field can).
+
+struct Vec2 {
+    public float x
+    public float y
+}
+
+struct Contact {
+    public Vec2 n
+    public Vec2 t1
+    public Vec2 t2
+}
+
+function Basis(Vec2 n, ref Vec2 t1, ref Vec2 t2) {
+    t1.x = n.y
+    t2.y = n.x
+}
+
+function main() {
+    Contact c = Contact()
+    Basis(c.t1, ref c.t1, ref c.t2)
+}

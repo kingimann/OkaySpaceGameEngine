@@ -1,0 +1,104 @@
+module ref_parts
+
+// Design note 97: two `ref`s to different parts of one value in one call. Different fields of a struct never overlap,
+// so `Basis(c.n, ref c.t1, ref c.t2)` is allowed (reading a third field too); two items of one List are allowed, with
+// a check while the program runs that they are not the same item (panic/ref_same_item.okay); and a `ref` local into
+// one part stays usable across a change to another part.
+
+struct Vec2 {
+    public float x
+    public float y
+}
+
+struct Contact {
+    public Vec2 n
+    public Vec2 t1
+    public Vec2 t2
+}
+
+// t1 is n turned a quarter left, t2 a quarter right.
+function Basis(Vec2 n, ref Vec2 t1, ref Vec2 t2) {
+    t1.x = 0.0 - n.y
+    t1.y = n.x
+    t2.x = n.y
+    t2.y = 0.0 - n.x
+}
+
+struct Body {
+    public float v
+    public float w
+}
+
+// An impulse of j: a loses it, b gains it.
+function Apply(ref Body a, ref Body b, float j) {
+    a.v -= j
+    b.v += j
+}
+
+function Spin(ref float a, ref float b) {
+    a += 1.0
+    b += 2.0
+}
+
+struct World {
+    public List<Body> bodies
+    public List<Body> asleep
+    public int steps
+    public float[2] gravity
+}
+
+function Step(ref World w, long i, long j) {
+    // two items of one List, at indexes known only while running: checked to differ
+    Apply(ref w.bodies.At(i as unsigned long), ref w.bodies.At(j as unsigned long), 0.5)
+    // the `[ ]` spelling is the same call
+    Apply(ref w.bodies[j as unsigned long], ref w.bodies[i as unsigned long], 0.25)
+    // constant indexes that differ: no check needed
+    Apply(ref w.bodies.At(0), ref w.bodies.At(2), 1.0)
+    // fields of two items (the same item would be fine too: different fields)
+    Spin(ref w.bodies.At(i as unsigned long).w, ref w.bodies.At(i as unsigned long).v)
+    // items of two different Lists in one struct, and an item with another field of the struct
+    Apply(ref w.bodies.At(1), ref w.asleep.At(0), 2.0)
+    Spin(ref w.bodies.At(1).w, ref w.gravity[1])
+    w.steps += 1
+}
+
+function main() {
+    Contact c = Contact { n = Vec2 { x = 0.0, y = 1.0 }, t1 = Vec2 { x = 0.0, y = 0.0 }, t2 = Vec2 { x = 0.0, y = 0.0 } }
+    Basis(c.n, ref c.t1, ref c.t2)
+    print(c.t1.x)
+    print(c.t1.y)
+    print(c.t2.x)
+    print(c.t2.y)
+
+    World w = World { bodies = List<Body>(), asleep = List<Body>(), steps = 0, gravity = [0.0, -10.0] }
+    w.bodies.Push(Body { v = 1.0, w = 0.0 })
+    w.bodies.Push(Body { v = 2.0, w = 0.0 })
+    w.bodies.Push(Body { v = 3.0, w = 0.0 })
+    w.asleep.Push(Body { v = 10.0, w = 0.0 })
+    Step(ref w, 0, 1)
+    // bodies[0]: 1 - 0.5 + 0.25 - 1 = -0.25, w 1; bodies[1]: 2 + 0.5 - 0.25 - 2 = 0.25, w 1;
+    // bodies[2]: 3 + 1 = 4; asleep[0]: 12; gravity[1]: -8; bodies[0].v then + 2 (Spin's b) = 1.75
+    for (long k = 0; k < 3; k++) {
+        print(w.bodies[k as unsigned long].v)
+        print(w.bodies[k as unsigned long].w)
+    }
+    print(w.asleep[0].v)
+    print(w.gravity[1])
+    print(w.steps)
+
+    // a `ref` local into one List of w stays usable while another field of w changes
+    ref var first = w.bodies.At(0)
+    w.steps += 10
+    w.gravity[0] = 1.0
+    w.asleep.Push(Body { v = 0.0, w = 0.0 })
+    first.v = 100.0
+    print(w.bodies[0].v)
+    print(w.steps)
+
+    // a `ref` local into one field stays usable while a sibling field is lent to be changed
+    ref var t1 = c.t1
+    Spin(ref c.t2.x, ref c.n.y)
+    t1.x = 7.0
+    print(c.t1.x)
+    print(c.t2.x)
+}

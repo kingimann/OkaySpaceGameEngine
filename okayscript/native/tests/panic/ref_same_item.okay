@@ -1,0 +1,26 @@
+module ref_same_item
+
+// Design note 97: two items of one List lent with `ref` in one call are checked while the program runs; here the
+// indexes are equal, so the call panics before it starts (it would change one item through two names).
+
+struct Body {
+    public float v
+}
+
+function Apply(ref Body a, ref Body b) {
+    a.v -= 1.0
+    b.v += 1.0
+}
+
+function Pair(ref List<Body> into, long i, long j) {
+    Apply(ref into.At(i as unsigned long), ref into.At(j as unsigned long))
+    print(into[0].v)
+}
+
+function main() {
+    List<Body> bodies = List<Body>()
+    bodies.Push(Body { v = 1.0 })
+    bodies.Push(Body { v = 2.0 })
+    Pair(ref bodies, 0, 1)
+    Pair(ref bodies, 1, 1)
+}

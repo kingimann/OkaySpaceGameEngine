@@ -1,0 +1,1 @@
+bad/ref_field_read_lent.okay:23:11: error OS2049: `c` is lent to be changed in this call, so it cannot be used again in it

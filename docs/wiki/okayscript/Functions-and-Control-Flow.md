@@ -105,7 +105,9 @@ How a parameter receives its argument is written on the parameter, and for `ref`
 - Writing `ref` at the call is required for a `ref` parameter, and refused for others (OS2048).
 - A `ref` argument must have exactly the parameter's type (`ref int` does not take a `long`: OS2002).
 - One call cannot lend the same value to be changed twice (`Swap(ref a, ref a)` is OS2049). Different elements or
-  fields are fine (`Swap(ref c[0], ref c[3])`).
+  fields are fine (`Swap(ref c[0], ref c[3])`, `Basis(c.n, ref c.t1, ref c.t2)`), and so are two items of one List
+  (`Apply(ref xs[i], ref xs[j])`): the call checks while the program runs that i and j are not the same item, and
+  panics if they are.
 - Moves only matter for values that need cleanup (`string`, `List`, structs that hold them, ...); see
   [Memory Management](Memory-Management).
 

@@ -105,6 +105,15 @@ struct FormatMarks {
 // Read `text` (what follows the hole's ':') into `out`; "" or what is wrong with it.
 std::string ReadFormatMarks(const std::string& text, FormatMarks& out);
 
+// Design note 97: two places a call is given that may be the same item of a List (`F(ref xs.At(i), ref xs.At(j))`):
+// the call panics when they are (address of kids[a] - address of kids[b] == delta; kid 0 is the receiver).
+struct SameItemCheck {
+    int a = 0;
+    int b = 0;
+    long long delta = 0;
+};
+inline constexpr const char* kSameItemMessage = "the same List item is given twice to one call that changes it with `ref`";
+
 struct Expr {
     ExprKind kind = ExprKind::Int;
     int line = 0;
@@ -152,6 +161,7 @@ struct Expr {
     bool moveFrom = false;   // Name: the value moves out of this variable here (its cleanup will not run)
     bool dropAfter = false;  // a new value that needs cleanup, only lent: it is cleaned up when the statement ends
     bool refPlace = false;   // Call of a function with a `ref` result: the call names a place (it yields its address)
+    std::vector<SameItemCheck> sameItem;  // Call (filled by the checker, design note 97): run-time checks before the call
     bool defaultArg = false; // a call argument the call left out: a copy of the parameter's default value (section 29)
     bool fromIndex = false;  // Call: `x[i]` on a struct, turned into x.Get(i) (or x.At(i) where a place is changed)
     bool prechecked = false; // checked already (an operator's left side, looked at before it was turned into a call)

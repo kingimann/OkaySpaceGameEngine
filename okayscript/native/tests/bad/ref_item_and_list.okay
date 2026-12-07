@@ -1,0 +1,19 @@
+module ref_item_and_list
+
+// Design note 97: an item of a List and the List itself cannot be lent together: Grow could move the items, and `a`
+// would point at memory that was freed. (Before note 97 this was not refused.)
+
+struct Body {
+    public float v
+}
+
+function Grow(ref Body a, ref List<Body> all) {
+    all.Push(Body { v = 9.0 })
+    a.v = 5.0
+}
+
+function main() {
+    List<Body> bodies = List<Body>()
+    bodies.Push(Body { v = 1.0 })
+    Grow(ref bodies.At(0), ref bodies)
+}

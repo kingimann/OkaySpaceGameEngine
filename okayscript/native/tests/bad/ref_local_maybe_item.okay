@@ -1,0 +1,22 @@
+module ref_local_maybe_item
+
+// Design note 97: the run-time check compares two items given in the call itself; a `ref` local that may name the
+// same item as another argument is refused while compiling.
+
+struct Body {
+    public float v
+}
+
+function Apply(ref Body a, ref Body b) {
+    a.v -= 1.0
+    b.v += 1.0
+}
+
+function main() {
+    List<Body> bodies = List<Body>()
+    bodies.Push(Body { v = 1.0 })
+    bodies.Push(Body { v = 2.0 })
+    long i = 0
+    ref var p = bodies.At(i as unsigned long)
+    Apply(ref p, ref bodies.At(1))
+}

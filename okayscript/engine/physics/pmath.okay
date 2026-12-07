@@ -1,0 +1,247 @@
+module engine.physics.pmath
+import okay.math
+import engine.math.vec3 as v3
+
+// The small math kit of the physics core (engine/include/okay/Physics/Core/PMath.hpp, okay::phys: v3.Vec3, Q, M33, Xf and
+// Aabb) in OkayScript, for the physics port (docs/status/okayscript_migration.md, "Physics"; design note 90). The
+// three-float vector is engine.math.vec3's Vec3 (its +, -, * by a float, unary - and Dot/Cross are the same IEEE 754
+// single-precision operations in the same order as PMath's, so nothing is copied; rules 19c and 19d). Only what PMath
+// does differently is here: Normalize with a fallback and a 1e-20 floor, `a < b ? a : b` per component, the basis,
+// quaternions, the row-major 3x3 matrix, rigid transforms and the box as two corners. Every function does the same
+// float operations in the same order as the C++, so the results are bit for bit the same (the tests in
+// tests/okayscript_compare/interop/physics_*_compare.cpp check it). Not here: ToRotationVector (it calls atan2, which
+// okay.math rounds correctly where glibc's atan2f is sometimes 1 ulp off; it moves with the solver).
+//
+// Written from our own C++ (PMath.hpp), itself written from the textbook definitions (vector algebra, Hamilton's
+// quaternion product, q v q*, matrix products). No outside source. Our own code.
+
+
+public function V(float x, float y, float z) -> v3.Vec3 { return v3.Vec3(x, y, z) }
+public function Zero() -> v3.Vec3 { return v3.Vec3(0.0, 0.0, 0.0) }
+
+public function Dot(v3.Vec3 a, v3.Vec3 b) -> float { return v3.Dot(a, b) }
+public function Cross(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return v3.Cross(a, b) }
+public function LenSq(v3.Vec3 v) -> float { return v3.Dot(v, v) }
+public function Len(v3.Vec3 v) -> float { return math.Sqrt(LenSq(v)) }
+// component times component
+public function Mul(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return v3.Vec3(a.x * b.x, a.y * b.y, a.z * b.z) }
+// `a < b ? a : b` per component (v3.MinV and MaxV are exactly that)
+public function Min(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return v3.MinV(a, b) }
+public function Max(v3.Vec3 a, v3.Vec3 b) -> v3.Vec3 { return v3.MaxV(a, b) }
+public function Abs(v3.Vec3 a) -> v3.Vec3 { return v3.Vec3(math.Abs(a.x), math.Abs(a.y), math.Abs(a.z)) }
+// std::min / std::max on floats: (b < a) ? b : a and (a < b) ? b : a
+public function MinF(float a, float b) -> float { return if (b < a) b else a }
+public function MaxF(float a, float b) -> float { return if (a < b) b else a }
+// The exact same value (bits), as PMath's operator== (not engine.math.vec3's approximate Equals).
+public function Same(v3.Vec3 a, v3.Vec3 b) -> bool { return a.x == b.x && a.y == b.y && a.z == b.z }
+// v[k] and v[k] = s (k 0, 1 or 2)
+public function Get(v3.Vec3 v, int k) -> float {
+    if (k == 0) { return v.x }
+    if (k == 1) { return v.y }
+    return v.z
+}
+public function Set(ref v3.Vec3 v, int k, float s) {
+    if (k == 0) {
+        v.x = s
+    } else if (k == 1) {
+        v.y = s
+    } else {
+        v.z = s
+    }
+}
+
+// Unit vector along v, or `fallback` when v is (nearly) zero or not finite.
+public function NormalizeOr(v3.Vec3 v, v3.Vec3 fallback) -> v3.Vec3 {
+    float l = Len(v)
+    if (!(l > 0.00000000000000000001) || !math.IsFinite(l)) { return fallback }
+    return v * (1.0 / l)
+}
+public function Normalize(v3.Vec3 v) -> v3.Vec3 { return NormalizeOr(v, V(0.0, 1.0, 0.0)) }
+public function Finite(v3.Vec3 v) -> bool { return math.IsFinite(v.x) && math.IsFinite(v.y) && math.IsFinite(v.z) }
+// Two unit vectors that, with n, make a right-handed orthonormal basis (n, t1, t2).
+public function Basis(v3.Vec3 n, ref v3.Vec3 t1, ref v3.Vec3 t2) {
+    if (math.Abs(n.x) >= 0.57735) {
+        t1 = Normalize(V(n.y, -n.x, 0.0))
+    } else {
+        t1 = Normalize(V(0.0, n.z, -n.y))
+    }
+    t2 = Cross(n, t1)
+}
+
+// A rotation as a unit quaternion (x, y, z = vector part, w = scalar part).
+public struct Q {
+    public float x
+    public float y
+    public float z
+    public float w
+}
+public function QIdentity() -> Q { return Q { x = 0.0, y = 0.0, z = 0.0, w = 1.0 } }
+// Hamilton product: apply b first, then a
+public function QMul(Q a, Q b) -> Q {
+    return Q { x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+               y = a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+               z = a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+               w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z }
+}
+public function Conj(Q q) -> Q { return Q { x = -q.x, y = -q.y, z = -q.z, w = q.w } }
+public function NormalizeQ(Q q) -> Q {
+    float l = math.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if (!(l > 0.00000000000000000001) || !math.IsFinite(l)) { return QIdentity() }
+    float s = 1.0 / l
+    return Q { x = q.x * s, y = q.y * s, z = q.z * s, w = q.w * s }
+}
+// v rotated by the unit quaternion q (expanded form of q v q*)
+public function Rotate(Q q, v3.Vec3 v) -> v3.Vec3 {
+    v3.Vec3 u = V(q.x, q.y, q.z)
+    v3.Vec3 t = Cross(u, v) * 2.0
+    return v + t * q.w + Cross(u, t)
+}
+public function InvRotate(Q q, v3.Vec3 v) -> v3.Vec3 { return Rotate(Conj(q), v) }
+// q advanced by angular velocity w (rad/s) over dt, renormalised (first-order exponential map)
+public function Integrate(Q q, v3.Vec3 w, float dt) -> Q {
+    Q s = Q { x = w.x * 0.5 * dt, y = w.y * 0.5 * dt, z = w.z * 0.5 * dt, w = 0.0 }
+    Q d = QMul(s, q)
+    return NormalizeQ(Q { x = q.x + d.x, y = q.y + d.y, z = q.z + d.z, w = q.w + d.w })
+}
+
+// 3x3 matrix, row-major: m[r * 3 + c] (the layout of PMath's float m[3][3]).
+public struct M33 {
+    public float[9] m
+}
+public function M33Identity() -> M33 {
+    M33 r = M33Zero()
+    r.m[0] = 1.0
+    r.m[4] = 1.0
+    r.m[8] = 1.0
+    return r
+}
+public function M33Zero() -> M33 { return M33() }
+public function Diagonal(v3.Vec3 d) -> M33 {
+    M33 r = M33Zero()
+    r.m[0] = d.x
+    r.m[4] = d.y
+    r.m[8] = d.z
+    return r
+}
+public function FromQ(Q q) -> M33 {
+    float xx = q.x * q.x
+    float yy = q.y * q.y
+    float zz = q.z * q.z
+    float xy = q.x * q.y
+    float xz = q.x * q.z
+    float yz = q.y * q.z
+    float wx = q.w * q.x
+    float wy = q.w * q.y
+    float wz = q.w * q.z
+    M33 r = M33()
+    r.m[0] = 1.0 - 2.0 * (yy + zz)
+    r.m[1] = 2.0 * (xy - wz)
+    r.m[2] = 2.0 * (xz + wy)
+    r.m[3] = 2.0 * (xy + wz)
+    r.m[4] = 1.0 - 2.0 * (xx + zz)
+    r.m[5] = 2.0 * (yz - wx)
+    r.m[6] = 2.0 * (xz - wy)
+    r.m[7] = 2.0 * (yz + wx)
+    r.m[8] = 1.0 - 2.0 * (xx + yy)
+    return r
+}
+public function At(M33 a, int r, int c) -> float { return a.m[r * 3 + c] }
+public function MulV(M33 a, v3.Vec3 v) -> v3.Vec3 {
+    return V(a.m[0] * v.x + a.m[1] * v.y + a.m[2] * v.z,
+             a.m[3] * v.x + a.m[4] * v.y + a.m[5] * v.z,
+             a.m[6] * v.x + a.m[7] * v.y + a.m[8] * v.z)
+}
+public function MulM(M33 a, M33 b) -> M33 {
+    M33 r = M33()
+    for i in 0..3 {
+        for j in 0..3 {
+            r.m[i * 3 + j] = a.m[i * 3] * b.m[j] + a.m[i * 3 + 1] * b.m[3 + j] + a.m[i * 3 + 2] * b.m[6 + j]
+        }
+    }
+    return r
+}
+public function AddM(M33 a, M33 b) -> M33 {
+    M33 r = M33()
+    for i in 0..9 { r.m[i] = a.m[i] + b.m[i] }
+    return r
+}
+public function ScaleM(M33 a, float s) -> M33 {
+    M33 r = M33()
+    for i in 0..9 { r.m[i] = a.m[i] * s }
+    return r
+}
+public function Transposed(M33 a) -> M33 {
+    M33 r = M33()
+    for i in 0..3 {
+        for j in 0..3 { r.m[i * 3 + j] = a.m[j * 3 + i] }
+    }
+    return r
+}
+public function Col(M33 a, int c) -> v3.Vec3 { return V(a.m[c], a.m[3 + c], a.m[6 + c]) }
+public function Det(M33 a) -> float {
+    return a.m[0] * (a.m[4] * a.m[8] - a.m[5] * a.m[7]) - a.m[1] * (a.m[3] * a.m[8] - a.m[5] * a.m[6]) +
+           a.m[2] * (a.m[3] * a.m[7] - a.m[4] * a.m[6])
+}
+// The inverse by the adjugate; a singular matrix gives the zero matrix.
+public function Inverse(M33 a) -> M33 {
+    float d = Det(a)
+    if (!(math.Abs(d) > 1e-30)) { return M33Zero() }
+    float s = 1.0 / d
+    M33 r = M33()
+    r.m[0] = (a.m[4] * a.m[8] - a.m[5] * a.m[7]) * s
+    r.m[1] = (a.m[2] * a.m[7] - a.m[1] * a.m[8]) * s
+    r.m[2] = (a.m[1] * a.m[5] - a.m[2] * a.m[4]) * s
+    r.m[3] = (a.m[5] * a.m[6] - a.m[3] * a.m[8]) * s
+    r.m[4] = (a.m[0] * a.m[8] - a.m[2] * a.m[6]) * s
+    r.m[5] = (a.m[2] * a.m[3] - a.m[0] * a.m[5]) * s
+    r.m[6] = (a.m[3] * a.m[7] - a.m[4] * a.m[6]) * s
+    r.m[7] = (a.m[1] * a.m[6] - a.m[0] * a.m[7]) * s
+    r.m[8] = (a.m[0] * a.m[4] - a.m[1] * a.m[3]) * s
+    return r
+}
+// The matrix of the cross product: MulV(Skew(a), b) == Cross(a, b).
+public function Skew(v3.Vec3 a) -> M33 {
+    M33 r = M33Zero()
+    r.m[1] = -a.z
+    r.m[2] = a.y
+    r.m[3] = a.z
+    r.m[5] = -a.x
+    r.m[6] = -a.y
+    r.m[7] = a.x
+    return r
+}
+
+// A rigid transform: rotate, then translate.
+public struct Xf {
+    public v3.Vec3 p
+    public Q q
+}
+public function Apply(Xf x, v3.Vec3 v) -> v3.Vec3 { return Rotate(x.q, v) + x.p }
+public function ApplyInv(Xf x, v3.Vec3 v) -> v3.Vec3 { return InvRotate(x.q, v - x.p) }
+// apply b, then a
+public function Compose(Xf a, Xf b) -> Xf { return Xf { p = Apply(a, b.p), q = NormalizeQ(QMul(a.q, b.q)) } }
+
+// Axis-aligned box as its two corners.
+public struct Aabb {
+    public v3.Vec3 lo
+    public v3.Vec3 hi
+}
+public function Union(Aabb a, Aabb b) -> Aabb { return Aabb { lo = Min(a.lo, b.lo), hi = Max(a.hi, b.hi) } }
+public function Overlaps(Aabb a, Aabb b) -> bool {
+    return !(a.hi.x < b.lo.x || a.lo.x > b.hi.x || a.hi.y < b.lo.y || a.lo.y > b.hi.y || a.hi.z < b.lo.z ||
+             a.lo.z > b.hi.z)
+}
+public function Contains(Aabb a, Aabb b) -> bool {
+    return a.lo.x <= b.lo.x && a.lo.y <= b.lo.y && a.lo.z <= b.lo.z && a.hi.x >= b.hi.x && a.hi.y >= b.hi.y &&
+           a.hi.z >= b.hi.z
+}
+// Half the surface area (the cost of the surface area heuristic).
+public function HalfArea(Aabb a) -> float {
+    v3.Vec3 d = a.hi - a.lo
+    return d.x * d.y + d.y * d.z + d.z * d.x
+}
+public function Grown(Aabb a, float r) -> Aabb {
+    v3.Vec3 g = V(r, r, r)
+    return Aabb { lo = a.lo - g, hi = a.hi + g }
+}
+public function Center(Aabb a) -> v3.Vec3 { return (a.lo + a.hi) * 0.5 }

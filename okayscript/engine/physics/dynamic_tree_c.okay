@@ -1,0 +1,134 @@
+module dynamic_tree_c
+import okay.mem
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+import engine.physics.dynamic_tree as dt
+
+// The C interface of dynamic_tree.okay (round E8: an `export "C"` list), in its own file as the other ports' `*_c.okay`.
+// A tree is a handle (0 is none); okay::phys::Aabb is two V3 (24 bytes), laid out as pm.Aabb.
+//   uint64_t okay_phys_tree_create(float margin, float displacementScale)
+//   void     okay_phys_tree_destroy(uint64_t h)                                   (0 does nothing)
+//   int32_t  okay_phys_tree_add(uint64_t h, Aabb tight, uint64_t user)           DynamicTree::Create: the proxy id
+//   void     okay_phys_tree_remove(uint64_t h, int32_t proxy)                    DynamicTree::Destroy
+//   bool     okay_phys_tree_move(uint64_t h, int32_t proxy, Aabb tight, V3 displacement)
+//   void     okay_phys_tree_fat(uint64_t h, int32_t proxy, Aabb* out)
+//   uint64_t okay_phys_tree_user(uint64_t h, int32_t proxy)
+//   int32_t  okay_phys_tree_leaf_count / node_count / root / height (uint64_t h)
+//   float    okay_phys_tree_area_ratio(uint64_t h)
+//   bool     okay_phys_tree_validate(uint64_t h)
+//   void     okay_phys_tree_query(uint64_t h, Aabb box, bool (*visit)(void* ctx, int32_t proxy), void* ctx)
+//   void     okay_phys_tree_ray_cast(uint64_t h, V3 o, V3 d, float maxT, V3 grow,
+//                                    float (*hit)(void* ctx, int32_t proxy, float maxT), void* ctx)
+// Our own code.
+
+function Create(float margin, float displacementScale) -> unsigned long {
+    unsafe {
+        ptr<dt.Tree> h = mem.Alloc(SizeOf<dt.Tree>()) as ptr<dt.Tree>
+        *h = dt.New()
+        (*h).margin = margin
+        (*h).displacementScale = displacementScale
+        return h as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        dt.Tree t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<dt.Tree>())
+    }
+}
+function Add(unsigned long h, pm.Aabb tight, unsigned long user) -> int {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        return dt.Create(ref *p, tight, user)
+    }
+}
+function Remove(unsigned long h, int proxy) {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        dt.Destroy(ref *p, proxy)
+    }
+}
+function Move(unsigned long h, int proxy, pm.Aabb tight, v3.Vec3 displacement) -> bool {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        return dt.Move(ref *p, proxy, tight, displacement)
+    }
+}
+function Fat(unsigned long h, int proxy, ref pm.Aabb out) {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        out = dt.FatAabb(*p, proxy)
+    }
+}
+function User(unsigned long h, int proxy) -> unsigned long {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        return dt.User(*p, proxy)
+    }
+}
+function LeafCount(unsigned long h) -> int {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        return (*p).leaves
+    }
+}
+function NodeCount(unsigned long h) -> int {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        return dt.NodeCount(*p)
+    }
+}
+function Root(unsigned long h) -> int {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        return (*p).root
+    }
+}
+function Height(unsigned long h) -> int {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        return dt.Height(*p)
+    }
+}
+function AreaRatio(unsigned long h) -> float {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        return dt.AreaRatio(*p)
+    }
+}
+function Validate(unsigned long h) -> bool {
+    unsafe {
+        ptr<dt.Tree> p = h as ptr<dt.Tree>
+        return dt.Validate(*p)
+    }
+}
+unsafe function Query(unsigned long h, pm.Aabb box, extern "C" (ptr<unsigned char>, int) => bool visit,
+                      ptr<unsigned char> ctx) {
+    ptr<dt.Tree> p = h as ptr<dt.Tree>
+    dt.Query(ref *p, box, visit, ctx)
+}
+unsafe function RayCast(unsigned long h, v3.Vec3 o, v3.Vec3 d, float maxT, v3.Vec3 grow,
+                        extern "C" (ptr<unsigned char>, int, float) => float hit, ptr<unsigned char> ctx) {
+    ptr<dt.Tree> p = h as ptr<dt.Tree>
+    dt.RayCast(ref *p, o, d, maxT, grow, hit, ctx)
+}
+
+export "C" "okay_phys_tree_" {
+    create = Create
+    destroy = Destroy
+    add = Add
+    remove = Remove
+    move = Move
+    fat = Fat
+    user = User
+    leaf_count = LeafCount
+    node_count = NodeCount
+    root = Root
+    height = Height
+    area_ratio = AreaRatio
+    validate = Validate
+    query = Query
+    ray_cast = RayCast
+}

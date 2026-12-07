@@ -10,8 +10,8 @@ import engine.math.vec3 as v3
 // quaternions, the row-major 3x3 matrix, rigid transforms and the box as two corners. Every function does the same
 // float operations in the same order as the C++, so the results are bit for bit the same (the tests in
 // tests/okayscript_compare/interop/physics_*_compare.cpp check it). ToRotationVector (added with the solver, design note
-// 95) calls okay.math's Atan2, which rounds once from double where glibc's atan2f may be one unit off; the world test
-// computes the C++'s the same way (physics_world_compare.cpp).
+// 95.2) calls okay.math's Atan2 (a series in double, then rounded), which can round differently from glibc's atan2f;
+// the world test gives the C++ okay.math's own (physics_world_compare.cpp).
 //
 // Written from our own C++ (PMath.hpp), itself written from the textbook definitions (vector algebra, Hamilton's
 // quaternion product, q v q*, matrix products). No outside source. Our own code.

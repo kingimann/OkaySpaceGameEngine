@@ -598,7 +598,7 @@ void DrawSettings(EditorAgent& a) {
             ImGui::TextWrapped("%s", "Paste a key and save it: it is kept for this computer's user only, protected by the operating system "
                                      "(Windows: DPAPI), never written into a project or a log. Or set OKAY_AI_API_KEY (or ANTHROPIC_API_KEY) "
                                      "before starting the editor.");
-            ImGui::SetNextItemWidth(-90.0f);
+            ImGui::SetNextItemWidth(oked::UiEdgeLess(90.0f));
             ImGui::InputTextWithHint("##agentkey", "sk-ant-...", v.keyBuf, sizeof v.keyBuf, ImGuiInputTextFlags_Password);
             ImGui::SameLine();
             if (ImGui::Button("Save key") && v.keyBuf[0]) {

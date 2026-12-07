@@ -137,6 +137,8 @@ release job or the installer build for this change.
 | osone6 | OkayScript: spawners, logic switches and Actions lists through `Okay.Spawners` and `Okay.Logic`; the old names (`spawner_start`, `logic_press`, `run_action` ...) still work | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-6`; tested headless (`script_vm_aliases`, `vs_registry_effect`), the editor steps are unverified |
 | osone7 | OkayScript: inventory leftovers, the selected hotbar item and the grid inventory through `Okay.Inventory`; the old names (`inv_add`, `inv_selected`, `grid_add` ...) still work | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-7`; tested headless (`script_vm_aliases`, `inventory_script`), the editor steps are unverified |
 | osone8 | OkayScript: walking agents, grid paths, grid costs and blocked cells through `Okay.Navigation`; the old names (`nav_move_to`, `grid_block` ...) still take a name first and answer 1 / 0 | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-8`; tested headless (`script_vm_aliases`), the editor steps are unverified |
+| osone9 | OkayScript: inventory slots, giving items, equipment and dropping through `Okay.Inventory`; the old names (`inv_has`, `inv_slot`, `equip`, `drop_item` ...) still answer 1 / 0 as before | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-9`; tested headless (`script_vm_aliases`, `inventory_script`), the editor steps are unverified |
+| osone10 | OkayScript: item info, crafting, pickups, loot and behavior trees through `Okay.Inventory` and the new `Okay.Behavior`; the old names (`item_def`, `craft`, `loot_roll`, `bt_set`, `bt_run` ...) still answer as before | A script on an object, in `Tools\OkayEngine.exe`; the shipped `examples\behavior_trees\GuardBrain.okaybt` | New on `claude2/okayscript-one-front-10`; tested headless (`script_vm_aliases`, `inventory_script`, `behavior_tree`), the editor steps are unverified |
 | osport-gameplay | The inventory rules and combat maths in OkayScript, beside the C++ (the engine still uses the C++); a comparison program runs both on the same inputs | Not in a release: GitHub's `okaycodegen-run` Windows job builds and runs `inventory_compare.exe` and `combat_compare.exe`; by hand from the source with MinGW (steps below); in the game, inventory and combat behave as before | New on `claude2/okayscript-port-gameplay`, not merged or released; compared on Linux and through the Windows stand-ins, real Windows unverified |
 | osstream | The engine's world streaming grid, LOD level choice and texture mip budget written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_stream\stream_demo.okay` | New on `claude2/okayscript-port-stream`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
@@ -3369,6 +3371,79 @@ Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene with a floor (a lar
 Verified here: the headless test `script_vm_aliases` (suite "navigation names": the old names with and without a
 leading name, their 1 / 0 answers, and the new names side by side). Not verified: the editor steps above (no editor
 window is opened in these sessions), in particular whether the capsule walks without a baked navmesh.
+
+## osone9. OkayScript: inventory slots and equipment through Okay.Inventory
+
+What changed: eleven more inventory functions are shared engine API entries, so OkayScript and the visual-script
+nodes use the same code: `Okay.Inventory.has`, `slot`, `set_slot`, `capacity`, `select_slot`, `move_stack`, `give`,
+`equip`, `unequip`, `equipped` and `drop`. The old OkayScript names (`inv_has`, `inv_remove`, `inv_count`,
+`inv_clear`, `inv_slot`, `inv_set_slot`, `inv_capacity`, `inv_select`, `inv_move`, `inv_transfer`, `equip`,
+`unequip`, `equipped`, `drop_item`) run the same code, take the same arguments and still answer 1 or 0 for yes / no.
+New: a missing Inventory, Equipment or Inventory UI, or an unknown equipment slot name, now writes one warning to the
+Console (the answer stays what it was).
+
+Where: the editor, `Tools\OkayEngine.exe`. Open any 3D scene with a floor.
+
+1. **GameObject > 3D Object > Capsule**, name it `Hero`. **Add Component > Inventory**, **Add Component > Inventory
+   UI** and **Add Component > Equipment**.
+2. Make a cube named `Chest` with **Add Component > Inventory**.
+3. On `Hero`, **Add Component > Script**, choose OkayScript, and type:
+   ```
+   function on_start() {
+     inv_add("stone", 5);
+     print(inv_has("stone", 5));
+     print(Okay.Inventory.has("stone", 6));
+     print(inv_transfer("Chest", "stone", 2));
+     print(Okay.Inventory.slot(0));
+     print(Okay.Inventory.drop("stone", 1));
+   }
+   ```
+   Press **Play**. The Console should show `1`, `false` (or `0`), `2` (two stones moved to the chest), the first slot
+   as `["stone", 2]`, and `1`; one stone lies on the ground in front of the capsule.
+4. Add `print(equip("Head", "stone"));` and press **Play** again. It prints `0` (a stone does not fit the Head slot).
+   Change it to `equip("Hat", "stone")`: it prints `0` and the Console warns that there is no equipment slot called
+   'Hat'.
+
+Verified here: the headless tests `script_vm_aliases` (suite "inventory slots and equipment": old and new names side
+by side) and `inventory_script` (every old name with its exact answers). Not verified: the editor steps above (no
+editor window is opened in these sessions), and exactly how the Console prints a list and a yes.
+
+## osone10. OkayScript: item info, crafting, loot and behavior trees through Okay.Inventory and Okay.Behavior
+
+**What it is.** Seven more functions are shared engine API entries, so OkayScript and the visual-script nodes use the
+same code: `Okay.Inventory.item_info`, `spawn_pickup` and `roll_loot`, and a new area `Okay.Behavior` with
+`set_value`, `value`, `run` and `stop` (the Behavior Tree Runner and its blackboard). The old OkayScript names
+`item_def`, `craft`, `can_craft`, `spawn_pickup`, `loot_roll`, `bt_set`, `bt_get`, `bt_run` and `bt_stop` run the same
+code, take the same arguments and still answer 1 or 0 for yes / no. New: a missing Crafting or Behavior Tree Runner,
+or a tree file that does not load, writes one warning to the Console (the answer stays 0).
+
+**Steps.** In the editor, `Tools\OkayEngine.exe`, open any 3D scene with a floor.
+1. **GameObject > 3D Object > Capsule**, name it `Hero`. **Add Component > Inventory** and **Add Component >
+   Behavior Tree Runner**.
+2. Copy `examples\behavior_trees\GuardBrain.okaybt` from the release folder into the project's `Assets` folder.
+3. On `Hero`, **Add Component > Script**, choose OkayScript, and type:
+   ```
+   function on_start() {
+     print(bt_set("hp", 7));
+     print(bt_get("hp"));
+     print(Okay.Behavior.value("hp"));
+     print(spawn_pickup("stone", 2, 2, 0, 0));
+     print(craft("plank"));
+     print(bt_run("Assets/GuardBrain.okaybt"));
+     print(Okay.Behavior.stop());
+   }
+   ```
+   Press **Play**.
+
+**What you should see.** The Console shows `1`, `7`, `7`, the name of a new pickup object (a stack of two stones
+lies on the floor two units to the side), then `0` and one warning that `Hero` has no Crafting, then `1` (the tree
+started) and `true` or `1` (it stopped). Add **Add Component > Crafting** with a recipe for `plank` and enough of its
+parts in the Inventory, and `craft("plank")` prints `1`.
+
+**Status.** Verified here: the headless tests `script_vm_aliases` (suites "item info, crafting, pickups and loot" and
+"behavior tree names": old and new names side by side), `inventory_script` and `behavior_tree` (every old name with its
+exact answers). Not verified: the editor steps above (no editor window is opened in these sessions), the exact
+warning text, how the Console prints a yes, and how a pickup of an item the project's item list does not define looks.
 
 ## osport-gameplay. Inventory and combat in OkayScript, compared with the C++ (branch `claude2/okayscript-port-gameplay`)
 

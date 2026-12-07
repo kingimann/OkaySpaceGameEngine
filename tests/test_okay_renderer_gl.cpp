@@ -2290,6 +2290,7 @@ int main() {
         const bool fixedOk = fixedR.Init();
         SceneRenderer::ClusteredLighting() = true;
         CHECK(fixedOk);
+        if (clusteredR) fixedR.Screen() = clusteredR->Screen();   // the same screen effects (anti-aliasing, SSR, AO, fog)
         const bool canCluster = r->GetDevice()->GetComputeCaps().compute;
         auto draw = [&](SceneRenderer& sr, Scene& s, std::vector<std::uint8_t>& px, double& ms) {
             px.assign((std::size_t)CW * CH * 4, 0);

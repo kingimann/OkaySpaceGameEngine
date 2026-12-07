@@ -11,8 +11,8 @@
 // this pass keeps a history of its results (histIn, written to histOut: the buffers swap every frame). A pixel's surface
 // point (its distance along its view ray) is moved into last frame's picture with last frame's view-projection; the record
 // there is taken when it was a surface and its distance from last frame's eye matches (else the point was hidden then: a
-// disocclusion, no history). The history is clamped to the box of this frame's values in the 3 x 3 pixels around (so a
-// shadow that moved away does not linger) and blended in (u_rtHist.x of it kept). The spatial filter is then only 3 x 3.
+// disocclusion, no history). The history is clamped to this frame's values in the 3 x 3 pixels around (their mean plus
+// or minus three times their spread, so a shadow that moved away does not linger) and blended in (u_rtHist.x of it kept). The spatial filter is then only 3 x 3.
 // GI's records are temporal already (the probes' hysteresis, ddgi.okayshader). Reflections (MODE 1's alpha: + or -
 // (1 + roughness), + where the ray hit) are smoothed over a window that grows with the roughness, as a cone of rays would
 // spread them, before the same history; record 1 is then (the mean colour of the hits, the share that hit). Texel rows match lit's pixel rows on every
@@ -47,10 +47,11 @@ compute(8, 8) {
         vec3 rsum = vec3(0.0);
         float rhit = 0.0;
         float rall = 0.0;
-        vec4 smin = vec4(1000.0);
-        vec4 smax = vec4(-1000.0);
-        vec4 lmin = vec4(1000.0);
-        vec4 lmax = vec4(-1000.0);
+        vec4 sm1 = vec4(0.0);   // the 3 x 3 neighbourhood's sums and sums of squares: its mean and spread
+        vec4 sm2 = vec4(0.0);
+        vec4 lm1 = vec4(0.0);
+        vec4 lm2 = vec4(0.0);
+        float mn = 0.0;
         vec3 rmin = vec3(1000.0);
         vec3 rmax = vec3(-1000.0);
         if (c.w > 0.5) {
@@ -67,11 +68,12 @@ compute(8, 8) {
                         sum += vec4(s.xy, 0.0, 0.0) * w;
                         lsum += sl * w;
                         wsum += w;
-                        if (abs(off.x) < 1.5 && abs(off.y) < 1.5 && dz < 1.0) {   // the 3 x 3 box for the history's clamp
-                            smin = min(smin, s);
-                            smax = max(smax, s);
-                            lmin = min(lmin, sl);
-                            lmax = max(lmax, sl);
+                        if (abs(off.x) < 1.5 && abs(off.y) < 1.5 && dz < 1.0) {   // the 3 x 3 for the history's clamp
+                            sm1 += s;
+                            sm2 += s * s;
+                            lm1 += sl;
+                            lm2 += sl * sl;
+                            mn += 1.0;
                         }
                         vec4 sr = sampleLevel(rtReflect, uv + off * px, 0.0);
                         if (abs(sr.w) > 0.5) {
@@ -120,9 +122,16 @@ compute(8, 8) {
                     float want = length(wp - u_rtHist.xyz);
                     if (h0.w > 0.5 && abs(h0.z - want) < want * 0.03 + 0.05) {
                         float k = u_rtHist.w;
-                        vec4 hs = clamp(h0, smin - 0.05, smax + 0.05);
+                        // The history clamped to this frame's neighbourhood: its mean plus or minus three times its spread
+                        // (variance clipping; a box of one-ray samples would pull a rare dark sample's history up), so
+                        // what changed (a shadow that moved away: every sample lit, no spread) is taken at once.
+                        vec4 smu = sm1 / max(mn, 1.0);
+                        vec4 ssd = sqrt(max(sm2 / max(mn, 1.0) - smu * smu, vec4(0.0)));
+                        vec4 lmu = lm1 / max(mn, 1.0);
+                        vec4 lsd = sqrt(max(lm2 / max(mn, 1.0) - lmu * lmu, vec4(0.0)));
+                        vec4 hs = clamp(h0, smu - ssd * 3.0 - 0.05, smu + ssd * 3.0 + 0.05);
                         outS.xy = mix(outS.xy, hs.xy, k);
-                        vec4 hl = clamp(histIn[hrec + 2.0], lmin - 0.05, lmax + 0.05);
+                        vec4 hl = clamp(histIn[hrec + 2.0], lmu - lsd * 3.0 - 0.05, lmu + lsd * 3.0 + 0.05);
                         outL = mix(outL, hl, k);
                         vec4 hr = histIn[hrec + 1.0];
                         if (outR.w > 0.0 && hr.w > 0.0) {

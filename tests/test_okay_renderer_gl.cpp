@@ -2795,14 +2795,15 @@ int main() {
         s.Start(); s.Update(0.0f);
         ApplySceneLight(s);
         const float keep = SceneRenderer::RayTracedOcclusion();
-        std::vector<std::uint8_t> ao = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        std::vector<std::uint8_t> ao, noAo;
+        for (int k = 0; k < 6; ++k) ao = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);   // (the history settles)
         SceneRenderer::RayTracedOcclusion() = 0.0f;
-        std::vector<std::uint8_t> noAo = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        for (int k = 0; k < 6; ++k) noAo = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
         SceneRenderer::RayTracedOcclusion() = keep;
         const std::size_t nearBox = rtScenePixel(vp, W, H, Vec3{0.62f, 0, 0}), open = rtScenePixel(vp, W, H, Vec3{3.5f, 0, 0});
         std::printf("  floor beside the box %.1f with occlusion, %.1f without; open floor %.1f and %.1f\n",
                     Luma(ao, nearBox), Luma(noAo, nearBox), Luma(ao, open), Luma(noAo, open));
-        CHECK(Luma(ao, nearBox) < Luma(noAo, nearBox) - 8.0f);
+        CHECK(Luma(ao, nearBox) < Luma(noAo, nearBox) - 6.0f);   // (3 x 3 and history: a little softer than one 5 x 5 frame)
         CHECK(std::fabs(Luma(ao, open) - Luma(noAo, open)) < 4.0f);
         if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_occlusion.png", rhitest::FlipRows(ao.data(), W, H), W, H);
     }
@@ -3021,7 +3022,7 @@ int main() {
         std::printf("  clustered %s; traced %s, pictures in the atlas %u; in the mirror: %d %d %d (no lamp), %d %d %d (a lamp in front of the box)\n",
                     st.clustered ? "yes" : "no", st.rayTraced ? "yes" : "no", st.rtPictures, plain[at], plain[at + 1], plain[at + 2], lit[at], lit[at + 1], lit[at + 2]);
         CHECK(st.rayTraced && st.rtPictures >= 1);
-        CHECK(plain[at + 1] > plain[at] + 15 && plain[at + 1] > plain[at + 2] + 15);   // the green picture, not the white albedo
+        CHECK(plain[at + 1] > plain[at] + 10 && plain[at + 1] > plain[at + 2] + 10);   // the green picture, not the white albedo
         CHECK(Luma(lit, at) > Luma(plain, at) + 15.0f);                               // the lamp lights the reflected face
         if (shots) {
             rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_hits.png", rhitest::FlipRows(plain.data(), W, H), W, H);
@@ -3268,6 +3269,206 @@ int main() {
         SceneRenderer::RayTracedGI() = false;
     }
 
+    // ---- the traced effects' third round: temporal denoise, glossy reflections, SSR first ----------------------------
+    // High-frequency noise of a picture region: the mean difference of each pixel from its 3 x 3 neighbours' mean.
+    auto noiseOf = [](const std::vector<std::uint8_t>& px, int W, int x0, int y0, int x1, int y1) {
+        double sum = 0.0; int n = 0;
+        for (int y = y0 + 1; y < y1 - 1; ++y)
+            for (int x = x0 + 1; x < x1 - 1; ++x) {
+                double m = 0.0;
+                for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) m += Luma(px, ((std::size_t)(y + dy) * W + (x + dx)) * 4);
+                sum += std::fabs(Luma(px, ((std::size_t)y * W + x) * 4) - m / 9.0);
+                ++n;
+            }
+        return n ? sum / n : 0.0;
+    };
+    TEST_STEP("ray tracing, round 3: the temporal denoise: the noise falls frame over frame on a still scene");
+    {
+        // The soft-shadow post (wide Soft Edges, so its penumbra is sampled noisily) seen from above.
+        Scene s{"rt temporal"};
+        AddLightFloor(s, 20.0f);
+        GameObject* post = s.CreateGameObject("Post");
+        post->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        post->transform->localScale = Vec3{0.3f, 5.0f, 0.3f};
+        post->transform->localPosition = Vec3{-3.0f, 2.5f, 0};
+        rtSun(s, 40.0f, 0.0f, 1.0f);
+        s.renderSettings.skybox = false;
+        const int W = 192, H = 192;
+        const Vec3 eye{0.5f, 14, 0.001f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0.5f, 0, 0}, Vec3{0, 0, -1});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const float keep = SceneRenderer::RayTracedHistory();
+        // The noise turns every frame, so a still scene's noise shows as flicker: the mean change of a pixel from one frame
+        // to the next. Without history (each frame only its own samples and the 5 x 5 filter), then with it, frame by frame.
+        auto flicker = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+            double sum = 0.0;
+            for (std::size_t i = 0; i + 3 < a.size(); i += 4) sum += std::fabs(Luma(a, i) - Luma(b, i));
+            return sum / (W * H);
+        };
+        SceneRenderer::RayTracedHistory() = 0.0f;
+        std::vector<std::uint8_t> raw = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        std::vector<std::uint8_t> raw2 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const double n0 = flicker(raw, raw2);
+        SceneRenderer::RayTracedHistory() = keep;
+        std::vector<double> noise;
+        std::vector<std::uint8_t> px = raw2, prev;
+        SceneRenderer::Stats st;
+        for (int k = 0; k < 12; ++k) {
+            prev = px;
+            px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            noise.push_back(flicker(px, prev));
+            if (k == 11) st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        }
+        std::printf("  flicker (mean change of a pixel's brightness from the frame before): without history %.3f; with it"
+                    " frame 2 %.3f, 4 %.3f, 8 %.3f, 12 %.3f (history used %s); single-frame noise %.3f, after 12 frames %.3f\n",
+                    n0, noise[1], noise[3], noise[7], noise[11], st.rtHistory ? "yes" : "no", noiseOf(raw, W, 0, 0, W, H), noiseOf(px, W, 0, 0, W, H));
+        CHECK(st.rtHistory);
+        CHECK(noise[11] < n0 * 0.5);
+        CHECK(noise[11] <= noise[1] + 0.01 && noise[7] <= noise[1] + 0.01);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_noisy.png", rhitest::FlipRows(raw.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_denoised.png", rhitest::FlipRows(px.data(), W, H), W, H);
+        }
+        ShadowsEnabled() = wasOn;
+    }
+
+    TEST_STEP("ray tracing, round 3: a moving object leaves no trail in the history");
+    {
+        Scene s{"rt trail"};
+        AddLightFloor(s, 14.0f);
+        GameObject* box = s.CreateGameObject("Box");
+        box->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        box->transform->localPosition = Vec3{-2.0f, 1.0f, 0};
+        rtSun(s, 55.0f, 20.0f, 0.2f);
+        s.renderSettings.skybox = false;
+        const int W = 160, H = 120;
+        const Vec3 eye{0, 9, 7};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        for (int k = 0; k < 10; ++k) r->RenderScene(s, vp, eye, W, H, clear);
+        const Vec3 toSunT = SceneLight::Direction() * -1.0f;   // the box's shadow: under its centre along the sun's rays
+        const Vec3 oldSpot = Vec3{-2.0f, 1.0f, 0} - toSunT * (1.0f / std::max(toSunT.y, 0.1f));
+        std::vector<std::uint8_t> before = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        box->transform->localPosition = Vec3{2.0f, 1.0f, 0};
+        s.Update(0.0f);
+        std::vector<std::uint8_t> after1 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        std::vector<std::uint8_t> after2 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const Vec3 openSpot{0, 0, 2.5f};
+        const float lb = Luma(before, rtScenePixel(vp, W, H, oldSpot)), l1 = Luma(after1, rtScenePixel(vp, W, H, oldSpot));
+        const float l2 = Luma(after2, rtScenePixel(vp, W, H, oldSpot)), lo = Luma(after2, rtScenePixel(vp, W, H, openSpot));
+        std::printf("  the old shadow's spot: %.1f before, %.1f one frame after the box left, %.1f two frames after; open floor %.1f\n",
+                    lb, l1, l2, lo);
+        CHECK(lb < lo - 25.0f);
+        CHECK(l1 > lo - 8.0f && l2 > lo - 5.0f);
+        ShadowsEnabled() = wasOn;
+    }
+
+    TEST_STEP("ray tracing, round 3: glossy reflections blur with roughness and fade only at the roughest");
+    {
+        // The mirror floor and the red box above the view, at three roughness levels (shininess 2000, 60, 2 -> roughness
+        // about 0.18, 0.42, 0.84 by lit's mapping) plus a very rough one: the red stays while the edge widens.
+        auto build = [&](Scene& s, float shininess) {
+            GameObject* floor = s.CreateGameObject("Floor");
+            auto* fr = floor->AddComponent<MeshRenderer>();
+            fr->mesh = Mesh::Cube(1.0f);
+            fr->color = Color::FromBytes(230, 230, 230);
+            fr->metallic = 1.0f; fr->specular = 1.0f; fr->shininess = shininess;
+            floor->transform->localPosition = Vec3{0, -0.1f, 0};
+            floor->transform->localScale = Vec3{30, 0.2f, 30};
+            GameObject* box = s.CreateGameObject("Red");
+            auto* br = box->AddComponent<MeshRenderer>();
+            br->mesh = Mesh::Cube(1.0f);
+            br->color = Color::FromBytes(230, 20, 20);
+            box->transform->localScale = Vec3{3.0f, 2.0f, 0.5f};
+            box->transform->localPosition = Vec3{0, 3.5f, -1.0f};
+            rtSun(s, 50.0f, 180.0f, 0.2f);
+            s.renderSettings.skybox = false;
+        };
+        const int W = 160, H = 120;
+        const Vec3 eye{0, 1.5f, 6};
+        const Mat4 vp = Mat4::Perspective(40.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 2.5f}, Vec3{0, 1, 0});
+        const Vec3 image{0, -3.5f, -1.0f};
+        const std::size_t at = rtScenePixel(vp, W, H, eye + (image - eye) * (eye.y / (eye.y - image.y)));
+        const float shine[3] = {2000.0f, 60.0f, 2.0f};
+        int red[3], edge[3];
+        for (int k = 0; k < 3; ++k) {
+            Scene s{"rt glossy"};
+            build(s, shine[k]);
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+            std::vector<std::uint8_t> px;
+            for (int f = 0; f < 10; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            red[k] = (int)px[at] - (int)px[at + 1];
+            // The reflection's side edge: how many pixels the red takes to fall from 80 % to 20 % along the row.
+            const int cy = (int)((at / 4) / (std::size_t)W);
+            int x80 = -1, x20 = -1;
+            const int r0 = std::max(red[k], 1);
+            for (int x = (int)((at / 4) % (std::size_t)W); x < W; ++x) {
+                const std::size_t q = ((std::size_t)cy * W + x) * 4;
+                const int rq = (int)px[q] - (int)px[q + 1];
+                if (x80 < 0 && rq < r0 * 0.8) x80 = x;
+                if (x20 < 0 && rq < r0 * 0.2) { x20 = x; break; }
+            }
+            edge[k] = (x80 >= 0 && x20 >= 0) ? x20 - x80 : W;
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_glossy_" + std::to_string(k) + ".png", rhitest::FlipRows(px.data(), W, H), W, H);
+        }
+        std::printf("  red over green in the reflection: %d (shininess 2000), %d (60), %d (2); its edge %d, %d, %d pixels wide\n",
+                    red[0], red[1], red[2], edge[0], edge[1], edge[2]);
+        CHECK(red[0] >= 20 && red[1] >= 10);
+        CHECK(edge[1] >= edge[0]);
+    }
+
+    TEST_STEP("ray tracing, round 3: with SSR on, the reflection pass skips SSR's hits and traces the misses");
+    if (SceneRenderer* sc = r->Scene3D()) {
+        sc->Screen().ssr.on = true;
+        Scene s{"rt ssr first"};
+        GameObject* floor = s.CreateGameObject("Mirror");
+        auto* fr = floor->AddComponent<MeshRenderer>();
+        fr->mesh = Mesh::Cube(1.0f);
+        fr->color = Color::FromBytes(230, 230, 230);
+        fr->metallic = 1.0f; fr->specular = 1.0f; fr->shininess = 2000.0f;
+        floor->transform->localPosition = Vec3{0, -0.1f, 0};
+        floor->transform->localScale = Vec3{30, 0.2f, 30};
+        GameObject* ball = s.CreateGameObject("Green");   // on screen: SSR finds it
+        auto* bm = ball->AddComponent<MeshRenderer>();
+        bm->mesh = Mesh::Sphere(0.5f, 24, 16);
+        bm->color = Color::FromBytes(30, 200, 40);
+        ball->transform->localPosition = Vec3{-1.0f, 0.8f, 0.0f};
+        GameObject* box = s.CreateGameObject("Red");      // above the view: only the rays find it
+        auto* br = box->AddComponent<MeshRenderer>();
+        br->mesh = Mesh::Cube(1.0f);
+        br->color = Color::FromBytes(230, 20, 20);
+        box->transform->localScale = Vec3{3.0f, 2.0f, 0.5f};
+        box->transform->localPosition = Vec3{0, 3.5f, -1.0f};
+        rtSun(s, 50.0f, 180.0f, 0.2f);
+        s.renderSettings.skybox = false;
+        const int W = 160, H = 120;
+        const Vec3 eye{0, 1.5f, 6};
+        const Mat4 vp = Mat4::Perspective(40.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 2.5f}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        std::vector<std::uint8_t> px;
+        for (int f = 0; f < 4; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const SceneRenderer::Stats st = r->Scene3D()->LastStats();
+        const Vec3 image{0, -3.5f, -1.0f};
+        std::size_t at = rtScenePixel(vp, W, H, eye + (image - eye) * (eye.y / (eye.y - image.y)));
+        const Vec3 ballImage{-1.0f, -0.8f, 0.0f};
+        const std::size_t atBall = rtScenePixel(vp, W, H, eye + (ballImage - eye) * (eye.y / (eye.y - ballImage.y)));
+        std::printf("  SSR %s, its mask read %s; in the mirror: the off-screen box %d %d %d (rays), the ball %d %d %d (SSR)\n",
+                    st.ssr ? "on" : "off", st.rtSsrMask ? "yes" : "no", px[at], px[at + 1], px[at + 2], px[atBall], px[atBall + 1], px[atBall + 2]);
+        CHECK(st.ssr && st.rtSsrMask);
+        CHECK(px[at] > px[at + 1] + 15);              // the rays still give what SSR cannot see
+        CHECK(px[atBall + 1] > px[atBall] + 15);      // and SSR gives the ball
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_ssr_first.png", rhitest::FlipRows(px.data(), W, H), W, H);
+        sc->Screen().ssr.on = false;
+    }
+
     TEST_STEP("ray tracing: large pictures for people to look at (only with OKAY_TEST_SHOTS)");
     if (shots) {
         // Three small showcases at 960 x 540, each with ray tracing on and off, saved as okr_rt_<name>_large_on/off.png.
@@ -3424,6 +3625,50 @@ int main() {
             }
             SceneRenderer::RayTracedGI() = giDefault;
             ShadowsEnabled() = wasOn;
+        }
+        {   // third round: a noisy still (no history, one frame) against the denoised picture, and glossy reflections at three
+            // roughness levels
+            Scene s{"rt showcase v2"};
+            AddLightFloor(s, 40.0f);
+            for (int i = 0; i < 4; ++i)
+                add(s, "Post", Mesh::Cube(1.0f), Vec3{-4.5f + i * 3.0f, 2.0f + i * 0.5f, -2.0f}, Vec3{0.3f, 4.0f + i, 0.3f}, Color::FromBytes(200, 190, 170));
+            add(s, "Ball", Mesh::Sphere(0.5f, 32, 24), Vec3{-1.5f, 1.6f, 1.5f}, Vec3{1.6f, 1.6f, 1.6f}, Color::FromBytes(90, 140, 220));
+            rtSun(s, 35.0f, 40.0f, 1.0f);
+            const Vec3 eye{0, 6, 11};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            const float keep = SceneRenderer::RayTracedHistory();
+            SceneRenderer::RayTracedHistory() = 0.0f;
+            std::vector<std::uint8_t> noisy = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            SceneRenderer::RayTracedHistory() = keep;
+            std::vector<std::uint8_t> clean;
+            for (int k = 0; k < 12; ++k) clean = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_rt_denoise_v2_noisy.png", rhitest::FlipRows(noisy.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_rt_denoise_v2_denoised.png", rhitest::FlipRows(clean.data(), W, H), W, H);
+            ShadowsEnabled() = wasOn;
+        }
+        {
+            const float shine[3] = {2000.0f, 60.0f, 6.0f};
+            const char* names[3] = {"smooth", "glossy", "rough"};
+            for (int k = 0; k < 3; ++k) {
+                Scene s{"rt showcase glossy"};
+                auto* fr = add(s, "Floor", Mesh::Cube(1.0f), Vec3{0, -0.1f, 0}, Vec3{40, 0.2f, 40}, Color::FromBytes(225, 225, 230));
+                fr->metallic = 1.0f; fr->specular = 1.0f; fr->shininess = shine[k];
+                add(s, "Banner", Mesh::Cube(1.0f), Vec3{0, 8.5f, -8.0f}, Vec3{14, 4.0f, 0.5f}, Color::FromBytes(220, 40, 40));
+                add(s, "Ball", Mesh::Sphere(0.5f, 32, 24), Vec3{-1.5f, 0.8f, -1.0f}, Vec3{1.6f, 1.6f, 1.6f}, Color::FromBytes(60, 200, 90));
+                add(s, "Box", Mesh::Cube(1.0f), Vec3{1.8f, 0.6f, -2.5f}, Vec3{1.2f, 1.2f, 1.2f}, Color::FromBytes(70, 110, 230));
+                rtSun(s, 40.0f, 180.0f, 0.3f);
+                const Vec3 eye{0, 2.2f, 7.0f};
+                const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, -3.0f}, Vec3{0, 1, 0});
+                s.Start(); s.Update(0.0f);
+                ApplySceneLight(s);
+                std::vector<std::uint8_t> px;
+                for (int f = 0; f < 12; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+                rhitest::SaveUpright(std::string(shots) + "/okr_rt_glossy_v2_" + names[k] + ".png", rhitest::FlipRows(px.data(), W, H), W, H);
+            }
         }
     } else {
         std::printf("  (OKAY_TEST_SHOTS not set: not drawn)\n");

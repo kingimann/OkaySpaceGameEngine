@@ -2835,6 +2835,15 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
     m_giRecords = 0;
     if (!m_rtOn || !RayTracing() || m_dev.GetCaps().backend == Backend::Noop) return false;
     if (!m_rt) m_rt = std::make_unique<RayScene>();
+    // Another scene (its address and name: a new scene can get a freed one's address): nothing of the last one's history or
+    // probes may carry over.
+    const std::uint64_t sceneKey = meshhash::Bytes(scene.Name().data(), scene.Name().size(), (std::uint64_t)(std::uintptr_t)&scene);
+    if (&scene != m_rtLastScene || sceneKey != m_rtLastSceneKey) {
+        m_rtLastScene = &scene;
+        m_rtLastSceneKey = sceneKey;
+        m_rtHistValid = false;
+        m_giReset = true;
+    }
     // Every opaque object, wherever it is (a shadow or a reflection may come from outside the view): shadow rays see the
     // ones that cast shadows, reflection rays all of them.
     const visibility::Frame& vis = visibility::Current();
@@ -3078,6 +3087,8 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     m_dev.SetComputeBuffer((std::uint8_t)m_rtResolveStage[5], m_rtHist[m_rtHistCur], BufferAccess::Read);
     m_dev.SetComputeBuffer((std::uint8_t)m_rtResolveStage[6], m_rtHist[m_rtHistCur ^ 1], BufferAccess::Write);
     const float outU[4] = {(float)w, (float)h, (float)base, m_rtHistValid ? 1.0f : 2.0f};
+    m_stats.rtHistory = m_rtHistValid && RayTracedHistory() > 0.0f;
+    m_stats.rtSsrMask = ssrMask.Valid();
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtOut"), outU);
     const Mat4 inv = vp.Inverse();
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtInv"), inv.m);

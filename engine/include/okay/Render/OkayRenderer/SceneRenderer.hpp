@@ -199,6 +199,8 @@ public:
         std::uint32_t rtGIProbes = 0;            ///< probes in their grid
         std::uint32_t rtGIUpdated = 0;           ///< probes that shot their rays this frame
         bool rtGIReset = false;                  ///< the grid changed: every probe starts again
+        bool rtHistory = false;                  ///< the temporal denoise had last frame's results to blend in
+        bool rtSsrMask = false;                  ///< the reflection pass skipped last frame's SSR hits
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
     std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
@@ -615,6 +617,8 @@ private:
     Vec3 m_rtPrevEye;
     std::uint64_t m_rtSsrMaskFrame = 0;        // the frame that drew the SSR hit mask the reflection pass may read
     TextureHandle m_rtBlack;                   // a 1 x 1 picture of 0 (no SSR mask)
+    const Scene* m_rtLastScene = nullptr;      // the scene the history and the probes belong to
+    std::uint64_t m_rtLastSceneKey = 0;
     RenderTargetHandle m_rtLocalRt, m_rtClearRt;
     TextureHandle m_rtAtlas;                   // base-colour pictures, 64 x 64 tiles in 1024 x 1024 (reflected hits)
     std::vector<std::uint8_t> m_rtAtlasPixels;

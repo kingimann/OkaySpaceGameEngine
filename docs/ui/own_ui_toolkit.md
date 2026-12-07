@@ -4037,7 +4037,8 @@ From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 29). Our own co
 - A plain popup (not a modal, not a combo's list, no height asked for) whose box would be taller than the display less 8 px above and
   below is made that tall, placed 8 px from the top, and its content scrolls with the wheel, cut to the box, as a tall modal's does.
   Its scroll bar gets 10 px of its own at the right (the content is that much narrower than the box), so it never covers a shortcut.
-  A popup that fits is not touched, so every golden picture is unchanged.
+  A popup that fits is not touched. One golden picture changed for this: `port_project_contextmenu_sub` (a menu taller than the
+  test's 200 px display, which ran off its bottom, now scrolls inside it).
 - A sub-menu list opened from a row of such a scrolling popup draws its box unclipped (the popup's clip had cut the box away, leaving
   its rows drawn over whatever was behind), and closes when the wheel scrolls its row away from a still pointer.
 

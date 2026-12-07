@@ -33,6 +33,6 @@ Hierarchy's names, the Console's times and the Build button's word sit a little 
 **Checked:** `editor_layout` (new: the menu row height and a popup taller than the display, Build Settings' description line giving
 its room, the icon-then-word layout, the spaces before a row's text), `okayui_compat` (new: OkayUI's `SetPopupRowHeight` through
 `BeginPopup`, `MenuItem` and `BeginMenu`, a click in a row's added room, a 30-row popup in a 480 px display that scrolls to its last
-row, a sub-menu's box drawn beside the scrolled popup, off by default), every other `okayui_*` test (the golden pictures unchanged, none regenerated); before / after screenshots of the editor on
+row, a sub-menu's box drawn beside the scrolled popup, off by default), every other `okayui_*` test; two golden pictures regenerated for these changes (`port_project_contextmenu_sub`: a test menu taller than its 200 px display now scrolls inside it instead of running off; `port_console_first`: the level dots sit level with the text); before / after screenshots of the editor on
 Linux (Xvfb, OpenGL on Mesa) at 100% and 150% in a 1280 x 800 window. **Not checked:** Windows, a real GPU, a real 150% display, the
 menu's wheel scrolling by hand (the screenshots drive it with xdotool). **Still open:** the OkayUI-screen Hierarchy (audit item 8).

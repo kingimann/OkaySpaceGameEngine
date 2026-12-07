@@ -19,7 +19,7 @@ import okay.arch.linux_x64 as sys
 // has. An IOCP backend can come with async/await (stage 14's other half), where completions fit.
 // Our own code, written from Microsoft's Winsock reference pages of the functions below (WSAStartup, WSAGetLastError,
 // WSASocketW, connect, bind, listen, accept, send, recv, sendto, recvfrom, closesocket, shutdown, setsockopt,
-// getsockopt, getsockname, getpeername, ioctlsocket, WSAPoll, select, GetAddrInfoW, FreeAddrInfoW), the structures
+// getsockopt, getsockname, getpeername, ioctlsocket, WSAIoctl (SIO_UDP_CONNRESET), WSAPoll, select, GetAddrInfoW, FreeAddrInfoW), the structures
 // WSADATA, WSAPOLLFD, fd_set, timeval and ADDRINFOW with their x64 layouts, the constants they name, and "Windows
 // Sockets Error Codes".
 
@@ -42,6 +42,8 @@ extern "C" {
     function getsockname(unsigned long s, ptr<unsigned char> name, ptr<int> length) -> int
     function getpeername(unsigned long s, ptr<unsigned char> name, ptr<int> length) -> int
     function ioctlsocket(unsigned long s, int command, ptr<unsigned int> argument) -> int
+    function WSAIoctl(unsigned long s, unsigned int code, ptr<unsigned char> inBuffer, unsigned int inLength, ptr<unsigned char> outBuffer,
+                      unsigned int outLength, ptr<unsigned int> returned, unsigned long overlapped, unsigned long completion) -> int
     function WSAPoll(ptr<unsigned long> fds, unsigned int count, int timeout) -> int
     function select(int unused, ptr<unsigned long> readSet, ptr<unsigned long> writeSet, ptr<unsigned long> exceptSet, ptr<int> timeout) -> int
     function GetAddrInfoW(ptr<unsigned short> node, unsigned long service, ptr<unsigned char> hints, ptr<unsigned long> result) -> int
@@ -135,7 +137,10 @@ public function Start() -> long {
 
 // A new socket (WSASocketW with WSA_FLAG_OVERLAPPED 1, as socket() makes them, and WSA_FLAG_NO_HANDLE_INHERIT 128: a
 // program okay.os.Run starts does not get it). `family` 2 or Inet6(), `kind` 1 (SOCK_STREAM, TCP 6) or 2 (SOCK_DGRAM,
-// UDP 17).
+// UDP 17). A UDP socket gets SIO_UDP_CONNRESET off (WSAIoctl, code _WSAIOW(IOC_VENDOR, 12) = 0x9800000C, a BOOL FALSE
+// in): by default Windows turns the ICMP "port unreachable" that follows a datagram to a closed port into a
+// WSAECONNRESET on the next recvfrom, which Linux only does for connected UDP sockets; with it off both systems behave
+// the same (a player who quit does not break the server's receive loop). A failure here is ignored: the socket works.
 public function Socket(long family, long kind) -> long {
     unsigned long s = 0
     unsafe {
@@ -143,6 +148,13 @@ public function Socket(long family, long kind) -> long {
     }
     if (s == kInvalidSocket) {
         return Errno()
+    }
+    if (kind == 2) {
+        int report = 0
+        unsigned int returned = 0
+        unsafe {
+            WSAIoctl(s, 2550136844, &report as ptr<unsigned char>, 4, 0 as ptr<unsigned char>, 0, &returned, 0, 0)
+        }
     }
     return s as long
 }
@@ -268,6 +280,11 @@ public function SetNoDelay(long s, bool on) -> long {
 // already lets a server bind again while old connections wait out TIME_WAIT.
 public function SetReuseAddress(long s) -> long {
     return SetInt(s, 65535, -5, 1)
+}
+
+// SO_BROADCAST (SOL_SOCKET 0xFFFF, option 0x0020).
+public function SetBroadcast(long s, bool on) -> long {
+    return SetInt(s, 65535, 32, if (on) 1 else 0)
 }
 
 // IPV6_V6ONLY (IPPROTO_IPV6 41, option 27 on Windows).

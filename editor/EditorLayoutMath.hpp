@@ -321,7 +321,7 @@ struct EditorSpacing {
     float tabCloseWidth = 0;  // the close box (its cross is 7 px; the box is the click target)
     float listRowPadY = 0;    // a Hierarchy row's padding above and below its name: rows 30 px at 100%
     float listGap = 0;        // between list rows (they sit close, each one tall)
-    float indent = 0;         // one level of a tree
+    float indent = 0;         // one level of a tree (16 px at 100%)
     float toolGap = 0;        // between two segments of a toolbar
     float toolInner = 0;      // between the buttons inside one segment
     float sectionGap = 0;     // between groups (a section header and what came before it)
@@ -333,7 +333,7 @@ inline EditorSpacing ComputeEditorSpacing(float scale, float textHeight) {
     e.framePadding = Pt{SpaceStep(3, scale), RowPadY(8, scale, textHeight)};
     e.rowHeight = textHeight + 2.0f * e.framePadding.y;
     e.themeSpacing = 1.25f * scale;
-    e.windowPadding = SpaceStep(4, scale);
+    e.windowPadding = std::max(SpaceStep(3, scale), std::round(12.0f + 4.0f * scale));   // 16 px at 100%, 18 at 150%: narrow panels keep their room
     e.tabStripHeight = SpaceStep(10, scale);
     e.tabPadding = Pt{SpaceStep(4, scale), RowPadY(10, scale, textHeight)};
     e.tabGap = SpaceStep(1, scale);
@@ -345,7 +345,7 @@ inline EditorSpacing ComputeEditorSpacing(float scale, float textHeight) {
     e.tabCloseWidth = SpaceStep(6, scale);
     e.listRowPadY = RowPadY(8, scale, textHeight, 1);
     e.listGap = std::round(2.0f * scale);
-    e.indent = SpaceStep(5, scale);
+    e.indent = SpaceStep(4, scale);
     e.toolGap = SpaceStep(3, scale);
     e.toolInner = SpaceStep(1, scale);
     e.sectionGap = SpaceStep(4, scale);

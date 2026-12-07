@@ -916,7 +916,16 @@ void TestDockLook() {
     look.tabCloseWidth = 0.0f;
     UI::SetDockLook(look);
     r.Frames(2);
-    // squeezed: every tab still inside the strip, gaps kept
+    // a little short of room: the gaps and the room after each name go first, so every name stays whole
+    {
+        const UI::DockTabInfo a = TabInfo("Console"), b = TabInfo("Problems"), j = TabInfo("Project");
+        const float need = a.rect.w + b.rect.w + j.rect.w + 8.0f;   // the tabs and the inset, without the two 6 px gaps
+        r.area = R(0, 0, need + 6.0f, 300);                          // room for one gap, not two
+        r.Frames(3);
+        for (const UI::DockTabInfo& t : UI::GetDockTabs()) CHECK(!t.cut);
+        CHECK(std::fabs(TabInfo("Problems").rect.x - (TabInfo("Console").rect.x + TabInfo("Console").rect.w)) < 0.01f);   // no gap now
+    }
+    // squeezed: every tab still inside the strip
     r.area = R(0, 0, 200, 300);
     r.Frames(3);
     float right = 0.0f;

@@ -118,13 +118,24 @@ void BuildTabs(Ctx& c) {
         std::vector<float> w;
         float total = 0.0f;
         auto shown = [&](const std::string& t) { return c.Submitted(t); };
-        const float rpad = c.look.tabRightPad > 0.0f ? c.look.tabRightPad : pad;   // SetDockLook: the room after the text
-        for (const std::string& t : n.tabs) { const float tw = shown(t) ? CalcTextSize(Display(t).c_str()).x + pad + rpad + closeW : 0.0f; w.push_back(tw); total += tw; }
+        float rpad = c.look.tabRightPad > 0.0f ? c.look.tabRightPad : pad;   // SetDockLook: the room after the text
+        auto measure = [&] {
+            w.clear(); total = 0.0f;
+            for (const std::string& t : n.tabs) { const float tw = shown(t) ? CalcTextSize(Display(t).c_str()).x + pad + rpad + closeW : 0.0f; w.push_back(tw); total += tw; }
+        };
+        measure();
         // SetDockLook: the first tab starts `stripInset` in and tabs stand `tabGap` apart; that room is taken off what the tabs share.
         int shownCount = 0;
         for (const std::string& t : n.tabs) if (shown(t)) ++shownCount;
         const float inset = std::min(c.look.stripInset, n.rect.w * 0.25f);
-        const float gaps = shownCount > 1 ? c.look.tabGap * (float)(shownCount - 1) : 0.0f;
+        float tabGap = c.look.tabGap;
+        if (total + tabGap * (float)std::max(0, shownCount - 1) > n.rect.w - keep - inset && (tabGap > 0.0f || c.look.tabRightPad > 0.0f)) {
+            // squeezed: the look's extra room (the gaps between tabs, the room after each name) goes before any name is cut or dropped
+            tabGap = 0.0f;
+            rpad = std::min(rpad, 4.0f);
+            measure();
+        }
+        const float gaps = shownCount > 1 ? tabGap * (float)(shownCount - 1) : 0.0f;
         const float room = std::max(1.0f, n.rect.w - keep - inset - std::min(gaps, n.rect.w * 0.25f));
         const float gap = shownCount > 1 ? std::min(gaps, n.rect.w * 0.25f) / (float)(shownCount - 1) : 0.0f;
         const float scale = total > room && total > 0.0f ? room / total : 1.0f;

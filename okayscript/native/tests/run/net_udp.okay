@@ -3,7 +3,8 @@ import okay.net
 
 // okay.net's UDP over loopback (127.0.0.1) only, in one thread: a round trip between two sockets, the sender's
 // address as the receiver sees it, a datagram longer than the buffer (cut short), an empty datagram, many datagrams
-// in order, and a receive that times out. Then IPv6 (::1), the same round trip and a TCP echo, where the machine has
+// in order, a receive that times out, WaitReadable with nothing waiting and with a datagram waiting, and SetBroadcast
+// (switched on and off; nothing is broadcast), and a socket from OpenUdp that the first send binds. Then IPv6 (::1), the same round trip and a TCP echo, where the machine has
 // IPv6: a system without it refuses the socket with NotSupported, which is allowed (this container has none, so the
 // IPv6 lines are checked on machines that have it, such as GitHub's Ubuntu runners and Windows); every other
 // failure prints itself and breaks the expected output.
@@ -79,7 +80,39 @@ function main() {
         } catch (net.NetError e) {
             print($"receive with nothing sent: {net.ErrorText(e)}")
         }
+        // waiting for a datagram: none within 50 ms, then one
+        print($"readable with nothing sent: {try b.WaitReadable(50)}")
+        try a.SendTo("wake", bAt)
+        print($"readable after a send: {try b.WaitReadable(2000)}")
+        string wake = string("")
+        try b.ReceiveFrom(ref wake, 100, ref from)
+        // broadcast allowed and taken back; the socket still sends as before
+        try a.SetBroadcast(true)
+        try a.SetBroadcast(false)
+        try a.SetBroadcast(true)
+        try a.SendTo("after broadcast on", bAt)
+        string after = string("")
+        try b.ReceiveFrom(ref after, 100, ref from)
+        print($"{after.AsStr()}: {from == aAt}")
+        // a socket opened without a port: the first send binds one, which the receiver sees; then Bind is refused
+        net.UdpSocket c = try net.OpenUdp(false)
+        try c.SendTo("unbound", bAt)
+        string first = string("")
+        try b.ReceiveFrom(ref first, 100, ref from)
+        net.Address cAt = try c.LocalAddress()
+        print($"{first.AsStr()}: port picked {cAt.port != 0}, the same as seen {from.port == cAt.port}")
+        try {
+            try c.Bind(net.Loopback4(0))
+            print("bound twice")
+        } catch (net.NetError e) {
+            print($"bind a bound socket: {net.ErrorText(e)}")
+        }
         try b.Close()
+        try {
+            try b.WaitReadable(0)
+        } catch (net.NetError e) {
+            print($"wait on a closed socket: {net.ErrorText(e)}")
+        }
         try {
             try b.SendTo("x", aAt)
         } catch (net.NetError e) {

@@ -7,5 +7,11 @@ then: 4 next
 empty: 0
 fifty datagrams in order: 50
 receive with nothing sent: timed out
+readable with nothing sent: false
+readable after a send: true
+after broadcast on: true
+unbound: port picked true, the same as seen true
+bind a bound socket: invalid argument
+wait on a closed socket: the socket is closed
 send on a closed socket: the socket is closed
 ipv6 loopback: checked

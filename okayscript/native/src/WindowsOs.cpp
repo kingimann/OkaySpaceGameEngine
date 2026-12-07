@@ -236,7 +236,7 @@ const char* WindowsImportDll(const std::string& name) {
         "WSAStartup", "WSAGetLastError", "WSASocketW", "connect",     "bind",        "listen",
         "accept",     "send",            "recv",       "sendto",      "recvfrom",    "closesocket",
         "shutdown",   "setsockopt",      "getsockopt", "getsockname", "getpeername", "ioctlsocket",
-        "WSAPoll",    "select",          "GetAddrInfoW", "FreeAddrInfoW"};
+        "WSAIoctl",   "WSAPoll",    "select",          "GetAddrInfoW", "FreeAddrInfoW"};
     return winsock.count(name) ? "ws2_32.dll" : "kernel32.dll";
 }
 

@@ -64,7 +64,7 @@ ported_demo() {
 # examples/okayscript_ai (docs/try_it/osai-*.md): the AI ports beside the demo.
 ported_demo okayscript_ai path_demo . okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay \
   okayscript/engine/ai/navmesh.okay
-# examples/okayscript_core (docs/try_it/oscore-*.md, oscore2-*.md): the Core ports in engine/core beside the demos (`import
+# examples/okayscript_core (docs/try_it/oscore-*.md, oscore2-*.md, oscore3-*.md): the Core ports in engine/core beside the demos (`import
 # engine.core.text_util` finds engine/core/text_util.okay there): text_demo the text helpers and the CSS colour reader,
 # config_demo JSON, the tolerant float reader and the command line, timers_demo the Countdown and Cooldown timers,
 # assets_demo the save-file text, the import settings and data assets.

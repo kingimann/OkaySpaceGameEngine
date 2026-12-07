@@ -7804,3 +7804,27 @@ of the physics port without the copies was not measured.
 General compiler ideas: places as paths from a root variable (the access paths of alias analysis, as in textbooks on
 data-flow analysis) and a run-time exclusivity check where the compiler cannot prove two places apart. Our own code;
 no code from any other compiler. **Possible IP conflicts:** none found.
+
+### 98.7 A literal that reads the lent value is a copy (2026-12-07)
+
+The Game UI port (its design note, "Language findings") wrote three pushes through a local because
+`g.traps.Push(Trap { restore = g.focus })` was OS2049: the literal's argument mentions `g`, and the read rule above only
+let a number or a place apart from the lent one through. The refusal was false: a struct, array or tuple literal is a
+new value built in its own place before the call starts, and what it reads is copied into it then, so nothing in it
+can see the push move the List's items. Such a literal now counts as a copy (`BuiltCopy`, Check.cpp) when it only
+reads: its parts are numbers, names, fields, array items, List items through `At`, `Get` or `[ ]` (which move
+nothing), casts, operators and other such literals. A literal with any other call in it is still refused, since that
+call could change the lent variable before the borrowing call starts (`xs.At(0).items.Push(Item { n = Grow(ref xs) })`:
+Grow may move the item the push is about to use). An item of the List itself given as it is (`b.verts.Push(b.verts[0])`)
+is passed by its address and stays OS2049.
+
+Tests: `run/push_literal_reads_own.okay` (struct, nested, array and tuple literals reading fields, array items and the
+same List's items, and a `ref` call with a literal copy of the lent field); bad/ `push_literal_call_lent` and
+`push_item_of_same_list`.
+
+**Not done (found while checking this):** a *number* argument is let through without looking at what it calls, so
+`xs.At(0).items.Push(Grow(ref xs))`, where Grow pushes to xs, is accepted though the receiver item may move while the
+argument is worked out. It was so before this section; closing it needs the same "changes nothing" walk for numbers,
+and the ports should be checked against it first.
+
+Written from our own checker; general compiler ideas only. **Possible IP conflicts:** none found.

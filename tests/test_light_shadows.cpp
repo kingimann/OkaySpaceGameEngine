@@ -251,8 +251,8 @@ int main() {
         Light* p3 = MakeLight(s, "P3", Light::Type::Point, {-3, 2, -6}, {0, 0, 1});
         Light* sp = MakeLight(s, "Spot", Light::Type::Spot, {-2, 4, 0}, {0, -1, 0});
         Light* nc = MakeLight(s, "NoCast", Light::Type::Point, {1, 1, 1}, {0, 0, 1});
-        Light* far = MakeLight(s, "Behind", Light::Type::Point, {0, 2, 60}, {0, 0, 1});   // behind the camera
-        for (Light* l : {p1, p2, p3, nc, far}) l->range = 6.0f;
+        Light* behind = MakeLight(s, "Behind", Light::Type::Point, {0, 2, 60}, {0, 0, 1});   // behind the camera
+        for (Light* l : {p1, p2, p3, nc, behind}) l->range = 6.0f;
         sp->range = 8.0f; sp->spotAngle = 50.0f;
         nc->castShadows = false;
         ApplySceneLight(s);

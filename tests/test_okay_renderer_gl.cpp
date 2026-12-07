@@ -1743,10 +1743,10 @@ int main() {
             int n = 0; *worst = 0;
             for (int y = 2; y < SH2 - 2; ++y)
                 for (int x = 2; x < SW2 - 2; ++x) {
-                    bool near = false;   // pixels within 2 of the arm in the reference are its edge, not a ghost
-                    for (int dy = -2; dy <= 2 && !near; ++dy)
-                        for (int dx = -2; dx <= 2 && !near; ++dx) near = ref[((std::size_t)(y + dy) * SW2 + (std::size_t)(x + dx)) * 4] > 40;
-                    if (near) continue;
+                    bool nearArm = false;   // pixels within 2 of the arm in the reference are its edge, not a ghost
+                    for (int dy = -2; dy <= 2 && !nearArm; ++dy)
+                        for (int dx = -2; dx <= 2 && !nearArm; ++dx) nearArm = ref[((std::size_t)(y + dy) * SW2 + (std::size_t)(x + dx)) * 4] > 40;
+                    if (nearArm) continue;
                     const int v = taa[((std::size_t)y * SW2 + (std::size_t)x) * 4];
                     *worst = std::max(*worst, v);
                     n += v > 40;

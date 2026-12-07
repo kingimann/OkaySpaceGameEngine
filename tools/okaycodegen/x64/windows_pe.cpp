@@ -230,6 +230,12 @@ void exportEntry(Image& im, const std::string& name, const std::string& body, in
     im.frames.push_back(unwind);
 }
 
+// The start of every stand-in (standIn, standInThreadForObject): the promises of the Microsoft x64 convention checked.
+const std::vector<unsigned char> kCheck = {
+    0x48, 0x89, 0xE0, 0x48, 0x83, 0xE0, 0x0F, 0x48, 0x83, 0xF8, 0x08, 0x74, 0x02, 0x0F, 0x0B,  // rsp % 16 == 8, or ud2
+    0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10,                                // rcx, rdx to the shadow
+    0x4C, 0x89, 0x44, 0x24, 0x18, 0x4C, 0x89, 0x4C, 0x24, 0x20};                               // r8, r9 to the shadow
+
 // Stand-ins for the kernel32 functions, for standInElf: each takes the Microsoft x64 arguments, checks what the
 // convention promises the callee (rsp is 8 mod 16 on entry, 32 bytes of shadow space above the return address, which it
 // fills with its register arguments as it may; WriteFile's fifth argument, lpOverlapped, is 0 on the stack) and does
@@ -240,10 +246,6 @@ void exportEntry(Image& im, const std::string& name, const std::string& body, in
 // lea rdi, [rsp+24] (the first argument's shadow slot); sub rsp, 8 (16-aligned for the System V call); call; add rsp, 8;
 // pop rdi; pop rsi; ret.
 bool standIn(Image& im, const std::string& name, bool own) {
-    static const std::vector<unsigned char> kCheck = {
-        0x48, 0x89, 0xE0, 0x48, 0x83, 0xE0, 0x0F, 0x48, 0x83, 0xF8, 0x08, 0x74, 0x02, 0x0F, 0x0B,  // rsp % 16 == 8, or ud2
-        0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10,                                // rcx, rdx to the shadow
-        0x4C, 0x89, 0x44, 0x24, 0x18, 0x4C, 0x89, 0x4C, 0x24, 0x20};                               // r8, r9 to the shadow
     // ReadFile and WriteFile: lpOverlapped == 0 or ud2; the system call (eax set before) on fd rcx, buffer rdx, count
     // r8 with rsi and rdi kept; the count done to [r9]; TRUE, or FALSE when the call failed.
     auto readWrite = [](unsigned char nr) {
@@ -377,10 +379,6 @@ const char* const kStandInExitRsp = "__okay_standin_exit_rsp";
 const char* const kStandInThreadMain = "__okay_standin_thread_main";
 
 bool standInThreadForObject(Image& im, const std::string& name) {
-    static const std::vector<unsigned char> kCheck = {
-        0x48, 0x89, 0xE0, 0x48, 0x83, 0xE0, 0x0F, 0x48, 0x83, 0xF8, 0x08, 0x74, 0x02, 0x0F, 0x0B,
-        0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10,
-        0x4C, 0x89, 0x44, 0x24, 0x18, 0x4C, 0x89, 0x4C, 0x24, 0x20};
     auto bytes = [&](std::initializer_list<unsigned> b) {
         for (unsigned c : b) u8(im, c);
     };

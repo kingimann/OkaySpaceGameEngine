@@ -1,0 +1,537 @@
+module engine.physics.world_data
+import okay.math
+import okay.mem
+import okay.collections
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+import engine.physics.shape as sh
+import engine.physics.dynamic_tree as dt
+
+// The state of the physics core's world (engine/include/okay/Physics/Core/World.hpp and
+// engine/src/Physics/Core/WorldInternal.hpp, okay::phys) in OkayScript, for the physics port
+// (docs/status/okayscript_migration.md, "Physics"; design note 95, part 2). Shared by joint.okay, solver.okay and
+// world.okay. As the scene port did for GameObject (design note 93), the state is plain structs that can cross a C
+// boundary as they are: a body, a collider, a contact pair and a joint are each one struct of numbers with no list
+// inside (the C++'s BodyData keeps its collider and joint lists inline; here they are the World's `links`, one per body
+// slot), and the definitions a caller fills (BodyDef, JointAxis, JointDef, ContactEvent, ContactPair) have the C++
+// structs' layouts, so world_c.okay takes and gives them by pointer and the comparison test reads them in place.
+// A collider's shape is a heap Shape the world owns (a handle, as shape_c.okay's): two shapes of one list could not be
+// lent to Collide at once (design note 95, language gaps).
+//
+// Written from our own C++ (World.hpp, WorldInternal.hpp), itself written from the sources World.hpp names. No outside
+// source. Our own code.
+
+// ---- ids: the low 24 bits a slot, the top 8 that slot's generation (World.hpp)
+public const unsigned int INVALID = 4294967295
+public const unsigned int INDEX_MASK = 16777215
+public function Ix(unsigned int id) -> unsigned long { return (id & INDEX_MASK) as unsigned long }
+public function MakeId(unsigned long index, unsigned char gen) -> unsigned int {
+    return (index as unsigned int) | ((gen as unsigned int) << 24)
+}
+public function NextGen(unsigned char g) -> unsigned char {   // (255 would make INVALID)
+    if (g >= 254) { return 0 }
+    return g + 1
+}
+
+// BodyType
+public const unsigned char STATIC = 0
+public const unsigned char KINEMATIC = 1
+public const unsigned char DYNAMIC = 2
+// JointType
+public const unsigned char FIXED = 0
+public const unsigned char BALL = 1
+public const unsigned char HINGE = 2
+public const unsigned char SLIDER = 3
+public const unsigned char CONE_TWIST = 4
+public const unsigned char DISTANCE = 5
+public const unsigned char SIX_DOF = 6
+// AxisMode
+public const unsigned char LOCKED = 0
+public const unsigned char FREE = 1
+public const unsigned char LIMITED = 2
+
+// okay::phys::BodyDef (88 bytes).
+public struct BodyDef {
+    public unsigned char type
+    public v3.Vec3 position
+    public pm.Q rotation
+    public v3.Vec3 linearVelocity
+    public v3.Vec3 angularVelocity
+    public float linearDamping
+    public float angularDamping
+    public float gravityScale
+    public bool allowSleep
+    public bool awake
+    public bool bullet
+    public unsigned char lockLinear
+    public unsigned char lockAngular
+    public unsigned long user
+}
+
+// okay::phys::ColliderDef with the shape as a handle (a ptr<sh.Shape> the world owns once the collider is added).
+public struct ColliderDef {
+    public unsigned long shape
+    public pm.Xf local
+    public float density
+    public float friction
+    public float restitution
+    public float rollingResistance
+    public float contactOffset
+    public float positionCorrection
+    public bool sensor
+    public unsigned int layer
+    public unsigned int mask
+    public unsigned long user
+}
+
+// okay::phys::JointAxis (36 bytes).
+public struct JointAxis {
+    public unsigned char mode
+    public float lower
+    public float upper
+    public bool motor
+    public float motorSpeed
+    public float motorMaxForce
+    public float springFrequency
+    public float springDamping
+    public float springTarget
+}
+
+// okay::phys::JointDef (424 bytes).
+public struct JointDef {
+    public unsigned char type
+    public unsigned int bodyA
+    public unsigned int bodyB
+    public pm.Xf frameA
+    public pm.Xf frameB
+    public bool collideConnected
+    public JointAxis[3] linear
+    public JointAxis[3] angular
+    public float swingSpan1
+    public float swingSpan2
+    public bool useCone
+    public float minLength
+    public float maxLength
+    public float distanceSpring
+    public float distanceDamping
+    public float distanceStiffness
+    public float distanceDamper
+    public bool drive
+    public pm.Q driveTarget
+    public v3.Vec3 driveTargetVelocity
+    public float driveStiffness
+    public float driveDamping
+    public float driveFrequency
+    public float driveDampingRatio
+    public float driveMaxTorque
+    public bool linearDrive
+    public v3.Vec3 linearTarget
+    public float linearFrequency
+    public float linearDampingRatio
+    public float linearMaxForce
+    public float breakForce
+    public float breakTorque
+    public float positionCorrection
+    public unsigned long user
+}
+
+// okay::phys::ContactEvent (48 bytes).
+public struct ContactEvent {
+    public unsigned int a
+    public unsigned int b
+    public unsigned int bodyA
+    public unsigned int bodyB
+    public v3.Vec3 normal
+    public v3.Vec3 point
+    public float approachSpeed
+    public bool sensor
+}
+
+// okay::phys::WorldStats without the three timings.
+public struct Stats {
+    public int bodies
+    public int awake
+    public int islands
+    public int contacts
+    public int touching
+    public int points
+    public int warmPoints
+    public int joints
+    public int pairsCreated
+    public int proxiesMoved
+}
+
+// The settings of okay::phys::World (its public fields, in their order).
+public struct Settings {
+    public v3.Vec3 gravity
+    public int velocityIterations
+    public int positionIterations
+    public bool warmStarting
+    public bool frictionCone
+    public bool blockSolver
+    public bool enableSleep
+    public bool continuous
+    public bool reportStillPairs
+    public float linearSlop
+    public float speculativeDistance
+    public float positionCorrection
+    public float maxCorrection
+    public float restitutionThreshold
+    public float sleepLinear
+    public float sleepAngular
+    public float timeToSleep
+    public float maxLinearSpeed
+    public float maxAngularSpeed
+}
+
+// BodyData without its collider and joint lists (World.links).
+public struct Body {
+    public bool alive
+    public unsigned char gen
+    public unsigned char type
+    public bool awake
+    public bool allowSleep
+    public bool bullet
+    public bool massSet        // SetMass was called (keep that mass when colliders change)
+    public float setMass
+    public bool inertiaSet     // SetInertia was called
+    public pm.M33 setInertia
+    public float sleepTime
+    public pm.Xf xf            // origin pose now
+    public pm.Xf prevXf        // and at the previous step
+    public v3.Vec3 localCom    // centre of mass: body frame
+    public v3.Vec3 com         // and world
+    public v3.Vec3 v           // at the centre of mass
+    public v3.Vec3 w
+    public float mass
+    public float invMass
+    public pm.M33 inertiaLocal
+    public pm.M33 invInertiaLocal
+    public float linDamp
+    public float angDamp
+    public float gravityScale
+    public unsigned char lockLin
+    public unsigned char lockAng
+    public v3.Vec3 force
+    public v3.Vec3 torque
+    public unsigned long user
+    public int island
+    public int slot            // solver slot inside its island
+}
+
+// A body slot's colliders and joints (BodyData::colliders, BodyData::joints).
+public struct Links {
+    public List<unsigned int> colliders
+    public List<unsigned int> joints
+}
+
+public struct Collider {
+    public bool alive
+    public unsigned char gen
+    public unsigned int body
+    public ColliderDef def
+    public int proxy
+    public pm.Aabb box          // tight world box now
+}
+
+// okay::phys::ContactPointState (64 bytes).
+public struct ContactPointState {
+    public v3.Vec3 localA        // the contact points in each body's frame (origin frame)
+    public v3.Vec3 localB
+    public v3.Vec3 normal        // this point's normal, A to B
+    public float separation
+    public float normalImpulse
+    public float[2] tangentImpulse
+    public float maxNormalImpulse
+    public float relativeVelocity
+    public bool warm
+}
+
+// okay::phys::ContactPair (336 bytes).
+public struct ContactPair {
+    public unsigned long key     // (min collider << 32) | max collider
+    public unsigned int a
+    public unsigned int b
+    public bool alive
+    public bool sensor
+    public bool touching
+    public bool wasTouching
+    public bool active
+    public bool recheck
+    public v3.Vec3 normal
+    public bool mixed
+    public int count
+    public ContactPointState[4] pts
+    public float friction
+    public float restitution
+    public float rolling
+    public float staticFriction
+    public float approach
+    public float closing
+    public float minSeparation
+    public float preApproach
+}
+
+// A joint's accumulated impulses (warm starting) are one array; these name its entries (JointData's fields).
+public const int IMP_LIN_AXIS = 0      // 3 each
+public const int IMP_LIN_MOTOR = 3
+public const int IMP_LIN_LOW = 6
+public const int IMP_LIN_HIGH = 9
+public const int IMP_ANG_LOW = 12
+public const int IMP_ANG_HIGH = 15
+public const int IMP_ANG_AXIS = 18
+public const int IMP_ANG_MOTOR = 21
+public const int IMP_DRIVE = 24
+public const int IMP_LIN_DRIVE = 27
+public const int IMP_CONE = 30
+public const int IMP_DIST = 31
+
+public struct JointData {
+    public bool alive
+    public unsigned char gen
+    public bool broken
+    public JointDef def
+    public float[32] imp
+    public v3.Vec3 linImpulse    // the point block's
+    public v3.Vec3 lastForce
+    public v3.Vec3 lastTorque
+}
+
+// A body as the solver of one island sees it: a copy, written back only when dynamic.
+public struct SolverBody {
+    public unsigned int id
+    public bool dynamic
+    public v3.Vec3 com
+    public v3.Vec3 v
+    public v3.Vec3 w
+    public pm.Q q
+    public float invMass
+    public v3.Vec3 invMassAxis   // invMass per world axis (0 on locked axes)
+    public pm.M33 invI           // world inverse inertia (rows and columns of locked axes cleared)
+    public unsigned char lockAng
+    public v3.Vec3 localCom
+}
+
+public struct SolveSettings {
+    public float dt
+    public v3.Vec3 gravity
+    public int velocityIterations
+    public int positionIterations
+    public bool warmStarting
+    public bool frictionCone
+    public bool blockSolver
+    public float linearSlop
+    public float positionCorrection
+    public float maxCorrection
+    public float restitutionThreshold
+    public float maxLinearSpeed
+    public float maxAngularSpeed
+    public float sleepLinear
+    public float sleepAngular
+}
+
+// Everything one island's solve needs.
+public struct IslandWork {
+    public List<unsigned int> bodies     // dynamic bodies (sorted)
+    public List<int> contacts            // indices into World.contacts (sorted by key)
+    public List<unsigned int> joints     // sorted
+}
+
+public struct World {
+    public Settings cfg
+    public List<Body> bodies
+    public List<Links> links
+    public List<unsigned int> freeBodies
+    public List<Collider> colliders
+    public List<unsigned int> freeColliders
+    public List<JointData> joints
+    public List<unsigned int> freeJoints
+    public List<ContactPair> contacts          // sorted by key
+    public Map<unsigned long, int> contactIndex
+    public List<unsigned long> noCollide       // body pairs that never collide (sorted, BodyPairKey)
+    public List<unsigned int> movedProxies     // colliders whose fat box changed (look for new pairs)
+    public List<bool> movedFlag                // by slot
+    public dt.Tree tree
+    public List<ContactEvent> begin
+    public List<ContactEvent> end
+    public Stats stats
+    public float accumulator
+    public float alpha
+
+    destructor() {   // the colliders' shapes (an all-zero World has none)
+        for (unsigned long i = 0; i < colliders.Length(); i++) {
+            if (colliders[i].alive) { FreeShape(colliders[i].def.shape) }
+        }
+    }
+}
+
+public function V0() -> v3.Vec3 { return pm.Zero() }
+public function DefaultSettings() -> Settings {
+    return Settings { gravity = pm.V(0.0, -9.81, 0.0), velocityIterations = 8, positionIterations = 3,
+                      warmStarting = true, frictionCone = true, blockSolver = true, enableSleep = true,
+                      continuous = true, reportStillPairs = false, linearSlop = 0.002, speculativeDistance = 0.02,
+                      positionCorrection = 0.2, maxCorrection = 0.2, restitutionThreshold = 1.0, sleepLinear = 0.05,
+                      sleepAngular = 0.05, timeToSleep = 0.5, maxLinearSpeed = 500.0, maxAngularSpeed = 1000.0 }
+}
+public function NewWorld() -> World {
+    World w = World { cfg = DefaultSettings(), bodies = List<Body>(), links = List<Links>(),
+                      freeBodies = List<unsigned int>(), colliders = List<Collider>(),
+                      freeColliders = List<unsigned int>(), joints = List<JointData>(),
+                      freeJoints = List<unsigned int>(), contacts = List<ContactPair>(),
+                      contactIndex = Map<unsigned long, int>(), noCollide = List<unsigned long>(),
+                      movedProxies = List<unsigned int>(), movedFlag = List<bool>(), tree = dt.New(),
+                      begin = List<ContactEvent>(), end = List<ContactEvent>(), stats = Stats(), accumulator = 0.0,
+                      alpha = 0.0 }
+    w.tree.margin = 0.05
+    return w
+}
+
+// BodyData{} (an M33's default is the identity).
+public function EmptyBody() -> Body {
+    Body b = Body()
+    b.allowSleep = true
+    b.awake = true
+    b.type = DYNAMIC
+    b.setInertia = pm.M33Identity()
+    b.xf = pm.Xf { p = V0(), q = pm.QIdentity() }
+    b.prevXf = b.xf
+    b.inertiaLocal = pm.M33Identity()
+    b.invInertiaLocal = pm.M33Identity()
+    b.angDamp = 0.05
+    b.gravityScale = 1.0
+    b.island = -1
+    b.slot = -1
+    return b
+}
+public function EmptySolverBody() -> SolverBody {
+    SolverBody b = SolverBody()
+    b.id = INVALID
+    b.q = pm.QIdentity()
+    b.invI = pm.M33Identity()
+    return b
+}
+public function EmptyJointAxis() -> JointAxis {
+    return JointAxis { mode = LOCKED, lower = 0.0, upper = 0.0, motor = false, motorSpeed = 0.0, motorMaxForce = 0.0,
+                       springFrequency = 0.0, springDamping = 0.7, springTarget = 0.0 }
+}
+// JointDef{} (World.hpp's defaults).
+public function DefaultJointDef() -> JointDef {
+    JointDef d = JointDef()
+    d.type = BALL
+    d.bodyA = INVALID
+    d.bodyB = INVALID
+    d.frameA = pm.Xf { p = V0(), q = pm.QIdentity() }
+    d.frameB = d.frameA
+    JointAxis ax = EmptyJointAxis()
+    d.linear = [ax, ax, ax]
+    d.angular = [ax, ax, ax]
+    d.swingSpan1 = 0.7
+    d.swingSpan2 = 0.7
+    d.minLength = 1.0
+    d.maxLength = 1.0
+    d.distanceDamping = 0.7
+    d.driveTarget = pm.QIdentity()
+    d.driveDampingRatio = 1.0
+    d.driveMaxTorque = 1e30
+    d.linearFrequency = 2.0
+    d.linearDampingRatio = 1.0
+    d.linearMaxForce = 1e30
+    d.breakForce = 1e30
+    d.breakTorque = 1e30
+    d.positionCorrection = 1.0
+    return d
+}
+public function EmptyJointData() -> JointData {
+    JointData j = JointData()
+    j.def = DefaultJointDef()
+    return j
+}
+
+// ---- the shapes the world owns (handles: ptr<sh.Shape>)
+public function KeepShape(own sh.Shape s) -> unsigned long {
+    unsafe {
+        ptr<sh.Shape> p = mem.Alloc(SizeOf<sh.Shape>()) as ptr<sh.Shape>
+        *p = s
+        return p as unsigned long
+    }
+}
+public function FreeShape(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<sh.Shape> p = h as ptr<sh.Shape>
+        sh.Shape x = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<sh.Shape>())
+    }
+}
+public function ShapeKind(unsigned long h) -> int {
+    unsafe {
+        ptr<sh.Shape> p = h as ptr<sh.Shape>
+        return (*p).kind
+    }
+}
+public function InnerRadius(unsigned long h) -> float {
+    unsafe {
+        ptr<sh.Shape> p = h as ptr<sh.Shape>
+        return sh.InnerRadius(*p)
+    }
+}
+public function OuterRadius(unsigned long h) -> float {
+    unsafe {
+        ptr<sh.Shape> p = h as ptr<sh.Shape>
+        return sh.OuterRadius(*p)
+    }
+}
+public function ShapeBounds(unsigned long h, pm.Xf x) -> pm.Aabb {
+    unsafe {
+        ptr<sh.Shape> p = h as ptr<sh.Shape>
+        return sh.Bounds(*p, x)
+    }
+}
+public function ShapeMass(unsigned long h, float density) -> sh.MassProps {
+    unsafe {
+        ptr<sh.Shape> p = h as ptr<sh.Shape>
+        return sh.Mass(*p, density)
+    }
+}
+
+// ---- helpers shared by the solver files (WorldInternal.hpp)
+// Bit k of a lock mask.
+public function Bit(unsigned char m, int k) -> bool { return (((m as unsigned int) >> (k as unsigned int)) & 1) != 0 }
+public function WorldInvInertia(pm.M33 invLocal, pm.Q q, unsigned char lockAng) -> pm.M33 {
+    pm.M33 R = pm.FromQ(q)
+    pm.M33 r = pm.MulM(pm.MulM(R, invLocal), pm.Transposed(R))
+    for k in 0..3 {
+        if (Bit(lockAng, k)) {
+            for j in 0..3 {
+                r.m[k * 3 + j] = 0.0
+                r.m[j * 3 + k] = 0.0
+            }
+        }
+    }
+    return r
+}
+public function ApplyImpulseTo(ref SolverBody b, v3.Vec3 p, v3.Vec3 r) {
+    if (!b.dynamic) { return }
+    b.v += pm.Mul(b.invMassAxis, p)
+    b.w += pm.MulV(b.invI, pm.Cross(r, p))
+}
+public function ApplyAngular(ref SolverBody b, v3.Vec3 L) {
+    if (!b.dynamic) { return }
+    b.w += pm.MulV(b.invI, L)
+}
+// 1 / (J M^-1 J^T) for a linear direction n at arms rA, rB.
+public function EffMass(SolverBody a, SolverBody b, v3.Vec3 rA, v3.Vec3 rB, v3.Vec3 n) -> float {
+    v3.Vec3 ra = pm.Cross(rA, n)
+    v3.Vec3 rb = pm.Cross(rB, n)
+    float k = 0.0
+    if (a.dynamic) { k += pm.Dot(n, pm.Mul(a.invMassAxis, n)) + pm.Dot(ra, pm.MulV(a.invI, ra)) }
+    if (b.dynamic) { k += pm.Dot(n, pm.Mul(b.invMassAxis, n)) + pm.Dot(rb, pm.MulV(b.invI, rb)) }
+    return if (k > 0.000000000001) 1.0 / k else 0.0
+}
+public function AngEffMass(SolverBody a, SolverBody b, v3.Vec3 axis) -> float {
+    float k = 0.0
+    if (a.dynamic) { k += pm.Dot(axis, pm.MulV(a.invI, axis)) }
+    if (b.dynamic) { k += pm.Dot(axis, pm.MulV(b.invI, axis)) }
+    return if (k > 0.000000000001) 1.0 / k else 0.0
+}
+public function VelAt(SolverBody b, v3.Vec3 r) -> v3.Vec3 { return b.v + pm.Cross(b.w, r) }

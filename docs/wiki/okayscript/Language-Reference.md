@@ -972,7 +972,9 @@ changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees m
 can reach x's place counts: after `ref var b = w.bodies.At(0)`, changing `w.steps` or pushing to another List of `w`
 leaves b usable, while `w.bodies.Push(..)` or `w = ..` ends it. x can change the
 place when the place can be changed (`At`, or `[ ]` on a List the function may change); otherwise it is read only
-(OS2006). A new value or a field of a class object is OS2161.
+(OS2006). A new value or a field of a class object is OS2161. x ends with its block: once the block is left, its
+variable can be changed or lent again freely, also inside a later loop (since 2026-12-07; before, a `ref` local from
+an earlier loop made `for ... { Change(ref list) }` fail with OS2059, design note 95).
 
 ```okayscript run
 List<long> xs = List<long>()

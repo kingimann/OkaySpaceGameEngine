@@ -9,8 +9,9 @@
 // outside one of the six planes. A directional light is in every cluster. The test is conservative (a sphere near a
 // corner can be kept), never loses a light the pixel would see.
 // Uniforms and buffers: as lit.okayshader's CLUSTERED ones (u_cluster*, lights); clusters is written here: record
-// c * stride holds the count (x), the next ones a light index each (x). At most 32 lights per cluster (the first ones
-// in the light list), at most 1024 lights in all.
+// c * stride holds the count of lights (x) and of decals (y), the next ones a light index each (x), then a decal index
+// each. At most 32 entries per cluster (lights first, in the light list's order, then decals in theirs), at most 1024
+// lights and 256 decals in all. Decals (Decal) are tested by their box's bounding sphere (their record 0), the same way.
 shader "Okay/LightClusters";
 program;
 
@@ -20,6 +21,7 @@ uniform vec4 u_clusterW;       // row 3 (clip w)
 uniform vec4 u_clusterD;       // the depth plane: xyz the camera's forward, w -forward.eye
 uniform vec4 u_clusterGrid;    // x tiles across, y tiles up, z depth slices, w lights
 uniform vec4 u_clusterDepth;   // x near, y far, z log(far / near), w the records per cluster (1 + 32)
+uniform vec4 u_decalCount;     // y 1: the decals are in the lights buffer, z their first record, w how many (8 records each)
 buffer lights read;            // 8 records per light: position (w type), direction (w range), colour, cone, rectangle, ...
 buffer clusters write;
 
@@ -84,6 +86,29 @@ compute(64) {
             }
           }
         }
-        clusters[base] = vec4(n, 0.0, 0.0, 0.0);
+        float nl = n;
+        if (u_decalCount.y > 0.5) {
+            for a in 0..16 {
+              if (a * 16.0 < u_decalCount.w && n < 32.0) {
+                for b in 0..16 {
+                    float di = a * 16.0 + b;
+                    if (di < u_decalCount.w && n < 32.0) {
+                        vec4 ds = lights[u_decalCount.z + di * 8.0];   // the box's bounding sphere
+                        float rad = ds.w * 1.01 + 0.01;
+                        vec4 q = vec4(ds.xyz, 1.0);
+                        float d = dot(u_clusterD, q) / dl;
+                        bool hit = true;
+                        if (dot(pl0, q) < -rad || dot(pl1, q) < -rad || dot(pl2, q) < -rad || dot(pl3, q) < -rad) hit = false;
+                        if (d < zn - rad || d > zf + rad) hit = false;
+                        if (hit) {
+                            clusters[base + 1.0 + n] = vec4(di, 0.0, 0.0, 0.0);
+                            n += 1.0;
+                        }
+                    }
+                }
+              }
+            }
+        }
+        clusters[base] = vec4(nl, n - nl, 0.0, 0.0);
     }
 }

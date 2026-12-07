@@ -87,6 +87,10 @@ public:
                                 const float skyHorizon[3], const float skyBottom[3], bool litSkyReflection,
                                 TextureHandle envCube = TextureHandle{}, bool envOn = false, bool frameLinear = false,
                                 float envTopLevel = 5.0f);
+    /// Transmission (MeshRenderer::transmission): `frame` (w x h) copied into `atlas` (w x (h + h / 2), the same format) at
+    /// full size at the top, the half-size blurred copy under it on the left and the quarter-size one beside that; the
+    /// blurred copies are SSR's own (BlurChain), so this is SSR's blur chain with three copies into the atlas. 5 views.
+    bool RefractionCopies(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, RenderTargetHandle atlas);
     /// Views one renderer draws in turn (the editor's Scene and Game views share it) each keep their own history: `slot`
     /// 0 .. kViews - 1 (SceneRenderer picks it by the camera).
     static constexpr int kViews = 4;
@@ -98,7 +102,10 @@ public:
     int LastPasses() const { return m_passes; }
 
 private:
-    void Pass(std::uint16_t view, RenderTargetHandle dst, int w, int h, PassProgram& p);
+    void Pass(std::uint16_t view, RenderTargetHandle dst, int w, int h, PassProgram& p, int x = 0, int y = 0);
+    /// The frame blurred at half and quarter size into m_blur (SSR's rough reflections); with `atlasCopies` the frame and
+    /// both blurred copies also copied into `atlas`'s rectangles (RefractionCopies).
+    bool BlurChain(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, RenderTargetHandle atlas, int atlasCopies);
     Device* m_dev = nullptr;
     PassProgram m_taa, m_ssr, m_ssrBlur;
     RenderTargetHandle m_blur[2];   // the frame blurred at half and quarter size (rough reflections)

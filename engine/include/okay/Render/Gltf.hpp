@@ -524,7 +524,8 @@ struct GltfMat {
     float emissive[3]  = {0, 0, 0};
     float metallic  = 1.0f, roughness = 1.0f;
     bool  hasBaseColorFactor = false, hasEmissiveFactor = false, hasMetalRough = false;
-    // Material extensions (factors only; their textures are not read), from the Khronos extension specifications:
+    // Material extensions, from the Khronos extension specifications (the factors; the clear coat, sheen and anisotropy
+    // textures as file paths; the transmission and thickness textures are not read):
     float clearcoat = 0.0f, clearcoatRoughness = 0.0f;           // KHR_materials_clearcoat
     float sheenColor[3] = {0, 0, 0}; float sheenRoughness = 0.0f; // KHR_materials_sheen
     float anisotropyStrength = 0.0f, anisotropyRotation = 0.0f;   // KHR_materials_anisotropy (rotation in radians)
@@ -533,6 +534,11 @@ struct GltfMat {
     float diffuseTransmissionColor[3] = {1, 1, 1};
     float thickness = 0.0f;                                       // KHR_materials_volume
     float attenuationColor[3] = {1, 1, 1};
+    float attenuationDistance = 0.0f;                             // KHR_materials_volume (0 here: the spec's infinity, no absorption)
+    float transmission = 0.0f;                                    // KHR_materials_transmission
+    float ior = 1.5f;                                             // KHR_materials_ior
+    std::string clearcoatTex, clearcoatRoughnessTex, sheenColorTex, sheenRoughnessTex, anisotropyTex;
+    bool  hasTransmission = false, hasIor = false;
     bool  hasClearcoat = false, hasSheen = false, hasAnisotropy = false, hasDiffuseTransmission = false, hasVolume = false;
 };
 
@@ -590,16 +596,29 @@ inline GltfMat ResolveMaterial(const GltfDoc& doc, int matI, const std::string& 
             out.hasClearcoat = true;
             out.clearcoat = num(e, "clearcoatFactor", 0.0f);
             out.clearcoatRoughness = num(e, "clearcoatRoughnessFactor", 0.0f);
+            if (int im = texImage(e->Find("clearcoatTexture")); im >= 0) out.clearcoatTex = ImageFilePath(doc, im, modelPath);
+            if (int im = texImage(e->Find("clearcoatRoughnessTexture")); im >= 0) out.clearcoatRoughnessTex = ImageFilePath(doc, im, modelPath);
         }
         if (const JVal* e = ext->Find("KHR_materials_sheen")) {
             out.hasSheen = true;
             vec3(e, "sheenColorFactor", out.sheenColor);
             out.sheenRoughness = num(e, "sheenRoughnessFactor", 0.0f);
+            if (int im = texImage(e->Find("sheenColorTexture")); im >= 0) out.sheenColorTex = ImageFilePath(doc, im, modelPath);
+            if (int im = texImage(e->Find("sheenRoughnessTexture")); im >= 0) out.sheenRoughnessTex = ImageFilePath(doc, im, modelPath);
         }
         if (const JVal* e = ext->Find("KHR_materials_anisotropy")) {
             out.hasAnisotropy = true;
             out.anisotropyStrength = num(e, "anisotropyStrength", 0.0f);
             out.anisotropyRotation = num(e, "anisotropyRotation", 0.0f);
+            if (int im = texImage(e->Find("anisotropyTexture")); im >= 0) out.anisotropyTex = ImageFilePath(doc, im, modelPath);
+        }
+        if (const JVal* e = ext->Find("KHR_materials_transmission")) {
+            out.hasTransmission = true;
+            out.transmission = num(e, "transmissionFactor", 0.0f);
+        }
+        if (const JVal* e = ext->Find("KHR_materials_ior")) {
+            out.hasIor = true;
+            out.ior = num(e, "ior", 1.5f);
         }
         if (const JVal* e = ext->Find("KHR_materials_emissive_strength")) out.emissiveStrength = num(e, "emissiveStrength", 1.0f);
         if (const JVal* e = ext->Find("KHR_materials_diffuse_transmission")) {
@@ -611,6 +630,7 @@ inline GltfMat ResolveMaterial(const GltfDoc& doc, int matI, const std::string& 
             out.hasVolume = true;
             out.thickness = num(e, "thicknessFactor", 0.0f);
             vec3(e, "attenuationColor", out.attenuationColor);
+            out.attenuationDistance = num(e, "attenuationDistance", 0.0f);   // absent: infinite (no absorption)
         }
     }
     return out;

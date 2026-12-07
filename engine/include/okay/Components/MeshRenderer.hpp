@@ -193,6 +193,20 @@ public:
     /// shade a few thousand), on the same scale as lights in lux and lumens. 0 = off (the colour and strength alone);
     /// above 0 it multiplies the emissive colour by pi * nits / the scene's reference lux (Lighting.hpp SimpleEmissionFromNits).
     float emissiveNits = 0.0f;
+    /// Transmission: how much light passes through the surface instead of being diffused (glass, water, thin plastic):
+    /// 0 opaque .. 1 clear. OkayRenderer refracts the scene behind (by `ior` over `thickness`) and blurs it by roughness.
+    float transmission = 0.0f;
+    /// Index of refraction (how strongly the surface bends the light through it: glass 1.5, water 1.33, diamond 2.4).
+    float ior = 1.5f;
+    /// The colour white light takes after `attenuationDistance` inside (tinted glass); with `thickness`, thick parts
+    /// absorb more (Beer-Lambert).
+    Color attenuationColor = Color{1.0f, 1.0f, 1.0f, 1.0f};
+    /// Metres of material after which light has the attenuation colour (0: no absorption).
+    float attenuationDistance = 0.0f;
+    /// Material maps for the models above (glTF's): clear coat strength (red), clear coat roughness (green), sheen colour
+    /// (rgb), sheen roughness (alpha), brushed direction (red-green, -1..1) and strength (blue). OkayRenderer reads them as
+    /// 128 x 128 copies (their pictures share the lit program's data picture). Empty = none.
+    std::string clearCoatMap, clearCoatRoughnessMap, sheenColorMap, sheenRoughnessMap, anisotropyMap;
 
     /// Optional matcap (lit-sphere) image, sampled by the camera-space normal.
     /// This is the technique MakeHuman uses for soft, skin-like shading: it bakes

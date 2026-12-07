@@ -348,9 +348,16 @@ static void ApplyGltfMaterial(MeshRenderer& mr, const gltf_detail::GltfMat& gm) 
     }
     if (gm.hasVolume) {
         if (std::isfinite(gm.thickness) && gm.thickness > 0.0f) mr.thickness = gm.thickness;
-        if (!gm.hasDiffuseTransmission)   // the volume's colour tints the light inside when nothing else says
-            mr.subsurfaceColor = Color(c01(gm.attenuationColor[0]), c01(gm.attenuationColor[1]), c01(gm.attenuationColor[2]), 1.0f);
+        mr.attenuationColor = Color(c01(gm.attenuationColor[0]), c01(gm.attenuationColor[1]), c01(gm.attenuationColor[2]), 1.0f);
+        if (std::isfinite(gm.attenuationDistance) && gm.attenuationDistance > 0.0f) mr.attenuationDistance = gm.attenuationDistance;
     }
+    if (gm.hasTransmission) mr.transmission = c01(gm.transmission);
+    if (gm.hasIor && std::isfinite(gm.ior)) mr.ior = gm.ior >= 1.0f ? gm.ior : 1.0f;   // the spec's 0 (a mirror-like case) not used
+    if (!gm.clearcoatTex.empty()) mr.clearCoatMap = gm.clearcoatTex;
+    if (!gm.clearcoatRoughnessTex.empty()) mr.clearCoatRoughnessMap = gm.clearcoatRoughnessTex;
+    if (!gm.sheenColorTex.empty()) mr.sheenColorMap = gm.sheenColorTex;
+    if (!gm.sheenRoughnessTex.empty()) mr.sheenRoughnessMap = gm.sheenRoughnessTex;
+    if (!gm.anisotropyTex.empty()) mr.anisotropyMap = gm.anisotropyTex;
 }
 
 // Auto-normalize an imported model's size. Exporters disagree on units — Meshy AI /

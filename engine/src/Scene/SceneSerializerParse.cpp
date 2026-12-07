@@ -1362,6 +1362,15 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         k.f("thick", mr->thickness); k.f("aniso", mr->anisotropy); k.f("anisoRot", mr->anisotropyRotation);
                         k.f("emisStr", mr->emissiveStrength);
                         k.f("nits", mr->emissiveNits);
+                        k.f("trans", mr->transmission); k.f("ior", mr->ior); k.col("attCol", mr->attenuationColor);
+                        k.f("attDist", mr->attenuationDistance);
+                        k.str("coatMap", mr->clearCoatMap); k.str("coatRoughMap", mr->clearCoatRoughnessMap);
+                        k.str("sheenMap", mr->sheenColorMap); k.str("sheenRoughMap", mr->sheenRoughnessMap);
+                        k.str("anisoMap", mr->anisotropyMap);
+                        if (!std::isfinite(mr->transmission)) mr->transmission = 0.0f;
+                        mr->transmission = std::min(1.0f, std::max(0.0f, mr->transmission));
+                        if (!std::isfinite(mr->ior) || mr->ior < 1.0f) mr->ior = 1.5f;
+                        if (!std::isfinite(mr->attenuationDistance) || mr->attenuationDistance < 0.0f) mr->attenuationDistance = 0.0f;
                         auto clamp01 = [](float& v) { v = std::isfinite(v) ? std::min(1.0f, std::max(0.0f, v)) : 0.0f; };
                         clamp01(mr->clearCoat); clamp01(mr->clearCoatRoughness); clamp01(mr->sheenRoughness); clamp01(mr->subsurface);
                         mr->anisotropy = std::isfinite(mr->anisotropy) ? std::min(1.0f, std::max(-1.0f, mr->anisotropy)) : 0.0f;

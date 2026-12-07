@@ -50,8 +50,10 @@ namespace {
 // Views 0..3: the sun's cascades; 4..19: the local lights' shadow tiles (SceneRenderer.hpp).
 constexpr std::uint16_t kLocalViewBase = 4;
 constexpr std::uint16_t kColorView = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;   // 68: after up to 64 local tiles
-constexpr std::uint16_t kDepthView = kColorView + 1;   // linear depth for the post chain
-constexpr std::uint16_t kPostView = kColorView + 2;    // the post chain's first pass
+constexpr std::uint16_t kRefractView = kColorView + 1;   // 5 views: the opaque frame copied for the see-through items
+constexpr std::uint16_t kTransView = kColorView + 6;     // the see-through items (MeshRenderer::transmission), after it
+constexpr std::uint16_t kDepthView = kColorView + 7;     // linear depth for the post chain
+constexpr std::uint16_t kPostView = kColorView + 8;      // the post chain's first pass
 constexpr int kFloatsPerVertex = kSceneFloatsPerVertex;   // SceneVertexLayout: position 3, normal 3, tangent 3, uv 2, colour 4
 
 // The engine's clip space (OpenGL's: z from -w to w) to the device's: 0..w where the device wants it (Caps::homogeneousDepth).
@@ -372,6 +374,7 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_clusterProg); m_dev.Destroy(m_clusterLights); m_dev.Destroy(m_clusterLists);
     m_dev.Destroy(m_cullCasters); m_dev.Destroy(m_cullGroups); m_dev.Destroy(m_cullCopies); m_dev.Destroy(m_cullDraws);
     m_dev.Destroy(m_local);
+    m_dev.Destroy(m_refractTarget);
     m_dev.Destroy(m_colorTarget);
     m_dev.Destroy(m_shadow);
     m_dev.Destroy(m_noShadow);
@@ -676,6 +679,21 @@ SceneRenderer::CustomLit* SceneRenderer::CustomFor(const std::string& path, bool
     c.writesAlpha = b.info.surfaceWritesAlpha;
     c.failed = false;
     return &c;
+}
+
+// Transmission's copy of the opaque frame: w x (h + h / 2), the frame at the top, its half and quarter size blurred copies
+// under it (ScreenEffects::RefractionCopies).
+bool SceneRenderer::EnsureRefractTarget(int w, int h, TextureFormat f) {
+    const int AH = h + std::max(h / 2, 1);
+    if (m_refractTarget.Valid() && m_refractW == w && m_refractH == AH && m_refractFormat == f) return true;
+    m_dev.Destroy(m_refractTarget);
+    RenderTargetDesc d;
+    d.width = w; d.height = AH;
+    d.color = true; d.depth = false;
+    d.colorFormat = f;
+    m_refractTarget = m_dev.CreateRenderTarget(d);
+    m_refractW = w; m_refractH = AH; m_refractFormat = f;
+    return m_refractTarget.Valid();
 }
 
 // The colour pass's target (RGBA16F for the HDR chain, multisampled when asked) and, while the post chain runs, the RGBA8
@@ -1241,6 +1259,10 @@ bool SceneRenderer::ClustersPrepare(const std::vector<LightSample>& lights, cons
     std::memcpy(m_clusterU[5], depth, sizeof depth);
     static const char* const kNames[6] = {"u_clusterX", "u_clusterY", "u_clusterW", "u_clusterD", "u_clusterGrid", "u_clusterDepth"};
     for (int k = 0; k < 6; ++k) m_dev.SetUniform(m_dev.FindUniform(m_clusterProg, kNames[k]), m_clusterU[k]);
+    // The decals after the lights (UpdateDecals; y on, z their first record, w how many). x is lit's uniform count.
+    const float decalsU[4] = {(float)m_decals.count, m_clusterDecals > 0.5f ? 1.0f : 0.0f, m_clusterDecalBase, m_clusterDecals};
+    const UniformHandle du = m_dev.FindUniform(m_clusterProg, "u_decalCount");
+    if (du.Valid()) m_dev.SetUniform(du, decalsU);
     m_dev.SetComputeBuffer((std::uint8_t)m_clusterStage[0], m_clusterLights, BufferAccess::Read);
     m_dev.SetComputeBuffer((std::uint8_t)m_clusterStage[1], m_clusterLists, BufferAccess::Write);
     m_dev.Dispatch(0, m_clusterProg, (clusters + 63) / 64);
@@ -1703,6 +1725,20 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (!ok) Log::Error("[OkayRenderer] ", what, ": ", why.empty() ? m_dev.LastError() : why);
         return ok;
     };
+    auto screenReady = [&]() {
+        return ensure(m_screenTried, m_screenOk, "screen effects", [&](std::string& why) {
+            bool k = m_screenFx.Init(m_dev);
+            if (!k) { why = m_screenFx.Error(); return false; }
+            for (int mode = 0; mode < 3 && k; ++mode) {
+                k = m_motionProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}});
+                if (!k) { why = m_motionProg[mode].Error(); break; }
+                // The SKINNED variant only where the lit program has one (GPU skinning on this device).
+                if (m_skinProg.Valid()) m_motionSkinProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}, {"SKINNED", 1.0f}});
+            }
+            if (k) m_motionDeformProg.Build(m_dev, "motion", std::string(), {{"MODE", 0.0f}, {"DEFORMED", 1.0f}});
+            return k;
+        });
+    };
     // The linear depth program (the post chain's depth and the occluders' picture).
     auto linearDepthReady = [&]() {
         return ensure(m_depthTried, m_depthOk, "linear depth pass",
@@ -2010,9 +2046,16 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         for (std::size_t i = 0; i < lights.size(); ++i)
             for (int k = 0; k < 8; ++k) std::memcpy(&m_clusterData[i * 32 + (std::size_t)k * 4], &m_lightArrays[(std::size_t)k][i * 4], 4 * sizeof(float));
         std::memcpy(&m_clusterData[lights.size() * 32], localM, sizeof localM);
+        // Then the decals (Decals.cpp, 8 records each): cluster.okayshader sorts them in after the lights.
+        m_clusterDecalBase = (float)(m_clusterData.size() / 4);
+        m_clusterDecals = (float)(m_decalRecords.size() / 32);
+        m_clusterData.insert(m_clusterData.end(), m_decalRecords.begin(), m_decalRecords.end());
+    } else {
+        m_clusterDecalBase = m_clusterDecals = 0.0f;
     }
     m_stats.clustered = ClustersPrepare(lights, m_clusterData, vp, eye);
-    const float localAtlasU[4] = {localOn ? 1.0f : 0.0f, (float)std::max(plan.tileSize, 1), caps.originBottomLeft ? 1.0f : 0.0f,
+    m_stats.decalsClustered = m_stats.clustered && m_clusterDecals > 0.5f;
+    m_stats.decals = m_stats.decalsClustered ? (std::uint32_t)m_clusterDecals : (std::uint32_t)m_decals.count;    const float localAtlasU[4] = {localOn ? 1.0f : 0.0f, (float)std::max(plan.tileSize, 1), caps.originBottomLeft ? 1.0f : 0.0f,
                                   (float)plan.localGrid};
     const TextureHandle localTex = m_dev.RenderTargetDepth(localOn ? m_local : m_noShadow);
     const Mat4 viewProj = toDevice * cvp;
@@ -2078,15 +2121,14 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         float ldDecals[4];
         m_lightData.DecalRect(ldDecals);
         Uniform("u_ldDecals", ldDecals);
-        const float decalCount[4] = {(float)m_decals.count, 0, 0, 0};
+        const float decalCount[4] = {(float)m_decals.count, m_stats.decalsClustered ? 1.0f : 0.0f, m_clusterDecalBase, m_clusterDecals};
         Uniform("u_decalCount", decalCount);
-        Uniform("u_decalToBox", m_decals.toBox, FrameDecals::kMax);
+        Uniform("u_decalBox", m_decals.toBox, FrameDecals::kMax * 4);   // each matrix as its four columns
         Uniform("u_decalTex", m_decals.tex, FrameDecals::kMax);
         Uniform("u_decalTint", m_decals.tint, FrameDecals::kMax);
         Uniform("u_decalFade", m_decals.fade, FrameDecals::kMax);
-        Uniform("u_decalFwd", m_decals.fwd, FrameDecals::kMax);
-        Uniform("u_decalRight", m_decals.right, FrameDecals::kMax);
-        Uniform("u_decalUp", m_decals.up, FrameDecals::kMax);
+        const float noRefract[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // the colour pass: no copy of the scene (see-through items come after)
+        Uniform("u_refract", noRefract);
         Uniform("u_aoInfo", litAoU);
         Uniform("u_aoPrevVP", litAoPrevVp.m);
     };
@@ -2101,7 +2143,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         "okp_gradientTop", "okp_gradientBottom", "okp_roughness",
         // the richer material models
         "okp_clearCoat", "okp_clearCoatRoughness", "okp_sheenColor", "okp_sheenRoughness", "okp_subsurface",
-        "okp_subsurfaceColor", "okp_thickness", "okp_anisotropy", "okp_anisotropyRotation", "okp_emissiveStrength"};
+        "okp_subsurfaceColor", "okp_thickness", "okp_anisotropy", "okp_anisotropyRotation", "okp_emissiveStrength",
+        "okp_transmission", "okp_ior", "okp_attenuationColor", "okp_attenuationDistance", "okp_matTiles", "okp_matTiles2"};
     constexpr int kPropCount = (int)(sizeof kProps / sizeof kProps[0]);
     struct Material {
         float v[kPropCount][4];
@@ -2157,6 +2200,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         set(33, unlit ? 0.0f : mr->anisotropy);
         set(34, mr->anisotropyRotation);
         set(35, mr->emissiveStrength * (mr->emissiveNits > 0.0f ? SimpleEmissionFromNits(mr->emissiveNits, SceneLights::ReferenceLux()) : 1.0f));
+        set(36, unlit ? 0.0f : std::min(1.0f, std::max(0.0f, mr->transmission)));
+        set(37, std::max(1.0f, mr->ior));
+        set(38, mr->attenuationColor.r, mr->attenuationColor.g, mr->attenuationColor.b);
+        set(39, std::max(0.0f, mr->attenuationDistance));
+        set(40, (float)PictureTile(mr->clearCoatMap), (float)PictureTile(mr->clearCoatRoughnessMap), (float)PictureTile(mr->sheenColorMap),
+            (float)PictureTile(mr->sheenRoughnessMap));
+        set(41, (float)PictureTile(mr->anisotropyMap), -1.0f, -1.0f, -1.0f);
         const TextureHandle t6[6] = {tex, nTex, gTex, aoTex, mrTex, eTex};
         for (int k = 0; k < 6; ++k) m.tex[k] = t6[k].id;
         m.pixel = mr->texFilter == MeshRenderer::TexFilter::Pixel ? 1 : 0;
@@ -2209,6 +2259,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Bind("s_screenAo", litAoTex.Valid() ? litAoTex : m_white, aoSmp);
         Bind("s_reflProbe0", m.probe[0] ? m.probe[0]->cube : m_env.BlackCube(), envSmp);
         Bind("s_reflProbe1", m.probe[1] ? m.probe[1]->cube : m_env.BlackCube(), envSmp);
+        // Transmission: the copy of the opaque frame while the see-through items draw (u_refract says when it is real).
+        Bind("s_sceneColor", m_refractBound ? m_dev.RenderTargetColor(m_refractTarget) : m_white, envSmp);
         if (m_stats.clustered) BindClusters(m_bindStage ? *m_bindStage : m_stage);   // lit CLUSTERED's two buffers
     };
     auto enclosesEye = [&](const visibility::Item& it) {
@@ -2221,6 +2273,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     auto leftOut = [&](const visibility::Item& it) {
         return enclosesEye(it) || (it.go && !it.batched && it.go->GetComponent<Decal>() != nullptr);
     };
+    // See-through items (MeshRenderer::transmission > 0) are drawn after the opaque frame is copied (they refract it).
+    auto transmissive = [&](const visibility::Item& it) {
+        return it.mr && it.mr->transmission > 0.0f && !it.mr->unlit && it.mr->shader != MeshRenderer::Shader::Unlit;
+    };
+    m_transItems.clear();
     // Whether an item may share an instanced draw: a static mesh (not deformed, not skinned), opaque, the Standard
     // material without per-slot pictures, and no ground contact shadow drawn after it.
     auto instanceable = [&](const visibility::Item& it, const MeshEntry** entry) -> bool {
@@ -2228,7 +2285,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const MeshRenderer* mr = it.mr;
         if (mr->shader == MeshRenderer::Shader::Custom || mr->color.a < 0.999f) return false;
         if (it.mesh->vertices.empty() || it.mesh->triangles.size() < 3) return false;
-        if (leftOut(it)) return false;
+        if (leftOut(it) || transmissive(it)) return false;
         if (it.go->GetComponent<Character>() != nullptr || it.go->GetComponent<SkinnedMesh>() != nullptr) return false;
         const MeshEntry* e = MeshFor(*it.mesh, false);
         if (!e) return false;
@@ -2246,6 +2303,96 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // A reflection probe's pictures leave out every object whose box holds the probe (a mirror ball the probe sits in would
     // otherwise fill all six pictures: this renderer draws both faces of every triangle).
     for (std::size_t i = 0; i < items.size(); ++i) if (leftOut(items[i])) m_drawn[i] = 1;
+    // One item of the colour pass, drawn one by one into `colorView` (kColorView; see-through items kTransView).
+    auto drawItem = [&](const visibility::Item& it, std::uint16_t colorView) {
+        GameObject* go = it.go;
+        MeshRenderer* mr = it.mr;
+        if (!go || !mr || !it.mesh) return;
+        const Mesh& mesh = *it.mesh;
+        if (mesh.vertices.empty() || mesh.triangles.size() < 3) return;
+        const MeshEntry* entry = nullptr;
+        const SkinnedMesh* gpuSkin = GpuSkin(go, mesh, it.batched);
+        if (gpuSkin ? !BindSkinned(*gpuSkin, mesh, &it.model) : !BindDrawGeometry(go, mesh, it.batched, &entry)) return;
+        const Mat4 model = it.model;
+        // A custom surface: its own lit program (a file that does not compile draws with the Standard material).
+        CustomLit* cust = mr->shader == MeshRenderer::Shader::Custom ? CustomFor(mr->customShader, gpuSkin != nullptr) : nullptr;
+        const bool custBad = mr->shader == MeshRenderer::Shader::Custom && !cust;
+        Material mat;
+        material(it, custBad, mat);
+        const TextureHandle tex{mat.tex[0]};
+        const float alpha = mr->color.a;
+        m_bindStage = cust ? &cust->stage : nullptr;
+        m_bindProg = cust ? cust->prog : ProgramHandle{};
+        setFrameUniforms();
+        Uniform("u_object", model.m);
+        setMaterial(mat);
+        // Every binding of one draw (bgfx forgets them after each submit): the material's pictures, the shadow atlases, the
+        // masks, a custom surface's own, then the state and the submit. Called once, or once per material slot.
+        auto drawWith = [&](TextureHandle albedo) {
+            bindPictures(mat, albedo);
+            if (cust) {   // the surface's own properties and pictures (MeshRenderer::shaderParams)
+                const oshader::ShaderFile sf = oshader::LoadShaderFile(mr->customShader);
+                if (sf.compiled && sf.compiled->ok) {
+                    const std::vector<float> pv = oshader::ResolveProperties(*sf.compiled, mr->shaderParams);
+                    for (std::size_t i = 0; i < sf.compiled->props.size() && i * 4 + 3 < pv.size(); ++i) {
+                        const UniformHandle uh = m_dev.FindUniform(cust->prog, "okp_" + sf.compiled->props[i].name);
+                        if (uh.Valid()) m_dev.SetUniform(uh, &pv[i * 4], 1);
+                    }
+                    for (std::size_t i = 0; i < sf.compiled->textures.size(); ++i) {
+                        const std::string pic = oshader::ResolveTexture(*sf.compiled, (int)i, mr->shaderParams);
+                        const TextureHandle t = pic.empty() ? TextureHandle{} : TextureFor(pic);
+                        Bind(("s_" + sf.compiled->textures[i].name).c_str(), t.Valid() ? t : m_white, SamplerFor(t, false));
+                    }
+                }
+            }
+            m_bindStage = nullptr;
+            m_bindProg = ProgramHandle{};
+            RenderState st;
+            st.depth = RenderState::Depth::LessEqual;
+            if (alpha < 0.999f || (cust && cust->writesAlpha)) { st.alphaBlend = true; st.depthWrite = false; }
+            st.cull = RenderState::Cull::None;   // as the GL renderer: both faces (it never culls)
+            m_dev.SetState(st);
+            m_dev.Submit(colorView, cust ? cust->prog : (gpuSkin ? m_skinProg : m_prog));
+            ++m_stats.colorDraws;
+        };
+        if (entry && !entry->slotRanges.empty() && !mr->slotTextures.empty() && !custBad) {
+            // Material slots with their own pictures (MeshRenderer::slotTextures): each slot's triangles drawn with its
+            // picture, the object's own where the slot has none (the GL renderer's per-slot draw).
+            for (const auto& rg : entry->slotRanges) {
+                if (rg[2] <= 0) continue;
+                TextureHandle want = tex;
+                if (rg[0] >= 0 && rg[0] < (int)mr->slotTextures.size() && !mr->slotTextures[(std::size_t)rg[0]].empty()) {
+                    const TextureHandle st = TextureFor(mr->slotTextures[(std::size_t)rg[0]]);
+                    if (st.Valid()) want = st;
+                }
+                BindEntry(*entry, (std::uint32_t)rg[1], (std::uint32_t)rg[2]);
+                m_bindStage = cust ? &cust->stage : nullptr;
+                m_bindProg = cust ? cust->prog : ProgramHandle{};
+                drawWith(want);
+            }
+        } else {
+            drawWith(tex);
+        }
+        ++m_stats.items;
+
+        // Ground contact shadow (only without working shadow maps): the same mesh flattened onto the ground plane along
+        // the light, translucent black; a strict depth test with depth writes blends overlapping triangles once.
+        if (planarShadows && !go->firstPersonOnly && mr->groundShadow && mr->castShadows && mr->groundShadowStrength > 0.001f &&
+            ensure(m_contactTried, m_contactOk, "contact shadows",
+                   [&](std::string& why) { const bool k = m_contactProg.Build(m_dev, "contactshadow"); if (!k) why = m_contactProg.Error(); return k; }) &&
+            (gpuSkin ? BindSkinned(*gpuSkin, mesh, nullptr) : BindDrawGeometry(go, mesh, it.batched))) {
+            PassProgram& cp = gpuSkin ? m_skinContactProg : m_contactProg;
+            const Mat4 smvp = toDevice * (cvp * (Mat4::PlanarShadow(mr->groundShadowY + 0.01f, lightTravel) * model));
+            cp.Uniform("u_csMvp", smvp.m);
+            cp.Uniform4("u_csAlpha", mr->groundShadowStrength > 1.0f ? 1.0f : mr->groundShadowStrength);
+            RenderState cs;
+            cs.depth = RenderState::Depth::Less;
+            cs.blend = RenderState::Blend::Alpha;
+            cs.cull = RenderState::Cull::None;
+            cp.Submit(colorView, cs);
+            ++m_stats.contactShadows;
+        }
+    };
     bool instanceSpace = true;   // false once the frame's transient instance space ran out
     for (std::size_t i = 0; i < items.size();) {
         // A run of consecutive items with one material (the draw order groups equal materials), each a static mesh: its
@@ -2301,93 +2448,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
         if (m_drawn[i]) { ++i; continue; }   // drawn in an instanced group before the instance space ran out
         const visibility::Item& it = items[i++];
-        GameObject* go = it.go;
-        MeshRenderer* mr = it.mr;
-        if (!go || !mr || !it.mesh) continue;
-        const Mesh& mesh = *it.mesh;
-        if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
-        const MeshEntry* entry = nullptr;
-        const SkinnedMesh* gpuSkin = GpuSkin(go, mesh, it.batched);
-        if (gpuSkin ? !BindSkinned(*gpuSkin, mesh, &it.model) : !BindDrawGeometry(go, mesh, it.batched, &entry)) continue;
-        const Mat4 model = it.model;
-        // A custom surface: its own lit program (a file that does not compile draws with the Standard material).
-        CustomLit* cust = mr->shader == MeshRenderer::Shader::Custom ? CustomFor(mr->customShader, gpuSkin != nullptr) : nullptr;
-        const bool custBad = mr->shader == MeshRenderer::Shader::Custom && !cust;
-        Material mat;
-        material(it, custBad, mat);
-        const TextureHandle tex{mat.tex[0]};
-        const float alpha = mr->color.a;
-        m_bindStage = cust ? &cust->stage : nullptr;
-        m_bindProg = cust ? cust->prog : ProgramHandle{};
-        setFrameUniforms();
-        Uniform("u_object", model.m);
-        setMaterial(mat);
-        // Every binding of one draw (bgfx forgets them after each submit): the material's pictures, the shadow atlases, the
-        // masks, a custom surface's own, then the state and the submit. Called once, or once per material slot.
-        auto drawWith = [&](TextureHandle albedo) {
-            bindPictures(mat, albedo);
-            if (cust) {   // the surface's own properties and pictures (MeshRenderer::shaderParams)
-                const oshader::ShaderFile sf = oshader::LoadShaderFile(mr->customShader);
-                if (sf.compiled && sf.compiled->ok) {
-                    const std::vector<float> pv = oshader::ResolveProperties(*sf.compiled, mr->shaderParams);
-                    for (std::size_t i = 0; i < sf.compiled->props.size() && i * 4 + 3 < pv.size(); ++i) {
-                        const UniformHandle uh = m_dev.FindUniform(cust->prog, "okp_" + sf.compiled->props[i].name);
-                        if (uh.Valid()) m_dev.SetUniform(uh, &pv[i * 4], 1);
-                    }
-                    for (std::size_t i = 0; i < sf.compiled->textures.size(); ++i) {
-                        const std::string pic = oshader::ResolveTexture(*sf.compiled, (int)i, mr->shaderParams);
-                        const TextureHandle t = pic.empty() ? TextureHandle{} : TextureFor(pic);
-                        Bind(("s_" + sf.compiled->textures[i].name).c_str(), t.Valid() ? t : m_white, SamplerFor(t, false));
-                    }
-                }
-            }
-            m_bindStage = nullptr;
-            m_bindProg = ProgramHandle{};
-            RenderState st;
-            st.depth = RenderState::Depth::LessEqual;
-            if (alpha < 0.999f || (cust && cust->writesAlpha)) { st.alphaBlend = true; st.depthWrite = false; }
-            st.cull = RenderState::Cull::None;   // as the GL renderer: both faces (it never culls)
-            m_dev.SetState(st);
-            m_dev.Submit(kColorView, cust ? cust->prog : (gpuSkin ? m_skinProg : m_prog));
-            ++m_stats.colorDraws;
-        };
-        if (entry && !entry->slotRanges.empty() && !mr->slotTextures.empty() && !custBad) {
-            // Material slots with their own pictures (MeshRenderer::slotTextures): each slot's triangles drawn with its
-            // picture, the object's own where the slot has none (the GL renderer's per-slot draw).
-            for (const auto& rg : entry->slotRanges) {
-                if (rg[2] <= 0) continue;
-                TextureHandle want = tex;
-                if (rg[0] >= 0 && rg[0] < (int)mr->slotTextures.size() && !mr->slotTextures[(std::size_t)rg[0]].empty()) {
-                    const TextureHandle st = TextureFor(mr->slotTextures[(std::size_t)rg[0]]);
-                    if (st.Valid()) want = st;
-                }
-                BindEntry(*entry, (std::uint32_t)rg[1], (std::uint32_t)rg[2]);
-                m_bindStage = cust ? &cust->stage : nullptr;
-                m_bindProg = cust ? cust->prog : ProgramHandle{};
-                drawWith(want);
-            }
-        } else {
-            drawWith(tex);
-        }
-        ++m_stats.items;
-
-        // Ground contact shadow (only without working shadow maps): the same mesh flattened onto the ground plane along
-        // the light, translucent black; a strict depth test with depth writes blends overlapping triangles once.
-        if (planarShadows && !go->firstPersonOnly && mr->groundShadow && mr->castShadows && mr->groundShadowStrength > 0.001f &&
-            ensure(m_contactTried, m_contactOk, "contact shadows",
-                   [&](std::string& why) { const bool k = m_contactProg.Build(m_dev, "contactshadow"); if (!k) why = m_contactProg.Error(); return k; }) &&
-            (gpuSkin ? BindSkinned(*gpuSkin, mesh, nullptr) : BindDrawGeometry(go, mesh, it.batched))) {
-            PassProgram& cp = gpuSkin ? m_skinContactProg : m_contactProg;
-            const Mat4 smvp = toDevice * (cvp * (Mat4::PlanarShadow(mr->groundShadowY + 0.01f, lightTravel) * model));
-            cp.Uniform("u_csMvp", smvp.m);
-            cp.Uniform4("u_csAlpha", mr->groundShadowStrength > 1.0f ? 1.0f : mr->groundShadowStrength);
-            RenderState cs;
-            cs.depth = RenderState::Depth::Less;
-            cs.blend = RenderState::Blend::Alpha;
-            cs.cull = RenderState::Cull::None;
-            cp.Submit(kColorView, cs);
-            ++m_stats.contactShadows;
-        }
+        if (transmissive(it)) { m_transItems.push_back(i - 1); continue; }   // after the copy of the frame (below)
+        drawItem(it, kColorView);
     }
     {
         const TextureStreamer::Stats& ts = m_streamer->LastStats();
@@ -2409,6 +2471,46 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_stats.particles = (std::uint32_t)m_particles.Draw(kColorView, scene, cvp, eye, hdr, ignore, &SceneRenderer::TextureForCb, this);
             m_stats.particleBatches = (std::uint32_t)m_particles.LastBatches();
         }
+    }
+
+    // ---- see-through items (MeshRenderer::transmission): the opaque frame (with the sky, the alpha-blended items and the
+    // particles) copied at full, half and quarter size (SSR's blur chain, ScreenEffects::RefractionCopies), then these
+    // items drawn over it in a view of their own, reading the copy where their refracted rays leave (lit sceneColor). With
+    // no copy (reflection probe captures, a device that cannot make it) they read the environment instead. ---------------
+    if (!m_transItems.empty()) {
+        bool copied = false;
+        float rects[12] = {};
+        const TextureFormat cf = hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8;
+        if (!m_bakingProbe && screenReady() && EnsureRefractTarget(w, h, cf)) {
+            std::uint16_t rv = kRefractView;
+            copied = m_screenFx.RefractionCopies(rv, m_dev.RenderTargetColor(m_colorTarget), w, h, cf, m_refractTarget);
+            if (copied) {
+                const int hw2 = std::max(w / 2, 1), hh2 = std::max(h / 2, 1), qw2 = std::max(w / 4, 1), qh2 = std::max(h / 4, 1);
+                const int AW = m_refractW, AH = m_refractH;
+                const bool bl = caps.originBottomLeft;
+                const int rx[3] = {0, 0, hw2}, ry[3] = {0, h, h}, rw[3] = {w, hw2, qw2}, rh[3] = {h, hh2, qh2};
+                for (int k = 0; k < 3; ++k) {
+                    rects[k * 4 + 0] = (float)rx[k] / (float)AW;
+                    rects[k * 4 + 1] = bl ? (float)(AH - ry[k] - rh[k]) / (float)AH : (float)ry[k] / (float)AH;
+                    rects[k * 4 + 2] = (float)rw[k] / (float)AW;
+                    rects[k * 4 + 3] = (float)rh[k] / (float)AH;
+                }
+            }
+        }
+        ViewDesc tv = cv;
+        tv.clearColor = false; tv.clearDepth = false;
+        m_dev.SetView(kTransView, tv);
+        setFrameUniforms();
+        const float refractU[4] = {copied ? 1.0f : 0.0f, 0.0f, caps.originBottomLeft ? 0.0f : 1.0f, 0.0f};
+        Uniform("u_refract", refractU);
+        Uniform("u_refractRect", rects, 3);
+        const Mat4 refractVp = cvp;
+        Uniform("u_refractVP", refractVp.m);
+        m_refractBound = copied;
+        for (std::size_t idx : m_transItems) drawItem(items[idx], kTransView);
+        m_refractBound = false;
+        m_stats.transmissive = (std::uint32_t)m_transItems.size();
+        m_stats.refraction = copied;
     }
 
     // ---- geometry streaming: loaded cells' meshes before they show (what is left of this frame's upload cap), then the
@@ -2438,18 +2540,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const bool aoHorizon = aoWanted && m_screenSettings.aoHorizon;
     const bool needSurface = ssrOn || aoHorizon;
     const bool screenFx = (taaOn || ssrOn || aoHorizon) &&
-        ensure(m_screenTried, m_screenOk, "screen effects", [&](std::string& why) {
-            bool k = m_screenFx.Init(m_dev);
-            if (!k) { why = m_screenFx.Error(); return false; }
-            for (int mode = 0; mode < 3 && k; ++mode) {
-                k = m_motionProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}});
-                if (!k) { why = m_motionProg[mode].Error(); break; }
-                // The SKINNED variant only where the lit program has one (GPU skinning on this device).
-                if (m_skinProg.Valid()) m_motionSkinProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}, {"SKINNED", 1.0f}});
-            }
-            if (k) m_motionDeformProg.Build(m_dev, "motion", std::string(), {{"MODE", 0.0f}, {"DEFORMED", 1.0f}});
-            return k;
-        }) && m_screenFx.EnsureTargets(w, h, needSurface);
+        screenReady() && m_screenFx.EnsureTargets(w, h, needSurface);
     if (screenFx) {
         m_viewSlot = PickViewSlot(vp, w, h);
         DrawMotion(postView++, 0, cvp, vp, eye, w, h);

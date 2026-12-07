@@ -178,6 +178,10 @@ public:
         std::uint32_t animatedMeshes = 0;        ///< meshes refilled as animated this frame (changing in place every frame)
         bool clustered = false;                  ///< lit read this frame's lights from the light clusters (ClusteredLighting)
         std::uint32_t lightsDropped = 0;         ///< lights past the limit (16 without clusters, kMaxClusterLights with)
+        std::uint32_t decals = 0;                ///< decals projected this frame (the ranked uniforms, or all in the clusters)
+        bool decalsClustered = false;            ///< the decals went through the light clusters (lit CLUSTERED)
+        std::uint32_t transmissive = 0;          ///< see-through items (MeshRenderer::transmission) drawn after the copy
+        bool refraction = false;                 ///< the frame behind them was copied for them to refract
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
     std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
@@ -187,10 +191,13 @@ public:
     std::uint32_t GpuProbeBakes() const { return m_gpuProbes.bakedTotal; }
     /// Light probes drawn on the GPU per frame at most, when the scene changed (none while it is still).
     static int& LightProbeBudget() { static int probes = 4; return probes; }
-    /// Decals the lit program projects per frame at most (the most important first: the largest seen from the eye).
+    /// Decals the lit program projects per frame at most without the light clusters (the most important first: the largest
+    /// seen from the eye). With the clusters (lit CLUSTERED, where the device has compute) up to kMaxClusterDecals,
+    /// each pixel looping over its cluster's list only.
     static int& DecalBudget() { static int decals = 8; return decals; }
-    /// Decals the last frame projected.
-    int FrameDecalCount() const { return m_decals.count; }
+    static constexpr int kMaxClusterDecals = 256;
+    /// Decals the last frame projected (through the uniforms or the clusters).
+    int FrameDecalCount() const { return (int)m_stats.decals; }
     /// Geometry streaming (stage 4 part 5): at most this many mesh bytes go to the device in one frame (the first mesh of
     /// a frame always goes, so a big one still arrives); the rest wait for the next frames, and an object with an LOD
     /// Group draws with a coarser level that is already there meanwhile (levels upload coarsest first).
@@ -495,10 +502,22 @@ private:
         static constexpr int kMax = 8;
         int count = 0;
         float toBox[kMax * 16] = {}, tex[kMax * 4] = {}, tint[kMax * 4] = {}, fade[kMax * 4] = {};
-        float fwd[kMax * 4] = {}, right[kMax * 4] = {}, up[kMax * 4] = {};
     } m_decals;
-    std::vector<std::uint64_t> m_decalTileUse;   // the frame each decal tile was last used
+    float m_clusterDecalBase = 0.0f, m_clusterDecals = 0.0f;   // this frame's decals in the lights buffer: first record, count
+    std::vector<float> m_decalRecords;           // every decal in view, 8 records each (lit CLUSTERED, cluster.okayshader)
+    std::vector<std::uint64_t> m_decalTileUse;   // the frame each picture tile was last used
+    /// The decals of the frame, and the picture tiles of the decals' and the visible materials' maps (copied in when new).
     void UpdateDecals(const Scene& scene, const Mat4& vp, const Vec3& eye);
+    /// The picture tile holding `name` (-1: none or not copied yet); marks it used this frame.
+    int PictureTile(const std::string& name);
+    // Transmission (MeshRenderer::transmission): the opaque frame copied, at full, half and quarter size side by side, for
+    // the see-through items drawn after it (Draw; lit sceneColor).
+    std::vector<std::size_t> m_transItems;   // this frame's see-through items (indices into the drawn list)
+    RenderTargetHandle m_refractTarget;
+    int m_refractW = 0, m_refractH = 0;
+    TextureFormat m_refractFormat = TextureFormat::RGBA8;
+    bool EnsureRefractTarget(int w, int h, TextureFormat f);
+    bool m_refractBound = false;   // the see-through items are drawing: sceneColor is the copy
     std::uint32_t m_lightProbeBakesThisFrame = 0;
     /// The data picture's table, masks and probes up to date (frames of its own when something changed); true when lit
     /// should read the probes.

@@ -134,6 +134,15 @@ field thickness: Thickness | How thick the object is in metres where light passe
 field anisotropy: Brushed Highlights | Stretches highlights along one direction, as on brushed metal or hair.
 field anisotropyRotation: Brushed Direction | The direction of the stretch, in degrees from the texture's u.
 field emissiveStrength: Glow Strength | Multiplies the glow colour. Above 1 it glows past white and blooms.
+field transmission: See-Through | How much light passes through the surface, as in glass or water. 0 is solid, 1 is clear.
+field ior: Light Bending (IOR) | Index of refraction: how much light bends passing through. Glass is 1.5, water 1.33.
+field attenuationColor: Tint Inside | The colour light takes inside tinted glass. Thicker parts take more of it.
+field attenuationDistance: Tint Distance | Metres of material after which light has the tint colour. 0 means no tint.
+field clearCoatMap: Clear Coat Map | A picture of where the clear layer is (its red channel).
+field clearCoatRoughnessMap: Clear Coat Roughness Map | A picture of the clear layer's roughness (its green channel).
+field sheenColorMap: Sheen Map | A picture of the sheen's colour.
+field sheenRoughnessMap: Sheen Spread Map | A picture of how widely the sheen spreads (its alpha channel).
+field anisotropyMap: Brushed Map | A picture of the brushed direction (red and green) and strength (blue).
 field emissiveNits: Glow Brightness (nits) | The glow in real-world units: nits are candela per square metre (a phone screen is about 500), on the same scale as lights in lux and lumens. 0 leaves it off.
 field roughness: Roughness | 0 is a mirror, 1 is fully rough (no sharp reflection). -1 takes it from the highlight size (shininess).
 field normalMap: Bump Picture | A special picture that makes a flat surface look bumpy (a normal map).

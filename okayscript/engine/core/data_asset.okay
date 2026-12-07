@@ -1,0 +1,221 @@
+module engine.core.data_asset
+import okay.math
+import engine.core.save_text as st
+
+// The OkayScript port of okay::DataAsset's fields and text (engine/src/Core/DataAsset.cpp: the `.okaydata` files that
+// hold item, enemy and level definitions; design note 90, the "Core: assets and saves" row). Ported: the fields
+// (Has, GetString, GetNumber, GetInt, GetBool, TryGetNumber, Set, Remove), the text Save writes (ToText: `# okaydata 2`
+// and escaped `key = value` lines) and the text Load reads (FromText: that format and the older plain one, a byte order
+// mark, '\r' line ends, blank and `#` lines). Not ported: the files themselves, the base folder and the cache
+// (Cached, Reload, ReloadIfChanged, Invalidate). The C++ stays the engine's code; nothing in the engine calls this yet.
+//
+// Written from our own C++ (the same checks in the same order) and from the C library's descriptions of what it calls:
+// strtod (okay.text's ReadF64Prefix: white space, the longest number at the start, inf, nan and hexadecimal numbers;
+// the C++ hands it a C string, so a value is read only up to its first 0 byte) and tolower in the "C" locale. No
+// outside source. Our own code. Its C interface is data_asset_c.okay;
+// tests/okayscript_compare/interop/data_asset_compare.cpp checks it against the C++.
+
+// One field: its key and its text.
+public struct Field {
+    public string key
+    public string value
+
+    public function Copy(this) -> Field { return MakeField(key.AsStr(), value.AsStr()) }
+}
+
+public function MakeField(string_view k, string_view v) -> Field {
+    var a = string()
+    a.Append(k)
+    var b = string()
+    b.Append(v)
+    return Field { key = a, value = b }
+}
+
+string_view HEADER = "# okaydata 2"   // (a module variable: a constant is a number, bool or char)
+
+// The fields in order (the first of a key is the one read).
+public struct DataAsset {
+    public List<Field> fields
+
+    internal function Find(this, string_view key) -> long {
+        for (unsigned long i = 0; i < fields.Length(); i++) {
+            if (fields.Get(i).key.AsStr() == key) { return i as long }
+        }
+        return -1
+    }
+
+    public function Has(this, string_view key) -> bool { return Find(key) >= 0 }
+
+    public function GetString(this, string_view key, string_view def) -> string {
+        long i = Find(key)
+        var out = string()
+        out.Append(if (i >= 0) fields.Get(i as unsigned long).value.AsStr() else def)
+        return out
+    }
+
+    // The leading number of the text (0 when there is none); a missing key, or a value that is not finite, gives `def`.
+    public function GetNumber(this, string_view key, double def) -> double {
+        long i = Find(key)
+        if (i < 0) { return def }
+        double v = 0.0
+        int status = 0
+        ReadF64Prefix(CText(fields.Get(i as unsigned long).value.AsStr()), ref v, ref status)
+        return if (math.IsFinite(v)) v else def
+    }
+
+    // GetNumber cut toward zero and clamped to the int range; `def` when it gives no usable number.
+    public function GetInt(this, string_view key, int def) -> int {
+        double v = GetNumber(key, math.FromBits(9221120237041090560))   // a NaN: missing or not usable
+        if (v != v) { return def }
+        if (v >= 2147483647.0) { return 2147483647 }
+        if (v <= -2147483648.0) { return -2147483648 }
+        return v as int
+    }
+
+    // true/false, yes/no, on/off, 1/0 in any case, blanks around allowed; `def` for anything else.
+    public function GetBool(this, string_view key, bool def) -> bool {
+        long i = Find(key)
+        if (i < 0) { return def }
+        string t = Trim(fields.Get(i as unsigned long).value.AsStr())
+        var v = string()
+        for (unsigned long k = 0; k < t.Length(); k++) {
+            unsigned char c = t.AsStr()[k]
+            v.PushByte(if (c >= 65 && c <= 90) c + 32 else c)
+        }
+        string_view w = v.AsStr()
+        if (w == "true" || w == "yes" || w == "on" || w == "1") { return true }
+        if (w == "false" || w == "no" || w == "off" || w == "0") { return false }
+        return def
+    }
+
+    // True (and `out` set) when the key's whole text (blanks around allowed) is one finite number.
+    public function TryGetNumber(this, string_view key, ref double out) -> bool {
+        long i = Find(key)
+        if (i < 0) { return false }
+        string t = Trim(fields.Get(i as unsigned long).value.AsStr())
+        if (t.Length() == 0) { return false }
+        string_view c = CText(t.AsStr())
+        double v = 0.0
+        int status = 0
+        unsigned long used = ReadF64Prefix(c, ref v, ref status)   // strtod's end: the start when nothing was read
+        if (used != c.length || !math.IsFinite(v)) { return false }
+        out = v
+        return true
+    }
+
+    // Add or replace.
+    public function Set(ref this, string_view key, string_view value) {
+        long i = Find(key)
+        if (i >= 0) {
+            ref Field f = fields.At(i as unsigned long)
+            f.value.Clear()
+            f.value.Append(value)
+            return
+        }
+        fields.Push(MakeField(key, value))
+    }
+
+    public function Remove(ref this, string_view key) {
+        long i = Find(key)
+        if (i >= 0) { fields.RemoveAt(i as unsigned long) }
+    }
+
+    // The text Save writes.
+    public function ToText(this) -> string {
+        var out = string()
+        out.Append(HEADER)
+        out.Append("\n")
+        for (unsigned long i = 0; i < fields.Length(); i++) {
+            out.Append(EncodeField(fields.Get(i).key.AsStr(), true).AsStr())
+            out.Append(" = ")
+            out.Append(EncodeField(fields.Get(i).value.AsStr(), false).AsStr())
+            out.Append("\n")
+        }
+        return out
+    }
+
+    // Replace the fields with those of a file's text (what Load does once the file is read).
+    public function FromText(ref this, string_view text) {
+        var read = List<Field>()
+        bool escaped = false
+        bool first = true
+        unsigned long at = 0
+        while (at < text.length) {
+            unsigned long stop = at
+            while (stop < text.length && text[stop] != 10) { stop++ }
+            string_view line = ByteRange(text, at, stop)
+            at = if (stop < text.length) stop + 1 else text.length
+            if (first && line.length >= 3 && line[0] == 239 && line[1] == 187 && line[2] == 191) {
+                line = ByteRange(line, 3, line.length)   // a byte order mark from a text editor
+            }
+            if (line.length > 0 && line[line.length - 1] == 13) { line = ByteRange(line, 0, line.length - 1) }
+            string t = Trim(line)
+            if (first) {
+                first = false
+                escaped = t.AsStr() == HEADER
+            }
+            if (t.Length() == 0 || t.AsStr()[0] == 35) { continue }   // blank, or '#'
+            long eq = -1
+            if (escaped) {
+                eq = st.FindSeparator(t.AsStr())
+            } else {
+                for (unsigned long k = 0; k < t.Length(); k++) {
+                    if (t.AsStr()[k] == 61) {
+                        eq = k as long
+                        break
+                    }
+                }
+            }
+            if (eq < 0) { continue }
+            unsigned long e = eq as unsigned long
+            string k = Trim(ByteRange(t.AsStr(), 0, e))
+            string v = Trim(ByteRange(t.AsStr(), e + 1, t.Length()))
+            if (escaped) {
+                read.Push(MakeField(st.Unescape(k.AsStr()).AsStr(), st.Unescape(v.AsStr()).AsStr()))
+            } else {
+                read.Push(MakeField(k.AsStr(), v.AsStr()))
+            }
+        }
+        fields = read
+    }
+}
+
+public function NewDataAsset() -> DataAsset { return DataAsset { fields = List<Field>() } }
+
+// The text a C function sees: up to the first 0 byte.
+function CText(string_view s) -> string_view {
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == 0) { return ByteRange(s, 0, i) }
+    }
+    return s
+}
+
+function IsBlank(unsigned char c) -> bool { return c == 32 || c == 9 || c == 13 || c == 10 }
+
+// Without the spaces, tabs, '\r' and '\n' at both ends.
+function Trim(string_view s) -> string {
+    unsigned long a = 0
+    while (a < s.length && IsBlank(s[a])) { a++ }
+    unsigned long b = s.length
+    while (b > a && IsBlank(s[b - 1])) { b-- }
+    var out = string()
+    out.Append(ByteRange(s, a, b))
+    return out
+}
+
+// Escaped as the save files are; a blank at either end as \s (the reader trims blanks), and a key's leading '#' as \#.
+function EncodeField(string_view v, bool key) -> string {
+    string e = st.Escape(v, key)
+    string_view t = e.AsStr()
+    var out = string()
+    if (t.length == 0) { return out }
+    bool front = t[0] == 32
+    unsigned long from = if (front) 1 else 0
+    // the back blank is looked at after the front one was replaced: a lone " " becomes "\s" only once
+    bool back = t.length > from && t[t.length - 1] == 32
+    if (key && !front && t[0] == 35) { out.Append("\\") }
+    if (front) { out.Append("\\s") }
+    out.Append(ByteRange(t, from, if (back) t.length - 1 else t.length))
+    if (back) { out.Append("\\s") }
+    return out
+}

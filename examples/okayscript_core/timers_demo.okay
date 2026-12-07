@@ -1,0 +1,64 @@
+// The engine's pull-based timers written in OkayScript: a port of the C++ okay::Countdown and okay::Cooldown
+// (engine/include/okay/Core/Countdown.hpp) (okayscript/engine/core/countdown.okay in the source tree; the release puts a
+// copy in engine\core beside this file, scripts/build-windows-dist.sh).
+// Run it with: Tools\okayscript.exe run examples\okayscript_core\timers_demo.okay   (it prints timers_demo.out)
+// The engine itself still uses its C++ copy; tests/okayscript_compare/interop/countdown_compare.cpp checks that both give
+// the same answers. Our own code.
+import engine.core.countdown as cd
+
+function main() {
+    float frame = 1.0 / 60.0
+
+    // A three-second fuse ticked at 60 frames a second: it goes off on frame 180, once.
+    cd.Countdown fuse = cd.StartedCountdown(3.0)
+    int frames = 0
+    int fired = 0
+    for i in 0..200 {
+        frames = frames + 1
+        if (fuse.Tick(frame)) {
+            fired = fired + 1
+            print($"fuse: went off on frame {frames}")
+        }
+    }
+    print($"fuse: went off {fired} time(s); done {fuse.Done()}, progress {fuse.Progress()}")
+
+    // A jump pressed 0.1 s before landing still jumps (a 0.12 s buffer); one pressed 0.2 s before does not.
+    cd.Countdown buffer = cd.Countdown()
+    buffer.Start(0.12)
+    for i in 0..6 { buffer.Tick(frame) }
+    print($"jump buffer, landed 0.1 s after the press: jumps {buffer.Consume()}; again {buffer.Consume()}")
+    buffer.Start(0.12)
+    for i in 0..12 { buffer.Tick(frame) }
+    print($"jump buffer, landed 0.2 s after the press: jumps {buffer.Consume()}")
+
+    // A weapon that may fire four times a second, the trigger held for 10 seconds: 40 shots at any frame rate.
+    float[] rates = [30.0, 60.0, 144.0]
+    foreach (rate in rates) {
+        cd.Cooldown gun = cd.CooldownOf(0.25)
+        float dt = 1.0 / rate
+        int shots = 0
+        int ticks = (rate * 10.0) as int
+        for i in 0..ticks {
+            gun.Tick(dt)
+            if (gun.TryUse()) { shots = shots + 1 }
+        }
+        print($"held fire at {rate as int} fps for 10 s: {shots} shots")
+    }
+
+    // A day-long countdown ticked a frame at a time keeps time (it counts in double, as the C++ does).
+    cd.Countdown day = cd.StartedCountdown(86400.0)
+    for i in 0..(60 * 3600) { day.Tick(frame) }
+    print($"a day-long countdown after one hour of frames: {day.Remaining() as int} s left")
+
+    // Bad numbers are never errors: NaN and negative durations count as 0, a NaN tick adds no time.
+    cd.Countdown odd = cd.StartedCountdown(-5.0)
+    print($"a countdown of -5 s: duration {odd.Duration()}, goes off on the next tick: {odd.Tick(0.0)}")
+
+    // A save taken mid-way and loaded into a new timer.
+    cd.Countdown stun = cd.StartedCountdown(2.0)
+    stun.Tick(0.5)
+    stun.Pause()
+    cd.Countdown back = cd.Countdown()
+    back.Load(stun.Save())
+    print($"saved and loaded: remaining {back.Remaining()}, paused {back.Paused()}, running {back.Running()}")
+}

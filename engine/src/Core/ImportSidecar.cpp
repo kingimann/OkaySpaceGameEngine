@@ -9,6 +9,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <unordered_map>
 
 namespace okay {
@@ -19,48 +20,15 @@ namespace fs = std::filesystem;
 
 using str::LowerAscii;
 
-// The block of `kind` in the meta text: its version and its `set` lines (values unescaped). A file may hold the
-// block more than once (hand edits): later lines win, as they always did.
-bool ParseBlock(std::istream& in, const std::string& kindName, int& version, ImportSettings::Pairs& pairs) {
-    std::string line;
-    bool right = false, found = false;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.rfind("importer ", 0) == 0) {
-            std::istringstream is(line.substr(9));
-            std::string kind;
-            is >> kind;
-            right = LowerAscii(kind) == kindName;
-            if (right) {
-                found = true;
-                int v = 1;
-                if (is >> v) version = v;
-            }
-            continue;
-        }
-        if (!right || line.rfind("set ", 0) != 0) continue;
-        std::string rest = line.substr(4);
-        const std::size_t sp = rest.find_first_of(" \t");
-        const std::string key = sp == std::string::npos ? rest : rest.substr(0, sp);
-        std::string val = sp == std::string::npos ? std::string() : rest.substr(sp + 1);
-        while (!val.empty() && (val[0] == ' ' || val[0] == '\t')) val.erase(0, 1);
-        if (key.empty()) continue;
-        const std::string unescaped = savefmt::Unescape(val);
-        bool replaced = false;
-        for (auto& kv : pairs) if (kv.first == key) { kv.second = unescaped; replaced = true; }
-        if (!replaced) pairs.emplace_back(key, unescaped);
-    }
-    return found;
-}
-
 ImportSidecar ReadUncached(const std::string& metaPath, AssetType kind) {
     ImportSidecar sc;
     sc.settings = ImportSettings::Defaults(kind);
     std::ifstream in(metaPath, std::ios::binary);
     if (!in) return sc;
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     int version = 1;
     ImportSettings::Pairs raw;
-    if (!ParseBlock(in, AssetTypeName(kind), version, raw)) return sc;
+    if (!ParseMetaBlock(text, AssetTypeName(kind), version, raw)) return sc;
     sc.found = true;
     sc.settings = ImportSettings::FromPairs(kind, version, raw);
     const int current = ImportSettings::CurrentVersion(kind);

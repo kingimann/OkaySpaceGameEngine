@@ -1,0 +1,7 @@
+repository files (examples/modeling): at least 100, every one read, more than 10,000 faces; 0 differ
+generated meshes, queries: 199984 compared, 0 differ
+generated meshes' texts read back: 4000 texts, 1668 refused, 0 differ
+damaged copies: 6000 texts, 5309 refused, 0 differ
+random record lines: 20000 texts, 18563 refused, 0 differ
+IsOkayMeshPath: 11 compared, 0 differ
+identical

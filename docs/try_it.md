@@ -128,6 +128,8 @@ release job or the installer build for this change.
 | osasyncio | OkayScript async I/O: `async` code awaits sockets (`ReadAsync`, `WriteAsync`, `AcceptAsync`, `ConnectAsync`), files (`async.ReadFile`, `WriteFile`, `AppendFile`) and other programs (`okay.process`) without a thread per waiting task | `Tools\okayscript.exe run examples\okayscript_async\async_echo_server.okay demo` | New on `claude2/okayscript-async-io`, not merged or released; tested on Linux (all three targets; Windows through our stand-ins); real Windows is unverified |
 | osaudio | The engine's WAV reader, 3D sound effects (reverb, Doppler, muffling) and mixer arithmetic written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay` | New on `claude2/okayscript-port-audio`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | oscore | The engine's small text helpers, safe file-name check, StringId hash and CSS colour reader written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_core\text_demo.okay` | New on `claude2/okayscript-port-core-1`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
+| oscore2 | The engine's JSON reader and writer, its tolerant float reader, its command-line parser and its countdown and cooldown timers written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_core\config_demo.okay`, then `timers_demo.okay` | New on `claude2/okayscript-port-core-2`, not merged or released; tested on Linux (Windows code through stand-ins; real Windows run pending); the comparison with the C++ cannot be run from a release |
+| oscore3 | The engine's save-file text, asset import settings and data assets written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_core\assets_demo.okay` | New on `claude2/okayscript-port-core-assets`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | oscript | One table of engine functions for OkayScript and C#: `add_torque` in OkayScript, the same save, key, action, force, audio-group and time functions in both | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/one-script-api`; tested headless (`script_api_parity`), the editor steps are unverified |
 | osdebug | Debugging compiled OkayScript: `okayscript debug` opens a program in a debugger; every Windows .exe gets a .pdb beside it | `Tools\okayscript.exe debug examples\okayscript_native\debug_me.okay` (needs WinDbg or Visual Studio) | New on `claude2/okayscript-debug`, not merged or released; tested on Linux (gdb, LLDB) and on GitHub's Windows runner with the console debugger cdb (a breakpoint by source line, the variables, the stack); the WinDbg and Visual Studio windows are unverified |
 | osinput | The engine's input glue (keys, mouse buttons, touch controls, use and lean keys, tap-or-hold) in OkayScript | `set OKAY_OKAYSCRIPT_INPUT=1`, then `OkayEngine.exe`; Console line `[input] input glue: OkayScript ...`; Play `examples\input\input_playground.okayscene` and `examples\fp_hand\fp_hand_test.okayscene`: everything as before | Same results as the C++ on random inputs (Linux, and the Windows code through our stand-ins); off by default (slower per call); nothing run on Windows |
@@ -140,6 +142,7 @@ release job or the installer build for this change.
 | osone9 | OkayScript: inventory slots, giving items, equipment and dropping through `Okay.Inventory`; the old names (`inv_has`, `inv_slot`, `equip`, `drop_item` ...) still answer 1 / 0 as before | A script on an object, in `Tools\OkayEngine.exe` | New on `claude2/okayscript-one-front-9`; tested headless (`script_vm_aliases`, `inventory_script`), the editor steps are unverified |
 | osone10 | OkayScript: item info, crafting, pickups, loot and behavior trees through `Okay.Inventory` and the new `Okay.Behavior`; the old names (`item_def`, `craft`, `loot_roll`, `bt_set`, `bt_run` ...) still answer as before | A script on an object, in `Tools\OkayEngine.exe`; the shipped `examples\behavior_trees\GuardBrain.okaybt` | New on `claude2/okayscript-one-front-10`; tested headless (`script_vm_aliases`, `inventory_script`, `behavior_tree`), the editor steps are unverified |
 | osport-gameplay | The inventory rules and combat maths in OkayScript, beside the C++ (the engine still uses the C++); a comparison program runs both on the same inputs | Not in a release: GitHub's `okaycodegen-run` Windows job builds and runs `inventory_compare.exe` and `combat_compare.exe`; by hand from the source with MinGW (steps below); in the game, inventory and combat behave as before | New on `claude2/okayscript-port-gameplay`, not merged or released; compared on Linux and through the Windows stand-ins, real Windows unverified |
+| osscene | The engine's transform hierarchy (parents, children, local and world positions) and its object ids and component lists written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay` and `objects_demo.okay` | New on `claude2/okayscript-port-scene-1` and `-scene-2`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | osstream | The engine's world streaming grid, LOD level choice and texture mip budget written in OkayScript (ports; the engine still uses its C++) | `Tools\okayscript.exe run examples\okayscript_stream\stream_demo.okay` | New on `claude2/okayscript-port-stream`, not merged or released; tested on Linux (Windows code through stand-ins only); the comparison with the C++ cannot be run from a release |
 | ostools | OkayScript tools: `okayscript fmt` (one layout for .okay files), Format Document and Rename Symbol (F2) in VS Code, types and variables for gdb, `okayscript profile` | `okayscript.exe fmt <folder>` from a test build (the native compiler); VS Code with the OkayScript extension; gdb and `profile` on Linux only | New on `claude2/okayscript-tools`, not merged or released; tested on Linux (fmt over every library and test file, language-server tests, a gdb session, a profile run); Windows and VS Code not run |
 | own-switch | One place to switch our own code on and off, all ON by default since 2026-11-23 (launcher Settings > Experimental, editor View menu) | Launcher: Settings > Experimental. Editor: View > Rendering & Performance > Experimental | Linux build only; Windows unverified |
@@ -3028,6 +3031,93 @@ Windows calls) and both comparisons on linux-x64, as a shared library and as Win
 (about 120,000 generated text inputs, 175,000 repository inputs, 400,000 colours: 0 differences). Unverified: a real
 Windows run of the demo and of the comparison programs. Not done: the engine does not use these copies.
 
+## oscore2. OkayScript ports of the JSON reader and writer, tolerant floats, the command line and the timers (comparative, not switched on)
+
+**What it is.** More of the engine's "Core" written again in OkayScript, beside the C++: the JSON reader and writer
+the engine uses for settings and data files, the forgiving float reader (it also accepts `nan` and `inf`), and the
+command-line parser the player and tools use (`--windowed`, `--width 1280`, `--cvar NAME=VALUE`, the usage text). The
+engine still runs the C++ copies. Test programs run both copies on the same inputs, including every JSON file in the
+repository, and show they give the same answers. Tracker row: "Core" in `docs/status/okayscript_migration.md`;
+design notes 87 and 88 in `docs/scripting/okayscript_systems_design.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_core\config_demo.okay`.
+   It compiles the demo (with the port files the release puts in `examples\okayscript_core\engine\core`) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_core\config_demo.out`: `read 5 keys; size has 2
+numbers`, then the settings written back indented (`"name": "Okay é"`, `"volume": 0.8`, `"size"` with `1280` and
+`720`, `"big": 1e+21`, `"tiny": 5e-324`); four broken documents with their messages (`leading zero at byte 7`,
+`bad number at byte 6`, `lone high surrogate at byte 7`, `expected ':' at byte 5`); six floats (`' 1.5 ' -> 1.5`,
+`'-inf' -> -inf`, `'NaN(1)' -> nan`, `'1e' -> not one number`, `'3.4e39' -> not one number`, `'0.1' -> 0.1`); the
+line `windowed true, width 1280, cvars 2, scene level1.okayscene`; and the usage text starting
+`Usage: OkaySpacePlayer [options]`.
+
+3. Run `Tools\okayscript.exe run examples\okayscript_core\timers_demo.okay` (the countdown and cooldown timers a game
+   polls each frame).
+
+**What you should see.** Exactly `examples\okayscript_core\timers_demo.out`: `fuse: went off on frame 180` (a
+3-second fuse at 60 frames a second, once), the jump buffer lines (`jumps true; again false`, then `jumps false`),
+`held fire at 30 fps for 10 s: 40 shots` and the same 40 at 60 and 144 fps, `a day-long countdown after one hour of
+frames: 82800 s left`, `a countdown of -5 s: duration 0.0, goes off on the next tick: true`, and
+`saved and loaded: remaining 1.5, paused true, running false`.
+
+**The C++ fix in this change.** A number option with a NUL byte inside (`--width 5<NUL>x`) used to be read as `5`;
+now it is refused. Nothing typed at a prompt can contain a NUL, so this is not visible by hand;
+`tests/test_command_line_strict.cpp` checks it.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. On Linux:
+`okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="json_compare tolerant_numbers_compare command_line_compare countdown_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+Every line must end in `0 differ` and the last line must say `identical`. In GitHub's `okaycodegen-run` workflow the
+"Windows" job runs the same programs on a real Windows machine.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins) and the
+four comparisons (about 1.1 million inputs: 0 differences). Unverified until the CI run is read: a real Windows and
+a real linux-arm64 run. Not done: the engine does not use these copies.
+
+## oscore3. OkayScript save-file text, import settings and data asset ports (comparative, not switched on)
+
+**What it is.** Two pieces of the engine's Core were written again in OkayScript, beside the C++: the text inside a
+save file (how values are written, the `okaysave 3` checksum that catches edited or damaged files, the older save
+formats that still load, and the message the game shows for each kind of damage), and the import settings kept in an
+asset's `.okaymeta` file (which kind an asset is by its file name, reading the stored settings, upgrading old layouts,
+bad values falling back to the default), and data assets (the `.okaydata` files that hold item, enemy and level
+definitions: their text, and reading numbers and flags from their fields). The engine still runs the C++ copies. A test program runs both copies on the
+same inputs and shows they give the same answers. Tracker row: "Core: assets and saves" in
+`docs/status/okayscript_migration.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_core\assets_demo.okay`.
+   It compiles the demo (with the port files the release puts in `examples\okayscript_core\engine\core`) and
+   runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_core\assets_demo.out`: the save file's text
+(`okaysave 3`, five lines `coins=i:1250`, `health=f:0.75`, `player.name=s:Ada`, `spawn=v:1.5,0,-3.25`,
+`tutorial.done=b:1`, then `#end` and `#sum ac6ce4d2ed455813`), then `Read back: ok, coins 1250, name Ada`,
+`Edited by hand: refused, the file doesn't match its checksum (damaged or edited)`, `Old format 1: ok, level 3`, then
+`Art/Hero.PNG is a texture, Music\theme.ogg is audio, notes.md is other`, then three settings lines: a v1 texture
+block upgraded (`texture v2 srgb=0 filter=point ... maxSize=16384 mipmaps=0` with the note
+`texture settings migrated from v1 to v2`), a model block with a bad value (note
+`model: bad value 'smooth' for 'normals', using the default`; the unknown key `lod.count=3` is kept), and an audio
+block from a newer layout (`audio v3 ...` with the note
+`audio settings were written by a newer layout (v3, this build reads v2)`). Last, a data asset's file text
+(`# okaydata 2`, then `name = Goblin`, `hp = 30`, `speed = 3.5 m/s`, `note = \stwo\nlines\s`) and
+`Read back: 4 fields, hp 30, speed as a number 3.5, strictly a number: no`.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so it is not something a release can
+run. On Linux: `okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="save_text_compare import_settings_compare data_asset_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+Every line must end in `0 differ` and the last line must say `identical`. The C++ reads numbers with GCC's library,
+which the port follows, so these two run on Linux (x86-64 and the ARM64 job of `okaycodegen-run`) and as Windows code
+through our stand-ins, not in the real Windows job.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins, in the
+release's folder layout) and the two comparisons (147,000 save-text cases and 100,029 import-settings cases: 0
+differences), and the data assets (70,000 cases: 0 differences). Unverified: a real Windows run of the demo, the ARM64 run of the comparisons (in CI), and the release
+packaging step that copies the port files (not run end to end).
+
 ## oscript. One table of engine functions for OkayScript and C#
 
 What changed: 20 engine functions are now written once and used by both script languages (and by the visual-script
@@ -3472,6 +3562,47 @@ What was run: on Linux, both comparisons (64,256 inventory and 254,000 combat ca
 as a shared library and as windows-x64 code through our stand-ins of the Windows calls; steps 2 and 3 were run with
 MinGW on Linux and made both `.exe` files (not run there). Unverified: a real Windows PC (GitHub's `okaycodegen-run`
 Windows job runs these programs once the branch is in a PR), and the game itself on Windows.
+
+## osscene. OkayScript transform hierarchy port (comparative, not switched on)
+
+**What it is.** The engine's transform hierarchy, the part of the scene that says where each object is (its parent,
+its children and their order, its position, rotation and scale, and the same values in the world), was written again in
+OkayScript beside the C++. The engine still runs the C++ copy. A test program runs both copies on the same steps and
+shows they give exactly the same numbers. Tracker row: "Scenes, objects and components" in
+`docs/status/okayscript_migration.md`; design note 92 in `docs/scripting/okayscript_systems_design.md`.
+
+**Steps (Windows, release or test build from the first release after this is merged).**
+1. Open a Command Prompt in the folder with `OkaySpace.exe`.
+2. Run `Tools\okayscript.exe run examples\okayscript_scene\transform_demo.okay`.
+   It compiles the demo (with the port file the release puts beside it and the vector maths file it puts in `engine\math\` there) and runs it.
+
+**What you should see.** Exactly the lines in `examples\okayscript_scene\transform_demo.out`: a car at (10, 0, 0),
+turned 90 degrees and scaled 2x, with a wheel one unit along its own x axis, so
+`Wheel in the world: (10.0, 0.0, -2.0)` and `A point 1 unit up from the wheel: (10.0, 2.0, -2.0)`; then
+`Children of the car: wheel, driver, box` and, after the box is moved first, `box, wheel, driver`; then the wheel
+falls off and keeps its place: `Wheel's own position now (a root): (10.0, 0.0, -2.0)`, scale `(2.0, 2.0, 2.0)`,
+children `box, driver`; then the car moves 5 along z and only what is still under it follows:
+`Driver after the car moved 5 along z: (10.0, 0.0, 5.0)`, `Wheel (not under the car any more): (10.0, 0.0, -2.0)`;
+last, `Put the car under its driver: false` (a loop is refused) and `Driver is under the car: true, depth 1`.
+
+**Second demo: object ids and component lists.** Run `Tools\okayscript.exe run examples\okayscript_scene\objects_demo.okay`.
+You should see exactly `examples\okayscript_scene\objects_demo.out`: two new objects with ids 1 and 2, each with its
+Transform; the crate gets `Collider#3 Rigidbody#4` (the rule "a Rigidbody needs a Collider" added the Collider first);
+the lamp gets `BoxCollider#5 Rigidbody#6` (a BoxCollider counts as a Collider, so no extra one); `Crate's Collider is
+needed by: #4` and `Lamp's BoxCollider is needed by: #0 (none)` (the C++ compares exact types there); two Lights asked
+for give `#7 and #7` (only one allowed); the Light moved up two places, then the Rigidbody put first, with the
+Transform always leading; `Remove the Transform: false`; the destroyed crate is `gone`; the next new object gets id 3.
+
+**The comparison with the C++ (not in the release).** It needs a C++ compiler, so a release cannot run it. It runs in
+GitHub's `okaycodegen-run` workflow on a real Windows machine (job "Windows", the interop program
+`transform_tree_compare.exe` and `component_lists_compare.exe`); the first line of each must end in `0 differ` and the last line must say `identical`. On Linux:
+`okayscript/native/build.sh`, then
+`OKAY_INTEROP_NAMES="transform_tree_compare component_lists_compare" bash okayscript/native/tests/run_interop.sh okayscript/native/build/okayscript`.
+
+**Status.** Verified here on Linux: the demo (debug, `--release`, and as Windows code through our stand-ins of the
+Windows calls) and the comparisons (400 random forests, 100,000 steps and 2 fixed edge cases; 300 objects and 18,000 component-list steps: 0 differences). Unverified:
+a real Windows run of the demos and of the comparison programs, and the release packaging step that copies the port files
+beside the demo (not run end to end).
 
 ## osstream. OkayScript streaming grid, LOD and mip budget ports (comparative, not switched on)
 

@@ -1,0 +1,9 @@
+generated texts: 30000 compared, 0 differ
+  (some of them read)
+damaged texts: 30000 compared, 0 differ
+random bytes: 30000 compared, 0 differ
+deep nesting: 2000 compared, 0 differ
+numbers written: 200000 compared, 0 differ
+texts escaped: 30000 compared, 0 differ
+repository inputs: not run (no repository checkout here)
+identical

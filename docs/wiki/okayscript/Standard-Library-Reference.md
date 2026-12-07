@@ -314,6 +314,7 @@ the `string` exists and is not changed. **The compiler checks that** (round E5, 
 | `ParseI64` | `function ParseI64(string_view s, ref long out) -> bool` | an optional `+`/`-` and digits 0-9 into `out`; `false` (out unchanged) if not a number or it does not fit | |
 | `ParseF64` | `function ParseF64(string_view s, ref double out) -> bool` | a decimal number (optional sign, digits, optional `.` and digits, optional `e`/`E` exponent) into `out`, correctly rounded (ties to even); `false` if not a number | |
 | `ParseF64Status` | `function ParseF64Status(string_view s, ref double out) -> int` | `ParseF64` that says what it found: 0 in range, 1 not a number, 2 out of range (overflow to infinity, or a tiny inexact result) | |
+| `ParseF32Status` | `function ParseF32Status(string_view s, ref float out) -> int` | the nearest float, as C's strtof reads it (ties to even, never rounded twice through a double), and what it found: 0 in range, 1 not a number, 2 out of range (overflow to infinity, or below the smallest normal float and not exact) | design note 87 |
 | `AppendUtf16` (function) | `function AppendUtf16(ref List<unsigned short> out, string_view s) -> bool` | appends the UTF-16 units of `s` to `out`; `false` at the first invalid UTF-8 byte | |
 
 `ParseI64` and `ParseF64` take the whole text: spaces, `0x` prefixes, `inf` and `nan` are not numbers; `.5` and `5.`
@@ -1268,7 +1269,8 @@ may wait on a socket. Not yet: time limits on the async calls, UDP async calls, 
 | `Listen` | `function Listen(Address at) -> TcpListener throws NetError` | listens (backlog 128). Port 0: the system picks one (`LocalAddress` says which). An IPv6 address takes IPv6 only | `AddressInUse`, ... |
 | `TcpListener` | `.Accept() -> TcpStream`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | the next connection (a blocking stream even when the listener is non-blocking) | `TimedOut`, `WouldBlock` |
 | `BindUdp` | `function BindUdp(Address at) -> UdpSocket throws NetError` | a UDP socket on `at` (port 0: picked) | `AddressInUse`, ... |
-| `UdpSocket` | `.SendTo(string_view data, Address to) -> unsigned long`, `.ReceiveFrom(ref string out, unsigned long max, ref Address from) -> unsigned long`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.Close()` | one datagram each way; a datagram longer than `max` is cut short (the rest is lost) | `MessageTooLong`, `TimedOut` |
+| `OpenUdp` | `function OpenUdp(bool v6) -> UdpSocket throws NetError` | a UDP socket not bound yet (IPv4, or IPv6 only): `.Bind(at)` binds it, else its first `SendTo` binds a port the system picks | `NotSupported`, ... |
+| `UdpSocket` | `.SendTo(string_view data, Address to) -> unsigned long`, `.ReceiveFrom(ref string out, unsigned long max, ref Address from) -> unsigned long`, `.Bind(Address at)`, `.WaitReadable(long ms) -> bool`, `.SetBroadcast(bool)`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.Close()` | one datagram each way; a datagram longer than `max` is cut short (the rest is lost). `WaitReadable`: true when a datagram waits within `ms` (less than 0: no limit), false when the time ran out. `SetBroadcast(true)`: sends to 255.255.255.255 are allowed (LAN discovery). On Windows a UDP socket does not report an earlier datagram's "port unreachable" on a later receive (`SIO_UDP_CONNRESET` off), as on Linux | `MessageTooLong`, `TimedOut`, `InvalidArgument` (a second `Bind`) |
 | `Lookup` | `function Lookup(string_view name) -> List<Address> throws NetError` | the addresses of a name (port 0), IPv4 first; an address written as text is itself. Linux: `/etc/hosts`, then `localhost` is loopback (RFC 6761), then DNS queries (UDP, TCP when cut short) to the servers in `/etc/resolv.conf`, our own code (RFC 1035, `okay.net.dns`), no C library. Windows: `GetAddrInfoW` | `NotFound`, `BadAddress`, `TimedOut` |
 | `QueryDns` | `function QueryDns(string_view name, Address server, long ms) -> List<Address> throws NetError` | asks one DNS server for A and AAAA records (follows CNAMEs; replies with the wrong id, question or sender are ignored) | `NotFound` (no such name), `BadReply`, `TimedOut` |
 | `NewPoller` | `function NewPoller() -> Poller throws NetError` | a readiness poller: epoll on Linux, `WSAPoll` on Windows | |
@@ -1458,7 +1460,7 @@ the IPv6 family number (10 on Linux, 23 on Windows). Results: 0 or a count, or a
 | `Connect`, `Bind`, `Listen`, `Accept` | `connect`, `bind`, `listen`, `accept4` | `connect`, `bind`, `listen`, `accept` |
 | `Send`, `Recv`, `SendTo`, `RecvFrom` | `sendto` (`MSG_NOSIGNAL`), `recvfrom` | `send`, `recv`, `sendto`, `recvfrom` |
 | `Close`, `Shutdown` | `close`, `shutdown` | `closesocket`, `shutdown` |
-| `SetNoDelay`, `SetReuseAddress`, `SetV6Only`, `SocketError` | `setsockopt`/`getsockopt` (`SO_REUSEADDR`) | the same (`SO_EXCLUSIVEADDRUSE` instead of `SO_REUSEADDR`) |
+| `SetNoDelay`, `SetReuseAddress`, `SetV6Only`, `SetBroadcast`, `SocketError` | `setsockopt`/`getsockopt` (`SO_REUSEADDR`, `SO_BROADCAST`) | the same (`SO_EXCLUSIVEADDRUSE` instead of `SO_REUSEADDR`); a UDP `Socket` also gets `WSAIoctl(SIO_UDP_CONNRESET)` off |
 | `SetNonBlocking` | `fcntl` | `ioctlsocket(FIONBIO)` |
 | `WaitReady`, `WaitConnected` | `ppoll` | `WSAPoll`, and `select` for a connection |
 | `Poller*` | `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `eventfd2` | `WSAPoll` over a list, a UDP socket on 127.0.0.1 to wake it |
@@ -1531,7 +1533,7 @@ exactly as described on this page, under these names, until the owner decides:
 
 | Kept name | Where | The type it is about |
 |---|---|---|
-| `ParseI64`, `ParseF64`, `ParseF64Status` | okay.text | `long`, `double` |
+| `ParseI64`, `ParseF64`, `ParseF64Status`, `ParseF32Status` | okay.text | `long`, `double`, `float` |
 | `AppendI64`, `AppendU64`, `AppendF64` | `string` methods | `long`, `unsigned long`, `double` |
 | `AsStr` | `string` method | `string_view` |
 | `PrintI64`, `PrintU64`, `PrintF64`, `PrintF32`, `PrintStr`, `FormatF64` | okay.core | `long`, `unsigned long`, `double`, `float`, `string_view` |

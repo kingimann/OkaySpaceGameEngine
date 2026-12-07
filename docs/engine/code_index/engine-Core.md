@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 87 headers, 582 names.
+Back to the [code index](../code_index.md). 87 headers, 585 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -348,6 +348,7 @@ Back to the [code index](../code_index.md). 87 headers, 582 names.
 - `ModelImportSettings` struct, line 62: Model import settings.
 - `AudioImportSettings` struct, line 71: Audio import settings.
 - `ImportSettings` class, line 80: All import settings of one asset. Only the block that matches 'kind' is stored; types
+- `ParseMetaBlock` function, line 130: The 'importer <kind> [version]' block of a '.okaymeta' text for the kind named 'kindName' (lower case): its version
 
 ## `engine/include/okay/Core/ImportSidecar.hpp`
 
@@ -613,8 +614,10 @@ Back to the [code index](../code_index.md). 87 headers, 582 names.
 - `FacadeGuard` class, line 164: Holds the facade lock for the scope.
 - `IsReservedDeviceName` function, line 174: True for names a Windows file system treats as devices (CON, PRN, AUX, NUL, COM1-9,
 - `ReadFileCapped` function, line 177: Read a whole file, refusing one bigger than 'maxBytes' (error says why).
-- `SaveFile` class, line 211: A single save file — a typed key/value store you can write to disk and read
-- `Save` class, line 301: Easy-Save-style global facade: name a file once and Save/Load keys into it.
+- `SaveText` function, line 199: The text SaveFile::Save writes for these keys (format 'okaysave 3'): the header, one 'key=type:payload' line per key
+- `ParseSaveText` function, line 204: Read a save file's text into 'out' (what SaveFile::Load does with the file's bytes, before any backup): true for a
+- `SaveFile` class, line 220: A single save file — a typed key/value store you can write to disk and read
+- `Save` class, line 310: Easy-Save-style global facade: name a file once and Save/Load keys into it.
 
 ## `engine/include/okay/Core/SaveFramework.hpp`
 

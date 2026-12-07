@@ -1,0 +1,218 @@
+module engine.net.channels_c
+import engine.net.channels as ch
+
+// The C interface of channels.okay, in its own file so a program that imports channels holds no `export "C"` (OS2040).
+//   uint64_t okay_netchan_run(const uint8_t* ops, uint64_t n, uint8_t* out, uint64_t room)
+// runs a list of operations on one OrderedEnd, one SequencedTx and one SequencedRx and writes one line per operation
+// (packets and texts in hex); it writes as much as fits and returns the whole length. Numbers are little-endian; a
+// channel is a length byte and its bytes, a data block a 4-byte length and its bytes. Operations:
+//   P ch data u64       Push: "P <packet or -> <backlog>"
+//   R f32               CollectResend: "R <count>", then "r <channel> <packet>" per packet
+//   A ch u32            Ack: "A"
+//   S ch u32            Seen: "S 0|1"
+//   V ch u32 data u8 u32   Receive(seq, data, deliver, from): "V 0|1 <ack> <count>", then "m <from> <channel> <data>"
+//   B ch                Backlog: "B <n>"
+//   U u64 u64           Unacked(maxMessages, maxBytes): "U <left> <count>", then "u <channel> <data>"
+//   C                   Clear all three
+//   N ch                SequencedTx.Next: "N <n>"
+//   T u32 ch u32        SequencedRx.IsStale(from, ch, seq): "T 0|1";   X (same)  Accept: "X 0|1"
+//   K ch                ChannelNameOk: "K 0|1"
+//   b u32 ch data u64   BuildChanRel;  c ch u32 u64  BuildChanRelAck;  d u32 u32 u32 ch data u64  BuildChanSeq: the packet
+// tests/okayscript_compare/interop/net_compare.cpp writes the same lines from the C++. Our own code.
+
+struct Reader {
+    internal unsigned char[] ops
+    internal unsigned long at
+}
+
+function Byte(ref Reader r) -> unsigned char {
+    unsigned char b = 0
+    if (r.at < r.ops.length) { b = r.ops[r.at] }
+    r.at = r.at + 1
+    return b
+}
+
+function U32(ref Reader r) -> unsigned int {
+    unsigned int v = 0
+    for k in 0..4 {
+        unsigned int shift = (8 * k) as unsigned int
+        v = v | ((Byte(ref r) as unsigned int) << shift)
+    }
+    return v
+}
+
+function U64(ref Reader r) -> unsigned long {
+    unsigned long lo = U32(ref r) as unsigned long
+    unsigned long hi = U32(ref r) as unsigned long
+    return lo | (hi << 32)
+}
+
+function F32(ref Reader r) -> float {
+    unsigned int x = U32(ref r)
+    unsafe {
+        return (&x as ptr<float>)[0]
+    }
+}
+
+// `n` bytes as a string (fewer at the end of the list).
+function Bytes(ref Reader r, unsigned long n) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < n && r.at < r.ops.length; i++) {
+        s.PushByte(r.ops[r.at])
+        r.at = r.at + 1
+    }
+    return s
+}
+
+function Channel(ref Reader r) -> string {
+    unsigned long n = Byte(ref r) as unsigned long
+    return Bytes(ref r, n)
+}
+
+function Data(ref Reader r) -> string {
+    unsigned long n = U32(ref r) as unsigned long
+    return Bytes(ref r, n)
+}
+
+function Hex(string_view b, ref string out) {
+    out.PushByte(32)
+    if (b.length == 0) {
+        out.PushByte(45)
+        return
+    }
+    for (unsigned long i = 0; i < b.length; i++) {
+        out.AppendHex(b[i] as unsigned long, 2)
+    }
+}
+
+function Flag(bool b, ref string out) {
+    out.PushByte(32)
+    out.PushByte(if (b) 49 else 48)
+}
+
+function Num(unsigned long v, ref string out) {
+    out.PushByte(32)
+    out.AppendU64(v)
+}
+
+function Run(unsigned char[] ops, unsigned char[] out) -> unsigned long {
+    Reader r = Reader { ops = ops, at = 0 }
+    ch.OrderedEnd o = ch.NewOrderedEnd()
+    ch.SequencedTx tx = ch.NewSequencedTx()
+    ch.SequencedRx rx = ch.NewSequencedRx()
+    string s = string()
+    while (r.at < ops.length) {
+        unsigned char op = Byte(ref r)
+        s.PushByte(op)
+        if (op == 80) {  // P
+            string c = Channel(ref r)
+            string d = Data(ref r)
+            unsigned long cookie = U64(ref r)
+            string p = o.Push(c, d, cookie)
+            Hex(p, ref s)
+            Num(o.Backlog(c), ref s)
+        } else if (op == 82) {  // R
+            float dt = F32(ref r)
+            List<string> due = List<string>()
+            o.CollectResend(dt, ref due)
+            Num(due.Length(), ref s)
+            for (unsigned long i = 0; i < due.Length(); i++) {
+                s.Append("\nr")
+                // the channel, from the packet: [type][u32 seq][u32 length][channel]
+                string_view p = due[i].AsStr()
+                unsigned long n = (p[5] as unsigned long) | ((p[6] as unsigned long) << 8)
+                Hex(p.ByteRange(9, 9 + n), ref s)
+                Hex(p, ref s)
+            }
+        } else if (op == 65) {  // A
+            string c = Channel(ref r)
+            o.Ack(c, U32(ref r))
+        } else if (op == 83) {  // S
+            string c = Channel(ref r)
+            Flag(o.Seen(c, U32(ref r)), ref s)
+        } else if (op == 86) {  // V
+            string c = Channel(ref r)
+            unsigned int seq = U32(ref r)
+            string d = Data(ref r)
+            bool deliver = Byte(ref r) != 0
+            unsigned int from = U32(ref r)
+            List<ch.ChanMsg> msgs = List<ch.ChanMsg>()
+            unsigned int ack = 0
+            Flag(o.Receive(c, seq, d, deliver, from, ref msgs, ref ack), ref s)
+            Num(ack as unsigned long, ref s)
+            Num(msgs.Length(), ref s)
+            for (unsigned long i = 0; i < msgs.Length(); i++) {
+                s.Append("\nm")
+                Num(msgs[i].from as unsigned long, ref s)
+                Hex(msgs[i].channel, ref s)
+                Hex(msgs[i].data, ref s)
+            }
+        } else if (op == 66) {  // B
+            string c = Channel(ref r)
+            Num(o.Backlog(c), ref s)
+        } else if (op == 85) {  // U
+            unsigned long maxMessages = U64(ref r)
+            unsigned long maxBytes = U64(ref r)
+            List<string> cs = List<string>()
+            List<string> ds = List<string>()
+            Num(o.Unacked(ref cs, ref ds, maxMessages, maxBytes), ref s)
+            Num(cs.Length(), ref s)
+            for (unsigned long i = 0; i < cs.Length(); i++) {
+                s.Append("\nu")
+                Hex(cs[i], ref s)
+                Hex(ds[i], ref s)
+            }
+        } else if (op == 67) {  // C
+            o.Clear()
+            tx.Clear()
+            rx.Clear()
+        } else if (op == 78) {  // N
+            string c = Channel(ref r)
+            Num(tx.Next(c) as unsigned long, ref s)
+        } else if (op == 84 || op == 88) {  // T, X
+            unsigned int from = U32(ref r)
+            string c = Channel(ref r)
+            unsigned int seq = U32(ref r)
+            if (op == 84) {
+                Flag(rx.IsStale(from, c, seq), ref s)
+            } else {
+                Flag(rx.Accept(from, c, seq), ref s)
+            }
+        } else if (op == 75) {  // K
+            string c = Channel(ref r)
+            Flag(ch.ChannelNameOk(c), ref s)
+        } else if (op == 98) {  // b
+            unsigned int seq = U32(ref r)
+            string c = Channel(ref r)
+            string d = Data(ref r)
+            Hex(ch.BuildChanRel(seq, c, d, U64(ref r)), ref s)
+        } else if (op == 99) {  // c
+            string c = Channel(ref r)
+            unsigned int ack = U32(ref r)
+            Hex(ch.BuildChanRelAck(c, ack, U64(ref r)), ref s)
+        } else if (op == 100) {  // d
+            unsigned int sender = U32(ref r)
+            unsigned int seq = U32(ref r)
+            unsigned int target = U32(ref r)
+            string c = Channel(ref r)
+            string d = Data(ref r)
+            Hex(ch.BuildChanSeq(sender, seq, target, c, d, U64(ref r)), ref s)
+        } else {
+            s.Append(" ?")
+        }
+        s.PushByte(10)
+    }
+    unsigned long n = s.Length()
+    unsigned long fits = n
+    if (fits > out.length) { fits = out.length }
+    if (fits > 0) {
+        unsafe {
+            CopyBytes(out.Data(), s.AsStr().Data(), fits)
+        }
+    }
+    return n
+}
+
+export "C" "okay_netchan_" {
+    run = Run
+}

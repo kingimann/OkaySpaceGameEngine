@@ -956,6 +956,10 @@ add_executable(test_path_safety test_path_safety.cpp)
 target_include_directories(test_path_safety PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
 add_test(NAME path_safety COMMAND test_path_safety)
 
+add_executable(test_command_line_strict test_command_line_strict.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/CommandLine.cpp)
+target_include_directories(test_command_line_strict PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME command_line_strict COMMAND test_command_line_strict)
+
 add_executable(test_css_color test_css_color.cpp)
 target_include_directories(test_css_color PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
 add_test(NAME css_color COMMAND test_css_color)

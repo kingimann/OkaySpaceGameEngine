@@ -4645,7 +4645,8 @@ gained the shared input sequence, count line and timing helpers the five tests u
   `okayscript/engine/math/` is `okayscript/engine/math/engine/math/vec3.okay`. So `bounds.okay` declares the three-float
   `Vec3` layout itself (needed at the C boundary anyway) and writes its few vector steps per component, including
   Vec3::Normalized inside Raycast. When a package root exists it should import `engine.math.vec3` and drop them.
-- No `~` (bitwise not): written as `x ^ 0xFFFFFFFF` (CRC-32) and `WrappingSub(0, x)` (PCG32's rotation).
+- No `~` (bitwise not): written as `x ^ 0xFFFFFFFF` (CRC-32) and `WrappingSub(0, x)` (PCG32's rotation). (`~` done in
+  section 82.)
 - No values computed while compiling (the CRC and Base64 tables are built on first use, behind a flag).
 - An object (`--emit obj`) cannot hold a module variable over 1 MiB (section 56); none of these needed one.
 
@@ -6653,7 +6654,8 @@ The engine keeps running its C++; nothing calls the OkayScript copies yet.
   and three structs by value across the C boundary); navmesh paths 11.5x (`--release`) to 19-37x (debug), because the port builds the lookup grid (up to
   600 x 600 cells on the widest test meshes) and its scratch lists on every call, where the C++ keeps them in the mesh:
   the C interface has no mesh handle yet. No speed work was done.
-- **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002); no
+- **Language gaps found** (listed in the tracker row): constant arrays (`const int[8] X = [...]` is OS1002; done in
+  section 82); no
   priority queue in `okay.collections`; C-library float functions cannot be matched bit for bit; `export "C"` refused
   in windows-x64 programs; export lists only of the own module; no package root; no `List` of n copies of a value.
 
@@ -6707,7 +6709,87 @@ The second round of the navmesh port of section 80 (`okayscript/engine/ai/navmes
 the same float operations in the same order and the same constants), the general counting sort, and plain geometry
 (where a line crosses an axis-aligned rectangle's sides). Our own code. Possible IP conflicts: none found.
 
-## 82. Gameplay port: inventory rules and combat maths (2026-12-06)
+## 82. Language gaps from the ports: the `for` head, `~`, constant arrays, RoundEven, MinOrFirst (2026-12-06)
+
+Five gaps the comparative ports (sections 59, 80, 81 and the animation port) ran into, closed in the native compiler
+(`okayscript/native/`) and okay.math. Native programs on linux-x64, linux-arm64 and windows-x64; the script VM is not
+changed (it already had `~`; it has no `for i in a..b`, constant arrays or these okay.math functions).
+
+- **The head of `for i in a..b`.** `for i in 0..fx.LINES {` was read as the struct literal `fx.LINES { .. }` (a dotted
+  name whose last part starts with a capital, then `{` on the same line), so the body became the literal's fields and
+  the program failed to parse; `for i in 0..Color.Count {` (an enum's case count) failed the same way. The rule now:
+  while the head is read, a `{` after an expression starts the body, not a struct literal (nor `with { .. }`); inside
+  `( )` or `[ ]` deeper than the head, inside any block (a lambda's body) and in the arms of a `match` value,
+  literals are read as usual (`ModuleParser.cpp`: `noStructAt_`, the head's bracket depth, cleared by `Block` and
+  `MatchArms`). So a struct literal in the head goes
+  in parentheses: `for i in 0..(Span { n = 4 }).n {`. Written without them, the body is the literal's braces and a `.`
+  or `{` follows them on the same line; the parser then says so (OS1002, "the `{` after `P` starts the loop's body; a
+  struct literal there goes in parentheses") instead of a bare syntax error. `if`, `while`, `switch`, `match` and
+  `foreach` have their condition in parentheses in this grammar, so the question does not come up there; `when` takes
+  build constants only. This is the rule Rust and Swift use for their unparenthesised heads. Every `.okay` file in the
+  repository (1,199) was checked with the rule instrumented: none reaches it, so every existing program parses the same.
+- **`~x` (bitwise not).** The lexer already had the token (`Tok::BitNot`, also in `selfhost/lexer.okay`); the parser
+  now reads it with `-`, `!`, `*`, `&` (level 2). The checker takes every integer type and gives the operand's type
+  (`~` of an `unsigned char` is an `unsigned char`: no promotion to `int` as in C); a type parameter needs
+  `T: math.Integer` (OS2124); a float, `bool` (the message points to `!`), `char`, `string_view` or a SIMD vector (the
+  message points to `Not()`) is OS2012. Constants fold (`~v` on 128 bits, cut to the type: the same bits as at run
+  time; `const unsigned int ALL = ~0`), and the while-compiling interpreter already had it (section 57). Lowered as
+  `x XOR -1` cut to the width (`Fit`), one instruction.
+- **Constant arrays.** `const T[N] NAME = value` and `const T[] NAME = [a, b, ..]` at module level. The parser makes a
+  module variable marked `constArray` (`GlobalDecl`); `T[]` takes N from the literal (an empty one, or a value that is
+  not a literal, is OS2020: write `T[N]`, whose value may be a call run while compiling, section 57). It is laid out as
+  any module variable with a starting value (data, not a copy per use), so indexing, `.length`, `foreach` and copying
+  (`var t = NAME`) are what an array has. The checker refuses (OS2022, "`NAME` is a constant array: ...", ending "copy it
+  into a variable to change the copy: `var t = NAME`") every way it could change: assignment of an item or the whole
+  (also from another module, `tables.SEEDS[0] = 1`), `+=`, `++`, `ref` arguments, `ref var` locals, `foreach (ref ..)`,
+  `&` (a pointer could write), lending it where a slice `T[]` is wanted and `NAME[a..b]` (a slice can change its
+  items; there is no read-only slice type yet). One helper, `ConstArrayRoot`, walks fields and array items down to the
+  name, so a field of an item (`kPoints[1].x = 0`) is caught too. Inside a function a constant array is OS2011 (declare
+  it in the module). Not done: placing them in a read-only section (they are in `.data` like module variables; only
+  `unsafe` pointer casts could write them), and lending them as a read-only view.
+- **`math.RoundEven`.** IEEE 754-2019 roundToIntegralTiesToEven, on the bits as `Round` is: |x| >= 2^52 (and inf) is
+  returned, a NaN as `x + x` (so a signaling NaN comes back quiet, as the standard and `nearbyint` do); |x| < 0.5 gives
+  a zero of x's sign; 0.5 <= |x| < 1 gives a signed 0 for exactly 0.5 and 1 otherwise; otherwise the integer's lowest
+  bit is `unit = 2^52 >> e` (for 1 <= |x| < 2 that is the exponent's lowest bit, which is 1 there, so the integer 1 is
+  odd as it should be), the bits below it are the fraction, and the bits are cut and `unit` added when the fraction
+  is above half, or exactly half with `unit` set (the carry into the exponent gives the next power of two). The float
+  version rounds in double and converts back, exact because a float's halves and integers are doubles.
+- **`math.MinOrFirst` / `MaxOrFirst`.** C++'s `std::min` / `std::max` exactly: `b < a ? b : a` and `a < b ? b : a`, on
+  every `Ordered` type. When neither is smaller (equal values, two zeros of either sign, a NaN on either side) the
+  answer is the first argument, so the order of the arguments matters. `Min`/`Max` (IEEE 754 minimumNumber /
+  maximumNumber: a NaN counts as missing, -0 below +0, the same answer in either order) are unchanged. The names say
+  what they do; `MinNum` was not used because IEEE 754-2008's minNum ignores NaNs (it is `Min`'s rule, not std::min's).
+- **Tests.** `tests/run/for_range_qualified/` (another module's constants and struct type in the head, literals in
+  parentheses, a call with a literal argument, a body without braces, literals and `with` in the body),
+  `run/bit_not.okay` (every width signed and unsigned at run time, folded constants, `~a & b`, `~~x`, 2,001 values
+  against `-x - 1` and `MAX - x`, a generic over `math.Integer`, a CRC-32 step against Python's `binascii.crc32`),
+  `run/const_arrays/` (numbers, chars, bools, structs, `string_view`s, a public table read from another module, one
+  computed while compiling, copies changed and lent as slices), `run/math_round_even.okay` (18 shown values: halves,
+  one bit off them, 2^52 - 0.5, 1e300, zeros, infinities, NaN; then 200,000 random inputs, double and float, against the
+  rule worked out with Floor and the distance to it), `run/math_min_or_first.okay` (NaN and zero orders, float,
+  integers, text, a struct whose equal values differ in another field). All on the three targets (`build.sh --test`),
+  plus `--release`. Bad programs: `for_head_struct_literal`, `for_head_struct_literal_body`, `bit_not_float`, `_bool`,
+  `_char`, `_vector`, `_generic`, and `const_array_write`, `_step`, `_assign`, `_slice_arg`, `_slicing`, `_ref_arg`,
+  `_ref_local`, `_address`, `_foreach_ref`, `_empty`, `_no_literal`, `_local`, `_wrong_count`, `_other_module/`.
+  `tests/math/run_math.sh` has ids 28-30 (and 60-62 for float): `RoundEven` against `std::nearbyint`, which
+  `math_ref` itself checks against the ties-to-even rule written separately on every record; `MinOrFirst`/`MaxOrFirst`
+  against `std::min`/`std::max`; these three must match bit for bit (any difference fails, not only one over 1 ulp).
+  The input generator gives the rounding functions halves k + 0.5 at every scale up to 2^53 and values one to two bits
+  off them. 1,000,000 records each, linux-x64, 0 differences; `--quick` on linux-arm64 and windows-x64, 0 differences.
+  A mutation (ties away from zero) fails 488 of 20,000 float records.
+- **Docs.** Wiki: Language Reference (operators, the `for` row, declarations, constant arrays), Data Types and
+  Variables (Constant arrays), Functions and Control Flow (the head rule), Standard Library Reference (RoundEven,
+  MinOrFirst, MaxOrFirst, the exact list, the example), C++ migration guide (`~` without promotion, std::min/max,
+  nearbyint, constexpr tables), and the stale "no `~`" lines (Home, FAQ, Common Errors, Scripts and Programs).
+  Try it: `docs/try_it/okayscript-lang-gaps-2.md` with `examples/okayscript_native/language_gaps.okay`.
+
+**Written from** the IEEE 754-2019 standard (roundToIntegralTiesToEven, minimumNumber, the quiet-NaN rule), the C++
+standard's definitions of `std::min` and `std::max` (the comparison `b < a`, returning the first when false), the
+binary64 and binary32 layouts, and our own parser and checker. The `for`-head rule is the general idea of keeping a
+`{` for the body in an unparenthesised condition, written for our parser. No code was taken from another compiler or
+library. Our own code. Possible IP conflicts: none found.
+
+## 91. Gameplay port: inventory rules and combat maths (2026-12-06)
 
 The fourth group of comparative ports (section 59, docs/status/okayscript_migration.md row "Gameplay (inventory,
 combat)"): the engine's inventory rules and combat maths in OkayScript, beside the C++, which stays the engine's code.
@@ -6809,6 +6891,61 @@ they take plain bytes and give plain bytes or numbers.
 steps and the same float operations in the same order), the FNV-1a description (offset basis 14695981039346656037,
 prime 1099511628211), the CSS Color Module Level 4 specification (hex forms, the colour functions, HSL to RGB, the named
 colours) and the C standard's description of `strtod`. Our own code. Possible IP conflicts: none found.
+
+## 84. Comparative ports: the streaming cell grid, LOD choice and the mip budget (2026-12-06)
+
+(Numbers 82 and 83 are left to the gameplay and animation ports on their branches.) The first pieces of "Streaming and
+optimization" (`docs/status/okayscript_migration.md`), ported the way of sections 59 and 80: written again in OkayScript
+beside the C++, linked into one C++ test program with the C++ original, run on the same inputs. The engine keeps
+running its C++; nothing calls the OkayScript copies yet.
+
+| Port (`okayscript/engine/stream/`) | C++ original | What is compared (`stream_compare`) |
+|---|---|---|
+| `streaming_grid.okay` (C interface `streaming_grid_c.okay`) | all of `okay::optimize::StreamingGrid` (`Optimize/StreamingGrid.cpp`) | `CellOf`, `DistanceToCell`, `Reach`, `Priority` on 200,000 random cases; 400 worlds of 200 frames run on both sides at once: every frame's three lists and six counts, every hook call in order, the loaded and loading cells, the resident cost's bits, states, failure counts |
+| `lod.okay` (C interface `lod_c.okay`) | `LodGroup.cpp` but `MakeLodGroup`, with `LodScreenHeightFor` and `LodDistanceFor` (`MeshSimplify.cpp`) | `Valid`, `FovHeightPx`, the screen heights, `SelectLod`, `SelectLodByHeight`, `LodSwitchDistance` on 40,000 random groups (valid and broken) x 4; 2,000 walks of 200 frames feeding the state back; 60,000 `SelectLodByDistance` cases |
+| `mip_budget.okay` (C interface `mip_budget_c.okay`) | all of `MipBudget.cpp` | `FullMipCount`, `MipChainBytes`, `DesiredMip` on 100,000 textures; 20,000 `PlanMips` runs (up to 48 textures, copies of a few to force equal scores, budgets from none to far too small): every choice and total |
+
+- **Ordered containers.** The C++ grid keeps its cells in a `std::map` and its loading and loaded cells in a `std::set`,
+  both ordered by (x, y, z); the port keeps two Lists sorted the same way and searched by halves. So every walk over
+  them, every float sum (`ResidentCost` adds in that order) and every hook call comes in the C++'s order. The three
+  sorts of `Update` all end on the coordinate, so their order is total and any sort algorithm gives it.
+- **The hooks.** `StreamingHooks` (four optional `std::function`s) became an interface, `streaming_grid.Hooks`, and
+  `Update` and `UnregisterCell` take `ref H hooks` with `H: Hooks`; a missing hook is a method that does what the C++
+  does without it (`NoHooks`). The C interface keeps one C function pointer, called with which hook it is, and a bit
+  mask of the hooks the world has (there is no null test for a C function pointer, section 41). In the test both
+  sides' hooks are the same C++ function writing into its own log and answering from a hash of the call and the
+  frame, so a refused load or a kept cell happens at the same call on both sides, and the logs must be equal.
+- **The mip heap.** The C++ demotes from a `std::priority_queue` of (score, index), the smallest score first, the
+  smaller index on a tie. A texture has at most one entry at a time, so all entries differ and every correct heap pops
+  the same sequence; the port's binary heap keeps that order. Textures copied within one plan give equal scores, so
+  the tie rule is tested (reversing it changes 1,218 of 20,000 plans).
+- **The C library's tanf and log2f.** The C++ calls `std::tan` and `std::log2` on floats; glibc 2.39's `tanf` is one
+  unit off in its last bit for about 5% of view angles (measured: 53,995 of 1,000,000 fields of view between 20 and
+  120 degrees), while `math.Tan` and `math.Log2` compute in double and round once. The test includes the engine's
+  `.cpp` files with `std::tan` and `std::log2` sent through a switch that calls the C library unless
+  `g_roundedLibm` is set; a differing answer is run again with the switch set and must then equal OkayScript's exactly.
+  28,039 LOD answers needed that, none of the mips; the count goes to standard error only with
+  `OKAY_INTEROP_TIMING=1`, since it depends on the C library.
+- **Results.** 0 differences on every line, as objects and as a shared library, debug and `--release`, and as Windows
+  code through the stand-ins. Mutations seen failing: the wanted cells' tie order 370 of 400 worlds, eviction's strict
+  `>` made `>=` 54 worlds, the LOD hysteresis `>=` made `>` 1,167 groups, the mip heap's tie order 1,218 plans.
+- **Time** (`OKAY_INTEROP_TIMING=1`, best of 5, a machine loaded by other builds): one update of a 64 x 64 world with a
+  circling viewer 2.9x (`--release`) to 5.2x (debug) the C++ time; `PlanMips` of 500 textures 2.1x to 6.8x. No speed
+  work was done.
+- **The example.** `examples/okayscript_stream/stream_demo.okay` (shipped; the release copies the three ports beside it,
+  `scripts/build-windows-dist.sh`) streams a 9 x 9 world with hooks that print, picks LOD levels at seven distances and
+  in distance mode with hysteresis, and plans three textures' mips; `okayscript/native/tests/shipped_examples.sh`
+  checks its output (`stream_demo.out`), debug, `--release` and Windows code through the stand-ins.
+- **Language gaps found** (listed in the tracker row): a lambda inside a generic function with an interface
+  constraint is not emitted (`function F<H: Hooks>(..) { l.SortBy((a, b) => ..) }` stops at "missing symbol
+  F<H>.lambda"; without the constraint it works), so `Update` sorts with named functions; no ordered map or set in the
+  library; no null test for C function pointers; no priority queue (again, as in section 80); C-library float
+  functions cannot be matched bit for bit.
+
+**Written from** our own C++ (the functions named above: the same float operations in the same order, the same
+constants, the same order of hook calls), plain geometry (the distance from a point to an axis-aligned box, an object's
+height on screen under a perspective view), binary search over a sorted list, and the general binary min-heap. Our own
+code. Possible IP conflicts: none found.
 
 ## 83. Comparative ports: audio spatial effects, WAV decoding and mixer arithmetic (2026-12-06)
 

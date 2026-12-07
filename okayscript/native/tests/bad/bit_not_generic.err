@@ -1,0 +1,1 @@
+bad/bit_not_generic.okay:4:50: error OS2124: `~` on `T` needs `T: math.Integer` (a type parameter has only what its constraints give)

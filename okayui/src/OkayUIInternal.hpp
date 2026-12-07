@@ -523,7 +523,8 @@ struct PopupCtx { LayoutState lay; int id; float x, y, w; float* hSlot; float* w
                   bool menu = false, wasOverlay = false;   // menu: the body of an open menu's list (CurMenu::body); wasOverlay: g_toOverlay before it
                   int childTop = 0;      // g_childTop when it began: a child region begun inside it is deeper
                   bool capped = false;   // a modal as wide as the display allows: a text line too long for it wraps
-                  bool natural = false; int tblId = 0; };   // a list that fits its rows (not a modal): a Selectable right in it (not in a table begun in it; tblId: the table it was opened in) measures its label, not the whole row
+                  bool natural = false; int tblId = 0;
+                  bool appearing = false; };   // appearing: its body was not begun in the frame before (IsWindowAppearing inside it)   // a list that fits its rows (not a modal): a Selectable right in it (not in a table begun in it; tblId: the table it was opened in) measures its label, not the whole row
 constexpr int kPopupStackMax = 8;   // popups and open menu lists, nested
 extern PopupCtx g_popupStack[kPopupStackMax];
 extern int g_popupTop;

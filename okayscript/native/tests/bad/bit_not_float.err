@@ -1,0 +1,1 @@
+bad/bit_not_float.okay:5:11: error OS2012: `~` needs a whole number, found double

@@ -1,0 +1,63 @@
+module main
+import tables
+
+// design note 82: `const T[] name = [...]` (the length from the literal) and `const T[N] name = ...`: module data
+// that is only read. Indexing, `.length`, `foreach` and copying work; changing it is refused (tests/bad/const_array_*).
+
+const int[] kTable = [3, 1, 4, 1, 5, 9, 2, 6]
+const double[4] kWeights = [0.5, 0.25, 0.125, 0.125]
+const char[] kHex = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+const bool[] kPrime = [false, false, true, true, false, true]
+
+struct P {
+    public int x
+    public int y
+}
+
+const P[] kPoints = [P { x = 1, y = 2 }, P { x = 3, y = 4 }]
+
+function Sum(int[] xs) -> long {
+    long s = 0
+    foreach (x in xs) {
+        s += x
+    }
+    return s
+}
+
+function Hex(unsigned int v) {
+    string s = string("")
+    int shift = 28
+    while (shift >= 0) {
+        s.Push(kHex[((v >> (shift as unsigned int)) & 15) as long])
+        shift -= 4
+    }
+    print(s)
+}
+
+function main() {
+    long s = 0
+    for i in 0..kTable.length {
+        s += kTable[i]
+    }
+    print(s)
+    print(kTable.length)
+    double w = 0.0
+    foreach (i, x in kWeights) {
+        w += x * (i + 1) as double
+    }
+    print(w)
+    print(kPoints[1].x + kPoints[0].y)
+    print(kPrime[5])
+    Hex(tables.SEEDS[1])
+    print(tables.SEEDS.length)
+    print(tables.NAMES[2])
+    print(tables.SQUARES[5])
+    // a copy is an ordinary array: it can change, and lent as a slice
+    var copy = kTable
+    copy[0] = 100
+    print(copy[0])
+    print(kTable[0])
+    print(Sum(copy))
+    int[8] other = kTable
+    print(Sum(other))
+}

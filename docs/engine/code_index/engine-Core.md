@@ -186,7 +186,7 @@ Back to the [code index](../code_index.md). 87 headers, 582 names.
 
 - `Rgba` struct, line 20
 - `Named` struct, line 22
-- `Parse` function, line 106: A colour value; false (and 'out' unchanged) when 'text' is not one.
+- `Parse` function, line 107: A colour value; false (and 'out' unchanged) when 'text' is not one.
 
 ## `engine/include/okay/Core/Cvar.hpp`
 

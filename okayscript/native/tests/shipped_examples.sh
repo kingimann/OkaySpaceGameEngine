@@ -40,38 +40,30 @@ for flags in "" "--release" "--target windows-x64 --windows-stand-ins" "--releas
     echo "FAIL shipped example async_echo_server demo ($flags): got '$got'"; fail=$((fail + 1)); fi
 done
 echo "shipped examples (examples/okayscript_native, okayscript_async echo): $pass passed, $fail failed"
-# examples/okayscript_ai (docs/try_it/osai-*.md): the demo imports the engine's AI ports, which the release copies beside
-# it (scripts/build-windows-dist.sh); laid out the same way here. It must print its .out exactly.
-AI="$(cd "$EX/../okayscript_ai" && pwd)"
-mkdir -p "$W/ai"
-cp "$AI"/*.okay "$W/ai/"
-for f in grid_path perception navmesh; do cp "$EX/../../okayscript/engine/ai/$f.okay" "$W/ai/"; done
-ai_pass=0
-for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
-  # shellcheck disable=SC2086
-  if ! "$OK" build $flags "$W/ai/path_demo.okay" -o "$W/ai/path_demo" > "$W/err" 2>&1; then
-    echo "FAIL shipped example okayscript_ai/path_demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
-  fi
-  if "$W/ai/path_demo" | cmp -s - "$AI/path_demo.out"; then pass=$((pass + 1)); ai_pass=$((ai_pass + 1)); else
-    echo "FAIL shipped example okayscript_ai/path_demo ($flags): output differs from path_demo.out"; fail=$((fail + 1)); fi
-done
-echo "shipped examples (examples/okayscript_ai): $ai_pass of 3 builds print path_demo.out"
-# examples/okayscript_audio (docs/try_it/osaudio-*.md): the same for the audio ports (WAV decoder, spatial effects,
-# mixer arithmetic), which the release copies beside the demo.
-AU="$(cd "$EX/../okayscript_audio" && pwd)"
-mkdir -p "$W/audio"
-cp "$AU"/*.okay "$W/audio/"
-for f in wav spatial_fx mixer_math; do cp "$EX/../../okayscript/engine/audio/$f.okay" "$W/audio/"; done
-au_pass=0
-for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
-  # shellcheck disable=SC2086
-  if ! "$OK" build $flags "$W/audio/audio_demo.okay" -o "$W/audio/audio_demo" > "$W/err" 2>&1; then
-    echo "FAIL shipped example okayscript_audio/audio_demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
-  fi
-  if "$W/audio/audio_demo" | cmp -s - "$AU/audio_demo.out"; then pass=$((pass + 1)); au_pass=$((au_pass + 1)); else
-    echo "FAIL shipped example okayscript_audio/audio_demo ($flags): output differs from audio_demo.out"; fail=$((fail + 1)); fi
-done
-echo "shipped examples (examples/okayscript_audio): $au_pass of 3 builds print audio_demo.out"
+# The demos that import engine ports (examples/okayscript_ai, docs/try_it/osai-*.md; examples/okayscript_stream,
+# docs/try_it.md "osstream"): the release copies the ports beside the demo (scripts/build-windows-dist.sh); laid out the
+# same way here. Each must print its .out exactly, debug, --release and as Windows code through the stand-ins.
+#   port_demo <examples folder> <demo name> <okayscript/engine folder> <port module>...
+port_demo() {
+  local dir="$1" demo="$2" ports="$3" src flags ok=0
+  shift 3
+  src="$(cd "$EX/../$dir" && pwd)"
+  mkdir -p "$W/$dir"
+  cp "$src"/*.okay "$W/$dir/"
+  for f in "$@"; do cp "$EX/../../okayscript/engine/$ports/$f.okay" "$W/$dir/"; done
+  for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
+    # shellcheck disable=SC2086
+    if ! "$OK" build $flags "$W/$dir/$demo.okay" -o "$W/$dir/$demo" > "$W/err" 2>&1; then
+      echo "FAIL shipped example $dir/$demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
+    fi
+    if "$W/$dir/$demo" | cmp -s - "$src/$demo.out"; then pass=$((pass + 1)); ok=$((ok + 1)); else
+      echo "FAIL shipped example $dir/$demo ($flags): output differs from $demo.out"; fail=$((fail + 1)); fi
+  done
+  echo "shipped examples (examples/$dir): $ok of 3 builds print $demo.out"
+}
+port_demo okayscript_ai path_demo ai grid_path perception navmesh
+port_demo okayscript_stream stream_demo stream streaming_grid lod mip_budget
+port_demo okayscript_audio audio_demo audio wav spatial_fx mixer_math
 # examples/okayscript_core (docs/try_it/oscore-*.md): the demo imports the engine's Core ports (text_util, css_color),
 # which the release copies into engine/core beside it (scripts/build-windows-dist.sh; `import engine.core.text_util`
 # finds engine/core/text_util.okay there); laid out the same way here.

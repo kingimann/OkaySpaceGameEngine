@@ -51,6 +51,20 @@ struct InputRandom {
     uint32_t Below(uint32_t n) { return uint32_t(Next() % n); }
 };
 
+// `t` with one character changed, added or removed; with `several`, now and then up to four such changes. The new
+// character is one of the first `count` of `others` or, one time in four, any byte. (The damaged inputs of the compares.)
+inline std::string DamagedText(InputRandom& rnd, std::string t, const char* others, uint32_t count, bool several) {
+    for (uint32_t r = 0, n = several ? 1 + (rnd.Below(4) == 0 ? rnd.Below(4) : 0) : 1; r < n; ++r) {
+        char c = rnd.Below(4) == 0 ? char(rnd.Next() >> 56) : others[rnd.Below(count)];
+        switch (rnd.Below(3)) {
+        case 0: if (!t.empty()) t[rnd.Below(uint32_t(t.size()))] = c; break;
+        case 1: t.insert(t.begin() + rnd.Below(uint32_t(t.size() + 1)), c); break;
+        default: if (!t.empty()) t.erase(t.begin() + rnd.Below(uint32_t(t.size())));
+        }
+    }
+    return t;
+}
+
 // A float in lo..hi from the top 24 bits of the next number.
 inline float RandIn(InputRandom& r, float lo, float hi) {
     return lo + (hi - lo) * float(r.Next() >> 40) / float(1u << 24);

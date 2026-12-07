@@ -119,13 +119,14 @@ bool ParseIntStrict(const std::string& s, long& v) {
     if (s.empty()) return false;
     char* end = nullptr; errno = 0;
     v = std::strtol(s.c_str(), &end, 10);
-    return errno == 0 && end && *end == '\0';
+    // the whole value: `*end == '\0'` alone would stop at a NUL byte inside it ("5\0x" read as 5; test_command_line_strict)
+    return errno == 0 && end == s.c_str() + s.size();
 }
 bool ParseFloatStrict(const std::string& s, double& v) {
     if (s.empty()) return false;
     char* end = nullptr; errno = 0;
     v = std::strtod(s.c_str(), &end);
-    return errno == 0 && end && *end == '\0' && v == v;
+    return errno == 0 && end == s.c_str() + s.size() && v == v;   // the whole value (see ParseIntStrict)
 }
 }
 

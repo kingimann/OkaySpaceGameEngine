@@ -720,16 +720,21 @@ headers, so they live outside `okayscript/`, which includes none. On 2026-12-05 
 | `c_self` | OkayScript calling its own `export "C"` functions through the C convention (AAPCS64 aggregates) |
 | `cfunc` | C function pointers both ways, in locals, struct fields and module variables |
 | `classes` | an export that builds, reads and drops a tree of class objects inside the object |
+| `command_line_compare` | the port of the engine's command-line parser: a whole parser driven through one call (declarations and arguments in, a dump of every getter out), and its strtol/strtod readers alone; found a C++ bug (a NUL inside a number value) (design note 87) |
+| `countdown_compare` | the port of the engine's Countdown and Cooldown timers: lists of operations run on both, every answer and the saved fields compared as bits after each (design note 88) |
 | `css_color_compare` | the port of the engine's CSS colour reader: a 4-byte struct (`Rgba`) written through a `ref` parameter, left as it was on false; generated, damaged and random inputs and the declaration values and words of repository HTML (design note 86) |
 | `export_list` | an `export "C"` list (round E8): a method through a pointer and by value, slices read and written, `ref` parameters |
 | `grid_path_compare` | the port of the engine's 2D grid pathfinding (A*, line test, smoothing): slices of structs (`GridCell`) both ways; the export list in its own file (`grid_path_c.okay`) so a windows-x64 program can import the port (design note 80) |
+| `json_compare` | the port of the engine's JSON reader and writer: a recursive value (structs holding lists of themselves) dumped with every number's bits; the repository's JSON files as inputs; `to_chars`' shortest number text (design note 87) |
 | `navmesh_compare` | the port of the engine's navmesh queries: the C++ mesh's own arrays (structs holding a fixed array, `int[4]`) read as slices, a 132-byte struct by value, results written into two slices (design note 80); a kept mesh behind a `uint64_t` handle (an OkayScript struct of lists on the `okay.mem` heap, made by `create`, ended by `destroy`), its `Finalize`, paths, nearest polygons and raycasts (design note 81) |
 | `noise_compare` | the port of the engine's noise functions, compared bit for bit with the C++ original (`tests/okayscript_compare/interop/`, like every `*_compare`) |
 | `panic_in_host` | a panic inside an object: message, position, exit code 70 |
 | `perception_compare` | the port of the engine's sight and hearing check: structs with `bool` fields passed and returned by value; where the C library's `acosf` rounding decides, compared with a correctly rounded acos (design note 80) |
 | `text_util_compare` | the port of the engine's text helpers, path checks and StringId hash: texts of any bytes in, texts and lists of texts out through a caller's buffer (each piece with a 4-byte length; asked again with more room when it is too small); the first compare that reads repository files (`ReadRepoFile`, `OKAY_INTEROP_ROOT`; design note 86) |
 | `shared_runtime` | two systems built with `--shared-runtime` and one `--emit runtime` object: blocks freed by the other system both ways, one heap count, a direct call through `import` |
+| `text_util_compare` | the port of the engine's text helpers, path checks and StringId hash: texts of any bytes in, texts and lists of texts out through a caller's buffer (each piece with a 4-byte length; asked again with more room when it is too small); the first compare that reads repository files (`ReadRepoFile`, `OKAY_INTEROP_ROOT`; design note 86) |
 | `throw_through` | a C++ exception through OkayScript frames |
+| `tolerant_numbers_compare` | the port of the engine's tolerant float reader (nan and inf allowed), and okay.text's `ParseF32Status` against the C library's strtof on the halfway points between floats (design note 87) |
 | `two_modules` | two OkayScript objects in one program, each with its own state |
 | `typed_errors` | errors caught inside exports and returned as values |
 | `varargs` | calls of a C function with `...` and the promotions |

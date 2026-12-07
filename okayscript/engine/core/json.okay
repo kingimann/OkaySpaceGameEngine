@@ -1,0 +1,600 @@
+module engine.core.json
+import okay.text
+
+// The engine's JSON reader and writer (engine/include/okay/Core/Json.hpp, okay::json) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 87): the same strict RFC 8259 reader (one value, white space
+// around it; no comments, trailing commas, single quotes, NaN, leading zeros or control characters in strings; \u
+// escapes well formed and surrogates paired; nesting and size capped), with the same error text ("what at byte N", the
+// first mistake), and the same writer (escapes, numbers, compact or indented). Text is bytes (`unsigned char[]`), as the
+// C++ takes any bytes. tests/okayscript_compare/interop/json_compare.cpp checks it against the C++.
+// Written from RFC 8259 (sections 2 to 7), the C++ standard's description of std::to_chars (the shortest text that
+// reads back as the same double; fixed or scientific, whichever is shorter, fixed on a tie) and our own C++: the same
+// steps in the same order. Our own code.
+
+public const int NULL = 0
+public const int BOOL = 1
+public const int NUMBER = 2
+public const int STRING = 3
+public const int ARRAY = 4
+public const int OBJECT = 5
+
+// One key and its value in an object, in source order (a repeated key keeps every pair).
+public struct Pair {
+    public string key
+    public Value value
+}
+
+// A JSON value (okay::json::Value): `type` is NULL .. OBJECT; `text` is a string's UTF-8 (escapes decoded), or, with
+// keepNumberText, a number's text as written.
+public struct Value {
+    public int type
+    public bool boolean
+    public double number
+    public string text
+    public List<Value> array
+    public List<Pair> object
+}
+
+// A Null value.
+public function Null() -> Value {
+    return Value { type = NULL, boolean = false, number = 0.0, text = string(), array = List<Value>(), object = List<Pair>() }
+}
+
+// Object: the index of the first pair under `key`, or -1 (also for anything that is not an object).
+public function Find(Value v, unsigned char[] key) -> long {
+    if (v.type != OBJECT) { return -1 }
+    for k in 0..v.object.Length() {
+        if (Same(v.object.Get(k).key.AsStr(), key)) { return k as long }
+    }
+    return -1
+}
+
+// A whole number from 0 to 2^53: true and `out` set (Value::AsIndex); anything else false.
+public function AsIndex(Value v, ref unsigned long out) -> bool {
+    if (v.type != NUMBER || !(v.number >= 0.0) || v.number > 9007199254740992.0) { return false }
+    unsigned long u = v.number as unsigned long
+    if (u as double != v.number) { return false }
+    out = u
+    return true
+}
+
+function Same(string_view a, unsigned char[] b) -> bool {
+    if (a.length != b.length) { return false }
+    for i in 0..b.length {
+        if (a[i] != b[i]) { return false }
+    }
+    return true
+}
+
+// The reader's limits (okay::json::Limits).
+public struct Limits {
+    public unsigned long maxBytes
+    public int maxDepth
+    public bool keepNumberText
+}
+
+// The C++ defaults: 64 MiB, 128 deep, numbers without their text.
+public function DefaultLimits() -> Limits {
+    return Limits { maxBytes = 67108864, maxDepth = 128, keepNumberText = false }
+}
+
+struct Reader {
+    internal unsigned long i
+    internal int depth
+    internal Limits lim
+    internal string err
+}
+
+function Fail(ref Reader r, string_view what) -> bool {
+    if (r.err.Length() == 0) {
+        r.err.Append(what)
+        r.err.Append(" at byte ")
+        r.err.AppendU64(r.i)
+    }
+    return false
+}
+
+function Ws(ref Reader r, unsigned char[] t) {
+    while (r.i < t.length && (t[r.i] == 32 || t[r.i] == 9 || t[r.i] == 10 || t[r.i] == 13)) { r.i++ }
+}
+
+function Lit(ref Reader r, unsigned char[] t, string_view word) -> bool {
+    // t.substr(i, word.size()) != word: the rest may be shorter than the word
+    for k in 0..word.length {
+        if (r.i + k >= t.length || t[r.i + k] != word[k]) { return Fail(ref r, "unknown word") }
+    }
+    r.i = r.i + word.length
+    return true
+}
+
+function HexValue(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 97 && c <= 102) { return (c - 87) as int }
+    if (c >= 65 && c <= 70) { return (c - 55) as int }
+    return -1
+}
+
+// The four hex digits of a \u escape: all four must be digits.
+function Hex4(ref Reader r, unsigned char[] t, ref unsigned int v) -> bool {
+    if (r.i + 4 > t.length) { return Fail(ref r, "short \\u escape") }
+    unsigned int x = 0
+    for k in 0..4 as unsigned long {
+        int d = HexValue(t[r.i + k])
+        if (d < 0) { return Fail(ref r, "bad \\u escape") }
+        x = x * 16 + d as unsigned int
+    }
+    v = x
+    r.i = r.i + 4
+    return true
+}
+
+// `cp` as UTF-8 (utf8::Append; cp is never a surrogate or above 0x10FFFF here).
+function AppendUtf8(ref string out, unsigned int cp) {
+    if (cp < 128) {
+        out.PushByte(cp as unsigned char)
+    } else if (cp < 2048) {
+        out.PushByte((192 | (cp >> 6)) as unsigned char)
+        out.PushByte((128 | (cp & 63)) as unsigned char)
+    } else if (cp < 65536) {
+        out.PushByte((224 | (cp >> 12)) as unsigned char)
+        out.PushByte((128 | ((cp >> 6) & 63)) as unsigned char)
+        out.PushByte((128 | (cp & 63)) as unsigned char)
+    } else {
+        out.PushByte((240 | (cp >> 18)) as unsigned char)
+        out.PushByte((128 | ((cp >> 12) & 63)) as unsigned char)
+        out.PushByte((128 | ((cp >> 6) & 63)) as unsigned char)
+        out.PushByte((128 | (cp & 63)) as unsigned char)
+    }
+}
+
+function ReadString(ref Reader r, unsigned char[] t, ref string out) -> bool {
+    r.i++  // the opening quote
+    out.Clear()
+    while (true) {
+        if (r.i >= t.length) { return Fail(ref r, "unterminated string") }
+        unsigned char c = t[r.i]
+        if (c == 34) {
+            r.i++
+            return true
+        }
+        if (c < 32) { return Fail(ref r, "control character in a string") }
+        if (c != 92) {
+            // a run of plain bytes in one copy
+            unsigned long from = r.i
+            while (r.i < t.length && t[r.i] != 34 && t[r.i] != 92 && t[r.i] >= 32) { r.i++ }
+            unsafe {
+                out.AppendBytes(t[from..r.i].Data(), r.i - from)
+            }
+            continue
+        }
+        r.i++
+        if (r.i >= t.length) { return Fail(ref r, "unterminated escape") }
+        unsigned char e = t[r.i]
+        r.i++
+        if (e == 34) {
+            out.PushByte(34)
+        } else if (e == 92) {
+            out.PushByte(92)
+        } else if (e == 47) {
+            out.PushByte(47)
+        } else if (e == 98) {
+            out.PushByte(8)
+        } else if (e == 102) {
+            out.PushByte(12)
+        } else if (e == 110) {
+            out.PushByte(10)
+        } else if (e == 114) {
+            out.PushByte(13)
+        } else if (e == 116) {
+            out.PushByte(9)
+        } else if (e == 117) {
+            unsigned int cp = 0
+            if (!Hex4(ref r, t, ref cp)) { return false }
+            if (cp >= 56320 && cp <= 57343) { return Fail(ref r, "lone low surrogate") }
+            if (cp >= 55296 && cp <= 56319) {
+                if (r.i + 2 > t.length || t[r.i] != 92 || t[r.i + 1] != 117) { return Fail(ref r, "lone high surrogate") }
+                r.i = r.i + 2
+                unsigned int lo = 0
+                if (!Hex4(ref r, t, ref lo)) { return false }
+                if (lo < 56320 || lo > 57343) { return Fail(ref r, "bad surrogate pair") }
+                cp = 65536 + ((cp - 55296) << 10) + (lo - 56320)
+            }
+            AppendUtf8(ref out, cp)
+        } else {
+            return Fail(ref r, "unknown escape")
+        }
+    }
+    return false
+}
+
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+
+// number = [ minus ] int [ frac ] [ exp ]; int = zero / ( digit1-9 *DIGIT ) (RFC 8259 section 6). The checked text is
+// read correctly rounded (okay.text's ParseF64Status, as from_chars reads it); one too large for a double is refused.
+function ReadNumber(ref Reader r, unsigned char[] t, ref double out) -> bool {
+    unsigned long start = r.i
+    if (r.i < t.length && t[r.i] == 45) { r.i++ }
+    if (r.i >= t.length || !IsDigit(t[r.i])) { return Fail(ref r, "bad number") }
+    if (t[r.i] == 48) {
+        r.i++
+        if (r.i < t.length && IsDigit(t[r.i])) { return Fail(ref r, "leading zero") }
+    } else {
+        while (r.i < t.length && IsDigit(t[r.i])) { r.i++ }
+    }
+    if (r.i < t.length && t[r.i] == 46) {
+        r.i++
+        if (r.i >= t.length || !IsDigit(t[r.i])) { return Fail(ref r, "bad fraction") }
+        while (r.i < t.length && IsDigit(t[r.i])) { r.i++ }
+    }
+    if (r.i < t.length && (t[r.i] == 101 || t[r.i] == 69)) {
+        r.i++
+        if (r.i < t.length && (t[r.i] == 43 || t[r.i] == 45)) { r.i++ }
+        if (r.i >= t.length || !IsDigit(t[r.i])) { return Fail(ref r, "bad exponent") }
+        while (r.i < t.length && IsDigit(t[r.i])) { r.i++ }
+    }
+    string s = string()
+    unsafe {
+        s.AppendBytes(t[start..r.i].Data(), r.i - start)
+    }
+    double d = 0.0
+    // from_chars refuses a number too large for a double, and one with a nonzero digit that reads as zero; a tiny one
+    // that reads as a subnormal is kept
+    bool nonzero = false
+    for j in start..r.i {
+        if (t[j] == 101 || t[j] == 69) { break }
+        if (t[j] >= 49 && t[j] <= 57) { nonzero = true }
+    }
+    if (text.ParseF64Status(s.AsStr(), ref d) != 0 && (!(d - d == 0.0) || (d == 0.0 && nonzero))) {
+        return Fail(ref r, "number out of range")
+    }
+    out = d
+    return true
+}
+
+function ReadValue(ref Reader r, unsigned char[] t, ref Value v) -> bool {
+    Ws(ref r, t)
+    if (r.i >= t.length) { return Fail(ref r, "missing value") }
+    unsigned char c = t[r.i]
+    if (c == 123 || c == 91) {
+        r.depth++
+        if (r.depth > r.lim.maxDepth) { return Fail(ref r, "nested too deeply") }
+        bool obj = c == 123
+        if (obj) { v.type = OBJECT } else { v.type = ARRAY }
+        r.i++
+        Ws(ref r, t)
+        unsigned char close = 93
+        if (obj) { close = 125 }
+        if (r.i < t.length && t[r.i] == close) {
+            r.i++
+            r.depth--
+            return true
+        }
+        while (true) {
+            if (obj) {
+                Ws(ref r, t)
+                if (r.i >= t.length || t[r.i] != 34) { return Fail(ref r, "expected a key") }
+                string key = string()
+                if (!ReadString(ref r, t, ref key)) { return false }
+                Ws(ref r, t)
+                if (r.i >= t.length || t[r.i] != 58) { return Fail(ref r, "expected ':'") }
+                r.i++
+                Value item = Null()
+                bool ok = ReadValue(ref r, t, ref item)
+                v.object.Push(Pair { key = key, value = item })
+                if (!ok) { return false }
+            } else {
+                Value item = Null()
+                bool ok = ReadValue(ref r, t, ref item)
+                v.array.Push(item)
+                if (!ok) { return false }
+            }
+            Ws(ref r, t)
+            if (r.i < t.length && t[r.i] == 44) {
+                r.i++
+                continue
+            }
+            if (r.i < t.length && t[r.i] == close) {
+                r.i++
+                r.depth--
+                return true
+            }
+            if (obj) { return Fail(ref r, "expected ',' or '}'") }
+            return Fail(ref r, "expected ',' or ']'")
+        }
+    }
+    if (c == 34) {
+        v.type = STRING
+        return ReadString(ref r, t, ref v.text)
+    }
+    if (c == 116) {
+        v.type = BOOL
+        v.boolean = true
+        return Lit(ref r, t, "true")
+    }
+    if (c == 102) {
+        v.type = BOOL
+        v.boolean = false
+        return Lit(ref r, t, "false")
+    }
+    if (c == 110) {
+        v.type = NULL
+        return Lit(ref r, t, "null")
+    }
+    v.type = NUMBER
+    unsigned long start = r.i
+    if (!ReadNumber(ref r, t, ref v.number)) { return false }
+    if (r.lim.keepNumberText) {
+        v.text.Clear()
+        unsafe {
+            v.text.AppendBytes(t[start..r.i].Data(), r.i - start)
+        }
+    }
+    return true
+}
+
+// Read `textIn` as one JSON value (okay::json::Parse). False (and `out` Null) with the reason in `error` for anything
+// RFC 8259 does not allow or a limit refuses.
+public function Parse(unsigned char[] textIn, ref Value out, ref string error, Limits limits = DefaultLimits()) -> bool {
+    out = Null()
+    if (textIn.length as unsigned long > limits.maxBytes) {
+        error.Clear()
+        error.Append("the JSON text is too large")
+        return false
+    }
+    Reader r = Reader { i = 0, depth = 0, lim = limits, err = string() }
+    Value v = Null()
+    bool ok = ReadValue(ref r, textIn, ref v)
+    if (ok) {
+        Ws(ref r, textIn)
+        if (r.i != textIn.length) { ok = Fail(ref r, "extra text after the value") }
+    }
+    if (!ok) {
+        error.Clear()
+        error.Append(r.err.AsStr())
+        return false
+    }
+    out = v
+    return true
+}
+
+// ---- writing
+
+// `s` (UTF-8) added to `out` as a JSON string with its quotes (okay::json::Escape): '"' and '\' escaped, \n, \r and \t,
+// other control bytes as \u00xx; bytes at or above 0x80 as they are.
+public function Escape(unsigned char[] s, ref string out) {
+    string_view hex = "0123456789abcdef"
+    out.PushByte(34)
+    unsigned long from = 0
+    for i in 0..s.length {
+        unsigned char c = s[i]
+        if (c == 34 || c == 92 || c < 32) {
+            unsafe {
+                out.AppendBytes(s[from..i].Data(), i - from)
+            }
+            from = i + 1
+            if (c == 34) {
+                out.Append("\\\"")
+            } else if (c == 92) {
+                out.Append("\\\\")
+            } else if (c == 10) {
+                out.Append("\\n")
+            } else if (c == 13) {
+                out.Append("\\r")
+            } else if (c == 9) {
+                out.Append("\\t")
+            } else {
+                out.Append("\\u00")
+                out.PushByte(hex[(c >> 4) as unsigned long])
+                out.PushByte(hex[(c & 15) as unsigned long])
+            }
+        }
+    }
+    unsafe {
+        out.AppendBytes(s[from..s.length].Data(), s.length - from)
+    }
+    out.PushByte(34)
+}
+
+// The bytes of `s` as Escape writes them.
+function EscapeText(string s, ref string out) {
+    unsafe {
+        Escape(s.AsStr().Data()[0..s.Length()], ref out)
+    }
+}
+
+// How many decimal digits `v` has.
+function DigitCount(unsigned long v) -> unsigned long {
+    unsigned long n = 1
+    unsigned long x = v
+    while (x >= 10) {
+        x = x / 10
+        n++
+    }
+    return n
+}
+
+// Whether f * 2^e is exactly halfway between 0.DIGITS * 10^k and the same with its last digit one lower: whether
+// 2 * f * 2^e * 10^(n - k) equals 2 * (DIGITS - 1) + 1, worked out on big integers (both below 2^2560), and the lower
+// text still reads back as the value (`boundary`: f * 2^e is a power of two, where the step below is half the one above).
+function IsTie(unsigned long f, long e, unsigned char[] digits, long k, bool boundary) -> bool {
+    unsigned int[80] left
+    unsigned int[80] right
+    unsafe {
+        BigSet(&left[0], 80, f)
+        BigSet(&right[0], 80, 0)
+        for j in 0..digits.length {
+            unsigned long d = (digits[j] - 48) as unsigned long
+            if (j + 1 == digits.length) { d = d - 1 }
+            BigMul(&right[0], 80, 10)
+            BigAddSmall(&right[0], 80, d)
+        }
+        BigShl(&right[0], 80, 1)
+        BigAddSmall(&right[0], 80, 1)
+        long twos = e + 1
+        if (twos >= 0) { BigShl(&left[0], 80, twos as unsigned long) } else { BigShl(&right[0], 80, (0 - twos) as unsigned long) }
+        long tens = digits.length as long - k
+        if (tens >= 0) {
+            BigMulPow10(&left[0], 80, tens as unsigned long)
+        } else {
+            BigMulPow10(&right[0], 80, (0 - tens) as unsigned long)
+        }
+        if (BigCmp(&left[0], &right[0], 80) != 0) { return false }
+        if (!boundary) { return true }
+        // at a power of two the doubles below are twice as close: the lower text (half a unit of its last digit below
+        // the value) reads back only when that half unit is at most a quarter of the step above, 10^(k-n) <= 2^(e-1)
+        BigSet(&left[0], 80, 1)
+        BigSet(&right[0], 80, 1)
+        long p10 = k - digits.length as long
+        if (p10 >= 0) { BigMulPow10(&left[0], 80, p10 as unsigned long) } else { BigMulPow10(&right[0], 80, (0 - p10) as unsigned long) }
+        long p2 = e - 1
+        if (p2 >= 0) { BigShl(&right[0], 80, p2 as unsigned long) } else { BigShl(&left[0], 80, (0 - p2) as unsigned long) }
+        return BigCmp(&left[0], &right[0], 80) <= 0
+    }
+}
+
+// The exact decimal digits of f * 2^e (e >= 0, below 2^1024): the big number divided by 10 until nothing is left.
+function AppendExactWhole(unsigned long f, long e, ref string out) {
+    unsigned int[40] big
+    unsigned char[320] rev
+    unsigned long n = 0
+    unsafe {
+        BigSet(&big[0], 40, f)
+        BigShl(&big[0], 40, e as unsigned long)
+        while (BigBitLength(&big[0], 40) != 0) {
+            rev[n] = (48 + BigDivSmall(&big[0], 40, 10)) as unsigned char
+            n++
+        }
+    }
+    for j in 0..n { out.PushByte(rev[n - 1 - j]) }
+}
+
+// A number as RFC 8259 writes it (okay::json::WriteNumber): a whole number below 2^53 without a fraction, anything else
+// in the shortest form that reads back to the same double (std::to_chars: fixed or scientific, whichever has fewer
+// characters, fixed on a tie; scientific as "d.ddde+XX", at least two exponent digits). NaN and the infinities: "null".
+public function WriteNumber(double n, ref string out) {
+    if (!(n == n) || n > 1.7976931348623157e308 || n < -1.7976931348623157e308) {
+        out.Append("null")
+        return
+    }
+    if (n < 9007199254740992.0 && n > -9007199254740992.0 && (n as long) as double == n) {
+        out.AppendI64(n as long)
+        return
+    }
+    double x = n
+    unsigned long bits = 0
+    unsafe {
+        bits = (&x as ptr<unsigned long>)[0]
+    }
+    bool negative = (bits >> 63) != 0
+    unsigned long ex = (bits >> 52) & 2047
+    unsigned long fr = bits & 4503599627370495
+    unsigned long f = fr
+    long e = -1074
+    if (ex != 0) {
+        f = fr + 4503599627370496
+        e = (ex as long) - 1075
+    }
+    unsigned char[32] digits
+    long[1] kBox
+    unsigned long nd = 0
+    unsafe {
+        nd = ShortestDigits(f, e, -1074, 4503599627370496, &digits[0], &kBox[0])
+    }
+    long k = kBox[0]  // the value is 0.DIGITS * 10^k
+    // ShortestDigits takes the larger of two equally close shortest texts; to_chars rounds that tie to even
+    // a tie needs 2 * f * 2^e * 10^(n - k) to be an odd whole number, so its power of two, e + 1 + (n - k) + the zero
+    // bits at the bottom of f, must be 0: a cheap test before the exact one
+    unsigned long tz = 0
+    while (((f >> tz) & 1) == 0) { tz++ }
+    long twoPower = e + 1 + (nd as long - k) + tz as long
+    if (nd > 0 && twoPower == 0 && ((digits[nd - 1] - 48) & 1) == 1 && IsTie(f, e, digits[0..nd], k, fr == 0 && ex > 1)) {
+        digits[nd - 1] = digits[nd - 1] - 1
+        while (nd > 1 && digits[nd - 1] == 48) { nd-- }
+    }
+    long nl = nd as long
+    // scientific: d[.ddd]e(+|-)XX
+    long sciExp = k - 1
+    unsigned long sciExpAbs = 0
+    if (sciExp < 0) { sciExpAbs = (0 - sciExp) as unsigned long } else { sciExpAbs = sciExp as unsigned long }
+    unsigned long expDigits = DigitCount(sciExpAbs)
+    if (expDigits < 2) { expDigits = 2 }
+    long sciLen = nl + 2 + expDigits as long
+    if (nd > 1) { sciLen++ }
+    long fixedLen = 0
+    if (k <= 0) {
+        fixedLen = 2 - k + nl
+    } else if (k < nl) {
+        fixedLen = nl + 1
+    } else {
+        fixedLen = k
+    }
+    if (negative) { out.PushByte(45) }
+    if (fixedLen <= sciLen) {
+        if (k <= 0) {
+            out.Append("0.")
+            for z in 0..(0 - k) as unsigned long { out.PushByte(48) }
+            for j in 0..nd { out.PushByte(digits[j]) }
+        } else if (k < nl) {
+            for j in 0..k as unsigned long { out.PushByte(digits[j]) }
+            out.PushByte(46)
+            for j in k as unsigned long..nd { out.PushByte(digits[j]) }
+        } else {
+            // a whole number of k digits: to_chars writes its exact digits (as short as the shortest digits with zeros
+            // after them, and closer to the value)
+            AppendExactWhole(f, e, ref out)
+        }
+        return
+    }
+    out.PushByte(digits[0])
+    if (nd > 1) {
+        out.PushByte(46)
+        for j in 1..nd { out.PushByte(digits[j]) }
+    }
+    out.PushByte(101)
+    if (sciExp < 0) { out.PushByte(45) } else { out.PushByte(43) }
+    if (sciExpAbs < 10) { out.PushByte(48) }
+    out.AppendU64(sciExpAbs)
+}
+
+function NewLine(ref string out, int indent, int level) {
+    if (indent > 0) {
+        out.PushByte(10)
+        for z in 0..(level * indent) as unsigned long { out.PushByte(32) }
+    }
+}
+
+// `v` as JSON text added to `out` (okay::json::Write): compact with `indent` 0, else each element on its own line,
+// `indent` spaces deeper than its parent; keys in their stored order; nesting deeper than the reader's 128 as null.
+public function Write(Value v, ref string out, int depth = 0, int indent = 0) {
+    if (v.type == NULL) {
+        out.Append("null")
+    } else if (v.type == BOOL) {
+        if (v.boolean) { out.Append("true") } else { out.Append("false") }
+    } else if (v.type == NUMBER) {
+        WriteNumber(v.number, ref out)
+    } else if (v.type == STRING) {
+        EscapeText(v.text, ref out)
+    } else {
+        if (depth >= 128) {
+            out.Append("null")
+            return
+        }
+        bool obj = v.type == OBJECT
+        if (obj) { out.PushByte(123) } else { out.PushByte(91) }
+        unsigned long n = v.array.Length()
+        if (obj) { n = v.object.Length() }
+        for k in 0..n {
+            if (k > 0) { out.PushByte(44) }
+            NewLine(ref out, indent, depth + 1)
+            if (obj) {
+                EscapeText(v.object.Get(k).key, ref out)
+                if (indent > 0) { out.Append(": ") } else { out.PushByte(58) }
+                Write(v.object.Get(k).value, ref out, depth + 1, indent)
+            } else {
+                Write(v.array.Get(k), ref out, depth + 1, indent)
+            }
+        }
+        if (n > 0) { NewLine(ref out, indent, depth) }
+        if (obj) { out.PushByte(125) } else { out.PushByte(93) }
+    }
+}

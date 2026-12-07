@@ -62,15 +62,17 @@ echo "shipped examples (examples/okayscript_ai): $ai_pass of 3 builds print path
 CORE="$(cd "$EX/../okayscript_core" && pwd)"
 mkdir -p "$W/core/engine/core"
 cp "$CORE"/*.okay "$W/core/"
-for f in text_util css_color; do cp "$EX/../../okayscript/engine/core/$f.okay" "$W/core/engine/core/"; done
+for f in text_util css_color json tolerant_numbers command_line countdown; do cp "$EX/../../okayscript/engine/core/$f.okay" "$W/core/engine/core/"; done
 core_pass=0
-for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
-  # shellcheck disable=SC2086
-  if ! "$OK" build $flags "$W/core/text_demo.okay" -o "$W/core/text_demo" > "$W/err" 2>&1; then
-    echo "FAIL shipped example okayscript_core/text_demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
-  fi
-  if "$W/core/text_demo" | cmp -s - "$CORE/text_demo.out"; then pass=$((pass + 1)); core_pass=$((core_pass + 1)); else
-    echo "FAIL shipped example okayscript_core/text_demo ($flags): output differs from text_demo.out"; fail=$((fail + 1)); fi
+for demo in text_demo config_demo timers_demo; do
+  for flags in "" "--release" "--target windows-x64 --windows-stand-ins"; do
+    # shellcheck disable=SC2086
+    if ! "$OK" build $flags "$W/core/$demo.okay" -o "$W/core/$demo" > "$W/err" 2>&1; then
+      echo "FAIL shipped example okayscript_core/$demo ($flags): build: $(cat "$W/err")"; fail=$((fail + 1)); continue
+    fi
+    if "$W/core/$demo" | cmp -s - "$CORE/$demo.out"; then pass=$((pass + 1)); core_pass=$((core_pass + 1)); else
+      echo "FAIL shipped example okayscript_core/$demo ($flags): output differs from $demo.out"; fail=$((fail + 1)); fi
+  done
 done
-echo "shipped examples (examples/okayscript_core): $core_pass of 3 builds print text_demo.out"
+echo "shipped examples (examples/okayscript_core): $core_pass of 9 builds print text_demo.out, config_demo.out and timers_demo.out"
 [[ "$fail" == 0 ]]

@@ -6891,3 +6891,89 @@ they take plain bytes and give plain bytes or numbers.
 steps and the same float operations in the same order), the FNV-1a description (offset basis 14695981039346656037,
 prime 1099511628211), the CSS Color Module Level 4 specification (hex forms, the colour functions, HSL to RGB, the named
 colours) and the C standard's description of `strtod`. Our own code. Possible IP conflicts: none found.
+
+## 87. Comparative ports: JSON, tolerant floats and the command line (2026-12-06)
+
+The second round of the "Core" row, ported the way of section 86: written again in OkayScript beside the C++,
+linked into one C++ test program with the C++ original, run on the same inputs. The engine keeps its C++.
+
+| Port (`okayscript/engine/core/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `json.okay` (C interface `json_c.okay`) | `okay::json` (`Core/Json.hpp`: `Parse` with its limits, `Write`, `Escape`, `AsIndex`) | `json_compare` | 30,000 generated documents (every value kind, escapes, surrogate pairs, numbers in every form, deep and wide), 30,000 damaged, 30,000 random byte strings, 2,000 deeply nested texts around the depth limit, 200,000 numbers written (random bits, whole numbers, powers of two, ties, subnormals) and read back with `AsIndex`, 30,000 texts escaped, and every `.json` file in the repository read three ways (as is, with a small limit, damaged; 78 files today, at least 60 required): the same result or the same error text and byte, a dump of the whole value with each number's bits, and the same written text |
+| `tolerant_numbers.okay` (C interface `tolerant_numbers_c.okay`) | `okay::ParseTolerantFloat` (`Core/TolerantNumbers.cpp`: `std::istream >> float` in the C locale, plus `nan`/`inf` words) | `tolerant_numbers_compare` (includes `TolerantNumbers.cpp`) | 100,000 generated texts (numbers, signs, the words in any case and with payloads, white space and text around them), 100,000 damaged, 100,000 random byte strings: the same true/false and float bits (NaN too); and okay.text's new `ParseF32Status` against the C library's `strtof`: 100,000 decimals, 100,000 halfway points between neighbouring floats written out exactly (and just above and below), 99,625 floats written with 9 digits: the same bits and the same out-of-range answer |
+| `command_line.okay` (C interface `command_line_c.okay`) | `okay::CommandLine` (`Core/CommandLine.hpp`/`.cpp`: flags, values, optional values, short names, unknown options, every getter, `Usage`; `ParseIntStrict`, `ParseFloatStrict`) | `command_line_compare` (includes `CommandLine.cpp`) | 30,000 generated declarations and argument lists (each argument's bytes, `--`, `-x`, `--name=value`, repeats, unknown options) with every getter's answer and the usage text dumped; 200,000 whole texts read by `strtol`/`strtod` (signs, white space, hex, hex floats with `p`, `inf`, `nan`, overflow, subnormals, NUL inside); 15 command lines like the player's |
+
+- **What the C++ number rules turned out to be.** `std::to_chars(double)` (the JSON writer) writes the shortest
+  digits that read back; it picks fixed or scientific (`d.ddde+XX`, at least two exponent digits) by length and fixed
+  on a tie; a whole number in fixed form gets its exact integer digits (`1e+21` is shorter, but `123456789012345680000`
+  is written in full when it wins); when two shortest texts are equally close it takes the even last digit, but only
+  if the lower one still reads back (at a power of two the lower gap is half as wide). The port uses okay.core's
+  `ShortestDigits`, an exact big-integer tie test (`IsTie`), and `AppendExactWhole`; a cheap test (the tie can only
+  happen when the value's power of two cancels exactly) keeps the slow test off almost every number.
+  `std::from_chars(double)` (the reader) refuses overflow and a number with a nonzero digit that comes out as 0, and
+  accepts subnormal results; the port reads with `ParseF64Status` and applies the same two rules.
+- **libstdc++'s `istream >> float`** collects characters first (digits, one '.', an 'e' only after a mantissa digit,
+  then an optional sign), reads them with `strtof`, and fails if `strtof` stops early or gives infinity. The port does
+  the same with the new `ParseF32Status`.
+- **Library feature added: `text.ParseF32Status(string_view, ref float) -> int`** (okay.text). It reads through the
+  double and fixes the one case where that rounds twice (the double lands exactly halfway between two floats): it
+  compares the decimal with that halfway point exactly (`DecimalVsDouble`, a big integer over the first 800 digits plus
+  a sticky digit). 0 means in range, 1 not a number, 2 out of range: infinity, or a result below the smallest normal
+  float that is not exact (as glibc sets ERANGE). Test `okayscript/native/tests/run/parse_f32.okay` (13 cases,
+  checked against glibc) and the 300,000 strtof inputs above.
+- **Negative zero and NaN signs.** The C++ negates a float with unary minus, which flips the sign bit. `0.0 - v` loses
+  `-0` and a NaN's sign, so the port flips the bit (`Negated`).
+- **A C++ bug found and fixed.** `ParseIntStrict` and `ParseFloatStrict` checked `*end == '\0'`, so a value with a
+  NUL inside (`--width 5<NUL>x`) was read as 5 with the rest ignored. They now check that `end` is the end of the
+  whole string. A NUL can reach these from a response file or a launcher passing bytes through. New test
+  `tests/test_command_line_strict.cpp`: 4 of 8 checks failed before, 8 of 8 pass now. This is the same kind of bug as
+  section 86's CSS colour fix: a C function that stops at NUL given a `std::string` that may hold one.
+- **Bytes, not text.** Arguments and JSON input may hold any bytes. The ports never cut a `string_view` at a byte that
+  may be inside a character (that panics); they copy byte ranges (`Sub`, `AppendBytes`).
+- **Planted bugs** (each changed in the port, seen failing, put back): JSON depth limit one higher: 245 + 191 + 801
+  inputs; fixed-versus-scientific tie taken the other way: 80 + 35 + 1,586; tie to even off: 1 + 82; the lone low
+  surrogate check removed: 1,060 + 971; tolerant reader's white space without `\r`: 3,530 + 1,807 + 1; command line's
+  dash rule for optional values: 2; the subnormal edge of hex floats moved: 23; hex float rounding always up: 342.
+  One planted change (dropping a `!sci` test in the tolerant reader) gives the same answers on every input: the
+  condition it guards cannot happen there.
+- **Time** (`--release`, loaded machine, OkayScript / C++): JSON read, dump and write 5.3x; writing numbers 2.2-3.5x
+  (18x before the cheap tie filter); tolerant float 2.0x; command line parse and getters 3.0x.
+- **Counts are the same on every platform.** Every generated input comes from the fixed-seed `InputRandom`, and the
+  repository line prints no count (it changes with the repository, and the Windows job has no checkout; it has
+  `json_compare.windows-x64.out`).
+- **Demo:** `examples/okayscript_core/config_demo.okay` reads a JSON settings document and writes it indented, shows
+  four error messages, reads six tolerant floats, and parses a player-like command line and prints its usage text.
+  The release copies the five port files into `examples/okayscript_core/engine/core`; `shipped_examples.sh` builds
+  both demos debug, `--release` and as Windows code through the stand-ins (6 of 6).
+- **Not done in this round:** `LocTable`, the countdown and tween timers, time and number formatting. Save-file and
+  asset encoding belong to another port branch (`claude2/okayscript-port-core-assets`).
+
+**Written from** our own C++ (`Json.hpp`, `TolerantNumbers.cpp`, `CommandLine.hpp`/`.cpp`: the same steps in the same
+order), RFC 8259 (JSON), the C++ standard's description of `to_chars`/`from_chars` (shortest round trip, the
+fixed/scientific choice), the C standard's description of `strtof`, `strtod` and `strtol` (including hex floats with a
+binary exponent), and IEEE 754 binary32/binary64 rounding (round half to even). The tie rules were worked out with
+tests against the C++ library, not taken from its code. Our own code. Possible IP conflicts: none found.
+
+## 88. Comparative port: the Countdown and Cooldown timers (2026-12-06)
+
+| Port (`okayscript/engine/core/`) | C++ original | Test (`tests/okayscript_compare/interop/`) | What is compared |
+|---|---|---|---|
+| `countdown.okay` (C interface `countdown_c.okay`) | `okay::Countdown` and `okay::Cooldown` (`Core/Countdown.hpp`: start, restart, stop, pause, resume, extend, tick, consume, use, trigger, reset, reduce, every getter, Save and Load) | `countdown_compare` | 30,000 generated lists of up to 40 operations on one countdown and one cooldown, with every kind of number (0, -0, frames at 30/60/144 fps, huge, past the cap, subnormal, infinities, NaNs, any bits), saves with any fields missing and any state number, unknown operations and arguments cut short; 20 long runs (3,000 ticks each at five frame rates, countdowns of 0.25 s to a week, a cooldown held down): after every operation, every answer and the saved fields, floats as bits |
+
+- **Same bits.** The C++ keeps time in `double` and reads and writes `float` (a float cannot take a frame off a long
+  timer). The port keeps the same fields and puts every cast where the C++ has one, so each answer has the same bits.
+- **Saves.** The C++ `Save`/`Load` are templates over the save framework's writer and reader (`Core/SaveFramework.hpp`,
+  ported on `claude2/okayscript-port-core-assets`). Here `Save` returns a `Saved` record of the same fields and `Load`
+  takes one, with a flag per field (a field an older save never wrote leaves the timer as it was). The test's C++
+  side gives the real `Save`/`Load` a small writer and reader over the same record.
+- **Planted bugs** (each seen failing, then put back): the cooldown keeping an old frame's credit: 1,310 lists; a
+  loaded countdown paused while not running: 3,923; `Extend` not lengthening the duration: 4,660; a tick of 0 or -0
+  counted: 549; reaching 0 exactly not finishing: 3,536.
+- **Demo:** `examples/okayscript_core/timers_demo.okay` (a fuse, a jump buffer, held fire at 30, 60 and 144 fps giving
+  40 shots in 10 s each, a day-long countdown keeping time, bad numbers, a save and load). The release copies
+  `countdown.okay` beside it; `shipped_examples.sh` now builds the three core demos three ways each (9 of 9).
+- **Not ported:** `Tween.hpp` (`okay::Tweener`): it is tied to the scene (game objects, the tween manager, shared
+  pointers, callbacks, the property system) and is not a pure part; it waits for those.
+
+**Written from** our own C++ (`Countdown.hpp`: the same steps and the same float and double operations in the same
+order). Our own code. Possible IP conflicts: none found.

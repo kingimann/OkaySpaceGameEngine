@@ -9265,13 +9265,13 @@ void DrawProject(EditorState& ed) {
     };
     auto mkScript = [&]{
         askCreate("New script", "A script you attach to objects.", "NewScript", ".okay", "script", [](const std::string& d, const std::string& n) {
-            std::string stem = fs::path(fs::u8path(n)).stem().string();
+            std::string stem = okaypb::paths::Utf8Stem(n);
             return g_pb->MakeFile(d, n, extide::RenameScriptClass(extide::StarterScript("okayscript"), extide::ClassIdent(stem)));
         }, [](const std::string& p) { OpenScriptFileInEditor(NativePath(p)); g_showScriptEditor = true; });
     };
     auto mkCSharpScript = [&]{   // a C# MonoBehaviour (our own interpreter, docs/scripting/csharp.md)
         askCreate("New C# script", "A C# script (a MonoBehaviour) you attach to objects.", "NewScript", ".cs", "C# script", [](const std::string& d, const std::string& n) {
-            std::string stem = fs::path(fs::u8path(n)).stem().string();
+            std::string stem = okaypb::paths::Utf8Stem(n);
             return g_pb->MakeFile(d, n, extide::RenameScriptClass(extide::StarterScript("csharp"), extide::ClassIdent(stem)));
         }, [](const std::string& p) { OpenScriptFileInEditor(NativePath(p)); g_showScriptEditor = true; });
     };
@@ -9289,7 +9289,7 @@ void DrawProject(EditorState& ed) {
     // A new scene starts usable: a Main Camera, plus a sun in 3D.
     auto mkScene = [&]{
         askCreate("New scene", "An empty level with a camera.", "New Scene", ".okayscene", "scene", [](const std::string& d, const std::string& n) {
-            okay::Scene sc(fs::path(fs::u8path(n)).stem().string());
+            okay::Scene sc(okaypb::paths::Utf8Stem(n));
             const bool v3 = g_projEd && g_projEd->view3D;
             okay::EnsureSceneCamera(sc, !v3);
             if (v3) {
@@ -9306,7 +9306,7 @@ void DrawProject(EditorState& ed) {
                   fromSel ? ed.selected()->name : std::string("New Prefab"), ".okayprefab", "prefab", [](const std::string& d, const std::string& n) {
             GameObject* sel = g_projEd ? g_projEd->selected() : nullptr;
             okay::Scene tmp("prefab");
-            GameObject* go = sel ? sel : tmp.CreateGameObject(fs::path(fs::u8path(n)).stem().string());
+            GameObject* go = sel ? sel : tmp.CreateGameObject(okaypb::paths::Utf8Stem(n));
             okaypb::Result r = g_pb->MakeFile(d, n, SceneSerializer::SerializeObject(*go));
             if (r.ok && sel) sel->prefabSource = r.paths[0];   // the object becomes an instance of it, as before
             return r;
@@ -9321,7 +9321,7 @@ void DrawProject(EditorState& ed) {
         const std::string base = g_createIn.empty() ? DbPath(dir) : DbPath(g_createIn);
         const okaypb::Result r = g_pb->CreateFolders(base, {"Scenes", "Scripts", "Prefabs", "Materials", "Models", "Textures", "Audio"});
         if (!r.ok) { ConsoleLog("Standard folders: " + r.error, 2); return; }
-        ConsoleLog("Created " + std::to_string(r.paths.size()) + " standard folder(s) in " + fs::path(fs::u8path(base)).filename().string() +
+        ConsoleLog("Created " + std::to_string(r.paths.size()) + " standard folder(s) in " + okaypb::paths::Utf8FileName(base) +
                    (r.paths.empty() ? "" : " (Ctrl+Z in the Project panel takes them away)"));
         if (!r.note.empty()) ConsoleLog(r.note);
     };
@@ -9741,7 +9741,7 @@ void DrawProject(EditorState& ed) {
                     for (const std::string& np : r.paths) s_multi.insert(NativePath(np));
                     if (!r.paths.empty()) selected = NativePath(r.paths.back());
                 }
-                ConsoleLog("Moved " + std::to_string(r.paths.size()) + " item" + (r.paths.size() == 1 ? "" : "s") + " into " + fs::path(fs::u8path(dest)).filename().string() + " (Ctrl+Z in the Project panel moves " + (r.paths.size() == 1 ? "it" : "them") + " back)");
+                ConsoleLog("Moved " + std::to_string(r.paths.size()) + " item" + (r.paths.size() == 1 ? "" : "s") + " into " + okaypb::paths::Utf8FileName(dest) + " (Ctrl+Z in the Project panel moves " + (r.paths.size() == 1 ? "it" : "them") + " back)");
                 if (!r.note.empty()) ConsoleLog(r.note, 1);
             });
             return;
@@ -10295,15 +10295,17 @@ void DrawProject(EditorState& ed) {
             if (!r.ok) return r.error;
             ProjectApplyMoves(r);
             const std::string np = r.paths.empty() ? target : NativePath(r.paths[0]);
+            const std::string nu = r.paths.empty() ? DbPath(target) : r.paths[0];   // the new name as UTF-8 (the class name and the log)
             const std::string e2 = Lower(fs::path(np).extension().string());
             if (e2 == ".okay" || e2 == ".cs") {   // a renamed script: its class takes the new name
                 std::string srcTxt = extide::ReadFile(np);
-                std::string out = extide::RenameScriptClass(srcTxt, extide::ClassIdent(fs::path(np).stem().string()));
-                if (out != srcTxt && okayproj::WriteTextAtomic(np, out)) ConsoleLog("Renamed class to " + extide::ClassIdent(fs::path(np).stem().string()));
+                const std::string cls = extide::ClassIdent(okaypb::paths::Utf8Stem(nu));
+                std::string out = extide::RenameScriptClass(srcTxt, cls);
+                if (out != srcTxt && okayproj::WriteTextAtomic(np, out)) ConsoleLog("Renamed class to " + cls);
             }
             if (selected == target) selected = np;                 // (a folder renamed from the tree may not be selected at all: then the selection stays)
             if (s_multi.erase(target)) s_multi.insert(np);
-            ConsoleLog("Renamed to " + fs::path(np).filename().string() +
+            ConsoleLog("Renamed to " + okaypb::paths::Utf8FileName(nu) +
                        (r.referencesRewritten ? " (" + std::to_string(r.referencesRewritten) + " reference" + (r.referencesRewritten == 1 ? "" : "s") + " in " +
                                                 std::to_string(r.filesRewritten) + " file" + (r.filesRewritten == 1 ? "" : "s") + " updated)" : std::string()));
             if (!r.note.empty()) ConsoleLog(r.note, 1);

@@ -552,7 +552,10 @@ retaken.
 **Round 2 (same branch, 2026-12-07): the gaps closed.**
 1. *The trace passes are instanced.* Copies of one static mesh (the colour pass's rule: not skinned, not deforming, not
    batched) are grouped by their mesh entry and drawn in one draw each with raytrace's `INSTANCED` variant (the copies'
-   matrices as per-instance data, as lit's). `Stats::rtDraws`, `rtInstancedDraws`. ROUND2_INSTANCING
+   matrices as per-instance data, as lit's). `Stats::rtDraws`, `rtInstancedDraws`. The bench's many_objects scene: 25 draws a frame with the rays on (was 3,771),
+   29 without; its frame rate with the rays on went from 3.6 to 4.5 fps (5.7 with them off). Checked: 400 crates trace in
+   2 draws (1 instanced); without the traced occlusion the picture is within a mean of 6.24 of the shadow maps' (soft
+   traced edges against the maps' filter on many small objects).
 2. *Meshes skinned on the GPU are in the ray scene.* Each frame such a mesh is skinned on the CPU for the rays (the
    palette's linear blend, the SKINNED programs' maths) and handed to `RayScene::AddDeforming`, which builds its tree once
    from the first pose (the physics `TriMesh`, now keeping each triangle's source index) and afterwards only refits it:
@@ -596,6 +599,19 @@ pass); four records per pixel now.
   SSR's hit). lit's mix of the reflection into `envS` is unchanged.
 - *Clusters:* already here (the results live after the cluster lists; the reflected hits read the `lights` buffer).
 - *PBR:* already here (lit's GGX `envS` is what the traced reflection replaces).
+
+**Round 2 checked** (Linux, OpenGL on llvmpipe): `okay_renderer` (CPU): a deforming 512-triangle sheet over 5 frames,
+1 tree built and 4 refits, 1,500 rays: 0 differ from testing every triangle; a refit uploads from that mesh's records
+(5,534) instead of 0; a ball that casts no shadow is seen by reflection rays and not by shadow rays; on a sphere the
+blended normal is 28x closer to the true one than the flat one. `okay_renderer_gl`: a block skinned on the GPU and posed
+3 m away shadows the floor under its pose (166) and not under its bind pose (230); a second pose refits (0 trees built);
+a non-caster above the view shows red in the mirror (+54); a see-through panel is darker under a slab (141) than in the
+sun (180); a white box with a green picture is green in the mirror, and a lamp in front of it brightens its reflection
+(green 140 to 172); a point lamp's shadow behind a pillar is traced with 0 tiles drawn (6 with the maps), 182 against
+182. Bench pictures with `OKAY_RAYTRACING=0`: 9 of 9 close. Bench frame rates with the rays on / off (320 x 180, 30
+frames, loaded machine): simple 25.0 / 22.9, many_objects 4.5 / 5.7, many_lights 12.5 / 23.5, shadows 15.5 / 24.2,
+terrain 4.6 / 9.8, water 6.0 / 15.7, particles 18.8 / 19.0, post 12.2 / 17.2, sky_fog 16.5 / 20.6. Large showcase
+pictures (960 x 540): 180-380 ms a frame traced against 50-95 ms with the maps here.
 
 **Not done (known gaps):** GPU skinning into a buffer (the rays' copy is skinned on the CPU); glossy reflections (one
 mirror ray; rough surfaces fade to the environment); shadows of local lights at reflected hits; local-light shadows and

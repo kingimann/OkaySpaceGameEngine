@@ -360,6 +360,10 @@ private:
     std::uint64_t m_meshBytes = 0;          // mesh bytes on the device
     bool m_lastDeferred = false;            // the last MeshFor put its upload off (the cap)
     std::vector<std::uint64_t> m_prefetchRoots;   // loaded cells' roots still to upload (WorldStreamer::LoadedCellRoots)
+    // The capped light list's choice (ShadowSetup.hpp ChooseLights): steady across frames
+    std::vector<std::uint8_t> m_lightKept;
+    std::vector<int> m_lightOrder, m_lightPlace;
+    std::vector<float> m_lightImportance;
     // ClusteredLighting
     std::vector<std::pair<std::string, float>> LitDefines(std::vector<std::pair<std::string, float>> d) const;
     /// Upload the frame's lights and dispatch cluster.okayshader into view 0; false when the frame uses the fixed list.

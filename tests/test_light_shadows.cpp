@@ -329,6 +329,64 @@ int main() {
         CHECK_NEAR(under(), 1.0f, 1e-4f);                       // the cube doesn't block light
     }
 
+    // A capped light list keeps the lights that matter to the view (ChooseLights): directional lights first, then by
+    // brightness, reach and distance; a light kept last frame counts a little more, so nothing pops as the camera moves.
+    {
+        std::vector<LightSample> L;
+        for (int i = 0; i < 64; ++i) {   // an 8 x 8 grid of equal lamps, 7 m apart, then the sun last (as many_lights)
+            LightSample s;
+            s.type = 1; s.range = 9.0f; s.color = Vec3{0.8f, 0.8f, 0.8f};
+            s.pos = Vec3{-25.0f + 7.0f * (float)(i % 8), 3.0f, -25.0f + 7.0f * (float)(i / 8)};
+            L.push_back(s);
+        }
+        LightSample sun; sun.type = 0; sun.dir = Vec3{0.3f, -1.0f, 0.2f};
+        L.push_back(sun);
+        const Vec3 eye{0, 30, 44};
+        const Mat4 vp = Mat4::Perspective(60.0f, 16.0f / 9.0f, 0.3f, 400.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        std::vector<std::uint8_t> kept;
+        std::vector<int> order;
+        std::vector<float> imp;
+        ChooseLights(L, vp, eye, 16, kept, order, &imp);
+        CHECK(order.size() == 16);
+        CHECK(!order.empty() && order[0] == 64);   // the sun, last in the list, is kept and first
+        // Among the lamps, the nearer ones win: every kept lamp is at most as far as every dropped one (within one row's
+        // tie of the stable order).
+        float farKept = 0.0f, nearDropped = 1e30f;
+        for (int i = 0; i < 64; ++i) {
+            const float d = (L[(std::size_t)i].pos - eye).Magnitude();
+            if (kept[(std::size_t)i]) farKept = std::max(farKept, d); else nearDropped = std::min(nearDropped, d);
+        }
+        CHECK(farKept <= nearDropped + 1e-3f);
+        CHECK(imp[64] > 0.0f && imp[0] == 0.0f);   // the far corner lamp is dropped
+        // Moving the camera a little changes no choice (the kept lamps count 1.25 times as much).
+        const std::vector<std::uint8_t> before = kept;
+        int changes = 0;
+        for (int step = 1; step <= 20; ++step) {
+            const Vec3 e2{0.15f * (float)step, 30.0f, 44.0f - 0.1f * (float)step};
+            const Mat4 vp2 = Mat4::Perspective(60.0f, 16.0f / 9.0f, 0.3f, 400.0f) * Mat4::LookAt(e2, Vec3{0.15f * (float)step, 0, 0}, Vec3{0, 1, 0});
+            const std::vector<std::uint8_t> prev = kept;
+            ChooseLights(L, vp2, e2, 16, kept, order);
+            for (std::size_t i = 0; i < kept.size(); ++i) changes += kept[i] != prev[i] ? 1 : 0;
+        }
+        std::vector<std::uint8_t> fresh;   // without the memory of last frame the same small move does change the choice
+        ChooseLights(L, vp, eye, 16, fresh, order);
+        int freshChanges = 0;
+        {
+            const Vec3 e2{3.0f, 30.0f, 42.0f};
+            const Mat4 vp2 = Mat4::Perspective(60.0f, 16.0f / 9.0f, 0.3f, 400.0f) * Mat4::LookAt(e2, Vec3{3.0f, 0, 0}, Vec3{0, 1, 0});
+            std::vector<std::uint8_t> none;
+            ChooseLights(L, vp2, e2, 16, none, order);
+            for (std::size_t i = 0; i < none.size(); ++i) freshChanges += none[i] != fresh[i] ? 1 : 0;
+        }
+        std::printf("  lights kept: sun first; kept lamps up to %.1f m, dropped from %.1f m; choice changes over a 3 m move:"
+                    " %d with the memory of last frame, %d without\n", farKept, nearDropped, changes, freshChanges);
+        CHECK(changes == 0);
+        CHECK(before == kept);
+        // Fewer lights than the cap: all kept, in importance order, the sun first.
+        ChooseLights(L, vp, eye, 100, kept, order);
+        CHECK(order.size() == 65 && order[0] == 64);
+    }
+
     ShadowsEnabled() = false;
     SceneLight::Reset();
     TEST_MAIN_RESULT();

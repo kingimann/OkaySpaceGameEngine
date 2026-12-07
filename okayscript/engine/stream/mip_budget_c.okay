@@ -1,0 +1,33 @@
+module mip_budget_c
+import mip_budget as mb
+
+// The C interface of mip_budget.okay (docs/scripting/okayscript_systems_design.md sections 21 and 84; an `export "C"`
+// list), in its own file for the reasons grid_path_c.okay gives. MipTexture, MipOptions and MipChoice have the C++
+// layout; a plan comes back as its choices (copied into the caller's array, same order as the textures) and its totals
+// (PlanTotals: MipPlan without the choices). Our own code.
+
+public struct PlanTotals {
+    public float totalBytes
+    public float desiredBytes
+    public float fullBytes
+    public float budgetBytes
+    public int demotions
+    public bool overBudget
+}
+
+function FullMipCount(int w, int h) -> int { return mb.FullMipCount(w, h) }
+function ChainBytes(int w, int h, float bpp, int from, int count) -> float { return mb.MipChainBytes(w, h, bpp, from, count) }
+function DesiredMip(mb.MipTexture t, mb.MipOptions opt) -> int { return mb.DesiredMip(t, opt) }
+function Plan(mb.MipTexture[] textures, mb.MipOptions opt, mb.MipChoice[] out, ref PlanTotals totals) {
+    mb.MipPlan p = mb.PlanMips(textures, opt)
+    for (unsigned long i = 0; i < p.choices.Length() && i < out.length; i++) { out[i] = p.choices[i] }
+    totals = PlanTotals { totalBytes = p.totalBytes, desiredBytes = p.desiredBytes, fullBytes = p.fullBytes,
+                          budgetBytes = p.budgetBytes, demotions = p.demotions, overBudget = p.overBudget }
+}
+
+export "C" "okay_mip_" {
+    full_mip_count = FullMipCount
+    chain_bytes = ChainBytes
+    desired_mip = DesiredMip
+    plan = Plan
+}

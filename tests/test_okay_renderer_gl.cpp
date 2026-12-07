@@ -1965,6 +1965,76 @@ int main() {
             sun->GetComponent<Light>()->intensity = 0.25f;
             shoot(s, "occlusion", Vec3{0, 3.5f, 6.5f}, Vec3{0, 0.8f, -1.5f});
         }
+        {   // round 2: a mirror floor showing a checkered banner above the view, a smooth ball and a warm lamp
+            Image check(8, 8);
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x)
+                    check.SetPixel(x, y, ((x + y) & 1) ? Color::FromBytes(240, 200, 40) : Color::FromBytes(30, 60, 200));
+            RegisterTexture("@okr_rt_check", check);
+            Scene s{"rt showcase hits"};
+            auto* fr = add(s, "Mirror", Mesh::Cube(1.0f), Vec3{0, -0.1f, 0}, Vec3{40, 0.2f, 40}, Color::FromBytes(225, 225, 230));
+            fr->metallic = 1.0f; fr->specular = 1.0f; fr->shininess = 2000.0f;
+            auto* banner = add(s, "Banner", Mesh::Cube(1.0f), Vec3{0, 8.5f, -8.0f}, Vec3{14, 4.0f, 0.5f}, Color::FromBytes(255, 255, 255));
+            banner->texture = "@okr_rt_check";
+            banner->tiling = Vec2{4.0f, 1.0f};
+            add(s, "Ball", Mesh::Sphere(0.5f, 32, 24), Vec3{-1.5f, 0.8f, -1.0f}, Vec3{1.6f, 1.6f, 1.6f}, Color::FromBytes(230, 230, 230));
+            GameObject* l = s.CreateGameObject("Lamp");
+            auto* li = l->AddComponent<Light>();
+            li->type = Light::Type::Point;
+            li->color = Color::FromBytes(255, 150, 60);
+            li->intensity = 4.0f;
+            li->range = 6.0f;
+            l->transform->localPosition = Vec3{1.5f, 1.2f, -2.0f};
+            rtSun(s, 40.0f, 180.0f, 0.3f);
+            shoot(s, "hits", Vec3{0, 2.2f, 7.0f}, Vec3{0, 0, -3.0f});
+        }
+        {   // round 2: a lamp among pillars, its shadows traced (on) or drawn into tiles (off)
+            Scene s{"rt showcase local"};
+            AddLightFloor(s, 30.0f);
+            for (int i = 0; i < 6; ++i) {
+                const float a = i * 1.0472f;
+                add(s, "Pillar", Mesh::Cube(1.0f), Vec3{2.2f * std::cos(a), 1.0f, 2.2f * std::sin(a)}, Vec3{0.4f, 2.0f, 0.4f}, Color::FromBytes(210, 200, 190));
+            }
+            GameObject* l = s.CreateGameObject("Lamp");
+            auto* li = l->AddComponent<Light>();
+            li->type = Light::Type::Point;
+            li->color = Color::FromBytes(255, 220, 170);
+            li->intensity = 3.0f;
+            li->range = 12.0f;
+            li->shadowSoftness = 0.6f;
+            l->transform->localPosition = Vec3{0, 1.2f, 0};
+            GameObject* sun = rtSun(s, 60.0f, 30.0f, 0.3f);
+            sun->GetComponent<Light>()->intensity = 0.1f;
+            shoot(s, "local", Vec3{0, 9, 8}, Vec3{0, 0, 0});
+        }
+        {   // round 2: a block skinned on the GPU, posed away from its bind place: its traced shadow follows the pose
+            Scene s{"rt showcase skinned"};
+            AddLightFloor(s, 30.0f);
+            GameObject* rig = s.CreateGameObject("Rig");
+            GameObject* bone = s.CreateGameObject("Bone");
+            bone->transform->SetParent(rig->transform);
+            auto* mr = rig->AddComponent<MeshRenderer>();
+            Mesh body = Mesh::Sphere(0.5f, 24, 16);
+            for (Vec3& v : body.vertices) v = Vec3{v.x * 1.2f, v.y * 2.4f + 1.6f, v.z * 1.2f};
+            mr->mesh = body;
+            mr->color = Color::FromBytes(90, 160, 230);
+            auto* sk = rig->AddComponent<SkinnedMesh>();
+            sk->bind = body;
+            sk->jointIdx.assign(body.vertices.size(), {0, 0, 0, 0});
+            sk->jointWt.assign(body.vertices.size(), {1.0f, 0.0f, 0.0f, 0.0f});
+            sk->joints = {bone->transform};
+            sk->inverseBind = {Mat4::Identity()};
+            rtSun(s, 45.0f, 30.0f, 0.5f);
+            const bool gpuSkin = SkinnedMesh::GpuSkinning();
+            SkinnedMesh::GpuSkinning() = r->SupportsGpuSkinning();
+            s.Start();
+            bone->transform->localPosition = Vec3{2.0f, 0, 0};
+            bone->transform->localRotation = Quat::Euler(0, 0, 25.0f);
+            s.Update(0.0f);
+            sk->Skin();
+            shoot(s, "skinned", Vec3{0, 6, 9}, Vec3{0.8f, 0.8f, 0});
+            SkinnedMesh::GpuSkinning() = gpuSkin;
+        }
     } else {
         std::printf("  (OKAY_TEST_SHOTS not set: not drawn)\n");
     }

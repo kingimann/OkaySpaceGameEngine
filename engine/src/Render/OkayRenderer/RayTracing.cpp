@@ -4,6 +4,7 @@
 #include "okay/Physics/TriMesh.hpp"
 #include "okay/Render/Mesh.hpp"
 #include "okay/Render/MeshHash.hpp"
+#include "okay/Render/ExpandedVerts.hpp"
 #include "okay/Math/Bounds.hpp"
 #include "okay/Math/Vec2.hpp"
 
@@ -44,7 +45,8 @@ void Flatten(const TriMesh& t, int n, std::vector<float>& out) {
 
 // The triangles of `t` in its order, kTriangleRecords records each: corners (uv of corner 0 in the w's of the first two),
 // then the corners' normals (uv of corner 1 in the w's of normals 0 and 1, of corner 2 in normal 2's w and corner 2's w).
-// `pos` / `nrm` / `uv` are per vertex of the source mesh `tri`; missing normals: the face's, missing uvs: 0.
+// `pos` / `nrm` / `uv` are per vertex of the source mesh `tri`; missing normals: the face's, missing uvs: box-projected as
+// every renderer draws them (expanded::BoxProjectedUv).
 void FillTriangles(const TriMesh& t, const std::vector<Vec3>& pos, const std::vector<Vec3>& nrm, const std::vector<Vec2>& uv,
                    const std::vector<int>& tri, std::vector<float>& out) {
     const int n = t.TriangleCount();
@@ -62,7 +64,8 @@ void FillTriangles(const TriMesh& t, const std::vector<Vec3>& pos, const std::ve
         for (int k = 0; k < 3; ++k) {
             const std::size_t v = (std::size_t)idx[k];
             nn[k] = (nrm.size() == nv && v < nv && nrm[v].SqrMagnitude() > 1e-20f) ? nrm[v].Normalized() : face;
-            tc[k] = (uv.size() == nv && v < nv) ? uv[v] : Vec2{0, 0};
+            if (uv.size() == nv && v < nv) tc[k] = uv[v];
+            else expanded::BoxProjectedUv(p[k], std::fabs(face.x), std::fabs(face.y), std::fabs(face.z), tc[k].x, tc[k].y);   // as drawn
         }
         float* o = &out[(std::size_t)i * 24];
         const float w[6] = {tc[0].x, tc[0].y, tc[1].x, tc[1].y, tc[2].x, tc[2].y};

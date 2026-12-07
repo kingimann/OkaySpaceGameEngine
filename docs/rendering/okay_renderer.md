@@ -898,9 +898,9 @@ differs from its default.
 opaque and alpha-blended items, particles), in a view of its own (`kTransView`) over the same target. Before it the frame
 is copied (`ScreenEffects::RefractionCopies`: SSR's blur chain, `ScreenEffects::BlurChain`, with three copies into one
 picture `w x (h + h / 2)`: the frame at full size at the top, its half and quarter size blurred copies under it), and lit
-reads that copy through one new texture, `sceneColor` (13 -> 14 textures; 16 with the clusters' two buffers: the budget is
-now full in the CLUSTERED variant, and a custom surface has one picture less before it falls back to the fixed light
-list). Per pixel: the eye ray is bent into the surface by Snell's law (`ior`), crosses `thickness` metres along the bent
+reads that copy through its `screenAo` slot: the see-through items take no screen AO, so while they draw the slot holds the
+copy instead (no new sampler: lit stays at 13, 15 with the clusters' two buffers, and a terrain surface's three pictures
+still fit). Per pixel: the eye ray is bent into the surface by Snell's law (`ior`), crosses `thickness` metres along the bent
 direction, and the copy is read where that exit point is on the screen; roughness picks between the full, half and quarter
 copies (rough glass blurs). Inside, Beer-Lambert absorption: `attenuationColor ^ (path / attenuationDistance)`. The result
 is tinted by the base colour and takes the place of the diffuse share (`transmission`); the specular reflection stays on
@@ -917,8 +917,8 @@ KHR_materials_anisotropy) are copied, like decal pictures, into 128 x 128 pictur
 object uses them, and lit reads them at the texture coordinates' fraction (`matTiles`, `matTiles2`: the tile of each).
 **What does not fit:** they cost no sampler, but each is reduced to 128 x 128 (fine detail is lost), read without mip
 levels (far away they shimmer) and repeated by `fract` (a seam can show at the edges with bilinear reads); at most 32 tiles
-are shared by every decal picture and map in view. Real per-material samplers would need more than the 16 the CLUSTERED
-lit has (it uses all 16 now).
+are shared by every decal picture and map in view. Real samplers for them do not fit: lit CLUSTERED uses 15 of 16 stages,
+and a surface such as the terrain takes the rest.
 
 Tests (`okay_renderer_gl`, Mesa llvmpipe): a clear coat adds a sharp highlight on a rough base and the white furnace with a
 coat stays within 6 of the grey; sheen brightens the rim more than the middle; subsurface lets red light through a thin ball

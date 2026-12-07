@@ -2142,9 +2142,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         "okp_useGlossMap", "okp_rimGlowColor", "okp_rimGlowStrength", "okp_shadingMode", "okp_toonBands",
         "okp_gradientTop", "okp_gradientBottom", "okp_roughness",
         // the richer material models
-        "okp_clearCoat", "okp_clearCoatRoughness", "okp_sheenColor", "okp_sheenRoughness", "okp_subsurface",
-        "okp_subsurfaceColor", "okp_thickness", "okp_anisotropy", "okp_anisotropyRotation", "okp_emissiveStrength",
-        "okp_transmission", "okp_ior", "okp_attenuationColor", "okp_attenuationDistance", "okp_matTiles", "okp_matTiles2"};
+        "okp_matCoat", "okp_matSheen", "okp_matSss", "okp_matExtra", "okp_matVolume", "okp_matTiles", "okp_matTiles2"};
     constexpr int kPropCount = (int)(sizeof kProps / sizeof kProps[0]);
     struct Material {
         float v[kPropCount][4];
@@ -2190,23 +2188,17 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         set(23, mr->gradientTop.r, mr->gradientTop.g, mr->gradientTop.b);
         set(24, mr->gradientBottom.r, mr->gradientBottom.g, mr->gradientBottom.b);
         set(25, mr->roughness < 0.0f ? -1.0f : std::min(mr->roughness, 1.0f));   // -1: from the shininess (older materials)
-        set(26, unlit ? 0.0f : mr->clearCoat);
-        set(27, mr->clearCoatRoughness);
-        set(28, unlit ? 0.0f : mr->sheenColor.r, unlit ? 0.0f : mr->sheenColor.g, unlit ? 0.0f : mr->sheenColor.b);
-        set(29, mr->sheenRoughness);
-        set(30, unlit ? 0.0f : mr->subsurface);
-        set(31, mr->subsurfaceColor.r, mr->subsurfaceColor.g, mr->subsurfaceColor.b);
-        set(32, mr->thickness);
-        set(33, unlit ? 0.0f : mr->anisotropy);
-        set(34, mr->anisotropyRotation);
-        set(35, mr->emissiveStrength * (mr->emissiveNits > 0.0f ? SimpleEmissionFromNits(mr->emissiveNits, SceneLights::ReferenceLux()) : 1.0f));
-        set(36, unlit ? 0.0f : std::min(1.0f, std::max(0.0f, mr->transmission)));
-        set(37, std::max(1.0f, mr->ior));
-        set(38, mr->attenuationColor.r, mr->attenuationColor.g, mr->attenuationColor.b);
-        set(39, std::max(0.0f, mr->attenuationDistance));
-        set(40, (float)PictureTile(mr->clearCoatMap), (float)PictureTile(mr->clearCoatRoughnessMap), (float)PictureTile(mr->sheenColorMap),
+        // the richer material models, packed four to a property (lit.okayshader matCoat ...)
+        set(26, unlit ? 0.0f : mr->clearCoat, mr->clearCoatRoughness, mr->sheenRoughness, unlit ? 0.0f : mr->subsurface);
+        set(27, unlit ? 0.0f : mr->sheenColor.r, unlit ? 0.0f : mr->sheenColor.g, unlit ? 0.0f : mr->sheenColor.b, mr->thickness);
+        set(28, mr->subsurfaceColor.r, mr->subsurfaceColor.g, mr->subsurfaceColor.b, unlit ? 0.0f : mr->anisotropy);
+        set(29, mr->anisotropyRotation,
+            mr->emissiveStrength * (mr->emissiveNits > 0.0f ? SimpleEmissionFromNits(mr->emissiveNits, SceneLights::ReferenceLux()) : 1.0f),
+            unlit ? 0.0f : std::min(1.0f, std::max(0.0f, mr->transmission)), std::max(1.0f, mr->ior));
+        set(30, mr->attenuationColor.r, mr->attenuationColor.g, mr->attenuationColor.b, std::max(0.0f, mr->attenuationDistance));
+        set(31, (float)PictureTile(mr->clearCoatMap), (float)PictureTile(mr->clearCoatRoughnessMap), (float)PictureTile(mr->sheenColorMap),
             (float)PictureTile(mr->sheenRoughnessMap));
-        set(41, (float)PictureTile(mr->anisotropyMap), -1.0f, -1.0f, -1.0f);
+        set(32, (float)PictureTile(mr->anisotropyMap), -1.0f, -1.0f, -1.0f);
         const TextureHandle t6[6] = {tex, nTex, gTex, aoTex, mrTex, eTex};
         for (int k = 0; k < 6; ++k) m.tex[k] = t6[k].id;
         m.pixel = mr->texFilter == MeshRenderer::TexFilter::Pixel ? 1 : 0;
@@ -2256,11 +2248,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Bind("s_envMap", envTex, envSmp);
         Bind("s_lightData", lightDataTex, envSmp);
         SamplerDesc aoSmp; aoSmp.clamp = true; aoSmp.linear = true;
-        Bind("s_screenAo", litAoTex.Valid() ? litAoTex : m_white, aoSmp);
+        // The screen picture slot: the AO picture, or while the see-through items draw the opaque frame's copy (they take
+        // no screen AO; the 16 samplers of lit CLUSTERED are all in use).
+        Bind("s_screenAo", m_refractBound ? m_dev.RenderTargetColor(m_refractTarget) : (litAoTex.Valid() ? litAoTex : m_white), aoSmp);
         Bind("s_reflProbe0", m.probe[0] ? m.probe[0]->cube : m_env.BlackCube(), envSmp);
         Bind("s_reflProbe1", m.probe[1] ? m.probe[1]->cube : m_env.BlackCube(), envSmp);
-        // Transmission: the copy of the opaque frame while the see-through items draw (u_refract says when it is real).
-        Bind("s_sceneColor", m_refractBound ? m_dev.RenderTargetColor(m_refractTarget) : m_white, envSmp);
         if (m_stats.clustered) BindClusters(m_bindStage ? *m_bindStage : m_stage);   // lit CLUSTERED's two buffers
     };
     auto enclosesEye = [&](const visibility::Item& it) {
@@ -2475,7 +2467,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
     // ---- see-through items (MeshRenderer::transmission): the opaque frame (with the sky, the alpha-blended items and the
     // particles) copied at full, half and quarter size (SSR's blur chain, ScreenEffects::RefractionCopies), then these
-    // items drawn over it in a view of their own, reading the copy where their refracted rays leave (lit sceneColor). With
+    // items drawn over it in a view of their own, reading the copy where their refracted rays leave (in lit's screenAo slot). With
     // no copy (reflection probe captures, a device that cannot make it) they read the environment instead. ---------------
     if (!m_transItems.empty()) {
         bool copied = false;
@@ -2506,6 +2498,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_refractRect", rects, 3);
         const Mat4 refractVp = cvp;
         Uniform("u_refractVP", refractVp.m);
+        if (copied) { const float noAo[4] = {0.0f, 0.0f, 0.0f, 0.0f}; Uniform("u_aoInfo", noAo); }   // the slot holds the copy
         m_refractBound = copied;
         for (std::size_t idx : m_transItems) drawItem(items[idx], kTransView);
         m_refractBound = false;

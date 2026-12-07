@@ -151,8 +151,8 @@ uniform vec4 u_decalFade[8];      // x cos(max angle): none below, y cos(max ang
                                   // distance (0: none)
 uniform vec4 u_ldDecals;          // the data picture's picture tiles (8 x 4 tiles of 128: decals and material maps): xy
                                   // origin, zw size
-uniform vec4 u_refract;           // transmission: x 1 the scene behind is in sceneColor, z 1 where texture rows start at the top
-uniform vec4 u_refractRect[3];    // sceneColor's full, half and quarter size copies: xy origin, zw size (texture coordinates)
+uniform vec4 u_refract;           // transmission: x 1 the scene behind is in screenAo (the copy), z 1 where texture rows start at the top
+uniform vec4 u_refractRect[3];    // the copy's full, half and quarter size copies: xy origin, zw size (texture coordinates)
 uniform mat4 u_refractVP;         // the colour pass's view-projection (OpenGL clip space): where the refracted ray leaves
 uniform vec4 u_ldTable;
 uniform vec4 u_ldMasks;
@@ -191,21 +191,15 @@ property color gradientTop = (1, 1, 1);
 property color gradientBottom = (0, 0, 0);
 property color rimGlowColor = (1, 1, 1);
 property float rimGlowStrength = 0;
-// The richer material models (MeshRenderer; docs/rendering/okay_renderer.md "Material models"):
-property float clearCoat = 0 range(0, 1);
-property float clearCoatRoughness = 0.03 range(0, 1);
-property color sheenColor = (0, 0, 0);
-property float sheenRoughness = 0.5 range(0, 1);
-property float subsurface = 0 range(0, 1);
-property color subsurfaceColor = (1, 0.35, 0.25);
-property float thickness = 0.1;
-property float anisotropy = 0 range(-1, 1);
-property float anisotropyRotation = 0;
-property float emissiveStrength = 1;
-property float transmission = 0 range(0, 1);   // glTF KHR_materials_transmission: light through the surface (glass)
-property float ior = 1.5;                      // KHR_materials_ior: index of refraction
-property color attenuationColor = (1, 1, 1);   // KHR_materials_volume: the colour white light takes after attenuationDistance
-property float attenuationDistance = 0;        // metres (0: no absorption)
+// The richer material models (MeshRenderer; docs/rendering/okay_renderer.md "Material models"), packed four to a
+// property: bgfx keeps a fixed record of each program's uniforms, and lit is near its size (fewer, wider uniforms).
+property vec4 matCoat = (0, 0.03, 0.5, 0);      // x clear coat, y its roughness, z sheen roughness, w subsurface
+property vec4 matSheen = (0, 0, 0, 0.1);        // rgb sheen colour, w thickness (metres: subsurface and transmission)
+property vec4 matSss = (1, 0.35, 0.25, 0);      // rgb subsurface colour, w anisotropy (-1..1)
+property vec4 matExtra = (0, 1, 0, 1.5);        // x anisotropy rotation (degrees), y emissive strength, z transmission
+                                                // (glTF KHR_materials_transmission: light through the surface), w ior
+property vec4 matVolume = (1, 1, 1, 0);         // KHR_materials_volume: rgb attenuation colour, w attenuation distance
+                                                // (metres; 0: no absorption)
 property vec4 matTiles = (-1, -1, -1, -1);     // picture tiles of the material maps: x clear coat (R), y clear coat
                                                // roughness (G), z sheen colour (RGB), w sheen roughness (A); -1 none
 property vec4 matTiles2 = (-1, -1, -1, -1);    // x anisotropy (RG direction, B strength: KHR_materials_anisotropy)
@@ -220,11 +214,11 @@ texture localShadowMap compare;
 texture glossMap;
 texture envMap cube;  // the environment cube (envlight.okayshader; linear light, RGBA16F; levels: u_env)
 texture lightData;    // the split-sum table, the light masks and the light probes (LightDataTarget; RGBA16F)
-texture screenAo;     // last frame's resolved horizon AO (r: 1 open); read where the point was then (u_aoPrevVP)
+texture screenAo;     // last frame's resolved horizon AO (r: 1 open); read where the point was then (u_aoPrevVP). While the
+                      // see-through items draw (u_refract.x 1; they take no screen AO), the same slot holds the opaque frame's
+                      // copy at full, half and quarter size side by side (u_refractRect): the 16-sampler budget is full
 texture reflProbe0 cube;   // the draw's reflection probes (ReflectionProbe; prefiltered like envMap; a black cube when none)
 texture reflProbe1 cube;
-texture sceneColor;   // transmission: the opaque frame before the see-through objects, at full, half and quarter size
-                      // side by side (SceneRenderer's refraction copies; u_refractRect)
 
 vertex {
     vec4 p = vec4(a_position, 1.0);
@@ -261,6 +255,20 @@ vertex {
 }
 
 fragment {
+    float mClearCoat = matCoat.x;
+    float mClearCoatRough = matCoat.y;
+    float mSheenRough = matCoat.z;
+    float mSubsurface = matCoat.w;
+    vec3 mSheenColor = matSheen.rgb;
+    float mThickness = matSheen.w;
+    vec3 mSubsurfaceColor = matSss.rgb;
+    float mAnisotropy = matSss.w;
+    float mAnisoRotation = matExtra.x;
+    float mEmissiveStrength = matExtra.y;
+    float mTransmission = matExtra.z;
+    float mIor = matExtra.w;
+    vec3 mAttColor = matVolume.rgb;
+    float mAttDistance = matVolume.w;
     vec3 n0 = normalize(v_normal);
     vec3 N = n0;
     if (useNormalMap > 0.5) {   // the tangent-space normal map turns N
@@ -349,10 +357,14 @@ fragment {
     }
     float decalTotal = u_decalCount.x;
     float dlist = 0.0;
-    if (CLUSTERED > 0.5 && u_decalCount.y > 0.5) {
-        vec4 chead = clusters[cbase];
-        decalTotal = chead.y;
-        dlist = cbase + 1.0 + chead.x;
+    bool decalsInClusters = false;
+    if (CLUSTERED > 0.5) {   // a constant condition first: without CLUSTERED the buffers are not even declared in use
+        if (u_decalCount.y > 0.5) {
+            vec4 chead = clusters[cbase];
+            decalTotal = chead.y;
+            dlist = cbase + 1.0 + chead.x;
+            decalsInClusters = true;
+        }
     }
     if (decalTotal > 0.5) {
         for k in 0..32 {
@@ -364,23 +376,29 @@ fragment {
                 vec4 dtx = vec4(-1.0);
                 vec4 dtint = vec4(0.0);
                 vec4 dfd = vec4(0.0);
-                if (CLUSTERED > 0.5 && u_decalCount.y > 0.5) {
-                    float dr = u_decalCount.z + clusters[dlist + k].x * 8.0;
-                    dc0 = lights[dr + 1.0];
-                    dc1 = lights[dr + 2.0];
-                    dc2 = lights[dr + 3.0];
-                    dc3 = lights[dr + 4.0];
-                    dtx = lights[dr + 5.0];
-                    dtint = lights[dr + 6.0];
-                    dfd = lights[dr + 7.0];
-                } else {
-                    dc0 = u_decalBox[k * 4.0];
-                    dc1 = u_decalBox[k * 4.0 + 1.0];
-                    dc2 = u_decalBox[k * 4.0 + 2.0];
-                    dc3 = u_decalBox[k * 4.0 + 3.0];
-                    dtx = u_decalTex[k];
-                    dtint = u_decalTint[k];
-                    dfd = u_decalFade[k];
+                bool fromUniforms = true;
+                if (CLUSTERED > 0.5) {
+                    if (decalsInClusters) {
+                        float dr = u_decalCount.z + clusters[dlist + k].x * 8.0;
+                        dc0 = lights[dr + 1.0];
+                        dc1 = lights[dr + 2.0];
+                        dc2 = lights[dr + 3.0];
+                        dc3 = lights[dr + 4.0];
+                        dtx = lights[dr + 5.0];
+                        dtint = lights[dr + 6.0];
+                        dfd = lights[dr + 7.0];
+                        fromUniforms = false;
+                    }
+                }
+                if (fromUniforms) {
+                    float ku = min(k, 7.0);   // the uniforms hold 8 (decalTotal is at most 8 here)
+                    dc0 = u_decalBox[ku * 4.0];
+                    dc1 = u_decalBox[ku * 4.0 + 1.0];
+                    dc2 = u_decalBox[ku * 4.0 + 2.0];
+                    dc3 = u_decalBox[ku * 4.0 + 3.0];
+                    dtx = u_decalTex[ku];
+                    dtint = u_decalTint[ku];
+                    dfd = u_decalFade[ku];
                 }
                 vec3 dq = (dc0 * v_world.x + dc1 * v_world.y + dc2 * v_world.z + dc3).xyz;
                 if (abs(dq.x) <= 0.5 && abs(dq.y) <= 0.5 && dq.z >= 0.0 && dq.z <= 1.0) {
@@ -420,7 +438,7 @@ fragment {
         base = pow(max(base, vec3(0.0)), vec3(2.2));
         emis = pow(max(emis, vec3(0.0)), vec3(2.2));
     }
-    emis *= max(emissiveStrength, 0.0);   // glTF's emissive strength: above 1 the glow passes white and blooms
+    emis *= max(mEmissiveStrength, 0.0);   // glTF's emissive strength: above 1 the glow passes white and blooms
     vec3 col = base + emis;
     bool flat = unlit > 0.5 || SURFACE_UNLIT > 0.5;
     if (flat) {
@@ -445,18 +463,18 @@ fragment {
         // The material maps (MeshRenderer clearCoatMap ...): 128 x 128 copies in the data picture's picture tiles, read
         // at the texture coordinates' fraction (each map repeats).
         vec2 mtuv = clamp(fract(v_uv), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
-        float ccK = clamp(clearCoat, 0.0, 1.0);
-        float ccRough = clamp(clearCoatRoughness, 0.045, 1.0);
+        float ccK = clamp(mClearCoat, 0.0, 1.0);
+        float ccRough = clamp(mClearCoatRough, 0.045, 1.0);
         if (matTiles.x > -0.5)
             ccK *= sampleLevel(lightData, u_ldDecals.xy + (vec2(mod(matTiles.x, 8.0), floor(matTiles.x / 8.0 + 0.01)) + mtuv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0).r;
         if (matTiles.y > -0.5)
-            ccRough = clamp(clearCoatRoughness * sampleLevel(lightData, u_ldDecals.xy + (vec2(mod(matTiles.y, 8.0), floor(matTiles.y / 8.0 + 0.01)) + mtuv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0).g, 0.045, 1.0);
+            ccRough = clamp(mClearCoatRough * sampleLevel(lightData, u_ldDecals.xy + (vec2(mod(matTiles.y, 8.0), floor(matTiles.y / 8.0 + 0.01)) + mtuv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0).g, 0.045, 1.0);
         float ccA2 = ccRough * ccRough * ccRough * ccRough;
         float ccFm = 1.0 - nv;
         float ccAtt = 1.0 - ccK * (0.04 + 0.96 * ccFm * ccFm * ccFm * ccFm * ccFm);
         // Sheen (cloth): Estevez and Kulla's "Charlie" distribution with Neubelt and Pettineo's visibility.
-        vec3 shCol = sheenColor;
-        float shR = sheenRoughness;
+        vec3 shCol = mSheenColor;
+        float shR = mSheenRough;
         if (matTiles.z > -0.5)
             shCol *= sampleLevel(lightData, u_ldDecals.xy + (vec2(mod(matTiles.z, 8.0), floor(matTiles.z / 8.0 + 0.01)) + mtuv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0).rgb;
         if (matTiles.w > -0.5)
@@ -464,10 +482,10 @@ fragment {
         bool sheenOn = max(shCol.r, max(shCol.g, shCol.b)) > 0.0;
         float shA = max(shR * shR, 0.001);
         // Subsurface: wrapped diffuse tinted by the subsurface colour, and light through thin parts lit from behind.
-        float sssK = clamp(subsurface, 0.0, 1.0);
+        float sssK = clamp(mSubsurface, 0.0, 1.0);
         // Anisotropy (glTF KHR_materials_anisotropy): alpha along the direction mix(alpha, 1, strength^2), across alpha;
         // the direction is the mesh's tangent turned by the rotation (a negative strength turns it 90 degrees more).
-        float anK = clamp(anisotropy, -1.0, 1.0);
+        float anK = clamp(mAnisotropy, -1.0, 1.0);
         vec2 anDir = vec2(1.0, 0.0);   // the direction in the tangent / bitangent plane, before the rotation
         if (matTiles2.x > -0.5) {      // KHR_materials_anisotropy's texture: RG the direction (-1..1), B the strength
             vec3 anm = sampleLevel(lightData, u_ldDecals.xy + (vec2(mod(matTiles2.x, 8.0), floor(matTiles2.x / 8.0 + 0.01)) + mtuv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0).rgb;
@@ -485,7 +503,7 @@ fragment {
             if (length(t0) < 0.00001) t0 = abs(N.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), N) : cross(vec3(1.0, 0.0, 0.0), N);
             t0 = normalize(t0);
             vec3 b0 = cross(N, t0);
-            float anR = radians(anisotropyRotation) + (anK < 0.0 ? 1.5707963 : 0.0);
+            float anR = radians(mAnisoRotation) + (anK < 0.0 ? 1.5707963 : 0.0);
             vec2 anRd = vec2(anDir.x * cos(anR) - anDir.y * sin(anR), anDir.x * sin(anR) + anDir.y * cos(anR));
             anT = normalize(t0 * anRd.x + b0 * anRd.y);
             anB = cross(N, anT);
@@ -942,9 +960,9 @@ fragment {
                     // Wrapped diffuse (light reaching past the terminator, in the subsurface colour), and transmission:
                     // a back-lit side glows, less through thicker parts (exp(-10 x metres)), most toward the light.
                     float nlw = max((dot(N, L) + sssK) / (1.0 + sssK), 0.0);
-                    dif += subsurfaceColor * max(nlw - ndl, 0.0);
+                    dif += mSubsurfaceColor * max(nlw - ndl, 0.0);
                     float tvl = max(dot(V, -L), 0.0);
-                    trans += lc.rgb * subsurfaceColor * (sssK * exp(-10.0 * max(thickness, 0.0)) * max(-dot(N, L), 0.0) * (0.3 + 0.7 * tvl * tvl * tvl * tvl) * at);
+                    trans += lc.rgb * mSubsurfaceColor * (sssK * exp(-10.0 * max(mThickness, 0.0)) * max(-dot(N, L), 0.0) * (0.3 + 0.7 * tvl * tvl * tvl * tvl) * at);
                 }
                 lit += lc.rgb * dif * (at * lsh) * (vec3(1.0) - fl);   // what the surface reflects does not also diffuse
             }
@@ -983,15 +1001,15 @@ fragment {
         // blurred by roughness through its half and quarter size copies). Inside, Beer-Lambert absorption:
         // attenuationColor ^ (path / attenuationDistance). Tinted by the base colour; what the surface reflects (envE)
         // does not pass. Our own code from the glTF extension specs and Snell's law. ----
-        float trK = clamp(transmission, 0.0, 1.0) * (1.0 - metal);
+        float trK = clamp(mTransmission, 0.0, 1.0) * (1.0 - metal);
         vec3 trCol = vec3(0.0);
         if (trK > 0.0) {
             vec3 tn = dot(N, V) < 0.0 ? -N : N;
-            float eta = 1.0 / max(ior, 1.0);
+            float eta = 1.0 / max(mIor, 1.0);
             float ci = dot(tn, V);
             float kk = 1.0 - eta * eta * (1.0 - ci * ci);
             vec3 rd = kk > 0.0 ? normalize(-V * eta + tn * (eta * ci - sqrt(kk))) : -V;
-            float path = max(thickness, 0.0) / max(dot(rd, -tn), 0.05);
+            float path = max(mThickness, 0.0) / max(dot(rd, -tn), 0.05);
             vec3 exitP = v_world + rd * path;
             vec3 bg = vec3(0.0);
             if (u_refract.x > 0.5) {
@@ -1000,9 +1018,9 @@ fragment {
                 if (u_refract.z > 0.5) suv.y = 1.0 - suv.y;
                 suv = clamp(suv, vec2(0.004), vec2(0.996));
                 float lv = clamp((rough - 0.05) * 3.2, 0.0, 2.0);   // smooth glass (rough at its 0.045 floor) reads the full copy only
-                vec3 s0 = sampleLevel(sceneColor, u_refractRect[0].xy + suv * u_refractRect[0].zw, 0.0).rgb;
-                vec3 s1 = sampleLevel(sceneColor, u_refractRect[1].xy + suv * u_refractRect[1].zw, 0.0).rgb;
-                vec3 s2 = sampleLevel(sceneColor, u_refractRect[2].xy + suv * u_refractRect[2].zw, 0.0).rgb;
+                vec3 s0 = sampleLevel(screenAo, u_refractRect[0].xy + suv * u_refractRect[0].zw, 0.0).rgb;
+                vec3 s1 = sampleLevel(screenAo, u_refractRect[1].xy + suv * u_refractRect[1].zw, 0.0).rgb;
+                vec3 s2 = sampleLevel(screenAo, u_refractRect[2].xy + suv * u_refractRect[2].zw, 0.0).rgb;
                 bg = lv < 1.0 ? mix(s0, s1, lv) : mix(s1, s2, lv - 1.0);
                 if (lin && u_frame.y < 0.5) {
                     // The frame is tone mapped and encoded: back to linear light (sRGB 2.2, then the ACES fit solved for x:
@@ -1024,7 +1042,7 @@ fragment {
                 if (!lin) bg = pow(max(bg, vec3(0.0)), vec3(1.0 / 2.2));
             }
             vec3 absorb = vec3(1.0);
-            if (attenuationDistance > 0.0) absorb = pow(max(attenuationColor, vec3(0.0001)), vec3(path / attenuationDistance));
+            if (mAttDistance > 0.0) absorb = pow(max(mAttColor, vec3(0.0001)), vec3(path / mAttDistance));
             trCol = bg * base * absorb * (vec3(1.0) - envE);
         }
         col = base * lit * (1.0 - metal) * (1.0 - trK) + trCol * trK + (spec + envS * envE * ao * sao) * gloss;

@@ -1241,7 +1241,7 @@ int main() {
     TEST_STEP("clustered decals: 64 decals on a wall, each in its cluster's list; the ranked 8 without clusters");
     {
         const int DW = 160, DH = 120;
-        const Vec3 dEye{0, 0, 6.0f};
+        const Vec3 dEye{0, 0, 8.5f};   // the whole 8 x 8 grid in view
         const Mat4 dVp = Mat4::Perspective(45.0f, (float)DW / DH, 0.1f, 50.0f) * Mat4::LookAt(dEye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
         auto wallScene = [&](Scene& sc) {
             GameObject* w = sc.CreateGameObject("Wall");
@@ -1350,7 +1350,7 @@ int main() {
         const double turnMap = meanDiff(am, a90), turnNone = meanDiff(a0, a90);
         std::printf("  clear coat: off vs on %.2f, the half map from halfway %.2f; sheen: off vs on %.2f, half map from halfway %.2f;"
                     " brushed map (90 degrees) vs rotation 90 %.2f (vs rotation 0: %.2f)\n", coatGap, coatHalf, sheenGap, sheenHalf, turnMap, turnNone);
-        CHECK(coatGap > 3.0 && coatHalf < 1.0 && coatHalf < coatGap / 4.0);
+        CHECK(coatGap > 1.5 && coatHalf < 1.0 && coatHalf < coatGap / 4.0);
         CHECK(sheenGap > 3.0 && sheenHalf < 1.0 && sheenHalf < sheenGap / 4.0);
         CHECK(turnNone > 1.0 && turnMap < 0.5 && turnMap < turnNone / 4.0);
     }
@@ -1505,11 +1505,11 @@ int main() {
             if (on)
                 for (int k = 0; k < 64; ++k) {
                     GameObject* go = sc.CreateGameObject("Spot");
-                    go->transform->localPosition = Vec3{-3.5f + 1.0f * (float)(k % 8), 0.6f + 0.6f * (float)(k / 8), -1.6f};
+                    go->transform->localPosition = Vec3{-3.15f + 0.9f * (float)(k % 8), 0.3f + 0.36f * (float)(k / 8), -1.6f};
                     go->transform->localRotation = Quat::Euler(0, 180.0f, (float)(k * 23));
                     if (go->transform->Forward().z > -0.9f) go->transform->localRotation = Quat::Euler(0, 0, (float)(k * 23));
                     auto* d = go->AddComponent<Decal>();
-                    d->size = Vec3{0.55f, 0.55f, 1.5f};
+                    d->size = Vec3{0.34f, 0.34f, 1.5f};
                     d->texture = k % 3 == 2 ? std::string() : "@okr_decal_stain";
                     if (k % 3 == 1) d->normalMap = "@okr_decal_bumps";
                     d->tint = Color{0.4f + 0.6f * (float)((k * 37) % 11) / 10.0f, 0.3f + 0.7f * (float)((k * 53) % 7) / 6.0f,

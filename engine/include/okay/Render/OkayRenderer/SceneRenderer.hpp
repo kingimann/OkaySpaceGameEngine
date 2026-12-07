@@ -511,13 +511,13 @@ private:
     /// The picture tile holding `name` (-1: none or not copied yet); marks it used this frame.
     int PictureTile(const std::string& name);
     // Transmission (MeshRenderer::transmission): the opaque frame copied, at full, half and quarter size side by side, for
-    // the see-through items drawn after it (Draw; lit sceneColor).
+    // the see-through items drawn after it (Draw; bound in lit's screenAo slot).
     std::vector<std::size_t> m_transItems;   // this frame's see-through items (indices into the drawn list)
     RenderTargetHandle m_refractTarget;
     int m_refractW = 0, m_refractH = 0;
     TextureFormat m_refractFormat = TextureFormat::RGBA8;
     bool EnsureRefractTarget(int w, int h, TextureFormat f);
-    bool m_refractBound = false;   // the see-through items are drawing: sceneColor is the copy
+    bool m_refractBound = false;   // the see-through items are drawing: the screenAo slot holds the copy
     std::uint32_t m_lightProbeBakesThisFrame = 0;
     /// The data picture's table, masks and probes up to date (frames of its own when something changed); true when lit
     /// should read the probes.

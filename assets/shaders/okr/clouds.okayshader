@@ -1,19 +1,27 @@
 // OkayRenderer: the volumetric cloud layer (Sky.hpp CloudLayer), a shell between two heights above a round planet (km).
+// The density at a point: the weather map's coverage (equalised: a cover c covers about c of the map) times a height
+// profile (rounded bottoms, tops that rise with the coverage), eroded by the shape noise (Perlin-Worley in r: where it is
+// below 1 - coverage x profile nothing is left, so edges break into puffs; finer Worley in g wears the thin parts); both
+// noises are NoiseField's, packed into textures. One loop walks a ray through that density for every mode:
 //   MODE 0, march (a quarter of the frame's pixels: half its width and height): each pixel's view ray through the shell,
-//          48 steps from a start shifted per pixel and per frame (interleaved gradient noise), so the resolve averages many
-//          start points over frames. The density at a point: the weather map's coverage (equalised: a cover c covers about
-//          c of the map) times a height profile (rounded bottoms, tops that rise with the coverage) times the shape noise
-//          (Perlin-Worley in r, finer Worley in g eroding the edges); both noises are NoiseField's, packed into textures.
-//          Lit by the sun (its colour through the atmosphere at the layer, from the CPU) through 5 steps towards it with a
-//          two-lobe Henyey-Greenstein phase, multiple scattering approximated by three octaves of lower extinction and a
-//          flatter phase (Wrenninge et al. 2013), the "powder" darkening of edges facing the sun (Schneider 2015), and the
-//          sky's ambient light brighter towards the tops. Integrated per step as S (1 - exp(-sigma dt)) / sigma; far
-//          clouds fade into the sky. Writes (light rgb, transmittance).
+//          u_clSteps.x steps from a start shifted per pixel and per frame (interleaved gradient noise), so the resolve
+//          averages many start points over frames. Lit by the sun (its colour through the atmosphere at the layer, from the
+//          CPU) through u_clSteps.y steps towards it with a two-lobe Henyey-Greenstein phase, multiple scattering
+//          approximated by three octaves of lower extinction and a flatter phase (Wrenninge et al. 2013), the "powder"
+//          darkening of edges facing the sun (Schneider 2015), and the sky's ambient light brighter towards the tops.
+//          Integrated per step as S (1 - exp(-sigma dt)) / sigma; far clouds fade into the sky. Writes (light, T).
 //   MODE 1, resolve (the same size): this frame's march blended with the last frames' result, read where the cloud point
 //          was last frame (the view ray to the layer's base, through last frame's view-projection) and clamped to this
 //          frame's neighbourhood so a moving camera leaves no ghosts.
-//   MODE 2, shadow map (256 x 256, top-down over u_clShadow's square): from each ground point towards the sun through
-//          the layer, 16 steps of coverage x profile; r = the sunlight left (1 - strength x (1 - transmittance)).
+//   MODE 2, shadow map (top-down over u_clShadow's square): from each ground point towards the sun through the layer, the
+//          same density (the shape noise too unless u_clSteps.z is 0); r = the sunlight left (1 - strength x (1 - transmittance)).
+//   MODE 3, the clouds in one cube face of the environment (u_clCube.x the face, Pbr.hpp CubePoint's table, as sky.okayshader
+//          CUBE): MODE 0's march for that texel's direction from the ground, no history, alpha-blended over the sky drawn
+//          there: (light / (1 - T), 1 - T) so src x a + dst x (1 - a) = light + dst x T.
+//   MODE 4, the clouds inside the frame: a dome (a_position = azimuth, elevation in 0..1) placed at the layer's base along
+//          each direction, depth-tested against the meshes, so a far mountain behind a cloud is covered and a near one is
+//          not; it blends the resolved clouds (`marched`) at its pixel as MODE 3 does. Its depth is clamped inside the far
+//          plane, so clouds farther than the camera's far plane still draw over the sky.
 // Written from A. Schneider, "The Real-time Volumetric Cloudscapes of Horizon Zero Dawn" (SIGGRAPH 2015), M. Wrenninge,
 // C. Kulla and V. Lundqvist, "Oz: The Great and Volumetric" (SIGGRAPH 2013 talk), S. Hillaire, "Physically Based Sky,
 // Atmosphere and Cloud Rendering in Frostbite" (SIGGRAPH 2016 course: the integration per step) and J. Jimenez's interleaved
@@ -24,9 +32,10 @@ define MODE = 0;
 
 attribute vec2 a_position;
 varying vec2 v_ndc;
+varying vec4 v_clip;
 
 uniform mat4 u_clInvVP;      // the camera's inverse view-projection (OpenGL clip space, no jitter)
-uniform mat4 u_clPrevVP;     // last frame's view-projection (MODE 1)
+uniform mat4 u_clPrevVP;     // MODE 1: last frame's view-projection; MODE 4: this frame's, in the device's clip space
 uniform vec4 u_clEye;        // xyz the camera (world), w its height above the ground (km)
 uniform vec4 u_clLayer;      // x the layer's base, y its top (km), z extinction per km, w km per world unit
 uniform vec4 u_clCover;      // x cover (0..1), y density, z the weather map's tile (km), w the shape noise's tile (km)
@@ -37,7 +46,9 @@ uniform vec4 u_clAmbient;    // rgb the sky's ambient light (illuminance include
 uniform vec4 u_clSize;       // xy the target's size, zw the shape atlas's size
 uniform vec4 u_clFlip;       // x 1 where texture rows start at the top, y the ground radius (km)
 uniform vec4 u_clShadow;     // MODE 2: xy the square's corner (world x, z), z its side (world units), w strength
-uniform vec4 u_clHist;       // MODE 1: x the history's weight, y 1 when the history is valid
+uniform vec4 u_clHist;       // MODE 1: x the history's weight, y 1 when the history is valid; MODE 4: z 1 linear output
+uniform vec4 u_clSteps;      // x steps along the ray, y steps towards the sun, z MODE 2: 1 with the shape noise (0 coverage only)
+uniform vec4 u_clCube;       // MODE 3: x the face (0..5), y 1 where texture rows start at the top
 texture weather;
 texture shape;
 texture marched;
@@ -45,7 +56,23 @@ texture history;
 
 vertex {
     v_ndc = a_position;
-    clip = vec4(a_position, 0.0, 1.0);
+    v_clip = vec4(0.0);
+    if (MODE > 3.5) {
+        // A direction of the upper half (azimuth, elevation from the horizon) to the layer's base from the camera.
+        float az = a_position.x * 6.2831853;
+        float el = a_position.y * 1.5707963;
+        vec3 d = vec3(cos(el) * cos(az), sin(el), cos(el) * sin(az));
+        float r0 = u_clFlip.y + max(u_clEye.w, 0.002);
+        float rb = u_clFlip.y + u_clLayer.x;
+        float bb = r0 * d.y;
+        float t0 = -bb + sqrt(max(bb * bb - (r0 * r0 - rb * rb), 0.0));
+        vec4 c = u_clPrevVP * vec4(u_clEye.xyz + d * (t0 / max(u_clLayer.w, 0.000001)), 1.0);
+        c.z = min(c.z, c.w * 0.99999);   // never past the far plane
+        v_clip = c;
+        clip = c;
+    } else {
+        clip = vec4(a_position, 0.0, 1.0);
+    }
 }
 fragment {
     vec2 uv = v_ndc * 0.5 + 0.5;
@@ -54,106 +81,16 @@ fragment {
     float topH = u_clLayer.y;
     float cover = clamp(u_clCover.x, 0.0, 1.0);
     vec4 outc = vec4(0.0, 0.0, 0.0, 1.0);
-    if (MODE < 0.5) {
-        // ---- march ----------------------------------------------------------------------------------------------------
-        vec4 a = u_clInvVP * vec4(v_ndc, -1.0, 1.0);
-        vec4 b = u_clInvVP * vec4(v_ndc, 1.0, 1.0);
-        vec3 dir = normalize(b.xyz / b.w - a.xyz / a.w);
-        float r0 = rg + max(u_clEye.w, 0.002);
-        float bb = r0 * dir.y;
-        float dIn = bb * bb - (r0 * r0 - (rg + base) * (rg + base));
-        float dOut = bb * bb - (r0 * r0 - (rg + topH) * (rg + topH));
-        float dGr = bb * bb - (r0 * r0 - rg * rg);
-        float t0 = -1.0;
-        float t1 = -1.0;
-        if (r0 < rg + base) {
-            if (!(bb < 0.0 && dGr >= 0.0)) {
-                t0 = -bb + sqrt(max(dIn, 0.0));
-                t1 = -bb + sqrt(max(dOut, 0.0));
-            }
-        } else if (r0 <= rg + topH) {
-            t0 = 0.0;
-            t1 = bb < 0.0 && dIn >= 0.0 ? -bb - sqrt(dIn) : -bb + sqrt(max(dOut, 0.0));
-        } else if (bb < 0.0 && dOut >= 0.0) {
-            t0 = -bb - sqrt(dOut);
-            t1 = dIn >= 0.0 ? -bb - sqrt(dIn) : -bb + sqrt(dOut);
-        }
-        if (t1 > t0 && t0 >= 0.0 && cover > 0.0) {
-            t1 = min(t1, t0 + 24.0);
-            float stepLen = (t1 - t0) / 48.0;
-            vec2 px = floor(uv * u_clSize.xy);
-            float ign = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
-            float t = t0 + stepLen * fract(ign + u_clOffset.z);
-            float cosT = dot(dir, u_clSun.xyz);
-            float hg1 = 0.0795775 * (1.0 - 0.5625) / pow(1.0 + 0.5625 - 1.5 * cosT, 1.5);   // g = 0.75 (forwards)
-            float hg2 = 0.0795775 * (1.0 - 0.0625) / pow(1.0 + 0.0625 + 0.5 * cosT, 1.5);   // g = -0.25 (backwards)
-            float phase = mix(hg1, hg2, 0.3);
-            vec2 worldKm = u_clEye.xz * u_clLayer.w + u_clOffset.xy;
-            vec3 T = vec3(1.0);
-            vec3 L = vec3(0.0);
-            for s in 0..48 {
-                vec3 q = vec3(0.0, r0, 0.0) + dir * t;
-                float alt = length(q) - rg;
-                float hf = clamp((alt - base) / (topH - base), 0.0, 1.0);
-                vec2 xz = worldKm + q.xz;
-                float w = sampleLevel(weather, xz / u_clCover.z, 0.0).r;
-                float cov = clamp((w - (1.0 - cover)) / max(cover, 0.01) * 1.5, 0.0, 1.0);
-                float crest = 0.25 + 0.75 * cov;
-                float prof = smoothstep(0.0, 0.1, hf) * (1.0 - smoothstep(crest - 0.3, crest, hf));
-                float dens = cov * prof;
-                if (dens > 0.0) {
-                    // The shape noise: two slices of the packed volume (32 slices of 34 x 34 texels, 8 across), blended.
-                    vec3 sp = vec3(xz.x, alt, xz.y) / u_clCover.w * 32.0;
-                    float sl = mod(floor(sp.y), 32.0);
-                    float sl2 = mod(sl + 1.0, 32.0);
-                    vec2 inT = vec2(mod(sp.x, 32.0), mod(sp.z, 32.0)) + 1.0;
-                    vec2 o1 = vec2(mod(sl, 8.0), floor(sl / 8.0)) * 34.0;
-                    vec2 o2 = vec2(mod(sl2, 8.0), floor(sl2 / 8.0)) * 34.0;
-                    vec4 n = mix(sampleLevel(shape, (o1 + inT) / u_clSize.zw, 0.0), sampleLevel(shape, (o2 + inT) / u_clSize.zw, 0.0), fract(sp.y));
-                    // The shape erodes the coverage: where the noise is below 1 - coverage x profile nothing is left, so
-                    // the edges break into puffs and the middles stay full; the finer Worley wears the thin parts more.
-                    float base0 = dens;
-                    dens = clamp((n.r - (1.0 - base0)) / max(base0, 0.05), 0.0, 1.0) * base0;
-                    dens = clamp(dens - (1.0 - n.g) * 0.25 * (1.0 - base0), 0.0, 1.0) * u_clCover.y;
-                }
-                if (dens > 0.001) {
-                    // Towards the sun: coverage x profile at five points, the steps growing.
-                    float od = 0.0;
-                    float lt = 0.0;
-                    for k in 0..5 {
-                        float ls = 0.12 * (k + 1.0);
-                        lt += ls;
-                        vec3 lq = q + u_clSun.xyz * (lt - 0.5 * ls);
-                        float la = length(lq) - rg;
-                        float lh = clamp((la - base) / (topH - base), 0.0, 1.0);
-                        float lw = sampleLevel(weather, (worldKm + lq.xz) / u_clCover.z, 0.0).r;
-                        float lc = clamp((lw - (1.0 - cover)) / max(cover, 0.01) * 1.5, 0.0, 1.0);
-                        float lcr = 0.25 + 0.75 * lc;
-                        float lp = smoothstep(0.0, 0.1, lh) * (1.0 - smoothstep(lcr - 0.3, lcr, lh));
-                        od += lc * lp * u_clCover.y * ls * (la > base && la < topH ? 1.0 : 0.0);
-                    }
-                    float sigma = dens * u_clLayer.z;
-                    // Multiple scattering: three octaves, each with half the extinction and half the phase's pull.
-                    float ms = 0.0;
-                    float ampl = 1.0;
-                    for o in 0..3 {
-                        float ph = mix(0.0795775, phase, ampl);
-                        ms += ampl * ph * exp(-ampl * od * u_clLayer.z);
-                        ampl *= 0.5;
-                    }
-                    float powder = 1.0 - exp(-2.0 * sigma * 0.1);
-                    vec3 sunL = u_clSunColor.rgb * (u_clSun.w * ms * mix(1.0, powder, 0.5));
-                    vec3 ambL = u_clAmbient.rgb * (0.45 + 0.55 * hf);
-                    float st = exp(-sigma * stepLen);
-                    L += T * (sunL + ambL) * (1.0 - st);
-                    T *= st;
-                }
-                t += stepLen;
-            }
-            float fade = exp(-max(t0 - 8.0, 0.0) / 30.0);
-            outc = vec4(L * fade, 1.0 - (1.0 - T.r) * fade);
-        }
-    } else if (MODE < 1.5) {
+    if (MODE > 3.5) {
+        // ---- inside the frame ------------------------------------------------------------------------------------------
+        vec2 su = v_clip.xy / v_clip.w * 0.5 + 0.5;
+        if (u_clFlip.x > 0.5) su.y = 1.0 - su.y;
+        vec4 cl = sampleLevel(marched, su, 0.0);
+        float a = clamp(1.0 - cl.a, 0.0, 1.0);
+        vec3 c = cl.rgb / max(a, 0.0001);
+        if (u_clHist.z < 0.5) c = pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));   // the frame is display light
+        outc = vec4(c, a);
+    } else if (MODE > 0.5 && MODE < 1.5) {
         // ---- resolve --------------------------------------------------------------------------------------------------
         vec2 tuv = uv;
         if (u_clFlip.x > 0.5) tuv.y = 1.0 - tuv.y;
@@ -180,26 +117,142 @@ fragment {
             }
         }
     } else {
-        // ---- shadow map -----------------------------------------------------------------------------------------------
-        vec2 tuv = uv;
-        if (u_clFlip.x > 0.5) tuv.y = 1.0 - tuv.y;
-        float lit = 1.0;
-        if (u_clSun.y > 0.02 && cover > 0.0) {
+        // ---- a ray through the layer: the view's (0, 3) or towards the sun from the ground (2) -----------------------
+        vec2 worldKm = u_clEye.xz * u_clLayer.w + u_clOffset.xy;
+        float r0 = rg + max(u_clEye.w, 0.002);
+        vec3 org = vec3(0.0, r0, 0.0);
+        vec3 dir = vec3(0.0, 1.0, 0.0);
+        float t0 = -1.0;
+        float t1 = -1.0;
+        float shift = 0.5;
+        if (MODE > 1.5 && MODE < 2.5) {
+            vec2 tuv = uv;
+            if (u_clFlip.x > 0.5) tuv.y = 1.0 - tuv.y;
             vec2 g = (u_clShadow.xy + tuv * u_clShadow.z) * u_clLayer.w + u_clOffset.xy;
-            float t0 = base / u_clSun.y;
-            float len = (topH - base) / u_clSun.y;
-            float od = 0.0;
-            for s in 0..16 {
-                float t = t0 + len * (s + 0.5) / 16.0;
-                float hf = (s + 0.5) / 16.0;
-                float w = sampleLevel(weather, (g + u_clSun.xz * t) / u_clCover.z, 0.0).r;
-                float cov = clamp((w - (1.0 - cover)) / max(cover, 0.01) * 1.5, 0.0, 1.0);
-                float crest = 0.25 + 0.75 * cov;
-                od += cov * smoothstep(0.0, 0.1, hf) * (1.0 - smoothstep(crest - 0.3, crest, hf)) * u_clCover.y * (len / 16.0);
+            org = vec3(g.x - worldKm.x, rg, g.y - worldKm.y);   // the ground point (flat over the square)
+            dir = u_clSun.xyz;
+            if (u_clSun.y > 0.02) {
+                t0 = base / u_clSun.y;
+                t1 = topH / u_clSun.y;
             }
-            lit = 1.0 - u_clShadow.w * (1.0 - exp(-od * u_clLayer.z));
+        } else {
+            if (MODE > 2.5) {   // this texel's direction through the cube face
+                vec2 st = uv;
+                if (u_clCube.y > 0.5) st.y = 1.0 - st.y;
+                float sc = st.x * 2.0 - 1.0;
+                float tc = st.y * 2.0 - 1.0;
+                float cf = u_clCube.x;   // dup-allow: the cube face table (Pbr.hpp CubePoint) again: .okayshader programs have no functions or includes
+                vec3 cp = cf < 0.5 ? vec3(1.0, -tc, -sc) : cf < 1.5 ? vec3(-1.0, -tc, sc) : cf < 2.5 ? vec3(sc, 1.0, tc)
+                        : cf < 3.5 ? vec3(sc, -1.0, -tc) : cf < 4.5 ? vec3(sc, -tc, 1.0) : vec3(-sc, -tc, -1.0);
+                dir = normalize(cp);
+            } else {
+                vec4 a = u_clInvVP * vec4(v_ndc, -1.0, 1.0);
+                vec4 b = u_clInvVP * vec4(v_ndc, 1.0, 1.0);
+                dir = normalize(b.xyz / b.w - a.xyz / a.w);
+                vec2 px = floor(uv * u_clSize.xy);
+                shift = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))) + u_clOffset.z);
+            }
+            float bb = r0 * dir.y;
+            float dIn = bb * bb - (r0 * r0 - (rg + base) * (rg + base));
+            float dOut = bb * bb - (r0 * r0 - (rg + topH) * (rg + topH));
+            float dGr = bb * bb - (r0 * r0 - rg * rg);
+            if (r0 < rg + base) {
+                if (!(bb < 0.0 && dGr >= 0.0)) {
+                    t0 = -bb + sqrt(max(dIn, 0.0));
+                    t1 = -bb + sqrt(max(dOut, 0.0));
+                }
+            } else if (r0 <= rg + topH) {
+                t0 = 0.0;
+                t1 = bb < 0.0 && dIn >= 0.0 ? -bb - sqrt(dIn) : -bb + sqrt(max(dOut, 0.0));
+            } else if (bb < 0.0 && dOut >= 0.0) {
+                t0 = -bb - sqrt(dOut);
+                t1 = dIn >= 0.0 ? -bb - sqrt(dIn) : -bb + sqrt(dOut);
+            }
+            t1 = min(t1, t0 + 24.0);
         }
-        outc = vec4(lit, lit, lit, 1.0);
+        vec3 T = vec3(1.0);
+        vec3 L = vec3(0.0);
+        float od = 0.0;
+        if (t1 > t0 && t0 >= 0.0 && cover > 0.0) {
+            float steps = max(u_clSteps.x, 1.0);
+            float stepLen = (t1 - t0) / steps;
+            float t = t0 + stepLen * shift;
+            float cosT = dot(dir, u_clSun.xyz);
+            float hg1 = 0.0795775 * (1.0 - 0.5625) / pow(1.0 + 0.5625 - 1.5 * cosT, 1.5);   // g = 0.75 (forwards)
+            float hg2 = 0.0795775 * (1.0 - 0.0625) / pow(1.0 + 0.0625 + 0.5 * cosT, 1.5);   // g = -0.25 (backwards)
+            float phase = mix(hg1, hg2, 0.3);
+            for s in 0..48 {
+                if (s < steps) {
+                    vec3 q = org + dir * t;
+                    float alt = length(q) - rg;
+                    float hf = clamp((alt - base) / (topH - base), 0.0, 1.0);
+                    vec2 xz = worldKm + q.xz;
+                    float w = sampleLevel(weather, xz / u_clCover.z, 0.0).r;
+                    float cov = clamp((w - (1.0 - cover)) / max(cover, 0.01) * 1.5, 0.0, 1.0);
+                    float crest = 0.25 + 0.75 * cov;
+                    float dens = cov * smoothstep(0.0, 0.1, hf) * (1.0 - smoothstep(crest - 0.3, crest, hf));
+                    if (dens > 0.0 && !(MODE > 1.5 && MODE < 2.5 && u_clSteps.z < 0.5)) {
+                        // The shape noise: two slices of the packed volume (32 slices of 34 x 34 texels, 8 across), blended.
+                        vec3 sp = vec3(xz.x, alt, xz.y) / u_clCover.w * 32.0;
+                        float sl = mod(floor(sp.y), 32.0);
+                        float sl2 = mod(sl + 1.0, 32.0);
+                        vec2 inT = vec2(mod(sp.x, 32.0), mod(sp.z, 32.0)) + 1.0;
+                        vec2 o1 = vec2(mod(sl, 8.0), floor(sl / 8.0)) * 34.0;
+                        vec2 o2 = vec2(mod(sl2, 8.0), floor(sl2 / 8.0)) * 34.0;
+                        vec4 n = mix(sampleLevel(shape, (o1 + inT) / u_clSize.zw, 0.0), sampleLevel(shape, (o2 + inT) / u_clSize.zw, 0.0), fract(sp.y));
+                        float base0 = dens;
+                        dens = clamp((n.r - (1.0 - base0)) / max(base0, 0.05), 0.0, 1.0) * base0;
+                        dens = clamp(dens - (1.0 - n.g) * 0.25 * (1.0 - base0), 0.0, 1.0) * u_clCover.y;
+                    }
+                    if (MODE > 1.5 && MODE < 2.5) {
+                        od += dens * stepLen;
+                    } else if (dens > 0.001) {
+                        // Towards the sun: coverage x profile at a few points, the steps growing.
+                        float lod = 0.0;
+                        float lt = 0.0;
+                        for k in 0..6 {
+                            if (k < u_clSteps.y) {
+                                float ls = 0.12 * (k + 1.0);
+                                lt += ls;
+                                vec3 lq = q + u_clSun.xyz * (lt - 0.5 * ls);
+                                float la = length(lq) - rg;
+                                float lh = clamp((la - base) / (topH - base), 0.0, 1.0);
+                                float lw = sampleLevel(weather, (worldKm + lq.xz) / u_clCover.z, 0.0).r;
+                                float lc = clamp((lw - (1.0 - cover)) / max(cover, 0.01) * 1.5, 0.0, 1.0);
+                                float lcr = 0.25 + 0.75 * lc;
+                                float lp = smoothstep(0.0, 0.1, lh) * (1.0 - smoothstep(lcr - 0.3, lcr, lh));
+                                lod += lc * lp * u_clCover.y * ls * (la > base && la < topH ? 1.0 : 0.0);
+                            }
+                        }
+                        float sigma = dens * u_clLayer.z;
+                        // Multiple scattering: three octaves, each with half the extinction and half the phase's pull.
+                        float ms = 0.0;
+                        float ampl = 1.0;
+                        for o in 0..3 {
+                            float ph = mix(0.0795775, phase, ampl);
+                            ms += ampl * ph * exp(-ampl * lod * u_clLayer.z);
+                            ampl *= 0.5;
+                        }
+                        float powder = 1.0 - exp(-2.0 * sigma * 0.1);
+                        vec3 sunL = u_clSunColor.rgb * (u_clSun.w * ms * mix(1.0, powder, 0.5));
+                        vec3 ambL = u_clAmbient.rgb * (0.45 + 0.55 * hf);
+                        float st = exp(-sigma * stepLen);
+                        L += T * (sunL + ambL) * (1.0 - st);
+                        T *= st;
+                    }
+                    t += stepLen;
+                }
+            }
+        }
+        if (MODE > 1.5 && MODE < 2.5) {
+            float lit = 1.0 - u_clShadow.w * (1.0 - exp(-od * u_clLayer.z));
+            outc = vec4(lit, lit, lit, 1.0);
+        } else {
+            float fade = t0 >= 0.0 ? exp(-max(t0 - 8.0, 0.0) / 30.0) : 0.0;
+            float tr = 1.0 - (1.0 - T.r) * fade;
+            outc = vec4(L * fade, tr);
+            if (MODE > 2.5) outc = vec4(L * fade / max(1.0 - tr, 0.0001), 1.0 - tr);
+        }
     }
     color = outc;
 }

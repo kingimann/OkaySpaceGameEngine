@@ -362,12 +362,29 @@ bool AtmosphereLuts::DebugRead(int which, std::vector<std::uint8_t>& rgba, int& 
 bool CloudLayer::Init(Device& dev) {
     Destroy();
     m_dev = &dev;
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < kModes; ++i)
         if (!m_prog[i].Build(dev, "clouds", std::string(), {{"MODE", (float)i}})) {
             m_error = "clouds program " + std::to_string(i) + ": " + m_prog[i].Error();
             Destroy();
             return false;
         }
+    // The dome of MODE 4: a grid of (azimuth, elevation) in 0..1, the vertex program places it on the layer's base.
+    {
+        const int na = 64, ne = 16;
+        std::vector<float> v;
+        for (int j = 0; j <= ne; ++j)
+            for (int i = 0; i <= na; ++i) { v.push_back((float)i / na); v.push_back((float)j / ne); }
+        std::vector<std::uint32_t> idx;
+        for (int j = 0; j < ne; ++j)
+            for (int i = 0; i < na; ++i) {
+                const std::uint32_t a = (std::uint32_t)(j * (na + 1) + i), b = a + 1, c = a + (std::uint32_t)(na + 1), d = c + 1;
+                idx.insert(idx.end(), {a, b, d, a, d, c});
+            }
+        VertexLayout L;
+        L.Add(Attrib::Position, 2);
+        m_dome = dev.CreateVertexBuffer(L, v.data(), (std::uint32_t)(v.size() / 2));
+        m_domeIdx = dev.CreateIndexBuffer(idx.data(), (std::uint32_t)idx.size());
+    }
     m_weather = CloudNoise::WeatherMap(kWeatherSize, 0x0c10d5u);
     TextureDesc wd;
     wd.width = wd.height = kWeatherSize;
@@ -379,10 +396,7 @@ bool CloudLayer::Init(Device& dev) {
     sd.height = (kShapeSize + 2) * ((kShapeSize + kShapeTiles - 1) / kShapeTiles);
     sd.sampler.linear = true; sd.sampler.clamp = true;
     m_shapeTex = dev.CreateTexture(sd, shape.data());
-    RenderTargetDesc d;
-    d.width = d.height = kShadowSize; d.depth = false;
-    m_shadow = dev.CreateRenderTarget(d);
-    if (!m_weatherTex.Valid() || !m_shapeTex.Valid() || !m_shadow.Valid()) {
+    if (!m_weatherTex.Valid() || !m_shapeTex.Valid() || !m_dome.Valid() || !m_domeIdx.Valid()) {
         m_error = "the clouds' textures could not be made: " + dev.LastError();
         Destroy();
         return false;
@@ -400,10 +414,14 @@ void CloudLayer::Destroy() {
         if (m_shapeTex.Valid()) m_dev->Destroy(m_shapeTex);
         if (m_march.Valid()) m_dev->Destroy(m_march);
         if (m_shadow.Valid()) m_dev->Destroy(m_shadow);
+        if (m_dome.Valid()) m_dev->Destroy(m_dome);
+        if (m_domeIdx.Valid()) m_dev->Destroy(m_domeIdx);
         for (auto& h : m_hist) for (auto& t : h.rt) if (t.Valid()) m_dev->Destroy(t);
     }
     m_weatherTex = m_shapeTex = TextureHandle{};
     m_march = m_shadow = m_shadowAt = RenderTargetHandle{};
+    m_dome = VertexBufferHandle{};
+    m_domeIdx = IndexBufferHandle{};
     for (auto& h : m_hist) h = History{};
     m_mw = m_mh = 0;
     m_ready = m_drawn = false;
@@ -439,42 +457,19 @@ bool CloudLayer::Draw(std::uint16_t view, const CloudFrame& f, const SkySettings
         }
     const int next = 1 - h.cur;
     const bool prevOk = h.valid && f.historyOk;
-    const AtmosphereModel& m = s.model;
-    const float kmPerUnit = std::max(s.metresPerUnit, 1e-6f) * 0.001f;
-    const float eyeAlt = std::max(f.eye.y * kmPerUnit, 0.002f);
-    const float scale = std::max(f.scale, 0.05f);
-    const Vec3 sunT = s.atmosphere ? atmosphere::SunTransmittance(m, 0.5f * (s.cloudBottom + s.cloudTop), f.toSun)
-                                   : Vec3{1, 1, 1} * Saturate(f.toSun.y * 4.0f);
-    const Vec3 amb = (luts.Valid() ? luts.Ambient() : Vec3{0.03f, 0.04f, 0.06f}) * s.sunIlluminance;
-    const bool fromTop = !dev.GetCaps().originBottomLeft;
-    const Mat4 inv = f.vp.Inverse();
     const float jitter = f.historyOk ? std::fmod((float)(f.frame % 64u) * 0.618034f, 1.0f) : 0.5f;
     // The shadow map's square: centred on the camera, snapped to its texels so it does not shimmer as the camera moves.
+    const float kmPerUnit = std::max(s.metresPerUnit, 1e-6f) * 0.001f;
     const float side = s.cloudShadowSize / kmPerUnit;
     const float texel = side / (float)kShadowSize;
     m_shadowRect[0] = std::floor((f.eye.x - side * 0.5f) / texel) * texel;
     m_shadowRect[1] = std::floor((f.eye.z - side * 0.5f) / texel) * texel;
     m_shadowRect[2] = side;
     m_shadowRect[3] = s.cloudShadowStrength;
-    SamplerDesc rep; rep.linear = true; rep.clamp = false;
     SamplerDesc clampLin; clampLin.linear = true; clampLin.clamp = true;
-    auto common = [&](PassProgram& p) {
-        p.Uniform("u_clInvVP", inv.m);
-        p.Uniform("u_clPrevVP", f.prevVp.m);
-        p.Uniform4("u_clEye", f.eye.x, f.eye.y, f.eye.z, eyeAlt);
-        p.Uniform4("u_clLayer", s.cloudBottom, s.cloudTop, s.cloudExtinction, kmPerUnit);
-        p.Uniform4("u_clCover", f.cover, f.density, s.cloudTile * scale, 4.0f * scale);
-        p.Uniform4("u_clOffset", f.offset[0], f.offset[1], jitter, 0.0f);
-        p.Uniform4("u_clSun", f.toSun.x, f.toSun.y, f.toSun.z, f.night ? 0.0f : s.sunIlluminance);
-        p.Uniform4("u_clSunColor", sunT.x, sunT.y, sunT.z, 0.0f);
-        p.Uniform4("u_clAmbient", amb.x, amb.y, amb.z, 0.0f);
-        p.Uniform4("u_clSize", (float)qw, (float)qh, (float)((kShapeSize + 2) * kShapeTiles),
-                   (float)((kShapeSize + 2) * ((kShapeSize + kShapeTiles - 1) / kShapeTiles)));
-        p.Uniform4("u_clFlip", fromTop ? 1.0f : 0.0f, m.groundRadius);
-        p.Uniform4("u_clShadow", m_shadowRect[0], m_shadowRect[1], m_shadowRect[2], m_shadowRect[3]);
-        p.Uniform4("u_clHist", s.cloudHistory, prevOk ? 1.0f : 0.0f);
-        p.Texture("weather", m_weatherTex, rep);
-        p.Texture("shape", m_shapeTex, clampLin);
+    auto common = [&](PassProgram& p, float steps, float sunSteps) {
+        SetCommon(p, f, s, luts, qw, qh, prevOk, jitter);
+        p.Uniform4("u_clSteps", steps, sunSteps, s.cloudShadowShape ? 1.0f : 0.0f);
     };
     // The shadow map: into the caller's region (lit reads it there) or our own target.
     {
@@ -485,6 +480,12 @@ bool CloudLayer::Draw(std::uint16_t view, const CloudFrame& f, const SkySettings
             m_shadowTarget[0] = f.shadowTargetSize[0];
             m_shadowTarget[1] = f.shadowTargetSize[1];
         } else {
+            if (!m_shadow.Valid()) {   // our own target, only where the caller gives none (frame buffers are few)
+                RenderTargetDesc d;
+                d.width = d.height = kShadowSize; d.depth = false;
+                m_shadow = dev.CreateRenderTarget(d);
+                if (!m_shadow.Valid()) { m_error = "clouds: no shadow target"; return false; }
+            }
             m_shadowAt = m_shadow;
             m_shadowRegion[0] = m_shadowRegion[1] = 0;
             m_shadowRegion[2] = m_shadowRegion[3] = kShadowSize;
@@ -492,7 +493,7 @@ bool CloudLayer::Draw(std::uint16_t view, const CloudFrame& f, const SkySettings
         v.target = m_shadowAt;
         v.x = m_shadowRegion[0]; v.y = m_shadowRegion[1]; v.width = m_shadowRegion[2]; v.height = m_shadowRegion[3];
         dev.SetView(view, v);
-        common(m_prog[2]);
+        common(m_prog[2], 16.0f, 0.0f);   // 16 steps (with the shape noise unless cloudShadowShape is off)
         quad.Bind();
         m_prog[2].Submit(view, FullScreenState());
     }
@@ -500,7 +501,7 @@ bool CloudLayer::Draw(std::uint16_t view, const CloudFrame& f, const SkySettings
     {
         ViewDesc v; v.target = m_march; v.width = qw; v.height = qh;
         dev.SetView((std::uint16_t)(view + 1), v);
-        common(m_prog[0]);
+        common(m_prog[0], 48.0f, 5.0f);
         quad.Bind();
         m_prog[0].Submit((std::uint16_t)(view + 1), FullScreenState());
     }
@@ -508,7 +509,7 @@ bool CloudLayer::Draw(std::uint16_t view, const CloudFrame& f, const SkySettings
     {
         ViewDesc v; v.target = h.rt[next]; v.width = qw; v.height = qh;
         dev.SetView((std::uint16_t)(view + 2), v);
-        common(m_prog[1]);
+        common(m_prog[1], 0.0f, 0.0f);
         m_prog[1].Texture("marched", dev.RenderTargetColor(m_march), clampLin);
         m_prog[1].Texture("history", dev.RenderTargetColor(h.rt[h.cur]), clampLin);
         quad.Bind();
@@ -518,6 +519,76 @@ bool CloudLayer::Draw(std::uint16_t view, const CloudFrame& f, const SkySettings
     h.valid = true;
     m_lastSlot = slot;
     m_drawn = true;
+    m_last = f;
+    m_lastSize[0] = qw; m_lastSize[1] = qh;
+    return true;
+}
+
+void CloudLayer::SetCommon(PassProgram& p, const CloudFrame& f, const SkySettings& s, const AtmosphereLuts& luts, int qw, int qh,
+                           bool prevOk, float jitter) const {
+    const AtmosphereModel& m = s.model;
+    const float kmPerUnit = std::max(s.metresPerUnit, 1e-6f) * 0.001f;
+    const float eyeAlt = std::max(f.eye.y * kmPerUnit, 0.002f);
+    const float scale = std::max(f.scale, 0.05f);
+    const Vec3 sunT = s.atmosphere ? atmosphere::SunTransmittance(m, 0.5f * (s.cloudBottom + s.cloudTop), f.toSun)
+                                   : Vec3{1, 1, 1} * Saturate(f.toSun.y * 4.0f);
+    const Vec3 amb = (luts.Valid() ? luts.Ambient() : Vec3{0.03f, 0.04f, 0.06f}) * s.sunIlluminance;
+    const bool fromTop = !m_dev->GetCaps().originBottomLeft;
+    const Mat4 inv = f.vp.Inverse();
+    SamplerDesc rep; rep.linear = true; rep.clamp = false;
+    SamplerDesc clampLin; clampLin.linear = true; clampLin.clamp = true;
+    p.Uniform("u_clInvVP", inv.m);
+    p.Uniform("u_clPrevVP", f.prevVp.m);
+    p.Uniform4("u_clEye", f.eye.x, f.eye.y, f.eye.z, eyeAlt);
+    p.Uniform4("u_clLayer", s.cloudBottom, s.cloudTop, s.cloudExtinction, kmPerUnit);
+    p.Uniform4("u_clCover", f.cover, f.density, s.cloudTile * scale, 4.0f * scale);
+    p.Uniform4("u_clOffset", f.offset[0], f.offset[1], jitter, 0.0f);
+    p.Uniform4("u_clSun", f.toSun.x, f.toSun.y, f.toSun.z, f.night ? 0.0f : s.sunIlluminance);
+    p.Uniform4("u_clSunColor", sunT.x, sunT.y, sunT.z, 0.0f);
+    p.Uniform4("u_clAmbient", amb.x, amb.y, amb.z, 0.0f);
+    p.Uniform4("u_clSize", (float)qw, (float)qh, (float)((kShapeSize + 2) * kShapeTiles),
+               (float)((kShapeSize + 2) * ((kShapeSize + kShapeTiles - 1) / kShapeTiles)));
+    p.Uniform4("u_clFlip", fromTop ? 1.0f : 0.0f, m.groundRadius);
+    p.Uniform4("u_clShadow", m_shadowRect[0], m_shadowRect[1], m_shadowRect[2], m_shadowRect[3]);
+    p.Uniform4("u_clHist", s.cloudHistory, prevOk ? 1.0f : 0.0f);
+    p.Texture("weather", m_weatherTex, rep);
+    p.Texture("shape", m_shapeTex, clampLin);
+}
+
+bool CloudLayer::DrawCube(std::uint16_t view, int face, bool rowsFromTop, const CloudFrame& f, const SkySettings& s,
+                          const AtmosphereLuts& luts, const ScreenQuad& quad) {
+    if (!m_ready || !quad.Valid() || f.cover <= 0.0f) return false;
+    PassProgram& p = m_prog[3];
+    SetCommon(p, f, s, luts, 1, 1, false, 0.5f);
+    p.Uniform4("u_clSteps", 16.0f, 2.0f);   // the environment is blurred and redrawn with the sun: few steps
+    p.Uniform4("u_clCube", (float)face, rowsFromTop ? 1.0f : 0.0f);
+    quad.Bind();
+    RenderState st = FullScreenState();
+    st.blend = RenderState::Blend::Alpha;
+    p.Submit(view, st);
+    return true;
+}
+
+bool CloudLayer::DrawInFrame(std::uint16_t view, const Mat4& deviceVp, const SkySettings& s, const AtmosphereLuts& luts,
+                             bool linearOut) {
+    if (!m_ready || !m_drawn || !m_dome.Valid() || !m_domeIdx.Valid()) return false;
+    const TextureHandle clouds = Clouds();
+    if (!clouds.Valid()) return false;
+    PassProgram& p = m_prog[4];
+    SetCommon(p, m_last, s, luts, m_lastSize[0], m_lastSize[1], false, 0.5f);
+    p.Uniform("u_clPrevVP", deviceVp.m);
+    p.Uniform4("u_clHist", 0.0f, 0.0f, linearOut ? 1.0f : 0.0f);
+    SamplerDesc clampLin; clampLin.linear = true; clampLin.clamp = true;
+    p.Texture("marched", clouds, clampLin);
+    p.Texture("history", clouds, clampLin);
+    m_dev->SetVertexBuffer(m_dome);
+    m_dev->SetIndexBuffer(m_domeIdx);
+    RenderState st;
+    st.depth = RenderState::Depth::LessEqual;
+    st.depthWrite = false;
+    st.cull = RenderState::Cull::None;
+    st.blend = RenderState::Blend::Alpha;
+    p.Submit(view, st);
     return true;
 }
 

@@ -216,7 +216,8 @@ bool EnvironmentLight::Update(const Scene& scene, const Vec3& ambSky, const Vec3
         q(zenith.x), q(zenith.y), q(zenith.z), q(horizon.x), q(horizon.y), q(horizon.z), q(ground.x), q(ground.y), q(ground.z),
         sunOn ? 1.0f : 0.0f, clouds ? 1.0f : 0.0f, std::round(sun.x * 250.0f), std::round(sun.y * 250.0f), std::round(sun.z * 250.0f),
         q(rs.skySunDisc), q(rs.skySunHalo), q(rs.skyHaze), q(rs.cloudCover), q(rs.cloudDensity), q(rs.cloudScale),
-        q(rs.skyStarDensity), q(rs.skyStarBright), sky.Physical() ? 1.0f : 0.0f};   // the physical atmosphere's sky (Sky.hpp)
+        q(rs.skyStarDensity), q(rs.skyStarBright), sky.Physical() ? 1.0f : 0.0f,
+        sky.CloudsInEnvironment() ? 1.0f : 0.0f};   // the physical atmosphere's sky (Sky.hpp)
     if (m_ready && key == m_key) return true;
 
     const bool fromTop = !m_originBottomLeft;
@@ -238,6 +239,10 @@ bool EnvironmentLight::Update(const Scene& scene, const Vec3& ambSky, const Vec3
     if (drew) m_filter.Submit(m_src, m_env, kEnvSize, true, view, quad, temp);
     m_dev->Frame();
     for (RenderTargetHandle t : temp) m_dev->Destroy(t);
+    // bgfx frees destroyed frame buffers only at the end of the next frame, and a bake makes about 60 (one per cube face and
+    // level) of its 128: an empty frame now gives them back before this frame makes its own targets (a resized frame
+    // remakes dozens; without it they ran out).
+    if (!temp.empty()) m_dev->Frame();
     if (!drew) { m_error = "the sky could not be drawn into the cube: " + m_dev->LastError(); return m_ready; }
     if (m_dev->Failed()) { m_error = "the device failed while baking the environment"; m_ready = false; return false; }
     m_key = key;

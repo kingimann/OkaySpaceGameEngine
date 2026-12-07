@@ -280,7 +280,7 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     modes("motion", "MODE", 3, true);
     modes("volfog", "MODE", 2, false);   // compute
     modes("atmosphere", "MODE", 3, false);
-    modes("clouds", "MODE", 3, false);
+    modes("clouds", "MODE", 5, false);
     modes("cull", "RESET", 2, false);    // compute
     for (const rhi::PostSource& ps : rhi::PostSources()) list.push_back({"post", ps.text, none, std::string("post: ") + ps.name, ""});
     list.push_back({"post", kPresentSurfaceText, none, "post: present", ""});
@@ -2399,6 +2399,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             ++m_stats.contactShadows;
         }
     }
+    // The volumetric clouds inside the frame: in front of meshes farther than the clouds' base, behind nearer ones.
+    if (m_stats.clouds) m_stats.cloudsInFrame = m_sky.DrawCloudsInFrame(kColorView, toDevice * cvp, hdr);
     {
         const TextureStreamer::Stats& ts = m_streamer->LastStats();
         m_stats.textures = ts.textures;
@@ -2535,6 +2537,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (physSky && m_sky.Parts()) {
             vi.atmosphere = &m_sky.Parts()->luts;
             vi.sky = &m_screenSettings.sky;
+        }
+        if (cloudShadowOn && cloudRect) {   // the clouds' shadow on the fog's sunlight (the same map lit reads)
+            vi.cloudShadow = lightDataTex;
+            vi.cloudRect[0] = cloudRect[0]; vi.cloudRect[1] = cloudRect[1]; vi.cloudRect[2] = cloudRect[2];
+            for (int k = 0; k < 4; ++k) vi.cloudUv[k] = ldClouds[k];
         }
         if (shadowOn) {
             vi.cascades = plan.cascades;

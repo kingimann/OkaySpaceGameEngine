@@ -99,6 +99,13 @@ public:
     /// clouds are on and the scene has cloud cover; the next Draw puts them in the sky. False when none were drawn.
     bool DrawClouds(std::uint16_t view, const Scene& scene, const SkySettings& s, CloudFrame f, const ScreenQuad& quad);
     bool CloudsDrawn() const { return m_cloudsOn; }
+    /// After the meshes in the colour view: the clouds inside the frame (CloudLayer::DrawInFrame), when this frame's
+    /// DrawClouds put them there (the camera below the layer, SkySettings::cloudsInFrame). `deviceVp`: the colour pass's
+    /// view-projection in the device's clip space.
+    bool DrawCloudsInFrame(std::uint16_t view, const Mat4& deviceVp, bool linearOut);
+    bool CloudsInFrame() const { return m_cloudsInFrame; }
+    /// Whether the environment bake puts the volumetric clouds in (its key: a change bakes it again).
+    bool CloudsInEnvironment() const;
     /// The parts (tests, the fog, lit's cloud shadow); null before Init.
     SkyPhysical* Parts() { return m_phys; }
     /// Counts the atmosphere's sky changes (the environment bake keys on it).
@@ -120,12 +127,17 @@ public:
 private:
     void SetSkyUniforms(PassProgram& p, const Scene& scene, const Vec3& eye, int w, int h);
     void SetPhysicalUniforms(PassProgram& p, bool clouds);
+    bool EnsureClouds(const Scene& scene, const SkySettings& s);
+    void FillCloudFrame(const Scene& scene, CloudFrame& f) const;
     PassProgram m_prog;
     PassProgram m_cubeProg;   // the CUBE variant (built with Init; invalid when it could not be)
     SkyPhysical* m_phys = nullptr;
     Device* m_dev = nullptr;
     bool m_physOn = false;
     bool m_cloudsOn = false;
+    bool m_cloudsInFrame = false;
+    bool m_cubeClouds = false;   // DrawDirections: the clouds follow in the cube face
+    Vec3 m_cloudEye{0, 0, 0};    // the last camera the clouds were drawn for (the environment's clouds use its height)
     bool m_clockSet = false;
     double m_clock0 = 0.0;
     float m_time = 0.0f;

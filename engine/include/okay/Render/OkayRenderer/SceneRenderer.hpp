@@ -139,6 +139,7 @@ public:
         bool sky = false;                  ///< the sky pass ran
         bool atmosphere = false;           ///< the physical atmosphere drew the sky (Sky.hpp; the Procedural mode)
         bool clouds = false;               ///< the volumetric clouds were drawn (and cast their shadow)
+        bool cloudsInFrame = false;        ///< they were drawn inside the frame, depth-tested against the meshes
         bool postChain = false;            ///< the post chain ran (else: ambient occlusion / bloom alone, or nothing)
         std::uint32_t postPasses = 0;
         bool hdr = false;                  ///< the colour pass was linear light (RGBA16F)

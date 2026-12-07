@@ -47,6 +47,9 @@ texture shadowMap compare;
 texture localShadowMap compare;
 texture transLut;             // the atmosphere's transmittance and multiple scattering tables
 texture multiLut;
+texture cloudShadow;          // the volumetric clouds' shadow map (the light data picture's region 3, Sky.hpp CloudLayer)
+uniform vec4 u_vfCloudRect;   // x 1 with the clouds' shadow; the map's square on the ground: y, z its corner (world x, z), w its side
+uniform vec4 u_vfCloudUv;     // the square's region in the picture: xy origin, zw size (texture coordinates)
 // The cells: one compute buffer, written by MODE 0 through `cellsOut` and read by MODE 1 through `cellsIn` (a read-only
 // view). Direct3D 11 cannot load four floats from a read-write (typed UAV) buffer, so a pass never reads what it may write.
 buffer cellsOut write;        // MODE 0: per cell (light rgb, density)
@@ -97,6 +100,10 @@ compute(64) {
                                 lit = sampleCompare(shadowMap, vec2((c + q.x) / u_vfShadow.y, q.y), q.z);
                         }
                     }
+                }
+                if (u_vfCloudRect.x > 0.5) {   // under the clouds
+                    vec2 cq = clamp((p.xz - u_vfCloudRect.yz) / u_vfCloudRect.w, vec2(0.004), vec2(0.996));
+                    lit = lit * sampleLevel(cloudShadow, u_vfCloudUv.xy + cq * u_vfCloudUv.zw, 0.0).r;
                 }
                 float g = u_vfSunColor.w;
                 float cosT = dot(dir, u_vfSun.xyz);

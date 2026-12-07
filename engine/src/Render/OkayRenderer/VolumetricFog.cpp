@@ -181,6 +181,14 @@ RenderTargetHandle VolumetricFog::Apply(std::uint16_t& view, const VolumetricFog
             const float atmU[4] = {atm ? 1.0f : 0.0f, atm ? kmPerUnit * std::max(in.sky->aerialScale, 0.0f) : 0.0f, kmPerUnit,
                                    atm ? in.sky->sunIlluminance : 0.0f};
             set(p, "u_vfAtm", atmU);
+            const bool cloud = in.cloudShadow.Valid();
+            const float cloudRect[4] = {cloud ? 1.0f : 0.0f, in.cloudRect[0], in.cloudRect[1], std::max(in.cloudRect[2], 1e-3f)};
+            set(p, "u_vfCloudRect", cloudRect);
+            set(p, "u_vfCloudUv", in.cloudUv);
+            if (cloud) {
+                SamplerDesc lin; lin.clamp = true; lin.linear = true;
+                dev.SetTexture(4, dev.FindUniform(p, "s_cloudShadow"), in.cloudShadow, lin);
+            }
             if (atm) {
                 float av[AtmosphereLuts::kUniforms][4];
                 in.atmosphere->UniformValues(in.sky->model, av);

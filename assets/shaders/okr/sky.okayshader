@@ -43,7 +43,7 @@ uniform vec4 u_gradHorizon;  // colour mode: rgb horizon
 uniform vec4 u_gradBottom;   // colour mode: rgb bottom
 uniform vec4 u_gradSun;      // colour mode: xy sun position (0..1, y from the top), zw the view size in pixels
 uniform vec4 u_skyCube;      // CUBE: x the face (0..5), y 1 where texture rows start at the top
-uniform vec4 u_skyPhys;      // x 1 physical, y 1 with the volumetric clouds, z the sun's illuminance, w the camera's height (km)
+uniform vec4 u_skyPhys;      // x 1 physical, y 1 the volumetric clouds over it here, 2 drawn elsewhere (inside the frame, the cube), z the sun's illuminance, w the camera's height (km)
 uniform vec4 u_atmRadii;     // the atmosphere (Sky.hpp AtmosphereLuts::Bind): x ground radius, y top radius, z sqrt(top^2 - ground^2)
 uniform vec4 u_atmLut;       // x, y the transmittance table's size, w the sky view table's width
 uniform vec4 u_atmView;      // z the sky view table's height
@@ -144,7 +144,7 @@ fragment {
                 vec2 tq = vec2((dd - dmn) / max(rho + u_atmRadii.z - dmn, 0.0001), rho / u_atmRadii.z);
                 lin += sampleLevel(transLut, (tq * (u_atmLut.xy - 1.0) + 0.5) / u_atmLut.xy, 0.0).rgb * (u_skyPhys.z * 40.0 * disc);
             }
-            if (u_skyPhys.y > 0.5 && CUBE < 0.5) {   // the volumetric clouds: (light, transmittance) at this pixel
+            if (u_skyPhys.y > 0.5 && u_skyPhys.y < 1.5 && CUBE < 0.5) {   // the volumetric clouds: (light, T) at this pixel
                 vec2 cuv = vuv;
                 if (u_atmFlip.x > 0.5) cuv.y = 1.0 - cuv.y;
                 vec4 cl = sampleLevel(cloudTex, cuv, 0.0);

@@ -66,6 +66,9 @@ struct SkySettings {
     float cloudHistory = 0.88f;            ///< how much of the reprojected last frames each frame keeps (0: none)
     float cloudShadowSize = 8.0f;          ///< km across the cloud shadow map
     float cloudShadowStrength = 0.85f;     ///< 1: a fully dense cloud leaves no sunlight on the ground
+    bool cloudShadowShape = true;          ///< the shadow follows the clouds' shapes (false: their coverage only, cheaper)
+    bool cloudsInFrame = true;             ///< depth-tested against the meshes (false: always behind them, as the sky)
+    bool cloudsInEnvironment = true;       ///< in the environment light and reflections (false: the flat layer there)
     SkySettings();                         ///< reads OKAY_ATMOSPHERE and OKAY_CLOUDS
 };
 
@@ -184,10 +187,12 @@ struct CloudFrame {
     int shadowRegion[4] = {0, 0, 0, 0};
 };
 
-/// The volumetric cloud layer (clouds.okayshader MODE 0 march, 1 temporal resolve, 2 shadow map).
+/// The volumetric cloud layer (clouds.okayshader MODE 0 march, 1 temporal resolve, 2 shadow map, 3 a cube face of the
+/// environment, 4 the dome that puts the clouds inside the frame).
 class CloudLayer {
 public:
     static constexpr int kViews = 4;
+    static constexpr int kModes = 5;
     static constexpr int kWeatherSize = 128, kShapeSize = 32, kShapeTiles = 8, kShadowSize = 128;
     ~CloudLayer() { Destroy(); }
     bool Init(Device& dev);
@@ -197,6 +202,14 @@ public:
     /// False when nothing was drawn (no cover, or a target could not be made).
     bool Draw(std::uint16_t view, const CloudFrame& f, const SkySettings& s, const AtmosphereLuts& luts,
               const ScreenQuad& quad);
+    /// The clouds into cube face `face` of the environment (alpha-blended over the sky the caller drew in `view`), seen
+    /// from the camera's height with `f`'s cover, sun and drift; few steps (16, 2 towards the sun), no history.
+    bool DrawCube(std::uint16_t view, int face, bool rowsFromTop, const CloudFrame& f, const SkySettings& s,
+                  const AtmosphereLuts& luts, const ScreenQuad& quad);
+    /// The last Draw's clouds inside the frame (`view`, after the meshes): the dome at the layer's base, depth-tested
+    /// against the meshes with `deviceVp` (the colour pass's view-projection, jitter and the device's clip space included),
+    /// blended over them. False when no clouds were drawn this frame.
+    bool DrawInFrame(std::uint16_t view, const Mat4& deviceVp, const SkySettings& s, const AtmosphereLuts& luts, bool linearOut);
     /// The resolved clouds of the last Draw: (light rgb, transmittance), a quarter of the frame's pixels.
     TextureHandle Clouds() const;
     /// Where the last Draw's shadow map (r: the sunlight left, 1 clear) lies on the ground: x, z of its corner and its side,
@@ -208,10 +221,16 @@ public:
     const std::string& Error() const { return m_error; }
 
 private:
+    void SetCommon(PassProgram& p, const CloudFrame& f, const SkySettings& s, const AtmosphereLuts& luts, int qw, int qh,
+                   bool prevOk, float jitter) const;
     Device* m_dev = nullptr;
-    PassProgram m_prog[3];
+    PassProgram m_prog[kModes];
     PassProgram m_copy;
     ScreenQuad m_copyQuad;
+    VertexBufferHandle m_dome;
+    IndexBufferHandle m_domeIdx;
+    CloudFrame m_last;
+    int m_lastSize[2] = {1, 1};
     TextureHandle m_weatherTex, m_shapeTex;
     std::vector<std::uint8_t> m_weather;
     RenderTargetHandle m_march;

@@ -172,18 +172,19 @@ bool SkyPass::UpdatePhysical(const Scene& scene, const SkySettings& s, const Vec
     return m_physOn;
 }
 
-bool SkyPass::DrawClouds(std::uint16_t view, const Scene& scene, const SkySettings& s, CloudFrame f, const ScreenQuad& quad) {
-    m_cloudsOn = false;
-    if (!m_physOn || !s.clouds || !m_phys) return false;
+bool SkyPass::EnsureClouds(const Scene& scene, const SkySettings& s) {
+    if (!m_physOn || !s.clouds || !m_phys || scene.renderSettings.cloudCover <= 0.0f) return false;
     SkyPhysical& ph = *m_phys;
-    const auto& rs = scene.renderSettings;
-    if (rs.cloudCover <= 0.0f) return false;
     if (!ph.cloudsTried) {
         ph.cloudsTried = true;
         ph.cloudsOk = ph.clouds.Init(*m_dev);
         if (!ph.cloudsOk) Log::Warning("[OkayRenderer] volumetric clouds: ", ph.clouds.Error(), " (the flat cloud layer stays)");
     }
-    if (!ph.cloudsOk) return false;
+    return ph.cloudsOk;
+}
+
+void SkyPass::FillCloudFrame(const Scene& scene, CloudFrame& f) const {
+    const auto& rs = scene.renderSettings;
     f.cover = rs.cloudCover;
     f.density = rs.cloudDensity;
     f.scale = rs.cloudScale;
@@ -192,8 +193,30 @@ bool SkyPass::DrawClouds(std::uint16_t view, const Scene& scene, const SkySettin
     // The drift: the flat layer's running offset (sky clock, wind), as km.
     f.offset[0] = m_cloud[0] * 4.0f;
     f.offset[1] = m_cloud[1] * 4.0f;
+}
+
+bool SkyPass::DrawClouds(std::uint16_t view, const Scene& scene, const SkySettings& s, CloudFrame f, const ScreenQuad& quad) {
+    m_cloudsOn = false;
+    m_cloudsInFrame = false;
+    if (!EnsureClouds(scene, s)) return false;
+    SkyPhysical& ph = *m_phys;
+    FillCloudFrame(scene, f);
+    m_cloudEye = f.eye;
     m_cloudsOn = ph.clouds.Draw(view, f, s, ph.luts, quad);
+    // Inside the frame (depth-tested against the meshes) while the camera is below the layer; else behind everything.
+    const float altKm = f.eye.y * std::max(s.metresPerUnit, 1e-6f) * 0.001f;
+    m_cloudsInFrame = m_cloudsOn && s.cloudsInFrame && altKm < s.cloudBottom - 0.05f;
     return m_cloudsOn;
+}
+
+bool SkyPass::CloudsInEnvironment() const {
+    return m_physOn && m_phys && m_phys->settings.clouds && m_phys->settings.cloudsInEnvironment;
+}
+
+bool SkyPass::DrawCloudsInFrame(std::uint16_t view, const Mat4& deviceVp, bool linearOut) {
+    if (!m_cloudsInFrame || !m_phys) return false;
+    SkyPhysical& ph = *m_phys;
+    return ph.clouds.DrawInFrame(view, deviceVp, ph.settings, ph.luts, linearOut);
 }
 
 void SkyPass::SetPhysicalUniforms(PassProgram& p, bool clouds) {
@@ -202,8 +225,10 @@ void SkyPass::SetPhysicalUniforms(PassProgram& p, bool clouds) {
         const SkyPhysical& ph = *m_phys;
         ph.luts.Bind(p, ph.settings.model);
         p.Uniform4("u_atmView", ph.luts.EyeAltitude(), 0.0f, (float)AtmosphereLuts::kViewH, 0.0f);
+        // u_skyPhys.y: 1 the clouds over the sky here, 2 drawn elsewhere (inside the frame, or into the cube after it).
         const bool cl = clouds && m_cloudsOn && ph.clouds.Clouds().Valid();
-        p.Uniform4("u_skyPhys", 1.0f, cl ? 1.0f : 0.0f, ph.settings.sunIlluminance, ph.luts.EyeAltitude());
+        const float where = cl ? (m_cloudsInFrame ? 2.0f : 1.0f) : (!clouds && m_cubeClouds ? 2.0f : 0.0f);
+        p.Uniform4("u_skyPhys", 1.0f, where, ph.settings.sunIlluminance, ph.luts.EyeAltitude());
         p.Texture("cloudTex", cl ? ph.clouds.Clouds() : ph.black, lin);
     } else {
         p.Uniform4("u_skyPhys", 0.0f, 0.0f, 0.0f, 0.0f);
@@ -284,6 +309,9 @@ bool SkyPass::DrawDirections(std::uint16_t view, const Scene& scene, const Vec3&
     m_cubeProg.Uniform4("u_skyNight", sunOn ? pal.night : 0.0f, rs.skyStarDensity, rs.skyStarBright, 0.0f);
     m_cubeProg.Uniform4("u_skyClouds", clouds ? rs.cloudCover : 0.0f, rs.cloudDensity, rs.cloudScale, 1.0f);   // linear light
     m_cubeProg.Uniform4("u_skyCube", (float)face, rowsFromTop ? 1.0f : 0.0f, 0.0f, 0.0f);
+    // The volumetric clouds go into the cube after the sky (clouds.okayshader MODE 3) where they draw in the frame.
+    const SkySettings* ss = m_phys ? &m_phys->settings : nullptr;
+    m_cubeClouds = clouds && ss && ss->cloudsInEnvironment && EnsureClouds(scene, *ss);
     SetPhysicalUniforms(m_cubeProg, false);
     quad.Bind();
     RenderState st;
@@ -291,6 +319,13 @@ bool SkyPass::DrawDirections(std::uint16_t view, const Scene& scene, const Vec3&
     st.depthWrite = false;
     st.cull = RenderState::Cull::None;
     m_cubeProg.Submit(view, st);
+    if (m_cubeClouds) {
+        CloudFrame f;
+        f.eye = m_cloudEye;
+        FillCloudFrame(scene, f);
+        m_phys->clouds.DrawCube(view, face, rowsFromTop, f, *ss, m_phys->luts, quad);
+    }
+    m_cubeClouds = false;
     return true;
 }
 

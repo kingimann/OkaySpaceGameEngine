@@ -59,6 +59,11 @@ struct VolumetricFogInput {
     /// The physical atmosphere (Sky.hpp; null: none): its air scatters the sun (through the transmittance table) and the
     /// sky's light (the multiple scattering table) in every cell, the aerial perspective.
     const AtmosphereLuts* atmosphere = nullptr;
+    /// The clouds' shadow on the sun's light (invalid: none): the texture holding it, its square on the ground (x, z of
+    /// the corner and the side, world units) and its region in the texture (origin and size, texture coordinates).
+    TextureHandle cloudShadow;
+    float cloudRect[3] = {0, 0, 1};
+    float cloudUv[4] = {0, 0, 1, 1};
     const SkySettings* sky = nullptr;
 };
 

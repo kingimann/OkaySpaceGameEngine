@@ -36,6 +36,14 @@ public:
         a = m_tri[3 * i]; b = m_tri[3 * i + 1]; c = m_tri[3 * i + 2];
     }
 
+    /// Node i of the tree (0 is the root): its local bounds; a leaf (count > 0) holds triangles [first, first + count),
+    /// an inner node (count 0) has its children at first and first + 1. For code that lays the tree out again, such as
+    /// OkayRenderer's ray tracing (okay/Render/OkayRenderer/RayTracing.hpp), which flattens it for the GPU.
+    void NodeAt(int i, Vec3& mn, Vec3& mx, int& first, int& count) const {
+        const Node& n = m_nodes[(std::size_t)i];
+        mn = n.mn; mx = n.mx; first = n.first; count = n.count;
+    }
+
     /// Nearest ray hit in LOCAL space. `d` need not be unit length; the returned t is
     /// in units of d. Triangles are two-sided. Returns the hit triangle in `tri`.
     bool RayLocal(const Vec3& o, const Vec3& d, float maxT, float& t, int& tri) const;
@@ -108,8 +116,14 @@ private:
     int BuildRange(std::vector<int>& idx, std::vector<Vec3>& cen, int lo, int hi, int depth);
 };
 
-/// Geometry helpers shared by the collider code.
+/// Geometry helpers shared by the collider code (and OkayRenderer's ray tracing, which walks the same rays on the CPU).
 namespace trimesh {
+/// Slab test of a ray (o, d) against the box [mn, mx] (Kay and Kajiya's slabs): the entry t (>= 0) when it hits within
+/// maxT. `d` need not be unit length; a zero component is a ray parallel to that pair of planes.
+bool RayBox(const Vec3& o, const Vec3& d, const Vec3& mn, const Vec3& mx, float maxT, float& tEnter);
+/// Moller and Trumbore's ray-triangle test (1997), two-sided: t in units of d (d need not be unit length).
+bool RayTri(const Vec3& o, const Vec3& d, const Vec3& a, const Vec3& b, const Vec3& c, float& t);
+
 /// Closest point on triangle (a,b,c) to p (Ericson, Real-Time Collision Detection).
 Vec3 ClosestPointOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c);
 

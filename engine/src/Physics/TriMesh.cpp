@@ -34,6 +34,9 @@ void BoxThrough(const Mat4& m, const Vec3& lo, const Vec3& hi, Vec3& outMin, Vec
 
 inline float Axis(const Vec3& v, int a) { return a == 0 ? v.x : a == 1 ? v.y : v.z; }
 
+} // namespace
+
+namespace trimesh {
 // Slab test of a ray (o, d) against [mn, mx]; the entry t (>= 0) when it hits within maxT.
 bool RayBox(const Vec3& o, const Vec3& d, const Vec3& mn, const Vec3& mx, float maxT, float& tEnter) {
     float t0 = 0.0f, t1 = maxT;
@@ -70,7 +73,9 @@ bool RayTri(const Vec3& o, const Vec3& d, const Vec3& a, const Vec3& b, const Ve
     t = Vec3::Dot(e2, q) * inv;
     return t >= 0.0f;
 }
-} // namespace
+} // namespace trimesh
+using trimesh::RayBox;
+using trimesh::RayTri;
 
 int TriMesh::ClosedWinding() const {
     if (m_winding != -2) return m_winding;

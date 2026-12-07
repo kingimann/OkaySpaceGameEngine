@@ -98,6 +98,15 @@ bool PassProgram::Texture(const char* name, TextureHandle tex, const SamplerDesc
     return false;
 }
 
+bool PassProgram::Buffer(const char* name, ComputeBufferHandle b, BufferAccess access) {
+    for (const oshader::ProgramBuffer& pb : m_info.buffers) {
+        if (pb.name != name || pb.stage < 0) continue;
+        m_dev->SetComputeBuffer((std::uint8_t)pb.stage, b, access);
+        return true;
+    }
+    return false;
+}
+
 void PassProgram::Submit(std::uint16_t view, const RenderState& st) {
     if (!m_dev || !m_prog.Valid()) return;
     m_dev->SetState(st);

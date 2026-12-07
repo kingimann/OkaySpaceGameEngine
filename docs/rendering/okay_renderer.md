@@ -474,6 +474,70 @@ farthest pillar 165 against 201 (in its lamp's shadow only with the clusters). T
 renderer (7 tiles) is unchanged; bench `check_backend.py` PASS, 9 of 9 close. The bigger atlas is 4096 x 4096 depth
 (64 MB at 32 bits) only while more than 16 tiles are wanted.
 
+## Ray tracing (branch `local/okr-rt`, 2026-12-07)
+
+The owner's list had "Ray tracing: Later"; with "Keep expanding the renderer" and "Forget about speed" (features first),
+it is built now. bgfx exposes no hardware ray tracing (no DXR, no Vulkan ray queries), so this is **hybrid ray tracing
+through compute buffers and ordinary programs, on every backend with compute**: rays are walked in our own shader code.
+
+**The scene for the rays (`RayTracing.hpp`, `RayScene`).** A two-level hierarchy, rebuilt only where something changed:
+one tree per distinct mesh (by its positions and triangles; copies share it) in the mesh's own space, which is the
+physics `TriMesh`'s tree (median split, at most 4 triangles a leaf; reused, not a second builder), and one tree over the
+frame's objects, built again only when an object was added, removed or moved, with the surface area heuristic over 12
+binned centroids per axis. Both are laid out depth first with "escape" records (the node after a subtree), so the walk
+needs no stack: a box hit goes to the next node, a miss to the escape; an object leaf moves the ray into the object's
+space (its world-to-local rows; the ray's t stays the same) and walks that mesh's tree, keeping one value, the top-level
+node to come back to. Everything is one array of vec4 records (node: min + escape or first triangle, max + triangle
+count; triangle: three corners; object: three world-to-local rows, its tree's records, flags, its albedo) uploaded as
+one compute buffer: all of it when a mesh came or went, only the top level when something moved, nothing when the
+scene stood still. The CPU walks the same array the same way (`RayScene::Trace`), which is how the GPU's answers are
+checked. The objects are the frame's shadow casters wherever they are (`ShadowCasterAnyView`), so shadows and
+reflections can come from outside the view.
+
+**The passes.** When a frame traces, the sun's cascades are not drawn: their views take the rays instead. View 1 draws
+every visible opaque item again with `raytrace.okayshader` MODE 0: per pixel, three shadow rays in a cone toward the sun
+(its half angle 0.27 degrees plus 2.3 degrees x the sun's Soft Edges; a golden-angle spiral turned per pixel by
+interleaved gradient noise) and one ambient-occlusion ray (cosine-weighted, `RayTracedOcclusion()` metres, 1 m). View 2
+draws the smooth, reflective items (metallic, specular or reflectivity above 0.01 and a roughness under 0.6) with MODE 1:
+one mirror ray, shaded where it hits as albedo x (sun x N.L x a shadow ray toward the sun from the hit + ambient). View 3
+runs `rtresolve.okayshader` (compute): the shadow and the occlusion smoothed over 5 x 5 pixels at about the same
+distance (cross-bilateral), two records per pixel written into the buffer lit already reads its light clusters from
+(after the lists; a buffer of its own without the clusters, so lit needs no new texture stage: it has none to spare with
+a 4-texture surface). lit's `RAYTRACED` define reads its pixel's records and, where the traced distance is its own,
+takes the traced sun visibility instead of the shadow map, multiplies the ambient by the occlusion and puts the traced
+reflection in place of the prefiltered environment (fading back to it as roughness rises from 0.2 to 0.6). A pixel whose
+distance does not match (a transparent object in front) keeps the plain light. The walk is one loop of at most 4,096 steps
+per pixel shared by its rays (the language's loop limit); a ray still walking then counts as open sky.
+
+**Reflections and SSR.** This branch has no screen-space reflections, so the traced reflection is a standalone pass for
+every reflective pixel. When SSR comes, it slots in front: SSR first, and MODE 1 only for the pixels whose screen-space
+ray missed (the reflection target then holds SSR's hits and the traced fill-in; lit's mix is unchanged).
+
+**On by default** (owner rule 17) wherever the device has compute and the frame's distinct meshes hold at most
+`RayTracingTriangleBudget()` triangles (1,000,000); over it, or without compute, the frame takes the shadow maps quietly.
+`OKAY_RAYTRACING=0` when the renderer starts, or `SceneRenderer::RayTracing() = false` at any time, gives the shadow maps
+back. `Stats::rayTraced`, `rtInstances`, `rtTriangles`, `rtMeshesBuilt`, `rtTopRebuilt`, `rtUploadRecords`,
+`rtReflectors`, `rtOverBudget`. The exporter precompiles lit `CLUSTERED, RAYTRACED` (plain, SKINNED, INSTANCED, custom
+surfaces), both trace modes with SKINNED, and the resolve. Per-pass timing counts views 1-3 as "shadows" (they are
+the sun's shadow views in a traced frame).
+
+RESULTS_PLACEHOLDER
+
+**Not done (known gaps):** meshes skinned on the GPU are not in the ray scene (their bind pose would be wrong), so they
+cast no traced shadow and receive the plain light only where lit's distance check fails (it passes: they are drawn in
+the trace passes and receive traced shadows from others); objects that cast no shadow are not in reflections;
+transparent objects get no sun shadow in a traced frame; local lights keep their shadow tiles (traced local shadows not
+done); no temporal denoise (this branch has no TAA history); the traced reflection is a mirror ray only (rough surfaces
+fade to the environment); reflected hits are shaded with the albedo colour only (no textures, no local lights); MSAA
+edges read the nearest pixel's traced value. Direct3D 11 / 12, Vulkan and Metal: unverified (written and compiled only);
+not measured on a real GPU.
+
+Written from: T. Kay and J. Kajiya 1986 (slab test), T. Moller and B. Trumbore 1997 (ray-triangle test), J. D.
+MacDonald and K. S. Booth 1990 (surface area heuristic), I. Wald 2007 (binned SAH build), I. Wald et al. 2001 (two
+levels over instances), B. Smits 1998 (escape pointers, a walk without a stack), H. Vogel 1979 (golden-angle spiral),
+J. Jimenez 2014 (interleaved gradient noise), C. Tomasi and R. Manduchi 1998 (bilateral filter). Our own code; no other
+project's code read or used.
+
 ## Physically based light (branch `local/okr-pbr`, 2026-12-06)
 
 **What changed.** `lit.okayshader` no longer uses Blinn-Phong. Every light (directional, point, spot, area) is shaded with
@@ -571,6 +635,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
 | Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
 | Known, for later: clustered lighting's speed | - | on by default (owner, 2026-12-06: features first, speed after). On llvmpipe, paired bench runs (load 7-10, noisy): simple about 15 against 19 fps, shadows about 9 against 12.5 fps (the cluster pass costs about 20 % here: 3,456 invocations on the CPU); many_lights 10.5 against 16 fps while shading all 65 lights instead of 16. `OKAY_RENDERER_CLUSTERS=0` gives the fixed list to compare. Not measured on a GPU (stage 6, piece 2) |
+| Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). COST_PLACEHOLDER |
 | Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |

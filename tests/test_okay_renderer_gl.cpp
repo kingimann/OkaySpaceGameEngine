@@ -23,6 +23,8 @@
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Render/OkayRenderer/RayTracing.hpp"
+#include "okay/Render/OkayRenderer/EngineShaders.hpp"
 
 #include <filesystem>
 #include <system_error>
@@ -126,6 +128,11 @@ int main() {
     std::printf("  renderer %s, %s, depth %s, origin %s, max texture %u\n", caps.rendererName.c_str(), caps.adapter.c_str(),
                 caps.homogeneousDepth ? "-1..1" : "0..1", caps.originBottomLeft ? "bottom-left" : "top-left", caps.maxTextureSize);
     const char* shots = std::getenv("OKAY_TEST_SHOTS");   // optional: save the pictures there
+    // Ray tracing is on by default where the device has compute; the steps before the ray tracing ones check the shadow
+    // maps and compare pictures with the old OpenGL renderer, so they take the shadow maps (the ray tracing steps below
+    // turn it on and compare the two).
+    const bool rtDefault = SceneRenderer::RayTracing();
+    SceneRenderer::RayTracing() = false;
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
     rhitest::BoxScene b;
@@ -1305,6 +1312,298 @@ int main() {
             if (cp.Valid()) dev->Destroy(cp);
             if (qp.Valid()) dev->Destroy(qp);
         }
+    }
+
+    // ---- ray tracing (docs/rendering/okay_renderer.md, "Ray tracing") ------------------------------------------------
+    SceneRenderer::RayTracing() = rtDefault;
+    const bool rtReady = r->Scene3D() && r->Scene3D()->RayTracingReady();
+    std::printf("  ray tracing on by default: %s; programs built: %s\n", rtDefault ? "yes" : "no", rtReady ? "yes" : "no");
+    CHECK(rtDefault);
+    // A top-down view of a floor and what stands on it, for the shadow steps.
+    auto rtScenePixel = [](const Mat4& vp, int W, int H, Vec3 p) {
+        const Vec4 c = vp * Vec4{p, 1.0f};
+        const int x = (int)((c.x / c.w * 0.5f + 0.5f) * W), y = (int)((0.5f - c.y / c.w * 0.5f) * H);
+        return ((std::size_t)std::min(std::max(y, 0), H - 1) * W + (std::size_t)std::min(std::max(x, 0), W - 1)) * 4;
+    };
+    auto rtSun = [](Scene& s, float pitch, float yaw, float soft) {
+        GameObject* sun = s.CreateGameObject("Sun");
+        Light* l = sun->AddComponent<Light>();
+        l->shadowSoftness = soft;
+        sun->transform->localRotation = Quat::Euler(pitch, yaw, 0);
+        return sun;
+    };
+
+    TEST_STEP("ray tracing: the GPU's walk of the hierarchy finds what the CPU's walk finds");
+    if (Device* dev = r->GetDevice()) {
+        ShaderTarget target;
+        std::string src;
+        if (!dev->GetComputeCaps().compute || !ShaderTargetFor(dev->GetCaps().backend, target) || !EngineShaderSource("raytrace", src)) {
+            std::printf("  (no compute here: not run)\n");
+        } else {
+            // 40 objects of three meshes, turned and scaled; one camera ray per pixel on the GPU (raytrace.okayshader
+            // MODE 2), the same rays walked on the CPU (RayScene::Trace, the same layout).
+            Mesh sphere = Mesh::Sphere(0.7f, 14, 10), cube = Mesh::Cube(1.0f), cyl = Mesh::Cylinder(0.4f, 1.5f, 12);
+            RayScene rs;
+            rs.Begin();
+            std::uint32_t seed = 99u;
+            auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };
+            for (int i = 0; i < 40; ++i) {
+                const Mesh& m = i % 3 == 0 ? sphere : i % 3 == 1 ? cube : cyl;
+                const Mat4 model = Mat4::TRS(Vec3{rnd() * 12.0f - 6.0f, rnd() * 6.0f - 3.0f, rnd() * 10.0f - 8.0f},
+                                             Quat::Euler(rnd() * 360.0f, rnd() * 360.0f, rnd() * 360.0f),
+                                             Vec3{0.6f + rnd(), 0.6f + rnd(), 0.6f + rnd()});
+                rs.Add(m, model, Vec3{1, 1, 1});
+            }
+            CHECK(rs.Commit(1000000));
+            oshader::ProgramOptions po;
+            po.defines = {{"MODE", 2.0f}};
+            po.spirv = target == ShaderTarget::Spirv;
+            const ProgramBinaries b = BuildProgram(src, po, target, "raytrace.okayshader (MODE 2)");
+            if (!b.ok) std::printf("  %s\n", b.error.c_str());
+            CHECK(b.ok);
+            const ProgramHandle prog = b.ok ? dev->CreateProgram(ToProgramDesc(b)) : ProgramHandle{};
+            CHECK(prog.Valid());
+            if (prog.Valid()) {
+                const int W = 96, H = 72;
+                const Vec3 eye{0, 1, 9};
+                const Mat4 vp = Mat4::Perspective(60.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, -2}, Vec3{0, 1, 0});
+                const Mat4 inv = vp.Inverse();
+                const ComputeBufferHandle buf = dev->CreateComputeBuffer(rs.Records(), rs.Data().data());
+                const float quad[18] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0};
+                VertexLayout vl; vl.Add(Attrib::Position, 3);
+                const VertexBufferHandle vb = dev->CreateVertexBuffer(vl, quad, 6);
+                RenderTargetDesc td; td.width = W; td.height = H; td.depth = false; td.readBack = true;
+                const RenderTargetHandle rt = dev->CreateRenderTarget(td);
+                ViewDesc v; v.target = rt; v.width = W; v.height = H; v.clearColor = true;
+                dev->SetView(202, v);
+                const float scale = 20.0f;
+                const float sceneU[4] = {(float)rs.TopRoot(), (float)rs.TopEnd(), 1000.0f, scale};
+                dev->SetUniform(dev->FindUniform(prog, "u_rtInvViewProj"), inv.m);
+                dev->SetUniform(dev->FindUniform(prog, "u_rtScene"), sceneU);
+                const float zero[4] = {0, 0, 0, 0};
+                dev->SetUniform(dev->FindUniform(prog, "u_rtSun"), zero);
+                for (const oshader::ProgramBuffer& pb : b.info.buffers)
+                    if (pb.name == "rtScene" && pb.stage >= 0) dev->SetComputeBuffer((std::uint8_t)pb.stage, buf, BufferAccess::Read);
+                dev->SetVertexBuffer(vb);
+                RenderState st; st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+                dev->SetState(st);
+                dev->Submit(202, prog);
+                std::vector<std::uint8_t> px((std::size_t)W * H * 4, 0);
+                CHECK(dev->ReadRenderTarget(rt, px.data()));
+                int gpuHits = 0, cpuHits = 0, hitDiff = 0, instDiff = 0, tDiff = 0, cpuMaxSteps = 0;
+                double gpuSteps = 0.0;
+                for (int y = 0; y < H; ++y)
+                    for (int x = 0; x < W; ++x) {
+                        const std::uint8_t* q = &px[((std::size_t)y * W + x) * 4];
+                        const float nx = (x + 0.5f) / W * 2.0f - 1.0f, ny = 1.0f - (y + 0.5f) / H * 2.0f;
+                        const Vec4 a = inv * Vec4{nx, ny, -1.0f, 1.0f}, c = inv * Vec4{nx, ny, 1.0f, 1.0f};
+                        const Vec3 o{a.x / a.w, a.y / a.w, a.z / a.w};
+                        const Vec3 d = (Vec3{c.x / c.w, c.y / c.w, c.z / c.w} - o).Normalized();
+                        RayHit h;
+                        int steps = 0;
+                        const bool cpu = rs.Trace(o, d, 1000.0f, false, h, 0, 4096, &steps);
+                        cpuMaxSteps = std::max(cpuMaxSteps, steps);
+                        const bool gpu = q[3] > 127;
+                        gpuHits += gpu; cpuHits += cpu;
+                        gpuSteps += q[2] / 255.0 * 4096.0;
+                        if (gpu != cpu) { ++hitDiff; continue; }
+                        if (!gpu) continue;
+                        if (q[1] != h.instance + 1) ++instDiff;
+                        if (std::fabs(q[0] / 255.0f * scale - std::min(h.t, scale)) > scale / 255.0f + 0.01f) ++tDiff;
+                    }
+                std::printf("  %d x %d rays: GPU hits %d, CPU hits %d; hit or miss differs at %d, the object at %d, the distance at %d;"
+                            " GPU steps per ray %.1f (CPU at most %d of 4096)\n",
+                            W, H, gpuHits, cpuHits, hitDiff, instDiff, tDiff, gpuSteps / (W * H), cpuMaxSteps);
+                CHECK(cpuHits > W * H / 10);
+                CHECK(hitDiff <= W * H / 500);   // a ray grazing an edge may round either way on the two
+                CHECK(instDiff <= W * H / 500 && tDiff <= W * H / 500);
+                if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_camera.png", rhitest::FlipRows(px.data(), W, H), W, H);
+                dev->SetView(202, ViewDesc{});
+                dev->Destroy(rt); dev->Destroy(vb); dev->Destroy(buf); dev->Destroy(prog);
+            }
+        }
+    }
+
+    TEST_STEP("ray tracing: sun shadows match the shadow map's on a simple scene");
+    {
+        Scene s{"rt shadow"};
+        AddLightFloor(s, 14.0f);
+        GameObject* box = s.CreateGameObject("Box");
+        box->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        box->transform->localPosition = Vec3{0, 1.2f, 0};
+        GameObject* sph = s.CreateGameObject("Ball");
+        sph->AddComponent<MeshRenderer>()->mesh = Mesh::Sphere(0.6f, 24, 16);
+        sph->transform->localPosition = Vec3{-2.5f, 0.6f, 1.0f};
+        rtSun(s, 60.0f, 30.0f, 0.2f);
+        s.renderSettings.skybox = false;
+        const int W = 160, H = 120;
+        const Vec3 eye{0, 8, 8};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        SceneRenderer::RayTracing() = true;
+        std::vector<std::uint8_t> rtPx = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const SceneRenderer::Stats st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        SceneRenderer::RayTracing() = false;
+        std::vector<std::uint8_t> mapPx = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const SceneRenderer::Stats st2 = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        SceneRenderer::RayTracing() = true;
+        ShadowsEnabled() = wasOn;
+        int big = 0;
+        const double mean = MeanAbs(rtPx, mapPx, &big);
+        // The shadow of the box on the floor: under it toward away from the sun.
+        const Vec3 toSun = SceneLight::Direction() * -1.0f;
+        const Vec3 shade = Vec3{0, 1.2f, 0} - toSun * (1.2f / std::max(toSun.y, 0.1f));
+        const float rtShade = Luma(rtPx, rtScenePixel(vp, W, H, shade)), mapShade = Luma(mapPx, rtScenePixel(vp, W, H, shade));
+        const float rtOpen = Luma(rtPx, rtScenePixel(vp, W, H, Vec3{4.5f, 0, 3.5f})), mapOpen = Luma(mapPx, rtScenePixel(vp, W, H, Vec3{4.5f, 0, 3.5f}));
+        std::printf("  traced: %s, %u objects, %llu triangles, cascades %u (shadow maps: cascades %u); in the box's shadow %.1f"
+                    " against %.1f, open floor %.1f against %.1f; mean difference %.2f, pixels off by more than 40: %d of %d\n",
+                    st.rayTraced ? "yes" : "no", st.rtInstances, (unsigned long long)st.rtTriangles, st.cascades, st2.cascades,
+                    rtShade, mapShade, rtOpen, mapOpen, mean, big, W * H);
+        CHECK(st.rayTraced && st.cascades == 0 && st.rtInstances == 3);
+        CHECK(!st2.rayTraced && st2.cascades >= 1);
+        CHECK(rtShade < rtOpen - 25.0f);
+        CHECK(std::fabs(rtShade - mapShade) < 20.0f && std::fabs(rtOpen - mapOpen) < 6.0f);
+        CHECK(mean < 4.0 && big <= W * H / 50);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_shadow.png", rhitest::FlipRows(rtPx.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_shadow_maps.png", rhitest::FlipRows(mapPx.data(), W, H), W, H);
+        }
+    }
+
+    TEST_STEP("ray tracing: soft shadows are hard where the caster touches and softer away from it");
+    {
+        // A tall thin post on the floor, the sun low from one side with wide Soft Edges, seen from straight above: across
+        // the post's shadow, the edge's blur (10 % to 90 % of the way from open floor to full shadow) is measured near the
+        // post's foot and near the far end of the shadow.
+        Scene s{"rt penumbra"};
+        AddLightFloor(s, 20.0f);
+        GameObject* post = s.CreateGameObject("Post");
+        post->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        post->transform->localScale = Vec3{0.3f, 5.0f, 0.3f};
+        post->transform->localPosition = Vec3{-3.0f, 2.5f, 0};
+        GameObject* sunGo = rtSun(s, 40.0f, 0.0f, 1.0f);
+        s.renderSettings.skybox = false;
+        const int W = 256, H = 256;
+        const Vec3 eye{0.5f, 14, 0.001f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0.5f, 0, 0}, Vec3{0, 0, -1});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const SceneRenderer::Stats st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        ShadowsEnabled() = wasOn;
+        // The shadow runs from the foot away from the sun along the floor.
+        Vec3 away = SceneLight::Direction();
+        away.y = 0.0f;
+        away = away.Normalized();
+        const Vec3 side = Vec3::Cross(Vec3{0, 1, 0}, away).Normalized();
+        const Vec3 foot{-3.0f, 0, 0};
+        auto blur = [&](float along) {   // metres of the 10-90 % edge across the shadow at `along` from the foot
+            std::vector<float> l;
+            for (int k = 0; k <= 160; ++k) l.push_back(Luma(px, rtScenePixel(vp, W, H, foot + away * along + side * (-2.0f + k * 0.025f))));
+            float lo = 255.0f, hi = 0.0f;
+            for (float v : l) { lo = std::min(lo, v); hi = std::max(hi, v); }
+            const float a = lo + 0.1f * (hi - lo), b = lo + 0.9f * (hi - lo);
+            // The edge on the side of +side: from the darkest sample outward.
+            std::size_t c = 0;
+            for (std::size_t k = 0; k < l.size(); ++k) if (l[k] < l[c]) c = k;
+            std::size_t k10 = c, k90 = c;
+            while (k10 + 1 < l.size() && l[k10] < a) ++k10;
+            while (k90 + 1 < l.size() && l[k90] < b) ++k90;
+            return std::make_pair((float)(k90 - k10) * 0.025f, hi - lo);
+        };
+        const auto nearB = blur(0.6f), farB = blur(4.8f);
+        std::printf("  traced %s; the edge's blur near the foot %.3f m (contrast %.0f), 4.8 m along the shadow %.3f m (contrast %.0f)\n",
+                    st.rayTraced ? "yes" : "no", nearB.first, nearB.second, farB.first, farB.second);
+        CHECK(st.rayTraced);
+        CHECK(nearB.second > 40.0f && farB.second > 20.0f);
+        CHECK(nearB.first <= 0.2f);
+        CHECK(farB.first >= nearB.first * 2.0f && farB.first >= 0.15f);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_penumbra.png", rhitest::FlipRows(px.data(), W, H), W, H);
+        (void)sunGo;
+    }
+
+    TEST_STEP("ray tracing: a mirror floor reflects an object that is off screen");
+    {
+        Scene s{"rt mirror"};
+        GameObject* floor = s.CreateGameObject("Mirror");
+        auto* fr = floor->AddComponent<MeshRenderer>();
+        fr->mesh = Mesh::Cube(1.0f);
+        fr->color = Color::FromBytes(230, 230, 230);
+        fr->metallic = 1.0f;
+        fr->specular = 1.0f;
+        fr->shininess = 2000.0f;
+        floor->transform->localPosition = Vec3{0, -0.1f, 0};
+        floor->transform->localScale = Vec3{30, 0.2f, 30};
+        GameObject* box = s.CreateGameObject("Red");
+        auto* br = box->AddComponent<MeshRenderer>();
+        br->mesh = Mesh::Cube(1.0f);
+        br->color = Color::FromBytes(230, 20, 20);
+        box->transform->localScale = Vec3{3.0f, 2.0f, 0.5f};
+        box->transform->localPosition = Vec3{0, 3.5f, -1.0f};   // above the camera's view: never on screen
+        rtSun(s, 50.0f, 20.0f, 0.2f);
+        s.renderSettings.skybox = false;
+        const int W = 160, H = 120;
+        const Vec3 eye{0, 1.5f, 6};
+        const Mat4 vp = Mat4::Perspective(40.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 2.5f}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        // Where the floor reflects the box: the mirror point between the eye and the box's centre's image below the floor.
+        const Vec3 image{0, -3.5f, -1.0f};
+        const float tt = eye.y / (eye.y - image.y);
+        const Vec3 onFloor = eye + (image - eye) * tt;
+        std::vector<std::uint8_t> on = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const SceneRenderer::Stats st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+        SceneRenderer::RayTracing() = false;
+        std::vector<std::uint8_t> off = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        SceneRenderer::RayTracing() = true;
+        const std::size_t at = rtScenePixel(vp, W, H, onFloor);
+        const Vec4 boxClip = vp * Vec4{Vec3{0, 2.5f, -1.0f}, 1.0f};
+        std::printf("  traced %s, reflectors %u, colour items %u; the box's lowest edge at clip y %.2f (above the view);"
+                    " the floor at the reflection: %d %d %d traced, %d %d %d without\n",
+                    st.rayTraced ? "yes" : "no", st.rtReflectors, st.items, boxClip.y / boxClip.w,
+                    on[at], on[at + 1], on[at + 2], off[at], off[at + 1], off[at + 2]);
+        CHECK(st.rayTraced && st.rtReflectors == 1 && st.items == 1);
+        CHECK(boxClip.y / boxClip.w > 1.0f);
+        CHECK(on[at] > on[at + 1] + 40 && on[at] > on[at + 2] + 40);   // red in the mirror
+        CHECK(std::abs((int)off[at] - (int)off[at + 1]) < 20);           // without the rays: the plain environment
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_mirror.png", rhitest::FlipRows(on.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_mirror_off.png", rhitest::FlipRows(off.data(), W, H), W, H);
+        }
+    }
+
+    TEST_STEP("ray tracing: ambient occlusion darkens the floor where a box meets it");
+    {
+        Scene s{"rt occlusion"};
+        AddLightFloor(s, 12.0f);
+        GameObject* box = s.CreateGameObject("Box");
+        box->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        box->transform->localPosition = Vec3{0, 0.5f, 0};
+        GameObject* sun = rtSun(s, 90.0f, 0.0f, 0.2f);
+        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+        sun->GetComponent<Light>()->intensity = 0.2f;   // mostly ambient light
+        s.renderSettings.skybox = false;
+        const int W = 160, H = 120;
+        const Vec3 eye{0, 5, 5};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const float keep = SceneRenderer::RayTracedOcclusion();
+        std::vector<std::uint8_t> ao = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        SceneRenderer::RayTracedOcclusion() = 0.0f;
+        std::vector<std::uint8_t> noAo = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        SceneRenderer::RayTracedOcclusion() = keep;
+        const std::size_t nearBox = rtScenePixel(vp, W, H, Vec3{0.62f, 0, 0}), open = rtScenePixel(vp, W, H, Vec3{3.5f, 0, 0});
+        std::printf("  floor beside the box %.1f with occlusion, %.1f without; open floor %.1f and %.1f\n",
+                    Luma(ao, nearBox), Luma(noAo, nearBox), Luma(ao, open), Luma(noAo, open));
+        CHECK(Luma(ao, nearBox) < Luma(noAo, nearBox) - 8.0f);
+        CHECK(std::fabs(Luma(ao, open) - Luma(noAo, open)) < 4.0f);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_occlusion.png", rhitest::FlipRows(ao.data(), W, H), W, H);
     }
 
     TEST_STEP("shut down");

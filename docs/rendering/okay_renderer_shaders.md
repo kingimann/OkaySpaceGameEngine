@@ -172,6 +172,7 @@ bgfx as of 2026-12-04. When the lead's vendored copy (`third_party/bgfx`) is a d
 | Particles | `particles.okayshader` | the RHI particle pass: instanced camera-facing (or stretched) quads, picture or soft puff |
 | Terrain | `terrain.okayshader` (a surface for lit) | grass / dirt / stone by slope and height, world-space tiling |
 | Water | `water.okayshader` (a surface for lit) | two drifting ripple layers turn the normal, shallow-to-deep colour, white caps |
+| Ray tracing | `raytrace.okayshader`, `rtresolve.okayshader` (compute) | the walk of the ray-traced scene's two-level hierarchy in a fragment stage with no stack (escape records; one loop of 4,096 steps shared by a pixel's rays; MODE 0 sun cone + occlusion, 1 mirror reflection, 2 camera rays for tests), and the smoothing into the buffer lit `RAYTRACED` reads. No new language features: read buffers, loops, defines (`okay_renderer.md`, "Ray tracing") |
 
 **Not ported yet** (the OpenGL renderer has them): rectangular area-light panels, light masks (cookies), spot / point
 shadow tiles, the shadow filter's ring early-out, the eight Standard shader modes (toon, gradient, fresnel, iridescent, hologram,

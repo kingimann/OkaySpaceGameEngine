@@ -52,6 +52,9 @@ public:
     void Uniform4(const char* name, float x, float y = 0.0f, float z = 0.0f, float w = 0.0f);
     /// False when the program has no texture slot of that name.
     bool Texture(const char* name, TextureHandle tex, const SamplerDesc& s);
+    /// Bind the compute buffer `b` to the program's read buffer `name` (`buffer name read;`) for the next draw. False when
+    /// no stage of the program reads a buffer of that name.
+    bool Buffer(const char* name, ComputeBufferHandle b, BufferAccess access = BufferAccess::Read);
     void Submit(std::uint16_t view, const RenderState& st);
 
 private:

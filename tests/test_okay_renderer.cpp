@@ -9,6 +9,7 @@
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/OkayRenderer/RayTracing.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -628,6 +629,88 @@ int main() {
         CHECK(okr_get_caps(soft, &caps) == 0);
         CHECK(okr_create_vertex_buffer(soft, &layout, tri, 3).id == 0xffff);   // no device: nothing made
         okr_destroy(soft);
+    }
+
+    // ---- ray tracing (docs/rendering/okay_renderer.md, "Ray tracing"): the CPU side of the GPU's hierarchy ----
+    TEST_STEP("ray tracing: the packed two-level hierarchy answers every ray as testing every triangle does");
+    {
+        // A scene of instances of three meshes (a sphere, a cube, a wavy grid), moved, turned and scaled (some not
+        // uniformly), and 2,000 random rays from inside and outside: the nearest hit's distance and triangle must be the
+        // brute force's, and a shadow ray (any hit) must agree that something is hit.
+        Mesh sphere = Mesh::Sphere(0.6f, 16, 12), cube = Mesh::Cube(1.0f), grid;
+        for (int z = 0; z <= 12; ++z)
+            for (int x = 0; x <= 12; ++x) grid.vertices.push_back(Vec3{x * 0.5f - 3.0f, 0.3f * std::sin(x * 0.9f) * std::cos(z * 0.7f), z * 0.5f - 3.0f});
+        for (int z = 0; z < 12; ++z)
+            for (int x = 0; x < 12; ++x) {
+                const int a = z * 13 + x;
+                grid.triangles.insert(grid.triangles.end(), {a, a + 13, a + 1, a + 1, a + 13, a + 14});
+            }
+        RayScene rs;
+        std::uint32_t seed = 12345u;
+        auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };
+        auto place = [&](int frame) {
+            rs.Begin();
+            seed = 777u + (std::uint32_t)frame;   // the same placement for the same frame number
+            for (int i = 0; i < 60; ++i) {
+                const Mesh& m = i % 3 == 0 ? sphere : i % 3 == 1 ? cube : grid;
+                const Vec3 pos{rnd() * 20.0f - 10.0f, rnd() * 6.0f - 3.0f, rnd() * 20.0f - 10.0f};
+                const Vec3 scl = i % 5 == 0 ? Vec3{0.5f + rnd(), 0.5f + rnd() * 2.0f, 0.5f + rnd()} : Vec3{1, 1, 1} * (0.5f + rnd());
+                const Mat4 model = Mat4::TRS(pos, Quat::Euler(rnd() * 360.0f, rnd() * 360.0f, rnd() * 360.0f), scl);
+                rs.Add(m, model, Vec3{0.5f, 0.5f, 0.5f}, i % 7 == 0 ? 0u : (std::uint32_t)kRayCastsShadow);
+            }
+            return rs.Commit(1000000);
+        };
+        CHECK(place(0));
+        std::printf("  %d instances of %u meshes, %llu triangles, %u records (%u KB)\n", rs.Instances(), rs.Meshes(),
+                    (unsigned long long)rs.Triangles(), rs.Records(), rs.Records() * 16u / 1024u);
+        CHECK(rs.Instances() == 60 && rs.Meshes() == 3 && rs.MeshesBuilt() == 3);
+        CHECK(rs.DirtyFirst() == 0 && rs.DirtyCount() == rs.Records());
+        seed = 4242u;
+        int hits = 0, nearestBad = 0, anyBad = 0, shadowBad = 0, maxSteps = 0;
+        long totalSteps = 0;
+        for (int k = 0; k < 2000; ++k) {
+            const Vec3 o{rnd() * 30.0f - 15.0f, rnd() * 12.0f - 6.0f, rnd() * 30.0f - 15.0f};
+            const Vec3 d = Vec3{rnd() - 0.5f, rnd() - 0.5f, rnd() - 0.5f}.Normalized();
+            RayHit a, b, c, e, f;
+            int steps = 0;
+            const bool ha = rs.Trace(o, d, 100.0f, false, a, 0, 0, &steps);
+            const bool hb = rs.TraceBruteForce(o, d, 100.0f, b);
+            const bool hc = rs.Trace(o, d, 100.0f, true, c);
+            totalSteps += steps; maxSteps = std::max(maxSteps, steps);
+            if (ha != hb || (ha && (std::fabs(a.t - b.t) > 1e-4f * std::max(1.0f, b.t) || a.instance != b.instance))) ++nearestBad;
+            if (hc != hb || (hc && c.t < b.t - 1e-4f)) ++anyBad;
+            // Shadow rays count only the instances that cast.
+            const bool he = rs.Trace(o, d, 100.0f, true, e, kRayCastsShadow);
+            const bool hf = rs.TraceBruteForce(o, d, 100.0f, f, kRayCastsShadow);
+            if (he != hf) ++shadowBad;
+            hits += ha;
+        }
+        std::printf("  2000 rays: %d hit; nearest wrong %d, any-hit wrong %d, shadow rays wrong %d; nodes visited mean %.1f, most %d\n",
+                    hits, nearestBad, anyBad, shadowBad, totalSteps / 2000.0, maxSteps);
+        CHECK(hits > 200 && hits < 1900);
+        CHECK(nearestBad == 0 && anyBad == 0 && shadowBad == 0);
+        // The same frame again: nothing to upload. One instance moved: only the top level.
+        CHECK(place(0));
+        CHECK(rs.DirtyCount() == 0 && !rs.TopRebuilt() && rs.MeshesBuilt() == 0);
+        CHECK(place(1));
+        CHECK(rs.TopRebuilt() && rs.MeshesBuilt() == 0 && rs.DirtyFirst() > 0 && rs.DirtyFirst() + rs.DirtyCount() == rs.Records());
+        // Over the triangle budget: nothing to trace.
+        rs.Begin();
+        rs.Add(grid, Mat4::Identity(), Vec3{1, 1, 1});
+        CHECK(!rs.Commit(10));
+        RayHit none;
+        CHECK(!rs.Trace(Vec3{0, 5, 0}, Vec3{0, -1, 0}, 100.0f, false, none));
+        CHECK(rs.Commit(1000000));
+        RayHit down;
+        CHECK(rs.Trace(Vec3{0.1f, 5, 0.2f}, Vec3{0, -1, 0}, 100.0f, false, down) && down.normal.y > 0.5f);
+        // The cone's directions: all within the half angle, spread on both sides of the axis.
+        const Vec3 axis = Vec3{0.3f, 1.0f, 0.2f}.Normalized();
+        float minCos = 1.0f; Vec3 mean{0, 0, 0};
+        for (int i = 0; i < 16; ++i) { const Vec3 v = ConeSample(axis, 0.1f, i, 16, 0.37f); minCos = std::min(minCos, Vec3::Dot(v, axis)); mean = mean + v; }
+        std::printf("  cone of 0.1 rad: widest sample %.4f rad, mean off the axis %.4f rad\n", std::acos(std::min(minCos, 1.0f)),
+                    std::acos(std::min(Vec3::Dot(mean.Normalized(), axis), 1.0f)));
+        CHECK(minCos >= std::cos(0.1001f) && minCos < std::cos(0.05f));
+        CHECK(Vec3::Dot(mean.Normalized(), axis) > std::cos(0.02f));
     }
 
     TEST_MAIN_RESULT();

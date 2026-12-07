@@ -1,0 +1,47 @@
+// OkayRenderer: the ray-traced results for lit.okayshader (docs/rendering/okay_renderer.md, "Ray tracing"). One invocation
+// per pixel reads what raytrace.okayshader wrote (rtShadow: sun visible share, ambient not blocked, distance; rtReflect:
+// the reflected colour and whether the ray hit), smooths the shadow and the occlusion over the 5 x 5 pixels around it
+// that lie at about the same distance (a cross-bilateral filter: a Gaussian in the picture times a weight that falls off
+// with the difference in distance, after C. Tomasi and R. Manduchi, "Bilateral filtering for gray and color images",
+// ICCV 1998), and writes two records per pixel into rtOut from record u_rtOut.z: (sun, open, distance, 1 where a surface
+// was drawn), (reflected colour, hit). lit reads them by its pixel (RAYTRACED). Texel rows match lit's pixel rows on every
+// backend: a target's row y is the row its pixels with fragcoord.y = y + 0.5 were drawn into.
+shader "Okay/RayTraceResolve";
+program;
+
+uniform vec4 u_rtOut;      // x width, y height, z the first record, w the filter's reach in pixels (0: none)
+texture rtShadow;
+texture rtReflect;
+buffer rtOut write;
+
+compute(8, 8) {
+    if (globalId.x < u_rtOut.x && globalId.y < u_rtOut.y) {
+        vec2 px = vec2(1.0 / u_rtOut.x, 1.0 / u_rtOut.y);
+        vec2 uv = (globalId.xy + vec2(0.5)) * px;
+        vec4 c = sampleLevel(rtShadow, uv, 0.0);
+        vec4 sum = vec4(0.0);
+        float wsum = 0.0;
+        if (c.w > 0.5) {
+            float tol = c.z * 0.02 + 0.02;
+            for j in 0..5 {
+                for i in 0..5 {
+                    vec2 off = vec2(i - 2.0, j - 2.0);
+                    if (abs(off.x) <= u_rtOut.w && abs(off.y) <= u_rtOut.w) {
+                        vec4 s = sampleLevel(rtShadow, uv + off * px, 0.0);
+                        if (s.w > 0.5) {
+                            float dz = abs(s.z - c.z) / tol;
+                            float w = exp(-0.5 * dot(off, off) / 2.25 - dz * dz);
+                            sum += vec4(s.xy, 0.0, 0.0) * w;
+                            wsum += w;
+                        }
+                    }
+                }
+            }
+        }
+        vec4 outS = vec4(1.0, 1.0, 0.0, 0.0);
+        if (wsum > 0.0) outS = vec4(sum.x / wsum, sum.y / wsum, c.z, 1.0);
+        float rec = u_rtOut.z + (globalId.y * u_rtOut.x + globalId.x) * 2.0;
+        rtOut[rec] = outS;
+        rtOut[rec + 1.0] = sampleLevel(rtReflect, uv, 0.0);
+    }
+}

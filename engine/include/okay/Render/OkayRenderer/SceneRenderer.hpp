@@ -24,6 +24,7 @@
 #include "okay/Render/OkayRenderer/EnvironmentLight.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
+#include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
@@ -34,6 +35,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -155,6 +157,15 @@ public:
         bool environment = false;          ///< the environment atlas lit the frame (image-based light)
         bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
         bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
+        // ---- ray tracing (RayTracing() below) ----
+        bool rayTraced = false;                  ///< this frame's sun shadow, occlusion and reflections came from rays
+        std::uint32_t rtInstances = 0;           ///< objects in the frame's ray-traced scene
+        std::uint64_t rtTriangles = 0;           ///< triangles in its distinct meshes' trees
+        std::uint32_t rtMeshesBuilt = 0;         ///< mesh trees built this frame (new or changed meshes)
+        bool rtTopRebuilt = false;               ///< the tree over the objects was built again (something moved)
+        std::uint32_t rtUploadRecords = 0;       ///< vec4 records of the hierarchy sent to the device this frame
+        std::uint32_t rtReflectors = 0;          ///< objects drawn into the reflection pass (smooth, reflective)
+        bool rtOverBudget = false;               ///< the scene had more than RayTracingTriangleBudget(): shadow maps
     };
     /// Geometry streaming (stage 4 part 5): at most this many mesh bytes go to the device in one frame (the first mesh of
     /// a frame always goes, so a big one still arrives); the rest wait for the next frames, and an object with an LOD
@@ -192,6 +203,20 @@ public:
     /// A caster whose bounding sphere is narrower than this many texels of a sun cascade is left out of that cascade (its
     /// shadow there would be under a texel: the filter could not show it). 0 keeps every caster. Stage 5, piece 2.
     static float& SmallCasterTexels() { static float texels = 1.0f; return texels; }
+    // ---- ray tracing (docs/rendering/okay_renderer.md, "Ray tracing"; RayTracing.hpp) --------------------------------
+    /// Ray-traced sun shadows (soft: a cone of rays the size of the sun's Soft Edges, smoothed by distance-aware
+    /// filtering), ambient occlusion and mirror reflections, traced through the scene's two-level hierarchy in a pass before
+    /// the colour pass (raytrace.okayshader, rtresolve.okayshader) and read by lit (RAYTRACED). They replace the sun's
+    /// shadow cascades in that frame. On where the device has compute and the frame's distinct meshes hold at most
+    /// RayTracingTriangleBudget() triangles (else the shadow maps, as before). OKAY_RAYTRACING=0 when the renderer starts,
+    /// or this switch set to false at any time, gives the shadow maps back.
+    static bool& RayTracing() { static bool on = true; return on; }
+    static std::uint64_t& RayTracingTriangleBudget() { static std::uint64_t triangles = 1000000; return triangles; }
+    /// The occlusion rays' length in metres (0: no ray-traced ambient occlusion).
+    static float& RayTracedOcclusion() { static float metres = 1.0f; return metres; }
+    /// The ray-traced programs were built (the device has compute and the driver took them).
+    bool RayTracingReady() const { return m_rtOn; }
+    // ---- end of the ray tracing block ----
     /// The environment atlas's bakes so far (a still scene bakes once).
     std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
     /// The light-probe grid's uploads so far (an unchanged grid is uploaded once).
@@ -402,6 +427,33 @@ private:
     bool m_skyTried = false, m_postTried = false, m_particlesTried = false, m_depthTried = false;
     bool m_skyOk = false, m_postOk = false, m_particlesOk = false, m_depthOk = false;
     bool m_drawParticles = false;
+    // ---- ray tracing (RayTracing() above; SceneRenderer.cpp's "Ray tracing" block) ----
+    /// Build the ray-traced programs (Init). False: none (the shadow maps), with the reason logged.
+    bool RayTracingInit();
+    void RayTracingOff();
+    /// The frame's ray-traced scene: gather, build what changed, upload. False when this frame takes the shadow maps.
+    bool RayTracingPrepare(const Scene& scene, const GameObject* ignore, int w, int h);
+    /// The traced passes (views 1 and 2, where the sun's cascades would be) and their smoothing into the results buffer
+    /// (view 3): `sun` null for none; `sunShadows` the rays give the sun's shadow.
+    void RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h, const LightSample* sun, bool sunShadows,
+                        const Vec3& ambient);
+    /// Draw the visible opaque items (not wireframe, not see-through) for which `pick` says yes into `view` with `prog`
+    /// (`skinProg` for meshes skinned on the GPU), after `set` gave the item's uniforms. DrawLinearDepth's loop.
+    void DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
+                         const std::function<bool(const visibility::Item&)>& pick,
+                         const std::function<void(PassProgram&, const visibility::Item&)>& set);
+    std::unique_ptr<RayScene> m_rt;
+    bool m_rtOn = false;                       // the programs were built
+    bool m_rtFrame = false;                    // this frame traces
+    PassProgram m_rtShadowProg, m_rtReflectProg, m_rtShadowSkin, m_rtReflectSkin;
+    ProgramHandle m_rtResolve;
+    int m_rtResolveStage[3] = {0, 1, 2};       // rtShadow, rtReflect, rtOut
+    ComputeBufferHandle m_rtScene, m_rtOut;    // the hierarchy; the results (when the light clusters do not hold them)
+    std::uint32_t m_rtSceneCap = 0, m_rtOutCap = 0, m_clusterListsCap = 0;
+    RenderTargetHandle m_rtShadowRt, m_rtReflectRt;
+    int m_rtW = 0, m_rtH = 0;
+    float m_rtU[4] = {0, 0, 0, 0};             // lit's u_rt this frame
+    // ---- end of the ray tracing block ----
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;
     Stats m_stats;

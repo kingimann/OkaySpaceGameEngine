@@ -35,6 +35,13 @@
 //          which cluster.okayshader built: up to 1024 lights a frame, up to 32 per cluster. 0: the fixed list of 16 in
 //          the u_light* uniforms, where the device has no compute. Only how a light is fetched differs; its shading is
 //          the same code.)
+//          RAYTRACED (1: this frame's ray-traced results may stand in for the sun's shadow map, add ambient occlusion and
+//          give the mirror reflection (docs/rendering/okay_renderer.md, "Ray tracing"): raytrace.okayshader traced them
+//          per pixel before this pass and rtresolve.okayshader smoothed them into the `clusters` buffer from record
+//          u_rt.z, two records per pixel: (sun visible share, ambient not blocked, distance from the eye, 1 where a
+//          surface was traced), (reflected colour, 1 where the reflected ray hit). A pixel uses them only when its own
+//          distance is the traced one (an object in front, such as a transparent one, keeps the plain light). With
+//          u_rt.x 0 the frame has none and the shadow map path runs as before.)
 //
 // Engine uniforms (the renderer fills them; vec4 unless noted):
 //   u_eye.xyz camera position          u_time.x seconds
@@ -74,6 +81,7 @@ program;
 define SKINNED = 0;
 define INSTANCED = 0;
 define CLUSTERED = 0;
+define RAYTRACED = 0;
 
 attribute vec3 a_position;
 attribute vec3 a_normal;
@@ -132,7 +140,9 @@ uniform vec4 u_clusterD;
 uniform vec4 u_clusterGrid;
 uniform vec4 u_clusterDepth;
 buffer lights read;     // CLUSTERED: 8 records per light (above)
-buffer clusters read;   // CLUSTERED: the per-cluster light lists (cluster.okayshader)
+buffer clusters read;   // CLUSTERED: the per-cluster light lists (cluster.okayshader); RAYTRACED: the traced results
+uniform vec4 u_rt;      // RAYTRACED: x 1 when this frame has traced results, y the picture's width, z their first record,
+                        // w 1 when the rays give the sun's shadow (else the shadow map's u_shadow path)
 uniform vec4 u_lightMasks;        // x rows in the light-mask atlas        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
 uniform vec4 u_env;
 uniform vec4 u_envRect[9];
@@ -290,6 +300,20 @@ fragment {
     if (flat) {
         if (lin && u_frame.y < 0.5) col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
     } else {
+        // ---- the ray-traced results of this pixel (RAYTRACED) ----
+        bool rtHere = false;
+        vec4 rtA = vec4(1.0, 1.0, 0.0, 0.0);
+        vec4 rtB = vec4(0.0);
+        if (RAYTRACED > 0.5 && u_rt.x > 0.5) {
+            float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 2.0;
+            rtA = clusters[rtRec];
+            float own = length(u_eye.xyz - v_world);
+            if (rtA.w > 0.5 && abs(rtA.z - own) < own * 0.03 + 0.05) {
+                rtHere = true;
+                rtB = clusters[rtRec + 1.0];
+            }
+        }
+
         // ---- the material's reflectance ----
         float metal = clamp(metalK, 0.0, 1.0);
         float rough = mapRough >= 0.0 ? mapRough : pow(2.0 / (max(shiny, 0.0) + 2.0), 0.25);
@@ -342,6 +366,7 @@ fragment {
             imean = pow(max(imean, vec3(0.0)), vec3(1.0 / 2.2));
             amb = max((u_ambientSky.rgb + u_ambientGround.rgb) * 0.5 + (irr - imean) * u_env.z, vec3(0.0));
         }
+        if (rtHere) amb *= rtA.y;   // ray-traced ambient occlusion
 
         // ---- the environment's specular reflection (split sum: prefiltered radiance x (F0 A + F90 B)) ----
         vec3 R = reflect(-V, N);
@@ -376,6 +401,14 @@ fragment {
                 envAB = vec2(1.0 - fcg, fcg) * (1.0 - 0.5 * galpha);
             }
             if (!lin) envS = pow(max(envS, vec3(0.0)), vec3(1.0 / 2.2));   // the atlas is linear light
+            if (rtHere && rtB.w > 0.5) {
+                // The ray-traced mirror reflection where its ray hit something (the environment where it missed): full
+                // for a smooth surface, fading into the prefiltered environment as the surface gets rougher (one mirror
+                // ray cannot show a blurred reflection).
+                vec3 rtc = rtB.rgb;
+                if (lin) rtc = pow(max(rtc, vec3(0.0)), vec3(2.2));
+                envS = mix(rtc, envS, smoothstep(0.2, 0.6, rough));
+            }
         }
         vec3 envE = f0 * envAB.x + vec3(f90 * envAB.y);   // the share of the ambient light the surface reflects
 
@@ -450,6 +483,7 @@ fragment {
                 sunShadow = 1.0 - u_shadowSun.y * fade * (1.0 - lit0);
             }
         }
+        if (rtHere && u_rt.w > 0.5 && receiveShadows > 0.5) sunShadow = 1.0 - u_shadowSun.y * (1.0 - rtA.x);   // traced
 
         // ---- the lights ----
         // CLUSTERED: the cluster this pixel is in (the same sums as cluster.okayshader) and its light count.

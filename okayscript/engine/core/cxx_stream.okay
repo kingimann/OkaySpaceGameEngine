@@ -1,0 +1,197 @@
+module engine.core.cxx_stream
+import okay.math
+
+// Reading text the way the engine's C++ reads it with `std::istringstream is(text); is >> x` (the C++ standard's
+// num_get, as GCC's library does it in the "C" locale), for the ports of C++ readers whose results must be the same
+// (design note 90): the save files (engine.core.save_text) and the .okaymesh reader (engine.modeling.poly_mesh). Our own
+// code, written from the C++ standard's description of num_get and from tests against the C++ (the comparison tests
+// of the ports that use it).
+//
+// Each read skips white space (space, \t, \n, \v, \f, \r) and fails at the end of the text, leaving the value as it
+// was; once a read fails every later read fails. A word is the bytes up to the next white space. A number is gathered
+// byte by byte as the stream does it (a sign, digits, for a floating-point number one decimal point and an exponent
+// after a digit) and stops at the first byte that cannot continue it, which stays for the next read. Then the gathered
+// text is converted: for a float or a double the C library's strtof or strtod (okay.text's ParseF32Status and
+// ParseF64Status, correctly rounded as glibc's are), where all of it must be the number and too large fails (too small
+// is read: 0 or a subnormal); for an integer base 10, where too large fails. Bytes of any value are allowed (broken
+// UTF-8 included).
+
+public struct Reader {
+    public string_view s
+    public unsigned long at
+    public unsigned long end
+    public bool failed
+    internal string gathered
+
+    // The stream's sentry: skip white space; at the end of the text the read fails.
+    internal function Start(ref this) -> bool {
+        if (failed) { return false }
+        while (at < end && IsStreamSpace(s[at])) { at++ }
+        if (at == end) {
+            failed = true
+            return false
+        }
+        return true
+    }
+
+    // `is >> std::string`.
+    public function Word(ref this, ref string_view out) -> bool {
+        if (!Start()) { return false }
+        unsigned long from = at
+        while (at < end && !IsStreamSpace(s[at])) { at++ }
+        out = ByteRange(s, from, at)
+        return true
+    }
+
+    // An integer in base 10 after the sentry: the largest magnitude for a positive and for a negative number. 0 (the
+    // magnitude in `mag`, the sign in `negative`), 1 (no digits) or 2 (too large).
+    internal function Integer(ref this, unsigned long maxPositive, unsigned long maxNegative, ref unsigned long mag,
+                     ref bool negative) -> int {
+        negative = false
+        if (at < end && (s[at] == 43 || s[at] == 45)) {   // '+' or '-'
+            negative = s[at] == 45
+            at++
+        }
+        bool foundZero = false
+        while (at < end && s[at] == 48) {   // leading '0's
+            foundZero = true
+            at++
+        }
+        unsigned long max = if (negative) maxNegative else maxPositive
+        unsigned long digits = 0
+        bool overflow = false
+        unsigned long result = 0
+        while (at < end && s[at] >= 48 && s[at] <= 57) {
+            unsigned long d = (s[at] - 48) as unsigned long
+            if (result > max / 10) {
+                overflow = true
+            } else {
+                result = result * 10
+                if (result > max - d) { overflow = true }
+                result = result +% d
+                digits++
+            }
+            at++
+        }
+        mag = result
+        if (digits == 0 && !foundZero) { return 1 }
+        if (overflow) { return 2 }
+        return 0
+    }
+
+    // `is >> int`: a long, then checked against int's range.
+    public function Int(ref this, ref int out) -> bool {
+        if (!Start()) { return false }
+        unsigned long mag = 0
+        bool negative = false
+        int status = Integer(9223372036854775807, 9223372036854775808, ref mag, ref negative)
+        if (status != 0 || (negative && mag > 2147483648) || (!negative && mag > 2147483647)) {
+            failed = true
+            return false
+        }
+        out = if (negative) (0 - (mag as long)) as int else mag as int
+        return true
+    }
+
+    // `is >> size_t`: a negative number wraps (as unsigned arithmetic does); no digits gives 0 and too large the
+    // largest value, both as failures.
+    public function Size(ref this, ref unsigned long out) -> bool {
+        if (!Start()) { return false }
+        unsigned long mag = 0
+        bool negative = false
+        int status = Integer(18446744073709551615, 18446744073709551615, ref mag, ref negative)
+        if (status == 1) {
+            out = 0
+            failed = true
+            return false
+        }
+        if (status == 2) {
+            out = 18446744073709551615
+            failed = true
+            return false
+        }
+        out = if (negative) 0 -% mag else mag
+        return true
+    }
+
+    // Gather a floating-point number's text as the stream does (after the sentry).
+    internal function GatherReal(ref this) {
+        gathered.Clear()
+        if (at < end && (s[at] == 43 || s[at] == 45)) {
+            gathered.PushByte(s[at])
+            at++
+        }
+        bool mantissa = false
+        while (at < end && s[at] == 48) {   // leading '0's: one is kept
+            if (!mantissa) {
+                gathered.PushByte(48)
+                mantissa = true
+            }
+            at++
+        }
+        bool point = false
+        bool exponent = false
+        while (at < end) {
+            unsigned char c = s[at]
+            if (c >= 48 && c <= 57) {
+                gathered.PushByte(c)
+                mantissa = true
+            } else if (c == 46 && !point && !exponent) {   // '.'
+                gathered.PushByte(46)
+                point = true
+            } else if ((c == 101 || c == 69) && !exponent && mantissa) {   // 'e' or 'E', after a digit
+                gathered.PushByte(101)
+                exponent = true
+                at++
+                if (at == end) { break }
+                if (s[at] == 43 || s[at] == 45) {
+                    gathered.PushByte(s[at])
+                } else {
+                    continue
+                }
+            } else {
+                break
+            }
+            at++
+        }
+    }
+
+    // `is >> float`.
+    public function Float(ref this, ref float out) -> bool {
+        if (!Start()) { return false }
+        GatherReal()
+        float v = 0.0
+        int status = ParseF32Status(gathered.AsStr(), ref v)
+        if (status == 1 || (status == 2 && math.IsInf(v))) {
+            failed = true
+            return false
+        }
+        out = v
+        return true
+    }
+
+    // `is >> double`. `overflow` is set when the number was too large (strtod's ERANGE with an infinity, which a C++
+    // caller can see in errno afterwards).
+    public function Double(ref this, ref double out, ref bool overflow) -> bool {
+        overflow = false
+        if (!Start()) { return false }
+        GatherReal()
+        double v = 0.0
+        int status = ParseF64Status(gathered.AsStr(), ref v)
+        if (status == 1 || (status == 2 && math.IsInf(v))) {
+            overflow = status == 2
+            failed = true
+            return false
+        }
+        out = v
+        return true
+    }
+}
+
+// A reader of all of `s` (std::istringstream over the text).
+public function Over(string_view s) -> Reader {
+    return Reader { s = s, at = 0, end = s.length, failed = false, gathered = string() }
+}
+
+// The "C" locale's white space (isspace): space, \t, \n, \v, \f, \r.
+public function IsStreamSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }

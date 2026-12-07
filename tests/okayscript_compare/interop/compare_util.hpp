@@ -129,6 +129,42 @@ bool SameDecode(const R& a, const R& b, const char* what, int i) {
     return false;
 }
 
+// A text from a C function that fills a buffer and returns the whole length (called twice: the length, then the bytes).
+template <class F>
+std::string BufferText(F f) {
+    const uint64_t n = f(nullptr, 0);
+    std::string s(n, '\0');
+    if (n) f(&s[0], n);
+    return s;
+}
+
+// Bytes for a difference line: printable ASCII as it is, every other byte as \xNN.
+inline std::string ShownBytes(const std::string& s) {
+    std::string o;
+    for (unsigned char c : s) {
+        if (c >= 32 && c < 127) { o += char(c); continue; }
+        char b[8];
+        std::snprintf(b, sizeof b, "\\x%02x", c);
+        o += b;
+    }
+    return o;
+}
+
+// The same bytes, else (the first 10 times) the byte where they part with the text around it.
+inline bool SameTextShown(const std::string& a, const std::string& b, const char* what, int i) {
+    if (a == b) return true;
+    static int shown = 0;
+    if (shown++ < 10) {
+        size_t k = 0;
+        while (k < a.size() && k < b.size() && a[k] == b[k]) ++k;
+        const size_t from = k > 40 ? k - 40 : 0;
+        std::printf("  %s #%d: differ at byte %zu (C++ %zu bytes, OkayScript %zu)\n    C++:        [%s]\n    OkayScript: [%s]\n",
+                    what, i, k, a.size(), b.size(), ShownBytes(a.substr(from, 90)).c_str(),
+                    ShownBytes(b.substr(from, 90)).c_str());
+    }
+    return false;
+}
+
 // Repository inputs (the ports of the engine's Core, design note 86): the repository's root folder is
 // OKAY_INTEROP_ROOT (run_interop.sh sets it), else ../../.. (the runner starts each program in okayscript/native/tests).
 inline std::string RepoRoot() {

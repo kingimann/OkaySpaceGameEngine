@@ -1,0 +1,9 @@
+kinds (names, extensions, paths, versions, defaults): 20029 compared, 0 differ
+FromPairs (fields, extra, ToPairs, Describe, Fingerprint, notes): 40000 compared, 0 differ
+  of which read back from their own ToPairs: 10000
+Migrate and AcceptOlderKeys: 30000 compared, 0 differ
+SameAs: 10000 compared, 0 differ
+  of which the same: 5574
+ParseMetaBlock (.okaymeta texts): 30000 compared, 0 differ
+  of which with the block: 3346
+identical

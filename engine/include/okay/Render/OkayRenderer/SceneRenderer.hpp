@@ -437,6 +437,7 @@ private:
     std::vector<std::uint64_t> m_prefetchRoots;   // loaded cells' roots still to upload (WorldStreamer::LoadedCellRoots)
     // The capped light list's choice (ShadowSetup.hpp ChooseLights): steady across frames
     std::vector<std::uint8_t> m_lightKept;
+    std::vector<std::uint8_t> m_fogLightKept;   // the volumetric fog's choice last frame (VolumetricFog::ChooseLights)
     std::vector<int> m_lightOrder, m_lightPlace;
     std::vector<float> m_lightImportance;
     // ClusteredLighting

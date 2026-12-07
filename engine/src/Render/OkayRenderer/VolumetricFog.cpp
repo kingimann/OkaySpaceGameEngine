@@ -7,6 +7,7 @@
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
 #include "okay/Render/OkayRenderer/ScreenEffects.hpp"   // EnsureFrameTarget
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/ShadowSetup.hpp"   // ChooseLights
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,18 @@
 
 namespace okay {
 namespace okr {
+
+std::vector<int> VolumetricFog::ChooseLights(const std::vector<LightSample>& lights, const Mat4& vp, const Vec3& eye,
+                                             std::vector<std::uint8_t>& kept, std::size_t cap) {
+    std::vector<LightSample> local;
+    std::vector<int> place;
+    for (std::size_t i = 0; i < lights.size(); ++i)
+        if (lights[i].type == 1 || lights[i].type == 2) { local.push_back(lights[i]); place.push_back((int)i); }
+    std::vector<int> order;
+    okay::ChooseLights(local, vp, eye, cap, kept, order);
+    for (int& o : order) o = place[(std::size_t)o];
+    return order;
+}
 
 bool VolumetricFog::Init(Device& dev) {
     Destroy();

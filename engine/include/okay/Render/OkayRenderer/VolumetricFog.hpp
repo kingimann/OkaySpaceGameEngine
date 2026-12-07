@@ -11,6 +11,7 @@
 #include "okay/Render/OkayRenderer/Device.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Math/Mat4.hpp"
+#include "okay/Render/Lighting.hpp"   // LightSample
 #include "okay/Math/Vec3.hpp"
 
 #include <cstdint>
@@ -58,6 +59,13 @@ struct VolumetricFogInput {
 
 class VolumetricFog {
 public:
+    /// The point and spot lights the froxel pass takes (at most `cap`, kMaxLights): ChooseLights' order among them
+    /// (ShadowSetup.hpp: brightness, reach and distance to this view; a light kept last frame counts 1.25 times, so the
+    /// choice is steady). Returns their places in `lights`, most important first; `kept` carries last frame's choice.
+    static constexpr std::size_t kMaxLights = 8;
+    static std::vector<int> ChooseLights(const std::vector<LightSample>& lights, const Mat4& vp, const Vec3& eye,
+                                         std::vector<std::uint8_t>& kept, std::size_t cap = kMaxLights);
+
     VolumetricFog() = default;
     ~VolumetricFog() { Destroy(); }
     VolumetricFog(const VolumetricFog&) = delete;

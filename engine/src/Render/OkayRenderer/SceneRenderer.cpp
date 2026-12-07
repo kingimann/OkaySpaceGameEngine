@@ -2491,14 +2491,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             vi.localRowsFromBottom = caps.originBottomLeft;
             vi.localGrid = plan.localGrid;
         }
-        for (std::size_t li = 0; li < lights.size(); ++li) {
+        // At most 8 point / spot lights: the most important to this view (VolumetricFog::ChooseLights, steady frame to frame).
+        for (const int lix : VolumetricFog::ChooseLights(lights, vp, eye, m_fogLightKept)) {
+            const std::size_t li = (std::size_t)lix;
             const LightSample& ls = lights[li];
-            if ((ls.type != 1 && ls.type != 2) || vi.lights >= 8) continue;
             const int k = vi.lights++;
             // Its shadow tiles (PlanShadows), when they are among the first 16 the fog's matrices hold (the light clusters'
             // 8 x 8 atlas can place a light's tiles past them: that light lights the fog without its shadow).
             const int tiles = ls.type == 2 ? 1 : 6;
-            if (localOn && li < 16 && localL[li * 4] > -0.5f && localL[li * 4] + (float)tiles <= 16.0f) {
+            if (localOn && li * 4 < localL.size() && localL[li * 4] > -0.5f && localL[li * 4] + (float)tiles <= 16.0f) {
                 vi.lightShadow[k * 4 + 0] = localL[li * 4];
                 vi.lightShadow[k * 4 + 1] = ls.type == 2 ? 1.0f : 6.0f;
                 vi.lightShadow[k * 4 + 2] = localL[li * 4 + 1];

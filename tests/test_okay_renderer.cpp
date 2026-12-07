@@ -21,6 +21,7 @@
 #include "okay/Texture/Mip.hpp"
 #include "okay/Texture/Texture.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -759,6 +760,43 @@ int main() {
         CHECK(okr_get_caps(soft, &caps) == 0);
         CHECK(okr_create_vertex_buffer(soft, &layout, tri, 3).id == 0xffff);   // no device: nothing made
         okr_destroy(soft);
+    }
+
+    TEST_STEP("volumetric fog: its 8 point / spot lights are ChooseLights' most important, and stay chosen as the camera moves");
+    {
+        // A sun first (the fog takes none: it has its own sun term), then 12 lamps in a row down -z, 2 m apart, the far ones
+        // first in the list; one spot light near the eye.
+        std::vector<LightSample> L;
+        LightSample sun; sun.type = 0; L.push_back(sun);
+        for (int k = 11; k >= 0; --k) {
+            LightSample p; p.type = 1; p.range = 4.0f; p.pos = Vec3{0.0f, 1.0f, -2.0f * (float)k}; L.push_back(p);
+        }
+        LightSample spot; spot.type = 2; spot.range = 6.0f; spot.pos = Vec3{0.5f, 1.0f, 0.5f}; spot.dir = Vec3{0, -1, 0}; L.push_back(spot);
+        const Vec3 eye{0.0f, 1.5f, 3.0f};
+        const Mat4 vp = Mat4::Perspective(60.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 1, -10}, Vec3{0, 1, 0});
+        std::vector<std::uint8_t> kept;
+        const std::vector<int> pick = VolumetricFog::ChooseLights(L, vp, eye, kept);
+        CHECK(pick.size() == VolumetricFog::kMaxLights);
+        bool noSun = true, spotIn = false;
+        float farthest = 0.0f;
+        for (int i : pick) {
+            noSun = noSun && L[(std::size_t)i].type != 0;
+            spotIn = spotIn || L[(std::size_t)i].type == 2;
+            farthest = std::max(farthest, -L[(std::size_t)i].pos.z);
+        }
+        CHECK(noSun && spotIn);
+        CHECK(farthest <= 2.0f * 6.0f + 0.01f);   // the nearest seven lamps and the spot; the far lamps listed first are left out
+        CHECK(L[(std::size_t)pick[0]].pos.z > -2.5f);   // the most important first: one of the nearest
+        // A small move toward the lamps: the same eight stay (last frame's choice carried in `kept`).
+        const Vec3 eye2{0.0f, 1.5f, 2.6f};
+        const Mat4 vp2 = Mat4::Perspective(60.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye2, Vec3{0, 1, -10}, Vec3{0, 1, 0});
+        std::vector<int> a = pick, b = VolumetricFog::ChooseLights(L, vp2, eye2, kept);
+        std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
+        CHECK(a == b);
+        // Fewer lamps than the cap: all of them, no sun.
+        std::vector<LightSample> few = {sun, L[1], L[2]};
+        std::vector<std::uint8_t> k2;
+        CHECK(VolumetricFog::ChooseLights(few, vp, eye, k2).size() == 2);
     }
 
     TEST_STEP("glTF import: roughness as it is, F0 4 % for non-metals; saved and loaded; older materials keep -1");

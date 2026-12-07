@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1914 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1925 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -123,18 +123,29 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Inventory.add_some` | `Fn.Okay.Inventory.add_some` |
 | `Okay.Inventory.build_at` | `Fn.Okay.Inventory.build_at` |
 | `Okay.Inventory.can_craft` | `Fn.Okay.Inventory.can_craft` |
+| `Okay.Inventory.capacity` | `Fn.Okay.Inventory.capacity` |
 | `Okay.Inventory.choose_build_piece` | `Fn.Okay.Inventory.choose_build_piece` |
 | `Okay.Inventory.count` | `Fn.Okay.Inventory.count` |
 | `Okay.Inventory.craft` | `Fn.Okay.Inventory.craft` |
+| `Okay.Inventory.drop` | `Fn.Okay.Inventory.drop` |
 | `Okay.Inventory.empty_out` | `Fn.Okay.Inventory.empty_out` |
+| `Okay.Inventory.equip` | `Fn.Okay.Inventory.equip` |
+| `Okay.Inventory.equipped` | `Fn.Okay.Inventory.equipped` |
+| `Okay.Inventory.give` | `Fn.Okay.Inventory.give` |
 | `Okay.Inventory.grid_add` | `Fn.Okay.Inventory.grid_add` |
 | `Okay.Inventory.grid_fits` | `Fn.Okay.Inventory.grid_fits` |
 | `Okay.Inventory.grid_weight` | `Fn.Okay.Inventory.grid_weight` |
+| `Okay.Inventory.has` | `Fn.Okay.Inventory.has` |
 | `Okay.Inventory.is_building` | `Fn.Okay.Inventory.is_building` |
 | `Okay.Inventory.is_full` | `Fn.Okay.Inventory.is_full` |
+| `Okay.Inventory.move_stack` | `Fn.Okay.Inventory.move_stack` |
+| `Okay.Inventory.select_slot` | `Fn.Okay.Inventory.select_slot` |
 | `Okay.Inventory.selected_item` | `Fn.Okay.Inventory.selected_item` |
 | `Okay.Inventory.set_building` | `Fn.Okay.Inventory.set_building` |
+| `Okay.Inventory.set_slot` | `Fn.Okay.Inventory.set_slot` |
+| `Okay.Inventory.slot` | `Fn.Okay.Inventory.slot` |
 | `Okay.Inventory.take` | `Fn.Okay.Inventory.take` |
+| `Okay.Inventory.unequip` | `Fn.Okay.Inventory.unequip` |
 | `Okay.Logic.fire_output` | `Fn.Okay.Logic.fire_output` |
 | `Okay.Logic.load_actions` | `Fn.Okay.Logic.load_actions` |
 | `Okay.Logic.press` | `Fn.Okay.Logic.press` |

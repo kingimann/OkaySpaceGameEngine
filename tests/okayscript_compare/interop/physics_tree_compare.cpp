@@ -2,12 +2,13 @@
 // DynamicTree.hpp, okay::phys::DynamicTree) against its OkayScript port (okayscript/engine/physics/dynamic_tree.okay,
 // through dynamic_tree_c.okay, compiled with `okayscript build --emit obj` and linked here). Both sides get the same
 // random sequences of calls on 300 trees (margins 0 to 1, displacement scales 0 to 3): adds of boxes (scattered,
-// clustered, flat, zero-sized, huge), removes (of live leaves, and of ids that are free, inner nodes, -1 or past the
-// end, which the C++ ignores), and moves (small ones that stay in the fat box, big ones that re-insert, in every
-// direction). After every call the answer, the leaf and node counts, the root and the height must be the same; every 8
-// calls also the area ratio's bits, Validate, every live leaf's fat box bits and user value, and the leaves a box query
-// and a ray cast visit, in order, with the same clip distances (the callbacks keep, shorten or stop the search). With
-// OKAY_INTEROP_TIMING=1 it also times both sides. Our own code.
+// clustered, flat, zero-sized, huge, copies of a leaf's box and boxes inside one, so costs and gains tie), removes (of
+// live leaves, and of ids that are free, inner nodes, -1 or past the end, which the C++ ignores), and moves (small ones
+// that stay in the fat box, big ones that re-insert, in every direction). After every call the answer, the leaf and
+// node counts, the root and the height must be the same; every 8 calls also the area ratio's bits, Validate, every live
+// leaf's fat box bits and user value, and the leaves a box query and a ray cast visit, in order, with the same clip
+// distances (the callbacks keep, shorten or stop the search). With OKAY_INTEROP_TIMING=1 it also times both sides. Our
+// own code.
 #include "c_abi.hpp"
 
 #include "../../../engine/src/Physics/Core/DynamicTree.cpp"
@@ -108,7 +109,11 @@ int CompareTrees() {
         for (int s = 0; s < ops; ++s, ++steps) {
             const uint32_t pick = r.Below(10);
             if (live.empty() || pick < 4) {
-                const Aabb b = RandBox(r, cluster);
+                Aabb b = RandBox(r, cluster);
+                if (!live.empty() && r.Below(4) == 0) {   // a copy of a leaf's box, or one inside it: equal costs and gains
+                    b = tight[(size_t)live[r.Below(uint32_t(live.size()))]];
+                    if (r.Below(2)) { const V3 in = (b.hi - b.lo) * RandIn(r, 0.0f, 0.4f); b.lo += in; b.hi -= in; }
+                }
                 const uint64_t user = r.Next();
                 const int pc = c.Create(b, user);
                 const int po = okay_phys_tree_add(o, b, user);

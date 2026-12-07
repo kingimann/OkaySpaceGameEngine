@@ -24,6 +24,7 @@ struct PostPasses::Set {
     RenderTargetHandle hRaw, hHist[4][2];
     int hCur[4] = {0, 0, 0, 0};
     bool hValid[4] = {false, false, false, false};
+    float hStrength[4] = {1, 1, 1, 1}, hPower[4] = {1, 1, 1, 1};   // what the resolve last used (lit applies them too)
     std::uint64_t lastUse = 0;
 };
 
@@ -163,6 +164,17 @@ void PostPasses::PassOn(std::uint16_t& view, RenderTargetHandle dst, int w, int 
     ++m_lastPasses;
 }
 
+TextureHandle PostPasses::HorizonAo(int w, int h, bool hdr, int slot, float& strength, float& power) const {
+    if (slot < 0 || slot >= 4) return {};
+    for (const auto& s : m_sets) {
+        if (s->w != w || s->h != h || s->hdr != hdr || !s->hValid[slot]) continue;
+        strength = s->hStrength[slot];
+        power = s->hPower[slot];
+        return Color(s->hHist[slot][s->hCur[slot]]);
+    }
+    return {};
+}
+
 void PostPasses::ResetAoHistory(int slot) {
     if (slot < 0 || slot >= 4) return;
     for (auto& s : m_sets) s->hValid[slot] = false;
@@ -200,10 +212,14 @@ bool PostPasses::RecordHorizonAo(std::uint16_t& view, const PostTargets& t, Set&
     m_gtao[1].Texture("ao", Color(s.hRaw), nearest);
     m_gtao[1].Texture("hist", Color(s.hHist[t.slot][prev]), linear);
     PassOn(view, s.hHist[t.slot][cur], t.w, t.h, m_gtao[1], RenderState::Blend::None);
-    bindIn(m_gtao[2]);
-    m_gtao[2].Texture("ao", Color(s.hHist[t.slot][cur]), nearest);
-    PassOn(view, t.frame, t.w, t.h, m_gtao[2], RenderState::Blend::Multiply);
+    if (m_aoToFrame) {   // else lit.okayshader applied last frame's to the ambient light only (SetAoToFrame)
+        bindIn(m_gtao[2]);
+        m_gtao[2].Texture("ao", Color(s.hHist[t.slot][cur]), nearest);
+        PassOn(view, t.frame, t.w, t.h, m_gtao[2], RenderState::Blend::Multiply);
+    }
     s.hValid[t.slot] = true;
+    s.hStrength[t.slot] = strength;
+    s.hPower[t.slot] = power;
     return true;
 }
 

@@ -84,7 +84,9 @@ public:
     /// `vp` / `eye` the frame's camera (OpenGL clip space, without the jitter); `startOffset` 0..1 moves the first step.
     RenderTargetHandle ApplySsr(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, const Mat4& vp,
                                 const Vec3& eye, const SsrSettings& s, float startOffset, const float skyTop[3],
-                                const float skyHorizon[3], const float skyBottom[3], bool litSkyReflection);
+                                const float skyHorizon[3], const float skyBottom[3], bool litSkyReflection,
+                                TextureHandle envCube = TextureHandle{}, bool envOn = false, bool frameLinear = false,
+                                float envTopLevel = 5.0f);
     /// Views one renderer draws in turn (the editor's Scene and Game views share it) each keep their own history: `slot`
     /// 0 .. kViews - 1 (SceneRenderer picks it by the camera).
     static constexpr int kViews = 4;

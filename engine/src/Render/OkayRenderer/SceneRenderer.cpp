@@ -4,6 +4,7 @@
 // (GLRenderer.cpp RenderFrame): visibility first, then the sun's cascades (ShadowSetup.hpp), then the colour pass.
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Render/OkayRenderer/Pbr.hpp"
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
 #include "okay/Render/OkayRenderer/ShaderCache.hpp"
@@ -245,10 +246,9 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     list.push_back({"lit", "", clusteredSkinned, "lit (SKINNED, CLUSTERED)", ""});
     list.push_back({"lit", "", clusteredInstanced, "lit (INSTANCED, CLUSTERED)", ""});
     list.push_back({"cluster", "", none, "cluster", ""});   // compute
-    list.push_back({"sky", "", {{"OCTA", 1.0f}}, "sky (OCTA)", ""});
-    list.push_back({"envlight", "", none, "envlight", ""});
-    for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "ssr", "ssrblur", "volfog_atlas", "volfog_apply"})
+    for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "ssr", "ssrblur", "volfog_atlas", "volfog_apply", "envlight"})
         list.push_back({n, "", none, n, ""});
+    list.push_back({"sky", "", {{"CUBE", 1.0f}}, "sky (CUBE)", ""});
     for (const char* n : {"lineardepth", "contactshadow"}) {
         list.push_back({n, "", none, n, ""});
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
@@ -536,6 +536,7 @@ void SceneRenderer::BuildPasses() {
     pass(m_particlesTried, m_particlesOk, "particle pass", m_particles.Init(m_dev), m_particles.Error());
     pass(m_depthTried, m_depthOk, "linear depth pass", m_depthProg.Build(m_dev, "lineardepth"), m_depthProg.Error());
     pass(m_contactTried, m_contactOk, "contact shadows", m_contactProg.Build(m_dev, "contactshadow"), m_contactProg.Error());
+    m_env.MakeBlackCube(m_dev);   // bound to every cube sampler that has nothing (also when the rest cannot be made)
     pass(m_envTried, m_envOk, "environment light", quad && m_skyOk && m_env.Init(m_dev), m_env.Error());
     // The screen effects are made again on their next use (they are off unless asked for).
     m_screenFx.Destroy();
@@ -564,7 +565,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "envlight", "motion", "taa", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "cluster"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "envlight", "cluster"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -901,22 +902,27 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
 // The view slot of this frame's camera: the slot of the same size whose last view-projection is close to this one (a
 // camera moves a little between its frames; the editor's Scene and Game cameras differ a lot), else the least recently
 // used slot, started afresh (its TAA history and matrices forgotten).
-int SceneRenderer::PickViewSlot(const Mat4& vp, int w, int h) {
+int SceneRenderer::FindViewSlot(const Mat4& vp, int w, int h) const {
     int best = -1;
     float bestD = 1e30f;
     for (int i = 0; i < ScreenEffects::kViews; ++i) {
         const ViewState& v = m_views[i];
         if (!v.lastFrame || v.w != w || v.h != h) continue;
         float d = 0.0f;
-        bool near = true;
+        bool close = true;
         for (int k = 0; k < 16; ++k) {
             const float diff = std::fabs(v.vp.m[k] - vp.m[k]);
-            if (diff > 0.25f * (1.0f + std::fabs(vp.m[k]))) near = false;
+            if (diff > 0.25f * (1.0f + std::fabs(vp.m[k]))) close = false;
             d += diff;
         }
-        if (near && d < bestD) { bestD = d; best = i; }
+        if (close && d < bestD) { bestD = d; best = i; }
     }
-    if (best >= 0) return best;
+    return best;
+}
+
+int SceneRenderer::PickViewSlot(const Mat4& vp, int w, int h) {
+    const int found = FindViewSlot(vp, w, h);
+    if (found >= 0) return found;
     int old = 0;
     for (int i = 1; i < ScreenEffects::kViews; ++i) if (m_views[i].lastFrame < m_views[old].lastFrame) old = i;
     m_views[old] = ViewState{};
@@ -1036,14 +1042,22 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
         prog.Uniform("u_mModel", it.model.m);
         prog.Uniform("u_mPrevFromCur", prevFromCur.m);
         prog.Uniform4("u_mEye", eye.x, eye.y, eye.z, 0.0f);
-        // Mode 2: lit's sky-reflection weight (its reflK = max(reflectivity, metalness), none when unlit or a custom
-        // surface), the fade by the roughness its gloss implies, the metalness and the colour that tints a metal's f0.
+        // Mode 1's roughness and mode 2's reflected share, by lit's rules (Pbr.hpp): the material's roughness, else from the
+        // shininess; the non-metal F0 from specular and reflectivity; none when unlit or a custom surface.
         const bool unlit = mr->unlit || mr->shader == MeshRenderer::Shader::Unlit || mr->shader == MeshRenderer::Shader::Custom;
-        const float rough = std::min(std::max(1.0f - (mr->shininess - 4.0f) / 124.0f, 0.0f), 1.0f);
+        const float rough = mr->roughness >= 0.0f ? std::max(pbr::kMinRoughness, std::min(mr->roughness, 1.0f))
+                                                  : pbr::RoughnessFromShininess(mr->shininess);
         const float metal = std::min(std::max(mr->metallic, 0.0f), 1.0f);
-        const float reflK = unlit ? 0.0f : std::min(std::max(std::max(mr->reflectivity, metal), 0.0f), 1.0f);
+        const float f0d = unlit ? 0.0f : pbr::DielectricF0(mr->specular, mr->reflectivity);
         // The fade: a rough surface's reflection is blurred by SSR (ssr.okayshader), so only the roughest fade out.
-        prog.Uniform4("u_mMat", reflK, 1.0f - 0.7f * rough * rough, metal, rough);
+        prog.Uniform4("u_mMat", f0d, 1.0f - 0.7f * rough * rough, unlit ? 0.0f : metal, rough);
+        if (mode == 2) {
+            float lt[4], lm[4], lp[4];
+            m_lightData.Rects(lt, lm, lp);
+            prog.Uniform("u_ldTable", lt);
+            SamplerDesc ls; ls.clamp = true; ls.linear = true;
+            prog.Texture("lightData", m_lightData.Texture().Valid() ? m_lightData.Texture() : m_white, ls);
+        }
         auto lin = [&](float c) { return m_tHdr ? std::pow(std::max(c, 0.0f), 2.2f) : c; };
         prog.Uniform4("u_mBase", lin(mr->color.r), lin(mr->color.g), lin(mr->color.b), 1.0f);
         RenderState st;
@@ -1619,8 +1633,21 @@ bool SceneRenderer::RenderTo(const Scene& scene, const Mat4& vp, const Vec3& eye
 
 bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
                          const GameObject* ignore, int samples, RenderTargetHandle& picture) {
+    // Reflection probes first: a probe that changed is drawn again in frames of its own (this function, once per face),
+    // before anything of this frame is submitted.
+    // The data picture too (split-sum table, light masks, light probes; GPU light probes drawn when the scene changed): its
+    // captures are Draws as well, so all of them run before this frame makes its own targets.
+    if (!m_bakingProbe && m_prog.Valid()) {
+        UpdateReflectionProbes(scene);
+        m_probesOn = UpdateLightData(scene);
+    }
     m_error.clear();
     m_stats = Stats{};
+    if (!m_bakingProbe) {
+        m_stats.reflectionProbes = (std::uint32_t)m_frameProbes.size();
+        m_stats.reflectionProbeBakes = m_probeBakesThisFrame;
+        m_stats.lightProbeBakes = m_lightProbeBakesThisFrame;
+    }
     ++m_frame;
     m_frameUploadBytes = 0;
     ReloadChanged();   // OKAY_SHADER_DIR: an edited program (lit, shadow, their variants, a pass) is built again
@@ -1629,12 +1656,14 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const auto& rs = scene.renderSettings;
     if (samples < 1) samples = 1;
     // The anti-aliasing mode (ScreenEffects.hpp): TAA, edge smoothing and off draw one sample; MSAA at least four.
-    const AntiAliasing aa = m_screenSettings.antiAliasing;
+    // A probe's capture (m_bakingProbe) draws plain pictures: no anti-aliasing, SSR, AO, volumetric fog or glow, and it
+    // touches no view's history.
+    const AntiAliasing aa = m_bakingProbe ? AntiAliasing::Off : m_screenSettings.antiAliasing;
     if (aa == AntiAliasing::Temporal || aa == AntiAliasing::EdgeSmoothing || aa == AntiAliasing::Off) samples = 1;
     else if (aa == AntiAliasing::Msaa && samples < 4) samples = 4;
     if (samples > caps.maxSamples) samples = caps.maxSamples;
-    const bool taaOn = aa == AntiAliasing::Temporal, ssrOn = m_screenSettings.ssr.on;
-    if (!taaOn) m_screenFx.ResetHistory();
+    const bool taaOn = aa == AntiAliasing::Temporal, ssrOn = !m_bakingProbe && m_screenSettings.ssr.on;
+    if (!taaOn && !m_bakingProbe) m_screenFx.ResetHistory();
 
     // The frame passes, made on first use. One that cannot be built is reported once and left out from then on (the frame
     // is complete without it), as the old renderers do with their RHI passes.
@@ -1656,8 +1685,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // the filmic tone curve is on; with everything off the frame takes the plain RGBA8 path (the OpenGL renderer's rule).
     // Volumetric fog wanted (built below): with the filmic curve it needs the frame in linear light (the HDR chain), so
     // the fog is added before the tone curve, as lit adds its analytic fog.
-    const bool volWanted = m_screenSettings.fog.on && FogActive(rs) && m_dev.GetComputeCaps().compute;
-    const bool chain = (PostActive(rs) || aa == AntiAliasing::EdgeSmoothing || (volWanted && rs.tonemap)) &&
+    const bool volWanted = !m_bakingProbe && m_screenSettings.fog.on && FogActive(rs) && m_dev.GetComputeCaps().compute;
+    const bool chain = !m_bakingProbe &&   // a probe's pictures: the lit colours, no post effects
+        (PostActive(rs) || aa == AntiAliasing::EdgeSmoothing || (volWanted && rs.tonemap)) &&
         ensure(m_postTried, m_postOk, "post chain", [&](std::string& why) { const bool k = m_post.Init(m_dev); if (!k) why = m_post.Error(); return k; });
     const bool hdr = chain && rs.tonemap;
     // Volumetric fog (VolumetricFog.hpp) where the scene has fog and the device has compute: it replaces lit's analytic fog
@@ -1694,6 +1724,38 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (it.mr && it.mesh && it.mr->shader == MeshRenderer::Shader::Custom)
             CustomFor(it.mr->customShader, it.go && GpuSkin(it.go, *it.mesh, it.batched) != nullptr);
 
+    // ---- image-based light and light probes ----------------------------------------------------------------------------
+    // The ambient colours (also the environment of a scene without a sky), then the environment atlas, baked again only when
+    // the sky changed: in a device frame of its own, so before anything of this frame is submitted.
+    Vec3 amb = SceneLights::AmbientColor();
+    if (amb.x + amb.y + amb.z < 1e-4f) amb = Vec3{0.35f, 0.36f, 0.40f};
+    Vec3 ambSky, ambGround;
+    SceneAmbientColors(rs, amb, ambSky, ambGround);
+    const std::uint32_t bakesBefore = m_env.Bakes();
+    const bool envOn = m_envOk && m_skyOk && m_env.Update(scene, ambSky, ambGround, m_sky, m_quad);
+    m_stats.environment = envOn;
+    m_stats.environmentBaked = m_env.Bakes() != bakesBefore;
+    // The data picture (split-sum table, light masks, light probes; GPU probes drawn when the scene changed). A capture
+    // keeps the frame's own: a light probe's capture reads no probes (one bounce, as the CPU bake).
+    const bool probesOn = m_probesOn && !m_bakingLightProbe;   // UpdateLightData ran at the top of this function
+    m_stats.probes = probesOn;
+    // Screen ambient occlusion in lit (on the ambient light only): last frame's horizon-based AO of this camera's view slot,
+    // when this frame computes it again; the post passes then do not multiply it onto the frame.
+    TextureHandle litAoTex;
+    float litAoU[4] = {0, 0, 0, 0};
+    Mat4 litAoPrevVp;
+    {
+        const bool aoWantedNow = chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled();
+        const int slot = (!m_bakingProbe && aoWantedNow && m_screenSettings.aoHorizon) ? FindViewSlot(vp, w, h) : -1;
+        float strength = 1.0f, power = 1.0f;
+        if (slot >= 0) litAoTex = m_post.HorizonAo(w, h, hdr, slot, strength, power);
+        if (litAoTex.Valid()) {
+            litAoU[0] = 1.0f; litAoU[1] = strength; litAoU[2] = power; litAoU[3] = caps.originBottomLeft ? 0.0f : 1.0f;
+            litAoPrevVp = m_views[slot].vp;
+        }
+        m_post.SetAoToFrame(!litAoTex.Valid());
+        m_stats.aoInLit = litAoTex.Valid();
+    }
     // Texture streaming: every picture a visible object uses, with the object's box and how often the picture repeats
     // across it; the planner picks each picture's base level (TextureStreamer, before any picture is bound this frame).
     m_streamer->BeginFrame(vp, eye, h);
@@ -1708,22 +1770,6 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         for (const std::string& n : mr->slotTextures) if (!n.empty()) m_streamer->Use(n, it.box, uv);
     }
     m_streamer->Plan();
-
-    // ---- image-based light and light probes ----------------------------------------------------------------------------
-    // The ambient colours (also the environment of a scene without a sky), then the environment atlas, baked again only when
-    // the sky changed: in a device frame of its own, so before anything of this frame is submitted.
-    Vec3 amb = SceneLights::AmbientColor();
-    if (amb.x + amb.y + amb.z < 1e-4f) amb = Vec3{0.35f, 0.36f, 0.40f};
-    Vec3 ambSky, ambGround;
-    SceneAmbientColors(rs, amb, ambSky, ambGround);
-    const std::uint32_t bakesBefore = m_env.Bakes();
-    const bool envOn = m_envOk && m_skyOk && m_env.Update(scene, ambSky, ambGround, m_sky, m_quad);
-    m_stats.environment = envOn;
-    m_envFrame = envOn;
-    m_litLinear = rs.tonemap;
-    m_stats.environmentBaked = m_env.Bakes() != bakesBefore;
-    const bool probesOn = m_probes.Update(m_dev, (rs.probes.enabled && rs.probes.Baked()) ? &rs.probes : nullptr);
-    m_stats.probes = probesOn;
 
     // ---- the lights: the gathered list, or the global sun when the scene has none (as the GL renderer does) ----------
     std::vector<LightSample> lights = SceneLights::List();
@@ -1824,17 +1870,20 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const EnvSkyData& sky = EnvSky();
     // The lit program's frame-wide uniforms (lit.okayshader lists them).
     const float eyeU[4] = {eye.x, eye.y, eye.z, 0.0f};
-    const float frameU[4] = {rs.tonemap ? 1.0f : 0.0f, hdr ? 1.0f : 0.0f, sky.enabled ? 1.0f : 0.0f, 0.0f};
+    const float frameU[4] = {rs.tonemap && !m_bakingLightProbe ? 1.0f : 0.0f, hdr ? 1.0f : 0.0f, sky.enabled ? 1.0f : 0.0f, 0.0f};
     const float ambSkyU[4] = {ambSky.x, ambSky.y, ambSky.z, 0}, ambGroundU[4] = {ambGround.x, ambGround.y, ambGround.z, 0};
     // The environment atlas (lit.okayshader u_env*): on, its last level, the Sky ambient mode's tint for the irradiance.
     const bool skyAmbient = rs.ambientMode == Scene::RenderSettings::AmbientSky;
-    const float envU[4] = {envOn ? 1.0f : 0.0f, (float)(EnvironmentLight::kLevels - 1), (envOn && skyAmbient) ? std::max(rs.ambientSkyTint, 0.0f) : 0.0f, 0.0f};
-    float envRects[EnvironmentLight::kTiles * 4], envAtlasU[4];
-    m_env.TileRects(envRects, envAtlasU);
-    const TextureHandle envTex = envOn ? m_env.Atlas() : m_white;
-    float probeOrigin[4], probeDims[4], probeTex[4];
-    m_probes.Uniforms(probeOrigin, probeDims, probeTex);
-    const TextureHandle probeTexH = probesOn ? m_probes.Texture() : m_white;
+    const float envU[4] = {envOn ? 1.0f : 0.0f, (float)(CubePrefilter::kSpecLevels - 1),
+                           (envOn && skyAmbient) ? std::max(rs.ambientSkyTint, 0.0f) : 0.0f, (float)EnvironmentLight::kIrradianceLevel};
+    const TextureHandle envTex = envOn ? m_env.Cube() : m_env.BlackCube();
+    float ldTable[4], ldMasks[4], ldProbes[4];
+    m_lightData.Rects(ldTable, ldMasks, ldProbes);
+    const LightProbeGrid& pg = rs.probes;
+    const float pgSpacing = pg.spacing > 1e-4f ? pg.spacing : 1.0f;
+    const float probeOrigin[4] = {pg.origin.x, pg.origin.y, pg.origin.z, 1.0f / pgSpacing};
+    const float probeDims[4] = {(float)pg.nx, (float)pg.ny, (float)pg.nz, probesOn ? 1.0f : 0.0f};
+    const TextureHandle lightDataTex = m_lightData.Texture().Valid() ? m_lightData.Texture() : m_white;
     const float skyTop[4] = {sky.top.x, sky.top.y, sky.top.z, 0}, skyHor[4] = {sky.horizon.x, sky.horizon.y, sky.horizon.z, 0},
                 skyBot[4] = {sky.bottom.x, sky.bottom.y, sky.bottom.z, 0};
     const Vec3 fc = EffectiveFogColor(rs);
@@ -1872,7 +1921,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         lup[i * 4 + 0] = ls.up.x; lup[i * 4 + 1] = ls.up.y; lup[i * 4 + 2] = ls.up.z;
     }
     const float masksU[4] = {(float)kMaskRows, 0.0f, 0.0f, 0.0f};
-    const TextureHandle masksTex = anyMask ? MaskAtlas() : m_white;
+    (void)anyMask;   // the masks are in the data picture (LightDataTarget), copied when the store changes
     const int shadowSun = plan.sunLight >= 0 ? plan.sunLight : sunIndex;
     const LightSample* sun = (shadowSun >= 0 && shadowSun < (int)lights.size()) ? &lights[shadowSun] : nullptr;
     const Vec3 toSun = sun ? (sun->dir.Normalized() * -1.0f) : Vec3{0, 1, 0};
@@ -1974,11 +2023,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_lightMasks", masksU);
         Uniform("u_sunSoft", sunSoftU);
         Uniform("u_env", envU);
-        Uniform("u_envRect", envRects, EnvironmentLight::kTiles);
-        Uniform("u_envAtlas", envAtlasU);
         Uniform("u_probeOrigin", probeOrigin);
         Uniform("u_probeDims", probeDims);
-        Uniform("u_probeTex", probeTex);
+        Uniform("u_ldTable", ldTable);
+        Uniform("u_ldMasks", ldMasks);
+        Uniform("u_ldProbes", ldProbes);
+        Uniform("u_aoInfo", litAoU);
+        Uniform("u_aoPrevVP", litAoPrevVp.m);
     };
 
     // One item's material: the lit program's properties (uniform okp_<name>) and its pictures. Two items whose
@@ -1988,12 +2039,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         "okp_reflectivity", "okp_normalStrength", "okp_aoStrength", "okp_tiling", "okp_texOffset", "okp_unlit",
         "okp_receiveShadows", "okp_useAlbedoMap", "okp_useNormalMap", "okp_useMrMap", "okp_useEmissiveMap", "okp_useAoMap",
         "okp_useGlossMap", "okp_rimGlowColor", "okp_rimGlowStrength", "okp_shadingMode", "okp_toonBands",
-        "okp_gradientTop", "okp_gradientBottom"};
+        "okp_gradientTop", "okp_gradientBottom", "okp_roughness"};
     constexpr int kPropCount = (int)(sizeof kProps / sizeof kProps[0]);
     struct Material {
         float v[kPropCount][4];
         std::uint16_t tex[6];   // albedo, normal, gloss, ao, metal-roughness, emission (0xffff: none)
         std::uint8_t pixel;
+        const ProbeCube* probe[2];   // the reflection probes whose boxes hold the item (null: none), the smaller first
     };
     auto material = [&](const visibility::Item& it, bool custBad, Material& m) {
         std::memset(&m, 0, sizeof m);
@@ -2032,12 +2084,32 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         set(22, (float)mr->toonBands);
         set(23, mr->gradientTop.r, mr->gradientTop.g, mr->gradientTop.b);
         set(24, mr->gradientBottom.r, mr->gradientBottom.g, mr->gradientBottom.b);
+        set(25, mr->roughness < 0.0f ? -1.0f : std::min(mr->roughness, 1.0f));   // -1: from the shininess (older materials)
         const TextureHandle t6[6] = {tex, nTex, gTex, aoTex, mrTex, eTex};
         for (int k = 0; k < 6; ++k) m.tex[k] = t6[k].id;
         m.pixel = mr->texFilter == MeshRenderer::TexFilter::Pixel ? 1 : 0;
+        // The reflection probes around the item's centre (its object's position).
+        if (!m_frameProbes.empty() && it.go && !m_bakingLightProbe) ProbesAt(it.go->transform->Position(), m.probe);
     };
     auto setMaterial = [&](const Material& m) {
         for (int k = 0; k < kPropCount; ++k) Uniform(kProps[k], m.v[k]);
+        // The item's reflection probes (lit.okayshader u_refl*): boxes, blend, intensity, capture point, box projection.
+        float rInfo[4] = {0, 0, 0, 0}, rMin[8] = {0}, rMax[8] = {0}, rPos[8] = {0};
+        for (int k = 0; k < 2; ++k) {
+            const ProbeCube* pc = m.probe[k];
+            if (!pc) break;
+            rInfo[0] = (float)(k + 1);
+            rMin[k * 4 + 0] = pc->centre.x - pc->half.x; rMin[k * 4 + 1] = pc->centre.y - pc->half.y; rMin[k * 4 + 2] = pc->centre.z - pc->half.z;
+            rMin[k * 4 + 3] = pc->blend;
+            rMax[k * 4 + 0] = pc->centre.x + pc->half.x; rMax[k * 4 + 1] = pc->centre.y + pc->half.y; rMax[k * 4 + 2] = pc->centre.z + pc->half.z;
+            rMax[k * 4 + 3] = pc->intensity;
+            rPos[k * 4 + 0] = pc->centre.x; rPos[k * 4 + 1] = pc->centre.y; rPos[k * 4 + 2] = pc->centre.z;
+            rPos[k * 4 + 3] = pc->boxProjection ? 1.0f : 0.0f;
+        }
+        Uniform("u_reflInfo", rInfo);
+        Uniform("u_reflMin", rMin, 2);
+        Uniform("u_reflMax", rMax, 2);
+        Uniform("u_reflPos", rPos, 2);
     };
     // The material's pictures and the frame's shadow atlases and masks (bgfx forgets texture bindings after each submit).
     auto bindPictures = [&](const Material& m, TextureHandle albedo) {
@@ -2058,12 +2130,19 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         depthCompare.clamp = true; depthCompare.linear = true; depthCompare.compareLessEqual = true;
         Bind("s_shadowMap", shadowTex, depthCompare);   // without the atlas: the stand-in (never read: u_shadow says off)
         Bind("s_localShadowMap", localTex, depthCompare);
-        SamplerDesc maskSmp; maskSmp.clamp = true;
-        Bind("s_lightMasks", masksTex, maskSmp);
         SamplerDesc envSmp; envSmp.clamp = true; envSmp.linear = true;   // the atlas and the probes: bilinear, no mips
         Bind("s_envMap", envTex, envSmp);
-        Bind("s_probeGrid", probeTexH, envSmp);
+        Bind("s_lightData", lightDataTex, envSmp);
+        SamplerDesc aoSmp; aoSmp.clamp = true; aoSmp.linear = true;
+        Bind("s_screenAo", litAoTex.Valid() ? litAoTex : m_white, aoSmp);
+        Bind("s_reflProbe0", m.probe[0] ? m.probe[0]->cube : m_env.BlackCube(), envSmp);
+        Bind("s_reflProbe1", m.probe[1] ? m.probe[1]->cube : m_env.BlackCube(), envSmp);
         if (m_stats.clustered) BindClusters(m_bindStage ? *m_bindStage : m_stage);   // lit CLUSTERED's two buffers
+    };
+    auto enclosesEye = [&](const visibility::Item& it) {
+        if (!m_bakingProbe || it.batched || it.box.extents.x < 0.0f) return false;
+        const Vec3 d = eye - it.box.center;
+        return std::fabs(d.x) <= it.box.extents.x && std::fabs(d.y) <= it.box.extents.y && std::fabs(d.z) <= it.box.extents.z;
     };
     // Whether an item may share an instanced draw: a static mesh (not deformed, not skinned), opaque, the Standard
     // material without per-slot pictures, and no ground contact shadow drawn after it.
@@ -2072,6 +2151,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const MeshRenderer* mr = it.mr;
         if (mr->shader == MeshRenderer::Shader::Custom || mr->color.a < 0.999f) return false;
         if (it.mesh->vertices.empty() || it.mesh->triangles.size() < 3) return false;
+        if (enclosesEye(it)) return false;
         if (it.go->GetComponent<Character>() != nullptr || it.go->GetComponent<SkinnedMesh>() != nullptr) return false;
         const MeshEntry* e = MeshFor(*it.mesh, false);
         if (!e) return false;
@@ -2081,11 +2161,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     };
 
     // Occlusion culling (stage 5, piece 3): needs the linear depth program.
-    const bool occOn = OcclusionCulling() && caps.backend != Backend::Noop && vis.items.size() >= OcclusionMinItems() &&
+    const bool occOn = !m_bakingProbe && OcclusionCulling() && caps.backend != Backend::Noop && vis.items.size() >= OcclusionMinItems() &&
                        linearDepthReady();   // Noop draws no pixels
     const std::vector<visibility::Item>& items = occOn ? OcclusionCull(vis.items, vp, eye) : vis.items;
     Material matA, matB;
     m_drawn.assign(items.size(), 0);
+    // A reflection probe's pictures leave out every object whose box holds the probe (a mirror ball the probe sits in would
+    // otherwise fill all six pictures: this renderer draws both faces of every triangle).
+    if (m_bakingProbe)
+        for (std::size_t i = 0; i < items.size(); ++i) if (enclosesEye(items[i])) m_drawn[i] = 1;
     bool instanceSpace = true;   // false once the frame's transient instance space ran out
     for (std::size_t i = 0; i < items.size();) {
         // A run of consecutive items with one material (the draw order groups equal materials), each a static mesh: its
@@ -2274,7 +2358,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // ---- screen effects before the chain: the motion (and surface) pass, screen-space reflections ----------------------
     std::uint16_t postView = kPostView;
     // Ambient occlusion by horizons (PostPasses, gtao.okayshader) needs the motion pass's distances and normals.
-    const bool aoWanted = chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled();
+    const bool aoWanted = !m_bakingProbe && (chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled());
     const bool aoHorizon = aoWanted && m_screenSettings.aoHorizon;
     const bool needSurface = ssrOn || aoHorizon;
     const bool screenFx = (taaOn || ssrOn || aoHorizon) &&
@@ -2306,18 +2390,19 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         }
         if (ssrOn) {
             DrawMotion(postView++, 2, cvp, vp, eye, w, h);
-            // lit's sky gradient (EnvSky), its environment when the atlas could not be made, in lit's light: linear when
-            // lit works linearly (the filmic output), else as lit adds it.
+            // lit's sky gradient (EnvSky) in the frame's light: linear when the frame is (the HDR chain), else as lit adds it.
             auto col = [&](const Vec3& c, float* out) {
                 const float v[3] = {c.x, c.y, c.z};
-                for (int i = 0; i < 3; ++i) out[i] = m_litLinear ? std::pow(std::max(v[i], 0.0f), 2.2f) : v[i];
+                for (int i = 0; i < 3; ++i) out[i] = hdr ? std::pow(std::max(v[i], 0.0f), 2.2f) : v[i];
             };
             float top[3], hor[3], bot[3];
             col(sky.top, top); col(sky.horizon, hor); col(sky.bottom, bot);
             const float start = taaOn ? Halton((std::uint32_t)(m_frame % 8u) + 1u, 5) : 0.5f;
             const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
-                                                             m_screenSettings.ssr, start, top, hor, bot, sky.enabled);
+                                                             m_screenSettings.ssr, start, top, hor, bot, true,
+                                                             envOn ? m_env.Cube() : m_env.BlackCube(), envOn, hdr,
+                                                             (float)(CubePrefilter::kSpecLevels - 1));
             if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 1 + (std::uint32_t)m_screenFx.LastPasses(); }
             else Log::Error("[OkayRenderer] screen-space reflections: ", m_screenFx.Error());
         }
@@ -2405,7 +2490,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         // Without the chain: ambient occlusion, then the glow, from the process-wide switches (View > Lighting), as the
         // old renderers. Any failure skips the effect (the frame is complete without it).
         std::uint16_t view = postView;
-        const bool wantAo = SSAOEnabled(), wantBloom = BloomEnabled();
+        const bool wantAo = !m_bakingProbe && SSAOEnabled(), wantBloom = !m_bakingProbe && BloomEnabled();
         if ((wantAo || wantBloom) &&
             ensure(m_postTried, m_postOk, "post chain", [&](std::string& why) { const bool k = m_post.Init(m_dev); if (!k) why = m_post.Error(); return k; })) {
             if (wantAo && withDepth()) {

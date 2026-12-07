@@ -9,6 +9,11 @@
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/ModelImport.hpp"
+#include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Scene/SceneSerializer.hpp"
+#include <filesystem>
+#include <fstream>
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Optimize/MipBudget.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"
@@ -125,7 +130,8 @@ int main() {
             samplers += u.type == UniformType::Sampler;
             if (u.type == UniformType::ShadowSampler) { ++shadowSamplers; CHECK(u.name == "s_shadowMap" || u.name == "s_localShadowMap"); }
         }
-        CHECK(samplers == 9);         // albedo, normal, metal-roughness, emissive, AO, gloss, light masks, environment, probes
+        CHECK(samplers == 11);        // albedo, normal, metal-roughness, emissive, AO, gloss, light masks, environment cube,
+                                      // data picture (split-sum table, light probes), two reflection probes' cubes
         CHECK(shadowSamplers == 2);   // the sun and local shadow atlases, read with the hardware depth compare
         CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
         CHECK(SceneVertexLayout().Stride() == 60);
@@ -753,6 +759,66 @@ int main() {
         CHECK(okr_get_caps(soft, &caps) == 0);
         CHECK(okr_create_vertex_buffer(soft, &layout, tri, 3).id == 0xffff);   // no device: nothing made
         okr_destroy(soft);
+    }
+
+    TEST_STEP("glTF import: roughness as it is, F0 4 % for non-metals; saved and loaded; older materials keep -1");
+    {
+        // Two triangles, one smooth metal (roughness 0) and one rough (roughness 1), in a glTF with its buffer inline.
+        const std::string gltf =
+            "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],"
+            "\"nodes\":[{\"mesh\":0,\"name\":\"Smooth\"},{\"mesh\":1,\"name\":\"Rough\"}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]},{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":1}]}],"
+            "\"materials\":[{\"pbrMetallicRoughness\":{\"metallicFactor\":1.0,\"roughnessFactor\":0.0}},"
+            "{\"pbrMetallicRoughness\":{\"metallicFactor\":0.0,\"roughnessFactor\":1.0}}],"
+            "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
+            "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+            "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]}";
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "okr_roughness_test";
+        std::filesystem::create_directories(dir);
+        const std::string file = (dir / "two.gltf").string();
+        { std::ofstream f(file, std::ios::binary); f << gltf; }
+        Scene s{"rough"};
+        bool ok = false;
+        ImportModelScene(s, file, &ok);
+        CHECK(ok);
+        float smooth = -2.0f, rough = -2.0f;
+        for (const auto& go : s.Objects())
+            if (auto* mr = go->GetComponent<MeshRenderer>()) {
+                if (mr->metallic > 0.5f) smooth = mr->roughness; else rough = mr->roughness;
+                // glTF's non-metals reflect 4 %: specular 0.5 (F0 = 0.08 x specular), and no extra reflectivity.
+                CHECK(mr->specular == 0.5f && mr->reflectivity == 0.0f);
+                CHECK(std::fabs(pbr::DielectricF0(mr->specular, mr->reflectivity) - 0.04f) < 1e-6f);
+            }
+        std::printf("  imported roughness: smooth metal %.3f, rough %.3f\n", smooth, rough);
+        CHECK(smooth == 0.0f && rough == 1.0f);
+        // Saved and loaded: the field comes back; an older material (-1) writes nothing and stays -1.
+        GameObject* old = s.CreateGameObject("Older");
+        old->AddComponent<MeshRenderer>()->shininess = 32.0f;
+        const std::string text = SceneSerializer::Serialize(s);
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        float bs = -2.0f, br = -2.0f, bo = -2.0f;
+        for (const auto& go : back.Objects())
+            if (auto* mr = go->GetComponent<MeshRenderer>()) {
+                if (go->name == "Older") bo = mr->roughness;
+                else if (mr->metallic > 0.5f) bs = mr->roughness; else br = mr->roughness;
+            }
+        CHECK(bs == 0.0f && br == 1.0f && bo == -1.0f);
+        CHECK(SceneSerializer::Serialize(back) == text);   // save, load, save: the same text
+        // A light-probe grid kept up to date on the GPU (LightProbeGrid::realtime): on by default and then not written (a
+        // scene saved before the setting existed reads as on); off is saved after its grid and read back.
+        LightProbeGrid& pg = s.renderSettings.probes;
+        pg.nx = pg.ny = pg.nz = 1; pg.sh.assign(12, 0.25f);
+        CHECK(pg.realtime);
+        Scene back2{"back2"}, back3{"back3"};
+        const std::string text2 = SceneSerializer::Serialize(s);
+        CHECK(text2.find("probegridgpu") == std::string::npos && SceneSerializer::Deserialize(back2, text2));
+        CHECK(back2.renderSettings.probes.Baked() && back2.renderSettings.probes.realtime);
+        pg.realtime = false;
+        const std::string text3 = SceneSerializer::Serialize(s);
+        CHECK(text3.find("probegridgpu 0") != std::string::npos && SceneSerializer::Deserialize(back3, text3));
+        CHECK(back3.renderSettings.probes.Baked() && !back3.renderSettings.probes.realtime);
+        std::filesystem::remove_all(dir);
     }
 
     TEST_MAIN_RESULT();

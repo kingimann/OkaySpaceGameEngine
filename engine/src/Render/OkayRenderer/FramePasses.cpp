@@ -127,11 +127,11 @@ void ScreenQuad::Bind() const { if (m_dev) m_dev->SetVertexBuffer(m_vb); }
 
 bool SkyPass::Init(Device& dev) {
     if (!m_prog.Build(dev, "sky")) return false;
-    if (!m_octProg.Build(dev, "sky", std::string(), {{"OCTA", 1.0f}}))
-        Log::Warning("[OkayRenderer] sky directions (environment light): ", m_octProg.Error(), " (left out)");
+    if (!m_cubeProg.Build(dev, "sky", std::string(), {{"CUBE", 1.0f}}))
+        Log::Warning("[OkayRenderer] sky directions (environment light): ", m_cubeProg.Error(), " (left out)");
     return true;
 }
-void SkyPass::Destroy() { m_prog.Destroy(); m_octProg.Destroy(); }
+void SkyPass::Destroy() { m_prog.Destroy(); m_cubeProg.Destroy(); }
 
 bool SkyPass::Wanted(const Scene& scene, bool postChain) {
     const auto& rs = scene.renderSettings;
@@ -189,25 +189,25 @@ void SkyPass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const
 }
 
 bool SkyPass::DrawDirections(std::uint16_t view, const Scene& scene, const Vec3& zenith, const Vec3& horizon,
-                             const Vec3& ground, bool sunOn, bool clouds, bool rowsFromTop, const ScreenQuad& quad) {
-    if (!m_octProg.Valid() || !quad.Valid()) return false;
+                             const Vec3& ground, bool sunOn, bool clouds, int face, bool rowsFromTop, const ScreenQuad& quad) {
+    if (!m_cubeProg.Valid() || !quad.Valid()) return false;
     const auto& rs = scene.renderSettings;
-    SetSkyUniforms(m_octProg, scene, Vec3{0, 0, 0}, 1, 1);
+    SetSkyUniforms(m_cubeProg, scene, Vec3{0, 0, 0}, 1, 1);
     const SkyPalette pal = SkyPaletteFor(SunDirection().y);
-    m_octProg.Uniform4("u_skyMode", 1.0f, 0.0f, 0.0f, 0.0f);   // the Procedural branch, whatever the scene's mode
-    m_octProg.Uniform4("u_skyZenith", zenith.x, zenith.y, zenith.z, 0.0f);
-    m_octProg.Uniform4("u_skyHorizon", horizon.x, horizon.y, horizon.z, 0.0f);
-    m_octProg.Uniform4("u_skyGround", ground.x, ground.y, ground.z, 0.0f);
-    m_octProg.Uniform4("u_skySun", rs.skySunDisc * 0.0174532925f, rs.skySunHalo, sunOn ? pal.sunDisc : 0.0f, sunOn ? rs.skyHaze : 0.0f);
-    m_octProg.Uniform4("u_skyNight", sunOn ? pal.night : 0.0f, rs.skyStarDensity, rs.skyStarBright, 0.0f);
-    m_octProg.Uniform4("u_skyClouds", clouds ? rs.cloudCover : 0.0f, rs.cloudDensity, rs.cloudScale, 1.0f);   // linear light
-    m_octProg.Uniform4("u_skyOcta", rowsFromTop ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+    m_cubeProg.Uniform4("u_skyMode", 1.0f, 0.0f, 0.0f, 0.0f);   // the Procedural branch, whatever the scene's mode
+    m_cubeProg.Uniform4("u_skyZenith", zenith.x, zenith.y, zenith.z, 0.0f);
+    m_cubeProg.Uniform4("u_skyHorizon", horizon.x, horizon.y, horizon.z, 0.0f);
+    m_cubeProg.Uniform4("u_skyGround", ground.x, ground.y, ground.z, 0.0f);
+    m_cubeProg.Uniform4("u_skySun", rs.skySunDisc * 0.0174532925f, rs.skySunHalo, sunOn ? pal.sunDisc : 0.0f, sunOn ? rs.skyHaze : 0.0f);
+    m_cubeProg.Uniform4("u_skyNight", sunOn ? pal.night : 0.0f, rs.skyStarDensity, rs.skyStarBright, 0.0f);
+    m_cubeProg.Uniform4("u_skyClouds", clouds ? rs.cloudCover : 0.0f, rs.cloudDensity, rs.cloudScale, 1.0f);   // linear light
+    m_cubeProg.Uniform4("u_skyCube", (float)face, rowsFromTop ? 1.0f : 0.0f, 0.0f, 0.0f);
     quad.Bind();
     RenderState st;
     st.depth = RenderState::Depth::Off;
     st.depthWrite = false;
     st.cull = RenderState::Cull::None;
-    m_octProg.Submit(view, st);
+    m_cubeProg.Submit(view, st);
     return true;
 }
 

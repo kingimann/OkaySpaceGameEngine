@@ -1,6 +1,10 @@
 // OkayEngine script API bodies: Okay (Console), Time, Objects, Transform, Math (docs/scripting/okay_api.md).
 // Each calls the engine's own classes; written for this engine, no other engine's code.
 #include "OkayApiInternal.hpp"
+#include "okay/Components/GridCostLayer.hpp"
+#include "okay/Components/GridObstacle2D.hpp"
+#include "okay/Components/GridPathAgent2D.hpp"
+#include "okay/Components/NavMeshAgent.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/Random.hpp"
 #include "okay/Core/ScriptPaths.hpp"
@@ -250,5 +254,41 @@ V ObjectsComponent(GameObject* self, Args& a) {
     Component* c = scriptbind::FindComponent(*g, *cls, 0);
     return c ? scriptbind::MakeHandle(c, cls) : V::Object(0);
 }
+
+// ---- Navigation ----
+V NavigationMoveTo(GameObject* self, Args& a) { Need<NavMeshAgent>(Me(self, a[1]), "NavMeshAgent").SetDestination(a[0].AsVec3()); return V(true); }
+V NavigationStop(GameObject* self, Args& a) { Need<NavMeshAgent>(Me(self, a[0]), "NavMeshAgent").Stop(); return V(true); }
+V NavigationArrived(GameObject* self, Args& a) { return V(Need<NavMeshAgent>(Me(self, a[0]), "NavMeshAgent").Arrived()); }
+V NavigationRemaining(GameObject* self, Args& a) { return V(Need<NavMeshAgent>(Me(self, a[0]), "NavMeshAgent").RemainingDistance()); }
+V NavigationGridMoveTo(GameObject* self, Args& a) {
+    Need<GridPathAgent2D>(Me(self, a[2]), "GridPathAgent2D").SetDestination(a[0].AsFloat(), a[1].AsFloat());
+    return V(true);
+}
+V NavigationGridMoveCell(GameObject* self, Args& a) {
+    Need<GridPathAgent2D>(Me(self, a[2]), "GridPathAgent2D").SetCell(IntArg(a[0]), IntArg(a[1]));
+    return V(true);
+}
+V NavigationGridStop(GameObject* self, Args& a) { Need<GridPathAgent2D>(Me(self, a[0]), "GridPathAgent2D").Stop(); return V(true); }
+V NavigationGridArrived(GameObject* self, Args& a) { return V(Need<GridPathAgent2D>(Me(self, a[0]), "GridPathAgent2D").Arrived()); }
+namespace {
+// The component, added when the object has none yet (a cost layer or an obstacle is set up from a script).
+template <class C> C& Have(GameObject* g) {
+    C* c = g->GetComponent<C>();
+    return c ? *c : *g->AddComponent<C>();
+}
+}
+V NavigationSetTileCost(GameObject* self, Args& a) {
+    Have<GridCostLayer>(Me(self, a[2])).SetTileCost(IntArg(a[0]), a[1].AsFloat());
+    return V(true);
+}
+V NavigationSetCellCost(GameObject* self, Args& a) {
+    Have<GridCostLayer>(Me(self, a[3])).SetCellCost(IntArg(a[0]), IntArg(a[1]), a[2].AsFloat());
+    return V(true);
+}
+V NavigationBlockCells(GameObject* self, Args& a) {
+    Have<GridObstacle2D>(Me(self, a[2])).Place(IntArg(a[0]), IntArg(a[1]));
+    return V(true);
+}
+V NavigationUnblockCells(GameObject* self, Args& a) { Need<GridObstacle2D>(Me(self, a[0]), "GridObstacle2D").Clear(); return V(true); }
 
 } // namespace okay::okayapi

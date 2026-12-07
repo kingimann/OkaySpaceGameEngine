@@ -13,12 +13,18 @@
 //   SameOrInside    `child` is `parent` or somewhere below it
 //   Outermost       a selection without the items that are inside another selected item ({A, A/x} -> {A}), duplicates dropped
 //   NearestFolder   the folder to show when the one on screen is gone: it, or its nearest parent that exists
+//   ToNative        UTF-8 path text (what the asset database and the UI use) to the native narrow text the rest of the editor opens
+//                   files with: the ANSI code page on Windows. A name that code page cannot hold keeps its UTF-8 text instead of
+//                   throwing (the throw happened while the Project panel was being drawn).
+//   FromNative      the other way: native narrow text to UTF-8 with '/' separators (the panel passed its native text straight to
+//                   the database, so on Windows folders with accented or non-Latin names were not found)
 //
 // Written for this panel (the earlier private copies of Fold / StripSlash / Norm / UnderOrEqual / Outermost in
 // ProjectBrowser.cpp now call these). Outermost sorts once and scans (n log n); the version it replaces compared every item
 // with every other, which froze the panel after Ctrl+A in a folder of thousands of files.
 #include <algorithm>
 #include <cctype>
+#include <exception>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -147,6 +153,44 @@ inline std::string NearestFolder(const std::string& assetsRoot, const std::strin
         if (!SameOrInside(root, p)) return root;
     }
     return p;
+}
+
+inline std::string ToNative(const std::string& utf8) {
+    try { return std::filesystem::path(std::filesystem::u8path(utf8)).make_preferred().string(); }
+    catch (const std::exception&) {
+        std::string s = utf8;
+        for (char& c : s) if (c == '/') c = static_cast<char>(std::filesystem::path::preferred_separator);
+        return s;
+    }
+}
+/// Is the text valid UTF-8 with at least one byte over 127 (a multi-byte character)? ANSI text with an accented letter ("Caf\xE9") is
+/// not valid UTF-8, so on Windows this tells the two apart in practice.
+inline bool IsMultiByteUtf8(const std::string& s) {
+    bool any = false;
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) { ++i; continue; }
+        std::size_t n = 0; unsigned cp = 0;
+        if ((c & 0xE0) == 0xC0) { n = 1; cp = c & 0x1Fu; } else if ((c & 0xF0) == 0xE0) { n = 2; cp = c & 0x0Fu; } else if ((c & 0xF8) == 0xF0) { n = 3; cp = c & 0x07u; } else return false;
+        for (std::size_t k = 1; k <= n; ++k) {
+            if (i + k >= s.size()) return false;
+            const unsigned char d = static_cast<unsigned char>(s[i + k]);
+            if ((d & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (d & 0x3Fu);
+        }
+        if ((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) || (n == 3 && (cp < 0x10000 || cp > 0x10FFFF)) || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+        any = true; i += n + 1;
+    }
+    return any;
+}
+
+inline std::string FromNative(const std::string& native) {
+#ifdef _WIN32
+    // text ToNative kept as UTF-8 (the code page could not hold it) comes back unchanged, '/' separated
+    if (IsMultiByteUtf8(native)) { std::string s = native; for (char& c : s) if (c == '\\') c = '/'; return s; }
+#endif
+    try { return std::filesystem::path(native).generic_u8string(); }
+    catch (const std::exception&) { std::string s = native; for (char& c : s) if (c == '\\') c = '/'; return s; }
 }
 
 } // namespace paths

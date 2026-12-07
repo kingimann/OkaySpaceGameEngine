@@ -4003,3 +4003,22 @@ Pictures are outside the repository.
 **Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU, a real display at 125% or 150% (the scale was
 set through the appearance file). Not run: the launcher's other pages after this round, the `launcher_*` and other `editor_*` tests
 besides `editor_layout`.
+
+## 43. Popups: the size and place asked for, "appearing" inside a popup, no clicks on cut-away rows (owner's report, 2026-12-06)
+
+The owner: "add part doesnt work ... it shows a list but when i click anything, nothing happens." The Inspector's **+ Add Part**
+browser (`editor/main.cpp`, popup `AddComponent`) is a plain popup with a group list and a part list side by side, each a child
+region. Written from how these calls are documented to behave in the Dear ImGui API the editor is written against; our own code.
+
+| Symptom | Cause | Change | Test |
+|---|---|---|---|
+| Clicking a part did nothing | `BeginPopup` dropped `SetNextWindowSize` / `SetNextWindowPos` (only modals used them). The browser asks for 680 px; it was only as wide as its title and search box, and the part list, placed 218 px in and "the rest of the row" wide, had no width (rows -11 px wide): drawn, but no click could land on them | `beginPopupBody` gives a plain popup (not a modal, not a combo's list) the width and height asked for (0: the content's) and the place, with its pivot; `Cond_Appearing`, `Cond_Once` and `Cond_FirstUseEver` apply in the frame it opened and the one after (the second has the measured height, so a centred popup is centred on its real height) (`OkayUI_Menus.cpp` `applyNextPopupGeometry`) | `okayui_port_addpart` (row click, group click, the editor's frame settings) |
+| Typing in the browser did nothing until the search box was clicked | `IsWindowAppearing` inside a popup answered for the window the popup was begun in, so "focus the search box as the popup opens" never ran | inside a popup or modal body (not a menu list) it answers for the popup: true in the first frame it is shown (`PopupCtx::appearing`) | `okayui_port_addpart` (type, then Enter adds the first match) |
+| A row scrolled out of a list in a popup could take a click meant for what is drawn over it | `hit()` skipped the clip test for everything inside a popup, and the rows are drawn after what is above the list, so a cut-away row won the press | inside a popup body `hit()` also needs the pointer inside the current clip (a child region's, or a tall modal's box) | `okayui_port_addpart` (a button over a scrolled list, in a popup and in a modal; it failed before) |
+
+Other popups that ask for a size or place now get it, as their code intends: the editor's import settings (360 wide), the flow
+op picker (320 x 380), the Layout menu (under its button, right-aligned), the mesh command palette; the launcher's media popup
+(392 x 440), its marketplace trailer popup and its new-collection popup. Tests run on the branch (built by hand from the OkayUI sources, the full build being too slow on the shared machine):
+`okayui_port_addpart` 28/28 (9 failures before), `okayui_windows`, `behaviour`, `calls`, `imcompat`, `scopes`, `names`, `itemedit`,
+`widgets`, `values`, `compat`, `internals`, `tables`, `dockaware`, `contexts`, `fuzz`, `windows_fuzz`, `port_modalguard`: 0 failures.
+Not run here: the golden pictures, the screens and launcher tests (CI runs them). **Unverified:** the editor on Windows.

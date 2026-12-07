@@ -220,7 +220,7 @@ build, **level 2** for `--release`, **none** for `--no-opt`.
 |---|---|---|
 | `promote.cpp` | scalar replacement: a stack slot used only through fixed field offsets gets one register per field | 1 |
 | `cfg.cpp` | the control-flow graph and dominators; removes empty blocks and jumps to jumps; folds a `switch` on a known value; jump threading; a jump to a block that only returns becomes that return (so `return if (c) a else b` is the same code as a `return` on each side, and is inlined the same way); **loop rotation** (the loop test copied to the bottom); **cold blocks** (panic paths) moved after the hot code | 1 |
-| `scalar.cpp` | constant folding, constant and copy propagation that follows only the branches that can be taken (Wegman and Zadeck's idea), algebra, copy coalescing | 1 |
+| `scalar.cpp` | constant folding, constant and copy propagation that follows only the branches that can be taken (Wegman and Zadeck's idea), algebra, copy coalescing; a narrowing `as` of a value that is already that narrow (`p[i] as unsigned int` after a byte load) is a plain copy | 1 |
 | `cse.cpp` | redundancy elimination over the dominator tree: repeated computations and loads, a compare a branch already decided (a bounds check after a loop test of the same index disappears), store-to-load forwarding, value ranges (drops `table[k & 63]`'s bounds check) | 1 |
 | `dce.cpp` | dead code removal from liveness | 1 |
 | `inline.cpp` | inlining of small functions and leaves called in loops (an inlined call has no frame in a panic trace) | 2 |
@@ -245,7 +245,8 @@ interpreter before and after optimization), and every OkayScript test program mu
   the loop depth), register hints so a copy takes its source's register, and no save/restore of a value that is dead
   after a call.
 - **x86-64** (`x64/select.cpp`, `x64/encode.cpp`): each IR operation becomes x86-64 instructions, encoded by our own
-  encoder (REX, ModRM, SIB, SSE). Addressing modes `[base + index*scale + disp]` are folded in; division by a
+  encoder (REX, ModRM, SIB, SSE). Addressing modes `[base + index*scale + disp]` are folded in (`p[i + 2]` reads
+  `[p + i + 2]`, with no add); division by a
   constant becomes a multiply by a "magic" number and a shift; floats live in xmm registers; float constants sit in a
   pool after each function, read RIP-relative; dense `switch`es become a `jmp` through a table of 32-bit offsets.
   Calling conventions: System V AMD64 (`x64/abi_sysv.cpp`) and Microsoft x64 (`x64/abi_win64.cpp`).

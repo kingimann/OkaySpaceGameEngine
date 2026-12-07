@@ -470,7 +470,13 @@ int main() {
             ProgramOptions co; co.defines = {{"MODE", mode}};
             const CompiledProgram vf = oshader::CompileProgram(ReadFile(kDir + "volfog.okayshader"), co);
             if (!vf.ok) std::cerr << "  volfog.okayshader: " << vf.FirstError() << "\n";
-            CHECK(vf.ok && vf.isCompute && vf.buffers.size() == 2);
+            CHECK(vf.ok && vf.isCompute && vf.buffers.size() == 3);
+            // Direct3D: no pass loads from a read-write buffer (a typed UAV load of four floats is not in Direct3D 11);
+            // the pass that reads the cells reads them through a read-only Buffer (an SRV).
+            if (vf.ok) {
+                CHECK(Has(vf.compute.hlsl, "Buffer<float4> okb_cellsIn : register(t") && Has(vf.compute.hlsl, "RWBuffer<float4> okb_cellsOut : register(u"));
+                CHECK(!Has(vf.compute.hlsl, "RWBuffer<float4> okb_cellsIn"));
+            }
             if (vf.ok) {
                 const std::string bad = spirv::Validate(vf.compute.spirv);
                 if (!bad.empty()) std::cerr << "  volfog MODE " << mode << " SPIR-V: " << bad << "\n";

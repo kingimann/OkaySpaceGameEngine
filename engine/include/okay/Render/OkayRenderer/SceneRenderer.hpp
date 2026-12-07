@@ -197,6 +197,8 @@ public:
         ScreenSettings();
     };
     ScreenSettings& Screen() { return m_screenSettings; }
+    /// The volumetric fog's passes (tests read its atlas back for diagnostics).
+    VolumetricFog& VolumetricFogPasses() { return m_volFog; }
 
 private:
     struct MeshEntry {

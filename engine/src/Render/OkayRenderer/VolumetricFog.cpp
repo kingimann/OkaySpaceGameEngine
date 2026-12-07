@@ -34,7 +34,7 @@ bool VolumetricFog::Init(Device& dev) {
         p = dev.CreateComputeProgram(ToComputeProgramDesc(b));
         if (!p.Valid()) { m_error = "volfog: " + dev.LastError(); if (m_scatter.Valid()) dev.Destroy(m_scatter); m_scatter = {}; return false; }
         for (const oshader::ProgramBuffer& pb : b.info.buffers) {
-            if (pb.name == "cells") m_stage[mode][0] = pb.stage;
+            if (pb.name == (mode == 0 ? "cellsOut" : "cellsIn")) m_stage[mode][0] = pb.stage;
             if (pb.name == "result") m_stage[mode][1] = pb.stage;
         }
     }
@@ -63,6 +63,7 @@ void VolumetricFog::Destroy() {
     m_aw = m_ah = m_ow = m_oh = 0;
     m_atlasProg.Destroy();
     m_apply.Destroy();
+    m_debugCopy.Destroy();
     m_quad.Destroy();
     m_dev = nullptr;
 }
@@ -98,6 +99,36 @@ bool VolumetricFog::EnsureResources(const VolumetricFogSettings& s, int w, int h
     }
     if (!EnsureFrameTarget(*m_dev, m_out, m_ow, m_oh, m_of, w, h, format)) { m_error = "volfog target: " + m_dev->LastError(); return false; }
     return true;
+}
+
+bool VolumetricFog::DebugReadAtlas(std::vector<std::uint8_t>& rgba) {
+    if (!m_dev || !m_atlas.Valid() || m_aw <= 0 || m_ah <= 0) return false;
+    Device& dev = *m_dev;
+    if (!m_debugCopy.Valid() &&
+        !m_debugCopy.Build(dev, "post", "shader \"okr volfog debug copy\";\nmode unlit;\ntexture src;\nsurface {\n  vec4 c = sample(src, uv);\n"
+                                         "  albedo = c.rgb;\n  alpha = c.a;\n}\n"))
+        return false;
+    RenderTargetDesc d;
+    d.width = m_aw; d.height = m_ah; d.depth = false; d.readBack = true;
+    const RenderTargetHandle t = dev.CreateRenderTarget(d);
+    if (!t.Valid()) return false;
+    const std::uint16_t view = (std::uint16_t)(dev.GetCaps().maxViews >= 8 ? dev.GetCaps().maxViews - 4 : 200);
+    ViewDesc v;
+    v.target = t;
+    v.width = m_aw; v.height = m_ah;
+    dev.SetView(view, v);
+    m_debugCopy.Uniform4("u_uvFlip", dev.GetCaps().originBottomLeft ? 0.0f : 1.0f);
+    m_debugCopy.Uniform4("u_time", 0.0f);
+    SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
+    m_debugCopy.Texture("src", dev.RenderTargetColor(m_atlas), nearest);
+    m_quad.Bind();
+    RenderState st;
+    st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+    m_debugCopy.Submit(view, st);
+    rgba.assign((std::size_t)m_aw * (std::size_t)m_ah * 4u, 0);
+    const bool ok = dev.ReadRenderTarget(t, rgba.data());
+    dev.Destroy(t);
+    return ok;
 }
 
 RenderTargetHandle VolumetricFog::Apply(std::uint16_t& view, const VolumetricFogSettings& s, const VolumetricFogInput& in,

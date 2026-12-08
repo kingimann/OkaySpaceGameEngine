@@ -6144,6 +6144,10 @@ int main() {
         }
     }
 
+    TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");
+    std::printf("  draws with a sampled texture slot left unbound, over every pass program: %u\n", PassProgram::AllUnboundDraws());
+    CHECK(PassProgram::AllUnboundDraws() == 0);
+
     TEST_STEP("shut down");
     r.reset();
     TEST_MAIN_RESULT();

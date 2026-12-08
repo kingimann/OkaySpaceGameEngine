@@ -53,6 +53,8 @@ bool PassProgram::Build(Device& dev, const char* builtin, const std::string& sur
     const ProgramBinaries b = BuildProgram(text, opt, target, path.empty() ? std::string("assets/shaders/okr/") + builtin + ".okayshader" : path);
     if (!b.ok) { m_error = b.error; return false; }
     m_info = b.info;
+    m_name = builtin;
+    for (const auto& d : defines) m_name += " " + d.first + "=" + std::to_string((int)d.second);
     m_prog = dev.CreateProgram(ToProgramDesc(b));
     if (!m_prog.Valid()) { m_error = std::string(builtin) + ": " + dev.LastError(); return false; }
     return true;
@@ -122,7 +124,16 @@ void PassProgram::Submit(std::uint16_t view, const RenderState& st) {
         m_presentKnown = true;
     }
     if (m_boundAt != Submits()) m_bound = 0;   // another pass's submit took these bindings
-    if ((m_bound & m_present) != m_present) ++m_unboundDraws;
+    if ((m_bound & m_present) != m_present) {
+        if (m_unboundDraws == 0) {
+            std::string slots;
+            for (std::size_t k = 0; k < m_info.textures.size() && k < 32; ++k)
+                if ((m_present & ~m_bound) & (1u << k)) slots += (slots.empty() ? "" : ", ") + m_info.textures[k].name;
+            Log::Warning("[OkayRenderer] ", m_name, ": a draw with its texture ", slots, " not bound (Direct3D reads nothing there)");
+        }
+        ++m_unboundDraws;
+        ++AllUnboundDraws();
+    }
     m_bound = 0;   // bgfx forgets the textures with the submit
     ++Submits();
     m_dev->SetState(st);

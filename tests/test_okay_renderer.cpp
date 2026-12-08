@@ -523,6 +523,8 @@ int main() {
                 // Direct3D 11 a slot left over from an earlier pass reads nothing: the depth of field once lost its depth).
                 std::printf("  camera-effect draws with a texture slot left unbound: %u\n", sc->CameraEffectsUnboundDraws());
                 CHECK(sc->CameraEffectsUnboundDraws() == 0);
+                std::printf("  every pass program's draws with a texture slot left unbound so far: %u\n", PassProgram::AllUnboundDraws());
+                CHECK(PassProgram::AllUnboundDraws() == 0);
                 if (compute) CHECK(on.autoExposure);
                 // Every switch off: the old glow and depth of field, no exposure, table, motion blur or grain.
                 SceneRenderer::ScreenSettings offS = sc->Screen();

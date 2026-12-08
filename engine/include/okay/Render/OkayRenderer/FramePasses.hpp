@@ -61,6 +61,10 @@ public:
     /// the right picture by luck), Direct3D 11 reads nothing (black / zero). A program that should never do that is
     /// checked by tests through this count.
     std::uint32_t UnboundDraws() const { return m_unboundDraws; }
+    /// The same over every pass program of the process (the post chain, the screen effects, the fog, the sky...): tests
+    /// check it stays 0, so a pass that would read nothing on Direct3D fails on OpenGL and Noop first. The first such
+    /// draw of each program is also logged with the slot's name.
+    static std::uint32_t& AllUnboundDraws() { static std::uint32_t n = 0; return n; }
 
 private:
     UniformHandle Find(const std::string& name);
@@ -69,6 +73,7 @@ private:
     static std::uint64_t& Submits() { static std::uint64_t n = 0; return n; }   // every PassProgram submit (one thread)
     std::uint32_t m_unboundDraws = 0;
     std::uint32_t m_present = 0;        // the slots whose sampler the built program has (found once)
+    std::string m_name;                 // the engine program and its defines (for the log)
     bool m_presentKnown = false;
     Device* m_dev = nullptr;
     ProgramHandle m_prog;

@@ -2154,7 +2154,7 @@ ImGuiID g_dockspaceId = 0;       // the main dockspace (so panels can dock into 
 ImGuiID g_sceneDockId = 0;        // the Scene dock node (the demo opens the graph here)
 bool g_scriptAutoPair = true;      // Script Editor: auto-close ( [ { " '
 int  g_scriptTabWidth = 4;         // Script Editor: View > Tab Width (the spaces Tab inserts and a tab character's width)
-int  g_scriptDockReq = 0;        // 0 none, 1 float (undock), 2 dock into center as a tab
+int  g_scriptDockReq = 0;        // 0 none, 1 float (undock), 2 dock into center as a tab, 3 (after 1) size and place the floated window
 bool g_paused = false;           // pause the simulation while staying in Play
 // Visual-script debugger: while a breakpoint is set (or a step is pending) the game
 // tick runs on this fiber, so a breakpoint can freeze it mid-frame and the editor

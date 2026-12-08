@@ -513,17 +513,16 @@ void SyncCodeBuffers(scriptide::ScriptIdeApp& app) {
 
 void ApplyScriptDockRequest() {
     if (g_scriptDockReq == 1) {   // float: a large window in the middle of the editor
+        // UI round 12: in two steps. Taking the window out of its dock (dock id 0) gives it OkayUI's 320 x 240 floating rectangle
+        // (DockBuilderApplyNext), whatever size is asked for in the same frame, so the Script Editor and its dialogs (New Script,
+        // Rename, Go to File) came up cut at every UI scale. The size and the place are asked for on the next frame (3).
         ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
+        g_scriptDockReq = 3;
+    } else if (g_scriptDockReq == 3) {
         const ImVec2 screen = ImGui::GetIO().DisplaySize;
         const ImVec2 size(std::max(760.0f, screen.x * 0.62f), std::max(560.0f, screen.y * 0.78f));
-        // UI round 12: set by title, not with SetNextWindowSize / Pos. The window's own first-use size (PanelWindow, called right
-        // after this) replaced the next-window request, so the floated window came up at OkayUI's 320 x 240 default: the Script
-        // Editor and its dialogs (New Script, Rename, Go to File) were cut at every UI scale. (The display less its margins still
-        // bounds it: SetKeepWindowsOnDisplay.)
-        if (!ImGui::SetWindowSize("Script Editor", size, ImGuiCond_Always))
-            ImGui::SetNextWindowSize(size, ImGuiCond_Always);   // never begun yet: the next Begin takes it
-        const ImVec2 c = ImGui::GetMainViewport()->GetCenter();
-        ImGui::SetWindowPos("Script Editor", ImVec2(c.x - size.x * 0.5f, c.y - size.y * 0.5f), ImGuiCond_Always);
+        SetNextPanelWindowSize(size.x, size.y);   // (a SetNextWindowSize here would be replaced by the window's first-use size)
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         g_scriptDockReq = 0;
     } else if (g_scriptDockReq == 2 && g_dockspaceId) {   // dock: a tab of the main area
         ImGui::SetNextWindowDockID(g_dockspaceId, ImGuiCond_Always);

@@ -1,0 +1,52 @@
+module string_eq_view
+import okay.text
+import okay.collections
+
+// Design note 100 (a report from the OkayInput port, note 97.2): `string == string_view` was OS2002 ("expected string,
+// found string_view"), so the port wrote `name.AsStr() == other`. A string compared with a string_view, either way
+// round, with ==, != and the order operators, now compares the bytes, as two string_views do (the string is read as
+// its view, `s.AsStr()`, as everywhere a string_view is wanted). Two strings still use string's Equals and Compare.
+
+struct Named {
+    public string name
+}
+
+function Same(string a, string_view b) -> bool {
+    return a == b
+}
+
+function MakeName() -> string {
+    return string("made")
+}
+
+function main() {
+    print(MakeName() == "made")  // a new string, cleaned up after the compare: true
+    string a = string("hi")
+    string_view v = "hi"
+    print(a == v)          // true
+    print(v == a)          // true
+    print(a != v)          // false
+    print(a == "hi")       // a literal is a string_view: true
+    print("ho" == a)       // false
+    print(a != "ho")       // true
+    print(a < "hj")        // byte order: true
+    print("hz" > a)        // true
+    print(a >= v)          // true
+    print(v <= a)          // true
+    string b = string("hi")
+    print(a == b)          // two strings: Equals, true
+    print(Same(a, "hi"))   // true
+    List<Named> xs = List<Named>()
+    xs.Push(Named { name = string("pad") })
+    xs.Push(Named { name = string("key") })
+    long found = -1
+    for (unsigned long i = 0; i < xs.Length(); i++) {
+        if (xs[i].name == "key") { found = i as long }
+    }
+    print(found)           // 1
+    string e = string()
+    print(e == "")         // true
+    string u = string("héllo")
+    print(u == "héllo")    // true
+    print(u == "hello")    // false
+}

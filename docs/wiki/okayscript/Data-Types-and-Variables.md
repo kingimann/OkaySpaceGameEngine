@@ -292,7 +292,7 @@ Status: **Implemented**.
 | `s.length` or `s.Length()` | the length in **bytes**, an `unsigned long` |
 | `s[i]` | the byte at `i`, an `unsigned char`; bounds checked (panic) |
 | `s[a..b]`, `s[..b]`, `s[a..]` | a `string_view` of bytes `a` to `b - 1`; bounds checked, and must not cut a UTF-8 character (panic `string slice not on a character boundary`) |
-| `s == t`, `s != t` | byte-for-byte equality (`<` and `>` are refused: OS2012) |
+| `s == t`, `s != t`, `<`, `<=`, `>`, `>=` | byte by byte (equality, and byte order, which for UTF-8 is code point order); a `string` on either side compares the same way, as its view (`name == "key"`, design note 100) |
 | `s.StartsWith(t)`, `s.EndsWith(t)` | `bool` (round E5; before: `startsWith`, `endsWith`) |
 | `s.Find(t)` | the byte index of the first `t` in `s`, or `-1`; a `long` (round E5; before: `find`). More text tools: [okay.text](Standard-Library-Reference#okaytext-prelude) |
 | `foreach (c in s)` | each `char` (UTF-8 decoded); `foreach (i, c in s)` also gives the byte offset |
@@ -377,7 +377,7 @@ that name is now refused with OS2100.)
 | `Length()` | length in bytes |
 | `AsStr()` | a `string_view` view of the text |
 | `Slice(from, to)` | a `string_view` view of bytes `from` to `to - 1` |
-| `Equals(string)`, `Hash()` | so a `string` can be a `Map` key |
+| `Equals(string)`, `Hash()` | so a `string` can be a `Map` key; `a == b` on two strings calls Equals, and a `string` with a `string_view` (`s == "x"`, `view != s`, `s < "m"`) compares the bytes (design note 100) |
 | `Clear()`, `Reserve(n)` | empties it; makes room for `n` bytes |
 
 `text.ParseI64(s, ref out)` and `text.ParseF64(s, ref out)` (with `import okay.text`) turn text into numbers and

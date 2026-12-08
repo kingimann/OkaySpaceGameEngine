@@ -593,12 +593,24 @@ private:
         if (!Is(k)) Expected(TokName(k));
         Next();
     }
+    // A name was expected and one of the words the lexer reserves is there (`int in`): say so (design note 100).
+    [[noreturn]] void ExpectedName(const char* what) {
+        switch (Peek().type) {
+        case Tok::Var: case Tok::If: case Tok::Else: case Tok::While: case Tok::For: case Tok::In: case Tok::Function:
+        case Tok::Return: case Tok::True: case Tok::False: case Tok::Break: case Tok::Continue:
+            Fail("OS1002", Peek().line, Peek().column,
+                 std::string("expected ") + what + ", found " + Describe(Peek()) +
+                     ", a word the language reserves (it is never a name): pick another name");
+        default:
+            Expected(what);
+        }
+    }
     std::string ExpectIdent(const char* what) {
-        if (!Is(Tok::Ident)) Expected(what);
+        if (!Is(Tok::Ident)) ExpectedName(what);
         return Next().text;
     }
     std::string ExpectPlainIdent(const char* what) {
-        if (!Is(Tok::Ident) || Peek().text.find('.') != std::string::npos) Expected(what);
+        if (!Is(Tok::Ident) || Peek().text.find('.') != std::string::npos) ExpectedName(what);
         return Next().text;
     }
     void EndOfStatement() {

@@ -1,0 +1,20 @@
+module ref_place_in_place_ended
+import okay.collections
+
+// Design note 100: a `ref` local to a place inside a place is ended when the List it is in changes, as one place deep.
+
+struct Action {
+    public List<long> keys
+}
+struct Set {
+    public List<Action> actions
+}
+
+function main() {
+    Set s = Set { actions = List<Action>() }
+    s.actions.Push(Action { keys = List<long>() })
+    s.actions.At(0).keys.Push(1)
+    ref var k = s.actions.At(0).keys.At(0)
+    s.actions.At(0).keys.Push(2)
+    k += 1
+}

@@ -1258,7 +1258,7 @@ public function FindLast(string_view s, string_view t) -> long {
     }
     unsigned long at = s.length - n
     while (true) {
-        if (s[at..at + n] == t) {
+        if (ByteRange(s, at, at + n) == t) {   // any byte offset: not always a character's start (design note 100)
             return at as long
         }
         if (at == 0) {
@@ -1285,7 +1285,7 @@ public function CountOf(string_view s, string_view t) -> unsigned long {
     unsigned long n = 0
     unsigned long at = 0
     while (at + t.length <= s.length) {
-        if (s[at..at + t.length] == t) {
+        if (ByteRange(s, at, at + t.length) == t) {   // any byte offset (design note 100)
             n++
             at = at + t.length
         } else {
@@ -1299,7 +1299,9 @@ public function CountOf(string_view s, string_view t) -> unsigned long {
 function IsSpace(unsigned char c) -> bool {
     return c == 32 || (c >= 9 && c <= 13)
 }
-// `s` without the spaces at its start and its end (a view of the same bytes).
+// `s` without the spaces at its start and its end (a view of the same bytes). The cuts are next to ASCII spaces, so on
+// UTF-8 they are at characters' starts; on text that is not UTF-8 (a file's bytes) they are made anyway (ByteRange,
+// design note 100), as in the bytes' own reader.
 public function Trim(string_view s) -> string_view {
     return TrimEnd(TrimStart(s))
 }
@@ -1308,14 +1310,14 @@ public function TrimStart(string_view s) -> string_view {
     while (i < s.length && IsSpace(s[i])) {
         i++
     }
-    return s[i..]
+    return ByteRange(s, i, s.length)
 }
 public function TrimEnd(string_view s) -> string_view {
     unsigned long n = s.length
     while (n > 0 && IsSpace(s[n - 1])) {
         n--
     }
-    return s[..n]
+    return ByteRange(s, 0, n)
 }
 // Bytes a..b of `s` as a view of the same bytes (design note 89). `s[a..b]` asks for both ends to start a character;
 // this does not, for text from a file or the operating system that may be broken UTF-8, which a reader cuts at any byte
@@ -1357,15 +1359,16 @@ public struct Pieces {
             done = true
             string_view last = rest
             if (lines && last.length > 0 && last[last.length - 1] == 13) {
-                last = last[..last.length - 1]
+                last = ByteRange(last, 0, last.length - 1)
             }
             return last
         }
         unsigned long end = at as unsigned long
-        string_view piece = rest[..end]
-        rest = rest[end + sep.length..]
+        // cut where the separator was found, which need not be a character's start in text that is not UTF-8
+        string_view piece = ByteRange(rest, 0, end)
+        rest = ByteRange(rest, end + sep.length, rest.length)
         if (lines && piece.length > 0 && piece[piece.length - 1] == 13) {
-            piece = piece[..piece.length - 1]
+            piece = ByteRange(piece, 0, piece.length - 1)
         }
         return piece
     }
@@ -1392,8 +1395,8 @@ public function Replace(string_view s, string_view from, string_view to) -> stri
             break
         }
         unsigned long end = at as unsigned long
-        out.Append($"{rest[..end]}{to}")
-        rest = rest[end + from.length..]
+        out.Append($"{ByteRange(rest, 0, end)}{to}")
+        rest = ByteRange(rest, end + from.length, rest.length)
     }
     out.Append(rest)
     return out

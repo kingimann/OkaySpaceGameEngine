@@ -1,0 +1,152 @@
+module engine.visualscript.value_c
+import okay.math
+import engine.visualscript.value as vv
+import engine.visualscript.decl as dc
+
+// The C interface of value.okay and decl.okay (docs/scripting/okayscript_systems_design.md section 100; an
+// `export "C"` list), in its own file as the other ports' `*_c.okay`. Values, types and struct tables cross in the
+// binary forms of value.okay (Encode) and decl.okay (EncodeType, DecodeStructs). `out` is a buffer and its room: each
+// function writes as much as fits and returns the whole length. A text piece is its length (4 bytes, little-endian)
+// and its bytes. A value that does not decode gives "E" (and -2 from compare).
+//   uint64_t okay_vs_value_read(const uint8_t* v, uint64_t n, int32_t literalDepth, int32_t maxItems, int32_t copyDepth,
+//                               uint8_t* out, uint64_t room)
+//       AsFloat (f32 bits), AsBool (byte), AsVec3 (3 f32), AsColor (4 f32), then the pieces KindName, AsString,
+//       ToLiteral(literalDepth), Describe(maxItems), then Encode(DeepCopy(v, copyDepth))
+//   uint64_t okay_vs_parse_literal(const uint8_t* p, uint64_t n, uint8_t* out, uint64_t room)   "E" error | "D" value
+//   uint64_t okay_vs_format_number(float f, uint8_t* out, uint64_t room)
+//   bool     okay_vs_parse_finite(const uint8_t* p, uint64_t n, float* out)
+//   int32_t  okay_vs_compare(const uint8_t* a, uint64_t na, const uint8_t* b, uint64_t nb)
+//   uint64_t okay_vs_coerce(type, ntype, value, nvalue, structs, nstructs, out, room)   "T"/"F", the error piece, the value
+//   uint64_t okay_vs_parse_typed(type, ntype, text, ntext, structs, nstructs, out, room) "T" value | "F" error piece
+//   uint64_t okay_vs_default_for(type, ntype, structs, nstructs, out, room)               the value
+// Our own code.
+
+function PutF(ref string out, float f) {
+    unsigned long x = math.Bits(f) as unsigned long
+    out.PushByte((x & 255) as unsigned char)
+    out.PushByte(((x >> 8) & 255) as unsigned char)
+    out.PushByte(((x >> 16) & 255) as unsigned char)
+    out.PushByte(((x >> 24) & 255) as unsigned char)
+}
+
+function DecodeAll(string_view s, ref vv.Value v) -> bool {
+    var r = vv.Reader { pos = 0 }
+    return vv.Decode(s, ref r, ref v, 0) && r.pos == s.length
+}
+
+function ValueRead(unsigned char[] vb, int literalDepth, int maxItems, int copyDepth, unsigned char[] out) -> unsigned long {
+    var v = vv.Number(0.0)
+    if (!DecodeAll(vv.FromBytes(vb).AsStr(), ref v)) { return vv.ToBytes("E", out) }
+    var all = string()
+    PutF(ref all, vv.AsFloat(v))
+    all.PushByte(if (vv.AsBool(v)) 1 else 0)
+    var p = vv.AsVec3(v)
+    PutF(ref all, p.x)
+    PutF(ref all, p.y)
+    PutF(ref all, p.z)
+    vv.Color c = vv.AsColor(v)
+    PutF(ref all, c.r)
+    PutF(ref all, c.g)
+    PutF(ref all, c.b)
+    PutF(ref all, c.a)
+    vv.PutText(ref all, vv.KindName(v))
+    var s = vv.AsString(v)
+    vv.PutText(ref all, s.AsStr())
+    var lit = dc.ToLiteral(v, literalDepth)
+    vv.PutText(ref all, lit.AsStr())
+    var d = dc.Describe(v, maxItems)
+    vv.PutText(ref all, d.AsStr())
+    var copy = dc.DeepCopy(v, copyDepth)
+    vv.Encode(ref all, copy)
+    return vv.ToBytes(all, out)
+}
+
+function ParseLiteral(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    var v = vv.Number(0.0)
+    var err = string()
+    var all = string()
+    if (!dc.ParseLiteral(vv.FromBytes(text).AsStr(), ref v, ref err)) {
+        all.PushByte(69)
+        all.Append(err.AsStr())
+        return vv.ToBytes(all, out)
+    }
+    all.PushByte(68)
+    vv.Encode(ref all, v)
+    return vv.ToBytes(all, out)
+}
+
+function FormatNumber(float f, unsigned char[] out) -> unsigned long {
+    return vv.ToBytes(vv.FormatNumber(f), out)
+}
+
+function ParseFinite(unsigned char[] text, ref float out) -> bool {
+    return vv.ParseFinite(vv.FromBytes(text).AsStr(), ref out)
+}
+
+function Compare(unsigned char[] a, unsigned char[] b) -> int {
+    var x = vv.Number(0.0)
+    var y = vv.Number(0.0)
+    if (!DecodeAll(vv.FromBytes(a).AsStr(), ref x) || !DecodeAll(vv.FromBytes(b).AsStr(), ref y)) { return -2 }
+    return dc.Compare(x, y)
+}
+
+function TypeAndStructs(unsigned char[] tb, unsigned char[] sb, ref dc.VarType t, ref List<dc.StructDef> structs) -> bool {
+    var r = vv.Reader { pos = 0 }
+    if (!dc.DecodeType(vv.FromBytes(tb).AsStr(), ref r, ref t) || r.pos != tb.length) { return false }
+    var q = vv.Reader { pos = 0 }
+    return dc.DecodeStructs(vv.FromBytes(sb).AsStr(), ref q, ref structs) && q.pos == sb.length
+}
+
+function Coerce(unsigned char[] tb, unsigned char[] vb, unsigned char[] sb, unsigned char[] out) -> unsigned long {
+    var t = dc.AnyType()
+    var structs = List<dc.StructDef>()
+    var v = vv.Number(0.0)
+    if (!TypeAndStructs(tb, sb, ref t, ref structs) || !DecodeAll(vv.FromBytes(vb).AsStr(), ref v)) {
+        return vv.ToBytes("E", out)
+    }
+    var err = string()
+    bool ok = dc.Coerce(t, ref v, structs, ref err)
+    var all = string()
+    all.PushByte(if (ok) 84 else 70)
+    vv.PutText(ref all, err.AsStr())
+    vv.Encode(ref all, v)
+    return vv.ToBytes(all, out)
+}
+
+function ParseTyped(unsigned char[] tb, unsigned char[] text, unsigned char[] sb, unsigned char[] out) -> unsigned long {
+    var t = dc.AnyType()
+    var structs = List<dc.StructDef>()
+    if (!TypeAndStructs(tb, sb, ref t, ref structs)) { return vv.ToBytes("E", out) }
+    var v = vv.Text("unchanged")
+    var err = string()
+    var all = string()
+    if (dc.ParseTyped(t, vv.FromBytes(text).AsStr(), structs, ref v, ref err)) {
+        all.PushByte(84)
+        vv.Encode(ref all, v)
+    } else {
+        all.PushByte(70)
+        vv.PutText(ref all, err.AsStr())
+    }
+    return vv.ToBytes(all, out)
+}
+
+function DefaultFor(unsigned char[] tb, unsigned char[] sb, unsigned char[] out) -> unsigned long {
+    var t = dc.AnyType()
+    var structs = List<dc.StructDef>()
+    if (!TypeAndStructs(tb, sb, ref t, ref structs)) { return vv.ToBytes("E", out) }
+    var v = dc.DefaultFor(t, structs)
+    var all = string()
+    vv.Encode(ref all, v)
+    return vv.ToBytes(all, out)
+}
+
+export "C" "okay_vs_" {
+    value_read = ValueRead
+    parse_literal = ParseLiteral
+    format_number = FormatNumber
+    parse_finite = ParseFinite
+    compare = Compare
+    coerce = Coerce
+    parse_typed = ParseTyped
+    default_for = DefaultFor
+}

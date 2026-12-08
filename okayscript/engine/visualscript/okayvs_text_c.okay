@@ -1,0 +1,71 @@
+module engine.visualscript.okayvs_text_c
+import engine.visualscript.value as vv
+import engine.visualscript.okayvs_text as ot
+
+// The C interface of okayvs_text.okay (docs/scripting/okayscript_systems_design.md section 100; an `export "C"`
+// list). `out` is a buffer and its room: each function writes as much as fits and returns the whole length; a text
+// piece is its length (4 bytes, little-endian) and its bytes.
+//   uint64_t okay_vs_tokenize_line(const uint8_t* p, uint64_t n, uint8_t* out, uint64_t room)   a piece per token
+//   uint64_t okay_vs_quote_text(p, n, out, room)     uint64_t okay_vs_quote_if_needed(p, n, out, room)
+//   uint64_t okay_vs_parse_quoted(p, n, out, room)   ok byte, then the text
+//   uint64_t okay_vs_refs(const uint8_t* p, uint64_t n, int32_t kind, uint8_t* out, uint64_t room)
+//       bytes IsObjectRef, IsAssetRef, ExtOk(kind), UpgradeRef's answer, then the pieces RefPrefix(kind), GuidRef,
+//       AssetRef(kind), BareAsset, ClipToken, RefKindName(kind), ExtOf and the upgraded text
+// Our own code.
+
+function Tokenize(unsigned char[] p, unsigned char[] out) -> unsigned long {
+    var t = ot.TokenizeLine(vv.FromBytes(p).AsStr())
+    var all = string()
+    for k in 0..t.Length() { vv.PutText(ref all, t.Get(k).AsStr()) }
+    return vv.ToBytes(all.AsStr(), out)
+}
+
+function Quote(unsigned char[] p, unsigned char[] out) -> unsigned long {
+    var q = ot.QuoteText(vv.FromBytes(p).AsStr())
+    return vv.ToBytes(q.AsStr(), out)
+}
+function QuoteIfNeeded(unsigned char[] p, unsigned char[] out) -> unsigned long {
+    var q = ot.QuoteIfNeeded(vv.FromBytes(p).AsStr())
+    return vv.ToBytes(q.AsStr(), out)
+}
+function ParseQuoted(unsigned char[] p, unsigned char[] out) -> unsigned long {
+    var s = string("kept")
+    bool ok = ot.ParseQuoted(vv.FromBytes(p).AsStr(), ref s)
+    var all = string()
+    all.PushByte(if (ok) 1 else 0)
+    all.Append(s.AsStr())
+    return vv.ToBytes(all.AsStr(), out)
+}
+
+function Refs(unsigned char[] p, int kind, unsigned char[] out) -> unsigned long {
+    var s = vv.FromBytes(p)
+    string_view v = s.AsStr()
+    var up = vv.FromBytes(p)
+    bool changed = ot.UpgradeRef(ref up, kind)
+    var all = string()
+    all.PushByte(if (ot.IsObjectRef(v)) 1 else 0)
+    all.PushByte(if (ot.IsAssetRef(v)) 1 else 0)
+    all.PushByte(if (ot.ExtOk(kind, v)) 1 else 0)
+    all.PushByte(if (changed) 1 else 0)
+    vv.PutText(ref all, ot.RefPrefix(kind))
+    var g = ot.GuidRef(v)
+    vv.PutText(ref all, g.AsStr())
+    var a = ot.AssetRef(kind, v)
+    vv.PutText(ref all, a.AsStr())
+    vv.PutText(ref all, ot.BareAsset(v))
+    var c = ot.ClipToken(v)
+    vv.PutText(ref all, c.AsStr())
+    vv.PutText(ref all, ot.RefKindName(kind))
+    var e = ot.ExtOf(v)
+    vv.PutText(ref all, e.AsStr())
+    vv.PutText(ref all, up.AsStr())
+    return vv.ToBytes(all.AsStr(), out)
+}
+
+export "C" "okay_vs_" {
+    tokenize_line = Tokenize
+    quote_text = Quote
+    quote_if_needed = QuoteIfNeeded
+    parse_quoted = ParseQuoted
+    refs = Refs
+}

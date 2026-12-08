@@ -7763,6 +7763,13 @@ finger-maths cases; 60,000 stick and trigger calls, 120,000 frames through rando
 in a layer), 60,000 pointer frames; 360,000 buffer and coyote calls. 0 differences, every float the same bits. Run as
 linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; the linux-arm64 objects build.
 
+**The first real Windows run** (okaycodegen-run's `windows` job, 2026-12-08) failed on the C++ side, not the port: the
+step numbers (`Nums` in `ActionSet.cpp`, and `press=` in `InputAsset.cpp`) went through `std::atof`, which MinGW links to
+the old `msvcrt.dll` atof. That one reads no hex numbers, `inf` or `nan`, so `deadzone(0x1p-2)` read 0, `scale(nan)` 0
+and `curve(inf)` was refused, on Windows only. The C standard defines `atof(s)` as `strtod(s, NULL)`, and MinGW's
+`strtod` follows the standard (hex, `inf`, `nan`), so both now call `std::strtod`: the intended rule, the same on every
+platform, and the port unchanged.
+
 **Planted bugs.** 8 one-line changes (`<=` made `<`, a separator dropped from the name fold, the finger cap, the
 double-tap gap, "past half", the layer number, a stick-key threshold, the stall cap): 7 caught. The one missed is
 equivalent (`dt > 0.25` made `>=`: at exactly 0.25 both give the same step). The first version of the tests missed the

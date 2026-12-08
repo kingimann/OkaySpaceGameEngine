@@ -96,7 +96,7 @@ bool ParseInputAsset(const std::string& text, ActionSet& out, std::string* error
             std::string map; float press = 0.5f; bool sum = false;
             for (std::size_t i = 3; i < t.size(); ++i) {
                 std::string v;
-                if (Opt(t[i], "map", v)) map = v; else if (Opt(t[i], "press", v)) press = (float)std::atof(v.c_str());
+                if (Opt(t[i], "map", v)) map = v; else if (Opt(t[i], "press", v)) press = (float)std::strtod(v.c_str(), nullptr);   // not atof: MinGW's is msvcrt's (no hex, inf, nan)
                 else if (Opt(t[i], "sum", v)) sum = v == "1";   // add the bindings up (keys and a stick at once) instead of the strongest
                 else return fail("unknown action option " + t[i]);
             }

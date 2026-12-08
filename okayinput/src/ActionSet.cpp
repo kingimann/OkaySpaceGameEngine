@@ -22,7 +22,9 @@ std::vector<float> Nums(const std::string& s) {
     while (i <= s.size()) {
         std::size_t j = s.find(',', i); if (j == std::string::npos) j = s.size();
         const std::string t = s.substr(i, j - i);
-        if (!t.empty()) o.push_back((float)std::atof(t.c_str()));
+        // strtod, not atof: the C standard makes them the same, but MinGW sends atof to the old msvcrt.dll, which reads
+        // no hex numbers, "inf" or "nan" (they gave 0 on Windows only); MinGW's strtod reads them as glibc's does.
+        if (!t.empty()) o.push_back((float)std::strtod(t.c_str(), nullptr));
         i = j + 1;
     }
     return o;

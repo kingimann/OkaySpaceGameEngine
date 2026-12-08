@@ -205,6 +205,7 @@ struct ScriptIdeApp::Impl {
 
     // ---- edits (ScriptIdeAppEdit.cpp) ----
     bool renameOpen = false, renameFocus = false, renameAll = true;
+    float renameBelow = 0.0f;   // UI round 12: how far the Rename box's buttons ran past its padding last frame (kept; 0 at 100%)
     char renameBuf[128] = "";
     std::string renameFrom;
     RenamePlan renamePlan;

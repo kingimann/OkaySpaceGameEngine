@@ -528,11 +528,14 @@ void ScriptIdeApp::Impl::drawPicker(float X, float Y, float W, float H) {
         if (pickSel < 0) pickSel = 0;
         int pick = -1;
         const float rowH = UI::GetTextLineHeight() + px(8.0f);
-        const int rows = std::max(1, (int)((bh - px(70.0f)) / rowH));
+        float y = UI::GetCursorScreenPos().y + px(4.0f);
+        // as many rows as end inside the box, 6 px (times the UI scale) above its bottom edge (UI round 12: the old count, the box's
+        // height less 70 px, let the last row run past the box's bottom edge: by 4 px at 100%, more at 150%)
+        const float boxBottom = by - px(12.0f) + bh;
+        const int rows = std::max(1, std::min((int)((bh - px(70.0f)) / rowH), (int)((boxBottom - px(6.0f) - y) / rowH)));
         const int first = std::max(0, std::min(pickSel - rows + 1, (int)items.size() - rows));
         const auto& dl = UI::GetWindowDrawList();
         const UI::Vec2 m = UI::GetMousePos();
-        float y = UI::GetCursorScreenPos().y + px(4.0f);
         const float textDy = (rowH - UI::GetTextLineHeight()) * 0.5f;   // 4 px at 100%; the text in the row's middle at every scale
         for (int i = std::max(0, first); i < (int)items.size() && i < first + rows; ++i) {
             const bool hover = m.x >= bx - px(6.0f) && m.x < bx + bw - px(20.0f) && m.y >= y && m.y < y + rowH;

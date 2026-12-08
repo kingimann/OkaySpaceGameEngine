@@ -94,7 +94,7 @@ void ScriptIdeApp::Impl::drawRename(float X, float Y, float W, float H) {
         if (!renamePlan.error.empty()) UI::TextColored(232, 102, 92, renamePlan.error.c_str());
         else UI::TextDisabled((std::to_string(renamePlan.count) + " places in " + std::to_string(renamePlan.newTexts.size()) + " files").c_str());
         UI::SetCursorScreenPos(UI::Vec2(bx - px(4.0f), UI::GetCursorScreenPos().y + px(2.0f)));
-        const float listH = std::max(px(40.0f), by + bh - px(60.0f) - UI::GetCursorScreenPos().y);
+        const float listH = std::max(px(40.0f), by + bh - px(60.0f) - renameBelow - UI::GetCursorScreenPos().y);
         if (UI::BeginChild((cfg.idPrefix + "_renamelist").c_str(), bw - px(20.0f), listH, true)) {
             for (std::size_t i = 0; i < renamePlan.changes.size() && i < 500; ++i) {
                 const RenameChange& c = renamePlan.changes[i];
@@ -114,6 +114,10 @@ void ScriptIdeApp::Impl::drawRename(float X, float Y, float W, float H) {
         }
         UI::SameLine();
         if (UI::Button("Cancel##rename") || UI::IsKeyPressed(UI::KeyId_Escape, false)) renameOpen = false;
+        // the buttons keep the box's padding under them: at 150% the list's room for them (60 px at 100%, scaled) was too little and
+        // they sat on the box's bottom edge; the list gives up what they ran over, from the next frame on (nothing at 100%)
+        const float boxBottom = by - px(12.0f) + bh, over = UI::GetItemRectMax().y - (boxBottom - px(12.0f));
+        if (over > 0.5f) renameBelow = std::min(renameBelow + over, px(200.0f));
     }
     UI::End();
 }

@@ -1,0 +1,137 @@
+module engine.platform.pad_map_c
+import okay.mem
+import engine.platform.pad_map as pm
+import engine.okayinput.text_bytes as tb
+
+// The C interface of pad_map.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Text in is a
+// pointer and a count, text out a buffer and its room (the whole length returned). A map comes out as its 6 axis
+// sources then its 15 button sources, each "kind index invert half hatBit;"; a reading of the standard pad as the 6
+// axes and the 15 buttons ("v v v v v v|0101..."). The database is a handle.
+//   okay_platform_padmap_db_new() -> uint64_t, db_free(h), db_parse(h, text, out) ("added|" then one error per line),
+//   db_size(h), db_find(h, vid, pid, out) ("-" or "name 0x1f map"), db_read(h, vid, pid, axes, buttons, buttonCount,
+//   hats, out), guess(axes, buttons, hats, out), guess_read(axisCount, buttonCount, hatCount, axes, buttons,
+//   buttonCount, hats, out), source(text, out) ("ok" and the source), clean_name(text, out), fallback_name(vid, pid, out)
+// Our own code.
+
+function SourceText(ref string s, pm.Source x) {
+    s.AppendI64(x.kind as long)
+    s.PushByte(32)
+    s.AppendI64(x.index as long)
+    s.Append(if (x.invert) " 1 " else " 0 ")
+    s.AppendI64(x.half as long)
+    s.PushByte(32)
+    s.AppendI64(x.hatBit as long)
+    s.PushByte(59)
+}
+function MapText(ref string s, pm.PadMap m) {
+    for (int i = 0; i < pm.AXIS_COUNT; i++) { SourceText(ref s, m.axes[i]) }
+    for (int i = 0; i < pm.BUTTON_COUNT; i++) { SourceText(ref s, m.buttons[i]) }
+}
+function View(short[] axes, unsigned int buttons, int buttonCount, unsigned char[] hats) -> pm.RawView {
+    pm.RawView r = pm.RawView()
+    for (unsigned long i = 0; i < axes.length; i++) { r.axes.Push(axes[i]) }
+    for (unsigned long i = 0; i < hats.length; i++) { r.hats.Push(hats[i]) }
+    r.buttons = buttons
+    r.buttonCount = buttonCount
+    return r
+}
+function ReadText(pm.PadMap m, pm.RawView r) -> string {
+    string s = string()
+    for (int a = -1; a <= pm.AXIS_COUNT; a++) {
+        s.AppendI64(pm.StandardAxis(m, a, r) as long)
+        s.PushByte(32)
+    }
+    s.PushByte(124)
+    for (int b = -1; b <= pm.BUTTON_COUNT; b++) { s.Append(if (pm.StandardButton(m, b, r)) "1" else "0") }
+    return s
+}
+
+struct DbHandle {
+    internal pm.Database db
+}
+function DbNew() -> unsigned long {
+    unsafe {
+        ptr<DbHandle> p = mem.Alloc(SizeOf<DbHandle>()) as ptr<DbHandle>
+        *p = DbHandle()
+        return p as unsigned long
+    }
+}
+function DbFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<DbHandle> p = h as ptr<DbHandle>
+        DbHandle t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<DbHandle>())
+    }
+}
+unsafe function D(unsigned long h) -> ptr<DbHandle> { return h as ptr<DbHandle> }
+function DbParse(unsigned long h, unsigned char[] text, unsigned char[] out) -> unsigned long {
+    List<string> errors = List<string>()
+    int added = 0
+    unsafe { added = pm.Parse(ref (*D(h)).db, tb.FromC(text), ref errors) }
+    string s = string()
+    s.AppendI64(added as long)
+    s.PushByte(124)
+    for (unsigned long i = 0; i < errors.Length(); i++) {
+        s.Append(errors[i])
+        s.PushByte(10)
+    }
+    return tb.ToC(s, out)
+}
+function DbSize(unsigned long h) -> unsigned long { unsafe { return (*D(h)).db.entries.Length() } }
+function DbFind(unsigned long h, unsigned short vid, unsigned short pid, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        long i = pm.Find((*D(h)).db, vid, pid)
+        if (i < 0) {
+            s.Append("-")
+        } else {
+            s.Append((*D(h)).db.entries[i as unsigned long].name)
+            s.PushByte(31)
+            MapText(ref s, (*D(h)).db.entries[i as unsigned long].map)
+        }
+    }
+    return tb.ToC(s, out)
+}
+function DbRead(unsigned long h, unsigned short vid, unsigned short pid, short[] axes, unsigned int buttons, int buttonCount,
+                unsigned char[] hats, unsigned char[] out) -> unsigned long {
+    pm.PadMap m = pm.PadMap()
+    unsafe {
+        long i = pm.Find((*D(h)).db, vid, pid)
+        if (i >= 0) { m = (*D(h)).db.entries[i as unsigned long].map }
+    }
+    return tb.ToC(ReadText(m, View(axes, buttons, buttonCount, hats)), out)
+}
+function Guess(int a, int b, int hc, unsigned char[] out) -> unsigned long {
+    string s = string()
+    pm.PadMap m = pm.GuessMap(a, b, hc)
+    s.Append(if (pm.Any(m)) "any|" else "-|")
+    MapText(ref s, m)
+    return tb.ToC(s, out)
+}
+function GuessRead(int a, int b, int hc, short[] axes, unsigned int buttons, int buttonCount, unsigned char[] hats, unsigned char[] out) -> unsigned long {
+    return tb.ToC(ReadText(pm.GuessMap(a, b, hc), View(axes, buttons, buttonCount, hats)), out)
+}
+function SourceOf(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    pm.Source x = pm.Source()
+    bool ok = pm.ParseSource(tb.FromC(text), ref x)
+    string s = string(if (ok) "1 " else "0 ")
+    SourceText(ref s, x)
+    return tb.ToC(s, out)
+}
+function CleanName(unsigned char[] text, unsigned char[] out) -> unsigned long { return tb.ToC(pm.CleanProductName(tb.FromC(text)), out) }
+function FallbackName(unsigned short vid, unsigned short pid, unsigned char[] out) -> unsigned long { return tb.ToC(pm.FallbackPadName(vid, pid), out) }
+
+export "C" "okay_platform_padmap_" {
+    db_new = DbNew
+    db_free = DbFree
+    db_parse = DbParse
+    db_size = DbSize
+    db_find = DbFind
+    db_read = DbRead
+    guess = Guess
+    guess_read = GuessRead
+    source = SourceOf
+    clean_name = CleanName
+    fallback_name = FallbackName
+}

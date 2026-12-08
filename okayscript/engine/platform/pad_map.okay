@@ -1,0 +1,441 @@
+module engine.platform.pad_map
+import engine.core.text_util as tu
+
+// Raw HID game pads read as the standard pad in OkayScript (docs/status/okayscript_migration.md, row "Platform layer
+// and windowing"; design note 109 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Platform/PadMap.hpp (okay::platform::padmap): a standard axis or button from a raw axis, button or hat
+// (inverted, one half, a trigger's 0..32767), the guess for a pad nobody described, the pad map text file ("[pad]",
+// vid, pid, name, "leftx = -a1", "dpup = h0.up"; later entries for the same pad replace earlier ones; every problem
+// reported by line), and the product name made safe to show. The Raw Input calls that fill the raw view stay C++
+// (OwnWin32Hid.cpp). This is not OkayInput's controller mapping (okayscript/engine/okayinput/controller_mapping.okay,
+// which ports okayinput/src/ControllerMapping.cpp, a separate C++ system with its own text): the engine has both, and
+// each port follows its own C++. tests/okayscript_compare/interop/platform_pad_map_compare.cpp checks both give the
+// same answers. Written from our own C++ (its file format is ours); our own code.
+
+public const int AXIS_COUNT = 6     // GamepadAxis: LeftX LeftY RightX RightY TriggerLeft TriggerRight
+public const int BUTTON_COUNT = 15  // GamepadButton: A B X Y Back Guide Start LeftStick RightStick LeftShoulder
+                                    // RightShoulder DpadUp DpadDown DpadLeft DpadRight
+public const int KIND_NONE = 0
+public const int KIND_AXIS = 1
+public const int KIND_BUTTON = 2
+public const int KIND_HAT = 3
+public const int HALF_FULL = 0
+public const int HALF_POSITIVE = 1
+public const int HALF_NEGATIVE = 2
+
+public struct Source {
+    public int kind
+    public int index
+    public bool invert
+    public int half
+    public unsigned char hatBit   // a hat: 1 up, 2 right, 4 down, 8 left
+}
+
+public struct PadMap {
+    public Source[6] axes
+    public Source[15] buttons
+}
+public function Any(PadMap m) -> bool {
+    for (int i = 0; i < AXIS_COUNT; i++) {
+        if (m.axes[i].kind != KIND_NONE) { return true }
+    }
+    for (int i = 0; i < BUTTON_COUNT; i++) {
+        if (m.buttons[i].kind != KIND_NONE) { return true }
+    }
+    return false
+}
+
+// What the backend reads from a pad now, numbered as its RawAxis / RawButton / RawHat.
+public struct RawView {
+    public List<short> axes
+    public unsigned int buttons
+    public int buttonCount
+    public List<unsigned char> hats
+}
+
+function Neg(int v) -> int { return if (v <= -32768) 32767 else -v }
+
+// An axis source's value after invert and half (Full keeps the sign).
+function AxisValue(Source s, RawView r) -> int {
+    if (s.index < 0 || s.index as unsigned long >= r.axes.Length()) { return 0 }
+    int v = r.axes[s.index as unsigned long] as int
+    if (s.invert) { v = Neg(v) }
+    if (s.half == HALF_POSITIVE) {
+        v = if (v > 0) v else 0
+    } else if (s.half == HALF_NEGATIVE) {
+        v = if (v < 0) Neg(v) else 0
+    }
+    return v
+}
+function Pressed(Source s, RawView r) -> bool {
+    switch (s.kind) {
+        case KIND_BUTTON: return s.index >= 0 && s.index < r.buttonCount && s.index < 32 && ((r.buttons >> (s.index as unsigned int)) & 1) != 0
+        case KIND_HAT: return s.index >= 0 && (s.index as unsigned long) < r.hats.Length() && (r.hats[s.index as unsigned long] & s.hatBit) != 0
+        case KIND_AXIS: return AxisValue(s, r) > 16384   // past a quarter of the way
+        default: return false
+    }
+}
+
+// A standard axis: sticks -32768..32767 (+y down), triggers 0..32767; a source that is not there reads 0.
+public function StandardAxis(PadMap m, int a, RawView r) -> short {
+    if (a < 0 || a >= AXIS_COUNT) { return 0 }
+    Source s = m.axes[a]
+    bool trigger = a == 4 || a == 5
+    if (s.kind == KIND_NONE) { return 0 }
+    if (s.kind == KIND_AXIS) {
+        if (s.index < 0 || s.index as unsigned long >= r.axes.Length()) { return 0 }   // the pad has no such axis
+        int v = AxisValue(s, r)
+        if (trigger && s.half == HALF_FULL) { return ((v + 32768) >> 1) as short }
+        return v as short
+    }
+    return if (Pressed(s, r)) 32767 else 0
+}
+public function StandardButton(PadMap m, int b, RawView r) -> bool {
+    if (b < 0 || b >= BUTTON_COUNT) { return false }
+    return Pressed(m.buttons[b], r)
+}
+
+// The usual two-stick layout for a pad nobody described: axes 0 1 left stick, 2 3 right stick, 4 5 triggers; buttons
+// 0..3 A B X Y, 4 5 bumpers, 6 Back, 7 Start, 8 9 stick clicks, 10 Guide; hat 0 the d-pad.
+public function GuessMap(int axisCount, int buttonCount, int hatCount) -> PadMap {
+    PadMap m = PadMap()
+    GuessAxis(ref m, 0, 0, axisCount)
+    GuessAxis(ref m, 1, 1, axisCount)
+    if (axisCount >= 4) {
+        GuessAxis(ref m, 2, 2, axisCount)
+        GuessAxis(ref m, 3, 3, axisCount)
+    }
+    if (axisCount >= 6) {
+        GuessAxis(ref m, 4, 4, axisCount)
+        GuessAxis(ref m, 5, 5, axisCount)
+    }
+    int[11] order = [0, 1, 2, 3, 9, 10, 4, 6, 7, 8, 5]
+    for (int i = 0; i < 11; i++) {
+        if (i < buttonCount) {
+            m.buttons[order[i]].kind = KIND_BUTTON
+            m.buttons[order[i]].index = i
+        }
+    }
+    if (hatCount >= 1) {
+        int[4] d = [11, 14, 12, 13]   // up, right, down, left
+        for (int i = 0; i < 4; i++) {
+            m.buttons[d[i]].kind = KIND_HAT
+            m.buttons[d[i]].index = 0
+            m.buttons[d[i]].hatBit = (1 << i) as unsigned char
+        }
+    }
+    return m
+}
+function GuessAxis(ref PadMap m, int a, int i, int axisCount) {
+    if (i < axisCount) {
+        m.axes[a].kind = KIND_AXIS
+        m.axes[a].index = i
+    }
+}
+
+// ---- the text file
+
+public struct Entry {
+    public unsigned short vid
+    public unsigned short pid
+    public string name
+    public PadMap map
+}
+public struct Database {
+    public List<Entry> entries
+}
+// The entry of a pad, or -1.
+public function Find(Database db, unsigned short vid, unsigned short pid) -> long {
+    for (unsigned long i = 0; i < db.entries.Length(); i++) {
+        ref var e = db.entries.Get(i)
+        if (e.vid == vid && e.pid == pid) { return i as long }
+    }
+    return -1
+}
+
+function Lower(string_view s) -> string {
+    string o = string()
+    tu.LowerAscii(Bytes(s), ref o)
+    return o
+}
+function Bytes(string_view s) -> unsigned char[] {
+    unsafe { return if (s.length == 0) s.Data()[0..0] else s.Data()[0..s.length] }
+}
+// Without spaces, tabs and carriage returns at the two ends.
+function Trim(string_view s) -> string_view {
+    unsigned long a = 0
+    unsigned long b = s.length
+    while (a < b && (s[a] == 32 || s[a] == 9 || s[a] == 13)) { a++ }
+    while (b > a && (s[b - 1] == 32 || s[b - 1] == 9 || s[b - 1] == 13)) { b-- }
+    return s.ByteRange(a, b)
+}
+function ParseInt(string_view s, ref unsigned long i, ref int out) -> bool {
+    if (i >= s.length || s[i] < 48 || s[i] > 57) { return false }
+    int v = 0
+    while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+        v = v * 10 + ((s[i] - 48) as int)
+        if (v > 1000) { return false }
+        i++
+    }
+    out = v
+    return true
+}
+// Up to 6 bytes of hex, "0x" allowed, at most ffff.
+function ParseHex16(string_view s, ref unsigned short out) -> bool {
+    if (s.length == 0 || s.length > 6) { return false }
+    unsigned long i = 0
+    if (s.length > 2 && s[0] == 48 && (s[1] == 120 || s[1] == 88)) { i = 2 }
+    if (i >= s.length) { return false }
+    unsigned int v = 0
+    while (i < s.length) {
+        int h = tu.HexDigitValue(s[i])
+        if (h < 0) { return false }
+        v = v * 16 + (h as unsigned int)
+        i++
+    }
+    if (v > 0xFFFF) { return false }
+    out = v as unsigned short
+    return true
+}
+// "-a1", "a4+", "b3", "h0.up"; false for anything else (`out` unchanged).
+public function ParseSource(string_view text, ref Source out) -> bool {
+    string low = Lower(Trim(text))
+    string_view s = low
+    unsigned long i = 0
+    Source r = Source()
+    if (i < s.length && s[i] == 45) {
+        r.invert = true
+        i++
+    }
+    if (i >= s.length) { return false }
+    unsigned char k = s[i]
+    i++
+    if (k != 97 && k != 98 && k != 104) { return false }
+    if (!ParseInt(s, ref i, ref r.index)) { return false }
+    if (k == 97) {
+        r.kind = KIND_AXIS
+        if (i < s.length && (s[i] == 43 || s[i] == 45)) {
+            r.half = if (s[i] == 43) HALF_POSITIVE else HALF_NEGATIVE
+            i++
+        }
+    } else if (k == 98) {
+        r.kind = KIND_BUTTON
+        if (r.invert) { return false }
+    } else {
+        r.kind = KIND_HAT
+        if (r.invert || i >= s.length || s[i] != 46) { return false }
+        string_view d = s.ByteRange(i + 1, s.length)
+        i = s.length
+        r.hatBit = if (d == "up") 1 else if (d == "right") 2 else if (d == "down") 4 else if (d == "left") 8 else 0
+        if (r.hatBit == 0) { return false }
+    }
+    if (i != s.length) { return false }
+    out = r
+    return true
+}
+function ControlIndex(string_view key, ref bool isAxis, ref int idx) -> bool {
+    string_view[6] axes = ["leftx", "lefty", "rightx", "righty", "lefttrigger", "righttrigger"]
+    string_view[15] btns = ["a", "b", "x", "y", "back", "guide", "start", "leftstick", "rightstick", "leftshoulder", "rightshoulder",
+                            "dpup", "dpdown", "dpleft", "dpright"]
+    for (int i = 0; i < AXIS_COUNT; i++) {
+        if (key == axes[i]) {
+            isAxis = true
+            idx = i
+            return true
+        }
+    }
+    for (int i = 0; i < BUTTON_COUNT; i++) {
+        if (key == btns[i]) {
+            isAxis = false
+            idx = i
+            return true
+        }
+    }
+    return false
+}
+
+struct ParseState {
+    internal bool open
+    internal bool haveVid
+    internal bool havePid
+    internal Entry cur
+    internal int added
+    internal int lineNo
+}
+function Err(ref List<string> errors, int lineNo, string_view m) {
+    string t = string("line ")
+    t.AppendI64(lineNo as long)
+    t.Append(": ")
+    t.Append(m)
+    errors.Push(t)
+}
+function CopyEntry(Entry e) -> Entry { return Entry { vid = e.vid, pid = e.pid, name = e.name.Copy(), map = e.map } }
+function FinishEntry(ref Database db, ref ParseState st, ref List<string> errors) {
+    if (!st.open) { return }
+    st.open = false
+    if (!st.haveVid || !st.havePid) {
+        string t = string("entry before line ")
+        t.AppendI64(st.lineNo as long)
+        t.Append(": needs vid and pid, skipped")
+        errors.Push(t)
+        return
+    }
+    for (unsigned long i = 0; i < db.entries.Length(); i++) {
+        if (db.entries[i].vid == st.cur.vid && db.entries[i].pid == st.cur.pid) {
+            db.entries.At(i) = CopyEntry(st.cur)
+            st.added++
+            return
+        }
+    }
+    if (db.entries.Length() >= 4096) {
+        errors.Push(string("too many entries (4096), rest skipped"))
+        return
+    }
+    db.entries.Push(CopyEntry(st.cur))
+    st.added++
+}
+
+// A file's text into `db`: how many entries were added or replaced; `errors` gets one line per problem.
+public function Parse(ref Database db, string_view text, ref List<string> errors) -> int {
+    if (text.length > (1 << 20)) {
+        errors.Push(string("file too big (over 1 MB), ignored"))
+        return 0
+    }
+    ParseState st = ParseState()
+    unsigned long pos = 0
+    while (pos <= text.length) {
+        unsigned long nl = pos
+        while (nl < text.length && text[nl] != 10) { nl++ }
+        string_view raw = text.ByteRange(pos, nl)
+        pos = nl + 1
+        st.lineNo++
+        if (raw.length > 512) {
+            Err(ref errors, st.lineNo, "line too long, skipped")
+            continue
+        }
+        long hash = -1
+        for (unsigned long k = 0; k < raw.length; k++) {
+            if (raw[k] == 35) {
+                hash = k as long
+                break
+            }
+        }
+        string_view line = Trim(if (hash < 0) raw else raw.ByteRange(0, hash as unsigned long))
+        if (line.length == 0) { continue }
+        string ll = Lower(line)
+        string_view llv = ll
+        if (llv == "[pad]") {
+            FinishEntry(ref db, ref st, ref errors)
+            st.open = true
+            st.haveVid = false
+            st.havePid = false
+            st.cur = Entry()
+            continue
+        }
+        long eq = -1
+        for (unsigned long k = 0; k < line.length; k++) {
+            if (line[k] == 61) {
+                eq = k as long
+                break
+            }
+        }
+        if (eq < 0) {
+            Err(ref errors, st.lineNo, "expected key = value")
+            continue
+        }
+        if (!st.open) {
+            Err(ref errors, st.lineNo, "key before the first [pad]")
+            continue
+        }
+        string key = Lower(Trim(line.ByteRange(0, eq as unsigned long)))
+        string_view kv = key
+        string_view val = Trim(line.ByteRange((eq + 1) as unsigned long, line.length))
+        if (kv == "vid") {
+            if (ParseHex16(val, ref st.cur.vid)) {
+                st.haveVid = true
+            } else {
+                Err(ref errors, st.lineNo, "bad vid (hex up to ffff)")
+            }
+            continue
+        }
+        if (kv == "pid") {
+            if (ParseHex16(val, ref st.cur.pid)) {
+                st.havePid = true
+            } else {
+                Err(ref errors, st.lineNo, "bad pid (hex up to ffff)")
+            }
+            continue
+        }
+        if (kv == "name") {
+            st.cur.name = string(val.ByteRange(0, if (val.length > 80) 80 else val.length))
+            continue
+        }
+        bool isAxis = false
+        int idx = 0
+        if (!ControlIndex(kv, ref isAxis, ref idx)) {
+            string m = string("unknown key '")
+            m.Append(kv)
+            m.Append("'")
+            Err(ref errors, st.lineNo, m)
+            continue
+        }
+        Source s = Source()
+        if (!ParseSource(val, ref s)) {
+            string m = string("bad input '")
+            m.Append(val)
+            m.Append("' for ")
+            m.Append(kv)
+            Err(ref errors, st.lineNo, m)
+            continue
+        }
+        if (isAxis) {
+            st.cur.map.axes[idx] = s
+        } else {
+            st.cur.map.buttons[idx] = s
+        }
+    }
+    FinishEntry(ref db, ref st, ref errors)
+    return st.added
+}
+
+// ---- product names
+
+// A product string made safe to show: control bytes become spaces, runs of spaces one, the ends trimmed, cut to 63
+// bytes without splitting a UTF-8 character.
+public function CleanProductName(string_view text) -> string {
+    List<unsigned char> o = List<unsigned char>()
+    bool space = true
+    for (unsigned long i = 0; i < text.length; i++) {
+        unsigned char c = text[i]
+        if (c < 32 || c == 127) { c = 32 }
+        if (c == 32) {
+            if (!space) { o.Push(32) }
+            space = true
+            continue
+        }
+        o.Push(c)
+        space = false
+    }
+    while (o.Length() > 0 && o[o.Length() - 1] == 32) { o.Pop() }
+    if (o.Length() > 63) {
+        unsigned long n = 63
+        while (n > 0 && (o[n] & 0xC0) == 0x80) { n-- }   // not inside a character
+        while (o.Length() > n) { o.Pop() }
+        while (o.Length() > 0 && o[o.Length() - 1] == 32) { o.Pop() }
+    }
+    string s = string()
+    for (unsigned long i = 0; i < o.Length(); i++) { s.PushByte(o[i]) }
+    return s
+}
+// "HID game controller VVVV:PPPP" (upper-case hex), the name when the product string is missing.
+public function FallbackPadName(unsigned short vid, unsigned short pid) -> string {
+    string s = string("HID game controller ")
+    AppendHex4(ref s, vid)
+    s.PushByte(58)
+    AppendHex4(ref s, pid)
+    return s
+}
+function AppendHex4(ref string s, unsigned short v) {
+    string_view digits = "0123456789ABCDEF"
+    for (int k = 3; k >= 0; k--) { s.PushByte(digits[((v as unsigned int) >> ((4 * k) as unsigned int)) & 15]) }
+}

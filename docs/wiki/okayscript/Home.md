@@ -73,7 +73,7 @@ is also run on real Windows x64 and real ARM64 Linux machines by the `okaycodege
 | Network | `okay.net`: TCP, UDP, IPv4 and IPv6 addresses, name lookup, a poller for many connections in one thread | [Standard Library Reference](Standard-Library-Reference#okaynet) |
 | Saving data | `okay.json` and `okay.binary` read and write any struct from its fields; `okay.dynamic` for untyped JSON | [Standard Library Reference](Standard-Library-Reference#okayjson) |
 | C interop | `export "C"` (one function or a list), `extern "C"`, C function pointers, `--emit obj` objects for C and C++ programs, `okay.dylib` | [Native Library Interoperability](Native-Library-Interoperability) |
-| Standard library | `okay.core`, `okay.math`, `okay.text`, `okay.collections`, `okay.mem`, `okay.hash`, `okay.meta`, `okay.json`, `okay.binary`, `okay.dynamic`, `okay.os`, `okay.fs`, `okay.sync`, `okay.thread`, `okay.async`, `okay.net`, `okay.dylib` | [Standard Library Reference](Standard-Library-Reference) |
+| Standard library | `okay.core`, `okay.math`, `okay.text`, `okay.collections`, `okay.mem`, `okay.hash`, `okay.meta`, `okay.test`, `okay.json`, `okay.binary`, `okay.dynamic`, `okay.os`, `okay.fs`, `okay.sync`, `okay.thread`, `okay.async`, `okay.net`, `okay.dylib` | [Standard Library Reference](Standard-Library-Reference) |
 | Tools | `okayscript build`, `check`, `run`, `script`, `migrate`, `lsp` (editor support); a VS Code extension; Windows releases ship `Tools\okayscript.exe` with the compiler | [Compiler Commands and Options](Compiler-Commands-and-Options) |
 | Speed | `--release` is about even with `g++ -O2` over the 19 benchmarks (geometric mean 0.97 to 1.00 after round F1, 2026-12-05); every benchmark within 2x; `okay.math` is still slower than the C library | [Performance and Benchmarks](Performance-and-Benchmarks), [Faster Than C++](Faster-Than-Cpp) |
 
@@ -94,8 +94,8 @@ the language yet", or a syntax error), so nothing silently half-works. Checked a
   generic function used as a value (OS2011), `ptr<void>`.
 - `async` methods (OS2201), `await` inside a larger expression (OS2203), and awaiting a socket or a file from `async`
   code (stage 14).
-- TLS (encrypted network connections), buffered `okay.io`, a test runner, a formatter, a debugger command, a package
-  manager.
+- TLS (encrypted network connections), buffered `okay.io`, a package manager (the test runner, `okayscript test`, came
+  2026-12-08; the formatter and the debugger command before).
 - Game scripts compiled to machine code; one parser and one checker for scripts and programs
   ([Scripts and Programs](Scripts-and-Programs#one-language-later)).
 - Targets other than the three above (macOS, Windows on ARM) are not started.

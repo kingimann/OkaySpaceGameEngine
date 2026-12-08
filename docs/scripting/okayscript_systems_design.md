@@ -848,7 +848,7 @@ bootstrap from source until the owner decides to drop it (default: keep it froze
 | Language server | `okayscript lsp` over the checker: errors as you type, completion, go to definition, rename, hover types. The Script Editor's completion (#1517's `Complete.cpp`) moves onto the checker for module files instead of growing a second one. **Done 2026-12-03 except rename** (section 31): diagnostics, hover, definition, completion, document symbols; script files use `Complete.cpp` and `ValidateSource`. | Checker (`Frontend.hpp`), `Complete.cpp` |
 | Editor | The engine's Script Editor (module files get checker errors and completion); the LSP for other editors. **VS Code extension 2026-12-03** (section 31, `tools/okayscript-vscode/`, unverified in VS Code). | Script Editor |
 | Formatter | `okayscript fmt`, one fixed style, on the syntax tree. | Parser |
-| Docs | `okayscript doc` writes internal reference pages from `///` comments (rule 5: internal use). | Checker |
+| Docs | `okayscript doc` writes internal reference pages from `///` comments (rule 5: internal use). **Done 2026-12-08** (section 114), with `okayscript test` and okay.test. | Checker |
 
 ---
 
@@ -9341,3 +9341,66 @@ Tables, the X Resize and Rotate extension protocol, and Microsoft's public docum
 window messages and Shell_NotifyIcon; the C standard's descriptions of the integer and float conversions. Our own code;
 no other project's code. **Possible IP conflicts:** none found (the cursor ids, scan codes and message numbers are
 interface facts from public documentation, as in the C++).
+
+## 114. `okayscript test` and `okayscript doc` (2026-12-08)
+
+Two tools of design note 10 that were Planned (owner, 2026-12-08: "Just focus on expanding okayscript we will port once
+it's done").
+
+### 114.1 What was there
+
+`okayscript fmt` walked files and folders (`Format.cpp`'s `Collect`, private), the language server wrote a
+declaration's text for hover (`Lsp.cpp`'s `Signature`, `StructText`, `EnumText`..., private), the driver compiled one
+file read from disk, and attributes declared by a module (`attribute json`, round E3) were read only by okay.meta.
+Nothing found test functions or read `///` comments (`find_existing.py test runner doc comments`: no runner, no doc
+tool, no okay.test).
+
+### 114.2 The design
+
+- **Reused, not copied:** the file walk is now `OkayFilesOf` (Format.hpp) for `fmt`, `test` and `doc`; the declaration
+  text moved unchanged from Lsp.cpp to `DeclText.hpp/.cpp`, used by hover and by `doc`; the driver's `Compile` takes the
+  source text from the caller (`Options::haveSource`) instead of the disk.
+- **Marking a test:** okay.test (`okayscript/okay/test.okay`, one new small module) declares `public attribute test`, so
+  `@test` before a function is ordinary OkayScript (an imported module's public attribute, round E3); no new syntax, no
+  checker change, no name from another language (rule 19g). With `import okay.test as t`, `@t.test` works too. The
+  runner finds the marks with the parser only (`ParseModule`), in files whose text names `okay.test`.
+- **Running:** each test file is compiled once (for this machine, `--release` if asked) with a `main` appended after its
+  last line: one `if (test.RunnerPicked("Name")) { Name() }` per test, so line and column numbers stay the file's.
+  The program is started once per test with standard output and error sent to temporary files (POSIX `fork`, `dup2`,
+  `execv`; on Windows the C runtime's `_dup2` and `_spawnv`). Exit 0 is a pass. A separate process per test is what makes
+  a panic (any run-time check) fail one test without stopping the others, with no unwinding in the language.
+- **Checks:** `test.Equal<T>(got, want)` (`==` and `AppendText`), `test.True(condition)`, `test.Near(got, want,
+  within)`. `panic` takes only a literal message, so a failed check first writes `check failed: <what>` on standard
+  error, then panics; the runner reads that line, or else the `panic:` line, and the first stack-trace frame in the test
+  file for the line and column. Under `--release`, where small calls are inlined, the frames still name the check's line
+  (checked by the release case of the tests).
+- **Doc comments:** the `///` lines right above a declaration's first line, attribute lines allowed between, read from
+  the source text (the lexer drops comments; no lexer change). The file is checked as `check --emit obj` first, and a
+  constant's value and a variable's type come from the checker's `ConstInfo` / `GlobalInfo`. One Markdown page per
+  module (CLAUDE.md rule 5: internal pages, no website), to standard output or `-o <folder>/<module>.md`.
+
+### 114.3 Tests and results
+
+`tests/testcmd/run_testcmd.sh` (in `build.sh --test`), 12 cases, all pass on Linux x86-64: `shapes_test.okay`'s 8 tests
+(4 pass; failing `Equal`, `Near`, `True`; an integer overflow panic; a test after the panic still runs) against
+`shapes_test.expected`, exit 1; the same with `--release` (the overflow wraps, so that test fails its check instead);
+`--filter Near`; `okay.test` imported `as t`; refused files (`bad/`: a test with a parameter, a file with its own
+`main`), exit 2; a filter matching nothing, exit 0; usage, exit 64; `doc` of `tests/doc/geometry.okay` (a module doc,
+a struct with public and private fields and methods, an enum, an interface, typed, untyped and float constants, a
+module variable, an attribute line between comment and function, a generic function with no doc) to standard output and
+with `-o`, both equal to `geometry.expected.md`; a module with a mistake, exit 2. Unchanged: the language server's 89
+checks, `fmt` (383 files), `commands.sh` (20), the linux-x64 native set, the wiki's examples (426), the benchmark check
+(no benchmark above its baseline; the compiler's code generation was not touched).
+
+### 114.4 Not done, unverified
+
+Windows: the changed files compile with the MinGW release compiler (`-fsyntax-only`), but `okayscript test` has not run
+there (`_spawnv` with redirected descriptors: unverified). No time limit for a test that never ends; tests run one
+after another; no `--target` (only this machine). `doc`: no pages for methods added by `extend`, no links between
+pages, a `///` inside a multi-line string just above a declaration would be read as a comment.
+
+### 114.5 Written from, and IP
+
+Our own design and code, from the POSIX descriptions of `fork`, `execv`, `dup2` and `waitpid` and Microsoft's public C
+runtime documentation of `_dup`, `_dup2`, `_spawnv` and `_mkdir`. The `@test` mark, the check names and the report
+format are our own words. **Possible IP conflicts:** none found.

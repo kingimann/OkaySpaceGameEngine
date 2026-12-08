@@ -15,6 +15,7 @@
 #include "ConsolePanel.hpp"             // ConsoleLog
 #include "EditorWidgets.hpp"            // AccentCol, SameLineRight
 #include "MainShared.hpp"               // the Animation window's transport, ruler, playhead and key widgets
+#include "AnimationTab.hpp"             // AnimGlyphButton, AnimTransport, AnimDrawRuler... (AnimationTabCharacter.cpp)
 #include "okay/Components/Camera.hpp"
 #include "okay/Components/SequencePlayer.hpp"
 #include "imgui.h"

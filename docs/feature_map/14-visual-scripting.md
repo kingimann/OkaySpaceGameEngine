@@ -140,7 +140,7 @@ Graphs are saved as `.okayvs` text (OkayVS); about 250 node types across eight n
   - 14.6.1 Actions component - `Components/ActionList` - triggers (start, update, key, collision, click, trigger, mouse), conditions, instructions, extra handlers
   - 14.6.2 Actions to graph - `VisualScript/ActionGraph` - an older Actions component becomes an `.okayvs` graph that behaves the same
   - 14.6.3 Actions step library as nodes - `VisualScript/NodesActions` - Action, Actions, Condition, Delay nodes running a private list
-  - 14.6.4 Actions editor widgets - `editor/main.cpp` (`DrawSimpleRules` ~22984, step catalogs `kCondOps` / `kInstrOps` ~18392-18838, `DrawActionItem` ~24541, pickers ~24195-24540) - WHEN / DO rule editor and the Inspector Actions card
+  - 14.6.4 Actions editor widgets - `editor/main.cpp` (`DrawSimpleRules`), `editor/ActionsTable.hpp` (step catalogs `kCondOps` / `kInstrOps`), `editor/ActionsEditor.cpp` (`DrawActionItem`, pickers) - WHEN / DO rule editor and the Inspector Actions card
   - 14.6.5 Custom Actions library - `editor/main.cpp` (~2115-2406) - reusable action templates saved globally
   - 14.6.6 No-code gameplay components - `Components/NoCode` - Collectible, Damage On Touch, Teleporter, Jump Pad, Trigger Zone
   - 14.6.7 Retired Flow Graph window - `editor/main.cpp` (`DrawFlowGraph` ~23127-24191) - kept in the file, never called

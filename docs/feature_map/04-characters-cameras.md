@@ -197,7 +197,7 @@ Pull request #554 ("Integrate owned animation and IK work", landed 2026-11-10) b
   - 4.9.3 Part rig (Separate Into Parts) - `Components/Character` - BuildParts creates a real child "Rig" with one object per bone to select, recolour and attach to (`Components/Sockets`); RemoveParts
   - 4.9.4 Custom mesh and external rig - `Components/Character` - BindCustomMesh (auto-rig), driveExternal for an imported rig fed by HumanoidRetarget
   - 4.9.5 Blocky feel - `Components/Character` - takeoff dip, turn-in-place step, motion lean (tested), fidget while standing (per docs); gait maths are in 5.4
-  - 4.9.6 Character panel and creator - `editor/main.cpp` - DrawCharacterAnim and the Character inspector; the planned Character creator is area 30
+  - 4.9.6 Character panel and creator - `editor/AnimationTabCharacter.cpp` (DrawCharacterAnim), `editor/main.cpp` (the Character inspector) - DrawCharacterAnim and the Character inspector; the planned Character creator is area 30
 - **Code:** `Components/Character`, `Components/Sockets`, `editor/main.cpp`
 - **API:** `Character` (`height`, `skin`, `hairStyle`, `hatStyle`, `BuildParts()`, `RemoveParts()`, `BindCustomMesh`, `separateParts`, `driveExternal`); GameObject > 3D > Character
 - **Editor:** Character inspector, "Separate Into Parts (editable rig)", Unrig, Animation tab

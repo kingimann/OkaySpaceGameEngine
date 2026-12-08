@@ -609,12 +609,12 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 - `SetContextGetter` function, line 133: For apps with several UI contexts (the launcher's chat has its own OS window): the getter returns the context drawing right
 - `BrowserEntry` struct, line 137
 - `BrowserModel` class, line 140: The state of the built-in browser, without any drawing, so it can be tested.
-- `DrawBuiltin` function, line 184: Draws the built-in browser as a modal window when a request is waiting; call once per frame
-- `BuiltinOpen` function, line 185
-- `BuiltinModel` function, line 186
-- `FinishBuiltin` function, line 189: Ends the showing dialog: accepted -> the callback gets model->Result(); otherwise nothing is
-- `CancelBuiltin` function, line 190
-- `AnswerBuiltinForTests` function, line 193: Tests / automation: answers the showing built-in dialog with 'paths' as if the user chose them.
+- `DrawBuiltin` function, line 186: Draws the built-in browser as a modal window when a request is waiting; call once per frame
+- `BuiltinOpen` function, line 187
+- `BuiltinModel` function, line 188
+- `FinishBuiltin` function, line 191: Ends the showing dialog: accepted -> the callback gets model->Result(); otherwise nothing is
+- `CancelBuiltin` function, line 192
+- `AnswerBuiltinForTests` function, line 195: Tests / automation: answers the showing built-in dialog with 'paths' as if the user chose them.
 
 ## `shared/FileLock.hpp`
 

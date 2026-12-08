@@ -894,7 +894,9 @@ A `ref` parameter needs `ref` at the call (OS2048), and one call cannot lend the
 a third field), array items at different constant indexes, and two items of one List (`Apply(ref xs[i], ref xs[j])`,
 checked while the program runs: a panic when i == j). Still refused: the same field twice, the same index expression
 twice (`ref xs[i], ref xs[i]`), an item with its whole List (`Grow(ref xs[0], ref xs)`: Grow could move the items), two
-`ref m.At(k)` of a Map (At may grow it), and a `ref` local that may be the same item as another argument.
+`ref m.At(k)` of a Map (At may grow it), and a `ref` local that may be the same item as another argument. A new struct,
+array or tuple literal that only reads the lent value is a copy, so `s.items.Push(Item { n = s.count })` is fine;
+`xs.Push(xs[0])` (an item of the List being pushed to, passed by its address) is not.
 
 ```okayscript error=OS2049
 module twiceLent

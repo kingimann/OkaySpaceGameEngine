@@ -8343,8 +8343,9 @@ private:
                 const Expr* o = ko.second;
                 const bool lentToo = o->refArg || o == refThis;
                 // a number, bool, char or pointer is read into a register before the call starts: a copy, so reading the
-                // lent value for it is safe (`list.Push(list.Length())`); an aggregate is passed by its address
-                if (!lentToo && o->ty && !o->ty->IsAggregate()) continue;
+                // lent value for it is safe (`list.Push(list.Length())`); an aggregate is passed by its address, but a
+                // new one built in the call's arguments is its own (`s.items.Push(Item { n = s.count })`)
+                if (!lentToo && o->ty && (!o->ty->IsAggregate() || BuiltCopy(*o))) continue;
                 const Loc lo = LocOf(o, true);
                 if (lo.root == l.loc.root) {
                     const Rel r = Compare(l.loc, lo);
@@ -8373,6 +8374,32 @@ private:
                 }
             }
         }
+    }
+    // A struct, array or tuple literal is a new value, built in its own place before the call starts, and what it reads
+    // is copied into it then (design note 98.7). Only literals that read and change nothing are counted: their parts are
+    // numbers, names, fields, items (of arrays, or of a List through At, Get or [ ], which move nothing), casts,
+    // operators and such literals, with no other call (a call could change the lent variable before the call that
+    // borrows it starts: `xs.At(0).items.Push(Item { n = Grow(ref xs) })`).
+    bool BuiltCopy(const Expr& e) const {
+        if (e.kind != ExprKind::StructLit && e.kind != ExprKind::ArrayLit && e.kind != ExprKind::Tuple) return false;
+        return ReadsOnly(e);
+    }
+    bool ReadsOnly(const Expr& e) const {
+        switch (e.kind) {
+        case ExprKind::Int: case ExprKind::Float: case ExprKind::Char: case ExprKind::Bool: case ExprKind::Str:
+        case ExprKind::Name: case ExprKind::Unary: case ExprKind::Binary: case ExprKind::Field: case ExprKind::Index:
+        case ExprKind::Cast: case ExprKind::StructLit: case ExprKind::ArrayLit: case ExprKind::Tuple:
+            break;
+        case ExprKind::Call:
+            if (ListItemCall(e)) break;
+            return false;
+        default:
+            return false;
+        }
+        if (e.stmt || e.orElse) return false;
+        for (const auto& k : e.kids)
+            if (k && !ReadsOnly(*k)) return false;
+        return true;
     }
     // Design note 98: two places that may be the same List item can be checked while the program runs when both are
     // that item or fields of it (struct fields only, so the item's address is the place's minus a constant), the item
@@ -10814,18 +10841,19 @@ private:
     };
     int queryCount_ = 0;
     std::string QName(const char* what) { return std::string("$") + what + std::to_string(++queryCount_); }
-    // `top` is a chain of query steps on a source: the steps, first to last, and the source.
-    // A name before a query's step that is not a value (`lib.Total()`: lib is a module; `Shape.Total()`: an enum): the
-    // call is that module's function or that enum's member, not a query.
+    // A name before a query's step that is not a value (`lib.Total()`: lib is a module or an import alias;
+    // `Shape.Total()`: an enum): the call is that module's function or that enum's member, not a query.
     bool NamesNoValue(const Expr& e) {
         if (e.kind != ExprKind::Name || !e.qual.empty() || Lookup(e.text) != -1) return false;
         return IsImportAlias(e.text) || EnumOfName(e);
     }
-    static bool QueryChain(Expr& top, std::vector<QStep>& steps, Expr*& src) {
+    // `top` is a chain of query steps on a source: the steps, first to last, and the source. The chain stops at a
+    // module's function whose name is also a step (`lib.First(5).Keep(..)`: the source is the value lib.First returns).
+    bool QueryChain(Expr& top, std::vector<QStep>& steps, Expr*& src) {
         Expr* cur = &top;
         while (cur->kind == ExprKind::Call && cur->kids[0]->kind == ExprKind::Field && !cur->kids[0]->kids.empty() &&
                (QueryViewOp(cur->kids[0]->text) || QueryResultOp(cur->kids[0]->text)) && !cur->tryKind && !cur->spawn &&
-               cur->kids[0]->typeArgs.empty()) {
+               cur->kids[0]->typeArgs.empty() && !NamesNoValue(*cur->kids[0]->kids[0])) {
             QStep st;
             st.op = cur->kids[0]->text;
             st.call = cur;
@@ -11477,7 +11505,7 @@ private:
         if (s.expr->kind != ExprKind::Call) return false;
         QPlan q;
         Expr* srcE = nullptr;
-        if (!QueryChain(*s.expr, q.steps, srcE) || NamesNoValue(*srcE)) return false;
+        if (!QueryChain(*s.expr, q.steps, srcE)) return false;
         for (const QStep& st : q.steps)
             if (!QueryViewOp(st.op)) return false;  // a result (`xs.Keep(..).ToList()`) is a value: walked as one
         QSource src;
@@ -11544,7 +11572,7 @@ private:
     const Type* QueryValue(Expr& e) {
         QPlan q;
         Expr* srcE = nullptr;
-        if (!QueryChain(e, q.steps, srcE) || NamesNoValue(*srcE)) return nullptr;
+        if (!QueryChain(e, q.steps, srcE)) return nullptr;
         for (std::size_t k = 0; k + 1 < q.steps.size(); ++k)
             if (!QueryViewOp(q.steps[k].op)) return nullptr;
         QSource src;

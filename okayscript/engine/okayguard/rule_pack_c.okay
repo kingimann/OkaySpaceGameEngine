@@ -1,0 +1,206 @@
+module engine.okayguard.rule_pack_c
+import okay.math
+import engine.okayguard.rule_pack as rp
+import engine.okayinput.text_bytes as tb
+
+// The C interface of rule_pack.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Text in is
+// a pointer and a count, text out a buffer and its room (the whole length returned). A pack crosses as its text and
+// comes back as a dump (Dump below: every field, numbers as their bits in hex), written as okayguard_rules_compare.cpp
+// writes the C++'s.
+//   okay_guard_rules_parse(text, out) -> bool (out: the dump, or the error), text(text, out) -> bool (the canonical
+//   text), merged(text, out) (WithBuiltIns of the pack, or of an empty one when it does not read), find(text, id) ->
+//   int64_t, matching(text, kind, value, out), of_kind(text, kind, out), for_game(text, game) -> bool,
+//   valid_match(kind, value, out) -> bool, parse_number(text, lo, hi, double* out) -> bool,
+//   parse_uint(text, max, uint64_t* out) -> bool, names(out): every level, category and kind name with its number
+//   read back, parse_level(text) / parse_category(text) / kind_from_name(text) -> int32_t (-1: none), valid_id(text),
+//   is_hex(text, len), valid_file_name(text), printable(text, cap) -> bool, object_path(game, out), signed_bytes(body, out)
+// Our own code.
+
+public function Dump(rp.Pack p, ref string s) {
+    s.Append("version ")
+    s.AppendU64(p.version)
+    s.Append("\ngame ")
+    s.Append(p.game)
+    s.Append("\nbody ")
+    s.AppendU64(p.body.Length())
+    s.Append(" ")
+    s.Append(p.body)
+    s.Append("\nkey ")
+    s.Append(p.keyId)
+    s.Append("\nsig ")
+    s.Append(p.signature)
+    s.Append("\n")
+    for (unsigned long i = 0; i < p.rules.Length(); i++) {
+        rp.Rule r = p.rules[i].Copy()
+        s.Append("rule ")
+        s.Append(r.id)
+        s.Append("|")
+        s.AppendI64(r.category as long)
+        s.Append("|")
+        s.AppendI64(r.severity as long)
+        s.Append("|")
+        s.AppendI64(r.action as long)
+        s.Append(if (r.devtool) "|1|" else "|0|")
+        s.AppendI64(r.repeat as long)
+        s.Append("|")
+        s.AppendHex(math.Bits(r.window), 16)
+        s.Append("|")
+        s.AppendHex(math.Bits(r.cooldown), 16)
+        s.Append("|")
+        s.Append(r.desc)
+        s.Append(if (r.builtIn) "|1\n" else "|0\n")
+        for (unsigned long j = 0; j < r.matches.Length(); j++) {
+            s.Append(" m ")
+            s.AppendI64(r.matches[j].kind as long)
+            s.Append(" ")
+            s.Append(r.matches[j].value)
+            s.Append("\n")
+        }
+    }
+}
+
+function Read(unsigned char[] text, ref rp.Pack p, ref rp.ParseResult r) -> bool { return rp.Parse(tb.FromC(text), ref p, ref r) }
+
+function Parse(unsigned char[] text, unsigned char[] out) -> bool {
+    rp.Pack p = rp.Pack()
+    rp.ParseResult r = rp.ParseResult()
+    bool ok = Read(text, ref p, ref r)
+    string s = string()
+    if (ok) { Dump(p, ref s) } else { s = r.error.Copy() }
+    tb.ToC(s, out)
+    return ok
+}
+function Text(unsigned char[] text, unsigned char[] out) -> bool {
+    rp.Pack p = rp.Pack()
+    rp.ParseResult r = rp.ParseResult()
+    bool ok = Read(text, ref p, ref r)
+    string t = if (ok) rp.Text(p) else string()
+    tb.ToC(t, out)
+    return ok
+}
+function MergedOf(unsigned char[] text) -> rp.Pack {
+    rp.Pack p = rp.Pack()
+    rp.ParseResult r = rp.ParseResult()
+    if (!Read(text, ref p, ref r)) { p = rp.Pack() }
+    return rp.WithBuiltIns(p)
+}
+function Merged(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    string s = string()
+    Dump(MergedOf(text), ref s)
+    return tb.ToC(s, out)
+}
+function FindIn(unsigned char[] text, unsigned char[] id) -> long { return rp.Find(MergedOf(text), tb.FromC(id)) }
+function Matching(unsigned char[] text, int kind, unsigned char[] value, unsigned char[] out) -> unsigned long {
+    rp.Pack p = MergedOf(text)
+    List<unsigned long> m = rp.Matching(p, kind, tb.FromC(value))
+    string s = string()
+    for (unsigned long i = 0; i < m.Length(); i++) {
+        s.Append(p.rules[m[i]].id)
+        s.Append("\n")
+    }
+    return tb.ToC(s, out)
+}
+function OfKind(unsigned char[] text, int kind, unsigned char[] out) -> unsigned long {
+    rp.Pack p = MergedOf(text)
+    List<rp.RuleMatch> m = rp.OfKind(p, kind)
+    string s = string()
+    for (unsigned long i = 0; i < m.Length(); i++) {
+        s.Append(p.rules[m[i].rule].id)
+        s.Append(" ")
+        s.Append(p.rules[m[i].rule].matches[m[i].match].value)
+        s.Append("\n")
+    }
+    return tb.ToC(s, out)
+}
+function ForGame(unsigned char[] text, unsigned char[] game) -> bool {
+    rp.Pack p = rp.Pack()
+    rp.ParseResult r = rp.ParseResult()
+    if (!Read(text, ref p, ref r)) { p = rp.Pack() }
+    return rp.ForGame(p, tb.FromC(game))
+}
+function ValidMatch(int kind, unsigned char[] value, unsigned char[] out) -> bool {
+    string v = tb.FromC(value)
+    bool ok = rp.ValidMatchValue(kind, ref v)
+    tb.ToC(v, out)
+    return ok
+}
+function ParseNumber(unsigned char[] text, double lo, double hi, ref double out) -> bool {
+    return rp.ParseNumber(tb.FromC(text), ref out, lo, hi)
+}
+function ParseUint(unsigned char[] text, unsigned long max, ref unsigned long out) -> bool {
+    return rp.ParseUint(tb.FromC(text), ref out, max)
+}
+function Names(unsigned char[] out) -> unsigned long {
+    string s = string()
+    for (int i = 0; i < 14; i++) {
+        int l = -1
+        int c = -1
+        int k = -1
+        rp.ParseLevel(rp.LevelName(i), ref l)
+        rp.ParseCategory(rp.CategoryName(i), ref c)
+        rp.MatchKindFromName(rp.MatchKindName(i), ref k)
+        s.AppendI64(i as long)
+        s.Append(" ")
+        s.Append(rp.LevelName(i))
+        s.Append(" ")
+        s.AppendI64(l as long)
+        s.Append(" ")
+        s.Append(rp.MatchKindName(i))
+        s.Append(" ")
+        s.AppendI64(k as long)
+        s.Append(" ")
+        s.AppendI64(rp.MinLevel(i, rp.DISCONNECT) as long)
+        s.Append("\n")
+        if (i >= 0 && i <= rp.OTHER) {
+            s.Append(rp.CategoryName(i))
+            s.Append(" ")
+            s.AppendI64(c as long)
+            s.Append("\n")
+        }
+    }
+    return tb.ToC(s, out)
+}
+function ParseLevel(unsigned char[] text) -> int {
+    int l = -1
+    if (!rp.ParseLevel(tb.FromC(text), ref l)) { return -1 }
+    return l
+}
+function ParseCategory(unsigned char[] text) -> int {
+    int c = -1
+    if (!rp.ParseCategory(tb.FromC(text), ref c)) { return -1 }
+    return c
+}
+function KindFromName(unsigned char[] text) -> int {
+    int k = -1
+    if (!rp.MatchKindFromName(tb.FromC(text), ref k)) { return -1 }
+    return k
+}
+function ValidId(unsigned char[] text) -> bool { return rp.ValidId(tb.FromC(text)) }
+function IsHex(unsigned char[] text, unsigned long len) -> bool { return rp.IsHex(tb.FromC(text), len) }
+function ValidFileName(unsigned char[] text) -> bool { return rp.ValidFileName(tb.FromC(text)) }
+function Printable(unsigned char[] text, unsigned long cap) -> bool { return rp.PrintableAscii(tb.FromC(text), cap) }
+function ObjectPath(unsigned char[] game, unsigned char[] out) -> unsigned long { return tb.ToC(rp.ObjectPath(tb.FromC(game)), out) }
+function SignedBytes(unsigned char[] body, unsigned char[] out) -> unsigned long { return tb.ToC(rp.SignedBytes(tb.FromC(body)), out) }
+
+export "C" "okay_guard_rules_" {
+    parse = Parse
+    text = Text
+    merged = Merged
+    find = FindIn
+    matching = Matching
+    of_kind = OfKind
+    for_game = ForGame
+    valid_match = ValidMatch
+    parse_number = ParseNumber
+    parse_uint = ParseUint
+    names = Names
+    parse_level = ParseLevel
+    parse_category = ParseCategory
+    kind_from_name = KindFromName
+    valid_id = ValidId
+    is_hex = IsHex
+    valid_file_name = ValidFileName
+    printable = Printable
+    object_path = ObjectPath
+    signed_bytes = SignedBytes
+}

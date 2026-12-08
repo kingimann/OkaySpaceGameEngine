@@ -1,0 +1,731 @@
+module engine.debug.regression
+import okay.math
+import okay.text as tx
+import engine.debug.debug_util as du
+import engine.core.save_text as st
+import engine.okayinput.text_bytes as tb
+
+// The regression helpers' pure half in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and
+// automation"; design note 107 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Testing/Regression.cpp (okay::testing): the text golden compare (line endings, trailing spaces and blank
+// lines, numbers within an absolute or relative tolerance, a number never taken from inside a word), the binary compare
+// (bytes within a tolerance, or little-endian floats), the golden-file results around them (the file's bytes, or that
+// it could not be read or written, are inputs), the scene digest's text (`Fixed`, the FNV-1a hash of the lines, HashHex,
+// ToText, DiffDigests), CompareImages with its diff image, and the PPM reader (P6 and P3) and writer on bytes.
+// What stays C++: the files themselves, OKAY_UPDATE_GOLDEN, DigestScene (it walks a live Scene), PNG through Image::Load
+// and SavePNG, and the software renderer. tests/okayscript_compare/interop/debug_regression_compare.cpp checks both give
+// the same answers. Written from our own C++, the C standard's strtod (okay.text's ReadF64Prefix) and atoi (text_bytes' Atoi), the Netpbm PPM format's description
+// (P6 binary, P3 text, '#' comments) and the FNV-1a hash's public description (with the engine's own start value); our own code.
+
+public struct GoldenResult : Copying {
+    public bool ok
+    public bool updated
+    public bool missing
+    public unsigned long differences
+    public string message
+}
+function Ok() -> GoldenResult {
+    GoldenResult r = GoldenResult()
+    r.ok = true
+    return r
+}
+
+public function Updated(string_view path) -> GoldenResult {
+    GoldenResult r = Ok()
+    r.updated = true
+    r.message = string("golden updated: ")
+    r.message.Append(path)
+    return r
+}
+public function Missing(string_view path) -> GoldenResult {
+    GoldenResult r = GoldenResult()
+    r.missing = true
+    r.message = string("golden file not found: ")
+    r.message.Append(path)
+    r.message.Append(" (run with OKAY_UPDATE_GOLDEN=1 to create it)")
+    return r
+}
+public function CannotWrite(string_view what, string_view path) -> GoldenResult {
+    GoldenResult r = GoldenResult()
+    r.message = string("cannot write ")
+    r.message.Append(what)
+    r.message.PushByte(32)
+    r.message.Append(path)
+    return r
+}
+
+// ---- text
+
+public struct TextOptions : Copying {
+    public bool normalizeLineEndings
+    public bool trimTrailingWhitespace
+    public bool ignoreTrailingNewlines
+    public double numberTolerance
+    public double relativeTolerance
+    public unsigned long maxReportedDiffs
+}
+public function DefaultTextOptions() -> TextOptions {
+    TextOptions o = TextOptions()
+    o.normalizeLineEndings = true
+    o.trimTrailingWhitespace = true
+    o.ignoreTrailingNewlines = true
+    o.maxReportedDiffs = 10
+    return o
+}
+
+function SplitLines(string_view text, TextOptions o) -> List<string> {
+    List<string> lines = List<string>()
+    string cur = string()
+    unsigned long i = 0
+    while (i < text.length) {
+        unsigned char c = text[i]
+        if (c == 10 || (c == 13 && o.normalizeLineEndings)) {
+            if (c == 13 && i + 1 < text.length && text[i + 1] == 10) { i++ }
+            lines.Push(cur.Copy())
+            cur.Clear()
+        } else {
+            cur.PushByte(c)
+        }
+        i++
+    }
+    lines.Push(cur.Copy())   // the text after the last newline (empty when it ended with one)
+    if (o.trimTrailingWhitespace) {
+        for (unsigned long k = 0; k < lines.Length(); k++) {
+            string_view l = lines[k].AsStr()
+            unsigned long end = l.length
+            while (end > 0 && (l[end - 1] == 32 || l[end - 1] == 9 || l[end - 1] == 13)) { end-- }
+            if (end < l.length) {
+                string t = string(l.ByteRange(0, end))
+                lines[k] = t
+            }
+        }
+    }
+    if (o.ignoreTrailingNewlines) {
+        while (lines.Length() > 0 && lines[lines.Length() - 1].Length() == 0) {
+            string gone = lines.Pop()
+        }
+    }
+    return lines
+}
+
+struct Piece : Copying {
+    internal bool number
+    internal string text
+    internal double value
+}
+
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+// C's isalnum in the "C" locale, or '_'.
+function IsWordChar(unsigned char c) -> bool { return IsDigit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
+
+// A line in runs of plain text and numbers; a number is not taken from inside a word ("Cube2" stays text). The number is
+// strtod's (numparse::ReadDouble's) longest one, and only when no word byte other than 'e' or 'E' follows it.
+function Pieces(string_view s) -> List<Piece> {
+    List<Piece> out = List<Piece>()
+    string text = string()
+    unsigned long i = 0
+    while (i < s.length) {
+        bool startsNumber = (i == 0 || !IsWordChar(s[i - 1])) &&
+            (IsDigit(s[i]) || ((s[i] == 45 || s[i] == 43 || s[i] == 46) && i + 1 < s.length &&
+             (IsDigit(s[i + 1]) || (s[i + 1] == 46 && i + 2 < s.length && IsDigit(s[i + 2])))))
+        if (startsNumber) {
+            double v = 0.0
+            int status = 0
+            unsigned long used = tx.ReadF64Prefix(s.ByteRange(i, s.length), ref v, ref status)
+            unsigned long end = i + used
+            if (used > 0 && !(end < s.length && IsWordChar(s[end]) && s[end] != 101 && s[end] != 69)) {
+                if (text.Length() > 0) {
+                    Piece t = Piece()
+                    t.text = text.Copy()
+                    out.Push(t)
+                    text.Clear()
+                }
+                Piece p = Piece()
+                p.number = true
+                p.text = string(s.ByteRange(i, end))
+                p.value = v
+                out.Push(p)
+                i = end
+                continue
+            }
+        }
+        text.PushByte(s[i])
+        i++
+    }
+    if (text.Length() > 0) {
+        Piece t = Piece()
+        t.text = text.Copy()
+        out.Push(t)
+    }
+    return out
+}
+function NumbersClose(double a, double b, TextOptions o) -> bool {
+    if (a == b) { return true }
+    if (a != a && b != b) { return true }
+    double d = math.Abs(a - b)
+    if (d <= o.numberTolerance) { return true }
+    return o.relativeTolerance > 0.0 && d <= o.relativeTolerance * math.Max(math.Abs(a), math.Abs(b))
+}
+
+function LinesMatch(string_view a, string_view e, TextOptions o) -> bool {
+    if (a == e) { return true }
+    if (o.numberTolerance <= 0.0 && o.relativeTolerance <= 0.0) { return false }
+    List<Piece> pa = Pieces(a)
+    List<Piece> pe = Pieces(e)
+    if (pa.Length() != pe.Length()) { return false }
+    for (unsigned long i = 0; i < pa.Length(); i++) {
+        if (pa[i].number != pe[i].number) { return false }
+        if (pa[i].number) {
+            if (!NumbersClose(pa[i].value, pe[i].value, o)) { return false }
+        } else if (pa[i].text != pe[i].text) {
+            return false
+        }
+    }
+    return true
+}
+
+function AppendShort(ref string out, string_view s) {
+    if (s.length <= 200) {
+        out.Append(s)
+    } else {
+        out.Append(s.ByteRange(0, 200))
+        out.Append("...")
+    }
+}
+function Lines(ref string out, unsigned long n) {
+    out.AppendU64(n)
+    out.Append(" line")
+    if (n != 1) { out.PushByte(115) }
+}
+
+// CompareText: line by line under the options.
+public function CompareText(string_view actual, string_view expected, TextOptions o) -> GoldenResult {
+    List<string> a = SplitLines(actual, o)
+    List<string> e = SplitLines(expected, o)
+    GoldenResult r = Ok()
+    string msg = string()
+    unsigned long n = math.Max(a.Length(), e.Length())
+    for (unsigned long i = 0; i < n; i++) {
+        bool hasA = i < a.Length()
+        bool hasE = i < e.Length()
+        if (hasA && hasE && LinesMatch(a[i], e[i], o)) { continue }
+        if (r.differences < o.maxReportedDiffs) {
+            msg.Append("  line ")
+            msg.AppendU64(i + 1)
+            msg.Append(":\n    expected: ")
+            if (hasE) { AppendShort(ref msg, e[i]) } else { msg.Append("(no such line)") }
+            msg.Append("\n    actual:   ")
+            if (hasA) { AppendShort(ref msg, a[i]) } else { msg.Append("(no such line)") }
+            msg.PushByte(10)
+        }
+        r.differences++
+    }
+    if (r.differences > 0) {
+        r.ok = false
+        string head = string()
+        Lines(ref head, r.differences)
+        head.Append(" differ")
+        if (a.Length() != e.Length()) {
+            head.Append(" (")
+            head.AppendU64(a.Length())
+            head.Append(" lines, golden has ")
+            head.AppendU64(e.Length())
+            head.PushByte(41)
+        }
+        r.message = head
+        r.message.Append(":\n")
+        r.message.Append(msg)
+        if (r.differences > o.maxReportedDiffs) {
+            r.message.Append("  ... and ")
+            r.message.AppendU64(r.differences - o.maxReportedDiffs)
+            r.message.Append(" more\n")
+        }
+    }
+    return r
+}
+
+// CompareTextToGolden, with the file's part as inputs: `update` (asked for, or OKAY_UPDATE_GOLDEN) and whether the write
+// worked; else whether the golden could be read and its bytes.
+public function TextAgainstGolden(string_view actual, string_view path, TextOptions o, bool update, bool writeOk, bool readOk,
+                                  string_view golden) -> GoldenResult {
+    if (update) {
+        if (!writeOk) { return CannotWrite("golden file", path) }
+        return Updated(path)
+    }
+    if (!readOk) { return Missing(path) }
+    GoldenResult r = CompareText(actual, golden, o)
+    if (!r.ok) { r.message = Prefixed("text differs from ", path, r.message) }
+    return r
+}
+function Prefixed(string_view head, string_view path, string_view rest) -> string {
+    string m = string(head)
+    m.Append(path)
+    m.Append(": ")
+    m.Append(rest)
+    return m
+}
+
+// ---- binary
+
+public struct BinaryOptions : Copying {
+    public int byteTolerance
+    public unsigned long maxDifferingBytes
+    public bool asFloat32
+    public float floatTolerance
+    public unsigned long maxReportedDiffs
+}
+public function DefaultBinaryOptions() -> BinaryOptions {
+    BinaryOptions o = BinaryOptions()
+    o.maxReportedDiffs = 10
+    return o
+}
+
+function FloatAt(unsigned char[] b, unsigned long i) -> float {
+    unsigned int u = (b[i] as unsigned int) | ((b[i + 1] as unsigned int) << 8) | ((b[i + 2] as unsigned int) << 16) |
+                     ((b[i + 3] as unsigned int) << 24)
+    return math.FromBits(u)
+}
+
+public function CompareBinary(unsigned char[] actual, unsigned char[] expected, BinaryOptions o) -> GoldenResult {
+    GoldenResult r = Ok()
+    if (actual.length != expected.length) {
+        r.ok = false
+        r.differences = 1
+        r.message = string("size differs: ")
+        r.message.AppendU64(actual.length)
+        r.message.Append(" bytes, golden has ")
+        r.message.AppendU64(expected.length)
+        return r
+    }
+    string msg = string()
+    unsigned long over = 0
+    unsigned long i = 0
+    if (o.asFloat32) {
+        while (i + 4 <= actual.length) {
+            float a = FloatAt(actual, i)
+            float e = FloatAt(expected, i)
+            bool bothNan = a != a && e != e
+            if (!(bothNan || a == e || math.Abs((a as double) - (e as double)) <= (o.floatTolerance as double))) {
+                if (over < o.maxReportedDiffs) {
+                    msg.Append("  float ")
+                    msg.AppendU64(i / 4)
+                    msg.Append(": ")
+                    du.AppendFixedText(ref msg, a as double, 6)
+                    msg.Append(" vs golden ")
+                    du.AppendFixedText(ref msg, e as double, 6)
+                    msg.PushByte(10)
+                }
+                over++
+            }
+            i = i + 4
+        }
+    }
+    int tolerance = if (o.asFloat32) 0 else o.byteTolerance
+    while (i < actual.length) {
+        int d = math.Abs((actual[i] as int) - (expected[i] as int))
+        if (d > tolerance) {
+            if (over < o.maxReportedDiffs) {
+                msg.Append("  byte ")
+                msg.AppendU64(i)
+                msg.Append(": ")
+                msg.AppendU64(actual[i] as unsigned long)
+                msg.Append(" vs golden ")
+                msg.AppendU64(expected[i] as unsigned long)
+                msg.PushByte(10)
+            }
+            over++
+        }
+        i++
+    }
+    r.differences = over
+    if (over > o.maxDifferingBytes) {
+        r.ok = false
+        r.message = string()
+        r.message.AppendU64(over)
+        r.message.Append(if (o.asFloat32) " value" else " byte")
+        if (over != 1) { r.message.PushByte(115) }
+        r.message.Append(" differ:\n")
+        r.message.Append(msg)
+        if (over > o.maxReportedDiffs) {
+            r.message.Append("  ... and ")
+            r.message.AppendU64(over - o.maxReportedDiffs)
+            r.message.Append(" more\n")
+        }
+    }
+    return r
+}
+
+// CompareBinaryToGolden, the file's part as inputs (as TextAgainstGolden).
+public function BinaryAgainstGolden(unsigned char[] actual, string_view path, BinaryOptions o, bool update, bool writeOk,
+                                    bool readOk, unsigned char[] golden) -> GoldenResult {
+    if (update) {
+        if (!writeOk) { return CannotWrite("golden file", path) }
+        return Updated(path)
+    }
+    if (!readOk) { return Missing(path) }
+    GoldenResult r = CompareBinary(actual, golden, o)
+    if (!r.ok) { r.message = Prefixed("binary differs from ", path, r.message) }
+    return r
+}
+
+// ---- scene digest text
+
+// A rounded value as fixed-point text without printf: 1.5 at 3 decimals is "1.500"; a value that rounds to zero is never
+// "-0.000"; NaN "nan", infinities "inf" / "-inf", beyond 9e15 once scaled "huge" / "-huge". Decimals are kept in 0..9.
+public function Fixed(double v, int decimalsIn) -> string {
+    if (v != v) { return string("nan") }
+    if (!math.IsFinite(v)) { return string(if (v < 0.0) "-inf" else "inf") }
+    int decimals = if (decimalsIn < 0) 0 else if (decimalsIn > 9) 9 else decimalsIn
+    long p10 = 1
+    for (int i = 0; i < decimals; i++) { p10 = p10 * 10 }
+    double scaled = math.Round(v * (p10 as double))
+    if (math.Abs(scaled) > 9.0e15) { return string(if (v < 0.0) "-huge" else "huge") }
+    long n = scaled as long
+    bool neg = n < 0
+    if (neg) { n = -n }
+    string s = string()
+    if (neg) { s.PushByte(45) }
+    s.AppendI64(n / p10)
+    if (decimals > 0) {
+        string frac = string()
+        frac.AppendI64(n % p10)
+        s.PushByte(46)
+        for (unsigned long k = frac.Length(); k < decimals as unsigned long; k++) { s.PushByte(48) }
+        s.Append(frac)
+    }
+    return s
+}
+
+// FNV-1a (64-bit) over the lines, each followed by a newline byte, from the engine's start value 1469598103934665603
+// (the save checksum's; engine.core.save_text's Fnv1a).
+public function HashLines(List<string> lines) -> unsigned long {
+    unsigned long h = st.Fnv1a("", 0)
+    for (unsigned long i = 0; i < lines.Length(); i++) {
+        h = st.Fnv1a(lines[i], lines[i].Length(), h)
+        h = st.Fnv1a("\n", 1, h)
+    }
+    return h
+}
+
+public struct SceneDigest : Copying {
+    public unsigned long hash
+    public List<string> lines
+}
+// A digest of these lines: sorted, then hashed (DigestScene's end).
+public function DigestOf(List<string> linesIn) -> SceneDigest {
+    SceneDigest d = SceneDigest()
+    d.lines = linesIn.Copy()
+    d.lines.Sort()
+    d.hash = HashLines(d.lines)
+    return d
+}
+public function HashHex(unsigned long hash) -> string {
+    string s = string()
+    s.AppendHex(hash, 16)
+    return s
+}
+// "scenehash <hex>\n" and the lines: the golden file format.
+public function DigestText(SceneDigest d) -> string {
+    string t = string("scenehash ")
+    t.Append(HashHex(d.hash))
+    t.PushByte(10)
+    for (unsigned long i = 0; i < d.lines.Length(); i++) {
+        t.Append(d.lines[i])
+        t.PushByte(10)
+    }
+    return t
+}
+
+// The lines removed ("- ") and added ("+ ") between two sorted digests, at most `maxLines`, then "... and N more".
+public function DiffDigests(SceneDigest expected, SceneDigest actual, unsigned long maxLines) -> string {
+    string out = string()
+    unsigned long shown = 0
+    unsigned long total = 0
+    unsigned long i = 0
+    unsigned long j = 0
+    unsigned long ne = expected.lines.Length()
+    unsigned long na = actual.lines.Length()
+    while (i < ne || j < na) {
+        if (j >= na || (i < ne && expected.lines[i] < actual.lines[j])) {
+            total++
+            if (shown < maxLines) {
+                out.Append("- ")
+                out.Append(expected.lines[i])
+                out.PushByte(10)
+                shown++
+            }
+            i++
+        } else if (i >= ne || actual.lines[j] < expected.lines[i]) {
+            total++
+            if (shown < maxLines) {
+                out.Append("+ ")
+                out.Append(actual.lines[j])
+                out.PushByte(10)
+                shown++
+            }
+            j++
+        } else {
+            i++
+            j++
+        }
+    }
+    if (total > shown) {
+        out.Append("... and ")
+        out.AppendU64(total - shown)
+        out.Append(" more\n")
+    }
+    return out
+}
+
+// ---- images (RGBA bytes, rows top to bottom)
+
+public struct Image : Copying {
+    public int width
+    public int height
+    public List<unsigned char> rgba
+}
+public function NewImage(int w, int h) -> Image {
+    Image im = Image()
+    im.width = w
+    im.height = h
+    unsigned long n = (w as unsigned long) * (h as unsigned long) * 4
+    im.rgba.Reserve(n)
+    for (unsigned long i = 0; i < n; i++) { im.rgba.Push(0) }
+    return im
+}
+public function Valid(Image im) -> bool {
+    return im.width > 0 && im.height > 0 && im.rgba.Length() == (im.width as unsigned long) * (im.height as unsigned long) * 4
+}
+
+public struct ImageOptions : Copying {
+    public int channelTolerance
+    public double maxDifferingFraction
+    public unsigned long maxDifferingPixels
+    public bool compareAlpha
+}
+
+public struct ImageCompare : Copying {
+    public bool match
+    public bool sizeMismatch
+    public unsigned long differingPixels
+    public int maxChannelDiff
+    public double meanChannelDiff
+    public Image diff
+    public string message
+}
+
+public function CompareImages(Image actual, Image expected, ImageOptions o) -> ImageCompare {
+    ImageCompare r = ImageCompare()
+    int aw = actual.width
+    int ah = actual.height
+    int ew = expected.width
+    int eh = expected.height
+    if (aw != ew || ah != eh) {
+        r.sizeMismatch = true
+        r.message = string("image is ")
+        r.message.AppendI64(aw as long)
+        r.message.PushByte(120)
+        r.message.AppendI64(ah as long)
+        r.message.Append(", golden is ")
+        r.message.AppendI64(ew as long)
+        r.message.PushByte(120)
+        r.message.AppendI64(eh as long)
+        int w = math.Max(aw, ew)
+        int h = math.Max(ah, eh)
+        r.diff = NewImage(w, h)
+        for (unsigned long p = 0; p + 3 < r.diff.rgba.Length(); p = p + 4) {
+            r.diff.rgba[p] = 255
+            r.diff.rgba[p + 3] = 255
+        }
+        return r
+    }
+    int w = aw
+    int h = ah
+    r.diff = NewImage(w, h)
+    unsigned long total = (w as unsigned long) * (h as unsigned long)
+    unsigned long channels = if (o.compareAlpha) 4 else 3
+    double sum = 0.0
+    for (unsigned long at = 0; at < total * 4; at = at + 4) {
+        int worst = 0
+        for (unsigned long c = 0; c < channels; c++) {
+            int d = math.Abs((actual.rgba[at + c] as int) - (expected.rgba[at + c] as int))
+            sum = sum + (d as double)
+            if (d > worst) { worst = d }
+        }
+        if (worst > r.maxChannelDiff) { r.maxChannelDiff = worst }
+        if (worst > o.channelTolerance) {
+            r.differingPixels++
+            r.diff.rgba[at] = math.Min(255, 128 + worst) as unsigned char
+            r.diff.rgba[at + 1] = 0
+            r.diff.rgba[at + 2] = 0
+        } else {
+            int sumRgb = (actual.rgba[at] as int) + (actual.rgba[at + 1] as int) + (actual.rgba[at + 2] as int)
+            unsigned char dim = (sumRgb / 3 / 4 + 24) as unsigned char
+            r.diff.rgba[at] = dim
+            r.diff.rgba[at + 1] = dim
+            r.diff.rgba[at + 2] = dim
+        }
+        r.diff.rgba[at + 3] = 255
+    }
+    r.meanChannelDiff = if (total > 0) sum / ((total * channels) as double) else 0.0
+    double fraction = if (o.maxDifferingFraction < 0.0) 0.0 else if (o.maxDifferingFraction > 1.0) 1.0 else o.maxDifferingFraction
+    // SafeSize: a NaN fraction allows 0 pixels
+    unsigned long byFraction = math.Floor(fraction * (total as double)) as unsigned long
+    unsigned long allowed = math.Max(o.maxDifferingPixels, byFraction)
+    r.match = r.differingPixels <= allowed
+    if (!r.match) {
+        r.message = string()
+        r.message.AppendU64(r.differingPixels)
+        r.message.Append(" of ")
+        r.message.AppendU64(total)
+        r.message.Append(" pixels differ by more than ")
+        r.message.AppendI64(o.channelTolerance as long)
+        r.message.Append(" (largest channel difference ")
+        r.message.AppendI64(r.maxChannelDiff as long)
+        r.message.Append(", allowed ")
+        r.message.AppendU64(allowed)
+        r.message.Append(" pixels)")
+    }
+    return r
+}
+
+// ---- PPM
+
+// The path's extension (from the last '.') in lower case is `ext`.
+public function HasExtension(string_view path, string_view ext) -> bool {
+    long dot = tx.FindLast(path, ".")
+    if (dot < 0) { return false }
+    return tx.ToLower(path.ByteRange(dot as unsigned long, path.length)) == ext
+}
+
+// C's isspace in the "C" locale.
+function IsSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+
+// The next header token: white space and '#' comments (to the end of the line) skipped.
+function NextToken(unsigned char[] d, ref unsigned long pos, ref string tok) -> bool {
+    tok.Clear()
+    while (pos < d.length) {
+        if (d[pos] == 35) {
+            while (pos < d.length && d[pos] != 10) { pos++ }
+        } else if (IsSpace(d[pos])) {
+            pos++
+        } else {
+            break
+        }
+    }
+    while (pos < d.length && !IsSpace(d[pos]) && d[pos] != 35) {
+        tok.PushByte(d[pos])
+        pos++
+    }
+    return tok.Length() > 0
+}
+
+public struct PpmRead : Copying {
+    public bool ok
+    public string error
+    public Image image
+}
+function PpmFail(string_view path, string_view why) -> PpmRead {
+    PpmRead r = PpmRead()
+    r.error = string(path)
+    r.error.Append(": ")
+    r.error.Append(why)
+    return r
+}
+
+// LoadPpm on the file's bytes (`readOk` false: it could not be opened).
+public function ReadPpm(string_view path, bool readOk, unsigned char[] d) -> PpmRead {
+    if (!readOk) { return PpmFail(path, "cannot open") }
+    unsigned long pos = 0
+    string magic = string()
+    string ws = string()
+    string hs = string()
+    string ms = string()
+    if (!NextToken(d, ref pos, ref magic) || (magic != "P6" && magic != "P3")) { return PpmFail(path, "not a P6/P3 PPM") }
+    if (!NextToken(d, ref pos, ref ws) || !NextToken(d, ref pos, ref hs) || !NextToken(d, ref pos, ref ms)) {
+        return PpmFail(path, "truncated header")
+    }
+    int w = tb.Atoi(ws)
+    int h = tb.Atoi(hs)
+    int maxv = tb.Atoi(ms)
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || maxv <= 0 || maxv > 255) { return PpmFail(path, "unsupported size or max value") }
+    unsigned long pixels = (w as unsigned long) * (h as unsigned long)
+    PpmRead r = PpmRead()
+    r.image.width = w
+    r.image.height = h
+    r.image.rgba.Reserve(pixels * 4)
+    for (unsigned long i = 0; i < pixels * 4; i++) { r.image.rgba.Push(255) }
+    long mv = maxv as long
+    if (magic == "P6") {
+        pos++   // exactly one white space byte separates the header from the data
+        if (d.length < pos + pixels * 3) { return PpmFail(path, "truncated pixel data") }
+        for (unsigned long i = 0; i < pixels; i++) {
+            for (unsigned long c = 0; c < 3; c++) {
+                r.image.rgba[i * 4 + c] = ((d[pos + i * 3 + c] as long) * 255 / mv) as unsigned char
+            }
+        }
+    } else {
+        string tok = string()
+        for (unsigned long i = 0; i < pixels; i++) {
+            for (unsigned long c = 0; c < 3; c++) {
+                if (!NextToken(d, ref pos, ref tok)) { return PpmFail(path, "truncated pixel data") }
+                r.image.rgba[i * 4 + c] = ((tb.Atoi(tok) as long) * 255 / mv) as unsigned char
+            }
+        }
+    }
+    r.ok = true
+    return r
+}
+
+// SavePpm's bytes: "P6\n<w> <h>\n255\n" and the RGB of every pixel. Empty for an image that is not Valid.
+public function WritePpm(Image im) -> List<unsigned char> {
+    List<unsigned char> out = List<unsigned char>()
+    if (!Valid(im)) { return out }
+    string head = string("P6\n")
+    head.AppendI64(im.width as long)
+    head.PushByte(32)
+    head.AppendI64(im.height as long)
+    head.Append("\n255\n")
+    string_view hv = head.AsStr()
+    for (unsigned long i = 0; i < hv.length; i++) { out.Push(hv[i]) }
+    unsigned long n = (im.width as unsigned long) * (im.height as unsigned long)
+    for (unsigned long i = 0; i < n; i++) {
+        out.Push(im.rgba[i * 4])
+        out.Push(im.rgba[i * 4 + 1])
+        out.Push(im.rgba[i * 4 + 2])
+    }
+    return out
+}
+
+// CheckImageGolden's answer, the files' part as inputs: `update` and whether the write worked; else whether the golden
+// loaded (with LoadImageFile's error) and the image; whether the diff image was saved (only asked when the images differ,
+// `diffPath` is not empty and the diff is Valid).
+public function ImageAgainstGolden(Image actual, string_view goldenPath, ImageOptions o, string_view diffPath, bool update,
+                                   bool writeOk, bool loadOk, string_view loadError, Image golden, bool diffSaved) -> GoldenResult {
+    if (update) {
+        if (!writeOk) { return CannotWrite("golden image", goldenPath) }
+        return Updated(goldenPath)
+    }
+    if (!loadOk) {
+        GoldenResult m = Missing(goldenPath)
+        if (loadError.length > 0) {
+            m.message.Append(" (")
+            m.message.Append(loadError)
+            m.message.PushByte(41)
+        }
+        return m
+    }
+    ImageCompare cmp = CompareImages(actual, golden, o)
+    GoldenResult r = GoldenResult()
+    r.ok = cmp.match
+    r.differences = if (cmp.sizeMismatch) 1 else cmp.differingPixels
+    if (!cmp.match) {
+        r.message = Prefixed("image differs from ", goldenPath, cmp.message)
+        if (diffPath.length > 0 && Valid(cmp.diff) && diffSaved) {
+            r.message.Append(" (diff image: ")
+            r.message.Append(diffPath)
+            r.message.PushByte(41)
+        }
+    }
+    return r
+}

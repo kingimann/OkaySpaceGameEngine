@@ -535,6 +535,7 @@ struct WinSlot { int id = 0; float x = 0, y = 0; bool used = false; float w = 0,
                  float autoW = 0, autoH = 0; bool measured = false;   // AlwaysAutoResize: the content's size from last frame
                  int fitAxes = 0; float fitW = 0, fitH = 0;  // SetNextWindowSize with a 0 axis: 1 = fit the width, 2 = the height, to the content once (the other axis is fitW / fitH)
                  bool pivPending = false; float pivAtX = 0, pivAtY = 0, pivX = 0, pivY = 0;   // a pivot position kept once, taken while the window was still being measured: placed again with the measured size
+                 bool fitPending = false;           // SetKeepWindowsOnDisplay: opened, or placed or sized by SetNextWindow*, and not yet held inside the display
                };
 extern WinSlot g_wins[64];
 struct NextCollapse { bool set = false; bool value = false; int cond = 0; };

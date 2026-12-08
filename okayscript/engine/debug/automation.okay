@@ -1,0 +1,617 @@
+module engine.debug.automation
+import okay.math
+import okay.text as tx
+import engine.core.json as js
+import engine.debug.debug_util as du
+import engine.okayinput.text_bytes as tb
+
+// The automation command table's checks in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and
+// automation"; design note 107 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Automation/Automation.cpp (okay::automation): the parameter types and their JSON Schema, a command's
+// InputSchema and Describe, Validate (unknown, missing, wrong type, not among the options), the registry's rules for a
+// new command (its name, one MCP tool name per command, parameter names) and its sorted order, aliases, List by prefix,
+// everything Run answers before a handler runs (unknown command with the similar ones, invalid parameters, no editor,
+// no scene, play-mode refusals) and Result's JSON, the parameter readers of a Call (Int through SafeInt64), and a job's
+// progress, notes and JSON. JSON comes in through engine.core.json's reader and goes out as text the same as the C++'s
+// json::Write writes it. What stays C++: the handlers (each drives a live system), the job table's running of jobs, the
+// hosts, and the engine's command list. tests/okayscript_compare/interop/debug_automation_compare.cpp checks both give
+// the same answers. Written from our own C++, JSON Schema's core vocabulary (draft 2020-12: type, properties, required,
+// enum, default, additionalProperties) and RFC 8259; our own code.
+
+public const int STRING = 0
+public const int NUMBER = 1
+public const int INTEGER = 2
+public const int BOOLEAN = 3
+public const int VEC3 = 4
+public const int OBJECT = 5
+public const int ARRAY = 6
+public const int ANY = 7
+
+public const unsigned int MUTATES = 1
+public const unsigned int UNDOABLE = 2
+public const unsigned int NEEDS_EDITOR = 4
+public const unsigned int NEEDS_PLAY = 8
+public const unsigned int ALLOW_IN_PLAY = 16
+public const unsigned int SLOW = 32
+
+public function ParamTypeName(int t) -> string_view {
+    if (t == STRING) { return "string" }
+    if (t == NUMBER) { return "number" }
+    if (t == INTEGER) { return "integer" }
+    if (t == BOOLEAN) { return "boolean" }
+    if (t == VEC3) { return "vec3" }
+    if (t == OBJECT) { return "object" }
+    if (t == ARRAY) { return "array" }
+    return "any"
+}
+
+public struct Param : Copying {
+    public string name
+    public int type
+    public string description
+    public bool required
+    public List<string> options
+    public string defaultJson   // the default value as JSON text ("": none, the C++'s Null)
+}
+
+public struct Command : Copying {
+    public string name
+    public string summary
+    public List<Param> params
+    public string result
+    public List<string> errors
+    public unsigned int flags
+    public string undoName
+    public bool hasHandler
+    public string aliasOf
+}
+
+public struct Registry : Copying {
+    public List<Command> commands   // sorted by name
+}
+
+// ---- JSON text
+
+public function Str(ref string out, string_view s) {
+    unsafe { js.Escape(s.Data()[0..s.length], ref out) }
+}
+function Key(ref string out, string_view k, bool first) {
+    if (!first) { out.PushByte(44) }
+    Str(ref out, k)
+    out.PushByte(58)
+}
+function StrList(ref string out, List<string> v) {
+    out.PushByte(91)
+    for (unsigned long i = 0; i < v.Length(); i++) {
+        if (i > 0) { out.PushByte(44) }
+        Str(ref out, v[i])
+    }
+    out.PushByte(93)
+}
+
+// ---- names and parameters
+
+// "namespace.verb": 1 to 64 bytes of a-z, 0-9, '_' and '.', at least one '.', none first, last or doubled.
+public function ValidName(string_view n) -> bool {
+    if (n.length == 0 || n.length > 64 || n[0] == 46 || n[n.length - 1] == 46) { return false }
+    bool dot = false
+    for (unsigned long i = 0; i < n.length; i++) {
+        unsigned char c = n[i]
+        if (c == 46) {
+            if (n[i - 1] == 46) { return false }
+            dot = true
+            continue
+        }
+        if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95)) { return false }
+    }
+    return dot
+}
+
+// The MCP tool name: '.' read as '_'.
+function Flat(string_view n) -> string { return tx.Replace(n, ".", "_") }
+
+function FlagList(ref string out, unsigned int f) {
+    List<string> names = List<string>()
+    if ((f & MUTATES) != 0) { names.Push(string("mutates")) }
+    if ((f & UNDOABLE) != 0) { names.Push(string("undoable")) }
+    if ((f & NEEDS_EDITOR) != 0) { names.Push(string("needs_editor")) }
+    if ((f & NEEDS_PLAY) != 0) { names.Push(string("needs_play")) }
+    if ((f & ALLOW_IN_PLAY) != 0) { names.Push(string("allow_in_play")) }
+    if ((f & SLOW) != 0) { names.Push(string("slow")) }
+    StrList(ref out, names)
+}
+
+// A parameter's JSON Schema (a Vec3 as an object of three numbers; Any with no type).
+public function ParamSchema(ref string out, Param p) {
+    out.PushByte(123)
+    bool first = true
+    if (p.type == VEC3) {
+        out.Append("\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},")
+        out.Append("\"z\":{\"type\":\"number\"}},\"required\":[\"x\",\"y\",\"z\"]")
+        first = false
+    } else if (p.type != ANY) {
+        Key(ref out, "type", true)
+        Str(ref out, ParamTypeName(if (p.type < 0 || p.type > ANY) ANY else p.type))
+        first = false
+    }
+    if (p.description.Length() > 0) {
+        Key(ref out, "description", first)
+        Str(ref out, p.description)
+        first = false
+    }
+    if (p.options.Length() > 0) {
+        Key(ref out, "enum", first)
+        StrList(ref out, p.options)
+        first = false
+    }
+    if (p.defaultJson.Length() > 0) {
+        Key(ref out, "default", first)
+        out.Append(p.defaultJson)
+    }
+    out.PushByte(125)
+}
+
+// The index of the first parameter named `name` (the C++'s json Set replaces a repeated key in place), or -1.
+function ParamIndex(Command c, string_view name) -> long {
+    for (unsigned long i = 0; i < c.params.Length(); i++) {
+        if (c.params[i].name.AsStr() == name) { return i as long }
+    }
+    return -1
+}
+
+public function InputSchema(ref string out, Command c) {
+    out.Append("{\"type\":\"object\",\"properties\":{")
+    bool first = true
+    List<string> req = List<string>()
+    for (unsigned long i = 0; i < c.params.Length(); i++) {
+        ref var p = c.params.Get(i)
+        if (ParamIndex(c, p.name) == i as long) {
+            Key(ref out, p.name, first)
+            // a repeated name keeps its first place with the last one's schema (json::Value::Set)
+            long last = i as long
+            for (unsigned long k = i + 1; k < c.params.Length(); k++) {
+                if (c.params[k].name == p.name) { last = k as long }
+            }
+            ParamSchema(ref out, c.params[last as unsigned long])
+            first = false
+        }
+        if (p.required) { req.Push(p.name.Copy()) }
+    }
+    out.PushByte(125)
+    if (req.Length() > 0) {
+        out.Append(",\"required\":")
+        StrList(ref out, req)
+    }
+    out.Append(",\"additionalProperties\":false}")
+}
+
+function HasText(List<string> v, string_view s) -> bool {
+    for (unsigned long i = 0; i < v.Length(); i++) {
+        if (v[i].AsStr() == s) { return true }
+    }
+    return false
+}
+
+public function Describe(Command c) -> string {
+    string out = string("{\"name\":")
+    Str(ref out, c.name)
+    out.Append(",\"summary\":")
+    Str(ref out, c.summary)
+    out.Append(",\"flags\":")
+    FlagList(ref out, c.flags)
+    if (c.aliasOf.Length() > 0) {
+        out.Append(",\"aliasOf\":")
+        Str(ref out, c.aliasOf)
+    }
+    out.Append(",\"params\":[")
+    for (unsigned long i = 0; i < c.params.Length(); i++) {
+        ref var p = c.params.Get(i)
+        if (i > 0) { out.PushByte(44) }
+        out.Append("{\"name\":")
+        Str(ref out, p.name)
+        out.Append(",\"type\":")
+        Str(ref out, ParamTypeName(p.type))
+        out.Append(",\"required\":")
+        out.Append(if (p.required) "true" else "false")
+        if (p.description.Length() > 0) {
+            out.Append(",\"description\":")
+            Str(ref out, p.description)
+        }
+        if (p.options.Length() > 0) {
+            out.Append(",\"options\":")
+            StrList(ref out, p.options)
+        }
+        if (p.defaultJson.Length() > 0) {
+            out.Append(",\"default\":")
+            out.Append(p.defaultJson)
+        }
+        out.PushByte(125)
+    }
+    out.Append("],\"inputSchema\":")
+    InputSchema(ref out, c)
+    out.Append(",\"result\":")
+    Str(ref out, c.result)
+    List<string> errs = List<string>()
+    errs.Push(string("invalid_params"))
+    errs.Push(string("internal"))
+    if ((c.flags & NEEDS_EDITOR) != 0) { errs.Push(string("unavailable")) }
+    if ((c.flags & MUTATES) != 0 && (c.flags & ALLOW_IN_PLAY) == 0) { errs.Push(string("refused")) }
+    for (unsigned long i = 0; i < c.errors.Length(); i++) {
+        if (!HasText(errs, c.errors[i])) { errs.Push(c.errors[i].Copy()) }
+    }
+    out.Append(",\"errors\":")
+    StrList(ref out, errs)
+    out.PushByte(125)
+    return out
+}
+
+// ---- checking parameters
+
+function Get(js.Value v, string_view key) -> long {
+    unsafe { return js.Find(v, key.Data()[0..key.length]) }
+}
+
+// A Vec3 in either form ({x, y, z} or [x, y, z]), each part a finite number.
+public function ReadVec3(js.Value v, ref float x, ref float y, ref float z) -> bool {
+    float f0 = 0.0
+    float f1 = 0.0
+    float f2 = 0.0
+    for (unsigned long i = 0; i < 3; i++) {
+        double n = 0.0
+        if (v.type == js.ARRAY) {
+            if (v.array.Length() != 3) { return false }
+            if (v.array[i].type != js.NUMBER) { return false }
+            n = v.array[i].number
+        } else if (v.type == js.OBJECT) {
+            long k = Get(v, if (i == 0) "x" else if (i == 1) "y" else "z")
+            if (k < 0) { return false }
+            if (v.object[k as unsigned long].value.type != js.NUMBER) { return false }
+            n = v.object[k as unsigned long].value.number
+        } else {
+            return false
+        }
+        if (!math.IsFinite(n)) { return false }
+        if (i == 0) { f0 = n as float } else if (i == 1) { f1 = n as float } else { f2 = n as float }
+    }
+    x = f0
+    y = f1
+    z = f2
+    return true
+}
+
+public function Fits(int t, js.Value v) -> bool {
+    if (t == STRING) { return v.type == js.STRING }
+    if (t == NUMBER) { return v.type == js.NUMBER }
+    if (t == INTEGER) { return v.type == js.NUMBER && math.IsFinite(v.number) && v.number == math.Floor(v.number) }
+    if (t == BOOLEAN) { return v.type == js.BOOL }
+    if (t == OBJECT) { return v.type == js.OBJECT }
+    if (t == ARRAY) { return v.type == js.ARRAY }
+    if (t == VEC3) {
+        float x = 0.0
+        float y = 0.0
+        float z = 0.0
+        return ReadVec3(v, ref x, ref y, ref z)
+    }
+    return t == ANY
+}
+
+function Needed(string_view name) -> string {
+    string m = string("the parameter '")
+    m.Append(name)
+    m.Append("' is needed")
+    return m
+}
+
+// "" when the parameters fit the command, else what is wrong.
+public function Validate(Command c, js.Value params) -> string {
+    if (params.type == js.NULL) {
+        for (unsigned long i = 0; i < c.params.Length(); i++) {
+            if (c.params[i].required) { return Needed(c.params[i].name) }
+        }
+        return string()
+    }
+    if (params.type != js.OBJECT) { return string("the parameters must be a JSON object") }
+    for (unsigned long k = 0; k < params.object.Length(); k++) {
+        ref var kv = params.object.Get(k)
+        long pi = ParamIndex(c, kv.key)
+        if (pi < 0) {
+            string known = string()
+            for (unsigned long i = 0; i < c.params.Length(); i++) {
+                if (known.Length() > 0) { known.Append(", ") }
+                known.Append(c.params[i].name)
+            }
+            string m = string("'")
+            m.Append(kv.key)
+            m.Append("' is not a parameter of ")
+            m.Append(c.name)
+            if (known.Length() == 0) {
+                m.Append(" (it takes none)")
+            } else {
+                m.Append(" (it takes ")
+                m.Append(known)
+                m.PushByte(41)
+            }
+            return m
+        }
+        ref var p = c.params.Get(pi as unsigned long)
+        if (kv.value.type == js.NULL) { continue }
+        if (!Fits(p.type, kv.value)) {
+            string m = string("'")
+            m.Append(p.name)
+            m.Append("' must be ")
+            if (p.type == VEC3) {
+                m.Append("{\"x\":..,\"y\":..,\"z\":..}")
+            } else {
+                m.Append("a ")
+                m.Append(ParamTypeName(p.type))
+            }
+            return m
+        }
+        if (p.options.Length() > 0) {
+            string_view given = if (kv.value.type == js.STRING) kv.value.text.AsStr() else ""
+            if (!HasText(p.options, given)) {
+                string m = string("'")
+                m.Append(p.name)
+                m.Append("' must be one of: ")
+                for (unsigned long i = 0; i < p.options.Length(); i++) {
+                    if (i > 0) { m.Append(", ") }
+                    m.Append(p.options[i])
+                }
+                return m
+            }
+        }
+    }
+    for (unsigned long i = 0; i < c.params.Length(); i++) {
+        ref var p = c.params.Get(i)
+        if (!p.required) { continue }
+        long k = Get(params, p.name)
+        if (k < 0 || params.object[k as unsigned long].value.type == js.NULL) { return Needed(p.name) }
+    }
+    return string()
+}
+
+// A command as the C interfaces' text gives it (automation_c.okay's header), fields separated by 0x1f: name, summary,
+// result, flags, undo name, has a handler (0 or 1), the errors (each ended by 0x1d), the parameters (each ended by 0x1d:
+// name, type, description, required, options (each ended by 0x1b), default JSON, separated by 0x1c).
+public function CommandFromText(string_view text) -> Command {
+    List<string> f = du.Fields(text, 31)
+    Command c = Command()
+    c.name = f[0].Copy()
+    c.summary = f[1].Copy()
+    c.result = f[2].Copy()
+    c.flags = tb.Strtoull(f[3]) as unsigned int
+    c.undoName = f[4].Copy()
+    c.hasHandler = f[5] == "1"
+    c.errors = du.Records(f[6], 29)
+    List<string> ps = du.Records(f[7], 29)
+    for (unsigned long i = 0; i < ps.Length(); i++) {
+        List<string> q = du.Fields(ps[i], 28)
+        Param p = Param()
+        p.name = q[0].Copy()
+        p.type = tb.Atoi(q[1])
+        p.description = q[2].Copy()
+        p.required = q[3] == "1"
+        p.options = du.Records(q[4], 27)
+        p.defaultJson = q[5].Copy()
+        c.params.Push(p)
+    }
+    return c
+}
+
+// ---- the registry
+
+public function Find(Registry r, string_view name) -> long {
+    unsigned long lo = 0
+    unsigned long hi = r.commands.Length()
+    while (lo < hi) {
+        unsigned long mid = (lo + hi) / 2
+        if (r.commands[mid].name.AsStr() < name) { lo = mid + 1 } else { hi = mid }
+    }
+    if (lo < r.commands.Length() && r.commands[lo].name.AsStr() == name) { return lo as long }
+    return -1
+}
+
+// Add a command: false (nothing added) for a malformed name, no handler, a name taken (also as an MCP tool name), or a
+// parameter with no name or a name given twice. Undoable implies Mutates.
+public function Add(ref Registry r, Command cIn) -> bool {
+    Command c = cIn.Copy()
+    if (!ValidName(c.name) || !c.hasHandler || Find(r, c.name) >= 0) { return false }
+    string flat = Flat(c.name)
+    for (unsigned long i = 0; i < r.commands.Length(); i++) {
+        if (Flat(r.commands[i].name) == flat) { return false }
+    }
+    for (unsigned long i = 0; i < c.params.Length(); i++) {
+        if (c.params[i].name.Length() == 0) { return false }
+        for (unsigned long j = 0; j < i; j++) {
+            if (c.params[j].name == c.params[i].name) { return false }
+        }
+    }
+    if ((c.flags & UNDOABLE) != 0) { c.flags = c.flags | MUTATES }
+    unsigned long at = 0
+    while (at < r.commands.Length() && r.commands[at].name < c.name) { at++ }
+    r.commands.Insert(at, c)
+    return true
+}
+
+public function AddAlias(ref Registry r, string_view alias, string_view target) -> bool {
+    long t = Find(r, target)
+    if (t < 0) { return false }
+    Command c = r.commands[t as unsigned long].Copy()
+    c.name = string(alias)
+    c.aliasOf = if (c.aliasOf.Length() == 0) r.commands[t as unsigned long].name.Copy() else c.aliasOf.Copy()
+    string s = string("Same as ")
+    s.Append(c.aliasOf)
+    s.Append(": ")
+    s.Append(r.commands[t as unsigned long].summary)
+    c.summary = s
+    return Add(ref r, c)
+}
+
+// The commands whose name starts with `prefix`, in name order (their indexes).
+public function WithPrefix(Registry r, string_view prefix) -> List<unsigned long> {
+    List<unsigned long> v = List<unsigned long>()
+    for (unsigned long i = 0; i < r.commands.Length(); i++) {
+        if (tx.StartsWith(r.commands[i].name, prefix)) { v.Push(i) }
+    }
+    return v
+}
+
+// Result::Fail's JSON ({"ok":false,"error":{code, message, details?}}); `details` JSON text or "".
+public function FailJson(string_view code, string_view message, string_view details) -> string {
+    string out = string("{\"ok\":false,\"error\":{\"code\":")
+    Str(ref out, code)
+    out.Append(",\"message\":")
+    Str(ref out, message)
+    if (details.length > 0) {
+        out.Append(",\"details\":")
+        out.Append(details)
+    }
+    out.Append("}}")
+    return out
+}
+
+// What Registry::Run answers before a handler runs, as Result JSON; "" when the command would run.
+public function RunCheck(Registry r, string_view name, js.Value params, bool hasEditor, bool hasScene, bool playing) -> string {
+    long ci = Find(r, name)
+    if (ci < 0) {
+        long dot = tx.Find(name, ".")
+        string_view ns = if (dot < 0) name else name.ByteRange(0, (dot as unsigned long) + 1)
+        List<unsigned long> similar = WithPrefix(r, ns)
+        string details = string()
+        if (similar.Length() > 0) {
+            details.Append("{\"similar\":[")
+            for (unsigned long i = 0; i < similar.Length(); i++) {
+                if (i > 0) { details.PushByte(44) }
+                Str(ref details, r.commands[similar[i]].name)
+            }
+            details.Append("]}")
+        }
+        string m = string("There is no command called '")
+        m.Append(name)
+        m.Append("'.")
+        return FailJson("unknown_command", m, details)
+    }
+    ref var c = r.commands.Get(ci as unsigned long)
+    string bad = Validate(c, params)
+    if (bad.Length() > 0) {
+        bad.PushByte(46)
+        return FailJson("invalid_params", bad, "")
+    }
+    if ((c.flags & NEEDS_EDITOR) != 0 && !hasEditor) {
+        string m = c.name.Copy()
+        m.Append(" needs the editor's state; this host has none.")
+        return FailJson("unavailable", m, "")
+    }
+    if (!hasScene) { return FailJson("unavailable", "This host has no scene.", "") }
+    if ((c.flags & NEEDS_PLAY) != 0 && !playing) {
+        string m = c.name.Copy()
+        m.Append(" works only while the game is playing (play.start).")
+        return FailJson("refused", m, "")
+    }
+    if ((c.flags & MUTATES) != 0 && (c.flags & ALLOW_IN_PLAY) == 0 && playing) {
+        return FailJson("refused", "The game is playing; stop it first (play.stop). Edits made while playing would be thrown away.", "")
+    }
+    return string()
+}
+
+// ---- a Call's parameter readers (given and not null; else the default)
+
+function Given(js.Value params, string_view name) -> long {
+    long k = Get(params, name)
+    if (k < 0 || params.object[k as unsigned long].value.type == js.NULL) { return -1 }
+    return k
+}
+public function CallStr(js.Value params, string_view name, string_view def) -> string {
+    long k = Given(params, name)
+    if (k >= 0 && params.object[k as unsigned long].value.type == js.STRING) { return params.object[k as unsigned long].value.text.Copy() }
+    return string(def)
+}
+public function CallNum(js.Value params, string_view name, double def) -> double {
+    long k = Given(params, name)
+    return if (k >= 0 && params.object[k as unsigned long].value.type == js.NUMBER) params.object[k as unsigned long].value.number else def
+}
+// SafeInt64: a huge number saturates (OkayScript's cast does the same).
+public function CallInt(js.Value params, string_view name, long def) -> long {
+    long k = Given(params, name)
+    return if (k >= 0 && params.object[k as unsigned long].value.type == js.NUMBER) params.object[k as unsigned long].value.number as long else def
+}
+public function CallBool(js.Value params, string_view name, bool def) -> bool {
+    long k = Given(params, name)
+    return if (k >= 0 && params.object[k as unsigned long].value.type == js.BOOL) params.object[k as unsigned long].value.boolean else def
+}
+
+// ---- a job's state
+
+public const int RUNNING = 0
+public const int DONE = 1
+public const int FAILED = 2
+public const int CANCELLED = 3
+
+public function JobStateName(int s) -> string_view {
+    if (s == DONE) { return "done" }
+    if (s == FAILED) { return "failed" }
+    if (s == CANCELLED) { return "cancelled" }
+    return "running"
+}
+
+public struct JobInfo : Copying {
+    public string id
+    public string command
+    public int state
+    public double progress
+    public double total
+    public string message
+    public List<string> messages
+    public unsigned long changes
+    public string resultJson   // Result::ToJson's text once it is not running
+}
+
+// Progress never goes down; a new total and a new message count as changes.
+public function Report(ref JobInfo j, double done, double outOf, string_view what) {
+    if (done > j.progress) {
+        j.progress = done
+        j.changes++
+    }
+    if (outOf > 0.0 && outOf != j.total) {
+        j.total = outOf
+        j.changes++
+    }
+    if (what.length > 0 && j.message.AsStr() != what) {
+        j.message = string(what)
+        j.changes++
+    }
+}
+// A message line (the newest 200 kept), also the current message.
+public function Note(ref JobInfo j, string_view line) {
+    if (line.length == 0) { return }
+    j.messages.Push(string(line))
+    while (j.messages.Length() > 200) { string gone = j.messages.RemoveAt(0) }
+    j.message = string(line)
+    j.changes++
+}
+public function JobJson(JobInfo j, bool withResult) -> string {
+    string out = string("{\"job\":")
+    Str(ref out, j.id)
+    out.Append(",\"command\":")
+    Str(ref out, j.command)
+    out.Append(",\"state\":")
+    Str(ref out, JobStateName(j.state))
+    out.Append(",\"progress\":")
+    js.WriteNumber(j.progress, ref out)
+    if (j.total > 0.0) {
+        out.Append(",\"total\":")
+        js.WriteNumber(j.total, ref out)
+    }
+    if (j.message.Length() > 0) {
+        out.Append(",\"message\":")
+        Str(ref out, j.message)
+    }
+    out.Append(",\"messages\":")
+    StrList(ref out, j.messages)
+    if (withResult && j.state != RUNNING) {
+        out.Append(",\"result\":")
+        out.Append(j.resultJson)
+    }
+    out.PushByte(125)
+    return out
+}

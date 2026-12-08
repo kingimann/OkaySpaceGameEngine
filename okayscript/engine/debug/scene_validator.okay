@@ -1,0 +1,132 @@
+module engine.debug.scene_validator
+import engine.core.json as js
+
+// The scene validator's report in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and
+// automation"; design note 108 of docs/scripting/okayscript_systems_design.md), a comparative port of the report half of
+// our own C++ engine/src/Testing/SceneValidator.cpp (okay::testing::ValidationReport): the severity names, the counts,
+// the human text (a summary line, then one line per issue, errors first, from a chosen severity up) and the JSON. The
+// checks themselves read a live Scene (its objects, components, transforms and files) and stay C++ until the scene is
+// ported; the issues they find come in as data. tests/okayscript_compare/interop/debug_validator_compare.cpp checks both
+// give the same text. Written from our own C++ and RFC 8259 (the JSON's string escapes, through engine.core.json); our
+// own code.
+
+public const int INFO = 0
+public const int WARNING = 1
+public const int ERROR = 2
+
+public function SeverityName(int s) -> string_view {
+    if (s == WARNING) { return "warning" }
+    if (s == ERROR) { return "error" }
+    return "info"
+}
+function Upper(int s) -> string_view {
+    if (s == WARNING) { return "WARNING" }
+    if (s == ERROR) { return "ERROR" }
+    return "INFO"
+}
+
+public struct Issue : Copying {
+    public int severity
+    public string code
+    public string object      // the object's path; "" for a scene-wide issue
+    public string component
+    public string message
+}
+public struct Report : Copying {
+    public string sceneName
+    public List<Issue> issues   // in the order found
+}
+
+public function Count(Report r, int severity) -> int {
+    int n = 0
+    for (unsigned long i = 0; i < r.issues.Length(); i++) {
+        if (r.issues[i].severity == severity) { n++ }
+    }
+    return n
+}
+public function CountCode(Report r, string_view code) -> int {
+    int n = 0
+    for (unsigned long i = 0; i < r.issues.Length(); i++) {
+        if (r.issues[i].code.AsStr() == code) { n++ }
+    }
+    return n
+}
+
+function Plural(ref string out, int n, string_view one, string_view many) {
+    out.AppendI64(n as long)
+    out.PushByte(32)
+    out.Append(if (n == 1) one else many)
+}
+
+// A summary line, then one line per issue at `atLeast` or worse, errors first (each severity in the order found):
+//   [ERROR] Player/Gun: Missing texture 'gun.png' (SpriteRenderer.texture) [asset.missing]
+public function ToText(Report r, int atLeast) -> string {
+    string out = string("Scene '")
+    out.Append(r.sceneName)
+    out.Append("': ")
+    if (r.issues.Length() == 0) {
+        out.Append("no issues\n")
+    } else {
+        Plural(ref out, Count(r, ERROR), "error", "errors")
+        out.Append(", ")
+        Plural(ref out, Count(r, WARNING), "warning", "warnings")
+        out.Append(", ")
+        Plural(ref out, Count(r, INFO), "info", "infos")
+        out.PushByte(10)
+    }
+    // std::stable_sort by severity, highest first: each severity's issues keep their order
+    int s = ERROR
+    while (s >= INFO) {
+        for (unsigned long i = 0; i < r.issues.Length(); i++) {
+            ref var is = r.issues.Get(i)
+            if (is.severity != s || is.severity < atLeast) { continue }
+            out.PushByte(91)
+            out.Append(Upper(is.severity))
+            out.Append("] ")
+            if (is.object.Length() > 0) {
+                out.Append(is.object)
+                out.Append(": ")
+            }
+            out.Append(is.message)
+            out.Append(" [")
+            out.Append(is.code)
+            out.Append("]\n")
+        }
+        s--
+    }
+    return out
+}
+
+function Str(ref string out, string_view s) {
+    unsafe { js.Escape(s.Data()[0..s.length], ref out) }
+}
+
+// {"scene":"...","errors":N,"warnings":N,"infos":N,"issues":[{"severity","code","object","component","message"},...]}
+public function ToJson(Report r) -> string {
+    string j = string("{\"scene\":")
+    Str(ref j, r.sceneName)
+    j.Append(",\"errors\":")
+    j.AppendI64(Count(r, ERROR) as long)
+    j.Append(",\"warnings\":")
+    j.AppendI64(Count(r, WARNING) as long)
+    j.Append(",\"infos\":")
+    j.AppendI64(Count(r, INFO) as long)
+    j.Append(",\"issues\":[")
+    for (unsigned long n = 0; n < r.issues.Length(); n++) {
+        ref var i = r.issues.Get(n)
+        if (n > 0) { j.PushByte(44) }
+        j.Append("{\"severity\":\"")
+        j.Append(SeverityName(i.severity))
+        j.Append("\",\"code\":")
+        Str(ref j, i.code)
+        j.Append(",\"object\":")
+        Str(ref j, i.object)
+        j.Append(",\"component\":")
+        Str(ref j, i.component)
+        j.Append(",\"message\":")
+        Str(ref j, i.message)
+        j.PushByte(125)
+    }
+    j.Append("]}")
+    return j
+}

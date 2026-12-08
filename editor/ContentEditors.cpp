@@ -467,7 +467,7 @@ void DrawItemTab(EditorState& ed) {
 
     DrawIssues(db.Issues());
 
-    ImGui::BeginChild("##itemlist", ImVec2(300, 0), true);
+    ImGui::BeginChild("##itemlist", ImVec2(oked::UiPx(300.0f), 0), true);
     SearchField("##itemfilter", s_itemFilter, sizeof(s_itemFilter), "Search items", -1.0f);
     if (s_itemSel.empty())
         for (const auto& d : db.Items()) if (!d.loose && !d.id.empty()) { s_itemSel = d.id; break; }
@@ -674,7 +674,7 @@ void DrawLootTab(EditorState& ed) {
     ImGui::EndDisabled();
     if (!s_status.empty() && s_tab == 1) { ImGui::SameLine(); ImGui::TextDisabled("%s", s_status.c_str()); }
 
-    ImGui::BeginChild("##lootfiles", ImVec2(260, 0), true);
+    ImGui::BeginChild("##lootfiles", ImVec2(oked::UiPx(260.0f), 0), true);
     SearchField("##lootfilter", s_lootFilter, sizeof(s_lootFilter), "Search tables", -1.0f);
     if (s_lootFiles.empty()) ImGui::TextWrapped("No loot tables yet. New Table saves an .okayloot file in the project.");
     for (const auto& f : s_lootFiles) {
@@ -907,7 +907,7 @@ void DrawRecipeTab(EditorState& ed) {
     }
     ImGui::EndDisabled();
 
-    ImGui::BeginChild("##bookfiles", ImVec2(230, 0), true);
+    ImGui::BeginChild("##bookfiles", ImVec2(oked::UiPx(230.0f), 0), true);
     SearchField("##bookfilter", s_bookFilter, sizeof(s_bookFilter), "Search books", -1.0f);
     if (s_recipeFiles.empty()) ImGui::TextWrapped("No recipe books yet. New Book saves an .okayrecipes file in the project.");
     for (const auto& f : s_recipeFiles) {
@@ -927,7 +927,7 @@ void DrawRecipeTab(EditorState& ed) {
     ImGui::EndChild();
     ImGui::SameLine();
 
-    ImGui::BeginChild("##recipelist", ImVec2(230, 0), true);
+    ImGui::BeginChild("##recipelist", ImVec2(oked::UiPx(230.0f), 0), true);
     SearchField("##recipefilter", s_recipeFilter, sizeof(s_recipeFilter), "Search recipes", -1.0f);
     if (have && ImGui::Button("+ Recipe", ImVec2(-1, 0))) {
         Snap before = CaptureTab(ed, 2);

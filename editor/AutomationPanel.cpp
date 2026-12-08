@@ -351,7 +351,7 @@ void DrawMessage(EditorAgent& a, ch::Conversation& c, std::size_t i, ImVec2 pos,
 
 void DrawSidebar(EditorAgent& a, float height) {
     View& v = V();
-    ImGui::BeginChild("##chatlist", ImVec2(190.0f, height), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##chatlist", ImVec2(oked::UiPx(190.0f), height), ImGuiChildFlags_Borders);
     if (ImGui::Button("+ New chat", ImVec2(-1.0f, 0.0f)) && !a.Running()) { a.NewChat(); v.focusInput = true; }
     ImGui::Separator();
     const std::vector<const ch::Conversation*> order = a.chats.Ordered();

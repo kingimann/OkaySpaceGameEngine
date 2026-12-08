@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <map>
 #include <memory>
@@ -460,7 +461,12 @@ inline std::string FileHashCached(const std::string& path) {
     static std::map<std::string, std::string> cache;   // per run: a module file does not change under a loaded module
     auto it = cache.find(path);
     if (it != cache.end()) return it->second;
-    const std::string h = og::FileSha256(fs::u8path(path));
+    // fs::u8path converts to UTF-16 on Windows and throws on bytes that are not UTF-8 (MinGW: "Cannot convert character
+    // sequence"). Such a text names no file there (module paths come from UTF-16 names), so it has no hash, like a file
+    // that can't be read. On Linux and macOS a path is plain bytes and nothing is converted, so nothing changes there.
+    fs::path p;
+    try { p = fs::u8path(path); } catch (const std::exception&) { p.clear(); }
+    const std::string h = p.empty() ? std::string() : og::FileSha256(p);
     if (cache.size() < 4096) cache[path] = h;
     return h;
 }

@@ -1,0 +1,230 @@
+module engine.debug.render_stats
+import engine.debug.debug_util as du
+
+// The render statistics in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and automation"; design
+// note 107 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Debug/RenderStats.cpp (okay::GpuFrameStats, okay::RenderStatsCollector): EstimateTextureBytes, the frame's
+// text (snprintf's cut at 479 bytes kept) and JSON, and the collector: per-frame counters, switches counted when the
+// bound id changes, the texture and mesh byte totals (clamped at zero), the last frame and the history ring. What
+// differs in form: the collector's relaxed atomics and spin lock are one thread's plain values here; the global
+// collector, the GPU timer, ApplyToProfiler and the shader build clock stay C++. tests/okayscript_compare/interop/
+// debug_render_stats_compare.cpp checks both give the same answers. Written from our own C++ and the C standard's printf
+// ("%llu", "%u", "%.3f" as numparse::FixedText); our own code.
+
+public struct FrameStats : Copying {
+    public unsigned long frame
+    public unsigned int drawCalls
+    public unsigned int dispatches
+    public unsigned long triangles
+    public unsigned long vertices
+    public unsigned long instances
+    public unsigned int materialSwitches
+    public unsigned int shaderSwitches
+    public unsigned int textureSwitches
+    public unsigned int renderTargetSwitches
+    public unsigned long textureBytes
+    public unsigned long meshBytes
+    public unsigned int bufferUploads
+    public unsigned long uploadBytes
+    public unsigned int readbacks
+    public unsigned long readbackBytes
+    public unsigned int uniformSets
+    public double gpuMs
+}
+
+// w*h*bytesPerPixel*layers, and a third more for a mip chain; 0 for a size that is not positive.
+public function EstimateTextureBytes(int width, int height, int bytesPerPixel, bool mipmaps, int layers) -> unsigned long {
+    if (width <= 0 || height <= 0 || bytesPerPixel <= 0 || layers <= 0) { return 0 }
+    unsigned long base = (width as unsigned long) *% (height as unsigned long) *% (bytesPerPixel as unsigned long) *%
+                         (layers as unsigned long)
+    return if (mipmaps) base +% base / 3 else base
+}
+
+function U(ref string out, unsigned long v) { out.AppendU64(v) }
+function Bytes(ref string out, unsigned long v) { out.Append(du.FormatBytes(v as long)) }
+
+// GpuFrameStats::ToText (snprintf into 480 bytes: at most 479 kept).
+public function ToText(FrameStats s) -> string {
+    string t = string("Frame ")
+    U(ref t, s.frame)
+    t.Append(": ")
+    U(ref t, s.drawCalls as unsigned long)
+    t.Append(" draw calls, ")
+    U(ref t, s.triangles)
+    t.Append(" tris, ")
+    U(ref t, s.vertices)
+    t.Append(" verts, ")
+    U(ref t, s.instances)
+    t.Append(" instances; switches: material ")
+    U(ref t, s.materialSwitches as unsigned long)
+    t.Append(", shader ")
+    U(ref t, s.shaderSwitches as unsigned long)
+    t.Append(", texture ")
+    U(ref t, s.textureSwitches as unsigned long)
+    t.Append(", target ")
+    U(ref t, s.renderTargetSwitches as unsigned long)
+    t.Append("; uploads ")
+    U(ref t, s.bufferUploads as unsigned long)
+    t.Append(" (")
+    Bytes(ref t, s.uploadBytes)
+    t.Append("), read-backs ")
+    U(ref t, s.readbacks as unsigned long)
+    t.Append(" (")
+    Bytes(ref t, s.readbackBytes)
+    t.Append("), constants ")
+    U(ref t, s.uniformSets as unsigned long)
+    t.Append("; textures ~")
+    Bytes(ref t, s.textureBytes)
+    t.Append(", meshes ~")
+    Bytes(ref t, s.meshBytes)
+    t.Append(", gpu ")
+    du.AppendFixedText(ref t, s.gpuMs, 3)
+    t.Append(" ms")
+    if (t.Length() > 479) { return string(t.AsStr().ByteRange(0, 479)) }
+    return t
+}
+
+function Field(ref string out, string_view k, unsigned long v) {
+    out.Append(",\"")
+    out.Append(k)
+    out.Append("\":")
+    out.AppendU64(v)
+}
+
+// GpuFrameStats::ToJson (gpuMs with 3 places; NaN and infinity as 0).
+public function ToJson(FrameStats s) -> string {
+    string out = string("{\"frame\":")
+    out.AppendU64(s.frame)
+    Field(ref out, "drawCalls", s.drawCalls as unsigned long)
+    Field(ref out, "dispatches", s.dispatches as unsigned long)
+    Field(ref out, "triangles", s.triangles)
+    Field(ref out, "vertices", s.vertices)
+    Field(ref out, "instances", s.instances)
+    Field(ref out, "materialSwitches", s.materialSwitches as unsigned long)
+    Field(ref out, "shaderSwitches", s.shaderSwitches as unsigned long)
+    Field(ref out, "textureSwitches", s.textureSwitches as unsigned long)
+    Field(ref out, "renderTargetSwitches", s.renderTargetSwitches as unsigned long)
+    Field(ref out, "bufferUploads", s.bufferUploads as unsigned long)
+    Field(ref out, "uploadBytes", s.uploadBytes)
+    Field(ref out, "readbacks", s.readbacks as unsigned long)
+    Field(ref out, "readbackBytes", s.readbackBytes)
+    Field(ref out, "uniformSets", s.uniformSets as unsigned long)
+    Field(ref out, "textureBytes", s.textureBytes)
+    Field(ref out, "meshBytes", s.meshBytes)
+    out.Append(",\"gpuMs\":")
+    du.AppendNum(ref out, s.gpuMs, 3)
+    out.PushByte(125)
+    return out
+}
+
+// ---- the collector
+
+public const unsigned long NONE = 18446744073709551615
+
+public struct Collector : Copying {
+    public FrameStats cur        // the frame in progress (but `frame`, `textureBytes` and `meshBytes`, kept below)
+    public unsigned long frame
+    public unsigned long texBytes
+    public unsigned long meshBytes
+    public unsigned long boundMat
+    public unsigned long boundShader
+    public unsigned long boundTex
+    public unsigned long boundRt
+    public FrameStats last
+    public List<FrameStats> hist
+    public unsigned long head
+    public unsigned long cap
+}
+public function NewCollector(unsigned long historyFrames) -> Collector {
+    Collector c = Collector()
+    c.cap = if (historyFrames < 1) 1 else historyFrames
+    c.boundMat = NONE
+    c.boundShader = NONE
+    c.boundTex = NONE
+    c.boundRt = NONE
+    return c
+}
+
+public function BeginFrame(ref Collector c) {
+    c.cur = FrameStats()
+    c.boundMat = NONE
+    c.boundShader = NONE
+    c.boundTex = NONE
+    c.boundRt = NONE
+    c.frame = c.frame +% 1
+}
+public function Current(Collector c) -> FrameStats {
+    FrameStats s = c.cur.Copy()
+    s.frame = c.frame
+    s.textureBytes = c.texBytes
+    s.meshBytes = c.meshBytes
+    return s
+}
+public function EndFrame(ref Collector c) {
+    FrameStats s = Current(c)
+    c.last = s.Copy()
+    if (c.hist.Length() < c.cap) {
+        c.hist.Push(s)
+    } else {
+        c.hist[c.head] = s
+        c.head = (c.head + 1) % c.hist.Length()
+    }
+}
+public function DrawCall(ref Collector c, unsigned long triangles, unsigned long vertices, unsigned int instances) {
+    unsigned long k = if (instances != 0) instances as unsigned long else 1
+    c.cur.drawCalls = c.cur.drawCalls +% 1
+    c.cur.triangles = c.cur.triangles +% (triangles *% k)
+    c.cur.vertices = c.cur.vertices +% (vertices *% k)
+    c.cur.instances = c.cur.instances +% (instances as unsigned long)
+}
+public function Dispatch(ref Collector c) { c.cur.dispatches = c.cur.dispatches +% 1 }
+public function Upload(ref Collector c, unsigned long bytes) {
+    c.cur.bufferUploads = c.cur.bufferUploads +% 1
+    c.cur.uploadBytes = c.cur.uploadBytes +% bytes
+}
+public function Readback(ref Collector c, unsigned long bytes) {
+    c.cur.readbacks = c.cur.readbacks +% 1
+    c.cur.readbackBytes = c.cur.readbackBytes +% bytes
+}
+public function UniformSets(ref Collector c, unsigned int n) { c.cur.uniformSets = c.cur.uniformSets +% n }
+public function SetGpuMs(ref Collector c, double ms) { c.cur.gpuMs = ms }
+
+// Kinds of bind: 0 material, 1 shader, 2 texture, 3 render target. A switch counts when the id differs from the bound one.
+public function Bind(ref Collector c, int kind, unsigned long id) {
+    if (kind == 0) {
+        if (c.boundMat != id) { c.cur.materialSwitches = c.cur.materialSwitches +% 1 }
+        c.boundMat = id
+    } else if (kind == 1) {
+        if (c.boundShader != id) { c.cur.shaderSwitches = c.cur.shaderSwitches +% 1 }
+        c.boundShader = id
+    } else if (kind == 2) {
+        if (c.boundTex != id) { c.cur.textureSwitches = c.cur.textureSwitches +% 1 }
+        c.boundTex = id
+    } else {
+        if (c.boundRt != id) { c.cur.renderTargetSwitches = c.cur.renderTargetSwitches +% 1 }
+        c.boundRt = id
+    }
+}
+function SubClamped(unsigned long cur, unsigned long v) -> unsigned long { return if (cur > v) cur - v else 0 }
+public function TextureCreated(ref Collector c, unsigned long bytes) { c.texBytes = c.texBytes +% bytes }
+public function TextureDestroyed(ref Collector c, unsigned long bytes) { c.texBytes = SubClamped(c.texBytes, bytes) }
+public function MeshCreated(ref Collector c, unsigned long bytes) { c.meshBytes = c.meshBytes +% bytes }
+public function MeshDestroyed(ref Collector c, unsigned long bytes) { c.meshBytes = SubClamped(c.meshBytes, bytes) }
+
+// Finished frames, oldest first; at most maxFrames (0: all kept).
+public function History(Collector c, unsigned long maxFrames) -> List<FrameStats> {
+    List<FrameStats> out = List<FrameStats>()
+    unsigned long n = c.hist.Length()
+    unsigned long take = if (maxFrames == 0 || maxFrames > n) n else maxFrames
+    for (unsigned long i = n - take; i < n; i++) { out.Push(c.hist[(c.head + i) % n].Copy()) }
+    return out
+}
+public function Reset(ref Collector c) {
+    BeginFrame(ref c)
+    c.frame = 0
+    c.texBytes = 0
+    c.meshBytes = 0
+    c.last = FrameStats()
+    c.hist = List<FrameStats>()
+    c.head = 0
+}

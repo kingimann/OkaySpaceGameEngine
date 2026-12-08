@@ -2,7 +2,7 @@
 
 # Code index: engine-Physics
 
-Back to the [code index](../code_index.md). 30 headers, 156 names.
+Back to the [code index](../code_index.md). 30 headers, 158 names.
 
 ## `engine/include/okay/Physics/BodyPose.hpp`
 
@@ -246,6 +246,8 @@ Back to the [code index](../code_index.md). 30 headers, 156 names.
 ## `engine/include/okay/Physics/TriMesh.hpp`
 
 - `TriMesh` class, line 20: A static triangle soup with a bounding-volume hierarchy (BVH), the geometry
-- `ClosestPointOnTriangle` function, line 114: Closest point on triangle (a,b,c) to p (Ericson, Real-Time Collision Detection).
-- `Contact` struct, line 118: Result of a shape-vs-mesh contact: 'normal' points from the mesh surface toward
-- `WorldView` class, line 129: A TriMesh placed in the world by 'l2w' (local -> world). All queries are in
+- `RayBox` function, line 127: Slab test of a ray (o, d) against the box [mn, mx] (Kay and Kajiya's slabs): the entry t (>= 0) when it hits within
+- `RayTri` function, line 129: Moller and Trumbore's ray-triangle test (1997), two-sided: t in units of d (d need not be unit length).
+- `ClosestPointOnTriangle` function, line 132: Closest point on triangle (a,b,c) to p (Ericson, Real-Time Collision Detection).
+- `Contact` struct, line 136: Result of a shape-vs-mesh contact: 'normal' points from the mesh surface toward
+- `WorldView` class, line 147: A TriMesh placed in the world by 'l2w' (local -> world). All queries are in

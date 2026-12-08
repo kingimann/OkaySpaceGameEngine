@@ -130,6 +130,8 @@ std::uint32_t a64RelocType(FixKind k) {
     case FixKind::A64Ldst16: return 284;
     case FixKind::A64Ldst32: return 285;
     case FixKind::A64Ldst64: return 286;
+    case FixKind::A64TlsIeHi21: return 541;  // R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21
+    case FixKind::A64TlsIeLo12: return 542;  // R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC
     default: return 0;
     }
 }
@@ -138,6 +140,12 @@ std::uint32_t a64RelocType(FixKind k) {
 
 bool resolveAll(Image& im) {
     for (const Fix& f : im.fixes) {
+        if (f.kind == FixKind::TlsIe32 || f.kind == FixKind::SecRel32 || f.kind == FixKind::A64TlsIeHi21 ||
+            f.kind == FixKind::A64TlsIeLo12) {
+            im.bad = true;
+            im.why = "thread-local data (" + f.target + ") is only for objects: an executable has no loader that copies it";
+            return false;
+        }
         auto it = im.labels.find(f.target);
         if (it == im.labels.end()) {
             im.bad = true;
@@ -216,6 +224,22 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     if (im.dataEnd > im.dataStart)
         data.assign(im.bytes.begin() + static_cast<std::ptrdiff_t>(im.dataStart),
                     im.bytes.begin() + static_cast<std::ptrdiff_t>(im.dataEnd));
+    // Thread-local items (Image::tlsStart): a .tdata section (SHF_TLS) after every other section, only when there are
+    // any, so other objects keep their bytes. Its symbols are STT_TLS, their values offsets in it (gABI "Thread-Local
+    // Storage"); so are the undefined names the code reaches through a TLS relocation.
+    std::vector<unsigned char> tdata;
+    if (im.tlsEnd > im.tlsStart)
+        tdata.assign(im.bytes.begin() + static_cast<std::ptrdiff_t>(im.tlsStart),
+                     im.bytes.begin() + static_cast<std::ptrdiff_t>(im.tlsEnd));
+    bool anyTls = !tdata.empty();
+    std::set<std::string> tlsNames;
+    for (const Fix& f : im.fixes)
+        if (f.kind == FixKind::TlsIe32 || f.kind == FixKind::A64TlsIeHi21 || f.kind == FixKind::A64TlsIeLo12)
+            tlsNames.insert(f.target);
+    for (const Image::Pub& p : im.pubs) anyTls = anyTls || p.sec == 4;
+    const int tdataIndex = (im.noteGnuStack ? 11 : 10) + (im.unwindTables ? 2 : 0);
+    auto shndxOf = [&](int sec) { return static_cast<std::uint16_t>(sec == 4 ? tdataIndex : sec); };
+    auto symType = [](const Image::Pub& p) { return p.sec == 4 ? 6u : p.func ? 2u : 1u; };  // STT_TLS, FUNC, OBJECT
 
     StrTab strs;
     std::vector<unsigned char> syms;
@@ -237,14 +261,14 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     for (const Image::Pub& p : im.pubs) {
         if (p.global) continue;
         idx[p.name] = static_cast<std::uint32_t>(syms.size() / 24);
-        addSym(strs.add(p.name), 0, p.func ? 2 : 1, static_cast<std::uint16_t>(p.sec), p.off, static_cast<std::uint64_t>(p.size));
+        addSym(strs.add(p.name), 0, symType(p), shndxOf(p.sec), p.off, static_cast<std::uint64_t>(p.size));
     }
     auto firstGlobal = static_cast<std::uint32_t>(syms.size() / 24);
     for (const Image::Pub& p : im.pubs) {
         if (!p.global) continue;
         idx[p.name] = static_cast<std::uint32_t>(syms.size() / 24);
-        addSym(strs.add(p.name), p.weak ? 2 : 1, p.func ? 2 : 1, static_cast<std::uint16_t>(p.sec), p.off,
-               static_cast<std::uint64_t>(p.size), p.hidden);
+        addSym(strs.add(p.name), p.weak ? 2 : 1, symType(p), shndxOf(p.sec), p.off, static_cast<std::uint64_t>(p.size),
+               p.hidden);
     }
     // Module::hiddenRefs: undefined, but defined (hidden) by another object of the same program or shared library.
     const std::set<std::string> hiddenRefs(im.hiddenRefs.begin(), im.hiddenRefs.end());
@@ -252,10 +276,10 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         if (idx.count(name)) return idx[name];
         auto id = static_cast<std::uint32_t>(syms.size() / 24);
         idx[name] = id;
-        addSym(strs.add(name), 1, 0, 0, 0, 0, hiddenRefs.count(name) != 0);
+        addSym(strs.add(name), 1, tlsNames.count(name) ? 6 : 0, 0, 0, 0, hiddenRefs.count(name) != 0);
         return id;
     };
-    std::vector<unsigned char> relaText, relaRo, relaData;
+    std::vector<unsigned char> relaText, relaRo, relaData, relaTdata;
     auto addRela = [&](std::vector<unsigned char>& r, std::uint64_t off, std::uint32_t sym, std::uint32_t type,
                        std::int64_t addend) {
         au64(r, off);
@@ -280,6 +304,19 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         if (p.global && !p.weak && p.sec >= 1 && p.sec <= 3) strong[p.name] = &p;
     for (const Fix& f : im.fixes) {
         if (f.kind == FixKind::Rel32 || isA64Local(f.kind)) continue;
+        if (f.kind == FixKind::TlsIe32 || f.kind == FixKind::A64TlsIeHi21 || f.kind == FixKind::A64TlsIeLo12) {
+            // Initial exec, against the symbol itself (never its section): the linker makes a GOT entry holding the
+            // symbol's offset from the thread pointer, or (making a program) puts the offset into the instruction.
+            // x86-64: R_X86_64_GOTTPOFF (22) on the rip-relative operand of `mov r, [rip+s@gottpoff]`.
+            if (f.at < im.textEnd)
+                addRela(relaText, f.at, ensure(f.target), arm ? a64RelocType(f.kind) : 22u, arm ? 0 : -4);
+            continue;
+        }
+        if (f.kind == FixKind::SecRel32) {
+            im.bad = true;
+            im.why = "a COFF section-relative offset (" + f.target + ") in an ELF object";
+            return {};
+        }
         std::uint32_t sym = ensure(f.target);
         std::int64_t add = 0;
         auto own = strong.find(f.target);
@@ -295,6 +332,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
                 addRela(relaData, f.at - im.dataStart, sym, abs, add);
             else if (f.at >= im.roStart && f.at < im.roEnd)
                 addRela(relaRo, f.at - im.roStart, sym, abs, add);
+            else if (f.at >= im.tlsStart && f.at < im.tlsEnd)
+                addRela(relaTdata, f.at - im.tlsStart, sym, abs, add);
         } else if (f.at < im.textEnd) {
             if (isA64(f.kind)) {
                 std::uint32_t type = a64RelocType(f.kind);
@@ -338,10 +377,13 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     auto nStr = sh.add(".strtab");
     auto nSh = sh.add(".shstrtab");
     const int nsecBase = im.noteGnuStack ? 11 : 10;
-    const int nsec = nsecBase + (im.unwindTables ? 2 : 0);  // .eh_frame and .rela.eh_frame come last
+    // .eh_frame and .rela.eh_frame, then .tdata and .rela.tdata, come last
+    const int nsec = nsecBase + (im.unwindTables ? 2 : 0) + (anyTls ? 2 : 0);
     auto nStack = im.noteGnuStack ? sh.add(".note.GNU-stack") : 0;
     auto nEh = im.unwindTables ? sh.add(".eh_frame") : 0;
     auto nRelaEh = im.unwindTables ? sh.add(".rela.eh_frame") : 0;
+    auto nTdata = anyTls ? sh.add(".tdata") : 0;
+    auto nRelaTdata = anyTls ? sh.add(".rela.tdata") : 0;
     auto align8 = [](std::size_t n) { return (n + 7) & ~std::size_t{7}; };
     std::size_t off = 64;
     auto place = [&](std::size_t n) {
@@ -361,6 +403,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     std::size_t oSh = place(sh.bytes.size());
     std::size_t oEh = place(eh.bytes.size());
     std::size_t oRelaEh = place(relaEh.size());
+    std::size_t oTdata = place(tdata.size());
+    std::size_t oRelaTdata = place(relaTdata.size());
     off = align8(off);
     std::size_t oShdr = off;
     std::vector<unsigned char> out(oShdr + static_cast<std::size_t>(nsec) * 64, 0);
@@ -399,6 +443,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     copyStr(oSh, sh.bytes);
     copyAt(oEh, eh.bytes);
     copyAt(oRelaEh, relaEh);
+    copyAt(oTdata, tdata);
+    copyAt(oRelaTdata, relaTdata);
     std::vector<unsigned char> headers;
     shdr(headers, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     shdr(headers, nText, 1, 6, oText, text.size(), 0, 0, 16, 0);
@@ -415,6 +461,11 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         // SHT_X86_64_UNWIND (0x70000001, x86-64 psABI) or SHT_PROGBITS on AArch64; SHF_ALLOC: loaded with the program.
         shdr(headers, nEh, arm ? 1u : 0x70000001u, 2, oEh, eh.bytes.size(), 0, 0, 8, 0);
         shdr(headers, nRelaEh, 4, 0, oRelaEh, relaEh.size(), 7, static_cast<std::uint32_t>(nsecBase), 8, 24);
+    }
+    if (anyTls) {
+        // SHT_PROGBITS with SHF_WRITE | SHF_ALLOC | SHF_TLS (0x403); 16-aligned, so every item keeps its alignment
+        shdr(headers, nTdata, 1, 0x403, oTdata, tdata.size(), 0, 0, 16, 0);
+        shdr(headers, nRelaTdata, 4, 0, oRelaTdata, relaTdata.size(), 7, static_cast<std::uint32_t>(tdataIndex), 8, 24);
     }
     for (std::size_t i = 0; i < headers.size(); ++i) out[oShdr + i] = headers[i];
     return out;

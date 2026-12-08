@@ -1,0 +1,227 @@
+module engine.debug.chat_c
+import okay.mem
+import okay.math
+import engine.debug.chat as ch
+import engine.okayinput.text_bytes as tb
+
+// The C interface of chat.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The events
+// parser, the token tally and the settings are handles. Text in is a pointer and a count, text out a buffer and its room
+// (the whole length returned). Events, spans and blocks come out as debug_chat_compare.cpp writes the C++'s (fields
+// separated by 0x1f, items ended by 0x1e, spans inside a block by 0x1d).
+//   okay_debug_chat_sse_new() -> uint64_t, sse_free(h), sse_feed(h, chunk), sse_finish(h), sse_take(h, out),
+//   tally_new() -> uint64_t, tally_free(h), tally_add(h, id, in, cacheWrite, cacheRead, output), tally_total(h, in, cw, cr,
+//   output), tally_get(h, out), cost(in, cw, cr, output, inPrice, outPrice) -> double, title(text, max, out), inline(text, out),
+//   markdown(text, out), code_blocks(text, out), tool_group(command) -> uint32_t, tool_group_name(g, out),
+//   settings_new() -> uint64_t, settings_free(h), settings_load(h, text), settings_text(h, out) (the saved text, then
+//   the floats' bits and the prompt addendum), tool_allowed(h, command, mutates), grouped(n, out),
+//   usage_line(in, cw, cr, output, onPlan, cost, out)
+// Our own code.
+
+// The parser and the events it gave that the caller has not taken yet.
+struct SseHandle {
+    internal ch.SseParser p
+    internal List<ch.SseEvent> events
+}
+unsafe function Sse(unsigned long h) -> ptr<SseHandle> { return h as ptr<SseHandle> }
+unsafe function Tally(unsigned long h) -> ptr<ch.UsageTally> { return h as ptr<ch.UsageTally> }
+unsafe function Set(unsigned long h) -> ptr<ch.Settings> { return h as ptr<ch.Settings> }
+
+function SseNew() -> unsigned long {
+    unsafe {
+        ptr<SseHandle> h = mem.Alloc(SizeOf<SseHandle>()) as ptr<SseHandle>
+        *h = SseHandle()
+        return h as unsigned long
+    }
+}
+function SseFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        SseHandle t = *Sse(h)   // moved out: cleaned up when this function ends
+        mem.Free(Sse(h) as ptr<unsigned char>, SizeOf<SseHandle>())
+    }
+}
+function SseFeed(unsigned long h, unsigned char[] chunk) {
+    unsafe { ch.SseFeed(ref (*Sse(h)).p, tb.FromC(chunk), ref (*Sse(h)).events) }
+}
+function SseFinish(unsigned long h) {
+    unsafe { ch.SseFinish(ref (*Sse(h)).p, ref (*Sse(h)).events) }
+}
+// The events given since the last take (cleared once they fit in `out`, so a C caller can ask for the length first).
+function SseTake(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ref var es = (*Sse(h)).events
+        for (unsigned long i = 0; i < es.Length(); i++) {
+            s.Append(es[i].event)
+            s.PushByte(31)
+            s.Append(es[i].data)
+            s.PushByte(30)
+        }
+        if (out.length >= s.Length()) { (*Sse(h)).events = List<ch.SseEvent>() }
+    }
+    return tb.ToC(s, out)
+}
+
+function TallyNew() -> unsigned long {
+    unsafe {
+        ptr<ch.UsageTally> h = mem.Alloc(SizeOf<ch.UsageTally>()) as ptr<ch.UsageTally>
+        *h = ch.UsageTally()
+        return h as unsigned long
+    }
+}
+function TallyFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ch.UsageTally t = *Tally(h)
+        mem.Free(Tally(h) as ptr<unsigned char>, SizeOf<ch.UsageTally>())
+    }
+}
+function U(long input, long cw, long cr, long output) -> ch.Usage {
+    ch.Usage u = ch.Usage()
+    u.input = input
+    u.cacheWrite = cw
+    u.cacheRead = cr
+    u.output = output
+    return u
+}
+function TallyAdd(unsigned long h, unsigned char[] id, long input, long cw, long cr, long output) {
+    unsafe { ch.TallyAdd(ref *Tally(h), tb.FromC(id), U(input, cw, cr, output)) }
+}
+function TallyTotal(unsigned long h, long input, long cw, long cr, long output) {
+    unsafe { ch.TallySetTotal(ref *Tally(h), U(input, cw, cr, output)) }
+}
+function TallyGet(unsigned long h, unsigned char[] out) -> unsigned long {
+    ch.Usage u = ch.Usage()
+    unsafe { u = ch.TallyGet(*Tally(h)) }
+    string s = string()
+    s.AppendI64(u.input)
+    s.PushByte(32)
+    s.AppendI64(u.cacheWrite)
+    s.PushByte(32)
+    s.AppendI64(u.cacheRead)
+    s.PushByte(32)
+    s.AppendI64(u.output)
+    s.PushByte(32)
+    s.AppendI64(ch.AllInput(u))
+    s.PushByte(32)
+    s.AppendI64(ch.Total(u))
+    return tb.ToC(s, out)
+}
+function Cost(long input, long cw, long cr, long output, double inPrice, double outPrice) -> double {
+    return ch.CostUsd(U(input, cw, cr, output), inPrice, outPrice)
+}
+function Title(unsigned char[] text, unsigned long maxChars, unsigned char[] out) -> unsigned long {
+    return tb.ToC(ch.TitleFrom(tb.FromC(text), maxChars), out)
+}
+function SpansText(ref string s, List<ch.Span> spans) {
+    for (unsigned long i = 0; i < spans.Length(); i++) {
+        ref var p = spans.Get(i)
+        s.Append(p.text)
+        s.PushByte(31)
+        s.Append(if (p.bold) "b" else "-")
+        s.Append(if (p.italic) "i" else "-")
+        s.Append(if (p.code) "c" else "-")
+        s.PushByte(29)
+    }
+}
+function Inline(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    string s = string()
+    SpansText(ref s, ch.ParseInline(tb.FromC(text)))
+    return tb.ToC(s, out)
+}
+function Markdown(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    List<ch.MdBlock> bs = ch.ParseMarkdown(tb.FromC(text))
+    string s = string()
+    for (unsigned long i = 0; i < bs.Length(); i++) {
+        ref var b = bs.Get(i)
+        s.AppendI64(b.kind as long)
+        s.PushByte(31)
+        s.AppendI64(b.level as long)
+        s.PushByte(31)
+        s.Append(b.marker)
+        s.PushByte(31)
+        s.Append(b.lang)
+        s.PushByte(31)
+        s.Append(b.text)
+        s.PushByte(31)
+        s.Append(if (b.open) "open" else "-")
+        s.PushByte(31)
+        SpansText(ref s, b.spans)
+        s.PushByte(30)
+    }
+    return tb.ToC(s, out)
+}
+function CodeBlocks(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    List<string> v = ch.CodeBlocks(tb.FromC(text))
+    string s = string()
+    for (unsigned long i = 0; i < v.Length(); i++) {
+        s.Append(v[i])
+        s.PushByte(30)
+    }
+    return tb.ToC(s, out)
+}
+function ToolGroup(unsigned char[] command) -> unsigned int { return ch.ToolGroupOf(tb.FromC(command)) }
+function ToolGroupName(unsigned int g, unsigned char[] out) -> unsigned long { return tb.ToC(ch.ToolGroupName(g), out) }
+
+function SettingsNew() -> unsigned long {
+    unsafe {
+        ptr<ch.Settings> h = mem.Alloc(SizeOf<ch.Settings>()) as ptr<ch.Settings>
+        *h = ch.DefaultSettings()
+        return h as unsigned long
+    }
+}
+function SettingsFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ch.Settings t = *Set(h)
+        mem.Free(Set(h) as ptr<unsigned char>, SizeOf<ch.Settings>())
+    }
+}
+function SettingsLoad(unsigned long h, unsigned char[] text) { unsafe { ch.LoadSettingsText(tb.FromC(text), ref *Set(h)) } }
+function SettingsText(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ref var st = *Set(h)
+        s.Append(ch.SaveSettingsText(st))
+        s.AppendHex(math.Bits(st.temperature) as unsigned long, 8)
+        s.PushByte(32)
+        s.AppendHex(math.Bits(st.fontScale) as unsigned long, 8)
+        s.PushByte(10)
+        s.Append(ch.PromptAddendum(st))
+    }
+    return tb.ToC(s, out)
+}
+function ToolAllowed(unsigned long h, unsigned char[] command, bool mutates) -> bool {
+    unsafe { return ch.ToolAllowed(*Set(h), tb.FromC(command), mutates) }
+}
+function Grouped(long n, unsigned char[] out) -> unsigned long { return tb.ToC(ch.Grouped(n), out) }
+function UsageLine(long input, long cw, long cr, long output, bool onPlan, double cost, unsigned char[] out) -> unsigned long {
+    return tb.ToC(ch.UsageLine(U(input, cw, cr, output), onPlan, cost), out)
+}
+
+export "C" "okay_debug_chat_" {
+    sse_new = SseNew
+    sse_free = SseFree
+    sse_feed = SseFeed
+    sse_finish = SseFinish
+    sse_take = SseTake
+    tally_new = TallyNew
+    tally_free = TallyFree
+    tally_add = TallyAdd
+    tally_total = TallyTotal
+    tally_get = TallyGet
+    cost = Cost
+    title = Title
+    inline = Inline
+    markdown = Markdown
+    code_blocks = CodeBlocks
+    tool_group = ToolGroup
+    tool_group_name = ToolGroupName
+    settings_new = SettingsNew
+    settings_free = SettingsFree
+    settings_load = SettingsLoad
+    settings_text = SettingsText
+    tool_allowed = ToolAllowed
+    grouped = Grouped
+    usage_line = UsageLine
+}

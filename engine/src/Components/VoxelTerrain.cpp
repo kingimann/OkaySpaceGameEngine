@@ -206,7 +206,8 @@ std::size_t MeshBytes(const Mesh& m) {
     X(outline) X(outlineColor) X(outlineWidth) X(uvScroll) X(triplanar) X(wireframe) X(doubleSided)          \
     X(emissive) X(specular) X(shininess) X(unlit) X(texture) X(tiling) X(texOffset) X(texFilter)             \
     X(normalMap) X(normalStrength) X(reflectivity) X(specularMap) X(aoMap) X(aoStrength)                     \
-    X(metallicRoughnessMap) X(emissiveMap) X(metallic) X(matcap)
+    X(metallicRoughnessMap) X(emissiveMap) X(metallic) X(roughness) X(clearCoat) X(clearCoatRoughness) X(sheenColor) X(sheenRoughness) X(subsurface)  \
+    X(subsurfaceColor) X(thickness) X(anisotropy) X(anisotropyRotation) X(emissiveStrength) X(emissiveNits) X(transmission) X(ior) X(attenuationColor) X(attenuationDistance) X(clearCoatMap) X(clearCoatRoughnessMap) X(sheenColorMap) X(sheenRoughnessMap) X(anisotropyMap) X(matcap)
 
 inline std::uint64_t MixU(std::uint64_t h, std::uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); return h; }
 inline std::uint64_t MixField(std::uint64_t h, float f) { std::uint32_t u; std::memcpy(&u, &f, 4); return MixU(h, u); }

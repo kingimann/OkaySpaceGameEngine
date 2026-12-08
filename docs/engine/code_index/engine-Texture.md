@@ -2,7 +2,7 @@
 
 # Code index: engine-Texture
 
-Back to the [code index](../code_index.md). 8 headers, 75 names.
+Back to the [code index](../code_index.md). 8 headers, 76 names.
 
 ## `engine/include/okay/Texture/Atlas.hpp`
 
@@ -48,18 +48,19 @@ Back to the [code index](../code_index.md). 8 headers, 75 names.
 
 ## `engine/include/okay/Texture/Dds.hpp`
 
-- `DdsFormat` enum, line 20
-- `DdsImage` struct, line 22
-- `DdsLimits` struct, line 30: What a reader may accept from an untrusted file. A file over a limit is refused before anything big is allocated.
-- `DdsBcFormat` function, line 36: The block format of a BC DdsFormat (RGBA8 gives false).
-- `DdsFormatFromBc` function, line 38: The DdsFormat that stores a block format.
-- `DdsFormatName` function, line 40: "RGBA8", "BC1" ... for messages and tools.
-- `DdsLevelBytes` function, line 43: Bytes of one level of this format.
-- `WriteDds` function, line 46: The file bytes. Empty when the image is inconsistent (bad size, wrong level sizes, more than 16 levels).
-- `ReadDds` function, line 49: Parse a file (hostile input safe). On failure returns false and fills 'error'. A file cut off after the first level
-- `ReadDdsFile` function, line 52: Read a whole file from disk (refused when it is larger than the limits allow) and parse it.
-- `DdsLevelToRGBA8` function, line 54: One level as RGBA8 (block formats go through DecodeBc). False for a missing level.
-- `IsDdsPath` function, line 56: True when the path ends in ".dds" (any case).
+- `DdsFormat` enum, line 24
+- `DdsImage` struct, line 26
+- `DdsLimits` struct, line 37: What a reader may accept from an untrusted file. A file over a limit is refused before anything big is allocated.
+- `DdsBcFormat` function, line 43: The block format of a BC DdsFormat our encoder / decoder knows (BC1-BC5; RGBA8, BC6H and BC7 give false).
+- `DdsFormatFromBc` function, line 45: The DdsFormat that stores a block format.
+- `DdsFormatName` function, line 47: "RGBA8", "BC1" ... for messages and tools.
+- `DdsLevelBytes` function, line 50: Bytes of one level of this format.
+- `WriteDds` function, line 53: The file bytes. Empty when the image is inconsistent (bad size, wrong level sizes, more than 16 levels).
+- `ReadDds` function, line 56: Parse a file (hostile input safe). On failure returns false and fills 'error'. A file cut off after the first level
+- `ReadDdsFile` function, line 59: Read a whole file from disk (refused when it is larger than the limits allow) and parse it.
+- `DdsNeedsGpuDecode` function, line 61: True for BC6H and BC7: no CPU decoder (see above).
+- `DdsLevelToRGBA8` function, line 64: One level of face 0 as RGBA8 (block formats go through DecodeBc). False for a missing level, and for BC6H / BC7
+- `IsDdsPath` function, line 66: True when the path ends in ".dds" (any case).
 
 ## `engine/include/okay/Texture/Export.hpp`
 

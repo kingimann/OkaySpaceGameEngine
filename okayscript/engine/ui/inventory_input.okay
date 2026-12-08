@@ -1,0 +1,194 @@
+module engine.ui.inventory_input
+
+// The hit tests of the inventory screens (engine/src/UI/InventoryInput.cpp and engine/include/okay/Inventory/
+// InventoryInput.hpp: HotbarLayout, ChestLayout and CraftingLayout's slot positions and picks) in OkayScript
+// (docs/status/okayscript_migration.md, row "Game UI"; design note 99): where each hotbar, backpack, equipment, chest
+// and player slot and each recipe row sits, and which one a mouse point picks (the slot it is inside, else for the
+// hotbar the nearest centre within reach). A comparative port: the same single-precision operations in the same order,
+// so the same answers; tests/okayscript_compare/interop/ui_inventory_input_compare.cpp checks it on random layouts and
+// points. The C++ stays the engine's code.
+//
+// Not here yet: building the layouts (LayoutHotbar, LayoutChest, LayoutGrid, LayoutCrafting read the InventoryUI,
+// ChestInventory, GridInventoryUI and CraftingStation components) and the mouse and drag state machines (Handle*,
+// which read Input and call InventoryOps); they need the scene's C boundary (design note 92) first. The stacking rules
+// they call are engine/gameplay/inventory.okay's already. Its C interface is inventory_input_c.okay.
+//
+// Written from our own C++. No outside source. Our own code.
+
+// HotbarLayout's numbers (56 bytes): the hotbar row, the backpack rows above or below it, the equipment column.
+public struct Hotbar {
+    public float scale
+    public float sz          // slot size
+    public float gap         // and gap, scaled
+    public float hx
+    public float hy          // hotbar row top-left
+    public float rowW
+    public int hotbar        // slots per row
+    public int total         // slots shown
+    public int rows          // backpack rows
+    public bool anchorTop
+    public float bagScroll   // added to backpack rows
+    public float maxScroll
+    public int equipN        // equipment slots
+    public float ex          // equipment column left
+}
+
+// Top of backpack row `row` (rows grow away from the docked edge).
+public function RowY(Hotbar l, int row) -> float {
+    float step = l.sz + l.gap
+    float y = if (l.anchorTop) l.hy + l.sz + 14.0 + (row as float) * step else l.hy - 14.0 - ((l.rows - row) as float) * step
+    return y + l.bagScroll
+}
+
+// Top-left of slot `idx` (hotbar first, then the backpack rows).
+public function SlotXY(Hotbar l, int idx, ref float x, ref float y) {
+    if (idx < l.hotbar) {
+        x = l.hx + (idx as float) * (l.sz + l.gap)
+        y = l.hy
+        return
+    }
+    int b = idx - l.hotbar
+    x = l.hx + ((b % l.hotbar) as float) * (l.sz + l.gap)
+    y = RowY(l, b / l.hotbar)
+}
+
+// The slot a point picks: the one it is inside, else the nearest centre within a slot's reach, else -1.
+public function Pick(Hotbar l, float px, float py) -> int {
+    for (int idx = 0; idx < l.total; idx++) {   // containment wins: hovering a slot picks THAT slot
+        float sx = 0.0
+        float sy = 0.0
+        SlotXY(l, idx, ref sx, ref sy)
+        if (px >= sx && px < sx + l.sz && py >= sy && py < sy + l.sz) { return idx }
+    }
+    int best = -1
+    float bestD = (l.sz + l.gap) * (l.sz + l.gap) * 1.1   // gaps: nearest centre within reach
+    for (int idx = 0; idx < l.total; idx++) {
+        float sx = 0.0
+        float sy = 0.0
+        SlotXY(l, idx, ref sx, ref sy)
+        float dx = px - (sx + l.sz * 0.5)
+        float dy = py - (sy + l.sz * 0.5)
+        float d = dx * dx + dy * dy
+        if (d < bestD) {
+            bestD = d
+            best = idx
+        }
+    }
+    return best
+}
+
+public function EquipXY(Hotbar l, int i, ref float x, ref float y) {
+    x = l.ex
+    float step = l.sz + l.gap
+    y = if (l.anchorTop) l.hy + (i as float) * step else l.hy + l.sz - ((l.equipN - i) as float) * step + l.gap
+}
+
+// The equipment slot under a point (exact hit only), or -1.
+public function PickEquip(Hotbar l, float px, float py) -> int {
+    for (int i = 0; i < l.equipN; i++) {
+        float x = 0.0
+        float y = 0.0
+        EquipXY(l, i, ref x, ref y)
+        if (px >= x && px < x + l.sz && py >= y && py < y + l.sz) { return i }
+    }
+    return -1
+}
+
+// ---- Chest screen (the chest grid on top, the player's below) -----------------------------------------------------------
+
+public struct ClickRect {
+    public float x
+    public float y
+    public float w
+    public float h
+}
+
+// ChestLayout's numbers.
+public struct Chest {
+    public float chestOx
+    public float chestGy
+    public float playOx
+    public float playGy
+    public float cs
+    public float cg
+    public float ps
+    public float pg          // chest / player slot size and gap
+    public int cc
+    public int pc            // columns
+    public int chestN
+    public int playN         // slots shown
+    public bool hasPlayer    // the player's inventory is there
+    public bool scrolling
+    public float viewY
+    public float viewH
+    public ClickRect takeAll
+    public ClickRect stash
+    public ClickRect sort
+}
+
+function Size(Chest l, int side) -> float { return if (side == 1) l.ps else l.cs }
+function Count(Chest l, int side) -> int { return if (side == 1) l.playN else l.chestN }
+
+public function ChestSlotXY(Chest l, int side, int i, ref float x, ref float y) {
+    int cols = if (side == 1) l.pc else l.cc
+    float s = Size(l, side)
+    float g = if (side == 1) l.pg else l.cg
+    x = (if (side == 1) l.playOx else l.chestOx) + ((i % cols) as float) * (s + g)
+    y = (if (side == 1) l.playGy else l.chestGy) + ((i / cols) as float) * (s + g)
+}
+
+// The slot under a point: true with its side (0 chest, 1 player) and index; else false with -1, -1.
+public function ChestPick(Chest l, float px, float py, ref int side, ref int idx) -> bool {
+    side = -1
+    idx = -1
+    if (l.scrolling && (py < l.viewY || py >= l.viewY + l.viewH)) { return false }
+    for (int sd = 0; sd < 2; sd++) {
+        if (sd == 1 && !l.hasPlayer) { continue }
+        float s = Size(l, sd)
+        for (int i = 0; i < Count(l, sd); i++) {
+            float x = 0.0
+            float y = 0.0
+            ChestSlotXY(l, sd, i, ref x, ref y)
+            if (px >= x && px < x + s && py >= y && py < y + s) {
+                side = sd
+                idx = i
+                return true
+            }
+        }
+    }
+    return false
+}
+
+function InRect(ClickRect b, float px, float py) -> bool {
+    return b.w > 0.0 && px >= b.x && px < b.x + b.w && py >= b.y && py < b.y + b.h
+}
+
+// The title-bar button under a point: 0 take all, 1 stash matching, 2 sort, or -1.
+public function HitButton(Chest l, float px, float py) -> int {
+    if (InRect(l.takeAll, px, py)) { return 0 }
+    if (InRect(l.stash, px, py)) { return 1 }
+    if (InRect(l.sort, px, py)) { return 2 }
+    return -1
+}
+
+// ---- Crafting bench ---------------------------------------------------------------------------------------------------
+
+public struct Crafting {
+    public float px
+    public float py
+    public float pw
+    public float ph
+    public float rowH
+    public int rows
+}
+
+public function CraftRowY(Crafting l, int i) -> float { return l.py + (i as float) * l.rowH + 4.0 }
+
+// The recipe row under a point, or -1.
+public function CraftPick(Crafting l, float x, float y) -> int {
+    for (int i = 0; i < l.rows; i++) {
+        float ry = CraftRowY(l, i)
+        if (x >= l.px + 4.0 && x < l.px + l.pw - 4.0 && y >= ry && y < ry + l.rowH - 2.0) { return i }
+    }
+    return -1
+}

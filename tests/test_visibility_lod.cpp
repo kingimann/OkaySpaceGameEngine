@@ -57,6 +57,51 @@ int main() {
         CHECK_NEAR(back->levels[1].distance, lod->levels[1].distance, 1e-3f);
     }
 
+    RUN_SUITE("shadow casters draw one LOD level coarser (ShadowLodBias)");
+    {
+        Scene s;
+        GameObject* go = Box(s, "Tree", {0, 0, 0}, Color::White, true);
+        auto* mr = go->GetComponent<MeshRenderer>();
+        mr->mesh = Mesh::Sphere(1.0f, 16);
+        auto* lod = go->AddComponent<LODGroup>();
+        lod->Generate(mr->mesh);
+        CHECK(lod->levels.size() >= 3u && lod->lodMeshes.size() >= 2u);
+        const Frustum all = Frustum::FromVP(CamVP({0, 30, 30}));
+        CHECK(visibility::ShadowLodBias() == 1);   // on by default
+        // Near: the camera draws level 0, the shadow passes level 1.
+        lod->lodState = -1;
+        const visibility::Frame& nearF = visibility::Build(s, CamVP({0, 1, 3}), {0, 1, 3}, 256, 256, 60, nullptr);
+        CHECK(nearF.items.size() == 1u && nearF.items[0].lod == 0);
+        const Mesh* caster = nearF.ShadowCaster(go, nullptr, all);
+        CHECK(caster == &lod->lodMeshes[0]);
+        CHECK(caster && caster->TriangleCount() < mr->mesh.TriangleCount());
+        std::printf("  shadow caster triangles: %d at level 1 (the camera's level 0: %d)\n", caster ? caster->TriangleCount() : 0,
+                    mr->mesh.TriangleCount());
+        // Bias 0: the camera's own level.
+        visibility::ShadowLodBias() = 0;
+        lod->lodState = -1;
+        const visibility::Frame& b0 = visibility::Build(s, CamVP({0, 1, 3}), {0, 1, 3}, 256, 256, 60, nullptr);
+        CHECK(b0.ShadowCaster(go, nullptr, all) == &mr->DisplayMesh());
+        // A large bias stops at the last level.
+        visibility::ShadowLodBias() = 9;
+        lod->lodState = -1;
+        const visibility::Frame& b9 = visibility::Build(s, CamVP({0, 1, 3}), {0, 1, 3}, 256, 256, 60, nullptr);
+        const int last = std::min((int)lod->levels.size(), LODGroup::kMaxLevels) - 1;
+        CHECK(b9.ShadowCaster(go, nullptr, all) == lod->MeshForLevel(last, mr));
+        visibility::ShadowLodBias() = 1;
+        // Off screen (the camera looks away): no camera level, the shadow passes take level 1.
+        lod->lodState = -1;
+        const Mat4 away = Mat4::Perspective(60.0f, 1.0f, 0.1f, 500.0f) * Mat4::LookAt({0, 1, 3}, {0, 1, 10}, {0, 1, 0});
+        const visibility::Frame& off = visibility::Build(s, away, {0, 1, 3}, 256, 256, 60, nullptr);
+        CHECK(off.items.empty() && off.frustumCulled == 1);
+        CHECK(off.ShadowCaster(go, nullptr, all) == &lod->lodMeshes[0]);
+        // A forced level keeps its own mesh for shadows too.
+        lod->forceLevel = 0;
+        const visibility::Frame& forced = visibility::Build(s, CamVP({0, 1, 3}), {0, 1, 3}, 256, 256, 60, nullptr);
+        CHECK(forced.ShadowCaster(go, nullptr, all) == &mr->DisplayMesh());
+        lod->forceLevel = -1;
+    }
+
     RUN_SUITE("occlusion and batching");
     {
         Scene s;

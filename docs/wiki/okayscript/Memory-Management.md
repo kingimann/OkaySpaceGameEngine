@@ -429,7 +429,10 @@ main.okay:11:21: error OS2049: `x` is lent to be changed twice in this call
 
 One exception keeps code short: a number, `bool`, `char` or pointer read from the lent value as another argument is
 allowed, because it is copied before the call (`list.Push(list.Length())`). An aggregate (a struct, an array, a
-`string`) read that way is refused.
+`string`) read that way is refused, unless it is a new struct, array or tuple literal that only reads: its parts are
+copied into it before the call, so `s.items.Push(Item { n = s.count, at = s.here })` is allowed. Such a literal may read
+names, fields, array items and List items (`xs[i]`, `xs.At(i)`, `xs.Get(i)`); with any other call in it, it is refused,
+because that call could change the lent value first.
 
 ## ref results
 

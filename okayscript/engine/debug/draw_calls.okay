@@ -1,0 +1,505 @@
+module engine.debug.draw_calls
+import okay.collections
+import engine.debug.debug_util as du
+
+// The frame debugger's capture model in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and
+// automation"; design note 107 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Debug/DrawCallRecorder.cpp (okay::DrawCallRecorder): a capture asked for, begun at the next frame and
+// ended at its end, the calls recorded (up to the limit, then "truncated"), the break and stepping (forward, back, to
+// the start and the end), the executed count, replay's skip test, the filter (kinds, exact pass, material, mesh and
+// shader, triangles, executed only, text in any of seven fields with or without case), the summary (switches, unique
+// counts) and its text (snprintf's cut at 319 bytes kept), and the JSON and text exports. What differs in form: the
+// recorder's atomics and spin lock are one thread's plain values here; the global hook slot and the file writer stay
+// C++. tests/okayscript_compare/interop/debug_draw_calls_compare.cpp checks both give the same answers. Written from
+// our own C++ and the C standard's printf ("%4u", "%-13s", "%llu", "%zu"); our own code.
+
+public const int DRAW = 0
+public const int DRAW_INDEXED = 1
+public const int DRAW_INSTANCED = 2
+public const int DISPATCH = 3
+public const int CLEAR = 4
+public const int COPY = 5
+public const int OTHER = 6
+
+public function KindName(int k) -> string_view {
+    if (k == DRAW) { return "Draw" }
+    if (k == DRAW_INDEXED) { return "DrawIndexed" }
+    if (k == DRAW_INSTANCED) { return "DrawInstanced" }
+    if (k == DISPATCH) { return "Dispatch" }
+    if (k == CLEAR) { return "Clear" }
+    if (k == COPY) { return "Copy" }
+    return "Other"
+}
+public function KindBit(int k) -> unsigned int { return (1 as unsigned int) << ((k as unsigned int) & 31) }
+function IsDrawLike(int k) -> bool { return k == DRAW || k == DRAW_INDEXED || k == DRAW_INSTANCED }
+
+public struct NameValue : Copying {
+    public string name
+    public string value
+}
+
+public struct Record : Copying {
+    public unsigned int order
+    public int kind
+    public string name
+    public string pass
+    public string objectPath
+    public string material
+    public string mesh
+    public string renderTarget
+    public string shader
+    public string blend
+    public bool depthTest
+    public bool depthWrite
+    public bool cullBack
+    public bool wireframe
+    public List<NameValue> extra
+    public int x
+    public int y
+    public int width
+    public int height
+    public unsigned int vertexCount
+    public unsigned int indexCount
+    public unsigned int instanceCount
+    public unsigned long triangleCount
+    public unsigned int groupsX
+    public unsigned int groupsY
+    public unsigned int groupsZ
+}
+public function NewRecord() -> Record {
+    Record r = Record()
+    r.depthTest = true
+    r.depthWrite = true
+    r.cullBack = true
+    r.instanceCount = 1
+    return r
+}
+
+public struct Capture : Copying {
+    public unsigned long frame
+    public bool truncated
+    public List<Record> calls
+}
+
+public struct Filter : Copying {
+    public string text
+    public bool caseSensitive
+    public unsigned int kindMask
+    public string pass
+    public string material
+    public string mesh
+    public string shader
+    public unsigned long minTriangles
+    public bool executedOnly
+}
+public function NewFilter() -> Filter {
+    Filter f = Filter()
+    f.kindMask = 4294967295
+    return f
+}
+
+public struct Summary : Copying {
+    public unsigned long calls
+    public unsigned long draws
+    public unsigned long dispatches
+    public unsigned long triangles
+    public unsigned long vertices
+    public unsigned long instances
+    public unsigned long materialSwitches
+    public unsigned long shaderSwitches
+    public unsigned long renderTargetSwitches
+    public unsigned long uniqueMaterials
+    public unsigned long uniqueMeshes
+    public unsigned long uniqueShaders
+}
+
+public const int IDLE = 0
+public const int ARMED = 1
+public const int CAPTURING = 2
+public const int CAPTURED = 3
+
+public struct Recorder : Copying {
+    public bool armed
+    public bool capturing
+    public bool replaying
+    public bool hasCapture
+    public Capture cap
+    public unsigned long maxCalls
+    public int brk
+}
+public function NewRecorder(unsigned long maxCalls) -> Recorder {
+    Recorder r = Recorder()
+    r.maxCalls = maxCalls
+    r.brk = -1
+    return r
+}
+
+// ---- capture
+
+public function RequestCapture(ref Recorder r) {
+    if (r.capturing) { return }
+    r.armed = true
+}
+public function CancelCapture(ref Recorder r) {
+    r.armed = false
+    if (r.capturing) {
+        r.capturing = false
+        r.cap = Capture()
+        r.hasCapture = false
+        r.brk = -1
+    }
+}
+public function ClearCapture(ref Recorder r) {
+    r.cap = Capture()
+    r.hasCapture = false
+    r.brk = -1
+}
+public function Status(Recorder r) -> int {
+    if (r.capturing) { return CAPTURING }
+    if (r.armed) { return ARMED }
+    return if (r.hasCapture) CAPTURED else IDLE
+}
+public function BeginFrame(ref Recorder r, unsigned long frameNumber) {
+    if (!r.armed) { return }
+    r.armed = false
+    r.cap = Capture()
+    r.cap.frame = frameNumber
+    r.hasCapture = false
+    r.brk = -1
+    r.capturing = true
+}
+public function EndFrame(ref Recorder r) {
+    if (!r.capturing) { return }
+    r.hasCapture = true
+    r.capturing = false
+}
+// One call; its order, or -1 when not capturing or full (then the capture is truncated).
+public function RecordCall(ref Recorder r, Record call) -> int {
+    if (!r.capturing) { return -1 }
+    if (r.cap.calls.Length() >= r.maxCalls) {
+        r.cap.truncated = true
+        return -1
+    }
+    Record c = call.Copy()
+    c.order = r.cap.calls.Length() as unsigned int
+    r.cap.calls.Push(c)
+    return (r.cap.calls.Length() as int) - 1
+}
+public function ShouldSkipDraw(Recorder r, unsigned int order) -> bool {
+    if (!r.replaying) { return false }
+    return r.brk >= 0 && (order as long) > (r.brk as long)
+}
+
+// ---- reading
+
+public function Count(Recorder r) -> unsigned long { return if (r.hasCapture) r.cap.calls.Length() else 0 }
+public function Snapshot(Recorder r) -> Capture { return if (r.hasCapture) r.cap.Copy() else Capture() }
+public function CapturedFrame(Recorder r) -> unsigned long { return if (r.hasCapture) r.cap.frame else 0 }
+public function Truncated(Recorder r) -> bool { return r.hasCapture && r.cap.truncated }
+
+// ---- step through
+
+function CountInt(Recorder r) -> int { return if (r.hasCapture) r.cap.calls.Length() as int else 0 }
+function ClampBreak(Recorder r, int n) -> int {
+    if (n < 0) { return -1 }
+    int count = CountInt(r)
+    if (count == 0) { return -1 }
+    return if (n > count - 1) count - 1 else n
+}
+public function ExecutedCount(Recorder r) -> unsigned long {
+    unsigned long count = Count(r)
+    if (r.brk < 0) { return count }
+    unsigned long e = (r.brk as unsigned long) + 1
+    return if (e < count) e else count
+}
+public function SetBreakAfter(ref Recorder r, int n) { r.brk = ClampBreak(r, n) }
+public function StepForward(ref Recorder r) -> bool {
+    int count = CountInt(r)
+    if (r.brk < 0 || r.brk >= count - 1) { return false }
+    r.brk = r.brk + 1
+    return true
+}
+public function StepBack(ref Recorder r) -> bool {
+    int count = CountInt(r)
+    if (count < 2) { return false }
+    if (r.brk < 0) {
+        r.brk = count - 2
+        return true
+    }
+    if (r.brk == 0) { return false }
+    r.brk = r.brk - 1
+    return true
+}
+public function CurrentIndex(Recorder r) -> int {
+    int count = CountInt(r)
+    if (count == 0) { return -1 }
+    return if (r.brk < 0) count - 1 else if (r.brk < count) r.brk else count - 1
+}
+
+// ---- filter, summary, export
+
+function Matches(Record c, Filter f, unsigned long executed) -> bool {
+    if ((f.kindMask & KindBit(c.kind)) == 0) { return false }
+    if (f.executedOnly && (c.order as unsigned long) >= executed) { return false }
+    if (f.pass.Length() > 0 && c.pass != f.pass) { return false }
+    if (f.material.Length() > 0 && c.material != f.material) { return false }
+    if (f.mesh.Length() > 0 && c.mesh != f.mesh) { return false }
+    if (f.shader.Length() > 0 && c.shader != f.shader) { return false }
+    if (c.triangleCount < f.minTriangles) { return false }
+    if (f.text.Length() > 0) {
+        bool cs = f.caseSensitive
+        string_view t = f.text.AsStr()
+        if (!(du.Contains(c.name, t, cs) || du.Contains(c.pass, t, cs) || du.Contains(c.objectPath, t, cs) ||
+              du.Contains(c.material, t, cs) || du.Contains(c.mesh, t, cs) || du.Contains(c.shader, t, cs) ||
+              du.Contains(c.renderTarget, t, cs))) {
+            return false
+        }
+    }
+    return true
+}
+
+// The orders of the calls that pass, in drawing order.
+public function FilterCalls(Recorder r, Filter f) -> List<unsigned int> {
+    List<unsigned int> out = List<unsigned int>()
+    if (!r.hasCapture) { return out }
+    unsigned long executed = ExecutedCount(r)
+    for (unsigned long i = 0; i < r.cap.calls.Length(); i++) {
+        if (Matches(r.cap.calls[i], f, executed)) { out.Push(r.cap.calls[i].order) }
+    }
+    return out
+}
+
+public function Summarize(Recorder r, bool executedOnly) -> Summary {
+    Summary s = Summary()
+    if (!r.hasCapture) { return s }
+    unsigned long limit = if (executedOnly) ExecutedCount(r) else r.cap.calls.Length()
+    Map<string, bool> mats = Map<string, bool>()
+    Map<string, bool> meshes = Map<string, bool>()
+    Map<string, bool> shaders = Map<string, bool>()
+    bool haveMat = false
+    bool haveShader = false
+    string prevMat = string()
+    string prevShader = string()
+    string prevRt = string()
+    for (unsigned long i = 0; i < limit; i++) {
+        ref var c = r.cap.calls.Get(i)
+        s.calls++
+        if (c.renderTarget != prevRt) {
+            s.renderTargetSwitches++
+            prevRt = c.renderTarget.Copy()
+        }
+        if (c.kind == DISPATCH) {
+            s.dispatches++
+            continue
+        }
+        if (!IsDrawLike(c.kind)) { continue }
+        s.draws++
+        s.triangles = s.triangles +% c.triangleCount
+        unsigned long inst = if (c.instanceCount != 0) c.instanceCount as unsigned long else 1
+        s.vertices = s.vertices +% ((c.vertexCount as unsigned long) *% inst)
+        s.instances = s.instances +% (c.instanceCount as unsigned long)
+        if (c.material.Length() > 0) {
+            mats.Set(c.material.Copy(), true)
+            if (!haveMat || c.material != prevMat) {
+                s.materialSwitches++
+                prevMat = c.material.Copy()
+                haveMat = true
+            }
+        }
+        if (c.shader.Length() > 0) {
+            shaders.Set(c.shader.Copy(), true)
+            if (!haveShader || c.shader != prevShader) {
+                s.shaderSwitches++
+                prevShader = c.shader.Copy()
+                haveShader = true
+            }
+        }
+        if (c.mesh.Length() > 0) { meshes.Set(c.mesh.Copy(), true) }
+    }
+    s.uniqueMaterials = mats.Length()
+    s.uniqueMeshes = meshes.Length()
+    s.uniqueShaders = shaders.Length()
+    return s
+}
+
+// DrawCallSummary::ToText (written into a 320-byte buffer by snprintf: at most 319 bytes kept).
+public function SummaryText(Summary s) -> string {
+    string t = string()
+    t.AppendU64(s.calls)
+    t.Append(" call(s): ")
+    t.AppendU64(s.draws)
+    t.Append(" draw, ")
+    t.AppendU64(s.dispatches)
+    t.Append(" dispatch; ")
+    t.AppendU64(s.triangles)
+    t.Append(" tris, ")
+    t.AppendU64(s.vertices)
+    t.Append(" verts, ")
+    t.AppendU64(s.instances)
+    t.Append(" instances; switches: material ")
+    t.AppendU64(s.materialSwitches)
+    t.Append(", shader ")
+    t.AppendU64(s.shaderSwitches)
+    t.Append(", target ")
+    t.AppendU64(s.renderTargetSwitches)
+    t.Append("; unique: ")
+    t.AppendU64(s.uniqueMaterials)
+    t.Append(" materials, ")
+    t.AppendU64(s.uniqueMeshes)
+    t.Append(" meshes, ")
+    t.AppendU64(s.uniqueShaders)
+    t.Append(" shaders")
+    if (t.Length() > 319) { return string(t.AsStr().ByteRange(0, 319)) }
+    return t
+}
+
+function Key(ref string out, string_view k) {
+    out.Append(",\"")
+    out.Append(k)
+    out.Append("\":")
+}
+function Bool(ref string out, bool b) { out.Append(if (b) "true" else "false") }
+
+function AppendCallJson(ref string out, Record c) {
+    out.Append("{\"order\":")
+    out.AppendU64(c.order as unsigned long)
+    out.Append(",\"kind\":\"")
+    out.Append(KindName(c.kind))
+    out.Append("\",\"name\":")
+    du.AppendJsonString(ref out, c.name)
+    Key(ref out, "pass")
+    du.AppendJsonString(ref out, c.pass)
+    Key(ref out, "object")
+    du.AppendJsonString(ref out, c.objectPath)
+    Key(ref out, "material")
+    du.AppendJsonString(ref out, c.material)
+    Key(ref out, "mesh")
+    du.AppendJsonString(ref out, c.mesh)
+    Key(ref out, "renderTarget")
+    du.AppendJsonString(ref out, c.renderTarget)
+    Key(ref out, "shader")
+    du.AppendJsonString(ref out, c.shader)
+    out.Append(",\"state\":{\"blend\":")
+    du.AppendJsonString(ref out, c.blend)
+    Key(ref out, "depthTest")
+    Bool(ref out, c.depthTest)
+    Key(ref out, "depthWrite")
+    Bool(ref out, c.depthWrite)
+    Key(ref out, "cullBack")
+    Bool(ref out, c.cullBack)
+    Key(ref out, "wireframe")
+    Bool(ref out, c.wireframe)
+    out.Append(",\"extra\":{")
+    for (unsigned long i = 0; i < c.extra.Length(); i++) {
+        if (i > 0) { out.PushByte(44) }
+        du.AppendJsonString(ref out, c.extra[i].name)
+        out.PushByte(58)
+        du.AppendJsonString(ref out, c.extra[i].value)
+    }
+    out.Append("}},\"viewport\":{\"x\":")
+    out.AppendI64(c.x as long)
+    out.Append(",\"y\":")
+    out.AppendI64(c.y as long)
+    out.Append(",\"width\":")
+    out.AppendI64(c.width as long)
+    out.Append(",\"height\":")
+    out.AppendI64(c.height as long)
+    out.Append("},\"vertexCount\":")
+    out.AppendU64(c.vertexCount as unsigned long)
+    Key(ref out, "indexCount")
+    out.AppendU64(c.indexCount as unsigned long)
+    Key(ref out, "instanceCount")
+    out.AppendU64(c.instanceCount as unsigned long)
+    Key(ref out, "triangleCount")
+    out.AppendU64(c.triangleCount)
+    out.Append(",\"groups\":[")
+    out.AppendU64(c.groupsX as unsigned long)
+    out.PushByte(44)
+    out.AppendU64(c.groupsY as unsigned long)
+    out.PushByte(44)
+    out.AppendU64(c.groupsZ as unsigned long)
+    out.Append("]}")
+}
+
+function Num(ref string out, string_view k, unsigned long v) {
+    Key(ref out, k)
+    out.AppendU64(v)
+}
+
+// ExportJson: the capture (with `filter`, only the calls that pass) and its whole summary.
+public function ExportJson(Recorder r, bool useFilter, Filter filter) -> string {
+    Capture cap = Snapshot(r)
+    unsigned long executed = ExecutedCount(r)
+    Summary sum = Summarize(r, false)
+    string out = string("{\"frame\":")
+    out.AppendU64(cap.frame)
+    Key(ref out, "truncated")
+    Bool(ref out, cap.truncated)
+    Num(ref out, "callCount", cap.calls.Length())
+    Key(ref out, "breakAfter")
+    out.AppendI64(r.brk as long)
+    out.Append(",\"summary\":{\"draws\":")
+    out.AppendU64(sum.draws)
+    Num(ref out, "dispatches", sum.dispatches)
+    Num(ref out, "triangles", sum.triangles)
+    Num(ref out, "vertices", sum.vertices)
+    Num(ref out, "instances", sum.instances)
+    Num(ref out, "materialSwitches", sum.materialSwitches)
+    Num(ref out, "shaderSwitches", sum.shaderSwitches)
+    Num(ref out, "renderTargetSwitches", sum.renderTargetSwitches)
+    Num(ref out, "uniqueMaterials", sum.uniqueMaterials)
+    Num(ref out, "uniqueMeshes", sum.uniqueMeshes)
+    Num(ref out, "uniqueShaders", sum.uniqueShaders)
+    out.Append("},\"calls\":[")
+    bool first = true
+    for (unsigned long i = 0; i < cap.calls.Length(); i++) {
+        if (useFilter && !Matches(cap.calls[i], filter, executed)) { continue }
+        if (!first) { out.PushByte(44) }
+        first = false
+        AppendCallJson(ref out, cap.calls[i])
+    }
+    out.Append("]}")
+    return out
+}
+
+function Labeled(ref string out, string_view label, string_view v) {
+    if (v.length == 0) { return }
+    out.Append("  ")
+    out.Append(label)
+    out.Append(v)
+}
+
+// ExportText: "Frame N: M call(s)" and one line per call.
+public function ExportText(Recorder r, bool useFilter, Filter filter) -> string {
+    Capture cap = Snapshot(r)
+    unsigned long executed = ExecutedCount(r)
+    string out = string("Frame ")
+    out.AppendU64(cap.frame)
+    out.Append(": ")
+    out.AppendU64(cap.calls.Length())
+    out.Append(" call(s)")
+    if (cap.truncated) { out.Append(" (truncated)") }
+    out.PushByte(10)
+    for (unsigned long i = 0; i < cap.calls.Length(); i++) {
+        ref var c = cap.calls.Get(i)
+        if (useFilter && !Matches(c, filter, executed)) { continue }
+        string n = string()
+        n.AppendU64(c.order as unsigned long)
+        du.AppendRight(ref out, n, 4)
+        out.PushByte(32)
+        du.AppendLeft(ref out, KindName(c.kind), 13)
+        out.PushByte(32)
+        out.AppendU64(c.triangleCount)
+        out.Append(" tris x")
+        out.AppendU64(c.instanceCount as unsigned long)
+        out.Append("  ")
+        out.Append(c.name)
+        Labeled(ref out, "pass=", c.pass)
+        Labeled(ref out, "obj=", c.objectPath)
+        Labeled(ref out, "mat=", c.material)
+        Labeled(ref out, "mesh=", c.mesh)
+        Labeled(ref out, "shader=", c.shader)
+        out.PushByte(10)
+    }
+    return out
+}

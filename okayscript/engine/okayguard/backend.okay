@@ -1,0 +1,1333 @@
+module engine.okayguard.backend
+import okay.math
+import okay.text as tx
+import engine.core.json as js
+import engine.okayguard.ban_match as bm
+import engine.okayinput.text_bytes as tb
+
+// OkayGuard's backend calls in OkayScript (docs/status/okayscript_migration.md, row "OkayGuard"; design note 105 of
+// docs/scripting/okayscript_systems_design.md), a comparative port of the plain parts of our own C++
+// engine/include/okay/AntiCheat/AntiCheatBackend.hpp, AntiCheatAdminTools.hpp and TicketClient.hpp: every request built
+// (method, PostgREST path, JSON body, extra header, server function) with its input checks and error texts, every answer
+// parsed (report, ban, appeal, my-ban, username and linked-account rows, the ban count, a report's evidence, the ticket
+// service's answer, a failed call in words), the values they rest on (uuids, hardware hashes, free text cleaned and cut,
+// UTC times both ways as the C++ writes and reads them, paths cut to file names), and the session-ticket client (the
+// okay_tickets.cfg text, which server id to ask for, the retries with growing waits inside a time budget, the renewed
+// sign-in, the cache, the service's clock against ours, and the join decision). Nothing is sent here: the transport, the
+// clocks, the waits and the sign-in are the TicketHooks interface (the C++ injects them the same way). The JSON is read by
+// engine.core.json with the launcher reader's rules (OfficialLimits) and written with its Escape.
+// tests/okayscript_compare/interop/okayguard_backend_compare.cpp checks both give the same answers. Written from our own
+// C++, RFC 8259 (JSON), RFC 3986 (percent-encoding), the C standard's descriptions of sscanf's "%Nd" and "%c", strtol,
+// printf's "%04ld" and "%02u", isalpha, isalnum and isxdigit in the C locale, and the proleptic Gregorian calendar
+// (days from a civil date and back, counted in 400-year eras); our own code.
+
+// ---- values
+
+public struct Request : Copying {
+    public string method = string("GET")
+    public string path
+    public string body
+    public string header
+    public string serverFunction   // the C++'s `function`: a server function to call with the body ("" = the table request)
+}
+
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+function IsAlpha(unsigned char c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+function IsAlnum(unsigned char c) -> bool { return IsDigit(c) || IsAlpha(c) }
+function IsXDigit(unsigned char c) -> bool { return IsDigit(c) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) }
+
+public function IsUuid(string_view s) -> bool {
+    if (s.length != 36) { return false }
+    for (unsigned long i = 0; i < 36; i++) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (s[i] != 45) { return false }
+        } else if (!IsXDigit(s[i])) {
+            return false
+        }
+    }
+    return true
+}
+public function IsHwHash(string_view s) -> bool {
+    if (s.length != 64) { return false }
+    for (unsigned long i = 0; i < 64; i++) {
+        if (!(IsDigit(s[i]) || (s[i] >= 97 && s[i] <= 102))) { return false }
+    }
+    return true
+}
+
+// og::CleanText: control characters dropped (a tab made a space; newlines kept when asked), cut at `cap` bytes without
+// leaving half a UTF-8 character.
+public function CleanText(string_view s, unsigned long cap, bool keepNewlines) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 10 && keepNewlines) {
+            o.PushByte(10)
+        } else if (c == 9) {
+            o.PushByte(32)
+        } else if (c >= 32 && c != 127) {
+            o.PushByte(c)
+        }
+        if (o.Length() >= cap) {
+            unsigned long n = o.Length()
+            while (n > 0 && (o.AsStr()[n - 1] & 192) == 128) { n-- }
+            if (n > 0 && (o.AsStr()[n - 1] & 128) != 0) { n-- }
+            o = string(o.AsStr().ByteRange(0, n))
+            break
+        }
+    }
+    return o
+}
+// og::Trim: space, \t, \r and \n off both ends.
+public function Trim(string_view s) -> string_view {
+    unsigned long a = 0
+    unsigned long b = s.length
+    while (a < b && (s[a] == 32 || s[a] == 9 || s[a] == 13 || s[a] == 10)) { a++ }
+    while (b > a && (s[b - 1] == 32 || s[b - 1] == 9 || s[b - 1] == 13 || s[b - 1] == 10)) { b-- }
+    return s.ByteRange(a, b)
+}
+// Free text for the server: cleaned, cut, trimmed (Text).
+public function Text(string_view s, unsigned long cap, bool keepNewlines) -> string {
+    string c = CleanText(s, cap, keepNewlines)
+    return string(Trim(c.AsStr()))
+}
+function Lower(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) { o.PushByte(if (s[i] >= 65 && s[i] <= 90) s[i] + 32 else s[i]) }
+    return o
+}
+// A JSON string with its quotes (JStr: og::json::Escape, which is engine.core.json's Escape).
+public function JStr(string_view s) -> string {
+    string o = string()
+    unsafe { js.Escape(s.Data()[0..s.length], ref o) }
+    return o
+}
+public function JStrOrNull(string_view s) -> string { return if (s.length == 0) string("null") else JStr(s) }
+
+// og::UrlEncodePath: letters, digits, "-_.~/" as they are, every other byte as %XX.
+public function UrlEncodePath(string_view rel) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < rel.length; i++) {
+        unsigned char c = rel[i]
+        if (IsAlnum(c) || c == 45 || c == 95 || c == 46 || c == 126 || c == 47) {
+            o.PushByte(c)
+        } else {
+            o.PushByte(37)
+            o.AppendHex((c >> 4) as unsigned long, 1, true)
+            o.AppendHex((c & 15) as unsigned long, 1, true)
+        }
+    }
+    return o
+}
+
+// ---- time: days since 1970-01-01 of a civil date and back (the proleptic Gregorian calendar in 400-year eras)
+
+public function DaysFromCivil(long yIn, unsigned int m, unsigned int d) -> long {
+    long y = if (m <= 2) yIn - 1 else yIn
+    long era = (if (y >= 0) y else y - 399) / 400
+    unsigned int yoe = (y - era * 400) as unsigned int
+    unsigned int mm = if (m > 2) m - 3 else m + 9
+    unsigned int doy = (153 *% mm + 2) / 5 +% d - 1
+    unsigned int doe = yoe * 365 + yoe / 4 - yoe / 100 +% doy
+    return era * 146097 + (doe as long) - 719468
+}
+// printf("%0Nld"): at least `width` characters, zeros after the sign.
+function PadLong(ref string o, long v, unsigned long width) {
+    string digits = string()
+    if (v < 0) {
+        digits.AppendU64(0 -% (v as unsigned long))
+    } else {
+        digits.AppendU64(v as unsigned long)
+    }
+    unsigned long have = digits.Length() + (if (v < 0) 1 else 0)
+    if (v < 0) { o.Append("-") }
+    for (unsigned long k = have; k < width; k++) { o.Append("0") }
+    o.Append(digits.AsStr())
+}
+// "YYYY-MM-DDTHH:MM:SSZ" (IsoTime).
+public function IsoTime(long t) -> string {
+    long days = if (t >= 0) t / 86400 else (t - 86399) / 86400
+    long secs = t - days * 86400
+    days = days + 719468
+    long era = (if (days >= 0) days else days - 146096) / 146097
+    unsigned int doe = (days - era * 146097) as unsigned int
+    unsigned int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    long y = (yoe as long) + era * 400
+    unsigned int doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    unsigned int mp = (5 * doy + 2) / 153
+    unsigned int d = doy - (153 * mp + 2) / 5 + 1
+    unsigned int m = if (mp < 10) mp + 3 else mp - 9
+    if (m <= 2) { y = y + 1 }
+    string o = string()
+    PadLong(ref o, y, 4)
+    o.Append("-")
+    PadLong(ref o, m as long, 2)
+    o.Append("-")
+    PadLong(ref o, d as long, 2)
+    o.Append("T")
+    PadLong(ref o, secs / 3600, 2)
+    o.Append(":")
+    PadLong(ref o, (secs / 60) % 60, 2)
+    o.Append(":")
+    PadLong(ref o, secs % 60, 2)
+    o.Append("Z")
+    return o
+}
+
+function ScanSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+// sscanf's "%<width>d" at `i`: white space skipped (not counted), a sign and digits within the width; false without a
+// digit.
+function ScanInt(string_view s, ref unsigned long i, unsigned long width, ref int out) -> bool {
+    while (i < s.length && ScanSpace(s[i])) { i++ }
+    unsigned long used = 0
+    bool negative = false
+    if (i < s.length && used < width && (s[i] == 43 || s[i] == 45)) {
+        negative = s[i] == 45
+        i++
+        used++
+    }
+    long v = 0
+    bool any = false
+    while (i < s.length && used < width && IsDigit(s[i])) {
+        v = v * 10 + ((s[i] - 48) as long)
+        any = true
+        i++
+        used++
+    }
+    if (!any) { return false }
+    out = (if (negative) -v else v) as int
+    return true
+}
+function CStr(string_view s) -> string_view {
+    unsigned long z = 0
+    while (z < s.length && s[z] != 0) { z++ }
+    return s.ByteRange(0, z)
+}
+
+// "2026-10-25T12:00:00.123456+00:00" (PostgREST), "...Z", "... 12:00:00": seconds since 1970, 0 when it is not a time
+// (ParseTime: sscanf("%4d-%2d-%2d%c%2d:%2d:%2d") on the text as a C string, then a fraction and an offset).
+public function ParseTime(string_view s) -> long {
+    if (s.length < 19) { return 0 }
+    string_view c = CStr(s)
+    int y = 0
+    int mo = 0
+    int d = 0
+    int h = 0
+    int mi = 0
+    int se = 0
+    unsigned char sep = 0
+    unsigned long i = 0
+    if (!ScanInt(c, ref i, 4, ref y) || i >= c.length || c[i] != 45) { return 0 }
+    i++
+    if (!ScanInt(c, ref i, 2, ref mo) || i >= c.length || c[i] != 45) { return 0 }
+    i++
+    if (!ScanInt(c, ref i, 2, ref d) || i >= c.length) { return 0 }
+    sep = c[i]
+    i++
+    if (!ScanInt(c, ref i, 2, ref h) || i >= c.length || c[i] != 58) { return 0 }
+    i++
+    if (!ScanInt(c, ref i, 2, ref mi) || i >= c.length || c[i] != 58) { return 0 }
+    i++
+    if (!ScanInt(c, ref i, 2, ref se)) { return 0 }
+    if ((sep != 84 && sep != 32) || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 60) { return 0 }
+    long t = DaysFromCivil(y as long, mo as unsigned int, d as unsigned int) * 86400 + (h * 3600 + mi * 60 + se) as long
+    unsigned long k = 19
+    if (k < s.length && s[k] == 46) {
+        k++
+        while (k < s.length && IsDigit(s[k])) { k++ }
+    }
+    if (k < s.length && (s[k] == 43 || s[k] == 45)) {
+        string_view rest = CStr(s.ByteRange(k + 1, s.length))   // sscanf from the byte after the sign, as a C string
+        int oh = 0
+        int om = 0
+        unsigned long j = 0
+        if (ScanInt(rest, ref j, 2, ref oh)) {
+            if (j < rest.length && rest[j] == 58) {
+                j++
+                ScanInt(rest, ref j, 2, ref om)
+            }
+            long sign = if (s[k] == 43) 1 else -1
+            t = t - sign * ((oh as long) * 3600 + (om as long) * 60)
+        }
+    }
+    return t
+}
+
+// The ban lengths the Admin page offers: 0 permanent, 1 a day, 2 a week, 3 30 days, 4 a year (ExpiryFor).
+public function ExpiryFor(int choice, long now) -> long {
+    if (choice <= 0 || choice > 4) { return 0 }
+    long days = if (choice == 1) 1 else if (choice == 2) 7 else if (choice == 3) 30 else 365
+    return now + days * 86400
+}
+public function ValidStatus(string_view s) -> bool { return s == "open" || s == "reviewing" || s == "actioned" || s == "dismissed" }
+
+function Fail(ref string err, string_view why) -> bool {
+    err = string(why)
+    return false
+}
+// The uuids among `ids`, joined by commas (detail::InList).
+public function InList(List<string> ids) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < ids.Length(); i++) {
+        if (!IsUuid(ids[i].AsStr())) { continue }
+        if (s.Length() > 0) { s.Append(",") }
+        s.Append(ids[i].AsStr())
+    }
+    return s
+}
+
+// ---- reading answers
+
+public const unsigned long MAX_ROWS_BYTES = 4194304       // og::kMaxManifestBytes
+public const unsigned long MAX_EVIDENCE_BYTES = 16384     // ac_reports_evidence_check
+
+// The text as one JSON value, by the launcher reader's rules.
+public function ParseJson(string_view s, ref js.Value v) -> bool {
+    string err = string()
+    unsafe { return js.Parse(s.Data()[0..s.length], ref v, ref err, js.OfficialLimits()) }
+}
+function At(js.Value o, string_view k) -> long {
+    unsafe { return js.Find(o, k.Data()[0..k.length]) }
+}
+// A string's text, or a number's (detail::S); "" for anything else or a missing key.
+public function S(js.Value o, string_view k) -> string {
+    long i = At(o, k)
+    if (i < 0) { return string() }
+    int t = o.object[i as unsigned long].value.type
+    return if (t == js.STRING || t == js.NUMBER) o.object[i as unsigned long].value.text.Copy() else string()
+}
+// A number of at most 18 characters as atol reads it (detail::N); 0 otherwise.
+public function N(js.Value o, string_view k) -> long {
+    long i = At(o, k)
+    if (i < 0) { return 0 }
+    if (o.object[i as unsigned long].value.type != js.NUMBER) { return 0 }
+    string_view t = o.object[i as unsigned long].value.text.AsStr()
+    if (t.length == 0 || t.length > 18) { return 0 }
+    unsigned long end = 0
+    return tb.Strtol(t, 0, ref end)
+}
+public function B(js.Value o, string_view k) -> bool {
+    long i = At(o, k)
+    return i >= 0 && o.object[i as unsigned long].value.type == js.BOOL && o.object[i as unsigned long].value.boolean
+}
+// A PostgREST answer's rows: false for anything that is not an array (an error object) or is too large (detail::Rows).
+public function Rows(string_view body, ref js.Value root) -> bool {
+    return body.length <= MAX_ROWS_BYTES && ParseJson(body, ref root) && root.type == js.ARRAY
+}
+// A JSON object within 16 KiB: may ride in a report's evidence column (ValidEvidence).
+public function ValidEvidence(string_view json) -> bool {
+    if (json.length == 0 || json.length > MAX_EVIDENCE_BYTES) { return false }
+    js.Value v = js.Null()
+    return ParseJson(json, ref v) && v.type == js.OBJECT
+}
+
+// ---- player calls
+
+function Report(string_view kind, string_view reportedUid, string_view game, string_view reason, string_view details, string_view hwHash,
+                ref Request out, ref string err, string_view evidence) -> bool {
+    string why = Text(reason, 500, false)
+    if (!IsUuid(reportedUid)) { return Fail(ref err, "Pick the player to report.") }
+    if (why.Length() == 0) { return Fail(ref err, "Say what happened.") }
+    if (hwHash.length > 0 && !IsHwHash(hwHash)) { return Fail(ref err, "Bad hardware hash.") }
+    out = Request()
+    out.method = string("POST")
+    out.path = string("/rest/v1/ac_reports")
+    out.header = string("Prefer: return=minimal")
+    string b = string("{\"reported\":")
+    b.Append(JStr(reportedUid).AsStr())
+    b.Append(",\"kind\":\"")
+    b.Append(kind)
+    b.Append("\",\"game\":")
+    b.Append(JStrOrNull(Text(game, 120, false).AsStr()).AsStr())
+    b.Append(",\"reason\":")
+    b.Append(JStr(why.AsStr()).AsStr())
+    b.Append(",\"details\":")
+    b.Append(JStrOrNull(Text(details, 4000, true).AsStr()).AsStr())
+    b.Append(",\"hw_hash\":")
+    b.Append(JStrOrNull(hwHash).AsStr())
+    if (ValidEvidence(evidence)) {
+        b.Append(",\"evidence\":")
+        b.Append(evidence)
+    }
+    b.Append("}")
+    out.body = b
+    return true
+}
+// Report another player (FileReport).
+public function FileReport(string_view reportedUid, string_view game, string_view reason, string_view details, string_view hwHash,
+                           ref Request out, ref string err) -> bool {
+    return Report("player", reportedUid, game, reason, details, hwHash, ref out, ref err, "")
+}
+// A game server's anti-cheat kick (FileServerKick), with the detection engine's evidence bundle when it fits.
+public function FileServerKick(string_view reportedUid, string_view game, string_view reason, string_view details, ref Request out,
+                               ref string err, string_view evidence) -> bool {
+    return Report("server_kick", reportedUid, game, reason, details, "", ref out, ref err, evidence)
+}
+
+// Every absolute path cut down to its file name, line by line (RedactPaths).
+public function RedactPaths(string_view text) -> string {
+    string out = string()
+    unsigned long pos = 0
+    while (pos <= text.length) {
+        unsigned long nl = pos
+        while (nl < text.length && text[nl] != 10) { nl++ }
+        string_view l = text.ByteRange(pos, nl)
+        long a = AbsStart(l)
+        if (a >= 0) {
+            long slash = -1
+            for (unsigned long k = 0; k < l.length; k++) {
+                if (l[k] == 47 || l[k] == 92) { slash = k as long }
+            }
+            out.Append(l.ByteRange(0, a as unsigned long))
+            if (slash >= 0 && slash >= a) { out.Append(l.ByteRange((slash + 1) as unsigned long, l.length)) }
+        } else {
+            out.Append(l)
+        }
+        if (nl >= text.length) { break }
+        out.Append("\n")
+        pos = nl + 1
+    }
+    return out
+}
+function AbsStart(string_view l) -> long {
+    for (unsigned long i = 0; i < l.length; i++) {
+        bool edge = i == 0 || l[i - 1] == 32 || l[i - 1] == 9 || l[i - 1] == 34 || l[i - 1] == 39 || l[i - 1] == 40
+        if (!edge) { continue }
+        if (i + 2 < l.length && IsAlpha(l[i]) && l[i + 1] == 58 && (l[i + 2] == 92 || l[i + 2] == 47)) { return i as long }
+        if (l[i] == 92 && i + 1 < l.length && l[i + 1] == 92) { return i as long }
+        unsigned char next = if (i + 1 < l.length) l[i + 1] else 32
+        if ((l[i] == 47 && next != 32) || (l[i] == 126 && next == 47)) { return i as long }
+    }
+    return -1
+}
+
+// What the player's own anti-cheat found (FileClientCheck), paths cut to file names first.
+public function FileClientCheck(string_view game, string_view check, string_view detailInput, string_view hwHash, ref Request out) -> bool {
+    string why = Text(check, 500, false)
+    if (why.Length() == 0 || (hwHash.length > 0 && !IsHwHash(hwHash))) { return false }
+    string detailText = RedactPaths(detailInput)
+    out = Request()
+    out.method = string("POST")
+    out.path = string("/rest/v1/ac_reports")
+    out.header = string("Prefer: return=minimal")
+    string b = string("{\"kind\":\"client_check\",\"game\":")
+    b.Append(JStrOrNull(Text(game, 120, false).AsStr()).AsStr())
+    b.Append(",\"reason\":")
+    b.Append(JStr(why.AsStr()).AsStr())
+    b.Append(",\"details\":")
+    b.Append(JStrOrNull(Text(detailText.AsStr(), 4000, true).AsStr()).AsStr())
+    b.Append(",\"hw_hash\":")
+    b.Append(JStrOrNull(hwHash).AsStr())
+    b.Append("}")
+    out.body = b
+    return true
+}
+function HwOrNull(string_view hw) -> string { return if (IsHwHash(hw)) JStr(hw) else string("null") }
+public function MyBans(string_view hwHash) -> Request {
+    Request r = Request()
+    r.method = string("POST")
+    r.path = string("/rest/v1/rpc/ac_my_bans")
+    r.body = string("{\"p_hw_hash\":")
+    r.body.Append(HwOrNull(hwHash).AsStr())
+    r.body.Append("}")
+    return r
+}
+public function FileAppeal(long banId, string_view message, string_view hwHash, ref Request out, ref string err) -> bool {
+    string msg = Text(message, 2000, true)
+    if (banId <= 0) { return Fail(ref err, "Pick the ban to appeal.") }
+    if (msg.Length() == 0) { return Fail(ref err, "Write why the ban should be lifted.") }
+    out = Request()
+    out.method = string("POST")
+    out.path = string("/rest/v1/rpc/ac_file_appeal")
+    string b = string("{\"p_ban\":")
+    b.AppendI64(banId)
+    b.Append(",\"p_message\":")
+    b.Append(JStr(msg.AsStr()).AsStr())
+    b.Append(",\"p_hw_hash\":")
+    b.Append(HwOrNull(hwHash).AsStr())
+    b.Append("}")
+    out.body = b
+    return true
+}
+
+// ---- admin calls
+
+public function ListReports(string_view status, int limitIn) -> Request {
+    int limit = if (limitIn < 1) 1 else if (limitIn > 200) 200 else limitIn
+    Request r = Request()
+    r.path = string("/rest/v1/ac_reports?select=id,reporter,reported,kind,game,reason,details,hw_hash,status,review_note,created_at&order=created_at.desc&limit=")
+    r.path.AppendI64(limit as long)
+    if (ValidStatus(status)) {
+        r.path.Append("&status=eq.")
+        r.path.Append(status)
+    }
+    return r
+}
+public function SetReportStatus(long id, string_view status, string_view note, ref Request out, ref string err) -> bool {
+    if (id <= 0) { return Fail(ref err, "No report picked.") }
+    if (!ValidStatus(status)) { return Fail(ref err, "Unknown report status.") }
+    out = Request()
+    out.method = string("PATCH")
+    out.path = string("/rest/v1/ac_reports?id=eq.")
+    out.path.AppendI64(id)
+    out.header = string("Prefer: return=minimal")
+    string b = string("{\"status\":")
+    b.Append(JStr(status).AsStr())
+    b.Append(",\"review_note\":")
+    b.Append(JStrOrNull(Text(note, 500, false).AsStr()).AsStr())
+    b.Append("}")
+    out.body = b
+    return true
+}
+function UntilText(long until) -> string {
+    if (until == 0) { return string("null") }
+    string t = IsoTime(until)
+    return JStr(t.AsStr())
+}
+function ReportIdText(long reportId) -> string {
+    string s = string()
+    if (reportId > 0) { s.AppendI64(reportId) } else { s.Append("null") }
+    return s
+}
+public function BanPlayer(string_view uid, string_view hwHash, string_view reason, long until, long reportId, long now, ref Request out,
+                          ref string err) -> bool {
+    string why = Text(reason, 300, false)
+    if (uid.length > 0 && !IsUuid(uid)) { return Fail(ref err, "That isn't a player id.") }
+    if (hwHash.length > 0 && !IsHwHash(hwHash)) { return Fail(ref err, "That isn't a hardware hash.") }
+    if (uid.length == 0 && hwHash.length == 0) { return Fail(ref err, "Pick a player (or a machine) to ban.") }
+    if (why.Length() == 0) { return Fail(ref err, "Give a reason: the player sees it.") }
+    if (until != 0 && until <= now) { return Fail(ref err, "The ban would already be over.") }
+    out = Request()
+    out.method = string("POST")
+    out.path = string("/rest/v1/ac_bans")
+    out.header = string("Prefer: return=minimal")
+    string b = string("{\"user_id\":")
+    b.Append(JStrOrNull(uid).AsStr())
+    b.Append(",\"hw_hash\":")
+    b.Append(JStrOrNull(hwHash).AsStr())
+    b.Append(",\"reason\":")
+    b.Append(JStr(why.AsStr()).AsStr())
+    b.Append(",\"until\":")
+    b.Append(UntilText(until).AsStr())
+    b.Append(",\"report_id\":")
+    b.Append(ReportIdText(reportId).AsStr())
+    b.Append("}")
+    out.body = b
+    return true
+}
+public function Unban(long banId, string_view why, ref Request out, ref string err) -> bool {
+    if (banId <= 0) { return Fail(ref err, "No ban picked.") }
+    out = Request()
+    out.method = string("PATCH")
+    out.path = string("/rest/v1/ac_bans?id=eq.")
+    out.path.AppendI64(banId)
+    out.header = string("Prefer: return=minimal")
+    out.body = string("{\"lifted\":true,\"lift_reason\":")
+    out.body.Append(JStrOrNull(Text(why, 300, false).AsStr()).AsStr())
+    out.body.Append("}")
+    return true
+}
+public function ListBans(bool activeOnly, long now) -> Request {
+    Request r = Request()
+    r.path = string("/rest/v1/ac_bans?select=id,user_id,hw_hash,reason,until,report_id,created_at,lifted,lifted_at,lift_reason&order=created_at.desc&limit=200")
+    if (activeOnly) {
+        r.path.Append("&lifted=is.false&or=(until.is.null,until.gt.")
+        r.path.Append(IsoTime(now).AsStr())
+        r.path.Append(")")
+    }
+    return r
+}
+public function ListAppeals(string_view status) -> Request {
+    Request r = Request()
+    r.path = string("/rest/v1/ac_appeals?select=id,ban_id,user_id,message,status,decision_note,created_at,decided_at&order=created_at.desc&limit=200")
+    if (status == "open" || status == "accepted" || status == "rejected") {
+        r.path.Append("&status=eq.")
+        r.path.Append(status)
+    }
+    return r
+}
+public function DecideAppeal(long id, bool accept, string_view note, ref Request out, ref string err) -> bool {
+    if (id <= 0) { return Fail(ref err, "No appeal picked.") }
+    out = Request()
+    out.method = string("PATCH")
+    out.path = string("/rest/v1/ac_appeals?id=eq.")
+    out.path.AppendI64(id)
+    out.header = string("Prefer: return=minimal")
+    out.body = string(if (accept) "{\"status\":\"accepted\",\"decision_note\":" else "{\"status\":\"rejected\",\"decision_note\":")
+    out.body.Append(JStrOrNull(Text(note, 500, false).AsStr()).AsStr())
+    out.body.Append("}")
+    return true
+}
+public function UserByName(string_view username) -> Request {
+    Request r = Request()
+    r.path = string("/rest/v1/profiles?select=id,username&limit=1&username=eq.")
+    r.path.Append(UrlEncodePath(Text(username, 64, false).AsStr()).AsStr())
+    return r
+}
+public function Usernames(List<string> ids) -> Request {
+    Request r = Request()
+    r.path = string("/rest/v1/profiles?select=id,username&id=in.(")
+    r.path.Append(InList(ids).AsStr())
+    r.path.Append(")")
+    return r
+}
+
+// ---- session tickets
+
+// SessionTicket(serverId, hwHash): the short form, unchecked.
+public function SessionTicketSimple(string_view serverId, string_view hwHash) -> Request {
+    Request r = Request()
+    r.serverFunction = string("session-ticket")
+    r.body = string("{\"aud\":")
+    r.body.Append(JStr(serverId).AsStr())
+    if (IsHwHash(hwHash)) {
+        r.body.Append(",\"hw_hash\":")
+        r.body.Append(JStr(hwHash).AsStr())
+    }
+    r.body.Append("}")
+    return r
+}
+public function IsTicketAudience(string_view s) -> bool {
+    if (s.length == 0 || s.length > 64) { return false }
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (!(IsAlnum(c) || c == 46 || c == 95 || c == 58 || c == 45)) { return false }
+    }
+    return true
+}
+public function IsKeyBinding(string_view s) -> bool {
+    if (s.length != 43) { return false }
+    for (unsigned long i = 0; i < 43; i++) {
+        unsigned char c = s[i]
+        if (!(IsAlnum(c) || c == 95 || c == 45)) { return false }
+    }
+    return true
+}
+// The checked form (SessionTicket(serverId, hwHash, cnf, deviceId, out, err)): a malformed id, binding, hash or device
+// id is refused here, never sent.
+public function SessionTicket(string_view serverId, string_view hwHash, string_view cnf, string_view deviceId, ref Request out,
+                              ref string err) -> bool {
+    if (!IsTicketAudience(serverId)) { return Fail(ref err, "That isn't a valid game server id for a session ticket.") }
+    if (cnf.length > 0 && !IsKeyBinding(cnf)) { return Fail(ref err, "Bad key binding.") }
+    if (hwHash.length > 0 && !IsHwHash(hwHash)) { return Fail(ref err, "Bad hardware hash.") }
+    string parts = string()
+    if (deviceId.length > 0) {
+        bm.DeviceParts p = bm.DeviceParts()
+        if (!bm.SplitDevice(deviceId, ref p)) { return Fail(ref err, "Bad device id.") }
+        for (int i = 0; i < 3; i++) {
+            if (i > 0) { parts.Append(",") }
+            parts.Append(JStr(if (p.p[i] == "-") "" else p.p[i]).AsStr())
+        }
+    }
+    out = Request()
+    out.serverFunction = string("session-ticket")
+    string b = string("{\"aud\":")
+    b.Append(JStr(serverId).AsStr())
+    if (cnf.length > 0) {
+        b.Append(",\"cnf\":")
+        b.Append(JStr(cnf).AsStr())
+    }
+    if (hwHash.length > 0) {
+        b.Append(",\"hw_hash\":")
+        b.Append(JStr(hwHash).AsStr())
+    }
+    if (parts.Length() > 0) {
+        b.Append(",\"hw_parts\":[")
+        b.Append(parts.AsStr())
+        b.Append("]")
+    }
+    b.Append("}")
+    out.body = b
+    return true
+}
+
+// ---- rows
+
+public struct ReportRow : Copying {
+    public long id = 0
+    public string reporter
+    public string reported
+    public string kind
+    public string game
+    public string reason
+    public string details
+    public string hwHash
+    public string status
+    public string reviewNote
+    public long created = 0
+}
+public struct BanRow : Copying {
+    public long id = 0
+    public long reportId = 0
+    public string userId
+    public string hwHash
+    public string reason
+    public string liftReason
+    public long until = 0
+    public long created = 0
+    public long lifted = 0
+    public bool liftedFlag = false
+}
+public function BanActive(BanRow b, long now) -> bool { return !b.liftedFlag && b.lifted == 0 && (b.until == 0 || b.until > now) }
+public struct AppealRow : Copying {
+    public long id = 0
+    public long banId = 0
+    public string userId
+    public string message
+    public string status
+    public string decisionNote
+    public long created = 0
+    public long decided = 0
+}
+public struct MyBanRow : Copying {
+    public long id = 0
+    public long until = 0
+    public long created = 0
+    public string reason
+    public string appealStatus
+    public string appealNote
+    public int appealsLeft = 0
+}
+public function CanAppeal(MyBanRow b) -> bool { return b.appealsLeft > 0 && b.appealStatus != "open" }
+
+public function ParseReports(string_view body, ref List<ReportRow> out) -> bool {
+    js.Value root = js.Null()
+    if (!Rows(body, ref root)) { return false }
+    List<ReportRow> v = List<ReportRow>()
+    for (unsigned long i = 0; i < root.array.Length(); i++) {
+        ref var o = root.array.At(i)
+        if (o.type != js.OBJECT) { continue }
+        ReportRow r = ReportRow()
+        r.id = N(o, "id")
+        r.reporter = S(o, "reporter")
+        r.reported = S(o, "reported")
+        r.kind = S(o, "kind")
+        r.game = S(o, "game")
+        r.reason = S(o, "reason")
+        r.details = S(o, "details")
+        r.hwHash = S(o, "hw_hash")
+        r.status = S(o, "status")
+        r.reviewNote = S(o, "review_note")
+        r.created = ParseTime(S(o, "created_at").AsStr())
+        if (r.id > 0) { v.Push(r) }
+    }
+    out = v
+    return true
+}
+public function ParseBans(string_view body, ref List<BanRow> out) -> bool {
+    js.Value root = js.Null()
+    if (!Rows(body, ref root)) { return false }
+    List<BanRow> v = List<BanRow>()
+    for (unsigned long i = 0; i < root.array.Length(); i++) {
+        ref var o = root.array.At(i)
+        if (o.type != js.OBJECT) { continue }
+        BanRow b = BanRow()
+        b.id = N(o, "id")
+        b.reportId = N(o, "report_id")
+        b.userId = S(o, "user_id")
+        b.hwHash = S(o, "hw_hash")
+        b.reason = S(o, "reason")
+        b.liftReason = S(o, "lift_reason")
+        b.until = ParseTime(S(o, "until").AsStr())
+        b.created = ParseTime(S(o, "created_at").AsStr())
+        b.lifted = ParseTime(S(o, "lifted_at").AsStr())
+        b.liftedFlag = B(o, "lifted")
+        if (b.id > 0) { v.Push(b) }
+    }
+    out = v
+    return true
+}
+public function ParseAppeals(string_view body, ref List<AppealRow> out) -> bool {
+    js.Value root = js.Null()
+    if (!Rows(body, ref root)) { return false }
+    List<AppealRow> v = List<AppealRow>()
+    for (unsigned long i = 0; i < root.array.Length(); i++) {
+        ref var o = root.array.At(i)
+        if (o.type != js.OBJECT) { continue }
+        AppealRow a = AppealRow()
+        a.id = N(o, "id")
+        a.banId = N(o, "ban_id")
+        a.userId = S(o, "user_id")
+        a.message = S(o, "message")
+        a.status = S(o, "status")
+        a.decisionNote = S(o, "decision_note")
+        a.created = ParseTime(S(o, "created_at").AsStr())
+        a.decided = ParseTime(S(o, "decided_at").AsStr())
+        if (a.id > 0) { v.Push(a) }
+    }
+    out = v
+    return true
+}
+public function ParseMyBans(string_view body, ref List<MyBanRow> out) -> bool {
+    js.Value root = js.Null()
+    if (!Rows(body, ref root)) { return false }
+    List<MyBanRow> v = List<MyBanRow>()
+    for (unsigned long i = 0; i < root.array.Length(); i++) {
+        ref var o = root.array.At(i)
+        if (o.type != js.OBJECT) { continue }
+        MyBanRow b = MyBanRow()
+        b.id = N(o, "id")
+        b.reason = S(o, "reason")
+        b.until = ParseTime(S(o, "until").AsStr())
+        b.created = ParseTime(S(o, "created_at").AsStr())
+        b.appealStatus = S(o, "appeal_status")
+        b.appealNote = S(o, "appeal_note")
+        b.appealsLeft = N(o, "appeals_left") as int
+        if (b.id > 0) { v.Push(b) }
+    }
+    out = v
+    return true
+}
+// id -> username, added to `out` (a later row with the same id wins; ids sorted as std::map keeps them).
+public function ParseUsernames(string_view body, ref Map<string, string> out) -> bool {
+    js.Value root = js.Null()
+    if (!Rows(body, ref root)) { return false }
+    for (unsigned long i = 0; i < root.array.Length(); i++) {
+        ref var o = root.array.At(i)
+        if (o.type != js.OBJECT) { continue }
+        string id = S(o, "id")
+        if (id.Length() > 0) { out.Set(id, S(o, "username")) }
+    }
+    return true
+}
+
+// The ticket service's answer (TicketReply): a ticket, or banned, or neither.
+public struct TicketReply : Copying {
+    public string ticket
+    public long exp = 0
+    public long iat = 0
+    public bool banned = false
+}
+public function IsBannedReply(long status, string_view body) -> bool {
+    js.Value root = js.Null()
+    return status == 403 && body.length < 65536 && ParseJson(body, ref root) && root.type == js.OBJECT && S(root, "error") == "banned"
+}
+public function ParseTicket(long status, string_view body, ref TicketReply out) -> bool {
+    out = TicketReply()
+    if (IsBannedReply(status, body)) {
+        out.banned = true
+        return false
+    }
+    js.Value root = js.Null()
+    if (status != 200 || body.length >= 65536 || !ParseJson(body, ref root) || root.type != js.OBJECT) { return false }
+    out.ticket = S(root, "ticket")
+    out.exp = N(root, "exp")
+    out.iat = N(root, "iat")
+    if (!tx.StartsWith(out.ticket.AsStr(), "okt1.")) {
+        out.ticket = string()
+        return false
+    }
+    return true
+}
+
+// A failed call, in words for a toast (ErrorText).
+public function ErrorText(long status, string_view body) -> string {
+    if (status == 0) { return string("Couldn't reach the server.") }
+    if (IsBannedReply(status, body)) {
+        js.Value root = js.Null()
+        ParseJson(body, ref root)
+        string kind = S(root, "kind")
+        string reason = CleanText(S(root, "reason").AsStr(), 200, false)
+        string until = CleanText(S(root, "until").AsStr(), 40, false)
+        string_view what = if (kind == "address") "your network address" else if (kind == "machine") "this machine" else if (kind == "account") "this account"
+                           else "this account or machine"
+        string m = string("You can't join: ")
+        m.Append(what)
+        m.Append(" has an anti-cheat ban")
+        if (reason.Length() > 0) {
+            m.Append(" (")
+            m.Append(reason.AsStr())
+            m.Append(")")
+        }
+        if (kind.Length() > 0) {
+            if (until.Length() == 0) {
+                m.Append(", with no end date.")
+            } else {
+                m.Append(", until ")
+                m.Append(until.AsStr().ByteRange(0, math.Min(16, until.Length())))
+                m.Append(" UTC.")
+            }
+        } else {
+            m.Append(".")
+        }
+        return m
+    }
+    string msg = string()
+    js.Value root = js.Null()
+    if (body.length < 65536 && ParseJson(body, ref root) && root.type == js.OBJECT) { msg = S(root, "message") }
+    string low = Lower(msg.AsStr())
+    if (tx.Contains(low.AsStr(), "does not exist") || tx.Contains(low.AsStr(), "could not find")) {
+        return string("Anti-cheat isn't set up on this server yet (run docs/sql/anticheat.sql).")
+    }
+    if (status == 401 || status == 403 || tx.Contains(low.AsStr(), "row-level security") || tx.Contains(low.AsStr(), "permission denied")) {
+        return string("You don't have permission to do that.")
+    }
+    if (msg.Length() > 0) { return CleanText(msg.AsStr(), 200, false) }
+    string o = string("The server refused (HTTP ")
+    o.AppendI64(status)
+    o.Append(").")
+    return o
+}
+
+// ---- the admin tools (AntiCheatAdminTools.hpp)
+
+public struct LinkedAccount : Copying {
+    public string userId
+    public int sharedMachines = 0
+    public long lastSeen = 0
+    public bool banned = false
+}
+public function LinkedAccounts(string_view uid, ref Request out, ref string err) -> bool {
+    if (!IsUuid(uid)) { return Fail(ref err, "Pick an account to look up.") }
+    out = Request()
+    out.method = string("POST")
+    out.path = string("/rest/v1/rpc/ac_linked_accounts")
+    out.body = string("{\"p_user\":")
+    out.body.Append(JStr(uid).AsStr())
+    out.body.Append("}")
+    return true
+}
+public function ParseLinkedAccounts(string_view body, ref List<LinkedAccount> out) -> bool {
+    js.Value root = js.Null()
+    if (!Rows(body, ref root)) { return false }
+    List<LinkedAccount> v = List<LinkedAccount>()
+    for (unsigned long i = 0; i < root.array.Length(); i++) {
+        ref var o = root.array.At(i)
+        if (o.type != js.OBJECT) { continue }
+        LinkedAccount a = LinkedAccount()
+        a.userId = S(o, "other_user")
+        if (!IsUuid(a.userId.AsStr())) { continue }
+        a.sharedMachines = N(o, "shared_machines") as int
+        a.lastSeen = ParseTime(S(o, "last_seen").AsStr())
+        a.banned = B(o, "other_banned")
+        v.Push(a)
+    }
+    out = v
+    return true
+}
+public function LinkedSummary(LinkedAccount a) -> string {
+    string s = string()
+    s.AppendI64(a.sharedMachines as long)
+    s.Append(if (a.sharedMachines == 1) " shared machine" else " shared machines")
+    if (a.banned) { s.Append(", already banned") }
+    return s
+}
+public function BanWithDevices(string_view uid, string_view reason, long until, long reportId, long now, ref Request out, ref string err) -> bool {
+    string why = Text(reason, 300, false)
+    if (!IsUuid(uid)) { return Fail(ref err, "That isn't a player id.") }
+    if (why.Length() == 0) { return Fail(ref err, "Give a reason: the player sees it.") }
+    if (until != 0 && until <= now) { return Fail(ref err, "The ban would already be over.") }
+    out = Request()
+    out.method = string("POST")
+    out.path = string("/rest/v1/rpc/ac_ban_with_devices")
+    string b = string("{\"p_user\":")
+    b.Append(JStr(uid).AsStr())
+    b.Append(",\"p_reason\":")
+    b.Append(JStr(why.AsStr()).AsStr())
+    b.Append(",\"p_until\":")
+    b.Append(UntilText(until).AsStr())
+    b.Append(",\"p_report\":")
+    b.Append(ReportIdText(reportId).AsStr())
+    b.Append("}")
+    out.body = b
+    return true
+}
+// ac_ban_with_devices' bare number: 0 .. 1000 ban rows (ParseBanCount).
+public function ParseBanCount(string_view body, ref int out) -> bool {
+    js.Value root = js.Null()
+    if (body.length > 64 || !ParseJson(body, ref root) || root.type != js.NUMBER) { return false }
+    unsigned long end = 0
+    long n = tb.Strtol(root.text.AsStr(), 0, ref end)
+    if (n < 0 || n > 1000) { return false }
+    out = n as int
+    return true
+}
+public function ReportEvidence(long reportId, ref Request out, ref string err) -> bool {
+    if (reportId <= 0) { return Fail(ref err, "No report picked.") }
+    out = Request()
+    out.path = string("/rest/v1/ac_reports?select=evidence&id=eq.")
+    out.path.AppendI64(reportId)
+    out.path.Append("&limit=1")
+    return true
+}
+// The evidence bundle's JSON text out of that answer, as the server stored it ("" = none) (ParseReportEvidence).
+public function ParseReportEvidence(string_view body) -> string {
+    js.Value root = js.Null()
+    if (!Rows(body, ref root) || root.array.Length() == 0 || root.array[0].type != js.OBJECT) { return string() }
+    long ev = At(root.array[0], "evidence")
+    if (ev < 0 || root.array[0].object[ev as unsigned long].value.type != js.OBJECT) { return string() }
+    long at = tb.FindText(body, "\"evidence\"", 0)
+    if (at < 0) { return string() }
+    long brace = tb.FindByte(body, 123, at as unsigned long)
+    if (brace < 0) { return string() }
+    int depth = 0
+    bool inStr = false
+    unsigned long i = brace as unsigned long
+    while (i < body.length) {
+        unsigned char c = body[i]
+        if (inStr) {
+            if (c == 92) {
+                i++
+            } else if (c == 34) {
+                inStr = false
+            }
+            i++
+            continue
+        }
+        if (c == 34) {
+            inStr = true
+        } else if (c == 123) {
+            depth++
+        } else if (c == 125) {
+            depth--
+            if (depth == 0) { return string(body.ByteRange(brace as unsigned long, i + 1)) }
+        }
+        i++
+    }
+    return string()
+}
+
+// ---- the session-ticket client (TicketClient.hpp)
+
+public const int MODE_OFF = 0
+public const int MODE_OPTIONAL = 1
+public const int MODE_REQUIRED = 2
+public function ModeName(int m) -> string_view { return if (m == MODE_REQUIRED) "required" else if (m == MODE_OPTIONAL) "optional" else "off" }
+public function ParseMode(string_view text, ref int out) -> bool {
+    string t = Lower(Trim(text))
+    if (t == "off" || t == "0" || t == "false" || t == "no") {
+        out = MODE_OFF
+        return true
+    }
+    if (t == "optional" || t == "try") {
+        out = MODE_OPTIONAL
+        return true
+    }
+    if (t == "required" || t == "1" || t == "true" || t == "yes") {
+        out = MODE_REQUIRED
+        return true
+    }
+    return false
+}
+
+public const int OUTCOME_OK = 0
+public const int OUTCOME_BANNED = 1
+public const int OUTCOME_SIGNED_OUT = 2
+public const int OUTCOME_REFUSED = 3
+public const int OUTCOME_NOT_CONFIGURED = 4
+public const int OUTCOME_UNAVAILABLE = 5
+
+public struct Reply : Copying {
+    public bool reached = false
+    public long status = 0
+    public string body
+}
+public struct TicketResult : Copying {
+    public int outcome = OUTCOME_UNAVAILABLE
+    public string ticket
+    public long exp = 0
+    public long expLocal = 0
+    public long skew = 0
+    public int attempts = 0
+    public bool signInRenewed = false
+    public bool fromCache = false
+    public string message
+}
+public struct TicketOptions : Copying {
+    public int maxAttempts = 3
+    public double deadlineSeconds = 12.0
+    public double backoffSeconds = 0.4
+    public double backoffMaxSeconds = 3.0
+    public long minUsefulSeconds = 10
+    public long skewWarnSeconds = 120
+}
+// What the C++ injects: the transport (none: not configured), unix seconds, monotonic seconds, a wait, and renewing the
+// sign-in after a 401 (none: not possible).
+public interface TicketHooks {
+    function HasSend(ref this) -> bool
+    function Send(ref this, Request r) -> Reply
+    function Now(ref this) -> long
+    function Mono(ref this) -> double
+    function Sleep(ref this, double seconds)
+    function HasRefresh(ref this) -> bool
+    function RefreshSignIn(ref this) -> bool
+}
+public struct TicketClient {
+    public TicketOptions opt
+    internal Map<string, TicketResult> cache
+}
+public function NewTicketClient(TicketOptions o) -> TicketClient { return TicketClient { opt = o.Copy(), cache = Map<string, TicketResult>() } }
+public function Forget(ref TicketClient c) { c.cache = Map<string, TicketResult>() }
+public function Cached(TicketClient c) -> unsigned long { return c.cache.Length() }
+function Retryable(Reply r) -> bool { return !r.reached || r.status == 408 || r.status == 429 || r.status >= 500 }
+function Labs(long v) -> long { return if (v < 0) -v else v }
+
+// A ticket for server `aud` (Client::Acquire). `cnf` "" = unbound (only an unbound ticket is cached).
+public function Acquire<H: TicketHooks>(ref TicketClient c, ref H h, string_view aud, string_view hwHash, string_view cnf, string_view deviceId) -> TicketResult {
+    TicketResult res = TicketResult()
+    Request req = Request()
+    string err = string()
+    if (!SessionTicket(aud, hwHash, cnf, deviceId, ref req, ref err)) {
+        res.outcome = OUTCOME_REFUSED
+        res.message = err
+        return res
+    }
+    long now0 = h.Now()
+    string key = string(aud)
+    if (cnf.length == 0 && c.cache.Has(key)) {
+        if (c.cache.Get(key).expLocal - now0 >= c.opt.minUsefulSeconds) {
+            TicketResult cached = c.cache.Get(key).Copy()
+            cached.fromCache = true
+            cached.attempts = 0
+            return cached
+        }
+        c.cache.Remove(key)
+    }
+    if (!h.HasSend()) {
+        res.outcome = OUTCOME_NOT_CONFIGURED
+        res.message = string("No ticket service is configured.")
+        return res
+    }
+    double t0 = h.Mono()
+    double wait = c.opt.backoffSeconds
+    bool renewed = false
+    string last = string("The ticket service didn't answer.")
+    int most = if (c.opt.maxAttempts < 1) 1 else c.opt.maxAttempts
+    while (res.attempts < most) {
+        Reply r = h.Send(req)
+        res.attempts++
+        long now = h.Now()
+        if (r.reached && r.status == 200) {
+            TicketReply tr = TicketReply()
+            if (!ParseTicket(r.status, r.body.AsStr(), ref tr) || tr.exp <= 0) {
+                res.outcome = OUTCOME_REFUSED
+                res.message = string("The ticket service sent an answer this version can't read. Update the game.")
+                return res
+            }
+            res.ticket = tr.ticket.Copy()
+            res.exp = tr.exp
+            res.skew = if (tr.iat > 0) tr.iat - now else 0
+            res.expLocal = tr.exp - res.skew
+            res.signInRenewed = renewed
+            if (res.expLocal - now < c.opt.minUsefulSeconds) {
+                res.outcome = OUTCOME_REFUSED
+                res.ticket = string()
+                res.message = string(if (tr.iat > 0) "The ticket service issued a ticket that is already expiring. Try again."
+                                     else "Your computer's clock is wrong, so the session ticket looks expired. Set the date and time, then try again.")
+                return res
+            }
+            res.outcome = OUTCOME_OK
+            if (Labs(res.skew) > c.opt.skewWarnSeconds) {
+                string m = string("Your computer's clock is ")
+                m.AppendI64(Labs(res.skew))
+                m.Append(if (res.skew > 0) " seconds behind" else " seconds ahead")
+                m.Append("; the ticket is still good, but set the date and time.")
+                res.message = m
+            }
+            if (cnf.length == 0) { c.cache.Set(key.Copy(), res.Copy()) }
+            return res
+        }
+        if (r.reached && IsBannedReply(r.status, r.body.AsStr())) {
+            res.outcome = OUTCOME_BANNED
+            res.message = ErrorText(r.status, r.body.AsStr())
+            c.cache.Remove(key)
+            return res
+        }
+        if (r.reached && r.status == 401) {
+            if (!renewed && h.HasRefresh()) {
+                renewed = true
+                if (h.RefreshSignIn()) {
+                    res.attempts--
+                    continue
+                }
+            }
+            res.outcome = OUTCOME_SIGNED_OUT
+            res.message = string("Sign in again to join: your session ended.")
+            return res
+        }
+        if (r.reached && r.status == 404) {
+            res.outcome = OUTCOME_NOT_CONFIGURED
+            res.message = string("The ticket service isn't set up on this server.")
+            return res
+        }
+        if (!Retryable(r)) {
+            res.outcome = OUTCOME_REFUSED
+            res.message = ErrorText(r.status, r.body.AsStr())
+            return res
+        }
+        if (r.reached) {
+            last = string("The ticket service is having trouble (HTTP ")
+            last.AppendI64(r.status)
+            last.Append(").")
+        } else {
+            last = string("Couldn't reach the ticket service.")
+        }
+        if (res.attempts >= most) { break }
+        double spent = h.Mono() - t0
+        if (spent + wait > c.opt.deadlineSeconds) { break }
+        if (wait > 0.0) { h.Sleep(wait) }
+        wait = math.Min(wait * 2.0, c.opt.backoffMaxSeconds)
+    }
+    res.outcome = OUTCOME_UNAVAILABLE
+    res.message = last
+    return res
+}
+
+// Where a join goes (JoinTarget).
+public struct JoinTarget : Copying {
+    public string host
+    public unsigned short port = 0
+    public bool relayed = false
+    public string relayCode
+}
+public function Where(JoinTarget t) -> string {
+    string s = string()
+    if (t.relayed) {
+        s.Append("relay:")
+        s.Append(t.relayCode.AsStr())
+    } else {
+        s.Append(t.host.AsStr())
+        s.Append(":")
+        s.AppendU64(t.port as unsigned long)
+    }
+    return s
+}
+
+// okay_tickets.cfg (Config): the mode, the audience, per-server ids, and whether a line was not understood.
+public struct TicketConfig : Copying {
+    public int mode = MODE_OFF
+    public string audience
+    public Map<string, string> servers   // "host:port" (lower case) -> id | "off"
+    public bool badLine = false
+}
+function Words4(string_view line, ref List<string> w) {
+    unsigned long k = 0
+    while (k < line.length && w.Length() < 4) {
+        while (k < line.length && ScanSpace(line[k])) { k++ }
+        if (k >= line.length) { break }
+        unsigned long a = k
+        while (k < line.length && !ScanSpace(line[k])) { k++ }
+        w.Push(string(line.ByteRange(a, k)))
+    }
+    while (w.Length() < 4) { w.Push(string()) }
+}
+public function ParseConfig(string_view text) -> TicketConfig {
+    TicketConfig c = TicketConfig()
+    unsigned long pos = 0
+    while (pos < text.length) {
+        unsigned long nl = pos
+        while (nl < text.length && text[nl] != 10) { nl++ }
+        string_view raw = text.ByteRange(pos, nl)
+        pos = nl + 1
+        unsigned long hash = 0
+        while (hash < raw.length && raw[hash] != 35) { hash++ }
+        string_view line = Trim(raw.ByteRange(0, hash))
+        if (line.length == 0) { continue }
+        List<string> w = List<string>()
+        Words4(line, ref w)
+        string key = Lower(w[0].AsStr())
+        string_view a = w[1].AsStr()
+        string_view b = w[2].AsStr()
+        if (w[3].Length() > 0) {
+            c.badLine = true
+            if (key == "mode") { c.mode = MODE_REQUIRED }
+            continue
+        }
+        if (key == "mode") {
+            int m = MODE_OFF
+            if (b.length == 0 && ParseMode(a, ref m)) {
+                c.mode = m
+            } else {
+                c.badLine = true
+                c.mode = MODE_REQUIRED
+            }
+        } else if (key == "audience" && b.length == 0 && IsTicketAudience(a)) {
+            c.audience = string(a)
+        } else if (key == "server" && a.length > 0 && (b == "off" || IsTicketAudience(b))) {
+            c.servers.Set(Lower(a), string(b))
+        } else {
+            c.badLine = true
+        }
+    }
+    return c
+}
+// LoadConfig on the file's text: more than 64 KiB is no config.
+public function ConfigFromFile(string_view text) -> TicketConfig { return if (text.length > 65536) TicketConfig() else ParseConfig(text) }
+
+// The server id to ask for (AudienceFor): the server's own line, else the audience, else the address when it is a valid
+// id; "" = none known, "off" = exempt.
+public function AudienceFor(TicketConfig c, JoinTarget t) -> string {
+    string w = Where(t)
+    string k = Lower(w.AsStr())
+    if (c.servers.Has(k)) { return c.servers.Get(k).Copy() }
+    if (c.audience.Length() > 0) { return c.audience.Copy() }
+    return if (IsTicketAudience(w.AsStr())) w else string()
+}
+
+public struct Decision : Copying {
+    public bool allow = false
+    public bool useTicket = false
+    public string ticket
+    public int outcome = OUTCOME_OK
+    public string message
+}
+// What a join asks of the game (Hooks): the machine's hash and device id, the ban page, whether someone is signed in.
+public interface JoinHooks {
+    function HasHwHash(ref this) -> bool
+    function HwHash(ref this) -> string
+    function HasDeviceId(ref this) -> bool
+    function DeviceId(ref this) -> string
+    function HasOnBanned(ref this) -> bool
+    function OnBanned(ref this)
+    function HasSignedIn(ref this) -> bool
+    function SignedIn(ref this) -> bool
+}
+// The one decision (Decide): may this join go ahead, and with what token?
+public function Decide<H: TicketHooks, J: JoinHooks>(TicketConfig cfg, ref TicketClient client, ref H th, ref J hooks, JoinTarget target,
+                                                    string_view cnf) -> Decision {
+    Decision d = Decision()
+    if (cfg.mode == MODE_OFF) {
+        d.allow = true
+        return d
+    }
+    string aud = AudienceFor(cfg, target)
+    if (aud == "off") {
+        d.allow = true
+        return d
+    }
+    if (aud.Length() == 0) {
+        if (cfg.mode == MODE_REQUIRED) {
+            d.message = string("This game needs a session ticket but doesn't know this server's id (set `audience` in okay_tickets.cfg).")
+            return d
+        }
+        d.allow = true
+        return d
+    }
+    if (hooks.HasSignedIn() && !hooks.SignedIn()) {
+        d.outcome = OUTCOME_SIGNED_OUT
+        d.allow = cfg.mode == MODE_OPTIONAL
+        if (!d.allow) { d.message = string("Sign in to join this server.") }
+        return d
+    }
+    string hw = if (hooks.HasHwHash()) hooks.HwHash() else string()
+    string dev = if (hooks.HasDeviceId()) hooks.DeviceId() else string()
+    TicketResult r = Acquire(ref client, ref th, aud.AsStr(), hw.AsStr(), cnf, dev.AsStr())
+    d.outcome = r.outcome
+    d.message = r.message.Copy()
+    if (r.outcome == OUTCOME_OK) {
+        d.allow = true
+        d.useTicket = true
+        d.ticket = r.ticket.Copy()
+        return d
+    }
+    if (r.outcome == OUTCOME_BANNED) {
+        if (hooks.HasOnBanned()) { hooks.OnBanned() }
+        return d
+    }
+    if (cfg.mode == MODE_OPTIONAL) {
+        d.allow = true
+        return d
+    }
+    if (d.message.Length() == 0) { d.message = string("Couldn't get a session ticket.") }
+    return d
+}

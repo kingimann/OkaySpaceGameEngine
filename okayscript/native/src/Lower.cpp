@@ -442,6 +442,12 @@ const char* const kArgsGlobal = "__okay_args";
 const int kThreadHeader = 64;
 const char* const kMainBlock = "__okay_main_block";
 const char* const kTlsImageGlobal = "__okay_tls_image";
+// In an object for a C or C++ program (design note 96) the C library owns the thread pointer, so OkayScript's thread
+// pointer is the address of this thread-local item instead: a 64-byte header per thread (the C library makes the copy,
+// zeros, for every thread, also the ones the C or C++ code starts), whose word 2 is the thread's number (okay.thread's
+// ThreadEnter writes it for a thread `spawn` started; 0 for the others). Listed under okay.core, so a shared runtime
+// (design note 78) has the one copy every system object uses.
+const char* const kThreadSelf = "__okay_thread_self";
 struct SpawnLayout {
     int payload = 16;       // bytes, a multiple of 16
     std::vector<int> args;  // each argument's offset in the payload
@@ -1613,11 +1619,12 @@ private:
     bool KeepsArgs() const {
         return F.symbol == "main" && P.usesProcessArgs && !opt_.objectFile && opt_.target != Target::WindowsX64;
     }
-    int SymAddr(const std::string& symbol) {
+    int SymAddr(const std::string& symbol, bool tls = false) {
         Inst in;
         in.op = Op::LeaSym;
         in.dst = NewReg();
         in.func = symbol;
+        in.tls = tls;
         return Emit(in).dst;
     }
     // ---- floats: a value is its IEEE 754 bits in a register; operations are the `fp` instructions of the IR
@@ -1876,7 +1883,8 @@ private:
     // slot. A program without threads has none, and 0 is the answer (a panic then names no thread).
     Operand ThreadPointer() {
         if (opt_.standIns) return CallNamed("syscall", {I(186)});  // gettid: the stand-ins' threads share fs 0
-        if (!P.usesThreads || opt_.objectFile) return I(0);
+        if (opt_.objectFile) return R(SymAddr(kThreadSelf, true));  // design note 96: this thread's own header
+        if (!P.usesThreads) return I(0);
         return CallNamed(opt_.target == Target::WindowsX64 ? "__okay_os_tp_get" : "__okay_tp_get", {});
     }
     void SetThreadPointer(Operand block) {
@@ -1891,7 +1899,8 @@ private:
         if (b == kSpinHint) return CallNamed("__okay_spin_hint", {}, false);
         if (b == kThreadPointer) return ThreadPointer();
         if (b == kTlsSize) return I(P.tlsSize);
-        if (b == kThreadsUsed) return I(P.usesThreads ? 1 : 0);
+        // an object: the C or C++ program may call in from several threads at once, whether or not this code starts any
+        if (b == kThreadsUsed) return I(P.usesThreads || opt_.objectFile ? 1 : 0);
         if (b == kTlsImage) return P.tlsSize > 0 ? R(SymAddr(kTlsImageGlobal)) : I(0);
         if (b == kOnWindows) return I(opt_.target == Target::WindowsX64 ? 1 : 0);
         if (b == kSetThreadPointer) {
@@ -4188,9 +4197,13 @@ private:
         pos_ = SrcPos{F.file, e.line, e.col};
         switch (e.kind) {
         case ExprKind::Name:
-            if (e.global >= 0 && P.globals[static_cast<std::size_t>(e.global)].tlsOffset >= 0)
-                // a `threadlocal` variable: in this thread's block, after its header (design note 30)
-                return Plus(ThreadPointer(), kThreadHeader + P.globals[static_cast<std::size_t>(e.global)].tlsOffset);
+            if (e.global >= 0 && P.globals[static_cast<std::size_t>(e.global)].tlsOffset >= 0) {
+                // a `threadlocal` variable: in an object its own thread-local item (design note 96), else in this
+                // thread's block, after its header (design note 30)
+                const GlobalInfo& g = P.globals[static_cast<std::size_t>(e.global)];
+                if (opt_.objectFile) return R(SymAddr(g.symbol, true));
+                return Plus(ThreadPointer(), kThreadHeader + g.tlsOffset);
+            }
             if (e.global >= 0) {
                 const GlobalInfo& g = P.globals[static_cast<std::size_t>(e.global)];
                 if (g.mapped) return R(Load(R(SymAddr(g.symbol)), 8, true));  // its memory, mapped by main (note 55)
@@ -4722,6 +4735,8 @@ private:
             in.args.push_back(R(result));
         }
         std::size_t first = 0;
+        // design note 98: the addresses of the places a same-item check compares (kid 0: the receiver)
+        std::vector<Operand> placeAt(e.sameItem.empty() ? 0 : e.kids.size(), I(0));
         std::vector<Lend> lends = std::move(preLends_);  // places inside objects this call uses (design note 38)
         preLends_.clear();
         if (self) {  // `this` given (an interface method's: the struct inside the interface value)
@@ -4738,6 +4753,7 @@ private:
             // the receiver: by its address (a borrow, to read or with `ref this` to change), or a copy with `own this`
             const Expr& recv = *e.kids[0]->kids[0];
             Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
+            if (!placeAt.empty()) placeAt[0] = v;
             if (g.modes[0] != ParamMode::Own) LendOf(recv, g.modes[0] == ParamMode::Ref, lends);
             if (g.modes[0] == ParamMode::Own && RefersToStorage(recv)) {
                 int copy = Local(g.params[0]->size);
@@ -4753,6 +4769,7 @@ private:
             const Type* pt = g.params[first + i - 1];
             if (g.modes[first + i - 1] == ParamMode::Ref) {  // the caller's storage itself
                 in.args.push_back(Address(arg));
+                if (!placeAt.empty()) placeAt[i] = in.args.back();
                 LendOf(arg, true, lends);
                 continue;
             }
@@ -4761,6 +4778,7 @@ private:
                 continue;
             }
             Operand v = Value(arg);
+            if (!placeAt.empty()) placeAt[i] = v;  // an aggregate: its address (before any copy)
             if (g.modes[first + i - 1] == ParamMode::Read && pt->IsAggregate() && RefersToStorage(arg)) LendOf(arg, false, lends);
             if (g.modes[first + i - 1] == ParamMode::Own && pt->IsAggregate()) InFlight(v, 0, pt);  // moves into the call
             // A value that holds a lock (design note 22.1) is lent as itself: a copy would be a second lock.
@@ -4791,6 +4809,11 @@ private:
         }
         if (err) in.b = R(NewReg());  // the error word (design note 35)
         pos_ = SrcPos{F.file, e.line, e.col};
+        for (const SameItemCheck& c : e.sameItem) {  // design note 98: two places that may be one List item
+            int apart = Bin(Op::Sub, placeAt[static_cast<std::size_t>(c.a)], placeAt[static_cast<std::size_t>(c.b)]);
+            PanicIf(R(Bin(Op::Ceq, R(apart), I(c.delta))), 0, kSameItemMessage);
+            pos_ = SrcPos{F.file, e.line, e.col};
+        }
         for (const Lend& l : lends) BusyBegin(l.obj, l.write);
         pos_ = SrcPos{F.file, e.line, e.col};
         int dst = Emit(in).dst;
@@ -4866,7 +4889,7 @@ Function AsyncStarter(const Program& p, const FuncInfo& g, int frameSize) {
     return f;
 }
 
-Function SpawnEntry(const Program& p, const FuncInfo& g) {
+Function SpawnEntry(const Program& p, const FuncInfo& g, const LowerOptions& options) {
     using namespace okaycodegen::build;
     const SpawnLayout lay = LayoutSpawn(p, g);
     Function f;
@@ -4875,7 +4898,9 @@ Function SpawnEntry(const Program& p, const FuncInfo& g) {
     f.localSym = true;
     int next = 4;
     std::vector<Inst> code;
-    const int blk = 3;
+    // A Linux object's threads are the C library's (design note 96): pthread_create passes the block as the start
+    // function's first argument.
+    const int blk = options.objectFile && options.target != Target::WindowsX64 ? 0 : 3;
     code.push_back(call(p.funcs[static_cast<std::size_t>(p.threadFn.at("ThreadEnter"))].symbol, -1, {v(blk)}));
     const int pay = next++;
     code.push_back(op(Op::Add, pay, v(blk), n(kThreadHeader + p.tlsSize)));
@@ -5026,7 +5051,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     for (int callee : p.spawns) {
         const FuncInfo& g = p.funcs[static_cast<std::size_t>(callee)];
         if (CheckOnly(p, g)) continue;  // a spawn in a generic body checked against its constraints
-        m.funcs.push_back(SpawnEntry(p, g));
+        m.funcs.push_back(SpawnEntry(p, g, options));
         map.push_back(MapEntry{"func", m.funcs.back().name, g.module});
     }
     if (options.target == Target::WindowsX64) {
@@ -5148,13 +5173,25 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
             m.globals.push_back(std::move(g));
         }
     }
+    if (options.objectFile && !options.standIns) {
+        Global g;  // OkayScript's thread pointer in an object (kThreadSelf)
+        g.name = kThreadSelf;
+        g.localSym = true;
+        g.tls = true;
+        g.size = kThreadHeader;
+        g.bytes.assign(kThreadHeader, 0);
+        m.globals.push_back(std::move(g));
+        map.push_back(MapEntry{"data", kThreadSelf, "okay.core"});
+    }
     for (const GlobalInfo& gi : p.globals) {
-        if (gi.tlsOffset >= 0) continue;  // a threadlocal variable lives in each thread's block
+        // a threadlocal variable lives in each thread's block; in an object it is a thread-local item (design note 96)
+        if (gi.tlsOffset >= 0 && !options.objectFile) continue;
         if (!p.usesClasses && gi.symbol == "okay.mem.liveObjects" && !referenced(gi.symbol)) continue;  // class run time
         Global g;
         g.name = gi.symbol;
         g.rodata = false;
         g.localSym = true;
+        g.tls = gi.tlsOffset >= 0;
         g.size = gi.mapped ? 8 : gi.type->size > 0 ? gi.type->size : 1;  // mapped: the address main maps (note 55)
         g.bytes.assign(static_cast<std::size_t>(g.size), 0);
         for (const InitItem& it : gi.init) {

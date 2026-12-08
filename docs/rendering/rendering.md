@@ -169,7 +169,7 @@ node, Value pin), plus the engine-API nodes made from the statics above.
 ### Scene file
 
 The settings are extra header records of the scene file, written only when
-they differ from the defaults: `fogmode`, `skyproc`, `post` and `weather`
+they differ from the defaults: `fogmode`, `skyproc`, `skyair` (the Procedural sky's air, OkayRenderer), `post` and `weather`
 lines after `rendersettings`, and a `particleswind` line on a particle system
 that doesn't take the full wind. A scene that never touched them is written
 exactly as before and loads with everything off.

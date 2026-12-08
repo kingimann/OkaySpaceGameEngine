@@ -53,6 +53,20 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = MixF(h, mr.color.r); h = MixF(h, mr.color.g); h = MixF(h, mr.color.b); h = MixF(h, mr.color.a);
     h = MixF(h, mr.emissive.r); h = MixF(h, mr.emissive.g); h = MixF(h, mr.emissive.b);
     h = MixF(h, mr.metallic); h = MixF(h, mr.specular); h = MixF(h, mr.shininess);
+    // Roughness and the richer material values (#1649) only when they differ from their defaults (MeshRenderer.hpp):
+    // then a material that leaves them alone keeps the key it had before they existed. The key is also the draw order's
+    // material id (DrawOrder sorts by it), so mixing unset defaults in reordered every scene's materials and cost cubes400
+    // one more constant set (gpu_frame_bench 1990 > 1989). Each set value is mixed with its place, so two values never swap.
+    if (mr.roughness >= 0.0f) h = MixF(h, mr.roughness);
+    const float rich[][2] = {
+        {mr.clearCoat, 0.0f}, {mr.clearCoatRoughness, 0.03f}, {mr.sheenColor.r, 0.0f}, {mr.sheenColor.g, 0.0f},
+        {mr.sheenColor.b, 0.0f}, {mr.sheenRoughness, 0.5f}, {mr.subsurface, 0.0f}, {mr.subsurfaceColor.r, 1.0f},
+        {mr.subsurfaceColor.g, 0.35f}, {mr.subsurfaceColor.b, 0.25f}, {mr.thickness, 0.1f}, {mr.anisotropy, 0.0f},
+        {mr.anisotropyRotation, 0.0f}, {mr.emissiveStrength, 1.0f}, {mr.emissiveNits, 0.0f}, {mr.transmission, 0.0f},
+        {mr.ior, 1.5f}, {mr.attenuationColor.r, 1.0f}, {mr.attenuationColor.g, 1.0f}, {mr.attenuationColor.b, 1.0f},
+        {mr.attenuationDistance, 0.0f}};
+    for (std::uint64_t i = 0; i < sizeof rich / sizeof rich[0]; ++i)
+        if (rich[i][0] != rich[i][1]) { h = Mix(h, i + 1); h = MixF(h, rich[i][0]); }
     h = MixF(h, mr.reflectivity); h = MixF(h, mr.tiling.x); h = MixF(h, mr.tiling.y);
     h = MixF(h, mr.texOffset.x); h = MixF(h, mr.texOffset.y);
     h = Mix(h, std::hash<std::string>{}(mr.texture));
@@ -61,6 +75,13 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = Mix(h, std::hash<std::string>{}(mr.aoMap));
     h = Mix(h, std::hash<std::string>{}(mr.metallicRoughnessMap));
     h = Mix(h, std::hash<std::string>{}(mr.emissiveMap));
+    // The richer models' maps likewise only when set: mixing an empty name's hash in still changes every key (it reordered
+    // cubes400 again, 1990 > 1989, measured). Each set map is mixed with its place.
+    std::uint64_t mapPlace = 100;
+    for (const std::string* m : {&mr.clearCoatMap, &mr.clearCoatRoughnessMap, &mr.sheenColorMap, &mr.sheenRoughnessMap, &mr.anisotropyMap}) {
+        ++mapPlace;
+        if (!m->empty()) { h = Mix(h, mapPlace); h = Mix(h, std::hash<std::string>{}(*m)); }
+    }
     return h;
 }
 
@@ -90,6 +111,7 @@ struct CachedBatch {
 struct Store {
     Frame frame;
     std::unordered_map<const GameObject*, const Mesh*> lodMesh;
+    std::unordered_map<const GameObject*, const Mesh*> shadowMesh;   ///< a coarser level for the shadow passes (ShadowLodBias)
     std::unordered_set<const GameObject*> lodCulled;
     std::unordered_set<const GameObject*> visible;
     std::unordered_map<std::uint64_t, CachedBatch> batches;   ///< item pointers address these meshes
@@ -162,6 +184,16 @@ const Mesh* ChooseLod(GameObject* go, MeshRenderer* mr, const Vec3& eye, float f
     return group->MeshForLevel(sel.level, mr);
 }
 
+// The shadow passes' mesh for an object whose camera level is `level` (ShadowLodBias levels coarser, clamped to the
+// group's last level). Nothing is stored when that is the camera's own level.
+void ShadowLevel(Store& st, const GameObject* go, const MeshRenderer* mr, const LODGroup& group, int level) {
+    const int n = std::min((int)group.levels.size(), LODGroup::kMaxLevels);
+    const int want = std::min(std::max(level, 0) + ShadowLodBias(), n - 1);
+    if (want <= std::max(level, 0)) return;
+    const Mesh* m = group.MeshForLevel(want, mr);
+    if (m && !m->vertices.empty() && m->triangles.size() >= 3) st.shadowMesh[go] = m;
+}
+
 } // namespace
 
 const Frame& Current() { return S().frame; }
@@ -169,20 +201,37 @@ const Frame& Current() { return S().frame; }
 const Mesh* Frame::ShadowMesh(const GameObject* go, const MeshRenderer* mr) const {
     if (!ready || !go) return mr ? &mr->DisplayMesh() : nullptr;
     if (S().lodCulled.count(go)) return nullptr;
+    auto sh = S().shadowMesh.find(go);
+    if (sh != S().shadowMesh.end()) return sh->second;
     auto it = S().lodMesh.find(go);
     if (it != S().lodMesh.end() && it->second) return it->second;
     return mr ? &mr->DisplayMesh() : nullptr;
 }
 
-const Mesh* Frame::ShadowCaster(const GameObject* go, const GameObject* ignore, const Frustum& lightFr,
-                                const MeshRenderer** mrOut) const {
+const Mesh* Frame::ShadowCasterAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
+    const MeshRenderer* mr = nullptr;
+    const Mesh* mesh = OpaqueAnyView(go, ignore, &mr);
+    if (!mesh || !mr->castShadows) return nullptr;
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
+const Mesh* Frame::OpaqueAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
     if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) return nullptr;
     const auto* mr = go->GetComponent<MeshRenderer>();
-    if (!mr || mr->wireframe || !mr->enabled || !mr->castShadows) return nullptr;
+    if (!mr || mr->wireframe || !mr->enabled) return nullptr;
     if (mr->color.a < 0.999f) return nullptr;   // transparent meshes don't cast
     const Mesh* mesh = ShadowMesh(go, mr);
     if (!mesh || mesh->vertices.empty() || mesh->triangles.size() < 3) return nullptr;   // LOD dropped it, or nothing to draw
-    if (CulledByFrustum(lightFr, go, mr)) return nullptr;
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
+const Mesh* Frame::ShadowCaster(const GameObject* go, const GameObject* ignore, const Frustum& lightFr,
+                                const MeshRenderer** mrOut) const {
+    const MeshRenderer* mr = nullptr;
+    const Mesh* mesh = ShadowCasterAnyView(go, ignore, &mr);
+    if (!mesh || CulledByFrustum(lightFr, go, mr)) return nullptr;
     if (mrOut) *mrOut = mr;
     return mesh;
 }
@@ -202,6 +251,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
     Store& st = S();
     st.frame = Frame{};
     st.lodMesh.clear();
+    st.shadowMesh.clear();
     st.lodCulled.clear();
     st.visible.clear();
     ++st.builds;
@@ -248,11 +298,20 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         if (!mr || !mr->enabled || mr->wireframe) continue;
         const Mesh& shown = mr->DisplayMesh();
         if (shown.vertices.empty() || shown.triangles.size() < 3) continue;
-        if (CulledByFrustum(fr, go, mr)) { ++st.frame.frustumCulled; continue; }
+        // Shadow casters with an LOD Group draw a coarser level (ShadowLodBias); a skinned or forced group keeps its own.
+        const LODGroup* group = ShadowLodBias() > 0 ? go->GetComponent<LODGroup>() : nullptr;
+        if (group && (group->levels.empty() || group->forceLevel >= 0 || go->GetComponent<SkinnedMesh>() || go->GetComponent<Character>()))
+            group = nullptr;
+        if (CulledByFrustum(fr, go, mr)) {
+            ++st.frame.frustumCulled;
+            if (group) ShadowLevel(st, go, mr, *group, 0);   // off screen: no camera level this frame
+            continue;
+        }
         int lod = -1; bool lodOff = false;
         const Mesh* mesh = ChooseLod(go, mr, eye, fovY, viewH, lod, lodOff);
         if (lodOff || !mesh) { ++st.frame.lodCulled; st.lodCulled.insert(go); continue; }
         st.lodMesh[go] = mesh;
+        if (group && lod >= 0) ShadowLevel(st, go, mr, *group, lod);
         if (haveOcc && !go->GetComponent<Occluder>()) {
             const Bounds box = WorldBox(go, *mesh);
             if (!box.IsEmpty() && occ.IsOccluded(box)) { ++st.frame.occluded; continue; }

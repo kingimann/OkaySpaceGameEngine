@@ -1,0 +1,1 @@
+bad/ref_local_list_push.okay:22:5: error OS2059: `first` points into `w`, which was changed, moved or lent on line 21: it cannot be used after that (what it pointed at may be gone)

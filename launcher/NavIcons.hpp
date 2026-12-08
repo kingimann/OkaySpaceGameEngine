@@ -29,6 +29,9 @@ inline float PageFooterH() { return ImGui::GetTextLineHeight() + 29.0f; }
 /// The rounded search field with a drawn magnifier, `w` wide (-1 = the rest of the row). True when Enter was pressed
 /// (with ImGuiInputTextFlags_EnterReturnsTrue) or the text changed. `h` > 0: the field's height (else text + 14 px).
 bool SearchPill(const char* id, const char* hint, char* buf, std::size_t cap, float w, int flags = 0, float h = 0.0f);
+/// A small filled label (a status) on the current line, centred on a frame's height, then the cursor after it. `fg` is the
+/// text colour. Admin > Official game and Admin > Publishing use it.
+void StatusPill(const char* text, ImU32 bg, ImU32 fg);
 /// `s` on at most two lines of `maxW`: the first line that fits, the rest shortened with "..." onto the second.
 void WrapTwoLines(const std::string& s, float maxW, std::string& l1, std::string& l2);
 /// One filter chip of a chip row.

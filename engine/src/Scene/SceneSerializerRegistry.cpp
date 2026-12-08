@@ -856,6 +856,9 @@ void RegisterBuiltinComponentSerializers() {
         out << "  decal";
         KvOut{out}.str("tex", d->texture).col("t", d->tint)("x", d->size.x)("y", d->size.y)("z", d->size.z)
             ("angle", d->maxAngle)("lift", d->lift);
+        if (!d->normalMap.empty()) KvOut{out}.str("nmap", d->normalMap)("nstr", d->normalStrength);
+        if (d->roughness >= 0.0f) KvOut{out}("rough", d->roughness);
+        if (d->angleFade != 15.0f || d->fadeDistance != 0.0f) KvOut{out}("afade", d->angleFade)("fdist", d->fadeDistance);
         out << "\n";
         }
     };
@@ -864,6 +867,11 @@ void RegisterBuiltinComponentSerializers() {
         KvIn k(in);
         k.str("tex", d->texture); k.col("t", d->tint); k.f("x", d->size.x); k.f("y", d->size.y); k.f("z", d->size.z);
         k.f("angle", d->maxAngle); k.f("lift", d->lift);
+        k.str("nmap", d->normalMap); k.f("nstr", d->normalStrength); k.f("rough", d->roughness);
+        k.f("afade", d->angleFade); k.f("fdist", d->fadeDistance);
+        if (!std::isfinite(d->roughness) || d->roughness > 1.0f) d->roughness = -1.0f;
+        if (!std::isfinite(d->angleFade) || d->angleFade < 0.0f) d->angleFade = 15.0f;
+        if (!std::isfinite(d->fadeDistance) || d->fadeDistance < 0.0f) d->fadeDistance = 0.0f;
     };
     ComponentSerializerRegistry::Register(std::move(dec));
 
@@ -1003,7 +1011,7 @@ void RegisterBuiltinComponentSerializers() {
     };
     ComponentSerializerRegistry::Register(std::move(tbtn));
     // Last, so every record written before keeps its place. Saved from their PropertyRegistry entries, no code of their own (none of them was saved before).
-    for (const char* type : {"CheckpointTrigger", "TimedDestroy", "NetworkAvatarMotion", "Ragdoll"})   // (Ragdoll: record `activeragdoll`)
+    for (const char* type : {"CheckpointTrigger", "TimedDestroy", "NetworkAvatarMotion", "Ragdoll", "ReflectionProbe"})   // (Ragdoll: record `activeragdoll`)
         ComponentSerializerRegistry::RegisterFromProperties(type);
 }
 } // namespace detail

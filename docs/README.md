@@ -144,6 +144,7 @@ How builds reach players and how the online services run.
 - [The updater](release/updater.md): checksums, all-or-nothing swap, rollback.
 - [Install, update and uninstall](release/install.md) and [Launcher versions](release/launcher_versions.md).
 - [Releasing on Steam](release/steam_release.md).
+- [Publishing Manager](release/publishing_manager.md): the launcher admin's storefront publishing core (Steam first; design record).
 - [Security](online/security.md), [Crash reports](online/crash_reports.md), [Account data](online/account_data.md), [Password reset](online/password-reset.md), [Member moderation](online/member_moderation.md).
 - [Net providers](online/net_providers.md) and [Photon](online/photon.md): extension points only, off by default.
 - [sql/](sql/): the database scripts.

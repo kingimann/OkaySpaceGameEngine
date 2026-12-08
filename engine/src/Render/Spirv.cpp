@@ -45,6 +45,7 @@ const OpInfo kOps[] = {
     {OpTypeSampler, "OpTypeSampler", false, true, ""},
     {OpTypeSampledImage, "OpTypeSampledImage", false, true, "i"},
     {OpTypeArray, "OpTypeArray", false, true, "ii"},
+    {OpTypeRuntimeArray, "OpTypeRuntimeArray", false, true, "i"},
     {OpTypeStruct, "OpTypeStruct", false, true, "I"},
     {OpTypePointer, "OpTypePointer", false, true, "li"},
     {OpTypeFunction, "OpTypeFunction", false, true, "iI"},
@@ -69,10 +70,16 @@ const OpInfo kOps[] = {
     {OpSampledImage, "OpSampledImage", true, true, "ii"},
     {OpImageSampleImplicitLod, "OpImageSampleImplicitLod", true, true, "ii"},
     {OpImageSampleExplicitLod, "OpImageSampleExplicitLod", true, true, "iilI"},
+    {OpImageSampleDrefExplicitLod, "OpImageSampleDrefExplicitLod", true, true, "iiilI"},
+    {OpConvertFToU, "OpConvertFToU", true, true, "i"},
     {OpConvertFToS, "OpConvertFToS", true, true, "i"},
     {OpConvertSToF, "OpConvertSToF", true, true, "i"},
+    {OpConvertUToF, "OpConvertUToF", true, true, "i"},
+    {OpBitcast, "OpBitcast", true, true, "i"},
+    {OpAtomicIAdd, "OpAtomicIAdd", true, true, "iiii"},
     {OpFNegate, "OpFNegate", true, true, "i"},
     {OpIAdd, "OpIAdd", true, true, "ii"},
+    {OpIMul, "OpIMul", true, true, "ii"},
     {OpFAdd, "OpFAdd", true, true, "ii"},
     {OpFSub, "OpFSub", true, true, "ii"},
     {OpFMul, "OpFMul", true, true, "ii"},
@@ -176,6 +183,14 @@ Id Module::TVoid() { return m_tVoid ? m_tVoid : (m_tVoid = Type({OpTypeVoid}, Op
 Id Module::TBool() { return m_tBool ? m_tBool : (m_tBool = Type({OpTypeBool}, OpTypeBool, {})); }
 Id Module::TFloat() { return m_tFloat ? m_tFloat : (m_tFloat = Type({OpTypeFloat, 32}, OpTypeFloat, {32})); }
 Id Module::TInt() { return m_tInt ? m_tInt : (m_tInt = Type({OpTypeInt, 32, 1}, OpTypeInt, {32, 1})); }
+Id Module::TUInt() { return m_tUInt ? m_tUInt : (m_tUInt = Type({OpTypeInt, 32, 0}, OpTypeInt, {32, 0})); }
+Id Module::TUVec(int n) {
+    const Id u = TUInt();
+    if (n <= 1) return u;
+    if (n > 4) n = 4;
+    if (!m_tUVec[n]) m_tUVec[n] = Type({OpTypeVector, u, (std::uint32_t)n}, OpTypeVector, {u, (std::uint32_t)n});
+    return m_tUVec[n];
+}
 Id Module::TVec(int n) {
     const Id f = TFloat();
     if (n <= 1) return f;
@@ -206,9 +221,11 @@ Id Module::TSampledImage2D() {
     const Id img = Type({OpTypeImage, f, 1, 0, 0, 0, 1, 0}, OpTypeImage, {f, 1, 0, 0, 0, 1, 0});
     return Type({OpTypeSampledImage, img}, OpTypeSampledImage, {img});
 }
-Id Module::TImage2D() {
+Id Module::TImage2D(bool depth, bool cube) {
+    // Dim (SPIR-V section 3.8): 2D = 1, Cube = 3. A cube image is sampled with a 3-component direction.
     const Id f = TFloat();
-    return Type({OpTypeImage, f, 1, 0, 0, 0, 1, 0}, OpTypeImage, {f, 1, 0, 0, 0, 1, 0});
+    const std::uint32_t d = depth ? 1u : 0u, dim = cube ? 3u : 1u;
+    return Type({OpTypeImage, f, dim, d, 0, 0, 1, 0}, OpTypeImage, {f, dim, d, 0, 0, 1, 0});
 }
 Id Module::TSampler() { return Type({OpTypeSampler}, OpTypeSampler, {}); }
 Id Module::TArray(Id elem, std::uint32_t n, std::uint32_t stride) {
@@ -274,6 +291,10 @@ Id Module::CFloat(float v) {
 Id Module::CInt(std::int32_t v) {
     const Id t = TInt();
     return Constant({OpConstant, t, (std::uint32_t)v}, OpConstant, t, {(std::uint32_t)v});
+}
+Id Module::CUInt(std::uint32_t v) {
+    const Id t = TUInt();
+    return Constant({OpConstant, t, v}, OpConstant, t, {v});
 }
 Id Module::CBool(bool v) {
     const Id t = TBool();
@@ -356,8 +377,8 @@ Id Module::SampledImage(std::uint32_t set, std::uint32_t binding, const char* na
     Decorate(var, DecBinding, {binding});
     return var;
 }
-Id Module::ImageVar(std::uint32_t set, std::uint32_t binding, const char* name) {
-    const Id var = GlobalVar(UniformConstant, TImage2D(), name);
+Id Module::ImageVar(std::uint32_t set, std::uint32_t binding, const char* name, bool depth, bool cube) {
+    const Id var = GlobalVar(UniformConstant, TImage2D(depth, cube), name);
     Decorate(var, DecDescriptorSet, {set});
     Decorate(var, DecBinding, {binding});
     return var;
@@ -488,11 +509,46 @@ Id Module::MatTimesVec(Id m, Id v) { return Emit(OpMatrixTimesVector, TVec(4), {
 Id Module::MatTimesMat(Id a, Id b) { return Emit(OpMatrixTimesMatrix, TMat4(), {a, b}); }
 Id Module::SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod) {
     const Id img = Load(imageVar), smp = Load(samplerVar);
-    const Id si = Emit(OpSampledImage, Type({OpTypeSampledImage, TImage2D()}, OpTypeSampledImage, {TImage2D()}), {img, smp});
+    const Id it = TypeOf(img);   // a 2D or a cube image (ImageVar)
+    const Id si = Emit(OpSampledImage, Type({OpTypeSampledImage, it}, OpTypeSampledImage, {it}), {img, smp});
     if (!lod) return Emit(OpImageSampleImplicitLod, TVec(4), {si, uv});
     return Emit(OpImageSampleExplicitLod, TVec(4), {si, uv, 0x2u /* Image Operands: Lod */, lod});
 }
+Id Module::SampleCompare(Id imageVar, Id samplerVar, Id uv, Id dref) {
+    const Id img = Load(imageVar), smp = Load(samplerVar);
+    const Id it = TImage2D(true);
+    const Id si = Emit(OpSampledImage, Type({OpTypeSampledImage, it}, OpTypeSampledImage, {it}), {img, smp});
+    return Emit(OpImageSampleDrefExplicitLod, TFloat(), {si, uv, dref, 0x2u /* Image Operands: Lod */, CFloat(0.0f)});
+}
 Id Module::FloatToInt(Id f) { return Emit(OpConvertFToS, TInt(), {f}); }
+
+Id Module::StorageBuffer(std::uint32_t set, std::uint32_t binding, Id elem, bool readOnly, bool writeOnly, const char* name) {
+    const Id arr = Type({OpTypeRuntimeArray, elem}, OpTypeRuntimeArray, {elem});
+    if (!m_strideDone[arr]) { Decorate(arr, DecArrayStride, {16}); m_strideDone[arr] = true; }
+    const Id st = TStruct({arr});
+    Decorate(st, DecBufferBlock);
+    MemberDecorate(st, 0, DecOffset, {0});
+    if (readOnly) MemberDecorate(st, 0, DecNonWritable);
+    if (writeOnly) MemberDecorate(st, 0, DecNonReadable);
+    const Id var = GlobalVar(Uniform, st, name);
+    Decorate(var, DecDescriptorSet, {set});
+    Decorate(var, DecBinding, {binding});
+    m_bufferElem[var] = elem;
+    return var;
+}
+Id Module::BufferComponent(Id bufferVar, Id index, std::uint32_t comp) {
+    const Id comps = m_bufferElem[bufferVar];
+    const Id scalar = m_typeInfo[comps].comp;
+    return Emit(OpAccessChain, TPtr(Uniform, scalar), {bufferVar, CInt(0), index, CInt((std::int32_t)comp)});
+}
+Id Module::AtomicAddOne(Id ptr) {
+    // Scope Device (1), memory semantics None (0: relaxed), as constants (section 3.27 / 3.25).
+    return Emit(OpAtomicIAdd, TUInt(), {ptr, CUInt(1), CUInt(0), CUInt(1)});
+}
+Id Module::BufferElement(Id bufferVar, Id index) {
+    const Id elem = m_bufferElem[bufferVar];
+    return Emit(OpAccessChain, TPtr(Uniform, elem), {bufferVar, CInt(0), index});
+}
 
 void Module::StartBlock(Id label) {
     if (m_inBlock) Put(m_body, OpBranch, {label});
@@ -519,6 +575,7 @@ std::vector<std::uint32_t> Module::Finish() {
     ep.insert(ep.end(), m_interface.begin(), m_interface.end());
     Put(w, OpEntryPoint, ep);
     if (m_stage == ExecModel::Fragment) Put(w, OpExecutionMode, {m_main, ModeOriginUpperLeft});
+    if (m_stage == ExecModel::GLCompute) Put(w, OpExecutionMode, {m_main, ModeLocalSize, m_localSize[0], m_localSize[1], m_localSize[2]});
     w.insert(w.end(), m_debug.begin(), m_debug.end());
     w.insert(w.end(), m_annot.begin(), m_annot.end());
     w.insert(w.end(), m_globals.begin(), m_globals.end());
@@ -727,6 +784,7 @@ private:
         t.op = d->op;
         if (d->op == OpTypeVector || d->op == OpTypeMatrix) { t.comp = d->ids[0]; t.count = d->lits[0]; }
         if (d->op == OpTypeArray) { t.comp = d->ids[0]; std::uint32_t n = 0; t.count = IsConstInt(d->ids[1], &n) ? n : 0; }
+        if (d->op == OpTypeRuntimeArray) t.comp = d->ids[0];
         return t;
     }
     bool IsFloatScalar(std::uint32_t t) const { return DefOp(t) == OpTypeFloat; }
@@ -734,6 +792,8 @@ private:
     bool IsBoolScalar(std::uint32_t t) const { return DefOp(t) == OpTypeBool; }
     bool IsFloatish(std::uint32_t t) const { const TInfo x = T(t); return IsFloatScalar(t) || (x.op == OpTypeVector && IsFloatScalar(x.comp)); }
     bool IsIntish(std::uint32_t t) const { const TInfo x = T(t); return IsIntScalar(t) || (x.op == OpTypeVector && IsIntScalar(x.comp)); }
+    bool IsUintScalar(std::uint32_t t) const { const Ins* d = DefIns(t); return d && d->op == OpTypeInt && d->lits[1] == 0; }
+    bool IsUintish(std::uint32_t t) const { const TInfo x = T(t); return IsUintScalar(t) || (x.op == OpTypeVector && IsUintScalar(x.comp)); }
     bool IsBoolish(std::uint32_t t) const { const TInfo x = T(t); return IsBoolScalar(t) || (x.op == OpTypeVector && IsBoolScalar(x.comp)); }
     std::uint32_t Comps(std::uint32_t t) const { const TInfo x = T(t); return x.op == OpTypeVector ? x.count : 1; }
     std::uint32_t Scalar(std::uint32_t t) const { const TInfo x = T(t); return x.op == OpTypeVector ? x.comp : t; }
@@ -752,7 +812,30 @@ private:
         if (d->op == OpTypeVector || d->op == OpTypeMatrix) return index < d->lits[0] ? d->ids[0] : 0;
         if (d->op == OpTypeStruct) return index < d->ids.size() ? d->ids[index] : 0;
         if (d->op == OpTypeArray) { std::uint32_t n = 0; return IsConstInt(d->ids[1], &n) && index < n ? d->ids[0] : 0; }
+        if (d->op == OpTypeRuntimeArray) return d->ids[0];
         return 0;
+    }
+    // A decoration on an id / a struct member, read straight from the module (the modules checked here are small).
+    bool HasDecoration(std::uint32_t id, std::uint32_t d) const {
+        for (const Ins& in : ins_) if (in.op == OpDecorate && in.fwd[0] == id && in.lits[0] == d) return true;
+        return false;
+    }
+    bool HasMemberDecoration(std::uint32_t st, std::uint32_t member, std::uint32_t d) const {
+        for (const Ins& in : ins_) if (in.op == OpMemberDecorate && in.fwd[0] == st && in.lits[0] == member && in.lits[1] == d) return true;
+        return false;
+    }
+    // A pointer into a storage buffer's array (an access chain off a BufferBlock variable), and whether it may be written.
+    bool BufferPointer(std::uint32_t ptr, bool* writable) const {
+        const Ins* ac = DefIns(ptr);
+        if (!ac || ac->op != OpAccessChain || ac->ids.size() < 2) return false;
+        const Ins* v = DefIns(ac->ids[0]);
+        if (!v || v->op != OpVariable || v->lits[0] != Uniform) return false;
+        const std::uint32_t st = PtrPointee(v->type);
+        if (!HasDecoration(st, DecBufferBlock)) return false;
+        std::uint32_t m = 0;
+        if (!IsConstInt(ac->ids[1], &m)) return false;
+        if (writable) *writable = !HasMemberDecoration(st, m, DecNonWritable);
+        return true;
     }
 
     bool Types() {
@@ -792,6 +875,9 @@ private:
                     if (d->lits[4] == 2) return Fail(i, "a storage image (Sampled 2) cannot be sampled");
                     break;
                 }
+                case OpTypeRuntimeArray:
+                    if (!IsTypeOp(DefOp(in.ids[0])) || DefOp(in.ids[0]) == OpTypeVoid) return Fail(i, "element type is not a type");
+                    break;
                 case OpTypeArray: {
                     std::uint32_t n = 0;
                     if (!IsTypeOp(DefOp(in.ids[0])) || DefOp(in.ids[0]) == OpTypeVoid) return Fail(i, "element type is not a type");
@@ -859,7 +945,10 @@ private:
                 if (DefOp(pt) != OpTypePointer) return Fail(i, "operand is not a pointer");
                 if (PtrPointee(pt) != TypeOfValue(in.ids[1])) return Fail(i, "object type differs from the pointee type");
                 const std::uint32_t sc = PtrClass(pt);
-                if (sc == Input || sc == Uniform || sc == UniformConstant || sc == PushConstant) return Fail(i, "a store into read-only storage");
+                bool bufWritable = false;
+                const bool buf = sc == Uniform && BufferPointer(in.ids[0], &bufWritable);
+                if (buf && !bufWritable) return Fail(i, "a store into a NonWritable buffer");
+                if (!buf && (sc == Input || sc == Uniform || sc == UniformConstant || sc == PushConstant)) return Fail(i, "a store into read-only storage");
                 if (!in.lits.empty()) return Fail(i, "memory access operands are not used here");
                 break;
             }
@@ -874,6 +963,8 @@ private:
                     if (DefOp(t) == OpTypeStruct) {
                         if (!IsConstInt(in.ids[k], &v)) return Fail(i, "a struct index must be a constant");
                         t = Member(t, v);
+                    } else if (DefOp(t) == OpTypeRuntimeArray) {
+                        t = DefIns(t)->ids[0];
                     } else if (DefOp(t) == OpTypeVector || DefOp(t) == OpTypeMatrix || DefOp(t) == OpTypeArray) {
                         t = IsConstInt(in.ids[k], &v) ? Member(t, v) : DefIns(t)->ids[0];
                     } else t = 0;
@@ -888,7 +979,7 @@ private:
             case OpFNegate:
                 if (!IsFloatish(rt) || !same(0)) return Fail(i, "operand and result must be the same float type");
                 break;
-            case OpIAdd:
+            case OpIAdd: case OpIMul:
                 if (!IsIntish(rt) || !same(0) || !same(1)) return Fail(i, "operands and result must be the same integer type");
                 break;
             case OpConvertSToF:
@@ -896,6 +987,26 @@ private:
                 break;
             case OpConvertFToS:
                 if (!IsIntish(rt) || !IsFloatish(TypeOfValue(in.ids[0])) || Comps(rt) != Comps(TypeOfValue(in.ids[0]))) return Fail(i, "float to int of the same width");
+                break;
+            case OpConvertFToU:
+                if (!IsUintish(rt) || !IsFloatish(TypeOfValue(in.ids[0])) || Comps(rt) != Comps(TypeOfValue(in.ids[0]))) return Fail(i, "float to unsigned int of the same width");
+                break;
+            case OpConvertUToF:
+                if (!IsFloatish(rt) || !IsUintish(TypeOfValue(in.ids[0])) || Comps(rt) != Comps(TypeOfValue(in.ids[0]))) return Fail(i, "unsigned int to float of the same width");
+                break;
+            case OpAtomicIAdd: {   // pointer, scope, semantics, value: a 32-bit integer in a writable storage buffer
+                const std::uint32_t pt = TypeOfValue(in.ids[0]);
+                if (DefOp(pt) != OpTypePointer || PtrPointee(pt) != rt || !IsIntScalar(rt)) return Fail(i, "an atomic add of an integer through a pointer to it");
+                bool writable = false;
+                if (PtrClass(pt) != Uniform || !BufferPointer(in.ids[0], &writable) || !writable) return Fail(i, "an atomic on something that is not a writable storage buffer");
+                std::uint32_t scope = 0, sem = 0;
+                if (!IsConstInt(in.ids[1], &scope) || !IsConstInt(in.ids[2], &sem)) return Fail(i, "the scope and memory semantics must be constants");
+                if (scope > 4) return Fail(i, "an unknown scope");
+                if (TypeOfValue(in.ids[3]) != rt) return Fail(i, "the value differs from the result type");
+                break;
+            }
+            case OpBitcast:   // here only between 32-bit integers of the same width (signed <-> unsigned)
+                if (!IsIntish(rt) || !IsIntish(TypeOfValue(in.ids[0])) || Comps(rt) != Comps(TypeOfValue(in.ids[0]))) return Fail(i, "a bitcast between integers of the same width");
                 break;
             case OpMatrixTimesMatrix: {
                 const TInfo a = T(TypeOfValue(in.ids[0])), b = T(TypeOfValue(in.ids[1])), r = T(rt);
@@ -915,10 +1026,29 @@ private:
                 if (!(T(rt).op == OpTypeVector && T(rt).count == 4)) return Fail(i, "result must be a 4-component vector");
                 if (DefOp(TypeOfValue(in.ids[0])) != OpTypeSampledImage) return Fail(i, "first operand is not a sampled image");
                 if (!IsFloatish(TypeOfValue(in.ids[1]))) return Fail(i, "coordinate is not float");
+                {   // a cube image (Dim Cube = 3) takes a direction: a 3-component float vector
+                    const Ins* st = DefIns(TypeOfValue(in.ids[0]));
+                    const Ins* im = st ? DefIns(st->ids[0]) : nullptr;
+                    if (im && im->op == OpTypeImage && im->lits[0] == 3u &&
+                        !(T(TypeOfValue(in.ids[1])).op == OpTypeVector && T(TypeOfValue(in.ids[1])).count == 3))
+                        return Fail(i, "a cube image is sampled with a 3-component direction");
+                }
                 if (in.op == OpImageSampleImplicitLod) break;
                 // Image operands (section 3.14): only Lod (0x2) is known here, and it takes exactly one float scalar.
                 if (in.lits.size() != 1 || in.lits[0] != 0x2u) return Fail(i, "explicit-LOD sampling needs exactly the Lod image operand");
                 if (in.ids.size() != 3 || !IsFloatScalar(TypeOfValue(in.ids[2]))) return Fail(i, "the Lod operand is not one float");
+                break;
+            }
+            case OpImageSampleDrefExplicitLod: {   // a depth compare: a float result from a Depth image's sampled image
+                if (!IsFloatScalar(rt)) return Fail(i, "result must be a float scalar");
+                const Ins* st = DefIns(TypeOfValue(in.ids[0]));
+                if (!st || st->op != OpTypeSampledImage) return Fail(i, "first operand is not a sampled image");
+                const Ins* im = DefIns(st->ids[0]);
+                if (!im || im->op != OpTypeImage || im->lits[1] != 1u) return Fail(i, "a depth compare needs a Depth image (Depth 1)");
+                if (!IsFloatish(TypeOfValue(in.ids[1]))) return Fail(i, "coordinate is not float");
+                if (!IsFloatScalar(TypeOfValue(in.ids[2]))) return Fail(i, "the depth reference is not one float");
+                if (in.lits.size() != 1 || in.lits[0] != 0x2u) return Fail(i, "explicit-LOD sampling needs exactly the Lod image operand");
+                if (in.ids.size() != 4 || !IsFloatScalar(TypeOfValue(in.ids[3]))) return Fail(i, "the Lod operand is not one float");
                 break;
             }
             case OpVectorTimesScalar:
@@ -1126,7 +1256,8 @@ private:
             const std::size_t nlit = in.lits.size() - (member ? 2 : 1);
             int want = -1;
             switch (d) {
-                case DecBlock: case DecRowMajor: case DecColMajor: case DecFlat: case DecNoPerspective: want = 0; break;
+                case DecBlock: case DecBufferBlock: case DecRowMajor: case DecColMajor: case DecFlat: case DecNoPerspective:
+                case DecNonWritable: case DecNonReadable: want = 0; break;
                 case DecArrayStride: case DecMatrixStride: case DecBuiltIn: case DecLocation: case DecBinding: case DecDescriptorSet: case DecOffset: want = 1; break;
                 default: return Fail(i, "a decoration our checker does not know");
             }
@@ -1135,19 +1266,21 @@ private:
                 const Ins* st = DefIns(target);
                 if (!st || st->op != OpTypeStruct) return Fail(i, "OpMemberDecorate on something that is not a struct");
                 if (in.lits[0] >= st->ids.size()) return Fail(i, "member index out of range");
-                if (d == DecBlock) return Fail(i, "Block decorates a struct, not a member");
+                if (d == DecBlock || d == DecBufferBlock) return Fail(i, "Block / BufferBlock decorates a struct, not a member");
                 mdec[target][in.lits[0]][d] = std::vector<std::uint32_t>(in.lits.begin() + 2, in.lits.end());
             } else {
-                if (d == DecBlock && DefOp(target) != OpTypeStruct) return Fail(i, "Block on something that is not a struct");
+                if ((d == DecBlock || d == DecBufferBlock) && DefOp(target) != OpTypeStruct) return Fail(i, "Block / BufferBlock on something that is not a struct");
+                if (d == DecNonWritable || d == DecNonReadable) return Fail(i, "NonWritable / NonReadable are used here on buffer members only");
                 if (d == DecOffset || d == DecMatrixStride || d == DecColMajor || d == DecRowMajor) return Fail(i, "a member decoration used on an id");
                 if (d == DecArrayStride) {
-                    if (DefOp(target) != OpTypeArray) return Fail(i, "ArrayStride on something that is not an array type");
+                    if (DefOp(target) != OpTypeArray && DefOp(target) != OpTypeRuntimeArray) return Fail(i, "ArrayStride on something that is not an array type");
                     if (in.lits[1] == 0) return Fail(i, "an ArrayStride of 0");
                     arrayStride_[target] = in.lits[1];
                 }
                 if (d == DecBuiltIn) {
                     const std::uint32_t b = in.lits[1];
-                    if (b != BuiltInPosition && b != BuiltInFragCoord && b != BuiltInVertexIndex && b != BuiltInInstanceIndex) return Fail(i, "a BuiltIn our checker does not know");
+                    if (b != BuiltInPosition && b != BuiltInFragCoord && b != BuiltInVertexIndex && b != BuiltInInstanceIndex && b != BuiltInGlobalInvocationId)
+                        return Fail(i, "a BuiltIn our checker does not know");
                 }
                 if (d == DecLocation || d == DecBuiltIn) {
                     const Ins* v = DefIns(target);
@@ -1177,6 +1310,8 @@ private:
                     const std::uint32_t b = dv[DecBuiltIn][0];
                     if (b == BuiltInPosition && (sc != Output || pointee != FindVec4())) return Fail(i, "Position must be an Output vec4");
                     if (b == BuiltInPosition && info_) info_->writesPosition = true;
+                    if (b == BuiltInGlobalInvocationId && (sc != Input || !(T(pointee).op == OpTypeVector && T(pointee).count == 3 && IsIntScalar(T(pointee).comp))))
+                        return Fail(i, "GlobalInvocationId must be an Input vector of three integers");
                 } else {
                     const std::uint32_t loc = dv[DecLocation][0];
                     std::set<std::uint32_t>& used = sc == Input ? inLoc : outLoc;
@@ -1191,7 +1326,9 @@ private:
                     return Fail(i, "a UniformConstant variable that is not an image, a sampler or a sampled image");
                 if (sc == Uniform) {
                     const Ins* st = DefIns(pointee);
-                    if (!st || st->op != OpTypeStruct || !dec[pointee].count(DecBlock)) return Fail(i, "a Uniform variable whose type is not a Block struct");
+                    const bool bufferBlock = st && dec[pointee].count(DecBufferBlock);
+                    if (!st || st->op != OpTypeStruct || (!dec[pointee].count(DecBlock) && !bufferBlock)) return Fail(i, "a Uniform variable whose type is not a Block or BufferBlock struct");
+                    if (bufferBlock && dec[pointee].count(DecBlock)) return Fail(i, "a struct that is both Block and BufferBlock");
                     // Every member: an Offset at its alignment, no overlap; matrices with a MatrixStride and an order (Vulkan).
                     std::vector<std::pair<int, int>> spans;
                     for (std::uint32_t m = 0; m < st->ids.size(); ++m) {
@@ -1201,6 +1338,17 @@ private:
                         const std::uint32_t mt = st->ids[m];
                         if (off % MemberAlign(*this, mt) != 0) return Fail(i, "a Block member's Offset is not a multiple of its alignment");
                         std::uint32_t et = mt;   // an array member: its element must be a known type too, its stride std140's
+                        if (T(mt).op == OpTypeRuntimeArray) {   // a storage buffer's elements: the last member of a BufferBlock
+                            if (!bufferBlock || m + 1 != st->ids.size()) return Fail(i, "a runtime array that is not the last member of a BufferBlock");
+                            et = T(mt).comp;
+                            auto st2 = arrayStride_.find(mt);
+                            if (st2 == arrayStride_.end()) return Fail(i, "a runtime array without an ArrayStride (Vulkan)");
+                            if ((int)st2->second < MemberSize(*this, et)) return Fail(i, "an ArrayStride smaller than its element");
+                            if (T(et).op != OpTypeVector && !IsFloatScalar(et) && !IsIntScalar(et)) return Fail(i, "a buffer element type our checker does not know");
+                            spans.push_back({off, off});
+                            continue;
+                        }
+                        if (md.count(DecNonWritable) || md.count(DecNonReadable)) return Fail(i, "NonWritable / NonReadable on a member that is not a buffer's array");
                         if (T(mt).op == OpTypeArray) {
                             et = T(mt).comp;
                             auto st2 = arrayStride_.find(mt);
@@ -1242,7 +1390,8 @@ private:
             if (in.op != OpEntryPoint) continue;
             ++count;
             const std::uint32_t model = in.lits[0];
-            if (model != (std::uint32_t)ExecModel::Vertex && model != (std::uint32_t)ExecModel::Fragment) return Fail(i, "an execution model our checker does not know");
+            if (model != (std::uint32_t)ExecModel::Vertex && model != (std::uint32_t)ExecModel::Fragment && model != (std::uint32_t)ExecModel::GLCompute)
+                return Fail(i, "an execution model our checker does not know");
             const Ins* f = DefIns(in.fwd[0]);
             if (!f || f->op != OpFunction) return Fail(i, "the entry point is not a function");
             const Ins* ft = DefIns(f->ids[0]);
@@ -1263,6 +1412,15 @@ private:
             for (const Ins& m : ins_)
                 if (m.op == OpExecutionMode && m.fwd[0] == in.fwd[0] && m.lits[0] == ModeOriginUpperLeft) upperLeft = true;
             if (model == (std::uint32_t)ExecModel::Fragment && !upperLeft) return Fail(i, "a fragment entry point without OriginUpperLeft (Vulkan)");
+            if (model == (std::uint32_t)ExecModel::GLCompute) {
+                int sizes = 0;
+                for (const Ins& m : ins_)
+                    if (m.op == OpExecutionMode && m.fwd[0] == in.fwd[0] && m.lits[0] == ModeLocalSize) {
+                        ++sizes;
+                        if (m.lits.size() != 4 || m.lits[1] == 0 || m.lits[2] == 0 || m.lits[3] == 0) return Fail(i, "a LocalSize needs three sizes of at least 1");
+                    }
+                if (sizes != 1) return Fail(i, "a compute entry point needs one LocalSize execution mode");
+            }
             entryFns.insert(in.fwd[0]);
             if (info_) info_->stage = (ExecModel)model;
         }
@@ -1271,7 +1429,8 @@ private:
             const Ins& in = ins_[i];
             if (in.op != OpExecutionMode) continue;
             if (!entryFns.count(in.fwd[0])) return Fail(i, "an execution mode for something that is not an entry point");
-            if (in.lits[0] != ModeOriginUpperLeft || in.lits.size() != 1) return Fail(i, "an execution mode our checker does not know");
+            const bool known = (in.lits[0] == ModeOriginUpperLeft && in.lits.size() == 1) || (in.lits[0] == ModeLocalSize && in.lits.size() == 4);
+            if (!known) return Fail(i, "an execution mode our checker does not know");
         }
         return true;
     }

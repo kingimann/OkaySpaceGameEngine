@@ -1,0 +1,1204 @@
+module engine.physics.world
+import okay.math
+import okay.collections
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+import engine.physics.shape as sh
+import engine.physics.collide as co
+import engine.physics.dynamic_tree as bvh
+import engine.physics.world_data as wd
+import engine.physics.joint as jt
+import engine.physics.solver as so
+
+// The physics core's world (engine/src/Physics/Core/World.cpp, okay::phys::World) in OkayScript, for the physics port
+// (docs/status/okayscript_migration.md, "Physics"; design note 95, part 2): bodies, colliders and joints with their
+// generation-checked ids, the mass of a body from its shapes, and the step: the broad phase (dynamic_tree.okay; boxes
+// stretched over this step's motion first), the narrow phase (collide.okay, speculative margins sized by each body's
+// motion, warm-start matching of the points), the begin and end events, islands by union-find with waking through
+// contacts and joints, kinematic motion, the island solver (solver.okay, joint.okay), sleeping, the non-finite guard,
+// and the tree moves for the next step. Every function does the same float operations in the same order as the C++,
+// so the same calls give the same bits (tests/okayscript_compare/interop/physics_world_compare.cpp). The C++ stays the
+// engine's code; nothing in the engine calls this yet. Its C interface is world_c.okay.
+// Not ported (they are callbacks, timing or queries, not the simulation): SetParallelFor (the islands are solved one
+// after another, which the C++ guarantees gives the same bits), shouldCollide, contactEnabled and combineMaterials
+// (unset here, as in a world that does not set them), the stats' three timings, ForEachTouching, GetManifold, Overlap
+// and StateHash.
+//
+// Written from our own C++ (World.cpp), itself written from the sources World.hpp names (E. Catto's GDC talks for
+// speculative contacts; K. Erleben's thesis for islands and sleeping; D. Baraff's course notes for the rigid body
+// state). No outside source. Our own code.
+
+function MaxF(float a, float b) -> float { return pm.MaxF(a, b) }
+function MinF(float a, float b) -> float { return pm.MinF(a, b) }
+function V0() -> v3.Vec3 { return pm.Zero() }
+function IdentityXf() -> pm.Xf { return pm.Xf { p = V0(), q = pm.QIdentity() } }
+function SameQ(pm.Q a, pm.Q b) -> bool { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w }
+function FiniteQ(pm.Q q) -> bool { return math.IsFinite(q.x + q.y + q.z + q.w) }
+
+function PairKey(unsigned int a, unsigned int b) -> unsigned long {
+    unsigned int lo = if (a < b) a else b
+    unsigned int hi = if (a < b) b else a
+    return ((lo as unsigned long) << 32) | (hi as unsigned long)
+}
+public function BodyPairKey(unsigned int a, unsigned int b) -> unsigned long { return PairKey(a, b) }
+
+function EmptyCollider() -> wd.Collider {
+    wd.Collider c = wd.Collider()
+    c.body = wd.INVALID
+    c.def.local = IdentityXf()
+    c.proxy = bvh.NULL
+    return c
+}
+function EmptyContactPair() -> wd.ContactPair {
+    wd.ContactPair cp = wd.ContactPair()
+    cp.a = wd.INVALID
+    cp.b = wd.INVALID
+    cp.alive = true
+    cp.recheck = true
+    cp.friction = 0.5
+    return cp
+}
+function NewLinks() -> wd.Links { return wd.Links { colliders = List<unsigned int>(), joints = List<unsigned int>() } }
+function EraseId(ref List<unsigned int> l, unsigned int id) {
+    unsigned long k = 0
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        if (l[i] != id) {
+            l[k] = l[i]
+            k += 1
+        }
+    }
+    while (l.Length() > k) { l.Pop() }
+}
+
+// ---- bodies
+
+// The mass, centre of mass and inertia from the solid colliders (parallel axis), or the user's.
+function UpdateMass(ref wd.World w, unsigned int id) {
+    wd.Body b = w.bodies[wd.Ix(id)]
+    b.mass = 0.0
+    b.invMass = 0.0
+    b.inertiaLocal = pm.M33Zero()
+    b.invInertiaLocal = pm.M33Zero()
+    b.localCom = V0()
+    if (b.type != wd.DYNAMIC) {
+        b.com = pm.Apply(b.xf, b.localCom)
+        w.bodies[wd.Ix(id)] = b
+        return
+    }
+    float mass = 0.0
+    v3.Vec3 mc = V0()
+    unsigned long n = w.links[wd.Ix(id)].colliders.Length()
+    for (unsigned long i = 0; i < n; i++) {
+        wd.Collider cd = w.colliders[wd.Ix(w.links[wd.Ix(id)].colliders[i])]
+        if (cd.def.sensor) { continue }
+        sh.MassProps mp = wd.ShapeMass(cd.def.shape, cd.def.density)
+        mass += mp.mass
+        mc += pm.Apply(cd.def.local, mp.com) * mp.mass
+    }
+    if (mass > 0.0) {
+        v3.Vec3 com = mc * (1.0 / mass)
+        pm.M33 I = pm.M33Zero()
+        for (unsigned long i = 0; i < n; i++) {
+            wd.Collider cd = w.colliders[wd.Ix(w.links[wd.Ix(id)].colliders[i])]
+            if (cd.def.sensor) { continue }
+            sh.MassProps mp = wd.ShapeMass(cd.def.shape, cd.def.density)
+            pm.M33 R = pm.FromQ(cd.def.local.q)
+            pm.M33 Ib = pm.MulM(pm.MulM(R, mp.inertia), pm.Transposed(R))
+            v3.Vec3 d = pm.Apply(cd.def.local, mp.com) - com   // parallel axis: + m (|d|^2 E - d d^T)
+            pm.M33 pa = pm.M33Zero()
+            float dd = pm.LenSq(d)
+            for x in 0..3 {
+                for y in 0..3 {
+                    float diag = if (x == y) dd else 0.0
+                    pa.m[x * 3 + y] = mp.mass * (diag - pm.Get(d, x) * pm.Get(d, y))
+                }
+            }
+            I = pm.AddM(pm.AddM(I, Ib), pa)
+        }
+        b.localCom = com
+        b.mass = mass
+        b.inertiaLocal = I
+    } else {   // a dynamic body with no solid shape: a unit ball
+        b.mass = 1.0
+        b.inertiaLocal = pm.Diagonal(pm.V(0.4, 0.4, 0.4))
+    }
+    if (b.massSet && b.setMass > 0.0) {   // the user's mass: same shape of inertia, scaled
+        float s = b.setMass / b.mass
+        b.inertiaLocal = pm.ScaleM(b.inertiaLocal, s)
+        b.mass = b.setMass
+    }
+    if (b.inertiaSet) { b.inertiaLocal = b.setInertia }
+    b.invMass = 1.0 / b.mass
+    b.invInertiaLocal = pm.Inverse(b.inertiaLocal)
+    b.com = pm.Apply(b.xf, b.localCom)
+    w.bodies[wd.Ix(id)] = b
+}
+
+function ColliderWorldBox(wd.World w, wd.Collider c) -> pm.Aabb {
+    return wd.ShapeBounds(c.def.shape, pm.Compose(w.bodies[wd.Ix(c.body)].xf, c.def.local))
+}
+
+function MarkMoved(ref wd.World w, unsigned int c) {
+    unsigned long i = wd.Ix(c)
+    while (w.movedFlag.Length() <= i) { w.movedFlag.Push(false) }
+    if (!w.movedFlag[i]) {
+        w.movedFlag[i] = true
+        w.movedProxies.Push(c)
+    }
+}
+
+// Drop every contact between two bodies now (a joint or a no-collide pair).
+function DropContactsBetween(ref wd.World w, unsigned int a, unsigned int b) {
+    for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+        wd.ContactPair cp = w.contacts[i]
+        if (!cp.alive) { continue }
+        unsigned int ba = w.colliders[wd.Ix(cp.a)].body
+        unsigned int bb = w.colliders[wd.Ix(cp.b)].body
+        if ((ba == a && bb == b) || (ba == b && bb == a)) {
+            w.contacts[i].alive = false
+            w.contactIndex.Remove(cp.key)
+        }
+    }
+}
+
+public function IsValid(wd.World w, unsigned int id) -> bool {
+    return id != wd.INVALID && wd.Ix(id) < w.bodies.Length() && w.bodies[wd.Ix(id)].alive &&
+           (w.bodies[wd.Ix(id)].gen as unsigned int) == (id >> 24)
+}
+
+public function CreateBody(ref wd.World w, wd.BodyDef d) -> unsigned int {
+    unsigned long slot = 0
+    if (w.freeBodies.Length() > 0) {
+        slot = w.freeBodies.Pop() as unsigned long
+    } else {
+        slot = w.bodies.Length()
+        w.bodies.Push(wd.EmptyBody())
+        w.links.Push(NewLinks())
+    }
+    unsigned char gen = wd.NextGen(w.bodies[slot].gen)
+    unsigned int id = wd.MakeId(slot, gen)
+    wd.Body b = wd.EmptyBody()
+    b.gen = gen
+    b.alive = true
+    b.type = d.type
+    b.xf = pm.Xf { p = d.position, q = pm.NormalizeQ(d.rotation) }
+    b.prevXf = b.xf
+    b.v = if (d.type == wd.STATIC) V0() else d.linearVelocity
+    b.w = if (d.type == wd.STATIC) V0() else d.angularVelocity
+    b.linDamp = d.linearDamping
+    b.angDamp = d.angularDamping
+    b.gravityScale = d.gravityScale
+    b.allowSleep = d.allowSleep
+    b.awake = d.type != wd.STATIC && d.awake
+    b.bullet = d.bullet
+    b.lockLin = d.lockLinear
+    b.lockAng = d.lockAngular
+    b.user = d.user
+    w.bodies[slot] = b
+    w.links.At(slot).colliders.Clear()
+    w.links.At(slot).joints.Clear()
+    UpdateMass(ref w, id)
+    return id
+}
+
+// Also removes its colliders and joints.
+public function DestroyBody(ref wd.World w, unsigned int id) {
+    if (!IsValid(w, id)) { return }
+    List<unsigned int> js = w.links[wd.Ix(id)].joints.Copy()
+    for (unsigned long i = 0; i < js.Length(); i++) { DestroyJoint(ref w, js[i]) }
+    List<unsigned int> cs = w.links[wd.Ix(id)].colliders.Copy()
+    for (unsigned long i = 0; i < cs.Length(); i++) { RemoveCollider(ref w, cs[i]) }
+    unsigned char gen = w.bodies[wd.Ix(id)].gen
+    wd.Body e = wd.EmptyBody()
+    e.gen = gen
+    w.bodies[wd.Ix(id)] = e
+    w.links.At(wd.Ix(id)).colliders.Clear()
+    w.links.At(wd.Ix(id)).joints.Clear()
+    w.freeBodies.Push(wd.Ix(id) as unsigned int)
+    if (w.noCollide.Length() > 0) {
+        unsigned long k = 0
+        for (unsigned long i = 0; i < w.noCollide.Length(); i++) {
+            unsigned long key = w.noCollide[i]
+            if (((key >> 32) as unsigned int) == id || ((key & 4294967295) as unsigned int) == id) { continue }
+            w.noCollide[k] = key
+            k += 1
+        }
+        while (w.noCollide.Length() > k) { w.noCollide.Pop() }
+    }
+}
+
+function LowerBound(List<unsigned long> l, unsigned long key) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = l.Length()
+    while (lo < hi) {
+        unsigned long mid = lo + (hi - lo) / 2
+        if (l[mid] < key) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+// Two bodies that never collide with each other (collide = false), or again (true).
+public function SetBodiesCollide(ref wd.World w, unsigned int a, unsigned int b, bool collide) {
+    if (!IsValid(w, a) || !IsValid(w, b) || a == b) { return }
+    unsigned long key = BodyPairKey(a, b)
+    unsigned long at = LowerBound(w.noCollide, key)
+    bool listed = at < w.noCollide.Length() && w.noCollide[at] == key
+    if (collide) {
+        if (!listed) { return }
+        w.noCollide.RemoveAt(at)
+        unsigned int[2] both = [a, b]
+        for k in 0..2 {   // the two look for each other again
+            unsigned long id = wd.Ix(both[k])
+            for (unsigned long i = 0; i < w.links[id].colliders.Length(); i++) {
+                MarkMoved(ref w, w.links[id].colliders[i])
+            }
+        }
+    } else if (!listed) {
+        w.noCollide.Insert(at, key)
+        DropContactsBetween(ref w, a, b)
+    }
+}
+
+public function SetType(ref wd.World w, unsigned int id, unsigned char t) {
+    if (!IsValid(w, id) || w.bodies[wd.Ix(id)].type == t) { return }
+    {
+        ref wd.Body b = w.bodies.At(wd.Ix(id))
+        b.type = t
+        if (t == wd.STATIC) {
+            b.v = V0()
+            b.w = V0()
+            b.awake = false
+        } else {
+            b.awake = true
+        }
+        b.sleepTime = 0.0
+    }
+    UpdateMass(ref w, id)
+    unsigned long slot = wd.Ix(id)
+    for (unsigned long i = 0; i < w.links[slot].colliders.Length(); i++) {   // look for pairs again
+        unsigned int c = w.links[slot].colliders[i]
+        wd.Collider cd = w.colliders[wd.Ix(c)]
+        bvh.Destroy(ref w.tree, cd.proxy)
+        cd.box = ColliderWorldBox(w, cd)
+        cd.proxy = bvh.Create(ref w.tree, cd.box, c as unsigned long)
+        w.colliders[wd.Ix(c)] = cd
+        MarkMoved(ref w, c)
+    }
+}
+
+public function GetTransform(wd.World w, unsigned int id) -> pm.Xf {
+    if (!IsValid(w, id)) { return IdentityXf() }
+    return w.bodies[wd.Ix(id)].xf
+}
+
+// Teleport (wakes the body and what touches it).
+public function SetTransform(ref wd.World w, unsigned int id, v3.Vec3 p, pm.Q q) {
+    if (!IsValid(w, id) || !pm.Finite(p) || !FiniteQ(q)) { return }   // (a NaN pose is refused)
+    {
+        wd.Body bd = w.bodies[wd.Ix(id)]
+        bd.xf = pm.Xf { p = p, q = pm.NormalizeQ(q) }
+        bd.prevXf = bd.xf
+        bd.com = pm.Apply(bd.xf, bd.localCom)
+        if (bd.type != wd.STATIC) {
+            bd.awake = true
+            bd.sleepTime = 0.0
+        }
+        w.bodies[wd.Ix(id)] = bd
+    }
+    // whatever rested on it must notice that it moved
+    for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+        if (!w.contacts[i].alive) { continue }
+        unsigned int ba = w.colliders[wd.Ix(w.contacts[i].a)].body
+        unsigned int bb = w.colliders[wd.Ix(w.contacts[i].b)].body
+        if (ba != id && bb != id) { continue }
+        w.contacts[i].recheck = true
+        if (ba == id && bb != id) {
+            Wake(ref w, bb)
+        } else if (bb == id && ba != id) {
+            Wake(ref w, ba)
+        }
+    }
+    unsigned long slot = wd.Ix(id)
+    for (unsigned long i = 0; i < w.links[slot].colliders.Length(); i++) {
+        unsigned int c = w.links[slot].colliders[i]
+        wd.Collider cd = w.colliders[wd.Ix(c)]
+        cd.box = ColliderWorldBox(w, cd)
+        w.colliders[wd.Ix(c)] = cd
+        if (bvh.Move(ref w.tree, cd.proxy, cd.box, V0())) { MarkMoved(ref w, c) }
+    }
+}
+
+public function GetLinearVelocity(wd.World w, unsigned int id) -> v3.Vec3 {
+    return if (IsValid(w, id)) w.bodies[wd.Ix(id)].v else V0()
+}
+public function GetAngularVelocity(wd.World w, unsigned int id) -> v3.Vec3 {
+    return if (IsValid(w, id)) w.bodies[wd.Ix(id)].w else V0()
+}
+public function SetLinearVelocity(ref wd.World w, unsigned int id, v3.Vec3 v) {
+    if (!IsValid(w, id) || w.bodies[wd.Ix(id)].type == wd.STATIC || !pm.Finite(v)) { return }
+    w.bodies[wd.Ix(id)].v = v
+    if (pm.LenSq(v) > 0.0) { Wake(ref w, id) }
+}
+public function SetAngularVelocity(ref wd.World w, unsigned int id, v3.Vec3 av) {
+    if (!IsValid(w, id) || w.bodies[wd.Ix(id)].type == wd.STATIC || !pm.Finite(av)) { return }
+    w.bodies[wd.Ix(id)].w = av
+    if (pm.LenSq(av) > 0.0) { Wake(ref w, id) }
+}
+// Keep the shape, scale the inertia to this mass (<= 0: from density again).
+public function SetMass(ref wd.World w, unsigned int id, float mass) {
+    if (!IsValid(w, id)) { return }
+    w.bodies[wd.Ix(id)].massSet = mass > 0.0
+    w.bodies[wd.Ix(id)].setMass = mass
+    UpdateMass(ref w, id)
+}
+// This inertia instead of the shapes'; an all-zero matrix goes back to the shapes'.
+public function SetInertia(ref wd.World w, unsigned int id, pm.M33 inertiaLocal) {
+    if (!IsValid(w, id)) { return }
+    bool given = false
+    for i in 0..9 { given = given || inertiaLocal.m[i] != 0.0 }
+    w.bodies[wd.Ix(id)].inertiaSet = given
+    w.bodies[wd.Ix(id)].setInertia = inertiaLocal
+    UpdateMass(ref w, id)
+}
+public function SetDamping(ref wd.World w, unsigned int id, float l, float a) {
+    if (!IsValid(w, id)) { return }
+    w.bodies[wd.Ix(id)].linDamp = l
+    w.bodies[wd.Ix(id)].angDamp = a
+}
+public function SetGravityScale(ref wd.World w, unsigned int id, float s) {
+    if (IsValid(w, id)) { w.bodies[wd.Ix(id)].gravityScale = s }
+}
+public function SetLocks(ref wd.World w, unsigned int id, unsigned char l, unsigned char a) {
+    if (!IsValid(w, id)) { return }
+    w.bodies[wd.Ix(id)].lockLin = l
+    w.bodies[wd.Ix(id)].lockAng = a
+}
+public function SetBullet(ref wd.World w, unsigned int id, bool on) {
+    if (IsValid(w, id)) { w.bodies[wd.Ix(id)].bullet = on }
+}
+public function SetAllowSleep(ref wd.World w, unsigned int id, bool on) {
+    if (!IsValid(w, id)) { return }
+    w.bodies[wd.Ix(id)].allowSleep = on
+    if (!on) { Wake(ref w, id) }
+}
+public function ApplyForce(ref wd.World w, unsigned int id, v3.Vec3 f, v3.Vec3 p) {
+    if (!IsValid(w, id) || w.bodies[wd.Ix(id)].type != wd.DYNAMIC) { return }
+    {
+        ref wd.Body b = w.bodies.At(wd.Ix(id))
+        b.force += f
+        b.torque += pm.Cross(p - b.com, f)
+    }
+    Wake(ref w, id)
+}
+public function ApplyForceAtCenter(ref wd.World w, unsigned int id, v3.Vec3 f) {
+    if (!IsValid(w, id) || w.bodies[wd.Ix(id)].type != wd.DYNAMIC) { return }
+    w.bodies[wd.Ix(id)].force += f
+    Wake(ref w, id)
+}
+public function ApplyTorque(ref wd.World w, unsigned int id, v3.Vec3 t) {
+    if (!IsValid(w, id) || w.bodies[wd.Ix(id)].type != wd.DYNAMIC) { return }
+    w.bodies[wd.Ix(id)].torque += t
+    Wake(ref w, id)
+}
+public function ApplyImpulse(ref wd.World w, unsigned int id, v3.Vec3 j, v3.Vec3 p) {
+    if (!IsValid(w, id) || w.bodies[wd.Ix(id)].type != wd.DYNAMIC) { return }
+    {
+        ref wd.Body b = w.bodies.At(wd.Ix(id))
+        b.v += j * b.invMass
+        b.w += pm.MulV(wd.WorldInvInertia(b.invInertiaLocal, b.xf.q, b.lockAng), pm.Cross(p - b.com, j))
+    }
+    Wake(ref w, id)
+}
+public function ApplyAngularImpulse(ref wd.World w, unsigned int id, v3.Vec3 j) {
+    if (!IsValid(w, id) || w.bodies[wd.Ix(id)].type != wd.DYNAMIC) { return }
+    {
+        ref wd.Body b = w.bodies.At(wd.Ix(id))
+        b.w += pm.MulV(wd.WorldInvInertia(b.invInertiaLocal, b.xf.q, b.lockAng), j)
+    }
+    Wake(ref w, id)
+}
+public function IsAwake(wd.World w, unsigned int id) -> bool { return IsValid(w, id) && w.bodies[wd.Ix(id)].awake }
+public function Wake(ref wd.World w, unsigned int id) {
+    if (!IsValid(w, id) || w.bodies[wd.Ix(id)].type == wd.STATIC) { return }
+    w.bodies[wd.Ix(id)].awake = true
+    w.bodies[wd.Ix(id)].sleepTime = 0.0
+}
+public function Sleep(ref wd.World w, unsigned int id) {
+    if (!IsValid(w, id) || w.bodies[wd.Ix(id)].type == wd.STATIC) { return }
+    ref wd.Body b = w.bodies.At(wd.Ix(id))
+    b.awake = false
+    b.v = V0()
+    b.w = V0()
+}
+// The pose part way between the last two steps (alpha 0 = previous step, 1 = latest).
+public function InterpolatedTransform(wd.World w, unsigned int id, float alphaIn) -> pm.Xf {
+    if (!IsValid(w, id)) { return IdentityXf() }
+    wd.Body b = w.bodies[wd.Ix(id)]
+    float alpha = MinF(MaxF(alphaIn, 0.0), 1.0)
+    v3.Vec3 p = b.prevXf.p + (b.xf.p - b.prevXf.p) * alpha
+    pm.Q q1 = b.xf.q
+    pm.Q q0 = b.prevXf.q
+    if (q0.x * q1.x + q0.y * q1.y + q0.z * q1.z + q0.w * q1.w < 0.0) { q1 = pm.Q { x = -q1.x, y = -q1.y, z = -q1.z, w = -q1.w } }
+    pm.Q q = pm.NormalizeQ(pm.Q { x = q0.x + (q1.x - q0.x) * alpha, y = q0.y + (q1.y - q0.y) * alpha,
+                                  z = q0.z + (q1.z - q0.z) * alpha, w = q0.w + (q1.w - q0.w) * alpha })
+    return pm.Xf { p = p, q = q }
+}
+
+// ---- colliders
+
+public function IsValidCollider(wd.World w, unsigned int id) -> bool {
+    return id != wd.INVALID && wd.Ix(id) < w.colliders.Length() && w.colliders[wd.Ix(id)].alive &&
+           (w.colliders[wd.Ix(id)].gen as unsigned int) == (id >> 24)
+}
+
+// The world takes over def.shape (a heap Shape, wd.KeepShape) when the collider is made; INVALID (and the shape is
+// not taken) when the body is not valid.
+public function AddCollider(ref wd.World w, unsigned int body, wd.ColliderDef def) -> unsigned int {
+    if (!IsValid(w, body)) { return wd.INVALID }
+    unsigned long slot = 0
+    if (w.freeColliders.Length() > 0) {
+        slot = w.freeColliders.Pop() as unsigned long
+    } else {
+        slot = w.colliders.Length()
+        w.colliders.Push(EmptyCollider())
+    }
+    unsigned char gen = wd.NextGen(w.colliders[slot].gen)
+    unsigned int id = wd.MakeId(slot, gen)
+    wd.Collider c = EmptyCollider()
+    c.gen = gen
+    c.alive = true
+    c.body = body
+    c.def = def
+    c.def.local.q = pm.NormalizeQ(def.local.q)
+    w.colliders[slot] = c
+    w.links.At(wd.Ix(body)).colliders.Push(id)
+    UpdateMass(ref w, body)
+    pm.Aabb box = ColliderWorldBox(w, w.colliders[slot])
+    w.colliders[slot].box = box
+    w.colliders[slot].proxy = bvh.Create(ref w.tree, box, id as unsigned long)
+    MarkMoved(ref w, id)
+    // a sleeping body that gets a new shape looks for its contacts again
+    Wake(ref w, body)
+    return id
+}
+
+public function RemoveCollider(ref wd.World w, unsigned int id) {
+    if (!IsValidCollider(w, id)) { return }
+    // contacts that used it end now
+    for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+        wd.ContactPair cp = w.contacts[i]
+        if (!cp.alive || (cp.a != id && cp.b != id)) { continue }
+        if (cp.touching) {
+            wd.ContactEvent e = wd.ContactEvent()
+            e.a = cp.a
+            e.b = cp.b
+            e.bodyA = w.colliders[wd.Ix(cp.a)].body
+            e.bodyB = w.colliders[wd.Ix(cp.b)].body
+            e.normal = cp.normal
+            e.sensor = cp.sensor
+            w.end.Push(e)
+        }
+        // wake the other side so it notices the support went away
+        unsigned int other = if (cp.a == id) cp.b else cp.a
+        Wake(ref w, w.colliders[wd.Ix(other)].body)
+        w.contacts[i].alive = false
+        w.contactIndex.Remove(cp.key)
+    }
+    wd.Collider c = w.colliders[wd.Ix(id)]
+    bvh.Destroy(ref w.tree, c.proxy)
+    EraseId(ref w.links.At(wd.Ix(c.body)).colliders, id)
+    wd.Collider e = EmptyCollider()
+    e.gen = c.gen
+    w.colliders[wd.Ix(id)] = e
+    if (wd.Ix(id) < w.movedFlag.Length()) { w.movedFlag[wd.Ix(id)] = false }
+    EraseId(ref w.movedProxies, id)
+    w.freeColliders.Push(wd.Ix(id) as unsigned int)
+    wd.FreeShape(c.def.shape)
+    UpdateMass(ref w, c.body)
+}
+public function ColliderBody(wd.World w, unsigned int id) -> unsigned int {
+    return if (IsValidCollider(w, id)) w.colliders[wd.Ix(id)].body else wd.INVALID
+}
+public function SetColliderMaterial(ref wd.World w, unsigned int id, float f, float r, float roll) {
+    if (!IsValidCollider(w, id)) { return }
+    ref wd.Collider c = w.colliders.At(wd.Ix(id))
+    c.def.friction = f
+    c.def.restitution = r
+    c.def.rollingResistance = roll
+}
+public function SetColliderFilter(ref wd.World w, unsigned int id, unsigned int layer, unsigned int mask) {
+    if (!IsValidCollider(w, id)) { return }
+    ref wd.Collider c = w.colliders.At(wd.Ix(id))
+    c.def.layer = layer
+    c.def.mask = mask
+}
+public function SetColliderSensor(ref wd.World w, unsigned int id, bool s) {
+    if (!IsValidCollider(w, id)) { return }
+    w.colliders[wd.Ix(id)].def.sensor = s
+    UpdateMass(ref w, w.colliders[wd.Ix(id)].body)
+    for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+        if (w.contacts[i].alive && (w.contacts[i].a == id || w.contacts[i].b == id)) {
+            w.contacts[i].sensor = w.contacts[i].sensor || s
+        }
+    }
+}
+public function ColliderBounds(wd.World w, unsigned int id) -> pm.Aabb {
+    if (!IsValidCollider(w, id)) { return pm.Aabb { lo = V0(), hi = V0() } }
+    return w.colliders[wd.Ix(id)].box
+}
+
+// ---- joints
+
+// Fill the per-axis settings for a joint type (World.cpp's SetupJoint).
+public function SetupJoint(ref wd.JointDef d) {
+    // the anchor is held in place except along a slider's axis (which keeps the Free or Limited mode it was given)
+    int first = if (d.type == wd.SLIDER) 1 else 0
+    for (int k = first; k < 3; k++) { d.linear[k].mode = wd.LOCKED }
+    if (d.type == wd.FIXED) {
+        for k in 0..3 { d.angular[k].mode = wd.LOCKED }
+        d.useCone = false
+    } else if (d.type == wd.BALL) {
+        for k in 0..3 { d.angular[k].mode = wd.FREE }
+        d.useCone = false
+    } else if (d.type == wd.HINGE) {
+        if (d.angular[0].mode == wd.LOCKED) { d.angular[0].mode = wd.FREE }
+        d.angular[1].mode = wd.LOCKED
+        d.angular[2].mode = wd.LOCKED
+        d.useCone = false
+    } else if (d.type == wd.SLIDER) {
+        if (d.linear[0].mode == wd.LOCKED) { d.linear[0].mode = wd.FREE }
+        for k in 0..3 { d.angular[k].mode = wd.LOCKED }
+        d.useCone = false
+    } else if (d.type == wd.CONE_TWIST) {
+        if (d.angular[0].mode == wd.LOCKED) { d.angular[0].mode = wd.LIMITED }
+        d.angular[1].mode = wd.FREE
+        d.angular[2].mode = wd.FREE
+        d.useCone = true
+    } else if (d.type == wd.DISTANCE) {
+        for k in 0..3 {
+            d.linear[k].mode = wd.FREE
+            d.angular[k].mode = wd.FREE
+        }
+        d.useCone = false
+    }
+}
+
+public function IsValidJoint(wd.World w, unsigned int id) -> bool {
+    return id != wd.INVALID && wd.Ix(id) < w.joints.Length() && w.joints[wd.Ix(id)].alive &&
+           (w.joints[wd.Ix(id)].gen as unsigned int) == (id >> 24)
+}
+
+// Call SetupJoint first, or fill the axes yourself.
+public function CreateJoint(ref wd.World w, wd.JointDef def) -> unsigned int {
+    if (def.bodyA != wd.INVALID && !IsValid(w, def.bodyA)) { return wd.INVALID }
+    if (def.bodyB != wd.INVALID && !IsValid(w, def.bodyB)) { return wd.INVALID }
+    if (def.bodyA == def.bodyB) { return wd.INVALID }
+    unsigned long slot = 0
+    if (w.freeJoints.Length() > 0) {
+        slot = w.freeJoints.Pop() as unsigned long
+    } else {
+        slot = w.joints.Length()
+        w.joints.Push(wd.EmptyJointData())
+    }
+    unsigned char gen = wd.NextGen(w.joints[slot].gen)
+    unsigned int id = wd.MakeId(slot, gen)
+    wd.JointData j = wd.EmptyJointData()
+    j.gen = gen
+    j.alive = true
+    j.def = def
+    j.def.frameA.q = pm.NormalizeQ(def.frameA.q)
+    j.def.frameB.q = pm.NormalizeQ(def.frameB.q)
+    j.def.driveTarget = pm.NormalizeQ(def.driveTarget)
+    w.joints[slot] = j
+    if (def.bodyA != wd.INVALID) {
+        w.links.At(wd.Ix(def.bodyA)).joints.Push(id)
+        Wake(ref w, def.bodyA)
+    }
+    if (def.bodyB != wd.INVALID) {
+        w.links.At(wd.Ix(def.bodyB)).joints.Push(id)
+        Wake(ref w, def.bodyB)
+    }
+    if (!def.collideConnected && def.bodyA != wd.INVALID && def.bodyB != wd.INVALID) {
+        DropContactsBetween(ref w, def.bodyA, def.bodyB)
+    }
+    return id
+}
+
+public function DestroyJoint(ref wd.World w, unsigned int id) {
+    if (!IsValidJoint(w, id)) { return }
+    wd.JointDef d = w.joints[wd.Ix(id)].def
+    unsigned int[2] both = [d.bodyA, d.bodyB]
+    for k in 0..2 {
+        unsigned int b = both[k]
+        if (b == wd.INVALID || !IsValid(w, b)) { continue }
+        EraseId(ref w.links.At(wd.Ix(b)).joints, id)
+        Wake(ref w, b)
+        // the pair may collide again: let its colliders look for pairs
+        for (unsigned long i = 0; i < w.links[wd.Ix(b)].colliders.Length(); i++) {
+            MarkMoved(ref w, w.links[wd.Ix(b)].colliders[i])
+        }
+    }
+    unsigned char gen = w.joints[wd.Ix(id)].gen
+    wd.JointData e = wd.EmptyJointData()
+    e.gen = gen
+    w.joints[wd.Ix(id)] = e
+    w.freeJoints.Push(wd.Ix(id) as unsigned int)
+}
+
+// Change a joint between steps (World::EditJoint: wakes the bodies; the new settings are taken as given).
+public function SetJoint(ref wd.World w, unsigned int id, wd.JointDef d) {
+    if (!IsValidJoint(w, id)) { return }
+    Wake(ref w, w.joints[wd.Ix(id)].def.bodyA)
+    Wake(ref w, w.joints[wd.Ix(id)].def.bodyB)
+    w.joints[wd.Ix(id)].def = d
+}
+public function IsJointBroken(wd.World w, unsigned int id) -> bool { return IsValidJoint(w, id) && w.joints[wd.Ix(id)].broken }
+public function JointForce(wd.World w, unsigned int id) -> v3.Vec3 {
+    return if (IsValidJoint(w, id)) w.joints[wd.Ix(id)].lastForce else V0()
+}
+public function JointTorque(wd.World w, unsigned int id) -> v3.Vec3 {
+    return if (IsValidJoint(w, id)) w.joints[wd.Ix(id)].lastTorque else V0()
+}
+public function JointAngles(wd.World w, unsigned int id) -> v3.Vec3 {
+    if (!IsValidJoint(w, id)) { return V0() }
+    wd.JointDef d = w.joints[wd.Ix(id)].def
+    pm.Q qa = if (d.bodyA == wd.INVALID) pm.QIdentity() else w.bodies[wd.Ix(d.bodyA)].xf.q
+    pm.Q qb = if (d.bodyB == wd.INVALID) pm.QIdentity() else w.bodies[wd.Ix(d.bodyB)].xf.q
+    return jt.JointAnglesOf(qa, qb, d)
+}
+
+// ---- step
+
+function CanCollide(wd.World w, unsigned int ia, unsigned int ib) -> bool {
+    wd.Collider a = w.colliders[wd.Ix(ia)]
+    wd.Collider b = w.colliders[wd.Ix(ib)]
+    if (a.body == b.body) { return false }
+    wd.Body ba = w.bodies[wd.Ix(a.body)]
+    wd.Body bb = w.bodies[wd.Ix(b.body)]
+    bool sensor = a.def.sensor || b.def.sensor   // (a trigger reports overlaps with anything, still or moving)
+    if (ba.type != wd.DYNAMIC && bb.type != wd.DYNAMIC && !sensor && !w.cfg.reportStillPairs) { return false }
+    if (((a.def.mask >> (b.def.layer & 31)) & 1) == 0 || ((b.def.mask >> (a.def.layer & 31)) & 1) == 0) { return false }
+    if (w.noCollide.Length() > 0) {
+        unsigned long key = BodyPairKey(a.body, b.body)
+        unsigned long at = LowerBound(w.noCollide, key)
+        if (at < w.noCollide.Length() && w.noCollide[at] == key) { return false }
+    }
+    // joined bodies that should not collide
+    bool aFewer = w.links[wd.Ix(a.body)].joints.Length() <= w.links[wd.Ix(b.body)].joints.Length()
+    unsigned long fewer = if (aFewer) wd.Ix(a.body) else wd.Ix(b.body)
+    unsigned int other = if (aFewer) b.body else a.body
+    for (unsigned long i = 0; i < w.links[fewer].joints.Length(); i++) {
+        wd.JointData jd = w.joints[wd.Ix(w.links[fewer].joints[i])]
+        if (!jd.alive || jd.def.collideConnected) { continue }
+        if (jd.def.bodyA == other || jd.def.bodyB == other) { return false }
+    }
+    return true
+}
+
+// The speculative margin of a body: how far its surface can move in a step.
+function MotionMargin(wd.Body b, wd.Collider c, float dt) -> float {
+    if (b.type == wd.STATIC || !b.awake) { return 0.0 }
+    float reach = pm.Len(pm.Apply(b.xf, c.def.local.p) - b.com) + wd.OuterRadius(c.def.shape)
+    return (pm.Len(b.v) + pm.Len(b.w) * reach) * dt
+}
+
+function MatchWarm(ref wd.ContactPair cp, wd.ContactPointState[4] old, int oldCount, float tol) {
+    bool[4] used = [false, false, false, false]
+    for i in 0..cp.count {
+        int best = -1
+        float bd = tol * tol
+        for j in 0..oldCount {
+            if (used[j]) { continue }
+            float d = pm.LenSq(old[j].localA - cp.pts[i].localA) + pm.LenSq(old[j].localB - cp.pts[i].localB)
+            if (d < bd) {
+                bd = d
+                best = j
+            }
+        }
+        if (best >= 0) {
+            used[best] = true
+            cp.pts[i].normalImpulse = old[best].normalImpulse
+            cp.pts[i].tangentImpulse[0] = old[best].tangentImpulse[0]
+            cp.pts[i].tangentImpulse[1] = old[best].tangentImpulse[1]
+            cp.pts[i].warm = true
+        }
+    }
+}
+
+function Combine(float a, float b) -> float { return math.Sqrt(MaxF(a, 0.0) * MaxF(b, 0.0)) }
+
+// The narrow phase of one pair (it writes only the pair).
+function NarrowPair(wd.World w, ref wd.ContactPair cp, float dt) {
+    wd.Collider ca = w.colliders[wd.Ix(cp.a)]
+    wd.Collider cb = w.colliders[wd.Ix(cp.b)]
+    wd.Body ba = w.bodies[wd.Ix(ca.body)]
+    wd.Body bb = w.bodies[wd.Ix(cb.body)]
+    bool aActive = ba.awake && ba.type != wd.STATIC
+    bool bActive = bb.awake && bb.type != wd.STATIC
+    // a still pair: neither side can be pushed; it only reports whether the two overlap
+    bool still = w.cfg.reportStillPairs && !cp.sensor && ba.type != wd.DYNAMIC && bb.type != wd.DYNAMIC
+    cp.active = aActive || bActive || cp.sensor || (still && cp.recheck)
+    cp.recheck = aActive || bActive
+    if (!cp.active) { return }   // both asleep or fixed: keep last step's result
+    cp.wasTouching = cp.touching
+    if (!pm.Overlaps(bvh.FatAabb(w.tree, ca.proxy), bvh.FatAabb(w.tree, cb.proxy))) {
+        cp.alive = false   // boxes apart: the pair ends (the end event is sent by the caller)
+        cp.count = 0
+        cp.touching = false
+        return
+    }
+    pm.Xf xa = pm.Compose(ba.xf, ca.def.local)
+    pm.Xf xb = pm.Compose(bb.xf, cb.def.local)
+    float spec = if (cp.sensor || still) 0.0 else w.cfg.speculativeDistance
+    if (w.cfg.continuous && !cp.sensor && !still) {
+        float mm = MotionMargin(ba, ca, dt) + MotionMargin(bb, cb, dt)
+        if (ba.bullet || bb.bullet) { mm *= 1.5 }
+        spec += mm
+    }
+    co.Manifold man = co.EmptyManifold()
+    float offs = ca.def.contactOffset + cb.def.contactOffset
+    bool hit = false
+    unsafe {
+        ptr<sh.Shape> sa = ca.def.shape as ptr<sh.Shape>
+        ptr<sh.Shape> sb = cb.def.shape as ptr<sh.Shape>
+        hit = co.Collide(ref *sa, xa, ref *sb, xb, spec + offs, ref man)
+    }
+    if (hit && offs > 0.0) {   // the colliders count as thicker: every point is that much closer
+        for k in 0..man.count {
+            man.pts[k].pA += man.pts[k].normal * ca.def.contactOffset
+            man.pts[k].pB -= man.pts[k].normal * cb.def.contactOffset
+            man.pts[k].separation -= offs
+        }
+    }
+    wd.ContactPointState[4] old = cp.pts
+    int oldCount = cp.count
+    cp.count = 0
+    if (!hit) {
+        cp.touching = false
+        return
+    }
+    cp.normal = man.normal
+    cp.mixed = man.mixedNormals
+    cp.count = man.count
+    float minSep = 1e30
+    for k in 0..man.count {
+        wd.ContactPointState p = wd.ContactPointState()
+        p.localA = pm.ApplyInv(ba.xf, man.pts[k].pA)
+        p.localB = pm.ApplyInv(bb.xf, man.pts[k].pB)
+        p.separation = man.pts[k].separation
+        p.normal = man.pts[k].normal
+        minSep = MinF(minSep, p.separation)
+        cp.pts[k] = p
+    }
+    if (cp.sensor) {
+        cp.touching = minSep <= 0.0
+        cp.count = 0
+        return
+    }
+    cp.touching = if (still) minSep < 0.0 else minSep <= w.cfg.linearSlop
+    cp.minSeparation = minSep
+    {   // how fast the two close along the normal (for waking a sleeper a speculative contact is about to push)
+        v3.Vec3 pa = pm.Apply(ba.xf, cp.pts[0].localA)
+        v3.Vec3 vrel = (bb.v + pm.Cross(bb.w, pa - bb.com)) - (ba.v + pm.Cross(ba.w, pa - ba.com))
+        cp.closing = MaxF(0.0, -pm.Dot(vrel, cp.normal))
+    }
+    cp.friction = Combine(ca.def.friction, cb.def.friction)
+    cp.restitution = MaxF(ca.def.restitution, cb.def.restitution)
+    cp.staticFriction = 0.0
+    cp.rolling = MaxF(ca.def.rollingResistance, cb.def.rollingResistance)
+    float tol = 0.05 * MaxF(0.2, MinF(wd.OuterRadius(ca.def.shape), wd.OuterRadius(cb.def.shape)) * 2.0)
+    MatchWarm(ref cp, old, oldCount, tol)
+}
+function Narrow(ref wd.World w, unsigned long i, float dt) {
+    wd.ContactPair cp = w.contacts[i]
+    NarrowPair(w, ref cp, dt)
+    w.contacts[i] = cp
+}
+
+function Find(ref List<int> parent, int x0) -> int {   // union-find with path halving
+    int x = x0
+    while (parent[x as unsigned long] != x) {
+        parent[x as unsigned long] = parent[parent[x as unsigned long] as unsigned long]
+        x = parent[x as unsigned long]
+    }
+    return x
+}
+function Unite(ref List<int> parent, int x0, int y0) {
+    int x = Find(ref parent, x0)
+    int y = Find(ref parent, y0)
+    if (x == y) { return }
+    if (x < y) {
+        parent[y as unsigned long] = x
+    } else {
+        parent[x as unsigned long] = y
+    }
+}
+function IsDyn(wd.World w, unsigned int b) -> bool {
+    return b != wd.INVALID && w.bodies[wd.Ix(b)].alive && w.bodies[wd.Ix(b)].type == wd.DYNAMIC
+}
+function WakeNow(ref wd.World w, unsigned int b) {
+    w.bodies[wd.Ix(b)].awake = true
+    w.bodies[wd.Ix(b)].sleepTime = 0.0
+}
+function NewIsland() -> wd.IslandWork {
+    return wd.IslandWork { bodies = List<unsigned int>(), contacts = List<int>(), joints = List<unsigned int>() }
+}
+
+public function Step(ref wd.World w, float dt) {
+    w.begin.Clear()
+    w.end.Clear()
+    w.stats = wd.Stats()
+    if (!(dt > 0.0) || !math.IsFinite(dt)) { return }
+
+    for (unsigned long i = 0; i < w.bodies.Length(); i++) {
+        if (w.bodies[i].alive) { w.bodies[i].prevXf = w.bodies[i].xf }
+    }
+
+    // 0. every moving collider's box is stretched over where this step's motion can take it before pairs are looked for
+    for (unsigned long ci = 0; ci < w.colliders.Length(); ci++) {
+        wd.Collider c = w.colliders[ci]
+        if (!c.alive) { continue }
+        wd.Body b = w.bodies[wd.Ix(c.body)]
+        if (b.type == wd.STATIC || !b.awake) { continue }
+        v3.Vec3 v = b.v
+        if (b.type == wd.DYNAMIC) { v += w.cfg.gravity * (b.gravityScale * dt) }
+        float reach = pm.Len(pm.Apply(b.xf, c.def.local.p) - b.com) + wd.OuterRadius(c.def.shape)
+        v3.Vec3 move = v * dt
+        pm.Aabb now = c.box
+        if (!pm.Finite(now.lo) || !pm.Finite(now.hi) || !pm.Finite(move)) { continue }
+        pm.Aabb ahead = pm.Aabb { lo = now.lo + move, hi = now.hi + move }
+        pm.Aabb sweep = pm.Grown(pm.Union(now, ahead), pm.Len(b.w) * reach * dt)
+        if (!pm.Contains(bvh.FatAabb(w.tree, c.proxy), sweep) && bvh.Move(ref w.tree, c.proxy, sweep, move)) {
+            MarkMoved(ref w, wd.MakeId(ci, c.gen))
+        }
+    }
+
+    // 1. new pairs: colliders whose fat box changed look for partners in the tree (sorted, so the order is fixed)
+    w.movedProxies.Sort()
+    List<unsigned long> fresh = List<unsigned long>()
+    List<int> hits = List<int>()
+    for (unsigned long mi = 0; mi < w.movedProxies.Length(); mi++) {
+        unsigned int c = w.movedProxies[mi]
+        if (wd.Ix(c) < w.movedFlag.Length()) { w.movedFlag[wd.Ix(c)] = false }
+        if (!IsValidCollider(w, c)) { continue }
+        hits.Clear()
+        pm.Aabb fat = bvh.FatAabb(w.tree, w.colliders[wd.Ix(c)].proxy)
+        bvh.QueryInto(ref w.tree, fat, ref hits, 0)
+        for (unsigned long h = 0; h < hits.Length(); h++) {
+            unsigned int o = bvh.User(w.tree, hits[h]) as unsigned int
+            if (o == c) { continue }
+            unsigned long key = PairKey(c, o)
+            if (w.contactIndex.Has(key)) { continue }
+            if (!CanCollide(w, c, o)) { continue }
+            fresh.Push(key)
+        }
+    }
+    w.stats.proxiesMoved = w.movedProxies.Length() as int
+    w.movedProxies.Clear()
+    fresh.Sort()
+    if (fresh.Length() > 0) {
+        unsigned long k = 1
+        for (unsigned long i = 1; i < fresh.Length(); i++) {
+            if (fresh[i] != fresh[k - 1]) {
+                fresh[k] = fresh[i]
+                k += 1
+            }
+        }
+        while (fresh.Length() > k) { fresh.Pop() }
+        for (unsigned long i = 0; i < fresh.Length(); i++) {
+            wd.ContactPair cp = EmptyContactPair()
+            cp.key = fresh[i]
+            cp.a = (fresh[i] >> 32) as unsigned int
+            cp.b = (fresh[i] & 4294967295) as unsigned int
+            cp.sensor = w.colliders[wd.Ix(cp.a)].def.sensor || w.colliders[wd.Ix(cp.b)].def.sensor
+            w.contacts.Push(cp)
+        }
+        w.stats.pairsCreated = fresh.Length() as int
+    }
+    {   // keep contacts sorted by key, dead ones dropped (keys are unique, so any sort gives this order)
+        List<wd.ContactPair> keep = List<wd.ContactPair>()
+        keep.Reserve(w.contacts.Length())
+        for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+            if (w.contacts[i].alive) { keep.Push(w.contacts[i]) }
+        }
+        keep.SortBy((x, y) => x.key < y.key)
+        w.contacts = keep
+        w.contactIndex = Map<unsigned long, int>()
+        for (unsigned long i = 0; i < w.contacts.Length(); i++) { w.contactIndex.Set(w.contacts[i].key, i as int) }
+    }
+
+    // 2. narrow phase
+    for (unsigned long i = 0; i < w.contacts.Length(); i++) { Narrow(ref w, i, dt) }
+
+    // events (key order) and waking: a moving body touching a sleeping one wakes it
+    for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+        wd.ContactPair cp = w.contacts[i]
+        if (!cp.active) { continue }
+        unsigned int ba = w.colliders[wd.Ix(cp.a)].body
+        unsigned int bb = w.colliders[wd.Ix(cp.b)].body
+        wd.Body A = w.bodies[wd.Ix(ba)]
+        wd.Body B = w.bodies[wd.Ix(bb)]
+        wd.ContactEvent e = wd.ContactEvent()
+        e.a = cp.a
+        e.b = cp.b
+        e.bodyA = ba
+        e.bodyB = bb
+        e.normal = cp.normal
+        e.sensor = cp.sensor
+        if (cp.count > 0) {
+            v3.Vec3 p = V0()
+            float best = 1e30
+            for k in 0..cp.count {
+                if (cp.pts[k].separation < best) {
+                    best = cp.pts[k].separation
+                    p = (pm.Apply(A.xf, cp.pts[k].localA) + pm.Apply(B.xf, cp.pts[k].localB)) * 0.5
+                }
+            }
+            e.point = p
+        } else {
+            e.point = (pm.Center(w.colliders[wd.Ix(cp.a)].box) + pm.Center(w.colliders[wd.Ix(cp.b)].box)) * 0.5
+        }
+        v3.Vec3 vrel = (B.v + pm.Cross(B.w, e.point - B.com)) - (A.v + pm.Cross(A.w, e.point - A.com))
+        float closing = MaxF(0.0, -pm.Dot(vrel, cp.normal))
+        if (cp.touching && !cp.wasTouching) {
+            // a speculative contact stops a fast body exactly at the surface one step before it "touches": the impact
+            // speed is the fastest closing speed seen on the way in
+            cp.approach = MaxF(closing, cp.preApproach)
+            cp.preApproach = 0.0
+            e.approachSpeed = cp.approach
+            w.begin.Push(e)
+        } else if (!cp.touching && cp.wasTouching) {
+            w.end.Push(e)
+        }
+        if (!cp.touching) { cp.preApproach = if (cp.count > 0) MaxF(cp.preApproach, closing) else 0.0 }
+        if (!cp.alive) { w.contactIndex.Remove(cp.key) }
+        w.contacts[i] = cp
+    }
+
+    // 3. islands: union-find over awake dynamic bodies through solved contacts and joints; sleeping dynamic bodies
+    //    reached from an awake one wake up (a whole resting group wakes together)
+    unsigned long nb = w.bodies.Length()
+    List<int> parent = List<int>()
+    parent.Reserve(nb)
+    for (unsigned long i = 0; i < nb; i++) { parent.Push(i as int) }
+    bool changed = true
+    while (changed) {   // wake propagation: until nothing new wakes
+        changed = false
+        for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+            wd.ContactPair cp = w.contacts[i]
+            if (!cp.alive || cp.sensor || cp.count == 0) { continue }
+            unsigned int ba = w.colliders[wd.Ix(cp.a)].body
+            unsigned int bb = w.colliders[wd.Ix(cp.b)].body
+            wd.Body A = w.bodies[wd.Ix(ba)]
+            wd.Body B = w.bodies[wd.Ix(bb)]
+            bool aMoves = A.awake && A.type != wd.STATIC
+            bool bMoves = B.awake && B.type != wd.STATIC
+            // a contact acts when touching, or when it is apart but will close this step
+            bool acts = cp.touching || cp.closing * dt >= cp.minSeparation - w.cfg.linearSlop
+            if (aMoves && !B.awake && B.type == wd.DYNAMIC && acts) {
+                WakeNow(ref w, bb)
+                changed = true
+            }
+            if (bMoves && !A.awake && A.type == wd.DYNAMIC && acts) {
+                WakeNow(ref w, ba)
+                changed = true
+            }
+        }
+        for (unsigned long ji = 0; ji < w.joints.Length(); ji++) {
+            wd.JointData j = w.joints[ji]
+            if (!j.alive || j.broken) { continue }
+            unsigned int a = j.def.bodyA
+            unsigned int b = j.def.bodyB
+            bool aw = a != wd.INVALID && w.bodies[wd.Ix(a)].awake
+            bool bw = b != wd.INVALID && w.bodies[wd.Ix(b)].awake
+            if (aw && IsDyn(w, b) && !w.bodies[wd.Ix(b)].awake) {
+                WakeNow(ref w, b)
+                changed = true
+            }
+            if (bw && IsDyn(w, a) && !w.bodies[wd.Ix(a)].awake) {
+                WakeNow(ref w, a)
+                changed = true
+            }
+        }
+    }
+    {   // contacts that just woke up a body were not looked at this step: look at them now
+        List<unsigned long> late = List<unsigned long>()
+        for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+            wd.ContactPair cp = w.contacts[i]
+            if (!cp.alive || cp.active) { continue }
+            wd.Body A = w.bodies[wd.Ix(w.colliders[wd.Ix(cp.a)].body)]
+            wd.Body B = w.bodies[wd.Ix(w.colliders[wd.Ix(cp.b)].body)]
+            if ((A.awake && A.type != wd.STATIC) || (B.awake && B.type != wd.STATIC)) { late.Push(i) }
+        }
+        for (unsigned long li = 0; li < late.Length(); li++) {
+            unsigned long i = late[li]
+            bool wasT = w.contacts[i].touching
+            Narrow(ref w, i, dt)
+            w.contacts[i].wasTouching = wasT   // (it stayed in contact while asleep: no new begin event)
+            if (!w.contacts[i].alive) { w.contactIndex.Remove(w.contacts[i].key) }
+        }
+    }
+    for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+        wd.ContactPair cp = w.contacts[i]
+        if (!cp.alive || cp.sensor || cp.count == 0) { continue }
+        unsigned int ba = w.colliders[wd.Ix(cp.a)].body
+        unsigned int bb = w.colliders[wd.Ix(cp.b)].body
+        if (IsDyn(w, ba) && IsDyn(w, bb) && w.bodies[wd.Ix(ba)].awake && w.bodies[wd.Ix(bb)].awake) {
+            Unite(ref parent, wd.Ix(ba) as int, wd.Ix(bb) as int)
+        }
+    }
+    for (unsigned long ji = 0; ji < w.joints.Length(); ji++) {
+        wd.JointData j = w.joints[ji]
+        if (!j.alive || j.broken) { continue }
+        if (IsDyn(w, j.def.bodyA) && IsDyn(w, j.def.bodyB) && w.bodies[wd.Ix(j.def.bodyA)].awake &&
+            w.bodies[wd.Ix(j.def.bodyB)].awake) {
+            Unite(ref parent, wd.Ix(j.def.bodyA) as int, wd.Ix(j.def.bodyB) as int)
+        }
+    }
+    List<int> islandOf = List<int>()
+    islandOf.Reserve(nb)
+    for (unsigned long i = 0; i < nb; i++) { islandOf.Push(-1) }
+    List<wd.IslandWork> islands = List<wd.IslandWork>()
+    for (unsigned long i = 0; i < nb; i++) {
+        w.bodies[i].island = -1
+        wd.Body b = w.bodies[i]
+        if (!b.alive || b.type != wd.DYNAMIC || !b.awake) { continue }
+        int root = Find(ref parent, i as int)
+        if (islandOf[root as unsigned long] < 0) {
+            islandOf[root as unsigned long] = islands.Length() as int
+            islands.Push(NewIsland())
+        }
+        int is = islandOf[root as unsigned long]
+        w.bodies[i].island = is
+        islands.At(is as unsigned long).bodies.Push(wd.MakeId(i, b.gen))
+    }
+    for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+        wd.ContactPair cp = w.contacts[i]
+        if (!cp.alive || cp.sensor || cp.count == 0) { continue }
+        int ia = w.bodies[wd.Ix(w.colliders[wd.Ix(cp.a)].body)].island
+        int ib = w.bodies[wd.Ix(w.colliders[wd.Ix(cp.b)].body)].island
+        int is = if (ia >= 0) ia else ib
+        if (is >= 0) { islands.At(is as unsigned long).contacts.Push(i as int) }
+    }
+    for (unsigned long ji = 0; ji < w.joints.Length(); ji++) {
+        wd.JointData j = w.joints[ji]
+        if (!j.alive || j.broken) { continue }
+        int ia = if (j.def.bodyA != wd.INVALID) w.bodies[wd.Ix(j.def.bodyA)].island else -1
+        int ib = if (j.def.bodyB != wd.INVALID) w.bodies[wd.Ix(j.def.bodyB)].island else -1
+        int is = if (ia >= 0) ia else ib
+        if (is >= 0) { islands.At(is as unsigned long).joints.Push(wd.MakeId(ji, j.gen)) }
+    }
+    // kinematic bodies move on their own
+    for (unsigned long i = 0; i < w.bodies.Length(); i++) {
+        ref wd.Body b = w.bodies.At(i)
+        if (!b.alive || b.type != wd.KINEMATIC) { continue }
+        b.com += b.v * dt
+        b.xf.q = pm.Integrate(b.xf.q, b.w, dt)
+        b.xf.p = b.com - pm.Rotate(b.xf.q, b.localCom)
+        b.awake = pm.LenSq(b.v) > 0.0 || pm.LenSq(b.w) > 0.0
+    }
+
+    // 4. solve islands (one after another; each touches only its own bodies, contacts and joints)
+    wd.SolveSettings ss = wd.SolveSettings()
+    ss.dt = dt
+    ss.gravity = w.cfg.gravity
+    ss.velocityIterations = if (w.cfg.velocityIterations < 1) 1 else w.cfg.velocityIterations
+    ss.positionIterations = if (w.cfg.positionIterations < 0) 0 else w.cfg.positionIterations
+    ss.warmStarting = w.cfg.warmStarting
+    ss.frictionCone = w.cfg.frictionCone
+    ss.blockSolver = w.cfg.blockSolver
+    ss.linearSlop = w.cfg.linearSlop
+    ss.positionCorrection = w.cfg.positionCorrection
+    ss.maxCorrection = w.cfg.maxCorrection
+    ss.restitutionThreshold = w.cfg.restitutionThreshold
+    ss.maxLinearSpeed = w.cfg.maxLinearSpeed
+    ss.maxAngularSpeed = w.cfg.maxAngularSpeed
+    ss.sleepLinear = w.cfg.sleepLinear
+    ss.sleepAngular = w.cfg.sleepAngular
+    for (unsigned long i = 0; i < islands.Length(); i++) { so.SolveIsland(ref w, islands[i], ss) }
+
+    // sleeping: a whole island sleeps when every body in it has been slow long enough
+    for (unsigned long i = 0; i < islands.Length(); i++) {
+        bool canSleep = w.cfg.enableSleep
+        float minTime = 1e30
+        for (unsigned long k = 0; k < islands[i].bodies.Length(); k++) {
+            wd.Body bd = w.bodies[wd.Ix(islands[i].bodies[k])]
+            if (!bd.allowSleep) { canSleep = false }
+            minTime = MinF(minTime, bd.sleepTime)
+        }
+        if (canSleep && minTime >= w.cfg.timeToSleep) {
+            for (unsigned long k = 0; k < islands[i].bodies.Length(); k++) {
+                ref wd.Body bd = w.bodies.At(wd.Ix(islands[i].bodies[k]))
+                bd.awake = false
+                bd.v = V0()
+                bd.w = V0()
+            }
+        }
+    }
+
+    // a body whose state went non-finite goes back to its last good pose at rest
+    for (unsigned long i = 0; i < w.bodies.Length(); i++) {
+        ref wd.Body b = w.bodies.At(i)
+        if (!b.alive || b.type == wd.STATIC) { continue }
+        if (pm.Finite(b.xf.p) && pm.Finite(b.v) && pm.Finite(b.w) && FiniteQ(b.xf.q)) { continue }
+        b.xf = if (pm.Finite(b.prevXf.p)) b.prevXf else IdentityXf()
+        b.com = pm.Apply(b.xf, b.localCom)
+        b.v = V0()
+        b.w = V0()
+    }
+
+    // 5. move the moved colliders in the tree (their boxes stretched by this step's motion for the next step)
+    for (unsigned long ci = 0; ci < w.colliders.Length(); ci++) {
+        wd.Collider c = w.colliders[ci]
+        if (!c.alive) { continue }
+        wd.Body b = w.bodies[wd.Ix(c.body)]
+        if (b.type == wd.STATIC) { continue }
+        if (pm.Same(b.xf.p, b.prevXf.p) && SameQ(b.xf.q, b.prevXf.q)) { continue }
+        pm.Aabb box = ColliderWorldBox(w, c)
+        w.colliders[ci].box = box
+        v3.Vec3 disp = b.xf.p - b.prevXf.p
+        if (!pm.Finite(box.lo) || !pm.Finite(box.hi)) { continue }
+        if (bvh.Move(ref w.tree, c.proxy, box, disp)) { MarkMoved(ref w, wd.MakeId(ci, c.gen)) }
+    }
+
+    // stats
+    w.stats.islands = islands.Length() as int
+    for (unsigned long i = 0; i < w.bodies.Length(); i++) {
+        if (!w.bodies[i].alive) { continue }
+        w.stats.bodies += 1
+        if (w.bodies[i].awake && w.bodies[i].type == wd.DYNAMIC) { w.stats.awake += 1 }
+    }
+    for (unsigned long i = 0; i < w.contacts.Length(); i++) {
+        wd.ContactPair cp = w.contacts[i]
+        if (!cp.alive) { continue }
+        w.stats.contacts += 1
+        if (cp.touching) { w.stats.touching += 1 }
+        w.stats.points += cp.count
+        for k in 0..cp.count {
+            if (cp.pts[k].warm) { w.stats.warmPoints += 1 }
+        }
+    }
+    for (unsigned long i = 0; i < w.joints.Length(); i++) {
+        if (w.joints[i].alive) { w.stats.joints += 1 }
+    }
+}
+
+// Fixed steps for a frame: as many whole fixedDt steps as the time allows (at most maxSteps; the rest is dropped then);
+// how many ran. w.alpha is how far the frame is into the next step.
+public function Advance(ref wd.World w, float frameDt, float fixedDt, int maxSteps) -> int {
+    if (!(fixedDt > 0.0)) { return 0 }
+    if (frameDt > 0.0 && math.IsFinite(frameDt)) { w.accumulator += frameDt }
+    int n = 0
+    while (w.accumulator >= fixedDt && n < maxSteps) {
+        Step(ref w, fixedDt)
+        w.accumulator -= fixedDt
+        n += 1
+    }
+    if (w.accumulator >= fixedDt) { w.accumulator = math.Fmod(w.accumulator, fixedDt) }   // too far behind: drop the rest
+    w.alpha = w.accumulator / fixedDt
+    return n
+}

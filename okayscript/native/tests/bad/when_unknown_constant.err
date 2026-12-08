@@ -1,1 +1,1 @@
-bad/when_unknown_constant.okay:4:10: error OS2099: `platform` is not a build constant: `when` tests `os`, `arch`, `release`, `debug` or `panic_hook`
+bad/when_unknown_constant.okay:4:10: error OS2099: `platform` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook` or `object`

@@ -1,0 +1,23 @@
+module ref_local_list_push
+
+// Design note 98: a `ref` local into a List of a struct stays usable across a change to another field of the struct,
+// but not across a change to that List (a push may move its items).
+
+struct Body {
+    public float v
+}
+
+struct World {
+    public List<Body> bodies
+    public int steps
+}
+
+function main() {
+    World w = World { bodies = List<Body>(), steps = 0 }
+    w.bodies.Push(Body { v = 1.0 })
+    ref var first = w.bodies.At(0)
+    w.steps += 1
+    first.v = 2.0
+    w.bodies.Push(Body { v = 3.0 })
+    first.v = 4.0
+}

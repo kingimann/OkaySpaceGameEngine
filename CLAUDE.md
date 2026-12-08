@@ -55,6 +55,9 @@ then this file gets updated. Keep this file short and true.
     features continue, but every change to the OkayScript compiler, OkayCodegen or `okayscript/okay` runs the benchmark
     check, and a slower result than its stored baseline fails it; if a benchmark falls out of the target, features stop
     again until it is back. Parts still outside the target (okay.math, about 6x of the C library) are worked on alongside.
+    **Renderer exception** (owner, 2026-12-06: "Forget about speed. We can fix that after"): OkayRenderer's remaining
+    gap to the old GL renderer (water, particles, sky_fog on llvmpipe) does not block renderer features; it is listed
+    and fixed later, with any slowdown that new renderer features cause.
 3. **Explain plainly.** Short, simple sentences. Say what you did, what it means and what is left. No jargon
    without a word of explanation.
 4. **Be honest.** Say exactly what was run and what was not. Say "unverified" when it is. Never call something
@@ -411,6 +414,15 @@ then this file gets updated. Keep this file short and true.
     Signing passwords are never stored in a project; they come from environment variables or the OS credential store
     at build time (rule 15). Say "unverified" for anything not run on a real device. Rule 19a still holds for everything
     else.
+24f. **Exception: SteamCMD and the Steamworks Web API for the launcher's Publishing Manager** (owner 2026-12-06: "Integrate
+    SteamCMD, SteamPipe and supported Steamworks APIs"). SteamCMD is Valve's own command-line uploader: the Publishing
+    Manager may find it, download it from Valve on the admin's request, and run it as an outside program, like MSVC
+    (rule 24d). Nothing from it is copied into the repository, linked or shipped to players. The Steamworks Web API is
+    reached over plain HTTPS with our own code; the Steamworks SDK stays unlinked (rule 19a). Publisher keys and Steam
+    passwords stay on the admin's own PC in the OS-protected secret store, never in a project, a log or chat (rule 15).
+    Every other storefront (Epic, GOG, itch.io, Microsoft, Apple, Google, OkayStore) follows the same pattern: its
+    official tool run as a program, or its web API, through one storefront adapter each. Say "unverified" for anything
+    not run against a real storefront account.
 25. **Claude 2 and Claude 3 report their usage.** With each result each of them posts `Usage: about N% left` on issue #422, and
     `HANDOFF SOON` at about 20% and `HANDOFF NOW` at about 5%, naming its branches and what is unfinished, so the
     coordinator can take its branches over. Each pushes only its own lane's branches (`claude2/*` or `claude3/*`), and starts a

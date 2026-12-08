@@ -42,16 +42,110 @@ const DisplayResolution kStandard[] = {
     {1920, 1080}, {1920, 1200}, {2560, 1080}, {2560, 1440}, {2560, 1600}, {3440, 1440}, {3840, 2160},
 };
 
-// The quality table. Medium is the shipped look (the renderer's own defaults: 2048 texel cascades,
-// 80 units, 3 cascades, softness 2.5); Low drops shadows and the expensive passes; High adds
-// per-pixel lighting, bloom and ambient occlusion with larger, longer shadows.
+// The quality table. Medium is the shipped look of the older renderers (2048 texel cascades, 80 units, 3 cascades,
+// softness 2.5); Low drops shadows and the expensive passes; High adds per-pixel lighting, bloom and ambient occlusion
+// with larger, longer shadows; Ultra reaches the shadows further and gives the textures more memory.
+// OkayRenderer's switches (RendererSwitch order): anti-aliasing, reflections, light in the fog, ambient occlusion, many
+// lights, GPU culling, shadow quality, texture memory, ray tracing, ray-traced occlusion, ray-traced GI, atmosphere,
+// clouds, ray-traced reflections, the denoiser, decals, cloud shadows. High is what the renderer does when nobody chose a
+// level. Ray tracing (and the parts that need it) only at Ultra: see docs/engine/display_settings.md for its measured cost.
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+};
+
+// OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
+const char* const kAaChoices[] = {"Off", "Quick", "Multisample", "Over time"};
+const char* const kAoChoices[] = {"Off", "Simple", "Detailed"};
+const char* const kShadowChoices[] = {"Off", "Low", "Medium", "High", "Ultra"};
+const char* const kTextureChoices[] = {"256 MB", "512 MB", "1 GB", "2 GB"};
+const RendererSwitchInfo kSwitches[kRendererSwitches] = {
+    {"aa", 4, "Smooth edges",
+     "Anti-aliasing. Quick: edge smoothing on the finished picture (FXAA-style). Multisample: MSAA, 4 samples a pixel. "
+     "Over time: temporal anti-aliasing (TAA), the smoothest, with a little blur when things move fast.",
+     kAaChoices, "OKAY_ANTIALIAS"},
+    {"reflections", 2, "Reflections on shiny surfaces",
+     "Screen-space reflections (SSR): shiny surfaces reflect what is on the screen.", nullptr, "OKAY_SSR"},
+    {"volumetric_fog", 2, "Light beams in fog",
+     "Volumetric fog: the fog lit by the sun and the lamps, with their shadows (a froxel grid; needs compute shaders).",
+     nullptr, "OKAY_VOLUMETRIC_FOG"},
+    {"ao", 3, "Shading in corners",
+     "Ambient occlusion. Simple: screen-space ambient occlusion from depth only (SSAO). Detailed: horizon-based ambient "
+     "occlusion with normals (GTAO).", kAoChoices, "OKAY_AO"},
+    {"many_lights", 2, "Many lights at once",
+     "Clustered lighting: up to 1,024 lights in a frame (32 per screen cluster), sorted on the GPU (needs compute "
+     "shaders). Off: the 16 lights that matter most to the view.", nullptr, "OKAY_RENDERER_CLUSTERS"},
+    {"gpu_culling", 2, "Faster shadows with many objects",
+     "GPU shadow caster culling: the graphics card skips objects whose shadows cannot be seen (compute shaders and "
+     "indirect draws).", nullptr, "OKAY_GPU_CULLING"},
+    {"shadows", 5, "Shadow quality",
+     "The sun's shadow maps: their size, how far they reach and how many cascades. Off draws no shadows.", kShadowChoices,
+     "OKAY_SHADOW_QUALITY"},
+    {"texture_memory", 4, "Texture memory",
+     "Texture streaming budget: the graphics memory pictures may use before their finest levels are left out.",
+     kTextureChoices, nullptr},
+    {"ray_tracing", 2, "Ray-traced shadows",
+     "Ray tracing: the sun's and up to four lamps' shadows traced on the graphics card (soft, exact) instead of shadow "
+     "maps; needs compute shaders. The ray-traced parts below need it on.", nullptr, "OKAY_RAYTRACING"},
+    {"rt_occlusion", 2, "Ray-traced corner shading",
+     "Ray-traced ambient occlusion (rays a metre long), with ray-traced shadows on.", nullptr, nullptr},
+    {"rt_gi", 2, "Light bouncing off walls",
+     "Ray-traced global illumination: a grid of light probes lit by rays every frame (DDGI-style, with a visibility test so "
+     "light does not leak through walls), with ray-traced shadows on.", nullptr, "OKAY_RAYTRACED_GI"},
+    {"atmosphere", 2, "Realistic sky",
+     "Physically based atmosphere: the sky's colour from light scattering in the air, from precomputed tables (LUTs), with "
+     "aerial perspective. Off: the simple gradient sky.", nullptr, "OKAY_ATMOSPHERE"},
+    {"clouds", 2, "Volumetric clouds",
+     "Clouds drawn as a lit volume (ray marched) instead of a flat layer.", nullptr, "OKAY_CLOUDS"},
+    {"rt_reflections", 2, "Ray-traced reflections",
+     "Ray-traced mirror reflections of smooth, shiny surfaces (beyond what is on the screen), with ray-traced shadows on.",
+     nullptr, nullptr},
+    {"rt_denoise", 2, "Steady ray-traced lighting",
+     "The temporal denoiser: the traced shadows, occlusion and reflections keep part of the last frames, so they do not "
+     "flicker. Off: this frame's rays only (noisier).", nullptr, nullptr},
+    {"decals", 2, "Decals",
+     "Projected decals (marks, stains, signs on surfaces).", nullptr, nullptr},
+    {"cloud_shadows", 2, "Cloud shadows",
+     "The volumetric clouds' shadows on the ground and in the fog, with volumetric clouds on.", nullptr, nullptr},
+};
+
+int  g_switch[kRendererSwitches] = {};
+bool g_switchChosen[kRendererSwitches] = {};
+bool g_switchSupported[kRendererSwitches] = {};
+std::string g_switchReason[kRendererSwitches];
+bool g_switchInit = false;
+
+void InitSwitches() {
+    if (g_switchInit) return;
+    g_switchInit = true;
+    for (int i = 0; i < kRendererSwitches; ++i) {
+        g_switchSupported[i] = true;   // until the renderer reports what the device can run
+        g_switchReason[i].clear();
+    }
+}
+
+int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1); }
+
+// The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High.
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+
+// Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
+struct ShadowLevel { int resolution; float distance; int cascades; float softness; };
+const ShadowLevel kShadowLevels[5] = {
+    {1024, 40.0f, 1, 1.0f}, {1024, 40.0f, 1, 1.0f}, {2048, 80.0f, 3, 2.5f}, {4096, 120.0f, 4, 3.0f}, {4096, 200.0f, 4, 3.0f},
 };
 
 int ClampQuality(int q) { return std::clamp(q, 0, DisplaySettings::kQualityLevels - 1); }
+
+void SaveSwitches() {
+    for (int i = 0; i < kRendererSwitches; ++i) {
+        const std::string key = std::string("video.r.") + kSwitches[i].key;
+        if (g_switchChosen[i]) Prefs::SetInt(key, g_switch[i]);
+        else Prefs::Delete(key);
+    }
+}
 
 bool BySize(const DisplayResolution& a, const DisplayResolution& b) {
     const long long aa = (long long)a.width * a.height, bb = (long long)b.width * b.height;
@@ -461,6 +555,7 @@ void DisplaySettings::SetQuality(int q) {
     g_qualityAuto = false;      // ... and it is no longer the automatic pick
     if (g_quality == q && !first && !wasRunOnly) { if (wasAuto) Save(); return; }
     g_quality = q;
+    for (bool& c : g_switchChosen) c = false;   // a level chosen again sets every switch
     ++g_generation;
     ApplyPreset(q);
     Save();
@@ -477,10 +572,176 @@ void DisplaySettings::ApplyPreset(int quality) {
     ShadowDistance() = p.shadowDistance;
     ShadowCascades() = p.shadowCascades;
     ShadowSoftness() = p.shadowSoftness;
+    if (g_switchChosen[(int)RendererSwitch::ShadowQuality]) ApplyShadowQuality(g_switch[(int)RendererSwitch::ShadowQuality]);
 }
 
 void DisplaySettings::ApplyQuality() {
     if (g_qualityChosen || g_qualityRunOnly) ApplyPreset(g_quality);
+    else if (g_switchChosen[(int)RendererSwitch::ShadowQuality]) ApplyShadowQuality(g_switch[(int)RendererSwitch::ShadowQuality]);
+}
+
+// ---- OkayRenderer's switches ----------------------------------------------------------------------------------------
+const RendererSwitchInfo& DisplaySettings::SwitchInfo(RendererSwitch s) {
+    const int i = std::clamp((int)s, 0, kRendererSwitches - 1);
+    return kSwitches[i];
+}
+
+// A switch's value from the level: the chosen level's row, or the renderer as it ships while no level was chosen.
+static int BaseSwitch(int i) {
+    return (g_qualityChosen || g_qualityRunOnly) ? DisplaySettings::Preset(g_quality).features[i] : kShipped[i];
+}
+
+int DisplaySettings::RendererSwitchValue(RendererSwitch s) {
+    const int i = std::clamp((int)s, 0, kRendererSwitches - 1);
+    return g_switchChosen[i] ? g_switch[i] : BaseSwitch(i);
+}
+
+bool DisplaySettings::RendererSwitchChosen(RendererSwitch s) {
+    const int i = std::clamp((int)s, 0, kRendererSwitches - 1);
+    return g_switchChosen[i];
+}
+
+bool DisplaySettings::SetRendererSwitch(RendererSwitch s, int value, std::string* why) {
+    InitSwitches();
+    const int i = std::clamp((int)s, 0, kRendererSwitches - 1);
+    value = ClampSwitch(i, value);
+    if (value != 0 && !g_switchSupported[i]) {
+        if (why) *why = g_switchReason[i].empty() ? std::string("This graphics device cannot run it.") : g_switchReason[i];
+        return false;
+    }
+    const int before = RendererSwitchValue(s);
+    const bool wasChosen = g_switchChosen[i];
+    g_switch[i] = value;
+    g_switchChosen[i] = true;
+    if (before == value && wasChosen) return true;
+    if (i == (int)RendererSwitch::ShadowQuality) ApplyShadowQuality(value);
+    ++g_generation;
+    SaveSwitches();
+    return true;
+}
+
+bool DisplaySettings::QualityCustom() {
+    for (int i = 0; i < kRendererSwitches; ++i)
+        if (g_switchChosen[i] && g_switch[i] != BaseSwitch(i)) return true;
+    return false;
+}
+
+std::string DisplaySettings::QualityLabel() {
+    std::string s = QualityName(g_quality);
+    if (QualityCustom()) s += " (custom)";
+    return s;
+}
+
+void DisplaySettings::ClearRendererChoices() {
+    bool changed = false;
+    for (int i = 0; i < kRendererSwitches; ++i) {
+        if (g_switchChosen[i] && g_switch[i] != BaseSwitch(i)) changed = true;
+        g_switchChosen[i] = false;
+    }
+    SaveSwitches();
+    if (changed) { ++g_generation; ApplyQuality(); }
+}
+
+void DisplaySettings::SetRendererSupport(RendererSwitch s, bool supported, const std::string& reason) {
+    InitSwitches();
+    const int i = std::clamp((int)s, 0, kRendererSwitches - 1);
+    if (g_switchSupported[i] == supported && g_switchReason[i] == reason) return;
+    g_switchSupported[i] = supported;
+    g_switchReason[i] = supported ? std::string() : reason;   // not a setting: Generation() stays (hosts read it each frame)
+}
+
+bool DisplaySettings::RendererSupported(RendererSwitch s, std::string* reason) {
+    InitSwitches();
+    const int i = std::clamp((int)s, 0, kRendererSwitches - 1);
+    if (reason) *reason = g_switchReason[i];
+    return g_switchSupported[i];
+}
+
+int DisplaySettings::EnvOverride(RendererSwitch s, const char* envValue) {
+    if (!envValue || !*envValue) return -1;
+    const std::string v = Lower(envValue);
+    auto onOff = [&]() -> int {
+        if (v == "0" || v == "off" || v == "no" || v == "false") return 0;
+        if (v == "1" || v == "on" || v == "yes" || v == "true") return 1;
+        return -1;
+    };
+    switch (s) {
+        case RendererSwitch::AntiAliasing:
+            if (v == "off" || v == "none" || v == "0") return 0;
+            if (v == "edge" || v == "fxaa" || v == "quick") return 1;
+            if (v == "msaa" || v == "multisample") return 2;
+            if (v == "taa" || v == "temporal") return 3;
+            return -1;   // "host" and the like: the renderer's own reading
+        case RendererSwitch::AmbientOcclusion:
+            // The older switch chose only the method: "legacy" / "old" (and "0" / "off") the depth-only SSAO.
+            if (v == "none") return 0;
+            if (v == "legacy" || v == "old" || v == "simple" || v == "0" || v == "off") return 1;
+            if (v == "gtao" || v == "horizon" || v == "detailed" || v == "1" || v == "on") return 2;
+            return -1;
+        case RendererSwitch::ShadowQuality: {
+            for (int k = 0; k < 5; ++k) if (v == Lower(kShadowChoices[k])) return k;
+            if (v.size() == 1 && v[0] >= '0' && v[0] <= '4') return v[0] - '0';
+            return -1;
+        }
+        default:
+            return SwitchInfo(s).values == 2 ? onOff() : -1;
+    }
+}
+
+int DisplaySettings::EffectiveRendererSwitch(RendererSwitch s) {
+    InitSwitches();
+    const int i = std::clamp((int)s, 0, kRendererSwitches - 1);
+    int v = RendererSwitchValue(s);
+    if (const char* name = kSwitches[i].env) {
+        const int o = EnvOverride(s, std::getenv(name));
+        if (o >= 0) v = o;
+    }
+    return g_switchSupported[i] ? v : 0;
+}
+
+int DisplaySettings::RayTracingLevel() {
+    using RS = RendererSwitch;
+    if (RendererSwitchValue(RS::RayTracing) == 0) return 0;
+    for (RS s : {RS::RayTracedOcclusion, RS::RayTracedGi, RS::RayTracedReflections, RS::RayTracedDenoise})
+        if (RendererSwitchValue(s) == 0) return 1;
+    return 2;
+}
+
+bool DisplaySettings::SetRayTracingLevel(int level, std::string* why) {
+    using RS = RendererSwitch;
+    level = std::clamp(level, 0, 2);
+    if (level == 0) return SetRendererSwitch(RS::RayTracing, 0, why);
+    if (!SetRendererSwitch(RS::RayTracing, 1, why)) return false;
+    SetRendererSwitch(RS::RayTracedOcclusion, 1);
+    SetRendererSwitch(RS::RayTracedDenoise, 1);
+    SetRendererSwitch(RS::RayTracedReflections, level == 2 ? 1 : 0);
+    SetRendererSwitch(RS::RayTracedGi, level == 2 ? 1 : 0);
+    return true;
+}
+
+bool DisplaySettings::RealisticSky() { return RendererSwitchValue(RendererSwitch::Atmosphere) != 0; }
+
+bool DisplaySettings::SetRealisticSky(bool on, std::string* why) {
+    using RS = RendererSwitch;
+    if (!SetRendererSwitch(RS::Atmosphere, on ? 1 : 0, why)) return false;
+    SetRendererSwitch(RS::Clouds, on ? 1 : 0);
+    SetRendererSwitch(RS::CloudShadows, on ? 1 : 0);
+    return true;
+}
+
+void DisplaySettings::ApplyShadowQuality(int level) {
+    level = std::clamp(level, 0, 4);
+    const ShadowLevel& l = kShadowLevels[level];
+    ShadowsEnabled() = level > 0;
+    ShadowMapResolution() = l.resolution;
+    ShadowDistance() = l.distance;
+    ShadowCascades() = l.cascades;
+    ShadowSoftness() = l.softness;
+}
+
+float DisplaySettings::TextureBudgetBytes(int level) {
+    static const float kMb[4] = {256.0f, 512.0f, 1024.0f, 2048.0f};
+    return kMb[std::clamp(level, 0, 3)] * 1024.0f * 1024.0f;
 }
 
 void DisplaySettings::SetQualityForThisRun(int q) {
@@ -565,6 +826,11 @@ void DisplaySettings::Load() {
         // Marked as the automatic pick? A file from before round H3 has no mark: its level is the player's choice.
         g_qualityAuto = Prefs::GetInt("video.quality.auto", 0) != 0;
     }
+    for (int i = 0; i < kRendererSwitches; ++i) {   // the player's own renderer choices (bad values clamped)
+        const std::string key = std::string("video.r.") + kSwitches[i].key;
+        g_switchChosen[i] = Prefs::Has(key);
+        if (g_switchChosen[i]) g_switch[i] = ClampSwitch(i, Prefs::GetInt(key, 0));
+    }
     int w = 0, h = 0;
     if (ReadInt("video.width", w) && ReadInt("video.height", h) && w > 0 && h > 0) g_resolution = ClampResolution(w, h);
     g_refresh = 0;
@@ -596,6 +862,7 @@ void DisplaySettings::Save() {
         if (qAuto) Prefs::SetInt("video.quality.auto", 1);
         else Prefs::Delete("video.quality.auto");
     }
+    SaveSwitches();
     if (g_resolution.Valid()) {
         Prefs::SetInt("video.width", g_resolution.width);
         Prefs::SetInt("video.height", g_resolution.height);
@@ -626,6 +893,8 @@ void DisplaySettings::Restore() {
     const bool any = Prefs::Has("video.windowmode") || Prefs::Has("video.fullscreen") || Prefs::Has("video.vsync") ||
                      Prefs::Has("video.quality") || Prefs::Has("video.width") || Prefs::Has("video.refresh") ||
                      Prefs::Has("video.monitor") || Prefs::Has("video.pending");
+    bool anySwitch = false;
+    for (int i = 0; i < kRendererSwitches; ++i) anySwitch = anySwitch || Prefs::Has(std::string("video.r.") + kSwitches[i].key);
     Load();
     if (g_pending && g_prev.hasPrevious) {
         DisplaySaved saved = Capture();
@@ -637,7 +906,7 @@ void DisplaySettings::Restore() {
         ++g_generation;
         return;
     }
-    if (any) ++g_generation;
+    if (any || anySwitch) ++g_generation;
 }
 
 std::string DisplaySettings::Summary() {
@@ -646,7 +915,7 @@ std::string DisplaySettings::Summary() {
     s += ModeName(g_mode);
     s += g_vsync ? ", vsync on" : ", vsync off";
     s += ", quality ";
-    s += QualityName(g_quality);
+    s += QualityLabel();
     if (g_refresh > 0) { s += ", "; s += std::to_string(g_refresh); s += " Hz"; }
     if (!g_monitorName.empty()) { s += ", "; s += g_monitorName; }
     return s;
@@ -676,6 +945,7 @@ void DisplaySettings::ResetToDefaults() {
     g_prev = DisplaySaved{};
     g_trial.Clear();
     g_listDirty = true;
+    for (int i = 0; i < kRendererSwitches; ++i) { g_switch[i] = 0; g_switchChosen[i] = false; }
     ++g_generation;
 }
 

@@ -1,0 +1,1 @@
+bad/ref_local_maybe_item.okay:21:22: error OS2049: `bodies` is lent to be changed twice in this call (these may be the same item; a check while the program runs is only made for two items of a List given as `ref xs.At(i)`, `ref xs[i]` or a field of one)

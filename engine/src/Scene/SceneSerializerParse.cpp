@@ -467,6 +467,9 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
             else { g.Clear(); }
             if (!g.Baked()) g.Clear();
             if (clear) scene.renderSettings.probes = g;
+        } else if (token == "probegridgpu") {
+            int on = 0; in >> on;
+            if (clear) scene.renderSettings.probes.realtime = on != 0;
         } else if (token == "lightunits") {
             int on = 1; in >> on;
             if (clear) scene.renderSettings.autoBrightness = (on != 0);
@@ -487,6 +490,17 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                 auto& rs = scene.renderSettings;
                 rs.skyMode = v.skyMode; rs.skySunDisc = v.skySunDisc; rs.skySunHalo = v.skySunHalo; rs.skyHaze = v.skyHaze;
                 rs.cloudCover = v.cloudCover; rs.cloudDensity = v.cloudDensity; rs.cloudSpeed = v.cloudSpeed; rs.cloudScale = v.cloudScale;
+            }
+        } else if (token == "skyair") {
+            int on = 1;
+            Scene::RenderSettings v;
+            in >> on >> v.skySunStrength >> v.skyGroundAlbedo.r >> v.skyGroundAlbedo.g >> v.skyGroundAlbedo.b;
+            if (clear) {
+                auto& rs = scene.renderSettings;
+                rs.skyAtmosphere = on != 0;
+                rs.skySunStrength = std::max(v.skySunStrength, 0.0f);
+                rs.skyGroundAlbedo = Color{std::clamp(v.skyGroundAlbedo.r, 0.0f, 1.0f), std::clamp(v.skyGroundAlbedo.g, 0.0f, 1.0f),
+                                           std::clamp(v.skyGroundAlbedo.b, 0.0f, 1.0f), 1.0f};
             }
         } else if (token == "post") {
             Scene::RenderSettings::PostSettings p;
@@ -1344,6 +1358,37 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         in >> std::ws;                       // optional metalness
                         int p = in.peek();
                         if (std::isdigit(p) || p == '-' || p == '.') in >> mr->metallic;
+                    }
+                } else if (field == "rough") {
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        float r = -1.0f;
+                        in >> r;
+                        mr->roughness = (std::isfinite(r) && r >= 0.0f) ? std::min(r, 1.0f) : -1.0f;
+                    }
+                } else if (field == "matx") {
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        KvIn k(in);
+                        k.f("coat", mr->clearCoat); k.f("coatRough", mr->clearCoatRoughness); k.col("sheen", mr->sheenColor);
+                        k.f("sheenRough", mr->sheenRoughness); k.f("sss", mr->subsurface); k.col("sssCol", mr->subsurfaceColor);
+                        k.f("thick", mr->thickness); k.f("aniso", mr->anisotropy); k.f("anisoRot", mr->anisotropyRotation);
+                        k.f("emisStr", mr->emissiveStrength);
+                        k.f("nits", mr->emissiveNits);
+                        k.f("trans", mr->transmission); k.f("ior", mr->ior); k.col("attCol", mr->attenuationColor);
+                        k.f("attDist", mr->attenuationDistance);
+                        k.str("coatMap", mr->clearCoatMap); k.str("coatRoughMap", mr->clearCoatRoughnessMap);
+                        k.str("sheenMap", mr->sheenColorMap); k.str("sheenRoughMap", mr->sheenRoughnessMap);
+                        k.str("anisoMap", mr->anisotropyMap);
+                        if (!std::isfinite(mr->transmission)) mr->transmission = 0.0f;
+                        mr->transmission = std::min(1.0f, std::max(0.0f, mr->transmission));
+                        if (!std::isfinite(mr->ior) || mr->ior < 1.0f) mr->ior = 1.5f;
+                        if (!std::isfinite(mr->attenuationDistance) || mr->attenuationDistance < 0.0f) mr->attenuationDistance = 0.0f;
+                        auto clamp01 = [](float& v) { v = std::isfinite(v) ? std::min(1.0f, std::max(0.0f, v)) : 0.0f; };
+                        clamp01(mr->clearCoat); clamp01(mr->clearCoatRoughness); clamp01(mr->sheenRoughness); clamp01(mr->subsurface);
+                        mr->anisotropy = std::isfinite(mr->anisotropy) ? std::min(1.0f, std::max(-1.0f, mr->anisotropy)) : 0.0f;
+                        if (!std::isfinite(mr->thickness) || mr->thickness < 0.0f) mr->thickness = 0.1f;
+                        if (!std::isfinite(mr->anisotropyRotation)) mr->anisotropyRotation = 0.0f;
+                        if (!std::isfinite(mr->emissiveStrength) || mr->emissiveStrength < 0.0f) mr->emissiveStrength = 1.0f;
+                        if (!std::isfinite(mr->emissiveNits) || mr->emissiveNits < 0.0f) mr->emissiveNits = 0.0f;
                     }
                 } else if (field == "specmap") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {

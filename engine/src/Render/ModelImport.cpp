@@ -28,6 +28,7 @@
 #include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Components/BlendShapes.hpp"
 #include "okay/Components/Character.hpp"
+#include "okay/Components/LODGroup.hpp"
 #include "okay/Animation/HumanoidLibrary.hpp"
 #include "okay/Components/FootIK.hpp"
 #include "okay/Components/HumanoidRetarget.hpp"
@@ -324,10 +325,39 @@ static void ApplyGltfMaterial(MeshRenderer& mr, const gltf_detail::GltfMat& gm) 
         // environment more the smoother they are.
         float smooth = 1.0f - gm.roughness;
         mr.metallic     = gm.metallic;
-        mr.shininess    = 4.0f + smooth * 124.0f;
-        mr.specular     = 0.15f + smooth * 0.85f;
-        mr.reflectivity = gm.metallic * smooth;
+        mr.shininess    = 4.0f + smooth * 124.0f;   // the older renderers' highlight
+        mr.specular     = 0.5f;   // glTF's non-metals reflect 4 % at normal incidence: F0 = 0.08 x specular (lit.okayshader)
+        mr.reflectivity = 0.0f;   // metals reflect by their F0 alone; a raised F0 here would make the non-metal part shine
+        mr.roughness    = std::fmin(1.0f, std::fmax(0.0f, 1.0f - smooth));              // OkayRenderer reads glTF's roughness as it is (MeshRenderer::roughness)
     }
+    // Material extensions (Khronos KHR_materials_* specifications), onto MeshRenderer's material models.
+    auto c01 = [](float v) { return std::isfinite(v) ? std::fmin(1.0f, std::fmax(0.0f, v)) : 0.0f; };
+    if (gm.hasClearcoat) { mr.clearCoat = c01(gm.clearcoat); mr.clearCoatRoughness = c01(gm.clearcoatRoughness); }
+    if (gm.hasSheen) {
+        mr.sheenColor = Color(c01(gm.sheenColor[0]), c01(gm.sheenColor[1]), c01(gm.sheenColor[2]), 1.0f);
+        mr.sheenRoughness = c01(gm.sheenRoughness);
+    }
+    if (gm.hasAnisotropy) {
+        mr.anisotropy = c01(gm.anisotropyStrength);
+        mr.anisotropyRotation = std::isfinite(gm.anisotropyRotation) ? gm.anisotropyRotation * 57.29577951f : 0.0f;   // radians -> degrees
+    }
+    if (std::isfinite(gm.emissiveStrength) && gm.emissiveStrength >= 0.0f) mr.emissiveStrength = gm.emissiveStrength;
+    if (gm.hasDiffuseTransmission) {
+        mr.subsurface = c01(gm.diffuseTransmission);
+        mr.subsurfaceColor = Color(c01(gm.diffuseTransmissionColor[0]), c01(gm.diffuseTransmissionColor[1]), c01(gm.diffuseTransmissionColor[2]), 1.0f);
+    }
+    if (gm.hasVolume) {
+        if (std::isfinite(gm.thickness) && gm.thickness > 0.0f) mr.thickness = gm.thickness;
+        mr.attenuationColor = Color(c01(gm.attenuationColor[0]), c01(gm.attenuationColor[1]), c01(gm.attenuationColor[2]), 1.0f);
+        if (std::isfinite(gm.attenuationDistance) && gm.attenuationDistance > 0.0f) mr.attenuationDistance = gm.attenuationDistance;
+    }
+    if (gm.hasTransmission) mr.transmission = c01(gm.transmission);
+    if (gm.hasIor && std::isfinite(gm.ior)) mr.ior = gm.ior >= 1.0f ? gm.ior : 1.0f;   // the spec's 0 (a mirror-like case) not used
+    if (!gm.clearcoatTex.empty()) mr.clearCoatMap = gm.clearcoatTex;
+    if (!gm.clearcoatRoughnessTex.empty()) mr.clearCoatRoughnessMap = gm.clearcoatRoughnessTex;
+    if (!gm.sheenColorTex.empty()) mr.sheenColorMap = gm.sheenColorTex;
+    if (!gm.sheenRoughnessTex.empty()) mr.sheenRoughnessMap = gm.sheenRoughnessTex;
+    if (!gm.anisotropyTex.empty()) mr.anisotropyMap = gm.anisotropyTex;
 }
 
 // Auto-normalize an imported model's size. Exporters disagree on units — Meshy AI /
@@ -1085,7 +1115,8 @@ void ApplyImportedMaterial(const ImportedModel& m, int mi, MeshRenderer* mr) {
     if (mat.roughness >= 0.0f) {
         float smooth = 1.0f - (mat.roughness > 1.0f ? 1.0f : mat.roughness);   // same mapping as glTF
         mr->shininess = 4.0f + smooth * 124.0f;
-        mr->specular  = 0.15f + smooth * 0.85f;
+        mr->specular  = 0.5f;     // a metal-roughness material's non-metal part reflects 4 % (F0 = 0.08 x specular)
+        mr->roughness = 1.0f - smooth;                 // read as it is by OkayRenderer (MeshRenderer::roughness)
     }
 }
 
@@ -1358,8 +1389,9 @@ void ApplyOwnMaterial(MeshRenderer& mr, const fbx::Scene& sc, int matIdx, const 
         const float smooth = 1.0f - std::fmin(1.0f, std::fmax(0.0f, rough));
         mr.metallic = metal;
         mr.shininess = 4.0f + smooth * 124.0f;
-        mr.specular = 0.15f + smooth * 0.85f;
-        mr.reflectivity = metal * smooth;
+        mr.specular = 0.5f;        // 4 % for non-metals, as glTF (F0 = 0.08 x specular)
+        mr.reflectivity = 0.0f;   // metals reflect by their F0 alone (see the glTF material above)
+        mr.roughness = 1.0f - smooth;                  // read as it is by OkayRenderer (MeshRenderer::roughness)
     }
 }
 
@@ -2126,6 +2158,19 @@ GameObject* ImportModelScene(Scene& scene, const std::string& path, bool* ok) {
             if (opt.normals == ModelImportOptions::Calculate) mr->mesh.ComputeAutoSmoothNormals(opt.smoothingAngle);
             else { mr->mesh.normals.clear(); mr->mesh.autoSmoothAngle = 0.0f; }   // flat: one normal per face
         }
+    }
+    if (opt.generateLods) {   // LOD levels made at import (stage 5, piece 5): our simplifier, never culled by distance
+        int made = 0;
+        for (MeshRenderer* mr : root->GetComponentsInChildren<MeshRenderer>(true)) {
+            GameObject* host = mr->gameObject;
+            if (!host || host->GetComponent<SkinnedMesh>() || host->GetComponent<BlendShapes>() || host->GetComponent<LODGroup>()) continue;
+            if (mr->mesh.TriangleCount() < opt.lodMinTriangles) continue;
+            auto* lod = host->AddComponent<LODGroup>();
+            lod->Generate(mr->mesh);
+            lod->cullDistance = 0.0f;   // an imported object never vanishes on its own: the levels only get coarser
+            ++made;
+        }
+        if (made > 0) Log::Info("model import '", path, "': LOD levels made for ", made, made == 1 ? " mesh" : " meshes");
     }
     if (!opt.importAnimations) {
         std::vector<GameObject*> all{root};

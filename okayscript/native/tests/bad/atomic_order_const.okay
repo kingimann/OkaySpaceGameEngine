@@ -1,0 +1,11 @@
+module atomic_order_const
+
+// An Atomic load cannot take Order.Release; written as a constant, it is refused while compiling (it panicked when the
+// program ran before).
+import okay.sync
+
+sync.Atomic<long> a
+
+function main() {
+    print(a.Load(sync.Order.Release))
+}

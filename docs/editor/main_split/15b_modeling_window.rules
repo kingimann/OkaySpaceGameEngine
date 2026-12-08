@@ -1,0 +1,173 @@
+# Move 15b of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): section 35 (the 3D Modeling window,
+# DrawModeling, and the UV Editor) -> editor/ModelingWindow.hpp/.cpp. Section 10 (the mesh edit mode: its state, undo,
+# the polygon view, the modeling commands and the selection tools) stays in main.cpp: the Scene view uses it on every
+# frame, so it moves with the Scene view (move 16).
+# Check it with (the parent of the move 15b commit):
+#   python3 scripts/check_pure_move.py --base <move 15b commit>~1 --head <move 15b commit> --source editor/main.cpp \
+#       --dest editor/ModelingWindow.hpp --dest editor/ModelingWindow.cpp --dest editor/MainShared.hpp \
+#       --rules docs/editor/main_split/15b_modeling_window.rules
+# Moved into MainShared.hpp whole (both files use them): kEmptyPanel, the Tool alias, RefImage, enum PolyTool, the
+# kNeed* hints, MeshUndoStep and struct ModelCmd.
+
+# main.cpp calls DrawUVEditor: `static` dropped, declared in ModelingWindow.hpp.
+change: static void DrawUVEditor(EditorState& ed) { ==> void DrawUVEditor(EditorState& ed) {
+
+# main.cpp: what the window uses there loses `static`; ToolButton's and ApplyPoly's default arguments move to
+# their declarations in MainShared.hpp.
+drop: ^ *static okay::ui2d::Tex RenderObjectThumb\(okay::Scene\& sc, GameObject\* root\) \{$
+drop: ^ *static okay::ui2d::Tex GetPrimitiveThumb\(const char\* name\) \{$
+drop: ^ *static std::vector<std::string> g_recentTools;$
+drop: ^ *static std::string g_mdlFind, g_mdlHint;$
+drop: ^ *static int g_mdlCurPage = 0;$
+drop: ^ *static const ImGuiWindow\* g_mdlRoot = nullptr;   // the Modeling window itself: ShapeOpButton / ToolButton also draw in the Inspector$
+drop: ^ *static void MdlMark\(const char\* label\) \{   // call right after a button: outline it when it matches the search, remember its hint$
+drop: ^ *static bool ToolButton\(const char\* label, bool ok, const char\* why, bool smallButton = false\) \{$
+drop: ^ *static void LoadMeshFileInto\(EditorState\& ed, MeshRenderer\* mr\) \{$
+drop: ^ *static void SaveMeshAssetNow\(EditorState\& ed, GameObject\* go, MeshRenderer\* mr\) \{$
+drop: ^ *static void SaveMeshAssetButton\(EditorState\& ed, GameObject\* go, MeshRenderer\* mr\) \{$
+drop: ^ *static MeshRenderer\* EditedRenderer\(\) \{ return g_meshEdit \&\& g_meshEditObj \? g_meshEditObj\->GetComponent<MeshRenderer>\(\) : nullptr; \}$
+drop: ^ *static void EditUndoPoint\(EditorState\& ed, MeshRenderer\* mr\) \{$
+drop: ^ *static bool ModelOp\(EditorState\& ed, MeshRenderer\* mr, const char\* label, const std::function<void\(Mesh\&\)>\& fn\) \{$
+drop: ^ *static void ShapeOpButton\(EditorState\& ed, MeshRenderer\* mr, okay::modeling::ShapeOp op, bool smallButton, const char\* idSuffix\) \{$
+drop: ^ *static bool MeshUndo\(bool redo\) \{$
+drop: ^ *static std::uint64_t PolyTopologyKey\(const Mesh\& m\) \{$
+drop: ^ *static const okay::modeling::PolyMesh\& EditPoly\(Mesh\& m\) \{$
+drop: ^ *static const std::vector<std::pair<int, int>>\& EditPolyEdges\(Mesh\& m\) \{ EditPoly\(m\); return g_editPoly\.edges; \}$
+drop: ^ *static bool ApplyPoly\(EditorState\& ed, MeshRenderer\* mr, const std::function<bool\(okay::modeling::PolyMesh\&\)>\& op, bool undo = true\) \{$
+drop: ^ *static okay::modeling::EdgeList SelectedPolyEdges\(Mesh\& m\) \{$
+drop: ^ *static void EndPolyTool\(bool keep\) \{$
+drop: ^ *static std::string g_lastCmdName;    // the last command run \(Shift\+R runs it again\)$
+drop: ^ *static bool g_cmdPaletteRequest = false;   // Ctrl\+K, the Find button or the right\-click menu asks for the palette$
+drop: ^ *static float g_reduceRatio = 50\.0f;    // Reduce Polygons: percent of the triangles to keep$
+drop: ^ *static int   g_quadTarget = 400;       // Quad Remesh: about how many faces to end with$
+drop: ^ *static bool  g_quadAllQuads = true;    // Quad Remesh: split leftovers so there are no triangles$
+drop: ^ *static float g_bevelWeight = 1\.0f;     // bevel weight 0\.\.1 for Set Bevel Weight$
+drop: ^ *static float g_creaseW = 2\.0f;         // crease sharpness: levels of subdivision the edge stays sharp$
+drop: ^ *static float g_wrapOffset = 0\.0f;      // shrinkwrap / snap to surface: how far to stay off the surface$
+drop: ^ *static bool CheckerDeselectNow\(Mesh\& m\) \{$
+drop: ^ *static int SelectBoundaryLoopNow\(Mesh\& m\) \{$
+drop: ^ *static int SelectProblemEdgesNow\(Mesh\& m, bool borders, bool nonManifold\) \{$
+drop: ^ *static void FlipNormalsNow\(Mesh\& m\) \{$
+drop: ^ *static std::vector<ModelCmd> BuildModelCmds\(EditorState\& ed, MeshRenderer\* mr\) \{$
+drop: ^ *static void RunModelCmd\(const ModelCmd\& c\) \{$
+drop: ^ *static void SetMeshEditMode\(EditorState\& ed, GameObject\* go, bool on\) \{$
+add: ^ *okay::ui2d::Tex RenderObjectThumb\(okay::Scene\& sc, GameObject\* root\) \{$
+add: ^ *okay::ui2d::Tex GetPrimitiveThumb\(const char\* name\) \{$
+add: ^ *std::vector<std::string> g_recentTools;$
+add: ^ *std::string g_mdlFind, g_mdlHint;$
+add: ^ *int g_mdlCurPage = 0;$
+add: ^ *const ImGuiWindow\* g_mdlRoot = nullptr;   // the Modeling window itself: ShapeOpButton / ToolButton also draw in the Inspector$
+add: ^ *void MdlMark\(const char\* label\) \{   // call right after a button: outline it when it matches the search, remember its hint$
+add: ^ *bool ToolButton\(const char\* label, bool ok, const char\* why, bool smallButton\) \{$
+add: ^ *void LoadMeshFileInto\(EditorState\& ed, MeshRenderer\* mr\) \{$
+add: ^ *void SaveMeshAssetNow\(EditorState\& ed, GameObject\* go, MeshRenderer\* mr\) \{$
+add: ^ *void SaveMeshAssetButton\(EditorState\& ed, GameObject\* go, MeshRenderer\* mr\) \{$
+add: ^ *MeshRenderer\* EditedRenderer\(\) \{ return g_meshEdit \&\& g_meshEditObj \? g_meshEditObj\->GetComponent<MeshRenderer>\(\) : nullptr; \}$
+add: ^ *void EditUndoPoint\(EditorState\& ed, MeshRenderer\* mr\) \{$
+add: ^ *bool ModelOp\(EditorState\& ed, MeshRenderer\* mr, const char\* label, const std::function<void\(Mesh\&\)>\& fn\) \{$
+add: ^ *void ShapeOpButton\(EditorState\& ed, MeshRenderer\* mr, okay::modeling::ShapeOp op, bool smallButton, const char\* idSuffix\) \{$
+add: ^ *bool MeshUndo\(bool redo\) \{$
+add: ^ *std::uint64_t PolyTopologyKey\(const Mesh\& m\) \{$
+add: ^ *const okay::modeling::PolyMesh\& EditPoly\(Mesh\& m\) \{$
+add: ^ *const std::vector<std::pair<int, int>>\& EditPolyEdges\(Mesh\& m\) \{ EditPoly\(m\); return g_editPoly\.edges; \}$
+add: ^ *bool ApplyPoly\(EditorState\& ed, MeshRenderer\* mr, const std::function<bool\(okay::modeling::PolyMesh\&\)>\& op, bool undo\) \{$
+add: ^ *okay::modeling::EdgeList SelectedPolyEdges\(Mesh\& m\) \{$
+add: ^ *void EndPolyTool\(bool keep\) \{$
+add: ^ *std::string g_lastCmdName;    // the last command run \(Shift\+R runs it again\)$
+add: ^ *bool g_cmdPaletteRequest = false;   // Ctrl\+K, the Find button or the right\-click menu asks for the palette$
+add: ^ *float g_reduceRatio = 50\.0f;    // Reduce Polygons: percent of the triangles to keep$
+add: ^ *int   g_quadTarget = 400;       // Quad Remesh: about how many faces to end with$
+add: ^ *bool  g_quadAllQuads = true;    // Quad Remesh: split leftovers so there are no triangles$
+add: ^ *float g_bevelWeight = 1\.0f;     // bevel weight 0\.\.1 for Set Bevel Weight$
+add: ^ *float g_creaseW = 2\.0f;         // crease sharpness: levels of subdivision the edge stays sharp$
+add: ^ *float g_wrapOffset = 0\.0f;      // shrinkwrap / snap to surface: how far to stay off the surface$
+add: ^ *bool CheckerDeselectNow\(Mesh\& m\) \{$
+add: ^ *int SelectBoundaryLoopNow\(Mesh\& m\) \{$
+add: ^ *int SelectProblemEdgesNow\(Mesh\& m, bool borders, bool nonManifold\) \{$
+add: ^ *void FlipNormalsNow\(Mesh\& m\) \{$
+add: ^ *std::vector<ModelCmd> BuildModelCmds\(EditorState\& ed, MeshRenderer\* mr\) \{$
+add: ^ *void RunModelCmd\(const ModelCmd\& c\) \{$
+add: ^ *void SetMeshEditMode\(EditorState\& ed, GameObject\* go, bool on\) \{$
+
+# The new declarations: ModelingWindow.hpp (DrawModeling, DrawUVEditor), ModelingWindow.cpp (Lower, as FindInFiles.cpp
+# declares it) and MainShared.hpp (the mesh edit mode's state and functions, the Modeling helpers).
+add: ^ *void DrawModeling\(okay::editor::EditorState\& ed\);$
+add: ^ *void DrawUVEditor\(okay::editor::EditorState\& ed\);$
+add: ^ *std::string Lower\(std::string s\);$
+add: ^ *namespace okay \{ class MeshRenderer; \}$
+add: ^ *extern Tool\& g_tool;$
+add: ^ *extern float g_rotSnapDeg;$
+add: ^ *extern int   g_snapTarget;$
+add: ^ *extern float g_snapRadiusPct;$
+add: ^ *extern int  g_symDefaultMask;$
+add: ^ *extern bool  g_terrainSculpt;$
+add: ^ *extern float g_terrainRadius;$
+add: ^ *extern float g_terrainStrength;$
+add: ^ *extern bool  g_meshEdit;$
+add: ^ *extern okay::GameObject\* g_meshEditObj;$
+add: ^ *extern int   g_meshSelMode;$
+add: ^ *extern std::vector<int> g_meshSelVerts;$
+add: ^ *extern std::vector<int> g_meshSelFaces;$
+add: ^ *extern std::vector<std::pair<int,int>> g_meshSelEdges;$
+add: ^ *extern float g_extrudeDist;$
+add: ^ *extern float g_insetAmt;$
+add: ^ *extern bool  g_meshSculpt;$
+add: ^ *extern int   g_sculptMode;$
+add: ^ *extern float g_sculptRadius, g_sculptStrength;$
+add: ^ *extern bool  g_meshSymX;$
+add: ^ *extern bool  g_meshSymY;$
+add: ^ *extern bool  g_meshSymZ;$
+add: ^ *extern int   g_mePivot;$
+add: ^ *extern bool  g_paintVertex;$
+add: ^ *extern float g_paintHardness;$
+add: ^ *extern std::vector<okay::Vec3> g_curvePts;$
+add: ^ *extern bool  g_curveClosed;$
+add: ^ *extern float g_curveTension;$
+add: ^ *extern bool  g_curveShow;$
+add: ^ *extern bool  g_meshSoftSel;$
+add: ^ *extern float g_meshSoftRadius;$
+add: ^ *extern bool  g_meshPaint;$
+add: ^ *extern float g_paintColor\[4\];$
+add: ^ *extern float g_paintRadius, g_paintBlend;$
+add: ^ *extern PolyTool g_ptool;$
+add: ^ *extern int   g_bevelSegments;$
+add: ^ *extern float g_bevelProfile;$
+add: ^ *extern okay::modeling::EditTransformSession g_meModal;$
+add: ^ *extern std::vector<std::string> g_recentTools;$
+add: ^ *extern std::string g_mdlFind, g_mdlHint;$
+add: ^ *extern int g_mdlCurPage;$
+add: ^ *extern const ImGuiWindow\* g_mdlRoot;$
+add: ^ *extern std::vector<MeshUndoStep> g_meshUndo, g_meshRedo;$
+add: ^ *extern std::string g_lastCmdName;$
+add: ^ *extern bool g_cmdPaletteRequest;$
+add: ^ *extern float g_reduceRatio;$
+add: ^ *extern int   g_quadTarget;$
+add: ^ *extern bool  g_quadAllQuads;$
+add: ^ *extern float g_bevelWeight;$
+add: ^ *extern float g_creaseW;$
+add: ^ *extern float g_wrapOffset;$
+add: ^ *bool ApplyPoly\(okay::editor::EditorState\& ed, okay::MeshRenderer\* mr, const std::function<bool\(okay::modeling::PolyMesh\&\)>\& op, bool undo = true\);$
+add: ^ *std::vector<ModelCmd> BuildModelCmds\(okay::editor::EditorState\& ed, okay::MeshRenderer\* mr\);$
+add: ^ *bool CheckerDeselectNow\(okay::Mesh\& m\);$
+add: ^ *const okay::modeling::PolyMesh\& EditPoly\(okay::Mesh\& m\);$
+add: ^ *const std::vector<std::pair<int, int>>\& EditPolyEdges\(okay::Mesh\& m\);$
+add: ^ *void EditUndoPoint\(okay::editor::EditorState\& ed, okay::MeshRenderer\* mr\);$
+add: ^ *okay::MeshRenderer\* EditedRenderer\(\);$
+add: ^ *void EndPolyTool\(bool keep\);$
+add: ^ *void FlipNormalsNow\(okay::Mesh\& m\);$
+add: ^ *okay::ui2d::Tex GetPrimitiveThumb\(const char\* name\);$
+add: ^ *void LoadMeshFileInto\(okay::editor::EditorState\& ed, okay::MeshRenderer\* mr\);$
+add: ^ *void MdlMark\(const char\* label\);$
+add: ^ *bool MeshUndo\(bool redo\);$
+add: ^ *bool ModelOp\(okay::editor::EditorState\& ed, okay::MeshRenderer\* mr, const char\* label, const std::function<void\(okay::Mesh\&\)>\& fn\);$
+add: ^ *std::uint64_t PolyTopologyKey\(const okay::Mesh\& m\);$
+add: ^ *okay::ui2d::Tex RenderObjectThumb\(okay::Scene\& sc, okay::GameObject\* root\);$
+add: ^ *void SaveMeshAssetButton\(okay::editor::EditorState\& ed, okay::GameObject\* go, okay::MeshRenderer\* mr\);$
+add: ^ *void SaveMeshAssetNow\(okay::editor::EditorState\& ed, okay::GameObject\* go, okay::MeshRenderer\* mr\);$
+add: ^ *int SelectBoundaryLoopNow\(okay::Mesh\& m\);$
+add: ^ *int SelectProblemEdgesNow\(okay::Mesh\& m, bool borders, bool nonManifold\);$
+add: ^ *okay::modeling::EdgeList SelectedPolyEdges\(okay::Mesh\& m\);$
+add: ^ *void SetMeshEditMode\(okay::editor::EditorState\& ed, okay::GameObject\* go, bool on\);$
+add: ^ *void ShapeOpButton\(okay::editor::EditorState\& ed, okay::MeshRenderer\* mr, okay::modeling::ShapeOp op, bool smallButton, const char\* idSuffix\);$
+add: ^ *bool ToolButton\(const char\* label, bool ok, const char\* why, bool smallButton = false\);$
+add: ^ *void RunModelCmd\(const ModelCmd\& c\);$

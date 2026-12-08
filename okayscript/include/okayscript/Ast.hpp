@@ -190,6 +190,8 @@ struct VarExpr : ExprOf<ExprKind::Var> {
     std::string n;
     bool dotted = false;      ///< has a '.' (worked out once here, not on every read)
     bool thisPrefix = false;  ///< starts with "this."
+    int column = 0;           ///< where the name is written (0: not known), for the error of a name nothing declared
+    bool emitTarget = false;  ///< the event of `emit Name(..)` (a function's name there gets emit's own error)
     explicit VarExpr(std::string s) : n(std::move(s)) {
         dotted = n.find('.') != std::string::npos;
         thisPrefix = n.rfind("this.", 0) == 0;

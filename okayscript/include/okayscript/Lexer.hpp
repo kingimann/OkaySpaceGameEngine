@@ -88,6 +88,9 @@ private:
     std::string Word();            ///< letters, digits and '_' from here
     bool SkipBlockComment();       ///< at "/*": past the "*/"; false when the file ends first
     bool SimpleEscape(char e, std::string& out) const;   ///< \n \t \" \\ (and \r \' in C#): appended, true
+    /// A script file's escape after its backslash (at line, col): \n \t \r \0 \\ \" \' and \u{hex}, as the native
+    /// compiler reads them; any other is an error (native OS1001). `interp`: a { or } from \u{..} is doubled.
+    void ScriptEscape(std::string& out, int line, int col, bool interp);
 
     // The engine dialect (LexOptions::engine)
     std::vector<Token> ScanEngine();

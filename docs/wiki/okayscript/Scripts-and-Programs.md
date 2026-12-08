@@ -85,7 +85,7 @@ In a script, `a` and `b` are numbers (floats), so `7 / 2` is `3.5`. Other differ
 | `x / 0` | a panic: `division by zero`, exit code 70 | `0`, no error |
 | an `int` past 2,147,483,647 | a panic (`integer overflow`); with `--release` it wraps | keeps counting (a float) |
 | a top-level variable | a local variable of the program; functions cannot see it (OS2112) | a global; every function sees it |
-| a name nobody set | refused while compiling | reads as `0` |
+| a name nobody declared | refused while compiling (OS2001) | `okayscript script`: an error with its line and column; in the engine it still reads as `0` (null) |
 | `a[99]` outside a list | a panic: index out of range | reads as `0` |
 | `"HP " + 3` | refused: `+` does not join text; write `$"HP {3}"` | `"HP 3"` |
 
@@ -102,7 +102,7 @@ explains it.
 | Top-level statements, no `main` needed | yes | yes | [Language Reference](Language-Reference#program-files) |
 | `function Name(params) -> type` | yes | yes | a script may leave parameters untyped: `function F(a)` |
 | Default parameter values | yes | yes | [Functions and Control Flow](Functions-and-Control-Flow) |
-| Named arguments `F(1, b: 5)` | no | yes | |
+| Named arguments `F(1, b: 5)` | yes | yes | |
 | `if`, `while`, `for`, `do`-`while`, `switch`, `break`, `continue` | yes | yes | |
 | `foreach` | yes | yes | |
 | `for i in a..b` | yes | no (`for i in range(a, b)`) | |
@@ -111,16 +111,19 @@ explains it.
 | `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
 | `??`, `?.` | yes (on `T?`) | yes (on `null`) | |
 | `match`, enums with data | yes | no | [Functions and Control Flow](Functions-and-Control-Flow) |
+| Escapes `\n \t \r \0 \\ \" \'` and `\u{263A}` in text | yes | yes (since 2026-12-08; before, `\r`, `\0`, `\'` and `\u{..}` lost their backslash) | any other escape (`\q`) is an error on both sides (OS1001) |
 | `$"..{x}.."` interpolation | yes | yes | the format marks differ: `{v:x16}` in programs, `{hp:.1f}` in scripts |
 | Typed variables `int`, `long`, `string` ... | yes, required | yes, optional | [Data Types and Variables](Data-Types-and-Variables) |
 | `var`, `let`, `const` | `var` (type worked out), `const` | `var`, `let`, `const` | `let` is not a word in programs (OS2001) |
 | `struct` (values) | yes | read as a class | [Structures and Objects](Structures-and-Objects) |
 | `class`, `constructor`, `destructor` | yes (`P(3)`) | yes (`new P(3)`) | |
-| `public` / `private` on members | not enforced on members | enforced while running | |
-| Properties `get` / `set` | no | yes | |
+| `public` / `private` on members | enforced while compiling (OS2190) | enforced while running | |
+| Properties `get` / `set` | yes | yes | [Structures and Objects](Structures-and-Objects#properties-get-and-set) |
 | `interface`, generics `<T>`, `extend` | yes | no | |
+| `ref` parameters, `F(ref x)` | yes | refused (an error since 2026-12-08; before, the word was ignored and the caller's variable never changed) | in a script, return the new value: `n = F(n)` |
+| A function's name as a value, `var f = Add` | yes | refused (an error since 2026-12-08; before, it read as `0`) | in a script, wrap the call in a lambda: `(a, b) => Add(a, b)` |
 | Lambdas and closures | yes | yes | a script's closures see later changes; a program's copy or borrow, checked |
-| Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value | |
+| Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value | the `try F(..)` expression is refused in a script (before 2026-12-08 `return try F(..)` returned `0` without calling F) |
 | `defer` | yes | no | [Memory Management](Memory-Management) |
 | `yield` generators | no | yes | |
 | `async function`, `await` | yes (worker threads) | yes (one thread, its own scheduler) | [Multithreading and Async](Multithreading-and-Async#async-and-await) |
@@ -134,7 +137,7 @@ explains it.
 | C functions (`extern "C"`, `export "C"`) | yes | no | [Native Library Interoperability](Native-Library-Interoperability) |
 | `unsafe`, pointers | yes | no (the word is ignored, with a note) | |
 | `when` blocks per OS or build | yes | no | |
-| `import` | `import okay.math`, other module files | `import "file.okay" as name`; not in the engine | |
+| `import` | `import okay.math`, other module files | `import "file.okay" as name`; not in the engine | a script accepts `import okay.async` (nothing to load: async is built in) and refuses any other `import name` |
 | Engine calls (`Okay.Transform`, `on_update` ...) | no | yes, in the engine | `docs/scripting/okay_api.md` |
 | Hot reload while the game runs | no | yes | |
 | Debugger | gdb can follow the stack | breakpoints and stepping in the editor and `--debug` | |
@@ -356,6 +359,13 @@ makes them one, in five steps:
    `docs/scripting/vm_builtin_coverage.md`).
 
 Until step 4, keep the two ways apart: write the command, and do not expect a script's numbers to act like `int`.
+
+Along the way, the two sides are held to one meaning where they already share one. Since 2026-12-08 a set of programs
+(`okayscript/native/tests/both/`, run by `okayscript/native/build.sh --test`) goes through `okayscript run` and
+`okayscript script`: 75 must print exactly the same, 16 must be refused by both at the same line, and 4 that only the
+compiled side has must be refused by the script VM with a line and column instead of being misread. The same day the
+script VM stopped five silent wrong answers: a name nothing declared, an unknown escape, an ignored `ref`, a
+function's name read as `0`, and `import name` read as a variable are now errors.
 
 ## Sources
 

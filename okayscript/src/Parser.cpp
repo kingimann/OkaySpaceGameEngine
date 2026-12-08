@@ -459,6 +459,8 @@ private:
         while (m_toks[i].type == Tok::LBracket) {
             std::size_t j = i + 1;
             while (m_toks[j].type == Tok::Comma) ++j;
+            // `int[3] cells`: a fixed-size array type, as natively (the script's list does not keep the size)
+            if (j == i + 1 && m_toks[j].type == Tok::Number && m_toks[j + 1].type == Tok::RBracket) ++j;
             if (m_toks[j].type != Tok::RBracket) break;
             i = j + 1;
         }
@@ -531,6 +533,17 @@ private:
 
     // Shared by `function f(...)`, local functions and `function (..) { }` values: parse the parameter list
     // (params may be bare `a` or typed `int a`), the result type after `->` when `result` allows one, and the body.
+    // `ref int n`: a script function gets a copy of a number or text, so a change could not reach the caller; the
+    // VM refuses it rather than ignore the word (`ref this` stays: a script's objects are shared already). The native
+    // compiler has `ref` parameters (the caller writes `F(ref x)`).
+    void RefuseRefParameter() const {
+        if (!Check(Tok::Ident) || Peek().text != "ref") return;
+        const Token& n = m_toks[m_pos + 1];
+        if (n.type != Tok::Ident || n.text == "this") return;   // `ref` alone is a parameter's name; `ref this` is fine
+        throw ScriptError("`ref` parameters are not in script files yet: a script function gets a copy, so the change "
+                          "would not reach the caller; return the new value instead (`n = F(n)`), or compile the "
+                          "program with `okayscript run`", Peek().line, Peek().column);
+    }
     FunctionDecl ParseParamsAndBody(bool result = false) {
         FunctionDecl decl;
         Expect(Tok::LParen, "'('");
@@ -538,6 +551,7 @@ private:
             do {
                 // `dt`, `float dt`, `List<int> xs`, `ref int n` — the last identifier is the name.
                 const unsigned char pk = (unsigned char)(DeclKindAhead() & 0x0F);
+                RefuseRefParameter();
                 std::string p = ConsumeIdentRun("parameter");
                 ExprPtr def;
                 if (Match(Tok::Assign)) def = ParseExpression();   // `void Heal(int hp, int bonus = 2)`
@@ -608,7 +622,9 @@ private:
         if (auto* c = dynamic_cast<CallExpr*>(e.get())) {
             for (const std::string& n : c->argNames)
                 if (!n.empty()) throw ScriptError("`emit` passes its arguments in order, without names", line, col);
-            out->args.push_back(std::make_unique<VarExpr>(c->name));
+            auto target = std::make_unique<VarExpr>(c->name);
+            target->emitTarget = true;
+            out->args.push_back(std::move(target));
             for (auto& a : c->args) out->args.push_back(std::move(a));
         } else if (auto* m = dynamic_cast<MethodCallExpr*>(e.get())) {
             out->args.push_back(std::make_unique<MemberExpr>(std::move(m->obj), m->name, m->safe));
@@ -1067,6 +1083,20 @@ private:
                 st->finallyB = ParseBlock();
             }
             return st;
+        }
+        // `import okay.async`: the native compiler's async library, which the VM has built in (nothing to load)
+        if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
+            m_toks[m_pos + 1].text == "okay.async" && m_toks[m_pos + 1].line == Peek().line) {
+            m_pos += 2;
+            Match(Tok::Semicolon);
+            return std::make_unique<BlockStmt>();
+        }
+        // `import util` (a module file's import) would read as a variable `util` of a type `import`: refuse it
+        if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
+            m_toks[m_pos + 1].line == Peek().line) {
+            throw ScriptError("`import " + m_toks[m_pos + 1].text + "` names a module, which `okayscript run` compiles; "
+                              "a script file imports another script by its path: `import \"file.okay\" as name`",
+                              Peek().line, Peek().column);
         }
         // import "file.okay" [as name]
         if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::String) {
@@ -1928,6 +1958,7 @@ private:
             return arr;
         }
         if (Check(Tok::Ident)) {
+            const int nameLine = Peek().line, nameCol = Peek().column;
             std::string name = m_toks[m_pos++].text;
             // C#-style `new Vector3(...)`, `new List<int>()`, `new int[] { 1, 2 }`.
             if (name == "new") return ParseNew();
@@ -1968,7 +1999,10 @@ private:
             }
             if (auto it = m_enumValues.find(name); it != m_enumValues.end())
                 return std::make_unique<NumberExpr>(it->second);   // State.Run -> 1
-            return std::make_unique<VarExpr>(name);
+            auto var = std::make_unique<VarExpr>(name);
+            var->line = nameLine;
+            var->column = nameCol;
+            return var;
         }
         throw ScriptError("parse error: unexpected " + GotText(), Peek().line, Peek().column);
     }

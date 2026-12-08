@@ -1,0 +1,7 @@
+function MakeCounter() -> var {
+    long n = 0
+    return () => { n += 1; return n }
+}
+var c = MakeCounter()
+print(c())
+print(c())

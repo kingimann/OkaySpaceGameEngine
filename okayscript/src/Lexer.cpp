@@ -4,6 +4,7 @@
 // engine/src/Script/Lexer.cpp, also written for this project) moved in here; the cursor, comments, names, escapes,
 // verbatim strings and operators are shared, the rest is in the "engine dialect" part at the end.
 #include "okayscript/Lexer.hpp"
+#include "okayscript/detail/Text.hpp"
 #include <cctype>
 #include <stdexcept>
 #include <string>
@@ -95,6 +96,41 @@ bool Lexer::SimpleEscape(char e, std::string& out) const {
     }
 }
 
+void Lexer::ScriptEscape(std::string& out, int line, int col, bool interp) {
+    const char e = Advance();
+    switch (e) {
+        case 'n': out += '\n'; return;
+        case 't': out += '\t'; return;
+        case 'r': out += '\r'; return;
+        case '0': out += '\0'; return;
+        case '\\': out += '\\'; return;
+        case '"': out += '"'; return;
+        case '\'': out += '\''; return;
+        case 'u': break;
+        default:
+            if (interp && (e == '{' || e == '}'))
+                throw ScriptError("write `{{` or `}}` for a brace in an interpolated string, not a backslash", line, col);
+            throw ScriptError(std::string("unknown escape `\\") + e + "` in a string", line, col);
+    }
+    // \u{1F600}: one to six hex digits, a code point that is a character (not a surrogate, at most 10FFFF)
+    if (Peek() != '{') throw ScriptError("`\\u` needs {hex digits}, as in \\u{1F600}", line, col);
+    Advance();
+    std::uint32_t cp = 0;
+    int digits = 0;
+    while (std::isxdigit((unsigned char)Peek()) && digits < 7) {
+        const char h = Advance();
+        cp = cp * 16 + (std::uint32_t)(std::isdigit((unsigned char)h) ? h - '0' : (std::tolower((unsigned char)h) - 'a' + 10));
+        ++digits;
+    }
+    if (Peek() != '}' || digits == 0 || digits > 6)
+        throw ScriptError("`\\u` needs {hex digits}, as in \\u{1F600}", line, col);
+    Advance();
+    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+        throw ScriptError("`\\u{..}` is not a character: a code point is at most 10FFFF and not D800 to DFFF", line, col);
+    if (interp && (cp == '{' || cp == '}')) out += (char)cp;   // doubled: the template's {{ / }}
+    out += detail::Utf8Encode(cp);
+}
+
 bool Lexer::AtEnd() const { return m_pos >= m_src.size(); }
 char Lexer::Peek(int o) const { return (m_pos + o < m_src.size()) ? m_src[m_pos + o] : '\0'; }
 char Lexer::Advance() {
@@ -153,13 +189,9 @@ Token Lexer::String() {
     Advance(); // opening quote
     std::string s;
     while (!AtEnd() && Peek() != '"') {
+        const int el = m_line, ec = m_col;
         char c = Advance();
-        if (c == '\\' && !AtEnd()) {
-            char e = Advance();
-            switch (e) { case 'n': c = '\n'; break; case 't': c = '\t'; break;
-                         case '"': c = '"'; break; case '\\': c = '\\'; break;
-                         default: c = e; }
-        }
+        if (c == '\\' && !AtEnd()) { ScriptEscape(s, el, ec, false); continue; }
         s += c;
     }
     if (AtEnd()) throw ScriptError("unterminated string", sl, sc);
@@ -293,13 +325,9 @@ Token Lexer::InterpString() {
         } else if (Peek() == '}' && hole > 0) {
             --hole;
         }
+        const int el = m_line, ec = m_col;
         char c = Advance();
-        if (c == '\\' && !AtEnd()) {
-            char e = Advance();
-            switch (e) { case 'n': c = '\n'; break; case 't': c = '\t'; break;
-                         case '"': c = '"'; break; case '\\': c = '\\'; break;
-                         default: c = e; }
-        }
+        if (c == '\\' && !AtEnd() && hole == 0) { ScriptEscape(s, el, ec, true); continue; }
         s += c;
     }
     if (AtEnd()) throw ScriptError("unterminated string", sl, sc);

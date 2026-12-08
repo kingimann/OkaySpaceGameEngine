@@ -111,7 +111,8 @@ private:
     }
 
     /// `line` at the start of a statement: its line (a) and column (b).
-    void EmitLine(const Stmt& st) { c.code[Emit(Op::Line, st.line)].b = st.column; }
+    void EmitLine(const Stmt& st) { c.code[Emit(Op::Line, st.line)].b = st.column; lineNow = st.line; }
+    int lineNow = 0;   ///< the line of the statement being compiled (EmitLine)
     std::size_t Emit(Op op, int a = 0, int k = -1, Tok tok = Tok::End) {
         Instr in;
         in.op = op; in.a = a; in.k = k; in.tok = tok;
@@ -237,7 +238,10 @@ private:
                 auto& e = static_cast<const VarExpr&>(ex);
                 if (e.dotted || e.thisPrefix) { Emit(Op::LoadQualified, 0, Str(e.n)); Push(); return; }
                 const int slot = SlotOf(e.n);
-                c.code[Emit(slot >= 0 ? Op::LoadSlot : Op::Load, slot, Str(e.n))].b = NewCache();
+                Instr& load = c.code[Emit(slot >= 0 ? Op::LoadSlot : Op::Load, slot, Str(e.n))];
+                load.b = NewCache();
+                if (e.line == lineNow) load.d = e.column;   // where the name is, for the error when nothing declared it
+                if (e.emitTarget) load.c = 1;               // emit's event: a function's name gets emit's error
                 Push();
                 return;
             }

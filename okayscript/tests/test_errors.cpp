@@ -119,5 +119,68 @@ int main() {
     TEST("the old words are still fine as names and in text");
     CHECK_EQ(Run("var str = \"i32 u8\"\nvar byte = 2\nprint(str, byte, to_str(3))"), std::string("i32 u8 2 3\n"));
 
+    TEST("with Limits::unknownNamesAreErrors (the okayscript command line), a name nothing declared is an error");
+    {
+        Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().unknownNamesAreErrors = true;
+        CHECK_EQ(Run("print(1)\nprint(nope)", &in),
+                 std::string("1\nERROR runtime 2: unknown name `nope`: nothing called that is declared here (declare it first, such as `var nope = 0`)"));
+        CHECK_EQ(Run("var a = 2\nvar b\nprint(a, b, null)", &in), std::string("2 0 0\n"));   // declared (even unset), and null
+        CHECK_EQ(Run("count = 3\nprint(count)", &in), std::string("3\n"));   // assigning makes a global, as before
+        CHECK_EQ(Run("class P {\n  public int x = 1\n  public function Get(this) -> int {\n    return x + y\n  }\n}\nprint(new P().Get())", &in),
+                 std::string("ERROR runtime 4: unknown name `y`: nothing called that is declared here (declare it first, such as `var y = 0`)"));
+        CHECK_EQ(Run("class P {\n  public int x = 4\n  public function Get(this) -> int {\n    return x\n  }\n}\nprint(new P().Get())", &in),
+                 std::string("4\n"));   // a field read in a method is declared
+        CHECK_EQ(Run("function Add(a, b) {\n  return a + b\n}\nvar f = Add", &in),
+                 std::string("ERROR runtime 4: `Add` is a function: a script can't use a function as a value yet; call it (`Add(..)`) or wrap the call in a lambda, such as `(x) => Add(x)`"));
+        // `return try Div(a, 0)` once returned 0 and never called Div (S-100)
+        CHECK_EQ(Run("function Div(a, b) {\n  print(\"called\")\n  return a / b\n}\nfunction F(a) {\n  return try Div(a, 0)\n}\nprint(F(4))", &in),
+                 std::string("ERROR runtime 6: `try` before a call (`try F(..)`) is not in script files yet: catch the error with `try { .. } catch (e) { .. }`"));
+        CHECK_EQ(Run("int[3] a = [1, 2, 3]\na[0] = 9\nprint(a[0], a[2])", &in), std::string("9 3\n"));   // a fixed-size array type
+        CHECK_EQ(Run("import okay.async\nasync function W(x) {\n  return x * 2\n}\nprint(W(4).Wait())", &in),
+                 std::string("8\n"));   // the native async library: the VM has it built in
+        CHECK_EQ(Run("class Box {\n  public int v = 1\n}\nvar b = Box", &in),
+                 std::string("ERROR runtime 4: `Box` is a type, not a value: a script makes one with `new Box(..)`"));
+        CHECK_EQ(Run("try {\n  print(missing)\n} catch (e) {\n  print(\"caught\")\n}", &in), std::string("caught\n"));
+        int line = 0, column = 0;
+        try { in.Run("var a = 1\nprint(a +  zz)"); } catch (const okayscript::ScriptError& e) { line = e.line; column = e.column; }
+        CHECK_EQ(line, 2);
+        CHECK_EQ(column, 12);   // the name itself, not the statement
+    }
+    TEST("without it (the engine, the library's default) a name nothing set still reads as 0");
+    CHECK_EQ(Run("print(nope)"), std::string("0\n"));
+
+    TEST("an escape the language does not have is an error, as natively (OS1001)");
+    CHECK_EQ(Run("print(\"a\\qb\")"), std::string("ERROR syntax 1: unknown escape `\\q` in a string"));
+    CHECK_EQ(Run("print($\"a\\q{1}\")"), std::string("ERROR syntax 1: unknown escape `\\q` in a string"));
+    CHECK_EQ(Run("print($\"a\\{1}\")"), std::string("ERROR syntax 1: write `{{` or `}}` for a brace in an interpolated string, not a backslash"));
+    CHECK_EQ(Run("print(\"\\u{110000}\")"), std::string("ERROR syntax 1: `\\u{..}` is not a character: a code point is at most 10FFFF and not D800 to DFFF"));
+    CHECK_EQ(Run("print(\"\\u263A\")"), std::string("ERROR syntax 1: `\\u` needs {hex digits}, as in \\u{1F600}"));
+    CHECK_EQ(Run("print(\"t\\tq\\\"b\\\\s\\'e\\u{263A}\\u{41}\")"), std::string("t\tq\"b\\s'e\xE2\x98\xBA" "A\n"));
+    CHECK_EQ(Run("print(len(\"a\\rb\\0c\"))"), std::string("5\n"));
+    CHECK_EQ(Run("print($\"{1}\\u{7B}x\\u{7D}\")"), std::string("1{x}\n"));   // a brace from \u{..} is text, not a hole
+    {
+        Interpreter in;
+        int column = 0;
+        try { in.Run("var s = \"ab\\q\""); } catch (const okayscript::ScriptError& e) { column = e.column; }
+        CHECK_EQ(column, 12);   // the backslash
+    }
+
+    TEST("`ref` parameters are refused, not ignored (a script function gets a copy)");
+    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}"),
+             std::string("ERROR syntax 1: `ref` parameters are not in script files yet: a script function gets a copy, so the change would not reach the caller; return the new value instead (`n = F(n)`), or compile the program with `okayscript run`"));
+    CHECK_EQ(Run("function F(int a, ref string s) {\n}"),
+             std::string("ERROR syntax 1: `ref` parameters are not in script files yet: a script function gets a copy, so the change would not reach the caller; return the new value instead (`n = F(n)`), or compile the program with `okayscript run`"));
+    CHECK_EQ(Run("function F(ref) {\n  return ref + 1\n}\nprint(F(1))"), std::string("2\n"));   // `ref` alone is a name
+    CHECK_EQ(Run("class C {\n  public int n = 1\n  public function Up(ref this) {\n    n += 1\n  }\n}\nvar c = new C()\nc.Up()\nprint(c.n)"),
+             std::string("2\n"));   // `ref this`: a script's objects are shared already
+
+    TEST("`import name` (a module file's import) is refused, not read as a variable");
+    CHECK_EQ(Run("import util\nprint(util)"),
+             std::string("ERROR syntax 1: `import util` names a module, which `okayscript run` compiles; a script file imports another script by its path: `import \"file.okay\" as name`"));
+    CHECK_EQ(Run("import okay.math\nprint(1)"),
+             std::string("ERROR syntax 1: `import okay.math` names a module, which `okayscript run` compiles; a script file imports another script by its path: `import \"file.okay\" as name`"));
+
     TEST_RESULT();
 }

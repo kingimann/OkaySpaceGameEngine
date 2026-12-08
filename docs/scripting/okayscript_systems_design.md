@@ -7972,3 +7972,110 @@ the renderer and stay C++. A real Windows and a real ARM64 run.
 navigation and tabindex, textbook 2D affine maps, the platforms' documented keyboard behaviour (Android's adjustPan),
 SDL's documented drawing rules and Bresenham (1965). No other engine's or UI library's code was read. Our own code.
 Possible IP conflicts: none found.
+
+## 100. Visual Scripting port, step 1: values, literals, declared types, pin types, signatures, the .okayvs text (2026-12-08)
+
+The first step of the Visual Scripting row (`docs/status/okayscript_migration.md`), which was "blocked" on dynamic
+values. The survey of the 18,727 lines found that most of the folder is not logic that can move on its own yet:
+
+- **Scene and runtime glue (stays C++ for now).** `NodeGraph.cpp` (the node factory, Pull and Run, suspension, the
+  debugger hooks), the ~500 node classes in the `Nodes*.hpp` headers (each reads or changes GameObjects, components,
+  physics, audio, input, the story system), `VsApi.cpp`, `VsBuiltins.cpp`, `VsCustomNodes.cpp` (custom nodes run
+  OkayScript snippets through the VM), `VsVariables.cpp` (scene and global variable tables keyed by `Scene*`),
+  `VsDebug.cpp`, `ActionGraph.cpp` (reads the ActionList component). They wait for the scene's C boundary (note 92)
+  and a decision on how a graph's nodes would be dispatched from compiled code.
+- **Data shared by the editor, runtime and checker (stays in one home, C++).** The node table of `VsTypes.cpp` (about
+  600 rows plus `library_rows.inc` and `gplib_rows.inc`), with the quick blocks, API entries, built-ins and custom
+  nodes added at run time. A second copy would break rule 19c.
+- **Pure logic (ported).** The value on a wire and every conversion, the literal text of declared values, declared
+  types, the pin-type rules, function signatures and the `.okayvs` quoting and references. These are what the
+  graph's text, the Inspector, the checker and every node lean on, so they are the base the later steps build on.
+
+Four modules in `okayscript/engine/visualscript/`, with three C interfaces (`value_c.okay`, `pin_types_c.okay`,
+`okayvs_text_c.okay`):
+
+- **`value.okay`**: `VsValue.hpp` as data: the eight kinds, `AsFloat`, `AsBool`, `AsVec3`, `AsColor`, `AsString` with
+  `FormatNumber` (`%f` through okay.text's `AppendFixed`, then the zeros trimmed) and `HexColor` (lround), `VsParseFinite`
+  (C's `strtof` on the whole text: decimal through `ParseF32Status`, hexadecimal rounded once here from the exact
+  value with a sticky bit, because `ReadF64Prefix` then a cast would round twice), `VsKindName`, and the binary form a
+  value crosses the C boundary in. Two design differences, neither visible in what these functions return: a list or
+  map is a tree the value owns (the C++ shares them through `shared_ptr`; nothing ported here shares one, and
+  `VsSameValue`'s identity test stays with the runtime), and an object reference carries the name and the alive flag the
+  host found, because the port cannot look the scene up (`VsObjectName`, `VsObjectAlive`, `VsComponentName`,
+  `VsComponentAlive` are the host's answers, as the frame-transform port takes the scene's facts as input, note 99).
+  Maps keep their entries sorted by the key's bytes, as `std::map<std::string>` does.
+- **`decl.okay`**: all of `VsDecl.cpp` (scope names, `ParseVarType` and `VarTypeText`, the literal writer and reader
+  with the 16-level, 100,000-item and 1 MB limits and the same "(at character N)" messages, `VsDescribe`,
+  `VsDefaultFor`, `VsDeepCopy` with its 64-level cut, `VsCoerce` with its in-place conversion and 32-level limit,
+  `VsParseTyped`, `VsCompare`) and `DeclOutType` / `DeclInType` of `VsTypes.cpp`. Numbers in literals are read as
+  `strtod` reads them (`ReadF64Prefix` on the text up to its first NUL byte, as `c_str()` ends there) and cast to float.
+- **`pin_types.okay`**: the pin letters, `PinTypeName`, `PinCompatible`, `ConversionHint`, `PinTypeFromName`,
+  `ConstType`, `FunctionNameOf` and `ParseFunctionSignature` with its error texts and the partial result it leaves.
+  `VsValidIdent` (VsDecl.cpp) and `ValidName` (VsTypes.cpp) are the same rule; the port has one (`ValidName`).
+- **`okayvs_text.okay`**: `TokenizeLine` (two passes: with escapes, then the old escape-free way when a quote never
+  closes), `QuoteText`, `QuoteIfNeeded`, `ParseQuoted`, and `VsRefs.hpp` (`@self`, `@guid:`, `@prefab:` and the other
+  asset prefixes, `VsBareAsset`, `VsClipToken`, `VsExtOf`, `VsExtOk`, `VsUpgradeRefString` without a scene).
+
+**One engine change.** The four quoting functions moved unchanged from `NodeGraph.cpp` to a new
+`engine/src/VisualScript/VsQuote.cpp` (declared in `NodeGraph.hpp` as before), so a test can compile them without the
+node factory: compiling `NodeGraph.cpp` pulls in every node header, and the first try at that was killed for lack of
+memory.
+
+**Tests** (`tests/okayscript_compare/interop/visualscript_values_compare.cpp`, `visualscript_types_compare.cpp`,
+`visualscript_text_compare.cpp`). The engine's `VsDecl.cpp`, `VsTypes.cpp` and `VsQuote.cpp` are compiled into them
+unchanged; `VsTypes.cpp`'s node table and checker are dropped by one section per function and `--gc-sections` (GNU
+linker on ELF, so these are not in the windows-x64 run; the windows-x64 code runs through the stand-ins). The scene
+lookups are fixed stand-ins in the test (some names empty, some objects dead, component handles). Values cross in the
+port's binary form, so every float keeps its bits, NaN payloads included. Results, 0 differences each:
+
+- values: 40,000 random values (every kind; NaN with payloads, infinities, -0, subnormals, any bits; texts of the
+  characters the readers treat specially; objects alive, gone and component handles; 853 large or nested past the
+  16-level literal and 64-level copy limits), each through all four conversions, the literal at a random depth,
+  `VsDescribe` with a random item limit and `VsDeepCopy` at a random depth; 60,006 literal texts (27,654 read; written
+  from random values, damaged, numbers in every strtod form, colours of 4 to 10 digits, nesting 14 to 18, and the
+  limits: 100,001 items, a text past 1 MB); 200,000 numbers written; 100,000 texts read as finite numbers (decimal,
+  `%a` hexadecimal, hexadecimal with up to 26 digits near the float's ends, damaged); 60,000 compares; 40,400
+  `VsCoerce` calls against random struct tables (15,163 fit; 400 of them a struct whose field is itself, 20 to 45
+  levels deep); 40,000 typed literals; 20,000 defaults.
+- types: every pair of 12 letters (the nine types and three that are none) through `PinCompatible` and
+  `ConversionHint`; 40,000 type names, identifiers, scope names and Const texts (with NUL bytes); 60,000 function
+  signatures (10,226 valid; random and damaged); 40,000 type texts against struct tables (17,012 known); 40,000
+  declared-type lookups.
+- text: 60,000 random lines (each tokenized, quoted both ways and read back as a quoted field three ways), the 6,114
+  lines of the repository's 72 `.okayvs` files, 40,000 references of every kind.
+
+Run as linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; the linux-arm64 objects
+build (not run: no ARM64 machine here).
+
+**Not bit for bit in one place.** A vector's length (`AsFloat` of a Vector3) with two NaN components is a NaN whose
+payload and sign depend on which operand of `+` the CPU keeps, and the compiler may swap the operands of a commutative
+add; the test takes any NaN as that NaN there (49 of the first 40,000 values hit it). Everything else is the same bytes.
+
+**Planted bugs.** 15 one-line changes in the port (the zero trim, the hexadecimal rounding, the nesting limit, the
+40-byte cut in `VsDescribe`, the Object fit of 0, NaN's place in the order, "no" as false, an end check in
+`VsParseFinite`, a pin rule, the Const quote test, the "array" spelling, the pin check of `DeclInType`, the backslash
+escape, the clip token's dot rule, the tab in `QuoteIfNeeded`): 13 caught. The two missed are equivalent (`strtof` never
+reads past the trimmed end, so `!=` and `<` agree there; a one-byte `"` is Text either way).
+
+**Speed** (`--release` objects, each call through the C boundary against the C++ compiled into the test, best of 5, on a
+shared machine, two runs): reading a literal and writing the value's binary form 2.8-2.9x the C++ time; a value's four
+conversions, its literal, its description and its deep copy 3.5-3.6x (at the default level, not `--release`: 3.6x and 7.0x). The port copies more than the C++ (each value is one wide struct
+with every kind's fields; deep copies clone texts that the C++ shares), and the C interface copies its input. A proof
+of the same results, not a replacement yet: nothing in the engine calls it.
+
+**Language findings.** No compiler bug was hit; nothing blocked the port. (1) `string_view` cannot be an `export "C"`
+parameter (note 21.7), so each C entry copies its bytes into a `string` (`value.okay`'s `FromBytes`). (2) There is
+no `strtof` prefix reader in okay.text, only the double one; the port composes one from `ReadF64Prefix`,
+`ParseF32Status` and its own hexadecimal rounding (`StrtofPrefix`), which could move to okay.text when another port needs
+it.
+
+**Not done.** The runtime (`NodeGraph`, the nodes, variables, the debugger), the node table and the checker
+(`ValidateGraphText`, which loads the graph with the runtime's parser), `ActionGraph`, the quick-block expansion of
+`QuickBlocks.hpp`, `VsSameValue`. Then a switch in the engine as the other integrated rows have. A real Windows and a
+real ARM64 run.
+
+**Written from** our own C++ (`engine/src/VisualScript/VsDecl.cpp`, `VsTypes.cpp`, `VsQuote.cpp`,
+`engine/include/okay/VisualScript/VsValue.hpp`, `VsRefs.hpp`, `VsPinType.hpp`), the same steps in the same order, and
+the C standard's descriptions of `strtof`, `strtod` (7.22.1.3), `printf`'s `%f`, `lround` and the "C" locale's
+`isspace`, `isalpha` and `tolower`, with IEEE 754's rounding to nearest, ties to even. No other project's code. Our own
+code. **Possible IP conflicts:** none found.

@@ -257,6 +257,7 @@ add_library(okay_engine
     src/VisualScript/VsBuiltins.cpp
     src/VisualScript/VsVariables.cpp
     src/VisualScript/VsDecl.cpp
+    src/VisualScript/VsQuote.cpp
     src/VisualScript/VsDebug.cpp
     src/VisualScript/ActionGraph.cpp
     src/Components/VisualScriptComponent.cpp

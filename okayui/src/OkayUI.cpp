@@ -2826,7 +2826,8 @@ void PushStyleVar(StyleVar var, Vec2 value) {
         case StyleVar_FramedWidgets: s.a = g_framedWidgets ? 1.0f : 0.0f; g_framedWidgets = std::isfinite(value.x) && value.x != 0.0f; break;
         case StyleVar_FrameBorderSize: s.a = g_theme.borderPx; s.b = g_frameBorder ? 1.0f : 0.0f;
                                      g_theme.borderPx = value.x; g_frameBorder = std::isfinite(value.x) && value.x > 0.0f; break;
-        case StyleVar_LabelColumn:   s.a = g_labelCol; g_labelCol = std::isfinite(value.x) && value.x > 0.0f ? std::min(value.x, 4096.0f) : 0.0f; break;
+        case StyleVar_LabelColumn:   s.a = g_labelCol;   // a negative value: labels above their fields (round 21, LabelColumnAbove)
+                                     g_labelCol = !std::isfinite(value.x) ? 0.0f : value.x > 0.0f ? std::min(value.x, 4096.0f) : (value.x < 0.0f ? -1.0f : 0.0f); break;
         case StyleVar_ButtonTextAlign: s.a = g_btnAlignX; g_btnAlignX = std::isfinite(value.x) ? std::min(1.0f, std::max(0.0f, value.x)) : 0.5f; break;
         case StyleVar_TextRowHeight: s.a = g_textRowH; g_textRowH = !std::isfinite(value.x) ? 0.0f : (value.x > 0.0f ? std::min(value.x, 4096.0f) : (value.x < 0.0f ? -1.0f : 0.0f)); break;
         case StyleVar_PopupPadding:  s.a = g_popupPadX; s.b = g_popupPadY;
@@ -2875,6 +2876,27 @@ static float labelColumnHere() {
     return col < 40.0f || row - col < 40.0f ? 0.0f : col;   // too narrow for a column: the plain layout
 }
 float LabelColumnWidth() { return labelColumnHere(); }
+// Round 21 (editor UI audit item 79): StyleVar_LabelColumn below 0 puts a labelled field's label on a line of its own above the field,
+// and the field takes the whole row: a form too narrow for a column keeps one look instead of falling back to labels after the boxes.
+static bool labelAboveHere() { return g_labelCol < 0.0f && g_lay.active && !g_lay.pendingSameLine && !g_posOverride; }
+bool LabelAboveHere() { return labelAboveHere(); }
+// The gap between a label above and its field: a little under half the row spacing (4 px at 10 px spacing, 6 at 15).
+static float labelAboveGap() { return std::round(std::max(0.0f, g_lay.spacingY) * 0.4f); }
+void LabelAboveText(const char* label) {
+    if (!label || !labelAboveHere()) return;
+    const VisLabel vis(label);
+    if (!vis.b[0]) return;
+    const float x = leftEdge(), y = g_lay.cy, row = std::max(1.0f, fullW()), h = textH();
+    char shown[sizeof vis.b + 4];
+    fitWithDots(vis.b, row, shown, sizeof shown);   // a label longer than the whole row: cut with "...", whole on hover
+    drawText(x, y, shown, g_theme.textScale, g_theme.text);
+    if (std::strcmp(shown, vis.b) != 0) columnLabelTip(vis.b, x, y, row, h);
+    const float w = std::min(row, labelW(shown));
+    if (x + w > g_lay.maxRight) g_lay.maxRight = x + w;
+    groupAdd(x, y, w, h);
+    g_lay.cy = y + h + labelAboveGap();   // the field goes right under its label
+    g_lay.cx = leftEdge();
+}
 void ui_core::fitWithDots(const char* text, float room, char* out, std::size_t cap) {
     if (!out || cap < 4) { if (out && cap) out[0] = 0; return; }
     std::snprintf(out, cap, "%s", text ? text : "");
@@ -2932,10 +2954,18 @@ void ui_core::columnLabelTip(const char* whole, float x, float y, float w, float
     g_disCount = dis;
     if (over) labelTipAsked(whole);
 }
-LabelColumn::LabelColumn(const char* label) {
+LabelColumn::LabelColumn(const char* label, bool checkBox) {
     if (!label) return;
     const VisLabel vis(label);
     if (!vis.b[0]) return;
+    if (labelAboveHere()) {
+        // Round 21: the label on its own line above the field, the field under it across the whole row. A check box keeps its words
+        // after the box (a box alone under a label would sit far from what it switches).
+        if (checkBox) return;
+        LabelAboveText(label);
+        on = true; done = true; col = 0.0f; savedIndent = g_lay.indent; left = leftEdge();
+        return;
+    }
     // A labelled field put with SameLine on a row that a column field started (Cast Shadows, then Receive Shadows) gets a row of its own,
     // its label in the column too: one label column down the panel, no label on the right of a box (round 7).
     if (g_labelCol > 0.0f && g_lay.active && g_lay.pendingSameLine && !g_posOverride && g_lay.colRowFrame == GetFrameCount() &&
@@ -2971,7 +3001,7 @@ LabelColumn::~LabelColumn() { finish(); }
 static bool Checkbox_raw(const char* label, bool* value) {
     if (!g_lay.active || !value) return false;
     const VisLabel vis(label);   // "##" and what follows only name the widget
-    LabelColumn lc(label);       // StyleVar_LabelColumn: the label in the column, the box after it
+    LabelColumn lc(label, true); // StyleVar_LabelColumn: the label in the column, the box after it
     const float sz = boxSize(), h = std::max(rowH(), sz);
     const float w = sz + (!lc.on && (vis.b[0] || !g_framedWidgets) ? 8.0f + labelW(vis.b) : 0.0f);   // no label with StyleVar_FramedWidgets: just the box (Dear ImGui's: no gap after it either)
     float x, y; place(w, h, x, y);

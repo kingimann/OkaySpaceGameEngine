@@ -455,6 +455,9 @@ float FitComboWidth(const char* label, const char* const* items, int count) {
     if (const float col = VisibleTextWidth(label) > 0.0f ? OkayUI::LabelColumnWidth() : 0.0f; col > 0.0f)
         return okaypanels::ComboFieldWidth(widest, st.FramePadding.x, ImGui::GetFontSize() + 2.0f * st.FramePadding.y,
                                            ImGui::GetContentRegionAvail().x, col, 0.0f);
+    if (VisibleTextWidth(label) > 0.0f && OkayUI::LabelAboveHere())   // UI round 21: the label goes above the box, the row is the box's
+        return okaypanels::ComboFieldWidth(widest, st.FramePadding.x, ImGui::GetFontSize() + 2.0f * st.FramePadding.y,
+                                           ImGui::GetContentRegionAvail().x, 0.0f, 0.0f);
     const float labelW = VisibleTextWidth(label);
     const float gap = labelW > 0.0f ? st.ItemInnerSpacing.x : 0.0f;
     const float frame = okaypanels::ComboFieldWidth(widest, st.FramePadding.x, ImGui::GetFontSize() + 2.0f * st.FramePadding.y,
@@ -507,7 +510,9 @@ float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics) {
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,     ImVec2(im.framePadding.x, im.framePadding.y));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(im.innerSpacing.x, im.innerSpacing.y));
     const float col = im.stacked ? 0.0f : im.labelWidth + im.innerSpacing.x;
-    OkayUI::PushStyleVar(OkayUI::StyleVar_LabelColumn, col);
+    // UI round 21 (audit item 79): too narrow for a label column, the labels go above their boxes (OkayUI::LabelColumnAbove), so a
+    // narrow form keeps one look; before, it fell back to labels after the boxes ("Untagged  Tag").
+    OkayUI::PushStyleVar(OkayUI::StyleVar_LabelColumn, im.stacked ? OkayUI::LabelColumnAbove : col);
     return col;
 }
 void PopInspectorForm() { ImGui::PopStyleVar(4); }
@@ -523,6 +528,8 @@ void FormLabel(const char* text) {
         ImGui::TextUnformatted(shown.c_str());
         if (shown != text && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
         ImGui::SameLine(col);
+    } else if (OkayUI::LabelAboveHere()) {
+        OkayUI::LabelAboveText(text);   // UI round 21: a narrow form's label on its own line, the field under it
     } else {
         ImGui::TextUnformatted(text);
         ImGui::SameLine();

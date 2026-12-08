@@ -60,6 +60,15 @@ void FieldLabel(const char* label, const char* tooltip) {
 } // namespace
 
 bool LeadLabel(const char* label, const char* tooltip) {
+    if (label && OkayUI::LabelAboveHere()) {   // UI round 21 (audit item 79): a narrow Inspector puts the label above the field
+        const float rowW = ImGui::GetContentRegionAvail().x;
+        const std::string vis(label, LabelEnd(label));
+        if (!vis.empty()) {
+            OkayUI::LabelAboveText(vis.c_str());
+            ImGui::PushItemWidth(std::max(30.0f, rowW));
+            return true;
+        }
+    }
     const float col = OkayUI::LabelColumnWidth();
     if (col <= 0.0f || !label) return false;
     const ImVec2 start = ImGui::GetCursorScreenPos();

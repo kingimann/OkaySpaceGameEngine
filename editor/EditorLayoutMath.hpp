@@ -370,7 +370,7 @@ struct InspectorMetrics {
     float rowHeight = 0;   // one row, text line + 2 x vertical padding
     float valueWidth = 0;  // width of the value column; the label goes left of it
     float labelWidth = 0;  // the label column
-    bool stacked = false;  // too narrow for a value column and a label side by side
+    bool stacked = false;  // too narrow for a value column and a label side by side: labels go above their boxes (UI round 21)
 };
 
 /// Spacing and the label / value split for the Inspector. `textHeight` is one line of text (font size x scale), `uiScale` the editor's
@@ -391,8 +391,8 @@ inline InspectorMetrics ComputeInspectorMetrics(float uiScale, float textHeight,
     const float minLabel = std::round(100.0f * s), maxLabel = std::round(170.0f * s), minValue = std::round(120.0f * s);
     const float w = std::max(contentWidth, 1.0f);
     if (w < minLabel + minValue + m.innerSpacing.x) {
-        // Too narrow for both side by side: the value takes the whole width and the caller leaves the label out
-        // of the row (it shows in the field's tooltip).
+        // Too narrow for both side by side: the value takes the whole width and its label goes on a line of its own above it
+        // (UI round 21, audit item 79: PushInspectorForm pushes OkayUI's labels-above mode; before, labels went after the boxes).
         m.stacked = true;
         m.valueWidth = w;
         return m;
@@ -451,34 +451,47 @@ inline std::string ShortenMiddle(const std::string& s, float room, Measure measu
 /// to clear the menus and the right side; when that is not enough, step by step, the readout keeps only the mode ("EDIT"; the version
 /// and the frame rate are in the status bar at the bottom too), the three buttons get narrower, and Build shows only its icon. All
 /// x values are from the bar's left edge. `rightFixed` is the right side without the readout's text (the dropdown, the dot, the gaps).
+/// UI round 21 (audit item 80): the preview-language box (a project with languages) comes after Build and is part of the group, so it
+/// never meets the Layout dropdown either; when even Build's icon alone leaves no room, the Layout dropdown shows only its arrow
+/// (`layoutSave` is what that gives back; 0 skips these last steps), and then the readout keeps only its coloured dot.
 struct TopBarIn {
     float barW = 0, menusRight = 0, gap = 8;
     float transportW = 0, transportNarrowW = 0;   // the three buttons: as before, narrower
     float buildW = 0, buildIconW = 0;              // Build with its word, its icon alone
     float rightFixed = 0, statusFullW = 0, statusModeW = 0;
+    float langW = 0;   // UI round 21 (audit item 80): the preview-language box after Build (0: none, a project without languages)
+    float layoutSave = 0;   // UI round 21: what the Layout dropdown gives back when it shows only its arrow (part of rightFixed)
 };
 struct TopBarPlan {
     float transportX = 0;      // where the group starts
     float rightStart = 0;      // where the right side (the Layout dropdown) starts
     bool narrowTransport = false, buildIconOnly = false, statusModeOnly = false;
+    bool layoutCompact = false;   // UI round 21: the Layout dropdown shows only its arrow (its tooltip names the layout)
+    bool statusDotOnly = false;   // UI round 21: the readout shows only its coloured dot (the mode is in the status bar too)
     bool fits = true;          // false: even the smallest plan does not fit (the group then starts right after the menus)
 };
 inline TopBarPlan PlanTopBar(const TopBarIn& in) {
     auto ok = [](float v) { return std::isfinite(v) && v >= 0.0f; };
     TopBarPlan p;
     if (!ok(in.barW) || !ok(in.menusRight) || !ok(in.gap) || !ok(in.transportW) || !ok(in.transportNarrowW) || !ok(in.buildW) ||
-        !ok(in.buildIconW) || !ok(in.rightFixed) || !ok(in.statusFullW) || !ok(in.statusModeW)) {
+        !ok(in.buildIconW) || !ok(in.rightFixed) || !ok(in.statusFullW) || !ok(in.statusModeW) || !ok(in.langW) ||
+        !ok(in.layoutSave) || in.layoutSave > in.rightFixed) {
         p.fits = false;
         return p;
     }
-    for (int level = 0; level <= 3; ++level) {
+    const int last = in.layoutSave > 0.0f ? 5 : 3;
+    for (int level = 0; level <= last; ++level) {
         p.statusModeOnly = level >= 1;
         p.narrowTransport = level >= 2;
         p.buildIconOnly = level >= 3;
+        p.layoutCompact = level >= 4;   // (UI round 21: the last two steps, for a bar with the language box in a small window)
+        p.statusDotOnly = level >= 5;
         const float t = p.narrowTransport ? in.transportNarrowW : in.transportW;
         const float b = p.buildIconOnly ? in.buildIconW : in.buildW;
-        p.rightStart = in.barW - in.rightFixed - (p.statusModeOnly ? in.statusModeW : in.statusFullW);
-        const float lo = in.menusRight + in.gap, hi = p.rightStart - in.gap - (t + in.gap + b);
+        const float statusW = p.statusDotOnly ? 0.0f : p.statusModeOnly ? in.statusModeW : in.statusFullW;
+        p.rightStart = in.barW - (in.rightFixed - (p.layoutCompact ? in.layoutSave : 0.0f)) - statusW;
+        const float lang = in.langW > 0.0f ? in.gap + in.langW : 0.0f;   // the language box follows Build, `gap` after it
+        const float lo = in.menusRight + in.gap, hi = p.rightStart - in.gap - (t + in.gap + b + lang);
         if (lo <= hi) {
             p.transportX = std::min(std::max(in.barW * 0.5f - t * 0.5f, lo), hi);
             p.fits = true;

@@ -7092,8 +7092,12 @@ void DrawMenuAndToolbar(EditorState& ed) {
     std::snprintf(widestStatus, sizeof(widestStatus), "%s   PLAYING   000 FPS", EditorVersionLabel(ed.projectDir()).c_str());
     barIn.statusFullW = std::max(ImGui::CalcTextSize(status).x, ImGui::CalcTextSize(widestStatus).x);
     barIn.statusModeW = ImGui::CalcTextSize("PLAYING").x;
+    barIn.langW = LanguageToolbarWidth();   // UI round 21 (audit item 80): the preview-language box after Build is part of the plan
+    const float layoutCompactW = layoutChev + ImGui::GetStyle().FramePadding.x * 2.0f;   // the dropdown as its arrow alone
+    barIn.layoutSave = std::max(0.0f, layoutW - layoutCompactW);
     const okay::edlayout::TopBarPlan barPlan = okay::edlayout::PlanTopBar(barIn);
     if (barPlan.statusModeOnly) std::snprintf(status, sizeof(status), "%s", barMode);
+    if (barPlan.statusDotOnly) status[0] = '\0';   // (UI round 21: the dot alone; EDIT / PLAYING is in the status bar)
     const float bw = tb * (barPlan.narrowTransport ? 1.2f : 1.7f);   // transport button width (a real hit target)
     const float buildW = barPlan.buildIconOnly ? barIn.buildIconW : buildRow.width;
     ImGui::SameLine(barPlan.transportX);
@@ -7182,7 +7186,8 @@ void DrawMenuAndToolbar(EditorState& ed) {
         const float groupW = 8.0f + tb * 2.0f + std::max(tb * 1.35f, ImGui::CalcTextSize("0.25x").x + 16.0f);
         // the right side as planned above (PlanTopBar, with the widest readout: "PLAYING   000 FPS")
         const float rightEdge = ImGui::GetWindowPos().x + barPlan.rightStart;
-        if (ImGui::GetItemRectMax().x + groupW + 8.0f + buildW <= rightEdge) DrawPlaybackSpeedControls(ed, tb);
+        const float langRoom = barIn.langW > 0.0f ? 8.0f + barIn.langW : 0.0f;   // the language box after Build (UI round 21)
+        if (ImGui::GetItemRectMax().x + groupW + 8.0f + buildW + langRoom <= rightEdge) DrawPlaybackSpeedControls(ed, tb);
     }
     // Build: a quiet outlined button beside the transport.
     ImGui::SameLine(0, 8.0f);
@@ -7216,9 +7221,9 @@ void DrawMenuAndToolbar(EditorState& ed) {
     // would otherwise render as tofu).
     const float statusX = ImGui::GetWindowWidth() - ImGui::CalcTextSize(status).x - dotW - 16;
     {   // Layout dropdown (top-right): presets + saved layouts.
-        const std::string& lbl = layoutLbl;
+        const std::string lbl = barPlan.layoutCompact ? std::string() : layoutLbl;   // (UI round 21: only the arrow when short of room)
         const float chev = layoutChev;
-        const float lw = layoutW;
+        const float lw = barPlan.layoutCompact ? layoutCompactW : layoutW;
         ImGui::SameLine(statusX - lw - 18.0f);
         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
         ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
@@ -7232,7 +7237,10 @@ void DrawMenuAndToolbar(EditorState& ed) {
             ImVec2 v[3] = {ImVec2(c.x - cs, c.y - cs * 0.45f), ImVec2(c.x, c.y + cs * 0.55f), ImVec2(c.x + cs, c.y - cs * 0.45f)};
             ImGui::GetWindowDrawList()->AddPolyline(v, 3, ImGui::GetColorU32(ImGuiCol_Text, 0.8f), 0, std::max(1.0f, cs * 0.45f));
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch the panel layout, or save this one");
+        if (ImGui::IsItemHovered()) {
+            if (barPlan.layoutCompact) ImGui::SetTooltip("Layout: %s\nSwitch the panel layout, or save this one", layoutLbl.c_str());
+            else ImGui::SetTooltip("Switch the panel layout, or save this one");
+        }
         ImGui::SetNextWindowPos(ImVec2(mx.x, mx.y + 2.0f), ImGuiCond_Appearing, ImVec2(1.0f, 0.0f));
         if (ImGui::BeginPopup("##layoutdd")) { DrawLayoutMenuItems(); ImGui::EndPopup(); }
     }
@@ -8394,8 +8402,8 @@ static void AssetDropTarget(const std::filesystem::path& destDir) {
         {
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->AddRectFilled(mn, mx, ImGui::GetColorU32(AccentCol(0.28f)), 4.0f);
-            dl->AddRect(mn, mx, ImGui::GetColorU32(AccentCol(1.0f)), 4.0f, 0, 2.0f);
+            dl->AddRectFilled(mn, mx, ImGui::GetColorU32(AccentCol(0.28f)), UiPx(4));
+            dl->AddRect(mn, mx, ImGui::GetColorU32(AccentCol(1.0f)), UiPx(4), 0, UiPx(2));   // (times the scale, round 21)
         }
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ASSET_PATH",
                                         ImGuiDragDropFlags_AcceptNoDrawDefaultRect))
@@ -8900,7 +8908,10 @@ void DrawProject(EditorState& ed) {
         } else ConsoleLog("Can't find asset: " + g_pingAsset, 1);
         g_pingAsset.clear();
     }
-    // Roomier spacing for the Project panel (it was too compact).
+    // Roomier spacing for the Project panel (it was too compact). UI round 21: kept at these sizes at 150% on purpose: the panel
+    // usually sits in a short dock, and the bigger padding of the other panels pushed its toolbar onto a row of its own there, which
+    // left no room for a row of files (tried and photographed at 150% in a 1920 x 1080 window).
+    const float pjScale = oked::projectlayout::UsableScale(g_uiScaleAll);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,  ImVec2(12, 10));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12, 8));
 
@@ -8993,18 +9004,43 @@ void DrawProject(EditorState& ed) {
     // so its spot is reserved on this row now and it is drawn at the end of the function. Its width comes first: the path row
     // leaves room for it when both fit, else it goes on a row of its own.
     const float tbFh = ImGui::GetFrameHeight();
-    const bool tbNarrow = ImGui::GetContentRegionAvail().x < 860.0f;   // a small dock: shorter search box, no slider (it is in "...")
+    const bool tbNarrow = ImGui::GetContentRegionAvail().x < UiPx(860);   // a small dock: shorter search box, no slider (it is in "...")
     // the type filter is as wide as its longest choice and its arrow ("All types" was cut to "All type:")
     const float tbFilterW = std::ceil(ImGui::CalcTextSize("All types").x + ImGui::CalcTextSize("W").x) + tbFh + ImGui::GetStyle().FramePadding.x * 2.0f;
-    float tbSearchW = tbNarrow ? 130.0f : 170.0f;
+    float tbSearchW = tbNarrow ? UiPx(130) : UiPx(170);   // (UI round 21: times the scale; at 150% the hint did not fit)
     const float tbImportW = ImGui::CalcTextSize("Import").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float tbSliderW = (g_projView == 0 && !oneCol && !tbNarrow) ? 78.0f : 0.0f;   // (search scope and the column layout are in "...")
+    const float tbSliderW = (g_projView == 0 && !oneCol && !tbNarrow) ? UiPx(78) : 0.0f;   // (search scope and the column layout are in "...")
     const float tbFixedW = tbFh * 3.0f + tbImportW + tbFilterW + tbSliderW + ImGui::GetStyle().ItemSpacing.x * (tbSliderW > 0.0f ? 6.0f : 5.0f);
     const float rowLeft = ImGui::GetWindowContentRegionMin().x, rowRight = ImGui::GetWindowContentRegionMax().x;
     {   // a very narrow dock (the Scripting layout's left column): the search box gives up width first, down to 80 pixels
-        if (tbFixedW + tbSearchW > rowRight - rowLeft) tbSearchW = std::max(80.0f, rowRight - rowLeft - tbFixedW);
+        if (tbFixedW + tbSearchW > rowRight - rowLeft) tbSearchW = std::max(UiPx(80), rowRight - rowLeft - tbFixedW);
     }
-    const float tbRightW = tbFixedW + tbSearchW;
+    {   // UI round 21: the search box also gives up width (down to 80 px times the scale) so the toolbar keeps its place beside the
+        // folder buttons [<] [>] [^] [Assets] [v]: at 150% in the default dock the bigger toolbar went to a row of its own and left
+        // the files a strip too short for one row of tiles
+        const ImGuiStyle& tst = ImGui::GetStyle();
+        const float navW = tbFh * 4.0f + 2.0f * 3.0f + tst.ItemSpacing.x + ImGui::CalcTextSize("Assets").x + tst.FramePadding.x * 2.0f;
+        const float beside = rowRight - rowLeft - navW - tst.ItemSpacing.x - tbFixedW;
+        if (beside < tbSearchW && beside >= UiPx(80)) tbSearchW = beside;
+    }
+    // UI round 21: a dock too narrow for the whole toolbar on one row (the Tall layout's middle column at 150%: the type filter was cut
+    // to "A" and the search box ran off the panel) wraps it onto more rows (ProjectLayout.hpp WrapRows); the search box then takes
+    // its whole row. Items: [+] [Import] [type filter] ([size slider]) [view] [...] [search].
+    // When even that takes more than two rows (a dock about 230 px wide at 150%: four rows, no room left for files), Import and the
+    // type filter move into "..." (Import is also on the right-click menu) and the bar keeps [+] [view] [...] and the search box.
+    auto tbPlan = [&](bool compact) {
+        std::vector<float> w = {tbFh};
+        if (!compact) { w.push_back(tbImportW); w.push_back(tbFilterW); }
+        if (tbSliderW > 0.0f) w.push_back(tbSliderW);
+        w.push_back(tbFh); w.push_back(tbFh); w.push_back(tbSearchW);
+        return oked::projectlayout::WrapRows(w, ImGui::GetStyle().ItemSpacing.x, rowRight - rowLeft);
+    };
+    std::vector<int> tbRows = tbPlan(false);
+    const bool tbCompact = oked::projectlayout::RowCount(tbRows) > 2;
+    if (tbCompact) tbRows = tbPlan(true);
+    const int tbRowCount = std::max(1, oked::projectlayout::RowCount(tbRows));
+    const float tbRightW = tbRowCount > 1 ? rowRight - rowLeft : tbFixedW + tbSearchW;
+    const float tbH = tbFh * (float)tbRowCount + ImGui::GetStyle().ItemSpacing.y * (float)(tbRowCount - 1);
     // Back, Forward and Up: arrow buttons (they were "<" and ">" text, and Up was only Backspace or the menu)
     auto goBack = [&] {
         s_navFwd.push_back(dirBuf);
@@ -9101,7 +9137,7 @@ void DrawProject(EditorState& ed) {
         else ImGui::SetCursorPosX(std::max(rowLeft, rowRight - tbRightW));
     }
     const ImVec2 tbPos = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(tbRightW, tbFh));
+    ImGui::Dummy(ImVec2(tbRightW, tbH));
     {   // The view (Assets / Favourites / Recent) is chosen from the list beside "Assets" and remembered per project; the column layout
         // and the search scope are in "..." (one toolbar row instead of two).
         namespace pt = oked::projecttabs;
@@ -9125,8 +9161,19 @@ void DrawProject(EditorState& ed) {
     // Two columns: the tree keeps kMinTreeW.. and leaves the contents side its minimum (ProjectLayout.hpp). One column: no tree pane.
     if (oneCol) g_treeFocused = false;
     if (!oneCol) {
-    g_projTreeW = oked::projectlayout::ClampTreeWidth(ImGui::GetContentRegionAvail().x, g_projTreeW);
+    g_projTreeW = oked::projectlayout::ClampTreeWidth(ImGui::GetContentRegionAvail().x, g_projTreeW, pjScale);   // (limits times the UI scale, round 21)
     ImGui::BeginChild("tree", ImVec2(g_projTreeW, 0), true, ImGuiWindowFlags_NoNavInputs);   // (the arrow keys are ours here: no second focus box)
+    // UI round 21: a side row's words (after the room for its dot or star), cut with "..." so they stop before the count drawn at
+    // the row's right end; in a narrow tree at 150% "All Textures" ran under its "8" ("All8Te"). The "##side" keeps the row's id
+    // the same however much is cut. The count sits on the row's middle (it was on the row's top).
+    auto sideRowLabel = [](const std::string& words, const char* count) {
+        const std::string pre = "     ";
+        const float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(pre.c_str()).x -
+                           (count && *count ? ImGui::CalcTextSize(count).x + UiPx(12) : UiPx(4));
+        return pre + oked::scriptui::ElideToWidth(words, std::max(UiPx(12), room),
+                                                  [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; }) + "##side";
+    };
+    auto sideTextY = [](float y0, float y1) { return std::floor((y0 + y1 - ImGui::GetTextLineHeight()) * 0.5f); };
     // Smart filters: every model / texture / sound / script / ... in the project at
     // once, with counts (a cached whole-project scan, refreshed every few seconds).
     {
@@ -9143,8 +9190,10 @@ void DrawProject(EditorState& ed) {
             int n = sf.id == kSmartRecent ? s_cntRecent : s_cnt[sf.id];
             if (n == 0 && sf.id != kSmartRecent && s_smart != sf.id) continue;   // hide empty categories
             ImGui::PushID(sf.id);
-            std::string lbl = std::string("     ") + smartName(sf.id);
+            char cntTxt[12]; std::snprintf(cntTxt, sizeof(cntTxt), "%d", n);
+            const std::string lbl = sideRowLabel(smartName(sf.id), cntTxt);
             if (ImGui::Selectable(lbl.c_str(), s_smart == sf.id)) { s_smart = s_smart == sf.id ? -1 : sf.id; search[0] = '\0'; }
+            if (lbl.find("...") != std::string::npos && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", smartName(sf.id));
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
             ImDrawList* sdl = ImGui::GetWindowDrawList();
             float r = ImGui::GetFontSize() * 0.22f, cy = (mn.y + mx.y) * 0.5f;
@@ -9153,23 +9202,22 @@ void DrawProject(EditorState& ed) {
                 sdl->AddLine(ImVec2(mn.x + 8.0f, cy), ImVec2(mn.x + 8.0f, cy - r * 1.1f), sf.col, 1.4f);
                 sdl->AddLine(ImVec2(mn.x + 8.0f, cy), ImVec2(mn.x + 8.0f + r * 0.9f, cy), sf.col, 1.4f);
             } else sdl->AddCircleFilled(ImVec2(mn.x + 8.0f, cy), r * 1.2f, sf.col);
-            char cnt[12]; std::snprintf(cnt, sizeof(cnt), "%d", n);
-            sdl->AddText(ImVec2(mx.x - ImGui::CalcTextSize(cnt).x - 4.0f, mn.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), cnt);
+            sdl->AddText(ImVec2(mx.x - ImGui::CalcTextSize(cntTxt).x - 4.0f, sideTextY(mn.y, mx.y)), ImGui::GetColorU32(ImGuiCol_TextDisabled), cntTxt);
             ImGui::PopID();
         }
         {   // Broken References: missing and stale references, with a Fix button for the stale ones.
             const int bad = pb.ReferenceProblemCount();
             ImGui::PushID("brokenrefs");
-            if (ImGui::Selectable("     Broken References", false)) showProblems = true;
+            char cnt[12]; std::snprintf(cnt, sizeof(cnt), "%d", bad);
+            if (ImGui::Selectable(sideRowLabel("Broken References", cnt).c_str(), false)) showProblems = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("References to files that are not there, and references that still use the old path of a file moved outside the editor.\nClick for the list; the stale ones can be fixed.");
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
             DrawBrokenBadge(ImGui::GetWindowDrawList(), ImVec2(mn.x + 8.0f, (mn.y + mx.y) * 0.5f), 5.5f);
-            char cnt[12]; std::snprintf(cnt, sizeof(cnt), "%d", bad);
-            ImGui::GetWindowDrawList()->AddText(ImVec2(mx.x - ImGui::CalcTextSize(cnt).x - 4.0f, mn.y), bad ? IM_COL32(245, 175, 50, 255) : ImGui::GetColorU32(ImGuiCol_TextDisabled), cnt);
+            ImGui::GetWindowDrawList()->AddText(ImVec2(mx.x - ImGui::CalcTextSize(cnt).x - 4.0f, sideTextY(mn.y, mx.y)), bad ? IM_COL32(245, 175, 50, 255) : ImGui::GetColorU32(ImGuiCol_TextDisabled), cnt);
             ImGui::PopID();
         }
         {   // Unused Assets: models/textures/sounds/materials/prefabs/fonts nothing references.
-            if (ImGui::Selectable("     Unused Assets", s_smart == 101)) { s_smart = s_smart == 101 ? -1 : 101; search[0] = '\0'; }
+            if (ImGui::Selectable(sideRowLabel("Unused Assets", "").c_str(), s_smart == 101)) { s_smart = s_smart == 101 ? -1 : 101; search[0] = '\0'; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Assets no scene, prefab, material or script mentions.\nCheck before deleting: code can load files by building names at runtime.");
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
             float cy = (mn.y + mx.y) * 0.5f, r = ImGui::GetFontSize() * 0.26f;
@@ -9188,12 +9236,12 @@ void DrawProject(EditorState& ed) {
                 for (int i = 1; i < kAssetLabelCount; ++i) {
                     if (!lc[i] && s_smart != 200 + i) continue;
                     ImGui::PushID(500 + i);
-                    std::string lbl = std::string("     ") + kAssetLabelNames[i];
+                    char cnt[12]; std::snprintf(cnt, sizeof(cnt), "%d", lc[i]);
+                    const std::string lbl = sideRowLabel(kAssetLabelNames[i], cnt);
                     if (ImGui::Selectable(lbl.c_str(), s_smart == 200 + i)) { s_smart = s_smart == 200 + i ? -1 : 200 + i; search[0] = '\0'; }
                     ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
                     ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(mn.x + 8.0f, (mn.y + mx.y) * 0.5f), ImGui::GetFontSize() * 0.26f, kAssetLabelCols[i]);
-                    char cnt[12]; std::snprintf(cnt, sizeof(cnt), "%d", lc[i]);
-                    ImGui::GetWindowDrawList()->AddText(ImVec2(mx.x - ImGui::CalcTextSize(cnt).x - 4.0f, mn.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), cnt);
+                    ImGui::GetWindowDrawList()->AddText(ImVec2(mx.x - ImGui::CalcTextSize(cnt).x - 4.0f, sideTextY(mn.y, mx.y)), ImGui::GetColorU32(ImGuiCol_TextDisabled), cnt);
                     ImGui::PopID();
                 }
             }
@@ -9211,7 +9259,7 @@ void DrawProject(EditorState& ed) {
                 std::error_code fe;
                 const bool fdir = fs::is_directory(fp, fe);
                 ImGui::PushID((int)i);
-                std::string nm = "     " + fs::path(fp).filename().u8string();
+                const std::string nm = sideRowLabel(fs::path(fp).filename().u8string(), "");   // (cut with "..." in a narrow tree, round 21)
                 if (ImGui::Selectable(nm.c_str(), fdir ? fs::path(dirBuf) == fs::path(fp) : selected == fp)) {
                     if (fdir) { std::strncpy(dirBuf, fp.c_str(), sizeof(dirBuf) - 1); search[0] = '\0'; s_smart = -1; }
                     else g_pingAsset = fp;   // a file: show it in its folder
@@ -9270,13 +9318,13 @@ void DrawProject(EditorState& ed) {
 
     // Splitter: drag to resize the folder pane, double-click to reset.
     ImGui::SameLine(0, 0);
-    ImGui::InvisibleButton("##projsplit", ImVec2(7.0f, -1.0f));
+    ImGui::InvisibleButton("##projsplit", ImVec2(std::round(oked::projectlayout::kSplitterW * pjScale), -1.0f));
     if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     if (ImGui::IsItemActive()) {
-        g_projTreeW = oked::projectlayout::DragTreeWidth(ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x, g_projTreeW, ImGui::GetIO().MouseDelta.x);
+        g_projTreeW = oked::projectlayout::DragTreeWidth(ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x, g_projTreeW, ImGui::GetIO().MouseDelta.x, pjScale);
     }
     if (ImGui::IsItemDeactivated()) SaveProjectViewPrefs();
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { g_projTreeW = oked::projectlayout::kDefaultTreeW; SaveProjectViewPrefs(); }
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { g_projTreeW = oked::projectlayout::kDefaultTreeW * pjScale; SaveProjectViewPrefs(); }
     {   // a subtle handle line so the splitter is discoverable
         ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
         float cx = (mn.x + mx.x) * 0.5f;
@@ -9476,7 +9524,7 @@ void DrawProject(EditorState& ed) {
     // come first: the list keeps its share and the strip scrolls (ProjectLayout.hpp, DetailsStripHeight). It is worked out just
     // before the list (below the list view's column headers).
     const float detailsSep = ImGui::GetStyle().ItemSpacing.y * 2.0f + 1.0f;   // the line above the strip and the spacing around it
-    const float detailsWant = (selected.empty() ? ImGui::GetFrameHeightWithSpacing() + 4.0f : 168.0f) + detailsSep;
+    const float detailsWant = (selected.empty() ? ImGui::GetFrameHeightWithSpacing() + 4.0f : UiPx(168)) + detailsSep;   // (times the scale, round 21)
     // List-view column geometry, shared by the header row and each entry row so they line up. The header is drawn above the scrolling
     // list (it stays in view while the rows scroll under it), so the geometry comes from the width the list will have with its scrollbar.
     // The Type, Size and Date columns sit right after the name column, which is about half the row; each border in the header is dragged to
@@ -9484,10 +9532,11 @@ void DrawProject(EditorState& ed) {
     float& s_listTypeW = g_listTypeW; float& s_listSizeW = g_listSizeW; float& s_listNameFrac = g_listNameFrac; const float s_listDateW = g_listDateW;
     const float listW = std::max(1.0f, ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize);
     // In a narrow panel the three columns shrink together so Date still fits beside a name column of at least 120 pixels.
-    const float colsWant = s_listTypeW + s_listSizeW + s_listDateW, colsRoom = std::max(60.0f, listW - 120.0f);
-    const float colK = colsWant > colsRoom ? colsRoom / colsWant : 1.0f;
+    // UI round 21: the saved widths are at 100% and shown times the UI scale (at 150% "Date" and "Size" were cut by bigger text).
+    const float colsWant = (s_listTypeW + s_listSizeW + s_listDateW) * pjScale, colsRoom = std::max(UiPx(60), listW - UiPx(120));
+    const float colK = (colsWant > colsRoom ? colsRoom / colsWant : 1.0f) * pjScale;
     const float kTypeCol = s_listTypeW * colK, kSizeCol = s_listSizeW * colK, kDateCol = s_listDateW * colK;
-    const float nameW = std::clamp(listW * s_listNameFrac, 120.0f, std::max(120.0f, listW - kTypeCol - kSizeCol - kDateCol));
+    const float nameW = std::clamp(listW * s_listNameFrac, UiPx(120), std::max(UiPx(120), listW - kTypeCol - kSizeCol - kDateCol));
     const float typeOff = nameW;                      // x from a row's left edge
     const float sizeOff = typeOff + kTypeCol;
     const float dateOff = sizeOff + kSizeCol;
@@ -9495,7 +9544,7 @@ void DrawProject(EditorState& ed) {
     // small arrow); drag the line between two headers to resize.
     if (vw == 1) {
         const ImVec2 h0 = ImGui::GetCursorScreenPos();
-        const float hh = ImGui::GetTextLineHeight() + 8.0f;
+        const float hh = ImGui::GetTextLineHeight() + UiPx(8);
         ImDrawList* hdl = ImGui::GetWindowDrawList();
         const okaypb::ctx::Item sortItems = okaypb::ctx::SortMenu(okaypb::ctx::State{});   // the column names are the Sort menu's (one list)
         std::string names[4];
@@ -9535,8 +9584,8 @@ void DrawProject(EditorState& ed) {
                     const float want = (nameW + dx) / listW;
                     if (!(dx > 0.0f && want < s_listNameFrac)) s_listNameFrac = std::clamp(want, 0.2f, 0.85f);
                 }
-                else if (b == 2) s_listTypeW = std::clamp(s_listTypeW + dx, 50.0f, 400.0f);
-                else s_listSizeW = std::clamp(s_listSizeW + dx, 40.0f, 300.0f);
+                else if (b == 2) s_listTypeW = std::clamp(s_listTypeW + dx / pjScale, 50.0f, 400.0f);   // (kept at 100%)
+                else s_listSizeW = std::clamp(s_listSizeW + dx / pjScale, 40.0f, 300.0f);
             }
         }
         ImGui::SetCursorScreenPos(ImVec2(h0.x, h0.y + hh));
@@ -9646,8 +9695,10 @@ void DrawProject(EditorState& ed) {
 
     // In a short panel (the default dock is only a few rows tall) shrink the tiles so
     // at least one full row, names included, fits instead of being cut off mid-tile.
-    const float tileLabelH = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + 10.0f;
-    const float cell = std::clamp(gridAvailH - tileLabelH, std::min(40.0f, s_cell), s_cell);
+    // UI round 21: the tile is the saved size times the UI scale (ProjectLayout.hpp TileSide), so at 150% a name under a tile has the
+    // room it has at 100% ("Au...", "E..." under 64 px tiles before); the slider keeps its 48..128 (100%) range.
+    const float tileLabelH = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + UiPx(10);
+    const float cell = oked::projectlayout::TileSide(s_cell, pjScale, gridAvailH, tileLabelH);
     float availW = ImGui::GetContentRegionAvail().x;
     int cols = (int)(availW / (cell + ImGui::GetStyle().ItemSpacing.x));
     if (cols < 1) cols = 1;
@@ -9993,7 +10044,14 @@ void DrawProject(EditorState& ed) {
             ImVec4 matCol;
             bool isMat = !isDir && k.icon == AssetIcon::Material && GetMaterialSwatch(full, matCol);
             if (thumb) {
-                ImGui::ImageButton("##thumb", (ImTextureID)thumb, ImVec2(cell, cell));  // click handled below
+                // The same box as an icon tile (UI round 21): an image button adds its frame padding around the picture, so a picture's
+                // tile was bigger than its neighbours and its name sat lower than theirs.
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.17f, 0.19f, 1.0f));
+                ImGui::Button("##thumb", ImVec2(cell, cell));  // click handled below
+                ImGui::PopStyleColor();
+                const float in = UiPx(4);   // the button's own colour shows round the picture, so hover still lights the tile
+                ImGui::GetWindowDrawList()->AddImage((ImTextureID)thumb, ImVec2(ImGui::GetItemRectMin().x + in, ImGui::GetItemRectMin().y + in),
+                                                     ImVec2(ImGui::GetItemRectMax().x - in, ImGui::GetItemRectMax().y - in));
             } else {
                 // Neutral cell background; the drawn icon carries the category color.
                 ImVec4 bg = isSel ? ImVec4(cv.x * 0.28f, cv.y * 0.28f, cv.z * 0.28f, 1.0f)
@@ -10017,16 +10075,16 @@ void DrawProject(EditorState& ed) {
             }
             if (g_fav.Has(DbPath(full))) {   // starred: a small star at the top-left of the tile
                 ImVec2 mn = ImGui::GetItemRectMin();
-                DrawStar(ImGui::GetWindowDrawList(), ImVec2(mn.x + 11.0f, mn.y + 11.0f), 7.0f, IM_COL32(255, 204, 64, 240));
+                DrawStar(ImGui::GetWindowDrawList(), ImVec2(mn.x + UiPx(11), mn.y + UiPx(11)), UiPx(7), IM_COL32(255, 204, 64, 240));
             }
             if (e.missingRefs > 0) {   // a reference in this asset points at nothing: warning badge (bottom-left)
                 ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-                DrawBrokenBadge(ImGui::GetWindowDrawList(), ImVec2(mn.x + 11.0f, mx.y - 12.0f), 8.0f);
+                DrawBrokenBadge(ImGui::GetWindowDrawList(), ImVec2(mn.x + UiPx(11), mx.y - UiPx(12)), UiPx(8));
             }
             if (int lb = AssetLabelOf(labelProj, full)) {   // color label dot (top-right)
                 ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-                ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(mx.x - 8.0f, mn.y + 8.0f), 5.0f, kAssetLabelCols[lb]);
-                ImGui::GetWindowDrawList()->AddCircle(ImVec2(mx.x - 8.0f, mn.y + 8.0f), 5.0f, IM_COL32(20, 22, 26, 200), 12, 1.2f);
+                ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(mx.x - UiPx(8), mn.y + UiPx(8)), UiPx(5), kAssetLabelCols[lb]);
+                ImGui::GetWindowDrawList()->AddCircle(ImVec2(mx.x - UiPx(8), mn.y + UiPx(8)), UiPx(5), IM_COL32(20, 22, 26, 200), 12, 1.2f);
             }
             {   // a plain click on one of several selected tiles waits for the release, so you can drag the whole selection
                 const bool inGroup = s_multi.size() > 1 && s_multi.count(full) && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyShift;
@@ -10068,12 +10126,12 @@ void DrawProject(EditorState& ed) {
             }
         } else {
             // ---- List row: icon chip + name, with right-aligned type & size ----
-            float rowH = ImGui::GetTextLineHeight() + 12.0f;   // room for a readable icon or thumbnail (it was 16 px)
+            float rowH = ImGui::GetTextLineHeight() + UiPx(12);   // room for a readable icon or thumbnail (it was 16 px; times the scale, round 21)
             const int rowDepth = (oneCol && shown < (int)s_scanDepth.size()) ? s_scanDepth[shown] : 0;
             if (ImGui::Selectable("##row", isSel, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0, rowH)))
                 pickItem(full);
             if (oneCol && isDir && ImGui::IsItemClicked(ImGuiMouseButton_Left) &&
-                oked::projectlayout::OnDisclosureArrow(rowDepth, ImGui::GetItemRectMin().x + 5.0f, ImGui::GetIO().MousePos.x)) {
+                oked::projectlayout::OnDisclosureArrow(rowDepth, ImGui::GetItemRectMin().x + 5.0f, ImGui::GetIO().MousePos.x, pjScale)) {
                 if (!s_openFolders.erase(e.path)) s_openFolders.insert(e.path);   // the arrow opens / closes the folder in place
                 ++s_openVer;
             }
@@ -10091,10 +10149,10 @@ void DrawProject(EditorState& ed) {
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
             ImDrawList* dl = ImGui::GetWindowDrawList();
             float sq = rowH - 6.0f;
-            const float oneColShift = oneCol ? oked::projectlayout::RowIndent(rowDepth) + oked::projectlayout::kArrowW : 0.0f;
+            const float oneColShift = oneCol ? oked::projectlayout::RowIndent(rowDepth, pjScale) + oked::projectlayout::ArrowSlot(pjScale) : 0.0f;
             if (oneCol && isDir) {   // open / close arrow: points right when closed, down when open
                 const bool isOpen = s_openFolders.count(e.path) != 0;
-                const float ax = mn.x + 5.0f + oked::projectlayout::RowIndent(rowDepth) + oked::projectlayout::kArrowW * 0.5f, ay = (mn.y + mx.y) * 0.5f, ar = rowH * 0.22f;
+                const float ax = mn.x + 5.0f + oked::projectlayout::RowIndent(rowDepth, pjScale) + oked::projectlayout::ArrowSlot(pjScale) * 0.5f, ay = (mn.y + mx.y) * 0.5f, ar = rowH * 0.22f;
                 const ImU32 acol = ImGui::GetColorU32(ImGuiCol_Text);
                 if (isOpen) dl->AddTriangleFilled(ImVec2(ax - ar, ay - ar * 0.6f), ImVec2(ax + ar, ay - ar * 0.6f), ImVec2(ax, ay + ar * 0.8f), acol);
                 else dl->AddTriangleFilled(ImVec2(ax - ar * 0.6f, ay - ar), ImVec2(ax - ar * 0.6f, ay + ar), ImVec2(ax + ar * 0.8f, ay), acol);
@@ -10146,13 +10204,16 @@ void DrawProject(EditorState& ed) {
         ++shown;
     }
     if (shown == 0) {
-        ImGui::TextDisabled("%s", ed.projectDir().empty()
-            ? "No project open. File > New Project makes one."
-            : !pb.Indexed() ? "Reading the project's files..."
-            : s_smart >= 0 ? "Nothing here yet."
-            : (s_filter == 0 && needle.empty() && qColor <= 0)
-                ? "This folder is empty.\nRight-click here (or press +) to make a folder, script or scene, or drag files here from your file manager."
-                : "Nothing matches the search or the type filter. Clear the search box or pick All types.");
+        // UI round 21: the editor's one empty look (the Hierarchy's and the Inspector's: a title and a hint, wrapped to the panel and
+        // centred a third of the way down). The hint was one long line that ran past a narrow panel's edge.
+        const bool plainEmpty = s_filter == 0 && needle.empty() && qColor <= 0;
+        if (ed.projectDir().empty()) oked::EmptyState("No project open", "File > New Project makes one.");
+        else if (!pb.Indexed()) oked::EmptyState("Reading the project's files...");
+        else if (s_smart >= 0) oked::EmptyState("Nothing here yet");
+        else if (plainEmpty)
+            oked::EmptyState("This folder is empty",
+                             "Right-click here (or press +) to make a folder, script or scene, or drag files here from your file manager.");
+        else oked::EmptyState("Nothing matches", "Clear the search box or pick All types in the type filter.");
     }
     // Shift+click: select everything between the active item and the clicked one,
     // in display order.
@@ -10208,7 +10269,7 @@ void DrawProject(EditorState& ed) {
         std::string sext = Lower(sp.extension().string());
         AssetKind sk = KindOf(sext, selDir);
         // Left: a larger preview — the real image for textures, else the type icon.
-        const float pv = 68.0f;
+        const float pv = UiPx(68);   // (times the UI scale, round 21: beside 150% text it was smaller than two lines)
         okay::ui2d::Tex pthumb = selDir ? nullptr : ProjectThumb(selected);
         ImVec4 pmat;
         bool pIsMat = !selDir && sk.icon == AssetIcon::Material && GetMaterialSwatch(selected, pmat);
@@ -10254,9 +10315,8 @@ void DrawProject(EditorState& ed) {
         }
         ImGui::TextDisabled("%s", meta.c_str());
         std::error_code re2; fs::path rel = fs::relative(sp, root, re2);
-        ImGui::TextDisabled("%s", (re2 || rel.empty() || rel.native()[0] == '.')
-                                      ? sp.u8string().c_str()
-                                      : ("Assets/" + rel.generic_u8string()).c_str());
+        // the path, shortened in the middle when it is longer than the strip (UI round 21; the whole path on hover)
+        oked::PathTextDisabled((re2 || rel.empty() || rel.native()[0] == '.') ? sp.u8string() : "Assets/" + rel.generic_u8string());
         // From the asset database: GUID, dependency counts, tags, and a warning when a reference points at nothing.
         if (!selDir) {
             const okaypb::Browser::AssetInfo info = pb.Info(DbPath(selected));
@@ -10594,11 +10654,17 @@ void DrawProject(EditorState& ed) {
         const ImVec2 keepCursor = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos(tbPos);
         bool prefsChanged = false;
+        // the next item on the row the plan gave it (UI round 21: a narrow dock wraps the toolbar; one row is as before)
+        int tbItem = 0;
+        auto tbNext = [&] { ++tbItem; if (tbItem < (int)tbRows.size() && tbRows[(size_t)tbItem] == tbRows[(size_t)tbItem - 1]) ImGui::SameLine(); };
         ImGui::BeginDisabled(!canEdit || s_smart >= 0);
         bool openCreate = IconButton("##pcreate", TbIcon::Plus, "Create an asset in this folder");
-        ImGui::SameLine();
-        if (ImGui::Button("Import")) importHere();
-        bool importHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+        bool importHovered = false;
+        if (!tbCompact) {   // (a compact bar has Import in "...")
+            tbNext();
+            if (ImGui::Button("Import")) importHere();
+            importHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+        }
         ImGui::EndDisabled();
         if (importHovered) ImGui::SetTooltip("Copy textures, fonts, audio, models... into this folder.\nTip: you can also drag files from your file explorer onto the window.");
         if (openCreate) ImGui::OpenPopup("createmenu");
@@ -10612,13 +10678,16 @@ void DrawProject(EditorState& ed) {
             if (!act.empty()) runAction(act, dir.string(), true);
             ImGui::EndPopup();
         }
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(tbFilterW);
-        ImGui::BeginDisabled(s_smart >= 0);
-        prefsChanged |= ImGui::Combo("##filter", &s_filter, "All types\0Scripts\0Images\0Scenes\0Materials\0Prefabs\0Data\0Audio\0Models\0");
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show only one type of asset in this folder");
-        ImGui::SameLine();
+        static const char* const kTypeChoices[] = {"All types", "Scripts", "Images", "Scenes", "Materials", "Prefabs", "Data", "Audio", "Models"};
+        if (!tbCompact) {   // (a compact bar has the type filter in "...")
+            tbNext();
+            ImGui::SetNextItemWidth(std::min(tbFilterW, rowRight - rowLeft));
+            ImGui::BeginDisabled(s_smart >= 0);
+            prefsChanged |= ImGui::Combo("##filter", &s_filter, kTypeChoices, 9);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show only one type of asset in this folder");
+        }
+        tbNext();
         if (s_view == 0 && !oneCol && tbSliderW > 0.0f) {   // how big the tiles are
             ImGui::SetNextItemWidth(tbSliderW);
             ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.26f, 0.28f, 0.33f, 1.0f));   // a visible track
@@ -10626,16 +10695,28 @@ void DrawProject(EditorState& ed) {
             ImGui::PopStyleColor();
             prefsChanged |= ImGui::IsItemDeactivatedAfterEdit();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Thumbnail size");
-            ImGui::SameLine();
+            tbNext();
         }
         if (IconButton("##pview", (s_view == 0 && !oneCol) ? TbIcon::List : TbIcon::Grid, oneCol ? "Grid view (two columns)" : (s_view == 0 ? "List view" : "Grid view"))) {
             if (oneCol) { g_view.projectColumns = 2; oneCol = false; s_view = 0; SaveSettings(); }   // tiles need the two-column layout
             else s_view ^= 1;
             prefsChanged = true;
         }
-        ImGui::SameLine();
+        tbNext();
         if (IconButton("##pmore", TbIcon::More, "View options")) ImGui::OpenPopup("##projopts");
         if (ImGui::BeginPopup("##projopts")) {
+            if (tbCompact) {   // UI round 21: a narrow dock's bar left these out
+                ImGui::BeginDisabled(!canEdit || s_smart >= 0);
+                if (ImGui::MenuItem("Import...")) importHere();
+                ImGui::EndDisabled();
+                ImGui::Separator();
+                ImGui::TextDisabled("Show");
+                ImGui::BeginDisabled(s_smart >= 0);
+                for (int ti = 0; ti < 9; ++ti)
+                    if (ImGui::MenuItem(kTypeChoices[ti], nullptr, s_filter == ti) && s_filter != ti) { s_filter = ti; prefsChanged = true; }
+                ImGui::EndDisabled();
+                ImGui::Separator();
+            }
             ImGui::TextDisabled("Layout");
             {
                 namespace pl = oked::projectlayout;
@@ -10672,9 +10753,12 @@ void DrawProject(EditorState& ed) {
             ImGui::TextDisabled("F2 renames, Del deletes, Ctrl+C/X/V copy, cut, paste");
             ImGui::EndPopup();
         }
-        ImGui::SameLine();
+        tbNext();
         if (s_focusSearch) { ImGui::SetKeyboardFocusHere(); s_focusSearch = false; }
-        SearchField("##search", search, 96, s_smart >= 0 ? "Search all" : (s_searchAll ? "Search project" : "Search folder"), tbSearchW);
+        // on a row of its own (a wrapped toolbar) the search box takes the whole row
+        const bool searchOwnRow = tbRows.size() > 1 && tbRows.back() != tbRows[tbRows.size() - 2];
+        SearchField("##search", search, 96, s_smart >= 0 ? "Search all" : (s_searchAll ? "Search project" : "Search folder"),
+                    searchOwnRow ? rowRight - rowLeft : tbSearchW);
         if (prefsChanged) SaveProjectViewPrefs();
         ImGui::SetCursorScreenPos(keepCursor);
         ImGui::Dummy(ImVec2(0, 0));   // (ImGui requires an item after moving the cursor)
@@ -23851,7 +23935,8 @@ void DrawInspector(EditorState& ed) {
         okay::edlayout::InspectorMetrics im;
         oked::PushInspectorForm(&im);
         g_inspSectionGap = im.sectionGap;
-        if (!im.stacked) {   // the value column's width; Begin() set the 65% default
+        {   // the value column's width (Begin() set the 65% default); a narrow Inspector's labels are above their boxes (UI round 21),
+            // so its boxes take the whole row
             ImGuiWindow* iw = ImGui::GetCurrentWindow();
             iw->DC.ItemWidthDefault = im.valueWidth; iw->DC.ItemWidth = im.valueWidth;
         }

@@ -369,7 +369,7 @@ void columnLabelTip(const char* whole, float x, float y, float w, float h);
 void labelTipAsked(const char* whole);   // OkayUI_Tooltips.cpp
 struct LabelColumn {
     bool on = false;
-    explicit LabelColumn(const char* label);
+    explicit LabelColumn(const char* label, bool checkBox = false);   // checkBox: with labels above (round 21) a check box keeps its words after it
     void placed(float y, float h);
     void finish();   // widen the item's rectangle now (before a popup body begins, which has its own layout); the destructor then does nothing
     ~LabelColumn();

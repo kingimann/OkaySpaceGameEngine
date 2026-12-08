@@ -1331,6 +1331,59 @@ int main() {
         in.barW = std::nanf("");
         CHECK(!PlanTopBar(in).fits);
     }
+    {   // UI round 21, audit item 80: the preview-language box after Build is in the plan, so it never meets the Layout dropdown
+        using namespace okay::edlayout;
+        TopBarIn in;
+        in.barW = 1280.0f; in.menusRight = 425.0f; in.gap = 8.0f; in.transportW = 230.0f; in.transportNarrowW = 162.0f;
+        in.buildW = 107.0f; in.buildIconW = 45.0f; in.rightFixed = 184.0f; in.statusFullW = 210.0f; in.statusModeW = 45.0f;
+        const TopBarPlan none = PlanTopBar(in);
+        in.langW = 0.0f;
+        CHECK(PlanTopBar(in).transportX == none.transportX);   // no languages: exactly round 20's plan
+        in.langW = 120.0f;                                       // "PSEUDO" at 150%
+        in.layoutSave = 80.0f;                                   // "Default" leaves, its arrow stays
+        auto groupEnd = [&](const TopBarPlan& p) {
+            return p.transportX + (p.narrowTransport ? in.transportNarrowW : in.transportW) + in.gap +
+                   (p.buildIconOnly ? in.buildIconW : in.buildW) + in.gap + in.langW;
+        };
+        for (float w : {1920.0f, 1280.0f, 1100.0f, 960.0f}) {   // every width down to 960 px fits
+            in.barW = w;
+            const TopBarPlan p = PlanTopBar(in);
+            CHECK(p.fits);
+            CHECK(groupEnd(p) <= p.rightStart - in.gap + 0.01f);      // the box ends before the right side starts
+            CHECK(p.transportX >= in.menusRight + in.gap - 0.01f);   // and the group clears the menus
+        }
+        in.barW = 1280.0f;   // at 1280 px at 150% the language box needs the readout's room: the bar keeps only the mode
+        CHECK(PlanTopBar(in).statusModeOnly && !PlanTopBar(in).layoutCompact);
+        in.barW = 960.0f;    // at 960 px only the Layout dropdown's arrow is left
+        CHECK(PlanTopBar(in).layoutCompact && PlanTopBar(in).buildIconOnly && !PlanTopBar(in).statusDotOnly);
+        in.barW = 920.0f;    // narrower: the readout keeps only its dot
+        CHECK(PlanTopBar(in).fits && PlanTopBar(in).statusDotOnly);
+        in.statusModeW = 85.0f; in.barW = 960.0f;   // a wider mode word ("PLAYING" in the real font): the dot alone at 960 px
+        CHECK(PlanTopBar(in).fits && PlanTopBar(in).statusDotOnly && groupEnd(PlanTopBar(in)) <= PlanTopBar(in).rightStart - in.gap);
+        in.statusModeW = 45.0f;
+        in.barW = 700.0f;    // no plan fits
+        CHECK(!PlanTopBar(in).fits);
+        in.layoutSave = 0.0f; in.barW = 960.0f;   // without the arrow-only step the 960 px bar does not fit
+        CHECK(!PlanTopBar(in).fits);
+        in.layoutSave = 500.0f;                  // a saving bigger than the right side itself is a bad number
+        CHECK(!PlanTopBar(in).fits);
+        in.layoutSave = 80.0f;
+        in.barW = 1920.0f;   // a wide bar: centred as before
+        CHECK(PlanTopBar(in).transportX == 960.0f - 115.0f && !PlanTopBar(in).statusModeOnly);
+        in.langW = -5.0f;
+        CHECK(!PlanTopBar(in).fits);   // a bad width: no plan
+    }
+    {   // UI round 21, audit item 79: a form too narrow for a label column puts its labels above the boxes (stacked); wide forms keep
+        // the column
+        using namespace okay::edlayout;
+        const InspectorMetrics n15 = ComputeInspectorMetrics(1.5f, 31.5f, 300.0f);   // the Inspector at 150% in a 960 x 720 window
+        CHECK(n15.stacked && n15.valueWidth == 300.0f && n15.labelWidth == 0.0f);
+        const InspectorMetrics n10 = ComputeInspectorMetrics(1.0f, 21.0f, 300.0f);   // the same width at 100%: a column, as before
+        CHECK(!n10.stacked && n10.labelWidth == 108.0f);
+        CHECK(!ComputeInspectorMetrics(1.5f, 31.5f, 343.0f).stacked);                 // 150 + 180 + 12 = 342 px is the least for a column
+        CHECK(ComputeInspectorMetrics(1.5f, 31.5f, 341.0f).stacked);
+        CHECK(ComputeInspectorMetrics(1.0f, 21.0f, 227.0f).stacked && !ComputeInspectorMetrics(1.0f, 21.0f, 229.0f).stacked);
+    }
     {   // UI round 20, audit item 74: a path shortened in the middle to fit (ShortenMiddle)
         using namespace okay::edlayout;
         auto m = [](const std::string& t) { return 7.0f * (float)t.size(); };   // 7 px a byte

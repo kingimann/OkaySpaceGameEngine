@@ -1532,6 +1532,72 @@ void TestLabelColumnTooltip() {
     second = "A label far too long for the column";
 }
 
+// Round 21 (editor UI audit item 79): StyleVar_LabelColumn below 0 (LabelColumnAbove) puts a labelled field's label on its own line
+// above the field, and the field takes the whole row; a check box keeps its words after the box; a field after SameLine and the
+// labels-off layout are unchanged; LabelAboveText puts a host-made row's label above too.
+void TestLabelAbove() {
+    RUN_SUITE("windows: labels above their fields (a form too narrow for a label column)");
+    Reset();
+    Sim sim(640, 480);
+    float health = 1.0f, maxv = 2.0f, cust = 0.0f; bool enabled = false; int kind = 0;
+    float colValue = UI::LabelColumnAbove;
+    UI::Rect rh{}, rk{}, re{}, rm{}, rc{}, rb{};
+    float left = 0.0f, rowW = 0.0f, y0 = 0.0f, yk = 0.0f, ye = 0.0f, yc = 0.0f, textH = 0.0f;
+    bool hereAtStart = false, hereAfterSameLine = true;
+    auto ui = [&] {
+        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
+        UI::PushStyleVar(UI::StyleVar_LabelColumn, colValue);
+        UI::SetNextWindowPos(V(20, 20), UI::Cond_Always); UI::SetNextWindowSize(V(300, 440), UI::Cond_Always);
+        if (UI::Begin("Narrow", nullptr, 0)) {
+            textH = UI::GetTextLineHeight();
+            left = UI::GetCursorScreenPos().x; rowW = UI::GetContentRegionAvail().x; y0 = UI::GetCursorScreenPos().y;
+            hereAtStart = UI::LabelAboveHere();
+            UI::DragFloat("Health", &health);                                  rh = UI::GetItemRect();
+            yk = UI::GetCursorScreenPos().y;
+            static const char* const kinds[] = {"One", "Two"};
+            UI::Combo("Kind", kinds, 2, &kind);                                rk = UI::GetItemRect();
+            ye = UI::GetCursorScreenPos().y;
+            UI::Checkbox("Enabled", &enabled);                                 re = UI::GetItemRect();
+            UI::Button("Reset");                                               rb = UI::GetItemRect();
+            UI::SameLine();
+            hereAfterSameLine = UI::LabelAboveHere();
+            UI::SetNextItemWidth(60.0f);
+            UI::DragFloat("Max", &maxv);                                       rm = UI::GetItemRect();
+            yc = UI::GetCursorScreenPos().y;
+            UI::LabelAboveText("Custom row");
+            UI::SetNextItemWidth(-1.0f);
+            UI::DragFloat("##custom", &cust);                                  rc = UI::GetItemRect();
+        }
+        UI::End();
+        UI::PopStyleVar(2);
+    };
+    sim.Frames(3, ui);
+    CHECK(hereAtStart && !hereAfterSameLine);
+    // the field is under its label's line and spans the row
+    CHECK(rh.y >= y0 + textH - 0.5f && rh.y <= y0 + textH * 2.0f);
+    CHECK(std::fabs(rh.x - left) < 0.5f && std::fabs(rh.w - rowW) < 1.0f);
+    CHECK(rk.y >= yk + textH - 0.5f && std::fabs(rk.x - left) < 0.5f && std::fabs(rk.w - rowW) < 1.0f);
+    // a check box: no line above, its words after the box (the item is wider than the box alone)
+    CHECK(std::fabs(re.y - ye) < 0.5f && std::fabs(re.x - left) < 0.5f && re.w > re.h + 30.0f);
+    // after SameLine: plain, on the button's row beside it (no line above)
+    CHECK(std::fabs(rm.y - rb.y) < 0.5f && rm.x > rb.x + rb.w);
+    // a host-made row: LabelAboveText, then the field under it
+    CHECK(rc.y >= yc + textH - 0.5f && std::fabs(rc.x - left) < 0.5f);
+    // a label line in the drawn picture: something is drawn between the row's top and the field (the label's words)
+    {
+        const Bitmap& b = sim.Draw(0, 0, 0);
+        int lit = 0;
+        const unsigned bg = PixelAt(b, (int)(left + rowW - 4.0f), (int)(y0 + textH * 0.5f));
+        for (int yy = (int)y0; yy < (int)rh.y - 1; ++yy)
+            for (int xx = (int)left; xx < (int)left + 60; ++xx) lit += PixelAt(b, xx, yy) != bg;
+        CHECK(lit > 20);
+    }
+    // the mode off: the fields start at the row's top, as before
+    colValue = 0.0f;
+    sim.Frames(3, ui);
+    CHECK(std::fabs(rh.y - y0) < 0.5f && !hereAtStart);
+}
+
 // Round 7: a labelled field put with SameLine after a field whose label is in the column (the Mesh Renderer's Cast Shadows, then Receive
 // Shadows) gets a row of its own with its label in the column too; a field after SameLine on a row the column did not start keeps the
 // plain layout (its label on the right), and so does one with no visible label.
@@ -2160,6 +2226,7 @@ int main() {
     TestLabelColumn();
     TestLabelColumnSameLine();
     TestLabelColumnTooltip();
+    TestLabelAbove();
     TestFrameBorder();
     TestTallModalScrolls();
     TestNextItemWidthMinusOne();

@@ -2,6 +2,7 @@
 #include "ProjectLayout.hpp"
 #include "EditorLayoutMath.hpp"
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <string>
@@ -214,10 +215,53 @@ static void layout_breadcrumb_fit() {
     CHECK(BreadcrumbFirstShown({}, 100, 20) == 0);
 }
 
+// UI round 21: the panel's sizes at 150% (the folder tree's limits, tiles, the one-column list's arrows) and the wrapped toolbar.
+static void layout_scaled_sizes() {
+    CHECK_NEAR(ClampTreeWidth(800, 200, 1.0f), ClampTreeWidth(800, 200), 0.01);   // 100%: as before
+    CHECK_NEAR(ClampTreeWidth(1200, 100, 1.5f), kMinTreeW * 1.5f, 0.01);          // 210 px at 150%
+    CHECK_NEAR(ClampTreeWidth(4000, 5000, 1.5f), kMaxTreeW * 1.5f, 0.01);
+    CHECK_NEAR(ClampTreeWidth(600, 400, 1.5f), 600 - kMinContentW * 1.5f - 11.0f, 0.01);   // the contents keep 300 px and the 11 px strip
+    CHECK_NEAR(ClampTreeWidth(400, 200, 1.5f), 160.0f, 0.01);                      // too narrow for both: 40%
+    CHECK_NEAR(ClampTreeWidth(800, 200, std::nanf("")), ClampTreeWidth(800, 200), 0.01);   // a bad scale: 100%
+    CHECK(ClampTreeWidth(std::nanf(""), 200, 1.5f) == 0.0f);
+    const Split sp = SplitWidths(Columns::Two, 900, 250, 1.5f);
+    CHECK_NEAR(sp.tree, 250, 0.01); CHECK_NEAR(sp.splitter, 11.0f, 0.01); CHECK_NEAR(sp.content, 639, 0.01);
+    CHECK_NEAR(DragTreeWidth(900, 250, -200, 1.5f), 210, 0.01);
+    CHECK_NEAR(RowIndent(2, 1.5f), 2 * kIndentStep * 1.5f, 0.01);
+    CHECK(RowIndent(2, 1.0f) == RowIndent(2));
+    CHECK(OnDisclosureArrow(1, 0.0f, 27.0f + 23.0f, 1.5f) && !OnDisclosureArrow(1, 0.0f, 27.0f + 25.0f, 1.5f));
+    // tiles: the saved size times the scale; a short panel shrinks them, not under 40 px
+    CHECK_NEAR(TileSide(64, 1.0f, 500, 40), 64, 0.01);
+    CHECK_NEAR(TileSide(64, 1.5f, 500, 40), 96, 0.01);
+    CHECK_NEAR(TileSide(128, 1.0f, 100, 40), 60, 0.01);     // 100 px tall: 60 px tiles fit their names
+    CHECK_NEAR(TileSide(128, 1.0f, 50, 40), 40, 0.01);      // never under 40
+    CHECK_NEAR(TileSide(128, 1.5f, 50, 40), 40, 0.01);      // 40 at 150% too: a short dock keeps a row of tiles with names
+    CHECK_NEAR(TileSide(64, 1.5f, 130, 40), 90, 0.01);      // between: what fits
+    CHECK_NEAR(TileSide(32, 1.0f, 20, 40), 32, 0.01);       // a size under 40 stays itself
+    CHECK_NEAR(TileSide(64, 1.5f, std::nanf(""), 40), 96, 0.01);
+    CHECK_NEAR(TileSide(-3, 1.0f, 500, 40), 64, 0.01);      // a bad saved size: 64
+    // the toolbar wraps into rows that fit
+    const std::vector<float> w = {45, 100, 190, 45, 45, 195};
+    std::vector<int> r = WrapRows(w, 18, 2000);
+    CHECK(RowCount(r) == 1 && r.back() == 0);              // a wide dock: one row
+    r = WrapRows(w, 18, 400);
+    CHECK(RowCount(r) == 2 && r[0] == 0 && r[1] == 0 && r[2] == 0 && r[3] == 1 && r[4] == 1 && r[5] == 1);   // 45+100+190 + gaps = 371
+    r = WrapRows(w, 18, 230);                              // the Tall layout's middle column at 150%
+    CHECK(RowCount(r) == 4);
+    for (std::size_t i = 0; i < w.size(); ++i) {           // every row fits (or is one item wider than the row)
+        float used = 0; int n = 0;
+        for (std::size_t j = 0; j < w.size(); ++j) if (r[j] == r[i]) { used += (n ? 18.0f : 0.0f) + w[j]; ++n; }
+        CHECK(used <= 230.0f || n == 1);
+    }
+    r = WrapRows({500}, 18, 100);
+    CHECK(RowCount(r) == 1);                               // too wide alone: its own row
+    CHECK(WrapRows({}, 18, 100).empty() && RowCount({}) == 0);
+}
+
 int main() {
     layout_columns_value(); layout_divider_clamp(); layout_split_widths(); layout_divider_drag();
     layout_indent_and_arrow(); layout_flatten_closed(); layout_flatten_open_in_place(); layout_flatten_guards();
     layout_keys_up_down(); layout_keys_right_left(); layout_keys_enter(); layout_rows_find_and_parent();
-    layout_saved_with_editor_layout(); layout_details_strip_height(); layout_toolbar_row(); layout_breadcrumb_fit();
+    layout_saved_with_editor_layout(); layout_details_strip_height(); layout_toolbar_row(); layout_breadcrumb_fit(); layout_scaled_sizes();
     TEST_MAIN_RESULT();
 }

@@ -21,6 +21,9 @@ void DrawLocalizationWindow(okay::editor::EditorState& ed);
 
 // The toolbar's preview-language menu (nothing while the project has no languages).
 void DrawLanguageToolbar(okay::editor::EditorState& ed);
+// The width DrawLanguageToolbar's box takes (0 when the project has no languages and it draws nothing); the top bar plans with it
+// (UI round 21, audit item 80).
+float LanguageToolbarWidth();
 
 // Once a frame: keep the scene's localized text in the preview language (the
 // scene isn't ticked outside Play).

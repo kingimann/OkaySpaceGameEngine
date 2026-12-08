@@ -9,6 +9,7 @@
 // settings (okay::edlayout::ViewPrefs::projectColumns in EditorLayoutMath.hpp); an old file without it means two.
 // Written from the panel's own behaviour and the usual rules for tree lists; no outside code. No <mutex> / <thread>.
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <set>
 #include <string>
@@ -32,29 +33,66 @@ inline constexpr float kMinContentW = 200.0f;   ///< the contents side keeps at 
 inline constexpr float kSplitterW = 7.0f;       ///< the grab strip between the two sides
 inline constexpr float kDefaultTreeW = 200.0f;
 
+/// A UI scale that can be used (0.25 or more and a real number), else 1.
+inline float UsableScale(float scale) { return std::isfinite(scale) && scale >= 0.25f && scale <= 8.0f ? scale : 1.0f; }
+
 /// The folder tree's width for a wanted width: kMinTreeW..kMaxTreeW, and the contents side keeps kMinContentW.
 /// A panel too narrow for both minimums gives the tree 40% of it (never negative, never the whole panel).
-inline float ClampTreeWidth(float total, float want) {
-    if (total <= 0.0f) return 0.0f;
-    const float hi = std::min(kMaxTreeW, total - kMinContentW - kSplitterW);
-    if (hi < kMinTreeW) return total * 0.4f;
-    return std::clamp(want, kMinTreeW, hi);
+/// UI round 21: the limits are for 100% and grow with the UI `scale` (at 150% the tree keeps 210 px and the contents 300 px, so the
+/// bigger text still fits); the grab strip too. At 100% nothing changes.
+inline float ClampTreeWidth(float total, float want, float scale = 1.0f) {
+    if (!(total > 0.0f)) return 0.0f;
+    const float k = UsableScale(scale);
+    const float minTree = kMinTreeW * k, maxTree = kMaxTreeW * k;
+    const float hi = std::min(maxTree, total - kMinContentW * k - std::round(kSplitterW * k));
+    if (hi < minTree) return total * 0.4f;
+    return std::clamp(want, minTree, hi);
 }
 
 struct Split { float tree = 0, splitter = 0, content = 0; };
 
 /// How the panel's width is shared. One column: everything is content.
-inline Split SplitWidths(Columns c, float total, float wantTree) {
+inline Split SplitWidths(Columns c, float total, float wantTree, float scale = 1.0f) {
     Split s;
     if (c == Columns::One) { s.content = std::max(0.0f, total); return s; }
-    s.tree = ClampTreeWidth(total, wantTree);
-    s.splitter = total > s.tree ? std::min(kSplitterW, total - s.tree) : 0.0f;
+    s.tree = ClampTreeWidth(total, wantTree, scale);
+    s.splitter = total > s.tree ? std::min(std::round(kSplitterW * UsableScale(scale)), total - s.tree) : 0.0f;
     s.content = std::max(0.0f, total - s.tree - s.splitter);
     return s;
 }
 
 /// The tree width while the divider is dragged by `dx` pixels.
-inline float DragTreeWidth(float total, float current, float dx) { return ClampTreeWidth(total, current + dx); }
+inline float DragTreeWidth(float total, float current, float dx, float scale = 1.0f) { return ClampTreeWidth(total, current + dx, scale); }
+
+// ---- Tiles and the toolbar (UI round 21) -------------------------------------------------------------
+
+/// The side of a grid tile in pixels. `saved` is the size the slider keeps (48..128 px, as at 100%), shown `scale` times bigger so the
+/// name under a tile has the same room for its bigger text at 150%. In a short panel (`gridH` tall, `labelH` for the name line) the
+/// tile shrinks so one whole row with its name fits, but never under 40 px (or the size itself when that is smaller): a short dock
+/// at 150% keeps one row of tiles with their names rather than tiles cut off. At 100% this is the rule the panel had.
+inline float TileSide(float saved, float scale, float gridH, float labelH) {
+    const float k = UsableScale(scale);
+    const float want = (saved > 0.0f && saved < 4096.0f ? saved : 64.0f) * k;
+    const float lo = std::min(40.0f, want);
+    const float room = gridH - labelH;
+    return std::clamp(std::isfinite(room) ? room : want, lo, want);   // (a bad height: the full size)
+}
+
+/// Lay a toolbar's items (their `widths`) into rows `rowW` wide, `gap` apart: each item stays on the row of the one before while it
+/// fits, else starts the next row; an item wider than a row gets a row of its own. Returns each item's row (0, 1, ...).
+inline std::vector<int> WrapRows(const std::vector<float>& widths, float gap, float rowW) {
+    std::vector<int> row(widths.size(), 0);
+    int r = 0; float used = 0.0f; bool any = false;
+    for (std::size_t i = 0; i < widths.size(); ++i) {
+        const float w = std::max(0.0f, widths[i]);
+        if (any && used + gap + w > rowW) { ++r; used = 0.0f; any = false; }
+        used += (any ? gap : 0.0f) + w;
+        any = true;
+        row[i] = r;
+    }
+    return row;
+}
+inline int RowCount(const std::vector<int>& rows) { return rows.empty() ? 0 : rows.back() + 1; }
 
 // ---- Heights and the top row ---------------------------------------------------------------------------
 
@@ -104,12 +142,14 @@ inline int BreadcrumbFirstShown(const std::vector<float>& widths, float avail, f
 inline constexpr float kIndentStep = 18.0f;   ///< how far each folder level moves right
 inline constexpr float kArrowW = 16.0f;       ///< the open / close arrow's slot at the start of a row
 
-inline float RowIndent(int depth) { return depth <= 0 ? 0.0f : depth * kIndentStep; }
+/// UI round 21: `scale` is the UI scale (the steps are for 100%), so the arrows and the indent grow with the text.
+inline float RowIndent(int depth, float scale = 1.0f) { return depth <= 0 ? 0.0f : depth * kIndentStep * UsableScale(scale); }
+inline float ArrowSlot(float scale = 1.0f) { return kArrowW * UsableScale(scale); }
 
 /// Is a click at `mouseX` on the arrow of a row that starts at `rowX0` and sits `depth` levels deep?
-inline bool OnDisclosureArrow(int depth, float rowX0, float mouseX) {
-    const float a = rowX0 + RowIndent(depth);
-    return mouseX >= a && mouseX < a + kArrowW;
+inline bool OnDisclosureArrow(int depth, float rowX0, float mouseX, float scale = 1.0f) {
+    const float a = rowX0 + RowIndent(depth, scale);
+    return mouseX >= a && mouseX < a + ArrowSlot(scale);
 }
 
 /// What a folder holds, as the caller found it (a file or a folder, with an id such as its path).

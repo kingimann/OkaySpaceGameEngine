@@ -76,15 +76,17 @@ float UiDialogWidth(float w100);
 // fields (editor UI round 17, audit item 66): the same row spacing, field padding and label column, all from
 // okay::edlayout::ComputeInspectorMetrics for the room left on this row. Each labelled field that starts a row puts its label in a
 // column on the left (cut with "..." when longer, the whole label in its tooltip) and its box after it, so the boxes line up; a form
-// too narrow for both side by side keeps the plain layout, as a narrow Inspector does. Pushes four style values: always pair it with
+// too narrow for both side by side puts each label on its own line above its box, which takes the whole row (UI round 21; before, it
+// kept the plain layout with labels after the boxes). Pushes four style values: always pair it with
 // PopInspectorForm(). Returns the label column's width (0 when the form is too narrow for one); `metrics`, when given, gets the
 // numbers it used (the Inspector itself calls this and reads its value width and section gap from them). UI round 20: a window whose
 // labels are long gets a wider column (okay::edlayout::GrowLabelColumn: at most half the width), so they show whole where they can.
 float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics = nullptr);
 void PopInspectorForm();
 // A hand-made row's label (a field drawn by a helper that takes no label, such as an asset slot): in a form's label column it is
-// drawn in the column and the field starts where the other boxes start; without a column it is followed by the field on the same line,
-// as before (UI round 18). Call it, then draw the field.
+// drawn in the column and the field starts where the other boxes start; in a narrow form (labels above, UI round 21) it is on its own
+// line and the field goes under it; without either it is followed by the field on the same line, as before (UI round 18). Call it,
+// then draw the field.
 void FormLabel(const char* text);
 
 // A check box in a form (UI round 19): one whose words fit the label column is OkayUI's column check box (words in the column, the box

@@ -1519,7 +1519,8 @@ bool IsKeyReleased(KeyId key);
 /// is cut with "..." and shows whole in a tooltip on hover (round 20); the item's rectangle covers the label too (a tooltip on the label shows). A field after SameLine, one placed
 /// with SetCursorScreenPos and one with no visible label keep the plain layout. The column is at least 40 pixels and at most 60% of
 /// the row, and is left out when the row is too narrow for it. A labelled field put with SameLine on a row a column field started gets a
-/// row of its own with its label in the column too (round 7: Cast Shadows / Receive Shadows).
+/// row of its own with its label in the column too (round 7: Cast Shadows / Receive Shadows). A value below 0 (LabelColumnAbove, round 21)
+/// puts each such label on its own line above its field instead.
 /// FrameBorderSize (Dear ImGui's name; round 7 its own variable, it was BorderSize): the border width as BorderSize does, and while it is
 /// above 0 buttons and fields draw an outline in Col_Border even in a design without outlines on controls (Dear ImGui's frame border).
 enum StyleVar : int {
@@ -1543,6 +1544,16 @@ float LabelColumnWidth();
 float LabelColumnWidestLabel();
 /// Round 20: count a label the host draws in the column itself (a composite row, see LabelColumnWidth) for LabelColumnWidestLabel.
 void LabelColumnNoteLabel(const char* label);
+/// Round 21: push StyleVar_LabelColumn with this value (any value below 0) for labels ABOVE their fields: a labelled field that starts
+/// a line (the same fields the column takes) draws its label on a line of its own, cut with "..." only when longer than the whole row
+/// (then whole on hover), and the field under it across the row. A check box keeps its words after the box. For a form too narrow for
+/// a label column: one look (every label in the same place) instead of labels after the boxes.
+constexpr float LabelColumnAbove = -1.0f;
+/// Round 21: true when the next field that starts a line here gets its label above it (StyleVar_LabelColumn below 0).
+bool LabelAboveHere();
+/// Round 21: a composite row's label (see LabelColumnWidth) in the labels-above mode: draws `label` on its own line and moves the cursor
+/// under it; does nothing when the mode is off or after SameLine.
+void LabelAboveText(const char* label);
 void PopStyleVar(int count = 1);
 bool IsMouseHoveringRect(Vec2 min, Vec2 max);
 /// About the window between Begin and End (zeros / false outside one). IsWindowHovered: the pointer is over it and no window above it

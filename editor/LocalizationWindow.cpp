@@ -943,15 +943,25 @@ bool LocalizationUndo(bool redo) {
 // =====================================================================================
 // The toolbar's preview language
 // =====================================================================================
+namespace {
+std::string LanguageToolbarLabel() {
+    const std::string cur = Localization::Language();
+    std::string label = cur == Localization::kPseudo ? std::string("PSEUDO") : cur;
+    for (char& c : label) c = (char)std::toupper((unsigned char)c);
+    return label;
+}
+}  // namespace
+float LanguageToolbarWidth() {
+    if (Localization::Table().languages.empty()) return 0.0f;
+    return ImGui::CalcTextSize(LanguageToolbarLabel().c_str()).x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f;
+}
 void DrawLanguageToolbar(EditorState& ed) {
     (void)ed;
     if (Localization::Table().languages.empty()) return;
     ImGui::SameLine(0, 8.0f);
     const std::string cur = Localization::Language();
-    std::string label = cur == Localization::kPseudo ? std::string("PSEUDO") : cur;
-    for (char& c : label) c = (char)std::toupper((unsigned char)c);
-    const float w = ImGui::CalcTextSize(label.c_str()).x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f;
-    ImGui::SetNextItemWidth(w);
+    const std::string label = LanguageToolbarLabel();
+    ImGui::SetNextItemWidth(LanguageToolbarWidth());   // the width the top bar planned for (main.cpp, PlanTopBar)
     if (ImGui::BeginCombo("##toollang", label.c_str())) {
         for (const std::string& code : Localization::Languages()) {
             const std::string item = Localization::LanguageName(code) + " (" + code + ")";

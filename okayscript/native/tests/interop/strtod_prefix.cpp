@@ -177,41 +177,23 @@ bool SameDouble(double a, double b) {
     std::memcpy(&y, &b, 8);
     return x == y;
 }
-} // namespace
+// What the C library reads from t: strtod's (or, when `single`, strtof's) value, the bytes it used, and ERANGE.
+struct Reading {
+    double value;   // a float's value is exact as a double
+    uint64_t used;
+    bool range;
+};
 
-int main() {
-    int bad = 0, shown = 0, ranged = 0, nonumber = 0;
-    const int count = 300000;
-    for (int i = 0; i < count; ++i) {
-        const std::string t = Text();
-        errno = 0;
-        char* end = nullptr;
-        const double a = std::strtod(t.c_str(), &end);
-        const bool range = OutOfRange(t, a, errno == ERANGE);
-        const uint64_t used = uint64_t(end - t.c_str());
-        double b = -1.0;
-        int32_t status = -1;
-        const uint64_t usedB = okay_strtod_prefix_read(t.data(), t.size(), &b, &status);
-        if (range) ++ranged;
-        if (used == 0) ++nonumber;
-        if (SameDouble(a, b) && used == usedB && range == (status == 2)) continue;
-        ++bad;
-        if (shown++ < 10)
-            std::printf("  #%d [%s]: C %a used %llu%s, OkayScript %a used %llu status %d\n", i, t.c_str(), a,
-                        (unsigned long long)used, range ? " ERANGE" : "", b, (unsigned long long)usedB, int(status));
-    }
-    std::printf("ReadF64Prefix: %d compared, %d differ (%d out of range, %d with no number)\n", count, bad, ranged, nonumber);
-    const int badDouble = bad;
-
-    single = true;
-    int fbad = 0, franged = 0, fnonumber = 0;
-    shown = 0;
-    for (int i = 0; i < count; ++i) {
-        const std::string t = Text();
-        errno = 0;
-        char* end = nullptr;
+Reading CRead(const std::string& t) {
+    Reading r{};
+    char* end = nullptr;
+    errno = 0;
+    if (!single) {
+        r.value = std::strtod(t.c_str(), &end);
+        r.range = OutOfRange(t, r.value, errno == ERANGE);
+    } else {
         float a = std::strtof(t.c_str(), &end);
-        const bool range = OutOfRangeFloat(t, a, errno == ERANGE);
+        r.range = OutOfRangeFloat(t, a, errno == ERANGE);
         // glibc 2.39's strtof rounds a hexadecimal text whose result is below FLT_MIN as if the bits past the float's
         // last place were not there (0x1.cd4e11p-130 gives 0x1.cd4ep-130; the decimal text of the same value gives
         // 0x1.cd4e2p-130, the nearest). There the reference is strtold's exact value rounded once to a float (a
@@ -220,24 +202,52 @@ int main() {
         if (std::isfinite(a) && std::fabs(a) < FLT_MIN &&
             (t.find('x') != std::string::npos || t.find('X') != std::string::npos))
             a = (float)std::strtold(t.c_str(), nullptr);
-        const uint64_t used = uint64_t(end - t.c_str());
-        float b = -1.0f;
-        int32_t status = -1;
-        const uint64_t usedB = okay_strtod_prefix_read_float(t.data(), t.size(), &b, &status);
-        if (range) ++franged;
-        if (used == 0) ++fnonumber;
-        if (SameDouble(a, b) && used == usedB && range == (status == 2)) continue;
-        ++fbad;
-        if (shown++ < 10)
-            std::printf("  #%d [%s]: C %a used %llu%s, OkayScript %a used %llu status %d\n", i, t.c_str(), double(a),
-                        (unsigned long long)used, range ? " ERANGE" : "", double(b), (unsigned long long)usedB, int(status));
+        r.value = a;
     }
-    std::printf("ReadF32Prefix: %d compared, %d differ (%d out of range, %d with no number)\n", count, fbad, franged,
-                fnonumber);
+    r.used = uint64_t(end - t.c_str());
+    return r;
+}
+
+// What okay.text reads from t: ReadF64Prefix, or ReadF32Prefix when `single`.
+uint64_t OkayRead(const std::string& t, double* out, int32_t* status) {
+    if (!single) return okay_strtod_prefix_read(t.data(), t.size(), out, status);
+    float f = -1.0f;
+    const uint64_t used = okay_strtod_prefix_read_float(t.data(), t.size(), &f, status);
+    *out = f;
+    return used;
+}
+
+// `count` texts read both ways; prints the summary line and returns how many differ.
+int CompareFloats(const char* name, int count) {
+    int bad = 0, shown = 0, ranged = 0, nonumber = 0;
+    for (int i = 0; i < count; ++i) {
+        const std::string t = Text();
+        const Reading c = CRead(t);
+        double b = -1.0;
+        int32_t status = -1;
+        const uint64_t usedB = OkayRead(t, &b, &status);
+        if (c.range) ++ranged;
+        if (c.used == 0) ++nonumber;
+        if (SameDouble(c.value, b) && c.used == usedB && c.range == (status == 2)) continue;
+        ++bad;
+        if (shown++ < 10)
+            std::printf("  #%d [%s]: C %a used %llu%s, OkayScript %a used %llu status %d\n", i, t.c_str(), c.value,
+                        (unsigned long long)c.used, c.range ? " ERANGE" : "", b, (unsigned long long)usedB, int(status));
+    }
+    std::printf("%s: %d compared, %d differ (%d out of range, %d with no number)\n", name, count, bad, ranged, nonumber);
+    return bad;
+}
+} // namespace
+
+int main() {
+    const int count = 300000;
+    const int badDouble = CompareFloats("ReadF64Prefix", count);
+    single = true;
+    const int fbad = CompareFloats("ReadF32Prefix", count);
 
     static const uint32_t bases[] = {0, 0, 2, 8, 10, 10, 10, 16, 16, 36, 1, 37};
     int ibad = 0, iranged = 0, inone = 0;
-    shown = 0;
+    int shown = 0;
     const int wholeCount = 200000;
     for (int i = 0; i < wholeCount; ++i) {
         const std::string t = WholeText();

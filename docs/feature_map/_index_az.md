@@ -5182,6 +5182,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - renderer (2.1, 18.12.4, 38.1, 38.10)
 - Renderer benchmark (okay-render-bench) (38.11.5)
 - renderer comparison (38.11)
+- Renderer features (1.15.4)
 - Renderer hooks (38.11.3)
 - Renderer in the browser (38.7.2)
 - Renderer interface (2.1, 2.1.1, 38.1, 38.10)

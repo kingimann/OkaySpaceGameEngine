@@ -265,31 +265,31 @@ Back to the [code index](../code_index.md). 19 headers, 256 names.
 
 ## `engine/include/okay/AntiCheat/RulePack.hpp`
 
-- `Sha256Hex` function, line 60: SHA-256 as lower-case hex (the engine's one SHA-256).
-- `Level` enum, line 73: ---- Enforcement levels and categories -------------------------------------------------------
-- `LevelName` function, line 80
-- `ParseLevel` function, line 90
-- `MinLevel` function, line 96
-- `Category` enum, line 98
-- `CategoryName` function, line 99
-- `ParseCategory` function, line 103
-- `MatchKind` enum, line 111: ---- Match kinds: what a detector compares ----------------------------------------------------
-- `MatchKindName` function, line 126
-- `Match` struct, line 132
-- `Rule` struct, line 137
-- `RulePack` struct, line 151
-- `ParseRulePack` function, line 270: Parse a pack's text. Strict: an unknown key, a malformed value, a duplicate rule id, a missing "end", anything after the
-- `RulePackText` function, line 386: The canonical text of a pack (no signature line). The build tool writes this, so a pack's layout never depends on how
-- `RuleSignedBytes` function, line 401
-- `SignRulePack` function, line 404: Sign 'body' (canonical text, see RulePackText) and return the whole file.
-- `VerifyRulePack` function, line 413: True when the pack carries a signature that verifies under one of 'keys'.
-- `RuleKeySet` struct, line 429: The public keys rule packs must be signed with: the built-in list when one is built in (then ONLY those); otherwise,
-- `RuleKeys` function, line 434
-- `LoadRulesSigningKey` function, line 451: The private key for the build tool: OKAY_AC_RULES_SIGNING_KEY_FILE (a file with the hex seed) or OKAY_AC_RULES_SIGNING_KEY
-- `BuiltInRules` function, line 464: ---- The built-in rules ------------------------------------------------------------------------
-- `WithBuiltIns` function, line 532: A pack merged over the built-in rules: the built-in rule with the same id is replaced, the rest are added.
-- `RulePackStore` class, line 550: ---- The store: last good pack, rollback guard, fail safe ---------------------------------------
-- `RulePackObjectPath` function, line 649
+- `Sha256Hex` function, line 61: SHA-256 as lower-case hex (the engine's one SHA-256).
+- `Level` enum, line 74: ---- Enforcement levels and categories -------------------------------------------------------
+- `LevelName` function, line 81
+- `ParseLevel` function, line 91
+- `MinLevel` function, line 97
+- `Category` enum, line 99
+- `CategoryName` function, line 100
+- `ParseCategory` function, line 104
+- `MatchKind` enum, line 112: ---- Match kinds: what a detector compares ----------------------------------------------------
+- `MatchKindName` function, line 127
+- `Match` struct, line 133
+- `Rule` struct, line 138
+- `RulePack` struct, line 152
+- `ParseRulePack` function, line 271: Parse a pack's text. Strict: an unknown key, a malformed value, a duplicate rule id, a missing "end", anything after the
+- `RulePackText` function, line 387: The canonical text of a pack (no signature line). The build tool writes this, so a pack's layout never depends on how
+- `RuleSignedBytes` function, line 402
+- `SignRulePack` function, line 405: Sign 'body' (canonical text, see RulePackText) and return the whole file.
+- `VerifyRulePack` function, line 414: True when the pack carries a signature that verifies under one of 'keys'.
+- `RuleKeySet` struct, line 430: The public keys rule packs must be signed with: the built-in list when one is built in (then ONLY those); otherwise,
+- `RuleKeys` function, line 435
+- `LoadRulesSigningKey` function, line 452: The private key for the build tool: OKAY_AC_RULES_SIGNING_KEY_FILE (a file with the hex seed) or OKAY_AC_RULES_SIGNING_KEY
+- `BuiltInRules` function, line 465: ---- The built-in rules ------------------------------------------------------------------------
+- `WithBuiltIns` function, line 533: A pack merged over the built-in rules: the built-in rule with the same id is replaced, the rest are added.
+- `RulePackStore` class, line 551: ---- The store: last good pack, rollback guard, fail safe ---------------------------------------
+- `RulePackObjectPath` function, line 650
 
 ## `engine/include/okay/AntiCheat/TicketClient.hpp`
 

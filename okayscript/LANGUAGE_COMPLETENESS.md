@@ -51,8 +51,8 @@ that point to another row. Counting is by the first status word in each row.
   Mutex (Q-10, Q-11); the race check misses calls through interfaces and destructors (Q-6); the compiler crashes on
   any interface type passed to another thread (Q-3).
 - **Wrong code or hangs in the native compiler**: `7.5 % 2` prints 1 (S-32); `1.2.3.4` is read as 1.2 (S-8); generic
-  polymorphic recursion makes the compiler run forever (T-50, C-17). S-32 and S-8 are being fixed on
-  `claude/okayscript-lang-gaps`.
+  polymorphic recursion makes the compiler run forever (T-50, C-17). All three fixed 2026-12-08
+  (`claude/okayscript-lang-gaps`).
 - **The native compiler and the VM are two different languages that share some spelling** (section U): no program
   that makes an object runs on both (`P(3)` vs `new P(3)`); the VM does arithmetic in float32 even for `long`; the VM
   reads unknown names as 0, which hides misparses (`return try F()` returns 0 without calling F); `switch` falls
@@ -73,7 +73,7 @@ and wrong-code fixes, which come before everything (rule 2b).
 | Step | Work | Rows | State |
 |---|---|---|---|
 | 1 | Close the safety holes and the compiler crash | M-14, Q-3, Q-6, Q-10, Q-11, M-40, Q-8 | in progress: `claude/okayscript-safety-holes` |
-| 2 | Stop silent wrong answers: native float-literal `%`/`&` and `1.2.3`; the compiler hang on polymorphic recursion (an instantiation limit); VM unknown names as 0, unknown escapes, ignored `ref` | S-32, S-8, T-50, C-17, U-5, S-12, S-80 | S-32, S-8 in progress: `claude/okayscript-lang-gaps`; rest not started |
+| 2 | Stop silent wrong answers: native float-literal `%`/`&` and `1.2.3`; the compiler hang on polymorphic recursion (an instantiation limit); VM unknown names as 0, unknown escapes, ignored `ref` | S-32, S-8, T-50, C-17, U-5, S-12, S-80 | S-32, S-8, T-50, C-17 done natively (`claude/okayscript-lang-gaps`); U-5, S-12, S-80 in progress (`claude/okayscript-vm-unify-1`) |
 | 3 | A cross-side test harness: one folder of programs that `run` and `script` must run with identical output, plus a list of expected refusals; grows with every later step | U-18 | not started |
 | 4 | All number, escape and character reading in the shared lexer | U-2, U-3, S-2, S-6, S-11 | not started |
 | 5 | The VM number model: typed integers and float64, declared types enforced, the native division, overflow and divide-by-zero rules (what the engine's own `VsValue` does is an owner decision: scenes store floats) | U-1, S-1, S-5, S-17, S-24, S-25, S-28, S-30, S-31, S-33, S-35, L-42, L-43, T-1, T-2, T-10 | not started |
@@ -113,11 +113,11 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-5 | Float literals | Inconsistent | double | float32 | NT `run/float_*` | NT bad | audit probe | V `double` is float32 | `Value.hpp:24` | U-1 |
 | S-6 | Exponent literals `1e3` | Incomplete | yes | refused | NT `run/float_print_shortest` | - | - | - | `Parser.cpp:1876` | U-2 |
 | S-7 | Number suffixes `42L`, `3.0f` | Inconsistent | refused (OS2011) | accepted (`L` makes an Int) | NT bad | - | - | V needs `L`, N forbids it | `ModuleParser.cpp:2812` | U-1 |
-| S-8 | Malformed number `1.2.3` | **Bug (N)** | accepted silently: `print(1.2.3.4)` prints 1.2 | refused | - | V only | audit probe | being fixed (branch `claude/okayscript-lang-gaps`) | `ModuleParser.cpp:3185-3300` | U-2 |
+| S-8 | Malformed number `1.2.3` | Inconsistent: both refuse now, with the same wording (fixed natively 2026-12-08) | OS1001 "is not a number (more than one '.')" | refused | - | `bad/number_two_dots`, `number_two_dots_decl` | - | tuple access `t.0.1` unaffected | `ModuleParser.cpp` | U-2 |
 | S-9 | Char literals | Inconsistent | 32-bit code point | one-character string | NT `run/char_basic`, `char_encoding` | NT bad | - | different types | `Lexer.cpp:170`; `ModuleParser.cpp:3185` | U-3 |
 | S-10 | Escapes `\t \" \\ \n` | Complete | yes | yes | NT `run/strings`; VT test_lexer | NT bad (OS1001); VT | identical | - | `Lexer.cpp` | - |
 | S-11 | Escapes `\u{263A}`, `\0`, `\r` | Inconsistent | yes | `\u{..}` printed literally | NT `run/char_encoding` | - | - | N re-reads escapes after the shared lexer | `ModuleParser.cpp:3186-3247` | U-2 |
-| S-12 | Unknown escape `\q`, `\x41` | Inconsistent | OS1001 | backslash silently dropped | NT bad | none in V | - | `\x` being added (lang-gaps branch) | `Lexer.cpp` | U-2 |
+| S-12 | Unknown escape `\q`; `\xHH` | Inconsistent | `\q` OS1001; `\xHH` is one byte in strings, `\x00-\x7F` in chars | backslash silently dropped; no `\x` | `run/hex_escape` | `bad/hex_escape_short`, `hex_escape_not_hex`, `hex_escape_char_high`, `hex_escape_interp` | - | high bytes not checked for valid UTF-8 | `Lexer.cpp`; `ModuleParser.cpp` | U-2 |
 | S-13 | Verbatim `@"..."` and `"""..."""` strings | Complete | yes | yes | NT `run/strings*`; VT | NT bad | identical | no `r"..."` | - | - |
 | S-14 | Interpolation `$"..{x:x}.."` | Inconsistent | `x X + 0 width .N` | also `.2f`, `,`, `%`, `e` | NT `run/interp_*`; VT | NT bad OS2151 | 6/7 identical | `{d:.2f}` V only | `Check.cpp` (OS2151) | - |
 | S-15 | Comments `//`, `/* */`, `///` | Complete | yes | yes | NT run; VT | - | identical | no nested block comments | - | - |
@@ -137,11 +137,11 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-29 | Integer `%` | Complete | `-7 % 2` = -1 | -1 | NT run | NT bad OS2015 | - | - | - | - |
 | S-30 | Division by zero | Inconsistent | panic, exit 70 | 0 | NT `panic/division_by_zero` | - | - | - | - | U-1 |
 | S-31 | Float division by zero | Inconsistent | IEEE `inf` | 0 | NT `run/float_div_zero_ieee` | - | - | V breaks IEEE | - | U-1 |
-| S-32 | `%` / bit ops with a float literal and an int | **Bug (N): wrong code** | `print(7.5 % 2)` prints 1; `7.5 & 2` prints 1 | fmod (1.5) | - | NT bad OS2012 covers double variables only | audit probe | being fixed (lang-gaps branch) | `Check.cpp:6395-6420`, `5427-5440` | - |
+| S-32 | `%` / bit ops / arithmetic with a float literal and an int | Complete (native, fixed 2026-12-08): refused (OS2012) | next to an integer variable: "mixes long and double"; next to a whole literal it is double, so `% & \| ^` are refused | fmod | `run/float_literal_mix` | `bad/float_literal_mod_int`, `float_literal_and_int`, `float_literal_mod_var`, `float_literal_plus_var`, `float_literal_or_var` | - | `math.Fmod` for remainders | `Check.cpp` | - |
 | S-33 | Signed overflow | Inconsistent | panic; `--release` wraps | float keeps counting | NT `panic/add_overflow` | NT panic | - | - | - | U-1 |
 | S-34 | Wrapping operators `+% -% *%` | Incomplete | yes | parse error | NT run | - | - | - | - | U-6 |
 | S-35 | `INT_MIN / -1`, `-INT_MIN` | Inconsistent | panic | 9223372036854775808 | NT panic | - | - | - | - | U-1 |
-| S-36 | Bitwise `& \| ^ ~` | Complete for small signed values | yes | yes | NT `run/bitwise`, `bit_not`; VT | NT bad | - | `~` on `unsigned int` differs | - | U-1 |
+| S-36 | Bitwise `& \| ^ ~` | Complete for small signed values | yes; `~` also on integer vectors | yes | `run/bitwise`, `bit_not`, `bit_not_vector`; VT | `bad/bit_not_vector` (float vector) | - | `~` on `unsigned int` differs on the VM | - | U-1 |
 | S-37 | Shifts `<< >>` | Inconsistent | width-checked | unbounded | NT run, bad, panic | NT bad OS2015 | - | no `>>>` | `Check.cpp:6380-6392` | U-1 |
 | S-38 | `+= -= *= /= %=` | Complete (results differ for `/=`) | yes | yes | NT `run/compound_assign`; VT | NT panic | - | see S-28 | `ModuleParser.cpp:1823-1829` | - |
 | S-39 | `<<= >>= &= \|= ^=` | Missing | refused | parse error | - | - | - | - | wiki Language-Reference:500 | - |
@@ -167,7 +167,7 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-59 | `for x in collection` / `foreach` | Inconsistent | `foreach (x in xs)` only | both | NT `run/foreach_forms`; VT | NT bad | - | - | - | - |
 | S-60 | `break`, `continue` | Complete | yes | yes | NT run; VT | - | identical | - | - | - |
 | S-61 | Loop labels, `break value`, `loop` | Missing | - | - | - | - | - | - | wiki Functions-and-Control-Flow:645 | - |
-| S-62 | `repeat N` / `repeat until` | Missing | parse error | refused | - | V only | - | being added (lang-gaps branch) | `Parser.cpp:1285` | - |
+| S-62 | `repeat N { }` / `repeat { } until (c)` | Incomplete (native only) | yes; `repeat`/`until` not reserved | refused | `run/repeat_loops`; fmt case | `bad/repeat_count_float`, `repeat_until_not_bool`, `repeat_no_until`, `repeat_count_struct_literal` | - | VM Planned | `ModuleParser.cpp`, `Check.cpp` | - |
 | S-63 | `switch` fallthrough | Inconsistent | no fallthrough | C fallthrough | NT `run/enum_match`; VT | - | - | same text, different control flow | `Compile.cpp:622` | U-7 |
 | S-64 | `match`, guards, ranges | Incomplete | yes; no or/tuple/struct patterns | missing (misleading OS2101) | NT `run/match_expr`, `enum_match` | NT bad OS2050, OS2051 | - | - | `ModuleParser.cpp:1969, 2793` | U-8 |
 | S-65 | `match` exhaustiveness | Incomplete | OS2050, OS2051 | none | NT bad | NT bad | - | - | `Check.cpp` | S-64 |
@@ -313,7 +313,7 @@ Audited 2026-12-08 on main 2877ea1ca. Native evidence: positive and negative tes
 | T-47 | Generic structs and classes with methods | Inconsistent | yes | erased, unchecked | `run/class_generic` | `bad/generic_type_arg_count` | 3 targets | - | `Check.cpp:1730`; `src/Parser.cpp:253` | T-30 |
 | T-48 | Methods with their own type parameters | Incomplete | yes | no | `run/method_type_params` | none specific | 3 targets | - | `Check.cpp:8696` | T-47 |
 | T-49 | `extend` (also across modules, `extend List<T>`) | Incomplete | yes | no | `run/extend_generic`, `extend_local`, `extend_modules` | `bad/extend_generic_with_type`, `extend_enum`, `extend_missing_method`, `extend_duplicate` | 3 targets | not one instance, not enums | `Check.cpp:1400, 1443` | T-47 |
-| T-50 | Monomorphization | **Bug: compiler hangs** | polymorphic recursion (`Deep(W<T>{..})`) never ends | erasure | `run/generics_nested` | `bad/generic_bad_instance` | `okayscript check` still running after 20 s under 4 GB | no instance depth or count limit (also hits the language server) | `Check.cpp:1690, 2797` | T-30 |
+| T-50 | Monomorphization | Incomplete | one copy per type list; nesting deeper than 32 levels is OS2240 (stops in about 0.1 s, also in the language server) | erasure | `run/generics_nested` | `bad/generic_bad_instance`, `generic_deep_recursion` | - | no cap on the total number of instances | `Check.cpp:1690, 2797` | T-30 |
 | T-51 | Const generic parameters | Missing (Planned) | gives OS1002, not the documented OS2011 (dead check) | - | - | audit probe | - | - | `ModuleParser.cpp:814` | T-30 |
 | T-52 | Variadic functions / generics | Missing | `...` only on `extern "C"` | - | - | `bad/varargs_struct_arg` | - | - | `Check.cpp:8940` | T-30 |
 | T-53 | Associated types | Missing | OS1002 | - | - | audit probe | - | - | - | T-43 |
@@ -347,7 +347,7 @@ Audited 2026-12-08 on main 2877ea1ca. Native evidence: positive and negative tes
 | C-14 | Reflection over functions and methods | Missing | - | - | - | - | - | attributes on functions unreadable | - | C-10 |
 | C-15 | Macros | Missing (by design: no preprocessor) | OS2101 | - | - | audit probe | - | - | - | - |
 | C-16 | `comptime` declaration generation | Missing | OS1002 | - | - | audit probe | - | values only | - | C-5 |
-| C-17 | Instantiation limit | **Missing (compiler hang, T-50)** | - | n/a | - | audit probe | - | denial of service at compile time | `Check.cpp:1690` | T-50 |
+| C-17 | Instantiation limit | Complete (native): depth 32 (OS2240) | yes | n/a | - | `bad/generic_deep_recursion` | - | depth only, no total count | `Check.cpp` | T-50 |
 | C-18 | Build values (`os`, `arch`) as values | Incomplete | only through `when` | no | `run/when_build` | `bad/when_unknown_constant` | - | `os == "linux"` is OS1002 | `ModuleParser.cpp:152` | C-8 |
 
 ## Memory safety and ownership (M), concurrency and async (Q)

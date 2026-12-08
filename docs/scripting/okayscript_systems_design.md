@@ -7480,3 +7480,354 @@ colliders, which are scene code. A real Windows and a real ARM64 run.
 Goldsmith and Salmon (1987); Bittner, Hapala and Havran (2015); Kopta et al. (2012); Blow and Binstock (2004); de Berg
 et al., "Computational Geometry"; D. Gregorius (GDC 2015). No other engine's code (Box2D, Bullet, Jolt, PhysX) was read.
 Our own code. Possible IP conflicts: none found.
+
+### 95.2 Part 2: the world, its island solver and its joints (2026-12-07)
+
+The rest of the core: `Core/World.cpp`, `Core/Solver.cpp`, `Core/Joint.cpp` and the state they share
+(`WorldInternal.hpp`), 2,135 C++ lines, ported and compared; not switched on in the engine. Five more modules in
+`okayscript/engine/physics/` (they import part 1, nothing is copied):
+
+- **`world_data.okay`**: the world's state as plain structs, as the scene port did for GameObject (note 93). A body,
+  a collider, a contact pair and a joint are each one struct of numbers with no list inside: the C++'s BodyData keeps
+  its collider and joint lists inline; here they are the World's `links`, one per body slot. The structs a caller fills
+  or reads (BodyDef, JointAxis, JointDef, ContactPair, ContactEvent) have the C++'s layouts (88, 36, 424, 336 and 48
+  bytes), so `world_c.okay` takes and gives them by pointer and the test reads them in place. A joint's accumulated
+  impulses are one `float[32]` with named entries (the C++'s twelve fields). A collider's shape is a heap Shape the world
+  owns, a handle as in `shape_c.okay` (see gap 2 below).
+- **`joint.okay`** (all of Joint.cpp): a row names its accumulated impulse by its index in the joint's impulse array
+  (the C++ keeps a `float*` into JointData), and a JointSolver carries a copy of that array, read when the island is set
+  up and written back in JointsFinish; the C++'s lambdas (moveLin, turn, pushAlong, addPivot) are functions.
+- **`solver.okay`** (all of Solver.cpp): a contact point keeps a copy of its pair's impulses (the C++ keeps a pointer
+  into the ContactPair), written back at the end. Each contact and joint is in exactly one island and nothing reads them
+  in between, so both copies give the same bits.
+- **`world.okay`** (World.cpp): ids with generations, bodies, colliders, joints and their setters, SetupJoint,
+  UpdateMass, and the whole Step: the boxes stretched over this step's motion, new pairs from the tree, the sorted
+  contact list, the narrow phase with speculative margins and warm-start matching, begin and end events, waking through
+  contacts and joints, the late narrow phase, islands by union-find, kinematic motion, the solve, sleeping, the
+  non-finite guard and the tree moves; Advance, InterpolatedTransform and JointAngles. Not ported (callbacks, timing or
+  queries, not the simulation): SetParallelFor (islands are solved one after another, which the C++ promises gives the
+  same bits), shouldCollide, contactEnabled and combineMaterials (unset, as in a world that does not set them), the
+  stats' timings, ForEachTouching, GetManifold, Overlap and StateHash.
+- **`world_c.okay`**: 38 functions `okay_phys_world_*` (a world is a handle).
+- `pmath.okay` gets `ToRotationVector` (okay.math's Atan2).
+
+**Results.** `tests/okayscript_compare/interop/physics_world_compare.cpp` builds 400 random worlds on both sides by the
+same calls (random settings: iterations, warm starting, cone or pyramid friction, block solver, sleeping, continuous
+margins, still pairs, speed caps; a ground that is a tilted plane, a box or a height grid; 3 to 28 bodies, dynamic,
+kinematic and static, of every convex kind, some with two colliders, sensors, contact offsets, materials, locks,
+bullets, set masses; joints of all seven types with random limits, motors, springs, drives, cones, ropes, rods and
+springs, break forces; no-collide pairs) and steps them 60 to 240 frames with random actions between steps (forces,
+impulses, velocities, teleports, wake and sleep, type and mass changes, bodies, colliders and joints removed and added,
+joint edits, materials, sensors, locks, Advance with a frame time). After every step every body slot, every joint slot
+(impulses, force, torque, broken), every contact pair (points, impulses, materials, flags), the events and the counts
+must be the same bits, and now and then the joint angles and interpolated poses. Result: 400 worlds, 60,074 steps,
+9,905 actions, 969,624 body states, 250,626 joint states (62,409 broken), 946,024 contact pairs, 695,916 points
+(513,897 warm-started), 22,907 events, 551,793 islands: 0 differences. Run as linux-x64 objects (default level and
+`--release`), as a shared library and as windows-x64 code through the stand-ins. Not run: a real Windows or ARM64 machine.
+
+**atan2, cos and sin.** The first run computed the C++'s atan2 in double and rounded once: 395 of 400 worlds were the
+same bits, 5 parted (a few units in the last place) after 41 to 93 frames. okay.math's float Atan2 is a series in
+double, about 1e-11 from the true value, then rounded: it can round differently from a correctly rounded atan2, and a
+world is chaotic, so one unit grows. As `animation_compare` does, the test now gives the C++ okay.math's own atan2,
+cos and sin (`physics_world_compare.okay` exports them); then every float operation is the same. With the C library's
+(`-DOKAY_TEST_LIBM`), 378 of 400 worlds part, most in the first step (not traced further; the shapes' cosf, sinf and atan2f
+run before any joint, so part 1's "decided nothing" held only for the shape tests' inputs): so a
+switch to the port must move the engine's C++ to okay.math's functions too, or accept that the two are only alike.
+
+**Planted bugs.** 12 one-line changes to the port, each run against the 400 worlds (the first input set, before each
+random value got its own statement): 7 caught (the block solver's
+regularisation, the warm-start match `<` made `<=`, the bullet margin, the angular correction cap, the sleep time `>=`
+made `>`, the moved-flag reset, the cone's smallest span: 1 to 346 worlds part). The 5 missed all move an exact float
+equality that random worlds do not reach: a closing speed exactly at the restitution threshold, an angle exactly pi in
+Wrap, a closing distance exactly equal to the gap in the waking test, a sliding speed exactly at the still-grip speed,
+and a drive with exactly zero stiffness and zero damping (the test gives a zero stiffness one time in ten but almost
+never a zero damping with it).
+
+**Speed** (120 steps of a scene, one call per step through the C boundary, a loaded 4-core machine): a pile of 100
+bodies 6.9-8.1x the C++'s time, 250 bodies 8.1-9.8x, a chain of 60 ball joints 6.1-7.5x at the default level; with
+`--release` 5.4-5.6x, 4.4-5.8x and 2.5-3.7x (two runs each; the machine was shared with other builds). Slower than part 1's kernels because the port copies: two solver bodies out of their list and
+back for every contact and joint in every iteration (gap 2), a 1.6 KB JointSolver read through a `ref` but its rows
+copied, whole contact pairs (336 bytes) copied in and out of the narrow phase. Until the language closes gap 2 the port
+is a proof of the same results, not a replacement.
+
+**Language gaps found.**
+1. *Fixed:* a `ref` local outlived its block in the checker: after `for .. { ref Item b = w.items.At(0) .. }`, lending
+   `w` in a later loop was refused (OS2059 "`b` moves out here inside a loop"). Check.cpp's loop rule now skips a name
+   that points into a variable once its block has ended; `run/ref_local_scope_loop.okay` and
+   `bad/ref_local_loop_lend.okay` (still refused while the `ref` is in scope); the wiki's ref-locals section says so.
+2. *Open:* two places in one value cannot be lent at once: `Apply(ref sb.At(a), ref sb.At(b))` and
+   `Basis(c.n, ref c.t1, ref c.t2)` are OS2049 (the whole list, the whole struct is lent). Field-level and
+   element-level borrows (with a run-time check that a != b for elements) would remove the copies above. Here: locals,
+   copy-out and write-back, and shapes behind handles so Collide can take two of them by `ref`.
+3. *Open:* a module alias and a parameter share one name space: a parameter `dt` hides `import ... as dt` (OS2010
+   "float has no method FatAabb"); the tree is imported as `bvh` in world.okay.
+4. Still open from part 1: no type alias; a `ref` into a list across a change to another field of the same struct.
+
+**Not done.** The callbacks, the parallel island solve, Overlap, GetManifold, ForEachTouching and StateHash (above);
+the 2D shapes, `TriMesh.cpp`, `MeshCollider3D.cpp`; running any of it in the engine (Physics3D's C++ still owns the
+world); a real Windows and ARM64 run; the speed (gap 2 first).
+
+**Written from** our own C++ (`engine/src/Physics/Core/World.cpp`, `Solver.cpp`, `Joint.cpp`, `WorldInternal.hpp`),
+itself written from E. Catto's papers and GDC talks (2005, 2006, 2009, 2011, 2013: sequential impulses, soft
+constraints, speculative contacts), K. Erleben's thesis (2004: islands, sleeping, the position pass), D. Baraff's
+SIGGRAPH notes (2001), F. S. Grassia (1998, the exponential map) and K. Murty (1988, small LCPs). No other engine's
+code (Box2D, Bullet, Jolt, PhysX) was read. Possible IP conflicts: none found.
+## 96. Threads in objects for C and C++ programs (2026-12-07)
+
+Until now an object for a C or C++ program (`--emit obj`, `--shared-runtime`, `--emit runtime`) refused `spawn`,
+`threadlocal` and the thread intrinsics (OS2087), so nothing that imports `okay.async` or `okay.net` could be linked
+into the engine (the networking port, `okayscript/engine/net/`, was blocked on it), and the one heap of design note 78
+had no lock against the engine's own threads (C5). Built on the local branch `claude/okayscript-obj-threads`.
+
+### 96.1 What was missing
+
+An executable is all OkayScript's: its start code makes the main thread's block the thread pointer (`fs` through
+`arch_prctl`, `TPIDR_EL0`, a Windows TLS slot), `spawn` clones a thread with a stack from `mmap`, and `threadlocal`
+variables live in the block at a fixed offset. In an object none of that holds: the C or C++ program's C library
+already owns the thread pointer (glibc's thread control block is at `fs`; Windows' TEB at `gs`), every thread the
+program starts carries C library state (its `errno`, its allocator's per-thread caches, its own TLS), and a thread
+cloned behind its back has none of it, so it could not call back into C. And the program may call an `export "C"`
+function from any of its threads at any time, so the heap must be locked whether or not the object starts threads.
+
+### 96.2 The design: ask the C library
+
+- **The thread pointer is a thread-local item.** In an object, `sys.ThreadPointer()` is the address of this thread's
+  copy of `__okay_thread_self`, a 64-byte item the platform's loader or C library copies (as zeros) for every thread,
+  the C++ program's threads included. It is unique and never 0 for a live thread, so the heap lock (whose word holds
+  the holder's thread pointer) and `thread.Current()` (word 2: the thread's number) work on every thread with no setup.
+  It is listed under okay.core, so with a shared runtime (note 78) the runtime object has the one copy and every system
+  object reaches it as a hidden symbol.
+- **`threadlocal` variables are the platform's thread-local data**: each one is a thread-local item of its own, with
+  its starting value (and relocations: a `string_view` literal), not a slot in the thread's block. Per item, not one
+  area, so a shared runtime can split them like other module variables (a function inlined into another object still
+  names the variable, not an offset that only its own object knew). `ThreadLocalSize()` is 0 in an object.
+- **OkayCodegen** got thread-local data: `Global::tls` and `Inst::tls` (a `LeaSym` of a thread-local symbol: the
+  address of this thread's copy), laid out as their own run after the writable data (`Image::tlsStart`), written as:
+  - ELF, x86-64: `.tdata` (SHF_WRITE|SHF_ALLOC|SHF_TLS) and `.rela.tdata`, symbols STT_TLS (also the undefined ones a
+    TLS relocation names), and the initial-exec sequence `mov r, [rip+s@gottpoff]` (R_X86_64_GOTTPOFF) then
+    `add r, fs:[0]` (the thread pointer's first word is its own address on x86-64). A linker making a program turns the
+    load into a constant (local exec); in a shared library it stays a GOT entry. Initial exec works in programs and in
+    libraries loaded when the program starts; a library loaded later with `dlopen` uses the C library's spare static
+    TLS room (glibc keeps some; Android's bionic allows initial exec only for libraries loaded at start: unverified).
+  - ELF, AArch64: `mrs x0, tpidr_el0; adrp x1, :gottprel:s; ldr x1, [x1, :gottprel_lo12:s]; add x0, x0, x1`
+    (R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 541, R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC 542).
+  - COFF (Windows): a `.tls$` section, which the linker puts between the C runtime's `.tls` (`_tls_start`) and
+    `.tls$ZZZ`, and `mov eax, [rip+_tls_index]; mov rcx, gs:[0x58]; mov rcx, [rcx+rax*8]; lea r, [rcx+s@secrel]`
+    (the TEB's ThreadLocalStoragePointer, this module's block, IMAGE_REL_AMD64_SECREL). `_tls_index` and the TLS
+    directory come from the C runtime (MinGW's and MSVC's both have them).
+  - Executables OkayCodegen writes have no thread-local data (no loader would copy it): `resolveAll` refuses it.
+  Objects without threads still get the 64-byte `__okay_thread_self` (the heap lock reads it); objects of okay-cc are
+  unchanged byte for byte (no TLS item, no new section).
+- **Threads (okay.thread).** A new build constant `object` (`when object { }`, true for `--emit obj` and
+  `--emit runtime`) chooses: on Linux `SpawnStart` calls the C library's `pthread_create(&t, NULL, entry, block)` and
+  `pthread_detach(t)` (POSIX; the program's own C library, nothing new is linked), the spawn entry takes the block as
+  its first argument there, `ThreadEnter` writes the thread's number into its header instead of setting a thread
+  pointer, `ThreadLeave` sets the done word, wakes it and returns, so the C library's thread start ends the thread and
+  frees its stack; `Join` waits on the done word (as on Windows). On Windows `CreateThread` and `ExitThread` stay, as
+  in programs. The Linux stack guard handler (note 30.6) is not set up on such threads: the program owns its signals.
+- **The heap is locked from the start** in an object (`heapShared` is 1 and `sys.ThreadsUsed()` is true there), since
+  the program may call in from several threads whether or not the object starts any: one compare-exchange and one
+  release store per Alloc and Free. Executables are unchanged (the check still folds away without threads).
+- **Checks.** OS2087 now refuses only `sys.SetThreadPointer` in an object, and `sys.StartThread`/`sys.EndThread` in a
+  Linux one (the C library owns them); `spawn`, `threadlocal`, `okay.sync`, `okay.async` and `okay.net` are allowed.
+- **The Windows stand-ins** (`--windows-stand-ins --emit obj`, Windows code linked into a Linux C++ test) needed real C
+  library threads too: in objects their CreateThread calls `pthread_create` (a first function that keeps its stack
+  pointer in a thread-local word, frees the 16-byte record, calls the start routine the Microsoft way and returns),
+  and their ExitThread loads that stack pointer back and returns from it, so glibc ends and frees the thread
+  (`x64/windows_pe.cpp`, standInThreadForObject). The stand-ins of executables are unchanged.
+
+### 96.3 Tests and results
+
+- **Interop programs** (`okayscript/native/tests/interop/`, each a C++ program linked with OkayScript objects):
+  `threads_obj` (eight C++ threads at once call into OkayScript 2,000 times each: an Atomic count, Lists and Strings on
+  the shared heap, each thread's own `threadlocal` copy starting at 100; OkayScript `spawn` with a Channel pipeline, a
+  thread checking its fresh threadlocal copy and `thread.Gather`, started from the C++ threads too; the thread numbers;
+  the heap's live blocks back to where they were), `net_obj` (UDP datagrams over 127.0.0.1 to an echo thread
+  OkayScript starts, a TCP echo of okay.async tasks on okay.net's reactor thread, Fibonacci tasks on okay.async's
+  workers; from the main thread and four C++ threads), `threads_rt` (two systems with one shared runtime, note 78:
+  each its own threadlocal variable, one starting threads that call the other, from four C++ threads) and
+  `panic_thread_obj` (a failed check on a spawned thread: `panic in thread 2: ...`, exit code 70).
+  `OKAY_INTEROP_RUNS=N` (new in `run_interop.sh`) runs each program N times, every run checked.
+- **Results** (this machine, 4 cores): linux-x64: threads_obj and net_obj 2,000 runs each, threads_rt and
+  panic_thread_obj 1,000 each, 0 failed; the same counts as a shared library (`linux-x64-shared`), 0 failed; the
+  Windows stand-ins: threads_obj 2,000 runs, threads_rt and panic_thread_obj 1,000 each, 0 failed (net_obj is not a
+  stand-in program: okay.os's Winsock and environment stand-ins exist only for executables). windows-x64: all 47
+  interop programs linked by MinGW with `check_pe --linked` passing; the TLS directory, `_tls_index`, the `.tls` layout
+  (`_tls_start` at the section's start, `threads_obj.mine` holding 100) and the SECREL relocations checked with
+  objdump; not run (wine does not start in this container). linux-arm64: objects written for every program, and
+  linked by `ld.lld` as a program and as a shared library (`STATIC_TLS`, `R_AARCH64_TLS_TPREL64`); not run.
+- **The full test** (`bash okayscript/native/build.sh --test`): native programs 326 (linux-x64), 324 (linux-arm64),
+  327 (windows-x64), 0 failed; panic and bad programs passed but two expected files that this change moved (a line
+  number in okay/thread.okay, the new OS2087 test's column), fixed afterwards; interop 56 (linux-x64), 56 (shared),
+  53 (stand-ins), arm64 objects 55; the short thread stress, commands, shipped examples, lexer, lsp, fmt, math: as
+  before. `bench_check`: no benchmark above its baseline (executables do not change; json 0.6 to 0.8 percent from
+  other work on main, within the 2 percent rule).
+
+### 96.4 What it costs
+
+- **Executables:** nothing (the same code: `when object` is false, the heap check still folds away without threads).
+- **Objects:** the heap lock on every Alloc and Free. Measured (`--release`, 20,000,000 Alloc/Free pairs of 16 to 271
+  bytes from one C++ thread, best of 5, user time): 0.663 s locked against 0.155 s with the lock taken out by hand and
+  0.124 s in an executable, about 25 ns more per pair. None of the engine's integrated systems allocates from the
+  OkayScript heap today (checksum, inflate, deflate, Brotli, base64, input, animation use C++ buffers or none), so the
+  engine is not slower; heap-heavy ports linked into the engine will be until the heap has per-thread caches (below).
+- **Size:** 64 bytes of `.tdata` per object, or once in a shared runtime.
+
+### 96.5 Not done, unverified
+
+- Not done: per-thread caches of free blocks, so an object's Alloc and Free need no compare-exchange in the common case;
+  stopping okay.async's worker, timer and reactor threads (they run until the process ends, so a shared library with
+  them cannot be unloaded); the general-dynamic TLS model (initial exec relies on the C library's spare static TLS for
+  a library loaded with dlopen); okay-ld (our linker) and the AArch64 simulator know no TLS, so the
+  `linux-arm64-okaycc` interop run leaves these programs out (`.only`); the Windows stand-ins of okay.os and okay.net
+  for objects; a message for a thread that runs off its stack in an object.
+- Unverified: real Windows (CreateThread and COFF TLS in a MinGW program: linked and checked, not run) and real ARM64
+  (objects linked by lld, not run); Android's bionic with initial-exec TLS in a library loaded at run time.
+- Found on the way, not fixed: `return threads_rt.Total()` in another module is refused with "`threads_rt` is a module,
+  not a value" while `threads_rt.Count()` works (the module has a variable `total`; renamed in the test). Unconfirmed
+  cause; needs a test of its own.
+
+### 96.6 Written from, and IP
+
+The System V gABI (sections, symbol types STT_TLS, SHF_TLS), the System V AMD64 psABI and its thread-local storage
+supplement (R_X86_64_GOTTPOFF, the initial-exec sequence, the thread pointer's self pointer), ELF for the Arm 64-bit
+Architecture (R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 and TLSIE_LD64_GOTTPREL_LO12_NC) and the Arm ARM (MRS TPIDR_EL0,
+ADRP, LDR), Ulrich Drepper's "ELF Handling For Thread-Local Storage" (variants I and II, the models), Microsoft's PE
+Format specification (the .tls section, the TLS directory, IMAGE_REL_AMD64_SECREL) and its TEB documentation
+(ThreadLocalStoragePointer at gs:0x58), POSIX `pthread_create` and `pthread_detach`, the Linux futex(2) and mmap(2)
+pages, the Intel SDM vol. 2 encodings. Our own code; no code from GCC, LLVM, glibc, musl, MinGW's runtime or any other
+project. **Possible IP conflicts:** none found.
+
+## 97. OkayInput port: gestures, pad remapping and timing (2026-12-07)
+
+The first step of the OkayInput row (`docs/status/okayscript_migration.md`): parts of `okayinput/` that read no device
+and call no OS, ported and compared with the C++; not switched on in `okay_input`. Three modules in
+`okayscript/engine/okayinput/`, each with a `*_c.okay` C interface (an `export "C"` list of small local wrappers: a list
+may only name its own module's functions, OS2180):
+
+- **`gestures.okay`** (`engine.okayinput.gestures`): all of `GestureRecognizer.cpp` (tap, double tap, long press, swipe
+  and its direction, pinch, two-finger rotate; the eight-finger cap, the setting fallbacks, the double-precision times
+  and their float casts in the C++'s order), the name side of `Gestures.cpp` (`Fold`, `NameIndex`, `NameKey`,
+  `NameLabel`, `Matches`) and `TouchMath.hpp` (`FlingTrack`, `FlingStep`, `TouchTargetReach`). The recogniser is a
+  handle for C; an event's direction name is a number (none, up, down, left, right).
+- **`pad_remap.okay`**: Input's stick and trigger model (`Input::ProcessStick`, `ProcessTrigger` with `Ramp`, `Curve`,
+  `Clamp01` of `Input.cpp`) and a remapping block applied to a frame (`PadRemap.cpp`: `RemapControls`,
+  `ProcessRemapped`, `ProcessWithOutputs` with its layers, keys and mouse buttons, stick keys and stick mouse;
+  `PadRemapEntry::HasOutputs`; `PadPointer::Apply`). A block crosses as plain structs (`Entry`, `Layer`: the
+  processing fields without the device line and names, C layout); the C++ keeps the file format, the device match and
+  the active profiles.
+- **`timing.okay`**: `InputBuffer` and `CoyoteTime` (`InputBuffer.hpp`), on the caller's state structs.
+
+**Floats.** Three C library calls in the C++: `atan2f` (the twist angle), `expf` (the fling's slowing) and `powf` (the
+response curve). okay.math's float versions are correctly rounded; glibc's are sometimes one unit in the last place off
+(first run: 11 of 60,000 curve calls, 17 of 40,000 fling steps, and twists that drifted by it in 10,002 of 119,707
+recogniser calls). The tests therefore compute those three on the C++ side in double and round once, on every platform
+(what physics_collide_compare does on Windows); the engine's C++ with the C library's float functions can differ from
+the port in that last bit. A NaN made from two infinities in `FlingTrack` comes out with the other sign bit (the C++
+`ffc00000`, the port `7fc00000`); the fling check takes any NaN as equal to any NaN there.
+
+**Results** (`tests/okayscript_compare/interop/okayinput_gestures_compare.cpp`, `okayinput_pad_remap_compare.cpp`,
+`okayinput_timing_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`): 119,943 recogniser calls over 3,000
+random touch streams (14,266 gestures: 1,533 taps, 418 double taps, 1,644 long presses, 1,760 swipes, 4,599 pinches,
+4,312 rotates; exact edge times, up to ten fingers, cancels, drops, resets, odd settings), 20,408 gesture names, 40,000
+finger-maths cases; 60,000 stick and trigger calls, 120,000 frames through random blocks (39,736 with outputs, 20,080
+in a layer), 60,000 pointer frames; 360,000 buffer and coyote calls. 0 differences, every float the same bits. Run as
+linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; the linux-arm64 objects build.
+
+**Planted bugs.** 8 one-line changes (`<=` made `<`, a separator dropped from the name fold, the finger cap, the
+double-tap gap, "past half", the layer number, a stick-key threshold, the stall cap): 7 caught. The one missed is
+equivalent (`dt > 0.25` made `>=`: at exactly 0.25 both give the same step). The first version of the tests missed the
+`<=` edges; exact setting times and exact half pulls were added to the inputs and they are caught now.
+
+**Speed** (default level, each call through the C boundary against the C++): a gesture sample 3.9x the C++ time, a
+remapped frame 2.5x. Not tuned.
+
+**Language gaps found.** None blocked the port. (1) An `export "C"` list names only its own module's functions, so each
+`*_c.okay` has one-line wrappers. (2) A struct field with no starting value must be named in every literal (OS2010), so
+the recogniser's state fields all carry starting values.
+
+**Not done.** `ActionSet` and `InputActions` (bindings and action evaluation, about 1,950 lines of C++ with string
+keys), the remap file (`ParsePadRemap`, `WritePadRemap`), `PadProfiles`, `RemapModel`, `ControllerMapping`, the
+recorder's encoding (`InputRecorder.cpp`), `VirtualOutput`'s pure logic; then switches in `okay_input` as the engine's
+Input row has. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`okayinput/src/GestureRecognizer.cpp`, `Gestures.cpp`, `Input.cpp`, `PadRemap.cpp`,
+`okayinput/include/okay/Input/TouchMath.hpp`, `InputBuffer.hpp`), itself written from plain physics (exponential decay)
+and the platforms' public touch-target guidance named in `TouchMath.hpp`. Our own code; no other project's code.
+**Possible IP conflicts:** none found.
+
+## 99. Game UI port, step 1: focus, frame transforms, the keyboard lift, inventory hit tests, batching (2026-12-07)
+
+The first step of the Game UI row (`docs/status/okayscript_migration.md`): the pure logic of `engine/src/UI/`, ported
+and compared with the C++ bit for bit; not switched on in the engine (the C++ stays the engine's code). Five modules in
+`okayscript/engine/ui/`, each with a `*_c.okay` C interface:
+
+- **`focus.okay`**: all of `FocusGraph.cpp` (nodes, links, traps, tab and reading orders, directional moves with the
+  three wrap modes, FocusScore) and the pure parts of `UIFocus.cpp` (which device moved focus and so whether the ring
+  shows, the manual pulse clock, the pulse alpha, the accessibility rules applied to a ring style). `std::stable_sort`
+  is an insertion sort, which gives the same order for any strict weak order. ResolveUIFocusStyle's theme lookup (a
+  walk of GameObjects) stays C++; the port takes the theme's style as input.
+- **`frame_transform.okay`**: all of `UIFrameTransform.cpp`. The scene facts it reads (each widget's resolved rect, its
+  UIFrame's rotation, scale and pivot, its UI parent) come in as a slice of `Frame` records with the parent as an index.
+- **`layout.okay`**: `UIKeyboardLift` from `UILayoutUpdate.cpp`; the rest of that file walks the scene.
+- **`inventory_input.okay`**: the hit tests of `InventoryInput.cpp` (HotbarLayout, ChestLayout and CraftingLayout's slot
+  positions and picks). The layout builders and the mouse and drag handlers read components, Input and InventoryOps
+  and wait for the scene's C boundary (note 92).
+- **`batcher.okay`**: the batching decisions of `UIBatcher.cpp`'s BatchPainter: every draw call into quads (rects,
+  outlines, Bresenham runs for lines, points, image copies turned and flipped, raw triangles), shelf packing on the
+  atlas pages with doubling up to 4096, when the pending triangles are handed over, and the backend's clip. Instead of
+  calling a backend it writes a list of events. Not ported: pass-through mode, font atlases, LoadTextureSized and the
+  path cache (the caller keeps the entry), the pixel copies.
+
+**Tests** (`tests/okayscript_compare/interop/ui_*_compare.cpp`). The engine's own `.cpp` files are compiled into each
+test unchanged. Three tricks keep the rest of the engine out: `FocusGraph.cpp` and `UIBatcher.cpp` need almost nothing
+(the batcher test gives a recording backend and stubs `Image::Load` and `UIDownscaleImage`; the focus test holds the
+accessibility settings); `UIFrameTransform.cpp` is included after macros rename `GameObject`, `GetUIScreenRect` and
+`OwningUIParent` to a table of random test widgets; `UILayoutUpdate.cpp` and `InventoryInput.cpp` are linked with one
+section per function and `--gc-sections`, so their uncalled scene code and its missing symbols are dropped. That works
+with the GNU linker on ELF only, and four of the tests need okayinput's headers (`.cxxflags`, which the MinGW run does
+not read), so only the batcher test is in the windows-x64 run; the windows-x64 code of all five runs through the
+stand-ins.
+
+**Results**, 0 differences each, every float the same bits (a NaN only as a NaN: its sign is not the source's choice):
+focus: 300 random graphs, 36,000 calls of 11 kinds (adds with new, automatic and repeated ids on grids so rows tie,
+removes, enabling, links, traps pushed and popped, focus set and moved with random wrap options), 4,800 whole-graph
+checks (nodes, candidates, both orders, First, Last and 330,726 moves from every node in six directions); 50,000
+FocusScores with NaN, infinities and -0; 20,000 accessibility settings; 50,000 pulses; 20,000 UIFocus calls. Frames:
+44,692 widgets in 6,000 random forests (loops back to an ancestor, missing rects, NaN, infinite, zero and negative
+rotations, scales and pivots), their maps and corners and 268,152 screen points, and 60,000 sets of Mul, RotateScale
+and Invert. Keyboard lift: 200,000 fields. Inventory hit tests: 60,000 layouts and 1,800,000 points. Batcher: 500
+random sequences (80,000 draw calls), 34,615 backend calls with 1,373,040 vertices, page 1 grown 145 times and to 4096
+in 111 uploads, 1,477 own textures, 5,227 clips. Run as linux-x64 objects, as a shared library and as windows-x64 code
+through the stand-ins; linux-arm64 objects built. The batcher program also links with MinGW as a windows-x64
+program and passes `check_pe --linked`; it was not run (no Windows here).
+
+**Speed** (`--release` objects, each call through the C boundary against the C++ compiled into the test, best of 5, a
+shared and loaded machine): a focus move on a 48-node grid 1.85x the C++ time, a screen point into a widget under 8
+turned frames 1.45x, a filled rect into the batch 6.2x (each vertex is a 20-byte struct pushed onto a `List` one at a
+time, against the C++'s one `resize` and four stores; a `List` reserve-and-write path would be the fix). So this
+port is a proof of the same results, not a replacement yet.
+
+**glibc's sinf and cosf are not correctly rounded.** okay.math's float `Sin` and `Cos` are; glibc's differed in the last
+bit on 25,837 of 2,000,000 probed angles (degrees times pi/180, up to a million degrees), so the first runs of the
+frame, batcher and pulse comparisons differed by one or two units in the last place (2,748 of 60,000 rotations). The
+tests now compile the engine's code with `sin` and `cos` of a float computed in double and rounded once (equal to
+okay.math's on all 2,000,000), as the physics test already did on Windows (note 95). The engine itself keeps the C
+library's, so an engine switched to this port would turn UI frames by up to an ulp differently; nothing visible.
+
+**Language findings.** (1) OS2049 three times: a `List` push cannot read the same struct in its arguments
+(`g.traps.Push(Trap { restore = g.focus })`, `b.outVerts.Push(b.v[k])`); a local first. (2) A function named `First`
+or `Last` in a module could not be called as `fo.First(...)` from another module ("`fo` is a module, not a value",
+OS2001); renamed `FirstNode` and `LastNode`. (3) A `switch` on module constants with `default: return` in `RingStep`
+crashed (SIGSEGV inside the function) when called through the export list; a small program with the same shape did
+not crash, so it is not reduced yet; written as `if`/`else if`. The compiler was not changed.
+
+**Not done.** UILayoutUpdate's scene walk and UIKeyboardAvoid, ResolveUIFocusStyle's theme lookup, InventoryInput's
+layout builders and handlers, the batcher's font atlases and pass-through mode, and the drawing files (`UIRenderer.cpp`,
+`UIScenePass.cpp`, `UIGameHudDraw.cpp`, `UIAppPartsDraw.cpp`, `UIWidgetsMoreDraw.cpp`, `UIImageScale.cpp`), which call
+the renderer and stay C++. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/src/UI/`), itself written from the W3C's descriptions of sequential focus
+navigation and tabindex, textbook 2D affine maps, the platforms' documented keyboard behaviour (Android's adjustPan),
+SDL's documented drawing rules and Bresenham (1965). No other engine's or UI library's code was read. Our own code.
+Possible IP conflicts: none found.

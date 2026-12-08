@@ -1,0 +1,35 @@
+// A `ref` local ends with its block (design note 95, part 2): lending its owner again inside a later loop is fine. Before
+// the fix the second loop was refused (OS2059: "`b` moves out here inside a loop"), because the `ref` local from the
+// first loop still counted as pointing into `w`. Inside its own block the rules are unchanged (bad/ref_local_loop_lend).
+struct Item {
+    public int v
+}
+struct W {
+    public List<Item> items
+}
+
+function Touch(ref W w, int k) {
+    w.items[0].v += k
+}
+
+function Run(ref W w) {
+    for i in 0..2 {
+        ref Item b = w.items.At(0)
+        b.v += 1
+    }
+    {
+        ref Item c = w.items.At(0)
+        c.v *= 2
+    }
+    for i in 0..3 {
+        Touch(ref w, i)
+    }
+    while (w.items[0].v < 20) {
+        Touch(ref w, 4)
+    }
+}
+
+W w = W { items = List<Item>() }
+w.items.Push(Item { v = 1 })
+Run(ref w)
+print(w.items[0].v)

@@ -637,7 +637,7 @@ Status: **Implemented** unless marked.
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
 | `defer` | `defer stmt` | round E8: `stmt` runs at every way out of the block (its end, `return`, `break`, `continue`, an error), the latest `defer` first; only directly in a block (OS2183); it cannot leave its own code (OS2184), and what it uses cannot move before it runs (OS2185) or be a view or a name pointing into another variable (OS2186). A panic does not run it. Details: [Memory Management](Memory-Management#defer-code-that-runs-when-a-block-is-left) |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
-| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
+| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`, `panic_hook`, `object`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 | `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
 
 Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), a range
@@ -970,7 +970,9 @@ variable, a field or item of one, a slice's item, or a call with a `ref` result 
 `map.At(key)`). Changing x changes the place. Like a `match` name, x points into its variable: after that variable is
 changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees memory that moved. x can change the
 place when the place can be changed (`At`, or `[ ]` on a List the function may change); otherwise it is read only
-(OS2006). A new value or a field of a class object is OS2161.
+(OS2006). A new value or a field of a class object is OS2161. x ends with its block: once the block is left, its
+variable can be changed or lent again freely, also inside a later loop (since 2026-12-07; before, a `ref` local from
+an earlier loop made `for ... { Change(ref list) }` fail with OS2059, design note 95).
 
 ```okayscript run
 List<long> xs = List<long>()

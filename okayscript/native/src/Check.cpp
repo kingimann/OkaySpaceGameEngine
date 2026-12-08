@@ -3039,10 +3039,6 @@ private:
                     g.mapped = true;
                     P.usesMappedGlobals = true;
                 }
-                if (d.isThreadLocal && P.objectMode)
-                    Fail("OS2087", g.decl->line, g.decl->col,
-                         "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C "
-                         "library owns the thread pointer there");
                 if (d.isThreadLocal && NeedsCleanup(t))
                     Fail("OS2085", g.decl->line, g.decl->col,
                          "a threadlocal variable cannot hold " + A(t->name) + ": it needs cleanup, and nothing cleans up a "
@@ -4155,6 +4151,13 @@ private:
         if (static_cast<std::size_t>(v) >= flow.moved.size()) flow.moved.resize(static_cast<std::size_t>(v) + 1, {0, 0});
         flow.moved[static_cast<std::size_t>(v)] = {line, col};
     }
+    // Whether local variable v can still be named here (its block has not ended).
+    bool InScope(int v) const {
+        for (const auto& sc : scopes)
+            for (const auto& kv : sc)
+                if (kv.second == v) return true;
+        return false;
+    }
     // Design note 3.1 rule 2 in a loop: a variable from before the loop whose value moves out in the body (and is not
     // set again by the end of the round) would be used moved in the next round.
     void LoopMoves(const Flow& before, const Flow& end, std::size_t outer) {
@@ -4163,6 +4166,10 @@ private:
             if (!end.moved[i].first) continue;
             if (i < before.moved.size() && before.moved[i].first) continue;
             if (!fn->vars[i].viewRoots.empty()) continue;  // a view: ViewLoopEnd decides (only one read in the loop matters)
+            // a name that points into another variable (a `ref` local, a pattern name) whose block ended before this loop:
+            // lending or changing that variable in the loop "moves" it (ChangedRoot), but it can never be used again
+            // (design note 95: a `ref` into a list in one loop, then the list's owner lent in the next loop)
+            if (fn->vars[i].lentFrom >= 0 && !InScope(static_cast<int>(i))) continue;
             Fail("OS2059", end.moved[i].first, end.moved[i].second,
                  "`" + fn->vars[i].name + "` moves out here inside a loop, so the next round would use it moved (set it "
                  "again before the round ends, or `break` after the move)");
@@ -7634,11 +7641,14 @@ private:
             args(0);
             return voidT;
         }
-        // ThreadPointer stays allowed: it is 0 in a program without threads, as an object is (okay.core's panics read it)
-        if (P.objectMode && (b == kSetThreadPointer || b == kStartThread || b == kEndThread))
+        // In an object for a C or C++ program (design note 96) the C library owns the thread pointer and, on Linux, makes
+        // the threads (okay.thread calls pthread_create there): its own thread pointer cannot be set, and a thread
+        // cloned or ended behind its back would have no C library state. Windows' CreateThread and ExitThread are fine.
+        if (P.objectMode && (b == kSetThreadPointer ||
+                             ((b == kStartThread || b == kEndThread) && target != native::Target::WindowsX64)))
             Fail("OS2087", callee.line, callee.col,
-                 "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns "
-                 "the thread pointer there");
+                 "`" + full + "` is not for an object for a C or C++ program (--emit obj): the C library owns the thread "
+                 "pointer and the threads there (okay.thread starts threads through it)");
         if (b == kThreadPointer || b == kTlsImage || b == kTlsSize) {
             args(0);
             return u64;
@@ -7673,10 +7683,6 @@ private:
         ModScope* ts = FindScope("okay.thread");
         if (!ts || !ts->structs.count("Handle"))
             Fail("OS2080", e.line, e.col, "`spawn` needs `import okay.thread` (its Handle is the value of a spawn)");
-        if (P.objectMode)
-            Fail("OS2087", e.line, e.col,
-                 "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns "
-                 "the thread pointer there");
         const Type* r = Call(e);
         if (e.callee < 0 || e.builtin != kNoBuiltin)
             Fail("OS2080", callee.line, callee.col, "`spawn` takes a call of a function of the program: spawn Worker(x)");
@@ -7817,8 +7823,6 @@ private:
         if (!g.decl || !g.decl->isAsync) return r;
         ModScope* as = AsyncScope();
         if (!as) FailAt("OS2200", e, "calling an `async function` needs `import okay.async` (its Task is the value of the call)");
-        if (P.objectMode)
-            FailAt("OS2200", e, "async functions are not done yet in an object for a C or C++ program (--emit obj)");
         if (&e == discardAt_ && g.error)
             FailAt("OS2209", e, "`" + g.display + "` can fail with " + g.error->name + ", and its task is thrown away here, "
                                 "so the error would be lost: keep the task and `try await` it (or `try t.Wait()`)");
@@ -7915,7 +7919,9 @@ private:
             off += g.type->size > 0 ? g.type->size : 1;
             P.usesThreads = true;
         }
-        P.tlsSize = (off + 15) / 16 * 16;
+        // An object (design note 96): each threadlocal variable is a thread-local item of its own (.tdata, .tls$) that the
+        // C library copies for every thread; nothing of it is in the thread's block.
+        P.tlsSize = P.objectMode ? 0 : (off + 15) / 16 * 16;
         if (P.usesThreads && !P.cleanupGlobals.empty()) {  // main's end would clean up what a thread may still use
             const GlobalInfo& g = P.globals[static_cast<std::size_t>(P.cleanupGlobals[0])];
             Fail("OS2060", g.decl->line, g.decl->col,

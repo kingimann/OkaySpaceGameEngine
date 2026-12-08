@@ -144,6 +144,10 @@ void adrpRel(Image& im, int rd, std::int32_t pages);
 void adrp(Image& im, int rd, const std::string& symbol);
 void addLo12(Image& im, int rd, int rn, const std::string& symbol);
 void ldrLo12(Image& im, int rt, int rn, const std::string& symbol, int size, bool signExtend = false);
+// rd = the address of this thread's copy of the thread-local `symbol` (Inst::tls), the initial-exec model of ELF for the
+// Arm 64-bit Architecture (TLS relocations): mrs rd, tpidr_el0; adrp scratch, :gottprel:symbol; ldr scratch, [scratch,
+// :gottprel_lo12:symbol] (the symbol's offset from the thread pointer, from its GOT entry); add rd, rd, scratch.
+void leaTls(Image& im, int rd, int scratch, const std::string& symbol);
 void strLo12(Image& im, int rt, int rn, const std::string& symbol, int size);
 
 // System.

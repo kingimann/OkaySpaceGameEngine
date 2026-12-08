@@ -43040,7 +43040,7 @@ void DrawSpriteEditor(EditorState& ed) {
             img = undo.back(); undo.pop_back(); texDirty = true; ed.dirty = true;
         }
     }
-    spSameLine(ImGui::GetFrameHeight()); ImGui::SetNextItemWidth(UiPx(220));   // (no inputs: a swatch a frame high)
+    spSameLine(ImGui::GetFrameHeight()); ImGui::SetNextItemWidth(ImGui::GetFrameHeight());   // (no inputs: one swatch; it was given 220 px, a gap after it)
     ImGui::ColorEdit4("##spcol", pri, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_NoInputs);
     // Small preset palette.
     static const ImU32 kPal[] = {

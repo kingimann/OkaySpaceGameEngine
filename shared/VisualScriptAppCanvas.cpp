@@ -68,8 +68,7 @@ void VisualScriptApp::Impl::fitBox(float x0, float y0, float x1, float y1) {
     const float cw = std::max(100.0f, canvas.x1 - canvas.x0), ch = std::max(100.0f, canvas.y1 - canvas.y0);
     const float z = std::clamp(std::min((cw - 80.0f) / ((x1 - x0) * kLayout), (ch - 80.0f) / ((y1 - y0) * kLayout)) / uiScale, 0.28f, 1.2f);
     s.zoom = z;
-    const float S = kLayout * z * uiScale;
-    s.pan = vsed::VsPoint(cw * 0.5f - (x0 + x1) * 0.5f * S, ch * 0.5f - (y0 + y1) * 0.5f * S);
+    s.pan = vsed::VsPoint(cw * 0.5f - (x0 + x1) * 0.5f * kLayout * z * uiScale, ch * 0.5f - (y0 + y1) * 0.5f * kLayout * z * uiScale);
     lastFit = {s.tabId, x0, y0, x1, y1, canvas.x1 - canvas.x0, canvas.y1 - canvas.y0, s.zoom, s.pan.x, s.pan.y};
 }
 

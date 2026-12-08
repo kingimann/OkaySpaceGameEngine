@@ -4,6 +4,7 @@ import engine.okayinput.actions as a
 import engine.okayinput.pad_profiles as pp
 
 import engine.okayinput.remap_model as rm
+import okay.text as tx
 import engine.okayinput.text_bytes as tb
 
 // The C interface of remap_model.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The table
@@ -57,7 +58,7 @@ function Lines(string_view t) -> List<string> {
     unsigned long start = 0
     for (unsigned long i = 0; i <= t.length; i++) {
         if (i == t.length || t[i] == 10) {
-            if (i > start) { l.Push(string(tb.Sub(t, start, i))) }
+            if (i > start) { l.Push(string(tx.ByteRange(t, start, i))) }
             start = i + 1
         }
     }

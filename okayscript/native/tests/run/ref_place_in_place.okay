@@ -1,0 +1,55 @@
+module ref_place_in_place
+import okay.collections
+
+// Design note 101 (the OkayInput port, note 97.2, gaps 3 and 4): `ref var b = s.actions.At(i).bindings.At(j)` was OS2161
+// ("`ref` names a place inside a variable"), so the port took two `ref var`s; and a `ref` local still in scope, not read
+// in a loop, was "moved" by a loop that lent its variable (OS2059), so the port put it in a block of its own. A place
+// inside a place now names its variable through the calls (design note 98's places), and a loop that never reads such a
+// name may end it.
+
+struct Binding {
+    public long key
+}
+struct Action {
+    public List<Binding> bindings
+    public long uses
+}
+struct Set {
+    public List<Action> actions
+    public long frames
+}
+
+function Touch(ref Set s) {
+    s.frames += 1
+}
+
+function main() {
+    Set s = Set { actions = List<Action>(), frames = 0 }
+    for (int i = 0; i < 2; i++) {
+        s.actions.Push(Action { bindings = List<Binding>(), uses = 0 })
+        s.actions.At(i as unsigned long).bindings.Push(Binding { key = 10 * i })
+        s.actions.At(i as unsigned long).bindings.Push(Binding { key = 10 * i + 1 })
+    }
+    ref var b = s.actions.At(1).bindings.At(0)
+    b.key += 100
+    s.frames += 1                        // a field apart from the path: b stays usable
+    b.key += 1
+    ref var c = s.actions[0].bindings[1] // `[ ]` twice: At twice, c can change the item
+    c.key = 7
+    List<List<long>> grid = List<List<long>>()
+    grid.Push(List<long>())
+    grid.At(0).Push(5)
+    ref var g = grid.At(0).At(0)
+    g += 1
+    print(grid[0][0])                    // 6
+    // a `ref` local in scope, then its variable lent in a loop that never reads it
+    ref var a = s.actions.At(0)
+    a.uses += 10
+    for (int i = 0; i < 3; i++) {
+        Touch(ref s)
+    }
+    print(s.actions[1].bindings[0].key)  // 111
+    print(s.actions[0].bindings[1].key)  // 7
+    print(s.actions[0].uses)             // 10
+    print(s.frames)                      // 4
+}

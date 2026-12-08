@@ -2,6 +2,7 @@ module engine.okayinput.recorder
 import okay.math
 import okay.text
 import engine.okayinput.pad_remap as pr
+import okay.text as tx
 import engine.okayinput.text_bytes as tb
 
 // OkayInput's input recorder in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note 97.3 of
@@ -166,7 +167,7 @@ function ReadWord(string_view s, ref In st, ref string out) {
     unsigned long a = st.pos
     while (st.pos < s.length && !tb.IsSpace(s[st.pos])) { st.pos++ }
     if (st.pos >= s.length) { st.state = st.state | END }
-    out = string(tb.Sub(s, a, st.pos))
+    out = string(tx.ByteRange(s, a, st.pos))
 }
 
 function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
@@ -322,7 +323,7 @@ function ReadFloat(string_view s, ref In st, ref float out) {
 // One "f ..." line: false when its head is not one (the whole text is then refused).
 function ReadFrame(string_view line, ref Frame f) -> bool {
     long bar = tb.FindByte(line, 124, 0)
-    string_view head = if (bar < 0) line else tb.Sub(line, 0, bar as unsigned long)
+    string_view head = if (bar < 0) line else tx.ByteRange(line, 0, bar as unsigned long)
     In st = In()
     string tag = string()
     string mtag = string()
@@ -345,7 +346,7 @@ function ReadFrame(string_view line, ref Frame f) -> bool {
     long at = bar
     while (at >= 0) {
         long next = tb.FindByte(line, 124, (at + 1) as unsigned long)
-        string_view part = tb.Sub(line, (at + 1) as unsigned long, if (next < 0) line.length else next as unsigned long)
+        string_view part = tx.ByteRange(line, (at + 1) as unsigned long, if (next < 0) line.length else next as unsigned long)
         In ps = In()
         string pt = string()
         int conn = 0
@@ -380,22 +381,22 @@ public function StartPlayback(ref Recorder r, string_view textIn) -> bool {
     while (i < textIn.length) {
         long nl = tb.FindByte(textIn, 10, i)
         unsigned long e = if (nl < 0) textIn.length else nl as unsigned long
-        string_view line = tb.Sub(textIn, i, e)
+        string_view line = tx.ByteRange(textIn, i, e)
         i = if (nl < 0) textIn.length else e + 1
         if (first) {
-            if (!tb.Begins(line, "okayinputrec ") || tb.Atoi(tb.CStr(tb.From(line, 13))) != 1) { return false }
+            if (!tx.StartsWith(line, "okayinputrec ") || tb.Atoi(tb.CStr(tb.From(line, 13))) != 1) { return false }
             first = false
             continue
         }
-        if (tb.Begins(line, "seed ")) {
+        if (tx.StartsWith(line, "seed ")) {
             seed = tb.Strtoull(tb.CStr(tb.From(line, 5)))
             continue
         }
-        if (tb.Begins(line, "note ")) {
+        if (tx.StartsWith(line, "note ")) {
             note = string(tb.From(line, 5))
             continue
         }
-        if (!tb.Begins(line, "f ")) { continue }
+        if (!tx.StartsWith(line, "f ")) { continue }
         Frame f = Frame()
         if (!ReadFrame(line, ref f)) { return false }
         frames.Push(f)

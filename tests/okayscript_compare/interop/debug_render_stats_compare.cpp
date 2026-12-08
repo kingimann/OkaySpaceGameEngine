@@ -283,7 +283,13 @@ int main() {
     bad = 0;
     n = 0;
     for (int i = 0; i < 40000; ++i, ++n) {
-        const uint64_t v = rnd.Below(4) == 0 ? rnd.Next() >> rnd.Below(64) : rnd.Below(2000000);
+        static const uint64_t edges[] = {9999, 10000, 999949, 999950, 999999, 1000000, 9999999999ull, ~0ull};
+        uint64_t v = rnd.Below(2000000);
+        if (i < 8) v = edges[i];
+        else if (rnd.Below(4) == 0) {
+            const uint64_t big = rnd.Next();
+            v = big >> rnd.Below(64);
+        }
         const std::string got = CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_render_format_count(v, o, room); });
         bool ok = SameTextShown(DebugStatsOverlay::FormatCount(v), got, "format count", i);
         const int w = RandInt(rnd, -2, 70000), hh = RandInt(rnd, -2, 70000), bpp = RandInt(rnd, -1, 16), layers = RandInt(rnd, -1, 4);

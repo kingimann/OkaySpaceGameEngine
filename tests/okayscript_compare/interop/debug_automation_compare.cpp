@@ -15,6 +15,26 @@
 
 #include "compare_util.hpp"
 
+#ifdef _WIN32
+// MinGW's linker keeps the undefined references of the scene-bound half it leaves out (--gc-sections drops the code but
+// still asks for these): stand-ins that nothing here calls.
+namespace okay {
+std::string GameObject::Path() const { return {}; }
+std::shared_ptr<const ComponentTypeInfo> PropertyRegistry::FindFor(const Component&) { return {}; }
+GameObject* Scene::FindByGuid(const std::string&) const { return nullptr; }
+std::vector<GameObject*> Scene::FindGameObjectsWithName(const std::string&) const { return {}; }
+std::vector<GameObject*> Scene::FindAllByPath(const std::string&) const { return {}; }
+Vec3 Transform::Position() const { return {}; }
+void Transform::SettleChildren() const {}
+namespace automation::detail {
+void RegisterEngineCommands(Registry&) {}
+}  // namespace automation::detail
+namespace scriptbind {
+const ClassBinding* ClassOf(const Component&) { return nullptr; }
+}  // namespace scriptbind
+}  // namespace okay
+#endif
+
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -62,7 +82,11 @@ json::Value RandomJson(InputRandom& r, int depth) {
     switch (r.Below(depth > 1 ? 6 : 9)) {
     case 0: return json::Value();
     case 1: return json::Value::Boolean(r.Below(2) == 0);
-    case 2: return json::Value::Num(r.Below(5) == 0 ? 1e300 : RandInt(r, -5, 5) * (r.Below(3) == 0 ? 0.5 : 1.0));
+    case 2: {
+        if (r.Below(5) == 0) return json::Value::Num(1e300);
+        const int k = RandInt(r, -5, 5);
+        return json::Value::Num(k * (r.Below(3) == 0 ? 0.5 : 1.0));
+    }
     case 3: return json::Value::Str(Pick(r, {"fast", "slow", "", "x\"y", "\xc3\xa9"}));
     case 4: {
         json::Value a = json::Value::Arr();

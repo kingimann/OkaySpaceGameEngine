@@ -8976,3 +8976,109 @@ CommonMark's description of the constructs above), the C standard's descriptions
 "%+lld" and snprintf's cut), `strtod`, `atoi`, `llround`, `ispunct` and `isalnum` in the C locale, and the C++
 standard's `std::stable_sort`, `std::map` order and `std::string` comparison. Our own code; no other project's code.
 **Possible IP conflicts:** none found.
+
+## 107. Debug, testing and automation port, step 2: test reports, regression compares, frame debugger, render stats, automation checks (2026-12-08)
+
+The second step of the "Debug, testing and automation" row, after note 106 (whose survey sorted the files): the next
+largest pure parts, ported and compared with the C++; not switched on in the engine. Six modules in
+`okayscript/engine/debug/`, five C interfaces:
+
+- **`test_registry.okay`** (`TestRegistry.cpp`): `Matches` (a glob with one way back to the last `*`, on the C strings
+  as `c_str()` gives them; a pattern with neither `*` nor `?` a substring), `Select` (sorted by suite, then name,
+  stably), the console's result line and detail lines (notes only for a failure or verbose), the summary, the text
+  report, the JUnit XML (one `<testsuite>` per suite in first-seen order, `?` for control bytes XML 1.0 forbids) and
+  `RunMain`'s command line (`--name=value` and `--name value`, comma lists, the usage, every error, `--list`, no match)
+  over tests whose outcomes are given as data, with the report files' write results as inputs. Running a body
+  (`std::function`, exceptions, the clock) stays C++.
+- **`regression.okay`** (`Regression.cpp`'s pure half): `CompareText` (CR, LF and CRLF, trailing blanks and blank lines,
+  numbers picked out as strtod reads them, never from inside a word, within an absolute or relative tolerance),
+  `CompareBinary` (bytes within a tolerance, or little-endian floats, two NaNs alike), the golden-file answers (the
+  file's bytes, or that it could not be read or written, are inputs), the scene digest's `Fixed` text, its FNV-1a hash
+  (the engine's start value 1469598103934665603, through `engine.core.save_text`'s `Fnv1a`), `HashHex`, the golden
+  text and `DiffDigests`, `CompareImages` with its diff image, `HasExtension`, the PPM reader (P6 and P3, `#`
+  comments) and writer on bytes, and `CheckImageGolden`'s message. `DigestScene` (a live Scene), PNG files and the
+  software renderer stay C++.
+- **`draw_calls.okay`** (`DrawCallRecorder.cpp`): capture requested, begun at the next frame, ended at its end, the call
+  limit and "truncated", the break with its stepping and clamping, the executed count, replay's skip test, the filter
+  (kinds, exact pass, material, mesh and shader, triangles, executed only, text in seven fields with or without case),
+  the summary (switches, unique counts through `Map`) and its text (snprintf's cut at 319 bytes kept), the JSON and
+  text exports. The atomics and the spin lock are one thread's plain values; the global hook slot stays C++.
+- **`render_stats.okay`** (`RenderStats.cpp`): `EstimateTextureBytes`, `GpuFrameStats`' text (the 479-byte cut kept)
+  and JSON, and the collector as plain values (counters, switches when the bound id changes, the byte totals clamped
+  at zero, the last frame, the history ring). The GPU timer, `ApplyToProfiler` and the shader build clock stay C++.
+- **`stats_overlay.okay`** (`DebugStatsOverlay.cpp`) on the ported models of note 106 and this note: FPS and frame
+  time over the smoothing window, the detailed percentiles (the 159-byte cut kept), CPU and GPU time, spikes, memory
+  with its biggest categories and leak warnings, the render lines, providers' lines (their texts are inputs: a
+  `std::function` stays C++), `FormatCount`, and the frame and memory graphs.
+- **`automation.okay`** (`Automation.cpp`'s checks): the parameter types and their JSON Schema, `InputSchema`,
+  `Describe`, `Validate`, the registry's rules (the name, one MCP tool name per command, parameter names, Undoable
+  implies Mutates) and its sorted order, aliases, the commands by prefix, everything `Run` answers before a handler
+  (unknown command with the similar ones, invalid parameters, no editor, no scene, the two Play refusals) as Result
+  JSON, the `Call` readers, and a job's `Report`, `Note` (the newest 200) and JSON. JSON comes in through
+  `engine.core.json`'s reader and goes out as text written field by field, the same bytes as `json::Write`
+  (`engine.core.json` has no builder, and its `Value` is not `Copying`; text keeps the port small). The handlers, the
+  job table's running, the hosts and the engine's command list stay C++.
+
+No cryptography is in this step (the FNV-1a digest hash is not a cryptographic hash).
+
+**Shared code extended** (rule 19c): `engine.core.text_util`'s `XmlEscape` takes an optional byte to write for a
+forbidden control byte (the test report's `?`; the manifests still leave them out); `debug_util.okay` gained `Records`
+and `Fields` for the C interfaces' records (on `text_util`'s `SplitExact`), and its `AppendNum` now keeps the C++'s
+63-byte snprintf cut (a value past about 1e60; step 1's tests never reached it). `text_util_compare` and step 1's five
+programs were run again: no difference.
+
+**Engine changes** (compiled with g++ and MinGW, `-fsyntax-only`, and into the comparison programs; the
+`test_testing_registry` and `test_debug_draw_calls` unit tests built standalone and passed, 119 and 93 checks):
+`Regression.cpp` reads the numbers in a text line with `numparse::ReadDouble` (was `strtod`: Microsoft's runtime reads
+"0x1p3" as 0), the PPM header and P3 values with `numparse::Atoi` (was `atoi`), a P3 value times 255 in `long long`
+(an `int` overflow for a value past 8,421,504), writes a float difference with `numparse::FixedText` (was
+`std::to_string`, whose NaN text differs by runtime), and the allowed pixel count through `SafeSize` (a NaN fraction
+was an undefined cast). `TestRegistry.cpp`: milliseconds through `SafeInt64`, the JUnit times by `FixedText` (no
+longer cut at 31 bytes). `RenderStats.cpp`, `DebugStatsOverlay.cpp`: the "%.3f", "%.1f" and "%.2f" of times by
+`FixedText` (a huge time is no longer cut at 95 bytes; the detailed line keeps its 159). `Automation.cpp`: `Call::Int`
+through `SafeInt64`. Headers unchanged.
+
+**Results** (`tests/okayscript_compare/interop/debug_tests_compare.cpp`, `debug_regression_compare.cpp`,
+`debug_draw_calls_compare.cpp`, `debug_render_stats_compare.cpp`, `debug_automation_compare.cpp`): 100,000 name patterns (NUL bytes among them), 6,000 registries through `Select` (13,171 tests selected), 16,000 report checks (text, JUnit XML, result lines plain and verbose; NaN, infinite and huge times, XML entities and control bytes), 3,000 command lines run through `RunMain` (1,170 that ran tests whose bodies pass, fail, stop, skip and throw); 30,000 text compares (17,492 that differ), 1,200 golden-file answers on real files (read, missing, updated, not writable), 30,000 binary compares, 100,000 `Fixed` numbers, 16,000 digest texts and diffs, 10,000 image compares (every option, NaN fractions, sizes that differ), 9,000 PPM checks (6,000 random, commented and damaged files read, 2,710 of them good; 1,500 written; 1,500 `CheckImageGolden` answers), 20,000 extensions; 800 frame-debugger sessions (135,881 checks: 26,420 calls recorded, 8,089 exports, filters, stepping, replay); 400 render-stats sessions (68,445 checks with the overlay: 58,625 overlay lines, 678 leak warnings, 2,540 spike counts above 0) and 40,000 counts and texture estimates; 1,500 automation registries (97,682 checks: 3,180 commands added, describes, validates, 1,438 runs that would go on, 1,231 refusals, the Call readers) and 300 jobs (900 checks). 0 differences. Run as linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; the five programs
+linked for windows-x64 by MinGW and checked by `check_pe` (not run; MinGW's linker keeps the undefined references of
+the sections `--gc-sections` drops, so the regression and automation tests define never-called stand-ins under `_WIN32`);
+the linux-arm64 objects build.
+The C++ sides that include scene-bound files (`Regression.cpp`, `RenderStats.cpp` with the overlay, `Automation.cpp`)
+are linked with `-ffunction-sections -fdata-sections -Wl,--gc-sections` (`NAME.cxxflags`), so the scene half they do
+not call is left out instead of linking the engine; `Image::Load` and `SavePNG` are stand-ins in the regression test
+(only `.ppm` paths). The regression test uses a temporary folder for its golden files and removes it.
+
+**Planted bugs.** 14 one-line changes (an empty pattern matching, "1 tests", the number tolerance's `<=`, the 'E' after
+a number, `Fixed`'s `>= 9e15`, the diff image's dim grey, the byte after a P6 header, replay's `>`, StepBack's
+`count - 2`, the texture bind's switch test, the 479-byte cut, `FormatCount`'s `>= 10000`, Describe's "refused", the
+newest 200 job notes): all caught; two (the 'E' and `FormatCount`) only after the tests gained "1E" tokens and the
+exact count edges.
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C boundary, each including its text in and out): a 200-test JUnit report 6.1x the C++ time,
+a 400-line text compare 5.2x, a 256x256 image compare 28x (the image is copied in from C a byte at a time and the diff
+image out the same way), a 2,000-call JSON export 2.2x, the overlay's lines 31x (the C interface copies the whole frame
+history and tracker into the sources each call), a parameter check 47x (the port parses the JSON text each call; the C++
+is given the parsed value).
+Not tuned.
+
+**Not bit for bit, on purpose.** Nothing in the outputs. The C++'s `std::sort` of leak suspects leaves equal growth in no
+set order, so the overlay test sorts each run of "Possible leak:" lines on both sides before comparing; NaN frame times
+are left out (`std::sort` of NaN). The test registry's run prints real milliseconds; the test sets them to 0 in the
+C++'s text and gives the port 0 seconds.
+
+**Language gaps found** (worked around): (1) a function named `List` clashes with the type (OS2056, as note 106's
+`Lines`): renamed `WithPrefix`; (2) a `string_view` constant is refused (OS2002: a constant is a number, a bool or a
+char): the usage text is a function; (3) integer overflow panics, so FNV-1a and the 64-bit counters use `*%` and `+%`.
+None blocked the port.
+
+**Not done** (the next steps): `Mcp`'s JSON-RPC answers, `Agent`'s request builders and answer readers, `Chat`'s
+stream assembler and saved chats, `ChatLayout`, `SceneValidator`'s report text; then switches in the engine. A real
+Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/Testing/TestRegistry.hpp`, `Regression.hpp`,
+`engine/include/okay/Debug/DrawCallRecorder.hpp`, `RenderStats.hpp`, `DebugStatsOverlay.hpp`,
+`engine/include/okay/Automation/Automation.hpp` and their `.cpp` files), the C standard's `printf` ("%.*f", "%4u",
+"%-13s", "%llu", "%zu" and snprintf's cut), `strtod`, `atoi` and `isspace` / `isalnum` in the C locale, RFC 8259 (JSON),
+JSON Schema's core vocabulary (draft 2020-12), the Netpbm PPM format's description (P6 and P3, `#` comments), the
+JUnit XML report's usual shape and XML 1.0's character rules, and the FNV-1a hash's public description. Our own code; no
+other project's code. **Possible IP conflicts:** none found.

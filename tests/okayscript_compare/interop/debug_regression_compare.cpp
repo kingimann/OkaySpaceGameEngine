@@ -31,6 +31,18 @@ bool Image::Load(const std::string&, std::string* error) {
 }
 bool Image::SavePNG(const std::string&) const { return false; }
 }  // namespace okay
+#ifdef _WIN32
+// MinGW's linker keeps the undefined references of the scene half it leaves out (--gc-sections drops the code but
+// still asks for these): stand-ins that nothing here calls.
+namespace okay {
+Vec3 Transform::Position() const { return {}; }
+Quat Transform::Rotation() const { return {}; }
+Vec3 Transform::LossyScale() const { return {}; }
+namespace testing {
+std::string ComponentTypeName(const Component&) { return {}; }
+}  // namespace testing
+}  // namespace okay
+#endif
 
 extern "C" {
 OKAY_C uint64_t okay_debug_regression_text(const uint8_t* a, uint64_t na, const uint8_t* e, uint64_t ne, bool normalize, bool trim,
@@ -94,7 +106,7 @@ std::string RandomLine(InputRandom& r) {
     for (uint32_t k = 0; k < parts; ++k) {
         if (k) l += Pick(r, {" ", ",", "=", "|", "  ", "\t", ";"});
         l += Pick(r, {"pos", "1.500", "-2", "+3", ".25", "-.5", "1e5", "1e", "2E-3x", "Cube2", "0x1p3", "0x1A", "7_", "nan",
-                      "12.5.3", "-", ".", "a1", "3ms", "100", "1e400", "-0", "4.0001", "word"});
+                      "12.5.3", "-", ".", "a1", "3ms", "100", "1e400", "-0", "4.0001", "word", "1E", "5E,", "2Ex"});
     }
     if (r.Below(6) == 0) l += Pick(r, {" ", "\t", " \t", "\r"});
     return l;
@@ -240,7 +252,13 @@ std::string RandomPpm(InputRandom& r) {
     const int maxv = r.Below(5) == 0 ? RandInt(r, 0, 300) : (r.Below(2) ? 255 : 100);
     auto space = [&]() { return Pick(r, {" ", "\n", "\t", "  ", " # note\n", "\r\n"}); };
     std::string s = p6 ? "P6" : "P3";
-    s += space() + std::to_string(w) + space() + std::to_string(h) + space() + std::to_string(maxv);
+    // one random draw per statement
+    s += space();
+    s += std::to_string(w);
+    s += space();
+    s += std::to_string(h);
+    s += space();
+    s += std::to_string(maxv);
     if (p6) {
         s += Pick(r, {"\n", " ", "\t"});
         const int n = w * h * 3;
@@ -369,8 +387,8 @@ int main() {
             std::vector<std::string> v;
             const uint32_t k = rnd.Below(10);
             for (uint32_t j = 0; j < k; ++j) {
-                std::string l = "World/" + Pick(rnd, {"A", "B", "Crate", "Crate#2", "\xc3\xa9t\xc3\xa9"}) + "|active=" +
-                                Pick(rnd, {"0", "1"});
+                std::string l = "World/" + Pick(rnd, {"A", "B", "Crate", "Crate#2", "\xc3\xa9t\xc3\xa9"});
+                l += "|active=" + Pick(rnd, {"0", "1"});
                 l += "|pos=" + Fixed(OddDouble(rnd), 3);
                 v.push_back(l);
             }
@@ -408,7 +426,11 @@ int main() {
         const int w = RandInt(rnd, 0, 6), h = RandInt(rnd, 0, 5);
         const Image e = RandomImage(rnd, w, h);
         Image a = NearImage(rnd, e);
-        if (rnd.Below(10) == 0) a = RandomImage(rnd, RandInt(rnd, 0, 6), RandInt(rnd, 0, 5));
+        if (rnd.Below(10) == 0) {
+            const int aw = RandInt(rnd, 0, 6);
+            const int ah = RandInt(rnd, 0, 5);
+            a = RandomImage(rnd, aw, ah);
+        }
         const ImageCompareOptions o = RandomImageOptions(rnd);
         const ImageCompareResult want = CompareImages(a, e, o);
         if (want.match) ++matched;
@@ -447,7 +469,9 @@ int main() {
         if (!SameTextShown(want, got, "ppm read", i)) ++bad;
     }
     for (int i = 0; i < 1500; ++i) {
-        const Image im = RandomImage(rnd, RandInt(rnd, 0, 5), RandInt(rnd, 0, 4));
+        const int iw = RandInt(rnd, 0, 5);
+        const int ih = RandInt(rnd, 0, 4);
+        const Image im = RandomImage(rnd, iw, ih);
         const fs::path path = dir / "w.ppm";
         fs::remove(path);
         const bool saved = SaveImageFile(im, path.string());
@@ -466,7 +490,14 @@ int main() {
         const uint32_t kind = rnd.Below(5);
         const fs::path golden = kind == 4 ? notDir / "g.ppm" : dir / "g.ppm";
         const std::string gs = golden.string();
-        const Image other = rnd.Below(3) == 0 ? RandomImage(rnd, RandInt(rnd, 1, 4), RandInt(rnd, 1, 3)) : NearImage(rnd, im);
+        Image other;
+        if (rnd.Below(3) == 0) {
+            const int ow = RandInt(rnd, 1, 4);
+            const int oh = RandInt(rnd, 1, 3);
+            other = RandomImage(rnd, ow, oh);
+        } else {
+            other = NearImage(rnd, im);
+        }
         if (kind == 0 || kind == 1) SaveImageFile(other, gs);
         if (kind == 1) WriteFileBytes(golden, "P6\n");
         if (kind == 2) fs::remove(golden);

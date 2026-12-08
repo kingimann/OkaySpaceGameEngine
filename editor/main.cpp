@@ -46524,15 +46524,22 @@ int main(int argc, char** argv) {
             if (std::getenv("OKAY_UI_ASSETS") && s_focusFrames == 31) g_showAssetManager = true;
             // OKAY_UI_PANEL="Sprite Editor,Animator": open those panels (their labels in Window > Panels) and bring them forward
             // (UI round 12: screenshots of windows no other hook opens).
+            // UI round 16: a label with a comma in it ("Items, Loot & Recipes") is matched whole first, so it opens too.
             if (const char* pn = std::getenv("OKAY_UI_PANEL"); pn && s_focusFrames > 30 && s_focusFrames < 90) {
                 int npd = 0; const DockPanelDef* pd = DockPanels(npd);
-                std::string all = pn, cur;
-                for (char c : all + ",") {
-                    if (c != ',') { cur += c; continue; }
+                auto openPanel = [&](const std::string& name) {
+                    bool hit = false;
                     for (int i = 0; i < npd; ++i)
-                        if (cur == pd[i].label && pd[i].open) { *pd[i].open = true; if (s_focusFrames > 32) ImGui::SetWindowFocus(pd[i].window); }
-                    cur.clear();
-                }
+                        if (name == pd[i].label && pd[i].open) { hit = true; *pd[i].open = true; if (s_focusFrames > 32) ImGui::SetWindowFocus(pd[i].window); }
+                    return hit;
+                };
+                std::string all = pn, cur;
+                if (!openPanel(all))
+                    for (char c : all + ",") {
+                        if (c != ',') { cur += c; continue; }
+                        openPanel(cur);
+                        cur.clear();
+                    }
             }
             // OKAY_UI_SCRIPT=1: give the selection a starter C# script and open the Script
             // Editor; OKAY_UI_VS=1: open the node editor on a small demo graph (screenshots).
@@ -46940,6 +46947,8 @@ int main(int argc, char** argv) {
                     okay::editor::vsed::State().frameAll = true;
                 }
                 okay::editor::vsed::State().frameAll = true;
+                // OKAY_UI_VSSEL=1: select the Say Text block, so its "What is this?" card shows (UI round 16 screenshots)
+                if (std::getenv("OKAY_UI_VSSEL")) { okay::editor::vsed::State().sel = {pr}; okay::editor::vsed::State().selected = pr; }
                 g_showVisualScript = true;
             }
             // OKAY_UI_CHARMODEL=model.glb: a Third Person player wearing that model,

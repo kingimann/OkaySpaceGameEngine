@@ -277,7 +277,7 @@ void SceneBuildSync(EditorState& ed) {
 }
 
 void DrawSceneManager(EditorState& ed) {
-    ImGui::SetNextWindowSize(ImVec2(560, 480), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(560.0f, 480.0f);   // UI round 16: grows with the UI scale, inside the editor window (as item 57)
     if (!ImGui::Begin("Scene Manager###Scenes", &g_showScenes)) { ImGui::End(); return; }
 
     const bool hasProject = !ed.projectDir().empty();
@@ -370,7 +370,7 @@ void DrawSceneManager(EditorState& ed) {
         } else ImGui::TextDisabled("  -");
         ImGui::SameLine();
         if (okay::ui2d::Tex th = r.exists ? GetSceneThumb(r.path) : nullptr) {
-            ImGui::Image((ImTextureID)th, ImVec2(28, 28));
+            ImGui::Image((ImTextureID)th, ImVec2(oked::UiPx(28.0f), oked::UiPx(28.0f)));   // UI round 16: at the UI scale
             ImGui::SameLine();
         }
         const bool isOpen = !openPath.empty() && openPath == r.path;

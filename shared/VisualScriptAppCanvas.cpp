@@ -15,6 +15,7 @@
 // Written from general node-graph editor behaviour and the OkayUI drawing interface; no code, names, icons or look from any other
 // editor (rule 19a).
 #include "VisualScriptAppImpl.hpp"
+#include "EditorLayoutMath.hpp"   // Frame All's rules, shared with the node canvases (UI round 16)
 
 #include <algorithm>
 #include <cctype>
@@ -52,24 +53,64 @@ UI::Vec2 VisualScriptApp::Impl::toWorld(float sx, float sy) const {
 
 void VisualScriptApp::Impl::frameAll(bool selectionOnly) {
     vsed::VsEditState& s = st();
-    float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+    std::vector<Rect> boxes;
     for (const auto& n : s.g.nodes) {
         if (selectionOnly && !s.sel.count(n.id)) continue;
         const vsed::VsBoxF b = vsed::VsLiveBox(s, n);
-        x0 = std::min(x0, b.x); y0 = std::min(y0, b.y); x1 = std::max(x1, b.x + b.w); y1 = std::max(y1, b.y + b.h);
+        boxes.push_back({b.x, b.y, b.x + b.w, b.y + b.h});
     }
     lastFit.tab = -1;
-    if (x0 > x1) { s.zoom = 1.0f; s.pan = vsed::VsPoint(40, 40); return; }
-    fitBox(x0, y0, x1, y1);
+    if (boxes.empty()) { s.zoom = 1.0f; s.pan = vsed::VsPoint(40, 40); return; }
+    fitBox(boxes);
 }
 
-void VisualScriptApp::Impl::fitBox(float x0, float y0, float x1, float y1) {
+bool VisualScriptApp::Impl::minimapShown(float W, float H) const {
+    return settings.showMinimap && !vsed::State().g.nodes.empty() && W > px(320.0f) && H > px(220.0f);
+}
+
+// Frame All (UI round 16, audit item 62: the rules of the Animator, Behavior Tree and Dialogue canvases, editor/EditorLayoutMath.hpp).
+// The graph is fitted with 40 px times the UI scale round it and centred; the zoom stays 0.28 to 1.2 (the person's zoom, the one shown).
+// Round 14's floor: it is never drawn smaller on screen than Frame All at 100% would draw it in the same window (the canvas then
+// `canvasMore100` px wider, the side panes at their 100% widths); when the graph is then wider than the canvas, its leftmost block (where
+// the flow starts) stays in view and the person pans to the rest. Round 15's minimap rule: when a block would land under the minimap,
+// the graph is framed again left of it or above it (FrameCanvasClear). At 100% with no block under the minimap this is the old
+// formula exactly (the same arithmetic, so the same pixels).
+void VisualScriptApp::Impl::fitBox(const std::vector<Rect>& boxes) {
+    namespace el = okay::edlayout;
     vsed::VsEditState& s = st();
+    float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+    for (const Rect& b : boxes) { x0 = std::min(x0, b.x0); y0 = std::min(y0, b.y0); x1 = std::max(x1, b.x1); y1 = std::max(y1, b.y1); }
+    if (boxes.empty() || x0 > x1 || y0 > y1) return;
     const float cw = std::max(100.0f, canvas.x1 - canvas.x0), ch = std::max(100.0f, canvas.y1 - canvas.y0);
-    const float z = std::clamp(std::min((cw - 80.0f) / ((x1 - x0) * kLayout), (ch - 80.0f) / ((y1 - y0) * kLayout)) / uiScale, 0.28f, 1.2f);
-    s.zoom = z;
-    s.pan = vsed::VsPoint(cw * 0.5f - (x0 + x1) * 0.5f * kLayout * z * uiScale, ch * 0.5f - (y0 + y1) * 0.5f * kLayout * z * uiScale);
-    lastFit = {s.tabId, x0, y0, x1, y1, canvas.x1 - canvas.x0, canvas.y1 - canvas.y0, s.zoom, s.pan.x, s.pan.y};
+    // the boxes as drawn at zoom 1 and 100% (kLayout x stored units): FrameCanvas* draw them zoom x the UI scale bigger
+    std::vector<el::Rc> drawn;
+    drawn.reserve(boxes.size());
+    std::size_t first = 0;   // the anchor: the leftmost block (the top one of those), where a graph's flow starts
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        const Rect& b = boxes[i];
+        drawn.push_back(el::Rc{b.x0 * kLayout, b.y0 * kLayout, b.x1 * kLayout, b.y1 * kLayout});
+        if (b.x0 < boxes[first].x0 || (b.x0 == boxes[first].x0 && b.y0 < boxes[first].y0)) first = i;
+    }
+    const el::Rc anchor = drawn[first];
+    const float sc = el::CanvasUiScale(uiScale);
+    const bool mapOn = minimapShown(canvas.x1 - canvas.x0, canvas.y1 - canvas.y0);
+    const el::CanvasCorner corner = mapOn ? el::CanvasCorner{minimapW() + 2.0f * minimapGap(), minimapH() + 2.0f * minimapGap()} : el::CanvasCorner{};
+    const float cw100 = cw + std::max(0.0f, canvasMore100);
+    const el::CanvasFrame plain = el::FrameCanvasBounds(x0 * kLayout, y0 * kLayout, x1 * kLayout, y1 * kLayout, cw, ch, sc, cw100, true, anchor.x0,
+                                                        anchor.y0, anchor.x1, anchor.y1, 0.28f, 1.2f);
+    if (uiScale == 1.0f && !el::FrameHitsCorner(plain, sc, drawn, cw, ch, corner)) {   // 100%: the old formula, to the last bit
+        const float z = std::clamp(std::min((cw - 80.0f) / ((x1 - x0) * kLayout), (ch - 80.0f) / ((y1 - y0) * kLayout)) / uiScale, 0.28f, 1.2f);
+        s.zoom = z;
+        s.pan = vsed::VsPoint(cw * 0.5f - (x0 + x1) * 0.5f * kLayout * z * uiScale, ch * 0.5f - (y0 + y1) * 0.5f * kLayout * z * uiScale);
+    } else {
+        const el::CanvasFrame f = el::FrameCanvasClear(drawn, cw, ch, sc, cw100, true, anchor, corner, 0.28f, 1.2f);
+        s.zoom = f.zoom * sc / uiScale;   // the same on-screen size when the scale is past FrameCanvas*'s 0.5 to 4
+        s.pan = vsed::VsPoint(f.panX, f.panY);
+    }
+    lastFit.tab = s.tabId;
+    lastFit.boxes = boxes;
+    lastFit.w = canvas.x1 - canvas.x0; lastFit.h = canvas.y1 - canvas.y0;
+    lastFit.zoom = s.zoom; lastFit.panX = s.pan.x; lastFit.panY = s.pan.y;
 }
 
 // ---- the canvas --------------------------------------------------------------------------------------------------------------
@@ -83,7 +124,7 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
     // the canvas changed size since Frame All (a loading bar came or went) and the view is still the fitted one: fit the same box again
     if (lastFit.tab == s.tabId && (W != lastFit.w || H != lastFit.h) && s.zoom == lastFit.zoom && s.pan.x == lastFit.panX &&
         s.pan.y == lastFit.panY)
-        fitBox(lastFit.x0, lastFit.y0, lastFit.x1, lastFit.y1);
+        fitBox(std::vector<Rect>(lastFit.boxes));
     if (s.frameAll || s.frameSel) { frameAll(s.frameSel && !s.frameAll); refit = s.frameSel && !s.frameAll ? -kRefit : kRefit; s.frameAll = s.frameSel = false; }
     else if (refit != 0) { frameAll(refit < 0); refit += refit < 0 ? 1 : -1; }
     if (s.focusNode >= 0) {
@@ -97,11 +138,14 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
     helpCard = Rect{};
     {
         const vsed::VsEditNode* sn = g.find(s.selected);
-        if (sn && vsed::VsDefFor(g, *sn) && !s.missing && W > 360 && H > 220) {
+        // UI round 16 (audit item 62): its sizes follow the UI scale (at 150% its title and Hide button were cut in a 100% card)
+        if (sn && vsed::VsDefFor(g, *sn) && !s.missing && W > px(360.0f) && H > px(220.0f)) {
             const bool open = vsed::VsPrefs().helpCardOpen;
-            const float below = settings.showMinimap && !g.nodes.empty() ? 110.0f : 0.0f;   // the minimap keeps the corner
-            const float cw = std::min(360.0f, std::max(220.0f, W - 32.0f)), chh = open ? std::max(120.0f, (H - below) * 0.6f) : 34.0f;
-            helpCard = {X + W - cw - 14.0f, Y + H - below - chh - 14.0f, X + W - 14.0f, Y + H - below - 14.0f};
+            const float below = settings.showMinimap && !g.nodes.empty() ? minimapH() + minimapGap() : 0.0f;   // the minimap keeps the corner
+            const float cw = std::min(px(360.0f), std::max(px(220.0f), W - px(32.0f))),
+                        chh = open ? std::max(px(120.0f), (H - below) * 0.6f) : px(34.0f);
+            const float e = px(14.0f);
+            helpCard = {X + W - cw - e, Y + H - below - chh - e, X + W - e, Y + H - below - e};
         }
     }
     wiredThisFrame = false;
@@ -685,7 +729,7 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
         }
 
         // ---- the minimap (the help card sits above it) ----
-        if (settings.showMinimap && !g.nodes.empty() && W > 320 && H > 220) {
+        if (minimapShown(W, H)) {   // its size, margin and the room it needs follow the UI scale (UI round 16, as the Animator's)
             float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
             for (const auto& kv : blockRects) {
                 const UI::Vec2 a = toWorld(kv.second.x0, kv.second.y0), b = toWorld(kv.second.x1, kv.second.y1);
@@ -693,8 +737,8 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
             }
             const UI::Vec2 va = toWorld(X, Y), vb = toWorld(X + W, Y + H);
             x0 = std::min(x0, va.x); y0 = std::min(y0, va.y); x1 = std::max(x1, vb.x); y1 = std::max(y1, vb.y);
-            const float mw = 160.0f, mh = 100.0f;
-            const float mx0 = X + W - mw - 10, my0 = Y + H - mh - 10;
+            const float mw = minimapW(), mh = minimapH();
+            const float mx0 = X + W - mw - minimapGap(), my0 = Y + H - mh - minimapGap();
             const float k = std::min(mw / std::max(1.0f, x1 - x0), mh / std::max(1.0f, y1 - y0));
             dl->AddRectFilled(UI::Vec2(mx0, my0), UI::Vec2(mx0 + mw, my0 + mh), kStrip, 4.0f);
             auto mp = [&](float wx, float wy) { return UI::Vec2(mx0 + (wx - x0) * k, my0 + (wy - y0) * k); };

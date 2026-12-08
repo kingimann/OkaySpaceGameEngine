@@ -112,7 +112,8 @@ std::string Canon(const std::string& path) {
     return ec ? path : c.string();
 }
 std::string Root(const EditorState& ed) {
-    if (std::getenv("OKAY_UI_CONTENT"))
+    // OKAY_UI_ITEMS=1 (UI round 16) opens the window at its first-use size with that folder too (OKAY_UI_CONTENT sizes it for screenshots)
+    if (std::getenv("OKAY_UI_CONTENT") || std::getenv("OKAY_UI_ITEMS"))
         if (const char* d = std::getenv("OKAY_UI_CONTENT_DIR"); d && d[0]) return Canon(d);
     return ed.projectDir();
 }
@@ -727,7 +728,9 @@ void DrawLootTab(EditorState& ed) {
 
         // UI round 13 (audit item 52): the roll preview grows with the UI scale while the panel has room for it (half the panel at
         // most), and is never shorter than its old 340 px; at 100% it is always 340 px.
-        const float previewH = std::min(oked::UiPx(340.0f), std::max(340.0f, ImGui::GetContentRegionAvail().y * 0.5f));
+        // UI round 16: above 100% the entry list keeps room for its header, three rows and "+ Entry" (in a 1280 x 800 editor at 150%
+        // only one row showed); the preview then scrolls (LootPreviewHeight).
+        const float previewH = okay::edlayout::LootPreviewHeight(ImGui::GetContentRegionAvail().y, g_uiScaleAll, ImGui::GetFrameHeightWithSpacing());
         ImGui::BeginChild("##lootentries", ImVec2(0, -previewH), false);
         // the number columns follow the UI scale but give way (down to half) so the Item column keeps at least 160 px at 100% (at 150%
         // it was squeezed to its arrow); where the table is wide enough nothing changes

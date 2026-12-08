@@ -161,7 +161,7 @@ void WeaponEditorDevHooks(okay::editor::EditorState&) {
 }
 
 void DrawWeaponEditor(okay::editor::EditorState& ed) {
-    ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(760.0f, 520.0f);   // UI round 16: grows with the UI scale, inside the editor window (as item 57)
     if (!ImGui::Begin("Weapons", &g_showWeapons)) { g_focused = false; ImGui::End(); return; }
     g_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     okay::WeaponBook& book = okay::WeaponBook::Get();

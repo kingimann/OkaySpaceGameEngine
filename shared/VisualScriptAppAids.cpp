@@ -160,18 +160,25 @@ void VisualScriptApp::Impl::drawHelpCard(bool modal) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(x, y), UI::Vec2(x + w, y + h), kCard, 8.0f);
         dl->AddRect(UI::Vec2(x, y), UI::Vec2(x + w, y + h), kAccent, 8.0f, 1.0f);
-        dl->AddText(UI::Vec2(x + 12, y + 8), kAccent, Fit(helpTitle, w - 80).c_str());
+        // UI round 16 (audit item 62): the title, the Hide / Show button and the body's margins follow the UI scale; the button is as
+        // wide as its word and as tall as a line (at 150% the 44 x 22 px button cut "Hide"). At 100% the same pixels as before.
         const UI::Vec2 m = UI::GetMousePos();
         const char* tog = open ? "Hide" : "Show";
-        helpToggle = {x + w - 52, y + 5, x + w - 8, y + 27};
+        const bool grown = uiScale > 1.0f;   // at 100% and under: the old 44 x 22 button, text 3 px down
+        const float togW = std::max(px(44.0f), grown ? std::ceil(std::max(UI::CalcTextWidth("Hide"), UI::CalcTextWidth("Show"))) + px(16.0f) : 0.0f);
+        const float togH = std::max(px(22.0f), grown ? std::ceil(UI::GetTextLineHeight()) + px(4.0f) : 0.0f);
+        const float togTextY = grown ? std::floor((togH - UI::GetTextLineHeight()) * 0.5f + 0.5f) : 3.0f;
+        dl->AddText(UI::Vec2(x + px(12.0f), y + px(8.0f)), kAccent, Fit(helpTitle, w - togW - px(36.0f)).c_str());
+        helpToggle = {x + w - px(8.0f) - togW, y + px(5.0f), x + w - px(8.0f), y + px(5.0f) + togH};
         const bool overTog = helpToggle.in(m.x, m.y);
         dl->AddRectFilled(UI::Vec2(helpToggle.x0, helpToggle.y0), UI::Vec2(helpToggle.x1, helpToggle.y1), overTog ? kHover : kTabOn, 4.0f);
-        dl->AddText(UI::Vec2(helpToggle.x0 + 8, helpToggle.y0 + 3), kText, tog);
+        dl->AddText(UI::Vec2(helpToggle.x0 + px(8.0f), helpToggle.y0 + togTextY), kText, tog);
         if (overTog && !modal && UI::IsMouseClicked(0)) { vsed::VsPrefs().helpCardOpen = !open; vsed::VsPrefsSave(); }
         if (open) {
-            UI::SetCursorScreenPos(UI::Vec2(x + 12, y + 34));
-            if (UI::BeginChild((cfg.idPrefix + "_helpcardbody").c_str(), w - 20, h - 42, false)) {
-                UI::PushTextWrapPos(w - 40);
+            const float top = helpToggle.y1 - y + px(7.0f);   // under the title row (34 px at 100%)
+            UI::SetCursorScreenPos(UI::Vec2(x + px(12.0f), y + top));
+            if (UI::BeginChild((cfg.idPrefix + "_helpcardbody").c_str(), w - px(20.0f), h - top - px(8.0f), false)) {
+                UI::PushTextWrapPos(w - px(40.0f));
                 const vsed::VsHelpCard c = vsed::VsHelpCardFor(*d, &vsed::Registry());
                 UI::TextWrapped(c.does.c_str());
                 UI::Spacing(4);

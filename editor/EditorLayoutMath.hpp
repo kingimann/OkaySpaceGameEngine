@@ -718,6 +718,18 @@ inline float FixedColumnsFit(float availW, float flexW, float keepW, float minSt
     return std::clamp(k, 0.5f, 1.0f);
 }
 
+/// UI round 13 (audit item 52) and round 16: the height of the Loot tab's roll preview, under the entry list, in a panel `avail` px tall.
+/// Round 13's rule: 340 px times the scale while the panel has room (half the panel at most), never under the 100% 340 px. Round 16,
+/// above 100% only: the entry list keeps `rowH` x 5 (its header, three rows and the "+ Entry" row), so the preview gives way, down to
+/// 200 px (it scrolls). At 100% and under: round 13's rule exactly (340 px at 100%). Bad numbers: 340.
+inline float LootPreviewHeight(float avail, float scale, float rowH) {
+    if (!std::isfinite(avail) || !std::isfinite(scale) || !std::isfinite(rowH)) return 340.0f;
+    const float base = std::min(ScalePx(340.0f, scale), std::max(340.0f, avail * 0.5f));   // round 13's rule, as written then
+    if (!(scale > 1.0f)) return base;
+    const float least = std::min(base, 200.0f);
+    return std::max(least, std::min(base, avail - std::max(0.0f, rowH) * 5.0f));
+}
+
 /// UI round 13 (audit item 53): whether a Timeline key's label starting at `x` is drawn when the row's room ends at `xEnd`. A short
 /// label (`whole`: a value such as "12%") is drawn only when all `textW` of it fits (it was cut to "10(" next to a close key); a longer
 /// one (a clip's or an event's name) is drawn, cut at `xEnd`, when at least `minRoom` px of it shows (the old 12 px rule less the gap).
@@ -786,8 +798,12 @@ inline CanvasFrame FrameCanvasAtZoom(float x0, float y0, float x1, float y1, flo
     f.panY = ch * 0.5f - cy * z;
     return f;
 }
+///
+/// UI round 16 (audit item 62): `zMin` / `zMax` are the canvas's own zoom limits (the Visual Script canvas keeps 0.28 to 1.2); the
+/// defaults are the node canvases' 0.25 to 1.25.
 inline CanvasFrame FrameCanvasBounds(float x0, float y0, float x1, float y1, float cw, float ch, float uiS, float cw100 = 0.0f,
-                                     bool hasAnchor = false, float ax0 = 0.0f, float ay0 = 0.0f, float ax1 = 0.0f, float ay1 = 0.0f) {
+                                     bool hasAnchor = false, float ax0 = 0.0f, float ay0 = 0.0f, float ax1 = 0.0f, float ay1 = 0.0f,
+                                     float zMin = 0.25f, float zMax = 1.25f) {
     CanvasFrame f;
     if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(cw) || !std::isfinite(ch))
         return f;
@@ -796,9 +812,10 @@ inline CanvasFrame FrameCanvasBounds(float x0, float y0, float x1, float y1, flo
         hasAnchor = false;
     const float s = CanvasUiScale(uiS);
     const float gw = std::max(x1 - x0, 1.0f), gh = std::max(y1 - y0, 1.0f);
-    const float fit = std::clamp(std::min((cw - 80.0f * s) / gw, (ch - 80.0f * s) / gh) / s, 0.25f, 1.25f);
-    const float onScreen100 = std::clamp(std::min((cw100 - 80.0f) / gw, (ch - 80.0f) / gh), 0.25f, 1.25f);
-    return FrameCanvasAtZoom(x0, y0, x1, y1, cw, ch, s, std::clamp(std::max(fit, onScreen100 / s), 0.25f, 1.25f), hasAnchor, ax0, ay0, ax1, ay1);
+    if (!(zMin > 0.0f) || !std::isfinite(zMin) || !std::isfinite(zMax) || zMax < zMin) { zMin = 0.25f; zMax = 1.25f; }
+    const float fit = std::clamp(std::min((cw - 80.0f * s) / gw, (ch - 80.0f * s) / gh) / s, zMin, zMax);
+    const float onScreen100 = std::clamp(std::min((cw100 - 80.0f) / gw, (ch - 80.0f) / gh), zMin, zMax);
+    return FrameCanvasAtZoom(x0, y0, x1, y1, cw, ch, s, std::clamp(std::max(fit, onScreen100 / s), zMin, zMax), hasAnchor, ax0, ay0, ax1, ay1);
 }
 
 /// UI round 15 (audit item 58): the corner a node canvas's minimap takes, which Frame All keeps the nodes off. The block is `w` x `h`
@@ -828,12 +845,14 @@ inline bool FrameHitsCorner(const CanvasFrame& f, float uiS, const std::vector<R
 /// graph fits that part, which always misses). When the plain frame showed the whole graph, the new one must too, 10 px times the
 /// scale in from the canvas's edges. The bigger zoom of the two wins; on a tie, the one that moves the view less. When neither
 /// can miss the block (a graph too big even at 25%), the plain Frame All stays.
+/// `zMin` / `zMax`: the canvas's zoom limits, as FrameCanvasBounds (UI round 16).
 inline CanvasFrame FrameCanvasClear(const std::vector<Rc>& nodes, float cw, float ch, float uiS, float cw100, bool hasAnchor, const Rc& anchor,
-                                    const CanvasCorner& k) {
+                                    const CanvasCorner& k, float zMin = 0.25f, float zMax = 1.25f) {
+    if (!(zMin > 0.0f) || !std::isfinite(zMin) || !std::isfinite(zMax) || zMax < zMin) { zMin = 0.25f; zMax = 1.25f; }
     float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
     for (const Rc& n : nodes) { x0 = std::min(x0, n.x0); y0 = std::min(y0, n.y0); x1 = std::max(x1, n.x1); y1 = std::max(y1, n.y1); }
     if (!(x1 >= x0) || !(y1 >= y0)) return CanvasFrame{};
-    const CanvasFrame plain = FrameCanvasBounds(x0, y0, x1, y1, cw, ch, uiS, cw100, hasAnchor, anchor.x0, anchor.y0, anchor.x1, anchor.y1);
+    const CanvasFrame plain = FrameCanvasBounds(x0, y0, x1, y1, cw, ch, uiS, cw100, hasAnchor, anchor.x0, anchor.y0, anchor.x1, anchor.y1, zMin, zMax);
     if (!FrameHitsCorner(plain, uiS, nodes, cw, ch, k)) return plain;
     if (hasAnchor && (!std::isfinite(anchor.x0) || !std::isfinite(anchor.y0) || !std::isfinite(anchor.x1) || !std::isfinite(anchor.y1) ||
                       anchor.x1 < anchor.x0 || anchor.y1 < anchor.y0))
@@ -858,7 +877,7 @@ inline CanvasFrame FrameCanvasClear(const std::vector<Rc>& nodes, float cw, floa
         auto at = [&](float zoom) { return FrameCanvasAtZoom(x0, y0, x1, y1, pw, ph, s, zoom, hasAnchor, anchor.x0, anchor.y0, anchor.x1, anchor.y1); };
         CanvasFrame f = at(plain.zoom);
         if (!clear(f)) {
-            float lo = std::clamp(std::min((pw - 80.0f * s) / gw, (ph - 80.0f * s) / gh) / s, 0.25f, plain.zoom), hi = plain.zoom;
+            float lo = std::clamp(std::min((pw - 80.0f * s) / gw, (ph - 80.0f * s) / gh) / s, std::min(zMin, plain.zoom), plain.zoom), hi = plain.zoom;
             f = at(lo);
             if (!clear(f)) continue;   // not even the whole-graph fit misses it (25% is too big)
             for (int i = 0; i < 24 && hi - lo > 1e-4f; ++i) {

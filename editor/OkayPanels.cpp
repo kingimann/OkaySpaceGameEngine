@@ -1,5 +1,6 @@
 #include "OkayPanels.hpp"
 #include "MainShared.hpp"
+#include "EditorLayoutMath.hpp"   // FirstUseWindowSize (UI round 16)
 
 // What the Crash Log, Audio Mixer and History windows show. These windows are drawn by OkayUI's screens.
 #include "imgui.h"
@@ -49,7 +50,17 @@ bool PanelWindow(const char* title, bool* open, const char*, Draw draw, float fi
     if (g_panelSizeNow.x > 0.0f && g_panelSizeNow.y > 0.0f) {   // SetNextPanelWindowSize: this size now (it replaces the first-use one)
         ImGui::SetNextWindowSize(g_panelSizeNow, ImGuiCond_Always);
         g_panelSizeNow = ImVec2(0.0f, 0.0f);
-    } else if (!fit) ImGui::SetNextWindowSize(ImVec2(firstW * g_uiScaleAll, firstH * g_uiScaleAll), ImGuiCond_FirstUseEver);
+    } else if (!fit) {
+        // UI round 16: above 100% the first size is batch 14's (FirstUseWindowSize): times the scale but inside the editor's window (at
+        // 150% in 1280 x 800 Input Actions opened 1350 x 900, over the menu bar and past the window's edges). At 100% and under: as before.
+        ImVec2 sz(firstW * g_uiScaleAll, firstH * g_uiScaleAll);
+        if (g_uiScaleAll > 1.0f) {
+            const ImVec2 vp = ImGui::GetMainViewport()->Size;
+            const okay::edlayout::WinSize ws = okay::edlayout::FirstUseWindowSize(firstW, firstH, g_uiScaleAll, vp.x, vp.y);
+            sz = ImVec2(ws.w, ws.h);
+        }
+        ImGui::SetNextWindowSize(sz, ImGuiCond_FirstUseEver);
+    }
     const bool shown = ImGui::Begin(title, open, flags);
     if (shown) {
         const ImVec2 p = ImGui::GetCursorScreenPos(), a = fit ? *fit : ImGui::GetContentRegionAvail();

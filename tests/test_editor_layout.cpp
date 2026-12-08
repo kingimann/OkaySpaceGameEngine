@@ -1149,6 +1149,42 @@ int main() {
             CHECK(nk.zoom == plain.zoom && nk.panX == plain.panX && nk.panY == plain.panY);
             CHECK(!FrameHitsCorner(plain, 1.0f, diag, 800.0f, 500.0f, CanvasCorner{-5.0f, 130.0f}));
         }
+        {   // UI round 16, audit item 62: the Visual Script canvas's Frame All uses these rules with its own zoom limits (0.28 to 1.2)
+            // the default limits are the old ones
+            const CanvasFrame d0 = FrameCanvasBounds(0.0f, 0.0f, 800.0f, 460.0f, 900.0f, 600.0f, 1.5f, 1000.0f);
+            const CanvasFrame d1 = FrameCanvasBounds(0.0f, 0.0f, 800.0f, 460.0f, 900.0f, 600.0f, 1.5f, 1000.0f, false, 0, 0, 0, 0, 0.25f, 1.25f);
+            CHECK(d0.zoom == d1.zoom && d0.panX == d1.panX && d0.panY == d1.panY);
+            // a tiny graph stops at 1.2, a huge one at 0.28 (the defaults: 1.25 and 0.25)
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 10.0f, 10.0f, 800.0f, 500.0f, 1.0f).zoom == 1.25f);
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 10.0f, 10.0f, 800.0f, 500.0f, 1.0f, 0.0f, false, 0, 0, 0, 0, 0.28f, 1.2f).zoom == 1.2f);
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 8000.0f, 5000.0f, 800.0f, 500.0f, 1.0f, 0.0f, false, 0, 0, 0, 0, 0.28f, 1.2f).zoom == 0.28f);
+            // bad limits count as the defaults
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 10.0f, 10.0f, 800.0f, 500.0f, 1.0f, 0.0f, false, 0, 0, 0, 0, std::nanf(""), 1.2f).zoom == 1.25f);
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 10.0f, 10.0f, 800.0f, 500.0f, 1.0f, 0.0f, false, 0, 0, 0, 0, 2.0f, 1.0f).zoom == 1.25f);
+            // 100%: the Visual Script's old formula (40 px round the graph, centred)
+            const CanvasFrame v1 = FrameCanvasBounds(0.0f, 0.0f, 1500.0f, 700.0f, 1180.0f, 800.0f, 1.0f, 1180.0f, false, 0, 0, 0, 0, 0.28f, 1.2f);
+            CHECK_NEAR(v1.zoom, std::clamp(std::min(1100.0f / 1500.0f, 720.0f / 700.0f), 0.28f, 1.2f), 1e-6);
+            CHECK_NEAR(v1.panX, 590.0f - 750.0f * v1.zoom, 1e-3); CHECK_NEAR(v1.panY, 400.0f - 350.0f * v1.zoom, 1e-3);
+            // 150% in a 1920 x 1080 editor: a 1180 px canvas that would be 1300 px with the Details pane at its 100% width. Without the
+            // floor the graph would be drawn as at 100% in the narrower canvas (zoom 0.47); with it, as at 100% in the wider one (0.54),
+            // and the first block (the anchor, the graph's left end) stays in view with its 60 px margin
+            const Rc first = MakeRc(0, 0, 200, 80);
+            const CanvasFrame v15 = FrameCanvasBounds(0.0f, 0.0f, 1500.0f, 700.0f, 1180.0f, 800.0f, 1.5f, 1300.0f, true, first.x0, first.y0,
+                                                      first.x1, first.y1, 0.28f, 1.2f);
+            CHECK_NEAR(v15.zoom, (1220.0f / 1500.0f) / 1.5f, 1e-4);
+            CHECK(v15.zoom > (1060.0f / 1500.0f) / 1.5f + 0.05f);
+            CHECK_NEAR(v15.panX, 60.0f, 1e-2);
+            // with the minimap's corner hidden, FrameCanvasClear is FrameCanvasBounds with the same limits
+            const std::vector<Rc> vs = {MakeRc(0, 0, 200, 80), MakeRc(640, 300, 200, 80), MakeRc(1300, 620, 200, 80)};
+            const CanvasFrame vc = FrameCanvasClear(vs, 1180.0f, 800.0f, 1.5f, 1300.0f, true, first, CanvasCorner{}, 0.28f, 1.2f);
+            CHECK(vc.zoom == v15.zoom && vc.panX == v15.panX && vc.panY == v15.panY);
+            // with it, the last block (bottom right) is moved off the minimap's 270 x 180 px corner; the zoom stays inside the limits
+            const CanvasCorner vmap{270.0f, 180.0f};
+            CHECK(FrameHitsCorner(v15, 1.5f, vs, 1180.0f, 800.0f, vmap));
+            const CanvasFrame vm = FrameCanvasClear(vs, 1180.0f, 800.0f, 1.5f, 1300.0f, true, first, vmap, 0.28f, 1.2f);
+            CHECK(!FrameHitsCorner(vm, 1.5f, vs, 1180.0f, 800.0f, vmap));
+            CHECK(vm.zoom >= 0.28f && vm.zoom <= v15.zoom);
+        }
         {   // UI round 14, audit item 57: a big tool window's first size grows with the UI scale, inside the editor's window
             const WinSize a = FirstUseWindowSize(1100.0f, 640.0f, 1.0f, 1920.0f, 1080.0f);
             CHECK(a.w == 1100.0f && a.h == 640.0f);                                         // 100%: exactly as before
@@ -1183,6 +1219,16 @@ int main() {
         CHECK(std::fabs(FixedColumnsFit(850.0f, 540.0f, 225.0f, 240.0f) - 0.7130f) < 1e-3f);   // 150% in a narrow window: they shrink
         CHECK(FixedColumnsFit(100.0f, 540.0f, 225.0f, 240.0f) == 0.5f);            // never under half
         CHECK(FixedColumnsFit(std::nanf(""), 1.0f, 1.0f, 1.0f) == 1.0f && FixedColumnsFit(500.0f, 0.0f, 1.0f, 1.0f) == 1.0f);
+    }
+    {   // UI round 16: the Loot tab's roll preview gives the entry list room for three rows above 100% (EditorLayoutMath.hpp LootPreviewHeight)
+        using namespace okay::edlayout;
+        CHECK(LootPreviewHeight(1000.0f, 1.0f, 30.0f) == 340.0f && LootPreviewHeight(300.0f, 1.0f, 30.0f) == 340.0f);   // 100%: as before
+        CHECK(LootPreviewHeight(1000.0f, 0.75f, 30.0f) == 255.0f);                             // under 100%: round 13's rule as it was
+        CHECK(LootPreviewHeight(1200.0f, 1.5f, 48.0f) == 510.0f);                              // 150% with room: round 13's 510 px
+        CHECK(LootPreviewHeight(454.0f, 1.5f, 48.0f) == 214.0f);                               // a short panel: 5 rows of 48 px stay for the list
+        CHECK(LootPreviewHeight(300.0f, 1.5f, 48.0f) == 200.0f);                               // never under 200 px
+        CHECK(LootPreviewHeight(620.0f, 1.5f, 48.0f) == 340.0f);                               // enough room: unchanged
+        CHECK(LootPreviewHeight(std::nanf(""), 1.5f, 48.0f) == 340.0f);
     }
     {   // UI round 13, audit item 53: a Timeline key's label is drawn whole or not at all (editor/EditorLayoutMath.hpp KeyLabelFits)
         using namespace okay::edlayout;

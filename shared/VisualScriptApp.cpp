@@ -1007,10 +1007,18 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
                 dbgH = dv.stopped ? std::max(px(30.0f), std::ceil(UI::GetFrameHeight() + px(6.0f))) : 0.0f;
     // The Details / Blocks pane: roomy by default (the owner: "its to cramped and clamped"), and as wide as its left edge was dragged
     // (kept in the settings), never so wide that the canvas has less than half the window.
-    const float sideDefault = std::min(px(440.0f), std::max(px(320.0f), W * 0.32f));
-    const float sideWant = settings.sideWidth > 0 ? (float)settings.sideWidth : sideDefault;
-    const float detailsW = settings.showDetails || palOpen ? std::clamp(sideWant, std::min(px(260.0f), W * 0.4f), std::max(px(260.0f), W * 0.5f)) : 0.0f;   // the Blocks tab shows the pane
-    const float outlineW = settings.showOutline ? std::min(px(260.0f), std::max(px(170.0f), W * 0.2f)) : 0.0f;
+    // `p` is px at the UI scale, or the 100% size (UI round 16: Frame All's floor needs the canvas's width with the panes at 100%; a
+    // dragged pane keeps its width)
+    auto paneWidths = [&](auto p, float& detailsOut, float& outlineOut) {
+        const float sideDefault = std::min(p(440.0f), std::max(p(320.0f), W * 0.32f));
+        const float sideWant = settings.sideWidth > 0 ? (float)settings.sideWidth : sideDefault;
+        detailsOut = settings.showDetails || palOpen ? std::clamp(sideWant, std::min(p(260.0f), W * 0.4f), std::max(p(260.0f), W * 0.5f)) : 0.0f;   // the Blocks tab shows the pane
+        outlineOut = settings.showOutline ? std::min(p(260.0f), std::max(p(170.0f), W * 0.2f)) : 0.0f;
+    };
+    float detailsW = 0.0f, outlineW = 0.0f, details100 = 0.0f, outline100 = 0.0f;
+    paneWidths([&](float v) { return px(v); }, detailsW, outlineW);
+    paneWidths([](float v) { return v; }, details100, outline100);
+    canvasMore100 = std::max(0.0f, (detailsW + outlineW) - (details100 + outline100));
     const float panelH = settings.panel == 0 ? 0.0f : std::min(px(260.0f), std::max(px(130.0f), H * 0.3f));
     const float bodyY = Y + menuH + tabH + dbgH, bodyH = std::max(40.0f, H - menuH - tabH - dbgH - statusH);
     drawMenu(X, Y, W, menuH);

@@ -1,0 +1,29 @@
+module thread_race_iface
+
+// UH-4 (design note 30.6): the race walk follows calls through an interface value: Use may run B.Bump, which changes
+// the module variable `counter` from two threads at once.
+import okay.thread
+
+long counter
+
+interface Bumper { function Bump(this) }
+
+struct B : Bumper {
+    public long k
+    public function Bump(this) { counter++ }
+}
+
+function Use(Bumper x) { x.Bump() }
+
+function Work(long n) {
+    B b = B{k = 0}
+    for (long i = 0; i < n; i++) { Use(b) }
+}
+
+function main() {
+    var a = spawn Work(1000)
+    var c = spawn Work(1000)
+    a.Join()
+    c.Join()
+    print(counter)
+}

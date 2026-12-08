@@ -1,0 +1,3 @@
+panic: a place inside this object is changed while a call uses the object's memory (the same object reached twice in one call)
+  at class_busy_slice_grow.Walk (panic/class_busy_slice_grow.okay:13:51)
+  at main (panic/class_busy_slice_grow.okay:22:11)

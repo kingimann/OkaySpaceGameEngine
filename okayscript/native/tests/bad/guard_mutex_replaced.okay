@@ -1,0 +1,13 @@
+module guard_mutex_replaced
+
+// UH-3 (design note 30.6): the Mutex variable is replaced while a Guard of it holds the lock; the Guard would reach
+// the old Mutex's data (freed) and unlock it at its end.
+import okay.sync
+
+function main() {
+    var m = sync.Mutex<List<long>>(List<long>())
+    var g = m.Lock()
+    m = sync.Mutex<List<long>>(List<long>())
+    g.At().Push(1)
+    print(g.Get().Length())
+}

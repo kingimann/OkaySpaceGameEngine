@@ -2830,10 +2830,30 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
   or List of one), so it cannot outlive its Mutex across functions. Inside okay.sync, okay.thread and okay.mem the code is
   `unsafe` and was checked by hand: every shared word is read and written with the atomic builtins, the channel's
   fields change only under its lock, the heap's lists only under the heap lock.
-- **Known gaps (unsafe sharing the checker does not see yet):** a Guard taken from a temporary Mutex
-  (`sync.Mutex<i64>(5).Lock()`) or kept while its Mutex variable is reassigned in the same function points at memory
-  that is gone, as a `str` taken from a String can (22.6): both need borrow lifetimes on struct values. The implicit
-  Cleanup calls are not followed by the race walk. `unsafe` code is trusted.
+- **Closed 2026-12-08 (the language audit's UH-1 to UH-5 and CRASH-1):**
+  - UH-2: `Lock()` on a temporary Mutex is refused (OS2088), and so is `Lock()` on a Mutex inside an object of a class
+    that is not `shareable` (another reference to the object could replace the Mutex while the Guard holds it).
+  - UH-3: a Guard kept in a local variable is tied to the local variables its Mutex is inside (`VarInfo::guardOf`, set
+    from the `Lock()` call's receiver, through fields, array items, `ref` locals and `ref` results such as
+    `shared.Get()`); replacing, moving or lending one of them with `ref` while the Guard is in scope, set and not moved
+    is OS2088 (only for a place that holds a Mutex: another field of the struct is free). A module variable's Mutex
+    cannot be replaced or lent with `ref` at all: any function or thread may hold a Guard of it.
+  - UH-4: the race walk follows a call through an interface value to the method of every type that implements it.
+  - UH-5: the race walk follows the destructors each reached function's values run when they end (its variables and
+    its temporaries: their own Cleanup and those of their fields, List and Box items, enum cases and every type that
+    implements an interface they hold). Calls through function values and lambdas were already followed.
+  - CRASH-1: Transferable and Shareable had no case for an interface type (the checker crashed on one at a thread
+    boundary). An interface value is Transferable (Shareable) only when every type in the program that implements it
+    is; the error names the type. The uses are recorded per interface, and an implementation the checker meets later (a
+    generic struct's instance, `extend`) is checked against them (OS2082/OS2083 at its declaration).
+  - UH-1 (section 38): a `string_view` or slice argument made from a place inside a class object (`d.text.AsStr()`,
+    `b.items.Items()`, a slice of it, a call's view result made from it) marks the object busy to read for the call, as a
+    place lent to read does: replacing or growing that place through another reference to the object inside the call
+    panics instead of freeing the bytes the view shows (`Lower.cpp` `ViewPlaces`/`LendViews`).
+  - A constant `Order` that an Atomic's Load (Release, AcqRel) or Store (Acquire, AcqRel) cannot take is OS2086 while
+    compiling (a value worked out while running still panics).
+- **Known gaps:** `unsafe` code is trusted. A Guard is tied to whole local variables: replacing a second Mutex field of
+  the same struct while a Guard of the first lives is refused too (safe, stricter than needed).
 - **Stack overflow:** a new thread's 1 MiB stack has a 1 MiB guard of no-access pages below it on Linux; running off
   the end ends the process with SIGSEGV (checked: a thread recursing 100,000,000 deep with 512-byte frames ends with
   signal 11, exit status 139, nothing overwritten). There is no message: a fault handler that prints the thread's trace
@@ -2851,10 +2871,10 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
 ### 30.7 Not done, unverified
 
 - Not done: spawning methods and function values kept in variables (lambdas written at the spawn and the structured
-  calls are done: section 71; the race walk does not follow calls through function values or interface values yet);
+  calls are done: section 71; the race walk follows function values, interface calls and destructors since 2026-12-08);
   `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
-  out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (User `class` types: only a `shareable class`
+  out the holder's time slice when there are more threads than cores); threads in `--emit obj`. (User `class` types: only a `shareable class`
   is Transferable or Shareable, section 38.)
 - Unverified: real Windows (CreateThread, SRW locks, TLS slots, the real kernel32; the stand-ins model them with Linux
   threads) and real ARM64 hardware (the simulator interleaves but does not reorder memory, so the barriers of the
@@ -3759,6 +3779,9 @@ Sharing makes two dangers that a value with one owner does not have; both are ch
   says so, and an assignment that replaces such a place checks it first: a conflict is a panic ("a place inside this
   object is replaced while a call, match or foreach uses it"), never a use after free. Shareable classes need no busy
   word: their fields cannot be changed after Init.
+  A `string_view` or slice argument made from such a place (`Show(d.text.AsStr(), d)`, `Sum(b.items.Items(), b)`)
+  lends it to read in the same way (2026-12-08, UH-1 of note 30.6): before, the call could replace the place through
+  the second reference and go on reading freed bytes through the view.
 - What is not covered: the `str` borrows of 22.6 (a str taken from a String field of an object, kept after the String
   changes); `unsafe` code.
 
@@ -9341,3 +9364,85 @@ Tables, the X Resize and Rotate extension protocol, and Microsoft's public docum
 window messages and Shell_NotifyIcon; the C standard's descriptions of the integer and float conversions. Our own code;
 no other project's code. **Possible IP conflicts:** none found (the cursor ids, scan codes and message numbers are
 interface facts from public documentation, as in the C++).
+
+## 111. Audio port, step 2: the FLAC decoder (2026-12-08)
+
+The next step of the "Audio" row (`docs/status/okayscript_migration.md`): `engine/src/Audio/FlacDecoder.cpp` and its
+header, ported whole to `okayscript/engine/audio/flac.okay` with the C interface `flac_c.okay`, compared with the C++;
+not switched on in the engine.
+
+**What is ported.** `DecodeFlac` and the decoder behind it (the C++ `Engine`): the optional ID3v2 tag in front (its
+size in 7-bit bytes, the footer flag), the fLaC marker, up to 128 metadata blocks with their lengths checked against the
+file and the 16 MiB cap, STREAMINFO (rate, channels, bits, total frames; a second one or a short one refused, the same
+limits), then frames: the sync code and reserved bits, the block size, rate, channel and sample size codes with their
+extra 8 or 16 bits (rate code 15 and sample size code 3 fall back to STREAMINFO, as in the C++), the coded frame or sample
+number of 1 to 7 bytes, the CRC-8 of the header, one subframe per channel (constant, verbatim, fixed orders 0 to 4, LPC
+orders 1 to 32 with a precision of 1 to 15 bits and a shift of 0 to 15; the reserved bit, wasted bits, the side
+channel's extra bit), Rice and Rice2 residuals with partition orders 0 to 15 and escaped partitions, the unary limit of
+2^22, zero padding to the byte, the CRC-16 of the frame, the left/side, side/right and mid/side modes, and the samples
+as floats (the integer times 2^(1-bits)). A frame that fails anywhere is retried one byte on, at most 4 MiB from where
+the search began. `FlacStream`'s Open, Read, Seek (from the nearest frame already visited), SampleRate, Channels and
+TotalFrames, over bytes the stream keeps. The seven error texts are the C++ ones (`flac.Message`).
+
+**Shared code.** CRC-8 (polynomial 0x07) and CRC-16 (0x8005) were not in OkayScript yet; they went into
+`okayscript/engine/core/checksum.okay` beside CRC-32 and Adler-32 (`ck.Crc8`, `ck.Crc16`, with compile-time tables and a
+running value), and `docs/engine/shared_code.md` lists them. The C++ keeps its two loops inside `FlacDecoder.cpp`.
+
+**Not the same, on purpose.** The port reads a slice of bytes in memory; the C++ reads an `AudioByteSource` one byte at
+a time (memory or a file in pieces). `FlacStream.Open` takes a `List` of the bytes it then owns (the C++ `FromPointer`
+source does not copy). The bit reader fails at once when a read needs more bits than are left, where the C++ reads the
+ones it has first; nothing looks at the position of a failed reader (every failure ends the frame), so the answers are
+the same. `MemoryBytes` (sizes of C++ objects) is not ported. Where the C++ cuts a 64-bit sum to `int32_t` and where its
+left/side and side/right sums overflow `int32_t` (undefined in C++, GCC wraps; only damaged or wrapped data gets there),
+the port computes in `long` and cuts with `as int`, so debug builds do not stop on the overflow check.
+
+**Results** (`tests/okayscript_compare/interop/flac_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`; the
+engine's `FlacDecoder.cpp` compiled into the test). The streams come from an encoder in the test, written from RFC 9639:
+STREAMINFO with the total right, 0, too small or too big, other metadata blocks of random types, an ID3v2 tag now and
+then; frames of 1 to 65,536 samples (every block size code, standard sizes also given in extra bytes), every rate code,
+every sample size code, 1 to 8 channels and the three stereo modes, fixed and variable blocking; signals of silence,
+noise, triangles, random walks and extremes, 1 to 32 bits, with wasted bits; residuals worked out from the predictor the
+decoder uses (wrapping to 32 bits where the decoder does), each partition coded with a Rice parameter near the mean or
+escaped; and wrong reserved bits, reserved subframe types and precisions, negative shifts, partition orders the block
+does not allow, unary runs past the limit, flipped CRCs, non-zero padding, garbage between frames, cut, bit-flipped and
+random streams. 6,000 streams (5,155 decoded, 845 refused: 124 not FLAC, 157 cut metadata, 109 bad stream info, 77
+unsupported, 28 without stream info, 348 without a readable frame), 35,480 frames made (4,188 constant, 11,299
+verbatim, 29,570 fixed and 39,879 LPC subframes; 14,262 with wasted bits; 27,364 Rice2 residuals; 224,747 escaped
+partitions; 30,884 residuals with partitions; about 4,000 of each stereo mode; coded numbers of every length): DecodeFlac
+gave 23,506,275 samples, the same bits, the same error texts, rates and channels; `FlacStream` on a third of them, 1,795
+opened, 8,978 reads (3,395,944 samples) and 4,549 seeks: the same. 40,000 CRC-8 and CRC-16 values on random bytes with
+running values. The five FLAC files of `tests/data/audio/flac` (made by another encoder), whole and 995 damaged
+copies. 0 differences everywhere. Run as linux-x64 objects (debug and `--release`), as a shared library and as
+windows-x64 code through the stand-ins; linked for windows-x64 by MinGW and checked by `check_pe` (not run; the
+repository part prints "not run" there, `flac_compare.windows-x64.out`); the linux-arm64 object builds (not run).
+
+**Planted bugs.** 16 one-line changes, each run and then removed: mid/side without the side's low bit, the Rice sign
+without its `- 1`, a fixed order-3 coefficient, wasted bits one short, STREAMINFO's bits field with 4 bits, the first
+partition shortened when there is one partition, rate code 14 times 100, the resync stepping two bytes, an escape width
+of 1 read as 0, the CRC-16 polynomial 0x8007, a shift of -1 allowed, mid/side's side channel without its extra bit,
+Seek's restart sample 0, Seek's clamp one short: 14 caught (5 to 4,649 streams each). The two missed give the same
+answers: `served > total` for `>=` in Read (the next line already caps the count at 0), and `<` for `<=` in Seek's choice
+of mark (it decodes forward from the mark before to the same samples).
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, through the C boundary, which copies the samples out; machine shared with other
+builds): 108 frames of 16-bit stereo, 0.84x to 0.95x the C++ time per sample; 40 frames of 24-bit 6 channels, 0.81x to
+0.85x; debug and `--release` about the same. The C++ is slower here because it pulls every byte through a virtual
+one-byte `Read` and reads one bit at a time; the port reads several bits at once from the slice. Not tuned further.
+
+**Language gaps found** (worked around, the compiler not changed): (1) a method of one struct field given a view of
+another field of the same struct, `dec.Open(bytes.Items())` in a method of the struct, is refused (OS2049: `this` lent
+to be changed twice), and so is the view in a local first (OS2155) or the same through a free function: the checker does
+not see that `dec` and `bytes` are different fields when one is a view. `FlacStream` makes the view from the List's
+pointer inside `unsafe`; (2) `List` has no `Resize` or fill (a `Push` loop grows the work buffer); (3) as in note 109,
+no `~`. None blocked the port.
+
+**Not done.** `WavStream` (next), MP3 and Vorbis; a byte-source interface so `FlacStream` can read a file in pieces as
+the C++ does; `MemoryBytes`; switching the engine to the port. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/src/Audio/FlacDecoder.cpp`, `engine/include/okay/Audio/FlacDecoder.hpp`) and the
+FLAC format specification, RFC 9639 (stream and metadata layout, frame header, coded number, CRC-8 and CRC-16
+polynomials, subframes, residual coding, channel modes); the test's encoder from the same RFC; the ID3v2 header layout
+(10 bytes, size in four 7-bit bytes, footer flag) from the public ID3v2.4 structure document. No other decoder or
+encoder was read or run, and no FLAC tool made any of the test's streams. Our own code. **Possible IP conflicts:** none
+found (FLAC is an open, royalty-free format; the rate table and the fixed predictor coefficients are format facts from
+the RFC, as in the C++).

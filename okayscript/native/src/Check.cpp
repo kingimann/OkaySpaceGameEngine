@@ -60,6 +60,15 @@ std::string MemberWord(const std::string& name) {
     return name == "Init" ? "constructor" : name == "Cleanup" ? "destructor" : name;
 }
 
+std::vector<const Expr*> CallArgsWithReceiver(const Expr& call) {
+    std::vector<const Expr*> args;
+    if (call.kids.empty() || !call.kids[0]) return args;
+    if (call.kids[0]->kind == ExprKind::Field && call.thisMode >= 0 && !call.kids[0]->kids.empty())
+        args.push_back(call.kids[0]->kids[0].get());
+    for (std::size_t i = 1; i < call.kids.size(); ++i) args.push_back(call.kids[i].get());
+    return args;
+}
+
 bool TypeNeedsCleanup(const Program& P, const Type* t) {
     if (t->cleanup >= 0) return t->cleanup == 1;
     // a closure may own its captures, an interface value its struct, a type parameter anything (section 29); a class
@@ -871,6 +880,133 @@ private:
         const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
         return si.templ >= 0 && si.module == "okay.sync" && P.structs[static_cast<std::size_t>(si.templ)].name == "Guard";
     }
+    // An okay.sync Mutex, or a struct or array that holds one (not through a class object or a List: those are
+    // reached through a reference, not stored in place).
+    bool ContainsMutex(const Type* t, int depth = 0) const {
+        if (!t || depth > 16) return false;
+        if (t->kind == Type::Kind::Array) return ContainsMutex(t->elem, depth + 1);
+        if (t->kind != Type::Kind::Struct || t->isClass) return false;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+        if (si.templ >= 0 && si.module == "okay.sync" && P.structs[static_cast<std::size_t>(si.templ)].name == "Mutex")
+            return true;
+        if (si.templ >= 0 && IsLibraryModule(P.structs[static_cast<std::size_t>(si.templ)].module)) return false;
+        for (const FieldInfo& f : si.fields)
+            if (ContainsMutex(f.type, depth + 1)) return true;
+        return false;
+    }
+    bool IsSyncMethod(const FuncInfo& g, const char* type, const char* name) const {
+        if (g.name != name || g.methodOf < 0) return false;
+        const StructInfo& si = P.structs[static_cast<std::size_t>(g.methodOf)];
+        return si.templ >= 0 && si.module == "okay.sync" && P.structs[static_cast<std::size_t>(si.templ)].name == type;
+    }
+    bool IsMutexLock(const FuncInfo& g) const { return IsSyncMethod(g, "Mutex", "Lock"); }
+    // An Atomic's Load cannot take Release or AcqRel, its Store not Acquire or AcqRel (okay.sync panics on them while
+    // running); an order written as a constant case is refused here instead.
+    void AtomicOrderCheck(const Expr& call, const FuncInfo& g) {
+        const bool load = IsSyncMethod(g, "Atomic", "Load");
+        const bool store = !load && IsSyncMethod(g, "Atomic", "Store");
+        if (!load && !store) return;
+        const Expr* order = call.kids.empty() ? nullptr : call.kids.back().get();
+        if (!order || !order->ty || order->ty->kind != Type::Kind::Enum) return;
+        long long v = -1;
+        if (order->kind == ExprKind::Field && order->variant >= 0) v = order->variant;
+        else if (order->isConst) v = order->value;
+        if (v < 0) return;
+        const auto& cases = P.enums[static_cast<std::size_t>(order->ty->enumId)].variants;
+        if (static_cast<std::size_t>(v) >= cases.size()) return;
+        const std::string& c = cases[static_cast<std::size_t>(v)].name;
+        if (load && (c == "Release" || c == "AcqRel"))
+            FailAt("OS2086", *order, "an Atomic load cannot take Order." + c + " (a load only acquires): use Order.Acquire, "
+                                     "Order.SeqCst or Order.Relaxed");
+        if (store && (c == "Acquire" || c == "AcqRel"))
+            FailAt("OS2086", *order, "an Atomic store cannot take Order." + c + " (a store only releases): use Order.Release, "
+                                     "Order.SeqCst or Order.Relaxed");
+    }
+    // UH-2 (design note 30.6): `Lock()` gives a Guard that points into its Mutex, so the Mutex must be a place that
+    // outlives the Guard: not a temporary (it ends with the statement, before or while the Guard is used), and not a
+    // field of an object of a class that is not `shareable` (another reference to the object could replace it).
+    void MutexLockCheck(const Expr& call) {
+        if (call.kids.empty() || call.kids[0]->kind != ExprKind::Field || call.kids[0]->kids.empty()) return;
+        const Expr& recv = *call.kids[0]->kids[0];
+        if (IsTemporary(recv))
+            FailAt("OS2088", recv, "`Lock()` on a temporary Mutex: the Mutex ends with this statement while its Guard still "
+                                   "points into it; keep the Mutex in a variable first (`var m = ..`, then `m.Lock()`)");
+        for (const Expr* e = &recv; e;) {
+            if (e->kind == ExprKind::Field || e->kind == ExprKind::Index) {
+                if (e->kids.empty() || !e->kids[0]) return;
+                const Type* bt = e->kids[0]->ty;
+                if (bt && bt->isClass && !bt->shareable)
+                    FailAt("OS2088", recv, "`Lock()` on a Mutex inside an object of class " + bt->name + ", which is not "
+                                           "`shareable`: another reference to the object could replace the Mutex while its "
+                                           "Guard holds the lock; write `shareable class` (its fields are then fixed), or "
+                                           "keep the Mutex in a struct or a variable");
+                e = e->kids[0].get();
+            } else if (e->kind == ExprKind::Call && e->refPlace && !e->kids.empty() && e->kids[0]->kind == ExprKind::Field &&
+                       !e->kids[0]->kids.empty()) {
+                e = e->kids[0]->kids[0].get();
+            } else {
+                return;
+            }
+        }
+    }
+    // The local variables the Mutex of a Guard value `e` is inside (UH-3).
+    void GuardRoots(const Expr& e, std::vector<int>& out) {
+        if (e.kind == ExprKind::Call && e.callee >= 0 && e.builtin == kNoBuiltin &&
+            IsMutexLock(P.funcs[static_cast<std::size_t>(e.callee)]) && !e.kids.empty() &&
+            e.kids[0]->kind == ExprKind::Field && !e.kids[0]->kids.empty()) {
+            for (const Expr* r = e.kids[0]->kids[0].get(); r;) {
+                if (r->kind == ExprKind::Name) {
+                    if (r->var >= 0 && r->global < 0) {
+                        AddRoot(out, r->var);
+                        const VarInfo& vi = fn->vars[static_cast<std::size_t>(r->var)];
+                        if (vi.lentFrom >= 0) AddRoot(out, vi.lentFrom);  // a `ref` local or a pattern name inside it
+                    }
+                    return;
+                }
+                if ((r->kind == ExprKind::Field || r->kind == ExprKind::Index) && !r->kids.empty()) r = r->kids[0].get();
+                else if (r->kind == ExprKind::Call && r->refPlace && !r->kids.empty() &&
+                         r->kids[0]->kind == ExprKind::Field && !r->kids[0]->kids.empty())
+                    r = r->kids[0]->kids[0].get();
+                else return;
+            }
+            return;
+        }
+        if (e.kind == ExprKind::IfExpr || e.kind == ExprKind::MatchExpr || e.kind == ExprKind::Coalesce)
+            for (const auto& k : e.kids)
+                if (k) GuardRoots(*k, out);
+    }
+    // The place `place` (inside local variable v, or a module variable when v < 0) is replaced, moved or lent with
+    // `ref`: refused when it holds a Mutex whose Guard lives (UH-3), and always for a module variable's Mutex, which
+    // any function or thread may have locked.
+    void GuardPlaceChanged(const Expr* place, int v, int line, int col) {
+        if (!fn) return;
+        if (place && place->ty && !ContainsMutex(place->ty) && place->kind != ExprKind::Name) return;
+        if (place && v < 0) {
+            const Expr* r = place;
+            while (r && (r->kind == ExprKind::Field || r->kind == ExprKind::Index) && !r->kids.empty()) {
+                if (r->kids[0]->ty && (r->kids[0]->ty->isClass || r->kids[0]->ty->kind == Type::Kind::Ptr)) return;
+                r = r->kids[0].get();
+            }
+            if (r && r->kind == ExprKind::Name && r->global >= 0 && place->ty && ContainsMutex(place->ty))
+                Fail("OS2088", line, col,
+                     "`" + PlaceText(*place) + "` holds a Mutex in a module variable: it cannot be replaced or lent with "
+                     "`ref`, since any function or thread may hold a Guard of it (its lock and data); change what it "
+                     "holds through Lock()");
+            return;
+        }
+        if (v < 0) return;
+        if (place && place->ty && !ContainsMutex(place->ty)) return;
+        if (!place && !ContainsMutex(fn->vars[static_cast<std::size_t>(v)].type)) return;
+        for (std::size_t i = 0; i < fn->vars.size(); ++i) {
+            const VarInfo& g = fn->vars[i];
+            if (std::find(g.guardOf.begin(), g.guardOf.end(), v) == g.guardOf.end()) continue;
+            if (!InScope(static_cast<int>(i)) || !IsSet(static_cast<int>(i)) || MovedAt(static_cast<int>(i)).first) continue;
+            Fail("OS2088", line, col,
+                 "`" + fn->vars[static_cast<std::size_t>(v)].name + "` is replaced, moved or lent with `ref` while the "
+                 "Guard `" + g.name + "` (line " + std::to_string(g.line) + ") holds the lock of a Mutex inside it: the "
+                 "Guard would unlock and reach a Mutex that is gone; end the Guard first (lock in a block of its own)");
+        }
+    }
     void GuardStays(const Type* t, const std::string& where, int line, int col) {
         if (ContainsGuard(t))
             Fail("OS2088", line, col,
@@ -1544,6 +1680,7 @@ private:
             for (int b : all)
                 if (std::find(si.implements.begin(), si.implements.end(), b) == si.implements.end()) si.implements.push_back(b);
         }
+        if (!ifaceThreadUse_.empty()) ImplementsThreadUse(sid);
     }
     static std::string ModeWord(ParamMode m) { return m == ParamMode::Ref ? "ref " : m == ParamMode::Own ? "own " : ""; }
     static std::string Shape(const FuncInfo& want, const std::string& self) {
@@ -4250,6 +4387,8 @@ private:
                 ViewRoots(*s.expr, roots);
                 KeepView(roots, s.var, false, *s.expr, "`" + s.name + "`");
             }
+            if (s.expr && ContainsGuard(t))  // UH-3: the variables its Mutex is inside
+                GuardRoots(*s.expr, fn->vars[static_cast<std::size_t>(s.var)].guardOf);
             // An array without a value starts as zeros (the safe start); anything else must be set before it is read.
             if (s.expr || t->kind == Type::Kind::Array) MarkSet(s.var);
             else if (static_cast<std::size_t>(s.var) < flow.set.size()) flow.set[static_cast<std::size_t>(s.var)] = 0;
@@ -4308,6 +4447,11 @@ private:
                     bool shared = false;
                     int root = TargetRoot(target, shared);
                     KeepView(roots, root, shared, *s.expr, "`" + PlaceText(target) + "`");
+                }
+                if (ContainsGuard(t) && target.kind == ExprKind::Name && target.var >= 0 && target.global < 0) {
+                    std::vector<int> roots;  // UH-3: the Guard now holds the lock of this Mutex
+                    GuardRoots(*s.expr, roots);
+                    fn->vars[static_cast<std::size_t>(target.var)].guardOf = roots;
                 }
             } else if (s.kind == StmtKind::Assign && (s.op == "+=" || s.op == "-=") && IsEvent(t)) {
                 EventAssign(s);  // `x.Died += f` subscribes, `-= f` unsubscribes (design note 73)
@@ -7545,6 +7689,7 @@ private:
             return false;
         case Type::Kind::CFunc: return true;  // a C function pointer: code only
         case Type::Kind::Param: return true;  // a generic body checked against its constraints: decided per instance
+        case Type::Kind::Iface: return IfaceThreadSafe(t, why, shared);
         default: break;
         }
         if (t->isClass) {  // design note 38: only a shareable class counts its references with atomic operations
@@ -7601,6 +7746,49 @@ private:
                 return false;
             }
         return true;
+    }
+    // CRASH-1 (design note 30.6): an interface value may hold any type that implements the interface, so it is
+    // Transferable (Shareable) only when every implementing type in the program is. An implementation the checker
+    // meets later (a generic instance, an `extend`) is checked against the uses recorded here (ImplementsThreadUse).
+    std::map<int, int> ifaceThreadUse_;  // interface -> 1 Transferable needed, 2 Shareable needed (both: 3)
+    bool IfaceThreadSafe(const Type* t, std::string& why, bool shared) {
+        if (t->ifaceId < 0) return true;
+        ifaceThreadUse_[t->ifaceId] |= shared ? 2 : 1;
+        if (visiting_.count(t)) return true;
+        visiting_.insert(t);
+        struct Leave {
+            std::set<const Type*>& s;
+            const Type* t;
+            ~Leave() { s.erase(t); }
+        } leave{visiting_, t};
+        for (std::size_t i = 0; i < P.structs.size(); ++i) {
+            const StructInfo& si = P.structs[i];
+            if (si.isGeneric || !si.type) continue;
+            if (std::find(si.implements.begin(), si.implements.end(), t->ifaceId) == si.implements.end()) continue;
+            if (!ThreadSafe(si.type, why, shared)) {
+                why = t->name + " is implemented by " + si.name + " (" + why + ")";
+                return false;
+            }
+        }
+        return true;
+    }
+    // A struct now implements interfaces whose values already go to other threads: it must be as safe as they need.
+    void ImplementsThreadUse(int sid) {
+        const StructInfo& si = P.structs[static_cast<std::size_t>(sid)];
+        if (si.isGeneric || !si.type || !si.decl) return;
+        for (int iface : si.implements) {
+            auto u = ifaceThreadUse_.find(iface);
+            if (u == ifaceThreadUse_.end()) continue;
+            for (int need : {1, 2}) {
+                if (!(u->second & need)) continue;
+                std::string why;
+                if (!ThreadSafe(si.type, why, need == 2))
+                    Fail(need == 2 ? "OS2083" : "OS2082", si.decl->line, si.decl->col,
+                         si.name + " implements " + P.ifaces[static_cast<std::size_t>(iface)].name +
+                             ", whose values go to other threads, but " + si.name + " is not " +
+                             (need == 2 ? "Shareable" : "Transferable") + ": " + why);
+            }
+        }
     }
     // A module variable that threads may use without a data race: an Atomic, a Mutex, or arrays and structs of them.
     bool SyncGlobal(const Type* t) {
@@ -7977,6 +8165,7 @@ private:
             if (!fi.decl || !fi.decl->body) continue;
             std::vector<int> callees;
             InFile(fi.file, [&] { RaceWalk(*fi.decl->body, fi, fi.isUnsafe ? 1 : 0, spawnAt_[from[f]], callees); });
+            for (const VarInfo& v : fi.vars) DropCallees(v.type, callees);  // UH-5: the destructors its values run
             for (int c : callees)
                 if (!from.count(c)) {
                     from[c] = from[f];
@@ -8003,9 +8192,59 @@ private:
              "`" + g.name + "` is a module variable that every thread shares, and " + where + " and uses it without "
              "synchronization (a data race): make it `threadlocal`, an Atomic or a Mutex, or give the thread its own value");
     }
+    // UH-5 (design note 30.6): the destructors (Cleanup) that ending a value of type t may run: its own, and those of
+    // what it holds (fields, items, a List's or Box's type arguments, every type that implements an interface).
+    void DropCallees(const Type* t, std::vector<int>& out) {
+        std::set<const Type*> seen;
+        DropCallees(t, out, seen);
+    }
+    void DropCallees(const Type* t, std::vector<int>& out, std::set<const Type*>& seen) {
+        if (!t || !seen.insert(t).second) return;
+        switch (t->kind) {
+        case Type::Kind::Array:
+        case Type::Kind::Weak: DropCallees(t->elem, out, seen); return;
+        case Type::Kind::Iface:
+            if (t->ifaceId < 0) return;
+            for (const StructInfo& si : P.structs)
+                if (!si.isGeneric && si.type &&
+                    std::find(si.implements.begin(), si.implements.end(), t->ifaceId) != si.implements.end())
+                    DropCallees(si.type, out, seen);
+            return;
+        case Type::Kind::Enum:
+            if (t->enumId < 0) return;
+            for (const VariantInfo& v : P.enums[static_cast<std::size_t>(t->enumId)].variants)
+                for (const FieldInfo& fi : v.fields) DropCallees(fi.type, out, seen);
+            for (const Type* a : P.enums[static_cast<std::size_t>(t->enumId)].targs) DropCallees(a, out, seen);
+            return;
+        case Type::Kind::Struct: {
+            if (t->structId < 0) return;
+            const StructInfo& si = P.structs[static_cast<std::size_t>(t->structId)];
+            auto c = si.methods.find("Cleanup");
+            if (c != si.methods.end()) out.push_back(c->second);
+            for (const FieldInfo& fi : si.fields) DropCallees(fi.type, out, seen);
+            for (const Type* a : si.targs) DropCallees(a, out, seen);
+            return;
+        }
+        default: return;
+        }
+    }
     void RaceExpr(const Expr& e, const FuncInfo& f, int unsafe, const SpawnAt& s, std::vector<int>& callees, bool written) {
         if (e.kind == ExprKind::Name && e.global >= 0 && unsafe == 0) RaceName(e, f, s, written);
         if (e.callee >= 0) callees.push_back(e.callee);
+        if (e.builtin == kIfaceCall && e.made && e.made->ifaceId >= 0 && e.variant >= 0) {
+            // UH-4: a call through an interface value may run the method of any type that implements it
+            const IfaceInfo& ii = P.ifaces[static_cast<std::size_t>(e.made->ifaceId)];
+            if (static_cast<std::size_t>(e.variant) < ii.methods.size()) {
+                const std::string& name = ii.methods[static_cast<std::size_t>(e.variant)].name;
+                for (const StructInfo& si : P.structs) {
+                    if (si.isGeneric || std::find(si.implements.begin(), si.implements.end(), e.made->ifaceId) == si.implements.end())
+                        continue;
+                    auto m = si.methods.find(name);
+                    if (m != si.methods.end()) callees.push_back(m->second);
+                }
+            }
+        }
+        if (e.ty && IsTemporary(e)) DropCallees(e.ty, callees);  // UH-5: a temporary ends with its statement
         // the place being set is the root of a field or element path: `g.x = 1` and `g[2] = 1` set g
         const bool path = e.kind == ExprKind::Field || e.kind == ExprKind::Index;
         for (std::size_t i = 0; i < e.kids.size(); ++i)
@@ -10251,10 +10490,7 @@ private:
         const bool sliceOut = e.ty && HoldsSlice(e.ty);  // round E6 (X22): a slice result looks into items
         if (!placesOnly && (e.builtin == kCallValue || e.builtin == kCallCValue))  // a function value: what it captured
             ViewRoots(*e.kids[0], out);
-        std::vector<const Expr*> args;
-        if (e.kids[0]->kind == ExprKind::Field && e.thisMode >= 0 && !e.kids[0]->kids.empty())
-            args.push_back(e.kids[0]->kids[0].get());
-        for (std::size_t i = 1; i < e.kids.size(); ++i) args.push_back(e.kids[i].get());
+        const std::vector<const Expr*> args = CallArgsWithReceiver(e);
         const FuncInfo* g = e.callee >= 0 && e.builtin == kNoBuiltin ? &P.funcs[static_cast<std::size_t>(e.callee)] : nullptr;
         // a constructor call `T(args)`: its args are the Init method's parameters after `this`
         const std::size_t shift = g && g->methodOf >= 0 && e.kids[0]->kind != ExprKind::Field ? 1 : 0;
@@ -10440,8 +10676,8 @@ private:
                                            : std::string("the string in a variable first, or a copy of the text (string(..))")));
         for (int r : roots)
             if (r == kRootShared)
-                FailAt("OS2156", at, what + " would keep a view of a string inside a class object, which any holder of the "
-                                       "object can change: " + keep);
+                FailAt("OS2156", at, what + " would keep a view of " + (sl ? std::string("a List or array") : std::string("a string")) +
+                                       " inside a class object, which any holder of the object can change: " + keep);
         if (target < 0 || shared)
             FailAt("OS2156", at, what + " would keep a view of " + RootNames(roots) + " in " +
                                      (shared ? "a class object" : "a module variable") +
@@ -10540,6 +10776,8 @@ private:
     // it is lent with `ref` may keep the views the others give it; what borrowing lambdas it is given capture may
     // change; a function value given away with `own` cannot take views with it.
     void ViewCallCheck(Expr& call, const FuncInfo& g, std::size_t first, bool knownBody = true) {
+        if (first == 1 && IsMutexLock(g)) MutexLockCheck(call);  // UH-2
+        if (first == 1) AtomicOrderCheck(call, g);
         if (!fn) return;
         auto mode = [&](std::size_t k) {  // the mode of parameter k (0: the first argument after the receiver)
             std::size_t p = first + k;
@@ -12606,6 +12844,7 @@ private:
     // The same for a change of the place `place` inside v: when that part holds no text (a number field), the views of
     // v's text stay good (round E5: `t.suffix = true` does not move the bytes of `t.text`).
     void ChangedPlace(const Expr& place, int v, int line, int col) {
+        GuardPlaceChanged(&place, v, line, col);  // UH-3: not while a Guard of a Mutex inside it lives
         if (v < 0) return;
         if (fn->vars[static_cast<std::size_t>(v)].refLocal && fn->vars[static_cast<std::size_t>(v)].lentFrom >= 0)
             StaleViews(fn->vars[static_cast<std::size_t>(v)].lentFrom, line, col);  // round E6: changed through a `ref` local
@@ -12627,6 +12866,7 @@ private:
     }
     void ChangedRoot(int v, int line, int col) {
         if (v < 0) return;
+        GuardPlaceChanged(nullptr, v, line, col);  // UH-3
         for (std::size_t i = 0; i < fn->vars.size(); ++i)
             if (fn->vars[i].lentFrom == v) MarkMoved(static_cast<int>(i), line, col);
         StaleViews(v, line, col);

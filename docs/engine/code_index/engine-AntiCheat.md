@@ -2,7 +2,7 @@
 
 # Code index: engine-AntiCheat
 
-Back to the [code index](../code_index.md). 19 headers, 256 names.
+Back to the [code index](../code_index.md). 19 headers, 259 names.
 
 ## `engine/include/okay/AntiCheat/AntiCheat.hpp`
 
@@ -203,32 +203,35 @@ Back to the [code index](../code_index.md). 19 headers, 256 names.
 
 ## `engine/include/okay/AntiCheat/ClientDetectors.hpp`
 
-- `Signal` struct, line 60: One thing a detector found, ready for the enforcement policy and the evidence log.
-- `NameHash` function, line 67: The hash a rule pack uses for a program or module NAME: SHA-256 of the lower-case file name (no folder).
-- `FileNameOf` function, line 73
-- `HexU64` function, line 78
-- `HandleHolder` struct, line 97: ---- 1. Protected-process interaction: who holds a handle to the game that can read or write its memory ----------------
-- `CheckProcessAccess` function, line 105
-- `CodeRegion` struct, line 131: ---- 2. Memory modification: the game's own code in memory against the program file ----------------------------------
-- `CodeIntegrity` class, line 145: Compares each region with the file, and with the first hash this run saw (so a change after start is found even where
-- `PeSection` struct, line 194: PE/COFF (Microsoft's "PE Format" specification): the executable sections of an image and the bytes the file says they
-- `PeImage` struct, line 198
-- `Parse` function, line 210
-- `RvaToOffset` function, line 247: File offset of an RVA, or false.
-- `MapEntry` struct, line 300: Linux /proc/<pid>/maps (proc(5)): one mapping per line, "start-end perms offset dev inode path".
-- `ParseMaps` function, line 305
-- `ModuleInfo` struct, line 328: ---- 3. Code injection --------------------------------------------------------------------------------------------------
-- `CheckInjectedModules` function, line 332
-- `ExecRegion` struct, line 354: Executable memory outside every module (code written at run time: shellcode, manual mapping; also JIT compilers).
-- `CheckExecPrivate` function, line 355
-- `ModuleRange` struct, line 369: Threads that start outside every module (a thread created on injected code). Windows only.
-- `CheckThreads` function, line 370
-- `FileRecheck` class, line 386: ---- 4. File tampering: the signed manifest, re-checked while the game runs (one file a step) ------------------------
-- `DriverInfo` struct, line 415: ---- 5. Suspicious drivers: only drivers the rule pack lists are ever named ---------------------------------------------
-- `CheckDrivers` function, line 419
-- `ClientProbes` struct, line 434: ---- The probes ---------------------------------------------------------------------------------------------------------
-- `SystemClientProbes` function, line 487: The real probes for this process. 'gameRoot' and 'manifest' feed the module allowlist (as RuntimeGuard does).
-- `ClientScanner` class, line 796: ---- The scanner: runs the detectors on a schedule, one at a time, and hands out each new signal once ------------------
+- `Signal` struct, line 61: One thing a detector found, ready for the enforcement policy and the evidence log.
+- `NameHash` function, line 68: The hash a rule pack uses for a program or module NAME: SHA-256 of the lower-case file name (no folder).
+- `FileNameOf` function, line 74
+- `HexU64` function, line 79
+- `HandleHolder` struct, line 98: ---- 1. Protected-process interaction: who holds a handle to the game that can read or write its memory ----------------
+- `CheckProcessAccess` function, line 106
+- `CodeRegion` struct, line 132: ---- 2. Memory modification: the game's own code in memory against the program file ----------------------------------
+- `CodeIntegrity` class, line 146: Compares each region with the file, and with the first hash this run saw (so a change after start is found even where
+- `PeSection` struct, line 195: PE/COFF (Microsoft's "PE Format" specification): the executable sections of an image and the bytes the file says they
+- `PeImage` struct, line 199
+- `Parse` function, line 211
+- `RvaToOffset` function, line 248: File offset of an RVA, or false.
+- `MapEntry` struct, line 301: Linux /proc/<pid>/maps (proc(5)): one mapping per line, "start-end perms offset dev inode path".
+- `Space` function, line 311
+- `Hex` function, line 314: White space, a sign, a "0x" after a leading 0, hex digits; the value as strtoull gives it (too large: the largest value;
+- `Word` function, line 335: White space, then up to 'max' bytes that are not white space (0: no limit). False at the end.
+- `ParseMaps` function, line 347: Read as sscanf(line, "%llx-%llx %7s %llx %*s %*s%n") reads it: a line with fewer than four fields is skipped; the path
+- `ModuleInfo` struct, line 373: ---- 3. Code injection --------------------------------------------------------------------------------------------------
+- `CheckInjectedModules` function, line 377
+- `ExecRegion` struct, line 399: Executable memory outside every module (code written at run time: shellcode, manual mapping; also JIT compilers).
+- `CheckExecPrivate` function, line 400
+- `ModuleRange` struct, line 414: Threads that start outside every module (a thread created on injected code). Windows only.
+- `CheckThreads` function, line 415
+- `FileRecheck` class, line 431: ---- 4. File tampering: the signed manifest, re-checked while the game runs (one file a step) ------------------------
+- `DriverInfo` struct, line 460: ---- 5. Suspicious drivers: only drivers the rule pack lists are ever named ---------------------------------------------
+- `CheckDrivers` function, line 464
+- `ClientProbes` struct, line 479: ---- The probes ---------------------------------------------------------------------------------------------------------
+- `SystemClientProbes` function, line 532: The real probes for this process. 'gameRoot' and 'manifest' feed the module allowlist (as RuntimeGuard does).
+- `ClientScanner` class, line 841: ---- The scanner: runs the detectors on a schedule, one at a time, and hands out each new signal once ------------------
 
 ## `engine/include/okay/AntiCheat/ClockCheck.hpp`
 

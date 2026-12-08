@@ -1,5 +1,5 @@
 // The Modeling window as data (editor/ModelingToolIndex.hpp): every tool listed once, pages grouped by job, search by
-// name and alias. Also reads editor/main.cpp so a new button that is not in the index fails here.
+// name and alias. Also reads editor/ModelingWindow.cpp (the Modeling window, moved out of editor/main.cpp) so a new button that is not in the index fails here.
 #include "ModelingToolIndex.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -26,9 +26,9 @@ int main() {
             CHECK(std::string(p.name).size() <= 18);   // fits the sidebar on one line
         }
     }
-    // The window's own page table (main.cpp) uses the same titles as the index, so the title line, the search rows and the list agree.
+    // The window's own page table (ModelingWindow.cpp) uses the same titles as the index, so the title line, the search rows and the list agree.
     {
-        std::ifstream mi(std::string(OKAY_SOURCE_DIR) + "/editor/main.cpp"); std::stringstream ms; ms << mi.rdbuf();
+        std::ifstream mi(std::string(OKAY_SOURCE_DIR) + "/editor/ModelingWindow.cpp"); std::stringstream ms; ms << mi.rdbuf();
         const std::string m = ms.str();
         for (const Page& p : Pages()) CHECK(m.find(std::string("{\"") + p.name + "\",") != std::string::npos);
     }
@@ -79,7 +79,7 @@ int main() {
 
     // No Advanced switch is left in the window code, and the page list is the only way between pages.
     {
-        std::ifstream mi(std::string(OKAY_SOURCE_DIR) + "/editor/main.cpp"); std::stringstream ms; ms << mi.rdbuf();
+        std::ifstream mi(std::string(OKAY_SOURCE_DIR) + "/editor/ModelingWindow.cpp"); std::stringstream ms; ms << mi.rdbuf();
         const std::string m = ms.str();
         CHECK(m.find("modelingAdvanced") == std::string::npos && m.find("Back to the simple view") == std::string::npos);
         CHECK(m.find("DrawEasyModeling(h);") != std::string::npos);        // the simple view is a page of the window
@@ -88,7 +88,7 @@ int main() {
     // Every tool is still in the index: the tool list did not shrink and the search finds a tool from each old page.
     for (int pgn = 0; pgn <= 7; ++pgn) { int n = 0; for (const Tool& t : Tools()) if (t.page == pgn) ++n; CHECK(n > 0); }
     // Every button label in DrawModeling is in the index (so a tool added later cannot be forgotten).
-    std::ifstream in(std::string(OKAY_SOURCE_DIR) + "/editor/main.cpp"); std::stringstream ss; ss << in.rdbuf(); const std::string src = ss.str();
+    std::ifstream in(std::string(OKAY_SOURCE_DIR) + "/editor/ModelingWindow.cpp"); std::stringstream ss; ss << in.rdbuf(); const std::string src = ss.str();
     const std::size_t a = src.find("\nvoid DrawModeling(EditorState& ed) {");
     CHECK(a != std::string::npos);
     const std::size_t b = src.find("\n}\n", a);

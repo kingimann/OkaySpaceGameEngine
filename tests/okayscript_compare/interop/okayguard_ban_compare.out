@@ -1,0 +1,11 @@
+addresses and ranges: 120000 compared, 0 differ
+addresses read (of 3000 more): 1596
+range checks: 80000 compared, 0 differ
+devices: 80000 compared, 0 differ
+devices valid: 33421, matching pairs: 13447
+identities, kinds, times, clean text: 160000 compared, 0 differ
+ban lists: 73257 compared, 0 differ
+entries read: 9488, lines skipped: 45004, banned: 4796, checks that matched: 1004, added: 6751, removed: 2814
+cap: 100 refused, 3335 after the timed bans ended
+a list at its cap: 10102 compared, 0 differ
+identical

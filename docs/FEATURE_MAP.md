@@ -723,7 +723,7 @@ Details for every sub-area and numbered part: [docs/feature_map/20-35-planned.md
 |---|---|---|---|---|
 | [29.1](feature_map/20-35-planned.md#291-terrain-sculpting) | Terrain sculpting | Works | Shape a landscape by painting hills and valleys with brushes in the Scene view, or generate it and refine it. | the layers are baked into one ground picture (at most 2048 pixels a side), so fine texture detail over a very large terrain is... |
 | [29.2](feature_map/20-35-planned.md#292-vegetation-painting) | Vegetation painting | Works | Fill terrain with trees, rocks, bushes and grass by painting with a brush or by rules, without placing each by hand. | a layer holds one kind of plant (use several layers for a forest mix); the budget is triangles, not distance-faded; a prefab is... |
-| [29.4](feature_map/20-35-planned.md#294-decals-and-cables) | Decals and cables | Works | Small level-dressing pieces: a picture projected onto walls and floors, and a rope or wire that hangs between two points. | soft edge fade by angle, decals on skinned meshes, a rope that swings. |
+| [29.4](feature_map/20-35-planned.md#294-decals-and-cables) | Decals and cables | Works | Small level-dressing pieces: a picture projected onto walls and floors, and a rope or wire that hangs between two points. | decals on skinned meshes in the old renderers, a rope that swings. |
 | [29.3](feature_map/20-35-planned.md#293-procedural-generation) | Procedural generation | Partial | Generate terrain, props and layouts from rules and random seeds, repeatably. | possible duplicate: `Components/Terrain.cpp` has its own noise code next to `Math/Noise`. |
 
 ## 30. Character creator (OkayHuman) (Medium)

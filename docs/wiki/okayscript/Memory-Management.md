@@ -985,7 +985,8 @@ true
 **How an object stays alive while it is used.** A borrowed reference is safe while some count holds the object.
 Anything that could be replaced by the code a statement runs (an object reached through a field of another object, a
 `ref` parameter, a `match` name, a `foreach` item) is **pinned**: counted until the statement ends. A place inside an
-object that is lent to a call, matched or walked by `foreach` marks the object "busy"; replacing that place in the
+object that is lent to a call, matched or walked by `foreach` marks the object "busy", and so does a `string_view` or
+slice argument made from such a place (`Show(d.text.AsStr(), d)`, since 2026-12-08); replacing that place in the
 meantime is a panic, never a use after free:
 
 ```text
@@ -1173,8 +1174,6 @@ panic: stack overflow: the calls went too deep (does a function call itself with
 These are real gaps. Code that runs into them compiles and may misbehave.
 
 - **Raw pointer code** is trusted, including a copy of a value that needs cleanup out of memory.
-- **A `sync.Guard` taken from a temporary Mutex**, or kept while its Mutex variable is replaced in the same function,
-  points at freed memory (design note 30.6).
 - **Stack overflow** gives no message (above).
 - A nested struct field of a class object that holds a class reference is not checked after the constructor (only the object's
   own class fields are).

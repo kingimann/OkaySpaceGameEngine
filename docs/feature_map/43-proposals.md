@@ -938,8 +938,8 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **System:** Debug Drawing and Console
 - **What:** Components draw their own helper shapes in the Scene view (ranges, directions, areas), selected or always.
 - **Parts:**
-  - 54.2.1 Hard-coded gizmos - `editor/main.cpp` - the editor draws helpers for specific components in its own code (selection outline, camera and light shapes under the View option "Gizmos", IK target helpers, spline handles)
-  - 54.2.2 Transform gizmo - `editor/main.cpp` - move, rotate and scale handles with local or world axes
+  - 54.2.1 Hard-coded gizmos - `editor/SceneViews.cpp` - the editor draws helpers for specific components in its own code (selection outline, camera and light shapes under the View option "Gizmos", IK target helpers, spline handles)
+  - 54.2.2 Transform gizmo - `editor/SceneViews.cpp` - move, rotate and scale handles with local or world axes
   - 54.2.3 Component callback - `-` - not built: components cannot ask to draw a gizmo
 - **Code:** `editor/main.cpp`
 - **API:** none
@@ -947,7 +947,7 @@ Things that turned out to exist already (world streaming, crash reports, Steam a
 - **Docs:** `docs/editor/editor.md`
 - **Tests:** none
 - **Status:** Basic - gizmos exist but only for components the editor knows by name.
-- **Exists today:** Parts 54.2.1 and 54.2.2. A new component gets no gizmo without editing `editor/main.cpp`.
+- **Exists today:** Parts 54.2.1 and 54.2.2. A new component gets no gizmo without editing `editor/SceneViews.cpp`.
 - **Suggested priority:** Medium - also unlocks editor plugins (24.2) and custom components (24.1).
 - **Open:** first step: a `OnDrawGizmos(DebugDraw&)` virtual on `Component`, drawn only in the editor through the 54.1 API.
 - **Related:** 54.1, 24.2, 15.3

@@ -1,0 +1,1 @@
+bad/thread_iface_shared.okay:17:18: error OS2083: Shared<List<I>>: several threads read what it holds at once, and a List<I> cannot be shared: List<I> holds I: I is implemented by D (D is a class whose reference count is not atomic: write `shareable class D` to use its objects from several threads)

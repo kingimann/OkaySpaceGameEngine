@@ -1,0 +1,23 @@
+module class_busy_slice_grow
+
+// UH-1 (design note 30.6): a slice of a List inside an object is walked while the call grows that List through the
+// object (its items move to a bigger block): the program stops at the Push instead of reading the old block.
+class Bag {
+    public List<long> items
+    public constructor() { items = List<long>() }
+}
+
+function Walk(long[] s, Bag b) -> long {
+    long t = 0
+    foreach (x in s) {
+        for (long i = 0; i < 1000; i++) { b.items.Push(i) }
+        t += x
+    }
+    return t
+}
+
+function main() {
+    var b = Bag()
+    for (long i = 0; i < 4; i++) { b.items.Push(5) }
+    print(Walk(b.items.Items(), b))
+}

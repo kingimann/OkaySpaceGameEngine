@@ -1,0 +1,1 @@
+bad/thread_iface_struct_class.okay:22:21: error OS2082: an I cannot go to another thread (`x` of W): I is implemented by S (its field `c` is a C: C is a class whose reference count is not atomic: write `shareable class C` to use its objects from several threads)

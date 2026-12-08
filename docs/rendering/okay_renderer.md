@@ -138,6 +138,8 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 77 | the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` |
 | 78 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
 | 79+ | the motion / SSR / fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
+| 79+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
+| (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
 | last - 2 | the occluders' small depth (`OcclusionCull`) | `lineardepth` |
 | last - 1 | the present copy into a window or host texture (`PresentScene`) | `post` with a copy surface |
@@ -1360,6 +1362,114 @@ overhead with a warm horizon (the analytic sky in the "off" picture is the redde
 speckle of traced reflection; the red wall's reflection at the floor's right edge has a stepped edge. Not saved as an
 example scene.
 
+## Camera effects (branch `local/okr-post`, 2026-12-08)
+
+**What existed** (`find_existing.py bloom exposure tonemap "depth of field" "motion blur" vignette "lens flare" "color grading" LUT`):
+the post chain shared with the old renderers (`rhi::PostSources`, drawn by `PostPasses`): a manual exposure multiplier, a
+bright-pass glow (threshold, soft knee, gaussian blur at half and quarter size), the ACES fit and Hable's filmic curve,
+grading by white balance / saturation / contrast / lift-gamma-gain, a vignette, depth of field blurred by a focus range
+(two gaussian rounds), edge smoothing. Nothing measured the exposure, nothing read a 3D look-up table, there was no
+motion blur, film grain or lens flare, and the depth of field had no lens and no bokeh. **Extended in place**
+(`PostPasses::Apply`): the old passes stay as the fallback when a switch is off, and the old renderers' chain is untouched.
+
+| Effect | What it does | Switch (`ScreenSettings::camera`, env to turn off) | Scene setting | Written from |
+|---|---|---|---|---|
+| Automatic exposure | three compute passes (`exposure.okayshader`): a 64-bin histogram of log2 luminance (16 x 16 tiles of 8 x 8 points), its mean between the 50 % and 95 % shares, eye adaptation 1 - exp(-dt x speed) in log2 (half speed going darker); then `exposure_apply` multiplies the HDR frame by 1 / (9.6 L) x 2^EV | `autoExposure`, `OKAY_AUTO_EXPOSURE=0`; needs compute | `autoExposure`, `exposureCompensation`, `adaptationSpeed` | ISO 12232 saturation exposure as in Lagarde and de Rousiers 2014; Pattanaik et al. 2000 (exponential adaptation) |
+| Physically based bloom | five halvings with a 13-tap filter (the first weighting each box by 1 / (1 + luma): no fireflies), built back up with 3 x 3 tents, mix(frame, bloom / 5, strength); strength = the scene's bloom intensity x 0.04 / 0.6 | `physicalBloom`, `OKAY_PHYSICAL_BLOOM=0` (the old glow) | `bloom`, `bloomIntensity` | Jimenez 2014 (Call of Duty: Advanced Warfare post processing); Karis 2013 (luma-weighted average) |
+| Filmic tone curve | already there: Hable's curve (`tonemap` 2) and the ACES fit (1) in the uber pass | - | `tonemap` | (existing) |
+| Colour grading through a 3D LUT | `finish.okayshader` on the display picture: an N^2 x N strip texture (made from a `.cube` file or a strip picture), trilinear (two bilinear reads mixed by blue), mixed by the strength; set in the editor's Post-processing panel | `lut`, `OKAY_LUT=0` | `gradingLut`, `lutStrength` | the Adobe / Resolve Cube LUT text format |
+| Depth of field with bokeh | `bokeh.okayshader`: the circle of confusion from the lens (thin lens: c = A f \|S2 - S1\| / (S2 (S1 - f)), A = f / N, over the sensor height) or from the focus range; a 48-point golden-angle gather at half size where each neighbour counts when its own circle reaches the pixel (discs from bright points), then mixed in at full size; largest circle 6 % of the picture height | `bokeh`, `OKAY_BOKEH=0` (the old blur) | `dof`, `dofFocus`, `dofFStop` (0: the range), `dofFocalLength`, `dofSensorHeight` | the thin-lens equation; gathering what a neighbour's circle scatters (our own form) |
+| Motion blur | `motionblur.okayshader`: 12 reads along the pixel's own motion from TAA's motion picture x the shutter, at most 32 pixels; the motion pass runs when it is wanted even without TAA | `motionBlur`, `OKAY_MOTION_BLUR=0` | `motionBlur`, `motionBlurShutter` | a shutter integrating the image over its open time |
+| Vignette, film grain | the vignette was there (uber pass); grain in `finish.okayshader`: interleaved gradient noise per pixel and frame, mean 0, x 2 sqrt(luma (1 - luma)) | `filmGrain`, `OKAY_FILM_GRAIN=0` | `vignette`; `filmGrain`, `grainSize` (both 0 / off by default) | Jimenez 2014 (interleaved gradient noise) |
+
+Order in the chain: AO, automatic exposure (multiplied onto the HDR frame), motion blur, bloom, the uber pass (manual
+exposure, tone curve, grading, vignette), depth of field, the look-up table and grain, edge smoothing; TAA after. The
+CPU forms are in `Render/OkayRenderer/CameraEffects.hpp` and `Render/DofMath.hpp` (`ThinLensCoc`); the scene's settings are
+saved as one `postcam` record (key = value) when not the defaults. Samplers: at most two per pass (bloom, bokeh three);
+lit is unchanged. Lens flare: not built (not in this round's list). **DisplaySettings:** the six switches are
+`RendererSwitch` entries (`AutoExposure`, `Bloom`, `ColourGrading`, `DepthOfField`, `MotionBlur`, `FilmGrain`; keys
+`auto_exposure` ... `film_grain`), set by the quality level (exposure, bloom, the look-up table and grain at every level,
+depth of field and motion blur from Medium; each allows what the scene asks for) and read into
+`SceneRenderer::ScreenSettings::camera` by `FollowSettings`; their environment variables still win. Automatic exposure is
+reported unsupported (greyed out) without compute. The editor's Graphics features window shows them under "Camera"; the
+game's Settings screen has no room for them (docs/engine/display_settings.md), they follow its quality level.
+
+Every pass program counts the draws it submits with a sampled texture slot left unbound since the last pass submit
+(`PassProgram::UnboundDraws`, `AllUnboundDraws`; the first is logged): bgfx forgets a draw's textures at each submit,
+OpenGL keeps sampling the stage's old picture, Direct3D 11 reads zero (the bokeh composite once lost its depth that way on
+WARP only). `okay_renderer` and `okay_renderer_gl` check the count is 0.
+
+Tests (Mesa llvmpipe, `okay_renderer_gl`): the first frame's exposure is the histogram's, then each frame follows the
+adaptation formula within 2 levels and converges, darkening at half the speed; bloom keeps the picture's light within 4 %
+while spreading it past the object, and a dot 10 x brighter makes less than 4 x the halo; a thin line's blur matches the
+thin-lens circle (f/1.4 focused at 0.7 m, the line at 5 m), in focus it stays sharp; a box moving N pixels a frame blurs its
+edges over N x the shutter; an inverting LUT (strip picture and `.cube` file) inverts, half strength gives grey; grain keeps
+the mean, spreads the pixels and moves every frame. `okay_renderer` (Noop): every effect runs when asked and falls back
+with its switch off; the maths against hand-worked values; the settings saved and loaded. Not run on Direct3D, Vulkan or
+Metal; not measured for speed (owner: speed later).
+
+## Render scale and dynamic resolution (branch `local/okr-upscale`, 2026-12-08)
+
+The frame can be drawn smaller than the picture asked for and brought back to full size by TAA, and the size can follow a
+frame-time target.
+
+**What existed and what was extended.** TAA (`ScreenEffects::ApplyTaa`, `taa.okayshader`): the Halton jitter, the motion
+pass's velocities, a Catmull-Rom history read and a YCoCg neighbourhood clamp, all at the drawn size. The editor's own
+"Render scale" (`g_renderScale` in `editor/main.cpp`) and the OkayUI scene view's adaptive scale (`sv::PickRenderScale` in
+`editor/SceneViewCore.hpp`) draw fewer pixels and stretch the picture; neither is inside the renderer and neither
+upscales temporally, so they are left as they are. Nothing in OkayRenderer drew below the output's size. (`python3
+scripts/find_existing.py upscale "render scale" ...` ran out of time after 30 minutes; the search was done with `grep`.)
+TAA was extended in place; no second upscaler.
+
+- **Render scale** (`SceneRenderer::ScreenSettings::upscale`, `UpscaleSettings::renderScale`, 0.5-1, `OKAY_RENDER_SCALE`).
+  Only with TAA. `Draw` takes the output's size and draws everything up to and including the post chain at the drawn size
+  (`DrawnSize`): the colour pass, motion, SSR, GTAO, the volumetric fog, the clouds and every ray-traced pass with its
+  denoiser and GI (they all take the drawn size; the traced history is 32 bytes a drawn pixel). TAA then resolves into the
+  output's size: its history is kept at the output's size; the jitter is in drawn pixels and its cycle is longer below
+  full scale (`JitterFramesFor`: 8 / scale^2, at most 64); each output pixel takes the drawn sample whose jittered point is
+  nearest it, weighted by a Gaussian of the distance in output pixels (sigma half a pixel); the clamp is the drawn 3 x 3's
+  plain min / max box (the tighter variance box threw away details narrower than a drawn pixel in every frame that
+  missed them); with no history the drawn frame is read bilinearly at the pixel's own point. At full scale none of this
+  runs: the frame is the same as before. Views and slots are keyed by the output's size, so a scale change keeps the
+  TAA history. lit reads its material pictures with `sampleBias` (new in the shader language) at a bias of
+  log2(scale), the levels a full-size frame would pick.
+- **Adaptive sharpening** (`sharpen.okayshader`, `ScreenEffects::ApplySharpen`, `UpscaleSettings::sharpen` 0.35,
+  `OKAY_SHARPEN`), below full scale only: an unsharp mask of the four neighbours scaled by (1 - local contrast)^2 (the
+  Michelson contrast of the five pixels' luma), held within a quarter of their range beyond their min / max. Without TAA it
+  is a plain bilinear upscale (so a frame never comes out at the wrong size).
+- **Dynamic resolution** (`RenderScaleController`, `UpscaleSettings::dynamic` / `targetMs`, `OKAY_DYNAMIC_RESOLUTION=<ms>`):
+  the frame time (the device's GPU time where it measures it, else its CPU time) smoothed by an exponential moving average;
+  nothing changes within +/-8 % of the target; above it the scale drops at once to what time-proportional-to-pixels
+  predicts; below it the scale rises by at most 0.1 and only when the larger size is predicted to stay under 95 % of the
+  target; 8 frames' hold after every change; steps of 0.05.
+- **Settings.** `ScreenSettings::upscale` from three `RendererSwitch` entries: `RenderScale` (100 / 85 / 67 / 50 %;
+  Low 67 %, Medium 85 %, High and Ultra 100 %), `Sharpening` (on at every level; it only runs below 100 %) and
+  `DynamicResolution` (Off / keep 30 / 60 / 120 fps; off at every level). Low smooths edges over time (TAA), which the
+  render scale needs. The environment variables above keep their exact values (`OKAY_RENDER_SCALE=0.6`, a sharpening
+  strength, a target in ms). The editor's Graphics features window shows the three under "Resolution" (greyed out unless
+  Smooth edges is "Over time"); the game's Settings screen has no room for them and follows its quality level.
+
+**Checked** (Linux, OpenGL on llvmpipe; `okay_renderer_gl`, `okay_renderer`, `okr_shaders`):
+- A rotated box and thin bars (1.3 output pixels wide, 4 apart) at 64 x 64, edge pixels against a 16-sample reference:
+  TAA at full size 24.9; at 50 % (32 x 32 drawn) the first frame 56.5 and after 64 frames 20.3 (20.4 sharpened).
+- A box moving 1.5 output pixels a frame at 50 %: 0 background pixels brighter than 24 behind it.
+- The traced shadows, mirror reflections, SSR and the volumetric fog at 50 % (160 x 120 asked, 80 x 60 drawn, traced
+  history 153,600 bytes = 32 a drawn pixel) against 100 %: 8 x 8 blocks' brightness differ by 0.46 on average, 7.3 at most.
+- The controller (a modelled frame of 4 ms + 20 ms x scale^2, +/-0.3 ms of noise, target 16.7 ms): settles at 0.80 after
+  one change and stays (0 changes in frames 200-400, none over the target by 5 %); when the load doubles it steps to 0.55
+  on the first frame; back up to 0.75 when it goes back.
+- At full scale every existing TAA and ray-tracing step passes unchanged; `sampleBias` builds for GLSL, HLSL, MSL and
+  SPIR-V (the SPIR-V checker and the MSL checker learnt the Bias operand and `bias()`).
+
+**Not done:** the dynamic scale on llvmpipe follows the device's CPU time (no GPU timer queries there); not measured on a
+GPU; a change of size starts the drawn-size histories again (GTAO, clouds, the traced history); the editor's own render
+scale still stretches without TAA. Direct3D, Vulkan, Metal: unverified.
+
+Written from: temporal supersampling and upsampling by reprojection with a jittered sample pattern and a neighbourhood
+clamp (L. Yang, D. Nehab, P. Sander, P. Sitthi-amorn, J. Lawrence, H. Hoppe, "Amortized supersampling", SIGGRAPH Asia
+2009; B. Karis, "High quality temporal supersampling", SIGGRAPH 2014 course), the Halton sequence, the unsharp mask and
+Michelson contrast, and a moving-average feedback controller with a dead band. Our own code; no other project's code read.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -1490,6 +1600,12 @@ programs; both a present path instead of read-back.
 | OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)
+
+`tools/render_bench/check_backend.py` compares like for like with the old renderer: besides the other new defaults it
+turns off the camera effects that replace an old pass (`OKAY_PHYSICAL_BLOOM=0`, `OKAY_BOKEH=0`). With them on, the "post"
+scene (bloom and depth of field) was DIFFERENT on Linux OpenGL (bad 7.55 %) as on Direct3D 11 WARP (8.37 %); with bloom
+alone off 6.40 %, with bokeh alone off 2.52 %, with both off "close" (0.86 %). Their own pictures are measured by
+`okay_renderer_gl` ("Camera effects").
 
 `OKAY_RENDERER=gl okay-render-bench --renderer okayrenderer --samples 4 --size 320x180 --warmup 5 --frames 60` under Xvfb
 (Mesa llvmpipe, a CPU rasterizer, on a machine shared with other builds: times move by 2x between runs), compared with

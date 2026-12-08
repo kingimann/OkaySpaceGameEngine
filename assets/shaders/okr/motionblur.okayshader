@@ -1,0 +1,62 @@
+// OkayRenderer: per-object motion blur (CameraEffects.hpp). Each pixel averages kMotionTaps reads of the frame along the
+// strongest motion around it (TAA's motion picture, motion.okayshader MODE 0: picture units, v = 0 at the bottom) scaled by
+// the shutter (0.5: half the frame time open), centred on the pixel, at most u_mb.y pixels long: its own motion, or a
+// moving neighbour's within 16 pixels, and then only the reads whose own smear reaches this pixel count (the rest keep its
+// colour), so a moving edge smears over the still background behind it too. Pixels with no surface (the sky) do not move.
+// Our own code, from the definition of a shutter integrating the image over its open time.
+shader "Okay/MotionBlur";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;   // x = 1 when texture row 0 is the top
+uniform vec4 u_mb;       // x shutter, y longest blur (pixels), zw the picture's size (pixels)
+texture frame;
+texture motion;
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec2 uv = v_uv;
+    vec2 px = vec2(1.0) / u_mb.zw;   // one pixel in picture units
+    vec4 mo = sampleLevel(motion, fl + uv * one, 0.0);
+    vec2 vc = mo.a > 0.5 ? mo.rg * u_mb.x : vec2(0.0);
+    float lc = length(vc * u_mb.zw);
+    if (lc > u_mb.y) { vc *= u_mb.y / lc; lc = u_mb.y; }
+    // The strongest motion around the pixel (24 probes: 8 directions at 3, 8 and 16 pixels): a still pixel next to a moving
+    // object takes that object's smear (it was behind the object for part of the shutter time).
+    vec2 vn = vc;
+    float ln = lc;
+    for k in 0..24 {
+        float fk = k;
+        float ring = floor(fk / 8.0);
+        float rad = ring < 0.5 ? 3.0 : (ring < 1.5 ? 8.0 : 16.0);
+        float ang = (fk - ring * 8.0) * 0.7853982;
+        vec2 pu = uv + vec2(cos(ang), sin(ang)) * rad * px;
+        vec4 pm = sampleLevel(motion, fl + pu * one, 0.0);
+        vec2 pv = pm.a > 0.5 ? pm.rg * u_mb.x : vec2(0.0);
+        float pl = length(pv * u_mb.zw);
+        if (pl > ln) { vn = pv; ln = pl; }
+    }
+    if (ln > u_mb.y) { vn *= u_mb.y / ln; ln = u_mb.y; }
+    vec4 c = sampleLevel(frame, fl + uv * one, 0.0);
+    if (ln > 0.5) {
+        vec3 sum = vec3(0.0);
+        for k in 0..12 {
+            float t = (k + 0.5) / 12.0 - 0.5;
+            vec2 su = uv - vn * t;
+            vec4 sm = sampleLevel(motion, fl + su * one, 0.0);
+            float sl = sm.a > 0.5 ? length(sm.rg * u_mb.x * u_mb.zw) : 0.0;
+            // A read counts when this pixel moves itself, or when the read's own smear reaches this pixel; otherwise this
+            // pixel's own colour stands in (a still background keeps its colour where nothing passed over it).
+            bool counts = lc > 0.5 || sl * 0.5 >= abs(t) * ln;
+            sum += counts ? sampleLevel(frame, fl + su * one, 0.0).rgb : c.rgb;
+        }
+        c = vec4(sum / 12.0, c.a);
+    }
+    color = c;
+}

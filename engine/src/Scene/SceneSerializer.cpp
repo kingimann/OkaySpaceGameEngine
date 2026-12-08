@@ -534,6 +534,19 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
             // Newer quality settings live on their own line so older files and older readers are unaffected.
             if (p.bloomSoftness != q.bloomSoftness || p.ssaoPower != q.ssaoPower)
                 out << "postq " << p.bloomSoftness << " " << p.ssaoPower << "\n";
+            // The camera effects (OkayRenderer), key=value so later ones add keys.
+            if (p.autoExposure != q.autoExposure || p.exposureCompensation != q.exposureCompensation ||
+                p.adaptationSpeed != q.adaptationSpeed || p.gradingLut != q.gradingLut || p.lutStrength != q.lutStrength ||
+                p.dofFStop != q.dofFStop || p.dofFocalLength != q.dofFocalLength || p.dofSensorHeight != q.dofSensorHeight ||
+                p.motionBlur != q.motionBlur || p.motionBlurShutter != q.motionBlurShutter || p.filmGrain != q.filmGrain ||
+                p.grainSize != q.grainSize) {
+                out << "postcam";
+                KvOut{out}.b("ae", p.autoExposure)("aeEv", p.exposureCompensation)("aeSpeed", p.adaptationSpeed)
+                    .str("lut", p.gradingLut)("lutStr", p.lutStrength)("fstop", p.dofFStop)("focal", p.dofFocalLength)
+                    ("sensor", p.dofSensorHeight).b("mblur", p.motionBlur)("shutter", p.motionBlurShutter)("grain", p.filmGrain)
+                    ("grainSize", p.grainSize);
+                out << "\n";
+            }
             const auto& w = rs.weather; const auto& dw = d.weather;
             if (w.preset != dw.preset || w.intensity != dw.intensity || w.fade != dw.fade ||
                 !same3(w.wind, dw.wind) || !w.thunderSound.empty())

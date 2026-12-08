@@ -11026,6 +11026,10 @@ static void DrawLookSections(EditorState& ed) {
         v.vignette = rs.vignette; v.vignetteSmooth = post.vignetteSmooth;
         v.fxaa = post.fxaa; v.ssao = post.ssao; v.ssaoRadius = post.ssaoRadius; v.ssaoIntensity = post.ssaoIntensity; v.ssaoPower = post.ssaoPower;
         v.dof = post.dof; v.dofFocus = post.dofFocus; v.dofRange = post.dofRange;
+        v.autoExposure = post.autoExposure; v.exposureCompensation = post.exposureCompensation; v.adaptationSpeed = post.adaptationSpeed;
+        v.gradingLut = post.gradingLut; v.lutStrength = post.lutStrength;
+        v.dofFStop = post.dofFStop; v.dofFocalLength = post.dofFocalLength; v.dofSensorHeight = post.dofSensorHeight;
+        v.motionBlur = post.motionBlur; v.motionBlurShutter = post.motionBlurShutter; v.filmGrain = post.filmGrain; v.grainSize = post.grainSize;
         okaypanels::PostProcessModel pm;
         pm.v = &v;
         int presetCount = 0;
@@ -11049,6 +11053,10 @@ static void DrawLookSections(EditorState& ed) {
             rs.vignette = v.vignette; post.vignetteSmooth = v.vignetteSmooth;
             post.fxaa = v.fxaa; post.ssao = v.ssao; post.ssaoRadius = v.ssaoRadius; post.ssaoIntensity = v.ssaoIntensity; post.ssaoPower = v.ssaoPower;
             post.dof = v.dof; post.dofFocus = v.dofFocus; post.dofRange = v.dofRange;
+            post.autoExposure = v.autoExposure; post.exposureCompensation = v.exposureCompensation; post.adaptationSpeed = v.adaptationSpeed;
+            post.gradingLut = v.gradingLut; post.lutStrength = v.lutStrength;
+            post.dofFStop = v.dofFStop; post.dofFocalLength = v.dofFocalLength; post.dofSensorHeight = v.dofSensorHeight;
+            post.motionBlur = v.motionBlur; post.motionBlurShutter = v.motionBlurShutter; post.filmGrain = v.filmGrain; post.grainSize = v.grainSize;
             ed.dirty = true;
         }
         if (pin.preset >= 0 && pin.preset < presetCount) ApplyLookPresetToScene(ed, presets[pin.preset]);

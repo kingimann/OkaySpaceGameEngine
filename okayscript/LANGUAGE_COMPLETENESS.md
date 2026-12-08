@@ -74,7 +74,7 @@ and wrong-code fixes, which come before everything (rule 2b).
 |---|---|---|---|
 | 1 | Close the safety holes and the compiler crash | M-14, Q-3, Q-6, Q-10, Q-11, M-40, Q-8 | in progress: `claude/okayscript-safety-holes` |
 | 2 | Stop silent wrong answers: native float-literal `%`/`&` and `1.2.3`; the compiler hang on polymorphic recursion (an instantiation limit); VM unknown names as 0, unknown escapes, ignored `ref` | S-32, S-8, T-50, C-17, U-5, S-12, S-80 | S-32, S-8 in progress: `claude/okayscript-lang-gaps`; rest not started |
-| 3 | A cross-side test harness: one folder of programs that `run` and `script` must run with identical output, plus a list of expected refusals; grows with every later step | U-18 | not started |
+| 3 | A cross-side test harness: one folder of programs that `run` and `script` must run with identical output, plus a list of expected refusals; grows with every later step | U-18 | started: `okayscript/native/tests/both/` (95 programs) |
 | 4 | All number, escape and character reading in the shared lexer | U-2, U-3, S-2, S-6, S-11 | not started |
 | 5 | The VM number model: typed integers and float64, declared types enforced, the native division, overflow and divide-by-zero rules (what the engine's own `VsValue` does is an owner decision: scenes store floats) | U-1, S-1, S-5, S-17, S-24, S-25, S-28, S-30, S-31, S-33, S-35, L-42, L-43, T-1, T-2, T-10 | not started |
 | 6 | One parser for both sides, with one spelling for each split: `P(..)` construction, no switch fallthrough, one operator spelling, the `try` expression plus `finally`, `import name`; `okayscript migrate` rewrites old scripts | U-8, U-7, U-9, U-11, U-13, U-15 | not started |
@@ -116,8 +116,8 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-8 | Malformed number `1.2.3` | **Bug (N)** | accepted silently: `print(1.2.3.4)` prints 1.2 | refused | - | V only | audit probe | being fixed (branch `claude/okayscript-lang-gaps`) | `ModuleParser.cpp:3185-3300` | U-2 |
 | S-9 | Char literals | Inconsistent | 32-bit code point | one-character string | NT `run/char_basic`, `char_encoding` | NT bad | - | different types | `Lexer.cpp:170`; `ModuleParser.cpp:3185` | U-3 |
 | S-10 | Escapes `\t \" \\ \n` | Complete | yes | yes | NT `run/strings`; VT test_lexer | NT bad (OS1001); VT | identical | - | `Lexer.cpp` | - |
-| S-11 | Escapes `\u{263A}`, `\0`, `\r` | Inconsistent | yes | `\u{..}` printed literally | NT `run/char_encoding` | - | - | N re-reads escapes after the shared lexer | `ModuleParser.cpp:3186-3247` | U-2 |
-| S-12 | Unknown escape `\q`, `\x41` | Inconsistent | OS1001 | backslash silently dropped | NT bad | none in V | - | `\x` being added (lang-gaps branch) | `Lexer.cpp` | U-2 |
+| S-11 | Escapes `\u{263A}`, `\0`, `\r`, `\'` | Complete (strings) | yes | yes | NT `run/char_encoding`; `both/agree/string_escapes`, `interp_escapes` | `both/refuse/` (`\u{D800}`) | - | char literals still differ (U-3) | `Lexer.cpp` | U-2 |
+| S-12 | Unknown escape `\q`; `\xHH` | Inconsistent | `\q` OS1001; `\xHH` one byte (strings), `\x00-\x7F` (chars) | `\q` and `\{` in `$"..."` are OS1001 at the same position; no `\x` yet | `run/hex_escape` | `bad/hex_escape_*`; `both/refuse/unknown_escape` | - | VM `\x` Planned | `Lexer.cpp`; `ModuleParser.cpp` | U-2 |
 | S-13 | Verbatim `@"..."` and `"""..."""` strings | Complete | yes | yes | NT `run/strings*`; VT | NT bad | identical | no `r"..."` | - | - |
 | S-14 | Interpolation `$"..{x:x}.."` | Inconsistent | `x X + 0 width .N` | also `.2f`, `,`, `%`, `e` | NT `run/interp_*`; VT | NT bad OS2151 | 6/7 identical | `{d:.2f}` V only | `Check.cpp` (OS2151) | - |
 | S-15 | Comments `//`, `/* */`, `///` | Complete | yes | yes | NT run; VT | - | identical | no nested block comments | - | - |
@@ -127,7 +127,7 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-19 | `let` | Inconsistent | unknown type | accepted | - | - | - | - | - | - |
 | S-20 | `const` | Complete | OS2022 | runtime error | NT `run/const_basic`; VT | NT bad OS2022 | - | V finds it only when the line runs | - | - |
 | S-21 | Use before set | Inconsistent | OS2007 | prints 0 | NT bad | none | - | - | - | U-5 |
-| S-22 | Unknown name | Inconsistent (V unsafe) | OS2001 | prints 0, no error | NT bad | none | - | root of several V misparses | `Eval.ipp:209-220` | U-5 |
+| S-22 | Unknown name | Complete for the command-line VM | OS2001 | error at the same line and column | - | `both/refuse/unknown_name`, `misspelled_name` | - | engine VM lenient (U-5) | `Eval.ipp` | U-5 |
 | S-23 | Redeclaration, shadowing | Inconsistent | OS2004 | second overwrites | NT bad | none | - | - | - | - |
 | S-24 | Out-of-range literal | Inconsistent | OS2003 | accepted | NT bad | none | - | - | - | U-1 |
 | S-25 | Sized integer types | Inconsistent | real widths | names only | NT `run/ints_*` | NT bad, panic | - | `unsigned int u = 0; u - 1` gives -1 on V | - | U-1 |
@@ -178,14 +178,14 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-70 | Variadic parameters | Missing | - | - | - | - | - | - | - | - |
 | S-71 | Overloading | Inconsistent | refused (decision: no overloading) | last declaration silently wins | NT bad | - | - | - | - | - |
 | S-72 | Recursion | Complete (V integer precision differs) | yes | yes | NT `run/fib`, `factorial` | - | - | - | - | U-1 |
-| S-73 | Function as a value | Incomplete | yes | unknown name, 0 | NT `run/err_func_value` | - | - | - | `Eval.ipp:210` | U-5 |
+| S-73 | Function as a value | Incomplete (VM safe now) | yes | refused with "is a function" | NT `run/err_func_value` | `both/vm_refuses/function_value` | - | - | `Eval.ipp` | U-5 |
 | S-74 | Lambdas | Complete | yes | yes | NT `run/closures`; VT | - | identical | - | - | - |
 | S-75 | Function types `(long) => long` | Incomplete | yes | parse error | NT `run/closures` | - | - | - | - | U-4 |
 | S-76 | Closure capture | Complete | checked borrow/reference | reference box | NT `run/lambda_copies`; VT | NT bad (OS2171) | identical | V loop variable shared | - | - |
 | S-77 | Escaping closures `own` | Inconsistent | `own (x) => ..` | plain lambda | NT run | - | - | - | - | S-75 |
 | S-78 | Nested functions | Inconsistent | OS1002 | as lambdas | - | - | - | - | - | - |
 | S-79 | Globals used in functions | Inconsistent | module variables only (OS2112) | globals | NT `run/globals_basic` | NT bad | - | - | `Check.cpp:2421-2431` | U-9 |
-| S-80 | `ref` parameters | Inconsistent (V unsafe) | checked (OS2048) | accepted then ignored silently | NT `run/methods_ref_params` | NT bad OS2048 | - | - | `Parser.cpp` | U-10 |
+| S-80 | `ref` parameters | Inconsistent (VM safe now): the VM refuses `ref` on a parameter | checked (OS2048) | refused with a hint to return the value; `ref this` allowed | NT `run/methods_ref_params` | NT bad OS2048; `both/vm_refuses/ref_parameter` | - | real `ref` in the VM not done | `src/Parser.cpp` | U-10 |
 | S-81 | Struct value semantics | Inconsistent | copy | reference | NT run | - | - | - | - | U-11 |
 | S-82 | Object construction | Inconsistent (blocking) | `P(3)`, `P { x = 1 }`; `new` refused | `new P(3)` only | NT `run/class_basic`; CLI | - | - | no object program runs on both (roadmap point 4) | `Parser.cpp:1765, 1933` | U-11 |
 | S-83 | Struct literal and `with` | Incomplete | yes | parse error | NT `run/make_from_fields` | NT bad OS2010 | - | - | - | U-11 |
@@ -205,7 +205,7 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-97 | Tuples, destructuring | Inconsistent | `var (a, b) = ..` | `var [a, b]`, `var {x}`; no tuples | NT run | NT bad OS2162 | - | different syntax | - | - |
 | S-98 | Optionals `T?`, `??`, `?.` | Inconsistent | `T?`, `None` | `null` | NT run | NT bad | - | no shared null model | - | U-14 |
 | S-99 | Typed errors `throws E` | Incomplete | yes (OS2090 when ignored) | parse error; throws any value | NT `run/err_*` | NT bad OS2090, OS2091 | - | - | - | U-15 |
-| S-100 | `try F()` propagation | Inconsistent (V unsafe) | yes | `try` read as an unknown name: `return try Div(a, 0)` returns 0 and never calls Div | NT `run/err_basic` | NT bad OS2090 | - | silent misparse | `Parser.cpp:1047`; `Eval.ipp:210` | U-5, U-15 |
+| S-100 | `try F()` propagation | Inconsistent (VM safe now) | yes | refused: "`try F(..)` is not in script files yet" | NT `run/err_basic` | NT bad OS2090; `both/vm_refuses/try_expression` | - | - | `src/Parser.cpp`; `Eval.ipp` | U-5, U-15 |
 | S-101 | `try { } catch` | Inconsistent | type required | `catch (e)` | NT `run/err_*`; VT test_errors | NT bad | - | - | - | U-15 |
 | S-102 | `catch` as a value | Incomplete | yes | none | NT `run/err_catch_value` | - | - | - | - | U-15 |
 | S-103 | `finally` | Incomplete | none | yes | VT test_errors | - | - | - | `Parser.cpp:1064` | U-15 |
@@ -220,7 +220,7 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-112 | `print` with several arguments | Inconsistent | OS2005 | joins with spaces | - | NT bad | - | - | - | - |
 | S-113 | Arrays `T[N]` | Complete in bounds | yes | yes (a list) | NT `run/array_*`; VT | NT bad | - | out of bounds differs (S-105) | - | - |
 | S-114 | List and map literals | Incomplete | none | `[1,2]`, `{"a":1}` | VT | - | - | roadmap point 5 | - | U-16 |
-| S-115 | Modules and import | Inconsistent | `module m` + `import m` | `import "file.okay" as n`; `import util` silently gives 0 | NT `run/m_*` | NT `bad/import_*` | - | the engine VM has no import | - | U-9 |
+| S-115 | Modules and import | Inconsistent (VM safe now) | `module m` + `import m` | `import "file.okay" as n`; `import name` refused; `import okay.async` accepted | NT `run/m_*`; `both/agree/async_wait` | NT `bad/import_*`; `both/refuse/import_missing_module` | - | the engine VM has no import | `src/Parser.cpp` | U-9 |
 | S-116 | Packages | Missing (Planned) | - | - | - | - | - | - | roadmap | - |
 | S-117 | `async` / `await` | Inconsistent | needs `import okay.async` | implicit | NT `run/async_*`; CLI | NT `bad/async_*` | one shared program runs | - | - | - |
 | S-118 | Events | Inconsistent | struct/class members | top level only | NT `run/events_*`; CLI | CLI | - | roadmap says both; no shared program | - | S-82 |
@@ -231,7 +231,7 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | U-2 | One lexer | Incomplete | shared tokens, then numbers, escapes and chars re-read | own number checks | VT test_lexer (57) | - | S-2, S-6, S-8, S-11, S-12 differ | "step 1 of 5" is true for tokens only | `Lexer.cpp`; `ModuleParser.cpp:3185-3300`; `Parser.cpp:1860-1880` | - |
 | U-3 | Char type | Inconsistent | 32-bit `char` | 1-char string | - | - | S-9 | - | - | U-2 |
 | U-4 | Static checking for scripts | Incomplete | full checker | runtime only (`Verify.cpp` checks stack shape) | NT bad 599/599 | - | - | step 3 Planned | `Check.cpp`; `Verify.cpp` | U-1 |
-| U-5 | Unknown names read as 0 (V) | Inconsistent (V unsafe) | errors | 0 silently | - | none | S-22, S-73, S-100, S-115 | - | `Eval.ipp:209-220` | - |
+| U-5 | Unknown names read as 0 (V) | Complete for the command-line VM; the engine VM stays lenient (setting off) | errors | error with line and column (`Limits::unknownNamesAreErrors`, on in `okayscript`); `null` handled explicitly | VT test_errors | `both/refuse/unknown_name`, `misspelled_name` | - | the engine VM keeps "unknown reads 0" until the engine scripts are checked | `okayscript/cli/main.cpp`; `Eval.ipp` | - |
 | U-6 | Rounds E1-E8 in the VM | Incomplete | done | missing | NT | - | - | - | roadmap E1-E8 | U-8 |
 | U-7 | Switch semantics | Inconsistent | no fallthrough | fallthrough | - | - | S-63 | - | `Compile.cpp:622` | - |
 | U-8 | One parser | Missing (Planned) | `ModuleParser.cpp` (3,467 lines) | `Parser.cpp` (2,038 lines) | - | - | - | step 2 of 5 | design note 15.2 | U-2 |
@@ -243,8 +243,8 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | U-14 | Null model | Inconsistent | `T?` / `None` | `null` / 0 | - | - | S-98 | - | - | U-4 |
 | U-15 | Error model | Inconsistent | `throws`, `try` expression, no `finally` | any value, `finally`, no `try` expression | - | - | S-99..S-103 | - | - | U-5, U-8 |
 | U-16 | Text and collection API names | Inconsistent | PascalCase; `string`/`string_view` | lowercase; one type; literals | - | - | S-107..S-114 | roadmap point 12 | - | U-1 |
-| U-17 | Docs vs reality | Inconsistent | - | - | - | - | wiki Scripts-and-Programs "What works where" says N lacks named arguments, properties and visibility; all work | - | `docs/wiki/okayscript/Scripts-and-Programs.md:96-140` | - |
-| U-18 | Cross-side test harness | Missing | - | - | - | - | no test runs one program through both and compares; `commands.sh` only asserts they differ | - | `scripts/wiki_examples.py`; `commands.sh` | - |
+| U-17 | Docs vs reality | Complete (fixed 2026-12-08) | - | - | - | - | wiki Scripts-and-Programs "What works where" corrected (named arguments, properties, visibility work natively) | - | `docs/wiki/okayscript/Scripts-and-Programs.md` | - |
+| U-18 | Cross-side test harness | Incomplete (started 2026-12-08; grows with each step) | `okayscript run` | `okayscript script` | `native/tests/both/agree/` (75 programs, identical output) | `both/refuse/` (16, both refuse at the same line), `both/vm_refuses/` (4 native-only features the VM must refuse clearly) | `run_both.sh` in `build.sh --test`: 190 passed; 9 failures against the old VM | linux-x64 only | `okayscript/native/tests/both/` | - |
 
 ### Unification order (from this audit)
 

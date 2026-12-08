@@ -23736,19 +23736,16 @@ void DrawInspector(EditorState& ed) {
     // (EditorLayoutMath.hpp ComputeInspectorMetrics): 34 px rows with 10 px between them at 100%, one label column. Until UI round 5
     // the Inspector always drew with the old Compact numbers (rows the text + 8 px): a setting meant to say Comfortable said 0.
     {
-        const auto im = okay::edlayout::ComputeInspectorMetrics(g_uiScaleAll, ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().x);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(im.itemSpacing.x, im.itemSpacing.y));
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,     ImVec2(im.framePadding.x, im.framePadding.y));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(im.innerSpacing.x, im.innerSpacing.y));
+        // The spacing, padding and the labels on the left, in one column (OkayUI's label column): every field that starts a row has its
+        // label at the left edge and its box where the value column starts, so the boxes line up (round 6). A panel too narrow for both
+        // side by side keeps the plain layout. One function (EditorWidgets.cpp) for this and the plain forms of other windows (round 17).
+        okay::edlayout::InspectorMetrics im;
+        oked::PushInspectorForm(&im);
         g_inspSectionGap = im.sectionGap;
         if (!im.stacked) {   // the value column's width; Begin() set the 65% default
             ImGuiWindow* iw = ImGui::GetCurrentWindow();
             iw->DC.ItemWidthDefault = im.valueWidth; iw->DC.ItemWidth = im.valueWidth;
         }
-        // The labels on the left, in one column (OkayUI's label column): every field that starts a row has its label at the left edge and
-        // its box where the value column starts, so the boxes line up (round 6). A panel too narrow for both side by side keeps the
-        // plain layout (0: off).
-        OkayUI::PushStyleVar(OkayUI::StyleVar_LabelColumn, im.stacked ? 0.0f : im.labelWidth + im.innerSpacing.x);
     }
     oked::DrawPlayModeNote(ed);   // "Changes made here are not saved" while playing
 

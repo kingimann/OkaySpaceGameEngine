@@ -72,8 +72,9 @@ void SetFirstUseToolWindowSize(float w100, float h100);
 // okay::edlayout::ComputeInspectorMetrics for the room left on this row. Each labelled field that starts a row puts its label in a
 // column on the left (cut with "..." when longer, the whole label in its tooltip) and its box after it, so the boxes line up; a form
 // too narrow for both side by side keeps the plain layout, as a narrow Inspector does. Pushes four style values: always pair it with
-// PopInspectorForm(). Returns the label column's width (0 when the form is too narrow for one).
-float PushInspectorForm();
+// PopInspectorForm(). Returns the label column's width (0 when the form is too narrow for one); `metrics`, when given, gets the
+// numbers it used (the Inspector itself calls this and reads its value width and section gap from them).
+float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics = nullptr);
 void PopInspectorForm();
 
 // ---- Empty panels and lists ------------------------------------------------------------------------------------

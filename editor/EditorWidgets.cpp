@@ -482,9 +482,10 @@ void SetFirstUseToolWindowSize(float w100, float h100) {
     ImGui::SetNextWindowSize(ImVec2(ws.w, ws.h), ImGuiCond_FirstUseEver);
 }
 float UiEdgeLess(float roomPx) { return okay::edlayout::EdgeLessPx(roomPx, g_uiScaleAll); }
-float PushInspectorForm() {
-    // The numbers DrawInspector (main.cpp) pushes for the Inspector itself: one function, so the two cannot drift apart.
+float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics) {
+    // The Inspector (main.cpp DrawInspector) calls this too: one function, so the forms and the Inspector cannot drift apart.
     const auto im = okay::edlayout::ComputeInspectorMetrics(g_uiScaleAll, ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().x);
+    if (metrics) *metrics = im;   // dup-allow: moved here from main.cpp DrawInspector (round 17), which now calls this; the base still has it there
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(im.itemSpacing.x, im.itemSpacing.y));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,     ImVec2(im.framePadding.x, im.framePadding.y));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(im.innerSpacing.x, im.innerSpacing.y));

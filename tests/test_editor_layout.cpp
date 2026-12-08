@@ -1265,5 +1265,26 @@ int main() {
         CHECK(DialogListHeight(100.0f, 400.0f, 0.0f, 90.0f, 20.0f, 4.0f, 1.0f) == 40.0f);   // never under two rows
         CHECK(DialogListHeight(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf("")) == 0.0f);
     }
+    {   // UI round 17, audit item 66: a roll preview row keeps its words off its bar (EditorLayoutMath.hpp LayoutLabelledBar)
+        // wide: name in the column, bar, numbers after it, nothing overlapping and all inside the row
+        const LabelledBarRow a = LayoutLabelledBar(900.0f, 170.0f, 300.0f, 8.0f, 60.0f);
+        CHECK(!a.labelAbove && !a.noteBelow);
+        CHECK(a.barX == 170.0f && a.barX + a.barW <= a.noteX - 8.0f + 0.01f && a.noteX + 300.0f <= 900.0f + 0.01f);
+        CHECK(a.barW == 900.0f - 170.0f - 8.0f - 300.0f);
+        // 150%: a bigger column and longer numbers, the same rules
+        const LabelledBarRow b = LayoutLabelledBar(1300.0f, 255.0f, 450.0f, 12.0f, 90.0f);
+        CHECK(!b.noteBelow && b.barX >= 255.0f && b.barX + b.barW + 12.0f <= b.noteX + 0.01f && b.noteX + 450.0f <= 1300.0f + 0.01f);
+        // narrower: the numbers go under the bar; the bar starts after the column
+        const LabelledBarRow c = LayoutLabelledBar(400.0f, 150.0f, 300.0f, 8.0f, 60.0f);
+        CHECK(!c.labelAbove && c.noteBelow && c.barX == 150.0f && c.barW == 250.0f && c.noteX == 150.0f);
+        // no column (a narrow panel): the name on its own line, the bar across the row
+        const LabelledBarRow d = LayoutLabelledBar(200.0f, 0.0f, 300.0f, 8.0f, 60.0f);
+        CHECK(d.labelAbove && d.noteBelow && d.barX == 0.0f && d.barW == 200.0f);
+        const LabelledBarRow e = LayoutLabelledBar(180.0f, 150.0f, 300.0f, 8.0f, 60.0f);   // a column with no room for a bar after it
+        CHECK(e.labelAbove && e.barX == 0.0f);
+        // bad numbers: a 1 px bar on its own lines, never NaN
+        const LabelledBarRow f = LayoutLabelledBar(std::nanf(""), std::nanf(""), -5.0f, std::nanf(""), std::nanf(""));
+        CHECK(f.labelAbove && f.noteBelow && f.barW == 1.0f && f.barX == 0.0f && f.noteX == 0.0f);
+    }
     TEST_MAIN_RESULT();
 }

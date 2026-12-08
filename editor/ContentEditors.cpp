@@ -7,7 +7,8 @@
 #include "ContentEditors.hpp"
 #include "ConsolePanel.hpp"
 #include "EditorWidgets.hpp"
-#include "EditorLayoutMath.hpp"   // FixedColumnsFit (UI round 13)
+#include "EditorLayoutMath.hpp"   // FixedColumnsFit (UI round 13), LayoutLabelledBar (round 17)
+#include "InspectorPanelModel.hpp"  // okaypanels::InspFitText: a name cut to the label column (round 17)
 #include "MainShared.hpp"
 #include "imgui.h"
 #include "okay/Inventory/ItemDatabase.hpp"
@@ -490,6 +491,9 @@ void DrawItemTab(EditorState& ed) {
     ItemDefinition* d = db.FindMutable(s_itemSel);
     if (!d) ImGui::TextDisabled("Select an item, or add one.");
     else {
+        // UI round 17 (audit item 66): the Inspector's look, labels in a column on the left and every box starting at the same x
+        // (before, each label came after its field, right of a wide box or beside a short one). Number fields keep their own widths.
+        const float formCol = oked::PushInspectorForm();
         char idb[128];
         std::snprintf(idb, sizeof(idb), "%s", d->id.c_str());
         if (ImGui::InputText("Id", idb, sizeof(idb))) {
@@ -505,7 +509,11 @@ void DrawItemTab(EditorState& ed) {
         TouchString("Name", d->name, "What players see. Rename this freely.");
         TouchString("Description", d->description, nullptr);
         TouchString("Icon", d->icon, "Image path. Blank uses the icon folder plus the id.");
-        if (okay::ui2d::Tex t = Icon(d->id)) ImGui::Image((ImTextureID)t, ImVec2(56, 56));
+        if (okay::ui2d::Tex t = Icon(d->id)) {   // the picture under its field, in the value column
+            if (formCol > 0.0f) ImGui::Indent(formCol);
+            ImGui::Image((ImTextureID)t, ImVec2(oked::UiPx(56.0f), oked::UiPx(56.0f)));
+            if (formCol > 0.0f) ImGui::Unindent(formCol);
+        }
         TouchInt("Stack Size", d->maxStack, 0.2f, 0, 100000);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Most in one stack. 0 uses only the container's own limit.");
         TouchFloat("Weight", d->weight, 0.05f, 0.0f, 10000.0f, "%.2f");
@@ -592,6 +600,7 @@ void DrawItemTab(EditorState& ed) {
                 CommitTab(ed, 0, before);
             }
         }
+        oked::PopInspectorForm();
     }
     ImGui::EndChild();
 }
@@ -845,14 +854,41 @@ void DrawLootTab(EditorState& ed) {
             std::vector<std::string> names;
             for (const auto& e : s_loot.entries) if (std::find(names.begin(), names.end(), e.item) == names.end()) names.push_back(e.item);
             for (const auto& kv : s_sampleQty) if (std::find(names.begin(), names.end(), kv.first) == names.end()) names.push_back(kv.first);
+            // the Inspector's label column for this width (0 when too narrow: each name then gets a line of its own)
+            const auto barM = okay::edlayout::ComputeInspectorMetrics(g_uiScaleAll, ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().x);
+            const float barCol = barM.stacked ? 0.0f : barM.labelWidth + barM.innerSpacing.x;
             for (const auto& name : names) {
                 if (name.empty()) continue;
                 const int got = s_sampleQty.count(name) ? s_sampleQty[name] : 0;
                 const float per = s_sampleRolls > 0 ? (float)got / (float)s_sampleRolls : 0.0f;
                 const float exp = expect.count(name) ? expect[name] : 0.0f;
-                char line[160];
-                std::snprintf(line, sizeof(line), "%s   sample %.2f / roll    expected about %.2f", ItemLabel(name).c_str(), per, exp);
-                ImGui::ProgressBar(peak > 0 ? (float)got / (float)peak : 0.0f, ImVec2(-1.0f, 0.0f), line);
+                // UI round 17 (audit item 66): the name in the Inspector's label column, then the bar, then the numbers; never over the
+                // bar (they were drawn across it, hard to read on the filled part). Narrow: the numbers under the bar, or the name above.
+                char note[96];
+                std::snprintf(note, sizeof(note), "sample %.2f / roll    expected about %.2f", per, exp);
+                const std::string label = ItemLabel(name);
+                const ImVec2 start = ImGui::GetCursorScreenPos();
+                const float gap = ImGui::GetStyle().ItemSpacing.x;
+                const auto row = okay::edlayout::LayoutLabelledBar(ImGui::GetContentRegionAvail().x, barCol, ImGui::CalcTextSize(note).x, gap,
+                                                                   oked::UiPx(60.0f));
+                const std::string shown = row.labelAbove ? label
+                    : okaypanels::InspFitText(label.c_str(), row.barX - gap, [](const char* t) { return ImGui::CalcTextSize(t).x; });
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(shown.c_str());
+                if (shown != label && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", label.c_str());
+                if (!row.labelAbove) {
+                    ImGui::SameLine();
+                    ImGui::SetCursorScreenPos(ImVec2(start.x + row.barX, ImGui::GetCursorScreenPos().y));
+                }
+                ImGui::ProgressBar(peak > 0 ? (float)got / (float)peak : 0.0f, ImVec2(row.barW, 0.0f), "");
+                if (!row.noteBelow) {
+                    ImGui::SameLine();
+                    ImGui::SetCursorScreenPos(ImVec2(start.x + row.noteX, ImGui::GetCursorScreenPos().y));
+                    ImGui::AlignTextToFramePadding();
+                } else if (row.noteX > 0.0f) {
+                    ImGui::SetCursorScreenPos(ImVec2(start.x + row.noteX, ImGui::GetCursorScreenPos().y));
+                }
+                ImGui::TextDisabled("%s", note);
             }
         }
         ImGui::EndChild();
@@ -984,17 +1020,22 @@ void DrawRecipeTab(EditorState& ed) {
         ImGui::TextDisabled("%s%s", ShortPath(ed, s_bookPath).c_str(), s_dirty && s_tab == 2 ? "    unsaved" : "");
         if (!s_bookErr.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", s_bookErr.c_str());
         DrawIssues(s_book.Issues(ItemDatabase::Get()));
-        ImGui::TextUnformatted("Makes");
-        ItemDropdown("##out", r.output);
-        ImGui::SetNextItemWidth(oked::UiPx(120.0f));
+        // UI round 17 (audit item 66): the recipe's own fields in the Inspector's look (labels in a column on the left, as the Items
+        // tab); the ingredient lists under them stay rows of their own
+        const float formCol = oked::PushInspectorForm();
+        if (formCol > 0.0f) ItemDropdown("Makes##out", r.output);
+        else { ImGui::TextUnformatted("Makes"); ItemDropdown("##out", r.output); }
         TouchInt("Count", r.outputCount, 0.1f, 1, 9999);
         // UI round 13 (audit item 52): the field keeps 90 px (times the UI scale) beside its long label; the 160 px it had held the label
-        // too, so "1.5" was cut at 150% and squeezed at 100%
-        TouchFloat("Crafting Time (seconds)", r.craftTime, 0.05f, 0.0f, 3600.0f, "%.1f",
-                   oked::UiPx(90.0f) + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Crafting Time (seconds)").x);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How long the craft takes. 0 finishes at once.");
+        // too, so "1.5" was cut at 150% and squeezed at 100%. In the label column (round 17) the width is the box's alone.
+        // The label column holds about 16 characters at its narrowest, so the unit moved into the box ("1.5 s"): "Crafting Time
+        // (seconds)" was cut to "Crafting Time (s..." at 150% in a 1280 x 800 editor.
+        TouchFloat(formCol > 0.0f ? "Crafting Time" : "Crafting Time (seconds)", r.craftTime, 0.05f, 0.0f, 3600.0f, formCol > 0.0f ? "%.1f s" : "%.1f",
+                   formCol > 0.0f ? -1.0f : oked::UiPx(90.0f) + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Crafting Time (seconds)").x);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How long the craft takes, in seconds. 0 finishes at once.");
         TouchString("Bench", r.station, "Only at an open crafting station with this tag. Blank means anywhere.");
         TouchString("Unlock", r.unlockFlag, "Hidden until this game variable is not zero. Blank means it is always known.");
+        oked::PopInspectorForm();
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextUnformatted("Ingredients");

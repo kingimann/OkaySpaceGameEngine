@@ -66,6 +66,16 @@ float UiEdgeLess(float roomPx);
 // window, never under the 100% size (okay::edlayout::FirstUseWindowSize; UI round 14, audit item 57). At 100% exactly w100 x h100.
 void SetFirstUseToolWindowSize(float w100, float h100);
 
+// ---- Forms: the Inspector's one look ---------------------------------------------------------------------------
+// A plain form in another window (Items, Loot & Recipes; Weapons; Navigation's bake settings) laid out as the Inspector lays out its
+// fields (editor UI round 17, audit item 66): the same row spacing, field padding and label column, all from
+// okay::edlayout::ComputeInspectorMetrics for the room left on this row. Each labelled field that starts a row puts its label in a
+// column on the left (cut with "..." when longer, the whole label in its tooltip) and its box after it, so the boxes line up; a form
+// too narrow for both side by side keeps the plain layout, as a narrow Inspector does. Pushes four style values: always pair it with
+// PopInspectorForm(). Returns the label column's width (0 when the form is too narrow for one).
+float PushInspectorForm();
+void PopInspectorForm();
+
 // ---- Empty panels and lists ------------------------------------------------------------------------------------
 // One look for a panel or a list with nothing in it (editor UI audit item 10; before, three looks were mixed: this centred one,
 // grey text in the top-left corner, and grey text with hand-made line breaks). The title in a soft text colour, an optional

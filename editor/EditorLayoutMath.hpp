@@ -730,6 +730,34 @@ inline float LootPreviewHeight(float avail, float scale, float rowH) {
     return std::max(least, std::min(base, avail - std::max(0.0f, rowH) * 5.0f));
 }
 
+/// UI round 17 (audit item 66): one row of the Loot tab's roll preview, a bar with words on each side and never over it. `rowW` is the
+/// row's room, `labelCol` the Inspector's label column (the item's name goes in it; 0 when the panel is too narrow for one), `noteW`
+/// the numbers' width ("sample 0.40 / roll ..."), `gap` the room between the parts, `minBar` the shortest bar worth drawing. Wide: name,
+/// bar, numbers on one line. Narrower: name and bar on the line, the numbers under the bar. No column: the name on a line of its own,
+/// the bar across the row, the numbers under it. All x are from the row's left edge; the bar is at least 1 px wide.
+struct LabelledBarRow {
+    float barX = 0, barW = 1;
+    float noteX = 0;
+    bool labelAbove = false;   // the name on its own line above the bar (no column)
+    bool noteBelow = false;    // the numbers on the line under the bar
+};
+inline LabelledBarRow LayoutLabelledBar(float rowW, float labelCol, float noteW, float gap, float minBar) {
+    LabelledBarRow r;
+    const auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    rowW = ok(rowW); labelCol = ok(labelCol); noteW = ok(noteW); gap = ok(gap); minBar = ok(minBar);
+    if (labelCol > 0.0f && rowW - labelCol >= minBar) {
+        r.barX = labelCol;
+        const float oneLine = rowW - labelCol - gap - noteW;
+        if (oneLine >= minBar) { r.barW = std::floor(oneLine); r.noteX = std::floor(r.barX + r.barW + gap); return r; }
+        r.barW = std::max(1.0f, std::floor(rowW - labelCol));
+        r.noteBelow = true; r.noteX = r.barX;
+        return r;
+    }
+    r.labelAbove = true; r.noteBelow = true;
+    r.barX = 0.0f; r.barW = std::max(1.0f, std::floor(rowW)); r.noteX = 0.0f;
+    return r;
+}
+
 /// UI round 13 (audit item 53): whether a Timeline key's label starting at `x` is drawn when the row's room ends at `xEnd`. A short
 /// label (`whole`: a value such as "12%") is drawn only when all `textW` of it fits (it was cut to "10(" next to a close key); a longer
 /// one (a clip's or an event's name) is drawn, cut at `xEnd`, when at least `minRoom` px of it shows (the old 12 px rule less the gap).

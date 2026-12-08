@@ -482,6 +482,17 @@ void SetFirstUseToolWindowSize(float w100, float h100) {
     ImGui::SetNextWindowSize(ImVec2(ws.w, ws.h), ImGuiCond_FirstUseEver);
 }
 float UiEdgeLess(float roomPx) { return okay::edlayout::EdgeLessPx(roomPx, g_uiScaleAll); }
+float PushInspectorForm() {
+    // The numbers DrawInspector (main.cpp) pushes for the Inspector itself: one function, so the two cannot drift apart.
+    const auto im = okay::edlayout::ComputeInspectorMetrics(g_uiScaleAll, ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().x);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(im.itemSpacing.x, im.itemSpacing.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,     ImVec2(im.framePadding.x, im.framePadding.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(im.innerSpacing.x, im.innerSpacing.y));
+    const float col = im.stacked ? 0.0f : im.labelWidth + im.innerSpacing.x;
+    OkayUI::PushStyleVar(OkayUI::StyleVar_LabelColumn, col);
+    return col;
+}
+void PopInspectorForm() { ImGui::PopStyleVar(4); }
 
 bool EmptyState(const char* title, const char* hint, const char* action, int flags) {
     namespace L = okay::edlayout;

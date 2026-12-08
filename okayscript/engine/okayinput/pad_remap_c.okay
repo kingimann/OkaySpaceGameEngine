@@ -1,4 +1,6 @@
 module engine.okayinput.pad_remap_c
+import okay.math
+import okay.mem
 import engine.okayinput.pad_remap as pr
 
 // The C interface of pad_remap.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The structs
@@ -12,6 +14,15 @@ import engine.okayinput.pad_remap as pr
 //   void  okay_input_pad_process_with_outputs(const Entry* e, const Layer* layers, uint64_t n,
 //                                             const PadSettings* player, Frame raw, float dt, Emit* out)
 //   V2    okay_input_pad_pointer_apply(Pointer* p, V2 system, V2 move, float w, float h)
+// The profile file (text in: a pointer and a count; text out: a buffer and its room, the whole length returned):
+//   uint64_t okay_input_remap_parse(const uint8_t* text, uint64_t n, uint8_t* out, uint64_t room)
+//            "ok\n" and the profile (the dump below), or "fail <error>\n"; then "warnings:\n" and one per line, and for
+//            a profile "written:\n" and WritePadRemap's text
+//   uint64_t okay_input_remap_new()   void okay_input_remap_free(uint64_t h)   a profile built from parts, to write:
+//   void     okay_input_remap_names(uint64_t h, name, game), okay_input_remap_key(uint64_t h, uint8_t from, uint8_t to),
+//            okay_input_remap_block(uint64_t h, int32_t match, int32_t style, uint16_t vendor, uint16_t product, name,
+//            uint32_t id, const Entry* e), okay_input_remap_layer(uint64_t h, name, const Layer* l) (on the last block)
+//   uint64_t okay_input_remap_write(uint64_t h, uint8_t* out, uint64_t room)
 // Our own code.
 
 function HasOutputs(ref pr.Entry e, unsigned long layerCount) -> bool { return pr.HasOutputs(e, layerCount) }
@@ -38,4 +49,196 @@ export "C" "okay_input_pad_" {
     process_remapped = ProcessRemapped
     process_with_outputs = ProcessWithOutputs
     pointer_apply = PointerApply
+}
+
+// ---- the profile file
+
+function Str(unsigned char[] b) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < b.length; i++) { s.PushByte(b[i]) }
+    return s
+}
+function Give(string_view s, unsigned char[] out) -> unsigned long {
+    for (unsigned long i = 0; i < s.length && i < out.length; i++) { out[i] = s[i] }
+    return s.length
+}
+
+function Num(ref string s, long v) {
+    s.PushByte(32)
+    s.AppendI64(v)
+}
+function FloatHex(ref string s, float f) {
+    s.PushByte(32)
+    s.AppendHex(math.Bits(f) as unsigned long, 8)
+}
+function DumpAxis(pr.AxisShape a, ref string s) {
+    s.Append(" axis")
+    Num(ref s, if (a.hasInner) 1 else 0)
+    Num(ref s, if (a.hasOuter) 1 else 0)
+    Num(ref s, if (a.hasCurve) 1 else 0)
+    Num(ref s, if (a.hasShape) 1 else 0)
+    FloatHex(ref s, a.inner)
+    FloatHex(ref s, a.outer)
+    FloatHex(ref s, a.curve)
+    FloatHex(ref s, a.sensitivity)
+    Num(ref s, a.shape as long)
+    s.PushByte(10)
+}
+function DumpOut(pr.PadOut o, ref string s) {
+    Num(ref s, o.kind as long)
+    Num(ref s, o.key as long)
+    Num(ref s, o.mouse as long)
+}
+function DumpStick(pr.StickOut o, ref string s) {
+    s.Append(" stick")
+    Num(ref s, o.kind as long)
+    for (int i = 0; i < 4; i++) { Num(ref s, o.keys[i] as long) }
+    FloatHex(ref s, o.speed)
+    s.PushByte(10)
+}
+// The profile's fields, one line each part (okayinput_pad_remap_file_compare.cpp writes the C++ profile the same way).
+function DumpProfile(pr.Profile p, ref string s) {
+    s.Append("name=")
+    s.Append(p.name)
+    s.Append("\ngame=")
+    s.Append(p.game)
+    s.PushByte(10)
+    for (unsigned long i = 0; i < p.keyboard.Length(); i++) {
+        s.Append("kb")
+        Num(ref s, p.keyboard[i].from as long)
+        Num(ref s, p.keyboard[i].to as long)
+        s.PushByte(10)
+    }
+    for (unsigned long i = 0; i < p.entries.Length(); i++) {
+        pr.Block b = p.entries[i].Copy()
+        s.Append("block")
+        Num(ref s, b.line as long)
+        Num(ref s, b.match as long)
+        Num(ref s, b.style as long)
+        Num(ref s, b.vendor as long)
+        Num(ref s, b.product as long)
+        Num(ref s, b.id as long)
+        s.Append(" name=")
+        s.Append(b.name)
+        s.Append("\n targets")
+        for (int k = 0; k < 17; k++) { Num(ref s, b.entry.target[k] as long) }
+        s.Append("\n outs")
+        for (int k = 0; k < 17; k++) { DumpOut(b.entry.out[k], ref s) }
+        s.Append("\n swap")
+        Num(ref s, if (b.entry.swapSticks) 1 else 0)
+        for (int k = 0; k < 4; k++) { Num(ref s, if (b.entry.invert[k]) 1 else 0) }
+        s.PushByte(10)
+        for (int k = 0; k < 2; k++) { DumpAxis(b.entry.stick[k], ref s) }
+        for (int k = 0; k < 2; k++) { DumpAxis(b.entry.trigger[k], ref s) }
+        for (int k = 0; k < 2; k++) { DumpStick(b.entry.stickOut[k], ref s) }
+        for (unsigned long li = 0; li < b.layers.Length(); li++) {
+            pr.NamedLayer L = b.layers[li].Copy()
+            s.Append(" layer ")
+            s.Append(L.name)
+            Num(ref s, L.layer.hold as long)
+            s.Append("\n  set")
+            for (int k = 0; k < 17; k++) { Num(ref s, if (L.layer.set[k]) 1 else 0) }
+            s.Append("\n  targets")
+            for (int k = 0; k < 17; k++) { Num(ref s, L.layer.target[k] as long) }
+            s.Append("\n  outs")
+            for (int k = 0; k < 17; k++) { DumpOut(L.layer.out[k], ref s) }
+            s.Append("\n  sticks")
+            Num(ref s, if (L.layer.stickSet[0]) 1 else 0)
+            Num(ref s, if (L.layer.stickSet[1]) 1 else 0)
+            s.PushByte(10)
+            for (int k = 0; k < 2; k++) { DumpStick(L.layer.stick[k], ref s) }
+        }
+    }
+}
+
+function RemapParse(unsigned char[] t, unsigned char[] out) -> unsigned long {
+    pr.Profile p = pr.Profile()
+    string error = string()
+    List<string> warnings = List<string>()
+    string s = string()
+    if (pr.ParsePadRemap(Str(t), ref p, ref error, ref warnings)) {
+        s.Append("ok\n")
+        DumpProfile(p, ref s)
+    } else {
+        s.Append("fail ")
+        s.Append(error)
+        s.PushByte(10)
+    }
+    s.Append("warnings:\n")
+    for (unsigned long i = 0; i < warnings.Length(); i++) {
+        s.Append(warnings[i])
+        s.PushByte(10)
+    }
+    if (error.Length() == 0) {
+        s.Append("written:\n")
+        pr.WritePadRemap(p, ref s)
+    }
+    return Give(s, out)
+}
+
+function RemapNew() -> unsigned long {
+    unsafe {
+        ptr<pr.Profile> h = mem.Alloc(SizeOf<pr.Profile>()) as ptr<pr.Profile>
+        *h = pr.Profile()
+        return h as unsigned long
+    }
+}
+function RemapFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<pr.Profile> p = h as ptr<pr.Profile>
+        pr.Profile gone = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<pr.Profile>())
+    }
+}
+function NamesIn(ref pr.Profile p, string_view name, string_view game) {
+    p.name = string(name)
+    p.game = string(game)
+}
+function RemapNames(unsigned long h, unsigned char[] name, unsigned char[] game) {
+    unsafe { NamesIn(ref *(h as ptr<pr.Profile>), Str(name), Str(game)) }
+}
+function KeyIn(ref pr.Profile p, unsigned char from, unsigned char to) { p.keyboard.Push(pr.KeyRule { from = from, to = to }) }
+function RemapKey(unsigned long h, unsigned char from, unsigned char to) {
+    unsafe { KeyIn(ref *(h as ptr<pr.Profile>), from, to) }
+}
+function BlockIn(ref pr.Profile p, int match, int style, unsigned short vendor, unsigned short product, string_view name,
+                 unsigned int id, pr.Entry e) {
+    pr.Block b = pr.Block()
+    b.match = match
+    b.style = style
+    b.vendor = vendor
+    b.product = product
+    b.name = string(name)
+    b.id = id
+    b.entry = e
+    p.entries.Push(b)
+}
+function RemapBlock(unsigned long h, int match, int style, unsigned short vendor, unsigned short product, unsigned char[] name,
+                    unsigned int id, ref pr.Entry e) {
+    unsafe { BlockIn(ref *(h as ptr<pr.Profile>), match, style, vendor, product, Str(name), id, e) }
+}
+function LayerIn(ref pr.Profile p, string_view name, pr.Layer l) {
+    ref var b = p.entries.At(p.entries.Length() - 1)
+    b.layers.Push(pr.NamedLayer { name = string(name), layer = l })
+}
+function RemapLayer(unsigned long h, unsigned char[] name, ref pr.Layer l) {
+    unsafe { LayerIn(ref *(h as ptr<pr.Profile>), Str(name), l) }
+}
+function WriteIn(ref pr.Profile p, ref string s) { pr.WritePadRemap(p, ref s) }
+function RemapWrite(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { WriteIn(ref *(h as ptr<pr.Profile>), ref s) }
+    return Give(s, out)
+}
+
+export "C" "okay_input_remap_" {
+    parse = RemapParse
+    new = RemapNew
+    free = RemapFree
+    names = RemapNames
+    key = RemapKey
+    block = RemapBlock
+    layer = RemapLayer
+    write = RemapWrite
 }

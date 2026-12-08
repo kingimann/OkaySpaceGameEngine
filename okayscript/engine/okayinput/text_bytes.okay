@@ -1,0 +1,73 @@
+module engine.okayinput.text_bytes
+import okay.text
+import engine.okayinput.keys as k
+
+// Text cut byte by byte, for OkayInput's text readers in OkayScript (actions.okay's binding and override text,
+// pad_remap.okay's profile file; design note 97.2 of docs/scripting/okayscript_systems_design.md). Their text comes
+// from files and players, so any byte may be in it, as in the std::string the C++ reads. okay.text's Trim and
+// `s[a..b]` refuse a cut that is not on a UTF-8 character boundary, and engine.core.text_util's byte helpers take an
+// `unsigned char[]`, which a string_view cannot be passed as; these cut with ByteRange instead. White space is the C
+// locale's (std::isspace: space, \t, \n, \v, \f, \r), letters are ASCII only (std::tolower in the C locale). Written
+// from the C++ standard library's descriptions of the calls they stand for (std::string's find, rfind and substr,
+// std::isspace, std::tolower); our own code.
+
+// Binding text comes from files and players: any byte may be in it. okay.text's Trim and `s[a..b]` refuse a cut that is
+// not on a UTF-8 character boundary, so these cut bytes (ByteRange) as std::string does.
+
+public function Sub(string_view s, unsigned long a, unsigned long b) -> string_view { return s.ByteRange(a, b) }
+public function From(string_view s, unsigned long a) -> string_view { return s.ByteRange(a, s.length) }
+
+public function IsSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+
+// `s` without the C locale's white space at its two ends.
+public function TrimBytes(string_view s) -> string_view {
+    unsigned long a = 0
+    unsigned long b = s.length
+    while (a < b && IsSpace(s[a])) { a++ }
+    while (b > a && IsSpace(s[b - 1])) { b-- }
+    return Sub(s, a, b)
+}
+
+// The first `c` in `s` from `from` on, or -1.
+public function FindByte(string_view s, unsigned char c, unsigned long from) -> long {
+    for (unsigned long i = from; i < s.length; i++) {
+        if (s[i] == c) { return i as long }
+    }
+    return -1
+}
+public function FindLastByte(string_view s, unsigned char c) -> long {
+    unsigned long i = s.length
+    while (i > 0) {
+        i--
+        if (s[i] == c) { return i as long }
+    }
+    return -1
+}
+public function Begins(string_view s, string_view p) -> bool {
+    return s.length >= p.length && Sub(s, 0, p.length) == p
+}
+// `s` with 'A'..'Z' lowered (std::tolower in the C locale).
+public function LowerCopy(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) { o.PushByte(k.LowerKey(s[i])) }
+    return o
+}
+public function SameNoCase(string_view a, string_view b) -> bool {
+    if (a.length != b.length) { return false }
+    for (unsigned long i = 0; i < a.length; i++) {
+        if (k.LowerKey(a[i]) != k.LowerKey(b[i])) { return false }
+    }
+    return true
+}
+// `s` cut at every `sep`, each piece trimmed (an empty `s` is one empty piece).
+public function SplitTrim(string_view s, unsigned char sep) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= s.length; i++) {
+        if (i == s.length || s[i] == sep) {
+            out.Push(string(TrimBytes(Sub(s, start, i))))
+            start = i + 1
+        }
+    }
+    return out
+}

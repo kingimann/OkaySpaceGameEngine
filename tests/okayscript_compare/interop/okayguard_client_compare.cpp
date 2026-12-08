@@ -665,7 +665,14 @@ void Maps(InputRandom& r) {
     for (int i = 0; i < 6000; ++i) {
         std::string text;
         const uint32_t lines = r.Below(12);
-        for (uint32_t k = 0; k < lines; ++k) text += MapsLine(r) + (k + 1 < lines || r.Below(2) ? "\n" : "");
+        for (uint32_t k = 0; k < lines; ++k) {
+            // Two draws, one per statement: the operands of `+` have no set order in C++. g++ on x86-64 drew the
+            // newline first and on AArch64 the line first, so the ARM64 run read other maps texts (and every later
+            // section other inputs). This is the x86-64 order, which the expected output was written from.
+            const bool newline = k + 1 < lines || r.Below(2);
+            const std::string line = MapsLine(r);
+            text += line + (newline ? "\n" : "");
+        }
         std::string want;
         for (const MapEntry& m : ParseMaps(text)) {
             ++entries;

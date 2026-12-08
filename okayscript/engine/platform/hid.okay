@@ -1,0 +1,300 @@
+module engine.platform.hid
+
+// USB HID report descriptors and input reports in OkayScript (docs/status/okayscript_migration.md, row "Platform
+// layer and windowing"; design note 109 of docs/scripting/okayscript_systems_design.md), a comparative port of our own
+// C++ engine/src/Platform/HidParser.hpp: the short-item parser (global, local and main items, push and pop, long items
+// skipped), the bits of one field read from a report, the game pad layout found in the fields (up to 8 axes, 32
+// buttons and 2 hats), an axis scaled to -32768..32767 and a hat value turned into direction bits. Bytes in, numbers
+// out: the Raw Input and hidraw calls around it stay C++. tests/okayscript_compare/interop/platform_hid_compare.cpp
+// checks both give the same answers. Written from our own C++, itself written from "Device Class Definition for HID
+// 1.11" (the short item format, global, local and main items) and the HID Usage Tables (Generic Desktop 0x01, Button
+// 0x09); our own code.
+
+public const unsigned short PAGE_GENERIC_DESKTOP = 0x01
+public const unsigned short PAGE_BUTTON = 0x09
+public const unsigned short USAGE_X = 0x30
+public const unsigned short USAGE_SLIDER = 0x36
+public const unsigned short USAGE_DIAL = 0x37
+public const unsigned short USAGE_WHEEL = 0x38
+public const unsigned short USAGE_HAT = 0x39
+
+// One field of an input report: `count` items of `bitSize` bits from `bitOffset` (counted after the report id byte),
+// one usage per item.
+public struct Field {
+    public unsigned char reportId
+    public unsigned int bitOffset
+    public unsigned int bitSize
+    public unsigned int count
+    public unsigned short usagePage
+    public List<unsigned short> usages
+    public int logicalMin
+    public int logicalMax
+    public bool variable   // false: an array
+    public bool constant   // padding
+}
+
+public struct Descriptor {
+    public List<Field> fields
+    public bool usesReportIds
+    public bool ok   // false when the bytes were malformed (the fields found before are kept)
+}
+
+// The bits a report of id `id` takes: the end of its last field.
+public function ReportBits(Descriptor d, unsigned char id) -> unsigned int {
+    unsigned int end = 0
+    for (unsigned long i = 0; i < d.fields.Length(); i++) {
+        ref var f = d.fields.Get(i)
+        if (f.reportId == id) {
+            unsigned int e = f.bitOffset + f.bitSize * f.count
+            if (e > end) { end = e }
+        }
+    }
+    return end
+}
+
+public function SignExtend(unsigned int v, int bytes) -> int {
+    if (bytes == 1) {
+        int b = (v & 0xFF) as int
+        return if (b >= 128) b - 256 else b
+    }
+    if (bytes == 2) {
+        int w = (v & 0xFFFF) as int
+        return if (w >= 32768) w - 65536 else w
+    }
+    long x = v as long   // the bits as they are (two's complement)
+    if (x >= 2147483648) { x = x - 4294967296 }
+    return x as int
+}
+
+struct Global {
+    internal unsigned short page
+    internal int lmin
+    internal int lmax
+    internal unsigned int size
+    internal unsigned int count
+    internal unsigned char id
+}
+
+struct BitPos {
+    internal unsigned int[256] next
+}
+
+// A report descriptor. Limits: 4096 fields, 4096 usages, push and pop nested up to 8, item data of 0, 1, 2 or 4 bytes.
+public function Parse(unsigned char[] d) -> Descriptor {
+    Descriptor out = Descriptor()
+    out.ok = true
+    Global g = Global()
+    List<Global> stack = List<Global>()
+    List<unsigned short> usages = List<unsigned short>()
+    bool haveRange = false
+    unsigned short umin = 0
+    unsigned short umax = 0
+    BitPos bp = BitPos()   // the next free bit of each report id
+    unsigned long n = d.length
+    unsigned long i = 0
+    while (i < n) {
+        unsigned char pre = d[i]
+        i++
+        if (pre == 0xFE) {   // a long item: skipped
+            if (i + 2 > n) {
+                out.ok = false
+                break
+            }
+            unsigned long len = d[i] as unsigned long
+            i += 2 + len
+            if (i > n) {
+                out.ok = false
+                break
+            }
+            continue
+        }
+        int low = (pre & 3) as int
+        int sz = if (low == 3) 4 else low
+        int type = ((pre >> 2) & 3) as int
+        int tag = (pre >> 4) as int
+        if (i + (sz as unsigned long) > n) {
+            out.ok = false
+            break
+        }
+        unsigned int u = 0
+        for (int k = 0; k < sz; k++) { u = u | ((d[i + (k as unsigned long)] as unsigned int) << ((8 * k) as unsigned int)) }
+        i += sz as unsigned long
+        int width = if (sz != 0) sz else 1
+        if (type == 1) {   // global
+            switch (tag) {
+                case 0x0: g.page = (u & 0xFFFF) as unsigned short
+                case 0x1: g.lmin = SignExtend(u, width)
+                case 0x2: {   // an unsigned range when the minimum is not negative
+                    if (g.lmin >= 0) {
+                        g.lmax = if (u > 0x7FFFFFFF) 0x7FFFFFFF else u as int
+                    } else {
+                        g.lmax = SignExtend(u, width)
+                    }
+                }
+                case 0x7: g.size = u
+                case 0x8: {
+                    g.id = (u & 0xFF) as unsigned char
+                    out.usesReportIds = true
+                }
+                case 0x9: g.count = u
+                case 0xA: {
+                    if (stack.Length() < 8) {
+                        stack.Push(g)
+                    } else {
+                        out.ok = false
+                    }
+                }
+                case 0xB: {
+                    if (stack.Length() > 0) {
+                        g = stack.Pop()
+                    } else {
+                        out.ok = false
+                    }
+                }
+                default: {}   // unit, exponent: not needed
+            }
+        } else if (type == 2) {   // local
+            switch (tag) {
+                case 0x0: {
+                    if (usages.Length() < 4096) { usages.Push((u & 0xFFFF) as unsigned short) }
+                }
+                case 0x1: {
+                    umin = (u & 0xFFFF) as unsigned short
+                    haveRange = true
+                }
+                case 0x2: {
+                    umax = (u & 0xFFFF) as unsigned short
+                    haveRange = true
+                }
+                default: {}
+            }
+        } else if (type == 0) {   // main
+            if (tag == 0x8) {      // Input
+                if (g.size > 32 || g.count > 4096 || (g.size as unsigned long) * (g.count as unsigned long) > 65536 || out.fields.Length() >= 4096) {
+                    out.ok = false
+                    break
+                }
+                Field f = Field()
+                f.reportId = g.id
+                f.bitSize = g.size
+                f.count = g.count
+                f.usagePage = g.page
+                f.logicalMin = g.lmin
+                f.logicalMax = g.lmax
+                f.constant = (u & 1) != 0
+                f.variable = (u & 2) != 0
+                List<unsigned short> us = usages.Copy()
+                if (us.Length() == 0 && haveRange && umax >= umin && ((umax - umin) as unsigned int) < 4096) {
+                    for (unsigned int k = umin as unsigned int; k <= umax as unsigned int; k++) { us.Push(k as unsigned short) }
+                }
+                unsigned short last = if (us.Length() == 0) 0 else us[us.Length() - 1]   // the last usage fills what is left
+                while (us.Length() > (g.count as unsigned long)) { us.Pop() }
+                while (us.Length() < (g.count as unsigned long)) { us.Push(last) }
+                f.usages = us
+                f.bitOffset = bp.next[g.id]
+                bp.next[g.id] = bp.next[g.id] + g.size * g.count
+                out.fields.Push(f)
+            }
+            if (tag == 0x8 || tag == 0x9 || tag == 0xB || tag == 0xA || tag == 0xC) {   // locals reset after every main item
+                usages.Clear()
+                haveRange = false
+                umin = 0
+                umax = 0
+            }
+        }
+    }
+    return out
+}
+
+// `bitSize` bits at `bitOffset` of `report`, least significant bit first, as HID reports are; a signed field
+// sign-extends. A size of 0 or past 32, or a report too short for the field, reads 0.
+public function ReadBits(unsigned char[] report, unsigned int bitOffset, unsigned int bitSize, bool isSigned) -> long {
+    if (bitSize == 0 || bitSize > 32) { return 0 }
+    unsigned long v = 0
+    for (unsigned int b = 0; b < bitSize; b++) {
+        unsigned int pos = bitOffset +% b
+        unsigned long at = (pos / 8) as unsigned long
+        if (at >= report.length) { return 0 }
+        if ((report[at] & ((1 << (pos % 8)) as unsigned char)) != 0) { v = v | ((1 as unsigned long) << (b as unsigned long)) }
+    }
+    if (isSigned && ((v >> ((bitSize - 1) as unsigned long)) & 1) != 0) { return (v as long) - ((1 as long) << (bitSize as long)) }
+    return v as long
+}
+
+// ---- the pad layout
+
+public struct Axis {
+    public unsigned char reportId
+    public unsigned int bitOffset
+    public unsigned int bitSize
+    public int lo
+    public int hi
+    public bool isSigned
+    public unsigned short usage
+}
+public struct Hat {
+    public unsigned char reportId
+    public unsigned int bitOffset
+    public unsigned int bitSize
+    public int lo
+    public int hi
+}
+public struct Button {
+    public unsigned char reportId
+    public unsigned int bitOffset
+}
+public struct PadLayout {
+    public List<Axis> axes        // X, Y, Z, Rx, Ry, Rz, slider, dial, wheel, in order of appearance
+    public List<Hat> hats
+    public List<Button> buttons   // button 1 first
+}
+public function Usable(PadLayout l) -> bool { return l.axes.Length() >= 2 || l.buttons.Length() > 0 }
+
+public function LayoutFromFields(Descriptor d) -> PadLayout {
+    PadLayout l = PadLayout()
+    for (unsigned long i = 0; i < d.fields.Length(); i++) {
+        ref var f = d.fields.Get(i)
+        if (f.constant) { continue }
+        for (unsigned int k = 0; k < f.count; k++) {
+            unsigned short u = if ((k as unsigned long) < f.usages.Length()) f.usages[k as unsigned long] else 0
+            unsigned int off = f.bitOffset + k * f.bitSize
+            if (f.usagePage == PAGE_BUTTON && f.variable && f.bitSize == 1) {
+                if (l.buttons.Length() < 32) { l.buttons.Push(Button { reportId = f.reportId, bitOffset = off }) }
+            } else if (f.usagePage == PAGE_GENERIC_DESKTOP && f.variable && u == USAGE_HAT) {
+                if (l.hats.Length() < 2) {
+                    l.hats.Push(Hat { reportId = f.reportId, bitOffset = off, bitSize = f.bitSize, lo = f.logicalMin, hi = f.logicalMax })
+                }
+            } else if (f.usagePage == PAGE_GENERIC_DESKTOP && f.variable && ((u >= USAGE_X && u <= USAGE_SLIDER) || u == USAGE_DIAL || u == USAGE_WHEEL)) {
+                if (l.axes.Length() < 8) {
+                    l.axes.Push(Axis { reportId = f.reportId, bitOffset = off, bitSize = f.bitSize, lo = f.logicalMin, hi = f.logicalMax,
+                                       isSigned = f.logicalMin < 0, usage = u })
+                }
+            }
+        }
+    }
+    return l
+}
+
+// One axis reading scaled to -32768..32767, the middle of the logical range at the centre; a range with hi <= lo
+// reads 0.
+public function NormalizeAxis(long value, int lo, int hi) -> short {
+    if (hi <= lo) { return 0 }
+    long v = value
+    if (v < lo as long) { v = lo as long }
+    if (v > hi as long) { v = hi as long }
+    double t = ((v - (lo as long)) as double) / (((hi as long) - (lo as long)) as double)   // 0..1
+    long r = ((t * 65535.0 + 0.5) as long) - 32768
+    if (r < -32768) { r = -32768 }
+    if (r > 32767) { r = 32767 }
+    return r as short
+}
+
+// A hat value to direction bits (1 up, 2 right, 4 down, 8 left): 8 positions clockwise from up at `lo`, or 4 (up,
+// right, down, left); anything else is centred (0).
+public function HatBits(long value, int lo, int hi) -> unsigned char {
+    unsigned char[8] k = [1, 3, 2, 6, 4, 12, 8, 9]
+    long n = (hi as long) - (lo as long) + 1
+    if (value < lo as long || value > hi as long || (n != 8 && n != 4)) { return 0 }
+    long idx = value - (lo as long)
+    return if (n == 8) k[idx] else k[idx * 2]
+}

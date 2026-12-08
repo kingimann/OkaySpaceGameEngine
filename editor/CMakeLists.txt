@@ -39,6 +39,7 @@ add_executable(okay-editor main.cpp FpHandsWindow.cpp
     AnimationTab.cpp                                                   # the Animation tab: the window, imported-model clips, the Object Animator timeline
     AnimationTabCharacter.cpp                                          # the Animation tab: live preview, shared timeline widgets, Character clip editor, 3D preview
     ActionsTable.cpp                                                   # the Actions op table's helpers, OkayScript to Actions, the Inspector's UI anchor fields, collider fitting
+    ProjectWindows.cpp                                                 # Services, the data asset editor, the Save Manager, the Material editor, Stats
     DialogueWindow.cpp                                                 # the Dialogue window (dialogue graphs + quests)
     BehaviorTreeWindow.cpp                                             # the Behavior Tree window (NPC AI trees)
     LevelTools.cpp                                                     # foliage brush, terrain layers, decals, cables, measuring tool, orthographic views

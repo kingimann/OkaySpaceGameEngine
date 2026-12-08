@@ -96,6 +96,15 @@ void EditorAttachCharacterModel(okay::editor::EditorState& ed, okay::GameObject*
 void SetupHumanoidIK(okay::editor::EditorState& ed, okay::GameObject* root);
 // The pixel size of the canvas the UI overlay last laid out against (main.cpp).
 extern okay::Vec2 g_lastUICanvas;
+// The data asset and material editor windows' state, and the Services, Stats and Save Manager windows' visibility
+// (main.cpp; the windows are ProjectWindows.cpp).
+extern bool g_dataAssetOpen;
+extern std::string g_dataAssetPath;
+extern bool g_matAssetOpen;
+extern std::string g_matAssetPath;
+extern bool g_showServices;
+extern bool g_showStats;
+extern bool g_showSaveManager;
 // File picker for any importable model (multi-select hands every chosen path to the callback) (main.cpp).
 void OpenModelFileDialog(const char* title, bool multi, okay::filedialog::Callback cb);
 #if defined(OKAY_XBOX_UWP_EXPORT)

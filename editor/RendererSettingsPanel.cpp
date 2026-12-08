@@ -112,6 +112,13 @@ bool DrawRendererSwitches() {
     changed |= DrawSwitch(RendererSwitch::RenderScale, RendererSwitch::AntiAliasing, overTime);
     changed |= DrawSwitch(RendererSwitch::Sharpening, RendererSwitch::AntiAliasing, overTime);
     changed |= DrawSwitch(RendererSwitch::DynamicResolution, RendererSwitch::AntiAliasing, overTime);
+    ImGui::TextDisabled("Water");
+    changed |= DrawSwitch(RendererSwitch::OceanWaves);
+    changed |= DrawSwitch(RendererSwitch::WaterRefraction);
+    changed |= DrawSwitch(RendererSwitch::WaterReflections);
+    changed |= DrawSwitch(RendererSwitch::WaterFoam);
+    changed |= DrawSwitch(RendererSwitch::Caustics);
+    changed |= DrawSwitch(RendererSwitch::Underwater);
     return changed;
 }
 

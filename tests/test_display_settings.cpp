@@ -239,7 +239,27 @@ int main() {
               std::string(DisplaySettings::SwitchInfo(RS::Decals).key) == "decals" &&
               std::string(DisplaySettings::SwitchInfo(RS::CloudShadows).key) == "cloud_shadows");
         // The camera effects and the render scale: appended after the round-3 switches, with their keys and variables.
-        CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25 && kRendererSwitches == 26);
+        CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25);
+        // The water's switches: appended after the render scale, with their keys and variables.
+        CHECK((int)RS::OceanWaves == 26 && (int)RS::Underwater == 31 && kRendererSwitches == 32);
+        {
+            const RS water[] = {RS::OceanWaves, RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater};
+            const char* keys[] = {"ocean_waves", "water_refraction", "water_reflections", "water_foam", "caustics", "underwater"};
+            const char* envs[] = {"OKAY_OCEAN_FFT", "OKAY_WATER_REFRACTION", "OKAY_WATER_SSR", "OKAY_WATER_FOAM", "OKAY_CAUSTICS", "OKAY_UNDERWATER"};
+            for (int k = 0; k < 6; ++k) {
+                const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(water[k]);
+                CHECK(std::string(info.key) == keys[k] && info.env && std::string(info.env) == envs[k] && info.values == 2);
+            }
+            CHECK(std::string(DisplaySettings::SwitchInfo(RS::OceanWaves).choices[1]) == "Ocean spectrum");
+            // In the levels: the FFT ocean and the caustics from High (Gerstner waves below), the water's reflections from
+            // Medium, refraction, foam and the underwater view at every level.
+            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) {
+                const int* f = DisplaySettings::Preset(q).features;
+                CHECK(f[(int)RS::OceanWaves] == (q >= 2 ? 1 : 0) && f[(int)RS::Caustics] == (q >= 2 ? 1 : 0));
+                CHECK(f[(int)RS::WaterReflections] == (q >= 1 ? 1 : 0));
+                CHECK(f[(int)RS::WaterRefraction] == 1 && f[(int)RS::WaterFoam] == 1 && f[(int)RS::Underwater] == 1);
+            }
+        }
         {
             const RS camUp[] = {RS::AutoExposure, RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain,
                                 RS::RenderScale, RS::Sharpening, RS::DynamicResolution};

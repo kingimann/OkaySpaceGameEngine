@@ -135,10 +135,13 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 68-70 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
 | 71 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
 | 72-76 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
-| 77 | the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` |
-| 78 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
-| 79+ | the motion / SSR / fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
-| 79+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
+| 0 (dispatches) | the FFT ocean of the main Water (section "Water"): 16 compute dispatches before the view's draws | `ocean` MODE 0, 1, 2 (compute) |
+| 77 | the opaque scene's full-size distances for the water (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
+| 78 | the caustics picture (`kWaterCausticView`, 256 x 256 on the water around the camera) | `caustics` MODE 0 / 1 |
+| 79 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
+| 80 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
+| 81+ | the motion / SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
+| 81+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
 | last - 2 | the occluders' small depth (`OcclusionCull`) | `lineardepth` |
@@ -436,7 +439,7 @@ fought).
   post chain the sky term is replaced in the encoded colour, not in linear light. Since physically based light, `MODE 2` is
   lit's own environment weight (the split sum with multiple scattering) and the subtracted term is the environment cube's
   prefiltered level for the surface's roughness, read as lit reads it ("Physically based light").
-- Views: the motion, surface and weight passes, SSR, then the post chain, then TAA, all from view 79 on (`kPostView`; the views table under "The scene").
+- Views: the motion, surface and weight passes, SSR, then the post chain, then TAA, all from view 81 on (`kPostView`; the views table under "The scene").
 - **Pictures:** `tests/render_bench/baseline/gl` is the old OpenGL renderer's pictures, which has neither TAA nor SSR, so
   it is not replaced: `check_backend.py` compares like for like (`OKAY_ANTIALIAS=host`, `OKAY_SSR=0` unless the caller
   sets them; 9 of 9 close). With the real defaults every bench scene moves, from TAA alone (mean 0.4-5.5 against the
@@ -1263,7 +1266,7 @@ sky mode is unchanged. The old renderers do not have it, so `check_backend.py` s
   profile (not the shape noise), so it is a little larger than the clouds' eroded edges. NoiseField gained a period (Perlin2/3,
   Worley3) so the noise textures tile.
 
-Views: the clouds' three passes (shadow, march, resolve) run in views 68-70 (`PassOfView` "clouds"), before the colour view (now 71); the see-through items' copy and draw follow it (72-77), the depth is 78 and the post passes start at 79 (the table under "The scene").
+Views: the clouds' three passes (shadow, march, resolve) run in views 68-70 (`PassOfView` "clouds"), before the colour view (now 71); the see-through items' copy and draw follow it (72-76, then the water's distances 77 and caustics 78, the draw 79), the depth is 80 and the post passes start at 81 (the table under "The scene").
 
 Measured (Mesa llvmpipe under Xvfb, `okay_renderer_gl`, "the physical sky"; `okay_renderer` for the CPU maths):
 the CPU's transmittance straight up from the ground equals the hand-worked closed form (0.9359, 0.8635, 0.7587) to 2e-4
@@ -1464,6 +1467,54 @@ Written from: temporal supersampling and upsampling by reprojection with a jitte
 clamp (L. Yang, D. Nehab, P. Sander, P. Sitthi-amorn, J. Lawrence, H. Hoppe, "Amortized supersampling", SIGGRAPH Asia
 2009; B. Karis, "High quality temporal supersampling", SIGGRAPH 2014 course), the Halton sequence, the unsharp mask and
 Michelson contrast, and a moving-average feedback controller with a dead band. Our own code; no other project's code read.
+
+## Water (branch `local/okr-water`, 2026-12-08)
+
+**What existed** (`find_existing.py` ran out of time; searched with `grep` for water, ocean, wave, caustics, refraction,
+foam): the `Water` component (`Components/Water.hpp`: a CPU mesh animated every frame; the Classic sines, the Ocean and Calm
+Gerstner waves of `Environment/WaterWaves.hpp` that the boat and floating things also read; a per-vertex "realistic look"
+from `Environment/WaterShading.hpp`: depth colour, crest and shore foam, glow, ripples, rings, a noise look-alike of caustics,
+an underwater fog that rewrites the scene's fog); `assets/shaders/okr/water.okayshader` (a custom surface with drifting ripple
+noise, unchanged); OkayRenderer drew the Water's mesh as any alpha-blended item; the glass feature's copy of the opaque frame
+(`ScreenEffects::RefractionCopies`); SSR as a post pass over opaque surfaces only. **Extended in place**: the component, its
+two maths headers and lit; no second water.
+
+| Piece | What it does | Switch (`ScreenSettings::water`; quality levels) | Component settings (saved) | Written from |
+|---|---|---|---|---|
+| Ocean waves | new `Water::WaveStyle::Spectrum`: a wind-wave spectrum (Phillips or JONSWAP with its fetch laws) on two cascades (`patchSize` and 0.1891 of it, split at \|k\| = 2 pi 24 / patch so no wave counts twice); the CPU's 64 x 64 FFT of cascade 0 moves the mesh and floats things (`waves::Ocean`, the same Displace / At / Height as the Gerstner field); on the GPU both cascades at 128 x 128 by an inverse FFT in compute every frame (`ocean.okayshader`: spectra at time t, 7 + 7 radix-2 rounds, the records), read per pixel by lit WATER: slopes and the Jacobian of the sideways shift, the normal of the shifted surface. Without compute, or the switch at "Wave sums": the 8 strongest short waves as Gerstner waves summed per pixel on the mesh's normal. The Ocean and Calm styles now sum their own Gerstner waves per pixel too | `OceanWaves` (Ocean spectrum from High, Wave sums below; `OKAY_OCEAN_FFT`) | `style`, `spectrumKind`, `windSpeed`, `fetch`, `patchSize`, `choppiness`, `spectrumScale` (`waveDirection` is the wind's way, `waveSeed` the sea) | J. Tessendorf, "Simulating Ocean Water" (SIGGRAPH 2001 course notes); O. M. Phillips 1958 (in Tessendorf's form); K. Hasselmann et al. 1973 (JONSWAP); the Cooley-Tukey radix-2 FFT |
+| Refraction and depth colour | the view ray bent by Snell's law (1.333) at the per-pixel normal, down to the scene as deep as it is straight below (the opaque scene's full-size distances, drawn before the water's view, `lineardepth`), the frame copy read there (the glass feature's copy; something in front of the water: straight through); Beer-Lambert absorption per channel along the bent path (`watershade::Absorption`: red 4 / clarity, green 1 / clarity, blue 0.5 / clarity) and the shallow-to-deep colour scattered in, lit like a surface | `WaterRefraction` (every level; off: straight through, the absorption stays; `OKAY_WATER_REFRACTION`) | `clarity`, `shallowColor`, `deepColor`, `refractionStrength` | Snell's law; the Beer-Lambert law |
+| Reflections | water's own Fresnel (F0 2 %, Schlick); a screen-space march of the reflected ray through the same distances (32 steps growing by 1.2), what it hits from the copy, faded at the picture's edges; where it misses the environment cube or a reflection probe (lit's own) | `WaterReflections` (from Medium; `OKAY_WATER_SSR`) | (`reflectivity` is the older renderers' only) | screen-space ray marching as generally described; Schlick 1994 |
+| Foam | on crests where the Jacobian is below `foamThreshold` (smoothstep over 0.35) and where the water is shallower than `shoreFoamWidth`, broken up by two drifting noise layers; foam is a rough white diffuse layer over the see-through water | `WaterFoam` (every level; `OKAY_WATER_FOAM`) | `foamAmount`, `foamThreshold`, `shoreFoamWidth`, `foamColor` | Tessendorf 2001 (the Jacobian of the choppy waves) |
+| Caustics | a 256 x 256 picture on the water around the camera (40 m, snapped to its texels): sunlight refracted at the waves' normals onto a bottom `causticDepth` down, brightness = 1 / \|det dQ/dP\| of the landing points (gathered, central differences); lit WATER multiplies the bottom seen through the surface by it, the underwater pass the bottom seen from below; faded by depth | `Caustics` (from High; `OKAY_CAUSTICS`) | `causticStrength`, `causticDepth` | the area ratio of a refracted beam (M. Watt 1990, "Light-water interaction using backward beam tracing"); Snell's law |
+| Underwater view | a full-screen pass after SSR when the camera is under a Water with `underwaterEffect`: per pixel the view ray from the near plane, its first stretch under the surface (the waves' tangent plane at the camera) up to the surface or the scene, absorbed by Beer-Lambert with the water's colour scattered in; the near plane cut by the surface splits at the exact line (a clean waterline); the surface seen from below shows the air through it, and past the critical angle mirrors the water (total internal reflection). The Water then leaves the scene's fog alone (`Water::RendererDrawsUnderwater`) | `Underwater` (every level; `OKAY_UNDERWATER`) | `underwaterEffect`, `clarity`, colours | the Beer-Lambert law; Snell's law |
+
+**How it is drawn.** A visible Water's mesh is no longer an alpha-blended item: it draws with lit's `WATER` variant (built
+with the renderer's CLUSTERED / RAYTRACED like lit) in the see-through view, after the frame copy, before the glass, with no
+blending (it draws what is behind it). **Samplers:** lit WATER reuses the material slots water does not use (as the glass
+reuses the AO slot): `mrMap` holds the distances, `emissiveMap` the caustics, `screenAo` the copy; the FFT ocean is a buffer
+(`ocean`), so lit WATER CLUSTERED uses 13 textures + 3 buffers = 16. `SceneRenderer::WaterSurfaces()` (`OKAY_WATER=0`) draws
+the Water as before. The FFT ocean and the caustics are computed for one Water a frame (the first visible); other Spectrum
+waters sum their short waves per pixel. CPU forms: `WaterWaves.hpp` (`OceanCascade`, `Ocean`, the spectra, `Fft`),
+`WaterShading.hpp` (`Absorption`, `CausticIntensity`, `UnderwaterLength`). The editor's Water inspector has the settings
+(Waves: Ocean spectrum; Look: crest foam point, caustics, refraction) and the Graphics features window a "Water" group.
+
+**Checked** (`water_visuals`, CPU; `okay_renderer_gl` on llvmpipe, numbers in the test output): JONSWAP's energy against its
+closed form (gamma 1: alpha g^2 / (5 wp^4)), its peak at wp, the same energy over the wave-vector plane; Phillips' against
+A pi L^2 / 2; the random amplitudes' mean square against E(k) dk^2 / 2 over 400 seas; Parseval for one sea; every field of
+both cascades' FFT against the direct sum of the waves (16 x 16); the choppy shift bunching the highest crest (J < 1);
+Beer-Lambert per channel; caustics 1 on flat water, mean near 1 and focused lines under a wave; the underwater length
+switching at the surface (1 mm either side) and splitting a near plane at the tangent plane. On the GPU: a white bottom
+seen through 0.5, 1, 2 and 3 m of water against Beer-Lambert per channel; a bottom edge moved to the column Snell's law
+predicts (and not moved with refraction off); foam at the pixels whose Jacobian (CPU) is below the threshold and none on flat
+water, for the Gerstner waves and for the GPU's FFT ocean against the CPU's FFT of the same waves; caustics raising the
+bottom's variance and keeping its mean; a red block mirrored in the water by the screen-space march; under the surface a
+white wall fogged as Beer-Lambert predicts, unfogged 6 cm above, and the fog starting at the row where the surface cuts the
+near plane. **Not done:** ray-traced reflections on the water (the trace passes record one reflection per pixel, for the
+opaque surface behind the water; the water uses SSR, then the environment or a probe); the caustics' picture is for one
+depth and one Water a frame; the waves' horizontal shift is left out of the caustics; the underwater pass uses the tangent
+plane at the camera (far waves seen from below are their mean level); the water's own motion is not in the motion picture
+(TAA reprojects it by what is behind); no wave-to-wave reflections between waters. Direct3D, Vulkan, Metal: unverified.
+Not measured for speed (owner: speed later).
 
 ## Next: the plan after stage 3 (item 6)
 

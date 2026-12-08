@@ -54,11 +54,13 @@ const DisplayResolution kStandard[] = {
 // stays off unless the scene sets it); depth of field and motion blur from Medium; Low draws at 67 % with sharpening,
 // Medium at 85 %; dynamic resolution only when the player turns it on. Low smooths edges over time (TAA): TAA is what
 // brings its 67 % picture back to full size (with the quick edge smoothing the render scale would do nothing).
+// The water: the FFT ocean and the caustics from High (Gerstner waves per pixel below), its screen-space reflections from
+// Medium, refraction, foam and the underwater view at every level.
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0}},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0}},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0}},
-    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0}},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 1, 0, 1, 0, 1}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1}},
 };
 
 // OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
@@ -68,6 +70,7 @@ const char* const kShadowChoices[] = {"Off", "Low", "Medium", "High", "Ultra"};
 const char* const kTextureChoices[] = {"256 MB", "512 MB", "1 GB", "2 GB"};
 const char* const kScaleChoices[] = {"100 %", "85 %", "67 %", "50 %"};
 const char* const kDynamicChoices[] = {"Off", "30 fps", "60 fps", "120 fps"};
+const char* const kWaveChoices[] = {"Wave sums", "Ocean spectrum"};
 const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"aa", 4, "Smooth edges",
      "Anti-aliasing. Quick: edge smoothing on the finished picture (FXAA-style). Multisample: MSAA, 4 samples a pixel. "
@@ -144,6 +147,26 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"dynamic_resolution", 4, "Hold the frame rate",
      "Dynamic resolution: the render scale follows the frame time, between 50 % and 100 %, to keep this frame rate. "
      "Replaces the Render scale while on. Only with Smooth edges: Over time.", kDynamicChoices, "OKAY_DYNAMIC_RESOLUTION"},
+    {"ocean_waves", 2, "Ocean wave detail",
+     "How the short waves of an ocean from a wind spectrum are drawn. Ocean spectrum: thousands of waves summed by a fast "
+     "Fourier transform (FFT) on the graphics card every frame (needs compute shaders). Wave sums: its eight strongest "
+     "short waves added per pixel (Gerstner waves). The big swell and floating things are the same either way.",
+     kWaveChoices, "OKAY_OCEAN_FFT"},
+    {"water_refraction", 2, "Water bends what is under it",
+     "Refraction: the picture under the water is bent by its waves (Snell's law). Off: seen straight through. The light "
+     "fading with depth (Beer-Lambert absorption) stays either way.", nullptr, "OKAY_WATER_REFRACTION"},
+    {"water_reflections", 2, "Reflections on water",
+     "Screen-space reflections on the water: it mirrors what is on the screen, then the sky or a reflection probe. Off: the "
+     "sky or the probe only.", nullptr, "OKAY_WATER_SSR"},
+    {"water_foam", 2, "Foam on waves and shores",
+     "White foam where waves bunch up and break (where the surface's Jacobian drops) and where the water is shallow at "
+     "the shore.", nullptr, "OKAY_WATER_FOAM"},
+    {"caustics", 2, "Light patterns under water",
+     "Caustics: the moving net of bright sunlight on the bottom under waves, worked out from the waves' normals.",
+     nullptr, "OKAY_CAUSTICS"},
+    {"underwater", 2, "Underwater view",
+     "Under the surface: the light fades with distance through the water and takes its colour, with a clean line where "
+     "the camera crosses the surface. Used where the water turns its underwater look on.", nullptr, "OKAY_UNDERWATER"},
 };
 
 int  g_switch[kRendererSwitches] = {};
@@ -165,7 +188,7 @@ int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1)
 
 // The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High,
 // each camera effect as the scene sets it, full render scale, no dynamic resolution.
-const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0};
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1};
 
 // Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
 struct ShadowLevel { int resolution; float distance; int cascades; float softness; };

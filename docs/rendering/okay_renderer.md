@@ -1734,6 +1734,12 @@ turns off the camera effects that replace an old pass (`OKAY_PHYSICAL_BLOOM=0`, 
 scene (bloom and depth of field) was DIFFERENT on Linux OpenGL (bad 7.55 %) as on Direct3D 11 WARP (8.37 %); with bloom
 alone off 6.40 %, with bokeh alone off 2.52 %, with both off "close" (0.86 %). Their own pictures are measured by
 `okay_renderer_gl` ("Camera effects").
+Round 5 (shadows and water, 2026-12-08, Linux OpenGL): soft shadows by distance made `many_objects` DIFFERENT (bad 3.68 %,
+"close" with them off), so the check also sets `OKAY_SOFT_SHADOWS=0`. The new water made `water` DIFFERENT (mean 13.19, bad
+26.4 %; still DIFFERENT with all six water switches off, mean 18.96, because the surface now always draws with lit
+`WATER`): a change on purpose (refraction, depth colour, shore foam), so **its stored picture was replaced** with the new
+one; a second run was "close" to it (mean 0.02). Its baseline is OkayRenderer's own picture since stage 4, not the old
+renderer's.
 
 `OKAY_RENDERER=gl okay-render-bench --renderer okayrenderer --samples 4 --size 320x180 --warmup 5 --frames 60` under Xvfb
 (Mesa llvmpipe, a CPU rasterizer, on a machine shared with other builds: times move by 2x between runs), compared with

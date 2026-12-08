@@ -776,6 +776,29 @@ int main() {
                     CHECK(SceneRenderer::DecalBudget() == 0 && !SceneRenderer::RayTracedGI() && SceneRenderer::RayTracedHistory() == 0.0f);
                     CHECK(SceneRenderer::RayTracedOcclusion() == 0.0f && !SceneRenderer::RayTracedReflections());
                     CHECK(!sc->Screen().sky.atmosphere && !sc->Screen().sky.cloudShadows && sc->Screen().sky.clouds);
+                    // The camera effects and the render scale follow the same way; automatic exposure needs compute.
+                    CHECK(DisplaySettings::RendererSupported(RS::AutoExposure) == compute);
+                    {
+                        const CameraEffectSwitches& cam = sc->Screen().camera;
+                        const UpscaleSettings& up = sc->Screen().upscale;
+                        CHECK(cam.physicalBloom && cam.lut && cam.bokeh && cam.motionBlur && cam.filmGrain && cam.autoExposure == compute);
+                        CHECK(up.renderScale == 1.0f && up.sharpen == UpscaleSettings().sharpen && !up.dynamic);
+                        for (RS c : {RS::AutoExposure, RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening})
+                            CHECK(DisplaySettings::SetRendererSwitch(c, 0));
+                        CHECK(DisplaySettings::SetRendererSwitch(RS::RenderScale, 3) && DisplaySettings::SetRendererSwitch(RS::DynamicResolution, 2));
+                        frame();
+                        CHECK(!cam.autoExposure && !cam.physicalBloom && !cam.lut && !cam.bokeh && !cam.motionBlur && !cam.filmGrain);
+                        CHECK(up.renderScale == 0.5f && up.sharpen == 0.0f && up.dynamic && std::fabs(up.targetMs - 1000.0f / 60.0f) < 0.01f);
+                        for (RS c : {RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening})
+                            CHECK(DisplaySettings::SetRendererSwitch(c, 1));
+                        std::string noCompute;   // refused with the reason where the device has no compute
+                        CHECK(DisplaySettings::SetRendererSwitch(RS::AutoExposure, 1, &noCompute) == compute);
+                        CHECK(compute || noCompute.find("compute") != std::string::npos);
+                        CHECK(DisplaySettings::SetRendererSwitch(RS::RenderScale, 1) && DisplaySettings::SetRendererSwitch(RS::DynamicResolution, 0));
+                        frame();
+                        CHECK(cam.physicalBloom && cam.lut && cam.bokeh && cam.motionBlur && cam.filmGrain && cam.autoExposure == compute);
+                        CHECK(up.renderScale == 0.85f && up.sharpen == UpscaleSettings().sharpen && !up.dynamic);
+                    }
                     if (compute) {   // the light clusters off and on again: lit is built again between two frames
                         CHECK(DisplaySettings::SetRendererSwitch(RS::ManyLights, 0));
                         frame();
@@ -792,6 +815,15 @@ int main() {
                     frame();
                     CHECK(!sc->Screen().fog.on && sc->Screen().ssr.on && sc->Screen().antiAliasing == AntiAliasing::Temporal);
                     CHECK(SceneRenderer::GpuShadowCulling() && sc->Screen().ao && sc->Screen().aoHorizon);
+                    CHECK(sc->Screen().camera.bokeh && sc->Screen().camera.motionBlur && sc->Screen().upscale.renderScale == 1.0f);
+                    DisplaySettings::SetQuality(0);   // Low: 67 % with sharpening and TAA, no lens blur or motion blur
+                    frame();
+                    CHECK(sc->Screen().upscale.renderScale == 0.67f && sc->Screen().upscale.sharpen > 0.0f &&
+                          sc->Screen().antiAliasing == AntiAliasing::Temporal && !sc->Screen().camera.bokeh && !sc->Screen().camera.motionBlur);
+                    std::printf("  Low: TAA %s, drawn at %.2f (%u x %u), upscaled %s\n", sc->LastStats().taa ? "ran" : "did not run",
+                                sc->LastStats().renderScale, sc->LastStats().renderWidth, sc->LastStats().renderHeight,
+                                sc->LastStats().upscaled ? "yes" : "no");
+                    CHECK(!sc->LastStats().taa || (sc->LastStats().renderScale < 0.7f && sc->LastStats().upscaled));   // drawn smaller, brought back by TAA
                     DisplaySettings::SetRendererSupport(RS::VolumetricFog, compute, "This graphics device has no compute shaders (Noop).");
                     DisplaySettings::ResetToDefaults();
                     frame();

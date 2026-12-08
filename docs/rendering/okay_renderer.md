@@ -1386,9 +1386,13 @@ Order in the chain: AO, automatic exposure (multiplied onto the HDR frame), moti
 exposure, tone curve, grading, vignette), depth of field, the look-up table and grain, edge smoothing; TAA after. The
 CPU forms are in `Render/OkayRenderer/CameraEffects.hpp` and `Render/DofMath.hpp` (`ThinLensCoc`); the scene's settings are
 saved as one `postcam` record (key = value) when not the defaults. Samplers: at most two per pass (bloom, bokeh three);
-lit is unchanged. Lens flare: not built (not in this round's list). **DisplaySettings:** `main` has no
-`RendererSwitch` table yet (it is on `claude/okayrenderer-ui`); the six switches are `SceneRenderer::ScreenSettings::camera`
-with their environment variables, and the entries for that branch's table are written for it to take when it merges.
+lit is unchanged. Lens flare: not built (not in this round's list). **DisplaySettings:** the six switches are
+`RendererSwitch` entries (`AutoExposure`, `Bloom`, `ColourGrading`, `DepthOfField`, `MotionBlur`, `FilmGrain`; keys
+`auto_exposure` ... `film_grain`), set by the quality level (exposure, bloom, the look-up table and grain at every level,
+depth of field and motion blur from Medium; each allows what the scene asks for) and read into
+`SceneRenderer::ScreenSettings::camera` by `FollowSettings`; their environment variables still win. Automatic exposure is
+reported unsupported (greyed out) without compute. The editor's Graphics features window shows them under "Camera"; the
+game's Settings screen has no room for them (docs/engine/display_settings.md), they follow its quality level.
 
 Tests (Mesa llvmpipe, `okay_renderer_gl`): the first frame's exposure is the histogram's, then each frame follows the
 adaptation formula within 2 levels and converges, darkening at half the speed; bloom keeps the picture's light within 4 %
@@ -1433,10 +1437,12 @@ TAA was extended in place; no second upscaler.
   nothing changes within +/-8 % of the target; above it the scale drops at once to what time-proportional-to-pixels
   predicts; below it the scale rises by at most 0.1 and only when the larger size is predicted to stay under 95 % of the
   target; 8 frames' hold after every change; steps of 0.05.
-- **Settings.** `ScreenSettings::upscale` with the environment variables above (the renderer's existing pattern). The
-  player's Settings switches live on the settings branch (`claude/okayrenderer-ui`, `RendererSwitch` in
-  `DisplaySettings.hpp`), which is not on main yet: three rows go at the end of its list there (`RenderScale`,
-  `Sharpening`, `DynamicResolution`); not added here, so that branch does not conflict.
+- **Settings.** `ScreenSettings::upscale` from three `RendererSwitch` entries: `RenderScale` (100 / 85 / 67 / 50 %;
+  Low 67 %, Medium 85 %, High and Ultra 100 %), `Sharpening` (on at every level; it only runs below 100 %) and
+  `DynamicResolution` (Off / keep 30 / 60 / 120 fps; off at every level). Low smooths edges over time (TAA), which the
+  render scale needs. The environment variables above keep their exact values (`OKAY_RENDER_SCALE=0.6`, a sharpening
+  strength, a target in ms). The editor's Graphics features window shows the three under "Resolution" (greyed out unless
+  Smooth edges is "Over time"); the game's Settings screen has no room for them and follows its quality level.
 
 **Checked** (Linux, OpenGL on llvmpipe; `okay_renderer_gl`, `okay_renderer`, `okr_shaders`):
 - A rotated box and thin bars (1.3 output pixels wide, 4 apart) at 64 x 64, edge pixels against a 16-sample reference:
@@ -1452,7 +1458,7 @@ TAA was extended in place; no second upscaler.
 
 **Not done:** the dynamic scale on llvmpipe follows the device's CPU time (no GPU timer queries there); not measured on a
 GPU; a change of size starts the drawn-size histories again (GTAO, clouds, the traced history); the editor's own render
-scale still stretches without TAA; the Settings rows wait for the settings branch. Direct3D, Vulkan, Metal: unverified.
+scale still stretches without TAA. Direct3D, Vulkan, Metal: unverified.
 
 Written from: temporal supersampling and upsampling by reprojection with a jittered sample pattern and a neighbourhood
 clamp (L. Yang, D. Nehab, P. Sander, P. Sitthi-amorn, J. Lawrence, H. Hoppe, "Amortized supersampling", SIGGRAPH Asia

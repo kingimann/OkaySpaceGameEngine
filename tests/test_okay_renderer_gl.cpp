@@ -2842,6 +2842,34 @@ int main() {
         std::printf("  moving box at 50 %%: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
         CHECK(ghosts == 0);
         q->transform->localPosition = Vec3{0, 0, 0};
+        // The player's "Render scale" (DisplaySettings): 50 % is followed on the next frame (TAA on from the switches), 100 %
+        // again after it. On a renderer of its own, so the main one draws no extra frames (the traced steps below depend on
+        // its frame count for their noise); the process-wide switches the settings also set are put back after it.
+        {
+            const bool keepCull = SceneRenderer::GpuShadowCulling();
+            const bool keepGi = SceneRenderer::RayTracedGI(), keepRefl = SceneRenderer::RayTracedReflections();
+            const float keepOcc = SceneRenderer::RayTracedOcclusion(), keepHist = SceneRenderer::RayTracedHistory();
+            const int keepDecals = SceneRenderer::DecalBudget();
+            SceneRenderer scaleR(*r->GetDevice());
+            CHECK(scaleR.Init());
+            std::vector<std::uint8_t> px((std::size_t)W * W * 4, 0);
+            CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::RenderScale, 3));
+            scaleR.Render(s, vp, eye, W, W, black, nullptr, px.data());
+            const SceneRenderer::Stats stSwitch = scaleR.LastStats();
+            CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::RenderScale, 0));
+            scaleR.Render(s, vp, eye, W, W, black, nullptr, px.data());
+            const SceneRenderer::Stats stFull = scaleR.LastStats();
+            std::printf("  the Render scale switch: 50 %% drew %u x %u (upscaled %s), 100 %% drew %u x %u\n", stSwitch.renderWidth,
+                        stSwitch.renderHeight, stSwitch.upscaled ? "yes" : "no", stFull.renderWidth, stFull.renderHeight);
+            CHECK(stSwitch.taa && stSwitch.upscaled && stSwitch.renderWidth == (std::uint32_t)W / 2 && stSwitch.renderScale == 0.5f);
+            CHECK(!stFull.upscaled && stFull.renderWidth == (std::uint32_t)W);
+            DisplaySettings::ClearRendererChoices();
+            sc->FollowSettingsNow();
+            SceneRenderer::GpuShadowCulling() = keepCull;
+            SceneRenderer::RayTracedGI() = keepGi; SceneRenderer::RayTracedReflections() = keepRefl;
+            SceneRenderer::RayTracedOcclusion() = keepOcc; SceneRenderer::RayTracedHistory() = keepHist;
+            SceneRenderer::DecalBudget() = keepDecals;
+        }
         sc->Screen() = keep;
     }
 
@@ -2874,6 +2902,20 @@ int main() {
         const SceneRenderer::ScreenSettings fromEnv3;
         CHECK(fromEnv3.antiAliasing == AntiAliasing::EdgeSmoothing && fromEnv3.ssr.on);
         PutEnv("OKAY_ANTIALIAS", nullptr); PutEnv("OKAY_SSR", nullptr);
+        // The camera effects' and the render scale's variables: exact values win over the switches' choices.
+        PutEnv("OKAY_RENDER_SCALE", "0.6"); PutEnv("OKAY_SHARPEN", "0.5"); PutEnv("OKAY_DYNAMIC_RESOLUTION", "12");
+        PutEnv("OKAY_MOTION_BLUR", "0"); PutEnv("OKAY_BOKEH", "off");
+        const SceneRenderer::ScreenSettings fromEnv4;
+        CHECK(std::fabs(fromEnv4.upscale.renderScale - 0.6f) < 1e-6f && std::fabs(fromEnv4.upscale.sharpen - 0.5f) < 1e-6f);
+        CHECK(fromEnv4.upscale.dynamic && std::fabs(fromEnv4.upscale.targetMs - 12.0f) < 1e-6f);
+        CHECK(!fromEnv4.camera.motionBlur && !fromEnv4.camera.bokeh && fromEnv4.camera.physicalBloom && fromEnv4.camera.filmGrain);
+        PutEnv("OKAY_DYNAMIC_RESOLUTION", "0"); PutEnv("OKAY_SHARPEN", "0");
+        const SceneRenderer::ScreenSettings fromEnv5;
+        CHECK(!fromEnv5.upscale.dynamic && fromEnv5.upscale.sharpen == 0.0f);
+        PutEnv("OKAY_RENDER_SCALE", nullptr); PutEnv("OKAY_SHARPEN", nullptr); PutEnv("OKAY_DYNAMIC_RESOLUTION", nullptr);
+        PutEnv("OKAY_MOTION_BLUR", nullptr); PutEnv("OKAY_BOKEH", nullptr);
+        const SceneRenderer::ScreenSettings plainAgain;
+        CHECK(plainAgain.upscale.renderScale == 1.0f && !plainAgain.upscale.dynamic && plainAgain.camera.motionBlur);
     }
 
     TEST_STEP("screen-space reflections: a mirror floor reflects a red cube in place of the sky; a rough floor keeps the sky");
@@ -5934,6 +5976,30 @@ int main() {
             // Each edge ramps over the smear (motion x shutter) on both sides of it; 10 % .. 90 % of the ramp is 0.8 of it.
             CHECK(std::fabs(wm - 2.0f * 0.8f * movePx * 0.5f) <= 3.0f);
             if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_cam_motion_blur.png", rhitest::FlipRows(moving.data(), CW, CH), CW, CH);
+            // The player's "Motion blur" switch (DisplaySettings) off: the renderer follows it and the scene's blur is not
+            // drawn; on again, it is. (The rest of this test's screen settings kept: only the camera switches are taken.)
+            const SceneRenderer::ScreenSettings keep = cs->Screen();
+            auto follow = [&]() {
+                cs->FollowSettingsNow();
+                const CameraEffectSwitches cam = cs->Screen().camera;
+                cs->Screen() = keep;
+                cs->Screen().camera = cam;
+            };
+            CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::MotionBlur, 0));
+            follow();
+            std::vector<std::uint8_t> switchedOff, switchedOn;
+            run(true, 0.3f, switchedOff);
+            const bool ranOff = cs->LastStats().motionBlur;
+            CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::MotionBlur, 1));
+            follow();
+            run(true, 0.3f, switchedOn);
+            const bool ranOn = cs->LastStats().motionBlur;
+            std::printf("  the Motion blur switch: off %d edge pixels (ran %d), on %d (ran %d)\n", edgeWidth(switchedOff), (int)ranOff,
+                        edgeWidth(switchedOn), (int)ranOn);
+            CHECK(!ranOff && edgeWidth(switchedOff) <= 4 && ranOn && std::abs(edgeWidth(switchedOn) - wm) <= 2);
+            DisplaySettings::ClearRendererChoices();
+            cs->FollowSettingsNow();
+            cs->Screen() = keep;
         }
 
         TEST_STEP("colour grading through a 3D look-up table (a strip picture and a .cube file); film grain of mean 0");

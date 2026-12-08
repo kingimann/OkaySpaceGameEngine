@@ -409,24 +409,34 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     s.sky.atmosphere = DisplaySettings::EffectiveRendererSwitch(RS::Atmosphere) != 0;
     s.sky.clouds = DisplaySettings::EffectiveRendererSwitch(RS::Clouds) != 0;
     s.sky.cloudShadows = DisplaySettings::EffectiveRendererSwitch(RS::CloudShadows) != 0;
-    // The camera effects: each on; its variable set to 0 / off turns it off (comparisons, tests).
-    auto off = [](const char* name, bool& on) { if (const char* v = std::getenv(name)) on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O'); };
-    off("OKAY_AUTO_EXPOSURE", s.camera.autoExposure);
-    off("OKAY_PHYSICAL_BLOOM", s.camera.physicalBloom);
-    off("OKAY_LUT", s.camera.lut);
-    off("OKAY_BOKEH", s.camera.bokeh);
-    off("OKAY_MOTION_BLUR", s.camera.motionBlur);
-    off("OKAY_FILM_GRAIN", s.camera.filmGrain);
-    if (const char* v = std::getenv("OKAY_RENDER_SCALE")) {   // 0.5 or 50 (per cent)
-        const float f = (float)std::atof(v);
-        if (f > 0.0f) s.upscale.renderScale = std::min(std::max(f > 1.0f ? f / 100.0f : f, 0.5f), 1.0f);
-    }
-    if (const char* v = std::getenv("OKAY_SHARPEN")) s.upscale.sharpen = std::min(std::max((float)std::atof(v), 0.0f), 1.0f);
-    if (const char* v = std::getenv("OKAY_DYNAMIC_RESOLUTION")) {   // the target frame time in ms; 0 / off: none
-        const float ms = (float)std::atof(v);
-        s.upscale.dynamic = ms > 0.0f;
-        if (ms > 0.0f) s.upscale.targetMs = ms;
-    }
+    // The camera effects: each allows what the scene's post settings ask for (its variable, 0 / off, turns it off).
+    CameraEffectSwitches& cam = s.camera;
+    cam.autoExposure = DisplaySettings::EffectiveRendererSwitch(RS::AutoExposure) != 0;
+    cam.physicalBloom = DisplaySettings::EffectiveRendererSwitch(RS::Bloom) != 0;
+    cam.lut = DisplaySettings::EffectiveRendererSwitch(RS::ColourGrading) != 0;
+    cam.bokeh = DisplaySettings::EffectiveRendererSwitch(RS::DepthOfField) != 0;
+    cam.motionBlur = DisplaySettings::EffectiveRendererSwitch(RS::MotionBlur) != 0;
+    cam.filmGrain = DisplaySettings::EffectiveRendererSwitch(RS::FilmGrain) != 0;
+    // The render scale, its sharpening and dynamic resolution from the switches; their variables give exact values
+    // (OKAY_RENDER_SCALE=0.6, OKAY_SHARPEN=0.5, OKAY_DYNAMIC_RESOLUTION=12) for tests and comparisons.
+    UpscaleSettings& up = s.upscale;
+    up.renderScale = DisplaySettings::RenderScaleOf(DisplaySettings::EffectiveRendererSwitch(RS::RenderScale));
+    up.sharpen = DisplaySettings::EffectiveRendererSwitch(RS::Sharpening) != 0 ? UpscaleSettings().sharpen : 0.0f;
+    const int dyn = DisplaySettings::EffectiveRendererSwitch(RS::DynamicResolution);
+    up.dynamic = dyn != 0;
+    up.targetMs = dyn != 0 ? DisplaySettings::DynamicResolutionTargetMs(dyn) : UpscaleSettings().targetMs;
+    auto number = [](const char* name, float& out) {
+        const char* v = std::getenv(name);
+        if (!v || !*v) return false;
+        char* end = nullptr;
+        out = std::strtof(v, &end);
+        return end != v;
+    };
+    float f = 0.0f;
+    if (number("OKAY_RENDER_SCALE", f) && f > 0.0f)   // 0.5 or 50 (per cent)
+        up.renderScale = std::min(std::max(f > 1.0f ? f / 100.0f : f, 0.5f), 1.0f);
+    if (number("OKAY_SHARPEN", f)) up.sharpen = std::min(std::max(f, 0.0f), 1.0f);
+    if (number("OKAY_DYNAMIC_RESOLUTION", f) && f > 0.0f) up.targetMs = f;   // the target frame time in ms
 }
 } // namespace
 
@@ -1418,6 +1428,8 @@ void SceneRenderer::FollowSettings(bool force) {
         // Ray tracing and its parts: compute shaders (and the ray-tracing programs, reported when they fail to build).
         for (RS r : {RS::RayTracing, RS::RayTracedOcclusion, RS::RayTracedGi, RS::RayTracedReflections, RS::RayTracedDenoise})
             DisplaySettings::SetRendererSupport(r, cc.compute, noCompute);
+        // Automatic exposure measures the picture in compute passes (without them the scene's fixed exposure is used).
+        DisplaySettings::SetRendererSupport(RS::AutoExposure, cc.compute, noCompute + " The scene's fixed exposure is used.");
     }
     const int gen = DisplaySettings::Generation();
     if (!force && gen == m_settingsGen) return;

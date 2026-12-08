@@ -25,6 +25,17 @@ enum class RendererSwitch : int {
     RayTracedDenoise,     ///< the temporal denoiser of the traced shadows, occlusion and reflections (RayTracedHistory)
     Decals,               ///< projected decals (SceneRenderer::DecalBudget; with the light clusters up to 256)
     CloudShadows,         ///< the volumetric clouds' shadows on the ground and in the fog, with Clouds
+    // The camera effects (SceneRenderer::ScreenSettings::camera): each allows what the scene's post settings ask for.
+    AutoExposure,         ///< brightness measured from the picture, with eye adaptation (compute; OKAY_AUTO_EXPOSURE)
+    Bloom,                ///< physically based bloom (halvings and tents); 0: the older glow (OKAY_PHYSICAL_BLOOM)
+    ColourGrading,        ///< colour grading through the scene's 3D look-up table (OKAY_LUT)
+    DepthOfField,         ///< depth of field from the lens with round bokeh; 0: the older blur by focus range (OKAY_BOKEH)
+    MotionBlur,           ///< blur of moving objects from the motion picture (OKAY_MOTION_BLUR)
+    FilmGrain,            ///< film grain where the scene sets it (OKAY_FILM_GRAIN)
+    // The render scale (SceneRenderer::ScreenSettings::upscale), with temporal anti-aliasing only.
+    RenderScale,          ///< 0 100 %, 1 85 %, 2 67 %, 3 50 % of the width and height drawn (OKAY_RENDER_SCALE)
+    Sharpening,           ///< the adaptive sharpening after the upscale, below full scale (OKAY_SHARPEN)
+    DynamicResolution,    ///< 0 off, 1 keep 30, 2 keep 60, 3 keep 120 frames a second (OKAY_DYNAMIC_RESOLUTION)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;
@@ -254,6 +265,10 @@ struct DisplaySettings {
     static void ApplyShadowQuality(int level);
     /// Texture streaming budget in bytes for TextureMemory level `level`.
     static float TextureBudgetBytes(int level);
+    /// The share of the width and height drawn for RenderScale value `value` (1, 0.85, 0.67, 0.5).
+    static float RenderScaleOf(int value);
+    /// The frame time in milliseconds DynamicResolution value `value` aims for (0 when off: 33.3, 16.7, 8.3).
+    static float DynamicResolutionTargetMs(int value);
 
     // ---- Persistence ----
     static int  Generation();       ///< bumps on every Set*, not on Load

@@ -43,6 +43,7 @@ add_executable(okay-editor main.cpp FpHandsWindow.cpp
     SceneUIEdit.cpp                                                    # the UI overlay and UI widget editing in the Scene view
     ActionsEditor.cpp                                                  # the Actions editors, component headers, ease / particle / IK / script-field widgets
     PanelLayout.cpp                                                    # panel tabs, layouts, the panel switcher; the Audio Mixer, Crash Log and History panels
+    ProjectPanel.cpp                                                   # the Project panel: its state, asset import, folder tree, colour labels, thumbnails, DrawProject
     EditorSelfTest.cpp                                                 # the headless --selftest (RunSelfTest): the editor's model logic with no window
     DialogueWindow.cpp                                                 # the Dialogue window (dialogue graphs + quests)
     BehaviorTreeWindow.cpp                                             # the Behavior Tree window (NPC AI trees)

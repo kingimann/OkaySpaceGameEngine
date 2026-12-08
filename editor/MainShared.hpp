@@ -9,6 +9,8 @@
 #include "okay/Math/Vec2.hpp"        // g_lastUICanvas
 #include "PainterBridge.hpp"         // okay::pb::Renderer
 #include "ScriptIde.hpp"             // scriptide::QuickFix (ScriptLint)
+#include "CrashContext.hpp"           // okaycrash::ctx::Breadcrumb (OKAY_BREADCRUMB)
+#include "EditorLayoutMath.hpp"       // okay::edlayout::ViewPrefs (g_view)
 #include <unordered_map>
 #include <unordered_set>
 #include <filesystem>
@@ -20,6 +22,7 @@ namespace okay { class GameObject; namespace editor { class EditorState; } }
 namespace okay { class Scene; }
 namespace okay { struct ItemTip; class TtfFont; }
 namespace okay { class Component; struct Color; }
+namespace okay { class Image; }
 
 // The Script Editor's live (unsaved) text for a script, or null (main.cpp).
 const char* PeekCodeBuffer(void* key);
@@ -108,6 +111,9 @@ bool WriteFile(const std::string& path, const std::string& text);
 std::string ReadFile(const std::string& path);
 void RevealInFiles(const std::string& path);
 void OpenExternal(const std::string& path);   // in a text editor of the system (never "open" for a script)
+const char* StarterScript(const std::string& lang);
+std::string ClassIdent(const std::string& stem);
+std::string RenameScriptClass(const std::string& src, const std::string& newName);
 } // namespace extide
 // The open project's settings (main.cpp; the struct is in ProjectState.hpp).
 struct ProjectSettings;
@@ -218,6 +224,31 @@ std::string EditorFile(const char* name);
 void DrawLayoutPopups();
 // File picker for any importable model (multi-select hands every chosen path to the callback) (main.cpp).
 void OpenModelFileDialog(const char* title, bool multi, okay::filedialog::Callback cb);
+// Crash breadcrumbs: OKAY_BREADCRUMB("step") records which step the editor is on (main.cpp explains it).
+inline void OkayTrace(const char* s) { okaycrash::ctx::Breadcrumb(s); }
+#define OKAY_BREADCRUMB(s) OkayTrace(s)
+// What the Project panel (ProjectPanel.cpp) uses from main.cpp: the import kind of a file, the thumbnail renders,
+// the Script Editor, scene loading and merging, prefab mode, Build Settings, the playable avatar and model reports.
+const char* ImportKindLabel(const std::string& extLower);
+okay::Image RenderPrefabImage(const std::string& path);
+okay::Image RenderSceneImage(const std::string& path);
+okay::Image RenderMaterialImage(const std::string& path);
+okay::Image RenderMeshFileImage(const std::string& path);
+okay::Image RenderModelImage(const std::string& path);
+void OpenScriptFileInEditor(const std::string& path);
+void RequestLoad(okay::editor::EditorState& ed, const std::string& path);
+void MergeSceneIntoCurrent(okay::editor::EditorState& ed, const std::string& path);
+void OpenPrefabMode(okay::editor::EditorState& ed, const std::string& path);
+struct BuildSettings;
+extern BuildSettings g_build;
+bool SaveBuildLive(okay::editor::EditorState& ed);
+extern okay::edlayout::ViewPrefs g_view;
+okay::GameObject* SelectedPlayableAvatar(okay::editor::EditorState& ed);
+void LogModelReport(okay::editor::EditorState& ed, okay::GameObject* root);
+std::string ModelImportFailLine(const std::string& what, const std::string& path);
+void DrawMaterialBall(ImDrawList* dl, const ImVec2& mn, const ImVec2& mx, const ImVec4& col);
+void PushHeadingFont();
+void PopHeadingFont();
 #if defined(OKAY_XBOX_UWP_EXPORT)
 // The last Xbox export's result (main.cpp), set by Build Game's Xbox export.
 extern bool g_xboxExportOk;

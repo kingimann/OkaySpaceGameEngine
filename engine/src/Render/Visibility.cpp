@@ -52,7 +52,11 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = Mix(h, (std::uint64_t)mr.texFilter);
     h = MixF(h, mr.color.r); h = MixF(h, mr.color.g); h = MixF(h, mr.color.b); h = MixF(h, mr.color.a);
     h = MixF(h, mr.emissive.r); h = MixF(h, mr.emissive.g); h = MixF(h, mr.emissive.b);
-    h = MixF(h, mr.metallic); h = MixF(h, mr.specular); h = MixF(h, mr.shininess); h = MixF(h, mr.roughness);
+    h = MixF(h, mr.metallic); h = MixF(h, mr.specular); h = MixF(h, mr.shininess);
+    // Roughness only when set (>= 0; -1 is "from shininess", every older material): unset, the key stays the one it was
+    // before roughness existed. The key is also the draw order's material id (DrawOrder sorts by it), so mixing the
+    // unset -1 in reordered every scene's materials and cost cubes400 one more constant set (gpu_frame_bench 1990 > 1989).
+    if (mr.roughness >= 0.0f) h = MixF(h, mr.roughness);
     h = MixF(h, mr.reflectivity); h = MixF(h, mr.tiling.x); h = MixF(h, mr.tiling.y);
     h = MixF(h, mr.texOffset.x); h = MixF(h, mr.texOffset.y);
     h = Mix(h, std::hash<std::string>{}(mr.texture));

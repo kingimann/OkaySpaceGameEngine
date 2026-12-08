@@ -46,7 +46,7 @@ without a folder in the test columns are under `okayscript/native/tests/`. Sourc
 that point to another row. Counting is by the first status word in each row.
 
 
-- **Safety holes (Unsound), being fixed first** (branch `claude/okayscript-safety-holes`): a `string_view` or slice
+- **Safety holes (Unsound), fixed 2026-12-08** (branch `claude/okayscript-safety-holes`): a `string_view` or slice
   argument taken from a class field can be used after the field is freed (M-14); a Mutex `Guard` can outlive its
   Mutex (Q-10, Q-11); the race check misses calls through interfaces and destructors (Q-6); the compiler crashes on
   any interface type passed to another thread (Q-3).
@@ -72,7 +72,7 @@ and wrong-code fixes, which come before everything (rule 2b).
 
 | Step | Work | Rows | State |
 |---|---|---|---|
-| 1 | Close the safety holes and the compiler crash | M-14, Q-3, Q-6, Q-10, Q-11, M-40, Q-8 | in progress: `claude/okayscript-safety-holes` |
+| 1 | Close the safety holes and the compiler crash | M-14, Q-3, Q-6, Q-10, Q-11, M-40, Q-8 | done (branch `claude/okayscript-safety-holes`) |
 | 2 | Stop silent wrong answers: native float-literal `%`/`&` and `1.2.3`; the compiler hang on polymorphic recursion (an instantiation limit); VM unknown names as 0, unknown escapes, ignored `ref` | S-32, S-8, T-50, C-17, U-5, S-12, S-80 | S-32, S-8 in progress: `claude/okayscript-lang-gaps`; rest not started |
 | 3 | A cross-side test harness: one folder of programs that `run` and `script` must run with identical output, plus a list of expected refusals; grows with every later step | U-18 | not started |
 | 4 | All number, escape and character reading in the shared lexer | U-2, U-3, S-2, S-6, S-11 | not started |
@@ -368,8 +368,8 @@ Audited 2026-12-08 on main 2877ea1ca. 289 existing tests in these areas pass on 
 | M-10 | Two parts of one value at once | Complete | yes (List items at run time) | n/a | audit probe | run-time panic "the same List item is given twice" | - | no slice-splitting API | `Check.cpp:8341`; design note 98 | M-9 |
 | M-11 | `ref` locals and results | Complete | yes | n/a | `run/ref_locals`, `ref_local_scope_loop`, `ref_place_in_place` | `bad/ref_local_*`, `ref_after_change`, `ref_result_local`, `ref_result_read_param` | - | - | `Check.cpp:6875` | M-8 |
 | M-12 | Class reference counting | Complete | non-atomic | `shared_ptr` | `run/class_basic`, `class_collections`, `class_deep_chain`, `class_borrow` | `bad/class_own_this`, `class_lend_reach` | sim + SI | threads need `shareable` | `Lower.cpp`; design note 38 | M-1 |
-| M-13 | Class busy check | Incomplete | ref, read and foreach borrows | n/a | - | `panic/class_busy_call`, `class_busy_foreach`, `class_busy_match` | - | does not cover view/slice arguments (M-14) | `Lower.cpp:2737-2762` | M-12 |
-| M-14 | View/slice argument from a class field, field freed through an alias | **Unsound (UH-1)** | compiles, reads freed memory | n/a | - | only the local form is refused (OS2156) | - | fix in progress | `Lower.cpp:2754`; `Check.cpp:10438` | M-13, M-16 |
+| M-13 | Class busy check | Complete | ref, read, foreach and view/slice arguments | n/a | `run/class_view_args` | `panic/class_busy_call`, `class_busy_foreach`, `class_busy_match`, `class_busy_view_arg` | - | skipped for shareable classes | `Lower.cpp:2737-2762` | M-12 |
+| M-14 | View/slice argument from a class field, field freed through an alias | Complete (fixed 2026-12-08): the class object is busy for reading during the call, so replacing or growing the field through another reference panics | yes | n/a | `run/class_view_args` | `panic/class_busy_view_arg`, `class_busy_slice_arg`, `class_busy_slice_grow` | linux-x64; new tests on sim + SI | run-time check, not compile time | `Lower.cpp` (`ViewPlaces`, `LendViews`) | M-13, M-16 |
 | M-15 | `weak` fields | Complete (native) | yes | missing | `run/class_weak`, `class_shared_weak` | `bad/class_weak_*` | sim + SI | - | `Check.cpp:7540` | M-12 |
 | M-16 | `string_view` view rule (OS2155-2158) | Complete for locals, results, module variables | yes | n/a | `run/view_rule_ok`, `string_eq_view` | `bad/view_*` (25) | - | hole in M-14 | `Check.cpp:5945, 10438-10566` | M-11 |
 | M-17 | Slice lifetime and invalidation | Complete for locals | yes | n/a | `run/slice_views` | `bad/slice_after_list_change`, `slice_in_class`, `slice_return_local` | - | M-14; OS2156 wording says "string" for slices | `Check.cpp:10438-10486` | M-16 |
@@ -394,19 +394,19 @@ Audited 2026-12-08 on main 2877ea1ca. 289 existing tests in these areas pass on 
 | M-36 | `LiveBlocks()` / `LiveObjects()` | Complete | yes | n/a | `run/own_moves` | - | - | - | `okay/mem.okay:221, 271` | M-30 |
 | M-37 | No class/cleanup module variables in threaded programs | Complete | yes | globals | `run/class_module_var` | `bad/global_needs_cleanup`, `global_class_threads`, `global_class_not_optional` | - | - | `Check.cpp:3053` | Q-14 |
 | M-38 | Top-level variables hidden from functions (OS2112) | Inconsistent | yes | visible | - | audit probe | - | documented difference | - | - |
-| M-39 | Memory model for plain data | Incomplete | checker + C11 atomics | n/a | - | - | - | broken by UH-3..UH-5; no written model | `Check.cpp:7498-7604` | Q-* |
-| M-40 | Compiler sanitizer/fuzz evidence | Incomplete | ASan/UBSan build and fuzzer exist | - | - | `tests/fuzz/regress.sh` | - | regress.sh is stale (0 passed, 26 failed: writes `void main()`); fuzzing not in CI | `tests/fuzz/regress.sh:20` | - |
+| M-39 | Memory model for plain data | Incomplete | checker + C11 atomics | n/a | - | - | - | the UH-3..UH-5 holes are closed; no written model | `Check.cpp:7498-7604` | Q-* |
+| M-40 | Compiler sanitizer/fuzz evidence | Incomplete | ASan/UBSan build and fuzzer exist | - | - | `tests/fuzz/regress.sh` (26 of 26 pass again) | - | fuzzing and sanitizer builds not in CI | `tests/fuzz/regress.sh` | - |
 | Q-1 | `spawn`, `Join` | Complete (native) | yes | no threads | `run/thread_own_values`, `thread_thread_results`, `thread_many_threads`, `thread_spawn_lambda`, `toplevel_threads` | `bad/thread_spawn_*` | real Win/ARM64 | no spawn of methods or stored function values | `Check.cpp:7736-7772`; `okay/thread.okay:64-130` | M-1 |
 | Q-2 | Dropped handle joins | Complete | yes | n/a | `run/thread_join_on_end` | - | real Win/ARM64 | `Detach` is unsafe | `okay/thread.okay:515` | Q-1 |
-| Q-3 | Transferable check | Complete except interfaces | yes | n/a | `run/thread_own_values` | `bad/thread_*`, `class_spawn_plain`, `class_channel_plain` | - | **interface types crash the compiler (CRASH-1)** | `Check.cpp:7520-7604` | Q-1 |
-| Q-4 | Shareable check | Complete except interfaces | yes | n/a | `run/thread_shared_list`, `m_shared_state` | `bad/class_shared_plain` | - | CRASH-1 | `Check.cpp:7524, 7633` | Q-3 |
+| Q-3 | Transferable check | Complete | yes, interfaces too: an interface value may cross only if every implementing type may (OS2082) | n/a | `run/thread_own_values`, `thread_iface_values` | `bad/thread_*`, `class_spawn_plain`, `class_channel_plain`, `thread_iface_spawn`, `thread_iface_struct_class`, `thread_iface_channel`, `thread_iface_gather`, `thread_iface_late` | - | - | `Check.cpp:7520-7604` | Q-1 |
+| Q-4 | Shareable check | Complete | yes, interfaces too (OS2083) | n/a | `run/thread_shared_list`, `m_shared_state` | `bad/class_shared_plain`, `thread_iface_shared` | - | `Shared<List<I>>` refused by the view rule even when safe | `Check.cpp:7524, 7633` | Q-3 |
 | Q-5 | No borrow to a thread (OS2081) | Complete | yes | n/a | `run/mutex_param_lent` | `bad/thread_spawn_mutex_param` | - | - | `Check.cpp:7736` | Q-1 |
-| Q-6 | Race walk on module variables (OS2084) | **Unsound (UH-4, UH-5)** | direct calls and named function values | n/a | `run/thread_race_allowed` | `bad/async_global_race`, `thread_race_*` | - | misses interface calls and destructors; fix in progress | `Check.cpp:7979-8030` | Q-1 |
+| Q-6 | Race walk on module variables (OS2084) | Complete (fixed 2026-12-08) | direct calls, function values, interface calls (every implementer), destructors of thread variables and temporaries | n/a | `run/thread_race_allowed` | `bad/async_global_race`, `thread_race_*`, `thread_race_iface`, `thread_race_destructor`, `thread_race_destructor_list` | - | `unsafe` trusted | `Check.cpp:7979-8030` | Q-1 |
 | Q-7 | `threadlocal` | Complete (executables) | yes | missing | `run/thread_threadlocal_basic` | `bad/thread_threadlocal_const`, `thread_threadlocal_string`, `big_threadlocal` | real Win/ARM64 | no values needing cleanup | `Check.cpp:3043` | Q-1 |
-| Q-8 | `Atomic<T>`, orders, `Fence` | Complete | yes | missing | `run/thread_atomic_*`, `thread_flag_handoff` | OS2086 | real Win/ARM64 | invalid order is a run-time panic; read-modify-write always SeqCst | `okay/sync.okay:23-113` | Q-1 |
+| Q-8 | `Atomic<T>`, orders, `Fence` | Complete | yes; a constant wrong order is a compile error (OS2086) | missing | `run/thread_atomic_*`, `thread_flag_handoff` | `bad/atomic_order_const`, `atomic_order_store_const` | real Win/ARM64 | read-modify-write always SeqCst | `okay/sync.okay:23-113` | Q-1 |
 | Q-9 | `Mutex<T>`, `Guard` | Complete in the normal case | yes | missing | `run/thread_mutex_*`, `mutex_param_lent` | `bad/mutex_copy_*`, OS2088 | real Win/ARM64 | no try/timed/read-write/recursive locks | `okay/sync.okay:158-200`; `Check.cpp:876` | Q-3 |
-| Q-10 | Guard from a temporary Mutex | **Unsound (UH-2, documented)** | compiles | n/a | - | - | - | fix in progress | design note 30.6 | Q-9 |
-| Q-11 | Guard kept while its Mutex is replaced | **Unsound (UH-3, documented): data race** | compiles | n/a | - | - | - | fix in progress | design note 30.6 | Q-9 |
+| Q-10 | Guard from a temporary Mutex | Complete (fixed 2026-12-08): refused, OS2088 | yes | n/a | `run/guard_scoped_replace` | `bad/guard_temp_mutex`, `guard_class_mutex` | - | - | `Check.cpp` | Q-9 |
+| Q-11 | Guard kept while its Mutex is replaced | Complete (fixed 2026-12-08): replacing, moving or lending the Mutex while a Guard lives is refused, OS2088 | yes | n/a | `run/guard_scoped_replace` | `bad/guard_mutex_replaced`, `guard_mutex_lent`, `guard_module_mutex_replaced` | - | stricter than needed: tied to whole variables | `Check.cpp` | Q-9 |
 | Q-12 | `shareable class` | Complete | yes | missing | `run/class_threads`, `class_shared_weak` | `bad/class_shareable_*`, `class_threads_race` | sim + SI only | - | `Check.cpp:3329, 5044` | M-12 |
 | Q-13 | `Channel<T>` | Complete | yes | missing | `run/thread_channel_pipeline`, `thread_channel_stages`, `thread_async_echo` | `bad/class_channel_plain` | real Win/ARM64 | no try/select/timeouts/unbounded | `okay/sync.okay:206-270` | Q-3 |
 | Q-14 | `Shared<T>` | Complete | yes | missing | `run/thread_shared_list`, `m_shared_state` | OS2006 | real Win/ARM64 | - | `okay/sync.okay:293-305` | Q-12 |

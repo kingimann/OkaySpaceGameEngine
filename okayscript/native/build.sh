@@ -139,6 +139,10 @@ if [[ "${1:-}" == "--test" ]]; then
       "$BP/arm64_run" "$BP/check_pe" "$BP/check_pdb" || status=1
   done
   bash tests/run_interop.sh "$BP/okayscript" || status=1  # C interop: objects linked into C++ programs (section 21)
+  # The same with the C++ sides built by clang, when it is installed: it takes the operands of `+` and a call's arguments
+  # in another order than g++ on x86-64, so a test that draws two random numbers in one expression fails here instead of
+  # only on the ARM64 job (run_interop.sh, CXX=clang++).
+  if command -v clang++ > /dev/null; then CXX=clang++ bash tests/run_interop.sh "$BP/okayscript" || status=1; fi
   # The same objects in a shared library the program loads (section 42: position-independent objects).
   OKAY_INTEROP_TARGET=linux-x64-shared bash tests/run_interop.sh "$BP/okayscript" || status=1
   # windows-x64 objects (section 33): their code run here through the kernel32 stand-ins, the C++ side calling with

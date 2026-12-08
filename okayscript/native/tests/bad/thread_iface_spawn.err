@@ -1,0 +1,1 @@
+bad/thread_iface_spawn.okay:19:21: error OS2082: an I cannot go to another thread (`x` of W): I is implemented by D (D is a class whose reference count is not atomic: write `shareable class D` to use its objects from several threads)

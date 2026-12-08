@@ -110,8 +110,9 @@ std::vector<Backend> CandidateOrder(Backend requested, Os os) {
 std::string CheckCaps(const Caps& caps) {
     if (caps.backend == Backend::Noop) return {};   // draws nothing: nothing to check
     if (caps.maxTextureSize < 2048) return "textures up to " + std::to_string(caps.maxTextureSize) + " pixels (2048 needed)";
-    // Shadow views 0..19, the colour pass, the linear depth, up to 22 post passes and the read-back copy (SceneRenderer.hpp).
-    if (caps.maxViews < 64) return "only " + std::to_string(caps.maxViews) + " views (64 needed)";
+    // Shadow views 0..67 (4 cascades, up to 64 local tiles), the colour pass, the linear depth, up to 22 post passes and the
+    // occluders, present and read-back views at the end (SceneRenderer.hpp).
+    if (caps.maxViews < 128) return "only " + std::to_string(caps.maxViews) + " views (128 needed)";
     if (caps.maxTextureSamplers < 4) return "fewer than 4 texture samplers";
     // The scene programs (assets/shaders/okr) are compiled for the backend when the renderer starts: GLSL, SPIR-V and MSL by
     // our own compiler everywhere, Direct3D bytecode only where D3DCompile exists (ShaderCompile.hpp).

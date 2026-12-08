@@ -1,0 +1,126 @@
+module engine.okayinput.recorder_c
+import okay.math
+import okay.mem
+import engine.okayinput.recorder as rec
+import engine.okayinput.text_bytes as tb
+
+// The C interface of recorder.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A recorder is
+// a handle; text in is a pointer and a count, text out a buffer and its room (the whole length returned). PadFrame has
+// the C++ layout (32 bytes).
+//   okay_input_rec_new() -> uint64_t, okay_input_rec_free(h), start_recording(h), stop_recording(h), clear(h),
+//   stop_playback(h), set_seed(h, uint64_t), set_note(h, text),
+//   end_frame(h, float dt, float mouseX, float mouseY, uint32_t mouseMask, float wheel, keys (uint8_t*, n),
+//             const PadFrame pads[8] (pointer and 8)),
+//   begin_frame(h) -> int64_t (the frame to put back, -1 none), text(h, out), start_playback(h, text) -> bool,
+//   dump(h, out): the switches and every frame, floats by their bits (as okayinput_recorder_compare.cpp writes the C++)
+// Our own code.
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<rec.Recorder> h = mem.Alloc(SizeOf<rec.Recorder>()) as ptr<rec.Recorder>
+        *h = rec.Recorder()
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<rec.Recorder> p = h as ptr<rec.Recorder>
+        rec.Recorder r = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<rec.Recorder>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<rec.Recorder> { return h as ptr<rec.Recorder> }
+
+function StartRecording(unsigned long h) { unsafe { rec.StartRecording(ref *P(h)) } }
+function StopRecording(unsigned long h) { unsafe { rec.StopRecording(ref *P(h)) } }
+function ClearC(unsigned long h) { unsafe { rec.Clear(ref *P(h)) } }
+function StopPlayback(unsigned long h) { unsafe { rec.StopPlayback(ref *P(h)) } }
+function SetSeed(unsigned long h, unsigned long seed) { unsafe { (*P(h)).seed = seed } }
+function SetNote(unsigned long h, unsigned char[] t) { unsafe { (*P(h)).note = tb.FromC(t) } }
+function EndFrame(unsigned long h, float dt, float mx, float my, unsigned int mask, float wheel, unsigned char[] keys,
+                  rec.PadFrame[] pads) {
+    rec.Frame f = rec.Frame()
+    f.dt = dt
+    f.mouse.x = mx
+    f.mouse.y = my
+    f.mouseMask = mask
+    f.wheel = wheel
+    for (unsigned long i = 0; i < keys.length; i++) { f.keys.Push(keys[i]) }
+    for (unsigned long i = 0; i < pads.length && i < 8; i++) { f.pads[i as int] = pads[i] }
+    unsafe { rec.EndFrame(ref *P(h), f) }
+}
+function BeginFrame(unsigned long h) -> long { unsafe { return rec.BeginFrame(ref *P(h)) } }
+function TextC(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { rec.Text(*P(h), ref s) }
+    return tb.ToC(s, out)
+}
+function StartPlayback(unsigned long h, unsigned char[] t) -> bool { unsafe { return rec.StartPlayback(ref *P(h), tb.FromC(t)) } }
+
+function Hex(ref string s, float f) {
+    s.PushByte(32)
+    s.AppendHex(math.Bits(f) as unsigned long, 8)
+}
+function Dump(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        rec.Recorder r = (*P(h)).Copy()
+        s.PushByte(if (r.recording) 49 else 48)
+        s.PushByte(if (r.playing) 49 else 48)
+        s.PushByte(if (r.finished) 49 else 48)
+        s.PushByte(32)
+        s.AppendU64(r.at)
+        s.PushByte(32)
+        s.AppendU64(r.seed)
+        s.Append(" note=")
+        s.Append(r.note)
+        s.PushByte(10)
+        for (unsigned long i = 0; i < r.frames.Length(); i++) {
+            rec.Frame f = r.frames[i].Copy()
+            s.PushByte(102)
+            Hex(ref s, f.dt)
+            Hex(ref s, f.mouse.x)
+            Hex(ref s, f.mouse.y)
+            s.PushByte(32)
+            s.AppendU64(f.mouseMask as unsigned long)
+            Hex(ref s, f.wheel)
+            s.Append(" k")
+            for (unsigned long k = 0; k < f.keys.Length(); k++) {
+                s.PushByte(32)
+                s.AppendU64(f.keys[k] as unsigned long)
+            }
+            for (int p = 0; p < 8; p++) {
+                rec.PadFrame pf = f.pads[p]
+                s.Append(" |")
+                s.PushByte(if (pf.connected) 49 else 48)
+                Hex(ref s, pf.axis.x)
+                Hex(ref s, pf.axis.y)
+                Hex(ref s, pf.right.x)
+                Hex(ref s, pf.right.y)
+                Hex(ref s, pf.lt)
+                Hex(ref s, pf.rt)
+                s.PushByte(32)
+                s.AppendU64(pf.mask as unsigned long)
+            }
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_input_rec_" {
+    new = New
+    free = Free
+    start_recording = StartRecording
+    stop_recording = StopRecording
+    clear = ClearC
+    stop_playback = StopPlayback
+    set_seed = SetSeed
+    set_note = SetNote
+    end_frame = EndFrame
+    begin_frame = BeginFrame
+    text = TextC
+    start_playback = StartPlayback
+    dump = Dump
+}

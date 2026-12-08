@@ -276,13 +276,16 @@ struct ProgramAttribute { std::string name; Type type = Type::Vec3; };
 /// A compute program's buffer (`buffer <name> read|write|readwrite;`: vec4 elements; `indirect <name>;`: draw commands
 /// of 32 bytes each, written with drawIndexedIndirect / drawIndirect). Its binding stage follows the textures': stage =
 /// the number of textures + its place among the buffers (bgfx::setBuffer's first argument; textures and buffers share
-/// the stage numbers).
+/// the stage numbers). A vertex / fragment program may declare read buffers too (`buffer <name> read;`): each stage
+/// declares only the buffers it reads (inVertex / inFragment), so a buffer read in a branch a define turns off costs
+/// nothing.
 struct ProgramBuffer {
     enum class Access : std::uint8_t { Read, Write, ReadWrite };
     std::string name;
     Access access = Access::ReadWrite;
     bool indirect = false;
     int stage = 0;
+    bool inVertex = false, inFragment = false;   ///< a vertex / fragment program's stages that read it
 };
 struct ProgramVarying { std::string name; Type type = Type::Vec4; };
 

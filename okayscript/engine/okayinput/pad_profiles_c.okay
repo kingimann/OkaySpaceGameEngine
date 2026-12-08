@@ -1,0 +1,277 @@
+module engine.okayinput.pad_profiles_c
+import okay.math
+import okay.mem
+import engine.okayinput.actions as a
+import engine.okayinput.controller_c as cc
+import engine.okayinput.controller_mapping as cm
+import engine.okayinput.gamepad_info as gi
+import engine.okayinput.pad_profiles as pp
+import engine.okayinput.text_bytes as tb
+
+// The C interface of pad_profiles.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The
+// profiles are a handle; text in is a pointer and a count, text out a buffer and its room (the whole length returned);
+// a raw state is three arrays (axes int16_t, buttons uint8_t, hats uint8_t); Mapping and Binding have the C++ layouts
+// (ControllerMapping, InputBinding).
+//   okay_input_profiles_new() -> uint64_t, free(h), reset(h),
+//   connect(h, slot, instanceId, vendor, product, name, sdlType, raw, builtinMapped, notify), disconnect(h, slot, notify),
+//   update(h, slot, raw, power), extras(h, slot, touchpads, gyro, accel, triggerRumble), mapping(h, slot, Mapping*) -> bool,
+//   button_name(h, slot, b, inputFamily, out), binding_label(h, const Binding*, lastPad, lastFamily, out),
+//   describe(h, slot, out), raw_text(h, slot, out), battery(h, slot, out),
+//   begin_setup(h, slot) -> bool, cancel_setup(h, slot), setup_skip(h, slot), setup_back(h, slot), setup_state(h, slot,
+//   out) (controller_mapping.okay's StateText), save_setup(h, slot) -> bool, clear_saved(h, slot), has_saved(h, slot) ->
+//   bool, save_mapping(h, key, const Mapping*), load_mapping(h, key, Mapping*) -> bool, set_stored(h, key, text),
+//   stored(h, key, out) -> int64_t (-1: none; else the text's length),
+//   pop_event(h, out) -> bool ("connected slot|name|familyName|text"), toasts(h, out) (each line, then forgotten),
+//   request_lightbar(h, slot, r, g, b), take_lightbar(h, slot, int32_t out[3]) -> bool, set_mirror(h, on), mirror(h),
+//   request_trigger(h, slot, l, r, sec), take_trigger(h, slot, float out[3]) -> bool, request_swap(h, a, b),
+//   take_swap(h, int32_t out[2]) -> bool, dump(h, out): each slot's state, mappings and logical pad
+// Our own code.
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<pp.Profiles> h = mem.Alloc(SizeOf<pp.Profiles>()) as ptr<pp.Profiles>
+        *h = pp.NewProfiles()
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<pp.Profiles> p = h as ptr<pp.Profiles>
+        pp.Profiles s = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<pp.Profiles>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<pp.Profiles> { return h as ptr<pp.Profiles> }
+
+function Reset(unsigned long h) { unsafe { pp.Reset(ref *P(h)) } }
+function Connect(unsigned long h, int slot, int instanceId, unsigned short v, unsigned short p, unsigned char[] name, int sdl,
+                 short[] axes, unsigned char[] buttons, unsigned char[] hats, bool builtin, bool notify) {
+    gi.Identity id = gi.Identity()
+    id.vendor = v as unsigned int
+    id.product = p as unsigned int
+    id.name = tb.FromC(name)
+    id.sdlType = sdl
+    unsafe { pp.Connect(ref *P(h), slot, instanceId, id, cc.RawOf(axes, buttons, hats), builtin, notify) }
+}
+function Disconnect(unsigned long h, int slot, bool notify) { unsafe { pp.Disconnect(ref *P(h), slot, notify) } }
+function Update(unsigned long h, int slot, short[] axes, unsigned char[] buttons, unsigned char[] hats, int power) {
+    unsafe { pp.Update(ref *P(h), slot, cc.RawOf(axes, buttons, hats), power) }
+}
+function Extras(unsigned long h, int slot, int touchpads, bool gyro, bool accel, bool trig) {
+    unsafe { pp.SetExtras(ref *P(h), slot, touchpads, gyro, accel, trig) }
+}
+function MappingC(unsigned long h, int slot, ref cm.Mapping out) -> bool { unsafe { return pp.MappingOf(*P(h), slot, ref out) } }
+function ButtonName(unsigned long h, int slot, int b, int family, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { pp.ButtonName(*P(h), slot, b, family, ref s) }
+    return tb.ToC(s, out)
+}
+function BindingLabel(unsigned long h, ref a.Binding b, int lastPad, int lastFamily, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { pp.BindingLabel(*P(h), b, lastPad, lastFamily, ref s) }
+    return tb.ToC(s, out)
+}
+function Describe(unsigned long h, int slot, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { pp.Describe(*P(h), slot, ref s) }
+    return tb.ToC(s, out)
+}
+function RawText(unsigned long h, int slot, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { pp.RawText(*P(h), slot, ref s) }
+    return tb.ToC(s, out)
+}
+function Battery(unsigned long h, int slot, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(pp.BatteryText(*P(h), slot), out) }
+}
+
+export "C" "okay_input_profiles_" {
+    new = New
+    free = Free
+    reset = Reset
+    connect = Connect
+    disconnect = Disconnect
+    update = Update
+    extras = Extras
+    mapping = MappingC
+    button_name = ButtonName
+    binding_label = BindingLabel
+    describe = Describe
+    raw_text = RawText
+    battery = Battery
+}
+
+// ---- Controller Setup and the store
+
+function BeginSetup(unsigned long h, int slot) -> bool { unsafe { return pp.BeginSetup(ref *P(h), slot) } }
+function CancelSetup(unsigned long h, int slot) { unsafe { pp.CancelSetup(ref *P(h), slot) } }
+function SetupSkip(unsigned long h, int slot) { unsafe { pp.SetupSkip(ref *P(h), slot) } }
+function SetupBack(unsigned long h, int slot) { unsafe { pp.SetupBack(ref *P(h), slot) } }
+function SetupState(unsigned long h, int slot, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { cm.StateText((*P(h)).setup[slot as unsigned long], ref s) }
+    return tb.ToC(s, out)
+}
+function SaveSetup(unsigned long h, int slot) -> bool { unsafe { return pp.SaveSetup(ref *P(h), slot) } }
+function ClearSaved(unsigned long h, int slot) { unsafe { pp.ClearSaved(ref *P(h), slot) } }
+function HasSaved(unsigned long h, int slot) -> bool { unsafe { return pp.HasSaved(*P(h), slot) } }
+function SaveMapping(unsigned long h, unsigned char[] key, ref cm.Mapping m) { unsafe { pp.SaveMapping(ref *P(h), tb.FromC(key), m) } }
+function LoadMapping(unsigned long h, unsigned char[] key, ref cm.Mapping out) -> bool {
+    unsafe { return pp.LoadMapping(*P(h), tb.FromC(key), ref out) }
+}
+function SetStored(unsigned long h, unsigned char[] key, unsigned char[] t) { unsafe { pp.SetStored(ref *P(h), tb.FromC(key), tb.FromC(t)) } }
+function Stored(unsigned long h, unsigned char[] key, unsigned char[] out) -> long {
+    string k = tb.FromC(key)
+    unsafe {
+        for (unsigned long i = 0; i < (*P(h)).store.Length(); i++) {
+            if ((*P(h)).store[i].key.AsStr() == k.AsStr()) { return tb.ToC((*P(h)).store[i].text, out) as long }
+        }
+    }
+    return -1
+}
+
+export "C" "okay_input_profiles_" {
+    begin_setup = BeginSetup
+    cancel_setup = CancelSetup
+    setup_skip = SetupSkip
+    setup_back = SetupBack
+    setup_state = SetupState
+    save_setup = SaveSetup
+    clear_saved = ClearSaved
+    has_saved = HasSaved
+    save_mapping = SaveMapping
+    load_mapping = LoadMapping
+    set_stored = SetStored
+    stored = Stored
+}
+
+// ---- events, requests and the dump
+
+function PopEvent(unsigned long h, unsigned char[] out) -> bool {
+    pp.Event e = pp.Event()
+    bool got = false
+    unsafe { got = pp.PopEvent(ref *P(h), ref e) }
+    if (!got) { return false }
+    string s = string()
+    s.PushByte(if (e.connected) 49 else 48)
+    s.PushByte(32)
+    s.AppendI64(e.slot as long)
+    s.PushByte(124)
+    s.Append(e.name)
+    s.PushByte(124)
+    s.Append(e.familyName)
+    s.PushByte(124)
+    s.Append(e.text)
+    tb.ToC(s, out)
+    return true
+}
+function Toasts(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        for (unsigned long i = 0; i < (*P(h)).toasts.Length(); i++) {
+            s.Append((*P(h)).toasts[i])
+            s.PushByte(10)
+        }
+        if (out.length >= s.Length()) { (*P(h)).toasts = List<string>() }
+    }
+    return tb.ToC(s, out)
+}
+function RequestLightbar(unsigned long h, int slot, int r, int g, int b) { unsafe { pp.RequestLightbar(ref *P(h), slot, r, g, b) } }
+function TakeLightbar(unsigned long h, int slot, int[] out) -> bool {
+    int r = 0
+    int g = 0
+    int b = 0
+    bool got = false
+    unsafe { got = pp.TakeLightbar(ref *P(h), slot, ref r, ref g, ref b) }
+    if (got && out.length >= 3) {
+        out[0] = r
+        out[1] = g
+        out[2] = b
+    }
+    return got
+}
+function SetMirror(unsigned long h, bool on) { unsafe { (*P(h)).mirror = on } }
+function Mirror(unsigned long h) -> bool { unsafe { return (*P(h)).mirror } }
+function RequestTrigger(unsigned long h, int slot, float l, float r, float sec) {
+    unsafe { pp.RequestTriggerRumble(ref *P(h), slot, l, r, sec) }
+}
+function TakeTrigger(unsigned long h, int slot, float[] out) -> bool {
+    float l = 0.0
+    float r = 0.0
+    float sec = 0.0
+    bool got = false
+    unsafe { got = pp.TakeTriggerRumble(ref *P(h), slot, ref l, ref r, ref sec) }
+    if (got && out.length >= 3) {
+        out[0] = l
+        out[1] = r
+        out[2] = sec
+    }
+    return got
+}
+function RequestSwap(unsigned long h, int x, int y) { unsafe { pp.RequestSwap(ref *P(h), x, y) } }
+function TakeSwap(unsigned long h, int[] out) -> bool {
+    int x = 0
+    int y = 0
+    bool got = false
+    unsafe { got = pp.TakeSwap(ref *P(h), ref x, ref y) }
+    if (got && out.length >= 2) {
+        out[0] = x
+        out[1] = y
+    }
+    return got
+}
+
+// Each slot: "slot present instanceId mapSource useMapping hostMapped power key=<key>", then "map <serialized>",
+// "generic <serialized>" and "logical" with its axes and buttons.
+function Dump(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        for (int i = 0; i < pp.SLOTS; i++) {
+            pp.Profile p = (*P(h)).pads[i as unsigned long].Copy()
+            s.AppendI64(i as long)
+            s.PushByte(if (p.present) 49 else 48)
+            s.PushByte(32)
+            s.AppendI64(p.instanceId as long)
+            s.PushByte(32)
+            s.AppendI64(p.mapSource as long)
+            s.PushByte(if (p.useMapping) 49 else 48)
+            s.PushByte(if (p.hostMapped) 49 else 48)
+            s.PushByte(32)
+            s.AppendI64(p.power as long)
+            s.Append(" key=")
+            s.Append(p.deviceKey)
+            s.Append("\nmap ")
+            cm.Serialize(p.mapping, ref s)
+            s.PushByte(32)
+            s.AppendI64(p.mapping.source as long)
+            s.Append("\ngeneric ")
+            cm.Serialize(p.generic, ref s)
+            s.PushByte(32)
+            s.AppendI64(p.generic.source as long)
+            s.Append("\nlogical")
+            for (int k = 0; k < cm.AXES; k++) {
+                s.PushByte(32)
+                s.AppendI64(p.logical.axis[k] as long)
+            }
+            s.PushByte(32)
+            for (int k = 0; k < cm.BUTTONS; k++) { s.PushByte(if (p.logical.button[k]) 49 else 48) }
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_input_profiles_" {
+    pop_event = PopEvent
+    toasts = Toasts
+    request_lightbar = RequestLightbar
+    take_lightbar = TakeLightbar
+    set_mirror = SetMirror
+    mirror = Mirror
+    request_trigger = RequestTrigger
+    take_trigger = TakeTrigger
+    request_swap = RequestSwap
+    take_swap = TakeSwap
+    dump = Dump
+}

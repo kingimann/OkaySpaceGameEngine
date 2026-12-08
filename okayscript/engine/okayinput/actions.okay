@@ -37,34 +37,6 @@ function Atof(string_view t) -> double {
     text.ReadF64Prefix(t, ref v, ref status)
     return v
 }
-// std::atoi as glibc does it ((int)strtol with a 64-bit long: too large saturates, then the low 32 bits are kept).
-function Atoi(string_view t) -> int {
-    unsigned long i = 0
-    while (i < t.length && tb.IsSpace(t[i])) { i++ }
-    bool negative = false
-    if (i < t.length && (t[i] == 43 || t[i] == 45)) {
-        negative = t[i] == 45
-        i++
-    }
-    unsigned long mag = 0
-    bool over = false
-    while (i < t.length && t[i] >= 48 && t[i] <= 57) {
-        unsigned long d = (t[i] - 48) as unsigned long
-        if (!over) {
-            if (mag > (18446744073709551615 - d) / 10) { over = true } else { mag = mag * 10 + d }
-        }
-        i++
-    }
-    long v = 0
-    if (negative) {
-        if (over || mag > 9223372036854775808) { v = -9223372036854775807 - 1 }
-        else if (mag == 9223372036854775808) { v = -9223372036854775807 - 1 }
-        else { v = -(mag as long) }
-    } else {
-        if (over || mag > 9223372036854775807) { v = 9223372036854775807 } else { v = mag as long }
-    }
-    return v as int
-}
 
 // ---- InputBinding -------------------------------------------------------------------------------------------------
 
@@ -2359,7 +2331,7 @@ public function ImportOverrides(ref ActionSet s, string_view t) -> int {
         long s2 = if (s1 < 0) -1 else tb.FindByte(line, 32, (s1 + 1) as unsigned long)
         if (s2 < 0) { continue }
         string_view name = text.ByteRange(line, 3, s1 as unsigned long)
-        int bi = Atoi(text.ByteRange(line, (s1 + 1) as unsigned long, s2 as unsigned long))
+        int bi = tb.Atoi(text.ByteRange(line, (s1 + 1) as unsigned long, s2 as unsigned long))
         List<string> parts = List<string>()
         unsigned long j = (s2 + 1) as unsigned long
         while (j <= line.length) {

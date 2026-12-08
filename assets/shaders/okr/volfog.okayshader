@@ -4,7 +4,8 @@
 //          density that leaves 2 % at the end distance and nothing before the start, exponential, or height fog thinning
 //          above its height), and the light it scatters towards the camera: the fog colour (so a frame with no lights
 //          looks like the analytic fog), the sun through its shadow cascades (light shafts: a cell in a shadow scatters
-//          none of the sun) with a Henyey-Greenstein phase, and the point / spot lights in range. Writes (light, density).
+//          none of the sun) with a Henyey-Greenstein phase, and the point / spot lights in range through their shadow
+//          tiles where they cast shadows. Writes (light, density).
 //   MODE 1 (integrate), one invocation per column: front to back through the slices, transmittance T *= exp(-density x
 //          length) and light L += T x scattered x (1 - exp(-density x length)) (each slice's light weighted by what the
 //          fog in front lets through); writes (L, T) at each slice's far edge and the cell's place in the atlas picture.
@@ -32,7 +33,11 @@ uniform vec4 u_vfLightPos[8]; // xyz position, w type (1 point, 2 spot)
 uniform vec4 u_vfLightDir[8]; // xyz the way a spot points, w range
 uniform vec4 u_vfLightColor[8];
 uniform vec4 u_vfLightCone[8]; // x cos(outer), y cos(inner)
+uniform vec4 u_vfLocalShadow[8]; // per light: x its first shadow tile (-1: none), y tiles (1 a spot, 6 a point light), z strength
+uniform mat4 u_vfLocalMatrix[16]; // per tile: world -> the tile's (u, v, depth), 0..1 inside it
+uniform vec4 u_vfLocalAtlas;  // x 1 with the local shadow atlas, y 1 when texture rows start at the bottom, z tiles per side
 texture shadowMap compare;
+texture localShadowMap compare;
 // The cells: one compute buffer, written by MODE 0 through `cellsOut` and read by MODE 1 through `cellsIn` (a read-only
 // view). Direct3D 11 cannot load four floats from a read-write (typed UAV) buffer, so a pass never reads what it may write.
 buffer cellsOut write;        // MODE 0: per cell (light rgb, density)
@@ -102,6 +107,31 @@ compute(64) {
                         vec4 cone = u_vfLightCone[k];
                         float cs = dot(normalize(ld.xyz), -toL / max(d, 0.0001));
                         att = att * smoothstep(cone.x, max(cone.y, cone.x + 0.0001), cs);
+                    }
+                    // Its shadow tile (the renderer's local atlas, 4 x 4 tiles): a spot's one tile, or the cube face of a
+                    // point light the cell lies on (+x, -x, +y, -y, +z, -z, the order the tiles are made in).
+                    vec4 lsh = u_vfLocalShadow[k];
+                    if (u_vfLocalAtlas.x > 0.5 && lsh.x > -0.5 && att > 0.0) {
+                        float tile = lsh.x;
+                        if (lsh.y > 1.5) {
+                            vec3 fv = p - lp.xyz;
+                            vec3 fa = abs(fv);
+                            float face = fa.x >= fa.y && fa.x >= fa.z ? (fv.x > 0.0 ? 0.0 : 1.0)
+                                       : fa.y >= fa.z ? (fv.y > 0.0 ? 2.0 : 3.0) : (fv.z > 0.0 ? 4.0 : 5.0);
+                            tile = tile + face;
+                        }
+                        vec4 sc = u_vfLocalMatrix[tile] * vec4(p, 1.0);
+                        if (sc.w > 0.00001) {
+                            vec3 lq = sc.xyz / sc.w;
+                            if (lq.x >= 0.0 && lq.x <= 1.0 && lq.y >= 0.0 && lq.y <= 1.0 && lq.z < 1.0) {
+                                float lg = u_vfLocalAtlas.z;   // tiles per side (4, or 8 with the light clusters)
+                                float col = mod(tile, lg);
+                                float row = floor(tile / lg + 0.01);
+                                vec2 org = vec2(col, u_vfLocalAtlas.y > 0.5 ? lg - 1.0 - row : row) / lg;
+                                float seen = sampleCompare(localShadowMap, org + lq.xy / lg, lq.z);
+                                att = att * mix(1.0, seen, clamp(lsh.z, 0.0, 1.0));
+                            }
+                        }
                     }
                     light = light + u_vfLightColor[k].rgb * (att * u_vfFogParams.w);
                 }

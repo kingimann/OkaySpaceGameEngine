@@ -1,0 +1,200 @@
+module engine.platform.desktop_c
+import okay.mem
+import engine.platform.desktop as d
+import engine.okayinput.text_bytes as tb
+
+// The C interface of desktop.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Text in is a
+// pointer and a count, text out a buffer and its room (the whole length returned). A mode list goes in as int32
+// triples (width, height, rate) and comes out as "w h r;" per mode; released events as "type key mods repeat button
+// clicks;" per event; each path followed by a 0x1e byte (a file name may hold any other byte); a decoded tray callback
+// as "event icon hasPoint x y". The held-input table is a handle.
+//   okay_platform_desktop_refresh(dotClock, hTotal, vTotal, doubleScan, interlace) -> int32_t,
+//   current_first(const int32_t* current3, const int32_t* modes, count, out), x11_cursor(shape), win32_cursor(shape),
+//   key_from_scan(scan, ext), held_new() -> uint64_t, held_free(h), set_key(h, k, down) -> bool, key_down(h, k),
+//   set_button(h, b, down), buttons(h) -> uint32_t, held_mods(h), any_held(h), release_all(h, base6, out),
+//   release_keys(h, base6, out), release_buttons(h, base6, out), sync(h, k, reallyDown, base6, out) (each event text
+//   after the count "n:"), percent_decode(text, out) ("1"/"0" then the text), uri_paths(text, out),
+//   tray_event(code), tray_decode(lParam, version, wParam, out), taskbar_created(msg, registered) -> bool,
+//   tray_action(event), dips_to_pixels(dips, dpi), ui_scale(dpi) -> float, reclaim_focus(...), active_rate(...),
+//   attention_flash(...), background_window(...)
+// Our own code.
+
+function Refresh(unsigned long dot, unsigned int h, unsigned int v, bool ds, bool il) -> int { return d.RefreshFromModeLine(dot, h, v, ds, il) }
+
+function ModeAt(int[] m, unsigned long i) -> d.Mode {
+    d.Mode r = d.Mode()
+    r.width = m[i]
+    r.height = m[i + 1]
+    r.refreshHz = m[i + 2]
+    return r
+}
+function CurrentFirst(int[] current, int[] modes, unsigned char[] out) -> unsigned long {
+    List<d.Mode> all = List<d.Mode>()
+    for (unsigned long i = 0; i + 3 <= modes.length; i += 3) { all.Push(ModeAt(modes, i)) }
+    List<d.Mode> r = d.CurrentFirst(ModeAt(current, 0), all)
+    string s = string()
+    for (unsigned long i = 0; i < r.Length(); i++) {
+        ref var m = r.Get(i)
+        s.AppendI64(m.width as long)
+        s.PushByte(32)
+        s.AppendI64(m.height as long)
+        s.PushByte(32)
+        s.AppendI64(m.refreshHz as long)
+        s.PushByte(59)
+    }
+    return tb.ToC(s, out)
+}
+function X11Cursor(int shape) -> int { return d.X11FontCursorFor(shape) }
+function Win32Cursor(int shape) -> int { return d.Win32CursorIdFor(shape) }
+function KeyFromScan(int scan, bool ext) -> int { return d.KeyFromScan(scan, ext) }
+
+struct HeldHandle {
+    internal d.Held h
+}
+function HeldNew() -> unsigned long {
+    unsafe {
+        ptr<HeldHandle> p = mem.Alloc(SizeOf<HeldHandle>()) as ptr<HeldHandle>
+        *p = HeldHandle()
+        return p as unsigned long
+    }
+}
+function HeldFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe { mem.Free(h as ptr<unsigned char>, SizeOf<HeldHandle>()) }
+}
+unsafe function P(unsigned long h) -> ptr<HeldHandle> { return h as ptr<HeldHandle> }
+function SetKey(unsigned long h, int k, bool down) -> bool { unsafe { return d.SetKey(ref (*P(h)).h, k, down) } }
+function KeyDown(unsigned long h, int k) -> bool { unsafe { return d.KeyDown((*P(h)).h, k) } }
+function SetButton(unsigned long h, int b, bool down) { unsafe { d.SetButton(ref (*P(h)).h, b, down) } }
+function Buttons(unsigned long h) -> unsigned int { unsafe { return d.Buttons((*P(h)).h) } }
+function HeldMods(unsigned long h) -> unsigned int { unsafe { return d.HeldMods((*P(h)).h) } }
+function AnyHeld(unsigned long h) -> bool { unsafe { return d.AnyHeld((*P(h)).h) } }
+
+// base: type, key, mods, repeat, button, clicks
+function Base(int[] b) -> d.KeyEvent {
+    d.KeyEvent e = d.KeyEvent()
+    e.type = b[0]
+    e.key = b[1]
+    e.mods = b[2] as unsigned int
+    e.repeat = b[3] != 0
+    e.button = b[4]
+    e.clicks = b[5]
+    return e
+}
+function EventsText(long n, List<d.KeyEvent> evs) -> string {
+    string s = string()
+    s.AppendI64(n)
+    s.PushByte(58)
+    for (unsigned long i = 0; i < evs.Length(); i++) {
+        ref var e = evs.Get(i)
+        s.AppendI64(e.type as long)
+        s.PushByte(32)
+        s.AppendI64(e.key as long)
+        s.PushByte(32)
+        s.AppendU64(e.mods as unsigned long)
+        s.Append(if (e.repeat) " 1 " else " 0 ")
+        s.AppendI64(e.button as long)
+        s.PushByte(32)
+        s.AppendI64(e.clicks as long)
+        s.PushByte(59)
+    }
+    return s
+}
+function ReleaseAll(unsigned long h, int[] base, unsigned char[] out) -> unsigned long {
+    List<d.KeyEvent> evs = List<d.KeyEvent>()
+    int n = 0
+    unsafe { n = d.ReleaseAll(ref (*P(h)).h, Base(base), ref evs) }
+    return tb.ToC(EventsText(n as long, evs), out)
+}
+function ReleaseKeys(unsigned long h, int[] base, unsigned char[] out) -> unsigned long {
+    List<d.KeyEvent> evs = List<d.KeyEvent>()
+    int n = 0
+    unsafe { n = d.ReleaseKeys(ref (*P(h)).h, Base(base), ref evs) }
+    return tb.ToC(EventsText(n as long, evs), out)
+}
+function ReleaseButtons(unsigned long h, int[] base, unsigned char[] out) -> unsigned long {
+    List<d.KeyEvent> evs = List<d.KeyEvent>()
+    int n = 0
+    unsafe { n = d.ReleaseButtons(ref (*P(h)).h, Base(base), ref evs) }
+    return tb.ToC(EventsText(n as long, evs), out)
+}
+function Sync(unsigned long h, int k, bool reallyDown, int[] base, unsigned char[] out) -> unsigned long {
+    List<d.KeyEvent> evs = List<d.KeyEvent>()
+    bool r = false
+    unsafe { r = d.Sync(ref (*P(h)).h, k, reallyDown, Base(base), ref evs) }
+    return tb.ToC(EventsText(if (r) 1 else 0, evs), out)
+}
+
+function PercentDecode(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    string r = string()
+    bool ok = d.PercentDecode(tb.FromC(text), ref r)
+    string s = string(if (ok) "1" else "0")
+    s.Append(r)
+    return tb.ToC(s, out)
+}
+function UriPaths(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    List<string> p = d.UriListToPaths(tb.FromC(text))
+    string s = string()
+    for (unsigned long i = 0; i < p.Length(); i++) {
+        s.Append(p[i])
+        s.PushByte(30)
+    }
+    return tb.ToC(s, out)
+}
+
+function TrayEvent(unsigned int code) -> int { return d.TrayEventFromCode(code) }
+function TrayDecode(unsigned long lParam, int version, unsigned long wParam, unsigned char[] out) -> unsigned long {
+    d.TrayDecoded t = d.DecodeCallback(lParam, version, wParam)
+    string s = string()
+    s.AppendI64(t.event as long)
+    s.PushByte(32)
+    s.AppendU64(t.iconId as unsigned long)
+    s.Append(if (t.hasPoint) " 1 " else " 0 ")
+    s.AppendI64(t.x as long)
+    s.PushByte(32)
+    s.AppendI64(t.y as long)
+    return tb.ToC(s, out)
+}
+function TaskbarCreated(unsigned int msg, unsigned int reg) -> bool { return d.IsTaskbarCreated(msg, reg) }
+function TrayAction(int e) -> int { return d.TrayActionFor(e) }
+
+function DipsToPixels(float dips, float dpi) -> int { return d.DipsToPixels(dips, dpi) }
+function UiScale(int dpi) -> float { return d.UiScaleFromDpi(dpi) }
+function ReclaimFocus(int prev, int now, bool mainFocus, unsigned int kb, unsigned int mouse, unsigned int main) -> bool {
+    return d.ShouldReclaimInputFocus(prev, now, mainFocus, kb, mouse, main)
+}
+function ActiveRate(bool a, bool b, bool c) -> bool { return d.IsActiveForFrameRate(a, b, c) }
+function AttentionFlash(bool a, bool b) -> bool { return d.NeedsAttentionFlash(a, b) }
+function BackgroundWindow(bool a, bool b) -> bool { return d.IsBackgroundWindow(a, b) }
+
+export "C" "okay_platform_desktop_" {
+    refresh = Refresh
+    current_first = CurrentFirst
+    x11_cursor = X11Cursor
+    win32_cursor = Win32Cursor
+    key_from_scan = KeyFromScan
+    held_new = HeldNew
+    held_free = HeldFree
+    set_key = SetKey
+    key_down = KeyDown
+    set_button = SetButton
+    buttons = Buttons
+    held_mods = HeldMods
+    any_held = AnyHeld
+    release_all = ReleaseAll
+    release_keys = ReleaseKeys
+    release_buttons = ReleaseButtons
+    sync = Sync
+    percent_decode = PercentDecode
+    uri_paths = UriPaths
+    tray_event = TrayEvent
+    tray_decode = TrayDecode
+    taskbar_created = TaskbarCreated
+    tray_action = TrayAction
+    dips_to_pixels = DipsToPixels
+    ui_scale = UiScale
+    reclaim_focus = ReclaimFocus
+    active_rate = ActiveRate
+    attention_flash = AttentionFlash
+    background_window = BackgroundWindow
+}

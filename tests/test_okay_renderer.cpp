@@ -15,6 +15,9 @@
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/ModelImport.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Render/OkayRenderer/CameraEffects.hpp"
+#include "okay/Render/DofMath.hpp"
+#include "okay/Render/Atmosphere.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include <filesystem>
 #include <fstream>
@@ -64,6 +67,63 @@ static Mat4 TestView(const Vec3& eye) {
 int main() {
     RUN_SUITE("okay_renderer");
     SetEnv("OKAY_RENDERER", nullptr);   // the developer's own setting must not decide these results
+
+    TEST_STEP("dynamic resolution: the render scale settles on a fixed load and steps down under a load spike");
+    {
+        // A modelled frame: 4 ms that do not depend on the size, plus 20 ms for every full-size frame's pixels (time
+        // proportional to scale^2), with a little noise; the target 16.7 ms. The scale that just fits: sqrt(12.7 / 20) = 0.80.
+        UpscaleSettings us;
+        us.dynamic = true;
+        us.targetMs = 16.7f;
+        RenderScaleController ctl;
+        std::uint32_t seed = 7u;
+        auto noise = [&]() { seed = seed * 1664525u + 1013904223u; return ((double)(seed >> 8) / 16777216.0 - 0.5) * 0.6; };   // +/- 0.3 ms
+        double load = 20.0, last = 0.0;
+        int changesLate = 0, overLate = 0;
+        float lateMin = 1.0f, lateMax = 0.0f;
+        for (int f = 0; f < 400; ++f) {
+            const float sc = ctl.Scale();
+            const double ms = 4.0 + load * (double)sc * sc + noise();
+            const int before = ctl.Changes();
+            ctl.Update(ms, us);
+            if (f >= 200) { changesLate += ctl.Changes() - before; overLate += ms > us.targetMs * 1.05 ? 1 : 0; lateMin = std::min(lateMin, sc); lateMax = std::max(lateMax, sc); }
+            last = ms;
+        }
+        std::printf("  fixed load: settled at %.2f (frames 200-400 between %.2f and %.2f, %d changes, %d frames over 5 %% above the"
+                    " target), last frame %.1f ms, %d changes in all\n", ctl.Scale(), lateMin, lateMax, changesLate, overLate, last, ctl.Changes());
+        CHECK(changesLate == 0);                       // no oscillation once settled
+        CHECK(lateMin >= 0.7f && lateMax <= 0.8f);     // at or just under the scale that fits
+        CHECK(overLate == 0);
+        // The spike: the size-dependent cost doubles for 120 frames (sqrt(12.7 / 40) = 0.56 fits), then goes back.
+        const float settled = ctl.Scale();
+        load = 40.0;
+        int framesToStep = -1, overDuring = 0;
+        for (int f = 0; f < 120; ++f) {
+            const float sc = ctl.Scale();
+            const double ms = 4.0 + load * (double)sc * sc + noise();
+            ctl.Update(ms, us);
+            if (framesToStep < 0 && ctl.Scale() < settled) framesToStep = f + 1;
+            if (f >= 40) overDuring += ms > us.targetMs * 1.05 ? 1 : 0;
+        }
+        const float spiked = ctl.Scale();
+        load = 20.0;
+        for (int f = 0; f < 200; ++f) { const float sc = ctl.Scale(); ctl.Update(4.0 + load * (double)sc * sc + noise(), us); }
+        std::printf("  load spike: stepped down after %d frames to %.2f (over the target by 5 %% in %d of frames 40-120); back up to %.2f"
+                    " when the load went back\n", framesToStep, spiked, overDuring, ctl.Scale());
+        CHECK(framesToStep > 0 && framesToStep <= 6);
+        CHECK(spiked <= 0.6f && spiked >= 0.5f);
+        CHECK(overDuring == 0);
+        CHECK(ctl.Scale() >= 0.7f);
+        // The jitter cycle and the drawn size.
+        int rw = 0, rh = 0;
+        DrawnSize(1920, 1080, 0.5f, rw, rh);
+        CHECK(rw == 960 && rh == 540);
+        DrawnSize(1280, 720, 1.0f, rw, rh);
+        CHECK(rw == 1280 && rh == 720);
+        DrawnSize(101, 55, 0.67f, rw, rh);
+        CHECK(rw == 68 && rh == 37);
+        CHECK(JitterFramesFor(8, 1.0f) == 8 && JitterFramesFor(8, 0.5f) == 32 && JitterFramesFor(8, 0.25f) == 64);
+    }
 
     TEST_STEP("backend names and the request");
     {
@@ -435,6 +495,49 @@ int main() {
                 CHECK(!sc->LastStats().taa && !sc->LastStats().ssr);
             }
 
+            TEST_STEP("camera effects (Noop): each runs when the scene asks and the switch allows, and falls back when off");
+            if (sc) {
+                Scene::RenderSettings& rs = b.s.renderSettings;
+                const Scene::RenderSettings keepRs = rs;
+                const SceneRenderer::ScreenSettings keep = sc->Screen();
+                sc->Screen().antiAliasing = AntiAliasing::Host;
+                Image strip(16, 4);
+                for (int y = 0; y < 4; ++y) for (int x = 0; x < 16; ++x) strip.SetPixel(x, y, Color{(x % 4) / 3.0f, y / 3.0f, (x / 4) / 3.0f, 1.0f});
+                RegisterTexture("@okr_noop_lut", strip);
+                rs.tonemap = true;
+                rs.post.autoExposure = true;
+                rs.post.bloom = true;
+                rs.post.dof = true; rs.post.dofFStop = 2.0f;
+                rs.post.motionBlur = true;
+                rs.post.gradingLut = "@okr_noop_lut";
+                rs.post.filmGrain = 0.3f;
+                CHECK(PostActive(rs));
+                CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                const SceneRenderer::Stats on = sc->LastStats();
+                const bool compute = dev->GetComputeCaps().compute;
+                std::printf("  exposure %d (compute %d), bloom %d, look-up table %d (size %d), bokeh %d, motion blur %d, grain %d; post passes %u\n",
+                            (int)on.autoExposure, (int)compute, (int)on.physicalBloom, (int)on.colorLut, sc->LutSize(), (int)on.bokeh,
+                            (int)on.motionBlur, (int)on.filmGrain, on.postPasses);
+                CHECK(on.postChain && on.physicalBloom && on.colorLut && sc->LutSize() == 4 && on.bokeh && on.motionBlur && on.filmGrain);
+                // Every camera-effect draw had all its textures bound for itself (bgfx forgets them with each submit; on
+                // Direct3D 11 a slot left over from an earlier pass reads nothing: the depth of field once lost its depth).
+                std::printf("  camera-effect draws with a texture slot left unbound: %u\n", sc->CameraEffectsUnboundDraws());
+                CHECK(sc->CameraEffectsUnboundDraws() == 0);
+                std::printf("  every pass program's draws with a texture slot left unbound so far: %u\n", PassProgram::AllUnboundDraws());
+                CHECK(PassProgram::AllUnboundDraws() == 0);
+                if (compute) CHECK(on.autoExposure);
+                // Every switch off: the old glow and depth of field, no exposure, table, motion blur or grain.
+                SceneRenderer::ScreenSettings offS = sc->Screen();
+                offS.camera = CameraEffectSwitches{false, false, false, false, false, false};
+                sc->Screen() = offS;
+                CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                const SceneRenderer::Stats off = sc->LastStats();
+                CHECK(off.postChain && !off.autoExposure && !off.physicalBloom && !off.colorLut && !off.bokeh && !off.motionBlur && !off.filmGrain);
+                std::printf("  with the switches off: post passes %u (the old glow and depth of field)\n", off.postPasses);
+                sc->Screen() = keep;
+                rs = keepRs;
+            }
+
             TEST_STEP("casters smaller than a texel of a cascade are left out of it (SceneRenderer::SmallCasterTexels)");
             {
                 Scene sc2{"small casters"};
@@ -679,6 +782,29 @@ int main() {
                     CHECK(SceneRenderer::DecalBudget() == 0 && !SceneRenderer::RayTracedGI() && SceneRenderer::RayTracedHistory() == 0.0f);
                     CHECK(SceneRenderer::RayTracedOcclusion() == 0.0f && !SceneRenderer::RayTracedReflections());
                     CHECK(!sc->Screen().sky.atmosphere && !sc->Screen().sky.cloudShadows && sc->Screen().sky.clouds);
+                    // The camera effects and the render scale follow the same way; automatic exposure needs compute.
+                    CHECK(DisplaySettings::RendererSupported(RS::AutoExposure) == compute);
+                    {
+                        const CameraEffectSwitches& cam = sc->Screen().camera;
+                        const UpscaleSettings& up = sc->Screen().upscale;
+                        CHECK(cam.physicalBloom && cam.lut && cam.bokeh && cam.motionBlur && cam.filmGrain && cam.autoExposure == compute);
+                        CHECK(up.renderScale == 1.0f && up.sharpen == UpscaleSettings().sharpen && !up.dynamic);
+                        for (RS c : {RS::AutoExposure, RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening})
+                            CHECK(DisplaySettings::SetRendererSwitch(c, 0));
+                        CHECK(DisplaySettings::SetRendererSwitch(RS::RenderScale, 3) && DisplaySettings::SetRendererSwitch(RS::DynamicResolution, 2));
+                        frame();
+                        CHECK(!cam.autoExposure && !cam.physicalBloom && !cam.lut && !cam.bokeh && !cam.motionBlur && !cam.filmGrain);
+                        CHECK(up.renderScale == 0.5f && up.sharpen == 0.0f && up.dynamic && std::fabs(up.targetMs - 1000.0f / 60.0f) < 0.01f);
+                        for (RS c : {RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening})
+                            CHECK(DisplaySettings::SetRendererSwitch(c, 1));
+                        std::string noCompute;   // refused with the reason where the device has no compute
+                        CHECK(DisplaySettings::SetRendererSwitch(RS::AutoExposure, 1, &noCompute) == compute);
+                        CHECK(compute || noCompute.find("compute") != std::string::npos);
+                        CHECK(DisplaySettings::SetRendererSwitch(RS::RenderScale, 1) && DisplaySettings::SetRendererSwitch(RS::DynamicResolution, 0));
+                        frame();
+                        CHECK(cam.physicalBloom && cam.lut && cam.bokeh && cam.motionBlur && cam.filmGrain && cam.autoExposure == compute);
+                        CHECK(up.renderScale == 0.85f && up.sharpen == UpscaleSettings().sharpen && !up.dynamic);
+                    }
                     if (compute) {   // the light clusters off and on again: lit is built again between two frames
                         CHECK(DisplaySettings::SetRendererSwitch(RS::ManyLights, 0));
                         frame();
@@ -695,6 +821,15 @@ int main() {
                     frame();
                     CHECK(!sc->Screen().fog.on && sc->Screen().ssr.on && sc->Screen().antiAliasing == AntiAliasing::Temporal);
                     CHECK(SceneRenderer::GpuShadowCulling() && sc->Screen().ao && sc->Screen().aoHorizon);
+                    CHECK(sc->Screen().camera.bokeh && sc->Screen().camera.motionBlur && sc->Screen().upscale.renderScale == 1.0f);
+                    DisplaySettings::SetQuality(0);   // Low: 67 % with sharpening and TAA, no lens blur or motion blur
+                    frame();
+                    CHECK(sc->Screen().upscale.renderScale == 0.67f && sc->Screen().upscale.sharpen > 0.0f &&
+                          sc->Screen().antiAliasing == AntiAliasing::Temporal && !sc->Screen().camera.bokeh && !sc->Screen().camera.motionBlur);
+                    std::printf("  Low: TAA %s, drawn at %.2f (%u x %u), upscaled %s\n", sc->LastStats().taa ? "ran" : "did not run",
+                                sc->LastStats().renderScale, sc->LastStats().renderWidth, sc->LastStats().renderHeight,
+                                sc->LastStats().upscaled ? "yes" : "no");
+                    CHECK(!sc->LastStats().taa || (sc->LastStats().renderScale < 0.7f && sc->LastStats().upscaled));   // drawn smaller, brought back by TAA
                     DisplaySettings::SetRendererSupport(RS::VolumetricFog, compute, "This graphics device has no compute shaders (Noop).");
                     DisplaySettings::ResetToDefaults();
                     frame();
@@ -1344,6 +1479,77 @@ int main() {
         plain.CreateGameObject("P")->AddComponent<MeshRenderer>();
         CHECK(SceneSerializer::Serialize(plain).find("matx") == std::string::npos);
         std::filesystem::remove_all(dir);
+    }
+
+    TEST_STEP("camera effects' maths (CameraEffects.hpp, DofMath.hpp) and the scene's settings saved and loaded");
+    {
+        using namespace okay::okr::camfx;
+        // The histogram: one bin holds every pixel -> its centre; a few extreme pixels outside the middle shares do not count.
+        float bins[kBins] = {};
+        bins[BinOf(0.18f)] = 1000.0f;
+        CHECK(std::fabs(HistogramMeanLog2(bins) - BinLog2(BinOf(0.18f))) < 1e-4f);
+        bins[kBins - 1] = 20.0f;   // 2 % of the pixels very bright (above the 95 % share)
+        bins[0] = 300.0f;          // 23 % black (below the 50 % share)
+        CHECK(std::fabs(HistogramMeanLog2(bins) - BinLog2(BinOf(0.18f))) < 1e-4f);
+        CHECK(BinOf(0.0f) == 0 && BinOf(1e9f) == kBins - 1);
+        // Lagarde and de Rousiers' exposure: L -> 1 / (9.6 L); middle grey of a frame averaging L lands at L x exposure = 1 / 9.6.
+        CHECK(std::fabs(ExposureForLuminance(0.5f, 0.0f) - 1.0f / 4.8f) < 1e-6f);
+        CHECK(std::fabs(ExposureForLuminance(0.5f, 1.0f) - 2.0f / 4.8f) < 1e-6f);   // +1 EV: twice
+        // Eye adaptation: exponential, toward the measured value; darkening at half the speed.
+        float a = 0.0f;
+        for (int i = 0; i < 100; ++i) a = AdaptLog2(a, 4.0f, 0.1f, 1.5f);
+        CHECK(std::fabs(a - 4.0f) < 1e-3f);
+        const float up = AdaptLog2(0.0f, 1.0f, 0.1f, 1.5f), down = AdaptLog2(1.0f, 0.0f, 0.1f, 1.5f);
+        CHECK(std::fabs(up - (1.0f - std::exp(-0.15f))) < 1e-5f && std::fabs((1.0f - down) - (1.0f - std::exp(-0.075f))) < 1e-5f);
+        CHECK(std::fabs(BloomStrength(0.6f) - 0.04f) < 1e-6f && BloomStrength(100.0f) == 1.0f);
+        // The thin-lens circle: 50 mm at f/2 focused at 2 m, a point at 4 m: A = 25 mm, c = A f |4 - 2| / (4 (2 - 0.05))
+        // = 0.3205 mm on a 24 mm sensor -> 13.35 % of the picture's height. In focus: 0.
+        const float c = dof::ThinLensCoc(4.0f, 2.0f, 50.0f, 2.0f, 24.0f, 1000.0f);
+        CHECK(std::fabs(c - 0.025f * 0.05f * 2.0f / (4.0f * 1.95f) / 0.024f * 1000.0f) < 1e-3f);
+        CHECK(dof::ThinLensCoc(2.0f, 2.0f, 50.0f, 2.0f, 24.0f, 1000.0f) == 0.0f && dof::ThinLensCoc(4.0f, 2.0f, 50.0f, 0.0f, 24.0f, 1000.0f) == 0.0f);
+        CHECK(std::fabs(dof::ThinLensCoc(4.0f, 2.0f, 50.0f, 4.0f, 24.0f, 1000.0f) * 2.0f - c) < 1e-3f);   // half the aperture, half the circle
+        // The .cube reader (Adobe / Resolve text): size, domain, rows with red fastest; the identity table maps to itself.
+        Lut3D lut;
+        std::string err;
+        const std::string cube = "TITLE \"swap\"\n# a comment\nLUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n"
+                                 "0 0 0\n0 1 0\n1 0 0\n1 1 0\n0 0 1\n0 1 1\n1 0 1\n1 1 1\n";   // red and green swapped
+        CHECK(ParseCubeLut(cube, lut, &err) && lut.size == 2);
+        float in[3] = {1.0f, 0.0f, 0.25f}, out[3];
+        lut.Apply(in, out);
+        CHECK(std::fabs(out[0] - 0.0f) < 1e-5f && std::fabs(out[1] - 1.0f) < 1e-5f && std::fabs(out[2] - 0.25f) < 1e-5f);
+        CHECK(!ParseCubeLut("LUT_1D_SIZE 4\n", lut, &err) && !err.empty());
+        CHECK(!ParseCubeLut("LUT_3D_SIZE 2\n0 0 0\n", lut, &err));   // too few rows
+        const Lut3D id = IdentityLut(5);
+        const std::vector<std::uint8_t> strip = LutStrip(id);
+        Lut3D back;
+        CHECK(LutFromStrip(strip.data(), 25, 5, back) && back.size == 5);
+        float q[3] = {0.3f, 0.6f, 0.9f}, qo[3];
+        back.Apply(q, qo);
+        CHECK(std::fabs(qo[0] - 0.3f) < 0.01f && std::fabs(qo[1] - 0.6f) < 0.01f && std::fabs(qo[2] - 0.9f) < 0.01f);
+        // Grain noise: in 0..1, about uniform (mean near 0.5), and it changes from frame to frame.
+        double sum = 0.0; int changed = 0;
+        for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+            const float g = GrainNoise((float)x, (float)y, 3.0f);
+            CHECK(g >= 0.0f && g < 1.0f);
+            sum += g;
+            changed += std::fabs(g - GrainNoise((float)x, (float)y, 4.0f)) > 1e-4f;
+        }
+        CHECK(std::fabs(sum / 4096.0 - 0.5) < 0.03 && changed > 4000);
+        // Saved and loaded (the postcam record), and nothing written for the defaults.
+        Scene s{"cam"};
+        auto& p = s.renderSettings.post;
+        CHECK(SceneSerializer::Serialize(s).find("postcam") == std::string::npos);
+        p.autoExposure = true; p.exposureCompensation = -0.5f; p.adaptationSpeed = 3.0f; p.gradingLut = "looks/warm film.cube";
+        p.lutStrength = 0.75f; p.dofFStop = 2.8f; p.dofFocalLength = 85.0f; p.dofSensorHeight = 15.6f; p.motionBlur = true;
+        p.motionBlurShutter = 0.25f; p.filmGrain = 0.2f; p.grainSize = 2.0f;
+        const std::string text = SceneSerializer::Serialize(s);
+        Scene b2{"back"};
+        CHECK(text.find("postcam") != std::string::npos && SceneSerializer::Deserialize(b2, text));
+        const auto& q2 = b2.renderSettings.post;
+        CHECK(q2.autoExposure && q2.exposureCompensation == -0.5f && q2.adaptationSpeed == 3.0f && q2.gradingLut == "looks/warm film.cube");
+        CHECK(q2.lutStrength == 0.75f && q2.dofFStop == 2.8f && q2.dofFocalLength == 85.0f && q2.dofSensorHeight == 15.6f);
+        CHECK(q2.motionBlur && q2.motionBlurShutter == 0.25f && q2.filmGrain == 0.2f && q2.grainSize == 2.0f);
+        CHECK(SceneSerializer::Serialize(b2) == text);
     }
 
     TEST_MAIN_RESULT();

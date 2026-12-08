@@ -21,6 +21,20 @@
 namespace okay {
 namespace okr {
 
+/// OkayRenderer's camera effects (docs/rendering/okay_renderer.md "Camera effects"; CameraEffects.hpp): which of them
+/// this renderer may run. Each is on (rule 17); the scene's post settings say whether a frame uses it (automatic exposure,
+/// a look-up table, motion blur and film grain are off in a scene until set). Off falls back: the old glow, the old
+/// depth of field, no motion blur. SceneRenderer::ScreenSettings::camera; the environment variables turn one off for
+/// comparisons (OKAY_AUTO_EXPOSURE=0, OKAY_PHYSICAL_BLOOM=0, OKAY_LUT=0, OKAY_BOKEH=0, OKAY_MOTION_BLUR=0, OKAY_FILM_GRAIN=0).
+struct CameraEffectSwitches {
+    bool autoExposure = true;    ///< measured exposure with eye adaptation (compute)
+    bool physicalBloom = true;   ///< the downsample / upsample bloom (off: the old bright-pass glow)
+    bool lut = true;             ///< colour grading through a 3D look-up table
+    bool bokeh = true;           ///< depth of field with bokeh and the lens (off: the old blur by focus range)
+    bool motionBlur = true;      ///< per-object motion blur from TAA's motion picture
+    bool filmGrain = true;       ///< film grain (and the vignette, which the old chain already had)
+};
+
 /// The textures one frame of the chain reads and writes. `frame` is a render target (AO is multiplied into it, the
 /// glow-only bloom added onto it); `out` the RGBA8 target that receives the display picture (Apply only).
 struct PostTargets {
@@ -39,6 +53,10 @@ struct PostTargets {
     float focalHalf = 1.0f;        ///< 1 / (2 tan(fovY / 2)): world size to picture heights at distance 1
     int slot = 0;                  ///< the view's history (ScreenEffects::kViews)
     std::uint64_t frameNumber = 0; ///< turns the slices from frame to frame
+    // ---- camera effects ----
+    CameraEffectSwitches camera;
+    TextureHandle velocity;        ///< the motion pass's picture (motion blur), w x h; invalid: no motion blur
+    float dt = 1.0f / 60.0f;       ///< seconds since the last frame (eye adaptation)
 };
 
 class PostPasses {
@@ -72,6 +90,16 @@ public:
     /// with the strength and power it was resolved for; invalid when there is none. lit.okayshader reads it in the next
     /// frame (where each point was) to darken only the ambient light.
     TextureHandle HorizonAo(int w, int h, bool hdr, int slot, float& strength, float& power) const;
+    /// The camera effects the last Apply ran (stats and tests).
+    struct CameraEffectsRan { bool autoExposure = false, physicalBloom = false, lut = false, bokeh = false, motionBlur = false, grain = false; };
+    const CameraEffectsRan& LastCameraEffects() const { return m_lastFx; }
+    /// Camera-effect draws so far that had a texture slot left unbound (PassProgram::UnboundDraws): always 0 when right.
+    std::uint32_t CameraEffectsUnboundDraws() const;
+    /// The 3D look-up table last loaded (a .cube file or a strip picture): its size (0: none or it failed, with the reason).
+    int LutSize() const { return m_lutSize; }
+    const std::string& LutError() const { return m_lutError; }
+    /// Forget a view's adapted exposure (the next frame measures afresh).
+    void ResetExposure(int slot);
     /// Off: the horizon-based occlusion is still computed (its history goes on) but not multiplied onto the frame, because
     /// lit.okayshader applied it to the ambient light. The old SSAO (no motion / surface pictures) always multiplies.
     void SetAoToFrame(bool on) { m_aoToFrame = on; }
@@ -87,6 +115,23 @@ private:
     void RecordAo(std::uint16_t& view, const PostTargets& t, Set& s, float radius, float strength, float power, float depthFar);
     bool RecordHorizonAo(std::uint16_t& view, const PostTargets& t, Set& s, float radius, float strength, float power);
     PassProgram m_gtao[3];   // gtao.okayshader MODE 0 / 1 / 2 (invalid: the old SSAO only)
+    // ---- camera effects (built in Init; an effect whose programs failed is skipped) ----
+    PassProgram m_bloom[4], m_bokeh[2], m_motionBlur, m_finish, m_aeApply;
+    ProgramHandle m_ae[3];                       // exposure.okayshader MODE 0 / 1 / 2 (compute)
+    int m_aeStage[3][6] = {};                    // per mode: the stages of tiles, tilesIn, hist, histIn, stateIn, stateOut
+    ComputeBufferHandle m_aeTiles, m_aeHist, m_aeState[4][2], m_aeDummy[6];
+    int m_aeCur[4] = {0, 0, 0, 0};
+    bool m_aeValid[4] = {false, false, false, false};
+    TextureHandle m_lutTex;
+    std::string m_lutName, m_lutError;
+    int m_lutSize = 0;
+    CameraEffectsRan m_lastFx;
+    Device* m_fxDev = nullptr;                   // the device the camera effects' programs and buffers are on
+    bool EnsureCameraTargets(Set& s, bool bloom, bool fx);
+    bool BuildCameraEffects(Device& dev);
+    void DestroyCameraEffects();
+    bool RecordAutoExposure(std::uint16_t& view, const PostTargets& t, const rhi::PostChainSettings& ps);
+    bool EnsureLut(const std::string& name);
     bool m_lastHorizon = false;
     bool m_aoToFrame = true;
     TextureHandle Color(RenderTargetHandle rt) const;

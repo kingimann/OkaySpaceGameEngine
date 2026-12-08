@@ -1,0 +1,16 @@
+// OkayRenderer: automatic exposure's last step (exposure.okayshader): every pixel of the frame multiplied by the exposure
+// the compute passes left in state (drawn with a multiplying blend; alpha 1 keeps the frame's coverage). Our own code.
+shader "Okay/AutoExposureApply";
+program;
+
+attribute vec2 a_position;
+buffer state read;   // (adapted log2 luminance, measured, exposure, valid)
+
+vertex {
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec4 s = state[0.0];
+    float e = s.w > 0.5 ? s.z : 1.0;
+    color = vec4(e, e, e, 1.0);
+}

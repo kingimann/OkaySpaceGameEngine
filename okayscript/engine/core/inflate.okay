@@ -993,3 +993,36 @@ export "C" function okay_inflate_message(int code, ptr<unsigned char> buf, unsig
     }
     return m.length
 }
+
+// ---- for OkayScript callers (the HTTP client's gzip and deflate bodies, okayscript/engine/platform/http.okay)
+
+// A zlib (kind 1) or gzip (kind 2) stream decoded with the strict options (okay::inflate::Options' defaults: complete
+// codes, trailers checked, decoding past `maxOut` bytes is an error) into `out`, as okay::inflate::Zlib and Gzip with
+// Options{maxOutput = maxOut}: 0, or an error code whose words Message gives (`out` is then empty). The output goes
+// into a block of the decoder's whole limit, so Output.grow is never called: a first try with a small limit, and when
+// that runs out (kTooBig) a try with four times the room, up to `maxOut`. A try that ends within a smaller limit ends
+// the same with a larger one (the limit only adds kTooBig), so the last try's answer is the answer with `maxOut`.
+public function DecodeTo(int kind, unsigned char[] input, unsigned long maxOut, ref string out) -> int {
+    out = string()
+    unsigned long cap = input.length * 8
+    if (cap < 65536) { cap = 65536 }
+    while (true) {
+        if (cap > maxOut) { cap = maxOut }
+        unsafe {
+            ptr<unsigned char> block = if (cap == 0) 0 as ptr<unsigned char> else mem.Alloc(cap)
+            var op = Options { maxOutput = cap, hint = 0, stopAtMax = false, strictCodes = true, checkTrailer = true }
+            var o = Output { data = block, room = cap, size = 0, limit = cap, capped = false, ctx = 0 as ptr<unsigned char>,
+                             grow = 0 as unsigned long as extern "C" (ptr<unsigned char>, unsigned long) => ptr<unsigned char> }
+            ptr<unsigned char> p = if (input.length == 0) 0 as ptr<unsigned char> else input.Data()
+            int r = if (kind == 1) ZlibInto(p, input.length, ref o, op) else GzipInto(p, input.length, ref o, op)
+            if (r == kOk) {
+                out.Reserve(o.size)
+                out.AppendBytes(block, o.size)
+            }
+            if (cap != 0) { mem.Free(block, cap) }
+            if (r != kTooBig || cap >= maxOut) { return r }
+        }
+        cap = if (cap > maxOut / 4) maxOut else cap * 4
+    }
+    return kOk
+}

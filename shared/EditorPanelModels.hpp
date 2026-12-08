@@ -670,6 +670,15 @@ struct PostValues {
     float ssaoRadius = 0.5f, ssaoIntensity = 1.0f, ssaoPower = 1.0f;
     bool dof = false;
     float dofFocus = 10.0f, dofRange = 5.0f;
+    // Camera effects (OkayRenderer; Scene::RenderSettings::PostSettings)
+    bool autoExposure = false;
+    float exposureCompensation = 0.0f, adaptationSpeed = 1.5f;
+    std::string gradingLut;
+    float lutStrength = 1.0f;
+    float dofFStop = 0.0f, dofFocalLength = 50.0f, dofSensorHeight = 24.0f;
+    bool motionBlur = false;
+    float motionBlurShutter = 0.5f;
+    float filmGrain = 0.0f, grainSize = 1.0f;
 };
 
 struct PostProcessModel {

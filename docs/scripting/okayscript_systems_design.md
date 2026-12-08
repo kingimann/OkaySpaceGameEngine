@@ -9207,3 +9207,137 @@ stream-json events, the options the C++ passes), the WHATWG HTML standard's serv
 the C standard's `printf` ("%g", "%.2f", "%.3f") and `toupper` / `tolower` in the C locale, and the general greedy
 line-breaking method. Our own code; no other project's code. **Possible IP conflicts:** none found ("Claude", "Claude
 Code" and "Anthropic" appear as the names of the service the C++ already talks to, in strings the C++ already sends).
+
+## 109. Platform layer port, step 1: the HTTP client logic, HID descriptors, the pad map file, the desktop tables (2026-12-08)
+
+The first step of the "Platform layer and windowing" row (`docs/status/okayscript_migration.md`): the largest pure parts
+of the platform layer, ported and compared with the C++; not switched on in the engine. A survey of the 27,158 lines
+(`engine/src/Platform/**` with `Account/` and `Steam/`, and the 42 headers of `engine/include/okay/Platform/**`) first
+sorted every file into three kinds:
+
+- **Pure logic** (data in, data out): `OwnHttp.hpp` (all but the `Fetch` loop's Connector and clock), `HidParser.hpp`,
+  `PadMap.hpp`, `DisplayModeMath.hpp`, `CursorMap.hpp`, `Win32Keys.hpp`, `HeldInput.hpp`, `UriList.hpp`,
+  `TrayProtocol.hpp`, `WindowLogic.hpp`, `Win32Messages.hpp` (click counting and the window procedure's decisions),
+  `Win32PadIdentity.hpp`, `Win32XInput.hpp` (slots, hot-plug, rumble timer), `AudioPump.hpp`, `PullAudio.hpp` (its
+  conversion; the atomics are one thread's here), `WebInput.hpp`, `HardwareModel.cpp` (cpuid decoding, names, profiles,
+  the report text), `TrianglePainter.cpp` (the painters' API-free rules), `BmpWriter.hpp`, `Lifecycle.hpp`,
+  `SuspendSave.hpp`, `MobilePower.hpp`, `Mobile.cpp`'s rules and `MobileSettings.cpp` (but `ApplyAtStart`),
+  `TextFilter.hpp` (but its file read), `Privacy.hpp`, `ChatDelivery.hpp`, `HttpCache.hpp`'s rules, and the request
+  builders and answer readers inside `Account/AccountService.hpp`, `AccountData.hpp`, `Friends.hpp`, `Invites.hpp`,
+  `Messages.hpp`, `Forums.hpp`, `Workshop.hpp`, `Profiles.hpp`, `Parties.hpp`, `Servers.hpp`, `Admin.hpp`,
+  `TestSessions.hpp`, `Notifications.hpp`, `ProjectSync.hpp` (its plans and texts) and `PlayFab.hpp`.
+- **OS, window, audio, GPU, socket and process glue**: `OwnWin32.cpp`, `OwnWin32Audio.cpp`, `OwnWin32Hid.cpp`,
+  `Win32Display.hpp`, `Win32Ime.hpp`, `Win32Icon.hpp`, `Win32KeyMouse.hpp`, `Win32Hid.hpp`, `OwnLinux.cpp/.hpp`,
+  `OwnLinuxX11.cpp`, `OwnLinuxEvdev.cpp`, `OwnLinuxAudio.cpp`, `WebBackend.cpp` (the browser), `GLPainter.cpp`,
+  `D3D11Painter.cpp`, `Painter.cpp/.hpp`, `NullAudio.cpp`, `Platform.cpp`, `BackendWait.cpp`, `Internal.hpp`,
+  `Hardware.cpp`, `HardwareGpu.cpp`, `SystemWindow.hpp`, `Mobile.cpp`'s platform hooks, `MobileScriptApi.cpp` (script
+  bindings), `OwnHttpNet.hpp` (sockets, the proxy tunnel, TLS through the system library), `OwnHttpDownload.hpp`
+  (files and resume), `NativeHttp.hpp` and `NativeFetch.hpp` (WinHTTP and the HTTP seam), `WebFetch.hpp`,
+  `Achievements.hpp` and `GameIpc.hpp` (files), `BlockList.hpp` (network calls), the network calls of every social
+  header above, `Account/Account.cpp`, and `Steam/` (the Steamworks SDK hook and its simulation).
+- **Cryptography** (rule 18, stays C++; a port takes its results as inputs): SHA-256, HMAC-SHA-256 and PBKDF2 used by
+  `Account/AccountDetail.hpp` and `AccountService.hpp` (password hashing, signed requests), the SHA-256 checks of
+  `NativeFetch.hpp`, `OwnHttpDownload.hpp` and `ProjectSync.hpp`, and TLS in `OwnHttpNet.hpp`.
+
+Four modules in `okayscript/engine/platform/`, each with a `*_c.okay` C interface:
+
+- **`http.okay`** (`OwnHttp.hpp`, 959 lines): `ParseUrl` (http and https only, IPv6 literals, no user info, ports
+  1..65535, the fragment dropped, an empty path made "/"), `RemoveDotSegments` (RFC 3986 5.2.4), `ResolveLocation`
+  (absolute, scheme-relative, absolute-path, query-only, fragment-only and relative Locations), `ParseHeaderLine`,
+  `BuildRequest` (the client's own headers refused in any case, User-Agent, Accept-Encoding, Connection, the
+  Content-Length rule), the response `Reader` over a list of chunks as the C++'s reader is over its `Stream` (reads of
+  up to 16 KiB, empty reads skipped, read errors with their `Err`), `Line` (bare LF, CR or NUL refused, the line
+  limits), `ReadHead` (interim answers, 101 refused, the head and header-count limits), `ContentCoding`,
+  `DetermineFraming`, `ReadBody` (length, chunked with extensions and trailers, close-delimited; gzip and deflate
+  bodies collected under `maxEncodedBytes` and decoded at the end; a sink that can stop the transfer), the cookie jar
+  (`Store` and `HeaderFor`: host-only, Path, Secure, Max-Age, the 64-cookie and 8000-byte caps, longer paths first,
+  stably), `ParseContentRange`, `RequestedRangeStart`, `ParseRangeRequest`, `SensitiveHeader`, `ConnectionReusable`,
+  `ErrName`. The clock is not read: the jar takes the time in seconds.
+- **`hid.okay`** (`HidParser.hpp`): the HID 1.11 short-item parser (global, local and main items, push and pop to depth
+  8, long items skipped, the 4096-field, 4096-usage and 65536-bit limits, a field's usages filled with the last one),
+  `ReportBits`, `ReadBits` (little-endian bit order, sign extension, a wrapping bit offset), `LayoutFromFields` (8 axes,
+  32 buttons, 2 hats), `NormalizeAxis`, `HatBits`.
+- **`pad_map.okay`** (`PadMap.hpp`): standard axes and buttons from raw axes, buttons and hats (inverted, one half, a
+  trigger's 0..32767, a stick past a quarter as a press), `GuessMap`, the pad map file (sections, hex ids, names cut at 80
+  bytes, every control, comments, a later entry replacing an earlier one, each problem reported with its line), the
+  product name made safe to show (cut at 63 bytes outside a UTF-8 character) and the fallback name. Not OkayInput's
+  controller mapping (`okayscript/engine/okayinput/controller_mapping.okay`), which ports a separate C++ system with its
+  own text; each port follows its own C++.
+- **`desktop.okay`**: `DisplayModeMath.hpp` (a mode line's rate, the mode list with the current one first),
+  `CursorMap.hpp` (both tables), `Win32Keys.hpp` (scan codes with and without the extended flag), `HeldInput.hpp` (the
+  held table, Shift/Ctrl/Alt/Gui, the release events copied from a base event, `Sync`), `UriList.hpp` (percent-decoding
+  and file URIs), `TrayProtocol.hpp` (both callback versions, positions, the actions, "TaskbarCreated") and
+  `WindowLogic.hpp` (DIPs to pixels, the first-run UI scale, the focus rules).
+
+**Shared code extended:** `engine.core.inflate` got `DecodeTo(kind, bytes, maxOut, ref out)` (zlib or gzip into a
+`string` with the strict options of `okay::inflate::Zlib` / `Gzip`), listed in `docs/engine/shared_code.md`. It gives
+the decoder a block of its whole limit, so the decoder's grow callback is never called: a first try with a small limit
+and, when that runs out, tries with four times the room up to `maxOut` (a try that ends within a smaller limit ends the
+same with a larger one, so the last try's answer is the answer with `maxOut`). The `inflate_compare` program still
+passes. Other reuse: `engine.core.text_util` (`LowerAsciiChar`, `LowerAscii`, `HexDigitValue`) and
+`engine.okayinput.text_bytes` (`SameNoCase`, `FindByte`, `FindLastByte`, `FindText`, the C text helpers).
+
+**Engine change** (`engine/src/Platform/DisplayModeMath.hpp`; `-fsyntax-only` with g++ and MinGW, and compiled into
+`platform_desktop_compare`): `RefreshFromModeLine` turned a double into an int with a plain cast, undefined for a rate
+past 2^31 (a broken mode line with a huge clock and tiny totals); it now goes through `SafeInt`, which saturates as
+OkayScript's `as int` does. Header interfaces unchanged.
+
+**Not bit for bit, on purpose.** Nothing in the outputs. The port has no Brotli hook (`Limits::brotli` is a C++
+function pointer); the tests give the C++ none either, and then both treat "br" alike. The cookie jar's expiry is
+compared only where no cookie can expire: the C++ reads the steady clock and the port takes 0, and a Max-Age is at
+least one second while a jar session in the test lasts microseconds. `Fetch` (the redirect loop over a `Connector`,
+deadlines, the keep-alive pool) is not ported.
+
+**Results** (`tests/okayscript_compare/interop/platform_http_compare.cpp`, `platform_hid_compare.cpp`,
+`platform_pad_map_compare.cpp`, `platform_desktop_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`):
+60,000 URLs from pieces and damaged (19,565 read), each with a Location resolved against it (17,345 resolved) and a
+dot-segment path; 40,000 header lines, requests from any method, raw URL parts, headers and bodies, and the Range checks
+on their headers; 25,000 response streams (interim answers, status lines good and bad, every framing and its
+conflicts, chunk sizes of 16 and 17 hex digits, lines at the 4096-byte and head limits, gzip and zlib bodies written by
+the engine's own DEFLATE writer and damaged, up to three answers on one connection, read errors, small limits, a sink
+that stops) cut into random reads; 80,000 cookie-jar steps (17,999 cookies stored); 50,018 Content-Range and error-name
+checks; 40,000 HID descriptors (126,571 fields; runs of push and pop; reports read through every layout) and 300,000
+bit reads, scales and hats; 3,000 pad-map databases fed 9,000 files (3,641 entries, 94,528 problems reported) with
+24,000 reads through them and through guesses, 60,000 sources, product names and fallback names; 200,000 mode lines,
+30,000 mode lists, every cursor shape and scan code, 180,000 held-input steps, 60,000 uri-lists (5,839 paths), 200,000
+tray callbacks and 220,008 window-rule checks. 0 differences. Run as linux-x64 objects, as a shared library and as
+windows-x64 code through the stand-ins; the four programs linked for windows-x64 by MinGW and checked by `check_pe`
+(not run); the linux-arm64 objects build.
+
+**Planted bugs.** 15 one-line changes (the rate's rounding, ReleaseKeys keeping mods, the percent-escape's last
+position, the tray position without wParam, the push depth, ReadBits' signed test, a 4-way hat, the head limit's `>`,
+the chunk size's 16 digits, the cookie default path at '/', the trailing '/' of dot segments, a line's length limit,
+the pad map index limit, the product name's 63 bytes, and `Line`'s `Avail() > maxLen`): 14 caught. Three needed
+stronger inputs first (runs of push, 16- and 17-digit chunk sizes, lines at the limits). The last one is missed: with
+`maxLen + 1` the reader asks for one more read and then reports the same "response line too long", unless the stream
+ends at exactly that byte; it is listed rather than chased.
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C boundary): a 2,000-line uri-list 2.8x the C++ time, a
+usual pad's descriptor and layout 4.7x (a `List` per field's usages), a 66 KB chunked response 11x (it was 33x until the
+C interface copied each chunk in one go; most of what is left is the copies at the boundary). Not tuned.
+
+**Language gaps found** (worked around, the compiler not changed): (1) an `export "C"` function of an *imported* module
+gets no Microsoft x64 edge stub in a windows-x64 object, so its name used as a C function pointer does not link there
+(it does on linux-x64): `DecodeTo` was written without a callback; (2) `in` is a reserved word, not a parameter name
+(OS1002); (3) no `[0; N]` array repeat (OS1002): a struct field holds the zeroed array; (4) a struct with a `string`
+field has no `.Copy()` (OS2010): a copy function; (5) `ref var` on a place reached through `(*p).` is refused (OS2161):
+indexing instead; (6) `List` has no `Set`: `At(i) = v`; (7) as in note 106, no `\x..` escape: `PushByte`. None blocked
+the port.
+
+**Still C++, and why.** The OS, window, audio, GPU, socket, file and process glue and the cryptography above.
+**Not done** (the next steps, by size of pure logic): the social headers' request builders and answer readers
+(`AccountService`, `Messages`, `ProjectSync`'s plans, `Friends`, `Workshop`, `Forums`, `Profiles`, `Invites`,
+`ChatDelivery`, `Admin`, `Servers`, `TestSessions`, `Parties`, `Privacy`, `TextFilter`, `HttpCache`'s rules,
+`Notifications`, `PlayFab`), `MobileSettings.cpp` and `Mobile.cpp`'s rules, `MobilePower`, `Lifecycle`, `SuspendSave`,
+`PullAudio`, `AudioPump`, `WebInput`, `Win32Messages`, `Win32PadIdentity`, `Win32XInput`, `HardwareModel.cpp`,
+`TrianglePainter.cpp`, `BmpWriter`, `Fetch`'s redirect loop; then switches in the engine. The Steam folder was not
+started. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/Platform/OwnHttp.hpp`, `WindowLogic.hpp`,
+`engine/src/Platform/HidParser.hpp`, `PadMap.hpp`, `DisplayModeMath.hpp`, `CursorMap.hpp`, `Win32Keys.hpp`,
+`HeldInput.hpp`, `UriList.hpp`, `TrayProtocol.hpp`), themselves written from RFC 9110 and RFC 9112, RFC 3986, RFC 6265
+(a strict subset), RFC 2483, RFC 1950 and RFC 1952, the USB "Device Class Definition for HID 1.11" and HID Usage
+Tables, the X Resize and Rotate extension protocol, and Microsoft's public documentation of scan codes, cursor ids,
+window messages and Shell_NotifyIcon; the C standard's descriptions of the integer and float conversions. Our own code;
+no other project's code. **Possible IP conflicts:** none found (the cursor ids, scan codes and message numbers are
+interface facts from public documentation, as in the C++).

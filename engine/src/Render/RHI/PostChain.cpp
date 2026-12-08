@@ -590,6 +590,12 @@ PostChainSettings PostSettingsFor(const Scene::RenderSettings& rs, bool hdr) {
     s.dof = p.dof;
     s.dofFocus = p.dofFocus; s.dofRange = p.dofRange;
     s.edgeSmooth = p.fxaa;
+    s.autoExposure = p.autoExposure;
+    s.exposureCompensation = p.exposureCompensation; s.adaptationSpeed = p.adaptationSpeed;
+    s.lut = p.gradingLut; s.lutStrength = p.lutStrength;
+    s.dofFStop = p.dofFStop; s.dofFocalLength = p.dofFocalLength; s.dofSensorHeight = p.dofSensorHeight;
+    s.motionBlur = p.motionBlur; s.motionShutter = p.motionBlurShutter;
+    s.grain = p.filmGrain; s.grainSize = p.grainSize;
     return s;
 }
 

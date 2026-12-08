@@ -577,7 +577,7 @@ std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, c
             SamplerDesc lin; lin.clamp = true; lin.linear = true;
             SamplerDesc nearest; nearest.clamp = true; nearest.linear = false;
             const bool lens = ps.dofFStop > 0.0f;
-            const float maxCoc = std::max(8.0f, (float)t.h * 0.04f);   // the largest circle: 4 % of the picture's height
+            const float maxCoc = std::max(12.0f, (float)t.h * 0.06f);   // the largest circle: 6 % of the picture's height
             for (PassProgram& p : m_bokeh) {
                 p.Uniform4("u_bokeh", lens ? 1.0f : 0.0f, ps.dofFocus, lens ? ps.dofFocalLength : ps.dofRange, ps.dofFStop);
                 p.Uniform4("u_bokeh2", ps.dofSensorHeight, (float)t.h, maxCoc, ps.depthFar);

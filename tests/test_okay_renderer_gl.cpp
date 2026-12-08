@@ -27,6 +27,8 @@
 #include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Render/OkayRenderer/CameraEffects.hpp"
+#include "okay/Render/DofMath.hpp"
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
 #include "okay/Components/ReflectionProbe.hpp"
@@ -670,7 +672,7 @@ int main() {
     const Caps& caps = r->GetDevice()->GetCaps();
     std::printf("  renderer %s, %s, depth %s, origin %s, max texture %u\n", caps.rendererName.c_str(), caps.adapter.c_str(),
                 caps.homogeneousDepth ? "-1..1" : "0..1", caps.originBottomLeft ? "bottom-left" : "top-left", caps.maxTextureSize);
-    const char* shots = std::getenv("OKAY_TEST_SHOTS");   // optional: save the pictures there
+    const char* shots = std::getenv("OKAY_TEST_SHOTS") ? std::getenv("OKAY_TEST_SHOTS") : std::getenv("OKAY_SHOT_DIR");   // optional: save the pictures there
     // Ray tracing is on by default where the device has compute; the steps before the ray tracing ones check the shadow
     // maps and compare pictures with the old OpenGL renderer, so they take the shadow maps (the ray tracing steps below
     // turn it on and compare the two).
@@ -5484,6 +5486,282 @@ int main() {
     CombinationTest(*r, shots, clear);
     TEST_STEP("the courtyard showcase at 1280 x 720, everything on and off (only with OKAY_TEST_SHOTS)");
     CourtyardShowcase(*r, shots, clear);
+
+    // ---- camera effects (PostPasses; CameraEffects.hpp): measured against their formulas ----
+    {
+        const int CW = 128, CH = 96;
+        const Vec3 cEye{0, 0, 5.0f};
+        const Mat4 cVp = Mat4::Perspective(40.0f, (float)CW / CH, 0.1f, 100.0f) * Mat4::LookAt(cEye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        SceneRenderer* cs = r->Scene3D();
+        // A scene in the HDR chain (the filmic switch on) with the plain curve: the picture is clamp(light x exposure) ^ (1 / 2.2).
+        auto camScene = [](Scene& s) {
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = true;
+            s.renderSettings.post.tonemap = Scene::RenderSettings::PostSettings::TonemapNone;
+            s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+            GameObject* sun = s.CreateGameObject("Sun");
+            sun->AddComponent<Light>()->intensity = 0.0f;
+        };
+        auto unlitBox = [](Scene& s, const char* name, Color c, Vec3 at, Vec3 scale) {
+            GameObject* g = s.CreateGameObject(name);
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Cube(1.0f); m->unlit = true; m->color = c;
+            g->transform->localPosition = at; g->transform->localScale = scale;
+            return g;
+        };
+        auto frame = [&](Scene& s) {
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            return rhitest::Bytes(r->RenderScene(s, cVp, cEye, CW, CH, clear), CW, CH);
+        };
+        auto at = [&](int x, int y) { return ((std::size_t)y * CW + (std::size_t)x) * 4; };
+        auto lin = [](std::uint8_t v) { return std::pow(v / 255.0, 2.2); };
+
+        TEST_STEP("automatic exposure: the histogram's exposure on the first frame, then the eye adapts at its rate");
+        if (cs && r->GetDevice()->GetComputeCaps().compute) {
+            const float keepSec = SceneRenderer::ExposureFrameSeconds();
+            SceneRenderer::ExposureFrameSeconds() = 0.1f;
+            cs->ResetExposure();
+            Scene s{"exposure"};
+            camScene(s);
+            s.renderSettings.post.autoExposure = true;
+            s.renderSettings.post.adaptationSpeed = 1.5f;
+            GameObject* wall = unlitBox(s, "Wall", Color{0.5f, 0.5f, 0.5f, 1.0f}, Vec3{0, 0, -1}, Vec3{40, 40, 0.1f});
+            // What the passes compute (CameraEffects.hpp): every pixel one luminance L (lit's linear light: colour ^ 2.2).
+            auto expect = [&](float log2Adapted, float L) {
+                const float e = camfx::ExposureForLuminance(std::pow(2.0f, log2Adapted), 0.0f);
+                return 255.0f * std::pow(std::min(L * e, 1.0f), 1.0f / 2.2f);
+            };
+            const float L1 = std::pow(0.5f, 2.2f), L2 = std::pow(0.85f, 2.2f);
+            const float m1 = camfx::BinLog2(camfx::BinOf(L1)), m2 = camfx::BinLog2(camfx::BinOf(L2));
+            const std::vector<std::uint8_t> f0 = frame(s);
+            const int c0 = f0[at(CW / 2, CH / 2)];
+            std::printf("  first frame: %d (expected %.1f: luminance %.3f, bin centre 2^%.3f); exposure ran %d\n", c0, expect(m1, L1), L1, m1,
+                        (int)cs->LastStats().autoExposure);
+            CHECK(cs->LastStats().autoExposure);
+            CHECK(std::fabs(c0 - expect(m1, L1)) <= 2.0f);
+            // Brighter: the measured luminance jumps, the adapted one follows 1 - exp(-0.1 x 1.5) of the way a frame.
+            wall->GetComponent<MeshRenderer>()->color = Color{0.85f, 0.85f, 0.85f, 1.0f};
+            float adapted = m1;
+            float worst = 0.0f;
+            int last = 0;
+            for (int f = 1; f <= 30; ++f) {
+                adapted = camfx::AdaptLog2(adapted, m2, 0.1f, 1.5f);
+                const std::vector<std::uint8_t> px = frame(s);
+                last = px[at(CW / 2, CH / 2)];
+                const float want = expect(adapted, L2);
+                worst = std::max(worst, std::fabs(last - want));
+                if (f == 1 || f == 5 || f == 30) std::printf("  frame %d after the change: %d (expected %.1f)\n", f, last, want);
+            }
+            CHECK(worst <= 2.0f);
+            CHECK(std::fabs(last - expect(m2, L2)) <= 2.0f);   // converged
+            // Darker again: half the speed.
+            wall->GetComponent<MeshRenderer>()->color = Color{0.5f, 0.5f, 0.5f, 1.0f};
+            const std::vector<std::uint8_t> d1 = frame(s);
+            const float wantDark = expect(camfx::AdaptLog2(adapted, m1, 0.1f, 1.5f), L1);
+            std::printf("  one frame after going darker: %d (expected %.1f; adapting at half the speed)\n", d1[at(CW / 2, CH / 2)], wantDark);
+            CHECK(std::fabs(d1[at(CW / 2, CH / 2)] - wantDark) <= 2.0f);
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_cam_exposure.png", rhitest::FlipRows(d1.data(), CW, CH), CW, CH);
+            SceneRenderer::ExposureFrameSeconds() = keepSec;
+        } else {
+            std::printf("  SKIP: no compute on this device\n");
+        }
+
+        TEST_STEP("physically based bloom: light moved, not added (energy kept), spread past the object, no fireflies");
+        if (cs) {
+            // A bright square on black, emissive (lit, linear light): its light, decoded from the picture, summed.
+            auto glowScene = [&](Scene& s, float strength, float size, bool bloom) {
+                camScene(s);
+                GameObject* g = s.CreateGameObject("Glow");
+                auto* m = g->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f); m->color = Color::Black; m->specular = 0.0f;
+                m->emissive = Color{1.0f, 1.0f, 1.0f, 1.0f}; m->emissiveStrength = strength;
+                g->transform->localScale = Vec3{size, size, 0.05f};
+                unlitBox(s, "Back", Color::Black, Vec3{0, 0, -2}, Vec3{40, 40, 0.1f});
+                s.renderSettings.post.bloom = bloom;
+                s.renderSettings.post.bloomIntensity = 4.5f;   // strength 0.3 (CameraEffects.hpp BloomStrength)
+            };
+            auto energy = [&](const std::vector<std::uint8_t>& px, double* outside) {
+                double sum = 0.0, out = 0.0;
+                for (int y = 0; y < CH; ++y)
+                    for (int x = 0; x < CW; ++x) {
+                        const double v = lin(px[at(x, y)]);
+                        sum += v;
+                        if (std::abs(x - CW / 2) > 12 || std::abs(y - CH / 2) > 12) out += v;
+                    }
+                if (outside) *outside = out;
+                return sum;
+            };
+            Scene a{"no bloom"}, b{"bloom"};
+            glowScene(a, 0.5f, 0.6f, false);
+            glowScene(b, 0.5f, 0.6f, true);
+            double outA = 0, outB = 0;
+            const std::vector<std::uint8_t> pa = frame(a);
+            const std::vector<std::uint8_t> pb = frame(b);
+            const double ea = energy(pa, &outA), eb = energy(pb, &outB);
+            std::printf("  light in the picture without bloom %.2f, with %.2f (ratio %.3f); outside the square %.2f -> %.2f; physical %d\n",
+                        ea, eb, eb / ea, outA, outB, (int)cs->LastStats().physicalBloom);
+            CHECK(cs->LastStats().physicalBloom);
+            CHECK(std::fabs(eb / ea - 1.0) < 0.04);   // energy kept (the frame's edges lose a little)
+            CHECK(outB > outA + 0.05 * ea);           // and spread out
+            // Fireflies: a very bright small object should not make a halo in proportion to its brightness (the first
+            // halving weighs bright boxes down).
+            Scene c{"dim dot"}, d{"bright dot"};
+            glowScene(c, 4.0f, 0.12f, true);
+            glowScene(d, 40.0f, 0.12f, true);
+            double hc = 0, hd = 0;
+            energy(frame(c), &hc);
+            const std::vector<std::uint8_t> pd = frame(d);
+            energy(pd, &hd);
+            std::printf("  the halo of a small dot at 4: %.3f, at 40 (10 x brighter): %.3f (ratio %.2f)\n", hc, hd, hd / std::max(hc, 1e-9));
+            CHECK(hd > hc && hd / std::max(hc, 1e-9) < 4.0);
+            if (shots) {
+                rhitest::SaveUpright(std::string(shots) + "/okr_cam_bloom_off.png", rhitest::FlipRows(pa.data(), CW, CH), CW, CH);
+                rhitest::SaveUpright(std::string(shots) + "/okr_cam_bloom_on.png", rhitest::FlipRows(pb.data(), CW, CH), CW, CH);
+            }
+        }
+
+        TEST_STEP("depth of field from the lens: a line's blur matches the thin-lens circle of confusion; in focus it stays sharp");
+        if (cs) {
+            // A thin white upright line on a black wall far behind; the lens focused at 5 m (on the line) or at 2 m.
+            auto lineAt = [&](float focus, float fStop, std::vector<std::uint8_t>& px) {
+                Scene s{"dof"};
+                camScene(s);
+                unlitBox(s, "Line", Color::White, Vec3{0, 0, 0}, Vec3{0.05f, 3.0f, 0.05f});
+                unlitBox(s, "Back", Color::Black, Vec3{0, 0, -60}, Vec3{200, 200, 0.1f});
+                auto& p = s.renderSettings.post;
+                p.dof = true; p.dofFocus = focus; p.dofFStop = fStop; p.dofFocalLength = 50.0f; p.dofSensorHeight = 24.0f;
+                px = frame(s);
+                // The width: columns of the middle row brighter than 2 % of the row's brightest.
+                const std::size_t row = (std::size_t)(CH / 2);
+                double peak = 0.0;
+                for (int x = 0; x < CW; ++x) peak = std::max(peak, lin(px[(row * CW + x) * 4]));
+                int n = 0;
+                for (int x = 0; x < CW; ++x) n += lin(px[(row * CW + x) * 4]) > 0.02 * peak;
+                return n;
+            };
+            std::vector<std::uint8_t> sharp, soft;
+            const int wSharp = lineAt(5.0f, 1.4f, sharp);
+            const float lineW = (float)wSharp;   // the line's own width in pixels
+            const bool bokehRan = cs->LastStats().bokeh;
+            const int wSoft = lineAt(0.7f, 1.4f, soft);
+            const float coc = dof::ThinLensCoc(5.0f, 0.7f, 50.0f, 1.4f, 24.0f, (float)CH);
+            const float maxCoc = std::max(12.0f, CH * 0.06f);
+            const float want = std::min(coc, maxCoc);
+            std::printf("  in focus: %d columns; focused at 0.7 m: %d columns (circle %.1f px, the largest drawn %.1f); bokeh %d\n",
+                        wSharp, wSoft, coc, maxCoc, (int)bokehRan);
+            CHECK(bokehRan);
+            CHECK(wSharp <= 3);
+            CHECK(std::fabs(wSoft - (want + lineW)) <= std::max(3.0f, want * 0.25f));
+            // A smaller aperture (f/8) focused nearer the line: its circle is a small fraction of a pixel.
+            std::vector<std::uint8_t> f8;
+            const int w8 = lineAt(4.0f, 8.0f, f8);
+            const float coc8 = dof::ThinLensCoc(5.0f, 4.0f, 50.0f, 8.0f, 24.0f, (float)CH);
+            std::printf("  f/8 focused at 4 m: %d columns (circle %.2f px)\n", w8, coc8);
+            CHECK(std::fabs(w8 - (coc8 + lineW)) <= 3.0f);
+            if (shots) {
+                rhitest::SaveUpright(std::string(shots) + "/okr_cam_dof_sharp.png", rhitest::FlipRows(sharp.data(), CW, CH), CW, CH);
+                rhitest::SaveUpright(std::string(shots) + "/okr_cam_dof_soft.png", rhitest::FlipRows(soft.data(), CW, CH), CW, CH);
+            }
+        }
+
+        TEST_STEP("motion blur: a moving box's edge spreads over its motion x the shutter; a still one stays sharp");
+        if (cs) {
+            auto edgeWidth = [&](const std::vector<std::uint8_t>& px) {
+                const std::size_t row = (std::size_t)(CH / 2);
+                int n = 0;
+                for (int x = 0; x < CW; ++x) { const int v = px[(row * CW + x) * 4]; n += v > 25 && v < 230; }
+                return n;   // both edges
+            };
+            auto run = [&](bool blur, float dx, std::vector<std::uint8_t>& last) {
+                Scene s{"motion"};
+                camScene(s);
+                GameObject* box = unlitBox(s, "Box", Color::White, Vec3{0, 0, 0}, Vec3{1.0f, 1.0f, 0.2f});
+                unlitBox(s, "Back", Color::Black, Vec3{0, 0, -3}, Vec3{40, 40, 0.1f});
+                s.renderSettings.post.motionBlur = blur;
+                s.renderSettings.post.motionBlurShutter = 0.5f;
+                frame(s);
+                box->transform->localPosition = Vec3{dx, 0, 0};
+                s.Update(0.0f);
+                last = rhitest::Bytes(r->RenderScene(s, cVp, cEye, CW, CH, clear), CW, CH);
+            };
+            std::vector<std::uint8_t> still, moving, plain;
+            run(true, 0.0f, still);
+            run(true, 0.3f, moving);
+            const bool ran = cs->LastStats().motionBlur;
+            run(false, 0.3f, plain);
+            // The box moved 0.3 units at 5 m: in pixels, from the projection.
+            auto colOf = [&](float x) { const Vec4 c = cVp * Vec4{x, 0.0f, 0.0f, 1.0f}; return (c.x / c.w * 0.5f + 0.5f) * CW; };
+            const float movePx = colOf(0.3f) - colOf(0.0f);
+            const int ws = edgeWidth(still), wm = edgeWidth(moving), wp = edgeWidth(plain);
+            std::printf("  edge pixels: still %d, moving %.1f px a frame without blur %d, with blur %d (expected about 2 x %.1f); ran %d\n",
+                        ws, movePx, wp, wm, movePx * 0.5f, (int)ran);
+            CHECK(ran);
+            CHECK(ws <= 4 && wp <= 4);
+            CHECK(std::fabs(wm - 2.0f * movePx * 0.5f) <= 4.0f);
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_cam_motion_blur.png", rhitest::FlipRows(moving.data(), CW, CH), CW, CH);
+        }
+
+        TEST_STEP("colour grading through a 3D look-up table (a strip picture and a .cube file); film grain of mean 0");
+        if (cs) {
+            // An inverting table, 8 x 8 x 8: every colour to 1 - itself.
+            const int N = 8;
+            Image strip(N * N, N);
+            for (int b = 0; b < N; ++b)
+                for (int g = 0; g < N; ++g)
+                    for (int rr = 0; rr < N; ++rr)
+                        strip.SetPixel(b * N + rr, g, Color{1.0f - rr / (float)(N - 1), 1.0f - g / (float)(N - 1), 1.0f - b / (float)(N - 1), 1.0f});
+            RegisterTexture("@okr_lut_invert", strip);
+            auto grey = [&](const std::string& lut, float strength, float grain, std::vector<std::uint8_t>* keep) {
+                Scene s{"lut"};
+                camScene(s);
+                unlitBox(s, "Wall", Color{0.3f, 0.5f, 0.7f, 1.0f}, Vec3{0, 0, -1}, Vec3{40, 40, 0.1f});
+                s.renderSettings.post.gradingLut = lut; s.renderSettings.post.lutStrength = strength;
+                s.renderSettings.post.filmGrain = grain;
+                std::vector<std::uint8_t> px = frame(s);
+                if (keep) *keep = px;
+                return px;
+            };
+            const std::vector<std::uint8_t> base = grey("", 1.0f, 0.0f, nullptr);
+            const std::vector<std::uint8_t> inv = grey("@okr_lut_invert", 1.0f, 0.0f, nullptr);
+            const bool lutRan = cs->LastStats().colorLut;
+            const std::vector<std::uint8_t> half = grey("@okr_lut_invert", 0.5f, 0.0f, nullptr);
+            const std::size_t c = at(CW / 2, CH / 2);
+            std::printf("  picture %d %d %d; through the inverting table %d %d %d; at half strength %d %d %d; ran %d (size %d)\n",
+                        base[c], base[c + 1], base[c + 2], inv[c], inv[c + 1], inv[c + 2], half[c], half[c + 1], half[c + 2], (int)lutRan, cs->LutSize());
+            CHECK(lutRan && cs->LutSize() == N);
+            for (int k = 0; k < 3; ++k) {
+                CHECK(std::abs((int)inv[c + k] - (255 - (int)base[c + k])) <= 3);
+                CHECK(std::abs((int)half[c + k] - 128) <= 3);
+            }
+            // The same table as a .cube file (Adobe / Resolve text): the same picture.
+            const std::string cube = tmpDir.Path("okr_invert.cube");
+            {
+                std::ofstream f(cube);
+                f << "# inverting\nLUT_3D_SIZE 4\n";
+                for (int b = 0; b < 4; ++b) for (int g = 0; g < 4; ++g) for (int rr = 0; rr < 4; ++rr)
+                    f << 1.0 - rr / 3.0 << " " << 1.0 - g / 3.0 << " " << 1.0 - b / 3.0 << "\n";
+            }
+            const std::vector<std::uint8_t> invCube = grey(cube, 1.0f, 0.0f, nullptr);
+            std::printf("  the .cube file: %d %d %d\n", invCube[c], invCube[c + 1], invCube[c + 2]);
+            for (int k = 0; k < 3; ++k) CHECK(std::abs((int)invCube[c + k] - (int)inv[c + k]) <= 3);
+            // Film grain: the mean stays, the pixels spread, the pattern moves from frame to frame.
+            std::vector<std::uint8_t> g1, g2;
+            grey("", 1.0f, 0.5f, &g1);
+            const bool grainRan = cs->LastStats().filmGrain;
+            grey("", 1.0f, 0.5f, &g2);
+            double m0 = 0, m1 = 0, v1 = 0; int diff = 0;
+            for (int i = 0; i < CW * CH; ++i) { m0 += base[(std::size_t)i * 4 + 1]; m1 += g1[(std::size_t)i * 4 + 1]; diff += g1[(std::size_t)i * 4 + 1] != g2[(std::size_t)i * 4 + 1]; }
+            m0 /= CW * CH; m1 /= CW * CH;
+            for (int i = 0; i < CW * CH; ++i) { const double d = g1[(std::size_t)i * 4 + 1] - m1; v1 += d * d; }
+            const double sd = std::sqrt(v1 / (CW * CH));
+            std::printf("  grain 0.5: mean green %.1f (without %.1f), spread %.1f, %d of %d pixels differ in the next frame; ran %d\n", m1, m0, sd, diff, CW * CH, (int)grainRan);
+            CHECK(grainRan && std::fabs(m1 - m0) < 2.0 && sd > 3.0 && diff > CW * CH / 4);
+            if (shots) {
+                rhitest::SaveUpright(std::string(shots) + "/okr_cam_lut.png", rhitest::FlipRows(inv.data(), CW, CH), CW, CH);
+                rhitest::SaveUpright(std::string(shots) + "/okr_cam_grain.png", rhitest::FlipRows(g1.data(), CW, CH), CW, CH);
+            }
+        }
+    }
 
     TEST_STEP("shut down");
     r.reset();

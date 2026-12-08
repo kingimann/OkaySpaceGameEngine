@@ -1,0 +1,809 @@
+module engine.okayguard.detect_settings
+import okay.math
+import okay.text as tx
+
+// The settings of OkayGuard's server-side detection engine in OkayScript (docs/status/okayscript_migration.md, row
+// "OkayGuard"; design note 104 of docs/scripting/okayscript_systems_design.md), a comparative port of the settings half
+// of our own C++ engine/include/okay/AntiCheat/CheatDetect.hpp and engine/src/AntiCheat/CheatDetect.cpp: the detector
+// kinds and responses with their names, DetectSettings with its defaults, the weapon, ability and economy tables,
+// ParseLine (every ".okayac" "detect.*" key, with every error text) and ToText (only what differs from the defaults,
+// numbers as the C++ stream writes a float: "%g"). The C++ keeps each number in its own member and finds it through a
+// table of member pointers; here the numbers are two arrays in the same order as those tables (F_* and I_* below), so
+// the reader, the writer and the inspector (detect_inspector.okay) walk them the same way.
+// tests/okayscript_compare/interop/okayguard_detect_compare.cpp checks both give the same answers. Written from our own
+// C++; our own code.
+
+// ---- detector kinds (DetectKind), in order
+public const int SPEED_WINDOW = 0
+public const int SPEED_BURST = 1
+public const int TELEPORT = 2
+public const int FLY = 3
+public const int NOCLIP = 4
+public const int WALL_CLIMB = 5
+public const int INPUT_MISMATCH = 6
+public const int JUMP_RATE = 7
+public const int FIRE_RATE = 8
+public const int ACCURACY = 9
+public const int HEADSHOT = 10
+public const int AIM_SNAP = 11
+public const int THROUGH_WALL = 12
+public const int DAMAGE_EXCEEDS = 13
+public const int HIT_OUT_OF_REACH = 14
+public const int ECONOMY_DELTA = 15
+public const int DUPLICATE_ITEM = 16
+public const int COOLDOWN_BYPASS = 17
+public const int MESSAGE_BURST = 18
+public const int REPLAY = 19
+public const int MALFORMED = 20
+public const int DESYNC_FORCE = 21
+public const int TIME_MANIPULATION = 22
+public const int VIOLATION = 23
+public const int INPUT_REGULARITY = 24
+public const int MACRO_PATTERN = 25
+public const int KIND_COUNT = 26
+
+// ---- responses (DetectAction), in order
+public const int NONE = 0
+public const int LOG = 1
+public const int FLAG = 2
+public const int RATE_LIMIT = 3
+public const int SHADOW_RESTRICT = 4
+public const int KICK = 5
+public const int BAN_REQUEST = 6
+
+public function KindName(int k) -> string_view {
+    switch (k) {
+        case SPEED_WINDOW: return "speed_window"
+        case SPEED_BURST: return "speed_burst"
+        case TELEPORT: return "teleport"
+        case FLY: return "fly"
+        case NOCLIP: return "noclip"
+        case WALL_CLIMB: return "wall_climb"
+        case INPUT_MISMATCH: return "input_mismatch"
+        case JUMP_RATE: return "jump_rate"
+        case FIRE_RATE: return "fire_rate"
+        case ACCURACY: return "accuracy"
+        case HEADSHOT: return "headshot"
+        case AIM_SNAP: return "aim_snap"
+        case THROUGH_WALL: return "through_wall"
+        case DAMAGE_EXCEEDS: return "damage_exceeds"
+        case HIT_OUT_OF_REACH: return "hit_out_of_reach"
+        case ECONOMY_DELTA: return "economy_delta"
+        case DUPLICATE_ITEM: return "duplicate_item"
+        case COOLDOWN_BYPASS: return "cooldown_bypass"
+        case MESSAGE_BURST: return "message_burst"
+        case REPLAY: return "replay"
+        case MALFORMED: return "malformed"
+        case DESYNC_FORCE: return "desync_force"
+        case TIME_MANIPULATION: return "time_manipulation"
+        case VIOLATION: return "violation"
+        case INPUT_REGULARITY: return "input_regularity"
+        case MACRO_PATTERN: return "macro_pattern"
+        default: return "unknown"
+    }
+}
+public function KindFromName(string_view name, ref int out) -> bool {
+    for (int i = 0; i < KIND_COUNT; i++) {
+        if (name == KindName(i)) {
+            out = i
+            return true
+        }
+    }
+    return false
+}
+public function ActionName(int a) -> string_view {
+    switch (a) {
+        case LOG: return "log"
+        case FLAG: return "flag"
+        case RATE_LIMIT: return "rate_limit"
+        case SHADOW_RESTRICT: return "shadow_restrict"
+        case KICK: return "kick"
+        case BAN_REQUEST: return "ban_request"
+        default: return "none"
+    }
+}
+
+// ---- the float settings, in the order of the C++ table kFloats
+public const int F_MAX_SPEED = 0
+public const int F_SPEED_TOLERANCE = 1
+public const int F_SPEED_TOLERANCE_MID = 2
+public const int F_SPEED_TOLERANCE_LONG = 3
+public const int F_SPEED_WINDOW_SHORT = 4
+public const int F_SPEED_WINDOW_MID = 5
+public const int F_SPEED_WINDOW_LONG = 6
+public const int F_BURST_TOLERANCE = 7
+public const int F_BURST_BANK_SECONDS = 8
+public const int F_TELEPORT_DISTANCE = 9
+public const int F_MAX_VERTICAL_SPEED = 10
+public const int F_GRAVITY = 11
+public const int F_MAX_JUMP_HEIGHT = 12
+public const int F_STEP_HEIGHT = 13
+public const int F_SLOPE_LIMIT = 14
+public const int F_GROUND_EPSILON = 15
+public const int F_HOVER_WINDOW = 16
+public const int F_NOCLIP_MIN_STEP = 17
+public const int F_NOCLIP_MAX_GAP = 18
+public const int F_GHOST_SPEED_FRACTION = 19
+public const int F_GHOST_WINDOW = 20
+public const int F_STALE_INPUT_SECONDS = 21
+public const int F_MAX_JUMPS_PER_SECOND = 22
+public const int F_REGULARITY_MAX_CV = 23
+public const int F_REGULARITY_MIN_GAP = 24
+public const int F_REGULARITY_MAX_GAP = 25
+public const int F_MACRO_PATTERN_TOLERANCE = 26
+public const int F_FIRE_RATE_TOLERANCE = 27
+public const int F_FIRE_BANK_SECONDS = 28
+public const int F_MAX_ACCURACY = 29
+public const int F_MAX_HEADSHOT_RATIO = 30
+public const int F_ACCURACY_MIN_RANGE = 31
+public const int F_AIM_SNAP_DEGREES = 32
+public const int F_AIM_SNAP_SPEED = 33
+public const int F_AIM_SNAP_SHOT_WINDOW = 34
+public const int F_AIM_SNAP_WITHIN = 35
+public const int F_COOLDOWN_TOLERANCE = 36
+public const int F_ECONOMY_TOLERANCE = 37
+public const int F_MAX_ITEMS_PER_SECOND = 38
+public const int F_MAX_MESSAGES_PER_SECOND = 39
+public const int F_MESSAGE_BURST_SECONDS = 40
+public const int F_MAX_MALFORMED_PER_MINUTE = 41
+public const int F_MAX_CORRECTIONS_PER_MINUTE = 42
+public const int F_CLOCK_DRIFT = 43
+public const int F_CLOCK_WINDOW = 44
+public const int F_REPLAY_WINDOW = 45
+public const int F_RISK_HALF_LIFE = 46
+public const int F_RISK_CAP = 47
+public const int F_EVIDENCE_INTERVAL = 48
+public const int F_SEVERITY_CAP = 49
+public const int F_CONFIRM_WINDOW = 50
+public const int F_SNAPSHOT_SECONDS = 51
+public const int F_LOG_AT = 52
+public const int F_FLAG_AT = 53
+public const int F_RATE_LIMIT_AT = 54
+public const int F_SHADOW_AT = 55
+public const int F_KICK_AT = 56
+public const int F_BAN_AT = 57
+public const int F_RELEASE_RATIO = 58
+public const int F_RATE_LIMIT_FACTOR = 59
+public const int F_GRACE_TELEPORT = 60
+public const int F_GRACE_RESPAWN = 61
+public const int F_GRACE_MIGRATION = 62
+public const int F_GRACE_JOIN = 63
+public const int F_LAG_SPIKE_GAP = 64
+public const int F_GRACE_LAG = 65
+public const int F_PING_TOLERANCE = 66
+public const int F_MAX_TOLERATED_RTT = 67
+public const int FLOAT_COUNT = 68
+
+// ---- the whole-number settings, in the order of the C++ table kInts
+public const int I_ACCURACY_WINDOW = 0
+public const int I_ACCURACY_MIN_SHOTS = 1
+public const int I_HEADSHOT_MIN_HITS = 2
+public const int I_AIM_SNAP_CONFIRM = 3
+public const int I_CONFIRMATIONS = 4
+public const int I_EVIDENCE_CAP = 5
+public const int I_SNAPSHOT_CAP = 6
+public const int I_EVIDENCE_SNAPSHOTS = 7
+public const int I_MAX_LAG_GRACES_PER_MINUTE = 8
+public const int I_REGULARITY_PRESSES = 9
+public const int I_REGULARITY_BUTTONS = 10
+public const int I_MACRO_PATTERN_REPEATS = 11
+public const int I_MACRO_PATTERN_MIN_PRESSES = 12
+public const int INT_COUNT = 13
+
+public function FloatName(int i) -> string_view {
+    switch (i) {
+        case F_MAX_SPEED: return "maxSpeed"
+        case F_SPEED_TOLERANCE: return "speedTolerance"
+        case F_SPEED_TOLERANCE_MID: return "speedToleranceMid"
+        case F_SPEED_TOLERANCE_LONG: return "speedToleranceLong"
+        case F_SPEED_WINDOW_SHORT: return "speedWindowShort"
+        case F_SPEED_WINDOW_MID: return "speedWindowMid"
+        case F_SPEED_WINDOW_LONG: return "speedWindowLong"
+        case F_BURST_TOLERANCE: return "burstTolerance"
+        case F_BURST_BANK_SECONDS: return "burstBankSeconds"
+        case F_TELEPORT_DISTANCE: return "teleportDistance"
+        case F_MAX_VERTICAL_SPEED: return "maxVerticalSpeed"
+        case F_GRAVITY: return "gravity"
+        case F_MAX_JUMP_HEIGHT: return "maxJumpHeight"
+        case F_STEP_HEIGHT: return "stepHeight"
+        case F_SLOPE_LIMIT: return "slopeLimit"
+        case F_GROUND_EPSILON: return "groundEpsilon"
+        case F_HOVER_WINDOW: return "hoverWindow"
+        case F_NOCLIP_MIN_STEP: return "noclipMinStep"
+        case F_NOCLIP_MAX_GAP: return "noclipMaxGap"
+        case F_GHOST_SPEED_FRACTION: return "ghostSpeedFraction"
+        case F_GHOST_WINDOW: return "ghostWindow"
+        case F_STALE_INPUT_SECONDS: return "staleInputSeconds"
+        case F_MAX_JUMPS_PER_SECOND: return "maxJumpsPerSecond"
+        case F_REGULARITY_MAX_CV: return "regularityMaxCv"
+        case F_REGULARITY_MIN_GAP: return "regularityMinGap"
+        case F_REGULARITY_MAX_GAP: return "regularityMaxGap"
+        case F_MACRO_PATTERN_TOLERANCE: return "macroPatternTolerance"
+        case F_FIRE_RATE_TOLERANCE: return "fireRateTolerance"
+        case F_FIRE_BANK_SECONDS: return "fireBankSeconds"
+        case F_MAX_ACCURACY: return "maxAccuracy"
+        case F_MAX_HEADSHOT_RATIO: return "maxHeadshotRatio"
+        case F_ACCURACY_MIN_RANGE: return "accuracyMinRange"
+        case F_AIM_SNAP_DEGREES: return "aimSnapDegrees"
+        case F_AIM_SNAP_SPEED: return "aimSnapSpeed"
+        case F_AIM_SNAP_SHOT_WINDOW: return "aimSnapShotWindow"
+        case F_AIM_SNAP_WITHIN: return "aimSnapWithin"
+        case F_COOLDOWN_TOLERANCE: return "cooldownTolerance"
+        case F_ECONOMY_TOLERANCE: return "economyTolerance"
+        case F_MAX_ITEMS_PER_SECOND: return "maxItemsPerSecond"
+        case F_MAX_MESSAGES_PER_SECOND: return "maxMessagesPerSecond"
+        case F_MESSAGE_BURST_SECONDS: return "messageBurstSeconds"
+        case F_MAX_MALFORMED_PER_MINUTE: return "maxMalformedPerMinute"
+        case F_MAX_CORRECTIONS_PER_MINUTE: return "maxCorrectionsPerMinute"
+        case F_CLOCK_DRIFT: return "clockDrift"
+        case F_CLOCK_WINDOW: return "clockWindow"
+        case F_REPLAY_WINDOW: return "replayWindow"
+        case F_RISK_HALF_LIFE: return "riskHalfLife"
+        case F_RISK_CAP: return "riskCap"
+        case F_EVIDENCE_INTERVAL: return "evidenceInterval"
+        case F_SEVERITY_CAP: return "severityCap"
+        case F_CONFIRM_WINDOW: return "confirmWindow"
+        case F_SNAPSHOT_SECONDS: return "snapshotSeconds"
+        case F_LOG_AT: return "logAt"
+        case F_FLAG_AT: return "flagAt"
+        case F_RATE_LIMIT_AT: return "rateLimitAt"
+        case F_SHADOW_AT: return "shadowAt"
+        case F_KICK_AT: return "kickAt"
+        case F_BAN_AT: return "banAt"
+        case F_RELEASE_RATIO: return "releaseRatio"
+        case F_RATE_LIMIT_FACTOR: return "rateLimitFactor"
+        case F_GRACE_TELEPORT: return "graceTeleport"
+        case F_GRACE_RESPAWN: return "graceRespawn"
+        case F_GRACE_MIGRATION: return "graceMigration"
+        case F_GRACE_JOIN: return "graceJoin"
+        case F_LAG_SPIKE_GAP: return "lagSpikeGap"
+        case F_GRACE_LAG: return "graceLag"
+        case F_PING_TOLERANCE: return "pingTolerance"
+        case F_MAX_TOLERATED_RTT: return "maxToleratedRtt"
+        default: return ""
+    }
+}
+// The C++'s member defaults (each a float literal there, so each rounded once to a float here too).
+public function FloatDefault(int i) -> float {
+    switch (i) {
+        case F_SPEED_TOLERANCE: return 1.25
+        case F_SPEED_TOLERANCE_MID: return 1.15
+        case F_SPEED_TOLERANCE_LONG: return 1.08
+        case F_SPEED_WINDOW_SHORT: return 0.5
+        case F_SPEED_WINDOW_MID: return 2.0
+        case F_SPEED_WINDOW_LONG: return 6.0
+        case F_BURST_TOLERANCE: return 1.5
+        case F_BURST_BANK_SECONDS: return 1.5
+        case F_TELEPORT_DISTANCE: return 12.0
+        case F_STEP_HEIGHT: return 0.6
+        case F_SLOPE_LIMIT: return 1.5
+        case F_GROUND_EPSILON: return 0.35
+        case F_HOVER_WINDOW: return 0.6
+        case F_NOCLIP_MIN_STEP: return 0.02
+        case F_NOCLIP_MAX_GAP: return 0.35
+        case F_GHOST_SPEED_FRACTION: return 0.4
+        case F_GHOST_WINDOW: return 1.0
+        case F_STALE_INPUT_SECONDS: return 0.6
+        case F_MAX_JUMPS_PER_SECOND: return 4.0
+        case F_REGULARITY_MAX_CV: return 0.04
+        case F_REGULARITY_MIN_GAP: return 0.08
+        case F_REGULARITY_MAX_GAP: return 3.0
+        case F_MACRO_PATTERN_TOLERANCE: return 0.002
+        case F_FIRE_RATE_TOLERANCE: return 1.2
+        case F_FIRE_BANK_SECONDS: return 0.35
+        case F_MAX_ACCURACY: return 0.95
+        case F_MAX_HEADSHOT_RATIO: return 0.8
+        case F_AIM_SNAP_DEGREES: return 25.0
+        case F_AIM_SNAP_SPEED: return 1500.0
+        case F_AIM_SNAP_SHOT_WINDOW: return 0.15
+        case F_AIM_SNAP_WITHIN: return 30.0
+        case F_COOLDOWN_TOLERANCE: return 0.1
+        case F_MAX_ITEMS_PER_SECOND: return 8.0
+        case F_MAX_MESSAGES_PER_SECOND: return 90.0
+        case F_MESSAGE_BURST_SECONDS: return 0.75
+        case F_MAX_MALFORMED_PER_MINUTE: return 12.0
+        case F_MAX_CORRECTIONS_PER_MINUTE: return 24.0
+        case F_CLOCK_DRIFT: return 0.10
+        case F_CLOCK_WINDOW: return 2.0
+        case F_REPLAY_WINDOW: return 128.0
+        case F_RISK_HALF_LIFE: return 90.0
+        case F_RISK_CAP: return 200.0
+        case F_EVIDENCE_INTERVAL: return 0.5
+        case F_SEVERITY_CAP: return 4.0
+        case F_CONFIRM_WINDOW: return 3.0
+        case F_SNAPSHOT_SECONDS: return 8.0
+        case F_LOG_AT: return 10.0
+        case F_FLAG_AT: return 25.0
+        case F_RATE_LIMIT_AT: return 40.0
+        case F_SHADOW_AT: return 60.0
+        case F_KICK_AT: return 90.0
+        case F_BAN_AT: return 140.0
+        case F_RELEASE_RATIO: return 0.6
+        case F_RATE_LIMIT_FACTOR: return 0.5
+        case F_GRACE_TELEPORT: return 1.0
+        case F_GRACE_RESPAWN: return 2.0
+        case F_GRACE_MIGRATION: return 6.0
+        case F_GRACE_JOIN: return 3.0
+        case F_LAG_SPIKE_GAP: return 0.35
+        case F_GRACE_LAG: return 1.0
+        case F_PING_TOLERANCE: return 0.5
+        case F_MAX_TOLERATED_RTT: return 0.4
+        default: return 0.0   // maxSpeed, maxVerticalSpeed, gravity, maxJumpHeight, accuracyMinRange, economyTolerance
+    }
+}
+public function IntName(int i) -> string_view {
+    switch (i) {
+        case I_ACCURACY_WINDOW: return "accuracyWindow"
+        case I_ACCURACY_MIN_SHOTS: return "accuracyMinShots"
+        case I_HEADSHOT_MIN_HITS: return "headshotMinHits"
+        case I_AIM_SNAP_CONFIRM: return "aimSnapConfirm"
+        case I_CONFIRMATIONS: return "confirmations"
+        case I_EVIDENCE_CAP: return "evidenceCap"
+        case I_SNAPSHOT_CAP: return "snapshotCap"
+        case I_EVIDENCE_SNAPSHOTS: return "evidenceSnapshots"
+        case I_MAX_LAG_GRACES_PER_MINUTE: return "maxLagGracesPerMinute"
+        case I_REGULARITY_PRESSES: return "regularityPresses"
+        case I_REGULARITY_BUTTONS: return "regularityButtons"
+        case I_MACRO_PATTERN_REPEATS: return "macroPatternRepeats"
+        case I_MACRO_PATTERN_MIN_PRESSES: return "macroPatternMinPresses"
+        default: return ""
+    }
+}
+public function IntDefault(int i) -> int {
+    switch (i) {
+        case I_ACCURACY_WINDOW: return 40
+        case I_ACCURACY_MIN_SHOTS: return 30
+        case I_HEADSHOT_MIN_HITS: return 20
+        case I_AIM_SNAP_CONFIRM: return 4
+        case I_CONFIRMATIONS: return 2
+        case I_EVIDENCE_CAP: return 48
+        case I_SNAPSHOT_CAP: return 160
+        case I_EVIDENCE_SNAPSHOTS: return 6
+        case I_MAX_LAG_GRACES_PER_MINUTE: return 6
+        case I_REGULARITY_PRESSES: return 20
+        case I_REGULARITY_BUTTONS: return 2147483599   // 0x7FFFFFCF: every button but Fire and Alt Fire
+        case I_MACRO_PATTERN_REPEATS: return 4
+        case I_MACRO_PATTERN_MIN_PRESSES: return 16
+        default: return 0
+    }
+}
+// Risk per scored record at severity 1 (the C++ constructor's table; 6 for any kind it does not name).
+public function WeightDefault(int k) -> float {
+    switch (k) {
+        case SPEED_WINDOW: return 8.0
+        case SPEED_BURST: return 6.0
+        case TELEPORT: return 30.0
+        case FLY: return 10.0
+        case NOCLIP: return 12.0
+        case WALL_CLIMB: return 10.0
+        case INPUT_MISMATCH: return 6.0
+        case JUMP_RATE: return 5.0
+        case FIRE_RATE: return 6.0
+        case ACCURACY: return 14.0
+        case HEADSHOT: return 12.0
+        case AIM_SNAP: return 14.0
+        case THROUGH_WALL: return 18.0
+        case DAMAGE_EXCEEDS: return 25.0
+        case HIT_OUT_OF_REACH: return 6.0
+        case ECONOMY_DELTA: return 25.0
+        case DUPLICATE_ITEM: return 30.0
+        case COOLDOWN_BYPASS: return 8.0
+        case MESSAGE_BURST: return 4.0
+        case REPLAY: return 6.0
+        case MALFORMED: return 3.0
+        case DESYNC_FORCE: return 8.0
+        case TIME_MANIPULATION: return 20.0
+        case INPUT_REGULARITY: return 10.0
+        case MACRO_PATTERN: return 12.0
+        default: return 6.0
+    }
+}
+
+// A weapon the server knows (WeaponDef), an ability's cooldown (AbilityDef), a counter's fastest rise (EconomyDef).
+public struct Weapon : Copying {
+    public string name
+    public float shotsPerSecond = 0.0
+    public float maxDamage = 0.0
+    public float headMultiplier = 1.0
+    public float maxRange = 0.0
+}
+public struct Ability : Copying {
+    public string name
+    public float cooldownSeconds = 0.0
+}
+public struct Economy : Copying {
+    public string key
+    public float maxGainPerSecond = 0.0
+    public float maxStep = 0.0
+}
+
+public struct Settings : Copying {
+    public bool enabled = false
+    public float[68] f          // F_*: filled with the defaults by NewSettings
+    public int[13] i            // I_*
+    public float[26] weight     // by kind
+    public List<Weapon> weapons
+    public List<Ability> abilities
+    public List<Economy> economy
+}
+public function NewSettings() -> Settings {
+    Settings s = Settings()
+    for (int k = 0; k < FLOAT_COUNT; k++) { s.f[k] = FloatDefault(k) }
+    for (int k = 0; k < INT_COUNT; k++) { s.i[k] = IntDefault(k) }
+    for (int k = 0; k < KIND_COUNT; k++) { s.weight[k] = WeightDefault(k) }
+    return s
+}
+
+// The index of the named weapon, ability or counter, or -1.
+public function FindWeapon(Settings s, string_view name) -> long {
+    for (unsigned long k = 0; k < s.weapons.Length(); k++) {
+        if (s.weapons[k].name == name) { return k as long }
+    }
+    return -1
+}
+public function FindAbility(Settings s, string_view name) -> long {
+    for (unsigned long k = 0; k < s.abilities.Length(); k++) {
+        if (s.abilities[k].name == name) { return k as long }
+    }
+    return -1
+}
+public function FindEconomy(Settings s, string_view key) -> long {
+    for (unsigned long k = 0; k < s.economy.Length(); k++) {
+        if (s.economy[k].key == key) { return k as long }
+    }
+    return -1
+}
+
+// ---- reading values as the C++ does
+
+function IsSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+
+function HexValue(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 97 && c <= 102) { return (c - 87) as int }
+    if (c >= 65 && c <= 70) { return (c - 55) as int }
+    return -1
+}
+// 2^e as a double, for -1022 <= e <= 1023.
+function Pow2(long e) -> double { return math.FromBits(((e + 1023) as unsigned long) << 52) }
+
+// The float a hexadecimal number from s[h] (after "0x") rounds to, in one rounding (as strtof): hex digits, a point,
+// hex digits, then `p`, an optional sign and decimal digits (used only when a digit follows). The first 15 significant
+// hex digits are kept and any nonzero digit after them is remembered, which is enough to round to 24 bits. Returns
+// where the number ends. Our own code, from the C standard's strtof (7.22.1.3) and IEEE 754's rounding rule.
+function HexToF32(string_view s, unsigned long h, bool negative, ref float out) -> unsigned long {
+    unsigned long mant = 0
+    long binexp = 0
+    bool sticky = false
+    unsigned long k = h
+    bool point = false
+    while (k < s.length) {
+        int d = HexValue(s[k])
+        if (d < 0) {
+            if (s[k] == 46 && !point) {
+                point = true
+                k++
+                continue
+            }
+            break
+        }
+        if ((mant >> 56) == 0) {
+            mant = mant * 16 + d as unsigned long
+            if (point) { binexp = binexp - 4 }
+        } else {
+            if (d != 0) { sticky = true }
+            if (!point) { binexp = binexp + 4 }
+        }
+        k++
+    }
+    if (k < s.length && (s[k] == 112 || s[k] == 80)) {
+        unsigned long e = k + 1
+        bool eneg = false
+        if (e < s.length && (s[e] == 43 || s[e] == 45)) {
+            eneg = s[e] == 45
+            e++
+        }
+        if (e < s.length && s[e] >= 48 && s[e] <= 57) {
+            long pe = 0
+            while (e < s.length && s[e] >= 48 && s[e] <= 57) {
+                if (pe < 100000) { pe = pe * 10 + (s[e] - 48) as long }
+                e++
+            }
+            binexp = if (eneg) binexp - pe else binexp + pe
+            k = e
+        }
+    }
+    float v = 0.0
+    if (mant != 0) {
+        long top = 63
+        while ((mant >> (top as unsigned long)) == 0) { top-- }
+        long ex = top + binexp   // the value is in [2^ex, 2^(ex + 1))
+        if (ex > 127) {
+            v = math.INF
+        } else {
+            long lsb = if (ex >= -126) ex - 23 else -149   // the exponent of the float's last bit
+            long drop = lsb - binexp
+            unsigned long q = 0
+            if (drop <= 0) {
+                q = mant << ((-drop) as unsigned long)
+            } else {
+                bool half = false
+                bool below = sticky
+                if (drop >= 65) {
+                    below = true
+                } else if (drop == 64) {
+                    half = (mant >> 63) != 0
+                    below = below || (mant & 9223372036854775807) != 0
+                } else {
+                    unsigned long ud = drop as unsigned long
+                    q = mant >> ud
+                    half = ((mant >> (ud - 1)) & 1) != 0
+                    unsigned long low = if (ud >= 2) mant & (((1 as unsigned long) << (ud - 1)) - 1) else 0
+                    below = below || low != 0
+                }
+                if (half && (below || (q & 1) != 0)) { q++ }
+            }
+            v = ((q as double) * Pow2(lsb)) as float   // exact (q <= 2^24), or 2^128 rounding up to inf
+        }
+    }
+    out = if (negative) -v else v
+    return k
+}
+
+// C's strtof on the start of s (as numparse::ReadFloat): white space, then the longest number there. Returns the bytes
+// used (0: none). inf and nan come back as such; the callers here refuse them.
+public function ReadF32Prefix(string_view s, ref float out) -> unsigned long {
+    out = 0.0
+    double d = 0.0
+    int status = 0
+    unsigned long used = tx.ReadF64Prefix(s, ref d, ref status)
+    if (used == 0) { return 0 }
+    unsigned long i = 0
+    while (i < s.length && IsSpace(s[i])) { i++ }
+    unsigned long at = i
+    bool negative = false
+    if (i < s.length && (s[i] == 43 || s[i] == 45)) {
+        negative = s[i] == 45
+        i++
+    }
+    if (!math.IsFinite(d)) {
+        out = d as float
+        return used
+    }
+    if (i + 1 < s.length && s[i] == 48 && (s[i + 1] == 120 || s[i + 1] == 88) && used > i + 1) {
+        return HexToF32(s, i + 2, negative, ref out)
+    }
+    float f = 0.0
+    tx.ParseF32Status(s.ByteRange(at, used), ref f)
+    out = f
+    return used
+}
+
+// The C++'s ParseF: a whole text strtof reads, finite, in 0 .. 1e9 (a negative zero passes, as there).
+public function ParseF(string_view v, ref float out) -> bool {
+    if (v.length == 0) { return false }
+    float f = 0.0
+    if (ReadF32Prefix(v, ref f) != v.length || !math.IsFinite(f) || f < 0.0 || f > 1000000000.0) { return false }
+    out = f
+    return true
+}
+// The C++'s ParseI: std::from_chars of an int (an optional '-', decimal digits, nothing after), 0 .. 1,000,000.
+public function ParseI(string_view v, ref int out) -> bool {
+    unsigned long k = 0
+    bool negative = false
+    if (k < v.length && v[k] == 45) {
+        negative = true
+        k++
+    }
+    if (k >= v.length) { return false }
+    long acc = 0
+    for (unsigned long j = k; j < v.length; j++) {
+        if (v[j] < 48 || v[j] > 57) { return false }
+        acc = acc * 10 + (v[j] - 48) as long
+        if (acc > 2147483648) { return false }   // past an int either way: out of range
+    }
+    if (negative) { acc = -acc }
+    if (acc < -2147483648 || acc > 2147483647) { return false }
+    if (acc < 0 || acc > 1000000) { return false }
+    out = acc as int
+    return true
+}
+public function ParseB(string_view v, ref bool out) -> bool {
+    if (v == "true" || v == "1" || v == "on" || v == "yes") {
+        out = true
+        return true
+    }
+    if (v == "false" || v == "0" || v == "off" || v == "no") {
+        out = false
+        return true
+    }
+    return false
+}
+// The words of v (std::istringstream >> std::string: runs between C-locale white space).
+public function Words(string_view v) -> List<string> {
+    List<string> w = List<string>()
+    unsigned long k = 0
+    while (k < v.length) {
+        while (k < v.length && IsSpace(v[k])) { k++ }
+        if (k >= v.length) { break }
+        unsigned long a = k
+        while (k < v.length && !IsSpace(v[k])) { k++ }
+        w.Push(string(v.ByteRange(a, k)))
+    }
+    return w
+}
+public function BadName(string_view n) -> bool {
+    if (n.length == 0 || n.length > 64) { return true }
+    for (unsigned long k = 0; k < n.length; k++) {
+        if (n[k] == 124) { return true }
+    }
+    return false
+}
+
+function Fail(ref string error, string_view a, string_view b, string_view c) -> bool {
+    error = string(a)
+    error.Append(b)
+    error.Append(c)
+    return false
+}
+
+// One ".okayac" line, the key after "detect." and its value. False and `error` on an unknown key or a bad value (the
+// settings are then as before, except what the C++ also leaves changed: nothing).
+public function ParseLine(ref Settings s, string_view key, string_view value, ref string error) -> bool {
+    if (key == "enabled") {
+        if (!ParseB(value, ref s.enabled)) { return Fail(ref error, "detect.enabled needs true or false", "", "") }
+        return true
+    }
+    for (int k = 0; k < FLOAT_COUNT; k++) {
+        if (key == FloatName(k)) {
+            if (!ParseF(value, ref s.f[k])) { return Fail(ref error, "detect.", key, " needs a number >= 0") }
+            return true
+        }
+    }
+    for (int k = 0; k < INT_COUNT; k++) {
+        if (key == IntName(k)) {
+            if (!ParseI(value, ref s.i[k])) { return Fail(ref error, "detect.", key, " needs a whole number >= 0") }
+            return true
+        }
+    }
+    if (key.length >= 7 && key.ByteRange(0, 7) == "weight.") {
+        int kind = 0
+        if (!KindFromName(key.ByteRange(7, key.length), ref kind)) { return Fail(ref error, "detect.", key, ": unknown detector") }
+        float v = 0.0
+        if (!ParseF(value, ref v)) { return Fail(ref error, "detect.", key, " needs a number >= 0") }
+        s.weight[kind] = v
+        return true
+    }
+    if (key == "weapon") {   // name shotsPerSecond maxDamage [headMultiplier [maxRange]]
+        List<string> w = Words(value)
+        Weapon d = Weapon()
+        if (w.Length() < 3 || w.Length() > 5 || BadName(w[0])) {
+            return Fail(ref error, "detect.weapon needs: <name> <shotsPerSecond> <maxDamage> [headMultiplier [maxRange]]", "", "")
+        }
+        d.name = w[0].Copy()
+        if (!ParseF(w[1], ref d.shotsPerSecond) || !ParseF(w[2], ref d.maxDamage)) {
+            return Fail(ref error, "detect.weapon: shotsPerSecond and maxDamage must be numbers >= 0", "", "")
+        }
+        if (w.Length() > 3 && !ParseF(w[3], ref d.headMultiplier)) { return Fail(ref error, "detect.weapon: headMultiplier must be a number >= 0", "", "") }
+        if (w.Length() > 4 && !ParseF(w[4], ref d.maxRange)) { return Fail(ref error, "detect.weapon: maxRange must be a number >= 0", "", "") }
+        for (unsigned long k = 0; k < s.weapons.Length(); k++) {
+            if (s.weapons[k].name == d.name) {
+                s.weapons.At(k) = d
+                return true
+            }
+        }
+        if (s.weapons.Length() >= 256) { return Fail(ref error, "detect.weapon: too many weapons", "", "") }
+        s.weapons.Push(d)
+        return true
+    }
+    if (key == "ability") {
+        List<string> w = Words(value)
+        Ability d = Ability()
+        if (w.Length() != 2 || BadName(w[0]) || !ParseF(w[1], ref d.cooldownSeconds)) {
+            return Fail(ref error, "detect.ability needs: <name> <cooldownSeconds>", "", "")
+        }
+        d.name = w[0].Copy()
+        for (unsigned long k = 0; k < s.abilities.Length(); k++) {
+            if (s.abilities[k].name == d.name) {
+                s.abilities.At(k) = d
+                return true
+            }
+        }
+        if (s.abilities.Length() >= 256) { return Fail(ref error, "detect.ability: too many abilities", "", "") }
+        s.abilities.Push(d)
+        return true
+    }
+    if (key == "economy") {
+        List<string> w = Words(value)
+        Economy d = Economy()
+        if (w.Length() < 1 || w.Length() > 3 || BadName(w[0])) {
+            return Fail(ref error, "detect.economy needs: <key> [maxGainPerSecond] [maxStep]", "", "")
+        }
+        d.key = w[0].Copy()
+        if (w.Length() >= 2 && !ParseF(w[1], ref d.maxGainPerSecond)) { return Fail(ref error, "detect.economy: maxGainPerSecond must be a number >= 0", "", "") }
+        if (w.Length() == 3 && !ParseF(w[2], ref d.maxStep)) { return Fail(ref error, "detect.economy: maxStep must be a number >= 0", "", "") }
+        for (unsigned long k = 0; k < s.economy.Length(); k++) {
+            if (s.economy[k].key == d.key) {
+                s.economy.At(k) = d
+                return true
+            }
+        }
+        if (s.economy.Length() >= 256) { return Fail(ref error, "detect.economy: too many keys", "", "") }
+        s.economy.Push(d)
+        return true
+    }
+    return Fail(ref error, "unknown setting 'detect.", key, "'")
+}
+
+// A float as the C++ stream writes it (operator<< of a float: "%g" of the value as a double).
+public function AppendNum(ref string o, float v) { o.AppendGeneral(v as double, 6) }
+
+// The settings as ".okayac" lines: only what differs from the defaults ("" when nothing does).
+public function ToText(Settings s) -> string {
+    string o = string()
+    if (s.enabled) { o.Append("detect.enabled true\n") }
+    for (int k = 0; k < FLOAT_COUNT; k++) {
+        if (s.f[k] != FloatDefault(k)) {
+            o.Append("detect.")
+            o.Append(FloatName(k))
+            o.Append(" ")
+            AppendNum(ref o, s.f[k])
+            o.Append("\n")
+        }
+    }
+    for (int k = 0; k < INT_COUNT; k++) {
+        if (s.i[k] != IntDefault(k)) {
+            o.Append("detect.")
+            o.Append(IntName(k))
+            o.Append(" ")
+            o.AppendI64(s.i[k] as long)
+            o.Append("\n")
+        }
+    }
+    for (int k = 0; k < KIND_COUNT; k++) {
+        if (s.weight[k] != WeightDefault(k)) {
+            o.Append("detect.weight.")
+            o.Append(KindName(k))
+            o.Append(" ")
+            AppendNum(ref o, s.weight[k])
+            o.Append("\n")
+        }
+    }
+    for (unsigned long k = 0; k < s.weapons.Length(); k++) {
+        ref var w = s.weapons.Get(k)
+        o.Append("detect.weapon ")
+        o.Append(w.name)
+        o.Append(" ")
+        AppendNum(ref o, w.shotsPerSecond)
+        o.Append(" ")
+        AppendNum(ref o, w.maxDamage)
+        if (w.headMultiplier != 1.0 || w.maxRange != 0.0) {
+            o.Append(" ")
+            AppendNum(ref o, w.headMultiplier)
+        }
+        if (w.maxRange != 0.0) {
+            o.Append(" ")
+            AppendNum(ref o, w.maxRange)
+        }
+        o.Append("\n")
+    }
+    for (unsigned long k = 0; k < s.abilities.Length(); k++) {
+        o.Append("detect.ability ")
+        o.Append(s.abilities[k].name)
+        o.Append(" ")
+        AppendNum(ref o, s.abilities[k].cooldownSeconds)
+        o.Append("\n")
+    }
+    for (unsigned long k = 0; k < s.economy.Length(); k++) {
+        o.Append("detect.economy ")
+        o.Append(s.economy[k].key)
+        o.Append(" ")
+        AppendNum(ref o, s.economy[k].maxGainPerSecond)
+        if (s.economy[k].maxStep > 0.0) {
+            o.Append(" ")
+            AppendNum(ref o, s.economy[k].maxStep)
+        }
+        o.Append("\n")
+    }
+    return o
+}

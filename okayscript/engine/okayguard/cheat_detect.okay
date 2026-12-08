@@ -1,0 +1,1485 @@
+module engine.okayguard.cheat_detect
+import okay.math
+import engine.math.vec3 as v3
+import engine.okayguard.detect_settings as ds
+import engine.okayguard.evidence_bundle as eb
+
+// OkayGuard's server-side detection engine in OkayScript (docs/status/okayscript_migration.md, row "OkayGuard"; design
+// note 104 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/include/okay/AntiCheat/CheatDetect.hpp and engine/src/AntiCheat/CheatDetect.cpp (CheatDetector): the
+// detectors for movement (travel budget, three speed windows, teleport, ghost movement, fly, hover, wall climb, noclip,
+// jump rate), button regularity and recorded macros, combat (damage, reach, fire rate, aim snaps, accuracy, headshots),
+// economy and items, the network (message bursts, replays, malformed packets, corrections, client ticks, the game clock)
+// and violations; the suspicion model (evidence records, risk that halves over time, the response ladder, soft detectors
+// that need confirmations, one score per interval) and the false-positive protection (grace after teleports, respawns,
+// host migration and lag spikes, ping slack, the warm-up of a new player); and the evidence bundle of a player.
+// Time is always passed in. Every float and double operation is the C++'s, in its order and width.
+//
+// What differs in form: the C++'s callbacks (onResponse, onEvidence, onEnforce) are a log here (Detector.log: one line
+// per response and per scored record, which the caller reads and clears); the world's hooks (groundAt, staticBlocked)
+// are the World interface, handed to OnMove. A player's scoring state (risk, rung, evidence, counts) is its own struct
+// (Score), so a detector can score while it holds a player's movement track. The C++ keeps a player's tracks in an
+// unordered_map and, past 16, drops the first other one in that map's order; here the oldest other one (the tests never
+// go past 16, where the two would differ).
+// tests/okayscript_compare/interop/okayguard_detect_compare.cpp checks both give the same answers. Written from our own
+// C++; our own code.
+
+// What a game may hand over about the world (DetectHooks): the ground's height under a point (false: unknown) and
+// whether a static solid lies between two points. A world without the second says so with HasBlocked.
+public interface World {
+    function GroundAt(ref this, v3.Vec3 pos, ref float groundY) -> bool
+    function HasBlocked(ref this) -> bool
+    function StaticBlocked(ref this, v3.Vec3 a, v3.Vec3 b) -> bool
+}
+public struct NoWorld : World {
+    public int unused
+    public function GroundAt(ref this, v3.Vec3 pos, ref float groundY) -> bool { return false }
+    public function HasBlocked(ref this) -> bool { return false }
+    public function StaticBlocked(ref this, v3.Vec3 a, v3.Vec3 b) -> bool { return false }
+}
+
+// What the server knows about a shot a client claimed (ShotEvent).
+public struct Shot : Copying {
+    public double t = 0.0
+    public string weapon
+    public bool hit = false
+    public bool headshot = false
+    public float damage = 0.0
+    public float distance = 0.0
+    public bool blockedByWall = false
+    public float offRay = 0.0
+    public float allowedOffRay = 0.0
+    public bool badOrigin = false
+    public bool outOfRange = false
+}
+
+public struct BundleOptions : Copying {
+    public unsigned long maxBytes = 12288
+    public int maxEvidence = 32
+    public int maxSnapshots = 48
+    public bool includeAccount = false
+    public bool includeAddress = false
+    public string server
+    public string game
+}
+
+struct Sample : Copying {
+    internal double t = 0.0
+    internal v3.Vec3 pos
+}
+struct Track : Copying {
+    internal bool have = false
+    internal v3.Vec3 pos
+    internal double t = 0.0
+    internal float budget = 0.0
+    internal List<Sample> window
+    internal double airSince = -1.0
+    internal float airStartY = 0.0
+    internal float lastGroundY = 0.0
+    internal bool hasGroundY = false
+    internal float apexY = 0.0
+    internal float ascentRun = 0.0
+    internal float lastY = 0.0
+    internal double ascentSince = -1.0
+    internal float ascentY = 0.0
+    internal double ghostSince = -1.0
+}
+// A player's movement tracks, by subject (kept beside the players, so a detector can hold a track while it scores).
+struct TrackSet : Copying {
+    internal Map<string, Track> m
+    internal List<string> order   // the tracks' names, oldest first
+}
+struct ShotRec : Copying {
+    internal bool hit = false
+    internal bool head = false
+    internal float dist = 0.0
+}
+struct Bucket : Copying {
+    internal double t = 0.0
+    internal float tokens = 0.0
+    internal bool init = false
+}
+struct Times : Copying {
+    internal List<double> q
+}
+struct Presses : Copying {
+    internal List<double> times
+    internal double last = -1000000000000000000.0
+}
+struct PressRec : Copying {
+    internal int button = 0
+    internal double t = 0.0
+}
+// A player's scoring state: what Raise, Escalate and DecayTo change.
+struct Score : Copying {
+    internal double lastDecay = 0.0
+    internal float risk = 0.0
+    internal int action = ds.NONE
+    internal unsigned long events = 0
+    internal List<Times> recent            // by kind: the confirmation window
+    internal int[26] scored
+    internal int[26] suppressed
+    internal double[26] lastScore
+    internal List<eb.Evidence> evidence
+}
+struct Player : Copying {
+    internal double joinedAt = 0.0
+    internal double lastEvent = -1.0
+    internal double graceUntil = 0.0
+    internal double lagGraceUntil = 0.0
+    internal double forceUntil = 0.0
+    internal double flightUntil = 0.0
+    internal double boostUntil = 0.0
+    internal float boost = 1.0
+    internal float rtt = 0.0
+    internal Score sc
+    internal List<double> lagGraces
+    internal string primary
+    internal List<eb.Snap> ring
+    internal double lastSnapT = -1000000000.0
+    internal float inMag = 0.0
+    internal double inT = -1000000000.0
+    internal double inIdleSince = -1.0
+    internal float yaw = 0.0
+    internal float pitch = 0.0
+    internal double aimT = -1000000000.0
+    internal bool haveAim = false
+    internal double snapT = -1000000000.0
+    internal float snapSpeed = 0.0
+    internal List<double> snapHits
+    internal List<double> jumps
+    internal Map<int, Presses> presses
+    internal List<PressRec> pressSeq
+    internal List<ShotRec> shots
+    internal Map<string, Bucket> fire
+    internal Map<string, double> abilityLast
+    internal Map<string, float> expected
+    internal Map<string, double> expectedT
+    internal Map<string, Times> itemTimes
+    internal Bucket msgs
+    internal double msgWinT = 0.0
+    internal int msgWinN = 0
+    internal List<double> malformed
+    internal List<double> corrections
+    internal List<unsigned long> seqs
+    internal unsigned long seqMax = 0
+    internal bool haveSeq = false
+    internal unsigned long lastTick = 0
+    internal bool haveTick = false
+    internal bool haveClock = false
+    internal double clockC0 = 0.0
+    internal double clockS0 = 0.0
+    internal int clockBad = 0
+}
+
+public struct Detector {
+    public ds.Settings settings
+    // The callbacks' record: "R <peer> <action> <risk bits> <t bits>" for a response, "E <peer> " and the record
+    // (EvidenceText) for a scored record, one per line, in the order the C++ calls onResponse and onEvidence.
+    public string log
+    internal Map<unsigned int, Player> players
+    internal Map<unsigned int, TrackSet> tracks
+    internal Map<string, unsigned int> itemHolder
+    internal double now = 0.0
+    internal double migrationUntil = 0.0
+}
+public function NewDetector() -> Detector {
+    Detector d = Detector()
+    d.settings = ds.NewSettings()
+    return d
+}
+
+// ---- small helpers, as the C++'s
+
+function Ratio(float a, float b) -> float { return if (b > 0.000001) a / b else 1.0 }
+function LogSev(float ratio) -> float { return if (ratio <= 1.0) 1.0 else 1.0 + 0.5 * (math.Log10(ratio as double) as float) }
+function FiniteV(v3.Vec3 v) -> bool { return math.IsFinite(v.x) && math.IsFinite(v.y) && math.IsFinite(v.z) }
+function HDist(v3.Vec3 a, v3.Vec3 b) -> float {
+    float dx = a.x - b.x
+    float dz = a.z - b.z
+    return math.Sqrt(dx * dx + dz * dz)
+}
+// std::remainder(x, 360.0f): x minus the nearest multiple of 360 (a tie to the even multiple), exact. fmod by 720 is
+// exact and keeps the quotient's parity; the subtractions below are exact (Sterbenz).
+public function Remainder360(float x) -> float {
+    float r = math.Fmod(x, 720.0)
+    float a = math.Abs(r)
+    if (!(a > 180.0)) { return r }   // also 180 itself (an even quotient), zeros and NaN
+    float m = if (a < 540.0) 360.0 else 720.0   // 540 is a tie: the even quotient gives -180
+    float v = if (r > 0.0) r - m else r + m
+    return if (v == 0.0) math.CopySign(0.0, x) else v   // a zero result has x's sign (IEEE 754 remainder)
+}
+function AddUlong(ref string s, unsigned long v) { s.AppendU64(v) }
+function AddInt(ref string s, int v) { s.AppendI64(v as long) }
+
+function NewPlayer(double t) -> Player {
+    Player p = Player()
+    p.joinedAt = t
+    p.sc.lastDecay = t
+    for (int k = 0; k < ds.KIND_COUNT; k++) { p.sc.recent.Push(Times()) }
+    return p
+}
+function Ensure(ref Detector d, unsigned int peer, double t) {
+    if (!d.players.Has(peer)) {
+        d.players.Set(peer, NewPlayer(t))
+        d.tracks.Set(peer, TrackSet())
+    }
+}
+
+function PingSlack(ds.Settings s, float rtt) -> float {
+    return 0.1 + s.f[ds.F_PING_TOLERANCE] * math.MinOrFirst(math.MaxOrFirst(rtt, 0.0), s.f[ds.F_MAX_TOLERATED_RTT])
+}
+function InGrace(ds.Settings s, double graceUntil, double joinedAt, double migrationUntil, double t) -> bool {
+    return t < graceUntil || t < migrationUntil || t < joinedAt + s.f[ds.F_GRACE_JOIN] as double
+}
+
+// A record as one line of numbers (their bits in hex) and texts: what the tests compare.
+public function SnapText(ref string o, eb.Snap s) {
+    o.AppendHex(math.Bits(s.t), 16)
+    o.PushByte(32)
+    o.AppendHex(math.Bits(s.pos.x) as unsigned long, 8)
+    o.PushByte(32)
+    o.AppendHex(math.Bits(s.pos.y) as unsigned long, 8)
+    o.PushByte(32)
+    o.AppendHex(math.Bits(s.pos.z) as unsigned long, 8)
+    o.PushByte(32)
+    o.AppendHex(math.Bits(s.yaw) as unsigned long, 8)
+    o.PushByte(32)
+    o.AppendHex(math.Bits(s.pitch) as unsigned long, 8)
+    o.PushByte(32)
+    o.AppendHex(math.Bits(s.rtt) as unsigned long, 8)
+}
+public function EvidenceText(ref string o, eb.Evidence e) {
+    o.Append(ds.KindName(e.kind))
+    o.PushByte(32)
+    o.AppendHex(math.Bits(e.t), 16)
+    o.PushByte(32)
+    o.AppendU64(e.tick)
+    o.PushByte(32)
+    o.AppendHex(math.Bits(e.value) as unsigned long, 8)
+    o.PushByte(32)
+    o.AppendHex(math.Bits(e.threshold) as unsigned long, 8)
+    o.PushByte(32)
+    o.AppendHex(math.Bits(e.weight) as unsigned long, 8)
+    o.Append(" |")
+    o.Append(e.detail)
+    o.PushByte(124)
+    for (unsigned long j = 0; j < e.snaps.Length(); j++) {
+        o.Append(" [")
+        SnapText(ref o, e.snaps[j])
+        o.PushByte(93)
+    }
+}
+
+// ---- the suspicion model
+
+function DecayTo(ds.Settings s, ref Score sc, double t) {
+    double dt = t - sc.lastDecay
+    if (dt <= 0.0) { return }
+    sc.lastDecay = t
+    if (s.f[ds.F_RISK_HALF_LIFE] > 0.0 && sc.risk > 0.0) {
+        sc.risk = sc.risk * (math.Pow(0.5, dt / s.f[ds.F_RISK_HALF_LIFE] as double) as float)
+    }
+    if (sc.risk < 0.01) { sc.risk = 0.0 }
+    // Leave a rung once risk has fallen well below it (Kick and BanRequest are latched).
+    while (sc.action > ds.NONE && sc.action < ds.KICK) {
+        float at = 0.0
+        switch (sc.action) {
+            case ds.LOG: at = s.f[ds.F_LOG_AT]
+            case ds.FLAG: at = s.f[ds.F_FLAG_AT]
+            case ds.RATE_LIMIT: at = s.f[ds.F_RATE_LIMIT_AT]
+            default: at = s.f[ds.F_SHADOW_AT]
+        }
+        if (at > 0.0 && sc.risk >= at * s.f[ds.F_RELEASE_RATIO]) { break }
+        sc.action = sc.action - 1
+    }
+}
+
+function Escalate(ds.Settings s, ref string log, unsigned int peer, ref Score sc, double t) {
+    int target = ds.NONE
+    for (int a = ds.LOG; a <= ds.BAN_REQUEST; a++) {
+        float at = s.f[ds.F_LOG_AT + a - 1]   // logAt .. banAt are in rung order
+        if (at > 0.0 && sc.risk >= at) { target = a }
+    }
+    if (target > sc.action) {
+        sc.action = target
+        log.Append("R ")
+        log.AppendU64(peer as unsigned long)
+        log.PushByte(32)
+        AddInt(ref log, target)
+        log.PushByte(32)
+        log.AppendHex(math.Bits(sc.risk) as unsigned long, 8)
+        log.PushByte(32)
+        log.AppendHex(math.Bits(t), 16)
+        log.PushByte(10)
+    }
+}
+
+// A detector fired. True when it scored (soft ones need confirmations; one kind scores at most once per
+// evidenceInterval).
+function Raise(ds.Settings s, ref string log, unsigned int peer, ref Score sc, List<eb.Snap> ring, int k, double t, float value,
+               float threshold, float severity, string_view detail, bool soft, float scale) -> bool {
+    if (soft) {
+        ref var dq = sc.recent.At(k as unsigned long).q
+        dq.Push(t)
+        while (dq.Length() > 0 && t - dq[0] > s.f[ds.F_CONFIRM_WINDOW] as double) { dq.RemoveAt(0) }
+        if ((dq.Length() as long) < s.i[ds.I_CONFIRMATIONS] as long) {
+            sc.suppressed[k] = sc.suppressed[k] + 1
+            return false
+        }
+    }
+    if (sc.scored[k] > 0 && t - sc.lastScore[k] < s.f[ds.F_EVIDENCE_INTERVAL] as double) {
+        sc.suppressed[k] = sc.suppressed[k] + 1
+        return false
+    }
+    float sev = math.MinOrFirst(math.MaxOrFirst(severity, 1.0), math.MaxOrFirst(s.f[ds.F_SEVERITY_CAP], 1.0))
+    float w = s.weight[k] * sev * scale
+    sc.lastScore[k] = t
+    sc.scored[k] = sc.scored[k] + 1
+    sc.risk = math.MinOrFirst(s.f[ds.F_RISK_CAP], sc.risk + w)
+
+    eb.Evidence e = eb.Evidence()
+    e.kind = k
+    e.t = t
+    e.tick = sc.events
+    e.value = value
+    e.threshold = threshold
+    e.weight = w
+    e.detail = eb.Scrub(detail, 120)
+    int want = math.MaxOrFirst(0, s.i[ds.I_EVIDENCE_SNAPSHOTS])
+    if (want > 0 && ring.Length() > 0) {
+        unsigned long n = ring.Length()
+        if ((n as long) <= want as long) {
+            for (unsigned long j = 0; j < n; j++) { e.snaps.Push(ring[j]) }
+        } else {
+            for (int j = 0; j < want; j++) {
+                double den = (if (want - 1 > 0) want - 1 else 1) as double
+                e.snaps.Push(ring[((j as double) * ((n - 1) as double) / den) as unsigned long])
+            }
+        }
+    }
+    log.Append("E ")
+    log.AppendU64(peer as unsigned long)
+    log.PushByte(32)
+    EvidenceText(ref log, e)
+    log.PushByte(10)
+    sc.evidence.Push(e)
+    while ((sc.evidence.Length() as long) > math.MaxOrFirst(1, s.i[ds.I_EVIDENCE_CAP]) as long) { sc.evidence.RemoveAt(0) }
+    Escalate(s, ref log, peer, ref sc, t)
+    return true
+}
+
+function Touch(ref double now, ds.Settings s, ref Player p, ref TrackSet ts, double t) {
+    if (t > now) { now = t }
+    if (p.lastEvent >= 0.0 && t - p.lastEvent > s.f[ds.F_LAG_SPIKE_GAP] as double && t - p.lastEvent <= 8.0 && t >= p.lastEvent) {
+        // A silence then traffic again: a lag spike. It buys grace, but only so often.
+        List<double> kept = List<double>()
+        for (unsigned long j = 0; j < p.lagGraces.Length(); j++) {
+            if (!(t - p.lagGraces[j] > 60.0)) { kept.Push(p.lagGraces[j]) }
+        }
+        p.lagGraces = kept
+        if ((p.lagGraces.Length() as long) < s.i[ds.I_MAX_LAG_GRACES_PER_MINUTE] as long) {
+            p.lagGraces.Push(t)
+            p.lagGraceUntil = t + s.f[ds.F_GRACE_LAG] as double
+            for (unsigned long slot = 0; slot < ts.m.Slots(); slot++) {
+                if (ts.m.Filled(slot)) { ts.m.ValueAt(slot).window.Clear() }   // bunched arrivals say nothing about speed
+            }
+        }
+    }
+    if (t >= p.lastEvent) { p.lastEvent = t }
+    p.sc.events = p.sc.events + 1
+    DecayTo(s, ref p.sc, t)
+}
+
+function PushSnap(ds.Settings s, ref List<eb.Snap> ring, ref double lastSnapT, float yaw, float pitch, float rtt, v3.Vec3 pos, double t) {
+    if (t - lastSnapT < 0.1) { return }
+    lastSnapT = t
+    eb.Snap n = eb.Snap()
+    n.t = t
+    n.pos = pos
+    n.yaw = yaw
+    n.pitch = pitch
+    n.rtt = rtt
+    ring.Push(n)
+    while (ring.Length() > 0 && (t - ring[0].t > s.f[ds.F_SNAPSHOT_SECONDS] as double ||
+                                 (ring.Length() as long) > math.MaxOrFirst(1, s.i[ds.I_SNAPSHOT_CAP]) as long)) {
+        ring.RemoveAt(0)
+    }
+}
+
+// ---- the clock and who is here
+
+// Move the detector's clock to `now` (never backwards) and decay risk.
+public function Advance(ref Detector d, double now) {
+    if (now > d.now) { d.now = now }
+    if (!d.settings.enabled) { return }
+    for (unsigned long slot = 0; slot < d.players.Slots(); slot++) {
+        if (d.players.Filled(slot)) { DecayTo(d.settings, ref d.players.ValueAt(slot).sc, d.now) }
+    }
+}
+public function Now(Detector d) -> double { return d.now }
+
+public function NoteJoin(ref Detector d, unsigned int peer, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    d.players.At(peer).joinedAt = t
+}
+public function ForgetPeer(ref Detector d, unsigned int peer) {
+    d.players.Remove(peer)
+    d.tracks.Remove(peer)
+    List<string> held = List<string>()
+    for (unsigned long slot = 0; slot < d.itemHolder.Slots(); slot++) {
+        if (d.itemHolder.Filled(slot) && d.itemHolder.ValueAt(slot) == peer) { held.Push(d.itemHolder.KeyAt(slot).Copy()) }
+    }
+    for (unsigned long j = 0; j < held.Length(); j++) { d.itemHolder.Remove(held[j].Copy()) }
+}
+// A peer rejoining takes back the risk it left with.
+public function SeedRisk(ref Detector d, unsigned int peer, float risk, double t) {
+    if (!d.settings.enabled || !math.IsFinite(risk) || risk <= 0.0) { return }
+    Ensure(ref d, peer, t)
+    ref var p = d.players.At(peer)
+    p.sc.risk = math.MinOrFirst(d.settings.f[ds.F_RISK_CAP], math.MaxOrFirst(p.sc.risk, risk))
+    Escalate(d.settings, ref d.log, peer, ref p.sc, t)
+}
+public function SetPing(ref Detector d, unsigned int peer, float rtt) {
+    if (!d.settings.enabled || !math.IsFinite(rtt)) { return }
+    Ensure(ref d, peer, d.now)
+    d.players.At(peer).rtt = math.MinOrFirst(math.MaxOrFirst(rtt, 0.0), 5.0)
+}
+
+// ---- false-positive protection
+
+function Unanchor(ref TrackSet ts) {
+    for (unsigned long slot = 0; slot < ts.m.Slots(); slot++) {
+        if (ts.m.Filled(slot)) { ts.m.ValueAt(slot).have = false }
+    }
+}
+public function NoteTeleport(ref Detector d, unsigned int peer, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    ref var p = d.players.At(peer)
+    p.graceUntil = math.MaxOrFirst(p.graceUntil, t + d.settings.f[ds.F_GRACE_TELEPORT] as double)
+    Unanchor(ref d.tracks.At(peer))
+}
+public function NoteRespawn(ref Detector d, unsigned int peer, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    ref var p = d.players.At(peer)
+    p.graceUntil = math.MaxOrFirst(p.graceUntil, t + d.settings.f[ds.F_GRACE_RESPAWN] as double)
+    Unanchor(ref d.tracks.At(peer))
+    p.shots.Clear()
+    p.haveAim = false
+    p.snapT = -1000000000.0
+}
+public function NoteHostMigration(ref Detector d, double t) {
+    if (!d.settings.enabled) { return }
+    d.migrationUntil = math.MaxOrFirst(d.migrationUntil, t + d.settings.f[ds.F_GRACE_MIGRATION] as double)
+    for (unsigned long slot = 0; slot < d.tracks.Slots(); slot++) {
+        if (d.tracks.Filled(slot)) { Unanchor(ref d.tracks.ValueAt(slot)) }
+    }
+    for (unsigned long slot = 0; slot < d.players.Slots(); slot++) {
+        if (!d.players.Filled(slot)) { continue }
+        ref var p = d.players.ValueAt(slot)
+        p.haveAim = false
+        p.haveClock = false
+        p.haveTick = false
+    }
+}
+public function NoteSpeedBoost(ref Detector d, unsigned int peer, float mult, double until) {
+    if (!d.settings.enabled || !math.IsFinite(mult)) { return }
+    Ensure(ref d, peer, d.now)
+    ref var p = d.players.At(peer)
+    p.boost = math.MinOrFirst(math.MaxOrFirst(mult, 1.0), 10.0)
+    p.boostUntil = until
+}
+public function NoteExternalForce(ref Detector d, unsigned int peer, double until) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, d.now)
+    ref var p = d.players.At(peer)
+    p.forceUntil = math.MaxOrFirst(p.forceUntil, until)
+}
+public function NoteFlightAllowed(ref Detector d, unsigned int peer, double until) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, d.now)
+    ref var p = d.players.At(peer)
+    p.flightUntil = math.MaxOrFirst(p.flightUntil, until)
+}
+
+// ---- movement
+
+public function OnInput(ref Detector d, unsigned int peer, float mx, float my, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    {
+        ref var p = d.players.At(peer)
+        Touch(ref d.now, d.settings, ref p, ref d.tracks.At(peer), t)
+        if (math.IsFinite(mx) && math.IsFinite(my)) {
+            float mag = math.MinOrFirst(1.0, math.Sqrt(mx * mx + my * my))
+            p.inMag = mag
+            p.inT = t
+            if (mag < 0.05) {
+                if (p.inIdleSince < 0.0) { p.inIdleSince = t }
+            } else {
+                p.inIdleSince = -1.0
+            }
+            return
+        }
+    }
+    OnMalformed(ref d, peer, "input: not finite", t)
+}
+
+public function OnJump(ref Detector d, unsigned int peer, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, d.settings, ref p, ref d.tracks.At(peer), t)
+    float maxJ = d.settings.f[ds.F_MAX_JUMPS_PER_SECOND]
+    if (maxJ <= 0.0 || InGrace(d.settings, p.graceUntil, p.joinedAt, d.migrationUntil, t)) { return }
+    p.jumps.Push(t)
+    while (p.jumps.Length() > 0 && t - p.jumps[0] > 1.0) { p.jumps.RemoveAt(0) }
+    float n = p.jumps.Length() as float
+    if (n > maxJ && t >= p.lagGraceUntil) {
+        Raise(d.settings, ref d.log, peer, ref p.sc, p.ring, ds.JUMP_RATE, t, n, maxJ, Ratio(n, maxJ), "jumps in one second", true, 1.0)
+    }
+}
+
+// A button press (`button` = the PlayerInput bit index) the player's own clock puts at `pressTime`, seen at `t`.
+public function OnPress(ref Detector d, unsigned int peer, int button, double pressTime, double t) {
+    ref var s = d.settings
+    if (!s.enabled || s.i[ds.I_REGULARITY_PRESSES] < 4 || button < 0 || button > 30 ||
+        ((s.i[ds.I_REGULARITY_BUTTONS] >> (button as unsigned int)) & 1) == 0 || !math.IsFinite(pressTime)) {
+        return
+    }
+    Ensure(ref d, peer, t)
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, d.settings, ref p, ref d.tracks.At(peer), t)
+    if (!p.presses.Has(button)) { p.presses.Set(button, Presses()) }
+    double minGap = d.settings.f[ds.F_REGULARITY_MIN_GAP] as double
+    double maxGap = d.settings.f[ds.F_REGULARITY_MAX_GAP] as double
+    {
+        ref var pr = p.presses.At(button)
+        if (pressTime <= pr.last) { return }   // the same or an older press says nothing
+        double gap = pressTime - pr.last
+        pr.last = pressTime
+        // A pause or a held button breaks the pattern: start counting again.
+        if (gap < minGap || gap > maxGap) {
+            pr.times.Clear()
+            pr.times.Push(pressTime)
+            if (gap > maxGap) { p.pressSeq.Clear() }   // a pause ends any replayed sequence too
+            return
+        }
+        pr.times.Push(pressTime)
+    }
+    CheckMacroPattern(ref d, peer, button, pressTime, t)
+    ref var q = d.players.At(peer)
+    unsigned long want = (d.settings.i[ds.I_REGULARITY_PRESSES] as unsigned long) + 1
+    double sum = 0.0
+    double sq = 0.0
+    unsigned long n = 0
+    {
+        ref var pr = q.presses.At(button)
+        while (pr.times.Length() > want) { pr.times.RemoveAt(0) }
+        if (pr.times.Length() < want || InGrace(d.settings, q.graceUntil, q.joinedAt, d.migrationUntil, t)) { return }
+        n = pr.times.Length() - 1
+        for (unsigned long i = 1; i < pr.times.Length(); i++) {
+            double g = pr.times[i] - pr.times[i - 1]
+            sum = sum + g
+            sq = sq + g * g
+        }
+    }
+    double mean = sum / (n as double)
+    if (mean < minGap || mean > maxGap) { return }
+    double variance = math.MaxOrFirst(0.0, sq / (n as double) - mean * mean)
+    float cv = (math.Sqrt(variance) / mean) as float
+    float maxCv = d.settings.f[ds.F_REGULARITY_MAX_CV]
+    if (cv < maxCv) {
+        // lower spread = stronger evidence (a spread of 0 counts as severity 2)
+        float sev = 1.0 + (maxCv - cv) / math.MaxOrFirst(maxCv, 0.000001)
+        string detail = string("button ")
+        AddInt(ref detail, button)
+        detail.Append(" pressed ")
+        AddUlong(ref detail, n)
+        detail.Append(" times, gap ")
+        AddInt(ref detail, (mean * 1000.0) as int)
+        detail.Append(" ms, spread ")
+        string pct = string()
+        pct.AppendFixed((((cv as double) * 1000.0) as int) as double / 10.0, 6)
+        detail.Append(pct.Slice(0, math.MinOrFirst(4 as unsigned long, pct.Length())))
+        detail.Append("%")
+        Raise(d.settings, ref d.log, peer, ref q.sc, q.ring, ds.INPUT_REGULARITY, t, cv, maxCv, sev, detail, false, 1.0)   // the run of presses is the confirmation
+        ref var pr = q.presses.At(button)
+        pr.times.Clear()
+        pr.times.Push(pressTime)   // a new run has to build up again
+    }
+}
+
+function GapAt(List<PressRec> seq, unsigned long i) -> double { return seq[i].t - seq[i - 1].t }
+
+// A recorded macro: the presses of every measured button, in order, end with the same L-press sequence (same buttons,
+// same gaps within macroPatternTolerance) repeated macroPatternRepeats times.
+function CheckMacroPattern(ref Detector d, unsigned int peer, int button, double pressTime, double t) {
+    int reps = d.settings.i[ds.I_MACRO_PATTERN_REPEATS]
+    if (reps < 2) { return }
+    ref var p = d.players.At(peer)
+    if (p.pressSeq.Length() > 0 && pressTime <= p.pressSeq[p.pressSeq.Length() - 1].t) { return }   // two buttons at once
+    p.pressSeq.Push(PressRec { button = button, t = pressTime })
+    unsigned long cap = (reps as unsigned long) * 12 + 1
+    while (p.pressSeq.Length() > cap) { p.pressSeq.RemoveAt(0) }
+    if (InGrace(d.settings, p.graceUntil, p.joinedAt, d.migrationUntil, t)) { return }
+    unsigned long n = p.pressSeq.Length()
+    double tol = math.MaxOrFirst(0.0, d.settings.f[ds.F_MACRO_PATTERN_TOLERANCE]) as double
+    for (unsigned long L = 2; L <= 12; L++) {
+        unsigned long need = (reps as unsigned long) * L + 1   // +1: the press before the run gives the first gap
+        if (need > n || ((need - 1) as int) < d.settings.i[ds.I_MACRO_PATTERN_MIN_PRESSES]) { continue }
+        unsigned long base = n - need
+        bool same = true
+        bool oneButton = true
+        bool oneGap = true
+        for (unsigned long i = base + 1; i < n && same; i++) {
+            unsigned long j = if (i + L < n) i + L else i   // compare each press with the same one in the next copy
+            if (j == i) { break }
+            if (p.pressSeq[i].button != p.pressSeq[j].button || math.Abs(GapAt(p.pressSeq, i) - GapAt(p.pressSeq, j)) > tol) { same = false }
+        }
+        if (!same) { continue }
+        for (unsigned long i = base + 2; i < base + 1 + L; i++) {
+            if (p.pressSeq[i].button != p.pressSeq[base + 1].button) { oneButton = false }
+            if (math.Abs(GapAt(p.pressSeq, i) - GapAt(p.pressSeq, base + 1)) > tol) { oneGap = false }
+        }
+        if (oneButton && oneGap) { return }   // one button at one fixed gap: the regularity check's to judge
+        string detail = string("the same ")
+        AddUlong(ref detail, L)
+        detail.Append("-press sequence replayed ")
+        AddInt(ref detail, reps)
+        detail.Append(" times with identical timing")
+        Raise(d.settings, ref d.log, peer, ref p.sc, p.ring, ds.MACRO_PATTERN, t, L as float, reps as float,
+              1.0 + 0.1 * (math.MinOrFirst(L, 10 as unsigned long) as float), detail, false, 1.0)
+        p.pressSeq.Clear()   // a new run has to build up again
+        return
+    }
+}
+
+// A position the client claimed for `subject` (its avatar's net id).
+public function OnMove<W: World>(ref Detector d, ref W world, unsigned int peer, string_view subject, v3.Vec3 pos, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    bool bad = false
+    {
+        ref var p0 = d.players.At(peer)
+        Touch(ref d.now, d.settings, ref p0, ref d.tracks.At(peer), t)
+        bad = !FiniteV(pos) || math.Abs(pos.x) > 10000000.0 || math.Abs(pos.y) > 10000000.0 || math.Abs(pos.z) > 10000000.0
+    }
+    if (bad) {
+        OnMalformed(ref d, peer, "move: bad position", t)
+        return
+    }
+    ref var s = d.settings
+    ref var p = d.players.At(peer)
+    if (p.primary.Length() == 0) { p.primary = string(subject) }
+    string key = string(subject)
+    ref var ts = d.tracks.At(peer)
+    if (!ts.m.Has(key)) {
+        if (ts.m.Length() >= 16) {   // a client can't make this grow: drop an old one
+            for (unsigned long j = 0; j < ts.order.Length(); j++) {
+                if (ts.order[j] != p.primary) {
+                    string old = ts.order.RemoveAt(j)
+                    ts.m.Remove(old)
+                    break
+                }
+            }
+        }
+        ts.m.Set(key.Copy(), Track())
+        ts.order.Push(key.Copy())
+    }
+    bool primary = subject == p.primary
+    float boost = if (t < p.boostUntil) p.boost else 1.0
+    float maxSp = s.f[ds.F_MAX_SPEED] * boost
+    float refill = maxSp * s.f[ds.F_BURST_TOLERANCE]
+    float slack = PingSlack(s, p.rtt)
+    float cap = refill * (s.f[ds.F_BURST_BANK_SECONDS] + slack)
+    bool grace = InGrace(s, p.graceUntil, p.joinedAt, d.migrationUntil, t) || t < p.forceUntil
+    ref var tr = ts.m.At(key)
+    if (!tr.have || t < tr.t || grace) {
+        // anchor: a new start for this track
+        tr.have = true
+        tr.pos = pos
+        tr.t = t
+        tr.budget = cap
+        tr.window.Clear()
+        tr.window.Push(Sample { t = t, pos = pos })
+        tr.airSince = -1.0
+        tr.ascentSince = -1.0
+        tr.ghostSince = -1.0
+        tr.lastY = pos.y
+        tr.hasGroundY = false
+        if (primary) { PushSnap(s, ref p.ring, ref p.lastSnapT, p.yaw, p.pitch, p.rtt, pos, t) }
+        return
+    }
+
+    v3.Vec3 prev = tr.pos
+    double dt = t - tr.t
+    // A silence ends an ascent run and restarts the airborne clock.
+    if (dt > s.f[ds.F_LAG_SPIKE_GAP] as double) {
+        if (tr.airSince >= 0.0) { tr.airSince = t }
+        tr.ascentSince = -1.0
+    }
+    float hd = HDist(prev, pos)
+    tr.pos = pos
+    tr.t = t
+    if (primary) { PushSnap(s, ref p.ring, ref p.lastSnapT, p.yaw, p.pitch, p.rtt, pos, t) }
+    tr.window.Push(Sample { t = t, pos = pos })
+    double keep = math.MaxOrFirst(s.f[ds.F_SPEED_WINDOW_LONG] as double, s.f[ds.F_HOVER_WINDOW] as double) + 1.0
+    while (tr.window.Length() > 2 && t - tr.window[1].t > keep) { tr.window.RemoveAt(0) }
+    if (tr.window.Length() > 512) { tr.window.RemoveAt(0) }
+
+    if (maxSp > 0.0 && t >= p.flightUntil) {
+        // Travel budget: refills with time, so bunched packets after a lag spike are paid for by the silence before them.
+        float dtf = dt as float
+        tr.budget = math.MinOrFirst(cap, tr.budget + refill * dtf)
+        float teleportAt = refill * dtf + cap + s.f[ds.F_TELEPORT_DISTANCE]
+        if (hd > teleportAt) {
+            string detail = string("moved ")
+            AddInt(ref detail, hd as int)
+            detail.Append(" units in ")
+            AddInt(ref detail, (dt * 1000.0) as int)
+            detail.Append(" ms")
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.TELEPORT, t, hd, teleportAt, Ratio(hd, teleportAt), detail, false, 1.0)
+            tr.budget = 0.0
+        } else if (hd > tr.budget + 0.05) {
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.SPEED_BURST, t, hd, tr.budget, Ratio(hd, tr.budget + 0.25),
+                  "faster than the travel budget", true, 1.0)
+            tr.budget = 0.0
+        } else {
+            tr.budget = tr.budget - hd
+        }
+
+        // Sustained speed over three windows, tighter the longer the window.
+        if (t >= p.lagGraceUntil) {
+            for (int w = 0; w < 3; w++) {
+                float win = s.f[ds.F_SPEED_WINDOW_SHORT + w]
+                float tol = s.f[if (w == 0) ds.F_SPEED_TOLERANCE else (if (w == 1) ds.F_SPEED_TOLERANCE_MID else ds.F_SPEED_TOLERANCE_LONG)]
+                if (win <= 0.0) { continue }
+                // newest sample at or before t - W: the window then really spans W
+                long start = -1
+                for (long j = (tr.window.Length() as long) - 1; j >= 0; j--) {
+                    if (tr.window[j as unsigned long].t <= t - win as double) {
+                        start = j
+                        break
+                    }
+                }
+                if (start < 0) { continue }
+                float path = 0.0
+                for (unsigned long j = (start as unsigned long) + 1; j < tr.window.Length(); j++) {
+                    path = path + HDist(tr.window[j - 1].pos, tr.window[j].pos)
+                }
+                float span = (t - tr.window[start as unsigned long].t) as float
+                float allowed = maxSp * tol * span + maxSp * (slack + (if (win <= 2.5) s.f[ds.F_LAG_SPIKE_GAP] else 0.0))
+                if (path > allowed) {
+                    string detail = string()
+                    AddInt(ref detail, win as int)
+                    detail.Append("s window")
+                    Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.SPEED_WINDOW, t, path / span, allowed / span, Ratio(path, allowed),
+                          detail, false, 1.0)
+                    break
+                }
+            }
+        }
+
+        // Moving with no input (ghost movement): needs the game to feed OnInput.
+        if (s.f[ds.F_GHOST_WINDOW] > 0.0) {
+            bool inputFresh = t - p.inT <= (s.f[ds.F_STALE_INPUT_SECONDS] + slack) as double
+            float v = hd / (math.MaxOrFirst(dt, 0.05) as float)
+            float ghostAt = s.f[ds.F_GHOST_SPEED_FRACTION] * maxSp
+            bool moving = v > ghostAt
+            if (moving && inputFresh && p.inIdleSince >= 0.0) {
+                if (tr.ghostSince < 0.0) { tr.ghostSince = math.MaxOrFirst(if (prev.x == pos.x) t else t - dt, p.inIdleSince) }
+                if (t - tr.ghostSince >= (s.f[ds.F_GHOST_WINDOW] + slack) as double && p.inIdleSince <= tr.ghostSince + 0.000000001) {
+                    Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.INPUT_MISMATCH, t, v, ghostAt, Ratio(v, ghostAt), "moving with no input", false, 1.0)
+                }
+            } else {
+                tr.ghostSince = -1.0
+            }
+        }
+    }
+
+    if (s.f[ds.F_GRAVITY] > 0.0 && s.f[ds.F_MAX_JUMP_HEIGHT] > 0.0 && t >= p.flightUntil) {
+        CheckVertical(s, ref d.log, peer, ref p.sc, p.ring, ref tr, ref world, prev, pos, dt, t)
+    } else {
+        tr.airSince = -1.0
+        tr.ascentSince = -1.0
+    }
+
+    if (world.HasBlocked() && t >= p.flightUntil && dt <= s.f[ds.F_NOCLIP_MAX_GAP] as double) {
+        float step = (pos - prev).Magnitude()
+        if (step >= s.f[ds.F_NOCLIP_MIN_STEP] && world.StaticBlocked(prev, pos)) {
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.NOCLIP, t, step, s.f[ds.F_NOCLIP_MIN_STEP], 2.0, "moved through a solid", true, 1.0)
+        }
+    }
+    tr.lastY = pos.y
+}
+
+function SecondLastT(Track tr, double t) -> double {
+    return if (tr.window.Length() > 1) tr.window[tr.window.Length() - 2].t else t
+}
+
+function CheckVertical<W: World>(ds.Settings s, ref string log, unsigned int peer, ref Score sc, List<eb.Snap> ring, ref Track tr,
+                                 ref W world, v3.Vec3 prev, v3.Vec3 pos, double dt, double t) {
+    float g = s.f[ds.F_GRAVITY]
+    float H = s.f[ds.F_MAX_JUMP_HEIGHT]
+    float vJump = math.Sqrt(2.0 * g * H)
+    float apexTime = vJump / g
+    float groundY = 0.0
+    bool haveGround = world.GroundAt(pos, ref groundY)
+    float hSpeed = HDist(prev, pos) / (math.MaxOrFirst(dt, 0.02) as float)
+
+    if (!haveGround) {
+        // Without a ground query the only impossible thing is a climb too steep to walk: a long continuous rise.
+        float dy = pos.y - prev.y
+        if (dy > 0.02) {
+            if (tr.ascentSince < 0.0) {
+                tr.ascentSince = SecondLastT(tr, t)
+                tr.ascentY = prev.y
+                tr.ascentRun = 0.0
+            }
+            tr.ascentRun = tr.ascentRun + HDist(prev, pos)
+            float rise = pos.y - tr.ascentY
+            float limit = H * 1.15 + s.f[ds.F_STEP_HEIGHT]
+            if (rise > limit && rise > tr.ascentRun * s.f[ds.F_SLOPE_LIMIT] * 1.15 && t - tr.ascentSince >= 0.25) {
+                Raise(s, ref log, peer, ref sc, ring, ds.WALL_CLIMB, t, rise, limit, Ratio(rise, limit), "steep sustained climb", false, 1.0)
+            }
+        } else if (dy < -0.05) {
+            tr.ascentSince = -1.0
+        }
+        return
+    }
+
+    float h = pos.y - groundY
+    if (h <= s.f[ds.F_GROUND_EPSILON]) {
+        tr.airSince = -1.0
+        tr.ascentSince = -1.0
+        tr.lastGroundY = pos.y
+        tr.hasGroundY = true
+        return
+    }
+    if (tr.airSince < 0.0) {
+        tr.airSince = SecondLastT(tr, t)
+        tr.airStartY = if (tr.hasGroundY) tr.lastGroundY else prev.y   // a ledge it walked off counts from the ledge
+        tr.apexY = pos.y
+        tr.ascentSince = -1.0
+    }
+    if (pos.y > tr.apexY) { tr.apexY = pos.y }
+
+    // 1. risen further above where it left the ground than any jump reaches
+    float rise = pos.y - tr.airStartY
+    float limit = H * 1.15 + s.f[ds.F_STEP_HEIGHT]
+    if (rise > limit) {
+        bool climbing = hSpeed < s.f[ds.F_MAX_SPEED] * 0.35
+        Raise(s, ref log, peer, ref sc, ring, if (climbing) ds.WALL_CLIMB else ds.FLY, t, rise, limit, Ratio(rise, limit),
+              if (climbing) "climbing, hardly moving sideways" else "risen above a jump's reach", false, 1.0)
+        return
+    }
+    // 2. rising for longer than a jump lasts
+    if (pos.y > prev.y + 0.02) {
+        if (tr.ascentSince < 0.0) { tr.ascentSince = SecondLastT(tr, t) }
+        double up = t - tr.ascentSince
+        if (up > (apexTime as double) * 1.3 + 0.15) {
+            float lim = apexTime * 1.3 + 0.15
+            Raise(s, ref log, peer, ref sc, ring, ds.FLY, t, up as float, lim, Ratio(up as float, lim), "rising longer than a jump", false, 1.0)
+        }
+    } else if (pos.y < prev.y - 0.05) {
+        tr.ascentSince = -1.0
+    }
+    // 3. airborne well past the apex of a jump, yet not falling (hover / slow fall)
+    double airTime = t - tr.airSince
+    float hover = s.f[ds.F_HOVER_WINDOW]
+    if (airTime > (apexTime as double) * 1.2 + hover as double) {
+        long old = -1
+        for (long j = (tr.window.Length() as long) - 1; j >= 0; j--) {
+            if (tr.window[j as unsigned long].t <= t - hover as double) {
+                old = j
+                break
+            }
+        }
+        if (old >= 0) {
+            float span = (t - tr.window[old as unsigned long].t) as float
+            float vy = (pos.y - tr.window[old as unsigned long].pos.y) / span
+            float need = 0.3 * g * hover   // the least fall speed gravity leaves
+            if (vy > -need) {
+                float v = 1.0 + (vy + need) / need
+                Raise(s, ref log, peer, ref sc, ring, ds.FLY, t, v, 1.0, v, "not falling", false, 1.0)
+            }
+        }
+    }
+}
+
+public function OnAim(ref Detector d, unsigned int peer, float yaw, float pitch, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    {
+        ref var p = d.players.At(peer)
+        Touch(ref d.now, d.settings, ref p, ref d.tracks.At(peer), t)
+        if (math.IsFinite(yaw) && math.IsFinite(pitch)) {
+            if (p.haveAim && t > p.aimT) {
+                double dt = t - p.aimT
+                float dyaw = Remainder360(yaw - p.yaw)
+                float dp = pitch - p.pitch
+                float deg = math.Sqrt(dyaw * dyaw + dp * dp)
+                float speed = deg / (math.MaxOrFirst(dt, 0.008) as float)
+                if (deg >= d.settings.f[ds.F_AIM_SNAP_DEGREES] && speed >= d.settings.f[ds.F_AIM_SNAP_SPEED] && dt <= 0.25 &&
+                    !InGrace(d.settings, p.graceUntil, p.joinedAt, d.migrationUntil, t) && t >= p.lagGraceUntil) {
+                    p.snapT = t
+                    p.snapSpeed = speed
+                }
+            }
+            p.yaw = yaw
+            p.pitch = pitch
+            p.aimT = t
+            p.haveAim = true
+            return
+        }
+    }
+    OnMalformed(ref d, peer, "aim: not finite", t)
+}
+
+// ---- combat
+
+public function OnShot(ref Detector d, unsigned int peer, Shot sh) {
+    if (!d.settings.enabled) { return }
+    double t = sh.t
+    Ensure(ref d, peer, t)
+    ref var s = d.settings
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, s, ref p, ref d.tracks.At(peer), t)
+    bool grace = InGrace(s, p.graceUntil, p.joinedAt, d.migrationUntil, t)
+    float slack = PingSlack(s, p.rtt)
+    long wi = ds.FindWeapon(s, sh.weapon)
+    ds.Weapon w = ds.Weapon()
+    if (wi >= 0) { w = s.weapons[wi as unsigned long].Copy() }
+
+    // what the server knows to be impossible: never graced
+    if (sh.blockedByWall) {
+        string detail = string("shot through a wall: ")
+        detail.Append(sh.weapon)
+        Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.THROUGH_WALL, t, 1.0, 0.0, 1.0, detail, true, 1.0)
+    }
+    if (wi >= 0 && w.maxDamage > 0.0 && math.IsFinite(sh.damage)) {
+        float allowed = w.maxDamage * (if (sh.headshot) math.MaxOrFirst(w.headMultiplier, 1.0) else 1.0) * 1.02
+        if (sh.damage > allowed) {
+            string detail = string("damage ")
+            AddInt(ref detail, sh.damage as int)
+            detail.Append(" with ")
+            detail.Append(sh.weapon)
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.DAMAGE_EXCEEDS, t, sh.damage, allowed, LogSev(Ratio(sh.damage, allowed)), detail, false, 1.0)
+        }
+    }
+    if (wi >= 0 && w.maxRange > 0.0 && sh.distance > w.maxRange * 1.05) {
+        Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.HIT_OUT_OF_REACH, t, sh.distance, w.maxRange, Ratio(sh.distance, w.maxRange),
+              "beyond the weapon's range", true, 1.0)
+    }
+    if (!grace) {
+        if (sh.allowedOffRay > 0.0 && sh.offRay > sh.allowedOffRay) {
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.HIT_OUT_OF_REACH, t, sh.offRay, sh.allowedOffRay, Ratio(sh.offRay, sh.allowedOffRay),
+                  "target not where the shot says", true, 1.0)
+        }
+        if (sh.badOrigin) {
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.HIT_OUT_OF_REACH, t, 1.0, 0.0, 1.0, "shot from where the shooter isn't", true, 1.0)
+        }
+    }
+
+    // fire rate against the weapon's definition
+    if (wi >= 0 && w.shotsPerSecond > 0.0) {
+        if (!p.fire.Has(sh.weapon)) { p.fire.Set(sh.weapon.Copy(), Bucket()) }
+        bool over = false
+        double interval = 0.0
+        {
+            ref var b = p.fire.At(sh.weapon)
+            float refill = w.shotsPerSecond * s.f[ds.F_FIRE_RATE_TOLERANCE]
+            float cap = 1.0 + w.shotsPerSecond * (s.f[ds.F_FIRE_BANK_SECONDS] + slack)
+            if (!b.init) {
+                b.init = true
+                b.tokens = cap
+                b.t = t
+            }
+            double dt = math.MaxOrFirst(0.0, t - b.t)
+            b.tokens = math.MinOrFirst(cap, b.tokens + refill * (dt as float)) - 1.0
+            interval = dt
+            b.t = t
+            if (b.tokens < 0.0) {
+                b.tokens = 0.0
+                over = true
+            }
+        }
+        if (over && !grace && t >= p.lagGraceUntil) {
+            float rate = 1.0 / (math.MaxOrFirst(interval, 0.001) as float)
+            string detail = string("weapon ")
+            detail.Append(sh.weapon)
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.FIRE_RATE, t, rate, w.shotsPerSecond, Ratio(rate, w.shotsPerSecond), detail, true, 1.0)
+        }
+    }
+
+    // aim snap: a flick followed at once by a hit, again and again
+    if (sh.hit && p.snapT > -100000000.0 && t - p.snapT >= 0.0 && t - p.snapT <= s.f[ds.F_AIM_SNAP_SHOT_WINDOW] as double && !grace) {
+        p.snapHits.Push(t)
+        while (p.snapHits.Length() > 0 && t - p.snapHits[0] > s.f[ds.F_AIM_SNAP_WITHIN] as double) { p.snapHits.RemoveAt(0) }
+        p.snapT = -1000000000.0
+        int confirm = s.i[ds.I_AIM_SNAP_CONFIRM]
+        if (confirm > 0 && (p.snapHits.Length() as long) >= confirm as long) {
+            string detail = string("snap then hit x")
+            AddUlong(ref detail, p.snapHits.Length())
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.AIM_SNAP, t, p.snapSpeed, s.f[ds.F_AIM_SNAP_SPEED],
+                  Ratio(p.snapSpeed, s.f[ds.F_AIM_SNAP_SPEED]), detail, false, 1.0)
+        }
+    }
+
+    // accuracy / headshot ratio over a sliding window
+    int window = s.i[ds.I_ACCURACY_WINDOW]
+    if (window > 0 && !(sh.distance > 0.0 && sh.distance < s.f[ds.F_ACCURACY_MIN_RANGE])) {
+        p.shots.Push(ShotRec { hit = sh.hit, head = sh.hit && sh.headshot, dist = sh.distance })
+        while ((p.shots.Length() as long) > window as long) { p.shots.RemoveAt(0) }
+        if (!grace) { CheckAccuracy(s, ref d.log, peer, ref p, t) }
+    }
+}
+
+function CheckAccuracy(ds.Settings s, ref string log, unsigned int peer, ref Player p, double t) {
+    int n = p.shots.Length() as int
+    if (n < s.i[ds.I_ACCURACY_MIN_SHOTS]) { return }
+    int hits = 0
+    int heads = 0
+    for (unsigned long j = 0; j < p.shots.Length(); j++) {
+        if (p.shots[j].hit) { hits++ }
+        if (p.shots[j].head) { heads++ }
+    }
+    float acc = (hits as float) / (n as float)
+    float maxAcc = s.f[ds.F_MAX_ACCURACY]
+    if (maxAcc > 0.0 && acc > maxAcc) {
+        string detail = string()
+        AddInt(ref detail, hits)
+        detail.Append(" hits in ")
+        AddInt(ref detail, n)
+        detail.Append(" shots")
+        Raise(s, ref log, peer, ref p.sc, p.ring, ds.ACCURACY, t, acc, maxAcc, 1.0 + (acc - maxAcc) * 20.0, detail, false, 1.0)
+    }
+    float maxHr = s.f[ds.F_MAX_HEADSHOT_RATIO]
+    if (hits >= s.i[ds.I_HEADSHOT_MIN_HITS] && maxHr > 0.0) {
+        float hr = (heads as float) / (hits as float)
+        if (hr > maxHr) {
+            string detail = string()
+            AddInt(ref detail, heads)
+            detail.Append(" headshots in ")
+            AddInt(ref detail, hits)
+            detail.Append(" hits")
+            Raise(s, ref log, peer, ref p.sc, p.ring, ds.HEADSHOT, t, hr, maxHr, 1.0 + (hr - maxHr) * 20.0, detail, false, 1.0)
+        }
+    }
+}
+
+// ---- economy / state
+
+// The server's own record of a counter (on join, load, trade).
+public function SetBalance(ref Detector d, unsigned int peer, string_view key, float value, double t) {
+    if (!d.settings.enabled || !math.IsFinite(value) || ds.BadName(key)) { return }
+    Ensure(ref d, peer, t)
+    ref var p = d.players.At(peer)
+    string k = string(key)
+    if (p.expected.Length() >= 128 && !p.expected.Has(k)) { return }
+    p.expected.Set(k.Copy(), value)
+    p.expectedT.Set(k, t)
+}
+// The server gave or took: the counter's expected value follows.
+public function OnGrant(ref Detector d, unsigned int peer, string_view key, float amount, double t) {
+    if (!d.settings.enabled || !math.IsFinite(amount) || ds.BadName(key)) { return }
+    Ensure(ref d, peer, t)
+    ref var p = d.players.At(peer)
+    string k = string(key)
+    if (p.expected.Length() >= 128 && !p.expected.Has(k)) { return }
+    float was = if (p.expected.Has(k)) p.expected.Get(k.Copy()) else 0.0
+    p.expected.Set(k.Copy(), was + amount)
+    p.expectedT.Set(k, t)
+}
+// A client claims a counter now holds `value`. Above what grants explain is evidence.
+public function OnClaimedValue(ref Detector d, unsigned int peer, string_view key, float value, double t) {
+    if (!d.settings.enabled || ds.BadName(key)) { return }
+    Ensure(ref d, peer, t)
+    {
+        ref var p = d.players.At(peer)
+        Touch(ref d.now, d.settings, ref p, ref d.tracks.At(peer), t)
+        if (math.IsFinite(value)) {
+            ref var s = d.settings
+            string k = string(key)
+            if (!p.expected.Has(k)) {   // first sight: nothing to compare against yet
+                if (p.expected.Length() < 128) {
+                    p.expected.Set(k.Copy(), value)
+                    p.expectedT.Set(k, t)
+                }
+                return
+            }
+            double lastT = if (p.expectedT.Has(k)) p.expectedT.Get(k.Copy()) else 0.0
+            double since = math.MaxOrFirst(0.0, t - lastT)
+            float excess = value - p.expected.Get(k.Copy())
+            float allowed = s.f[ds.F_ECONOMY_TOLERANCE]
+            long ei = ds.FindEconomy(s, key)
+            if (ei >= 0) {
+                ref var e = s.economy.Get(ei as unsigned long)
+                if (e.maxGainPerSecond > 0.0) { allowed = allowed + e.maxGainPerSecond * (since as float) }
+                if (e.maxStep > 0.0) { allowed = math.MinOrFirst(allowed, e.maxStep + s.f[ds.F_ECONOMY_TOLERANCE]) }   // one jump never banks more
+            }
+            if (excess > allowed && !InGrace(s, p.graceUntil, p.joinedAt, d.migrationUntil, t)) {
+                float floor = math.MaxOrFirst(allowed, 1.0)
+                string detail = k.Copy()
+                detail.Append(" rose by ")
+                detail.AppendI64(excess as long)
+                detail.Append(" with no cause")
+                Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.ECONOMY_DELTA, t, excess, floor, LogSev(Ratio(excess, floor)), detail, false, 1.0)
+            }
+            p.expected.Set(k.Copy(), value)   // follow the claim: one jump is one record
+            p.expectedT.Set(k, t)
+            return
+        }
+    }
+    OnMalformed(ref d, peer, "claimed value: not finite", t)
+}
+
+// An item (a unique id) now sits in this player's inventory.
+public function OnItemAcquire(ref Detector d, unsigned int peer, string_view uid, string_view name, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    ref var s = d.settings
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, s, ref p, ref d.tracks.At(peer), t)
+    if (uid.length > 0 && uid.length <= 128) {
+        string u = string(uid)
+        if (d.itemHolder.Has(u)) {
+            string detail = string(if (d.itemHolder.Get(u.Copy()) == peer) "item held twice: " else "item held by two players: ")
+            detail.Append(name)
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.DUPLICATE_ITEM, t, 2.0, 1.0, 2.0, detail, false, 1.0)
+        } else if (d.itemHolder.Length() < 200000) {
+            d.itemHolder.Set(u, peer)
+        }
+    }
+    float maxItems = s.f[ds.F_MAX_ITEMS_PER_SECOND]
+    if (maxItems > 0.0 && name.length > 0 && name.length <= 64) {
+        string nm = string(name)
+        if (p.itemTimes.Length() >= 64 && !p.itemTimes.Has(nm)) { return }
+        if (!p.itemTimes.Has(nm)) { p.itemTimes.Set(nm.Copy(), Times()) }
+        float count = 0.0
+        {
+            ref var dq = p.itemTimes.At(nm).q
+            dq.Push(t)
+            while (dq.Length() > 0 && t - dq[0] > 1.0) { dq.RemoveAt(0) }
+            count = dq.Length() as float
+        }
+        if (count > maxItems && t >= p.lagGraceUntil) {
+            string detail = string("item gained in a burst: ")
+            detail.Append(name)
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.DUPLICATE_ITEM, t, count, maxItems, Ratio(count, maxItems), detail, true, 1.0)
+        }
+    }
+}
+public function OnItemRelease(ref Detector d, unsigned int peer, string_view uid) {
+    if (!d.settings.enabled) { return }
+    string u = string(uid)
+    if (d.itemHolder.Has(u) && d.itemHolder.Get(u.Copy()) == peer) { d.itemHolder.Remove(u) }
+}
+
+public function OnAbility(ref Detector d, unsigned int peer, string_view name, double t) {
+    if (!d.settings.enabled || ds.BadName(name)) { return }
+    Ensure(ref d, peer, t)
+    ref var s = d.settings
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, s, ref p, ref d.tracks.At(peer), t)
+    long ai = ds.FindAbility(s, name)
+    if (ai < 0) { return }
+    float cooldown = s.abilities[ai as unsigned long].cooldownSeconds
+    if (cooldown <= 0.0) { return }
+    string nm = string(name)
+    bool had = p.abilityLast.Has(nm)
+    if (had && !InGrace(s, p.graceUntil, p.joinedAt, d.migrationUntil, t) && t >= p.lagGraceUntil) {
+        float gap = (t - p.abilityLast.Get(nm.Copy())) as float
+        float need = cooldown * (1.0 - s.f[ds.F_COOLDOWN_TOLERANCE]) - PingSlack(s, p.rtt)
+        if (gap < need) {
+            string detail = nm.Copy()
+            detail.Append(" used again after ")
+            AddInt(ref detail, (gap * 1000.0) as int)
+            detail.Append(" ms")
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.COOLDOWN_BYPASS, t, gap, need, Ratio(need, math.MaxOrFirst(gap, 0.05)), detail, true, 1.0)
+        }
+    }
+    if (p.abilityLast.Length() < 128 || had) { p.abilityLast.Set(nm, t) }
+}
+
+// ---- network
+
+// A message from the client. False once the peer is over its (rate-limited) budget: the caller drops it.
+public function OnMessage(ref Detector d, unsigned int peer, double t) -> bool {
+    if (!d.settings.enabled) { return true }
+    Ensure(ref d, peer, t)
+    ref var s = d.settings
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, s, ref p, ref d.tracks.At(peer), t)
+    if (s.f[ds.F_MAX_MESSAGES_PER_SECOND] <= 0.0) { return true }
+    bool limited = p.sc.action >= ds.RATE_LIMIT && p.sc.action < ds.KICK
+    float rate = s.f[ds.F_MAX_MESSAGES_PER_SECOND] * (if (limited) s.f[ds.F_RATE_LIMIT_FACTOR] else 1.0)
+    float cap = rate * (s.f[ds.F_MESSAGE_BURST_SECONDS] + PingSlack(s, p.rtt))
+    if (!p.msgs.init) {
+        p.msgs.init = true
+        p.msgs.tokens = cap
+        p.msgs.t = t
+        p.msgWinT = t
+        p.msgWinN = 0
+    }
+    p.msgs.tokens = math.MinOrFirst(cap, p.msgs.tokens + rate * (math.MaxOrFirst(0.0, t - p.msgs.t) as float)) - 1.0
+    p.msgs.t = t
+    if (t - p.msgWinT >= 1.0) {
+        p.msgWinT = t
+        p.msgWinN = 0
+    }
+    p.msgWinN = p.msgWinN + 1
+    if (p.msgs.tokens < 0.0) {
+        p.msgs.tokens = 0.0
+        if (t >= p.lagGraceUntil && !InGrace(s, p.graceUntil, p.joinedAt, d.migrationUntil, t)) {
+            float n = p.msgWinN as float
+            Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.MESSAGE_BURST, t, n, rate, Ratio(n, rate), "messages in a second", true, 1.0)
+        }
+        return !limited
+    }
+    return true
+}
+
+// A sequence number the transport read; false = a replay (seen, or too old).
+public function OnSequence(ref Detector d, unsigned int peer, unsigned long seq, double t) -> bool {
+    if (!d.settings.enabled) { return true }
+    Ensure(ref d, peer, t)
+    ref var s = d.settings
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, s, ref p, ref d.tracks.At(peer), t)
+    unsigned long win = math.MaxOrFirst(8.0, math.MinOrFirst(s.f[ds.F_REPLAY_WINDOW], 4096.0)) as unsigned long
+    bool replay = false
+    if (p.haveSeq) {
+        if ((seq +% win) <= p.seqMax) {
+            replay = true
+        } else {
+            for (unsigned long j = 0; j < p.seqs.Length(); j++) {
+                if (p.seqs[j] == seq) {
+                    replay = true
+                    break
+                }
+            }
+        }
+    }
+    if (replay) {
+        string detail = string("sequence ")
+        AddUlong(ref detail, seq)
+        detail.Append(" again")
+        Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.REPLAY, t, 1.0, 0.0, 1.0, detail, false, 1.0)
+        return false
+    }
+    p.haveSeq = true
+    p.seqMax = math.MaxOrFirst(p.seqMax, seq)
+    p.seqs.Push(seq)
+    if (p.seqs.Length() > win * 2) {
+        List<unsigned long> kept = List<unsigned long>()
+        for (unsigned long j = 0; j < p.seqs.Length(); j++) {
+            if (!((p.seqs[j] +% win) <= p.seqMax)) { kept.Push(p.seqs[j]) }
+        }
+        p.seqs = kept
+    }
+    return true
+}
+
+public function OnMalformed(ref Detector d, unsigned int peer, string_view what, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    ref var s = d.settings
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, s, ref p, ref d.tracks.At(peer), t)
+    p.malformed.Push(t)
+    while (p.malformed.Length() > 0 && t - p.malformed[0] > 60.0) { p.malformed.RemoveAt(0) }
+    if (p.malformed.Length() > 4096) { p.malformed.RemoveAt(0) }
+    float maxM = s.f[ds.F_MAX_MALFORMED_PER_MINUTE]
+    float n = p.malformed.Length() as float
+    if (maxM > 0.0 && n > maxM) {
+        Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.MALFORMED, t, n, maxM, Ratio(n, maxM), what, false, 1.0)
+    }
+}
+
+// The transport refused a packet as a replay (the secure channel's window).
+public function OnReplay(ref Detector d, unsigned int peer, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, d.settings, ref p, ref d.tracks.At(peer), t)
+    Raise(d.settings, ref d.log, peer, ref p.sc, p.ring, ds.REPLAY, t, 1.0, 0.0, 1.0, "packet replayed", false, 1.0)
+}
+
+// The server had to correct this peer.
+public function OnCorrection(ref Detector d, unsigned int peer, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    ref var s = d.settings
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, s, ref p, ref d.tracks.At(peer), t)
+    p.corrections.Push(t)
+    while (p.corrections.Length() > 0 && t - p.corrections[0] > 60.0) { p.corrections.RemoveAt(0) }
+    if (p.corrections.Length() > 4096) { p.corrections.RemoveAt(0) }
+    float maxC = s.f[ds.F_MAX_CORRECTIONS_PER_MINUTE]
+    float n = p.corrections.Length() as float
+    if (maxC > 0.0 && n > maxC && !InGrace(s, p.graceUntil, p.joinedAt, d.migrationUntil, t)) {
+        Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.DESYNC_FORCE, t, n, maxC, Ratio(n, maxC), "corrected again and again", false, 1.0)
+    }
+}
+
+public function OnClientTick(ref Detector d, unsigned int peer, unsigned long tick, double t) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    ref var s = d.settings
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, s, ref p, ref d.tracks.At(peer), t)
+    if (p.haveTick && (tick +% 3) < p.lastTick && !InGrace(s, p.graceUntil, p.joinedAt, d.migrationUntil, t)) {
+        Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.DESYNC_FORCE, t, (p.lastTick -% tick) as float, 3.0, 2.0, "client tick went backwards", true, 1.0)
+    }
+    p.lastTick = tick
+    p.haveTick = true
+}
+
+public function OnClock(ref Detector d, unsigned int peer, double clientSeconds, double t) {
+    if (!d.settings.enabled || !math.IsFinite(clientSeconds)) { return }
+    Ensure(ref d, peer, t)
+    ref var s = d.settings
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, s, ref p, ref d.tracks.At(peer), t)
+    if (!p.haveClock || InGrace(s, p.graceUntil, p.joinedAt, d.migrationUntil, t) || t < p.lagGraceUntil) {
+        p.haveClock = true
+        p.clockC0 = clientSeconds
+        p.clockS0 = t
+        p.clockBad = 0
+        return
+    }
+    double span = t - p.clockS0
+    if (span < s.f[ds.F_CLOCK_WINDOW] as double) { return }
+    double rate = (clientSeconds - p.clockC0) / span
+    double tol = s.f[ds.F_CLOCK_DRIFT] as double + (PingSlack(s, p.rtt) as double) / span
+    if (math.Abs(rate - 1.0) > tol) {
+        p.clockBad = p.clockBad + 1
+    } else {
+        p.clockBad = 0
+    }
+    p.clockC0 = clientSeconds
+    p.clockS0 = t
+    if (p.clockBad >= 3) {
+        float off = math.Abs(rate - 1.0) as float
+        string detail = string("game clock runs at ")
+        AddInt(ref detail, (rate * 100.0) as int)
+        detail.Append("% of real time")
+        Raise(s, ref d.log, peer, ref p.sc, p.ring, ds.TIME_MANIPULATION, t, off, s.f[ds.F_CLOCK_DRIFT], Ratio(off, s.f[ds.F_CLOCK_DRIFT]), detail, false, 1.0)
+    }
+}
+
+// An immediate AntiCheat refusal (forged ownership, ticket, spawn ...).
+public function OnViolation(ref Detector d, unsigned int peer, string_view what, string_view detail, double t, float scale) {
+    if (!d.settings.enabled) { return }
+    Ensure(ref d, peer, t)
+    ref var p = d.players.At(peer)
+    Touch(ref d.now, d.settings, ref p, ref d.tracks.At(peer), t)
+    string text = string(what)
+    if (detail.length > 0) {
+        text.Append(": ")
+        text.Append(detail)
+    }
+    Raise(d.settings, ref d.log, peer, ref p.sc, p.ring, ds.VIOLATION, t, 1.0, 1.0, 1.0, text, false, scale)
+}
+
+// ---- queries
+
+public function Risk(Detector d, unsigned int peer) -> float {
+    if (!d.players.Has(peer)) { return 0.0 }
+    ref var p = d.players.Get(peer)
+    double dt = d.now - p.sc.lastDecay
+    float hl = d.settings.f[ds.F_RISK_HALF_LIFE]
+    return if (dt > 0.0 && hl > 0.0) p.sc.risk * (math.Pow(0.5, dt / hl as double) as float) else p.sc.risk
+}
+public function Action(Detector d, unsigned int peer) -> int {
+    if (!d.players.Has(peer)) { return ds.NONE }
+    return d.players.Get(peer).sc.action
+}
+public function RateLimited(Detector d, unsigned int peer) -> bool { return Action(d, peer) >= ds.RATE_LIMIT }
+public function ShadowRestricted(Detector d, unsigned int peer) -> bool { return Action(d, peer) >= ds.SHADOW_RESTRICT }
+public function KickRequested(Detector d, unsigned int peer) -> bool { return Action(d, peer) >= ds.KICK }
+public function BanRequested(Detector d, unsigned int peer) -> bool { return Action(d, peer) >= ds.BAN_REQUEST }
+public function Count(Detector d, unsigned int peer, int k) -> int {
+    if (!d.players.Has(peer) || k < 0 || k >= ds.KIND_COUNT) { return 0 }
+    return d.players.Get(peer).sc.scored[k]
+}
+public function Suppressed(Detector d, unsigned int peer, int k) -> int {
+    if (!d.players.Has(peer) || k < 0 || k >= ds.KIND_COUNT) { return 0 }
+    return d.players.Get(peer).sc.suppressed[k]
+}
+public function Peers(Detector d) -> unsigned long { return d.players.Length() }
+public function Known(Detector d, unsigned int peer) -> bool { return d.players.Has(peer) }
+// The peer's evidence records, oldest first (none for an unknown peer).
+public function EvidenceOf(Detector d, unsigned int peer) -> List<eb.Evidence> {
+    if (!d.players.Has(peer)) { return List<eb.Evidence>() }
+    return d.players.Get(peer).sc.evidence.Copy()
+}
+public function SnapshotsOf(Detector d, unsigned int peer) -> List<eb.Snap> {
+    if (!d.players.Has(peer)) { return List<eb.Snap>() }
+    return d.players.Get(peer).ring.Copy()
+}
+public function Reset(ref Detector d) {
+    d.players = Map<unsigned int, Player>()
+    d.tracks = Map<unsigned int, TrackSet>()
+    d.itemHolder = Map<string, unsigned int>()
+    d.now = 0.0
+    d.migrationUntil = 0.0
+}
+
+// A bundle for a report. `account` and `address` are only copied in when the options allow.
+public function MakeBundle(Detector d, unsigned int peer, BundleOptions o, string_view account, string_view address) -> eb.Bundle {
+    eb.Bundle b = eb.Bundle()
+    b.peer = peer
+    b.game = eb.Scrub(o.game, 64)
+    b.server = eb.Scrub(o.server, 64)
+    if (o.includeAccount) { b.account = eb.Scrub(account, 64) }
+    if (o.includeAddress) { b.address = eb.Scrub(address, 64) }
+    b.t = d.now
+    if (!d.players.Has(peer)) {
+        b.action = string("none")
+        return b
+    }
+    ref var p = d.players.Get(peer)
+    ref var s = d.settings
+    b.risk = Risk(d, peer)
+    b.action = string(ds.ActionName(p.sc.action))
+    for (int k = 0; k < ds.KIND_COUNT; k++) {
+        if (p.sc.scored[k] > 0) { b.counts.Push(eb.Count { name = string(ds.KindName(k)), n = p.sc.scored[k] }) }
+    }
+    Th(ref b, "maxSpeed", s.f[ds.F_MAX_SPEED])
+    Th(ref b, "speedTolerance", s.f[ds.F_SPEED_TOLERANCE])
+    Th(ref b, "teleportDistance", s.f[ds.F_TELEPORT_DISTANCE])
+    Th(ref b, "gravity", s.f[ds.F_GRAVITY])
+    Th(ref b, "maxJumpHeight", s.f[ds.F_MAX_JUMP_HEIGHT])
+    Th(ref b, "maxAccuracy", s.f[ds.F_MAX_ACCURACY])
+    Th(ref b, "maxHeadshotRatio", s.f[ds.F_MAX_HEADSHOT_RATIO])
+    Th(ref b, "maxMessagesPerSecond", s.f[ds.F_MAX_MESSAGES_PER_SECOND])
+    Th(ref b, "clockDrift", s.f[ds.F_CLOCK_DRIFT])
+    Th(ref b, "kickAt", s.f[ds.F_KICK_AT])
+    Th(ref b, "flagAt", s.f[ds.F_FLAG_AT])
+    unsigned long ne = math.MaxOrFirst(0, o.maxEvidence) as unsigned long
+    unsigned long count = p.sc.evidence.Length()
+    unsigned long skip = if (count > ne) count - ne else 0
+    for (unsigned long j = skip; j < count; j++) { b.evidence.Push(p.sc.evidence[j].Copy()) }
+    int ns = math.MaxOrFirst(0, o.maxSnapshots)
+    if (ns > 0 && p.ring.Length() > 0) {
+        unsigned long n = p.ring.Length()
+        if ((n as long) <= ns as long) {
+            for (unsigned long j = 0; j < n; j++) { b.snaps.Push(p.ring[j]) }
+        } else {
+            for (int j = 0; j < ns; j++) {
+                double den = (if (ns - 1 > 0) ns - 1 else 1) as double
+                b.snaps.Push(p.ring[((j as double) * ((n - 1) as double) / den) as unsigned long])
+            }
+        }
+    }
+    return b
+}
+function Th(ref eb.Bundle b, string_view name, float v) {
+    if (v > 0.0) { b.thresholds.Push(eb.Threshold { name = string(name), v = v }) }
+}

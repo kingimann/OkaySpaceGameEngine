@@ -8,7 +8,7 @@
 // sent to four keys or to the mouse; up to three layers held by a button (also by none or a number that is no button).
 // Random player settings (the defaults, random ones and odd ones) and random frames (sticks past full, triggers below 0
 // and past 1, every button bit, NaN and infinities) and frame times (also zero, negative and long stalls): the same
-// fed frame (the same bits), the same keys in the same order, mouse buttons, mouse movement and layer, from
+// fed frame (the same bits), the same keys in the same order, mouse buttons, mouse movement (a NaN there only as a NaN) and layer, from
 // RemapControls, ProcessRemapped and ProcessWithOutputs; ProcessStick and ProcessTrigger alone on their own random
 // settings; PadPointer::Apply over runs of frames with and without the real mouse moving, in a window and without one.
 // The curve is powf. okay.math's float pow is correctly rounded; glibc's (and MinGW's) powf is sometimes one unit in the
@@ -303,8 +303,12 @@ void CompareBlocks() {
             okay_input_pad_process_with_outputs(&ec, lp, layers.size(), &player, FrameOf(raw), dt, &oe);
             ok = SameFrame(ce.fed, oe.fed, "outputs fed", i) && ok;
             ok = SameIntShown(ce.mouse, oe.mouse, "outputs mouse", i) && ok;
-            ok = SameBits(ce.mouseMove.x, oe.mouseMove.x, "outputs move", i) && ok;
-            ok = SameBits(ce.mouseMove.y, oe.mouseMove.y, "outputs move", i) && ok;
+            // Mouse movement: the same bits, but a NaN only as a NaN. A NaN made here (0 times an infinite speed,
+            // or infinities that cancel) has the CPU's sign (x86-64 sets it, AArch64 does not), and g++ on AArch64 writes
+            // `y -= v * step` as y + (-(v * step)), which flips that NaN's sign; the port subtracts. IEEE 754 does
+            // not give a NaN's sign here, so neither is wrong (design note: "its sign is not the source's choice").
+            ok = SameFloat(ce.mouseMove.x, oe.mouseMove.x, "outputs move", i, true) && ok;
+            ok = SameFloat(ce.mouseMove.y, oe.mouseMove.y, "outputs move", i, true) && ok;
             ok = SameIntShown(ce.layer, oe.layer, "outputs layer", i) && ok;
             ok = SameIntShown((long long)ce.keys.size(), oe.keyCount, "outputs keys", i) && ok;
             for (size_t k = 0; k < ce.keys.size() && k < 32; ++k)

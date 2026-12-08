@@ -198,7 +198,8 @@ public function SourceBounds(MeshSource m) -> pm.Aabb {
 }
 public const unsigned long MAX_GRID_TRIANGLES = 200000   // HeightGridSource::kMaxTriangles
 
-// (int)std::floor(v) as x86-64 converts it: a value out of int's range, or a NaN, gives INT_MIN.
+// floor(v) as an int, as x86-64 converts it and Shape.cpp's FloorToInt says: a value out of int's range, or a NaN,
+// gives INT_MIN.
 function FloorInt(float v) -> int {
     float f = math.Floor(v)
     if (!(f >= -2147483648.0 && f < 2147483648.0)) { return -2147483648 }

@@ -1056,9 +1056,8 @@ function TakeResponse<H: Hooks>(ref Agent a, ref H h, Response r) {
             ch.SseFinish(ref a.sse, ref tail)
             for (unsigned long k = 0; k < tail.Length(); k++) { ch.StreamTake(ref a.stream, tail[k]) }
             if (ch.StreamFailed(a.stream)) {
+                string m = Cat2("The Anthropic API stopped the answer: ", ch.StreamError(a.stream))   // read before the reset
                 a.stream = ch.NewStreamAssembler()
-                // the C++ reads the error after its Reset: the message ends with nothing after the colon
-                string m = Cat2("The Anthropic API stopped the answer: ", ch.StreamError(a.stream))
                 Finish(ref a, ref h, FAILED, m)
                 return
             }

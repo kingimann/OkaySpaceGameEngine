@@ -9148,9 +9148,9 @@ x86-64 1e300 became index 0). `Agent.cpp` writes `Describe`'s numbers with `nump
 snprintf), the cost limit and the finish line's cost with `numparse::FixedText`, and reads the answer's token counts
 through `SafeInt64`.
 
-**Found, not changed** (kept bit for bit; for the bug lane): `Agent::TakeResponse` resets the stream assembler before
-it reads its error, so a stream stopped by an `error` event fails with "The Anthropic API stopped the answer: " and no
-reason. The port does the same (marked in `agent.okay`); the C++ should read `m_stream.error()` before `Reset()`.
+**Found and fixed:** `Agent::TakeResponse` reset the stream assembler before it read its error, so a stream stopped by
+an `error` event failed with "The Anthropic API stopped the answer: " and no reason. The C++ and the port now read the
+error first.
 
 **Results** (`tests/okayscript_compare/interop/debug_mcp_compare.cpp`, `debug_agent_compare.cpp`,
 `debug_validator_compare.cpp`, and `debug_chat_compare.cpp` grown; each side gets its own copy of one fake world):

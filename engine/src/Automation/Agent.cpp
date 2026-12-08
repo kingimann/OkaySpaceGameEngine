@@ -892,7 +892,7 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
             std::vector<chat::SseEvent> tail;
             m_sse.Finish(tail);
             for (const chat::SseEvent& e : tail) m_stream.Take(e);
-            if (m_stream.failed()) { m_stream.Reset(); Finish(State::Failed, "The Anthropic API stopped the answer: " + m_stream.error()); return; }
+            if (m_stream.failed()) { const std::string why = m_stream.error(); m_stream.Reset(); Finish(State::Failed, "The Anthropic API stopped the answer: " + why); return; }
             if (!m_stream.started()) { m_stream.Reset(); Finish(State::Failed, "The API's streamed answer had no message."); return; }
             // No message_stop: the connection ended in the middle of the answer. What arrived is not the whole answer (a
             // tool call in it may have lost its input), so nothing in it is run.

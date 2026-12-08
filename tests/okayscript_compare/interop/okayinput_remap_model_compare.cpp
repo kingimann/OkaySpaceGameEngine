@@ -51,6 +51,7 @@
 #undef Lower
 
 #include "compare_util.hpp"
+#include "okayinput_profiles_c.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -105,25 +106,10 @@ OKAY_C uint64_t okay_input_remapm_bind(uint64_t h, const uint8_t* a, uint64_t na
                                        int32_t part, const uint8_t* res, uint64_t nr, const uint8_t* hid, uint64_t nh, uint8_t* out,
                                        uint64_t room);
 OKAY_C uint64_t okay_input_remapm_dump(uint64_t h, uint8_t* out, uint64_t room);
-OKAY_C uint64_t okay_input_profiles_new();
-OKAY_C void okay_input_profiles_free(uint64_t h);
-OKAY_C void okay_input_profiles_connect(uint64_t h, int32_t slot, int32_t instance, uint16_t v, uint16_t p, const uint8_t* name,
-                                        uint64_t nn, int32_t sdl, const int16_t* a, uint64_t na, const uint8_t* b, uint64_t nb,
-                                        const uint8_t* hs, uint64_t nh, bool builtin, bool notify);
-OKAY_C void okay_input_profiles_disconnect(uint64_t h, int32_t slot, bool notify);
 }
 
 namespace {
 
-const uint8_t* U(const std::string& s) { return reinterpret_cast<const uint8_t*>(s.data()); }
-template <class F>
-std::string Text(F f) {
-    return BufferText([&](char* b, uint64_t n) { return f(reinterpret_cast<uint8_t*>(b), n); });
-}
-template <class T>
-const T& Pick(InputRandom& r, const std::vector<T>& v) {
-    return v[r.Below(uint32_t(v.size()))];
-}
 
 // ---- the C++ results written the way remap_model_c.okay writes the port's -------------------------------------------
 
@@ -166,7 +152,7 @@ std::string TableC() {
 uint64_t Export() {
     const uint64_t h = okay_input_remapm_new();
     for (const InputActions::Action& a : InputActions::All()) {
-        const int64_t i = okay_input_remapm_add_action(h, U(a.name), a.name.size(), a.direction, U(a.context), a.context.size());
+        const int64_t i = okay_input_remapm_add_action(h, CBytes(a.name), a.name.size(), a.direction, CBytes(a.context), a.context.size());
         for (const InputBinding& b : a.bindings) okay_input_remapm_add_binding(h, i, &b, false);
         for (const InputBinding& b : a.defaults) okay_input_remapm_add_binding(h, i, &b, true);
     }
@@ -196,9 +182,9 @@ void Define(InputRandom& r, int n) {
     for (int i = 0; i < n; ++i) {
         const std::string name = "Act" + std::to_string(r.Below(12));
         std::vector<std::string> b;
-        for (uint32_t k = 0, m = r.Below(4); k < m; ++k) b.push_back(Pick(r, kBindings));
+        for (uint32_t k = 0, m = r.Below(4); k < m; ++k) b.push_back(PickFrom(r, kBindings));
         const bool direction = r.Below(4) == 0;
-        const std::string ctx = Pick(r, kContexts);
+        const std::string ctx = PickFrom(r, kContexts);
         if (ctx.empty() && r.Below(2)) InputActions::Define(name, b, direction);
         else InputActions::DefineIn(ctx, name, b, direction);
     }
@@ -227,7 +213,7 @@ void Compare(int& compared, int& bad, int& binds, int& bound) {
             const int slot = (int)r.Below(3);
             if (r.Below(2)) {
                 PadProfiles::Connect(slot, 1, ps, idle, true, false);
-                okay_input_profiles_connect(profiles, slot, 1, ps.vendor, ps.product, U(ps.name), ps.name.size(), -1, idle.axes.data(),
+                okay_input_profiles_connect(profiles, slot, 1, ps.vendor, ps.product, CBytes(ps.name), ps.name.size(), -1, idle.axes.data(),
                                             idle.axes.size(), idle.buttons.data(), idle.buttons.size(), nullptr, 0, true, false);
             } else {
                 PadProfiles::Disconnect(slot, false);
@@ -238,12 +224,12 @@ void Compare(int& compared, int& bad, int& binds, int& bound) {
         RemapOptions o;
         std::string res, hid;
         for (uint32_t k = 0, m = r.Below(3); k < m; ++k) {
-            const std::string n = Cased(r, Pick(r, names));
+            const std::string n = Cased(r, PickFrom(r, names));
             o.reserved.insert(n);
             res += n + "\n";
         }
         if (r.Below(4) == 0) {
-            const std::string n = Cased(r, Pick(r, names));
+            const std::string n = Cased(r, PickFrom(r, names));
             o.hidden.insert(n);
             hid += n + "\n";
         }
@@ -253,21 +239,21 @@ void Compare(int& compared, int& bad, int& binds, int& bound) {
             const int last = (int)r.Below(4);
             Input::FeedGamepadAt(last, Vec2{1.0f, 0.0f}, 0u);   // a stick pushed: Input notes the last controller used
             c = RowsC(o);
-            p = Text([&](uint8_t* b, uint64_t n) {
-                return okay_input_remapm_rows(h, profiles, Input::LastGamepad(), (int)Input::GamepadFamily(Input::LastGamepad()), U(res),
-                                              res.size(), U(hid), hid.size(), b, n);
+            p = CBufferText([&](uint8_t* b, uint64_t n) {
+                return okay_input_remapm_rows(h, profiles, Input::LastGamepad(), (int)Input::GamepadFamily(Input::LastGamepad()), CBytes(res),
+                                              res.size(), CBytes(hid), hid.size(), b, n);
             });
         } else if (what == 1) {
             for (const RemapDuplicate& d : RemapAllConflicts(o)) c += d.first + "|" + d.second + "|" + d.binding + "\n";
-            p = Text([&](uint8_t* b, uint64_t n) { return okay_input_remapm_all_conflicts(h, U(res), res.size(), U(hid), hid.size(), b, n); });
+            p = CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_remapm_all_conflicts(h, CBytes(res), res.size(), CBytes(hid), hid.size(), b, n); });
         } else {
-            const std::string action = Cased(r, Pick(r, names));
-            const std::string text = r.Below(10) == 0 ? Cased(r, Pick(r, kBindings)) : Pick(r, kBindings);
+            const std::string action = Cased(r, PickFrom(r, names));
+            const std::string text = r.Below(10) == 0 ? Cased(r, PickFrom(r, kBindings)) : PickFrom(r, kBindings);
             const int part = r.Below(4) ? -1 : (int)r.Below(6) - 1;
             if (what < 5) {
                 for (const RemapConflict& x : RemapConflicts(action, text, part, o)) c += ConflictText(x);
-                p = Text([&](uint8_t* b, uint64_t n) {
-                    return okay_input_remapm_conflicts(h, U(action), action.size(), U(text), text.size(), part, U(res), res.size(), U(hid),
+                p = CBufferText([&](uint8_t* b, uint64_t n) {
+                    return okay_input_remapm_conflicts(h, CBytes(action), action.size(), CBytes(text), text.size(), part, CBytes(res), res.size(), CBytes(hid),
                                                        hid.size(), b, n);
                 });
             } else {
@@ -281,11 +267,11 @@ void Compare(int& compared, int& bad, int& binds, int& bound) {
                 for (const std::string& n : x.changed) c += " " + n;
                 // Once only (a rebind changes the table), into room enough for any answer.
                 std::string buf(1 << 16, '\0');
-                const uint64_t len = okay_input_remapm_bind(h, U(action), action.size(), U(text), text.size(), how, part, U(res), res.size(),
-                                                            U(hid), hid.size(), (uint8_t*)&buf[0], buf.size());
+                const uint64_t len = okay_input_remapm_bind(h, CBytes(action), action.size(), CBytes(text), text.size(), how, part, CBytes(res), res.size(),
+                                                            CBytes(hid), hid.size(), (uint8_t*)&buf[0], buf.size());
                 p = buf.substr(0, (size_t)len);
                 ++compared;
-                if (!SameTextShown(TableC(), Text([&](uint8_t* b, uint64_t n) { return okay_input_remapm_dump(h, b, n); }), "table", i)) {
+                if (!SameTextShown(TableC(), CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_remapm_dump(h, b, n); }), "table", i)) {
                     ++bad;
                     okay_input_remapm_free(h);   // start again from the C++ table, so one difference is counted once
                     h = Export();
@@ -296,7 +282,7 @@ void Compare(int& compared, int& bad, int& binds, int& bound) {
         if (!SameTextShown(c, p, "answer", i)) ++bad;
     }
     ++compared;
-    if (!SameTextShown("stick:left\nstick:right\ndpad\n", Text([&](uint8_t* b, uint64_t n) { return okay_input_remapm_choices(b, n); }),
+    if (!SameTextShown("stick:left\nstick:right\ndpad\n", CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_remapm_choices(b, n); }),
                        "direction choices", 0))
         ++bad;
     okay_input_remapm_free(h);
@@ -310,7 +296,7 @@ void Timing() {
     std::string s;
     const double c = BestSeconds([&]() { for (int i = 0; i < 200; ++i) s = std::to_string(RemapAllConflicts(o).size()); });
     const double p = BestSeconds([&]() {
-        for (int i = 0; i < 200; ++i) s = Text([&](uint8_t* b, uint64_t n) { return okay_input_remapm_all_conflicts(h, nullptr, 0, nullptr, 0, b, n); });
+        for (int i = 0; i < 200; ++i) s = CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_remapm_all_conflicts(h, nullptr, 0, nullptr, 0, b, n); });
     });
     TimingLine("all conflicts", c, p, 200.0, "call");
     okay_input_remapm_free(h);

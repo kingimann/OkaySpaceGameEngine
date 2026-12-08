@@ -57,78 +57,14 @@
 #include <string>
 #include <vector>
 
-// InputActions.cpp's and Gestures.cpp's links to the rest of OkayInput: never called by this test.
-namespace okay {
-static ActionSet g_unusedSet;
-ActionSet& InputRuntime::Actions() { return g_unusedSet; }
-ActionSet* InputRuntime::ActionsIfBuilt() { return nullptr; }
-void InputRuntime::RebuildActions() {}
-unsigned InputRuntime::ActionsSerial() { return 0; }
-void InputRuntime::ForEachSet(void (*)(ActionSet&, const void*), const void*) {}
-void InputRuntime::SyncPlayer0() {}
-void InputRuntime::Update(float) {}
-void InputRecorder::BeginFrame(float) {}
-void InputRecorder::EndFrame(float) {}
-void InputDebug::Record() {}
-std::vector<std::string> BindingParts(const InputBinding&) { return {}; }
-}  // namespace okay
+#include "okayinput_unused_links.hpp"
 
 using namespace okay;
 
-extern "C" {
-OKAY_C uint64_t okay_input_profiles_new();
-OKAY_C void okay_input_profiles_free(uint64_t h);
-OKAY_C void okay_input_profiles_reset(uint64_t h);
-OKAY_C void okay_input_profiles_connect(uint64_t h, int32_t slot, int32_t instance, uint16_t v, uint16_t p, const uint8_t* name,
-                                        uint64_t nn, int32_t sdl, const int16_t* a, uint64_t na, const uint8_t* b, uint64_t nb,
-                                        const uint8_t* hs, uint64_t nh, bool builtin, bool notify);
-OKAY_C void okay_input_profiles_disconnect(uint64_t h, int32_t slot, bool notify);
-OKAY_C void okay_input_profiles_update(uint64_t h, int32_t slot, const int16_t* a, uint64_t na, const uint8_t* b, uint64_t nb,
-                                       const uint8_t* hs, uint64_t nh, int32_t power);
-OKAY_C void okay_input_profiles_extras(uint64_t h, int32_t slot, int32_t touchpads, bool gyro, bool accel, bool trig);
-OKAY_C bool okay_input_profiles_mapping(uint64_t h, int32_t slot, ControllerMapping* out);
-OKAY_C uint64_t okay_input_profiles_button_name(uint64_t h, int32_t slot, int32_t b, int32_t family, uint8_t* out, uint64_t room);
-OKAY_C uint64_t okay_input_profiles_binding_label(uint64_t h, const InputBinding* b, int32_t lastPad, int32_t lastFamily,
-                                                  uint8_t* out, uint64_t room);
-OKAY_C uint64_t okay_input_profiles_describe(uint64_t h, int32_t slot, uint8_t* out, uint64_t room);
-OKAY_C uint64_t okay_input_profiles_raw_text(uint64_t h, int32_t slot, uint8_t* out, uint64_t room);
-OKAY_C uint64_t okay_input_profiles_battery(uint64_t h, int32_t slot, uint8_t* out, uint64_t room);
-OKAY_C bool okay_input_profiles_begin_setup(uint64_t h, int32_t slot);
-OKAY_C void okay_input_profiles_cancel_setup(uint64_t h, int32_t slot);
-OKAY_C void okay_input_profiles_setup_skip(uint64_t h, int32_t slot);
-OKAY_C void okay_input_profiles_setup_back(uint64_t h, int32_t slot);
-OKAY_C uint64_t okay_input_profiles_setup_state(uint64_t h, int32_t slot, uint8_t* out, uint64_t room);
-OKAY_C bool okay_input_profiles_save_setup(uint64_t h, int32_t slot);
-OKAY_C void okay_input_profiles_clear_saved(uint64_t h, int32_t slot);
-OKAY_C bool okay_input_profiles_has_saved(uint64_t h, int32_t slot);
-OKAY_C void okay_input_profiles_save_mapping(uint64_t h, const uint8_t* key, uint64_t nk, const ControllerMapping* m);
-OKAY_C bool okay_input_profiles_load_mapping(uint64_t h, const uint8_t* key, uint64_t nk, ControllerMapping* out);
-OKAY_C void okay_input_profiles_set_stored(uint64_t h, const uint8_t* key, uint64_t nk, const uint8_t* t, uint64_t nt);
-OKAY_C int64_t okay_input_profiles_stored(uint64_t h, const uint8_t* key, uint64_t nk, uint8_t* out, uint64_t room);
-OKAY_C bool okay_input_profiles_pop_event(uint64_t h, uint8_t* out, uint64_t room);
-OKAY_C uint64_t okay_input_profiles_toasts(uint64_t h, uint8_t* out, uint64_t room);
-OKAY_C void okay_input_profiles_request_lightbar(uint64_t h, int32_t slot, int32_t r, int32_t g, int32_t b);
-OKAY_C bool okay_input_profiles_take_lightbar(uint64_t h, int32_t slot, int32_t* out, uint64_t n);
-OKAY_C void okay_input_profiles_set_mirror(uint64_t h, bool on);
-OKAY_C bool okay_input_profiles_mirror(uint64_t h);
-OKAY_C void okay_input_profiles_request_trigger(uint64_t h, int32_t slot, float l, float r, float sec);
-OKAY_C bool okay_input_profiles_take_trigger(uint64_t h, int32_t slot, float* out, uint64_t n);
-OKAY_C void okay_input_profiles_request_swap(uint64_t h, int32_t a, int32_t b);
-OKAY_C bool okay_input_profiles_take_swap(uint64_t h, int32_t* out, uint64_t n);
-OKAY_C uint64_t okay_input_profiles_dump(uint64_t h, uint8_t* out, uint64_t room);
-}
+#include "okayinput_profiles_c.hpp"
 
 namespace {
 
-const uint8_t* U(const std::string& s) { return reinterpret_cast<const uint8_t*>(s.data()); }
-template <class F>
-std::string Text(F f) {
-    return BufferText([&](char* b, uint64_t n) { return f(reinterpret_cast<uint8_t*>(b), n); });
-}
-template <class T>
-const T& Pick(InputRandom& r, const std::vector<T>& v) {
-    return v[r.Below(uint32_t(v.size()))];
-}
 
 // The C++ profiles written the way pad_profiles_c.okay's Dump writes the port's.
 std::string DumpC() {
@@ -177,10 +113,10 @@ Device RandDevice(InputRandom& r) {
         {0x045E, 0x0B12}, {0x054C, 0x0CE6}, {0x054C, 0x05C4}, {0x057E, 0x2009}, {0x28DE, 0x1205}, {0x046D, 0xC24F},
         {0x0000, 0x0000}, {0x2DC8, 0x6101}, {0x045E, 0x9999}, {0x1234, 0x5678}};
     Device d;
-    const auto& ids = Pick(r, kIds);
+    const auto& ids = PickFrom(r, kIds);
     d.id.vendor = ids.first;
     d.id.product = ids.second;
-    d.id.name = Pick(r, kNames);
+    d.id.name = PickFrom(r, kNames);
     d.id.sdlType = (int)r.Below(14) - 1;
     const int na = (int)r.Below(9);
     const int nb = (int)r.Below(18);
@@ -255,7 +191,7 @@ void Compare(int& compared, int& bad, int& connects, int& saves) {
                 const bool notify = r.Below(5) != 0;
                 const int instance = (int)r.Below(100);
                 PadProfiles::Connect(slot, instance, d.id, d.idle, builtin, notify);
-                okay_input_profiles_connect(h, slot, instance, d.id.vendor, d.id.product, U(d.id.name), d.id.name.size(), d.id.sdlType,
+                okay_input_profiles_connect(h, slot, instance, d.id.vendor, d.id.product, CBytes(d.id.name), d.id.name.size(), d.id.sdlType,
                                             d.idle.axes.data(), d.idle.axes.size(), d.idle.buttons.data(), d.idle.buttons.size(),
                                             d.idle.hats.data(), d.idle.hats.size(), builtin, notify);
                 if (ok) { deviceOf[(size_t)slot] = di; keys.insert(PadProfiles::Get(slot).deviceKey); ++connects; }
@@ -302,21 +238,21 @@ void Compare(int& compared, int& bad, int& connects, int& saves) {
             } else if (what == 26 && !keys.empty()) {
                 // A saved setting changed under the profiles: a mapping, or damaged text.
                 std::vector<std::string> list(keys.begin(), keys.end());
-                const std::string key = Pick(r, list);
+                const std::string key = PickFrom(r, list);
                 if (r.Below(2) == 0) {
                     const ControllerMapping m = BuildGenericMapping(RandRaw(r, 6, 15, 1));
                     PadProfiles::SaveMapping(key, m);
-                    okay_input_profiles_save_mapping(h, U(key), key.size(), &m);
+                    okay_input_profiles_save_mapping(h, CBytes(key), key.size(), &m);
                 } else {
                     std::string t = BuildGenericMapping(RandRaw(r, 4, 12, 0)).Serialize();
                     t = DamagedText(r, t, "ab0123456789=-. ", 16, true);
                     okayinput::GetStorage().SetString("padmap." + key, t);
                     const std::string full = "padmap." + key;
-                    okay_input_profiles_set_stored(h, U(full), full.size(), U(t), t.size());
+                    okay_input_profiles_set_stored(h, CBytes(full), full.size(), CBytes(t), t.size());
                 }
                 ControllerMapping a, b;
                 const bool la = PadProfiles::LoadMapping(key, a);
-                const bool lb = okay_input_profiles_load_mapping(h, U(key), key.size(), &b);
+                const bool lb = okay_input_profiles_load_mapping(h, CBytes(key), key.size(), &b);
                 answer = std::to_string(la) + (la ? " " + a.Serialize() : "");
                 answerO = std::to_string(lb) + (lb ? " " + b.Serialize() : "");
             } else if (what == 27) {
@@ -377,30 +313,30 @@ void Compare(int& compared, int& bad, int& connects, int& saves) {
                 const int lastFamily = (int)Input::GamepadFamily(Input::LastGamepad());
                 const int b = (int)r.Below(20) - 1;
                 answer = PadProfiles::ButtonName(slot, b);
-                answerO = Text([&](uint8_t* o, uint64_t n) {
+                answerO = CBufferText([&](uint8_t* o, uint64_t n) {
                     return okay_input_profiles_button_name(h, slot, b, (int)Input::GamepadFamily(ok ? slot : 0), o, n);
                 });
                 static const std::vector<std::string> kBind = {"pad:a", "pad:a@2", "pad:lt@4", "pad:guide", "pad:start@1",
                                                                "key:space", "stick:left@3", "mouse:right", "dpad", "pad:b@8"};
-                const InputBinding bind = InputBinding::Parse(Pick(r, kBind));
+                const InputBinding bind = InputBinding::Parse(PickFrom(r, kBind));
                 answer += "|" + PadProfiles::BindingLabel(bind);
-                answerO += "|" + Text([&](uint8_t* o, uint64_t n) {
+                answerO += "|" + CBufferText([&](uint8_t* o, uint64_t n) {
                     return okay_input_profiles_binding_label(h, &bind, Input::LastGamepad(), lastFamily, o, n);
                 });
                 answer += "|" + PadProfiles::Describe(slot) + "|" + PadProfiles::RawText(slot) + "|" + PadProfiles::BatteryText(slot);
-                answerO += "|" + Text([&](uint8_t* o, uint64_t n) { return okay_input_profiles_describe(h, slot, o, n); });
-                answerO += "|" + Text([&](uint8_t* o, uint64_t n) { return okay_input_profiles_raw_text(h, slot, o, n); });
-                answerO += "|" + Text([&](uint8_t* o, uint64_t n) { return okay_input_profiles_battery(h, slot, o, n); });
+                answerO += "|" + CBufferText([&](uint8_t* o, uint64_t n) { return okay_input_profiles_describe(h, slot, o, n); });
+                answerO += "|" + CBufferText([&](uint8_t* o, uint64_t n) { return okay_input_profiles_raw_text(h, slot, o, n); });
+                answerO += "|" + CBufferText([&](uint8_t* o, uint64_t n) { return okay_input_profiles_battery(h, slot, o, n); });
             }
             compared += 4;
             const int at = i * 200 + step;
             if (!SameTextShown(answer, answerO, "answer", at)) ++bad;
-            if (!SameTextShown(DumpC(), Text([&](uint8_t* o, uint64_t n) { return okay_input_profiles_dump(h, o, n); }), "profiles", at))
+            if (!SameTextShown(DumpC(), CBufferText([&](uint8_t* o, uint64_t n) { return okay_input_profiles_dump(h, o, n); }), "profiles", at))
                 ++bad;
             std::string setups, setupsO;
             for (int s = 0; s < 8; ++s) {
                 setups += SetupStateC(s) + "\n";
-                setupsO += Text([&](uint8_t* o, uint64_t n) { return okay_input_profiles_setup_state(h, s, o, n); }) + "\n";
+                setupsO += CBufferText([&](uint8_t* o, uint64_t n) { return okay_input_profiles_setup_state(h, s, o, n); }) + "\n";
             }
             if (!SameTextShown(setups, setupsO, "setups", at)) ++bad;
             std::string stored, storedO;
@@ -408,12 +344,12 @@ void Compare(int& compared, int& bad, int& connects, int& saves) {
                 const std::string full = "padmap." + k;
                 stored += okayinput::GetStorage().Has(full) ? okayinput::GetStorage().GetString(full) + "\n" : "-\n";
                 std::string buf(1024, '\0');
-                const int64_t n = okay_input_profiles_stored(h, U(full), full.size(), (uint8_t*)&buf[0], buf.size());
+                const int64_t n = okay_input_profiles_stored(h, CBytes(full), full.size(), (uint8_t*)&buf[0], buf.size());
                 storedO += n < 0 ? "-\n" : buf.substr(0, (size_t)n) + "\n";
             }
             stored += toastsC;
             toastsC.clear();
-            storedO += Text([&](uint8_t* o, uint64_t n) { return okay_input_profiles_toasts(h, o, n); });
+            storedO += CBufferText([&](uint8_t* o, uint64_t n) { return okay_input_profiles_toasts(h, o, n); });
             if (!SameTextShown(stored, storedO, "saved and notices", at)) ++bad;
         }
         okay_input_profiles_free(h);
@@ -430,7 +366,7 @@ void Timing() {
     id.name = "Generic USB Joystick";
     const RawPadState idle = RandRaw(r, 6, 14, 1);
     PadProfiles::Connect(0, 1, id, idle, false, false);
-    okay_input_profiles_connect(h, 0, 1, 0, 0, U(id.name), id.name.size(), -1, idle.axes.data(), idle.axes.size(), idle.buttons.data(),
+    okay_input_profiles_connect(h, 0, 1, 0, 0, CBytes(id.name), id.name.size(), -1, idle.axes.data(), idle.axes.size(), idle.buttons.data(),
                                 idle.buttons.size(), idle.hats.data(), idle.hats.size(), false, false);
     std::vector<RawPadState> frames;
     for (int i = 0; i < 1000; ++i) frames.push_back(Near(r, idle));

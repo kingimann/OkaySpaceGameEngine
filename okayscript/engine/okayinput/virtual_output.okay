@@ -43,7 +43,7 @@ const unsigned int VK_RCONTROL = 0xA3
 const unsigned int VK_LMENU = 0xA4
 const unsigned int VK_RMENU = 0xA5
 
-// ---- Windows key tables ----------------------------------------------------------------------------------------------
+// ---- The Windows tables --------------------------------------------------------------------------------------------
 
 // WinKey: the C++ layout (6 bytes).
 public struct WinKey {

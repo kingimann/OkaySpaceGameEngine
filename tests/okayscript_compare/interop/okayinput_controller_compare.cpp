@@ -65,15 +65,6 @@ OKAY_C void okay_input_pad_setup_result(uint64_t h, ControllerMapping* out);
 
 namespace {
 
-const uint8_t* U(const std::string& s) { return reinterpret_cast<const uint8_t*>(s.data()); }
-template <class F>
-std::string Text(F f) {
-    return BufferText([&](char* b, uint64_t n) { return f(reinterpret_cast<uint8_t*>(b), n); });
-}
-template <class T>
-const T& Pick(InputRandom& r, const std::vector<T>& v) {
-    return v[r.Below(uint32_t(v.size()))];
-}
 const char kOthers[] = "abcdefghijklmnopqrstuvwxyz0123456789 .:-=+()\t";
 
 // ---- classify ----------------------------------------------------------------------------------------------------
@@ -108,7 +99,7 @@ void CompareClassify(int& compared, int& bad) {
         id.product = pk == 0 ? (uint16_t)r.Below(65536) : kProducts[r.Below(sizeof kProducts / sizeof kProducts[0])];
         for (uint32_t w = 0, n = r.Below(4); w < n; ++w) {
             if (!id.name.empty()) id.name += r.Below(3) ? " " : "";
-            id.name += Pick(r, kWords);
+            id.name += PickFrom(r, kWords);
         }
         if (r.Below(6) == 0) for (char& c : id.name) if (r.Below(3) == 0) c = (char)std::toupper((unsigned char)c);
         if (r.Below(5) == 0) id.name = DamagedText(r, id.name, kOthers, sizeof kOthers - 1, true);
@@ -118,8 +109,8 @@ void CompareClassify(int& compared, int& bad) {
         id.hats = (int)r.Below(4) - 1;
         ++compared;
         const std::string c = Info(ClassifyGamepad(id));
-        const std::string o = Text([&](uint8_t* b, uint64_t n) {
-            return okay_input_pad_classify(id.vendor, id.product, U(id.name), id.name.size(), id.sdlType, id.axes,
+        const std::string o = CBufferText([&](uint8_t* b, uint64_t n) {
+            return okay_input_pad_classify(id.vendor, id.product, CBytes(id.name), id.name.size(), id.sdlType, id.axes,
                                            id.buttons, id.hats, b, n);
         });
         if (!SameTextShown(c, o, "classify", i)) ++bad;
@@ -130,10 +121,10 @@ void CompareClassify(int& compared, int& bad) {
             GamepadIdentity id;
             id.vendor = row.vendor;
             id.product = row.product;
-            if (named) id.name = Pick(r, kWords);
+            if (named) id.name = PickFrom(r, kWords);
             ++compared;
-            if (!SameTextShown(Info(ClassifyGamepad(id)), Text([&](uint8_t* b, uint64_t n) {
-                                   return okay_input_pad_classify(id.vendor, id.product, U(id.name), id.name.size(), id.sdlType,
+            if (!SameTextShown(Info(ClassifyGamepad(id)), CBufferText([&](uint8_t* b, uint64_t n) {
+                                   return okay_input_pad_classify(id.vendor, id.product, CBytes(id.name), id.name.size(), id.sdlType,
                                                                   id.axes, id.buttons, id.hats, b, n);
                                }), "classify table row", row.product))
                 ++bad;
@@ -141,7 +132,7 @@ void CompareClassify(int& compared, int& bad) {
     }
     for (int f = -1; f <= 23; ++f) {
         ++compared;
-        if (!SameTextShown(FamilyName((ControllerFamily)f), Text([&](uint8_t* b, uint64_t n) { return okay_input_pad_family_name(f, b, n); }),
+        if (!SameTextShown(FamilyName((ControllerFamily)f), CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_pad_family_name(f, b, n); }),
                            "family name", f)) ++bad;
         if (f < 0 || f > 21) continue;
         ++compared;
@@ -149,13 +140,13 @@ void CompareClassify(int& compared, int& bad) {
         for (int b = -2; b <= 18; ++b) {
             ++compared;
             if (!SameTextShown(PadButtonName(b, (ControllerFamily)f),
-                               Text([&](uint8_t* o, uint64_t n) { return okay_input_pad_button_name(b, f, o, n); }), "button name", f * 100 + b))
+                               CBufferText([&](uint8_t* o, uint64_t n) { return okay_input_pad_button_name(b, f, o, n); }), "button name", f * 100 + b))
                 ++bad;
         }
         for (int e = 0; e < 4; ++e) {
             ++compared;
             if (!SameTextShown(PadExtraName((PadExtra)e, (ControllerFamily)f),
-                               Text([&](uint8_t* o, uint64_t n) { return okay_input_pad_extra_name(e, f, o, n); }), "extra name", f * 10 + e))
+                               CBufferText([&](uint8_t* o, uint64_t n) { return okay_input_pad_extra_name(e, f, o, n); }), "extra name", f * 10 + e))
                 ++bad;
         }
     }
@@ -163,7 +154,7 @@ void CompareClassify(int& compared, int& bad) {
         const uint16_t v = i % 7 == 0 ? 0 : (uint16_t)r.Below(65536);
         const uint16_t p = i % 5 == 0 ? 0 : (uint16_t)r.Below(65536);
         ++compared;
-        if (!SameTextShown(FormatUsbId(v, p), Text([&](uint8_t* o, uint64_t n) { return okay_input_pad_usb_id(v, p, o, n); }), "usb id", i))
+        if (!SameTextShown(FormatUsbId(v, p), CBufferText([&](uint8_t* o, uint64_t n) { return okay_input_pad_usb_id(v, p, o, n); }), "usb id", i))
             ++bad;
     }
 }
@@ -259,7 +250,7 @@ std::string RandomLine(InputRandom& r) {
             }
             }
         } else {
-            for (uint32_t p = 0, n = 1 + r.Below(5); p < n; ++p) t += Pick(r, kTok);
+            for (uint32_t p = 0, n = 1 + r.Below(5); p < n; ++p) t += PickFrom(r, kTok);
         }
     }
     return t;
@@ -272,7 +263,7 @@ void CompareMappings(int& compared, int& bad) {
         const ControllerMapping m = RandMapping(r, i % 3 != 0);
         ++compared;
         const std::string ser = m.Serialize();
-        if (!SameTextShown(ser, Text([&](uint8_t* b, uint64_t n) { return okay_input_pad_map_serialize(&m, b, n); }), "serialize", i))
+        if (!SameTextShown(ser, CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_pad_map_serialize(&m, b, n); }), "serialize", i))
             ++bad;
         ++compared;
         if (!SameIntShown(m.MappedCount(), okay_input_pad_map_count(&m), "mapped count", i)) ++bad;
@@ -290,7 +281,7 @@ void CompareMappings(int& compared, int& bad) {
         if (how == 3) t = RandomLine(r);
         ControllerMapping a = RandMapping(r, true), b = a;
         const bool okC = ControllerMapping::Parse(t, a);
-        const bool okO = okay_input_pad_map_parse(U(t), t.size(), &b);
+        const bool okO = okay_input_pad_map_parse(CBytes(t), t.size(), &b);
         ++compared;
         accepted += okC;
         if (!SameIntShown(okC, okO, "parse accepted", i)) {
@@ -321,7 +312,7 @@ void CompareMappings(int& compared, int& bad) {
         const int na = (int)r.Below(40) - 5, nb = (int)r.Below(40) - 5, nh = (int)r.Below(8) - 3;
         ++compared;
         if (!SameTextShown(DeviceKey(v, p, na, nb, nh),
-                           Text([&](uint8_t* b, uint64_t n) { return okay_input_pad_device_key(v, p, na, nb, nh, b, n); }), "device key", i))
+                           CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_pad_device_key(v, p, na, nb, nh, b, n); }), "device key", i))
             ++bad;
     }
     std::printf("mapping texts read: %d of 40000\n", accepted);
@@ -380,7 +371,7 @@ void CompareSetup(int& compared, int& bad) {
                                           now.hats.data(), now.hats.size());
             }
             ++compared;
-            if (!SameTextShown(SetupState(c), Text([&](uint8_t* b, uint64_t n) { return okay_input_pad_setup_state(h, b, n); }),
+            if (!SameTextShown(SetupState(c), CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_pad_setup_state(h, b, n); }),
                                "setup state", i * 100 + step))
                 ++bad;
             ControllerMapping o;
@@ -419,7 +410,7 @@ void Timing() {
     std::vector<std::string> texts;
     for (const ControllerMapping& m : maps) texts.push_back(m.Serialize());
     const double c2 = BestSeconds([&]() { for (const std::string& t : texts) { ControllerMapping m; sink = sink + ControllerMapping::Parse(t, m); } });
-    const double o2 = BestSeconds([&]() { for (const std::string& t : texts) { ControllerMapping m; sink = sink + okay_input_pad_map_parse(U(t), t.size(), &m); } });
+    const double o2 = BestSeconds([&]() { for (const std::string& t : texts) { ControllerMapping m; sink = sink + okay_input_pad_map_parse(CBytes(t), t.size(), &m); } });
     TimingLine("parse mapping", c2, o2, double(texts.size()), "text");
 }
 

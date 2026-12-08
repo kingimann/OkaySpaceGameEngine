@@ -81,15 +81,6 @@ OKAY_C uint64_t okay_input_vout_take(uint64_t h, uint8_t* out, uint64_t room);
 
 namespace {
 
-const uint8_t* U(const std::string& s) { return reinterpret_cast<const uint8_t*>(s.data()); }
-template <class F>
-std::string Text(F f) {
-    return BufferText([&](char* b, uint64_t n) { return f(reinterpret_cast<uint8_t*>(b), n); });
-}
-template <class T>
-const T& Pick(InputRandom& r, const std::vector<T>& v) {
-    return v[r.Below(uint32_t(v.size()))];
-}
 
 std::string WinKeyText(bool ok, const WinKey& k) {
     return ok ? std::to_string(k.scan) + " " + std::to_string(k.extended) + " " + std::to_string(k.vk) : "none";
@@ -121,12 +112,12 @@ OutEvent RandEvent(InputRandom& r) {
 uint16_t RandVk(InputRandom& r) {
     static const std::vector<uint16_t> kVk = {0x03, 0x10, 0x11, 0x12, 0x13, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x41, 0x5A,
                                               0x30, 0x20, 0x0D, 0x26, 0x70, 0x7B, 0x2D, 0x60, 0x6F, 0x90, 0x91, 0x5B, 0x5D, 0xBA};
-    return r.Below(3) ? Pick(r, kVk) : (uint16_t)r.Below(256);
+    return r.Below(3) ? PickFrom(r, kVk) : (uint16_t)r.Below(256);
 }
 uint16_t RandScan(InputRandom& r) {
     static const std::vector<uint16_t> kScan = {0, 0x1E, 0x39, 0x1C, 0x1D, 0x38, 0x2A, 0x36, 0x45, 0x48, 0x4B, 0x52, 0x53,
                                                 0x35, 0x37, 0x46, 0x5B, 0x5D, 0x01, 0x3B};
-    return r.Below(4) ? Pick(r, kScan) : (uint16_t)r.Below(512);
+    return r.Below(4) ? PickFrom(r, kScan) : (uint16_t)r.Below(512);
 }
 
 void ComparePure(int& compared, int& bad) {
@@ -149,7 +140,7 @@ void ComparePure(int& compared, int& bad) {
     for (int i = 0; i < 20000; ++i) {
         const OutEvent e = RandEvent(r);
         compared += 2;
-        if (!SameTextShown(Describe(e), Text([&](uint8_t* b, uint64_t n) { return okay_input_vout_describe(&e, b, n); }), "describe", i))
+        if (!SameTextShown(Describe(e), CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_vout_describe(&e, b, n); }), "describe", i))
             ++bad;
         WinInput a, b;
         const bool okA = ToWinInput(e, a);
@@ -163,16 +154,16 @@ void ComparePure(int& compared, int& bad) {
         std::vector<std::string> args;
         std::string joined;
         for (uint32_t k = 0, n = r.Below(4); k < n; ++k) {
-            args.push_back(Pick(r, kArgs));
+            args.push_back(PickFrom(r, kArgs));
             if (k) joined += "\n";
             joined += args.back();
         }
         const bool hasEnv = r.Below(2) == 0;
-        const std::string env = Pick(r, kEnv);
+        const std::string env = PickFrom(r, kEnv);
         std::string whyA;
         const bool a = OutputRequested(args, hasEnv ? env.c_str() : nullptr, &whyA);
         std::string why(96, '\0');
-        const bool b = okay_input_vout_requested(U(joined), joined.size(), hasEnv, U(env), env.size(), (uint8_t*)&why[0], why.size());
+        const bool b = okay_input_vout_requested(CBytes(joined), joined.size(), hasEnv, CBytes(env), env.size(), (uint8_t*)&why[0], why.size());
         why = b ? why.substr(0, why.find('\0')) : "";
         compared += 2;
         if (!SameIntShown(a, b, "requested", i)) ++bad;
@@ -185,15 +176,15 @@ void ComparePure(int& compared, int& bad) {
                                                    ' ', 1, 2, 3, 4, 128, 153, 175, 176, 255, '!', '~', '-'};
         for (uint32_t k = 0, n = r.Below(6); k < n; ++k) {
             KeyboardRule rule;
-            rule.from = (char)(r.Below(3) ? Pick(r, kKeys) : (uint8_t)r.Below(256));
-            rule.to = (char)(r.Below(3) == 0 ? 0 : r.Below(3) ? Pick(r, kKeys) : (uint8_t)r.Below(256));
+            rule.from = (char)(r.Below(3) ? PickFrom(r, kKeys) : (uint8_t)r.Below(256));
+            rule.to = (char)(r.Below(3) == 0 ? 0 : r.Below(3) ? PickFrom(r, kKeys) : (uint8_t)r.Below(256));
             p.keyboard.push_back(rule);
             pairs += rule.from;
             pairs += rule.to;
         }
         ++compared;
         if (!SameTextShown(RulesText(KeyboardRules::From(p)),
-                           Text([&](uint8_t* b, uint64_t n) { return okay_input_vout_rules(U(pairs), pairs.size(), b, n); }), "rules", i))
+                           CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_vout_rules(CBytes(pairs), pairs.size(), b, n); }), "rules", i))
             ++bad;
     }
 }
@@ -248,7 +239,7 @@ HookKey RandHook(InputRandom& r) {
         {0xA4, 0x38}, {0xA5, 0x38}, {0x10, 0}, {0x11, 0}, {0x12, 0}, {0x13, 0}, {0x03, 0x46}, {0x26, 0x48}, {0x70, 0x3B},
         {0x5B, 0x5B}, {0xE8, 0}, {0x31, 0x02}};
     HookKey k;
-    const auto& p = Pick(r, kKeys);
+    const auto& p = PickFrom(r, kKeys);
     k.vkCode = p.first;
     k.scan = p.second;
     k.extended = (p.first == 0xA3 || p.first == 0xA5 || p.first == 0x26 || p.first == 0x5B) ? r.Below(8) != 0 : r.Below(8) == 0;
@@ -272,44 +263,44 @@ void CompareController(int& compared, int& bad) {
         auto v = std::make_unique<VirtualOutput>(hasSink ? &sink : nullptr);
         if (hasLog) v->SetLog([&](const std::string& s) { traceC += "l " + s + "\n"; });
         const std::string sinkName = sink.Name();
-        const uint64_t h = okay_input_vout_new(hasSink, U(sinkName), sinkName.size(), hasLog);
+        const uint64_t h = okay_input_vout_new(hasSink, CBytes(sinkName), sinkName.size(), hasLog);
         for (int step = 0, n = 10 + (int)r.Below(60); step < n; ++step) {
             const uint32_t what = r.Below(30);
             std::string answer, answerO;
             if (what == 0) {
                 const std::string why = r.Below(2) ? "the --virtual-output flag" : "";
                 answer = std::to_string(v->Enable(why));
-                answerO = std::to_string(okay_input_vout_enable(h, U(why), why.size()));
+                answerO = std::to_string(okay_input_vout_enable(h, CBytes(why), why.size()));
             } else if (what == 1 && r.Below(3) == 0) {
                 const std::string why = "test";
                 answer = std::to_string(v->Disable(why));
-                answerO = std::to_string(okay_input_vout_disable(h, U(why), why.size()));
+                answerO = std::to_string(okay_input_vout_disable(h, CBytes(why), why.size()));
             } else if (what == 2 && r.Below(2) == 0) {
                 PadRemapProfile p;
                 std::string pairs;
                 for (uint32_t k = 0, m = r.Below(5); k < m; ++k) {
                     KeyboardRule rule;
-                    rule.from = (char)Pick(r, kHeld);
-                    rule.to = (char)(r.Below(3) == 0 ? 0 : Pick(r, kHeld));
+                    rule.from = (char)PickFrom(r, kHeld);
+                    rule.to = (char)(r.Below(3) == 0 ? 0 : PickFrom(r, kHeld));
                     p.keyboard.push_back(rule);
                     pairs += rule.from;
                     pairs += rule.to;
                 }
                 const std::string name = r.Below(2) ? "Desktop" : "";
                 v->SetRules(KeyboardRules::From(p), name);
-                okay_input_vout_set_rules(h, U(pairs), pairs.size(), U(name), name.size());
+                okay_input_vout_set_rules(h, CBytes(pairs), pairs.size(), CBytes(name), name.size());
             } else if (what < 14) {
                 std::vector<char> keys;
                 std::string bytes;
                 for (uint32_t k = 0, m = r.Below(5); k < m; ++k) {
-                    keys.push_back((char)Pick(r, kHeld));
+                    keys.push_back((char)PickFrom(r, kHeld));
                     bytes += keys.back();
                 }
                 const uint32_t mouse = r.Below(3) ? r.Below(8) : (uint32_t)r.Next();
                 const float mx = Move(r);
                 const float my = Move(r);
                 v->ApplyPadFrame(keys, mouse, Vec2{mx, my});
-                okay_input_vout_apply(h, U(bytes), bytes.size(), mouse, mx, my);
+                okay_input_vout_apply(h, CBytes(bytes), bytes.size(), mouse, mx, my);
             } else if (what == 14) {
                 const int notches = (int)r.Below(7) - 3;
                 v->Wheel(notches);
@@ -320,7 +311,7 @@ void CompareController(int& compared, int& bad) {
             } else if (what == 16) {
                 const std::string why = r.Below(2) ? "focus lost" : "";
                 v->ReleaseAll(why);
-                okay_input_vout_release_all(h, U(why), why.size());
+                okay_input_vout_release_all(h, CBytes(why), why.size());
             } else if (what == 17 && r.Below(3) == 0) {
                 v->Panic();
                 okay_input_vout_panic(h);
@@ -340,7 +331,7 @@ void CompareController(int& compared, int& bad) {
             compared += 3;
             if (!SameTextShown(answer, answerO, "answer", i * 100 + step)) ++bad;
             if (!SameTextShown(State(*v), StateO(h), "state", i * 100 + step)) ++bad;
-            if (!SameTextShown(traceC, Text([&](uint8_t* b, uint64_t n) { return okay_input_vout_take(h, b, n); }), "sent and logged", i * 100 + step))
+            if (!SameTextShown(traceC, CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_vout_take(h, b, n); }), "sent and logged", i * 100 + step))
                 ++bad;
             traceC.clear();
         }
@@ -348,7 +339,7 @@ void CompareController(int& compared, int& bad) {
         v.reset();
         okay_input_vout_close(h);
         ++compared;
-        if (!SameTextShown(traceC, Text([&](uint8_t* b, uint64_t n) { return okay_input_vout_take(h, b, n); }), "closing", i)) ++bad;
+        if (!SameTextShown(traceC, CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_vout_take(h, b, n); }), "closing", i)) ++bad;
         okay_input_vout_free(h);
     }
     std::printf("events sent: %d\n", events);
@@ -360,8 +351,8 @@ void Timing() {
     FakeSink sink;
     VirtualOutput v(&sink);
     v.Enable("timing");
-    const uint64_t h = okay_input_vout_new(true, U(std::string("fake")), 4, false);
-    okay_input_vout_enable(h, U(std::string("t")), 1);
+    const uint64_t h = okay_input_vout_new(true, CBytes(std::string("fake")), 4, false);
+    okay_input_vout_enable(h, CBytes(std::string("t")), 1);
     std::vector<std::vector<char>> frames;
     for (int i = 0; i < 1000; ++i) {
         std::vector<char> k;
@@ -371,7 +362,7 @@ void Timing() {
     const double c = BestSeconds([&]() { for (const auto& f : frames) v.ApplyPadFrame(f, 1, Vec2{0.5f, -0.25f}); sink.events.clear(); });
     const double o = BestSeconds([&]() {
         for (const auto& f : frames) okay_input_vout_apply(h, (const uint8_t*)f.data(), f.size(), 1, 0.5f, -0.25f);
-        Text([&](uint8_t* b, uint64_t n) { return okay_input_vout_take(h, b, n); });
+        CBufferText([&](uint8_t* b, uint64_t n) { return okay_input_vout_take(h, b, n); });
     });
     TimingLine("pad frame", c, o, double(frames.size()), "frame");
     okay_input_vout_free(h);

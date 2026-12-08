@@ -112,6 +112,10 @@ struct Limits {
     int maxCallDepth = 200;                    ///< deeper script recursion is a runtime error, not a crash
     long long maxLoopIterations = 1000000;     ///< per loop run; 0 = no limit
     bool runtimeErrorLines = true;             ///< give runtime errors the line they happened on (the engine: off)
+    /// Reading a plain name that nothing declared is a runtime error with its line and column, as the native compiler
+    /// refuses it (OS2001), instead of reading as 0. The okayscript command line: on. The engine (whose scripts treat
+    /// an unset name as null) and the library's default: off.
+    bool unknownNamesAreErrors = false;
     /// Per Interpreter::Run or Call (LimitScope): how many bytecode instructions it may run, counting every function
     /// it calls; 0 = no limit. While a budget is set, the machine counts each instruction (a little slower).
     long long maxInstructions = 0;
@@ -555,6 +559,9 @@ public:
     V CallMethodOn(const V& v, const std::string& name, int line, std::vector<V>& vals);
     // What the nodes do once their operands are worked out (detail/Eval.ipp); the instructions call these.
     void LoadName(const std::string& n, NameCache* cache, V& out);
+    void LoadNameAt(const std::string& n, NameCache* cache, V& out, int col, bool emitTarget);
+    /// The error for reading a name nothing declared (Limits::unknownNamesAreErrors).
+    std::string UnknownNameMessage(const std::string& n) const;
     V ReadQualified(const std::string& n);
     void WriteQualified(const std::string& n, const V& v);
     V ReadMember(const V& v, const std::string& name, int line);

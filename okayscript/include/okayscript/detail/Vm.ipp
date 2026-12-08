@@ -139,12 +139,12 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::Load: {
                         NameCache& nc = caches[in.b];
                         if (CacheGood(nc)) { detail::CopyValue(bp[sp++], *static_cast<const V*>(nc.value)); break; }
-                        LoadName(strs[in.k], &nc, bp[sp++]);
+                        LoadNameAt(strs[in.k], &nc, bp[sp++], in.d, in.c == 1);
                         break;
                     }
                     case Op::LoadSlot:
                         if (state[in.a] & kDeclared) { detail::CopyValue(bp[sp++], slots[in.a]); break; }
-                        LoadName(strs[in.k], &caches[in.b], bp[sp++]);   // not declared yet
+                        LoadNameAt(strs[in.k], &caches[in.b], bp[sp++], in.d, in.c == 1);   // not declared yet
                         break;
                     case Op::Store:
                     case Op::StorePop: {

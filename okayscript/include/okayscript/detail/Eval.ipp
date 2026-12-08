@@ -207,17 +207,43 @@ template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string
 // ---- What the nodes do, once their operands are worked out (the stack machine's instructions call these) ----
 
 // A plain name that is not in a slot or a cache: the scopes, then (in a method) `this` and the object's fields, then
-// the host's bare names (such as `gameObject`); a name never set reads as 0.
+// the host's bare names (such as `gameObject`); a name never set reads as 0, or is an error with
+// Limits::unknownNamesAreErrors (UnknownNameMessage says what was meant where it can tell).
 template <class V> void BasicRuntime<V>::LoadName(const std::string& n, NameCache* cache, V& out) {
     if (const V* p = Lookup(n, cache)) { out = *p; return; }
     if (!selfClass.empty()) {
-        if (n == "this" && detail::IsClassInstance(self)) out = self;
-        else out = Get(n);   // a field of the object a method runs on
-        return;
+        if (n == "this" && detail::IsClassInstance(self)) { out = self; return; }
+        if (!limits.unknownNamesAreErrors || Has(n)) { out = Get(n); return; }   // a field of the object a method runs on
     }
     V v;
     if (hooks && hooks->ReadName(*this, n, v)) { out = std::move(v); return; }
+    if (limits.unknownNamesAreErrors) {
+        if (n == "null") { out = V{}; return; }   // the script word for no value (nothing declares it)
+        throw RuntimeError(UnknownNameMessage(n), 0);
+    }
     out = V{};
+}
+// The same from the machine's Load: an error points at the name's column (`col`, 0: the statement's).
+template <class V> void BasicRuntime<V>::LoadNameAt(const std::string& n, NameCache* cache, V& out, int col,
+                                                    bool emitTarget) {
+    const int statementCol = curCol;
+    if (col > 0) curCol = col;
+    if (emitTarget && limits.unknownNamesAreErrors && !Has(n) && (functions.count(n) || natives.count(n)))
+        throw RuntimeError("`emit` needs an event (declared with `event Name`), got the function `" + n + "`", 0);
+    LoadName(n, cache, out);
+    curCol = statementCol;
+}
+template <class V> std::string BasicRuntime<V>::UnknownNameMessage(const std::string& n) const {
+    if (n == "try")
+        return "`try` before a call (`try F(..)`) is not in script files yet: catch the error with "
+               "`try { .. } catch (e) { .. }`";
+    if (FindClass(n))
+        return "`" + n + "` is a type, not a value: a script makes one with `new " + n + "(..)`";
+    if (functions.count(n) || natives.count(n))
+        return "`" + n + "` is a function: a script can't use a function as a value yet; call it (`" + n +
+               "(..)`) or wrap the call in a lambda, such as `(x) => " + n + "(x)`";
+    return "unknown name `" + n + "`: nothing called that is declared here (declare it first, such as `var " + n +
+           " = 0`)";
 }
 // `xs.Count`, `Time.deltaTime`, `this.hp`: a property of a variable, the host's name, or (`this.` with no class
 // object) the global.

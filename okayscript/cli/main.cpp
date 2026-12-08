@@ -202,6 +202,7 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
     okayscript::InstallSystemLibrary(in);   // files, sleep and env: the CLI's only (Stdlib.hpp)
     in.SetModuleLoader(LoadModule);
     in.GetLimits().maxLoopIterations = 0;   // a program may loop as long as it likes; recursion stays capped
+    in.GetLimits().unknownNamesAreErrors = true;   // a name nothing declared is an error, as natively (OS2001)
     if (opt.maxInstructions > 0) in.GetLimits().maxInstructions = opt.maxInstructions;
     if (opt.maxMemory > 0) { in.GetLimits().maxMemoryBytes = opt.maxMemory; in.GetLimits().memoryMeter = HeapInUse; }
     if (opt.maxDepth > 0) in.GetLimits().maxCallDepth = opt.maxDepth;

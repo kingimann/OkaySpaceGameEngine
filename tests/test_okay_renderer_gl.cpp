@@ -19,6 +19,7 @@
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Render/Atmosphere.hpp"
+#include "okay/Core/DisplaySettings.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
@@ -3992,6 +3993,41 @@ int main() {
             if (canCluster) {
                 CHECK(stC.clustered && stC.lights == 160 && stC.lightsDropped == 0);
                 CHECK(lumC > lumD + 5.0);
+                // The editor's or a game's "Many lights at once" (DisplaySettings): off, the next frame is the fixed list's
+                // picture; on again, the clusters' (lit is built again between the frames). On a renderer of its own, so the
+                // main one draws no extra frames (the traced steps below depend on its frame count for their noise).
+                const SceneRenderer::ScreenSettings keepC = clusteredR->Screen(), keepF = fixedR.Screen();   // this test's choices
+                const bool keepCull = SceneRenderer::GpuShadowCulling();   // the process-wide switches follow the settings too
+                const bool keepGi = SceneRenderer::RayTracedGI(), keepRefl = SceneRenderer::RayTracedReflections();
+                const float keepOcc = SceneRenderer::RayTracedOcclusion(), keepHist = SceneRenderer::RayTracedHistory();
+                const int keepDecals = SceneRenderer::DecalBudget();
+                SceneRenderer switchR(*r->GetDevice());
+                CHECK(switchR.Init());
+                CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::AntiAliasing, 0));   // no frame history: comparable pictures
+                CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::ManyLights, 0));
+                std::vector<std::uint8_t> offPx;
+                double msOff = 0;
+                draw(switchR, s160, offPx, msOff);
+                const SceneRenderer::Stats stOff = switchR.LastStats();
+                std::vector<std::uint8_t> fixedNow;   // the fixed-list renderer under the same switches (they followed too)
+                draw(fixedR, s160, fixedNow, msOff);
+                int bigOff = 0;
+                const double meanOff = MeanAbs(offPx, fixedNow, &bigOff);
+                CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::ManyLights, 1));
+                std::vector<std::uint8_t> onPx;
+                draw(switchR, s160, onPx, msOff);
+                const SceneRenderer::Stats stOn = switchR.LastStats();
+                std::printf("  the Many lights switch: off: %u lights, against the fixed list's picture %.3f; on: %u lights,"
+                            " mean brightness %.1f against %.1f\n", stOff.lights, meanOff, stOn.lights, meanLuma(onPx), meanLuma(offPx));
+                CHECK(!stOff.clustered && stOff.lights == 16 && meanOff < 0.05);
+                CHECK(stOn.clustered && stOn.lights == 160 && meanLuma(onPx) > meanLuma(offPx) + 5.0);
+                DisplaySettings::ClearRendererChoices();
+                clusteredR->FollowSettingsNow(); fixedR.FollowSettingsNow();   // both follow the cleared choices (no frame) ...
+                clusteredR->Screen() = keepC; fixedR.Screen() = keepF;   // ... then the rest of this test as before
+                SceneRenderer::GpuShadowCulling() = keepCull;
+                SceneRenderer::RayTracedGI() = keepGi; SceneRenderer::RayTracedReflections() = keepRefl;
+                SceneRenderer::RayTracedOcclusion() = keepOcc; SceneRenderer::RayTracedHistory() = keepHist;
+                SceneRenderer::DecalBudget() = keepDecals;
             }
             // More than two shadowed point lights: the local atlas grows to 8 x 8 tiles with the clusters (the fixed list
             // keeps 4 x 4: two point lights' twelve faces). Five lamps, each with a pillar beside it; the floor behind the

@@ -71,6 +71,7 @@ struct SkySettings {
     /// on nothing but its inputs (tests pin it); < 0: real time.
     double clockSeconds = -1.0;
     bool cloudShadowShape = true;          ///< the shadow follows the clouds' shapes (false: their coverage only, cheaper)
+    bool cloudShadows = true;              ///< the clouds' shadow on the sun's light and in the fog at all (DisplaySettings' "Cloud shadows")
     bool cloudsInFrame = true;             ///< depth-tested against the meshes (false: always behind them, as the sky)
     bool cloudsInEnvironment = true;       ///< in the environment light and reflections (false: the flat layer there)
     SkySettings();                         ///< reads OKAY_ATMOSPHERE and OKAY_CLOUDS

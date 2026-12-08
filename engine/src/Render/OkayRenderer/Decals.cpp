@@ -59,7 +59,9 @@ void SceneRenderer::UpdateDecals(const Scene& scene, const Mat4& vp, const Vec3&
     }
     std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.importance > b.importance; });
     const bool toClusters = m_clusterOn && ClusteredLighting();
-    const std::size_t keep = toClusters ? (std::size_t)kMaxClusterDecals : (std::size_t)std::max(0, std::min(DecalBudget(), FrameDecals::kMax));
+    // DecalBudget() 0 (DisplaySettings' "Decals" off): none, with the clusters too.
+    const std::size_t keep = DecalBudget() <= 0 ? 0 : toClusters ? (std::size_t)kMaxClusterDecals
+                                                                : (std::size_t)std::max(0, std::min(DecalBudget(), FrameDecals::kMax));
     if (cands.size() > keep) cands.resize(keep);
 
     // The pictures: a tile each (kept while the data picture lives), copied in when first used; a full set of tiles

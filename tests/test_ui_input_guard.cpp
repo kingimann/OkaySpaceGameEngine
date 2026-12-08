@@ -2,7 +2,9 @@
 #include <Okay.hpp>
 #include "okay/Components/SettingsScreen.hpp"
 #include "okay/Scene/UITemplates.hpp"
+#include <cstdio>
 #include <string>
+#include <type_traits>
 
 using namespace okay;
 
@@ -284,15 +286,85 @@ int main() {
         auto* q = s.Find("QualityDropdown") ? s.Find("QualityDropdown")->GetComponent<UIDropdown>() : nullptr;
         CHECK(q != nullptr);
         if (q && screen) {
-            CHECK(q->options.size() == 4 && q->options[3] == "Auto (Medium)" && q->options[1] == "Medium (recommended)");
-            CHECK(q->value == 3);                       // the Auto row is the one shown
+            CHECK(q->options.size() == 5 && q->options[4] == "Auto (Medium)" && q->options[1] == "Medium (recommended)" &&
+                  q->options[3] == "Ultra");
+            CHECK(q->value == 4);                       // the Auto row is the one shown
             q->value = 2;                               // the player picks High: their choice from now on
             screen->Update(0.016f);
             CHECK(DisplaySettings::Quality() == 2 && !DisplaySettings::QualityAuto() && DisplaySettings::PlayerQuality() == 2);
-            q->value = 3;                               // and back to Auto
+            q->value = 4;                               // and back to Auto
             screen->Update(0.016f);
             CHECK(DisplaySettings::Quality() == 1 && DisplaySettings::QualityAuto() && Prefs::GetInt("video.quality.auto", 0) == 1);
         }
+        DisplaySettings::ResetToDefaults();
+        Prefs::Clear();
+    }
+
+    // --- The Settings screen's GRAPHICS rows: OkayRenderer's main switches, saved as the player's own choices. ---
+    {
+        using RS = RendererSwitch;
+        UICanvas::Set(1280, 720);
+        Prefs::Clear();
+        DisplaySettings::ResetToDefaults();
+        DisplaySettings::SetRendererSupport(RS::ManyLights, true);
+        DisplaySettings::SetRendererSupport(RS::VolumetricFog, false, "This graphics device has no compute shaders (test).");
+        Scene s("Graphics");
+        GameObject* settings = UITemplates::AddSettings(s);
+        s.Start();
+        settings->active = true;
+        auto* screen = settings->GetComponent<SettingsScreen>();
+        CHECK(screen != nullptr);
+        if (screen) screen->Update(0.016f);
+        // The graphics rows by their names (SettingsScreen::GraphicsName: "Graphics" + the switch's key in words).
+        auto part = [&](const std::string& n, auto* none) -> decltype(none) {
+            GameObject* g = s.Find(n);
+            return g ? g->template GetComponent<std::remove_pointer_t<decltype(none)>>() : none;
+        };
+        auto txt = [&](const char* n) { return part(n, (TextRenderer*)nullptr); };
+        UIDropdown* aa = part("GraphicsAaDropdown", (UIDropdown*)nullptr);
+        UIDropdown* shadows = part("GraphicsShadowsDropdown", (UIDropdown*)nullptr);
+        UIToggle* refl = part("GraphicsReflectionsToggle", (UIToggle*)nullptr);
+        UIToggle* fog = part("GraphicsVolumetricFogToggle", (UIToggle*)nullptr);
+        UIToggle* lights = part("GraphicsManyLightsToggle", (UIToggle*)nullptr);
+        UIDropdown* q = part("QualityDropdown", (UIDropdown*)nullptr);
+        CHECK(aa && shadows && refl && fog && lights && q && s.Find("GraphicsCaption"));
+        if (auto* panel = settings->GetComponent<UIPanel>()) {   // the screen still fits a 720-pixel-high window, Done below the rows
+            GameObject* done = s.Find("BackButton");
+            auto* b = done ? done->GetComponent<UIButton>() : nullptr;
+            if (b && lights) std::printf("  settings panel %.0f high; Done at %.0f, the last row ends at %.0f\n", panel->size.y, b->position.y, lights->position.y + lights->size.y);
+            CHECK(panel->size.y <= 720.0f && b && lights && b->position.y >= lights->position.y + lights->size.y);
+        }
+        if (aa && shadows && refl && fog && lights && q && screen) {
+            // The rows show the values in force (no level chosen: every feature as it ships, ray tracing Full).
+            UIDropdown* rt = part("GraphicsRayTracingDropdown", (UIDropdown*)nullptr);
+            UIToggle* sky = part("GraphicsAtmosphereToggle", (UIToggle*)nullptr);
+            CHECK(rt && sky && rt->options.size() == 3 && rt->options[1] == "Shadows");
+            CHECK(aa->value == 3 && shadows->value == 3 && refl->on && lights->on && rt && rt->value == 2 && sky && sky->on);
+            if (rt) {   // the combined Ray tracing row: Shadows sets the shadow parts, not the reflections or bounced light
+                rt->value = 1;
+                screen->Update(0.016f);
+                CHECK(DisplaySettings::RayTracingLevel() == 1 && DisplaySettings::RendererSwitchValue(RS::RayTracedGi) == 0);
+            }
+            CHECK(aa->options.size() == 4 && aa->options[3] == "Over time" && shadows->options.size() == 5);
+            // A switch the device cannot run is greyed out, its label dimmed.
+            CHECK(!fog->interactable && !fog->on && txt("GraphicsVolumetricFogLabel") &&
+                  txt("GraphicsVolumetricFogLabel")->color.r < 0.5f && txt("GraphicsManyLightsLabel")->color.r > 0.8f);
+            // Changing a row is the player's own choice: saved, and the level shows as custom.
+            refl->on = false;
+            aa->value = 2;
+            screen->Update(0.016f);
+            CHECK(DisplaySettings::RendererSwitchValue(RS::Reflections) == 0 && DisplaySettings::RendererSwitchValue(RS::AntiAliasing) == 2);
+            CHECK(Prefs::GetInt("video.r.reflections", -1) == 0 && Prefs::GetInt("video.r.aa", -1) == 2);
+            CHECK(DisplaySettings::QualityCustom() && q->options[2] == "High (custom)");
+            // Choosing a level sets every row again.
+            q->value = 0;
+            screen->Update(0.016f);
+            screen->Update(0.016f);
+            CHECK(DisplaySettings::Quality() == 0 && !DisplaySettings::QualityCustom());
+            CHECK(aa->value == 1 && shadows->value == 0 && !refl->on && !lights->on && q->options[2] == "High");
+            CHECK(rt && rt->value == 0 && sky && !sky->on);   // Low: no ray tracing, the simple sky
+        }
+        DisplaySettings::SetRendererSupport(RS::VolumetricFog, true);
         DisplaySettings::ResetToDefaults();
         Prefs::Clear();
     }

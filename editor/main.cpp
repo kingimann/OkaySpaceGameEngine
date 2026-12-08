@@ -16,6 +16,7 @@
 #include "okay/Render/TextureCacheFiles.hpp"   // InvalidateTextureCacheForFile: a changed picture is shown changed
 #include "okay/Render/ModelImportProblem.hpp"   // DescribeModelImportProblem: why a model did not import
 #include "OwnSwitches.hpp"   // the table of own replacements that can be switched on (View > Rendering & Performance)
+#include "RendererSettingsPanel.hpp"   // Lighting > Graphics features (OkayRenderer's switches and the quality level)
 #include "OwnStack.hpp"   // OKAY_OWN_STACK=1 dogfood switch + the one-line startup stack report
 #include "CrashHandler.hpp"   // crash handlers + the crash context that fills okay_crash.txt (docs/online/crash_reports.md)
 #include "ActionExport.hpp"
@@ -2672,6 +2673,7 @@ void LoadSettings() {
         else if (k == "vsyncmode") g_vsyncMode = oked::autoperf::ClampMode(v);
         // Old "vsync" / "ssaa" lines were written for everyone (default or not), so they are ignored: everyone starts on Auto.
         else if (k == "smoothframetime") g_smoothFrameTime = (v != 0);
+        else if (oked::ApplyRendererSetting(k, v)) {}   // rquality, r_<switch> (Lighting > Graphics features)
         else if (k == "renderscalepct") g_renderScale = (v < 25 ? 25 : (v > 100 ? 100 : v)) / 100.0f;
         else if (k == "editorfpscap") g_fpsCapEditor = v < 0 ? 0 : (v > 1000 ? 1000 : v);
         else if (k == "idle_throttle") g_idleThrottle = (v != 0);   // (the old "idlethrottle" line was written for everyone, so it is not read: everyone starts on)
@@ -2738,6 +2740,7 @@ void SaveSettings() {
       << "autoperf "   << (g_autoPerf ? 1 : 0) << "\n"
       << "vsyncmode "  << g_vsyncMode << "\n"
       << "smoothframetime " << (g_smoothFrameTime ? 1 : 0) << "\n"
+      << oked::RendererSettingLines()
       << "aamode "     << g_aaMode << "\n"
       << "renderscalepct " << (int)(g_renderScale * 100 + 0.5f) << "\n"
       << "editorfpscap " << g_fpsCapEditor << "\n"
@@ -2960,6 +2963,7 @@ std::string g_newScriptLang = "okayscript";   // "okayscript" (New Script...) or
 
 // Extra panels / tools.
 bool  g_showStats = false;           // closed in the default layout; View menu opens it
+bool  g_showGraphicsFeatures = false;   // View > Rendering & Performance > Graphics features (oked::DrawRendererWindow)
 bool  g_showSceneSettings = false;   // Lighting: sky / lighting / post FX / debug view (split from Stats); View menu
 bool  g_showSaveManager = false;   // browse/edit .okaysave files
 // Open a Project script file in the Script Editor (ScriptEditorAppHost.hpp: the shared app, the same as the Script Editor
@@ -6500,6 +6504,8 @@ static void DrawRenderingMenuItems(EditorState& ed) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically drop anti-aliasing when the scene\nhas many models, to keep the editor smooth.");
     // Editor frame rate: see the numbers, then pick what helps (docs/editor/editor_performance.md; okay::editor::perf).
     ImGui::Separator();
+    if (ImGui::MenuItem("Graphics features...", nullptr, &g_showGraphicsFeatures)) {}
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Quality level and the 3D renderer's features (smooth edges, reflections, shadows, many lights ...),\non and off, live in the Scene and Game views. Also in Lighting > Graphics features.");
     if (ImGui::MenuItem("Frame-time overlay", nullptr, &g_showPerfOverlay)) SaveSettings();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("A small window with FPS, frame time, a graph of the last frames and where the frame goes\n(3D view, panels, ImGui, present). Its Copy report button puts the numbers on the clipboard.");
     if (ImGui::MenuItem("Profiler window", nullptr, &g_showProfiler)) SaveSettings();
@@ -11388,6 +11394,11 @@ void DrawSceneSettings(EditorState& ed) {
         // Debug View: Scene-view overlays and camera knobs to inspect 3D geometry
         // yourself. These are editor-only (Scene view) and never affect the Game
         // view or a build. All persist across sessions.
+    }
+    // OkayRenderer's switches (okay/Core/DisplaySettings.hpp): the Scene and Game views follow on their next frame; a game's
+    // options menu offers the same ones to its players.
+    if (ImGui::CollapsingHeader("Graphics features", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (oked::DrawRendererSwitches()) SaveSettings();
     }
     if (ImGui::CollapsingHeader("Debug View (Scene only)")) {
         if (ImGui::Checkbox("Ground grid", &g_showGrid)) SaveSettings();
@@ -46283,6 +46294,10 @@ int main(int argc, char** argv) {
             }
             // OKAY_UI_LIGHTING=1: the Lighting panel in front; OKAY_UI_PRESET=<look>:
             // apply that look preset once the scene is up (screenshots of the look sections).
+            if (std::getenv("OKAY_UI_GRAPHICS")) {   // dev, screenshots: the Graphics features window open in front
+                g_showGraphicsFeatures = true;
+                if (s_focusFrames > 30 && s_focusFrames < 90) ImGui::SetWindowFocus("Graphics features");
+            }
             if (std::getenv("OKAY_UI_LIGHTING")) {
                 g_showSceneSettings = true;
                 if (s_focusFrames > 30 && s_focusFrames < 90) ImGui::SetWindowFocus("Lighting");
@@ -47001,6 +47016,7 @@ int main(int argc, char** argv) {
         { OKAY_PROFILE("UI.History"); DrawHistory(ed); }
         { OKAY_PROFILE("UI.Stats"); if (g_showStats)     DrawStats(ed); }
         { OKAY_PROFILE("UI.SceneSettings"); if (g_showSceneSettings) DrawSceneSettings(ed); }
+        if (oked::DrawRendererWindow(&g_showGraphicsFeatures)) SaveSettings();
         { OKAY_PROFILE("UI.SaveManager"); if (g_showSaveManager) DrawSaveManager(ed); }
         { OKAY_PROFILE("UI.Scenes"); if (g_showScenes)    DrawSceneManager(ed); }
         { OKAY_PROFILE("UI.Net"); if (g_showNet) DrawNetPanel(&g_showNet); }

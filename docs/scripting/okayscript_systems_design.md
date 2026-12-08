@@ -7426,8 +7426,9 @@ engine. Four modules in `okayscript/engine/physics/`, each with a `*_c.okay` C i
 - **`shape.okay`**: all of `Shape.cpp` and `Horizon.hpp`. `TriangleSource` is a C++ interface with three kinds; here
   one `MeshSource` struct carries a kind (a triangle list with its own `dynamic_tree`, or a height grid) and an
   optional scale. One layer of scale only: the C++ allows a scaled source over a scaled source, which nothing in the
-  engine makes. `(int)std::floor(x)` in the height grid is written as x86-64 converts it (out of range gives
-  `INT_MIN`), which the C++ leaves to the CPU.
+  engine makes. `floor(x)` as an int in the height grid gives `INT_MIN` for a NaN or a value out of range, as x86-64
+  converts it. The C++ left that to the CPU (a plain `(int)` cast, undefined there; AArch64 saturates, so a grid seen
+  through a zero scale found triangles on arm64 and none on x86-64); it now says it too (`FloorToInt` in `Shape.cpp`).
 - **`collide.okay`**: all of `Collide.cpp`. The C++'s lambdas became small structs (`Sat` for the box-box axes) and
   fixed arrays became struct fields (`Points`: 40 vectors; `Contacts`: 64 points), passed by `ref`. `Collide` takes its
   shapes by `ref` because a mesh source's tree keeps its search lists between calls.
@@ -7749,7 +7750,9 @@ response curve). okay.math's float versions are correctly rounded; glibc's are s
 recogniser calls). The tests therefore compute those three on the C++ side in double and round once, on every platform
 (what physics_collide_compare does on Windows); the engine's C++ with the C library's float functions can differ from
 the port in that last bit. A NaN made from two infinities in `FlingTrack` comes out with the other sign bit (the C++
-`ffc00000`, the port `7fc00000`); the fling check takes any NaN as equal to any NaN there.
+`ffc00000`, the port `7fc00000`); the fling check takes any NaN as equal to any NaN there. So does the pad remap
+check for mouse movement: on AArch64, g++ writes `y -= v * step` as `y + (-(v * step))`, which flips the sign of a
+NaN made by the multiply (the C++ `ffc00000`, the port `7fc00000`, which subtracts); IEEE 754 leaves a NaN's sign open.
 
 **Results** (`tests/okayscript_compare/interop/okayinput_gestures_compare.cpp`, `okayinput_pad_remap_compare.cpp`,
 `okayinput_timing_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`): 119,943 recogniser calls over 3,000

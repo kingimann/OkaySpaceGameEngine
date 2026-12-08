@@ -1,0 +1,26 @@
+# Move 7 of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): section 24 without its last part,
+# the Services window (Steam, Multiplayer), the data asset editor, the Save Manager, the Material editor and Stats
+# -> editor/ProjectWindows.hpp/.cpp. The Look and Scene settings windows (ApplyLookPresetToScene, DrawRendererNote,
+# DrawLookSections, DrawSceneSettings) stay in main.cpp: open pull requests (#1636, #1659) edit DrawLookSections and
+# DrawSceneSettings, and the two helpers are theirs.
+# Check it with (the parent of the move 7 commit):
+#   python3 scripts/check_pure_move.py --base <move 7 commit>~1 --head <move 7 commit> --source editor/main.cpp \
+#       --dest editor/ProjectWindows.hpp --dest editor/ProjectWindows.cpp --dest editor/MainShared.hpp \
+#       --rules docs/editor/main_split/07_project_windows.rules
+# The five functions already had external linkage; nothing in the moved code changed.
+
+# ProjectWindows.hpp: the declarations main calls.
+add: ^void DrawServices\(okay::editor::EditorState& ed\);$
+add: ^void DrawDataAssetEditor\(\);$
+add: ^void DrawSaveManager\(okay::editor::EditorState& ed\);$
+add: ^void DrawMaterialEditor\(okay::editor::EditorState& ed\);$
+add: ^void DrawStats\(okay::editor::EditorState& ed\);$
+
+# MainShared.hpp: the window state the moved code reads (already external in main.cpp).
+add: ^extern bool g_dataAssetOpen;$
+add: ^extern std::string g_dataAssetPath;$
+add: ^extern bool g_matAssetOpen;$
+add: ^extern std::string g_matAssetPath;$
+add: ^extern bool g_showServices;$
+add: ^extern bool g_showStats;$
+add: ^extern bool g_showSaveManager;$

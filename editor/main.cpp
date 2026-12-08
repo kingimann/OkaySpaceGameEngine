@@ -7020,7 +7020,9 @@ static void RunMenuAction(EditorState& ed, const std::string& id) {
     else if (id == "help.sysinfo") g_showSysInfo = true;
 }
 
-static void DrawMainMenus(EditorState& ed) {
+// Returns the right edge (screen x) of the last menu name drawn on the bar (UI round 20: the top bar's plan starts after it).
+static float DrawMainMenus(EditorState& ed) {
+    float right = ImGui::GetCursorScreenPos().x;
     namespace mb = oked::menubar;
     mb::Host host;
     host.flag = [](const mb::Entry& e) { return MenuFlag(e.id); };
@@ -7028,7 +7030,9 @@ static void DrawMainMenus(EditorState& ed) {
     host.slot = [&ed](const mb::Entry& e) { DrawMenuSlot(ed, e.id); };
     for (const mb::Top& t : mb::TopMenus()) {
         if (t.hostDrawn) { DrawPluginsMenu(ed); continue; }   // Plugins lists what is on disk
-        if (!ImGui::BeginMenu(t.label.c_str())) continue;
+        const bool open = ImGui::BeginMenu(t.label.c_str());
+        right = std::max(right, ImGui::GetItemRectMax().x);   // the menu's name on the bar (read before its list adds items)
+        if (!open) continue;
         if (t.id == "edit") {   // First frame the menu is open: also pick up edits no window announced, so the names and the greying are true.
             static int s_lastFrame = -10;
             if (ImGui::GetFrameCount() != s_lastFrame + 1) ed.CaptureUnannouncedEdits();
@@ -7037,6 +7041,7 @@ static void DrawMainMenus(EditorState& ed) {
         mb::DrawEntries(mb::BuildMenu(t.id, MenuBarState(ed)), host);
         ImGui::EndMenu();
     }
+    return right;
 }
 
 void DrawMenuAndToolbar(EditorState& ed) {
@@ -7055,19 +7060,43 @@ void DrawMenuAndToolbar(EditorState& ed) {
         }
     }
     if (!ImGui::BeginMenuBar()) return;
-    DrawMainMenus(ed);
+    const float menusRight = DrawMainMenus(ed) - ImGui::GetWindowPos().x;   // the last menu's right edge, from the bar's left
 
     // Transport: one compact segmented pill of icon buttons, centered —
     // [play/stop][pause][step] — then a quiet Build button. Colour only marks
     // state (green while playing, amber while paused), like toolbar.
     const ImU32 kIconWhite = IM_COL32(255, 255, 255, 235);
     const float tb = ImGui::GetFrameHeight();
-    const float bw = tb * 1.7f;                  // transport button width (a real hit target)
     // The Build button: its box glyph, a gap and the word, laid out by width (UI round 9: the glyph was placed by the button's height and
     // the word centred with two spaces before it, so at 150% the glyph touched the "B"). EditorLayoutMath.hpp IconLabelRow.
     const okay::edlayout::IconLabelRow buildRow = okay::edlayout::LayIconLabel(tb * 0.34f, ImGui::CalcTextSize("Build").x, UiPx(10), UiPx(8), UiPx(12));
-    const float buildW = buildRow.width;
-    ImGui::SameLine(ImGui::GetWindowWidth() * 0.5f - (bw * 3.0f) * 0.5f);
+    // UI round 20: where the parts of the bar go so none is drawn over another (EditorLayoutMath.hpp PlanTopBar). A wide bar is as
+    // before; at 150% in a small window the readout keeps only the mode, the buttons get narrower and Build shows only its icon.
+    const char* barMode = !ed.isPlaying() ? "EDIT" : (g_paused ? "PAUSED" : "PLAYING");
+    char status[96];
+    std::snprintf(status, sizeof(status), "%s   %s   %.0f FPS", EditorVersionLabel(ed.projectDir()).c_str(),   // "v2.850.0 (kept)" for a project kept at its version
+                  barMode, ImGui::GetIO().Framerate);
+    const float dotR = ImGui::GetFontSize() * 0.28f;   // the state dot before the readout
+    const float dotW = dotR * 2.0f + 8.0f;
+    const std::string layoutLbl = g_layoutName.empty() ? std::string("Layout") : g_layoutName;
+    const float layoutChev = ImGui::GetFontSize() * 0.9f;
+    const float layoutW = ImGui::CalcTextSize(layoutLbl.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + layoutChev;
+    okay::edlayout::TopBarIn barIn;
+    barIn.barW = ImGui::GetWindowWidth(); barIn.menusRight = menusRight; barIn.gap = 8.0f;
+    barIn.transportW = tb * 1.7f * 3.0f; barIn.transportNarrowW = tb * 1.2f * 3.0f;
+    barIn.buildW = buildRow.width; barIn.buildIconW = tb;
+    barIn.rightFixed = dotW + 16.0f + layoutW + 18.0f;
+    // planned with the widest readout ("PLAYING", three-digit frame rate) so the group does not move as the frame rate changes, and
+    // Build stays clear of the Layout dropdown when Play makes the readout longer
+    char widestStatus[96];
+    std::snprintf(widestStatus, sizeof(widestStatus), "%s   PLAYING   000 FPS", EditorVersionLabel(ed.projectDir()).c_str());
+    barIn.statusFullW = std::max(ImGui::CalcTextSize(status).x, ImGui::CalcTextSize(widestStatus).x);
+    barIn.statusModeW = ImGui::CalcTextSize("PLAYING").x;
+    const okay::edlayout::TopBarPlan barPlan = okay::edlayout::PlanTopBar(barIn);
+    if (barPlan.statusModeOnly) std::snprintf(status, sizeof(status), "%s", barMode);
+    const float bw = tb * (barPlan.narrowTransport ? 1.2f : 1.7f);   // transport button width (a real hit target)
+    const float buildW = barPlan.buildIconOnly ? barIn.buildIconW : buildRow.width;
+    ImGui::SameLine(barPlan.transportX);
     {
         ImVec2 gp = ImGui::GetCursorScreenPos();
         ImGui::GetWindowDrawList()->AddRectFilled(gp, ImVec2(gp.x + bw * 3.0f, gp.y + tb),
@@ -7151,10 +7180,8 @@ void DrawMenuAndToolbar(EditorState& ed) {
         // What sits at the right of the bar (the Layout dropdown, the state dot and "v2.854.0  PLAYING  100 FPS") and the
         // Build button that follows: the group must end, with Build after it, before them.
         const float groupW = 8.0f + tb * 2.0f + std::max(tb * 1.35f, ImGui::CalcTextSize("0.25x").x + 16.0f);
-        const float rightEdge = ImGui::GetWindowPos().x + ImGui::GetWindowWidth()
-            - ImGui::CalcTextSize((std::string("v") + OKAY_ENGINE_VERSION + "   PAUSED   000 FPS").c_str()).x
-            - ImGui::GetFontSize() * 0.56f - 8.0f
-            - (ImGui::CalcTextSize(g_layoutName.empty() ? "Layout" : g_layoutName.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFontSize() * 0.9f) - 18.0f;
+        // the right side as planned above (PlanTopBar, with the widest readout: "PLAYING   000 FPS")
+        const float rightEdge = ImGui::GetWindowPos().x + barPlan.rightStart;
         if (ImGui::GetItemRectMax().x + groupW + 8.0f + buildW <= rightEdge) DrawPlaybackSpeedControls(ed, tb);
     }
     // Build: a quiet outlined button beside the transport.
@@ -7163,13 +7190,14 @@ void DrawMenuAndToolbar(EditorState& ed) {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetStyleColorVec4(ImGuiCol_Separator));
     if (ImGui::Button("##tbbuild", ImVec2(buildW, tb))) g_showBuildGame = true;
-    {   // little hammer-ish box glyph: a package outline, then the word
+    {   // little hammer-ish box glyph: a package outline, then the word (only the glyph, centred, when the bar is short of room)
         ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
         float s = tb * 0.17f;
-        ImVec2 c(mn.x + buildRow.iconX + s, (mn.y + mx.y) * 0.5f);
+        ImVec2 c(barPlan.buildIconOnly ? (mn.x + mx.x) * 0.5f : mn.x + buildRow.iconX + s, (mn.y + mx.y) * 0.5f);
         ImU32 col = ImGui::GetColorU32(ImGuiCol_Text, 0.85f);
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddText(ImVec2(mn.x + buildRow.labelX, std::floor((mn.y + mx.y - ImGui::GetTextLineHeight()) * 0.5f)), ImGui::GetColorU32(ImGuiCol_Text), "Build");
+        if (!barPlan.buildIconOnly)
+            dl->AddText(ImVec2(mn.x + buildRow.labelX, std::floor((mn.y + mx.y - ImGui::GetTextLineHeight()) * 0.5f)), ImGui::GetColorU32(ImGuiCol_Text), "Build");
         dl->AddRect(ImVec2(c.x - s, c.y - s * 0.7f), ImVec2(c.x + s, c.y + s), col, 1.0f, 0, 1.4f);
         dl->AddLine(ImVec2(c.x - s, c.y - s * 0.7f), ImVec2(c.x - s * 0.6f, c.y - s * 1.3f), col, 1.4f);
         dl->AddLine(ImVec2(c.x + s, c.y - s * 0.7f), ImVec2(c.x + s * 0.6f, c.y - s * 1.3f), col, 1.4f);
@@ -7180,22 +7208,17 @@ void DrawMenuAndToolbar(EditorState& ed) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Build Game (Ctrl+B) — export a standalone exe");
     DrawLanguageToolbar(ed);   // the preview language (once the project has languages)
 
-    // Right-aligned status: a coloured state dot + a v<version> · MODE · FPS readout.
-    char status[96];
-    const char* mode = !ed.isPlaying() ? "EDIT" : (g_paused ? "PAUSED" : "PLAYING");
-    std::snprintf(status, sizeof(status), "%s   %s   %.0f FPS", EditorVersionLabel(ed.projectDir()).c_str(),   // "v2.850.0 (kept)" for a project kept at its version
-                  mode, ImGui::GetIO().Framerate);
+    // Right-aligned status: a coloured state dot + a v<version> · MODE · FPS readout (`status`, made above; the mode alone when the bar
+    // is short of room).
     ImVec4 dotCol = !ed.isPlaying() ? ImVec4(0.55f, 0.57f, 0.60f, 1.0f)
                   : (g_paused ? ImVec4(0.95f, 0.70f, 0.20f, 1.0f) : ImVec4(0.35f, 0.85f, 0.42f, 1.0f));
     // Draw the state dot as a real filled circle (the UI font has no ● glyph, which
     // would otherwise render as tofu).
-    float dotR = ImGui::GetFontSize() * 0.28f;
-    float dotW = dotR * 2.0f + 8.0f;
     const float statusX = ImGui::GetWindowWidth() - ImGui::CalcTextSize(status).x - dotW - 16;
     {   // Layout dropdown (top-right): presets + saved layouts.
-        const std::string lbl = (g_layoutName.empty() ? std::string("Layout") : g_layoutName);
-        const float chev = ImGui::GetFontSize() * 0.9f;
-        const float lw = ImGui::CalcTextSize(lbl.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + chev;
+        const std::string& lbl = layoutLbl;
+        const float chev = layoutChev;
+        const float lw = layoutW;
         ImGui::SameLine(statusX - lw - 18.0f);
         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
         ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));

@@ -4,6 +4,7 @@
 #include "EditorWidgets.hpp"
 #include "EditorPanelModels.hpp"   // okaypanels::ComboFieldWidth, FitsOnLine (the editor's sizing rules)
 #include "EditorLayoutMath.hpp"    // WrapWords, EmptyStateTop, CentredX: where an empty state's lines go
+#include "ScriptingDensity.hpp"    // ElideToWidth: a form label cut to its column (FormLabel)
 #include <vector>
 #include <algorithm>
 #include <cstring>
@@ -497,7 +498,10 @@ float UiDialogWidth(float w100) {
 float UiEdgeLess(float roomPx) { return okay::edlayout::EdgeLessPx(roomPx, g_uiScaleAll); }
 float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics) {
     // The Inspector (main.cpp DrawInspector) calls this too: one function, so the forms and the Inspector cannot drift apart.
-    const auto im = okay::edlayout::ComputeInspectorMetrics(g_uiScaleAll, ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().x);
+    const float avail = ImGui::GetContentRegionAvail().x;
+    // UI round 20 (audit item 75): the column grows (capped) for a window whose labels are long, so they show whole; see GrowLabelColumn
+    const auto im = okay::edlayout::GrowLabelColumn(okay::edlayout::ComputeInspectorMetrics(g_uiScaleAll, ImGui::GetTextLineHeight(), avail),
+                                                    g_uiScaleAll, avail, OkayUI::LabelColumnWidestLabel());
     if (metrics) *metrics = im;   // dup-allow: moved here from main.cpp DrawInspector (round 17), which now calls this; the base still has it there
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(im.itemSpacing.x, im.itemSpacing.y));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,     ImVec2(im.framePadding.x, im.framePadding.y));
@@ -509,9 +513,28 @@ float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics) {
 void PopInspectorForm() { ImGui::PopStyleVar(4); }
 void FormLabel(const char* text) {
     const float col = OkayUI::LabelColumnWidth();   // read before the text: the column of a row that starts here
+    if (!text) text = "";
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(text ? text : "");
-    if (col > 0.0f) ImGui::SameLine(col); else ImGui::SameLine();
+    if (col > 0.0f) {
+        // UI round 20 (audit item 75): as a field's own label in the column: cut 8 px before the column's edge with "...", the whole text
+        // on hover, and counted for the column's width (GrowLabelColumn)
+        OkayUI::LabelColumnNoteLabel(text);
+        const std::string shown = oked::scriptui::ElideToWidth(text, col - 8.0f, [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; });
+        ImGui::TextUnformatted(shown.c_str());
+        if (shown != text && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
+        ImGui::SameLine(col);
+    } else {
+        ImGui::TextUnformatted(text);
+        ImGui::SameLine();
+    }
+}
+
+void PathTextDisabled(const std::string& path, const char* suffix) {
+    if (!suffix) suffix = "";
+    const float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(suffix).x;
+    const std::string shown = okay::edlayout::ShortenMiddle(path, room, [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; });
+    ImGui::TextDisabled("%s%s", shown.c_str(), suffix);
+    if (shown != path && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
 }
 
 bool FormCheckbox(const char* label, bool* value) {

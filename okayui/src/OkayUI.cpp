@@ -2888,6 +2888,50 @@ void ui_core::fitWithDots(const char* text, float room, char* out, std::size_t c
     }
     std::memcpy(out, "...", 4);
 }
+// Round 20 (editor UI audit item 75): what each window's column labels asked for. `cur` is the widest column label drawn in the window
+// this frame, `last` the widest of the frame before, so a host can widen its column for a form whose labels are long
+// (LabelColumnWidestLabel) without waiting for a whole frame of its own. A small table, the oldest entry reused.
+namespace {
+struct ColumnWant { int seed = 0; unsigned long long frame = 0; float cur = 0.0f, last = 0.0f; bool used = false; };
+ColumnWant g_colWant[32];
+ColumnWant* colWantFor(int seed, bool make) {
+    ColumnWant* oldest = &g_colWant[0];
+    for (ColumnWant& c : g_colWant) {
+        if (c.used && c.seed == seed) return &c;
+        if (!c.used || (oldest->used && c.frame < oldest->frame)) oldest = &c;
+    }
+    if (!make) return nullptr;
+    *oldest = ColumnWant(); oldest->used = true; oldest->seed = seed; oldest->frame = g_frameCount;
+    return oldest;
+}
+} // namespace
+void ui_core::noteColumnLabel(float w) {
+    if (!g_lay.active || !(w > 0.0f) || !std::isfinite(w)) return;
+    ColumnWant* c = colWantFor(g_lay.seed, true);
+    if (c->frame != g_frameCount) { c->last = c->frame + 1 == g_frameCount ? c->cur : 0.0f; c->cur = 0.0f; c->frame = g_frameCount; }
+    c->cur = std::max(c->cur, w);
+}
+float LabelColumnWidestLabel() {
+    if (!g_lay.active) return 0.0f;
+    const ColumnWant* c = colWantFor(g_lay.seed, false);
+    if (!c) return 0.0f;
+    if (c->frame == g_frameCount) return std::max(c->last, c->cur);   // some of this frame's labels are drawn already
+    return c->frame + 1 == g_frameCount ? c->cur : 0.0f;             // the frame before (a window not drawn since: nothing)
+}
+void LabelColumnNoteLabel(const char* label) {
+    if (!label) return;
+    const VisLabel vis(label);
+    if (vis.b[0]) noteColumnLabel(labelW(vis.b) + 8.0f);
+}
+void ui_core::columnLabelTip(const char* whole, float x, float y, float w, float h) {
+    // A cut label's whole text when the pointer is on it. Not while a widget is held (a drag that passes over the column) and not when
+    // another window covers the pointer (hit); a label of a disabled field shows it too (only its press is switched off).
+    if (!whole || !*whole || g_active != 0 || g_in.blocked || g_in.mouseDown) return;
+    const int dis = g_disCount; g_disCount = 0;
+    const bool over = hit(x, y, w, h);
+    g_disCount = dis;
+    if (over) labelTipAsked(whole);
+}
 LabelColumn::LabelColumn(const char* label) {
     if (!label) return;
     const VisLabel vis(label);
@@ -2913,6 +2957,8 @@ void LabelColumn::placed(float y, float h) {
     char shown[sizeof text + 4];
     fitWithDots(text, col - 8.0f, shown, sizeof shown);
     drawText(left, y + (h - textH()) * 0.5f, shown, g_theme.textScale, g_theme.text);
+    noteColumnLabel(labelW(text) + 8.0f);   // what the column needs to show it whole (round 20)
+    if (std::strcmp(shown, text) != 0) columnLabelTip(text, left, y, col - 8.0f, h);   // cut: the whole label on hover
 }
 void LabelColumn::finish() {
     if (!on) return;
@@ -4461,7 +4507,7 @@ void ResetState() {
     g_popupPadX = g_popupPadY = g_popupW = g_innerX = g_childPadY = -1.0f;
     g_wrapPos = -1.0f; g_hintText = nullptr; g_focusNextField = false; g_focusSelectAll = false; g_editId = 0; g_grpTop = 0; g_nextOpen = -1; g_toggledId = 0;
     g_openPopupThisFrame = 0;
-    g_nav = NavState(); g_labelCol = 0.0f; g_alignFrameNext = false;   // no keyboard focus carried over (round 6: a test's focus leaked into the next)
+    g_nav = NavState(); g_labelCol = 0.0f; for (ColumnWant& c : g_colWant) c = ColumnWant(); g_alignFrameNext = false;   // no keyboard focus carried over (round 6: a test's focus leaked into the next)
     for (PopupSlot& p : g_popups) p = PopupSlot();
     for (WinSlot& w : g_wins) w = WinSlot();
     for (OpenSlot& o : g_opens) o = OpenSlot();
@@ -4935,6 +4981,7 @@ OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(ui_core::g_childRounding),
     OKAYUI_CTX_VAR(ui_core::g_framedWidgets),
     OKAYUI_CTX_VAR(ui_core::g_labelCol),
+    OKAYUI_CTX_VAR(g_colWant),
     OKAYUI_CTX_VAR(ui_core::g_frameBorder),
     OKAYUI_CTX_VAR(ui_core::g_alignFrameNext),
     OKAYUI_CTX_VAR(ui_core::g_framePadX),

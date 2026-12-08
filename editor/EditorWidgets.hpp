@@ -78,7 +78,8 @@ float UiDialogWidth(float w100);
 // column on the left (cut with "..." when longer, the whole label in its tooltip) and its box after it, so the boxes line up; a form
 // too narrow for both side by side keeps the plain layout, as a narrow Inspector does. Pushes four style values: always pair it with
 // PopInspectorForm(). Returns the label column's width (0 when the form is too narrow for one); `metrics`, when given, gets the
-// numbers it used (the Inspector itself calls this and reads its value width and section gap from them).
+// numbers it used (the Inspector itself calls this and reads its value width and section gap from them). UI round 20: a window whose
+// labels are long gets a wider column (okay::edlayout::GrowLabelColumn: at most half the width), so they show whole where they can.
 float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics = nullptr);
 void PopInspectorForm();
 // A hand-made row's label (a field drawn by a helper that takes no label, such as an asset slot): in a form's label column it is
@@ -91,6 +92,11 @@ void FormLabel(const char* text);
 // puts its box where the other boxes start and its words after it, whole, instead of cutting them with "...". Outside a form, after
 // SameLine or with no column: a plain check box.
 bool FormCheckbox(const char* label, bool* value);
+
+// A file or folder path in the dim text colour on one line, then `suffix` (UI round 20, audit item 74): a path too long for the
+// room left on the line is shortened in the middle ("C:/Users/.../Content/items.okayitems", okay::edlayout::ShortenMiddle) and shows
+// whole in a tooltip on hover. `suffix` (such as "    unsaved") is never cut.
+void PathTextDisabled(const std::string& path, const char* suffix = "");
 
 // ---- Empty panels and lists ------------------------------------------------------------------------------------
 // One look for a panel or a list with nothing in it (editor UI audit item 10; before, three looks were mixed: this centred one,

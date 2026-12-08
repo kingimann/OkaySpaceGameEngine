@@ -1277,6 +1277,82 @@ int main() {
         CHECK(SideListWidth(345.0f, 1500.0f, 240.0f, 0.22f) == 330.0f);  // the Recipes tab's two lists: 22% each
         CHECK(SideListWidth(260.0f, std::nanf(""), 160.0f, 0.3f) == 260.0f && std::isnan(SideListWidth(std::nanf(""), 900.0f, 160.0f, 0.3f)));
     }
+    {   // UI round 20, audit item 75: a form whose labels are long gets a wider label column, capped (GrowLabelColumn)
+        using namespace okay::edlayout;
+        const InspectorMetrics a = ComputeInspectorMetrics(1.0f, 16.0f, 600.0f);
+        const float in1 = a.innerSpacing.x;
+        CHECK(a.labelWidth == 170.0f);
+        const InspectorMetrics a0 = GrowLabelColumn(a, 1.0f, 600.0f, 170.0f + in1);   // the widest label fits: as before
+        CHECK(a0.labelWidth == a.labelWidth && a0.valueWidth == a.valueWidth);
+        const InspectorMetrics a1 = GrowLabelColumn(a, 1.0f, 600.0f, 190.0f + in1);   // 20 px more: exactly that much more
+        CHECK(a1.labelWidth == 190.0f && a1.valueWidth == 600.0f - 190.0f - in1);
+        CHECK(GrowLabelColumn(a, 1.0f, 600.0f, 400.0f).labelWidth == 240.0f);        // never past 240 px at 100%
+        // the Simulator's side panel at 100% (about 320 px): never past half the width
+        const InspectorMetrics b = ComputeInspectorMetrics(1.0f, 16.0f, 320.0f);
+        const InspectorMetrics b1 = GrowLabelColumn(b, 1.0f, 320.0f, 170.0f);
+        CHECK(b.labelWidth == 115.0f && b1.labelWidth == 160.0f && b1.valueWidth == 320.0f - 160.0f - b.innerSpacing.x);
+        // 150% in a 480 px panel: "Bottom inset (portrait)" (about 225 px) shows whole
+        const InspectorMetrics c = ComputeInspectorMetrics(1.5f, 24.0f, 480.0f);
+        const InspectorMetrics c1 = GrowLabelColumn(c, 1.5f, 480.0f, 233.0f);
+        CHECK(c.labelWidth == 172.0f && c1.labelWidth == std::ceil(233.0f - c.innerSpacing.x));
+        CHECK(GrowLabelColumn(c, 1.5f, 480.0f, 900.0f).labelWidth == 240.0f);       // half of 480
+        // the box column never drops under 120 px times the scale
+        const InspectorMetrics d = ComputeInspectorMetrics(1.5f, 24.0f, 360.0f);
+        const InspectorMetrics d1 = GrowLabelColumn(d, 1.5f, 360.0f, 900.0f);
+        CHECK(!d.stacked && d1.valueWidth >= 180.0f && d1.labelWidth >= d.labelWidth);
+        // never narrower than before; a stacked form and bad numbers keep the metrics
+        CHECK(GrowLabelColumn(a, 1.0f, 600.0f, 50.0f).labelWidth == a.labelWidth);
+        const InspectorMetrics st = ComputeInspectorMetrics(1.0f, 16.0f, 150.0f);
+        CHECK(st.stacked && GrowLabelColumn(st, 1.0f, 150.0f, 400.0f).labelWidth == st.labelWidth);
+        CHECK(GrowLabelColumn(a, 1.0f, 600.0f, std::nanf("")).labelWidth == a.labelWidth);
+        CHECK(GrowLabelColumn(a, 1.0f, std::nanf(""), 300.0f).labelWidth == a.labelWidth);
+    }
+    {   // UI round 20: the editor's top bar keeps its parts apart (PlanTopBar)
+        using namespace okay::edlayout;
+        TopBarIn in;
+        in.barW = 1280.0f; in.menusRight = 425.0f; in.gap = 8.0f; in.transportW = 230.0f; in.transportNarrowW = 162.0f;
+        in.buildW = 107.0f; in.buildIconW = 45.0f; in.rightFixed = 184.0f; in.statusFullW = 210.0f; in.statusModeW = 45.0f;
+        const TopBarPlan a = PlanTopBar(in);   // 1280 px at 150%: as before (centred, everything shown)
+        CHECK(a.fits && a.transportX == 640.0f - 115.0f && !a.statusModeOnly && !a.narrowTransport && !a.buildIconOnly);
+        CHECK(a.rightStart == 1280.0f - 184.0f - 210.0f);
+        in.barW = 960.0f;                       // 960 px at 150%: the readout keeps the mode, the buttons get narrower
+        const TopBarPlan b = PlanTopBar(in);
+        CHECK(b.fits && b.statusModeOnly && b.narrowTransport && !b.buildIconOnly && b.transportX == 433.0f);
+        CHECK(b.transportX >= in.menusRight + in.gap && b.transportX + 162.0f + 8.0f + 107.0f <= b.rightStart - 8.0f);
+        in.barW = 900.0f;                       // narrower still: Build shows only its icon
+        const TopBarPlan c = PlanTopBar(in);
+        CHECK(c.fits && c.buildIconOnly && c.transportX + 162.0f + 8.0f + 45.0f <= c.rightStart - 8.0f);
+        in.barW = 600.0f;                       // no plan fits: the group starts right after the menus
+        const TopBarPlan d = PlanTopBar(in);
+        CHECK(!d.fits && d.transportX == 433.0f && d.buildIconOnly);
+        in.barW = 1400.0f; in.menusRight = 600.0f;   // long menus: the group moves right just enough to clear them
+        const TopBarPlan e = PlanTopBar(in);
+        CHECK(e.fits && !e.statusModeOnly && e.transportX == 608.0f);
+        in.barW = std::nanf("");
+        CHECK(!PlanTopBar(in).fits);
+    }
+    {   // UI round 20, audit item 74: a path shortened in the middle to fit (ShortenMiddle)
+        using namespace okay::edlayout;
+        auto m = [](const std::string& t) { return 7.0f * (float)t.size(); };   // 7 px a byte
+        const std::string p = "C:/Users/someone/Documents/MyGame/Content/items.okayitems";
+        CHECK(ShortenMiddle(p, 1000.0f, m) == p);                                  // fits: unchanged
+        const std::string s = ShortenMiddle(p, 140.0f, m);
+        CHECK(m(s) <= 140.0f && s.find("...") != std::string::npos && s.size() >= 15);   // as much as fits
+        CHECK(s.rfind("C:/", 0) == 0 && s.size() > 9 && s.compare(s.size() - 9, 9, "okayitems") == 0);   // the start and the file name
+        CHECK(ShortenMiddle("abcdefg", 7.0f, m) == "abcdefg");                     // under 8 bytes: unchanged
+        CHECK(ShortenMiddle(p, 1.0f, m) == "...ems");                              // no room: "..." and the last three
+        // never through a UTF-8 character ("ü" is two bytes)
+        const std::string u = "C:/Benutzer/\xc3\xbc\xc3\xbc\xc3\xbc\xc3\xbc/\xc3\xbc\xc3\xbc\xc3\xbc/datei.okayitems";
+        bool whole = true;
+        for (float room = 30.0f; room < 300.0f; room += 7.0f) {
+            const std::string t = ShortenMiddle(u, room, m);
+            const std::size_t d = t.find("...");
+            if (d == std::string::npos) continue;
+            if (d > 0 && ((unsigned char)t[d - 1] & 0xC0) == 0xC0) whole = false;            // a lead byte left without its second
+            if (d + 3 < t.size() && ((unsigned char)t[d + 3] & 0xC0) == 0x80) whole = false;   // a second byte without its lead
+        }
+        CHECK(whole);
+    }
     {   // UI round 19, audit item 71: a form's check box whose words would be cut by the label column puts them after its box
         using namespace okay::edlayout;
         CHECK(!CheckWordsAfterBox(120.0f, 200.0f));     // fits the column (8 px short of its edge): words in the column

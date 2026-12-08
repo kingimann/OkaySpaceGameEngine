@@ -362,6 +362,11 @@ extern bool g_alignFrameNext;   // AlignTextToFramePadding: the next text line i
 // StyleVar_LabelColumn (see OkayUI.hpp): made at the start of a labelled field, before its place(). When the column applies (`on`) the
 // field is placed after the column and draws no label of its own; placed(y, h), called right after place(), draws the label in the
 // column; at the end of the field the item's rectangle is widened over the label.
+// Round 20: the widest column label of the current window (LabelColumnWidestLabel), and a cut label's whole text on hover. The label's
+// tooltip is joined with a tooltip the field asks for in the same frame (the label first, then the field's own text).
+void noteColumnLabel(float w);
+void columnLabelTip(const char* whole, float x, float y, float w, float h);
+void labelTipAsked(const char* whole);   // OkayUI_Tooltips.cpp
 struct LabelColumn {
     bool on = false;
     explicit LabelColumn(const char* label);

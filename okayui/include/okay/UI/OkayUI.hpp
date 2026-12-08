@@ -1516,7 +1516,7 @@ bool IsKeyReleased(KeyId key);
 /// LabelColumn is OkayUI's own too (0 off, the default): a labelled field that starts a line (a drag, slider, check box, combo, text
 /// or colour field) shows its label in a column at the left, `value` pixels wide (below 1: that share of the row), and the field in
 /// the rest of the row, so every field of a panel starts at the same x (an Inspector's label column). A label longer than the column
-/// is cut with "..."; the item's rectangle covers the label too (a tooltip on the label shows). A field after SameLine, one placed
+/// is cut with "..." and shows whole in a tooltip on hover (round 20); the item's rectangle covers the label too (a tooltip on the label shows). A field after SameLine, one placed
 /// with SetCursorScreenPos and one with no visible label keep the plain layout. The column is at least 40 pixels and at most 60% of
 /// the row, and is left out when the row is too narrow for it. A labelled field put with SameLine on a row a column field started gets a
 /// row of its own with its label in the column too (round 7: Cast Shadows / Receive Shadows).
@@ -1536,6 +1536,13 @@ void PushStyleVar(StyleVar var, Vec2 value);
 /// SameLine, or a row too narrow). A composite row the host builds itself (three drag cells and a label) puts its label in it with
 /// AlignTextToFramePadding, Text, SameLine(LabelColumnWidth()) and its fields after.
 float LabelColumnWidth();
+/// Round 20: the widest label (in pixels, with the 8-pixel gap the column keeps before its field) that a field of the current window
+/// put in the label column on the frame before (or this frame so far, if wider); 0 when there was none. A host widens its column with
+/// it for a form whose labels are long. A label cut to the column shows its whole text in a tooltip on hover (joined with the field's
+/// own tooltip when it asks for one in the same frame).
+float LabelColumnWidestLabel();
+/// Round 20: count a label the host draws in the column itself (a composite row, see LabelColumnWidth) for LabelColumnWidestLabel.
+void LabelColumnNoteLabel(const char* label);
 void PopStyleVar(int count = 1);
 bool IsMouseHoveringRect(Vec2 min, Vec2 max);
 /// About the window between Begin and End (zeros / false outside one). IsWindowHovered: the pointer is over it and no window above it

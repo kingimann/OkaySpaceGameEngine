@@ -437,7 +437,8 @@ bool Match(const char* filter, const std::string& hay) {
 void DrawItemTab(EditorState& ed) {
     ItemDatabase& db = ItemDatabase::Get();
     const std::string path = ItemsPath(ed);
-    ImGui::TextDisabled("%s%s", path.empty() ? "No project open." : path.c_str(), s_dirty && s_tab == 0 ? "    unsaved" : "");
+    // UI round 20 (audit item 74): an absolute path is shortened in the middle to fit a narrow window, whole in its tooltip
+    oked::PathTextDisabled(path.empty() ? "No project open." : path, s_dirty && s_tab == 0 ? "    unsaved" : "");
     if (ImGui::Button("+ New Item")) ContentAddItem(ed);
     ImGui::SameLine();
     ImGui::BeginDisabled(s_itemSel.empty() || !db.Find(s_itemSel));
@@ -719,7 +720,7 @@ void DrawLootTab(EditorState& ed) {
     ImGui::BeginChild("##lootedit", ImVec2(0, 0), true);
     if (!have) ImGui::TextDisabled("Select a loot table, or add one.");
     else {
-        ImGui::TextDisabled("%s%s", ShortPath(ed, s_lootPath).c_str(), s_dirty && s_tab == 1 ? "    unsaved" : "");
+        oked::PathTextDisabled(ShortPath(ed, s_lootPath), s_dirty && s_tab == 1 ? "    unsaved" : "");
         if (!s_lootErr.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", s_lootErr.c_str());
         DrawIssues(s_loot.Issues(ItemDatabase::Get()));
         ImGui::AlignTextToFramePadding();
@@ -1030,13 +1031,13 @@ void DrawRecipeTab(EditorState& ed) {
     ImGui::BeginChild("##recipeedit", ImVec2(0, 0), true);
     if (!have) ImGui::TextDisabled("Select a recipe book, or add one.");
     else if (s_recipe < 0 || s_recipe >= (int)s_book.recipes.size()) {
-        ImGui::TextDisabled("%s", ShortPath(ed, s_bookPath).c_str());
+        oked::PathTextDisabled(ShortPath(ed, s_bookPath));
         if (!s_bookErr.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", s_bookErr.c_str());
         DrawIssues(s_book.Issues(ItemDatabase::Get()));
         ImGui::TextDisabled("Select a recipe, or add one.");
     } else {
         Recipe& r = s_book.recipes[s_recipe];
-        ImGui::TextDisabled("%s%s", ShortPath(ed, s_bookPath).c_str(), s_dirty && s_tab == 2 ? "    unsaved" : "");
+        oked::PathTextDisabled(ShortPath(ed, s_bookPath), s_dirty && s_tab == 2 ? "    unsaved" : "");
         if (!s_bookErr.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", s_bookErr.c_str());
         DrawIssues(s_book.Issues(ItemDatabase::Get()));
         // UI round 17 (audit item 66): the recipe's own fields in the Inspector's look (labels in a column on the left, as the Items

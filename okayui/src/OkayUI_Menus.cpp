@@ -182,7 +182,9 @@ void menuListBegin(int id, float y, bool nested) {
         if (*full > g_dispH || subTall || (underBar && *full > band)) {   // does not fit: the band it may use, scrolled
             top = bandTop;
             g_curMenu.clipY0 = bandTop; g_curMenu.clipY1 = bandBottom;
-            if (subTall) {   // the bar's own room: the list grows 10 px, on the side away from the row it was opened from
+            // the bar's own room: the list grows 10 px, on the side away from the row it was opened from. UI round 20: a menu bar's list
+            // that scrolls under the bar too (the editor's File menu at 150% in an 800 px window), whose bar touched "Ctrl+Shift+S".
+            if (subTall || underBar) {
                 g_curMenu.barRoom = 10.0f;
                 g_curMenu.w += g_curMenu.barRoom;
                 if (g_curMenu.leftward) g_curMenu.x = std::max(0.0f, g_curMenu.anchorR - g_curMenu.w);

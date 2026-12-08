@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <initializer_list>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -400,6 +401,93 @@ inline InspectorMetrics ComputeInspectorMetrics(float uiScale, float textHeight,
     m.labelWidth = std::min(label, w - minValue - m.innerSpacing.x);
     m.valueWidth = w - m.labelWidth - m.innerSpacing.x;
     return m;
+}
+
+/// UI round 20 (audit item 75): a form whose labels are long gets a wider label column. `widestCol` is the column the widest label of
+/// the window asked for on the frame before (OkayUI::LabelColumnWidestLabel: the label and the 8 px gap OkayUI keeps before the box);
+/// the column is the label width plus `innerSpacing.x`. The label width grows to show that label whole, but never past half the
+/// width, never past 240 px times the scale, and never so far that the box column drops under 120 px times the scale (the least the
+/// metrics above keep). A form whose labels fit, a stacked form and bad numbers keep the metrics as they are. Still longer labels are
+/// cut with "..." and show whole in a tooltip (OkayUI).
+inline InspectorMetrics GrowLabelColumn(InspectorMetrics m, float uiScale, float contentWidth, float widestCol) {
+    if (m.stacked || !std::isfinite(widestCol) || !std::isfinite(contentWidth) || !(widestCol > 0.0f)) return m;
+    const float s = uiScale > 0.25f && std::isfinite(uiScale) ? uiScale : 1.0f;
+    const float w = std::max(contentWidth, 1.0f);
+    const float want = std::ceil(widestCol - m.innerSpacing.x);
+    if (want <= m.labelWidth) return m;
+    const float cap = std::min({std::floor(w * 0.5f), std::round(240.0f * s), w - std::round(120.0f * s) - m.innerSpacing.x});
+    const float label = std::max(m.labelWidth, std::min(want, cap));
+    m.labelWidth = label;
+    m.valueWidth = w - label - m.innerSpacing.x;
+    return m;
+}
+
+/// UI round 20 (audit item 74): a path (or any long word that cannot wrap) shortened in the middle to fit `room` px:
+/// "C:/Users/me/.../Content/items.okayitems". A third of what is kept comes from the start, the rest from the end (the file's name).
+/// `measure(std::string)` gives a width. Text that fits, or under 8 bytes, comes back unchanged; never cuts through a UTF-8 character.
+/// When even three characters around "..." do not fit, the result is "..." and the last characters.
+template <class Measure>
+inline std::string ShortenMiddle(const std::string& s, float room, Measure measure) {
+    if (s.size() < 8 || !(measure(s) > room)) return s;
+    auto lead = [&](std::size_t i) { return i < s.size() && ((unsigned char)s[i] & 0xC0) == 0x80; };   // inside a character
+    std::size_t keep = s.size();
+    std::string t;
+    while (keep > 6) {
+        --keep;
+        std::size_t head = keep / 3, tailStart = s.size() - (keep - head);
+        while (head > 0 && lead(head)) --head;               // the start ends on a whole character
+        while (tailStart < s.size() && lead(tailStart)) ++tailStart;   // the end starts on one
+        t = s.substr(0, head) + "..." + s.substr(tailStart);
+        if (measure(t) <= room) return t;
+    }
+    std::size_t tailStart = s.size() >= 3 ? s.size() - 3 : 0;
+    while (tailStart < s.size() && lead(tailStart)) ++tailStart;
+    return "..." + s.substr(tailStart);
+}
+
+/// UI round 20: the editor's top bar (menus on the left, the Play / Pause / Step group and Build in the middle, the Layout dropdown and the
+/// state readout on the right). At 150% in a 960 x 720 window the centred Play group was drawn over "Plugins" and "Help", and the Layout
+/// dropdown over Build. The plan keeps every part apart: the group stays centred when it fits (as before), else it moves just far enough
+/// to clear the menus and the right side; when that is not enough, step by step, the readout keeps only the mode ("EDIT"; the version
+/// and the frame rate are in the status bar at the bottom too), the three buttons get narrower, and Build shows only its icon. All
+/// x values are from the bar's left edge. `rightFixed` is the right side without the readout's text (the dropdown, the dot, the gaps).
+struct TopBarIn {
+    float barW = 0, menusRight = 0, gap = 8;
+    float transportW = 0, transportNarrowW = 0;   // the three buttons: as before, narrower
+    float buildW = 0, buildIconW = 0;              // Build with its word, its icon alone
+    float rightFixed = 0, statusFullW = 0, statusModeW = 0;
+};
+struct TopBarPlan {
+    float transportX = 0;      // where the group starts
+    float rightStart = 0;      // where the right side (the Layout dropdown) starts
+    bool narrowTransport = false, buildIconOnly = false, statusModeOnly = false;
+    bool fits = true;          // false: even the smallest plan does not fit (the group then starts right after the menus)
+};
+inline TopBarPlan PlanTopBar(const TopBarIn& in) {
+    auto ok = [](float v) { return std::isfinite(v) && v >= 0.0f; };
+    TopBarPlan p;
+    if (!ok(in.barW) || !ok(in.menusRight) || !ok(in.gap) || !ok(in.transportW) || !ok(in.transportNarrowW) || !ok(in.buildW) ||
+        !ok(in.buildIconW) || !ok(in.rightFixed) || !ok(in.statusFullW) || !ok(in.statusModeW)) {
+        p.fits = false;
+        return p;
+    }
+    for (int level = 0; level <= 3; ++level) {
+        p.statusModeOnly = level >= 1;
+        p.narrowTransport = level >= 2;
+        p.buildIconOnly = level >= 3;
+        const float t = p.narrowTransport ? in.transportNarrowW : in.transportW;
+        const float b = p.buildIconOnly ? in.buildIconW : in.buildW;
+        p.rightStart = in.barW - in.rightFixed - (p.statusModeOnly ? in.statusModeW : in.statusFullW);
+        const float lo = in.menusRight + in.gap, hi = p.rightStart - in.gap - (t + in.gap + b);
+        if (lo <= hi) {
+            p.transportX = std::min(std::max(in.barW * 0.5f - t * 0.5f, lo), hi);
+            p.fits = true;
+            return p;
+        }
+        p.transportX = lo;
+    }
+    p.fits = false;
+    return p;
 }
 
 // ---- Toolbar --------------------------------------------------------------------------------------

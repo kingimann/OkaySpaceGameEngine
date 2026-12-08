@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include "OkayUIInternal.hpp"
 #include "okay/UI/OkayUI.hpp"
 #include "okay/UI/OkayUICompat.hpp"
@@ -17,14 +18,37 @@ namespace ui_core {
 // frame is the one shown, as Dear ImGui's SetTooltip replaces an earlier one. The text scale it was asked with is kept.
 struct PendingTip { char text[1024]; float scale; bool on; };
 PendingTip g_pendingTip = {{0}, 1.0f, false};
+// Round 20 (editor UI audit item 75): a label cut in the label column shows its whole text on hover. The field the label belongs to
+// may ask for its own tooltip later in the frame (its rectangle covers the label); that one is shown under the label, not instead of it.
+struct LabelTip { char text[128]; unsigned long long frame; bool on; };
+LabelTip g_labelTip = {{0}, 0, false};
 void paintTooltipBox(const char* text);
+void drawTooltipBox(const char* text);
+void labelTipAsked(const char* whole) {
+    if (!whole || !*whole) return;
+    std::snprintf(g_labelTip.text, sizeof g_labelTip.text, "%s", whole);
+    g_labelTip.frame = g_frameCount; g_labelTip.on = false;   // `on` is set once the label's own tooltip is pending
+    drawTooltipBox(whole);
+    g_labelTip.on = true;
+}
 void drawTooltipBox(const char* text) {
     if (!text || !*text) return;
+    if (g_labelTip.on && g_labelTip.frame == g_frameCount && std::strcmp(text, g_labelTip.text) != 0) {
+        const std::size_t n = std::strlen(g_labelTip.text);
+        const bool hasLabel = std::strncmp(text, g_labelTip.text, n) == 0 && (text[n] == 0 || text[n] == '\n');
+        if (!hasLabel) {   // the field's own tooltip, under the cut label's whole text
+            std::snprintf(g_pendingTip.text, sizeof g_pendingTip.text, "%s\n%s", g_labelTip.text, text);
+            g_pendingTip.scale = g_theme.textScale;
+            g_pendingTip.on = true;
+            return;
+        }
+    }
     std::snprintf(g_pendingTip.text, sizeof g_pendingTip.text, "%s", text);
     g_pendingTip.scale = g_theme.textScale;
     g_pendingTip.on = true;
 }
 void flushTooltip() {
+    g_labelTip.on = false;
     if (!g_pendingTip.on) return;
     g_pendingTip.on = false;
     const float was = g_theme.textScale;
@@ -32,7 +56,7 @@ void flushTooltip() {
     paintTooltipBox(g_pendingTip.text);
     g_theme.textScale = was;
 }
-void dropTooltip() { g_pendingTip.on = false; }
+void dropTooltip() { g_pendingTip.on = false; g_labelTip.on = false; }
 // A tooltip: a small card in the design's tooltip colours on a light shadow, an outline when the design draws strong outlines.
 void tooltipCard(float bx, float by, float bw, float bh) {
     const float rd = std::min(g_theme.radiusSmall + 2.0f, bh * 0.5f);
@@ -180,5 +204,6 @@ void EndTooltip() {
 namespace OkayUI {
 OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(ui_core::g_pendingTip),
+    OKAYUI_CTX_VAR(ui_core::g_labelTip),
     OKAYUI_CTX_VAR(g_tip))
 } // namespace OkayUI

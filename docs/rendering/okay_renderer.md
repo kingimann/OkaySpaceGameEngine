@@ -1510,7 +1510,23 @@ Graphics features window under "Light and shadow"):
   `cascadesDrawn`, `localTilesDrawn`.
 
 **Checked** (Linux, OpenGL on llvmpipe; `okay_renderer_gl`, `okay_renderer`, `okr_shaders*`, `display_settings`):
-RESULTS
+- Sun, Soft Edges 1, a 3 m wall 5 m tall, the sun 40 degrees up: the edge's 10-90 % width 0.8, 2 and 4 m from the wall's
+  foot 0.060 / 0.160 / 0.310 m against the formula's 0.064 / 0.160 / 0.321 m (0.687 x 2 tan(half angle) x gap); without
+  soft shadows 0.060 m all along. The picture shows a small step in the edge's width about halfway along the shadow (where
+  the cascade changes, most likely; not looked into).
+- Point light (Soft Edges 1, a 0.32 m ball) 8-9 m away: 0.110 m at a 1.15 m gap (formula 0.073: the filter's floor of
+  ShadowSoftness texels is wider there), 0.260 m at a 4.24 m gap (formula 0.366, 0.71 of it); without, 0.110 m at both.
+- Contact shadows: a 6 cm cube the cascades leave out (2 casters left out): the floor just behind it 208 without, 168.3
+  with; open floor 208 both.
+- Stable cascades: an orthographic camera moved by 1/64 m (one pixel; the cascade's texel 0.0241 m): the picture moved
+  back by that pixel matches the first exactly (mean 0.000, worst 0); unmoved it differs (mean 1.28).
+- Shadow cache (3 cascades and a point lamp's 6 faces): frame 1 draws 9 views; a still frame draws 0 (0 shadow draws) and
+  is the same picture (mean 0.000); one box moved beside the lamp: 3 views drawn (cascades 1 and 2, the +X face only), 6
+  kept, the picture the same as with every view drawn (mean 0.000).
+- Time on llvmpipe (one frame each, noisy): the soft-shadow scene 172 ms with them, 48 ms without; the cache scene 16 ms
+  a still frame kept, 64 ms every view drawn.
+- Two older steps counted the shadow views' triangles / casters on later frames of a still scene; with the cache those
+  views are kept, so those two steps (LOD shadow casters, small casters) now turn the cache off while they count.
 
 **Not done / unverified:** contact shadows only from the sun, only with Detailed corner shading, one frame late; the
 blocker search is 119 compares a shadowed pixel plus 32 for the filter (llvmpipe numbers above; not measured on a GPU);
@@ -1652,6 +1668,7 @@ programs; both a present path instead of read-back.
 | Volumetric fog | `okr_shaders`: both compute passes (a compare texture in a compute program) in every target, SPIR-V and MSL checked. `okay_renderer_gl`: the grid without light scattering against lit's analytic fog (mean 0.06), the sun's shafts under a roof (46.9 vs 160.2), a point light's glow | headless; Linux with Xvfb |
 | Physical sky (atmosphere, clouds) | `okay_renderer`: transmittance against the hand-worked closed form (ground and 50 km), the tables' mapping both ways, the sun redder near the horizon, the single-scattering sunset; the weather map covers exactly the asked fraction, the shape volume tiles. `okay_renderer_gl`: the GPU transmittance table against the closed form and the CPU integral (largest difference 0.004), multiple scattering, a redder sunset horizon, cloud cover 0.3 / 0.6 -> 0.296 / 0.593 of the ground shaded, the floor darker under clouds (203.5 -> 162.6), aerial perspective in the fog, the switch back. `math_geometry`: NoiseField's period | headless; Linux with Xvfb |
 | Screen effects (part 6) | `okay_renderer` (Noop): Halton values, the jitter cycle and its mean, `JitterMatrix`, `ParseAntiAliasing`, TAA and SSR passes counted, one sample with TAA. `okay_renderer_gl`: a still box with TAA against a 16-sample reference (edge pixels 67.9 -> 23.2 mean error), a box moving 1.5 pixels a frame leaves no background pixel brighter than 24 behind it, a mirror floor shows the red cube (200 redness), half-rough fainter (50), rough none (0). `okr_shaders*`: motion, taa, ssr in every target | headless; Linux with Xvfb |
+| Shadows: soft by distance, contact, stable, cached | `okay_renderer_gl`: the sun's and a point light's edge width against the penumbra formula at two or three gaps, a contact shadow behind a cube the cascades leave out, a one-pixel camera move giving the same picture moved, the cache drawing 0 views when still and only the moved box's views (the +X face, not the -X) with the same picture as all drawn. `okay_renderer`: the soft-shadow maths (`ShadowMath.hpp`). `display_settings`: the three switches. `okr_shaders*`: lit and gtao in every target | Linux with Xvfb; headless |
 | OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)

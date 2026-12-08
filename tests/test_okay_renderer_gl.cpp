@@ -3922,6 +3922,10 @@ int main() {
         const bool wasOn = ShadowsEnabled();
         ShadowsEnabled() = true;
         SceneRenderer::GpuShadowCulling() = false;   // the CPU path counts what it leaves out (the GPU path is checked below)
+        // The shadow cache off: this step counts the casters each frame draws, and a still scene's cascades are kept (not
+        // drawn, nothing counted) after the first frame.
+        const bool cacheWas = r->Scene3D() ? r->Scene3D()->Screen().shadowCache : false;
+        if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = false;
         auto run = [&](float texels, std::vector<std::uint8_t>& px, double& ms, SceneRenderer::Stats& st) {
             SceneRenderer::SmallCasterTexels() = texels;
             px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // warm-up
@@ -3967,6 +3971,7 @@ int main() {
         }
         (void)meanG;
         ShadowsEnabled() = wasOn;
+        if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = cacheWas;
     }
 
     TEST_STEP("occlusion: items behind an earlier frame's big occluders are left out of the colour pass");
@@ -4507,8 +4512,10 @@ int main() {
 
     TEST_STEP("contact shadows: a small object the shadow map leaves out still darkens the floor beside it");
     if (SceneRenderer* shs = r->Scene3D()) {
-        // A 6 cm cube on the floor; the cascades leave out casters narrower than 40 of their texels (SmallCasterTexels, set
-        // high here so the map misses it, as a coarse cascade misses small detail). The contact ray (0.4 m toward the sun,
+        // A 6 cm cube on the floor; the cascades leave out casters narrower than 1000 of their texels (SmallCasterTexels, set
+        // high here so the map misses it, as a coarse cascade misses small detail: the near cascade's texel here is well
+        // under a millimetre, so 40 texels still kept the cube's 10 cm bounding sphere). The shadow cache is off so the last
+        // frame's statistics count the casters left out (a kept cascade counts none). The contact ray (0.4 m toward the sun,
         // through the depth picture) still finds it: the floor just behind it, away from the sun, is darker; open floor is not.
         Scene s{"contact"};
         AddLightFloor(s, 12.0f);
@@ -4530,8 +4537,9 @@ int main() {
         const bool wasOn = ShadowsEnabled();
         const float smallWas = SceneRenderer::SmallCasterTexels();
         ShadowsEnabled() = true;
-        SceneRenderer::SmallCasterTexels() = 40.0f;
+        SceneRenderer::SmallCasterTexels() = 1000.0f;
         const SceneRenderer::ScreenSettings keep = shs->Screen();
+        shs->Screen().shadowCache = false;
         shs->Screen().aoHorizon = true;
         shs->Screen().ao = true;
         auto frames = [&](bool contact) {

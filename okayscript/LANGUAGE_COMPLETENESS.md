@@ -73,7 +73,7 @@ and wrong-code fixes, which come before everything (rule 2b).
 | Step | Work | Rows | State |
 |---|---|---|---|
 | 1 | Close the safety holes and the compiler crash | M-14, Q-3, Q-6, Q-10, Q-11, M-40, Q-8 | in progress: `claude/okayscript-safety-holes` |
-| 2 | Stop silent wrong answers: native float-literal `%`/`&` and `1.2.3`; the compiler hang on polymorphic recursion (an instantiation limit); VM unknown names as 0, unknown escapes, ignored `ref` | S-32, S-8, T-50, C-17, U-5, S-12, S-80 | S-32, S-8 in progress: `claude/okayscript-lang-gaps`; rest not started |
+| 2 | Stop silent wrong answers: native float-literal `%`/`&` and `1.2.3`; the compiler hang on polymorphic recursion (an instantiation limit); VM unknown names as 0, unknown escapes, ignored `ref` | S-32, S-8, T-50, C-17, U-5, S-12, S-80 | S-32, S-8, T-50, C-17 done natively (`claude/okayscript-lang-gaps`); U-5, S-12, S-80 done in the VM (`claude/okayscript-vm-unify-1`) |
 | 3 | A cross-side test harness: one folder of programs that `run` and `script` must run with identical output, plus a list of expected refusals; grows with every later step | U-18 | started: `okayscript/native/tests/both/` (95 programs) |
 | 4 | All number, escape and character reading in the shared lexer | U-2, U-3, S-2, S-6, S-11 | not started |
 | 5 | The VM number model: typed integers and float64, declared types enforced, the native division, overflow and divide-by-zero rules (what the engine's own `VsValue` does is an owner decision: scenes store floats) | U-1, S-1, S-5, S-17, S-24, S-25, S-28, S-30, S-31, S-33, S-35, L-42, L-43, T-1, T-2, T-10 | not started |

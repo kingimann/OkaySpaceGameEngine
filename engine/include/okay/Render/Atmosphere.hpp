@@ -143,6 +143,7 @@ inline float ExposureScale(const Scene::RenderSettings& rs) {
 inline bool PostActive(const Scene::RenderSettings& rs) {
     const auto& p = rs.post;
     if (p.bloom || p.grading || p.fxaa || p.ssao || p.dof) return true;
+    if (p.autoExposure || !p.gradingLut.empty() || p.motionBlur || p.filmGrain > 0.0f) return true;   // camera effects
     if (std::fabs(p.exposure - 1.0f) > 1e-4f) return true;
     if (rs.tonemap && p.tonemap != Scene::RenderSettings::PostSettings::TonemapACES) return true;
     return LightningFlash() > 1e-3f;

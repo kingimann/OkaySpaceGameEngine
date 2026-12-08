@@ -20,14 +20,20 @@ void Tip(const std::string& text) {
 }
 
 // One switch: a tick box (on / off) or a list; greyed out with the reason where the device cannot run it, or while the
-// switch it is part of (`parent`: ray-traced shadows, volumetric clouds) is off.
-bool DrawSwitch(RendererSwitch s, RendererSwitch parent = RendererSwitch::Count) {
+// switch it is part of (`parent`: ray-traced shadows, volumetric clouds) is off, or (`parentNeeds` >= 0) not at that
+// value (the render scale's rows need Smooth edges at "Over time").
+bool DrawSwitch(RendererSwitch s, RendererSwitch parent = RendererSwitch::Count, int parentNeeds = -1) {
     const okay::RendererSwitchInfo& info = DisplaySettings::SwitchInfo(s);
     std::string reason;
     bool supported = DisplaySettings::RendererSupported(s, &reason);
-    if (supported && parent != RendererSwitch::Count && DisplaySettings::RendererSwitchValue(parent) == 0) {
-        supported = false;
-        reason = std::string("it works with \"") + DisplaySettings::SwitchInfo(parent).label + "\" on.";
+    if (supported && parent != RendererSwitch::Count) {
+        const okay::RendererSwitchInfo& p = DisplaySettings::SwitchInfo(parent);
+        const int pv = DisplaySettings::RendererSwitchValue(parent);
+        if (parentNeeds < 0 ? pv == 0 : pv != parentNeeds) {
+            supported = false;
+            reason = std::string("it works with \"") + p.label + "\" " +
+                     (parentNeeds < 0 || !p.choices ? std::string("on.") : std::string("at \"") + p.choices[parentNeeds] + "\".");
+        }
     }
     const char* env = info.env ? std::getenv(info.env) : nullptr;
     const bool overridden = env && DisplaySettings::EnvOverride(s, env) >= 0;
@@ -62,7 +68,8 @@ bool DrawRendererSwitches() {
     if (!DisplaySettings::QualityChosen()) {
         ImGui::SameLine();
         ImGui::TextDisabled("(not chosen: every feature on)");
-        Tip("No level was chosen yet: the renderer draws every feature as it ships, ray tracing included. Pick a level to set them all.");
+        Tip("No level was chosen yet: the renderer draws every feature as it ships, ray tracing included, each camera effect as "
+            "the scene sets it, at full render scale. Pick a level to set them all.");
     }
     if (DisplaySettings::QualityCustom()) {
         ImGui::SameLine();
@@ -93,6 +100,18 @@ bool DrawRendererSwitches() {
     changed |= DrawSwitch(RendererSwitch::Atmosphere);
     changed |= DrawSwitch(RendererSwitch::Clouds);
     changed |= DrawSwitch(RendererSwitch::CloudShadows, RendererSwitch::Clouds);
+    ImGui::TextDisabled("Camera");
+    changed |= DrawSwitch(RendererSwitch::AutoExposure);
+    changed |= DrawSwitch(RendererSwitch::Bloom);
+    changed |= DrawSwitch(RendererSwitch::ColourGrading);
+    changed |= DrawSwitch(RendererSwitch::DepthOfField);
+    changed |= DrawSwitch(RendererSwitch::MotionBlur);
+    changed |= DrawSwitch(RendererSwitch::FilmGrain);
+    ImGui::TextDisabled("Resolution");
+    const int overTime = 3;   // Smooth edges: "Over time" (TAA brings the smaller picture to full size)
+    changed |= DrawSwitch(RendererSwitch::RenderScale, RendererSwitch::AntiAliasing, overTime);
+    changed |= DrawSwitch(RendererSwitch::Sharpening, RendererSwitch::AntiAliasing, overTime);
+    changed |= DrawSwitch(RendererSwitch::DynamicResolution, RendererSwitch::AntiAliasing, overTime);
     return changed;
 }
 

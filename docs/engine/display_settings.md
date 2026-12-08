@@ -120,7 +120,7 @@ the next frame after `Generation()` moves).
 
 | Switch (key) | What people see (the tooltip has the accurate name) | Low | Medium | High | Ultra |
 | --- | --- | --- | --- | --- | --- |
-| `aa` | Smooth edges: Off / Quick (edge smoothing) / Multisample (MSAA) / Over time (TAA) | Quick | Over time | Over time | Over time |
+| `aa` | Smooth edges: Off / Quick (edge smoothing) / Multisample (MSAA) / Over time (TAA) | Over time | Over time | Over time | Over time |
 | `reflections` | Reflections on shiny surfaces (SSR) | off | off | on | on |
 | `volumetric_fog` | Light beams in fog (volumetric fog, compute) | off | off | on | on |
 | `ao` | Shading in corners: Off / Simple (SSAO) / Detailed (GTAO) | Off | Simple | Detailed | Detailed |
@@ -134,9 +134,25 @@ the next frame after `Generation()` moves).
 | `rt_denoise` | Steady ray-traced lighting (the temporal denoiser, `RayTracedHistory` 0.85 / 0) | off | off | off | on |
 | `atmosphere` | Realistic sky (the atmosphere's precomputed tables, aerial perspective) | off | on | on | on |
 | `clouds`, `cloud_shadows` | Volumetric clouds, their shadows on the ground and in the fog | off | off | on | on |
+| `auto_exposure` | Automatic brightness (automatic exposure with eye adaptation; compute) | on | on | on | on |
+| `bloom` | Glow around bright light (physically based bloom; off: the older glow) | on | on | on | on |
+| `colour_grading` | Colour grading (the scene's 3D look-up table) | on | on | on | on |
+| `depth_of_field` | Camera lens blur (depth of field from the lens with bokeh; off: the older blur by focus range) | off | on | on | on |
+| `motion_blur` | Motion blur (per object, from the motion picture) | off | on | on | on |
+| `film_grain` | Film grain (where the scene sets it) | on | on | on | on |
+| `render_scale` | Render scale: 100 % / 85 % / 67 % / 50 % of the width and height, brought to full size by TAA | 67 % | 85 % | 100 % | 100 % |
+| `sharpening` | Sharpening after the upscale (adaptive; only below 100 %) | on | on | on | on |
+| `dynamic_resolution` | Hold the frame rate: Off / 30 / 60 / 120 fps (the render scale follows the frame time, 50-100 %) | Off | Off | Off | Off |
+
+The camera effects' switches allow what the scene's post settings ask for: a scene with no motion blur or film grain
+(the default for a new scene; grain is an artistic choice) draws none at any level. Low smooths edges over time (TAA)
+since 2026-12-08: TAA is what brings its 67 % picture back to full size; with the quick edge smoothing the render scale
+does nothing. The render scale's three rows work only with Smooth edges at "Over time" (the editor greys them out
+otherwise, with the reason).
 
 **No level chosen** (a new install, the editor until a level is picked): the renderer as it ships, every feature on (rule
-17), ray tracing included, with High's shadows and texture memory; the editor says "(not chosen: every feature on)".
+17), ray tracing included, with High's shadows and texture memory, each camera effect as the scene sets it, the full
+render scale (100 %, sharpening as shipped) and no dynamic resolution; the editor says "(not chosen: every feature on)".
 Ray tracing is on only at **Ultra** among the levels: measured with `okay-render-bench` on llvmpipe (a CPU rasteriser,
 where compute work is far slower than on a graphics card; 320 x 180, 4 samples, two paired rounds, 2026-12-08) it about
 halves the frame rate: simple 20-21 fps against 29-31 without, shadows 12 against 22-23, many_objects 3.1 against 6.1. That
@@ -144,10 +160,12 @@ is too much for High, which keeps the shadow maps. Unverified on a graphics card
 
 **The game Settings screen** shows four lists (Smooth edges, Shadow quality, Shading in corners, Ray tracing) and four
 switches (Reflections, Light beams in fog, Many lights, Realistic sky) in two rows across the panel, so it still fits a
-720-pixel-high window. "Ray tracing" sets several switches: Off, Shadows (ray-traced shadows, corner shading, the
+720-pixel-high window (718 pixels). A third row with a Render scale list and a Motion blur switch was tried on 2026-12-08
+and made it 754 pixels high, so it was left out: those follow the level and are in the editor's window. "Ray tracing" sets several switches: Off, Shadows (ray-traced shadows, corner shading, the
 denoiser), Full (also reflections and bounced light); "Realistic sky" sets the atmosphere, the clouds and their shadows
 (`DisplaySettings::SetRayTracingLevel`, `SetRealisticSky`). The finer switches (decals, GPU culling, texture memory, each
-ray-traced part) follow the level, and are in the editor's Graphics features window. A row the device cannot run is greyed
+ray-traced part, the camera effects, the render scale, sharpening, holding the frame rate) follow the level, and are in the editor's
+Graphics features window (its "Camera" and "Resolution" groups hold the camera effects and the render scale's rows). A row the device cannot run is greyed
 out and its label dimmed (no tooltips in a game).
 
 A switch the player sets on
@@ -158,13 +176,17 @@ from release to release; new switches are added at the end. A ray-traced part (o
 the editor while ray-traced shadows (the clouds) are off.
 
 **What the device can run.** The renderer reports it when it starts (`SetRendererSupport`): light beams in fog and
-many lights and ray tracing (with its parts) need compute shaders, the GPU culling also indirect draws. A switch the
+many lights, ray tracing (with its parts) and automatic brightness need compute shaders, the GPU culling also indirect
+draws. A switch the
 device cannot run is greyed out with the reason in its tooltip (the Settings screen dims its label), `SetRendererSwitch`
 refuses any value but off with that reason, and `EffectiveRendererSwitch` gives the renderer 0 for it.
 
 **Environment variables still win**, for tests and comparisons: `OKAY_ANTIALIAS`, `OKAY_SSR`, `OKAY_VOLUMETRIC_FOG`,
 `OKAY_AO`, `OKAY_RENDERER_CLUSTERS`, `OKAY_GPU_CULLING`, `OKAY_SHADOW_QUALITY`, `OKAY_RAYTRACING`, `OKAY_RAYTRACED_GI`,
-`OKAY_ATMOSPHERE`, `OKAY_CLOUDS` (`EnvOverride` reads their text; `OKAY_TEXTURE_STREAM_MB` keeps its exact size). The
+`OKAY_ATMOSPHERE`, `OKAY_CLOUDS`, `OKAY_AUTO_EXPOSURE`, `OKAY_PHYSICAL_BLOOM`, `OKAY_LUT`, `OKAY_BOKEH`,
+`OKAY_MOTION_BLUR`, `OKAY_FILM_GRAIN`, `OKAY_RENDER_SCALE`, `OKAY_SHARPEN`, `OKAY_DYNAMIC_RESOLUTION` (`EnvOverride` reads
+their text; `OKAY_TEXTURE_STREAM_MB` keeps its exact size, and the render scale's three keep their exact numbers: 0.6,
+a strength, a target in milliseconds, with the nearest choice shown). The
 editor shows "(set for this run)" on a switch one of them sets.
 
 **Where it is saved.** A game: Prefs, with the other `video.*` values (the Settings screen saves on Done; a change is

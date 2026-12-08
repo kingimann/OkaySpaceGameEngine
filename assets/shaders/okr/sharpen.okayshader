@@ -1,0 +1,45 @@
+// OkayRenderer: adaptive sharpening after the temporal upscale (ScreenEffects::ApplySharpen; docs/rendering/okay_renderer.md,
+// "Render scale and dynamic resolution"). An upscaled picture is softer than one drawn at full size; this pass gives back
+// some of the detail, more where the picture is flat and less at strong edges (which would ring):
+//   1. the pixel and its four neighbours (one output pixel away) are read; their luma's smallest and largest values give
+//      the local contrast, (max - min) / (max + min) (the Michelson contrast);
+//   2. the sharpening is an unsharp mask (the pixel minus the mean of its four neighbours, added back), scaled by
+//      `u_sharpen.x` times (1 - contrast)^2: full on low-contrast detail, little on high-contrast edges;
+//   3. the result may pass the five pixels' smallest and largest colour by at most a quarter of their range, so a peak
+//      gets sharper but an edge cannot grow a halo.
+// When the input is smaller than the output (no temporal upscale this frame) the reads are bilinear: a spatial upscale.
+// Written from the general descriptions of the unsharp mask and of local (Michelson) contrast; our own code.
+shader "Okay/Sharpen";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;   // x = 1 when texture row 0 is the top (the post host's rule)
+uniform vec4 u_sharpen;  // x strength (0..1), yz one output texel
+texture src;
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec2 t = u_sharpen.yz;
+    vec2 uv = v_uv;
+    vec4 c = sampleLevel(src, fl + uv * one, 0.0);
+    vec3 n0 = sampleLevel(src, fl + (uv + vec2(t.x, 0.0)) * one, 0.0).rgb;
+    vec3 n1 = sampleLevel(src, fl + (uv - vec2(t.x, 0.0)) * one, 0.0).rgb;
+    vec3 n2 = sampleLevel(src, fl + (uv + vec2(0.0, t.y)) * one, 0.0).rgb;
+    vec3 n3 = sampleLevel(src, fl + (uv - vec2(0.0, t.y)) * one, 0.0).rgb;
+    vec3 lo = min(c.rgb, min(min(n0, n1), min(n2, n3)));
+    vec3 hi = max(c.rgb, max(max(n0, n1), max(n2, n3)));
+    float l0 = luminance(lo);
+    float l1 = luminance(hi);
+    float contrast = (l1 - l0) / max(l1 + l0, 0.0001);
+    float k = u_sharpen.x * (1.0 - contrast) * (1.0 - contrast);
+    vec3 mean = (n0 + n1 + n2 + n3) * 0.25;
+    vec3 room = (hi - lo) * 0.25;
+    vec3 s = clamp(c.rgb + (c.rgb - mean) * k * 2.0, max(lo - room, vec3(0.0)), hi + room);
+    color = vec4(s, c.a);
+}

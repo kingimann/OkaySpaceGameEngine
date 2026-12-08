@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 80 headers, 764 names.
+Back to the [code index](../code_index.md). 81 headers, 784 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -25,14 +25,14 @@ Back to the [code index](../code_index.md). 80 headers, 764 names.
 - `TonemapColor` function, line 130: Apply the scene's tonemap choice to a linear colour.
 - `ExposureScale` function, line 138: The exposure the frame is rendered with: the setting, boosted by a lightning flash.
 - `PostActive` function, line 143: Whether the GPU post chain has anything to do. With everything off / neutral
-- `TonemapFromName` function, line 152: ---- Names <-> values (scripting, presets, the editor) ---------------------------
-- `FogModeFromName` function, line 157
-- `WeatherPresetFromName` function, line 162
-- `WeatherPresetName` function, line 169
-- `PostSet` function, line 176: Set one post-processing value by name (the post_set builtin and
-- `ResetLook` function, line 207: Put the sky, fog, post and weather settings back to their defaults (the
-- `LookPresetNames` function, line 221: The look presets the editor's Lighting panel offers.
-- `ApplyLookPreset` function, line 230: Fill the settings with a ready-made look. Presets that need the sun at a
+- `TonemapFromName` function, line 153: ---- Names <-> values (scripting, presets, the editor) ---------------------------
+- `FogModeFromName` function, line 158
+- `WeatherPresetFromName` function, line 163
+- `WeatherPresetName` function, line 170
+- `PostSet` function, line 177: Set one post-processing value by name (the post_set builtin and
+- `ResetLook` function, line 208: Put the sky, fog, post and weather settings back to their defaults (the
+- `LookPresetNames` function, line 222: The look presets the editor's Lighting panel offers.
+- `ApplyLookPreset` function, line 231: Fill the settings with a ready-made look. Presets that need the sun at a
 
 ## `engine/include/okay/Render/CameraStack.hpp`
 
@@ -93,7 +93,8 @@ Back to the [code index](../code_index.md). 80 headers, 764 names.
 
 - `Distance` function, line 50: World distance for a normalised depth 'dn' (sky counts as 4 x far).
 - `Coc` function, line 55: Circle of confusion, 0 (sharp) .. 1 (fully blurred), for world distance 'd'.
-- `Mix` function, line 62: The final mix for one channel.
+- `ThinLensCoc` function, line 66: OkayRenderer's bokeh depth of field (bokeh.okayshader): the thin-lens circle of confusion, as a diameter in pixels of
+- `Mix` function, line 75: The final mix for one channel.
 
 ## `engine/include/okay/Render/DxfReader.hpp`
 
@@ -394,6 +395,23 @@ Back to the [code index](../code_index.md). 80 headers, 764 names.
 
 - `SceneHasOverlayNeedingDepth` function, line 14: particlesOnGpu: the GPU renderer drew the particles inside the frame (depth tested there), so only lines and trails count.
 
+## `engine/include/okay/Render/OkayRenderer/CameraEffects.hpp`
+
+- `Luma` function, line 51: Rec. 709 luma weights on linear light.
+- `BinOf` function, line 53: The bin of a luminance (log2, clamped into the range). Black goes to bin 0.
+- `BinLog2` function, line 59: The log2 luminance at the middle of bin 'b'.
+- `HistogramMeanLog2` function, line 62: The mean log2 luminance of the pixels between kLowShare and kHighShare of the histogram (counts per bin; partial bins
+- `ExposureForLuminance` function, line 78: The exposure that brings average luminance 'lum' to middle grey (Lagarde and de Rousiers' 1 / (9.6 L)), times
+- `AdaptLog2` function, line 82: One frame of eye adaptation in log2 space: from 'adaptedLog2' toward 'measuredLog2' over 'dt' seconds at 'speed' (1/s).
+- `FireflyWeight` function, line 90: The luma weight of the first halving's boxes (no fireflies).
+- `BloomStrength` function, line 92: The bloom strength from the scene's bloom intensity: its old default 0.6 gives 0.04 (4 % of the light moved).
+- `Lut3D` struct, line 95: ---- 3D lookup table ----
+- `ParseCubeLut` function, line 123: Read the ".cube" text. False (with 'error') when it is not a 3D table this reads.
+- `LutFromStrip` function, line 160: A table from a picture N^2 wide and N tall (rgba bytes, row 0 at the top): slice b at x = b N .. b N + N - 1, red along
+- `LutStrip` function, line 173: The table as that same strip picture, rgba bytes (what the device samples), domain folded in by the caller's input.
+- `IdentityLut` function, line 189: The identity table of size n (every colour to itself).
+- `GrainNoise` function, line 210: ---- film grain ----
+
 ## `engine/include/okay/Render/OkayRenderer/Device.hpp`
 
 - `Backend` enum, line 24: The graphics API a device runs on. Auto is only a request ("pick for me"); a running device is never Auto.
@@ -451,9 +469,9 @@ Back to the [code index](../code_index.md). 80 headers, 764 names.
 
 - `DeviceClip` function, line 29: 'm' (OpenGL clip space, z from -w to w) as the device's clip space: unchanged where the depth runs -w..w, z' = (z+w)/2
 - `PassProgram` class, line 34: One program of the engine's own (an embedded .okayshader, optionally with a surface spliced in), built for the device.
-- `ScreenQuad` class, line 70: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
-- `SkyPass` class, line 88
-- `ParticleFramePass` class, line 159: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
+- `ScreenQuad` class, line 86: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
+- `SkyPass` class, line 104
+- `ParticleFramePass` class, line 175: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 
 ## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
 
@@ -504,8 +522,9 @@ Back to the [code index](../code_index.md). 80 headers, 764 names.
 
 ## `engine/include/okay/Render/OkayRenderer/PostPasses.hpp`
 
-- `PostTargets` struct, line 26: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
-- `PostPasses` class, line 44
+- `CameraEffectSwitches` struct, line 29: OkayRenderer's camera effects (docs/rendering/okay_renderer.md "Camera effects"; CameraEffects.hpp): which of them
+- `PostTargets` struct, line 40: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
+- `PostPasses` class, line 62
 
 ## `engine/include/okay/Render/OkayRenderer/RayTracing.hpp`
 
@@ -525,16 +544,20 @@ Back to the [code index](../code_index.md). 80 headers, 764 names.
 
 ## `engine/include/okay/Render/OkayRenderer/ScreenEffects.hpp`
 
-- `EnsureFrameTarget` function, line 29: A frame-sized colour target kept between frames (an effect's output in place of the frame): made again when the size or
-- `Halton` function, line 32: The radical inverse of 'index' in 'base' (the Halton sequence: 1 -> 1/2, 2 -> 1/4, 3 -> 3/4 in base 2). index >= 1.
-- `TaaJitter` function, line 35: The sub-pixel offset of frame 'frame' in pixels (-0.5 .. 0.5 on each axis): Halton bases 2 (x) and 3 (y) over a cycle
-- `JitterMatrix` function, line 38: A matrix that moves clip-space x and y by (ndcX, ndcY) times w (multiply it in front of a view-projection): the picture
-- `AntiAliasing` enum, line 44: How the frame's edges are smoothed. Temporal (the default, owner rule 17: new features ship on): one sample, TAA (MSAA is
-- `AntiAliasingName` function, line 45
-- `ParseAntiAliasing` function, line 47: "taa" / "temporal" / "default", "msaa", "edge" / "fxaa", "host" / "legacy", "off" / "none" (any case).
-- `TaaSettings` struct, line 49
-- `SsrSettings` struct, line 55
-- `ScreenEffects` class, line 64: The screen effects' programs and targets.
+- `EnsureFrameTarget` function, line 32: A frame-sized colour target kept between frames (an effect's output in place of the frame): made again when the size or
+- `Halton` function, line 35: The radical inverse of 'index' in 'base' (the Halton sequence: 1 -> 1/2, 2 -> 1/4, 3 -> 3/4 in base 2). index >= 1.
+- `TaaJitter` function, line 38: The sub-pixel offset of frame 'frame' in pixels (-0.5 .. 0.5 on each axis): Halton bases 2 (x) and 3 (y) over a cycle
+- `JitterMatrix` function, line 41: A matrix that moves clip-space x and y by (ndcX, ndcY) times w (multiply it in front of a view-projection): the picture
+- `AntiAliasing` enum, line 47: How the frame's edges are smoothed. Temporal (the default, owner rule 17: new features ship on): one sample, TAA (MSAA is
+- `AntiAliasingName` function, line 48
+- `ParseAntiAliasing` function, line 50: "taa" / "temporal" / "default", "msaa", "edge" / "fxaa", "host" / "legacy", "off" / "none" (any case).
+- `TaaSettings` struct, line 52
+- `UpscaleSettings` struct, line 60: Drawing below the output's size and bringing it back with TAA (docs/rendering/okay_renderer.md, "Render scale and dynamic
+- `DrawnSize` function, line 68: The drawn size for an output of 'w' x 'h' at 'scale' (clamped to 0.25 .. 1; at least 1 x 1).
+- `JitterFramesFor` function, line 71: The jitter cycle for a render scale: TaaSettings::jitterFrames at full scale, more below it (an output pixel needs
+- `RenderScaleController` class, line 79: Dynamic resolution: the render scale that keeps the frame time near a target. Its own design, from the general method
+- `SsrSettings` struct, line 95
+- `ScreenEffects` class, line 104: The screen effects' programs and targets.
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp`
 
@@ -682,17 +705,17 @@ Back to the [code index](../code_index.md). 80 headers, 764 names.
 ## `engine/include/okay/Render/RHI/PostChain.hpp`
 
 - `PostChainSettings` struct, line 39: What the chain does this frame. Everything off / neutral by default.
-- `PostFrame` struct, line 63: The textures one frame of the chain reads and writes (all made by the caller or wrapped from a renderer).
-- `PostProg` enum, line 74: Indices of the passes' programs, in PostSources() order. kBright and kAdd are BloomPass's (the glow without the
-- `PostSource` struct, line 78: One effect's OkayShader source (name, text); PostSources()[i] is program i.
-- `PostSources` function, line 79
-- `PostShaderDescs` function, line 83: Every program as a shader description for every backend, in PostProg order, compiled once per process. Lets the
-- `PostProgramProps` function, line 85: Property names of program 'prog' in uniform order (property i at byte 16 + 16 i; bytes 0..15 hold the time).
-- `PostUniforms` struct, line 87: The uniform block of one draw of a pass program, filled by property name.
-- `PostPipelineDesc` function, line 98: Pipeline description of a pass program (the full-screen quad layout; 'blend' as the pass needs).
-- `PostBind` struct, line 103: A texture a pass reads, with a linear sampler or (nearest) a nearest-texel one (depth images).
-- `PostChain` class, line 105
-- `PostSettingsFor` function, line 160: Build the chain's settings from a scene's render settings and the process-wide switches (the View > Lighting
+- `PostFrame` struct, line 72: The textures one frame of the chain reads and writes (all made by the caller or wrapped from a renderer).
+- `PostProg` enum, line 83: Indices of the passes' programs, in PostSources() order. kBright and kAdd are BloomPass's (the glow without the
+- `PostSource` struct, line 87: One effect's OkayShader source (name, text); PostSources()[i] is program i.
+- `PostSources` function, line 88
+- `PostShaderDescs` function, line 92: Every program as a shader description for every backend, in PostProg order, compiled once per process. Lets the
+- `PostProgramProps` function, line 94: Property names of program 'prog' in uniform order (property i at byte 16 + 16 i; bytes 0..15 hold the time).
+- `PostUniforms` struct, line 96: The uniform block of one draw of a pass program, filled by property name.
+- `PostPipelineDesc` function, line 107: Pipeline description of a pass program (the full-screen quad layout; 'blend' as the pass needs).
+- `PostBind` struct, line 112: A texture a pass reads, with a linear sampler or (nearest) a nearest-texel one (depth images).
+- `PostChain` class, line 114
+- `PostSettingsFor` function, line 169: Build the chain's settings from a scene's render settings and the process-wide switches (the View > Lighting
 
 ## `engine/include/okay/Render/RHI/RHI.hpp`
 
@@ -915,9 +938,9 @@ Back to the [code index](../code_index.md). 80 headers, 764 names.
 - `MemberType` enum, line 100: ---- The builder ----
 - `BlockMember` struct, line 101
 - `Module` class, line 109
-- `ModuleInfo` struct, line 263: ---- Checking ----
-- `Validate` function, line 272: Our structural check (see the top of this file). "" when the module passes, else the first problem, naming the
-- `Disassemble` function, line 274: The module as text, one instruction per line. Unknown opcodes print as "Op<number>".
+- `ModuleInfo` struct, line 264: ---- Checking ----
+- `Validate` function, line 273: Our structural check (see the top of this file). "" when the module passes, else the first problem, naming the
+- `Disassemble` function, line 275: The module as text, one instruction per line. Unknown opcodes print as "Op<number>".
 
 ## `engine/include/okay/Render/SsaoMath.hpp`
 

@@ -71,7 +71,9 @@ fragment {
 - **Stage values:** the vertex stage writes `clip`; the fragment stage reads `fragcoord` and writes `color` (a fragment
   stage that never writes it is depth-only, like the shadow pass).
 - **New types and calls:** `mat4` (from uniforms; `mat4 * vec4`, `mat4 * mat4`), `sampleLevel(texture, uv, lod)`
-  (both stages; `sample` stays fragment-only).
+  (both stages; `sample` stays fragment-only), `sampleBias(texture, uv, bias)` (fragment stage: the level the screen's
+  derivatives choose moved by `bias` levels; GLSL `texture(t, uv, bias)`, HLSL `SampleBias`, MSL `bias()`, SPIR-V's Bias
+  image operand; lit reads its material pictures with it at a render scale below 1).
 - **Compute programs:** `compute(x, y, z) { }` (the workgroup size, y and z default to 1) instead of the vertex and
   fragment blocks; no attributes or varyings. `buffer <name> read|write|readwrite;` declares an array of vec4,
   read as `name[i]` and written as `name[i] = value;` (a float index, its whole part; keeping it inside the buffer is

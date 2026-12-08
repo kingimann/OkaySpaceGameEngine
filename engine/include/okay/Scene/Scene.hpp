@@ -567,6 +567,20 @@ public:
             float ssaoPower = 1.0f;                                  // 1 = today; above 1 darker creases and crisper, below 1 wider and lighter
             bool  dof = false;
             float dofFocus = 10.0f, dofRange = 8.0f;
+            // ---- Camera effects (OkayRenderer; docs/rendering/okay_renderer.md "Camera effects"). Saved as `postcam`
+            // when not the defaults; all off / neutral by default, so no existing scene changes. ----
+            bool  autoExposure = false;          // exposure measured from the frame each frame, the eye adapting over time
+            float exposureCompensation = 0.0f;   // EV added to the measured exposure (+1 twice as bright)
+            float adaptationSpeed = 1.5f;        // how fast the eye adapts (per second; darkening at half this)
+            std::string gradingLut;              // a 3D lookup table: a .cube file or an N^2 x N picture ("" none)
+            float lutStrength = 1.0f;            // 0 the frame as it is .. 1 fully through the table
+            float dofFStop = 0.0f;               // depth of field from a lens: f-number (0: the focus range above)
+            float dofFocalLength = 50.0f;        // mm
+            float dofSensorHeight = 24.0f;       // mm (full frame)
+            bool  motionBlur = false;            // per-object motion blur from the frame's motion
+            float motionBlurShutter = 0.5f;      // share of the frame time the shutter is open (0.5: 180 degrees)
+            float filmGrain = 0.0f;              // 0 none .. 1 strong
+            float grainSize = 1.0f;              // pixels per grain
         };
         PostSettings post;
 

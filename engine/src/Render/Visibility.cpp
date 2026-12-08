@@ -53,6 +53,10 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = MixF(h, mr.color.r); h = MixF(h, mr.color.g); h = MixF(h, mr.color.b); h = MixF(h, mr.color.a);
     h = MixF(h, mr.emissive.r); h = MixF(h, mr.emissive.g); h = MixF(h, mr.emissive.b);
     h = MixF(h, mr.metallic); h = MixF(h, mr.specular); h = MixF(h, mr.shininess); h = MixF(h, mr.roughness);
+    for (float f : {mr.clearCoat, mr.clearCoatRoughness, mr.sheenColor.r, mr.sheenColor.g, mr.sheenColor.b, mr.sheenRoughness, mr.subsurface,
+                    mr.subsurfaceColor.r, mr.subsurfaceColor.g, mr.subsurfaceColor.b, mr.thickness, mr.anisotropy, mr.anisotropyRotation,
+                    mr.emissiveStrength, mr.emissiveNits, mr.transmission, mr.ior, mr.attenuationColor.r, mr.attenuationColor.g,
+                    mr.attenuationColor.b, mr.attenuationDistance}) h = MixF(h, f);
     h = MixF(h, mr.reflectivity); h = MixF(h, mr.tiling.x); h = MixF(h, mr.tiling.y);
     h = MixF(h, mr.texOffset.x); h = MixF(h, mr.texOffset.y);
     h = Mix(h, std::hash<std::string>{}(mr.texture));
@@ -61,6 +65,8 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = Mix(h, std::hash<std::string>{}(mr.aoMap));
     h = Mix(h, std::hash<std::string>{}(mr.metallicRoughnessMap));
     h = Mix(h, std::hash<std::string>{}(mr.emissiveMap));
+    for (const std::string* m : {&mr.clearCoatMap, &mr.clearCoatRoughnessMap, &mr.sheenColorMap, &mr.sheenRoughnessMap, &mr.anisotropyMap})
+        h = Mix(h, std::hash<std::string>{}(*m));
     return h;
 }
 

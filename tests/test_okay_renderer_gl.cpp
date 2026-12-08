@@ -28,6 +28,7 @@
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
 #include "okay/Components/ReflectionProbe.hpp"
+#include "okay/Components/Decal.hpp"
 #include "okay/Render/LightProbeBake.hpp"
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Texture/Bc.hpp"
@@ -35,6 +36,7 @@
 #include "okay/Texture/Mip.hpp"
 #include "okay/Texture/Texture.hpp"
 #include <fstream>
+#include <functional>
 
 #include <filesystem>
 #include <system_error>
@@ -818,6 +820,714 @@ int main() {
             CHECK(std::abs((float)px[centre * 4] - want) <= 4.0f);
             CHECK(worst <= 3);
             CHECK(std::fabs(mean - want) <= 4.0);
+        }
+    }
+
+    // ---- the richer material models (MeshRenderer clearCoat, sheen*, subsurface*, anisotropy*, emissiveStrength/Nits) ----
+    auto eachMr = [](Scene& sc, const std::function<void(MeshRenderer&)>& fn) {
+        for (const auto& go : sc.Objects()) if (auto* mr = go->GetComponent<MeshRenderer>()) fn(*mr);
+    };
+    // Aim the scene's sun: travelling toward the camera (from behind the ball) when `fromBehind`.
+    auto aimSun = [](Scene& sc, bool fromBehind) {
+        for (const auto& go : sc.Objects())
+            if (go->GetComponent<Light>()) {
+                bool aimed = false;
+                for (float pitch : {20.0f, -20.0f})
+                    for (float yaw : {0.0f, 180.0f, 20.0f, 160.0f, -20.0f, 200.0f}) {
+                        if (aimed) break;
+                        go->transform->localRotation = Quat::Euler(pitch, yaw, 0);
+                        const Vec3 f = go->transform->Forward();
+                        aimed = f.y < 0.0f && (fromBehind ? f.z > 0.5f : f.z < -0.5f);
+                    }
+            }
+    };
+    auto ballMeanLuma = [&](const std::vector<std::uint8_t>& px) {
+        double s = 0; int n = 0;
+        for (std::size_t i = 0; i < (std::size_t)PW * PH; ++i) if (onBall(px, i)) { s += Luma(px, i * 4); ++n; }
+        return n ? s / n : 0.0;
+    };
+
+    TEST_STEP("clear coat: a sharp second highlight on a rough base; the white furnace still keeps the grey");
+    {
+        const Color base{0.45f, 0.06f, 0.05f, 1.0f};
+        Scene off{"coat off"}, on{"coat on"};
+        sphereScene(off, base, 0.0f, 0.5f, 2.0f, 1.0f, 0.05f);
+        sphereScene(on, base, 0.0f, 0.5f, 2.0f, 1.0f, 0.05f);
+        eachMr(on, [](MeshRenderer& mr) { mr.clearCoat = 1.0f; mr.clearCoatRoughness = 0.05f; });
+        const std::vector<std::uint8_t> a = renderBall(off), b = renderBall(on);
+        float pa = 0, pb = 0;
+        for (std::size_t i = 0; i < (std::size_t)PW * PH; ++i) if (onBall(a, i)) { pa = std::max(pa, Luma(a, i * 4)); pb = std::max(pb, Luma(b, i * 4)); }
+        std::printf("  brightest point: coat off %.1f, on %.1f\n", pa, pb);
+        CHECK(pb > pa + 60.0f);
+        // Furnace (no light, grey sky C, ambient C): the coat's reflection takes from the layer below what it adds.
+        const float C = 0.5f;
+        for (float cr : {0.05f, 0.5f}) {
+            Scene f{"coat furnace"};
+            sphereScene(f, Color::White, 0.0f, 0.5f, 2.0f, 0.0f, C);
+            f.renderSettings.skybox = true;
+            f.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+            f.renderSettings.skyTop = f.renderSettings.skyHorizon = f.renderSettings.skyBottom = Color{C, C, C, 1.0f};
+            eachMr(f, [cr](MeshRenderer& mr) { mr.clearCoat = 1.0f; mr.clearCoatRoughness = cr; });
+            const std::vector<std::uint8_t> px = renderBall(f);
+            const double mean = ballMeanLuma(px);
+            std::printf("  furnace with a clear coat of roughness %.2f: mean %.1f (expected %.1f)\n", cr, mean, C * 255.0f);
+            CHECK(std::fabs(mean - C * 255.0) <= 6.0);
+        }
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_mat_coat_off.png", rhitest::FlipRows(a.data(), PW, PH), PW, PH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_mat_coat_on.png", rhitest::FlipRows(b.data(), PW, PH), PW, PH);
+        }
+    }
+
+    TEST_STEP("sheen: a cloth's bright rim at grazing angles, little change facing the light");
+    {
+        Scene off{"sheen off"}, on{"sheen on"};
+        sphereScene(off, Color{0.08f, 0.08f, 0.2f, 1.0f}, 0.0f, 0.0f, 2.0f, 1.0f, 0.02f);
+        sphereScene(on, Color{0.08f, 0.08f, 0.2f, 1.0f}, 0.0f, 0.0f, 2.0f, 1.0f, 0.02f);
+        aimSun(off, false); aimSun(on, false);   // light from behind the camera: the rim is where the sheen is
+        eachMr(on, [](MeshRenderer& mr) { mr.sheenColor = Color{1.0f, 1.0f, 1.0f, 1.0f}; mr.sheenRoughness = 0.4f; });
+        const std::vector<std::uint8_t> a = renderBall(off), b = renderBall(on);
+        // The ball's centre and radius from its pixels; rim = the outer 15 %, middle = the inner 40 %.
+        double cx = 0, cy = 0; int n = 0;
+        for (int y = 0; y < PH; ++y) for (int x = 0; x < PW; ++x) if (onBall(a, (std::size_t)y * PW + x)) { cx += x; cy += y; ++n; }
+        cx /= std::max(n, 1); cy /= std::max(n, 1);
+        const double rad = std::sqrt(n / 3.14159265);
+        double rimA = 0, rimB = 0, midA = 0, midB = 0; int nr = 0, nm = 0;
+        for (int y = 0; y < PH; ++y) for (int x = 0; x < PW; ++x) {
+            const std::size_t i = (std::size_t)y * PW + x;
+            if (!onBall(a, i) || !onBall(b, i)) continue;
+            const double d = std::hypot(x - cx, y - cy) / rad;
+            if (d > 0.85) { rimA += Luma(a, i * 4); rimB += Luma(b, i * 4); ++nr; }
+            else if (d < 0.4) { midA += Luma(a, i * 4); midB += Luma(b, i * 4); ++nm; }
+        }
+        rimA /= std::max(nr, 1); rimB /= std::max(nr, 1); midA /= std::max(nm, 1); midB /= std::max(nm, 1);
+        std::printf("  rim: sheen off %.1f, on %.1f; middle: off %.1f, on %.1f\n", rimA, rimB, midA, midB);
+        CHECK(rimB > rimA + 8.0);
+        CHECK(rimB - rimA > 2.0 * (midB - midA));
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_mat_sheen_off.png", rhitest::FlipRows(a.data(), PW, PH), PW, PH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_mat_sheen_on.png", rhitest::FlipRows(b.data(), PW, PH), PW, PH);
+        }
+    }
+
+    TEST_STEP("subsurface: lit from behind, a thin ball lets red light through; a thick one much less");
+    {
+        Scene off{"sss off"}, thin{"sss thin"}, thick{"sss thick"};
+        for (Scene* sc : {&off, &thin, &thick}) { sphereScene(*sc, Color{0.9f, 0.8f, 0.7f, 1.0f}, 0.0f, 0.5f, 8.0f, 1.5f, 0.02f); aimSun(*sc, true); }
+        eachMr(thin, [](MeshRenderer& mr) { mr.subsurface = 1.0f; mr.thickness = 0.02f; });
+        eachMr(thick, [](MeshRenderer& mr) { mr.subsurface = 1.0f; mr.thickness = 0.5f; });
+        const std::vector<std::uint8_t> a = renderBall(off), b = renderBall(thin), c = renderBall(thick);
+        auto meanRed = [&](const std::vector<std::uint8_t>& px) {
+            double s = 0; int n = 0;
+            for (std::size_t i = 0; i < (std::size_t)PW * PH; ++i) if (onBall(px, i)) { s += px[i * 4]; ++n; }
+            return n ? s / n : 0.0;
+        };
+        const double ra = meanRed(a), rb = meanRed(b), rc = meanRed(c);
+        std::printf("  mean red over the ball seen from the dark side: off %.1f, thin %.1f, thick %.1f\n", ra, rb, rc);
+        CHECK(rb > ra + 15.0);
+        CHECK(rc < rb - 10.0);
+        CHECK(rc >= ra - 1.0);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_mat_sss_off.png", rhitest::FlipRows(a.data(), PW, PH), PW, PH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_mat_sss_on.png", rhitest::FlipRows(b.data(), PW, PH), PW, PH);
+        }
+    }
+
+    TEST_STEP("brushed highlights (GGX anisotropy along the mesh's tangent): the highlight stretches, turned 90 degrees the other way");
+    {
+        // The highlight's shape: the spread of the pixels above half its peak along x and along y.
+        auto shape = [&](float aniso, float rotDeg, std::vector<std::uint8_t>* keep) {
+            Scene a{"aniso"}, b{"aniso no sun"};
+            sphereScene(a, Color{0.9f, 0.9f, 0.9f, 1.0f}, 1.0f, 0.5f, 64.0f, 0.8f, 0.02f);
+            sphereScene(b, Color{0.9f, 0.9f, 0.9f, 1.0f}, 1.0f, 0.5f, 64.0f, 0.0f, 0.02f);
+            for (Scene* sc : {&a, &b}) eachMr(*sc, [&](MeshRenderer& mr) { mr.anisotropy = aniso; mr.anisotropyRotation = rotDeg; });
+            const std::vector<std::uint8_t> lit = renderBall(a), dark = renderBall(b);
+            std::vector<float> d((std::size_t)PW * PH, 0.0f);
+            float pk = 0;
+            for (std::size_t i = 0; i < d.size(); ++i) if (onBall(lit, i)) { d[i] = Luma(lit, i * 4) - Luma(dark, i * 4); pk = std::max(pk, d[i]); }
+            double sx = 0, sy = 0, sxx = 0, syy = 0, w = 0;
+            for (int y = 0; y < PH; ++y) for (int x = 0; x < PW; ++x) {
+                const float v = d[(std::size_t)y * PW + x];
+                if (v <= 0.5f * pk) continue;
+                sx += x; sy += y; sxx += (double)x * x; syy += (double)y * y; w += 1;
+            }
+            if (keep) *keep = lit;
+            if (w < 2) return 1.0;
+            const double vx = sxx / w - (sx / w) * (sx / w), vy = syy / w - (sy / w) * (sy / w);
+            return std::sqrt(std::max(vx, 0.01) / std::max(vy, 0.01));
+        };
+        std::vector<std::uint8_t> isoPx, anPx, an90Px;
+        const double iso = shape(0.0f, 0.0f, &isoPx), along = shape(0.85f, 0.0f, &anPx), across = shape(0.85f, 90.0f, &an90Px);
+        std::printf("  the highlight's width over its height: none %.2f, brushed %.2f, brushed turned 90 degrees %.2f\n", iso, along, across);
+        CHECK(std::fabs(std::log(along / iso)) > std::log(1.4));
+        CHECK(std::fabs(std::log(across / iso)) > std::log(1.4));
+        CHECK((along - iso) * (across - iso) < 0.0);   // the stretch turns with the rotation
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_mat_aniso_off.png", rhitest::FlipRows(isoPx.data(), PW, PH), PW, PH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_mat_aniso_on.png", rhitest::FlipRows(anPx.data(), PW, PH), PW, PH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_mat_aniso_90.png", rhitest::FlipRows(an90Px.data(), PW, PH), PW, PH);
+        }
+    }
+
+    TEST_STEP("glow strength and glow in nits: the emissive colour scaled, the nits on the lights' lux scale");
+    {
+        auto glow = [&](float strength, float nits) {
+            Scene sc{"glow"};
+            sphereScene(sc, Color::Black, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f);
+            eachMr(sc, [&](MeshRenderer& mr) { mr.emissive = Color{0.2f, 0.1f, 0.05f, 1.0f}; mr.emissiveStrength = strength; mr.emissiveNits = nits; });
+            const std::vector<std::uint8_t> px = renderBall(sc);
+            const std::size_t centre = (std::size_t)(PH / 2) * PW + PW / 2;
+            return (int)px[centre * 4];
+        };
+        const int one = glow(1.0f, 0.0f), three = glow(3.0f, 0.0f);
+        // pi * nits / 20000 lux (no real-world lights: the default reference) = 2.
+        const float nits2 = 2.0f * kDefaultReferenceLux / 3.14159265f;
+        const int two = glow(2.0f, 0.0f), twoNits = glow(1.0f, nits2);
+        std::printf("  centre red: strength 1 -> %d, 2 -> %d, 3 -> %d; %.0f nits -> %d\n", one, two, three, nits2, twoNits);
+        CHECK(std::abs(one - 51) <= 3);
+        CHECK(std::abs(three - 153) <= 5);
+        CHECK(std::abs(twoNits - two) <= 2);
+    }
+
+    TEST_STEP("decals: a projected decal colours only inside its box, fades with the angle, follows a moving parent");
+    {
+        const Vec3 dEye{0, 7.0f, 0};
+        const Mat4 dVp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 50.0f) * Mat4::LookAt(dEye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+        auto column = [&](const Vec3& p) {
+            const Vec4 c = dVp * Vec4{p.x, p.y, p.z, 1.0f};
+            return (c.x / c.w * 0.5f + 0.5f) * PW;
+        };
+        auto pointDown = [](GameObject* go) {
+            for (float pitch : {90.0f, -90.0f}) {
+                go->transform->localRotation = Quat::Euler(pitch, 0, 0);
+                if (go->transform->Forward().y < -0.99f) return;
+            }
+        };
+        // A grey floor seen from above, lit from above; `withBall` puts a white ball on it instead.
+        auto floorScene = [&](Scene& sc, bool withBall) {
+            GameObject* fl = sc.CreateGameObject("Floor");
+            auto* mr = fl->AddComponent<MeshRenderer>();
+            mr->mesh = Mesh::Cube(1.0f);
+            mr->color = Color{0.6f, 0.6f, 0.6f, 1.0f};
+            fl->transform->localScale = Vec3{10.0f, 0.2f, 10.0f};
+            if (withBall) {
+                GameObject* b = sc.CreateGameObject("Ball");
+                auto* bm = b->AddComponent<MeshRenderer>();
+                bm->mesh = Mesh::Sphere(1.0f, 48, 64);
+                bm->color = Color{0.9f, 0.9f, 0.9f, 1.0f};
+                b->transform->localPosition = Vec3{0, 0.1f, 0};
+            }
+            GameObject* sun = sc.CreateGameObject("Sun");
+            auto* l = sun->AddComponent<Light>();
+            l->intensity = 0.7f; l->ambient = 0.3f; l->castShadows = false;
+            pointDown(sun);
+            sc.renderSettings.skybox = false;
+            sc.renderSettings.tonemap = false;
+            sc.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+        };
+        auto addDecal = [&](Scene& sc, GameObject* parent) {
+            GameObject* go = sc.CreateGameObject("Stain");
+            if (parent) go->transform->SetParent(parent->transform, false);
+            go->transform->localPosition = Vec3{0, 0.8f, 0};
+            pointDown(go);
+            auto* d = go->AddComponent<Decal>();
+            d->tint = Color{1.0f, 0.0f, 0.0f, 1.0f};
+            d->size = Vec3{2.0f, 2.0f, 1.5f};
+            return d;
+        };
+        auto render = [&](Scene& sc) {
+            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+            return rhitest::Bytes(r->RenderScene(sc, dVp, dEye, PW, PH, clear), PW, PH);
+        };
+        auto red = [](const std::vector<std::uint8_t>& px, std::size_t i) { return (int)px[i * 4] - (int)px[i * 4 + 1]; };
+
+        // 1. Only inside the box: the box's footprint on the floor, columns lo..hi (and the same rows, it is square).
+        Scene plain{"no decal"}, withD{"decal"};
+        floorScene(plain, false); floorScene(withD, false);
+        addDecal(withD, nullptr);
+        const std::vector<std::uint8_t> p0 = render(plain), p1 = render(withD);
+        const float lo = column(Vec3{-1.0f, 0.1f, 0}), hi = column(Vec3{1.0f, 0.1f, 0});
+        const float flo = std::min(lo, hi), fhi = std::max(lo, hi), mid = 0.5f * (flo + fhi);
+        int inside = 0, insideRed = 0, outsideRed = 0;
+        for (int y = 0; y < PH; ++y) for (int x = 0; x < PW; ++x) {
+            const std::size_t i = (std::size_t)y * PW + x;
+            const float dx = std::fabs(x + 0.5f - mid), dy = std::fabs(y + 0.5f - PH * 0.5f), half = 0.5f * (fhi - flo);
+            const bool isRed = red(p1, i) > 60;
+            if (dx < half - 1.5f && dy < half - 1.5f) { ++inside; insideRed += isRed; }
+            else if (dx > half + 1.5f || dy > half + 1.5f) outsideRed += isRed || std::abs((int)p1[i * 4] - (int)p0[i * 4]) > 2;
+        }
+        std::printf("  the box covers columns %.1f..%.1f: %d of %d pixels inside it red, %d red outside; decals drawn %d\n",
+                    flo, fhi, insideRed, inside, outsideRed, r->Scene3D()->FrameDecalCount());
+        CHECK(inside > 100 && insideRed == inside);
+        CHECK(outsideRed == 0);
+        CHECK(r->Scene3D()->FrameDecalCount() == 1);
+
+        // 2. The angle fade on a ball: full where the surface faces the projector within (max angle - angle fade), none
+        //    past the max angle, in between between.
+        Scene bPlain{"ball"}, bDecal{"ball decal"};
+        floorScene(bPlain, true); floorScene(bDecal, true);
+        Decal* bd = addDecal(bDecal, nullptr);
+        bd->size = Vec3{3.0f, 3.0f, 3.0f};
+        bd->maxAngle = 40.0f; bd->angleFade = 20.0f;   // full up to 20 degrees, none past 40
+        for (const auto& go : bDecal.Objects()) if (go->name == "Stain") go->transform->localPosition = Vec3{0, 1.6f, 0};
+        const std::vector<std::uint8_t> b0 = render(bPlain), b1 = render(bDecal);
+        // How much of the decal (0..1) at a point of the ball turned `deg` degrees from the top, averaged left and right.
+        auto amount = [&](float deg) {
+            const float s = std::sin(deg * 0.0174532925f), c = std::cos(deg * 0.0174532925f);
+            float sum = 0;
+            for (float side : {-1.0f, 1.0f}) {
+                const int x = (int)column(Vec3{side * s, 0.1f + c, 0});
+                const std::size_t i = (std::size_t)(PH / 2) * PW + (std::size_t)std::min(std::max(x, 0), PW - 1);
+                // The ball is grey-white: green falls as the red decal comes in (green of the decal: 0).
+                sum += b0[i * 4 + 1] > 0 ? 1.0f - (float)b1[i * 4 + 1] / (float)b0[i * 4 + 1] : 0.0f;
+            }
+            return sum * 0.5f;
+        };
+        const float a10 = amount(10.0f), a30 = amount(30.0f), a50 = amount(50.0f);
+        std::printf("  decal amount on the ball: 10 degrees %.2f, 30 degrees %.2f, 50 degrees %.2f (max 40, fade 20)\n", a10, a30, a50);
+        CHECK(a10 > 0.9f);
+        CHECK(a30 > 0.15f && a30 < 0.85f);
+        CHECK(a50 < 0.05f);
+
+        // 3. Parented: the decal moves with its parent (no Project needed).
+        Scene mv{"moving"};
+        floorScene(mv, false);
+        GameObject* cart = mv.CreateGameObject("Cart");
+        addDecal(mv, cart);
+        auto centreColumn = [&](const std::vector<std::uint8_t>& px) {
+            double s = 0; int n = 0;
+            for (int x = 0; x < PW; ++x) { const std::size_t i = (std::size_t)(PH / 2) * PW + x; if (red(px, i) > 60) { s += x + 0.5; ++n; } }
+            return n ? s / n : -1.0;
+        };
+        const std::vector<std::uint8_t> m0 = render(mv);
+        const double c0 = centreColumn(m0);
+        cart->transform->localPosition = Vec3{1.5f, 0, 0};
+        mv.Update(0.0f);
+        const std::vector<std::uint8_t> m1 = rhitest::Bytes(r->RenderScene(mv, dVp, dEye, PW, PH, clear), PW, PH);
+        const double c1 = centreColumn(m1);
+        const double want0 = column(Vec3{0, 0.1f, 0}), want1 = column(Vec3{1.5f, 0.1f, 0});
+        std::printf("  the red patch's middle column: %.1f (expected %.1f), after the parent moved %.1f (expected %.1f)\n", c0, want0, c1, want1);
+        CHECK(std::fabs(c0 - want0) < 1.5);
+        CHECK(std::fabs(c1 - want1) < 1.5);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_decal_floor.png", rhitest::FlipRows(p1.data(), PW, PH), PW, PH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_decal_ball.png", rhitest::FlipRows(b1.data(), PW, PH), PW, PH);
+        }
+    }
+
+    // ---- transmission (MeshRenderer::transmission, ior, thickness, attenuation): glass refracting the frame behind ----
+    {
+        const int GW = 128, GH = 96;
+        const Vec3 gEye{0, 0, 4.0f};
+        const Mat4 gVp = Mat4::Perspective(40.0f, (float)GW / GH, 0.1f, 50.0f) * Mat4::LookAt(gEye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        const Mat4 gInv = gVp.Inverse();
+        const float wallZ = -0.6f;   // the backdrop's front face
+        // A backdrop, black left of x = 0 and white right of it (unlit: its colour is the pixel), and a slab of glass in
+        // front, turned `yawDeg` about y. The slab's material: no specular (the pixel is the refracted frame alone).
+        auto glassScene = [&](Scene& sc, float yawDeg, float ior, float thick, float rough, Color att, float attDist, bool slab) {
+            for (int side = 0; side < 2; ++side) {
+                GameObject* w = sc.CreateGameObject(side ? "White" : "Black");
+                auto* m = w->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f); m->unlit = true;
+                m->color = side ? Color::White : Color::Black;
+                w->transform->localScale = Vec3{10.0f, 10.0f, 0.2f};
+                w->transform->localPosition = Vec3{side ? 5.0f : -5.0f, 0.0f, wallZ - 0.1f};
+            }
+            if (slab) {
+                GameObject* g = sc.CreateGameObject("Glass");
+                auto* m = g->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f);
+                m->color = Color::White;
+                m->specular = 0.0f; m->metallic = 0.0f; m->roughness = rough;
+                m->transmission = 1.0f; m->ior = ior; m->thickness = thick;
+                m->attenuationColor = att; m->attenuationDistance = attDist;
+                g->transform->localScale = Vec3{1.6f, 1.6f, 0.1f};
+                g->transform->localRotation = Quat::Euler(0, yawDeg, 0);
+            }
+            GameObject* sun = sc.CreateGameObject("Sun");
+            sun->AddComponent<Light>()->intensity = 0.0f;
+            sc.renderSettings.skybox = false;
+            sc.renderSettings.tonemap = false;
+            sc.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+        };
+        auto renderGlass = [&](Scene& sc) {
+            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+            return rhitest::Bytes(r->RenderScene(sc, gVp, gEye, GW, GH, clear), GW, GH);
+        };
+        // The white edge along the middle row: the fractional column where the red channel crosses 128 (left to right),
+        // and how many columns the change takes (between 10 % and 90 %).
+        auto edgeOf = [&](const std::vector<std::uint8_t>& px, float* width) {
+            const std::size_t row = (std::size_t)(GH / 2) * GW;
+            float at = -1.0f;
+            int lo = -1, hi = -1;
+            for (int x = 0; x + 1 < GW; ++x) {
+                const float a = px[(row + x) * 4], b = px[(row + x + 1) * 4];
+                if (at < 0.0f && a < 128.0f && b >= 128.0f) at = x + 0.5f + (128.0f - a) / std::max(b - a, 1.0f);
+                if (lo < 0 && b >= 25.5f) lo = x + 1;
+                if (hi < 0 && b >= 229.5f) hi = x + 1;
+            }
+            if (width) *width = (float)(hi - lo);
+            return at;
+        };
+        auto column = [&](const Vec3& p) { const Vec4 c = gVp * Vec4{p.x, p.y, p.z, 1.0f}; return (c.x / c.w * 0.5f + 0.5f) * GW; };
+        // The model's prediction (Pbr.hpp TransmissionExit, as lit computes it): the column whose ray, entering the slab's
+        // front face, leaves at a point seen where the backdrop's edge is.
+        auto predicted = [&](float yawDeg, float ior, float thick) {
+            const Quat q = Quat::Euler(0, yawDeg, 0);
+            const Vec3 n = (q * Vec3{0, 0, 1}).Normalized();
+            const Vec3 face = n * 0.05f;
+            const float edgeCol = column(Vec3{0, 0, wallZ});
+            float prev = -1e9f, prevX = 0.0f;
+            for (float x = 0.0f; x < (float)GW; x += 0.02f) {
+                const float ndc = x / GW * 2.0f - 1.0f;
+                const Vec4 a = gInv * Vec4{ndc, 0.0f, -1.0f, 1.0f}, b = gInv * Vec4{ndc, 0.0f, 1.0f, 1.0f};
+                const Vec3 pa{a.x / a.w, a.y / a.w, a.z / a.w}, pb{b.x / b.w, b.y / b.w, b.z / b.w};
+                const Vec3 d = (pb - pa).Normalized();
+                const float t = Vec3::Dot(face - pa, n) / Vec3::Dot(d, n);
+                const Vec3 p = pa + d * t;
+                const Vec3 exitP = pbr::TransmissionExit(p, (gEye - p).Normalized(), n, ior, thick);
+                const float diff = column(exitP) - edgeCol;
+                if (prev < 0.0f && diff >= 0.0f) return prevX + (x - prevX) * (-prev / std::max(diff - prev, 1e-6f));
+                prev = diff; prevX = x;
+            }
+            return -1.0f;
+        };
+
+        TEST_STEP("transmission: a glass slab shifts the scene behind by the offset its index of refraction gives (Snell's law)");
+        {
+            Scene none{"no glass"};
+            glassScene(none, 0.0f, 1.5f, 0.3f, 0.0f, Color::White, 0.0f, false);
+            const float bare = edgeOf(renderGlass(none), nullptr);
+            float measured[3], expect[3];
+            const float iors[3] = {1.0f, 1.5f, 2.0f};
+            std::vector<std::uint8_t> keep;
+            for (int k = 0; k < 3; ++k) {
+                Scene g{"glass"};
+                glassScene(g, 35.0f, iors[k], 0.3f, 0.0f, Color::White, 0.0f, true);
+                const std::vector<std::uint8_t> px = renderGlass(g);
+                measured[k] = edgeOf(px, nullptr);
+                expect[k] = predicted(35.0f, iors[k], 0.3f);
+                if (k == 1) keep = px;
+            }
+            std::printf("  the backdrop's edge at column %.2f without glass; through the slab turned 35 degrees: ior 1.0 %.2f (expected %.2f),"
+                        " 1.5 %.2f (%.2f), 2.0 %.2f (%.2f); see-through items %u, frame copied %d\n", bare, measured[0], expect[0],
+                        measured[1], expect[1], measured[2], expect[2], r->Scene3D()->LastStats().transmissive, (int)r->Scene3D()->LastStats().refraction);
+            CHECK(r->Scene3D()->LastStats().refraction && r->Scene3D()->LastStats().transmissive == 1);
+            CHECK(std::fabs(measured[0] - bare) < 1.0f);   // ior 1: straight through
+            for (int k = 0; k < 3; ++k) CHECK(std::fabs(measured[k] - expect[k]) < 1.0f);
+            CHECK(std::fabs(measured[1] - bare) > 2.0f && std::fabs(measured[2] - bare) > std::fabs(measured[1] - bare));
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_glass_slab.png", rhitest::FlipRows(keep.data(), GW, GH), GW, GH);
+        }
+
+        TEST_STEP("transmission: tinted glass absorbs by Beer-Lambert (a thick block more than a thin one); rough glass blurs");
+        {
+            const Color att{1.0f, 0.5f, 0.25f, 1.0f};
+            int green[2], blue[2];
+            const float thick[2] = {0.05f, 0.4f};
+            for (int k = 0; k < 2; ++k) {
+                Scene g{"tint"};
+                glassScene(g, 0.0f, 1.5f, thick[k], 0.0f, att, 0.2f, true);
+                const std::vector<std::uint8_t> px = renderGlass(g);
+                const std::size_t at = ((std::size_t)(GH / 2) * GW + (std::size_t)(GW / 2 + 12)) * 4;   // white behind
+                green[k] = px[at + 1]; blue[k] = px[at + 2];
+            }
+            const float wantG[2] = {255.0f * pbr::VolumeTransmittance(0.5f, 0.2f, thick[0]), 255.0f * pbr::VolumeTransmittance(0.5f, 0.2f, thick[1])};
+            const float wantB[2] = {255.0f * pbr::VolumeTransmittance(0.25f, 0.2f, thick[0]), 255.0f * pbr::VolumeTransmittance(0.25f, 0.2f, thick[1])};
+            std::printf("  white seen through tinted glass (0.5 green, 0.25 blue after 0.2 m): 0.05 m thick green %d blue %d (expected %.0f %.0f),"
+                        " 0.4 m green %d blue %d (expected %.0f %.0f)\n", green[0], blue[0], wantG[0], wantB[0], green[1], blue[1], wantG[1], wantB[1]);
+            for (int k = 0; k < 2; ++k) CHECK(std::fabs(green[k] - wantG[k]) <= 4.0f && std::fabs(blue[k] - wantB[k]) <= 4.0f);
+            CHECK(green[1] + 60 < green[0]);
+            float wSmooth = 0, wRough = 0;
+            Scene s0{"smooth"}, s1{"rough"};
+            glassScene(s0, 0.0f, 1.0f, 0.1f, 0.0f, Color::White, 0.0f, true);
+            glassScene(s1, 0.0f, 1.0f, 0.1f, 0.6f, Color::White, 0.0f, true);
+            const std::vector<std::uint8_t> p0 = renderGlass(s0), p1 = renderGlass(s1);
+            edgeOf(p0, &wSmooth); edgeOf(p1, &wRough);
+            std::printf("  the edge behind smooth glass takes %.0f columns, behind rough glass (roughness 0.6) %.0f\n", wSmooth, wRough);
+            CHECK(wSmooth <= 2.0f);
+            CHECK(wRough >= wSmooth + 2.0f);
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_glass_rough.png", rhitest::FlipRows(p1.data(), GW, GH), GW, GH);
+        }
+    }
+
+    TEST_STEP("clustered decals: 64 decals on a wall, each in its cluster's list; the ranked 8 without clusters");
+    {
+        const int DW = 160, DH = 120;
+        const Vec3 dEye{0, 0, 8.5f};   // the whole 8 x 8 grid in view
+        const Mat4 dVp = Mat4::Perspective(45.0f, (float)DW / DH, 0.1f, 50.0f) * Mat4::LookAt(dEye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        auto wallScene = [&](Scene& sc) {
+            GameObject* w = sc.CreateGameObject("Wall");
+            auto* m = w->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Cube(1.0f);
+            m->color = Color{0.6f, 0.6f, 0.6f, 1.0f};
+            w->transform->localScale = Vec3{8.0f, 8.0f, 0.2f};
+            w->transform->localPosition = Vec3{0, 0, -0.1f};
+            GameObject* sun = sc.CreateGameObject("Sun");
+            auto* l = sun->AddComponent<Light>();
+            l->intensity = 0.6f; l->ambient = 0.4f; l->castShadows = false;
+            sun->transform->localRotation = Quat::Euler(0, 180.0f, 0);   // along -z, onto the wall
+            if (sun->transform->Forward().z > 0.0f) sun->transform->localRotation = Quat::Euler(0, 0, 0);
+            for (int k = 0; k < 64; ++k) {
+                GameObject* go = sc.CreateGameObject("Spot");
+                go->transform->localPosition = Vec3{-2.8f + 0.8f * (float)(k % 8), -2.8f + 0.8f * (float)(k / 8), 0.5f};
+                go->transform->localRotation = Quat::Euler(0, 180.0f, 0);
+                if (go->transform->Forward().z > 0.0f) go->transform->localRotation = Quat::Euler(0, 0, 0);
+                auto* d = go->AddComponent<Decal>();
+                d->size = Vec3{0.5f, 0.5f, 1.0f};
+                d->tint = Color{1.0f, 0.0f, 0.0f, 1.0f};
+            }
+            sc.renderSettings.skybox = false;
+            sc.renderSettings.tonemap = false;
+            sc.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+        };
+        auto redAt = [&](const std::vector<std::uint8_t>& px, int k) {
+            const Vec4 c = dVp * Vec4{-2.8f + 0.8f * (float)(k % 8), -2.8f + 0.8f * (float)(k / 8), 0.0f, 1.0f};
+            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * DW), yUp = (int)((c.y / c.w * 0.5f + 0.5f) * DH);
+            // Rows: the read-back's row 0 is the bottom on a bottom-left device (FlipRows saves them upright).
+            const int y = r->GetDevice()->GetCaps().originBottomLeft ? yUp : DH - 1 - yUp;
+            const std::size_t i = ((std::size_t)std::min(std::max(y, 0), DH - 1) * DW + (std::size_t)std::min(std::max(x, 0), DW - 1)) * 4;
+            return (int)px[i] - (int)px[i + 1] > 80;
+        };
+        Scene sc{"64 decals"};
+        wallScene(sc);
+        const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(sc, dVp, dEye, DW, DH, clear), DW, DH);
+        const SceneRenderer::Stats st = r->Scene3D()->LastStats();
+        int red = 0;
+        for (int k = 0; k < 64; ++k) red += redAt(px, k);
+        const bool canCluster = r->GetDevice()->GetComputeCaps().compute;
+        std::printf("  decals drawn %d (through the clusters: %d), %d of 64 decal centres red\n", r->Scene3D()->FrameDecalCount(), (int)st.decalsClustered, red);
+        if (canCluster) {
+            CHECK(st.decalsClustered && r->Scene3D()->FrameDecalCount() == 64);
+            CHECK(red == 64);
+        }
+        // Without clusters (a renderer built with ClusteredLighting off, as on a device without compute): the 8 that
+        // look largest (the ones nearest the middle, closest to the eye).
+        SceneRenderer::ClusteredLighting() = false;
+        SceneRenderer fixedR(*r->GetDevice());
+        const bool fixedOk = fixedR.Init();
+        SceneRenderer::ClusteredLighting() = true;
+        CHECK(fixedOk);
+        if (fixedOk) {
+            fixedR.Screen() = r->Scene3D()->Screen();
+            std::vector<std::uint8_t> fp((std::size_t)DW * DH * 4, 0);
+            fixedR.Render(sc, dVp, dEye, DW, DH, clear, nullptr, fp.data());
+            int fred = 0;
+            for (int k = 0; k < 64; ++k) fred += redAt(fp, k);
+            std::printf("  without clusters: %d decals drawn, %d centres red\n", fixedR.FrameDecalCount(), fred);
+            CHECK(fixedR.FrameDecalCount() == 8 && fred == 8);
+            CHECK(!redAt(fp, 0) && !redAt(fp, 63));   // the corners are the least important
+        }
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_decals_64.png", rhitest::FlipRows(px.data(), DW, DH), DW, DH);
+    }
+
+    TEST_STEP("material maps: a clear coat / sheen map at half strength gives the halfway picture; the brushed map turns the stretch");
+    {
+        auto grey = [](const char* name, Color c) {
+            Image im(4, 4);
+            for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) im.SetPixel(x, y, c);
+            RegisterTexture(name, im);
+        };
+        grey("@okr_map_half", Color{0.5f, 0.5f, 0.5f, 0.5f});
+        grey("@okr_map_turn", Color{0.5f, 1.0f, 1.0f, 1.0f});   // anisotropy: direction (0, 1) (90 degrees), full strength
+        auto ball = [&](const std::function<void(MeshRenderer&)>& fn, bool fromFront) {
+            Scene s{"maps"};
+            sphereScene(s, Color{0.3f, 0.12f, 0.1f, 1.0f}, 0.0f, 0.5f, 4.0f, 0.8f, 0.05f);
+            if (!fromFront) aimSun(s, false);
+            eachMr(s, fn);
+            return renderBall(s);
+        };
+        auto meanDiff = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+            double sum = 0; int n = 0;
+            for (std::size_t i = 0; i < (std::size_t)PW * PH; ++i) if (onBall(a, i)) { for (int k = 0; k < 3; ++k) sum += std::abs((int)a[i * 4 + k] - (int)b[i * 4 + k]); n += 3; }
+            return n ? sum / n : 0.0;
+        };
+        auto halfway = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, const std::vector<std::uint8_t>& m) {
+            double sum = 0; int n = 0;
+            for (std::size_t i = 0; i < (std::size_t)PW * PH; ++i)
+                if (onBall(m, i)) for (int k = 0; k < 3; ++k) { sum += std::fabs(m[i * 4 + k] - 0.5 * (a[i * 4 + k] + b[i * 4 + k])); ++n; }
+            return n ? sum / n : 0.0;
+        };
+        const std::vector<std::uint8_t> c0 = ball([](MeshRenderer&) {}, true);
+        const std::vector<std::uint8_t> c1 = ball([](MeshRenderer& m) { m.clearCoat = 1.0f; m.clearCoatRoughness = 0.2f; }, true);
+        const std::vector<std::uint8_t> cm = ball([](MeshRenderer& m) { m.clearCoat = 1.0f; m.clearCoatRoughness = 0.2f; m.clearCoatMap = "@okr_map_half"; }, true);
+        const std::vector<std::uint8_t> s0 = ball([](MeshRenderer& m) { m.specular = 0.0f; }, false);
+        const std::vector<std::uint8_t> s1 = ball([](MeshRenderer& m) { m.specular = 0.0f; m.sheenColor = Color{0.8f, 0.8f, 0.8f, 1.0f}; }, false);
+        const std::vector<std::uint8_t> sm = ball([](MeshRenderer& m) { m.specular = 0.0f; m.sheenColor = Color{0.8f, 0.8f, 0.8f, 1.0f}; m.sheenColorMap = "@okr_map_half"; }, false);
+        const std::vector<std::uint8_t> a90 = ball([](MeshRenderer& m) { m.metallic = 1.0f; m.color = Color{0.9f, 0.9f, 0.9f, 1.0f}; m.shininess = 64.0f; m.anisotropy = 0.85f; m.anisotropyRotation = 90.0f; }, true);
+        const std::vector<std::uint8_t> a0 = ball([](MeshRenderer& m) { m.metallic = 1.0f; m.color = Color{0.9f, 0.9f, 0.9f, 1.0f}; m.shininess = 64.0f; m.anisotropy = 0.85f; }, true);
+        const std::vector<std::uint8_t> am = ball([](MeshRenderer& m) { m.metallic = 1.0f; m.color = Color{0.9f, 0.9f, 0.9f, 1.0f}; m.shininess = 64.0f; m.anisotropy = 0.85f; m.anisotropyMap = "@okr_map_turn"; }, true);
+        const double coatGap = meanDiff(c0, c1), coatHalf = halfway(c0, c1, cm);
+        const double sheenGap = meanDiff(s0, s1), sheenHalf = halfway(s0, s1, sm);
+        const double turnMap = meanDiff(am, a90), turnNone = meanDiff(a0, a90);
+        std::printf("  clear coat: off vs on %.2f, the half map from halfway %.2f; sheen: off vs on %.2f, half map from halfway %.2f;"
+                    " brushed map (90 degrees) vs rotation 90 %.2f (vs rotation 0: %.2f)\n", coatGap, coatHalf, sheenGap, sheenHalf, turnMap, turnNone);
+        CHECK(coatGap > 1.5 && coatHalf < 1.0 && coatHalf < coatGap / 4.0);
+        CHECK(sheenGap > 3.0 && sheenHalf < 1.0 && sheenHalf < sheenGap / 4.0);
+        CHECK(turnNone > 1.0 && turnMap < 0.5 && turnMap < turnNone / 4.0);
+    }
+
+    // Large pictures for people to look at (only when OKAY_TEST_SHOTS is set): a row of spheres, one per material model,
+    // and decals on a wall and a floor, each with the features on and off.
+    if (shots) {
+        TEST_STEP("showcase pictures (960 x 540): the material models and decals, on and off");
+        const int SW = 960, SH = 540;
+        const Vec3 sEye{0, 1.6f, 7.5f};
+        const Mat4 sVp = Mat4::Perspective(38.0f, (float)SW / SH, 0.1f, 60.0f) * Mat4::LookAt(sEye, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+        auto stage = [](Scene& sc) {
+            GameObject* fl = sc.CreateGameObject("Floor");
+            auto* fm = fl->AddComponent<MeshRenderer>();
+            fm->mesh = Mesh::Cube(1.0f);
+            fm->color = Color{0.55f, 0.55f, 0.58f, 1.0f};
+            fm->specular = 0.5f; fm->shininess = 16.0f;
+            fl->transform->localScale = Vec3{16.0f, 0.2f, 10.0f};
+            fl->transform->localPosition = Vec3{0, -0.1f, 0};
+            GameObject* wall = sc.CreateGameObject("Wall");
+            auto* wm = wall->AddComponent<MeshRenderer>();
+            wm->mesh = Mesh::Cube(1.0f);
+            wm->color = Color{0.7f, 0.68f, 0.62f, 1.0f};
+            wm->specular = 0.5f; wm->shininess = 8.0f;
+            wall->transform->localScale = Vec3{16.0f, 6.0f, 0.2f};
+            wall->transform->localPosition = Vec3{0, 3.0f, -2.5f};
+            GameObject* sun = sc.CreateGameObject("Sun");
+            auto* l = sun->AddComponent<Light>();
+            l->intensity = 1.1f; l->ambient = 0.25f;
+            sun->transform->localRotation = Quat::Euler(40.0f, 200.0f, 0);
+            if (sun->transform->Forward().z > 0.0f) sun->transform->localRotation = Quat::Euler(40.0f, 20.0f, 0);
+            GameObject* rim = sc.CreateGameObject("Back light");   // behind the spheres: the subsurface and sheen show
+            auto* rl = rim->AddComponent<Light>();
+            rl->type = Light::Type::Point; rl->intensity = 2.0f; rl->range = 6.0f;
+            rl->color = Color{1.0f, 0.9f, 0.8f, 1.0f};
+            rim->transform->localPosition = Vec3{0.0f, 1.2f, -1.6f};
+            sc.renderSettings.skybox = true;
+            sc.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+            sc.renderSettings.skyTop = Color{0.25f, 0.45f, 0.85f, 1.0f};
+            sc.renderSettings.skyHorizon = Color{0.75f, 0.78f, 0.8f, 1.0f};
+            sc.renderSettings.skyBottom = Color{0.35f, 0.3f, 0.25f, 1.0f};
+            sc.renderSettings.post.bloom = true;
+        };
+        auto shoot = [&](Scene& sc, const char* name) {
+            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+            std::vector<std::uint8_t> px;
+            for (int f = 0; f < 6; ++f) px = rhitest::Bytes(r->RenderScene(sc, sVp, sEye, SW, SH, clear), SW, SH);   // TAA settles
+            rhitest::SaveUpright(std::string(shots) + "/" + name, rhitest::FlipRows(px.data(), SW, SH), SW, SH);
+        };
+        for (int on = 0; on < 2; ++on) {
+            Scene sc{"materials"};
+            stage(sc);
+            const char* names[6] = {"Plain", "Clear coat", "Sheen", "Subsurface", "Brushed", "Glow"};
+            for (int k = 0; k < 6; ++k) {
+                GameObject* b = sc.CreateGameObject(names[k]);
+                auto* mr = b->AddComponent<MeshRenderer>();
+                mr->mesh = Mesh::Sphere(0.6f, 48, 64);
+                b->transform->localPosition = Vec3{-3.75f + 1.5f * k, 0.6f, 0};
+                mr->specular = 0.5f; mr->shininess = 16.0f;
+                mr->color = Color{0.7f, 0.12f, 0.1f, 1.0f};
+                if (k == 1) { mr->shininess = 4.0f; if (on) { mr->clearCoat = 1.0f; mr->clearCoatRoughness = 0.03f; } }
+                if (k == 2) { mr->color = Color{0.08f, 0.1f, 0.3f, 1.0f}; mr->shininess = 2.0f; mr->specular = 0.0f;
+                              if (on) { mr->sheenColor = Color{0.9f, 0.9f, 1.0f, 1.0f}; mr->sheenRoughness = 0.4f; } }
+                if (k == 3) { mr->color = Color{0.85f, 0.65f, 0.55f, 1.0f}; if (on) { mr->subsurface = 1.0f; mr->thickness = 0.03f; } }
+                if (k == 4) { mr->color = Color{0.9f, 0.9f, 0.92f, 1.0f}; mr->metallic = 1.0f; mr->shininess = 64.0f;
+                              if (on) mr->anisotropy = 0.85f; }
+                if (k == 5) { mr->color = Color{0.1f, 0.1f, 0.1f, 1.0f}; mr->emissive = Color{1.0f, 0.45f, 0.1f, 1.0f};
+                              mr->emissiveStrength = on ? 4.0f : 1.0f; }
+            }
+            shoot(sc, on ? "okr_showcase_materials_on.png" : "okr_showcase_materials_off.png");
+        }
+        // Decal pictures, made here: a ring-shaped stain with soft alpha, and bumps (a tangent-space normal picture).
+        Image stain(128, 128), bumps(128, 128);
+        for (int y = 0; y < 128; ++y)
+            for (int x = 0; x < 128; ++x) {
+                const float u = (x + 0.5f) / 64.0f - 1.0f, v = (y + 0.5f) / 64.0f - 1.0f, d = std::sqrt(u * u + v * v);
+                const float ring = std::max(0.0f, 1.0f - std::fabs(d - 0.65f) / 0.25f) + std::max(0.0f, 0.6f - d) * 0.8f;
+                stain.SetPixel(x, y, Color{0.25f, 0.12f, 0.04f, std::min(1.0f, ring)});
+                const float nx = 0.45f * std::sin(u * 9.0f) * std::cos(v * 9.0f), ny = 0.45f * std::cos(u * 9.0f) * std::sin(v * 9.0f);
+                bumps.SetPixel(x, y, Color{nx * 0.5f + 0.5f, ny * 0.5f + 0.5f, 1.0f, d < 0.95f ? 1.0f : 0.0f});
+            }
+        RegisterTexture("@okr_decal_stain", stain);
+        RegisterTexture("@okr_decal_bumps", bumps);
+        for (int on = 0; on < 2; ++on) {
+            Scene sc{"decals"};
+            stage(sc);
+            if (on) {
+                auto put = [&](const char* name, Vec3 at, float pitch, float yaw, Vec3 size) {
+                    GameObject* go = sc.CreateGameObject(name);
+                    go->transform->localPosition = at;
+                    go->transform->localRotation = Quat::Euler(pitch, yaw, 0);
+                    auto* d = go->AddComponent<Decal>();
+                    d->size = size;
+                    return d;
+                };
+                // Floor: a stain, a wet patch (roughness only), bumps; wall: a stain and bumps. Each faces its surface.
+                auto down = [&](Decal* d) { GameObject* g = d->gameObject; if (g->transform->Forward().y > -0.9f) g->transform->localRotation = Quat::Euler(-90.0f, 0, 0); };
+                auto intoWall = [&](Decal* d) { GameObject* g = d->gameObject; if (g->transform->Forward().z > -0.9f) g->transform->localRotation = Quat::Euler(0, 180.0f, 0); };
+                Decal* s1 = put("Floor stain", Vec3{-2.5f, 0.5f, 2.2f}, 90.0f, 0, Vec3{2.0f, 2.0f, 1.0f}); s1->texture = "@okr_decal_stain"; down(s1);
+                Decal* s2 = put("Wet patch", Vec3{0.3f, 0.5f, 2.2f}, 90.0f, 0, Vec3{2.5f, 1.6f, 1.0f}); s2->tint = Color{0.6f, 0.6f, 0.65f, 0.6f}; s2->roughness = 0.05f; down(s2);
+                Decal* s3 = put("Floor bumps", Vec3{2.8f, 0.5f, 2.2f}, 90.0f, 0, Vec3{1.8f, 1.8f, 1.0f});
+                s3->normalMap = "@okr_decal_bumps"; s3->normalStrength = 1.5f; down(s3);
+                Decal* w1 = put("Wall stain", Vec3{-1.5f, 2.2f, -1.6f}, 0, 180.0f, Vec3{2.2f, 2.2f, 1.5f}); w1->texture = "@okr_decal_stain"; intoWall(w1);
+                Decal* w2 = put("Wall bumps", Vec3{1.8f, 2.0f, -1.6f}, 0, 180.0f, Vec3{2.0f, 2.0f, 1.5f});
+                w2->normalMap = "@okr_decal_bumps"; w2->normalStrength = 1.5f; intoWall(w2);
+            }
+            shoot(sc, on ? "okr_showcase_decals_on.png" : "okr_showcase_decals_off.png");
+        }
+        // Version 2: glass (a clear sphere, a thick tinted block, frosted glass) in front of a checked wall, and 64 decals.
+        Image checker(64, 64);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const bool odd = ((x / 8) + (y / 8)) % 2 == 1;
+                checker.SetPixel(x, y, odd ? Color{0.15f, 0.18f, 0.3f, 1.0f} : Color{0.95f, 0.9f, 0.75f, 1.0f});
+            }
+        RegisterTexture("@okr_checker", checker);
+        auto checkedStage = [&](Scene& sc) {
+            stage(sc);
+            for (const auto& go : sc.Objects())
+                if (go->name == "Wall" || go->name == "Floor")
+                    if (auto* m = go->GetComponent<MeshRenderer>()) { m->texture = "@okr_checker"; m->tiling = Vec2{4.0f, 2.0f}; }
+        };
+        for (int on = 0; on < 2; ++on) {
+            Scene sc{"glass"};
+            checkedStage(sc);
+            auto put = [&](const char* name, const Mesh& mesh, Vec3 at, Vec3 scale) {
+                GameObject* g = sc.CreateGameObject(name);
+                auto* m = g->AddComponent<MeshRenderer>();
+                m->mesh = mesh;
+                m->color = Color::White; m->specular = 0.5f; m->roughness = 0.02f;
+                g->transform->localPosition = at;
+                g->transform->localScale = scale;
+                g->transform->localRotation = Quat::Euler(0, 25.0f, 0);
+                return m;
+            };
+            MeshRenderer* clearBall = put("Clear sphere", Mesh::Sphere(0.75f, 48, 64), Vec3{-2.6f, 0.75f, 0.5f}, Vec3{1, 1, 1});
+            MeshRenderer* block = put("Tinted block", Mesh::Cube(1.0f), Vec3{0.0f, 0.7f, 0.5f}, Vec3{1.3f, 1.4f, 1.0f});
+            MeshRenderer* frost = put("Frosted pane", Mesh::Cube(1.0f), Vec3{2.6f, 0.9f, 0.5f}, Vec3{1.6f, 1.8f, 0.08f});
+            if (on) {
+                clearBall->transmission = 1.0f; clearBall->ior = 1.5f; clearBall->thickness = 1.0f;
+                block->transmission = 1.0f; block->ior = 1.5f; block->thickness = 1.0f;
+                block->attenuationColor = Color{0.2f, 0.7f, 0.45f, 1.0f}; block->attenuationDistance = 0.6f;
+                frost->transmission = 1.0f; frost->ior = 1.5f; frost->thickness = 0.08f; frost->roughness = 0.6f;
+            } else {
+                for (MeshRenderer* m : {clearBall, block, frost}) m->color = Color{0.75f, 0.8f, 0.85f, 1.0f};
+            }
+            shoot(sc, on ? "okr_showcase_glass_on_v2.png" : "okr_showcase_glass_off_v2.png");
+        }
+        for (int on = 0; on < 2; ++on) {
+            Scene sc{"64 decals"};
+            stage(sc);
+            if (on)
+                for (int k = 0; k < 64; ++k) {
+                    GameObject* go = sc.CreateGameObject("Spot");
+                    go->transform->localPosition = Vec3{-3.15f + 0.9f * (float)(k % 8), 0.3f + 0.36f * (float)(k / 8), -1.6f};
+                    go->transform->localRotation = Quat::Euler(0, 180.0f, (float)(k * 23));
+                    if (go->transform->Forward().z > -0.9f) go->transform->localRotation = Quat::Euler(0, 0, (float)(k * 23));
+                    auto* d = go->AddComponent<Decal>();
+                    d->size = Vec3{0.34f, 0.34f, 1.5f};
+                    d->texture = k % 3 == 2 ? std::string() : "@okr_decal_stain";
+                    if (k % 3 == 1) d->normalMap = "@okr_decal_bumps";
+                    d->tint = Color{0.4f + 0.6f * (float)((k * 37) % 11) / 10.0f, 0.3f + 0.7f * (float)((k * 53) % 7) / 6.0f,
+                                    0.3f + 0.7f * (float)((k * 19) % 5) / 4.0f, k % 3 == 2 ? 0.7f : 1.0f};
+                }
+            shoot(sc, on ? "okr_showcase_decals64_on_v2.png" : "okr_showcase_decals64_off_v2.png");
         }
     }
 

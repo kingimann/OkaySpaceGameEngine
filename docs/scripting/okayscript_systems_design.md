@@ -9553,3 +9553,79 @@ conflicts:** none found.
   QueryPerformanceCounter and QueryPerformanceFrequency pages; the general ideas of a once flag, a counting wait group
   and a writer-preferring read-write lock, in our own words and structure. No code from any other project.
   Unverified on a real Windows machine and a real ARM64 machine.
+
+## 115. Standard library gaps, part 3: characters, random numbers, Set, Deque, stable sort, temp files, paths, channel time limits (2026-12-08)
+
+Work order step 10 of `okayscript/LANGUAGE_COMPLETENESS.md` (the L rows), on top of section 113 and of Claude 2's
+unmerged branch `claude2/okayscript-stdlib-gaps` (section 114), which this work merged first: its buffered `okay.io`,
+`File.Seek`/`Position`/`ReadAt`/`WriteAt`, `os.SetEnv`/`UnsetEnv`, `os.RunIn`, `sync.Once`, `WaitGroup`, `Condition`,
+`RwLock`, timed and try locks and `thread.Pool` cover rows L-3, L-20 (seek), L-21, L-73 and L-76, so none of them was
+written again (rule 19d). Main's visibility rule (section 75) needed `internal` on four of its fields.
+
+### 115.1 What was added
+
+- **okay.text, characters**: `CharCount`, `IsValidUtf8`, `Chars` (all through okay.core's one decoder, `Utf8Decode`,
+  so a broken piece is one U+FFFD as `foreach` reads it); ASCII classes `IsDigit`, `IsLetter`, `IsLetterOrDigit`,
+  `IsUpper`, `IsLower`, `IsHexDigit`, `IsSpace`, `IsControl`, `IsPunctuation`, `IsAscii`, and `UpperChar`, `LowerChar`,
+  `DigitOf`, `HexDigitOf`. The classes are the "C" locale's `<ctype.h>` sets (C23 7.4.1); nothing above 127 is in any
+  of them (Unicode tables stay out, rule 19a). Trim's private byte test was renamed `SpaceByte` so the public `IsSpace`
+  takes a `char`.
+- **okay.random** (new module): `engine.core.rng`'s PCG32 `Rng` moved into the library as the one copy (rule 19c);
+  `engine.core.rng` keeps the C interface as one-line functions over it. Added: `Below64`, `RangeI64`, `Between`
+  (inclusive, the whole 64-bit range), `RangeF64`, a generic `Shuffle<T>` and `ShuffleList<T>` (the old `ShuffleI32`
+  is `Shuffle`, the same draws), `Pick<T>`. Ranges reject the low `2^k mod n` values and draw again (no modulo bias).
+  okay.random does not import okay.os: a module's C object carries every function of what it imports, and the
+  Windows OS layer in `rng_compare`'s object made it fail to link on the stand-ins; seeding from a clock is
+  `random.Rng(os.UnixTimeNs() as unsigned long)` at the caller.
+- **okay.collections**: `Set<T>` (on `Map<T, bool>`), `Deque<T>` (a ring buffer of a power-of-two room), `SwapItems`,
+  `LowerBound`, `UpperBound`, `BinarySearch` on sorted slices, and `List.StableSort`/`StableSortBy` (runs of 16 by
+  insertion, then bottom-up merges through one buffer of n items, back and forth). The introsort's insertion pass
+  became `InsertionSortItems`, which both sorts use (one copy).
+- **okay.fs**: `Copy` (64 KiB steps), `TempDir`, `MakeTempDir`, `CreateTemp` (a new layer open mode 4: `O_RDWR |
+  O_CREAT | O_EXCL` on Linux, `CREATE_NEW` on Windows), `IsAbsolute`, `Normalize`, `Absolute`, `Relative`, and `Walk`
+  with `WalkEntry`. Temporary names are a prefix and 12 letters and digits from okay.random, seeded from both clocks and
+  the caller's stack address; a name that is taken is drawn again (100 times). The layers gained `TempFolder`: Linux
+  `$TMPDIR` then `/tmp`; Windows `TMP`, `TEMP`, `USERPROFILE`, `SystemRoot`, then `C:\Windows` (GetTempPath2W's order,
+  read with the existing `GetEnvironmentVariableW`, so no new kernel32 import and no new stand-in).
+- **okay.sync**: `Channel.TrySend`, `SendFor`, `TryReceive`, `ReceiveFor`, `Closed`, `Length`; the time limits use the
+  timed futex wait of section 114.2 (`WaitWordUntil`); `Send` and `Receive` share `PutLocked` and `TakeLocked` with
+  them. A send that fails cleans its value up, as `Send` after `Close` always did (an `own` parameter cannot be handed
+  back).
+- **okay.io**: `PrintError<T>(value)`: the value's text and a line end on standard error, written at once.
+
+### 115.2 Tests
+
+Each `run/` program failed to compile before its code was written. New: `run/text_chars`, `run/random_basic` (O'Neill's
+published pcg32 output for seed 42 on stream 54; bias checks that a remainder would fail), `run/set_deque_search` (the
+stable sort against a stable insertion sort of 2,000 records), `run/fs_paths_temp`, `run/thread_channel_try`;
+`panic/deque_empty`, `panic/random_pick_empty`; `bad/text_class_of_byte`, `bad/fs_walk_without_try`; in `commands.sh`,
+`io.Stdin().ReadAll` and `io.PrintError` on each target. `interop/rng_compare` (every C function of the generator against
+the engine's C++) passes on linux-x64, the stand-ins and as a shared library after the move. `panic/priority_queue_empty`,
+`sorted_map_position` and `map_missing_key` name collections.okay lines, which moved by 6.
+
+### 115.3 Gaps found (compiler, not library)
+
+- An `export "C"` list cannot name a method of a type from another module (`random.Rng.Seed`: OS2180), hence
+  `engine.core.rng`'s one-line functions.
+- `File.Truncate` and `File.Sync` need `ftruncate` (77 / 46) and `fsync` (74 / 82) in the system-call table
+  (`okayscript/native/src/Target.cpp`) and `SetEndOfFile` / `FlushFileBuffers` stand-ins; left for the compiler's owner.
+- A `List` where a slice is wanted gives the unhelpful OS2053 ("cannot tell what T is") for a generic function
+  (`r.Pick(list)`); write `list.Items()`.
+- A parameter named like a module alias hides the module (`text` in `SetState(unsigned char[] text)` hid okay.text):
+  okay.random imports okay.text as `chars`.
+
+### 115.4 Limits
+
+Path functions are text only (no symbolic links resolved); Windows `C:a` is joined to the current folder as written.
+`Walk` and `RemoveAll` follow symbolic links (Stat follows them); Walk stops past 64 levels. `Relative` compares names
+without ASCII case on Windows only. Timed channel waits are not timed in the ARM64 simulator (its time passes only while
+every thread waits), so the test checks only their results. Nothing here was run on real Windows or real ARM64.
+
+**Written from** RFC 3629 (UTF-8) and the Unicode Standard's chapter 3 (U+FFFD substitution); C23 7.4.1 (character
+classes); M. E. O'Neill, "PCG: A Family of Simple Fast Space-Efficient Statistically Good Algorithms for Random Number
+Generation" (2014), and its published reference output as test data; D. E. Knuth, The Art of Computer Programming,
+volume 2, 3.4.2 (Fisher-Yates) and volume 3, 5.2.4 and 6.2.1 (merge sort, binary search); POSIX XBD 4.13 (path
+resolution) and 8.3 (TMPDIR); the Filesystem Hierarchy Standard 3.0 (/tmp); Linux man pages open(2) (O_EXCL) and
+futex(2); Microsoft's pages "File path formats on Windows systems", GetTempPath2W and CreateFileW (CREATE_NEW). Our own
+code; no other project's code. **Possible IP conflicts:** none found. PCG32 is a published algorithm (we know of no patent on it;
+unverified); its reference numbers are used only as test data.

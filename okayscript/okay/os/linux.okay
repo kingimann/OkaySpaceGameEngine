@@ -347,6 +347,8 @@ public function Open(string_view path, long mode) -> long {
         flags = kCloexec | 1 | 64 | 1024  // O_WRONLY | O_CREAT | O_APPEND
     } else if (mode == 3) {
         flags = kCloexec | 2 | 64         // O_RDWR | O_CREAT
+    } else if (mode == 4) {
+        flags = kCloexec | 2 | 64 | 128   // O_RDWR | O_CREAT | O_EXCL: a new file only (-17 when it is there)
     }
     unsafe {
         return sys.Syscall4(sys.OPENAT, kAtCwd, c.AsStr().Data() as long, flags, 438)  // openat(2), mode 0666
@@ -891,4 +893,15 @@ public function ChildRelease(long waitable) {
             sys.Syscall1(sys.CLOSE, waitable)
         }
     }
+}
+
+// The folder for temporary files: $TMPDIR when it is set and not empty, else /tmp (POSIX, XBD 8.3 "Other Environment
+// Variables", and the Filesystem Hierarchy Standard 3.0, section 3.18).
+public function TempFolder(ref string out) {
+    string v = string("")
+    if (Env("TMPDIR", ref v) && v.Length() > 0) {
+        out = v
+        return
+    }
+    out = string("/tmp")
 }

@@ -1,0 +1,123 @@
+module random_basic
+
+// okay.random (design note 115): PCG32 against the published reference output (M. E. O'Neill's pcg32 demo, seed 42 on
+// stream 54: a15c02b7 7b47f409 ba1d3330 83d2f293 bfa4784b cbed606e), ranges without modulo bias (every value of a small
+// range about equally often, the ends of the 64-bit range), Between, doubles in range, Shuffle of slices and Lists
+// (a permutation, the same for the same seed; strings cleaned up), Pick, Fork, the saved state, a seed from the clock.
+import okay.random
+import okay.os
+
+function Body() {
+    random.Rng r = random.Rng(42, 54)
+    string line = string("")
+    for i in 0..6 {
+        unsigned int v = r.NextUInt32()
+        line.Append($"{v:x8} ")
+    }
+    print(line.AsStr())
+
+    // 60,000 draws of Below(6): each value 10,000 times give or take; a remainder of a biased draw would still pass,
+    // so also 2^31 + 1 values, where `NextUInt32() % n` would give the top quarter half as often (1/8, not 1/4)
+    random.Rng g = random.Rng(7)
+    long[6] counts = [0, 0, 0, 0, 0, 0]
+    for i in 0..60000 {
+        counts[g.Below(6) as unsigned long] += 1
+    }
+    bool even = true
+    foreach (c in counts) {
+        if (c < 9400 || c > 10600) { even = false }
+    }
+    print($"Below(6) even: {even}")
+    unsigned int big = 2147483649
+    long top = 0
+    for i in 0..20000 {
+        if (g.Below(big) >= 1610612736) { top += 1 }  // the top quarter: 3 * 2^29 and up
+    }
+    print($"Below(2^31 + 1) top quarter near 1/4: {top > 4600 && top < 5400}")
+    unsigned long big64 = 12297829382473034411  // 2^64 * 2/3: a remainder would give the low half far more often
+    long low64 = 0
+    for i in 0..20000 {
+        if (g.Below64(big64) < big64 / 2) { low64 += 1 }
+    }
+    print($"Below64 low half near 1/2: {low64 > 9600 && low64 < 10400}")
+    print($"{g.Below(0)} {g.Below(1)} {g.Below64(0)} {g.Below64(1)}")
+
+    bool inRange = true
+    bool[11] seen
+    for i in 0..5000 {
+        long x = g.RangeI64(-5, 6)
+        if (x < -5 || x >= 6) { inRange = false } else { seen[(x + 5) as unsigned long] = true }
+        long d = g.Between(1, 6)
+        if (d < 1 || d > 6) { inRange = false }
+        long w = g.RangeI64(-9223372036854775807 - 1, 9223372036854775807)
+        if (w == 9223372036854775807) { inRange = false }
+        double f = g.RangeF64(-2.0, 3.0)
+        if (f < -2.0 || f >= 3.0) { inRange = false }
+        double u = g.ValueDouble()
+        if (u < 0.0 || u >= 1.0) { inRange = false }
+    }
+    bool all = true
+    foreach (s in seen) {
+        if (!s) { all = false }
+    }
+    print($"in range: {inRange}, every value of -5..5 seen: {all}, empty ranges: {g.RangeI64(3, 3)} {g.Between(9, 2)}")
+    long whole = g.Between(-9223372036854775807 - 1, 9223372036854775807)  // the whole range: any value
+    print("whole range drawn")
+
+    // Shuffle: a permutation, the same for the same seed, different for another
+    List<long> a = List<long>()
+    List<long> b = List<long>()
+    for i in 0..100 {
+        a.Push(i as long)
+        b.Push(i as long)
+    }
+    random.Rng s1 = random.Rng(99)
+    random.Rng s2 = random.Rng(99)
+    s1.ShuffleList(ref a)
+    s2.Shuffle(b.Items())
+    bool same = true
+    long moved = 0
+    for (unsigned long i = 0; i < 100; i++) {
+        if (a[i] != b[i]) { same = false }
+        if (a[i] != i as long) { moved += 1 }
+    }
+    a.Sort()
+    bool perm = true
+    for (unsigned long i = 0; i < 100; i++) {
+        if (a[i] != i as long) { perm = false }
+    }
+    print($"shuffle: same for the same seed {same}, a permutation {perm}, most moved {moved > 90}")
+    List<string> names = List<string>()
+    foreach (n in ["ann", "bob", "cy", "dee"]) {
+        names.Push(string(n))
+    }
+    s1.ShuffleList(ref names)
+    names.Sort()
+    print($"{names[0].AsStr()} {names[3].AsStr()} {names.Length()}")
+    string_view picked = s1.Pick(["x", "y", "z"])
+    print(picked == "x" || picked == "y" || picked == "z")
+
+    // Fork: the same child for the same id whatever the parent's position; the parent unchanged
+    random.Rng p = random.Rng(5, 1)
+    random.Rng c1 = p.Fork(3)
+    p.NextUInt32()
+    random.Rng c2 = p.Fork(3)
+    print($"fork: {c1.Equals(c2)} {c1.NextUInt32() == c2.NextUInt32()} {p.ForkNamed("enemy").Equals(p.Fork(4))}")
+
+    // the saved state
+    unsigned char[73] text
+    unsigned long n = r.GetState(text[0..73])
+    random.Rng back = random.Rng(0)
+    print($"state: {n} {back.SetState(text[0..n])} {back.Equals(r)} {back.NextUInt32() == r.NextUInt32()}")
+    text[6] = 103  // 'g', not a hex digit
+    print(back.SetState(text[0..n]))
+
+    random.Rng t = random.Rng(os.UnixTimeNs() as unsigned long)
+    t.NextUInt64()
+    print("from the clock")
+}
+
+function main() {
+    Body()
+    print(LiveBlocks())
+}

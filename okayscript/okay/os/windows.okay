@@ -364,6 +364,9 @@ public function Open(string_view path, long mode) -> long {
     } else if (mode == 3) {
         access = 3221225472  // GENERIC_READ | GENERIC_WRITE
         disposition = 4      // OPEN_ALWAYS
+    } else if (mode == 4) {
+        access = 3221225472  // GENERIC_READ | GENERIC_WRITE
+        disposition = 1      // CREATE_NEW: a new file only (ERROR_FILE_EXISTS when it is there)
     }
     unsigned long h = 0
     unsafe {
@@ -788,4 +791,20 @@ public function ChildRelease(long waitable) {
             CloseHandle(waitable as unsigned long)
         }
     }
+}
+
+// The folder for temporary files, in the order Microsoft's GetTempPath2W page gives: the TMP variable, TEMP,
+// USERPROFILE, then the Windows folder (SystemRoot, else C:\Windows); without the separator at the end.
+public function TempFolder(ref string out) {
+    foreach (name in ["TMP", "TEMP", "USERPROFILE", "SystemRoot"]) {
+        string v = string("")
+        if (Env(name, ref v) && v.Length() > 0) {
+            while (v.Length() > 3 && IsSeparator(v.AsStr()[v.Length() - 1])) {
+                v = string(v.AsStr()[0..v.Length() - 1])
+            }
+            out = v
+            return
+        }
+    }
+    out = string("C:\\Windows")
 }

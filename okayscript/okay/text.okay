@@ -1432,8 +1432,8 @@ public function CountOf(string_view s, string_view t) -> unsigned long {
     return n
 }
 
-// Space for Trim: ' ', tab, line feed, vertical tab, form feed and carriage return (ASCII).
-function IsSpace(unsigned char c) -> bool {
+// Space for Trim: ' ', tab, line feed, vertical tab, form feed and carriage return (ASCII; IsSpace below for a char).
+function SpaceByte(unsigned char c) -> bool {
     return c == 32 || (c >= 9 && c <= 13)
 }
 // `s` without the spaces at its start and its end (a view of the same bytes). The cuts are next to ASCII spaces, so on
@@ -1444,14 +1444,14 @@ public function Trim(string_view s) -> string_view {
 }
 public function TrimStart(string_view s) -> string_view {
     unsigned long i = 0
-    while (i < s.length && IsSpace(s[i])) {
+    while (i < s.length && SpaceByte(s[i])) {
         i++
     }
     return ByteRange(s, i, s.length)
 }
 public function TrimEnd(string_view s) -> string_view {
     unsigned long n = s.length
-    while (n > 0 && IsSpace(s[n - 1])) {
+    while (n > 0 && SpaceByte(s[n - 1])) {
         n--
     }
     return ByteRange(s, 0, n)
@@ -1629,4 +1629,113 @@ public function ParseHex(string_view s) -> unsigned long throws ParseError {
         v = (v << 4) | d
     }
     return v
+}
+
+// ---- characters (2026-12-08, design note 115). A character is a Unicode code point as `foreach (c in s)` reads it, with
+// okay.core's one UTF-8 decoder (Utf8Decode): a broken sequence is one U+FFFD each, the bytes that were right so far
+// taken with it. Written from RFC 3629 (UTF-8) and the Unicode Standard's chapter 3 (U+FFFD substitution).
+
+// How many characters `s` has (what `foreach (c in s)` visits), not its bytes (`s.length`).
+public function CharCount(string_view s) -> unsigned long {
+    unsigned long n = 0
+    unsigned long at = 0
+    unsafe {
+        unsigned int cp = 0
+        while (at < s.length) {
+            at = at + Utf8Decode(s.Data() + at, s.length - at, &cp)
+            n++
+        }
+    }
+    return n
+}
+
+// Is `s` whole UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF, nothing cut short)? Text that
+// came from a file or the operating system may not be; text the compiler made always is.
+public function IsValidUtf8(string_view s) -> bool {
+    unsigned long at = 0
+    unsafe {
+        unsigned int cp = 0
+        while (at < s.length) {
+            ptr<unsigned char> p = s.Data() + at
+            unsigned long n = Utf8Decode(p, s.length - at, &cp)
+            // the decoder gives U+FFFD for a broken piece; a real U+FFFD is the three bytes EF BF BD
+            if (cp == 65533 && !(n == 3 && p[0] == 239 && p[1] == 191 && p[2] == 189)) {
+                return false
+            }
+            at = at + n
+        }
+    }
+    return true
+}
+
+// The characters of `s` in a List, as `foreach` reads them (a broken piece is U+FFFD).
+public function Chars(string_view s) -> List<char> {
+    List<char> out = List<char>()
+    foreach (c in s) {
+        out.Push(c)
+    }
+    return out
+}
+
+// ASCII character classes (code points 0..127 only: every other character is in none of them; Unicode's tables are
+// left out, CLAUDE.md rule 19a). The same sets as the C standard's <ctype.h> functions in the "C" locale (C23 7.4.1).
+public function IsAscii(char c) -> bool {
+    return (c as unsigned int) < 128
+}
+public function IsDigit(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v >= 48 && v <= 57
+}
+public function IsUpper(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v >= 65 && v <= 90
+}
+public function IsLower(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v >= 97 && v <= 122
+}
+public function IsLetter(char c) -> bool {
+    return IsUpper(c) || IsLower(c)
+}
+public function IsLetterOrDigit(char c) -> bool {
+    return IsLetter(c) || IsDigit(c)
+}
+public function IsHexDigit(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return IsDigit(c) || (v >= 65 && v <= 70) || (v >= 97 && v <= 102)
+}
+// ' ', tab, line feed, vertical tab, form feed, carriage return.
+public function IsSpace(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v == 32 || (v >= 9 && v <= 13)
+}
+// The 33 control characters: 0..31 and 127 (delete).
+public function IsControl(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v < 32 || v == 127
+}
+// The 32 printable marks that are neither letters, digits nor space: !"#$%&'()*+,-./ :;<=>?@ [\]^_` {|}~
+public function IsPunctuation(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v > 32 && v < 127 && !IsLetterOrDigit(c)
+}
+// A lower-case ASCII letter as upper case; any other character as it is.
+public function UpperChar(char c) -> char {
+    return if (IsLower(c)) ((c as unsigned int) - 32) as char else c
+}
+// An upper-case ASCII letter as lower case; any other character as it is.
+public function LowerChar(char c) -> char {
+    return if (IsUpper(c)) ((c as unsigned int) + 32) as char else c
+}
+// The value of a decimal digit, or -1.
+public function DigitOf(char c) -> int {
+    return if (IsDigit(c)) ((c as unsigned int) - 48) as int else -1
+}
+// The value of a hex digit (0-9, a-f, A-F), or -1.
+public function HexDigitOf(char c) -> int {
+    unsigned int v = c as unsigned int
+    if (v > 127) {
+        return -1
+    }
+    return HexValue(v as unsigned char)
 }

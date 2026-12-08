@@ -335,3 +335,13 @@ public function Stderr() -> Writer {
     w.handle = layer.StdHandle(2)
     return w
 }
+
+// Print a value's text and a line end on standard error, as `print` does on standard output (design note 115): for
+// messages that must not mix with a program's output. Written at once (no buffer). Any value with okay.core's Text
+// (numbers, bool, text, and structs, which get it by default).
+public function PrintError<T>(T value) {
+    string s = string("")
+    value.AppendText(ref s)
+    s.PushByte(10)
+    os.Write(2, s.AsStr())
+}

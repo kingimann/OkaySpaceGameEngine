@@ -1,0 +1,11 @@
+empty: false 0 false
+sends: true true false 2
+full for 30 ms: false
+receive: true 1 true 2 false
+empty for 30 ms: false
+room again: true true 7
+closed: true false false true 8 false false
+true false
+true kept
+late sends: 0
+sum: 12502500

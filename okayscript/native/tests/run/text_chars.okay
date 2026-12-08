@@ -1,0 +1,84 @@
+// okay.text's character tools (2026-12-08): CharCount, IsValidUtf8, Chars, and the ASCII character classes.
+// Expected output worked out by hand from RFC 3629 (UTF-8) and the ASCII table (code points 0..127).
+import okay.text
+import okay.collections
+
+// "aé😀z": a (1 byte), é (2 bytes, C3 A9), 😀 (4 bytes, F0 9F 98 80), z (1 byte): 8 bytes, 4 characters
+string_view s = "aé😀z"
+print($"{s.length} bytes, {s.CharCount()} characters, valid {s.IsValidUtf8()}")
+List<char> cs = s.Chars()
+print(cs.Length())
+foreach (c in cs) {
+    print(c as unsigned int)
+}
+print(text.CharCount(""))
+print(text.Chars("").Length())
+print(text.IsValidUtf8(""))
+
+// broken UTF-8, from bytes: each broken piece counts as one U+FFFD character, as `foreach` reads it
+string b = string("")
+b.PushByte(104)  // h
+b.PushByte(255)  // never in UTF-8
+b.PushByte(195)  // C3 with no continuation byte after it
+b.PushByte(105)  // i
+b.PushByte(237)  // ED A0 80: a surrogate (U+D800), refused: ED takes only 80..9F next
+b.PushByte(160)
+b.PushByte(128)
+b.PushByte(239)  // EF BF BD: a real U+FFFD, valid
+b.PushByte(191)
+b.PushByte(189)
+string_view bv = b.AsStr()
+print($"{bv.length} bytes, {bv.CharCount()} characters, valid {bv.IsValidUtf8()}")
+foreach (c in bv.Chars()) {
+    print(c as unsigned int)
+}
+string ok = string("")
+ok.PushByte(239)
+ok.PushByte(191)
+ok.PushByte(189)
+print(ok.AsStr().IsValidUtf8())
+string cut = string("")
+cut.PushByte(240)  // F0 9F 98: a 4-byte character cut short
+cut.PushByte(159)
+cut.PushByte(152)
+print($"{cut.AsStr().CharCount()} {cut.AsStr().IsValidUtf8()}")
+string over = string("")
+over.PushByte(192)  // C0 80: an overlong NUL
+over.PushByte(128)
+print($"{over.AsStr().CharCount()} {over.AsStr().IsValidUtf8()}")
+
+// the ASCII classes: one line per class, the characters of "aZ5 _\t~é\x7f" that are in it
+string_view probe = "aZ5 _\t~é\u{7F}f"
+function Show(string_view name, string_view probe, (char) => bool test) {
+    string line = string(name)
+    line.Append(":")
+    foreach (c in probe) {
+        line.Append(if (test(c)) "1" else "0")
+    }
+    print(line.AsStr())
+}
+Show("digit ", probe, (c) => text.IsDigit(c))
+Show("letter", probe, (c) => text.IsLetter(c))
+Show("alnum ", probe, (c) => text.IsLetterOrDigit(c))
+Show("space ", probe, (c) => text.IsSpace(c))
+Show("hex   ", probe, (c) => text.IsHexDigit(c))
+Show("upper ", probe, (c) => text.IsUpper(c))
+Show("lower ", probe, (c) => text.IsLower(c))
+Show("punct ", probe, (c) => text.IsPunctuation(c))
+Show("ctrl  ", probe, (c) => text.IsControl(c))
+Show("ascii ", probe, (c) => text.IsAscii(c))
+print($"{text.UpperChar('q')} {text.LowerChar('Q')} {text.UpperChar('é')} {text.LowerChar('7')}")
+print($"{text.DigitOf('7')} {text.DigitOf('x')} {text.HexDigitOf('f')} {text.HexDigitOf('C')} {text.HexDigitOf('g')}")
+// every code point 0..127 once: how many in each class (ASCII: 10 digits, 52 letters, 6 spaces, 22 hex digits,
+// 32 punctuation marks, 33 control characters)
+long[6] counts = [0, 0, 0, 0, 0, 0]
+for (unsigned int i = 0; i < 128; i++) {
+    char c = i as char
+    if (text.IsDigit(c)) { counts[0] += 1 }
+    if (text.IsLetter(c)) { counts[1] += 1 }
+    if (text.IsSpace(c)) { counts[2] += 1 }
+    if (text.IsHexDigit(c)) { counts[3] += 1 }
+    if (text.IsPunctuation(c)) { counts[4] += 1 }
+    if (text.IsControl(c)) { counts[5] += 1 }
+}
+print($"{counts[0]} {counts[1]} {counts[2]} {counts[3]} {counts[4]} {counts[5]}")

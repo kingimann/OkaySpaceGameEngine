@@ -584,18 +584,56 @@ public struct Channel<T> {
             while (count == room && closed == 0) {
                 AwaitNotice(&notFull, &lock)
             }
-            if (closed != 0) {
+            return PutLocked(value)
+        }
+    }
+    // Send only if there is room now: false when the channel is full or closed (the value is cleaned up then; keep a
+    // copy to send it again).
+    public function TrySend(this, own T value) -> bool {
+        unsafe {
+            LockWord(&lock)
+            if (count == room) {
                 UnlockWord(&lock)
                 return false
             }
-            unsigned long at = (head + count) % room
-            items[at] = value
-            ptr<unsigned long> c = &count  // changed under the lock: a Channel is shared by its threads (read-borrowed)
-            *c = count + 1
-            Notify(&notEmpty)
-            UnlockWord(&lock)
-            return true
+            return PutLocked(value)
         }
+    }
+    // Send, waiting at most `ms` milliseconds for room: false when the time ran out or the channel is closed (the value
+    // is cleaned up then).
+    public function SendFor(this, own T value, long ms) -> bool {
+        unsafe {
+            long deadline = DeadlineIn(ms)
+            LockWord(&lock)
+            while (count == room && closed == 0) {
+                unsigned int seen = sys.AtomicLoad(&notFull)
+                UnlockWord(&lock)
+                bool more = WaitWordUntil(&notFull, seen, deadline)
+                LockWord(&lock)
+                if (!more) {
+                    break
+                }
+            }
+            if (count == room) {
+                UnlockWord(&lock)
+                return false
+            }
+            return PutLocked(value)
+        }
+    }
+    // With the lock held and room for one: the value in (true), or false when closed; the lock is let go.
+    unsafe function PutLocked(this, own T value) -> bool {
+        if (closed != 0) {
+            UnlockWord(&lock)
+            return false
+        }
+        unsigned long at = (head + count) % room
+        items[at] = value
+        ptr<unsigned long> c = &count  // changed under the lock: a Channel is shared by its threads (read-borrowed)
+        *c = count + 1
+        Notify(&notEmpty)
+        UnlockWord(&lock)
+        return true
     }
     // The next item into `out` (its old value is cleaned up), or false once the channel is closed and empty.
     public function Receive(this, ref T out) -> bool {
@@ -604,18 +642,63 @@ public struct Channel<T> {
             while (count == 0 && closed == 0) {
                 AwaitNotice(&notEmpty, &lock)
             }
-            if (count == 0) {
+            return TakeLocked(ref out)
+        }
+    }
+    // The next item into `out` only if one is there now: false when the channel is empty (open or closed; Closed()
+    // tells which).
+    public function TryReceive(this, ref T out) -> bool {
+        unsafe {
+            LockWord(&lock)
+            return TakeLocked(ref out)
+        }
+    }
+    // Receive, waiting at most `ms` milliseconds for an item: false when the time ran out, or the channel is closed and
+    // empty.
+    public function ReceiveFor(this, ref T out, long ms) -> bool {
+        unsafe {
+            long deadline = DeadlineIn(ms)
+            LockWord(&lock)
+            while (count == 0 && closed == 0) {
+                unsigned int seen = sys.AtomicLoad(&notEmpty)
                 UnlockWord(&lock)
-                return false
+                bool more = WaitWordUntil(&notEmpty, seen, deadline)
+                LockWord(&lock)
+                if (!more) {
+                    break
+                }
             }
-            out = items[head]
-            ptr<unsigned long> h = &head  // changed under the lock: a Channel is shared by its threads (read-borrowed)
-            ptr<unsigned long> c = &count
-            *h = (head + 1) % room
-            *c = count - 1
-            Notify(&notFull)
+            return TakeLocked(ref out)
+        }
+    }
+    // With the lock held: the front item into `out` (true), or false when there is none; the lock is let go.
+    unsafe function TakeLocked(this, ref T out) -> bool {
+        if (count == 0) {
             UnlockWord(&lock)
-            return true
+            return false
+        }
+        out = items[head]
+        ptr<unsigned long> h = &head  // changed under the lock: a Channel is shared by its threads (read-borrowed)
+        ptr<unsigned long> c = &count
+        *h = (head + 1) % room
+        *c = count - 1
+        Notify(&notFull)
+        UnlockWord(&lock)
+        return true
+    }
+    // Has Close been called? (Items sent before it may still be waiting to be received.)
+    public function Closed(this) -> bool {
+        unsafe {
+            return sys.AtomicLoad(&closed) != 0
+        }
+    }
+    // How many items are waiting now (others may change it at once: for reports, not decisions).
+    public function Length(this) -> unsigned long {
+        unsafe {
+            LockWord(&lock)
+            unsigned long n = count
+            UnlockWord(&lock)
+            return n
         }
     }
     public function Close(this) {

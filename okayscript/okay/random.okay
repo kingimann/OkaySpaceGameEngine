@@ -1,0 +1,230 @@
+module okay.random
+import okay.math
+import okay.hash
+import okay.text as chars
+
+// Random numbers (design note 115): okay.random.Rng, the engine's deterministic generator (engine/include/okay/Core/Rng.hpp,
+// okay::Rng), moved here from engine.core.rng so the library and the engine have one copy; engine.core.rng keeps only
+// its C interface on top of this one. The generator is PCG32 (M. E. O'Neill, "PCG: A Family of Simple Fast
+// Space-Efficient Statistically Good Algorithms for Random Number Generation", 2014: a 64-bit linear congruential step,
+// and its output permuted by an xorshift and a rotation by the top bits): the same sequence on every platform for the
+// same seed. Ranges draw again instead of taking a remainder of a biased value (no modulo bias); Shuffle is
+// Fisher-Yates (Knuth, The Art of Computer Programming, volume 2, 3.4.2). Streams are forked from the seed and stream
+// (not the position) with the SplitMix64 mixing function, names are hashed with FNV-1a (64-bit), and the state is saved
+// as the same text as the C++ ("pcg32:<state>:<inc>:<seed>:<stream>", 16 hex digits each). For a different
+// sequence each run, seed from the clock: `random.Rng(os.UnixTimeNs() as unsigned long)` (okay.random does not import
+// okay.os, so a C object of it carries no operating system layer).
+// tests/okayscript_compare/interop/rng_compare.cpp checks every function of the C interface against the C++ (bit for
+// bit; Gaussian, which goes through log, cos and sqrt, within 1 ulp). Not for secrets: PCG32 is predictable from its
+// output (cryptography stays with libsodium, CLAUDE.md rule 18). Our own code.
+
+const unsigned long MULT = 6364136223846793005    // the LCG multiplier
+const unsigned long GOLDEN = 0x9E3779B97F4A7C15   // 2^64 divided by the golden ratio, made odd (SplitMix64's step)
+
+// The SplitMix64 finalizer is okay.hash's Mix, names are hashed with okay.hash's Fnv1a, and hex digits are read with
+// okay.text's HexDigitOf (one copy of each).
+
+// The length of the GetState text: "pcg32:" and four groups of 16 hex digits with three ':' between them.
+public const unsigned long STATE_TEXT_LENGTH = 73
+
+public struct Rng {
+    unsigned long state
+    unsigned long inc     // the LCG increment: the stream, shifted, made odd
+    unsigned long seed
+    unsigned long stream
+
+    // Rng(seed, stream): start the sequence of `seed` on `stream`.
+    public constructor(unsigned long seedValue, unsigned long streamValue = 0) { Seed(seedValue, streamValue) }
+
+    public function Seed(ref this, unsigned long seedValue, unsigned long streamValue = 0) {
+        seed = seedValue
+        stream = streamValue
+        state = 0
+        inc = (streamValue << 1) | 1
+        NextUInt32()
+        state +%= seedValue
+        NextUInt32()
+    }
+
+    // ---- raw output
+    public function NextUInt32(ref this) -> unsigned int {
+        unsigned long old = state
+        state = (old *% MULT) +% inc
+        unsigned int xorshifted = (((old >> 18) ^ old) >> 27) as unsigned int
+        unsigned int rot = (old >> 59) as unsigned int
+        return (xorshifted >> rot) | (xorshifted << ((0 as unsigned int -% rot) & 31))
+    }
+    public function NextUInt64(ref this) -> unsigned long {
+        unsigned long hi = NextUInt32() as unsigned long
+        return (hi << 32) | (NextUInt32() as unsigned long)
+    }
+
+    // ---- values
+    // A float in [0, 1): the top 24 bits.
+    public function Value(ref this) -> float { return ((NextUInt32() >> 8) as float) * 0.000000059604644775390625 }
+    // A double in [0, 1): 53 bits.
+    public function ValueDouble(ref this) -> double { return ((NextUInt64() >> 11) as double) * 0.00000000000000011102230246251565404236316680908203125 }
+    // A float in [min, max).
+    public function RangeF32(ref this, float min, float max) -> float { return min + Value() * (max - min) }
+    // An integer in [min, max): max is not included; max <= min gives min. No modulo bias.
+    public function RangeI32(ref this, int min, int max) -> int {
+        if (max <= min) { return min }
+        unsigned long span = ((max as long) - (min as long)) as unsigned long  // 1 .. 2^32 - 1
+        return ((min as long) + (Below(span as unsigned int) as long)) as int
+    }
+    // A whole number in [0, n) (n of 0 or 1 gives 0): values below 2^32 mod n are drawn again, so each result is as
+    // likely as the others.
+    public function Below(ref this, unsigned int n) -> unsigned int {
+        if (n <= 1) { return 0 }
+        unsigned int threshold = (0 as unsigned int -% n) % n
+        while (true) {
+            unsigned int r = NextUInt32()
+            if (r >= threshold) { return r % n }
+        }
+        return 0
+    }
+    // A whole number in [0, n) for any 64-bit n (n of 0 or 1 gives 0), without modulo bias: values below 2^64 mod n
+    // are drawn again, as Below does.
+    public function Below64(ref this, unsigned long n) -> unsigned long {
+        if (n <= 1) { return 0 }
+        unsigned long threshold = (0 as unsigned long -% n) % n
+        while (true) {
+            unsigned long r = NextUInt64()
+            if (r >= threshold) { return r % n }
+        }
+        return 0
+    }
+    // An integer in [min, max): max is not included; max <= min gives min. No modulo bias.
+    public function RangeI64(ref this, long min, long max) -> long {
+        if (max <= min) { return min }
+        unsigned long span = (max as unsigned long) -% (min as unsigned long)  // 1 .. 2^64 - 1
+        return ((min as unsigned long) +% Below64(span)) as long
+    }
+    // An integer in [min, max], both ends included (min > max gives min).
+    public function Between(ref this, long min, long max) -> long {
+        if (max <= min) { return min }
+        unsigned long span = (max as unsigned long) -% (min as unsigned long)
+        if (span == 18446744073709551615) { return NextUInt64() as long }  // every 64-bit value
+        return ((min as unsigned long) +% Below64(span + 1)) as long
+    }
+    // A double in [min, max).
+    public function RangeF64(ref this, double min, double max) -> double { return min + ValueDouble() * (max - min) }
+    // One item of a slice, chosen evenly; a panic for an empty slice.
+    public function Pick<T>(ref this, T[] items) -> T {
+        if (items.length == 0) {
+            panic("Pick from an empty slice")
+        }
+        return items[Below64(items.length)]
+    }
+    public function Bool(ref this) -> bool { return (NextUInt32() & 1) != 0 }
+    // True with probability p.
+    public function Chance(ref this, float p) -> bool { return Value() < p }
+    // Normal distribution (Box-Muller); takes exactly two draws.
+    public function Gaussian(ref this, float mean = 0.0, float stddev = 1.0) -> float {
+        double u1 = 1.0 - ValueDouble()  // in (0, 1], so the log is finite
+        double u2 = ValueDouble()
+        double r = math.Sqrt(-2.0 * math.Log(u1))
+        return mean + stddev * (r * math.Cos(6.283185307179586 * u2)) as float
+    }
+
+    // ---- collections
+    // Shuffle the items in place (Fisher-Yates, Knuth volume 2, 3.4.2 algorithm P): every order equally likely. Below
+    // for each draw while the count fits 32 bits (the engine's sequence), Below64 past that.
+    public function Shuffle<T>(ref this, T[] items) {
+        unsigned long n = items.length
+        if (n < 2) { return }
+        unsigned long i = n - 1
+        while (i > 0) {
+            unsigned long j = if (i < 4294967295) Below((i + 1) as unsigned int) as unsigned long else Below64(i + 1)
+            SwapItems(items, i, j)
+            i -= 1
+        }
+    }
+    // The same for a List (its items in place).
+    public function ShuffleList<T>(ref this, ref List<T> items) {
+        Shuffle(items.Items())
+    }
+    // Shuffle int numbers (the C interface's okay_rng_shuffle_i32).
+    public function ShuffleI32(ref this, int[] items) {
+        Shuffle(items)
+    }
+    // An index chosen with probability in proportion to weights[i] (negative and NaN weights count as 0); -1 when no
+    // weight is positive.
+    public function WeightedIndex(ref this, float[] weights) -> int {
+        double total = 0.0
+        foreach (w in weights) {
+            if (w > 0.0) { total += w as double }
+        }
+        if (!(total > 0.0)) { return -1 }
+        double r = ValueDouble() * total
+        double acc = 0.0
+        int last = -1
+        foreach (i, w in weights) {
+            if (!(w > 0.0)) { continue }
+            acc += w as double
+            last = i as int
+            if (r < acc) { return i as int }
+        }
+        return last  // rounding: the last positive one
+    }
+
+    // ---- streams
+    // A new generator on its own stream, made from this one's seed and stream (not its position), so forking does not
+    // change this one and gives the same result in any order.
+    public function Fork(this, unsigned long id) -> Rng {
+        Rng r = Rng(hash.Mix(seed ^ hash.Mix(id +% GOLDEN)),
+                    hash.Mix(((stream *% 0xD1342543DE82EF95) +% id) +% 1))
+        return r
+    }
+    public function ForkNamed(this, string_view name) -> Rng { return Fork(hash.Fnv1a(name)) }
+    // The same with the name's bytes (what C gives).
+    public function ForkNamedBytes(this, unsigned char[] name) -> Rng { return Fork(hash.Fnv1aBytes(name)) }
+
+    // ---- state (save games, replays)
+    // The state as text into `out` (room for STATE_TEXT_LENGTH bytes); returns the length.
+    public function GetState(this, unsigned char[] out) -> unsigned long {
+        string text = $"pcg32:{state:x16}:{inc:x16}:{seed:x16}:{stream:x16}"
+        string_view t = text.AsStr()
+        for i in 0..t.length {
+            out[i] = t[i]
+        }
+        return t.length
+    }
+    // Restore from GetState text. False, and nothing changed, when it is not such text (also when the increment is
+    // even, which no generator has).
+    public function SetState(ref this, unsigned char[] text) -> bool {
+        string_view prefix = "pcg32:"
+        unsigned long n = text.length
+        if (n < 6) { return false }
+        for i in 0..6 {
+            if (text[i] != prefix[i]) { return false }
+        }
+        unsigned long[4] v = [0, 0, 0, 0]
+        unsigned long pos = 6
+        for k in 0..4 {
+            unsigned long end = n
+            if (k < 3) {  // the next ':'
+                end = pos
+                while (end < n && text[end] != ':') { end += 1 }
+                if (end >= n) { return false }
+            }
+            if (end < pos || end - pos != 16) { return false }
+            unsigned long value = 0
+            foreach (c in text[pos..end]) {
+                int d = chars.HexDigitOf(c as char)
+                if (d < 0) { return false }
+                value = (value << 4) | (d as unsigned long)
+            }
+            v[k] = value
+            pos = end + 1
+        }
+        if ((v[1] & 1) == 0) { return false }
+        state = v[0]
+        inc = v[1]
+        seed = v[2]
+        stream = v[3]
+        return true
+    }
+    public function Equals(this, Rng o) -> bool { return state == o.state && inc == o.inc }
+}
+

@@ -1,0 +1,61 @@
+module thread_channel_try
+import okay.thread
+import okay.sync
+
+// Channel without waiting and with time limits (design note 115): TrySend, TryReceive, SendFor, ReceiveFor, Closed
+// and Length, first on one thread (a full channel, an empty one, time limits that run out, a closed channel), then a
+// producer that sends 1..5000 with SendFor and a consumer that takes them with TryReceive and ReceiveFor (the sum is
+// 12502500). A wait that must succeed has 60 seconds, so a slow machine does not fail it. Expected values worked out
+// by hand.
+
+function Produce(own sync.Shared<sync.Channel<long>> ch, long n) -> long {
+    long late = 0
+    for (long i = 1; i <= n; i++) {
+        if (!ch.Get().SendFor(i, 60000)) {
+            late++
+        }
+    }
+    ch.Get().Close()
+    return late
+}
+
+function Consume(own sync.Shared<sync.Channel<long>> ch) -> long {
+    long sum = 0
+    long got = 0
+    while (true) {
+        if (ch.Get().TryReceive(ref got)) {
+            sum += got
+        } else if (ch.Get().ReceiveFor(ref got, 60000)) {
+            sum += got
+        } else if (ch.Get().Closed()) {
+            break
+        }
+    }
+    return sum
+}
+
+function main() {
+    sync.Channel<long> c = sync.Channel<long>(2)
+    long v = 0
+    print($"empty: {c.TryReceive(ref v)} {c.Length()} {c.Closed()}")
+    print($"sends: {c.TrySend(1)} {c.TrySend(2)} {c.TrySend(3)} {c.Length()}")
+    // (how long a timed wait took is not printed: the ARM64 simulator's time passes only while every thread waits)
+    print($"full for 30 ms: {c.SendFor(4, 30)}")
+    print($"receive: {c.ReceiveFor(ref v, 1000)} {v} {c.TryReceive(ref v)} {v} {c.TryReceive(ref v)}")
+    print($"empty for 30 ms: {c.ReceiveFor(ref v, 30)}")
+    print($"room again: {c.SendFor(7, 0)} {c.ReceiveFor(ref v, 0)} {v}")
+    c.TrySend(8)
+    c.Close()
+    print($"closed: {c.Closed()} {c.TrySend(9)} {c.SendFor(9, 1000)} {c.ReceiveFor(ref v, 1000)} {v} {c.ReceiveFor(ref v, 60000)} {c.TryReceive(ref v)}")
+
+    sync.Channel<string> words = sync.Channel<string>(1)
+    print($"{words.TrySend(string("kept"))} {words.TrySend(string("dropped"))}")  // the second is cleaned up
+    string w = string("")
+    print($"{words.TryReceive(ref w)} {w.AsStr()}")
+
+    var ch = sync.Shared<sync.Channel<long>>(sync.Channel<long>(4))
+    var consumer = spawn Consume(ch.Clone())
+    var producer = spawn Produce(ch.Clone(), 5000)
+    print($"late sends: {producer.Join()}")
+    print($"sum: {consumer.Join()}")
+}

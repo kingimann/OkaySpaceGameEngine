@@ -100,6 +100,21 @@ if [[ "$rc" == 64 ]]; then pass=$((pass + 1)); else echo "FAIL commands: no argu
 printf 'module stdin_lines\nimport okay.io\nfunction main() {\n    io.Reader r = io.Stdin()\n    string line = string("")\n    long n = 0\n    while (r.ReadLine(ref line) catch false) {\n        n++\n        print($"{n}: [{line.AsStr()}]")\n    }\n}\n' > "$W/stdin_lines.okay"
 ARM64RUN="$(dirname "$OK")/arm64_run"
 lines=$'1: [first]\n2: []\n3: [third line]\n4: [last]'
+# io.Stdin().ReadAll and io.PrintError (design note 115): all of standard input at once, and a line on standard error
+# only (the second expect keeps standard error alone).
+cat > "$W/stdin_all.okay" <<'OKAY'
+module stdin_all
+import okay.io
+
+function main() {
+    io.Reader r = io.Stdin()
+    string all = string("")
+    unsigned long n = r.ReadAll(ref all) catch 0
+    print($"read {n} bytes")
+    io.PrintError($"error line, {all.Length()}")
+    io.PrintError(42)
+}
+OKAY
 for t in linux-x64 linux-arm64 windows-x64; do
   flags=(--target "$t")
   [[ "$t" == windows-x64 ]] && flags+=(--windows-stand-ins)
@@ -108,6 +123,11 @@ for t in linux-x64 linux-arm64 windows-x64; do
   [[ "$t" == linux-arm64 && ! -x "$ARM64RUN" ]] && continue
   expect "build the stdin reader ($t)" 0 "" "$OK" build stdin_lines.okay "${flags[@]}" -o "stdin_$t"
   expect "io.Stdin lines ($t)" 0 "$lines" bash -c 'printf "first\r\n\nthird line\nlast" | "$@"' _ "${run[@]}"
+  run2=("$W/stdin_all_$t")
+  [[ "$t" == linux-arm64 ]] && run2=("$ARM64RUN" "$W/stdin_all_$t")
+  expect "build the stdin_all program ($t)" 0 "" "$OK" build stdin_all.okay "${flags[@]}" -o "stdin_all_$t"
+  expect "io.Stdin ReadAll ($t)" 0 "read 27 bytes" bash -c 'printf "first\r\n\nthird line\nlast\n\n\n\n" | "$@" 2>/dev/null' _ "${run2[@]}"
+  expect "io.PrintError ($t)" 0 $'error line, 27\n42' bash -c 'printf "first\r\n\nthird line\nlast\n\n\n\n" | "$@" 2>&1 >/dev/null' _ "${run2[@]}"
 done
 echo "okayscript commands: $pass passed, $fail failed"
 (( fail == 0 ))

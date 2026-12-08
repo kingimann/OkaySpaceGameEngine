@@ -374,6 +374,33 @@ print(c.Join())
 692
 ```
 
+**Without waiting, or waiting a limited time** (design note 115, **Implemented** on all three targets; on linux-arm64 in
+the project's simulator, on windows-x64 through the stand-ins):
+
+- `TrySend(value)` sends only if there is room now; `SendFor(value, ms)` waits at most `ms` milliseconds for room. Both
+  give `false` when they did not send (full, or closed), and the value is cleaned up then, as `Send` does after
+  `Close`: keep a copy if it must be sent again.
+- `TryReceive(ref out)` takes an item only if one is there now; `ReceiveFor(ref out, ms)` waits at most `ms`
+  milliseconds. Both give `false` when nothing came (`Closed()` tells an empty open channel from a closed one).
+- `Length()` is how many items wait now (others change it at once: for reports, not decisions).
+
+```okayscript run
+import okay.sync
+
+sync.Channel<long> c = sync.Channel<long>(1)
+print($"{c.TrySend(1)} {c.TrySend(2)} {c.SendFor(3, 10)}")
+long v = 0
+print($"{c.TryReceive(ref v)} {v} {c.ReceiveFor(ref v, 10)} {c.Closed()}")
+c.Close()
+print($"{c.ReceiveFor(ref v, 60000)} {c.Closed()}")
+```
+
+```output
+true false false
+true 1 false false
+false true
+```
+
 ## Shared
 
 **Status: Implemented** on all three targets.

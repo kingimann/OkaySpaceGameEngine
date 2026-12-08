@@ -126,4 +126,32 @@ inline float NewScriptDialogHeight(float lineH, float frameH, float spacingY, bo
     return std::max(IdePx(attachRow ? 340.0f : 300.0f, scale), need);
 }
 
+/// UI round 13 (audit item 49): a plain dialog's height (the Visual Script editor's Save As, Comment name, "Save changes?"): a line of
+/// text with the item spacing `spacingY` under it, `fields` fields each 4 px below the line before (plus their spacing), a gap of
+/// `gapBeforeButtons` (written for 100%), the buttons' row, 12 px of padding above and at least 8 px below (the old boxes kept 8 to 11
+/// px under their buttons); all 100% sizes times `scale`. Never
+/// less than `minH` (the 100% size) times the scale, so at 100% a dialog keeps its old height while its rows fit. Bad numbers: 0 for a
+/// size, 1 for the scale, no fields.
+inline float SimpleDialogHeight(float lineH, float frameH, float spacingY, int fields, float gapBeforeButtons, float minH, float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    lineH = ok(lineH); frameH = ok(frameH); spacingY = ok(spacingY); gapBeforeButtons = ok(gapBeforeButtons); minH = ok(minH);
+    fields = std::clamp(fields, 0, 64);
+    const float rows = lineH + spacingY + (float)fields * (IdePx(4.0f, scale) + frameH + spacingY) + IdePx(gapBeforeButtons, scale) + frameH;
+    return std::max(IdePx(minH, scale), std::ceil(rows + IdePx(12.0f, scale) + IdePx(8.0f, scale)));
+}
+
+/// UI round 13 (audit item 49): how tall a dialog's list may be. It was the box's height `bh` less `below` (the room for the rows
+/// above and under it, already at the UI scale); it is never so tall that the buttons' row (the item spacing `spacingY` and 6 px
+/// under the list, `frameH` tall) and the box's 12 px bottom padding would leave the box, the box starting at `top` and the list at
+/// `listY`. At least two rows of `frameH`. Bad numbers count as 0 (and the scale as 1).
+inline float DialogListHeight(float bh, float below, float top, float listY, float frameH, float spacingY, float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    auto ok = [](float v) { return std::isfinite(v) ? v : 0.0f; };
+    bh = std::max(0.0f, ok(bh)); below = std::max(0.0f, ok(below)); top = ok(top); listY = ok(listY); frameH = std::max(0.0f, ok(frameH));
+    spacingY = std::max(0.0f, ok(spacingY));
+    const float room = top + bh - listY - spacingY - IdePx(6.0f, scale) - frameH - IdePx(12.0f, scale);
+    return std::max(frameH * 2.0f, std::min(bh - below, room));
+}
+
 } // namespace okayscriptide

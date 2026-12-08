@@ -996,5 +996,75 @@ int main() {
         CHECK(!FitsOnRow(100.0f, 8.0f, 93.0f, 200.0f));            // past it: a new row
         CHECK(FitsOnRow(std::nanf(""), 8.0f, 10.0f, 20.0f) && FitsOnRow(10.0f, -50.0f, 10.0f, 20.0f));
     }
+    {   // UI round 13, audit item 48: the Animator's canvas and side panel at a UI scale (editor/EditorLayoutMath.hpp)
+        using namespace okay::edlayout;
+        CHECK(CanvasUiScale(1.0f) == 1.0f && CanvasUiScale(1.5f) == 1.5f && CanvasUiScale(2.0f) == 2.0f);
+        CHECK(CanvasUiScale(0.1f) == 0.5f && CanvasUiScale(9.0f) == 4.0f);
+        CHECK(CanvasUiScale(std::nanf("")) == 1.0f && CanvasUiScale(-1.0f) == 1.0f && CanvasUiScale(0.0f) == 1.0f);
+        // at 100% the old layout exactly: 380 px, at least 240, at most 60% of the room, an 8 px splitter
+        const SideSplit a = LaySideSplit(380.0f, 1200.0f, 1.0f);
+        CHECK(a.sidePx == 380.0f && a.splitW == 8.0f && a.sideW100 == 380.0f);
+        CHECK(LaySideSplit(100.0f, 1200.0f, 1.0f).sidePx == 240.0f);              // never under 240
+        CHECK(LaySideSplit(900.0f, 1000.0f, 1.0f).sidePx == 600.0f);              // 60% of the room at most
+        CHECK(LaySideSplit(380.0f, 300.0f, 1.0f).sidePx == 240.0f);               // a narrow window: still 240
+        CHECK(LaySideSplit(381.3f, 1200.0f, 1.0f).sidePx == 381.3f);              // a dragged width is kept as it is at 100%
+        // at 150% everything is half again as big, in whole pixels; the width kept is the 100% one
+        const SideSplit b = LaySideSplit(380.0f, 1200.0f, 1.5f);
+        CHECK(b.sidePx == 570.0f && b.splitW == 12.0f && b.sideW100 == 380.0f);
+        CHECK(LaySideSplit(100.0f, 1200.0f, 1.5f).sidePx == 360.0f);
+        const SideSplit c = LaySideSplit(380.0f, 800.0f, 1.5f);                   // 60% of 800 = 480 < 570
+        CHECK(c.sidePx == 480.0f && c.sideW100 == 320.0f);
+        const SideSplit bad = LaySideSplit(std::nanf(""), std::nanf(""), std::nanf(""));
+        CHECK(bad.sidePx == 240.0f && bad.splitW == 8.0f);
+        CHECK(LaySideSplit(-5.0f, 1200.0f, 1.0f).sidePx == 380.0f);
+        // audit item 50: the Behavior Tree's own numbers (360 px, at least 240, at most 50%)
+        CHECK(LaySideSplit(360.0f, 1200.0f, 1.0f, 240.0f, 0.5f, 360.0f).sidePx == 360.0f);
+        CHECK(LaySideSplit(360.0f, 1200.0f, 1.5f, 240.0f, 0.5f, 360.0f).sidePx == 540.0f);
+        CHECK(LaySideSplit(360.0f, 900.0f, 1.5f, 240.0f, 0.5f, 360.0f).sidePx == 450.0f);   // 50% of 900
+        CHECK(LaySideSplit(std::nanf(""), 1200.0f, 1.0f, 240.0f, 0.5f, 360.0f).sidePx == 360.0f);
+    }
+    {   // UI round 13, audit item 52: the loot table's number columns give way to its Item column (editor/EditorLayoutMath.hpp)
+        using namespace okay::edlayout;
+        CHECK(FixedColumnsFit(1000.0f, 360.0f, 150.0f, 160.0f) == 1.0f);           // room enough: as before
+        CHECK(FixedColumnsFit(670.0f, 360.0f, 150.0f, 160.0f) == 1.0f);            // exactly enough
+        CHECK(std::fabs(FixedColumnsFit(850.0f, 540.0f, 225.0f, 240.0f) - 0.7130f) < 1e-3f);   // 150% in a narrow window: they shrink
+        CHECK(FixedColumnsFit(100.0f, 540.0f, 225.0f, 240.0f) == 0.5f);            // never under half
+        CHECK(FixedColumnsFit(std::nanf(""), 1.0f, 1.0f, 1.0f) == 1.0f && FixedColumnsFit(500.0f, 0.0f, 1.0f, 1.0f) == 1.0f);
+    }
+    {   // UI round 13, audit item 53: a Timeline key's label is drawn whole or not at all (editor/EditorLayoutMath.hpp KeyLabelFits)
+        using namespace okay::edlayout;
+        CHECK(KeyLabelFits(100.0f, 140.0f, 40.0f, true, 3.0f));      // a value label that fits exactly
+        CHECK(KeyLabelFits(100.0f, 140.0f, 40.4f, true, 3.0f));      // half a pixel of slack
+        CHECK(!KeyLabelFits(100.0f, 140.0f, 41.0f, true, 3.0f));     // "100%" next to a close key: left out, not cut to "10("
+        CHECK(KeyLabelFits(100.0f, 104.0f, 400.0f, false, 3.0f));    // a name is cut at the next key, as before (more than 3 px shows)
+        CHECK(!KeyLabelFits(100.0f, 103.0f, 400.0f, false, 3.0f));   // the old rule: nothing when 3 px or less would show
+        CHECK(!KeyLabelFits(std::nanf(""), 140.0f, 10.0f, true, 3.0f) && !KeyLabelFits(0.0f, 140.0f, std::nanf(""), false, 3.0f));
+    }
+    {   // UI round 13, audit item 49: the Visual Script editor's plain dialogs and lists at a UI scale (shared/ScriptIdeRows.hpp)
+        using namespace okayscriptide;
+        // at 100% the old heights: Save As 120, the Comment name 104, "Save changes?" 104 (their rows fit with room to spare)
+        CHECK(SimpleDialogHeight(17.0f, 23.0f, 4.0f, 1, 6.0f, 120.0f, 1.0f) == 120.0f);
+        CHECK(SimpleDialogHeight(17.0f, 23.0f, 4.0f, 1, 6.0f, 104.0f, 1.0f) == 104.0f);
+        CHECK(SimpleDialogHeight(17.0f, 23.0f, 4.0f, 0, 10.0f, 104.0f, 1.0f) == 104.0f);
+        // at 150% and 200% at least the old size times the scale, and every row plus the padding fits
+        for (float sc : {1.5f, 2.0f}) {
+            const float lh = 20.0f * sc, fh = 30.0f * sc, sy = 6.0f * sc;
+            const float h1 = SimpleDialogHeight(lh, fh, sy, 1, 6.0f, 104.0f, sc);
+            CHECK(h1 >= IdePx(104.0f, sc));
+            CHECK(h1 >= lh + sy + IdePx(4.0f, sc) + fh + sy + IdePx(6.0f, sc) + fh + IdePx(12.0f, sc) + IdePx(8.0f, sc));
+            CHECK(h1 == std::ceil(h1));
+        }
+        // a font much bigger than the box: the box grows with it, even at 100%
+        CHECK(SimpleDialogHeight(40.0f, 50.0f, 8.0f, 1, 6.0f, 104.0f, 1.0f) == 40.0f + 8.0f + 4.0f + 50.0f + 8.0f + 6.0f + 50.0f + 12.0f + 8.0f);
+        CHECK(SimpleDialogHeight(std::nanf(""), -1.0f, std::nanf(""), -3, std::nanf(""), 104.0f, std::nanf("")) == 104.0f);
+        // a dialog's list: the old height (box less `below`) while the buttons fit under it ...
+        CHECK(DialogListHeight(360.0f, 110.0f, 100.0f, 160.0f, 23.0f, 4.0f, 1.0f) == 250.0f);
+        // ... and shorter when they would not: the buttons' row and the box's padding stay inside the box
+        const float lh = DialogListHeight(540.0f, 120.0f, 100.0f, 260.0f, 36.0f, 12.0f, 1.5f);
+        CHECK(lh == 100.0f + 540.0f - 260.0f - 12.0f - 9.0f - 36.0f - 18.0f);
+        CHECK(260.0f + lh + 12.0f + 9.0f + 36.0f + 18.0f <= 100.0f + 540.0f + 0.01f);
+        CHECK(DialogListHeight(100.0f, 400.0f, 0.0f, 90.0f, 20.0f, 4.0f, 1.0f) == 40.0f);   // never under two rows
+        CHECK(DialogListHeight(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf("")) == 0.0f);
+    }
     TEST_MAIN_RESULT();
 }

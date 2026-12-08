@@ -699,6 +699,56 @@ inline float AnimStateSubLineY(float zoom, float titleH) {
     return std::max(27.0f * zoom, 7.0f * zoom + titleH + 1.0f * zoom);
 }
 
+/// UI round 13 (audit item 52): how much a table's give-way fixed columns (`flexW` px together) shrink so its stretch column keeps
+/// `minStretch` px: 1 when there is room (`availW` holds them, the `keepW` px of columns that never shrink and the stretch column),
+/// less when there is not, never under 0.5. Bad numbers: 1.
+inline float FixedColumnsFit(float availW, float flexW, float keepW, float minStretch) {
+    if (!std::isfinite(availW) || !std::isfinite(flexW) || !std::isfinite(keepW) || !std::isfinite(minStretch) || !(flexW > 0.0f)) return 1.0f;
+    const float k = (availW - keepW - minStretch) / flexW;
+    return std::clamp(k, 0.5f, 1.0f);
+}
+
+/// UI round 13 (audit item 53): whether a Timeline key's label starting at `x` is drawn when the row's room ends at `xEnd`. A short
+/// label (`whole`: a value such as "12%") is drawn only when all `textW` of it fits (it was cut to "10(" next to a close key); a longer
+/// one (a clip's or an event's name) is drawn, cut at `xEnd`, when at least `minRoom` px of it shows (the old 12 px rule less the gap).
+/// Bad numbers: not drawn.
+inline bool KeyLabelFits(float x, float xEnd, float textW, bool whole, float minRoom) {
+    if (!std::isfinite(x) || !std::isfinite(xEnd) || !std::isfinite(textW) || !std::isfinite(minRoom)) return false;
+    if (whole) return x + textW <= xEnd + 0.5f;
+    return xEnd > x + minRoom;
+}
+
+/// UI round 13 (audit item 48): how much bigger a node canvas (the Animator's state graph) draws its graph than at 100%: the UI scale,
+/// kept between 0.5 and 4 (a bad scale counts as 1). The canvas multiplies its zoom by it, so a node, its title and its clip line grow
+/// together and the title is not cut at 150%. At 1 the canvas is exactly as before.
+inline float CanvasUiScale(float uiScale) {
+    if (!(uiScale > 0.0f) || !std::isfinite(uiScale)) return 1.0f;
+    return std::clamp(uiScale, 0.5f, 4.0f);
+}
+
+/// UI round 13 (audit item 48): the Animator's side panel beside its canvas. `sideW100` is the panel's width written for 100% (what the
+/// window keeps), `availW` the room for canvas, splitter and panel, `scale` the UI scale. The panel is `sideW100` times the scale, at
+/// least 240 px times the scale and at most 60% of the room (but never under that least); the splitter is 8 px times the scale. The
+/// width kept (sideW100) is the clamped one, back at 100%. At scale 1 this is the old 380 / 240 / 60% / 8 px layout exactly. Bad numbers:
+/// the scale counts as 1, a bad width as 380, a bad room as 0.
+struct SideSplit { float sidePx = 0.0f, splitW = 0.0f, sideW100 = 0.0f; };
+/// The Behavior Tree window uses the same with its own numbers: 360 px, at least 240, at most 50% (`minW100`, `maxFrac`, `defW100`).
+inline SideSplit LaySideSplit(float sideW100, float availW, float scale, float minW100 = 240.0f, float maxFrac = 0.6f, float defW100 = 380.0f) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    if (!(minW100 > 0.0f) || !std::isfinite(minW100)) minW100 = 240.0f;
+    if (!(maxFrac > 0.0f) || !std::isfinite(maxFrac)) maxFrac = 0.6f;
+    if (!(defW100 > 0.0f) || !std::isfinite(defW100)) defW100 = 380.0f;
+    if (!(sideW100 > 0.0f) || !std::isfinite(sideW100)) sideW100 = defW100;
+    if (!std::isfinite(availW)) availW = 0.0f;
+    SideSplit r;
+    const float minPx = minW100 * scale;
+    const float px = std::clamp(sideW100 * scale, minPx, std::max(minPx, availW * maxFrac));
+    r.sidePx = scale == 1.0f ? px : std::round(px);   // whole pixels when scaled; at 100% exactly the old width
+    r.splitW = std::max(8.0f, std::round(8.0f * scale));
+    r.sideW100 = r.sidePx / scale;
+    return r;
+}
+
 /// The x of a line `w` wide centred in `availW` (from the area's left); a line wider than the area starts at its left.
 // UI round 12 (audit item 46): a row of buttons that wraps instead of running off the window. True when an item `w` wide still fits
 // on the current row: the last item ends at `usedRight`, `gap` comes before the new one, and the row ends at `rightEdge` (half a

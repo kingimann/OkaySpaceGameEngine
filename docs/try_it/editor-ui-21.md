@@ -1,6 +1,6 @@
 ---
 id: editor-ui-21
-row: | editor-ui-21 | A narrow Inspector or form puts each label above its box (one look, no labels after boxes); the top bar's language box never meets the Layout dropdown; Project panel at 150%: bigger tiles with names in line, side rows that fit, a toolbar that wraps in a narrow dock, an empty-folder message in the editor's one look | Editor: the Inspector in a small window; a project with languages (top bar); the Project panel; Edit > Appearance > UI scale 1.50x | editor_layout, project_layout and okayui tests on a first build; the last changes only syntax-checked (low disk); screenshots on Linux (Xvfb) in part; not opened on Windows |
+row: | editor-ui-21 | A narrow Inspector or form puts each label above its box (one look, no labels after boxes); the top bar's language box never meets the Layout dropdown; Project panel at 150%: bigger tiles with names in line, side rows that fit, a toolbar that wraps in a narrow dock, an empty-folder message in the editor's one look | Editor: the Inspector in a small window; a project with languages (top bar); the Project panel; Edit > Appearance > UI scale 1.50x | editor_layout, project_layout and okayui tests pass; before / after screenshots on Linux (Xvfb); not opened on Windows |
 ---
 ## Editor UI, round 21: labels above boxes in a narrow form, the language box in the top bar, the Project panel at 150%
 
@@ -31,17 +31,18 @@ should be fixed. Round 21 (`docs/editor/editor_ui_audit.md`, batch 21, items 79 
    - **Layout > Tall** in a 1280 x 800 window gives the Project panel a narrow column. Its toolbar no longer runs off the panel with the
      type filter cut to "A": it keeps [+], the view button, "..." and the search box (on a second row). Import and the type filter
      ("Show") are in "...". Import is also on the right-click menu (Import New Asset...).
-   - Open the folder **Empty Folder** (make one: right-click > Create > Folder). The panel shows "This folder is empty" and a hint,
-     wrapped to the panel and placed as the Hierarchy's "Empty scene" message is. Before, the hint was one long line that ran off the
-     panel's edge.
+   - Open the folder **Empty Folder** (make one: right-click > Create > Folder). With room (a taller dock), the panel shows "This
+     folder is empty" and a hint, wrapped to the panel and placed as the Hierarchy's "Empty scene" message is. Before, the hint was one
+     long line that ran off the panel's edge. In the short default dock at 1.50x only the title fits: hold the mouse on it to read the
+     hint.
    - Select a file in a deep folder: the path line in the strip at the bottom is shortened in the middle when it is too long, and shows
      whole when you hold the mouse on it.
    - List view (the list button) at 1.50x: the Type, Size and Date columns are 1.5 times wider, so "Date" and the dates are not cut.
    At 1.00x the panel looks as before, except the picture tiles (same size as the others now) and the empty-folder message (the one
    look).
 
-**Checked:** see the audit's batch 21 for the exact test counts. Before / after screenshots on Linux (Xvfb, OpenGL on Mesa) of steps 1
-and 2 (1280 x 800). **Not yet built or photographed** (the build machine ran short of disk): step 2 at 960 x 720 (the Layout arrow and
-the dot-only readout), and step 3's final form (the compact toolbar, the 40 px least tile, the panel's spacing kept at its 100% size).
+**Checked:** see the audit's batch 21 for the exact test counts. Before / after screenshots on Linux (Xvfb, OpenGL on Mesa) of all
+three steps on the final build: step 1 at 960 x 720, step 2 at 960 x 720 and 1280 x 800, step 3 in the default dock (1920 x 1080 and
+1280 x 800), the Tall layout, an empty folder and the list view.
 **Not checked:** Windows, a real GPU, a real 150% display. Dragging files onto a folder tile and the right-click menus were looked at in
 the code only (they share the editor's menu and drop look and did not change).

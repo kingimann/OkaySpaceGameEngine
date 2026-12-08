@@ -567,7 +567,12 @@ bool EmptyState(const char* title, const char* hint, const char* action, int fla
                          (action ? gap + ImGui::GetFrameHeightWithSpacing() : 0.0f);
     const bool fill = (flags & EmptyState_Fill) != 0;
     // Too short to centre (a strip a line high): the title alone, where the cursor is.
-    if (fill && avail.y < lineH * 1.5f) { ImGui::TextDisabled("%s", title ? title : ""); return false; }
+    // The hint is then on hover, so a short panel (the Project panel in a low bottom dock at 150%) does not lose it.
+    if (fill && avail.y < lineH * 1.5f) {
+        ImGui::TextDisabled("%s", title ? title : "");
+        if (hint && *hint && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", hint);
+        return false;
+    }
     const float x0 = ImGui::GetCursorPosX();
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (fill ? L::EmptyStateTop(avail.y, blockH) : st.ItemSpacing.y));
     if (mark) {   // a soft diamond with a dot: drawn, as the UI font has no such glyph

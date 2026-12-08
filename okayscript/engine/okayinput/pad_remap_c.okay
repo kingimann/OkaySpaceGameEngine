@@ -2,6 +2,7 @@ module engine.okayinput.pad_remap_c
 import okay.math
 import okay.mem
 import engine.okayinput.pad_remap as pr
+import engine.okayinput.text_bytes as tb
 
 // The C interface of pad_remap.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The structs
 // have the C layouts the comments in pad_remap.okay give.
@@ -53,15 +54,6 @@ export "C" "okay_input_pad_" {
 
 // ---- the profile file
 
-function Str(unsigned char[] b) -> string {
-    string s = string()
-    for (unsigned long i = 0; i < b.length; i++) { s.PushByte(b[i]) }
-    return s
-}
-function Give(string_view s, unsigned char[] out) -> unsigned long {
-    for (unsigned long i = 0; i < s.length && i < out.length; i++) { out[i] = s[i] }
-    return s.length
-}
 
 function Num(ref string s, long v) {
     s.PushByte(32)
@@ -156,7 +148,7 @@ function RemapParse(unsigned char[] t, unsigned char[] out) -> unsigned long {
     string error = string()
     List<string> warnings = List<string>()
     string s = string()
-    if (pr.ParsePadRemap(Str(t), ref p, ref error, ref warnings)) {
+    if (pr.ParsePadRemap(tb.FromC(t), ref p, ref error, ref warnings)) {
         s.Append("ok\n")
         DumpProfile(p, ref s)
     } else {
@@ -173,7 +165,7 @@ function RemapParse(unsigned char[] t, unsigned char[] out) -> unsigned long {
         s.Append("written:\n")
         pr.WritePadRemap(p, ref s)
     }
-    return Give(s, out)
+    return tb.ToC(s, out)
 }
 
 function RemapNew() -> unsigned long {
@@ -196,7 +188,7 @@ function NamesIn(ref pr.Profile p, string_view name, string_view game) {
     p.game = string(game)
 }
 function RemapNames(unsigned long h, unsigned char[] name, unsigned char[] game) {
-    unsafe { NamesIn(ref *(h as ptr<pr.Profile>), Str(name), Str(game)) }
+    unsafe { NamesIn(ref *(h as ptr<pr.Profile>), tb.FromC(name), tb.FromC(game)) }
 }
 function KeyIn(ref pr.Profile p, unsigned char from, unsigned char to) { p.keyboard.Push(pr.KeyRule { from = from, to = to }) }
 function RemapKey(unsigned long h, unsigned char from, unsigned char to) {
@@ -216,20 +208,20 @@ function BlockIn(ref pr.Profile p, int match, int style, unsigned short vendor, 
 }
 function RemapBlock(unsigned long h, int match, int style, unsigned short vendor, unsigned short product, unsigned char[] name,
                     unsigned int id, ref pr.Entry e) {
-    unsafe { BlockIn(ref *(h as ptr<pr.Profile>), match, style, vendor, product, Str(name), id, e) }
+    unsafe { BlockIn(ref *(h as ptr<pr.Profile>), match, style, vendor, product, tb.FromC(name), id, e) }
 }
 function LayerIn(ref pr.Profile p, string_view name, pr.Layer l) {
     ref var b = p.entries.At(p.entries.Length() - 1)
     b.layers.Push(pr.NamedLayer { name = string(name), layer = l })
 }
 function RemapLayer(unsigned long h, unsigned char[] name, ref pr.Layer l) {
-    unsafe { LayerIn(ref *(h as ptr<pr.Profile>), Str(name), l) }
+    unsafe { LayerIn(ref *(h as ptr<pr.Profile>), tb.FromC(name), l) }
 }
 function WriteIn(ref pr.Profile p, ref string s) { pr.WritePadRemap(p, ref s) }
 function RemapWrite(unsigned long h, unsigned char[] out) -> unsigned long {
     string s = string()
     unsafe { WriteIn(ref *(h as ptr<pr.Profile>), ref s) }
-    return Give(s, out)
+    return tb.ToC(s, out)
 }
 
 export "C" "okay_input_remap_" {

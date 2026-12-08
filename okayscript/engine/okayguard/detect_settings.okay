@@ -587,8 +587,8 @@ public function ParseF(string_view v, ref float out) -> bool {
     out = f
     return true
 }
-// The C++'s ParseI: std::from_chars of an int (an optional '-', decimal digits, nothing after), 0 .. 1,000,000.
-public function ParseI(string_view v, ref int out) -> bool {
+// std::from_chars of an int: an optional '-', decimal digits, nothing after, within an int.
+public function FromCharsInt(string_view v, ref int out) -> bool {
     unsigned long k = 0
     bool negative = false
     if (k < v.length && v[k] == 45) {
@@ -604,8 +604,14 @@ public function ParseI(string_view v, ref int out) -> bool {
     }
     if (negative) { acc = -acc }
     if (acc < -2147483648 || acc > 2147483647) { return false }
-    if (acc < 0 || acc > 1000000) { return false }
     out = acc as int
+    return true
+}
+// The C++'s ParseI: FromCharsInt, 0 .. 1,000,000.
+public function ParseI(string_view v, ref int out) -> bool {
+    int x = 0
+    if (!FromCharsInt(v, ref x) || x < 0 || x > 1000000) { return false }
+    out = x
     return true
 }
 public function ParseB(string_view v, ref bool out) -> bool {

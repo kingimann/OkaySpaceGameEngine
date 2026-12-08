@@ -200,6 +200,45 @@ inline bool SameTextShown(const std::string& a, const std::string& b, const char
     return false;
 }
 
+// A float's and a double's bits in hex ("%08x", "%016llx"), as the `*_c.okay` interfaces write them.
+inline std::string Hex32(float f) {
+    char b[12];
+    std::snprintf(b, sizeof b, "%08x", Bits(f));
+    return b;
+}
+inline std::string Hex64(double d) {
+    uint64_t u;
+    std::memcpy(&u, &d, 8);
+    char b[20];
+    std::snprintf(b, sizeof b, "%016llx", (unsigned long long)u);
+    return b;
+}
+// A text from a C function that fills a buffer and returns the whole length, called once with 4 KiB of room and again
+// with the exact room only when it did not fit (for the calls whose answer does not change when repeated; a call that
+// changes state, such as one that hands out and clears a log, must answer within the first room).
+template <class F>
+std::string RoomText(F f) {
+    std::string b(4096, '\0');
+    const uint64_t n = f(reinterpret_cast<uint8_t*>(&b[0]), b.size());
+    if (n > b.size()) {
+        b.assign(n, '\0');
+        f(reinterpret_cast<uint8_t*>(&b[0]), b.size());
+    }
+    b.resize(n);
+    return b;
+}
+// SameTextShown, counted: one more in TextsCompared() for each call and in CountedBad() for each that differs.
+inline int& TextsCompared() {
+    static int n = 0;
+    return n;
+}
+inline int& CountedBad();
+inline bool SameTextCounted(const std::string& a, const std::string& b, const char* what, int i) {
+    ++TextsCompared();
+    if (SameTextShown(a, b, what, i)) return true;
+    ++CountedBad();
+    return false;
+}
 // Repository inputs (the ports of the engine's Core, design note 86): the repository's root folder is
 // OKAY_INTEROP_ROOT (run_interop.sh sets it), else ../../.. (the runner starts each program in okayscript/native/tests).
 inline std::string RepoRoot() {

@@ -71,13 +71,30 @@ inline void DrawPreview(ImDrawList* dl, ImVec2 p, float w, float h, const D::Tok
     dl->AddCircleFilled(ImVec2(s0.x + 12.0f, s0.y + 4.0f), 3.0f, U(c.onAccent), 12);
 }
 
+/// The widest design name, as drawn.
+inline float WidestDesignName() {
+    float w = 0.0f;
+    for (int i = 0; i < D::DesignCount(); ++i) w = std::max(w, ImGui::CalcTextSize(D::DesignAt(i).name).x);
+    return w;
+}
+
+/// The cards' height at a width and scale, as DesignPicker draws them (FitDesignCardsToHeight with `maxH`; 0: no limit).
+inline float DesignPickerHeight(float width, float scale = 1.0f, float maxH = 0.0f) {
+    const int n = D::DesignCount();
+    const float gapY = ImGui::GetStyle().ItemSpacing.y;
+    return CardsHeight(FitDesignCardsToHeight(width, n, ImGui::GetTextLineHeight(), scale, maxH, gapY, WidestDesignName()), n, gapY);
+}
+
 /// The design cards. Returns true when the person picked another design (already applied and saved). `scale` is the UI scale the
 /// sizes grow with (the editor passes its own; 1 keeps the sizes of 100%). The name strip is always tall enough for the text line.
-inline bool DesignPicker(float width, float scale = 1.0f) {
+/// `maxH` (above 0; the editor in a short window, UI round 11): the cards get smaller, more to a row, to fit that height, never so
+/// small that a name leaves its card. The launcher passes none.
+inline bool DesignPicker(float width, float scale = 1.0f, float maxH = 0.0f) {
     D::Options o = D::Current();
     const int cur = D::DesignIndexOf(o);
     const int n = D::DesignCount();
-    const CardLayout L = FitDesignCards(width, n, ImGui::GetTextLineHeight(), scale);
+    const CardLayout L = maxH > 0.0f ? FitDesignCardsToHeight(width, n, ImGui::GetTextLineHeight(), scale, maxH, ImGui::GetStyle().ItemSpacing.y, WidestDesignName())
+                                     : FitDesignCards(width, n, ImGui::GetTextLineHeight(), scale);
     const float s = std::isfinite(scale) && scale > 0.0f ? scale : 1.0f;
     const float gap = L.gap, cw = L.w, ch = L.h, in = 4.0f * s;
     const int perRow = L.perRow;

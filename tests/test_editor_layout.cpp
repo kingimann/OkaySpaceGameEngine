@@ -881,5 +881,86 @@ int main() {
         CHECK(narrow.left >= least && narrow.right >= least);
         CHECK(std::fabs(narrow.left / narrow.right - 255.0f / 268.0f) < 0.02f);   // both give up room by the same factor
     }
+    {   // UI round 11, audit item 41: a plain popup's padding follows the UI scale (okay/UI/OkayUIPopupFit.hpp Padding; the editor's
+        // EditorSpacing::popupPadding, set with OkayUI::SetPopupPadding)
+        using namespace OkayUI::popfit;
+        CHECK(Padding(0.0f) == 6.0f && Padding(-3.0f) == 6.0f && Padding(std::nanf("")) == 6.0f);   // nothing asked: the old 6 px
+        CHECK(Padding(9.0f) == 9.0f && Padding(500.0f) == 40.0f);
+        CHECK(ComputeEditorSpacing(1.0f, 18.0f).popupPadding == 6.0f);   // 100%: exactly as before
+        CHECK(ComputeEditorSpacing(1.5f, 27.0f).popupPadding == 9.0f);   // 150%: as the menu bar's lists inset their text
+        CHECK(ComputeEditorSpacing(2.0f, 36.0f).popupPadding == 12.0f);
+        float last = 0.0f;
+        for (float sc = 0.75f; sc <= 2.01f; sc += 0.25f) {               // grows with the scale, never under 1
+            const float p = ComputeEditorSpacing(sc, 18.0f * sc).popupPadding;
+            CHECK(p >= last && p >= 1.0f && std::fabs(p - 6.0f * sc) <= 0.5f);
+            last = p;
+        }
+        CHECK(ComputeEditorSpacing(std::nanf(""), -1.0f).popupPadding == 6.0f);   // a bad scale counts as 100%
+    }
+    {   // UI round 11, audit item 42: the Script Editor's other fixed sizes follow the host's UI scale (shared/ScriptIdeRows.hpp)
+        using namespace okayscriptide;
+        CHECK(IdePx(34.0f, 1.0f) == 34.0f && IdePx(2.5f, 1.0f) == 2.5f);  // 1: the number itself, not rounded
+        CHECK(IdePx(34.0f, 1.5f) == 51.0f && IdePx(5.0f, 1.5f) == 8.0f);  // whole pixels
+        CHECK(IdePx(34.0f, std::nanf("")) == 34.0f && IdePx(34.0f, -2.0f) == 34.0f && IdePx(std::nanf(""), 1.5f) == 0.0f);
+        const IdeSizes one = FitIdeSizes(1.0f, 15.0f);                     // the standalone program and the editor at 100%: as before
+        CHECK(one.railW == 34.0f && one.railButtonH == 34.0f && one.iconScale == 1.0f && one.headButtonW == 22.0f);
+        CHECK(one.sideMin == 170.0f && one.sideMax == 260.0f && one.runToolbarW == 300.0f && one.runAsW == 170.0f);
+        CHECK(one.runW == 62.0f && one.stopW == 26.0f && one.menuRunMinW == 680.0f && one.panelMin == 120.0f && one.panelMax == 240.0f);
+        CHECK(one.treeIndent == 12.0f && one.codeFontPx == 15.0f);
+        CHECK(FitIdeSizes(1.0f, 21.0f).codeFontPx == 21.0f);              // View > Larger Code Text is kept as it is at 100%
+        const IdeSizes big = FitIdeSizes(1.5f, 15.0f);                     // the editor at 150%
+        CHECK(big.railW == 51.0f && big.railButtonH == 51.0f && big.iconScale == 1.5f && big.sideMin == 255.0f && big.sideMax == 390.0f);
+        CHECK(big.runToolbarW == 450.0f && big.runAsW == 255.0f && big.panelMax == 360.0f && big.codeFontPx == 23.0f);
+        CHECK(big.runAsW + big.runW + big.stopW + 6.0f * 1.5f + 4.0f * 1.5f + 8.0f * 1.5f <= big.runToolbarW);   // the toolbar holds them
+        for (float sc = 0.75f; sc <= 2.01f; sc += 0.25f) {
+            const IdeSizes z = FitIdeSizes(sc, 15.0f);
+            CHECK(std::fabs(z.railW - 34.0f * sc) <= 0.5f && std::fabs(z.panelMax - 240.0f * sc) <= 0.5f);
+            CHECK(z.panelMin < z.panelMax && z.sideMin < z.sideMax && z.codeFontPx >= 10.0f);
+        }
+        const IdeSizes bad = FitIdeSizes(std::nanf(""), std::nanf(""));
+        CHECK(bad.railW == 34.0f && bad.codeFontPx == 15.0f);
+        CHECK(FitIdeSizes(1.0f, 99.0f).codeFontPx == 32.0f && FitIdeSizes(2.0f, 32.0f).codeFontPx == 64.0f);
+        // the find bar: the standalone program's 26 px fields keep 5 px down, a 30 px step, 36 / 66 px bars
+        const FindBarRows f26 = FitFindBar(26.0f, 1.0f);
+        CHECK(f26.top == 5.0f && f26.step == 30.0f && f26.one == 36.0f && f26.two == 66.0f);
+        CHECK(FitFindBar(22.0f, 1.0f).one == 36.0f && FitFindBar(22.0f, 1.0f).two == 66.0f);
+        // the editor's fields (32 px at 100%, 48 at 150%) ran past the bar: now each row holds its field with room to spare
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            const float fh = 32.0f * sc;
+            const FindBarRows f = FitFindBar(fh, sc);
+            CHECK(f.top + fh <= f.one - 2.0f);                              // the Find field ends inside the bar, above its line
+            CHECK(f.step >= fh + 2.0f);                                     // the Replace row does not overlap the Find row
+            CHECK(f.top + f.step + fh <= f.two - 2.0f);                     // the Replace field ends inside the bar
+            CHECK(f.one >= IdePx(36.0f, sc) && f.two >= IdePx(66.0f, sc));
+        }
+        const FindBarRows fbad = FitFindBar(std::nanf(""), -1.0f);
+        CHECK(fbad.one == 36.0f && fbad.two == 66.0f);
+    }
+    {   // UI round 11, audit item 43: Edit > Appearance in a short window (shared/AppearanceLayout.hpp)
+        using namespace okayappearance;
+        const CardLayout c3 = FitDesignCards(840.0f, 11, 27.0f, 1.5f);   // 150%: 3 a row, 4 rows
+        CHECK(CardsHeight(c3, 11, 12.0f) == 4.0f * c3.h + 3.0f * 12.0f);
+        CHECK(CardsHeight(c3, 0, 12.0f) == 0.0f && CardsHeight(c3, 3, 12.0f) == c3.h);
+        // no limit, or room enough: exactly FitDesignCards
+        const CardLayout same = FitDesignCardsToHeight(840.0f, 11, 27.0f, 1.5f, 0.0f, 12.0f, 150.0f);
+        CHECK(same.perRow == c3.perRow && same.w == c3.w && same.h == c3.h);
+        const CardLayout roomy = FitDesignCardsToHeight(840.0f, 11, 27.0f, 1.5f, 5000.0f, 12.0f, 150.0f);
+        CHECK(roomy.perRow == 3 && roomy.w == c3.w);
+        // 150% in an 800 px window: about 590 px for the cards: 4 a row, 3 rows, every name inside its card
+        const CardLayout fit = FitDesignCardsToHeight(840.0f, 11, 27.0f, 1.5f, 590.0f, 12.0f, 150.0f);
+        CHECK(fit.perRow == 4 && CardsHeight(fit, 11, 12.0f) <= 590.0f);
+        CHECK(fit.w >= 150.0f + 16.0f * 1.5f && fit.strip == c3.strip && fit.nameY + 27.0f <= fit.strip - 1.0f);
+        CHECK(fit.w * 4.0f + fit.gap * 3.0f <= 840.0f + 1e-3f);
+        // too little room: the narrowest cards that still hold the widest name (the list scrolls the rest)
+        const CardLayout tight = FitDesignCardsToHeight(840.0f, 11, 27.0f, 1.5f, 100.0f, 12.0f, 150.0f);
+        CHECK(tight.w >= 174.0f && tight.w >= 150.0f && tight.perRow >= 4);
+        const CardLayout wideName = FitDesignCardsToHeight(840.0f, 11, 27.0f, 1.5f, 100.0f, 12.0f, 400.0f);   // a name too wide: as before
+        CHECK(wideName.perRow == c3.perRow && wideName.w == c3.w);
+        // the sections: only when everything is taller than the room
+        CHECK(!AppearanceNeedsSections(1000.0f, 30.0f, 560.0f, 300.0f));
+        CHECK(AppearanceNeedsSections(752.0f, 39.0f, 4.0f * c3.h + 48.0f, 540.0f));   // 150%, 800 px window
+        CHECK(!AppearanceNeedsSections(std::nanf(""), 30.0f, 5000.0f, 300.0f) && !AppearanceNeedsSections(-5.0f, 30.0f, 5000.0f, 300.0f));
+        CHECK(!AppearanceNeedsSections(800.0f, std::nanf(""), 400.0f, std::nanf("")));
+    }
     TEST_MAIN_RESULT();
 }

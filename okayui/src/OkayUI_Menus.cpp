@@ -15,6 +15,9 @@ using namespace ui_core;
 namespace { float g_popupRowH = 0.0f; }   // SetPopupRowHeight: a plain popup's row height in Dear ImGui's look; 0 = a text line and the item spacing
 void SetPopupRowHeight(float px) { g_popupRowH = std::isfinite(px) && px > 0.0f ? std::min(px, 4096.0f) : 0.0f; }
 float GetPopupRowHeight() { return g_popupRowH; }
+namespace { float g_popupPadAsk = 0.0f; }  // SetPopupPadding: a plain popup's padding; 0 = 6 px (UI round 11, audit item 41)
+void SetPopupPadding(float px) { g_popupPadAsk = std::isfinite(px) && px > 0.0f ? std::min(px, 40.0f) : 0.0f; }
+float GetPopupPadding() { return popfit::Padding(g_popupPadAsk); }
 
 Vec2 GetMousePosOnOpeningCurrentPopup() {
     if (g_popupTop > 0) { const PopupSlot* p = popupSlot(g_popupStack[g_popupTop - 1].id, false); if (p) return Vec2{p->x, p->y}; }
@@ -782,7 +785,7 @@ static void applyNextPopupGeometry(PopupSlot& p) {
                        ? (g_dispH > 32.0f ? std::min(g_nextWinSize.y, g_dispH - 16.0f) : g_nextWinSize.y) : 0.0f;
     }
     if (g_nextWinPos.set && applies(g_nextWinPos.cond) && std::isfinite(g_nextWinPos.x) && std::isfinite(g_nextWinPos.y)) {
-        const float padY = g_popupPadY >= 0.0f ? g_popupPadY : 6.0f;
+        const float padY = g_popupPadY >= 0.0f ? g_popupPadY : (p.modal ? 6.0f : popfit::Padding(g_popupPadAsk));
         const float w = p.w > 0.0f ? p.w : (p.shownW > 0.0f ? p.shownW : 160.0f);
         const float h = p.fixedH > 0.0f ? p.fixedH : *floatState(p.id ^ 0x9090, rowH() * 3.0f) + 2.0f * padY;
         p.x = g_nextWinPos.x - w * g_nextWinPos.pivX;
@@ -812,7 +815,9 @@ bool ui_core::beginPopupBody(int id) {
     // dialogs push; without it a dialog's text sat 6 pixels from its edge and the Software Update dialog's notes touched it).
     const float modalPadX = std::clamp(std::isfinite(g_theme.windowPadding) ? g_theme.windowPadding : 14.0f, 6.0f, 40.0f);
     const float modalPadY = std::clamp(g_childPadY >= 0.0f && std::isfinite(g_childPadY) ? g_childPadY : modalPadX, 6.0f, 40.0f);
-    const float padX = g_popupPadX >= 0.0f ? g_popupPadX : (p->modal ? modalPadX : 6.0f), padY = g_popupPadY >= 0.0f ? g_popupPadY : (p->modal ? modalPadY : 6.0f);
+    // A plain popup's padding is 6 px unless SetPopupPadding asked for more (the editor: 6 px times its UI scale; UI round 11).
+    const float plainPad = popfit::Padding(g_popupPadAsk);
+    const float padX = g_popupPadX >= 0.0f ? g_popupPadX : (p->modal ? modalPadX : plainPad), padY = g_popupPadY >= 0.0f ? g_popupPadY : (p->modal ? modalPadY : plainPad);
     float* hSlot = floatState(id ^ 0x9090, rowH() * 3.0f);
     float* wSlot = floatState(id ^ 0x9091, 0.0f);   // the widest line of last frame's content (plus padding): the popup grows to fit it
     if (p->fixedH > 0.0f) *hSlot = std::max(0.0f, p->fixedH - 2.0f * padY);   // a height asked for: the box keeps it
@@ -1127,6 +1132,7 @@ OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(g_barSavedLay),
     OKAYUI_CTX_VAR(g_comboCloseId),
     OKAYUI_CTX_VAR(g_popupRowH),
+    OKAYUI_CTX_VAR(g_popupPadAsk),
     OKAYUI_CTX_VAR(g_modalNoTitle),
     OKAYUI_CTX_VAR(g_modalAutoFit))
 } // namespace OkayUI

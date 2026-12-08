@@ -45,4 +45,50 @@ inline OptionColumns FitOptionColumns(float width, float widestLabel, float scal
     return o;
 }
 
+// ---- UI round 11 (audit item 43): a short room -------------------------------------------------------------------------------------
+// At 150% in an 800 px window the editor's Edit > Appearance list was about 1350 px tall (four rows of three cards, then the options) and
+// had to scroll. When the whole list does not fit the room, the editor shows it as two sections under headers ("Design" and "Options"),
+// one open at a time, and the cards get smaller so all of them fit the room above the headers' rows. The launcher's Settings page does
+// not use any of this (it has a page of its own and passes no room).
+
+/// The height of `count` cards laid out as `c`, with `rowGap` between their rows.
+inline float CardsHeight(const CardLayout& c, int count, float rowGap) {
+    const int n = std::max(0, count), per = std::max(1, c.perRow);
+    const int rows = (n + per - 1) / per;
+    if (rows == 0) return 0.0f;
+    return (float)rows * c.h + (float)(rows - 1) * (std::isfinite(rowGap) && rowGap > 0.0f ? rowGap : 0.0f);
+}
+
+/// The cards in `width`, as FitDesignCards, but when they are taller than `maxH` (above 0) more go on a row, so they are smaller and
+/// fewer rows tall, until they fit. A card never gets narrower than the widest name and 16 px (times `scale`) or 100 px (times the
+/// scale), whichever is more, so every name stays inside its card; if even that does not fit, the narrowest such cards are used (and
+/// the list scrolls). With no `maxH`, or when the cards fit, the result is FitDesignCards' exactly.
+inline CardLayout FitDesignCardsToHeight(float width, int count, float lineH, float scale, float maxH, float rowGap, float widestName) {
+    const CardLayout base = FitDesignCards(width, count, lineH, scale);
+    if (!(maxH > 0.0f) || !std::isfinite(maxH) || CardsHeight(base, count, rowGap) <= maxH + 0.5f) return base;
+    const float s = std::isfinite(scale) && scale > 0.0f ? scale : 1.0f;
+    width = std::isfinite(width) && width > 0.0f ? width : 0.0f;
+    widestName = std::isfinite(widestName) && widestName > 0.0f ? widestName : 0.0f;
+    const float least = std::max(100.0f * s, std::ceil(widestName + 16.0f * s));
+    CardLayout best = base;
+    for (int per = base.perRow + 1; per <= std::max(1, count); ++per) {
+        CardLayout c = base;
+        c.perRow = per;
+        c.w = std::floor((width - c.gap * (float)(per - 1)) / (float)per);
+        if (c.w < least) break;
+        c.h = std::floor(c.w * 0.62f) + c.strip;
+        best = c;
+        if (CardsHeight(c, count, rowGap) <= maxH + 0.5f) break;
+    }
+    return best;
+}
+
+/// Whether the list shows as two sections, one open at a time: when the label, the cards (at FitDesignCards' size) and the options
+/// (`optionsH`, with the separator between) are taller than `room`. Bad numbers count as 0 (no sections).
+inline bool AppearanceNeedsSections(float room, float labelH, float cardsH, float optionsH) {
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    room = ok(room);
+    return room > 0.0f && ok(labelH) + ok(cardsH) + ok(optionsH) > room + 0.5f;
+}
+
 } // namespace okayappearance

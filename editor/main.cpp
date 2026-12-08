@@ -4505,6 +4505,9 @@ static void ApplyEditorSpacing() {
     // UI round 9 (audit item 29): right-click menus' rows are a text line with one spacing step above and below (26 px at 100%), and a
     // menu taller than the window scrolls (OkayUI's BeginPopup, okay/UI/OkayUIPopupFit.hpp).
     OkayUI::SetPopupRowHeight(sp.popupRowHeight);
+    // UI round 11 (audit item 41): their padding (and every plain popup's: the Game view's "..." list, the panel switcher, combo lists)
+    // grows with the UI scale: 6 px at 100%, 9 at 150%.
+    OkayUI::SetPopupPadding(sp.popupPadding);
     OkayUI::DockLook look;
     look.seamless = true; look.tabGap = sp.tabGap; look.stripInset = sp.tabInset; look.tabTopGap = sp.tabTopGap; look.tabRightPad = sp.tabRightPad;
     look.tabCloseWidth = sp.tabCloseWidth;
@@ -6916,10 +6919,42 @@ static void DrawMenuSlot(EditorState& ed, const std::string& id) {
     else if (id == "edit.appearance") {   // the design picker and the person's options (shared/AppearanceUI.hpp, as the launcher's Settings)
         // Sized with the UI scale (UI round 10, audit item 37): at 150% the names ran over the cards' bottom edges and "Corner roundness"
         // into its slider. Taller than the window, the list keeps 8 px clear of its edges and scrolls with a thin bar (audit item 38).
-        ImGui::TextDisabled("Design");
-        bool changed = okayappearance::DesignPicker(UiPx(560.0f), g_uiScaleAll);
-        ImGui::Separator();
-        changed = okayappearance::Customization(UiPx(560.0f), true, false, g_uiScaleAll) || changed;   // no Density row: the editor has one look (UI round 5)
+        // UI round 11 (audit item 43): when the whole list is taller than the window (at 150% in an 800 px window it was about 1350 px),
+        // it shows as two sections under headers, "Design" and "Options", one open at a time, and the cards get smaller (more to a row,
+        // never so small that a name leaves its card) to fit the room. A window with room for everything shows it as before.
+        const float w = UiPx(560.0f), sc = g_uiScaleAll;
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float rowStep = ImGui::GetFrameHeight() + st.ItemSpacing.y;
+        static float s_optH = 0.0f;   // the options' height as last drawn, with the separator above them
+        const float optH = s_optH > 0.0f ? s_optH : 8.0f * rowStep + UiPx(4.0f) + 2.0f * st.ItemSpacing.y + 1.0f;   // 7 rows and Reset
+        const float room = ImGui::GetIO().DisplaySize.y - 16.0f - UiPx(32.0f);   // the list keeps 8 px clear of the top and bottom
+        const float labelH = ImGui::GetTextLineHeight() + st.ItemSpacing.y;
+        const float cardsH = okayappearance::DesignPickerHeight(w, sc) + st.ItemSpacing.y;
+        bool changed = false;
+        if (!okayappearance::AppearanceNeedsSections(room, labelH, cardsH, optH)) {
+            ImGui::TextDisabled("Design");
+            changed = okayappearance::DesignPicker(w, sc);
+            const float y0 = ImGui::GetCursorScreenPos().y;
+            ImGui::Separator();
+            changed = okayappearance::Customization(w, true, false, sc) || changed;   // no Density row: the editor has one look (UI round 5)
+            s_optH = ImGui::GetCursorScreenPos().y - y0;
+        } else {
+            static int s_open = 0;   // the open section: 0 Design, 1 Options, -1 neither
+            ImGui::SetNextItemOpen(s_open == 0);
+            const bool designOpen = ImGui::CollapsingHeader("Design");
+            if (designOpen != (s_open == 0)) s_open = designOpen ? 0 : -1;
+            if (ImGui::IsItemHovered() && !designOpen) ImGui::SetTooltip("The designs (%s now)", OkayUI::design::DesignAt(OkayUI::design::DesignIndexOf(OkayUI::design::Current())).name);
+            if (designOpen) changed = okayappearance::DesignPicker(w, sc, std::max(rowStep, room - 2.0f * rowStep - st.ItemSpacing.y));
+            ImGui::SetNextItemOpen(s_open == 1);
+            const bool optionsOpen = ImGui::CollapsingHeader("Options");
+            if (optionsOpen != (s_open == 1)) s_open = optionsOpen ? 1 : -1;
+            if (ImGui::IsItemHovered() && !optionsOpen) ImGui::SetTooltip("Light or dark, accent colour, corners, UI scale, text size, shadows, motion");
+            if (optionsOpen) {
+                const float y0 = ImGui::GetCursorScreenPos().y;
+                changed = okayappearance::Customization(w, true, false, sc) || changed;
+                s_optH = ImGui::GetCursorScreenPos().y - y0 + 2.0f * st.ItemSpacing.y + 1.0f;   // and the separator it has when not in sections
+            }
+        }
         if (changed) ApplyTheme();
     }
     else if (id.rfind("create.", 0) == 0) DrawCreateSlot(ed, id, nullptr);

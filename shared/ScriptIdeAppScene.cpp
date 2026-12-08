@@ -22,7 +22,7 @@ std::vector<std::string> ScriptIdeApp::Impl::languages() const {
 }
 
 bool ScriptIdeApp::Impl::beginDialog(const std::string& id, float X, float Y, float W, float H, float bw, float bh, float& bx, float& by) {
-    return okayuiapp::BeginDialog(id, X, Y, W, H, bw, bh, bx, by);
+    return okayuiapp::BeginDialog(id, X, Y, W, H, px(bw), px(bh), bx, by);   // sizes written for 100%, at the host's UI scale (UI round 11)
 }
 
 // ---- closing, quitting, reopening ---------------------------------------------------------------------------------------------

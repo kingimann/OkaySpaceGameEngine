@@ -25,4 +25,72 @@ inline FixedRows FitFixedRows(float lineH, float barH) {
     return r;
 }
 
+// ---- UI round 11 (audit item 42): the rest of the Script Editor's fixed sizes follow the UI scale ----------------------------------
+// The editor tells the app its UI scale (ScriptIdeApp::SetUiScale); the standalone Script Editor never does, so it stays at 1 and every
+// IdeSizes number is exactly the old one (the find bar's rows, FitFindBar, also grow at 1 when their fields would not fit). At 1.5 the rail, its pictures, the tree's head buttons, the sidebar's widths, the run toolbar,
+// the bottom panel and the code text are half again as big, so they match the rest of the editor instead of looking small.
+
+/// A size written for 100%, at the UI scale `scale`, in whole pixels. At 1 (or a bad scale) it is `px` itself, unrounded.
+inline float IdePx(float px, float scale) {
+    if (!std::isfinite(px)) return 0.0f;
+    if (!(scale > 0.0f) || !std::isfinite(scale) || scale == 1.0f) return px;
+    return std::max(px > 0.0f ? 1.0f : px, std::round(px * std::min(scale, 8.0f)));
+}
+
+/// The Script Editor's fixed sizes at a UI scale. Every default is the size at 100%.
+struct IdeSizes {
+    float railW = 34.0f;        // the strip of page buttons at the sidebar's left
+    float railButtonH = 34.0f;  // one page button
+    float iconScale = 1.0f;     // the page buttons' pictures (drawn in a square of 8 px around their middle at 100%)
+    float headButtonW = 22.0f;  // the tree head's "+" and "..." (their place; the buttons are as wide as their text)
+    float sideMin = 170.0f;     // the sidebar's narrowest
+    float sideMax = 260.0f;     // the sidebar's widest before it is dragged
+    float runToolbarW = 300.0f; // Run as, Run and Stop at the right of the menu row
+    float runAsW = 170.0f;      // the Run as list
+    float runW = 62.0f;         // the Run button
+    float stopW = 26.0f;        // the Stop button
+    float menuRunMinW = 680.0f; // the menu row shows the run toolbar when it is at least this wide
+    float panelMin = 120.0f;    // the bottom panel (Find in Files, Output, History...): its least and most height
+    float panelMax = 240.0f;
+    float treeIndent = 12.0f;   // one level of the file tree
+    float codeFontPx = 15.0f;   // the code's text
+};
+/// `codeFontSetting` is View > Larger / Smaller Code Text (10 to 32 px, kept at 100% in the settings file both hosts share).
+inline IdeSizes FitIdeSizes(float scale, float codeFontSetting) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    IdeSizes s;
+    s.railW = IdePx(s.railW, scale);
+    s.railButtonH = IdePx(s.railButtonH, scale);
+    s.iconScale = scale == 1.0f ? 1.0f : IdePx(8.0f, scale) / 8.0f;
+    s.headButtonW = IdePx(s.headButtonW, scale);
+    s.sideMin = IdePx(s.sideMin, scale);
+    s.sideMax = IdePx(s.sideMax, scale);
+    s.runToolbarW = IdePx(s.runToolbarW, scale);
+    s.runAsW = IdePx(s.runAsW, scale);
+    s.runW = IdePx(s.runW, scale);
+    s.stopW = IdePx(s.stopW, scale);
+    s.menuRunMinW = IdePx(s.menuRunMinW, scale);
+    s.panelMin = IdePx(s.panelMin, scale);
+    s.panelMax = IdePx(s.panelMax, scale);
+    s.treeIndent = IdePx(s.treeIndent, scale);
+    const float font = std::isfinite(codeFontSetting) ? std::clamp(codeFontSetting, 10.0f, 32.0f) : 15.0f;
+    s.codeFontPx = scale == 1.0f ? font : std::clamp(std::round(font * scale), 10.0f, 64.0f);
+    return s;
+}
+
+/// The find bar's rows (Edit > Find / Replace), for fields `frameH` tall. At 100% in the standalone Script Editor: the fields 5 px down,
+/// the Replace row 30 px under the Find row, the bar 36 px tall (66 with Replace). A row grows when its field would not fit with 4 px
+/// to spare (the editor's fields are 32 px at 100% and 48 at 150%: the Replace row ran into the code and the code covered its field).
+struct FindBarRows { float top = 5.0f; float step = 30.0f; float one = 36.0f; float two = 66.0f; };
+inline FindBarRows FitFindBar(float frameH, float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    const float fh = std::isfinite(frameH) && frameH > 0.0f ? std::ceil(frameH) : 0.0f;
+    FindBarRows r;
+    r.top = IdePx(5.0f, scale);
+    r.step = std::max(IdePx(30.0f, scale), fh + IdePx(4.0f, scale));
+    r.one = std::max(IdePx(36.0f, scale), r.top + fh + IdePx(5.0f, scale));
+    r.two = std::max(IdePx(66.0f, scale), r.one + r.step);
+    return r;
+}
+
 } // namespace okayscriptide

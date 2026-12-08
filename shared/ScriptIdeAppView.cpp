@@ -293,7 +293,7 @@ void ScriptIdeApp::Impl::drawViewExtras(Doc* d, bool& changed) {
 
 void ScriptIdeApp::Impl::drawQuickReference(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    const float bw = std::min(760.0f, W - 40.0f), bh = std::min(480.0f, H - 40.0f);
+    const float bw = std::min(px(760.0f), W - 40.0f), bh = std::min(px(480.0f), H - 40.0f);
     if (beginDialog(cfg.idPrefix + "_csref", X, Y, W, H, bw, bh, bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("C# Quick Reference: each of these works in a script");

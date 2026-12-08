@@ -13,14 +13,16 @@ namespace scriptide {
 
 namespace {
 const char* const kSideNames[ScriptIdeApp::Side_Count] = {"Files", "Outline", "Problems", "Search", "Run", "Examples"};
-constexpr float kRailW = 34.0f;   // the strip of page buttons at the sidebar's left (all that shows when it is folded)
 } // namespace
 
+// The rail (the strip of page buttons at the sidebar's left, all that shows when it is folded) is sz.railW: 34 px at 100%. The widths
+// follow the host's UI scale (UI round 11); a dragged width is kept in the settings at 100% and drawn at the scale, so the editor at
+// 150% and the standalone program share one setting.
 float ScriptIdeApp::Impl::sideWidthFor(float W) const {
-    if (!settings.showTree) return std::min(kRailW, W * 0.5f);
-    const float lo = 170.0f, hi = std::max(lo, W * 0.6f);
-    if (settings.sideWidth > 0) return std::min(hi, std::max(lo, (float)settings.sideWidth));
-    return std::min(260.0f, std::max(lo, W * 0.22f));
+    if (!settings.showTree) return std::min(sz.railW, W * 0.5f);
+    const float lo = sz.sideMin, hi = std::max(lo, W * 0.6f);
+    if (settings.sideWidth > 0) return std::min(hi, std::max(lo, px((float)settings.sideWidth)));
+    return std::min(sz.sideMax, std::max(lo, W * 0.22f));
 }
 
 // ---- paths inside the project ------------------------------------------------------------------------------------------------
@@ -453,7 +455,7 @@ void ScriptIdeApp::Impl::drawSideSplitter(float X, float Y, float H, float W, bo
         if (UI::IsItemActive() && !modal) {
             const float mx = UI::GetMousePos().x;
             if (!sideDragging) { sideDragging = true; sideDragStartX = mx; sideDragStartW = W; }
-            settings.sideWidth = (int)std::max(170.0f, sideDragStartW + (mx - sideDragStartX));
+            settings.sideWidth = (int)std::max(170.0f, (sideDragStartW + (mx - sideDragStartX)) / uiScale);   // kept at 100%
         } else if (sideDragging) {
             sideDragging = false;
             saveSettings();
@@ -465,38 +467,41 @@ void ScriptIdeApp::Impl::drawSideSplitter(float X, float Y, float H, float W, bo
 
 namespace {
 // The page buttons' pictures, drawn with lines and shapes in a square of `r` around `c` (our own simple marks).
-void DrawPageIcon(const OkayUI::DrawList& dl, int page, UI::Vec2 c, UI::Color32 col) {
-    const float r = 8.0f;
+void DrawPageIcon(const OkayUI::DrawList& dl, int page, UI::Vec2 c, UI::Color32 col, float k) {
+    // Written for 100% (a square of 8 px around `c`, 1.5-px strokes); `k` is the host's UI scale (UI round 11), 1 in the standalone
+    // program. P(dx, dy) is a point dx, dy pixels (at 100%) from the middle.
+    const float r = 8.0f, t = 1.5f * k;
+    auto P = [&](float dx, float dy) { return UI::Vec2(c.x + dx * k, c.y + dy * k); };
     switch (page) {
         case ScriptIdeApp::Side_Files:      // a folder
-            dl.AddRect(UI::Vec2(c.x - r, c.y - r + 4), UI::Vec2(c.x + r, c.y + r - 1), col, 2.0f, 1.5f);
-            dl.AddLine(UI::Vec2(c.x - r, c.y - r + 4), UI::Vec2(c.x - r + 2, c.y - r + 1), col, 1.5f);
-            dl.AddLine(UI::Vec2(c.x - r + 2, c.y - r + 1), UI::Vec2(c.x - 1, c.y - r + 1), col, 1.5f);
-            dl.AddLine(UI::Vec2(c.x - 1, c.y - r + 1), UI::Vec2(c.x + 1, c.y - r + 4), col, 1.5f);
+            dl.AddRect(P(-r, -r + 4), P(r, r - 1), col, 2.0f * k, t);
+            dl.AddLine(P(-r, -r + 4), P(-r + 2, -r + 1), col, t);
+            dl.AddLine(P(-r + 2, -r + 1), P(-1, -r + 1), col, t);
+            dl.AddLine(P(-1, -r + 1), P(1, -r + 4), col, t);
             break;
         case ScriptIdeApp::Side_Outline:    // a list of members: dots and lines, the inner ones indented
             for (int i = 0; i < 3; ++i) {
-                const float y = c.y - 6 + 6.0f * (float)i, x = c.x - r + (i ? 4.0f : 0.0f);
-                dl.AddRectFilled(UI::Vec2(x, y - 1.5f), UI::Vec2(x + 3, y + 1.5f), col);
-                dl.AddLine(UI::Vec2(x + 6, y), UI::Vec2(c.x + r, y), col, 1.5f);
+                const float y = -6 + 6.0f * (float)i, x = -r + (i ? 4.0f : 0.0f);
+                dl.AddRectFilled(P(x, y - 1.5f), P(x + 3, y + 1.5f), col);
+                dl.AddLine(P(x + 6, y), P(r, y), col, t);
             }
             break;
         case ScriptIdeApp::Side_Problems:   // a warning triangle with a mark
-            dl.AddTriangle(UI::Vec2(c.x, c.y - r), UI::Vec2(c.x + r, c.y + r - 1), UI::Vec2(c.x - r, c.y + r - 1), col, 1.5f);
-            dl.AddLine(UI::Vec2(c.x, c.y - 3), UI::Vec2(c.x, c.y + 2), col, 1.5f);
-            dl.AddRectFilled(UI::Vec2(c.x - 0.75f, c.y + 4), UI::Vec2(c.x + 0.75f, c.y + 5.5f), col);
+            dl.AddTriangle(P(0, -r), P(r, r - 1), P(-r, r - 1), col, t);
+            dl.AddLine(P(0, -3), P(0, 2), col, t);
+            dl.AddRectFilled(P(-0.75f, 4), P(0.75f, 5.5f), col);
             break;
         case ScriptIdeApp::Side_Search:     // a magnifying glass
-            dl.AddCircle(UI::Vec2(c.x - 2, c.y - 2), 5.5f, col, 16, 1.5f);
-            dl.AddLine(UI::Vec2(c.x + 2, c.y + 2), UI::Vec2(c.x + r, c.y + r), col, 2.0f);
+            dl.AddCircle(P(-2, -2), 5.5f * k, col, 16, t);
+            dl.AddLine(P(2, 2), P(r, r), col, 2.0f * k);
             break;
         case ScriptIdeApp::Side_Run:        // a play triangle
-            dl.AddTriangleFilled(UI::Vec2(c.x - 5, c.y - r + 1), UI::Vec2(c.x - 5, c.y + r - 1), UI::Vec2(c.x + 7, c.y), col);
+            dl.AddTriangleFilled(P(-5, -r + 1), P(-5, r - 1), P(7, 0), col);
             break;
         case ScriptIdeApp::Side_Examples:   // an open book
-            dl.AddLine(UI::Vec2(c.x, c.y - r + 3), UI::Vec2(c.x, c.y + r - 1), col, 1.5f);
-            dl.AddQuad(UI::Vec2(c.x - r, c.y - r + 1), UI::Vec2(c.x, c.y - r + 3), UI::Vec2(c.x, c.y + r - 1), UI::Vec2(c.x - r, c.y + r - 3), col, 1.5f);
-            dl.AddQuad(UI::Vec2(c.x, c.y - r + 3), UI::Vec2(c.x + r, c.y - r + 1), UI::Vec2(c.x + r, c.y + r - 3), UI::Vec2(c.x, c.y + r - 1), col, 1.5f);
+            dl.AddLine(P(0, -r + 3), P(0, r - 1), col, t);
+            dl.AddQuad(P(-r, -r + 1), P(0, -r + 3), P(0, r - 1), P(-r, r - 3), col, t);
+            dl.AddQuad(P(0, -r + 3), P(r, -r + 1), P(r, r - 3), P(0, r - 1), col, t);
             break;
         default: break;
     }
@@ -507,13 +512,13 @@ void ScriptIdeApp::Impl::drawSide(float X, float Y, float W, float H, bool modal
     const std::string pre = cfg.idPrefix;
     if (settings.sideTab < 0 || settings.sideTab >= ScriptIdeApp::Side_Count) settings.sideTab = 0;
     // the page buttons, one under the other at the left; a click on the page shown folds the sidebar, any other shows it
-    const float railW = std::min(kRailW, W);
+    const float railW = std::min(sz.railW, W);
     if (okayuiapp::BeginFilled(pre + "_siderail", X, Y, railW, H, kStrip)) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddLine(UI::Vec2(X + railW - 1, Y), UI::Vec2(X + railW - 1, Y + H), kLine);
-        const float bh = 34.0f;
+        const float bh = sz.railButtonH;
         for (int t = 0; t < ScriptIdeApp::Side_Count; ++t) {
-            const float y = Y + 4 + bh * (float)t;
+            const float y = Y + px(4) + bh * (float)t;
             UI::SetCursorScreenPos(UI::Vec2(X, y));
             const bool clicked = UI::InvisibleButton(("##sidepage" + std::to_string(t)).c_str(), railW - 1, bh);
             const bool on = settings.showTree && settings.sideTab == t, hover = UI::IsItemHovered();
@@ -528,15 +533,15 @@ void ScriptIdeApp::Impl::drawSide(float X, float Y, float W, float H, bool modal
                 if (on) tip += " (click again to fold the sidebar; Alt+1)";
                 UI::SetTooltip("%s", tip.c_str());
             }
-            if (on || hover) dl->AddRectFilled(UI::Vec2(X + 3, y + 2), UI::Vec2(X + railW - 4, y + bh - 2), on ? kTabOn : kHover, 4.0f);
-            if (on) dl->AddRectFilled(UI::Vec2(X, y + 6), UI::Vec2(X + 2.5f, y + bh - 6), kAccent);
+            if (on || hover) dl->AddRectFilled(UI::Vec2(X + px(3), y + px(2)), UI::Vec2(X + railW - px(4), y + bh - px(2)), on ? kTabOn : kHover, px(4.0f));
+            if (on) dl->AddRectFilled(UI::Vec2(X, y + px(6)), UI::Vec2(X + 2.5f * sz.iconScale, y + bh - px(6)), kAccent);
             UI::Color32 col = on ? kText : kDim;
             if (t == ScriptIdeApp::Side_Run && proc) col = kAdd;   // something runs
-            DrawPageIcon(*dl, t, UI::Vec2(X + railW * 0.5f, y + bh * 0.5f), col);
+            DrawPageIcon(*dl, t, UI::Vec2(X + railW * 0.5f, y + bh * 0.5f), col, sz.iconScale);
             if (t == ScriptIdeApp::Side_Problems) {   // a dot when the shown file has an error
                 const Doc* d = activeDoc();
                 const bool err = d && std::any_of(d->problems.begin(), d->problems.end(), [](const Diagnostic& p) { return p.severity == 0; });
-                if (err) dl->AddCircleFilled(UI::Vec2(X + railW - 9, y + 9), 3.0f, kError);
+                if (err) dl->AddCircleFilled(UI::Vec2(X + railW - px(9), y + px(9)), 3.0f * sz.iconScale, kError);
             }
             if (clicked && !modal) {
                 if (on) settings.showTree = false;

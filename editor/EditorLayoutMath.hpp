@@ -326,6 +326,7 @@ struct EditorSpacing {
     float toolInner = 0;      // between the buttons inside one segment
     float sectionGap = 0;     // between groups (a section header and what came before it)
     float popupRowHeight = 0; // a right-click menu's row (UI round 9, audit item 29): the text with one step above and below (26 px at 100%)
+    float popupPadding = 0;   // round a right-click menu's or small popup's content (UI round 11, audit item 41): 6 px at 100%, 9 at 150%
 };
 inline EditorSpacing ComputeEditorSpacing(float scale, float textHeight) {
     if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
@@ -354,6 +355,9 @@ inline EditorSpacing ComputeEditorSpacing(float scale, float textHeight) {
     // 150%), shorter than the menu bar's lists (a frame, 32 px) because these menus are long: the Hierarchy's has 25 rows, and at this
     // height it still fits a 800 px window at 100% and a 1080 px one at 150% (taller ones scroll, okay/UI/OkayUIPopupFit.hpp).
     e.popupRowHeight = std::round(textHeight + 2.0f * SpaceStep(1, scale));
+    // Their padding (OkayUI's 6 px at every scale before): 6 px times the scale, so the text keeps the same room from the box's edges
+    // as the menu bar's lists (about 9 px at 150%). Exactly 6 at 100%.
+    e.popupPadding = std::max(1.0f, std::round(6.0f * scale));
     return e;
 }
 

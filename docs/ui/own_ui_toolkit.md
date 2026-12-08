@@ -4065,3 +4065,17 @@ From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 38). Our own co
 Tests: `okayui_values` (`TallSubMenuTests`: a short sub-menu unchanged, a 40-row one 12 px from the top with its rows as wide as
 before, scrolled to its last row 12 px from the bottom and picked, its bar drawn right of the rows, a button scrolled one row up not
 drawn above the box). **Unverified:** Windows, a real GPU.
+
+## 46. A plain popup's padding (editor UI round 11, 2026-12-08)
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 41). Our own code; `okay/UI/OkayUIPopupFit.hpp` (`SetPopupPadding`,
+`GetPopupPadding`, `popfit::Padding`), used in `okayui/src/OkayUI_Menus.cpp` (`beginPopupBody`, `applyNextPopupGeometry`).
+
+- A plain popup (a right-click menu, a small list a button opens, a combo's list; not a modal) padded its content a fixed 6 px on
+  every side. `SetPopupPadding(px)` sets that padding, at most 40 px; 0 or less, or not finite, is the old 6 px (the default, so
+  nothing changes for a program that does not call it). A pushed `StyleVar_PopupPadding` still wins, and a modal keeps its window
+  padding. It is a per-context value, like `SetPopupRowHeight`.
+- The editor sets it once a frame to 6 px times its UI scale (9 px at 150%, the room the menu bar's lists give their text).
+
+Tests: `okayui_compat` (off by default; 12 px moves the rows 6 px right and down; a pushed padding wins; at most 40; bad values turn
+it off), `editor_layout` (`popfit::Padding`, the editor's padding at several scales). **Unverified:** Windows, a real GPU.

@@ -570,6 +570,9 @@ void DrawScriptEditorApp(okay::editor::EditorState& ed) {
         seenDensity = oked::scriptui::g_scriptDensity;
         if (app.Settings().density != seenDensity) { app.Settings().density = seenDensity; app.ApplySettings(); }
     }
+    // UI round 11 (audit item 42): the app's fixed sizes (the page rail, the sidebar, the run toolbar, the find bar, the bottom
+    // panel) and its code text follow the editor's UI scale. The standalone Script Editor never calls this, so it stays at 100%.
+    app.SetUiScale(g_uiScaleAll);
     // the window keeps the old one's title and flag, so saved layouts and the "Scripting" layout still place it
     DrawAppWindowOkayUI("Script Editor", &g_showScriptEditor, "##okayui_script_editor_app",
                         [&app](float x, float y, float w, float h) { app.Frame(x, y, w, h); }, 980.0f, 640.0f,

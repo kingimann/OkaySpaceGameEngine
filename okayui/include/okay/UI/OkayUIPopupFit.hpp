@@ -23,9 +23,20 @@ namespace OkayUI {
 /// once a frame from its spacing scale (UI round 9).
 void SetPopupRowHeight(float px);
 float GetPopupRowHeight();
+/// The padding round a plain popup's content (a right-click menu, the small list a button opens, a combo's list), left and right and
+/// above and below, in pixels. 0 (the default) or less, or not finite: 6 px, as before. At most 40. A pushed StyleVar_PopupPadding
+/// still wins, and a modal keeps its window padding. OkayUI's own; the editor sets it once a frame from its UI scale (UI round 11,
+/// audit item 41: the text sat 6 px from the box's edges at every scale, closer than the menu bar's lists at 150%).
+void SetPopupPadding(float px);
+float GetPopupPadding();
 }
 
 namespace OkayUI::popfit {
+
+/// A plain popup's padding: `asked` when above 0 and finite (at most 40), otherwise 6 px (the old padding).
+inline float Padding(float asked) {
+    return std::isfinite(asked) && asked > 0.0f ? std::min(asked, 40.0f) : 6.0f;
+}
 
 /// A popup row's height: `asked` (when above 0 and finite), never under `textH + spacingY`.
 inline float RowHeight(float asked, float textH, float spacingY) {

@@ -78,7 +78,7 @@ void ScriptIdeApp::Impl::openRename(const std::string& word) {
 
 void ScriptIdeApp::Impl::drawRename(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    const float bw = std::min(640.0f, W - 40.0f), bh = std::min(400.0f, H - 40.0f);
+    const float bw = std::min(px(640.0f), W - 40.0f), bh = std::min(px(400.0f), H - 40.0f);
     if (beginDialog(cfg.idPrefix + "_rename", X, Y, W, H, bw, bh, bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted(("Rename " + renameFrom + " to").c_str());

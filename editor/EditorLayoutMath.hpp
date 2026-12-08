@@ -770,6 +770,20 @@ inline CanvasFrame FrameCanvasBounds(float x0, float y0, float x1, float y1, flo
     return f;
 }
 
+/// UI round 14 (audit item 57): the size a big tool window (Animator, Behavior Tree, Dialogue) takes the first time it opens. `w100` x
+/// `h100` is its size at 100%; at a UI scale it is that times the scale, so the canvas keeps its room beside a side panel that grows
+/// with the scale, but never wider or taller than the editor's window (`vpW` x `vpH`) less 48 x 72 px (the menu bar and a margin),
+/// and never smaller than the 100% size (what it opened at before). At scale 1 the 100% size exactly. Bad numbers: the 100% size.
+struct WinSize { float w = 0.0f, h = 0.0f; };
+inline WinSize FirstUseWindowSize(float w100, float h100, float scale, float vpW, float vpH) {
+    WinSize r{w100, h100};
+    if (!std::isfinite(w100) || !std::isfinite(h100) || !std::isfinite(scale) || !(scale > 1.0f)) return r;
+    const float roomW = std::isfinite(vpW) ? vpW - 48.0f : w100, roomH = std::isfinite(vpH) ? vpH - 72.0f : h100;
+    r.w = std::round(std::max(w100, std::min(w100 * scale, roomW)));
+    r.h = std::round(std::max(h100, std::min(h100 * scale, roomH)));
+    return r;
+}
+
 /// UI round 14 (audit item 56): whether a node canvas's arrow labels are drawn. They are readable when their text on screen is at
 /// least as big as the smallest label 100% showed (55% zoom). The canvas draws the graph `uiS` times bigger, so the size on screen is
 /// zoom x uiS: at 100% the old 55% rule exactly, at 150% labels show down to about 37% zoom. Bad numbers: not drawn.

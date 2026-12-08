@@ -476,6 +476,11 @@ float ButtonWidth(const char* label, bool small) {
 
 extern float g_uiScaleAll;   // main.cpp (MainShared.hpp)
 float UiPx(float px) { return okay::edlayout::ScalePx(px, g_uiScaleAll); }
+void SetFirstUseToolWindowSize(float w100, float h100) {
+    const ImVec2 vp = ImGui::GetMainViewport()->Size;
+    const okay::edlayout::WinSize ws = okay::edlayout::FirstUseWindowSize(w100, h100, g_uiScaleAll, vp.x, vp.y);
+    ImGui::SetNextWindowSize(ImVec2(ws.w, ws.h), ImGuiCond_FirstUseEver);
+}
 float UiEdgeLess(float roomPx) { return okay::edlayout::EdgeLessPx(roomPx, g_uiScaleAll); }
 
 bool EmptyState(const char* title, const char* hint, const char* action, int flags) {

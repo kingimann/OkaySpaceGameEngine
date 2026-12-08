@@ -1774,7 +1774,7 @@ void DrawDialogueWindow(EditorState& ed) {
     if (std::getenv("OKAY_UI_DIALOGUE")) {
         ImGui::SetNextWindowPos(ImVec2(24, 48), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(1400, 800), ImGuiCond_Always);
-    } else ImGui::SetNextWindowSize(ImVec2(1200, 700), ImGuiCond_FirstUseEver);
+    } else oked::SetFirstUseToolWindowSize(1200.0f, 700.0f);   // UI round 14 (audit item 57): grows with the UI scale
     const std::string title = std::string("Dialogue") + (u.dirty || u.questDirty ? "*" : "") + "###Dialogue";
     if (!ImGui::Begin(title.c_str(), &g_showDialogue)) { ImGui::End(); return; }
     g_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);

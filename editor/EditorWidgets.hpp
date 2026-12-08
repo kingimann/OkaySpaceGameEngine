@@ -62,6 +62,9 @@ float UiPx(float px);
 // A negative item width "to the right edge less `roomPx`", with the room written for 100% and grown with the UI scale
 // (okay::edlayout::EdgeLessPx; audit item 6a). At 100% it is -roomPx; the label or small button kept in that room no longer gets cut.
 float UiEdgeLess(float roomPx);
+// The first-use size of a big tool window (Animator, Behavior Tree, Dialogue), written for 100%: times the UI scale, inside the editor's
+// window, never under the 100% size (okay::edlayout::FirstUseWindowSize; UI round 14, audit item 57). At 100% exactly w100 x h100.
+void SetFirstUseToolWindowSize(float w100, float h100);
 
 // ---- Empty panels and lists ------------------------------------------------------------------------------------
 // One look for a panel or a list with nothing in it (editor UI audit item 10; before, three looks were mixed: this centred one,

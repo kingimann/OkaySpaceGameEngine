@@ -2769,7 +2769,7 @@ void DrawAnimatorGraph(EditorState& ed) {
         ImGui::SetNextWindowSize(std::strcmp(ag, "demo") == 0 ? ImVec2(std::min(1280.0f, vp.x - 48.0f), std::min(780.0f, vp.y - 72.0f))
                                                              : ImVec2(1280, 780), ImGuiCond_Always);
     } else {
-        ImGui::SetNextWindowSize(ImVec2(1100, 640), ImGuiCond_FirstUseEver);
+        oked::SetFirstUseToolWindowSize(1100.0f, 640.0f);   // UI round 14 (audit item 57): grows with the UI scale
     }
     if (!ImGui::Begin("Animator", &g_showAnimatorGraph)) { ImGui::End(); return; }
     g_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);

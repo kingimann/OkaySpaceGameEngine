@@ -1072,6 +1072,21 @@ int main() {
             // the shown zoom never passes 125%, even when the 100% fit is bigger than 150%'s
             CHECK(FrameCanvasBounds(0.0f, 0.0f, 100.0f, 100.0f, 800.0f, 500.0f, 0.5f, 800.0f).zoom == 1.25f);
         }
+        {   // UI round 14, audit item 57: a big tool window's first size grows with the UI scale, inside the editor's window
+            const WinSize a = FirstUseWindowSize(1100.0f, 640.0f, 1.0f, 1920.0f, 1080.0f);
+            CHECK(a.w == 1100.0f && a.h == 640.0f);                                         // 100%: exactly as before
+            const WinSize b = FirstUseWindowSize(1100.0f, 640.0f, 1.5f, 1920.0f, 1080.0f);
+            CHECK(b.w == 1650.0f && b.h == 960.0f);                                         // 150% in 1920 x 1080: room for it
+            const WinSize c = FirstUseWindowSize(1100.0f, 640.0f, 1.5f, 1280.0f, 800.0f);
+            CHECK(c.w == 1232.0f && c.h == 728.0f);                                         // a small window: inside it
+            const WinSize d = FirstUseWindowSize(1100.0f, 640.0f, 1.5f, 900.0f, 600.0f);
+            CHECK(d.w == 1100.0f && d.h == 640.0f);                                         // never under the 100% size
+            const WinSize e = FirstUseWindowSize(1100.0f, 640.0f, std::nanf(""), 1920.0f, 1080.0f);
+            CHECK(e.w == 1100.0f && e.h == 640.0f);                                         // bad numbers: the 100% size
+            const WinSize f = FirstUseWindowSize(1100.0f, 640.0f, 1.5f, std::nanf(""), std::nanf(""));
+            CHECK(f.w == 1100.0f && f.h == 640.0f);
+            CHECK(FirstUseWindowSize(1100.0f, 640.0f, 0.75f, 1920.0f, 1080.0f).w == 1100.0f);   // a scale under 1: unchanged
+        }
         {   // UI round 14, audit item 56: arrow labels show when their text is as big on screen as the smallest at 100% (55%)
             CHECK(CanvasLabelsReadable(0.55f, 1.0f) && !CanvasLabelsReadable(0.54f, 1.0f));   // 100%: the old rule exactly
             CHECK(CanvasLabelsReadable(0.48f, 1.5f) && CanvasLabelsReadable(0.37f, 1.5f) && !CanvasLabelsReadable(0.36f, 1.5f));

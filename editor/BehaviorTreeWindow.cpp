@@ -1733,7 +1733,7 @@ void DrawBehaviorTreeWindow(EditorState& ed) {
         ImGui::SetNextWindowPos(ImVec2(16, 36), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(1248, 740), ImGuiCond_Always);
     } else {
-        ImGui::SetNextWindowSize(ImVec2(1180, 680), ImGuiCond_FirstUseEver);
+        oked::SetFirstUseToolWindowSize(1180.0f, 680.0f);   // UI round 14 (audit item 57): grows with the UI scale
     }
     Doc& d = D();
     if (!ed.projectDir().empty()) BehaviorTree::SetAssetBaseDir(ed.projectDir());   // relative tree paths resolve

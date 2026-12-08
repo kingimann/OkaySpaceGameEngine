@@ -2082,6 +2082,63 @@ int main() {
                 rhitest::SaveUpright(std::string(shots) + "/okr_water_waterline.png", rhitest::FlipRows(cut.first.data(), W, H), W, H);
             }
         }
+        TEST_STEP("water: from under the surface, the empty sky below the horizon takes the water's colour and is opaque (no see-through band)");
+        {
+            const int W = 160, H = 90;
+            const bool atmoKeep = wsc->Screen().sky.atmosphere;
+            wsc->Screen().sky.atmosphere = true;
+            Scene sc{"under the sea, nothing below"};
+            GameObject* go = sc.CreateGameObject("Sea");
+            auto* w = go->AddComponent<Water>();
+            // The showcase's sea: wind waves, so the surface over the camera slopes (the band showed where the slope's
+            // plane, carried to the horizon, met rays going down).
+            w->ApplyPreset(7);
+            w->style = Water::WaveStyle::Spectrum; w->windSpeed = 7.0f; w->patchSize = 40.0f; w->choppiness = 1.2f;
+            w->size = 400.0f; w->resolution = 64; w->lod = false; w->infinite = false; w->depth = 30.0f; w->underwaterEffect = true;
+            w->foamAmount = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+            w->SetWaveTime(4.0f);
+            GameObject* sun = sc.CreateGameObject("Sun");
+            auto* l = sun->AddComponent<Light>();
+            l->intensity = 1.1f; l->ambient = 0.35f;
+            sun->transform->localRotation = Quat::Euler(50.0f, 30.0f, 0.0f);
+            sc.renderSettings.skybox = true;
+            // Looking along +x, the way the surface over the camera rises (its normal leans to -x).
+            const Vec3 eye{0.0f, -1.2f, 9.0f}, look{9.0f, -0.6f, 9.0f};
+            const Mat4 vp = Mat4::Perspective(60.0f, (float)W / H, 0.1f, 300.0f) * Mat4::LookAt(eye, look, Vec3{0, 1, 0});
+            sc.Start(); w->SetWaveTime(4.0f);
+            const std::vector<std::uint8_t> px = renderAt(sc, vp, eye, W, H);
+            Water::Surface su;
+            w->SurfaceAt(eye, su);
+            std::printf("  the surface over the camera: %.3f m, normal %.3f %.3f %.3f\n", su.height, su.normal.x, su.normal.y, su.normal.z);
+            // The horizon's row: a point far away at the camera's height.
+            const Vec4 hc = vp * Vec4{eye.x + 1000.0f, eye.y, eye.z, 1.0f};
+            const int horizon = (int)((1.0f - (hc.y / hc.w * 0.5f + 0.5f)) * H);
+            // Below it every ray goes down into open water and meets nothing: all of it is the water's colour, as in the
+            // bottom row (the most water in front).
+            // The band was these pixels left see-through: the sky there is drawn with the clear colour's alpha 0 (so a host's
+            // own sky can show), and the fog kept it, so the host's backdrop (white in a picture file) showed instead of the
+            // water. Water in front makes them opaque.
+            int worst = 0, worstRow = -1, minAlpha = 255;
+            const std::size_t ref = ((std::size_t)(H - 1) * W + W / 2) * 4;
+            for (int y = std::max(horizon + 3, 0); y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const std::size_t at = ((std::size_t)y * W + x) * 4;
+                    minAlpha = std::min(minAlpha, (int)px[at + 3]);
+                    for (int c = 0; c < 3; ++c) {
+                        const int d = (int)px[at + c] - (int)px[ref + c];
+                        if (d > worst) { worst = d; worstRow = y; }
+                    }
+                }
+            std::printf("  under the sea, horizon at row %d: the water's colour %d %d %d; brightest above it by %d (row %d); least opaque %d of 255;"
+                        " underwater %d\n", horizon, px[ref], px[ref + 1], px[ref + 2], worst, worstRow, minAlpha, (int)wsc->LastStats().underwater);
+            CHECK(wsc->LastStats().underwater);
+            CHECK(horizon > 0 && horizon < H - 10);
+            CHECK(worst <= 8);
+            CHECK(minAlpha >= 250);
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_water_under_horizon.png", rhitest::FlipRows(px.data(), W, H), W, H);
+            wsc->Screen().sky.atmosphere = atmoKeep;
+        }
+
         // The pictures for the owner (only with OKAY_TEST_SHOTS): a tropical sea with the Ocean spectrum over a sloping sand
         // bottom and a few blocks, from above and from under the surface, with the water drawn as before (OKAY_WATER=0's
         // path) and as now.

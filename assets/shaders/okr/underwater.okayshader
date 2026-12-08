@@ -43,6 +43,7 @@ fragment {
     float ys = u_uwPlane.x + u_uwPlane.y * (p0.x - u_uwEye.x) + u_uwPlane.z * (p0.z - u_uwEye.z);
     float below = ys - p0.y;
     vec3 col = c.rgb;
+    float alpha = c.a;
     if (below > 0.0) {
         float rise = dir.y - (u_uwPlane.y * dir.x + u_uwPlane.z * dir.z);
         float crossT = rise > 0.000001 ? below / rise : 1000000.0;
@@ -62,6 +63,9 @@ fragment {
         // A channel none of whose light gets through keeps none of it (a sky pixel's value is not read at all then).
         vec3 keep = vec3(t.x > 0.000001 ? col.r : 0.0, t.y > 0.000001 ? col.g : 0.0, t.z > 0.000001 ? col.b : 0.0);
         col = keep * t + u_uwColor.rgb * (vec3(1.0) - t);
+        // The water in front is matter: where the frame was see-through (the sky is drawn with the clear colour's alpha,
+        // 0 when the host shows its own backdrop) it covers it as much as it absorbs, so no host backdrop shows through.
+        alpha = 1.0 - (1.0 - c.a) * min(t.x, min(t.y, t.z));
     }
-    color = vec4(col, c.a);
+    color = vec4(col, alpha);
 }

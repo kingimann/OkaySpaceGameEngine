@@ -16,6 +16,10 @@
 namespace okay { class GameObject; namespace editor { class EditorState; } }
 namespace okay { class Scene; }
 namespace okay { struct ItemTip; class TtfFont; }
+namespace okay { class Component; struct Color; }
+
+// The Script Editor's live (unsaved) text for a script, or null (main.cpp).
+const char* PeekCodeBuffer(void* key);
 
 namespace oked {
 
@@ -147,6 +151,17 @@ okay::ui2d::Tex ItemThumb(const std::string& path);
 void DrawItemIconIm(ImDrawList* dl, ImVec2 p0, ImVec2 p1, const std::string& folder, const std::string& item);
 void DrawItemTipIm(ImDrawList* dl, ImVec2 origin, okay::Vec2 m, const okay::ItemTip& tip,
                           ImU32 bg, ImU32 text, float viewW = 0.0f, float viewH = 0.0f);
+// What the Inspector loop set for the component the Character Model manages, shown by its header (main.cpp).
+extern const char* sManagedNote;
+extern const okay::Component* sManagedFor;
+// The project folder the object / prefab pickers list (set each frame by main) and the tag, clip and key pickers
+// the Actions editors share with the rule cards (main.cpp).
+extern std::string g_pickerProjectDir;
+bool TagPicker(const char* id, std::string& value, okay::Scene* scene);
+bool ClipPicker(const char* id, std::string& value, okay::Scene* scene);
+bool KeyPicker(const char* id, std::string& key, bool& dirty);
+// A Color as a packed Dear ImGui colour (main.cpp).
+ImU32 ToColor(const okay::Color& c);
 // File picker for any importable model (multi-select hands every chosen path to the callback) (main.cpp).
 void OpenModelFileDialog(const char* title, bool multi, okay::filedialog::Callback cb);
 #if defined(OKAY_XBOX_UWP_EXPORT)

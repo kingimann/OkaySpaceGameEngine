@@ -1,0 +1,14 @@
+numbers taken: 28612 of 60000
+number readers: 60000 compared, 0 differ
+remainder by 360: 200000 compared, 0 differ
+setting lines taken: 4221 of 12537
+settings: 12937 compared, 0 differ
+inspector: 23071 compared, 0 differ
+inspector: 1500 sessions, settings texts read back: 5197 of 9364
+detector: 141084 compared, 0 differ
+detector: 133713 events, 12101 scored records, 2430 responses, 3488 checkpoints
+scored by kind: speed_window 370 speed_burst 87 teleport 678 fly 1359 noclip 11 wall_climb 1047 input_mismatch 9 jump_rate 224 fire_rate 4 accuracy 121 headshot 145 aim_snap 32 through_wall 46 damage_exceeds 2431 hit_out_of_reach 388 economy_delta 236 duplicate_item 1042 cooldown_bypass 171 message_burst 891 replay 1039 malformed 162 desync_force 4 time_manipulation 26 violation 461 input_regularity 77 macro_pattern 37
+bundles read: 3787 of 8829
+bundle reader: 8829 compared, 0 differ
+scrub: 40000 compared, 0 differ
+identical

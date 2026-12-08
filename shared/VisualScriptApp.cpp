@@ -262,8 +262,19 @@ std::vector<std::string> VisualScriptApp::Impl::compareRows() {
     return rows;
 }
 
+// UI round 13 (audit item 49): `bw` and `bh` are already in pixels (a dialog writes its 100% size through px()); the box's margins,
+// padding and corners follow the UI scale here, once.
 bool VisualScriptApp::Impl::beginDialog(const std::string& id, float X, float Y, float W, float H, float bw, float bh, float& bx, float& by) {
-    return okayuiapp::BeginDialog(id, X, Y, W, H, bw, bh, bx, by);
+    return okayuiapp::BeginDialog(id, X, Y, W, H, bw, bh, bx, by, uiScale);
+}
+
+float VisualScriptApp::Impl::dialogHeight(int fields, float minH, float gapBeforeButtons) const {
+    return okayscriptide::SimpleDialogHeight(UI::GetTextLineHeight(), UI::GetFrameHeight(), UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight(),
+                                             fields, gapBeforeButtons, minH, uiScale);
+}
+
+float VisualScriptApp::Impl::dialogListHeight(float bh, float below, float by, float listY) const {
+    return okayscriptide::DialogListHeight(bh, below, by - px(12.0f), listY, UI::GetFrameHeight(), UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight(), uiScale);
 }
 
 // ---- the menus ------------------------------------------------------------------------------------------------------------
@@ -737,12 +748,13 @@ void VisualScriptApp::Impl::drawStatus(float X, float Y, float W, float h) {
 
 void VisualScriptApp::Impl::drawOpenBox(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    const float bw = 620.0f, bh = 360.0f;
+    const float bw = px(620.0f), bh = std::min(px(360.0f), std::max(px(240.0f), H - px(40.0f)));   // every size here: 100% times the UI scale, once
     if (beginDialog(cfg.idPrefix + "_open", X, Y, W, H, bw, bh, bx, by)) {
+        const float iw = std::min(bw, W - px(20.0f)) - px(28.0f);   // the box's inside width (its padding both sides)
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("Open a graph (.okayvs)");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        UI::SetNextItemWidth(std::min(bw, W - 20.0f) - (cfg.pickFile ? 120.0f : 30.0f));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
+        UI::SetNextItemWidth(std::min(bw, W - px(20.0f)) - px(cfg.pickFile ? 120.0f : 30.0f));
         if (openFocus) { UI::SetKeyboardFocusHere(); openFocus = false; }
         const bool enter = UI::InputTextWithHint("##vsapp_openpath", "a file, or filter the list", openBuf, (int)sizeof openBuf, UI::InputText_EnterReturnsTrue);
         if (cfg.pickFile) {
@@ -761,8 +773,10 @@ void VisualScriptApp::Impl::drawOpenBox(float X, float Y, float W, float H) {
             for (char& c : low) c = (char)std::tolower((unsigned char)c);
             if (want.empty() || low.find(want) != std::string::npos) shown.push_back(f);
         }
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        if (UI::BeginChild((cfg.idPrefix + "_openlist").c_str(), std::min(bw, W - 20.0f) - 28.0f, bh - 110.0f, true)) {
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
+        // the list takes what is left above the buttons' row and the box's bottom padding
+        const float listH = dialogListHeight(bh, px(110.0f), by, UI::GetCursorScreenPos().y);
+        if (UI::BeginChild((cfg.idPrefix + "_openlist").c_str(), iw, listH, true)) {
             if (folder.empty()) UI::TextDisabled("No folder is open: type the path of a graph file.");
             else if (shown.empty()) UI::TextDisabled("No graph matches.");
             for (std::size_t i = 0; i < shown.size() && i < 300; ++i) {
@@ -772,7 +786,7 @@ void VisualScriptApp::Impl::drawOpenBox(float X, float Y, float W, float H) {
             }
         }
         UI::EndChild();
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         if ((UI::Button("Open") || enter) && openBuf[0]) {
             std::string p = openBuf;
             if (!fs::is_regular_file(fs::u8path(p)) && shown.size() == 1) p = shown[0];
@@ -786,14 +800,14 @@ void VisualScriptApp::Impl::drawOpenBox(float X, float Y, float W, float H) {
 
 void VisualScriptApp::Impl::drawSaveAsBox(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    if (beginDialog(cfg.idPrefix + "_saveas", X, Y, W, H, 620.0f, 120.0f, bx, by)) {
+    if (beginDialog(cfg.idPrefix + "_saveas", X, Y, W, H, px(620.0f), dialogHeight(1, 120.0f), bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("Save the graph as");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        UI::SetNextItemWidth(std::min(590.0f, W - 50.0f));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
+        UI::SetNextItemWidth(std::min(px(590.0f), W - px(50.0f)));
         if (saveAsFocus) { UI::SetKeyboardFocusHere(); saveAsFocus = false; }
         const bool enter = UI::InputText("##vsapp_saveas", saveAsBuf, (int)sizeof saveAsBuf, UI::InputText_EnterReturnsTrue);
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         if ((UI::Button("Save##vsapp_saveas") || enter) && saveAsBuf[0]) { if (saveTabAs(saveAsTab, saveAsBuf)) saveAsBox = false; }
         UI::SameLine();
         if (UI::Button("Cancel##vsapp_saveas") || UI::IsKeyPressed(UI::KeyId_Escape, false)) saveAsBox = false;
@@ -803,7 +817,7 @@ void VisualScriptApp::Impl::drawSaveAsBox(float X, float Y, float W, float H) {
 
 void VisualScriptApp::Impl::drawPrompt(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    if (beginDialog(cfg.idPrefix + "_prompt", X, Y, W, H, 480.0f, 104.0f, bx, by)) {
+    if (beginDialog(cfg.idPrefix + "_prompt", X, Y, W, H, px(480.0f), dialogHeight(0, 104.0f, 10.0f), bx, by)) {
         std::string question;
         vsed::VsSession& ses = vsed::Session();
         if (promptQuit || promptMode >= 2) {
@@ -816,8 +830,8 @@ void VisualScriptApp::Impl::drawPrompt(float X, float Y, float W, float H) {
             question = "Save the changes to " + (ok ? vsed::VsTabTitle(*ses.tabs[(std::size_t)promptTab]) : std::string("the graph")) + " before closing it?";
         }
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
-        UI::TextUnformatted(Fit(question, 450).c_str());
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 10));
+        UI::TextUnformatted(Fit(question, px(450.0f)).c_str());
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(10.0f)));
         int answer = -1;
         if (UI::Button(promptQuit ? "Save All and Quit" : "Save##vsapp_prompt")) answer = 0;
         UI::SameLine();
@@ -833,14 +847,14 @@ void VisualScriptApp::Impl::drawRenameBox(float X, float Y, float W, float H) {
     vsed::VsEditState& s = st();
     if (s.renameComment < 0 || s.renameComment >= (int)s.g.comments.size()) { renameBox = false; return; }
     float bx = 0, by = 0;
-    if (beginDialog(cfg.idPrefix + "_rename", X, Y, W, H, 420.0f, 104.0f, bx, by)) {
+    if (beginDialog(cfg.idPrefix + "_rename", X, Y, W, H, px(420.0f), dialogHeight(1, 104.0f), bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("Comment");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        UI::SetNextItemWidth(390.0f);
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
+        UI::SetNextItemWidth(std::min(px(390.0f), W - px(50.0f)));
         UI::SetKeyboardFocusHere();
         const bool enter = UI::InputText("##vsapp_rename", s.renameBuf, (int)sizeof s.renameBuf, UI::InputText_EnterReturnsTrue);
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         if (UI::Button("OK##vsapp_rename") || enter) {
             s.g.comments[(std::size_t)s.renameComment].text = s.renameBuf; s.g.dirty = true;
             s.renameComment = -1; renameBox = false;

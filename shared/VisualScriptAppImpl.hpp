@@ -121,6 +121,11 @@ struct VisualScriptApp::Impl {
     float drawnScale = 1.4f;                      // screen pixels per stored unit as drawn (kLayout x zoom x the UI scale)
     float uiScale = 1.0f;                         // the host's UI scale (SetUiScale; 1 in the standalone program)
     float px(float v) const { return okayscriptide::IdePx(v, uiScale); }   // a size written for 100%, at the UI scale
+    // UI round 13 (audit item 49): a plain dialog's height (a line of text, `fields` fields, a row of buttons; at least `minH`, the
+    // 100% size, times the scale) and how tall a dialog's list can be (`below`: the 100% room under it, times the scale; never past
+    // the buttons' row). shared/ScriptIdeRows.hpp SimpleDialogHeight / DialogListHeight.
+    float dialogHeight(int fields, float minH, float gapBeforeButtons = 6.0f) const;
+    float dialogListHeight(float bh, float below, float by, float listY) const;
 
     // ---- drags in progress ----
     int nodeDrag = -1;                            // a block grabbed (the selection moves with it)

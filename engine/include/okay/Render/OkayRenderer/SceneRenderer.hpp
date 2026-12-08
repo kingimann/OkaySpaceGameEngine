@@ -145,6 +145,8 @@ public:
         bool cloudsInFrame = false;        ///< they were drawn inside the frame, depth-tested against the meshes
         bool postChain = false;            ///< the post chain ran (else: ambient occlusion / bloom alone, or nothing)
         std::uint32_t postPasses = 0;
+        // The camera effects the post chain ran (PostPasses; docs/rendering/okay_renderer.md "Camera effects").
+        bool autoExposure = false, physicalBloom = false, colorLut = false, bokeh = false, motionBlur = false, filmGrain = false;
         bool hdr = false;                  ///< the colour pass was linear light (RGBA16F)
         std::uint32_t samples = 1;         ///< MSAA samples asked for the colour pass
         std::uint32_t particles = 0;       ///< particles drawn inside the frame
@@ -319,6 +321,8 @@ public:
         bool aoHorizon = true;
         /// Ambient occlusion at all (DisplaySettings' "Shading in corners" Off turns it off even where the scene asks).
         bool ao = true;
+        /// The camera effects this renderer may run (a scene's post settings choose which a frame uses).
+        CameraEffectSwitches camera;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -327,6 +331,13 @@ public:
     /// Follow DisplaySettings' renderer switches now (as the next frame would), outside a frame: never between a frame's
     /// submissions (it may build programs). For a host that changed the settings between frames, and tests.
     void FollowSettingsNow() { FollowSettings(false); }
+    /// The seconds eye adaptation (automatic exposure) counts per frame: -1 (the default) Time::DeltaTime(), clamped to
+    /// 0..0.25 (1/60 while it is 0); a value >= 0 is used as it is (tests, recordings at a fixed rate).
+    static float& ExposureFrameSeconds() { static float s = -1.0f; return s; }
+    /// Forget the adapted exposure of every view (the next frame measures afresh).
+    void ResetExposure() { for (int i = 0; i < 4; ++i) m_post.ResetExposure(i); }
+    /// The post chain's look-up table (its size, 0 when none loaded, and why).
+    int LutSize() const { return m_post.LutSize(); }
     /// The volumetric fog's passes (tests read its atlas back for diagnostics).
     VolumetricFog& VolumetricFogPasses() { return m_volFog; }
     /// The sky pass (tests read the atmosphere's tables and the clouds' shadow map back through SkyPass::Parts).

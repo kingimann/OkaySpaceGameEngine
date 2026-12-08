@@ -7,8 +7,15 @@
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
 
 #include "okay/Core/Log.hpp"
+#include "okay/Render/OkayRenderer/CameraEffects.hpp"
+#include "okay/Render/OkayRenderer/EngineShaders.hpp"
+#include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/TextureAsset.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <sstream>
 
 namespace okay {
 namespace okr {
@@ -25,7 +32,18 @@ struct PostPasses::Set {
     int hCur[4] = {0, 0, 0, 0};
     bool hValid[4] = {false, false, false, false};
     float hStrength[4] = {1, 1, 1, 1}, hPower[4] = {1, 1, 1, 1};   // what the resolve last used (lit applies them too)
+    // The camera effects' targets, the frame's format, made when first used: the bloom's halvings and its built-up levels,
+    // and two full-size pictures the effects before the uber pass write in turn (motion blur, the bloom's composite).
+    RenderTargetHandle bl[camfx::kBloomLevels], up[camfx::kBloomLevels - 1], fx[2];
     std::uint64_t lastUse = 0;
+    /// Every target of the set (for destroying).
+    std::vector<RenderTargetHandle*> All() {
+        std::vector<RenderTargetHandle*> v = {&bA, &bB, &bC, &bD, &ping[0], &ping[1], &aoA, &aoB, &hRaw, &fx[0], &fx[1]};
+        for (auto& h : hHist) for (RenderTargetHandle& t : h) v.push_back(&t);
+        for (RenderTargetHandle& t : bl) v.push_back(&t);
+        for (RenderTargetHandle& t : up) v.push_back(&t);
+        return v;
+    }
 };
 
 namespace {
@@ -50,6 +68,7 @@ bool PostPasses::Init(Device& dev) {
         m_prog.push_back(std::move(p));
     }
     if (!m_quad.Make(dev)) { m_error = "post quad: " + dev.LastError(); m_prog.clear(); return false; }
+    BuildCameraEffects(dev);   // an effect whose programs fail is skipped (the frame is complete without it)
     // The horizon-based occlusion's three passes; without them the old SSAO stays.
     for (int mode = 0; mode < 3; ++mode)
         if (!m_gtao[mode].Build(dev, "gtao", std::string(), {{"MODE", (float)mode}})) {
@@ -64,12 +83,9 @@ bool PostPasses::Init(Device& dev) {
 void PostPasses::Destroy() {
     if (m_dev) {
         for (auto& s : m_sets)
-        {
-            for (RenderTargetHandle* t : {&s->bA, &s->bB, &s->bC, &s->bD, &s->ping[0], &s->ping[1], &s->aoA, &s->aoB, &s->hRaw})
-                if (t->Valid()) m_dev->Destroy(*t);
-            for (auto& v : s->hHist) for (RenderTargetHandle& t : v) if (t.Valid()) m_dev->Destroy(t);
-        }
+            for (RenderTargetHandle* t : s->All()) if (t->Valid()) m_dev->Destroy(*t);
     }
+    DestroyCameraEffects();
     m_sets.clear();
     m_prog.clear();
     for (PassProgram& p : m_gtao) p.Destroy();
@@ -86,10 +102,7 @@ PostPasses::Set* PostPasses::EnsureSet(const PostTargets& t) {
     if ((int)m_sets.size() >= kMaxSets) {
         std::size_t old = 0;
         for (std::size_t i = 1; i < m_sets.size(); ++i) if (m_sets[i]->lastUse < m_sets[old]->lastUse) old = i;
-        Set& o = *m_sets[old];
-        for (RenderTargetHandle* h : {&o.bA, &o.bB, &o.bC, &o.bD, &o.ping[0], &o.ping[1], &o.aoA, &o.aoB, &o.hRaw})
-            if (h->Valid()) m_dev->Destroy(*h);
-        for (auto& v : o.hHist) for (RenderTargetHandle& h : v) if (h.Valid()) m_dev->Destroy(h);
+        for (RenderTargetHandle* h : m_sets[old]->All()) if (h->Valid()) m_dev->Destroy(*h);
         m_sets.erase(m_sets.begin() + (std::ptrdiff_t)old);
     }
     std::unique_ptr<Set> s(new Set());
@@ -277,9 +290,169 @@ std::uint16_t PostPasses::ApplyBloom(std::uint16_t firstView, const PostTargets&
     return view;
 }
 
+// ---- camera effects ----------------------------------------------------------------------------------------------------
+bool PostPasses::BuildCameraEffects(Device& dev) {
+    DestroyCameraEffects();
+    m_fxDev = &dev;
+    bool ok = true;
+    for (int m = 0; m < 4; ++m) ok = m_bloom[m].Build(dev, "bloom", std::string(), {{"MODE", (float)m}}) && ok;
+    for (int m = 0; m < 2; ++m) ok = m_bokeh[m].Build(dev, "bokeh", std::string(), {{"MODE", (float)m}}) && ok;
+    ok = m_motionBlur.Build(dev, "motionblur") && ok;
+    ok = m_finish.Build(dev, "finish") && ok;
+    if (!ok) Log::Warning("[OkayRenderer] camera effects: a program did not build (that effect is skipped)");
+    // Automatic exposure needs compute: three compute passes and the apply pass that reads their buffer.
+    ShaderTarget target;
+    std::string src, path;
+    if (dev.GetComputeCaps().compute && ShaderTargetFor(dev.GetCaps().backend, target) && EngineShaderSource("exposure", src, &path) &&
+        m_aeApply.Build(dev, "exposure_apply")) {
+        static const char* const kNames[6] = {"tiles", "tilesIn", "hist", "histIn", "stateIn", "stateOut"};
+        for (int mode = 0; mode < 3; ++mode) {
+            oshader::ProgramOptions o;
+            o.defines = {{"MODE", (float)mode}};
+            o.spirv = target == ShaderTarget::Spirv;   // the exporter's precompile options (its cache key)
+            const ProgramBinaries b = BuildProgram(src, o, target, path.empty() ? "exposure.okayshader (built in)" : path);
+            if (!b.ok) { Log::Warning("[OkayRenderer] automatic exposure: ", b.error); break; }
+            m_ae[mode] = dev.CreateComputeProgram(ToComputeProgramDesc(b));
+            for (int k = 0; k < 6; ++k) m_aeStage[mode][k] = -1;
+            for (const oshader::ProgramBuffer& pb : b.info.buffers)
+                for (int k = 0; k < 6; ++k) if (pb.name == kNames[k]) m_aeStage[mode][k] = pb.stage;
+        }
+        const std::uint32_t tileRecords = (std::uint32_t)(camfx::kTilesX * camfx::kTilesY * camfx::kBins);
+        m_aeTiles = dev.CreateComputeBuffer(tileRecords);
+        m_aeHist = dev.CreateComputeBuffer((std::uint32_t)camfx::kBins);
+        const float zero[4] = {0, 0, 0, 0};
+        for (auto& pair : m_aeState) for (ComputeBufferHandle& b : pair) b = dev.CreateComputeBuffer(1, zero);
+        for (ComputeBufferHandle& b : m_aeDummy) b = dev.CreateComputeBuffer(1, zero);
+        if (!m_ae[0].Valid() || !m_ae[1].Valid() || !m_ae[2].Valid() || !m_aeTiles.Valid() || !m_aeHist.Valid()) {
+            Log::Warning("[OkayRenderer] automatic exposure: ", dev.LastError(), " (off)");
+            for (ProgramHandle& p : m_ae) { dev.Destroy(p); p = ProgramHandle{}; }
+        }
+    }
+    return ok;
+}
+
+void PostPasses::DestroyCameraEffects() {
+    for (PassProgram& p : m_bloom) p.Destroy();
+    for (PassProgram& p : m_bokeh) p.Destroy();
+    m_motionBlur.Destroy();
+    m_finish.Destroy();
+    m_aeApply.Destroy();
+    if (m_fxDev) {
+        for (ProgramHandle& p : m_ae) if (p.Valid()) m_fxDev->Destroy(p);
+        if (m_aeTiles.Valid()) m_fxDev->Destroy(m_aeTiles);
+        if (m_aeHist.Valid()) m_fxDev->Destroy(m_aeHist);
+        for (auto& pair : m_aeState) for (ComputeBufferHandle& b : pair) if (b.Valid()) m_fxDev->Destroy(b);
+        for (ComputeBufferHandle& b : m_aeDummy) if (b.Valid()) m_fxDev->Destroy(b);
+        if (m_lutTex.Valid()) m_fxDev->Destroy(m_lutTex);
+    }
+    for (ProgramHandle& p : m_ae) p = ProgramHandle{};
+    m_aeTiles = m_aeHist = ComputeBufferHandle{};
+    for (auto& pair : m_aeState) for (ComputeBufferHandle& b : pair) b = ComputeBufferHandle{};
+    for (ComputeBufferHandle& b : m_aeDummy) b = ComputeBufferHandle{};
+    for (bool& v : m_aeValid) v = false;
+    m_lutTex = TextureHandle{};
+    m_lutName.clear();
+    m_lutSize = 0;
+    m_fxDev = nullptr;
+}
+
+void PostPasses::ResetExposure(int slot) {
+    if (slot >= 0 && slot < 4) m_aeValid[slot] = false;
+}
+
+bool PostPasses::EnsureCameraTargets(Set& s, bool bloom, bool fx) {
+    const TextureFormat ff = s.hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8;
+    auto make = [&](RenderTargetHandle& h, int w, int ht) {
+        if (h.Valid()) return true;
+        RenderTargetDesc d;
+        d.width = std::max(w, 1); d.height = std::max(ht, 1); d.color = true; d.colorFormat = ff; d.depth = false;
+        h = m_dev->CreateRenderTarget(d);
+        return h.Valid();
+    };
+    bool ok = true;
+    if (bloom)
+        for (int i = 0; i < camfx::kBloomLevels; ++i) {
+            ok = make(s.bl[i], s.w >> (i + 1), s.h >> (i + 1)) && ok;
+            if (i < camfx::kBloomLevels - 1) ok = make(s.up[i], s.w >> (i + 1), s.h >> (i + 1)) && ok;
+        }
+    if (fx) { ok = make(s.fx[0], s.w, s.h) && ok; ok = make(s.fx[1], s.w, s.h) && ok; }
+    if (!ok) m_error = "camera effect targets: " + m_dev->LastError();
+    return ok;
+}
+
+bool PostPasses::EnsureLut(const std::string& name) {
+    if (name == m_lutName) return m_lutSize > 0;
+    m_lutName = name;
+    m_lutError.clear();
+    if (m_lutTex.Valid()) { m_dev->Destroy(m_lutTex); m_lutTex = TextureHandle{}; }
+    m_lutSize = 0;
+    camfx::Lut3D lut;
+    const std::string ext = name.size() > 5 ? name.substr(name.size() - 5) : std::string();
+    if (ext == ".cube" || ext == ".CUBE") {
+        std::ifstream f(name, std::ios::binary);
+        if (!f) { m_lutError = "cannot read " + name; Log::Warning("[OkayRenderer] look-up table: ", m_lutError); return false; }
+        std::ostringstream ss;
+        ss << f.rdbuf();
+        if (!camfx::ParseCubeLut(ss.str(), lut, &m_lutError)) { Log::Warning("[OkayRenderer] look-up table ", name, ": ", m_lutError); return false; }
+    } else {
+        const TextureAsset* a = textures::ForRender(name);
+        if (!a || !a->image.Valid() || !camfx::LutFromStrip(a->image.Data(), a->image.Width(), a->image.Height(), lut)) {
+            m_lutError = "not a picture N x N wide and N tall: " + name;
+            Log::Warning("[OkayRenderer] look-up table: ", m_lutError);
+            return false;
+        }
+    }
+    const std::vector<std::uint8_t> strip = camfx::LutStrip(lut);
+    TextureDesc d;
+    d.width = lut.size * lut.size; d.height = lut.size; d.format = TextureFormat::RGBA8;
+    d.sampler.clamp = true; d.sampler.linear = true;
+    m_lutTex = m_dev->CreateTexture(d, strip.data());
+    if (!m_lutTex.Valid()) { m_lutError = m_dev->LastError(); return false; }
+    m_lutSize = lut.size;
+    return true;
+}
+
+bool PostPasses::RecordAutoExposure(std::uint16_t& view, const PostTargets& t, const rhi::PostChainSettings& ps) {
+    if (!m_ae[0].Valid() || !m_ae[1].Valid() || !m_ae[2].Valid() || !m_aeApply.Valid()) return false;
+    const int slot = std::min(std::max(t.slot, 0), 3);
+    const int prev = m_aeCur[slot], cur = prev ^ 1;
+    if (!m_aeState[slot][0].Valid() || !m_aeState[slot][1].Valid()) return false;
+    const float grid[4] = {(float)camfx::kTilesX, (float)camfx::kTilesY, (float)camfx::kBins, (float)camfx::kTileSamples};
+    const float range[4] = {camfx::kMinLog2, camfx::kMaxLog2, camfx::kLowShare, camfx::kHighShare};
+    const float ae[4] = {std::max(t.dt, 0.0f), std::max(ps.adaptationSpeed, 0.0f), ps.exposureCompensation, m_aeValid[slot] ? 0.0f : 1.0f};
+    for (int mode = 0; mode < 3; ++mode) {
+        const ProgramHandle p = m_ae[mode];
+        auto set = [&](const char* n, const float* v) { const UniformHandle u = m_dev->FindUniform(p, n); if (u.Valid()) m_dev->SetUniform(u, v); };
+        set("u_aeGrid", grid); set("u_aeRange", range); set("u_ae", ae);
+        auto buf = [&](int k, ComputeBufferHandle b, BufferAccess a) { if (m_aeStage[mode][k] >= 0) m_dev->SetComputeBuffer((std::uint8_t)m_aeStage[mode][k], b, a); };
+        // Every buffer the program declares gets a stage; the ones this mode does not use get a small buffer of their own,
+        // so no buffer is bound for reading and writing in one dispatch (Direct3D 11 refuses that).
+        buf(0, mode == 0 ? m_aeTiles : m_aeDummy[0], BufferAccess::Write);
+        buf(1, mode == 1 ? m_aeTiles : m_aeDummy[1], BufferAccess::Read);
+        buf(2, mode == 1 ? m_aeHist : m_aeDummy[2], BufferAccess::Write);
+        buf(3, mode == 2 ? m_aeHist : m_aeDummy[3], BufferAccess::Read);
+        buf(4, mode == 2 ? m_aeState[slot][prev] : m_aeDummy[4], BufferAccess::Read);
+        buf(5, mode == 2 ? m_aeState[slot][cur] : m_aeDummy[5], BufferAccess::Write);
+        if (mode == 0) {
+            SamplerDesc lin; lin.clamp = true; lin.linear = true;
+            m_dev->SetTexture(0, m_dev->FindUniform(p, "s_frame"), Color(t.frame), lin);
+        }
+        const std::uint32_t n = mode == 0 ? (std::uint32_t)(camfx::kTilesX * camfx::kTilesY * camfx::kBins) : mode == 1 ? (std::uint32_t)camfx::kBins : 1u;
+        m_dev->Dispatch(view, p, (n + 63) / 64);
+        ++view;
+        ++m_lastPasses;
+    }
+    m_aeApply.Buffer("state", m_aeState[slot][cur]);
+    PassOn(view, t.frame, t.w, t.h, m_aeApply, RenderState::Blend::Multiply);
+    m_aeCur[slot] = cur;
+    m_aeValid[slot] = true;
+    return true;
+}
+
 std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, const rhi::PostChainSettings& ps) {
     m_lastPasses = 0;
     m_lastHorizon = false;
+    m_lastFx = CameraEffectsRan{};
     if (!m_dev || !t.frame.Valid() || !t.out.Valid() || t.w <= 0 || t.h <= 0) { m_error = "post: nothing to work on"; return firstView; }
     Set* sp = EnsureSet(t);
     if (!sp) return firstView;
@@ -288,15 +461,67 @@ std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, c
     const bool horizon = t.motion.Valid() && t.surface.Valid() && m_gtao[0].Valid();
     const bool aoOn = ps.ao && (horizon || (haveDepth && EnsureAo(s, t.dw, t.dh)));
     const bool dofOn = ps.dof && haveDepth;
+    // The camera effects this frame (each also needs its programs).
+    const bool aeOn = ps.autoExposure && t.camera.autoExposure && m_ae[0].Valid();
+    const bool mbOn = ps.motionBlur && t.camera.motionBlur && t.velocity.Valid() && m_motionBlur.Valid() && ps.motionShutter > 0.0f;
+    const bool pbOn = ps.bloom && t.camera.physicalBloom && m_bloom[0].Valid() && m_bloom[1].Valid() && m_bloom[2].Valid() && m_bloom[3].Valid();
+    const bool bokehOn = dofOn && t.camera.bokeh && m_bokeh[0].Valid() && m_bokeh[1].Valid();
+    const bool lutOn = !ps.lut.empty() && t.camera.lut && ps.lutStrength > 0.0f && m_finish.Valid() && EnsureLut(ps.lut);
+    const bool grainOn = ps.grain > 0.0f && t.camera.filmGrain && m_finish.Valid();
+    if ((mbOn || pbOn) && !EnsureCameraTargets(s, pbOn, true)) return firstView;
     std::uint16_t view = firstView;
-    const TextureHandle frame = Color(t.frame);
+    TextureHandle frame = Color(t.frame);
     // 1) ambient occlusion, multiplied onto the frame
     if (aoOn) RecordAo(view, t, s, ps.aoRadius, ps.aoStrength, ps.aoPower, ps.depthFar);
-    // 2) bloom: bright pass to half size, blur, down to quarter, blur (the uber pass adds both levels)
+    // 1b) automatic exposure, multiplied onto the frame (before anything spreads its light)
+    if (aeOn) m_lastFx.autoExposure = RecordAutoExposure(view, t, ps);
+    // 1c) motion blur, into the first of the two full-size pictures
+    int fxNext = 0;
+    if (mbOn) {
+        SamplerDesc lin; lin.clamp = true; lin.linear = true;
+        SamplerDesc nearest; nearest.clamp = true; nearest.linear = false;
+        m_motionBlur.Texture("frame", frame, lin);
+        m_motionBlur.Texture("motion", t.velocity, nearest);
+        m_motionBlur.Uniform4("u_mb", ps.motionShutter, camfx::kMotionMaxPixels, (float)t.w, (float)t.h);
+        PassOn(view, s.fx[fxNext], t.w, t.h, m_motionBlur, RenderState::Blend::None);
+        frame = Color(s.fx[fxNext]);
+        fxNext ^= 1;
+        m_lastFx.motionBlur = true;
+    }
+    // 2) bloom: the physically based chain (halvings, built back up, a share of the frame replaced), or the old glow:
+    //    bright pass to half size, blur, down to quarter, blur (the uber pass adds both levels)
     const int hwI = t.w / 2 > 0 ? t.w / 2 : 1, hhI = t.h / 2 > 0 ? t.h / 2 : 1;
     const int qwI = hwI / 2 > 0 ? hwI / 2 : 1, qhI = hhI / 2 > 0 ? hhI / 2 : 1;
     const float hw = (float)hwI, hh = (float)hhI, qw = (float)qwI, qh = (float)qhI;
-    if (ps.bloom) {
+    if (pbOn) {
+        SamplerDesc lin; lin.clamp = true; lin.linear = true;
+        const int L = camfx::kBloomLevels;
+        auto lw = [&](int i) { return std::max(t.w >> (i + 1), 1); };
+        auto lh = [&](int i) { return std::max(t.h >> (i + 1), 1); };
+        TextureHandle srcTex = frame;
+        int sw = t.w, sh = t.h;
+        for (int i = 0; i < L; ++i) {
+            PassProgram& p = m_bloom[i == 0 ? 0 : 1];
+            p.Texture("src", srcTex, lin);
+            p.Uniform4("u_bloom", 1.0f / (float)sw, 1.0f / (float)sh, 0.0f, 0.0f);
+            PassOn(view, s.bl[i], lw(i), lh(i), p, RenderState::Blend::None);
+            srcTex = Color(s.bl[i]); sw = lw(i); sh = lh(i);
+        }
+        for (int i = L - 2; i >= 0; --i) {
+            const TextureHandle smaller = i == L - 2 ? Color(s.bl[L - 1]) : Color(s.up[i + 1]);
+            m_bloom[2].Texture("src", smaller, lin);
+            m_bloom[2].Texture("own", Color(s.bl[i]), lin);
+            m_bloom[2].Uniform4("u_bloom", 1.0f / (float)lw(i + 1), 1.0f / (float)lh(i + 1), 0.0f, 0.0f);
+            PassOn(view, s.up[i], lw(i), lh(i), m_bloom[2], RenderState::Blend::None);
+        }
+        m_bloom[3].Texture("src", frame, lin);
+        m_bloom[3].Texture("own", Color(s.up[0]), lin);
+        m_bloom[3].Uniform4("u_bloom", 0.0f, 0.0f, camfx::BloomStrength(ps.bloomIntensity), (float)L);
+        PassOn(view, s.fx[fxNext], t.w, t.h, m_bloom[3], RenderState::Blend::None);
+        frame = Color(s.fx[fxNext]);
+        fxNext ^= 1;
+        m_lastFx.physicalBloom = true;
+    } else if (ps.bloom) {
         PassProgram& down = *m_prog[rhi::kPostDown];
         PassProgram& blur = *m_prog[rhi::kPostBlur];
         down.Prop("texel", 1.0f / (float)t.w, 1.0f / (float)t.h); down.Prop("thresh", ps.bloomThreshold);
@@ -317,8 +542,9 @@ std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, c
             Pass(view, s.bC, qwI, qhI, rhi::kPostBlur, {{"src", Color(s.bD), false}});
         }
     }
+    const bool oldBloom = ps.bloom && !pbOn;
     // 3) exposure, bloom composite, tone curve, grading, vignette -> out, or a ping target when more passes follow
-    int after = (dofOn ? 1 : 0) + (ps.edgeSmooth ? 1 : 0);
+    int after = (dofOn ? 1 : 0) + (lutOn || grainOn ? 1 : 0) + (ps.edgeSmooth ? 1 : 0);
     int ping = 0;
     auto next = [&]() -> RenderTargetHandle {
         if (after == 0) return t.out;
@@ -331,32 +557,66 @@ std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, c
     {
         PassProgram& u = *m_prog[rhi::kPostUber];
         u.Prop("exposure", ps.exposure); u.Prop("linearIn", ps.linearIn ? 1.0f : 0.0f); u.Prop("tonemap", (float)ps.tonemap);
-        u.Prop("bloomOn", ps.bloom ? 1.0f : 0.0f); u.Prop("bloomIntensity", ps.bloomIntensity);
+        u.Prop("bloomOn", oldBloom ? 1.0f : 0.0f); u.Prop("bloomIntensity", ps.bloomIntensity);
         u.Prop("gradeOn", ps.grade ? 1.0f : 0.0f); u.Prop("temperature", ps.temperature); u.Prop("tint", ps.tint);
         u.Prop("saturation", ps.saturation); u.Prop("contrast", ps.contrast);
         u.Prop("lift", ps.lift[0], ps.lift[1], ps.lift[2]); u.Prop("gammaAdj", ps.gamma[0], ps.gamma[1], ps.gamma[2]);
         u.Prop("gain", ps.gain[0], ps.gain[1], ps.gain[2]);
         u.Prop("vignette", ps.vignette > 1.0f ? 1.0f : ps.vignette); u.Prop("vignetteSmooth", ps.vignetteSmooth);
         u.Prop("aspect", (float)t.w / (float)t.h);
-        // Without bloom the two bloom pictures are not read; the frame stands in so no sampler is left unbound.
+        // Without the old bloom its two pictures are not read; the frame stands in so no sampler is left unbound.
         Pass(view, cur, t.w, t.h, rhi::kPostUber, {{"src", frame, false},
-             {"bloomA", ps.bloom ? Color(s.bA) : frame, false}, {"bloomC", ps.bloom ? Color(s.bC) : frame, false}});
+             {"bloomA", oldBloom ? Color(s.bA) : frame, false}, {"bloomC", oldBloom ? Color(s.bC) : frame, false}});
     }
-    // 4) depth of field: a premultiplied half-size copy, two rgba blur rounds, mixed in by the circle of confusion
+    // 4) depth of field: a premultiplied half-size copy, then the bokeh gather and its composite (the lens or the focus
+    //    range), or the old two rgba blur rounds mixed in by the circle of confusion
     if (dofOn) {
         Pass(view, s.bA, hwI, hhI, rhi::kPostDofCopy, {{"src", Color(cur), false}});
-        PassProgram& blur = *m_prog[rhi::kPostBlurRgba];
-        for (int it = 0; it < 2; ++it) {
-            blur.Prop("dir", 1.0f / hw, 0.0f);
-            Pass(view, s.bB, hwI, hhI, rhi::kPostBlurRgba, {{"src", Color(s.bA), false}});
-            blur.Prop("dir", 0.0f, 1.0f / hh);
-            Pass(view, s.bA, hwI, hhI, rhi::kPostBlurRgba, {{"src", Color(s.bB), false}});
-        }
         const RenderTargetHandle dst = next();
-        PassProgram& dof = *m_prog[rhi::kPostDof];
-        dof.Prop("focus", ps.dofFocus); dof.Prop("range", ps.dofRange); dof.Prop("far", ps.depthFar);
-        Pass(view, dst, t.w, t.h, rhi::kPostDof, {{"src", Color(cur), false}, {"blur", Color(s.bA), false}, {"depth", t.depth, true}});
+        if (bokehOn) {
+            SamplerDesc lin; lin.clamp = true; lin.linear = true;
+            SamplerDesc nearest; nearest.clamp = true; nearest.linear = false;
+            const bool lens = ps.dofFStop > 0.0f;
+            const float maxCoc = std::max(12.0f, (float)t.h * 0.06f);   // the largest circle: 6 % of the picture's height
+            for (PassProgram& p : m_bokeh) {
+                p.Uniform4("u_bokeh", lens ? 1.0f : 0.0f, ps.dofFocus, lens ? ps.dofFocalLength : ps.dofRange, ps.dofFStop);
+                p.Uniform4("u_bokeh2", ps.dofSensorHeight, (float)t.h, maxCoc, ps.depthFar);
+                p.Uniform4("u_bokeh3", 1.0f / hw, 1.0f / hh, 1.0f / (float)t.w, 1.0f / (float)t.h);
+                p.Texture("depth", t.depth, nearest);
+            }
+            m_bokeh[0].Texture("src", Color(s.bA), lin);
+            PassOn(view, s.bB, hwI, hhI, m_bokeh[0], RenderState::Blend::None);
+            m_bokeh[1].Texture("src", Color(cur), lin);
+            m_bokeh[1].Texture("blur", Color(s.bB), lin);
+            PassOn(view, dst, t.w, t.h, m_bokeh[1], RenderState::Blend::None);
+            m_lastFx.bokeh = true;
+        } else {
+            PassProgram& blur = *m_prog[rhi::kPostBlurRgba];
+            for (int it = 0; it < 2; ++it) {
+                blur.Prop("dir", 1.0f / hw, 0.0f);
+                Pass(view, s.bB, hwI, hhI, rhi::kPostBlurRgba, {{"src", Color(s.bA), false}});
+                blur.Prop("dir", 0.0f, 1.0f / hh);
+                Pass(view, s.bA, hwI, hhI, rhi::kPostBlurRgba, {{"src", Color(s.bB), false}});
+            }
+            PassProgram& dof = *m_prog[rhi::kPostDof];
+            dof.Prop("focus", ps.dofFocus); dof.Prop("range", ps.dofRange); dof.Prop("far", ps.depthFar);
+            Pass(view, dst, t.w, t.h, rhi::kPostDof, {{"src", Color(cur), false}, {"blur", Color(s.bA), false}, {"depth", t.depth, true}});
+        }
         cur = dst;
+    }
+    // 4b) the look-up table and film grain on the display picture
+    if (lutOn || grainOn) {
+        SamplerDesc lin; lin.clamp = true; lin.linear = true;
+        m_finish.Texture("src", Color(cur), lin);
+        m_finish.Texture("lut", lutOn ? m_lutTex : Color(cur), lin);
+        m_finish.Uniform4("u_finish", lutOn ? std::min(ps.lutStrength, 1.0f) : 0.0f, (float)std::max(m_lutSize, 2),
+                          grainOn ? std::min(ps.grain, 1.0f) : 0.0f, std::max(ps.grainSize, 0.5f));
+        m_finish.Uniform4("u_finish2", (float)(t.frameNumber % 4096u), (float)t.w, (float)t.h, 0.0f);
+        const RenderTargetHandle dst = next();
+        PassOn(view, dst, t.w, t.h, m_finish, RenderState::Blend::None);
+        cur = dst;
+        m_lastFx.lut = lutOn;
+        m_lastFx.grain = grainOn;
     }
     // 5) edge smoothing last, on the display picture
     if (ps.edgeSmooth) {

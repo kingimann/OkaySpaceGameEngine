@@ -1,0 +1,45 @@
+// OkayRenderer: the camera effects on the display picture (CameraEffects.hpp): colour grading through a 3D look-up table
+// (a strip N^2 x N: slice b side by side, red across, green down; two bilinear reads in the neighbouring slices mixed by
+// blue, then mixed with the picture by the strength) and film grain (interleaved gradient noise per pixel and frame, the
+// grain u_finish.w pixels wide, of mean 0, strongest in the mid-tones: x 2 sqrt(luma (1 - luma))). Our own code.
+shader "Okay/CameraFinish";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;     // x = 1 when texture row 0 is the top
+uniform vec4 u_finish;     // x the table's strength (0: none), y its size N, z grain strength (0: none), w grain size (pixels)
+uniform vec4 u_finish2;    // x frame number, yz the picture's size (pixels)
+texture src;
+texture lut;
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec2 uv = v_uv;
+    vec4 s = sampleLevel(src, fl + uv * one, 0.0);
+    vec3 c = clamp(s.rgb, 0.0, 1.0);
+    if (u_finish.x > 0.0) {
+        float n = u_finish.y;
+        float bz = c.b * (n - 1.0);
+        float b0 = floor(bz);
+        float b1 = min(b0 + 1.0, n - 1.0);
+        float fb = bz - b0;
+        float x = c.r * (n - 1.0) + 0.5;
+        float y = (c.g * (n - 1.0) + 0.5) / n;
+        vec3 l0 = sampleLevel(lut, vec2((b0 * n + x) / (n * n), y), 0.0).rgb;
+        vec3 l1 = sampleLevel(lut, vec2((b1 * n + x) / (n * n), y), 0.0).rgb;
+        c = mix(c, mix(l0, l1, fb), clamp(u_finish.x, 0.0, 1.0));
+    }
+    if (u_finish.z > 0.0) {
+        vec2 px = floor(uv * u_finish2.yz / max(u_finish.w, 0.5)) + vec2(5.588238 * u_finish2.x);
+        float g = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+        float l = clamp(luminance(c), 0.0, 1.0);
+        c = clamp(c + vec3((g - 0.5) * u_finish.z * 0.5 * 2.0 * sqrt(l * (1.0 - l))), 0.0, 1.0);
+    }
+    color = vec4(c, s.a);
+}

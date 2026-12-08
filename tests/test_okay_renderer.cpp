@@ -15,6 +15,9 @@
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/ModelImport.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Render/OkayRenderer/CameraEffects.hpp"
+#include "okay/Render/DofMath.hpp"
+#include "okay/Render/Atmosphere.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include <filesystem>
 #include <fstream>
@@ -433,6 +436,43 @@ int main() {
                 sc->Screen() = keep;
                 r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear);
                 CHECK(!sc->LastStats().taa && !sc->LastStats().ssr);
+            }
+
+            TEST_STEP("camera effects (Noop): each runs when the scene asks and the switch allows, and falls back when off");
+            if (sc) {
+                Scene::RenderSettings& rs = b.s.renderSettings;
+                const Scene::RenderSettings keepRs = rs;
+                const SceneRenderer::ScreenSettings keep = sc->Screen();
+                sc->Screen().antiAliasing = AntiAliasing::Host;
+                Image strip(16, 4);
+                for (int y = 0; y < 4; ++y) for (int x = 0; x < 16; ++x) strip.SetPixel(x, y, Color{(x % 4) / 3.0f, y / 3.0f, (x / 4) / 3.0f, 1.0f});
+                RegisterTexture("@okr_noop_lut", strip);
+                rs.tonemap = true;
+                rs.post.autoExposure = true;
+                rs.post.bloom = true;
+                rs.post.dof = true; rs.post.dofFStop = 2.0f;
+                rs.post.motionBlur = true;
+                rs.post.gradingLut = "@okr_noop_lut";
+                rs.post.filmGrain = 0.3f;
+                CHECK(PostActive(rs));
+                CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                const SceneRenderer::Stats on = sc->LastStats();
+                const bool compute = dev->GetComputeCaps().compute;
+                std::printf("  exposure %d (compute %d), bloom %d, look-up table %d (size %d), bokeh %d, motion blur %d, grain %d; post passes %u\n",
+                            (int)on.autoExposure, (int)compute, (int)on.physicalBloom, (int)on.colorLut, sc->LutSize(), (int)on.bokeh,
+                            (int)on.motionBlur, (int)on.filmGrain, on.postPasses);
+                CHECK(on.postChain && on.physicalBloom && on.colorLut && sc->LutSize() == 4 && on.bokeh && on.motionBlur && on.filmGrain);
+                if (compute) CHECK(on.autoExposure);
+                // Every switch off: the old glow and depth of field, no exposure, table, motion blur or grain.
+                SceneRenderer::ScreenSettings offS = sc->Screen();
+                offS.camera = CameraEffectSwitches{false, false, false, false, false, false};
+                sc->Screen() = offS;
+                CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                const SceneRenderer::Stats off = sc->LastStats();
+                CHECK(off.postChain && !off.autoExposure && !off.physicalBloom && !off.colorLut && !off.bokeh && !off.motionBlur && !off.filmGrain);
+                std::printf("  with the switches off: post passes %u (the old glow and depth of field)\n", off.postPasses);
+                sc->Screen() = keep;
+                rs = keepRs;
             }
 
             TEST_STEP("casters smaller than a texel of a cascade are left out of it (SceneRenderer::SmallCasterTexels)");
@@ -1344,6 +1384,77 @@ int main() {
         plain.CreateGameObject("P")->AddComponent<MeshRenderer>();
         CHECK(SceneSerializer::Serialize(plain).find("matx") == std::string::npos);
         std::filesystem::remove_all(dir);
+    }
+
+    TEST_STEP("camera effects' maths (CameraEffects.hpp, DofMath.hpp) and the scene's settings saved and loaded");
+    {
+        using namespace okay::okr::camfx;
+        // The histogram: one bin holds every pixel -> its centre; a few extreme pixels outside the middle shares do not count.
+        float bins[kBins] = {};
+        bins[BinOf(0.18f)] = 1000.0f;
+        CHECK(std::fabs(HistogramMeanLog2(bins) - BinLog2(BinOf(0.18f))) < 1e-4f);
+        bins[kBins - 1] = 20.0f;   // 2 % of the pixels very bright (above the 95 % share)
+        bins[0] = 300.0f;          // 23 % black (below the 50 % share)
+        CHECK(std::fabs(HistogramMeanLog2(bins) - BinLog2(BinOf(0.18f))) < 1e-4f);
+        CHECK(BinOf(0.0f) == 0 && BinOf(1e9f) == kBins - 1);
+        // Lagarde and de Rousiers' exposure: L -> 1 / (9.6 L); middle grey of a frame averaging L lands at L x exposure = 1 / 9.6.
+        CHECK(std::fabs(ExposureForLuminance(0.5f, 0.0f) - 1.0f / 4.8f) < 1e-6f);
+        CHECK(std::fabs(ExposureForLuminance(0.5f, 1.0f) - 2.0f / 4.8f) < 1e-6f);   // +1 EV: twice
+        // Eye adaptation: exponential, toward the measured value; darkening at half the speed.
+        float a = 0.0f;
+        for (int i = 0; i < 100; ++i) a = AdaptLog2(a, 4.0f, 0.1f, 1.5f);
+        CHECK(std::fabs(a - 4.0f) < 1e-3f);
+        const float up = AdaptLog2(0.0f, 1.0f, 0.1f, 1.5f), down = AdaptLog2(1.0f, 0.0f, 0.1f, 1.5f);
+        CHECK(std::fabs(up - (1.0f - std::exp(-0.15f))) < 1e-5f && std::fabs((1.0f - down) - (1.0f - std::exp(-0.075f))) < 1e-5f);
+        CHECK(std::fabs(BloomStrength(0.6f) - 0.04f) < 1e-6f && BloomStrength(100.0f) == 1.0f);
+        // The thin-lens circle: 50 mm at f/2 focused at 2 m, a point at 4 m: A = 25 mm, c = A f |4 - 2| / (4 (2 - 0.05))
+        // = 0.3205 mm on a 24 mm sensor -> 13.35 % of the picture's height. In focus: 0.
+        const float c = dof::ThinLensCoc(4.0f, 2.0f, 50.0f, 2.0f, 24.0f, 1000.0f);
+        CHECK(std::fabs(c - 0.025f * 0.05f * 2.0f / (4.0f * 1.95f) / 0.024f * 1000.0f) < 1e-3f);
+        CHECK(dof::ThinLensCoc(2.0f, 2.0f, 50.0f, 2.0f, 24.0f, 1000.0f) == 0.0f && dof::ThinLensCoc(4.0f, 2.0f, 50.0f, 0.0f, 24.0f, 1000.0f) == 0.0f);
+        CHECK(std::fabs(dof::ThinLensCoc(4.0f, 2.0f, 50.0f, 4.0f, 24.0f, 1000.0f) * 2.0f - c) < 1e-3f);   // half the aperture, half the circle
+        // The .cube reader (Adobe / Resolve text): size, domain, rows with red fastest; the identity table maps to itself.
+        Lut3D lut;
+        std::string err;
+        const std::string cube = "TITLE \"swap\"\n# a comment\nLUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n"
+                                 "0 0 0\n0 1 0\n1 0 0\n1 1 0\n0 0 1\n0 1 1\n1 0 1\n1 1 1\n";   // red and green swapped
+        CHECK(ParseCubeLut(cube, lut, &err) && lut.size == 2);
+        float in[3] = {1.0f, 0.0f, 0.25f}, out[3];
+        lut.Apply(in, out);
+        CHECK(std::fabs(out[0] - 0.0f) < 1e-5f && std::fabs(out[1] - 1.0f) < 1e-5f && std::fabs(out[2] - 0.25f) < 1e-5f);
+        CHECK(!ParseCubeLut("LUT_1D_SIZE 4\n", lut, &err) && !err.empty());
+        CHECK(!ParseCubeLut("LUT_3D_SIZE 2\n0 0 0\n", lut, &err));   // too few rows
+        const Lut3D id = IdentityLut(5);
+        const std::vector<std::uint8_t> strip = LutStrip(id);
+        Lut3D back;
+        CHECK(LutFromStrip(strip.data(), 25, 5, back) && back.size == 5);
+        float q[3] = {0.3f, 0.6f, 0.9f}, qo[3];
+        back.Apply(q, qo);
+        CHECK(std::fabs(qo[0] - 0.3f) < 0.01f && std::fabs(qo[1] - 0.6f) < 0.01f && std::fabs(qo[2] - 0.9f) < 0.01f);
+        // Grain noise: in 0..1, about uniform (mean near 0.5), and it changes from frame to frame.
+        double sum = 0.0; int changed = 0;
+        for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+            const float g = GrainNoise((float)x, (float)y, 3.0f);
+            CHECK(g >= 0.0f && g < 1.0f);
+            sum += g;
+            changed += std::fabs(g - GrainNoise((float)x, (float)y, 4.0f)) > 1e-4f;
+        }
+        CHECK(std::fabs(sum / 4096.0 - 0.5) < 0.03 && changed > 4000);
+        // Saved and loaded (the postcam record), and nothing written for the defaults.
+        Scene s{"cam"};
+        auto& p = s.renderSettings.post;
+        CHECK(SceneSerializer::Serialize(s).find("postcam") == std::string::npos);
+        p.autoExposure = true; p.exposureCompensation = -0.5f; p.adaptationSpeed = 3.0f; p.gradingLut = "looks/warm film.cube";
+        p.lutStrength = 0.75f; p.dofFStop = 2.8f; p.dofFocalLength = 85.0f; p.dofSensorHeight = 15.6f; p.motionBlur = true;
+        p.motionBlurShutter = 0.25f; p.filmGrain = 0.2f; p.grainSize = 2.0f;
+        const std::string text = SceneSerializer::Serialize(s);
+        Scene b2{"back"};
+        CHECK(text.find("postcam") != std::string::npos && SceneSerializer::Deserialize(b2, text));
+        const auto& q2 = b2.renderSettings.post;
+        CHECK(q2.autoExposure && q2.exposureCompensation == -0.5f && q2.adaptationSpeed == 3.0f && q2.gradingLut == "looks/warm film.cube");
+        CHECK(q2.lutStrength == 0.75f && q2.dofFStop == 2.8f && q2.dofFocalLength == 85.0f && q2.dofSensorHeight == 15.6f);
+        CHECK(q2.motionBlur && q2.motionBlurShutter == 0.25f && q2.filmGrain == 0.2f && q2.grainSize == 2.0f);
+        CHECK(SceneSerializer::Serialize(b2) == text);
     }
 
     TEST_MAIN_RESULT();

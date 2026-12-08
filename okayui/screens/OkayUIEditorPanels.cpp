@@ -1062,6 +1062,14 @@ PostProcessResult DrawPostProcess(PostProcessModel& m, float x, float y, float w
         box("Filmic Rendering (linear lighting + tonemap)", &p.filmic, &res.filmic);
         tip(kFilmicTip);
         slider("Exposure", &p.exposure, 0.1f, 4.0f, "%.2f", &res.exposure);
+        box("Automatic Exposure", &p.autoExposure);
+        tip("Measure the picture's brightness every frame and adjust, as an eye or a camera does (OkayRenderer, needs compute).");
+        if (p.autoExposure) {
+            slider("Exposure Compensation (EV)", &p.exposureCompensation, -4.0f, 4.0f, "%.2f");
+            tip("Brighter or darker than the measured exposure, in camera stops: +1 is twice as bright.");
+            slider("Adaptation Speed", &p.adaptationSpeed, 0.1f, 10.0f, "%.2f");
+            tip("How fast the eye adjusts after the light changes (per second). Adjusting to darkness takes twice as long.");
+        }
         {
             int t = p.tonemap >= 0 && p.tonemap < 3 ? p.tonemap : -1;
             UI::SetNextItemWidth(WithLabel(itemW, "Tonemap"));
@@ -1092,6 +1100,16 @@ PostProcessResult DrawPostProcess(PostProcessModel& m, float x, float y, float w
             slider3("Gain", p.gain, -0.5f, 0.5f);
             tip(kGainTip);
         }
+        {   // the grading look-up table: a file path (a .cube file or an N^2 x N picture)
+            static char lutBuf[260];
+            if (p.gradingLut != lutBuf) { std::snprintf(lutBuf, sizeof lutBuf, "%s", p.gradingLut.c_str()); }
+            UI::SetNextItemWidth(WithLabel(itemW, "Colour Look-up Table"));
+            if (UI::InputTextWithHint("Colour Look-up Table", "a .cube file or a strip picture", lutBuf, (int)sizeof(lutBuf),
+                                      UI::InputText_EnterReturnsTrue)) { p.gradingLut = lutBuf; ch = true; }
+            tip("Colour grading through a 3D look-up table (LUT): a .cube file from a grading tool, or a picture N x N wide "
+                "and N tall. Leave empty for none. Press Enter to use it.");
+            if (!p.gradingLut.empty()) slider("Look-up Table Strength", &p.lutStrength, 0.0f, 1.0f, "%.2f");
+        }
         slider("Vignette", &p.vignette, 0.0f, 1.0f, "%.2f", &res.vignette);
         tip(kVignetteTip);
         if (p.vignette > 0.0f) {
@@ -1116,7 +1134,23 @@ PostProcessResult DrawPostProcess(PostProcessModel& m, float x, float y, float w
             UI::SetNextItemWidth(WithLabel(itemW, "Focus Range"));
             if (UI::DragFloat("Focus Range", &p.dofRange, 0.1f, 0.1f, 500.0f, "%.1f")) ch = true;
             tip(kDofRangeTip);
+            slider("Aperture (f-stop)", &p.dofFStop, 0.0f, 22.0f, "%.1f");
+            tip("The lens opening as an f-number: smaller numbers blur more outside the focus distance, with round bokeh "
+                "highlights (OkayRenderer). 0 uses the focus range instead.");
+            if (p.dofFStop > 0.0f) {
+                slider("Focal Length (mm)", &p.dofFocalLength, 8.0f, 400.0f, "%.0f");
+                slider("Sensor Height (mm)", &p.dofSensorHeight, 4.0f, 60.0f, "%.1f");
+            }
         }
+        box("Motion Blur", &p.motionBlur);
+        tip("Blur moving objects along their motion, as a camera's open shutter does (OkayRenderer).");
+        if (p.motionBlur) {
+            slider("Shutter", &p.motionBlurShutter, 0.05f, 1.0f, "%.2f");
+            tip("The share of a frame the shutter stays open: 0.5 is a film camera's 180 degrees; more blurs longer.");
+        }
+        slider("Film Grain", &p.filmGrain, 0.0f, 1.0f, "%.2f");
+        tip("Fine moving noise like film's grain, strongest in the mid-tones. 0 is off.");
+        if (p.filmGrain > 0.0f) slider("Grain Size", &p.grainSize, 0.5f, 4.0f, "%.1f");
         UI::Spacing(0.0f);
         UI::PushTextWrapPos(0.0f);
         UI::TextDisabled(kPostRendererNote);

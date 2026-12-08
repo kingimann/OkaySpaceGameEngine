@@ -138,6 +138,7 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 77 | the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` |
 | 78 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
 | 79+ | the motion / SSR / fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
+| 79+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
 | last - 2 | the occluders' small depth (`OcclusionCull`) | `lineardepth` |
 | last - 1 | the present copy into a window or host texture (`PresentScene`) | `post` with a copy surface |
@@ -1359,6 +1360,43 @@ through the window do not show at the thin fog the decals' colours need; the phy
 overhead with a warm horizon (the analytic sky in the "off" picture is the redder one); the glass block's top shows a
 speckle of traced reflection; the red wall's reflection at the floor's right edge has a stepped edge. Not saved as an
 example scene.
+
+## Camera effects (branch `local/okr-post`, 2026-12-08)
+
+**What existed** (`find_existing.py bloom exposure tonemap "depth of field" "motion blur" vignette "lens flare" "color grading" LUT`):
+the post chain shared with the old renderers (`rhi::PostSources`, drawn by `PostPasses`): a manual exposure multiplier, a
+bright-pass glow (threshold, soft knee, gaussian blur at half and quarter size), the ACES fit and Hable's filmic curve,
+grading by white balance / saturation / contrast / lift-gamma-gain, a vignette, depth of field blurred by a focus range
+(two gaussian rounds), edge smoothing. Nothing measured the exposure, nothing read a 3D look-up table, there was no
+motion blur, film grain or lens flare, and the depth of field had no lens and no bokeh. **Extended in place**
+(`PostPasses::Apply`): the old passes stay as the fallback when a switch is off, and the old renderers' chain is untouched.
+
+| Effect | What it does | Switch (`ScreenSettings::camera`, env to turn off) | Scene setting | Written from |
+|---|---|---|---|---|
+| Automatic exposure | three compute passes (`exposure.okayshader`): a 64-bin histogram of log2 luminance (16 x 16 tiles of 8 x 8 points), its mean between the 50 % and 95 % shares, eye adaptation 1 - exp(-dt x speed) in log2 (half speed going darker); then `exposure_apply` multiplies the HDR frame by 1 / (9.6 L) x 2^EV | `autoExposure`, `OKAY_AUTO_EXPOSURE=0`; needs compute | `autoExposure`, `exposureCompensation`, `adaptationSpeed` | ISO 12232 saturation exposure as in Lagarde and de Rousiers 2014; Pattanaik et al. 2000 (exponential adaptation) |
+| Physically based bloom | five halvings with a 13-tap filter (the first weighting each box by 1 / (1 + luma): no fireflies), built back up with 3 x 3 tents, mix(frame, bloom / 5, strength); strength = the scene's bloom intensity x 0.04 / 0.6 | `physicalBloom`, `OKAY_PHYSICAL_BLOOM=0` (the old glow) | `bloom`, `bloomIntensity` | Jimenez 2014 (Call of Duty: Advanced Warfare post processing); Karis 2013 (luma-weighted average) |
+| Filmic tone curve | already there: Hable's curve (`tonemap` 2) and the ACES fit (1) in the uber pass | - | `tonemap` | (existing) |
+| Colour grading through a 3D LUT | `finish.okayshader` on the display picture: an N^2 x N strip texture (made from a `.cube` file or a strip picture), trilinear (two bilinear reads mixed by blue), mixed by the strength; set in the editor's Post-processing panel | `lut`, `OKAY_LUT=0` | `gradingLut`, `lutStrength` | the Adobe / Resolve Cube LUT text format |
+| Depth of field with bokeh | `bokeh.okayshader`: the circle of confusion from the lens (thin lens: c = A f \|S2 - S1\| / (S2 (S1 - f)), A = f / N, over the sensor height) or from the focus range; a 48-point golden-angle gather at half size where each neighbour counts when its own circle reaches the pixel (discs from bright points), then mixed in at full size; largest circle 6 % of the picture height | `bokeh`, `OKAY_BOKEH=0` (the old blur) | `dof`, `dofFocus`, `dofFStop` (0: the range), `dofFocalLength`, `dofSensorHeight` | the thin-lens equation; gathering what a neighbour's circle scatters (our own form) |
+| Motion blur | `motionblur.okayshader`: 12 reads along the pixel's own motion from TAA's motion picture x the shutter, at most 32 pixels; the motion pass runs when it is wanted even without TAA | `motionBlur`, `OKAY_MOTION_BLUR=0` | `motionBlur`, `motionBlurShutter` | a shutter integrating the image over its open time |
+| Vignette, film grain | the vignette was there (uber pass); grain in `finish.okayshader`: interleaved gradient noise per pixel and frame, mean 0, x 2 sqrt(luma (1 - luma)) | `filmGrain`, `OKAY_FILM_GRAIN=0` | `vignette`; `filmGrain`, `grainSize` (both 0 / off by default) | Jimenez 2014 (interleaved gradient noise) |
+
+Order in the chain: AO, automatic exposure (multiplied onto the HDR frame), motion blur, bloom, the uber pass (manual
+exposure, tone curve, grading, vignette), depth of field, the look-up table and grain, edge smoothing; TAA after. The
+CPU forms are in `Render/OkayRenderer/CameraEffects.hpp` and `Render/DofMath.hpp` (`ThinLensCoc`); the scene's settings are
+saved as one `postcam` record (key = value) when not the defaults. Samplers: at most two per pass (bloom, bokeh three);
+lit is unchanged. Lens flare: not built (not in this round's list). **DisplaySettings:** `main` has no
+`RendererSwitch` table yet (it is on `claude/okayrenderer-ui`); the six switches are `SceneRenderer::ScreenSettings::camera`
+with their environment variables, and the entries for that branch's table are written for it to take when it merges.
+
+Tests (Mesa llvmpipe, `okay_renderer_gl`): the first frame's exposure is the histogram's, then each frame follows the
+adaptation formula within 2 levels and converges, darkening at half the speed; bloom keeps the picture's light within 4 %
+while spreading it past the object, and a dot 10 x brighter makes less than 4 x the halo; a thin line's blur matches the
+thin-lens circle (f/1.4 focused at 0.7 m, the line at 5 m), in focus it stays sharp; a box moving N pixels a frame blurs its
+edges over N x the shutter; an inverting LUT (strip picture and `.cube` file) inverts, half strength gives grey; grain keeps
+the mean, spreads the pixels and moves every frame. `okay_renderer` (Noop): every effect runs when asked and falls back
+with its switch off; the maths against hand-worked values; the settings saved and loaded. Not run on Direct3D, Vulkan or
+Metal; not measured for speed (owner: speed later).
 
 ## Next: the plan after stage 3 (item 6)
 

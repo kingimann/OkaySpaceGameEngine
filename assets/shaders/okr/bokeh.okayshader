@@ -1,0 +1,81 @@
+// OkayRenderer: depth of field with bokeh (DofMath.hpp ThinLensCoc and Coc; docs/rendering/okay_renderer.md "Camera
+// effects"). The circle of confusion of a pixel, its diameter in full-size pixels: from the lens (u_bokeh.x 1: focal
+// length, f-number, sensor height, the thin-lens formula) or from the focus range (0: the old range's 0..1 times the
+// largest circle). Two passes:
+//   MODE 0 (gather), at half size: each pixel takes the premultiplied half-size picture at 48 points of a golden-angle
+//          spiral within the largest circle; a point counts when its own circle reaches this pixel (so a bright point
+//          spreads into a round disc, its bokeh), a point behind this pixel at most as far as this pixel's own circle
+//          (a sharp object in front keeps its edge); this pixel itself always counts.
+//   MODE 1 (composite), at full size: the sharp picture toward the gathered one as the circle grows past one pixel.
+// Premultiplied by coverage throughout (the host's sky behind empty pixels stays empty). Our own code, from the thin-lens
+// equation and the idea of gathering what each neighbour's circle would scatter onto a pixel.
+shader "Okay/Bokeh";
+program;
+define MODE = 0;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;   // x = 1 when texture row 0 is the top
+uniform vec4 u_bokeh;    // x 1 lens, 0 range; y focus distance; z lens: focal length (mm), range: the range; w f-number
+uniform vec4 u_bokeh2;   // x sensor height (mm), y the picture's height (pixels), z the largest circle (pixels), w far
+uniform vec4 u_bokeh3;   // xy one texel of the half-size picture, zw of the full-size one
+texture src;             // MODE 0: the premultiplied half-size picture; MODE 1: the sharp picture
+texture depth;           // linear depth / far (r + g / 255)
+texture blur;            // MODE 1: MODE 0's result
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec2 uv = v_uv;
+    vec4 dc = sampleLevel(depth, fl + uv * one, 0.0);
+    float dn = dc.r + dc.g / 255.0;
+    float d = dn >= 0.995 ? u_bokeh2.w * 4.0 : dn * u_bokeh2.w;
+    float coc = 0.0;
+    if (u_bokeh.x > 0.5) {
+        float f = u_bokeh.z * 0.001;
+        if (u_bokeh.w > 0.0 && u_bokeh.y > f && d > 0.0) coc = (f / u_bokeh.w) * f * abs(d - u_bokeh.y) / (d * (u_bokeh.y - f)) / (u_bokeh2.x * 0.001) * u_bokeh2.y;
+    } else {
+        coc = clamp((abs(d - u_bokeh.y) - u_bokeh.z * 0.5) / max(u_bokeh.z, 0.001), 0.0, 1.0) * u_bokeh2.z;
+    }
+    coc = min(coc, u_bokeh2.z);
+    if (MODE < 0.5) {
+        // At half size the circle's radius is coc / 4 texels of this picture.
+        float rc = coc * 0.25;
+        float rmax = u_bokeh2.z * 0.25;
+        vec4 sum = sampleLevel(src, fl + uv * one, 0.0);
+        float wsum = 1.0;
+        for i in 0..48 {
+            float fi = i;
+            float r = rmax * sqrt((fi + 0.5) / 48.0);
+            float a = fi * 2.3999632;
+            vec2 o = vec2(cos(a), sin(a)) * r;
+            vec2 su = uv + o * u_bokeh3.xy;
+            vec4 sd = sampleLevel(depth, fl + su * one, 0.0);
+            float sdn = sd.r + sd.g / 255.0;
+            float sdd = sdn >= 0.995 ? u_bokeh2.w * 4.0 : sdn * u_bokeh2.w;
+            float sc = 0.0;
+            if (u_bokeh.x > 0.5) {
+                float f = u_bokeh.z * 0.001;
+                if (u_bokeh.w > 0.0 && u_bokeh.y > f && sdd > 0.0) sc = (f / u_bokeh.w) * f * abs(sdd - u_bokeh.y) / (sdd * (u_bokeh.y - f)) / (u_bokeh2.x * 0.001) * u_bokeh2.y;
+            } else {
+                sc = clamp((abs(sdd - u_bokeh.y) - u_bokeh.z * 0.5) / max(u_bokeh.z, 0.001), 0.0, 1.0) * u_bokeh2.z;
+            }
+            float sr = min(sc, u_bokeh2.z) * 0.25;
+            if (sdd > d) sr = min(sr, rc);
+            float w = clamp(sr - r + 0.5, 0.0, 1.0);
+            sum += sampleLevel(src, fl + su * one, 0.0) * w;
+            wsum += w;
+        }
+        color = sum / wsum;
+    } else {
+        vec4 s = sampleLevel(src, fl + uv * one, 0.0);
+        vec4 p = vec4(s.rgb * s.a, s.a);
+        vec4 b = sampleLevel(blur, fl + uv * one, 0.0);
+        vec4 o = mix(p, b, clamp((coc - 1.0) * 0.5, 0.0, 1.0));
+        color = vec4(o.a > 0.0001 ? o.rgb / o.a : vec3(0.0), o.a);
+    }
+}

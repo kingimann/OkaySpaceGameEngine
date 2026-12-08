@@ -57,6 +57,15 @@ struct PostChainSettings {
     float dofFocus = 10.0f, dofRange = 8.0f;
     // 5. edge smoothing
     bool  edgeSmooth = false;
+    // OkayRenderer's camera effects (PostPasses; CameraEffects.hpp). The RHI chain of the old renderers ignores them.
+    bool  autoExposure = false;
+    float exposureCompensation = 0.0f, adaptationSpeed = 1.5f;
+    std::string lut;               ///< the 3D lookup table's file ("" none)
+    float lutStrength = 1.0f;
+    float dofFStop = 0.0f, dofFocalLength = 50.0f, dofSensorHeight = 24.0f;   ///< fStop 0: the focus range
+    bool  motionBlur = false;
+    float motionShutter = 0.5f;
+    float grain = 0.0f, grainSize = 1.0f;
 };
 
 /// The textures one frame of the chain reads and writes (all made by the caller or wrapped from a renderer).

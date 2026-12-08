@@ -1,0 +1,1 @@
+bad/ref_same_field.okay:24:30: error OS2049: `c` is lent to be changed twice in this call

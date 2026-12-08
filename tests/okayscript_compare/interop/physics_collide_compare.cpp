@@ -236,12 +236,15 @@ int CompareHulls(std::vector<std::shared_ptr<HullData>>& keepC, std::vector<uint
 Shape RandShape(InputRandom& r, const std::vector<std::shared_ptr<HullData>>& hulls, size_t& hullIndex) {
     const float big = r.Below(10) == 0 ? 100.0f : 1.0f;
     auto size = [&]() { return r.Below(15) == 0 ? 0.0f : RandIn(r, 0.01f, 3.0f) * big; };
+    // Two sizes for one call are drawn into names first, the second argument's before the first's (the order x86-64's
+    // g++ picked when they were drawn inside the call): C++ leaves the order of a call's arguments open, and GCC on
+    // arm64 picks the other one, which gave those runs other shapes than the expected output's.
     switch (r.Below(8)) {
     case 0: return Shape::Sphere(size());
     case 1: return Shape::Box(V3{size(), size(), size()});
-    case 2: return Shape::Capsule(size(), size());
-    case 3: return Shape::Cylinder(size(), size());
-    case 4: return Shape::Cone(size(), size());
+    case 2: { const float second = size(), first = size(); return Shape::Capsule(first, second); }
+    case 3: { const float second = size(), first = size(); return Shape::Cylinder(first, second); }
+    case 4: { const float second = size(), first = size(); return Shape::Cone(first, second); }
     case 5: hullIndex = r.Below(uint32_t(hulls.size())); return Shape::Hull(hulls[hullIndex]);
     case 6: { const V3 a = RandV(r, -2, 2) * big, b = RandV(r, -2, 2) * big, c = RandV(r, -2, 2) * big; return Shape::Triangle(a, b, c); }
     default: { const V3 n = RandV(r, -1, 1); const float d = RandIn(r, -5, 5); return Shape::Plane(n, d); }

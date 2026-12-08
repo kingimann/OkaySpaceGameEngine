@@ -1,0 +1,22 @@
+module ref_same_item_index
+
+// Design note 98: two items of one List may be lent together (checked while the program runs), but the same index
+// expression twice is the same item for sure: refused while compiling.
+
+struct Body {
+    public float v
+}
+
+function Apply(ref Body a, ref Body b) {
+    a.v -= 1.0
+    b.v += 1.0
+}
+
+function main() {
+    List<Body> bodies = List<Body>()
+    bodies.Push(Body { v = 1.0 })
+    bodies.Push(Body { v = 2.0 })
+    long i = 0
+    Apply(ref bodies.At(i as unsigned long), ref bodies.At(1))
+    Apply(ref bodies[i as unsigned long], ref bodies[i as unsigned long])
+}

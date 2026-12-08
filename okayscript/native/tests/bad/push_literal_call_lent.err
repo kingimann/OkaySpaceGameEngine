@@ -1,0 +1,1 @@
+bad/push_literal_call_lent.okay:22:25: error OS2049: `xs` is lent to be changed in this call, so it cannot be used again in it

@@ -1733,7 +1733,8 @@ when T allows it (OS2054 otherwise). `void Cleanup(ref this)` runs by itself (ca
 **Parameter modes** (3.1 rule 3): `ref T x` (the caller writes `ref a`) and `own T x` (`own a`, optional), checked
 both ways (OS2048). Exclusive change (rule 5, OS2049): `Swap(ref a, ref a)` is refused, `Swap(ref c[0], ref c[3])` and
 different fields are allowed; a number, bool, char or pointer read from the lent value as another argument is allowed
-(`list.Push(list.Length())`: it is copied into a register before the call), an aggregate is not.
+(`list.Push(list.Length())`: it is copied into a register before the call), an aggregate is not unless it is another
+part of the value. Two items of one List are allowed with a check while the program runs (design note 98).
 
 **Enums and `match`** (2.1, 1.4): plain enums (`enum Dir : u8 { N, E = 5 }`, compared, `as` integer, `switch`) and
 enums with data (`Shape.Circle(2.0)`), laid out as the tag then the largest case. `match` takes enums, integers,
@@ -7426,8 +7427,9 @@ engine. Four modules in `okayscript/engine/physics/`, each with a `*_c.okay` C i
 - **`shape.okay`**: all of `Shape.cpp` and `Horizon.hpp`. `TriangleSource` is a C++ interface with three kinds; here
   one `MeshSource` struct carries a kind (a triangle list with its own `dynamic_tree`, or a height grid) and an
   optional scale. One layer of scale only: the C++ allows a scaled source over a scaled source, which nothing in the
-  engine makes. `(int)std::floor(x)` in the height grid is written as x86-64 converts it (out of range gives
-  `INT_MIN`), which the C++ leaves to the CPU.
+  engine makes. `floor(x)` as an int in the height grid gives `INT_MIN` for a NaN or a value out of range, as x86-64
+  converts it. The C++ left that to the CPU (a plain `(int)` cast, undefined there; AArch64 saturates, so a grid seen
+  through a zero scale found triangles on arm64 and none on x86-64); it now says it too (`FloorToInt` in `Shape.cpp`).
 - **`collide.okay`**: all of `Collide.cpp`. The C++'s lambdas became small structs (`Sat` for the box-box axes) and
   fixed arrays became struct fields (`Points`: 40 vectors; `Contacts`: 64 points), passed by `ref`. `Collide` takes its
   shapes by `ref` because a mesh source's tree keeps its search lists between calls.
@@ -7678,9 +7680,9 @@ function from any of its threads at any time, so the heap must be locked whether
 - Not done: per-thread caches of free blocks, so an object's Alloc and Free need no compare-exchange in the common case;
   stopping okay.async's worker, timer and reactor threads (they run until the process ends, so a shared library with
   them cannot be unloaded); the general-dynamic TLS model (initial exec relies on the C library's spare static TLS for
-  a library loaded with dlopen); okay-ld (our linker) and the AArch64 simulator know no TLS, so the
-  `linux-arm64-okaycc` interop run leaves these programs out (`.only`); the Windows stand-ins of okay.os and okay.net
-  for objects; a message for a thread that runs off its stack in an object.
+  a library loaded with dlopen); threads in the `linux-arm64-okaycc` interop run (okay-cc's C library has no
+  `pthread_create`, so these programs leave that run out, `.only`; okay-ld links `.tdata` since 96.7); the Windows
+  stand-ins of okay.os and okay.net for objects; a message for a thread that runs off its stack in an object.
 - Unverified: real Windows (CreateThread and COFF TLS in a MinGW program: linked and checked, not run) and real ARM64
   (objects linked by lld, not run); Android's bionic with initial-exec TLS in a library loaded at run time.
 - Found on the way, not fixed: `return threads_rt.Total()` in another module is refused with "`threads_rt` is a module,
@@ -7697,6 +7699,31 @@ Format specification (the .tls section, the TLS directory, IMAGE_REL_AMD64_SECRE
 (ThreadLocalStoragePointer at gs:0x58), POSIX `pthread_create` and `pthread_detach`, the Linux futex(2) and mmap(2)
 pages, the Intel SDM vol. 2 encodings. Our own code; no code from GCC, LLVM, glibc, musl, MinGW's runtime or any other
 project. **Possible IP conflicts:** none found.
+
+### 96.7 okay-ld links thread-local data (AArch64)
+
+Every OkayScript object has thread-local data since 96.2 (at least `__okay_thread_self`), so after #1637 okay-ld
+refused all of the `linux-arm64-okaycc` interop programs ("unsupported AArch64 relocation 541"). okay-ld
+(`tools/okaycodegen/link/link.cpp`) now links them:
+- each object's `.tdata` and `.rela.tdata` are read; any other SHF_TLS section (`.tbss`) is refused, not dropped;
+- AArch64 TLS variant 1: the thread pointer points at a 16-byte thread control block and the TLS block follows at that
+  size rounded up to the block's alignment. No loader runs before an okay-ld program, so the linker lays out the
+  main thread's block in the image itself (TCB, then every `.tdata` with its relocations applied in place), and the
+  start code begins with `adrp x0, block; add x0, x0, :lo12:block; msr tpidr_el0, x0`. Programs without thread-local
+  data keep their old start code byte for byte;
+- R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 (541) and TLSIE_LD64_GOTTPREL_LO12_NC (542): one 8-byte GOT entry per symbol and
+  addend, after everything else, holding the TP offset of S + A (G(GTPREL(S+A))); the ADRP gets the entry's page and
+  the LDR its low 12 bits scaled by 8. A GOT entry rather than rewriting the pair into MOVZ/MOVK: it is right even when
+  the ADRP and the LDR use different registers;
+- refused: a TLS relocation against an ordinary symbol, an ordinary relocation against a thread-local one, 542 on an
+  instruction that is not a 64-bit LDR, and `.tdata` in x86-64 objects (okay-ld does not set `fs` up).
+Not done: threads (okay-cc's C library has none, so no copy of the block is ever made at run time), a `PT_TLS`
+program header, x86-64 TLS in okay-ld. Tests: `tools/okaycodegen/tests/test_arm64_link.cpp` (two objects sharing a
+thread-local variable, a third's local one, an ABS64 inside `.tdata`, run in the simulator, plus the refusals);
+`OKAY_INTEROP_TARGET=linux-arm64-okaycc run_interop.sh`: 11 passed, 0 failed (0 of 11 before). Written from ELF for
+the Arm 64-bit Architecture (AAELF64: the TLSIE relocations, G(GTPREL(S+A)), Page()), Drepper's "ELF Handling For
+Thread-Local Storage" (variant I, the TCB, the TP offset) and the Arm ARM (ADRP, ADD, LDR, MSR TPIDR_EL0); our own
+code, no code from lld, gold, binutils, mold or any other linker. **Possible IP conflicts:** none found.
 
 ## 97. OkayInput port: gestures, pad remapping and timing (2026-12-07)
 
@@ -7724,7 +7751,9 @@ response curve). okay.math's float versions are correctly rounded; glibc's are s
 recogniser calls). The tests therefore compute those three on the C++ side in double and round once, on every platform
 (what physics_collide_compare does on Windows); the engine's C++ with the C library's float functions can differ from
 the port in that last bit. A NaN made from two infinities in `FlingTrack` comes out with the other sign bit (the C++
-`ffc00000`, the port `7fc00000`); the fling check takes any NaN as equal to any NaN there.
+`ffc00000`, the port `7fc00000`); the fling check takes any NaN as equal to any NaN there. So does the pad remap
+check for mouse movement: on AArch64, g++ writes `y -= v * step` as `y + (-(v * step))`, which flips the sign of a
+NaN made by the multiply (the C++ `ffc00000`, the port `7fc00000`, which subtracts); IEEE 754 leaves a NaN's sign open.
 
 **Results** (`tests/okayscript_compare/interop/okayinput_gestures_compare.cpp`, `okayinput_pad_remap_compare.cpp`,
 `okayinput_timing_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`): 119,943 recogniser calls over 3,000
@@ -7755,6 +7784,211 @@ Input row has. A real Windows and a real ARM64 run.
 `okayinput/include/okay/Input/TouchMath.hpp`, `InputBuffer.hpp`), itself written from plain physics (exponential decay)
 and the platforms' public touch-target guidance named in `TouchMath.hpp`. Our own code; no other project's code.
 **Possible IP conflicts:** none found.
+
+### 97.2 OkayInput port, part 2: actions, bindings and the remap file (2026-12-07)
+
+The second step of the OkayInput row: the action layer and the remapping profile file, ported and compared with the
+C++; still not switched on in `okay_input`. In `okayscript/engine/okayinput/`:
+
+- **`actions.okay`** (`engine.okayinput.actions`, C interface `actions_c.okay`): `ActionSet.cpp` (processors: parse,
+  text, apply with Smooth's memory per controller slot; interactions: parse, text, progress and the phase machine of
+  `RunInteractions`; the player's response, `ShapeResponse`; the set itself: maps, schemes, actions, composite and chord
+  bindings, `Eval`/`EvalAction`/`Update` with consuming and blocking maps, held chords that keep their keys,
+  per-controller reads, on-screen contributions, hold-to-toggle, press timing and phase events; `PushMap`, `PopMap`,
+  `Consumed`; the editing calls; `Rebind`, `Conflicts`, `SetBindings`, `AuthoredBindings`, `ExportOverrides`,
+  `ImportOverrides`, `ResetOverrides`, `ResetOverride`) and the `InputBinding` part of `InputActions.cpp` (`Parse`,
+  `ToString`, `Label`, `Value`, `Vector`, the saved "a;b" list, `SetResponse`'s limits). No device is read: what Input
+  and Gestures report this frame comes in as one plain struct (`Devices`: each key as `GetKeyGameExact` sees it, mouse
+  buttons, wheels and movement, each controller's buttons, triggers and sticks, the gestures that happened, the device
+  used last), and the accessibility setting as a `toggle` flag per action. Phase events carry the action's index; the
+  callbacks (`Subscribe`) and the Prefs store (`SaveOverrides`/`LoadOverrides`) stay C++, as does InputActions' global
+  glue (its registry of code definitions, the read-only view, InputRuntime's players).
+- **`keys.okay`**: Input's key and button names (`KeyFromName`, `IsKnownKeyName` and its table, `KeyName`,
+  `GamepadButtonFromName`, `GamepadButtonKey`, `GamepadButtonName`, `GamepadButtonLabel` for each pad family).
+- **`text_bytes.okay`**: cutting text byte by byte (see the gaps below), shared by actions.okay and pad_remap.okay.
+- **`pad_remap.okay`**, extended in place: the profile file (`ParsePadRemap` with its error text, line numbers and
+  warnings; `WritePadRemap`; `ParseDecimal`, `Decimal`, `KeyToken`, the device line), on `Profile`/`Block`/`NamedLayer`
+  built from part 1's `Entry` and `Layer`.
+
+**Floats.** As in 97: `expf` (Smooth) and `powf` (Curve) are computed on the C++ side in double and rounded once. One
+more case: a set adds up readings, and when two NaNs of opposite sign meet in a `+` or a `*` the one that comes out is
+the one the compiler put first (C++ lets it swap the operands; GCC does, in `x*x + y*y`), so the sets check takes any
+NaN as equal to any NaN; every other value has the same bits. Two C++ details are kept as the x86-64 build gives them:
+`std::atoi` as glibc's (`(int)strtol` with a 64-bit long), and `(int)` of a float that does not fit (a multitap count)
+as `cvttss2si` (INT_MIN).
+
+**Results** (`tests/okayscript_compare/interop/okayinput_actions_compare.cpp`, `okayinput_pad_remap_file_compare.cpp`):
+20,340 key and button names; 106,000 binding cases (40,000 texts, 19,431 of them bindings, in other cases, spacing,
+with "@n", damaged with any byte; their text and label in every pad family; the saved list; 60,000 readings on 3,000
+fed device frames); 30,000 processor, step-list, interaction and response cases (14,112 steps accepted, each applied
+to runs of values with NaN and infinities on random slots); 1,500 random sets over 60,000 frames (87,573 phase events,
+19,928 presses) with 20,047 random calls between frames (contexts, contributions, schemes, rebinds, conflicts,
+override text exported and imported and damaged: 323 lines applied, resets, removing and renaming actions, maps and
+schemes) and the timing questions after every frame; 37,916 profile texts and written profiles (15,667 read, 14,333
+refused with the same error and line, every statement's right and wrong arguments, damaged texts, profiles written and
+read again, and 4,000 profiles built field by field with odd values). 0 differences. Run as linux-x64 objects, as a
+shared library and as windows-x64 code through the stand-ins; the linux-arm64 objects build.
+
+**Speed** (default level, through the C boundary): an action set's frame 8.6x the C++ time, a binding parsed 3.3x, a
+profile read, dumped and written 3.8x. Not tuned (the claim lists are rebuilt as lists per call, and interactions are
+copied to be changed).
+
+**Language gaps found** (worked around, the compiler not changed): (1) okay.text's `Trim` and `s[a..b]` panic when a
+cut is not on a UTF-8 character boundary, and engine.core.text_util's byte helpers take `unsigned char[]`, which a
+`string_view` cannot be passed as, so `text_bytes.okay` cuts with `ByteRange`; (2) `string == string_view` is refused
+(OS2002): `.AsStr()` on the left; (3) `ref` cannot name a place inside a place (`s.actions.At(i).bindings.At(j)`,
+OS2161): two `ref var`s; (4) a `ref var` that is still alive when its owner is lent to a call is a move (OS2059):
+scoped blocks; (5) a module function named `Joined` is read as the query method of that name (`a.Joined(..)`, OS2001):
+named `JoinList`; (6) `in` is a keyword, so not a parameter name.
+
+**Not done.** `PadProfiles.cpp`, `RemapModel.cpp`, `ControllerMapping.cpp`, the recorder's text (`InputRecorder::Text`
+and `StartPlayback`), `VirtualOutput`'s pure logic; InputActions' glue around the table; then switches in `okay_input`.
+A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`okayinput/src/ActionSet.cpp`, `InputActions.cpp`, `Input.cpp`, `PadRemap.cpp`,
+`okayinput/include/okay/Input/Input.hpp`, `ActionSet.hpp`, `PadRemap.hpp`) and the C++ standard library's descriptions
+of the calls it uses (`std::isspace`, `std::tolower`, `std::atoi`, `std::atof`, `printf`'s `%g`). Our own code; no
+other project's code. **Possible IP conflicts:** none found.
+
+## 98. Two `ref`s to different parts of one value (2026-12-07)
+
+Ported engine code copied values out and back because the checker treated a lent place as its whole variable: in
+`Basis(c.n, ref c.t1, ref c.t2)` the read of `c.n` was OS2049, and a `ref` local into `w.bodies` ended when `w.steps`
+changed (OS2059). Built on the local branch `claude/okayscript-borrows`.
+
+### 98.1 What was there
+
+`ExclusiveCheck` (Check.cpp) already let two `ref`s to different fields or different constant array items through
+(`Swap(ref c[0], ref c[3])`), but any aggregate read of the same variable was refused, and a place reached through a
+call with a `ref` result (`xs.At(i)`, `xs[i]`) had no variable at all, so it was **not checked**:
+`Apply(ref xs.At(i), ref xs.At(i))` and even `Grow(ref xs.At(0), ref xs)` were accepted (Grow could push, move the items
+and leave its first argument pointing at freed memory). The report said `Apply(ref sb.At(a), ref sb.At(b))` was
+refused; on main it was accepted without any check. The ref-local rule (`ChangedPlace`) ended every `ref` local into a
+variable whenever any part of the variable changed.
+
+### 98.2 The design: places as steps, and one compare for List items
+
+A place is its root variable and its steps from there: `.f` a field, `[k]` an array item at a constant index, `[?]`
+one at an index not known while compiling, and `@i` an item of a List reached through okay.collections' `At` or `Get`
+(the two calls that name an item without moving the others). Any other call with a `ref` result (a Map's `At`, which
+may add the key and grow the table) stands for its whole receiver. A `ref` local stands for the place it names (its
+variable and the steps it was made from). Two places of one variable are compared step by step:
+
+- different fields, or array or List items at different constant indexes: **apart**, allowed (fields of a struct
+  never overlap; there are no unions);
+- one is a prefix of the other, or the same index expression twice (`xs.At(i)` and `xs.At(i)`: the same constant, or the
+  same variables, fields, casts and operators, no call): **the same**, OS2049 while compiling;
+- they differ only in List items whose indexes are not known to differ (`xs.At(i)`, `xs.At(j)`): **maybe**.
+
+For *maybe* the checker records a check on the call: the lowering compares the two addresses just before the call and
+panics ("the same List item is given twice to one call that changes it with `ref`") when they are the same item. It is
+one subtraction and one compare per pair. A place that is a field of the item (`ref xs.At(i).v`) is compared through its
+item (its address minus the field's offset, worked out while checking), so `ref xs.At(i).v` and `ref xs.At(j)` panic
+only when i == j, and `ref xs.At(i).v` with `ref xs.At(i).w` is apart without a check. Two different Lists can never
+give one address (each has its own buffer); an item of size 0 is never checked (two such are never in conflict). The
+same check runs when a function runs while compiling (CompileTime.cpp: a compile error that names the panic).
+
+Why a check while running and not a library call such as `xs.Pair(i, j)` that returns two `ref`s: OkayScript has no
+value that holds two `ref`s, the call sites the ports need are already written as `F(ref xs[a], ref xs[b])`, and the
+check is the same cost as the bounds check `At` already makes. The compare only covers places given in the call itself:
+a `ref` local that may be the same item as an argument (`ref var p = xs.At(i)` then `F(ref p, ref xs.At(j))`) is
+refused while compiling (OS2049, with a note saying so), and a call of a C function never gets the check (refused
+instead).
+
+Reading another argument from the lent variable follows the same steps: `Basis(c.n, ref c.t1, ref c.t2)` reads a field
+apart from both, so it is allowed; `Basis(c.t1, ref c.t1, ..)` is still OS2049. A read that may be the same List item as
+a lent one (`F(ref xs.At(i), xs[j])`) gets the same check (an aggregate is passed by its address).
+
+**The ref-local gap.** A `ref` local keeps its steps (VarInfo::lentPath). A change to its variable ends it only when the
+changed place is not apart from it: after `ref var b = w.bodies.At(0)`, `w.steps += 1`, `w.gravity[0] = 1` and
+`w.asleep.Push(..)` leave b usable; `w.bodies.Push(..)` or `w = ..` end it (OS2059, as before). This works with the
+loop rule of the physics part 2 branch (a `ref` local whose block ended is not counted), which only skips names out of
+scope.
+
+### 98.3 Also fixed
+
+`stats.Total()` (a module's function whose name is also a query step: Total, Any, CountOf, ..) was read as a query over
+a value named `stats` and refused with "`stats` is a module, not a value"; `stats.Count()` worked because Count is not
+a query step. The report (`threads_rt.Total()`) reproduced. A query's source that is a module's name or an enum's name
+is now not a query (`NamesNoValue`).
+
+### 98.4 Tests and results
+
+New: `run/ref_parts.okay` (fields read and lent together, two List items by `At` and `[ ]` at run-time indexes, fields of
+one item, items of two Lists of one struct, a `ref` local kept across changes to other fields and another List),
+`run/module_query_name/` (a module's Total and Any called through its name, and a real query beside them),
+`panic/ref_same_item.okay` (equal indexes: the panic and its trace), and bad/: `ref_same_field` (the same field twice),
+`ref_field_read_lent` (a lent field read), `ref_same_item_index` (the same index expression twice),
+`ref_item_and_list` (an item and its List: the hole above), `ref_local_list_push` (a `ref` local across a push to its
+List), `ref_local_maybe_item` (a `ref` local that may be the item), `ref_map_at_twice` (a Map's At twice),
+`ref_same_item_const` (the check while compiling).
+
+**The physics port uses it** (merged from main, design note 95 part 2): solver.okay's four per-contact loops (warm
+start, velocity, restitution, position) and joint.okay's WarmStart, SolveVelocity and SolvePosition no longer copy the
+two solver bodies out of the island's list and back; each loop body became a function (`SolveContact(ref c,
+ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], ..)`, `WarmStartOne`, ..) with the same float operations
+in the same order. A contact's and a joint's two slots always differ (two different bodies), so the check never fires.
+
+**Results** (`okayscript/native/build.sh --test`, after merging main with the physics part 2): native programs 329
+(linux-x64), 327 (linux-arm64, simulator), 330 (windows-x64, stand-ins) passed, 0 failed; panic programs 74 / 70 / 70,
+0 failed; bad programs 643 on each target, 0 failed; interop programs 61 (linux-x64), 61 (shared), 58 (stand-ins)
+passed, 0 failed, with `physics_world_compare` still 400 worlds, 0 differ (60,074 steps, every body, joint and contact
+pair the same bits); bench_check: no benchmark more than 2% above its baseline. The wiki examples: 423 of 423. The speed
+of the physics port without the copies was not measured.
+
+### 98.5 Not done, unverified
+
+- Two `ref` locals into one List at once (`ref var a = xs.At(i)`, `ref var b = xs.At(j)`): the second `At` still ends
+  the first (OS2059). It would need the same compare when the second is made and a rule that the two stay items; the
+  ports can pass `ref xs[i], ref xs[j]` to a function instead.
+- Slices: `F(ref s[i], ref s[j])` on a slice is not checked (as before): two slices can view the same memory, so the
+  root variable says nothing. Unchanged by this note.
+- A place reached through a class object (`o.inner.v`) is compared by its root variable as before; two variables that
+  refer to one object are not seen as the same (design note 38's busy flags guard objects while the program runs).
+- Two read-only copies stay in the physics port (solver.okay's contact setup and joint setup read `A = sb[..]`,
+  `B = sb[..]` without writing back): two `ref` locals into one List are not allowed (above).
+- windows-x64 and linux-arm64 were run through the exit test only (stand-ins and the ARM64 simulator), not on a real
+  machine.
+
+### 98.6 Written from, and IP
+
+General compiler ideas: places as paths from a root variable (the access paths of alias analysis, as in textbooks on
+data-flow analysis) and a run-time exclusivity check where the compiler cannot prove two places apart. Our own code;
+no code from any other compiler. **Possible IP conflicts:** none found.
+
+### 98.7 A literal that reads the lent value is a copy (2026-12-07)
+
+The Game UI port (its design note, "Language findings") wrote three pushes through a local because
+`g.traps.Push(Trap { restore = g.focus })` was OS2049: the literal's argument mentions `g`, and the read rule above only
+let a number or a place apart from the lent one through. The refusal was false: a struct, array or tuple literal is a
+new value built in its own place before the call starts, and what it reads is copied into it then, so nothing in it
+can see the push move the List's items. Such a literal now counts as a copy (`BuiltCopy`, Check.cpp) when it only
+reads: its parts are numbers, names, fields, array items, List items through `At`, `Get` or `[ ]` (which move
+nothing), casts, operators and other such literals. A literal with any other call in it is still refused, since that
+call could change the lent variable before the borrowing call starts (`xs.At(0).items.Push(Item { n = Grow(ref xs) })`:
+Grow may move the item the push is about to use). An item of the List itself given as it is (`b.verts.Push(b.verts[0])`)
+is passed by its address and stays OS2049.
+
+Tests: `run/push_literal_reads_own.okay` (struct, nested, array and tuple literals reading fields, array items and the
+same List's items, and a `ref` call with a literal copy of the lent field); bad/ `push_literal_call_lent` and
+`push_item_of_same_list`.
+
+**Not done (found while checking this):** a *number* argument is let through without looking at what it calls, so
+`xs.At(0).items.Push(Grow(ref xs))`, where Grow pushes to xs, is accepted though the receiver item may move while the
+argument is worked out. It was so before this section; closing it needs the same "changes nothing" walk for numbers,
+and the ports should be checked against it first.
+
+Written from our own checker; general compiler ideas only. **Possible IP conflicts:** none found.
+
+**The Game UI port's other two findings (section 99), fixed with this.** The `switch` in `RingStep` that crashed
+through the export list: not the switch itself but x86-64's frame (OkayCodegen `x64/select.cpp`, slotCount), which
+gave a slot only to values seen in integer operands; the float parameter `t`, seen only as a call's float argument,
+had none, so its spill before the call wrote over the saved rbx, and the C wrapper then read through a float's bits.
+The jump table only made the function small enough for the two to meet. Slots now come from the register homes and
+the float parameters, as on ARM64 (test: interop/float_param_spill, which crashed before). `fo.First(...)` through an
+alias was the query-step read of 98.3, already fixed there; a chain on such a function's result
+(`s.First(6).Keep(..)`) is now a query too (test: run/module_alias_names). The port's original `switch`, `First` and
+`Last` compiled and compared with ui_focus_compare: the same output as the C++.
 
 ## 99. Game UI port, step 1: focus, frame transforms, the keyboard lift, inventory hit tests, batching (2026-12-07)
 

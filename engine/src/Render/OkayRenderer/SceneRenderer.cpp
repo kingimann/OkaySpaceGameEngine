@@ -51,6 +51,9 @@ constexpr std::uint16_t kLocalViewBase = 4;
 constexpr std::uint16_t kColorView = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;   // 68: after up to 64 local tiles
 constexpr std::uint16_t kDepthView = kColorView + 1;   // linear depth for the post chain
 constexpr std::uint16_t kPostView = kColorView + 2;    // the post chain's first pass
+// Ray-traced global illumination: the probes' rays and their update take the last two local-tile views (a traced frame
+// then draws at most 62 local tiles).
+constexpr std::uint16_t kGIRayView = kColorView - 2, kGIUpdateView = kColorView - 1;
 constexpr int kFloatsPerVertex = kSceneFloatsPerVertex;   // SceneVertexLayout: position 3, normal 3, tangent 3, uv 2, colour 4
 
 // The engine's clip space (OpenGL's: z from -w to w) to the device's: 0..w where the device wants it (Caps::homogeneousDepth).
@@ -257,9 +260,29 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     list.push_back({"lit", "", clusteredSkinned, "lit (SKINNED, CLUSTERED)", ""});
     list.push_back({"lit", "", clusteredInstanced, "lit (INSTANCED, CLUSTERED)", ""});
     list.push_back({"cluster", "", none, "cluster", ""});   // compute
+    // Ray tracing: with the clusters (where the device has compute both are on), lit and its variants are RAYTRACED too,
+    // and the traced passes (each mode, with its SKINNED and INSTANCED variants) and the resolve.
+    const std::vector<std::pair<std::string, float>> traced = {{"CLUSTERED", 1.0f}, {"RAYTRACED", 1.0f}},
+        tracedSkinned = {{"SKINNED", 1.0f}, {"CLUSTERED", 1.0f}, {"RAYTRACED", 1.0f}},
+        tracedInstanced = {{"INSTANCED", 1.0f}, {"CLUSTERED", 1.0f}, {"RAYTRACED", 1.0f}};
+    list.push_back({"lit", "", traced, "lit (CLUSTERED, RAYTRACED)", ""});
+    list.push_back({"lit", "", tracedSkinned, "lit (SKINNED, CLUSTERED, RAYTRACED)", ""});
+    list.push_back({"lit", "", tracedInstanced, "lit (INSTANCED, CLUSTERED, RAYTRACED)", ""});
+    for (float mode : {0.0f, 1.0f, 3.0f}) {
+        const std::string m = std::to_string((int)mode);
+        list.push_back({"raytrace", "", {{"MODE", mode}}, "raytrace (MODE " + m + ")", ""});
+        list.push_back({"raytrace", "", {{"MODE", mode}, {"SKINNED", 1.0f}}, "raytrace (MODE " + m + ", SKINNED)", ""});
+        list.push_back({"raytrace", "", {{"MODE", mode}, {"INSTANCED", 1.0f}}, "raytrace (MODE " + m + ", INSTANCED)", ""});
+    }
+    list.push_back({"rtresolve", "", none, "rtresolve", ""});   // compute
+    list.push_back({"raytrace", "", {{"MODE", 4.0f}}, "raytrace (MODE 4)", ""});   // the light probes' rays
+    list.push_back({"ddgi", "", none, "ddgi", ""});                                 // compute
+    list.push_back({"rtskin", "", {{"MODE", 0.0f}}, "rtskin (MODE 0)", ""});        // compute: skinning for the rays
+    list.push_back({"rtskin", "", {{"MODE", 1.0f}}, "rtskin (MODE 1)", ""});        // compute: their boxes
     for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "ssr", "ssrblur", "volfog_atlas", "volfog_apply", "envlight"})
         list.push_back({n, "", none, n, ""});
     list.push_back({"sky", "", {{"CUBE", 1.0f}}, "sky (CUBE)", ""});
+    list.push_back({"ssr", "", {{"MASK", 1.0f}}, "ssr (MASK)", ""});   // the hit mask the ray-traced reflections read
     for (const char* n : {"lineardepth", "contactshadow"}) {
         list.push_back({n, "", none, n, ""});
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
@@ -300,6 +323,8 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         if (ClusteredTakes(ss.str())) {
             list.push_back({"lit", ss.str(), clustered, file + " (CLUSTERED)", ""});
             list.push_back({"lit", ss.str(), clusteredSkinned, file + " (SKINNED, CLUSTERED)", ""});
+            list.push_back({"lit", ss.str(), traced, file + " (CLUSTERED, RAYTRACED)", ""});   // (no stage more than CLUSTERED)
+            list.push_back({"lit", ss.str(), tracedSkinned, file + " (SKINNED, CLUSTERED, RAYTRACED)", ""});
         }
     }
     return list;
@@ -369,6 +394,7 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_occRt);
     m_dev.Destroy(m_cullReset); m_dev.Destroy(m_cull);
     m_dev.Destroy(m_clusterProg); m_dev.Destroy(m_clusterLights); m_dev.Destroy(m_clusterLists);
+    RayTracingOff();   // the ray-traced passes' programs, buffers and targets
     m_dev.Destroy(m_cullCasters); m_dev.Destroy(m_cullGroups); m_dev.Destroy(m_cullCopies); m_dev.Destroy(m_cullDraws);
     m_dev.Destroy(m_local);
     m_dev.Destroy(m_colorTarget);
@@ -432,6 +458,12 @@ bool SceneRenderer::Init() {
             }
         }
     }
+    // Ray tracing: its programs first; lit is then built RAYTRACED too.
+    m_rtOn = false;
+    if (RayTracing()) {
+        const char* rtEnv = std::getenv("OKAY_RAYTRACING");   // "0": the shadow maps only (to compare the two)
+        if (!(rtEnv && rtEnv[0] == '0')) m_rtOn = RayTracingInit();
+    }
     std::string src, path;
     if (EngineShaderSource("lit", src, &path) && !path.empty()) {
         // OKAY_SHADER_DIR holds the programs: build them through the hot-reload library.
@@ -442,15 +474,16 @@ bool SceneRenderer::Init() {
             const std::vector<std::pair<std::string, float>> defs = i == 0 ? LitDefines({}) : std::vector<std::pair<std::string, float>>();
             if (p2.empty()) {
                 m_libId[i] = -1;
-                if (i == 0 && m_clusterOn && MakeProgram(0, BuildSceneProgram("lit", m_target, defs))) continue;
-                if (i == 0) ClustersOff();
+                if (i == 0 && (m_clusterOn || m_rtOn) && MakeProgram(0, BuildSceneProgram("lit", m_target, defs))) continue;
+                if (i == 0) { RayTracingOff(); ClustersOff(); }
                 if (!MakeProgram(i, BuildSceneProgram(names[i], m_target))) return false;
                 continue;
             }
             m_libId[i] = m_library->Load(ProgramRequest{p2, "", defs});
             const ShaderLibrary::Program* p = m_library->Get(m_libId[i]);
-            if (i == 0 && m_clusterOn) {
+            if (i == 0 && (m_clusterOn || m_rtOn)) {
                 if (p && p->binaries.ok && MakeProgram(0, p->binaries)) continue;
+                RayTracingOff();
                 ClustersOff();   // lit CLUSTERED was refused: the fixed list
                 m_libId[0] = m_library->Load(ProgramRequest{p2, "", {}});
                 p = m_library->Get(m_libId[0]);
@@ -463,7 +496,9 @@ bool SceneRenderer::Init() {
                 if (id == m_libId[i] && MakeProgram(i, p.binaries)) { ++m_stats.shaderReloads; m_variantsStale = true; }
         });
     } else {
-        if (m_clusterOn && !MakeProgram(0, BuildSceneProgram("lit", m_target, LitDefines({})))) ClustersOff();   // the fixed list
+        // Lit RAYTRACED (and CLUSTERED); refused: without the rays, then without the clusters (the fixed list).
+        if (m_rtOn && !MakeProgram(0, BuildSceneProgram("lit", m_target, LitDefines({})))) RayTracingOff();
+        if (!m_prog.Valid() && m_clusterOn && !MakeProgram(0, BuildSceneProgram("lit", m_target, LitDefines({})))) ClustersOff();
         for (int i = m_prog.Valid() ? 1 : 0; i < 2; ++i)
             if (!MakeProgram(i, BuildSceneProgram(names[i], m_target))) return false;
     }
@@ -959,10 +994,10 @@ int SceneRenderer::PickViewSlot(const Mat4& vp, int w, int h) {
 
 // An opaque item of the frame for a pass that draws only the opaque meshes (linear depth, motion, surface): skips
 // transparent, wireframe and empty ones, picks `plain` or (GPU-skinned) `skinned` and binds the geometry. Null: skip it.
-PassProgram* SceneRenderer::BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned) {
+PassProgram* SceneRenderer::BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned, bool seeThrough) {
     GameObject* go = it.go;
     MeshRenderer* mr = it.mr;
-    if (!go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f) return nullptr;
+    if (!go || !mr || !it.mesh || mr->wireframe || (mr->color.a < 0.999f) != seeThrough) return nullptr;
     const Mesh& mesh = *it.mesh;
     if (mesh.vertices.empty() || mesh.triangles.size() < 3) return nullptr;
     const SkinnedMesh* skin = GpuSkin(go, mesh, it.batched);
@@ -1126,6 +1161,65 @@ void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle targe
     }
 }
 
+void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
+                                    const std::function<bool(const visibility::Item&)>& pick,
+                                    const std::function<void(PassProgram&, const visibility::Item&)>& set,
+                                    PassProgram* instProg, bool seeThrough) {
+    RenderState st;
+    st.depth = RenderState::Depth::LessEqual;
+    st.cull = RenderState::Cull::None;
+    const auto& items = visibility::Current().items;
+    // Copies of one static mesh (the colour pass's rule: no skinning, no deforming, not batched) are grouped by their
+    // mesh entry and drawn as one instanced draw each (instProg); the rest one by one.
+    std::vector<std::pair<const MeshEntry*, std::vector<std::size_t>>> groups;
+    std::unordered_map<const MeshEntry*, std::size_t> groupOf;
+    for (std::size_t k = 0; k < items.size(); ++k) {
+        const visibility::Item& it = items[k];
+        GameObject* go = it.go;
+        MeshRenderer* mr = it.mr;
+        if (!go || !mr || !it.mesh || mr->wireframe || (mr->color.a < 0.999f) != seeThrough) continue;
+        if (!pick(it)) continue;
+        const Mesh& mesh = *it.mesh;
+        if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
+        if (instProg && instProg->Valid() && !it.batched && go->GetComponent<Character>() == nullptr &&
+            go->GetComponent<SkinnedMesh>() == nullptr) {
+            if (const MeshEntry* e = MeshFor(mesh, false)) {
+                auto g = groupOf.find(e);
+                if (g == groupOf.end()) { groupOf.emplace(e, groups.size()); groups.push_back({e, {k}}); }
+                else groups[g->second].second.push_back(k);
+                continue;
+            }
+        }
+        PassProgram* p = BindOpaqueItem(it, prog, skinProg, seeThrough);
+        if (!p) continue;
+        set(*p, it);
+        p->Submit(view, st);
+        ++m_stats.rtDraws;
+    }
+    for (const auto& g : groups) {
+        bool together = g.second.size() >= 2;
+        if (together) {
+            m_instScratch.clear();
+            for (std::size_t k : g.second) m_instScratch.insert(m_instScratch.end(), items[k].model.m, items[k].model.m + 16);
+            BindEntry(*g.first);
+            together = m_dev.SetTransientInstances(m_instScratch.data(), (std::uint32_t)g.second.size(), 64);
+            if (together) {
+                set(*instProg, items[g.second.front()]);
+                instProg->Submit(view, st);
+                ++m_stats.rtDraws;
+                ++m_stats.rtInstancedDraws;
+                continue;
+            }
+        }
+        for (std::size_t k : g.second) {   // one copy, or the frame's instance space ran out
+            BindEntry(*g.first);
+            set(prog, items[k]);
+            prog.Submit(view, st);
+            ++m_stats.rtDraws;
+        }
+    }
+}
+
 const std::vector<visibility::Item>& SceneRenderer::OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp,
                                                                   const Vec3& eye) {
     constexpr int kOccW = 160, kOccH = 90;   // the OcclusionBuffer's size: a 16:9 view at about 1 / 8 of 1280 x 720
@@ -1189,6 +1283,7 @@ const std::vector<visibility::Item>& SceneRenderer::OcclusionCull(const std::vec
 // ---- clustered lighting (stage 6, piece 2) ---------------------------------------------------------------------------
 std::vector<std::pair<std::string, float>> SceneRenderer::LitDefines(std::vector<std::pair<std::string, float>> d) const {
     if (m_clusterOn) d.push_back({"CLUSTERED", 1.0f});
+    if (m_rtOn) d.push_back({"RAYTRACED", 1.0f});
     return d;
 }
 
@@ -1213,7 +1308,13 @@ bool SceneRenderer::ClustersPrepare(const std::vector<LightSample>& lights, cons
         m_clusterLightsCap = std::max(records, std::max(m_clusterLightsCap * 2, 64u * 8u + 4u * (std::uint32_t)ShadowPlan::kMaxLocalTilesAll));
         m_clusterLights = m_dev.CreateComputeBuffer(m_clusterLightsCap);
     }
-    if (!m_clusterLists.Valid()) m_clusterLists = m_dev.CreateComputeBuffer(clusters * stride);
+    // (ray tracing's results follow the lists when this frame traces: lit reads both through one buffer)
+    const std::uint32_t listRecords = clusters * stride + (m_rtFrame ? m_giRecords + 4u * (std::uint32_t)m_rtW * (std::uint32_t)m_rtH : 0u);
+    if (!m_clusterLists.Valid() || m_clusterListsCap < listRecords) {
+        m_dev.Destroy(m_clusterLists);
+        m_clusterListsCap = listRecords;
+        m_clusterLists = m_dev.CreateComputeBuffer(m_clusterListsCap);
+    }
     if (!m_clusterLights.Valid() || !m_clusterLists.Valid() || records < n * 8) return false;
     m_dev.UpdateComputeBuffer(m_clusterLights, 0, lightData.data(), records);
     auto row = [&](int r, float* o) { for (int c = 0; c < 4; ++c) o[c] = vp.m[c * 4 + r]; };
@@ -1249,7 +1350,8 @@ bool SceneRenderer::ClustersPrepare(const std::vector<LightSample>& lights, cons
 void SceneRenderer::BindClusters(const std::unordered_map<std::string, std::uint8_t>& stages) {
     auto a = stages.find("b_lights"), b = stages.find("b_clusters");
     if (a != stages.end()) m_dev.SetComputeBuffer(a->second, m_clusterLights, BufferAccess::Read);
-    if (b != stages.end()) m_dev.SetComputeBuffer(b->second, m_clusterLists, BufferAccess::Read);
+    // (without the clusters, lit RAYTRACED reads ray tracing's results through the same name)
+    if (b != stages.end()) m_dev.SetComputeBuffer(b->second, m_stats.clustered ? m_clusterLists : m_rtOut, BufferAccess::Read);
 }
 
 bool SceneRenderer::GpuCastersPrepare(const Scene& scene, const GameObject* ignore, const ShadowPlan& plan) {
@@ -1830,6 +1932,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     };
     m_stats.lights = (std::uint32_t)lights.size();
 
+    // ---- ray tracing: the frame's scene for the rays (RayTracing()); when it traces, the rays replace the sun's cascades ----
+    m_rtFrame = RayTracingPrepare(scene, ignore, w, h);
+
     // ---- the sun's cascades -------------------------------------------------------------------------------------------
     ShadowPlan plan;
     bool shadowOn = false, localOn = false;
@@ -1838,8 +1943,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         // With the light clusters every light may cast and the local atlas may grow to 8 x 8 tiles; the fixed list: 16, 4 x 4.
         PlanShadows(scene, vp, eye, plan, maxTex, m_clusterOn ? ShadowPlan::kMaxLocalGrid : ShadowPlan::kLocalGrid,
                     &m_lightImportance);
+        if (m_rtFrame) RayTracingPickLocal(plan, lights);   // spot / point lights whose shadows the rays trace (no tiles)
         const int S = plan.cascadeSize;
-        if (plan.cascades > 0 && S > 0 && EnsureShadowAtlas(S * plan.cascades, S)) {
+        if (plan.cascades > 0 && S > 0 && !m_rtFrame && EnsureShadowAtlas(S * plan.cascades, S)) {
             shadowOn = true;
             m_cullActive = GpuShadowCulling() && GpuCastersPrepare(scene, ignore, plan);
             for (int c = 0; c < plan.cascades; ++c) {
@@ -1866,8 +1972,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             const auto& L = SceneLights::List();
             for (const LocalShadowGpu& ls : plan.local) {
                 if (ls.light < 0 || ls.light >= (int)L.size()) continue;
+                bool traced = false;   // ray tracing: its shadow is traced instead
+                for (int k = 0; k < 4; ++k) traced = traced || m_rtLocal[k] == ls.light;
+                if (traced) continue;
                 for (int f = 0; f < ls.tiles; ++f) {
                     const int t = ls.firstTile + f;
+                    if (m_giFrame && kLocalViewBase + t >= kGIRayView) continue;   // (those views are the probes')
                     if (t < 0 || t >= G * G) continue;
                     const std::uint16_t view = (std::uint16_t)(kLocalViewBase + t);
                     ViewDesc v;   // the whole atlas, scissored to the tile; the first tile's view clears it once
@@ -1924,8 +2034,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     m_lightData.Rects(ldTable, ldMasks, ldProbes);
     const LightProbeGrid& pg = rs.probes;
     const float pgSpacing = pg.spacing > 1e-4f ? pg.spacing : 1.0f;
-    const float probeOrigin[4] = {pg.origin.x, pg.origin.y, pg.origin.z, 1.0f / pgSpacing};
-    const float probeDims[4] = {(float)pg.nx, (float)pg.ny, (float)pg.nz, probesOn ? 1.0f : 0.0f};
+    float probeOrigin[4] = {pg.origin.x, pg.origin.y, pg.origin.z, 1.0f / pgSpacing};
+    float probeDims[4] = {(float)pg.nx, (float)pg.ny, (float)pg.nz, probesOn ? 1.0f : 0.0f};
+    if (m_giFrame) {   // ray-traced global illumination: its grid (u_probeDims.w 2: lit reads the traced probes)
+        probeOrigin[0] = m_giOrigin[0]; probeOrigin[1] = m_giOrigin[1]; probeOrigin[2] = m_giOrigin[2];
+        probeOrigin[3] = 1.0f / m_giOrigin[3];
+        probeDims[0] = (float)m_giN[0]; probeDims[1] = (float)m_giN[1]; probeDims[2] = (float)m_giN[2]; probeDims[3] = 2.0f;
+    }
     const TextureHandle lightDataTex = m_lightData.Texture().Valid() ? m_lightData.Texture() : m_white;
     const float skyTop[4] = {sky.top.x, sky.top.y, sky.top.z, 0}, skyHor[4] = {sky.horizon.x, sky.horizon.y, sky.horizon.z, 0},
                 skyBot[4] = {sky.bottom.x, sky.bottom.y, sky.bottom.z, 0};
@@ -2001,6 +2116,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             }
         }
     }
+    // Ray tracing's local lights: no tile, but their shadow strength (lit reads it with the traced visibility).
+    for (int k = 0; k < 4; ++k) {
+        const int li = m_rtLocal[k] >= 0 ? (int)m_rtLocalU[k] : -1;   // its place in `lights`
+        if (li < 0 || li >= (int)lights.size()) continue;
+        localL[(std::size_t)li * 4 + 0] = -1.0f;
+        localL[(std::size_t)li * 4 + 1] = lights[(std::size_t)li].shadowStrength;
+    }
     // The light clusters: every light's eight records (lit's CLUSTERED layout), then the compute pass in view 0.
     // After the lights, the local shadow tiles' matrices (4 records each, up to 8 x 8 tiles): lit CLUSTERED reads them there.
     if (m_clusterOn) {
@@ -2017,7 +2139,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // Flat contact shadows stand in for real ones only when the sun casts but its shadow map is not drawn (Shadows off).
     const LightSample* sunL = SceneLights::Sun();
     const bool sunCasts = !sunL || (sunL->castShadows && sunL->shadowStrength > 0.0f);
-    const bool mapsWork = ShadowsEnabled() && (plan.cascades == 0 || shadowOn);
+    const bool rtSunShadow = m_rtFrame && ShadowsEnabled() && sunCasts;   // the rays give the sun's shadow
+    const bool mapsWork = ShadowsEnabled() && (plan.cascades == 0 || shadowOn || m_rtFrame);
+    if (m_rtFrame) RayTracingDraw(cvp, eye, w, h, sun, rtSunShadow, amb, ambSky, ambGround);   // views 1-3, after the clusters' buffer is ready
     const bool planarShadows = sunCasts && !mapsWork;
     const Vec3 lightTravel = SceneLight::Direction();
     const TextureHandle shadowTex = m_dev.RenderTargetDepth(shadowOn ? m_shadow : m_noShadow);
@@ -2064,6 +2188,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             static const char* const kClusterNames[6] = {"u_clusterX", "u_clusterY", "u_clusterW", "u_clusterD", "u_clusterGrid", "u_clusterDepth"};
             for (int k = 0; k < 6; ++k) Uniform(kClusterNames[k], m_clusterU[k]);
         }
+        Uniform("u_rt", m_rtU);   // RAYTRACED: this frame's traced results (x 0: none)
+        Uniform("u_rtLocal", m_rtLocalU);   // ... and which lights' shadows were traced
+        Uniform("u_ddgi", m_giLitU);        // ... and where the traced probes are
         Uniform("u_lightMasks", masksU);
         Uniform("u_sunSoft", sunSoftU);
         Uniform("u_env", envU);
@@ -2181,7 +2308,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Bind("s_screenAo", litAoTex.Valid() ? litAoTex : m_white, aoSmp);
         Bind("s_reflProbe0", m.probe[0] ? m.probe[0]->cube : m_env.BlackCube(), envSmp);
         Bind("s_reflProbe1", m.probe[1] ? m.probe[1]->cube : m_env.BlackCube(), envSmp);
-        if (m_stats.clustered) BindClusters(m_bindStage ? *m_bindStage : m_stage);   // lit CLUSTERED's two buffers
+        if (m_stats.clustered || m_rtOn) BindClusters(m_bindStage ? *m_bindStage : m_stage);   // lit CLUSTERED's two buffers
+                                                                                                  // (RAYTRACED: the results)
     };
     auto enclosesEye = [&](const visibility::Item& it) {
         if (!m_bakingProbe || it.batched || it.box.extents.x < 0.0f) return false;
@@ -2442,12 +2570,14 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             float top[3], hor[3], bot[3];
             col(sky.top, top); col(sky.horizon, hor); col(sky.bottom, bot);
             const float start = taaOn ? Halton((std::uint32_t)(m_frame % 8u) + 1u, 5) : 0.5f;
+            m_screenFx.WantSsrMask(m_rtFrame);   // ray tracing: its reflection pass reads where SSR hit, next frame
             const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
                                                              m_screenSettings.ssr, start, top, hor, bot, true,
                                                              envOn ? m_env.Cube() : m_env.BlackCube(), envOn, hdr,
                                                              (float)(CubePrefilter::kSpecLevels - 1));
             if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 1 + (std::uint32_t)m_screenFx.LastPasses(); }
+            if (o.Valid() && m_screenFx.SsrMask().Valid()) m_rtSsrMaskFrame = m_frame;
             else Log::Error("[OkayRenderer] screen-space reflections: ", m_screenFx.Error());
         }
     }
@@ -2472,6 +2602,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         vi.eye = eye;
         auto toFrame = [&](float c) { return hdr ? std::pow(std::max(c, 0.0f), 2.2f) : c; };   // the frame's light
         vi.fogColor[0] = toFrame(fc.x); vi.fogColor[1] = toFrame(fc.y); vi.fogColor[2] = toFrame(fc.z);
+        if (m_giFrame) {   // ray-traced GI: the probes' light scales the fog's (their mean radiance against the ambient's)
+            vi.giProbes = m_stats.clustered ? m_clusterLists : m_rtOut;
+            vi.giGrid[0] = (float)m_giN[0]; vi.giGrid[1] = (float)m_giN[1]; vi.giGrid[2] = (float)m_giN[2]; vi.giGrid[3] = (float)m_giBaseRec;
+            std::copy(m_giOrigin, m_giOrigin + 4, vi.giOrigin);
+            vi.giStride = (float)(2 + 2 * kRayTracedGITexels * kRayTracedGITexels);
+            vi.giAmbient = 0.2126f * amb.x + 0.7152f * amb.y + 0.0722f * amb.z;
+        }
         vi.fogMode = rs.fogMode; vi.fogStart = rs.fogStart; vi.fogEnd = rs.fogEnd; vi.fogDensity = rs.fogDensity;
         vi.fogHeight = rs.fogHeight; vi.fogFalloff = rs.fogFalloff;
         if (sun) {
@@ -2574,6 +2711,747 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     picture = readFrom;
     return true;
 }
+
+
+// ---- Ray tracing (docs/rendering/okay_renderer.md, "Ray tracing"; RayTracing.hpp) -------------------------------------
+// The frame's scene goes into a two-level hierarchy (RayScene: one tree per distinct mesh, one over the objects, built
+// again only where something changed; a GPU-skinned mesh is skinned on the CPU for it and its tree refitted) uploaded as
+// one compute buffer. Before the colour pass, in the views the sun's cascades would take, every visible item is drawn
+// again with raytrace.okayshader (copies of one mesh instanced):
+//   view 0  MODE 0 for the see-through items (their own sun share; the light clusters' compute pass is in this view too);
+//   view 1  MODE 0 for the opaque items: the sun's cone of shadow rays and an occlusion ray per pixel;
+//   view 2  MODE 1 for the smooth, reflective items: a mirror ray, its hit shaded with its picture, vertex normals, the sun
+//           and the frame's first 16 lights;
+//   view 3  MODE 3: shadow rays toward up to four spot / point lights (RayTracedLocalLights), when any;
+//   view 4  (the first local tile's view, after all of these) rtresolve.okayshader smooths them into the buffer lit reads
+//           its light clusters from (after the lists), or m_rtOut without clusters: four records per pixel.
+// lit (RAYTRACED) takes them where its pixel's distance matches.
+
+bool SceneRenderer::RayTracingInit() {
+    if (!m_dev.GetComputeCaps().compute) return false;   // quietly: the shadow maps
+    std::string csrc, cpath;
+    if (!EngineShaderSource("rtresolve", csrc, &cpath)) return false;
+    const ProgramBinaries cb = BuildProgram(csrc, oshader::ProgramOptions(), m_target, cpath.empty() ? "rtresolve.okayshader (built in)" : cpath);
+    if (cb.ok) m_rtResolve = m_dev.CreateComputeProgram(ToComputeProgramDesc(cb));
+    if (!m_rtResolve.Valid()) {
+        Log::Warning("[OkayRenderer] ray tracing: ", cb.ok ? m_dev.LastError() : cb.error, " (the shadow maps instead)");
+        return false;
+    }
+    static const char* const kTex[4] = {"rtShadow", "rtReflect", "rtLocal", "rtClear"};
+    for (std::size_t i = 0; i < cb.info.textures.size(); ++i)
+        for (int k = 0; k < 4; ++k) if (cb.info.textures[i].name == kTex[k]) m_rtResolveStage[k] = (int)i;
+    static const char* const kBuf[3] = {"rtOut", "histIn", "histOut"};
+    for (const oshader::ProgramBuffer& pb : cb.info.buffers)
+        for (int k = 0; k < 3; ++k) if (pb.name == kBuf[k]) m_rtResolveStage[4 + k] = pb.stage;
+    const std::uint8_t black[4] = {0, 0, 0, 0};
+    TextureDesc bd; bd.width = bd.height = 1;
+    m_rtBlack = m_dev.CreateTexture(bd, black);
+    const bool ok = m_rtShadowProg.Build(m_dev, "raytrace", std::string(), {{"MODE", 0.0f}}) &&
+                    m_rtReflectProg.Build(m_dev, "raytrace", std::string(), {{"MODE", 1.0f}}) &&
+                    m_rtLocalProg.Build(m_dev, "raytrace", std::string(), {{"MODE", 3.0f}});
+    if (!ok) {
+        const std::string why = !m_rtShadowProg.Valid() ? m_rtShadowProg.Error() : !m_rtReflectProg.Valid() ? m_rtReflectProg.Error()
+                                                                                                            : m_rtLocalProg.Error();
+        Log::Warning("[OkayRenderer] ray tracing: ", why, " (the shadow maps instead)");
+        RayTracingOff();
+        return false;
+    }
+    // GPU-skinned meshes and instanced copies: their own variants (without them those items draw one by one, or are not
+    // traced from: lit then keeps its plain light there).
+    for (float mode : {0.0f, 1.0f, 3.0f}) {
+        PassProgram& sk = mode < 0.5f ? m_rtShadowSkin : mode < 1.5f ? m_rtReflectSkin : m_rtLocalSkin;
+        PassProgram& in = mode < 0.5f ? m_rtShadowInst : mode < 1.5f ? m_rtReflectInst : m_rtLocalInst;
+        sk.Build(m_dev, "raytrace", std::string(), {{"MODE", mode}, {"SKINNED", 1.0f}});
+        if (m_dev.GetCaps().instancing) in.Build(m_dev, "raytrace", std::string(), {{"MODE", mode}, {"INSTANCED", 1.0f}});
+    }
+    // GPU-skinned meshes skinned for the rays on the GPU (without these programs: on the CPU, as before).
+    const char* skinEnv = std::getenv("OKAY_RT_GPU_SKIN");   // "0": skinned on the CPU for the rays
+    for (int mode = 0; mode < 2 && !(skinEnv && skinEnv[0] == '0'); ++mode) {
+        std::string ssrc, spath;
+        if (!EngineShaderSource("rtskin", ssrc, &spath)) break;
+        oshader::ProgramOptions so;
+        so.defines = {{"MODE", (float)mode}};
+        const ProgramBinaries sb = BuildProgram(ssrc, so, m_target, spath.empty() ? "rtskin.okayshader (built in)" : spath);
+        if (sb.ok) m_rtSkinProg[mode] = m_dev.CreateComputeProgram(ToComputeProgramDesc(sb));
+        if (!m_rtSkinProg[mode].Valid()) {
+            Log::Warning("[OkayRenderer] ray tracing, GPU skinning: ", sb.ok ? m_dev.LastError() : sb.error, " (skinned on the CPU instead)");
+            for (ProgramHandle& h : m_rtSkinProg) { m_dev.Destroy(h); h = ProgramHandle{}; }
+            break;
+        }
+        static const char* const kSkinBuf[6] = {"skin", "rtScene", "corners", "cornersIn", "boxesIn", "boxesOut"};
+        for (const oshader::ProgramBuffer& pb : sb.info.buffers)
+            for (int k = 0; k < 6; ++k) if (pb.name == kSkinBuf[k]) m_rtSkinStage[mode][k] = pb.stage;
+    }
+    m_rtOut = m_dev.CreateComputeBuffer(m_rtOutCap = 4);   // lit RAYTRACED always has a buffer bound
+    if (!m_rtOut.Valid()) return false;
+    const char* giEnv = std::getenv("OKAY_RAYTRACED_GI");   // "0": no ray-traced global illumination
+    m_giOn = !(giEnv && giEnv[0] == '0') && RayTracingGIInit();
+    return true;
+}
+
+void SceneRenderer::RayTracingOff() {
+    m_rtOn = false;
+    m_rtFrame = false;
+    m_dev.Destroy(m_rtResolve); m_rtResolve = ProgramHandle{};
+    for (PassProgram* p : {&m_rtShadowProg, &m_rtReflectProg, &m_rtShadowSkin, &m_rtReflectSkin, &m_rtShadowInst, &m_rtReflectInst,
+                           &m_rtLocalProg, &m_rtLocalSkin, &m_rtLocalInst})
+        p->Destroy();
+    m_dev.Destroy(m_rtScene); m_rtScene = ComputeBufferHandle{}; m_rtSceneCap = 0;
+    for (ProgramHandle& h : m_rtSkinProg) { m_dev.Destroy(h); h = ProgramHandle{}; }
+    for (ComputeBufferHandle* b : {&m_rtSkinBuf, &m_rtSkinCorners, &m_rtSkinBoxes[0], &m_rtSkinBoxes[1]}) { m_dev.Destroy(*b); *b = ComputeBufferHandle{}; }
+    m_rtSkinCap = m_rtSkinCornersCap = m_rtSkinBoxesCap = m_rtSkinStatic = 0;
+    m_rtSkinKey = m_rtSkinUploadedKey = 0;
+    m_rtSkinJobs.clear();
+    m_dev.Destroy(m_rtOut); m_rtOut = ComputeBufferHandle{}; m_rtOutCap = 0;
+    for (RenderTargetHandle* t : {&m_rtShadowRt, &m_rtReflectRt, &m_rtLocalRt, &m_rtClearRt}) { m_dev.Destroy(*t); *t = RenderTargetHandle{}; }
+    m_dev.Destroy(m_rtAtlas); m_rtAtlas = TextureHandle{};
+    m_dev.Destroy(m_rtBlack); m_rtBlack = TextureHandle{};
+    for (ComputeBufferHandle& b : m_rtHist) { m_dev.Destroy(b); b = ComputeBufferHandle{}; }
+    m_rtHistCap = 0; m_rtHistValid = false;
+    m_rtAtlasPixels.clear();
+    m_giOn = m_giFrame = false;
+    m_giRayProg.Destroy();
+    m_dev.Destroy(m_giUpdate); m_giUpdate = ProgramHandle{};
+    m_dev.Destroy(m_giRaysRt); m_giRaysRt = RenderTargetHandle{};
+    m_dev.Destroy(m_giQuad); m_giQuad = VertexBufferHandle{};
+    m_giRows = 0; m_giRecords = 0; m_giReset = true;
+    m_rtTiles.clear();
+    m_rtW = m_rtH = 0;
+    m_rt.reset();
+}
+
+void SceneRenderer::RayAtlasTile(const std::string& name, float tile[4]) {
+    tile[0] = tile[1] = tile[2] = tile[3] = 0.0f;
+    if (name.empty()) return;
+    constexpr int kTile = 64, kAcross = 16;   // 256 pictures of 64 x 64 in 1024 x 1024
+    auto it = m_rtTiles.find(name);
+    if (it == m_rtTiles.end()) {
+        const TextureAsset* a = textures::ForRender(name);
+        if (!a || !a->image.Valid()) return;   // not loaded yet: asked again next frame
+        int k = -1;
+        if ((int)m_rtTiles.size() < kAcross * kAcross) {
+            k = 0;
+            for (const auto& kv : m_rtTiles) k = std::max(k, kv.second + 1);
+        }
+        it = m_rtTiles.emplace(name, k).first;
+        if (k >= 0) {
+            // The picture's average over each of the tile's texels (a box filter), rows as the picture's own.
+            if (m_rtAtlasPixels.empty()) m_rtAtlasPixels.assign((std::size_t)kTile * kAcross * kTile * kAcross * 4, 255);
+            const int W = a->image.Width(), H = a->image.Height();
+            const std::uint8_t* src = a->image.Data();
+            const int ox = (k % kAcross) * kTile, oy = (k / kAcross) * kTile;
+            for (int y = 0; y < kTile; ++y)
+                for (int x = 0; x < kTile; ++x) {
+                    const int x0 = x * W / kTile, x1 = std::max(x0 + 1, (x + 1) * W / kTile);
+                    const int y0 = y * H / kTile, y1 = std::max(y0 + 1, (y + 1) * H / kTile);
+                    std::uint32_t sum[4] = {0, 0, 0, 0}, n = 0;
+                    for (int sy = y0; sy < y1 && sy < H; ++sy)
+                        for (int sx = x0; sx < x1 && sx < W; ++sx, ++n)
+                            for (int c = 0; c < 4; ++c) sum[c] += src[((std::size_t)sy * W + sx) * 4 + c];
+                    std::uint8_t* d = &m_rtAtlasPixels[((std::size_t)(oy + y) * kTile * kAcross + (std::size_t)(ox + x)) * 4];
+                    for (int c = 0; c < 4; ++c) d[c] = (std::uint8_t)(n ? sum[c] / n : 255);
+                }
+            m_rtAtlasDirty = true;
+        }
+    }
+    if (it->second < 0) return;
+    tile[0] = (float)(it->second % kAcross) / kAcross;
+    tile[1] = (float)(it->second / kAcross) / kAcross;
+    tile[2] = tile[3] = 1.0f / kAcross;
+}
+
+bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* ignore, int w, int h) {
+    for (float& v : m_rtU) v = 0.0f;
+    for (float& v : m_giLitU) v = 0.0f;
+    for (int k = 0; k < 4; ++k) { m_rtLocal[k] = -1; m_rtLocalU[k] = -1.0f; }
+    m_giFrame = false;
+    m_giRecords = 0;
+    if (!m_rtOn || !RayTracing() || m_dev.GetCaps().backend == Backend::Noop) return false;
+    if (!m_rt) m_rt = std::make_unique<RayScene>();
+    // Another scene (its address and name: a new scene can get a freed one's address): nothing of the last one's history or
+    // probes may carry over.
+    const std::uint64_t sceneKey = meshhash::Bytes(scene.Name().data(), scene.Name().size(), (std::uint64_t)(std::uintptr_t)&scene);
+    if (&scene != m_rtLastScene || sceneKey != m_rtLastSceneKey) {
+        m_rtLastScene = &scene;
+        m_rtLastSceneKey = sceneKey;
+        m_rtHistValid = false;
+        m_giReset = true;
+    }
+    // Every opaque object, wherever it is (a shadow or a reflection may come from outside the view): shadow rays see the
+    // ones that cast shadows, reflection rays all of them.
+    const visibility::Frame& vis = visibility::Current();
+    m_rt->Begin();
+    m_rtSkinJobs.clear();
+    const bool gpuSkin = RayTracedGpuSkinning() && m_rtSkinProg[0].Valid() && m_rtSkinProg[1].Valid();
+    for (const auto& up : scene.Objects()) {
+        GameObject* go = up.get();
+        const MeshRenderer* mr = nullptr;
+        const Mesh* mesh = vis.OpaqueAnyView(go, ignore, &mr);
+        if (!mesh || !mr) continue;
+        RayMaterial mat;
+        mat.albedo = Vec3{mr->color.r, mr->color.g, mr->color.b};
+        RayAtlasTile(mr->texture, mat.tile);
+        mat.tiling[0] = mr->tiling.x; mat.tiling[1] = mr->tiling.y;
+        mat.offset[0] = mr->texOffset.x; mat.offset[1] = mr->texOffset.y;
+        mat.emission = Vec3{mr->emissive.r, mr->emissive.g, mr->emissive.b};
+        const std::uint32_t flags = kRayReflects | (mr->castShadows ? (std::uint32_t)kRayCastsShadow : 0u);
+        const Mat4 model = go->transform->LocalToWorldMatrix();
+        if (const SkinnedMesh* skin = GpuSkin(go, *mesh, false)) {
+            ++m_stats.rtDeforming;
+            if (gpuSkin) {
+                // Skinned on the GPU for the rays too (RayTracingSkin): its tree is built once from the bind pose; its
+                // box over every pose is the bind box moved by each joint's matrix (a vertex is a weighted mean of those).
+                Vec3 bmn = mesh->vertices[0], bmx = bmn;
+                for (const Vec3& v : mesh->vertices) { bmn = Vec3::Min(bmn, v); bmx = Vec3::Max(bmx, v); }
+                Vec3 lmn{1e30f, 1e30f, 1e30f}, lmx{-1e30f, -1e30f, -1e30f};
+                for (const Mat4& m : skin->palette)
+                    for (int c = 0; c < 8; ++c) {
+                        const Vec3 q = m.MultiplyPoint(Vec3{(c & 1) ? bmx.x : bmn.x, (c & 2) ? bmx.y : bmn.y, (c & 4) ? bmx.z : bmn.z});
+                        lmn = Vec3::Min(lmn, q); lmx = Vec3::Max(lmx, q);
+                    }
+                if (m_rt->AddSkinnedGpu(go, *mesh, model, lmn, lmx, mat, flags)) {
+                    m_rtSkinJobs.push_back(RtSkinJob{go, skin});
+                    continue;
+                }
+            }
+            // Without the rtskin programs (or with a tree they cannot refit): skinned here on the CPU for the rays (the palette's linear blend, as the
+            // SKINNED programs do), and its tree refitted.
+            const std::size_t nv = mesh->vertices.size();
+            const int maxJ = (int)skin->palette.size() - 1;
+            m_rtSkinPos.assign(nv, Vec3{0, 0, 0});
+            m_rtSkinNrm.assign(mesh->normals.size() == nv ? nv : 0, Vec3{0, 0, 0});
+            for (std::size_t v = 0; v < nv; ++v) {
+                const auto& ji = skin->jointIdx[v];
+                const auto& jw = skin->jointWt[v];
+                for (int j = 0; j < 4; ++j) {
+                    if (ji[j] < 0 || ji[j] > maxJ || jw[j] == 0.0f) continue;
+                    const Mat4& m = skin->palette[(std::size_t)ji[j]];
+                    m_rtSkinPos[v] = m_rtSkinPos[v] + m.MultiplyPoint(mesh->vertices[v]) * jw[j];
+                    if (!m_rtSkinNrm.empty()) m_rtSkinNrm[v] = m_rtSkinNrm[v] + m.MultiplyVector(mesh->normals[v]) * jw[j];
+                }
+            }
+            m_rt->AddDeforming(go, *mesh, m_rtSkinPos, m_rtSkinNrm, model, mat, flags);
+            continue;
+        }
+        m_rt->Add(*mesh, model, mat, flags);
+    }
+    if (m_rtAtlasDirty && !m_rtAtlasPixels.empty()) {
+        m_dev.Destroy(m_rtAtlas);
+        TextureDesc td;
+        td.width = td.height = 1024;
+        td.sampler.clamp = true;
+        m_rtAtlas = m_dev.CreateTexture(td, m_rtAtlasPixels.data());
+        m_rtAtlasDirty = false;
+    }
+    m_stats.rtPictures = 0;
+    for (const auto& kv : m_rtTiles) m_stats.rtPictures += kv.second >= 0 ? 1u : 0u;
+    const bool ok = m_rt->Commit(RayTracingTriangleBudget());
+    m_stats.rtInstances = (std::uint32_t)m_rt->Instances();
+    m_stats.rtTriangles = m_rt->Triangles();
+    m_stats.rtMeshesBuilt = m_rt->MeshesBuilt();
+    m_stats.rtTopRebuilt = m_rt->TopRebuilt();
+    if (!ok) { m_stats.rtOverBudget = m_rt->Triangles() > RayTracingTriangleBudget(); return false; }
+    // The hierarchy on the device: all of it when it grew or a mesh came or went, else what was refitted or moved.
+    const std::uint32_t records = m_rt->Records();
+    if (!m_rtScene.Valid() || m_rtSceneCap < records) {
+        m_dev.Destroy(m_rtScene);
+        m_rtSceneCap = records + records / 4 + 1024;
+        m_rtScene = m_dev.CreateComputeBuffer(m_rtSceneCap);
+        if (!m_rtScene.Valid()) { m_rtSceneCap = 0; return false; }
+        m_dev.UpdateComputeBuffer(m_rtScene, 0, m_rt->Data().data(), records);
+        m_stats.rtUploadRecords = records;
+    } else if (m_rt->DirtyCount() > 0) {
+        m_dev.UpdateComputeBuffer(m_rtScene, m_rt->DirtyFirst(), m_rt->Data().data() + (std::size_t)m_rt->DirtyFirst() * 4, m_rt->DirtyCount());
+        m_stats.rtUploadRecords = m_rt->DirtyCount();
+    }
+    if (!m_rt->SkinnedGpu().empty()) RayTracingSkin();
+    // The traced pictures: linear values in 16-bit floats, each with its own depth buffer.
+    if (!(m_rtShadowRt.Valid() && m_rtReflectRt.Valid() && m_rtLocalRt.Valid() && m_rtClearRt.Valid() && m_rtW == w && m_rtH == h)) {
+        for (RenderTargetHandle* t : {&m_rtShadowRt, &m_rtReflectRt, &m_rtLocalRt, &m_rtClearRt}) m_dev.Destroy(*t);
+        RenderTargetDesc d;
+        d.width = w; d.height = h;
+        d.colorFormat = TextureFormat::RGBA16F;
+        d.depthFormat = TextureFormat::Depth32F;
+        bool all = true;
+        for (RenderTargetHandle* t : {&m_rtShadowRt, &m_rtReflectRt, &m_rtLocalRt, &m_rtClearRt}) {
+            *t = m_dev.CreateRenderTarget(d);
+            all = all && t->Valid();
+        }
+        if (!all) { m_rtW = m_rtH = 0; return false; }
+        m_rtW = w; m_rtH = h;
+    }
+    // Ray-traced global illumination: its probe grid and records (in the results buffer, before the pixels' records).
+    m_giFrame = m_giOn && RayTracedGI() && RayTracingGIPrepare(scene);
+    if (!m_giFrame) m_giRecords = 0;
+    // The temporal denoise's history: two buffers of one packed record a pixel (rtresolve.okayshader: 16 bytes, 32 for the
+    // pair), swapped every frame (a new size starts again). With the history off, one record each (bound, not used).
+    const bool histOn = RayTracedHistory() > 0.0f;
+    const std::uint32_t histRecords = histOn ? (std::uint32_t)w * (std::uint32_t)h : 1u;
+    if (!m_rtHist[0].Valid() || !m_rtHist[1].Valid() || m_rtHistCap != histRecords) {
+        for (ComputeBufferHandle& b : m_rtHist) { m_dev.Destroy(b); b = m_dev.CreateComputeBuffer(histRecords); }
+        m_rtHistCap = histRecords;
+        m_rtHistValid = false;
+        if (!m_rtHist[0].Valid() || !m_rtHist[1].Valid()) { m_rtHistCap = 0; return false; }
+    }
+    if (!histOn) m_rtHistValid = false;
+    // Without the light clusters the results have a buffer of their own.
+    const std::uint32_t outRecords = m_giRecords + 4u * (std::uint32_t)w * (std::uint32_t)h;
+    if (!m_clusterOn && m_rtOutCap < outRecords) {
+        m_dev.Destroy(m_rtOut);
+        m_rtOutCap = outRecords;
+        m_rtOut = m_dev.CreateComputeBuffer(m_rtOutCap);
+        if (!m_rtOut.Valid()) { m_rtOutCap = 0; return false; }
+    }
+    return true;
+}
+
+// The frame's GPU-skinned meshes skinned into the ray scene (rtskin.okayshader), in view 0: compute work sorts before that
+// view's draws, so every trace pass after it sees this frame's pose. One dispatch skins every triangle of a mesh, then one
+// per depth of its tree makes the boxes again from the deepest up. Their fixed tables go up once; the palettes every frame.
+void SceneRenderer::RayTracingSkin() {
+    const auto& meshes = m_rt->SkinnedGpu();
+    // The jobs in SkinnedGpu()'s order (each has its SkinnedMesh), and the key of their fixed tables.
+    std::vector<const SkinnedMesh*> skins(meshes.size(), nullptr);
+    std::uint64_t key = 0x9e3779b97f4a7c15ull;
+    for (std::size_t j = 0; j < meshes.size(); ++j) {
+        for (const RtSkinJob& job : m_rtSkinJobs)
+            if (job.owner == meshes[j].owner) { skins[j] = job.skin; break; }
+        if (!skins[j]) return;   // (cannot happen: every AddSkinnedGpu has its job)
+        const std::uint64_t parts[6] = {(std::uint64_t)(std::uintptr_t)meshes[j].owner, (std::uint64_t)(std::uintptr_t)meshes[j].corners,
+                                        meshes[j].triangles, meshes[j].nodes, (std::uint64_t)skins[j]->bindVersion,
+                                        meshhash::MeshSample(*meshes[j].bind)};
+        key = meshhash::Bytes(parts, sizeof parts, key);
+    }
+    // The fixed tables: per mesh its vertices (4 records), triangles (3), node table (2 a node), levels (4 nodes a record).
+    std::vector<float>& d = m_rtSkinData;
+    if (key != m_rtSkinKey || m_rtSkinBase.size() != meshes.size() * 4) {
+        d.clear();
+        m_rtSkinBase.clear();
+        for (std::size_t j = 0; j < meshes.size(); ++j) {
+            const RayScene::GpuSkinned& g = meshes[j];
+            const Mesh& mesh = *g.bind;
+            const SkinnedMesh& sk = *skins[j];
+            const std::size_t nv = mesh.vertices.size();
+            const int maxJ = (int)sk.palette.size() - 1;
+            m_rtSkinBase.push_back((std::uint32_t)(d.size() / 4));
+            for (std::size_t v = 0; v < nv; ++v) {
+                const Vec3& p = mesh.vertices[v];
+                const Vec3 n = mesh.normals.size() == nv ? mesh.normals[v] : Vec3{0, 0, 0};
+                const float rec[8] = {p.x, p.y, p.z, 0, n.x, n.y, n.z, 0};
+                d.insert(d.end(), rec, rec + 8);
+                for (int part = 0; part < 2; ++part)
+                    for (int k = 0; k < 4; ++k) {
+                        const int ji = sk.jointIdx[v][k];
+                        const bool ok = ji >= 0 && ji <= maxJ;   // an index outside the palette: no weight, as drawn
+                        d.push_back(part == 0 ? (ok ? (float)ji : 0.0f) : (ok ? sk.jointWt[v][k] : 0.0f));
+                    }
+            }
+            m_rtSkinBase.push_back((std::uint32_t)(d.size() / 4));
+            for (std::uint32_t t = 0; t < g.triangles; ++t) {
+                const int* c = &(*g.corners)[(std::size_t)t * 3];
+                const float* tr = &(*g.tris)[(std::size_t)t * 24];
+                const float rec[12] = {(float)c[0], (float)c[1], (float)c[2], 0, tr[3], tr[7], tr[11], tr[15], tr[19], tr[23], 0, 0};
+                d.insert(d.end(), rec, rec + 12);
+            }
+            m_rtSkinBase.push_back((std::uint32_t)(d.size() / 4));
+            d.insert(d.end(), g.nodeTable->begin(), g.nodeTable->end());
+            m_rtSkinBase.push_back((std::uint32_t)(d.size() / 4));
+            for (const std::vector<int>& level : *g.levels)
+                for (std::size_t k = 0; k < level.size(); k += 4)
+                    for (std::size_t q = 0; q < 4; ++q) d.push_back(k + q < level.size() ? (float)level[k + q] : 0.0f);
+        }
+        m_rtSkinStatic = (std::uint32_t)(d.size() / 4);
+        m_rtSkinKey = key;
+    }
+    // The palettes after them, every frame (4 records a joint, its matrix's columns).
+    d.resize((std::size_t)m_rtSkinStatic * 4);
+    std::vector<std::uint32_t> paletteAt(meshes.size(), 0);
+    std::uint32_t corners = 0, boxes = 0;
+    for (std::size_t j = 0; j < meshes.size(); ++j) {
+        paletteAt[j] = (std::uint32_t)(d.size() / 4);
+        for (const Mat4& m : skins[j]->palette) d.insert(d.end(), m.m, m.m + 16);
+        corners += 3u * meshes[j].triangles;
+        boxes += 2u * meshes[j].nodes;
+    }
+    const std::uint32_t records = (std::uint32_t)(d.size() / 4);
+    const auto grow = [&](ComputeBufferHandle& b, std::uint32_t& cap, std::uint32_t need) {
+        if (b.Valid() && cap >= need) return true;
+        m_dev.Destroy(b);
+        cap = need + need / 4 + 64;
+        b = m_dev.CreateComputeBuffer(cap);
+        if (!b.Valid()) cap = 0;
+        return b.Valid();
+    };
+    const bool fresh = !m_rtSkinBuf.Valid() || m_rtSkinCap < records;
+    if (!grow(m_rtSkinBuf, m_rtSkinCap, records) || !grow(m_rtSkinCorners, m_rtSkinCornersCap, corners)) return;
+    if (!m_rtSkinBoxes[0].Valid() || !m_rtSkinBoxes[1].Valid() || m_rtSkinBoxesCap < boxes) {   // the pair, one size
+        m_rtSkinBoxesCap = boxes + boxes / 4 + 64;
+        for (ComputeBufferHandle& b : m_rtSkinBoxes) { m_dev.Destroy(b); b = m_dev.CreateComputeBuffer(m_rtSkinBoxesCap); }
+        if (!m_rtSkinBoxes[0].Valid() || !m_rtSkinBoxes[1].Valid()) { m_rtSkinBoxesCap = 0; return; }
+    }
+    // All of it when the tables changed or the buffer is new; else only the palettes.
+    if (fresh || m_rtSkinUploadedKey != m_rtSkinKey) {
+        m_dev.UpdateComputeBuffer(m_rtSkinBuf, 0, d.data(), records);
+        m_rtSkinUploadedKey = m_rtSkinKey;
+    } else if (records > m_rtSkinStatic) {
+        m_dev.UpdateComputeBuffer(m_rtSkinBuf, m_rtSkinStatic, d.data() + (std::size_t)m_rtSkinStatic * 4, records - m_rtSkinStatic);
+    }
+    std::uint32_t cornerAt = 0, boxAt = 0;
+    for (std::size_t j = 0; j < meshes.size(); ++j) {
+        const RayScene::GpuSkinned& g = meshes[j];
+        const std::uint32_t* base = &m_rtSkinBase[j * 4];
+        const float mesh[4] = {(float)g.root, (float)g.triBase, (float)g.triangles, (float)g.nodes};
+        const float data[4] = {(float)base[0], (float)base[1], (float)base[2], (float)paletteAt[j]};
+        const float cornersU[4] = {(float)cornerAt, 0, 0, 0};
+        // MODE 0: the triangles.
+        m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[0][0], m_rtSkinBuf, BufferAccess::Read);
+        m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[0][1], m_rtScene, BufferAccess::Write);
+        m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[0][2], m_rtSkinCorners, BufferAccess::Write);
+        m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[0], "u_skMesh"), mesh);
+        m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[0], "u_skData"), data);
+        m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[0], "u_skCorners"), cornersU);
+        m_dev.Dispatch(0, m_rtSkinProg[0], (g.triangles + 63u) / 64u);
+        ++m_stats.rtSkinDispatches;
+        // MODE 1: the boxes, one depth at a time from the deepest; the two box buffers swap between depths.
+        std::uint32_t levelAt = base[3];
+        std::vector<std::uint32_t> levelFirst;
+        for (const std::vector<int>& level : *g.levels) { levelFirst.push_back(levelAt); levelAt += ((std::uint32_t)level.size() + 3u) / 4u; }
+        for (std::size_t lv = g.levels->size(); lv-- > 0;) {
+            const std::uint32_t n = (std::uint32_t)(*g.levels)[lv].size();
+            const float levelU[4] = {(float)levelFirst[lv], (float)n, (float)boxAt, 0};
+            m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[1][0], m_rtSkinBuf, BufferAccess::Read);
+            m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[1][1], m_rtScene, BufferAccess::Write);
+            m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[1][3], m_rtSkinCorners, BufferAccess::Read);
+            m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[1][4], m_rtSkinBoxes[(lv + 1) % 2], BufferAccess::Read);
+            m_dev.SetComputeBuffer((std::uint8_t)m_rtSkinStage[1][5], m_rtSkinBoxes[lv % 2], BufferAccess::Write);
+            m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[1], "u_skMesh"), mesh);
+            m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[1], "u_skData"), data);
+            m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[1], "u_skLevel"), levelU);
+            m_dev.SetUniform(m_dev.FindUniform(m_rtSkinProg[1], "u_skCorners"), cornersU);
+            m_dev.Dispatch(0, m_rtSkinProg[1], (n + 63u) / 64u);
+            ++m_stats.rtSkinDispatches;
+        }
+        cornerAt += 3u * g.triangles;
+        boxAt += 2u * g.nodes;
+        ++m_stats.rtGpuSkinned;
+    }
+}
+
+void SceneRenderer::RayTracingPickLocal(const ShadowPlan& plan, const std::vector<LightSample>& lights) {
+    const int budget = std::min(std::max(RayTracedLocalLights(), 0), 4);
+    int n = 0;
+    const auto& all = SceneLights::List();   // PlanShadows names SceneLights::List() places; lit counts `lights`' places
+    for (const LocalShadowGpu& ls : plan.local) {
+        if (n >= budget) break;
+        if (ls.light < 0 || ls.light >= (int)all.size()) continue;
+        const int type = all[(std::size_t)ls.light].type;
+        if (type != 1 && type != 2) continue;   // point and spot lights (area lights keep their tiles)
+        const int place = ls.light < (int)m_lightPlace.size() ? m_lightPlace[(std::size_t)ls.light] : -1;
+        if (place < 0 || place >= (int)lights.size()) continue;
+        m_rtLocal[n] = ls.light;
+        m_rtLocalU[n] = (float)place;
+        ++n;
+    }
+    m_stats.rtLocalLights = (std::uint32_t)n;
+}
+
+void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h, const LightSample* sun, bool sunShadows,
+                                   const Vec3& ambient, const Vec3& ambSky, const Vec3& ambGround) {
+    const Caps& caps = m_dev.GetCaps();
+    const Mat4 clipVp = DeviceClip(vp, caps);
+    // The sun: toward it, and the cone's half angle from its Soft Edges (0: about the real sun's 0.27 degrees).
+    Vec3 toSun{0, 0, 0};
+    float halfAngle = 0.0f;
+    if (sun && sun->type == 0) {
+        toSun = sun->dir.Normalized() * -1.0f;
+        halfAngle = 0.0047f + 0.04f * std::min(std::max(sun->shadowSoftness, 0.0f), 1.0f);
+    }
+    const auto& L = SceneLights::List();
+    const float sceneU[4] = {(float)m_rt->TopRoot(), (float)m_rt->TopEnd(), 2000.0f, 1.0f};
+    const float sunU[4] = {toSun.x, toSun.y, toSun.z, halfAngle};
+    const float sunColorU[4] = {sun ? sun->color.x : 0.0f, sun ? sun->color.y : 0.0f, sun ? sun->color.z : 0.0f, 0.0f};
+    const float ambientU[4] = {ambient.x, ambient.y, ambient.z, std::max(RayTracedOcclusion(), 0.0f)};
+    // Reflected hits are lit by the frame's first 16 lights (the light clusters' buffer; none without it).
+    const bool lightsBuf = m_stats.clustered && m_clusterLights.Valid();
+    const float lightsU[4] = {lightsBuf ? (float)std::min<std::size_t>(L.size(), 16) : 0.0f, m_rtAtlas.Valid() ? 1.0f : 0.0f, 0, 0};
+    // The traced local lights: position and range, and a size for the soft edge (from their Soft Edges).
+    float localPos[16] = {}, localSize[16] = {};
+    for (int k = 0; k < 4; ++k) {
+        const int li = m_rtLocal[k];
+        if (li < 0 || li >= (int)L.size()) continue;
+        const LightSample& ls = L[(std::size_t)li];
+        localPos[k * 4] = ls.pos.x; localPos[k * 4 + 1] = ls.pos.y; localPos[k * 4 + 2] = ls.pos.z; localPos[k * 4 + 3] = ls.range;
+        localSize[k * 4] = 0.02f + 0.3f * std::min(std::max(ls.shadowSoftness, 0.0f), 1.0f);
+    }
+    // The results buffer: the light clusters' (after their lists) or the rays' own; the probes first, then the pixels.
+    const std::uint32_t giBase = m_stats.clustered ? kClusterTiles * kClusterTilesY * kClusterSlices * (1 + kMaxClusterList) : 0u;
+    const std::uint32_t base = giBase + m_giRecords;
+    const ComputeBufferHandle out = m_stats.clustered ? m_clusterLists : m_rtOut;
+    const float giInfo[4] = {(float)giBase, (float)kRayTracedGITexels, (float)kRayTracedGIRays, m_giFrame ? 1.0f : 0.0f};
+    const float giGrid[4] = {(float)m_giN[0], (float)m_giN[1], (float)m_giN[2], (float)m_giNext};
+    SamplerDesc atlasSmp;
+    atlasSmp.clamp = true;
+    // Last frame's SSR hits, where SSR ran then (its pixels are SSR's; the rays take the rest).
+    const RenderTargetHandle ssrMask = (m_rtHistValid && m_rtSsrMaskFrame + 1 == m_frame) ? m_screenFx.SsrMask() : RenderTargetHandle{};
+    auto set = [&](PassProgram& p, const visibility::Item& it) {
+        p.Uniform("u_rtViewProj", clipVp.m);
+        p.Uniform("u_rtModel", it.model.m);
+        p.Uniform4("u_rtEye", eye.x, eye.y, eye.z, 0.0f);
+        p.Uniform("u_rtScene", sceneU);
+        p.Uniform("u_rtSun", sunU);
+        p.Uniform("u_rtSunColor", sunColorU);
+        p.Uniform("u_rtAmbient", ambientU);
+        p.Uniform("u_rtLights", lightsU);
+        p.Uniform("u_rtLocalPos", localPos, 4);
+        p.Uniform("u_rtLocalSize", localSize, 4);
+        p.Buffer("rtScene", m_rtScene);
+        p.Buffer("lights", lightsBuf ? m_clusterLights : m_rtOut);
+        p.Buffer("probes", out);
+        p.Uniform("u_ddgiInfo", giInfo);
+        p.Uniform("u_ddgiGrid", giGrid);
+        p.Uniform("u_ddgiOrigin", m_giOrigin);
+        p.Texture("rtAtlas", m_rtAtlas.Valid() ? m_rtAtlas : m_white, atlasSmp);
+        // The frame's turn of the noise (a golden-ratio walk: the temporal denoise sees new samples every frame), this
+        // item's roughness (MODE 1's cone; lit's own from the shininess), and last frame's SSR hits (MODE 1 skips them).
+        const MeshRenderer* imr = it.mr;
+        const float rough = imr ? std::min(std::max(std::pow(2.0f / (std::max(imr->shininess, 0.0f) + 2.0f), 0.25f), 0.045f), 1.0f) : 1.0f;
+        const float frameU[4] = {(float)std::fmod((double)m_frame * 0.6180339887, 1.0), rough, ssrMask.Valid() ? 1.0f : 0.0f,
+                                 caps.originBottomLeft ? 1.0f : 0.0f};
+        p.Uniform("u_rtFrame", frameU);
+        p.Uniform("u_rtPrevVP", m_rtPrevVp.m);
+        SamplerDesc maskSmp;
+        maskSmp.linear = false; maskSmp.clamp = true;
+        p.Texture("ssrMask", ssrMask.Valid() ? m_dev.RenderTargetColor(ssrMask) : m_rtBlack, maskSmp);
+    };
+    auto all = [](const visibility::Item&) { return true; };
+    ViewDesc v;
+    v.width = w; v.height = h;
+    v.clearColor = true; v.clearDepth = true;
+    // View 0: the see-through items' own sun share (the nearest one per pixel). Cleared to "nothing traced here".
+    v.target = m_rtClearRt;
+    v.clear[0] = 1.0f; v.clear[1] = 1.0f; v.clear[2] = 0.0f; v.clear[3] = 0.0f;
+    m_dev.SetView(0, v);
+    const std::uint32_t before = m_stats.rtDraws;
+    DrawOpaqueItems(0, m_rtShadowProg, m_rtShadowSkin, all, set, nullptr, true);
+    m_stats.rtSeeThrough = m_stats.rtDraws - before;
+    // View 1: the sun's shadow and the occlusion of every visible opaque item.
+    v.target = m_rtShadowRt;
+    m_dev.SetView(1, v);
+    DrawOpaqueItems(1, m_rtShadowProg, m_rtShadowSkin, all, set, &m_rtShadowInst);
+    // View 2: the mirror rays of the smooth, reflective items (lit's own roughness from the shininess; maps not read here).
+    v.target = m_rtReflectRt;
+    v.clear[0] = v.clear[1] = v.clear[2] = v.clear[3] = 0.0f;
+    m_dev.SetView(2, v);
+    DrawOpaqueItems(2, m_rtReflectProg, m_rtReflectSkin, [&](const visibility::Item& it) {
+        const MeshRenderer* mr = it.mr;
+        if (mr->unlit || mr->shader == MeshRenderer::Shader::Unlit) return false;
+        if (!(mr->metallic > 0.01f || mr->specular > 0.01f || mr->reflectivity > 0.01f)) return false;
+        const float rough = std::pow(2.0f / (std::max(mr->shininess, 0.0f) + 2.0f), 0.25f);
+        if (rough >= 0.95f && mr->metallicRoughnessMap.empty()) return false;   // (glossy: a cone of rays up to here)
+        ++m_stats.rtReflectors;
+        return true;
+    }, set, &m_rtReflectInst);
+    // View 3: the traced local lights' shadow rays (cleared to "seen" when there are none).
+    v.target = m_rtLocalRt;
+    v.clear[0] = v.clear[1] = v.clear[2] = v.clear[3] = 1.0f;
+    m_dev.SetView(3, v);
+    if (m_stats.rtLocalLights > 0) DrawOpaqueItems(3, m_rtLocalProg, m_rtLocalSkin, all, set, &m_rtLocalInst);
+    // View 4 (the first local tile's: after views 0-3, before the colour pass): smoothed into the buffer lit reads.
+    // The probes' rays and their update (views kGIRayView, kGIUpdateView: after views 0-4, before the colour pass).
+    if (m_giFrame) {
+        RayTracingGIDraw(out, giBase, toSun, sunColorU, ambSky, ambGround, lightsBuf);
+        m_giBaseRec = giBase;
+        m_giLitU[0] = (float)giBase; m_giLitU[1] = (float)kRayTracedGITexels;
+        m_giLitU[2] = m_giLitU[3] = 0.1f * m_giOrigin[3];   // biases: a tenth of the spacing along the normal and to the eye
+    }
+    SamplerDesc nearest;
+    nearest.linear = false; nearest.clamp = true;
+    static const char* const kSamplers[4] = {"s_rtShadow", "s_rtReflect", "s_rtLocal", "s_rtClear"};
+    const RenderTargetHandle rts[4] = {m_rtShadowRt, m_rtReflectRt, m_rtLocalRt, m_rtClearRt};
+    for (int k = 0; k < 4; ++k)
+        m_dev.SetTexture((std::uint8_t)m_rtResolveStage[k], m_dev.FindUniform(m_rtResolve, kSamplers[k]), m_dev.RenderTargetColor(rts[k]), nearest);
+    m_dev.SetComputeBuffer((std::uint8_t)m_rtResolveStage[4], out, BufferAccess::Write);
+    // The temporal history: last frame's in, this frame's out (swapped); with it the spatial filter is 3 x 3, else 5 x 5.
+    m_dev.SetComputeBuffer((std::uint8_t)m_rtResolveStage[5], m_rtHist[m_rtHistCur], BufferAccess::Read);
+    m_dev.SetComputeBuffer((std::uint8_t)m_rtResolveStage[6], m_rtHist[m_rtHistCur ^ 1], BufferAccess::Write);
+    const float outU[4] = {(float)w, (float)h, (float)base, m_rtHistValid ? 1.0f : 2.0f};
+    m_stats.rtHistory = m_rtHistValid && RayTracedHistory() > 0.0f;
+    m_stats.rtHistoryBytes = (std::uint64_t)m_rtHistCap * 16u * 2u;
+    m_stats.rtSsrMask = ssrMask.Valid();
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtOut"), outU);
+    const Mat4 inv = vp.Inverse();
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtInv"), inv.m);
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtPrev"), m_rtPrevVp.m);
+    const float camU[4] = {eye.x, eye.y, eye.z, caps.originBottomLeft ? 1.0f : 0.0f};
+    // The packed history's local lights: as many as are traced, with as many bits each as fit (12, 8 or 6); another count
+    // reads the last frame's record another way, so the history starts again.
+    const int locals = (int)std::min<std::uint32_t>(m_stats.rtLocalLights, 4u);
+    if (locals != m_rtHistLocals) { m_rtHistValid = false; m_rtHistLocals = locals; }
+    const bool histOn = RayTracedHistory() > 0.0f && m_rtHistCap == (std::uint32_t)w * (std::uint32_t)h;
+    const float histU[4] = {m_rtPrevEye.x, m_rtPrevEye.y, m_rtPrevEye.z,
+                            (histOn && m_rtHistValid) ? std::min(std::max(RayTracedHistory(), 0.0f), 0.98f) : 0.0f};
+    const float packU[4] = {(float)locals, locals <= 2 ? 4096.0f : locals == 3 ? 256.0f : 64.0f, histOn ? 1.0f : 0.0f, 0.0f};
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtCam"), camU);
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtHist"), histU);
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtPack"), packU);
+    m_dev.Dispatch(kLocalViewBase, m_rtResolve, ((std::uint32_t)w + 7u) / 8u, ((std::uint32_t)h + 7u) / 8u);
+    m_rtHistCur ^= 1;
+    m_rtHistValid = histOn;
+    m_rtPrevVp = vp;
+    m_rtPrevEye = eye;
+    m_rtU[0] = 1.0f; m_rtU[1] = (float)w; m_rtU[2] = (float)base;
+    m_rtU[3] = (sunShadows ? 1.0f : 0.0f) + (RayTracedOcclusion() > 0.0f ? 2.0f : 0.0f);
+    m_stats.rayTraced = true;
+}
+
+// ---- Ray-traced global illumination (docs/rendering/okay_renderer.md, "Ray-traced global illumination") ---------------
+// The scene's light-probe grid (LightProbeGrid's placement; one placed over the ray scene when the scene has none) lit by
+// rays: each frame RayTracedGIProbes() probes shoot kRayTracedGIRays rays through the ray scene (raytrace.okayshader MODE 4,
+// a full-screen quad of rays x probes in view kGIRayView), and ddgi.okayshader (view kGIUpdateView) blends what they found
+// into each probe's octahedral irradiance and distance maps in the results buffer, before the pixels' records. lit reads
+// them (u_probeDims.w 2, u_ddgi) with a visibility test. The ray hits are lit with the probes' own last irradiance, so
+// every update adds one more bounce.
+
+bool SceneRenderer::RayTracingGIInit() {
+    if (!m_giRayProg.Build(m_dev, "raytrace", std::string(), {{"MODE", 4.0f}})) {
+        Log::Warning("[OkayRenderer] ray-traced global illumination: ", m_giRayProg.Error(), " (left out)");
+        return false;
+    }
+    std::string src, path;
+    if (!EngineShaderSource("ddgi", src, &path)) return false;
+    const ProgramBinaries cb = BuildProgram(src, oshader::ProgramOptions(), m_target, path.empty() ? "ddgi.okayshader (built in)" : path);
+    if (cb.ok) m_giUpdate = m_dev.CreateComputeProgram(ToComputeProgramDesc(cb));
+    if (!m_giUpdate.Valid()) {
+        Log::Warning("[OkayRenderer] ray-traced global illumination: ", cb.ok ? m_dev.LastError() : cb.error, " (left out)");
+        m_giRayProg.Destroy();
+        return false;
+    }
+    if (!cb.info.buffers.empty()) m_giStage[1] = cb.info.buffers[0].stage;
+    m_giStage[0] = 0;   // probeRays, its only texture
+    // The rays' quad: three floats a corner (the trace program's a_position), clip space.
+    const float quad[18] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0};
+    VertexLayout vl;
+    vl.Add(Attrib::Position, 3);
+    m_giQuad = m_dev.CreateVertexBuffer(vl, quad, 6);
+    return m_giQuad.Valid();
+}
+
+bool SceneRenderer::RayTracingGIPrepare(const Scene& scene) {
+    // The grid: the scene's own probe grid when it has one, else one over everything the rays can hit, at most 8 x 4 x 8
+    // probes with even spacing (half a spacing in from the scene's box, so few start inside a floor or a wall).
+    const LightProbeGrid& pg = scene.renderSettings.probes;
+    float origin[4];
+    int n[3];
+    if (pg.nx > 0 && pg.ny > 0 && pg.nz > 0 && pg.spacing > 1e-3f) {
+        origin[0] = pg.origin.x; origin[1] = pg.origin.y; origin[2] = pg.origin.z; origin[3] = pg.spacing;
+        n[0] = pg.nx; n[1] = pg.ny; n[2] = pg.nz;
+    } else {
+        Vec3 mn, mx;
+        if (!m_rt || !m_rt->WorldBounds(mn, mx)) return false;
+        const Vec3 ext = mx - mn, mid = (mn + mx) * 0.5f;
+        const float sp = std::max(std::max(ext.x / 8.0f, ext.z / 8.0f), std::max(ext.y / 4.0f, 0.25f));
+        n[0] = std::min(8, std::max(2, (int)std::ceil(ext.x / sp)));
+        n[1] = std::min(4, std::max(2, (int)std::ceil(ext.y / sp)));
+        n[2] = std::min(8, std::max(2, (int)std::ceil(ext.z / sp)));
+        origin[3] = sp;
+        origin[0] = mid.x - (float)(n[0] - 1) * sp * 0.5f;
+        origin[1] = mid.y - (float)(n[1] - 1) * sp * 0.5f;
+        origin[2] = mid.z - (float)(n[2] - 1) * sp * 0.5f;
+    }
+    const std::uint32_t total = (std::uint32_t)n[0] * (std::uint32_t)n[1] * (std::uint32_t)n[2];
+    if (total == 0 || total > 65536u) return false;
+    // A different grid starts again (every probe "never updated": the history is someone else's light).
+    if (std::memcmp(origin, m_giOrigin, sizeof origin) != 0 || n[0] != m_giN[0] || n[1] != m_giN[1] || n[2] != m_giN[2]) {
+        std::memcpy(m_giOrigin, origin, sizeof origin);
+        m_giN[0] = n[0]; m_giN[1] = n[1]; m_giN[2] = n[2];
+        m_giReset = true;
+        m_giNext = 0;
+    }
+    m_giRecords = total * (2u + 2u * (std::uint32_t)(kRayTracedGITexels * kRayTracedGITexels));
+    m_stats.rtGIProbes = total;
+    return true;
+}
+
+void SceneRenderer::RayTracingGIDraw(ComputeBufferHandle probes, std::uint32_t base, const Vec3& toSun, const float sunColor[4],
+                                     const Vec3& ambSky, const Vec3& ambGround, bool lightsBuf) {
+    const std::uint32_t total = (std::uint32_t)m_giN[0] * (std::uint32_t)m_giN[1] * (std::uint32_t)m_giN[2];
+    const int rows = (int)std::min<std::uint32_t>(total, (std::uint32_t)std::max(RayTracedGIProbes(), 1));
+    if (m_giReset) {   // every probe back to "never updated"
+        std::vector<float> zeros((std::size_t)m_giRecords * 4, 0.0f);
+        m_dev.UpdateComputeBuffer(probes, base, zeros.data(), m_giRecords);
+        m_giReset = false;
+        m_stats.rtGIReset = true;
+    }
+    if (!m_giRaysRt.Valid() || m_giRows != rows) {
+        m_dev.Destroy(m_giRaysRt);
+        RenderTargetDesc d;
+        d.width = kRayTracedGIRays; d.height = rows;
+        d.colorFormat = TextureFormat::RGBA16F;
+        d.depth = false;
+        m_giRaysRt = m_dev.CreateRenderTarget(d);
+        m_giRows = m_giRaysRt.Valid() ? rows : 0;
+        if (!m_giRaysRt.Valid()) return;
+    }
+    // This frame's turn of the rays (a golden-ratio walk of rotations, so successive updates see different directions).
+    ++m_giTurn;
+    const float a = (float)m_giTurn * 137.50776f, b = (float)m_giTurn * 61.80340f;
+    const Mat4 rot = Mat4::TRS(Vec3{0, 0, 0}, Quat::Euler(std::fmod(b, 360.0f), std::fmod(a, 360.0f), std::fmod(a * 0.5f + b, 360.0f)), Vec3{1, 1, 1});
+    const float grid[4] = {(float)m_giN[0], (float)m_giN[1], (float)m_giN[2], (float)m_giNext};
+    const float info[4] = {(float)base, (float)kRayTracedGITexels, (float)kRayTracedGIRays, 1.0f};
+    const float sky[4] = {ambSky.x, ambSky.y, ambSky.z, 1000.0f};
+    const float ground[4] = {ambGround.x, ambGround.y, ambGround.z, 0.0f};
+    const float sunU[4] = {toSun.x, toSun.y, toSun.z, 0.0f};   // (a sharp sun for the probes' rays)
+    const float sceneU[4] = {(float)m_rt->TopRoot(), (float)m_rt->TopEnd(), 1000.0f, 1.0f};
+    const float lightsU[4] = {lightsBuf ? (float)std::min<std::size_t>(SceneLights::List().size(), 16) : 0.0f, m_rtAtlas.Valid() ? 1.0f : 0.0f, 0, 0};
+    const float zero4[4] = {0, 0, 0, 0};
+    // View kGIRayView: one pixel per ray.
+    ViewDesc v;
+    v.target = m_giRaysRt;
+    v.width = kRayTracedGIRays; v.height = rows;
+    m_dev.SetView(kGIRayView, v);
+    PassProgram& p = m_giRayProg;
+    p.Uniform("u_ddgiGrid", grid);
+    p.Uniform("u_ddgiInfo", info);
+    p.Uniform("u_ddgiOrigin", m_giOrigin);
+    p.Uniform("u_ddgiRot", rot.m);
+    p.Uniform("u_rtSky", sky);
+    p.Uniform("u_rtGround", ground);
+    p.Uniform("u_rtSun", sunU);
+    p.Uniform("u_rtSunColor", sunColor);
+    p.Uniform("u_rtAmbient", zero4);
+    p.Uniform("u_rtScene", sceneU);
+    p.Uniform("u_rtLights", lightsU);
+    p.Buffer("rtScene", m_rtScene);
+    p.Buffer("lights", lightsBuf ? m_clusterLights : m_rtOut);
+    p.Buffer("probes", probes);
+    SamplerDesc atlasSmp;
+    atlasSmp.clamp = true;
+    p.Texture("rtAtlas", m_rtAtlas.Valid() ? m_rtAtlas : m_white, atlasSmp);
+    p.Texture("ssrMask", m_rtBlack, atlasSmp);   // (MODE 1 only)
+    const float frameU[4] = {0, 0, 0, 0};
+    p.Uniform("u_rtFrame", frameU);
+    m_dev.SetVertexBuffer(m_giQuad);
+    RenderState st;
+    st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
+    p.Submit(kGIRayView, st);
+    // View kGIUpdateView: the rays blended into the probes.
+    SamplerDesc nearest;
+    nearest.linear = false; nearest.clamp = true;
+    m_dev.SetTexture((std::uint8_t)m_giStage[0], m_dev.FindUniform(m_giUpdate, "s_probeRays"), m_dev.RenderTargetColor(m_giRaysRt), nearest);
+    m_dev.SetComputeBuffer((std::uint8_t)m_giStage[1], probes, BufferAccess::ReadWrite);
+    const float uInfo[4] = {(float)base, (float)kRayTracedGITexels, (float)kRayTracedGIRays, (float)rows};
+    const float mix[4] = {std::min(std::max(RayTracedGIHysteresis(), 0.0f), 0.99f), 2.0f * m_giOrigin[3], m_giOrigin[3], 12.0f};
+    m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiGrid"), grid);
+    m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiInfo"), uInfo);
+    m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiMix"), mix);
+    m_dev.SetUniform(m_dev.FindUniform(m_giUpdate, "u_ddgiRot"), rot.m);
+    const std::uint32_t inv = (std::uint32_t)rows * (std::uint32_t)(kRayTracedGITexels * kRayTracedGITexels);
+    m_dev.Dispatch(kGIUpdateView, m_giUpdate, (inv + 63u) / 64u);
+    m_giNext = (m_giNext + (std::uint32_t)rows) % total;
+    m_stats.rtGI = true;
+    m_stats.rtGIUpdated = (std::uint32_t)rows;
+}
+// ---- end of the ray tracing block ----
 
 } // namespace okr
 } // namespace okay

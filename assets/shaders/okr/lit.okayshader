@@ -36,6 +36,15 @@
 //          which cluster.okayshader built: up to 1024 lights a frame, up to 32 per cluster. 0: the fixed list of 16 in
 //          the u_light* uniforms, where the device has no compute. Only how a light is fetched differs; its shading is
 //          the same code.)
+//          RAYTRACED (1: this frame's ray-traced results may stand in for the sun's shadow map, add ambient occlusion and
+//          give the mirror reflection (docs/rendering/okay_renderer.md, "Ray tracing"): raytrace.okayshader traced them
+//          per pixel before this pass and rtresolve.okayshader smoothed them into the `clusters` buffer from record
+//          u_rt.z, four records per pixel: (sun visible share, ambient not blocked, distance from the eye, 1 where a
+//          surface was traced), (the reflected rays' mean colour, the share that hit), (the visibility of the four traced local
+//          lights, u_rtLocal), (the nearest see-through surface's sun share, 1, its distance, 1 where one was traced). A
+//          pixel uses the first three when its own distance is the traced one, the last when its distance is the
+//          see-through surface's, and the plain light otherwise. With u_rt.x 0 the frame has none and the shadow map path
+//          runs as before.)
 //
 // Engine uniforms (the renderer fills them; vec4 unless noted):
 //   u_eye.xyz camera position          u_time.x seconds
@@ -59,6 +68,7 @@
 //         irradiance ambient (Lighting's Sky ambient mode; 0: the hemisphere colours instead), w its irradiance level
 //         (the mean is the level after it)
 //   u_probeOrigin xyz the probe grid's corner, w 1 / spacing;  u_probeDims xyz probe counts, w 1 when probes are bound
+//         (2: RAYTRACED's ray-traced probes in `clusters`, u_ddgi)
 //   u_ldTable / u_ldMasks / u_ldProbes the regions of the data picture (lightData, LightDataTarget): xy origin, zw size in
 //         texture coordinates: the split-sum table (x n.v, y roughness), the light masks (eight rows of 64 x 64), the
 //         light-probe grid (raw first-order harmonics, column c nx + x, row z ny + y)
@@ -75,6 +85,7 @@ program;
 define SKINNED = 0;
 define INSTANCED = 0;
 define CLUSTERED = 0;
+define RAYTRACED = 0;
 
 attribute vec3 a_position;
 attribute vec3 a_normal;
@@ -133,7 +144,13 @@ uniform vec4 u_clusterD;
 uniform vec4 u_clusterGrid;
 uniform vec4 u_clusterDepth;
 buffer lights read;     // CLUSTERED: 8 records per light (above)
-buffer clusters read;   // CLUSTERED: the per-cluster light lists (cluster.okayshader)
+buffer clusters read;   // CLUSTERED: the per-cluster light lists (cluster.okayshader); RAYTRACED: the traced results
+uniform vec4 u_rt;      // RAYTRACED: x 1 when this frame has traced results, y the picture's width, z their first record,
+                        // w: + 1 when the rays give the sun's shadow (else the shadow map's u_shadow path), + 2 when
+                        // they give the ambient occlusion (the screen's horizon-based one then stays off)
+uniform vec4 u_rtLocal; // RAYTRACED: the light index of each of the four traced local lights' slots (-1: empty)
+uniform vec4 u_ddgi;    // RAYTRACED with u_probeDims.w 2: the ray-traced probes in `clusters` from record x, y texels per
+                        // side of a probe's maps, z the normal bias, w the bias toward the eye (metres)
 uniform vec4 u_lightMasks;        // x rows in the light-mask atlas        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
 uniform vec4 u_env;
 uniform vec4 u_aoInfo;            // screen ambient occlusion (horizon-based, gtao.okayshader): x 1 on, y strength, z power,
@@ -302,6 +319,31 @@ fragment {
     if (flat) {
         if (lin && u_frame.y < 0.5) col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
     } else {
+        // ---- the ray-traced results of this pixel (RAYTRACED) ----
+        bool rtHere = false;
+        vec4 rtA = vec4(1.0, 1.0, 0.0, 0.0);
+        vec4 rtB = vec4(0.0);
+        vec4 rtC = vec4(1.0);   // the traced local lights' visibility (u_rtLocal's slots)
+        if (RAYTRACED > 0.5) {   // (decided when compiling: without RAYTRACED nothing here reads a buffer)
+            if (u_rt.x > 0.5) {
+                float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 4.0;
+                rtA = clusters[rtRec];
+                float own = length(u_eye.xyz - v_world);
+                if (rtA.w > 0.5 && abs(rtA.z - own) < own * 0.03 + 0.05) {
+                    rtHere = true;
+                    rtB = clusters[rtRec + 1.0];
+                    rtC = clusters[rtRec + 2.0];
+                } else {
+                    // A see-through surface in front: its own traced sun share (no occlusion, reflection or local lights).
+                    vec4 rtT = clusters[rtRec + 3.0];
+                    if (rtT.w > 0.5 && abs(rtT.z - own) < own * 0.03 + 0.05) {
+                        rtHere = true;
+                        rtA = vec4(rtT.x, 1.0, rtT.z, 1.0);
+                    }
+                }
+            }
+        }
+
         // ---- the material's reflectance ----
         float metal = clamp(metalK, 0.0, 1.0);
         float rough = mapRough >= 0.0 ? mapRough : (roughness >= 0.0 ? roughness : pow(2.0 / (max(shiny, 0.0) + 2.0), 0.25));
@@ -335,7 +377,76 @@ fragment {
 
         // ---- the diffuse ambient: baked probes, else the sky's irradiance (Sky ambient mode), else the hemisphere ----
         vec3 amb = mix(u_ambientGround.rgb, u_ambientSky.rgb, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-        if (u_probeDims.w > 0.5) {
+        bool ddgiLit = false;
+        if (RAYTRACED > 0.5) {   // (decided when compiling)
+            if (u_probeDims.w > 1.5) {
+                // The ray-traced probes (ddgi.okayshader; Majercik et al. 2019's idea): the 8 around the point, each read
+                // in the normal's direction, weighted by trilinear position, by how much it faces the surface, and by
+                // whether it can see the point (a Chebyshev test on its distance moments: a probe behind a wall sees the
+                // wall nearer than the point, so it adds nothing and light does not leak through). The point is moved off
+                // the surface along its normal and toward the eye first (u_ddgi.z, w).
+                float pstride = 2.0 + u_ddgi.y * u_ddgi.y * 2.0;
+                vec3 pb = v_world + n0 * u_ddgi.z + V * u_ddgi.w;
+                vec3 g = clamp((pb - u_probeOrigin.xyz) * u_probeOrigin.w, vec3(0.0), u_probeDims.xyz - 1.0);
+                vec3 gb = min(floor(g), max(u_probeDims.xyz - 2.0, vec3(0.0)));
+                vec3 gf = clamp(g - gb, vec3(0.0), vec3(1.0));
+                float ns = abs(N.x) + abs(N.y) + abs(N.z);
+                vec2 no = N.xz / max(ns, 0.000001);
+                if (N.y < 0.0) no = (vec2(1.0) - abs(no.yx)) * vec2(no.x >= 0.0 ? 1.0 : -1.0, no.y >= 0.0 ? 1.0 : -1.0);
+                vec2 nt = (no * 0.5 + 0.5) * u_ddgi.y - 0.5;   // the irradiance texels around the normal (bilinear)
+                vec2 ni = clamp(floor(nt), vec2(0.0), vec2(u_ddgi.y - 1.0));
+                vec2 nf = clamp(nt - ni, vec2(0.0), vec2(1.0));
+                vec2 nj = min(ni + 1.0, vec2(u_ddgi.y - 1.0));
+                vec3 isum = vec3(0.0);
+                float wsum = 0.0;
+                for pk in 0..8 {
+                    vec3 po = vec3(mod(pk, 2.0), mod(floor(pk / 2.0), 2.0), floor(pk / 4.0));
+                    vec3 gi = min(gb + po, u_probeDims.xyz - 1.0);
+                    float prec = u_ddgi.x + (gi.x + u_probeDims.x * (gi.y + u_probeDims.y * gi.z)) * pstride;
+                    vec4 ph = clusters[prec];
+                    vec3 tw3 = mix(vec3(1.0) - gf, gf, po);
+                    float w = tw3.x * tw3.y * tw3.z;
+                    if (ph.w > 0.5 && ph.w < 1.5 && w > 0.0) {
+                        vec3 pp = u_probeOrigin.xyz + gi / u_probeOrigin.w + ph.xyz;
+                        vec3 toP = pp - pb;
+                        float pd = max(length(toP), 0.0001);
+                        vec3 pdir = toP / pd;
+                        float face = (dot(pdir, N) + 1.0) * 0.5;
+                        w *= face * face + 0.2;
+                        // Visibility: the probe's distance moments in the direction from it to the point.
+                        vec3 vd = -pdir;
+                        float vs = abs(vd.x) + abs(vd.y) + abs(vd.z);
+                        vec2 vo = vd.xz / max(vs, 0.000001);
+                        if (vd.y < 0.0) vo = (vec2(1.0) - abs(vo.yx)) * vec2(vo.x >= 0.0 ? 1.0 : -1.0, vo.y >= 0.0 ? 1.0 : -1.0);
+                        vec2 vt = clamp(floor((vo * 0.5 + 0.5) * u_ddgi.y), vec2(0.0), vec2(u_ddgi.y - 1.0));
+                        vec4 mA = clusters[prec + 1.0 + (vt.y * u_ddgi.y + vt.x) * 2.0];
+                        vec4 mB = clusters[prec + 2.0 + (vt.y * u_ddgi.y + vt.x) * 2.0];
+                        if (pd > mA.w) {
+                            float var = abs(mB.x - mA.w * mA.w);
+                            float dd = pd - mA.w;
+                            float ch = var / max(var + dd * dd, 0.000001);
+                            w *= max(ch * ch * ch, 0.0);
+                        }
+                        w = max(w, 0.000001);
+                        // Irradiance: bilinear over the four texels around the normal's direction.
+                        vec3 i00 = clusters[prec + 1.0 + (ni.y * u_ddgi.y + ni.x) * 2.0].rgb;
+                        vec3 i10 = clusters[prec + 1.0 + (ni.y * u_ddgi.y + nj.x) * 2.0].rgb;
+                        vec3 i01 = clusters[prec + 1.0 + (nj.y * u_ddgi.y + ni.x) * 2.0].rgb;
+                        vec3 i11 = clusters[prec + 1.0 + (nj.y * u_ddgi.y + nj.x) * 2.0].rgb;
+                        vec3 irr = mix(mix(i00, i10, nf.x), mix(i01, i11, nf.x), nf.y);
+                        isum += irr * w;
+                        wsum += w;
+                    }
+                }
+                if (wsum > 0.0) {
+                    amb = isum / wsum;
+                    ddgiLit = true;
+                }
+            }
+        }
+        if (ddgiLit) {
+            // (the probes gave the ambient)
+        } else if (u_probeDims.w > 0.5 && u_probeDims.w < 1.5) {
             // The 8 probes around the point (LightProbeGrid::Ambient): x and y blended by the sampler inside a slice,
             // z between two slices here; then the first-order harmonics for the normal (LightProbeGrid::Evaluate). The
             // grid starts at row 32 of the data picture (Pbr.hpp PackLightData).
@@ -370,6 +481,7 @@ fragment {
             imean = pow(max(imean, vec3(0.0)), vec3(1.0 / 2.2));
             amb = max((u_ambientSky.rgb + u_ambientGround.rgb) * 0.5 + (irr - imean) * u_env.z, vec3(0.0));
         }
+        if (rtHere) amb *= rtA.y;   // ray-traced ambient occlusion
 
         if (u_reflInfo.x > 0.5) {
             // A reflection probe's irradiance (its cube's level u_env.w, linear light: brought to lit's ambient colours as
@@ -419,6 +531,14 @@ fragment {
                 envS = acc + envS * remain;
             }
             if (!lin) envS = pow(max(envS, vec3(0.0)), vec3(1.0 / 2.2));   // the cubes are linear light
+            if (rtHere && rtB.w > 0.01) {
+                // The ray-traced reflection: rgb the mean colour its rays found (a cone as wide as the roughness, gathered
+                // over frames and neighbouring pixels by rtresolve), w the share of them that hit something; the
+                // environment fills the rest. Only the roughest surfaces fade back to the prefiltered environment.
+                vec3 rtc = rtB.rgb;
+                if (lin) rtc = pow(max(rtc, vec3(0.0)), vec3(2.2));
+                envS = mix(envS, rtc, clamp(rtB.w, 0.0, 1.0) * (1.0 - smoothstep(0.8, 1.0, rough)));
+            }
             // The split-sum table: the data picture's top-left 32 x 32 (x n.v, y roughness).
             vec2 lt = clamp(vec2(nv, rough), vec2(0.5 / 32.0), vec2(1.0 - 0.5 / 32.0)) * 32.0;
             envAB = sampleLevel(lightData, u_ldTable.xy + lt / 32.0 * u_ldTable.zw, 0.0).rg;
@@ -509,6 +629,7 @@ fragment {
                 sunShadow = 1.0 - u_shadowSun.y * fade * (1.0 - lit0);
             }
         }
+        if (rtHere && mod(u_rt.w, 2.0) > 0.5 && receiveShadows > 0.5) sunShadow = 1.0 - u_shadowSun.y * (1.0 - rtA.x);   // traced
 
         // ---- the lights ----
         // CLUSTERED: the cluster this pixel is in (the same sums as cluster.okayshader) and its light count.
@@ -704,6 +825,15 @@ fragment {
                         }
                     }
                 }
+                if (rtHere && lp.w > 0.5 && receiveShadows > 0.5) {   // a local light whose shadow the rays traced
+                    float rv = 1.0;
+                    bool traced = false;
+                    if (abs(i - u_rtLocal.x) < 0.5) { rv = rtC.x; traced = true; }
+                    if (abs(i - u_rtLocal.y) < 0.5) { rv = rtC.y; traced = true; }
+                    if (abs(i - u_rtLocal.z) < 0.5) { rv = rtC.z; traced = true; }
+                    if (abs(i - u_rtLocal.w) < 0.5) { rv = rtC.w; traced = true; }
+                    if (traced) lsh = 1.0 - linfo.y * (1.0 - rv);
+                }
                 vec3 fl = f0;
                 if (specOn && at * lsh > 0.0) {
                     // GGX x height-correlated Smith x Schlick (Pbr.hpp SpecularTerm), times pi: the light colours carry
@@ -752,7 +882,8 @@ fragment {
         // last frame's horizon-based AO (gtao.okayshader, resolved with its history) read where this point was then, with
         // gtao's own strength and power (k = 1 - strength (1 - a^power)). A point outside last frame's picture is open.
         float sao = 1.0;
-        if (u_aoInfo.x > 0.5) {
+        bool rtAo = rtHere && u_rt.w > 1.5;   // the rays' occlusion (above) stands in for the screen's
+        if (u_aoInfo.x > 0.5 && !rtAo) {
             vec4 apc = u_aoPrevVP * vec4(v_world, 1.0);
             if (apc.w > 0.00001) {
                 vec2 auv = apc.xy / apc.w * 0.5 + 0.5;

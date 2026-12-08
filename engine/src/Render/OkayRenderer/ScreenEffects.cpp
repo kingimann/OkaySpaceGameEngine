@@ -79,12 +79,18 @@ bool ScreenEffects::Init(Device& dev) {
     if (!m_taa.Build(dev, "taa")) { m_error = "taa: " + m_taa.Error(); return false; }
     if (!m_ssr.Build(dev, "ssr")) { m_error = "ssr: " + m_ssr.Error(); m_taa.Destroy(); return false; }
     if (!m_ssrBlur.Build(dev, "ssrblur")) { m_error = "ssrblur: " + m_ssrBlur.Error(); m_taa.Destroy(); m_ssr.Destroy(); return false; }
+    m_ssrMask.Build(dev, "ssr", std::string(), {{"MASK", 1.0f}});   // (optional: ray tracing's reflections then trace every pixel)
     if (!m_quad.Make(dev)) { m_error = "quad: " + dev.LastError(); m_taa.Destroy(); m_ssr.Destroy(); return false; }
     m_dev = &dev;
     return true;
 }
 
 void ScreenEffects::Destroy() {
+    m_ssrMask.Destroy();
+    if (m_dev && m_maskOut.Valid()) m_dev->Destroy(m_maskOut);
+    m_maskOut = RenderTargetHandle{};
+    m_mw2 = m_mh2 = 0;
+    m_maskReady = false;
     if (m_dev) {
         for (RenderTargetHandle* t : {&m_motion, &m_surface, &m_weight, &m_ssrOut, &m_blur[0], &m_blur[1]})
             if (t->Valid()) { m_dev->Destroy(*t); *t = RenderTargetHandle{}; }
@@ -178,6 +184,23 @@ RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle fr
     const float focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);
     m_ssr.Uniform4("u_ssrMode", litSkyReflection ? 1.0f : 0.0f, focalHalf, (float)h, envOn ? 1.0f : 0.0f);
     Pass(view++, m_ssrOut, w, h, m_ssr);
+    // Where the march hit (ssr.okayshader MASK): ray tracing's reflection pass skips those pixels next frame.
+    m_maskReady = false;
+    if (m_maskWanted && m_ssrMask.Valid()) {
+        TextureFormat mf = m_mf;
+        if (EnsureFrameTarget(*m_dev, m_maskOut, m_mw2, m_mh2, mf, w, h, TextureFormat::RGBA8)) {
+            m_mf = mf;
+            m_ssrMask.Texture("blurHalf", m_dev->RenderTargetColor(m_blur[0]), linearS);
+            m_ssrMask.Texture("blurQuarter", m_dev->RenderTargetColor(m_blur[1]), linearS);
+            if (envCube.Valid()) m_ssrMask.Texture("env", envCube, linearS);
+            m_ssrMask.Texture("frame", frame, nearest);
+            m_ssrMask.Texture("motion", m_dev->RenderTargetColor(m_motion), nearest);
+            m_ssrMask.Texture("surface", m_dev->RenderTargetColor(m_surface), nearest);
+            m_ssrMask.Texture("weight", m_dev->RenderTargetColor(m_weight), nearest);
+            Pass(view++, m_maskOut, w, h, m_ssrMask);
+            m_maskReady = true;
+        }
+    }
     return m_ssrOut;
 }
 

@@ -693,6 +693,281 @@ export precompile marks those surfaces' `CLUSTERED` variants optional. Lit's own
 15). The volumetric fog reads the local atlas by its tiles per side too (4, or 8 with the clusters) and gives a light its
 shadow only when its tiles are among the first 16.
 
+## Ray tracing (branch `local/okr-rt`, 2026-12-07)
+
+The owner's list had "Ray tracing: Later"; with "Keep expanding the renderer" and "Forget about speed" (features first),
+it is built now. bgfx exposes no hardware ray tracing (no DXR, no Vulkan ray queries), so this is **hybrid ray tracing
+through compute buffers and ordinary programs, on every backend with compute**: rays are walked in our own shader code.
+
+**The scene for the rays (`RayTracing.hpp`, `RayScene`).** A two-level hierarchy, rebuilt only where something changed:
+one tree per distinct mesh (by its positions and triangles; copies share it) in the mesh's own space, which is the
+physics `TriMesh`'s tree (median split, at most 4 triangles a leaf; reused, not a second builder), and one tree over the
+frame's objects, built again only when an object was added, removed or moved, with the surface area heuristic over 12
+binned centroids per axis. Both are laid out depth first with "escape" records (the node after a subtree), so the walk
+needs no stack: a box hit goes to the next node, a miss to the escape; an object leaf moves the ray into the object's
+space (its world-to-local rows; the ray's t stays the same) and walks that mesh's tree, keeping one value, the top-level
+node to come back to. Everything is one array of vec4 records (node: min + escape or first triangle, max + triangle
+count; triangle: three corners; object: three world-to-local rows, its tree's records, flags, its albedo) uploaded as
+one compute buffer: all of it when a mesh came or went, only the top level when something moved, nothing when the
+scene stood still. The CPU walks the same array the same way (`RayScene::Trace`), which is how the GPU's answers are
+checked. The objects are the frame's shadow casters wherever they are (`ShadowCasterAnyView`), so shadows and
+reflections can come from outside the view.
+
+**The passes.** When a frame traces, the sun's cascades are not drawn: their views take the rays instead. View 1 draws
+every visible opaque item again with `raytrace.okayshader` MODE 0: per pixel, three shadow rays in a cone toward the sun
+(its half angle 0.27 degrees plus 2.3 degrees x the sun's Soft Edges; a golden-angle spiral turned per pixel by
+interleaved gradient noise) and one ambient-occlusion ray (cosine-weighted, `RayTracedOcclusion()` metres, 1 m). View 2
+draws the smooth, reflective items (metallic, specular or reflectivity above 0.01 and a roughness under 0.6) with MODE 1:
+one mirror ray, shaded where it hits as albedo x (sun x N.L x a shadow ray toward the sun from the hit + ambient). View 3
+runs `rtresolve.okayshader` (compute): the shadow and the occlusion smoothed over 5 x 5 pixels at about the same
+distance (cross-bilateral), two records per pixel written into the buffer lit already reads its light clusters from
+(after the lists; a buffer of its own without the clusters, so lit needs no new texture stage: it has none to spare with
+a 4-texture surface). lit's `RAYTRACED` define reads its pixel's records and, where the traced distance is its own,
+takes the traced sun visibility instead of the shadow map, multiplies the ambient by the occlusion and puts the traced
+reflection in place of the prefiltered environment (fading back to it as roughness rises from 0.2 to 0.6). A pixel whose
+distance does not match (a transparent object in front) keeps the plain light. The walk is one loop of at most 4,096 steps
+per pixel shared by its rays (the language's loop limit); a ray still walking then counts as open sky.
+
+**Reflections and SSR.** This branch has no screen-space reflections, so the traced reflection is a standalone pass for
+every reflective pixel. When SSR comes, it slots in front: SSR first, and MODE 1 only for the pixels whose screen-space
+ray missed (the reflection target then holds SSR's hits and the traced fill-in; lit's mix is unchanged).
+
+**On by default** (owner rule 17) wherever the device has compute and the frame's distinct meshes hold at most
+`RayTracingTriangleBudget()` triangles (1,000,000); over it, or without compute, the frame takes the shadow maps quietly.
+`OKAY_RAYTRACING=0` when the renderer starts, or `SceneRenderer::RayTracing() = false` at any time, gives the shadow maps
+back. `Stats::rayTraced`, `rtInstances`, `rtTriangles`, `rtMeshesBuilt`, `rtTopRebuilt`, `rtUploadRecords`,
+`rtReflectors`, `rtOverBudget`. The exporter precompiles lit `CLUSTERED, RAYTRACED` (plain, SKINNED, INSTANCED, custom
+surfaces), both trace modes with SKINNED, and the resolve. Per-pass timing counts views 1-3 as "shadows" (they are
+the sun's shadow views in a traced frame).
+
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb): `okay_renderer` (CPU): 60 turned and scaled objects of three
+meshes (672 triangles, 3,460 records), 2,000 random rays: the packed walk's nearest hit, any hit and shadow-only hit are
+the brute force's for every ray (0 wrong; 25.8 nodes a ray on average, 162 at most); the same frame again uploads
+nothing, a moved frame only the top level; over the budget nothing is traced. `okay_renderer_gl`: the GPU's walk
+(MODE 2, one camera ray per pixel, 96 x 72, 40 objects) against the CPU's: 1,710 hits each, 0 pixels differ in hit,
+object or distance (28 steps a ray on average); traced sun shadows against the shadow maps on a box and a ball: mean
+difference 0.43 of 255, the box's shadow 160 against 163, the open floor 227 both; a 5 m post under a low sun with
+Soft Edges 1: the edge's 10-90 % blur 0.10 m at its foot, 0.275 m 4.8 m along its shadow (hard at contact, softer with
+distance); a mirror floor shows a red box that is above the top of the view (red over green by 29 in the reflection,
+none without the rays); the floor beside a box 181 with traced occlusion, 192 without, the open floor 192 both. The
+steps before these take the shadow maps (`RayTracing() = false`): they test the shadow maps and compare with the old
+OpenGL renderer. Pictures (outside the repository): a large showcase step draws three scenes at 960 x 540 with the rays
+on and off when `OKAY_TEST_SHOTS` is set.
+
+**Cost** (llvmpipe: the "GPU" is the CPU, so these are not GPU numbers). At 160 x 120 the traced frame was faster than the
+shadow-map frame (31.9 against 42.3 ms: no cascades to draw); at 960 x 540 it was slower, about 200-270 ms against 70-95 ms
+(four rays per pixel walked in a fragment program, a mirror ray per reflective pixel, a second draw of every visible item
+twice). Memory: 16 bytes a record; a 100,000-triangle mesh is about 5.6 MB (3 records a triangle, about 1 node pair per 2
+triangles), two RGBA16F pictures and their depth at the frame size, two records a pixel for the results. The nine bench scenes (320 x 180, 4x MSAA, one
+run each, ray tracing on against off, a machine loaded by other builds): simple 25.7 / 34.7 fps, many_objects 3.6 / 5.9,
+many_lights 11.1 / 24.1, shadows 18.7 / 20.0, terrain 4.1 / 7.9, water 9.4 / 12.5, particles 17.9 / 17.1, post 12.3 /
+14.6, sky_fog 24.0 / 20.1. The trace passes draw every visible item one by one (no instancing yet: many_objects 3,771
+draws against 30), which is the first thing to fix for speed. **Bench pictures:** with the rays on, 6 of 9 scenes are
+DIFFERENT from `baseline/gl` (the shadows' edges and the occlusion change on purpose); with `OKAY_RAYTRACING=0` all nine
+are close. `check_backend.py` therefore runs the bench with `OKAY_RAYTRACING=0` (the baseline is the old renderer's look;
+`--raytracing` keeps them on); the traced pictures are checked by `okay_renderer_gl` instead. No baseline picture was
+retaken.
+
+**Round 2 (same branch, 2026-12-07): the gaps closed.**
+1. *The trace passes are instanced.* Copies of one static mesh (the colour pass's rule: not skinned, not deforming, not
+   batched) are grouped by their mesh entry and drawn in one draw each with raytrace's `INSTANCED` variant (the copies'
+   matrices as per-instance data, as lit's). `Stats::rtDraws`, `rtInstancedDraws`. The bench's many_objects scene: 25 draws a frame with the rays on (was 3,771),
+   29 without; its frame rate with the rays on went from 3.6 to 4.5 fps (5.7 with them off). Checked: 400 crates trace in
+   2 draws (1 instanced); without the traced occlusion the picture is within a mean of 6.24 of the shadow maps' (soft
+   traced edges against the maps' filter on many small objects).
+2. *Meshes skinned on the GPU are in the ray scene.* Each frame such a mesh is skinned on the CPU for the rays (the
+   palette's linear blend, the SKINNED programs' maths) and handed to `RayScene::AddDeforming`, which builds its tree once
+   from the first pose (the physics `TriMesh`, now keeping each triangle's source index) and afterwards only refits it:
+   the triangles' corners and normals are written again and every box is grown or shrunk around them, walking the
+   depth-first nodes backwards so children are done before their parent. The upload then starts at that mesh's records
+   (`DirtyFirst`), not at 0. New triangles (another mesh) build it again. `Stats::rtDeforming`. Skinning on the GPU into a
+   buffer (a compute pass) is the next step once the device can read a compute buffer as vertices of a draw and the CPU
+   copy shows up in a profile; it is not done.
+3. *Masks per ray.* An instance's flags now say which rays see it: 1 shadow rays (it casts shadows), 2 reflection and
+   camera rays. Every opaque object is in the ray scene (`visibility::Frame::OpaqueAnyView`, new: `ShadowCasterAnyView`
+   without the cast-shadows switch), so an object that casts no shadow still shows in reflections. *See-through items get
+   the sun's traced shadow:* they are drawn with MODE 0 into a target of their own in view 0 (the nearest per pixel); lit
+   uses that record when its pixel's distance is the see-through surface's (no occlusion, reflection or traced local
+   lights for them).
+4. *Better reflected hits.* A triangle is now 6 records: its corners, then its vertex normals, with the three uvs in the
+   w's. A hit is shaded with the blended vertex normal (no facets on round meshes), its material's base-colour picture
+   from an atlas (each picture box-filtered once to a 64 x 64 tile of a 1024 x 1024 RGBA8 texture, made when a picture is
+   first seen: up to 256 pictures; the material's tiling and offset in the instance's records; one bilinear tap, no
+   mips), and the frame's first 16 lights from the light clusters' `lights` buffer (lit's falloff and spot cone; no
+   shadows for them at the hit). A texture array would avoid the atlas's fixed tile size, but the device has no array
+   textures yet (`TextureDesc` has 2D and cube only), so the atlas is the portable path. `Stats::rtPictures`.
+5. *Traced shadows for spot and point lights.* Up to `RayTracedLocalLights()` (4) of the lights the shadow plan gives
+   tiles to, in its order, have their shadows traced instead: MODE 3 shoots one ray per light per pixel toward a point
+   of a disk of the light's size (from its Soft Edges) in view 3; their tiles are not drawn, and lit reads the smoothed
+   visibility from the third record by the light's slot (`u_rtLocal`). Area lights and lights past the budget keep their
+   tiles. `Stats::rtLocalLights`.
+
+The views of a traced frame: 0 see-through items (and the clusters' compute pass), 1 opaque items' sun and occlusion,
+2 reflections, 3 local lights' shadows, the resolve in view 4 (the first local tile's view: after 0-3, before the colour
+pass); four records per pixel now.
+
+**Merging onto the branch with TAA, SSR, clusters and PBR** (the plan of round 2; done in round 3 below).
+- *TAA history:* the trace passes turn their sample pattern per pixel with interleaved gradient noise from `fragcoord`
+  only, so the pattern is still. With TAA, add the frame index to the noise (rotate the cone and the occlusion ray by a
+  golden-ratio step each frame) and let TAA's history accumulate: the resolve's 5 x 5 spatial filter can then shrink to
+  3 x 3, or the shadow / occlusion records can be blended with the previous frame's, reprojected with TAA's motion and
+  rejected where the distance (record 0's z) changed. The hook is `RayTracingDraw` (a frame index in `u_rtScene.w`, unused
+  outside MODE 2) and `rtresolve.okayshader` (a history buffer bound beside `rtOut`).
+- *SSR:* SSR goes first; the reflection pass (MODE 1) then runs only for pixels whose screen-space ray missed: give
+  raytrace MODE 1 SSR's hit mask as a texture and skip the mirror ray where it hit (or keep both and let lit prefer
+  SSR's hit). lit's mix of the reflection into `envS` is unchanged.
+- *Clusters:* already here (the results live after the cluster lists; the reflected hits read the `lights` buffer).
+- *PBR:* already here (lit's GGX `envS` is what the traced reflection replaces).
+
+**Round 2 checked** (Linux, OpenGL on llvmpipe): `okay_renderer` (CPU): a deforming 512-triangle sheet over 5 frames,
+1 tree built and 4 refits, 1,500 rays: 0 differ from testing every triangle; a refit uploads from that mesh's records
+(5,534) instead of 0; a ball that casts no shadow is seen by reflection rays and not by shadow rays; on a sphere the
+blended normal is 28x closer to the true one than the flat one. `okay_renderer_gl`: a block skinned on the GPU and posed
+3 m away shadows the floor under its pose (166) and not under its bind pose (230); a second pose refits (0 trees built);
+a non-caster above the view shows red in the mirror (+54); a see-through panel is darker under a slab (141) than in the
+sun (180); a white box with a green picture is green in the mirror, and a lamp in front of it brightens its reflection
+(green 140 to 172); a point lamp's shadow behind a pillar is traced with 0 tiles drawn (6 with the maps), 182 against
+182. Bench pictures with `OKAY_RAYTRACING=0`: 9 of 9 close. Bench frame rates with the rays on / off (320 x 180, 30
+frames, loaded machine): simple 25.0 / 22.9, many_objects 4.5 / 5.7, many_lights 12.5 / 23.5, shadows 15.5 / 24.2,
+terrain 4.6 / 9.8, water 6.0 / 15.7, particles 18.8 / 19.0, post 12.2 / 17.2, sky_fog 16.5 / 20.6. Large showcase
+pictures (960 x 540): 180-380 ms a frame traced against 50-95 ms with the maps here.
+
+**Not done after round 2 (known gaps; round 3 closed GPU skinning, glossy reflections and the temporal denoise):**
+shadows of local lights at reflected hits; local-light shadows and
+occlusion on see-through surfaces; normal maps and texture mips at reflected hits; more than 4 traced local lights or
+area lights; MSAA edges read the nearest pixel's traced value. Direct3D 11 /
+12, Vulkan and Metal: unverified (written and compiled only); not measured on a real GPU.
+
+**Round 3 (same branch, 2026-12-07, with stage 6's TAA, SSR, clusters and physically based light merged in).**
+1. *Temporal denoise.* The trace passes turn their noise every frame (`u_rtFrame.x`: the frame times the golden ratio,
+   fractional part, added to the interleaved gradient noise). rtresolve.okayshader keeps a history: two buffers of one
+   packed record a pixel (sun and occlusion, distance, reflection, local shadows; see the memory line below), swapped
+   every frame. Each pixel finds where it was last
+   frame with last frame's view-projection (with its TAA jitter) and takes that history only if the distance from the
+   eye there matches (a point hidden last frame starts again). The history is clipped to this frame's 3 x 3 neighbourhood
+   (mean plus or minus 3 standard deviations, plus 0.05; Salvi 2016's variance clipping), then `RayTracedHistory()` (0.85)
+   of it is kept. With history the spatial filter shrinks from 5 x 5 to 3 x 3. A new scene (address and name) or a new
+   size starts the history again. 0 turns it off.
+2. *Glossy reflections.* MODE 1's ray is spread over a cone around the mirror ray, half-angle roughness squared x 1.2,
+   with a new direction each frame. It is still one ray a pixel a frame: the resolve smooths the reflection over a window
+   that grows with roughness, and the history adds up the frames. lit fades the traced colour to the environment only
+   above roughness 0.8 (smoothstep 0.8 to 1); items rougher than 0.95 are not drawn into the pass.
+3. *SSR first.* When SSR is on, ssr.okayshader `MASK=1` writes its hit mask after the SSR pass. The reflection pass reads
+   last frame's mask (reprojected with last frame's view-projection) and skips the pixels SSR hit; lit keeps SSR there.
+   `Stats::rtSsrMask`.
+4. *GI in the volumetric fog.* The fog has no harmonics grid to write into (it never read one), so the traced probes
+   go to it directly: volfog reads the probes buffer (`u_vfGi*`), and each froxel's in-scattered light is scaled by its
+   probes' mean radiance. In a traced frame there are no sun cascades, so the probes' first ray goes to the sun and its
+   share of hits is stored in the probe; the fog uses that for the sun. Its light shafts are as fine as the probe spacing.
+5. *Skinning on the GPU for the rays.* rtskin.okayshader (compute) replaces the CPU copy. MODE 0 runs once a triangle:
+   it blends each corner by its four joints' matrices (the same sum as the SKINNED programs) and writes the triangle's
+   records into the ray scene buffer. MODE 1 then refits the tree one depth at a time from the deepest: a leaf's box is
+   made from its triangles' corners, an inner node's from its children's boxes made by the dispatch before. Two box
+   buffers swap between depths, so no pass reads what it writes (Direct3D 11 cannot load four floats from a read-write
+   buffer). The tree is built once from the bind pose; the mesh's box over every pose is the bind box moved by each joint.
+   Fixed tables go up once; only the palettes go up each frame. A mesh with a leaf of more than 64 triangles stays on the
+   CPU path. `RayTracedGpuSkinning()` or `OKAY_RT_GPU_SKIN=0` switch back. `Stats::rtGpuSkinned`, `rtSkinDispatches`.
+
+**Round 3 checked** (Linux, OpenGL on llvmpipe under Xvfb; `okay_renderer_gl` 337 checks): a still scene's flicker (the
+mean change of a pixel from one frame to the next) 0.089 without history, 0.012 at frame 2 and 0.009 at frame 12 with
+it. A box moved 2.5 m: the floor where it was is 224 (open floor 226), no trail. Glossy: red in the mirror 199 / 146 / 13
+at shininess 2000 / 60 / 2, the reflection's edge 5 / 21 / 29 pixels wide. SSR first: SSR gives the on-screen ball
+(green), the rays give the box above the view (red), mask read. Fog: a closed room's fog 0.0 with the probes against
+235.1 with the fog's own colour. GPU skinning: a 768-triangle ball with its top half on a second joint gives the same
+picture as the CPU path (mean difference 0.25, the same as two frames' own noise, 0.29); the shadow follows the pose
+(163 under the moved top, 230 open floor). `okay_renderer` (CPU): rtskin's two steps worked on the CPU give back
+RayScene's records exactly (744 triangles, 511 nodes, 9 depths). `okr_shaders`: rtskin and ssr `MASK` build in every target.
+
+**Round 3 costs** (llvmpipe: what the CPU pays, not a GPU's numbers): history 58.6 ms a frame against 56.8 without
+(192 x 192; a second run on a quieter machine 23.8 against 24.6, so within noise); SSR first with its mask 67.0 ms against
+60.5 with the rays alone (160 x 120; second run 23.3 against 20.1, about 15 % for the SSR pass and its mask); GPU skinning of a 30,720-triangle
+mesh 50.1 ms a frame against 44.1 ms skinned on the CPU (llvmpipe runs the "GPU" on the CPU, so this says nothing about a
+GPU; real-GPU speed unverified). Memory: the history is packed into one record a pixel (rtresolve.okayshader's header: sun and
+occlusion 12 bits each, distance as a 12-bit log code with 0.34 % steps, the reflection's hit share 12 bits and colour
+8 bits a channel as c / (1 + c), the traced local lights 12, 8 or 6 bits each for up to 2, 3 or 4 of them; whole numbers a
+32-bit float holds exactly), so 2 buffers x 16 bytes = 32 bytes a pixel: 66 MB at 1920 x 1080, 265 MB at 3840 x 2160
+(it was 96 bytes a pixel, 199 MB at 1080p). With `RayTracedHistory()` 0 the buffers are one record each.
+`Stats::rtHistoryBytes`. The tests' results stayed within their tolerances (flicker at frame 12: 0.010 against 0.009). GPU skinning: 48 bytes a triangle of corners and
+2 x 32 bytes a node of boxes, plus its tables.
+
+**Round 3 not done:** the history is rejected only by distance (a camera cut at the same distance keeps a frame of old
+light until the clip catches it); glossy is one ray a pixel a frame, so rough reflections are grainy while the camera
+moves (the 960 x 540 glossy picture shows dither at the reflection's edges); the fog's light shafts in traced frames are
+only as fine as the probes; GPU skinning keeps the CPU copy's bind-pose records in RayScene's own data (`RayScene::Trace`
+on the CPU sees the bind pose for these meshes). Direct3D 11 / 12, Vulkan, Metal: unverified (compiled only).
+
+Written from: T. Kay and J. Kajiya 1986 (slab test), T. Moller and B. Trumbore 1997 (ray-triangle test), J. D.
+MacDonald and K. S. Booth 1990 (surface area heuristic), I. Wald 2007 (binned SAH build), I. Wald et al. 2001 (two
+levels over instances), B. Smits 1998 (escape pointers, a walk without a stack), H. Vogel 1979 (golden-angle spiral),
+J. Jimenez 2014 (interleaved gradient noise), C. Tomasi and R. Manduchi 1998 (bilateral filter); round 3: M. Salvi 2016
+(variance clipping of temporal history), B. Karis 2014 (temporal reprojection with neighbourhood clamps), the definition of
+linear blend skinning and of bounding-volume refitting. Our own code; no other
+project's code read or used.
+
+## Ray-traced global illumination (branch `claude/okayrenderer-rt`, 2026-12-07)
+
+Light bounces off walls onto the surfaces near them, and follows lights and objects as they move: the scene's light-probe
+grid is lit by rays every frame. The idea is dynamic diffuse global illumination (Z. Majercik, J.-P. Guertin,
+D. Nowrouzezahrai, M. McGuire, "Dynamic Diffuse Global Illumination with Ray-Traced Irradiance Fields", JCGT 8(2), 2019);
+the code is our own, on the ray scene above.
+
+**One probe system.** The grid is the scene's `LightProbeGrid` (its origin, spacing and counts; when a scene has none, a
+grid of at most 8 x 4 x 8 probes is placed over everything the rays can hit, half a spacing in from its box). The rays are
+a new way to keep that grid lit, next to the CPU bake (`LightProbeBake`) and the GPU cube bake of the physically based
+light round (`realtime`): in a traced frame lit reads the traced probes; without rays (no compute, `OKAY_RAYTRACING=0`,
+`OKAY_RAYTRACED_GI=0`) it reads the baked first-order harmonics as before. **Why the format was extended:** a probe of
+the existing grid holds 12 floats of first-order spherical harmonics, which can give neither the sharp irradiance near a
+wall nor, above all, the distances lit needs to know whether a probe can see a point (without them light leaks through
+every wall thinner than the spacing). Each traced probe keeps instead an 8 x 8 octahedral map (Cigolle et al. 2014's
+mapping: x and z across, folded for y < 0) of irradiance and of the mean and mean square of its rays' distances. These
+live in the rays' results buffer (the light clusters' buffer, after its lists; before the pixels' records), not in the
+`lightData` picture: the GPU writes them from a compute pass, which a picture cannot be written by here, and lit has no
+texture stage to spare. 129 records a probe (2 KB); 256 probes 528 KB.
+
+**Each frame.** `RayTracedGIProbes()` probes (256; in turn when the grid has more) shoot `kRayTracedGIRays` (64) rays each,
+a spherical Fibonacci set turned by a new rotation every frame (raytrace.okayshader MODE 4: a full-screen quad of 64 x
+probes, one pixel per ray, in the second-last local tile view). A ray that hits is shaded like a reflected hit (its
+picture, the sun with a shadow ray, the frame's first 16 lights, its emission) with the probes' own last irradiance as its
+ambient, so each update adds one more bounce; a miss brings the sky's hemisphere colour; a back face is flagged (negative
+distance). ddgi.okayshader (compute, the last local tile view) then blends the rays into every texel of those probes: the
+cosine-weighted mean radiance, the distance moments weighted by cos^12 (DDGI uses a sharper lobe with more rays; with 64 rays a frame many texels got no weight), with `RayTracedGIHysteresis()` (0.9) of the old
+kept (none the first time). It also classifies each probe: off when more than a quarter of its rays met back faces (it is
+buried in a wall or a floor), and moved off a front face nearer than a third of the spacing (at most 0.45 spacing from its
+grid point).
+
+**Reading the probes in lit (`u_probeDims.w` 2, `u_ddgi`).** The 8 probes around the point (moved off the surface a tenth
+of the spacing along the normal and toward the eye), each read bilinearly in the normal's direction, weighted by trilinear
+position, by how much the probe faces the surface ((cos + 1) / 2 squared, plus 0.2), and by a Chebyshev test on its
+distance moments toward the point (as variance shadow maps use it, Donnelly and Lauritzen 2006; cubed): a probe that sees
+a wall nearer than the point adds almost nothing. Probes not yet updated or turned off are skipped; where no probe
+counts, the hemisphere ambient stays. The traced ambient occlusion still multiplies the result (contact detail the probes
+are too coarse for). Reflected hits (MODE 1) take their ambient from the probes too.
+
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb, `okay_renderer_gl`): the box room (a white floor, ceiling and back
+wall of 75 % white, a red and a green wall, the sun through a window in the ceiling; 256 probes, all updated every frame):
+the floor beside the red wall turns red (red minus green +13; 0 with GI off), beside the green wall green (-8); two closed
+rooms sharing a wall, a bright lamp in one: the other room's floor 0.0 without the lamp and 3.0 with it (the lamp's own
+floor 188.6). It was 23 before the visibility test was also applied where the probes' rays hit: a ray hitting the dark
+side's floor near the wall took the lit side's probes' light. After the sun moves, the change in the bounce beside the red
+wall is half way after 11 frames (one more bounce arrives each frame; a change of more than a quarter keeps only 0.6 of
+the usual hysteresis). The picture's mean brightness from a fresh start: 37.2, 56.0 after 10 frames, 59.9 after 20, 62.0
+after 40, never above where it settles (frames 31-40 within 61.1..62.0). The CPU test (`okay_renderer`) and the shader
+tests pass unchanged; the bench check (`OKAY_RAYTRACING=0`) stays 9 of 9 close. Pictures: the room at 960 x 540 with GI on
+and off (`OKAY_TEST_SHOTS`).
+
+**Cost** (llvmpipe; not GPU numbers): the room at 960 x 540, 798 ms a frame with GI against 699 ms without (256 probes x 64
+rays = 16,384 rays a frame, and lit's 8-probe read with its visibility tests). The bench (320 x 180) on a machine shared by
+four builds was too noisy to separate GI's cost (paired runs differed by up to 2x either way); not measured on a GPU.
+Memory: 2 KB a probe; the rays' picture 64 x 256 RGBA16F (128 KB).
+
+**Not done:** the probes' rays see the sun with a sharp shadow and the local lights without shadows (a lamp's light at a hit
+is not blocked by a wall between them; the distance test keeps it from leaking into the probes behind the wall); glossy (specular)
+indirect light (the reflections stay MODE 1's); probe relocation is the simple push above, not a search; the grid is
+one per scene (no cascades of grids for large worlds); the volumetric fog reads the traced probes directly (round 3; it
+never read harmonics); a grid change (an auto grid when the scene's box changes) starts every probe again. With TAA (merged
+branch) nothing changes for GI: its noise is already averaged by the hysteresis. Direct3D, Vulkan, Metal unverified; not
+measured on a GPU.
+
 ## Physically based light (branch `claude/okayrenderer-pbr`, 2026-12-06)
 
 **What changed.** `lit.okayshader` no longer uses Blinn-Phong. Every light (directional, point, spot, area) is shaded with
@@ -887,6 +1162,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
 | Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
 | Known, for later: clustered lighting's speed | - | on by default (owner, 2026-12-06: features first, speed after). On llvmpipe, paired bench runs (load 7-10, noisy): simple about 15 against 19 fps, shadows about 9 against 12.5 fps (the cluster pass costs about 20 % here: 3,456 invocations on the CPU); many_lights 10.5 against 16 fps while shading all 65 lights instead of 16. `OKAY_RENDERER_CLUSTERS=0` gives the fixed list to compare. Not measured on a GPU (stage 6, piece 2) |
+| Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). On llvmpipe: 31.9 against 42.3 ms at 160 x 120 (no cascades to draw), about 200-270 against 70-95 ms at 960 x 540 (rays per pixel in a fragment program); the bench scenes 0.5-1.2x the fps (the trace passes draw every item one by one, no instancing yet). `OKAY_RAYTRACING=0` gives the shadow maps. Not measured on a GPU ("Ray tracing") |
 | Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
 | Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | planned (stage 4 part 5, "Geometry streaming"); meshes already go up on first draw and are dropped after 300 frames unseen |

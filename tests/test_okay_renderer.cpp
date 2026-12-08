@@ -2,6 +2,7 @@
 // override, the scene path on bgfx's Noop renderer (every call accepted, nothing drawn: the API and
 // the frame logic), the software renderer as the fallback, and the C interface. Pixels on a real API: okay_renderer_gl.
 #include "test_framework.hpp"
+#include "test_sandbox.hpp"
 #include "renderer_box_scene.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
@@ -9,6 +10,7 @@
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/ModelImport.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
@@ -762,6 +764,220 @@ int main() {
         okr_destroy(soft);
     }
 
+    // ---- ray tracing (docs/rendering/okay_renderer.md, "Ray tracing"): the CPU side of the GPU's hierarchy ----
+    TEST_STEP("ray tracing: the packed two-level hierarchy answers every ray as testing every triangle does");
+    {
+        // A scene of instances of three meshes (a sphere, a cube, a wavy grid), moved, turned and scaled (some not
+        // uniformly), and 2,000 random rays from inside and outside: the nearest hit's distance and triangle must be the
+        // brute force's, and a shadow ray (any hit) must agree that something is hit.
+        Mesh sphere = Mesh::Sphere(0.6f, 16, 12), cube = Mesh::Cube(1.0f), grid;
+        for (int z = 0; z <= 12; ++z)
+            for (int x = 0; x <= 12; ++x) grid.vertices.push_back(Vec3{x * 0.5f - 3.0f, 0.3f * std::sin(x * 0.9f) * std::cos(z * 0.7f), z * 0.5f - 3.0f});
+        for (int z = 0; z < 12; ++z)
+            for (int x = 0; x < 12; ++x) {
+                const int a = z * 13 + x;
+                grid.triangles.insert(grid.triangles.end(), {a, a + 13, a + 1, a + 1, a + 13, a + 14});
+            }
+        RayScene rs;
+        std::uint32_t seed = 12345u;
+        auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };
+        auto place = [&](int frame) {
+            rs.Begin();
+            seed = 777u + (std::uint32_t)frame;   // the same placement for the same frame number
+            for (int i = 0; i < 60; ++i) {
+                const Mesh& m = i % 3 == 0 ? sphere : i % 3 == 1 ? cube : grid;
+                const Vec3 pos{rnd() * 20.0f - 10.0f, rnd() * 6.0f - 3.0f, rnd() * 20.0f - 10.0f};
+                const Vec3 scl = i % 5 == 0 ? Vec3{0.5f + rnd(), 0.5f + rnd() * 2.0f, 0.5f + rnd()} : Vec3{1, 1, 1} * (0.5f + rnd());
+                const Mat4 model = Mat4::TRS(pos, Quat::Euler(rnd() * 360.0f, rnd() * 360.0f, rnd() * 360.0f), scl);
+                rs.Add(m, model, RayMaterial{}, i % 7 == 0 ? (std::uint32_t)kRayReflects : (std::uint32_t)kRayAll);
+            }
+            return rs.Commit(1000000);
+        };
+        CHECK(place(0));
+        std::printf("  %d instances of %u meshes, %llu triangles, %u records (%u KB)\n", rs.Instances(), rs.Meshes(),
+                    (unsigned long long)rs.Triangles(), rs.Records(), rs.Records() * 16u / 1024u);
+        CHECK(rs.Instances() == 60 && rs.Meshes() == 3 && rs.MeshesBuilt() == 3);
+        CHECK(rs.DirtyFirst() == 0 && rs.DirtyCount() == rs.Records());
+        seed = 4242u;
+        int hits = 0, nearestBad = 0, anyBad = 0, shadowBad = 0, maxSteps = 0;
+        long totalSteps = 0;
+        for (int k = 0; k < 2000; ++k) {
+            const Vec3 o{rnd() * 30.0f - 15.0f, rnd() * 12.0f - 6.0f, rnd() * 30.0f - 15.0f};
+            const Vec3 d = Vec3{rnd() - 0.5f, rnd() - 0.5f, rnd() - 0.5f}.Normalized();
+            RayHit a, b, c, e, f;
+            int steps = 0;
+            const bool ha = rs.Trace(o, d, 100.0f, false, a, 0, 0, &steps);
+            const bool hb = rs.TraceBruteForce(o, d, 100.0f, b);
+            const bool hc = rs.Trace(o, d, 100.0f, true, c);
+            totalSteps += steps; maxSteps = std::max(maxSteps, steps);
+            if (ha != hb || (ha && (std::fabs(a.t - b.t) > 1e-4f * std::max(1.0f, b.t) || a.instance != b.instance))) ++nearestBad;
+            if (hc != hb || (hc && c.t < b.t - 1e-4f)) ++anyBad;
+            // Shadow rays count only the instances that cast.
+            const bool he = rs.Trace(o, d, 100.0f, true, e, kRayCastsShadow);
+            const bool hf = rs.TraceBruteForce(o, d, 100.0f, f, kRayCastsShadow);
+            if (he != hf) ++shadowBad;
+            hits += ha;
+        }
+        std::printf("  2000 rays: %d hit; nearest wrong %d, any-hit wrong %d, shadow rays wrong %d; nodes visited mean %.1f, most %d\n",
+                    hits, nearestBad, anyBad, shadowBad, totalSteps / 2000.0, maxSteps);
+        CHECK(hits > 200 && hits < 1900);
+        CHECK(nearestBad == 0 && anyBad == 0 && shadowBad == 0);
+        // The same frame again: nothing to upload. One instance moved: only the top level.
+        CHECK(place(0));
+        CHECK(rs.DirtyCount() == 0 && !rs.TopRebuilt() && rs.MeshesBuilt() == 0);
+        CHECK(place(1));
+        CHECK(rs.TopRebuilt() && rs.MeshesBuilt() == 0 && rs.DirtyFirst() > 0 && rs.DirtyFirst() + rs.DirtyCount() == rs.Records());
+        // Over the triangle budget: nothing to trace.
+        rs.Begin();
+        rs.Add(grid, Mat4::Identity(), RayMaterial{});
+        CHECK(!rs.Commit(10));
+        RayHit none;
+        CHECK(!rs.Trace(Vec3{0, 5, 0}, Vec3{0, -1, 0}, 100.0f, false, none));
+        CHECK(rs.Commit(1000000));
+        RayHit down;
+        CHECK(rs.Trace(Vec3{0.1f, 5, 0.2f}, Vec3{0, -1, 0}, 100.0f, false, down) && down.normal.y > 0.5f);
+        // The cone's directions: all within the half angle, spread on both sides of the axis.
+        const Vec3 axis = Vec3{0.3f, 1.0f, 0.2f}.Normalized();
+        float minCos = 1.0f; Vec3 mean{0, 0, 0};
+        for (int i = 0; i < 16; ++i) { const Vec3 v = ConeSample(axis, 0.1f, i, 16, 0.37f); minCos = std::min(minCos, Vec3::Dot(v, axis)); mean = mean + v; }
+        std::printf("  cone of 0.1 rad: widest sample %.4f rad, mean off the axis %.4f rad\n", std::acos(std::min(minCos, 1.0f)),
+                    std::acos(std::min(Vec3::Dot(mean.Normalized(), axis), 1.0f)));
+        CHECK(minCos >= std::cos(0.1001f) && minCos < std::cos(0.05f));
+        CHECK(Vec3::Dot(mean.Normalized(), axis) > std::cos(0.02f));
+    }
+
+    TEST_STEP("ray tracing: a deforming mesh is refitted, vertex normals are blended, and each ray sees what its mask lets it");
+    {
+        // A wavy sheet whose vertices move every frame (as a skinned character's would): its tree is built once and then
+        // refitted; after each refit the packed walk must still match testing every triangle.
+        Mesh sheet;
+        for (int z = 0; z <= 16; ++z)
+            for (int x = 0; x <= 16; ++x) sheet.vertices.push_back(Vec3{x * 0.25f - 2.0f, 0.0f, z * 0.25f - 2.0f});
+        for (int z = 0; z < 16; ++z)
+            for (int x = 0; x < 16; ++x) {
+                const int a = z * 17 + x;
+                sheet.triangles.insert(sheet.triangles.end(), {a, a + 17, a + 1, a + 1, a + 17, a + 18});
+            }
+        Mesh ball = Mesh::Sphere(0.5f, 24, 16);
+        RayScene rs;
+        int built = 0, refit = 0, wrong = 0, hits = 0;
+        std::uint32_t seed = 31u;
+        auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };
+        std::vector<Vec3> pos = sheet.vertices, nrm;
+        std::uint32_t firstDirty = 0, topRoot = 0;
+        for (int frame = 0; frame < 5; ++frame) {
+            for (std::size_t v = 0; v < pos.size(); ++v) {
+                const Vec3 b = sheet.vertices[v];
+                pos[v] = Vec3{b.x, 0.6f * std::sin(b.x * 1.3f + frame * 0.8f) * std::cos(b.z * 0.9f), b.z + 0.3f * frame};
+            }
+            rs.Begin();
+            rs.AddDeforming(&sheet, sheet, pos, nrm, Mat4::TRS(Vec3{0, 1, 0}, Quat::Euler(0, 20, 0), Vec3{1, 1, 1}), RayMaterial{});
+            rs.Add(ball, Mat4::TRS(Vec3{3, 1, 0}, Quat::Identity, Vec3{1, 1, 1}), RayMaterial{}, kRayReflects);   // casts no shadow
+            CHECK(rs.Commit(1000000));
+            built += (int)rs.MeshesBuilt(); refit += (int)rs.MeshesRefit();
+            if (frame == 2) { firstDirty = rs.DirtyFirst(); topRoot = rs.TopRoot(); }
+            for (int k = 0; k < 300; ++k) {
+                const Vec3 o{rnd() * 8.0f - 4.0f, 4.0f, rnd() * 8.0f - 2.0f};
+                const Vec3 d = Vec3{rnd() - 0.5f, -1.0f, rnd() - 0.5f}.Normalized();
+                RayHit a, b;
+                const bool ha = rs.Trace(o, d, 100.0f, false, a), hb = rs.TraceBruteForce(o, d, 100.0f, b);
+                if (ha != hb || (ha && std::fabs(a.t - b.t) > 1e-4f * std::max(1.0f, b.t))) ++wrong;
+                hits += ha;
+            }
+        }
+        std::printf("  deforming sheet over 5 frames: trees built %d, refitted %d; 1500 rays, %d hit, %d wrong; a refit uploads"
+                    " from record %u (the top level starts at %u)\n", built, refit, hits, wrong, firstDirty, topRoot);
+        CHECK(built == 2 && refit == 4 && wrong == 0 && hits > 300);
+        CHECK(firstDirty < topRoot);
+        // The ball: reflection rays see it, shadow rays pass through it.
+        RayHit r, sh;
+        CHECK(rs.Trace(Vec3{3, 5, 0}, Vec3{0, -1, 0}, 100.0f, false, r, kRayReflects));
+        CHECK(!rs.Trace(Vec3{3, 5, 0}, Vec3{0, -1, 0}, 100.0f, true, sh, kRayCastsShadow) || sh.instance != r.instance);
+        // Blended vertex normals: on the sphere, the shading normal is the true one (the point's direction from the
+        // centre) far closer than the flat face's.
+        float faceErr = 0.0f, shadeErr = 0.0f;
+        for (int k = 0; k < 50; ++k) {
+            const Vec3 o{3.0f + rnd() * 0.6f - 0.3f, 5.0f, rnd() * 0.6f - 0.3f};
+            RayHit h;
+            if (!rs.Trace(o, Vec3{0, -1, 0}, 100.0f, false, h, kRayReflects)) continue;
+            const Vec3 truth = (o + Vec3{0, -1, 0} * h.t - Vec3{3, 1, 0}).Normalized();
+            faceErr += 1.0f - Vec3::Dot(h.normal, truth);
+            shadeErr += 1.0f - Vec3::Dot(h.shadingNormal, truth);
+        }
+        std::printf("  sphere hits: flat normal off by %.5f, blended normal by %.5f (1 - cos, summed over 50)\n", faceErr, shadeErr);
+        CHECK(shadeErr < faceErr * 0.5f);
+    }
+
+    TEST_STEP("ray tracing: a GPU-skinned mesh's tables rebuild its own records (rtskin.okayshader's steps, done here)");
+    {
+        // rtskin.okayshader's two steps worked here on the bind pose (every joint the identity): skinning each tree triangle
+        // from its corners' vertices and uvs, then the boxes depth by depth from the deepest through the node table, must
+        // give back exactly the records RayScene packed for the mesh. And every node is in one depth, its children one deeper.
+        Mesh ball = Mesh::Sphere(0.6f, 16, 24);
+        RayScene rs;
+        rs.Begin();
+        CHECK(rs.AddSkinnedGpu(&ball, ball, Mat4::Identity(), Vec3{-1, -1, -1}, Vec3{1, 1, 1}, RayMaterial{}));
+        CHECK(rs.Commit(1000000));
+        CHECK(rs.SkinnedGpu().size() == 1);
+        if (rs.SkinnedGpu().size() == 1) {
+            const RayScene::GpuSkinned& g = rs.SkinnedGpu()[0];
+            const std::vector<float>& data = rs.Data();
+            std::vector<float> out(data.size(), 0.0f);
+            std::vector<Vec3> corner((std::size_t)g.triangles * 3);
+            // MODE 0
+            for (std::uint32_t t = 0; t < g.triangles; ++t) {
+                const float* uv = &(*g.tris)[(std::size_t)t * 24];
+                float* o = &out[((std::size_t)g.triBase + 6u * t) * 4];
+                for (int k = 0; k < 3; ++k) {
+                    const int v = (*g.corners)[(std::size_t)t * 3 + (std::size_t)k];
+                    const Vec3 p = ball.vertices[(std::size_t)v], n = ball.normals[(std::size_t)v].Normalized();
+                    corner[(std::size_t)t * 3 + (std::size_t)k] = p;
+                    o[k * 4] = p.x; o[k * 4 + 1] = p.y; o[k * 4 + 2] = p.z; o[k * 4 + 3] = uv[k * 4 + 3];
+                    o[12 + k * 4] = n.x; o[12 + k * 4 + 1] = n.y; o[12 + k * 4 + 2] = n.z; o[12 + k * 4 + 3] = uv[12 + k * 4 + 3];
+                }
+            }
+            // MODE 1
+            std::vector<float> boxes((std::size_t)g.nodes * 6, 0.0f);
+            std::vector<int> seen(g.nodes, 0), depthOf(g.nodes, -1);
+            for (std::size_t lv = 0; lv < g.levels->size(); ++lv)
+                for (int nd : (*g.levels)[lv]) { ++seen[(std::size_t)nd]; depthOf[(std::size_t)nd] = (int)lv; }
+            bool levelsOk = (*g.levels)[0].size() == 1 && (*g.levels)[0][0] == 0;
+            for (std::size_t lv = g.levels->size(); lv-- > 0;)
+                for (int nd : (*g.levels)[lv]) {
+                    const float* T = &(*g.nodeTable)[(std::size_t)nd * 8];
+                    Vec3 mn{1e30f, 1e30f, 1e30f}, mx{-1e30f, -1e30f, -1e30f};
+                    if (T[1] > 0.5f) {
+                        for (int k = 0; k < (int)T[1]; ++k)
+                            for (int c = 0; c < 3; ++c) {
+                                const Vec3 q = corner[(std::size_t)(T[0] + k) * 3 + (std::size_t)c];
+                                mn = Vec3::Min(mn, q); mx = Vec3::Max(mx, q);
+                            }
+                    } else {
+                        for (int ch : {(int)T[0], (int)T[2]}) {
+                            levelsOk = levelsOk && depthOf[(std::size_t)ch] == (int)lv + 1;
+                            const float* b = &boxes[(std::size_t)ch * 6];
+                            mn = Vec3::Min(mn, Vec3{b[0], b[1], b[2]}); mx = Vec3::Max(mx, Vec3{b[3], b[4], b[5]});
+                        }
+                    }
+                    float* b = &boxes[(std::size_t)nd * 6];
+                    b[0] = mn.x; b[1] = mn.y; b[2] = mn.z; b[3] = mx.x; b[4] = mx.y; b[5] = mx.z;
+                    float* o = &out[((std::size_t)g.root + 2u * (std::uint32_t)nd) * 4];
+                    o[0] = mn.x; o[1] = mn.y; o[2] = mn.z;
+                    o[3] = T[1] > 0.5f ? (float)g.triBase + 6.0f * T[4] : (float)g.root + T[4];
+                    o[4] = mx.x; o[5] = mx.y; o[6] = mx.z; o[7] = T[5];
+                }
+            for (int c : seen) levelsOk = levelsOk && c == 1;
+            int mismatched = 0;
+            for (std::size_t r = (std::size_t)g.root * 4; r < ((std::size_t)g.triBase + 6u * g.triangles) * 4; ++r)
+                if (std::fabs(out[r] - data[r]) > 1e-5f) ++mismatched;
+            std::printf("  GPU-skinned ball: %u triangles, %u nodes in %zu depths; %d floats differ from RayScene's records\n",
+                        g.triangles, g.nodes, g.levels->size(), mismatched);
+            CHECK(levelsOk);
+            CHECK(g.levels->size() >= 4);
+            CHECK(mismatched == 0);
+        }
+    }
+
     TEST_STEP("volumetric fog: its 8 point / spot lights are ChooseLights' most important, and stay chosen as the camera moves");
     {
         // A sun first (the fog takes none: it has its own sun term), then 12 lamps in a row down -z, 2 m apart, the far ones
@@ -811,7 +1027,8 @@ int main() {
             "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
             "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
             "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]}";
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "okr_roughness_test";
+        const okaytest::Sandbox tmpDir("okr_roughness", std::string(), false);   // this run's own (runs share the temp folder)
+        const std::filesystem::path dir = tmpDir.Dir();
         std::filesystem::create_directories(dir);
         const std::string file = (dir / "two.gltf").string();
         { std::ofstream f(file, std::ios::binary); f << gltf; }

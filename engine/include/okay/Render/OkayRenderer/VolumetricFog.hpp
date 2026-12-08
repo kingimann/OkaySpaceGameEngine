@@ -55,6 +55,14 @@ struct VolumetricFogInput {
     TextureHandle localShadowMap;           ///< the local atlas (a compare texture); invalid: no local shadows
     bool localRowsFromBottom = true;        ///< texture rows start at the bottom (OpenGL)
     float depthFar = 1.0f;          ///< the distance the linear depth picture's 1.0 stands for
+    /// Ray-traced global illumination (SceneRenderer, "Ray-traced global illumination"): its probes' mean radiance scales the
+    /// fog colour's scattered light where they are (a dark closed room's fog is dark, a lit corridor's bright), relative to
+    /// `giAmbient` (the luminance of the ambient light the fog colour stands for). Invalid `giProbes`: the fog colour as is.
+    ComputeBufferHandle giProbes;
+    float giGrid[4] = {0, 0, 0, 0};     ///< xyz probe counts, w the probes' first record
+    float giOrigin[4] = {0, 0, 0, 1};   ///< xyz probe (0, 0, 0), w the spacing
+    float giStride = 0.0f;              ///< records per probe
+    float giAmbient = 1.0f;
 };
 
 class VolumetricFog {
@@ -97,6 +105,7 @@ private:
     bool EnsureResources(const VolumetricFogSettings& s, int w, int h, TextureFormat format);
     Device* m_dev = nullptr;
     ProgramHandle m_scatter, m_integrate;
+    int m_probesStage = -1;               // the scatter program's `probes` buffer (ray-traced GI)
     int m_stage[2][2] = {{0, 1}, {0, 1}};   // per program: the stage of the cells (cellsOut / cellsIn) and of `result`
     PassProgram m_atlasProg, m_apply;
     PassProgram m_debugCopy;      // DebugReadAtlas's copy (post.okayshader with a copy surface), made on first use

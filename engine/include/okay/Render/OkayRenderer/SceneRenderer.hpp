@@ -24,6 +24,7 @@
 #include "okay/Render/OkayRenderer/EnvironmentLight.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
+#include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Render/OkayRenderer/ScreenEffects.hpp"
@@ -37,6 +38,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -178,6 +180,30 @@ public:
         std::uint32_t animatedMeshes = 0;        ///< meshes refilled as animated this frame (changing in place every frame)
         bool clustered = false;                  ///< lit read this frame's lights from the light clusters (ClusteredLighting)
         std::uint32_t lightsDropped = 0;         ///< lights past the limit (16 without clusters, kMaxClusterLights with)
+        // ---- ray tracing (RayTracing() below) ----
+        bool rayTraced = false;                  ///< this frame's sun shadow, occlusion and reflections came from rays
+        std::uint32_t rtInstances = 0;           ///< objects in the frame's ray-traced scene
+        std::uint64_t rtTriangles = 0;           ///< triangles in its distinct meshes' trees
+        std::uint32_t rtMeshesBuilt = 0;         ///< mesh trees built this frame (new or changed meshes)
+        bool rtTopRebuilt = false;               ///< the tree over the objects was built again (something moved)
+        std::uint32_t rtUploadRecords = 0;       ///< vec4 records of the hierarchy sent to the device this frame
+        std::uint32_t rtReflectors = 0;          ///< objects drawn into the reflection pass (smooth, reflective)
+        bool rtOverBudget = false;               ///< the scene had more than RayTracingTriangleBudget(): shadow maps
+        std::uint32_t rtDeforming = 0;           ///< skinned meshes in the ray scene (skinned on the CPU for it, refitted)
+        std::uint32_t rtGpuSkinned = 0;          ///< of the GPU-skinned ones: skinned and refitted on the GPU (rtskin)
+        std::uint32_t rtSkinDispatches = 0;      ///< rtskin.okayshader dispatches this frame (one skin, one per tree depth)
+        std::uint32_t rtDraws = 0;               ///< draws of the trace passes (instanced groups count once)
+        std::uint32_t rtInstancedDraws = 0;      ///< of those: draws of several copies at once
+        std::uint32_t rtLocalLights = 0;         ///< spot / point lights whose shadows the rays traced (no shadow tiles)
+        std::uint32_t rtSeeThrough = 0;          ///< see-through items traced for their sun shadow
+        std::uint32_t rtPictures = 0;            ///< base-colour pictures in the reflection atlas
+        bool rtGI = false;                       ///< the ray-traced probes lit this frame's ambient (RayTracedGI)
+        std::uint32_t rtGIProbes = 0;            ///< probes in their grid
+        std::uint32_t rtGIUpdated = 0;           ///< probes that shot their rays this frame
+        bool rtGIReset = false;                  ///< the grid changed: every probe starts again
+        bool rtHistory = false;                  ///< the temporal denoise had last frame's results to blend in
+        std::uint64_t rtHistoryBytes = 0;        ///< the denoise history's two buffers (16 bytes a pixel each; 0 off)
+        bool rtSsrMask = false;                  ///< the reflection pass skipped last frame's SSR hits
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
     std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
@@ -223,6 +249,41 @@ public:
     /// A caster whose bounding sphere is narrower than this many texels of a sun cascade is left out of that cascade (its
     /// shadow there would be under a texel: the filter could not show it). 0 keeps every caster. Stage 5, piece 2.
     static float& SmallCasterTexels() { static float texels = 1.0f; return texels; }
+    // ---- ray tracing (docs/rendering/okay_renderer.md, "Ray tracing"; RayTracing.hpp) --------------------------------
+    /// Ray-traced sun shadows (soft: a cone of rays the size of the sun's Soft Edges, smoothed by distance-aware
+    /// filtering), ambient occlusion and mirror reflections, traced through the scene's two-level hierarchy in a pass before
+    /// the colour pass (raytrace.okayshader, rtresolve.okayshader) and read by lit (RAYTRACED). They replace the sun's
+    /// shadow cascades in that frame. On where the device has compute and the frame's distinct meshes hold at most
+    /// RayTracingTriangleBudget() triangles (else the shadow maps, as before). OKAY_RAYTRACING=0 when the renderer starts,
+    /// or this switch set to false at any time, gives the shadow maps back.
+    static bool& RayTracing() { static bool on = true; return on; }
+    static std::uint64_t& RayTracingTriangleBudget() { static std::uint64_t triangles = 1000000; return triangles; }
+    /// The occlusion rays' length in metres (0: no ray-traced ambient occlusion).
+    static float& RayTracedOcclusion() { static float metres = 1.0f; return metres; }
+    /// Spot / point lights (those the shadow plan gives tiles to, in its order) whose shadows are traced instead of drawn
+    /// into tiles: at most 4 a frame (0: none; the rest keep their tiles).
+    static int& RayTracedLocalLights() { static int lights = 4; return lights; }
+    /// The temporal denoise: how much of the reprojected history the traced shadow, occlusion, local shadows and reflections
+    /// keep each frame (0: none, only the spatial filter; it is clamped to this frame's neighbourhood and dropped where the
+    /// point was hidden last frame).
+    static float& RayTracedHistory() { static float keep = 0.85f; return keep; }
+    /// Meshes skinned on the GPU for drawing are skinned on the GPU for the rays too (rtskin.okayshader: no CPU copy, the
+    /// tree refitted level by level on the GPU). Off (this switch, or OKAY_RT_GPU_SKIN=0 when the renderer starts): skinned
+    /// on the CPU for the rays and refitted there, as before.
+    static bool& RayTracedGpuSkinning() { static bool on = true; return on; }
+    /// Ray-traced global illumination (docs/rendering/okay_renderer.md, "Ray-traced global illumination"): the scene's
+    /// light-probe grid (LightProbeGrid; one is placed over the scene when it has none) is lit by rays each frame instead of
+    /// a bake, light bouncing off every surface, and lit reads it with a visibility test so light does not leak through
+    /// walls. On wherever the rays are (RayTracing()); OKAY_RAYTRACED_GI=0 when the renderer starts, or this switch, turns
+    /// it off. RayTracedGIProbes() probes shoot RayTracedGIRays (64) rays a frame, in turn; RayTracedGIHysteresis() of a
+    /// probe's old light is kept at each update.
+    static bool& RayTracedGI() { static bool on = true; return on; }
+    static int& RayTracedGIProbes() { static int probes = 256; return probes; }
+    static float& RayTracedGIHysteresis() { static float keep = 0.9f; return keep; }
+    static constexpr int kRayTracedGIRays = 64, kRayTracedGITexels = 8;
+    /// The ray-traced programs were built (the device has compute and the driver took them).
+    bool RayTracingReady() const { return m_rtOn; }
+    // ---- end of the ray tracing block ----
     const Stats& LastStats() const { return m_stats; }
     /// The pictures on the device: DDS pictures block-compressed, every picture streamed by mip level (Textures.hpp).
     TextureStreamer& Textures() { return *m_streamer; }
@@ -392,7 +453,7 @@ private:
     int PickViewSlot(const Mat4& vp, int w, int h);
     /// The slot PickViewSlot would pick for this camera, without taking one (-1: none matches).
     int FindViewSlot(const Mat4& vp, int w, int h) const;
-    PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned);
+    PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned, bool seeThrough = false);
     void DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h);
 
     Device& m_dev;
@@ -523,6 +584,97 @@ private:
     bool m_skyTried = false, m_postTried = false, m_particlesTried = false, m_depthTried = false;
     bool m_skyOk = false, m_postOk = false, m_particlesOk = false, m_depthOk = false;
     bool m_drawParticles = false;
+    // ---- ray tracing (RayTracing() above; SceneRenderer.cpp's "Ray tracing" block) ----
+    /// Build the ray-traced programs (Init). False: none (the shadow maps), with the reason logged.
+    bool RayTracingInit();
+    void RayTracingOff();
+    /// The frame's ray-traced scene: gather, build what changed, upload. False when this frame takes the shadow maps.
+    bool RayTracingPrepare(const Scene& scene, const GameObject* ignore, int w, int h);
+    /// The traced passes (views 1 and 2, where the sun's cascades would be) and their smoothing into the results buffer
+    /// (view 3): `sun` null for none; `sunShadows` the rays give the sun's shadow.
+    /// `vp`: the colour pass's view-projection (with the TAA jitter), so the traced pixels are the lit ones.
+    void RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h, const LightSample* sun, bool sunShadows,
+                        const Vec3& ambient, const Vec3& ambSky, const Vec3& ambGround);
+    /// Draw the visible opaque items (not wireframe, not see-through) for which `pick` says yes into `view` with `prog`
+    /// (`skinProg` for meshes skinned on the GPU), after `set` gave the item's uniforms. DrawLinearDepth's loop.
+    /// `instProg` (optional): copies of one static mesh go in one instanced draw (their matrices as per-instance data).
+    /// `seeThrough`: the see-through items instead of the opaque ones.
+    void DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
+                         const std::function<bool(const visibility::Item&)>& pick,
+                         const std::function<void(PassProgram&, const visibility::Item&)>& set,
+                         PassProgram* instProg = nullptr, bool seeThrough = false);
+    /// The reflection atlas's tile of a base-colour picture (u, v, width, height; width 0: none), made on first use.
+    void RayAtlasTile(const std::string& name, float tile[4]);
+    /// Pick the spot / point lights whose shadows are traced this frame (from the shadow plan's lights with tiles).
+    void RayTracingPickLocal(const ShadowPlan& plan, const std::vector<LightSample>& lights);
+    std::unique_ptr<RayScene> m_rt;
+    bool m_rtOn = false;                       // the programs were built
+    bool m_rtFrame = false;                    // this frame traces
+    PassProgram m_rtShadowProg, m_rtReflectProg, m_rtShadowSkin, m_rtReflectSkin;
+    PassProgram m_rtShadowInst, m_rtReflectInst;                  // INSTANCED
+    PassProgram m_rtLocalProg, m_rtLocalSkin, m_rtLocalInst;      // MODE 3: local lights' shadow rays
+    ProgramHandle m_rtResolve;
+    int m_rtResolveStage[7] = {0, 1, 2, 3, 4, 5, 6};   // rtShadow, rtReflect, rtLocal, rtClear, rtOut, histIn, histOut
+    // The temporal denoise's history (rtresolve.okayshader): one packed record a pixel, two buffers swapped every frame.
+    ComputeBufferHandle m_rtHist[2];
+    int m_rtHistLocals = 0;                    // the traced local lights the history was packed for
+    std::uint32_t m_rtHistCap = 0;
+    int m_rtHistCur = 0;
+    bool m_rtHistValid = false;
+    Mat4 m_rtPrevVp;                           // last traced frame's view-projection (with its jitter), OpenGL clip space
+    Vec3 m_rtPrevEye;
+    std::uint64_t m_rtSsrMaskFrame = 0;        // the frame that drew the SSR hit mask the reflection pass may read
+    TextureHandle m_rtBlack;                   // a 1 x 1 picture of 0 (no SSR mask)
+    const Scene* m_rtLastScene = nullptr;      // the scene the history and the probes belong to
+    std::uint64_t m_rtLastSceneKey = 0;
+    RenderTargetHandle m_rtLocalRt, m_rtClearRt;
+    TextureHandle m_rtAtlas;                   // base-colour pictures, 64 x 64 tiles in 1024 x 1024 (reflected hits)
+    std::vector<std::uint8_t> m_rtAtlasPixels;
+    std::unordered_map<std::string, int> m_rtTiles;   // picture name -> tile (-1: could not be made)
+    bool m_rtAtlasDirty = false;
+    int m_rtLocal[4] = {-1, -1, -1, -1};       // the traced local lights (light indices) this frame
+    float m_rtLocalU[4] = {-1, -1, -1, -1};    // lit's u_rtLocal
+    std::vector<Vec3> m_rtSkinPos, m_rtSkinNrm;   // a GPU-skinned mesh skinned on the CPU for the rays (no rtskin)
+    // GPU skinning for the rays (rtskin.okayshader): MODE 0 skins the triangles, MODE 1 refits one tree depth.
+    /// The frame's GPU-skinned meshes skinned into m_rtScene (view 0's compute, before every trace pass).
+    void RayTracingSkin();
+    ProgramHandle m_rtSkinProg[2];
+    int m_rtSkinStage[2][6] = {{0, 1, 2, 3, 4, 5}, {0, 1, 2, 3, 4, 5}};   // skin, rtScene, corners, cornersIn, boxesIn, boxesOut
+    struct RtSkinJob { const void* owner; const SkinnedMesh* skin; };
+    std::vector<RtSkinJob> m_rtSkinJobs;       // this frame's AddSkinnedGpu calls
+    ComputeBufferHandle m_rtSkinBuf, m_rtSkinCorners, m_rtSkinBoxes[2];
+    std::uint32_t m_rtSkinCap = 0, m_rtSkinCornersCap = 0, m_rtSkinBoxesCap = 0;
+    std::uint32_t m_rtSkinStatic = 0;          // records of the meshes' fixed tables (the palettes follow)
+    std::uint64_t m_rtSkinKey = 0;             // which meshes those tables are for
+    std::uint64_t m_rtSkinUploadedKey = 0;     // ... and the tables on the device
+    std::vector<float> m_rtSkinData;
+    std::vector<std::uint32_t> m_rtSkinBase;   // per job: its tables' first record (vertices, corners, node table, levels)
+    ComputeBufferHandle m_rtScene, m_rtOut;    // the hierarchy; the results (when the light clusters do not hold them)
+    std::uint32_t m_rtSceneCap = 0, m_rtOutCap = 0, m_clusterListsCap = 0;
+    RenderTargetHandle m_rtShadowRt, m_rtReflectRt;
+    int m_rtW = 0, m_rtH = 0;
+    float m_rtU[4] = {0, 0, 0, 0};             // lit's u_rt this frame
+    // Ray-traced global illumination (the probes' rays in view kGIRayView, their update in kGIUpdateView)
+    bool RayTracingGIInit();
+    /// The probe grid this frame (the scene's, or one placed over the ray scene) and its records. False: no GI this frame.
+    bool RayTracingGIPrepare(const Scene& scene);
+    void RayTracingGIDraw(ComputeBufferHandle probes, std::uint32_t base, const Vec3& toSun, const float sunColor[4],
+                          const Vec3& ambSky, const Vec3& ambGround, bool lightsBuf);
+    bool m_giOn = false, m_giFrame = false;
+    PassProgram m_giRayProg;                   // raytrace.okayshader MODE 4
+    ProgramHandle m_giUpdate;                  // ddgi.okayshader
+    int m_giStage[2] = {0, 1};                 // probeRays, probes
+    RenderTargetHandle m_giRaysRt;
+    int m_giRows = 0;
+    VertexBufferHandle m_giQuad;
+    float m_giOrigin[4] = {0, 0, 0, 1};        // probe (0, 0, 0), spacing
+    int m_giN[3] = {0, 0, 0};
+    std::uint32_t m_giRecords = 0, m_giNext = 0;
+    bool m_giReset = true;
+    std::uint64_t m_giTurn = 0;
+    float m_giLitU[4] = {0, 0, 0, 0};          // lit's u_ddgi
+    std::uint32_t m_giBaseRec = 0;             // the probes' first record this frame (the fog reads them too)
+    // ---- end of the ray tracing block ----
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;
     Stats m_stats;

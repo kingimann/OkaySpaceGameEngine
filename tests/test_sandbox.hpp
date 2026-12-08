@@ -13,6 +13,10 @@
 //   okaytest::Sandbox sandbox("vs_script_coverage", OKAY_SOURCE_DIR);   // first thing in main()
 //   ...
 //   CHECK(sandbox.Verify());                                            // last thing before TEST_MAIN_RESULT()
+//
+// With `enter` false it only makes the private folder (Dir(), Path()) and deletes it at the end: for tests that write a few
+// temp files by full path and must not change the current folder. Its name is unique to the run (the clock, and a random
+// number), so tests running at the same time never share a temp file.
 #include "okay/Core/SaveData.hpp"
 
 #include <chrono>
@@ -20,6 +24,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <random>
 #include <string>
 #include <system_error>
 
@@ -28,13 +33,16 @@ namespace okaytest {
 class Sandbox {
 public:
     /// `sourceDir`: the source tree to guard ("" = nothing to guard).
-    explicit Sandbox(const std::string& name, const std::string& sourceDir = std::string()) : m_source(sourceDir) {
+    /// `enter`: make the folder the current folder and the save folder (false: only make it).
+    explicit Sandbox(const std::string& name, const std::string& sourceDir = std::string(), bool enter = true)
+        : m_source(sourceDir), m_enter(enter) {
         namespace fs = std::filesystem;
         std::error_code ec;
         m_oldCwd = fs::current_path(ec);
         m_oldBase = okay::Save::BaseDir();
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        m_dir = fs::temp_directory_path(ec) / ("okay_sandbox_" + name + "_" + std::to_string((long long)stamp));
+        const unsigned salt = std::random_device{}();
+        m_dir = fs::temp_directory_path(ec) / ("okay_sandbox_" + name + "_" + std::to_string((long long)stamp) + "_" + std::to_string(salt));
         fs::create_directories(m_dir, ec);
         m_dir = fs::weakly_canonical(m_dir, ec);
         if (!m_source.empty()) {
@@ -46,20 +54,25 @@ public:
             }
             m_before = Snapshot();
         }
+        if (!m_enter) return;
         fs::current_path(m_dir, ec);
         okay::Save::SetBaseDir(m_dir.generic_string());
     }
     ~Sandbox() {
         namespace fs = std::filesystem;
         std::error_code ec;
-        okay::Save::SetBaseDir(m_oldBase);
-        fs::current_path(m_oldCwd, ec);
+        if (m_enter) {
+            okay::Save::SetBaseDir(m_oldBase);
+            fs::current_path(m_oldCwd, ec);
+        }
         fs::remove_all(m_dir, ec);
     }
     Sandbox(const Sandbox&) = delete;
     Sandbox& operator=(const Sandbox&) = delete;
 
     const std::filesystem::path& Dir() const { return m_dir; }
+    /// A file in the folder, as a generic string (forward slashes on every system).
+    std::string Path(const std::string& file) const { return (m_dir / file).generic_string(); }
 
     /// True when nothing in the guarded source tree was added, removed or rewritten since construction.
     /// Prints what changed.
@@ -104,6 +117,7 @@ private:
     }
 
     std::string m_source;
+    bool m_enter = true;
     std::filesystem::path m_dir, m_oldCwd;
     std::string m_oldBase;
     std::map<std::string, Stamp> m_before;

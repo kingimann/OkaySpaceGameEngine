@@ -50,6 +50,7 @@ bool VolumetricFog::Init(Device& dev) {
         for (const oshader::ProgramBuffer& pb : b.info.buffers) {
             if (pb.name == (mode == 0 ? "cellsOut" : "cellsIn")) m_stage[mode][0] = pb.stage;
             if (pb.name == "result") m_stage[mode][1] = pb.stage;
+            if (mode == 0 && pb.name == "probes") m_probesStage = pb.stage;
         }
     }
     m_dev = &dev;   // (the PassPrograms below take the device themselves)
@@ -199,6 +200,12 @@ RenderTargetHandle VolumetricFog::Apply(std::uint16_t& view, const VolumetricFog
             SamplerDesc cmp; cmp.clamp = true; cmp.compareLessEqual = true;
             if (shadow) dev.SetTexture(0, dev.FindUniform(p, "s_shadowMap"), in.shadowMap, cmp);
             if (local) dev.SetTexture(1, dev.FindUniform(p, "s_localShadowMap"), in.localShadowMap, cmp);
+            const bool gi = in.giProbes.Valid() && in.giStride > 0.0f;
+            const float giU[4] = {gi ? 1.0f : 0.0f, in.giStride, std::max(in.giAmbient, 0.01f), in.giGrid[3]};
+            set(p, "u_vfGi", giU);
+            set(p, "u_vfGiGrid", in.giGrid);
+            set(p, "u_vfGiOrigin", in.giOrigin);
+            if (m_probesStage >= 0) dev.SetComputeBuffer((std::uint8_t)m_probesStage, gi ? in.giProbes : m_result, BufferAccess::Read);
             dev.SetComputeBuffer((std::uint8_t)m_stage[0][0], m_cells, BufferAccess::Write);
             dev.Dispatch(view, p, (m_cellCount + 63) / 64);
         } else {

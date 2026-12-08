@@ -130,14 +130,15 @@ has run here (no Vulkan driver, no Mac): unverified.
 
 | Views | What | Program |
 |---|---|---|
-| 0-3 | the sun's cascades in one depth atlas (`PlanShadows`); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
-| 4-67 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame view 4 is the traces' smoothing, 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `rtresolve`, `raytrace` MODE 4, `ddgi` |
+| 0-3 | the sun's cascades in one depth atlas (`PlanShadows`; a cascade nothing in which moved is kept from the last frame and not drawn: the shadow cache, "Shadows: soft by distance, contact shadows, stable cascades, the cache"); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
+| 4-67 | spot / point / area light tiles, one view per tile (kept like the cascades when nothing in them moved), 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame view 4 is the traces' smoothing, 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `rtresolve`, `raytrace` MODE 4, `ddgi` |
 | 68-70 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
 | 71 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
 | 72-76 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
 | 77 | the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` |
 | 78 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
 | 79+ | the motion / SSR / fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
+| 79+ (GTAO's first pass) | the sun's contact shadows: a 0.4 m ray from each pixel toward the sun through the motion pass's distances, in the AO picture's blue; smoothed with the AO's history; lit reads them next frame | `gtao` MODE 0 / 1 |
 | 79+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
@@ -1464,6 +1465,65 @@ Written from: temporal supersampling and upsampling by reprojection with a jitte
 clamp (L. Yang, D. Nehab, P. Sander, P. Sitthi-amorn, J. Lawrence, H. Hoppe, "Amortized supersampling", SIGGRAPH Asia
 2009; B. Karis, "High quality temporal supersampling", SIGGRAPH 2014 course), the Halton sequence, the unsharp mask and
 Michelson contrast, and a moving-average feedback controller with a dead band. Our own code; no other project's code read.
+
+## Shadows: soft by distance, contact shadows, stable cascades, the cache (branch `local/okr-shadows`, 2026-12-08)
+
+**What existed.** The sun's cascades (`PlanShadows`, one depth atlas) and the spot / point / area tiles, both read with the
+hardware depth compare; the sun's filter: a ring of six taps, then a 12-tap Poisson disk whose radius widens by the sun's
+Soft Edges times the share of the ring that was shadowed (not by the distance to the caster); the local tiles: the same
+disk at a fixed radius. Cascades already tied to the world's texel grid (`shadowmath::CascadeSnapShift`, used by
+`FitCascade`) with radii rounded to 9 % steps, and the outer 18 % of each cascade blended into the next (the last fades
+out). The ray-traced shadows (above) soften with distance, but only where rays run. The flat "ground contact shadows" are
+the planar fallback when shadow maps are off, not screen-space. Nothing kept a shadow map from one frame to the next.
+`shadowmath` already had `PenumbraTexels` and `DiscTap` for the software renderer. Found with `grep` (as before,
+`find_existing.py` was not used: it hung for others).
+
+**What was added** (each a `RendererSwitch` at the end of the table, `SceneRenderer::ScreenSettings`, the editor's
+Graphics features window under "Light and shadow"):
+
+- **Soft shadows by distance** (`soft_shadows`, `OKAY_SOFT_SHADOWS`; from Medium). In the manner of percentage-closer soft
+  shadows (Fernando 2005): a blocker search, then one filter whose radius is half the penumbra the blockers give by similar
+  triangles. The sun's size is `shadowmath::SunHalfAngle(Soft Edges)` (0.27 to 2.6 degrees), a lamp's radius
+  `shadowmath::LightSourceRadius(Soft Edges)` (2 to 32 cm, in `u_lightRect.w`), the same numbers the ray-traced shadows now
+  take from there. lit has no room for a second, plain-depth sampler (16 are used), so the search reads only the compare
+  samplers: 17 taps (the centre and a golden-angle spiral out to 60 texels), each compared at the receiver's depth and at
+  six depths moved toward the light, the gaps whose penumbras would be 1, 3, 8, 20, 50 and 120 texels (for a lamp the
+  points moved along the ray to it, so they stay on the same texel). The share of the blocked taps still blocked at each
+  depth is the blockers' spread of penumbras; its integral is their mean penumbra (the mean of a quantity from its
+  survival function). The filter: 32 taps of Vogel's disc, turned per pixel; each tap compares against the receiver's
+  plane there (two tangents projected into the map; slope capped at 6, as `shadowmath::SlopeTan`), so a wide filter on
+  sloped ground does not shadow itself. At least the old radius (ShadowSoftness texels). Off: the old filter, unchanged.
+- **Contact shadows** (`contact_shadows`, `OKAY_CONTACT_SHADOWS`; from High, where corner shading is Detailed). The
+  horizon AO pass (`gtao.okayshader` MODE 0) also marches, per pixel, 16 steps of a 0.4 m ray toward the sun
+  (`ScreenSettings::contactLength`) through the motion pass's distances; a step behind a nearer surface by less than a
+  quarter of the ray is blocked (near steps count fully, the far end and the picture's border fade). The result goes in
+  the AO picture's blue, through the AO's temporal history (clamped to the 3 x 3 neighbourhood), and lit takes the
+  minimum of it and the sun's shadow, last frame's, read where the point was then (as the AO itself). The sun only; not
+  in a frame whose sun shadow is traced.
+- **Cascade stability**: nothing new was needed (snapping and blending existed); a pixel test now checks it.
+- **The shadow cache** (`shadow_cache`, `OKAY_SHADOW_CACHE`; every level). Per cascade tile and per local tile a key:
+  the light's matrices, the atlas, and every caster the view would draw (the same tests as `DrawCasters`: object, mesh,
+  its arrays, `meshhash::MeshSample`, model matrix), `SceneRenderer::ShadowViewKey`. A view whose key equals the one last
+  drawn into its tile is kept: no draws, no clear. When every view is drawn, one clear as before; when only some are,
+  each is drawn in a view the size of its tile (bgfx clears a view's whole rectangle), with the tile's own projection.
+  A view with a skinned or Character caster is never kept. `Stats::shadowViewsDrawn`, `shadowViewsCached`,
+  `cascadesDrawn`, `localTilesDrawn`.
+
+**Checked** (Linux, OpenGL on llvmpipe; `okay_renderer_gl`, `okay_renderer`, `okr_shaders*`, `display_settings`):
+RESULTS
+
+**Not done / unverified:** contact shadows only from the sun, only with Detailed corner shading, one frame late; the
+blocker search is 119 compares a shadowed pixel plus 32 for the filter (llvmpipe numbers above; not measured on a GPU);
+the cache's keys walk every caster of every shadow view every frame (CPU), and a lone-vertex edit that
+`meshhash::MeshSample` does not sample is missed (as `MeshFor`); Direct3D, Vulkan, Metal unverified.
+
+Written from: R. Fernando, "Percentage-Closer Soft Shadows" (SIGGRAPH 2005 sketch) for the blocker search and the
+similar-triangles penumbra; the mean of a non-negative quantity as the integral of its survival function (our own way of
+getting the blockers' mean from compare samples only); H. Vogel, "A better way to construct the sunflower head" (1979)
+for the golden-angle taps; receiver-plane depth from the receiver's tangents (as `shadowmath::ReceiverPlaneShift`
+describes); screen-space ray marching through a depth picture (M. McGuire, M. Mara, "Efficient GPU Screen-Space Ray
+Tracing", JCGT 2014) for the contact ray; the disc's covered share (circle-segment area) for the 10-90 % width. Our own
+code; no other project's code or shader read.
 
 ## Next: the plan after stage 3 (item 6)
 

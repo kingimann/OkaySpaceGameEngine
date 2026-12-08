@@ -1546,5 +1546,30 @@ int main() {
         CHECK(SceneSerializer::Serialize(b2) == text);
     }
 
+    TEST_STEP("soft shadows' maths (ShadowMath.hpp): the light's size, the penumbra by similar triangles, a round light's edge");
+    {
+        // The sun's half angle from Soft Edges (0: about the real sun's 0.27 degrees) and a lamp's radius; the same numbers
+        // the ray-traced shadows use.
+        CHECK(std::fabs(shadowmath::SunHalfAngle(0.0f) - 0.0047f) < 1e-6f && std::fabs(shadowmath::SunHalfAngle(1.0f) - 0.0447f) < 1e-6f);
+        CHECK(shadowmath::SunHalfAngle(-1.0f) == shadowmath::SunHalfAngle(0.0f) && shadowmath::SunHalfAngle(5.0f) == shadowmath::SunHalfAngle(1.0f));
+        CHECK(std::fabs(shadowmath::LightSourceRadius(0.0f) - 0.02f) < 1e-6f && std::fabs(shadowmath::LightSourceRadius(1.0f) - 0.32f) < 1e-6f);
+        // Similar triangles: a 1 m light 10 m away, a blocker 2 m in front of the receiver: 1 x 2 / 8 = 0.25 m; touching: 0.
+        CHECK(std::fabs(shadowmath::PenumbraWidth(1.0f, 10.0f, 2.0f) - 0.25f) < 1e-6f && shadowmath::PenumbraWidth(1.0f, 10.0f, 0.0f) == 0.0f);
+        CHECK(shadowmath::PenumbraWidth(0.5f, 10.0f, 4.0f) > shadowmath::PenumbraWidth(0.5f, 10.0f, 2.0f));
+        // The sun: 2 tan(half angle) x gap (0.1 rad, 3 m: 0.6027 m).
+        CHECK(std::fabs(shadowmath::SunPenumbraWidth(0.1f, 3.0f) - 2.0f * std::tan(0.1f) * 3.0f) < 1e-6f);
+        // A round light's covered share across an edge: 1/2 at the centre, 0 and 1 past the rim, and 10 % / 90 % at
+        // +/-0.687 of its radius (the 10-90 % width the GL test compares with: 0.687 of the penumbra's full width).
+        CHECK(std::fabs(shadowmath::DiscCoveredShare(0.0f, 1.0f) - 0.5f) < 1e-6f);
+        CHECK(shadowmath::DiscCoveredShare(1.2f, 1.0f) == 0.0f && shadowmath::DiscCoveredShare(-1.2f, 1.0f) == 1.0f);
+        CHECK(std::fabs(shadowmath::DiscCoveredShare(0.687f, 1.0f) - 0.1f) < 0.002f && std::fabs(shadowmath::DiscCoveredShare(-0.687f, 1.0f) - 0.9f) < 0.002f);
+        float prev = 1.0f;
+        for (int k = -10; k <= 10; ++k) {   // falls all the way across
+            const float v = shadowmath::DiscCoveredShare(k * 0.1f, 1.0f);
+            CHECK(v <= prev + 1e-6f);
+            prev = v;
+        }
+    }
+
     TEST_MAIN_RESULT();
 }

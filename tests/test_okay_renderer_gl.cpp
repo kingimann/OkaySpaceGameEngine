@@ -24,6 +24,7 @@
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Render/Visibility.hpp"
+#include "okay/Render/ShadowSetup.hpp"   // PlanShadows, shadowmath (the shadow steps)
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
@@ -724,6 +725,9 @@ int main() {
         sc0->Screen().fog.on = false;   // the old renderers' fog is the analytic one
         sc0->Screen().sky.atmosphere = false;   // the old renderers' procedural sky is the analytic gradient
         sc0->Screen().sky.clouds = false;
+        // ... nor soft shadows by distance nor contact shadows (the shadow steps below turn them on and measure them).
+        sc0->Screen().softShadows = false;
+        sc0->Screen().contactShadows = false;
     }
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
@@ -4341,6 +4345,378 @@ int main() {
         sun->transform->localRotation = Quat::Euler(pitch, yaw, 0);
         return sun;
     };
+
+    // ---- shadows: soft by distance, contact shadows, stable cascades, the cache (docs/rendering/okay_renderer.md,
+    // "Shadows: soft by distance, contact shadows, stable cascades, the cache"). The shadow maps (no rays) for all of them.
+    SceneRenderer::RayTracing() = false;
+    // The 10 % to 90 % width (metres) of a shadow edge across the floor at `at`, along `across` (unit, on the floor), each
+    // sample the mean of 9 samples 5 cm apart along `along` (the filter's per-pixel noise averages out); and the contrast.
+    auto shadowEdge = [&](const std::vector<std::uint8_t>& px, const Mat4& vp, int W, int H, Vec3 at, Vec3 across, Vec3 along) {
+        std::vector<float> l;
+        for (int k = 0; k <= 200; ++k) {
+            float sum = 0.0f;
+            for (int j = -4; j <= 4; ++j) sum += Luma(px, rtScenePixel(vp, W, H, at + across * (-1.0f + k * 0.01f) + along * (0.05f * j)));
+            l.push_back(sum / 9.0f);
+        }
+        float lo = 255.0f, hi = 0.0f;
+        for (float v : l) { lo = std::min(lo, v); hi = std::max(hi, v); }
+        const float a = lo + 0.1f * (hi - lo), b = lo + 0.9f * (hi - lo);
+        // From the dark side (-across) outward: the first sample above 10 % and the first above 90 %.
+        std::size_t k10 = 0, k90 = 0;
+        while (k10 + 1 < l.size() && l[k10] < a) ++k10;
+        while (k90 + 1 < l.size() && l[k90] < b) ++k90;
+        return std::make_pair((float)(k90 - k10) * 0.01f, hi - lo);
+    };
+
+    TEST_STEP("soft shadows: the sun's penumbra widens with the gap to the caster, as 2 tan(half angle) x gap");
+    if (SceneRenderer* shs = r->Scene3D()) {
+        // A thin wall (3 m wide, 5 m tall) across the sun's way, the sun 40 degrees up with Soft Edges 1, seen from above:
+        // the wall's side edge casts a line along the shadow; across it the edge's 10-90 % width is measured 0.8, 2 and 4 m
+        // from the wall's foot. A round light's edge goes 10 % to 90 % over 0.687 of the penumbra's full width
+        // (shadowmath::DiscCoveredShare), and the penumbra is 2 tan(half angle) x gap (shadowmath::SunPenumbraWidth).
+        Scene s{"pcss sun"};
+        AddLightFloor(s, 24.0f);
+        rtSun(s, 40.0f, 0.0f, 1.0f);
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const Vec3 sunDir = SceneLight::Direction().Normalized();
+        Vec3 away{sunDir.x, 0.0f, sunDir.z};
+        away = away.Normalized();
+        const Vec3 across = Vec3::Cross(Vec3{0, 1, 0}, away).Normalized();
+        const float elev = std::asin(std::min(1.0f, std::max(-sunDir.y, 0.0f)));
+        GameObject* wall = s.CreateGameObject("Wall");
+        wall->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        const bool alongZ = std::fabs(away.z) > std::fabs(away.x);
+        wall->transform->localScale = alongZ ? Vec3{3.0f, 5.0f, 0.1f} : Vec3{0.1f, 5.0f, 3.0f};
+        const Vec3 foot = away * -2.5f;
+        wall->transform->localPosition = foot + Vec3{0, 2.5f, 0};
+        s.Update(0.0f);
+        const int W = 384, H = 384;
+        const Vec3 eye{0.0f, 14.0f, 0.001f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const SceneRenderer::ScreenSettings keep = shs->Screen();
+        auto draw = [&](bool soft) {
+            shs->Screen().softShadows = soft;
+            std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            return px;
+        };
+        std::vector<std::uint8_t> hard = draw(false);
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<std::uint8_t> soft = draw(true);
+        const double msSoft = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const SceneRenderer::Stats st = shs->LastStats();
+        const auto t1 = std::chrono::steady_clock::now();
+        draw(false);
+        const double msHard = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+        shs->Screen() = keep;
+        ShadowsEnabled() = wasOn;
+        // The edge: the wall's side (+across) at 1.5 m from its middle line.
+        const float half = shadowmath::SunHalfAngle(1.0f);
+        const float alongAt[3] = {0.8f, 2.0f, 4.0f};
+        float wSoft[3], wHard[3], want[3], cSoft[3];
+        for (int i = 0; i < 3; ++i) {
+            const Vec3 at = foot + away * alongAt[i] + across * 1.5f;
+            const auto ps = shadowEdge(soft, vp, W, H, at, across, away), ph = shadowEdge(hard, vp, W, H, at, across, away);
+            wSoft[i] = ps.first; cSoft[i] = ps.second; wHard[i] = ph.first;
+            want[i] = 0.687f * shadowmath::SunPenumbraWidth(half, alongAt[i] / std::max(std::cos(elev), 0.1f));
+            std::printf("  %.1f m from the wall: the edge's 10-90 %% width %.3f m soft (contrast %.0f), %.3f m without; the formula %.3f m\n",
+                        alongAt[i], wSoft[i], cSoft[i], wHard[i], want[i]);
+        }
+        std::printf("  soft shadows by distance: %s; %.1f ms a frame with them, %.1f ms without (llvmpipe, one frame each)\n",
+                    st.softShadows ? "on" : "off", msSoft, msHard);
+        CHECK(st.softShadows && st.cascades >= 1);
+        for (int i = 0; i < 3; ++i) CHECK(cSoft[i] > 40.0f);
+        // Close to the formula where the penumbra is wider than the filter's floor (2 and 4 m), and growing with the gap.
+        CHECK(wSoft[1] > 0.6f * want[1] && wSoft[1] < 1.5f * want[1] + 0.03f);
+        CHECK(wSoft[2] > 0.6f * want[2] && wSoft[2] < 1.5f * want[2] + 0.03f);
+        CHECK(wSoft[2] > 2.0f * wSoft[0] && wSoft[1] > wSoft[0]);
+        // Without them the edge keeps about the same width all along (the old filter), much narrower far away.
+        CHECK(wHard[2] < 0.6f * wSoft[2]);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_soft_shadows_off.png", rhitest::FlipRows(hard.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_soft_shadows_on.png", rhitest::FlipRows(soft.data(), W, H), W, H);
+        }
+    }
+
+    TEST_STEP("soft shadows: a point light's penumbra widens with the gap, as diameter x gap / (distance - gap)");
+    if (SceneRenderer* shs = r->Scene3D()) {
+        // The same wall (3 m wide across x, at z = 0), a point light 7 m up and 3 m in front of it with Soft Edges 1 (a
+        // 0.32 m ball). The wall's +x edge throws the line x = 1.5 - 0.5 z on the floor behind it (z < 0); across that line
+        // (along (1, 0.5), which is square to the light's rays there) the edge's width is measured at z = -0.5 and -2.5.
+        Scene s{"pcss point"};
+        AddLightFloor(s, 24.0f);
+        GameObject* wall = s.CreateGameObject("Wall");
+        wall->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        wall->transform->localScale = Vec3{3.0f, 5.0f, 0.1f};
+        wall->transform->localPosition = Vec3{0, 2.5f, 0};
+        GameObject* lamp = s.CreateGameObject("Lamp");
+        Light* ll = lamp->AddComponent<Light>();
+        ll->type = Light::Type::Point;
+        ll->range = 40.0f; ll->intensity = 2.0f; ll->ambient = 0.1f;
+        ll->shadowSoftness = 1.0f;
+        const Vec3 lpos{0, 7.0f, 3.0f};
+        lamp->transform->localPosition = lpos;
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const int W = 384, H = 384;
+        const Vec3 eye{1.5f, 14.0f, -1.0f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{1.5f, 0, -1.001f}, Vec3{0, 0, -1});
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const SceneRenderer::ScreenSettings keep = shs->Screen();
+        shs->Screen().softShadows = true;
+        std::vector<std::uint8_t> soft = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const SceneRenderer::Stats st = shs->LastStats();
+        shs->Screen().softShadows = false;
+        std::vector<std::uint8_t> hard = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        shs->Screen() = keep;
+        ShadowsEnabled() = wasOn;
+        const Vec3 lineDir = Vec3{-0.5f, 0, 1.0f}.Normalized();   // along the edge's line on the floor
+        const Vec3 crossDir = Vec3{1.0f, 0, 0.5f}.Normalized();   // across it, away from the shadow
+        const float zs[2] = {-0.5f, -2.5f};
+        float wSoft[2], wHard[2], want[2], cSoft[2];
+        for (int i = 0; i < 2; ++i) {
+            const Vec3 f{1.5f - 0.5f * zs[i], 0.0f, zs[i]};
+            const float dist = (lpos - f).Magnitude();
+            const float gap = dist * (-zs[i]) / (lpos.z - zs[i]);   // where the ray to the lamp crosses the wall (z = 0)
+            want[i] = 0.687f * shadowmath::PenumbraWidth(2.0f * shadowmath::LightSourceRadius(1.0f), dist, gap);
+            const auto ps = shadowEdge(soft, vp, W, H, f, crossDir, lineDir), ph = shadowEdge(hard, vp, W, H, f, crossDir, lineDir);
+            wSoft[i] = ps.first; cSoft[i] = ps.second; wHard[i] = ph.first;
+            std::printf("  z %.1f (gap %.2f m of %.2f m): the edge's 10-90 %% width %.3f m soft (contrast %.0f), %.3f m without; the formula %.3f m\n",
+                        zs[i], gap, dist, wSoft[i], cSoft[i], wHard[i], want[i]);
+        }
+        CHECK(st.softShadows && st.localShadowTiles >= 1);
+        CHECK(cSoft[0] > 30.0f && cSoft[1] > 20.0f);
+        CHECK(wSoft[1] > 0.55f * want[1] && wSoft[1] < 1.6f * want[1] + 0.04f);
+        CHECK(wSoft[1] > 1.8f * wSoft[0]);
+        CHECK(wHard[1] < 0.7f * wSoft[1]);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_soft_point_off.png", rhitest::FlipRows(hard.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_soft_point_on.png", rhitest::FlipRows(soft.data(), W, H), W, H);
+        }
+    }
+
+    TEST_STEP("contact shadows: a small object the shadow map leaves out still darkens the floor beside it");
+    if (SceneRenderer* shs = r->Scene3D()) {
+        // A 6 cm cube on the floor; the cascades leave out casters narrower than 40 of their texels (SmallCasterTexels, set
+        // high here so the map misses it, as a coarse cascade misses small detail). The contact ray (0.4 m toward the sun,
+        // through the depth picture) still finds it: the floor just behind it, away from the sun, is darker; open floor is not.
+        Scene s{"contact"};
+        AddLightFloor(s, 12.0f);
+        GameObject* pebble = s.CreateGameObject("Pebble");
+        auto* pr = pebble->AddComponent<MeshRenderer>();
+        pr->mesh = Mesh::Cube(1.0f);
+        pr->color = Color::FromBytes(200, 200, 200);
+        pebble->transform->localScale = Vec3{0.06f, 0.06f, 0.06f};
+        pebble->transform->localPosition = Vec3{0, 0.03f, 0};
+        GameObject* sun = rtSun(s, 35.0f, 30.0f, 0.2f);
+        sun->GetComponent<Light>()->ambient = 0.15f;
+        s.renderSettings.skybox = false;
+        s.renderSettings.post.ssao = true;   // the horizon pass the contact rays ride on
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const int W = 256, H = 256;
+        const Vec3 eye{0.0f, 1.2f, 0.9f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        const bool wasOn = ShadowsEnabled();
+        const float smallWas = SceneRenderer::SmallCasterTexels();
+        ShadowsEnabled() = true;
+        SceneRenderer::SmallCasterTexels() = 40.0f;
+        const SceneRenderer::ScreenSettings keep = shs->Screen();
+        shs->Screen().aoHorizon = true;
+        shs->Screen().ao = true;
+        auto frames = [&](bool contact) {
+            shs->Screen().contactShadows = contact;
+            std::vector<std::uint8_t> px;
+            for (int f = 0; f < 6; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            return px;
+        };
+        std::vector<std::uint8_t> off = frames(false);
+        const SceneRenderer::Stats stOff = shs->LastStats();
+        std::vector<std::uint8_t> on = frames(true);
+        const SceneRenderer::Stats stOn = shs->LastStats();
+        shs->Screen() = keep;
+        SceneRenderer::SmallCasterTexels() = smallWas;
+        ShadowsEnabled() = wasOn;
+        Vec3 away = SceneLight::Direction();
+        away.y = 0.0f;
+        away = away.Normalized();
+        // Just behind the cube (5 cm past its far side), and open floor 1 m to the side.
+        const Vec3 behind = away * 0.08f, open = Vec3::Cross(Vec3{0, 1, 0}, away).Normalized() * 1.0f;
+        float offB = 0.0f, onB = 0.0f;
+        for (int k = -1; k <= 1; ++k) {   // three points across the strip behind the cube
+            const Vec3 p = behind + Vec3::Cross(Vec3{0, 1, 0}, away).Normalized() * (0.015f * k);
+            offB += Luma(off, rtScenePixel(vp, W, H, p)) / 3.0f;
+            onB += Luma(on, rtScenePixel(vp, W, H, p)) / 3.0f;
+        }
+        const float offO = Luma(off, rtScenePixel(vp, W, H, open)), onO = Luma(on, rtScenePixel(vp, W, H, open));
+        std::printf("  small casters left out of the cascades: %u; behind the cube %.1f without contact shadows, %.1f with; open floor %.1f / %.1f;"
+                    " marched: %d, in lit: %d\n", stOff.smallCastersSkipped, offB, onB, offO, onO, (int)stOn.screenContactShadows, (int)stOn.aoInLit);
+        CHECK(stOff.smallCastersSkipped >= 1 && stOn.screenContactShadows && stOn.aoInLit && !stOff.screenContactShadows);
+        CHECK(onB < offB - 15.0f);
+        CHECK(std::fabs(onO - offO) < 3.0f);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_contact_off.png", rhitest::FlipRows(off.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_contact_on.png", rhitest::FlipRows(on.data(), W, H), W, H);
+        }
+    }
+
+    TEST_STEP("stable cascades: moving the camera by less than a shadow texel changes no pixel of a still scene");
+    if (r->Scene3D()) {
+        // A big floor (the cascades follow the camera, not the scene's box) with posts and boxes, seen straight down by an
+        // orthographic camera 4 m across at 256 pixels: one pixel is 1/64 m exactly. The camera moves one pixel sideways;
+        // the cascade's texel is bigger than that (256 texels across). Where the shadows' grid is tied to the world
+        // (shadowmath::CascadeSnapShift) the picture is the same picture moved by one pixel. Hard edges (softness 0) so the
+        // per-pixel turn of the filter does not enter; one cascade, compared inside its inner part (the last 18 % fades).
+        Scene s{"stable"};
+        AddLightFloor(s, 200.0f);
+        for (int i = 0; i < 6; ++i) {
+            GameObject* p = s.CreateGameObject("Post");
+            p->AddComponent<MeshRenderer>()->mesh = i % 2 ? Mesh::Cube(1.0f) : Mesh::Sphere(0.5f, 16, 12);
+            p->transform->localScale = Vec3{0.25f + 0.1f * i, 0.4f + 0.3f * i, 0.25f + 0.05f * i};
+            p->transform->localPosition = Vec3{-1.2f + 0.5f * i, 0.2f + 0.15f * i, (i % 3 - 1) * 0.7f};
+            p->transform->localRotation = Quat::Euler(0.0f, 17.0f * i, 0.0f);
+        }
+        rtSun(s, 50.0f, 30.0f, 0.0f);
+        s.renderSettings.skybox = false;
+        s.renderSettings.post.ssao = false;   // nothing that changes from frame to frame
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const int W = 256, H = 256;
+        const float px = 1.0f / 64.0f;
+        const bool wasOn = ShadowsEnabled();
+        const float softWas = ShadowSoftness();
+        const int resWas = ShadowMapResolution(), casWas = ShadowCascades();
+        ShadowsEnabled() = true;
+        ShadowSoftness() = 0.0f;
+        ShadowMapResolution() = 256;
+        ShadowCascades() = 1;
+        auto shot = [&](float dx) {
+            const Vec3 eye{0.25f + dx, 20.0f, 0.25f};
+            const Mat4 vp = Mat4::Ortho(-2.0f, 2.0f, -2.0f, 2.0f, 0.1f, 60.0f) * Mat4::LookAt(eye, eye - Vec3{0, 20.0f, 0}, Vec3{0, 0, -1});
+            r->RenderScene(s, vp, eye, W, H, clear);
+            return rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        };
+        const std::vector<std::uint8_t> a = shot(0.0f), b = shot(px);
+        ShadowPlan plan;
+        {
+            const Vec3 eye{0.25f, 20.0f, 0.25f};
+            const Mat4 vp = Mat4::Ortho(-2.0f, 2.0f, -2.0f, 2.0f, 0.1f, 60.0f) * Mat4::LookAt(eye, eye - Vec3{0, 20.0f, 0}, Vec3{0, 0, -1});
+            PlanShadows(s, vp, eye, plan);
+        }
+        const SceneRenderer::Stats st = r->Scene3D()->LastStats();
+        ShadowsEnabled() = wasOn;
+        ShadowSoftness() = softWas;
+        ShadowMapResolution() = resWas;
+        ShadowCascades() = casWas;
+        // b's pixel x shows what a's pixel x + 1 showed (or x - 1: whichever matches; the check is that one does).
+        auto compare = [&](int shift, int* worst, int* off) {
+            double sum = 0.0; int n = 0; *worst = 0; *off = 0;
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const float wx = (x + 0.5f) / W * 4.0f - 2.0f, wy = (y + 0.5f) / H * 4.0f - 2.0f;
+                    if (wx * wx + wy * wy > 1.6f * 1.6f) continue;   // inside the cascade's inner part
+                    const int xa = x + shift;
+                    if (xa < 0 || xa >= W) continue;
+                    for (int k = 0; k < 3; ++k) {
+                        const int d = std::abs((int)a[((std::size_t)y * W + xa) * 4 + k] - (int)b[((std::size_t)y * W + x) * 4 + k]);
+                        sum += d; *worst = std::max(*worst, d);
+                        *off += d > 3;
+                    }
+                    ++n;
+                }
+            return n ? sum / (3.0 * n) : 255.0;
+        };
+        int w1, o1, w2, o2, w0, o0;
+        const double m1 = compare(1, &w1, &o1), m2 = compare(-1, &w2, &o2), m0 = compare(0, &w0, &o0);
+        const bool firstMatches = m1 <= m2;
+        const double m = firstMatches ? m1 : m2;
+        const int worst = firstMatches ? w1 : w2, off = firstMatches ? o1 : o2;
+        std::printf("  cascade texel %.4f m, the camera moved %.4f m: moved picture against the first, mean %.3f, worst %d, %d values off by"
+                    " more than 3 (not moved back: mean %.2f); cascades %u\n", plan.cascades ? plan.cascade[0].texelWorld : 0.0f, px, m, worst,
+                    off, m0, st.cascades);
+        CHECK(plan.cascades == 1 && plan.cascade[0].texelWorld > px);
+        CHECK(st.cascades == 1);
+        CHECK(m0 > 0.5);                 // the scene is not flat: an unshifted comparison does differ
+        CHECK(m < 0.05 && worst <= 3);   // shifted back by the pixel, the shadows are where they were
+    }
+
+    TEST_STEP("shadow cache: nothing moved, no shadow view is drawn again; one box moved, only the views it is in");
+    if (SceneRenderer* shs = r->Scene3D()) {
+        // The sun's cascades and a point lamp's six faces. Box A is beside the lamp on +x (the +X face), box B on -x.
+        Scene s{"cache"};
+        AddLightFloor(s, 20.0f);
+        GameObject* boxA = s.CreateGameObject("A");
+        boxA->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        boxA->transform->localScale = Vec3{0.4f, 0.4f, 0.4f};
+        boxA->transform->localPosition = Vec3{2.5f, 1.4f, 0.0f};
+        GameObject* boxB = s.CreateGameObject("B");
+        boxB->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        boxB->transform->localScale = Vec3{0.4f, 0.4f, 0.4f};
+        boxB->transform->localPosition = Vec3{-2.5f, 1.4f, 0.0f};
+        rtSun(s, 55.0f, 30.0f, 0.3f);
+        GameObject* lamp = s.CreateGameObject("Lamp");
+        Light* ll = lamp->AddComponent<Light>();
+        ll->type = Light::Type::Point;
+        ll->range = 12.0f; ll->intensity = 1.5f;
+        lamp->transform->localPosition = Vec3{0, 1.5f, 0};
+        s.renderSettings.skybox = false;
+        s.renderSettings.post.ssao = false;   // nothing that changes from frame to frame
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const int W = 192, H = 144;
+        const Vec3 eye{0, 6.0f, 7.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const SceneRenderer::ScreenSettings keep = shs->Screen();
+        shs->Screen().shadowCache = true;
+        auto frame = [&]() { return rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H); };
+        const std::vector<std::uint8_t> f1 = frame();
+        const SceneRenderer::Stats s1 = shs->LastStats();
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::vector<std::uint8_t> f2 = frame();
+        const double msCached = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const SceneRenderer::Stats s2 = shs->LastStats();
+        boxA->transform->localPosition = Vec3{2.5f, 1.4f, 0.3f};
+        s.Update(0.0f);
+        const std::vector<std::uint8_t> f3 = frame();
+        const SceneRenderer::Stats s3 = shs->LastStats();
+        shs->Screen().shadowCache = false;
+        const auto t1 = std::chrono::steady_clock::now();
+        const std::vector<std::uint8_t> f4 = frame();   // the same scene, every view drawn
+        const double msAll = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+        const SceneRenderer::Stats s4 = shs->LastStats();
+        shs->Screen() = keep;
+        ShadowsEnabled() = wasOn;
+        // Which local tile is which face: the plan's first tile for the lamp, the faces in the order +X -X +Y -Y +Z -Z.
+        ShadowPlan plan;
+        PlanShadows(s, vp, eye, plan, 8192, ShadowPlan::kMaxLocalGrid);
+        const int first = plan.local.empty() ? 0 : plan.local[0].firstTile;
+        int big12 = 0, big34 = 0;
+        const double d12 = MeanAbs(f1, f2, &big12), d34 = MeanAbs(f3, f4, &big34);
+        std::printf("  frame 1: drawn %u, kept %u (%u draws); frame 2 (still): drawn %u, kept %u (%u shadow draws); box A moved: drawn %u"
+                    " (cascades 0x%x, tiles 0x%llx), kept %u; cache off: drawn %u\n", s1.shadowViewsDrawn, s1.shadowViewsCached, s1.shadowDraws,
+                    s2.shadowViewsDrawn, s2.shadowViewsCached, s2.shadowDraws, s3.shadowViewsDrawn, s3.cascadesDrawn,
+                    (unsigned long long)s3.localTilesDrawn, s3.shadowViewsCached, s4.shadowViewsDrawn);
+        std::printf("  pictures: still frame against the first, mean %.3f (%d off by > 40); after the move, cached against all drawn, mean %.3f"
+                    " (%d); %.1f ms a frame kept, %.1f ms all drawn (llvmpipe, one frame each)\n", d12, big12, d34, big34, msCached, msAll);
+        const std::uint32_t views = s1.cascades + 6u;
+        CHECK(s1.localShadowTiles == 6 && s1.shadowViewsDrawn == views);
+        CHECK(s2.shadowViewsDrawn == 0 && s2.shadowViewsCached == views && s2.shadowDraws == 0);
+        CHECK(((s3.localTilesDrawn >> (first + 0)) & 1u) == 1u);   // +X: box A is there
+        CHECK(((s3.localTilesDrawn >> (first + 1)) & 1u) == 0u);   // -X: only box B, which did not move
+        CHECK(s3.shadowViewsDrawn >= 2 && s3.shadowViewsDrawn < views && s3.shadowViewsCached >= 1);
+        CHECK(s4.shadowViewsDrawn == views && s4.shadowViewsCached == 0);
+        CHECK(d12 == 0.0 && big12 == 0);
+        CHECK(d34 < 0.05 && big34 == 0);
+    }
+
+    SceneRenderer::RayTracing() = rtDefault;
 
     TEST_STEP("ray tracing: the GPU's walk of the hierarchy finds what the CPU's walk finds");
     if (Device* dev = r->GetDevice()) {

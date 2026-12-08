@@ -54,11 +54,13 @@ const DisplayResolution kStandard[] = {
 // stays off unless the scene sets it); depth of field and motion blur from Medium; Low draws at 67 % with sharpening,
 // Medium at 85 %; dynamic resolution only when the player turns it on. Low smooths edges over time (TAA): TAA is what
 // brings its 67 % picture back to full size (with the quick edge smoothing the render scale would do nothing).
+// Shadows: soft shadows (widening with the gap to the caster) from Medium, contact shadows from High (they need the detailed
+// corner shading, which starts there), the shadow cache at every level (the same picture, less drawing).
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0}},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0}},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0}},
-    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0}},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1}},
 };
 
 // OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
@@ -144,6 +146,18 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"dynamic_resolution", 4, "Hold the frame rate",
      "Dynamic resolution: the render scale follows the frame time, between 50 % and 100 %, to keep this frame rate. "
      "Replaces the Render scale while on. Only with Smooth edges: Over time.", kDynamicChoices, "OKAY_DYNAMIC_RESOLUTION"},
+    {"soft_shadows", 2, "Shadows soften with distance",
+     "Percentage-closer soft shadows (PCSS): a blocker search in the shadow map finds how far the caster is, and the edge "
+     "widens with that gap and the light's size (the sun's disc, a lamp's radius, both from its Soft Edges). Off: the same "
+     "soft edge everywhere.", nullptr, "OKAY_SOFT_SHADOWS"},
+    {"contact_shadows", 2, "Small contact shadows",
+     "Screen-space contact shadows: a short ray toward the sun through the depth picture darkens small gaps and contacts "
+     "the shadow map is too coarse for. Works with Shading in corners: Detailed (it rides on that pass).", nullptr,
+     "OKAY_CONTACT_SHADOWS"},
+    {"shadow_cache", 2, "Reuse still shadows",
+     "Shadow caching: a sun cascade or a lamp's shadow face is drawn again only when something in it moved or the cascade "
+     "itself moved; otherwise last frame's shadow map is kept. The picture is the same either way.", nullptr,
+     "OKAY_SHADOW_CACHE"},
 };
 
 int  g_switch[kRendererSwitches] = {};
@@ -165,7 +179,7 @@ int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1)
 
 // The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High,
 // each camera effect as the scene sets it, full render scale, no dynamic resolution.
-const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0};
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1};
 
 // Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
 struct ShadowLevel { int resolution; float distance; int cascades; float softness; };

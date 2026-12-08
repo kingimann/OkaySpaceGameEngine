@@ -139,6 +139,12 @@ public:
         std::uint32_t meshUploads = 0;     ///< static meshes uploaded this frame
         std::uint32_t textures = 0;        ///< pictures on the device
         std::uint32_t localShadowTiles = 0;   ///< spot / point / area shadow tiles drawn
+        std::uint32_t shadowViewsDrawn = 0;   ///< cascades and local tiles whose casters were drawn this frame
+        std::uint32_t shadowViewsCached = 0;  ///< cascades and local tiles kept from an earlier frame (nothing in them moved)
+        std::uint32_t cascadesDrawn = 0;      ///< bit c: cascade c was drawn this frame (not kept)
+        std::uint64_t localTilesDrawn = 0;    ///< bit t: local tile t was drawn this frame (not kept)
+        bool softShadows = false;             ///< lit widened the shadow edges by the gap to the caster (blocker search)
+        bool screenContactShadows = false;    ///< the horizon pass marched the sun's contact shadows (lit reads them next frame)
         bool sky = false;                  ///< the sky pass ran
         bool atmosphere = false;           ///< the physical atmosphere drew the sky (Sky.hpp; the Procedural mode)
         bool clouds = false;               ///< the volumetric clouds were drawn (and cast their shadow)
@@ -326,6 +332,14 @@ public:
         bool aoHorizon = true;
         /// Ambient occlusion at all (DisplaySettings' "Shading in corners" Off turns it off even where the scene asks).
         bool ao = true;
+        /// Shadows (DisplaySettings' Shadows switches): soft shadows whose edge widens with the gap between caster and
+        /// receiver (a blocker search, then a filter sized by the penumbra); contact shadows (a short ray toward the sun
+        /// through the depth picture, `contactLength` metres, in the horizon AO pass: they need `aoHorizon`); the shadow
+        /// cache (a cascade or a local tile is drawn again only when what is in it moved).
+        bool softShadows = true;
+        bool contactShadows = true;
+        float contactLength = 0.4f;
+        bool shadowCache = true;
         /// The camera effects this renderer may run (a scene's post settings choose which a frame uses).
         CameraEffectSwitches camera;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
@@ -591,6 +605,14 @@ private:
     int m_dw = 0, m_dh = 0;
     RenderTargetHandle m_local;               // spot / point / area shadow tiles
     int m_localSize = 0;
+    // The shadow cache (ScreenSettings::shadowCache): per cascade tile and per local tile, the key of what was drawn there
+    // last (0: nothing valid). An atlas made again forgets its keys.
+    std::uint64_t m_cascadeKey[4] = {};
+    std::uint64_t m_localKey[64] = {};      // ShadowPlan::kMaxLocalTilesAll (checked in the .cpp)
+    /// The key of one shadow view's content: its matrices, the atlas, and every caster in it (object, place, mesh). 0
+    /// when it cannot be kept (a skinned or deforming caster in it): drawn every frame.
+    std::uint64_t ShadowViewKey(const Scene& scene, const GameObject* ignore, const Mat4& lightVp, const Mat4& toDevice,
+                                const LightSample* range, float minDiameter, std::uint64_t atlas) const;
     // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
     ScreenQuad m_quad;
     SkyPass m_sky;

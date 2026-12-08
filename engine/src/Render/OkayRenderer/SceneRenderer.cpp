@@ -50,6 +50,7 @@ namespace okr {
 
 namespace {
 constexpr std::uint16_t kLocalViewBase = 4;
+static_assert(ShadowPlan::kMaxLocalTilesAll == 64, "SceneRenderer::m_localKey holds one key per local tile");
 // Views (okay_renderer.md, "Views"): 0..3 the sun's cascades; 4..67 the local lights' shadow tiles (up to 8 x 8), of which a
 // ray-traced frame gives the last two to the GI probes; 68..70 the clouds' three passes (Sky.hpp); 71 the colour pass;
 // 72..76 the opaque frame copied for the see-through items; 77 the see-through items; 78 the linear depth; 79 on the
@@ -409,6 +410,9 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     s.sky.atmosphere = DisplaySettings::EffectiveRendererSwitch(RS::Atmosphere) != 0;
     s.sky.clouds = DisplaySettings::EffectiveRendererSwitch(RS::Clouds) != 0;
     s.sky.cloudShadows = DisplaySettings::EffectiveRendererSwitch(RS::CloudShadows) != 0;
+    s.softShadows = DisplaySettings::EffectiveRendererSwitch(RS::SoftShadows) != 0;
+    s.contactShadows = DisplaySettings::EffectiveRendererSwitch(RS::ContactShadows) != 0;
+    s.shadowCache = DisplaySettings::EffectiveRendererSwitch(RS::ShadowCache) != 0;
     // The camera effects: each allows what the scene's post settings ask for (its variable, 0 / off, turns it off).
     CameraEffectSwitches& cam = s.camera;
     cam.autoExposure = DisplaySettings::EffectiveRendererSwitch(RS::AutoExposure) != 0;
@@ -823,6 +827,7 @@ bool SceneRenderer::EnsureLocalAtlas(int size) {
     d.color = false; d.depth = true; d.depthSampled = true; d.depthFormat = TextureFormat::Depth24;
     m_local = m_dev.CreateRenderTarget(d);
     m_localSize = size;
+    for (std::uint64_t& k : m_localKey) k = 0;   // a new atlas holds nothing yet
     return m_local.Valid();
 }
 
@@ -1031,6 +1036,44 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
             ++m_stats.shadowDraws;
         }
     }
+}
+
+// The shadow cache's key of one view: everything DrawCasters (and the GPU culling of the same casters) would draw there,
+// with the same tests, hashed (meshhash::Bytes, chained). A view whose key equals the one drawn last time holds the same
+// depths already. A skinned or Character caster changes every frame without moving: such a view is never kept (0).
+std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject* ignore, const Mat4& lightVp, const Mat4& toDevice,
+                                           const LightSample* range, float minDiameter, std::uint64_t atlas) const {
+    const visibility::Frame& vis = visibility::Current();
+    const Frustum lightFr = Frustum::FromVP(lightVp);
+    std::uint64_t h = meshhash::Bytes(lightVp.m, sizeof lightVp.m);
+    h = meshhash::Bytes(toDevice.m, sizeof toDevice.m, h);
+    h = meshhash::Bytes(&minDiameter, sizeof minDiameter, h);
+    h = meshhash::Bytes(&atlas, sizeof atlas, h);
+    h = meshhash::Bytes(&ignore, sizeof ignore, h);
+    if (range) {
+        const float r[4] = {range->pos.x, range->pos.y, range->pos.z, range->range};
+        h = meshhash::Bytes(r, sizeof r, h);
+    }
+    for (const auto& up : scene.Objects()) {
+        GameObject* go = up.get();
+        const MeshRenderer* cmr = nullptr;
+        const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);
+        if (!mesh) continue;
+        if (range || minDiameter > 0.0f) {
+            Vec3 cc; float cr;
+            if (ObjectWorldSphere(go, cmr, cc, cr)) {
+                if (range && !CasterInLightRange(*range, cc, cr)) continue;
+                if (2.0f * cr < minDiameter) continue;
+            }
+        }
+        if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) return 0;
+        const Mat4 model = go->transform->LocalToWorldMatrix();
+        const void* ids[4] = {go, mesh, mesh->vertices.data(), mesh->triangles.data()};
+        h = meshhash::Bytes(ids, sizeof ids, h);
+        h = meshhash::Bytes(model.m, sizeof model.m, h);
+        h = meshhash::Fold(h, meshhash::MeshSample(*mesh));
+    }
+    return h | 1u;   // never 0 (0: nothing kept)
 }
 
 // Opaque meshes as packed linear distance at half size (the post chain's ambient occlusion and depth of field read it),
@@ -1658,6 +1701,7 @@ bool SceneRenderer::EnsureShadowAtlas(int w, int h) {
     d.color = false; d.depth = true; d.depthSampled = true; d.depthFormat = TextureFormat::Depth24;
     m_shadow = m_dev.CreateRenderTarget(d);
     m_sw = w; m_sh = h;
+    for (std::uint64_t& k : m_cascadeKey) k = 0;   // a new atlas holds nothing yet
     return m_shadow.Valid();
 }
 
@@ -2171,19 +2215,44 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             fogCascades = m_rtFrame;
             const std::uint16_t view0 = m_rtFrame ? kFogCascadeView : 0;
             m_cullActive = GpuShadowCulling() && GpuCastersPrepare(scene, ignore, plan);
+            // The shadow cache: a cascade whose key (its matrices and every caster in it) equals the one last drawn in its
+            // tile keeps its depths. When all are drawn, one clear for the atlas as before; when only some are, each of
+            // those is drawn in a view the size of its tile, cleared alone (bgfx clears a view's whole rectangle).
+            const std::uint64_t atlasId = ((std::uint64_t)m_shadow.id << 32) ^ (std::uint64_t)(S * plan.cascades) ^ ((std::uint64_t)S << 16);
+            std::uint64_t key[4] = {0, 0, 0, 0};
+            bool keep[4] = {false, false, false, false};
+            int kept = 0;
+            for (int c = 0; c < plan.cascades && c < 4; ++c) {
+                const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;
+                if (m_screenSettings.shadowCache)
+                    key[c] = ShadowViewKey(scene, ignore, plan.cascade[c].vp, cascadeToDevice, nullptr,
+                                           SmallCasterTexels() * plan.cascade[c].texelWorld, atlasId);
+                keep[c] = key[c] != 0 && key[c] == m_cascadeKey[c];   // (a traced frame's fog cascades are the same depths)
+                kept += keep[c] ? 1 : 0;
+            }
             for (int c = 0; c < plan.cascades; ++c) {
-                // Every cascade view covers the whole atlas, scissored to its tile; the first clears the atlas once.
+                const std::uint16_t cv0 = (std::uint16_t)(view0 + c);
+                const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;
                 ViewDesc v;
                 v.target = m_shadow;
-                v.width = S * plan.cascades; v.height = S;
-                v.scissorX = c * S; v.scissorY = 0; v.scissorWidth = S; v.scissorHeight = S;
-                v.clearDepth = c == 0;
-                const std::uint16_t cv0 = (std::uint16_t)(view0 + c);
+                if (kept == 0) {
+                    // Every cascade view covers the whole atlas, scissored to its tile; the first clears the atlas once.
+                    v.width = S * plan.cascades; v.height = S;
+                    v.scissorX = c * S; v.scissorY = 0; v.scissorWidth = S; v.scissorHeight = S;
+                    v.clearDepth = c == 0;
+                } else {
+                    v.x = c * S; v.y = 0; v.width = S; v.height = S;   // its own tile only (kept: nothing drawn, no clear)
+                    v.clearDepth = !keep[c];
+                }
                 m_dev.SetView(cv0, v);
-                const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;
-                DrawCasters(cv0, scene, ignore, plan.cascade[c].vp, cascadeToDevice, nullptr,
+                if (keep[c]) { ++m_stats.shadowViewsCached; continue; }
+                ++m_stats.shadowViewsDrawn;
+                m_stats.cascadesDrawn |= 1u << c;
+                m_cascadeKey[c] = key[c];
+                const Mat4 drawToDevice = kept == 0 ? cascadeToDevice : toDevice;
+                DrawCasters(cv0, scene, ignore, plan.cascade[c].vp, drawToDevice, nullptr,
                             SmallCasterTexels() * plan.cascade[c].texelWorld);
-                if (m_cullActive) GpuCastersDraw(cv0, c, cascadeToDevice * plan.cascade[c].vp);
+                if (m_cullActive) GpuCastersDraw(cv0, c, drawToDevice * plan.cascade[c].vp);
             }
             m_cullActive = false;
             (shadowOn ? m_stats.cascades : m_stats.fogCascades) = (std::uint32_t)plan.cascades;
@@ -2194,6 +2263,34 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (!plan.local.empty() && T > 0 && EnsureLocalAtlas(T * G)) {
             localOn = true;
             const auto& L = SceneLights::List();
+            // The shadow cache, as for the cascades: per tile the key of what it holds; a partial redraw draws each changed
+            // tile in a view the size of the tile, cleared alone.
+            const std::uint64_t atlasId = ((std::uint64_t)m_local.id << 32) ^ (std::uint64_t)(T * G) ^ ((std::uint64_t)G << 16);
+            std::uint64_t tileKey[ShadowPlan::kMaxLocalTilesAll] = {};
+            bool tileWanted[ShadowPlan::kMaxLocalTilesAll] = {};
+            int tilesKept = 0, tilesWanted = 0;
+            for (const LocalShadowGpu& ls : plan.local) {
+                if (ls.light < 0 || ls.light >= (int)L.size()) continue;
+                bool traced = false;
+                for (int k = 0; k < 4; ++k) traced = traced || m_rtLocal[k] == ls.light;
+                for (int f = 0; f < ls.tiles; ++f) {
+                    const int t = ls.firstTile + f;
+                    if (t < 0 || t >= G * G) continue;
+                    if (traced || (m_giFrame && kLocalViewBase + t >= kGIRayView) || (fogCascades && kLocalViewBase + t >= kFogCascadeView)) {
+                        m_localKey[t] = 0;   // not drawn this frame: whatever is there is not this tile's
+                        continue;
+                    }
+                    tileWanted[t] = true;
+                    ++tilesWanted;
+                    if (m_screenSettings.shadowCache)
+                        tileKey[t] = ShadowViewKey(scene, ignore, ls.vp[f], toDevice, &L[ls.light], 0.0f,
+                                                   atlasId ^ ((std::uint64_t)t << 40));
+                    if (tileKey[t] != 0 && tileKey[t] == m_localKey[t]) ++tilesKept;
+                }
+            }
+            const bool partial = tilesKept > 0;
+            if (!partial && tilesWanted > 0)   // the first drawn tile clears the whole atlas: no other tile keeps its depths
+                for (int t = 0; t < ShadowPlan::kMaxLocalTilesAll; ++t) if (!tileWanted[t]) m_localKey[t] = 0;
             for (const LocalShadowGpu& ls : plan.local) {
                 if (ls.light < 0 || ls.light >= (int)L.size()) continue;
                 bool traced = false;   // ray tracing: its shadow is traced instead
@@ -2205,14 +2302,24 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     if (fogCascades && kLocalViewBase + t >= kFogCascadeView) continue;   // (and these the fog's cascades)
                     if (t < 0 || t >= G * G) continue;
                     const std::uint16_t view = (std::uint16_t)(kLocalViewBase + t);
-                    ViewDesc v;   // the whole atlas, scissored to the tile; the first tile's view clears it once
+                    const bool keepTile = tileWanted[t] && tileKey[t] != 0 && tileKey[t] == m_localKey[t];
+                    ViewDesc v;
                     v.target = m_local;
-                    v.width = T * G; v.height = T * G;
-                    v.scissorX = (t % G) * T; v.scissorY = (t / G) * T; v.scissorWidth = T; v.scissorHeight = T;
-                    v.clearDepth = m_stats.localShadowTiles == 0;
+                    if (!partial) {   // the whole atlas, scissored to the tile; the first tile's view clears it once
+                        v.width = T * G; v.height = T * G;
+                        v.scissorX = (t % G) * T; v.scissorY = (t / G) * T; v.scissorWidth = T; v.scissorHeight = T;
+                        v.clearDepth = m_stats.localShadowTiles == 0;
+                    } else {          // the tile's own rectangle, cleared alone when it is drawn again
+                        v.x = (t % G) * T; v.y = (t / G) * T; v.width = T; v.height = T;
+                        v.clearDepth = !keepTile;
+                    }
                     m_dev.SetView(view, v);
                     ++m_stats.localShadowTiles;
-                    DrawCasters(view, scene, ignore, ls.vp[f], AtlasTileClip(t % G, t / G, G, G) * toDevice, &L[ls.light]);
+                    if (keepTile) { ++m_stats.shadowViewsCached; continue; }
+                    ++m_stats.shadowViewsDrawn;
+                    m_stats.localTilesDrawn |= std::uint64_t{1} << t;
+                    m_localKey[t] = tileKey[t];
+                    DrawCasters(view, scene, ignore, ls.vp[f], partial ? toDevice : AtlasTileClip(t % G, t / G, G, G) * toDevice, &L[ls.light]);
                 }
             }
         }
@@ -2319,7 +2426,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const LightSample& ls = lights[(std::size_t)i];
         lrect[i * 4 + 0] = ls.halfW; lrect[i * 4 + 1] = ls.halfH;
         lrect[i * 4 + 2] = (ls.cookie >= 0 && ls.cookie < kMaskRows) ? (float)(ls.cookie + 1) : 0.0f;
-        lrect[i * 4 + 3] = ls.cookieScale;
+        // w: the sun's mask scale; a spot / point / area light's radius instead (soft shadows; lit's sun-only mask reads it
+        // for directional lights alone).
+        lrect[i * 4 + 3] = ls.type == 0 ? ls.cookieScale : shadowmath::LightSourceRadius(ls.shadowSoftness);
         if (lrect[i * 4 + 2] > 0.5f) anyMask = true;
         lright[i * 4 + 0] = ls.right.x; lright[i * 4 + 1] = ls.right.y; lright[i * 4 + 2] = ls.right.z;
         lup[i * 4 + 0] = ls.up.x; lup[i * 4 + 1] = ls.up.y; lup[i * 4 + 2] = ls.up.z;
@@ -2342,7 +2451,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                                  cloudRect ? std::max(cloudRect[2], 1e-3f) : 1.0f, 0.0f};
     float ldClouds[4] = {0, 0, 0, 0};
     if (m_lightData.Valid()) m_lightData.RectOf(4, ldClouds);
-    const float sunSoftU[4] = {sun ? sun->shadowSoftness : 0.5f, 0, 0, 0};
+    // y: contact shadows in the AO picture's blue (the horizon pass marched them last frame for this view), z: tan of the
+    // sun's half angle, w: soft shadows by distance (lit.okayshader's blocker search).
+    const bool contactInLit = m_screenSettings.contactShadows && litAoU[0] > 0.5f;
+    m_stats.softShadows = m_screenSettings.softShadows && (shadowOn || localOn);
+    const float sunSoftU[4] = {sun ? sun->shadowSoftness : 0.5f, contactInLit ? 1.0f : 0.0f,
+                               std::tan(shadowmath::SunHalfAngle(sun ? sun->shadowSoftness : 0.5f)),
+                               m_screenSettings.softShadows ? 1.0f : 0.0f};
     float casM[16 * 4], casSphere[16], casInfo[16];
     std::memset(casM, 0, sizeof casM); std::memset(casSphere, 0, sizeof casSphere); std::memset(casInfo, 0, sizeof casInfo);
     const Mat4 toTexture = ShadowTexture(caps);
@@ -2909,6 +3024,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             pt.focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);   // P[1][1] / 2
             pt.slot = m_viewSlot;
             pt.frameNumber = m_frame;
+            // Contact shadows ride on this pass (its blue channel): a ray toward the sun from each pixel. Lit reads them next frame.
+            pt.viewProj = vp;
+            const bool contactOn = m_screenSettings.contactShadows && ShadowsEnabled() && sun && sun->type == 0 && sun->castShadows &&
+                                   sun->shadowStrength > 0.0f && m_screenSettings.contactLength > 0.0f;
+            pt.contact[0] = toSun.x; pt.contact[1] = toSun.y; pt.contact[2] = toSun.z;
+            pt.contact[3] = contactOn ? m_screenSettings.contactLength : 0.0f;
+            m_stats.screenContactShadows = contactOn;
         }
         if (ssrOn) {
             DrawMotion(postView++, 2, cvp, vp, eye, w, h);
@@ -3553,7 +3675,7 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     float halfAngle = 0.0f;
     if (sun && sun->type == 0) {
         toSun = sun->dir.Normalized() * -1.0f;
-        halfAngle = 0.0047f + 0.04f * std::min(std::max(sun->shadowSoftness, 0.0f), 1.0f);
+        halfAngle = shadowmath::SunHalfAngle(sun->shadowSoftness);   // the soft shadow maps use the same size
     }
     const auto& L = SceneLights::List();
     const float sceneU[4] = {(float)m_rt->TopRoot(), (float)m_rt->TopEnd(), 2000.0f, 1.0f};
@@ -3570,7 +3692,7 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
         if (li < 0 || li >= (int)L.size()) continue;
         const LightSample& ls = L[(std::size_t)li];
         localPos[k * 4] = ls.pos.x; localPos[k * 4 + 1] = ls.pos.y; localPos[k * 4 + 2] = ls.pos.z; localPos[k * 4 + 3] = ls.range;
-        localSize[k * 4] = 0.02f + 0.3f * std::min(std::max(ls.shadowSoftness, 0.0f), 1.0f);
+        localSize[k * 4] = shadowmath::LightSourceRadius(ls.shadowSoftness);
     }
     // The results buffer: the light clusters' (after their lists) or the rays' own; the probes first, then the pixels.
     const std::uint32_t giBase = m_stats.clustered ? kClusterTiles * kClusterTilesY * kClusterSlices * (1 + kMaxClusterList) : 0u;

@@ -143,6 +143,9 @@ the next frame after `Generation()` moves).
 | `render_scale` | Render scale: 100 % / 85 % / 67 % / 50 % of the width and height, brought to full size by TAA | 67 % | 85 % | 100 % | 100 % |
 | `sharpening` | Sharpening after the upscale (adaptive; only below 100 %) | on | on | on | on |
 | `dynamic_resolution` | Hold the frame rate: Off / 30 / 60 / 120 fps (the render scale follows the frame time, 50-100 %) | Off | Off | Off | Off |
+| `soft_shadows` | Shadows soften with distance (PCSS: the edge widens with the gap to the caster and the light's size) | off | on | on | on |
+| `contact_shadows` | Small contact shadows (the sun's, screen-space; with Shading in corners: Detailed) | off | off | on | on |
+| `shadow_cache` | Reuse still shadows (a cascade or lamp face drawn again only when something in it moved) | on | on | on | on |
 
 The camera effects' switches allow what the scene's post settings ask for: a scene with no motion blur or film grain
 (the default for a new scene; grain is an artistic choice) draws none at any level. Low smooths edges over time (TAA)

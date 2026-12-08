@@ -239,7 +239,26 @@ int main() {
               std::string(DisplaySettings::SwitchInfo(RS::Decals).key) == "decals" &&
               std::string(DisplaySettings::SwitchInfo(RS::CloudShadows).key) == "cloud_shadows");
         // The camera effects and the render scale: appended after the round-3 switches, with their keys and variables.
-        CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25 && kRendererSwitches == 26);
+        CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25);
+        // The shadow switches, appended after the render scale: soft shadows by distance from Medium, contact shadows from
+        // High (with the detailed corner shading they ride on, also from High), the shadow cache at every level.
+        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 29);
+        {
+            const RS sh[] = {RS::SoftShadows, RS::ContactShadows, RS::ShadowCache};
+            const char* keys[] = {"soft_shadows", "contact_shadows", "shadow_cache"};
+            const char* envs[] = {"OKAY_SOFT_SHADOWS", "OKAY_CONTACT_SHADOWS", "OKAY_SHADOW_CACHE"};
+            for (int k = 0; k < 3; ++k) {
+                const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(sh[k]);
+                CHECK(std::string(info.key) == keys[k] && info.env && std::string(info.env) == envs[k] && info.values == 2);
+            }
+            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) {
+                const int* f = DisplaySettings::Preset(q).features;
+                CHECK(f[(int)RS::SoftShadows] == (q >= 1 ? 1 : 0) && f[(int)RS::ContactShadows] == (q >= 2 ? 1 : 0) &&
+                      f[(int)RS::ShadowCache] == 1);
+                CHECK(f[(int)RS::ContactShadows] == 0 || f[(int)RS::AmbientOcclusion] == 2);   // they need the detailed pass
+            }
+            CHECK(DisplaySettings::EnvOverride(RS::SoftShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ContactShadows, "on") == 1);
+        }
         {
             const RS camUp[] = {RS::AutoExposure, RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain,
                                 RS::RenderScale, RS::Sharpening, RS::DynamicResolution};

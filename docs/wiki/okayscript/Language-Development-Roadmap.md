@@ -6,6 +6,15 @@ section 11), the list of what the language still lacks (section 23.2), the repor
 and `STATUS.md`, checked against the compiler on 2026-12-04 and brought up to date with main on 2026-12-06 (after #1575). Nothing here is a promise of dates: the plan has no dates,
 only an order.
 
+**Completeness audit (2026-12-08).** OkayScript was audited as a general-purpose systems language against what C++,
+Rust, C# and Go offer: 548 features, each with its status, tests, platforms, source and dependencies, in the
+repository file `okayscript/LANGUAGE_COMPLETENESS.md` (that file is the detailed record; this page is the summary). In
+short: 165 features are Complete (most of them on the native compiler only), 114 Incomplete, 137 Inconsistent between
+the native compiler and the script VM, 23 Experimental (never run on their real platform), 96 Missing, and 8 are
+safety holes or wrong-code bugs that are being fixed first. The work order there puts those fixes first, then a test
+that runs the same programs through both the native compiler and the VM, then one lexer, one number model, one parser
+and one checker for both sides, then the library and language gaps.
+
 **Contents**
 
 - [Where things stand (2026-12-06)](#where-things-stand-2026-12-06)

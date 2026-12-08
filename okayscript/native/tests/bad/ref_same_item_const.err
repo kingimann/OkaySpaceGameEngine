@@ -1,0 +1,1 @@
+bad/ref_same_item_const.okay:16:5: error OS2020: while running this at compile time: it panics: the same List item is given twice to one call that changes it with `ref`

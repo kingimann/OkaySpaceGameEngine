@@ -1,0 +1,3 @@
+panic: the same List item is given twice to one call that changes it with `ref`
+  at ref_same_item.Pair (panic/ref_same_item.okay:16:5)
+  at main (panic/ref_same_item.okay:25:5)

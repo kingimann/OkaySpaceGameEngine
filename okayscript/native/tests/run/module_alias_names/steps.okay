@@ -1,0 +1,15 @@
+module steps
+import okay.collections
+
+// Functions whose names are also query steps or results (First, Keep, Total, Sorted, ...), and Last, which is not.
+
+public function First(long n) -> List<long> {
+    List<long> xs = List<long>()
+    for i in 0..n { xs.Push(i) }
+    return xs
+}
+public function Last(List<long> xs) -> long { return xs[xs.Length() - 1] }
+public function Keep(long a) -> long { return a + 1 }
+public function Total(long a) -> long { return a * 10 }
+public function Sorted(long a, long b) -> long { return if (a < b) a else b }
+public function Any() -> bool { return true }

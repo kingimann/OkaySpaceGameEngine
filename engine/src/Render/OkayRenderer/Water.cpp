@@ -186,7 +186,7 @@ RenderTargetHandle WaterPasses::ApplyUnderwater(std::uint16_t view, TextureHandl
     PassProgram& p = m_underwater;
     p.Uniform4("u_uvFlip", m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f);
     p.Uniform("u_uwInvVP", in.invViewProj.m);
-    p.Uniform4("u_uwEye", in.eye.x, in.eye.y, in.eye.z, in.far);
+    p.Uniform4("u_uwEye", in.eye.x, in.eye.y, in.eye.z, in.farDist);
     p.Uniform("u_uwPlane", in.plane);
     p.Uniform4("u_uwColor", in.color[0], in.color[1], in.color[2], 1.0f);
     p.Uniform4("u_uwSigma", in.sigma[0], in.sigma[1], in.sigma[2], 0.0f);

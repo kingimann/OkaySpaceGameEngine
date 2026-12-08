@@ -3304,7 +3304,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             UnderwaterInput ui;
             ui.invViewProj = vp.Inverse();
             ui.eye = eye;
-            ui.far = ssao::kFar;
+            ui.farDist = ssao::kFar;
             std::copy(m_waterFrame.plane, m_waterFrame.plane + 4, ui.plane);
             const watershade::RGB shallowC{wt->shallowColor.r, wt->shallowColor.g, wt->shallowColor.b};
             const watershade::RGB deepC{wt->deepColor.r, wt->deepColor.g, wt->deepColor.b};

@@ -56,7 +56,7 @@ struct CausticsInput {
 struct UnderwaterInput {
     Mat4 invViewProj;          ///< OpenGL clip -> world
     Vec3 eye{0, 0, 0};
-    float far = 150.0f;        ///< the distance picture's depth 1.0
+    float farDist = 150.0f;        ///< the distance picture's depth 1.0
     float plane[4] = {0, 0, 0, 0};   ///< the surface's height at the camera, dh/dx, dh/dz, the water's level far away
     float color[3] = {0, 0, 0};      ///< the water's scattered colour, in the frame's light
     float sigma[3] = {0, 0, 0};      ///< absorption per metre

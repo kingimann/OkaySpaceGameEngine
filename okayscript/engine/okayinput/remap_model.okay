@@ -1,0 +1,477 @@
+module engine.okayinput.remap_model
+import engine.okayinput.actions as a
+import engine.okayinput.keys as k
+import engine.okayinput.pad_profiles as pp
+import okay.text as tx
+import engine.okayinput.text_bytes as tb
+
+// The "Controls" screen's model in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note 97.3 of
+// docs/scripting/okayscript_systems_design.md), a comparative port of our own C++ okayinput/src/RemapModel.cpp:
+// RemapOverlap, RemapRows, RemapDirectionChoices, RemapConflicts, RemapAllConflicts and RemapBind with its four ways of
+// dealing with a taken binding (cancel, swap, unbind, allow). The C++ works on InputActions' table; here the table is
+// plain data (Table: each action's name, direction, context, bindings and defaults, as InputActions::All() shows them)
+// and InputActions' Find, Rebind and SetBindings are ported on it: a binding list given to an action reads back as the
+// C++ view shows it (each binding through its saved text, a four-key direction with a key that has no name as none:
+// InputActions' Representable). Saving to Prefs stays with the C++ glue, as do the labels' inputs (the controller
+// profiles and what Input says about the last controller come in). tests/okayscript_compare/interop/
+// okayinput_remap_model_compare.cpp checks both give the same results on the C++ InputActions. Written from our own C++
+// (RemapModel.cpp and the parts of InputActions.cpp it uses); our own code.
+
+public struct Action : Copying {
+    public string name
+    public bool direction
+    public string context
+    public List<a.Binding> bindings
+    public List<a.Binding> defaults
+}
+public struct Table : Copying {
+    public List<Action> actions
+}
+public struct Options : Copying {
+    public List<string> reserved   // actions (any case) that can't be rebound
+    public List<string> hidden     // actions left out of the list
+}
+
+public struct Slot : Copying {
+    public bool bound
+    public a.Binding binding
+    public a.Binding defaultBinding
+    public bool isDefault = true
+    public string label
+    public List<string> partLabels
+}
+public struct Row : Copying {
+    public string action
+    public bool direction
+    public bool reserved
+    public Slot keyboard
+    public Slot gamepad
+}
+public struct Conflict : Copying {
+    public string action
+    public string binding
+    public bool gamepad
+    public int part = -1
+    public bool reserved
+}
+public struct Duplicate : Copying {
+    public string first
+    public string second
+    public string binding
+}
+public struct Result : Copying {
+    public bool ok
+    public string error
+    public List<Conflict> conflicts
+    public List<string> changed
+}
+
+// RemapResolve.
+public const int CANCEL = 0
+public const int SWAP = 1
+public const int UNBIND = 2
+public const int ALLOW = 3
+
+function Listed(List<string> names, string_view name) -> bool {
+    for (unsigned long i = 0; i < names.Length(); i++) {
+        if (tb.SameNoCase(names[i], name)) { return true }
+    }
+    return false
+}
+function IsDpadButton(int code) -> bool { return code == k.PAD_UP || code == k.PAD_DOWN || code == k.PAD_LEFT || code == k.PAD_RIGHT }
+
+// Which of a four-key direction's keys is `key` (0..3), or -1.
+function KeyIndex(a.Binding b, int key) -> int {
+    if (b.kind != a.KEYS4) { return -1 }
+    unsigned char want = (key & 255) as unsigned char
+    for (int i = 0; i < 4; i++) {
+        if (b.keys[i] == want) { return i }
+    }
+    return -1
+}
+
+// The binding a rebind for this device changes, in a list (its index), or -1.
+function SlotIn(List<a.Binding> list, bool gamepad) -> long {
+    for (unsigned long i = 0; i < list.Length(); i++) {
+        a.Binding b = list[i]
+        if (b.kind != a.NONE && a.IsGamepad(b) == gamepad && b.kind != a.MOUSE_DELTA) { return i as long }
+    }
+    return -1
+}
+
+function Text(a.Binding b) -> string { return a.ToString(b) }
+function XboxLabel(a.Binding b) -> string {
+    string s = string()
+    a.Label(b, k.FAMILY_XBOX, ref s)
+    return s
+}
+
+// True when two inputs are pressed by the same thing.
+public function Overlap(a.Binding x, a.Binding y) -> bool {
+    if (x.kind == a.NONE || y.kind == a.NONE) { return false }
+    if (x.kind == y.kind) {
+        switch (x.kind) {
+            case a.KEY, a.MOUSE, a.PAD_BUTTON, a.WHEEL, a.GESTURE: return x.code == y.code
+            case a.CHORD: {
+                for (int i = 0; i < 4; i++) {
+                    if (x.keys[i] != y.keys[i]) { return false }
+                }
+                return true
+            }
+            case a.KEYS4: {
+                for (int i = 0; i < 4; i++) {
+                    if (KeyIndex(y, x.keys[i] as int) >= 0) { return true }
+                }
+                return false
+            }
+            default: return true   // the same stick, the d-pad, mouse movement
+        }
+    }
+    if (x.kind == a.KEY && y.kind == a.KEYS4) { return KeyIndex(y, x.code) >= 0 }
+    if (x.kind == a.KEYS4 && y.kind == a.KEY) { return KeyIndex(x, y.code) >= 0 }
+    if (x.kind == a.DPAD && y.kind == a.PAD_BUTTON) { return IsDpadButton(y.code) }
+    if (x.kind == a.PAD_BUTTON && y.kind == a.DPAD) { return IsDpadButton(x.code) }
+    return false
+}
+
+// ---- InputActions on the table
+
+// InputActions::Find: the action of that name in any case, or -1.
+public function Find(Table t, string_view name) -> long {
+    for (unsigned long i = 0; i < t.actions.Length(); i++) {
+        if (tb.SameNoCase(t.actions[i].name, name)) { return i as long }
+    }
+    return -1
+}
+
+// A binding as InputActions' view shows it after the table took it: through its saved text; a four-key direction
+// through each key's text, none when a key reads back as no key.
+public function Viewed(a.Binding b) -> a.Binding {
+    if (b.kind != a.KEYS4) { return a.Parse(a.ToString(b)) }
+    a.Binding o = a.Binding()
+    for (int j = 0; j < 4; j++) {
+        a.Binding one = a.Binding()
+        one.kind = a.KEY
+        one.code = b.keys[j] as int
+        a.Binding back = a.Parse(a.ToString(one))
+        if (back.kind != a.KEY || back.code <= 0 || back.code > 255) { return a.Binding() }
+        o.keys[j] = back.code as unsigned char
+    }
+    o.kind = a.KEYS4
+    return o
+}
+
+// InputActions::SetBindings.
+public function SetBindings(ref Table t, string_view name, List<a.Binding> list) -> bool {
+    long i = Find(t, name)
+    if (i < 0) { return false }
+    List<a.Binding> shown = List<a.Binding>()
+    for (unsigned long j = 0; j < list.Length(); j++) { shown.Push(Viewed(list[j])) }
+    t.actions.At(i as unsigned long).bindings = shown
+    return true
+}
+
+// InputActions::Rebind: which slot changes, a direction action only takes something that points, `part` 0..3 one key of
+// a four-key direction.
+public function Rebind(ref Table t, string_view name, string_view text, int part) -> bool {
+    long ai = Find(t, name)
+    if (ai < 0) { return false }
+    a.Binding nb = a.Parse(text)
+    if (nb.kind == a.NONE) { return false }
+    if (t.actions[ai as unsigned long].direction && part < 0 && !a.IsDirection(nb)) { return false }
+    List<a.Binding> list = t.actions[ai as unsigned long].bindings.Copy()
+    bool pad = a.IsGamepad(nb)
+    long slot = -1
+    for (unsigned long j = 0; j < list.Length() && slot < 0; j++) {
+        a.Binding b = list[j]
+        if (b.kind != a.NONE && a.IsGamepad(b) == pad && b.kind != a.MOUSE_DELTA && a.IsDirection(b) == a.IsDirection(nb)) {
+            slot = j as long
+        }
+    }
+    if (slot < 0) { slot = SlotIn(list, pad) }
+    if (part >= 0 && part < 4) {
+        if (slot < 0 || list[slot as unsigned long].kind != a.KEYS4 || nb.kind != a.KEY) { return false }
+        list.At(slot as unsigned long).keys[part] = (nb.code & 255) as unsigned char
+    } else if (slot >= 0) {
+        list.At(slot as unsigned long) = nb
+    } else {
+        list.Push(nb)
+    }
+    string real = t.actions[ai as unsigned long].name.Copy()
+    SetBindings(ref t, real, list)
+    return true
+}
+
+// ---- the model
+
+function MakeSlot(Action act, bool gamepad, pp.Profiles profiles, int lastPad, int lastFamily) -> Slot {
+    Slot s = Slot()
+    long cur = SlotIn(act.bindings, gamepad)
+    if (cur >= 0) {
+        a.Binding b = act.bindings[cur as unsigned long]
+        s.bound = true
+        s.binding = b
+        if (gamepad && b.kind == a.PAD_BUTTON) {
+            pp.BindingLabel(profiles, b, lastPad, lastFamily, ref s.label)
+        } else {
+            s.label = XboxLabel(b)
+        }
+        if (b.kind == a.KEYS4) {
+            for (int i = 0; i < 4; i++) {
+                string n = string()
+                k.KeyName(b.keys[i], ref n)
+                s.partLabels.Push(n)
+            }
+        }
+    }
+    long def = SlotIn(act.defaults, gamepad)
+    if (def >= 0) { s.defaultBinding = act.defaults[def as unsigned long] }
+    if (s.bound) {
+        s.isDefault = s.defaultBinding.kind != a.NONE && Text(s.binding).AsStr() == Text(s.defaultBinding).AsStr()
+    } else {
+        s.isDefault = s.defaultBinding.kind == a.NONE
+    }
+    return s
+}
+
+// Every action except the hidden ones, in definition order, with its two device columns. `profiles`, `lastPad` and
+// `lastFamily` are what PadProfiles::BindingLabel reads (the controllers, Input::LastGamepad() and its family).
+public function Rows(Table t, Options o, pp.Profiles profiles, int lastPad, int lastFamily) -> List<Row> {
+    List<Row> rows = List<Row>()
+    for (unsigned long i = 0; i < t.actions.Length(); i++) {
+        Action act = t.actions[i].Copy()
+        if (Listed(o.hidden, act.name)) { continue }
+        Row r = Row()
+        r.action = act.name.Copy()
+        r.direction = act.direction
+        r.reserved = Listed(o.reserved, act.name)
+        r.keyboard = MakeSlot(act, false, profiles, lastPad, lastFamily)
+        r.gamepad = MakeSlot(act, true, profiles, lastPad, lastFamily)
+        rows.Push(r)
+    }
+    return rows
+}
+
+public function DirectionChoices() -> List<string> {
+    List<string> l = List<string>()
+    l.Push(string("stick:left"))
+    l.Push(string("stick:right"))
+    l.Push(string("dpad"))
+    return l
+}
+
+// The other actions that already use `text`; `part` 0..3 asks about one key of the action's own four-key direction.
+public function Conflicts(Table t, string_view action, string_view text, int part, Options o) -> List<Conflict> {
+    List<Conflict> out = List<Conflict>()
+    a.Binding nb = a.Parse(text)
+    if (nb.kind == a.NONE) { return out }
+    long me = Find(t, action)
+    string myContext = if (me >= 0) tx.ToLower(t.actions[me as unsigned long].context) else string()
+    for (unsigned long ai = 0; ai < t.actions.Length(); ai++) {
+        Action act = t.actions[ai].Copy()
+        bool same = tb.SameNoCase(act.name, action)
+        if (!same && tx.ToLower(act.context).AsStr() != myContext.AsStr()) { continue }   // another context
+        long slot = if (same) SlotIn(act.bindings, a.IsGamepad(nb)) else -1
+        for (unsigned long bi = 0; bi < act.bindings.Length(); bi++) {
+            a.Binding b = act.bindings[bi]
+            if (same) {
+                // Editing one key of this action's own four-key direction: its other keys are in the way.
+                if (part < 0 || part > 3 || bi as long != slot || b.kind != a.KEYS4 || nb.kind != a.KEY) { continue }
+                for (int j = 0; j < 4; j++) {
+                    if (j != part && b.keys[j] == (nb.code & 255) as unsigned char) {
+                        out.Push(Conflict { action = act.name.Copy(), binding = Text(b), gamepad = false, part = j, reserved = false })
+                    }
+                }
+                continue
+            }
+            if (!Overlap(nb, b)) { continue }
+            Conflict c = Conflict()
+            c.action = act.name.Copy()
+            c.binding = Text(b)
+            c.gamepad = a.IsGamepad(b)
+            c.part = if (nb.kind == a.KEY) KeyIndex(b, nb.code) else -1
+            c.reserved = Listed(o.reserved, act.name)
+            out.Push(c)
+        }
+    }
+    return out
+}
+
+// Every pair of actions that share an input right now.
+public function AllConflicts(Table t, Options o) -> List<Duplicate> {
+    List<Duplicate> out = List<Duplicate>()
+    List<unsigned long> list = List<unsigned long>()
+    for (unsigned long i = 0; i < t.actions.Length(); i++) {
+        if (!Listed(o.hidden, t.actions[i].name)) { list.Push(i) }
+    }
+    List<string> contexts = List<string>()   // each action's context in lower case, read once
+    for (unsigned long i = 0; i < t.actions.Length(); i++) { contexts.Push(tx.ToLower(t.actions[i].context)) }
+    for (unsigned long i = 0; i < list.Length(); i++) {
+        unsigned long xi = list[i]
+        for (unsigned long j = i + 1; j < list.Length(); j++) {
+            unsigned long yi = list[j]
+            if (contexts[xi].AsStr() != contexts[yi].AsStr()) { continue }
+            bool found = false
+            for (unsigned long p = 0; p < t.actions[xi].bindings.Length() && !found; p++) {
+                a.Binding xb = t.actions[xi].bindings[p]
+                for (unsigned long q = 0; q < t.actions[yi].bindings.Length(); q++) {
+                    if (Overlap(xb, t.actions[yi].bindings[q])) {
+                        out.Push(Duplicate { first = t.actions[xi].name.Copy(), second = t.actions[yi].name.Copy(), binding = XboxLabel(xb) })
+                        found = true
+                        break
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+function Fail(ref Result r, string_view a1, string_view a2, string_view a3) {
+    r.error = string(a1)
+    r.error.Append(a2)
+    r.error.Append(a3)
+}
+function KeyBindingText(int code) -> string {
+    a.Binding b = a.Binding()
+    b.kind = a.KEY
+    b.code = code
+    return Text(b)
+}
+
+// RemapBind: rebind `action` to `text`, dealing with actions that already use it as `how` says. Nothing is changed
+// unless `ok`.
+public function Bind(ref Table t, string_view action, string_view text, int how, int part, Options o) -> Result {
+    Result r = Result()
+    long ai = Find(t, action)
+    if (ai < 0) {
+        Fail(ref r, "no action named ", action, "")
+        return r
+    }
+    string name = t.actions[ai as unsigned long].name.Copy()
+    if (Listed(o.reserved, name)) {
+        Fail(ref r, name, " can't be rebound", "")
+        return r
+    }
+    a.Binding nb = a.Parse(text)
+    if (nb.kind == a.NONE) {
+        Fail(ref r, "\"", text, "\" is not an input")
+        return r
+    }
+    bool pad = a.IsGamepad(nb)
+    long slotNow = SlotIn(t.actions[ai as unsigned long].bindings, pad)
+    a.Binding before = if (slotNow >= 0) t.actions[ai as unsigned long].bindings[slotNow as unsigned long] else a.Binding()
+    if (part >= 0) {
+        if (part > 3 || slotNow < 0 || before.kind != a.KEYS4 || nb.kind != a.KEY) {
+            r.error = string("only one key of a four-key direction can take a part")
+            return r
+        }
+    }
+    r.conflicts = Conflicts(t, action, text, part, o)
+    string taken = XboxLabel(nb)
+
+    if (r.conflicts.Length() == 0 || how == ALLOW) {
+        if (!Rebind(ref t, action, text, part)) {
+            Fail(ref r, "couldn't rebind ", name, "")
+            return r
+        }
+        r.ok = true
+        r.changed.Push(name.Copy())
+        return r
+    }
+    if (how == CANCEL) {
+        string first = r.conflicts[0].action.Copy()
+        Fail(ref r, taken, " is already used by ", first)
+        return r
+    }
+    for (unsigned long i = 0; i < r.conflicts.Length(); i++) {
+        if (r.conflicts[i].reserved) {
+            string who = r.conflicts[i].action.Copy()
+            Fail(ref r, taken, " belongs to ", who)
+            r.error.Append(", which can't be rebound")
+            return r
+        }
+    }
+
+    if (how == SWAP) {
+        if (r.conflicts.Length() != 1) {
+            Fail(ref r, taken, " is used by several actions: pick Unbind or Allow", "")
+            return r
+        }
+        Conflict c = r.conflicts[0].Copy()
+        if (before.kind == a.NONE) {
+            Fail(ref r, name, " has no binding to give ", c.action)
+            return r
+        }
+        // What the other action receives: this action's old key (one key of a direction) or its whole binding.
+        string give = string()
+        int givePart = -1
+        if (part >= 0) {
+            give = KeyBindingText(before.keys[part] as int)
+            givePart = c.part
+        } else if (c.part >= 0) {
+            if (before.kind != a.KEY) {
+                r.error = string("can't give a four-key direction one key's place")
+                return r
+            }
+            give = Text(before)
+            givePart = c.part
+        } else {
+            give = Text(before)
+        }
+        if (!Rebind(ref t, action, text, part)) {
+            Fail(ref r, "couldn't rebind ", name, "")
+            return r
+        }
+        if (!Rebind(ref t, c.action, give, givePart)) {   // undo: put this action back
+            Rebind(ref t, action, Text(before), -1)
+            Fail(ref r, "couldn't give ", c.action, " the old binding")
+            return r
+        }
+        r.ok = true
+        r.changed.Push(name.Copy())
+        if (c.action.AsStr() != name.AsStr()) { r.changed.Push(c.action.Copy()) }
+        return r
+    }
+
+    // Unbind: every other action loses what clashes, as long as it keeps another binding.
+    for (unsigned long i = 0; i < r.conflicts.Length(); i++) {
+        Conflict c = r.conflicts[i].Copy()
+        if (c.part >= 0) {
+            Fail(ref r, "can't unbind one key of ", c.action, "'s four-key direction: pick Swap")
+            return r
+        }
+        if (tb.SameNoCase(c.action, name)) {
+            r.error = string("can't unbind a key of the action being changed")
+            return r
+        }
+        long other = Find(t, c.action)
+        if (other < 0 || t.actions[other as unsigned long].bindings.Length() < 2) {
+            Fail(ref r, c.action, " would be left with no binding", "")
+            return r
+        }
+    }
+    if (!Rebind(ref t, action, text, part)) {
+        Fail(ref r, "couldn't rebind ", name, "")
+        return r
+    }
+    r.changed.Push(name.Copy())
+    for (unsigned long i = 0; i < r.conflicts.Length(); i++) {
+        long other = Find(t, r.conflicts[i].action)
+        if (other < 0) { continue }
+        Action o2 = t.actions[other as unsigned long].Copy()
+        List<a.Binding> list = List<a.Binding>()
+        for (unsigned long j = 0; j < o2.bindings.Length(); j++) {
+            if (!Overlap(nb, o2.bindings[j])) { list.Push(o2.bindings[j]) }
+        }
+        if (list.Length() == 0) { list = o2.defaults.Copy() }   // never leave an action with nothing
+        SetBindings(ref t, o2.name, list)
+        bool have = false
+        for (unsigned long j = 0; j < r.changed.Length(); j++) {
+            if (r.changed[j].AsStr() == o2.name.AsStr()) { have = true }
+        }
+        if (!have) { r.changed.Push(o2.name.Copy()) }
+    }
+    r.ok = true
+    return r
+}

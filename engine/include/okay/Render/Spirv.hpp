@@ -43,35 +43,36 @@ constexpr std::uint32_t kMagic = 0x07230203u;
 constexpr std::uint32_t kVersion10 = 0x00010000u;
 
 // ---- Enumerants used here (SPIR-V specification, section 3) ----
-enum class ExecModel : std::uint32_t { Vertex = 0, Fragment = 4 };
+enum class ExecModel : std::uint32_t { Vertex = 0, Fragment = 4, GLCompute = 5 };
 enum StorageClass : std::uint32_t { UniformConstant = 0, Input = 1, Uniform = 2, Output = 3, Private = 6, Function = 7, PushConstant = 9 };
 enum Decoration : std::uint32_t {
-    DecBlock = 2, DecRowMajor = 4, DecColMajor = 5, DecArrayStride = 6, DecMatrixStride = 7, DecBuiltIn = 11,
-    DecNoPerspective = 13, DecFlat = 14, DecLocation = 30, DecBinding = 33, DecDescriptorSet = 34, DecOffset = 35
+    DecBlock = 2, DecBufferBlock = 3, DecRowMajor = 4, DecColMajor = 5, DecArrayStride = 6, DecMatrixStride = 7, DecBuiltIn = 11,
+    DecNoPerspective = 13, DecFlat = 14, DecNonWritable = 24, DecNonReadable = 25, DecLocation = 30, DecBinding = 33, DecDescriptorSet = 34, DecOffset = 35
 };
-enum BuiltIn : std::uint32_t { BuiltInPosition = 0, BuiltInFragCoord = 15, BuiltInVertexIndex = 42, BuiltInInstanceIndex = 43 };
+enum BuiltIn : std::uint32_t { BuiltInPosition = 0, BuiltInFragCoord = 15, BuiltInGlobalInvocationId = 28, BuiltInVertexIndex = 42, BuiltInInstanceIndex = 43 };
 enum Capability : std::uint32_t { CapMatrix = 0, CapShader = 1 };
-enum ExecMode : std::uint32_t { ModeOriginUpperLeft = 7 };
+enum ExecMode : std::uint32_t { ModeOriginUpperLeft = 7, ModeLocalSize = 17 };
 
 // ---- Opcodes (section 3.32; only the ones this code writes or checks) ----
 enum Op : std::uint16_t {
     OpNop = 0, OpUndef = 1, OpSource = 3, OpName = 5, OpMemberName = 6, OpExtInstImport = 11, OpExtInst = 12,
     OpMemoryModel = 14, OpEntryPoint = 15, OpExecutionMode = 16, OpCapability = 17,
     OpTypeVoid = 19, OpTypeBool = 20, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypeMatrix = 24, OpTypeImage = 25,
-    OpTypeSampler = 26, OpTypeSampledImage = 27, OpTypeArray = 28, OpTypeStruct = 30, OpTypePointer = 32, OpTypeFunction = 33,
+    OpTypeSampler = 26, OpTypeSampledImage = 27, OpTypeArray = 28, OpTypeRuntimeArray = 29, OpTypeStruct = 30, OpTypePointer = 32, OpTypeFunction = 33,
     OpConstantTrue = 41, OpConstantFalse = 42, OpConstant = 43, OpConstantComposite = 44,
     OpFunction = 54, OpFunctionParameter = 55, OpFunctionEnd = 56, OpFunctionCall = 57,
     OpVariable = 59, OpLoad = 61, OpStore = 62, OpAccessChain = 65,
     OpDecorate = 71, OpMemberDecorate = 72,
     OpVectorShuffle = 79, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCompositeInsert = 82,
-    OpSampledImage = 86, OpImageSampleImplicitLod = 87, OpImageSampleExplicitLod = 88,
-    OpConvertFToS = 110, OpConvertSToF = 111,
-    OpFNegate = 127, OpIAdd = 128, OpFAdd = 129, OpFSub = 131, OpFMul = 133, OpFDiv = 136,
+    OpSampledImage = 86, OpImageSampleImplicitLod = 87, OpImageSampleExplicitLod = 88, OpImageSampleDrefExplicitLod = 89,
+    OpConvertFToU = 109, OpConvertFToS = 110, OpConvertSToF = 111, OpConvertUToF = 112, OpBitcast = 124,
+    OpFNegate = 127, OpIAdd = 128, OpFAdd = 129, OpFSub = 131, OpIMul = 132, OpFMul = 133, OpFDiv = 136,
     OpVectorTimesScalar = 142, OpMatrixTimesVector = 145, OpMatrixTimesMatrix = 146, OpDot = 148,
     OpLogicalEqual = 164, OpLogicalNotEqual = 165, OpLogicalOr = 166, OpLogicalAnd = 167, OpLogicalNot = 168, OpSelect = 169,
     OpSLessThan = 177,
     OpFOrdEqual = 180, OpFUnordNotEqual = 183, OpFOrdLessThan = 184, OpFOrdGreaterThan = 186, OpFOrdLessThanEqual = 188,
     OpFOrdGreaterThanEqual = 190,
+    OpAtomicIAdd = 234,
     OpLoopMerge = 246, OpSelectionMerge = 247, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpKill = 252,
     OpReturn = 253, OpReturnValue = 254, OpUnreachable = 255
 };
@@ -117,13 +118,15 @@ public:
     Id TBool();
     Id TFloat();
     Id TInt();                                   ///< 32-bit signed
+    Id TUInt();                                  ///< 32-bit unsigned (compute: buffer indexes, draw commands)
+    Id TUVec(int n);                             ///< n = 1 gives uint
     Id TVec(int n);                              ///< n = 1 gives float
     Id TBVec(int n);                             ///< n = 1 gives bool
     Id TMat4();                                  ///< 4 columns of vec4
     Id TPtr(StorageClass sc, Id pointee);
     Id TFn(Id ret);                              ///< a function taking nothing
     Id TSampledImage2D();                        ///< a sampled 2D float image (a combined image and sampler)
-    Id TImage2D();                               ///< a 2D float image that is sampled (the image of TSampledImage2D)
+    Id TImage2D(bool depth = false, bool cube = false);   ///< a 2D float image that is sampled (the image of TSampledImage2D); depth: a Depth image (compare sampling); cube: Dim Cube (sampled with a direction)
     Id TSampler();                               ///< a sampler (separate from its image: bgfx's Vulkan binding model)
     /// An array of `n` `elem` with ArrayStride `stride` (made once per element, length and stride).
     Id TArray(Id elem, std::uint32_t n, std::uint32_t stride);
@@ -137,6 +140,7 @@ public:
     // Constants (each made once).
     Id CFloat(float v);
     Id CInt(std::int32_t v);
+    Id CUInt(std::uint32_t v);
     Id CBool(bool v);
     Id CVec(const std::vector<float>& v);        ///< 1 value gives a float constant
 
@@ -153,7 +157,7 @@ public:
     /// A sampled 2D image variable (UniformConstant) at `set`, `binding`.
     Id SampledImage(std::uint32_t set, std::uint32_t binding, const char* name);
     /// A separate 2D image variable / a sampler variable (UniformConstant) at `set`, `binding`.
-    Id ImageVar(std::uint32_t set, std::uint32_t binding, const char* name);
+    Id ImageVar(std::uint32_t set, std::uint32_t binding, const char* name, bool depth = false, bool cube = false);
     Id SamplerVar(std::uint32_t set, std::uint32_t binding, const char* name);
     Id Input(Id type, int location, const char* name);    ///< a stage input at `location`
     Id Output(Id type, int location, const char* name);   ///< a stage output at `location`
@@ -189,7 +193,24 @@ public:
     /// vec4: a separate image and sampler combined (OpSampledImage), then sampled. lod = 0: implicit LOD (fragment
     /// stage only); else an explicit level of detail (the float value `lod`), allowed in every stage.
     Id SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod = 0);
+    /// float: a depth image (ImageVar with depth) and a sampler combined, then compared against `dref` at level 0
+    /// (OpImageSampleDrefExplicitLod; the sampler's compare function decides, its filter blends), allowed in every stage.
+    Id SampleCompare(Id imageVar, Id samplerVar, Id uv, Id dref);
     Id FloatToInt(Id f);                                     ///< OpConvertFToS (a float scalar to a 32-bit int)
+
+    // Compute (GLCompute modules).
+    /// The workgroup size (ExecutionMode LocalSize, written by Finish).
+    void SetLocalSize(std::uint32_t x, std::uint32_t y, std::uint32_t z) { m_localSize[0] = x; m_localSize[1] = y; m_localSize[2] = z; }
+    /// A storage buffer of `elem` elements (vec4 or uvec4) in SPIR-V 1.0's form: a BufferBlock struct whose one member
+    /// is a runtime array (ArrayStride 16), a Uniform variable at `set`, `binding`. NonWritable / NonReadable on the
+    /// member for a read-only / write-only buffer.
+    Id StorageBuffer(std::uint32_t set, std::uint32_t binding, Id elem, bool readOnly, bool writeOnly, const char* name);
+    /// A pointer to element `index` (a uint value) of a StorageBuffer variable, for Load / Store.
+    Id BufferElement(Id bufferVar, Id index);
+    /// A pointer to component `comp` of element `index` (a uint value) of a StorageBuffer variable of vectors.
+    Id BufferComponent(Id bufferVar, Id index, std::uint32_t comp);
+    /// OpAtomicIAdd of 1 at `ptr` (an unsigned int in a buffer), Device scope, relaxed: the value before.
+    Id AtomicAddOne(Id ptr);
 
     // Structured control flow.
     Id NewLabel() { return NewId(); }
@@ -226,7 +247,10 @@ private:
     std::map<Id, std::vector<Id>> m_structMembers;
     std::map<std::uint32_t, Id> m_floatConsts;   // float bits -> constant
     std::map<std::vector<std::uint32_t>, Id> m_arrays;   // {elem, n, stride} -> array type
-    Id m_tVoid = 0, m_tBool = 0, m_tFloat = 0, m_tInt = 0, m_tVec[5] = {}, m_tBVec[5] = {};
+    Id m_tVoid = 0, m_tBool = 0, m_tFloat = 0, m_tInt = 0, m_tUInt = 0, m_tVec[5] = {}, m_tBVec[5] = {}, m_tUVec[5] = {};
+    std::uint32_t m_localSize[3] = {1, 1, 1};
+    std::map<Id, Id> m_bufferElem;       // StorageBuffer variable -> its element type
+    std::map<Id, bool> m_strideDone;     // runtime array types already given an ArrayStride
     template <class T> static T& At(std::vector<T>& v, Id id) { if (id >= v.size()) v.resize(id + 64); return v[id]; }
     std::vector<Id> m_interface;
     Id m_main = 0, m_mainType = 0;

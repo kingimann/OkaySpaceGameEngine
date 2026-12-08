@@ -1,0 +1,14 @@
+module panic_thread_obj
+import okay.thread
+
+// A failed check on a thread that `spawn` started inside an object linked into a C++ program (design note 96): the
+// message names the thread ("panic in thread 1"), then the process ends with exit code 70, as on the main thread.
+function Pick(int i) -> int {
+    int[4] values = [10, 20, 30, 40]
+    return values[i]
+}
+
+export "C" function okay_pick_on_thread(int i) -> int {
+    var h = spawn Pick(i)
+    return h.Join()
+}

@@ -1,0 +1,256 @@
+// ---------------------------------------------------------------------------------------------------------------------
+// OkayRenderer's temporal anti-aliasing and screen-space reflections (ScreenEffects.hpp). The Halton sequence is the
+// radical inverse (the digits of the index in the base, mirrored behind the point), computed here; the jitter matrix adds
+// a multiple of w to clip x and y. Our own code.
+// ---------------------------------------------------------------------------------------------------------------------
+#include "okay/Render/OkayRenderer/ScreenEffects.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstring>
+#include <string>
+
+namespace okay {
+namespace okr {
+
+bool EnsureFrameTarget(Device& dev, RenderTargetHandle& t, int& tw, int& th, TextureFormat& tf, int w, int h, TextureFormat format) {
+    if (t.Valid() && tw == w && th == h && tf == format) return true;
+    if (t.Valid()) dev.Destroy(t);
+    RenderTargetDesc d;
+    d.width = w; d.height = h; d.colorFormat = format; d.depth = false;
+    d.readBack = format == TextureFormat::RGBA8;
+    t = dev.CreateRenderTarget(d);
+    tw = w; th = h; tf = format;
+    return t.Valid();
+}
+
+float Halton(std::uint32_t index, std::uint32_t base) {
+    if (base < 2) return 0.0f;
+    double f = 1.0, r = 0.0;
+    while (index > 0) {
+        f /= (double)base;
+        r += f * (double)(index % base);
+        index /= base;
+    }
+    return (float)r;
+}
+
+void TaaJitter(std::uint64_t frame, int count, float* x, float* y) {
+    if (count < 1) count = 1;
+    const std::uint32_t i = (std::uint32_t)(frame % (std::uint64_t)count) + 1u;
+    if (x) *x = Halton(i, 2) - 0.5f;
+    if (y) *y = Halton(i, 3) - 0.5f;
+}
+
+Mat4 JitterMatrix(float ndcX, float ndcY) {
+    Mat4 j;              // identity; column 3 (elements 12, 13) adds w times the offset to x and y
+    j.m[12] = ndcX;
+    j.m[13] = ndcY;
+    return j;
+}
+
+const char* AntiAliasingName(AntiAliasing a) {
+    switch (a) {
+        case AntiAliasing::Host: return "host";
+        case AntiAliasing::Msaa: return "msaa";
+        case AntiAliasing::EdgeSmoothing: return "edge";
+        case AntiAliasing::Temporal: return "taa";
+        case AntiAliasing::Off: return "off";
+    }
+    return "taa";
+}
+
+bool ParseAntiAliasing(const char* text, AntiAliasing& out) {
+    if (!text) return false;
+    std::string s(text);
+    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    if (s == "host" || s == "legacy") { out = AntiAliasing::Host; return true; }
+    if (s == "msaa") { out = AntiAliasing::Msaa; return true; }
+    if (s == "edge" || s == "fxaa") { out = AntiAliasing::EdgeSmoothing; return true; }
+    if (s == "taa" || s == "temporal" || s == "default" || s == "auto") { out = AntiAliasing::Temporal; return true; }
+    if (s == "off" || s == "none") { out = AntiAliasing::Off; return true; }
+    return false;
+}
+
+bool ScreenEffects::Init(Device& dev) {
+    Destroy();
+    m_error.clear();
+    if (!m_taa.Build(dev, "taa")) { m_error = "taa: " + m_taa.Error(); return false; }
+    if (!m_ssr.Build(dev, "ssr")) { m_error = "ssr: " + m_ssr.Error(); m_taa.Destroy(); return false; }
+    if (!m_ssrBlur.Build(dev, "ssrblur")) { m_error = "ssrblur: " + m_ssrBlur.Error(); m_taa.Destroy(); m_ssr.Destroy(); return false; }
+    m_ssrMask.Build(dev, "ssr", std::string(), {{"MASK", 1.0f}});   // (optional: ray tracing's reflections then trace every pixel)
+    if (!m_quad.Make(dev)) { m_error = "quad: " + dev.LastError(); m_taa.Destroy(); m_ssr.Destroy(); return false; }
+    m_dev = &dev;
+    return true;
+}
+
+void ScreenEffects::Destroy() {
+    m_ssrMask.Destroy();
+    if (m_dev && m_maskOut.Valid()) m_dev->Destroy(m_maskOut);
+    m_maskOut = RenderTargetHandle{};
+    m_mw2 = m_mh2 = 0;
+    m_maskReady = false;
+    if (m_dev) {
+        for (RenderTargetHandle* t : {&m_motion, &m_surface, &m_weight, &m_ssrOut, &m_blur[0], &m_blur[1]})
+            if (t->Valid()) { m_dev->Destroy(*t); *t = RenderTargetHandle{}; }
+        for (History& h : m_hist)
+            for (RenderTargetHandle& t : h.t) if (t.Valid()) { m_dev->Destroy(t); t = RenderTargetHandle{}; }
+    }
+    m_taa.Destroy();
+    m_ssr.Destroy();
+    m_ssrBlur.Destroy();
+    m_bw = m_bh = 0;
+    m_quad.Destroy();
+    m_mw = m_mh = m_sw = m_sh = 0;
+    for (History& h : m_hist) h = History{};
+    m_dev = nullptr;
+}
+
+bool ScreenEffects::EnsureTargets(int w, int h, bool surface) {
+    if (!m_dev || w <= 0 || h <= 0) return false;
+    if (m_mw != w || m_mh != h) {
+        for (RenderTargetHandle* t : {&m_motion, &m_surface, &m_weight}) if (t->Valid()) { m_dev->Destroy(*t); *t = RenderTargetHandle{}; }
+        m_mw = w; m_mh = h;
+    }
+    RenderTargetDesc d;
+    d.width = w; d.height = h;
+    d.color = true; d.colorFormat = TextureFormat::RGBA16F;
+    d.depth = true;
+    if (!m_motion.Valid()) m_motion = m_dev->CreateRenderTarget(d);
+    if (surface && !m_surface.Valid()) m_surface = m_dev->CreateRenderTarget(d);
+    if (surface && !m_weight.Valid()) m_weight = m_dev->CreateRenderTarget(d);
+    if (!m_motion.Valid() || (surface && (!m_surface.Valid() || !m_weight.Valid()))) { m_error = "motion targets: " + m_dev->LastError(); return false; }
+    return true;
+}
+
+void ScreenEffects::Pass(std::uint16_t view, RenderTargetHandle dst, int w, int h, PassProgram& p, int x, int y) {
+    ViewDesc v;
+    v.target = dst;
+    v.x = x; v.y = y;
+    v.width = w; v.height = h;
+    m_dev->SetView(view, v);
+    p.Uniform4("u_uvFlip", m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f);
+    m_quad.Bind();
+    RenderState st;
+    st.depth = RenderState::Depth::Off;
+    st.depthWrite = false;
+    st.cull = RenderState::Cull::None;
+    p.Submit(view, st);
+    ++m_passes;
+}
+
+bool ScreenEffects::BlurChain(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format,
+                              RenderTargetHandle atlas, int atlasCopies) {
+    const int hw = std::max(w / 2, 1), hh = std::max(h / 2, 1), qw = std::max(w / 4, 1), qh = std::max(h / 4, 1);
+    int bw0 = m_bw, bh0 = m_bh, bw1 = std::max(m_bw / 2, 1), bh1 = std::max(m_bh / 2, 1);
+    TextureFormat bf0 = m_bf, bf1 = m_bf;
+    if (!EnsureFrameTarget(*m_dev, m_blur[0], bw0, bh0, bf0, hw, hh, format) ||
+        !EnsureFrameTarget(*m_dev, m_blur[1], bw1, bh1, bf1, qw, qh, format)) { m_error = "blur chain: " + m_dev->LastError(); return false; }
+    m_bw = hw; m_bh = hh; m_bf = format;
+    SamplerDesc lin; lin.clamp = true;
+    // A texel step of 0 reads one point nine times: a plain copy (into the atlas' rectangles).
+    auto copyInto = [&](TextureHandle src, int x, int y, int cw, int ch) {
+        m_ssrBlur.Uniform4("u_blurTexel", 0.0f, 0.0f);
+        m_ssrBlur.Texture("src", src, lin);
+        Pass(view++, atlas, cw, ch, m_ssrBlur, x, y);
+    };
+    if (atlasCopies) copyInto(frame, 0, 0, w, h);
+    m_ssrBlur.Uniform4("u_blurTexel", 1.0f / (float)w, 1.0f / (float)h);
+    m_ssrBlur.Texture("src", frame, lin);
+    Pass(view++, m_blur[0], hw, hh, m_ssrBlur);
+    if (atlasCopies) copyInto(m_dev->RenderTargetColor(m_blur[0]), 0, h, hw, hh);
+    m_ssrBlur.Uniform4("u_blurTexel", 1.0f / (float)hw, 1.0f / (float)hh);
+    m_ssrBlur.Texture("src", m_dev->RenderTargetColor(m_blur[0]), lin);
+    Pass(view++, m_blur[1], qw, qh, m_ssrBlur);
+    if (atlasCopies) copyInto(m_dev->RenderTargetColor(m_blur[1]), hw, h, qw, qh);
+    return true;
+}
+
+bool ScreenEffects::RefractionCopies(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, RenderTargetHandle atlas) {
+    m_passes = 0;
+    if (!m_dev || !frame.Valid() || !atlas.Valid()) return false;
+    return BlurChain(view, frame, w, h, format, atlas, 1);
+}
+
+RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format,
+                                           const Mat4& vp, const Vec3& eye, const SsrSettings& s, float startOffset,
+                                           const float skyTop[3], const float skyHorizon[3], const float skyBottom[3],
+                                           bool litSkyReflection, TextureHandle envCube, bool envOn, bool frameLinear,
+                                           float envTopLevel) {
+    m_passes = 0;
+    if (!m_dev || !frame.Valid() || !m_motion.Valid() || !m_surface.Valid() || !m_weight.Valid()) return {};
+    if (!EnsureFrameTarget(*m_dev, m_ssrOut, m_sw, m_sh, m_sf, w, h, format)) { m_error = "ssr target: " + m_dev->LastError(); return {}; }
+    // The blurred copies for rough surfaces: half size, then quarter size.
+    if (!BlurChain(view, frame, w, h, format, RenderTargetHandle{}, 0)) return {};
+    SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
+    SamplerDesc linearS; linearS.clamp = true;
+    m_ssr.Texture("blurHalf", m_dev->RenderTargetColor(m_blur[0]), linearS);
+    m_ssr.Texture("blurQuarter", m_dev->RenderTargetColor(m_blur[1]), linearS);
+    const Mat4 inv = vp.Inverse();
+    m_ssr.Uniform("u_ssrViewProj", vp.m);
+    m_ssr.Uniform("u_ssrInvViewProj", inv.m);
+    m_ssr.Uniform4("u_ssrEye", eye.x, eye.y, eye.z, s.maxDistance);
+    const int steps = s.steps < 1 ? 1 : (s.steps > 48 ? 48 : s.steps);
+    m_ssr.Uniform4("u_ssrParams", s.thickness, s.strength, startOffset, (float)steps);
+    m_ssr.Uniform4("u_ssrSkyTop", skyTop[0], skyTop[1], skyTop[2], frameLinear ? 1.0f : 0.0f);
+    m_ssr.Uniform4("u_ssrSkyHorizon", skyHorizon[0], skyHorizon[1], skyHorizon[2], 1.0f);
+    m_ssr.Uniform4("u_ssrSkyBottom", skyBottom[0], skyBottom[1], skyBottom[2], envTopLevel);
+    if (envCube.Valid()) m_ssr.Texture("env", envCube, linearS);
+    m_ssr.Texture("frame", frame, nearest);
+    m_ssr.Texture("motion", m_dev->RenderTargetColor(m_motion), nearest);
+    m_ssr.Texture("surface", m_dev->RenderTargetColor(m_surface), nearest);
+    m_ssr.Texture("weight", m_dev->RenderTargetColor(m_weight), nearest);
+    const float focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);
+    m_ssr.Uniform4("u_ssrMode", litSkyReflection ? 1.0f : 0.0f, focalHalf, (float)h, envOn ? 1.0f : 0.0f);
+    Pass(view++, m_ssrOut, w, h, m_ssr);
+    // Where the march hit (ssr.okayshader MASK): ray tracing's reflection pass skips those pixels next frame.
+    m_maskReady = false;
+    if (m_maskWanted && m_ssrMask.Valid()) {
+        TextureFormat mf = m_mf;
+        if (EnsureFrameTarget(*m_dev, m_maskOut, m_mw2, m_mh2, mf, w, h, TextureFormat::RGBA8)) {
+            m_mf = mf;
+            m_ssrMask.Texture("blurHalf", m_dev->RenderTargetColor(m_blur[0]), linearS);
+            m_ssrMask.Texture("blurQuarter", m_dev->RenderTargetColor(m_blur[1]), linearS);
+            if (envCube.Valid()) m_ssrMask.Texture("env", envCube, linearS);
+            m_ssrMask.Texture("frame", frame, nearest);
+            m_ssrMask.Texture("motion", m_dev->RenderTargetColor(m_motion), nearest);
+            m_ssrMask.Texture("surface", m_dev->RenderTargetColor(m_surface), nearest);
+            m_ssrMask.Texture("weight", m_dev->RenderTargetColor(m_weight), nearest);
+            Pass(view++, m_maskOut, w, h, m_ssrMask);
+            m_maskReady = true;
+        }
+    }
+    return m_ssrOut;
+}
+
+RenderTargetHandle ScreenEffects::ApplyTaa(std::uint16_t& view, TextureHandle frame, int w, int h, const TaaSettings& s, int slot) {
+    m_passes = 0;
+    if (!m_dev || !frame.Valid() || !m_motion.Valid() || slot < 0 || slot >= kViews) return {};
+    History& H = m_hist[slot];
+    if (!H.t[0].Valid() || H.w != w || H.h != h) {
+        for (RenderTargetHandle& t : H.t) if (t.Valid()) { m_dev->Destroy(t); t = RenderTargetHandle{}; }
+        RenderTargetDesc d;
+        d.width = w; d.height = h; d.depth = false; d.readBack = true;
+        H.t[0] = m_dev->CreateRenderTarget(d);
+        H.t[1] = m_dev->CreateRenderTarget(d);
+        H.w = w; H.h = h;
+        H.valid = false;
+        if (!H.t[0].Valid() || !H.t[1].Valid()) { m_error = "taa history: " + m_dev->LastError(); return {}; }
+    }
+    const int prev = H.cur;
+    H.cur ^= 1;
+    SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
+    SamplerDesc linear; linear.clamp = true;
+    m_taa.Uniform4("u_taa", 1.0f / (float)w, 1.0f / (float)h, H.valid ? s.historyWeight : 0.0f, 0.0f);
+    m_taa.Uniform4("u_taa2", s.sharpen, 0.0f, 0.0f, 0.0f);
+    m_taa.Texture("cur", frame, nearest);
+    m_taa.Texture("hist", m_dev->RenderTargetColor(H.t[prev]), linear);
+    m_taa.Texture("motion", m_dev->RenderTargetColor(m_motion), nearest);
+    Pass(view++, H.t[H.cur], w, h, m_taa);
+    H.valid = true;
+    return H.t[H.cur];
+}
+
+} // namespace okr
+} // namespace okay

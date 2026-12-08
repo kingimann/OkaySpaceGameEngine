@@ -6,6 +6,7 @@
 // that uses a uniform array in a loop, a mat4 and a clamped index, and the lit program with one directional light.
 // Exit 77 (skipped) without a display or a GL 4.3 core context.
 #include "test_framework.hpp"
+#include "okr_engine_programs.hpp"
 #include "okay/Platform/Platform.hpp"
 #include "okay/Render/OkayShader.hpp"
 #include "okay/Render/RHI/PostChain.hpp"
@@ -57,6 +58,7 @@ struct Gl {
     void (*UseProgram)(GLuint);
     GLint (*GetUniformLocation)(GLuint, const GLchar*);
     void (*Uniform4fv)(GLint, GLsizei, const GLfloat*);
+    void (*Uniform1i)(GLint, GLint);
     void (*UniformMatrix4fv)(GLint, GLsizei, GLboolean, const GLfloat*);
     void (*Viewport)(GLint, GLint, GLsizei, GLsizei);
     void (*ClearColor)(GLfloat, GLfloat, GLfloat, GLfloat);
@@ -178,6 +180,7 @@ int main() {
     all &= Load(gl.BindBuffer, "glBindBuffer") && Load(gl.BufferData, "glBufferData") && Load(gl.VertexAttribPointer, "glVertexAttribPointer");
     all &= Load(gl.EnableVertexAttribArray, "glEnableVertexAttribArray") && Load(gl.VertexAttrib4f, "glVertexAttrib4f");
     all &= Load(gl.GetAttribLocation, "glGetAttribLocation") && Load(gl.UseProgram, "glUseProgram") && Load(gl.GetUniformLocation, "glGetUniformLocation");
+    all &= Load(gl.Uniform1i, "glUniform1i");
     all &= Load(gl.Uniform4fv, "glUniform4fv") && Load(gl.UniformMatrix4fv, "glUniformMatrix4fv") && Load(gl.Viewport, "glViewport");
     all &= Load(gl.ClearColor, "glClearColor") && Load(gl.Clear, "glClear") && Load(gl.DrawArrays, "glDrawArrays");
     all &= Load(gl.ReadPixels, "glReadPixels") && Load(gl.Finish, "glFinish");
@@ -194,7 +197,7 @@ int main() {
     };
     struct Case { std::string what; oshader::CompiledProgram p; };
     std::vector<Case> cases;
-    for (const char* n : {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow"}) cases.push_back({n, compile(n, "", {})});
+    for (const std::string& n : okrtest::EnginePrograms()) cases.push_back({n, compile(n, "", {})});
     cases.push_back({"lit skinned", compile("lit", "", {{"SKINNED", 1.0f}})});
     for (const char* e : {"lava", "rim_glow", "dissolve"})
         cases.push_back({std::string("lit + ") + e, compile("lit", ReadFile(std::string(OKAY_SOURCE_DIR) + "/examples/shaders/" + e + ".okayshader"), {})});
@@ -266,6 +269,10 @@ int main() {
         CHECK(prog != 0);
         if (prog) {
             gl.UseProgram(prog);
+            // Every sampler on a unit of its own: OpenGL refuses a draw where samplers of different types (lit's 2D pictures
+            // and its environment / reflection probe cubes) share a unit, and all of them start on unit 0.
+            for (std::size_t i = 0; i < p.textures.size(); ++i)
+                gl.Uniform1i(gl.GetUniformLocation(prog, ("s_" + p.textures[i].name).c_str()), (GLint)i);
             const float id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
             gl.UniformMatrix4fv(gl.GetUniformLocation(prog, "u_object"), 1, 0, id);
             gl.UniformMatrix4fv(gl.GetUniformLocation(prog, "u_viewProjection"), 1, 0, id);

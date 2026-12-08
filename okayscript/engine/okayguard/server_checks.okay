@@ -1,0 +1,932 @@
+module engine.okayguard.server_checks
+import okay.math
+import okay.text as tx
+import engine.math.vec3 as v3
+import engine.core.cxx_stream as cs
+import engine.core.base64 as b64
+import engine.okayguard.detect_settings as ds
+import engine.okayguard.enforcement as en
+import engine.okayguard.cheat_detect as cd
+
+// OkayGuard's server checks on what clients send, in OkayScript (docs/status/okayscript_migration.md, row "OkayGuard";
+// design note 105 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/AntiCheat/AntiCheat.cpp (okay::AntiCheat, okay::AntiCheatSettings): the .okayac settings text read and
+// written (every key and error text; "detect.*" lines go to detect_settings, "enforce.*" lines are checked by
+// enforcement), the "__spawn" message as a receiving peer reads it, CheatKindName, and the checks themselves: who owns a
+// networked object (SpawnOwned ids "sp/<peer>/<n>", the first peer to drive a claimable object), spawns (the prefab
+// allowlist, per-second and live limits, the radius), transforms (the travel budget at 1.25 x maxSyncSpeed), despawns,
+// SyncVar writes (server-only and client prefixes, per-object ownership, the rate), RPCs and named events (size, per-name
+// rate with the 64-name cap, the game's own rule), the per-second and per-minute windows, the kick count, parking a
+// leaving peer's count and risk under its identity, and the detection engine fed as the C++ feeds it.
+// What the game hands in (the C++'s std::function hooks: who the server drives, where a peer is, which objects exist and
+// may be claimed, the game's RPC rule, a peer's round trip, which RPCs the game rules on) is the Hooks interface. The C++'s
+// callbacks and its log are one list of lines here (`log`): "W <warning>" for each OKAY_WARN, "C <peer> <kind> <detail>"
+// for onCheat, "F <peer>", "P <peer> <ident>", "S <peer> <ident>" for onForgetPeer, onParkPeer, onRestorePeer; the
+// detector's responses are its own log (cheat_detect's "R" lines). The ticket key's check is base64url only (the key is an
+// Ed25519 public key; nothing cryptographic happens here). tests/okayscript_compare/interop/okayguard_server_compare.cpp
+// checks both give the same answers. Written from our own C++ and the C++ standard's descriptions of std::getline,
+// std::from_chars, strtof (through detect_settings' reader) and the stream's float format; our own code.
+
+public const int FORGED_TRANSFORM = 0
+public const int FORGED_DESPAWN = 1
+public const int FORGED_SPAWN_ID = 2
+public const int SPAWN_NOT_ALLOWED = 3
+public const int FORGED_SYNC_VAR = 4
+public const int SYNC_VAR_FLOOD = 5
+public const int SPEED_HACK = 6
+public const int RPC_REJECTED = 7
+public const int RPC_FLOOD = 8
+public const int CLOCK_DRIFT = 9
+public const int HIT_REJECTED = 10
+public const int UNCLAIMED_OBJECT = 11
+
+public function CheatKindName(int k) -> string_view {
+    switch (k) {
+        case FORGED_TRANSFORM: return "forged transform"
+        case FORGED_DESPAWN: return "forged despawn"
+        case FORGED_SPAWN_ID: return "forged spawn id"
+        case SPAWN_NOT_ALLOWED: return "spawn not allowed"
+        case FORGED_SYNC_VAR: return "forged sync var"
+        case SYNC_VAR_FLOOD: return "sync var flood"
+        case SPEED_HACK: return "speed hack"
+        case RPC_REJECTED: return "rpc rejected"
+        case RPC_FLOOD: return "rpc flood"
+        case CLOCK_DRIFT: return "clock drift"
+        case HIT_REJECTED: return "hit rejected"
+        case UNCLAIMED_OBJECT: return "unclaimed object"
+        default: return "cheat"
+    }
+}
+
+// ---- the settings (AntiCheatSettings)
+
+public struct Settings : Copying {
+    public bool enabled = false
+    public List<string> spawnAllowlist
+    public int maxSpawnsPerSecond = 5
+    public int maxLiveSpawnsPerPeer = 50
+    public float spawnRadius = 0.0
+    public float maxSyncSpeed = 0.0
+    public int maxSyncVarsPerSecond = 0
+    public int kickAfterViolations = 0
+    public bool ownerOnlySyncVars = true
+    public List<string> serverVars
+    public List<string> clientVars
+    public int maxRpcsPerSecond = 0
+    public int maxRpcBytes = 0
+    public bool requireEncryption = false
+    public string ticketKey
+    public string ticketAudience
+    public bool ticketAnyAudience = false
+    public float maxClockDrift = 0.0
+    public float hitOriginTolerance = 2.0
+    public float hitTolerance = 1.0
+    public float maxHitRange = 0.0
+    public float hitDamage = 10.0
+    public bool hitLineOfSight = true
+    public List<string> weapons
+    public bool hitsNeedMoveCheck = true
+    public float maxRewindRtt = 0.3
+    public int maxPacketsPerSecond = -1
+    public string banFile
+    public int banAfterKicks = 3
+    public float banHours = 168.0
+    public bool banOnRequest = true
+    public string auditLog
+    public List<string> enforceLines
+    public string rulePack
+    public string incidentLog
+    public int incidentDays = 30
+    public ds.Settings detect
+}
+public function NewSettings() -> Settings {
+    Settings s = Settings()
+    s.detect = ds.NewSettings()
+    return s
+}
+
+// " \t\r" off both ends (AntiCheat.cpp's Trim).
+function Trim(string_view s) -> string_view {
+    unsigned long a = 0
+    unsigned long b = s.length
+    while (a < b && (s[a] == 32 || s[a] == 9 || s[a] == 13)) { a++ }
+    while (b > a && (s[b - 1] == 32 || s[b - 1] == 9 || s[b - 1] == 13)) { b-- }
+    return s.ByteRange(a, b)
+}
+// The whole value as strtof reads it, finite and not below 0 (ParseFloat).
+public function ParseFloat(string_view v, ref float out) -> bool {
+    if (v.length == 0) { return false }
+    float f = 0.0
+    if (ds.ReadF32Prefix(v, ref f) != v.length || !math.IsFinite(f) || f < 0.0) { return false }
+    out = f
+    return true
+}
+// std::from_chars of an int, not below 0 (ParseInt).
+public function ParseInt(string_view v, ref int out) -> bool {
+    int i = 0
+    if (!ds.FromCharsInt(v, ref i) || i < 0) { return false }
+    out = i
+    return true
+}
+// "a\\b" and "a/b" name the same prefab; leading "./" go (NormPath).
+public function NormPath(string_view p) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < p.length; i++) { s.PushByte(if (p[i] == 92) 47 else p[i]) }
+    while (tx.StartsWith(s.AsStr(), "./")) { s = string(s.AsStr().ByteRange(2, s.Length())) }
+    return s
+}
+// A SpawnOwned id "sp/<peer>/<n>": the peer that minted it, -1 when the id is not that form (SpawnIdPeer).
+public function SpawnIdPeer(string_view id) -> long {
+    if (!tx.StartsWith(id, "sp/")) { return -1 }
+    unsigned long slash = 3
+    while (slash < id.length && id[slash] != 47) { slash++ }
+    if (slash >= id.length || slash == 3) { return -1 }
+    unsigned long p = 0
+    for (unsigned long i = 3; i < slash; i++) {
+        if (id[i] < 48 || id[i] > 57) { return -1 }
+        p = p * 10 + ((id[i] - 48) as unsigned long)
+        if (p > 4294967295) { return -1 }
+    }
+    return p as long
+}
+
+function Fail(ref string error, unsigned long lineNo, string_view m) -> bool {
+    error = string("line ")
+    error.AppendU64(lineNo)
+    error.Append(": ")
+    error.Append(m)
+    return false
+}
+function FailFrom(ref string error, unsigned long lineNo, string m) -> bool { return Fail(ref error, lineNo, m.AsStr()) }
+
+// The .okayac text (AntiCheatSettings::Parse): one "key value" per line, '#' comments. False and `error` ("line N: ...")
+// on the first bad line; `out` is changed only on success.
+public function Parse(string_view text, ref Settings out, ref string error) -> bool {
+    Settings s = NewSettings()
+    unsigned long pos = 0
+    unsigned long lineNo = 0
+    while (pos < text.length) {
+        unsigned long nl = pos
+        while (nl < text.length && text[nl] != 10) { nl++ }
+        string_view raw = text.ByteRange(pos, nl)
+        pos = nl + 1
+        lineNo++
+        unsigned long hash = 0
+        while (hash < raw.length && raw[hash] != 35) { hash++ }
+        string_view line = Trim(raw.ByteRange(0, hash))
+        if (line.length == 0) { continue }
+        unsigned long sp = 0
+        while (sp < line.length && line[sp] != 32 && line[sp] != 9) { sp++ }
+        string_view key = line.ByteRange(0, sp)
+        string_view val = Trim(line.ByteRange(sp, line.length))
+        bool ok = true
+        if (key == "enabled") {
+            if (!ds.ParseB(val, ref s.enabled)) { return Fail(ref error, lineNo, "enabled needs true or false") }
+        } else if (key == "spawn") {
+            if (val.length == 0) { return Fail(ref error, lineNo, "spawn needs a prefab path") }
+            s.spawnAllowlist.Push(NormPath(val))
+        } else if (key == "maxSyncSpeed") {
+            if (!ParseFloat(val, ref s.maxSyncSpeed)) { return Fail(ref error, lineNo, "maxSyncSpeed needs a number >= 0") }
+        } else if (key == "maxSyncVarsPerSecond") {
+            if (!ParseInt(val, ref s.maxSyncVarsPerSecond)) { return Fail(ref error, lineNo, "maxSyncVarsPerSecond needs a whole number >= 0") }
+        } else if (key == "kickAfterViolations") {
+            if (!ParseInt(val, ref s.kickAfterViolations)) { return Fail(ref error, lineNo, "kickAfterViolations needs a whole number >= 0") }
+        } else if (key == "ownerOnlySyncVars") {
+            if (!ds.ParseB(val, ref s.ownerOnlySyncVars)) { return Fail(ref error, lineNo, "ownerOnlySyncVars needs true or false") }
+        } else if (key == "requireEncryption") {
+            if (!ds.ParseB(val, ref s.requireEncryption)) { return Fail(ref error, lineNo, "requireEncryption needs true or false") }
+        } else if (key == "ticketKey") {
+            // SessionTicket::Base64UrlDecode: strict unpadded base64url; an Ed25519 public key is 32 bytes
+            unsigned long written = 0
+            bool decoded = false
+            if (b64.DecodedLimit(val.length) <= 48) {
+                List<unsigned char> buf = List<unsigned char>()
+                for (int i = 0; i < 48; i++) { buf.Push(0) }
+                string v = string(val)
+                unsafe { decoded = b64.DecodeUnpadded(v.AsStr().Data()[0..v.Length()], buf.Items(), ref written, b64.URL) }
+            }
+            if (!decoded || written != 32) { return Fail(ref error, lineNo, "ticketKey needs a 32-byte ed25519 public key in base64url") }
+            s.ticketKey = string(val)
+        } else if (key == "ticketAudience") {
+            s.ticketAudience = string(val)
+        } else if (key == "ticketAnyAudience") {
+            if (!ds.ParseB(val, ref s.ticketAnyAudience)) { return Fail(ref error, lineNo, "ticketAnyAudience needs true or false") }
+        } else if (key == "hitOriginTolerance") {
+            if (!ParseFloat(val, ref s.hitOriginTolerance)) { return Fail(ref error, lineNo, "hitOriginTolerance needs a number >= 0") }
+        } else if (key == "hitTolerance") {
+            if (!ParseFloat(val, ref s.hitTolerance)) { return Fail(ref error, lineNo, "hitTolerance needs a number >= 0") }
+        } else if (key == "maxHitRange") {
+            if (!ParseFloat(val, ref s.maxHitRange)) { return Fail(ref error, lineNo, "maxHitRange needs a number >= 0") }
+        } else if (key == "hitDamage") {
+            if (!ParseFloat(val, ref s.hitDamage)) { return Fail(ref error, lineNo, "hitDamage needs a number >= 0") }
+        } else if (key == "hitLineOfSight") {
+            if (!ds.ParseB(val, ref s.hitLineOfSight)) { return Fail(ref error, lineNo, "hitLineOfSight needs true or false") }
+        } else if (key == "weapon") {
+            if (val.length == 0) { return Fail(ref error, lineNo, "weapon needs a name") }
+            s.weapons.Push(string(val))
+        } else if (key == "hitsNeedMoveCheck") {
+            if (!ds.ParseB(val, ref s.hitsNeedMoveCheck)) { return Fail(ref error, lineNo, "hitsNeedMoveCheck needs true or false") }
+        } else if (key == "maxPacketsPerSecond") {
+            if (!ParseInt(val, ref s.maxPacketsPerSecond)) {
+                return Fail(ref error, lineNo, "maxPacketsPerSecond needs a whole number >= 0 (0 = unlimited)")
+            }
+        } else if (key == "banFile") {
+            s.banFile = string(val)
+        } else if (key == "auditLog") {
+            s.auditLog = string(val)
+        } else if (key == "banAfterKicks") {
+            if (!ParseInt(val, ref s.banAfterKicks)) { return Fail(ref error, lineNo, "banAfterKicks needs a whole number >= 0") }
+        } else if (key == "banHours") {
+            if (!ParseFloat(val, ref s.banHours)) { return Fail(ref error, lineNo, "banHours needs a number of hours >= 0 (0 = until removed)") }
+        } else if (key == "banOnRequest") {
+            if (!ds.ParseB(val, ref s.banOnRequest)) { return Fail(ref error, lineNo, "banOnRequest needs true or false") }
+        } else if (tx.StartsWith(key, "detect.")) {
+            string e = string()
+            if (!ds.ParseLine(ref s.detect, key.ByteRange(7, key.length), val, ref e)) { return FailFrom(ref error, lineNo, e) }
+        } else if (tx.StartsWith(key, "enforce.")) {
+            en.Config check = en.NewConfig()
+            string e = string()
+            if (!en.ParseLine(ref check, key.ByteRange(8, key.length), val, ref e)) { return FailFrom(ref error, lineNo, e) }
+            string l = string(key.ByteRange(8, key.length))
+            l.Append(" ")
+            l.Append(val)
+            s.enforceLines.Push(l)
+        } else if (key == "rulePack") {
+            if (val.length == 0) { return Fail(ref error, lineNo, "rulePack needs a file") }
+            s.rulePack = string(val)
+        } else if (key == "incidentLog") {
+            s.incidentLog = string(val)
+        } else if (key == "incidentDays") {
+            if (!ParseInt(val, ref s.incidentDays)) { return Fail(ref error, lineNo, "incidentDays needs a whole number of days >= 0") }
+        } else if (key == "maxRewindRtt") {
+            if (!ParseFloat(val, ref s.maxRewindRtt)) { return Fail(ref error, lineNo, "maxRewindRtt needs seconds >= 0") }
+        } else if (key == "clientVar") {
+            if (val.length == 0) { return Fail(ref error, lineNo, "clientVar needs a key prefix") }
+            s.clientVars.Push(string(val))
+        } else if (key == "maxSpawnsPerSecond") {
+            if (!ParseInt(val, ref s.maxSpawnsPerSecond)) { return Fail(ref error, lineNo, "maxSpawnsPerSecond needs a whole number >= 0") }
+        } else if (key == "maxLiveSpawnsPerPeer") {
+            if (!ParseInt(val, ref s.maxLiveSpawnsPerPeer)) { return Fail(ref error, lineNo, "maxLiveSpawnsPerPeer needs a whole number >= 0") }
+        } else if (key == "spawnRadius") {
+            if (!ParseFloat(val, ref s.spawnRadius)) { return Fail(ref error, lineNo, "spawnRadius needs a number >= 0") }
+        } else if (key == "serverVar") {
+            if (val.length == 0) { return Fail(ref error, lineNo, "serverVar needs a key prefix") }
+            s.serverVars.Push(string(val))
+        } else if (key == "maxRpcsPerSecond") {
+            if (!ParseInt(val, ref s.maxRpcsPerSecond)) { return Fail(ref error, lineNo, "maxRpcsPerSecond needs a whole number >= 0") }
+        } else if (key == "maxRpcBytes") {
+            if (!ParseInt(val, ref s.maxRpcBytes)) { return Fail(ref error, lineNo, "maxRpcBytes needs a whole number >= 0") }
+        } else if (key == "maxClockDrift") {
+            if (!ParseFloat(val, ref s.maxClockDrift) || s.maxClockDrift > 1.0) {
+                return Fail(ref error, lineNo, "maxClockDrift needs a fraction from 0 to 1 (0.05 = 5%)")
+            }
+        } else {
+            string m = string("unknown setting '")
+            m.Append(key)
+            m.Append("'")
+            return FailFrom(ref error, lineNo, m)
+        }
+    }
+    out = s
+    return true
+}
+
+function Line(ref string o, string_view key, string_view value) {
+    o.Append(key)
+    o.Append(" ")
+    o.Append(value)
+    o.Append("\n")
+}
+function IntLine(ref string o, string_view key, int v) {
+    o.Append(key)
+    o.Append(" ")
+    o.AppendI64(v as long)
+    o.Append("\n")
+}
+function NumLine(ref string o, string_view key, float v) {
+    o.Append(key)
+    o.Append(" ")
+    ds.AppendNum(ref o, v)
+    o.Append("\n")
+}
+function BoolText(bool b) -> string_view { return if (b) "true" else "false" }
+
+// The settings as .okayac text (AntiCheatSettings::ToText): floats as the stream writes them ("%g"), the spawn, ban and
+// hit settings only where they are not the default, then the detection engine's lines.
+public function ToText(Settings s) -> string {
+    Settings d = NewSettings()
+    string o = string("# OkaySpace anti-cheat settings (.okayac)\n")
+    Line(ref o, "enabled", BoolText(s.enabled))
+    for (unsigned long i = 0; i < s.spawnAllowlist.Length(); i++) { Line(ref o, "spawn", s.spawnAllowlist[i].AsStr()) }
+    NumLine(ref o, "maxSyncSpeed", s.maxSyncSpeed)
+    IntLine(ref o, "maxSyncVarsPerSecond", s.maxSyncVarsPerSecond)
+    IntLine(ref o, "kickAfterViolations", s.kickAfterViolations)
+    Line(ref o, "ownerOnlySyncVars", BoolText(s.ownerOnlySyncVars))
+    for (unsigned long i = 0; i < s.serverVars.Length(); i++) { Line(ref o, "serverVar", s.serverVars[i].AsStr()) }
+    for (unsigned long i = 0; i < s.clientVars.Length(); i++) { Line(ref o, "clientVar", s.clientVars[i].AsStr()) }
+    if (s.maxSpawnsPerSecond != d.maxSpawnsPerSecond) { IntLine(ref o, "maxSpawnsPerSecond", s.maxSpawnsPerSecond) }
+    if (s.maxLiveSpawnsPerPeer != d.maxLiveSpawnsPerPeer) { IntLine(ref o, "maxLiveSpawnsPerPeer", s.maxLiveSpawnsPerPeer) }
+    if (s.spawnRadius != d.spawnRadius) { NumLine(ref o, "spawnRadius", s.spawnRadius) }
+    if (s.requireEncryption) { o.Append("requireEncryption true\n") }
+    if (s.ticketKey.Length() > 0) { Line(ref o, "ticketKey", s.ticketKey.AsStr()) }
+    if (s.ticketAudience.Length() > 0) { Line(ref o, "ticketAudience", s.ticketAudience.AsStr()) }
+    if (s.ticketAnyAudience) { o.Append("ticketAnyAudience true\n") }
+    IntLine(ref o, "maxRpcsPerSecond", s.maxRpcsPerSecond)
+    IntLine(ref o, "maxRpcBytes", s.maxRpcBytes)
+    if (s.maxClockDrift > 0.0) { NumLine(ref o, "maxClockDrift", s.maxClockDrift) }
+    if (s.maxPacketsPerSecond != d.maxPacketsPerSecond) { IntLine(ref o, "maxPacketsPerSecond", s.maxPacketsPerSecond) }
+    if (s.banFile.Length() > 0) { Line(ref o, "banFile", s.banFile.AsStr()) }
+    if (s.auditLog.Length() > 0) { Line(ref o, "auditLog", s.auditLog.AsStr()) }
+    if (s.banAfterKicks != d.banAfterKicks) { IntLine(ref o, "banAfterKicks", s.banAfterKicks) }
+    if (s.banHours != d.banHours) { NumLine(ref o, "banHours", s.banHours) }
+    if (s.banOnRequest != d.banOnRequest) { Line(ref o, "banOnRequest", BoolText(s.banOnRequest)) }
+    for (unsigned long i = 0; i < s.enforceLines.Length(); i++) {
+        o.Append("enforce.")
+        o.Append(s.enforceLines[i].AsStr())
+        o.Append("\n")
+    }
+    if (s.rulePack.Length() > 0) { Line(ref o, "rulePack", s.rulePack.AsStr()) }
+    if (s.incidentLog.Length() > 0) { Line(ref o, "incidentLog", s.incidentLog.AsStr()) }
+    if (s.incidentDays != d.incidentDays) { IntLine(ref o, "incidentDays", s.incidentDays) }
+    if (s.hitOriginTolerance != d.hitOriginTolerance) { NumLine(ref o, "hitOriginTolerance", s.hitOriginTolerance) }
+    if (s.hitTolerance != d.hitTolerance) { NumLine(ref o, "hitTolerance", s.hitTolerance) }
+    if (s.maxHitRange != d.maxHitRange) { NumLine(ref o, "maxHitRange", s.maxHitRange) }
+    if (s.hitDamage != d.hitDamage) { NumLine(ref o, "hitDamage", s.hitDamage) }
+    if (s.hitLineOfSight != d.hitLineOfSight) { Line(ref o, "hitLineOfSight", BoolText(s.hitLineOfSight)) }
+    for (unsigned long i = 0; i < s.weapons.Length(); i++) { Line(ref o, "weapon", s.weapons[i].AsStr()) }
+    if (s.hitsNeedMoveCheck != d.hitsNeedMoveCheck) { Line(ref o, "hitsNeedMoveCheck", BoolText(s.hitsNeedMoveCheck)) }
+    if (s.maxRewindRtt != d.maxRewindRtt) { NumLine(ref o, "maxRewindRtt", s.maxRewindRtt) }
+    o.Append(ds.ToText(s.detect).AsStr())
+    return o
+}
+
+// ---- the "__spawn" message: "<path>|x|y|z[|<netId>]" as the receiver reads it (ParseSpawnMessage)
+
+public struct SpawnMessage : Copying {
+    public string path
+    public v3.Vec3 pos
+    public string netId
+}
+public function ParseSpawnMessage(string_view data) -> SpawnMessage {
+    SpawnMessage m = SpawnMessage { path = string(), pos = v3.Vec3(0.0, 0.0, 0.0), netId = string() }
+    cs.Reader rd = cs.Over(data)
+    string_view path = ""
+    if (rd.LineTo(124, ref path)) { m.path = string(path) }
+    unsigned char sep = 0
+    float x = 0.0
+    float y = 0.0
+    float z = 0.0
+    rd.FloatStored(ref x)
+    rd.Char(ref sep)
+    rd.FloatStored(ref y)
+    rd.Char(ref sep)
+    rd.FloatStored(ref z)
+    m.pos = v3.Vec3(x, y, z)
+    unsigned char bar = 0
+    if (rd.Get(ref bar) && bar == 124) {
+        string_view id = ""
+        if (rd.Line(ref id)) { m.netId = string(id) }
+    }
+    return m
+}
+
+// ---- the checks (okay::AntiCheat)
+
+// What the game hands in. Each Has* false is the C++'s empty std::function.
+public interface Hooks {
+    function HasServerOwns(ref this) -> bool
+    function ServerOwns(ref this, string_view netId) -> bool
+    function HasPositionOf(ref this) -> bool
+    function PositionOf(ref this, unsigned int peer, ref v3.Vec3 at) -> bool
+    function HasExists(ref this) -> bool
+    function Exists(ref this, string_view netId) -> bool
+    function HasClaimable(ref this) -> bool
+    function Claimable(ref this, string_view netId) -> bool
+    function HasValidateRpc(ref this) -> bool
+    function ValidateRpc(ref this, unsigned int peer, string_view name, string_view data) -> bool
+    function HasRttOf(ref this) -> bool
+    function RttOf(ref this, unsigned int peer) -> float
+    function HasRpcRulesFor(ref this) -> bool
+    function RpcRulesFor(ref this, string_view rpc, ref bool ownRate, ref bool ownSize)
+    function HasCoversRpc(ref this) -> bool
+    function CoversRpc(ref this, string_view rpc) -> bool
+}
+
+public const double PARK_SECONDS = 300.0
+public const unsigned long MAX_RPC_NAMES_PER_PEER = 64
+public const int LOGGED_PER_MINUTE = 5
+
+struct PeerInfo : Copying {
+    internal int violations
+    internal float violationTimer
+    internal int syncVars
+    internal int spawns
+    internal float syncVarTimer
+    internal Map<string, int> rpcCalls
+}
+struct Track : Copying {
+    internal v3.Vec3 pos
+    internal double t
+    internal float budget
+    internal unsigned int peer
+}
+struct Parked : Copying {
+    internal int violations
+    internal float violationTimer
+    internal double at
+    internal float risk
+}
+
+public struct AntiCheat {
+    public Settings settings
+    public cd.Detector detector
+    public List<string> log
+    internal Map<unsigned int, PeerInfo> peers
+    internal Map<string, unsigned int> owner
+    internal Map<string, Track> track
+    internal Map<string, Parked> parked
+    internal int total
+    internal int unclaimed
+    internal double clock
+    internal bool detectApplied
+    internal Map<string, bool> unclaimedLogged
+}
+public function NewAntiCheat() -> AntiCheat {
+    AntiCheat a = AntiCheat()
+    a.settings = NewSettings()
+    a.detector = cd.NewDetector()
+    return a
+}
+
+public function DetectOn(AntiCheat a) -> bool { return a.settings.enabled && a.settings.detect.enabled }
+public function Clock(AntiCheat a) -> double { return a.clock }
+public function TotalReports(AntiCheat a) -> int { return a.total }
+public function UnclaimedWrites(AntiCheat a) -> int { return a.unclaimed }
+public function TrackedObjects(AntiCheat a) -> unsigned long { return a.track.Length() }
+public function OwnerOf(AntiCheat a, string_view netId) -> unsigned int {
+    string k = string(netId)
+    return if (a.owner.Has(k)) a.owner.Get(k) else 0
+}
+public function SetOwner(ref AntiCheat a, string_view netId, unsigned int peer) { a.owner.Set(string(netId), peer) }
+public function Violations(AntiCheat a, unsigned int peer) -> int { return if (a.peers.Has(peer)) a.peers.Get(peer).violations else 0 }
+public function AllowTeleport(ref AntiCheat a, string_view netId) { a.track.Remove(string(netId)) }
+
+// Copy settings.detect into the detector (ApplyDetectSettings); maxSyncSpeed stands in for an unset maxSpeed.
+public function ApplyDetectSettings(ref AntiCheat a) {
+    a.detector.settings = a.settings.detect.Copy()
+    if (a.detector.settings.f[ds.F_MAX_SPEED] <= 0.0 && a.settings.maxSyncSpeed > 0.0) { a.detector.settings.f[ds.F_MAX_SPEED] = a.settings.maxSyncSpeed }
+    a.detectApplied = true
+}
+function EnsureDetect(ref AntiCheat a) {
+    if (!a.detectApplied) { ApplyDetectSettings(ref a) }
+}
+// m_peers[peer]: made when it is not there.
+function Peer(ref AntiCheat a, unsigned int peer) -> ref PeerInfo {
+    if (!a.peers.Has(peer)) { a.peers.Set(peer, PeerInfo()) }
+    return a.peers.At(peer)
+}
+function Note(ref AntiCheat a, string_view kind, unsigned int peer, string_view rest) {
+    string l = string(kind)
+    l.AppendU64(peer as unsigned long)
+    if (rest.length > 0) {
+        l.Append(" ")
+        l.Append(rest)
+    }
+    a.log.Push(l)
+}
+function Cheat(ref AntiCheat a, unsigned int peer, int k, string_view detail) {
+    string l = string("C ")
+    l.AppendU64(peer as unsigned long)
+    l.Append(" ")
+    l.AppendI64(k as long)
+    l.Append(" ")
+    l.Append(detail)
+    a.log.Push(l)
+}
+
+// Advance the clock (a double) and the per-second and per-minute windows (Tick).
+public function Tick(ref AntiCheat a, float dt) {
+    a.clock = a.clock + dt as double
+    if (DetectOn(a)) {
+        EnsureDetect(ref a)
+        cd.Advance(ref a.detector, a.clock)
+    }
+    for (unsigned long s = 0; s < a.peers.Slots(); s++) {
+        if (!a.peers.Filled(s)) { continue }
+        ref var p = a.peers.ValueAt(s)
+        p.syncVarTimer = p.syncVarTimer + dt
+        if (p.syncVarTimer >= 1.0) {
+            p.syncVarTimer = 0.0
+            p.syncVars = 0
+            p.spawns = 0
+            p.rpcCalls = Map<string, int>()
+        }
+        p.violationTimer = p.violationTimer + dt
+        if (p.violationTimer >= 60.0) {
+            p.violationTimer = 0.0
+            p.violations = 0
+        }
+    }
+}
+
+// A peer left (ForgetPeer): its counters, its objects and their tracks go.
+public function ForgetPeer(ref AntiCheat a, unsigned int peer) {
+    a.peers.Remove(peer)
+    cd.ForgetPeer(ref a.detector, peer)
+    Note(ref a, "F ", peer, "")
+    List<string> gone = List<string>()
+    for (unsigned long s = 0; s < a.owner.Slots(); s++) {
+        if (a.owner.Filled(s) && a.owner.ValueAt(s) == peer) { gone.Push(a.owner.KeyAt(s).Copy()) }
+    }
+    for (unsigned long i = 0; i < gone.Length(); i++) { a.owner.Remove(gone[i]) }
+    gone = List<string>()
+    for (unsigned long s = 0; s < a.track.Slots(); s++) {
+        if (a.track.Filled(s) && a.track.ValueAt(s).peer == peer) { gone.Push(a.track.KeyAt(s).Copy()) }
+    }
+    for (unsigned long i = 0; i < gone.Length(); i++) { a.track.Remove(gone[i]) }
+}
+
+// A leaving peer's count and risk kept under `ident` for PARK_SECONDS (ParkPeer).
+public function ParkPeer(ref AntiCheat a, unsigned int peer, string_view ident) {
+    if (!a.settings.enabled || ident.length == 0) { return }
+    List<string> old = List<string>()
+    for (unsigned long s = 0; s < a.parked.Slots(); s++) {
+        if (a.parked.Filled(s) && a.clock - a.parked.ValueAt(s).at > PARK_SECONDS) { old.Push(a.parked.KeyAt(s).Copy()) }
+    }
+    for (unsigned long i = 0; i < old.Length(); i++) { a.parked.Remove(old[i]) }
+    float risk = if (DetectOn(a)) cd.Risk(a.detector, peer) else 0.0
+    bool known = a.peers.Has(peer)
+    if ((known && a.peers.Get(peer).violations > 0) || risk > 0.0) {
+        Parked k = Parked { violations = 0, violationTimer = 0.0, at = a.clock, risk = risk }
+        if (known) {
+            k.violations = a.peers.Get(peer).violations
+            k.violationTimer = a.peers.Get(peer).violationTimer
+        }
+        a.parked.Set(string(ident), k)
+    }
+    Note(ref a, "P ", peer, ident)
+}
+
+// A peer joined as `ident`: it takes back what that identity left (RestorePeer).
+public function RestorePeer(ref AntiCheat a, unsigned int peer, string_view ident) {
+    if (!a.settings.enabled) { return }
+    if (DetectOn(a)) {
+        EnsureDetect(ref a)
+        cd.NoteJoin(ref a.detector, peer, a.clock)
+    }
+    if (ident.length == 0) { return }
+    string key = string(ident)
+    if (a.parked.Has(key)) {
+        Parked k = a.parked.Get(key).Copy()
+        if (a.clock - k.at <= PARK_SECONDS) {
+            ref var p = Peer(ref a, peer)
+            p.violations = k.violations
+            p.violationTimer = k.violationTimer
+            if (DetectOn(a)) { cd.SeedRisk(ref a.detector, peer, k.risk, a.clock) }
+        }
+        a.parked.Remove(key)
+    }
+    Note(ref a, "S ", peer, ident)
+}
+
+public function Reset(ref AntiCheat a) {
+    a.peers = Map<unsigned int, PeerInfo>()
+    a.owner = Map<string, unsigned int>()
+    a.track = Map<string, Track>()
+    a.parked = Map<string, Parked>()
+    a.unclaimedLogged = Map<string, bool>()
+    cd.Reset(ref a.detector)
+    a.detectApplied = false
+    a.total = 0
+    a.unclaimed = 0
+    a.clock = 0.0
+}
+
+function UnownedUnclaimable<H: Hooks>(ref AntiCheat a, ref H h, string_view netId) -> bool {
+    if (h.HasServerOwns() && h.ServerOwns(netId)) { return false }
+    if (SpawnIdPeer(netId) >= 0) { return false }
+    if (a.owner.Has(string(netId))) { return false }
+    if (!h.HasExists() || !h.Exists(netId)) { return false }
+    if (h.HasClaimable() && h.Claimable(netId)) { return false }
+    return true
+}
+
+function NoteUnclaimed(ref AntiCheat a, unsigned int peer, string_view netId) -> bool {
+    a.total = a.total +% 1
+    a.unclaimed = a.unclaimed +% 1
+    string k = string(netId)
+    if (!a.unclaimedLogged.Has(k)) {
+        a.unclaimedLogged.Set(k, true)
+        string w = string("W anti-cheat: \"")
+        w.Append(netId)
+        w.Append("\" is a scene object nobody owns, so players can't move it or write its variables. Turn on \"Players can claim it\" ")
+        w.Append("(clientClaimable) on its Network Sync if they should. Refused from peer ")
+        w.AppendU64(peer as unsigned long)
+        w.Append("; not counted toward a kick.")
+        a.log.Push(w)
+    }
+    Cheat(ref a, peer, UNCLAIMED_OBJECT, netId)
+    return false
+}
+
+// A refusal: counted, logged a few times a minute, handed to the detector (not a hit claim), reported (Refuse).
+function Refuse(ref AntiCheat a, unsigned int peer, int k, string_view detail) -> bool {
+    ref var p = Peer(ref a, peer)
+    p.violations = p.violations +% 1
+    int n = p.violations
+    a.total = a.total +% 1
+    if (n <= LOGGED_PER_MINUTE) {
+        string w = string("W anti-cheat: refused ")
+        w.Append(CheatKindName(k))
+        w.Append(" from peer ")
+        w.AppendU64(peer as unsigned long)
+        if (detail.length > 0) {
+            w.Append(" (")
+            w.Append(detail)
+            w.Append(")")
+        }
+        a.log.Push(w)
+    } else if (n == LOGGED_PER_MINUTE + 1) {
+        string w = string("W anti-cheat: more refusals from peer ")
+        w.AppendU64(peer as unsigned long)
+        w.Append(" this minute (counted, not logged)")
+        a.log.Push(w)
+    }
+    if (DetectOn(a) && k != HIT_REJECTED) {
+        EnsureDetect(ref a)
+        bool forgery = k == FORGED_TRANSFORM || k == FORGED_DESPAWN || k == FORGED_SPAWN_ID || k == FORGED_SYNC_VAR
+        cd.OnViolation(ref a.detector, peer, CheatKindName(k), detail, a.clock, if (forgery) 2.0 else 1.0)
+    }
+    Cheat(ref a, peer, k, detail)
+    return false
+}
+// Report a refusal found elsewhere (the network layer's clock heartbeat); always false.
+public function Report(ref AntiCheat a, unsigned int peer, int k, string_view detail) -> bool { return Refuse(ref a, peer, k, detail) }
+
+function MayDrive<H: Hooks>(ref AntiCheat a, ref H h, unsigned int peer, string_view netId, bool claim) -> bool {
+    if (h.HasServerOwns() && h.ServerOwns(netId)) { return false }
+    long minted = SpawnIdPeer(netId)
+    if (minted >= 0) { return minted as unsigned int == peer }
+    string k = string(netId)
+    if (a.owner.Has(k)) { return a.owner.Get(k) == peer }
+    if (claim && (!h.HasExists() || h.Exists(netId)) && h.HasClaimable() && h.Claimable(netId)) {
+        a.owner.Set(k, peer)
+        return true
+    }
+    return false
+}
+
+function SpawnAllowed(AntiCheat a, string_view path) -> bool {
+    string p = NormPath(path)
+    for (unsigned long i = 0; i < a.settings.spawnAllowlist.Length(); i++) {
+        if (a.settings.spawnAllowlist[i] == p) { return true }
+    }
+    return false
+}
+
+// Three numbers after the '|' as `istringstream >> x >> y >> z` reads them; false when a read failed.
+function ReadPos(string_view s, ref v3.Vec3 p) -> bool {
+    cs.Reader rd = cs.Over(s)
+    float x = 0.0
+    float y = 0.0
+    float z = 0.0
+    rd.FloatStored(ref x)
+    rd.FloatStored(ref y)
+    rd.FloatStored(ref z)
+    p = v3.Vec3(x, y, z)
+    return !rd.failed
+}
+
+function DetectFeedMove(ref AntiCheat a, unsigned int peer, string_view data) {
+    long bar = FindByte(data, 124, 0)
+    if (bar < 0) { return }
+    v3.Vec3 p = v3.Vec3(0.0, 0.0, 0.0)
+    if (!ReadPos(data.ByteRange((bar + 1) as unsigned long, data.length), ref p)) {
+        cd.OnMalformed(ref a.detector, peer, "xform: unreadable position", a.clock)
+        return
+    }
+    cd.NoWorld w = cd.NoWorld { unused = 0 }
+    cd.OnMove(ref a.detector, ref w, peer, data.ByteRange(0, bar as unsigned long), p, a.clock)
+}
+function FindByte(string_view s, unsigned char c, unsigned long from) -> long {
+    for (unsigned long i = from; i < s.length; i++) {
+        if (s[i] == c) { return i as long }
+    }
+    return -1
+}
+
+// A message a client sent on `channel`, before the server applies or relays it (ValidateMessage). False: refuse it.
+public function ValidateMessage<H: Hooks>(ref AntiCheat a, ref H h, unsigned int peer, string_view channel, string_view data) -> bool {
+    if (!a.settings.enabled || peer == 0) { return true }
+    if (DetectOn(a)) {
+        EnsureDetect(ref a)
+        if (h.HasRttOf()) {
+            float r = h.RttOf(peer)
+            if (r >= 0.0) { cd.SetPing(ref a.detector, peer, r) }
+        }
+        if (!cd.OnMessage(ref a.detector, peer, a.clock)) { return false }
+        if (cd.KickRequested(a.detector, peer)) { return false }
+    }
+    if (channel == "__spawn") {
+        if (FindByte(data, 13, 0) >= 0 || FindByte(data, 10, 0) >= 0) { return Refuse(ref a, peer, FORGED_SPAWN_ID, "multi-line spawn") }
+        SpawnMessage m = ParseSpawnMessage(data)
+        if (!SpawnAllowed(a, m.path.AsStr())) { return Refuse(ref a, peer, SPAWN_NOT_ALLOWED, m.path.AsStr()) }
+        if (a.settings.maxSpawnsPerSecond > 0) {
+            ref var p = Peer(ref a, peer)
+            p.spawns = p.spawns +% 1
+            if (p.spawns > a.settings.maxSpawnsPerSecond) {
+                string d = string("too many spawns: ")
+                d.Append(m.path.AsStr())
+                return Refuse(ref a, peer, SPAWN_NOT_ALLOWED, d.AsStr())
+            }
+        }
+        if (a.settings.spawnRadius > 0.0 && h.HasPositionOf()) {
+            v3.Vec3 at = v3.Vec3(0.0, 0.0, 0.0)
+            if (h.PositionOf(peer, ref at) && (m.pos - at).Magnitude() > a.settings.spawnRadius) {
+                string d = string("too far away: ")
+                d.Append(m.path.AsStr())
+                return Refuse(ref a, peer, SPAWN_NOT_ALLOWED, d.AsStr())
+            }
+        }
+        if (m.netId.Length() > 0) {
+            long minted = SpawnIdPeer(m.netId.AsStr())
+            if (minted < 0 || minted as unsigned int != peer) { return Refuse(ref a, peer, FORGED_SPAWN_ID, m.netId.AsStr()) }
+            if (a.settings.maxLiveSpawnsPerPeer > 0) {
+                int live = 0
+                for (unsigned long s = 0; s < a.owner.Slots(); s++) {
+                    if (a.owner.Filled(s) && a.owner.ValueAt(s) == peer && SpawnIdPeer(a.owner.KeyAt(s).AsStr()) >= 0) { live = live +% 1 }
+                }
+                if (live >= a.settings.maxLiveSpawnsPerPeer) {
+                    string d = string("too many at once: ")
+                    d.Append(m.path.AsStr())
+                    return Refuse(ref a, peer, SPAWN_NOT_ALLOWED, d.AsStr())
+                }
+            }
+            a.owner.Set(m.netId.Copy(), peer)
+        }
+        return true
+    }
+    if (channel == "__despawn") {
+        if (!MayDrive(ref a, ref h, peer, data, false)) { return Refuse(ref a, peer, FORGED_DESPAWN, data) }
+        a.owner.Remove(string(data))
+        a.track.Remove(string(data))
+        return true
+    }
+    if (channel == "__xform") {
+        long bar = FindByte(data, 124, 0)
+        if (bar < 0) { return true }
+        string id = string(data.ByteRange(0, bar as unsigned long))
+        if (h.HasExists() && !h.Exists(id.AsStr())) { return false }
+        if (!MayDrive(ref a, ref h, peer, id.AsStr(), true)) {
+            if (UnownedUnclaimable(ref a, ref h, id.AsStr())) { return NoteUnclaimed(ref a, peer, id.AsStr()) }
+            return Refuse(ref a, peer, FORGED_TRANSFORM, id.AsStr())
+        }
+        if (DetectOn(a)) { DetectFeedMove(ref a, peer, data) }
+        if (a.settings.maxSyncSpeed > 0.0) {
+            v3.Vec3 p = v3.Vec3(0.0, 0.0, 0.0)
+            bool ok = ReadPos(data.ByteRange((bar + 1) as unsigned long, data.length), ref p)
+            if (!ok || !math.IsFinite(p.x) || !math.IsFinite(p.y) || !math.IsFinite(p.z)) {
+                string d = id.Copy()
+                d.Append(" (bad position)")
+                return Refuse(ref a, peer, SPEED_HACK, d.AsStr())
+            }
+            float rate = a.settings.maxSyncSpeed * 1.25
+            float cap = rate * 0.5 + 0.25
+            if (!a.track.Has(id)) {
+                a.track.Set(id.Copy(), Track { pos = p, t = a.clock, budget = cap, peer = peer })
+                return true
+            }
+            ref var t = a.track.At(id)
+            double gap = a.clock - t.t
+            float refill = t.budget + rate * ((if (gap > 0.0) gap else 0.0) as float)
+            t.budget = if (refill < cap) refill else cap
+            t.t = a.clock
+            v3.Vec3 d = p - t.pos
+            float dist = math.Sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
+            t.pos = p
+            if (dist > t.budget) {
+                t.budget = 0.0
+                return Refuse(ref a, peer, SPEED_HACK, id.AsStr())
+            }
+            t.budget = t.budget - dist
+        }
+        return true
+    }
+    // An RPC, or a named network event ("__ev": "[@<player>|]<name>\n<data>"): the same rules by name.
+    string name = string()
+    string payload = string()
+    if (channel.length > 6 && tx.StartsWith(channel, "__rpc/")) {
+        name = string(channel.ByteRange(6, channel.length))
+        payload = string(data)
+    } else if (channel == "__ev") {
+        unsigned long from = 0
+        if (data.length > 0 && data[0] == 64) {
+            long bar = FindByte(data, 124, 0)
+            if (bar < 0) { return true }
+            from = (bar + 1) as unsigned long
+        }
+        long nl = FindByte(data, 10, from)
+        if (nl < 0) { return true }
+        name = string(data.ByteRange(from, nl as unsigned long))
+        payload = string(data.ByteRange((nl + 1) as unsigned long, data.length))
+    } else {
+        return true
+    }
+    bool ownRate = false
+    bool ownSize = false
+    if (a.settings.maxRpcBytes > 0 && h.HasRpcRulesFor()) { h.RpcRulesFor(name.AsStr(), ref ownRate, ref ownSize) }
+    if (a.settings.maxRpcBytes > 0 && !ownSize && payload.Length() > a.settings.maxRpcBytes as unsigned long) {
+        string d = name.Copy()
+        d.Append(" (too long)")
+        return Refuse(ref a, peer, RPC_REJECTED, d.AsStr())
+    }
+    if (!CountRpc(ref a, ref h, peer, name.AsStr())) { return false }
+    if (h.HasValidateRpc() && !h.ValidateRpc(peer, name.AsStr(), payload.AsStr())) { return Refuse(ref a, peer, RPC_REJECTED, name.AsStr()) }
+    return true
+}
+
+// One call of RPC `name` against maxRpcsPerSecond (CountRpc): counted per name, past 64 names in one shared count.
+public function CountRpc<H: Hooks>(ref AntiCheat a, ref H h, unsigned int peer, string_view name) -> bool {
+    if (a.settings.maxRpcsPerSecond <= 0) { return true }
+    bool ownRate = false
+    bool ownSize = false
+    if (h.HasRpcRulesFor()) { h.RpcRulesFor(name, ref ownRate, ref ownSize) }
+    if (ownRate) { return true }
+    ref var p = Peer(ref a, peer)
+    string key = string(name)
+    if (!p.rpcCalls.Has(key)) {
+        if (p.rpcCalls.Length() >= MAX_RPC_NAMES_PER_PEER) { key = string() }
+        if (!p.rpcCalls.Has(key)) { p.rpcCalls.Set(key.Copy(), 0) }
+    }
+    ref var n = p.rpcCalls.At(key)
+    n = n +% 1
+    if (n > a.settings.maxRpcsPerSecond) { return Refuse(ref a, peer, RPC_FLOOD, name) }
+    return true
+}
+
+// May a client claim hits with this weapon (KnownWeapon)?
+public function KnownWeapon<H: Hooks>(AntiCheat a, ref H h, string_view weapon) -> bool {
+    for (unsigned long i = 0; i < a.settings.weapons.Length(); i++) {
+        if (a.settings.weapons[i] == weapon) { return true }
+    }
+    if (!h.HasCoversRpc()) { return false }
+    string rpc = string("hit/")
+    rpc.Append(weapon)
+    return h.CoversRpc(rpc.AsStr())
+}
+
+// Only the server may write `key` (IsServerVar): "srv." and the serverVar prefixes.
+public function IsServerVar(AntiCheat a, string_view key) -> bool {
+    if (tx.StartsWith(key, "srv.")) { return true }
+    for (unsigned long i = 0; i < a.settings.serverVars.Length(); i++) {
+        string_view pre = a.settings.serverVars[i].AsStr()
+        if (pre.length > 0 && tx.StartsWith(key, pre)) { return true }
+    }
+    return false
+}
+
+// A SyncVar write from a client (ValidateSyncVar). False: refuse it.
+public function ValidateSyncVar<H: Hooks>(ref AntiCheat a, ref H h, unsigned int peer, string_view key) -> bool {
+    if (!a.settings.enabled || peer == 0) { return true }
+    ref var p = Peer(ref a, peer)
+    if (a.settings.maxSyncVarsPerSecond > 0) {
+        p.syncVars = p.syncVars +% 1
+        if (p.syncVars > a.settings.maxSyncVarsPerSecond) { return Refuse(ref a, peer, SYNC_VAR_FLOOD, key) }
+    }
+    if (IsServerVar(a, key)) { return Refuse(ref a, peer, FORGED_SYNC_VAR, key) }
+    if (a.settings.clientVars.Length() > 0) {
+        bool listed = false
+        for (unsigned long i = 0; i < a.settings.clientVars.Length(); i++) {
+            string_view pre = a.settings.clientVars[i].AsStr()
+            if (pre.length > 0 && tx.StartsWith(key, pre)) {
+                listed = true
+                break
+            }
+        }
+        if (!listed) { return Refuse(ref a, peer, FORGED_SYNC_VAR, key) }
+    }
+    if (a.settings.ownerOnlySyncVars) {
+        // every prefix ending at a '.' or '/' may name an object
+        for (unsigned long cut = 0; cut < key.length; cut++) {
+            if (key[cut] != 46 && key[cut] != 47) { continue }
+            if (cut == 0) { continue }
+            string_view netId = key.ByteRange(0, cut)
+            bool mine = true
+            long minted = SpawnIdPeer(netId)
+            if (h.HasServerOwns() && h.ServerOwns(netId)) {
+                mine = false
+            } else if (minted >= 0) {
+                mine = minted as unsigned int == peer
+            } else if (a.owner.Has(string(netId))) {
+                mine = a.owner.Get(string(netId)) == peer
+            } else if (h.HasExists() && h.Exists(netId)) {
+                mine = h.HasClaimable() && h.Claimable(netId)
+            }
+            if (!mine) {
+                if (UnownedUnclaimable(ref a, ref h, netId)) { return NoteUnclaimed(ref a, peer, netId) }
+                return Refuse(ref a, peer, FORGED_SYNC_VAR, key)
+            }
+        }
+    }
+    return true
+}

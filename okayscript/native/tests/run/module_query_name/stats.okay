@@ -1,0 +1,33 @@
+module stats
+import okay.text
+
+// Functions whose names are also query steps (Total, Any, CountOf): called through the module's name they are these
+// functions, not a query over a value named `stats`.
+
+long calls = 0
+
+public function Count() -> long {
+    calls += 1
+    return calls
+}
+
+public function Total() -> long {
+    return calls * 10
+}
+
+public function Any() -> bool {
+    return calls > 0
+}
+
+
+// Design note 101 (the OkayInput port, note 97.2, named its function JoinList for this): Joined with a `ref` argument
+// and no result, and Sorted, through the module's name.
+public function Joined(List<long> xs, ref string out) {
+    for (unsigned long i = 0; i < xs.Length(); i++) {
+        if (i > 0) { out.Append(";") }
+        out.Append($"{xs[i]}")
+    }
+}
+public function Sorted(long n) -> long {
+    return n + 1
+}

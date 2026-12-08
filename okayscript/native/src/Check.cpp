@@ -3039,10 +3039,6 @@ private:
                     g.mapped = true;
                     P.usesMappedGlobals = true;
                 }
-                if (d.isThreadLocal && P.objectMode)
-                    Fail("OS2087", g.decl->line, g.decl->col,
-                         "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C "
-                         "library owns the thread pointer there");
                 if (d.isThreadLocal && NeedsCleanup(t))
                     Fail("OS2085", g.decl->line, g.decl->col,
                          "a threadlocal variable cannot hold " + A(t->name) + ": it needs cleanup, and nothing cleans up a "
@@ -4155,6 +4151,13 @@ private:
         if (static_cast<std::size_t>(v) >= flow.moved.size()) flow.moved.resize(static_cast<std::size_t>(v) + 1, {0, 0});
         flow.moved[static_cast<std::size_t>(v)] = {line, col};
     }
+    // Whether local variable v can still be named here (its block has not ended).
+    bool InScope(int v) const {
+        for (const auto& sc : scopes)
+            for (const auto& kv : sc)
+                if (kv.second == v) return true;
+        return false;
+    }
     // Design note 3.1 rule 2 in a loop: a variable from before the loop whose value moves out in the body (and is not
     // set again by the end of the round) would be used moved in the next round.
     void LoopMoves(const Flow& before, const Flow& end, std::size_t outer) {
@@ -4163,6 +4166,14 @@ private:
             if (!end.moved[i].first) continue;
             if (i < before.moved.size() && before.moved[i].first) continue;
             if (!fn->vars[i].viewRoots.empty()) continue;  // a view: ViewLoopEnd decides (only one read in the loop matters)
+            // a name that points into another variable (a `ref` local, a pattern name) whose block ended before this loop:
+            // lending or changing that variable in the loop "moves" it (ChangedRoot), but it can never be used again
+            // (design note 95: a `ref` into a list in one loop, then the list's owner lent in the next loop)
+            if (fn->vars[i].lentFrom >= 0 && !InScope(static_cast<int>(i))) continue;
+            // design note 101: likewise one still in scope that this loop never reads (`ref var a = s.items.At(0)`,
+            // then `Change(ref s)` in a loop): it is ended, and the next round does not use it
+            if (fn->vars[i].lentFrom >= 0 && !pointerLoopReads_.empty() && !pointerLoopReads_.back().count(static_cast<int>(i)))
+                continue;
             Fail("OS2059", end.moved[i].first, end.moved[i].second,
                  "`" + fn->vars[i].name + "` moves out here inside a loop, so the next round would use it moved (set it "
                  "again before the round ends, or `break` after the move)");
@@ -4978,6 +4989,14 @@ private:
                 const VarInfo& vi = fn->vars[static_cast<std::size_t>(raw)];
                 ReadOnlyCheck(vi, e.line, e.col);
                 if (!plain && !IsSet(raw)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
+                // design note 101: `x = v`, `x += v`, `x++` on a `ref` local write through it into its place, so one
+                // whose variable changed since is refused as a read is (before, it wrote where the place had been)
+                if (vi.refLocal && vi.lentFrom >= 0 && MovedAt(raw).first)
+                    Fail("OS2059", e.line, e.col, "`" + e.text + "` points into `" + fn->vars[static_cast<std::size_t>(vi.lentFrom)].name +
+                                                      "`, which was changed, moved or lent on line " + std::to_string(MovedAt(raw).first) +
+                                                      ": it cannot be used after that (what it pointed at may be gone)");
+                if (vi.lentFrom >= 0)
+                    for (auto& reads : pointerLoopReads_) reads.insert(raw);  // used in a loop (LoopMoves)
                 e.var = raw;
                 e.ty = vi.type;
                 return vi.type;
@@ -5918,6 +5937,8 @@ private:
             if (!IsSet(v)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
             if (!fn->vars[static_cast<std::size_t>(v)].viewRoots.empty())
                 for (auto& reads : viewLoops_) reads.insert(v);  // read in a loop (the view rule's loop check)
+            if (fn->vars[static_cast<std::size_t>(v)].lentFrom >= 0)
+                for (auto& reads : pointerLoopReads_) reads.insert(v);  // read in a loop (LoopMoves)
             if (MovedAt(v).first) {
                 const VarInfo& vi = fn->vars[static_cast<std::size_t>(v)];
                 if (!vi.viewRoots.empty())  // round E5: a view whose string changed since
@@ -6270,6 +6291,17 @@ private:
                 e.builtin = kClassSame;
                 return boolT;
             }
+            if (IsTextString(lt) && cmp) {
+                // design note 101: a string and a string_view compare their bytes, as two string_views do (the string
+                // is read as its view, `s.AsStr()`); two strings keep string's Equals and Compare
+                const Type* rt = Check(r, nullptr);
+                r.prechecked = true;
+                if (rt == strT) {
+                    Require(l, lt, strT);
+                    l.prechecked = true;
+                    lt = strT;
+                }
+            }
             if (lt->kind == Type::Kind::Struct) return OperatorCall(e, lt, want);
             if (lt->kind == Type::Kind::Param) return ParamBinary(e, want);
             if ((op == "==" || op == "!=") && (IsArrayValue(lt) || (lt->kind == Type::Kind::Enum && lt->payload)))
@@ -6277,6 +6309,10 @@ private:
             if (lt == strT && cmp && op != "==" && op != "!=") {
                 // round E2: text in byte order (which is code point order for UTF-8): okay.core's StrCompare
                 const Type* rt = Check(r, strT);
+                if (IsTextString(rt)) {  // design note 101: a string_view and a string, by bytes
+                    Require(r, rt, strT);
+                    rt = strT;
+                }
                 if (rt != strT) Fail("OS2012", e.line, e.col, "`" + op + "` compares " + lt->name + " and " + rt->name);
                 e.builtin = kStrCompare;
                 return boolT;
@@ -6308,6 +6344,10 @@ private:
             } else {
                 a = Check(l, nullptr);
                 b = Check(r, a->IsInt() || a->IsFloat() ? a : nullptr);
+            }
+            if (a == strT && IsTextString(b)) {  // design note 101: `view == s`, `"x" == s` compare the bytes
+                Require(r, b, strT);
+                b = strT;
             }
             if (a->IsChar() || b->IsChar()) {
                 if (a != b) Fail("OS2012", e.line, e.col, "`" + op + "` compares " + a->name + " and " + b->name);
@@ -7634,11 +7674,14 @@ private:
             args(0);
             return voidT;
         }
-        // ThreadPointer stays allowed: it is 0 in a program without threads, as an object is (okay.core's panics read it)
-        if (P.objectMode && (b == kSetThreadPointer || b == kStartThread || b == kEndThread))
+        // In an object for a C or C++ program (design note 96) the C library owns the thread pointer and, on Linux, makes
+        // the threads (okay.thread calls pthread_create there): its own thread pointer cannot be set, and a thread
+        // cloned or ended behind its back would have no C library state. Windows' CreateThread and ExitThread are fine.
+        if (P.objectMode && (b == kSetThreadPointer ||
+                             ((b == kStartThread || b == kEndThread) && target != native::Target::WindowsX64)))
             Fail("OS2087", callee.line, callee.col,
-                 "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns "
-                 "the thread pointer there");
+                 "`" + full + "` is not for an object for a C or C++ program (--emit obj): the C library owns the thread "
+                 "pointer and the threads there (okay.thread starts threads through it)");
         if (b == kThreadPointer || b == kTlsImage || b == kTlsSize) {
             args(0);
             return u64;
@@ -7673,10 +7716,6 @@ private:
         ModScope* ts = FindScope("okay.thread");
         if (!ts || !ts->structs.count("Handle"))
             Fail("OS2080", e.line, e.col, "`spawn` needs `import okay.thread` (its Handle is the value of a spawn)");
-        if (P.objectMode)
-            Fail("OS2087", e.line, e.col,
-                 "threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns "
-                 "the thread pointer there");
         const Type* r = Call(e);
         if (e.callee < 0 || e.builtin != kNoBuiltin)
             Fail("OS2080", callee.line, callee.col, "`spawn` takes a call of a function of the program: spawn Worker(x)");
@@ -7817,8 +7856,6 @@ private:
         if (!g.decl || !g.decl->isAsync) return r;
         ModScope* as = AsyncScope();
         if (!as) FailAt("OS2200", e, "calling an `async function` needs `import okay.async` (its Task is the value of the call)");
-        if (P.objectMode)
-            FailAt("OS2200", e, "async functions are not done yet in an object for a C or C++ program (--emit obj)");
         if (&e == discardAt_ && g.error)
             FailAt("OS2209", e, "`" + g.display + "` can fail with " + g.error->name + ", and its task is thrown away here, "
                                 "so the error would be lost: keep the task and `try await` it (or `try t.Wait()`)");
@@ -7915,7 +7952,9 @@ private:
             off += g.type->size > 0 ? g.type->size : 1;
             P.usesThreads = true;
         }
-        P.tlsSize = (off + 15) / 16 * 16;
+        // An object (design note 96): each threadlocal variable is a thread-local item of its own (.tdata, .tls$) that the
+        // C library copies for every thread; nothing of it is in the thread's block.
+        P.tlsSize = P.objectMode ? 0 : (off + 15) / 16 * 16;
         if (P.usesThreads && !P.cleanupGlobals.empty()) {  // main's end would clean up what a thread may still use
             const GlobalInfo& g = P.globals[static_cast<std::size_t>(P.cleanupGlobals[0])];
             Fail("OS2060", g.decl->line, g.decl->col,
@@ -8136,25 +8175,122 @@ private:
             e = e->kids[0].get();
         return e && e->kind == ExprKind::Name ? e->var : -1;
     }
-    // The path from the root variable: field names and constant indexes ("" for an index not known while compiling).
-    static int Path(const Expr* e, std::vector<std::string>& out) {
-        std::vector<std::string> rev;
-        while (e && (e->kind == ExprKind::Field || (e->kind == ExprKind::Index && e->kids[0]->ty &&
-                                                    e->kids[0]->ty->kind == Type::Kind::Array))) {
-            if (e->kind == ExprKind::Field) rev.push_back("." + e->text);
-            else rev.push_back(e->kids[1]->isConst ? "[" + Dec(e->kids[1]->value) + "]" : "");
-            e = e->kids[0].get();
-        }
-        out.assign(rev.rbegin(), rev.rend());
-        return e && e->kind == ExprKind::Name ? e->var : -1;
+    // Design note 98: a place as its root variable and the steps from it. A step is ".f" (a field), "[k]" (an array item
+    // at a constant index), "" (an array item at an index not known while compiling) or "@k" / "@" (an item of a List
+    // at a constant index / at the index expression idx, null when it is not known here). A List's At and Get never move
+    // its items, so two items of one List are apart unless their indexes are equal; any other call with a `ref` result
+    // names some place inside its receiver (and a `ref this` one may change all of it): its steps end at the receiver.
+    struct Step {
+        std::string s;
+        const Expr* idx = nullptr;
+    };
+    struct Loc {
+        int root = -1;            // -1: not known
+        std::vector<Step> steps;
+        const Expr* item = nullptr;  // the List item the place is in, reached through fields of structs only
+        long long itemOff = 0;       // the place's offset in that item
+    };
+    // A List's At or Get (okay.collections): the calls that name an item without moving the others.
+    bool ListItemCall(const Expr& e) const {
+        if (e.kind != ExprKind::Call || !e.refPlace || e.callee < 0 || e.builtin != kNoBuiltin || e.thisMode < 0 ||
+            e.kids.size() != 2 || e.kids[0]->kind != ExprKind::Field || e.kids[0]->kids.empty())
+            return false;
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(e.callee)];
+        if (g.methodOf < 0 || (g.name != "At" && g.name != "Get")) return false;
+        const StructInfo* si = &P.structs[static_cast<std::size_t>(g.methodOf)];
+        if (si->templ >= 0) si = &P.structs[static_cast<std::size_t>(si->templ)];
+        return si->name == "List" && si->module == "okay.collections";
     }
-    static bool Overlap(const Expr* a, const Expr* b) {
-        std::vector<std::string> pa, pb;
-        int ra = Path(a, pa), rb = Path(b, pb);
-        if (ra < 0 || ra != rb) return false;
-        for (std::size_t i = 0; i < pa.size() && i < pb.size(); ++i)
-            if (!pa[i].empty() && !pb[i].empty() && pa[i] != pb[i]) return false;
-        return true;
+    // throughRefs: a `ref` local stands for the place it names (its variable and lentPath).
+    Loc LocOf(const Expr* e, bool throughRefs) const {
+        Loc out;
+        std::vector<Step> rev;
+        bool fieldsOnly = true;  // only fields of structs so far: the item's address is the place's minus itemOff
+        long long off = 0;
+        while (e) {
+            if (e->kind == ExprKind::Field && !e->isLength && e->variant < 0 && e->caseField < 0 && !e->kids.empty() &&
+                e->kids[0]) {
+                if (e->kids[0]->ty && e->kids[0]->ty->isClass) fieldsOnly = false;
+                if (fieldsOnly) off += e->fieldOffset;
+                rev.push_back({"." + e->text, nullptr});
+                e = e->kids[0].get();
+            } else if (e->kind == ExprKind::Index && e->kids[0]->ty && e->kids[0]->ty->kind == Type::Kind::Array) {
+                rev.push_back({e->kids[1]->isConst ? "[" + Dec(e->kids[1]->value) + "]" : "", nullptr});
+                fieldsOnly = false;
+                e = e->kids[0].get();
+            } else if (e->kind == ExprKind::Call && e->refPlace && e->thisMode >= 0 && e->kids[0]->kind == ExprKind::Field &&
+                       !e->kids[0]->kids.empty()) {
+                if (ListItemCall(*e)) {
+                    if (fieldsOnly && !out.item) {
+                        out.item = e;
+                        out.itemOff = off;
+                    }
+                    const Expr* i = e->kids[1].get();
+                    rev.push_back({i->isConst ? "@" + Dec(i->value) : "@", i});
+                } else {
+                    rev.clear();
+                }
+                fieldsOnly = false;
+                e = e->kids[0]->kids[0].get();
+            } else {
+                break;
+            }
+        }
+        if (!e || e->kind != ExprKind::Name || e->var < 0 || e->global >= 0) return Loc{};
+        out.root = e->var;
+        const VarInfo& vi = fn->vars[static_cast<std::size_t>(e->var)];
+        if (throughRefs && vi.refLocal && vi.lentFrom >= 0 && vi.lentPathKnown) {
+            out.root = vi.lentFrom;
+            for (const std::string& p : vi.lentPath) out.steps.push_back({p, nullptr});
+        }
+        out.steps.insert(out.steps.end(), rev.rbegin(), rev.rend());
+        return out;
+    }
+    // Two index expressions that give the same value in one call: the same constant, or the same variables, fields,
+    // casts and operators (no call, which could change something).
+    static bool SameValue(const Expr& a, const Expr& b) {
+        if (a.isConst || b.isConst) return a.isConst && b.isConst && a.value == b.value;
+        if (a.kind != b.kind || a.ty != b.ty || a.kids.size() != b.kids.size()) return false;
+        switch (a.kind) {
+        case ExprKind::Name: return a.var >= 0 ? a.var == b.var : (a.global >= 0 && a.global == b.global);
+        case ExprKind::Field:
+            if (a.text != b.text || a.isLength != b.isLength) break;
+            return a.kids.size() == 1 && SameValue(*a.kids[0], *b.kids[0]);
+        case ExprKind::Cast:
+        case ExprKind::Unary:
+        case ExprKind::Binary:
+        case ExprKind::Index:
+            if (a.op != b.op) return false;
+            for (std::size_t i = 0; i < a.kids.size(); ++i)
+                if (!a.kids[i] || !b.kids[i] || !SameValue(*a.kids[i], *b.kids[i])) return false;
+            return !(a.kind == ExprKind::Unary && a.op == "*");
+        default: break;
+        }
+        return false;
+    }
+    enum class Rel { Apart, Maybe, Same };
+    // Whether two places of one variable overlap: Apart (different fields, items at different constant indexes),
+    // Maybe (only an item of a List whose indexes are not known to differ), or Same (they overlap, or may in a way no
+    // check finds while the program runs).
+    static Rel Compare(const Loc& a, const Loc& b) {
+        if (a.root != b.root) return Rel::Apart;
+        bool maybe = false;
+        for (std::size_t i = 0; i < a.steps.size() && i < b.steps.size(); ++i) {
+            const Step& x = a.steps[i];
+            const Step& y = b.steps[i];
+            const bool ix = !x.s.empty() && x.s[0] == '@', iy = !y.s.empty() && y.s[0] == '@';
+            if (ix && iy) {
+                if (x.s.size() > 1 && y.s.size() > 1) {
+                    if (x.s != y.s) return Rel::Apart;
+                } else if (!(x.idx && y.idx && SameValue(*x.idx, *y.idx))) {
+                    maybe = true;
+                }
+                continue;
+            }
+            if (x.s.empty() || y.s.empty()) continue;  // an array item at an index not known while compiling
+            if (x.s != y.s) return Rel::Apart;
+        }
+        return maybe ? Rel::Maybe : Rel::Same;
     }
     // Design note 38: a variable lent to be changed (`ref a`, or a lambda that borrows it) could be given another object
     // while the call runs, and the old object could end with it: so nothing else in the same call may reach through
@@ -8206,7 +8342,7 @@ private:
                                         "statement, so the object it refers to cannot be used in it (it could be replaced "
                                         "and end while it is used)");
     }
-    void ExclusiveCheck(const Expr& call, const Expr* refThis) {
+    void ExclusiveCheck(Expr& call, const Expr* refThis, bool runtimeOk = true) {
         if (fn) {
             std::vector<const Expr*> places;
             if (call.kids[0]->kind == ExprKind::Field && call.thisMode >= 0) places.push_back(call.kids[0]->kids[0].get());
@@ -8215,37 +8351,163 @@ private:
                 for (const Expr* o : places)
                     if (o != p) ClassLendCheck(*p, *o);
         }
-        std::vector<std::pair<int, const Expr*>> lent;
-        if (refThis) lent.push_back({RootVar(refThis), refThis});
+        // Design note 98: the places lent to be changed, as variables and steps. Two of one variable conflict unless
+        // they are apart (different fields, items at different constant indexes); when they are only maybe the same
+        // item of a List, the call checks that while the program runs (a panic when they are).
+        struct Lent {
+            std::size_t kid;
+            const Expr* e;
+            Loc loc;
+            int direct;  // the variable the expression starts from (a `ref` local itself)
+        };
+        std::vector<Lent> lent;
+        if (refThis) lent.push_back({0, refThis, LocOf(refThis, true), RootVar(refThis)});
         for (std::size_t i = 1; i < call.kids.size(); ++i)
-            if (call.kids[i]->refArg) lent.push_back({RootVar(call.kids[i].get()), call.kids[i].get()});
-        for (const auto& l : lent) {
-            if (l.first < 0) continue;
-            std::vector<const Expr*> others;
-            if (refThis && l.second != refThis) others.push_back(refThis);
-            if (call.kids[0]->kind == ExprKind::Field && !refThis && call.thisMode >= 0) others.push_back(call.kids[0]->kids[0].get());
+            if (call.kids[i]->refArg) lent.push_back({i, call.kids[i].get(), LocOf(call.kids[i].get(), true), RootVar(call.kids[i].get())});
+        for (const Lent& l : lent) {
+            if (l.loc.root < 0) continue;
+            std::vector<std::pair<std::size_t, const Expr*>> others;
+            if (refThis && l.e != refThis) others.push_back({0, refThis});
+            if (call.kids[0]->kind == ExprKind::Field && !refThis && call.thisMode >= 0) others.push_back({0, call.kids[0]->kids[0].get()});
             for (std::size_t i = 1; i < call.kids.size(); ++i)
-                if (call.kids[i].get() != l.second) others.push_back(call.kids[i].get());
-            for (const Expr* o : others) {
-                if (o->refArg || o == refThis) {
-                    // two things lent to be changed: a conflict unless they are different parts of the value
-                    // (different fields, or array elements at different constant indexes)
-                    if (Overlap(l.second, o))
-                        FailAt("OS2049", *o, "`" + fn->vars[static_cast<std::size_t>(l.first)].name +
-                                                 "` is lent to be changed twice in this call");
+                if (call.kids[i].get() != l.e) others.push_back({i, call.kids[i].get()});
+            const std::string& name = fn->vars[static_cast<std::size_t>(l.loc.root)].name;
+            for (const auto& ko : others) {
+                const Expr* o = ko.second;
+                const bool lentToo = o->refArg || o == refThis;
+                // a number, bool, char or pointer is read into a register before the call starts: a copy, so reading the
+                // lent value for it is safe (`list.Push(list.Length())`); an aggregate is passed by its address, but a
+                // new one built in the call's arguments is its own (`s.items.Push(Item { n = s.count })`)
+                // ... but a call inside it runs first: one that lends the lent place's variable to be changed could move
+                // the place (a List item) before the call uses it (design note 101: `xs.At(0).items.Push(Grow(ref xs))`)
+                if (!lentToo && o->ty && (!o->ty->IsAggregate() || BuiltCopy(*o))) {
+                    const Loc moving = MovingPart(l.loc);
+                    if ((ReachedThroughCall(l.e) || moving.steps.size() < l.loc.steps.size()) && LendsVar(*o, moving))
+                        FailAt("OS2049", *o, "`" + name + "` is lent to be changed in this call, so it cannot be changed " +
+                                                 "while the call's arguments are worked out (the place lent could move)");
                     continue;
                 }
-                // a number, bool, char or pointer is read into a register before the call starts: a copy, so reading the
-                // lent value for it is safe (`list.Push(list.Length())`); an aggregate is passed by its address
-                if (o->ty && !o->ty->IsAggregate()) continue;
+                const Loc lo = LocOf(o, true);
+                if (lo.root == l.loc.root) {
+                    const Rel r = Compare(l.loc, lo);
+                    if (r == Rel::Apart) continue;
+                    if (r == Rel::Maybe && SameItemCheckable(call, runtimeOk, l.kid, l.loc, ko.first, lo)) {
+                        AddSameItem(call, l.kid, l.loc, ko.first, lo);
+                        continue;
+                    }
+                    if (lentToo)
+                        FailAt("OS2049", *o, "`" + name + "` is lent to be changed twice in this call" +
+                                                 (r == Rel::Maybe ? std::string(" (these may be the same item; a check while "
+                                                                                "the program runs is only made for two "
+                                                                                "items of a List given as `ref xs.At(i)`, "
+                                                                                "`ref xs[i]` or a field of one)")
+                                                                  : std::string()));
+                    FailAt("OS2049", *o, "`" + name + "` is lent to be changed in this call, so it cannot be used again in it");
+                }
+                if (lentToo) continue;  // two places of different variables (or one not known here)
                 std::vector<int> used;
                 Roots(*o, used);
-                for (int u : used)
-                    if (u == l.first)
+                for (int u : used) {
+                    const VarInfo& uv = fn->vars[static_cast<std::size_t>(u)];
+                    if (u == l.loc.root || u == l.direct || (uv.refLocal && uv.lentFrom == l.loc.root))
                         FailAt("OS2049", *o, "`" + fn->vars[static_cast<std::size_t>(u)].name +
                                                  "` is lent to be changed in this call, so it cannot be used again in it");
+                }
             }
         }
+    }
+    // Design note 101: a place reached through a call with a `ref` result (a List's At, a Map's At): its storage can
+    // move when its variable changes. A place of fields and array items only is in the variable itself, which stays.
+    static bool ReachedThroughCall(const Expr* e) {
+        if (!e) return false;
+        if (e->kind == ExprKind::Call) return e->refPlace && e->thisMode >= 0 && e->kids[0]->kind == ExprKind::Field;
+        const bool inside = (e->kind == ExprKind::Field && !e->kids.empty()) ||
+                            (e->kind == ExprKind::Index && e->kids[0]->ty && e->kids[0]->ty->kind == Type::Kind::Array);
+        return inside && ReachedThroughCall(e->kids[0].get());
+    }
+    // The part of a lent place whose change can move it: the List it is an item of (its steps before the last List
+    // item step), or, through another call with a `ref` result (a Map's At, which LocOf counts as its whole receiver),
+    // that receiver.
+    static Loc MovingPart(const Loc& l) {
+        Loc out;
+        out.root = l.root;
+        std::size_t n = l.steps.size();
+        for (std::size_t i = l.steps.size(); i-- > 0;)
+            if (!l.steps[i].s.empty() && l.steps[i].s[0] == '@') {
+                n = i;
+                break;
+            }
+        out.steps.assign(l.steps.begin(), l.steps.begin() + static_cast<std::ptrdiff_t>(n));
+        return out;
+    }
+    // Whether `e` lends a place to be changed that holds `moving` (it, or a place it is inside, or may be: an item of
+    // the same List at an index not known to differ): a `ref` argument, a `ref this` receiver or a lambda that borrows
+    // its variable, anywhere inside. A change inside an item of that List, or to a field apart from it, moves nothing.
+    bool LendsVar(const Expr& e, const Loc& moving) const {
+        auto hits = [&](const Expr* p) {
+            const Loc lp = LocOf(p, true);
+            return lp.root == moving.root && lp.steps.size() <= moving.steps.size() && Compare(moving, lp) != Rel::Apart;
+        };
+        if (e.refArg && hits(&e)) return true;
+        if (e.kind == ExprKind::Call && e.thisMode == static_cast<int>(ParamMode::Ref) && e.kids[0]->kind == ExprKind::Field &&
+            !e.kids[0]->kids.empty() && e.kids[0]->kids[0] && hits(e.kids[0]->kids[0].get()))
+            return true;
+        if (e.kind == ExprKind::Lambda && e.borrowing)
+            for (const auto& k : e.kids)
+                if (k && k->var >= 0 && k->var == moving.root) return true;
+        for (const auto& k : e.kids)
+            if (k && LendsVar(*k, moving)) return true;
+        if (e.orElse && LendsVar(*e.orElse, moving)) return true;
+        if (e.stmt && e.stmt->expr && LendsVar(*e.stmt->expr, moving)) return true;
+        return false;
+    }
+    // A struct, array or tuple literal is a new value, built in its own place before the call starts, and what it reads
+    // is copied into it then (design note 98.7). Only literals that read and change nothing are counted: their parts are
+    // numbers, names, fields, items (of arrays, or of a List through At, Get or [ ], which move nothing), casts,
+    // operators and such literals, with no other call (a call could change the lent variable before the call that
+    // borrows it starts: `xs.At(0).items.Push(Item { n = Grow(ref xs) })`).
+    bool BuiltCopy(const Expr& e) const {
+        if (e.kind != ExprKind::StructLit && e.kind != ExprKind::ArrayLit && e.kind != ExprKind::Tuple) return false;
+        return ReadsOnly(e);
+    }
+    bool ReadsOnly(const Expr& e) const {
+        switch (e.kind) {
+        case ExprKind::Int: case ExprKind::Float: case ExprKind::Char: case ExprKind::Bool: case ExprKind::Str:
+        case ExprKind::Name: case ExprKind::Unary: case ExprKind::Binary: case ExprKind::Field: case ExprKind::Index:
+        case ExprKind::Cast: case ExprKind::StructLit: case ExprKind::ArrayLit: case ExprKind::Tuple:
+            break;
+        case ExprKind::Call:
+            if (ListItemCall(e)) break;
+            return false;
+        default:
+            return false;
+        }
+        if (e.stmt || e.orElse) return false;
+        for (const auto& k : e.kids)
+            if (k && !ReadsOnly(*k)) return false;
+        return true;
+    }
+    // Design note 98: two places that may be the same List item can be checked while the program runs when both are
+    // that item or fields of it (struct fields only, so the item's address is the place's minus a constant), the item
+    // has a size, and the call is one of the program's own (the lowering compares the two addresses before it).
+    bool SameItemCheckable(const Expr& call, bool runtimeOk, std::size_t ka, const Loc& a, std::size_t kb, const Loc& b) const {
+        if (!runtimeOk || !a.item || !b.item || !a.item->ty || !b.item->ty) return false;
+        // an item of size 0 (two are never in conflict, and every index gives one address); a type parameter's size
+        // is known in each instance, which is checked again
+        auto sized = [](const Type* t) { return t->kind == Type::Kind::Param || t->size > 0; };
+        if (!sized(a.item->ty) || !sized(b.item->ty)) return false;
+        // a class method's receiver is passed as the reference, not its place
+        const Expr* recv = call.kids[0]->kind == ExprKind::Field && call.thisMode >= 0 ? call.kids[0]->kids[0].get() : nullptr;
+        if ((ka == 0 || kb == 0) && (!recv || !recv->ty || recv->ty->isClass || call.thisMode == static_cast<int>(ParamMode::Own)))
+            return false;
+        return true;
+    }
+    static void AddSameItem(Expr& call, std::size_t ka, const Loc& a, std::size_t kb, const Loc& b) {
+        const int x = static_cast<int>(ka < kb ? ka : kb), y = static_cast<int>(ka < kb ? kb : ka);
+        const long long delta = ka < kb ? a.itemOff - b.itemOff : b.itemOff - a.itemOff;
+        for (const SameItemCheck& c : call.sameItem)
+            if (c.a == x && c.b == y) return;
+        call.sameItem.push_back(SameItemCheck{x, y, delta});
     }
 
     // okay.math's intrinsics (section 21), or null when `member` is not one. The compiler lowers them itself (the
@@ -8681,7 +8943,7 @@ private:
                      std::to_string(nargs));
         FillDefaults(e, g, 0);
         Args(e, g, 0, callee, &pre);
-        ExclusiveCheck(e, nullptr);
+        ExclusiveCheck(e, nullptr, !g.cAbi && !g.isExtern);
         ViewCallCheck(e, g, 0);
         idx = Specialize(e, idx, 0);  // round E6 (X12)
         e.callee = idx;
@@ -10243,10 +10505,19 @@ private:
     // The variables holding views that a loop reads (in its condition or body): one that is unusable at the end of a
     // round would be read unusable in the next.
     std::vector<std::set<int>> viewLoops_;
+    // Design note 101: the names that point into another variable (`ref` locals, pattern names) read in each loop being
+    // checked; LoopMoves lets one that the loop never reads be ended in it (nothing in the next round uses it).
+    std::vector<std::set<int>> pointerLoopReads_;
     struct ViewLoop {
         Checker& c;
-        explicit ViewLoop(Checker& ch) : c(ch) { c.viewLoops_.emplace_back(); }
-        ~ViewLoop() { c.viewLoops_.pop_back(); }
+        explicit ViewLoop(Checker& ch) : c(ch) {
+            c.viewLoops_.emplace_back();
+            c.pointerLoopReads_.emplace_back();
+        }
+        ~ViewLoop() {
+            c.viewLoops_.pop_back();
+            c.pointerLoopReads_.pop_back();
+        }
     };
     void ViewLoopEnd(const Flow& before, const Flow& end, std::size_t outer, const Stmt& s) {
         if (end.dead || viewLoops_.empty()) return;
@@ -10495,6 +10766,12 @@ private:
         } else if (root->kind == ExprKind::Call && root->refPlace) {
             const Expr* recv = root->kids[0]->kind == ExprKind::Field && !root->kids[0]->kids.empty() ? root->kids[0]->kids[0].get() : nullptr;
             lent = recv ? RootVar(recv) : -1;
+            // design note 101: a place inside a place (`s.actions.At(i).bindings.At(j)`, `grid.At(i).At(j)`): its
+            // variable through the calls, as design note 98's places are (a change apart from the path leaves x usable)
+            if (lent < 0 && recv && !(recv->ty && recv->ty->isClass) && ClassRoot(recv) < 0) {
+                const Loc where = LocOf(recv, false);
+                if (where.root >= 0) lent = where.root;
+            }
             if (recv && recv->ty && recv->ty->isClass)
                 FailAt("OS2161", place, "`ref` cannot name an item of a class object (other references may change it)");
             const FuncInfo& g = P.funcs[static_cast<std::size_t>(root->callee)];
@@ -10526,6 +10803,14 @@ private:
         v.borrowed = true;
         v.readOnly = !changeable || s.rangeVar;
         v.lentFrom = lent;
+        if (lent >= 0) {  // design note 98: where in `lent` the place is (a change elsewhere in it leaves v usable)
+            const Loc where = LocOf(&place, false);
+            if (where.root == lent) {
+                VarInfo& w = fn->vars[static_cast<std::size_t>(s.var)];
+                w.lentPathKnown = true;
+                for (const Step& st : where.steps) w.lentPath.push_back(st.s);
+            }
+        }
         if (SeesText(t)) {  // round E5, the view rule: what the place looks into
             std::vector<int> roots;
             ViewRoots(place, roots);
@@ -10657,12 +10942,19 @@ private:
     };
     int queryCount_ = 0;
     std::string QName(const char* what) { return std::string("$") + what + std::to_string(++queryCount_); }
-    // `top` is a chain of query steps on a source: the steps, first to last, and the source.
-    static bool QueryChain(Expr& top, std::vector<QStep>& steps, Expr*& src) {
+    // A name before a query's step that is not a value (`lib.Total()`: lib is a module or an import alias;
+    // `Shape.Total()`: an enum): the call is that module's function or that enum's member, not a query.
+    bool NamesNoValue(const Expr& e) {
+        if (e.kind != ExprKind::Name || !e.qual.empty() || Lookup(e.text) != -1) return false;
+        return IsImportAlias(e.text) || EnumOfName(e);
+    }
+    // `top` is a chain of query steps on a source: the steps, first to last, and the source. The chain stops at a
+    // module's function whose name is also a step (`lib.First(5).Keep(..)`: the source is the value lib.First returns).
+    bool QueryChain(Expr& top, std::vector<QStep>& steps, Expr*& src) {
         Expr* cur = &top;
         while (cur->kind == ExprKind::Call && cur->kids[0]->kind == ExprKind::Field && !cur->kids[0]->kids.empty() &&
                (QueryViewOp(cur->kids[0]->text) || QueryResultOp(cur->kids[0]->text)) && !cur->tryKind && !cur->spawn &&
-               cur->kids[0]->typeArgs.empty()) {
+               cur->kids[0]->typeArgs.empty() && !NamesNoValue(*cur->kids[0]->kids[0])) {
             QStep st;
             st.op = cur->kids[0]->text;
             st.call = cur;
@@ -12317,12 +12609,21 @@ private:
         if (v < 0) return;
         if (fn->vars[static_cast<std::size_t>(v)].refLocal && fn->vars[static_cast<std::size_t>(v)].lentFrom >= 0)
             StaleViews(fn->vars[static_cast<std::size_t>(v)].lentFrom, line, col);  // round E6: changed through a `ref` local
-        if (place.kind != ExprKind::Name && place.ty && !OwnsText(place.ty) && !SeesText(place.ty)) {
-            for (std::size_t i = 0; i < fn->vars.size(); ++i)
-                if (fn->vars[i].lentFrom == v) MarkMoved(static_cast<int>(i), line, col);
-            return;
+        // design note 98: a `ref` local into another part of v (another field, another List) still names its place
+        const Loc changed = place.kind != ExprKind::Name ? LocOf(&place, false) : Loc{};
+        for (std::size_t i = 0; i < fn->vars.size(); ++i) {
+            const VarInfo& r = fn->vars[i];
+            if (r.lentFrom != v) continue;
+            if (changed.root == v && r.refLocal && r.lentPathKnown) {
+                Loc at;
+                at.root = v;
+                for (const std::string& st : r.lentPath) at.steps.push_back({st, nullptr});
+                if (Compare(at, changed) == Rel::Apart) continue;
+            }
+            MarkMoved(static_cast<int>(i), line, col);
         }
-        ChangedRoot(v, line, col);
+        if (place.kind != ExprKind::Name && place.ty && !OwnsText(place.ty) && !SeesText(place.ty)) return;
+        StaleViews(v, line, col);
     }
     void ChangedRoot(int v, int line, int col) {
         if (v < 0) return;

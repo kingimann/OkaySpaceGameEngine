@@ -4,11 +4,12 @@
 //
 // Written only against Device.hpp: no graphics API and no bgfx here. Per frame (the OpenGL renderer's frame plan):
 //   views 0..3    the sun's shadow cascades (PlanShadows, ShadowSetup.hpp), side by side in one depth atlas;
-//   views 4..19   the spot / point / area lights' shadow tiles (one view per tile) in the local atlas;
-//   view 20       the colour pass: the sky (FramePasses.hpp SkyPass) when the scene wants it in the frame, every visible
+//   views 4..67   the spot / point / area lights' shadow tiles (one view per tile) in the local atlas (4 x 4, or 8 x 8 with the
+//                 light clusters when more than 16 tiles are wanted);
+//   view 68       the colour pass: the sky (FramePasses.hpp SkyPass) when the scene wants it in the frame, every visible
 //                 item (visibility::Build), then the particles inside the frame (SetDrawParticles);
-//   view 21       the opaque meshes' linear depth at half size, when ambient occlusion or depth of field runs;
-//   views 22..    the post chain (PostPasses.hpp), one view per pass, into an RGBA8 picture;
+//   view 69       the opaque meshes' linear depth at half size, when ambient occlusion or depth of field runs;
+//   views 70..    the post chain (PostPasses.hpp), one view per pass, into an RGBA8 picture;
 //   the last view the read-back copy (inside the device).
 // The colour pass is RGBA16F (linear light) when the post chain runs with filmic tone mapping, multisampled when asked.
 // The lit material is the GL renderer's standard material (GLRendererShaders.cpp): base colour x vertex colour x picture,
@@ -20,19 +21,29 @@
 // again while the renderer runs and the new program replaces the old one (hot reload).
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
+#include "okay/Render/OkayRenderer/EnvironmentLight.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
 #include "okay/Render/OkayRenderer/PostPasses.hpp"
+#include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Core/ImportSidecar.hpp"   // TextureSampling
+#include "okay/Render/OkayRenderer/Textures.hpp"
+#include "okay/Render/OkayRenderer/ScreenEffects.hpp"
+#include "okay/Render/OkayRenderer/VolumetricFog.hpp"
+#include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
+#include "okay/Optimize/OcclusionBuffer.hpp"
+#include "okay/Render/Visibility.hpp"
 
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace okay {
@@ -42,6 +53,9 @@ class GameObject;
 class Mesh;
 class SkinnedMesh;
 struct LightSample;
+struct ShadowPlan;
+
+namespace visibility { struct Item; }
 
 namespace okr {
 
@@ -49,16 +63,23 @@ class ShaderLibrary;
 class ShaderCache;
 
 /// Every program the scene path builds, compiled into `cache` for each of `targets` (the exporter's step: the game ships
-/// the cache folder and its player never compiles them; SetRuntimeShaderCache): lit and shadow with their SKINNED and
-/// INSTANCED variants, sky, particles, linear depth and contact shadows (and their SKINNED variants), every post pass, the
-/// present copy, and the lit program with each custom surface file in `customShaders` (and its SKINNED variant). Targets
-/// this machine cannot compile (Direct3D off Windows) are named in `skipped`. Returns the programs now in the cache.
+/// the cache folder and its player never compiles them; SetRuntimeShaderCache): every engine program of assets/shaders/okr
+/// with the variants the renderer makes (lit and shadow SKINNED / INSTANCED; linear depth, contact shadows, motion SKINNED;
+/// gtao and motion per MODE; the compute passes volfog and cull per MODE / RESET), every post pass, the present copy,
+/// lit with the engine surfaces (terrain, water) and with each custom surface file in `customShaders` (and their SKINNED
+/// variants). Targets this machine cannot compile (Direct3D off Windows) are named in `skipped`. Returns the programs
+/// now in the cache.
 int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>& targets,
                             const std::vector<std::string>& customShaders, std::vector<std::string>* errors = nullptr,
                             std::vector<std::string>* skipped = nullptr);
 
+/// The engine program and surface names PrecompileScenePrograms covers (a test checks every file of assets/shaders/okr is
+/// among them).
+std::vector<std::string> ScenePrecompileNames();
+
 /// One of the scene's programs ("lit", "shadow") built for `target` from the engine programs (EngineShaders.hpp).
-ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target);
+ProgramBinaries BuildSceneProgram(const char* name, ShaderTarget target,
+                                  const std::vector<std::pair<std::string, float>>& defines = {});
 /// The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
 VertexLayout SceneVertexLayout();
 constexpr int kSceneFloatsPerVertex = 15;
@@ -113,11 +134,15 @@ public:
         std::uint32_t items = 0;           ///< visible items drawn in the colour pass
         std::uint32_t shadowCasters = 0;   ///< draws in the shadow views
         std::uint32_t cascades = 0;
+        std::uint32_t fogCascades = 0;           ///< a traced frame's sun cascades, drawn for the volumetric fog only (views 62-65)
         std::uint32_t lights = 0;
         std::uint32_t meshUploads = 0;     ///< static meshes uploaded this frame
         std::uint32_t textures = 0;        ///< pictures on the device
         std::uint32_t localShadowTiles = 0;   ///< spot / point / area shadow tiles drawn
         bool sky = false;                  ///< the sky pass ran
+        bool atmosphere = false;           ///< the physical atmosphere drew the sky (Sky.hpp; the Procedural mode)
+        bool clouds = false;               ///< the volumetric clouds were drawn (and cast their shadow)
+        bool cloudsInFrame = false;        ///< they were drawn inside the frame, depth-tested against the meshes
         bool postChain = false;            ///< the post chain ran (else: ambient occlusion / bloom alone, or nothing)
         std::uint32_t postPasses = 0;
         bool hdr = false;                  ///< the colour pass was linear light (RGBA16F)
@@ -130,8 +155,182 @@ public:
         std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour and shadow)
         std::uint32_t instances = 0;       ///< copies drawn by those
         std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
+        bool environment = false;          ///< the environment cube lit the frame (image-based light)
+        bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
+        bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
+        std::uint32_t reflectionProbes = 0;    ///< ReflectionProbe cubes ready this frame
+        std::uint32_t reflectionProbeBakes = 0;   ///< of them drawn again before this frame
+        std::uint32_t lightProbeBakes = 0;     ///< light probes drawn on the GPU before this frame (LightProbeGrid::realtime)
+        bool aoInLit = false;                  ///< lit applied the horizon AO to the ambient light (not multiplied onto the frame)
+        std::uint32_t streamedTextures = 0;    ///< pictures resident from a level below their top (TextureStreamer)
+        std::uint32_t compressedTextures = 0;  ///< pictures block-compressed on the device (DDS)
+        std::uint32_t textureRemakes = 0;      ///< pictures made (again) this frame at a new base level
+        bool taa = false;                      ///< temporal anti-aliasing resolved this frame
+        bool ssr = false;                      ///< screen-space reflections drawn this frame
+        std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
+        bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
+        bool aoHorizon = false;                ///< the ambient occlusion was the horizon-based one this frame
+        std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
+        std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
+        std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
+        bool occlusionReady = false;             ///< an occluder depth from an earlier frame was there to test against
+        std::uint32_t gpuCasters = 0;            ///< sun casters handed to the GPU culling pass (GpuShadowCulling)
+        std::uint32_t gpuCasterGroups = 0;       ///< their mesh groups: one indirect draw per group and cascade
+        std::uint64_t meshUploadBytes = 0;       ///< mesh bytes sent to the device this frame
+        std::uint32_t meshDeferred = 0;          ///< mesh uploads put off to a later frame by MeshUploadCapBytes()
+        std::uint32_t lodFallbacks = 0;          ///< objects drawn with a coarser, already uploaded LOD level meanwhile
+        std::uint32_t meshEvicted = 0;           ///< mesh entries dropped this frame to keep under MeshBudgetBytes()
+        std::uint32_t meshPrefetched = 0;        ///< meshes of loaded streaming cells uploaded before they were seen
+        std::uint64_t meshResidentBytes = 0;     ///< mesh bytes on the device after this frame
+        std::uint32_t animatedMeshes = 0;        ///< meshes refilled as animated this frame (changing in place every frame)
+        bool clustered = false;                  ///< lit read this frame's lights from the light clusters (ClusteredLighting)
+        std::uint32_t lightsDropped = 0;         ///< lights past the limit (16 without clusters, kMaxClusterLights with)
+        // ---- ray tracing (RayTracing() below) ----
+        bool rayTraced = false;                  ///< this frame's sun shadow, occlusion and reflections came from rays
+        std::uint32_t rtInstances = 0;           ///< objects in the frame's ray-traced scene
+        std::uint64_t rtTriangles = 0;           ///< triangles in its distinct meshes' trees
+        std::uint32_t rtMeshesBuilt = 0;         ///< mesh trees built this frame (new or changed meshes)
+        bool rtTopRebuilt = false;               ///< the tree over the objects was built again (something moved)
+        std::uint32_t rtUploadRecords = 0;       ///< vec4 records of the hierarchy sent to the device this frame
+        std::uint32_t rtReflectors = 0;          ///< objects drawn into the reflection pass (smooth, reflective)
+        bool rtOverBudget = false;               ///< the scene had more than RayTracingTriangleBudget(): shadow maps
+        std::uint32_t rtDeforming = 0;           ///< skinned meshes in the ray scene (skinned on the CPU for it, refitted)
+        std::uint32_t rtGpuSkinned = 0;          ///< of the GPU-skinned ones: skinned and refitted on the GPU (rtskin)
+        std::uint32_t rtSkinDispatches = 0;      ///< rtskin.okayshader dispatches this frame (one skin, one per tree depth)
+        std::uint32_t rtDraws = 0;               ///< draws of the trace passes (instanced groups count once)
+        std::uint32_t rtInstancedDraws = 0;      ///< of those: draws of several copies at once
+        std::uint32_t rtLocalLights = 0;         ///< spot / point lights whose shadows the rays traced (no shadow tiles)
+        std::uint32_t rtSeeThrough = 0;          ///< see-through items traced for their sun shadow
+        std::uint32_t rtPictures = 0;            ///< base-colour pictures in the reflection atlas
+        bool rtGI = false;                       ///< the ray-traced probes lit this frame's ambient (RayTracedGI)
+        std::uint32_t rtGIProbes = 0;            ///< probes in their grid
+        std::uint32_t rtGIUpdated = 0;           ///< probes that shot their rays this frame
+        bool rtGIReset = false;                  ///< the grid changed: every probe starts again
+        bool rtHistory = false;                  ///< the temporal denoise had last frame's results to blend in
+        std::uint64_t rtHistoryBytes = 0;        ///< the denoise history's two buffers (16 bytes a pixel each; 0 off)
+        bool rtSsrMask = false;                  ///< the reflection pass skipped last frame's SSR hits
+        std::uint32_t decals = 0;                ///< decals projected this frame (the ranked uniforms, or all in the clusters)
+        bool decalsClustered = false;            ///< the decals went through the light clusters (lit CLUSTERED)
+        std::uint32_t transmissive = 0;          ///< see-through items (MeshRenderer::transmission) drawn after the copy
+        bool refraction = false;                 ///< the frame behind them was copied for them to refract
     };
+    /// The environment atlas's bakes so far (a still scene bakes once).
+    std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
+    /// The light-probe grid's uploads so far (an unchanged grid is uploaded once).
+    std::uint32_t ProbeUploads() const { return m_lightData.uploads; }
+    /// Light probes drawn on the GPU so far (LightProbeGrid::realtime; LightProbesGpu.cpp).
+    std::uint32_t GpuProbeBakes() const { return m_gpuProbes.bakedTotal; }
+    /// Light probes drawn on the GPU per frame at most, when the scene changed (none while it is still).
+    static int& LightProbeBudget() { static int probes = 4; return probes; }
+    /// Decals the lit program projects per frame at most without the light clusters (the most important first: the largest
+    /// seen from the eye). With the clusters (lit CLUSTERED, where the device has compute) up to kMaxClusterDecals,
+    /// each pixel looping over its cluster's list only.
+    static int& DecalBudget() { static int decals = 8; return decals; }
+    static constexpr int kMaxClusterDecals = 256;
+    /// Decals the last frame projected (through the uniforms or the clusters).
+    int FrameDecalCount() const { return (int)m_stats.decals; }
+    /// Geometry streaming (stage 4 part 5): at most this many mesh bytes go to the device in one frame (the first mesh of
+    /// a frame always goes, so a big one still arrives); the rest wait for the next frames, and an object with an LOD
+    /// Group draws with a coarser level that is already there meanwhile (levels upload coarsest first).
+    static std::uint64_t& MeshUploadCapBytes() { static std::uint64_t bytes = 32ull << 20; return bytes; }
+    /// Mesh memory on the device: past this, the entries unused for longest (not drawn this frame) are dropped.
+    static std::uint64_t& MeshBudgetBytes() { static std::uint64_t bytes = 512ull << 20; return bytes; }
+    /// The sun's instanceable casters culled on the GPU (stage 5, piece 4): gathered once per frame instead of tested on
+    /// the CPU against every cascade; a compute pass (assets/shaders/okr/cull.okayshader) tests each against each
+    /// cascade's frustum and the small-caster rule and writes the draw commands and copies; one indirect draw per mesh
+    /// and cascade. Used where the device has compute and indirect draws and the frame has at least GpuShadowCullMin()
+    /// such casters; skinned, deformed and single-mesh casters stay on the CPU path. On by default.
+    static bool& GpuShadowCulling() { static bool on = true; return on; }
+    /// Clustered lighting (stage 6, piece 2): where the device has compute, a compute pass (cluster.okayshader) sorts the
+    /// frame's lights into a grid of clusters (kClusterTiles x kClusterTilesY tiles times kClusterSlices depth slices)
+    /// and lit loops over its pixel's cluster only: up to kMaxClusterLights lights a frame, kMaxClusterList per cluster.
+    /// Without compute (or off), lit takes the first 16 lights, as before. On by default; read when the renderer starts.
+    static bool& ClusteredLighting() { static bool on = true; return on; }
+    static constexpr std::uint32_t kMaxClusterLights = 1024, kMaxClusterList = 32;
+    static constexpr std::uint32_t kClusterTiles = 16, kClusterTilesY = 9, kClusterSlices = 24;
+    static std::uint32_t& GpuShadowCullMin() { static std::uint32_t casters = 64; return casters; }
+    /// Occlusion against the depth of the big objects of an earlier frame (stage 5, piece 3): each frame the items that
+    /// cover at least OccluderScreenSize() of the view height draw their distance into a small picture, read back without
+    /// waiting; when it arrives (a frame or two later) it becomes an OcclusionBuffer, and items hidden behind it in that
+    /// frame's view are left out of the colour pass (they still cast shadows). On by default.
+    static bool& OcclusionCulling() { static bool on = true; return on; }
+    static float& OccluderScreenSize() { static float fraction = 0.15f; return fraction; }
+    /// Occlusion runs only in frames with at least this many visible items: the occluder pass and its read-back cost a
+    /// little every frame (the read-back waits for the GPU on OpenGL and Direct3D through bgfx), which a small scene
+    /// never wins back.
+    static std::uint32_t& OcclusionMinItems() { static std::uint32_t items = 256; return items; }
+    /// After a test that hides less than 1 / 20 of the items, occlusion rests this many frames before it tries again
+    /// (a view with nothing big in front costs one occluder pass in that many frames, not one every frame).
+    static int& OcclusionRestFrames() { static int frames = 30; return frames; }
+    /// A caster whose bounding sphere is narrower than this many texels of a sun cascade is left out of that cascade (its
+    /// shadow there would be under a texel: the filter could not show it). 0 keeps every caster. Stage 5, piece 2.
+    static float& SmallCasterTexels() { static float texels = 1.0f; return texels; }
+    // ---- ray tracing (docs/rendering/okay_renderer.md, "Ray tracing"; RayTracing.hpp) --------------------------------
+    /// Ray-traced sun shadows (soft: a cone of rays the size of the sun's Soft Edges, smoothed by distance-aware
+    /// filtering), ambient occlusion and mirror reflections, traced through the scene's two-level hierarchy in a pass before
+    /// the colour pass (raytrace.okayshader, rtresolve.okayshader) and read by lit (RAYTRACED). They replace the sun's
+    /// shadow cascades in that frame. On where the device has compute and the frame's distinct meshes hold at most
+    /// RayTracingTriangleBudget() triangles (else the shadow maps, as before). OKAY_RAYTRACING=0 when the renderer starts,
+    /// or this switch set to false at any time, gives the shadow maps back.
+    static bool& RayTracing() { static bool on = true; return on; }
+    static std::uint64_t& RayTracingTriangleBudget() { static std::uint64_t triangles = 1000000; return triangles; }
+    /// The occlusion rays' length in metres (0: no ray-traced ambient occlusion).
+    static float& RayTracedOcclusion() { static float metres = 1.0f; return metres; }
+    /// Spot / point lights (those the shadow plan gives tiles to, in its order) whose shadows are traced instead of drawn
+    /// into tiles: at most 4 a frame (0: none; the rest keep their tiles).
+    static int& RayTracedLocalLights() { static int lights = 4; return lights; }
+    /// The temporal denoise: how much of the reprojected history the traced shadow, occlusion, local shadows and reflections
+    /// keep each frame (0: none, only the spatial filter; it is clamped to this frame's neighbourhood and dropped where the
+    /// point was hidden last frame).
+    static float& RayTracedHistory() { static float keep = 0.85f; return keep; }
+    /// Meshes skinned on the GPU for drawing are skinned on the GPU for the rays too (rtskin.okayshader: no CPU copy, the
+    /// tree refitted level by level on the GPU). Off (this switch, or OKAY_RT_GPU_SKIN=0 when the renderer starts): skinned
+    /// on the CPU for the rays and refitted there, as before.
+    static bool& RayTracedGpuSkinning() { static bool on = true; return on; }
+    /// Ray-traced global illumination (docs/rendering/okay_renderer.md, "Ray-traced global illumination"): the scene's
+    /// light-probe grid (LightProbeGrid; one is placed over the scene when it has none) is lit by rays each frame instead of
+    /// a bake, light bouncing off every surface, and lit reads it with a visibility test so light does not leak through
+    /// walls. On wherever the rays are (RayTracing()); OKAY_RAYTRACED_GI=0 when the renderer starts, or this switch, turns
+    /// it off. RayTracedGIProbes() probes shoot RayTracedGIRays (64) rays a frame, in turn; RayTracedGIHysteresis() of a
+    /// probe's old light is kept at each update.
+    static bool& RayTracedGI() { static bool on = true; return on; }
+    /// The mirror rays of smooth, reflective items (the reflection pass; off: their reflections from SSR and the
+    /// environment, as without ray tracing).
+    static bool& RayTracedReflections() { static bool on = true; return on; }
+    static int& RayTracedGIProbes() { static int probes = 256; return probes; }
+    static float& RayTracedGIHysteresis() { static float keep = 0.9f; return keep; }
+    static constexpr int kRayTracedGIRays = 64, kRayTracedGITexels = 8;
+    /// The ray-traced programs were built (the device has compute and the driver took them).
+    bool RayTracingReady() const { return m_rtOn; }
+    // ---- end of the ray tracing block ----
     const Stats& LastStats() const { return m_stats; }
+    /// The pictures on the device: DDS pictures block-compressed, every picture streamed by mip level (Textures.hpp).
+    TextureStreamer& Textures() { return *m_streamer; }
+
+    // ---- anti-aliasing mode, temporal anti-aliasing and screen-space reflections (ScreenEffects.hpp) ----
+    struct ScreenSettings {
+        AntiAliasing antiAliasing = AntiAliasing::Temporal;  ///< OKAY_ANTIALIAS=taa|msaa|edge|host|off
+        TaaSettings taa;
+        SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
+        VolumetricFogSettings fog;                           ///< on with the scene's fog; OKAY_VOLUMETRIC_FOG=0 turns it off
+        SkySettings sky;                                     ///< the physical atmosphere and volumetric clouds; OKAY_ATMOSPHERE=0, OKAY_CLOUDS=0
+        /// Ambient occlusion by horizons with normals (gtao.okayshader) where AO is on; false (OKAY_AO=legacy): the old
+        /// depth-only SSAO surface the old renderers share, kept until they are deleted (like-for-like bench comparisons).
+        bool aoHorizon = true;
+        /// Ambient occlusion at all (DisplaySettings' "Shading in corners" Off turns it off even where the scene asks).
+        bool ao = true;
+        /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
+        /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
+        ScreenSettings();
+    };
+    ScreenSettings& Screen() { return m_screenSettings; }
+    /// Follow DisplaySettings' renderer switches now (as the next frame would), outside a frame: never between a frame's
+    /// submissions (it may build programs). For a host that changed the settings between frames, and tests.
+    void FollowSettingsNow() { FollowSettings(false); }
+    /// The volumetric fog's passes (tests read its atlas back for diagnostics).
+    VolumetricFog& VolumetricFogPasses() { return m_volFog; }
+    /// The sky pass (tests read the atmosphere's tables and the clouds' shadow map back through SkyPass::Parts).
+    SkyPass& SkyPasses() { return m_sky; }
 
 private:
     struct MeshEntry {
@@ -148,6 +347,7 @@ private:
         std::vector<std::array<int, 3>> slotRanges;   // {slot, first corner, count} per material slot (empty: none):
                                                       // an index range with `ib`, a vertex range without
         std::uint32_t refs = 0;                       // static meshes (MeshLink) drawing with this entry
+        std::uint64_t bytes = 0;                      // on the device (vertex + index buffers): the memory budget's count
     };
     /// A static mesh object and the shared entry its content uploaded to: objects whose meshes are equal in every value
     /// (MeshFull) draw with one entry, so their runs can be one instanced draw.
@@ -158,8 +358,11 @@ private:
         const void* up = nullptr; std::size_t un = 0;
         std::uint64_t sampleHash = 0;
         std::uint64_t lastUse = 0;
-        std::uint64_t key = 0;        // the content hash: m_meshes' key
+        std::uint64_t key = 0;        // the content hash: m_meshes' key (or the link's own key once animated)
         MeshEntry* entry = nullptr;   // null: the mesh has nothing to draw
+        std::uint64_t changedFrame = 0;   // the last frame its content changed
+        std::uint32_t changeRun = 0;      // frames in a row it changed; from kAnimatedRun on it is animated: its own
+                                          // entry, refilled as plain corners (no content hash, no IndexCorners)
     };
     /// Set `e`'s buffers for the next draw: all of it, or corners [first, first + count).
     void BindEntry(const MeshEntry& e, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu);
@@ -167,12 +370,26 @@ private:
     void DropLinkEntry(MeshLink& l);
     /// The shadow casters of one view (a cascade or a local tile): `lightVp` the light's view-projection, `range` the
     /// light whose range limits the casters (local tiles), null for the sun. Copies of one static mesh draw instanced.
+    /// `minDiameter` (world units, sun cascades only; 0 = none): casters whose bounding sphere is narrower are left out.
     void DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
-                     const Mat4& toDevice, const LightSample* range);
+                     const Mat4& toDevice, const LightSample* range, float minDiameter = 0.0f);
+    /// GpuShadowCulling: gather the instanceable sun casters, upload them and dispatch the culling into view 0 (before
+    /// cascade 0's draws). False (nothing done) when the path does not apply; then every caster takes the CPU path.
+    bool GpuCastersPrepare(const Scene& scene, const GameObject* ignore, const ShadowPlan& plan);
+    /// The GPU-culled casters of cascade `c`: one indirect draw per mesh group.
+    void GpuCastersDraw(std::uint16_t view, int c, const Mat4& toDeviceLightVp);
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
+    /// The mesh an object draws with this frame: `mesh` when it is on the device or may go up now, else a coarser level
+    /// of its LOD Group that is (or fits) — the coarsest first. Null when neither (drawn when it arrives).
+    const MeshEntry* MeshForStreamed(const GameObject* go, const Mesh& mesh);
+    /// Geometry streaming's per-frame work: meshes of newly loaded cells uploaded before they are seen (with the upload
+    /// left in this frame's cap), and the memory budget kept by dropping the least recently drawn entries.
+    void StreamMeshes();
+    void CountMeshUpload(std::uint64_t bytes);
+    void EvictToBudget();
     TextureHandle TextureFor(const std::string& name);
     SamplerDesc SamplerFor(TextureHandle t, bool pixel) const;
-    std::unordered_map<std::uint16_t, TextureSampling> m_textureSampling;   // texture id -> its import settings
+    std::unique_ptr<TextureStreamer> m_streamer;   // the pictures (made in the constructor)
     static TextureHandle TextureForCb(void* self, const std::string& name);
     bool EnsureTargets(int w, int h, bool hdr, int samples, bool needOut);
     /// The frame up to its finished picture (every view submitted, nothing run yet). The picture's target in `picture`.
@@ -182,7 +399,12 @@ private:
     bool EnsureDepthTarget(int w, int h);
     bool EnsureLocalAtlas(int size);
     bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched, const MeshEntry** entry = nullptr);
-    void DrawLinearDepth(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h);
+    /// Opaque items' distance from `eye` into `target` (w x h) in `view`; `minScreen` > 0 keeps only the items covering at
+    /// least that fraction of the view height (the occluders).
+    void DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h, float minScreen);
+    /// Occlusion culling: the occluder depth that has arrived becomes m_occ; the items it hides are left out of m_occItems;
+    /// this frame's occluders are drawn and their read-back started. Returns the colour pass's item list.
+    const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
     bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
@@ -199,7 +421,7 @@ private:
     struct CustomLit {
         std::uint64_t generation = ~0ull;
         ProgramHandle prog;
-        std::unordered_map<std::string, std::uint8_t> stage;   // texture stages by sampler name
+        std::unordered_map<std::string, std::uint8_t> stage;   // texture stages by sampler name (and b_lights / b_clusters)
         bool failed = false;
         bool writesAlpha = false;
     };
@@ -230,6 +452,40 @@ private:
     ProgramHandle m_bindProg;                                                     // the program Bind finds new samplers in
     void Bind(const char* sampler, TextureHandle tex, const SamplerDesc& s);
 
+    // ---- screen effects (TAA, SSR): the motion / surface passes and the previous frame's matrices ----
+    ScreenSettings m_screenSettings;
+    ScreenEffects m_screenFx;
+    VolumetricFog m_volFog;
+    bool m_volTried = false, m_volOk = false;
+    RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)
+    int m_fdw = 0, m_fdh = 0;
+    PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
+    PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
+    bool DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp,
+                            const Vec3& eye);
+    bool m_screenTried = false, m_screenOk = false;
+    // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
+    // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
+    struct PrevModel { Mat4 model; std::uint64_t frame = 0; };
+    struct ViewState {
+        Mat4 vp;
+        int w = 0, h = 0;
+        std::uint64_t lastFrame = 0;   // 0: free
+        std::unordered_map<const GameObject*, PrevModel> models;
+        struct PrevJoints { std::vector<float> m; std::uint64_t frame = 0; };   // a GPU-skinned object's joint matrices
+        std::unordered_map<const GameObject*, PrevJoints> joints;
+        struct PrevCorners { std::vector<float> world; std::uint64_t frame = 0; };   // a CPU-deformed mesh's corners (world)
+        std::unordered_map<const GameObject*, PrevCorners> corners;
+    };
+    SkySettings m_skyFrame;   // this frame's: ScreenSettings::sky with the scene's sky settings
+    ViewState m_views[ScreenEffects::kViews];
+    int m_viewSlot = 0;
+    int PickViewSlot(const Mat4& vp, int w, int h);
+    /// The slot PickViewSlot would pick for this camera, without taking one (-1: none matches).
+    int FindViewSlot(const Mat4& vp, int w, int h) const;
+    PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned, bool seeThrough = false);
+    void DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h);
+
     Device& m_dev;
     std::string m_error;
     ProgramHandle m_prog, m_shadowProg;
@@ -249,8 +505,6 @@ private:
     int m_libId[2] = {-1, -1};
     std::unordered_map<const Mesh*, MeshLink> m_meshLinks;      // per mesh object
     std::unordered_map<std::uint64_t, MeshEntry> m_meshes;      // per content (MeshFull); node addresses stay put
-    std::unordered_map<std::string, TextureHandle> m_textures;
-    std::unordered_map<std::string, std::uint64_t> m_textureSerials;
     TextureHandle m_white;
     RenderTargetHandle m_colorTarget, m_shadow, m_noShadow;
     int m_tw = 0, m_th = 0, m_sw = 0, m_sh = 0;
@@ -258,12 +512,135 @@ private:
     int m_tSamples = 1;
     RenderTargetHandle m_out;                 // the post chain's display picture (RGBA8, read back)
     RenderTargetHandle m_depthRt;             // linear depth (half size) for AO / depth of field
+    RenderTargetHandle m_occRt;               // the occluders' distance (kOccW x kOccH), read back without waiting
+    bool m_occReading = false;                // a read-back of m_occRt is under way
+    Mat4 m_occReadVp;                         // the view the picture under way was drawn with
+    bool m_occValid = false;                  // m_occ holds an arrived picture
+    int m_occPause = 0;                       // frames left without occlusion (the last test hid almost nothing)
+    optimize::OcclusionBuffer m_occ{160, 90};
+    std::vector<std::uint8_t> m_occPixels;
+    std::vector<float> m_occInv;
+    std::vector<visibility::Item> m_occItems;
+    // Geometry streaming
+    std::uint64_t m_frameUploadBytes = 0;   // mesh bytes uploaded this frame
+    std::uint64_t m_meshBytes = 0;          // mesh bytes on the device
+    bool m_lastDeferred = false;            // the last MeshFor put its upload off (the cap)
+    std::vector<std::uint64_t> m_prefetchRoots;   // loaded cells' roots still to upload (WorldStreamer::LoadedCellRoots)
+    // The capped light list's choice (ShadowSetup.hpp ChooseLights): steady across frames
+    std::vector<std::uint8_t> m_lightKept;
+    std::vector<std::uint8_t> m_fogLightKept;   // the volumetric fog's choice last frame (VolumetricFog::ChooseLights)
+    std::vector<int> m_lightOrder, m_lightPlace;
+    std::vector<float> m_lightImportance;
+    // ClusteredLighting
+    std::vector<std::pair<std::string, float>> LitDefines(std::vector<std::pair<std::string, float>> d) const;
+    /// Upload the frame's lights and dispatch cluster.okayshader into view 0; false when the frame uses the fixed list.
+    bool ClustersPrepare(const std::vector<LightSample>& lights, const std::vector<float>& lightData, const Mat4& vp, const Vec3& eye);
+    void BindClusters(const std::unordered_map<std::string, std::uint8_t>& stages);
+    void ClustersOff();   // lit CLUSTERED could not be made: the fixed list (logged once)
+    bool BuildClusterProgram();   // cluster.okayshader on the device (m_clusterProg, m_clusterStage); false: none
+    /// Light clusters on or off while running: lit and its variants are built again (at a frame's start only).
+    void SetClustered(bool on);
+    /// Ray tracing wanted or not while running: its programs and lit RAYTRACED are built the first time it is wanted
+    /// (at a frame's start); off, the frame takes the shadow maps (the programs stay for a later "on").
+    void SetRayTraced(bool on);
+    void RebuildLit();   // lit again with this renderer's defines (LitDefines), then its variants and the custom surfaces
+    bool m_rtWanted = true;    // DisplaySettings' "Ray-traced shadows" (and RayTracing()) this frame
+    bool m_rtAllowed = true;   // RayTracing() when this renderer started
+    /// DisplaySettings' renderer switches into this renderer (Screen(), GpuShadowCulling, the clusters, the texture
+    /// budget) when DisplaySettings::Generation() moved; `force` at Init. Also reports what the device can run.
+    void FollowSettings(bool force);
+    int m_settingsGen = -1;
+    bool m_clusterAllowed = true;   // ClusteredLighting() when this renderer started
+    bool m_clusterOn = false;                 // lit was built CLUSTERED (the cluster program is there)
+    ProgramHandle m_clusterProg;
+    int m_clusterStage[2] = {0, 1};           // the cluster program's lights, clusters stages
+    ComputeBufferHandle m_clusterLights, m_clusterLists;
+    std::uint32_t m_clusterLightsCap = 0;
+    float m_clusterU[6][4] = {};              // u_clusterX, Y, W, D, Grid, Depth of this frame
+    std::vector<float> m_lightArrays[8];      // per light: position, direction, colour, cone, rectangle, right, up, shadow
+    std::vector<float> m_clusterData;         // the same, 8 records per light (the lights buffer)
+    // GpuShadowCulling
+    bool m_cullTried = false;
+    ProgramHandle m_cullReset, m_cull;
+    int m_cullStage[4] = {0, 1, 2, 3};        // casters, groups, copies, draws: their binding stages
+    ComputeBufferHandle m_cullCasters, m_cullGroups, m_cullCopies;
+    IndirectBufferHandle m_cullDraws;
+    std::uint32_t m_cullCastersCap = 0, m_cullGroupsCap = 0, m_cullCopiesCap = 0, m_cullDrawsCap = 0;
+    std::vector<float> m_cullCasterData, m_cullGroupData;
+    std::vector<const MeshEntry*> m_cullGroupEntries;
+    std::unordered_set<const GameObject*> m_cullOnGpu;   // casters the GPU draws this frame (DrawCasters skips them)
+    bool m_cullActive = false;
     int m_dw = 0, m_dh = 0;
     RenderTargetHandle m_local;               // spot / point / area shadow tiles
     int m_localSize = 0;
     // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
     ScreenQuad m_quad;
     SkyPass m_sky;
+    EnvironmentLight m_env;          // the image-based light's cube (built with the passes; baked when the sky changes)
+    LightDataTarget m_lightData;     // the split-sum table, the light masks and the light probes on the device
+    // Light probes drawn on the GPU (LightProbeGrid::realtime; LightProbesGpu.cpp): the scene captured from each probe
+    // (CaptureCube) and projected onto its harmonics, a few probes a frame while the scene changes.
+    struct GpuProbeState {
+        std::vector<std::uint8_t> dirty;   // per probe of the grid
+        std::uint64_t sceneHash = 0, gridKey = 0;
+        std::size_t next = 0;
+        bool complete = false;             // every probe drawn at least once since the grid was made
+        bool started = false;              // the region holds data (a CPU bake copied in, or GPU probes)
+        std::uint32_t bakedTotal = 0;
+        TextureHandle capture;             // the 32 x 32 cube a probe's view of the scene is drawn into
+    } m_gpuProbes;
+    bool m_bakingLightProbe = false;   // inside a light probe's capture: no probes, no filmic curve, no AO in lit
+    bool m_probesOn = false;           // this frame's lit reads the probe region
+    // Projected decals (Decal; Decals.cpp): this frame's chosen ones as the lit program's uniforms.
+    struct FrameDecals {
+        static constexpr int kMax = 8;
+        int count = 0;
+        float toBox[kMax * 16] = {}, tex[kMax * 4] = {}, tint[kMax * 4] = {}, fade[kMax * 4] = {};
+    } m_decals;
+    float m_clusterDecalBase = 0.0f, m_clusterDecals = 0.0f;   // this frame's decals in the lights buffer: first record, count
+    std::vector<float> m_decalRecords;           // every decal in view, 8 records each (lit CLUSTERED, cluster.okayshader)
+    std::vector<std::uint64_t> m_decalTileUse;   // the frame each picture tile was last used
+    /// The decals of the frame, and the picture tiles of the decals' and the visible materials' maps (copied in when new).
+    void UpdateDecals(const Scene& scene, const Mat4& vp, const Vec3& eye);
+    /// The picture tile holding `name` (-1: none or not copied yet); marks it used this frame.
+    int PictureTile(const std::string& name);
+    // Transmission (MeshRenderer::transmission): the opaque frame copied, at full, half and quarter size side by side, for
+    // the see-through items drawn after it (Draw; bound in lit's screenAo slot).
+    std::vector<std::size_t> m_transItems;   // this frame's see-through items (indices into the drawn list)
+    RenderTargetHandle m_refractTarget;
+    int m_refractW = 0, m_refractH = 0;
+    TextureFormat m_refractFormat = TextureFormat::RGBA8;
+    bool EnsureRefractTarget(int w, int h, TextureFormat f);
+    bool m_refractBound = false;   // the see-through items are drawing: the screenAo slot holds the copy
+    std::uint32_t m_lightProbeBakesThisFrame = 0;
+    /// The data picture's table, masks and probes up to date (frames of its own when something changed); true when lit
+    /// should read the probes.
+    bool UpdateLightData(const Scene& scene);
+    /// The scene seen from `pos` drawn into the one-level cube `cube` (`size` per face): six pictures through Draw, each
+    /// laid into its face (envlight mode 6), one device frame each. `lightProbe`: the light probes' rules (no probes, no
+    /// filmic curve, no AO, colours kept as lit makes them, the sky scaled by `skyScale`); else display colours turned
+    /// linear (reflection probes).
+    bool CaptureCube(const Scene& scene, const Vec3& pos, int size, TextureHandle cube, bool lightProbe, float skyScale);
+    // Reflection probes (ReflectionProbe, ReflectionProbes.cpp): each one's prefiltered cube, drawn again (before the frame,
+    // in frames of their own: the scene seen from the probe through Draw, six times) when the probe moved, its box or
+    // resolution changed or it was asked to (bakeVersion).
+    struct ProbeCube {
+        TextureHandle cube;
+        int size = 0, bakeVersion = 0;
+        Vec3 centre{0, 0, 0}, half{0, 0, 0};
+        float blend = 0.0f, intensity = 1.0f;
+        bool boxProjection = true, baked = false;
+        std::uint64_t lastUse = 0;
+    };
+    std::unordered_map<const void*, ProbeCube> m_reflProbes;   // per ReflectionProbe component
+    std::vector<const ProbeCube*> m_frameProbes;             // this frame's ready ones, the smallest box first
+    bool m_bakingProbe = false;                              // inside a probe's Draw (no post chain, no probe update)
+    std::uint32_t m_probeBakesThisFrame = 0;
+    void UpdateReflectionProbes(const Scene& scene);
+    bool BakeReflectionProbe(const Scene& scene, ProbeCube& pc, int size);
+    /// The (up to) two probes whose boxes hold `p`, the smaller first. Returns how many.
+    int ProbesAt(const Vec3& p, const ProbeCube* out[2]) const;
+    bool m_envTried = false, m_envOk = false;
     PostPasses m_post;
     ParticleFramePass m_particles;
     PassProgram m_depthProg;
@@ -272,6 +649,97 @@ private:
     bool m_skyTried = false, m_postTried = false, m_particlesTried = false, m_depthTried = false;
     bool m_skyOk = false, m_postOk = false, m_particlesOk = false, m_depthOk = false;
     bool m_drawParticles = false;
+    // ---- ray tracing (RayTracing() above; SceneRenderer.cpp's "Ray tracing" block) ----
+    /// Build the ray-traced programs (Init). False: none (the shadow maps), with the reason logged.
+    bool RayTracingInit();
+    void RayTracingOff();
+    /// The frame's ray-traced scene: gather, build what changed, upload. False when this frame takes the shadow maps.
+    bool RayTracingPrepare(const Scene& scene, const GameObject* ignore, int w, int h);
+    /// The traced passes (views 1 and 2, where the sun's cascades would be) and their smoothing into the results buffer
+    /// (view 3): `sun` null for none; `sunShadows` the rays give the sun's shadow.
+    /// `vp`: the colour pass's view-projection (with the TAA jitter), so the traced pixels are the lit ones.
+    void RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h, const LightSample* sun, bool sunShadows,
+                        const Vec3& ambient, const Vec3& ambSky, const Vec3& ambGround);
+    /// Draw the visible opaque items (not wireframe, not see-through) for which `pick` says yes into `view` with `prog`
+    /// (`skinProg` for meshes skinned on the GPU), after `set` gave the item's uniforms. DrawLinearDepth's loop.
+    /// `instProg` (optional): copies of one static mesh go in one instanced draw (their matrices as per-instance data).
+    /// `seeThrough`: the see-through items instead of the opaque ones.
+    void DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
+                         const std::function<bool(const visibility::Item&)>& pick,
+                         const std::function<void(PassProgram&, const visibility::Item&)>& set,
+                         PassProgram* instProg = nullptr, bool seeThrough = false);
+    /// The reflection atlas's tile of a base-colour picture (u, v, width, height; width 0: none), made on first use.
+    void RayAtlasTile(const std::string& name, float tile[4]);
+    /// Pick the spot / point lights whose shadows are traced this frame (from the shadow plan's lights with tiles).
+    void RayTracingPickLocal(const ShadowPlan& plan, const std::vector<LightSample>& lights);
+    std::unique_ptr<RayScene> m_rt;
+    bool m_rtOn = false;                       // the programs were built
+    bool m_rtFrame = false;                    // this frame traces
+    PassProgram m_rtShadowProg, m_rtReflectProg, m_rtShadowSkin, m_rtReflectSkin;
+    PassProgram m_rtShadowInst, m_rtReflectInst;                  // INSTANCED
+    PassProgram m_rtLocalProg, m_rtLocalSkin, m_rtLocalInst;      // MODE 3: local lights' shadow rays
+    ProgramHandle m_rtResolve;
+    int m_rtResolveStage[7] = {0, 1, 2, 3, 4, 5, 6};   // rtShadow, rtReflect, rtLocal, rtClear, rtOut, histIn, histOut
+    // The temporal denoise's history (rtresolve.okayshader): one packed record a pixel, two buffers swapped every frame.
+    ComputeBufferHandle m_rtHist[2];
+    int m_rtHistLocals = 0;                    // the traced local lights the history was packed for
+    std::uint32_t m_rtHistCap = 0;
+    int m_rtHistCur = 0;
+    bool m_rtHistValid = false;
+    Mat4 m_rtPrevVp;                           // last traced frame's view-projection (with its jitter), OpenGL clip space
+    Vec3 m_rtPrevEye;
+    std::uint64_t m_rtSsrMaskFrame = 0;        // the frame that drew the SSR hit mask the reflection pass may read
+    TextureHandle m_rtBlack;                   // a 1 x 1 picture of 0 (no SSR mask)
+    const Scene* m_rtLastScene = nullptr;      // the scene the history and the probes belong to
+    std::uint64_t m_rtLastSceneKey = 0;
+    RenderTargetHandle m_rtLocalRt, m_rtClearRt;
+    TextureHandle m_rtAtlas;                   // base-colour pictures, 64 x 64 tiles in 1024 x 1024 (reflected hits)
+    std::vector<std::uint8_t> m_rtAtlasPixels;
+    std::unordered_map<std::string, int> m_rtTiles;   // picture name -> tile (-1: could not be made)
+    bool m_rtAtlasDirty = false;
+    int m_rtLocal[4] = {-1, -1, -1, -1};       // the traced local lights (light indices) this frame
+    float m_rtLocalU[4] = {-1, -1, -1, -1};    // lit's u_rtLocal
+    std::vector<Vec3> m_rtSkinPos, m_rtSkinNrm;   // a GPU-skinned mesh skinned on the CPU for the rays (no rtskin)
+    // GPU skinning for the rays (rtskin.okayshader): MODE 0 skins the triangles, MODE 1 refits one tree depth.
+    /// The frame's GPU-skinned meshes skinned into m_rtScene (view 0's compute, before every trace pass).
+    void RayTracingSkin();
+    ProgramHandle m_rtSkinProg[2];
+    int m_rtSkinStage[2][6] = {{0, 1, 2, 3, 4, 5}, {0, 1, 2, 3, 4, 5}};   // skin, rtScene, corners, cornersIn, boxesIn, boxesOut
+    struct RtSkinJob { const void* owner; const SkinnedMesh* skin; };
+    std::vector<RtSkinJob> m_rtSkinJobs;       // this frame's AddSkinnedGpu calls
+    ComputeBufferHandle m_rtSkinBuf, m_rtSkinCorners, m_rtSkinBoxes[2];
+    std::uint32_t m_rtSkinCap = 0, m_rtSkinCornersCap = 0, m_rtSkinBoxesCap = 0;
+    std::uint32_t m_rtSkinStatic = 0;          // records of the meshes' fixed tables (the palettes follow)
+    std::uint64_t m_rtSkinKey = 0;             // which meshes those tables are for
+    std::uint64_t m_rtSkinUploadedKey = 0;     // ... and the tables on the device
+    std::vector<float> m_rtSkinData;
+    std::vector<std::uint32_t> m_rtSkinBase;   // per job: its tables' first record (vertices, corners, node table, levels)
+    ComputeBufferHandle m_rtScene, m_rtOut;    // the hierarchy; the results (when the light clusters do not hold them)
+    std::uint32_t m_rtSceneCap = 0, m_rtOutCap = 0, m_clusterListsCap = 0;
+    RenderTargetHandle m_rtShadowRt, m_rtReflectRt;
+    int m_rtW = 0, m_rtH = 0;
+    float m_rtU[4] = {0, 0, 0, 0};             // lit's u_rt this frame
+    // Ray-traced global illumination (the probes' rays in view kGIRayView, their update in kGIUpdateView)
+    bool RayTracingGIInit();
+    /// The probe grid this frame (the scene's, or one placed over the ray scene) and its records. False: no GI this frame.
+    bool RayTracingGIPrepare(const Scene& scene);
+    void RayTracingGIDraw(ComputeBufferHandle probes, std::uint32_t base, const Vec3& toSun, const float sunColor[4],
+                          const Vec3& ambSky, const Vec3& ambGround, bool lightsBuf);
+    bool m_giOn = false, m_giFrame = false;
+    PassProgram m_giRayProg;                   // raytrace.okayshader MODE 4
+    ProgramHandle m_giUpdate;                  // ddgi.okayshader
+    int m_giStage[2] = {0, 1};                 // probeRays, probes
+    RenderTargetHandle m_giRaysRt;
+    int m_giRows = 0;
+    VertexBufferHandle m_giQuad;
+    float m_giOrigin[4] = {0, 0, 0, 1};        // probe (0, 0, 0), spacing
+    int m_giN[3] = {0, 0, 0};
+    std::uint32_t m_giRecords = 0, m_giNext = 0;
+    bool m_giReset = true;
+    std::uint64_t m_giTurn = 0;
+    float m_giLitU[4] = {0, 0, 0, 0};          // lit's u_ddgi
+    std::uint32_t m_giBaseRec = 0;             // the probes' first record this frame (the fog reads them too)
+    // ---- end of the ray tracing block ----
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;
     Stats m_stats;

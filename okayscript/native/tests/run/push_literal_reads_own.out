@@ -1,0 +1,7 @@
+trap 4 at 1.5 2.5
+trap 9 at 2.5 4.0
+pair 2.0 2.5
+pair 1.5 3.0 2
+row 1.5 1.0
+mark 4 5.0
+basis 2.5 1.5

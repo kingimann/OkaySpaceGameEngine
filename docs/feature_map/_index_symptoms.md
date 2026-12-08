@@ -47,6 +47,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a build is missing an asset | [15.7](15-editor.md#157-build-settings) Build Settings |
 | a build says "built without libsodium | [16.1](16-networking.md#161-transport-sealed-channels-packets) Transport, sealed channels, packets |
 | a build stops with "visual script error(s) - see Build Settings | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
+| a build that uploaded but is not live | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | a built game behaves differently from Play in the editor | [42.6](42-examples-samples.md#426-standalone-player-runtime) Standalone player runtime |
 | a built structure floats | [11.5](11-gameplay-systems.md#115-building-build-mode-structure-builder-snapping) Building: build mode, structure builder, snapping |
 | a builtin exists but is missing from the docs | [57.2](43-proposals.md#572-generated-api-reference) Generated API reference |
@@ -620,6 +621,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | F-keys or Alt cannot be bound | [8.1](08-input.md#81-keyboard-and-mouse) Keyboard and mouse |
 | faces dark | [3.6](03-modeling-import.md#36-model-import) Model import |
 | faces look dark or inside out after a weld or mirror | [3.1](03-modeling-import.md#31-edit-mode) Edit mode |
+| Failed to get application info | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | falls through the floor forever | [4.2](04-characters-cameras.md#42-stances-and-movement) Stances and movement |
 | far away textures shimmer or look dark | [2.13](02-rendering-world.md#213-texture-library-mipmaps-atlases-compression-streaming) Texture library (mipmaps, atlases, compression, streaming) |
 | far chunks pop in or never unload | [2.6](02-rendering-world.md#26-terrain-and-water) Terrain and water |
@@ -682,6 +684,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | holding two keys drops one | [8.1](08-input.md#81-keyboard-and-mouse) Keyboard and mouse |
 | honest players with bad ping flagged when the thresholds are too tight | [39.12](39-security-anticheat.md#3912-detection-engine-behavioural-detectors-risk-score-evidence-export) Detection engine: behavioural detectors, risk score, evidence export |
 | HTML game opens in the browser | [17.13](17-launcher-platform.md#1713-play-page-library-web-games-collections-playtime) Play page: library, web games, collections, playtime |
+| HTTP 403 from the Web API | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | huge map uses too much memory | [27.4](20-35-planned.md#274-streaming) Streaming |
 | huge terrain is heavy | [29.1](20-35-planned.md#291-terrain-sculpting) Terrain sculpting |
 | I broke a scene yesterday and need yesterday's version | [28.3](20-35-planned.md#283-project-history) Project history |
@@ -1019,9 +1022,11 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | Start runs before the object is ready | [1.4](01-core-scene.md#14-scene-lifecycle) Scene lifecycle |
 | stats differ from the build | [15.11](15-editor.md#1511-console-and-diagnostics-panels) Console and diagnostics panels |
 | stats not updating after a match | [16.9](16-networking.md#169-match-results-stats-and-leaderboards) Match results, stats and leaderboards |
+| status = 6" on upload | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | Steam not running" falls back silently | [17.10](17-launcher-platform.md#1710-steam-and-playfab) Steam and PlayFab |
 | Steam overlay missing | [17.10](17-launcher-platform.md#1710-steam-and-playfab) Steam and PlayFab |
 | Steam players don't get an update (not set live) | [18.8](18-build-export-release.md#188-steam-release-steampipe) Steam release (SteamPipe) |
+| steamcmd asks for a Steam Guard code | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | steamcmd asks for Steam Guard | [18.8](18-build-export-release.md#188-steam-release-steampipe) Steam release (SteamPipe) |
 | step goes to the wrong node | [14.5](14-visual-scripting.md#145-debugger-breakpoints-step-call-stack-watch) Debugger (breakpoints, step, call stack, watch) |
 | steps run in the wrong order | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
@@ -1395,6 +1400,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | Virtual controller output" is greyed out in OkayInput | [8.8](08-input.md#88-okayinput-driver-virtual-controller-output-designed-not-built) OkayInput Driver: virtual controller output (designed, not built) |
 | W A S D dead on a Russian keyboard | [8.7](08-input.md#87-input-upgrade-timing-curves-per-player-actions-recording-the-input-panel) Input upgrade: timing, curves, per-player actions, recording, the Input panel |
 | Wait skips | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
+| waiting for mobile confirmation | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | waiting to be sent" never changes | [17.16](17-launcher-platform.md#1716-crash-reports-launcher-side) Crash reports (launcher side) |
 | walk and run look alike | [5.4](05-animation-ik.md#54-humanoid-retarget-and-library) Humanoid retarget and library |
 | walk hips snap at every footfall | [5.4](05-animation-ik.md#54-humanoid-retarget-and-library) Humanoid retarget and library |

@@ -1,0 +1,13 @@
+names, numbers and value checks: 240001 compared, 0 differ
+numbers read: 35718 of 60000
+rule packs: 117470 compared, 0 differ
+packs read: 7190 of 12000 (37008 rules), canonical texts read again: 7190
+enforcement settings: 19542 compared, 0 differ
+setting lines taken: 9917
+decisions: 106188 compared, 0 differ
+decisions: 103657 (log 63048, warn 10834, block 7939, disconnect 19296, ban 2540)
+long repeats: 175 decisions acted
+long repeats: 600 compared, 0 differ
+tracked players at the end: 3716
+past the players' cap: 18000 compared, 0 differ
+identical

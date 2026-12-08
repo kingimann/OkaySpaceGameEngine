@@ -1,0 +1,117 @@
+module engine.debug.debug_util
+import okay.math
+import okay.text as tx
+import engine.core.json as js
+import engine.core.text_util as tu
+
+// The small shared helpers of the engine's debugging data layers in OkayScript (docs/status/okayscript_migration.md,
+// row "Debug, testing and automation"; design note 106 of docs/scripting/okayscript_systems_design.md), a comparative
+// port of our own C++ engine/include/okay/Debug/DebugUtil.hpp (okay::debugutil): FormatBytes, AppendNum, AppendInt,
+// PercentileSorted, the ASCII lower case and the substring test with or without case. AppendJsonString is engine.core.json's
+// Escape (the same escapes: '"' and '\', \n, \r, \t, other control bytes as \u00xx). The spin lock and WriteTextFile stay
+// C++ (threads and files). Also the byte-counted padding of printf's "%-16s" and "%12s" that the text reports use.
+// Written from our own C++ and the C standard's description of printf ("%.*f", "%lld", field widths); our own code.
+
+// `s` as a JSON string with its quotes (debugutil::AppendJsonString).
+public function AppendJsonString(ref string out, string_view s) {
+    unsafe { js.Escape(s.Data()[0..s.length], ref out) }
+}
+
+// `v` with `decimals` places ("%.*f"); NaN and infinity (not valid JSON) become 0. The C++ writes it into a 64-byte
+// buffer with snprintf: at most 63 bytes are kept (a value past about 1e60).
+public function AppendNum(ref string out, double v, unsigned long decimals) {
+    string t = string()
+    t.AppendFixed(if (math.IsFinite(v)) v else 0.0, decimals)
+    out.Append(if (t.Length() > 63) t.AsStr().ByteRange(0, 63) else t.AsStr())
+}
+
+// "1.50 MB", "812 B", "-3.00 KB" (binary units).
+public function FormatBytes(long bytes) -> string {
+    bool neg = bytes < 0
+    double v = if (neg) -(bytes as double) else bytes as double
+    int u = 0
+    while (v >= 1024.0 && u < 4) {
+        v = v / 1024.0
+        u++
+    }
+    string s = string()
+    if (neg) { s.PushByte(45) }
+    if (u == 0) {
+        s.AppendI64(v as long)
+    } else {
+        s.AppendFixed(v, 2)
+    }
+    s.Append(if (u == 0) " B" else if (u == 1) " KB" else if (u == 2) " MB" else if (u == 3) " GB" else " TB")
+    return s
+}
+
+// 'A'..'Z' made 'a'..'z'; every other byte as it is.
+public function ToLowerAscii(string_view s) -> string { return tx.ToLower(s) }
+
+// `hay` contains `needle` (an empty needle always does), with or without case (ASCII).
+public function Contains(string_view hay, string_view needle, bool caseSensitive) -> bool {
+    if (needle.length == 0) { return true }
+    if (caseSensitive) { return tx.Contains(hay, needle) }
+    string h = tx.ToLower(hay)
+    string n = tx.ToLower(needle)
+    return tx.Contains(h, n)
+}
+
+// The percentile `p` (0..100) of an ascending series, by linear interpolation between the two nearest ranks. Empty: 0.
+public function PercentileSorted(List<double> sorted, double p) -> double {
+    unsigned long n = sorted.Length()
+    if (n == 0) { return 0.0 }
+    if (n == 1) { return sorted[0] }
+    if (p <= 0.0) { return sorted[0] }
+    if (p >= 100.0) { return sorted[n - 1] }
+    double rank = p / 100.0 * ((n - 1) as double)
+    unsigned long lo = rank as unsigned long
+    double frac = rank - (lo as double)
+    if (lo + 1 >= n) { return sorted[n - 1] }
+    return sorted[lo] + (sorted[lo + 1] - sorted[lo]) * frac
+}
+
+// printf's "%-Ns": `s`, then spaces up to `width` bytes.
+public function AppendLeft(ref string out, string_view s, unsigned long width) {
+    out.Append(s)
+    for (unsigned long i = s.length; i < width; i++) { out.PushByte(32) }
+}
+// printf's "%Ns": spaces up to `width` bytes, then `s`.
+public function AppendRight(ref string out, string_view s, unsigned long width) {
+    for (unsigned long i = s.length; i < width; i++) { out.PushByte(32) }
+    out.Append(s)
+}
+// printf's "%N.Df" of a double: AppendFixed's digits, right-aligned in `width` bytes.
+public function AppendFixedRight(ref string out, double v, unsigned long decimals, unsigned long width) {
+    string t = string()
+    t.AppendFixed(v, decimals)
+    AppendRight(ref out, t, width)
+}
+// numparse::FixedText(v, decimals): printf's "%.*f", a NaN written with its sign ("nan" or "-nan", as GText does).
+public function AppendFixedText(ref string out, double v, unsigned long decimals) {
+    if (v != v) {
+        out.AppendGeneral(v, 6)
+    } else {
+        out.AppendFixed(v, decimals)
+    }
+}
+
+// For the debug ports' C interfaces (`*_c.okay`): `s` cut at every `sep` byte, each piece a record ended by `sep` (so a
+// final piece with no `sep` after it counts only when it is not empty): "a\x1eb\x1e" -> "a", "b". A record's fields are
+// tu.SplitExact's pieces.
+public function Records(string_view s, unsigned char sep) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long a = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == sep) {
+            out.Push(string(s.ByteRange(a, i)))
+            a = i + 1
+        }
+    }
+    if (a < s.length) { out.Push(string(s.ByteRange(a, s.length))) }
+    return out
+}
+// A record's fields: every piece between `sep` bytes, empty ones too (engine.core.text_util's SplitExact).
+public function Fields(string_view s, unsigned char sep) -> List<string> {
+    unsafe { return tu.SplitExact(s.Data()[0..s.length], sep) }
+}

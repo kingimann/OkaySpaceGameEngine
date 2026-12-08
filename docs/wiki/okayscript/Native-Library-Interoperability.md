@@ -597,7 +597,11 @@ The standard library needs no C library and no start code, so it works inside th
   modules. **Status: Implemented** (linux-x64; windows-x64 and linux-arm64 objects Experimental). How:
   [Compiler Commands and Options](Compiler-Commands-and-Options#one-runtime-for-several-objects---emit-runtime-and---shared-runtime).
   OkayEngine links its systems this way (`cmake/OkayScriptSystems.cmake`).
-- **Threads** and `threadlocal` are refused in objects (OS2087: the host's C library owns the thread pointer).
+- **Threads** work in objects (design note 96): `spawn`, `okay.sync`, `threadlocal`, `okay.async` and `okay.net`, and
+  the C or C++ program may call `export "C"` functions from several of its threads at once (the heap is locked in
+  objects). The C library owns the threads there: Linux objects start threads with its `pthread_create`, and
+  `threadlocal` variables are the platform's thread-local data (`.tdata`, `.tls$`). Only setting the thread pointer by
+  hand is refused (OS2087). Details: [Multithreading and Async](Multithreading-and-Async#threads-in-objects-for-c-and-c).
 - The leak report of class objects runs only at the end of an OkayScript `main`, so never in an object.
 
 The repository test `okayscript/native/tests/interop/panic_in_host` checks the message and the exit code. Its
@@ -695,7 +699,7 @@ sum 15, squares 55
 | OS2002 | a plain function or lambda where a C function pointer is wanted |
 | OS2009 | calling an `extern "C"` function or a C function pointer outside `unsafe` |
 | OS2095 | an `export "C"` or `extern "C"` function that throws |
-| OS2087 | threads or `threadlocal` in an object |
+| OS2087 | `sys.SetThreadPointer` (or, on Linux, `sys.StartThread`/`sys.EndThread`) in an object: the C library owns the thread pointer |
 | OS2180 | an `export "C"` list: a target that is not a function or method of the module, a prefix that is not the start of a C name, a list with no entries |
 | OS2181 | an `export "C"` list: a generic target, a constructor or destructor, a C function, a target that throws, or one with a `ref` or slice result |
 
@@ -761,7 +765,7 @@ programs' structure; running them on Windows is the `okaycodegen-run` workflow's
   `export "C"` list (C text would have to be checked as UTF-8 first).
 - Turning a panic into an error the host recovers from (the panic hook, `--panic-hook`, only reports it); a stack
   trace for a panic inside an object.
-- Threads inside objects.
+- Stopping okay.async's threads inside an object (they run until the process ends).
 - Loading libraries in Linux programs OkayScript writes (they have no C library); other dlopen modes and
   LoadLibraryExW flags; a typed `Symbol<T>`.
 - `@c_layout` (structs already use the C layout) and static archives built by `okayscript` (link the `.o` files).

@@ -31,7 +31,7 @@ struct AcAdminData {
     std::map<std::string, std::string> names;   // uid -> username
     std::string linkedFor;                      // the account "Linked accounts" was asked for ("" = none)
     std::vector<acb::LinkedAccount> linked;
-    long evidenceFor = 0;                       // the report "Evidence" was asked for (0 = none)
+    std::int64_t evidenceFor = 0;                       // the report "Evidence" was asked for (0 = none)
     std::string evidence;                       // its bundle JSON ("" = none attached)
     std::string loadError;                      // "" = loaded
 };
@@ -41,10 +41,10 @@ struct AcAdminJob {
     std::string okMsg;
     bool countBans = false;     // the action is ac_ban_with_devices: add "(N bans)" to the message
     std::string linkedFor;      // fetch ac_linked_accounts for this account (kept across refreshes)
-    long evidenceFor = 0;       // fetch this report's evidence bundle
+    std::int64_t evidenceFor = 0;       // fetch this report's evidence bundle
     std::string reportStatus;   // the Reports filter ("" = all)
     std::string banUser;        // "Ban a player": look this username up, then ban it with:
-    std::string banReason; long banUntil = 0;
+    std::string banReason; std::int64_t banUntil = 0;
 };
 static okay::thr::Mutex* g_acAdMutex = nullptr;
 static volatile bool g_acAdBusy = false;
@@ -63,7 +63,7 @@ static int AcAdminWorker(void* p) {
             std::string uid;
             if (r.ok && acb::ParseUsernames(r.body, found) && !found.empty()) uid = found.begin()->first;
             if (uid.empty()) { msg = "No player called " + j->banUser; err = true; }
-            else j->hasAction = acb::BanPlayer(uid, std::string(), j->banReason, j->banUntil, 0, (long)std::time(nullptr), j->action, &msg);
+            else j->hasAction = acb::BanPlayer(uid, std::string(), j->banReason, j->banUntil, 0, (std::int64_t)std::time(nullptr), j->action, &msg);
             if (!uid.empty() && !j->hasAction) err = true;
         }
         if (j->hasAction) {
@@ -89,7 +89,7 @@ static int AcAdminWorker(void* p) {
                 else { msg = acb::ErrorText(r.status, r.body); err = true; }
             }
         }
-        const long now = (long)std::time(nullptr);
+        const std::int64_t now = (std::int64_t)std::time(nullptr);
         auto load = [&](const acb::Request& q, auto parse, auto& into) {
             const auto r = acb::Send(a, q);
             if (!r.ok || !parse(r.body, into)) { if (d.loadError.empty()) d.loadError = acb::ErrorText(r.status, r.body); }
@@ -120,13 +120,13 @@ static int AcAdminWorker(void* p) {
 
 static AcAdminData DemoAcAdminData() {
     AcAdminData d;
-    const long t0 = (long)std::time(nullptr), h = 3600, day = 86400;
+    const std::int64_t t0 = (std::int64_t)std::time(nullptr), h = 3600, day = 86400;
     const std::string uMaya = "0b5a4c1e-0000-4000-8000-000000000001", uTim = "0b5a4c1e-0000-4000-8000-000000000002",
                       uLeo = "0b5a4c1e-0000-4000-8000-000000000003", uZed = "0b5a4c1e-0000-4000-8000-000000000004",
                       uKai = "0b5a4c1e-0000-4000-8000-000000000005";
     d.names = {{uMaya, "maya"}, {uTim, "toxic_tim"}, {uLeo, "leo"}, {uZed, "zed_aims"}, {uKai, "kai"}};
-    auto rep = [&](long id, const std::string& by, const std::string& who, const char* kind, const char* game, const char* why,
-                   const char* det, const char* st, long ago, bool hw) {
+    auto rep = [&](std::int64_t id, const std::string& by, const std::string& who, const char* kind, const char* game, const char* why,
+                   const char* det, const char* st, std::int64_t ago, bool hw) {
         acb::Report r; r.id = id; r.reporter = by; r.reported = who; r.kind = kind; r.game = game; r.reason = why; r.details = det;
         r.status = st; r.created = t0 - ago; if (hw) r.hwHash = "3f9c2a7be41d0c58a6e7f1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6";
         d.reports.push_back(r); };
@@ -135,7 +135,7 @@ static AcAdminData DemoAcAdminData() {
     rep(29, uZed, "", "client_check", "Neon Drift", "module", "unexpected module loaded: C:\\Users\\zed\\AppData\\Local\\Temp\\nd_trainer.dll", "open", 3 * h, true);
     rep(28, uLeo, uTim, "player", "Kart Rush", "Wall hacks", "Always knew where I was hiding.", "reviewing", 20 * h, false);
     rep(27, uKai, "", "client_check", "Star Arena", "integrity", "Data/game.okayscene was modified", "dismissed", 2 * day, true);
-    auto ban = [&](long id, const std::string& uid, const char* why, long until, long ago, bool lifted, bool hw, long report) {
+    auto ban = [&](std::int64_t id, const std::string& uid, const char* why, std::int64_t until, std::int64_t ago, bool lifted, bool hw, std::int64_t report) {
         acb::Ban b; b.id = id; b.userId = uid; b.reason = why; b.until = until; b.created = t0 - ago; b.liftedFlag = lifted;
         if (lifted) { b.lifted = t0 - ago / 2; b.liftReason = "appeal accepted"; }
         if (hw) b.hwHash = "3f9c2a7be41d0c58a6e7f1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6";
@@ -143,7 +143,7 @@ static AcAdminData DemoAcAdminData() {
     ban(12, uZed, "Speedhack (clock 41.8% fast) and a trainer DLL", 0, 20 * 60, false, true, 31);
     ban(11, uTim, "Wall hacks in Kart Rush", t0 + 6 * day, day, false, false, 28);
     ban(10, uKai, "Edited game files", 0, 3 * day, true, false, 27);
-    auto ap = [&](long id, long banId, const std::string& uid, const char* msg, const char* st, long ago, const char* note = "") {
+    auto ap = [&](std::int64_t id, std::int64_t banId, const std::string& uid, const char* msg, const char* st, std::int64_t ago, const char* note = "") {
         acb::Appeal a; a.id = id; a.banId = banId; a.userId = uid; a.message = msg; a.status = st; a.created = t0 - ago;
         a.decisionNote = note; if (std::string(st) != "open") a.decided = t0 - ago / 2; d.appeals.push_back(a); };
     ap(5, 11, uTim, "I was spectating my friend's screen on Discord, that's how I knew. Please check the replay.", "open", 5 * h);
@@ -152,7 +152,7 @@ static AcAdminData DemoAcAdminData() {
 }
 
 // Text for a ban's end.
-static std::string AcUntil(long until) { return until == 0 ? std::string("permanent") : "until " + FormatDate(until); }
+static std::string AcUntil(std::int64_t until) { return until == 0 ? std::string("permanent") : "until " + FormatDate(until); }
 
 void DrawAntiCheatAdmin() {
     static const bool kDemo = std::getenv("OKAY_UI_DEMO_USER") != nullptr;
@@ -160,19 +160,19 @@ void DrawAntiCheatAdmin() {
     static AcAdminData D;
     static bool loaded = false, firstFrame = true;
     static int repFilter = 0;          // Open, Reviewing, Actioned, Dismissed, All
-    static long selReport = 0;
+    static std::int64_t selReport = 0;
     static std::string linkedUid;      // "Linked accounts" shows for this account (re-fetched with every refresh)
-    static long evidenceId = 0;        // "Evidence" shows for this report
+    static std::int64_t evidenceId = 0;        // "Evidence" shows for this report
     static bool activeOnly = true;
     static char note[300] = "";
     // The ban dialog.
     static bool banOpen = false;
-    static std::string banUid, banHw, banWho; static long banReport = 0;
+    static std::string banUid, banHw, banWho; static std::int64_t banReport = 0;
     static char banReason[300] = "", banName[64] = "";
     static int banDur = 0; static bool banMachine = true, banDevices = false;
     // The unban / decide dialogs.
-    static long unbanId = 0; static char unbanWhy[300] = "";
-    static long decideId = 0; static bool decideAccept = true; static char decideNote[300] = "";
+    static std::int64_t unbanId = 0; static char unbanWhy[300] = "";
+    static std::int64_t decideId = 0; static bool decideAccept = true; static char decideNote[300] = "";
     static const char* kRepStatus[] = {"open", "reviewing", "actioned", "dismissed", ""};
     const ImU32 cText = ImGui::GetColorU32(ImGuiCol_Text), cDim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     if (!g_acAdMutex) g_acAdMutex = okay::thr::CreateMutex();
@@ -201,7 +201,7 @@ void DrawAntiCheatAdmin() {
         auto it = D.names.find(uid);
         return it != D.names.end() && !it->second.empty() ? "@" + it->second : uid.substr(0, 8);
     };
-    const long now = (long)std::time(nullptr);
+    const std::int64_t now = (std::int64_t)std::time(nullptr);
     auto card = [&](const char* id) {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, okaytheme::kRaised);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.0f);
@@ -221,7 +221,7 @@ void DrawAntiCheatAdmin() {
         return s == "open" ? okaytheme::WarningFillU32() : s == "reviewing" ? okaytheme::U32(kAccent)
              : s == "actioned" || s == "accepted" ? okaytheme::SuccessFillU32() : okaytheme::TextDimU32();
     };
-    auto openBan = [&](const std::string& uid, const std::string& hw, long report, const std::string& reason) {
+    auto openBan = [&](const std::string& uid, const std::string& hw, std::int64_t report, const std::string& reason) {
         banOpen = true; banUid = uid; banHw = hw; banReport = report; banWho = uid.empty() ? std::string() : name(uid);
         std::snprintf(banReason, sizeof(banReason), "%s", reason.c_str()); banName[0] = '\0'; banDur = 0; banMachine = !hw.empty(); banDevices = false;
     };
@@ -372,7 +372,7 @@ void DrawAntiCheatAdmin() {
             for (const auto& b : D.bans) if (b.id == a.banId) ban = &b;
             ImGui::TextUnformatted(name(a.userId).c_str());
             ImGui::SameLine();
-            ImGui::TextDisabled("%s  \xC2\xB7  ban #%ld%s", RelTime(a.created).c_str(), a.banId,
+            ImGui::TextDisabled("%s  \xC2\xB7  ban #%lld%s", RelTime(a.created).c_str(), (long long)a.banId,
                                 ban ? ("  \xC2\xB7  " + ban->reason + ", " + AcUntil(ban->until)).c_str() : "");
             ImGui::SameLine();
             pill(a.status.c_str(), statusCol(a.status));
@@ -403,7 +403,7 @@ void DrawAntiCheatAdmin() {
     if (ImGui::BeginPopupModal("Anti-cheat ban", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         if (!banUid.empty()) ImGui::Text("Ban %s", banWho.c_str());
         else { ImGui::SetNextItemWidth(320); ImGui::InputTextWithHint("##acbanname", "Username", banName, sizeof(banName)); }
-        if (banReport) { ImGui::SameLine(); ImGui::TextDisabled("(from report #%ld)", banReport); }
+        if (banReport) { ImGui::SameLine(); ImGui::TextDisabled("(from report #%lld)", (long long)banReport); }
         ImGui::SetNextItemWidth(420);
         ImGui::InputTextWithHint("##acbanwhy", "Reason (the player sees it)", banReason, sizeof(banReason));
         ImGui::SetNextItemWidth(200);
@@ -438,7 +438,7 @@ void DrawAntiCheatAdmin() {
     }
     if (unbanId) { ImGui::OpenPopup("Lift anti-cheat ban"); }
     if (ImGui::BeginPopupModal("Lift anti-cheat ban", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::Text("Lift ban #%ld?", unbanId);
+        ImGui::Text("Lift ban #%lld?", (long long)unbanId);
         ImGui::SetNextItemWidth(380);
         ImGui::InputTextWithHint("##acunwhy", "Why (kept with the ban)", unbanWhy, sizeof(unbanWhy));
         acb::Request q;
@@ -449,7 +449,7 @@ void DrawAntiCheatAdmin() {
     }
     if (decideId) { ImGui::OpenPopup("Decide appeal"); }
     if (ImGui::BeginPopupModal("Decide appeal", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::Text(decideAccept ? "Accept appeal #%ld and lift the ban?" : "Reject appeal #%ld? The ban stays.", decideId);
+        ImGui::Text(decideAccept ? "Accept appeal #%lld and lift the ban?" : "Reject appeal #%lld? The ban stays.", (long long)decideId);
         ImGui::SetNextItemWidth(380);
         ImGui::InputTextWithHint("##acdecnote", "Note for the player (optional)", decideNote, sizeof(decideNote));
         acb::Request q;
@@ -502,7 +502,7 @@ void PumpAcMyBans(bool signedIn) {
         static bool seeded = false;
         if (!seeded && std::getenv("OKAY_UI_DEMO_ACBAN")) {   // (env: dev screenshot hook)
             seeded = true;
-            acb::MyBan b; b.id = 12; b.reason = "Speedhack (clock 41.8% fast) and a trainer DLL"; b.created = (long)std::time(nullptr) - 1200;
+            acb::MyBan b; b.id = 12; b.reason = "Speedhack (clock 41.8% fast) and a trainer DLL"; b.created = (std::int64_t)std::time(nullptr) - 1200;
             b.appealsLeft = 3; b.appealStatus = std::atoi(std::getenv("OKAY_UI_DEMO_ACBAN")) == 2 ? "rejected" : "";
             if (!b.appealStatus.empty()) { b.appealNote = "The trainer DLL was loaded in every match."; b.appealsLeft = 2; }
             g_acMyBans = {b};
@@ -574,7 +574,7 @@ bool TicketPreflightHolds(const okay::JoinLink& l, const std::string& scene) {
     if (g_tkOkLink == link) { g_tkOkLink.clear(); return false; }            // checked a moment ago
     okayac::ticket::Config cfg = TicketConfigFor(scene);
     if (cfg.mode == okayac::ticket::Mode::Off || g_pollCfgDir.empty()) return false;
-    const long now = (long)std::time(nullptr);
+    const std::int64_t now = (std::int64_t)std::time(nullptr);
     for (const auto& b : g_acMyBans)                                         // already known: no need to ask
         if (b.until == 0 || b.until > now) {
             Toast("You can't join: this account has an anti-cheat ban (see the banner at the top).", 2);
@@ -609,7 +609,7 @@ void PumpTicketPreflight() {
 
 // Banner + appeal for my active anti-cheat ban, at the top of every page.
 void DrawAcBanBanner() {
-    const long now = (long)std::time(nullptr);
+    const std::int64_t now = (std::int64_t)std::time(nullptr);
     const acb::MyBan* ban = nullptr;
     for (const auto& b : g_acMyBans) if (b.until == 0 || b.until > now) { ban = &b; break; }
     static bool appealOpen = false;
@@ -642,7 +642,7 @@ void DrawAcBanBanner() {
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Appeal your ban", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         if (ban) {
-            ImGui::TextWrapped("Ban #%ld: %s (%s)", ban->id, ban->reason.c_str(), AcUntil(ban->until).c_str());
+            ImGui::TextWrapped("Ban #%lld: %s (%s)", (long long)ban->id, ban->reason.c_str(), AcUntil(ban->until).c_str());
             ImGui::TextDisabled("An admin reads this. Say what happened; %d appeal%s left for this ban.", ban->appealsLeft, ban->appealsLeft == 1 ? "" : "s");
             ImGui::InputTextMultiline("##acappeal", appealBuf, sizeof(appealBuf), ImVec2(460, 120));
             acb::Request q; std::string err;

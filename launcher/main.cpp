@@ -11849,16 +11849,7 @@ void DrawOfficialAdmin(okay::account::AccountService& account) {
     };
     auto cardEnd = [&] { ImGui::EndChild(); ImGui::PopStyleVar(2); ImGui::PopStyleColor(); ImGui::Dummy(ImVec2(0, 8)); };
     auto smallCaps = [&](const char* t) { ImGui::SetWindowFontScale(0.80f); ImGui::TextDisabled("%s", t); ImGui::SetWindowFontScale(1.0f); };
-    auto pill = [&](const char* t, ImU32 bg) {
-        ImDrawList* d = ImGui::GetWindowDrawList();
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        const ImVec2 ts = ImGui::CalcTextSize(t);
-        const float sc = 0.78f, w = ts.x * sc + 12, h = ts.y * sc + 6;
-        const float y = p.y + (ImGui::GetFrameHeight() - h) * 0.5f;
-        d->AddRectFilled(ImVec2(p.x, y), ImVec2(p.x + w, y + h), bg, 8.0f);
-        d->AddText(ImGui::GetFont(), ImGui::GetFontSize() * sc, ImVec2(p.x + 6, y + 3), IM_COL32_WHITE, t);
-        ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight()));
-    };
+    auto pill = [&](const char* t, ImU32 bg) { StatusPill(t, bg, IM_COL32_WHITE); };   // (NavIcons.hpp)
     auto rescan = [&] {
         pf = og::PublishFolder(); scanErr.clear(); checked = false; problems.clear();
         scannedDir = folder;

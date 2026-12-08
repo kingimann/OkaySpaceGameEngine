@@ -15,6 +15,7 @@
 #include "okay/Components/Canvas.hpp"
 #include "okay/Components/Lifetime.hpp"
 #include "okay/Components/Light.hpp"
+#include "okay/Components/ReflectionProbe.hpp"
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/Mover.hpp"
 #include "okay/Components/ParticleSystem.hpp"
@@ -261,6 +262,19 @@ void RegisterLight() {
     b.Commit();
 }
 
+// ---- ReflectionProbe (saved through the generic record, SceneSerializerRegistry.cpp) ----------------------------
+
+void RegisterReflectionProbe() {
+    PropertyBuilder<ReflectionProbe> b("ReflectionProbe", "reflectionprobe", "Rendering");
+    b.AddVec3("size", &ReflectionProbe::size).Range(0.1, 10000, 0.1).Tooltip("The box it covers, in metres, centred on the object (lined up with the world)")
+     .AddFloat("blendDistance", &ReflectionProbe::blendDistance).Range(0, 1000, 0.05).Tooltip("Metres inside the box over which it fades to the sky")
+     .AddInt("resolution", &ReflectionProbe::resolution).Range(64, 256).Tooltip("Texels per cube face: 64, 128 or 256")
+     .AddFloat("intensity", &ReflectionProbe::intensity).Range(0, 16, 0.01).Tooltip("Brightness of the reflection")
+     .AddBool("boxProjection", &ReflectionProbe::boxProjection).Tooltip("Reflect the box's walls where they are (rooms); off: as if far away (outdoors)")
+     .AddInt("bakeVersion", &ReflectionProbe::bakeVersion).RuntimeOnly().Tooltip("Raised to draw the reflection again");
+    b.Commit();
+}
+
 // ---- SpriteRenderer -----------------------------------------------------------------------
 
 void RegisterSpriteRenderer() {
@@ -305,6 +319,28 @@ void RegisterMeshRenderer() {
      .AddFloat("specular", &MeshRenderer::specular).Range(0, 1, 0.01)
      .AddFloat("shininess", &MeshRenderer::shininess).Range(1, 1024, 1)
      .AddFloat("metallic", &MeshRenderer::metallic).Range(0, 1, 0.01)
+     .AddFloat("roughness", &MeshRenderer::roughness).Range(-1, 1, 0.01).Tooltip("0 a mirror, 1 fully rough; -1: from shininess")
+     .Section("Material models")
+     .AddFloat("clearCoat", &MeshRenderer::clearCoat).Range(0, 1, 0.01).Tooltip("A clear glossy layer on top: car paint, lacquer")
+     .AddFloat("clearCoatRoughness", &MeshRenderer::clearCoatRoughness).Range(0, 1, 0.01).Tooltip("The clear layer's roughness")
+     .AddColor("sheenColor", &MeshRenderer::sheenColor).Range(0, 1, 0.01).Tooltip("The soft rim of cloth and velvet (black: none)")
+     .AddFloat("sheenRoughness", &MeshRenderer::sheenRoughness).Range(0, 1, 0.01).Tooltip("How widely the sheen spreads")
+     .AddFloat("subsurface", &MeshRenderer::subsurface).Range(0, 1, 0.01).Tooltip("Light soaking in and out again: skin, wax, leaves")
+     .AddColor("subsurfaceColor", &MeshRenderer::subsurfaceColor).Range(0, 1, 0.01).Tooltip("The colour light takes inside")
+     .AddFloat("thickness", &MeshRenderer::thickness).Range(0, 100, 0.01).Tooltip("Metres light passes through: thin parts glow from behind")
+     .AddFloat("anisotropy", &MeshRenderer::anisotropy).Range(-1, 1, 0.01).Tooltip("Highlights stretched along one direction: brushed metal, hair")
+     .AddFloat("anisotropyRotation", &MeshRenderer::anisotropyRotation).Range(-360, 360, 1).Tooltip("The stretch's direction in degrees from the texture's u")
+     .AddFloat("emissiveStrength", &MeshRenderer::emissiveStrength).Range(0, 10000, 0.1).Tooltip("Multiplies the glow colour: above 1 glows past white and blooms")
+     .AddFloat("emissiveNits", &MeshRenderer::emissiveNits).Range(0, 1000000, 10).Tooltip("The glow in real-world units, nits (candela per square metre), on the same scale as lights in lux. 0: off")
+     .AddFloat("transmission", &MeshRenderer::transmission).Range(0, 1, 0.01).Tooltip("Light through the surface: glass, water (0 opaque, 1 clear)")
+     .AddFloat("ior", &MeshRenderer::ior).Range(1, 3, 0.01).Tooltip("Index of refraction: how much light bends through it (glass 1.5, water 1.33)")
+     .AddColor("attenuationColor", &MeshRenderer::attenuationColor).Range(0, 1, 0.01).Tooltip("The colour light takes inside tinted glass")
+     .AddFloat("attenuationDistance", &MeshRenderer::attenuationDistance).Range(0, 1000, 0.01).Tooltip("Metres after which light has the tint colour (0: no tint)")
+     .AddAssetPath("clearCoatMap", &MeshRenderer::clearCoatMap, "image").Tooltip("Where the clear layer is (red channel)")
+     .AddAssetPath("clearCoatRoughnessMap", &MeshRenderer::clearCoatRoughnessMap, "image").Tooltip("The clear layer's roughness (green channel)")
+     .AddAssetPath("sheenColorMap", &MeshRenderer::sheenColorMap, "image").Tooltip("The sheen's colour (rgb)")
+     .AddAssetPath("sheenRoughnessMap", &MeshRenderer::sheenRoughnessMap, "image").Tooltip("How widely the sheen spreads (alpha channel)")
+     .AddAssetPath("anisotropyMap", &MeshRenderer::anisotropyMap, "image").Tooltip("Brushed direction (red, green) and strength (blue)")
      .AddFloat("reflectivity", &MeshRenderer::reflectivity).Range(0, 1, 0.01)
      .Section("Textures")
      .AddAssetPath("texture", &MeshRenderer::texture, "image")
@@ -742,6 +778,7 @@ void RegisterBuiltinPropertyTable() {
     RegisterCamera();
     RegisterCameraRigs();
     RegisterLight();
+    RegisterReflectionProbe();
     RegisterSpriteRenderer();
     RegisterMeshRenderer();
     RegisterRigidbody2D();

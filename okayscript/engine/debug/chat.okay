@@ -1,0 +1,745 @@
+module engine.debug.chat
+import okay.text as tx
+import engine.core.text_util as tu
+import engine.debug.debug_util as du
+
+// The AI chat's text model in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and automation";
+// design note 106 of docs/scripting/okayscript_systems_design.md), a comparative port of the parts of our own C++
+// engine/src/Automation/Chat.cpp (okay::automation::chat) that are plain text: the server-sent events parser (lines
+// ending in CR, LF or CRLF, split anywhere between chunks; "event" and "data" fields; a blank line dispatches; ':' a
+// comment), the token counts (Usage, UsageTally, CostUsd), TitleFrom, the Markdown subset (ParseInline: `code`, bold,
+// italic, backslash escapes; ParseMarkdown: headings, bullets, numbered items, quotes, fenced code, rules, paragraphs;
+// CodeBlocks), the tool groups (ToolGroupOf, ToolGroupName), ChatSettings (ToolAllowed, PromptAddendum and its
+// "key=value" text, read and written), Grouped and UsageLine. StreamAssembler and the saved chats (JSON through
+// okay::json), ChatStore (files) and the network stay C++ for now.
+// tests/okayscript_compare/interop/debug_chat_compare.cpp checks both give the same answers. Written from our own C++,
+// the WHATWG HTML standard's "Server-sent events" section, CommonMark's description of the constructs above (our own
+// small subset), and the C standard's descriptions of strtod, ispunct, isalnum and printf's "%.2f" / "%.3f" (numparse's
+// FixedText); our own code.
+
+// ---- server-sent events
+
+public struct SseEvent : Copying {
+    public string event
+    public string data
+}
+
+public struct SseParser : Copying {
+    public string line
+    public string event
+    public string data
+    public bool haveData
+    public bool lastCR
+}
+
+function SseLine(ref SseParser p, string_view line, ref List<SseEvent> out) {
+    if (line.length == 0) {   // dispatch
+        if (p.haveData) {
+            SseEvent e = SseEvent()
+            e.event = p.event.Copy()
+            string_view d = p.data
+            if (d.length > 0 && d[d.length - 1] == 10) { d = d.ByteRange(0, d.length - 1) }
+            e.data = string(d)
+            out.Push(e)
+        }
+        p.event = string()
+        p.data = string()
+        p.haveData = false
+        return
+    }
+    if (line[0] == 58) { return }   // a comment (keep-alive)
+    string_view field = line
+    string_view value = ""
+    long colon = tx.Find(line, ":")
+    if (colon >= 0) {
+        field = line.ByteRange(0, colon as unsigned long)
+        value = line.ByteRange((colon as unsigned long) + 1, line.length)
+        if (value.length > 0 && value[0] == 32) { value = value.ByteRange(1, value.length) }
+    }
+    if (field == "event") {
+        p.event = string(value)
+    } else if (field == "data") {
+        p.data.Append(value)
+        p.data.PushByte(10)
+        p.haveData = true
+    }
+}
+
+// Feed the next piece of the stream; complete events are added to `out`.
+public function SseFeed(ref SseParser p, string_view chunk, ref List<SseEvent> out) {
+    for (unsigned long i = 0; i < chunk.length; i++) {
+        unsigned char c = chunk[i]
+        if (p.lastCR) {
+            p.lastCR = false
+            if (c == 10) { continue }   // the LF of a CRLF pair split from its CR
+        }
+        if (c == 13 || c == 10) {
+            p.lastCR = c == 13
+            string l = p.line.Copy()
+            p.line.Clear()
+            SseLine(ref p, l, ref out)
+            continue
+        }
+        p.line.PushByte(c)
+    }
+}
+
+// The stream ended: a last event without its blank line is dispatched.
+public function SseFinish(ref SseParser p, ref List<SseEvent> out) {
+    if (p.line.Length() > 0) {
+        string l = p.line.Copy()
+        p.line.Clear()
+        SseLine(ref p, l, ref out)
+    }
+    SseLine(ref p, "", ref out)
+}
+
+// ---- token counts
+
+public struct Usage : Copying {
+    public long input
+    public long cacheWrite
+    public long cacheRead
+    public long output
+}
+public function AllInput(Usage u) -> long { return u.input + u.cacheWrite + u.cacheRead }
+public function Total(Usage u) -> long { return AllInput(u) + u.output }
+
+function Max(long a, long b) -> long { return if (a > b) a else b }
+
+struct Counted : Copying {
+    internal string id
+    internal Usage u
+}
+// Counts each request once: a message id seen again keeps the larger count of each field; a total, once set, is the answer.
+public struct UsageTally : Copying {
+    internal List<Counted> messages
+    internal Usage total
+    internal bool haveTotal
+}
+public function TallyAdd(ref UsageTally t, string_view id, Usage u) {
+    if (id.length > 0) {
+        for (unsigned long i = 0; i < t.messages.Length(); i++) {
+            ref var m = t.messages.At(i)
+            if (m.id.AsStr() == id) {
+                m.u.input = Max(m.u.input, u.input)
+                m.u.cacheWrite = Max(m.u.cacheWrite, u.cacheWrite)
+                m.u.cacheRead = Max(m.u.cacheRead, u.cacheRead)
+                m.u.output = Max(m.u.output, u.output)
+                return
+            }
+        }
+    }
+    Counted c = Counted()
+    c.id = string(id)
+    c.u = u.Copy()
+    t.messages.Push(c)
+}
+public function TallySetTotal(ref UsageTally t, Usage u) {
+    t.total = u.Copy()
+    t.haveTotal = true
+}
+public function TallyGet(UsageTally t) -> Usage {
+    if (t.haveTotal) { return t.total.Copy() }
+    Usage sum = Usage()
+    for (unsigned long i = 0; i < t.messages.Length(); i++) {
+        ref var m = t.messages.Get(i)
+        sum.input = sum.input + m.u.input
+        sum.cacheWrite = sum.cacheWrite + m.u.cacheWrite
+        sum.cacheRead = sum.cacheRead + m.u.cacheRead
+        sum.output = sum.output + m.u.output
+    }
+    return sum
+}
+
+// The estimated price in US dollars (cache writes at 1.25 times the input price, cache reads at 0.1 times).
+public function CostUsd(Usage u, double inPrice, double outPrice) -> double {
+    return ((u.input as double) * inPrice + (u.cacheWrite as double) * inPrice * 1.25 + (u.cacheRead as double) * inPrice * 0.1 +
+            (u.output as double) * outPrice) / 1e6
+}
+
+// ---- titles
+
+// A short title from the first question: its first line, at most `maxChars` bytes, cut at a word (never inside a
+// UTF-8 character), "..." after it; "New chat" when there is nothing.
+public function TitleFrom(string_view text, unsigned long maxChars) -> string {
+    string t = string()
+    for (unsigned long i = 0; i < text.length; i++) {
+        unsigned char c = text[i]
+        if (c == 10 || c == 13) {
+            if (t.Length() > 0) { break }
+            continue
+        }
+        t.PushByte(c)
+    }
+    string_view v = t
+    unsigned long a = 0
+    while (a < v.length && v[a] == 32) { a++ }
+    unsigned long b = v.length
+    while (b > a && v[b - 1] == 32) { b-- }
+    v = v.ByteRange(a, b)
+    if (v.length <= maxChars) { return if (v.length == 0) string("New chat") else string(v) }
+    unsigned long cut = maxChars
+    while (cut > 0 && (v[cut] & 192) == 128) { cut-- }
+    long sp = -1
+    long k = cut as long
+    while (k >= 0) {
+        if (v[k as unsigned long] == 32) {
+            sp = k
+            break
+        }
+        k--
+    }
+    if (sp >= 0 && (sp as unsigned long) > maxChars / 2) { cut = sp as unsigned long }
+    string out = string(v.ByteRange(0, cut))
+    out.Append("...")
+    return out
+}
+
+// ---- Markdown
+
+public struct Span : Copying {
+    public string text
+    public bool bold
+    public bool italic
+    public bool code
+}
+
+public const int PARAGRAPH = 0
+public const int HEADING = 1
+public const int BULLET = 2
+public const int NUMBERED = 3
+public const int QUOTE = 4
+public const int CODE = 5
+public const int RULE = 6
+
+public struct MdBlock : Copying {
+    public int kind
+    public int level
+    public string marker
+    public string lang
+    public string text
+    public bool open
+    public List<Span> spans
+}
+
+// C's ispunct and isalnum in the "C" locale (ASCII).
+function IsPunct(unsigned char c) -> bool { return (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126) }
+function IsAlnum(unsigned char c) -> bool { return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+
+struct InlineState {
+    internal List<Span> out
+    internal bool bold
+    internal bool italic
+    internal string cur
+}
+function PushSpan(ref InlineState s, bool code) {
+    if (s.cur.Length() == 0) { return }
+    unsigned long n = s.out.Length()
+    if (n > 0 && !code && !s.out[n - 1].code && s.out[n - 1].bold == s.bold && s.out[n - 1].italic == s.italic) {
+        string more = s.cur.Copy()
+        s.out.At(n - 1).text.Append(more)
+    } else {
+        Span sp = Span()
+        sp.text = s.cur.Copy()
+        sp.bold = s.bold
+        sp.italic = s.italic
+        sp.code = code
+        s.out.Push(sp)
+    }
+    s.cur = string()
+}
+function FindAt(string_view t, string_view mark, unsigned long from) -> long {
+    if (from > t.length) { return -1 }
+    long r = tx.Find(t.ByteRange(from, t.length), mark)
+    return if (r < 0) -1 else r + (from as long)
+}
+// `mark` is found again after `from`, not right at it.
+function Closes(string_view t, unsigned long from, string_view mark) -> bool {
+    long e = FindAt(t, mark, from)
+    return e >= 0 && (e as unsigned long) > from
+}
+
+// `code` first (nothing inside it is emphasis), then ** / __ (bold) and * / _ (italic) that open and close on the same
+// line; an unmatched marker is plain text.
+public function ParseInline(string_view t) -> List<Span> {
+    InlineState s = InlineState()
+    unsigned long i = 0
+    while (i < t.length) {
+        unsigned char c = t[i]
+        if (c == 92 && i + 1 < t.length && IsPunct(t[i + 1])) {
+            s.cur.PushByte(t[i + 1])
+            i = i + 2
+            continue
+        }
+        if (c == 96) {
+            unsigned long n = 1
+            while (i + n < t.length && t[i + n] == 96) { n++ }
+            string fence = tx.Repeat("`", n)
+            long e = FindAt(t, fence, i + n)
+            if (e >= 0) {
+                PushSpan(ref s, false)
+                string_view code = t.ByteRange(i + n, e as unsigned long)
+                if (code.length >= 2 && code[0] == 32 && code[code.length - 1] == 32) { code = code.ByteRange(1, code.length - 1) }
+                s.cur = string(code)
+                PushSpan(ref s, true)
+                i = (e as unsigned long) + n
+                continue
+            }
+            s.cur.Append(fence)
+            i = i + n
+            continue
+        }
+        if ((c == 42 || c == 95) && i + 1 < t.length && t[i + 1] == c) {
+            string_view mark = if (c == 42) "**" else "__"
+            if (s.bold || Closes(t, i + 2, mark)) {
+                PushSpan(ref s, false)
+                s.bold = !s.bold
+                i = i + 2
+                continue
+            }
+        } else if (c == 42 || c == 95) {
+            bool wordInside = c == 95 && i > 0 && IsAlnum(t[i - 1])   // snake_case
+            bool next = i + 1 < t.length && t[i + 1] != 32
+            if (!wordInside && (s.italic || (next && Closes(t, i + 1, t.ByteRange(i, i + 1))))) {
+                PushSpan(ref s, false)
+                s.italic = !s.italic
+                i++
+                continue
+            }
+        }
+        s.cur.PushByte(c)
+        i++
+    }
+    PushSpan(ref s, false)
+    return s.out.Copy()
+}
+
+function Skip(string_view s) -> string_view {
+    unsigned long b = 0
+    while (b < s.length && (s[b] == 32 || s[b] == 9)) { b++ }
+    return s.ByteRange(b, s.length)
+}
+function Indent(string_view l) -> unsigned long {
+    unsigned long n = 0
+    for (unsigned long i = 0; i < l.length; i++) {
+        if (l[i] == 32) {
+            n++
+        } else if (l[i] == 9) {
+            n = n + 4
+        } else {
+            break
+        }
+    }
+    return n
+}
+function IsFence(string_view l) -> bool { return tx.StartsWith(l, "```") || tx.StartsWith(l, "~~~") }
+function IsBullet(string_view l) -> bool { return (l[0] == 45 || l[0] == 42 || l[0] == 43) && l.length >= 2 && l[1] == 32 }
+// The digits of "12. " or "3) " (at most 9), or 0.
+function NumberedDigits(string_view l) -> unsigned long {
+    unsigned long n = 0
+    while (n < l.length && n < 9 && IsDigit(l[n])) { n++ }
+    if (n > 0 && n + 1 < l.length && (l[n] == 46 || l[n] == 41) && l[n + 1] == 32) { return n }
+    return 0
+}
+
+function AddPara(ref List<MdBlock> out, int kind, string_view body, int level, string_view marker) {
+    MdBlock b = MdBlock()
+    b.kind = kind
+    b.level = level
+    b.marker = string(marker)
+    b.text = string(body)
+    b.spans = ParseInline(body)
+    out.Push(b)
+}
+
+struct LineList {
+    internal List<string_view> all
+}
+
+public function ParseMarkdown(string_view text) -> List<MdBlock> {
+    List<MdBlock> out = List<MdBlock>()
+    LineList ls = LineList()
+    unsigned long s = 0
+    while (s <= text.length) {
+        long f = FindAt(text, "\n", s)
+        unsigned long e = if (f < 0) text.length else f as unsigned long
+        string_view l = text.ByteRange(s, e)
+        if (l.length > 0 && l[l.length - 1] == 13) { l = l.ByteRange(0, l.length - 1) }
+        ls.all.Push(l)
+        s = e + 1
+        if (e == text.length) { break }
+    }
+    unsigned long n = ls.all.Length()
+    unsigned long i = 0
+    while (i < n) {
+        string_view raw = ls.all[i]
+        string_view l = Skip(raw)
+        if (l.length == 0) {
+            i++
+            continue
+        }
+        if (IsFence(l)) {   // fenced code
+            unsigned char f = l[0]
+            MdBlock b = MdBlock()
+            b.kind = CODE
+            string_view lang = l
+            while (lang.length > 0 && lang[0] == f) { lang = lang.ByteRange(1, lang.length) }
+            lang = Skip(lang)
+            long sp = tx.Find(lang, " ")
+            b.lang = string(if (sp < 0) lang else lang.ByteRange(0, sp as unsigned long))
+            b.open = true
+            string code = string()
+            i++
+            while (i < n) {
+                string_view cl = Skip(ls.all[i])
+                if (cl.length >= 3 && cl[0] == f && cl[1] == f && cl[2] == f && Skip(cl.ByteRange(3, cl.length)).length == 0) {
+                    b.open = false
+                    break
+                }
+                code.Append(ls.all[i])
+                code.PushByte(10)
+                i++
+            }
+            string_view cv = code
+            if (cv.length > 0) { cv = cv.ByteRange(0, cv.length - 1) }
+            b.text = string(cv)
+            out.Push(b)
+            i++
+            continue
+        }
+        if (l[0] == 35) {   // heading
+            unsigned long h = 0
+            while (h < l.length && l[h] == 35) { h++ }
+            if (h <= 6 && (h == l.length || l[h] == 32)) {
+                string_view body = Skip(l.ByteRange(h, l.length))
+                while (body.length > 0 && (body[body.length - 1] == 35 || body[body.length - 1] == 32)) { body = body.ByteRange(0, body.length - 1) }
+                AddPara(ref out, HEADING, body, h as int, "")
+                i++
+                continue
+            }
+        }
+        if ((l[0] == 45 || l[0] == 42 || l[0] == 95) && l.length >= 3) {   // --- *** ___
+            bool rule = true
+            int count = 0
+            for (unsigned long k = 0; k < l.length; k++) {
+                if (l[k] == l[0]) {
+                    count++
+                } else if (l[k] != 32) {
+                    rule = false
+                    break
+                }
+            }
+            if (rule && count >= 3) {
+                MdBlock b = MdBlock()
+                b.kind = RULE
+                out.Push(b)
+                i++
+                continue
+            }
+        }
+        if (l[0] == 62) {
+            string_view body = l.ByteRange(1, l.length)
+            if (body.length > 0 && body[0] == 32) { body = body.ByteRange(1, body.length) }
+            AddPara(ref out, QUOTE, body, 0, "")
+            i++
+            continue
+        }
+        int level = (Indent(raw) / 2) as int
+        if (IsBullet(l)) {
+            AddPara(ref out, BULLET, Skip(l.ByteRange(2, l.length)), level, "")
+            i++
+            continue
+        }
+        unsigned long d = NumberedDigits(l)
+        if (d > 0) {
+            AddPara(ref out, NUMBERED, Skip(l.ByteRange(d + 2, l.length)), level, l.ByteRange(0, d + 1))
+            i++
+            continue
+        }
+        // a paragraph: the following plain lines join it (a single line break is a space)
+        string para = string(l)
+        while (i + 1 < n) {
+            string_view nx = Skip(ls.all[i + 1])
+            if (nx.length == 0 || nx[0] == 35 || nx[0] == 62 || IsFence(nx)) { break }
+            if (IsBullet(nx)) { break }
+            if (NumberedDigits(nx) > 0) { break }
+            para.PushByte(32)
+            para.Append(nx)
+            i++
+        }
+        AddPara(ref out, PARAGRAPH, para, 0, "")
+        i++
+    }
+    return out
+}
+
+// The code blocks of a reply, in order.
+public function CodeBlocks(string_view text) -> List<string> {
+    List<string> v = List<string>()
+    List<MdBlock> bs = ParseMarkdown(text)
+    for (unsigned long i = 0; i < bs.Length(); i++) {
+        if (bs[i].kind == CODE) { v.Push(bs[i].text.Copy()) }
+    }
+    return v
+}
+
+// ---- tool groups and settings
+
+public const unsigned int GROUP_SCENE = 1
+public const unsigned int GROUP_PLAY = 2
+public const unsigned int GROUP_ANIMATION = 4
+public const unsigned int GROUP_SCRIPTS = 8
+public const unsigned int GROUP_PROJECT = 16
+public const unsigned int GROUP_UI = 32
+public const unsigned int GROUP_OTHER = 64
+public const unsigned int GROUP_ALL = 127
+
+public const int MODE_CHAT = 0
+public const int MODE_LOOK = 1
+public const int MODE_CHANGE = 2
+
+public function ToolGroupOf(string_view command) -> unsigned int {
+    long dot = tx.Find(command, ".")
+    string_view g = if (dot < 0) command else command.ByteRange(0, dot as unsigned long)
+    if (g == "scene" || g == "object" || g == "transform" || g == "component" || g == "prefab" || g == "selection" ||
+        g == "light" || g == "material" || g == "viewport" || g == "undo" || g == "camera") {
+        return GROUP_SCENE
+    }
+    if (g == "play" || g == "physics" || g == "nav" || g == "test" || g == "input") { return GROUP_PLAY }
+    if (g == "anim" || g == "animgraph" || g == "timeline" || g == "model" || g == "modeling") { return GROUP_ANIMATION }
+    if (g == "script" || g == "vs" || g == "api") { return GROUP_SCRIPTS }
+    if (g == "project" || g == "asset" || g == "file" || g == "build" || g == "package" || g == "assets") { return GROUP_PROJECT }
+    if (g == "ui") { return GROUP_UI }
+    return GROUP_OTHER
+}
+
+public function ToolGroupName(unsigned int g) -> string_view {
+    if (g == GROUP_SCENE) { return "Scene and objects" }
+    if (g == GROUP_PLAY) { return "Play, physics and navigation" }
+    if (g == GROUP_ANIMATION) { return "Animation and modeling" }
+    if (g == GROUP_SCRIPTS) { return "Scripts and visual scripts" }
+    if (g == GROUP_PROJECT) { return "Project, files and builds" }
+    if (g == GROUP_UI) { return "Game UI" }
+    if (g == GROUP_OTHER) { return "Everything else (terrain, menu items, log, jobs)" }
+    return "?"
+}
+
+public struct Settings : Copying {
+    public int style
+    public string instructions
+    public bool useTemperature
+    public float temperature
+    public float fontScale
+    public bool enterSends
+    public bool saveHistory
+    public bool showSteps
+    public bool showUsage
+    public bool showTimes
+    public int toolMode
+    public unsigned int toolGroups
+    public string effort
+    public bool toolSearch
+    public bool stream
+}
+
+public function DefaultSettings() -> Settings {
+    Settings s = Settings()
+    s.style = 1
+    s.temperature = 1.0
+    s.fontScale = 1.0
+    s.enterSends = true
+    s.saveHistory = true
+    s.showSteps = true
+    s.showUsage = true
+    s.showTimes = true
+    s.toolMode = MODE_CHANGE
+    s.toolGroups = GROUP_ALL
+    s.effort = string("low")
+    s.toolSearch = true
+    s.stream = true
+    return s
+}
+
+// Whether `command` (with its Mutates flag) is offered to Claude under these settings.
+public function ToolAllowed(Settings s, string_view command, bool mutates) -> bool {
+    if (s.toolMode == MODE_CHAT) { return false }
+    if (s.toolMode == MODE_LOOK && mutates) { return false }
+    if (command == "automation.describe" || command == "automation.list") { return true }
+    return (s.toolGroups & ToolGroupOf(command)) != 0
+}
+
+// The lines added to the system prompt for the reply length, the tool mode and the custom instructions.
+public function PromptAddendum(Settings s) -> string {
+    string o = string()
+    if (s.style == 0) {
+        o.Append("Keep answers short: a few sentences or a short list.\n")
+    } else if (s.style == 2) {
+        o.Append("Give detailed answers with explanations and examples where they help.\n")
+    }
+    if (s.toolMode == MODE_CHAT) {
+        o.Append("You have no tools in this chat: answer from what the person tells you, and say what they could do in the editor.\n")
+    } else if (s.toolMode == MODE_LOOK) {
+        o.Append("You may only look (read-only tools); do not try to change anything. Say what the person could change.\n")
+    }
+    if (s.instructions.Length() > 0) {
+        o.Append("The person's own instructions for this chat:\n")
+        o.Append(s.instructions)
+        o.PushByte(10)
+    }
+    return o
+}
+
+function EscapeLine(string_view v) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < v.length; i++) {
+        unsigned char c = v[i]
+        if (c == 92) {
+            o.Append("\\\\")
+        } else if (c == 10) {
+            o.Append("\\n")
+        } else if (c != 13) {
+            o.PushByte(c)
+        }
+    }
+    return o
+}
+function UnescapeLine(string_view v) -> string {
+    string o = string()
+    unsigned long i = 0
+    while (i < v.length) {
+        if (v[i] == 92 && i + 1 < v.length) {
+            i++
+            o.PushByte(if (v[i] == 110) 10 else v[i])
+        } else {
+            o.PushByte(v[i])
+        }
+        i++
+    }
+    return o
+}
+function Flag(ref string o, string_view key, bool on) {
+    o.Append(key)
+    o.Append(if (on) "=1\n" else "=0\n")
+}
+
+// The settings as "key=value" lines (the instructions with \n written as "\\n").
+public function SaveSettingsText(Settings s) -> string {
+    string o = string("style=")
+    o.AppendI64(s.style as long)
+    o.Append("\ninstructions=")
+    o.Append(EscapeLine(s.instructions))
+    o.PushByte(10)
+    Flag(ref o, "use_temperature", s.useTemperature)
+    o.Append("temperature=")
+    du.AppendFixedText(ref o, s.temperature as double, 2)
+    o.Append("\nfont_scale=")
+    du.AppendFixedText(ref o, s.fontScale as double, 2)
+    o.PushByte(10)
+    Flag(ref o, "enter_sends", s.enterSends)
+    Flag(ref o, "save_history", s.saveHistory)
+    Flag(ref o, "show_steps", s.showSteps)
+    Flag(ref o, "show_usage", s.showUsage)
+    Flag(ref o, "show_times", s.showTimes)
+    o.Append("tool_mode=")
+    o.Append(if (s.toolMode == MODE_CHAT) "chat" else if (s.toolMode == MODE_LOOK) "look" else "change")
+    o.Append("\ntool_groups=")
+    o.AppendU64(s.toolGroups as unsigned long)
+    o.Append("\neffort=")
+    o.Append(EscapeLine(s.effort))
+    o.PushByte(10)
+    Flag(ref o, "stream", s.stream)
+    Flag(ref o, "tool_search", s.toolSearch)
+    return o
+}
+
+// A number as strtod reads the value's text (up to a NUL byte, as the C string is), clamped to lo..hi; `def` when there
+// is no number. NaN stays NaN.
+function Num(string_view v0, double lo, double hi, double def) -> double {
+    unsigned long nul = 0
+    while (nul < v0.length && v0[nul] != 0) { nul++ }
+    string_view v = v0.ByteRange(0, nul)
+    double d = 0.0
+    int status = 0
+    if (tx.ReadF64Prefix(v, ref d, ref status) == 0) { return def }
+    return if (d < lo) lo else if (d > hi) hi else d
+}
+
+// Read "key=value" lines into `s`; unknown keys are skipped.
+public function LoadSettingsText(string_view text, ref Settings s) {
+    List<tu.KeyValue> kv = List<tu.KeyValue>()
+    unsafe { kv = tu.KeyValueLines(text.Data()[0..text.length]) }
+    for (unsigned long i = 0; i < kv.Length(); i++) {
+        string_view k = kv[i].key
+        string_view v = kv[i].value
+        if (k == "style") {
+            s.style = Num(v, 0.0, 2.0, 1.0) as int
+        } else if (k == "instructions") {
+            s.instructions = UnescapeLine(v)
+        } else if (k == "use_temperature") {
+            s.useTemperature = v == "1"
+        } else if (k == "temperature") {
+            s.temperature = Num(v, 0.0, 1.0, 1.0) as float
+        } else if (k == "font_scale") {
+            s.fontScale = Num(v, 0.8, 1.6, 1.0) as float
+        } else if (k == "enter_sends") {
+            s.enterSends = v == "1"
+        } else if (k == "save_history") {
+            s.saveHistory = v == "1"
+        } else if (k == "show_steps") {
+            s.showSteps = v == "1"
+        } else if (k == "show_usage") {
+            s.showUsage = v == "1"
+        } else if (k == "show_times") {
+            s.showTimes = v == "1"
+        } else if (k == "tool_mode") {
+            s.toolMode = if (v == "chat") MODE_CHAT else if (v == "look") MODE_LOOK else MODE_CHANGE
+        } else if (k == "tool_groups") {
+            double g = Num(v, 0.0, 127.0, 127.0)
+            s.toolGroups = (if (g > 0.0) g as unsigned int else 0 as unsigned int) & GROUP_ALL
+        } else if (k == "effort") {
+            string e = UnescapeLine(v)
+            bool known = e.AsStr() == "low" || e.AsStr() == "medium" || e.AsStr() == "high" || e.AsStr() == "xhigh" || e.AsStr() == "max"
+            s.effort = if (known) e else string()
+        } else if (k == "stream") {
+            s.stream = v == "1"
+        } else if (k == "tool_search") {
+            s.toolSearch = v == "1"
+        }
+    }
+}
+
+// "12,345"
+public function Grouped(long n) -> string {
+    bool neg = n < 0
+    string d = string()
+    d.AppendI64(if (neg) -n else n)
+    string out = string(if (neg) "-" else "")
+    unsigned long len = d.Length()
+    for (unsigned long i = 0; i < len; i++) {
+        if (i > 0 && (len - i) % 3 == 0) { out.PushByte(44) }
+        out.PushByte(d.AsStr()[i])
+    }
+    return out
+}
+
+// "in 1,200 · cached 30,000 · out 300 · about $0.01" (or "on your Claude plan"); "" when no tokens were used.
+public function UsageLine(Usage u, bool onPlan, double costUsd) -> string {
+    if (Total(u) == 0) { return string() }
+    string s = string("in ")
+    s.Append(Grouped(u.input + u.cacheWrite))
+    if (u.cacheRead != 0) {
+        s.Append(" \u{B7} cached ")
+        s.Append(Grouped(u.cacheRead))
+    }
+    s.Append(" \u{B7} out ")
+    s.Append(Grouped(u.output))
+    if (onPlan) {
+        s.Append(" \u{B7} on your Claude plan")
+    } else if (costUsd > 0.0) {
+        s.Append(" \u{B7} about $")
+        du.AppendFixedText(ref s, costUsd, 3)
+    }
+    return s
+}

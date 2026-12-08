@@ -145,11 +145,12 @@ public:
             return v;
         }
         const Token& name = Peek();
-        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug` or `panic_hook`)");
+        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug`, `panic_hook` or `object`)");
         Next();
         if (name.text == "release") return build_.release;
         if (name.text == "debug") return !build_.release;
         if (name.text == "panic_hook") return build_.panicHook;
+        if (name.text == "object") return build_.object;
         const bool isOs = name.text == "os";
         if (!isOs && name.text != "arch" && (Is(Tok::Eq) || Is(Tok::Ne)) && Peek(1).type == Tok::Ident) {
             static const std::set<std::string> builtin = {"float", "double", "int", "long", "short", "char", "bool",
@@ -162,7 +163,7 @@ public:
         }
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
-                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug` or `panic_hook`");
+                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook` or `object`");
         if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
         const bool eq = Is(Tok::Eq);
         Next();
@@ -592,12 +593,24 @@ private:
         if (!Is(k)) Expected(TokName(k));
         Next();
     }
+    // A name was expected and one of the words the lexer reserves is there (`int in`): say so (design note 101).
+    [[noreturn]] void ExpectedName(const char* what) {
+        switch (Peek().type) {
+        case Tok::Var: case Tok::If: case Tok::Else: case Tok::While: case Tok::For: case Tok::In: case Tok::Function:
+        case Tok::Return: case Tok::True: case Tok::False: case Tok::Break: case Tok::Continue:
+            Fail("OS1002", Peek().line, Peek().column,
+                 std::string("expected ") + what + ", found " + Describe(Peek()) +
+                     ", a word the language reserves (it is never a name): pick another name");
+        default:
+            Expected(what);
+        }
+    }
     std::string ExpectIdent(const char* what) {
-        if (!Is(Tok::Ident)) Expected(what);
+        if (!Is(Tok::Ident)) ExpectedName(what);
         return Next().text;
     }
     std::string ExpectPlainIdent(const char* what) {
-        if (!Is(Tok::Ident) || Peek().text.find('.') != std::string::npos) Expected(what);
+        if (!Is(Tok::Ident) || Peek().text.find('.') != std::string::npos) ExpectedName(what);
         return Next().text;
     }
     void EndOfStatement() {

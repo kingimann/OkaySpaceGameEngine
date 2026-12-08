@@ -1,0 +1,360 @@
+module engine.debug.frame_history_c
+import okay.mem
+import okay.math
+import engine.debug.frame_history as fh
+import engine.okayinput.text_bytes as tb
+
+// The C interface of frame_history.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The
+// history is a handle that also holds the record being built (scope, then push), the Profiler frames given for Capture
+// (bucket, then prof_frame; prof_clear empties them) and the last call tree built (flame). Text in is a pointer and a
+// count, text out a buffer and its room (the whole length returned). Numbers that are compared bit for bit come out as
+// 16 hex digits; records, distributions, statistics, spikes, nodes and rectangles as debug_frames_compare.cpp writes
+// the C++'s (fields separated by spaces or 0x1f, items ended by '\n').
+//   okay_debug_frames_new(capacity) -> uint64_t, free(h), scope(h, name, depth, incl, self, calls, start) -> int32_t,
+//   push(h, start, total, cpu, gpu, objects, triangles, particles) -> uint64_t, capacity(h, n), clear(h), size(h),
+//   pushed(h), index_of(h, seq) -> int64_t, record(h, i, out), record_self(h, i, name), record_inclusive(h, i, name),
+//   record_has(h, i, name), bucket(h, name, self, incl, calls, depth, start), prof_frame(h, total, cpu, gpu, start,
+//   objects, triangles, particles), prof_clear(h), capture(h) -> uint64_t, reset_capture(h), series(h, s, first, last, out),
+//   stats(h, s, first, last, out), fps(h, first, last), scope_stat(h, name, metric, first, last, zero, out),
+//   all_stats(h, metric, first, last, zero, out), spikes(h, k, first, last, minMs, out), flame(h, first, last),
+//   flame_nodes(h, out), flame_self(h, name), flame_text(h, maxDepth, minPercent, out), flame_folded(h, out),
+//   flame_json(h, out), flame_layout(h, minFraction, out), export_text(h, first, last, out), export_json(h, first,
+//   last, out), export_chrome(h, first, last, out) (the event count, then '\n', then the trace)
+// Our own code.
+
+struct Handle {
+    internal fh.History h
+    internal fh.Record pending
+    internal fh.ProfFrame frame
+    internal List<fh.ProfFrame> prof
+    internal fh.FlameGraph flame
+}
+
+function New(unsigned long capacity) -> unsigned long {
+    unsafe {
+        ptr<Handle> h = mem.Alloc(SizeOf<Handle>()) as ptr<Handle>
+        *h = Handle()
+        (*h).h = fh.NewHistory(capacity)
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Handle> p = h as ptr<Handle>
+        Handle t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Handle>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<Handle> { return h as ptr<Handle> }
+
+function Scope(unsigned long h, unsigned char[] name, int depth, double incl, double self, int calls, double start) -> int {
+    unsafe { return fh.AddScope(ref (*P(h)).pending, tb.FromC(name), depth, incl, self, calls, start) }
+}
+function Push(unsigned long h, double start, double total, double cpu, double gpu, int objects, int triangles, int particles) -> unsigned long {
+    unsafe {
+        fh.Record r = (*P(h)).pending
+        (*P(h)).pending = fh.Record()
+        r.startMs = start
+        r.totalMs = total
+        r.cpuMs = cpu
+        r.gpuMs = gpu
+        r.objects = objects
+        r.triangles = triangles
+        r.particles = particles
+        return fh.Push(ref (*P(h)).h, r)
+    }
+}
+function Capacity(unsigned long h, unsigned long n) { unsafe { fh.SetCapacity(ref (*P(h)).h, n) } }
+function Clear(unsigned long h) { unsafe { fh.Clear(ref (*P(h)).h) } }
+function Size(unsigned long h) -> unsigned long { unsafe { return (*P(h)).h.size } }
+function Pushed(unsigned long h) -> unsigned long { unsafe { return (*P(h)).h.next } }
+function IndexOf(unsigned long h, unsigned long seq) -> long { unsafe { return fh.IndexOfSequence((*P(h)).h, seq) } }
+
+function Sp(ref string s) { s.PushByte(32) }
+function Hex(ref string s, double v) { s.AppendHex(math.Bits(v), 16) }
+
+function RecordText(fh.Record r) -> string {
+    string s = string()
+    s.AppendU64(r.sequence)
+    Sp(ref s)
+    Hex(ref s, r.startMs)
+    Sp(ref s)
+    Hex(ref s, r.totalMs)
+    Sp(ref s)
+    Hex(ref s, r.cpuMs)
+    Sp(ref s)
+    Hex(ref s, r.gpuMs)
+    Sp(ref s)
+    s.AppendI64(r.objects as long)
+    Sp(ref s)
+    s.AppendI64(r.triangles as long)
+    Sp(ref s)
+    s.AppendI64(r.particles as long)
+    s.PushByte(10)
+    for (unsigned long i = 0; i < r.scopes.Length(); i++) {
+        ref var c = r.scopes.Get(i)
+        s.Append(c.name)
+        s.PushByte(31)
+        Hex(ref s, c.inclusiveMs)
+        Sp(ref s)
+        Hex(ref s, c.selfMs)
+        Sp(ref s)
+        Hex(ref s, c.startMs)
+        Sp(ref s)
+        s.AppendI64(c.calls as long)
+        Sp(ref s)
+        s.AppendI64(c.depth as long)
+        Sp(ref s)
+        s.AppendI64(c.parent as long)
+        s.PushByte(10)
+    }
+    return s
+}
+function RecordOut(unsigned long h, unsigned long i, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(RecordText(fh.At((*P(h)).h, i)), out) }
+}
+function RecordSelf(unsigned long h, unsigned long i, unsigned char[] name) -> double {
+    unsafe { return fh.RecordSelfMs(fh.At((*P(h)).h, i), tb.FromC(name)) }
+}
+function RecordInclusive(unsigned long h, unsigned long i, unsigned char[] name) -> double {
+    unsafe { return fh.RecordInclusiveMs(fh.At((*P(h)).h, i), tb.FromC(name)) }
+}
+function RecordHas(unsigned long h, unsigned long i, unsigned char[] name) -> bool {
+    unsafe { return fh.RecordHas(fh.At((*P(h)).h, i), tb.FromC(name)) }
+}
+
+function Bucket(unsigned long h, unsigned char[] name, double self, double incl, int calls, int depth, double start) {
+    fh.Bucket b = fh.Bucket()
+    b.name = tb.FromC(name)
+    b.self = self
+    b.inclusive = incl
+    b.calls = calls
+    b.depth = depth
+    b.startMs = start
+    unsafe { (*P(h)).frame.buckets.Push(b) }
+}
+function ProfFrame(unsigned long h, double total, double cpu, double gpu, double start, int objects, int triangles, int particles) {
+    unsafe {
+        fh.ProfFrame f = (*P(h)).frame
+        (*P(h)).frame = fh.ProfFrame()
+        f.total = total
+        f.cpu = cpu
+        f.gpu = gpu
+        f.startMs = start
+        f.objects = objects
+        f.triangles = triangles
+        f.particles = particles
+        (*P(h)).prof.Push(f)
+    }
+}
+function ProfClear(unsigned long h) { unsafe { (*P(h)).prof = List<fh.ProfFrame>() } }
+function Capture(unsigned long h) -> unsigned long {
+    unsafe {
+        List<fh.ProfFrame> frames = (*P(h)).prof.Copy()
+        return fh.Capture(ref (*P(h)).h, frames)
+    }
+}
+function ResetCapture(unsigned long h) {
+    unsafe {
+        (*P(h)).h.haveLast = false
+        (*P(h)).h.lastStartMs = 0.0
+    }
+}
+
+function DistText(ref string s, fh.Distribution d) {
+    s.AppendU64(d.count)
+    Sp(ref s)
+    Hex(ref s, d.sum)
+    Sp(ref s)
+    Hex(ref s, d.min)
+    Sp(ref s)
+    Hex(ref s, d.avg)
+    Sp(ref s)
+    Hex(ref s, d.max)
+    Sp(ref s)
+    Hex(ref s, d.p50)
+    Sp(ref s)
+    Hex(ref s, d.p90)
+    Sp(ref s)
+    Hex(ref s, d.p95)
+    Sp(ref s)
+    Hex(ref s, d.p99)
+}
+function Series(unsigned long h, int which, unsigned long first, unsigned long last, unsigned char[] out) -> unsigned long {
+    List<double> v = List<double>()
+    unsafe { v = fh.SeriesValues((*P(h)).h, which, first, last) }
+    string s = string()
+    for (unsigned long i = 0; i < v.Length(); i++) {
+        Hex(ref s, v[i])
+        Sp(ref s)
+    }
+    return tb.ToC(s, out)
+}
+function Stats(unsigned long h, int which, unsigned long first, unsigned long last, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { DistText(ref s, fh.SeriesStats((*P(h)).h, which, first, last)) }
+    return tb.ToC(s, out)
+}
+function Fps(unsigned long h, unsigned long first, unsigned long last) -> double {
+    unsafe { return fh.Fps((*P(h)).h, first, last) }
+}
+function StatText(ref string s, fh.ScopeStats st) {
+    s.Append(st.name)
+    s.PushByte(31)
+    DistText(ref s, st.dist)
+    Sp(ref s)
+    s.AppendU64(st.framesPresent)
+    Sp(ref s)
+    s.AppendU64(st.framesTotal)
+    s.PushByte(10)
+}
+function ScopeStat(unsigned long h, unsigned char[] name, int metric, unsigned long first, unsigned long last, bool zero,
+                   unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { StatText(ref s, fh.ScopeStat((*P(h)).h, tb.FromC(name), metric, first, last, zero)) }
+    return tb.ToC(s, out)
+}
+function AllStats(unsigned long h, int metric, unsigned long first, unsigned long last, bool zero, unsigned char[] out) -> unsigned long {
+    List<fh.ScopeStats> all = List<fh.ScopeStats>()
+    unsafe { all = fh.AllScopeStats((*P(h)).h, metric, first, last, zero) }
+    string s = string()
+    for (unsigned long i = 0; i < all.Length(); i++) { StatText(ref s, all[i]) }
+    return tb.ToC(s, out)
+}
+function Spikes(unsigned long h, double k, unsigned long first, unsigned long last, double minMs, unsigned char[] out) -> unsigned long {
+    List<fh.Spike> all = List<fh.Spike>()
+    unsafe { all = fh.FindSpikes((*P(h)).h, k, first, last, minMs) }
+    string s = string()
+    for (unsigned long i = 0; i < all.Length(); i++) {
+        ref var p = all.Get(i)
+        s.AppendU64(p.frame)
+        Sp(ref s)
+        s.AppendU64(p.sequence)
+        Sp(ref s)
+        Hex(ref s, p.totalMs)
+        Sp(ref s)
+        Hex(ref s, p.medianMs)
+        Sp(ref s)
+        Hex(ref s, p.ratio)
+        Sp(ref s)
+        Hex(ref s, p.culpritExtraMs)
+        Sp(ref s)
+        s.Append(p.culprit)
+        s.PushByte(10)
+    }
+    return tb.ToC(s, out)
+}
+
+function Flame(unsigned long h, unsigned long first, unsigned long last) {
+    unsafe { (*P(h)).flame = fh.BuildFlameGraph((*P(h)).h, first, last) }
+}
+function FlameNodes(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ref var g = (*P(h)).flame
+        s.AppendU64(g.frames)
+        s.PushByte(10)
+        for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+            ref var n = g.nodes.Get(i)
+            s.Append(n.name)
+            s.PushByte(31)
+            s.AppendI64(n.parent as long)
+            Sp(ref s)
+            s.AppendI64(n.depth as long)
+            Sp(ref s)
+            Hex(ref s, n.inclusiveMs)
+            Sp(ref s)
+            Hex(ref s, n.selfMs)
+            Sp(ref s)
+            s.AppendI64(n.calls)
+            for (unsigned long c = 0; c < n.children.Length(); c++) {
+                Sp(ref s)
+                s.AppendI64(n.children[c] as long)
+            }
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+function FlameSelf(unsigned long h, unsigned char[] name) -> double {
+    unsafe { return fh.FlameSelfMs((*P(h)).flame, tb.FromC(name)) }
+}
+function FlameText(unsigned long h, int maxDepth, double minPercent, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(fh.FlameToText((*P(h)).flame, maxDepth, minPercent), out) }
+}
+function FlameFolded(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(fh.FlameToFolded((*P(h)).flame), out) }
+}
+function FlameJson(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(fh.FlameToJson((*P(h)).flame), out) }
+}
+function FlameLayout(unsigned long h, double minFraction, unsigned char[] out) -> unsigned long {
+    List<fh.Rect> rs = List<fh.Rect>()
+    unsafe { rs = fh.FlameLayout((*P(h)).flame, minFraction) }
+    string s = string()
+    for (unsigned long i = 0; i < rs.Length(); i++) {
+        s.AppendI64(rs[i].node as long)
+        Sp(ref s)
+        s.AppendI64(rs[i].depth as long)
+        Sp(ref s)
+        Hex(ref s, rs[i].x0)
+        Sp(ref s)
+        Hex(ref s, rs[i].x1)
+        s.PushByte(10)
+    }
+    return tb.ToC(s, out)
+}
+function ExportText(unsigned long h, unsigned long first, unsigned long last, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(fh.ExportText((*P(h)).h, first, last), out) }
+}
+function ExportJson(unsigned long h, unsigned long first, unsigned long last, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(fh.ExportJson((*P(h)).h, first, last), out) }
+}
+function ExportChrome(unsigned long h, unsigned long first, unsigned long last, unsigned char[] out) -> unsigned long {
+    int events = 0
+    string t = string()
+    unsafe { t = fh.ExportChromeTrace((*P(h)).h, first, last, ref events) }
+    string s = string()
+    s.AppendI64(events as long)
+    s.PushByte(10)
+    s.Append(t)
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_debug_frames_" {
+    new = New
+    free = Free
+    scope = Scope
+    push = Push
+    capacity = Capacity
+    clear = Clear
+    size = Size
+    pushed = Pushed
+    index_of = IndexOf
+    record = RecordOut
+    record_self = RecordSelf
+    record_inclusive = RecordInclusive
+    record_has = RecordHas
+    bucket = Bucket
+    prof_frame = ProfFrame
+    prof_clear = ProfClear
+    capture = Capture
+    reset_capture = ResetCapture
+    series = Series
+    stats = Stats
+    fps = Fps
+    scope_stat = ScopeStat
+    all_stats = AllStats
+    spikes = Spikes
+    flame = Flame
+    flame_nodes = FlameNodes
+    flame_self = FlameSelf
+    flame_text = FlameText
+    flame_folded = FlameFolded
+    flame_json = FlameJson
+    flame_layout = FlameLayout
+    export_text = ExportText
+    export_json = ExportJson
+    export_chrome = ExportChrome
+}

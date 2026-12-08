@@ -77,6 +77,7 @@
 | Anti-cheat admin tools | `engine/include/okay/AntiCheat/AntiCheatAdminTools.hpp`, `launcher/AntiCheatPages.cpp` | Review cheat reports, ban an account with its machines (`ac_ban_with_devices`), linked accounts (`ac_linked_accounts`), appeals | `anticheat_wiring`, `anticheat_sql` |
 | User reports | `shared/UserReports.hpp`, `docs/sql/reports.sql` | Players report abuse; moderators set open / resolved / dismissed with a note; logged | `user_reports`, `reports_sql` |
 | Official game publish | `launcher/main.cpp`, `docs/sql/official_game_admin.sql` | Admins upload the official game under `releases/official/` with their own login (no service key); `log_official_publish` logs it | none (launcher UI) |
+| Publishing Manager (server side) | `docs/sql/admin.sql` (end) | `publishing_can(p_permission)` answers whether the signed-in user holds `publishing.view` / `upload` / `golive` / `secrets`; `log_publishing_action(p_action, p_target, p_detail, p_outcome)` checks the permission the action's first word picks (`upload_*`, `golive_*`, `secrets_*`, else view), refuses a detail with a secret-like key (password, key, token, secret, credential, authorization, cookie) or a bearer/JWT-looking value, limits 60 a minute, and writes `publishing_<action>` to `admin_log` (target in `detail`, the object in `after`). Direct RPCs like `log_official_publish`, no gateway route. The store upload and go-live happen on the owner's computer, so the server only logs them; the second factor of `danger` permissions is not enforced for them | `admin_sql` |
 | Crash upload | `shared/CrashUpload.hpp`, `docs/sql/crash_reports.sql` | Anyone with the publishable key inserts a scrubbed crash row; nobody but the service role reads it | `crash_upload`, `crash_reports_sql` |
 
 ### 2.2 Rules in `docs/sql/` the dashboard builds on
@@ -329,6 +330,8 @@ function is missing on the provider), `not_supported` (this provider cannot do i
 | Section 18: `game.announce`, `chat.filter` | x | x | x | | |
 | Section 18: `users.mute`, `chat.moderate`, `rooms.kick` | x | x | x | x | |
 | Section 18: `profiles.edit` (allowed fields only), `users.view_as` (read only) | x | x | x | | x |
+| Publishing Manager: `publishing.view`, `publishing.upload` | x | x | | | |
+| Publishing Manager: `publishing.golive`, `publishing.secrets` (both `danger`) | x | | | | |
 
 Kinds (they pick the rate limit, section 11.3): `danger` for `auth.ban`, `auth.delete`, `storage.delete`,
 `permissions.manage`, every owner console write, `game.maintenance`, `game.min_version`, `game.features`,

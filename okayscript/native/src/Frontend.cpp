@@ -172,6 +172,7 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
     build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
     build.release = release;
     build.panicHook = panicHook;
+    build.object = objectMode;
     const StdFile* core = nullptr;
     for (const StdFile& f : StdFiles())
         if (std::strcmp(f.name, "core.okay") == 0) core = &f;
@@ -244,6 +245,7 @@ FrontendResult CheckRuntimeSources(const std::vector<std::string>& systems, Targ
     build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
     build.release = release;
     build.panicHook = panicHook;
+    build.object = true;
     std::map<std::string, std::string> known;
     std::vector<ImportDecl> extra;
     for (const std::string& path : systems) {

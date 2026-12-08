@@ -1,0 +1,219 @@
+module engine.debug.diagnostics_c
+import okay.mem
+import engine.debug.diagnostics as dg
+import engine.debug.console_model as cm
+import engine.okayinput.text_bytes as tb
+
+// The C interface of diagnostics.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The list
+// is a handle that also holds the source the next call uses (source: set it first), the rows staged for ReplaceOwner
+// (stage, then replace) and the node requirement table (the C++'s is global). Text in is a pointer and a count, text out
+// a buffer and its room (the whole length returned). Rows come out as debug_diagnostics_compare.cpp writes the C++'s:
+// fields separated by 0x1f, rows ended by 0x1e; the log lines as "level 0x1f text 0x1f console source 0x1e" (taken and
+// cleared by log).
+//   okay_debug_diag_new() -> uint64_t, free(h), logging(h, on), source(h, guid, path, component, field, asset, script,
+//   line, column, graph, node), report(h, severity, code, message, hint, owner, fixKind, fixArg), stage(h, severity,
+//   code, message, hint, fixKind, fixArg), replace(h, owner), clear_owner(h, owner), clear_source(h), clear_all(h),
+//   items(h, out), count(h, severity) -> int32_t, size(h), for_object(h, guid, out), log(h, out), source_key(h, out),
+//   source_empty(h), source_console(h, out), require(h, node, component, hint), require_clear(h),
+//   required(h, node, out)
+// Our own code.
+
+struct Handle {
+    internal dg.Diagnostics d
+    internal dg.Source src
+    internal List<dg.Diagnostic> staged
+    internal dg.Requirements req
+}
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<Handle> h = mem.Alloc(SizeOf<Handle>()) as ptr<Handle>
+        *h = Handle()
+        (*h).d = dg.NewDiagnostics()
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Handle> p = h as ptr<Handle>
+        Handle t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Handle>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<Handle> { return h as ptr<Handle> }
+
+function Logging(unsigned long h, bool on) { unsafe { (*P(h)).d.logging = on } }
+function SetSource(unsigned long h, unsigned char[] guid, unsigned char[] path, unsigned char[] component, unsigned char[] field,
+                   unsigned char[] asset, unsigned char[] script, int line, int column, unsigned char[] graph, unsigned char[] node) {
+    dg.Source s = dg.Source()
+    s.objectGuid = tb.FromC(guid)
+    s.objectPath = tb.FromC(path)
+    s.component = tb.FromC(component)
+    s.field = tb.FromC(field)
+    s.assetPath = tb.FromC(asset)
+    s.scriptPath = tb.FromC(script)
+    s.scriptLine = line
+    s.scriptColumn = column
+    s.graphPath = tb.FromC(graph)
+    s.nodeId = tb.FromC(node)
+    unsafe { (*P(h)).src = s }
+}
+function Make(unsigned long h, int severity, unsigned char[] code, unsigned char[] message, unsigned char[] hint, int fixKind,
+              unsigned char[] fixArg) -> dg.Diagnostic {
+    dg.Diagnostic d = dg.Diagnostic()
+    d.severity = severity
+    d.code = tb.FromC(code)
+    d.message = tb.FromC(message)
+    d.hint = tb.FromC(hint)
+    unsafe { d.source = (*P(h)).src.Copy() }
+    d.fixKind = fixKind
+    d.fixArg = tb.FromC(fixArg)
+    return d
+}
+function Report(unsigned long h, int severity, unsigned char[] code, unsigned char[] message, unsigned char[] hint,
+                unsigned char[] owner, int fixKind, unsigned char[] fixArg) {
+    dg.Diagnostic d = Make(h, severity, code, message, hint, fixKind, fixArg)
+    d.owner = tb.FromC(owner)
+    unsafe { dg.Report(ref (*P(h)).d, d) }
+}
+function Stage(unsigned long h, int severity, unsigned char[] code, unsigned char[] message, unsigned char[] hint, int fixKind,
+               unsigned char[] fixArg) {
+    dg.Diagnostic d = Make(h, severity, code, message, hint, fixKind, fixArg)
+    unsafe { (*P(h)).staged.Push(d) }
+}
+function Replace(unsigned long h, unsigned char[] owner) {
+    unsafe {
+        List<dg.Diagnostic> items = (*P(h)).staged
+        (*P(h)).staged = List<dg.Diagnostic>()
+        dg.ReplaceOwner(ref (*P(h)).d, tb.FromC(owner), items)
+    }
+}
+function ClearOwner(unsigned long h, unsigned char[] owner) { unsafe { dg.ClearOwner(ref (*P(h)).d, tb.FromC(owner)) } }
+function ClearSource(unsigned long h) {
+    unsafe {
+        dg.Source s = (*P(h)).src.Copy()
+        dg.ClearSource(ref (*P(h)).d, s)
+    }
+}
+function ClearAll(unsigned long h) { unsafe { (*P(h)).d.items = List<dg.Diagnostic>() } }
+
+function Sep(ref string s) { s.PushByte(31) }
+function SourceText(ref string s, dg.Source src) {
+    s.Append(src.objectGuid)
+    Sep(ref s)
+    s.Append(src.objectPath)
+    Sep(ref s)
+    s.Append(src.component)
+    Sep(ref s)
+    s.Append(src.field)
+    Sep(ref s)
+    s.Append(src.assetPath)
+    Sep(ref s)
+    s.Append(src.scriptPath)
+    Sep(ref s)
+    s.AppendI64(src.scriptLine as long)
+    Sep(ref s)
+    s.AppendI64(src.scriptColumn as long)
+    Sep(ref s)
+    s.Append(src.graphPath)
+    Sep(ref s)
+    s.Append(src.nodeId)
+}
+function RowsText(List<dg.Diagnostic> rows) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < rows.Length(); i++) {
+        ref var d = rows.Get(i)
+        s.AppendU64(d.id)
+        Sep(ref s)
+        s.AppendI64(d.severity as long)
+        Sep(ref s)
+        s.Append(d.code)
+        Sep(ref s)
+        s.Append(d.message)
+        Sep(ref s)
+        s.Append(d.hint)
+        Sep(ref s)
+        SourceText(ref s, d.source)
+        Sep(ref s)
+        s.Append(d.owner)
+        Sep(ref s)
+        s.AppendI64(d.fixKind as long)
+        Sep(ref s)
+        s.Append(d.fixArg)
+        s.PushByte(30)
+    }
+    return s
+}
+function Items(unsigned long h, unsigned char[] out) -> unsigned long { unsafe { return tb.ToC(RowsText((*P(h)).d.items), out) } }
+function Count(unsigned long h, int severity) -> int { unsafe { return dg.CountOf((*P(h)).d, severity) } }
+function Size(unsigned long h) -> unsigned long { unsafe { return (*P(h)).d.items.Length() } }
+function ForObject(unsigned long h, unsigned char[] guid, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(RowsText(dg.ForObject((*P(h)).d, tb.FromC(guid))), out) }
+}
+// The log lines so far, then cleared (called twice by a C caller for the length and the bytes: cleared on the second
+// call, when the room is enough).
+function Log(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ref var log = (*P(h)).d.log
+        for (unsigned long i = 0; i < log.Length(); i++) {
+            ref var l = log.Get(i)
+            s.AppendI64(l.level as long)
+            Sep(ref s)
+            s.Append(l.text)
+            Sep(ref s)
+            cm.SourceText(ref s, l.source)
+            s.PushByte(30)
+        }
+        if (out.length >= s.Length()) { (*P(h)).d.log = List<dg.LogLine>() }
+    }
+    return tb.ToC(s, out)
+}
+function SourceKey(unsigned long h, unsigned char[] out) -> unsigned long { unsafe { return tb.ToC(dg.SourceKey((*P(h)).src), out) } }
+function SourceEmpty(unsigned long h) -> bool { unsafe { return dg.SourceEmpty((*P(h)).src) } }
+function SourceConsole(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { cm.SourceText(ref s, dg.ToConsole((*P(h)).src)) }
+    return tb.ToC(s, out)
+}
+function Require(unsigned long h, unsigned char[] node, unsigned char[] component, unsigned char[] hint) {
+    unsafe { dg.AddNodeRequirement(ref (*P(h)).req, tb.FromC(node), tb.FromC(component), tb.FromC(hint)) }
+}
+function RequireClear(unsigned long h) { unsafe { (*P(h)).req = dg.Requirements() } }
+function Required(unsigned long h, unsigned char[] node, unsigned char[] out) -> unsigned long {
+    List<dg.Requirement> all = List<dg.Requirement>()
+    unsafe { all = dg.NodeRequirementsFor((*P(h)).req, tb.FromC(node)) }
+    string s = string()
+    for (unsigned long i = 0; i < all.Length(); i++) {
+        s.Append(all[i].component)
+        Sep(ref s)
+        s.Append(all[i].hint)
+        s.PushByte(30)
+    }
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_debug_diag_" {
+    new = New
+    free = Free
+    logging = Logging
+    source = SetSource
+    report = Report
+    stage = Stage
+    replace = Replace
+    clear_owner = ClearOwner
+    clear_source = ClearSource
+    clear_all = ClearAll
+    items = Items
+    count = Count
+    size = Size
+    for_object = ForObject
+    log = Log
+    source_key = SourceKey
+    source_empty = SourceEmpty
+    source_console = SourceConsole
+    require = Require
+    require_clear = RequireClear
+    required = Required
+}

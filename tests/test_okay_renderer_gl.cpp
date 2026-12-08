@@ -1143,6 +1143,10 @@ int main() {
         const bool wasOn = ShadowsEnabled();
         ShadowsEnabled() = true;
         SceneRenderer::GpuShadowCulling() = false;   // the CPU path: its triangle counts (indirect draws are not counted)
+        // The shadow cache off: this step counts the shadow views' triangles, and a still scene's views are kept (not drawn)
+        // after the first frame, which would leave only the colour pass's triangles to count.
+        const bool cacheWas = r->Scene3D() ? r->Scene3D()->Screen().shadowCache : false;
+        if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = false;
         auto run = [&](int bias, std::vector<std::uint8_t>& px, double& ms, std::uint64_t& tris) {
             visibility::ShadowLodBias() = bias;
             px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // warm-up
@@ -1168,6 +1172,7 @@ int main() {
         visibility::ShadowLodBias() = 1;
         SceneRenderer::GpuShadowCulling() = true;
         ShadowsEnabled() = wasOn;
+        if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = cacheWas;
     }
 
     // ---- physically based light: GGX highlights, metals, energy, the environment and the light probes ----

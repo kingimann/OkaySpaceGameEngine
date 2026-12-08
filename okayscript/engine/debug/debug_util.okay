@@ -17,9 +17,12 @@ public function AppendJsonString(ref string out, string_view s) {
     unsafe { js.Escape(s.Data()[0..s.length], ref out) }
 }
 
-// `v` with `decimals` places ("%.*f"); NaN and infinity (not valid JSON) become 0.
+// `v` with `decimals` places ("%.*f"); NaN and infinity (not valid JSON) become 0. The C++ writes it into a 64-byte
+// buffer with snprintf: at most 63 bytes are kept (a value past about 1e60).
 public function AppendNum(ref string out, double v, unsigned long decimals) {
-    out.AppendFixed(if (math.IsFinite(v)) v else 0.0, decimals)
+    string t = string()
+    t.AppendFixed(if (math.IsFinite(v)) v else 0.0, decimals)
+    out.Append(if (t.Length() > 63) t.AsStr().ByteRange(0, 63) else t.AsStr())
 }
 
 // "1.50 MB", "812 B", "-3.00 KB" (binary units).

@@ -168,8 +168,10 @@ std::string ResponseWire(InputRandom& r, const std::string& method) {
     if (r.Below(6) == 0) w += "HTTP/1.1 100 Continue\r\nX-I: 1\r\n\r\n";
     if (r.Below(30) == 0)
         for (int k = 0; k < 9; ++k) w += "HTTP/1.1 103 Early\r\n\r\n";
-    const std::string status = Pick(r, kStatus);
+    std::string status = Pick(r, kStatus);
+    if (r.Below(40) == 0) status = "HTTP/1.1 200 " + std::string(4080 + r.Below(20), 'r');   // around the 4096-byte line limit
     w += status + "\r\n";
+    if (r.Below(10) == 0) w += "X-Long: " + std::string(r.Below(600), 'h') + "\r\n";   // around a small head limit
     const uint32_t bodyLen = r.Below(8) == 0 ? r.Below(40000) : r.Below(300);
     std::string body = RandomBytes(r, bodyLen);
     const uint32_t coding = r.Below(4);   // 0 none, 1 gzip, 2 x-gzip, 3 deflate
@@ -195,6 +197,7 @@ std::string ResponseWire(InputRandom& r, const std::string& method) {
         size_t at = 0;
         while (at < sent.size()) {
             const size_t n = std::min<size_t>(sent.size() - at, 1 + r.Below(r.Below(4) == 0 ? 20000 : 200));
+            if (r.Below(12) == 0) w += std::string(r.Below(2) ? 17 - Hex(n, false).size() : 16 - Hex(n, false).size(), '0');
             w += Hex(n, r.Below(2) == 0);
             if (r.Below(6) == 0) w += ";ext=1";
             w += "\r\n" + sent.substr(at, n) + "\r\n";

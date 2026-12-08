@@ -130,7 +130,7 @@ function Read(unsigned char[] bytes, long[] lens, unsigned char[] method, unsign
         } else {
             c.error = -1
             unsigned long n = lens[i] as unsigned long
-            for (unsigned long k = 0; k < n; k++) { c.bytes.PushByte(bytes[at + k]) }
+            if (n != 0) { unsafe { c.bytes.AppendBytes(bytes.Data() + at, n) } }
             at += n
         }
         chunks.Push(c)

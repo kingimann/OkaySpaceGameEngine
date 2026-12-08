@@ -105,7 +105,12 @@ std::vector<uint8_t> Descriptor(InputRandom& r) {
         }
         case 14: Item(r, d, 0xA0, r.Below(3)); break;                                           // collection
         case 15: d.push_back(0xC0); break;                                                      // end collection
-        case 16: d.push_back(r.Below(2) ? 0xA4 : 0xB4); break;                                  // push / pop
+        case 16: {                                                                              // push / pop, now and then a run
+            const uint8_t item = r.Below(2) ? 0xA4 : 0xB4;
+            const uint32_t times = r.Below(6) == 0 ? 7 + r.Below(4) : 1;
+            for (uint32_t k = 0; k < times; ++k) d.push_back(item);
+            break;
+        }
         case 17: { // a long item
             const uint32_t len = r.Below(6);
             d.push_back(0xFE);

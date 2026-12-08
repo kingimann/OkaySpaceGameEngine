@@ -9,7 +9,7 @@
 // Linux and macOS: the log line and the report only.
 //
 // Threads only through okay::thr (shared/OkayThreads.hpp; CLAUDE.md rule 21a). Written from the Win32 documentation (SuspendThread,
-// GetThreadContext, MessageBoxW, TerminateProcess); nothing copied.
+// GetThreadContext, MessageBoxW, SetTimer, EnumThreadWindows, TerminateProcess); nothing copied.
 #include "HangWatchdog.hpp"
 
 #include "AppRestart.hpp"      // okay::restart::AppendLog, CurrentExecutable: the same writer the slow-frame log uses
@@ -19,8 +19,10 @@
 #include "okay/Core/Paths.hpp"     // LogDir: where the hang report and the perf log go
 #include "okay/Core/Profiler.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
+#include <cwchar>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -114,19 +116,42 @@ std::vector<std::string> MainStack(unsigned long tid) {
     }
     return out;
 }
-// Yes = wait, No = close. On top of other windows: the editor's own window does not answer.
-bool AskWait(const std::string& text) {
+// The question closes itself once the editor moves again: a box left on screen over an editor that works again reads as "still
+// frozen" (the owner's screenshot, 2.904.0.925: the box from the first seconds of the start-up still up over the signed-in editor and
+// its open scene). A thread timer (SetTimer with no window: its WM_TIMER is dispatched by the box's own message loop) looks at the
+// heartbeat twice a second and, when it moved, presses the box's Wait (Yes) button.
+std::atomic<std::uint32_t> g_askBeat{0};
+std::atomic<int> g_askMoved{0};
+BOOL CALLBACK PressWait(HWND h, LPARAM) {
+    wchar_t cls[16] = {};
+    if (GetClassNameW(h, cls, 16) > 0 && std::wcscmp(cls, L"#32770") == 0)   // the message box's dialog window (this thread's only one)
+        PostMessageW(h, WM_COMMAND, MAKEWPARAM(IDYES, BN_CLICKED), 0);
+    return TRUE;
+}
+VOID CALLBACK WatchBeatWhileAsking(HWND, UINT, UINT_PTR, DWORD) {
+    if (g_askMoved.load() || okaycrash::ctx::Frame() == g_askBeat.load()) return;
+    g_askMoved.store(1);
+    EnumThreadWindows(GetCurrentThreadId(), &PressWait, 0);
+}
+// Yes = wait, No = close. On top of other windows: the editor's own window does not answer. `moved`: the box closed itself because the
+// heartbeat moved (not the person's answer).
+bool AskWait(const std::string& text, std::uint32_t beat, bool& moved) {
     const int n = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
     std::wstring w(n > 0 ? (std::size_t)n : 1u, L'\0');
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, &w[0], n);
+    g_askBeat.store(beat);
+    g_askMoved.store(0);
+    const UINT_PTR timer = SetTimer(nullptr, 0, 500, &WatchBeatWhileAsking);
     const int r = MessageBoxW(nullptr, w.c_str(), L"OkaySpace Editor is not responding", MB_YESNO | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND | MB_TASKMODAL);
-    return r != IDNO;
+    if (timer) KillTimer(nullptr, timer);
+    moved = g_askMoved.load() != 0;
+    return moved || r != IDNO;
 }
 [[noreturn]] void CloseNow() { TerminateProcess(GetCurrentProcess(), (UINT)kClosedExitCode); for (;;) Sleep(1000); }
 void SleepMs(int ms) { Sleep((DWORD)ms); }
 #else
 std::vector<std::string> MainStack(unsigned long) { return {}; }
-bool AskWait(const std::string&) { return true; }   // no native question here: the report is written, the editor is left alone
+bool AskWait(const std::string&, std::uint32_t, bool& moved) { moved = false; return true; }   // no native question here: the report is written, the editor is left alone
 [[noreturn]] void CloseNow() { std::_Exit(kClosedExitCode); }
 void SleepMs(int ms) {
     timespec ts; ts.tv_sec = ms / 1000; ts.tv_nsec = (long)(ms % 1000) * 1000000L;
@@ -155,9 +180,10 @@ int Run(void* p) {
             const std::string text = ReportText(s.version, WhenNow(), t.stuckFor, beat, stage, scopes, Crumbs(16), scene, MainStack(s.mainThread));
             std::ofstream(s.report, std::ios::binary | std::ios::trunc) << text;
         } else if (a == Action::Ask) {
-            if (AskWait(AskText(t.stuckFor, stage))) {
+            bool moved = false;
+            if (AskWait(AskText(t.stuckFor, stage), beat, moved)) {
                 t.Waited(NowSeconds(), s.settings);
-                okay::restart::AppendLog(s.perfLog, "hang: the person chose Wait");
+                okay::restart::AppendLog(s.perfLog, moved ? "hang: the editor moved again; the question closed itself" : "hang: the person chose Wait");
             } else {
                 okay::restart::AppendLog(s.perfLog, "hang: the person chose Close; the editor ends with exit code " + std::to_string(kClosedExitCode));
                 CloseNow();

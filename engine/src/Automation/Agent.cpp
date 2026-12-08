@@ -6,6 +6,8 @@
 
 #include "okay/Automation/Mcp.hpp"                  // McpServer::ToolName: the same tool names MCP agents see
 #include "okay/Core/Jobs.hpp"                       // EngineJobs: the request runs on a worker
+#include "okay/Core/NumberParse.hpp"                // numparse::GText, FixedText: numbers written the same on every runtime
+#include "okay/Core/SafeCast.hpp"                   // SafeInt64: token counts never an undefined cast
 #include "okay/Core/Paths.hpp"
 #include "okay/Debug/DebugUtil.hpp"             // SpinLock: the streamed bytes handed from the worker to the frame
 #include "okay/Platform/Account/AccountDetail.hpp"  // ReadSecretFile / WriteSecretFile: the key, protected per user
@@ -180,11 +182,7 @@ void AgentPrices(const std::string& model, double& in, double& out) {
 
 namespace {
 
-std::string Num(double v) {
-    char b[32];
-    std::snprintf(b, sizeof b, "%g", std::fabs(v) < 1e-9 ? 0.0 : v);
-    return b;
-}
+std::string Num(double v) { return numparse::GText(std::fabs(v) < 1e-9 ? 0.0 : v); }   // "%g", the same on every runtime
 
 /// A parameter value in plain words: text in quotes, numbers as they are, {x,y,z} as "x, y, z", lists joined.
 std::string PlainValue(const json::Value& v) {
@@ -704,9 +702,7 @@ bool Agent::OverLimit(std::string& why) const {
     if (ran >= m_settings.maxSteps) { why = "The step limit (" + std::to_string(m_settings.maxSteps) + " commands) was reached."; return true; }
     if (m_settings.maxTokens > 0 && tokensUsed() >= m_settings.maxTokens) { why = "The token limit (" + std::to_string(m_settings.maxTokens) + ") was reached."; return true; }
     if (m_settings.maxCostUsd > 0 && costUsd() >= m_settings.maxCostUsd) {
-        char buf[64];
-        std::snprintf(buf, sizeof buf, "%.2f", m_settings.maxCostUsd);
-        why = std::string("The cost limit ($") + buf + ") was reached.";
+        why = "The cost limit ($" + numparse::FixedText(m_settings.maxCostUsd, 2) + ") was reached.";
         return true;
     }
     return false;
@@ -896,7 +892,7 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
             std::vector<chat::SseEvent> tail;
             m_sse.Finish(tail);
             for (const chat::SseEvent& e : tail) m_stream.Take(e);
-            if (m_stream.failed()) { m_stream.Reset(); Finish(State::Failed, "The Anthropic API stopped the answer: " + m_stream.error()); return; }
+            if (m_stream.failed()) { const std::string why = m_stream.error(); m_stream.Reset(); Finish(State::Failed, "The Anthropic API stopped the answer: " + why); return; }
             if (!m_stream.started()) { m_stream.Reset(); Finish(State::Failed, "The API's streamed answer had no message."); return; }
             // No message_stop: the connection ended in the middle of the answer. What arrived is not the whole answer (a
             // tool call in it may have lost its input), so nothing in it is run.
@@ -929,7 +925,7 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
     }
     if (!parsed) { Finish(State::Failed, "The API's answer is not JSON: " + why); return; }
     if (const json::Value* u = v.Get("usage")) {
-        auto n = [&](const char* k) { const json::Value* x = u->Get(k); return x && x->IsNumber() ? (long long)x->number : 0LL; };
+        auto n = [&](const char* k) { const json::Value* x = u->Get(k); return x && x->IsNumber() ? SafeInt64(x->number) : 0LL; };
         // Cached input is counted as input (the limit is about what the run handles); the cost estimate uses list prices.
         m_inTokens += n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
         m_outTokens += n("output_tokens");
@@ -1136,8 +1132,7 @@ void Agent::Finish(State s, const std::string& why) {
     m_state = s;
     if (s == State::Failed) m_error = why;
     else if (!why.empty()) m_error = why;
-    char cost[32];
-    std::snprintf(cost, sizeof cost, "%.3f", costUsd());
+    const std::string cost = numparse::FixedText(costUsd(), 3);
     Note(std::string(s == State::Done ? "Done" : s == State::Stopped ? "Stopped" : "Failed") + (why.empty() ? std::string() : ": " + why) +
          " (" + std::to_string(tokensUsed()) + " tokens, " + (onPlan() ? std::string("on your Claude plan") : std::string("about $") + cost) + ", " +
          std::to_string(m_undoSteps) + " undo steps)");

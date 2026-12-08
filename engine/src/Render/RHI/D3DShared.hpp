@@ -8,6 +8,7 @@
 #include "okay/Render/RHI/RHI.hpp"
 #include "okay/Debug/RenderStats.hpp"   // TimedShaderBuild: shader build count and time (tools/render_bench)
 #include "BackendTables.hpp"   // ToGpu / FromGpuRow / GpuBytesPerPixel
+#include "okay/Render/ShaderBundle.hpp"   // TextCache: compiled bytecode kept between runs (CompileHlslCached)
 
 #include <d3d11.h>
 #if !defined(OKAY_XBOX_UWP)
@@ -128,23 +129,32 @@ using table::FromGpuRow;
 using table::GpuBytesPerPixel;
 
 #if !defined(OKAY_XBOX_UWP)
-/// Compile one HLSL stage with kHlslPrelude in front (D3DCompile). `profile`: vs_4_0 / ps_4_0 (Direct3D 11), vs_5_0 /
-/// ps_5_0 (Direct3D 12). False and the compiler's message on failure.
+/// Compile one HLSL text with D3DCompile, through the bytecode cache (ShaderBundle.hpp TextCache): a text already compiled on this
+/// machine with the same source name, entry point, profile and flags is read back instead (the owner's okay_hang.txt, 2.904.0.925:
+/// the editor's first frame sat in D3DCompile for over 5 s at every start). The one D3DCompile call of the RHI and of OkayRenderer's
+/// programs (okr::CompileHlsl). False and the compiler's message on failure.
+inline bool CompileHlslCached(const std::string& src, const char* name, const char* entry, const char* profile, UINT flags,
+                              std::vector<unsigned char>& out, std::string& error) {
+    return shaderbundle::SharedTextCache().Get(src, name, entry, profile, (unsigned)flags,
+        [&](std::vector<unsigned char>& bytes, std::string& err) {
+            ID3DBlob* blob = nullptr; ID3DBlob* eb = nullptr;
+            if (FAILED(TimedShaderBuild([&] { return D3DCompile(src.data(), (SIZE_T)src.size(), name, nullptr, nullptr, entry, profile, flags, 0, &blob, &eb); })) || !blob) {
+                err = eb ? std::string(static_cast<const char*>(eb->GetBufferPointer()), eb->GetBufferSize()) : std::string("unknown error");
+                if (eb) eb->Release();
+                if (blob) blob->Release();
+                return false;
+            }
+            if (eb) eb->Release();
+            const unsigned char* p = static_cast<const unsigned char*>(blob->GetBufferPointer());
+            bytes.assign(p, p + blob->GetBufferSize());
+            blob->Release();
+            return true;
+        }, out, error);
+}
+/// Compile one HLSL stage with kHlslPrelude in front. `profile`: vs_4_0 / ps_4_0 (Direct3D 11), vs_5_0 / ps_5_0 (Direct3D 12).
 inline bool CompileStage(const std::string& body, const char* entry, const char* profile, const char* name,
                          std::vector<unsigned char>& out, std::string& error) {
-    const std::string src = std::string(kHlslPrelude) + body;
-    ID3DBlob* blob = nullptr; ID3DBlob* err = nullptr;
-    if (FAILED(TimedShaderBuild([&] { return D3DCompile(src.c_str(), (SIZE_T)src.size(), name, nullptr, nullptr, entry, profile, 0, 0, &blob, &err); })) || !blob) {
-        error = err ? std::string(static_cast<const char*>(err->GetBufferPointer()), err->GetBufferSize()) : std::string("unknown error");
-        if (err) err->Release();
-        if (blob) blob->Release();
-        return false;
-    }
-    if (err) err->Release();
-    const unsigned char* p = static_cast<const unsigned char*>(blob->GetBufferPointer());
-    out.assign(p, p + blob->GetBufferSize());
-    blob->Release();
-    return true;
+    return CompileHlslCached(std::string(kHlslPrelude) + body, name, entry, profile, 0, out, error);
 }
 #endif
 

@@ -119,6 +119,7 @@
 #include "okay/Render/OkayShader.hpp"   // Custom shader fields (our own .okayshader language)
 #include "okay/Render/Culling.hpp"     // frustum culling toggle + drawn/culled counts (Stats)
 #include "okay/Render/D3D11Renderer.hpp" // optional GPU (Direct3D 11) 3D renderer (Windows)
+#include "okay/Render/ShaderBundle.hpp"   // SetTextCacheDir: compiled HLSL kept between runs (OkayRenderer, RHI)
 #include "okay/Core/Paths.hpp"           // the per-user folder the editor keeps its own files in (EditorFile)
 #include "okay/Core/Profiler.hpp"        // CPU/GPU frame profiler
 #include "okay/Core/SystemCost.hpp"      // Game view Stats: ms per system
@@ -1244,6 +1245,10 @@ static okay::okr::OkayRenderer* OkayRendererForViews() {
     if (!asked) {
         asked = true;
         if (okay::okr::RendererWanted()) {   // OKAY_RENDERER, or on by default (OKAY_RENDERER=legacy: the old renderers)
+            // Its programs are compiled here (D3DCompile on Windows; kept on disk after the first start, ShaderBundle.hpp TextCache):
+            // named, so a hang report says so instead of "startup" (the owner's okay_hang.txt, 2.904.0.925).
+            OKAY_BREADCRUMB("Starting OkayRenderer (compiling shaders)");
+            OKAY_PROFILE("OkayRenderer.Start");
             okay::platform::Backend* glb = okay::platform::Default();
             const okay::platform::GLCurrent prevGL = glb->CurrentGL();
             glb->ReleaseCurrent();
@@ -45292,6 +45297,9 @@ int main(int argc, char** argv) {
         // Compiled shaders are kept in the per-user folder: D3DCompile of the whole set runs once per renderer version, not at every
         // start (the owner's log, 2026-11-25: the first 3D frame took 7-9 s). UNVERIFIED on Windows.
         if (!EditorConfigDirPath().empty()) okay::D3D11Renderer::SetShaderCacheDir((EditorConfigDirPath() + "/d3d11_shaders").c_str());
+        // The same for OkayRenderer's programs and the RHI's stages, keyed by their HLSL text (the owner's okay_hang.txt, 2.904.0.925:
+        // the first frame sat in D3DCompile for over 5 s at every start).
+        if (!EditorConfigDirPath().empty()) okay::shaderbundle::SetTextCacheDir(EditorConfigDirPath() + "/hlsl_cache");
         g_d3dRenderer = new okay::D3D11Renderer();
         // On the Direct3D 11 painter's device when the window has that painter: the views are drawn straight into their painter
         // textures (g_d3dDirect). Otherwise its own isolated device and the read-back path, as before.

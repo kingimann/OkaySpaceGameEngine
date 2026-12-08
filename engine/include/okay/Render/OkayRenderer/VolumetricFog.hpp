@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
+#include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Render/Lighting.hpp"   // LightSample
 #include "okay/Math/Vec3.hpp"
@@ -63,6 +64,15 @@ struct VolumetricFogInput {
     float giOrigin[4] = {0, 0, 0, 1};   ///< xyz probe (0, 0, 0), w the spacing
     float giStride = 0.0f;              ///< records per probe
     float giAmbient = 1.0f;
+    /// The physical atmosphere (Sky.hpp; null: none): its air scatters the sun (through the transmittance table) and the
+    /// sky's light (the multiple scattering table) in every cell, the aerial perspective.
+    const AtmosphereLuts* atmosphere = nullptr;
+    /// The clouds' shadow on the sun's light (invalid: none): the texture holding it, its square on the ground (x, z of
+    /// the corner and the side, world units) and its region in the texture (origin and size, texture coordinates).
+    TextureHandle cloudShadow;
+    float cloudRect[3] = {0, 0, 1};
+    float cloudUv[4] = {0, 0, 1, 1};
+    const SkySettings* sky = nullptr;
 };
 
 class VolumetricFog {

@@ -29,6 +29,7 @@
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Render/OkayRenderer/ScreenEffects.hpp"
 #include "okay/Render/OkayRenderer/VolumetricFog.hpp"
+#include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
@@ -138,6 +139,9 @@ public:
         std::uint32_t textures = 0;        ///< pictures on the device
         std::uint32_t localShadowTiles = 0;   ///< spot / point / area shadow tiles drawn
         bool sky = false;                  ///< the sky pass ran
+        bool atmosphere = false;           ///< the physical atmosphere drew the sky (Sky.hpp; the Procedural mode)
+        bool clouds = false;               ///< the volumetric clouds were drawn (and cast their shadow)
+        bool cloudsInFrame = false;        ///< they were drawn inside the frame, depth-tested against the meshes
         bool postChain = false;            ///< the post chain ran (else: ambient occlusion / bloom alone, or nothing)
         std::uint32_t postPasses = 0;
         bool hdr = false;                  ///< the colour pass was linear light (RGBA16F)
@@ -305,6 +309,7 @@ public:
         TaaSettings taa;
         SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
         VolumetricFogSettings fog;                           ///< on with the scene's fog; OKAY_VOLUMETRIC_FOG=0 turns it off
+        SkySettings sky;                                     ///< the physical atmosphere and volumetric clouds; OKAY_ATMOSPHERE=0, OKAY_CLOUDS=0
         /// Ambient occlusion by horizons with normals (gtao.okayshader) where AO is on; false (OKAY_AO=legacy): the old
         /// depth-only SSAO surface the old renderers share, kept until they are deleted (like-for-like bench comparisons).
         bool aoHorizon = true;
@@ -313,6 +318,8 @@ public:
     ScreenSettings& Screen() { return m_screenSettings; }
     /// The volumetric fog's passes (tests read its atlas back for diagnostics).
     VolumetricFog& VolumetricFogPasses() { return m_volFog; }
+    /// The sky pass (tests read the atmosphere's tables and the clouds' shadow map back through SkyPass::Parts).
+    SkyPass& SkyPasses() { return m_sky; }
 
 private:
     struct MeshEntry {
@@ -459,6 +466,7 @@ private:
         struct PrevCorners { std::vector<float> world; std::uint64_t frame = 0; };   // a CPU-deformed mesh's corners (world)
         std::unordered_map<const GameObject*, PrevCorners> corners;
     };
+    SkySettings m_skyFrame;   // this frame's: ScreenSettings::sky with the scene's sky settings
     ViewState m_views[ScreenEffects::kViews];
     int m_viewSlot = 0;
     int PickViewSlot(const Mat4& vp, int w, int h);

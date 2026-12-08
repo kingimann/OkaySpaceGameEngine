@@ -17,6 +17,8 @@
 #include "gl_test_context.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Render/OkayRenderer/Sky.hpp"
+#include "okay/Render/Atmosphere.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
@@ -233,6 +235,8 @@ int main() {
     if (SceneRenderer* sc0 = r->Scene3D()) {
         sc0->Screen().antiAliasing = AntiAliasing::Host; sc0->Screen().ssr.on = false;
         sc0->Screen().fog.on = false;   // the old renderers' fog is the analytic one
+        sc0->Screen().sky.atmosphere = false;   // the old renderers' procedural sky is the analytic gradient
+        sc0->Screen().sky.clouds = false;
     }
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
@@ -2804,6 +2808,494 @@ int main() {
     if (oldGl && glWin->MakeCurrent()) { oldGl->Destroy(); platform::Default()->ReleaseCurrent(); }
     oldGl.reset();
     glWin.reset();
+
+    TEST_STEP("the physical sky: its tables against the hand-worked integrals, a redder sunset, cloud cover and cloud shadows");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        sc->Screen().sky = SkySettings();
+        sc->Screen().sky.clockSeconds = 0.0;   // a pinned clock: no drift, the same clouds on every run
+        SkyPassEnabled() = true;   // an earlier step may have turned the sky pass off (the host's "no sky")
+        sc->Screen().sky.atmosphere = true;
+        sc->Screen().sky.clouds = true;
+        const bool bottomUp = r->GetDevice()->GetCaps().originBottomLeft;
+        // A scene: a wide floor, a box, the sun at `elevation` degrees towards +x (yaw 0), the Procedural sky.
+        auto skyScene = [](Scene& sc2, float elevation, float cover, bool floorOn) {
+            if (floorOn) {
+                GameObject* floor = sc2.CreateGameObject("Floor");
+                auto* fr = floor->AddComponent<MeshRenderer>();
+                fr->mesh = Mesh::Cube(1.0f);
+                fr->color = Color::FromBytes(170, 170, 160);
+                floor->transform->localPosition = Vec3{0, -0.1f, 0};
+                floor->transform->localScale = Vec3{400, 0.2f, 400};
+                GameObject* box = sc2.CreateGameObject("Box");
+                auto* bm = box->AddComponent<MeshRenderer>();
+                bm->mesh = Mesh::Cube(1.0f);
+                bm->color = Color::FromBytes(200, 90, 50);
+                box->transform->localPosition = Vec3{6.0f, 1.0f, -3.0f};
+                box->transform->localScale = Vec3{2, 2, 2};
+            }
+            GameObject* sun = sc2.CreateGameObject("Sun");
+            sun->AddComponent<Light>();
+            sun->transform->localRotation = Quat::Euler(elevation, 90.0f, 0);
+            auto& rs = sc2.renderSettings;
+            rs.skybox = true;
+            rs.skyMode = Scene::RenderSettings::SkyProcedural;
+            rs.cloudCover = cover;
+            rs.cloudDensity = 0.8f;
+            rs.cloudSpeed = 0.0f;
+            sc2.Start(); sc2.Update(0.0f); ApplySceneLight(sc2);
+        };
+        const float black[4] = {0, 0, 0, 1};
+        // 1. The tables: the transmittance texel of the zenith from the ground against its closed form, and a texel in the
+        //    middle against the CPU's numeric integral of the same (r, mu).
+        {
+            Scene s{"atmosphere"};
+            skyScene(s, 40.0f, 0.0f, false);
+            const int W = 64, H = 48;
+            const Vec3 eye{0, 2, 0};
+            const Mat4 vp = Mat4::Perspective(60.0f, (float)W / H, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{1, 2.2f, 0}, Vec3{0, 1, 0});
+            rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+            CHECK(sc->LastStats().atmosphere);
+            SkyPhysical* ph = sc->SkyPasses().Parts();
+            std::vector<std::uint8_t> t;
+            int tw = 0, th = 0;
+            CHECK(ph && ph->luts.DebugRead(0, t, tw, th));
+            if (ph && !t.empty()) {
+                const AtmosphereModel& m = sc->Screen().sky.model;
+                auto texel = [&](int i, int j) {   // the texel whose parameters are (i / (w - 1), j / (h - 1))
+                    const int row = bottomUp ? th - 1 - j : j;
+                    const std::uint8_t* p = &t[((std::size_t)row * tw + i) * 4];
+                    return Vec3{p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f};
+                };
+                const float top = m.topRadius - m.groundRadius;
+                const Vec3 od = m.rayleighScattering * (m.rayleighHeight * (1.0f - std::exp(-top / m.rayleighHeight))) +
+                                Vec3{1, 1, 1} * ((m.mieScattering + m.mieAbsorption) * m.mieHeight) + m.ozoneAbsorption * m.ozoneHalfWidth;
+                const Vec3 hand{std::exp(-od.x), std::exp(-od.y), std::exp(-od.z)};
+                const Vec3 gpu = texel(0, 0);
+                std::printf("  transmittance table, zenith from the ground: %.3f %.3f %.3f (hand-worked %.3f %.3f %.3f)\n", gpu.x,
+                            gpu.y, gpu.z, hand.x, hand.y, hand.z);
+                CHECK(std::fabs(gpu.x - hand.x) < 0.012f && std::fabs(gpu.y - hand.y) < 0.012f && std::fabs(gpu.z - hand.z) < 0.012f);
+                float worst = 0.0f;
+                for (int j : {0, 10, 31, 63})
+                    for (int i : {16, 128, 200, 250}) {
+                        float rr = 0, mu = 0;
+                        atmosphere::TransmittanceRMu(m, (float)i / (tw - 1), (float)j / (th - 1), rr, mu);
+                        const Vec3 cpu = atmosphere::Transmittance(m, rr, mu, 512), g = texel(i, j);
+                        worst = std::max(worst, std::max(std::fabs(cpu.x - g.x), std::max(std::fabs(cpu.y - g.y), std::fabs(cpu.z - g.z))));
+                    }
+                std::printf("  transmittance table against the CPU's integral: largest difference %.4f\n", worst);
+                CHECK(worst < 0.03f);
+            }
+            std::vector<std::uint8_t> ms;
+            int mw = 0, mh = 0;
+            CHECK(ph && ph->luts.DebugRead(1, ms, mw, mh));
+            if (!ms.empty()) {   // more light scattered again with the sun higher (blue, at the ground)
+                const int row = bottomUp ? mh - 1 : 0;
+                const int lowSun = ms[((std::size_t)row * mw + mw / 2) * 4 + 2], highSun = ms[((std::size_t)row * mw + mw - 1) * 4 + 2];
+                std::printf("  multiple scattering at the ground, blue: sun on the horizon %d, overhead %d (of 255)\n", lowSun, highSun);
+                CHECK(highSun > lowSun);
+            }
+        }
+        // 2. Sunset: looking level, 30 degrees beside the sun; the band just above the horizon is redder than the sky high up,
+        //    and redder than the same band at noon.
+        auto redness = [](const std::vector<std::uint8_t>& px, int W, int row) {
+            double rs2 = 0, bs = 0;
+            for (int x = 0; x < W; ++x) { rs2 += px[((std::size_t)row * W + x) * 4]; bs += px[((std::size_t)row * W + x) * 4 + 2]; }
+            return (float)(rs2 / std::max(bs, 1.0));
+        };
+        {
+            const int W = 96, H = 64;
+            const Vec3 eye{0, 2, 0};
+            float red[2][2] = {};
+            for (int k = 0; k < 2; ++k) {
+                Scene s{"sunset"};
+                skyScene(s, k == 0 ? 3.0f : 60.0f, 0.0f, false);
+                const Vec3 toSun = SunDirection();
+                std::printf("  sun towards %.2f %.2f %.2f\n", toSun.x, toSun.y, toSun.z);
+                const float az = std::atan2(toSun.z, toSun.x) + 0.5236f;   // 30 degrees beside the sun
+                const Vec3 look{std::cos(az), 0.0f, std::sin(az)};
+                const Mat4 vp = Mat4::Perspective(60.0f, (float)W / H, 0.1f, 500.0f) * Mat4::LookAt(eye, eye + look, Vec3{0, 1, 0});
+                const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                CHECK(sc->LastStats().atmosphere);
+                red[k][0] = redness(px, W, H / 2 - 3);   // about 3 degrees up
+                red[k][1] = redness(px, W, 2);            // about 29 degrees up
+            }
+            std::printf("  red / blue: sunset horizon %.2f, sunset high %.2f, noon horizon %.2f, noon high %.2f\n", red[0][0], red[0][1],
+                        red[1][0], red[1][1]);
+            CHECK(red[0][0] > red[0][1] * 1.2f);
+            CHECK(red[0][0] > red[1][0] * 1.5f);
+            CHECK(red[1][1] < 1.0f);   // noon: blue overhead
+        }
+        // 3. Cloud cover: with the sun overhead and one weather map tile across the shadow map, the share of the ground in
+        //    the clouds' shadow is the cover asked for (the weather map is equalised: CloudNoise::CoveredFraction) when the
+        //    shadow follows the coverage only; following the clouds' shapes (the default), less of it, the edges eroded.
+        float fractions[2] = {}, shaped[2] = {};
+        auto shadedShare = [&]() {
+            SkyPhysical* ph = sc->SkyPasses().Parts();
+            std::vector<std::uint8_t> sh;
+            int shSize = 0;
+            CHECK(ph && ph->clouds.DebugReadShadow(sh, shSize));
+            std::size_t shaded = 0;
+            for (std::size_t i = 0; i < sh.size(); i += 4) shaded += sh[i] < 230;
+            return sh.empty() ? 0.0f : (float)shaded / (float)(sh.size() / 4);
+        };
+        {
+            sc->Screen().sky.cloudTile = sc->Screen().sky.cloudShadowSize;
+            const int W = 64, H = 48;
+            const Vec3 eye{0, 2, 0};
+            const Mat4 vp = Mat4::Perspective(60.0f, (float)W / H, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{1, 2.5f, 0}, Vec3{0, 1, 0});
+            const float covers[2] = {0.3f, 0.6f};
+            for (int k = 0; k < 2; ++k) {
+                Scene s{"cover"};
+                skyScene(s, 90.0f, covers[k], false);
+                sc->Screen().sky.cloudShadowShape = false;
+                rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                CHECK(sc->LastStats().clouds);
+                fractions[k] = shadedShare();
+                sc->Screen().sky.cloudShadowShape = true;
+                rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                shaped[k] = shadedShare();
+                SkyPhysical* ph = sc->SkyPasses().Parts();
+                const float expect = ph ? CloudNoise::CoveredFraction(ph->clouds.WeatherMap(), covers[k]) : covers[k];
+                std::printf("  cover %.1f: %.3f of the ground in shadow by coverage (the weather map covers %.3f), %.3f by the"
+                            " clouds' shapes\n", covers[k], fractions[k], expect, shaped[k]);
+                CHECK(std::fabs(fractions[k] - expect) < 0.1f);
+                CHECK(shaped[k] < fractions[k] && shaped[k] > 0.5f * fractions[k]);
+            }
+            CHECK(fractions[1] > fractions[0] && shaped[1] > shaped[0]);
+            sc->Screen().sky.cloudTile = SkySettings().cloudTile;
+        }
+        // 4. The cloud shadow darkens the ground: the same view of the floor with and without clouds, and with the clouds
+        //    but their shadow off (strength 0). One world unit is 50 m here, so the floor in view spans kilometres (a cloud's
+        //    shadow is hundreds of metres across).
+        {
+            sc->Screen().sky.metresPerUnit = 50.0f;
+            const int W = 96, H = 64;
+            const Vec3 eye{0, 60, 0};   // 3 km up, looking down at about 10 km of floor
+            const Mat4 vp = Mat4::Perspective(60.0f, (float)W / H, 0.5f, 1000.0f) * Mat4::LookAt(eye, Vec3{60, 0, 0.5f}, Vec3{0, 1, 0});
+            float mean[3] = {};
+            for (int k = 0; k < 3; ++k) {
+                Scene s{"cloud shadow"};
+                skyScene(s, 60.0f, k == 0 ? 0.0f : 0.7f, true);
+                sc->Screen().sky.cloudShadowStrength = k == 2 ? 0.0f : SkySettings().cloudShadowStrength;
+                const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                CHECK(sc->LastStats().clouds == (k != 0));
+                double sum = 0;
+                int n = 0;
+                for (int y = H / 3; y < H; ++y)   // the lower two thirds: floor
+                    for (int x = 0; x < W; ++x) { sum += Luma(px, ((std::size_t)y * W + x) * 4); ++n; }
+                mean[k] = (float)(sum / std::max(n, 1));
+                if (shots) {
+                    const char* names[3] = {"sky_ground_clear", "sky_ground_cloud_shadow", "sky_ground_no_shadow"};
+                    rhitest::SaveUpright(std::string(shots) + "/" + names[k] + ".png", rhitest::FlipRows(px.data(), W, H), W, H);
+                }
+            }
+            sc->Screen().sky.cloudShadowStrength = SkySettings().cloudShadowStrength;
+            sc->Screen().sky.metresPerUnit = 1.0f;
+            std::printf("  the floor's mean brightness: clear %.1f, under clouds %.1f, clouds without their shadow %.1f\n", mean[0],
+                        mean[1], mean[2]);
+            CHECK(mean[1] < mean[0] * 0.9f);
+            CHECK(std::fabs(mean[2] - mean[0]) < 4.0f);
+        }
+        // 6. Aerial perspective in the volumetric fog: a dark wall 150 units away behind a thin fog; the air (stretched
+        //    300 times so 150 m count as 45 km) makes it lighter and bluer.
+        if (r->GetDevice()->GetComputeCaps().compute) {
+            const int W = 64, H = 48;
+            const Vec3 eye{0, 2, 0};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{0, 2, -10}, Vec3{0, 1, 0});
+            float rb[2][2] = {};
+            for (int k = 0; k < 2; ++k) {
+                Scene s{"aerial"};
+                GameObject* wall = s.CreateGameObject("Wall");
+                auto* wr = wall->AddComponent<MeshRenderer>();
+                wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(20, 20, 20);
+                wall->transform->localPosition = Vec3{0, 0, -150.0f};
+                wall->transform->localScale = Vec3{400.0f, 400.0f, 1.0f};
+                skyScene(s, 40.0f, 0.0f, false);
+                s.renderSettings.fog = true;
+                s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+                s.renderSettings.fogDensity = 0.0005f;
+                s.renderSettings.fogColor = Color::FromBytes(20, 20, 20);
+                sc->Screen().fog.on = true;
+                sc->Screen().sky.aerialScale = k == 0 ? 0.0f : 300.0f;
+                const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                CHECK(sc->LastStats().volumetricFog && sc->LastStats().atmosphere);
+                const std::size_t at = ((std::size_t)(H / 2) * W + W / 2) * 4;
+                rb[k][0] = px[at];
+                rb[k][1] = px[at + 2];
+            }
+            sc->Screen().fog.on = false;
+            sc->Screen().sky.aerialScale = 1.0f;
+            std::printf("  the far wall through the fog: red %.0f blue %.0f without the air, red %.0f blue %.0f with it\n", rb[0][0],
+                        rb[0][1], rb[1][0], rb[1][1]);
+            CHECK(rb[1][1] > rb[0][1] + 10.0f && rb[1][1] - rb[1][0] > rb[0][1] - rb[0][0]);
+        }
+        // 7. Cost (llvmpipe, 320 x 180, the HDR chain): the analytic sky, the atmosphere, the atmosphere and clouds.
+        {
+            const int W = 320, H = 180;
+            const Vec3 eye{0, 2, 0};
+            const Mat4 vp = Mat4::Perspective(60.0f, (float)W / H, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{1, 2.3f, 0.3f}, Vec3{0, 1, 0});
+            double ms[3] = {};
+            for (int k = 0; k < 3; ++k) {
+                sc->Screen().sky.atmosphere = k > 0;
+                sc->Screen().sky.clouds = k > 1;
+                Scene s{"cost"};
+                skyScene(s, 40.0f, 0.5f, true);
+                s.renderSettings.tonemap = true;
+                rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);   // the tables and programs made
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int f = 0; f < 5; ++f) rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                ms[k] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 5.0;
+            }
+            // The sun moving every frame: the sky view table (and the environment bake, as before) drawn again each frame.
+            double moving[2] = {};
+            for (int k = 0; k < 2; ++k) {
+                sc->Screen().sky.atmosphere = k == 1;
+                Scene s{"cost moving"};
+                skyScene(s, 40.0f, 0.5f, true);
+                s.renderSettings.tonemap = true;
+                GameObject* sunGo = s.Find("Sun");
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int f = 0; f < 5; ++f) {
+                    if (sunGo) sunGo->transform->localRotation = Quat::Euler(40.0f + 2.0f * (float)f, 90.0f, 0);
+                    ApplySceneLight(s);
+                    rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                }
+                moving[k] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 5.0;
+            }
+            std::printf("  a frame at 320 x 180: analytic sky %.1f ms, atmosphere %.1f ms, atmosphere and clouds %.1f ms; the sun"
+                        " moving every frame (the environment baked again each frame): analytic %.1f ms, atmosphere and clouds"
+                        " %.1f ms\n", ms[0], ms[1], ms[2], moving[0], moving[1]);
+            sc->Screen().sky.atmosphere = true;
+            sc->Screen().sky.clouds = true;
+        }
+        // 8. Clouds inside the frame: a dark mountain wall 10 km away (6 km high) seen from the ground 15 degrees up; the
+        //    clouds' base along those rays is about 6 km away, so with the clouds inside the frame they cover the mountain
+        //    where there are clouds, and behind everything (the old way) they never do. A box 20 m away stays as it is.
+        auto mountainScene = [&](Scene& s2, float cover) {
+            GameObject* m = s2.CreateGameObject("Mountain");
+            auto* mr = m->AddComponent<MeshRenderer>();
+            mr->mesh = Mesh::Cube(1.0f); mr->unlit = true; mr->color = Color::FromBytes(30, 30, 30);
+            m->transform->localPosition = Vec3{10000.0f, 3000.0f, 0.0f};
+            m->transform->localScale = Vec3{10.0f, 6000.0f, 40000.0f};
+            GameObject* closeBox = s2.CreateGameObject("Close box");
+            auto* nr = closeBox->AddComponent<MeshRenderer>();
+            nr->mesh = Mesh::Cube(1.0f); nr->unlit = true; nr->color = Color::FromBytes(200, 40, 40);
+            closeBox->transform->localPosition = Vec3{20.0f, 6.0f, 0.0f};
+            closeBox->transform->localScale = Vec3{2.0f, 2.0f, 2.0f};
+            skyScene(s2, 50.0f, cover, false);
+        };
+        {
+            const int W = 96, H = 64;
+            const Vec3 eye{0, 2, 0};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.5f, 20000.0f) * Mat4::LookAt(eye, Vec3{100, 2.0f + 26.8f, 0}, Vec3{0, 1, 0});
+            std::vector<std::uint8_t> px[3];
+            for (int k = 0; k < 3; ++k) {   // 0 no clouds, 1 inside the frame, 2 behind everything
+                Scene s{"mountain"};
+                mountainScene(s, k == 0 ? 0.0f : 0.7f);
+                sc->Screen().sky.cloudsInFrame = k != 2;
+                px[k] = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                CHECK(sc->LastStats().cloudsInFrame == (k == 1));
+            }
+            sc->Screen().sky.cloudsInFrame = true;
+            int mountain = 0, coveredIn = 0, coveredBehind = 0, nearPx = 0, nearMoved = 0;
+            for (int i = 0; i < W * H; ++i) {
+                const std::uint8_t* c0 = &px[0][(std::size_t)i * 4];
+                const bool isMountain = c0[0] == c0[1] && c0[1] == c0[2] && c0[0] < 40;
+                const bool isNear = c0[0] > 150 && c0[1] < 80;
+                auto moved = [&](int k) { const std::uint8_t* c = &px[k][(std::size_t)i * 4];
+                    return std::abs((int)c[0] - c0[0]) + std::abs((int)c[1] - c0[1]) + std::abs((int)c[2] - c0[2]) > 30; };
+                if (isMountain) { ++mountain; coveredIn += moved(1); coveredBehind += moved(2); }
+                if (isNear) { ++nearPx; nearMoved += moved(1); }
+            }
+            std::printf("  the far mountain: %d pixels, %d covered by clouds inside the frame, %d behind everything; the near box"
+                        " %d pixels, %d changed\n", mountain, coveredIn, coveredBehind, nearPx, nearMoved);
+            CHECK(mountain > 500 && coveredIn > mountain / 10 && coveredBehind == 0);
+            CHECK(nearPx > 10 && nearMoved == 0);
+        }
+        // 9. Clouds in the environment light: a mirror ball under a cloudy sky reflects the clouds (the environment bake
+        //    draws them) and does not with them left out of the environment.
+        {
+            const int W = 64, H = 64;
+            const Vec3 eye{0, 2, 3};
+            const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{0, 2, 0}, Vec3{0, 1, 0});
+            std::vector<std::uint8_t> px[2];
+            for (int k = 0; k < 2; ++k) {
+                Scene s{"mirror ball"};
+                GameObject* b = s.CreateGameObject("Ball");
+                auto* bm = b->AddComponent<MeshRenderer>();
+                bm->mesh = Mesh::Sphere(1.0f, 32, 24);
+                bm->color = Color{0.95f, 0.95f, 0.95f, 1.0f};
+                bm->metallic = 1.0f;
+                bm->roughness = 0.05f;
+                b->transform->localPosition = Vec3{0, 2, 0};
+                skyScene(s, 35.0f, 0.7f, false);
+                sc->Screen().sky.cloudsInEnvironment = k == 0;
+                px[k] = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                CHECK(sc->LastStats().environment);
+            }
+            sc->Screen().sky.cloudsInEnvironment = true;
+            const double d = MeanAbs(px[0], px[1], nullptr);
+            std::printf("  the mirror ball with and without the clouds in the environment: mean difference %.2f\n", d);
+            CHECK(d > 2.0);
+        }
+        // 10. The clouds' shadow in the volumetric fog: the light the fog's cells scatter (its atlas, read back) is less
+        //     under clouds (one unit = 50 m, so the fog's 200 units are kilometres under the cloud layer).
+        if (r->GetDevice()->GetComputeCaps().compute) {
+            const int W = 64, H = 48;
+            const Vec3 eye{0, 2, 0};
+            sc->Screen().sky.metresPerUnit = 50.0f;
+            sc->Screen().sky.aerialScale = 0.0f;   // the fog's own sunlight only (the air's sky light is not under the shadow)
+            sc->Screen().fog.on = true;
+            double light[2] = {};
+            std::vector<std::uint8_t> px[2];
+            for (int k = 0; k < 2; ++k) {
+                Scene s{"fog under clouds"};
+                skyScene(s, 60.0f, k == 0 ? 0.0f : 1.0f, false);   // overcast
+                s.renderSettings.fog = true;
+                s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+                s.renderSettings.fogDensity = 0.01f;
+                s.renderSettings.fogColor = Color::FromBytes(0, 0, 0);   // its light all the sun's
+                const Vec3 toSun = SunDirection();
+                const Vec3 look = Vec3{toSun.x, -0.3f, toSun.z}.Normalized();   // towards the sun's side, a little down
+                const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 500.0f) * Mat4::LookAt(eye, eye + look, Vec3{0, 1, 0});
+                px[k] = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                CHECK(sc->LastStats().volumetricFog && sc->LastStats().clouds == (k == 1));
+                std::vector<std::uint8_t> atlas;
+                CHECK(sc->VolumetricFogPasses().DebugReadAtlas(atlas));
+                double sum = 0;
+                for (std::size_t i = 0; i < atlas.size(); i += 4) sum += atlas[i] + atlas[i + 1] + atlas[i + 2];
+                light[k] = atlas.empty() ? 0.0 : sum / (double)(atlas.size() / 4);
+            }
+            sc->Screen().fog.on = false;
+            sc->Screen().sky.metresPerUnit = 1.0f;
+            sc->Screen().sky.aerialScale = 1.0f;
+            std::printf("  the fog's scattered light (atlas mean): %.1f clear, %.1f under clouds\n", light[0], light[1]);
+            CHECK(light[1] < light[0] * 0.95);   // the shadow map averages about 0.8 over the fog's cells here
+        }
+        // 5. The switch back: OKAY_ATMOSPHERE=0 / sky.atmosphere false draws the analytic sky (no tables, no clouds).
+        {
+            sc->Screen().sky.atmosphere = false;
+            Scene s{"analytic"};
+            skyScene(s, 40.0f, 0.5f, false);
+            const Vec3 eye{0, 2, 0};
+            const Mat4 vp = Mat4::Perspective(60.0f, 1.5f, 0.1f, 500.0f) * Mat4::LookAt(eye, Vec3{1, 2.5f, 0}, Vec3{0, 1, 0});
+            rhitest::Bytes(r->RenderScene(s, vp, eye, 48, 32, black), 48, 32);
+            CHECK(sc->LastStats().sky && !sc->LastStats().atmosphere && !sc->LastStats().clouds);
+            sc->Screen().sky.atmosphere = true;
+            // The scene's own switch (the editor's Realistic Sky) does the same; its Sun Strength brightens the sky.
+            s.renderSettings.skyAtmosphere = false;
+            rhitest::Bytes(r->RenderScene(s, vp, eye, 48, 32, black), 48, 32);
+            CHECK(sc->LastStats().sky && !sc->LastStats().atmosphere);
+            s.renderSettings.skyAtmosphere = true;
+            s.renderSettings.cloudCover = 0.0f;
+            double bright[2] = {};
+            for (int k = 0; k < 2; ++k) {
+                s.renderSettings.skySunStrength = k == 0 ? 8.0f : 16.0f;
+                const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, 48, 32, black), 48, 32);
+                CHECK(sc->LastStats().atmosphere);
+                for (int i = 0; i < 48 * 32; ++i) bright[k] += Luma(px, (std::size_t)i * 4);
+            }
+            std::printf("  the sky's mean brightness: sun strength 8 %.1f, 16 %.1f\n", bright[0] / (48 * 32), bright[1] / (48 * 32));
+            CHECK(bright[1] > bright[0] * 1.1);
+        }
+        // Pictures (OKAY_TEST_SHOTS): noon, sunset and cloudy at 960 x 540, the atmosphere and the clouds each on and off.
+        if (shots) {
+            const int W = 960, H = 540;
+            struct Shot { const char* name; float elevation; float cover; bool atm; bool clouds; float fromSun; };   // degrees
+            const Shot list[] = {
+                {"sky_noon_atmosphere", 55.0f, 0.0f, true, false, 150.0f},
+                {"sky_noon_analytic", 55.0f, 0.0f, false, false, 150.0f},
+                {"sky_sunset_atmosphere", 4.0f, 0.0f, true, false, 25.0f},
+                {"sky_sunset_analytic", 4.0f, 0.0f, false, false, 25.0f},
+                {"sky_cloudy_volumetric", 35.0f, 0.55f, true, true, 60.0f},
+                {"sky_cloudy_flat_layer", 35.0f, 0.55f, true, false, 60.0f},
+                {"sky_cloudy_analytic", 35.0f, 0.55f, false, false, 60.0f},
+                {"sky_sunset_clouds", 6.0f, 0.45f, true, true, 20.0f},
+            };
+            for (const Shot& sh : list) {
+                sc->Screen().sky.atmosphere = sh.atm;
+                sc->Screen().sky.clouds = sh.clouds;
+                Scene s{"shot"};
+                skyScene(s, sh.elevation, sh.cover, true);
+                s.renderSettings.tonemap = true;   // the HDR chain: the sky in linear light, tone-mapped
+                sc->Screen().antiAliasing = AntiAliasing::Temporal;   // the default: the clouds' history settles over frames
+                const Vec3 eye{0, 3, 0};
+                const Vec3 toSun = SunDirection();
+                const float yaw = std::atan2(toSun.z, toSun.x) + sh.fromSun * 0.0174533f;
+                const Vec3 look{std::cos(yaw), 0.12f, std::sin(yaw)};
+                const Mat4 vp = Mat4::Perspective(62.0f, (float)W / H, 0.1f, 2000.0f) * Mat4::LookAt(eye, eye + look, Vec3{0, 1, 0});
+                std::vector<std::uint8_t> px;
+                for (int f = 0; f < 12; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                rhitest::SaveUpright(std::string(shots) + "/" + sh.name + ".png", rhitest::FlipRows(px.data(), W, H), W, H);
+                std::printf("  saved %s.png (atmosphere %d, clouds %d)\n", sh.name, (int)sc->LastStats().atmosphere,
+                            (int)sc->LastStats().clouds);
+            }
+            // The second round's pairs (960 x 540, TAA, 12 frames each): clouds in front of a far mountain or behind it;
+            // a mirror ball with the clouds in the environment or without; the cloud shadow by the shapes or by coverage
+            // only (the ground from 3 km, one unit = 50 m); sunlit fog under clouds or clear.
+            sc->Screen().sky.atmosphere = true;
+            sc->Screen().sky.clouds = true;
+            auto bigShot = [&](const char* name, Scene& s, const Vec3& eye, const Vec3& at, float farPlane) {
+                const Mat4 vp = Mat4::Perspective(55.0f, (float)W / H, 0.5f, farPlane) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+                std::vector<std::uint8_t> px;
+                for (int f = 0; f < 12; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, black), W, H);
+                rhitest::SaveUpright(std::string(shots) + "/" + name + ".png", rhitest::FlipRows(px.data(), W, H), W, H);
+                std::printf("  saved %s.png\n", name);
+            };
+            for (int k = 0; k < 2; ++k) {
+                sc->Screen().sky.cloudsInFrame = k == 0;
+                Scene s{"mountain shot"};
+                mountainScene(s, 0.6f);
+                s.renderSettings.tonemap = true;
+                bigShot(k == 0 ? "sky_mountain_clouds_in_front_v2" : "sky_mountain_clouds_behind_v2", s, Vec3{0, 2, 0},
+                        Vec3{100, 28.8f, 0}, 20000.0f);
+            }
+            sc->Screen().sky.cloudsInFrame = true;
+            for (int k = 0; k < 2; ++k) {
+                sc->Screen().sky.cloudsInEnvironment = k == 0;
+                Scene s{"ball shot"};
+                GameObject* b = s.CreateGameObject("Ball");
+                auto* bm = b->AddComponent<MeshRenderer>();
+                bm->mesh = Mesh::Sphere(1.0f, 48, 32);
+                bm->color = Color{0.95f, 0.95f, 0.95f, 1.0f};
+                bm->metallic = 1.0f;
+                bm->roughness = 0.05f;
+                b->transform->localPosition = Vec3{0, 2, 0};
+                skyScene(s, 35.0f, 0.6f, true);
+                s.renderSettings.tonemap = true;
+                bigShot(k == 0 ? "sky_reflection_clouds_v2" : "sky_reflection_no_clouds_v2", s, Vec3{0, 2.6f, 3.2f}, Vec3{0, 2, 0}, 2000.0f);
+            }
+            sc->Screen().sky.cloudsInEnvironment = true;
+            sc->Screen().sky.metresPerUnit = 50.0f;
+            for (int k = 0; k < 2; ++k) {
+                sc->Screen().sky.cloudShadowShape = k == 0;
+                Scene s{"ground shot"};
+                skyScene(s, 50.0f, 0.6f, true);
+                s.renderSettings.tonemap = true;
+                bigShot(k == 0 ? "sky_shadow_shapes_v2" : "sky_shadow_coverage_only_v2", s, Vec3{0, 60, 0}, Vec3{60, 0, 0.5f}, 1000.0f);
+            }
+            sc->Screen().sky.cloudShadowShape = true;
+            if (r->GetDevice()->GetComputeCaps().compute)
+                for (int k = 0; k < 2; ++k) {
+                    sc->Screen().fog.on = true;
+                    Scene s{"fog shot"};
+                    skyScene(s, 25.0f, k == 0 ? 0.0f : 0.7f, true);
+                    s.renderSettings.tonemap = true;
+                    s.renderSettings.fog = true;
+                    s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+                    s.renderSettings.fogDensity = 0.01f;
+                    s.renderSettings.fogColor = Color::FromBytes(20, 22, 26);
+                    const Vec3 toSun = SunDirection();
+                    const Vec3 eye{0, 2, 0};
+                    bigShot(k == 0 ? "sky_fog_clear_v2" : "sky_fog_under_clouds_v2", s, eye, eye + Vec3{toSun.x, 0.05f, toSun.z}, 2000.0f);
+                    sc->Screen().fog.on = false;
+                }
+            sc->Screen().sky.metresPerUnit = 1.0f;
+        }
+        sc->Screen() = keep;
+    }
 
     TEST_STEP("small casters: ones narrower than a texel of a cascade are left out of it (SceneRenderer::SmallCasterTexels)");
     {

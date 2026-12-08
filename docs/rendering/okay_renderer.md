@@ -55,7 +55,7 @@ rendering foundation are not used.
 |---|---|---|
 | `okr::Device` | `engine/include/okay/Render/OkayRenderer/Device.hpp` | Buffers, textures, render targets (colour and/or depth; a sampled depth is a shadow map; read-back), programs (built `.okayshader` containers per shading language, their uniforms), views (numbered passes drawn in order), draw state, submit, frame, read-back, caps, last-frame counts. Matrices column-major, clip space OpenGL's; pictures RGBA8 top-down. |
 | `okr::OkayRenderer` | `OkayRenderer.hpp`, `engine/src/Render/OkayRenderer/OkayRenderer.cpp` | Picks the backend (below), owns the device and the scene path, `RenderScene` (w*h RGBA8, the old renderers' `RenderToPixels` shape), drops to the software renderer for good when the device fails, `FromEnvironment` for the editor and player. |
-| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `assets/shaders/okr/lit.okayshader`, `shadow.okayshader` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the local light tiles (views 4-67), the colour pass (view 68), read-back. |
+| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `assets/shaders/okr/lit.okayshader`, `shadow.okayshader` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the local light tiles (views 4-67), the clouds (68-70), the colour pass (view 71), read-back (the views table under "The scene"). |
 | bgfx backend | `engine/src/Render/OkayRenderer/bgfx/BgfxDevice.cpp` | `okr::Device` on bgfx. Headless: no window, everything drawn into our targets and read back (blit to a read-back texture, `bgfx::read`). bgfx's fatal errors are caught by our callback (no abort): the device reports `Failed()`. |
 | Shader containers | `ShaderBinary.hpp`, `ShaderCompile.hpp` (the shader pipeline, `docs/rendering/okay_renderer_shaders.md`) | One writer of bgfx's shader binary (version 14) and one `CompileHlsl` (D3DCompile) for the engine; the device uses them for its programs. |
 | C interface | `OkayRendererC.h`, `OkayRendererC.cpp` | `okr_create(backend)`, caps, buffers, textures, targets, programs (`.okayshader` text, compiled for the backend), views, uniforms, textures, state, submit, frame, read-back, last-frame draws. Handles are 16-bit ids in structs. |
@@ -130,11 +130,16 @@ has run here (no Vulkan driver, no Mac): unverified.
 
 | Views | What | Program |
 |---|---|---|
-| 0-3 | the sun's cascades in one depth atlas (`PlanShadows`) | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters) |
-| 4-67 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light) | the same |
-| 68 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
-| 69 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
-| 70+ | the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
+| 0-3 | the sun's cascades in one depth atlas (`PlanShadows`); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
+| 4-67 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame view 4 is the traces' smoothing and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `rtresolve`, `raytrace` MODE 4, `ddgi` |
+| 68-70 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
+| 71 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
+| 72-76 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
+| 77 | the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` |
+| 78 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
+| 79+ | the motion / SSR / fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
+| 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
+| last - 2 | the occluders' small depth (`OcclusionCull`) | `lineardepth` |
 | last - 1 | the present copy into a window or host texture (`PresentScene`) | `post` with a copy surface |
 | last | the read-back copy | (device) |
 
@@ -429,7 +434,7 @@ fought).
   post chain the sky term is replaced in the encoded colour, not in linear light. Since physically based light, `MODE 2` is
   lit's own environment weight (the split sum with multiple scattering) and the subtracted term is the environment cube's
   prefiltered level for the surface's roughness, read as lit reads it ("Physically based light").
-- Views: the motion, surface and weight passes, SSR, then the post chain, then TAA, all from view 70 on (`kPostView`).
+- Views: the motion, surface and weight passes, SSR, then the post chain, then TAA, all from view 79 on (`kPostView`; the views table under "The scene").
 - **Pictures:** `tests/render_bench/baseline/gl` is the old OpenGL renderer's pictures, which has neither TAA nor SSR, so
   it is not replaced: `check_backend.py` compares like for like (`OKAY_ANTIALIAS=host`, `OKAY_SSR=0` unless the caller
   sets them; 9 of 9 close). With the real defaults every bench scene moves, from TAA alone (mean 0.4-5.5 against the
@@ -1211,6 +1216,100 @@ shows the ranked 8; a clear coat or sheen map at half strength gives the halfway
 stretch like the rotation. `okay_renderer`: glTF extension import (transmission, ior, volume distance, the maps' paths)
 and save / load round trip. Not run on Direct3D, Vulkan or Metal.
 
+## Sky: atmosphere and clouds (2026-12-07)
+
+`Sky.hpp` / `Sky.cpp`, `assets/shaders/okr/atmosphere.okayshader`, `clouds.okayshader`, `sky.okayshader`'s physical branch.
+It extends the sky pass (`SkyPass`, the Procedural sky mode): no second sky. `ScreenSettings::sky` (`SkySettings`), on by
+default (rule 17); `OKAY_ATMOSPHERE=0` goes back to the gradient sky, `OKAY_CLOUDS=0` to the flat cloud layer. The Colour
+sky mode is unchanged. The old renderers do not have it, so `check_backend.py` sets both to 0 for like-for-like pictures.
+
+- **The atmosphere** (`AtmosphereModel`: an Earth-like planet, 6360 km ground radius and a 100 km atmosphere; Rayleigh
+  scattering (5.802, 13.558, 33.1) per 1000 km with an 8 km scale height, Mie scattering 3.996 and absorption 4.40 per
+  1000 km with 1.2 km and g 0.8, an ozone tent from 10 to 40 km absorbing (0.650, 1.881, 0.085) per 1000 km: the values
+  quoted in Hillaire 2020). Three tables, each one full-screen pass into an RGBA16F target:
+  - transmittance (256 x 64), by height and angle with Bruneton and Neyret's mapping, 40 steps a texel;
+  - multiple scattering (32 x 32), by sun angle and height: Hillaire's second-order integral over 64 directions and
+    20 steps each, divided by 1 - f_ms (every order after the first), the ground's bounce included;
+  - sky view (192 x 108), the camera's whole sky for the sun as it is (azimuth from the sun, elevation squared towards the
+    horizon), 30 steps a texel with the sun through the transmittance table and the multiple scattering table.
+  The first two are drawn again only when the model changes, the sky view when the sun's height moves by 0.001 or the
+  camera's height by 10 m, all in a device frame of their own before the frame (as the environment bake). The sky pass
+  reads the sky view by direction, adds the sun's disc through the transmittance table, times `sunIlluminance` (16, in
+  the frame's linear light); the environment bake (`sky (CUBE)`) draws the same sky, so image-based light matches it.
+  Without RGBA16F targets the analytic sky stays.
+- **Aerial perspective and the fog:** where the volumetric fog runs, each froxel cell gets the air too: the Rayleigh and
+  Mie scattering of the sun (through the transmittance table and the sun's shadow cascades) and of the sky's light (the
+  multiple scattering table), with the air's mean extinction added to the fog's density (one grey transmittance, the
+  light chromatic). Distances in world units count as metres (`metresPerUnit`), stretched by `aerialScale` (1). The fog's
+  sun colour is the light's colour times the air's transmittance for the sun's height over the overhead sun's, so the fog
+  is lit redder at sunset.
+- **The clouds** (`CloudLayer`): one layer from 1.5 to 4 km over the round planet, ray-marched (48 steps over at most 24 km, 5 towards the
+  sun) at half the frame's width and height (a quarter of its pixels). The density is the weather map's coverage (128 x 128,
+  four octaves of periodic Perlin noise from `NoiseField`, equalised by rank so a cover of c covers exactly c of it) times a
+  height profile (rounded base, tops that rise with the coverage), eroded by a shape volume (32^3 Perlin-Worley and finer
+  Worley from `NoiseField`, packed as 32 tiles with a wrap-around border): where the noise is below 1 - coverage x
+  profile nothing is left, so edges break into puffs. Lit by the sun (its colour through the atmosphere at the
+  layer, from the CPU) with a two-lobe Henyey-Greenstein phase (g 0.75 and -0.25), three octaves of lower extinction for
+  multiple scattering, the powder term, and the sky's ambient light. Each frame's start along the ray is shifted (interleaved
+  gradient noise), and a resolve pass blends the last frames, reprojected with the camera's view slot's last
+  view-projection and clamped to the neighbourhood (a fixed start where the frame chain keeps no slot). The scene's
+  `cloudCover`, `cloudDensity`, `cloudScale` and `cloudSpeed` (with the wind) drive it: no new scene keys. The sky pass
+  puts the clouds over the atmosphere; the environment light keeps the flat layer.
+- **The cloud shadow:** a 128 x 128 top-down map over 8 km around the camera (snapped to its texels), from each ground
+  point towards the sun through the layer, drawn into the light data picture's new region 3 (lit's sampler limit: the
+  terrain surface already uses 16), and lit multiplies the sun's light by it. The shadow follows the coverage and height
+  profile (not the shape noise), so it is a little larger than the clouds' eroded edges. NoiseField gained a period (Perlin2/3,
+  Worley3) so the noise textures tile.
+
+Views: the clouds' three passes (shadow, march, resolve) run in views 68-70 (`PassOfView` "clouds"), before the colour view (now 71); the see-through items' copy and draw follow it (72-77), the depth is 78 and the post passes start at 79 (the table under "The scene").
+
+Measured (Mesa llvmpipe under Xvfb, `okay_renderer_gl`, "the physical sky"; `okay_renderer` for the CPU maths):
+the CPU's transmittance straight up from the ground equals the hand-worked closed form (0.9359, 0.8635, 0.7587) to 2e-4
+(and from 50 km); the GPU table's zenith texel 0.937 0.867 0.761 (8-bit read-back), every sampled texel within 0.004 of the
+CPU's numeric integral; the multiple scattering table grows with the sun's height. Looking level 30 degrees beside the sun,
+red over blue just above the horizon: 1.64 at sunset against 0.79 higher up and 0.97 at noon. With the sun overhead and
+one weather tile across the shadow map, a cover of 0.3 shades 0.296 of the ground and 0.6 shades 0.594 (the weather map:
+0.301 and 0.604). The floor seen from 3 km (one unit = 50 m): mean brightness 203.5 clear, 164.1 under a 0.7 cover, 203.5
+with the shadow's strength at 0. A dark wall 150 units away behind thin fog with the air stretched 300 times: red 28 /
+blue 27 becomes 176 / 237. A frame at 320 x 180 with the HDR chain: analytic sky 35-48 ms, atmosphere 40-43 ms, with the
+clouds 45-46 ms (the machine was shared and noisy); the sun moving every frame costs the same either way (about 760 ms,
+nearly all of it the environment bake drawn again each frame, as before). Pictures (960 x 540, not in the repository):
+noon, sunset and cloudy, each with the atmosphere and the clouds on and off.
+
+**Second round (2026-12-07):**
+
+- **Clouds in the environment light and reflections:** the environment bake draws the clouds into each cube face after the
+  sky (`clouds.okayshader` MODE 3: the same march for the texel's direction, 16 steps and 2 towards the sun, no history,
+  blended as light + background x transmittance), seen from the camera's height with the scene's drift. Switch:
+  `SkySettings::cloudsInEnvironment`. A mirror ball under a 0.7 cover: mean picture difference 5.6-6.0 with them in or left
+  out.
+- **Clouds inside the frame:** while the camera is below the layer, the resolved clouds are put on a dome at the layer's
+  base (MODE 4: a 64 x 16 grid of directions placed in the vertex program, its depth held inside the far plane) drawn after
+  the meshes with the depth test, so a mesh nearer than the clouds' base along a pixel's ray hides them and a farther one
+  (a mountain) is covered; the sky pass then leaves the clouds out. The base is used as the clouds' depth (their bottoms sit
+  there; a mountain inside the layer is a little wrong). Switch: `cloudsInFrame` (off: behind everything, as before). A
+  dark wall 10 km away seen from the ground: 2535 of its 3586 pixels covered, 0 with the switch off; a box 20 m away: 0 of
+  62 pixels changed.
+- **The fog under the clouds:** the froxel fog's sunlight is multiplied by the cloud shadow map (the light data picture's
+  region, a compute texture in the scatter pass). The fog's scattered light (its atlas, read back): 33.7 clear, 6.6 under
+  an overcast sky (the pinned clock below).
+- **Shadows from the cloud shapes:** the shadow map runs the march's density with the shape noise (16 steps). Cover 0.3 /
+  0.6 shades 0.207 / 0.425 of the ground (0.297 / 0.593 by coverage only, `cloudShadowShape` off).
+- **A settable clock:** `SkySettings::clockSeconds` >= 0 makes the sky's time and the clouds' drift a function of it alone
+  (real time otherwise). The tests pin it at 0, and every cloud number above is the same on every run (two runs compared).
+- **Editor:** the Sky panel (Procedural mode) has "Realistic Sky" (on/off), "Sun Strength" and "Ground Colour", with the
+  accurate terms in their tooltips (rule 19f), and tooltips on the cloud controls ("Cloud Scale" is now shown as "Cloud
+  Size"). They are scene settings (`Scene::RenderSettings::skyAtmosphere`, `skySunStrength`, `skyGroundAlbedo`), saved
+  as a `skyair` record only when they differ from the defaults; the renderer takes them each frame
+  (`OKAY_ATMOSPHERE=0` still turns the atmosphere off).
+- **Frame buffers:** bgfx frees a destroyed frame buffer only after the next frame, and an environment bake makes about 60
+  (one per cube face and level) of its 128; with a resized frame in the same frame the device ran out (the OpenGL test fell
+  back to software). The bake now ends with one empty frame.
+
+Not done: never run on Direct3D / Vulkan / Metal; the clouds are not in the volumetric fog as a medium (only their shadow
+is); the cloud shadow covers 8 km around the camera; from above or inside the layer the clouds stay behind every mesh; the
+environment's clouds do not drift between bakes; no night sky from the atmosphere (the moon), the stars stay as they were.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -1226,7 +1325,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
    Instancing groups per LOD.
 3. **A render graph.** Passes declare what they read and write (shadow atlas, colour, depth, post pictures); the graph
    orders them, gives each its view id, reuses targets whose lifetimes do not overlap, and skips passes nobody reads. This
-   replaces today's fixed view numbers (0-3, 4-67, 68, 69, 70+) and makes per-pass timing and new passes cheap to add.
+   replaces today's fixed view numbers (0-3, 4-67, 68-70, 71, 72-77, 78, 79+) and makes per-pass timing and new passes cheap to add.
 4. **Screen-space reflections** (a first version is built: stage 4 part 6, off by default). From the linear depth and a normal / roughness picture written by the colour pass (a
    second render target): a ray march in screen space with a hierarchical depth step, fading at the screen edges and with
    roughness, mixed with the sky reflection the material already has. Off on the software renderer.
@@ -1336,6 +1435,7 @@ programs; both a present path instead of read-back.
 | Textures (part 5) | `okr_shaders`: cube textures in every target (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube through our checker), the container's dimension, misuse errors. `okay_renderer` (Noop): levels and sizes, refusals, streaming far / near, `PlanDdsUpload` (a short chain completed, from a later level, a size not a multiple of 4 decoded). `okay_renderer_gl`: six cube faces x three levels sampled by direction (face row order), RGBA16F, a solid block of each BC format against our decoder, BC1 / BC3 .dds in a scene against RGBA8 and the old GL renderer, streaming far / near / upload cap / budget | headless; Linux with Xvfb |
 | Ambient occlusion by horizons | `okay_renderer_gl`: a corner darker than open floor (0.85 vs 0.99), a still frame settles (frame 15 vs 16 mean 0.14), no halo behind a sliding box, `OKAY_AO=legacy` still runs the old SSAO. `okr_shaders*`: gtao in every target | Linux with Xvfb |
 | Volumetric fog | `okr_shaders`: both compute passes (a compare texture in a compute program) in every target, SPIR-V and MSL checked. `okay_renderer_gl`: the grid without light scattering against lit's analytic fog (mean 0.06), the sun's shafts under a roof (46.9 vs 160.2), a point light's glow | headless; Linux with Xvfb |
+| Physical sky (atmosphere, clouds) | `okay_renderer`: transmittance against the hand-worked closed form (ground and 50 km), the tables' mapping both ways, the sun redder near the horizon, the single-scattering sunset; the weather map covers exactly the asked fraction, the shape volume tiles. `okay_renderer_gl`: the GPU transmittance table against the closed form and the CPU integral (largest difference 0.004), multiple scattering, a redder sunset horizon, cloud cover 0.3 / 0.6 -> 0.296 / 0.593 of the ground shaded, the floor darker under clouds (203.5 -> 162.6), aerial perspective in the fog, the switch back. `math_geometry`: NoiseField's period | headless; Linux with Xvfb |
 | Screen effects (part 6) | `okay_renderer` (Noop): Halton values, the jitter cycle and its mean, `JitterMatrix`, `ParseAntiAliasing`, TAA and SSR passes counted, one sample with TAA. `okay_renderer_gl`: a still box with TAA against a 16-sample reference (edge pixels 67.9 -> 23.2 mean error), a box moving 1.5 pixels a frame leaves no background pixel brighter than 24 behind it, a mirror floor shows the red cube (200 redness), half-rough fainter (50), rough none (0). `okr_shaders*`: motion, taa, ssr in every target | headless; Linux with Xvfb |
 | OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
 

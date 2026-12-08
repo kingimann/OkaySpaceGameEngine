@@ -491,6 +491,17 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                 rs.skyMode = v.skyMode; rs.skySunDisc = v.skySunDisc; rs.skySunHalo = v.skySunHalo; rs.skyHaze = v.skyHaze;
                 rs.cloudCover = v.cloudCover; rs.cloudDensity = v.cloudDensity; rs.cloudSpeed = v.cloudSpeed; rs.cloudScale = v.cloudScale;
             }
+        } else if (token == "skyair") {
+            int on = 1;
+            Scene::RenderSettings v;
+            in >> on >> v.skySunStrength >> v.skyGroundAlbedo.r >> v.skyGroundAlbedo.g >> v.skyGroundAlbedo.b;
+            if (clear) {
+                auto& rs = scene.renderSettings;
+                rs.skyAtmosphere = on != 0;
+                rs.skySunStrength = std::max(v.skySunStrength, 0.0f);
+                rs.skyGroundAlbedo = Color{std::clamp(v.skyGroundAlbedo.r, 0.0f, 1.0f), std::clamp(v.skyGroundAlbedo.g, 0.0f, 1.0f),
+                                           std::clamp(v.skyGroundAlbedo.b, 0.0f, 1.0f), 1.0f};
+            }
         } else if (token == "post") {
             Scene::RenderSettings::PostSettings p;
             int bloom = 0, grading = 0, fxaa = 0, ssao = 0, dof = 0;

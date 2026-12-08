@@ -42975,7 +42975,17 @@ static okay::ui2d::Tex SpriteEdTexture(okay::Image& img, okay::ui2d::Tex& tex, i
 // to an SDL texture for a crisp nearest-neighbour preview.
 void DrawSpriteEditor(EditorState& ed) {
     namespace fs = std::filesystem;
+    // UI round 12 (audit item 45): a first size that holds the tool rows and a 32 x 32 canvas at 12x (OkayUI's default for a window
+    // never sized is 320 x 240, which cut the rows at every UI scale)
+    ImGui::SetNextWindowSize(ImVec2(UiPx(720), UiPx(620)), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Sprite Editor", &g_showSpriteEditor)) { ImGui::End(); return; }
+    // the rows below wrap rather than run past the window's right edge (a narrow window, a large UI scale)
+    const float spRight = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    auto spSameLine = [&](float w) {
+        if (okay::edlayout::FitsOnRow(ImGui::GetItemRectMax().x, ImGui::GetStyle().ItemSpacing.x, w, spRight)) { ImGui::SameLine(); return true; }
+        return false;
+    };
+    auto spButtonW = [](const char* label) { return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f; };
     static okay::Image img(32, 32);
     static okay::ui2d::Tex tex = nullptr; static int texW = 0, texH = 0; static bool texDirty = true;
     static float pri[4] = {0.90f, 0.32f, 0.36f, 1.0f};
@@ -43001,10 +43011,10 @@ void DrawSpriteEditor(EditorState& ed) {
     if (ImGui::Button("Clear")) { pushUndo(); img.Fill(okay::Color(0, 0, 0, 0)); texDirty = true; ed.dirty = true; }
     ImGui::SameLine();
     if (ImGui::Button("Undo") && !undo.empty()) { img = undo.back(); undo.pop_back(); texDirty = true; ed.dirty = true; }
-    ImGui::SameLine(); ImGui::TextDisabled("|"); ImGui::SameLine();
+    if (spSameLine(ImGui::CalcTextSize("|").x + ImGui::GetStyle().ItemSpacing.x + UiPx(130))) { ImGui::TextDisabled("|"); ImGui::SameLine(); }
     ImGui::SetNextItemWidth(UiPx(130));
     ImGui::Combo("##spshape", &shape, "Square\0Circle\0Triangle\0Diamond\0Star\0Ring\0Heart\0Rounded Square\0Pentagon\0Hexagon\0");
-    ImGui::SameLine();
+    spSameLine(spButtonW("Fill Shape"));
     if (ImGui::Button("Fill Shape")) { pushUndo(); img.Fill(okay::Color(0, 0, 0, 0)); PaintSpriteShape(img, shape, curCol()); texDirty = true; ed.dirty = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Replace the canvas with the selected shape in the current colour");
 
@@ -43012,7 +43022,7 @@ void DrawSpriteEditor(EditorState& ed) {
     const char* toolNames[4] = {"Pencil", "Eraser", "Fill", "Pick"};
     const char* toolKeys[4]  = {"P", "E", "F", "I"};
     for (int i = 0; i < 4; ++i) {
-        if (i) ImGui::SameLine();
+        if (i) spSameLine(spButtonW(toolNames[i]));
         bool on = (tool == i);
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, AccentCol(0.85f));   // follow the accent theme
         if (ImGui::Button(toolNames[i])) tool = i;
@@ -43030,7 +43040,7 @@ void DrawSpriteEditor(EditorState& ed) {
             img = undo.back(); undo.pop_back(); texDirty = true; ed.dirty = true;
         }
     }
-    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(220));
+    spSameLine(ImGui::GetFrameHeight()); ImGui::SetNextItemWidth(UiPx(220));   // (no inputs: a swatch a frame high)
     ImGui::ColorEdit4("##spcol", pri, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_NoInputs);
     // Small preset palette.
     static const ImU32 kPal[] = {
@@ -43038,7 +43048,7 @@ void DrawSpriteEditor(EditorState& ed) {
         IM_COL32(245,220,60,255), IM_COL32(90,200,90,255), IM_COL32(60,150,240,255), IM_COL32(150,90,220,255),
         IM_COL32(120,80,50,255), IM_COL32(150,150,160,255), IM_COL32(250,180,200,255), IM_COL32(0,0,0,0) };
     for (int i = 0; i < (int)(sizeof(kPal) / sizeof(kPal[0])); ++i) {
-        ImGui::SameLine();
+        spSameLine(UiPx(16));
         ImVec4 c = ImGui::ColorConvertU32ToFloat4(kPal[i]);
         ImGui::PushID(1000 + i);
         if (ImGui::ColorButton("##pal", c, ImGuiColorEditFlags_AlphaPreview, ImVec2(UiPx(16), UiPx(16)))) { pri[0] = c.x; pri[1] = c.y; pri[2] = c.z; pri[3] = c.w; }
@@ -43184,6 +43194,7 @@ void DrawSpriteEditor(EditorState& ed) {
 }
 
 void DrawUIThemer(EditorState& ed) {
+    ImGui::SetNextWindowSize(ImVec2(UiPx(560), UiPx(560)), ImGuiCond_FirstUseEver);   // UI round 12: not OkayUI's 320 x 240 default
     if (!ImGui::Begin("UI Theme", &g_showUIThemer)) { ImGui::End(); return; }
     oked::DrawUIThemeWindowBody(ed);   // editor/UIRuntimeTools.cpp: 12 looks, roles, apply, save / load
     ImGui::End();
@@ -46511,6 +46522,18 @@ int main(int argc, char** argv) {
             // OKAY_UI_DEMO_ANIM=1: give the selection an Animator with a few keys and open
             // the Animation window (screenshots of the timeline).
             if (std::getenv("OKAY_UI_ASSETS") && s_focusFrames == 31) g_showAssetManager = true;
+            // OKAY_UI_PANEL="Sprite Editor,Animator": open those panels (their labels in Window > Panels) and bring them forward
+            // (UI round 12: screenshots of windows no other hook opens).
+            if (const char* pn = std::getenv("OKAY_UI_PANEL"); pn && s_focusFrames > 30 && s_focusFrames < 90) {
+                int npd = 0; const DockPanelDef* pd = DockPanels(npd);
+                std::string all = pn, cur;
+                for (char c : all + ",") {
+                    if (c != ',') { cur += c; continue; }
+                    for (int i = 0; i < npd; ++i)
+                        if (cur == pd[i].label && pd[i].open) { *pd[i].open = true; if (s_focusFrames > 32) ImGui::SetWindowFocus(pd[i].window); }
+                    cur.clear();
+                }
+            }
             // OKAY_UI_SCRIPT=1: give the selection a starter C# script and open the Script
             // Editor; OKAY_UI_VS=1: open the node editor on a small demo graph (screenshots).
             // OKAY_UI_TYPE="text": type it into whatever has focus, a character every 3
@@ -46548,7 +46571,7 @@ int main(int argc, char** argv) {
             if (const char* pop = std::getenv("OKAY_UI_IDE_POPUP"); pop && s_focusFrames == 75) {
                 ImGui::SetWindowFocus("Script Editor");
                 const std::string p = pop;
-                ScriptEditorDemo(p);   // quickopen | palette | search | rename | quickfix
+                ScriptEditorDemo(p);   // quickopen | palette | search | rename | quickfix | quickref
             }
             // OKAY_UI_SCRIPT=open: the selection's own script; =lua: a Lua starter script; =luaerr: a Lua
             // script with a syntax error and a misspelled engine name (the checks, in screenshots).

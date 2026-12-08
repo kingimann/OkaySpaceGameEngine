@@ -297,15 +297,15 @@ void ScriptIdeApp::Impl::drawQuickReference(float X, float Y, float W, float H) 
     if (beginDialog(cfg.idPrefix + "_csref", X, Y, W, H, bw, bh, bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("C# Quick Reference: each of these works in a script");
-        UI::SetCursorScreenPos(UI::Vec2(bx - 4, UI::GetCursorScreenPos().y + 4));
-        if (UI::BeginChild((cfg.idPrefix + "_csreflist").c_str(), bw - 20, bh - 90, false)) {
+        UI::SetCursorScreenPos(UI::Vec2(bx - px(4.0f), UI::GetCursorScreenPos().y + px(4.0f)));
+        if (UI::BeginChild((cfg.idPrefix + "_csreflist").c_str(), bw - px(20.0f), bh - px(90.0f), false)) {
             for (const auto& r : CSharpQuickReference()) {
                 UI::TextColored(206, 214, 250, r.first.c_str());
                 UI::TextDisabled(("    " + r.second).c_str());
             }
         }
         UI::EndChild();
-        UI::SetCursorScreenPos(UI::Vec2(bx, by + bh - 52));
+        UI::SetCursorScreenPos(UI::Vec2(bx, by + bh - px(52.0f)));
         if (UI::Button("Close##csref") || UI::IsKeyPressed(UI::KeyId_Escape, false)) refOpen = false;
     }
     UI::End();

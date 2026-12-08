@@ -37,7 +37,10 @@ UI::Color32 Lift(unsigned c, float t) {   // a colour moved towards white by t
 float TextW(float size, const char* t) { const float base = UI::GetFontSize(); return base > 0.0f ? UI::CalcTextWidth(t) * size / base : 0.0f; }
 }  // namespace
 
-float VisualScriptApp::Impl::scale() const { return kLayout * vsed::State().zoom; }
+// The graph is drawn at kLayout x the person's zoom x the host's UI scale (UI round 12, audit item 47): at 150% the text is half again as
+// big, so the blocks are too, and a block's header, rows and plugs keep their room around the text. The zoom shown (and saved) is the
+// person's own; the stored sizes (ide.sizes) are the same at every UI scale.
+float VisualScriptApp::Impl::scale() const { return kLayout * vsed::State().zoom * uiScale; }
 UI::Vec2 VisualScriptApp::Impl::toScreen(float wx, float wy) const {
     const vsed::VsEditState& s = vsed::State();
     return UI::Vec2(canvas.x0 + s.pan.x + wx * scale(), canvas.y0 + s.pan.y + wy * scale());
@@ -63,9 +66,10 @@ void VisualScriptApp::Impl::frameAll(bool selectionOnly) {
 void VisualScriptApp::Impl::fitBox(float x0, float y0, float x1, float y1) {
     vsed::VsEditState& s = st();
     const float cw = std::max(100.0f, canvas.x1 - canvas.x0), ch = std::max(100.0f, canvas.y1 - canvas.y0);
-    const float z = std::clamp(std::min((cw - 80.0f) / ((x1 - x0) * kLayout), (ch - 80.0f) / ((y1 - y0) * kLayout)), 0.28f, 1.2f);
+    const float z = std::clamp(std::min((cw - 80.0f) / ((x1 - x0) * kLayout), (ch - 80.0f) / ((y1 - y0) * kLayout)) / uiScale, 0.28f, 1.2f);
     s.zoom = z;
-    s.pan = vsed::VsPoint(cw * 0.5f - (x0 + x1) * 0.5f * kLayout * z, ch * 0.5f - (y0 + y1) * 0.5f * kLayout * z);
+    const float S = kLayout * z * uiScale;
+    s.pan = vsed::VsPoint(cw * 0.5f - (x0 + x1) * 0.5f * S, ch * 0.5f - (y0 + y1) * 0.5f * S);
     lastFit = {s.tabId, x0, y0, x1, y1, canvas.x1 - canvas.x0, canvas.y1 - canvas.y0, s.zoom, s.pan.x, s.pan.y};
 }
 
@@ -126,7 +130,7 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                 s.pan = vsed::VsPoint(m.x - X - before.x * scale(), m.y - Y - before.y * scale());
             }
         }
-        const float z = s.zoom, S = scale();
+        const float z = s.zoom * uiScale, S = scale();   // z: the drawn zoom (the person's zoom at the UI scale)
         drawnScale = S;
 
         // ---- the grid ----
@@ -143,7 +147,7 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
         }
 
         // ---- the comment frames: drag the title bar, a corner grip resizes, a right click opens the frame's menu ----
-        const float fs = std::clamp(UI::GetFontSize() * z, 7.0f, 30.0f);
+        const float fs = std::clamp(UI::GetFontSize() * s.zoom, 7.0f, 30.0f * uiScale);   // the UI font is already at the UI scale
         int commentHit = -1, gripHit = -1;
         grips.clear();
         commentRects.clear();

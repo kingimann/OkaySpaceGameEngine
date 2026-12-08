@@ -516,8 +516,8 @@ void ScriptIdeApp::Impl::drawPicker(float X, float Y, float W, float H) {
     if (beginDialog(cfg.idPrefix + "_picker", X, Y, W, H, bw, bh, bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted(kTitles[picker > 0 && picker <= K_Api ? picker : 0]);
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
-        UI::SetNextItemWidth(bw - 28);
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
+        UI::SetNextItemWidth(bw - px(28.0f));
         if (pickFocus) { pickFocus = false; }
         UI::SetKeyboardFocusHere();
         const bool enter = UI::InputText("##pickquery", pickBuf, (int)sizeof pickBuf, UI::InputText_EnterReturnsTrue);
@@ -527,22 +527,23 @@ void ScriptIdeApp::Impl::drawPicker(float X, float Y, float W, float H) {
         if (pickSel >= (int)items.size()) pickSel = std::max(0, (int)items.size() - 1);
         if (pickSel < 0) pickSel = 0;
         int pick = -1;
-        const float rowH = UI::GetTextLineHeight() + 8.0f;
-        const int rows = std::max(1, (int)((bh - 70.0f) / rowH));
+        const float rowH = UI::GetTextLineHeight() + px(8.0f);
+        const int rows = std::max(1, (int)((bh - px(70.0f)) / rowH));
         const int first = std::max(0, std::min(pickSel - rows + 1, (int)items.size() - rows));
         const auto& dl = UI::GetWindowDrawList();
         const UI::Vec2 m = UI::GetMousePos();
-        float y = UI::GetCursorScreenPos().y + 4;
+        float y = UI::GetCursorScreenPos().y + px(4.0f);
+        const float textDy = (rowH - UI::GetTextLineHeight()) * 0.5f;   // 4 px at 100%; the text in the row's middle at every scale
         for (int i = std::max(0, first); i < (int)items.size() && i < first + rows; ++i) {
-            const bool hover = m.x >= bx - 6 && m.x < bx + bw - 20 && m.y >= y && m.y < y + rowH;
-            if (i == pickSel) dl->AddRectFilled(UI::Vec2(bx - 6, y), UI::Vec2(bx + bw - 22, y + rowH), kHover, 4.0f);
-            const float dw = items[(std::size_t)i].detail.empty() ? 0.0f : std::min(220.0f, UI::CalcTextWidth(items[(std::size_t)i].detail.c_str()));
-            dl->AddText(UI::Vec2(bx, y + 4), kText, Fit(items[(std::size_t)i].label, bw - dw - 50).c_str());
-            if (dw > 0) dl->AddText(UI::Vec2(bx + bw - 30 - dw, y + 4), kDim, Fit(items[(std::size_t)i].detail, 220).c_str());
+            const bool hover = m.x >= bx - px(6.0f) && m.x < bx + bw - px(20.0f) && m.y >= y && m.y < y + rowH;
+            if (i == pickSel) dl->AddRectFilled(UI::Vec2(bx - px(6.0f), y), UI::Vec2(bx + bw - px(22.0f), y + rowH), kHover, px(4.0f));
+            const float dw = items[(std::size_t)i].detail.empty() ? 0.0f : std::min(px(220.0f), UI::CalcTextWidth(items[(std::size_t)i].detail.c_str()));
+            dl->AddText(UI::Vec2(bx, y + textDy), kText, Fit(items[(std::size_t)i].label, bw - dw - px(50.0f)).c_str());
+            if (dw > 0) dl->AddText(UI::Vec2(bx + bw - px(30.0f) - dw, y + textDy), kDim, Fit(items[(std::size_t)i].detail, px(220.0f)).c_str());
             if (hover && UI::IsMouseClicked(0)) pick = i;
             y += rowH;
         }
-        if (items.empty()) dl->AddText(UI::Vec2(bx, y + 4), kDim, picker == K_Bookmarks ? "No bookmarks: F11 marks the caret's line" : "Nothing matches");
+        if (items.empty()) dl->AddText(UI::Vec2(bx, y + textDy), kDim, picker == K_Bookmarks ? "No bookmarks: F11 marks the caret's line" : "Nothing matches");
         if (enter && !items.empty()) pick = pickSel;
         if (UI::IsKeyPressed(UI::KeyId_Escape, false)) picker = K_None;
         if (pick >= 0 && pick < (int)items.size()) {

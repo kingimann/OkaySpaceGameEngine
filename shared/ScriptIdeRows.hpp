@@ -93,4 +93,37 @@ inline FindBarRows FitFindBar(float frameH, float scale) {
     return r;
 }
 
+// ---- UI round 12: the Script Editor's dialogs (New Script, Rename, Go to File, the file dialogs, the C# Quick Reference) -----------
+// okayuiapp::BeginDialog (shared/OkayUIAppKit.hpp) places a dialog box over the app. At 100% its box is at most the app's width less
+// 20 px, 20 to 60 px down from the app's top, with the content 14 px in and 12 px down. Those numbers now follow the UI scale too,
+// so at 150% the content is not pressed against the box's left edge. `bw` and `bh` are the box's size in pixels at the UI scale.
+struct DialogBox { float x0 = 0, y0 = 0, w = 0, h = 0, padX = 14.0f, padY = 12.0f, round = 6.0f; };
+inline DialogBox FitDialogBox(float X, float Y, float W, float H, float bw, float bh, float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    auto ok = [](float v) { return std::isfinite(v) ? v : 0.0f; };
+    X = ok(X); Y = ok(Y); W = std::max(0.0f, ok(W)); H = std::max(0.0f, ok(H)); bw = std::max(0.0f, ok(bw)); bh = std::max(0.0f, ok(bh));
+    DialogBox b;
+    b.w = std::max(0.0f, std::min(bw, W - IdePx(20.0f, scale)));
+    b.h = bh;
+    b.x0 = X + (W - b.w) * 0.5f;
+    b.y0 = Y + std::max(IdePx(20.0f, scale), std::min(IdePx(60.0f, scale), (H - bh) * 0.3f));
+    b.padX = IdePx(14.0f, scale);
+    b.padY = IdePx(12.0f, scale);
+    b.round = IdePx(6.0f, scale);
+    return b;
+}
+
+/// The New Script dialog's height: 300 px at 100% (340 with the "Also attach it to" box), or what its rows need when they are taller:
+/// the heading line, the Name, Language and Template fields, the file's path line, the "exists" warning, the attach box and the
+/// buttons, each with the item spacing `spacingY` under it, two 6 px gaps, and the box's padding above and below.
+inline float NewScriptDialogHeight(float lineH, float frameH, float spacingY, bool attachRow, bool existsRow, float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    lineH = ok(lineH); frameH = ok(frameH); spacingY = ok(spacingY);
+    const float rows = (lineH + spacingY) * (existsRow ? 2.0f : 1.0f) + lineH + spacingY + (frameH + spacingY) * 3.0f +
+                       (attachRow ? frameH + spacingY : 0.0f) + frameH;
+    const float need = std::ceil(rows + IdePx(6.0f, scale) * 2.0f + IdePx(12.0f, scale) * 2.0f);
+    return std::max(IdePx(attachRow ? 340.0f : 300.0f, scale), need);
+}
+
 } // namespace okayscriptide

@@ -118,7 +118,9 @@ struct VisualScriptApp::Impl {
     std::map<int, Rect> blockRects;
     std::vector<Plug> plugs;
     Rect canvas;                                  // the canvas's rectangle on screen
-    float drawnScale = 1.4f;                      // screen pixels per stored unit as drawn (kLayout x zoom)
+    float drawnScale = 1.4f;                      // screen pixels per stored unit as drawn (kLayout x zoom x the UI scale)
+    float uiScale = 1.0f;                         // the host's UI scale (SetUiScale; 1 in the standalone program)
+    float px(float v) const { return okayscriptide::IdePx(v, uiScale); }   // a size written for 100%, at the UI scale
 
     // ---- drags in progress ----
     int nodeDrag = -1;                            // a block grabbed (the selection moves with it)

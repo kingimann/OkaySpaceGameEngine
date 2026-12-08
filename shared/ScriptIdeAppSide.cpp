@@ -204,24 +204,27 @@ void ScriptIdeApp::Impl::drawFileOp(float X, float Y, float W, float H) {
     static const char* kTitle[5] = {"", "New File: its name in the project", "New Folder: its name in the project",
                                     "Rename or move (a name in the project)", "Delete"};
     const bool del = fileOp == 4;
-    if (beginDialog(cfg.idPrefix + "_fileop", X, Y, W, H, 480.0f, del ? 104.0f : 118.0f, bx, by)) {
+    // 480 x 118 (104 to delete) at 100%; at least what the rows need at this UI scale (UI round 12)
+    const float opLine = UI::GetTextLineHeight() + (UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight());
+    const float opRows = opLine + (del ? px(2.0f) + opLine : px(6.0f) + UI::GetFrameHeightWithSpacing()) + px(6.0f) + UI::GetFrameHeight();
+    if (beginDialog(cfg.idPrefix + "_fileop", X, Y, W, H, px(480.0f), std::max(px(del ? 104.0f : 118.0f), std::ceil(px(12.0f) + opRows + px(4.0f))), bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         int done = 0;   // 1 do it, 2 cancel
         if (del) {
             std::error_code ec;
             const bool dir = fs::is_directory(fs::u8path(fileOpPath), ec);
-            UI::TextUnformatted(Fit("Delete " + relativeIn(fileOpPath) + (dir ? " and everything in it?" : "?"), 450).c_str());
-            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
+            UI::TextUnformatted(Fit("Delete " + relativeIn(fileOpPath) + (dir ? " and everything in it?" : "?"), px(450.0f)).c_str());
+            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
             UI::TextDisabled("Scripts keep a copy in Local History.");
-            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
             if (UI::Button("Delete##fileop")) done = 1;
         } else {
             UI::TextUnformatted(kTitle[fileOp]);
-            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
-            UI::SetNextItemWidth(450);
+            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
+            UI::SetNextItemWidth(px(450.0f));
             if (fileOpFocus) { UI::SetKeyboardFocusHere(); fileOpFocus = false; }
             const bool enter = UI::InputText("##fileopname", fileOpBuf, (int)sizeof fileOpBuf, UI::InputText_EnterReturnsTrue);
-            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+            UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
             if (UI::Button(fileOp == 3 ? "Rename##fileop" : "Make##fileop") || enter) done = 1;
         }
         UI::SameLine();

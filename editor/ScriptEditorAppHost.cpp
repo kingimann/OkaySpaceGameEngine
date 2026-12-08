@@ -515,8 +515,15 @@ void ApplyScriptDockRequest() {
     if (g_scriptDockReq == 1) {   // float: a large window in the middle of the editor
         ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
         const ImVec2 screen = ImGui::GetIO().DisplaySize;
-        ImGui::SetNextWindowSize(ImVec2(std::max(760.0f, screen.x * 0.62f), std::max(560.0f, screen.y * 0.78f)), ImGuiCond_Always);
-        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        const ImVec2 size(std::max(760.0f, screen.x * 0.62f), std::max(560.0f, screen.y * 0.78f));
+        // UI round 12: set by title, not with SetNextWindowSize / Pos. The window's own first-use size (PanelWindow, called right
+        // after this) replaced the next-window request, so the floated window came up at OkayUI's 320 x 240 default: the Script
+        // Editor and its dialogs (New Script, Rename, Go to File) were cut at every UI scale. (The display less its margins still
+        // bounds it: SetKeepWindowsOnDisplay.)
+        if (!ImGui::SetWindowSize("Script Editor", size, ImGuiCond_Always))
+            ImGui::SetNextWindowSize(size, ImGuiCond_Always);   // never begun yet: the next Begin takes it
+        const ImVec2 c = ImGui::GetMainViewport()->GetCenter();
+        ImGui::SetWindowPos("Script Editor", ImVec2(c.x - size.x * 0.5f, c.y - size.y * 0.5f), ImGuiCond_Always);
         g_scriptDockReq = 0;
     } else if (g_scriptDockReq == 2 && g_dockspaceId) {   // dock: a tab of the main area
         ImGui::SetNextWindowDockID(g_dockspaceId, ImGuiCond_Always);
@@ -686,6 +693,7 @@ void ScriptEditorDemo(const std::string& what) {
     else if (what == "search") app.OpenPicker(5);
     else if (what == "rename") app.OpenRename("Fire");
     else if (what == "quickfix") app.OpenQuickFixes();
+    else if (what == "quickref") app.ShowQuickReference();   // Help > C# Quick Reference (UI round 12 screenshots)
 }
 
 } // namespace oked

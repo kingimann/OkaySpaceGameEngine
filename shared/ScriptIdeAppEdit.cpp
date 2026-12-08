@@ -82,31 +82,31 @@ void ScriptIdeApp::Impl::drawRename(float X, float Y, float W, float H) {
     if (beginDialog(cfg.idPrefix + "_rename", X, Y, W, H, bw, bh, bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted(("Rename " + renameFrom + " to").c_str());
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
-        UI::SetNextItemWidth(bw - 28);
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
+        UI::SetNextItemWidth(bw - px(28.0f));
         if (renameFocus) { UI::SetKeyboardFocusHere(); renameFocus = false; }
         const bool enter = UI::InputText("##renameto", renameBuf, (int)sizeof renameBuf, UI::InputText_EnterReturnsTrue);
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
         UI::Checkbox("In every script of the project (not only this file)", &renameAll);
         const std::string want = renameFrom + "\n" + renameBuf + "\n" + (renameAll ? "1" : "0");
         if (want != renamePlanned) { renamePlan = planRename(renameFrom, renameBuf, renameAll); renamePlanned = want; }
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
         if (!renamePlan.error.empty()) UI::TextColored(232, 102, 92, renamePlan.error.c_str());
         else UI::TextDisabled((std::to_string(renamePlan.count) + " places in " + std::to_string(renamePlan.newTexts.size()) + " files").c_str());
-        UI::SetCursorScreenPos(UI::Vec2(bx - 4, UI::GetCursorScreenPos().y + 2));
-        const float listH = std::max(40.0f, by + bh - 60.0f - UI::GetCursorScreenPos().y);
-        if (UI::BeginChild((cfg.idPrefix + "_renamelist").c_str(), bw - 20, listH, true)) {
+        UI::SetCursorScreenPos(UI::Vec2(bx - px(4.0f), UI::GetCursorScreenPos().y + px(2.0f)));
+        const float listH = std::max(px(40.0f), by + bh - px(60.0f) - UI::GetCursorScreenPos().y);
+        if (UI::BeginChild((cfg.idPrefix + "_renamelist").c_str(), bw - px(20.0f), listH, true)) {
             for (std::size_t i = 0; i < renamePlan.changes.size() && i < 500; ++i) {
                 const RenameChange& c = renamePlan.changes[i];
                 const Doc* t = byKey(c.file);
                 const std::string where = (t && t->path.empty() ? t->label : relative(c.file)) + ":" + std::to_string(c.line);
                 UI::TextDisabled(where.c_str());
-                UI::TextColored(232, 102, 92, ("- " + Fit(c.before, bw - 60)).c_str());
-                UI::TextColored(98, 180, 110, ("+ " + Fit(c.after, bw - 60)).c_str());
+                UI::TextColored(232, 102, 92, ("- " + Fit(c.before, bw - px(60.0f))).c_str());
+                UI::TextColored(98, 180, 110, ("+ " + Fit(c.after, bw - px(60.0f))).c_str());
             }
         }
         UI::EndChild();
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         const bool ok = renamePlan.error.empty() && renamePlan.count > 0;
         if ((UI::Button("Rename##apply") || enter) && ok) {
             applyRename(renameFrom, renameBuf, renameAll);

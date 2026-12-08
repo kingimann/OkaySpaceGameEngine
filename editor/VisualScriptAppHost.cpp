@@ -6,6 +6,7 @@
 #include "VisualScriptModel.hpp"     // PublishOpenGraph, the editor's open graphs
 #include "OkayPanels.hpp"            // DrawAppWindowOkayUI: a whole OkayUI app in an editor window
 #include "ConsolePanel.hpp"          // ConsoleLog
+#include "MainShared.hpp"            // g_uiScaleAll: the editor's UI scale (UI round 12)
 #include "imgui.h"                   // the editor's own drags (Project and Hierarchy panels), handed on to OkayUI
 #include "okay/Platform/Platform.hpp"   // PrefPath: the settings folder the Visual Script program uses too
 #include "okay/Components/VisualScriptComponent.hpp"
@@ -102,6 +103,9 @@ void DrawVisualScriptApp(okay::editor::EditorState& ed) {
         followed = ed.projectDir();
         if (!followed.empty()) app.OpenFolder(followed);
     }
+    // UI round 12 (audit item 47): the app's fixed rows, panes, dialogs and canvas follow the editor's UI scale. The standalone Visual
+    // Script program never calls this, so it stays at 100%.
+    app.SetUiScale(g_uiScaleAll);
     // "Visual Script": the old window's name, so saved layouts put it where it was docked
     DrawAppWindowOkayUI("Visual Script", &g_showVisualScript, "##okayui_visual_script_app",
                         [&app](float x, float y, float w, float h) { HandDragToOkayUI(); app.Frame(x, y, w, h); }, 1180.0f, 760.0f,

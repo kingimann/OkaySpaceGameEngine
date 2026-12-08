@@ -700,6 +700,14 @@ inline float AnimStateSubLineY(float zoom, float titleH) {
 }
 
 /// The x of a line `w` wide centred in `availW` (from the area's left); a line wider than the area starts at its left.
+// UI round 12 (audit item 46): a row of buttons that wraps instead of running off the window. True when an item `w` wide still fits
+// on the current row: the last item ends at `usedRight`, `gap` comes before the new one, and the row ends at `rightEdge` (half a
+// pixel of slack). The first item of a row always fits (usedRight <= 0 means nothing is on the row yet). Bad numbers: it fits.
+inline bool FitsOnRow(float usedRight, float gap, float w, float rightEdge) {
+    if (!std::isfinite(usedRight) || !std::isfinite(gap) || !std::isfinite(w) || !std::isfinite(rightEdge)) return true;
+    if (usedRight <= 0.0f) return true;
+    return usedRight + std::max(0.0f, gap) + std::max(0.0f, w) <= rightEdge + 0.5f;
+}
 inline float CentredX(float availW, float w) { return std::max(0.0f, (availW - w) * 0.5f); }
 
 // ---- Maximize the viewport ------------------------------------------------------------------------

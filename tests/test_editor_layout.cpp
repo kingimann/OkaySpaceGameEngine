@@ -962,5 +962,39 @@ int main() {
         CHECK(!AppearanceNeedsSections(std::nanf(""), 30.0f, 5000.0f, 300.0f) && !AppearanceNeedsSections(-5.0f, 30.0f, 5000.0f, 300.0f));
         CHECK(!AppearanceNeedsSections(800.0f, std::nanf(""), 400.0f, std::nanf("")));
     }
+    {   // UI round 12, audit item 45: the Script Editor's dialogs at a UI scale (shared/ScriptIdeRows.hpp)
+        using namespace okayscriptide;
+        // at 1 the box is exactly the old one: at most the app's width less 20, 20 to 60 px down, content 14 in and 12 down
+        const DialogBox d1 = FitDialogBox(10.0f, 20.0f, 1000.0f, 700.0f, 460.0f, 300.0f, 1.0f);
+        CHECK(d1.w == 460.0f && d1.h == 300.0f && d1.x0 == 10.0f + 270.0f && d1.y0 == 20.0f + 60.0f);
+        CHECK(d1.padX == 14.0f && d1.padY == 12.0f && d1.round == 6.0f);
+        const DialogBox dn = FitDialogBox(0.0f, 0.0f, 300.0f, 200.0f, 460.0f, 300.0f, 1.0f);   // narrow app, short app
+        CHECK(dn.w == 280.0f && dn.y0 == 20.0f);
+        // at 1.5 the margins and padding are half again as big (whole pixels); the box keeps inside the app's width
+        const DialogBox d15 = FitDialogBox(0.0f, 0.0f, 1200.0f, 900.0f, 690.0f, 450.0f, 1.5f);
+        CHECK(d15.padX == 21.0f && d15.padY == 18.0f && d15.w == 690.0f && d15.y0 == 90.0f);
+        CHECK(FitDialogBox(0.0f, 0.0f, 600.0f, 900.0f, 690.0f, 450.0f, 1.5f).w == 570.0f);
+        const DialogBox dbad = FitDialogBox(std::nanf(""), 0.0f, -5.0f, std::nanf(""), 100.0f, 100.0f, -2.0f);
+        CHECK(dbad.w == 0.0f && dbad.padX == 14.0f);
+        // New Script: 300 (340 with the attach box) at 100% for the standalone program's and the editor's rows
+        CHECK(NewScriptDialogHeight(17.0f, 31.0f, 4.0f, false, false, 1.0f) == 300.0f);
+        CHECK(NewScriptDialogHeight(17.0f, 32.0f, 8.0f, true, true, 1.0f) == 340.0f);
+        // at 150% and 200% every row fits inside the box, with the box's padding below the buttons
+        for (float sc : {1.5f, 2.0f}) {
+            const float lh = 18.0f * sc, fh = 32.0f * sc, sy = 8.0f * sc;
+            const float h = NewScriptDialogHeight(lh, fh, sy, true, true, sc);
+            const float rows = 3.0f * (lh + sy) + 4.0f * (fh + sy) + fh + 2.0f * IdePx(6.0f, sc);
+            CHECK(h >= IdePx(340.0f, sc) && h >= rows + 2.0f * IdePx(12.0f, sc));
+        }
+        CHECK(NewScriptDialogHeight(std::nanf(""), -1.0f, std::nanf(""), false, false, std::nanf("")) == 300.0f);
+    }
+    {   // UI round 12, audit item 46: rows of buttons that wrap (editor/EditorLayoutMath.hpp FitsOnRow)
+        using namespace okay::edlayout;
+        CHECK(FitsOnRow(0.0f, 8.0f, 5000.0f, 100.0f));             // the first item of a row always fits
+        CHECK(FitsOnRow(100.0f, 8.0f, 92.0f, 200.0f));             // ends exactly at the edge
+        CHECK(FitsOnRow(100.0f, 8.0f, 92.4f, 200.0f));             // half a pixel of slack
+        CHECK(!FitsOnRow(100.0f, 8.0f, 93.0f, 200.0f));            // past it: a new row
+        CHECK(FitsOnRow(std::nanf(""), 8.0f, 10.0f, 20.0f) && FitsOnRow(10.0f, -50.0f, 10.0f, 20.0f));
+    }
     TEST_MAIN_RESULT();
 }

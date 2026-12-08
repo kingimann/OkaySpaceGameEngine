@@ -984,15 +984,20 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     refreshLive();
     vsed::VsUpdateFlashes(s, live, UI::GetIO().DeltaTime > 0 ? UI::GetIO().DeltaTime : 1.0f / 60.0f);
 
-    const float workH = 28.0f * (float)work().size();
-    const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f + workH, dbgH = dv.stopped ? 30.0f : 0.0f;
+    // The menu row, the tab strip and the status line grow when their text would be cut (UI round 12, audit item 47; the same rule as
+    // the Script Editor's, ScriptIdeRows.hpp FitFixedRows): in the editor at 150% the menu bar is 48 px, so the 26 px menu row cut its
+    // words in half. The other sizes are written for 100% and follow the host's UI scale (px); at 1 every number is the old one.
+    const okayscriptide::FixedRows fixedRows = okayscriptide::FitFixedRows(UI::GetTextLineHeight(), UI::GetFrameHeight());
+    const float workH = px(28.0f) * (float)work().size();
+    const float menuH = fixedRows.menu, tabH = fixedRows.tabs, stH = fixedRows.status, statusH = stH + workH,
+                dbgH = dv.stopped ? std::max(px(30.0f), std::ceil(UI::GetFrameHeight() + px(6.0f))) : 0.0f;
     // The Details / Blocks pane: roomy by default (the owner: "its to cramped and clamped"), and as wide as its left edge was dragged
     // (kept in the settings), never so wide that the canvas has less than half the window.
-    const float sideDefault = std::min(440.0f, std::max(320.0f, W * 0.32f));
+    const float sideDefault = std::min(px(440.0f), std::max(px(320.0f), W * 0.32f));
     const float sideWant = settings.sideWidth > 0 ? (float)settings.sideWidth : sideDefault;
-    const float detailsW = settings.showDetails || palOpen ? std::clamp(sideWant, std::min(260.0f, W * 0.4f), std::max(260.0f, W * 0.5f)) : 0.0f;   // the Blocks tab shows the pane
-    const float outlineW = settings.showOutline ? std::min(260.0f, std::max(170.0f, W * 0.2f)) : 0.0f;
-    const float panelH = settings.panel == 0 ? 0.0f : std::min(260.0f, std::max(130.0f, H * 0.3f));
+    const float detailsW = settings.showDetails || palOpen ? std::clamp(sideWant, std::min(px(260.0f), W * 0.4f), std::max(px(260.0f), W * 0.5f)) : 0.0f;   // the Blocks tab shows the pane
+    const float outlineW = settings.showOutline ? std::min(px(260.0f), std::max(px(170.0f), W * 0.2f)) : 0.0f;
+    const float panelH = settings.panel == 0 ? 0.0f : std::min(px(260.0f), std::max(px(130.0f), H * 0.3f));
     const float bodyY = Y + menuH + tabH + dbgH, bodyH = std::max(40.0f, H - menuH - tabH - dbgH - statusH);
     drawMenu(X, Y, W, menuH);
     drawTabs(X, Y + menuH, W, tabH, modal);
@@ -1003,7 +1008,7 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     if (detailsW > 0) drawSidePane(X + outlineW + cw, bodyY, detailsW, bodyH - panelH, modal);
     if (panelH > 0) drawPanel(X, bodyY + bodyH - panelH, W, panelH, modal);
     if (workH > 0) drawWork(X, Y + H - statusH, W, workH);
-    drawStatus(X, Y + H - 24.0f, W, 24.0f);
+    drawStatus(X, Y + H - stH, W, stH);
     if (!modal) drawHelpCard(modal);
     if (nodeMenu >= 0) drawNodeMenu();
     if (tabMenu >= 0) drawTabMenu();
@@ -1224,6 +1229,10 @@ bool VisualScriptApp::ToggleBreakpoint() {
     return okay::vs::VsDebugger::Get().HasBreakpoint(s.g.path, s.selected);
 }
 void VisualScriptApp::Frame(float x, float y, float w, float h) { detail::FollowDesignColours(); m->frame(x, y, w, h); }
+void VisualScriptApp::SetUiScale(float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    m->uiScale = std::min(scale, 8.0f);
+}
 bool VisualScriptApp::WantsQuit() const { return m->quit; }
 std::string VisualScriptApp::WindowTitle() const {
     const vsed::VsEditState& s = vsed::State();

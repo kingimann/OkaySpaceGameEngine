@@ -1,7 +1,7 @@
 module string_eq_number
 import okay.text
 
-// Design note 100: a string compares with a string_view (its bytes); with a number it is still refused.
+// Design note 101: a string compares with a string_view (its bytes); with a number it is still refused.
 
 function main() {
     string a = string("1")

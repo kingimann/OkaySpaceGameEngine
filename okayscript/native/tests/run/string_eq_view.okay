@@ -2,7 +2,7 @@ module string_eq_view
 import okay.text
 import okay.collections
 
-// Design note 100 (a report from the OkayInput port, note 97.2): `string == string_view` was OS2002 ("expected string,
+// Design note 101 (a report from the OkayInput port, note 97.2): `string == string_view` was OS2002 ("expected string,
 // found string_view"), so the port wrote `name.AsStr() == other`. A string compared with a string_view, either way
 // round, with ==, != and the order operators, now compares the bytes, as two string_views do (the string is read as
 // its view, `s.AsStr()`, as everywhere a string_view is wanted). Two strings still use string's Equals and Compare.

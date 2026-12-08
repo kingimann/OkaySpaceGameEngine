@@ -8066,7 +8066,7 @@ navigation and tabindex, textbook 2D affine maps, the platforms' documented keyb
 SDL's documented drawing rules and Bresenham (1965). No other engine's or UI library's code was read. Our own code.
 Possible IP conflicts: none found.
 
-## 100. Compiler and library gaps from the OkayInput port, part 2 (2026-12-08)
+## 101. Compiler and library gaps from the OkayInput port, part 2 (2026-12-08)
 
 The OkayInput port's second step (design note 97.2, merged to main while this was built) listed six
 language gaps it worked around, and note 98.7 left one hole open. Each was first written as a test that failed, then

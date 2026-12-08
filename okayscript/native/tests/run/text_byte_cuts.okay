@@ -1,7 +1,7 @@
 module text_byte_cuts
 import okay.text
 
-// Design note 100 (a report from the OkayInput port, note 97.2): okay.text's own functions cut text at byte positions
+// Design note 101 (a report from the OkayInput port, note 97.2): okay.text's own functions cut text at byte positions
 // they found themselves, and cut with `s[a..b]`, which asks both ends to start a character. CountOf and FindLast tried
 // every byte offset, so they panicked on correct UTF-8 ("aé"); Trim, Split, Lines and Replace panicked on text that is
 // not UTF-8 (a file's or a player's bytes). They now cut with ByteRange; `s[a..b]` itself still checks (design note 89).

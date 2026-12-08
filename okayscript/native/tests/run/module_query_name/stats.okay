@@ -20,7 +20,7 @@ public function Any() -> bool {
 }
 
 
-// Design note 100 (the OkayInput port, note 97.2, named its function JoinList for this): Joined with a `ref` argument
+// Design note 101 (the OkayInput port, note 97.2, named its function JoinList for this): Joined with a `ref` argument
 // and no result, and Sorted, through the module's name.
 public function Joined(List<long> xs, ref string out) {
     for (unsigned long i = 0; i < xs.Length(); i++) {

@@ -1258,7 +1258,7 @@ public function FindLast(string_view s, string_view t) -> long {
     }
     unsigned long at = s.length - n
     while (true) {
-        if (ByteRange(s, at, at + n) == t) {   // any byte offset: not always a character's start (design note 100)
+        if (ByteRange(s, at, at + n) == t) {   // any byte offset: not always a character's start (design note 101)
             return at as long
         }
         if (at == 0) {
@@ -1285,7 +1285,7 @@ public function CountOf(string_view s, string_view t) -> unsigned long {
     unsigned long n = 0
     unsigned long at = 0
     while (at + t.length <= s.length) {
-        if (ByteRange(s, at, at + t.length) == t) {   // any byte offset (design note 100)
+        if (ByteRange(s, at, at + t.length) == t) {   // any byte offset (design note 101)
             n++
             at = at + t.length
         } else {
@@ -1301,7 +1301,7 @@ function IsSpace(unsigned char c) -> bool {
 }
 // `s` without the spaces at its start and its end (a view of the same bytes). The cuts are next to ASCII spaces, so on
 // UTF-8 they are at characters' starts; on text that is not UTF-8 (a file's bytes) they are made anyway (ByteRange,
-// design note 100), as in the bytes' own reader.
+// design note 101), as in the bytes' own reader.
 public function Trim(string_view s) -> string_view {
     return TrimEnd(TrimStart(s))
 }

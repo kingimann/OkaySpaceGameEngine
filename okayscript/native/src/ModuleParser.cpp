@@ -593,7 +593,7 @@ private:
         if (!Is(k)) Expected(TokName(k));
         Next();
     }
-    // A name was expected and one of the words the lexer reserves is there (`int in`): say so (design note 100).
+    // A name was expected and one of the words the lexer reserves is there (`int in`): say so (design note 101).
     [[noreturn]] void ExpectedName(const char* what) {
         switch (Peek().type) {
         case Tok::Var: case Tok::If: case Tok::Else: case Tok::While: case Tok::For: case Tok::In: case Tok::Function:

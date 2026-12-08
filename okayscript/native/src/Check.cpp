@@ -4170,7 +4170,7 @@ private:
             // lending or changing that variable in the loop "moves" it (ChangedRoot), but it can never be used again
             // (design note 95: a `ref` into a list in one loop, then the list's owner lent in the next loop)
             if (fn->vars[i].lentFrom >= 0 && !InScope(static_cast<int>(i))) continue;
-            // design note 100: likewise one still in scope that this loop never reads (`ref var a = s.items.At(0)`,
+            // design note 101: likewise one still in scope that this loop never reads (`ref var a = s.items.At(0)`,
             // then `Change(ref s)` in a loop): it is ended, and the next round does not use it
             if (fn->vars[i].lentFrom >= 0 && !pointerLoopReads_.empty() && !pointerLoopReads_.back().count(static_cast<int>(i)))
                 continue;
@@ -4989,7 +4989,7 @@ private:
                 const VarInfo& vi = fn->vars[static_cast<std::size_t>(raw)];
                 ReadOnlyCheck(vi, e.line, e.col);
                 if (!plain && !IsSet(raw)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
-                // design note 100: `x = v`, `x += v`, `x++` on a `ref` local write through it into its place, so one
+                // design note 101: `x = v`, `x += v`, `x++` on a `ref` local write through it into its place, so one
                 // whose variable changed since is refused as a read is (before, it wrote where the place had been)
                 if (vi.refLocal && vi.lentFrom >= 0 && MovedAt(raw).first)
                     Fail("OS2059", e.line, e.col, "`" + e.text + "` points into `" + fn->vars[static_cast<std::size_t>(vi.lentFrom)].name +
@@ -6292,7 +6292,7 @@ private:
                 return boolT;
             }
             if (IsTextString(lt) && cmp) {
-                // design note 100: a string and a string_view compare their bytes, as two string_views do (the string
+                // design note 101: a string and a string_view compare their bytes, as two string_views do (the string
                 // is read as its view, `s.AsStr()`); two strings keep string's Equals and Compare
                 const Type* rt = Check(r, nullptr);
                 r.prechecked = true;
@@ -6309,7 +6309,7 @@ private:
             if (lt == strT && cmp && op != "==" && op != "!=") {
                 // round E2: text in byte order (which is code point order for UTF-8): okay.core's StrCompare
                 const Type* rt = Check(r, strT);
-                if (IsTextString(rt)) {  // design note 100: a string_view and a string, by bytes
+                if (IsTextString(rt)) {  // design note 101: a string_view and a string, by bytes
                     Require(r, rt, strT);
                     rt = strT;
                 }
@@ -6345,7 +6345,7 @@ private:
                 a = Check(l, nullptr);
                 b = Check(r, a->IsInt() || a->IsFloat() ? a : nullptr);
             }
-            if (a == strT && IsTextString(b)) {  // design note 100: `view == s`, `"x" == s` compare the bytes
+            if (a == strT && IsTextString(b)) {  // design note 101: `view == s`, `"x" == s` compare the bytes
                 Require(r, b, strT);
                 b = strT;
             }
@@ -8379,7 +8379,7 @@ private:
                 // lent value for it is safe (`list.Push(list.Length())`); an aggregate is passed by its address, but a
                 // new one built in the call's arguments is its own (`s.items.Push(Item { n = s.count })`)
                 // ... but a call inside it runs first: one that lends the lent place's variable to be changed could move
-                // the place (a List item) before the call uses it (design note 100: `xs.At(0).items.Push(Grow(ref xs))`)
+                // the place (a List item) before the call uses it (design note 101: `xs.At(0).items.Push(Grow(ref xs))`)
                 if (!lentToo && o->ty && (!o->ty->IsAggregate() || BuiltCopy(*o))) {
                     const Loc moving = MovingPart(l.loc);
                     if ((ReachedThroughCall(l.e) || moving.steps.size() < l.loc.steps.size()) && LendsVar(*o, moving))
@@ -8416,7 +8416,7 @@ private:
             }
         }
     }
-    // Design note 100: a place reached through a call with a `ref` result (a List's At, a Map's At): its storage can
+    // Design note 101: a place reached through a call with a `ref` result (a List's At, a Map's At): its storage can
     // move when its variable changes. A place of fields and array items only is in the variable itself, which stays.
     static bool ReachedThroughCall(const Expr* e) {
         if (!e) return false;
@@ -10505,7 +10505,7 @@ private:
     // The variables holding views that a loop reads (in its condition or body): one that is unusable at the end of a
     // round would be read unusable in the next.
     std::vector<std::set<int>> viewLoops_;
-    // Design note 100: the names that point into another variable (`ref` locals, pattern names) read in each loop being
+    // Design note 101: the names that point into another variable (`ref` locals, pattern names) read in each loop being
     // checked; LoopMoves lets one that the loop never reads be ended in it (nothing in the next round uses it).
     std::vector<std::set<int>> pointerLoopReads_;
     struct ViewLoop {
@@ -10766,7 +10766,7 @@ private:
         } else if (root->kind == ExprKind::Call && root->refPlace) {
             const Expr* recv = root->kids[0]->kind == ExprKind::Field && !root->kids[0]->kids.empty() ? root->kids[0]->kids[0].get() : nullptr;
             lent = recv ? RootVar(recv) : -1;
-            // design note 100: a place inside a place (`s.actions.At(i).bindings.At(j)`, `grid.At(i).At(j)`): its
+            // design note 101: a place inside a place (`s.actions.At(i).bindings.At(j)`, `grid.At(i).At(j)`): its
             // variable through the calls, as design note 98's places are (a change apart from the path leaves x usable)
             if (lent < 0 && recv && !(recv->ty && recv->ty->isClass) && ClassRoot(recv) < 0) {
                 const Loc where = LocOf(recv, false);

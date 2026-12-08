@@ -1,7 +1,7 @@
 module ref_local_read_in_loop
 import okay.collections
 
-// Design note 100: a loop may end a `ref` local it never reads; one it reads is still refused (the next round would
+// Design note 101: a loop may end a `ref` local it never reads; one it reads is still refused (the next round would
 // read it after its List changed).
 
 struct Box {

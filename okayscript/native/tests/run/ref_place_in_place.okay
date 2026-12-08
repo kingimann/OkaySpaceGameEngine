@@ -1,7 +1,7 @@
 module ref_place_in_place
 import okay.collections
 
-// Design note 100 (the OkayInput port, note 97.2, gaps 3 and 4): `ref var b = s.actions.At(i).bindings.At(j)` was OS2161
+// Design note 101 (the OkayInput port, note 97.2, gaps 3 and 4): `ref var b = s.actions.At(i).bindings.At(j)` was OS2161
 // ("`ref` names a place inside a variable"), so the port took two `ref var`s; and a `ref` local still in scope, not read
 // in a loop, was "moved" by a loop that lent its variable (OS2059), so the port put it in a block of its own. A place
 // inside a place now names its variable through the calls (design note 98's places), and a loop that never reads such a

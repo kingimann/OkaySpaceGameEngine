@@ -5,7 +5,7 @@ import engine.okayinput.keys as k
 // Text cut byte by byte, for OkayInput's text readers in OkayScript (actions.okay's binding and override text,
 // pad_remap.okay's profile file; design note 97.2 of docs/scripting/okayscript_systems_design.md). Their text comes
 // from files and players, so any byte may be in it, as in the std::string the C++ reads. okay.text's Trim, StartsWith,
-// ToLower and ByteRange cut and compare bytes (design note 100: okay.text's own cuts no longer ask for UTF-8 character
+// ToLower and ByteRange cut and compare bytes (design note 101: okay.text's own cuts no longer ask for UTF-8 character
 // starts), so the readers call those; what okay.text has no twin for is here. White space is the C locale's
 // (std::isspace: space, \t, \n, \v, \f, \r), letters are ASCII only (std::tolower in the C locale). Written from the C++
 // standard library's descriptions of the calls they stand for (std::string's find, rfind and substr, std::isspace,

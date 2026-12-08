@@ -1,6 +1,6 @@
 module param_name_in
 
-// Design note 100 (the OkayInput port, note 97.2): `in` is reserved by the lexer (foreach's `x in xs`), so it is not a
+// Design note 101 (the OkayInput port, note 97.2): `in` is reserved by the lexer (foreach's `x in xs`), so it is not a
 // parameter name; the error says it is a reserved word.
 
 function Clamp(int in) -> int {

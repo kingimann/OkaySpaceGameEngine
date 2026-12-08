@@ -1,7 +1,7 @@
 module push_number_call_lent
 import okay.collections
 
-// Design note 100 (closes 98.7's "Not done"): a number argument is read into a register before the call starts, but a
+// Design note 101 (closes 98.7's "Not done"): a number argument is read into a register before the call starts, but a
 // call inside it runs first. Here Grow pushes to `xs` while the push's receiver is an item of xs: the item could move
 // before the push uses it.
 

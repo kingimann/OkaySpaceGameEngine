@@ -1,7 +1,7 @@
 module ref_place_in_place_ended
 import okay.collections
 
-// Design note 100: a `ref` local to a place inside a place is ended when the List it is in changes, as one place deep.
+// Design note 101: a `ref` local to a place inside a place is ended when the List it is in changes, as one place deep.
 
 struct Action {
     public List<long> keys

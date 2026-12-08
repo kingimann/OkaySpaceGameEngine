@@ -325,7 +325,7 @@ method of `string_view` and `string` (`s.Trim()`). Views in, views out where no 
 `string` where the text changes. Spaces and letter case are ASCII only (no Unicode tables, CLAUDE.md rule 19a).
 They cut text only at byte offsets they find themselves, so text that is not UTF-8 (a file's or a player's bytes)
 never makes them panic; `s[a..b]` written by hand still asks both ends to start a character, and `ByteRange(s, a, b)`
-cuts at any byte (design note 100).
+cuts at any byte (design note 101).
 
 | Name | Signature | What it does |
 |---|---|---|

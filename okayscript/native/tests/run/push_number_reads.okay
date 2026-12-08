@@ -1,7 +1,7 @@
 module push_number_reads
 import okay.collections
 
-// Design note 100: a number argument of a call that changes a List item is refused only when a call inside it lends
+// Design note 101: a number argument of a call that changes a List item is refused only when a call inside it lends
 // the item's List (or what holds it) to be changed. Reading it, calling functions that only read it, and changing a
 // variable whose storage cannot move (the receiver is the variable itself) stay allowed.
 

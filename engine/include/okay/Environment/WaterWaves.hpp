@@ -24,6 +24,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "okay/Core/Random.hpp"
+
 namespace okay {
 namespace waves {
 
@@ -461,23 +463,13 @@ private:
     float m_size = 1.0f, m_lambda = 1.0f, m_var = 0.0f, m_t = -1e30f;
     std::vector<std::complex<float>> m_a;
     std::vector<float> m_f;
-    // Two independent unit Gaussians for mode (n, m) of a cascade: a hash of the whole numbers (SplitMix64's mixer), then
-    // Box-Muller.
+    // Two independent unit Gaussians for mode (n, m) of a cascade: the engine's generator (Core/Random.hpp) seeded by the
+    // whole numbers, so a mode's waves do not depend on the grid's size.
     static void Gaussian(std::uint32_t seed, int cascade, int n, int m, float& g1, float& g2) {
-        std::uint64_t s = ((std::uint64_t)seed << 32) ^ ((std::uint64_t)(std::uint32_t)(n + 4096) << 16) ^
-                          (std::uint64_t)(std::uint32_t)(m + 4096) ^ ((std::uint64_t)cascade << 62);
-        auto next = [&s]() {
-            s += 0x9E3779B97F4A7C15ull;
-            std::uint64_t z = s;
-            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-            z ^= z >> 31;
-            return ((double)(z >> 11) + 0.5) / 9007199254740992.0;   // (0, 1)
-        };
-        const double u1 = next(), u2 = next();
-        const double r = std::sqrt(-2.0 * std::log(u1));
-        g1 = (float)(r * std::cos(6.283185307179586 * u2));
-        g2 = (float)(r * std::sin(6.283185307179586 * u2));
+        Random rng(((std::uint64_t)seed << 32) ^ ((std::uint64_t)(std::uint32_t)(n + 4096) << 16) ^
+                   (std::uint64_t)(std::uint32_t)(m + 4096) ^ ((std::uint64_t)cascade << 62));
+        g1 = rng.Gaussian();
+        g2 = rng.Gaussian();
     }
 };
 

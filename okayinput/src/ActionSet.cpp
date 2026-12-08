@@ -22,9 +22,7 @@ std::vector<float> Nums(const std::string& s) {
     while (i <= s.size()) {
         std::size_t j = s.find(',', i); if (j == std::string::npos) j = s.size();
         const std::string t = s.substr(i, j - i);
-        // strtod, not atof: the C standard makes them the same, but MinGW sends atof to the old msvcrt.dll, which reads
-        // no hex numbers, "inf" or "nan" (they gave 0 on Windows only); MinGW's strtod reads them as glibc's does.
-        if (!t.empty()) o.push_back((float)std::strtod(t.c_str(), nullptr));
+        if (!t.empty()) o.push_back((float)AtofText(t));
         i = j + 1;
     }
     return o;
@@ -39,6 +37,14 @@ bool ParseValueType(const std::string& s, ValueType& out) {
     if (s == "button") out = ValueType::Button; else if (s == "axis") out = ValueType::Axis1D;
     else if (s == "vector2") out = ValueType::Vector2; else if (s == "vector3") out = ValueType::Vector3; else return false;
     return true;
+}
+double AtofText(const std::string& s) {
+    // C says atof(s) is strtod(s, NULL), and strtod returns 0 (+0) when no number is read. MinGW's atof is the old
+    // msvcrt.dll one (no hex numbers, "inf" or "nan"), so strtod; and MinGW's strtod gives -0 for a sign with no number
+    // after it ("-", "--1", "-."), so the "nothing read" case is checked here. glibc's strtod already does both.
+    char* end = nullptr;
+    const double v = std::strtod(s.c_str(), &end);
+    return end == s.c_str() ? 0.0 : v;
 }
 float InputValue::Length() const { return std::sqrt(x * x + y * y + z * z); }
 

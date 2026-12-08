@@ -48,6 +48,13 @@ int main() {
         CHECK(!ParseProcessors("scale(2) bogus(1)", keep) && keep.size() == 8);   // unchanged on error
         CHECK(!ParseProcessors("clamp(2,1)", keep) && !ParseProcessors("deadzone", keep) && !ParseProcessors("swizzle(xx)", keep) && !ParseProcessors("invert(q)", keep));
         Processor p;
+        // Numbers are read as C's atof on every platform: hex, inf and nan read, and a sign with no number after it is
+        // +0, not -0 (MinGW's strtod gave -0 for these, and its atof read no hex, inf or nan).
+        for (const char* t : {"-", "--", "-.", "--1", "+", "-x"}) CHECK(AtofText(t) == 0.0 && !std::signbit(AtofText(t)));
+        CHECK(std::signbit(AtofText("-0")) && AtofText("0x1p-2") == 0.25 && std::isinf(AtofText("inf")) && std::isnan(AtofText("nan")));
+        CHECK(Processor::Parse("smooth(-.)", p) && p.ToString() == "smooth(0)" && !std::signbit(p.a));
+        CHECK(Processor::Parse("deadzone(--1)", p) && p.ToString() == "deadzone(0)" && !std::signbit(p.a));
+        CHECK(Processor::Parse("deadzone(0x1p-2)", p) && p.a == 0.25f);
         CHECK(Processor::Parse("deadzone(0.2,0.9)", p));
         CHECK(p.Apply({0.1f, 0, 0}, 0).x == 0 && Near(p.Apply({0.9f, 0, 0}, 0).x, 1.0f) && Near(p.Apply({0.55f, 0, 0}, 0).x, 0.5f));
         const InputValue dz = p.Apply({0.15f, 0.15f, 0}, 0);   // length 0.212: just past the zone, the direction is kept

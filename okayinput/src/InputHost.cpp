@@ -1,5 +1,7 @@
 // The input core's seams and their built-in defaults (okay/Input/InputHost.hpp). Our own code.
 #include "okay/Input/InputHost.hpp"
+#include "okay/Core/NumberParse.hpp"
+#include "okay/Input/ActionSet.hpp"   // GText
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -37,12 +39,12 @@ public:
     void SetString(const std::string& key, const std::string& value) override { Hold h(m_lock); m_values[key] = value; }
     float GetFloat(const std::string& key) override {
         const std::string t = GetString(key);
-        return t.empty() ? 0.0f : std::strtof(t.c_str(), nullptr);
+        float v = 0.0f;   // strtof by our own code (okay/Core/NumberParse.hpp): the same number on every platform
+        numparse::ReadFloat(t, v);
+        return v;
     }
     void SetFloat(const std::string& key, float value) override {
-        char buf[48];
-        std::snprintf(buf, sizeof buf, "%.9g", (double)value);
-        SetString(key, buf);
+        SetString(key, GText(value, 9));   // nan and inf spelled the same on every platform
     }
     bool GetBool(const std::string& key) override {
         const std::string t = GetString(key);

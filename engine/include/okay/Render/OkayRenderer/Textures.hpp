@@ -53,6 +53,10 @@ struct TextureUpload {
 /// device samples the format natively and the top level is a multiple of 4 on both sides, else decoded to RGBA8; a chain
 /// that stops early completed down to 1 x 1. False (and `error`) for an empty or inconsistent picture.
 bool PlanDdsUpload(const tex::DdsImage& img, const Caps& caps, int baseMip, TextureUpload* out, std::string* error = nullptr);
+/// A .dds cube map (DdsImage::faces 6) as a cube texture: the blocks as they are where the device takes them as a cube,
+/// else BC1-BC5 decoded to RGBA8; BC6H / BC7 refused where the device cannot take them (no CPU decoder). One level or the
+/// whole chain (a chain that stops early: its top level). For the image-based lighting's environment maps.
+TextureHandle CreateDdsCube(Device& dev, const tex::DdsImage& img, const SamplerDesc& s, std::string* error = nullptr);
 /// Make it. Invalid with dev.LastError() when the device refuses.
 TextureHandle CreateUploadTexture(Device& dev, const TextureUpload& up, const SamplerDesc& s);
 
@@ -132,6 +136,7 @@ private:
         std::uint64_t lastUse = 0;     ///< the frame a visible object last used it
         bool scene = false;            ///< ever used by a visible object (else only asked for: kept whole)
         std::uint64_t lastGet = 0;
+        bool gpuOnly = false;          ///< a BC6H / BC7 .dds with no picture asset (no CPU decoder): read once, no hot reload
     };
     Entry* Load(const std::string& name);
     bool Make(Entry& e, int mip);

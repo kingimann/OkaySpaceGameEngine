@@ -1,0 +1,225 @@
+module engine.okayinput.remap_model_c
+import okay.mem
+import engine.okayinput.actions as a
+import engine.okayinput.pad_profiles as pp
+
+import engine.okayinput.remap_model as rm
+import engine.okayinput.text_bytes as tb
+
+// The C interface of remap_model.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The table
+// is a handle; text in is a pointer and a count, text out a buffer and its room (the whole length returned); a Binding
+// has the C++ layout (InputBinding); options are two texts (reserved and hidden actions, one per line); `profiles` is a
+// handle from pad_profiles_c.okay (0: no controllers).
+//   okay_input_remapm_new() -> uint64_t, free(h), add_action(h, name, direction, context) -> int64_t,
+//   add_binding(h, action, const Binding*, isDefault),
+//   rows(h, profiles, lastPad, lastFamily, reserved, hidden, out), choices(out),
+//   conflicts(h, action, text, part, reserved, hidden, out), all_conflicts(h, reserved, hidden, out),
+//   bind(h, action, text, how, part, reserved, hidden, out), dump(h, out): the table
+// The texts are written as okayinput_remap_model_compare.cpp writes the C++ results. Our own code.
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<rm.Table> h = mem.Alloc(SizeOf<rm.Table>()) as ptr<rm.Table>
+        *h = rm.Table()
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<rm.Table> p = h as ptr<rm.Table>
+        rm.Table t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<rm.Table>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<rm.Table> { return h as ptr<rm.Table> }
+
+function AddAction(unsigned long h, unsigned char[] name, bool direction, unsigned char[] context) -> long {
+    rm.Action act = rm.Action()
+    act.name = tb.FromC(name)
+    act.direction = direction
+    act.context = tb.FromC(context)
+    unsafe {
+        (*P(h)).actions.Push(act)
+        return ((*P(h)).actions.Length() - 1) as long
+    }
+}
+function AddBinding(unsigned long h, long action, ref a.Binding b, bool isDefault) {
+    unsafe {
+        ref var t = *P(h)
+        ref var act = t.actions.At(action as unsigned long)
+        if (isDefault) { act.defaults.Push(b) } else { act.bindings.Push(b) }
+    }
+}
+
+function Lines(string_view t) -> List<string> {
+    List<string> l = List<string>()
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= t.length; i++) {
+        if (i == t.length || t[i] == 10) {
+            if (i > start) { l.Push(string(tb.Sub(t, start, i))) }
+            start = i + 1
+        }
+    }
+    return l
+}
+function OptionsOf(unsigned char[] reserved, unsigned char[] hidden) -> rm.Options {
+    rm.Options o = rm.Options()
+    o.reserved = Lines(tb.FromC(reserved))
+    o.hidden = Lines(tb.FromC(hidden))
+    return o
+}
+
+function Bit(ref string s, bool b) { s.PushByte(if (b) 49 else 48) }
+// A binding's fields: "kind code player k0 k1 k2 k3".
+public function Fields(a.Binding b, ref string s) {
+    s.AppendI64(b.kind as long)
+    s.PushByte(32)
+    s.AppendI64(b.code as long)
+    s.PushByte(32)
+    s.AppendI64(b.player as long)
+    for (int i = 0; i < 4; i++) {
+        s.PushByte(32)
+        s.AppendI64(b.keys[i] as long)
+    }
+}
+function SlotText(rm.Slot s, ref string o) {
+    Bit(ref o, s.bound)
+    Bit(ref o, s.isDefault)
+    o.Append(" [")
+    Fields(s.binding, ref o)
+    o.Append("] [")
+    Fields(s.defaultBinding, ref o)
+    o.Append("] ")
+    o.Append(s.label)
+    for (unsigned long i = 0; i < s.partLabels.Length(); i++) {
+        o.Append(if (i == 0) " parts " else ",")
+        o.Append(s.partLabels[i])
+    }
+}
+function ConflictText(rm.Conflict c, ref string o) {
+    o.Append(c.action)
+    o.PushByte(124)
+    o.Append(c.binding)
+    o.PushByte(124)
+    Bit(ref o, c.gamepad)
+    o.PushByte(32)
+    o.AppendI64(c.part as long)
+    o.PushByte(32)
+    Bit(ref o, c.reserved)
+    o.PushByte(10)
+}
+
+function Rows(unsigned long h, unsigned long profiles, int lastPad, int lastFamily, unsigned char[] reserved, unsigned char[] hidden,
+              unsigned char[] out) -> unsigned long {
+    rm.Options o = OptionsOf(reserved, hidden)
+    string s = string()
+    pp.Profiles none = pp.NewProfiles()
+    unsafe {
+        List<rm.Row> rows = if (profiles == 0) rm.Rows(*P(h), o, none, lastPad, lastFamily)
+                            else rm.Rows(*P(h), o, *(profiles as ptr<pp.Profiles>), lastPad, lastFamily)
+        for (unsigned long i = 0; i < rows.Length(); i++) {
+            rm.Row r = rows[i].Copy()
+            s.Append(r.action)
+            s.PushByte(32)
+            Bit(ref s, r.direction)
+            Bit(ref s, r.reserved)
+            s.Append("\n kb ")
+            SlotText(r.keyboard, ref s)
+            s.Append("\n pad ")
+            SlotText(r.gamepad, ref s)
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+function Choices(unsigned char[] out) -> unsigned long {
+    List<string> l = rm.DirectionChoices()
+    string s = string()
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        s.Append(l[i])
+        s.PushByte(10)
+    }
+    return tb.ToC(s, out)
+}
+function ConflictsC(unsigned long h, unsigned char[] action, unsigned char[] text, int part, unsigned char[] reserved,
+                    unsigned char[] hidden, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        List<rm.Conflict> l = rm.Conflicts(*P(h), tb.FromC(action), tb.FromC(text), part, OptionsOf(reserved, hidden))
+        for (unsigned long i = 0; i < l.Length(); i++) { ConflictText(l[i], ref s) }
+    }
+    return tb.ToC(s, out)
+}
+function AllConflicts(unsigned long h, unsigned char[] reserved, unsigned char[] hidden, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        List<rm.Duplicate> l = rm.AllConflicts(*P(h), OptionsOf(reserved, hidden))
+        for (unsigned long i = 0; i < l.Length(); i++) {
+            s.Append(l[i].first)
+            s.PushByte(124)
+            s.Append(l[i].second)
+            s.PushByte(124)
+            s.Append(l[i].binding)
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+function BindC(unsigned long h, unsigned char[] action, unsigned char[] text, int how, int part, unsigned char[] reserved,
+               unsigned char[] hidden, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        rm.Result r = rm.Bind(ref *P(h), tb.FromC(action), tb.FromC(text), how, part, OptionsOf(reserved, hidden))
+        Bit(ref s, r.ok)
+        s.PushByte(124)
+        s.Append(r.error)
+        s.PushByte(10)
+        for (unsigned long i = 0; i < r.conflicts.Length(); i++) { ConflictText(r.conflicts[i], ref s) }
+        s.Append("changed:")
+        for (unsigned long i = 0; i < r.changed.Length(); i++) {
+            s.PushByte(32)
+            s.Append(r.changed[i])
+        }
+    }
+    return tb.ToC(s, out)
+}
+function Dump(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        for (unsigned long i = 0; i < (*P(h)).actions.Length(); i++) {
+            rm.Action act = (*P(h)).actions[i].Copy()
+            s.Append(act.name)
+            s.PushByte(124)
+            Bit(ref s, act.direction)
+            s.PushByte(124)
+            s.Append(act.context)
+            for (unsigned long j = 0; j < act.bindings.Length(); j++) {
+                s.Append(" [")
+                Fields(act.bindings[j], ref s)
+                s.PushByte(93)
+            }
+            s.Append(" defaults")
+            for (unsigned long j = 0; j < act.defaults.Length(); j++) {
+                s.Append(" [")
+                Fields(act.defaults[j], ref s)
+                s.PushByte(93)
+            }
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_input_remapm_" {
+    new = New
+    free = Free
+    add_action = AddAction
+    add_binding = AddBinding
+    rows = Rows
+    choices = Choices
+    conflicts = ConflictsC
+    all_conflicts = AllConflicts
+    bind = BindC
+    dump = Dump
+}

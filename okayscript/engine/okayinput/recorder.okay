@@ -1,0 +1,412 @@
+module engine.okayinput.recorder
+import okay.math
+import okay.text
+import engine.okayinput.pad_remap as pr
+import engine.okayinput.text_bytes as tb
+
+// OkayInput's input recorder in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note 97.3 of
+// docs/scripting/okayscript_systems_design.md), a comparative port of the pure part of our own C++
+// okayinput/src/InputRecorder.cpp: the recording's frames and its switches (StartRecording, StopRecording, Clear,
+// StopPlayback, the seed and the note), EndFrame's append, BeginFrame's step through the frames, the text form (Text)
+// and reading it back (StartPlayback). The C++ keeps what touches Input's state: copying the live keys, mouse and
+// controllers into a frame (InputRecorderAccess::Capture) and putting a frame back with its press and release edges
+// (Apply); BeginFrame here says which frame to put back. StartPlayback reads its numbers as the C++ does, through
+// std::istringstream: the port follows libstdc++'s rules for `>>` (white space, the characters a number may use, the
+// fail and end-of-text states, too-large numbers, strtof for the float) as the x86-64 build gives them.
+// tests/okayscript_compare/interop/okayinput_recorder_compare.cpp checks both give the same results. Written from our own
+// C++ and the C++ standard library's descriptions of the calls it uses (std::getline, operator>> with num_get,
+// std::strtof, std::strtoull, std::atoi, printf's %g); our own code.
+
+public const int MAX_PADS = 8
+
+// One controller in a frame: the C++ PadFrame layout (32 bytes).
+public struct PadFrame {
+    public bool connected
+    public pr.V2 axis
+    public pr.V2 right
+    public float lt
+    public float rt
+    public unsigned int mask
+}
+
+public struct Frame : Copying {
+    public float dt
+    public List<unsigned char> keys   // held key codes
+    public pr.V2 mouse
+    public unsigned int mouseMask
+    public float wheel
+    public PadFrame[8] pads
+}
+
+public struct Recorder : Copying {
+    public List<Frame> frames
+    public bool recording
+    public bool playing
+    public bool finished
+    public unsigned long at
+    public unsigned long seed
+    public string note
+}
+
+public function Clear(ref Recorder r) {
+    r.frames = List<Frame>()
+    r.at = 0
+    r.finished = false
+}
+public function StartRecording(ref Recorder r) {
+    r.playing = false
+    r.recording = true
+    Clear(ref r)
+}
+public function StopRecording(ref Recorder r) { r.recording = false }
+public function StopPlayback(ref Recorder r) {
+    r.playing = false
+    r.finished = false
+}
+
+// BeginFrame: the frame to put back this frame (its index; the one before it gives the edges), or -1.
+public function BeginFrame(ref Recorder r) -> long {
+    if (!r.playing) { return -1 }
+    if (r.at >= r.frames.Length()) {
+        r.finished = true
+        r.playing = false
+        return -1
+    }
+    long i = r.at as long
+    r.at++
+    if (r.at >= r.frames.Length()) { r.finished = true }
+    return i
+}
+// EndFrame: keep the frame the C++ captured, while recording.
+public function EndFrame(ref Recorder r, Frame f) {
+    if (r.recording) { r.frames.Push(f.Copy()) }
+}
+
+function G(ref string o, float f) { o.AppendGeneral(f as double, 6) }
+
+// InputRecorder::Text.
+public function Text(Recorder r, ref string o) {
+    o.Append("okayinputrec 1\nseed ")
+    o.AppendU64(r.seed)
+    o.Append("\nnote ")
+    o.Append(r.note)
+    o.Append("\nframes ")
+    o.AppendU64(r.frames.Length())
+    o.PushByte(10)
+    for (unsigned long i = 0; i < r.frames.Length(); i++) {
+        Frame f = r.frames[i].Copy()
+        o.Append("f ")
+        G(ref o, f.dt)
+        o.Append(" m ")
+        G(ref o, f.mouse.x)
+        o.PushByte(32)
+        G(ref o, f.mouse.y)
+        o.PushByte(32)
+        o.AppendU64(f.mouseMask as unsigned long)
+        o.PushByte(32)
+        G(ref o, f.wheel)
+        o.Append(" k")
+        for (unsigned long k = 0; k < f.keys.Length(); k++) {
+            o.PushByte(32)
+            o.AppendU64(f.keys[k] as unsigned long)
+        }
+        for (int p = 0; p < MAX_PADS; p++) {
+            PadFrame pf = f.pads[p]
+            if (!pf.connected && pf.mask == 0) { continue }
+            o.Append(" | p")
+            o.AppendI64(p as long)
+            o.PushByte(32)
+            o.PushByte(if (pf.connected) 49 else 48)
+            o.PushByte(32)
+            G(ref o, pf.axis.x)
+            o.PushByte(32)
+            G(ref o, pf.axis.y)
+            o.PushByte(32)
+            G(ref o, pf.right.x)
+            o.PushByte(32)
+            G(ref o, pf.right.y)
+            o.PushByte(32)
+            G(ref o, pf.lt)
+            o.PushByte(32)
+            G(ref o, pf.rt)
+            o.PushByte(32)
+            o.AppendU64(pf.mask as unsigned long)
+        }
+        o.PushByte(10)
+    }
+}
+
+// ---- std::istringstream's `>>`, as libstdc++ reads in the C locale ----------------------------------------------------
+
+const int FAIL = 1
+const int END = 2   // eofbit
+
+// Where a read is and its state bits (failbit, eofbit).
+struct In {
+    public unsigned long pos
+    public int state
+}
+
+// The sentry: nothing is read once a state bit is set; white space is skipped; the end of the text there fails.
+function Sentry(string_view s, ref In st) -> bool {
+    if (st.state != 0) {
+        st.state = st.state | FAIL
+        return false
+    }
+    while (st.pos < s.length && tb.IsSpace(s[st.pos])) { st.pos++ }
+    if (st.pos >= s.length) {
+        st.state = FAIL | END
+        return false
+    }
+    return true
+}
+
+function ReadWord(string_view s, ref In st, ref string out) {
+    if (!Sentry(s, ref st)) { return }
+    unsigned long a = st.pos
+    while (st.pos < s.length && !tb.IsSpace(s[st.pos])) { st.pos++ }
+    if (st.pos >= s.length) { st.state = st.state | END }
+    out = string(tb.Sub(s, a, st.pos))
+}
+
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+
+// num_get for a whole number: a sign, then digits. `limit` is the largest magnitude (for a minus too when `signed`).
+// The magnitude read, with `negative`; `over` when it passed the limit; FAIL when no digit came.
+function ReadMagnitude(string_view s, ref In st, unsigned long limit, ref bool negative, ref bool over) -> unsigned long {
+    negative = false
+    over = false
+    unsigned char c = s[st.pos]
+    if (c == 43 || c == 45) {
+        negative = c == 45
+        st.pos++
+    }
+    unsigned long result = 0
+    bool any = false
+    unsigned long smax = limit / 10
+    while (st.pos < s.length && IsDigit(s[st.pos])) {
+        unsigned long d = (s[st.pos] - 48) as unsigned long
+        any = true
+        if (result > smax) {
+            over = true
+        } else {
+            result = result * 10
+            if (result > limit - d) { over = true }
+            result = result + d   // past the limit only when `over` is set, and then the value is not used
+        }
+        st.pos++
+    }
+    if (st.pos >= s.length) { st.state = st.state | END }
+    if (!any) { st.state = st.state | FAIL }
+    return result
+}
+
+// `>> int`: libstdc++ reads a long, then fails a value outside int.
+function ReadInt(string_view s, ref In st, ref int out) {
+    if (!Sentry(s, ref st)) { return }
+    bool negative = false
+    bool over = false
+    unsigned long limit = if (s[st.pos] == 45) 9223372036854775808 else 9223372036854775807
+    unsigned long m = ReadMagnitude(s, ref st, limit, ref negative, ref over)
+    if ((st.state & FAIL) != 0) {
+        out = 0
+        return
+    }
+    if (over) {
+        st.state = st.state | FAIL
+        out = if (negative) -2147483647 - 1 else 2147483647
+        return
+    }
+    if (negative) {
+        if (m > 2147483648) {
+            st.state = st.state | FAIL
+            out = -2147483647 - 1
+        } else {
+            out = (0 - (m as long)) as int
+        }
+    } else if (m > 2147483647) {
+        st.state = st.state | FAIL
+        out = 2147483647
+    } else {
+        out = m as int
+    }
+}
+
+// `>> unsigned int`: a minus wraps; too large is the largest value and fails.
+function ReadUnsigned(string_view s, ref In st, ref unsigned int out) {
+    if (!Sentry(s, ref st)) { return }
+    bool negative = false
+    bool over = false
+    unsigned long m = ReadMagnitude(s, ref st, 4294967295, ref negative, ref over)
+    if ((st.state & FAIL) != 0) {
+        out = 0
+        return
+    }
+    if (over) {
+        st.state = st.state | FAIL
+        out = 4294967295
+        return
+    }
+    unsigned int v = m as unsigned int
+    out = if (negative && v != 0) (~v) + 1 else v
+}
+
+// `>> float`: the characters a decimal number may use are gathered (a sign, digits with leading zeros as one, one
+// point, one `e` with a sign after a digit), then strtof reads them all: not all of them fails with 0, a value too large
+// for a float fails with the largest float of its sign.
+function ReadFloat(string_view s, ref In st, ref float out) {
+    if (!Sentry(s, ref st)) { return }
+    string x = string()
+    bool end = false
+    unsigned char c = s[st.pos]
+    if (c == 43 || c == 45) {
+        x.PushByte(c)
+        st.pos++
+        if (st.pos >= s.length) { end = true }
+    }
+    bool mantissa = false
+    while (!end) {
+        c = s[st.pos]
+        if (c == 46 || c != 48) { break }
+        if (!mantissa) {
+            x.PushByte(48)
+            mantissa = true
+        }
+        st.pos++
+        if (st.pos >= s.length) { end = true }
+    }
+    bool dec = false
+    bool sci = false
+    while (!end) {
+        c = s[st.pos]
+        if (IsDigit(c)) {
+            x.PushByte(c)
+            mantissa = true
+        } else if (c == 46 && !dec && !sci) {
+            x.PushByte(46)
+            dec = true
+        } else if ((c == 101 || c == 69) && !sci && mantissa) {
+            x.PushByte(101)
+            sci = true
+            st.pos++
+            if (st.pos >= s.length) {
+                end = true
+                break
+            }
+            c = s[st.pos]
+            if (c == 43 || c == 45) {
+                x.PushByte(c)
+            } else {
+                continue
+            }
+        } else {
+            break
+        }
+        st.pos++
+        if (st.pos >= s.length) { end = true }
+    }
+    if (end) { st.state = st.state | END }
+    float v = 0.0
+    int status = text.ParseF32Status(x, ref v)
+    if (status == 1) {
+        out = 0.0
+        st.state = st.state | FAIL
+    } else if (status == 2 && math.IsInf(v)) {
+        out = if (v > 0.0) 3.40282347e38 else -3.40282347e38
+        st.state = st.state | FAIL
+    } else {
+        out = v
+    }
+}
+
+// One "f ..." line: false when its head is not one (the whole text is then refused).
+function ReadFrame(string_view line, ref Frame f) -> bool {
+    long bar = tb.FindByte(line, 124, 0)
+    string_view head = if (bar < 0) line else tb.Sub(line, 0, bar as unsigned long)
+    In st = In()
+    string tag = string()
+    string mtag = string()
+    string ktag = string()
+    ReadWord(head, ref st, ref tag)
+    ReadFloat(head, ref st, ref f.dt)
+    ReadWord(head, ref st, ref mtag)
+    ReadFloat(head, ref st, ref f.mouse.x)
+    ReadFloat(head, ref st, ref f.mouse.y)
+    ReadUnsigned(head, ref st, ref f.mouseMask)
+    ReadFloat(head, ref st, ref f.wheel)
+    ReadWord(head, ref st, ref ktag)
+    if (mtag.AsStr() != "m" || ktag.AsStr() != "k") { return false }
+    while (true) {
+        int k = 0
+        ReadInt(head, ref st, ref k)
+        if ((st.state & FAIL) != 0) { break }
+        if (k >= 0 && k < 256) { f.keys.Push(k as unsigned char) }
+    }
+    long at = bar
+    while (at >= 0) {
+        long next = tb.FindByte(line, 124, (at + 1) as unsigned long)
+        string_view part = tb.Sub(line, (at + 1) as unsigned long, if (next < 0) line.length else next as unsigned long)
+        In ps = In()
+        string pt = string()
+        int conn = 0
+        PadFrame pf = PadFrame()
+        ReadWord(part, ref ps, ref pt)
+        ReadInt(part, ref ps, ref conn)
+        ReadFloat(part, ref ps, ref pf.axis.x)
+        ReadFloat(part, ref ps, ref pf.axis.y)
+        ReadFloat(part, ref ps, ref pf.right.x)
+        ReadFloat(part, ref ps, ref pf.right.y)
+        ReadFloat(part, ref ps, ref pf.lt)
+        ReadFloat(part, ref ps, ref pf.rt)
+        ReadUnsigned(part, ref ps, ref pf.mask)
+        if ((ps.state & FAIL) == 0 && pt.Length() == 2 && pt.AsStr()[0] == 112) {
+            int idx = (pt.AsStr()[1] as int) - 48
+            pf.connected = conn != 0
+            if (idx >= 0 && idx < MAX_PADS) { f.pads[idx] = pf }
+        }
+        at = next
+    }
+    return true
+}
+
+// InputRecorder::StartPlayback: false when the text is not a recording (or a newer version). A refused text changes
+// nothing.
+public function StartPlayback(ref Recorder r, string_view textIn) -> bool {
+    List<Frame> frames = List<Frame>()
+    unsigned long seed = 0
+    string note = string()
+    unsigned long i = 0
+    bool first = true
+    while (i < textIn.length) {
+        long nl = tb.FindByte(textIn, 10, i)
+        unsigned long e = if (nl < 0) textIn.length else nl as unsigned long
+        string_view line = tb.Sub(textIn, i, e)
+        i = if (nl < 0) textIn.length else e + 1
+        if (first) {
+            if (!tb.Begins(line, "okayinputrec ") || tb.Atoi(tb.CStr(tb.From(line, 13))) != 1) { return false }
+            first = false
+            continue
+        }
+        if (tb.Begins(line, "seed ")) {
+            seed = tb.Strtoull(tb.CStr(tb.From(line, 5)))
+            continue
+        }
+        if (tb.Begins(line, "note ")) {
+            note = string(tb.From(line, 5))
+            continue
+        }
+        if (!tb.Begins(line, "f ")) { continue }
+        Frame f = Frame()
+        if (!ReadFrame(line, ref f)) { return false }
+        frames.Push(f)
+    }
+    if (first) { return false }
+    r.frames = frames
+    r.seed = seed
+    r.note = note
+    r.recording = false
+    r.playing = r.frames.Length() > 0
+    r.finished = false
+    r.at = 0
+    return r.frames.Length() > 0
+}

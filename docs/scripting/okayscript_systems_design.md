@@ -7767,13 +7767,13 @@ linux-x64 objects, as a shared library and as windows-x64 code through the stand
 step numbers (`Nums` in `ActionSet.cpp`, and `press=` in `InputAsset.cpp`) went through `std::atof`, which MinGW links to
 the old `msvcrt.dll` atof. That one reads no hex numbers, `inf` or `nan`, so `deadzone(0x1p-2)` read 0, `scale(nan)` 0
 and `curve(inf)` was refused, on Windows only. The C standard defines `atof(s)` as `strtod(s, NULL)`, and MinGW's
-`strtod` reads hex, `inf` and `nan`, so both now go through `AtofText` (`ActionSet.hpp`), which calls `std::strtod`. One
-more difference showed on the next Windows run: MinGW's `strtod` gives -0 for a sign with no number after it (`-`, `--1`,
-`-.`, as in `smooth(-.)`), where C says nothing was read and the result is 0 (+0, as glibc and the port give).
-It also drops the sign of `-nan` (`scale(-nan)` read as `scale(nan)`). `AtofText` therefore reads the white space and
-the sign itself, gives the unsigned rest to strtod, returns 0 when nothing was read, and puts the sign on with
-`copysign`, so -0 and -nan keep it (5 million random texts give glibc's atof bits on Linux). The intended rule, the same on every platform, and the port unchanged
-(`tests/test_action_set.cpp` checks those texts). The first real ARM64 run differed in its counts only (14,178 steps accepted, not
+`strtod` reads hex, `inf` and `nan`, but it also gives -0 for a sign with no number after it (`-`, `--1`, `-.`) and drops
+the sign of `-nan`. All of OkayInput's number reading now goes through our own reader, `okay/Core/NumberParse.hpp` (#1647),
+which follows the C standard with glibc's choices on every platform. One difference was left on the next Windows run:
+`scale(-nan)` was written back as `scale(nan)`, because MinGW's `printf` writes a NaN whose sign bit is set as `nan`
+where glibc (and the port) write `-nan`. `GText` (`ActionSet.hpp`) now spells nan and inf itself (`nan`, `-nan`, `inf`,
+`-inf`) and leaves finite numbers to `snprintf`; the step text (`ActionSet.cpp`), the asset writer (`InputAsset.cpp`)
+and the stored settings (`InputHost.cpp`) use it. `tests/test_action_set.cpp` checks those texts. The first real ARM64 run differed in its counts only (14,178 steps accepted, not
 14,112; no value differed): the test drew two random values inside one `+` (a step list's separator and step, an
 override line's name and index), whose operands C++ evaluates in an open order, and g++ on arm64 picks the other one.
 They are now drawn into names first, in the order x86-64 used (the expected output is unchanged); checked under
@@ -7865,6 +7865,84 @@ A real Windows and a real ARM64 run.
 `okayinput/include/okay/Input/Input.hpp`, `ActionSet.hpp`, `PadRemap.hpp`) and the C++ standard library's descriptions
 of the calls it uses (`std::isspace`, `std::tolower`, `std::atoi`, `std::atof`, `printf`'s `%g`). Our own code; no
 other project's code. **Possible IP conflicts:** none found.
+
+### 97.3 OkayInput port, part 3: controllers, the Controls model, the recorder and virtual output (2026-12-08)
+
+The third step of the OkayInput row: the rest of `okayinput/`'s pure logic, ported and compared with the C++; still not
+switched on in `okay_input`. In `okayscript/engine/okayinput/`, each with a `*_c.okay` C interface:
+
+- **`gamepad_info.okay`**: all of `GamepadInfo.cpp` (`ClassifyGamepad` with its USB id table, the host's controller
+  type, the name, the maker and the shape; `FamilyName`, `GlyphStyleOf`, `CoarseFamily`, `FormatUsbId`,
+  `PadButtonName`, `PadExtraName`). Needed by the profiles and the setup prompts.
+- **`controller_mapping.okay`**: all of `ControllerMapping.cpp`: `ApplyMapping`, the one-line text (`Serialize`,
+  `Parse` with the C library's `strtol` rules: white space and a sign before the digits, a zero byte ending the token as
+  `c_str()` does), `MappedCount`, `BuildGenericMapping`, `DeviceKey`, and Controller Setup (`Begin`, `Feed`, `Skip`,
+  `Back`, `Cancel`, `Prompt`). `Mapping` and `Logical` have the C++ layouts.
+- **`pad_profiles.okay`**: `PadProfiles.cpp` as one `Profiles` value instead of statics: connect and disconnect with the
+  notices, `Update` (driving the slot's setup), the texts (`ButtonName`, `BindingLabel`, `Describe`, `RawText`,
+  `BatteryText`), `BeginSetup`, `SaveSetup`, `ClearSaved`, `HasSaved`, `SaveMapping`, `LoadMapping`, the event queue and
+  the requests (lightbar, trigger rumble with `std::clamp`/`std::max`'s NaN and -0, swap, mirror). The Prefs entries it
+  reads and writes (`padmap.<device key>`) are its `store` and the notices the C++ hands to the toast handler are its
+  `toasts`; what Input says (the game's pad family, the last controller) comes in as numbers.
+- **`remap_model.okay`**: all of `RemapModel.cpp` (`RemapOverlap`, `RemapRows`, `RemapDirectionChoices`,
+  `RemapConflicts`, `RemapAllConflicts`, `RemapBind` with cancel, swap, unbind and allow) on a plain table of actions,
+  with InputActions' `Find`, `Rebind` and `SetBindings` ported on it; a binding list given to an action reads back as
+  InputActions' view shows it (through its saved text; a four-key direction with a nameless key as none).
+- **`recorder.okay`**: `InputRecorder.cpp` but the copy to and from Input's state: the frames and switches, `BeginFrame`'s
+  step (it says which frame the C++ puts back), `Text`, and `StartPlayback`'s reading through `std::istringstream`. The
+  port follows libstdc++'s `>>` as the x86-64 build gives it: the sentry and its fail and end-of-text bits, the
+  characters `num_get` gathers for a float (one point, one `e` after a digit, a sign after it, leading zeros as one)
+  then `strtof` on all of them (too large: the largest float and a failure), `>> int` read as a long and failed outside
+  int, `>> unsigned` with a minus that wraps; `std::getline`, `std::atoi`, `std::strtoull` on `c_str()`.
+- **`virtual_output.okay`**: the portable part of `VirtualOutput.cpp`: the Windows key tables both ways, `Describe`,
+  `ToWinInput`, `OutputRequested`, `KeyboardRules::From`, and the controller (held counts, the queue checked against
+  what was sent, the hook's decisions with the loop guard and Ctrl+Alt+Pause, releasing on off, a profile change, the
+  panic call, the crash handler and closing). One value used from one thread: the spin lock and atomics are not needed;
+  what the C++ hands its sink and its log is written to `trace`. The Windows calls and the hook threads stay C++.
+- **`text_bytes.okay`**, extended: `FindText`, `CStr`, `Strtol`, `Atoi` (moved from actions.okay), `Strtoull`, and
+  `FromC`/`ToC` for the C interfaces (the copies in `actions_c.okay` and `pad_remap_c.okay` now use them).
+
+**Results** (`tests/okayscript_compare/interop/okayinput_controller_compare.cpp`, `okayinput_profiles_compare.cpp`,
+`okayinput_remap_model_compare.cpp`, `okayinput_recorder_compare.cpp`, `okayinput_virtual_output_compare.cpp`): 32,679
+classifier and name cases (every USB id row, names built from the words it looks for and damaged); 320,000 mapping cases
+(written, read back right, damaged and as random token lines with signs, white space and zero bytes: 8,794 read; random
+raw states through random mappings; generic guesses; device keys); 853,232 checks over 3,000 Controller Setup sessions
+(224 finished); 447,292 checks over 1,500 profile sessions (13,719 connects, 43 setups saved, damaged saved text);
+45,003 checks of the Controls model on the C++ InputActions (15,002 rebinds, 5,811 done, every way of resolving);
+83,849 recorder checks (texts written, damaged and made of odd numbers: 1,184 of 6,000 read; playback); 74,512 table,
+event and rule cases and 178,776 controller checks (34,876 events sent). 0 differences, every float the same bits. Run as
+linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins.
+
+**Planted bugs.** 11 one-line changes (a key bound, the point after an exponent, the press threshold, a token's index
+limit, a USB id row, the repeat check, the movement cap, the event queue's length, `std::max`'s operand order, the
+unbind's fall back to defaults, a four-key overlap): 10 caught. The first tests missed three; the id table rows, the
+odd recorder numbers and frame heads that read were added and two are caught now. The one missed (a repeat press of a
+key not sent down) needs the crash-handler release and then a held mapped key's auto-repeat; the sessions do not reach it.
+
+**Speed** (default level, through the C boundary, the raw state copied into lists per call): a mapping applied 12x the
+C++ time, a mapping text read 2.7x, a pad frame through virtual output 6.4x, a profile update 18x, every conflict of
+the table 2.9x (36x before the actions stopped being copied per pair), a recording read 52x and written 34x (`%g` and
+the reader's number scanning). Not tuned.
+
+**Language gaps found** (worked around, the compiler not changed): (1) `export "C"` entries of an imported module are
+not in the importing program's object: a program that needs two C interfaces links both objects (the remap test lists
+pad_profiles_c.okay and remap_model_c.okay); (2) a string field cannot be appended to while another field of the same
+struct is read in the same call (`e.text.Append(e.name)`, OS2049): copy first (section 98, merged after this was
+written, may have lifted this; not tried again); (3) a fixed array cannot be made with
+zeros as an expression (`int[256]()`): a struct holding it; (4) a `string_view` constant is refused (OS2002): functions;
+(5) a `List` field cannot be moved out (OS2058): `.Copy()` and a new list; (6) as 97.2's (3), `ref` cannot name a place
+inside a place (`(*P(h)).setup.At(i)`): the call moved into the module.
+
+**Not done.** InputActions' glue around the table and the toast and Prefs links of the profiles; then switches in
+`okay_input`. A real Windows and a real ARM64 run (the linux-arm64 objects were not built this time).
+
+**Written from** our own C++ (`okayinput/src/GamepadInfo.cpp`, `ControllerMapping.cpp`, `PadProfiles.cpp`,
+`RemapModel.cpp`, `InputActions.cpp`, `InputRecorder.cpp`, `VirtualOutput.cpp` and their headers; the Windows tables
+were written there from Microsoft's public scan code and virtual-key documentation) and the C and C++ standard
+libraries' descriptions of the calls the C++ uses (`strtol`, `strtoull`, `strtof`, `atoi`, `std::getline`, `num_get`'s
+reading of numbers, `std::clamp`, `std::max`, `printf`'s `%g`, `%.2f`, `%02X`, `%+d`). Our own code; no other project's
+code. **Possible IP conflicts:** none found (the virtual-key and scan code values are Windows interface facts, already in
+the C++ and recorded there).
 
 ## 98. Two `ref`s to different parts of one value (2026-12-07)
 

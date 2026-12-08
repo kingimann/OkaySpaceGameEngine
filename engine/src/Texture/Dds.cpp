@@ -50,26 +50,35 @@ const char* DdsFormatName(DdsFormat f) {
     switch (f) {
         case DdsFormat::RGBA8: return "RGBA8"; case DdsFormat::BC1: return "BC1"; case DdsFormat::BC2: return "BC2";
         case DdsFormat::BC3: return "BC3"; case DdsFormat::BC4: return "BC4"; case DdsFormat::BC5: return "BC5";
+        case DdsFormat::BC6H: return "BC6H"; case DdsFormat::BC7: return "BC7";
     }
     return "?";
 }
 
+bool DdsNeedsGpuDecode(DdsFormat f) { return f == DdsFormat::BC6H || f == DdsFormat::BC7; }
+
 std::size_t DdsLevelBytes(DdsFormat f, int w, int h) {
     if (w <= 0 || h <= 0) return 0;
     if (f == DdsFormat::RGBA8) return std::size_t(w) * std::size_t(h) * 4;
+    if (DdsNeedsGpuDecode(f)) return std::size_t((w + 3) / 4) * std::size_t((h + 3) / 4) * 16;   // 16-byte blocks
     return BcImageBytes(ToBc(f), w, h);
 }
 
 std::vector<std::uint8_t> WriteDds(const DdsImage& img) {
     std::vector<std::uint8_t> out;
     if (img.width <= 0 || img.height <= 0 || img.width > kMaxDim || img.height > kMaxDim) return out;
-    const int n = int(img.mips.size());
+    const bool cube = img.faces == 6;
+    if (img.faces != 1 && !cube) return out;
+    if (cube && img.width != img.height) return out;
+    if (img.mips.size() % std::size_t(img.faces) != 0) return out;
+    const int n = img.Levels();
     if (n < 1 || n > 16) return out;
-    for (int i = 0; i < n; ++i) {
-        int w, h; MipSize(img.width, img.height, i, &w, &h);
-        if (img.mips[i].size() != DdsLevelBytes(img.format, w, h)) return out;
-    }
-    const bool dx10 = img.format == DdsFormat::BC4 || img.format == DdsFormat::BC5;
+    for (int f = 0; f < img.faces; ++f)
+        for (int i = 0; i < n; ++i) {
+            int w, h; MipSize(img.width, img.height, i, &w, &h);
+            if (img.mips[std::size_t(f * n + i)].size() != DdsLevelBytes(img.format, w, h)) return out;
+        }
+    const bool dx10 = img.format == DdsFormat::BC4 || img.format == DdsFormat::BC5 || DdsNeedsGpuDecode(img.format);
     std::uint32_t flags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT | (IsBc(img.format) ? DDSD_LINEARSIZE : DDSD_PITCH);
     if (n > 1) flags |= DDSD_MIPMAPCOUNT;
     out.reserve(128 + (dx10 ? 20 : 0));
@@ -89,12 +98,17 @@ std::vector<std::uint8_t> WriteDds(const DdsImage& img) {
         case DdsFormat::BC3: Put32(out, DDPF_FOURCC); Put32(out, Four("DXT5")); for (int i = 0; i < 5; ++i) Put32(out, 0); break;
         default: Put32(out, DDPF_FOURCC); Put32(out, Four("DX10")); for (int i = 0; i < 5; ++i) Put32(out, 0); break;
     }
-    Put32(out, DDSCAPS_TEXTURE | (n > 1 ? (DDSCAPS_COMPLEX | DDSCAPS_MIPMAP) : 0));
-    Put32(out, 0); Put32(out, 0); Put32(out, 0); Put32(out, 0);
+    Put32(out, DDSCAPS_TEXTURE | (n > 1 || cube ? DDSCAPS_COMPLEX : 0) | (n > 1 ? DDSCAPS_MIPMAP : 0));
+    Put32(out, cube ? 0xFE00u : 0u);   // caps2: DDSCAPS2_CUBEMAP and its six faces
+    Put32(out, 0); Put32(out, 0); Put32(out, 0);
     if (dx10) {
-        Put32(out, img.format == DdsFormat::BC4 ? 80 : 83);   // DXGI_FORMAT_BC4_UNORM / BC5_UNORM
-        Put32(out, 3);                                         // D3D10_RESOURCE_DIMENSION_TEXTURE2D
-        Put32(out, 0); Put32(out, 1); Put32(out, 0);           // misc flags, array size, misc flags 2
+        std::uint32_t dxgi = 83;                                // DXGI_FORMAT_BC5_UNORM
+        if (img.format == DdsFormat::BC4) dxgi = 80;            // BC4_UNORM
+        else if (img.format == DdsFormat::BC6H) dxgi = 95;      // BC6H_UF16
+        else if (img.format == DdsFormat::BC7) dxgi = img.srgb ? 99 : 98;   // BC7_UNORM(_SRGB)
+        Put32(out, dxgi);
+        Put32(out, 3);                                          // D3D10_RESOURCE_DIMENSION_TEXTURE2D
+        Put32(out, cube ? 0x4u : 0u); Put32(out, 1); Put32(out, 0);   // misc flags (TEXTURECUBE), array size, misc flags 2
     }
     for (const auto& m : img.mips) out.insert(out.end(), m.begin(), m.end());
     return out;
@@ -175,7 +189,11 @@ bool ReadDds(const std::uint8_t* d, std::size_t size, DdsImage* out, std::string
     if (mipCount == 0) mipCount = 1;
     if (mipCount > 16) return fail("too many mip levels");
     const std::uint32_t caps2 = Get32(h + 108);
-    if (caps2 & 0x200) return fail("cube maps are not supported");
+    int faces = 1;
+    if (caps2 & 0x200) {   // DDSCAPS2_CUBEMAP: only with all six faces (+X 0x400 ... -Z 0x8000)
+        if ((caps2 & 0xFC00) != 0xFC00) return fail("cube maps with missing faces are not supported");
+        faces = 6;
+    }
     if ((caps2 & 0x200000) || ((flags & 0x800000) && Get32(h + 20) > 1)) return fail("volume textures are not supported");
     const std::uint32_t pf = Get32(h + 76), fourcc = Get32(h + 80), bits = Get32(h + 84);
     const std::uint32_t rm = Get32(h + 88), gm = Get32(h + 92), bm = Get32(h + 96), am = Get32(h + 100);
@@ -198,7 +216,7 @@ bool ReadDds(const std::uint8_t* d, std::size_t size, DdsImage* out, std::string
             if (size < 148) return fail("file too short for the DX10 header");
             const std::uint32_t dxgi = Get32(d + 128);
             if (Get32(d + 128 + 4) != 3) return fail("only 2D textures are supported");
-            if (Get32(d + 128 + 8) & 0x4) return fail("cube maps are not supported");
+            if (Get32(d + 128 + 8) & 0x4) faces = 6;   // TEXTURECUBE: one cube (array size 1) of six faces
             if (Get32(d + 128 + 12) > 1) return fail("texture arrays are not supported");
             switch (dxgi) {
                 case 71: case 72: src.format = DdsFormat::BC1; srgb = dxgi == 72; break;
@@ -209,6 +227,9 @@ bool ReadDds(const std::uint8_t* d, std::size_t size, DdsImage* out, std::string
                 case 28: case 29: masked(4, 0x000000FF, 0x0000FF00, 0x00FF0000, 0xFF000000, false); srgb = dxgi == 29; break;
                 case 87: case 91: masked(4, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000, false); srgb = dxgi == 91; break;
                 case 88: case 93: masked(4, 0x00FF0000, 0x0000FF00, 0x000000FF, 0, false); srgb = dxgi == 93; break;
+                case 95: src.format = DdsFormat::BC6H; break;
+                case 98: case 99: src.format = DdsFormat::BC7; srgb = dxgi == 99; break;
+                case 96: return fail("signed BC6H is not supported (unsigned BC6H_UF16 is)");
                 case 81: case 84: return fail("signed BC4 / BC5 is not supported");
                 default: return fail("unsupported DXGI format");
             }
@@ -229,6 +250,7 @@ bool ReadDds(const std::uint8_t* d, std::size_t size, DdsImage* out, std::string
     } else return fail("unsupported pixel format");
 
     const int W = int(width), H = int(height);
+    if (faces == 6 && W != H) return fail("a cube map's faces must be square");
     const std::uint32_t possible = std::uint32_t(MipCount(W, H));
     if (mipCount > possible) mipCount = possible;     // some writers count past 1x1: those levels cannot exist
     // the budget, before anything is allocated
@@ -237,21 +259,29 @@ bool ReadDds(const std::uint8_t* d, std::size_t size, DdsImage* out, std::string
         int w, hh; MipSize(W, H, int(i), &w, &hh);
         total += src.masked ? std::size_t(w) * std::size_t(hh) * 4 : DdsLevelBytes(src.format, w, hh);
     }
+    total *= std::size_t(faces);
     if (total > limits.maxBytes) return fail("texture larger than the memory budget");
 
     DdsImage img;
-    img.format = src.format; img.width = W; img.height = H; img.srgb = srgb;
-    for (std::uint32_t i = 0; i < mipCount; ++i) {
-        int w, hh; MipSize(img.width, img.height, int(i), &w, &hh);
-        const std::size_t need = StoredLevelBytes(src, w, hh);
-        if (need == 0 || pos > size || size - pos < need) {
-            if (i == 0) return fail("pixel data truncated");
-            break;                                    // a cut-off tail: keep the levels that are complete
-        }
-        if (src.masked) { img.mips.emplace_back(); ExpandLevel(src, d + pos, w, hh, img.mips.back()); }
-        else img.mips.emplace_back(d + pos, d + pos + need);
-        pos += need;
+    img.format = src.format; img.width = W; img.height = H; img.srgb = srgb; img.faces = faces;
+    if (faces == 6) {
+        // Every face must be whole (a cube cut off inside a face cannot be drawn): six faces of mipCount levels each.
+        std::size_t need = 0;
+        for (std::uint32_t i = 0; i < mipCount; ++i) { int w, hh; MipSize(W, H, int(i), &w, &hh); need += StoredLevelBytes(src, w, hh); }
+        if (pos > size || (size - pos) / 6 < need) return fail("cube map pixel data truncated");
     }
+    for (int f = 0; f < faces; ++f)
+        for (std::uint32_t i = 0; i < mipCount; ++i) {
+            int w, hh; MipSize(img.width, img.height, int(i), &w, &hh);
+            const std::size_t need = StoredLevelBytes(src, w, hh);
+            if (need == 0 || pos > size || size - pos < need) {
+                if (i == 0) return fail("pixel data truncated");
+                break;                                    // a cut-off tail (2D only): keep the levels that are complete
+            }
+            if (src.masked) { img.mips.emplace_back(); ExpandLevel(src, d + pos, w, hh, img.mips.back()); }
+            else img.mips.emplace_back(d + pos, d + pos + need);
+            pos += need;
+        }
     *out = std::move(img);
     return true;
 }
@@ -267,8 +297,13 @@ bool ReadDdsFile(const std::string& path, DdsImage* out, std::string* error, con
     return ReadDds(buf.data(), buf.size(), out, error, limits);
 }
 
-bool DdsLevelToRGBA8(const DdsImage& img, int level, std::vector<std::uint8_t>* rgba) {
-    if (!rgba || level < 0 || level >= int(img.mips.size())) return false;
+bool DdsLevelToRGBA8(const DdsImage& img, int level, std::vector<std::uint8_t>* rgba, std::string* why) {
+    if (DdsNeedsGpuDecode(img.format)) {
+        if (why) *why = std::string(DdsFormatName(img.format)) + " has no CPU decoder yet (it needs the BPTC tables from the format's "
+                        "specification, which wait on the owner's approval); only a GPU that samples it can draw this file";
+        return false;
+    }
+    if (!rgba || level < 0 || level >= img.Levels()) return false;
     int w, h; MipSize(img.width, img.height, level, &w, &h);
     const auto& m = img.mips[std::size_t(level)];
     BcFormat bc;

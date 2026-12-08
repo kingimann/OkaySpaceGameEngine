@@ -4,8 +4,9 @@
 //   "OKRS", u32 format 1, u64 key, u8 target,
 //   ProgramInfo: str name, u16 property count { str name, u8 type, u8 isColor, f32 def[4], u8 hasRange, f32 min, f32 max },
 //                u16 texture count { str name, str default path }, u8 flags (1 writesColor, 2 hasSurface, 4 surfaceUnlit,
-//                8 surfaceWritesAlpha, 16 a compute program); a compute program then lists its buffers:
-//                u16 count { str name, u8 access, u8 indirect, u16 stage },
+//                8 surfaceWritesAlpha, 16 a compute program, 32 a vertex / fragment program with read buffers); either
+//                then lists its buffers: u16 count { str name, u8 access, u8 bits (1 indirect, 2 read by the vertex
+//                stage, 4 by the fragment stage), u16 stage },
 //   u32 size + the vertex container (a compute program: its compute container), u32 size + the fragment container
 //   (a compute program: empty),
 //   u64 FNV-1a 64 of every byte before it.
@@ -151,7 +152,7 @@ bool ShaderCache::Load(std::uint64_t key, ShaderTarget target, ProgramBinaries& 
     b.info.surfaceUnlit = (flags & 4) != 0;
     b.info.surfaceWritesAlpha = (flags & 8) != 0;
     b.info.isCompute = (flags & 16) != 0;
-    if (b.info.isCompute) {
+    if (b.info.isCompute || (flags & 32) != 0) {
         const std::uint16_t nb = in.U16();
         for (std::uint16_t i = 0; i < nb && in.ok; ++i) {
             oshader::ProgramBuffer pb;
@@ -159,7 +160,10 @@ bool ShaderCache::Load(std::uint64_t key, ShaderTarget target, ProgramBinaries& 
             const std::uint8_t acc = in.U8();
             if (acc > 2) return false;
             pb.access = (oshader::ProgramBuffer::Access)acc;
-            pb.indirect = in.U8() != 0;
+            const std::uint8_t bits = in.U8();
+            pb.indirect = (bits & 1) != 0;
+            pb.inVertex = (bits & 2) != 0;
+            pb.inFragment = (bits & 4) != 0;
             pb.stage = in.U16();
             b.info.buffers.push_back(pb);
         }
@@ -203,10 +207,10 @@ bool ShaderCache::Store(std::uint64_t key, const ProgramBinaries& b) const {
     o.U16((std::uint16_t)b.info.textures.size());
     for (const oshader::TextureSlot& t : b.info.textures) { o.Str(t.name); o.Str(t.defaultPath); }
     o.U8((std::uint8_t)((b.info.writesColor ? 1 : 0) | (b.info.hasSurface ? 2 : 0) | (b.info.surfaceUnlit ? 4 : 0) | (b.info.surfaceWritesAlpha ? 8 : 0) |
-                        (b.info.isCompute ? 16 : 0)));
-    if (b.info.isCompute) {
+                        (b.info.isCompute ? 16 : 0) | (!b.info.isCompute && !b.info.buffers.empty() ? 32 : 0)));
+    if (!b.info.buffers.empty() || b.info.isCompute) {
         o.U16((std::uint16_t)b.info.buffers.size());
-        for (const oshader::ProgramBuffer& pb : b.info.buffers) { o.Str(pb.name); o.U8((std::uint8_t)pb.access); o.U8(pb.indirect ? 1 : 0); o.U16((std::uint16_t)pb.stage); }
+        for (const oshader::ProgramBuffer& pb : b.info.buffers) { o.Str(pb.name); o.U8((std::uint8_t)pb.access); o.U8((std::uint8_t)((pb.indirect ? 1 : 0) | (pb.inVertex ? 2 : 0) | (pb.inFragment ? 4 : 0))); o.U16((std::uint16_t)pb.stage); }
     }
     o.Blob(b.info.isCompute ? b.compute : b.vertex);
     o.Blob(b.info.isCompute ? std::vector<std::uint8_t>() : b.fragment);

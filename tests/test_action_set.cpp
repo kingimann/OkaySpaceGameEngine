@@ -3,6 +3,7 @@
 #include "test_framework.hpp"
 #include "shot_support.hpp"
 #include "okay/Input/ActionSet.hpp"
+#include "okay/Core/NumberParse.hpp"
 #include <cmath>
 
 using namespace okay;
@@ -48,14 +49,17 @@ int main() {
         CHECK(!ParseProcessors("scale(2) bogus(1)", keep) && keep.size() == 8);   // unchanged on error
         CHECK(!ParseProcessors("clamp(2,1)", keep) && !ParseProcessors("deadzone", keep) && !ParseProcessors("swizzle(xx)", keep) && !ParseProcessors("invert(q)", keep));
         Processor p;
-        // Numbers are read as C's atof on every platform: hex, inf and nan read, and a sign with no number after it is
-        // +0, not -0 (MinGW's strtod gave -0 for these, and its atof read no hex, inf or nan).
-        for (const char* t : {"-", "--", "-.", "--1", "+", "-x"}) CHECK(AtofText(t) == 0.0 && !std::signbit(AtofText(t)));
-        CHECK(std::signbit(AtofText("-0")) && AtofText("0x1p-2") == 0.25 && std::isinf(AtofText("inf")) && std::isnan(AtofText("nan")));
-        CHECK(std::isnan(AtofText("-nan")) && std::signbit(AtofText("-nan")) && std::isnan(AtofText("+nan")) && !std::signbit(AtofText("+nan")));
-        CHECK(std::isinf(AtofText("-inf")) && AtofText("-inf") < 0 && AtofText("-0x1p-2") == -0.25 && AtofText(" \t-1.5x") == -1.5);
-        CHECK(AtofText("- 1") == 0.0 && !std::signbit(AtofText("- 1")) && AtofText("+-1") == 0.0 && !std::signbit(AtofText("-+1")));
+        // Numbers are read as C's atof on every platform (okay/Core/NumberParse.hpp): hex, inf and nan read, and a sign
+        // with no number after it is +0, not -0 (MinGW's strtod gave -0 for these, and its atof read no hex, inf or nan).
+        for (const char* t : {"-", "--", "-.", "--1", "+", "-x"}) CHECK(numparse::Atof(t) == 0.0 && !std::signbit(numparse::Atof(t)));
+        CHECK(std::signbit(numparse::Atof("-0")) && numparse::Atof("0x1p-2") == 0.25 && std::isinf(numparse::Atof("inf")) && std::isnan(numparse::Atof("nan")));
+        CHECK(std::isnan(numparse::Atof("-nan")) && std::signbit(numparse::Atof("-nan")) && std::isnan(numparse::Atof("+nan")) && !std::signbit(numparse::Atof("+nan")));
+        CHECK(std::isinf(numparse::Atof("-inf")) && numparse::Atof("-inf") < 0 && numparse::Atof("-0x1p-2") == -0.25 && numparse::Atof(" \t-1.5x") == -1.5);
+        CHECK(numparse::Atof("- 1") == 0.0 && !std::signbit(numparse::Atof("- 1")) && numparse::Atof("+-1") == 0.0 && !std::signbit(numparse::Atof("-+1")));
         CHECK(Processor::Parse("scale(-nan)", p) && p.ToString() == "scale(-nan)" && std::signbit(p.a));
+        // nan and inf are written as glibc writes them on every platform (MinGW's printf writes -nan as "nan").
+        CHECK(GText(std::copysign(std::nan(""), -1.0)) == "-nan" && GText(std::nan("")) == "nan" && GText(-HUGE_VAL) == "-inf");
+        CHECK(GText(HUGE_VAL) == "inf" && GText(0.25) == "0.25" && GText(1.0 / 3, 9) == "0.333333333" && GText(-0.0) == "-0");
         CHECK(Processor::Parse("smooth(-.)", p) && p.ToString() == "smooth(0)" && !std::signbit(p.a));
         CHECK(Processor::Parse("deadzone(--1)", p) && p.ToString() == "deadzone(0)" && !std::signbit(p.a));
         CHECK(Processor::Parse("deadzone(0x1p-2)", p) && p.a == 0.25f);

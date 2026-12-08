@@ -92,6 +92,14 @@ fragment {
   3.10 specifications (compute shaders, shader storage blocks), Microsoft's HLSL reference (compute shaders, typed
   buffers), Apple's MSL specification (kernel functions, device address space), the SPIR-V specification (sections on
   GLCompute, BufferBlock, OpTypeRuntimeArray) and bgfx's renderers for its binding numbers.
+- **Read buffers in a vertex / fragment program:** `buffer <name> read;` is allowed in a program too (write, readwrite
+  and indirect stay compute-only), read as `name[i]` in either stage. Each stage declares only the buffers it reads
+  (`ProgramBuffer::inVertex` / `inFragment`), so a read inside a branch a `define` turns off declares nothing: lit's
+  `CLUSTERED` variant reads its lights from two buffers, its plain form declares none (and still compiles as ESSL 3.00).
+  Per target as the compute ones, read-only: GLSL a `readonly buffer` std430 block at binding = stage, HLSL
+  `Buffer<float4>` at t = stage, MSL a `const device float4*` at buffer(stage + 1) (bgfx's Metal renderer binds a draw's
+  buffer there), SPIR-V a NonWritable BufferBlock at binding 2 + stage with the Vulkan table entry in that stage's
+  container. The shader cache keeps a program's buffers (flag 32, each buffer's stages in its bits byte).
 - **Compare textures (shadow maps):** `texture shadowMap compare;` declares a depth texture read with the hardware depth
   compare; `sampleCompare(shadowMap, uv, depth)` gives a float: the share of the 2 x 2 nearest texels whose stored depth
   passes the sampler's compare (the renderer binds it with less-or-equal), blended bilinearly; level 0, so any stage.
@@ -197,8 +205,10 @@ be bound to a 1x1 white picture by the renderer (bgfx binds nothing by itself).
 - **Export:** `okr::Precompile(cache, programs, targets)` builds every program for every target this machine can make,
   so the game ships the folder and needs no compiler; Direct3D entries must be made on Windows. **Wired** (stage 3): the
   exporter (`editor/BuildGame.cpp`) calls `okr::PrecompileScenePrograms` into the game's `data/ShaderCache` folder:
-  `lit` and `shadow` with their `SKINNED` and `INSTANCED` variants, `sky`, `particles`, `lineardepth` and `contactshadow`
-  (with `SKINNED`), `motion` (`MODE` 0, 1 and 2, with `SKINNED`), `envlight`, `taa`, `ssr`, `volfog_atlas`, `volfog_apply`, every post pass, the present copy, and `lit` with every `.okayshader` file in the project's Assets
+  every program file of `assets/shaders/okr` with the variants the renderer makes (`lit` and `shadow` with `SKINNED` and
+  `INSTANCED`; `lineardepth`, `contactshadow` and `motion` with `SKINNED`; `gtao` and `motion` per `MODE`; the compute
+  passes `volfog` per `MODE` and `cull` per `RESET`; `clear`, `ui`, `shadow_cutout` too), every post pass, the present copy,
+  `lit` with the engine surfaces `terrain` and `water`, and `lit` with every `.okayshader` file in the project's Assets
   (and its `SKINNED` variant). Targets: Direct3D bytecode, SPIR-V and GLSL when the editor runs on Windows; GLSL and
   SPIR-V elsewhere (Direct3D is listed as skipped in the build report). The player sets that folder as the **runtime
   cache** (`okr::SetRuntimeShaderCache(dir, readOnly = true)`): every `BuildProgram` call reads it first, so a shipped game

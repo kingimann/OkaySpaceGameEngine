@@ -54,6 +54,8 @@ TextureFormat FormatOfDds(tex::DdsFormat f) {
         case tex::DdsFormat::BC3: return TextureFormat::BC3;
         case tex::DdsFormat::BC4: return TextureFormat::BC4;
         case tex::DdsFormat::BC5: return TextureFormat::BC5;
+        case tex::DdsFormat::BC6H: return TextureFormat::BC6H;
+        case tex::DdsFormat::BC7: return TextureFormat::BC7;
         case tex::DdsFormat::RGBA8: break;
     }
     return TextureFormat::RGBA8;
@@ -75,7 +77,25 @@ bool PlanDdsUpload(const tex::DdsImage& img, const Caps& caps, int baseMip, Text
     auto fail = [&](const char* why) { if (error) *error = why; return false; };
     if (!out) return fail("no output");
     if (img.mips.empty() || img.width <= 0 || img.height <= 0) return fail("empty picture");
+    if (img.faces != 1) return fail("a cube map: CreateDdsCube makes it");
     const int have = (int)img.mips.size();
+    // BC6H / BC7: no CPU decoder (Dds.hpp), so they go up as they are where the device takes them, else they are refused.
+    if (tex::DdsNeedsGpuDecode(img.format)) {
+        const TextureFormat f = FormatOfDds(img.format);
+        int w = 0, h = 0;
+        tex::MipSize(img.width, img.height, std::min(std::max(baseMip, 0), have - 1), &w, &h);
+        if (!TextureFormatUsable(caps, f)) return fail("this device cannot sample BC6H / BC7, and there is no CPU decoder for them yet");
+        if (w % 4 != 0 || h % 4 != 0) return fail("a BC6H / BC7 level whose size is not a multiple of 4 cannot go up (no CPU decoder)");
+        const int base = std::min(std::max(baseMip, 0), have - 1);
+        TextureUpload u;
+        u.format = f; u.compressed = true; u.width = w; u.height = h;
+        for (int l = base; l < have; ++l) u.levels.push_back(img.mips[(std::size_t)l]);
+        // A chain that stops early cannot be completed without a decoder: then only its top level goes up.
+        if ((int)u.levels.size() != optimize::FullMipCount(w, h)) { u.levels.resize(1); u.note = "its mip chain stops early: top level only"; }
+        *out = std::move(u);
+        if (error) error->clear();
+        return true;
+    }
     const int base = baseMip < 0 ? 0 : (baseMip >= have ? have - 1 : baseMip);
     tex::DdsImage sub;
     sub.format = img.format;
@@ -120,6 +140,39 @@ bool PlanDdsUpload(const tex::DdsImage& img, const Caps& caps, int baseMip, Text
     *out = std::move(u);
     if (error) error->clear();
     return true;
+}
+
+TextureHandle CreateDdsCube(Device& dev, const tex::DdsImage& img, const SamplerDesc& s, std::string* error) {
+    auto fail = [&](const std::string& why) { if (error) *error = why; return TextureHandle{}; };
+    if (img.faces != 6 || img.width != img.height || img.mips.empty()) return fail("not a cube map");
+    const Caps& caps = dev.GetCaps();
+    const int levels = img.Levels();
+    TextureDesc d;
+    d.width = d.height = img.width;
+    d.cube = true;
+    d.sampler = s;
+    std::vector<std::vector<std::uint8_t>> decoded;   // RGBA8 faces where the device cannot take the blocks
+    std::vector<TextureLevel> lv;
+    const TextureFormat f = FormatOfDds(img.format);
+    const bool asIs = img.format == tex::DdsFormat::RGBA8 || (TextureFormatUsable(caps, f, true) && img.width % 4 == 0);
+    if (!asIs && tex::DdsNeedsGpuDecode(img.format)) return fail("this device cannot take BC6H / BC7 cube maps, and there is no CPU decoder for them yet");
+    d.format = asIs ? f : TextureFormat::RGBA8;
+    // One level or the whole chain (a chain that stops early: its top level only).
+    const int use = levels == optimize::FullMipCount(img.width, img.height) ? levels : 1;
+    for (int face = 0; face < 6; ++face)
+        for (int l = 0; l < use; ++l) {
+            const std::vector<std::uint8_t>& m = img.mips[(std::size_t)(face * levels + l)];
+            if (asIs) { lv.push_back(TextureLevel{m.data(), (std::uint32_t)m.size()}); continue; }
+            int w = 0, h = 0;
+            tex::MipSize(img.width, img.height, l, &w, &h);
+            tex::BcFormat bc;
+            if (!tex::DdsBcFormat(img.format, &bc)) return fail("cannot decode this cube map");
+            decoded.push_back(tex::DecodeBc(m.data(), m.size(), w, h, bc));
+        }
+    if (!asIs) for (const auto& v : decoded) lv.push_back(TextureLevel{v.data(), (std::uint32_t)v.size()});
+    const TextureHandle t = dev.CreateTextureLevels(d, lv.data(), use);
+    if (!t.Valid()) return fail(dev.LastError());
+    return t;
 }
 
 TextureHandle CreateUploadTexture(Device& dev, const TextureUpload& up, const SamplerDesc& s) {
@@ -266,7 +319,28 @@ void TextureStreamer::Plan() {
 
 TextureStreamer::Entry* TextureStreamer::Load(const std::string& name) {
     if (name.empty()) return nullptr;
+    {   // A BC6H / BC7 .dds read before: no picture asset exists for it (no CPU decoder), the file itself is the source.
+        auto g = m_entries.find(name);
+        if (g != m_entries.end() && g->second.gpuOnly) return &g->second;
+    }
     const TextureAsset* a = textures::ForRender(name);
+    if ((!a || !a->image.Valid()) && tex::IsDdsPath(name)) {
+        tex::DdsImage dds;
+        std::string why;
+        if (!gputex::Source(name, &dds, &why) || !tex::DdsNeedsGpuDecode(dds.format) || dds.faces != 1) return nullptr;
+        Entry& e = m_entries[name];
+        if (e.id == 0) e.id = m_nextId++;
+        e.gpuOnly = true;
+        e.serial = 0;
+        e.mip = -1;
+        e.dds = true;
+        e.ddsImage = std::move(dds);
+        e.chain.reset();
+        e.width = e.ddsImage.width; e.height = e.ddsImage.height;
+        e.levels = e.ddsImage.Levels();
+        e.bytesPerPixel = 1.0f;
+        return &e;
+    }
     if (!a || !a->image.Valid()) return nullptr;
     auto it = m_entries.find(name);
     if (it != m_entries.end() && it->second.serial == a->serial) return &it->second;
@@ -280,13 +354,18 @@ TextureStreamer::Entry* TextureStreamer::Load(const std::string& name) {
     tex::DdsImage dds;
     std::string why;
     e.dds = gputex::Source(name, &dds, &why);
+    if (e.dds && dds.faces == 6) {   // a cube map used as a picture: its +X face (CreateDdsCube makes the cube itself)
+        const int lv = dds.Levels();
+        dds.mips.resize((std::size_t)lv);
+        dds.faces = 1;
+    }
     if (e.dds && !dds.mips.empty()) {
         e.ddsImage = std::move(dds);
         e.chain.reset();
         e.width = e.ddsImage.width; e.height = e.ddsImage.height;
         e.levels = (int)e.ddsImage.mips.size();
         tex::BcFormat bc;
-        e.bytesPerPixel = tex::DdsBcFormat(e.ddsImage.format, &bc) ? tex::BcBytesPerPixel(bc) : 4.0f;
+        e.bytesPerPixel = tex::DdsBcFormat(e.ddsImage.format, &bc) ? tex::BcBytesPerPixel(bc) : tex::DdsNeedsGpuDecode(e.ddsImage.format) ? 1.0f : 4.0f;
     } else {
         if (!why.empty()) Log::Warning("OkayRenderer: texture '", name, "': ", why, "; using the picture itself");
         e.dds = false;

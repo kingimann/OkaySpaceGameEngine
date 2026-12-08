@@ -3,6 +3,7 @@
 #include "okay/Input/ActionSet.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Input/InputHost.hpp"   // storage, accessibility: the host fills them in (stage 4)
+#include "okay/Core/NumberParse.hpp"   // atof and atoi by our own code: the same numbers on every platform
 #include "okay/Core/StringUtil.hpp"
 #include <cctype>
 #include <algorithm>
@@ -16,19 +17,27 @@ namespace {
 float Comp(const InputValue& v, int i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; }
 void SetComp(InputValue& v, int i, float f) { (i == 0 ? v.x : i == 1 ? v.y : v.z) = f; }
 float Sgn(float f) { return f < 0 ? -1.0f : f > 0 ? 1.0f : 0.0f; }
-std::string Num(float f) { char b[32]; std::snprintf(b, sizeof b, "%g", f); return b; }
+std::string Num(float f) { return GText(f); }
 std::vector<float> Nums(const std::string& s) {
     std::vector<float> o; std::size_t i = 0;
     while (i <= s.size()) {
         std::size_t j = s.find(',', i); if (j == std::string::npos) j = s.size();
         const std::string t = s.substr(i, j - i);
-        if (!t.empty()) o.push_back((float)AtofText(t));
+        if (!t.empty()) o.push_back((float)numparse::Atof(t));
         i = j + 1;
     }
     return o;
 }
 
 } // namespace
+
+std::string GText(double v, int precision) {
+    if (std::isnan(v)) return std::signbit(v) ? "-nan" : "nan";
+    if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
+    char b[48];
+    std::snprintf(b, sizeof b, "%.*g", precision, v);
+    return b;
+}
 
 const char* ValueTypeName(ValueType t) {
     switch (t) { case ValueType::Axis1D: return "axis"; case ValueType::Vector2: return "vector2"; case ValueType::Vector3: return "vector3"; default: return "button"; }
@@ -37,23 +46,6 @@ bool ParseValueType(const std::string& s, ValueType& out) {
     if (s == "button") out = ValueType::Button; else if (s == "axis") out = ValueType::Axis1D;
     else if (s == "vector2") out = ValueType::Vector2; else if (s == "vector3") out = ValueType::Vector3; else return false;
     return true;
-}
-double AtofText(const std::string& s) {
-    // C says atof(s) is strtod(s, NULL): white space, an optional sign, then a number (decimal, hex, inf or nan), and 0
-    // (+0) when no number is read. MinGW's atof is the old msvcrt.dll one (no hex numbers, "inf" or "nan"), and MinGW's
-    // strtod gives -0 for a sign with nothing after it and drops the sign of "-nan". So the white space and the sign are
-    // read here, strtod reads the unsigned rest, and the sign is put on the result with copysign (exact for every value,
-    // a NaN and 0 included). glibc's strtod gives the same results on its own.
-    const char* p = s.c_str();
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\v' || *p == '\f' || *p == '\r') ++p;
-    const bool negative = *p == '-';
-    if (*p == '-' || *p == '+') ++p;
-    // A second sign or white space after the sign is not a number ("--1", "- 1"); strtod would skip or take it.
-    if (*p == '-' || *p == '+' || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\v' || *p == '\f' || *p == '\r') return 0.0;
-    char* end = nullptr;
-    const double v = std::strtod(p, &end);
-    if (end == p) return 0.0;
-    return std::copysign(v, negative ? -1.0 : 1.0);
 }
 float InputValue::Length() const { return std::sqrt(x * x + y * y + z * z); }
 
@@ -964,7 +956,7 @@ int ActionSet::ImportOverrides(const std::string& text) {
         const std::size_t s1 = line.find(' ', 3), s2 = s1 == std::string::npos ? s1 : line.find(' ', s1 + 1);
         if (s2 == std::string::npos) continue;
         const std::string name = line.substr(3, s1 - 3);
-        const int bi = std::atoi(line.substr(s1 + 1, s2 - s1 - 1).c_str());
+        const int bi = numparse::Atoi(std::string_view(line).substr(s1 + 1, s2 - s1 - 1));
         std::vector<std::string> parts;
         std::size_t j = s2 + 1;
         while (j <= line.size()) { std::size_t c = line.find(',', j); if (c == std::string::npos) c = line.size(); parts.push_back(line.substr(j, c - j)); j = c + 1; }

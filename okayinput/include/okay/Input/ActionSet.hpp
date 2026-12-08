@@ -26,10 +26,10 @@ namespace okay {
 enum class ValueType { Button, Axis1D, Vector2, Vector3 };
 const char* ValueTypeName(ValueType t);               // "button", "axis", "vector2", "vector3"
 bool ParseValueType(const std::string& s, ValueType& out);
-// The number at the start of `s` as C's atof reads it (white space first; hex, inf and nan too), 0 when there is none,
-// on every platform, the sign exact (-0, -nan): MinGW's atof is msvcrt's (no hex, inf, nan), and its strtod gives -0
-// for "-" or "-." with no number and drops the sign of "-nan".
-double AtofText(const std::string& s);
+// `v` as printf's "%.<precision>g" writes it, with nan and inf spelled as glibc does ("nan", "-nan", "inf", "-inf"),
+// so the text is the same on every platform: MinGW's printf writes a NaN with its sign bit set as "nan", glibc as
+// "-nan" (and OkayScript's port as "-nan"). Finite values go to snprintf, which agrees on every platform we build.
+std::string GText(double v, int precision = 6);
 
 struct InputValue {
     float x = 0, y = 0, z = 0;

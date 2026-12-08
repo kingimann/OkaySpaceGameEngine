@@ -7,12 +7,14 @@
 >
 > **Status:** plan, partly done. Audit measured on `origin/main` at `bc5629ee8` (2026-11-22); the numbers in section 1
 > are from that day, not today. Done on `main` (2026-11-29): Part B editor moves 1, 2, 3 and 5 (Build Game,
-> self-updater, script assist, Find in Files with the Asset Manager and plugins windows), and the engine batches B1, I1 (parts 1-3), L1-L8, M1-M4, N1, O1, R1 (GL part), S1-S9, T1, U1 and the PrefabTools
+> self-updater, script assist, Find in Files with the Asset Manager and plugins windows); on branch
+> `claude/editor-main-split` (2026-12-08, not merged yet): moves 4, 6, 7, 8, 9, 10 and 12 (`main.cpp` 47,191 to about
+> 37,800 lines; B.5), with the functions open PRs edit left in place; and the engine batches B1, I1 (parts 1-3), L1-L8, M1-M4, N1, O1, R1 (GL part), S1-S9, T1, U1 and the PrefabTools
 > split that section 3.1 calls P1 (section 3.1 and the rules files in `docs/engine/moves/`). Not done: B2-B4, the other
-> Part B moves, the platform batches P1-P4 of the table, the rest of R1, G, W1, X1. V1 changed: the
+> Part B moves (11, 13 and 14 onwards), the platform batches P1-P4 of the table, the rest of R1, G, W1, X1. V1 changed: the
 > Dear ImGui `editor/VisualScriptEditor.hpp` was deleted when the Visual Script app (`shared/VisualScriptApp*`) replaced it.
 >
-> **Last checked:** 2026-11-29 (paths, which batches landed, the engine-to-shared includes).
+> **Last checked:** 2026-11-29 (paths, which batches landed, the engine-to-shared includes); Part B on 2026-12-08.
 
 What the owner asked for on 2026-11-23, in short:
 

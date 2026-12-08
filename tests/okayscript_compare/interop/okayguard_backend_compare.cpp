@@ -275,13 +275,13 @@ void Values(InputRandom& r) {
         const std::string tt = TimeText(r);
         SameTextCounted(std::to_string(ParseTime(tt)), std::to_string(okay_guard_backend_parse_time(A_(tt))), "parse time", i);
         const uint32_t range = r.Below(4);
-        long when = (long)(r.Next() % 4000000000ull);
+        std::int64_t when = (std::int64_t)(r.Next() % 4000000000ull);
         if (range == 1) when = -when;
-        if (range == 2) when = (long)(r.Next() % 300000000000000ull) - 100000000000000l;
-        if (range == 3) when = 86400l * ((long)r.Below(200000) - 100000) + (long)r.Below(3) - 1;   // day edges, before 1970 too
+        if (range == 2) when = (std::int64_t)(r.Next() % 300000000000000ull) - 100000000000000l;
+        if (range == 3) when = 86400l * ((std::int64_t)r.Below(200000) - 100000) + (std::int64_t)r.Below(3) - 1;   // day edges, before 1970 too
         SameTextCounted(IsoTime(when), BUF(okay_guard_backend_iso_time(when, o_, r_)), "iso time", i);
         SameTextCounted(std::to_string(ParseTime(IsoTime(when))), std::to_string(okay_guard_backend_parse_time(A_(IsoTime(when)))), "time back", i);
-        const long y = (long)r.Below(40000) - 20000;
+        const std::int64_t y = (std::int64_t)r.Below(40000) - 20000;
         const unsigned m = 1 + r.Below(12), d = 1 + r.Below(31);
         SameTextCounted(std::to_string(DaysFromCivil(y, m, d)), std::to_string(okay_guard_backend_days_from_civil(y, m, d)), "days from civil", i);
         const int choice = (int)r.Below(7) - 1;
@@ -323,7 +323,7 @@ void Builders(InputRandom& r) {
         ok = FileClientCheck(game, reason, details, hw, q);
         SameTextCounted(Built(ok, q, std::string()), BUF(okay_guard_backend_client_check(A_(game), A_(reason), A_(details), A_(hw), o_, r_)), "client check", i);
         SameTextCounted(ReqText(MyBans(hw)), BUF(okay_guard_backend_my_bans(A_(hw), o_, r_)), "my bans", i);
-        const long id = (long)r.Below(5) - 1;
+        const std::int64_t id = (std::int64_t)r.Below(5) - 1;
         q = Request(); err.clear();
         ok = FileAppeal(id, details, hw, q, &err);
         SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_file_appeal(id, A_(details), A_(hw), o_, r_)), "appeal", i);
@@ -333,10 +333,10 @@ void Builders(InputRandom& r) {
         q = Request(); err.clear();
         ok = SetReportStatus(id, st, reason, q, &err);
         SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_set_report_status(id, A_(st), A_(reason), o_, r_)), "report status", i);
-        const long now = 1700000000l + (long)r.Below(100000000);
+        const std::int64_t now = 1700000000l + (std::int64_t)r.Below(100000000);
         const uint32_t u = r.Below(4);
-        const long until = u == 0 ? 0 : u == 1 ? now - (long)r.Below(1000) : now + (long)r.Below(10000000);
-        const long report = (long)r.Below(4) - 1;
+        const std::int64_t until = u == 0 ? 0 : u == 1 ? now - (std::int64_t)r.Below(1000) : now + (std::int64_t)r.Below(10000000);
+        const std::int64_t report = (std::int64_t)r.Below(4) - 1;
         q = Request(); err.clear();
         ok = BanPlayer(uid, hw, reason, until, report, now, q, &err);
         SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_ban_player(A_(uid), A_(hw), A_(reason), until, report, now, o_, r_)), "ban player", i);
@@ -373,12 +373,12 @@ void Builders(InputRandom& r) {
 // ---- parsers
 
 std::string F(const std::string& s) { return s + "|"; }
-std::string F(long v) { return std::to_string(v) + "|"; }
+std::string F(std::int64_t v) { return std::to_string(v) + "|"; }
 void Parsers(InputRandom& r) {
     int rows = 0, read = 0;
     for (int i = 0; i < 20000; ++i) {
         const std::string body = RowsBody(r);
-        const long now = 1700000000l + (long)r.Below(200000000);
+        const std::int64_t now = 1700000000l + (std::int64_t)r.Below(200000000);
         std::string want;
         std::vector<Report> rep;
         if (ParseReports(body, rep)) {
@@ -409,7 +409,7 @@ void Parsers(InputRandom& r) {
         std::vector<MyBan> mb;
         if (ParseMyBans(body, mb)) {
             for (const MyBan& x : mb)
-                want += F(x.id) + F(x.until) + F(x.created) + F(x.reason) + F(x.appealStatus) + F(x.appealNote) + F((long)x.appealsLeft) +
+                want += F(x.id) + F(x.until) + F(x.created) + F(x.reason) + F(x.appealStatus) + F(x.appealNote) + F((std::int64_t)x.appealsLeft) +
                         F(x.CanAppeal() ? "can" : "-") + "\n";
         } else want = "no";
         SameTextCounted(want, BUF(okay_guard_backend_parse_my_bans(A_(body), o_, r_)), "my bans rows", i);
@@ -422,7 +422,7 @@ void Parsers(InputRandom& r) {
         want.clear();
         std::vector<LinkedAccount> la;
         if (ParseLinkedAccounts(body, la)) {
-            for (const LinkedAccount& x : la) want += F(x.userId) + F((long)x.sharedMachines) + F(x.lastSeen) + F(x.banned ? "1" : "0") + LinkedSummary(x) + "\n";
+            for (const LinkedAccount& x : la) want += F(x.userId) + F((std::int64_t)x.sharedMachines) + F(x.lastSeen) + F(x.banned ? "1" : "0") + LinkedSummary(x) + "\n";
         } else want = "no";
         SameTextCounted(want, BUF(okay_guard_backend_parse_linked(A_(body), o_, r_)), "linked rows", i);
         SameTextCounted(ParseReportEvidence(body), BUF(okay_guard_backend_parse_report_evidence(A_(body), o_, r_)), "report evidence", i);
@@ -432,11 +432,11 @@ void Parsers(InputRandom& r) {
         const bool c2 = okay_guard_backend_parse_ban_count(A_(num), &n2);
         SameTextCounted(B(c1) + (c1 ? std::to_string(n1) : ""), B(c2) + (c2 ? std::to_string(n2) : ""), "ban count", i);
         // the ticket service's answers and the error texts
-        const long status = PickFrom(r, std::vector<long>{0, 200, 200, 403, 403, 401, 404, 500, 429, 400});
+        const std::int64_t status = PickFrom(r, std::vector<std::int64_t>{0, 200, 200, 403, 403, 401, 404, 500, 429, 400});
         std::string tb = body;
         const uint32_t tk = r.Below(4);
         if (tk == 0) {
-            const long exp = (long)r.Below(3000000000u);
+            const std::int64_t exp = (std::int64_t)r.Below(3000000000u);
             tb = "{\"ticket\":\"okt1." + HexText(r, 10) + "\",\"exp\":" + std::to_string(exp);
             tb += r.Below(2) ? ",\"iat\":17000}" : "}";
         }
@@ -462,7 +462,7 @@ struct Script {
     std::map<int, InputRandom> gen;
     uint64_t seed;
     std::string log, text;
-    long now = 1700000000;
+    std::int64_t now = 1700000000;
     double mono = 100.0;
     explicit Script(uint64_t s) : seed(s) {}
     InputRandom& R(int k) {
@@ -479,8 +479,8 @@ struct Script {
         if (k <= 5) {
             y.status = 200;
             const uint32_t iatK = r.Below(4);
-            const long iat = iatK == 0 ? 0 : now + (iatK == 1 ? (long)r.Below(600) - 300 : 0);
-            const long exp = (iat ? iat : now) + (long)r.Below(400) - 20;
+            const std::int64_t iat = iatK == 0 ? 0 : now + (iatK == 1 ? (std::int64_t)r.Below(600) - 300 : 0);
+            const std::int64_t exp = (iat ? iat : now) + (std::int64_t)r.Below(400) - 20;
             const uint32_t t = r.Below(1000);
             y.body = "{\"ticket\":\"okt1.t" + std::to_string(t) + "\",\"exp\":" + std::to_string(r.Below(20) ? exp : 0) +
                      (iat ? ",\"iat\":" + std::to_string(iat) : std::string()) + "}";
@@ -496,15 +496,15 @@ struct Script {
             y.status = 400;
             y.body = "{\"message\":\"bad aud\"}";
         } else {
-            y.status = PickFrom(r, std::vector<long>{408, 429, 500, 502, 503});
+            y.status = PickFrom(r, std::vector<std::int64_t>{408, 429, 500, 502, 503});
         }
         if (!y.reached) y.status = 0;
         return y;
     }
-    long Now() {
+    std::int64_t Now() {
         log += "now\n";
         InputRandom& r = R(2);
-        now += r.Below(4) == 0 ? (long)r.Below(500) : 0;
+        now += r.Below(4) == 0 ? (std::int64_t)r.Below(500) : 0;
         return now;
     }
     double Mono() {
@@ -563,11 +563,11 @@ const uint8_t* OKAY_C PortHook(uint64_t user, int32_t kind, const uint8_t* in, u
     return CBytes(s.text);
 }
 std::string ResultText(const ticket::Result& x) {
-    return F((long)x.outcome) + F(x.ticket) + F(x.exp) + F(x.expLocal) + F(x.skew) + F((long)x.attempts) + F(x.signInRenewed ? "1" : "0") +
+    return F((std::int64_t)x.outcome) + F(x.ticket) + F(x.exp) + F(x.expLocal) + F(x.skew) + F((std::int64_t)x.attempts) + F(x.signInRenewed ? "1" : "0") +
            F(x.fromCache ? "1" : "0") + x.message;
 }
 std::string ConfigText(const ticket::Config& c) {
-    std::string s = F((long)c.mode) + ticket::ModeName(c.mode) + "|" + F(c.audience) + (c.badLine ? "bad\n" : "-\n");
+    std::string s = F((std::int64_t)c.mode) + ticket::ModeName(c.mode) + "|" + F(c.audience) + (c.badLine ? "bad\n" : "-\n");
     for (const auto& kv : c.servers) s += kv.first + "=" + kv.second + "\n";
     return s;
 }
@@ -617,8 +617,8 @@ void Tickets(InputRandom& r) {
             o.deadlineSeconds = 0.5 * r.Below(30);
             o.backoffSeconds = r.Below(5) == 0 ? 0.0 : 0.1 * r.Below(10);
             o.backoffMaxSeconds = 0.5 * r.Below(8);
-            o.minUsefulSeconds = (long)r.Below(60);
-            o.skewWarnSeconds = (long)r.Below(300);
+            o.minUsefulSeconds = (std::int64_t)r.Below(60);
+            o.skewWarnSeconds = (std::int64_t)r.Below(300);
         }
         const uint32_t have = r.Below(512);
         o.now = [&a] { return a.Now(); };
@@ -654,7 +654,7 @@ void Tickets(InputRandom& r) {
                 const std::string cnf = r.Below(3) ? std::string() : HexText(r, 43);
                 const ticket::Decision d = ticket::Decide(ticket::ParseConfig(cfg), c, hk, jt, cnf);
                 ++decided;
-                SameTextCounted(F(d.allow ? "1" : "0") + F(d.useTicket ? "1" : "0") + F(d.ticket) + F((long)d.outcome) + d.message,
+                SameTextCounted(F(d.allow ? "1" : "0") + F(d.useTicket ? "1" : "0") + F(d.ticket) + F((std::int64_t)d.outcome) + d.message,
                       BUF(okay_guard_backend_decide(h, have, PortHook, reinterpret_cast<uint64_t>(&b), A_(cfg), A_(jt.host), jt.port, jt.relayed,
                                                     A_(jt.relayCode), A_(cnf), o_, r_)), "decide", decided);
             } else {

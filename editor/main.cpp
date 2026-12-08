@@ -12523,8 +12523,10 @@ void DrawFileDialogs(EditorState& ed) {
             ImGui::TextDisabled("The game runs headless (no window or GPU) and players connect to it over UDP.\n"
                                 "These go into server.cfg in the build, which you can edit later.");
             ImGui::Spacing();
-            ImGui::TextUnformatted("Runs on");
-            ImGui::SameLine(140);
+            // UI round 19 (audit item 71): the Inspector's look as on the other pages, labels in a column on the left (before, each label
+            // came after its box, and "Runs on" had a 140 px gap that did not grow with the UI scale)
+            oked::PushInspectorForm();
+            oked::FormLabel("Runs on");
             ImGui::RadioButton("Linux (VPS / Docker)", &g_build.srvTarget, 0); ImGui::SameLine();
             ImGui::RadioButton("Windows", &g_build.srvTarget, 1);
             ImGui::SetNextItemWidth(UiPx(300)); ImGui::InputText("Product name##srv", g_buildNameBuf, sizeof(g_buildNameBuf));
@@ -12535,9 +12537,9 @@ void DrawFileDialogs(EditorState& ed) {
             g_build.srvMaxPlayers = std::clamp(g_build.srvMaxPlayers, 1, 1024);
             ImGui::SetNextItemWidth(UiPx(140)); ImGui::SliderInt("Tick rate (Hz)", &g_build.srvTick, 10, 120);
             ImGui::SetNextItemWidth(UiPx(220)); ImGui::InputTextWithHint("Password", "(open to everyone)", g_build.srvPassword, sizeof(g_build.srvPassword), ImGuiInputTextFlags_Password);
-            ImGui::Checkbox("Only signed-in OkaySpace players", &g_build.srvAuth);
+            oked::FormCheckbox("Only signed-in OkaySpace players", &g_build.srvAuth);
             ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-            ImGui::Checkbox("List in the server browsers", &g_build.srvAdvertise);
+            oked::FormCheckbox("List in the server browsers", &g_build.srvAdvertise);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shows up in the launcher's Multiplayer page and the game's Find a server window.\nThe server machine signs in once with --login (see the README).");
             ImGui::BeginDisabled(!g_build.srvAdvertise);
             ImGui::SetNextItemWidth(UiPx(300)); ImGui::InputTextWithHint("Public address", "203.0.113.7 or play.example.com", g_build.srvPublicAddr, sizeof(g_build.srvPublicAddr));
@@ -12552,6 +12554,7 @@ void DrawFileDialogs(EditorState& ed) {
             g_build.srvMaxSpeed = std::max(0.0f, g_build.srvMaxSpeed);
             g_build.srvRateLimit = std::max(0, g_build.srvRateLimit);
             g_build.srvKickAfter = std::max(0, g_build.srvKickAfter);
+            oked::PopInspectorForm();
         }
         {
             // UI round 18 (audit item 70): the Player, Display, Graphics, Audio and Build pages in the Inspector's look, labels in a column
@@ -12592,10 +12595,10 @@ void DrawFileDialogs(EditorState& ed) {
                 if (bformCol <= 0.0f) { ImGui::SameLine(0, 6); ImGui::TextUnformatted("Icon (PNG)"); }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Window/taskbar icon. A PNG path; bundled into the build.");
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                ImGui::Checkbox("Development build", &g_build.developmentBuild);
+                oked::FormCheckbox("Development build", &g_build.developmentBuild);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("A development build:\n- writes a timestamped log file beside the game exe (<game>.log): startup, scene loads,\n  script and engine warnings/errors, assets that failed to load, and frame-time hitches (over 100 ms);\n- lets players press F1 for the developer Test UI panel.\nOff for a release build: no log file, no F1 panel.");
-                ImGui::Checkbox("Show FPS overlay", &g_build.showFps);
-                ImGui::Checkbox("Save to user folder", &g_build.saveToUserDir);
+                oked::FormCheckbox("Show FPS overlay", &g_build.showFps);
+                oked::FormCheckbox("Save to user folder", &g_build.saveToUserDir);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write game saves/prefs to a per-user app folder,\nfrom Company + Product name. Saving then works even from a read-only install\n(e.g. Program Files), and two games never overwrite each other.\nOff = save beside the .exe (old behaviour).");
                 ImGui::Spacing(); SectionHeader("Splash screen");
                 pathRow("Splash image (PNG)", "##bsplash", g_build.splash, sizeof(g_build.splash), "...", 388.0f);
@@ -12625,12 +12628,12 @@ void DrawFileDialogs(EditorState& ed) {
                 const char* wmodes[] = {"Windowed", "Borderless window", "Fullscreen"};
                 ImGui::SetNextItemWidth(UiPx(180));
                 if (ImGui::Combo("Window mode", &wm, wmodes, 3)) { g_build.fullscreen = (wm == 2); g_build.borderless = (wm == 1); }
-                ImGui::Checkbox("Resizable", &g_build.resizable); ImGui::SameLine();
-                ImGui::Checkbox("VSync", &g_build.vsync); ImGui::SameLine();
-                ImGui::Checkbox("Smooth frame time", &g_build.smoothDt); ImGui::SameLine();
+                oked::FormCheckbox("Resizable", &g_build.resizable); ImGui::SameLine();
+                oked::FormCheckbox("VSync", &g_build.vsync); ImGui::SameLine();
+                oked::FormCheckbox("Smooth frame time", &g_build.smoothDt); ImGui::SameLine();
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Step the game by an evened-out frame time (whole refresh periods with VSync),\nso movement and cameras don't micro-judder at a steady frame rate.");
-                ImGui::Checkbox("Start maximized", &g_build.startMaximized);
-                ImGui::Checkbox("Alt+Enter / F11 toggles fullscreen", &g_build.fullscreenToggle);
+                oked::FormCheckbox("Start maximized", &g_build.startMaximized);
+                oked::FormCheckbox("Alt+Enter / F11 toggles fullscreen", &g_build.fullscreenToggle);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Let players switch between fullscreen and a window while playing.");
                 const char* fpsOpts[] = {"Uncapped", "30", "60", "120", "144", "Custom"};
                 const int   fpsVals[] = {0, 30, 60, 120, 144, -1};
@@ -12650,9 +12653,9 @@ void DrawFileDialogs(EditorState& ed) {
                 ImGui::SetNextItemWidth(UiPx(90)); ImGui::InputInt("Min H", &g_build.minHeight, 0);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop the player shrinking the window below this (0 = no minimum).");
                 ImGui::Spacing(); SectionHeader("Focus");
-                ImGui::Checkbox("Run in background", &g_build.runInBackground);
+                oked::FormCheckbox("Run in background", &g_build.runInBackground);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Keep the game updating when its window isn't focused. Off = pause when minimized/unfocused.");
-                ImGui::Checkbox("Mute audio when unfocused", &g_build.muteOnFocusLoss);
+                oked::FormCheckbox("Mute audio when unfocused", &g_build.muteOnFocusLoss);
             }
             if (s_buildSec == 3) {
                 ImGui::Spacing();
@@ -12670,16 +12673,16 @@ void DrawFileDialogs(EditorState& ed) {
                 }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sets the toggles below in one go. Tweak them after for a custom mix.");
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                ImGui::Checkbox("GPU renderer (Direct3D 11 / OpenGL)", &g_build.gpuRenderer);
+                oked::FormCheckbox("GPU renderer (Direct3D 11 / OpenGL)", &g_build.gpuRenderer);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Render 3D on the GPU in the shipped game.\nFalls back to the software renderer if no GPU is available.");
                 if (g_build.gpuRenderer) {
                     ImGui::Indent();
-                    ImGui::Checkbox("Prefer Direct3D 12 (Windows, preview)", &g_build.preferD3D12);
+                    oked::FormCheckbox("Prefer Direct3D 12 (Windows, preview)", &g_build.preferD3D12);
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Preview: no post-processing, no spot or point shadows.\nUse the Direct3D 12 backend when available (Windows), else fall back to D3D11 / OpenGL / software.\nIt has no exposure, tonemap, bloom, grading, anti-aliasing, ambient occlusion or depth of field, and draws one sun shadow map only. A game that looks right on Direct3D 11 looks flatter here. For this read-back renderer it performs like D3D11.");
                     ImGui::Unindent();
                 }
-                ImGui::Checkbox("Per-pixel lighting", &g_build.perPixelLighting); ImGui::SameLine();
-                ImGui::Checkbox("Shadows", &g_build.shadows);
+                oked::FormCheckbox("Per-pixel lighting", &g_build.perPixelLighting); ImGui::SameLine();
+                oked::FormCheckbox("Shadows", &g_build.shadows);
                 if (g_build.shadows) {
                     ImGui::Indent();
                     ImGui::SliderFloat("Shadow distance##b", &g_build.shadowDistance, 0.0f, 400.0f, "%.0f m");
@@ -12695,11 +12698,11 @@ void DrawFileDialogs(EditorState& ed) {
                     if (ImGui::Combo("Resolution##b", &resIdx, resLabels, 4)) g_build.shadowResolution = resVals[resIdx];
                     ImGui::Unindent();
                 }
-                ImGui::Checkbox("Bloom", &g_build.bloom);
+                oked::FormCheckbox("Bloom", &g_build.bloom);
                 DrawRendererNote(okay::RenderFeature::BuildBloom);
-                ImGui::Checkbox("Ambient occlusion", &g_build.ssao);
+                oked::FormCheckbox("Ambient occlusion", &g_build.ssao);
                 DrawRendererNote(okay::RenderFeature::BuildSsao);
-                ImGui::Checkbox("Edge smoothing", &g_build.fxaa);
+                oked::FormCheckbox("Edge smoothing", &g_build.fxaa);
                 DrawRendererNote(okay::RenderFeature::BuildFxaa);
                 DrawRendererNote(okay::RenderFeature::PerPixelLighting);
                 const char* aaOpts[] = {"Off", "2x", "4x"};
@@ -12715,7 +12718,7 @@ void DrawFileDialogs(EditorState& ed) {
                 ImGui::Spacing();
                 ImGui::SetNextItemWidth(UiPx(240)); ImGui::SliderFloat("Master volume", &g_build.masterVolume, 0.0f, 1.0f);
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-                ImGui::Checkbox("Quit on Escape", &g_build.quitOnEscape);
+                oked::FormCheckbox("Quit on Escape", &g_build.quitOnEscape);
                 {
                     const char* modes[] = {"None", "Locked", "Confined"};
                     if (g_build.cursorLockMode < 0 || g_build.cursorLockMode > 2)
@@ -12725,7 +12728,7 @@ void DrawFileDialogs(EditorState& ed) {
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("Locked hides the cursor. Confined keeps it inside the window.\nEsc releases it; a click captures it again.");
                 }
-                ImGui::Checkbox("Hide cursor", &g_build.hideCursor);
+                oked::FormCheckbox("Hide cursor", &g_build.hideCursor);
             }
             if (s_buildSec == 5) {
                 SectionHeader("Output");
@@ -12736,7 +12739,7 @@ void DrawFileDialogs(EditorState& ed) {
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Folder: the game exe next to <Name>_Data/ holding the scenes, the assets they use, StreamingAssets/ and build.json.\nCompact: the older exe + Data/ folder (the server export always uses it).\nZip archive: builds the Folder layout and keeps only the .zip.");
                     if (g_build.antiCheat != 0 && g_build.layout != 1) ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.35f, 1), "Anti-cheat checks Data/manifest.json, so this build will use the compact exe + Data/ layout.");
                     if (g_build.layout == 1) {
-                        ImGui::Checkbox("Tidy layout (Data/ folder)", &g_build.dataFolder);
+                        oked::FormCheckbox("Tidy layout (Data/ folder)", &g_build.dataFolder);
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: scenes/config/assets go in a Data/ subfolder. Off: everything sits beside the exe (the oldest layout).");
                     }
                     if (g_build.layout == 2 || g_build.zipAfter) {
@@ -12746,7 +12749,7 @@ void DrawFileDialogs(EditorState& ed) {
                         const std::string ex = okay::buildpipe::ExpandPattern(g_build.archiveName,
                             {okay::buildpipe::FileSafeName(g_buildNameBuf, "Game"), g_build.version, "windows", "2026-01-01", g_build.buildNumber});
                         ImGui::SameLine(); ImGui::TextDisabled("= %s.zip", ex.c_str());
-                        ImGui::Checkbox("Compress the archive", &g_build.compress);
+                        oked::FormCheckbox("Compress the archive", &g_build.compress);
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Deflate files that shrink (images and audio that are already compressed are stored). Off: store everything.\nThe result shows the archive size next to the folder size.");
                     }
                 }
@@ -12754,13 +12757,13 @@ void DrawFileDialogs(EditorState& ed) {
                 ImGui::InputInt("Build number", &g_build.buildNumber);
                 g_build.buildNumber = std::max(1, g_build.buildNumber);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Written to build.json and the game (--build-info, the development overlay). The Version is the public one (1.2.0); this counts every build.");
-                ImGui::SameLine();
-                ImGui::Checkbox("Count up after each build", &g_build.autoBuildNumber);
-                ImGui::Checkbox("Strip unused assets", &g_build.stripAssets);
+                if (bformCol <= 0.0f) ImGui::SameLine();   // (in the form: a row of its own, its words whole)
+                oked::FormCheckbox("Count up after each build", &g_build.autoBuildNumber);
+                oked::FormCheckbox("Strip unused assets", &g_build.stripAssets);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: ship only the files the built scenes use (and what those files use in turn).\nOff: ship every file in the project's Assets folder except scenes not in the build and editor-only files.\nThe report lists what was left out and why.");
-                ImGui::Checkbox("Clean output folder", &g_build.cleanOutput);
+                oked::FormCheckbox("Clean output folder", &g_build.cleanOutput);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove leftover files from a previous build first, so the folder has no stale junk.");
-                ImGui::Checkbox("Encrypt game data", &g_build.encryptData);
+                oked::FormCheckbox("Encrypt game data", &g_build.encryptData);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Obfuscate the shipped scenes + config so players can't open them in a text editor to read or cheat-edit your game.\nNote: deters casual tampering, not a determined attacker (the key ships in the game).");
                 ImGui::SetNextItemWidth(UiPx(160));
                 ImGui::Combo("Anti-cheat", &g_build.antiCheat, "Off\0Report\0Enforce\0");
@@ -12769,14 +12772,16 @@ void DrawFileDialogs(EditorState& ed) {
                 oked::DrawAntiCheatChecklist(ed, g_build.antiCheat, "build");   // what is on and what is missing for this scene
                 oked::PushInspectorForm();
                 ImGui::Spacing(); SectionHeader("After the build");
-                ImGui::Checkbox("Open the output folder", &g_build.openFolderAfter);
+                oked::FormCheckbox("Open the output folder", &g_build.openFolderAfter);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reveal the finished build in your file browser when it's done.");
-                ImGui::Checkbox("Also create a .zip next to the folder", &g_build.zipAfter);
+                oked::FormCheckbox("Also create a .zip next to the folder", &g_build.zipAfter);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Package the build folder into a .zip (named by Archive name) beside it, ready to share or upload. The Zip layout does this and keeps only the zip.");
             }
             if (s_buildSec >= 1 && s_buildSec <= 5) oked::PopInspectorForm();
         }
         oked::DrawBuildPageMore(bctx, s_buildSec);   // settings added after the older pages were written
+        if (s_buildSec != 3 && s_buildSec != oked::bsm::kAndroid)   // dev (screenshots, UI round 19): every page scrolls with OKAY_UI_BUILDSCROLL
+            if (const char* sc = std::getenv("OKAY_UI_BUILDSCROLL")) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)std::atof(sc));
         ImGui::EndChild();
         const float bfootTop = ImGui::GetCursorScreenPos().y;   // the footer starts here (measured for s_buildFootRest)
 
@@ -16705,7 +16710,10 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
     if (AnimGlyphButton("##carec", 0, d.record ? "Recording: changing a bone (the fields on the right, or the rotate gizmo\non a rig part in the Scene view) keys it at the playhead. Click to stop."
                                               : "Record: changes to a bone are keyed at the playhead automatically", d.record, IM_COL32(200, 50, 50, 255)))
         d.record = !d.record;
-    ImGui::SameLine(0, sty.ItemSpacing.x * 1.5f);
+    // Each group goes on the same row while it fits and wraps to the next row
+    // otherwise, so a narrow Animation window (or 1.50x) reaches every button.
+    const float tbGap2 = sty.ItemSpacing.x * 1.5f;
+    oked::SameLineIfFits(fh * 5.0f + 8.0f, tbGap2);   // AnimTransport: five glyph buttons 2 px apart
     {
         const int tr = AnimTransport(playing);
         if (tr == 0) seek(0.0f);
@@ -16714,53 +16722,53 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
         else if (tr == 3) gotoNextKey();
         else if (tr == 4) seek(dur);
     }
-    ImGui::SameLine();
+    oked::SameLineIfFits(fh);
     if (AnimGlyphButton("##caloop", 13, clip.loop ? "Looping (click: play once)" : "Plays once (click: loop)", clip.loop)) {
         PushAnimDraftUndo(ed, key, d); clip.loop = !clip.loop; ed.dirty = true;
     }
-    ImGui::SameLine(0, sty.ItemSpacing.x * 1.5f);
+    oked::SameLineIfFits(fh * 2.8f, tbGap2);
     ImGui::SetNextItemWidth(fh * 2.8f);
     {
         float tt = t;
         if (ImGui::DragFloat("##catime", &tt, 0.01f, 0.0f, 600.0f, "%.2fs")) seek(snapT(tt));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Playhead: %.3fs  =  frame %d at %d fps\nDrag, or scrub the ruler", t, (int)std::lround(t * d.fps), d.fps);
     }
-    ImGui::SameLine();
+    oked::SameLineIfFits(ImGui::CalcTextSize("f0000").x);
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("f%d", (int)std::lround(t * d.fps));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The playhead's frame at %d fps", d.fps);
-    ImGui::SameLine();
+    oked::SameLineIfFits(fh * 2.8f);
     ImGui::SetNextItemWidth(fh * 2.8f);
     {
         int fi = d.fps == 24 ? 0 : d.fps == 60 ? 2 : 1;
         if (ImGui::Combo("##cafps", &fi, "24 fps\0" "30 fps\0" "60 fps\0")) d.fps = fi == 0 ? 24 : fi == 2 ? 60 : 30;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Frame rate the ruler, the frame counter and snapping use\n(the clip itself keeps times in seconds)");
     }
-    ImGui::SameLine();
+    oked::SameLineIfFits(fh + sty.ItemInnerSpacing.x + ImGui::CalcTextSize("Snap").x);
     ImGui::Checkbox("Snap##casnap", &d.snap);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Snap the playhead and moved keys to frames (hold Alt for free time)");
-    ImGui::SameLine(0, sty.ItemSpacing.x * 1.5f);
+    oked::SameLineIfFits(fh, tbGap2);
     if (AnimGlyphButton("##cakey", 6, "Key the whole pose at the playhead (K)", false)) { PushAnimDraftUndo(ed, key, d); keyPoseNow(); }
-    ImGui::SameLine();
+    oked::SameLineIfFits(fh);
     if (AnimGlyphButton("##caevt", 8, "Add an event at the playhead (E)\nThe character fires it as the clip plays past", false)) addEventAt(t);
     ImGui::EndDisabled();
-    ImGui::SameLine(0, sty.ItemSpacing.x * 1.5f);
+    oked::SameLineIfFits(fh, tbGap2);
     if (AnimGlyphButton("##cacurves", d.curves ? 16 : 9, d.curves ? "Back to the key rows (dope sheet)"
                                                                    : "Curve editor: the picked bone's x / y / z angles over time, keys draggable", d.curves))
         d.curves = !d.curves;
-    ImGui::SameLine();
+    oked::SameLineIfFits(fh);
     if (AnimGlyphButton("##caonion", 14, d.onion ? "Onion skin on: the rig at the keys before (orange) and after (blue) the playhead\nshows in the Scene view. Click to hide."
                                                  : "Onion skin: draw the rig at the keys before and after the playhead in the Scene view", d.onion))
         d.onion = !d.onion;
     if (d.onion) {
-        ImGui::SameLine();
+        oked::SameLineIfFits(fh * 1.7f);
         ImGui::SetNextItemWidth(fh * 1.7f);
         ImGui::DragInt("##caonionn", &d.onionN, 0.05f, 1, 5, "%d");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Keys shown on each side of the playhead");
     }
-    ImGui::SameLine();
+    oked::SameLineIfFits(fh);
     if (AnimGlyphButton("##cafit", 15, "Fit the whole clip in view (F)\nWheel zooms the timeline, middle-drag pans", false)) d.viewLen = 0.0f;
-    ImGui::SameLine();
+    oked::SameLineIfFits(fh);
     if (AnimGlyphButton("##caprevw", 7, d.showPreview ? "Hide the preview pane" : "Show a preview pane of the character (drag to orbit)", d.showPreview))
         d.showPreview = !d.showPreview;
     // One-click built-in animation preview (live, in the Scene view): a popup
@@ -16773,8 +16781,8 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
         {17, "Crouch Walk"}, {18, "Fall"}, {19, "Hang"},
     };
     if (!playMode) {
-        ImGui::SameLine(0, sty.ItemSpacing.x * 1.5f);
         const bool liveOn = g_livePrevCh == ch && g_livePrevClip.empty();
+        oked::SameLineIfFits(oked::ButtonWidth(liveOn ? "Built-in: playing" : "Built-in..."), tbGap2);
         if (liveOn) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.55f, 0.30f, 1.0f));
         if (ImGui::Button(liveOn ? "Built-in: playing##calive" : "Built-in...##calive")) ImGui::OpenPopup("##calivepop");
         if (liveOn) ImGui::PopStyleColor();
@@ -16811,7 +16819,12 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
         const AnimClip* stored = ch->FindClip(clip.name);
         const bool differs = !stored || AnimClipHash(*stored) != AnimClipHash(clip);
         const float w = ImGui::CalcTextSize("Apply to Character").x + sty.FramePadding.x * 2.0f;
-        SameLineRight(w);
+        // Right-aligned on this row when it fits after the last button, else
+        // right-aligned on a row of its own (it used to cover the fps box).
+        const float rowRight = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        const bool applyFits = ImGui::GetItemRectMax().x + sty.ItemSpacing.x + w <= rowRight + 0.5f;
+        if (applyFits) SameLineRight(w);
+        else ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - w));
         ImGui::BeginDisabled(playMode);
         if (AccentToggleButton("Apply to Character##ca", differs, ImVec2(w, 0))) applyClip();
         ImGui::EndDisabled();
@@ -17450,6 +17463,9 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
 
     // Right column: the selected keys, the picked bone and the root, the clip's settings, the events.
     ImGui::BeginChild("##caprops", ImVec2(0, bodyH), ImGuiChildFlags_Borders);
+    // UI round 19 (audit item 71): the column's settings (Time, Ease, Loop, Easing, Length, Speed, Play on start) in the Inspector's look,
+    // labels in a column on the left (before, each label came after its box); a narrow column keeps the plain layout, as the Inspector does
+    const float caCol = oked::PushInspectorForm();
     {
         const float colW = ImGui::GetContentRegionAvail().x;
         if (d.showPreview) {
@@ -17478,7 +17494,7 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
             const int e0 = (int)clip.keys[sel.front()].ease;
             bool mixed = false;
             for (int i : sel) if ((int)clip.keys[i].ease != e0) mixed = true;
-            ImGui::SetNextItemWidth(std::max(80.0f, colW - ImGui::CalcTextSize("Ease").x - sty.ItemSpacing.x * 2.0f));
+            ImGui::SetNextItemWidth(caCol > 0.0f ? -1.0f : std::max(80.0f, colW - ImGui::CalcTextSize("Ease").x - sty.ItemSpacing.x * 2.0f));
             if (ImGui::BeginCombo("Ease##cake", mixed ? "Mixed" : kEaseLabels[e0])) {
                 for (int e = 0; e < 6; ++e)
                     if (ImGui::Selectable(kEaseLabels[e], !mixed && e == e0)) setEase((AnimKeyEase)e);
@@ -17615,9 +17631,9 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
             if (ImGui::IsItemActivated()) PushAnimDraftUndo(ed, key, beforeRename);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("The clip's name (Apply stores it under this name; Rename in the list renames a stored clip)");
             if (ImGui::Checkbox("Loop##ca", &clip.loop)) ed.dirty = true;
-            ImGui::SameLine();
+            if (caCol <= 0.0f) ImGui::SameLine();   // (in the form: a row of its own)
             int ip = (int)clip.interp;
-            ImGui::SetNextItemWidth(std::max(70.0f, colW - ImGui::CalcTextSize("Loop  Easing").x - fh - sty.ItemSpacing.x * 3.0f));
+            ImGui::SetNextItemWidth(caCol > 0.0f ? -1.0f : std::max(70.0f, colW - ImGui::CalcTextSize("Loop  Easing").x - fh - sty.ItemSpacing.x * 3.0f));
             if (ImGui::Combo("Easing##ca", &ip, "Linear\0Smooth\0Step\0Cubic\0")) { PushAnimDraftUndo(ed, key, d); clip.interp = (AnimInterp)ip; ed.dirty = true; }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("How the clip moves between keys: at constant speed, eased, held until the next\nkey, or along a curve through them. A key's own easing (select it) overrides this.");
@@ -17632,11 +17648,11 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
             if (ImGui::DragFloat("Speed##ca", &clip.speed, 0.01f, 0.1f, 8.0f, "x%.2f")) ed.dirty = true;
             if (ImGui::IsItemActivated()) PushAnimDraftUndo(ed, key, beforeSetting);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Playback rate (2 = twice as fast). Play here runs at it too.");
-            ImGui::Checkbox("Play on start##ca", &d.playOnStart);
+            oked::FormCheckbox("Play on start##ca", &d.playOnStart);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Off (default): Apply only adds the clip; bind it to a state to use it.\nOn: the clip plays when Play starts and keeps playing while the\ncharacter moves (overrides movement), until a script stops it.");
             if (!ch->clipsFile.empty()) {
-                ImGui::SameLine();
+                if (caCol <= 0.0f) ImGui::SameLine();
                 bool linked = ch->clipsLinked;
                 if (ImGui::Checkbox("Linked##ca", &linked)) { ed.PushUndo(); ch->clipsLinked = linked; ed.dirty = true; }
                 if (ImGui::IsItemHovered())
@@ -17696,6 +17712,7 @@ static void DrawCharacterAnim(EditorState& ed, GameObject* go, Character* ch, in
         }
         if (edel >= 0) { PushAnimDraftUndo(ed, key, d); clip.events.erase(clip.events.begin() + edel); ed.dirty = true; }
     }
+    oked::PopInspectorForm();
     ImGui::EndChild();
 
     // Keyboard, while the Animation window has focus and no text field does:
@@ -17903,12 +17920,14 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
 
     if (ed.isPlaying()) {
         // The scene is live: drive the real component, no preview machinery.
+        oked::PushInspectorForm();   // UI round 19 (audit item 71): the label in the Inspector's column, as in Edit mode
         ImGui::SetNextItemWidth(UiPx(230));
         if (ImGui::BeginCombo("Clip##maed", names[ma->active].c_str())) {
             for (int i = 0; i < (int)names.size(); ++i)
                 if (ImGui::Selectable(names[i].c_str(), i == ma->active)) ma->PlayIndex(i);
             ImGui::EndCombo();
         }
+        oked::PopInspectorForm();
         if (ImGui::Button("Play##maedlive")) ma->PlayIndex(ma->active);
         ImGui::SameLine(); ImGui::TextDisabled("Play mode — clips run live on the scene.");
         return;
@@ -17986,6 +18005,9 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
     DrawAnimPreview(ed, go, pose, restore, poseUnchanged);
 
     // Clip picker + transport.
+    // UI round 19 (audit item 71): Clip, Loop, Auto-play, Speed, Preview and Rename in the Inspector's look, labels in a column on the
+    // left (before, each label came after its box and Loop, Auto-play and Speed shared a row)
+    const float maCol = oked::PushInspectorForm();
     ImGui::SetNextItemWidth(UiPx(230));
     if (ImGui::BeginCombo("Clip##maed", names[ma->active].c_str())) {
         for (int i = 0; i < (int)names.size(); ++i)
@@ -18017,16 +18039,17 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
 
     bool ch = false;
     ch |= ImGui::Checkbox("Loop##maed", &ma->loop);
-    ImGui::SameLine();
-    ch |= ImGui::Checkbox("Auto-play on start##maed", &ma->autoPlay);
-    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(90));
+    if (maCol <= 0.0f) ImGui::SameLine();
+    ch |= oked::FormCheckbox("Auto-play on start##maed", &ma->autoPlay);
+    if (maCol <= 0.0f) ImGui::SameLine();
+    ImGui::SetNextItemWidth(UiPx(90));
     ch |= ImGui::DragFloat("Speed##maed", &ma->speed, 0.02f, 0.05f, 5.0f);
     if (ch) ed.dirty = true;
 
     // scene preview: the playing/scrubbed pose shows on the model in
     // the Scene view itself, not just the inset above.
     bool scenePrev = (g_maScenePrev == ma);
-    if (ImGui::Checkbox("Preview in Scene view##maed", &scenePrev)) {
+    if (oked::FormCheckbox("Preview in Scene view##maed", &scenePrev)) {
         StopModelScenePreview(ed);              // restore whatever was previewing
         if (scenePrev) {
             okay::editor::apreview::Stop(ed.scene());   // one pose on this model
@@ -18048,6 +18071,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Animate the model in the Scene view while you play/scrub here.\nThe original pose is restored when\nyou untick this or close the window — turn it OFF before saving.");
 
     // ---- Manage the clip library: rename / duplicate / delete ----
+    oked::PopInspectorForm();
     ImGui::Separator();
     if (ImGui::Button("+ Add animations from file\xE2\x80\xA6##maed")) AddAnimationsFromFilesUI(ed, go);
     if (ImGui::IsItemHovered())
@@ -18057,6 +18081,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
     {
         char nb[64];
         std::snprintf(nb, sizeof(nb), "%s", ma->clips[ma->active].name.c_str());
+        oked::PushInspectorForm();   // UI round 19: "Rename" in the label column (the buttons after it wrap at the window's edge)
         ImGui::SetNextItemWidth(UiPx(230));
         if (ImGui::InputText("Rename##maed", nb, sizeof(nb))) {
             std::string oldName = ma->clips[ma->active].name;
@@ -18070,10 +18095,11 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
             ed.dirty = true;
         }
         if (ImGui::IsItemActivated()) ed.PushUndo();
-        ImGui::SameLine();
+        oked::PopInspectorForm();
+        oked::SameLineIfFits(oked::ButtonWidth("Duplicate"));
         int dup = -1, del = -1;   // mutate AFTER the UI so no reference goes stale
         if (ImGui::SmallButton("Duplicate##maed")) dup = ma->active;
-        ImGui::SameLine();
+        oked::SameLineIfFits(oked::ButtonWidth("Delete"));
         ImGui::BeginDisabled(ma->ClipCount() <= 1);
         if (ImGui::SmallButton("Delete##maed")) del = ma->active;
         ImGui::EndDisabled();
@@ -18094,10 +18120,10 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
         // match; unmatched nodes just stay still on the target).
         static ModelAnimator::Clip s_clipClipboard;
         static bool s_clipCopied = false;
-        ImGui::SameLine();
+        oked::SameLineIfFits(oked::ButtonWidth("Copy"));
         if (ImGui::SmallButton("Copy##maed")) { s_clipClipboard = ma->clips[ma->active]; s_clipCopied = true; }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copy this clip — paste it on another model with the same bone names");
-        ImGui::SameLine();
+        oked::SameLineIfFits(oked::ButtonWidth("Paste"));
         ImGui::BeginDisabled(!s_clipCopied);
         if (ImGui::SmallButton("Paste##maed")) {
             ed.PushUndo();
@@ -18113,7 +18139,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
 
         // Reverse + time-stretch: play a clip backwards (stand-up from a fall,
         // rewind a door), or bake it slower/faster than 1x (events follow).
-        ImGui::SameLine();
+        oked::SameLineIfFits(oked::ButtonWidth("Reverse"));
         if (ImGui::SmallButton("Reverse##maed")) {
             ed.PushUndo(); ma->ReverseClip(ma->active); t = 0.0f; ed.dirty = true;
         }
@@ -18129,7 +18155,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bake the clip slower/faster: x2 = twice as long (slow motion),\nx0.5 = twice as fast. Keys and events are re-timed permanently\n(the Speed slider above changes playback only).");
         }
-        ImGui::SameLine();
+        oked::SameLineIfFits(oked::ButtonWidth("Bake In-Place"));
         if (ImGui::SmallButton("Bake In-Place##maed")) {
             ed.PushUndo();
             if (ma->BakeClipInPlace(ma->active)) {
@@ -18143,7 +18169,7 @@ static void DrawModelAnim(EditorState& ed, GameObject* go, ModelAnimator* ma) {
         // how a single-take file (Mixamo/Meshy "one long animation") becomes
         // separate idle/walk/attack clips. Keys are re-timed to start at 0, with
         // sampled boundary keys so the cut plays exactly like that range did.
-        ImGui::SameLine();
+        oked::SameLineIfFits(oked::ButtonWidth("Split..."));
         if (ImGui::SmallButton("Split...##maed")) ImGui::OpenPopup("SplitClip");
         if (ImGui::BeginPopupModal("SplitClip", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             static char  s_name[48] = "part";
@@ -18735,6 +18761,7 @@ static void DrawObjectAnimTimeline(EditorState& ed, GameObject* go, Animator* an
         ImGui::TextDisabled("%s", ClipPresetHint(pp));
         bool deg = pp == ClipPreset::Sway, frac = pp == ClipPreset::Pulse || pp == ClipPreset::PopIn;
         bool noAmt = pp == ClipPreset::Spin || pp == ClipPreset::Spin2D;
+        oked::PushInspectorForm();   // UI round 19 (audit item 71): Amount and Length with their labels on the left, as in the Inspector
         ImGui::SetNextItemWidth(fh * 6.0f);
         ImGui::BeginDisabled(noAmt);
         ImGui::DragFloat("Amount", &st.presetAmt, deg ? 0.5f : 0.01f, 0.0f, deg ? 180.0f : 50.0f,
@@ -18742,6 +18769,7 @@ static void DrawObjectAnimTimeline(EditorState& ed, GameObject* go, Animator* an
         ImGui::EndDisabled();
         ImGui::SetNextItemWidth(fh * 6.0f);
         ImGui::DragFloat("Length", &st.presetDur, 0.01f, 0.05f, 60.0f, "%.2fs");
+        oked::PopInspectorForm();
         if (ImGui::Button("Apply preset", ImVec2(-1, 0))) {
             ed.PushUndo();
             // Presets build on the pose at the start of the clip when there is one.
@@ -18755,8 +18783,9 @@ static void DrawObjectAnimTimeline(EditorState& ed, GameObject* go, Animator* an
     }
     // More menu: snapping, interpolation per group, clip tools.
     if (ImGui::BeginPopup("##amoremenu")) {
+        oked::FormLabel("Playback speed");   // UI round 19 (audit item 71): the label before its box (it came after it)
         ImGui::SetNextItemWidth(fh * 5.0f);
-        if (ImGui::DragFloat("Playback speed", &an->speed, 0.01f, 0.05f, 8.0f, "x%.2f")) ed.dirty = true;
+        if (ImGui::DragFloat("##aspeed", &an->speed, 0.01f, 0.05f, 8.0f, "x%.2f")) ed.dirty = true;
         ImGui::Separator();
         ImGui::TextDisabled("Snap keys to");
         for (int f : {24, 30, 60, 0}) {
@@ -21939,6 +21968,11 @@ void DrawModeling(EditorState& ed) {
     ImGui::SameLine(); ImGui::TextDisabled("  %s", g_mdlHint.empty() ? kPages[s_mdlPage].desc : g_mdlHint.c_str());   // the hint of the button the mouse was over
     g_mdlHint.clear();
     ImGui::Separator();
+    // UI round 19 (audit item 71): the mesh tool pages (Add shapes to Bring in a model) in the Inspector's look: a labelled field that
+    // starts a row has its label in a column on the left and its box after it (before, each label came after its box), with the
+    // Inspector's spacing for the UI scale. The Easy and Step by step pages keep their own big-button layouts.
+    const bool mdlForm = s_mdlPage <= 6;
+    if (mdlForm) oked::PushInspectorForm();
     if (s_mdlPage == 8) {
         DrawModelingSimple(ed);   // the simple view: five tabs, big buttons, "What do I click next?"
     } else if (s_mdlPage == 7) {
@@ -22041,9 +22075,9 @@ void DrawModeling(EditorState& ed) {
             ImVec2 bmn = ImGui::GetItemRectMin(), bmx = ImGui::GetItemRectMax();
             ImDrawList* mdl = ImGui::GetWindowDrawList();
             float cx2 = (bmn.x + bmx.x) * 0.5f;
-            if (okay::ui2d::Tex th = GetPrimitiveThumb(it))
-                mdl->AddImage((ImTextureID)th, ImVec2(cx2 - 22.0f, bmn.y + 2.0f),
-                              ImVec2(cx2 + 22.0f, bmn.y + 46.0f));
+            if (okay::ui2d::Tex th = GetPrimitiveThumb(it))   // UI round 19: the picture grows with the tile (it stayed 44 px at 150%)
+                mdl->AddImage((ImTextureID)th, ImVec2(cx2 - UiPx(22.0f), bmn.y + UiPx(2.0f)),
+                              ImVec2(cx2 + UiPx(22.0f), bmn.y + UiPx(46.0f)));
             ImVec2 nts = ImGui::CalcTextSize(it);
             float ntx = cx2 - nts.x * 0.5f;
             if (ntx < bmn.x + 2.0f) ntx = bmn.x + 2.0f;
@@ -22051,7 +22085,7 @@ void DrawModeling(EditorState& ed) {
             mdl->AddText(ImVec2(ntx, bmx.y - ImGui::GetTextLineHeight() - 3.0f),
                          ImGui::GetColorU32(ImGuiCol_Text), it);
             mdl->PopClipRect();
-            if (ImGui::IsItemHovered() && nts.x > 68.0f) ImGui::SetTooltip("%s", it);
+            if (ImGui::IsItemHovered() && nts.x > UiPx(68.0f)) ImGui::SetTooltip("%s", it);
             if (hit) spawn(it);
         }
     }
@@ -22120,7 +22154,7 @@ void DrawModeling(EditorState& ed) {
             bool hasMesh = go->GetComponent<MeshCollider3D>() != nullptr;
             bool hasBox  = !hasMesh && go->GetComponent<BoxCollider3D>() != nullptr;
             bool hasNone = !hasMesh && !hasBox && go->GetComponent<Collider3D>() == nullptr;
-            ImGui::Text("Collision:"); ImGui::SameLine();
+            oked::FormLabel("Collision");   // UI round 19: in the label column, as the fields above
             if (AccentToggleButton("Box (bounds)##colmode", hasBox)) {
                 for (auto* c : go->GetComponents<Collider3D>()) go->RemoveComponent(c);
                 FitColliders(go, false);   // no collider left → add a fitted box
@@ -23698,6 +23732,7 @@ void DrawModeling(EditorState& ed) {
         }
     }
     }   // mesh pages
+    if (mdlForm) oked::PopInspectorForm();
     ImGui::PopStyleVar(2);
     ImGui::EndChild();
     ImGui::End();
@@ -43107,13 +43142,17 @@ void DrawSpriteEditor(EditorState& ed) {
 
     // ---- Row 3: zoom + grid + symmetry ----
     static bool symX = false, symY = false;
-    ImGui::SetNextItemWidth(UiPx(160)); ImGui::SliderInt("Zoom", &zoom, 2, 32, "%dx");
-    ImGui::SameLine(); ImGui::Checkbox("Grid", &grid);
-    ImGui::SameLine(); ImGui::Checkbox("Mirror X", &symX);
+    // UI round 19 (audit item 71): the label before its box, as everywhere else (it came after it); the row wraps at the window's edge
+    auto spCheckW = [&](const char* label) { return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label).x; };
+    oked::FormLabel("Zoom");
+    ImGui::SetNextItemWidth(UiPx(160)); ImGui::SliderInt("##spzoom", &zoom, 2, 32, "%dx");
+    spSameLine(spCheckW("Grid")); ImGui::Checkbox("Grid", &grid);
+    spSameLine(spCheckW("Mirror X")); ImGui::Checkbox("Mirror X", &symX);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pencil/eraser also paint the mirrored pixel across the\nvertical center — half the work for symmetric sprites.");
-    ImGui::SameLine(); ImGui::Checkbox("Mirror Y", &symY);
+    spSameLine(spCheckW("Mirror Y")); ImGui::Checkbox("Mirror Y", &symY);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mirror strokes across the horizontal center too.\nWith both on, one stroke paints all four quadrants.");
-    ImGui::SameLine(); ImGui::TextDisabled("%d x %d px", img.Width(), img.Height());
+    char spSize[32]; std::snprintf(spSize, sizeof spSize, "%d x %d px", img.Width(), img.Height());
+    spSameLine(ImGui::CalcTextSize(spSize).x); ImGui::TextDisabled("%s", spSize);
 
     // ---- Canvas ----
     okay::ui2d::Tex t = SpriteEdTexture(img, tex, texW, texH, texDirty);
@@ -43197,20 +43236,21 @@ void DrawSpriteEditor(EditorState& ed) {
 
     // ---- Save / apply ----
     ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
+    oked::FormLabel("Name");   // UI round 19: the label before its box (it was "name" after it)
     ImGui::SetNextItemWidth(UiPx(180));
-    ImGui::InputText("name", nameBuf, sizeof(nameBuf));
+    ImGui::InputText("##spname", nameBuf, sizeof(nameBuf));
     auto savePath = [&]() {
         fs::path assets = ed.projectDir().empty() ? fs::path("Assets") : fs::path(ed.projectDir()) / "Assets";
         fs::path dir = assets / "Sprites"; std::error_code ec; fs::create_directories(dir, ec);
         std::string nm = nameBuf[0] ? std::string(nameBuf) : std::string("sprite");
         return (dir / (nm + ".png")).string();
     };
-    ImGui::SameLine();
+    spSameLine(spButtonW("Save PNG"));   // wraps at the window's edge (UI round 19)
     if (ImGui::Button("Save PNG")) {
         std::string out = savePath();
         if (img.SavePNG(out)) ConsoleLog("Saved sprite " + out); else ConsoleLog("Sprite save FAILED: " + out);
     }
-    ImGui::SameLine();
+    spSameLine(spButtonW("Save + Apply to Selected"));   // wraps at the window's edge (UI round 19)
     bool haveSprite = ed.selected() && ed.selected()->GetComponent<SpriteRenderer>();
     if (!haveSprite) ImGui::BeginDisabled();
     if (ImGui::Button("Save + Apply to Selected")) {
@@ -43221,7 +43261,7 @@ void DrawSpriteEditor(EditorState& ed) {
         } else ConsoleLog("Sprite save FAILED: " + out);
     }
     if (!haveSprite) ImGui::EndDisabled();   // only "Save + Apply to Selected" needs a selected sprite
-    ImGui::SameLine();
+    spSameLine(spButtonW("New Sprite Object"));   // wraps at the window's edge (UI round 19)
     if (ImGui::Button("New Sprite Object")) {   // always available: makes a fresh sprite object
         std::string out = savePath();
         if (img.SavePNG(out)) {
@@ -43230,7 +43270,7 @@ void DrawSpriteEditor(EditorState& ed) {
             ConsoleLog("Created sprite object from " + out);
         }
     }
-    ImGui::SameLine();
+    spSameLine(spButtonW("Load Selected"));   // wraps at the window's edge (UI round 19)
     if (ImGui::Button("Load Selected")) {
         if (ed.selected()) if (auto* sr = ed.selected()->GetComponent<SpriteRenderer>()) {
             okay::Image loaded;

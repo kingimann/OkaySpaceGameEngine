@@ -718,6 +718,37 @@ inline float FixedColumnsFit(float availW, float flexW, float keepW, float minSt
     return std::clamp(k, 0.5f, 1.0f);
 }
 
+/// UI round 19 (audit item 73): FixedColumnsFit, and when even at half the give-way columns leave the stretch column under
+/// `minStretch`, the table scrolls sideways: `innerW` is then the width its columns add up to (the stretch column keeps `minStretch`);
+/// 0 when the table fits `availW` (no scrolling, exactly round 13's layout). Bad numbers: k 1, no scrolling.
+struct ColumnsFit { float k = 1.0f; float innerW = 0.0f; };
+inline ColumnsFit FitColumnsOrScroll(float availW, float flexW, float keepW, float minStretch) {
+    ColumnsFit r;
+    r.k = FixedColumnsFit(availW, flexW, keepW, minStretch);
+    if (!std::isfinite(availW) || !std::isfinite(flexW) || !std::isfinite(keepW) || !std::isfinite(minStretch) || !(flexW > 0.0f)) return r;
+    const float need = flexW * r.k + std::max(0.0f, keepW) + std::max(0.0f, minStretch);
+    if (need > availW + 0.5f) r.innerW = std::ceil(need);
+    return r;
+}
+
+/// UI round 19 (audit item 73): a list beside an editor (the Loot and Recipes file lists) `want` px wide, but never more than `share` of
+/// the room `availW`, so a small window at 150% keeps room for the editor; never under `least` (nor over `want`). Where the room is
+/// wide enough (a list of 260 px needs 867 px at 30%) the width is `want`, as before. Bad numbers: `want`.
+inline float SideListWidth(float want, float availW, float least, float share) {
+    if (!std::isfinite(want) || !std::isfinite(availW) || !std::isfinite(least) || !std::isfinite(share) || !(want > 0.0f)) return want;
+    const float floorW = std::clamp(least, 0.0f, want);
+    return std::round(std::clamp(availW * share, floorW, want));
+}
+
+/// UI round 19 (audit item 71): whether a check box in a form puts its words after its box instead of in the label column. OkayUI cuts a
+/// column label `cut` px (8) before the column's edge; a label `labelW` px wide that would be cut there is a sentence ("Also create a
+/// .zip next to the folder"): its box goes where the other boxes start and its words follow it whole. No column (`col` 0): false (a
+/// plain check box). Bad numbers: false.
+inline bool CheckWordsAfterBox(float labelW, float col, float cut = 8.0f) {
+    if (!std::isfinite(labelW) || !std::isfinite(col) || !std::isfinite(cut) || !(col > 0.0f)) return false;
+    return labelW > col - cut;
+}
+
 /// UI round 13 (audit item 52) and round 16: the height of the Loot tab's roll preview, under the entry list, in a panel `avail` px tall.
 /// Round 13's rule: 340 px times the scale while the panel has room (half the panel at most), never under the 100% 340 px. Round 16,
 /// above 100% only: the entry list keeps `rowH` x 5 (its header, three rows and the "+ Entry" row), so the preview gives way, down to

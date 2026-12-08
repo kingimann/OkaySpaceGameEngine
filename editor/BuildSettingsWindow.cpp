@@ -67,7 +67,8 @@ void DrawBuildPageHeader(BuildWindowCtx& c, int page) {
     ImGui::TextDisabled("%s", PageTip(page));
     if (page == kScenes || page == kXbox) return;
     const int n = ChangedCount(page, b);
-    ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - 170));
+    // UI round 19: right-aligned by the button's real width (170 px at 100% as before; at 150% the fixed 170 cut it to "Reset page to defa")
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - std::max(170.0f, ButtonWidth("Reset page to defaults"))));
     ImGui::BeginDisabled(n == 0);
     if (ImGui::Button("Reset page to defaults")) ImGui::OpenPopup("##resetpage");
     ImGui::EndDisabled();
@@ -88,9 +89,32 @@ void DrawBuildPageHeader(BuildWindowCtx& c, int page) {
     }
 }
 
+namespace {
+bool DrawBuildPageExtraBody(BuildWindowCtx& c, int page);
+void DrawBuildPageMoreBody(BuildWindowCtx& c, int page);
+}  // namespace
+
+// UI round 19 (audit item 71): the Game and Advanced pages, and the settings added at the end of the older pages, in the Inspector's look
+// as the rest of Build Settings (round 18): labels in a column on the left, every box starting at the same place (before, each label came
+// after its box). The Android page keeps its own layout.
 bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
-    BuildSettings& b = *c.settings;
     if (page == kAndroid) { DrawAndroidPage(c); return true; }
+    if (page != kGame && page != kAdvanced) return false;
+    PushInspectorForm();
+    const bool drawn = DrawBuildPageExtraBody(c, page);
+    PopInspectorForm();
+    return drawn;
+}
+void DrawBuildPageMore(BuildWindowCtx& c, int page) {
+    if (page != kGraphics && page != kOutput && page != kAudioInput) return;
+    PushInspectorForm();
+    DrawBuildPageMoreBody(c, page);
+    PopInspectorForm();
+}
+
+namespace {
+bool DrawBuildPageExtraBody(BuildWindowCtx& c, int page) {
+    BuildSettings& b = *c.settings;
     if (page == kGame) {
         Header("Speed and physics");
         ImGui::SetNextItemWidth(UiPx(220));
@@ -119,7 +143,7 @@ bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
             if (ImGui::Combo("Log detail", &cur, names, 5)) std::snprintf(b.logLevel, sizeof b.logLevel, "%s", words[cur]);
             Tip("How much the game writes to its log. Default leaves it as the engine decides.");
         }
-        ImGui::Checkbox("Write a log file (game.log)", &b.logToFile);
+        FormCheckbox("Write a log file (game.log)", &b.logToFile);
         Tip("Saves the log in the game's save folder, so you can ask a tester to send it. It never grows without limit: old copies are rotated.");
         Header("About and environment");
         Text("Description##desc", b.description, "one line about your game", 420);
@@ -148,7 +172,7 @@ bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
     }
     if (page == kAdvanced) {
         Header("Commands before and after the build");
-        ImGui::Checkbox("Allow build commands", &b.allowBuildCommands);
+        FormCheckbox("Allow build commands", &b.allowBuildCommands);
         Tip("Off by default. The two commands below run on YOUR computer with your rights, so turn this on only for commands you wrote or trust.\nA Dry Run never runs them.");
         ImGui::BeginDisabled(!b.allowBuildCommands);
         Text("Before the build##pre", b.preBuildCommand, "for example: python tools/make_data.py", 460);
@@ -212,7 +236,7 @@ bool DrawBuildPageExtra(BuildWindowCtx& c, int page) {
     return false;
 }
 
-void DrawBuildPageMore(BuildWindowCtx& c, int page) {
+void DrawBuildPageMoreBody(BuildWindowCtx& c, int page) {
     BuildSettings& b = *c.settings;
     if (page == kGraphics) {
         Header("3D renderer and effects");
@@ -224,7 +248,7 @@ void DrawBuildPageMore(BuildWindowCtx& c, int page) {
         ImGui::InputInt("Particle limit", &b.particleCap, 50, 500);
         b.particleCap = std::max(0, std::min(100000, b.particleCap));
         Tip("The most particles any one effect may keep alive. 0 means no extra limit. Lower it for weaker computers.");
-        ImGui::Checkbox("Pick quality for this PC on first run", &b.autoQuality);
+        FormCheckbox("Pick quality for this PC on first run", &b.autoQuality);
         Tip("On (the default): the first time the game runs, it looks at the player's computer and starts at Low, Medium or High.\n"
             "The player's Settings screen shows it as \"Auto (High)\" and they can change it. Off: the graphics settings above\n"
             "stay in force until the player picks a quality level.");
@@ -232,7 +256,8 @@ void DrawBuildPageMore(BuildWindowCtx& c, int page) {
     if (page == kOutput) {
         Header("Files left out of the build");
         ImGui::TextWrapped("Right-click a file in the Project panel and choose \"Exclude from Build\", or type paths here separated by semicolons. A path ending in / leaves out a whole folder. Files here are never copied into the game.");
-        Text("##exclude", b.excludeList, "Assets/Old/;Assets/Textures/big.png", 520);
+        ImGui::SetNextItemWidth(-(ButtonWidth("Clear") + ImGui::GetStyle().ItemSpacing.x));   // UI round 19: up to the Clear button (520 px at 150% ran past a narrow pane)
+        ImGui::InputTextWithHint("##exclude", "Assets/Old/;Assets/Textures/big.png", b.excludeList, sizeof b.excludeList);
         Tip("Paths are relative to the project folder. Not case sensitive.");
         ImGui::SameLine();
         if (ImGui::Button("Clear##excl")) b.excludeList[0] = '\0';
@@ -253,6 +278,8 @@ void DrawBuildPageMore(BuildWindowCtx& c, int page) {
         Tip("The rate the game asks the sound card for. The sound card may still use its own.");
     }
 }
+
+}  // namespace
 
 bool DrawBuildSummary(BuildWindowCtx& c) {
     BuildSettings& b = *c.settings;

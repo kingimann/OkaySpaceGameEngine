@@ -52,6 +52,8 @@ bool FitCombo(const char* label, int* current, const char* const* items, int cou
 bool FitCombo(const char* label, int* current, const char* zeroSeparatedItems);
 // SameLine() when an item `w` wide still fits on this line (okaypanels::FitsOnLine); otherwise the next item starts a new row.
 void SameLineIfFits(float w);
+// The same with its own gap: SameLine(0, spacing) when an item `w` wide fits after that gap, else a new row.
+void SameLineIfFits(float w, float spacing);
 // A button's width for SameLineIfFits.
 float ButtonWidth(const char* label, bool small = false);
 
@@ -83,6 +85,12 @@ void PopInspectorForm();
 // drawn in the column and the field starts where the other boxes start; without a column it is followed by the field on the same line,
 // as before (UI round 18). Call it, then draw the field.
 void FormLabel(const char* text);
+
+// A check box in a form (UI round 19): one whose words fit the label column is OkayUI's column check box (words in the column, the box
+// after them, as in the Inspector); one whose words are a sentence too long for the column ("Also create a .zip next to the folder")
+// puts its box where the other boxes start and its words after it, whole, instead of cutting them with "...". Outside a form, after
+// SameLine or with no column: a plain check box.
+bool FormCheckbox(const char* label, bool* value);
 
 // ---- Empty panels and lists ------------------------------------------------------------------------------------
 // One look for a panel or a list with nothing in it (editor UI audit item 10; before, three looks were mixed: this centred one,

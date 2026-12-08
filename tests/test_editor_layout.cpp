@@ -1249,6 +1249,43 @@ int main() {
         CHECK(LootPreviewHeight(620.0f, 1.5f, 48.0f) == 340.0f);                               // enough room: unchanged
         CHECK(LootPreviewHeight(std::nanf(""), 1.5f, 48.0f) == 340.0f);
     }
+    {   // UI round 19, audit item 73: the Loot table scrolls sideways when its Item column would be a sliver (FitColumnsOrScroll)
+        using namespace okay::edlayout;
+        CHECK(FitColumnsOrScroll(1000.0f, 360.0f, 150.0f, 160.0f).k == 1.0f && FitColumnsOrScroll(1000.0f, 360.0f, 150.0f, 160.0f).innerW == 0.0f);   // room: as before
+        CHECK(FitColumnsOrScroll(670.0f, 360.0f, 150.0f, 160.0f).innerW == 0.0f);   // exactly enough: no scrolling
+        {   // 150% in a narrow window: the columns shrink and the table still fits (round 13's case)
+            const ColumnsFit f = FitColumnsOrScroll(850.0f, 540.0f, 225.0f, 240.0f);
+            CHECK(std::fabs(f.k - 0.7130f) < 1e-3f && f.innerW == 0.0f);
+        }
+        {   // 150% in a 960 x 720 editor (the entry list about 590 px): half-width columns, the Item column keeps 240 px, the table scrolls
+            const ColumnsFit f = FitColumnsOrScroll(590.0f, 540.0f, 225.0f, 240.0f);
+            CHECK(f.k == 0.5f && f.innerW == 735.0f);
+        }
+        CHECK(FitColumnsOrScroll(735.0f, 540.0f, 225.0f, 240.0f).innerW == 0.0f);    // exactly the least: fits
+        CHECK(FitColumnsOrScroll(734.0f, 540.0f, 225.0f, 240.0f).innerW == 735.0f);  // a pixel short: scrolls
+        CHECK(FitColumnsOrScroll(400.0f, 360.0f, 150.0f, 160.0f).innerW == 490.0f);  // 100% in a tiny window scrolls too
+        CHECK(FitColumnsOrScroll(std::nanf(""), 1.0f, 1.0f, 1.0f).k == 1.0f && FitColumnsOrScroll(std::nanf(""), 1.0f, 1.0f, 1.0f).innerW == 0.0f);
+        CHECK(FitColumnsOrScroll(500.0f, 0.0f, 1.0f, 1.0f).innerW == 0.0f);
+    }
+    {   // UI round 19, audit item 73: a tab's side list never takes more than its share of a small window (SideListWidth)
+        using namespace okay::edlayout;
+        CHECK(SideListWidth(260.0f, 1140.0f, 160.0f, 0.3f) == 260.0f);   // 100% in the usual 1180 px window: as before
+        CHECK(SideListWidth(390.0f, 1800.0f, 240.0f, 0.3f) == 390.0f);   // 150% with room: the scaled width
+        CHECK(SideListWidth(390.0f, 900.0f, 240.0f, 0.3f) == 270.0f);    // 150% in a 960 x 720 editor: 30% of the room
+        CHECK(SideListWidth(390.0f, 500.0f, 240.0f, 0.3f) == 240.0f);    // never under the least
+        CHECK(SideListWidth(200.0f, 100.0f, 300.0f, 0.3f) == 200.0f);    // a least above the width: the width
+        CHECK(SideListWidth(345.0f, 1500.0f, 240.0f, 0.22f) == 330.0f);  // the Recipes tab's two lists: 22% each
+        CHECK(SideListWidth(260.0f, std::nanf(""), 160.0f, 0.3f) == 260.0f && std::isnan(SideListWidth(std::nanf(""), 900.0f, 160.0f, 0.3f)));
+    }
+    {   // UI round 19, audit item 71: a form's check box whose words would be cut by the label column puts them after its box
+        using namespace okay::edlayout;
+        CHECK(!CheckWordsAfterBox(120.0f, 200.0f));     // fits the column (8 px short of its edge): words in the column
+        CHECK(!CheckWordsAfterBox(192.0f, 200.0f));     // exactly fits
+        CHECK(CheckWordsAfterBox(192.5f, 200.0f));      // would be cut: after the box, whole
+        CHECK(CheckWordsAfterBox(350.0f, 255.0f));      // "Only signed-in OkaySpace players" at 150%
+        CHECK(!CheckWordsAfterBox(500.0f, 0.0f));       // no column: a plain check box
+        CHECK(!CheckWordsAfterBox(std::nanf(""), 200.0f) && !CheckWordsAfterBox(10.0f, std::nanf("")));
+    }
     {   // UI round 13, audit item 53: a Timeline key's label is drawn whole or not at all (editor/EditorLayoutMath.hpp KeyLabelFits)
         using namespace okay::edlayout;
         CHECK(KeyLabelFits(100.0f, 140.0f, 40.0f, true, 3.0f));      // a value label that fits exactly

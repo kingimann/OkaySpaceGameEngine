@@ -537,9 +537,9 @@ bool CustomEditor(dm::DeviceSpec& c) {
     ch |= ImGui::DragFloat("Camera side (landscape)##cd", &c.landSidePt, 0.5f, 0.0f, 200.0f, "%.0f pt");
     ch |= ImGui::DragFloat("Bottom inset (landscape)##cd", &c.landBottomPt, 0.5f, 0.0f, 200.0f, "%.0f pt");
     ch |= ImGui::DragFloat("Status bar (landscape)##cd", &c.landTopPt, 0.5f, 0.0f, 200.0f, "%.0f pt");
-    ch |= ImGui::Checkbox("Inset both sides in landscape##cd", &c.bothSides);
+    ch |= oked::FormCheckbox("Inset both sides in landscape##cd", &c.bothSides);   // (a sentence: its words after the box, whole; UI round 19)
     ch |= ImGui::Combo("Navigation##cd", &nav, "Gesture bar\0Three buttons\0Home button\0");
-    ch |= ImGui::Checkbox("Turns upside down##cd", &c.upsideDown);
+    ch |= oked::FormCheckbox("Turns upside down##cd", &c.upsideDown);
     ch |= ImGui::DragInt("Memory MB##cd", &c.ramMB, 64.0f, 256, 65536);
     ch |= ImGui::DragInt("Refresh rate Hz##cd", &c.refreshHz, 1.0f, 24, 240);
     ch |= ImGui::Combo("Speed class##cd", &tier, "High-end\0Mid-range\0Low-end\0");
@@ -988,6 +988,7 @@ void DevEmuDevHook() {
         s_set.sidePanel = true;
         s_devYours = value("yours") == "1";
         s_devMenu = value("menu") == "1";
+        if (s_devMenu) s_simShown = false;   // UI round 19: the menu is the Game view's, so the Game view keeps the device (not the Simulator)
     }
     if (frame == 60) {
         mo::Orientation o;
@@ -1063,7 +1064,7 @@ bool DevEmuToolbar(bool playing, float deviceW) {
     if (IconButton("##devrot", TbIcon::Rotate, "Turn the device a quarter (right-click: the other way)")) TurnNext(false);
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) TurnNext(true);
     ImGui::SameLine();
-    ZoomDropdown(78);
+    ZoomDropdown(oked::UiPx(78));   // UI round 19: grows with the UI scale ("Physical" was cut at 150%)
     if (d->platform == dm::Platform::Android) {
         ImGui::SameLine();
         if (ImGui::Button("Back##devback")) s_back = true;
@@ -1544,26 +1545,29 @@ void DevEmuSimulatorToolbar(bool playing) {
     if (BeginDropdown("##simdevice", d ? d->name.c_str() : "Pick a device")) { DeviceMenu(); ImGui::EndCombo(); }
     d = Device();
     if (!d) return;
-    ImGui::SameLine();
+    // UI round 19: each button goes on the row while it fits, else it starts the next row (at 150% in a 1280 x 800 editor the record
+    // button was cut at the window's edge and the zoom box and the panel button were past it); the zoom box grows with the UI scale
+    const float gw = ImGui::GetFrameHeight();
+    oked::SameLineIfFits(gw);
     if (GlyphButton("##simrotl", Glyph::TurnLeft, "Rotate left (a quarter counter-clockwise)")) TurnNext(false);
-    ImGui::SameLine();
+    oked::SameLineIfFits(gw);
     if (GlyphButton("##simrotr", Glyph::TurnRight, "Rotate right (a quarter clockwise)")) TurnNext(true);
-    ImGui::SameLine();
+    oked::SameLineIfFits(gw);
     if (GlyphButton("##simhome", Glyph::Home, "Home: send the app to the background (the game pauses and gets\non_application_pause(true)); press again to return", s_life.State() == dm::AppState::Background)) PressHome();
-    ImGui::SameLine();
+    oked::SameLineIfFits(gw);
     if (GlyphButton("##simlock", Glyph::Lock, "Lock / sleep: the screen goes off and the game pauses; press again to wake", s_life.State() == dm::AppState::Locked)) PressLock();
-    ImGui::SameLine();
+    oked::SameLineIfFits(gw);
     if (GlyphButton("##simvoldn", Glyph::VolDown, "Volume down (scripts: on_device_button(\"volume_down\"), Device.volume)")) PressVolume(-1);
-    ImGui::SameLine();
+    oked::SameLineIfFits(gw);
     if (GlyphButton("##simvolup", Glyph::VolUp, "Volume up (scripts: on_device_button(\"volume_up\"), Device.volume)")) PressVolume(+1);
-    ImGui::SameLine();
+    oked::SameLineIfFits(gw);
     if (GlyphButton("##simshot", Glyph::Camera, "Screenshot of the device screen (Logs/Screenshots)")) RequestShot();
-    ImGui::SameLine();
+    oked::SameLineIfFits(gw);
     if (GlyphButton("##simrec", Glyph::Record, s_rec.IsOpen() ? "Stop the screen recording" : "Record the device screen to a video (Logs/Recordings)", s_rec.IsOpen()))
         { if (s_rec.IsOpen()) StopRecording(); else StartRecording(); }
-    ImGui::SameLine();
-    ZoomDropdown(92);
-    ImGui::SameLine();
+    oked::SameLineIfFits(oked::UiPx(92));
+    ZoomDropdown(oked::UiPx(92));
+    oked::SameLineIfFits(gw);
     if (GlyphButton("##simpanel", Glyph::Panel, "Show or hide the sensors and environment panel", s_set.sidePanel)) { s_set.sidePanel = !s_set.sidePanel; DevEmuSave(); }
     (void)playing;
 }

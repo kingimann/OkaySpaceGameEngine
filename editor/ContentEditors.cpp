@@ -422,6 +422,13 @@ bool ItemDropdown(const char* label, std::string& id) {
     return changed;
 }
 
+// UI round 19 (audit item 73): a tab's file or item list, `w100` px at 100% times the UI scale, but at most `share` of the window's room
+// so a small window at 150% keeps room for the editor beside it (at 960 x 720 the Loot list took half the window and squeezed the
+// entry table). Where the window is wide enough (the usual 1180 px) the list is as before.
+float SideListW(float w100, float share) {
+    return okay::edlayout::SideListWidth(oked::UiPx(w100), ImGui::GetContentRegionAvail().x, oked::UiPx(160.0f), share);
+}
+
 bool Match(const char* filter, const std::string& hay) {
     if (!filter[0]) return true;
     return Lower(hay).find(Lower(filter)) != std::string::npos;
@@ -471,7 +478,7 @@ void DrawItemTab(EditorState& ed) {
 
     DrawIssues(db.Issues());
 
-    ImGui::BeginChild("##itemlist", ImVec2(oked::UiPx(300.0f), 0), true);
+    ImGui::BeginChild("##itemlist", ImVec2(SideListW(300.0f, 0.3f), 0), true);
     SearchField("##itemfilter", s_itemFilter, sizeof(s_itemFilter), "Search items", -1.0f);
     if (s_itemSel.empty())
         for (const auto& d : db.Items()) if (!d.loose && !d.id.empty()) { s_itemSel = d.id; break; }
@@ -686,7 +693,7 @@ void DrawLootTab(EditorState& ed) {
     ImGui::EndDisabled();
     if (!s_status.empty() && s_tab == 1) { ImGui::SameLine(); ImGui::TextDisabled("%s", s_status.c_str()); }
 
-    ImGui::BeginChild("##lootfiles", ImVec2(oked::UiPx(260.0f), 0), true);
+    ImGui::BeginChild("##lootfiles", ImVec2(SideListW(260.0f, 0.3f), 0), true);
     SearchField("##lootfilter", s_lootFilter, sizeof(s_lootFilter), "Search tables", -1.0f);
     if (s_lootFiles.empty()) ImGui::TextWrapped("No loot tables yet. New Table saves an .okayloot file in the project.");
     for (const auto& f : s_lootFiles) {
@@ -732,8 +739,11 @@ void DrawLootTab(EditorState& ed) {
             if (r1 != s_loot.rollsMax) { NoteEdit(); s_loot.rollsMax = r1; if (s_loot.rollsMin > r1) s_loot.rollsMin = r1; }
         }
         AfterItem();
-        ImGui::SameLine();
-        ImGui::TextDisabled("how many times the table is picked");
+        {   // UI round 19: after the boxes when it fits, else on the next line (it ran past the panel at 150% in a small window)
+            const char* rollsHint = "how many times the table is picked";
+            oked::SameLineIfFits(ImGui::CalcTextSize(rollsHint).x);
+            ImGui::TextDisabled("%s", rollsHint);
+        }
 
         // UI round 13 (audit item 52): the roll preview grows with the UI scale while the panel has room for it (half the panel at
         // most), and is never shorter than its old 340 px; at 100% it is always 340 px.
@@ -743,10 +753,16 @@ void DrawLootTab(EditorState& ed) {
         ImGui::BeginChild("##lootentries", ImVec2(0, -previewH), false);
         // the number columns follow the UI scale but give way (down to half) so the Item column keeps at least 160 px at 100% (at 150%
         // it was squeezed to its arrow); where the table is wide enough nothing changes
-        const float lootK = okay::edlayout::FixedColumnsFit(ImGui::GetContentRegionAvail().x, oked::UiPx(90.0f + 80.0f + 80.0f + 110.0f),
-                                                            oked::UiPx(150.0f), oked::UiPx(160.0f));
+        // UI round 19 (audit item 73): when even at half they leave the Item column under its least (a 960 x 720 window at 150%: "Item"
+        // was a sliver under "Weight", the names hidden), the table keeps the Item column's room and scrolls sideways instead
+        const okay::edlayout::ColumnsFit lootFit = okay::edlayout::FitColumnsOrScroll(ImGui::GetContentRegionAvail().x,
+                                                            oked::UiPx(90.0f + 80.0f + 80.0f + 110.0f), oked::UiPx(150.0f), oked::UiPx(160.0f));
+        const float lootK = lootFit.k;
         auto lootW = [&](float w100) { return std::round(oked::UiPx(w100) * lootK); };
-        if (ImGui::BeginTable("lootrows", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        const int lootFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp |
+                              (lootFit.innerW > 0.0f ? (int)ImGuiTableFlags_ScrollX : 0);
+        if (lootFit.innerW > 0.0f ? ImGui::BeginTable("lootrows", 6, lootFlags, ImVec2(0.0f, 0.0f), lootFit.innerW)
+                                  : ImGui::BeginTable("lootrows", 6, lootFlags)) {
             ImGui::TableSetupColumn("Item", ImGuiTableColumnFlags_WidthStretch, 2.4f);
             ImGui::TableSetupColumn("Weight", ImGuiTableColumnFlags_WidthFixed, lootW(90.0f));
             ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed, lootW(80.0f));
@@ -831,8 +847,11 @@ void DrawLootTab(EditorState& ed) {
         ImGui::TextUnformatted("Roll preview");
         ImGui::SameLine();
         if (ImGui::SmallButton("Roll again")) { ++s_rollNonce; s_previewKey.clear(); }
-        ImGui::SameLine();
-        ImGui::TextDisabled("The game rolls this same table.");
+        {   // UI round 19: after the button when it fits, else on the next line (cut at the panel's edge at 150% in a small window)
+            const char* rollNote = "The game rolls this same table.";
+            oked::SameLineIfFits(ImGui::CalcTextSize(rollNote).x);
+            ImGui::TextDisabled("%s", rollNote);
+        }
         RebuildPreview();
         if (s_loot.entries.empty()) ImGui::TextDisabled("Add an entry to see what drops.");
         else {
@@ -965,7 +984,7 @@ void DrawRecipeTab(EditorState& ed) {
     }
     ImGui::EndDisabled();
 
-    ImGui::BeginChild("##bookfiles", ImVec2(oked::UiPx(230.0f), 0), true);
+    ImGui::BeginChild("##bookfiles", ImVec2(SideListW(230.0f, 0.22f), 0), true);
     SearchField("##bookfilter", s_bookFilter, sizeof(s_bookFilter), "Search books", -1.0f);
     if (s_recipeFiles.empty()) ImGui::TextWrapped("No recipe books yet. New Book saves an .okayrecipes file in the project.");
     for (const auto& f : s_recipeFiles) {
@@ -985,7 +1004,7 @@ void DrawRecipeTab(EditorState& ed) {
     ImGui::EndChild();
     ImGui::SameLine();
 
-    ImGui::BeginChild("##recipelist", ImVec2(oked::UiPx(230.0f), 0), true);
+    ImGui::BeginChild("##recipelist", ImVec2(SideListW(230.0f, 0.22f), 0), true);
     SearchField("##recipefilter", s_recipeFilter, sizeof(s_recipeFilter), "Search recipes", -1.0f);
     if (have && ImGui::Button("+ Recipe", ImVec2(-1, 0))) {
         Snap before = CaptureTab(ed, 2);

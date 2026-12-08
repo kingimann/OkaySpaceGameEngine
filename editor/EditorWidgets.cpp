@@ -474,6 +474,10 @@ void SameLineIfFits(float w) {
     const float regionRight = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
     if (okaypanels::FitsOnLine(ImGui::GetItemRectMax().x, spacing, w, regionRight)) ImGui::SameLine();
 }
+void SameLineIfFits(float w, float spacing) {
+    const float regionRight = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    if (okaypanels::FitsOnLine(ImGui::GetItemRectMax().x, spacing, w, regionRight)) ImGui::SameLine(0.0f, spacing);
+}
 float ButtonWidth(const char* label, bool small) {
     (void)small;   // a small button only loses its vertical padding
     return VisibleTextWidth(label) + 2.0f * ImGui::GetStyle().FramePadding.x;
@@ -508,6 +512,13 @@ void FormLabel(const char* text) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(text ? text : "");
     if (col > 0.0f) ImGui::SameLine(col); else ImGui::SameLine();
+}
+
+bool FormCheckbox(const char* label, bool* value) {
+    const float col = OkayUI::LabelColumnWidth();
+    // OkayUI cuts a column label 8 px before the column's edge (LabelColumn::placed); a label that would be cut goes after its box
+    if (okay::edlayout::CheckWordsAfterBox(VisibleTextWidth(label), col)) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + col);
+    return ImGui::Checkbox(label, value);
 }
 
 bool EmptyState(const char* title, const char* hint, const char* action, int flags) {

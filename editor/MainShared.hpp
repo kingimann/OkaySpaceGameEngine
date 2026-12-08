@@ -4,12 +4,15 @@
 // header of the module that ends up owning it.
 #include "imgui.h"
 #include "okay/UI/UIPainter.hpp"   // okay::ui2d::Tex
+#include "FileDialog.hpp"            // okay::filedialog::Callback
+#include "okay/Math/Vec3.hpp"        // AnimSceneLine
 #include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
 
 namespace okay { class GameObject; namespace editor { class EditorState; } }
+namespace okay { class Character; class AnimationClip; class Transform; }
 
 namespace oked {
 
@@ -102,6 +105,23 @@ extern ProjectSettings g_project;
 // The game's name now (main.cpp): Build Settings' product name when set, else the open project's folder name, else "".
 // Read it when it is needed (a project opened later changes it).
 std::string CurrentGameName();
+// The Animation tab's live previews, its 3D preview, the Character clip editor, the clip sampler and the onion skin
+// (main.cpp; the Animation window that draws them is AnimationTab.cpp).
+extern bool g_showAnimation;
+extern okay::Character* g_animPreview;
+extern okay::Character* g_livePrevCh;
+void StopAnimPreview();
+void StopLivePreview(okay::editor::EditorState& ed);
+// The embedded 3D preview (defined below the clip editor, which draws it in its right column).
+void DrawAnimPreview(okay::editor::EditorState& ed, okay::GameObject* go,
+                            const std::function<void()>& pose = {}, const std::function<void()>& restore = {},
+                            bool poseUnchanged = false, ImVec2 size = ImVec2(0, 0));
+void DrawCharacterAnim(okay::editor::EditorState& ed, okay::GameObject* go, okay::Character* ch, int focusBone = -1);
+void ApplyClipToTransform(const okay::AnimationClip& clip, okay::Transform* tr, float time, bool loop);
+struct AnimSceneLine { okay::Vec3 a, b; ImU32 col; float th; };
+extern std::vector<AnimSceneLine> g_animSceneLines;
+// File picker for any importable model (multi-select hands every chosen path to the callback) (main.cpp).
+void OpenModelFileDialog(const char* title, bool multi, okay::filedialog::Callback cb);
 #if defined(OKAY_XBOX_UWP_EXPORT)
 // The last Xbox export's result (main.cpp), set by Build Game's Xbox export.
 extern bool g_xboxExportOk;

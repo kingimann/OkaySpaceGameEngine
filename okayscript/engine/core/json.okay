@@ -66,6 +66,87 @@ function Same(string_view a, unsigned char[] b) -> bool {
     return true
 }
 
+// ---- building values (json::Value's builders: Str, Num, Boolean, Arr, Obj, Set, Push; for the automation ports'
+// answers, design note 108)
+
+public function Str(string_view s) -> Value {
+    Value v = Null()
+    v.type = STRING
+    v.text = string(s)
+    return v
+}
+public function Num(double n) -> Value {
+    Value v = Null()
+    v.type = NUMBER
+    v.number = n
+    return v
+}
+public function Boolean(bool b) -> Value {
+    Value v = Null()
+    v.type = BOOL
+    v.boolean = b
+    return v
+}
+public function Arr() -> Value {
+    Value v = Null()
+    v.type = ARRAY
+    return v
+}
+public function Obj() -> Value {
+    Value v = Null()
+    v.type = OBJECT
+    return v
+}
+// Object: replace the first value under `key`, or add it at the end (Value::Set). A Null value becomes an object first.
+public function Set(ref Value o, string_view key, own Value val) {
+    if (o.type == NULL) { o.type = OBJECT }
+    for k in 0..o.object.Length() {
+        if (o.object.Get(k).key.AsStr() == key) {
+            o.object.At(k).value = val
+            return
+        }
+    }
+    o.object.Push(Pair { key = string(key), value = val })
+}
+// Array: add `val` at the end (Value::Push). A Null value becomes an array first.
+public function Push(ref Value a, own Value val) {
+    if (a.type == NULL) { a.type = ARRAY }
+    a.array.Push(val)
+}
+// An independent copy, all the way down (the C++ copies a Value by assignment).
+public function Clone(Value v) -> Value {
+    Value c = Null()
+    c.type = v.type
+    c.boolean = v.boolean
+    c.number = v.number
+    c.text = string(v.text.AsStr())
+    for k in 0..v.array.Length() {
+        c.array.Push(Clone(v.array.Get(k)))
+    }
+    for k in 0..v.object.Length() {
+        c.object.Push(Pair { key = string(v.object.Get(k).key.AsStr()), value = Clone(v.object.Get(k).value) })
+    }
+    return c
+}
+// Object: the first value under `key` is a string (Get(key)->IsString()); its text in `out`.
+public function GetText(Value v, string_view key, ref string out) -> bool {
+    long k = -1
+    unsafe { k = Find(v, key.Data()[0..key.length]) }
+    if (k < 0 || v.object.Get(k as unsigned long).value.type != STRING) { return false }
+    out = v.object.Get(k as unsigned long).value.text.Copy()
+    return true
+}
+// Object: the index of the first pair under `key` (a string_view key), or -1.
+public function Index(Value v, string_view key) -> long {
+    unsafe { return Find(v, key.Data()[0..key.length]) }
+}
+// `v` as compact JSON text (json::Write).
+public function WriteText(Value v) -> string {
+    string out = string()
+    Write(v, ref out)
+    return out
+}
+
 // The reader's limits (okay::json::Limits). `officialRules` reads as the launcher's small manifest reader does
 // (okayofficial::json::Reader, shared/OfficialGame.hpp, which the anti-cheat backend's answers go through): a number is
 // a '-' or a digit and then any run of digits, '.', 'e', 'E', '+' and '-' ("-" alone refused), kept as text (`text`; its

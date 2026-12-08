@@ -2587,9 +2587,23 @@ ImFont* g_codeFont    = nullptr;   // monospace face for the Script Editor
 // entire zoom range (0.7x .. 3.0x) is a downscale, never an upscale.
 static constexpr float kCodeFontBakePx = 48.0f;   // atlas size the glyphs are rasterised at
 static constexpr float kCodeFontDispPx = 16.0f;   // on-screen size at 1.0x zoom
+// The heading face at the editor's text size. A font pushed with PushFont is drawn at its own pixel size (22), which
+// Edit > Appearance > UI scale does not reach, so at 150% a heading was smaller than the text under it (editor UI audit,
+// round 7). The text scale is taken up by the same factor as the body text; at 100% it is 1 and nothing changes.
+static void PushHeadingFont() {
+    if (!g_headingFont) return;
+    ImGui::PushFont(g_headingFont);
+    const float s = ImGui::GetIO().FontGlobalScale;
+    ImGui::PushTextScale(s > 0.0f && std::isfinite(s) ? s : 1.0f);
+}
+static void PopHeadingFont() {
+    if (!g_headingFont) return;
+    ImGui::PopTextScale();
+    ImGui::PopFont();
+}
 void SectionHeader(const char* label) {
     ImGui::Spacing();
-    if (g_headingFont) ImGui::PushFont(g_headingFont);   // larger heading face
+    PushHeadingFont();   // larger heading face
     ImVec2 p = ImGui::GetCursorScreenPos();
     float h = ImGui::GetTextLineHeight();
     ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y + 1.0f), ImVec2(p.x + 3.0f, p.y + h),
@@ -2597,7 +2611,7 @@ void SectionHeader(const char* label) {
     ImGui::Indent(9.0f);
     ImGui::TextColored(ImVec4(0.90f, 0.92f, 0.97f, 1.0f), "%s", label);
     ImGui::Unindent(9.0f);
-    if (g_headingFont) ImGui::PopFont();
+    PopHeadingFont();
     ImGui::Separator();
 }
 // Empty panels use oked::EmptyState (editor/EditorWidgets.cpp): one look everywhere (editor UI audit item 10).
@@ -4488,6 +4502,10 @@ static void ApplyEditorSpacing() {
     th.spacing = sp.themeSpacing;            // item gaps (set at each window's start) and the default row padding
     th.windowPadding = sp.windowPadding;     // generous room inside every panel
     ImGui::GetStyle().IndentSpacing = sp.indent;
+    // UI round 8 (audit item 27): a window that opens at its first size, or that a SetNextWindowPos / Size places, is held inside the
+    // editor's window, 8 px (times the UI scale) from its edges, so at 150% in a small editor window no close box or button opens off
+    // screen. One rule for every floating window (OkayUI's Begin, okay/UI/OkayUIWindowFit.hpp); a window already on screen is not moved.
+    OkayUI::SetKeepWindowsOnDisplay(std::round(8.0f * g_uiScaleAll));
     OkayUI::DockLook look;
     look.seamless = true; look.tabGap = sp.tabGap; look.stripInset = sp.tabInset; look.tabTopGap = sp.tabTopGap; look.tabRightPad = sp.tabRightPad;
     look.tabCloseWidth = sp.tabCloseWidth;
@@ -5106,7 +5124,7 @@ static void DrawLayoutPopups() {
     if (builtIn)     ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.35f, 1.0f), "That's a built-in layout's name: pick another.");
     else if (exists) ImGui::TextDisabled("Replaces your saved layout \"%s\".", clean.c_str());
     else             ImGui::TextDisabled("Saved in okay_layouts.txt beside the editor.");
-    ImGui::Dummy(ImVec2(0, 2));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(2.0f)));
     const bool ok = !clean.empty() && !builtIn;
     ImGui::BeginDisabled(!ok);
     if ((ImGui::Button(exists ? "Replace" : "Save", ImVec2(UiPx(110), 0)) || enter) && ok) {
@@ -10137,9 +10155,9 @@ void DrawProject(EditorState& ed) {
         ImGui::SameLine();
         // Right: metadata (name heading, type/size/dimensions, path, scene usage, actions).
         ImGui::BeginGroup();
-        if (g_headingFont) ImGui::PushFont(g_headingFont);
+        PushHeadingFont();
         ImGui::TextUnformatted(sp.filename().u8string().c_str());
-        if (g_headingFont) ImGui::PopFont();
+        PopHeadingFont();
         std::string meta = AssetTypeName(sk.icon);
         auto humanSize = [](std::uintmax_t z) {
             return z < 1024 ? std::to_string(z) + " B"
@@ -11235,14 +11253,14 @@ void DrawSceneSettings(EditorState& ed) {
                 // Tiny three-band swatch so presets read at a glance.
                 ImVec2 sp2 = ImGui::GetCursorScreenPos();
                 ImDrawList* sdl2 = ImGui::GetWindowDrawList();
-                float sw = 26.0f, sh = ImGui::GetTextLineHeight();
+                float sw = UiPx(26.0f), sh = ImGui::GetTextLineHeight();
                 sdl2->AddRectFilled(sp2, ImVec2(sp2.x + sw, sp2.y + sh * 0.4f),
                                     IM_COL32((int)(p.top[0]*255), (int)(p.top[1]*255), (int)(p.top[2]*255), 255));
                 sdl2->AddRectFilled(ImVec2(sp2.x, sp2.y + sh * 0.4f), ImVec2(sp2.x + sw, sp2.y + sh * 0.7f),
                                     IM_COL32((int)(p.hz[0]*255), (int)(p.hz[1]*255), (int)(p.hz[2]*255), 255));
                 sdl2->AddRectFilled(ImVec2(sp2.x, sp2.y + sh * 0.7f), ImVec2(sp2.x + sw, sp2.y + sh),
                                     IM_COL32((int)(p.bot[0]*255), (int)(p.bot[1]*255), (int)(p.bot[2]*255), 255));
-                ImGui::Dummy(ImVec2(sw + 6.0f, sh));
+                ImGui::Dummy(ImVec2(sw + UiPx(6.0f), sh));
                 ImGui::SameLine();
                 if (ImGui::Selectable(p.name, s_skyPick == pi)) {
                     rs.skybox   = true;
@@ -11821,7 +11839,7 @@ void DrawFileDialogs(EditorState& ed) {
         ImGui::SetNextItemWidth(UiPx(120)); ImGui::InputInt("Rows", &g_ssRows);
         ImGui::SetNextItemWidth(UiPx(120)); ImGui::InputFloat("FPS", &g_ssFps, 1.0f, 0, "%.0f");
         if (g_ssCols < 1) g_ssCols = 1; if (g_ssRows < 1) g_ssRows = 1; if (g_ssFps < 1) g_ssFps = 1;
-        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
         if (ImGui::Button("Create", ImVec2(UiPx(120), 0)) && g_ssPathBuf[0]) {
             GameObject* go = ed.CreateSprite("2D Character");
             if (auto* sr = go->GetComponent<SpriteRenderer>()) sr->texture = g_ssPathBuf;
@@ -12257,12 +12275,22 @@ void DrawFileDialogs(EditorState& ed) {
         if (!oked::bsm::PageShown(s_buildSec, g_buildPlatform)) s_buildSec = g_buildPlatform == 3 ? 6 : g_buildPlatform == 4 ? 7 : g_buildPlatform == 2 ? oked::bsm::kAndroid : 0;
         float buildFooterH = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() + 10.0f + UiPx(150);   // 150 at 100% = the summary panel (UiPx(140)) and its gap
         if (!g_vsBuildErrors.empty() || !g_buildWarnings.empty())   // room for the Problems block above the buttons
-            buildFooterH += kVsErrListH + ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * 3.0f + 16.0f;
-        ImGui::BeginChild("##bnav", ImVec2(UiPx(200), -buildFooterH), ImGuiChildFlags_Borders);
+            buildFooterH += UiPx(kVsErrListH) + ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * 3.0f + UiPx(16.0f);
+        // UI round 8 (audit item 27): positive heights, and the summary box gives up room before the columns vanish, so at 150% in a
+        // small editor window the Build buttons stay inside the dialog (EditorLayoutMath.hpp SplitBuildPanes).
+        // The footer's height: the worked-out one above, or, when that leaves the columns squeezed, the one drawn last frame (its
+        // summary box taken out), which is smaller: the estimate keeps room for lines that are not always there. At 100% in the usual
+        // window the estimate is used, so nothing moves there.
+        static float s_buildFootRest = 0.0f;   // last frame's footer without its summary box (0: not drawn yet)
+        const float bpaneAvail = ImGui::GetContentRegionAvail().y, bpaneLeast = ImGui::GetFrameHeightWithSpacing() * 4.0f;
+        const float bfooter = s_buildFootRest > 0.0f && bpaneAvail - buildFooterH < bpaneLeast ? s_buildFootRest + UiPx(140) : buildFooterH;
+        const okay::edlayout::BuildPaneSplit bsplit = okay::edlayout::SplitBuildPanes(bpaneAvail, bfooter,
+            UiPx(140), ImGui::GetTextLineHeightWithSpacing() * 2.0f + UiPx(12), bpaneLeast);
+        ImGui::BeginChild("##bnav", ImVec2(UiPx(200), bsplit.pane), ImGuiChildFlags_Borders);
         oked::DrawBuildNav(bctx, s_buildSec);   // search box, pages with a dot when changed
         ImGui::EndChild();
         ImGui::SameLine();
-        ImGui::BeginChild("##bpane", ImVec2(0, -buildFooterH), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::BeginChild("##bpane", ImVec2(0, bsplit.pane), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
         oked::DrawBuildPageHeader(bctx, s_buildSec);   // the page tip and "Reset page to defaults"
         ImGui::Separator();
         oked::DrawBuildPageExtra(bctx, s_buildSec);    // the Game and Advanced pages
@@ -12666,10 +12694,11 @@ void DrawFileDialogs(EditorState& ed) {
         }
         oked::DrawBuildPageMore(bctx, s_buildSec);   // settings added after the older pages were written
         ImGui::EndChild();
+        const float bfootTop = ImGui::GetCursorScreenPos().y;   // the footer starts here (measured for s_buildFootRest)
 
         ImGui::Spacing();
         // What will happen, in plain words, and the checks with Fix buttons (BuildSettingsWindow.cpp).
-        ImGui::BeginChild("##bsummary", ImVec2(0, UiPx(140)), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##bsummary", ImVec2(0, bsplit.summary), ImGuiChildFlags_Borders);
         oked::DrawBuildSummary(bctx);
         ImGui::EndChild();
         ImGui::Spacing();
@@ -12686,7 +12715,7 @@ void DrawFileDialogs(EditorState& ed) {
                                    (int)g_buildWarnings.size(), g_buildWarnings.size() == 1 ? "" : "s");
                 ImGui::PopStyleColor();
             }
-            ImGui::BeginChild("##vsbuilderrs", ImVec2(0, kVsErrListH), ImGuiChildFlags_Borders);
+            ImGui::BeginChild("##vsbuilderrs", ImVec2(0, UiPx(kVsErrListH)), ImGuiChildFlags_Borders);
             for (const std::string& e : g_vsBuildErrors) ImGui::TextWrapped("%s", e.c_str());
             for (const std::string& e : g_buildWarnings) {
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.80f, 0.35f, 1));
@@ -12760,6 +12789,7 @@ void DrawFileDialogs(EditorState& ed) {
         ImGui::BeginDisabled(xboxBlocked);
 #endif
         if (ImGui::Button(buildLabel, ImVec2(bw, 0))) doBuild = true;
+        s_buildFootRest = std::max(0.0f, ImGui::GetItemRectMax().y + ImGui::GetStyle().ItemSpacing.y - bfootTop - bsplit.summary);
 #if defined(OKAY_XBOX_UWP_EXPORT)
         ImGui::EndDisabled();
         if (xboxBlocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", xboxChecking ? "Checking your PC for the Xbox tools... (a few seconds; the button turns on when it is done)" : (g_xboxRunner && g_xboxRunner->Running()) ? "An Xbox build is already running (see the log on the Xbox page)." : "Xbox export is unavailable: a required Windows tool is missing (see the Xbox page).");
@@ -13111,9 +13141,9 @@ static void DrawErrorPopup() {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.55f, 0.50f, 1.0f));
         ImGui::TextWrapped("%s", g_errTitle.c_str());
         ImGui::PopStyleColor();
-        ImGui::Dummy(ImVec2(0, 2));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(2.0f)));
         ImGui::TextWrapped("%s", g_errText.c_str());
-        ImGui::Dummy(ImVec2(0, 6));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
         if (ImGui::Button("OK", ImVec2(UiPx(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { g_errOpen = false; ImGui::CloseCurrentPopup(); }
         ImGui::EndPopup();
     }
@@ -13155,15 +13185,15 @@ static void DrawSavePrompt(EditorState& ed) {
     ImGui::SetNextWindowSize(ImVec2(UiPx(480), 0), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal("Save changes?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     ImGui::TextWrapped("Save changes to \"%s\" before %s?", OpenSceneLabel(ed).c_str(), g_savePromptWhat.c_str());
-    ImGui::Dummy(ImVec2(0, 2));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(2.0f)));
     ImGui::TextDisabled("If you don't save, the changes you made to this scene are lost.");
     if (!g_savePromptError.empty()) {
-        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.55f, 0.50f, 1.0f));
         ImGui::TextWrapped("Couldn't save: %s", g_savePromptError.c_str());
         ImGui::PopStyleColor();
     }
-    ImGui::Dummy(ImVec2(0, 8));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(8.0f)));
     auto finish = [&](bool run) {
         auto act = std::move(g_savePromptAction);
         auto cancel = std::move(g_savePromptCancel);
@@ -13313,12 +13343,12 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
         ImGui::SetNextItemWidth(UiPx(220));
         if (ImGui::BeginCombo("##nprecent", "Recent locations")) {
             for (const std::string& r : recent)
-                if (ImGui::Selectable(FitPathEnd(r, 360).c_str())) std::snprintf(f.loc, sizeof(f.loc), "%s", r.c_str());
+                if (ImGui::Selectable(FitPathEnd(r, UiPx(360)).c_str())) std::snprintf(f.loc, sizeof(f.loc), "%s", r.c_str());
             ImGui::EndCombo();
         }
     }
 
-    ImGui::Dummy(ImVec2(0, 2));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(2.0f)));
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("Creates"); ImGui::SameLine(labelW);
     if (plan.nameProblem.empty()) {
@@ -13336,7 +13366,7 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
         ImGui::PopTextWrapPos();
     }
 
-    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
     ImGui::TextDisabled("TEMPLATE");
     // The list takes what is left of the window (the dialog never taller than the editor window, or it would
     // spill into an OS window of its own), at most 178 px and at least 72; the Create row below needs ~64.
@@ -13346,7 +13376,7 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
         const auto& all = okayproj::Templates();
         const auto& groups = okayproj::TemplateGroups();
         for (int g = 1; g < (int)groups.size(); ++g) {
-            ImGui::Dummy(ImVec2(0, 2));
+            ImGui::Dummy(ImVec2(0, oked::UiPx(2.0f)));
             ImGui::TextDisabled("%s", groups[(std::size_t)g].c_str());
             for (int i = 0; i < (int)all.size(); ++i) {
                 if (all[(std::size_t)i].group != g) continue;
@@ -13363,7 +13393,7 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
     ImGui::EndChild();
     okaymod::DrawNewProjectModules(f.modules, f.modulesTouched, f.modulesTpl, f.tpl, okayproj::Templates()[(std::size_t)f.tpl].title, f.modulesNote);
 
-    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
     const bool can = plan.ok();
     ImGui::BeginDisabled(!can);
     ImGui::PushStyleColor(ImGuiCol_Button,        AccentCol(0.85f));
@@ -13390,7 +13420,7 @@ static void DrawNewProjectDialog(EditorState& ed) {
     ImGui::SetNextWindowSizeConstraints(ImVec2(UiPx(680), 0), ImVec2(UiPx(680), ImGui::GetMainViewport()->Size.y - 24.0f));
     if (!ImGui::BeginPopupModal("New Project", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) return;
     ImGui::TextWrapped("A project is a folder with your scenes, scripts and assets. It opens here when it is made.");
-    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
     const bool create = DrawNewProjectForm(g_npForm);
     ImGui::SameLine();
     if (ImGui::Button("Cancel", ImVec2(UiPx(100), UiPx(32))) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
@@ -13424,13 +13454,13 @@ void DrawProjectGate(EditorState& ed) {
         return;
     ImGui::TextWrapped("OkaySpace works in projects: a folder with your scenes, scripts and assets. "
                        "Open one, or make a new one, to start.");
-    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
     ImGui::TextDisabled("RECENT PROJECTS");
     int shown = 0;
     std::string removeScene;
     const int recentRows = (int)std::min<std::size_t>(g_recent.size(), 6);
     const bool recentChild = recentRows > 0;
-    if (recentChild) ImGui::BeginChild("##recentprojects", ImVec2(0, (float)std::min(recentRows, 3) * 38.0f + 2.0f));
+    if (recentChild) ImGui::BeginChild("##recentprojects", ImVec2(0, (float)std::min(recentRows, 3) * UiPx(38.0f) + 2.0f));
     for (const std::string& r : g_recent) {
         if (shown >= 6) break;
         std::error_code ec;
@@ -13440,19 +13470,19 @@ void DrawProjectGate(EditorState& ed) {
         const std::string label = root.filename().string();
         const float rowW = ImGui::GetContentRegionAvail().x;
         ImGui::BeginDisabled(!exists);
-        const bool open = ImGui::Selectable(("##rp" + label).c_str(), false, 0, ImVec2(exists ? 0 : rowW - 90, 34));
+        const bool open = ImGui::Selectable(("##rp" + label).c_str(), false, 0, ImVec2(exists ? 0 : rowW - UiPx(90), UiPx(34)));
         ImGui::EndDisabled();
         if (open) g_openScenePath = r;
         const ImVec2 mn = ImGui::GetItemRectMin();
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImU32 textCol = ImGui::GetColorU32(exists ? ImGuiCol_Text : ImGuiCol_TextDisabled);
-        dl->AddText(ImVec2(mn.x + 6, mn.y + 2), textCol, label.c_str());
+        dl->AddText(ImVec2(mn.x + UiPx(6), mn.y + UiPx(2)), textCol, label.c_str());   // the two lines grow with the UI scale (they overlapped at 150%)
         if (!exists) {   // moved or deleted: say so, and let it be removed from the list
             const float lw = ImGui::CalcTextSize(label.c_str()).x;
-            dl->AddText(ImVec2(mn.x + 6 + lw + 10, mn.y + 2), ImGui::GetColorU32(ImVec4(0.96f, 0.55f, 0.50f, 1.0f)), "missing");
+            dl->AddText(ImVec2(mn.x + UiPx(6) + lw + UiPx(10), mn.y + UiPx(2)), ImGui::GetColorU32(ImVec4(0.96f, 0.55f, 0.50f, 1.0f)), "missing");
         }
-        dl->AddText(ImVec2(mn.x + 6, mn.y + 18), ImGui::GetColorU32(ImGuiCol_TextDisabled),
-                    FitPathEnd(root.string(), rowW - 20 - (exists ? 0 : 90)).c_str());
+        dl->AddText(ImVec2(mn.x + UiPx(6), mn.y + UiPx(18)), ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                    FitPathEnd(root.string(), rowW - UiPx(20) - (exists ? 0 : UiPx(90))).c_str());
         if (!exists) {
             ImGui::SameLine();
             if (ImGui::Button("Remove", ImVec2(UiPx(80), UiPx(34)))) removeScene = r;
@@ -13463,11 +13493,11 @@ void DrawProjectGate(EditorState& ed) {
     if (recentChild) ImGui::EndChild();
     if (!removeScene.empty()) { g_recent.erase(std::remove(g_recent.begin(), g_recent.end(), removeScene), g_recent.end()); SaveRecent(); }
     if (!shown) ImGui::TextDisabled("  None yet.");
-    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
     if (ImGui::Button("Open a project folder\xE2\x80\xA6", ImVec2(UiPx(220), UiPx(30)))) OpenProjectFolderDialog(ed, DefaultProjectsLocation());
-    ImGui::Dummy(ImVec2(0, 8));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(8.0f)));
     ImGui::Separator();
-    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
     ImGui::TextDisabled("NEW PROJECT");
     if (DrawNewProjectForm(g_npForm)) {
         g_newProjectRoot = g_npForm.plan.root.string();
@@ -13867,7 +13897,7 @@ void DrawUpdatePopup(EditorState& ed) {
             if (!u.notes.empty()) {
                 ImGui::Separator();
                 ImGui::TextDisabled("Release notes");
-                ImGui::BeginChild("notes", ImVec2(0, 200), true);
+                ImGui::BeginChild("notes", ImVec2(0, UiPx(200.0f)), true);
                 ImGui::TextWrapped("%s", u.notes.c_str());
                 ImGui::EndChild();
             }
@@ -17725,7 +17755,7 @@ static const char* FlowOpPalettePopup(const char* popupId, const ActionOpInfo* o
         std::string ql = q;
         for (auto& c : ql) c = (char)std::tolower((unsigned char)c);
         auto lc = [](std::string s){ for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; };
-        ImGui::BeginChild("##pallist", ImVec2(0, 300));
+        ImGui::BeginChild("##pallist", ImVec2(0, UiPx(300.0f)));
         const char* lastGroup = nullptr;
         for (int i = 0; i < nops; ++i) {
             if (!ql.empty()) {
@@ -17932,7 +17962,7 @@ static void DrawSimpleRules(EditorState& ed, ActionList* al, GameObject* go) {
             if (ImGui::SmallButton("+ Add Variable")){ al->variables.push_back({"newVar",0,"0"}); ed.dirty=true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("A named value your rules read and change (score, health, speed...). Show one in text with {name}.");
         }
-        ImGui::Dummy(ImVec2(0,4));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
     }
 
     ImGui::TextDisabled("Each rule: WHEN this happens -> DO these actions. Click a title to fold it.");
@@ -17942,7 +17972,7 @@ static void DrawSimpleRules(EditorState& ed, ActionList* al, GameObject* go) {
         ImGui::SameLine(); if (ImGui::SmallButton("Collapse all")) s_forceOpen = 0;
         ImGui::SameLine(); ImGui::TextDisabled("(%d rules)", (int)rules.size());
     }
-    ImGui::Dummy(ImVec2(0,4));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
 
     for (int ri = 0; ri < (int)rules.size(); ++ri) {
         int h = rules[ri];
@@ -17993,7 +18023,7 @@ static void DrawSimpleRules(EditorState& ed, ActionList* al, GameObject* go) {
             if (ImGui::SmallButton("+ only if...")) addCondTo=h;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add a check - the actions run only when all checks pass.");
 
-            ImGui::Dummy(ImVec2(0,2)); ImGui::TextColored(ImVec4(0.52f,0.66f,0.88f,1.0f),"DO");
+            ImGui::Dummy(ImVec2(0, oked::UiPx(2.0f))); ImGui::TextColored(ImVec4(0.52f,0.66f,0.88f,1.0f),"DO");
             auto& is = insOf(h);
             if (is.empty()){ ImGui::SameLine(); ImGui::TextDisabled("(nothing yet - click + do...)"); }
             int iAct=0,iActI=-1;
@@ -18013,7 +18043,7 @@ static void DrawSimpleRules(EditorState& ed, ActionList* al, GameObject* go) {
             ImGui::EndChild(); ImGui::PopStyleVar(); ImGui::PopStyleColor();
         }
         ImGui::PopID();
-        ImGui::Dummy(ImVec2(0,6));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
     }
     s_forceOpen = -1;
 
@@ -19396,18 +19426,11 @@ static bool CompHeader(const char* label, okay::Component* comp, okay::Component
     const float barW = ImGui::GetContentRegionAvail().x;
     // Room after the fold arrow for the enable box + glyph, and before the "..." menu.
     const float arrowW = ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float lead = fh + 4.0f + fh * 0.66f + 6.0f;
-    const float spaceW = std::max(1.0f, ImGui::CalcTextSize(" ").x);
-    std::string title = std::string((std::size_t)std::ceil(lead / spaceW), ' ');
-    {   // fit the name between the glyph and the "..." button
-        std::string nm = oked::PartHeaderTitle(comp, label);   // the plain name (okay/Scene/DisplayNames.hpp); `label` stays the id
-        const float badgeW = ComponentHasDiag(comp->gameObject, label) ? 22.0f : 0.0f;
-        const float room = barW - arrowW - lead - fh - 10.0f - badgeW;
-        // cut to fit with an ellipsis, whole characters only (shared with the OkayUI bar: shared/InspectorPanelModel.hpp)
-        nm = okaypanels::CompHeaderTitle(nm, room, [](const char* t) { return ImGui::CalcTextSize(t).x; });
-        title += nm;
-    }
-    title += "###hdr";
+    // UI round 8 (audit item 28): the header draws no label of its own; the name is drawn below, a fixed gap after the family glyph.
+    // It used to be the header's label pushed right with spaces worked out from fh, but the header puts its label a fixed 28 px in
+    // (OkayUI CollapsingHeader) while the enable box starts at arrowW, which grows with the UI scale: at 150% the name ran into the glyph.
+    // Its place is taken from where the glyph is really drawn, so it follows the enable box and the glyph at every scale.
+    const std::string title = "###hdr";
     // Default to open the first time we see this component, then honor what the user
     // toggled it to (per INSTANCE, so several Actions don't fold together).
     char okey[32]; std::snprintf(okey, sizeof(okey), "%p", (void*)comp);
@@ -19490,6 +19513,19 @@ static bool CompHeader(const char* label, okay::Component* comp, okay::Component
                 break;
             case 6: dl->AddCircle(ctr, r, ic, 16, 2.0f); dl->AddCircleFilled(ctr, r * 0.35f, ic, 10); break;
             default: dl->AddCircleFilled(ctr, r * 0.75f, ic, 12); break;
+        }
+        // The part's name: 8 px (times the UI scale) after the glyph (where it was at 100%), centred in the row like a header's own label, grey when the part
+        // is off; cut with an ellipsis to the room before the "..." button (and the problem badge), whole characters only (shared with
+        // the OkayUI bar: shared/InspectorPanelModel.hpp).
+        const float nameX = std::round(b2.x + 8.0f * g_uiScaleAll);
+        const float badgeW = ComponentHasDiag(comp->gameObject, label) ? 22.0f : 0.0f;
+        const float room = hmn.x + barW - nameX - fh - 10.0f - badgeW;
+        const std::string nm = okaypanels::CompHeaderTitle(oked::PartHeaderTitle(comp, label), room,   // the plain name (okay/Scene/DisplayNames.hpp)
+                                                           [](const char* t) { return ImGui::CalcTextSize(t).x; });
+        if (!nm.empty()) {
+            const float ty = std::round(hmn.y + (hmx.y - hmn.y - ImGui::GetTextLineHeight()) * 0.5f);
+            const ImVec4 tc = en ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : ImVec4(0.60f, 0.62f, 0.66f, 1.0f);
+            dl->AddText(ImVec2(nameX, ty), ImGui::GetColorU32(tc), nm.c_str());
         }
     }
     // "..." menu button at the right end of the bar.
@@ -21988,7 +22024,7 @@ void DrawModeling(EditorState& ed) {
             ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(150)); ImGui::InputTextWithHint("##libfilter", "filter by name", s_libFilter, sizeof(s_libFilter));
             const auto shown = okay::modeling::FilterMeshAssets(s_lib, s_libFilter);
             if (s_lib.empty()) ImGui::TextDisabled("No .okaymesh files under %s yet. Save a model with Save as Mesh Asset and it appears here.", assetsDir.string().c_str());
-            ImGui::BeginChild("##meshlibbox", ImVec2(0, std::min(180.0f, 24.0f * (float)std::max<std::size_t>(1, shown.size()) + 8.0f)), true);
+            ImGui::BeginChild("##meshlibbox", ImVec2(0, std::min(UiPx(180.0f), UiPx(24.0f) * (float)std::max<std::size_t>(1, shown.size()) + UiPx(8.0f))), true);
             int shownRows = 0;
             for (const auto& a : shown) {
                 if (++shownRows > 200) { ImGui::TextDisabled("... %d more (use the filter)", (int)shown.size() - 200); break; }
@@ -22265,10 +22301,10 @@ void DrawInspector(EditorState& ed) {
     {   // Drawn type icon — the same glyph set the Hierarchy rows use, so the
         // header reads consistently (replaces the old "[Cam]" text chip).
         float ih = ImGui::GetFrameHeight();
-        const float isz = 17.0f;
+        const float isz = UiPx(17.0f);   // the type icon grows with the UI scale, like the name beside it
         ImVec2 ip = ImGui::GetCursorScreenPos();
         HierKindIcon(go, ImVec2(ip.x, ip.y + (ih - isz) * 0.5f), isz, ImGui::GetWindowDrawList());
-        ImGui::Dummy(ImVec2(isz + 2.0f, ih));
+        ImGui::Dummy(ImVec2(isz + UiPx(2.0f), ih));
         ImGui::SameLine();
     }
     char nameBuf[128];
@@ -24029,7 +24065,7 @@ void DrawInspector(EditorState& ed) {
                     ImGui::PopID();
                     for (Transform* c : b->Children()) if (set.count(c)) row(c, depth + 1);
                 };
-                ImGui::BeginChild("##skmbones", ImVec2(0, 180), ImGuiChildFlags_Borders);
+                ImGui::BeginChild("##skmbones", ImVec2(0, UiPx(180.0f)), ImGuiChildFlags_Borders);
                 for (Transform* b : skm->joints)
                     if (b && (!b->Parent() || !set.count(b->Parent()))) row(b, 0);   // skeleton roots
                 ImGui::EndChild();
@@ -34238,9 +34274,9 @@ void DrawInspector(EditorState& ed) {
     sCompForceRequest = -1;
 
     // The end of the component list: a clear gap and a divider before the buttons (they sat right under the last component's body).
-    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
     ImGui::Separator();
-    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
     static char acFilter[64] = "";
     // Prominent, accent-tinted primary action — centre a wide
     // "Add Component" button under the component list.
@@ -39454,7 +39490,7 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) --g_cmdPaletteSel;
                     g_cmdPaletteSel = hits.empty() ? 0 : std::clamp(g_cmdPaletteSel, 0, (int)hits.size() - 1);
                     const ModelCmd* run = nullptr;
-                    ImGui::BeginChild("##cmdlist", ImVec2(0, std::min(320.0f, 22.0f * (float)std::max<std::size_t>(1, hits.size()) + 6.0f)), false);
+                    ImGui::BeginChild("##cmdlist", ImVec2(0, std::min(UiPx(320.0f), UiPx(22.0f) * (float)std::max<std::size_t>(1, hits.size()) + UiPx(6.0f))), false);
                     for (int hi = 0; hi < (int)hits.size(); ++hi) {
                         const ModelCmd* c = hits[hi];
                         ImGui::BeginDisabled(!c->ok);
@@ -40703,7 +40739,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
         ImGui::DragFloat("Move / Scale", &g_snapSize, 0.05f, 0.05f, 100.0f, "%.2f");
         ImGui::SetNextItemWidth(UiPx(130));
         ImGui::DragFloat("Rotate (deg)", &g_rotSnapDeg, 1.0f, 1.0f, 180.0f, "%.0f");
-        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
         ImGui::TextDisabled("UI (2D screen)");
         ImGui::Separator();
         if (ImGui::Checkbox("Smart guides", &g_uiSmartSnap)) SaveSettings();
@@ -41555,7 +41591,7 @@ void DrawSpriteEditor(EditorState& ed) {
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) { strokeOpen = false; lastPx = lastPy = -1; }
 
     // ---- Save / apply ----
-    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
     ImGui::SetNextItemWidth(UiPx(180));
     ImGui::InputText("name", nameBuf, sizeof(nameBuf));
     auto savePath = [&]() {
@@ -42419,7 +42455,7 @@ static void DrawPrefabLeavePrompt(EditorState& ed) {
         if (crumbs[i].unsaved) ImGui::BulletText("%s", crumbs[i].label.c_str());
     ImGui::TextDisabled("If you don't save, the changes you made to the prefab are lost.");
     if (!g_prefabLeaveError.empty()) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.55f, 0.50f, 1.0f)); ImGui::TextWrapped("Couldn't save: %s", g_prefabLeaveError.c_str()); ImGui::PopStyleColor(); }
-    ImGui::Dummy(ImVec2(0, 8));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(8.0f)));
     const int depth = g_prefabLeaveDepth;
     if (ImGui::Button("Save", ImVec2(UiPx(120), 0))) {
         std::string err;
@@ -42655,7 +42691,7 @@ static void DrawDocRecoveryPopup(EditorState& ed, bool projectsAllowed) {
     const bool discard = ImGui::Button("Discard", ImVec2(UiPx(120), 0));
     if (g_docCompare && o.readable) {
         ImGui::Separator();
-        ImGui::BeginChild("##reccompare", ImVec2(600, 220), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##reccompare", ImVec2(UiPx(600.0f), UiPx(220.0f)), ImGuiChildFlags_Borders);
         if (g_docCompareRows.empty()) ImGui::TextDisabled("Every recovered document is the same as its file on disk.");
         for (const auto& row : g_docCompareRows) { ImGui::TextUnformatted(row.c_str()); ImGui::Spacing(); }
         ImGui::EndChild();
@@ -42935,22 +42971,22 @@ static void DrawSignInGate() {
         ImGui::TextWrapped("Checking your OkaySpace sign-in...");
     } else if (g_signin == Phase::Unreachable) {
         ImGui::TextWrapped("Can't reach the OkaySpace server");
-        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
         ImGui::TextWrapped("%s", g_signinMsg.c_str());
         ImGui::TextDisabled("The editor opens once the server confirms your sign-in.");
-        ImGui::Dummy(ImVec2(0, 6));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
         if (ImGui::Button("Try again", ImVec2(UiPx(140), UiPx(30)))) StartSessionCheck();
         ImGui::SameLine();
         if (ImGui::Button("Sign in with another account", ImVec2(0, UiPx(30)))) { acct.Logout(); g_signinMsg.clear(); g_signin = Phase::NeedSignIn; }
     } else {
         ImGui::TextWrapped("Sign in with your OkaySpace account to use the editor.");
         if (!g_signinMsg.empty()) {   // wrapped: a "not reached" message carries a second line with the reason (AccountService)
-            ImGui::Dummy(ImVec2(0, 4));
+            ImGui::Dummy(ImVec2(0, oked::UiPx(4.0f)));
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.55f, 0.50f, 1.0f));
             ImGui::TextWrapped("%s", g_signinMsg.c_str());
             ImGui::PopStyleColor();
         }
-        ImGui::Dummy(ImVec2(0, 6));
+        ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
         const bool busy = g_signin == Phase::SigningIn;
         ImGui::BeginDisabled(busy);
         ImGui::SetNextItemWidth(-1); ImGui::InputTextWithHint("##siemail", acct.UsesEmail() ? "Email" : "Username", email, sizeof email);
@@ -42973,7 +43009,7 @@ static void DrawSignInGate() {
         ImGui::EndDisabled();
         if (!s_resetNote.empty()) ImGui::TextWrapped("%s", s_resetNote.c_str());
     }
-    ImGui::Dummy(ImVec2(0, 6));
+    ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
     ImGui::Separator();
     if (ImGui::Button("Quit", ImVec2(UiPx(100), UiPx(28)))) { g_quitRequested = true; g_quitNoPrompt = true; }   // the sign-in window is itself a modal: a save prompt would wait for it forever
     ImGui::EndPopup();
@@ -43426,6 +43462,9 @@ int main(int argc, char** argv) {
     // frame while hidden and then reveal the window already showing the splash.
     okay::platform::WindowDesc mainDesc;
     mainDesc.title = "OkayEngine"; mainDesc.width = 1280; mainDesc.height = 800;
+    if (int ww = 0, wh = 0; okay::edlayout::ParseWindowSize(std::getenv("OKAY_UI_WINDOW_SIZE"), ww, wh)) {   // screenshots: e.g. 1920x1080
+        mainDesc.width = ww; mainDesc.height = wh;
+    }
     mainDesc.resizable = true; mainDesc.highDpi = true; mainDesc.hidden = true;
 #if defined(_WIN32)
     // Direct3D 11 draws the views' 3D on Windows: the Direct3D 11 painter first, on one device with the renderer, so the views get
@@ -45555,7 +45594,7 @@ int main(int argc, char** argv) {
                 c, 0.0f, 0, 3.0f);
         }
 
-        okay::filedialog::DrawBuiltin();   // the built-in file browser, when no system dialog is available
+        okay::filedialog::DrawBuiltin(g_uiScaleAll);   // the built-in file browser, when no system dialog is available (its sizes follow the UI scale)
         InputProbeEndFrame();   // clicks arriving and landing nowhere: what Dear ImGui thinks, to okay_editor_perf.log
         OkayUI::PopStyleVar(3);   // the frame's framed widgets, text rows and padding (pushed after NewFrame)
         { OKAY_PROFILE("ImGui.Render"); ImGui::Render(); }

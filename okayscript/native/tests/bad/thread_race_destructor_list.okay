@@ -1,0 +1,22 @@
+module thread_race_destructor_list
+
+// UH-5: the destructor runs for the items of a List that ends on the thread.
+import okay.thread
+
+long counter
+
+struct D {
+    public long k
+    destructor() { counter++ }
+}
+
+function Work(long n) {
+    List<D> l = List<D>()
+    for (long i = 0; i < n; i++) { l.Push(D{k = i}) }
+}
+
+function main() {
+    var a = spawn Work(10)
+    a.Join()
+    print(counter)
+}

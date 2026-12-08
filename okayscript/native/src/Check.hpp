@@ -176,6 +176,9 @@ struct VarInfo {
     bool lentPathKnown = false;
     bool threadShared = false;      // design note 71: a name a lambda on other threads (thread.Gather ..) uses: read only
     bool ctorField = false;         // hidden: a constructor's field that cannot start as zeros holds a value (Stmt::fieldSetVar)
+    // UH-3 (design note 30.6): an okay.sync Guard kept here holds the lock of a Mutex inside these local variables;
+    // while it lives they cannot be replaced, moved or lent with `ref` (its Cleanup unlocks the Mutex it came from).
+    std::vector<int> guardOf;
 };
 constexpr int kRootTemp = -10;    // a new string that ends with its statement
 constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)

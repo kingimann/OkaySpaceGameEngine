@@ -2280,6 +2280,65 @@ int main() {
             if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_water_taa_moving.png", rhitest::FlipRows(moving.second.data(), W, H), W, H);
         }
 
+        TEST_STEP("water, round 7: motion blur sees the water's own motion (a moving sea blurs; a still one does not)");
+        {
+            // The sea of still waves above, carried sideways 0.4 m a frame, without TAA: motion blur reads the motion picture,
+            // which now holds the water (drawn into it just before motion blur, after the ambient occlusion). Against the
+            // same frame without motion blur the moving sea's pattern changes; the still sea's does not.
+            const int W = 160, H = 96;
+            const Vec3 eye{0.0f, 7.0f, 7.0f};
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            Scene sc{"blurred sea"};
+            GameObject* go = sc.CreateGameObject("Sea");
+            auto* w = go->AddComponent<Water>();
+            w->size = 60.0f; w->resolution = 96;
+            w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+            w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f; w->waveCount = 6;
+            w->waveSpeed = 0.0f;
+            w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
+            w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
+            GameObject* sun = sc.CreateGameObject("Sun");
+            auto* l = sun->AddComponent<Light>();
+            l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
+            sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
+            sc.renderSettings.skybox = false;
+            sc.renderSettings.tonemap = false;
+            sc.renderSettings.post.motionBlurShutter = 0.5f;
+            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+            const SceneRenderer::ScreenSettings keepS = wsc->Screen();
+            wsc->Screen().antiAliasing = AntiAliasing::Off;
+            const float black[4] = {0, 0, 0, 1};
+            auto run = [&](float step, bool blur, SceneRenderer::Stats* st) {
+                sc.renderSettings.post.motionBlur = blur;
+                std::vector<std::uint8_t> px;
+                for (int f = 0; f < 3; ++f) {
+                    go->transform->localPosition = Vec3{step * (float)f, 0.0f, 0.0f};
+                    sc.Update(0.0f);
+                    px = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
+                }
+                if (st) *st = wsc->LastStats();
+                return px;
+            };
+            SceneRenderer::Stats stMove;
+            const std::vector<std::uint8_t> moveBlur = run(0.4f, true, &stMove), movePlain = run(0.4f, false, nullptr);
+            const std::vector<std::uint8_t> stillBlur = run(0.0f, true, nullptr), stillPlain = run(0.0f, false, nullptr);
+            wsc->Screen() = keepS;
+            sc.renderSettings.post.motionBlur = false;
+            auto lower = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+                double e = 0.0;
+                int n = 0;
+                for (int y = H / 3; y < H; ++y)
+                    for (int x = 0; x < W; ++x) { const std::size_t i = ((std::size_t)y * W + x) * 4; e += std::fabs(Luma(a, i) - Luma(b, i)); ++n; }
+                return e / std::max(n, 1);
+            };
+            const double dMove = lower(moveBlur, movePlain), dStill = lower(stillBlur, stillPlain);
+            std::printf("  motion blur against the same frame without it: sea moving 0.4 m a frame %.2f, still sea %.2f; blur ran %d;"
+                        " water in the motion picture %u\n", dMove, dStill, (int)stMove.motionBlur, stMove.waterMotion);
+            CHECK(stMove.motionBlur && stMove.waterMotion == 1);
+            CHECK(dStill < 0.5);
+            CHECK(dMove > dStill + 1.0);
+        }
+
         // The pictures for the owner (only with OKAY_TEST_SHOTS): a tropical sea with the Ocean spectrum over a sloping sand
         // bottom and a few blocks, from above and from under the surface, with the water drawn as before (OKAY_WATER=0's
         // path) and as now.
@@ -5226,8 +5285,52 @@ int main() {
         const float nowB = strip(moved, side * 0.3f, away), wasB = strip(moved, Vec3{0, 0, 0}, away);
         std::printf("  the cube moved 0.3 m: behind it now %.1f, behind where it was %.1f (open floor %.1f)\n", nowB, wasB, onO);
         CHECK(nowB < onO - 15.0f);
+        CHECK(nowB < onO - 30.0f);   // round 7: with the contact shadows' own smoothing, most of the new shadow on its first frame
         CHECK(wasB > onO - 6.0f);
         pebble->transform->localPosition = Vec3{0, 0.03f, 0};
+        // Round 7: the contact shadows' own temporal smoothing. Without TAA, a still scene's contact shadow changes from frame
+        // to frame (each frame's rays start at another step offset); with the smoothing (last frame's picture read where the
+        // point was, clamped to this frame's neighbourhood) the mean change of a pixel around the cube falls. The moved cube
+        // above ran with it on: no lag either way.
+        {
+            const AntiAliasing aaKeep = shs->Screen().antiAliasing;
+            const float histKeep = shs->Screen().contactHistory;
+            const bool aoKeep = shs->Screen().ao;
+            shs->Screen().antiAliasing = AntiAliasing::Off;
+            shs->Screen().ao = false;   // (the horizon AO turns every frame too: only the contact shadows' change is measured)
+            s.Update(0.0f);
+            auto flicker = [&](float history, bool* smoothed) {
+                shs->Screen().contactHistory = history;
+                std::vector<std::uint8_t> prev;
+                double sum = 0.0;
+                int n = 0;
+                const std::size_t c = rtScenePixel(vp, W, H, away * 0.05f);
+                const int cx = (int)((c / 4) % (std::size_t)W), cy = (int)((c / 4) / (std::size_t)W);
+                for (int f = 0; f < 10; ++f) {
+                    std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+                    if (f >= 4)
+                        for (int y = std::max(cy - 24, 0); y <= std::min(cy + 24, H - 1); ++y)
+                            for (int x = std::max(cx - 24, 0); x <= std::min(cx + 24, W - 1); ++x) {
+                                const std::size_t i = ((std::size_t)y * W + x) * 4;
+                                sum += std::fabs(Luma(px, i) - Luma(prev, i));
+                                ++n;
+                            }
+                    prev = std::move(px);
+                }
+                *smoothed = shs->LastStats().contactHistory;
+                return sum / std::max(n, 1);
+            };
+            bool sm0 = false, sm1 = false;
+            const double raw = flicker(0.0f, &sm0), smooth = flicker(0.8f, &sm1);
+            std::printf("  without TAA, a still scene: the mean change of a pixel around the cube from frame to frame %.3f without the"
+                        " contact shadows' smoothing, %.3f with it (smoothed %d / %d)\n", raw, smooth, (int)sm0, (int)sm1);
+            CHECK(!sm0 && sm1);
+            CHECK(raw > 0.05);              // (there is flicker to remove)
+            CHECK(smooth < raw * 0.6);
+            shs->Screen().antiAliasing = aaKeep;
+            shs->Screen().contactHistory = histKeep;
+            shs->Screen().ao = aoKeep;
+        }
         // A point light's contact shadow: the sun off, a lamp 1.5 m to the side and 0.6 m up; the cube casts no shadow-map
         // shadow (MeshRenderer::castShadows off), so only the contact ray toward the lamp can darken the floor behind it.
         {
@@ -6625,6 +6728,86 @@ int main() {
         }
         ShadowsEnabled() = wasOn;
         sc->Screen() = keep;
+    }
+
+    TEST_STEP("ray tracing, round 7: water reflects a block above the view by its traced rays (no screen-space hit there)");
+    if (SceneRenderer* wsc = r->Scene3D()) {
+        // A flat, dark, clear water; a red block that glows (emission: its traced hit is red whatever lights it) above the
+        // top of the view, so the water's screen-space march cannot find it. With the rays the water shows it where the
+        // mirror image's centre is seen; without them (the shadow maps' frame) the water keeps the environment there. Then
+        // the ripples' picture (lit WATER's per-pixel normal, not the flat mesh's): the traced image breaks up over more rows.
+        const bool waterKeep = SceneRenderer::WaterSurfaces();
+        SceneRenderer::WaterSurfaces() = true;
+        const int W = 160, H = 120;
+        const Vec3 eye{0.0f, 3.0f, 8.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st) {
+            Scene s{"rt water"};
+            GameObject* go = s.CreateGameObject("Water");
+            auto* w = go->AddComponent<Water>();
+            w->size = 40.0f; w->resolution = 8;
+            w->realisticLook = true; w->ripples = ripples;
+            w->style = Water::WaveStyle::Calm; w->waveHeight = 0.0f;
+            w->shallowColor = Color::Black; w->deepColor = Color::Black; w->foamColor = Color::White;
+            w->clarity = 4.0f; w->foamAmount = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+            w->underwaterEffect = false; w->interactive = false;
+            GameObject* b = s.CreateGameObject("Red");
+            auto* m = b->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Cube(1.0f);
+            m->color = Color{1.0f, 0.0f, 0.0f, 1.0f};
+            m->emissive = Color{16.0f, 0.0f, 0.0f, 1.0f};   // bright: water reflects 2-6 % at these angles
+            b->transform->localScale = Vec3{6.0f, 2.0f, 0.5f};
+            b->transform->localPosition = Vec3{0.0f, 6.0f, -6.0f};   // from y 5 to 7, 14 m ahead: above the view's top
+            GameObject* sun = rtSun(s, 50.0f, 20.0f, 0.2f);
+            sun->GetComponent<Light>()->intensity = 0.0f;
+            sun->GetComponent<Light>()->ambient = 0.2f;
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = false;
+            s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            SceneRenderer::RayTracing() = traced;
+            std::vector<std::uint8_t> px;
+            for (int f = 0; f < 3; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            SceneRenderer::RayTracing() = true;
+            if (st) *st = wsc->LastStats();
+            return px;
+        };
+        SceneRenderer::Stats stOn, stOff, stRip;
+        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
+        // The block's centre (0, 6, -6) mirrored in y = 0 is (0, -6, -6): the ray from the eye to it crosses the water at t = 1/3.
+        const Vec3 image{0.0f, -6.0f, -6.0f};
+        const Vec3 onWater = eye + (image - eye) * (eye.y / (eye.y - image.y));
+        const std::size_t at = rtScenePixel(vp, W, H, onWater);
+        const Vec4 top = vp * Vec4{0.0f, 5.0f, -6.0f, 1.0f};
+        auto redness = [&](const std::vector<std::uint8_t>& px, std::size_t q) { return (int)px[q] - std::max((int)px[q + 1], (int)px[q + 2]); };
+        // The rows with a clearly red pixel (the traced image's height on screen).
+        auto redRows = [&](const std::vector<std::uint8_t>& px) {
+            int rows = 0;
+            for (int y = 0; y < H; ++y) {
+                bool any = false;
+                for (int x = 0; x < W && !any; ++x) any = redness(px, ((std::size_t)y * W + x) * 4) > 25;
+                rows += any ? 1 : 0;
+            }
+            return rows;
+        };
+        const int rOn = redRows(on), rOff = redRows(off), rRip = redRows(rip);
+        std::printf("  the block's lowest edge at clip y %.2f (above the view); the water at its mirror image: traced %d %d %d (red %d), without"
+                    " the rays %d %d %d (red %d); water traced %d (%u draws), without the rays traced %d / %d; rows with red: flat %d,"
+                    " rippled %d, without the rays %d\n",
+                    top.y / top.w, on[at], on[at + 1], on[at + 2], redness(on, at), off[at], off[at + 1], off[at + 2], redness(off, at),
+                    (int)stOn.rtWater, stOn.rtWaterDraws, (int)stOff.rayTraced, (int)stOff.rtWater, rOn, rRip, rOff);
+        CHECK(top.y / top.w > 1.0f);
+        CHECK(stOn.rayTraced && stOn.rtWater && stOn.rtWaterDraws == 1 && !stOff.rayTraced && !stOff.rtWater);
+        CHECK(redness(on, at) >= 25);    // the block, red in the water
+        CHECK(redness(off, at) < 10);    // without the rays: the environment's grey
+        CHECK(rOff == 0 && rOn >= 3);
+        CHECK(stRip.rtWater && rRip >= rOn + 3);   // the ripples' normals spread the traced image
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_rt_water_on.png", rhitest::FlipRows(on.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_rt_water_off.png", rhitest::FlipRows(off.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_rt_water_ripples.png", rhitest::FlipRows(rip.data(), W, H), W, H);
+        }
+        SceneRenderer::WaterSurfaces() = waterKeep;
     }
 
     TEST_STEP("ray tracing: large pictures for people to look at (only with OKAY_TEST_SHOTS)");

@@ -485,6 +485,7 @@ std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, c
     // 1c) motion blur, into the first of the two full-size pictures
     int fxNext = 0;
     if (mbOn) {
+        if (t.beforeMotionBlur) view = t.beforeMotionBlur(view);   // the water's own motion (SceneRenderer), after the AO
         SamplerDesc lin; lin.clamp = true; lin.linear = true;
         SamplerDesc nearest; nearest.clamp = true; nearest.linear = false;
         m_motionBlur.Texture("frame", frame, lin);

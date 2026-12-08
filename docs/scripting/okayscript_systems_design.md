@@ -8144,6 +8144,113 @@ navigation and tabindex, textbook 2D affine maps, the platforms' documented keyb
 SDL's documented drawing rules and Bresenham (1965). No other engine's or UI library's code was read. Our own code.
 Possible IP conflicts: none found.
 
+## 100. Visual Scripting port, step 1: values, literals, declared types, pin types, signatures, the .okayvs text (2026-12-08)
+
+The first step of the Visual Scripting row (`docs/status/okayscript_migration.md`), which was "blocked" on dynamic
+values. The survey of the 18,727 lines found that most of the folder is not logic that can move on its own yet:
+
+- **Scene and runtime glue (stays C++ for now).** `NodeGraph.cpp` (the node factory, Pull and Run, suspension, the
+  debugger hooks), the ~500 node classes in the `Nodes*.hpp` headers (each reads or changes GameObjects, components,
+  physics, audio, input, the story system), `VsApi.cpp`, `VsBuiltins.cpp`, `VsCustomNodes.cpp` (custom nodes run
+  OkayScript snippets through the VM), `VsVariables.cpp` (scene and global variable tables keyed by `Scene*`),
+  `VsDebug.cpp`, `ActionGraph.cpp` (reads the ActionList component). They wait for the scene's C boundary (note 92)
+  and a decision on how a graph's nodes would be dispatched from compiled code.
+- **Data shared by the editor, runtime and checker (stays in one home, C++).** The node table of `VsTypes.cpp` (about
+  600 rows plus `library_rows.inc` and `gplib_rows.inc`), with the quick blocks, API entries, built-ins and custom
+  nodes added at run time. A second copy would break rule 19c.
+- **Pure logic (ported).** The value on a wire and every conversion, the literal text of declared values, declared
+  types, the pin-type rules, function signatures and the `.okayvs` quoting and references. These are what the
+  graph's text, the Inspector, the checker and every node lean on, so they are the base the later steps build on.
+
+Four modules in `okayscript/engine/visualscript/`, with three C interfaces (`value_c.okay`, `pin_types_c.okay`,
+`okayvs_text_c.okay`):
+
+- **`value.okay`**: `VsValue.hpp` as data: the eight kinds, `AsFloat`, `AsBool`, `AsVec3`, `AsColor`, `AsString` with
+  `FormatNumber` (`%f` through okay.text's `AppendFixed`, then the zeros trimmed) and `HexColor` (lround), `VsParseFinite`
+  (C's `strtof` on the whole text: decimal through `ParseF32Status`, hexadecimal rounded once here from the exact
+  value with a sticky bit, because `ReadF64Prefix` then a cast would round twice), `VsKindName`, and the binary form a
+  value crosses the C boundary in. Two design differences, neither visible in what these functions return: a list or
+  map is a tree the value owns (the C++ shares them through `shared_ptr`; nothing ported here shares one, and
+  `VsSameValue`'s identity test stays with the runtime), and an object reference carries the name and the alive flag the
+  host found, because the port cannot look the scene up (`VsObjectName`, `VsObjectAlive`, `VsComponentName`,
+  `VsComponentAlive` are the host's answers, as the frame-transform port takes the scene's facts as input, note 99).
+  Maps keep their entries sorted by the key's bytes, as `std::map<std::string>` does.
+- **`decl.okay`**: all of `VsDecl.cpp` (scope names, `ParseVarType` and `VarTypeText`, the literal writer and reader
+  with the 16-level, 100,000-item and 1 MB limits and the same "(at character N)" messages, `VsDescribe`,
+  `VsDefaultFor`, `VsDeepCopy` with its 64-level cut, `VsCoerce` with its in-place conversion and 32-level limit,
+  `VsParseTyped`, `VsCompare`) and `DeclOutType` / `DeclInType` of `VsTypes.cpp`. Numbers in literals are read as
+  `strtod` reads them (`ReadF64Prefix` on the text up to its first NUL byte, as `c_str()` ends there) and cast to float.
+- **`pin_types.okay`**: the pin letters, `PinTypeName`, `PinCompatible`, `ConversionHint`, `PinTypeFromName`,
+  `ConstType`, `FunctionNameOf` and `ParseFunctionSignature` with its error texts and the partial result it leaves.
+  `VsValidIdent` (VsDecl.cpp) and `ValidName` (VsTypes.cpp) are the same rule; the port has one (`ValidName`).
+- **`okayvs_text.okay`**: `TokenizeLine` (two passes: with escapes, then the old escape-free way when a quote never
+  closes), `QuoteText`, `QuoteIfNeeded`, `ParseQuoted`, and `VsRefs.hpp` (`@self`, `@guid:`, `@prefab:` and the other
+  asset prefixes, `VsBareAsset`, `VsClipToken`, `VsExtOf`, `VsExtOk`, `VsUpgradeRefString` without a scene).
+
+**One engine change.** The four quoting functions moved unchanged from `NodeGraph.cpp` to a new
+`engine/src/VisualScript/VsQuote.cpp` (declared in `NodeGraph.hpp` as before), so a test can compile them without the
+node factory: compiling `NodeGraph.cpp` pulls in every node header, and the first try at that was killed for lack of
+memory.
+
+**Tests** (`tests/okayscript_compare/interop/visualscript_values_compare.cpp`, `visualscript_types_compare.cpp`,
+`visualscript_text_compare.cpp`). The engine's `VsDecl.cpp`, `VsTypes.cpp` and `VsQuote.cpp` are compiled into them
+unchanged; `VsTypes.cpp`'s node table and checker are dropped by one section per function and `--gc-sections` (GNU
+linker on ELF, so these are not in the windows-x64 run; the windows-x64 code runs through the stand-ins). The scene
+lookups are fixed stand-ins in the test (some names empty, some objects dead, component handles). Values cross in the
+port's binary form, so every float keeps its bits, NaN payloads included. Results, 0 differences each:
+
+- values: 40,000 random values (every kind; NaN with payloads, infinities, -0, subnormals, any bits; texts of the
+  characters the readers treat specially; objects alive, gone and component handles; 853 large or nested past the
+  16-level literal and 64-level copy limits), each through all four conversions, the literal at a random depth,
+  `VsDescribe` with a random item limit and `VsDeepCopy` at a random depth; 60,006 literal texts (27,654 read; written
+  from random values, damaged, numbers in every strtod form, colours of 4 to 10 digits, nesting 14 to 18, and the
+  limits: 100,001 items, a text past 1 MB); 200,000 numbers written; 100,000 texts read as finite numbers (decimal,
+  `%a` hexadecimal, hexadecimal with up to 26 digits near the float's ends, damaged); 60,000 compares; 40,400
+  `VsCoerce` calls against random struct tables (15,163 fit; 400 of them a struct whose field is itself, 20 to 45
+  levels deep); 40,000 typed literals; 20,000 defaults.
+- types: every pair of 12 letters (the nine types and three that are none) through `PinCompatible` and
+  `ConversionHint`; 40,000 type names, identifiers, scope names and Const texts (with NUL bytes); 60,000 function
+  signatures (10,226 valid; random and damaged); 40,000 type texts against struct tables (17,012 known); 40,000
+  declared-type lookups.
+- text: 60,000 random lines (each tokenized, quoted both ways and read back as a quoted field three ways), the 6,114
+  lines of the repository's 72 `.okayvs` files, 40,000 references of every kind.
+
+Run as linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; the linux-arm64 objects
+build (not run: no ARM64 machine here).
+
+**Not bit for bit in one place.** A vector's length (`AsFloat` of a Vector3) with two NaN components is a NaN whose
+payload and sign depend on which operand of `+` the CPU keeps, and the compiler may swap the operands of a commutative
+add; the test takes any NaN as that NaN there (49 of the first 40,000 values hit it). Everything else is the same bytes.
+
+**Planted bugs.** 15 one-line changes in the port (the zero trim, the hexadecimal rounding, the nesting limit, the
+40-byte cut in `VsDescribe`, the Object fit of 0, NaN's place in the order, "no" as false, an end check in
+`VsParseFinite`, a pin rule, the Const quote test, the "array" spelling, the pin check of `DeclInType`, the backslash
+escape, the clip token's dot rule, the tab in `QuoteIfNeeded`): 13 caught. The two missed are equivalent (`strtof` never
+reads past the trimmed end, so `!=` and `<` agree there; a one-byte `"` is Text either way).
+
+**Speed** (`--release` objects, each call through the C boundary against the C++ compiled into the test, best of 5, on a
+shared machine, two runs): reading a literal and writing the value's binary form 2.8-2.9x the C++ time; a value's four
+conversions, its literal, its description and its deep copy 3.5-3.6x (at the default level, not `--release`: 3.6x and 7.0x). The port copies more than the C++ (each value is one wide struct
+with every kind's fields; deep copies clone texts that the C++ shares), and the C interface copies its input. A proof
+of the same results, not a replacement yet: nothing in the engine calls it.
+
+**Language findings.** No compiler bug was hit; nothing blocked the port. (1) `string_view` cannot be an `export "C"`
+parameter (note 21.7), so each C entry copies its bytes into a `string` (`value.okay`'s `FromBytes`). (2) There is
+no `strtof` prefix reader in okay.text, only the double one; the port composes one from `ReadF64Prefix`,
+`ParseF32Status` and its own hexadecimal rounding (`StrtofPrefix`), which could move to okay.text when another port needs
+it.
+
+**Not done.** The runtime (`NodeGraph`, the nodes, variables, the debugger), the node table and the checker
+(`ValidateGraphText`, which loads the graph with the runtime's parser), `ActionGraph`, the quick-block expansion of
+`QuickBlocks.hpp`, `VsSameValue`. Then a switch in the engine as the other integrated rows have. A real Windows and a
+real ARM64 run.
+
+**Written from** our own C++ (`engine/src/VisualScript/VsDecl.cpp`, `VsTypes.cpp`, `VsQuote.cpp`,
+`engine/include/okay/VisualScript/VsValue.hpp`, `VsRefs.hpp`, `VsPinType.hpp`), the same steps in the same order, and
+the C standard's descriptions of `strtof`, `strtod` (7.22.1.3), `printf`'s `%f`, `lround` and the "C" locale's
+`isspace`, `isalpha` and `tolower`, with IEEE 754's rounding to nearest, ties to even. No other project's code. Our own
+code. **Possible IP conflicts:** none found.
+
 ## 101. Compiler and library gaps from the OkayInput port, part 2 (2026-12-08)
 
 The OkayInput port's second step (design note 97.2, merged to main while this was built) listed six
@@ -8221,3 +8328,113 @@ when that code is next changed.
 
 **Written from** our own checker and library (general compiler ideas: access paths, liveness of names in loops). Our own
 code; no other compiler's or library's code. **Possible IP conflicts:** none found.
+
+## 102. AI and navigation port, step 2: random points, the .okaynav file, carving, blackboard values (2026-12-08)
+
+The rest of the pure logic the tracker's "AI and navigation" row listed (owner direction: port the engine to
+OkayScript system by system; the coordinator's AI port, step 2, on the local branch `claude/okayscript-ai-2`). The C++
+stays the engine's code; nothing in the engine calls the ports yet.
+
+- **First, the C++ reads and writes the same everywhere.** `NavMesh::Deserialize` read with `std::istringstream`, whose
+  numbers come from the C runtime (Microsoft's reads "nan", "inf" and hexadecimal text as 0), and `Serialize` wrote with
+  `snprintf` into a 160-byte buffer (a bounds or link line of huge coordinates was cut off, and MinGW writes a negative
+  NaN as "nan"). It now reads with `numparse::StreamReader`, which is OkayInput's recorder's reader (`FieldReader`)
+  moved into `Core/NumberParse.hpp` and extended (`Size` for `size_t`, `Line` for `std::getline`, the `ended` bit), and
+  writes with `numparse::GText` ("%g") and the new `numparse::FixedText` ("%.4f", a NaN's sign kept); InputRecorder.cpp
+  now uses the shared reader (no copy left). A scratch program read 300,000 odd texts (records in any order, numbers in
+  every form, cut off, with random bytes put in) with the old istream reader and the new one: the same answer, message
+  and mesh every time (10,633 loaded). `NavCarveRects` turned `ceil(width / strip)` into an int with a plain cast, which
+  is undefined for a NaN or a value past int (x86 gives INT_MIN, so 1 strip; ARM64 saturates, so 64): it is now
+  `SafeInt`, the same on every CPU.
+- **BtValue without the scene.** BtValue and Blackboard lived in `BehaviorTree.cpp` beside the tree reader and the
+  scene calls. Their value logic moved to `engine/src/AI/BtValue.cpp` (with `BtText.hpp`: ParseNumber, ParseVector,
+  NumText, VecText, which BehaviorTree.cpp keeps using; its own Trim and Lower were copies of `okay::str::Trim` and
+  `LowerAscii`, Core/StringUtil.hpp, and both files now call those); the live object behind an object value is asked
+  through `BtLiveObjectName` and `BtLiveObjectPosition` (BehaviorTree.cpp answers from the scene's instance table, the
+  test from its own list). `AsObject`, `ToVs`, `FromVs`, `GetGameObject` and `GetPosition` stay in BehaviorTree.cpp.
+  ParseNumber now reads with `numparse::ReadFloat` (strtof's rules, a 0 byte still ending the text as `c_str()` did)
+  and ParseVector with `StreamReader`.
+- **`navmesh.okay`, extended in place:** the mesh keeps its bake settings (`Settings`, NavMeshBuildSettings' layout)
+  and the running area sums Finalize makes; `Area`, `RandomPoint` (the C++'s LCG draw, `std::lower_bound`'s halving
+  steps, so even a NaN in the sums gives the same index), `RandomPointNear` and `SamplePosition` are ported, and
+  Finalize, PolysNear, HeightAt and Contains are public for the new modules. The shipped example (`path_demo`) still
+  builds and prints its `.out` three ways.
+- **`navmesh_file.okay`** (C interface `navmesh_file_c.okay`): `Serialize` and `Deserialize` of `.okaynav` text, every
+  refusal message, a file cut off in a record still loading as the C++ does. It reads with `engine.core.cxx_stream`,
+  which got `IntStored` and `FloatStored` (the value libstdc++ stores when a read fails after the sentry: 0, or the
+  nearest end of int, or the largest float; a later `!in.eof()` test sees it), `Line` (std::getline) and `AtEnd` (the
+  eof bit).
+- **`navmesh_carve.okay`** (C interface `navmesh_carve_c.okay`): `SetHull` (monotone chain after the near-duplicate
+  merge; the C++'s `std::sort` is an insertion sort here, which gives the same order because no two points compare
+  equal after the merge), `SetCircle`, `Delta`, `NavCarveRects` and `NavMesh::Carve` (per-polygon cut lists and pieces
+  kept as start/count runs instead of vectors of vectors).
+- **`bt_value.okay`** (C interface `bt_value_c.okay`): BtValue's reads (AsNumber, AsBool, AsString, AsVector, IsSet),
+  `==`, ToText, FromText, Infer, Converted, TypeName, TypeFromName, and the Blackboard (Find, Set, Declare, Remove,
+  Clear, the getters, the version). The live objects are a `World` (ids, names, positions). strtof on a text is
+  `Strtof` here: okay.text has `ReadF64Prefix` (strtod) but no float twin, so the decimal part goes through
+  `ParseF32Status` (one rounding) and a hexadecimal number through its own exact rounding to 24 bits (rounding the
+  double again could land on the wrong side of a halfway point).
+- **C interfaces.** The three navmesh interfaces work on one handle (`okay_navmesh_create`/`load`/`carve` make one,
+  `okay_navmesh_destroy` ends any), so `navmesh_compare` links `navmesh_c`, `navmesh_file_c` and `navmesh_carve_c`
+  on one shared runtime (`navmesh_compare.runtime`, design note 78). New on `navmesh_c`: `area`, `random_point`,
+  `random_point_near`, `sample_position`, `settings`, `set_settings`, `vertices`.
+
+**Results.** `tests/okayscript_compare/interop/navmesh_compare.cpp` (everything it compared before, unchanged, plus):
+random points on 400 meshes (20 draws each from a random seed: 7,880 drawn; the area), 10,000 RandomPointNear (9,399
+found; radii below 0, 0 and NaN) and 10,000 SamplePosition: 0 differences, the same seed after every draw; 400 files
+written by both with random settings (a third with NaN of both signs, infinities, -0, tiny and huge values): the same
+bytes; 28,400 texts read by both (the 400 written, 20,000 made of odd records and numbers, 6,000 damaged copies, 2,000
+random bytes; 5,700 loaded): the same answer, message and mesh (vertices, polygons, links, bounds, settings byte for
+byte, and the same text written again); 6,000 footprints (4,550 hulls, 1,450 circles), their strips (51,247) and Delta:
+0 differences; Carve on 400 meshes with 1-4 volumes each (3,280 polygons cut): the same count and the same carved mesh
+byte for byte, and 4,000 paths and 4,000 raycasts on the carved meshes: 0 differences.
+`bt_value_compare.cpp`: 60,000 values read every way, 60,000 pairs compared and converted, 60,000 texts read as each
+of the five types and inferred, 2,007 type names, 11,969 blackboard steps on 300 boards (entries, version and getters
+after each): 0 differences. Both programs pass on linux-x64, as a shared library and as windows-x64 code through the
+stand-ins; their linux-arm64 objects build (not run here). The other compare programs that share the changed code
+(`grid_path`, `perception`, `okayinput_recorder`, `save_text`, `import_settings`, `data_asset`) pass on the same three.
+
+**Not bit for bit, and why.** (1) RandomPointNear and SetCircle call `std::cos`/`std::sin` of a float, which is the C
+library's cosf and sinf; glibc's are not correctly rounded (a scratch run: 2,634 of 200,000 angles differ from the
+correctly rounded cosine in the last bit), Microsoft's have their own errors, OkayScript's `math.Cos` and `math.Sin` of
+a float are correctly rounded. Where the answers differ (11 of 10,000 RandomPointNear calls on glibc 2.39; no circle),
+the test recomputes the C++ steps with correctly rounded cos and sin (through volatile doubles, so the compiler does not
+turn them back into cosf) and the port must then agree, as the perception test does for acosf. (2) A blackboard number
+made from the length of a vector holding NaNs of both signs is a NaN of either sign (which NaN an add keeps depends on
+the operand order the compiler picks; IEEE 754 does not say): such numbers are compared as "both NaN". (3) `SetHull` on
+a NaN coordinate: the C++'s std::sort with a comparator that is not a strict order is unspecified, so NaN hull points
+are not compared.
+
+**Planted bugs.** 14 one-line changes; 12 caught: the LCG's mask, the negative radius, the overflow value a failed
+float read stores, the area clamp, "a failed read at the end ends the file", a sliver test, the strip minimum, the
+trailing-zero cut of a number's text, the hexadecimal tie rule, Remove's version bump, the "0" string as false, and
+`lower_bound`'s "not below" (first missed: it matters only when a draw lands exactly on a running sum, so a test with
+zero-area polygons first and a draw of exactly 0, from seeds worked out with the LCG's inverse, was added). 2 not
+caught and found to change nothing the tests can reach: `Line` not taking the '\n' (every read after it skips white
+space first) and the carve's "portal on this line" tolerance 0.01 made 0.008 (the test's portals lie on their edges).
+
+**Speed** (C++ time = 1; debug / `--release`, through the C boundary): random points 2.6x / 1.8x; file read 2.8x /
+2.1x; file written 25x / 11x (okay.text's AppendFixed writes "%.4f" from the exact binary value with big integers, the
+C library's printf is faster); carve 5.0x / 2.5x; BtValue Infer 3.4x / 2.4x; AsString 11x / 5.5x (each call builds a
+string from the C text and copies the answer out). Kept-mesh paths 3.7x / 1.9x, raycasts 2.1x / 1.9x (as before). Not
+tuned.
+
+**Language and library gaps found** (worked around; the compiler not changed): (1) no `ReadF32Prefix` (strtof on the
+start of a text) in okay.text: `bt_value.Strtof` with its own hexadecimal rounding; (2) a `List<float>` cannot be
+handed where a `float[]` is wanted (no slice of a List's items), so `okay_navmesh_carve_hull` takes the C arrays as
+slices directly; (3) `in` is reserved (note 101), the stream variable is `rd`; (4) a struct's fields are private to the
+struct unless marked (`internal` on carve's Rect); (5) a struct of strings has no automatic copy (`bt_value.Copy`), as
+note 90 found.
+
+**Not done.** The bake, agents and steering, the behavior-tree runner and node evaluation (scene calls),
+`NavGrid3D`'s probes, `GridPath2D`, `Navigation.cpp`, `NavMeshSurface.cpp` (files, logging), the sight ray; BtValue's
+visual-script conversions. The engine's own unit tests (`test_navmesh*`, `test_behavior_tree`, the input recorder
+tests) were not built or run here (no engine build tree: the disk is short); the compare programs include and run the
+changed C++ files (NavMesh.cpp, NavMeshCarve.cpp, BtValue.cpp, InputRecorder.cpp). Real Windows and ARM64 runs happen
+in `okaycodegen-run`.
+
+**Written from** our own C++ (`engine/src/AI/NavMesh.cpp`, `NavMeshCarve.cpp`, `BehaviorTree.cpp`/`BtValue.cpp`,
+`VisualScript/VsValue.hpp`'s FormatNumber), the C and C++ standard libraries' descriptions of the calls the C++ uses
+(strtof, printf's "%g" and "%.4f", num_get and getline, std::lower_bound, std::sort's ordering), IEEE 754's rounding
+rule and general algorithms (Andrew's monotone chain, a linear congruential generator). Our own code; no other
+project's code. **Possible IP conflicts:** none found.

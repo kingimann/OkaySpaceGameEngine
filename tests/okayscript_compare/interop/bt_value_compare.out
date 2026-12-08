@@ -1,0 +1,9 @@
+values read as number, bool, text, vector, set, file text: 60000 compared, 0 differ
+texts that are a number: 5084
+pairs compared and converted: 60000 compared, 0 differ
+texts read as each type and inferred: 60000 compared, 0 differ
+inferred: 25625 numbers, 2015 bools, 27453 strings, 4907 vectors
+type names: 2007 compared, 0 differ
+names read as a type: 1026 of 2000
+blackboard steps: 11969 compared, 0 differ
+identical

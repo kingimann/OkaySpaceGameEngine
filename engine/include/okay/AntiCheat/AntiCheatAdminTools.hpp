@@ -15,7 +15,7 @@ namespace backend {
 struct LinkedAccount {
     std::string userId;
     int sharedMachines = 0;
-    long lastSeen = 0;
+    std::int64_t lastSeen = 0;
     bool banned = false;   // has an active ban of its own
 };
 
@@ -54,7 +54,7 @@ inline std::string LinkedSummary(const LinkedAccount& a) {
 }
 
 // Ban the account and every machine it used. `until` 0 = permanent; `reportId` 0 = none.
-inline bool BanWithDevices(const std::string& uid, const std::string& reason, long until, long reportId, long now,
+inline bool BanWithDevices(const std::string& uid, const std::string& reason, std::int64_t until, std::int64_t reportId, std::int64_t now,
                            Request& out, std::string* err = nullptr) {
     const std::string why = Text(reason, 300);
     if (!IsUuid(uid)) return detail::Fail(err, "That isn't a player id.");
@@ -73,14 +73,14 @@ inline bool BanWithDevices(const std::string& uid, const std::string& reason, lo
 inline bool ParseBanCount(const std::string& body, int& out) {
     detail::Value root;
     if (body.size() > 64 || !og::json::Reader(body).Parse(root) || root.kind != detail::Value::Number) return false;
-    const long n = detail::Atol(root.str);
+    const std::int64_t n = detail::Atol(root.str);
     if (n < 0 || n > 1000) return false;
     out = (int)n;
     return true;
 }
 
 // Evidence bundle of one report (admins only; the list request leaves it out to stay small).
-inline bool ReportEvidence(long reportId, Request& out, std::string* err = nullptr) {
+inline bool ReportEvidence(std::int64_t reportId, Request& out, std::string* err = nullptr) {
     if (reportId <= 0) return detail::Fail(err, "No report picked.");
     out = Request{};
     out.path = "/rest/v1/ac_reports?select=evidence&id=eq." + std::to_string(reportId) + "&limit=1";

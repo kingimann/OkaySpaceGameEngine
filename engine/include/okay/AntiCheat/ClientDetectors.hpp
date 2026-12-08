@@ -29,6 +29,7 @@
 // Written for OkayAntiCheat from Microsoft's Win32 / PE-COFF documentation and the Linux proc(5) manual page; no outside
 // code.
 // ---------------------------------------------------------------------------
+#include <exception>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -460,7 +461,10 @@ inline std::string FileHashCached(const std::string& path) {
     static std::map<std::string, std::string> cache;   // per run: a module file does not change under a loaded module
     auto it = cache.find(path);
     if (it != cache.end()) return it->second;
-    const std::string h = og::FileSha256(fs::u8path(path));
+    // fs::u8path throws on Windows for a name that is not UTF-8 (Linux takes the bytes); such a module is one we can't
+    // read, so its hash is empty, as for a missing file.
+    std::string h;
+    try { h = og::FileSha256(fs::u8path(path)); } catch (const std::exception&) { h.clear(); }
     if (cache.size() < 4096) cache[path] = h;
     return h;
 }

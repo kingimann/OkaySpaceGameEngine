@@ -8582,8 +8582,12 @@ a delimiter), `Char` (`>> char`) and `Get` (`get(c)`). `detect_settings`' whole-
   scratch program read 2,000,000 odd texts (numbers in every form, separators, cut off, any byte) with the old stream
   code and the new: the same path, position bits and id every time, and the same position answer.
 - `AntiCheatBackend.hpp`: the rows' numbers (`detail::N`) and `ParseBanCount` read with `atol`; they now use
-  `detail::Atol` (`numparse::ReadLong`, saturated to `long`). `long` itself is 32 bits on Windows (times after 2038 and
-  ids past 2^31 still differ there; the port follows the 64-bit `long`): the header's types were left as they are.
+  `detail::Atol` (`numparse::ReadLong`). `long` is 32 bits on Windows, so times after 2038 and ids past 2^31 differed
+  there; the first real Windows run of the comparison test showed it, and `AntiCheatBackend.hpp`,
+  `AntiCheatAdminTools.hpp` and `TicketClient.hpp` now use `std::int64_t` for every time, id and status (the port's
+  64-bit numbers). The same run found that `fs::u8path` throws on Windows for a name that is not UTF-8: the module hash
+  check (`ClientDetectors.hpp`'s `FileHashCached`) and `okayofficial::ResolveInside` now treat such a name as one they
+  can't read instead of ending the program.
 - `docs/engine/shared_code.md`'s NumberParse row names the new users and functions.
 
 **Not bit for bit, on purpose.** Nothing in the outputs. The C++'s `Decide` asks for the machine's hash and the device

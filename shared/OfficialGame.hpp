@@ -19,6 +19,7 @@
 //   .okayofficial/staging/        new files, downloaded and verified before the swap
 //   .okayofficial/old/            the files a swap replaced, until it finishes
 //   .okayofficial/apply.txt       the swap's journal (present only mid-swap)
+#include <exception>
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -150,7 +151,9 @@ inline fs::path ResolveInside(const fs::path& root, const std::string& rel) {
     std::error_code ec;
     const fs::path base = fs::weakly_canonical(root, ec);
     if (ec || base.empty()) return {};
-    const fs::path full = fs::weakly_canonical(base / fs::u8path(rel), ec);
+    fs::path relPath;
+    try { relPath = fs::u8path(rel); } catch (const std::exception&) { return {}; }   // not UTF-8: Windows throws here
+    const fs::path full = fs::weakly_canonical(base / relPath, ec);
     if (ec) return {};
     auto b = base.begin(), f = full.begin();
     for (; b != base.end(); ++b, ++f) {

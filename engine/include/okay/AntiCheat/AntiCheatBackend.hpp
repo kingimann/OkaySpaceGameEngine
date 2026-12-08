@@ -15,6 +15,7 @@
 #include "AntiCheatIntegrity.hpp"   // og::json / CleanText / Trim, okay::account
 #include "okay/Core/NumberParse.hpp"   // numbers read by our own reader, not the C runtime's atol
 #include <climits>
+#include <cstdint>
 
 namespace okayac {
 namespace backend {
@@ -58,22 +59,22 @@ inline std::string JStrOrNull(const std::string& s) { return s.empty() ? std::st
 
 // Days since 1970-01-01 for a civil date, and back (Howard Hinnant's algorithms):
 // UTC without timegm / _mkgmtime, the same on every platform.
-inline long DaysFromCivil(long y, unsigned m, unsigned d) {
+inline std::int64_t DaysFromCivil(std::int64_t y, unsigned m, unsigned d) {
     y -= m <= 2;
-    const long era = (y >= 0 ? y : y - 399) / 400;
+    const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
     const unsigned yoe = (unsigned)(y - era * 400);
     const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
     const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return era * 146097 + (long)doe - 719468;
+    return era * 146097 + (std::int64_t)doe - 719468;
 }
-inline std::string IsoTime(long t) {
-    long days = t >= 0 ? t / 86400 : (t - 86399) / 86400;
-    long secs = t - days * 86400;
+inline std::string IsoTime(std::int64_t t) {
+    std::int64_t days = t >= 0 ? t / 86400 : (t - 86399) / 86400;
+    std::int64_t secs = t - days * 86400;
     days += 719468;
-    const long era = (days >= 0 ? days : days - 146096) / 146097;
+    const std::int64_t era = (days >= 0 ? days : days - 146096) / 146097;
     const unsigned doe = (unsigned)(days - era * 146097);
     const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    long y = (long)yoe + era * 400;
+    std::int64_t y = (std::int64_t)yoe + era * 400;
     const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     const unsigned mp = (5 * doy + 2) / 153;
     const unsigned d = doy - (153 * mp + 2) / 5 + 1;
@@ -85,12 +86,12 @@ inline std::string IsoTime(long t) {
 }
 // "2026-10-25T12:00:00.123456+00:00" (PostgREST), "...Z", "... 12:00:00": seconds
 // since the epoch, 0 when it isn't a time.
-inline long ParseTime(const std::string& s) {
+inline std::int64_t ParseTime(const std::string& s) {
     int y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0;
     char sep = 0;
     if (s.size() < 19 || std::sscanf(s.c_str(), "%4d-%2d-%2d%c%2d:%2d:%2d", &y, &mo, &d, &sep, &h, &mi, &se) != 7) return 0;
     if ((sep != 'T' && sep != ' ') || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 60) return 0;
-    long t = DaysFromCivil(y, (unsigned)mo, (unsigned)d) * 86400 + h * 3600 + mi * 60 + se;
+    std::int64_t t = DaysFromCivil(y, (unsigned)mo, (unsigned)d) * 86400 + h * 3600 + mi * 60 + se;
     std::size_t i = 19;
     if (i < s.size() && s[i] == '.') while (++i < s.size() && std::isdigit((unsigned char)s[i])) {}
     if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
@@ -101,8 +102,8 @@ inline long ParseTime(const std::string& s) {
 }
 
 // The ban lengths the Admin page offers: 0 permanent, 1 a day, 2 a week, 3 30 days, 4 a year.
-inline long ExpiryFor(int choice, long now) {
-    static const long kDays[] = {0, 1, 7, 30, 365};
+inline std::int64_t ExpiryFor(int choice, std::int64_t now) {
+    static const std::int64_t kDays[] = {0, 1, 7, 30, 365};
     if (choice <= 0 || choice > 4) return 0;
     return now + kDays[choice] * 86400L;
 }
@@ -231,7 +232,7 @@ inline Request MyBans(const std::string& hwHash) {
     return r;
 }
 
-inline bool FileAppeal(long banId, const std::string& message, const std::string& hwHash, Request& out, std::string* err = nullptr) {
+inline bool FileAppeal(std::int64_t banId, const std::string& message, const std::string& hwHash, Request& out, std::string* err = nullptr) {
     const std::string msg = Text(message, 2000, true);
     if (banId <= 0) return detail::Fail(err, "Pick the ban to appeal.");
     if (msg.empty()) return detail::Fail(err, "Write why the ban should be lifted.");
@@ -253,7 +254,7 @@ inline Request ListReports(const std::string& status, int limit = 100) {
     return r;
 }
 
-inline bool SetReportStatus(long id, const std::string& status, const std::string& note, Request& out, std::string* err = nullptr) {
+inline bool SetReportStatus(std::int64_t id, const std::string& status, const std::string& note, Request& out, std::string* err = nullptr) {
     if (id <= 0) return detail::Fail(err, "No report picked.");
     if (!ValidStatus(status)) return detail::Fail(err, "Unknown report status.");
     out = Request{};
@@ -265,8 +266,8 @@ inline bool SetReportStatus(long id, const std::string& status, const std::strin
 }
 
 // Ban an account and / or a machine. `until` 0 = permanent; `reportId` 0 = none.
-inline bool BanPlayer(const std::string& uid, const std::string& hwHash, const std::string& reason, long until, long reportId,
-                      long now, Request& out, std::string* err = nullptr) {
+inline bool BanPlayer(const std::string& uid, const std::string& hwHash, const std::string& reason, std::int64_t until, std::int64_t reportId,
+                      std::int64_t now, Request& out, std::string* err = nullptr) {
     const std::string why = Text(reason, 300);
     if (!uid.empty() && !IsUuid(uid)) return detail::Fail(err, "That isn't a player id.");
     if (!hwHash.empty() && !IsHwHash(hwHash)) return detail::Fail(err, "That isn't a hardware hash.");
@@ -284,7 +285,7 @@ inline bool BanPlayer(const std::string& uid, const std::string& hwHash, const s
 }
 
 // Lift a ban (it stays on record; the server stamps who and when).
-inline bool Unban(long banId, const std::string& why, Request& out, std::string* err = nullptr) {
+inline bool Unban(std::int64_t banId, const std::string& why, Request& out, std::string* err = nullptr) {
     if (banId <= 0) return detail::Fail(err, "No ban picked.");
     out = Request{};
     out.method = "PATCH";
@@ -294,7 +295,7 @@ inline bool Unban(long banId, const std::string& why, Request& out, std::string*
     return true;
 }
 
-inline Request ListBans(bool activeOnly, long now) {
+inline Request ListBans(bool activeOnly, std::int64_t now) {
     Request r;
     r.path = "/rest/v1/ac_bans?select=id,user_id,hw_hash,reason,until,report_id,created_at,lifted,lifted_at,lift_reason"
              "&order=created_at.desc&limit=200";
@@ -311,7 +312,7 @@ inline Request ListAppeals(const std::string& status) {
 }
 
 // Accepting an appeal lifts its ban (a trigger on the server).
-inline bool DecideAppeal(long id, bool accept, const std::string& note, Request& out, std::string* err = nullptr) {
+inline bool DecideAppeal(std::int64_t id, bool accept, const std::string& note, Request& out, std::string* err = nullptr) {
     if (id <= 0) return detail::Fail(err, "No appeal picked.");
     out = Request{};
     out.method = "PATCH";
@@ -383,26 +384,26 @@ inline bool SessionTicket(const std::string& serverId, const std::string& hwHash
 
 // ---- Rows ----------------------------------------------------------------------
 struct Report {
-    long id = 0;
+    std::int64_t id = 0;
     std::string reporter, reported;   // uuids ("" = none: a client check)
     std::string kind, game, reason, details, hwHash, status, reviewNote;
-    long created = 0;
+    std::int64_t created = 0;
 };
 struct Ban {
-    long id = 0, reportId = 0;
+    std::int64_t id = 0, reportId = 0;
     std::string userId, hwHash, reason, liftReason;
-    long until = 0, created = 0, lifted = 0;   // until 0 = permanent; lifted 0 = not lifted
+    std::int64_t until = 0, created = 0, lifted = 0;   // until 0 = permanent; lifted 0 = not lifted
     bool liftedFlag = false;
-    bool Active(long now) const { return !liftedFlag && lifted == 0 && (until == 0 || until > now); }
+    bool Active(std::int64_t now) const { return !liftedFlag && lifted == 0 && (until == 0 || until > now); }
 };
 struct Appeal {
-    long id = 0, banId = 0;
+    std::int64_t id = 0, banId = 0;
     std::string userId, message, status, decisionNote;
-    long created = 0, decided = 0;
+    std::int64_t created = 0, decided = 0;
 };
 // One of my bans (rpc ac_my_bans): what I'm told, and where my appeal stands.
 struct MyBan {
-    long id = 0, until = 0, created = 0;
+    std::int64_t id = 0, until = 0, created = 0;
     std::string reason;
     std::string appealStatus, appealNote;   // "" = never appealed
     int appealsLeft = 0;
@@ -417,13 +418,14 @@ inline std::string S(const Value& o, const char* k) {
     if (v->kind == Value::String || v->kind == Value::Number) return v->str;
     return {};
 }
-// atol's rules (numparse::ReadLong); a value past `long` (32 bits on Windows) is its nearest end.
-inline long Atol(const std::string& s) {
+// atol's rules (numparse::ReadLong) in 64 bits on every platform (Windows' `long` is 32 bits, so times past 2038 and
+// ids past 2^31 used to differ there); a value past 64 bits is its nearest end.
+inline std::int64_t Atol(const std::string& s) {
     std::int64_t v = 0;
     okay::numparse::ReadLong(s, v);
-    return v > (std::int64_t)LONG_MAX ? LONG_MAX : v < (std::int64_t)LONG_MIN ? LONG_MIN : (long)v;
+    return v;
 }
-inline long N(const Value& o, const char* k) {
+inline std::int64_t N(const Value& o, const char* k) {
     const Value* v = o.get(k);
     if (!v || v->kind != Value::Number || v->str.empty() || v->str.size() > 18) return 0;
     return Atol(v->str);
@@ -521,13 +523,13 @@ inline bool ParseUsernames(const std::string& body, std::map<std::string, std::s
 
 // The ticket service's answer: a ticket, or banned (403 {"error":"banned"}: the
 // caller refreshes ac_my_bans so the ban banner shows), or neither (an error).
-struct TicketReply { std::string ticket; long exp = 0, iat = 0; bool banned = false; };   // iat: the service's clock when it signed (0 = an older service)
-inline bool IsBannedReply(long status, const std::string& body) {
+struct TicketReply { std::string ticket; std::int64_t exp = 0, iat = 0; bool banned = false; };   // iat: the service's clock when it signed (0 = an older service)
+inline bool IsBannedReply(std::int64_t status, const std::string& body) {
     detail::Value root;
     return status == 403 && body.size() < 65536 && og::json::Reader(body).Parse(root) &&
            root.kind == detail::Value::Object && detail::S(root, "error") == "banned";
 }
-inline bool ParseTicket(long status, const std::string& body, TicketReply& out) {
+inline bool ParseTicket(std::int64_t status, const std::string& body, TicketReply& out) {
     out = TicketReply();
     if (IsBannedReply(status, body)) { out.banned = true; return false; }
     detail::Value root;
@@ -540,7 +542,7 @@ inline bool ParseTicket(long status, const std::string& body, TicketReply& out) 
 }
 
 // A failed call, in words for a toast.
-inline std::string ErrorText(long status, const std::string& body) {
+inline std::string ErrorText(std::int64_t status, const std::string& body) {
     if (status == 0) return "Couldn't reach the server.";
     if (IsBannedReply(status, body)) {
         // The service says which kind of ban, why and until when (docs/sql/anticheat_bans.sql ac_ban_check); an older

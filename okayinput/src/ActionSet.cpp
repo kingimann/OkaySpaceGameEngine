@@ -31,14 +31,6 @@ std::vector<float> Nums(const std::string& s) {
 
 } // namespace
 
-std::string GText(double v, int precision) {
-    if (std::isnan(v)) return std::signbit(v) ? "-nan" : "nan";
-    if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
-    char b[48];
-    std::snprintf(b, sizeof b, "%.*g", precision, v);
-    return b;
-}
-
 const char* ValueTypeName(ValueType t) {
     switch (t) { case ValueType::Axis1D: return "axis"; case ValueType::Vector2: return "vector2"; case ValueType::Vector3: return "vector3"; default: return "button"; }
 }

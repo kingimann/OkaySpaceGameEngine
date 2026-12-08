@@ -16,6 +16,8 @@
 //    take on-screen contributions (Contribute) and keeps press timing for buffering, double tap and hold to confirm.
 // Pure logic over Input: no SDL, no window. Update does not allocate once warmed up (test input_bench).
 #include "okay/Input/InputActions.hpp"
+#include <cmath>
+#include <cstdio>
 #include <deque>
 #include <functional>
 #include <string>
@@ -29,7 +31,14 @@ bool ParseValueType(const std::string& s, ValueType& out);
 // `v` as printf's "%.<precision>g" writes it, with nan and inf spelled as glibc does ("nan", "-nan", "inf", "-inf"),
 // so the text is the same on every platform: MinGW's printf writes a NaN with its sign bit set as "nan", glibc as
 // "-nan" (and OkayScript's port as "-nan"). Finite values go to snprintf, which agrees on every platform we build.
-std::string GText(double v, int precision = 6);
+// Inline: InputHost.cpp uses it too, and some test programs build InputHost.cpp without ActionSet.cpp.
+inline std::string GText(double v, int precision = 6) {
+    if (std::isnan(v)) return std::signbit(v) ? "-nan" : "nan";
+    if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
+    char b[48];
+    std::snprintf(b, sizeof b, "%.*g", precision, v);
+    return b;
+}
 
 struct InputValue {
     float x = 0, y = 0, z = 0;

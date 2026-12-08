@@ -5,14 +5,14 @@
 #include "imgui.h"
 #include "okay/UI/UIPainter.hpp"   // okay::ui2d::Tex
 #include "FileDialog.hpp"            // okay::filedialog::Callback
-#include "okay/Math/Vec3.hpp"        // AnimSceneLine
+#include "okay/Math/Mat4.hpp"        // Render3DTexture
 #include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
 
 namespace okay { class GameObject; namespace editor { class EditorState; } }
-namespace okay { class Character; class AnimationClip; class Transform; }
+namespace okay { class Scene; }
 
 namespace oked {
 
@@ -26,43 +26,10 @@ extern float g_editorFov;          // the Scene view's vertical field of view (d
 extern float g_uiScale;            // the display's UI scale (1.0 = 100%), from its DPI
 extern float g_uiScaleAll;         // what the UI is scaled by in the end: g_uiScale x Edit > Appearance > UI scale (sizes drawn by hand use this)
 
-// The timeline widgets the Animation window's editors share (main.cpp): the
-// Timeline window draws its transport, ruler, playhead and keys with the same
-// ones, so the two tools read alike.
-// A square toolbar button with a drawn glyph. `kind`: 0 record, 1 play, 2 pause,
-// 3 go to start, 4 previous key, 5 next key, 6 add key, 7 preview, 8 event flag,
-// 9 curves, 10 more, 11 presets, 12 go to end, 13 loop, 14 onion skin, 15 fit,
-// 16 key rows. An active button uses the accent, or `activeCol` when given.
-bool AnimGlyphButton(const char* id, int kind, const char* tip, bool active, ImU32 activeCol = 0);
-// The transport: go to start, previous key, play / pause, next key, go to end.
-// Returns 0..4 for the button pressed (in that order), -1 for none.
-int AnimTransport(bool playing);
-// The visible stretch of a timeline: `start` seconds at the left edge and `len`
-// seconds across (0 = not set yet: fit the clip).
-struct AnimTimeView { float start = 0.0f, len = 0.0f; };
-void AnimTimeViewFit(AnimTimeView& v, float clipLen);
-// Wheel zooms about the cursor (`mouseT` is the time under it), middle-drag pans.
-void AnimTimeViewInput(AnimTimeView& v, float pxPerSec, float mouseT);
-// A time ruler across the rect from `o`, `W` wide and `h` tall, with grid lines
-// down to `gridBottom` and the stretch past `clipLen` shaded; `pad` is the margin
-// the times are inset by.
-void AnimDrawRuler(ImDrawList* dl, ImVec2 o, float W, float h, float gridBottom,
-                   const AnimTimeView& v, float pad, float clipLen, int fps);
-// The playhead: a line from `top` to `bottom` with a flag at the top; red while recording.
-void AnimDrawPlayhead(ImDrawList* dl, float x, float top, float bottom, bool recording);
-// A key diamond of radius `r` at `c`: filled in `col` or hollow; white while hovered
-// or selected, outlined when it sits under the playhead.
-void AnimDrawDiamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled, bool hot, bool selected, bool atHead);
-
 // Script Editor: open a script file in a tab, scrolled to `line` (1-based).
 void OpenScriptFileInEditorAt(const std::string& path, int line);
 // Attach a script file (.okay, .lua, .js) to an object as a new Script component, one undo step (main.cpp).
 bool AttachScriptAsset(okay::editor::EditorState& ed, okay::GameObject* go, const std::string& path);
-
-// "Add animations from file...": pick clip files (FBX, glTF, DAE, BVH) and add
-// every clip to the Model Animator on `modelRoot`.
-// onDone runs after clips were added (the picker may answer on a later frame, so work that depends on the result goes there).
-void AddAnimationsFromFilesUI(okay::editor::EditorState& ed, okay::GameObject* modelRoot, std::function<void()> onDone = {});
 
 // Scene-view snapping (Snap toggle, or Ctrl held) and gizmo axes; the spline point
 // gizmo follows them like the move gizmo does.
@@ -105,21 +72,14 @@ extern ProjectSettings g_project;
 // The game's name now (main.cpp): Build Settings' product name when set, else the open project's folder name, else "".
 // Read it when it is needed (a project opened later changes it).
 std::string CurrentGameName();
-// The Animation tab's live previews, its 3D preview, the Character clip editor, the clip sampler and the onion skin
-// (main.cpp; the Animation window that draws them is AnimationTab.cpp).
+// The Animation window's visibility (main.cpp; the window is AnimationTab.cpp).
 extern bool g_showAnimation;
-extern okay::Character* g_animPreview;
-extern okay::Character* g_livePrevCh;
-void StopAnimPreview();
-void StopLivePreview(okay::editor::EditorState& ed);
-// The embedded 3D preview (defined below the clip editor, which draws it in its right column).
-void DrawAnimPreview(okay::editor::EditorState& ed, okay::GameObject* go,
-                            const std::function<void()>& pose = {}, const std::function<void()>& restore = {},
-                            bool poseUnchanged = false, ImVec2 size = ImVec2(0, 0));
-void DrawCharacterAnim(okay::editor::EditorState& ed, okay::GameObject* go, okay::Character* ch, int focusBone = -1);
-void ApplyClipToTransform(const okay::AnimationClip& clip, okay::Transform* tr, float time, bool loop);
-struct AnimSceneLine { okay::Vec3 a, b; ImU32 col; float th; };
-extern std::vector<AnimSceneLine> g_animSceneLines;
+// One render target per 3D view slot (0 = Scene viewport, 1 = Game view, 3 = Animation preview...) (main.cpp).
+extern okay::ui2d::Tex g_view3DTex[];
+// Render the scene's solid meshes (z-buffered) at w*h into the slot's texture;
+// transparent where nothing is drawn (so a grid/background shows through) (main.cpp).
+okay::ui2d::Tex Render3DTexture(const okay::Scene& scene, const okay::Mat4& vp, const okay::Vec3& eye,
+                                int w, int h, int slot = 0, const okay::GameObject* ignore = nullptr);
 // File picker for any importable model (multi-select hands every chosen path to the callback) (main.cpp).
 void OpenModelFileDialog(const char* title, bool multi, okay::filedialog::Callback cb);
 #if defined(OKAY_XBOX_UWP_EXPORT)

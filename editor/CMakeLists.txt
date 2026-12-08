@@ -37,6 +37,7 @@ add_executable(okay-editor main.cpp FpHandsWindow.cpp
     AssetManagerWindow.cpp                                             # the Asset Manager window: Marketplace downloads listed by type, imported into the project
     PluginsWindow.cpp                                                  # editor plugins (OkayScript): editor_* builtins, Plugins menu, Plugin Manager
     AnimationTab.cpp                                                   # the Animation tab: the window, imported-model clips, the Object Animator timeline
+    AnimationTabCharacter.cpp                                          # the Animation tab: live preview, shared timeline widgets, Character clip editor, 3D preview
     DialogueWindow.cpp                                                 # the Dialogue window (dialogue graphs + quests)
     BehaviorTreeWindow.cpp                                             # the Behavior Tree window (NPC AI trees)
     LevelTools.cpp                                                     # foliage brush, terrain layers, decals, cables, measuring tool, orthographic views

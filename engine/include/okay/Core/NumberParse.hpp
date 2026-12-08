@@ -21,6 +21,7 @@
 // strtof, strtol and strtoull on random text.
 #include <cstddef>
 #include <cstdint>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -336,6 +337,16 @@ inline int Atoi(std::string_view s) {
     ReadLong(s, v);
     const std::uint32_t low = (std::uint32_t)(std::uint64_t)v;
     return low <= (std::uint32_t)INT32_MAX ? (int)low : (int)((std::int64_t)low - ((std::int64_t)1 << 32));
+}
+/// C's atol: ReadLong's value held to this platform's `long` (strtol's saturation: 64 bits on Linux, macOS and the phones,
+/// 32 bits on Windows), 0 when there is no number. The text is read the same everywhere; only the width of `long` differs,
+/// as the type does. Used by the community headers' row readers (okay/Platform/Friends.hpp, Messages.hpp, ...).
+inline long Atol(std::string_view s) {
+    std::int64_t v = 0;
+    ReadLong(s, v);
+    if (v > (std::int64_t)LONG_MAX) return LONG_MAX;
+    if (v < (std::int64_t)LONG_MIN) return LONG_MIN;
+    return (long)v;
 }
 
 /// printf's "%g" of `v`, with NaN and infinity written the same on every C runtime: "nan" or "-nan" by the sign bit and

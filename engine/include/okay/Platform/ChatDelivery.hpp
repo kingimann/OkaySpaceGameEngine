@@ -24,6 +24,7 @@
 #include "okay/Platform/Privacy.hpp"
 #include "okay/Core/Utf8.hpp"
 #include "okay/Core/StringUtil.hpp"
+#include "okay/Core/NumberParse.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -134,7 +135,14 @@ inline std::vector<std::string> TabFields(const std::string& line) {
     while (true) { const std::size_t b = line.find('\t', a); f.push_back(line.substr(a, b == std::string::npos ? std::string::npos : b - a)); if (b == std::string::npos) break; a = b + 1; }
     return f;
 }
-inline long ToLong(const std::string& s) { char* e = nullptr; const long v = std::strtol(s.c_str(), &e, 10); return (e && *e == 0) ? v : 0; }
+/// strtol's whole-field rule, read by okay::numparse on every platform: the number when the field (up to a zero byte, as
+/// before) is all number, else 0; past `long`, held to it.
+inline long ToLong(const std::string& s) {
+    const std::string_view t(s.c_str());
+    std::int64_t v = 0;
+    if (okay::numparse::ReadLong(t, v) != t.size()) return 0;
+    return v > (std::int64_t)LONG_MAX ? LONG_MAX : v < (std::int64_t)LONG_MIN ? LONG_MIN : (long)v;
+}
 }  // namespace detail
 
 /// The queue as text: a "okaychatq1" header line, then one tab-separated line per message.

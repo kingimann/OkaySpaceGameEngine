@@ -223,7 +223,7 @@ public:
         std::string me = Me();
         for (const auto& obj : SplitObjects(r.body)) {
             Friend f;
-            f.rowId  = std::atol(Field(obj, "id").c_str());
+            f.rowId  = okay::numparse::Atol(Field(obj, "id").c_str());
             f.status = Field(obj, "status");
             std::string req = Field(obj, "requester"), add = Field(obj, "addressee");
             Profile rp = ProfileOf(req), ap = ProfileOf(add);
@@ -389,7 +389,7 @@ private:
         p.displayName = Field(objs[0], "display_name");
         p.avatar      = Field(objs[0], "avatar_url");
         p.bio         = Field(objs[0], "bio");
-        p.accent      = (int)std::atol(Field(objs[0], "accent").c_str());
+        p.accent      = (int)okay::numparse::Atol(Field(objs[0], "accent").c_str());
         p.status      = Field(objs[0], "status");
         p.favoriteGame= Field(objs[0], "favorite_game");
         p.location    = Field(objs[0], "location");
@@ -423,16 +423,7 @@ private:
 public:
     /// "2023-11-14T22:13:20..." (UTC, as PostgREST returns timestamptz) -> unix seconds; 0 when unreadable.
     static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d",
-                   &tm.tm_year,&tm.tm_mon,&tm.tm_mday,&tm.tm_hour,&tm.tm_min,&tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
+        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
 
 private:

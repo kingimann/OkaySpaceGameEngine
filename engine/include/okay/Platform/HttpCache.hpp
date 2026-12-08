@@ -94,7 +94,11 @@ inline bool ParseMeta(const std::string& text, Entry& e) {
         const std::size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
         const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
-        auto num = [&](long long& out) { try { out = std::stoll(v); } catch (...) { out = 0; } };
+        auto num = [&](long long& out) {   // std::stoll's rule (a number at the start, 0 when none or out of range), read by okay::numparse
+            std::int64_t x = 0;
+            bool range = false;
+            out = okay::numparse::ReadLong(v, x, &range) > 0 && !range ? (long long)x : 0;
+        };
         long long n = 0;
         if (k == "url") { e.url = v; any = true; }
         else if (k == "etag") e.etag = v;

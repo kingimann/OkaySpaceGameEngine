@@ -37,7 +37,7 @@ public:
         auto r = acct_.Db().From("servers").Select("id,name,invite_code,owner").Order("created_at").Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) {
-            Server s; s.id = std::atol(Field(o, "id").c_str());
+            Server s; s.id = okay::numparse::Atol(Field(o, "id").c_str());
             s.name = Field(o, "name"); s.invite = Field(o, "invite_code"); s.owner = Field(o, "owner");
             if (s.id) out.push_back(s);
         }
@@ -60,7 +60,7 @@ public:
         auto r = acct_.Db().Rpc("create_server", "{\"p_name\":" + JStr(name) + "}");
         if (!r.ok) { if (err) *err = r.body.empty() ? "Couldn't create server." : r.body; return false; }
         if (created) { auto o = SplitObjects(r.body);
-            if (!o.empty()) { created->id = std::atol(Field(o[0], "id").c_str());
+            if (!o.empty()) { created->id = okay::numparse::Atol(Field(o[0], "id").c_str());
                               created->name = Field(o[0], "name"); created->invite = Field(o[0], "invite_code"); } }
         return true;
     }
@@ -80,7 +80,7 @@ public:
         auto r = acct_.Db().From("channels").Eq("server_id", std::to_string(serverId)).Select("id,name").Order("position").Order("id").Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) {
-            Channel c; c.id = std::atol(Field(o, "id").c_str()); c.name = Field(o, "name");
+            Channel c; c.id = okay::numparse::Atol(Field(o, "id").c_str()); c.name = Field(o, "name");
             if (c.id) out.push_back(c);
         }
         return out;
@@ -138,7 +138,7 @@ public:
                      .Select("id,author_name,body,created_at,edited").Order("created_at").Limit(limit).Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) {
-            ChannelMessage m; m.id = std::atol(Field(o, "id").c_str());
+            ChannelMessage m; m.id = okay::numparse::Atol(Field(o, "id").c_str());
             m.author = okay::account::PublicName(Field(o, "author_name")); m.body = Field(o, "body");
             m.when = ParseIso(Field(o, "created_at"));
             m.edited = Field(o, "edited") == "true";
@@ -170,7 +170,7 @@ public:
         std::map<long,long> out;
         auto r = acct_.Db().From("message_reactions").Select("target_id").Eq("scope", "channel").Eq("emoji", "heart").Get();
         if (!r.ok) return out;
-        for (const auto& o : SplitObjects(r.body)) out[std::atol(Field(o,"target_id").c_str())] += 1;
+        for (const auto& o : SplitObjects(r.body)) out[okay::numparse::Atol(Field(o,"target_id").c_str())] += 1;
         return out;
     }
     std::map<long,bool> MyLikes() {
@@ -179,7 +179,7 @@ public:
         if (mine.empty()) return out;
         auto r = acct_.Db().From("message_reactions").Select("target_id").Eq("scope", "channel").Eq("emoji", "heart").Eq("reactor", mine, kAsIs).Get();
         if (!r.ok) return out;
-        for (const auto& o : SplitObjects(r.body)) out[std::atol(Field(o,"target_id").c_str())] = true;
+        for (const auto& o : SplitObjects(r.body)) out[okay::numparse::Atol(Field(o,"target_id").c_str())] = true;
         return out;
     }
 
@@ -216,16 +216,7 @@ private:
     static constexpr okay::backend::ValueText kAsIs = okay::backend::ValueText::AsIs;
 
     static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d",
-                   &tm.tm_year,&tm.tm_mon,&tm.tm_mday,&tm.tm_hour,&tm.tm_min,&tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
+        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
 public:
     // Tiny JSON helpers (public so the tests can reach them).

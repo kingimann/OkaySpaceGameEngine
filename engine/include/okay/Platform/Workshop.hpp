@@ -168,14 +168,14 @@ public:
                 w.reviewsLocked = Field(obj, "reviews_locked") == "true";
                 w.featured      = Field(obj, "featured") == "true";
             }
-            w.id          = std::atol(Field(obj, "id").c_str());
+            w.id          = okay::numparse::Atol(Field(obj, "id").c_str());
             w.author      = okay::account::PublicName(Field(obj, "author_name"));
             w.title       = Field(obj, "title");
             w.description = Field(obj, "description");
             w.kind        = Field(obj, "kind");
             w.url         = Field(obj, "storage_path");
             if (!IsOwnStorageUrl(serverUrl, w.url)) w.url.clear();
-            w.downloads   = std::atol(Field(obj, "downloads").c_str());
+            w.downloads   = okay::numparse::Atol(Field(obj, "downloads").c_str());
             ReadPlatforms(obj, w);
             if (!w.title.empty()) out.push_back(w);
         }
@@ -292,8 +292,8 @@ public:
         auto r = acct_.Api("/rest/v1/workshop_reviews?select=item_id,rating", "GET");
         if (!r.ok) return out;
         for (const auto& obj : SplitObjects(r.body)) {
-            long id = std::atol(Field(obj, "item_id").c_str());
-            long rt = std::atol(Field(obj, "rating").c_str());
+            long id = okay::numparse::Atol(Field(obj, "item_id").c_str());
+            long rt = okay::numparse::Atol(Field(obj, "rating").c_str());
             if (id <= 0 || rt < 1) continue;
             out[id].first += rt; out[id].second += 1;
         }
@@ -313,7 +313,7 @@ public:
         for (const auto& obj : SplitObjects(r.body)) {
             WorkshopReview w;
             w.reviewer = Field(obj, "reviewer_name");
-            w.rating   = (int)std::atol(Field(obj, "rating").c_str());
+            w.rating   = (int)okay::numparse::Atol(Field(obj, "rating").c_str());
             w.body     = Field(obj, "body");
             w.when     = ParseIso(Field(obj, "created_at"));
             w.mine     = (!me.empty() && me == w.reviewer);
@@ -400,16 +400,7 @@ private:
     }
 
     static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d",
-                   &tm.tm_year,&tm.tm_mon,&tm.tm_mday,&tm.tm_hour,&tm.tm_min,&tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
+        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
 public:
     // Tiny JSON helpers (public so the tests can reach them).

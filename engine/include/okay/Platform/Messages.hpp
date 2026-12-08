@@ -125,7 +125,7 @@ public:
         auto r = acct_.Db().From("messages").Select("id,sender,recipient").Order("id", true).Limit(limit).Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
-            out.push_back({std::atol(Field(o, "id").c_str()), Field(o, "sender"), Field(o, "recipient")});
+            out.push_back({okay::numparse::Atol(Field(o, "id").c_str()), Field(o, "sender"), Field(o, "recipient")});
         return out;
     }
     /// My own account id (looked up once), for CountUnread.
@@ -153,7 +153,7 @@ public:
                      .Order("id", true).Limit(10).Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) {
-            CallSignal c; c.id = std::atol(Field(o, "id").c_str()); c.from = Field(o, "sender");
+            CallSignal c; c.id = okay::numparse::Atol(Field(o, "id").c_str()); c.from = Field(o, "sender");
             c.body = Field(o, "body"); c.when = ParseIso(Field(o, "created_at"));
             out.push_back(c);
         }
@@ -173,7 +173,7 @@ public:
                      .Order("id", true).Limit(10).Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) {
-            CallSignal c; c.id = std::atol(Field(o, "id").c_str()); c.from = Field(o, "sender");
+            CallSignal c; c.id = okay::numparse::Atol(Field(o, "id").c_str()); c.from = Field(o, "sender");
             c.body = Field(o, "body"); c.when = ParseIso(Field(o, "created_at"));
             out.push_back(c);
         }
@@ -195,7 +195,7 @@ public:
         int n = 0;
         for (const auto& obj : SplitObjects(r.body)) {
             if (Field(obj, "recipient") != mine) continue;   // only messages sent TO me
-            long id = std::atol(Field(obj, "id").c_str());
+            long id = okay::numparse::Atol(Field(obj, "id").c_str());
             if (id > newestOut) newestOut = id;
             if (id > sinceId) {
                 ++n;
@@ -233,7 +233,7 @@ public:
             c.uid = other;
             c.lastBody = Field(o, "body");
             c.when = ParseIso(Field(o, "created_at"));
-            c.lastId = std::atol(Field(o, "id").c_str());
+            c.lastId = okay::numparse::Atol(Field(o, "id").c_str());
             c.lastMine = (s == mine);
             out.push_back(c);
         }
@@ -254,12 +254,12 @@ public:
     /// One messages row as a DirectMessage; the other party is `friendUid`, so any other sender is me.
     static DirectMessage DmFromRow(const std::string& obj, const std::string& friendUid) {
         DirectMessage m;
-        m.id   = std::atol(Field(obj, "id").c_str());
+        m.id   = okay::numparse::Atol(Field(obj, "id").c_str());
         m.body = Field(obj, "body");
         m.when = ParseIso(Field(obj, "created_at"));
         m.mine = Field(obj, "sender") != friendUid;
         m.edited = Field(obj, "edited") == "true";
-        m.replyTo = std::atol(Field(obj, "reply_to").c_str());
+        m.replyTo = okay::numparse::Atol(Field(obj, "reply_to").c_str());
         return m;
     }
 
@@ -280,7 +280,7 @@ public:
         std::map<long,long> out;
         auto r = acct_.Db().From("message_reactions").Select("target_id").Eq("scope", "dm").Eq("emoji", "heart").Get();
         if (!r.ok) return out;
-        for (const auto& o : SplitObjects(r.body)) out[std::atol(Field(o,"target_id").c_str())] += 1;
+        for (const auto& o : SplitObjects(r.body)) out[okay::numparse::Atol(Field(o,"target_id").c_str())] += 1;
         return out;
     }
     // Message ids I've liked.
@@ -290,7 +290,7 @@ public:
         if (mine.empty()) return out;
         auto r = acct_.Db().From("message_reactions").Select("target_id").Eq("scope", "dm").Eq("emoji", "heart").Eq("reactor", mine, kAsIs).Get();
         if (!r.ok) return out;
-        for (const auto& o : SplitObjects(r.body)) out[std::atol(Field(o,"target_id").c_str())] = true;
+        for (const auto& o : SplitObjects(r.body)) out[okay::numparse::Atol(Field(o,"target_id").c_str())] = true;
         return out;
     }
 
@@ -308,7 +308,7 @@ public:
         auto r = acct_.Db().From("message_reactions").Select("target_id,emoji").Eq("scope", "dm").Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
-            out[std::atol(Field(o,"target_id").c_str())][Field(o,"emoji")] += 1;
+            out[okay::numparse::Atol(Field(o,"target_id").c_str())][Field(o,"emoji")] += 1;
         return out;
     }
     // The emojis I've reacted with, per message: id -> set<emoji>.
@@ -318,7 +318,7 @@ public:
         auto r = acct_.Db().From("message_reactions").Select("target_id,emoji").Eq("scope", "dm").Eq("reactor", mine, kAsIs).Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
-            out[std::atol(Field(o,"target_id").c_str())].insert(Field(o,"emoji"));
+            out[okay::numparse::Atol(Field(o,"target_id").c_str())].insert(Field(o,"emoji"));
         return out;
     }
 
@@ -397,7 +397,7 @@ public:
         st.ok = true;
         auto o = SplitObjects(r.body);
         if (!o.empty()) {
-            st.readId = std::atol(Field(o[0], "last_read_id").c_str());
+            st.readId = okay::numparse::Atol(Field(o[0], "last_read_id").c_str());
             st.viewingAt = ParseIso(Field(o[0], "updated_at"));
         }
         if (withLastSeen) {
@@ -413,7 +413,7 @@ public:
         auto r = acct_.Db().From("message_reads").Select("last_read_id").Eq("reader", peerUid, kAsIs).Eq("peer", mine, kAsIs).Get();
         if (!r.ok) return 0;
         auto o = SplitObjects(r.body);
-        return o.empty() ? 0 : std::atol(Field(o[0], "last_read_id").c_str());
+        return o.empty() ? 0 : okay::numparse::Atol(Field(o[0], "last_read_id").c_str());
     }
 
     // ---- Group chats (multi-person DMs; see docs/sql/group_chats.sql) ------
@@ -452,7 +452,7 @@ public:
         auto r = acct_.Db().Rpc("create_group", "{\"p_title\":" + JStr(title) + ",\"p_members\":" + arr + "}");
         if (!r.ok) return 0;
         auto o = SplitObjects(r.body);
-        return o.empty() ? 0 : std::atol(Field(o[0], "id").c_str());
+        return o.empty() ? 0 : okay::numparse::Atol(Field(o[0], "id").c_str());
     }
 
     // Every group I'm in, with its last message + my unread marker, most-recent
@@ -464,15 +464,15 @@ public:
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) {
             GroupConvo g;
-            g.id        = std::atol(Field(o, "convo_id").c_str());
+            g.id        = okay::numparse::Atol(Field(o, "convo_id").c_str());
             g.title     = Field(o, "title");
             g.owner     = Field(o, "owner");
-            g.members   = std::atoi(Field(o, "member_count").c_str());
-            g.lastId    = std::atol(Field(o, "last_id").c_str());
+            g.members   = okay::numparse::Atoi(Field(o, "member_count").c_str());
+            g.lastId    = okay::numparse::Atol(Field(o, "last_id").c_str());
             g.lastBody  = Field(o, "last_body");
             g.lastSender= Field(o, "last_sender");
             g.when      = ParseIso(Field(o, "last_when"));
-            g.lastRead  = std::atol(Field(o, "last_read").c_str());
+            g.lastRead  = okay::numparse::Atol(Field(o, "last_read").c_str());
             if (g.id) out.push_back(g);
         }
         return out;
@@ -504,7 +504,7 @@ public:
         if (!r.ok) return out;
         std::vector<std::string> ids;
         for (const auto& o : SplitObjects(r.body)) {
-            GroupMemberInfo m; m.uid = Field(o, "member"); m.lastRead = std::atol(Field(o, "last_read").c_str());
+            GroupMemberInfo m; m.uid = Field(o, "member"); m.lastRead = okay::numparse::Atol(Field(o, "last_read").c_str());
             m.role = Field(o, "role");
             if (m.uid.empty()) continue;
             ids.push_back(m.uid);
@@ -530,13 +530,13 @@ public:
     /// A group_messages row as a GroupMessage (`mine`: my account id).
     static GroupMessage GroupFromRow(const std::string& o, const std::string& mine) {
         GroupMessage m;
-        m.id        = std::atol(Field(o, "id").c_str());
+        m.id        = okay::numparse::Atol(Field(o, "id").c_str());
         m.sender    = Field(o, "sender");
         m.senderName= okay::account::PublicName(Field(o, "sender_name"));
         m.body      = Field(o, "body");
         m.when      = ParseIso(Field(o, "created_at"));
         m.edited    = Field(o, "edited") == "true";
-        m.replyTo   = std::atol(Field(o, "reply_to").c_str());
+        m.replyTo   = okay::numparse::Atol(Field(o, "reply_to").c_str());
         m.mine      = !mine.empty() && m.sender == mine;
         return m;
     }
@@ -613,7 +613,7 @@ public:
         auto r = acct_.Db().From("message_reactions").Select("target_id,emoji").Eq("scope", "group").Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
-            out[std::atol(Field(o,"target_id").c_str())][Field(o,"emoji")] += 1;
+            out[okay::numparse::Atol(Field(o,"target_id").c_str())][Field(o,"emoji")] += 1;
         return out;
     }
     std::map<long, std::set<std::string>> GroupMyReactions() {
@@ -622,7 +622,7 @@ public:
         auto r = acct_.Db().From("message_reactions").Select("target_id,emoji").Eq("scope", "group").Eq("reactor", mine, kAsIs).Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
-            out[std::atol(Field(o,"target_id").c_str())].insert(Field(o,"emoji"));
+            out[okay::numparse::Atol(Field(o,"target_id").c_str())].insert(Field(o,"emoji"));
         return out;
     }
 
@@ -639,7 +639,7 @@ public:
                      .In("target_id", list, kAsIs).Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
-            out.push_back({std::atol(Field(o, "target_id").c_str()), Field(o, "emoji"), Field(o, "reactor")});
+            out.push_back({okay::numparse::Atol(Field(o, "target_id").c_str()), Field(o, "emoji"), Field(o, "reactor")});
         return out;
     }
     /// One page of a group's messages, as WithPage is for a direct chat: up to `limit` older than `beforeId` (0 = the
@@ -690,7 +690,7 @@ public:
                      .Order("id", true).Limit(limit).Get();
         if (r.ok)
             for (const auto& o : SplitObjects(r.body)) {
-                SearchHit h; h.scope = "dm"; h.id = std::atol(Field(o, "id").c_str());
+                SearchHit h; h.scope = "dm"; h.id = okay::numparse::Atol(Field(o, "id").c_str());
                 const std::string s = Field(o, "sender"), rc = Field(o, "recipient");
                 h.mine = !mine.empty() && s == mine; h.uid = h.mine ? rc : s;
                 h.body = Field(o, "body"); h.when = ParseIso(Field(o, "created_at"));
@@ -700,8 +700,8 @@ public:
                      .Order("id", true).Limit(limit).Get();
         if (g.ok)
             for (const auto& o : SplitObjects(g.body)) {
-                SearchHit h; h.scope = "group"; h.id = std::atol(Field(o, "id").c_str());
-                h.groupId = std::atol(Field(o, "convo_id").c_str());
+                SearchHit h; h.scope = "group"; h.id = okay::numparse::Atol(Field(o, "id").c_str());
+                h.groupId = okay::numparse::Atol(Field(o, "convo_id").c_str());
                 h.senderName = okay::account::PublicName(Field(o, "sender_name"));
                 h.mine = !mine.empty() && Field(o, "sender") == mine;
                 h.body = Field(o, "body"); h.when = ParseIso(Field(o, "created_at"));
@@ -753,7 +753,7 @@ public:
                      .Order("created_at", true).Limit(500).Get();
         if (!r.ok) { if (supported) *supported = r.status != 404 && r.status != 400; return out; }
         for (const auto& o : SplitObjects(r.body))
-            out.push_back({std::atol(Field(o, "target_id").c_str()), ParseIso(Field(o, "created_at")), Field(o, "pinned_by")});
+            out.push_back({okay::numparse::Atol(Field(o, "target_id").c_str()), ParseIso(Field(o, "created_at")), Field(o, "pinned_by")});
         return out;
     }
 
@@ -946,16 +946,7 @@ private:
     }
 
     static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d",
-                   &tm.tm_year,&tm.tm_mon,&tm.tm_mday,&tm.tm_hour,&tm.tm_min,&tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
+        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
 public:
     // Tiny JSON helpers (also used by the launcher's emoji/GIF code).

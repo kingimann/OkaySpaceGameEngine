@@ -124,7 +124,7 @@ public:
         if (p.display.empty()) p.display = p.username;
         p.avatar       = Field(o, "avatar_url");
         p.bio          = Field(o, "bio");
-        p.accent       = (int)std::atol(Field(o, "accent").c_str());
+        p.accent       = (int)okay::numparse::Atol(Field(o, "accent").c_str());
         p.customStatus = Field(o, "status");
         p.favoriteGame = Field(o, "favorite_game");
         p.location     = Field(o, "location");
@@ -135,9 +135,9 @@ public:
         p.online = p.lastSeen > 0 && std::difftime(std::time(nullptr), (std::time_t)p.lastSeen) < 180.0;
         if (b.showcaseSupported) {
             p.showcaseAch = Array(o, "showcase_achievements");
-            for (const auto& s : Array(o, "showcase_games")) { long id = std::atol(s.c_str()); if (id > 0) p.showcaseGames.push_back(id); }
+            for (const auto& s : Array(o, "showcase_games")) { long id = okay::numparse::Atol(s.c_str()); if (id > 0) p.showcaseGames.push_back(id); }
             std::string ba = Field(o, "banner_accent");
-            p.bannerAccent = ba.empty() ? -1 : (int)std::atol(ba.c_str());
+            p.bannerAccent = ba.empty() ? -1 : (int)okay::numparse::Atol(ba.c_str());
         }
         if (b.extrasSupported) {
             p.verified = Field(o, "verified") == "true";
@@ -156,7 +156,7 @@ public:
                 if (a.label.empty()) a.label = a.id;
                 a.when = ParseIso(Field(x, "unlocked_at"));
                 const std::string pt = Field(x, "points");
-                if (!pt.empty()) a.points = Achievements::ClampPoints((int)std::atol(pt.c_str()));
+                if (!pt.empty()) a.points = Achievements::ClampPoints((int)okay::numparse::Atol(pt.c_str()));
                 if (!a.id.empty()) b.achievements.push_back(a);
             }
         }
@@ -166,10 +166,10 @@ public:
         if (rg.ok) {
             for (const auto& x : SplitObjects(rg.body)) {
                 WorkshopItem w;
-                w.id = std::atol(Field(x, "id").c_str()); w.author = okay::account::PublicName(Field(x, "author_name"));
+                w.id = okay::numparse::Atol(Field(x, "id").c_str()); w.author = okay::account::PublicName(Field(x, "author_name"));
                 w.title = Field(x, "title"); w.description = Field(x, "description");
                 w.kind = Field(x, "kind"); w.url = Field(x, "storage_path");
-                w.downloads = std::atol(Field(x, "downloads").c_str());
+                w.downloads = okay::numparse::Atol(Field(x, "downloads").c_str());
                 if (w.id > 0 && !w.title.empty()) b.games.push_back(w);
             }
         }
@@ -180,7 +180,7 @@ public:
                           .Order("seconds", true).Limit(30).Get();
             if (rp.ok) for (const auto& x : SplitObjects(rp.body)) {
                 PlaytimeEntry e; e.key = Field(x, "game_key"); e.title = Field(x, "title");
-                e.seconds = std::atol(Field(x, "seconds").c_str()); e.lastPlayed = ParseIso(Field(x, "last_played"));
+                e.seconds = okay::numparse::Atol(Field(x, "seconds").c_str()); e.lastPlayed = ParseIso(Field(x, "last_played"));
                 if (!e.key.empty() && e.seconds > 0) b.playtime.push_back(e);
             }
         }
@@ -188,7 +188,7 @@ public:
         auto rc = acct_.Db().Rpc("profile_friend_count", "{\"p_uid\":" + JStr(uid) + "}");
         if (rc.ok) {
             std::string t = Trim(rc.body);
-            if (!t.empty() && std::isdigit((unsigned char)t[0])) b.friends = (int)std::atol(t.c_str());
+            if (!t.empty() && std::isdigit((unsigned char)t[0])) b.friends = (int)okay::numparse::Atol(t.c_str());
         }
         // Follows: counts, and whether we follow each other.
         auto rfc = acct_.Db().Rpc("follow_counts", "{\"p_uid\":" + JStr(uid) + "}");
@@ -196,8 +196,8 @@ public:
             b.followSupported = true;
             auto fo = SplitObjects(rfc.body);
             if (!fo.empty()) {
-                b.followers = (int)std::atol(Field(fo[0], "followers").c_str());
-                b.following = (int)std::atol(Field(fo[0], "following").c_str());
+                b.followers = (int)okay::numparse::Atol(Field(fo[0], "followers").c_str());
+                b.following = (int)okay::numparse::Atol(Field(fo[0], "following").c_str());
             }
             const std::string me = MyId();
             if (!b.isMe && !me.empty()) {
@@ -217,7 +217,7 @@ public:
             for (const auto& x : SplitObjects(rf.body)) {
                 std::string st = Field(x, "status");
                 if (b.isMe) { if (st == "accepted") ++accepted; continue; }
-                b.friendRow = std::atol(Field(x, "id").c_str());
+                b.friendRow = okay::numparse::Atol(Field(x, "id").c_str());
                 b.friendStatus = st;
                 b.incoming = Field(x, "requester") == uid;
             }
@@ -407,16 +407,7 @@ private:
         return (g && std::strftime(iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", g)) ? iso : "";
     }
     static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (std::sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d",
-                        &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
+        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
     static std::string Trim(const std::string& s) {
         std::size_t a = 0, e = s.size();

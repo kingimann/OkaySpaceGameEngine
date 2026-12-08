@@ -256,7 +256,7 @@ public:
         Note(r);
         if (!r.ok) { if (err) *err = support_ == Support::Missing ? std::string() : privacy::FailureText(r, "The invite could not be sent."); return 0; }
         const auto rows = Friends::SplitObjects(r.body);
-        return rows.empty() ? 0 : std::atol(Friends::Field(rows[0], "id").c_str());
+        return rows.empty() ? 0 : okay::numparse::Atol(Friends::Field(rows[0], "id").c_str());
     }
     /// Invites sent to me with an id above `sinceId`, newest first (pending and answered).
     std::vector<GameInvite> Incoming(long sinceId = 0, int limit = 30) {
@@ -295,7 +295,7 @@ public:
     }
     static GameInvite FromRow(const std::string& o) {
         GameInvite g;   // dup-allow: column-to-field mapping of game_invites, not the reports table
-        g.id = std::atol(Friends::Field(o, "id").c_str());
+        g.id = okay::numparse::Atol(Friends::Field(o, "id").c_str());
         g.senderId = Friends::Field(o, "sender"); g.recipientId = Friends::Field(o, "recipient");
         g.kind = Friends::Field(o, "kind"); g.title = Friends::Field(o, "title"); g.link = Friends::Field(o, "link");
         g.gameVersion = Friends::Field(o, "game_version"); g.target = Friends::Field(o, "target");

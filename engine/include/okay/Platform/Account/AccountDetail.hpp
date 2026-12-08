@@ -34,6 +34,7 @@
 #endif
 #include "okay/Core/StringUtil.hpp" // okay::str::HexDigitValue (detail::FromHex)
 #include "okay/Core/Json.hpp"       // okay::json::Escape (detail::JsonEscape)
+#include "okay/Core/NumberParse.hpp" // okay::numparse (detail::JsonNumberValues; Atol for the community headers' rows)
 #include "okay/Crypto/Sha256.hpp"   // the engine's one SHA-256 / HMAC / PBKDF2
 
 namespace okay::account {
@@ -316,7 +317,13 @@ inline std::vector<long> JsonNumberValues(const std::string& json, const std::st
         std::size_t start = i;
         if (i < json.size() && (json[i] == '-' || json[i] == '+')) ++i;
         while (i < json.size() && std::isdigit((unsigned char)json[i])) ++i;
-        if (i > start) { try { out.push_back(std::stol(json.substr(start, i - start))); } catch (...) {} }
+        if (i > start) {   // std::stol's rule, the text read by okay::numparse: a number past `long` is left out
+            std::int64_t v = 0;
+            bool range = false;
+            if (okay::numparse::ReadLong(std::string_view(json).substr(start, i - start), v, &range) > 0 && !range &&
+                v >= (std::int64_t)LONG_MIN && v <= (std::int64_t)LONG_MAX)
+                out.push_back((long)v);
+        }
         pos = i;
     }
     return out;

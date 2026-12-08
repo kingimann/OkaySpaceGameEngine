@@ -7,6 +7,7 @@
 
 #include <cerrno>
 #include <cinttypes>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -120,6 +121,10 @@ static void HandWorked() {
     CHECK(np::Atoi("2147483648") == INT32_MIN);
     CHECK(np::Atoi("-1") == -1);
     CHECK(np::Atoi("99999999999999999999") == -1);   // saturates to INT64_MAX, whose low 32 bits are all ones
+    // Atol: strtol held to this platform's long (the community headers' row readers use it in place of std::atol)
+    CHECK(np::Atol("42") == 42 && np::Atol("  -7x") == -7 && np::Atol("") == 0 && np::Atol("abc") == 0 && np::Atol("+") == 0);
+    CHECK(np::Atol("99999999999999999999") == LONG_MAX && np::Atol("-99999999999999999999") == LONG_MIN);
+    CHECK(np::Atol("2147483648") == (sizeof(long) == 8 ? 2147483648L : LONG_MAX));   // Windows' long is 32 bits
     CHECK(np::Atof("0x1p-2") == 0.25);
     // A string_view that is not NUL-terminated, and one with a NUL inside.
     const std::string t = std::string("12") + '\0' + "3";
@@ -196,7 +201,7 @@ static void AgainstGlibc() {
         std::int64_t ol = 0;
         const std::size_t ln = np::ReadLong(t, ol);
         const std::size_t cln = end == t.c_str() ? 0 : (std::size_t)(end - t.c_str());
-        if (cl != ol || cln != ln || std::atoi(t.c_str()) != np::Atoi(t)) {
+        if (cl != ol || cln != ln || std::atoi(t.c_str()) != np::Atoi(t) || std::atol(t.c_str()) != np::Atol(t)) {
             if (shown++ < 10) std::printf("FAIL strtoll(\"%s\")\n", t.c_str());
             ++g_fail;
         }

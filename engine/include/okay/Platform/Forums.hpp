@@ -62,14 +62,14 @@ public:
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) {
             ForumThread t;
-            t.id = std::atol(Field(o, "id").c_str());
+            t.id = okay::numparse::Atol(Field(o, "id").c_str());
             t.title = Field(o, "title");
             t.author = okay::account::PublicName(Field(o, "author_name"));
             t.authorId = Field(o, "author");
             t.when = ParseIso(Field(o, "created_at"));
             t.body = Field(o, "body");
             t.category = Field(o, "category");
-            t.sectionId = std::atol(Field(o, "section_id").c_str());
+            t.sectionId = okay::numparse::Atol(Field(o, "section_id").c_str());
             t.pinned = Field(o, "pinned") == "true"; t.locked = Field(o, "locked") == "true";
             if (!t.title.empty()) out.push_back(t);
         }
@@ -115,7 +115,7 @@ public:
         auto r = acct_.Api("/rest/v1/forum_votes?select=target_id,value&target_kind=eq." + kind, "GET");
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
-            out[std::atol(Field(o, "target_id").c_str())] += std::atol(Field(o, "value").c_str());
+            out[okay::numparse::Atol(Field(o, "target_id").c_str())] += okay::numparse::Atol(Field(o, "value").c_str());
         return out;
     }
     // My own vote per target of a kind: id -> (-1|+1). Empty when signed out.
@@ -127,7 +127,7 @@ public:
                            "&voter=eq." + uid, "GET");
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
-            out[std::atol(Field(o, "target_id").c_str())] = (int)std::atol(Field(o, "value").c_str());
+            out[okay::numparse::Atol(Field(o, "target_id").c_str())] = (int)okay::numparse::Atol(Field(o, "value").c_str());
         return out;
     }
     // Reply count per thread (one GET of all post thread_ids, counted here). With `latest`, also each thread's newest
@@ -137,7 +137,7 @@ public:
         auto r = acct_.Api(latest ? "/rest/v1/forum_posts?select=thread_id,created_at" : "/rest/v1/forum_posts?select=thread_id", "GET");
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) {
-            const long id = std::atol(Field(o, "thread_id").c_str());
+            const long id = okay::numparse::Atol(Field(o, "thread_id").c_str());
             out[id] += 1;
             if (latest) { long& l = (*latest)[id]; l = std::max(l, ParseIso(Field(o, "created_at"))); }
         }
@@ -173,7 +173,7 @@ public:
                               : acct_.Api("/rest/v1/forum_threads?select=id,edited_at&edited_at=not.is.null", "GET");
         if (r.ok)
             for (const auto& o : SplitObjects(r.body))
-                if (!Field(o, "edited_at").empty()) out.insert(std::atol(Field(o, "id").c_str()));   // only rows that say when
+                if (!Field(o, "edited_at").empty()) out.insert(okay::numparse::Atol(Field(o, "id").c_str()));   // only rows that say when
         return out;
     }
     Change EditPost(long id, const std::string& body, std::string* err) {
@@ -191,7 +191,7 @@ public:
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) {
             ForumPost p;
-            p.id = std::atol(Field(o, "id").c_str());
+            p.id = okay::numparse::Atol(Field(o, "id").c_str());
             p.author = okay::account::PublicName(Field(o, "author_name"));
             p.authorId = Field(o, "author");
             p.body = Field(o, "body");
@@ -222,26 +222,26 @@ public:
         if (!r.ok) return out;
         if (supported) *supported = true;
         for (const auto& o : SplitObjects(r.body)) {
-            ForumSection x; x.id = std::atol(Field(o, "id").c_str()); x.slug = Field(o, "slug"); x.name = Field(o, "name");
+            ForumSection x; x.id = okay::numparse::Atol(Field(o, "id").c_str()); x.slug = Field(o, "slug"); x.name = Field(o, "name");
             x.description = Field(o, "description"); x.rules = Field(o, "rules"); x.owner = Field(o, "owner");
-            x.color = (int)std::atol(Field(o, "color").c_str());
+            x.color = (int)okay::numparse::Atol(Field(o, "color").c_str());
             if (x.id > 0) out.push_back(x);
         }
         auto rc = acct_.Api("/rest/v1/rpc/forum_section_counts", "POST", "{}");
         if (rc.ok) for (const auto& o : SplitObjects(rc.body)) {
-            const long id = std::atol(Field(o, "section_id").c_str());
-            for (auto& x : out) if (x.id == id) { x.members = std::atol(Field(o, "members").c_str()); x.threads = std::atol(Field(o, "threads").c_str()); }
+            const long id = okay::numparse::Atol(Field(o, "section_id").c_str());
+            for (auto& x : out) if (x.id == id) { x.members = okay::numparse::Atol(Field(o, "members").c_str()); x.threads = okay::numparse::Atol(Field(o, "threads").c_str()); }
         }
         const std::string me = MyUid();
         if (!me.empty()) {
             auto rm = acct_.Api("/rest/v1/forum_section_members?select=section_id,role&user_id=eq." + me, "GET");
             if (rm.ok) for (const auto& o : SplitObjects(rm.body)) {
-                const long id = std::atol(Field(o, "section_id").c_str());
+                const long id = okay::numparse::Atol(Field(o, "section_id").c_str());
                 for (auto& x : out) if (x.id == id) x.myRole = Field(o, "role");
             }
             auto rb = acct_.Api("/rest/v1/forum_section_bans?select=section_id&user_id=eq." + me, "GET");
             if (rb.ok) for (const auto& o : SplitObjects(rb.body)) {
-                const long id = std::atol(Field(o, "section_id").c_str());
+                const long id = okay::numparse::Atol(Field(o, "section_id").c_str());
                 for (auto& x : out) if (x.id == id) x.banned = true;
             }
         }
@@ -258,7 +258,7 @@ public:
             return 0;
         }
         auto o = SplitObjects(r.body);
-        return o.empty() ? 0 : std::atol(Field(o[0], "id").c_str());
+        return o.empty() ? 0 : okay::numparse::Atol(Field(o[0], "id").c_str());
     }
     bool UpdateSection(long id, const std::string& desc, const std::string& rules, int color) {
         return acct_.Api("/rest/v1/forum_sections?id=eq." + std::to_string(id), "PATCH",
@@ -371,16 +371,7 @@ private:
     }
 
     static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d",
-                   &tm.tm_year,&tm.tm_mon,&tm.tm_mday,&tm.tm_hour,&tm.tm_min,&tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
+        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
 public:
     // Tiny JSON helpers (public so the tests can reach them).

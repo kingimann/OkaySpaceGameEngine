@@ -882,7 +882,13 @@ void DrawCanvas(EditorState& ed, ImVec2 size) {
         if (g.nodes.empty()) { u.pan = ImVec2(60, 60); u.zoom = 1.0f; return; }
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
         for (const auto& n : g.nodes) { x0 = std::min(x0, n.x); y0 = std::min(y0, n.y); x1 = std::max(x1, n.x + kNodeW); y1 = std::max(y1, n.y + NodeH(n)); }
-        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasBounds(x0, y0, x1, y1, csz.x, csz.y, uiS);
+        // UI round 14 (audit item 55): never smaller on screen than Frame All at 100% (the side panel keeps its width here); when the
+        // graph is then bigger than the canvas, the selected node (or the start node) stays in view.
+        const DialogueNode* an = u.primary >= 0 ? g.Find(u.primary) : nullptr;
+        if (!an) an = g.Find(g.start);
+        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasBounds(x0, y0, x1, y1, csz.x, csz.y, uiS, 0.0f, an != nullptr,
+                                                                                an ? an->x : 0.0f, an ? an->y : 0.0f,
+                                                                                an ? an->x + kNodeW : 0.0f, an ? an->y + NodeH(*an) : 0.0f);
         u.zoom = f.zoom; u.pan = ImVec2(f.panX, f.panY);
     };
     if (u.frameReq && csz.x > 10.0f) { u.frameReq = false; frameAll(); }

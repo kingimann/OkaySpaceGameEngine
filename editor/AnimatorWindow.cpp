@@ -315,6 +315,7 @@ struct Ui {
     int hovState = -1;
     // side panel
     float sideW = 380.0f;               // the side panel's width at 100% (drawn times the UI scale; UI round 13)
+    float canvasMore100 = 0.0f;         // how much wider the canvas is with the side panel at its 100% width (Frame All's floor; UI round 14)
     int forceSideTab = -1;              // 0 Inspector, 1 Parameters, 2 Layer, 3 Problems, 4 Clips
     char find[48] = "";
     char paramFilter[48] = "";
@@ -622,7 +623,13 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         const ImVec2 ap = AnyPos(sm);
         x0 = std::min(x0, ap.x); y0 = std::min(y0, ap.y); x1 = std::max(x1, ap.x + kAnyW); y1 = std::max(y1, ap.y + kAnyH);
         if (x1 < x0) return;
-        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasBounds(x0, y0, x1, y1, csz.x, csz.y, uiS);
+        // UI round 14 (audit item 55): never smaller on screen than Frame All at 100% in this window; when the graph is then bigger
+        // than the canvas, the selected state (or the entry state) stays in view.
+        const int entryAt = sm.entry.empty() ? 0 : c.StateIndex(sm.entry);
+        const int anchor = u.primary >= 0 && u.primary < n ? u.primary : entryAt >= 0 && entryAt < n ? entryAt : -1;
+        const float ax = anchor >= 0 ? sm.states[anchor].nx : 0.0f, ay = anchor >= 0 ? sm.states[anchor].ny : 0.0f;
+        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasBounds(x0, y0, x1, y1, csz.x, csz.y, uiS, csz.x + u.canvasMore100,
+                                                                                anchor >= 0, ax, ay, ax + kNodeW, ay + kNodeH);
         u.zoom = f.zoom; u.pan = ImVec2(f.panX, f.panY);
     };
     if (u.frameReq) { u.frameReq = false; frameAll(); }
@@ -754,7 +761,7 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         // The blend in progress: a dot travelling from the source to the target.
         if (playing && trProgress >= 0.0f && !any && e.from == fromIdx && e.to == curIdx)
             dl->AddCircleFilled(Bez(e.p, trProgress), std::max(3.0f, 5.0f * Z), PlayCol());
-        if (first && ((u.labels && u.zoom >= 0.55f) || selected || e.hovered)) {
+        if (first && ((u.labels && okay::edlayout::CanvasLabelsReadable(u.zoom, uiS)) || selected || e.hovered)) {
             std::string lb = TransitionLabel(*first);
             if (e.trs.size() > 1 && !selected) lb += "  (+" + std::to_string(e.trs.size() - 1) + ")";
             const float lfs = fs * 0.82f;
@@ -2895,6 +2902,9 @@ void DrawAnimatorGraph(EditorState& ed) {
     const okay::edlayout::SideSplit sp = okay::edlayout::LaySideSplit(u.sideW, avail.x, sideS);
     u.sideW = sp.sideW100;
     const float splitW = sp.splitW;
+    // UI round 14 (audit item 55): how much wider the canvas is with the side panel and splitter at 100% (Frame All draws no smaller
+    // than Frame All at 100% would); 0 at 100%.
+    u.canvasMore100 = std::max(0.0f, sp.sidePx + splitW - okay::edlayout::LaySideSplit(u.sideW, avail.x, 1.0f).sidePx - 8.0f);
     DrawCanvas(c, u, ImVec2(avail.x - sp.sidePx - splitW, avail.y));
     ImGui::SameLine(0, 0);
     ImGui::InvisibleButton("##agsplit", ImVec2(splitW, avail.y));

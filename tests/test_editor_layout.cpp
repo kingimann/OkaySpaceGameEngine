@@ -1033,6 +1033,51 @@ int main() {
             CHECK(bad.zoom == 1.0f && bad.panX == 0.0f && bad.panY == 0.0f);
             CHECK(FrameCanvasBounds(0.0f, 0.0f, 100.0f, 100.0f, 800.0f, 500.0f, std::nanf("")).zoom == 1.25f);   // a bad scale counts as 1
         }
+        {   // UI round 14, audit item 55: at 150% Frame All never draws the graph smaller on screen than Frame All at 100% did
+            // A 900 x 400 graph; the canvas is 690 px wide at 150% (a 570 px side panel) and 880 px with the panel at 100%.
+            const CanvasFrame old100 = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 880.0f, 640.0f, 1.0f);
+            const float z100 = std::clamp(std::min(800.0f / 900.0f, 560.0f / 400.0f), 0.25f, 1.25f);
+            CHECK(old100.zoom == z100);                                                     // 100%: the old formula, nothing moves
+            const CanvasFrame a = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f, 880.0f);
+            const float fitOnly = (690.0f - 120.0f) / 900.0f / 1.5f;                        // round 13: 42% shown, 63% on screen
+            CHECK(a.zoom > fitOnly + 0.1f);
+            CHECK(std::fabs(a.zoom * 1.5f - z100) < 1e-5f);                                 // on screen: exactly the 100% size
+            CHECK(std::fabs(a.panX + 450.0f * a.zoom * 1.5f - 345.0f) < 1e-3f);             // no anchor: the graph's centre
+            // with an anchor (a node at the left end) the view keeps it in, with the 40 px x 1.5 margin, and stays inside the graph
+            const CanvasFrame b = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f, 880.0f, true, 0.0f, 100.0f, 160.0f, 160.0f);
+            CHECK(b.zoom == a.zoom);
+            const float zb = b.zoom * 1.5f;
+            CHECK(std::fabs(b.panX - 60.0f) < 1e-3f);                                       // the graph's left edge 60 px in
+            CHECK(b.panX + 160.0f * zb <= 690.0f - 60.0f + 1e-3f);                          // the anchor's right edge in view
+            CHECK(std::fabs(b.panY - a.panY) < 1e-3f);                                      // it fits up and down: centred
+            // an anchor at the right end: the view's right edge is the graph's, 60 px in
+            const CanvasFrame r = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f, 880.0f, true, 740.0f, 100.0f, 900.0f, 160.0f);
+            CHECK(std::fabs(r.panX + 900.0f * zb - (690.0f - 60.0f)) < 1e-3f);
+            // an anchor in the middle that is already in view: the graph's centre is kept
+            const CanvasFrame mid = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f, 880.0f, true, 400.0f, 100.0f, 500.0f, 160.0f);
+            CHECK(std::fabs(mid.panX - a.panX) < 1e-3f);
+            // a graph that fits at 150% keeps round 13's fit (bigger than the floor) and is centred, whatever the anchor
+            const CanvasFrame small = FrameCanvasBounds(20.0f, 10.0f, 500.0f, 210.0f, 800.0f, 500.0f, 1.5f, 900.0f, true, 20.0f, 10.0f, 180.0f, 70.0f);
+            CHECK(std::fabs(small.zoom - 680.0f / 480.0f / 1.5f) < 1e-5f);
+            CHECK(std::fabs(small.panX + 260.0f * small.zoom * 1.5f - 400.0f) < 1e-3f);
+            // no canvasW100 (0): the floor is the 100% fit in the same canvas; a bad anchor is ignored; at 100% an anchor only
+            // matters when even 25% does not fit
+            const CanvasFrame d = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f);
+            CHECK(std::fabs(d.zoom * 1.5f - (690.0f - 80.0f) / 900.0f) < 1e-5f);
+            const CanvasFrame nanA = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f, 880.0f, true, std::nanf(""), 0.0f, 1.0f, 1.0f);
+            CHECK(nanA.panX == a.panX && nanA.panY == a.panY);
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 880.0f, 640.0f, 1.0f, 0.0f, true, 0.0f, 0.0f, 100.0f, 60.0f).panX == old100.panX);
+            const CanvasFrame huge = FrameCanvasBounds(0.0f, 0.0f, 8000.0f, 400.0f, 800.0f, 500.0f, 1.0f, 0.0f, true, 0.0f, 0.0f, 160.0f, 60.0f);
+            CHECK(huge.zoom == 0.25f && std::fabs(huge.panX - 40.0f) < 1e-3f);             // the anchor's end of the graph, 40 px in
+            // the shown zoom never passes 125%, even when the 100% fit is bigger than 150%'s
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 100.0f, 100.0f, 800.0f, 500.0f, 0.5f, 800.0f).zoom == 1.25f);
+        }
+        {   // UI round 14, audit item 56: arrow labels show when their text is as big on screen as the smallest at 100% (55%)
+            CHECK(CanvasLabelsReadable(0.55f, 1.0f) && !CanvasLabelsReadable(0.54f, 1.0f));   // 100%: the old rule exactly
+            CHECK(CanvasLabelsReadable(0.48f, 1.5f) && CanvasLabelsReadable(0.37f, 1.5f) && !CanvasLabelsReadable(0.36f, 1.5f));
+            CHECK(CanvasLabelsReadable(0.28f, 2.0f) && !CanvasLabelsReadable(0.27f, 2.0f));
+            CHECK(!CanvasLabelsReadable(std::nanf(""), 1.0f) && CanvasLabelsReadable(0.6f, std::nanf("")));   // a bad scale counts as 1
+        }
         // audit item 50: the Behavior Tree's own numbers (360 px, at least 240, at most 50%)
         CHECK(LaySideSplit(360.0f, 1200.0f, 1.0f, 240.0f, 0.5f, 360.0f).sidePx == 360.0f);
         CHECK(LaySideSplit(360.0f, 1200.0f, 1.5f, 240.0f, 0.5f, 360.0f).sidePx == 540.0f);

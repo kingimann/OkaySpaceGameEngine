@@ -726,20 +726,56 @@ inline float CanvasUiScale(float uiScale) {
     return std::clamp(uiScale, 0.5f, 4.0f);
 }
 
-/// UI round 13 (audit items 48, 50, 51): "Frame All" for a node canvas (Animator, Behavior Tree, Dialogue). The graph's bounds
-/// (x0, y0)-(x1, y1) in graph units are fitted inside a canvas of cw x ch pixels, with 40 px times the scale left round them, and
-/// centred. The canvas draws graph units at zoom x uiS pixels, so the zoom returned (0.25 to 1.25) is the one the person sees.
-/// At uiS 1 this is the old formula exactly. Bad numbers give zoom 1 and no pan.
+/// UI round 13 (audit items 48, 50, 51) and round 14 (audit item 55): "Frame All" for a node canvas (Animator, Behavior Tree,
+/// Dialogue). The graph's bounds (x0, y0)-(x1, y1) in graph units are fitted inside a canvas of cw x ch pixels, with 40 px times the
+/// scale left round them, and centred. The canvas draws graph units at zoom x uiS pixels, so the zoom returned (0.25 to 1.25) is the
+/// one the person sees. At uiS 1 this is the old formula exactly. Bad numbers give zoom 1 and no pan.
+///
+/// Round 14's rule (the round 13 trade-off): Frame All never draws the graph smaller on screen than Frame All at 100% did in the same
+/// window. `cw100` is the canvas's width with the window's side panels at their 100% widths (0 or less: cw); the 100% fit (40 px
+/// round it, zoom 0.25 to 1.25) of the graph in cw100 x ch is the smallest on-screen zoom (zoom x uiS) used. When the graph is then
+/// bigger than the canvas, the view stays inside the graph and keeps the anchor (ax0, ay0)-(ax1, ay1) in view (the selected node, or
+/// the entry node; `hasAnchor` false: the graph's centre), so the person pans to the rest instead of the nodes shrinking.
 struct CanvasFrame { float zoom = 1.0f, panX = 0.0f, panY = 0.0f; };
-inline CanvasFrame FrameCanvasBounds(float x0, float y0, float x1, float y1, float cw, float ch, float uiS) {
+/// The centre (graph units) of a view `view` units long on one axis of the graph [g0, g1]: the graph's centre, moved the least so
+/// that [a0, a1] (with `m` units round it) is inside the view, while the view stays inside the graph (and `m`), when the graph with
+/// its margins is longer than the view.
+inline float FrameAxisCentre(float g0, float g1, float view, bool hasAnchor, float a0, float a1, float m) {
+    const float c = (g0 + g1) * 0.5f;
+    if (!hasAnchor || g1 - g0 + 2.0f * m <= view + 1e-3f) return c;
+    const float lo = std::max(g0 + view * 0.5f - m, a1 + m - view * 0.5f);    // the anchor's far side and the graph's start in view
+    const float hi = std::min(g1 - view * 0.5f + m, a0 - m + view * 0.5f);    // the anchor's near side and the graph's end in view
+    if (lo <= hi) return std::clamp(c, lo, hi);
+    return (a0 + a1) * 0.5f;   // the anchor is bigger than the view: centre it
+}
+inline CanvasFrame FrameCanvasBounds(float x0, float y0, float x1, float y1, float cw, float ch, float uiS, float cw100 = 0.0f,
+                                     bool hasAnchor = false, float ax0 = 0.0f, float ay0 = 0.0f, float ax1 = 0.0f, float ay1 = 0.0f) {
     CanvasFrame f;
     if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(cw) || !std::isfinite(ch))
         return f;
+    if (!std::isfinite(cw100) || !(cw100 > 0.0f)) cw100 = cw;
+    if (hasAnchor && (!std::isfinite(ax0) || !std::isfinite(ay0) || !std::isfinite(ax1) || !std::isfinite(ay1) || ax1 < ax0 || ay1 < ay0))
+        hasAnchor = false;
     const float s = CanvasUiScale(uiS);
-    f.zoom = std::clamp(std::min((cw - 80.0f * s) / std::max(x1 - x0, 1.0f), (ch - 80.0f * s) / std::max(y1 - y0, 1.0f)) / s, 0.25f, 1.25f);
-    f.panX = cw * 0.5f - (x0 + x1) * 0.5f * f.zoom * s;
-    f.panY = ch * 0.5f - (y0 + y1) * 0.5f * f.zoom * s;
+    const float gw = std::max(x1 - x0, 1.0f), gh = std::max(y1 - y0, 1.0f);
+    const float fit = std::clamp(std::min((cw - 80.0f * s) / gw, (ch - 80.0f * s) / gh) / s, 0.25f, 1.25f);
+    const float onScreen100 = std::clamp(std::min((cw100 - 80.0f) / gw, (ch - 80.0f) / gh), 0.25f, 1.25f);
+    f.zoom = std::clamp(std::max(fit, onScreen100 / s), 0.25f, 1.25f);
+    const float z = f.zoom * s;   // graph units to pixels
+    const float m = 40.0f * s / z;   // the 40 px margin in graph units
+    const float cx = FrameAxisCentre(x0, x1, cw / z, hasAnchor, ax0, ax1, m);
+    const float cy = FrameAxisCentre(y0, y1, ch / z, hasAnchor, ay0, ay1, m);
+    f.panX = cw * 0.5f - cx * z;
+    f.panY = ch * 0.5f - cy * z;
     return f;
+}
+
+/// UI round 14 (audit item 56): whether a node canvas's arrow labels are drawn. They are readable when their text on screen is at
+/// least as big as the smallest label 100% showed (55% zoom). The canvas draws the graph `uiS` times bigger, so the size on screen is
+/// zoom x uiS: at 100% the old 55% rule exactly, at 150% labels show down to about 37% zoom. Bad numbers: not drawn.
+inline bool CanvasLabelsReadable(float zoom, float uiS) {
+    if (!std::isfinite(zoom)) return false;
+    return zoom * CanvasUiScale(uiS) >= 0.55f - 1e-4f;
 }
 
 /// UI round 13 (audit item 48): the Animator's side panel beside its canvas. `sideW100` is the panel's width written for 100% (what the

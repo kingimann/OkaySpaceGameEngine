@@ -282,6 +282,7 @@ struct Ui {
     int renaming = -1; char renameBuf[64] = ""; bool renameFocus = false;
     int dragNode = -1; bool dragPushed = false, dragMoved = false; int dropTarget = -1;
     float sideW = 360.0f, paletteW = 180.0f;
+    float canvasMore100 = 0.0f;       // how much wider the canvas is with the palette and side panel at 100% (Frame All's floor; UI round 14)
     int forceSideTab = -1;            // 0 Node, 1 Blackboard, 2 Issues, 3 Runner
     char find[48] = "";
     std::string clipboard;            // a subtree, as tree text
@@ -467,7 +468,13 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
     auto frameAll = [&]() {
         float x0, y0, x1, y1;
         if (!bounds(x0, y0, x1, y1)) { u.pan = ImVec2(csz.x * 0.5f - kNodeW * 0.5f * uiS, 40.0f * uiS); u.zoom = 1.0f; return; }
-        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasBounds(x0, y0, x1, y1, csz.x, csz.y, uiS);
+        // UI round 14 (audit item 55): never smaller on screen than Frame All at 100% in this window; when the tree is then bigger
+        // than the canvas, the selected node (or the root) stays in view.
+        const BtNode* an = u.primary >= 0 ? t.Find(u.primary) : nullptr;
+        if (!an && t.root >= 0) an = t.Find(t.root);
+        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasBounds(x0, y0, x1, y1, csz.x, csz.y, uiS, csz.x + u.canvasMore100, an != nullptr,
+                                                                                an ? an->x : 0.0f, an ? an->y : 0.0f,
+                                                                                an ? an->x + kNodeW : 0.0f, an ? an->y + kNodeH : 0.0f);
         u.zoom = f.zoom; u.pan = ImVec2(f.panX, f.panY);
     };
     if (u.frameReq) { u.frameReq = false; frameAll(); }
@@ -1784,6 +1791,11 @@ void DrawBehaviorTreeWindow(EditorState& ed) {
     float sidePx = sp.sidePx;
     const float palW = u.showPalette ? UiPx(u.paletteW) : 0.0f;
     const float palGap = UiPx(4.0f);
+    // UI round 14 (audit item 55): how much wider the canvas is with the palette, side panel and splitter at 100% (Frame All draws no
+    // smaller than Frame All at 100% would); 0 at 100%.
+    u.canvasMore100 = std::max(0.0f, sidePx + sp.splitW + (u.showPalette ? palW + palGap : 0.0f) -
+                                         okay::edlayout::LaySideSplit(u.sideW, avail.x, 1.0f, 240.0f, 0.5f, 360.0f).sidePx - 8.0f -
+                                         (u.showPalette ? u.paletteW + 4.0f : 0.0f));
     if (u.showPalette) { DrawPalette(c, u, ImVec2(palW, avail.y)); ImGui::SameLine(0, palGap); }
     DrawCanvas(c, u, ImVec2(avail.x - sidePx - sp.splitW - (u.showPalette ? palW + palGap : 0.0f), avail.y));
     ImGui::SameLine(0, 0);

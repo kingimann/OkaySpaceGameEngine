@@ -162,6 +162,24 @@ bool ClipPicker(const char* id, std::string& value, okay::Scene* scene);
 bool KeyPicker(const char* id, std::string& key, bool& dirty);
 // A Color as a packed Dear ImGui colour (main.cpp).
 ImU32 ToColor(const okay::Color& c);
+// Panel visibility flags (main.cpp; the panel table and the layouts are PanelLayout.cpp).
+extern bool g_showHierarchy, g_showInspector, g_showProblems, g_showGame, g_showProfiler, g_showCrashLog;
+extern bool g_showInputActions, g_showInputDebug, g_showCommandLine, g_showAudioMixer, g_showSpriteEditor;
+extern bool g_showUIThemer, g_showModeling, g_showUVEditor, g_showHistory, g_showSceneSettings, g_showUIEditor;
+extern bool g_showVisualScript;
+// Layout requests and state (main.cpp): rebuild, a preset to build, a saved layout's ini text, the layout's name,
+// whether the start-up layout was decided, the side tabs and the Scene dock node.
+extern bool g_resetLayout;
+extern int  g_layoutRequest;
+extern std::string g_layoutPendingIni;
+extern std::string g_layoutName;
+extern bool g_layoutSettled;
+extern int  g_sideTabs;
+extern ImGuiID g_sceneDockId;
+// A file in the editor's own per-user folder (main.cpp).
+std::string EditorFile(const char* name);
+// The "Save Layout" dialog, drawn once per frame (main.cpp).
+void DrawLayoutPopups();
 // File picker for any importable model (multi-select hands every chosen path to the callback) (main.cpp).
 void OpenModelFileDialog(const char* title, bool multi, okay::filedialog::Callback cb);
 #if defined(OKAY_XBOX_UWP_EXPORT)

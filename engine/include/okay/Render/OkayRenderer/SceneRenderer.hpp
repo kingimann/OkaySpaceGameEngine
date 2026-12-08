@@ -29,6 +29,7 @@
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Render/OkayRenderer/ScreenEffects.hpp"
 #include "okay/Render/OkayRenderer/VolumetricFog.hpp"
+#include "okay/Render/OkayRenderer/Water.hpp"
 #include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
@@ -39,6 +40,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <string>
@@ -225,6 +227,13 @@ public:
         bool decalsClustered = false;            ///< the decals went through the light clusters (lit CLUSTERED)
         std::uint32_t transmissive = 0;          ///< see-through items (MeshRenderer::transmission) drawn after the copy
         bool refraction = false;                 ///< the frame behind them was copied for them to refract
+        // ---- water (Water.hpp; docs/rendering/okay_renderer.md "Water") ----
+        std::uint32_t waterItems = 0;            ///< Water surfaces drawn with lit WATER (after the frame copy)
+        bool oceanFft = false;                   ///< the FFT ocean ran on the GPU this frame (ocean.okayshader)
+        bool waterGerstner = false;              ///< a water surface summed Gerstner waves per pixel instead
+        bool caustics = false;                   ///< the caustics picture was drawn
+        bool underwater = false;                 ///< the camera was under a water surface: the underwater pass ran
+        bool waterReflections = false;           ///< the water marched its screen-space reflections
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
     std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
@@ -315,6 +324,10 @@ public:
     /// The ray-traced programs were built (the device has compute and the driver took them).
     bool RayTracingReady() const { return m_rtOn; }
     // ---- end of the ray tracing block ----
+    /// Water surfaces drawn by lit WATER (Water.hpp: the waves per pixel, refraction, absorption, reflections, foam,
+    /// caustics and the underwater view). Off (this switch, or OKAY_WATER=0 when the program starts): the Water's mesh drawn
+    /// as any alpha-blended item, as before.
+    static bool& WaterSurfaces() { static bool on = !(std::getenv("OKAY_WATER") && std::string(std::getenv("OKAY_WATER")) == "0"); return on; }
     const Stats& LastStats() const { return m_stats; }
     /// The pictures on the device: DDS pictures block-compressed, every picture streamed by mip level (Textures.hpp).
     TextureStreamer& Textures() { return *m_streamer; }
@@ -342,6 +355,8 @@ public:
         bool shadowCache = true;
         /// The camera effects this renderer may run (a scene's post settings choose which a frame uses).
         CameraEffectSwitches camera;
+        /// The water pieces (DisplaySettings' water switches).
+        WaterSettings water;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -433,7 +448,11 @@ private:
     bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched, const MeshEntry** entry = nullptr);
     /// Opaque items' distance from `eye` into `target` (w x h) in `view`; `minScreen` > 0 keeps only the items covering at
     /// least that fraction of the view height (the occluders).
-    void DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h, float minScreen);
+    /// `skipWater`: leave the Water surfaces out (the water's own picture of what is behind it).
+    void DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h, float minScreen,
+                         bool skipWater = false);
+    /// m_fogDepthRt at w x h (the frame's full-size distance picture: the volumetric fog's and the water's).
+    bool EnsureFullDepthTarget(int w, int h);
     /// Occlusion culling: the occluder depth that has arrived becomes m_occ; the items it hides are left out of m_occItems;
     /// this frame's occluders are drawn and their read-back started. Returns the colour pass's item list.
     const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye);
@@ -487,6 +506,26 @@ private:
     // ---- screen effects (TAA, SSR): the motion / surface passes and the previous frame's matrices ----
     ScreenSettings m_screenSettings;
     ScreenEffects m_screenFx;
+    // ---- water (Water.hpp): lit WATER, the ocean, caustics and underwater passes; this frame's water ----
+    WaterPasses m_water;
+    bool m_waterTried = false, m_waterOk = false;
+    ProgramHandle m_waterProg;                                  // lit with WATER (and this renderer's CLUSTERED / RAYTRACED)
+    std::unordered_map<std::string, std::uint8_t> m_waterStage; // its texture and buffer stages
+    std::unordered_map<std::string, UniformHandle> m_waterU;    // its own uniforms (u_water*)
+    std::vector<std::size_t> m_waterItems;                      // this frame's water surfaces (indices into the drawn list)
+    struct WaterFrame {
+        const void* main = nullptr;    // the Water whose ocean and caustics this frame computed
+        bool fft = false;              // its FFT ocean is in m_water's buffer
+        bool caustics = false;
+        float causticRect[3] = {0, 0, 0};
+        bool under = false;            // the camera is under the main water's surface
+        float plane[4] = {0, 0, 0, 0}; // its surface at the camera: height, dh/dx, dh/dz, its level
+        bool distance = false;         // m_fogDepthRt holds this frame's distances (drawn before the see-through view)
+    } m_waterFrame;
+    Vec3 m_eyeFrame{0, 0, 0};          // this frame's camera (the water's under-the-surface test per item)
+    bool BuildWaterProgram();
+    void PrepareWater(const Scene& scene, const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye, int w, int h);
+    void SetWaterUniforms(const visibility::Item& it);
     VolumetricFog m_volFog;
     bool m_volTried = false, m_volOk = false;
     RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)

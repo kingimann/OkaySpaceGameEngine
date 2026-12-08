@@ -25300,8 +25300,22 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Speed##wat");
             {
                 int st = (int)w->style;
-                if (ImGui::Combo("Style##wat", &st, "Classic\0Ocean\0Calm lake\0")) { w->style = (Water::WaveStyle)st; w->Apply(); ed.dirty = true; }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Classic: the original rolling waves.\nOcean: travelling waves with sharp crests.\nCalm lake: the same, low and gentle.\nBoats and floating things follow Ocean and Calm exactly.");
+                if (ImGui::Combo("Style##wat", &st, "Classic\0Ocean\0Calm lake\0Ocean spectrum\0")) { w->style = (Water::WaveStyle)st; w->Apply(); ed.dirty = true; }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Classic: the original rolling waves.\nOcean: travelling waves with sharp crests.\nCalm lake: the same, low and gentle.\nOcean spectrum: thousands of waves made by the wind (an FFT ocean).\nBoats and floating things follow Ocean, Calm and Ocean spectrum exactly.");
+                if (w->style == Water::WaveStyle::Spectrum) {
+                    if (ImGui::Combo("Spectrum##wat", &w->spectrumKind, "Phillips\0JONSWAP\0")) ed.dirty = true;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The wave spectrum (how much of each wave length the wind makes).\nPhillips: a fully grown sea.\nJONSWAP: a sea still growing with the distance the wind has blown (fetch), with a sharper peak.");
+                    if (ImGui::DragFloat("Wind##wat", &w->windSpeed, 0.1f, 0.5f, 60.0f, "%.1f m/s")) ed.dirty = true;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Wind speed 10 m above the water. Stronger wind, bigger and longer waves.");
+                    if (ImGui::DragFloat("Fetch##wat", &w->fetch, 1.0f, 0.1f, 10000.0f, "%.0f km")) ed.dirty = true;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("How far the wind has blown over open water (JONSWAP). Short fetch, smaller waves.");
+                    if (ImGui::DragFloat("Repeat size##wat", &w->patchSize, 1.0f, 4.0f, 4000.0f, "%.0f m")) ed.dirty = true;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Metres before the big swell repeats (the short waves repeat at another size, so it does not show).");
+                    if (ImGui::SliderFloat("Choppiness##wat", &w->choppiness, 0.0f, 3.0f)) ed.dirty = true;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = round waves, 1 = sharp crests, above 1 the crests fold over (more foam).");
+                    if (ImGui::DragFloat("Wave scale##wat", &w->spectrumScale, 0.01f, 0.0f, 20.0f)) ed.dirty = true;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Multiplies the wave heights the wind gives.");
+                }
                 if (w->style != Water::WaveStyle::Classic) {
                     if (ImGui::DragFloat("Direction##wat", &w->waveDirection, 1.0f, -360.0f, 360.0f, "%.0f deg")) ed.dirty = true;
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Which way the main swell runs (degrees from +X towards +Z).");
@@ -25366,6 +25380,14 @@ void DrawInspector(EditorState& ed) {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Blue-green murk when the camera goes under the surface.");
                 if (ImGui::Checkbox("Bubbles##wat", &w->bubbles)) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bubbles rise around the camera when it is under the water.");
+                if (ImGui::SliderFloat("Crest foam point##wat", &w->foamThreshold, -1.0f, 1.0f)) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("How bunched up a crest must be for foam (the surface's Jacobian below this; 1 = flat water). Higher, more foam.");
+                if (ImGui::SliderFloat("Caustics##wat", &w->causticStrength, 0.0f, 4.0f)) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bright moving light patterns on the bottom under the waves (caustics). 0 = none.");
+                if (ImGui::DragFloat("Caustics depth##wat", &w->causticDepth, 0.05f, 0.05f, 200.0f, "%.1f m")) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Metres below the surface where the light patterns are sharpest.");
+                if (ImGui::SliderFloat("Refraction##wat", &w->refractionStrength, 0.0f, 2.0f)) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("How far the waves bend what is under the water (refraction). 1 = real water, 0 = straight through.");
             }
         }
     }

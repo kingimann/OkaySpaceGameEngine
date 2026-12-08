@@ -236,10 +236,17 @@ int main() {
                  {{"CLUSTERED", 1.0f}}, {{"CLUSTERED", 1.0f}, {"SKINNED", 1.0f}}, {{"CLUSTERED", 1.0f}, {"INSTANCED", 1.0f}}}) {
             const CompiledProgram cl = CompileFile("lit", "", defs);
             CheckProgram(cl, "lit clustered");
-            CHECK(cl.buffers.size() == 2 && cl.buffers[0].name == "lights" && cl.buffers[0].inFragment && cl.buffers[1].inFragment &&
+            // (the third, WATER's `ocean`, is read by no stage here: it takes none)
+            CHECK(cl.buffers.size() == 3 && cl.buffers[0].name == "lights" && cl.buffers[0].inFragment && cl.buffers[1].inFragment &&
                   cl.buffers[0].stage == (int)cl.textures.size() && cl.buffers[1].stage == (int)cl.textures.size() + 1 &&
-                  cl.buffers[1].stage < 16);
+                  cl.buffers[1].stage < 16 && cl.buffers[2].name == "ocean" && cl.buffers[2].stage == -1);
             CHECK(Has(cl.fragment.glsl, "okb_clusters") && !Has(cl.fragment.glsl, "u_lightPos") && !Has(cl.fragment.glsl, "u_localShadow"));
+        }
+        // WATER (the Water's surface): its FFT ocean is the third buffer, the 16th stage with the clusters' two.
+        {
+            const CompiledProgram wt = CompileFile("lit", "", {{"CLUSTERED", 1.0f}, {"RAYTRACED", 1.0f}, {"WATER", 1.0f}});
+            CheckProgram(wt, "lit clustered raytraced water");
+            CHECK(wt.buffers.size() == 3 && wt.buffers[2].name == "ocean" && wt.buffers[2].inFragment && wt.buffers[2].stage == 15);
         }
         const CompiledProgram fixed = CompileFile("lit");
         CHECK(!Has(fixed.fragment.glsl, "okb_") && Has(fixed.fragment.glsl, "u_lightPos") && !Has(fixed.fragment.glsl, "u_clusterGrid"));

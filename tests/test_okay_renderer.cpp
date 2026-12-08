@@ -11,6 +11,7 @@
 #include "okay/Core/DisplaySettings.hpp"
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
+#include "okay/Components/Water.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/ModelImport.hpp"
@@ -804,6 +805,41 @@ int main() {
                         frame();
                         CHECK(cam.physicalBloom && cam.lut && cam.bokeh && cam.motionBlur && cam.filmGrain && cam.autoExposure == compute);
                         CHECK(up.renderScale == 0.85f && up.sharpen == UpscaleSettings().sharpen && !up.dynamic);
+                    }
+                    // The water's switches (Water.hpp): followed the same way; the FFT ocean needs compute.
+                    {
+                        const WaterSettings& wat = sc->Screen().water;
+                        CHECK(DisplaySettings::RendererSupported(RS::OceanWaves) == compute);
+                        CHECK(wat.fftWaves == compute && wat.refraction && wat.reflections && wat.foam && wat.caustics && wat.underwater);
+                        for (RS c : {RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater})
+                            CHECK(DisplaySettings::SetRendererSwitch(c, 0));
+                        frame();
+                        CHECK(!wat.refraction && !wat.reflections && !wat.foam && !wat.caustics && !wat.underwater);
+                        for (RS c : {RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater})
+                            CHECK(DisplaySettings::SetRendererSwitch(c, 1));
+                        frame();
+                        CHECK(wat.refraction && wat.reflections && wat.foam && wat.caustics && wat.underwater);
+                        // A sea with the Ocean spectrum draws with lit WATER (the FFT ocean where there is compute), from
+                        // above and from under the surface; OKAY_WATER's switch off draws it as before.
+                        Scene sea{"water on Noop"};
+                        GameObject* go = sea.CreateGameObject("Sea");
+                        auto* w = go->AddComponent<Water>();
+                        w->style = Water::WaveStyle::Spectrum; w->size = 200.0f; w->resolution = 32; w->underwaterEffect = true; w->depth = 20.0f;
+                        GameObject* sun = sea.CreateGameObject("Sun");
+                        sun->AddComponent<Light>();
+                        sea.Start(); sea.Update(0.1f); ApplySceneLight(sea);
+                        const Vec3 high{0.0f, 6.0f, 8.0f}, low{0.0f, -3.0f, 8.0f};
+                        CHECK(r->RenderScene(sea, TestView(high), high, 64, 48, clear) != nullptr);
+                        std::printf("  water on Noop: %u water surfaces, FFT ocean %s, caustics %s\n", sc->LastStats().waterItems,
+                                    sc->LastStats().oceanFft ? "yes" : "no", sc->LastStats().caustics ? "yes" : "no");
+                        CHECK(sc->LastStats().waterItems == 1 && sc->LastStats().oceanFft == compute);
+                        CHECK(r->RenderScene(sea, TestView(low), low, 64, 48, clear) != nullptr);
+                        CHECK(sc->LastStats().waterItems == 1);
+                        SceneRenderer::WaterSurfaces() = false;
+                        CHECK(r->RenderScene(sea, TestView(high), high, 64, 48, clear) != nullptr);
+                        CHECK(sc->LastStats().waterItems == 0);
+                        SceneRenderer::WaterSurfaces() = true;
+                        ApplySceneLight(lamps);   // the steps below draw the lamps again
                     }
                     if (compute) {   // the light clusters off and on again: lit is built again between two frames
                         CHECK(DisplaySettings::SetRendererSwitch(RS::ManyLights, 0));

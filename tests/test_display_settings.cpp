@@ -242,7 +242,7 @@ int main() {
         CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25);
         // The shadow switches, appended after the render scale: soft shadows by distance from Medium, contact shadows from
         // High (with the detailed corner shading they ride on, also from High), the shadow cache at every level.
-        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 29);
+        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 35);
         {
             const RS sh[] = {RS::SoftShadows, RS::ContactShadows, RS::ShadowCache};
             const char* keys[] = {"soft_shadows", "contact_shadows", "shadow_cache"};
@@ -258,6 +258,25 @@ int main() {
                 CHECK(f[(int)RS::ContactShadows] == 0 || f[(int)RS::AmbientOcclusion] == 2);   // they need the detailed pass
             }
             CHECK(DisplaySettings::EnvOverride(RS::SoftShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ContactShadows, "on") == 1);
+        }
+        // The water's switches: appended after the shadow switches, with their keys and variables.
+        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 35);
+        {
+            const RS water[] = {RS::OceanWaves, RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater};
+            const char* keys[] = {"ocean_waves", "water_refraction", "water_reflections", "water_foam", "caustics", "underwater"};
+            const char* envs[] = {"OKAY_OCEAN_FFT", "OKAY_WATER_REFRACTION", "OKAY_WATER_SSR", "OKAY_WATER_FOAM", "OKAY_CAUSTICS", "OKAY_UNDERWATER"};
+            for (int k = 0; k < 6; ++k) {
+                const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(water[k]);
+                CHECK(std::string(info.key) == keys[k] && info.env && std::string(info.env) == envs[k] && info.values == 2);
+            }
+            // In the levels: the FFT ocean and the caustics from High (Gerstner waves below), the water's reflections from
+            // Medium, refraction, foam and the underwater view at every level.
+            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) {
+                const int* f = DisplaySettings::Preset(q).features;
+                CHECK(f[(int)RS::OceanWaves] == (q >= 2 ? 1 : 0) && f[(int)RS::Caustics] == (q >= 2 ? 1 : 0));
+                CHECK(f[(int)RS::WaterReflections] == (q >= 1 ? 1 : 0));
+                CHECK(f[(int)RS::WaterRefraction] == 1 && f[(int)RS::WaterFoam] == 1 && f[(int)RS::Underwater] == 1);
+            }
         }
         {
             const RS camUp[] = {RS::AutoExposure, RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain,

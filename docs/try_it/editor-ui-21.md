@@ -1,6 +1,6 @@
 ---
 id: editor-ui-21
-row: | editor-ui-21 | A narrow Inspector or form puts each label above its box (one look, no labels after boxes); the top bar's language box never meets the Layout dropdown; Project panel at 150%: bigger tiles with names in line, side rows that fit, a toolbar that wraps in a narrow dock, an empty-folder message in the editor's one look | Editor: the Inspector in a small window; a project with languages (top bar); the Project panel; Edit > Appearance > UI scale 1.50x | editor_layout, project_layout and okayui tests built on the branch; screenshots on Linux (Xvfb); not opened on Windows |
+row: | editor-ui-21 | A narrow Inspector or form puts each label above its box (one look, no labels after boxes); the top bar's language box never meets the Layout dropdown; Project panel at 150%: bigger tiles with names in line, side rows that fit, a toolbar that wraps in a narrow dock, an empty-folder message in the editor's one look | Editor: the Inspector in a small window; a project with languages (top bar); the Project panel; Edit > Appearance > UI scale 1.50x | editor_layout, project_layout and okayui tests on a first build; the last changes only syntax-checked (low disk); screenshots on Linux (Xvfb) in part; not opened on Windows |
 ---
 ## Editor UI, round 21: labels above boxes in a narrow form, the language box in the top bar, the Project panel at 150%
 
@@ -40,6 +40,8 @@ should be fixed. Round 21 (`docs/editor/editor_ui_audit.md`, batch 21, items 79 
    At 1.00x the panel looks as before, except the picture tiles (same size as the others now) and the empty-folder message (the one
    look).
 
-**Checked:** see the audit's batch 21 for the exact test counts. Before / after screenshots on Linux (Xvfb, OpenGL on Mesa).
+**Checked:** see the audit's batch 21 for the exact test counts. Before / after screenshots on Linux (Xvfb, OpenGL on Mesa) of steps 1
+and 2 (1280 x 800). **Not yet built or photographed** (the build machine ran short of disk): step 2 at 960 x 720 (the Layout arrow and
+the dot-only readout), and step 3's final form (the compact toolbar, the 40 px least tile, the panel's spacing kept at its 100% size).
 **Not checked:** Windows, a real GPU, a real 150% display. Dragging files onto a folder tile and the right-click menus were looked at in
 the code only (they share the editor's menu and drop look and did not change).

@@ -8,6 +8,9 @@
 #include "okay/Math/Mat4.hpp"        // Render3DTexture
 #include "okay/Math/Vec2.hpp"        // g_lastUICanvas
 #include "PainterBridge.hpp"         // okay::pb::Renderer
+#include "ScriptIde.hpp"             // scriptide::QuickFix (ScriptLint)
+#include <unordered_map>
+#include <unordered_set>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -20,6 +23,39 @@ namespace okay { class Component; struct Color; }
 
 // The Script Editor's live (unsaved) text for a script, or null (main.cpp).
 const char* PeekCodeBuffer(void* key);
+// Script lint, the live script buffers and the Play pointer decisions (main.cpp, outside namespace oked); the self-test
+// (EditorSelfTest.cpp) checks them.
+struct ScriptLint {
+    int line;
+    std::string msg;
+    // Machine-applicable quick-fix (empty = none): replace whole-word `bad` with
+    // `fix` on `line` — powers the editor's click-to-fix gutter action.
+    std::string bad, fix;
+    int column = 0;   ///< 1-based, 0 = the whole line
+    std::vector<scriptide::QuickFix> fixes;   ///< more fixes (the built-in checks' and plugins'), shown by Alt+Enter
+};
+std::vector<ScriptLint> AnalyzeScriptWarnings(
+        const std::string& src,
+        const std::unordered_set<std::string>& known,
+        const std::unordered_map<std::string, int>& maxArgs);
+void SetCodeBuffer(void* key, const std::string& text);
+void CompileOpenScriptBuffers(okay::Scene& scene);
+bool ReleasePlayCursor(bool playing, bool wantText, bool escapeDown, bool& released);
+struct PlayPointerFrame {
+    bool released = false;
+    bool editorSeesMouse = true;
+    bool feedEscapeToGame = false;
+    /// This frame entered Play, or the user clicked the Game view, while a
+    /// text field still owned the keyboard. Clear it and feed the game.
+    bool clearTextFocus = false;
+    /// Keys and mouse go to the game. False while the user is typing in a
+    /// field they clicked during Play.
+    bool feedGame = false;
+};
+PlayPointerFrame DecidePlayPointer(bool playing, bool wantText, bool escapeEdge,
+                                         bool escapeHeld, bool wasReleased, bool grabbed,
+                                         bool gameClicked = false, bool playStarted = false);
+bool PlayStopShortcut(bool ctrl, bool keyPressed);
 
 namespace oked {
 

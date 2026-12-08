@@ -75,8 +75,13 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = Mix(h, std::hash<std::string>{}(mr.aoMap));
     h = Mix(h, std::hash<std::string>{}(mr.metallicRoughnessMap));
     h = Mix(h, std::hash<std::string>{}(mr.emissiveMap));
-    for (const std::string* m : {&mr.clearCoatMap, &mr.clearCoatRoughnessMap, &mr.sheenColorMap, &mr.sheenRoughnessMap, &mr.anisotropyMap})
-        h = Mix(h, std::hash<std::string>{}(*m));
+    // The richer models' maps likewise only when set: mixing an empty name's hash in still changes every key (it reordered
+    // cubes400 again, 1990 > 1989, measured). Each set map is mixed with its place.
+    std::uint64_t mapPlace = 100;
+    for (const std::string* m : {&mr.clearCoatMap, &mr.clearCoatRoughnessMap, &mr.sheenColorMap, &mr.sheenRoughnessMap, &mr.anisotropyMap}) {
+        ++mapPlace;
+        if (!m->empty()) { h = Mix(h, mapPlace); h = Mix(h, std::hash<std::string>{}(*m)); }
+    }
     return h;
 }
 

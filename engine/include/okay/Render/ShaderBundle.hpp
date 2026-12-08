@@ -26,7 +26,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -299,5 +302,127 @@ private:
     std::map<std::string, std::vector<unsigned char>> made_;
     int compiled_ = 0, hits_ = 0;
 };
+
+// ---- One folder on disk as the caches' read / write functions -----------------------------------------------------------------------
+// `utf8Dir` is the folder (UTF-8). A write goes to "<name>.tmp" first and is renamed into place, so another editor reading the same
+// folder never sees half a file; any failure is "not kept" (the caller compiles again next time).
+inline Bundle::ReadFn FolderReader(const std::string& utf8Dir) {
+    const std::filesystem::path dir = std::filesystem::u8path(utf8Dir);
+    return [dir](const std::string& name, std::vector<unsigned char>& out) {
+        std::ifstream in(dir / name, std::ios::binary);
+        if (!in) return false;
+        out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        return true;
+    };
+}
+inline CompileCache::WriteFn FolderWriter(const std::string& utf8Dir) {
+    const std::filesystem::path dir = std::filesystem::u8path(utf8Dir);
+    return [dir](const std::string& name, const std::vector<unsigned char>& bytes) {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const std::filesystem::path tmp = dir / (name + ".tmp");
+        {
+            std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
+            if (!o) return false;
+            o.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
+            if (!o) return false;
+        }
+        std::filesystem::rename(tmp, dir / name, ec);
+        if (ec) { std::filesystem::remove(tmp, ec); return false; }
+        return true;
+    };
+}
+
+// ---- Bytecode by text (TextCache) ---------------------------------------------------------------------------------------------------
+// OkayRenderer's programs (okr::CompileHlsl: lit, shadow, their SKINNED and INSTANCED variants, the frame passes) and the RHI's stages
+// (rhi::d3d::CompileStage) are HLSL that our own code writes at run time, so they are not in the renderer's one text above. The owner's
+// okay_hang.txt (test build 2.904.0.925, Windows): the editor's main thread sat in D3DCompile on its first frame for over 5 seconds, at
+// every start, and the editor's "not responding" question came up. TextCache keeps each compile's bytecode in one file named by the
+// hash of everything D3DCompile is given (the HLSL text, its source name, the entry point, the profile and the flags): the same text is
+// compiled once per machine, and a changed text is another file, so a stale entry can never be used.
+// File: "OKHB", version 1 (u32), key (u64), byte count (u64), FNV-1a 64 of the bytes (u64), the bytes (all little-endian). A file whose
+// header, key, size or hash does not match, or whose bytes are not DXBC, is a miss: compiled again and written over.
+// D3DCompile itself is not in this header (tests pass a stand-in). UNVERIFIED on Windows: the real D3DCompile path has not run here.
+class TextCache {
+public:
+    using CompileFn = std::function<bool(std::vector<unsigned char>& bytes, std::string& error)>;
+    static constexpr std::uint32_t kVersion = 1;
+    static constexpr std::size_t kHeader = 32;
+
+    TextCache() = default;   // no folder: every Get compiles (and nothing is kept)
+    TextCache(Bundle::ReadFn read, CompileCache::WriteFn write) : read_(std::move(read)), write_(std::move(write)) {}
+
+    static std::uint64_t Key(const std::string& text, const char* sourceName, const char* entry, const char* profile, unsigned flags) {
+        // Every field ends with a NUL, so "ab" + "c" is never "a" + "bc"; the text comes last. Hashed with this file's Fnv1a64.
+        std::string all = "okay-hlsl-1";
+        all.push_back('\0');
+        for (const char* f : {sourceName, entry, profile}) { all += f ? f : ""; all.push_back('\0'); }
+        all += std::to_string(flags);
+        all.push_back('\0');
+        all += text;
+        return Fnv1a64(all.data(), all.size());
+    }
+    static std::string FileName(std::uint64_t key) { return "hlsl_" + Hex64(key) + ".dxbc"; }
+    static bool IsDxbc(const std::vector<unsigned char>& b) { return b.size() >= 4 && std::memcmp(b.data(), "DXBC", 4) == 0; }
+
+    static std::vector<unsigned char> Encode(std::uint64_t key, const std::vector<unsigned char>& bytes) {
+        std::vector<unsigned char> f;
+        f.reserve(kHeader + bytes.size());
+        f.insert(f.end(), {'O', 'K', 'H', 'B'});
+        auto put = [&f](std::uint64_t v, int n) { for (int i = 0; i < n; ++i) f.push_back((unsigned char)(v >> (8 * i))); };
+        put(kVersion, 4); put(key, 8); put(bytes.size(), 8); put(Fnv1a64(bytes.data(), bytes.size()), 8);
+        f.insert(f.end(), bytes.begin(), bytes.end());
+        return f;
+    }
+    /// The bytecode in `file` when it is a whole, undamaged entry for `key`; false otherwise (`out` is then empty).
+    static bool Decode(const std::vector<unsigned char>& file, std::uint64_t key, std::vector<unsigned char>& out) {
+        out.clear();
+        if (file.size() < kHeader || std::memcmp(file.data(), "OKHB", 4) != 0) return false;
+        auto get = [&file](std::size_t at, int n) { std::uint64_t v = 0; for (int i = 0; i < n; ++i) v |= (std::uint64_t)file[at + i] << (8 * i); return v; };
+        if (get(4, 4) != kVersion || get(8, 8) != key) return false;
+        const std::uint64_t size = get(16, 8);
+        if (size != (std::uint64_t)(file.size() - kHeader)) return false;
+        if (Fnv1a64(file.data() + kHeader, (std::size_t)size) != get(24, 8)) return false;
+        std::vector<unsigned char> b(file.begin() + (std::ptrdiff_t)kHeader, file.end());
+        if (!IsDxbc(b)) return false;
+        out = std::move(b);
+        return true;
+    }
+
+    /// The bytecode for this text: from the folder when an entry for exactly these inputs is there, else `compile` (D3DCompile) and kept.
+    /// False with `error` set when it does not compile (nothing is kept then).
+    bool Get(const std::string& text, const char* sourceName, const char* entry, const char* profile, unsigned flags,
+             const CompileFn& compile, std::vector<unsigned char>& out, std::string& error) {
+        out.clear();
+        const std::uint64_t key = Key(text, sourceName, entry, profile, flags);
+        const std::string name = FileName(key);
+        std::vector<unsigned char> file;
+        if (read_ && read_(name, file)) {
+            if (Decode(file, key, out)) { ++hits_; return true; }
+            ++rejected_;
+        }
+        if (!compile || !compile(out, error) || out.empty()) { out.clear(); return false; }
+        ++compiled_;
+        if (write_ && IsDxbc(out)) write_(name, Encode(key, out));
+        return true;
+    }
+    int Hits() const { return hits_; }             ///< taken from the folder
+    int Compiled() const { return compiled_; }     ///< compiled by this process
+    int Rejected() const { return rejected_; }     ///< a file was there but damaged or not this text's (compiled again)
+    bool HasFolder() const { return static_cast<bool>(read_); }
+
+private:
+    Bundle::ReadFn read_;
+    CompileCache::WriteFn write_;
+    int hits_ = 0, compiled_ = 0, rejected_ = 0;
+};
+
+/// The one TextCache of the process (okr::CompileHlsl and rhi::d3d::CompileStage go through it). No folder until SetTextCacheDir.
+inline TextCache& SharedTextCache() { static TextCache c; return c; }
+/// Keep compiled bytecode in `utf8Dir` from now on (the editor: its per-user settings folder). Empty: keep nothing. Set it once at
+/// start, before the first compile, from the thread that compiles (the cache takes no lock).
+inline void SetTextCacheDir(const std::string& utf8Dir) {
+    SharedTextCache() = utf8Dir.empty() ? TextCache() : TextCache(FolderReader(utf8Dir), FolderWriter(utf8Dir));
+}
 
 }} // namespace okay::shaderbundle

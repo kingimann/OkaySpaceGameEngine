@@ -101,28 +101,7 @@ void EnsureCompileCache() {
     if (g_compileCacheOpen) return;
     g_compileCacheOpen = true;
     if (g_cacheDir.empty()) { g_compileCache.Open(nullptr, nullptr, kHLSL); return; }
-    const std::filesystem::path dir = std::filesystem::u8path(g_cacheDir);
-    auto rd = [dir](const std::string& name, std::vector<unsigned char>& out) {
-        std::ifstream in(dir / name, std::ios::binary);
-        if (!in) return false;
-        out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-        return true;
-    };
-    auto wr = [dir](const std::string& name, const std::vector<unsigned char>& bytes) {
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        const std::filesystem::path tmp = dir / (name + ".tmp");
-        {
-            std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
-            if (!o) return false;
-            o.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
-            if (!o) return false;
-        }
-        std::filesystem::rename(tmp, dir / name, ec);   // whole or not at all: another editor may read the folder at the same time
-        if (ec) { std::filesystem::remove(tmp, ec); return false; }
-        return true;
-    };
-    g_compileCache.Open(rd, wr, kHLSL);
+    g_compileCache.Open(shaderbundle::FolderReader(g_cacheDir), shaderbundle::FolderWriter(g_cacheDir), kHLSL);   // tmp + rename: another editor may read the folder at the same time
 }
 #endif
 bool CompileShader(const char* entry, const char* profile, ShaderCode& out) {

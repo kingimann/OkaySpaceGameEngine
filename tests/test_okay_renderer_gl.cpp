@@ -86,6 +86,40 @@ double MeanAbs(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_
     return n ? sum / (3.0 * n) : 255.0;
 }
 
+// A 4 x 4 box average of `big` (W * 4 square, RGBA8): the 16-samples-a-pixel reference of a W x W frame.
+std::vector<std::uint8_t> Downsample4(const std::vector<std::uint8_t>& big, int W) {
+    std::vector<std::uint8_t> ref((std::size_t)W * W * 4, 255);
+    for (int y = 0; y < W; ++y)
+        for (int x = 0; x < W; ++x)
+            for (int k = 0; k < 3; ++k) {
+                int sum = 0;
+                for (int yy = 0; yy < 4; ++yy) for (int xx = 0; xx < 4; ++xx) sum += big[(((std::size_t)(y * 4 + yy) * W * 4) + (std::size_t)(x * 4 + xx)) * 4 + k];
+                ref[((std::size_t)y * W + x) * 4 + k] = (std::uint8_t)((sum + 8) / 16);
+            }
+    return ref;
+}
+
+// A moving object's trail: background pixels of `moving` (W x W) more than two pixels from where it is in `still` (lit
+// where red > 10) that are brighter than 24. `worst`: the brightest such pixel.
+int TrailPixels(const std::vector<std::uint8_t>& moving, const std::vector<std::uint8_t>& still, int W, int* worst) {
+    int ghosts = 0;
+    if (worst) *worst = 0;
+    for (int y = 1; y < W - 1; ++y)
+        for (int x = 1; x < W - 1; ++x) {
+            bool nearBox = false;
+            for (int dy = -2; dy <= 2 && !nearBox; ++dy)
+                for (int dx = -2; dx <= 2 && !nearBox; ++dx) {
+                    const int xx = std::min(std::max(x + dx, 0), W - 1), yy = std::min(std::max(y + dy, 0), W - 1);
+                    nearBox = still[((std::size_t)yy * W + xx) * 4] > 10;
+                }
+            if (nearBox) continue;
+            const int v = moving[((std::size_t)y * W + x) * 4];
+            if (worst) *worst = std::max(*worst, v);
+            ghosts += v > 24;
+        }
+    return ghosts;
+}
+
 float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
     return at + 2 < px.size() ? 0.2126f * px[at] + 0.7152f * px[at + 1] + 0.0722f * px[at + 2] : -1.0f;
 }
@@ -2648,14 +2682,7 @@ int main() {
         // The reference: four times the size with no anti-aliasing, each 4 x 4 block averaged (16 samples a pixel).
         sc->Screen().antiAliasing = AntiAliasing::Off;
         const std::vector<std::uint8_t> big = frame(W * 4);
-        std::vector<std::uint8_t> ref((std::size_t)W * W * 4, 255);
-        for (int y = 0; y < W; ++y)
-            for (int x = 0; x < W; ++x)
-                for (int k = 0; k < 3; ++k) {
-                    int sum = 0;
-                    for (int yy = 0; yy < 4; ++yy) for (int xx = 0; xx < 4; ++xx) sum += big[(((std::size_t)(y * 4 + yy) * W * 4) + (std::size_t)(x * 4 + xx)) * 4 + k];
-                    ref[((std::size_t)y * W + x) * 4 + k] = (std::uint8_t)((sum + 8) / 16);
-                }
+        const std::vector<std::uint8_t> ref = Downsample4(big, W);
         std::vector<std::uint8_t> aliased;
         const auto a0 = std::chrono::steady_clock::now();
         for (int f = 0; f < 32; ++f) aliased = frame(W);
@@ -2693,14 +2720,7 @@ int main() {
             const std::vector<std::uint8_t> big2 = rhitest::Bytes(r->RenderScene(s, vp2, e2, W * 4, W * 4, black), W * 4, W * 4);
             const std::vector<std::uint8_t> one = rhitest::Bytes(r->RenderScene(s, vp2, e2, W, W, black), W, W);
             sc->Screen().antiAliasing = AntiAliasing::Temporal;
-            std::vector<std::uint8_t> ref2((std::size_t)W * W * 4, 255);
-            for (int y = 0; y < W; ++y)
-                for (int x = 0; x < W; ++x)
-                    for (int k = 0; k < 3; ++k) {
-                        int sum = 0;
-                        for (int yy = 0; yy < 4; ++yy) for (int xx = 0; xx < 4; ++xx) sum += big2[(((std::size_t)(y * 4 + yy) * W * 4) + (std::size_t)(x * 4 + xx)) * 4 + k];
-                        ref2[((std::size_t)y * W + x) * 4 + k] = (std::uint8_t)((sum + 8) / 16);
-                    }
+            const std::vector<std::uint8_t> ref2 = Downsample4(big2, W);
             // On the edge pixels (where the reference is between box and background) the moving TAA frame must still be
             // closer to the reference than one frame without anti-aliasing: the history followed the camera.
             double eT = 0, eN = 0; int n = 0;
@@ -2725,20 +2745,7 @@ int main() {
         }
         sc->Screen().antiAliasing = AntiAliasing::Off;
         still = frame(W);   // the box where it ended, no AA
-        for (int y = 1; y < W - 1; ++y)
-            for (int x = 1; x < W - 1; ++x) {
-                // A background pixel of the final frame, away from the box's edge by more than one pixel...
-                bool nearBox = false;
-                for (int dy = -2; dy <= 2 && !nearBox; ++dy)
-                    for (int dx = -2; dx <= 2 && !nearBox; ++dx) {
-                        const int xx = std::min(std::max(x + dx, 0), W - 1), yy = std::min(std::max(y + dy, 0), W - 1);
-                        nearBox = still[((std::size_t)yy * W + xx) * 4] > 10;
-                    }
-                if (nearBox) continue;
-                const int v = moving[((std::size_t)y * W + x) * 4];   // ...must be the background in the TAA frame too
-                worst = std::max(worst, v);
-                ghosts += v > 24;
-            }
+        ghosts = TrailPixels(moving, still, W, &worst);
         std::printf("  moving box: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
         CHECK(ghosts == 0);
         sc->Screen() = keep;
@@ -2779,14 +2786,7 @@ int main() {
         auto frame = [&](int size) { return rhitest::Bytes(r->RenderScene(s, vp, eye, size, size, black), size, size); };
         sc->Screen().antiAliasing = AntiAliasing::Off;
         const std::vector<std::uint8_t> big = frame(W * 4);
-        std::vector<std::uint8_t> ref((std::size_t)W * W * 4, 255);
-        for (int y = 0; y < W; ++y)
-            for (int x = 0; x < W; ++x)
-                for (int k = 0; k < 3; ++k) {
-                    int sum = 0;
-                    for (int yy = 0; yy < 4; ++yy) for (int xx = 0; xx < 4; ++xx) sum += big[(((std::size_t)(y * 4 + yy) * W * 4) + (std::size_t)(x * 4 + xx)) * 4 + k];
-                    ref[((std::size_t)y * W + x) * 4 + k] = (std::uint8_t)((sum + 8) / 16);
-                }
+        const std::vector<std::uint8_t> ref = Downsample4(big, W);
         auto edgeError = [&](const std::vector<std::uint8_t>& px, int* count) {
             double e = 0; int n = 0;
             for (std::size_t i = 0; i < ref.size(); i += 4)
@@ -2835,19 +2835,7 @@ int main() {
         }
         sc->Screen().antiAliasing = AntiAliasing::Off;
         still = frame(W);
-        for (int y = 1; y < W - 1; ++y)
-            for (int x = 1; x < W - 1; ++x) {
-                bool nearBox = false;   // more than two pixels from the box where it ended
-                for (int dy = -2; dy <= 2 && !nearBox; ++dy)
-                    for (int dx = -2; dx <= 2 && !nearBox; ++dx) {
-                        const int xx = std::min(std::max(x + dx, 0), W - 1), yy = std::min(std::max(y + dy, 0), W - 1);
-                        nearBox = still[((std::size_t)yy * W + xx) * 4] > 10;
-                    }
-                if (nearBox) continue;
-                const int v = moving[((std::size_t)y * W + x) * 4];
-                worst = std::max(worst, v);
-                ghosts += v > 24;
-            }
+        ghosts = TrailPixels(moving, still, W, &worst);
         std::printf("  moving box at 50 %%: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
         CHECK(ghosts == 0);
         q->transform->localPosition = Vec3{0, 0, 0};

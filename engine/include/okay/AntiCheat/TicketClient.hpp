@@ -31,7 +31,7 @@ namespace ticket {
 // ---- Transport ----------------------------------------------------------------------------------------------------------------
 struct Reply {
     bool reached = false;   // false: no answer at all (offline, DNS, TLS, timeout)
-    long status = 0;
+    std::int64_t status = 0;
     std::string body;
 };
 using Transport = std::function<Reply(const backend::Request&)>;
@@ -60,9 +60,9 @@ enum class Outcome {
 struct Result {
     Outcome outcome = Outcome::Unavailable;
     std::string ticket;
-    long exp = 0;        // when it expires, on the service's clock
-    long expLocal = 0;   // the same moment on this machine's clock (what the cache goes by)
-    long skew = 0;       // service clock minus this machine's clock when the ticket arrived (0 when the service didn't say)
+    std::int64_t exp = 0;        // when it expires, on the service's clock
+    std::int64_t expLocal = 0;   // the same moment on this machine's clock (what the cache goes by)
+    std::int64_t skew = 0;       // service clock minus this machine's clock when the ticket arrived (0 when the service didn't say)
     int attempts = 0;
     bool signInRenewed = false;
     bool fromCache = false;
@@ -74,16 +74,16 @@ struct Options {
     double deadlineSeconds = 12.0;     // total time budget (waits included); the transport has its own per-request limit
     double backoffSeconds = 0.4;       // first wait, doubled each retry
     double backoffMaxSeconds = 3.0;
-    long minUsefulSeconds = 10;        // a ticket with less than this left is not used, and a cached one is dropped
-    long skewWarnSeconds = 120;        // tell the player when their clock is further off than this
-    std::function<long()> now;                    // unix seconds
+    std::int64_t minUsefulSeconds = 10;        // a ticket with less than this left is not used, and a cached one is dropped
+    std::int64_t skewWarnSeconds = 120;        // tell the player when their clock is further off than this
+    std::function<std::int64_t()> now;                    // unix seconds
     std::function<double()> mono;                 // monotonic seconds, for the time budget
     std::function<void(double)> sleep;            // wait this many seconds
     std::function<bool()> refreshSignIn;          // after a 401: renew the access token; true = a new one is there
 };
 
 namespace detail {
-inline long Now(const Options& o) { return o.now ? o.now() : (long)std::time(nullptr); }
+inline std::int64_t Now(const Options& o) { return o.now ? o.now() : (std::int64_t)std::time(nullptr); }
 inline double Mono(const Options& o) {
     if (o.mono) return o.mono();
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -111,7 +111,7 @@ public:
             res.message = err;
             return res;
         }
-        const long now0 = detail::Now(opt_);
+        const std::int64_t now0 = detail::Now(opt_);
         if (cnf.empty()) {
             const auto it = cache_.find(aud);
             if (it != cache_.end()) {
@@ -132,7 +132,7 @@ public:
         while (res.attempts < std::max(1, opt_.maxAttempts)) {
             const Reply r = send_(req);
             ++res.attempts;
-            const long now = detail::Now(opt_);
+            const std::int64_t now = detail::Now(opt_);
             if (r.reached && r.status == 200) {
                 backend::TicketReply tr;
                 if (!backend::ParseTicket(r.status, r.body, tr) || tr.exp <= 0) {

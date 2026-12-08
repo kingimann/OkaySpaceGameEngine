@@ -3,6 +3,7 @@
 #include "EditorLayoutMath.hpp"
 #include "HierarchyPanelModel.hpp"   // shared/: the Hierarchy row marks and their sizes at a UI scale
 #include "okay/UI/OkayUITabFit.hpp"    // okayui/include: dock tabs that show their icon only when the title does not fit
+#include "okay/UI/OkayUIWindowFit.hpp" // okayui/include: a window that opens is held inside the editor window (audit item 27)
 #include <cmath>
 #include <string>
 #include <vector>
@@ -639,6 +640,97 @@ int main() {
             const RowBox bad = ListRowInGrid(10.0f, std::nanf(""), std::nanf(""));
             CHECK(bad.h >= 1.0f && std::isfinite(bad.y));
         }
+    }
+    {   // OKAY_UI_WINDOW_SIZE (screenshots at 1920 x 1080; EditorLayoutMath.hpp ParseWindowSize)
+        using namespace okay::edlayout;
+        int w = 0, h = 0;
+        CHECK(ParseWindowSize("1920x1080", w, h) && w == 1920 && h == 1080);
+        CHECK(ParseWindowSize("1280X800", w, h) && w == 1280 && h == 800);
+        CHECK(ParseWindowSize("2560*1440", w, h) && w == 2560 && h == 1440);
+        CHECK(ParseWindowSize("100x100", w, h) && w == 640 && h == 480);        // clamped up
+        CHECK(ParseWindowSize("99999x99999", w, h) && w == 7680 && h == 4320);  // clamped down
+        w = h = 7;
+        for (const char* bad : {"", "x", "1920", "1920x", "x1080", "0x1080", "1920x0", "-1920x1080", "1920 x 1080", "1920x1080x2",
+                                "abc", "1920x1080 ", "12345678x1080", "1e3x1080"})
+            CHECK(!ParseWindowSize(bad, w, h));
+        CHECK(!ParseWindowSize(nullptr, w, h));
+        CHECK(w == 7 && h == 7);                                                  // a bad value leaves the size alone
+    }
+    {   // An axis tag in a number box (UI round 8; EditorLayoutMath.hpp TextFitsBox)
+        using namespace okay::edlayout;
+        CHECK(TextFitsBox(45.0f, 75.0f, 6.0f, 3.0f));            // 100%: "X 1.000" in a 75 px box keeps its tag
+        CHECK(!TextFitsBox(68.0f, 66.0f, 9.0f, 4.5f));           // 150%: it does not fit, the tag goes
+        CHECK(TextFitsBox(63.0f, 81.0f, 6.0f, 3.0f));            // exactly the room: fits
+        CHECK(!TextFitsBox(63.1f, 81.0f, 6.0f, 3.0f));
+        CHECK(TextFitsBox(std::nanf(""), 10.0f, 6.0f, 3.0f));   // nothing to measure: kept as before
+        CHECK(TextFitsBox(10.0f, 10.0f, std::nanf(""), -4.0f));
+    }
+    {   // Build Settings' columns and summary (UI round 8, audit item 27; EditorLayoutMath.hpp SplitBuildPanes)
+        using namespace okay::edlayout;
+        const BuildPaneSplit roomy = SplitBuildPanes(560.0f, 240.0f, 140.0f, 50.0f, 120.0f);    // 100%: the columns keep all but the footer
+        CHECK_NEAR(roomy.pane, 320.0f, 1e-4); CHECK_NEAR(roomy.summary, 140.0f, 1e-4);
+        const BuildPaneSplit tight = SplitBuildPanes(377.0f, 380.0f, 210.0f, 98.0f, 208.0f);    // 150% in 1280 x 800: no room left
+        CHECK_NEAR(tight.summary, 98.0f, 1e-4);                                                  // the summary gave all it could
+        CHECK_NEAR(tight.pane, 377.0f - (380.0f - 112.0f), 1e-4);                               // and the columns took it
+        CHECK(tight.pane + (380.0f - 210.0f + tight.summary) <= 377.0f + 1e-3f);               // the footer still fits under them
+        const BuildPaneSplit some = SplitBuildPanes(500.0f, 400.0f, 140.0f, 50.0f, 120.0f);     // a little short: only what is needed
+        CHECK_NEAR(some.pane, 120.0f, 1e-4); CHECK_NEAR(some.summary, 120.0f, 1e-4);
+        const BuildPaneSplit none = SplitBuildPanes(100.0f, 400.0f, 140.0f, 50.0f, 120.0f);     // never 0 or negative ("fill everything")
+        CHECK(none.pane >= 1.0f); CHECK_NEAR(none.summary, 50.0f, 1e-4);
+        const BuildPaneSplit bad = SplitBuildPanes(std::nanf(""), std::nanf(""), 140.0f, std::nanf(""), std::nanf(""));
+        CHECK(bad.pane >= 1.0f && std::isfinite(bad.summary));
+    }
+    {   // A window that opens is held inside the editor window (UI round 8, audit item 27; okay/UI/OkayUIWindowFit.hpp).
+        using OkayUI::winfit::Rect;
+        using OkayUI::winfit::FitRectInside;
+        const Rect disp{0.0f, 0.0f, 1280.0f, 800.0f};
+        auto inside = [&](const Rect& r, float m) {
+            return r.x >= disp.x + m - 1e-3f && r.y >= disp.y + m - 1e-3f && r.x + r.w <= disp.x + disp.w - m + 1e-3f && r.y + r.h <= disp.y + disp.h - m + 1e-3f;
+        };
+        // already on screen: not moved, not resized (also a window that fills the display, like the dock host: the margin is not forced on it)
+        const Rect fits = FitRectInside(Rect{60.0f, 60.0f, 1100.0f, 640.0f}, disp, 12.0f);
+        CHECK(fits.x == 60.0f && fits.y == 60.0f && fits.w == 1100.0f && fits.h == 640.0f);
+        const Rect full = FitRectInside(disp, disp, 12.0f);
+        CHECK(full.x == 0.0f && full.y == 0.0f && full.w == 1280.0f && full.h == 800.0f);
+        // the Animator's screenshot size at 150% (1280 x 780 at 24, 48): made as big as the room and moved in, its close box on screen
+        const Rect anim = FitRectInside(Rect{24.0f, 48.0f, 1280.0f, 780.0f}, disp, 12.0f);
+        CHECK(inside(anim, 12.0f));
+        CHECK_NEAR(anim.w, 1256.0f, 1e-4); CHECK_NEAR(anim.h, 776.0f, 1e-4);
+        CHECK_NEAR(anim.x, 12.0f, 1e-4); CHECK_NEAR(anim.y, 12.0f, 1e-4);
+        // small enough but hanging off the right and bottom: moved back, size kept
+        const Rect off = FitRectInside(Rect{900.0f, 500.0f, 600.0f, 400.0f}, disp, 12.0f);
+        CHECK(inside(off, 12.0f));
+        CHECK_NEAR(off.w, 600.0f, 1e-4); CHECK_NEAR(off.h, 400.0f, 1e-4);
+        CHECK_NEAR(off.x, 1280.0f - 12.0f - 600.0f, 1e-4); CHECK_NEAR(off.y, 800.0f - 12.0f - 400.0f, 1e-4);
+        // above and left of the display: moved down and right (the title bar and close box come back)
+        const Rect neg = FitRectInside(Rect{-300.0f, -50.0f, 400.0f, 300.0f}, disp, 12.0f);
+        CHECK_NEAR(neg.x, 12.0f, 1e-4); CHECK_NEAR(neg.y, 12.0f, 1e-4); CHECK_NEAR(neg.w, 400.0f, 1e-4);
+        // an area that is not at 0, 0 (a viewport with an offset)
+        const Rect area{100.0f, 50.0f, 800.0f, 600.0f};
+        const Rect o = FitRectInside(Rect{850.0f, 40.0f, 200.0f, 100.0f}, area, 8.0f);
+        CHECK_NEAR(o.x, 100.0f + 800.0f - 8.0f - 200.0f, 1e-4); CHECK_NEAR(o.y, 58.0f, 1e-4);
+        // every place and size on a grid ends inside the room, and a window that fit is unchanged
+        for (float x = -900.0f; x <= 1500.0f; x += 150.0f)
+            for (float y = -600.0f; y <= 1000.0f; y += 125.0f)
+                for (float w : {50.0f, 640.0f, 1270.0f, 2000.0f})
+                    for (float h : {40.0f, 500.0f, 790.0f, 1600.0f}) {
+                        const Rect in{x, y, w, h};
+                        const Rect r = FitRectInside(in, disp, 12.0f);
+                        const bool was = x >= 0.0f && y >= 0.0f && x + w <= 1280.0f && y + h <= 800.0f;
+                        if (was) CHECK(r.x == x && r.y == y && r.w == w && r.h == h);
+                        else { CHECK(inside(r, 12.0f)); CHECK(r.w <= w && r.h <= h); }
+                    }
+        // a margin bigger than half the area: no margin; tiny or bad numbers do not break it
+        const Rect tinyArea = FitRectInside(Rect{0.0f, 0.0f, 100.0f, 100.0f}, Rect{0.0f, 0.0f, 20.0f, 20.0f}, 12.0f);
+        CHECK_NEAR(tinyArea.w, 20.0f, 1e-4); CHECK_NEAR(tinyArea.h, 20.0f, 1e-4); CHECK_NEAR(tinyArea.x, 0.0f, 1e-4);
+        const Rect nanWin = FitRectInside(Rect{std::nanf(""), 0.0f, 100.0f, 100.0f}, disp, 12.0f);
+        CHECK(std::isnan(nanWin.x) && nanWin.w == 100.0f);
+        const Rect noArea = FitRectInside(Rect{-50.0f, 0.0f, 100.0f, 100.0f}, Rect{0.0f, 0.0f, 0.0f, 0.0f}, 12.0f);
+        CHECK(noArea.x == -50.0f && noArea.w == 100.0f);
+        const Rect negMargin = FitRectInside(Rect{1250.0f, 0.0f, 100.0f, 100.0f}, disp, -5.0f);
+        CHECK_NEAR(negMargin.x, 1180.0f, 1e-4);
+        const Rect zero = FitRectInside(Rect{1300.0f, 900.0f, 0.0f, 0.0f}, disp, 12.0f);
+        CHECK(zero.w >= 1.0f && zero.h >= 1.0f && inside(zero, 12.0f));
     }
     TEST_MAIN_RESULT();
 }

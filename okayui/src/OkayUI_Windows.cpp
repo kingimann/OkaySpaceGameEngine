@@ -8,6 +8,7 @@
 #include "okay/UI/OkayUICompat.hpp"
 #include "okay/UI/OkayUIInternals.hpp"
 #include "okay/UI/OkayUIDock.hpp"
+#include "okay/UI/OkayUIWindowFit.hpp"
 
 namespace OkayUI {
 using namespace ui_core;
@@ -390,6 +391,9 @@ static int windowId(const char* title) { const auto saved = g_lay.seed; g_lay.se
 
 IO& IoRaw();   // OkayUI.cpp: the IO as the host wrote it (ConfigFlags)
 void SetDockAwareBegin(bool on) { g_dockAware = on; }
+static float g_keepOnDisplay = -1.0f;   // SetKeepWindowsOnDisplay: the margin kept from the display's edges; < 0: off
+void SetKeepWindowsOnDisplay(float margin) { g_keepOnDisplay = std::isfinite(margin) && margin >= 0.0f ? std::min(margin, 256.0f) : -1.0f; }
+float KeepWindowsOnDisplay() { return g_keepOnDisplay; }
 bool DockAwareBegin() { return g_dockAware; }
 bool Begin(const char* title, bool* p_open, int flags) {
     // Dear ImGui's documented docking rule: with ConfigFlags_DockingEnable set on the IO, a window that sits in the dock layout is drawn docked
@@ -421,7 +425,8 @@ bool Begin(const char* title, bool* p_open, int flags) {
         };
         const bool posTaken = apply(np, slot->posInit);
         if (posTaken) { slot->x = np.x; slot->y = np.y; pin = (np.cond == Cond_Always); }
-        if (apply(ns, slot->sizeInit)) {
+        const bool sizeTaken = apply(ns, slot->sizeInit);
+        if (sizeTaken) {
             slot->w = ns.x; slot->h = ns.y; slot->sized = true;
             // Dear ImGui's documented rule: an axis of 0 asks for an auto-fit on that axis. The window is measured once (its first frame
             // is not shown, as an auto-resizing one's), then that axis takes the content's size and the window can be resized as usual.
@@ -458,6 +463,17 @@ bool Begin(const char* title, bool* p_open, int flags) {
         else if (slot->pivPending && !measuring) {
             slot->x = slot->pivAtX - slot->pivX * drawW; slot->y = slot->pivAtY - slot->pivY * drawH;
             slot->pivPending = false;
+        }
+        // SetKeepWindowsOnDisplay: a window that opens, or that SetNextWindowPos / SetNextWindowSize places or sizes, is held inside the
+        // display once (OkayUIWindowFit.hpp), as soon as its size is known (not while it is still being measured). A window the user then
+        // drags partly off the display stays where it was put.
+        if (g_keepOnDisplay >= 0.0f && (appearing || posTaken || sizeTaken)) slot->fitPending = true;
+        if (g_keepOnDisplay >= 0.0f && slot->fitPending && !measuring && g_dispW > 0.0f && g_dispH > 0.0f) {
+            const winfit::Rect r = winfit::FitRectInside(winfit::Rect{slot->x, slot->y, drawW, drawH}, winfit::Rect{0.0f, 0.0f, g_dispW, g_dispH},
+                                                         g_keepOnDisplay);
+            slot->x = r.x; slot->y = r.y;
+            if (!autoRes) { slot->w = r.w; slot->h = r.h; }   // an auto-resizing window keeps its content's size
+            slot->fitPending = false;
         }
     }
     const float x = slot ? slot->x : (np.set ? np.x : 60.0f), y = slot ? slot->y : (np.set ? np.y : 60.0f);
@@ -819,6 +835,7 @@ OKAYUI_CONTEXT_STATE(
     OKAYUI_CTX_VAR(ui_core::g_dockAware),
     OKAYUI_CTX_VAR(ui_core::g_dockRouted),
     OKAYUI_CTX_VAR(ui_core::g_focusWin),
+    OKAYUI_CTX_VAR(g_keepOnDisplay),
     OKAYUI_CTX_VAR(ui_core::g_nextWinPos),
     OKAYUI_CTX_VAR(ui_core::g_nextWinSize),
     OKAYUI_CTX_VAR(ui_core::g_noTitleNext),

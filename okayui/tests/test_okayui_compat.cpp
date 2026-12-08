@@ -155,6 +155,38 @@ int main() {
         const float nan = std::numeric_limits<float>::quiet_NaN();
         sim.Frame([&] { UI::SetNextWindowSizeConstraints(UI::Vec2{nan, nan}, UI::Vec2{nan, nan}); UI::Begin("n", 0, 0, 100, 100); UI::End(); });
     }
+    {   // SetKeepWindowsOnDisplay (UI round 8, audit item 27): off by default; on, a window that opens too big or off the display is held
+        // inside it once; a window already on the display is not moved; turning it off again leaves new windows as asked
+        Reset();
+        Sim sim(640, 480);
+        CHECK(UI::KeepWindowsOnDisplay() < 0.0f);
+        UI::Vec2 pos, size;
+        auto win = [&](const char* t, UI::Vec2 p, UI::Vec2 sz, UI::Cond c) {
+            return [&, t, p, sz, c] {
+                UI::SetNextWindowPos(p, c); UI::SetNextWindowSize(sz, c);
+                if (UI::Begin(t, nullptr, 0)) { UI::Text("x"); pos = UI::GetWindowPos(); size = UI::GetWindowSize(); }
+                UI::End();
+            };
+        };
+        sim.Frames(2, win("Off", UI::Vec2{100, 100}, UI::Vec2{800, 600}, UI::Cond_FirstUseEver));
+        CHECK(pos.x == 100 && pos.y == 100 && size.x == 800 && size.y == 600);   // off: as asked, past the display
+        UI::SetKeepWindowsOnDisplay(10.0f);
+        CHECK(UI::KeepWindowsOnDisplay() == 10.0f);
+        sim.Frames(2, win("Big", UI::Vec2{100, 100}, UI::Vec2{800, 600}, UI::Cond_FirstUseEver));
+        CHECK(pos.x == 10 && pos.y == 10 && size.x == 620 && size.y == 460);       // as big as the display less 10 px each side
+        sim.Frames(2, win("Edge", UI::Vec2{500, 400}, UI::Vec2{300, 200}, UI::Cond_FirstUseEver));
+        CHECK(pos.x == 640 - 10 - 300 && pos.y == 480 - 10 - 200 && size.x == 300 && size.y == 200);   // moved in, its size kept
+        sim.Frames(2, win("Fits", UI::Vec2{50, 60}, UI::Vec2{200, 150}, UI::Cond_FirstUseEver));
+        CHECK(pos.x == 50 && pos.y == 60 && size.x == 200 && size.y == 150);       // on the display: untouched
+        sim.Frames(2, win("Always", UI::Vec2{24, 48}, UI::Vec2{640, 470}, UI::Cond_Always));
+        CHECK(pos.x == 10 && pos.y == 10 && size.x == 620 && size.y == 460);       // placed every frame: held inside every frame
+        sim.Frames(2, win("Full", UI::Vec2{0, 0}, UI::Vec2{640, 480}, UI::Cond_Always));
+        CHECK(pos.x == 0 && pos.y == 0 && size.x == 640 && size.y == 480);         // filling the display (a dock host): no margin forced on it
+        UI::SetKeepWindowsOnDisplay(std::numeric_limits<float>::quiet_NaN());     // a bad margin turns it off
+        CHECK(UI::KeepWindowsOnDisplay() < 0.0f);
+        sim.Frames(2, win("Off2", UI::Vec2{100, 100}, UI::Vec2{800, 600}, UI::Cond_FirstUseEver));
+        CHECK(pos.x == 100 && size.x == 800);
+    }
     {   // text field callbacks: Up / Down call the history callback, Tab the completion one, only while the field has the keyboard
         Reset();
         Sim sim(640, 480);

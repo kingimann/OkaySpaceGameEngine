@@ -47,8 +47,8 @@ const char* const kShared[] = {
     // the design system (okay/UI/OkayUIDesign.hpp): the chosen design is the program's, the same in every window
     "design::g_lastPoll", "design::g_cur", "design::g_rev", "design::g_stamp", "design::g_follow", "Designs()::kAll",
     // the state of the one item being dragged or typed into: one item is held at a time in the whole program
-    "::s_logT", "::s_pastThreshold", "colorEditRow_ed(char const*, float*, int, int)::hexBuf", "colorEditRow_ed(char const*, float*, int, int)::hexId",
-    "colorEditRow_ed(char const*, float*, int, int)::hexNext",
+    "::s_logT", "::s_pastThreshold", "colorHexBox(int, float, float, float, float, float*, int, bool)::hexBuf",
+    "colorHexBox(int, float, float, float, float, float*, int, bool)::hexId", "colorHexBox(int, float, float, float, float, float*, int, bool)::hexNext",   // the hex box of both colour rows (UI round 7)
     // the accessor functions' own statics, listed through the accessor (C(), S(), T())
     "C()::c", "S()::s", "T()::t",
     // conversion scratch (a pointer handed out for this call) and constants

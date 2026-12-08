@@ -200,7 +200,7 @@ bool AreasUI(EditorState& ed, NavMeshSurface* ns, const char* id) {
     ImGui::PushID(id);
     if (ImGui::TreeNode("Areas")) {
         ImGui::TextDisabled("Cost multiplies distance in the path search: below 1 is preferred, above 1 avoided.");
-        const bool open = ImGui::BeginChild("##areas", ImVec2(0, 170), ImGuiChildFlags_Borders);
+        const bool open = ImGui::BeginChild("##areas", ImVec2(0, oked::UiPx(170.0f)), ImGuiChildFlags_Borders);
         if (open) {
             for (int i = 0; i < kNavAreaCount; ++i) {
                 ImGui::PushID(i);

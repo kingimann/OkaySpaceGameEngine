@@ -2408,7 +2408,7 @@ void DrawLayerTab(Ctx& c, Ui& u) {
     std::vector<int> roots;
     const std::vector<BoneNode> nodes = BoneNodes(c, roots);
     if (nodes.empty()) ImGui::TextDisabled("No bones to pick from: the model has no animated nodes yet.");
-    else if (ImGui::BeginChild("##agmask", ImVec2(0, std::min(320.0f, 22.0f * (float)nodes.size() + 8.0f)), ImGuiChildFlags_Borders)) {
+    else if (ImGui::BeginChild("##agmask", ImVec2(0, std::min(UiPx(320.0f), UiPx(22.0f) * (float)nodes.size() + UiPx(8.0f))), ImGuiChildFlags_Borders)) {
         for (int r : roots) DrawBoneTree(c, sm, nodes, r, false);
     }
     if (!nodes.empty()) ImGui::EndChild();
@@ -2453,9 +2453,9 @@ void DrawProblems(Ctx& c, Ui& u) {
         }
         ImGui::PushID(k);
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        if (is.severity > 0) DrawWarnGlyph(ImGui::GetWindowDrawList(), ImVec2(p.x + 8.0f, p.y + ImGui::GetTextLineHeight() * 0.55f), 6.0f, is.severity >= 2 ? ErrCol() : WarnCol());
-        else ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + 8.0f, p.y + ImGui::GetTextLineHeight() * 0.55f), 3.0f, ImGui::GetColorU32(ImGuiCol_TextDisabled));
-        ImGui::Dummy(ImVec2(18.0f, 0));
+        if (is.severity > 0) DrawWarnGlyph(ImGui::GetWindowDrawList(), ImVec2(p.x + UiPx(8.0f), p.y + ImGui::GetTextLineHeight() * 0.55f), UiPx(6.0f), is.severity >= 2 ? ErrCol() : WarnCol());
+        else ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + UiPx(8.0f), p.y + ImGui::GetTextLineHeight() * 0.55f), UiPx(3.0f), ImGui::GetColorU32(ImGuiCol_TextDisabled));
+        ImGui::Dummy(ImVec2(UiPx(18.0f), 0));
         ImGui::SameLine();
         if (ImGui::Selectable(is.text.c_str(), false, ImGuiSelectableFlags_None)) {
             if (is.any && is.transition >= 0) SelectAny(u, is.transition);

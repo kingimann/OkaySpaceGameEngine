@@ -737,8 +737,8 @@ void DrawProblems(EditorState& ed) {
         ImGui::PushID((int)k);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        DrawWarnGlyph(dl, ImVec2(p.x + 7.0f, p.y + ImGui::GetTextLineHeight() * 0.55f), 5.5f, i.severity >= 2 ? ErrCol() : WarnCol());
-        ImGui::Dummy(ImVec2(16, 0)); ImGui::SameLine();
+        DrawWarnGlyph(dl, ImVec2(p.x + oked::UiPx(7.0f), p.y + ImGui::GetTextLineHeight() * 0.55f), oked::UiPx(5.5f), i.severity >= 2 ? ErrCol() : WarnCol());
+        ImGui::Dummy(ImVec2(oked::UiPx(16.0f), 0)); ImGui::SameLine();
         std::string label = i.node >= 0 ? "#" + std::to_string(i.node) + ": " + i.text : i.text;
         if (ImGui::Selectable(label.c_str(), i.node >= 0 && u.primary == i.node) && i.node >= 0) {
             Select(u, i.node); u.forceSideTab = 0;
@@ -777,7 +777,7 @@ void DrawTest(EditorState& ed) {
     Tip("Clears the test's variables, flags, items and quests.");
     ImGui::Separator();
     const float h = ImGui::GetContentRegionAvail().y;
-    if (ImGui::BeginChild("##dlgtranscript", ImVec2(0, std::max(120.0f, h * 0.38f)), ImGuiChildFlags_Borders)) {
+    if (ImGui::BeginChild("##dlgtranscript", ImVec2(0, std::max(oked::UiPx(120.0f), h * 0.38f)), ImGuiChildFlags_Borders)) {
         for (const auto& t : u.transcript) ImGui::TextWrapped("%s", t.c_str());
         if (u.test.Active()) {
             const DialogueNode* n = u.test.Node();
@@ -1623,7 +1623,7 @@ void DrawQuestsTab(EditorState& ed) {
     ImGui::TextDisabled("Ctrl+Z / Ctrl+Y undo and redo");
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    ImGui::BeginChild("##qlist", ImVec2(260.0f, avail.y), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##qlist", ImVec2(oked::UiPx(260.0f), avail.y), ImGuiChildFlags_Borders);
     if (ImGui::Button("+ Quest")) {
         QuestPushUndo();
         QuestDef q; q.id = "quest" + std::to_string(u.quests.size() + 1); q.title = "New quest";
@@ -1647,8 +1647,8 @@ void DrawQuestsTab(EditorState& ed) {
         ImGui::PushID((int)i);
         int sev = 0;
         for (const auto& is : u.questIssues) if (is.quest == u.quests[i].id) sev = std::max(sev, is.severity);
-        if (sev) { ImDrawList* dl = ImGui::GetWindowDrawList(); const ImVec2 p = ImGui::GetCursorScreenPos(); DrawWarnGlyph(dl, ImVec2(p.x + 7.0f, p.y + ImGui::GetTextLineHeight() * 0.55f), 5.0f, sev >= 2 ? ErrCol() : WarnCol()); }
-        ImGui::Dummy(ImVec2(16, 0)); ImGui::SameLine();
+        if (sev) { ImDrawList* dl = ImGui::GetWindowDrawList(); const ImVec2 p = ImGui::GetCursorScreenPos(); DrawWarnGlyph(dl, ImVec2(p.x + oked::UiPx(7.0f), p.y + ImGui::GetTextLineHeight() * 0.55f), oked::UiPx(5.0f), sev >= 2 ? ErrCol() : WarnCol()); }
+        ImGui::Dummy(ImVec2(oked::UiPx(16.0f), 0)); ImGui::SameLine();
         const std::string label = (u.quests[i].title.empty() ? u.quests[i].id : u.quests[i].title) + "  (" + u.quests[i].id + ")";
         if (ImGui::Selectable(label.c_str(), (int)i == u.questSel)) u.questSel = (int)i;
         ImGui::PopID();

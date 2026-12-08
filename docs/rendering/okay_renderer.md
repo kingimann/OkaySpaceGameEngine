@@ -1395,6 +1395,11 @@ depth of field and motion blur from Medium; each allows what the scene asks for)
 reported unsupported (greyed out) without compute. The editor's Graphics features window shows them under "Camera"; the
 game's Settings screen has no room for them (docs/engine/display_settings.md), they follow its quality level.
 
+Every pass program counts the draws it submits with a sampled texture slot left unbound since the last pass submit
+(`PassProgram::UnboundDraws`, `AllUnboundDraws`; the first is logged): bgfx forgets a draw's textures at each submit,
+OpenGL keeps sampling the stage's old picture, Direct3D 11 reads zero (the bokeh composite once lost its depth that way on
+WARP only). `okay_renderer` and `okay_renderer_gl` check the count is 0.
+
 Tests (Mesa llvmpipe, `okay_renderer_gl`): the first frame's exposure is the histogram's, then each frame follows the
 adaptation formula within 2 levels and converges, darkening at half the speed; bloom keeps the picture's light within 4 %
 while spreading it past the object, and a dot 10 x brighter makes less than 4 x the halo; a thin line's blur matches the
@@ -1672,6 +1677,12 @@ programs; both a present path instead of read-back.
 | OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)
+
+`tools/render_bench/check_backend.py` compares like for like with the old renderer: besides the other new defaults it
+turns off the camera effects that replace an old pass (`OKAY_PHYSICAL_BLOOM=0`, `OKAY_BOKEH=0`). With them on, the "post"
+scene (bloom and depth of field) was DIFFERENT on Linux OpenGL (bad 7.55 %) as on Direct3D 11 WARP (8.37 %); with bloom
+alone off 6.40 %, with bokeh alone off 2.52 %, with both off "close" (0.86 %). Their own pictures are measured by
+`okay_renderer_gl` ("Camera effects").
 
 `OKAY_RENDERER=gl okay-render-bench --renderer okayrenderer --samples 4 --size 320x180 --warmup 5 --frames 60` under Xvfb
 (Mesa llvmpipe, a CPU rasterizer, on a machine shared with other builds: times move by 2x between runs), compared with

@@ -358,6 +358,13 @@ void PostPasses::DestroyCameraEffects() {
     m_fxDev = nullptr;
 }
 
+std::uint32_t PostPasses::CameraEffectsUnboundDraws() const {
+    std::uint32_t n = m_motionBlur.UnboundDraws() + m_finish.UnboundDraws() + m_aeApply.UnboundDraws();
+    for (const PassProgram& p : m_bloom) n += p.UnboundDraws();
+    for (const PassProgram& p : m_bokeh) n += p.UnboundDraws();
+    return n;
+}
+
 void PostPasses::ResetExposure(int slot) {
     if (slot >= 0 && slot < 4) m_aeValid[slot] = false;
 }
@@ -505,6 +512,7 @@ std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, c
         for (int i = 0; i < L; ++i) {
             PassProgram& p = m_bloom[i == 0 ? 0 : 1];
             p.Texture("src", srcTex, lin);
+            p.Texture("own", srcTex, lin);   // not read by the halvings; bound so no slot is left empty
             p.Uniform4("u_bloom", 1.0f / (float)sw, 1.0f / (float)sh, 0.0f, 0.0f);
             PassOn(view, s.bl[i], lw(i), lh(i), p, RenderState::Blend::None);
             srcTex = Color(s.bl[i]); sw = lw(i); sh = lh(i);
@@ -584,11 +592,16 @@ std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, c
                 p.Uniform4("u_bokeh", lens ? 1.0f : 0.0f, ps.dofFocus, lens ? ps.dofFocalLength : ps.dofRange, ps.dofFStop);
                 p.Uniform4("u_bokeh2", ps.dofSensorHeight, (float)t.h, maxCoc, ps.depthFar);
                 p.Uniform4("u_bokeh3", 1.0f / hw, 1.0f / hh, 1.0f / (float)t.w, 1.0f / (float)t.h);
-                p.Texture("depth", t.depth, nearest);
             }
+            // Every texture of a pass bound right before its own submit: bgfx forgets them with each submit. (Binding the
+            // depth for both passes before the first one left the composite without it: OpenGL kept the stage's last
+            // picture and blurred, Direct3D 11 read zero distance there, so no circle and no blur.)
             m_bokeh[0].Texture("src", Color(s.bA), lin);
+            m_bokeh[0].Texture("depth", t.depth, nearest);
+            m_bokeh[0].Texture("blur", Color(s.bA), lin);   // not read by the gather; bound so no slot is left empty
             PassOn(view, s.bB, hwI, hhI, m_bokeh[0], RenderState::Blend::None);
             m_bokeh[1].Texture("src", Color(cur), lin);
+            m_bokeh[1].Texture("depth", t.depth, nearest);
             m_bokeh[1].Texture("blur", Color(s.bB), lin);
             PassOn(view, dst, t.w, t.h, m_bokeh[1], RenderState::Blend::None);
             m_lastFx.bokeh = true;

@@ -117,6 +117,7 @@
 #include "okay/Components/QuestLog.hpp"
 #include "okay/Components/Ragdoll.hpp"
 #include "okay/Components/RangedWeapon.hpp"
+#include "okay/Components/ReflectionProbe.hpp"
 #include "okay/Components/RootMotion.hpp"
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/Seat.hpp"
@@ -2258,6 +2259,15 @@ void BindRangedWeapon() {
         {"Spare", {}, 0, ArgKind::Int, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<RangedWeapon&>(self); return V{static_cast<float>(s.Spare())}; }, true},
         {"Fire", {}, 0, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<RangedWeapon&>(self); return V{s.Fire()}; }, false},
         {"Reload", {}, 0, ArgKind::Void, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<RangedWeapon&>(self); s.Reload(); return V{}; }, false},
+    };
+    AddClass(std::move(c));
+}
+// okay/Components/ReflectionProbe.hpp
+void BindReflectionProbe() {
+    ClassBinding c = MakeClass<ReflectionProbe>("ReflectionProbe", nullptr, 0);
+    c.methods = {
+        {"Rebake", {}, 0, ArgKind::Void, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ReflectionProbe&>(self); s.Rebake(); return V{}; }, false},
+        {"FaceSize", {}, 0, ArgKind::Int, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ReflectionProbe&>(self); return V{static_cast<float>(s.FaceSize())}; }, true},
     };
     AddClass(std::move(c));
 }
@@ -4543,6 +4553,7 @@ void RegisterGeneratedBindings() {
     BindRadiationStat();
     BindRagdoll();
     BindRangedWeapon();
+    BindReflectionProbe();
     BindRigidbody2D();
     BindRigidbody3D();
     BindRootMotion();

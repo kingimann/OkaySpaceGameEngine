@@ -6315,6 +6315,8 @@ int main() {
             std::printf("  in focus: %d columns; focused at 0.7 m: %d columns (circle %.1f px, the largest drawn %.1f); bokeh %d\n",
                         wSharp, wSoft, coc, maxCoc, (int)bokehRan);
             CHECK(bokehRan);
+            std::printf("  camera-effect draws with a texture slot left unbound: %u\n", cs->CameraEffectsUnboundDraws());
+            CHECK(cs->CameraEffectsUnboundDraws() == 0);   // OpenGL hides a missing binding (Direct3D 11 read zero depth)
             CHECK(wSharp <= 3);
             CHECK(std::fabs(wSoft - (want + lineW)) <= std::max(3.0f, want * 0.25f));
             // A smaller aperture (f/8) focused nearer the line: its circle is a small fraction of a pixel.
@@ -6530,6 +6532,10 @@ int main() {
             SceneRenderer::ExposureFrameSeconds() = keepSec;
         }
     }
+
+    TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");
+    std::printf("  draws with a sampled texture slot left unbound, over every pass program: %u\n", PassProgram::AllUnboundDraws());
+    CHECK(PassProgram::AllUnboundDraws() == 0);
 
     TEST_STEP("shut down");
     r.reset();

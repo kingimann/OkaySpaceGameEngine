@@ -357,6 +357,8 @@ public:
     void ResetExposure() { for (int i = 0; i < 4; ++i) m_post.ResetExposure(i); }
     /// The post chain's look-up table (its size, 0 when none loaded, and why).
     int LutSize() const { return m_post.LutSize(); }
+    /// Camera-effect draws that left a texture slot unbound (PostPasses::CameraEffectsUnboundDraws): 0 when right.
+    std::uint32_t CameraEffectsUnboundDraws() const { return m_post.CameraEffectsUnboundDraws(); }
     /// The volumetric fog's passes (tests read its atlas back for diagnostics).
     VolumetricFog& VolumetricFogPasses() { return m_volFog; }
     /// The sky pass (tests read the atmosphere's tables and the clouds' shadow map back through SkyPass::Parts).

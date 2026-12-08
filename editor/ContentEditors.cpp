@@ -7,6 +7,7 @@
 #include "ContentEditors.hpp"
 #include "ConsolePanel.hpp"
 #include "EditorWidgets.hpp"
+#include "EditorLayoutMath.hpp"   // FixedColumnsFit (UI round 13)
 #include "MainShared.hpp"
 #include "imgui.h"
 #include "okay/Inventory/ItemDatabase.hpp"
@@ -361,9 +362,10 @@ bool TouchString(const char* label, std::string& v, const char* tip) {
     AfterItem();
     return ch;
 }
-bool TouchFloat(const char* label, float& v, float speed, float mn, float mx, const char* fmt) {
+// `width`: the field and its label together (OkayUI's item width), 160 px at 100% unless given.
+bool TouchFloat(const char* label, float& v, float speed, float mn, float mx, const char* fmt, float width = -1.0f) {
     float n = v;
-    ImGui::SetNextItemWidth(oked::UiPx(160.0f));
+    ImGui::SetNextItemWidth(width > 0.0f ? width : oked::UiPx(160.0f));
     const bool ch = ImGui::DragFloat(label, &n, speed, mn, mx, fmt);
     if (ch && n != v) { NoteEdit(); v = n; }
     AfterItem();
@@ -723,15 +725,20 @@ void DrawLootTab(EditorState& ed) {
         ImGui::SameLine();
         ImGui::TextDisabled("how many times the table is picked");
 
-        const float previewH = 340.0f;
+        const float previewH = oked::UiPx(340.0f);   // UI round 13 (audit item 52): the roll preview and the columns below follow the UI scale
         ImGui::BeginChild("##lootentries", ImVec2(0, -previewH), false);
+        // the number columns follow the UI scale but give way (down to half) so the Item column keeps at least 160 px at 100% (at 150%
+        // it was squeezed to its arrow); where the table is wide enough nothing changes
+        const float lootK = okay::edlayout::FixedColumnsFit(ImGui::GetContentRegionAvail().x, oked::UiPx(90.0f + 80.0f + 80.0f + 110.0f),
+                                                            oked::UiPx(150.0f), oked::UiPx(160.0f));
+        auto lootW = [&](float w100) { return std::round(oked::UiPx(w100) * lootK); };
         if (ImGui::BeginTable("lootrows", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Item", ImGuiTableColumnFlags_WidthStretch, 2.4f);
-            ImGui::TableSetupColumn("Weight", ImGuiTableColumnFlags_WidthFixed, 90.0f);
-            ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed, 80.0f);
-            ImGui::TableSetupColumn("To", ImGuiTableColumnFlags_WidthFixed, 80.0f);
-            ImGui::TableSetupColumn("Chance", ImGuiTableColumnFlags_WidthFixed, 110.0f);
-            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 150.0f);
+            ImGui::TableSetupColumn("Weight", ImGuiTableColumnFlags_WidthFixed, lootW(90.0f));
+            ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed, lootW(80.0f));
+            ImGui::TableSetupColumn("To", ImGuiTableColumnFlags_WidthFixed, lootW(80.0f));
+            ImGui::TableSetupColumn("Chance", ImGuiTableColumnFlags_WidthFixed, lootW(110.0f));
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, oked::UiPx(150.0f));   // Copy / Remove keep their room
             ImGui::TableHeadersRow();
             for (int i = 0; i < (int)s_loot.entries.size(); ++i) {
                 LootTable::Entry& e = s_loot.entries[i];
@@ -966,7 +973,10 @@ void DrawRecipeTab(EditorState& ed) {
         ItemDropdown("##out", r.output);
         ImGui::SetNextItemWidth(oked::UiPx(120.0f));
         TouchInt("Count", r.outputCount, 0.1f, 1, 9999);
-        TouchFloat("Crafting Time (seconds)", r.craftTime, 0.05f, 0.0f, 3600.0f, "%.1f");
+        // UI round 13 (audit item 52): the field keeps 90 px (times the UI scale) beside its long label; the 160 px it had held the label
+        // too, so "1.5" was cut at 150% and squeezed at 100%
+        TouchFloat("Crafting Time (seconds)", r.craftTime, 0.05f, 0.0f, 3600.0f, "%.1f",
+                   oked::UiPx(90.0f) + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Crafting Time (seconds)").x);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("How long the craft takes. 0 finishes at once.");
         TouchString("Bench", r.station, "Only at an open crafting station with this tag. Blank means anywhere.");
         TouchString("Unlock", r.unlockFlag, "Hidden until this game variable is not zero. Blank means it is always known.");
@@ -1116,8 +1126,10 @@ void DrawContentEditors(EditorState& ed) {
         ImGui::End();
         return;
     }
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10, 8));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8, 5));
+    // UI round 13 (audit item 52): the window's roomier spacing and padding follow the UI scale (at 150% the fields were 1.5x text in
+    // 100% padding). At 100% the same 10 x 8 and 8 x 5.
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(oked::UiPx(10.0f), oked::UiPx(8.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(oked::UiPx(8.0f), oked::UiPx(5.0f)));
     if (shot) ImGui::GetIO().MousePos = ImVec2(-10000.0f, -10000.0f); // a parked cursor, so a tooltip doesn't cover the shot
     if (s_forceTab >= 0 && s_forceTab <= 2) { s_selectTab = s_forceTab; s_tab = s_forceTab; s_forceTab = -1; }
     if (ImGui::BeginTabBar("##contenttabs")) {

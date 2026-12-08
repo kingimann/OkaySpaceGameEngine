@@ -956,6 +956,27 @@ void SceneRenderer::BindEntry(const MeshEntry& e, std::uint32_t first, std::uint
 
 // One shadow view's casters. Copies of one static mesh go in one instanced draw (their matrices as per-instance data; the
 // depth picture does not depend on the order); skinned, deformed and single casters draw one by one as before.
+namespace {
+// One caster of a shadow view by the rules DrawCasters and the shadow cache share: what every GPU renderer draws
+// (visibility::Frame::ShadowCaster), inside a local light's range, not narrower than the cascade's `minDiameter`. Its
+// mesh, or null; `small`: left out for being narrower.
+const Mesh* ViewCaster(const visibility::Frame& vis, GameObject* go, const GameObject* ignore, const Frustum& lightFr,
+                       const LightSample* range, float minDiameter, bool* small) {
+    if (small) *small = false;
+    const MeshRenderer* cmr = nullptr;
+    const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);   // the casters every GPU renderer draws
+    if (!mesh) return nullptr;
+    if (range || minDiameter > 0.0f) {
+        Vec3 cc; float cr;
+        if (ObjectWorldSphere(go, cmr, cc, cr)) {
+            if (range && !CasterInLightRange(*range, cc, cr)) return nullptr;
+            if (2.0f * cr < minDiameter) { if (small) *small = true; return nullptr; }
+        }
+    }
+    return mesh;
+}
+} // namespace
+
 void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
                                 const Mat4& toDevice, const LightSample* range, float minDiameter) {
     const visibility::Frame& vis = visibility::Current();
@@ -979,17 +1000,10 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
     };
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
-        const MeshRenderer* cmr = nullptr;
         if (m_cullActive && range == nullptr && m_cullOnGpu.count(go)) continue;   // the GPU culls and draws it (GpuCastersDraw)
-        const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);   // the casters every GPU renderer draws
-        if (!mesh) continue;
-        if (range || minDiameter > 0.0f) {
-            Vec3 cc; float cr;
-            if (ObjectWorldSphere(go, cmr, cc, cr)) {
-                if (range && !CasterInLightRange(*range, cc, cr)) continue;
-                if (2.0f * cr < minDiameter) { ++m_stats.smallCastersSkipped; continue; }
-            }
-        }
+        bool small = false;
+        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, &small);
+        if (!mesh) { if (small) ++m_stats.smallCastersSkipped; continue; }
         ++m_stats.shadowCasters;
         const Mat4 casterModel = go->transform->LocalToWorldMatrix();
         const bool dynamic = go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr;
@@ -1056,16 +1070,8 @@ std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject*
     }
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
-        const MeshRenderer* cmr = nullptr;
-        const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);
+        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, nullptr);
         if (!mesh) continue;
-        if (range || minDiameter > 0.0f) {
-            Vec3 cc; float cr;
-            if (ObjectWorldSphere(go, cmr, cc, cr)) {
-                if (range && !CasterInLightRange(*range, cc, cr)) continue;
-                if (2.0f * cr < minDiameter) continue;
-            }
-        }
         if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) return 0;
         const Mat4 model = go->transform->LocalToWorldMatrix();
         const void* ids[4] = {go, mesh, mesh->vertices.data(), mesh->triangles.data()};

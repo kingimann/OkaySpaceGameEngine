@@ -25,7 +25,7 @@ bool Opt(const std::string& tok, const char* key, std::string& val) {
     val = tok.substr(k.size());
     return true;
 }
-std::string F(float f) { char b[32]; std::snprintf(b, sizeof b, "%g", f); return b; }
+std::string F(float f) { return numparse::GText(f); }   // "%g", NaN the same on every platform
 
 } // namespace
 

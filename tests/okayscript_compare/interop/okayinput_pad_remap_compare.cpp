@@ -37,6 +37,7 @@ inline float OkayTestPow(float x, float y) { return float(std::pow(double(x), do
 #include "../../../okayinput/src/Haptics.cpp"
 
 #include "compare_util.hpp"
+#include "okayinput_remap_c.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -45,28 +46,10 @@ inline float OkayTestPow(float x, float y) { return float(std::pow(double(x), do
 #include <vector>
 
 using namespace okay;
+using namespace okay_remap_c;
 
 namespace {
 struct V2C { float x, y; };
-struct AxisC { bool hasInner, hasOuter, hasCurve, hasShape; float inner, outer, curve, sensitivity; int32_t shape; };
-struct PadOutC { uint8_t kind; uint8_t key; int32_t mouse; };
-struct StickOutC { uint8_t kind; uint8_t keys[4]; float speed; };
-struct EntryC {
-    int32_t target[17];
-    bool swapSticks;
-    bool invert[4];
-    AxisC stick[2], trigger[2];
-    PadOutC out[17];
-    StickOutC stickOut[2];
-};
-struct LayerC {
-    int32_t hold;
-    bool set[17];
-    int32_t target[17];
-    PadOutC out[17];
-    bool stickSet[2];
-    StickOutC stick[2];
-};
 struct FrameC { V2C left, right; float lt, rt; uint32_t mask; };
 struct EmitC { FrameC fed; uint32_t mouse; V2C mouseMove; int32_t layer; int32_t keyCount; uint8_t keys[32]; };
 struct PointerC { V2C offset, lastSystem; bool seen; };
@@ -164,18 +147,6 @@ void RandEntry(InputRandom& r, PadRemapEntry& e) {
             e.layers.push_back(l);
         }
     }
-}
-
-PadOutC OutC(const PadOutput& o) { return PadOutC{(uint8_t)o.kind, (uint8_t)o.key, o.mouse}; }
-StickOutC StickC(const StickOutput& s) {
-    StickOutC c{};
-    c.kind = (uint8_t)s.kind;
-    for (int k = 0; k < 4; ++k) c.keys[k] = (uint8_t)s.keys[k];
-    c.speed = s.speed;
-    return c;
-}
-AxisC AxisOf(const RemapAxisShape& a) {
-    return AxisC{a.hasInner, a.hasOuter, a.hasCurve, a.hasShape, a.inner, a.outer, a.curve, a.sensitivity, (int32_t)a.shape};
 }
 
 void ToC(const PadRemapEntry& e, EntryC& c, std::vector<LayerC>& layers) {

@@ -1,0 +1,12 @@
+text compares: 30000 compared, 0 differ
+texts that differ: 17492
+golden files: 1200 compared, 0 differ
+binary compares: 30000 compared, 0 differ
+fixed numbers: 100000 compared, 0 differ
+digests: 16000 compared, 0 differ
+image compares: 10000 compared, 0 differ
+images that match: 6028
+ppm files: 9000 compared, 0 differ
+ppm files read: 2710
+extensions: 20000 compared, 0 differ
+identical

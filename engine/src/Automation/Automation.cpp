@@ -3,6 +3,7 @@
 #include "okay/Automation/Automation.hpp"
 
 #include "okay/Platform/Account/AccountDetail.hpp"   // detail::NapMs: a short rest without <thread> (rule 21a)
+#include "okay/Core/SafeCast.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -93,7 +94,7 @@ double Call::Num(const char* name, double def) const {
 }
 long long Call::Int(const char* name, long long def) const {
     const json::Value* v = Get(name);
-    return v && v->IsNumber() ? (long long)v->number : def;
+    return v && v->IsNumber() ? SafeInt64(v->number) : def;   // a huge number saturates (a plain cast is undefined)
 }
 bool Call::Bool(const char* name, bool def) const {
     const json::Value* v = Get(name);

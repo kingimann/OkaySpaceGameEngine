@@ -3998,9 +3998,34 @@ static bool colorEditPicker(int id, bool swatchClicked, float sx, float sy, floa
     }
     return changed;
 }
+// A colour's hex box ("#RRGGBB", or "#RRGGBBAA" with `alpha`) at (x, y, w, h): shows the colour, and a typed colour replaces it. The
+// text being typed is kept per widget id in a few slots between frames. True when c changed.
+static bool colorHexBox(int id, float x, float y, float w, float h, float* c, int n, bool alpha) {
+    static char hexBuf[kMaxHexSlots][16]; static int hexId[kMaxHexSlots]; static int hexNext = 0;
+    int slot = -1;
+    for (int i = 0; i < kMaxHexSlots; ++i) if (hexId[i] == id) slot = i;
+    if (slot < 0) { slot = hexNext; hexNext = (hexNext + 1) % kMaxHexSlots; hexId[slot] = id; hexBuf[slot][0] = 0; }
+    char* buf = hexBuf[slot];
+    const int fid = id ^ 0x7e5;
+    float rgba[4] = {c[0], c[1], c[2], n == 4 ? c[3] : 1.0f};
+    if (g_focus != fid) ColorToHex(rgba, alpha, buf, 16);
+    if (TextField(fid, x, y, w, h, buf, 16) && ColorFromHex(buf, rgba)) { for (int i = 0; i < n; ++i) c[i] = rgba[i]; return true; }
+    return false;
+}
+// How a framed colour row fits its number cells into `cellsW` (UI audit item 23: at 150% in a narrow Inspector the four cells were
+// narrower than "255", so 204 showed as "20"). Each cell needs `need` (its widest number and a little air). All `n` cells when they
+// fit; else, for a colour with alpha, the three colour cells (alpha stays in the swatch and its picker); else 0: one hex box instead.
+// Rows that are wide enough (every row at 100% in the toolkit's own pictures) keep all their cells, exactly as before.
+static int colorCellsShown(float cellsW, float gap, int n, float need) {
+    auto each = [&](int k) { return (cellsW - gap * (float)(k - 1)) / (float)k; };
+    if (each(n) >= need) return n;
+    if (n == 4 && each(3) >= need) return 3;
+    return 0;
+}
 // Dear ImGui's ColorEdit3/4 as it documents and shows it (StyleVar_FramedWidgets): a drag cell per channel, 0..255 (0..1 numbers with
 // ColorEdit_Float or ColorEdit_HDR, HDR not held to 1), each with a colour marker on its left edge (R, G, B, A), then the swatch (a click
-// opens the picker), then the label. The row is as wide as the item width.
+// opens the picker), then the label. The row is as wide as the item width. When the cells would be too narrow for their numbers (a
+// narrow panel at a large text size) the alpha cell goes, then the cells give way to one hex box (colorCellsShown).
 static bool colorEditFramed(const char* label, float* c, int n, int flags) {
     const int id = hashLabel(label);
     const float h = rowH(), gap = g_innerX >= 0.0f ? g_innerX : 4.0f;
@@ -4010,17 +4035,29 @@ static bool colorEditFramed(const char* label, float* c, int n, int flags) {
     const float w = availW(), swatch = h;
     float cellsW = w - lw - swatch - gap; if (cellsW < 24.0f * (float)n) cellsW = 24.0f * (float)n;
     const bool asFloat = (flags & (ColorEdit_Float | ColorEdit_HDR)) != 0;
-    float v[4] = {0, 0, 0, 1};
-    for (int i = 0; i < n; ++i) v[i] = asFloat ? c[i] : std::floor(clamp01(c[i]) * 255.0f + 0.5f);
-    char cellsId[192]; std::snprintf(cellsId, sizeof cellsId, "##%s#channels", label ? label : "");
-    SetNextItemWidth(cellsW);
-    bool changed = fmtDragCells(cellsId, v, n, asFloat ? 0.01f : 1.0f, 0.0f, (flags & ColorEdit_HDR) ? 0.0f : (asFloat ? 1.0f : 255.0f), asFloat ? "%.3f" : "%.0f", false);
-    if (changed) for (int i = 0; i < n; ++i) c[i] = asFloat ? v[i] : clamp01(std::floor(v[i] + 0.5f) / 255.0f);
-    const float x = g_lay.prevX, y = g_lay.prevY;
-    lc.placed(y, h);
-    const float cw = (cellsW - gap * (float)(n - 1)) / (float)n;
-    static const unsigned char kMarker[4][4] = {{230, 70, 70, 255}, {90, 200, 90, 255}, {80, 130, 240, 255}, {200, 200, 200, 255}};
-    for (int i = 0; i < n; ++i) quad(x + (float)i * (cw + gap), y, 3.0f, h, kMarker[i]);
+    // a cell's widest number ("255", or "1.000") with 4 px of air each side; the marker sits in the left air
+    const float need = labelW(asFloat ? "0.000" : "255") + 8.0f;
+    const int shown = colorCellsShown(cellsW, gap, n, need);
+    bool changed = false;
+    float x = 0.0f, y = 0.0f;
+    if (shown > 0) {
+        float v[4] = {0, 0, 0, 1};
+        for (int i = 0; i < n; ++i) v[i] = asFloat ? c[i] : std::floor(clamp01(c[i]) * 255.0f + 0.5f);
+        char cellsId[192]; std::snprintf(cellsId, sizeof cellsId, "##%s#channels", label ? label : "");
+        SetNextItemWidth(cellsW);
+        changed = fmtDragCells(cellsId, v, shown, asFloat ? 0.01f : 1.0f, 0.0f, (flags & ColorEdit_HDR) ? 0.0f : (asFloat ? 1.0f : 255.0f), asFloat ? "%.3f" : "%.0f", false);
+        if (changed) for (int i = 0; i < shown; ++i) c[i] = asFloat ? v[i] : clamp01(std::floor(v[i] + 0.5f) / 255.0f);
+        x = g_lay.prevX; y = g_lay.prevY;
+        lc.placed(y, h);
+        const float cw = (cellsW - gap * (float)(shown - 1)) / (float)shown;
+        static const unsigned char kMarker[4][4] = {{230, 70, 70, 255}, {90, 200, 90, 255}, {80, 130, 240, 255}, {200, 200, 200, 255}};
+        for (int i = 0; i < shown; ++i) quad(x + (float)i * (cw + gap), y, 3.0f, h, kMarker[i]);
+    } else {
+        place(w, h, x, y);
+        lc.placed(y, h);
+        const bool alpha = n == 4 && labelW("#DDDDDDDD") + 8.0f <= cellsW;   // "#RRGGBBAA" when it fits, else "#RRGGBB" (alpha kept)
+        changed = colorHexBox(id, x, y, cellsW, h, c, n, alpha);
+    }
     const float sx = x + cellsW + gap;
     float rgba[4] = {c[0], c[1], c[2], n == 4 ? c[3] : 1.0f};
     const bool swatchClicked = Button(id ^ 0x5a5a, sx, y, swatch, h, "");
@@ -4050,15 +4087,7 @@ static bool colorEditRow_ed(const char* label, float* c, int n, int flags) {
         const float ix = x + swatch + 6.0f;
         float slidersW = row - swatch - 6.0f; if (slidersW < 40.0f) slidersW = 40.0f;
         if (flags & ColorEdit_Hex) {
-            static char hexBuf[kMaxHexSlots][16]; static int hexId[kMaxHexSlots]; static int hexNext = 0;
-            int slot = -1;
-            for (int i = 0; i < kMaxHexSlots; ++i) if (hexId[i] == id) slot = i;
-            if (slot < 0) { slot = hexNext; hexNext = (hexNext + 1) % kMaxHexSlots; hexId[slot] = id; hexBuf[slot][0] = 0; }
-            char* buf = hexBuf[slot];
-            const int fid = id ^ 0x7e5;
-            const bool editing = g_focus == fid;
-            if (!editing) ColorToHex(rgba, (flags & ColorEdit_NoAlpha) == 0, buf, 16);
-            if (TextField(fid, ix, y, slidersW, h, buf, 16) && ColorFromHex(buf, rgba)) { for (int i = 0; i < n; ++i) c[i] = rgba[i]; changed = true; }
+            if (colorHexBox(id, ix, y, slidersW, h, c, n, (flags & ColorEdit_NoAlpha) == 0)) changed = true;
         } else {
             const float each = (slidersW - (n == 4 ? 12.0f : 8.0f)) / (float)n;
             // HDR: the colour channels (not alpha) share one range, 0 .. the brightest channel rounded up (at least 1), fixed while a cell is

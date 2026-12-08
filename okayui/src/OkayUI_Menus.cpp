@@ -142,6 +142,7 @@ float menuRowH() { return g_curMenu.rowH > 0.0f ? g_curMenu.rowH : rowH(); }
 // display's bottom (Input::displayH), as Dear ImGui keeps a menu inside its viewport; taller than the display, it starts at the top
 // and scrolls. Sets itemStartY (the visible top), virtTop and itemY (row 0, scroll included).
 void menuBodyBegin();
+void popupScrollBar(float px, float py, float w, float boxH, float padY, float contentH, float scroll);   // below: a tall popup's bar
 void menuListBegin(int id, float y, bool nested) {
     // As wide as last frame's widest row or widget (Dear ImGui fits a menu to its content); kept inside the display.
     float* wide = floatState(id ^ 0x6d1c0d, 0.0f);
@@ -157,11 +158,16 @@ void menuListBegin(int id, float y, bool nested) {
     g_curMenu.heightSlot = full; g_curMenu.scrollSlot = scroll;
     g_curMenu.clipY0 = g_curMenu.clipY1 = 0.0f;
     float top = y, off = 0.0f;
+    // A menu bar's list that is taller than the room under the bar (the editor's File menu at 150% in a 1280 x 800 window, UI round 8)
+    // stays under the bar and scrolls in that room, as a combo's list does (round 9), instead of being pushed up over the bar and its
+    // own button. Sub-menus keep the rule below: moved up, or the whole display when even that is too short.
+    const bool underBar = !nested && y > 0.0f && g_dispH - y > menuRowH() * 3.0f;
+    const float bandTop = underBar ? y : 0.0f, band = g_dispH - bandTop;
     if (g_dispH > 0.0f && *full > 0.0f) {
-        if (*full > g_dispH) {   // does not fit at all: the whole display, scrolled
-            top = 0.0f;
-            g_curMenu.clipY0 = 0.0f; g_curMenu.clipY1 = g_dispH;
-            const float maxOff = *full - g_dispH, rh = menuRowH();
+        if (*full > g_dispH || (underBar && *full > band)) {   // does not fit: the band it may use, scrolled
+            top = bandTop;
+            g_curMenu.clipY0 = bandTop; g_curMenu.clipY1 = g_dispH;
+            const float maxOff = *full - band, rh = menuRowH();
             *scroll = std::clamp(*scroll, 0.0f, maxOff);
             off = *scroll >= maxOff ? maxOff : std::floor(*scroll / rh + 0.5f) * rh;   // whole rows (the last step shows the end)
             off = std::min(off, maxOff);
@@ -179,6 +185,7 @@ void menuListBegin(int id, float y, bool nested) {
         g_toOverlay = true;
         const float bh = g_curMenu.clipY1 > g_curMenu.clipY0 ? g_curMenu.clipY1 - g_curMenu.clipY0 : *full;
         popoverBox(g_curMenu.x, top - 4.0f, g_curMenu.w, bh + 8.0f, pick(Col_PopupBg, g_theme.overlay));
+        if (g_curMenu.clipY1 > g_curMenu.clipY0 && underBar) popupScrollBar(g_curMenu.x, top - 4.0f, g_curMenu.w, bh, 4.0f, *full, off);   // where the rows are
         g_toOverlay = wasOverlay;
     }
     menuBodyBegin();

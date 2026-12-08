@@ -74,6 +74,13 @@ int main() {
         CHECK(!ResolveInside(root, "Data/x.png").empty());
         CHECK(ResolveInside(root, "../x").empty());
         CHECK(ResolveInside(root, "/x").empty());
+        // Text that is not UTF-8: fs::u8path throws on Windows; ResolveInside must answer, not end the program. On
+        // Windows the path is refused; on Linux the bytes are a valid name inside the folder.
+#if defined(_WIN32)
+        CHECK(ResolveInside(root, "Data/\xff\xfe.png").empty());
+#else
+        CHECK(!ResolveInside(root, "Data/\xff\xfe.png").empty());
+#endif
         std::error_code ec;   // a link inside the folder that points out of it
         fs::create_directory_symlink(fs::temp_directory_path(), root / "out", ec);
         if (!ec) CHECK(ResolveInside(root, "out/x").empty());

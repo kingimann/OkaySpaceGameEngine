@@ -180,8 +180,10 @@ private:
 
 // Draws the built-in browser as a modal window when a request is waiting; call once per frame
 // from the UI loop (FileDialogUI.cpp, needs ImGui). When the user accepts, the callback runs
-// from inside this call. Does nothing when no request is pending.
-void DrawBuiltin();
+// from inside this call. Does nothing when no request is pending. `uiScale` grows its fixed sizes (the window, the
+// places column, the room kept after the name box, the filter box, the buttons) with the program's UI scale; programs with
+// no UI scale leave it at 1, which draws exactly the 100% sizes (editor UI audit, round 7).
+void DrawBuiltin(float uiScale = 1.0f);
 bool BuiltinOpen();                    // a built-in dialog is showing or queued
 BrowserModel* BuiltinModel();          // the one showing now, or null
 // Ends the showing dialog: accepted -> the callback gets model->Result(); otherwise nothing is

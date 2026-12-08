@@ -1624,6 +1624,13 @@ void SetNextWindowSize(Vec2 size, Cond cond = Cond_Always);
 /// from SetNextWindowSize, else its last size (a window that has never been drawn is placed with the 320 x 240 default).
 void SetNextWindowPos(Vec2 pos, Cond cond, Vec2 pivot);
 bool Begin(const char* title, bool* p_open = nullptr, int flags = 0);
+/// Off by default (margin < 0). With a margin of 0 or more, a window begun with the Begin above that opens (its first frame, or the
+/// first after it was hidden), or that SetNextWindowPos / SetNextWindowSize places or sizes, is held inside the display once, `margin`
+/// pixels from its edges (a window already wholly on the display is left as it is): made no bigger than the display and moved as little as it takes (okay/UI/OkayUIWindowFit.hpp). A window the
+/// user drags partly off the display afterwards is left there. The editor turns it on, so a window's first size at a large UI scale in
+/// a small editor window never puts its close box or its buttons off screen. Modals already keep inside the display on their own.
+void SetKeepWindowsOnDisplay(float margin);
+float KeepWindowsOnDisplay();   // the margin, or -1 when off
 
 /// Widgets between BeginDisabled(true) and EndDisabled() take no input and draw with their colours halfway to the panel colour. Pairs nest; with
 /// `disabled` false the pair does nothing (so `BeginDisabled(!ok)` is always safe). Unbalanced calls are reset each

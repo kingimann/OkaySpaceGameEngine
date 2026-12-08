@@ -699,7 +699,7 @@ void DrawImportConfirm(const EditorState& ed) {
     ImGui::TextWrapped("%s", LocImportSummary(s_importPlan).c_str());
     const std::vector<std::string> lines = LocImportChangeLines(s_importPlan, 300);
     if (!lines.empty()) {
-        ImGui::BeginChild("##locimportlist", ImVec2(0, 180.0f), true);
+        ImGui::BeginChild("##locimportlist", ImVec2(0, oked::UiPx(180.0f)), true);
         for (const std::string& l : lines) ImGui::TextUnformatted(l.c_str());
         ImGui::EndChild();
     }
@@ -774,7 +774,7 @@ void DrawCheck(const LocWindowModel& model) {
         if (ImGui::SmallButton(s_showReport ? "Hide report" : "Show report")) s_showReport = !s_showReport;
     }
     if (!s_showReport) return;
-    ImGui::BeginChild("##locreport", ImVec2(0, 120.0f), true);
+    ImGui::BeginChild("##locreport", ImVec2(0, oked::UiPx(120.0f)), true);
     for (const LocMissing& missing : model.missing) {
         if (missing.keys.empty()) continue;
         ImGui::TextDisabled("%s: %d of %d keys missing (%.0f%% done)", missing.language.c_str(),
@@ -1005,7 +1005,7 @@ bool LocKeyInput(EditorState& ed, const char* label, std::string& key) {
         ImGui::SetNextItemWidth(UiPx(320.0f));
         ImGui::InputTextWithHint("##find", "Search", find, sizeof(find));
         const std::string needle = Lower(find), def = t.DefaultLanguage();
-        ImGui::BeginChild("##keys", ImVec2(420.0f, 260.0f));
+        ImGui::BeginChild("##keys", ImVec2(oked::UiPx(420.0f), oked::UiPx(260.0f)));
         for (const auto& kv : t.Entries()) {
             const std::string* txt = t.Text(kv.first, def);
             if (!needle.empty() && Lower(kv.first).find(needle) == std::string::npos &&

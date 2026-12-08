@@ -752,14 +752,18 @@ struct ScriptIdeApp::Impl {
                                : DefaultCompletions(wordsFor(d.language), text, prefix);
         // a program or module: the compiler's list replaces this one when it comes (ScriptIdeAppCompiled.cpp)
         if (compiledDoc(d)) askCompletion(d, c.line, c.col, asked);
-        // items taken before come first, in the order the provider gave
-        std::stable_sort(acItems.begin(), acItems.end(), [this](const CompletionItem& x, const CompletionItem& y) {
-            const auto ix = taken.find(x.label), iy = taken.find(y.label);
-            return (ix == taken.end() ? 0 : ix->second) > (iy == taken.end() ? 0 : iy->second);
-        });
+        takenFirst(acItems);
         acPrefix = prefix;
         acSel = 0;
         acOpen = !acItems.empty();
+    }
+
+    // Items taken before come first, in the order the provider gave (the host's list, and the compiler's when it comes).
+    void takenFirst(std::vector<CompletionItem>& items) const {
+        std::stable_sort(items.begin(), items.end(), [this](const CompletionItem& x, const CompletionItem& y) {
+            const auto ix = taken.find(x.label), iy = taken.find(y.label);
+            return (ix == taken.end() ? 0 : ix->second) > (iy == taken.end() ? 0 : iy->second);
+        });
     }
 
     // Replace the word before the caret with the item's text: one undo step.

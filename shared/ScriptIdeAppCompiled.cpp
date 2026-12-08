@@ -175,10 +175,7 @@ void ScriptIdeApp::Impl::takeCompletion(const okay::json::Value& result) {
         items.push_back(std::move(it));
     }
     if (items.empty()) return;   // nothing better than the list shown
-    std::stable_sort(items.begin(), items.end(), [this](const CompletionItem& x, const CompletionItem& y) {
-        const auto ix = taken.find(x.label), iy = taken.find(y.label);
-        return (ix == taken.end() ? 0 : ix->second) > (iy == taken.end() ? 0 : iy->second);
-    });
+    takenFirst(items);
     acItems = std::move(items);
     acPrefix = prefix;
     acSel = 0;

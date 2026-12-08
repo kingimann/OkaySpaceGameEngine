@@ -302,6 +302,52 @@ struct MapEntry {
     std::string perms, path;
     bool Exec() const { return perms.size() >= 3 && perms[2] == 'x'; }
 };
+namespace maps_scan {
+// sscanf's rules for "%llx" and "%s", written out so the result does not depend on the C library: glibc 2.39 reads a
+// "0x" with no digits after it as 0, newer ones (Ubuntu 26.04's) reject it, and the OkayScript port
+// (okayscript/engine/okayguard/client_detect.okay, ParseMaps) follows the first reading.
+inline bool Space(unsigned char c) { return c == ' ' || (c >= 9 && c <= 13); }
+inline int HexDigit(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+// White space, a sign, a "0x" after a leading 0, hex digits; the value as strtoull gives it (too large: the largest value;
+// a minus wraps). False when no digit came.
+inline bool Hex(const std::string& s, std::size_t& i, std::uint64_t& out) {
+    while (i < s.size() && Space((unsigned char)s[i])) ++i;
+    bool negative = false;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) negative = s[i++] == '-';
+    bool any = false, over = false;
+    std::uint64_t v = 0;
+    if (i < s.size() && s[i] == '0') {
+        any = true;
+        ++i;
+        if (i < s.size() && (s[i] == 'x' || s[i] == 'X')) ++i;
+    }
+    for (; i < s.size() && HexDigit((unsigned char)s[i]) >= 0; ++i) {
+        any = true;
+        if (v > 0x0fffffffffffffffull) over = true;
+        else v = v * 16 + (std::uint64_t)HexDigit((unsigned char)s[i]);
+    }
+    if (!any) return false;
+    out = over ? ~0ull : negative ? 0 - v : v;
+    return true;
+}
+// White space, then up to `max` bytes that are not white space (0: no limit). False at the end.
+inline bool Word(const std::string& s, std::size_t& i, std::size_t max, std::string& out) {
+    while (i < s.size() && Space((unsigned char)s[i])) ++i;
+    if (i >= s.size()) return false;
+    const std::size_t from = i;
+    while (i < s.size() && !Space((unsigned char)s[i]) && (max == 0 || i - from < max)) ++i;
+    out = s.substr(from, i - from);
+    return true;
+}
+} // namespace maps_scan
+
+// Read as sscanf(line, "%llx-%llx %7s %llx %*s %*s%n") reads it: a line with fewer than four fields is skipped; the path
+// (trimmed) only when both fields after the offset are there.
 inline std::vector<MapEntry> ParseMaps(const std::string& text) {
     std::vector<MapEntry> out;
     std::size_t pos = 0;
@@ -310,13 +356,16 @@ inline std::vector<MapEntry> ParseMaps(const std::string& text) {
         if (nl == std::string::npos) nl = text.size();
         const std::string line = text.substr(pos, nl - pos);
         pos = nl + 1;
-        unsigned long long a = 0, b = 0, off = 0;
-        char perms[8] = {0};
-        int consumed = 0;
-        if (std::sscanf(line.c_str(), "%llx-%llx %7s %llx %*s %*s%n", &a, &b, perms, &off, &consumed) < 4) continue;
+        const std::string c = line.substr(0, line.find('\0'));   // sscanf sees the line up to its first zero byte
+        std::size_t i = 0;
         MapEntry m;
-        m.start = a; m.end = b; m.offset = off; m.perms = perms;
-        if (consumed > 0 && (std::size_t)consumed < line.size()) m.path = og::Trim(line.substr((std::size_t)consumed));
+        std::string skip;
+        if (!maps_scan::Hex(c, i, m.start) || i >= c.size() || c[i] != '-') continue;
+        ++i;
+        if (!maps_scan::Hex(c, i, m.end) || !maps_scan::Word(c, i, 7, m.perms) || !maps_scan::Hex(c, i, m.offset)) continue;
+        std::size_t consumed = 0;
+        if (maps_scan::Word(c, i, 0, skip) && maps_scan::Word(c, i, 0, skip)) consumed = i;
+        if (consumed > 0 && consumed < line.size()) m.path = og::Trim(line.substr(consumed));
         out.push_back(m);
     }
     return out;

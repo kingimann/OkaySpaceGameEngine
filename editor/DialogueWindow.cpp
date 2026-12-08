@@ -555,10 +555,16 @@ void DrawNodeInspector(EditorState& ed, DialogueNode& n) {
         for (const auto& i : u.issues)
             if (i.node == n.id) { ImGui::PushStyleColor(ImGuiCol_Text, i.severity >= 2 ? ImVec4(0.95f, 0.4f, 0.35f, 1) : ImVec4(0.95f, 0.75f, 0.3f, 1)); ImGui::TextWrapped("%s", i.text.c_str()); ImGui::PopStyleColor(); }
     ImGui::Separator();
+    // UI round 18 (audit item 70): the node's fields in the Inspector's look, labels in a column on the left and every box starting at
+    // the same place (before, each label came after its box, and "Next" was pushed off the right edge by its full-width box). The
+    // line's text box and the choice rows stay full width, rows of their own.
+    const float formCol = oked::PushInspectorForm();
+    // a path box keeps room for its "..." button on the same row
+    const float pathW = formCol > 0.0f ? -(oked::ButtonWidth("...", true) + ImGui::GetStyle().ItemSpacing.x) : 0.0f;
     switch (n.kind) {
         case Kind::Line: {
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::BeginCombo("##speaker", n.speaker.empty() ? "(speaker)" : n.speaker.c_str())) {
+            if (ImGui::BeginCombo(formCol > 0.0f ? "Speaker##speaker" : "##speaker", n.speaker.empty() ? "(speaker)" : n.speaker.c_str())) {
                 for (const auto& s : u.graph.speakers)
                     if (ImGui::Selectable(s.c_str(), s == n.speaker)) { PushUndo(); n.speaker = s; Changed(ed); }
                 ImGui::Separator();
@@ -572,6 +578,7 @@ void DrawNodeInspector(EditorState& ed, DialogueNode& n) {
             Tip("Who says it. Speakers are kept in the graph (the Graph tab edits the list).");
             if (TextEditMulti("##text", n.text, 96.0f)) Changed(ed);
             if (ImGui::IsItemActivated()) PushUndo();
+            if (pathW < 0.0f) ImGui::SetNextItemWidth(pathW);
             if (TextEdit("Portrait##p", n.portrait, "image path (optional)")) Changed(ed);
             if (ImGui::IsItemActivated()) PushUndo();
             ImGui::SameLine();
@@ -580,6 +587,7 @@ void DrawNodeInspector(EditorState& ed, DialogueNode& n) {
                 okay::filedialog::OpenOne("Portrait image", AssetsDir(ed), okay::filedialog::Filters("Images", {"*.png", "*.jpg", "*.jpeg", "*.tga", "*.bmp"}),
                     [edp, np](const std::string& sel) { PushUndo(); np->portrait = ProjectRelative(*edp, sel); Changed(*edp); });
             }
+            if (pathW < 0.0f) ImGui::SetNextItemWidth(pathW);
             if (TextEdit("Sound##s", n.sound, "audio path (optional)")) Changed(ed);
             if (ImGui::IsItemActivated()) PushUndo();
             ImGui::SameLine();
@@ -672,6 +680,7 @@ void DrawNodeInspector(EditorState& ed, DialogueNode& n) {
             ImGui::TextDisabled("The conversation ends here.");
             break;
     }
+    oked::PopInspectorForm();
     ImGui::Separator();
     if (ImGui::Button("Delete node")) DeleteNodes(ed, {n.id});
     ImGui::PopID();
@@ -682,10 +691,12 @@ void DrawNodeInspector(EditorState& ed, DialogueNode& n) {
 // ---------------------------------------------------------------------------
 void DrawGraphTab(EditorState& ed) {
     Ui& u = U();
+    oked::PushInspectorForm();   // UI round 18 (audit item 70): the graph's own fields in the Inspector's look too
     if (TextEdit("Name##gname", u.graph.name, "graph name")) Changed(ed);
     if (ImGui::IsItemActivated()) PushUndo();
     Tip("What \"talk to\" objectives and start_dialogue() may call this conversation by.");
     TargetCombo(ed, "Start##gstart", u.graph.start, false);
+    oked::PopInspectorForm();
     ImGui::TextDisabled("%s", u.path.empty() ? "(not saved yet)" : ProjectRelative(ed, u.path).c_str());
     ImGui::SeparatorText("Speakers");
     for (std::size_t i = 0; i < u.graph.speakers.size(); ++i) {
@@ -1416,7 +1427,10 @@ void DrawDialogueTab(EditorState& ed) {
             const ImGuiTabItemFlags fl = u.forceSideTab == t ? ImGuiTabItemFlags_SetSelected : 0;
             if (ImGui::BeginTabItem(names[t], nullptr, fl)) {
                 u.sideTab = t;
-                ImGui::BeginChild("##dlgsidebody");
+                // UI round 18: Dear ImGui's form (size 0 x 0: fill the tab, no frame). The one-argument call picked OkayUI's own
+                // BeginChild(id, w, h), whose 0 height is a short default: the Node tab was cut after the line's text (Portrait, Sound,
+                // Auto-advance and Next were hidden below it) and the Test tab's transcript showed two lines.
+                ImGui::BeginChild("##dlgsidebody", ImVec2(0, 0));
                 if (t == 0) {
                     DialogueNode* n = u.graph.Find(u.primary);
                     if (n) DrawNodeInspector(ed, *n);

@@ -1200,6 +1200,25 @@ int main() {
             CHECK(f.w == 1100.0f && f.h == 640.0f);
             CHECK(FirstUseWindowSize(1100.0f, 640.0f, 0.75f, 1920.0f, 1080.0f).w == 1100.0f);   // a scale under 1: unchanged
         }
+        {   // UI round 18, audit item 69: UV Editor, Modeling and Simulator first sizes; the Project Upgrade dialogs' widths (height 0:
+            // the dialog fits its content, so the height must stay 0)
+            CHECK(FirstUseWindowSize(620.0f, 680.0f, 1.0f, 1280.0f, 800.0f).w == 620.0f && FirstUseWindowSize(620.0f, 680.0f, 1.0f, 1280.0f, 800.0f).h == 680.0f);
+            const WinSize uv = FirstUseWindowSize(620.0f, 680.0f, 1.5f, 1280.0f, 800.0f);
+            CHECK(uv.w == 930.0f && uv.h == 728.0f);                                        // 150% in 1280 x 800: wider, as tall as there is room
+            const WinSize mdl = FirstUseWindowSize(900.0f, 640.0f, 1.5f, 1920.0f, 1080.0f);
+            CHECK(mdl.w == 1350.0f && mdl.h == 960.0f);
+            const WinSize sim = FirstUseWindowSize(820.0f, 860.0f, 1.5f, 1280.0f, 800.0f);
+            CHECK(sim.w == 1230.0f && sim.h == 860.0f);                                     // never under the 100% height (it was 860 already)
+            for (float w100 : {560.0f, 580.0f, 620.0f, 660.0f}) {
+                const WinSize d100 = FirstUseWindowSize(w100, 0.0f, 1.0f, 1280.0f, 800.0f);
+                CHECK(d100.w == w100 && d100.h == 0.0f);                                    // 100%: exactly as before
+                const WinSize d150 = FirstUseWindowSize(w100, 0.0f, 1.5f, 1920.0f, 1080.0f);
+                CHECK(d150.w == std::round(w100 * 1.5f) && d150.h == 0.0f);
+                const WinSize dSmall = FirstUseWindowSize(w100, 0.0f, 1.5f, 1000.0f, 700.0f);
+                CHECK(dSmall.w == std::min(std::round(w100 * 1.5f), 952.0f) && dSmall.h == 0.0f);   // inside the editor window less 48 px (660: 952)
+            }
+            CHECK(FirstUseWindowSize(660.0f, 0.0f, 1.5f, 600.0f, 400.0f).w == 660.0f);     // never under the 100% width
+        }
         {   // UI round 14, audit item 56: arrow labels show when their text is as big on screen as the smallest at 100% (55%)
             CHECK(CanvasLabelsReadable(0.55f, 1.0f) && !CanvasLabelsReadable(0.54f, 1.0f));   // 100%: the old rule exactly
             CHECK(CanvasLabelsReadable(0.48f, 1.5f) && CanvasLabelsReadable(0.37f, 1.5f) && !CanvasLabelsReadable(0.36f, 1.5f));

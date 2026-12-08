@@ -238,7 +238,7 @@ void DrawGatePrompt() {
     if (wanted) okayed::modalguard::OpenModalWhenFree("Project version");   // one question at a time (editor/ModalGuard.hpp)
     if (!wanted && !ImGui::IsPopupOpen("Project version")) return;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(620, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(oked::UiDialogWidth(620.0f), 0), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal("Project version", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar)) return;
     const std::string pv = pr.projectVersion, rv = pr.runningVersion;
     const std::string pvLabel = pv.empty() ? std::string() : "v" + pv;
@@ -502,7 +502,7 @@ void DrawScriptOffer() {
     if (!g_scripts.offer || g_gate.Busy()) return;
     if (!okayed::modalguard::OpenModalWhenFree("OkayScript upgrade")) return;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(oked::UiDialogWidth(560.0f), 0), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal("OkayScript upgrade", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) return;
     Heading("This project's scripts use the older OkayScript syntax.", kAmber);
     ImGui::TextWrapped("%d file(s) can be upgraded to today's syntax (type names such as i32 become int, `void F()` becomes "
@@ -516,10 +516,15 @@ void DrawScriptOffer() {
 }
 
 void DrawUpgradeWindow(okay::editor::EditorState& ed) {
+    // OKAY_UI_UPGRADE=1 (UI round 18, a developer setting for screenshots): open this window once, as File > Project Upgrade... does
+    if (static bool devOnce = false; !devOnce && std::getenv("OKAY_UI_UPGRADE") && ImGui::GetFrameCount() > 40 && !ed.projectDir().empty()) {
+        devOnce = true;
+        g_openWindow = true;
+    }
     if (g_openWindow) { g_openWindow = false; ImGui::OpenPopup("Project Upgrade"); }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(660, 0), ImGuiCond_Always);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(660, 0), ImVec2(660, ImGui::GetMainViewport()->Size.y - 24.0f));
+    ImGui::SetNextWindowSize(ImVec2(oked::UiDialogWidth(660.0f), 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(oked::UiDialogWidth(660.0f), 0), ImVec2(oked::UiDialogWidth(660.0f), ImGui::GetMainViewport()->Size.y - 24.0f));
     if (!ImGui::BeginPopupModal("Project Upgrade", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) return;
     const std::string dir = ed.projectDir();
     const float textW = ImGui::GetContentRegionAvail().x;
@@ -618,7 +623,7 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
     // the confirmation, on top
     if (g_restoreAskOpen) { g_restoreAskOpen = false; ImGui::OpenPopup("Restore from backup?"); }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(580, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(oked::UiDialogWidth(580.0f), 0), ImGuiCond_Always);
     if (ImGui::BeginPopupModal("Restore from backup?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
         const okayup::BackupInfo& b = g_restoreAsk;
         ImGui::TextWrapped("Put back the %s the upgrade rewrote (scenes, prefabs and the project file) from \"%s\"?", Plural((int)b.changed.size(), "file", "files").c_str(), b.name.c_str());
@@ -637,7 +642,7 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
     }
     if (g_deleteAskOpen) { g_deleteAskOpen = false; ImGui::OpenPopup("Delete backup?"); }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(580, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(oked::UiDialogWidth(580.0f), 0), ImGuiCond_Always);
     if (ImGui::BeginPopupModal("Delete backup?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
         const okayup::BackupInfo& b = g_deleteAsk;
         ImGui::TextWrapped("Delete the backup folder \"%s\" (%s, %s) for good?", b.name.c_str(), Plural((int)b.files, "file", "files").c_str(), okayup::Megabytes(b.bytes).c_str());
@@ -662,7 +667,7 @@ void DrawRestored() {
     if (g_restoreSummary.empty()) return;
     if (!okayed::modalguard::OpenModalWhenFree("Backup restored")) return;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(580, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(oked::UiDialogWidth(580.0f), 0), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal("Backup restored", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) return;
     Heading("The backup is restored.", kGreen);
     ImGui::TextWrapped("%s", g_restoreSummary.c_str());
@@ -770,7 +775,7 @@ void DrawOutsideSave() {
     if (wanted) okayed::modalguard::OpenModalWhenFree("Save outside the project");   // one question at a time
     if (!wanted && !ImGui::IsPopupOpen("Save outside the project")) return;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(oked::UiDialogWidth(560.0f), 0), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal("Save outside the project", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar)) return;
     const float textW = ImGui::GetContentRegionAvail().x;
     bool first = true;

@@ -72,6 +72,9 @@ bool s_wasActive = false;
 // The Simulator window.
 bool s_simShown = false;
 int s_simDrawnFrame = -100;
+// OKAY_UI_SIM developer keys for screenshots (UI round 18): "yours=1" opens the "Your devices" section, "menu=1" opens the Game
+// view's "..." device options once. They change nothing a person sees.
+bool s_devYours = false, s_devMenu = false;
 // Sensors, the app's life, recording.
 dm::MotionSim s_motion;
 dm::MotionFrame s_motionNow;
@@ -510,6 +513,11 @@ bool TiltPad() {
 
 bool CustomEditor(dm::DeviceSpec& c) {
     bool ch = false;
+    // UI round 18 (audit item 70): the Inspector's look (labels in a column on the left, every box starting at the same place; before,
+    // each label came after its box). The same in the Simulator's side panel and in the Game view's "..." menu: the menu is as wide as
+    // its widest line (about 330 px at 100%), room for the column (100 px at its narrowest) and a box. Long labels are cut with "..."
+    // and shown whole in their tooltip.
+    oked::PushInspectorForm();
     char name[96];
     std::snprintf(name, sizeof name, "%s", c.name.c_str());
     if (ImGui::InputText("Name##cd", name, sizeof name)) { c.name = name; ch = true; }
@@ -535,6 +543,7 @@ bool CustomEditor(dm::DeviceSpec& c) {
     ch |= ImGui::DragInt("Memory MB##cd", &c.ramMB, 64.0f, 256, 65536);
     ch |= ImGui::DragInt("Refresh rate Hz##cd", &c.refreshHz, 1.0f, 24, 240);
     ch |= ImGui::Combo("Speed class##cd", &tier, "High-end\0Mid-range\0Low-end\0");
+    oked::PopInspectorForm();
     if (ch) {
         c.platform = (dm::Platform)plat; c.form = (dm::Form)form; c.cutout = (dm::Cutout)cut; c.nav = (dm::Nav)nav; c.tier = (dm::Tier)tier;
         dm::ClampCustomDevice(c);
@@ -842,6 +851,10 @@ void OptionsMenu(bool playing) {
     bool ch = false;
     ImGui::TextDisabled("%s  -  %s %s, %d x %d, %.0f ppi", d->name.c_str(), dm::PlatformName(d->platform), dm::FormName(d->form), d->width, d->height, d->ppi);
     if (ImGui::Button("Open the Simulator window")) { DevEmuOpenSimulator(); ImGui::CloseCurrentPopup(); }
+    if (s_devYours) {   // OKAY_UI_SIM "yours=1" (screenshots): this section first and open, so it is in the picture
+        ImGui::SetNextItemOpen(true);
+        if (ImGui::CollapsingHeader("Your devices")) ch |= SectionCustomDevices();
+    }
     ImGui::SeparatorText("Turn");
     ch |= SectionTurn(*d);
     ImGui::SeparatorText("Screen");
@@ -860,7 +873,7 @@ void OptionsMenu(bool playing) {
     ch |= SectionMoreDevices();
     ImGui::SeparatorText("Capture");
     SectionCapture();
-    if (ImGui::CollapsingHeader("Your devices")) ch |= SectionCustomDevices();
+    if (!s_devYours && ImGui::CollapsingHeader("Your devices")) ch |= SectionCustomDevices();
     (void)playing;
     if (ch) DevEmuSave();
 }
@@ -973,6 +986,8 @@ void DevEmuDevHook() {
         const std::string dev = value("device");
         PickDevice(dev.empty() ? std::string("iphone-17-pro") : dev);
         s_set.sidePanel = true;
+        s_devYours = value("yours") == "1";
+        s_devMenu = value("menu") == "1";
     }
     if (frame == 60) {
         mo::Orientation o;
@@ -1057,6 +1072,7 @@ bool DevEmuToolbar(bool playing, float deviceW) {
     ImGui::SameLine();
     if (IconButton("##devmore", TbIcon::More, "Device options: turn, safe area, status bar, theme, touch, keyboard, tilt,\nlocation, network, performance, more devices, screenshot, recording, your devices"))
         ImGui::OpenPopup("##devoptions");
+    if (s_devMenu) { s_devMenu = false; ImGui::OpenPopup("##devoptions"); }   // OKAY_UI_SIM "menu=1" (screenshots)
     if (ImGui::BeginPopup("##devoptions")) { OptionsMenu(playing); ImGui::EndPopup(); }
     return true;
 }
@@ -1554,7 +1570,7 @@ void DevEmuSimulatorToolbar(bool playing) {
 
 float DevEmuSidePanelWidth(float windowWidth) {
     if (!s_set.sidePanel || !Device()) return 0.0f;
-    return std::clamp(windowWidth * 0.42f, 0.0f, 340.0f);
+    return std::clamp(windowWidth * 0.42f, 0.0f, oked::UiPx(340.0f));   // UI round 18: the most grows with the UI scale (100%: 340 px)
 }
 
 void DevEmuSimulatorSidePanel(bool playing) {
@@ -1567,6 +1583,10 @@ void DevEmuSimulatorSidePanel(bool playing) {
     if (d->year > 0) ImGui::TextWrapped("%s, %04d-%02d, %s at launch%s%s", d->maker.c_str(), d->year, d->month, d->osAtLaunch.c_str(),
                                         d->estimated ? "; estimated: " : "", dm::EstimatedText(d->estimated).c_str());
     ImGui::PopStyleColor();
+    if (s_devYours) {   // OKAY_UI_SIM "yours=1" (screenshots): this section first and open, so it is in the picture
+        ImGui::SetNextItemOpen(true);
+        if (ImGui::CollapsingHeader("Your devices")) ch |= SectionCustomDevices();
+    }
     if (ImGui::CollapsingHeader("Sensors", ImGuiTreeNodeFlags_DefaultOpen)) ch |= SectionMotion();
     if (ImGui::CollapsingHeader("Location")) ch |= SectionLocation();
     if (ImGui::CollapsingHeader("Battery, theme, language", ImGuiTreeNodeFlags_DefaultOpen)) ch |= SectionSystem();
@@ -1580,7 +1600,7 @@ void DevEmuSimulatorSidePanel(bool playing) {
     if (ImGui::CollapsingHeader("Turn")) ch |= SectionTurn(*d);
     if (ImGui::CollapsingHeader("Screen")) ch |= SectionDisplay();
     if (ImGui::CollapsingHeader("Capture")) SectionCapture();
-    if (ImGui::CollapsingHeader("Your devices")) ch |= SectionCustomDevices();
+    if (!s_devYours && ImGui::CollapsingHeader("Your devices")) ch |= SectionCustomDevices();
     if (ch) DevEmuSave();
 }
 

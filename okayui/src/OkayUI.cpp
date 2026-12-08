@@ -3334,7 +3334,8 @@ static bool InputInt_raw(const char* label, int* value, int step) {
                              // steppers, StyleVar_ItemInnerSpacing (x, default 4) apart and before the label
         const VisLabel vis(label);   // "##" and what follows only name the widget
         const float gap = g_innerX >= 0.0f ? g_innerX : 4.0f, padX = g_framePadX >= 0.0f ? g_framePadX : 6.0f;
-        const float lw2 = labelW(vis.b) > 0.0f ? labelW(vis.b) + gap : 0.0f;
+        // (in a label column the label is already drawn there: not again after the steppers, and the field keeps the room; UI round 18)
+        const float lw2 = !lc.on && labelW(vis.b) > 0.0f ? labelW(vis.b) + gap : 0.0f;
         const float fieldW = std::max(24.0f, w - lw2 - (steppers ? 2.0f * (h + gap) : 0.0f));
         const bool inField = hit(x, y, fieldW, h);
         bool ch = false;

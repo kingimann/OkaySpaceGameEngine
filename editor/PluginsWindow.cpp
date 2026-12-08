@@ -296,9 +296,9 @@ void NewPluginFromTemplate(EditorState& ed) {
         "    editor_undo_point()\n"
         "    for (i = 0; i < count; i = i + 1) {\n"
         "        n = editor_create(\"cube\", name + \" \" + (i + 1))\n"
-        "        editor_set_pos(n, editor_get_pos(name, \"x\") + random_range(-spread, spread),\n"
+        "        editor_set_pos(n, editor_get_pos(name, \"x\") + Okay.Math.random(-spread, spread),\n"
         "                          editor_get_pos(name, \"y\"),\n"
-        "                          editor_get_pos(name, \"z\") + random_range(-spread, spread))\n"
+        "                          editor_get_pos(name, \"z\") + Okay.Math.random(-spread, spread))\n"
         "    }\n"
         "    editor_log(\"Scattered \" + count + \" copies\")\n"
         "}\n");

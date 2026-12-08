@@ -65,6 +65,9 @@ float UiEdgeLess(float roomPx);
 // The first-use size of a big tool window (Animator, Behavior Tree, Dialogue), written for 100%: times the UI scale, inside the editor's
 // window, never under the 100% size (okay::edlayout::FirstUseWindowSize; UI round 14, audit item 57). At 100% exactly w100 x h100.
 void SetFirstUseToolWindowSize(float w100, float h100);
+// A dialog's width written for 100% (one set every frame, as the Project Upgrade dialogs do): times the UI scale, inside the editor's
+// window less 48 px, never under the 100% width (FirstUseWindowSize's rule; UI round 18, audit item 69). At 100% exactly w100.
+float UiDialogWidth(float w100);
 
 // ---- Forms: the Inspector's one look ---------------------------------------------------------------------------
 // A plain form in another window (Items, Loot & Recipes; Weapons; Navigation's bake settings) laid out as the Inspector lays out its
@@ -76,6 +79,10 @@ void SetFirstUseToolWindowSize(float w100, float h100);
 // numbers it used (the Inspector itself calls this and reads its value width and section gap from them).
 float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics = nullptr);
 void PopInspectorForm();
+// A hand-made row's label (a field drawn by a helper that takes no label, such as an asset slot): in a form's label column it is
+// drawn in the column and the field starts where the other boxes start; without a column it is followed by the field on the same line,
+// as before (UI round 18). Call it, then draw the field.
+void FormLabel(const char* text);
 
 // ---- Empty panels and lists ------------------------------------------------------------------------------------
 // One look for a panel or a list with nothing in it (editor UI audit item 10; before, three looks were mixed: this centred one,

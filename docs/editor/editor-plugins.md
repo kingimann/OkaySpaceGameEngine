@@ -97,8 +97,9 @@ Objects are addressed by **name**; pass `""` for the current selection.
 | `editor_log(msg)`, `editor_warn(msg)`, `editor_error(msg)` | write to the Console |
 | `editor_scene_name()`, `editor_project_dir()`, `editor_is_playing()` | context |
 
-Every other OkayScript builtin (math, strings, `random_range`, JSON, files...)
-works too.
+Every other OkayScript builtin (math, strings, JSON, files...) works too. A random number is `Okay.Math.random(low, high)`:
+the old name `random_range` is refused ("not part of the OkayEngine API"), and the New Plugin template used it until UI round 18,
+so a plugin made from it did not load.
 
 ## Script Editor API
 

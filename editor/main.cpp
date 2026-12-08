@@ -11071,7 +11071,9 @@ static void DrawLookSections(EditorState& ed) {
         pm.ssaoNote = gap(okay::RenderFeature::SceneSsao);
         pm.dofNote = gap(okay::RenderFeature::DepthOfField);
         okaypanels::PostProcessIntent pin;
+        oked::PopInspectorForm();   // (drawn by OkayUI with its own layout; the Lighting window pushed the form)
         oked::DrawPostProcessOkayUI(pm, pin);
+        oked::PushInspectorForm();
         if (pin.changed) {
             rs.tonemap = v.filmic; post.exposure = v.exposure; post.tonemap = v.tonemap;
             post.bloom = v.bloom; post.bloomThreshold = v.bloomThreshold; post.bloomIntensity = v.bloomIntensity;
@@ -11148,11 +11150,13 @@ static void DrawLookSections(EditorState& ed) {
         if (ImGui::SliderFloat("Fade (s)", &w.fade, 0.0f, 10.0f, "%.1f")) ed.dirty = true;
         if (ImGui::DragFloat3("Wind", &w.wind.x, 0.1f, -50.0f, 50.0f, "%.1f")) ed.dirty = true;
         tip("World units per second. Particle systems drift with it and Water's waves follow it.");
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Thunder Sound"); ImGui::SameLine();
+        oked::FormLabel("Thunder Sound");
         if (AssetSlot("thundersound", w.thunderSound, "Clip", {".wav", ".ogg", ".mp3"})) ed.dirty = true;
         tip("Played a moment after each lightning strike in a storm (drag a clip from the Project panel).");
     }
+    oked::PopInspectorForm();   // (the Wind section keeps its own layout)
     oked::DrawWindSettingsSection(ed);   // Wind: the scene's wind object, with a live arrow
+    oked::PushInspectorForm();
 }
 
 // Lighting: the scene's look (UI font, sky, fog, lightmaps) plus the global
@@ -11162,12 +11166,16 @@ void DrawSceneSettings(EditorState& ed) {
     if (ImGuiWindow* insp = ImGui::FindWindowByName("Inspector"))
         if (insp->DockId) ImGui::SetNextWindowDockID(insp->DockId, ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Lighting", &g_showSceneSettings, ImGuiWindowFlags_NoFocusOnAppearing)) { ImGui::End(); return; }
+    // UI round 18 (audit item 70): the Lighting window shares the Inspector's dock, so its fields take the Inspector's look too: labels
+    // in a column on the left and every box starting at the same place (before, each label came after its box). The OkayUI-drawn
+    // Post-processing and Wind sections keep their own layout (they are drawn outside the form).
+    oked::PushInspectorForm();
     // Default UI font for this scene: every button/label/widget without its own
     // font uses it (saved with the scene, so the built game matches). Drag a .ttf
     // from the Project panel onto the field.
     if (ImGui::CollapsingHeader("UI Font")) {
         std::string& uf = ed.scene().uiFont;
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Default UI Font"); ImGui::SameLine();
+        oked::FormLabel("Default UI Font");
         if (AssetSlot("scenefont", uf, "Font", {".ttf", ".otf"})) ed.dirty = true;
         bool pixel = uf == "pixel";
         if (ImGui::Checkbox("Classic pixel font", &pixel)) { uf = pixel ? "pixel" : ""; ed.dirty = true; }
@@ -11176,7 +11184,7 @@ void DrawSceneSettings(EditorState& ed) {
         else if (okay::GetFont(uf)) ImGui::TextColored(ImVec4(0.5f,0.85f,0.5f,1.0f), "TTF font loaded.");
         else                        ImGui::TextColored(ImVec4(0.9f,0.5f,0.4f,1.0f), "Font not found / failed to load.");
         static const char* kQ[] = {"Fast", "Good (default)", "Best", "Old look (for comparison)"};
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("UI Quality"); ImGui::SameLine();
+        oked::FormLabel("UI Quality");
         if (ImGui::Combo("##uiquality", &ed.scene().uiQuality, kQ, 4)) ed.dirty = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("How carefully the in-game UI is drawn: sharper text, smooth shadows and filtered pictures. Saved with the scene; the built game matches.");
     }
@@ -11484,6 +11492,7 @@ void DrawSceneSettings(EditorState& ed) {
     // OKAY_UI_LIGHTSCROLL=0.5: scroll the Lighting window (0 top .. 1 bottom) for a screenshot.
     if (const char* sc = std::getenv("OKAY_UI_LIGHTSCROLL"))
         ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)std::atof(sc));
+    oked::PopInspectorForm();
     ImGui::End();
 }
 
@@ -12514,6 +12523,17 @@ void DrawFileDialogs(EditorState& ed) {
             g_build.srvKickAfter = std::max(0, g_build.srvKickAfter);
         }
         {
+            // UI round 18 (audit item 70): the Player, Display, Graphics, Audio and Build pages in the Inspector's look, labels in a column
+            // on the left and every box starting at the same place (before, each label came after its box, and the box widths held the
+            // label too: Display's Width and Height boxes cut "1280" to "12" at 150%). A path row keeps its "..." button after the box.
+            const float bformCol = s_buildSec >= 1 && s_buildSec <= 5 ? oked::PushInspectorForm() : 0.0f;
+            auto pathRow = [&](const char* label, const char* id, char* buf, std::size_t cap, const char* button, float w100) {
+                // the label in the column (with the form) or after the button (without), the box up to the button
+                const float bw = ImGui::CalcTextSize(button, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+                ImGui::SetNextItemWidth(bformCol > 0.0f ? -(bw + 4.0f) : UiPx(w100));
+                ImGui::InputText(bformCol > 0.0f ? (std::string(label) + id).c_str() : id, buf, cap);
+                ImGui::SameLine(0, 4);
+            };
             if (s_buildSec == 1) {
                 ImGui::Spacing();
                 ImGui::SetNextItemWidth(UiPx(300)); ImGui::InputText("Product name", g_buildNameBuf, sizeof(g_buildNameBuf));
@@ -12528,19 +12548,17 @@ void DrawFileDialogs(EditorState& ed) {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bump the patch number (1.0.0 -> 1.0.1).");
                 ImGui::SetNextItemWidth(UiPx(300)); ImGui::InputText("Identifier", g_build.bundleId, sizeof(g_build.bundleId));
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Application identifier, e.g. com.studio.game.");
-                ImGui::SetNextItemWidth(UiPx(388)); ImGui::InputText("##bdir", g_buildDirBuf, sizeof(g_buildDirBuf));
-                ImGui::SameLine(0, 4);
+                pathRow("Output folder", "##bdir", g_buildDirBuf, sizeof(g_buildDirBuf), "...", 388.0f);
                 if (oked::TipButton("Browse...", "...##bdir")) {   // native folder picker
                     PickFolderInto("Choose the build output folder", g_buildDirBuf, g_buildDirBuf, sizeof(g_buildDirBuf));
                 }
-                ImGui::SameLine(0, 6); ImGui::TextUnformatted("Output folder");
+                if (bformCol <= 0.0f) { ImGui::SameLine(0, 6); ImGui::TextUnformatted("Output folder"); }
                 const auto pngFilt = okay::filedialog::Filters("PNG image", {"*.png"});
-                ImGui::SetNextItemWidth(UiPx(388)); ImGui::InputText("##bicon", g_build.icon, sizeof(g_build.icon));
-                ImGui::SameLine(0, 4);
+                pathRow("Icon (PNG)", "##bicon", g_build.icon, sizeof(g_build.icon), "...", 388.0f);
                 if (ImGui::Button("...##bicon")) {
                     PickOpenInto("Choose the game icon", "", pngFilt, g_build.icon, sizeof(g_build.icon));
                 }
-                ImGui::SameLine(0, 6); ImGui::TextUnformatted("Icon (PNG)");
+                if (bformCol <= 0.0f) { ImGui::SameLine(0, 6); ImGui::TextUnformatted("Icon (PNG)"); }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Window/taskbar icon. A PNG path; bundled into the build.");
                 ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
                 ImGui::Checkbox("Development build", &g_build.developmentBuild);
@@ -12549,12 +12567,11 @@ void DrawFileDialogs(EditorState& ed) {
                 ImGui::Checkbox("Save to user folder", &g_build.saveToUserDir);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write game saves/prefs to a per-user app folder,\nfrom Company + Product name. Saving then works even from a read-only install\n(e.g. Program Files), and two games never overwrite each other.\nOff = save beside the .exe (old behaviour).");
                 ImGui::Spacing(); SectionHeader("Splash screen");
-                ImGui::SetNextItemWidth(UiPx(388)); ImGui::InputText("##bsplash", g_build.splash, sizeof(g_build.splash));
-                ImGui::SameLine(0, 4);
+                pathRow("Splash image (PNG)", "##bsplash", g_build.splash, sizeof(g_build.splash), "...", 388.0f);
                 if (ImGui::Button("...##bsplash")) {
                     PickOpenInto("Choose the splash image", "", pngFilt, g_build.splash, sizeof(g_build.splash));
                 }
-                ImGui::SameLine(0, 6); ImGui::TextUnformatted("Splash image (PNG)");
+                if (bformCol <= 0.0f) { ImGui::SameLine(0, 6); ImGui::TextUnformatted("Splash image (PNG)"); }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("A logo shown at startup (fades in/out, skippable). Leave blank for none. Bundled into the build.");
                 if (g_build.splash[0]) {
                     ImGui::SetNextItemWidth(UiPx(160)); ImGui::DragFloat("Duration (s)", &g_build.splashTime, 0.1f, 0.3f, 15.0f);
@@ -12717,13 +12734,16 @@ void DrawFileDialogs(EditorState& ed) {
                 ImGui::SetNextItemWidth(UiPx(160));
                 ImGui::Combo("Anti-cheat", &g_build.antiCheat, "Off\0Report\0Enforce\0");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", okayac::kBuildSettingsTooltip);
+                oked::PopInspectorForm();   // (the checklist keeps its own rows)
                 oked::DrawAntiCheatChecklist(ed, g_build.antiCheat, "build");   // what is on and what is missing for this scene
+                oked::PushInspectorForm();
                 ImGui::Spacing(); SectionHeader("After the build");
                 ImGui::Checkbox("Open the output folder", &g_build.openFolderAfter);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reveal the finished build in your file browser when it's done.");
                 ImGui::Checkbox("Also create a .zip next to the folder", &g_build.zipAfter);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Package the build folder into a .zip (named by Archive name) beside it, ready to share or upload. The Zip layout does this and keeps only the zip.");
             }
+            if (s_buildSec >= 1 && s_buildSec <= 5) oked::PopInspectorForm();
         }
         oked::DrawBuildPageMore(bctx, s_buildSec);   // settings added after the older pages were written
         ImGui::EndChild();
@@ -21469,7 +21489,7 @@ bool SameUVPoint(const Vec2& a, const Vec2& b) { return std::fabs(a.x - b.x) <= 
 } // namespace
 
 static void DrawUVEditor(EditorState& ed) {
-    ImGui::SetNextWindowSize(ImVec2(620, 680), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(620.0f, 680.0f);   // UI round 18 (audit item 69): grows with the UI scale, inside the editor window
     if (!ImGui::Begin("UV Editor", &g_showUVEditor)) { ImGui::End(); return; }
     UVEditorState& st = g_uvEd;
     GameObject* go = ed.selected();
@@ -21816,7 +21836,7 @@ static void DrawModelingSimple(EditorState& ed) {
 #define SmallButton(...) MdlHlSmallButton(__VA_ARGS__)
 #define Checkbox(...) MdlHlCheckbox(__VA_ARGS__)
 void DrawModeling(EditorState& ed) {
-    ImGui::SetNextWindowSize(ImVec2(900, 640), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(900.0f, 640.0f);   // UI round 18 (audit item 69): grows with the UI scale, inside the editor window
     if (!ImGui::Begin("Modeling", &g_showModeling)) { ImGui::End(); return; }
     g_mdlRoot = ImGui::GetCurrentWindowRead();
     g_mdlMarkHook = MdlMark;
@@ -43770,7 +43790,7 @@ void DrawSimulatorWindow(EditorState& ed) {
     if (open && !s_wasOpen && !DevEmuActive()) DevEmuOpenSimulator();   // just opened (View > Simulator) with no device: pick one
     s_wasOpen = open;
     if (!open) return;
-    ImGui::SetNextWindowSize(ImVec2(820, 860), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(820.0f, 860.0f);   // UI round 18 (audit item 69): grows with the UI scale, inside the editor window
     const bool wasOpen = open;
     if (!ImGui::Begin("Simulator", &open, ImGuiWindowFlags_NoNavInputs)) { ImGui::End(); if (wasOpen != open) SaveSettings(); return; }
     if (wasOpen != open) SaveSettings();
@@ -47019,6 +47039,17 @@ int main(int argc, char** argv) {
                 }
             }
             if (std::getenv("OKAY_UI_PLUGIN") && s_focusFrames == 33) { NewPluginFromTemplate(ed); }
+            // OKAY_UI_MENU="help.scripting,view.automation" (UI round 18, screenshots): run those menu entries once, as a click on them
+            // would (a window's flag is turned on; any other entry runs its action). Changes nothing a person sees.
+            if (const char* mm = std::getenv("OKAY_UI_MENU"); mm && s_focusFrames == 34) {
+                std::string cur;
+                for (char c : std::string(mm) + ",") {
+                    if (c != ',') { cur += c; continue; }
+                    if (bool* f = MenuFlag(cur)) *f = true;
+                    else if (!cur.empty()) RunMenuAction(ed, cur);
+                    cur.clear();
+                }
+            }
             if (std::getenv("OKAY_UI_DIAG") && s_focusFrames == 36) DiagnosticsDemoPrepare(ed);
             if (std::getenv("OKAY_UI_DEMO_ANIM") && s_focusFrames == 32 && ed.selected()) {
                 auto* an = ed.selected()->GetComponent<Animator>();

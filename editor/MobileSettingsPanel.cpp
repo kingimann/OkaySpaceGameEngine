@@ -14,8 +14,10 @@ namespace oked {
 namespace {
 namespace mo = okay::mobile;
 
-// A slider or number field: a 160-pixel frame and its label (OkayUI's item width covers the label too).
+// A slider or number field: a 160-pixel frame (times the UI scale in the label column) and its label (OkayUI's item width covers the
+// label too when it comes after the box; in the label column the width is the box's alone).
 void FieldWidth(const char* label) {
+    if (OkayUI::LabelColumnWidth() > 0.0f) { ImGui::SetNextItemWidth(oked::UiPx(160.0f)); return; }   // UI round 18 (audit item 70)
     const char* hh = std::strstr(label, "##");
     const std::string vis = hh ? std::string(label, hh) : std::string(label);
     ImGui::SetNextItemWidth(160.0f + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(vis.c_str()).x);
@@ -34,6 +36,9 @@ bool Text(const char* label, std::string& v, int cap = 256) {
 bool DrawMobileProjectSettings(okay::mobile::Settings& s) {
     bool ch = false;
     ImGui::TextWrapped("For Android and iOS builds and the device simulator. Passwords are never saved here: the build reads them from the environment variables named below.");
+    // UI round 18 (audit item 70): the Inspector's look, as the rest of the editor's forms (labels in a column on the left, every box
+    // starting at the same place; before, each label came after its field). The check list at the end stays full width.
+    oked::PushInspectorForm();
     ImGui::SeparatorText("Screen");
     static const char* kOrient[] = {"Portrait", "Landscape left", "Upside down", "Landscape right"};
     for (int i = 0; i < 4; ++i) {
@@ -105,6 +110,7 @@ bool DrawMobileProjectSettings(okay::mobile::Settings& s) {
     if (FitCombo("Signing##ios", &sign, "Automatic\0Manual\0")) { s.ios.signing = (mo::IosSigning)sign; ch = true; }
     if (s.ios.signing == mo::IosSigning::Manual) ch |= Text("Provisioning profile##ios", s.ios.profileName);
 
+    oked::PopInspectorForm();
     const std::vector<mo::Issue> issues = mo::Validate(s, mo::Target::Any);
     ImGui::SeparatorText(issues.empty() ? "Checks: all fine" : "Checks");
     for (const mo::Issue& i : issues) {

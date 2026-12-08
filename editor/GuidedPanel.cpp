@@ -260,7 +260,8 @@ bool ParamWidget(const gd::ParamDef& p, gd::Recipe& r, bool* dragged = nullptr) 
     ImGui::PushID(p.id.c_str());
     bool done = false;
     double& v = r.params[p.id];
-    ImGui::SetNextItemWidth(oked::UiPx(220));
+    // in a form's label column (UI round 18) the box fills the value column, as in the Inspector; else 220 px with its label after it
+    if (!(OkayUI::LabelColumnWidth() > 0.0f)) ImGui::SetNextItemWidth(oked::UiPx(220));
     switch (p.kind) {
         case gd::ParamDef::Kind::Float: {
             float f = (float)v;
@@ -314,7 +315,7 @@ bool DetailWidget(const gd::Template& t, gd::Recipe& pending, const gd::Recipe& 
         else { pending.params[gd::kDetailParam] = v; done = true; }
     };
     float pct = cur * 100.0f / 3.0f;
-    ImGui::SetNextItemWidth(oked::UiPx(220));
+    if (!(OkayUI::LabelColumnWidth() > 0.0f)) ImGui::SetNextItemWidth(oked::UiPx(220));   // (as ParamWidget)
     if (ImGui::SliderFloat("Detail##slider", &pct, 0.0f, 100.0f, "%.0f%%")) pending.params[gd::kDetailParam] = pct * 3.0f / 100.0f;   // preview number only
     if (ImGui::IsItemDeactivatedAfterEdit()) { const float v = (float)pending.Param(gd::kDetailParam, 1); pending.params[gd::kDetailParam] = cur; choose(v); }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("0%% is simple blocky low poly, 100%% is the finest detail (smooth curves, trim, bolts, tread, window frames, fingers). The model is rebuilt when you let go.");
@@ -673,6 +674,9 @@ void DrawCustomise(Host& h, GameObject* go, MeshRenderer* mr) {
     bool commit = false, dragged = false;
     for (const std::string& g : groups) {
         if (!ImGui::CollapsingHeader((g + "##grp").c_str(), (g == "Size" || g == "Detail") ? ImGuiTreeNodeFlags_DefaultOpen : 0)) continue;
+        // UI round 18 (audit item 70): the settings in the Inspector's look, labels in a column on the left and every box starting at
+        // the same place (before, each label came after its 220 px box)
+        oked::PushInspectorForm();
         for (const auto& p : t.params) {
             if (p.group != g) continue;
             if (p.id == gd::kDetailParam) { if (DetailWidget(t, s.pending, s.stored, mr->mesh.TriangleCount())) commit = true; continue; }
@@ -726,6 +730,7 @@ void DrawCustomise(Host& h, GameObject* go, MeshRenderer* mr) {
                 if (ImGui::SmallButton("Back to a straight run##path")) { s.pending.path.clear(); commit = true; }
             }
         }
+        oked::PopInspectorForm();   // (the path's Snap to grid in the column too; its point rows have no label)
     }
     if (ImGui::CollapsingHeader("Parts and materials##grp", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::TextDisabled("Pick a design for every part of a kind. Colours are drawn now; the material slot number is stored for per-face materials.");
@@ -782,10 +787,12 @@ void DrawCustomise(Host& h, GameObject* go, MeshRenderer* mr) {
     if (ImGui::CollapsingHeader("Variation and check##grp")) {
         static int s_seed = 1;
         static float s_strength = 0.15f;
+        oked::PushInspectorForm();   // UI round 18: the two settings in the label column too (number boxes keep their short widths)
         ImGui::SetNextItemWidth(oked::UiPx(110));
         ImGui::InputInt("Seed##rand", &s_seed);
         ImGui::SetNextItemWidth(oked::UiPx(160));
         ImGui::SliderFloat("How different##rand", &s_strength, 0.02f, 0.6f, "%.2f");
+        oked::PopInspectorForm();
         if (ImGui::Button("Randomise within style")) {
             gd::Recipe next = gd::Randomise(t, s.stored, (uint32_t)s_seed, s_strength);
             Apply(h, go, mr, next, {}, "Randomised (seed " + std::to_string(s_seed) + ")");

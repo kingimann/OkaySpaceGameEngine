@@ -449,6 +449,11 @@ float FitComboWidth(const char* label, const char* const* items, int count) {
     const ImGuiStyle& st = ImGui::GetStyle();
     float widest = 0.0f;
     for (int i = 0; i < count; ++i) if (items[i]) widest = std::max(widest, ImGui::CalcTextSize(items[i]).x);
+    // In a form's label column (PushInspectorForm; UI round 18) the label sits in the column, not after the box: the width is the box's
+    // alone, never past the row's right edge
+    if (const float col = VisibleTextWidth(label) > 0.0f ? OkayUI::LabelColumnWidth() : 0.0f; col > 0.0f)
+        return okaypanels::ComboFieldWidth(widest, st.FramePadding.x, ImGui::GetFontSize() + 2.0f * st.FramePadding.y,
+                                           ImGui::GetContentRegionAvail().x, col, 0.0f);
     const float labelW = VisibleTextWidth(label);
     const float gap = labelW > 0.0f ? st.ItemInnerSpacing.x : 0.0f;
     const float frame = okaypanels::ComboFieldWidth(widest, st.FramePadding.x, ImGui::GetFontSize() + 2.0f * st.FramePadding.y,
@@ -481,6 +486,10 @@ void SetFirstUseToolWindowSize(float w100, float h100) {
     const okay::edlayout::WinSize ws = okay::edlayout::FirstUseWindowSize(w100, h100, g_uiScaleAll, vp.x, vp.y);
     ImGui::SetNextWindowSize(ImVec2(ws.w, ws.h), ImGuiCond_FirstUseEver);
 }
+float UiDialogWidth(float w100) {
+    const ImVec2 vp = ImGui::GetMainViewport()->Size;
+    return okay::edlayout::FirstUseWindowSize(w100, 0.0f, g_uiScaleAll, vp.x, vp.y).w;
+}
 float UiEdgeLess(float roomPx) { return okay::edlayout::EdgeLessPx(roomPx, g_uiScaleAll); }
 float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics) {
     // The Inspector (main.cpp DrawInspector) calls this too: one function, so the forms and the Inspector cannot drift apart.
@@ -494,6 +503,12 @@ float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics) {
     return col;
 }
 void PopInspectorForm() { ImGui::PopStyleVar(4); }
+void FormLabel(const char* text) {
+    const float col = OkayUI::LabelColumnWidth();   // read before the text: the column of a row that starts here
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(text ? text : "");
+    if (col > 0.0f) ImGui::SameLine(col); else ImGui::SameLine();
+}
 
 bool EmptyState(const char* title, const char* hint, const char* action, int flags) {
     namespace L = okay::edlayout;

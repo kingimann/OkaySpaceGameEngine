@@ -139,21 +139,25 @@ public:
         GrowToFit(root, ySlider + 28.0f + 8.0f);
     }
 
-    /// The Done button's top kept below `needTop` (rows added under the last row): the panel grows by the difference.
+    /// The Done button's top kept below `needTop` (rows added under the last row): the panel grows by the difference, and
+    /// a Done button placed from the top moves down with it.
     static void GrowToFit(GameObject* root, float needTop) {
         auto* panel = root ? root->GetComponent<UIPanel>() : nullptr;
         if (!panel || !root->transform) return;
         float parentH = panel->size.y;
         float buttonTop = parentH - 76.0f;
+        UIButton* fromTop = nullptr;
         for (Transform* c : root->transform->Children()) {
             if (!c || !c->gameObject || c->gameObject->name != "BackButton") continue;
             if (auto* b = c->gameObject->GetComponent<UIButton>()) {
                 if (b->anchor == UIAnchor::BottomLeft || b->anchor == UIAnchor::BottomCenter || b->anchor == UIAnchor::BottomRight)
                     buttonTop = b->position.y + parentH - b->size.y;
-                else buttonTop = b->position.y;
+                else { buttonTop = b->position.y; fromTop = b; }
             }
         }
-        if (buttonTop < needTop) panel->size.y = parentH + (needTop - buttonTop);
+        if (buttonTop >= needTop) return;
+        panel->size.y = parentH + (needTop - buttonTop);
+        if (fromTop) fromTop->position.y = needTop;
     }
 
     /// The graphics rows (OkayRenderer's main switches, okay/Core/DisplaySettings.hpp "Renderer features"): three lists on
@@ -205,27 +209,33 @@ public:
             t->text = text; t->screenSpace = true; t->anchor = UIAnchor::TopLeft;
             t->screenPos = {x, y}; t->size = {w, 24.0f}; t->pixelSize = 2.0f;
         };
-        const float y0 = bottom + 16.0f;
+        // Two rows across the whole panel (three lists, then three switches), so the screen still fits a 720-pixel-high window.
+        const float y0 = bottom + 6.0f, rowA = y0 + 20.0f, rowB = rowA + 34.0f;
         label("GraphicsCaption", "GRAPHICS", 28.0f, y0, 300.0f);
+        if (GameObject* cap = named("GraphicsCaption"))   // the other section headers' look (UITemplates' Caption)
+            if (auto* t = cap->GetComponent<TextRenderer>()) {
+                t->pixelSize = 1.5f; t->size = {300.0f, 18.0f}; t->color = Color::FromBytes(66, 150, 250);
+                t->uppercase = true; t->letterSpacing = 1.0f;
+            }
         for (int i = 0; i < kGraphicsLists; ++i) {
             const RendererSwitch s = GraphicsList(i);
             const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(s);
-            const float y = y0 + 32.0f + 40.0f * (float)i;
-            label(GraphicsName(s) + "Label", info.label, 28.0f, y, 150.0f);
+            const float x = 28.0f + 312.0f * (float)i;
+            label(GraphicsName(s) + "Label", info.label, x, rowA + 4.0f, 125.0f);
             auto* dd = add(GraphicsName(s) + "Dropdown")->AddComponent<UIDropdown>();
-            dd->anchor = UIAnchor::TopLeft; dd->position = {178.0f, y}; dd->size = {220.0f, 32.0f};
+            dd->anchor = UIAnchor::TopLeft; dd->position = {x + 125.0f, rowA}; dd->size = {165.0f, 32.0f};
             dd->options.assign(info.choices, info.choices + info.values);
             dd->value = DisplaySettings::RendererSwitchValue(s);
         }
         for (int i = 0; i < kGraphicsToggles; ++i) {
             const RendererSwitch s = GraphicsToggle(i);
-            const float y = y0 + 32.0f + 40.0f * (float)i;
-            label(GraphicsName(s) + "Label", DisplaySettings::SwitchInfo(s).label, 500.0f, y, 340.0f);
+            const float x = 28.0f + 312.0f * (float)i;
+            label(GraphicsName(s) + "Label", DisplaySettings::SwitchInfo(s).label, x, rowB, 236.0f);
             auto* tg = add(GraphicsName(s) + "Toggle")->AddComponent<UIToggle>();
-            tg->anchor = UIAnchor::TopLeft; tg->position = {860.0f, y}; tg->size = {44.0f, 24.0f};
+            tg->anchor = UIAnchor::TopLeft; tg->position = {x + 242.0f, rowB}; tg->size = {44.0f, 24.0f};
             tg->style = UIToggle::Style::Switch; tg->label = ""; tg->on = DisplaySettings::RendererSwitchValue(s) != 0;
         }
-        GrowToFit(root, y0 + 32.0f + 40.0f * (float)kGraphicsLists + 8.0f);
+        GrowToFit(root, rowB + 24.0f + 10.0f);
     }
 
     void Start() override {

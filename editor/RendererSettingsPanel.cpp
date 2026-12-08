@@ -81,6 +81,20 @@ bool DrawRendererSwitches() {
     return changed;
 }
 
+bool DrawRendererWindow(bool* open) {
+    if (!open || !*open) return false;
+    ImGui::SetNextWindowSize(ImVec2(440.0f, 720.0f), ImGuiCond_FirstUseEver);
+    bool changed = false;
+    if (ImGui::Begin("Graphics features", open)) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("What the 3D renderer draws. The Scene and Game views change at once; a game's Settings screen offers the same to its players.");
+        ImGui::PopTextWrapPos();
+        changed = DrawRendererSwitches();
+    }
+    ImGui::End();
+    return changed;
+}
+
 std::string RendererSettingLines() {
     std::string out;
     if (DisplaySettings::QualityChosen()) out += "rquality " + std::to_string(DisplaySettings::Quality()) + "\n";

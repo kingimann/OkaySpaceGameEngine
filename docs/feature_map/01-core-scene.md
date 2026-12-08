@@ -362,7 +362,7 @@ Everything is on main. 2.851.0 is live: it holds 2.850.0 (#574 tools wave 2, #57
   - 1.15.4 Renderer features - `Core/DisplaySettings`, `Render/OkayRenderer/SceneRenderer`, `editor/RendererSettingsPanel`, `Components/SettingsScreen` - OkayRenderer's switches (smooth edges, reflections, light beams in fog, shading in corners, many lights, GPU culling, shadow quality, texture memory, and the round-3 ray tracing, atmosphere and clouds) set by the level, the player's own choices ("High (custom)", saved as `video.r.<key>`), environment overrides, greyed out with the reason where the device cannot run them; the renderer follows on the next frame; Lighting > Graphics features in the editor, the GRAPHICS rows of a game's Settings screen
 - **Code:** `Core/DisplaySettings`, `Core/DisplayModes`
 - **API:** `DisplaySettings::SetMode`, `SetResolution`, `SetRefreshHz`, `SetMonitorName`, `ResolveSaved`, `BeginTrial`, `FilterDisplayModes`, `ResolveDisplay`
-- **Editor:** Lighting > Graphics features (the level and the renderer switches); the game's Settings screen component (12.8)
+- **Editor:** View > Rendering & Performance > Graphics features, and Lighting > Graphics features (the level and the renderer switches); the game's Settings screen component (12.8)
 - **Docs:** `docs/engine/display_settings.md`
 - **Tests:** `display_settings`, `visibility_lod`
 - **Status:** Works - the choice, the fallback and the confirm clock are plain data with tests; a host applies them when Generation() moves. `FXAAEnabled()` and `PerPixelLighting()` are still read only by the software path

@@ -2,6 +2,7 @@
 #include <Okay.hpp>
 #include "okay/Components/SettingsScreen.hpp"
 #include "okay/Scene/UITemplates.hpp"
+#include <cstdio>
 #include <string>
 
 using namespace okay;
@@ -323,6 +324,12 @@ int main() {
         UIToggle* lights = tg("GraphicsManyLightsToggle");
         UIDropdown* q = dd("QualityDropdown");
         CHECK(aa && shadows && refl && fog && lights && q && s.Find("GraphicsCaption"));
+        if (auto* panel = settings->GetComponent<UIPanel>()) {   // the screen still fits a 720-pixel-high window, Done below the rows
+            GameObject* done = s.Find("BackButton");
+            auto* b = done ? done->GetComponent<UIButton>() : nullptr;
+            if (b && lights) std::printf("  settings panel %.0f high; Done at %.0f, the last row ends at %.0f\n", panel->size.y, b->position.y, lights->position.y + lights->size.y);
+            CHECK(panel->size.y <= 720.0f && b && lights && b->position.y >= lights->position.y + lights->size.y);
+        }
         if (aa && shadows && refl && fog && lights && q && screen) {
             // The rows show the level's values (High: smooth edges over time, high shadows, reflections on).
             CHECK(aa->value == 3 && shadows->value == 3 && refl->on && lights->on);

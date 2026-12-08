@@ -7,6 +7,8 @@
 namespace oked {
 /// Draw the section's contents; true when a setting changed this frame (the caller saves the editor's settings).
 bool DrawRendererSwitches();
+/// The same in a window of its own (View > Rendering & Performance > Graphics features); true when a setting changed.
+bool DrawRendererWindow(bool* open);
 /// The editor's settings file lines for them ("rquality N" when a level was chosen, "r_<key> V" per own choice).
 std::string RendererSettingLines();
 /// Read one such line; false when `key` is not one of them.

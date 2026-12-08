@@ -2963,6 +2963,7 @@ std::string g_newScriptLang = "okayscript";   // "okayscript" (New Script...) or
 
 // Extra panels / tools.
 bool  g_showStats = false;           // closed in the default layout; View menu opens it
+bool  g_showGraphicsFeatures = false;   // View > Rendering & Performance > Graphics features (oked::DrawRendererWindow)
 bool  g_showSceneSettings = false;   // Lighting: sky / lighting / post FX / debug view (split from Stats); View menu
 bool  g_showSaveManager = false;   // browse/edit .okaysave files
 // Open a Project script file in the Script Editor (ScriptEditorAppHost.hpp: the shared app, the same as the Script Editor
@@ -6503,6 +6504,8 @@ static void DrawRenderingMenuItems(EditorState& ed) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Automatically drop anti-aliasing when the scene\nhas many models, to keep the editor smooth.");
     // Editor frame rate: see the numbers, then pick what helps (docs/editor/editor_performance.md; okay::editor::perf).
     ImGui::Separator();
+    if (ImGui::MenuItem("Graphics features...", nullptr, &g_showGraphicsFeatures)) {}
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Quality level and the 3D renderer's features (smooth edges, reflections, shadows, many lights ...),\non and off, live in the Scene and Game views. Also in Lighting > Graphics features.");
     if (ImGui::MenuItem("Frame-time overlay", nullptr, &g_showPerfOverlay)) SaveSettings();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("A small window with FPS, frame time, a graph of the last frames and where the frame goes\n(3D view, panels, ImGui, present). Its Copy report button puts the numbers on the clipboard.");
     if (ImGui::MenuItem("Profiler window", nullptr, &g_showProfiler)) SaveSettings();
@@ -46275,6 +46278,10 @@ int main(int argc, char** argv) {
             }
             // OKAY_UI_LIGHTING=1: the Lighting panel in front; OKAY_UI_PRESET=<look>:
             // apply that look preset once the scene is up (screenshots of the look sections).
+            if (std::getenv("OKAY_UI_GRAPHICS")) {   // dev, screenshots: the Graphics features window open in front
+                g_showGraphicsFeatures = true;
+                if (s_focusFrames > 30 && s_focusFrames < 90) ImGui::SetWindowFocus("Graphics features");
+            }
             if (std::getenv("OKAY_UI_LIGHTING")) {
                 g_showSceneSettings = true;
                 if (s_focusFrames > 30 && s_focusFrames < 90) ImGui::SetWindowFocus("Lighting");
@@ -46993,6 +47000,7 @@ int main(int argc, char** argv) {
         { OKAY_PROFILE("UI.History"); DrawHistory(ed); }
         { OKAY_PROFILE("UI.Stats"); if (g_showStats)     DrawStats(ed); }
         { OKAY_PROFILE("UI.SceneSettings"); if (g_showSceneSettings) DrawSceneSettings(ed); }
+        if (oked::DrawRendererWindow(&g_showGraphicsFeatures)) SaveSettings();
         { OKAY_PROFILE("UI.SaveManager"); if (g_showSaveManager) DrawSaveManager(ed); }
         { OKAY_PROFILE("UI.Scenes"); if (g_showScenes)    DrawSceneManager(ed); }
         { OKAY_PROFILE("UI.Net"); if (g_showNet) DrawNetPanel(&g_showNet); }

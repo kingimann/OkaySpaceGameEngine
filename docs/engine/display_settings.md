@@ -113,7 +113,8 @@ keep working). Opening Settings keeps a run-only level in force (it used to end 
 ## Renderer features (OkayRenderer's switches)
 
 Since 2026-12-08 each level also sets OkayRenderer's feature switches (`RendererSwitch`, `DisplaySettings::SwitchInfo`),
-so the editor (Lighting > Graphics features) and a game's Settings screen (its GRAPHICS rows) can try them and turn them
+so the editor (View > Rendering & Performance > Graphics features, a window of its own, and the same section at the
+end of the Lighting window) and a game's Settings screen (its GRAPHICS rows) can try them and turn them
 on and off. One model, in `DisplaySettings`; the renderer follows it (`SceneRenderer::FollowSettings`, at the start of
 the next frame after `Generation()` moves).
 

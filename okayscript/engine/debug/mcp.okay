@@ -1,0 +1,782 @@
+module engine.debug.mcp
+import okay.text as tx
+import engine.core.json as js
+import engine.debug.automation as au
+
+// The automation command table served over the Model Context Protocol, in OkayScript (docs/status/okayscript_migration.md,
+// row "Debug, testing and automation"; design note 108 of docs/scripting/okayscript_systems_design.md), a comparative
+// port of our own C++ engine/src/Automation/Mcp.cpp (okay::automation::McpServer): one JSON-RPC 2.0 message in (a
+// request, a notification or a batch), its answer out as one line of JSON text; initialize and version negotiation,
+// ping, tools/list (the gate's offer, the descriptions and annotations), tools/call (unknown tool, the gate's refusal,
+// a call held for the person, a long command answered later), resources/list and resources/read (the command reference
+// as Markdown), prompts/list and prompts/get, notifications (the session tag, cancelled), every JSON-RPC error; Pump's
+// progress notifications and deferred answers; and the stdio transport's line handling over a whole text (ServeText).
+// What stays C++, given as the Hooks: running a command (its handler drives a live system), the job table and its
+// running, the approval gate's job, and the sockets and stdio themselves. JSON is read and written with engine.core.json
+// (the same bytes as json::Write). tests/okayscript_compare/interop/debug_mcp_compare.cpp checks both give the same
+// answers. Written from our own C++, JSON-RPC 2.0 (request, notification, response, error object, batch) and the Model
+// Context Protocol's lifecycle, tools, resources, prompts, progress and cancellation; our own code.
+
+public const int PARSE_ERROR = -32700
+public const int INVALID_REQUEST = -32600
+public const int METHOD_NOT_FOUND = -32601
+public const int INVALID_PARAMS = -32602
+public const int INTERNAL_ERROR = -32603
+public const int RESOURCE_NOT_FOUND = -32002
+
+// The protocol versions this server speaks, newest first.
+public function Version(unsigned long i) -> string_view {
+    if (i == 0) { return "2025-11-25" }
+    if (i == 1) { return "2025-06-18" }
+    if (i == 2) { return "2025-03-26" }
+    return "2024-11-05"
+}
+public const unsigned long VERSION_COUNT = 4
+
+// An image a command made (Attachment).
+public struct Attachment : Copying {
+    public string base64
+    public string mimeType
+}
+// A command's Result as the host gives it: Result::ToJson's text, ok, its images, and the job it went on as ("": none).
+public struct Answer : Copying {
+    public bool ok
+    public string resultJson
+    public List<Attachment> attachments
+    public string job
+}
+// A job as the host's table has it (null: not found).
+public struct JobView : Copying {
+    public bool found
+    public bool running
+    public unsigned long changes
+    public double progress
+    public double total
+    public string message
+    public Answer result   // once it is not running
+}
+
+// What the C++ hands in: the approval gate (none: never asks, offers everything), running a command, the job table.
+public interface Hooks {
+    function HasGate(ref this) -> bool
+    function Offers(ref this, string_view command, string_view sessionTag) -> bool
+    function Needs(ref this, string_view command, string_view sessionTag) -> bool
+    // Start the job that holds `command` for the person (McpServer's ApprovalJob); its id.
+    function StartApproval(ref this, string_view command, string_view argsJson) -> string
+    function Run(ref this, string_view command, string_view argsJson, bool background) -> Answer
+    function Job(ref this, string_view id) -> JobView
+    function JobsRunning(ref this) -> bool
+    function PumpJobs(ref this, double budgetMs)
+    function Cancel(ref this, string_view id)
+}
+
+public struct Options : Copying {
+    public string serverName
+    public string serverVersion   // "" = "dev"
+    public string instructions    // "" = a short default
+}
+public function DefaultOptions() -> Options {
+    return Options { serverName = string("okay-engine"), serverVersion = string(), instructions = string() }
+}
+
+struct Pending {
+    internal js.Value id
+    internal string job
+    internal js.Value token    // its progressToken (null = none)
+    internal unsigned long sent
+    internal double lastProgress
+}
+
+public struct Server {
+    public au.Registry registry
+    internal Options opt
+    internal bool initialized
+    internal string version
+    internal List<Pending> pending
+    internal string sessionTag
+}
+
+public function NewServer(au.Registry r, Options o) -> Server {
+    Options opt = o.Copy()
+    if (opt.serverVersion.Length() == 0) { opt.serverVersion = string("dev") }
+    return Server { registry = r.Copy(), opt = opt, initialized = false, version = string(), pending = List<Pending>(), sessionTag = string() }
+}
+public function Busy(Server s) -> bool { return s.pending.Length() > 0 }
+public function Initialized(Server s) -> bool { return s.initialized }
+public function ProtocolVersion(Server s) -> string { return s.version.Copy() }
+public function SessionTag(Server s) -> string { return s.sessionTag.Copy() }
+
+// The MCP tool name of a command: '.' as '_'.
+public function ToolName(string_view command) -> string { return tx.Replace(command, ".", "_") }
+
+// The command a tool name stands for (its index), or -1.
+public function FindTool(Server s, string_view tool) -> long {
+    for (unsigned long i = 0; i < s.registry.commands.Length(); i++) {
+        if (ToolName(s.registry.commands[i].name) == tool) { return i as long }
+    }
+    return -1
+}
+
+// ---- JSON-RPC
+
+function RpcError(js.Value id, int code, string_view message) -> js.Value {
+    js.Value e = js.Obj()
+    js.Set(ref e, "code", js.Num(code as double))
+    js.Set(ref e, "message", js.Str(message))
+    js.Value r = js.Obj()
+    js.Set(ref r, "jsonrpc", js.Str("2.0"))
+    js.Set(ref r, "id", js.Clone(id))
+    js.Set(ref r, "error", e)
+    return r
+}
+function RpcResult(js.Value id, own js.Value result) -> js.Value {
+    js.Value r = js.Obj()
+    js.Set(ref r, "jsonrpc", js.Str("2.0"))
+    js.Set(ref r, "id", js.Clone(id))
+    js.Set(ref r, "result", result)
+    return r
+}
+function Parsed(string_view text) -> js.Value {
+    js.Value v = js.Null()
+    string err = string()
+    unsafe { bool ok = js.Parse(text.Data()[0..text.length], ref v, ref err) }
+    return v
+}
+// The value under `key` (a copy), or null when there is none.
+function Member(js.Value v, string_view key) -> js.Value {
+    long k = js.Index(v, key)
+    if (k < 0) { return js.Null() }
+    return js.Clone(v.object.Get(k as unsigned long).value)
+}
+
+// The tool result MCP sends for a command's Result (ToolResultJson): its JSON as text and as structuredContent, images
+// as image content, isError for the command's own failure.
+public function ToolResultJson(Answer a) -> js.Value {
+    js.Value structured = Parsed(a.resultJson)
+    js.Value content = js.Arr()
+    js.Value t = js.Obj()
+    js.Set(ref t, "type", js.Str("text"))
+    js.Set(ref t, "text", js.Str(js.WriteText(structured)))
+    js.Push(ref content, t)
+    for (unsigned long i = 0; i < a.attachments.Length(); i++) {
+        js.Value im = js.Obj()
+        js.Set(ref im, "type", js.Str("image"))
+        js.Set(ref im, "data", js.Str(a.attachments[i].base64))
+        js.Set(ref im, "mimeType", js.Str(a.attachments[i].mimeType))
+        js.Push(ref content, im)
+    }
+    js.Value out = js.Obj()
+    js.Set(ref out, "content", content)
+    js.Set(ref out, "structuredContent", structured)
+    js.Set(ref out, "isError", js.Boolean(!a.ok))
+    return out
+}
+
+function ToolsList<H: Hooks>(Server s, ref H h) -> js.Value {
+    js.Value tools = js.Arr()
+    for (unsigned long i = 0; i < s.registry.commands.Length(); i++) {
+        ref var c = s.registry.commands.Get(i)
+        if (h.HasGate() && !h.Offers(c.name, s.sessionTag)) { continue }
+        js.Value t = js.Obj()
+        js.Set(ref t, "name", js.Str(ToolName(c.name)))
+        js.Set(ref t, "title", js.Str(c.name))
+        string desc = c.summary.Copy()
+        if (c.result.Length() > 0) {
+            desc.Append(" Returns ")
+            desc.Append(c.result)
+            desc.Append(".")
+        }
+        if ((c.flags & au.UNDOABLE) != 0) { desc.Append(" One undo step (undo.undo takes it back).") }
+        if ((c.flags & au.NEEDS_EDITOR) != 0) { desc.Append(" Needs the editor's state.") }
+        if ((c.flags & au.NEEDS_PLAY) != 0) { desc.Append(" Only while playing.") }
+        js.Set(ref t, "description", js.Str(desc))
+        string schema = string()
+        au.InputSchema(ref schema, c)
+        js.Set(ref t, "inputSchema", Parsed(schema))
+        js.Value ann = js.Obj()
+        js.Set(ref ann, "title", js.Str(c.name))
+        bool mutates = (c.flags & au.MUTATES) != 0
+        js.Set(ref ann, "readOnlyHint", js.Boolean(!mutates))
+        js.Set(ref ann, "destructiveHint", js.Boolean(mutates && (c.flags & au.UNDOABLE) == 0))
+        js.Set(ref ann, "openWorldHint", js.Boolean(false))
+        js.Set(ref t, "annotations", ann)
+        js.Push(ref tools, t)
+    }
+    js.Value o = js.Obj()
+    js.Set(ref o, "tools", tools)
+    return o
+}
+
+// tools/call: the answer, or an RPC error (`rpcCode` set), or nothing yet (`deferredJob` set: Pump answers it).
+function ToolsCall<H: Hooks>(Server s, ref H h, js.Value params, ref string rpcError, ref int rpcCode, ref string deferredJob,
+                             bool background) -> js.Value {
+    long nk = js.Index(params, "name")
+    if (nk < 0 || params.object[nk as unsigned long].value.type != js.STRING) {
+        rpcCode = INVALID_PARAMS
+        rpcError = string("tools/call needs a tool name")
+        return js.Null()
+    }
+    string_view name = params.object[nk as unsigned long].value.text.AsStr()
+    long ci = FindTool(s, name)
+    if (ci < 0) {
+        rpcCode = INVALID_PARAMS
+        rpcError = string("Unknown tool: ")
+        rpcError.Append(name)
+        return js.Null()
+    }
+    ref var c = s.registry.commands.Get(ci as unsigned long)
+    js.Value args = Member(params, "arguments")
+    if (h.HasGate() && !h.Offers(c.name, s.sessionTag)) {
+        string m = string("This chat's settings do not allow ")
+        m.Append(c.name)
+        m.Append(" (Connect to Claude > Settings > Tools).")
+        Answer a = Answer { ok = false, resultJson = au.FailJson("refused", m, ""), attachments = List<Attachment>(), job = string() }
+        return ToolResultJson(a)
+    }
+    if (h.HasGate() && background && h.Needs(c.name, s.sessionTag)) {
+        // Held for the person. Wrong parameters are refused at once, not asked about.
+        string bad = au.Validate(c, args)
+        if (bad.Length() == 0) {
+            deferredJob = h.StartApproval(c.name, js.WriteText(args))
+            return js.Null()
+        }
+    }
+    Answer r = h.Run(c.name, js.WriteText(args), background)
+    if (r.job.Length() > 0) {
+        deferredJob = r.job.Copy()
+        return js.Null()
+    }
+    return ToolResultJson(r)
+}
+
+// ---- resources and prompts
+
+struct ResourceDef : Copying {
+    internal string uri
+    internal string name
+    internal string title
+    internal string description
+    internal string mime
+    internal string command
+}
+function Resources() -> List<ResourceDef> {
+    List<ResourceDef> v = List<ResourceDef>()
+    v.Push(ResourceDef { uri = string("okay://scene/hierarchy"), name = string("scene-hierarchy"), title = string("Open scene"),
+        description = string("The open scene's objects as a tree (ids, names, paths, components, transforms), as scene.hierarchy with deep true."),
+        mime = string("application/json"), command = string("scene.hierarchy") })
+    v.Push(ResourceDef { uri = string("okay://scene/problems"), name = string("scene-problems"), title = string("Scene problems"),
+        description = string("What the Problems panel finds in the open scene and its visual script graphs (scene.validate)."),
+        mime = string("application/json"), command = string("scene.validate") })
+    v.Push(ResourceDef { uri = string("okay://project/files"), name = string("project-files"), title = string("Project files"),
+        description = string("Every asset of the open project with its type (asset.list)."), mime = string("application/json"),
+        command = string("asset.list") })
+    v.Push(ResourceDef { uri = string("okay://console/log"), name = string("console-log"), title = string("Console log"),
+        description = string("The newest lines of the engine log: errors, warnings and script prints (log.read)."),
+        mime = string("application/json"), command = string("log.read") })
+    v.Push(ResourceDef { uri = string("okay://commands"), name = string("command-reference"), title = string("Command reference"),
+        description = string("Every automation command with its parameters and what it returns, as Markdown."),
+        mime = string("text/markdown"), command = string() })
+    return v
+}
+
+struct PromptArg : Copying {
+    internal string name
+    internal string description
+    internal bool required
+}
+struct PromptDef : Copying {
+    internal string name
+    internal string title
+    internal string description
+    internal List<PromptArg> args
+    internal string text
+}
+function Arg(string_view name, string_view description, bool required) -> PromptArg {
+    return PromptArg { name = string(name), description = string(description), required = required }
+}
+function Prompts() -> List<PromptDef> {
+    List<PromptDef> v = List<PromptDef>()
+    List<PromptArg> a = List<PromptArg>()
+    a.Push(Arg("description", "What the level should be: its layout, mood, gameplay.", true))
+    a.Push(Arg("style", "A look to aim for (low poly, cartoon, realistic ...).", false))
+    string t = string("Build a level in the open OkaySpace scene: {description}{style}\n\n")
+    t.Append("First read the scene (scene_hierarchy, or the okay://scene/hierarchy resource) and write a short numbered plan. Then build it with ")
+    t.Append("object_create, transform_set, component_add / component_set, material_create / material_assign, terrain_stroke and prefab_instantiate. ")
+    t.Append("Every edit is one undo step. Check your work with viewport_screenshot and scene_validate, fix what is wrong, and finish with a short ")
+    t.Append("summary of what you made.")
+    v.Push(PromptDef { name = string("build_level"), title = string("Build a level from a description"),
+        description = string("Plan and build a level in the open scene from a description, one undoable step at a time."), args = a, text = t })
+    t = string("Run scene_validate on the open OkaySpace scene (or read okay://scene/problems). For each problem, find its cause with scene_find, ")
+    t.Append("object_inspect and component_get, fix it with the smallest change (component_set, object_delete, vs_* for graph problems), and run ")
+    t.Append("scene_validate again until nothing is left. Do not delete anything you are not sure about: say so instead. End with what you fixed.")
+    v.Push(PromptDef { name = string("fix_validation"), title = string("Fix the scene's problems"),
+        description = string("Find what the Problems panel reports for the open scene and fix each one."), args = List<PromptArg>(), text = t })
+    a = List<PromptArg>()
+    a.Push(Arg("goal", "What to try (reach the door, jump on the platforms ...).", true))
+    t = string("Play-test the open OkaySpace scene: {goal}\n\nStart Play (play_start), drive it with play_step (keys, frames), read the state with ")
+    t.Append("object_inspect, physics_bodies and log_read, take a viewport_screenshot where it helps, then play_stop. Report what worked, what did ")
+    t.Append("not, and any errors from the log.")
+    v.Push(PromptDef { name = string("playtest"), title = string("Play-test the scene"),
+        description = string("Start Play, drive the game with input for a while and report what happened."), args = a, text = t })
+    t = string("Tidy the open OkaySpace scene's Hierarchy: read it (scene_hierarchy), group related objects under clearly named empty parents ")
+    t.Append("(object_create kind empty, object_reparent keepWorld true), give unclear names plain ones (object_rename), and change nothing else. ")
+    t.Append("Each change is one undo step. End with the new top-level layout.")
+    v.Push(PromptDef { name = string("tidy_hierarchy"), title = string("Tidy the hierarchy"),
+        description = string("Group and rename the open scene's objects so the Hierarchy reads well."), args = List<PromptArg>(), text = t })
+    return v
+}
+
+// Every "{key}" in `text` replaced by `value` (the search goes on after the value put in).
+function Fill(string_view textIn, string_view key, string_view value) -> string {
+    string text = string(textIn)
+    string k = string("{")
+    k.Append(key)
+    k.Append("}")
+    long at = tx.Find(text, k)
+    while (at >= 0) {
+        unsigned long a = at as unsigned long
+        string next = string(text.AsStr().ByteRange(0, a))
+        next.Append(value)
+        next.Append(text.AsStr().ByteRange(a + k.Length(), text.Length()))
+        text = next
+        unsigned long from = a + value.length
+        long rel = tx.Find(text.AsStr().ByteRange(from, text.Length()), k)
+        at = if (rel < 0) -1 else (from as long) + rel
+    }
+    return text
+}
+
+function ResourcesList(Server s) -> js.Value {
+    js.Value list = js.Arr()
+    List<ResourceDef> defs = Resources()
+    for (unsigned long i = 0; i < defs.Length(); i++) {
+        ref var d = defs.Get(i)
+        if (d.command.Length() > 0 && au.Find(s.registry, d.command) < 0) { continue }   // a host without that command
+        js.Value o = js.Obj()
+        js.Set(ref o, "uri", js.Str(d.uri))
+        js.Set(ref o, "name", js.Str(d.name))
+        js.Set(ref o, "title", js.Str(d.title))
+        js.Set(ref o, "description", js.Str(d.description))
+        js.Set(ref o, "mimeType", js.Str(d.mime))
+        js.Push(ref list, o)
+    }
+    js.Value r = js.Obj()
+    js.Set(ref r, "resources", list)
+    return r
+}
+
+// The command reference: every command but the aliases, as Markdown.
+public function CommandReference(au.Registry r) -> string {
+    string text = string("# OkaySpace automation commands\n\nTool names are these names with '.' as '_'.\n")
+    for (unsigned long i = 0; i < r.commands.Length(); i++) {
+        ref var c = r.commands.Get(i)
+        if (c.aliasOf.Length() > 0) { continue }
+        text.Append("\n## ")
+        text.Append(c.name)
+        text.Append("\n")
+        text.Append(c.summary)
+        text.Append("\n")
+        for (unsigned long k = 0; k < c.params.Length(); k++) {
+            ref var p = c.params.Get(k)
+            text.Append("- `")
+            text.Append(p.name)
+            text.Append("` (")
+            text.Append(au.ParamTypeName(p.type))
+            if (p.required) { text.Append(", required") }
+            text.Append(")")
+            if (p.description.Length() > 0) {
+                text.Append(": ")
+                text.Append(p.description)
+            }
+            if (p.options.Length() > 0) {
+                text.Append(" One of:")
+                for (unsigned long o = 0; o < p.options.Length(); o++) {
+                    text.Append(" ")
+                    text.Append(p.options[o])
+                }
+                text.Append(".")
+            }
+            text.Append("\n")
+        }
+        if (c.result.Length() > 0) {
+            text.Append("Returns ")
+            text.Append(c.result)
+            text.Append(".\n")
+        }
+    }
+    return text
+}
+
+function ResourcesRead<H: Hooks>(Server s, ref H h, js.Value params, ref string rpcError, ref int rpcCode) -> js.Value {
+    long uk = js.Index(params, "uri")
+    if (uk < 0 || params.object[uk as unsigned long].value.type != js.STRING) {
+        rpcCode = INVALID_PARAMS
+        rpcError = string("resources/read needs a uri")
+        return js.Null()
+    }
+    string_view uri = params.object[uk as unsigned long].value.text.AsStr()
+    List<ResourceDef> defs = Resources()
+    long found = -1
+    for (unsigned long i = 0; i < defs.Length(); i++) {
+        if (uri == defs[i].uri && (defs[i].command.Length() == 0 || au.Find(s.registry, defs[i].command) >= 0)) { found = i as long }
+    }
+    if (found < 0) {
+        rpcCode = RESOURCE_NOT_FOUND
+        rpcError = string("Resource not found: ")
+        rpcError.Append(uri)
+        return js.Null()
+    }
+    ref var d = defs.Get(found as unsigned long)
+    string text = string()
+    if (d.command.Length() == 0) {
+        text = CommandReference(s.registry)
+    } else {
+        js.Value args = js.Obj()
+        if (d.command == "scene.hierarchy") { js.Set(ref args, "deep", js.Boolean(true)) }
+        Answer r = h.Run(d.command, js.WriteText(args), false)
+        text = js.WriteText(Parsed(r.resultJson))
+    }
+    js.Value item = js.Obj()
+    js.Set(ref item, "uri", js.Str(d.uri))
+    js.Set(ref item, "mimeType", js.Str(d.mime))
+    js.Set(ref item, "text", js.Str(text))
+    js.Value list = js.Arr()
+    js.Push(ref list, item)
+    js.Value out = js.Obj()
+    js.Set(ref out, "contents", list)
+    return out
+}
+
+function PromptsList() -> js.Value {
+    js.Value list = js.Arr()
+    List<PromptDef> ps = Prompts()
+    for (unsigned long i = 0; i < ps.Length(); i++) {
+        ref var p = ps.Get(i)
+        js.Value args = js.Arr()
+        for (unsigned long k = 0; k < p.args.Length(); k++) {
+            js.Value a = js.Obj()
+            js.Set(ref a, "name", js.Str(p.args[k].name))
+            js.Set(ref a, "description", js.Str(p.args[k].description))
+            js.Set(ref a, "required", js.Boolean(p.args[k].required))
+            js.Push(ref args, a)
+        }
+        js.Value o = js.Obj()
+        js.Set(ref o, "name", js.Str(p.name))
+        js.Set(ref o, "title", js.Str(p.title))
+        js.Set(ref o, "description", js.Str(p.description))
+        js.Set(ref o, "arguments", args)
+        js.Push(ref list, o)
+    }
+    js.Value r = js.Obj()
+    js.Set(ref r, "prompts", list)
+    return r
+}
+
+function PromptsGet(js.Value params, ref string rpcError, ref int rpcCode) -> js.Value {
+    long nk = js.Index(params, "name")
+    if (nk < 0 || params.object[nk as unsigned long].value.type != js.STRING) {
+        rpcCode = INVALID_PARAMS
+        rpcError = string("prompts/get needs a prompt name")
+        return js.Null()
+    }
+    string_view name = params.object[nk as unsigned long].value.text.AsStr()
+    List<PromptDef> ps = Prompts()
+    long found = -1
+    for (unsigned long i = 0; i < ps.Length(); i++) {
+        if (name == ps[i].name) { found = i as long }
+    }
+    if (found < 0) {
+        rpcCode = INVALID_PARAMS
+        rpcError = string("Unknown prompt: ")
+        rpcError.Append(name)
+        return js.Null()
+    }
+    ref var p = ps.Get(found as unsigned long)
+    long gk = js.Index(params, "arguments")
+    string text = p.text.Copy()
+    for (unsigned long k = 0; k < p.args.Length(); k++) {
+        ref var a = p.args.Get(k)
+        string value = string()
+        if (gk >= 0) {
+            ref var given = params.object.Get(gk as unsigned long).value
+            if (given.type == js.OBJECT) { bool got = js.GetText(given, a.name, ref value) }
+        }
+        if (a.required && value.Length() == 0) {
+            rpcCode = INVALID_PARAMS
+            rpcError = string("The prompt ")
+            rpcError.Append(p.name)
+            rpcError.Append(" needs the argument ")
+            rpcError.Append(a.name)
+            return js.Null()
+        }
+        if (a.name == "style" && value.Length() > 0) {
+            string v = string(" (look: ")
+            v.Append(value)
+            v.Append(")")
+            value = v
+        }
+        text = Fill(text, a.name, value)
+    }
+    js.Value content = js.Obj()
+    js.Set(ref content, "type", js.Str("text"))
+    js.Set(ref content, "text", js.Str(text))
+    js.Value msg = js.Obj()
+    js.Set(ref msg, "role", js.Str("user"))
+    js.Set(ref msg, "content", content)
+    js.Value msgs = js.Arr()
+    js.Push(ref msgs, msg)
+    js.Value out = js.Obj()
+    js.Set(ref out, "description", js.Str(p.description))
+    js.Set(ref out, "messages", msgs)
+    return out
+}
+
+// ---- one message
+
+function DefaultInstructions() -> string {
+    string s = string("Every engine and editor command of OkayEngine is a tool. Objects are named by their id (a GUID ")
+    s.Append("from scene_hierarchy), a path such as Parent/Child, or a unique name. Edits are one undo step ")
+    s.Append("each (undo_undo / undo_redo). automation_describe gives any command's full description. Long commands ")
+    s.Append("(build_run, a long play_step, light_bake, nav_bake) report progress and can be cancelled. The resources ")
+    s.Append("okay://scene/hierarchy, okay://scene/problems, okay://project/files, okay://console/log and okay://commands ")
+    s.Append("describe the open project.")
+    return s
+}
+
+function Initialize(ref Server s, js.Value params) -> js.Value {
+    string want = string()
+    bool got = js.GetText(params, "protocolVersion", ref want)
+    s.version = string(Version(1))   // the version most clients speak today, for one we do not know
+    for (unsigned long i = 0; i < VERSION_COUNT; i++) {
+        if (want.AsStr() == Version(i)) { s.version = want.Copy() }
+    }
+    s.initialized = true
+    js.Value caps = js.Obj()
+    js.Value tc = js.Obj()
+    js.Set(ref tc, "listChanged", js.Boolean(false))
+    js.Set(ref caps, "tools", tc)
+    js.Value rc = js.Obj()
+    js.Set(ref rc, "subscribe", js.Boolean(false))
+    js.Set(ref rc, "listChanged", js.Boolean(false))
+    js.Set(ref caps, "resources", rc)
+    js.Value pc = js.Obj()
+    js.Set(ref pc, "listChanged", js.Boolean(false))
+    js.Set(ref caps, "prompts", pc)
+    js.Value info = js.Obj()
+    js.Set(ref info, "name", js.Str(s.opt.serverName))
+    js.Set(ref info, "title", js.Str("OkayEngine automation"))
+    js.Set(ref info, "version", js.Str(s.opt.serverVersion))
+    js.Value res = js.Obj()
+    js.Set(ref res, "protocolVersion", js.Str(s.version))
+    js.Set(ref res, "capabilities", caps)
+    js.Set(ref res, "serverInfo", info)
+    string ins = if (s.opt.instructions.Length() == 0) DefaultInstructions() else s.opt.instructions.Copy()
+    js.Set(ref res, "instructions", js.Str(ins))
+    return res
+}
+
+function HandleOne<H: Hooks>(ref Server s, ref H h, js.Value msg, ref bool reply, bool inBatch) -> js.Value {
+    reply = true
+    js.Value nullId = js.Null()
+    if (msg.type != js.OBJECT) { return RpcError(nullId, INVALID_REQUEST, "A JSON-RPC message must be an object") }
+    long ik = js.Index(msg, "id")
+    bool hasId = ik >= 0
+    js.Value idv = if (hasId) js.Clone(msg.object[ik as unsigned long].value) else js.Null()
+    if (hasId && !(idv.type == js.STRING || idv.type == js.NUMBER || idv.type == js.NULL)) {
+        return RpcError(nullId, INVALID_REQUEST, "The id must be a string or a number")
+    }
+    long vk = js.Index(msg, "jsonrpc")
+    long mk = js.Index(msg, "method")
+    if (mk < 0) {
+        // A response from the client (to a request this server never sends): nothing to answer.
+        if (js.Index(msg, "result") >= 0 || js.Index(msg, "error") >= 0) {
+            reply = false
+            return js.Null()
+        }
+        return RpcError(idv, INVALID_REQUEST, "The message has no method")
+    }
+    if (vk < 0 || msg.object[vk as unsigned long].value.type != js.STRING || msg.object[vk as unsigned long].value.text != "2.0") {
+        return RpcError(idv, INVALID_REQUEST, "jsonrpc must be \"2.0\"")
+    }
+    if (msg.object[mk as unsigned long].value.type != js.STRING) { return RpcError(idv, INVALID_REQUEST, "The method must be a string") }
+    long pk = js.Index(msg, "params")
+    if (pk >= 0 && msg.object[pk as unsigned long].value.type != js.OBJECT && msg.object[pk as unsigned long].value.type != js.ARRAY) {
+        return RpcError(idv, INVALID_REQUEST, "params must be an object or an array")
+    }
+    js.Value params = if (pk >= 0 && msg.object[pk as unsigned long].value.type == js.OBJECT) js.Clone(msg.object[pk as unsigned long].value) else js.Obj()
+    string m = msg.object[mk as unsigned long].value.text.Copy()
+
+    if (!hasId) {   // a notification: never answered
+        reply = false
+        if (m == "notifications/okay/session") {
+            string tag = string()
+            if (js.GetText(params, "tag", ref tag)) { s.sessionTag = tag }
+        }
+        if (m == "notifications/cancelled") {
+            long rk = js.Index(params, "requestId")
+            if (rk >= 0) {
+                string want = js.WriteText(params.object[rk as unsigned long].value)
+                for (unsigned long i = 0; i < s.pending.Length(); i++) {
+                    if (js.WriteText(s.pending[i].id) != want) { continue }
+                    h.Cancel(s.pending[i].job)
+                    Pending gone = s.pending.RemoveAt(i)
+                    break
+                }
+            }
+        }
+        return js.Null()
+    }
+    if (m == "initialize") { return RpcResult(idv, Initialize(ref s, params)) }
+    if (m == "ping") { return RpcResult(idv, js.Obj()) }
+    if (m == "tools/list") { return RpcResult(idv, ToolsList(s, ref h)) }
+    if (m == "tools/call") {
+        string err = string()
+        int code = 0
+        string job = string()
+        // A long command goes on as a job, answered by Pump (in a batch it is waited for).
+        js.Value r = ToolsCall(s, ref h, params, ref err, ref code, ref job, !inBatch)
+        if (code != 0) { return RpcError(idv, code, err) }
+        if (job.Length() > 0) {
+            js.Value token = js.Null()
+            long mt = js.Index(params, "_meta")
+            if (mt >= 0) {
+                ref var meta = params.object.Get(mt as unsigned long).value
+                long tk = js.Index(meta, "progressToken")
+                if (tk >= 0 && (meta.object[tk as unsigned long].value.type == js.STRING || meta.object[tk as unsigned long].value.type == js.NUMBER)) {
+                    token = js.Clone(meta.object[tk as unsigned long].value)
+                }
+            }
+            s.pending.Push(Pending { id = idv, job = job, token = token, sent = 0, lastProgress = -1.0 })
+            reply = false
+            return js.Null()
+        }
+        return RpcResult(idv, r)
+    }
+    if (m == "resources/list") { return RpcResult(idv, ResourcesList(s)) }
+    if (m == "resources/templates/list") {
+        js.Value o = js.Obj()
+        js.Set(ref o, "resourceTemplates", js.Arr())
+        return RpcResult(idv, o)
+    }
+    if (m == "prompts/list") { return RpcResult(idv, PromptsList()) }
+    if (m == "resources/read" || m == "prompts/get") {
+        string err = string()
+        int code = 0
+        js.Value r = if (m == "resources/read") ResourcesRead(s, ref h, params, ref err, ref code) else PromptsGet(params, ref err, ref code)
+        if (code != 0) { return RpcError(idv, code, err) }
+        return RpcResult(idv, r)
+    }
+    string why = string("Unknown method: ")
+    why.Append(m)
+    return RpcError(idv, METHOD_NOT_FOUND, why)
+}
+
+// One JSON-RPC message (a request, a notification or a batch): the answer as one line of JSON text, or "" when nothing
+// is to be answered now.
+public function Handle<H: Hooks>(ref Server s, ref H h, string_view message) -> string {
+    js.Value msg = js.Null()
+    string why = string()
+    bool ok = false
+    unsafe { ok = js.Parse(message.Data()[0..message.length], ref msg, ref why) }
+    if (!ok) {
+        string m = string("Parse error: ")
+        m.Append(why)
+        return js.WriteText(RpcError(js.Null(), PARSE_ERROR, m))
+    }
+    if (msg.type == js.ARRAY) {   // a batch: every request answered in one array; an empty batch is an invalid request
+        if (msg.array.Length() == 0) { return js.WriteText(RpcError(js.Null(), INVALID_REQUEST, "An empty batch")) }
+        js.Value all = js.Arr()
+        for (unsigned long i = 0; i < msg.array.Length(); i++) {
+            bool reply = false
+            js.Value r = HandleOne(ref s, ref h, msg.array.Get(i), ref reply, true)
+            if (reply) { js.Push(ref all, r) }
+        }
+        return if (all.array.Length() == 0) string() else js.WriteText(all)
+    }
+    bool reply = false
+    js.Value r = HandleOne(ref s, ref h, msg, ref reply, false)
+    return if (reply) js.WriteText(r) else string()
+}
+
+// Run the jobs' slices and give the messages that are due: progress notifications and the answers of tools/call requests
+// whose job ended.
+public function Pump<H: Hooks>(ref Server s, ref H h, double budgetMs) -> List<string> {
+    List<string> out = List<string>()
+    if (h.JobsRunning()) { h.PumpJobs(budgetMs) }
+    unsigned long i = 0
+    while (i < s.pending.Length()) {
+        JobView j = h.Job(s.pending[i].job)
+        if (!j.found) {
+            string m = string("The job ")
+            m.Append(s.pending[i].job)
+            m.Append(" was lost.")
+            out.Push(js.WriteText(RpcError(s.pending[i].id, INTERNAL_ERROR, m)))
+            Pending gone = s.pending.RemoveAt(i)
+            continue
+        }
+        ref var p = s.pending.At(i)
+        if (p.token.type != js.NULL && j.changes != p.sent && j.running) {
+            // MCP progress must increase from one notification to the next: only a real step forward is sent.
+            p.sent = j.changes
+            if (j.progress > p.lastProgress) {
+                p.lastProgress = j.progress
+                js.Value pr = js.Obj()
+                js.Set(ref pr, "progressToken", js.Clone(p.token))
+                js.Set(ref pr, "progress", js.Num(j.progress))
+                if (j.total > 0.0) { js.Set(ref pr, "total", js.Num(j.total)) }
+                if (j.message.Length() > 0) { js.Set(ref pr, "message", js.Str(j.message)) }
+                js.Value n = js.Obj()
+                js.Set(ref n, "jsonrpc", js.Str("2.0"))
+                js.Set(ref n, "method", js.Str("notifications/progress"))
+                js.Set(ref n, "params", pr)
+                out.Push(js.WriteText(n))
+            }
+        }
+        if (j.running) {
+            i++
+            continue
+        }
+        out.Push(js.WriteText(RpcResult(s.pending[i].id, ToolResultJson(j.result))))
+        Pending gone = s.pending.RemoveAt(i)
+    }
+    return out
+}
+
+// The stdio transport over a whole text (ServeStdio: one message per line, every line there at once): each job runs to
+// its end before the next line is read; lines that are only white space are skipped; a line's '\r' is taken off. Each
+// answer is one line of the result.
+public function ServeText<H: Hooks>(ref Server s, ref H h, string_view input) -> string {
+    string out = string()
+    unsigned long at = 0
+    while (true) {
+        while (Busy(s)) { AddLines(ref out, Pump(ref s, ref h, 50.0)) }
+        if (at >= input.length) { break }
+        long nl = tx.Find(input.ByteRange(at, input.length), "\n")
+        unsigned long end = if (nl < 0) input.length else at + (nl as unsigned long)
+        string_view line = input.ByteRange(at, end)
+        at = if (nl < 0) input.length else end + 1
+        if (line.length > 0 && line[line.length - 1] == 13) { line = line.ByteRange(0, line.length - 1) }
+        bool blank = true
+        for (unsigned long i = 0; i < line.length; i++) {
+            if (line[i] != 32 && line[i] != 9) {
+                blank = false
+                break
+            }
+        }
+        if (blank) { continue }
+        string answer = Handle(ref s, ref h, line)
+        if (answer.Length() > 0) {
+            out.Append(answer)
+            out.PushByte(10)
+        }
+        AddLines(ref out, Pump(ref s, ref h, 0.0))
+    }
+    while (Busy(s)) { AddLines(ref out, Pump(ref s, ref h, 50.0)) }
+    return out
+}
+function AddLines(ref string out, List<string> lines) {
+    for (unsigned long i = 0; i < lines.Length(); i++) {
+        out.Append(lines[i])
+        out.PushByte(10)
+    }
+}

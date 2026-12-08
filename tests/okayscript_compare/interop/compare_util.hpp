@@ -321,6 +321,25 @@ void ConsoleSourceText(std::string& s, const Src& src) {
          "\x1f" + std::to_string(src.line) + "\x1f" + std::to_string(src.column) + "\x1f" + (src.Valid() ? "valid" : "-");
 }
 
+// An okay::automation::Command as the automation ports' C interfaces read one (automation.okay's CommandFromText):
+// name, summary, result, flags, undo name, has a handler, the errors (each ended by 0x1d), the parameters (each ended by
+// 0x1d: name, type, description, required, options (each ended by 0x1b), default JSON, separated by 0x1c), separated by
+// 0x1f. `defaultJson(value)` writes a parameter's default ("" for none) (debug_automation_compare, debug_mcp_compare).
+template <class Cmd, class DefaultJson>
+std::string AutomationCommandText(const Cmd& c, DefaultJson defaultJson) {
+    std::string s = c.name + "\x1f" + c.summary + "\x1f" + c.result + "\x1f" + std::to_string(c.flags) + "\x1f" + c.undoName + "\x1f" +
+                    (c.handler ? "1" : "0") + "\x1f";
+    for (const auto& e : c.errors) s += e + "\x1d";
+    s += "\x1f";
+    for (const auto& p : c.params) {
+        s += p.name + "\x1c" + std::to_string((int)p.type) + "\x1c" + p.description + "\x1c" + (p.required ? "1" : "0") + "\x1c";
+        for (const auto& o : p.options) s += o + "\x1b";
+        s += "\x1c" + defaultJson(p.defaultValue);
+        s += "\x1d";
+    }
+    return s;
+}
+
 // glibc's float sinf and cosf are within one unit but not always correctly rounded (about 1 call in 80 for angles in
 // degrees times pi/180); OkayScript's okay.math rounds them correctly. A test that compiles engine code calling them
 // and compares bit for bit defines `sin` and `cos` as these before including that code (and undefines them after):

@@ -6,6 +6,7 @@
 #include "okay/UI/UIPainter.hpp"   // okay::ui2d::Tex
 #include "FileDialog.hpp"            // okay::filedialog::Callback
 #include "okay/Math/Mat4.hpp"        // Render3DTexture
+#include "okay/Math/Vec2.hpp"        // g_lastUICanvas
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -80,6 +81,21 @@ extern okay::ui2d::Tex g_view3DTex[];
 // transparent where nothing is drawn (so a grid/background shows through) (main.cpp).
 okay::ui2d::Tex Render3DTexture(const okay::Scene& scene, const okay::Mat4& vp, const okay::Vec3& eye,
                                 int w, int h, int slot = 0, const okay::GameObject* ignore = nullptr);
+// The Inspector's queued adds, applied after its component walk (ApplyPendingInspectorAdds, ActionsTable.cpp) (main.cpp).
+struct PendingCharacterModel { okay::GameObject* go = nullptr; std::string path; };
+extern std::vector<PendingCharacterModel> sPendingCharacterModels;
+extern bool sPendingPlayable;
+extern std::string sPendingPlayablePath;
+extern okay::GameObject* sPendingPlayableOnto;
+extern okay::GameObject* sPendingFitCollider;
+extern okay::GameObject* sPendingMeshPhysics;
+extern okay::GameObject* sPendingHumanoidIK;
+void EditorApplyMakePlayable(okay::editor::EditorState& ed, const std::string& path, okay::GameObject* onto);
+void EditorAttachCharacterModel(okay::editor::EditorState& ed, okay::GameObject* target, const std::string& path);
+// One click for an imported humanoid: Foot IK and Full Body IK with movable hand targets (main.cpp).
+void SetupHumanoidIK(okay::editor::EditorState& ed, okay::GameObject* root);
+// The pixel size of the canvas the UI overlay last laid out against (main.cpp).
+extern okay::Vec2 g_lastUICanvas;
 // File picker for any importable model (multi-select hands every chosen path to the callback) (main.cpp).
 void OpenModelFileDialog(const char* title, bool multi, okay::filedialog::Callback cb);
 #if defined(OKAY_XBOX_UWP_EXPORT)

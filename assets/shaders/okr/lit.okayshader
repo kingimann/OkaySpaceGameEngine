@@ -36,6 +36,15 @@
 //          which cluster.okayshader built: up to 1024 lights a frame, up to 32 per cluster. 0: the fixed list of 16 in
 //          the u_light* uniforms, where the device has no compute. Only how a light is fetched differs; its shading is
 //          the same code.)
+//          RAYTRACED (1: this frame's ray-traced results may stand in for the sun's shadow map, add ambient occlusion and
+//          give the mirror reflection (docs/rendering/okay_renderer.md, "Ray tracing"): raytrace.okayshader traced them
+//          per pixel before this pass and rtresolve.okayshader smoothed them into the `clusters` buffer from record
+//          u_rt.z, four records per pixel: (sun visible share, ambient not blocked, distance from the eye, 1 where a
+//          surface was traced), (the reflected rays' mean colour, the share that hit), (the visibility of the four traced local
+//          lights, u_rtLocal), (the nearest see-through surface's sun share, 1, its distance, 1 where one was traced). A
+//          pixel uses the first three when its own distance is the traced one, the last when its distance is the
+//          see-through surface's, and the plain light otherwise. With u_rt.x 0 the frame has none and the shadow map path
+//          runs as before.)
 //
 // Engine uniforms (the renderer fills them; vec4 unless noted):
 //   u_eye.xyz camera position          u_time.x seconds
@@ -59,6 +68,7 @@
 //         irradiance ambient (Lighting's Sky ambient mode; 0: the hemisphere colours instead), w its irradiance level
 //         (the mean is the level after it)
 //   u_probeOrigin xyz the probe grid's corner, w 1 / spacing;  u_probeDims xyz probe counts, w 1 when probes are bound
+//         (2: RAYTRACED's ray-traced probes in `clusters`, u_ddgi)
 //   u_ldTable / u_ldMasks / u_ldProbes the regions of the data picture (lightData, LightDataTarget): xy origin, zw size in
 //         texture coordinates: the split-sum table (x n.v, y roughness), the light masks (eight rows of 64 x 64), the
 //         light-probe grid (raw first-order harmonics, column c nx + x, row z ny + y)
@@ -75,6 +85,7 @@ program;
 define SKINNED = 0;
 define INSTANCED = 0;
 define CLUSTERED = 0;
+define RAYTRACED = 0;
 
 attribute vec3 a_position;
 attribute vec3 a_normal;
@@ -133,12 +144,33 @@ uniform vec4 u_clusterD;
 uniform vec4 u_clusterGrid;
 uniform vec4 u_clusterDepth;
 buffer lights read;     // CLUSTERED: 8 records per light (above)
-buffer clusters read;   // CLUSTERED: the per-cluster light lists (cluster.okayshader)
+buffer clusters read;   // CLUSTERED: the per-cluster light lists (cluster.okayshader); RAYTRACED: the traced results
+uniform vec4 u_rt;      // RAYTRACED: x 1 when this frame has traced results, y the picture's width, z their first record,
+                        // w: + 1 when the rays give the sun's shadow (else the shadow map's u_shadow path), + 2 when
+                        // they give the ambient occlusion (the screen's horizon-based one then stays off)
+uniform vec4 u_rtLocal; // RAYTRACED: the light index of each of the four traced local lights' slots (-1: empty)
+uniform vec4 u_ddgi;    // RAYTRACED with u_probeDims.w 2: the ray-traced probes in `clusters` from record x, y texels per
+                        // side of a probe's maps, z the normal bias, w the bias toward the eye (metres)
 uniform vec4 u_lightMasks;        // x rows in the light-mask atlas        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
 uniform vec4 u_env;
 uniform vec4 u_aoInfo;            // screen ambient occlusion (horizon-based, gtao.okayshader): x 1 on, y strength, z power,
                                   // w 1 where texture rows start at the top
 uniform mat4 u_aoPrevVP;          // last frame's view-projection (OpenGL clip space): where this point was in the AO picture
+uniform vec4 u_decalCount;        // decals (Decal) this frame: x how many in the uniforms below (0..8, the most important),
+                                  // y 1: CLUSTERED programs take them from the light clusters instead, z their first record
+                                  // in the lights buffer (8 records each: sphere, the box's four columns, tex, tint, fade)
+uniform vec4 u_decalBox[32];      // per decal four columns of world -> its box: x, y -0.5..0.5 across the picture, z 0..1
+                                  // along the projection (its rows give the picture's right, up and the projection's way)
+uniform vec4 u_decalTex[8];       // x colour tile in the data picture (-1: plain tint, -2: no colour change), y normal tile (-1: none),
+                                  // z roughness (-1: unchanged), w normal strength
+uniform vec4 u_decalTint[8];      // rgba: the picture's tint, alpha its strength
+uniform vec4 u_decalFade[8];      // x cos(max angle): none below, y cos(max angle - angle fade): full above, z camera fade
+                                  // distance (0: none)
+uniform vec4 u_ldDecals;          // the data picture's picture tiles (8 x 4 tiles of 128: decals and material maps): xy
+                                  // origin, zw size
+uniform vec4 u_refract;           // transmission: x 1 the scene behind is in screenAo (the copy), z 1 where texture rows start at the top
+uniform vec4 u_refractRect[3];    // the copy's full, half and quarter size copies: xy origin, zw size (texture coordinates)
+uniform mat4 u_refractVP;         // the colour pass's view-projection (OpenGL clip space): where the refracted ray leaves
 uniform vec4 u_ldTable;
 uniform vec4 u_ldMasks;
 uniform vec4 u_ldProbes;
@@ -146,6 +178,9 @@ uniform vec4 u_reflInfo;          // reflection probes of this draw: x how many 
 uniform vec4 u_reflMin[2];        // per probe: xyz its box's lower corner, w the blend distance (metres)
 uniform vec4 u_reflMax[2];        // xyz the box's upper corner, w intensity
 uniform vec4 u_reflPos[2];        // xyz where it was drawn from, w 1: box projection
+uniform vec4 u_cloudShadow;       // x 1 with the clouds' shadow, y the sun's place among the lights
+uniform vec4 u_cloudRect;         // the shadow map's square on the ground: xy its corner (world x, z), z its side
+uniform vec4 u_ldClouds;          // the shadow map in the light data picture (its region 4, Sky.hpp CloudLayer; r: the sunlight left)
 uniform vec4 u_probeOrigin;
 uniform vec4 u_probeDims;
 
@@ -176,6 +211,18 @@ property color gradientTop = (1, 1, 1);
 property color gradientBottom = (0, 0, 0);
 property color rimGlowColor = (1, 1, 1);
 property float rimGlowStrength = 0;
+// The richer material models (MeshRenderer; docs/rendering/okay_renderer.md "Material models"), packed four to a
+// property: bgfx keeps a fixed record of each program's uniforms, and lit is near its size (fewer, wider uniforms).
+property vec4 matCoat = (0, 0.03, 0.5, 0);      // x clear coat, y its roughness, z sheen roughness, w subsurface
+property vec4 matSheen = (0, 0, 0, 0.1);        // rgb sheen colour, w thickness (metres: subsurface and transmission)
+property vec4 matSss = (1, 0.35, 0.25, 0);      // rgb subsurface colour, w anisotropy (-1..1)
+property vec4 matExtra = (0, 1, 0, 1.5);        // x anisotropy rotation (degrees), y emissive strength, z transmission
+                                                // (glTF KHR_materials_transmission: light through the surface), w ior
+property vec4 matVolume = (1, 1, 1, 0);         // KHR_materials_volume: rgb attenuation colour, w attenuation distance
+                                                // (metres; 0: no absorption)
+property vec4 matTiles = (-1, -1, -1, -1);     // picture tiles of the material maps: x clear coat (R), y clear coat
+                                               // roughness (G), z sheen colour (RGB), w sheen roughness (A); -1 none
+property vec4 matTiles2 = (-1, -1, -1, -1);    // x anisotropy (RG direction, B strength: KHR_materials_anisotropy)
 
 texture albedoMap;
 texture normalMap;
@@ -187,7 +234,9 @@ texture localShadowMap compare;
 texture glossMap;
 texture envMap cube;  // the environment cube (envlight.okayshader; linear light, RGBA16F; levels: u_env)
 texture lightData;    // the split-sum table, the light masks and the light probes (LightDataTarget; RGBA16F)
-texture screenAo;     // last frame's resolved horizon AO (r: 1 open); read where the point was then (u_aoPrevVP)
+texture screenAo;     // last frame's resolved horizon AO (r: 1 open); read where the point was then (u_aoPrevVP). While the
+                      // see-through items draw (u_refract.x 1; they take no screen AO), the same slot holds the opaque frame's
+                      // copy at full, half and quarter size side by side (u_refractRect): the 16-sampler budget is full
 texture reflProbe0 cube;   // the draw's reflection probes (ReflectionProbe; prefiltered like envMap; a black cube when none)
 texture reflProbe1 cube;
 
@@ -226,6 +275,20 @@ vertex {
 }
 
 fragment {
+    float mClearCoat = matCoat.x;
+    float mClearCoatRough = matCoat.y;
+    float mSheenRough = matCoat.z;
+    float mSubsurface = matCoat.w;
+    vec3 mSheenColor = matSheen.rgb;
+    float mThickness = matSheen.w;
+    vec3 mSubsurfaceColor = matSss.rgb;
+    float mAnisotropy = matSss.w;
+    float mAnisoRotation = matExtra.x;
+    float mEmissiveStrength = matExtra.y;
+    float mTransmission = matExtra.z;
+    float mIor = matExtra.w;
+    vec3 mAttColor = matVolume.rgb;
+    float mAttDistance = matVolume.w;
     vec3 n0 = normalize(v_normal);
     vec3 N = n0;
     if (useNormalMap > 0.5) {   // the tangent-space normal map turns N
@@ -292,19 +355,144 @@ fragment {
     specK = specular;
     shiny = shininess;
 
+    // ---- decals (Decal, projected every frame): within each chosen decal's box the picture changes the base colour,
+    // its normal picture tilts the normal and its roughness replaces the surface's, faded by the angle between the surface
+    // and the projection (none past the max angle, full before the angle fade), toward the box's far end and by the
+    // distance from the camera. The pictures are 128 x 128 tiles of the data picture (LightDataTarget). Our own code. ----
+    float decalRough = 0.0;
+    float decalRoughW = 0.0;
+    // CLUSTERED: the cluster this pixel is in (the same sums as cluster.okayshader); its lists hold the lights, then the
+    // decals that can reach it.
+    float cbase = 0.0;
+    if (CLUSTERED > 0.5) {
+        vec4 wp = vec4(v_world, 1.0);
+        float cw = max(dot(u_clusterW, wp), 0.000001);
+        float cx = dot(u_clusterX, wp) / cw;
+        float cy = dot(u_clusterY, wp) / cw;
+        float cz = dot(u_clusterD, wp);
+        float tx = clamp(floor((cx * 0.5 + 0.5) * u_clusterGrid.x), 0.0, u_clusterGrid.x - 1.0);
+        float ty = clamp(floor((cy * 0.5 + 0.5) * u_clusterGrid.y), 0.0, u_clusterGrid.y - 1.0);
+        float sl = clamp(floor(log(max(cz, 0.000001) / u_clusterDepth.x) / u_clusterDepth.z * u_clusterGrid.z), 0.0, u_clusterGrid.z - 1.0);
+        cbase = (tx + u_clusterGrid.x * (ty + u_clusterGrid.y * sl)) * u_clusterDepth.w;
+    }
+    float decalTotal = u_decalCount.x;
+    float dlist = 0.0;
+    bool decalsInClusters = false;
+    if (CLUSTERED > 0.5) {   // a constant condition first: without CLUSTERED the buffers are not even declared in use
+        if (u_decalCount.y > 0.5) {
+            vec4 chead = clusters[cbase];
+            decalTotal = chead.y;
+            dlist = cbase + 1.0 + chead.x;
+            decalsInClusters = true;
+        }
+    }
+    if (decalTotal > 0.5) {
+        for k in 0..32 {
+            if (k < decalTotal) {
+                vec4 dc0 = vec4(0.0);
+                vec4 dc1 = vec4(0.0);
+                vec4 dc2 = vec4(0.0);
+                vec4 dc3 = vec4(0.0);
+                vec4 dtx = vec4(-1.0);
+                vec4 dtint = vec4(0.0);
+                vec4 dfd = vec4(0.0);
+                bool fromUniforms = true;
+                if (CLUSTERED > 0.5) {
+                    if (decalsInClusters) {
+                        float dr = u_decalCount.z + clusters[dlist + k].x * 8.0;
+                        dc0 = lights[dr + 1.0];
+                        dc1 = lights[dr + 2.0];
+                        dc2 = lights[dr + 3.0];
+                        dc3 = lights[dr + 4.0];
+                        dtx = lights[dr + 5.0];
+                        dtint = lights[dr + 6.0];
+                        dfd = lights[dr + 7.0];
+                        fromUniforms = false;
+                    }
+                }
+                if (fromUniforms) {
+                    float ku = min(k, 7.0);   // the uniforms hold 8 (decalTotal is at most 8 here)
+                    dc0 = u_decalBox[ku * 4.0];
+                    dc1 = u_decalBox[ku * 4.0 + 1.0];
+                    dc2 = u_decalBox[ku * 4.0 + 2.0];
+                    dc3 = u_decalBox[ku * 4.0 + 3.0];
+                    dtx = u_decalTex[ku];
+                    dtint = u_decalTint[ku];
+                    dfd = u_decalFade[ku];
+                }
+                vec3 dq = (dc0 * v_world.x + dc1 * v_world.y + dc2 * v_world.z + dc3).xyz;
+                if (abs(dq.x) <= 0.5 && abs(dq.y) <= 0.5 && dq.z >= 0.0 && dq.z <= 1.0) {
+                    // The box's rows: the picture's right and up and the projection's way, each over the box's size.
+                    vec3 dRight = normalize(vec3(dc0.x, dc1.x, dc2.x));
+                    vec3 dUp = normalize(vec3(dc0.y, dc1.y, dc2.y));
+                    vec3 dFwd = normalize(vec3(dc0.z, dc1.z, dc2.z));
+                    float da = dtint.a * smoothstep(dfd.x, dfd.y, dot(n0, -dFwd));
+                    da *= 1.0 - smoothstep(0.85, 1.0, dq.z);
+                    if (dfd.z > 0.0) da *= 1.0 - smoothstep(dfd.z * 0.8, dfd.z, distance(u_eye.xyz, v_world));
+                    vec2 duv = clamp(vec2(dq.x + 0.5, 0.5 - dq.y), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
+                    vec3 dcol = dtint.rgb;
+                    if (dtx.x > -0.5) {
+                        vec2 dtile = vec2(mod(dtx.x, 8.0), floor(dtx.x / 8.0 + 0.01));
+                        vec4 dpc = sampleLevel(lightData, u_ldDecals.xy + (dtile + duv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0);
+                        da *= dpc.a;
+                        dcol *= dpc.rgb;
+                    }
+                    if (dtx.x > -1.5) base = mix(base, dcol, da);   // -2: a bump-only decal keeps the colour
+                    if (dtx.y > -0.5) {
+                        vec2 ntile = vec2(mod(dtx.y, 8.0), floor(dtx.y / 8.0 + 0.01));
+                        vec4 dnp = sampleLevel(lightData, u_ldDecals.xy + (ntile + duv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0);
+                        vec3 dtn = dnp.xyz * 2.0 - 1.0;
+                        N = normalize(N + (dRight * dtn.x + dUp * dtn.y) * (da * dtx.w * dnp.a));
+                    }
+                    if (dtx.z > -0.5) {
+                        decalRough = decalRoughW > 0.0 ? mix(decalRough, dtx.z, da) : dtx.z;
+                        decalRoughW = decalRoughW + da * (1.0 - decalRoughW);
+                    }
+                }
+            }
+        }
+    }
+
     bool lin = u_frame.x > 0.5;   // filmic: light in linear space, encode at the end
     if (lin) {
         base = pow(max(base, vec3(0.0)), vec3(2.2));
         emis = pow(max(emis, vec3(0.0)), vec3(2.2));
     }
+    emis *= max(mEmissiveStrength, 0.0);   // glTF's emissive strength: above 1 the glow passes white and blooms
     vec3 col = base + emis;
     bool flat = unlit > 0.5 || SURFACE_UNLIT > 0.5;
     if (flat) {
         if (lin && u_frame.y < 0.5) col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
     } else {
+        // ---- the ray-traced results of this pixel (RAYTRACED) ----
+        bool rtHere = false;
+        vec4 rtA = vec4(1.0, 1.0, 0.0, 0.0);
+        vec4 rtB = vec4(0.0);
+        vec4 rtC = vec4(1.0);   // the traced local lights' visibility (u_rtLocal's slots)
+        if (RAYTRACED > 0.5) {   // (decided when compiling: without RAYTRACED nothing here reads a buffer)
+            if (u_rt.x > 0.5) {
+                float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 4.0;
+                rtA = clusters[rtRec];
+                float own = length(u_eye.xyz - v_world);
+                if (rtA.w > 0.5 && abs(rtA.z - own) < own * 0.03 + 0.05) {
+                    rtHere = true;
+                    rtB = clusters[rtRec + 1.0];
+                    rtC = clusters[rtRec + 2.0];
+                } else {
+                    // A see-through surface in front: its own traced sun share (no occlusion, reflection or local lights).
+                    vec4 rtT = clusters[rtRec + 3.0];
+                    if (rtT.w > 0.5 && abs(rtT.z - own) < own * 0.03 + 0.05) {
+                        rtHere = true;
+                        rtA = vec4(rtT.x, 1.0, rtT.z, 1.0);
+                    }
+                }
+            }
+        }
+
         // ---- the material's reflectance ----
         float metal = clamp(metalK, 0.0, 1.0);
         float rough = mapRough >= 0.0 ? mapRough : (roughness >= 0.0 ? roughness : pow(2.0 / (max(shiny, 0.0) + 2.0), 0.25));
+        if (decalRoughW > 0.0) rough = mix(rough, decalRough, decalRoughW);   // a decal's roughness (wet patches)
         rough = clamp(rough, 0.045, 1.0);
         float galpha = rough * rough;   // GGX's alpha (Burley: alpha = roughness^2)
         float f0d = 0.08 * clamp(specK, 0.0, 1.0);
@@ -313,6 +501,62 @@ fragment {
         float f90 = clamp(max(f0.r, max(f0.g, f0.b)) * 25.0, 0.0, 1.0);
         float nv = max(dot(N, V), 0.0001);
         bool specOn = f90 > 0.0;
+
+        // ---- the richer material models (Pbr.hpp has their CPU forms and the papers) ----
+        // Clear coat: a second GGX lobe on top with glTF's F0 of 4 %; what it reflects toward the eye does not reach the
+        // layers below (they are scaled by 1 - coat x Fresnel(n.v)).
+        // The material maps (MeshRenderer clearCoatMap ...): 128 x 128 copies in the data picture's picture tiles, read
+        // at the texture coordinates' fraction (each map repeats).
+        vec2 mtuv = clamp(fract(v_uv), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
+        float ccK = clamp(mClearCoat, 0.0, 1.0);
+        float ccRough = clamp(mClearCoatRough, 0.045, 1.0);
+        if (matTiles.x > -0.5)
+            ccK *= sampleLevel(lightData, u_ldDecals.xy + (vec2(mod(matTiles.x, 8.0), floor(matTiles.x / 8.0 + 0.01)) + mtuv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0).r;
+        if (matTiles.y > -0.5)
+            ccRough = clamp(mClearCoatRough * sampleLevel(lightData, u_ldDecals.xy + (vec2(mod(matTiles.y, 8.0), floor(matTiles.y / 8.0 + 0.01)) + mtuv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0).g, 0.045, 1.0);
+        float ccA2 = ccRough * ccRough * ccRough * ccRough;
+        float ccFm = 1.0 - nv;
+        float ccAtt = 1.0 - ccK * (0.04 + 0.96 * ccFm * ccFm * ccFm * ccFm * ccFm);
+        // Sheen (cloth): Estevez and Kulla's "Charlie" distribution with Neubelt and Pettineo's visibility.
+        vec3 shCol = mSheenColor;
+        float shR = mSheenRough;
+        if (matTiles.z > -0.5)
+            shCol *= sampleLevel(lightData, u_ldDecals.xy + (vec2(mod(matTiles.z, 8.0), floor(matTiles.z / 8.0 + 0.01)) + mtuv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0).rgb;
+        if (matTiles.w > -0.5)
+            shR *= sampleLevel(lightData, u_ldDecals.xy + (vec2(mod(matTiles.w, 8.0), floor(matTiles.w / 8.0 + 0.01)) + mtuv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0).a;
+        bool sheenOn = max(shCol.r, max(shCol.g, shCol.b)) > 0.0;
+        float shA = max(shR * shR, 0.001);
+        // Subsurface: wrapped diffuse tinted by the subsurface colour, and light through thin parts lit from behind.
+        float sssK = clamp(mSubsurface, 0.0, 1.0);
+        // Anisotropy (glTF KHR_materials_anisotropy): alpha along the direction mix(alpha, 1, strength^2), across alpha;
+        // the direction is the mesh's tangent turned by the rotation (a negative strength turns it 90 degrees more).
+        float anK = clamp(mAnisotropy, -1.0, 1.0);
+        vec2 anDir = vec2(1.0, 0.0);   // the direction in the tangent / bitangent plane, before the rotation
+        if (matTiles2.x > -0.5) {      // KHR_materials_anisotropy's texture: RG the direction (-1..1), B the strength
+            vec3 anm = sampleLevel(lightData, u_ldDecals.xy + (vec2(mod(matTiles2.x, 8.0), floor(matTiles2.x / 8.0 + 0.01)) + mtuv) / vec2(8.0, 4.0) * u_ldDecals.zw, 0.0).rgb;
+            anDir = anm.rg * 2.0 - 1.0;
+            anDir = dot(anDir, anDir) > 0.000001 ? normalize(anDir) : vec2(1.0, 0.0);
+            anK *= anm.b;
+        }
+        bool anOn = abs(anK) > 0.001;
+        vec3 anT = vec3(1.0, 0.0, 0.0);
+        vec3 anB = vec3(0.0, 0.0, 1.0);
+        float anAt = galpha;
+        float anAb = max(galpha, 0.001);
+        if (anOn) {
+            vec3 t0 = v_tangent - N * dot(N, v_tangent);
+            if (length(t0) < 0.00001) t0 = abs(N.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), N) : cross(vec3(1.0, 0.0, 0.0), N);
+            t0 = normalize(t0);
+            vec3 b0 = cross(N, t0);
+            float anR = radians(mAnisoRotation) + (anK < 0.0 ? 1.5707963 : 0.0);
+            vec2 anRd = vec2(anDir.x * cos(anR) - anDir.y * sin(anR), anDir.x * sin(anR) + anDir.y * cos(anR));
+            anT = normalize(t0 * anRd.x + b0 * anRd.y);
+            anB = cross(N, anT);
+            anAt = max(galpha, galpha + (1.0 - galpha) * anK * anK);
+        }
+        vec3 coat = vec3(0.0);
+        vec3 sheen = vec3(0.0);
+        vec3 trans = vec3(0.0);
 
         // ---- the reflection probes' shares (ReflectionProbe): 1 inside a box, fading to 0 over its blend distance at the box's
         // faces; the first (smaller) box takes its share first, the next of what is left, the sky (or the ambient) the rest ----
@@ -335,7 +579,76 @@ fragment {
 
         // ---- the diffuse ambient: baked probes, else the sky's irradiance (Sky ambient mode), else the hemisphere ----
         vec3 amb = mix(u_ambientGround.rgb, u_ambientSky.rgb, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-        if (u_probeDims.w > 0.5) {
+        bool ddgiLit = false;
+        if (RAYTRACED > 0.5) {   // (decided when compiling)
+            if (u_probeDims.w > 1.5) {
+                // The ray-traced probes (ddgi.okayshader; Majercik et al. 2019's idea): the 8 around the point, each read
+                // in the normal's direction, weighted by trilinear position, by how much it faces the surface, and by
+                // whether it can see the point (a Chebyshev test on its distance moments: a probe behind a wall sees the
+                // wall nearer than the point, so it adds nothing and light does not leak through). The point is moved off
+                // the surface along its normal and toward the eye first (u_ddgi.z, w).
+                float pstride = 2.0 + u_ddgi.y * u_ddgi.y * 2.0;
+                vec3 pb = v_world + n0 * u_ddgi.z + V * u_ddgi.w;
+                vec3 g = clamp((pb - u_probeOrigin.xyz) * u_probeOrigin.w, vec3(0.0), u_probeDims.xyz - 1.0);
+                vec3 gb = min(floor(g), max(u_probeDims.xyz - 2.0, vec3(0.0)));
+                vec3 gf = clamp(g - gb, vec3(0.0), vec3(1.0));
+                float ns = abs(N.x) + abs(N.y) + abs(N.z);
+                vec2 no = N.xz / max(ns, 0.000001);
+                if (N.y < 0.0) no = (vec2(1.0) - abs(no.yx)) * vec2(no.x >= 0.0 ? 1.0 : -1.0, no.y >= 0.0 ? 1.0 : -1.0);
+                vec2 nt = (no * 0.5 + 0.5) * u_ddgi.y - 0.5;   // the irradiance texels around the normal (bilinear)
+                vec2 ni = clamp(floor(nt), vec2(0.0), vec2(u_ddgi.y - 1.0));
+                vec2 nf = clamp(nt - ni, vec2(0.0), vec2(1.0));
+                vec2 nj = min(ni + 1.0, vec2(u_ddgi.y - 1.0));
+                vec3 isum = vec3(0.0);
+                float wsum = 0.0;
+                for pk in 0..8 {
+                    vec3 po = vec3(mod(pk, 2.0), mod(floor(pk / 2.0), 2.0), floor(pk / 4.0));
+                    vec3 gi = min(gb + po, u_probeDims.xyz - 1.0);
+                    float prec = u_ddgi.x + (gi.x + u_probeDims.x * (gi.y + u_probeDims.y * gi.z)) * pstride;
+                    vec4 ph = clusters[prec];
+                    vec3 tw3 = mix(vec3(1.0) - gf, gf, po);
+                    float w = tw3.x * tw3.y * tw3.z;
+                    if (ph.w > 0.5 && ph.w < 1.5 && w > 0.0) {
+                        vec3 pp = u_probeOrigin.xyz + gi / u_probeOrigin.w + ph.xyz;
+                        vec3 toP = pp - pb;
+                        float pd = max(length(toP), 0.0001);
+                        vec3 pdir = toP / pd;
+                        float face = (dot(pdir, N) + 1.0) * 0.5;
+                        w *= face * face + 0.2;
+                        // Visibility: the probe's distance moments in the direction from it to the point.
+                        vec3 vd = -pdir;
+                        float vs = abs(vd.x) + abs(vd.y) + abs(vd.z);
+                        vec2 vo = vd.xz / max(vs, 0.000001);
+                        if (vd.y < 0.0) vo = (vec2(1.0) - abs(vo.yx)) * vec2(vo.x >= 0.0 ? 1.0 : -1.0, vo.y >= 0.0 ? 1.0 : -1.0);
+                        vec2 vt = clamp(floor((vo * 0.5 + 0.5) * u_ddgi.y), vec2(0.0), vec2(u_ddgi.y - 1.0));
+                        vec4 mA = clusters[prec + 1.0 + (vt.y * u_ddgi.y + vt.x) * 2.0];
+                        vec4 mB = clusters[prec + 2.0 + (vt.y * u_ddgi.y + vt.x) * 2.0];
+                        if (pd > mA.w) {
+                            float var = abs(mB.x - mA.w * mA.w);
+                            float dd = pd - mA.w;
+                            float ch = var / max(var + dd * dd, 0.000001);
+                            w *= max(ch * ch * ch, 0.0);
+                        }
+                        w = max(w, 0.000001);
+                        // Irradiance: bilinear over the four texels around the normal's direction.
+                        vec3 i00 = clusters[prec + 1.0 + (ni.y * u_ddgi.y + ni.x) * 2.0].rgb;
+                        vec3 i10 = clusters[prec + 1.0 + (ni.y * u_ddgi.y + nj.x) * 2.0].rgb;
+                        vec3 i01 = clusters[prec + 1.0 + (nj.y * u_ddgi.y + ni.x) * 2.0].rgb;
+                        vec3 i11 = clusters[prec + 1.0 + (nj.y * u_ddgi.y + nj.x) * 2.0].rgb;
+                        vec3 irr = mix(mix(i00, i10, nf.x), mix(i01, i11, nf.x), nf.y);
+                        isum += irr * w;
+                        wsum += w;
+                    }
+                }
+                if (wsum > 0.0) {
+                    amb = isum / wsum;
+                    ddgiLit = true;
+                }
+            }
+        }
+        if (ddgiLit) {
+            // (the probes gave the ambient)
+        } else if (u_probeDims.w > 0.5 && u_probeDims.w < 1.5) {
             // The 8 probes around the point (LightProbeGrid::Ambient): x and y blended by the sampler inside a slice,
             // z between two slices here; then the first-order harmonics for the normal (LightProbeGrid::Evaluate). The
             // grid starts at row 32 of the data picture (Pbr.hpp PackLightData).
@@ -370,6 +683,7 @@ fragment {
             imean = pow(max(imean, vec3(0.0)), vec3(1.0 / 2.2));
             amb = max((u_ambientSky.rgb + u_ambientGround.rgb) * 0.5 + (irr - imean) * u_env.z, vec3(0.0));
         }
+        if (rtHere) amb *= rtA.y;   // ray-traced ambient occlusion
 
         if (u_reflInfo.x > 0.5) {
             // A reflection probe's irradiance (its cube's level u_env.w, linear light: brought to lit's ambient colours as
@@ -419,6 +733,14 @@ fragment {
                 envS = acc + envS * remain;
             }
             if (!lin) envS = pow(max(envS, vec3(0.0)), vec3(1.0 / 2.2));   // the cubes are linear light
+            if (rtHere && rtB.w > 0.01) {
+                // The ray-traced reflection: rgb the mean colour its rays found (a cone as wide as the roughness, gathered
+                // over frames and neighbouring pixels by rtresolve), w the share of them that hit something; the
+                // environment fills the rest. Only the roughest surfaces fade back to the prefiltered environment.
+                vec3 rtc = rtB.rgb;
+                if (lin) rtc = pow(max(rtc, vec3(0.0)), vec3(2.2));
+                envS = mix(envS, rtc, clamp(rtB.w, 0.0, 1.0) * (1.0 - smoothstep(0.8, 1.0, rough)));
+            }
             // The split-sum table: the data picture's top-left 32 x 32 (x n.v, y roughness).
             vec2 lt = clamp(vec2(nv, rough), vec2(0.5 / 32.0), vec2(1.0 - 0.5 / 32.0)) * 32.0;
             envAB = sampleLevel(lightData, u_ldTable.xy + lt / 32.0 * u_ldTable.zw, 0.0).rg;
@@ -509,25 +831,14 @@ fragment {
                 sunShadow = 1.0 - u_shadowSun.y * fade * (1.0 - lit0);
             }
         }
+        if (rtHere && mod(u_rt.w, 2.0) > 0.5 && receiveShadows > 0.5) sunShadow = 1.0 - u_shadowSun.y * (1.0 - rtA.x);   // traced
 
         // ---- the lights ----
         // CLUSTERED: the cluster this pixel is in (the same sums as cluster.okayshader) and its light count.
         // Without CLUSTERED at most the fixed list's 16 (a program built without clusters in a clustered frame: a surface
         // whose pictures leave no room for the two light buffers).
         float lightTotal = min(u_lightCount.x, 16.0);
-        float cbase = 0.0;
-        if (CLUSTERED > 0.5) {
-            vec4 wp = vec4(v_world, 1.0);
-            float cw = max(dot(u_clusterW, wp), 0.000001);
-            float cx = dot(u_clusterX, wp) / cw;
-            float cy = dot(u_clusterY, wp) / cw;
-            float cz = dot(u_clusterD, wp);
-            float tx = clamp(floor((cx * 0.5 + 0.5) * u_clusterGrid.x), 0.0, u_clusterGrid.x - 1.0);
-            float ty = clamp(floor((cy * 0.5 + 0.5) * u_clusterGrid.y), 0.0, u_clusterGrid.y - 1.0);
-            float sl = clamp(floor(log(max(cz, 0.000001) / u_clusterDepth.x) / u_clusterDepth.z * u_clusterGrid.z), 0.0, u_clusterGrid.z - 1.0);
-            cbase = (tx + u_clusterGrid.x * (ty + u_clusterGrid.y * sl)) * u_clusterDepth.w;
-            lightTotal = clusters[cbase].x;
-        }
+        if (CLUSTERED > 0.5) lightTotal = clusters[cbase].x;   // cbase: the pixel's cluster (above, with the decals)
         for s in 0..32 {
             if (s < lightTotal) {
                 // Fetch light i: from the cluster's list and the lights buffer, or from the fixed list.
@@ -654,6 +965,11 @@ fragment {
                 }
                 float lsh = 1.0;
                 if (lp.w < 0.5 && abs(i - u_shadowSun.x) < 0.5) lsh = sunShadow;
+                if (lp.w < 0.5 && u_cloudShadow.x > 0.5 && abs(i - u_cloudShadow.y) < 0.5) {   // under the clouds
+                    vec2 cq = (v_world.xz - u_cloudRect.xy) / u_cloudRect.z;   // outside the square: its edge
+                    cq = clamp(cq, vec2(0.004), vec2(0.996));   // inside the region: never the next one's texels
+                    lsh *= sampleLevel(lightData, u_ldClouds.xy + cq * u_ldClouds.zw, 0.0).r;
+                }
                 if (lp.w > 0.5 && linfo.x > -0.5 && u_localAtlas.x > 0.5 && receiveShadows > 0.5 && ndl * at > 0.0) {
                     // Spot / point / area light shadow tiles (the OpenGL renderer's localShadow): a spot has one tile, a
                     // point or area light six cube faces (the face the point lies on). Bias along the normal and toward
@@ -704,8 +1020,17 @@ fragment {
                         }
                     }
                 }
+                if (rtHere && lp.w > 0.5 && receiveShadows > 0.5) {   // a local light whose shadow the rays traced
+                    float rv = 1.0;
+                    bool traced = false;
+                    if (abs(i - u_rtLocal.x) < 0.5) { rv = rtC.x; traced = true; }
+                    if (abs(i - u_rtLocal.y) < 0.5) { rv = rtC.y; traced = true; }
+                    if (abs(i - u_rtLocal.z) < 0.5) { rv = rtC.z; traced = true; }
+                    if (abs(i - u_rtLocal.w) < 0.5) { rv = rtC.w; traced = true; }
+                    if (traced) lsh = 1.0 - linfo.y * (1.0 - rv);
+                }
                 vec3 fl = f0;
-                if (specOn && at * lsh > 0.0) {
+                if ((specOn || ccK > 0.0 || sheenOn) && at * lsh > 0.0) {   // the coat and the sheen also on a material with no specular
                     // GGX x height-correlated Smith x Schlick (Pbr.hpp SpecularTerm), times pi: the light colours carry
                     // the 1 / pi of a Lambert surface.
                     vec3 sL = L;
@@ -740,11 +1065,44 @@ fragment {
                     float dd = nh * nh * (a2 - 1.0) + 1.0;
                     float ggxD = a2 / (3.14159265 * dd * dd);
                     float vis = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 0.000001);
+                    if (anOn) {   // the anisotropic GGX and its visibility (Pbr.hpp GgxAnisoD, SmithAnisoVisibility)
+                        float th = dot(anT, H);
+                        float bh = dot(anB, H);
+                        float ad = th * th / (anAt * anAt) + bh * bh / (anAb * anAb) + nh * nh;
+                        ggxD = 1.0 / (3.14159265 * anAt * anAb * ad * ad);
+                        float tv = dot(anT, V);
+                        float bv = dot(anB, V);
+                        float tl = dot(anT, sL);
+                        float bl = dot(anB, sL);
+                        vis = 0.5 / max(nl * sqrt(anAt * anAt * tv * tv + anAb * anAb * bv * bv + nv * nv)
+                                        + nv * sqrt(anAt * anAt * tl * tl + anAb * anAb * bl * bl + nl * nl), 0.000001);
+                    }
+                    if (ccK > 0.0) {   // the clear coat's own lobe
+                        float cdd = nh * nh * (ccA2 - 1.0) + 1.0;
+                        float cD = ccA2 / (3.14159265 * cdd * cdd);
+                        float cV = 0.5 / max(nl * sqrt(nv * nv * (1.0 - ccA2) + ccA2) + nv * sqrt(nl * nl * (1.0 - ccA2) + ccA2), 0.000001);
+                        float cm = 1.0 - vh;
+                        coat += lc.rgb * (ccK * (0.04 + 0.96 * cm * cm * cm * cm * cm) * 3.14159265 * cD * cV * nl * sAt * lsh);
+                    }
+                    if (sheenOn) {   // cloth: Charlie x Neubelt
+                        float sD = (2.0 + 1.0 / shA) * pow(max(1.0 - nh * nh, 0.0), 0.5 / shA) / 6.2831853;
+                        float sV = 0.25 / max(nl + nv - nl * nv, 0.000001);
+                        sheen += lc.rgb * shCol * (3.14159265 * sD * sV * nl * sAt * lsh);
+                    }
                     float fm = 1.0 - vh;
                     fl = f0 + (vec3(f90) - f0) * (fm * fm * fm * fm * fm);
                     spec += lc.rgb * fl * (3.14159265 * ggxD * vis * nl * sAt * lsh * msBoost);
                 }
-                lit += lc.rgb * (ndl * at * lsh) * (vec3(1.0) - fl);   // what the surface reflects does not also diffuse
+                vec3 dif = vec3(ndl);
+                if (sssK > 0.0) {
+                    // Wrapped diffuse (light reaching past the terminator, in the subsurface colour), and transmission:
+                    // a back-lit side glows, less through thicker parts (exp(-10 x metres)), most toward the light.
+                    float nlw = max((dot(N, L) + sssK) / (1.0 + sssK), 0.0);
+                    dif += mSubsurfaceColor * max(nlw - ndl, 0.0);
+                    float tvl = max(dot(V, -L), 0.0);
+                    trans += lc.rgb * mSubsurfaceColor * (sssK * exp(-10.0 * max(mThickness, 0.0)) * max(-dot(N, L), 0.0) * (0.3 + 0.7 * tvl * tvl * tvl * tvl) * at);
+                }
+                lit += lc.rgb * dif * (at * lsh) * (vec3(1.0) - fl);   // what the surface reflects does not also diffuse
             }
         }
 
@@ -752,7 +1110,8 @@ fragment {
         // last frame's horizon-based AO (gtao.okayshader, resolved with its history) read where this point was then, with
         // gtao's own strength and power (k = 1 - strength (1 - a^power)). A point outside last frame's picture is open.
         float sao = 1.0;
-        if (u_aoInfo.x > 0.5) {
+        bool rtAo = rtHere && u_rt.w > 1.5;   // the rays' occlusion (above) stands in for the screen's
+        if (u_aoInfo.x > 0.5 && !rtAo) {
             vec4 apc = u_aoPrevVP * vec4(v_world, 1.0);
             if (apc.w > 0.00001) {
                 vec2 auv = apc.xy / apc.w * 0.5 + 0.5;
@@ -775,7 +1134,71 @@ fragment {
         float gloss = 1.0;
         if (useGlossMap > 0.5) gloss = luminance(sample(glossMap, v_uv).rgb);
         // Metals have no diffuse; the environment's reflection is darkened by the ambient occlusion as well.
-        col = base * lit * (1.0 - metal) + (spec + envS * envE * ao * sao) * gloss + emis;
+        // ---- transmission (glTF KHR_materials_transmission, _volume, _ior): the light from behind, refracted. The ray
+        // bends into the surface (Snell's law, n1 sin t1 = n2 sin t2, written out as GLSL's refract), crosses the
+        // thickness and leaves there; the scene behind is read where that exit point is on the screen (the opaque frame,
+        // blurred by roughness through its half and quarter size copies). Inside, Beer-Lambert absorption:
+        // attenuationColor ^ (path / attenuationDistance). Tinted by the base colour; what the surface reflects (envE)
+        // does not pass. Our own code from the glTF extension specs and Snell's law. ----
+        float trK = clamp(mTransmission, 0.0, 1.0) * (1.0 - metal);
+        vec3 trCol = vec3(0.0);
+        if (trK > 0.0) {
+            vec3 tn = dot(N, V) < 0.0 ? -N : N;
+            float eta = 1.0 / max(mIor, 1.0);
+            float ci = dot(tn, V);
+            float kk = 1.0 - eta * eta * (1.0 - ci * ci);
+            vec3 rd = kk > 0.0 ? normalize(-V * eta + tn * (eta * ci - sqrt(kk))) : -V;
+            float path = max(mThickness, 0.0) / max(dot(rd, -tn), 0.05);
+            vec3 exitP = v_world + rd * path;
+            vec3 bg = vec3(0.0);
+            if (u_refract.x > 0.5) {
+                vec4 ec = u_refractVP * vec4(exitP, 1.0);
+                vec2 suv = ec.xy / max(ec.w, 0.00001) * 0.5 + 0.5;
+                if (u_refract.z > 0.5) suv.y = 1.0 - suv.y;
+                suv = clamp(suv, vec2(0.004), vec2(0.996));
+                float lv = clamp((rough - 0.05) * 3.2, 0.0, 2.0);   // smooth glass (rough at its 0.045 floor) reads the full copy only
+                vec3 s0 = sampleLevel(screenAo, u_refractRect[0].xy + suv * u_refractRect[0].zw, 0.0).rgb;
+                vec3 s1 = sampleLevel(screenAo, u_refractRect[1].xy + suv * u_refractRect[1].zw, 0.0).rgb;
+                vec3 s2 = sampleLevel(screenAo, u_refractRect[2].xy + suv * u_refractRect[2].zw, 0.0).rgb;
+                bg = lv < 1.0 ? mix(s0, s1, lv) : mix(s1, s2, lv - 1.0);
+                if (lin && u_frame.y < 0.5) {
+                    // The frame is tone mapped and encoded: back to linear light (sRGB 2.2, then the ACES fit solved for x:
+                    // y = x (2.51 x + 0.03) / (x (2.43 x + 0.59) + 0.14) is a quadratic in x).
+                    vec3 y = clamp(pow(max(bg, vec3(0.0)), vec3(2.2)), vec3(0.0), vec3(0.99));
+                    vec3 qa = vec3(2.51) - y * 2.43;
+                    vec3 qb = vec3(0.03) - y * 0.59;
+                    vec3 qc = y * -0.14;
+                    bg = (-qb + sqrt(max(qb * qb - qa * qc * 4.0, vec3(0.0)))) / (qa * 2.0);
+                }
+            } else {
+                // No copy of the scene (reflection probe captures, a device without them): the environment along the ray.
+                if (u_env.x > 0.5) {
+                    bg = sampleLevel(envMap, rd, rough * u_env.y).rgb;
+                } else {
+                    float ty2 = clamp(rd.y, -1.0, 1.0);
+                    bg = pow(max(mix(u_skyHorizon.rgb, ty2 >= 0.0 ? u_skyTop.rgb : u_skyBottom.rgb, abs(ty2)), vec3(0.0)), vec3(2.2));
+                }
+                if (!lin) bg = pow(max(bg, vec3(0.0)), vec3(1.0 / 2.2));
+            }
+            vec3 absorb = vec3(1.0);
+            if (mAttDistance > 0.0) absorb = pow(max(mAttColor, vec3(0.0001)), vec3(path / mAttDistance));
+            trCol = bg * base * absorb * (vec3(1.0) - envE);
+        }
+        col = base * lit * (1.0 - metal) * (1.0 - trK) + trCol * trK + (spec + envS * envE * ao * sao) * gloss;
+        col += base * trans * (1.0 - metal) + sheen;
+        if (ccK > 0.0) {   // the clear coat: the layers below dimmed by what it reflects, its lights and its environment
+            vec3 ccR = reflect(-V, N);
+            vec3 ccEnv = u_env.x > 0.5 ? sampleLevel(envMap, ccR, ccRough * u_env.y).rgb : vec3(0.0);
+            if (u_env.x < 0.5) {
+                float cry = clamp(ccR.y, -1.0, 1.0);
+                ccEnv = pow(max(mix(u_skyHorizon.rgb, cry >= 0.0 ? u_skyTop.rgb : u_skyBottom.rgb, abs(cry)), vec3(0.0)), vec3(2.2));
+            }
+            if (!lin) ccEnv = pow(max(ccEnv, vec3(0.0)), vec3(1.0 / 2.2));
+            vec2 clt = clamp(vec2(nv, ccRough), vec2(0.5 / 32.0), vec2(1.0 - 0.5 / 32.0)) * 32.0;
+            vec2 cab = sampleLevel(lightData, u_ldTable.xy + clt / 32.0 * u_ldTable.zw, 0.0).rg;
+            col = col * ccAtt + coat + ccEnv * (ccK * (0.04 * cab.x + cab.y) * ao * sao);
+        }
+        col += emis;
         float fz = 1.0 - max(dot(N, V), 0.0);   // the rim glow at grazing angles
         float rimK = rimGlowStrength;
         if ((fres || holo) && rimK < 0.8) rimK = 1.6;

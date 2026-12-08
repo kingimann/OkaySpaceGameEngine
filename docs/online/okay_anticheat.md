@@ -543,7 +543,7 @@ Branch `claude2/okayac-detect`, built on `claude2/anticheat-next`. Each round wa
 | D4 | Server gameplay validation: recorded macros (`macro_pattern`), resource steps (`maxStep`), pack thresholds | **done** | `CheatDetect.*` | `anticheat_rules` (server validation) |
 | D5 | Evidence log: hash chain, optional HMAC, caps, rotation, retention; `ac_incidents` table | **done**; SQL tested on a local Postgres only | `IncidentLog.hpp`, `docs/sql/anticheat_incidents.sql` | `anticheat_rules` (evidence log), `anticheat_sql` (16 checks) |
 | D6 | Per-game configuration: `.okayac` `enforce.*`, `rulePack`, `incidentLog`; the player loads and fetches packs | **done** except the Build Settings section (round 8, Claude 3's lane) | `AntiCheat.*`, `player/main.cpp` | `anticheat_rules` (settings) |
-| D7 | Independence: the core headers include only the home and `okay/Crypto/` | **done**; C SDK not started (round 11) | `tests/check_anticheat_deps.cmake` | `anticheat_deps`, `anticheat_deps_selftest` |
+| D7 | Independence: the core headers include only the home, `okay/Crypto/` and `okay/Core/NumberParse.hpp` | **done**; C SDK not started (round 11) | `tests/check_anticheat_deps.cmake` | `anticheat_deps`, `anticheat_deps_selftest` |
 
 Owner steps that no round can do (P9): create the ticket key pair and deploy `session-ticket`, run `anticheat.sql` on the
 real project, set `OKAY_AC_TRUSTED_KEYS`, add server accounts to `ac_report_servers`.
@@ -723,8 +723,8 @@ the rotated file is deleted after `incidentDays` (30). A dedicated server writes
 
 ### 12.7 Independence (D7)
 
-The core (`RulePack.hpp`, `Enforcement.hpp`, `ClientDetectors.hpp`, `IncidentLog.hpp`) includes only the anti-cheat home and
-`okay/Crypto/` (checked by `anticheat_deps`, with a self-test case). The network adapter is `Net/NetworkManagerEnforce.cpp`.
+The core (`RulePack.hpp`, `Enforcement.hpp`, `ClientDetectors.hpp`, `IncidentLog.hpp`) includes only the anti-cheat home,
+`okay/Crypto/` and `okay/Core/NumberParse.hpp` (checked by `anticheat_deps`, with a self-test case). The network adapter is `Net/NetworkManagerEnforce.cpp`.
 Not done: the C SDK functions for the rule engine and detectors (round 11).
 
 ### 12.8 The owner's steps

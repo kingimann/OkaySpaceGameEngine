@@ -504,6 +504,11 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
                 rs.cloudSpeed != d.cloudSpeed || rs.cloudScale != d.cloudScale)
                 out << "skyproc " << rs.skyMode << " " << rs.skySunDisc << " " << rs.skySunHalo << " " << rs.skyHaze << " "
                     << rs.cloudCover << " " << rs.cloudDensity << " " << rs.cloudSpeed << " " << rs.cloudScale << "\n";
+            if (rs.skyAtmosphere != d.skyAtmosphere || rs.skySunStrength != d.skySunStrength ||
+                rs.skyGroundAlbedo.r != d.skyGroundAlbedo.r || rs.skyGroundAlbedo.g != d.skyGroundAlbedo.g ||
+                rs.skyGroundAlbedo.b != d.skyGroundAlbedo.b)
+                out << "skyair " << (rs.skyAtmosphere ? 1 : 0) << " " << rs.skySunStrength << " " << rs.skyGroundAlbedo.r << " "
+                    << rs.skyGroundAlbedo.g << " " << rs.skyGroundAlbedo.b << "\n";
             const auto& p = rs.post; const auto& q = d.post;
             auto same3 = [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
             const bool postDefault =

@@ -1,0 +1,182 @@
+// OkayRenderer: the physically based atmosphere's lookup tables (Sky.hpp AtmosphereLuts), each drawn as one full-screen
+// pass into an RGBA16F target. Lengths in km, coefficients per km, the sun's illuminance 1 above the atmosphere.
+//   MODE 0, transmittance (256 x 64): per texel a (radius r, zenith cosine mu) by Bruneton and Neyret's mapping (x_mu by the
+//          distance to the top between its least and greatest at r, x_r by the distance to the horizon) and the light left
+//          after the straight path from there to the top: exp(-optical depth), 40 midpoint steps.
+//   MODE 1, multiple scattering (32 x 32): per texel a sun zenith cosine (x, -1..1) and a height (y): Hillaire's isotropic
+//          second order: from that point, 64 directions over the sphere, each marched 20 steps to the ground or the top,
+//          summing the light the sun scatters once on the way (L2, the ground's bounce included) and the share of light
+//          the medium scatters at all (f_ms); the texel holds L2 / (1 - f_ms), the light of every order after the first.
+//   MODE 2, sky view (192 x 108): per texel a direction (x the azimuth from the sun's, 0..pi; y the elevation, weighted
+//          towards the horizon) seen from the camera's height; marched 30 steps (squared spacing) to the ground or the top:
+//          the sun's single scattering (Rayleigh phase 3/(16 pi) (1 + c^2), Mie a Henyey-Greenstein phase) through the
+//          transmittance table, plus the multiple scattering table times the scattering coefficient, integrated per step
+//          as S (1 - exp(-sigma_t dt)) / sigma_t, and the ground's bounce where the ray hits it.
+// Texel centres map to the ends of each parameter's range (the half-texel inset of the readers). u_atmFlip.x 1: texture
+// rows start at the top (Direct3D, Vulkan, Metal), so the texture coordinate runs down the picture.
+// Written from E. Bruneton and F. Neyret, "Precomputed Atmospheric Scattering" (2008) and S. Hillaire, "A Scalable and
+// Production Ready Sky and Atmosphere Rendering Technique" (2020); our own code (this language has no functions, so the
+// density and table lookups are written out where they are needed).
+shader "Okay/Atmosphere";
+program;
+define MODE = 0;
+
+attribute vec2 a_position;
+varying vec2 v_ndc;
+
+uniform vec4 u_atmRadii;     // x ground radius, y top radius, z sqrt(top^2 - ground^2), w the ozone layer's half width
+uniform vec4 u_atmRayleigh;  // rgb Rayleigh scattering, w its scale height
+uniform vec4 u_atmMie;       // x Mie scattering, y Mie absorption, z its scale height, w the phase's g
+uniform vec4 u_atmOzone;     // rgb ozone absorption, w the layer's centre height
+uniform vec4 u_atmGround;    // rgb the ground's albedo
+uniform vec4 u_atmLut;       // x, y the transmittance table's size, z the multiple scattering table's, w the sky view's width
+uniform vec4 u_atmView;      // x the camera's height (km), y the sun's elevation sine, z the sky view's height
+uniform vec4 u_atmFlip;      // x 1 where texture rows start at the top
+texture transLut;
+texture multiLut;
+
+vertex {
+    v_ndc = a_position;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    float rg = u_atmRadii.x;
+    float rt = u_atmRadii.y;
+    float hz = u_atmRadii.z;
+    vec2 uv = v_ndc * 0.5 + 0.5;
+    if (u_atmFlip.x > 0.5) uv.y = 1.0 - uv.y;
+    vec3 outc = vec3(0.0);
+    if (MODE < 0.5) {
+        // ---- transmittance --------------------------------------------------------------------------------------------
+        vec2 x = clamp((uv * u_atmLut.xy - 0.5) / (u_atmLut.xy - 1.0), 0.0, 1.0);
+        float rho = hz * x.y;
+        float r = sqrt(rho * rho + rg * rg);
+        float dmin = rt - r;
+        float dmax = rho + hz;
+        float d = dmin + x.x * (dmax - dmin);
+        float mu = d < 0.0001 ? 1.0 : clamp((hz * hz - rho * rho - d * d) / (2.0 * r * d), -1.0, 1.0);
+        vec3 depth = vec3(0.0);
+        for s in 0..40 {
+            float t = d * (s + 0.5) / 40.0;
+            float h = sqrt(t * t + 2.0 * r * mu * t + r * r) - rg;
+            vec3 ext = u_atmRayleigh.rgb * exp(-h / u_atmRayleigh.w) + vec3((u_atmMie.x + u_atmMie.y) * exp(-h / u_atmMie.z))
+                     + u_atmOzone.rgb * max(1.0 - abs(h - u_atmOzone.w) / u_atmRadii.w, 0.0);
+            depth += ext * (d / 40.0);
+        }
+        outc = exp(-depth);
+    } else {
+        // The point the table's texel stands for, and the sun as seen from it.
+        float r0 = rg + 0.002;
+        vec3 sun = vec3(0.0, 1.0, 0.0);
+        vec3 dirs = vec3(0.0, 1.0, 0.0);
+        float iso = 1.0;
+        if (MODE < 1.5) {
+            vec2 x = clamp((uv * u_atmLut.z - 0.5) / (u_atmLut.z - 1.0), 0.0, 1.0);
+            float mus = x.x * 2.0 - 1.0;
+            sun = vec3(sqrt(max(1.0 - mus * mus, 0.0)), mus, 0.0);
+            r0 = rg + max(x.y * (rt - rg), 0.002);
+        } else {
+            vec2 sz = vec2(u_atmLut.w, u_atmView.z);
+            vec2 x = clamp((uv * sz - 0.5) / (sz - 1.0), 0.0, 1.0);
+            r0 = rg + clamp(u_atmView.x, 0.002, rt - rg - 0.01);
+            float sh = clamp(u_atmView.y, -1.0, 1.0);
+            sun = vec3(sqrt(max(1.0 - sh * sh, 0.0)), sh, 0.0);
+            // The latitude mapping: half the table above the horizon (as seen from this height), half below, each
+            // squared towards the horizon where the sky changes fastest.
+            float eh = -asin(sqrt(max(1.0 - (rg / r0) * (rg / r0), 0.0)));
+            float el = x.y >= 0.5 ? eh + (2.0 * x.y - 1.0) * (2.0 * x.y - 1.0) * (1.5707963 - eh)
+                                   : eh - (1.0 - 2.0 * x.y) * (1.0 - 2.0 * x.y) * (eh + 1.5707963);
+            float lon = x.x * 3.14159265;
+            dirs = vec3(cos(el) * cos(lon), sin(el), cos(el) * sin(lon));
+        }
+        vec3 total = vec3(0.0);
+        vec3 fms = vec3(0.0);
+        float nDirs = MODE < 1.5 ? 64.0 : 1.0;
+        float steps = MODE < 1.5 ? 20.0 : 30.0;
+        for k in 0..64 {
+            if (k < nDirs) {
+                vec3 dir = dirs;
+                if (MODE < 1.5) {
+                    float cz = 1.0 - 2.0 * (floor(k / 8.0) + 0.5) / 8.0;
+                    float ph = 6.2831853 * (mod(k, 8.0) + 0.5) / 8.0;
+                    float sn = sqrt(max(1.0 - cz * cz, 0.0));
+                    dir = vec3(sn * cos(ph), cz, sn * sin(ph));
+                }
+                // To the ground or to the top.
+                float mu = dir.y;
+                float dg = r0 * r0 * (mu * mu - 1.0) + rg * rg;
+                float ground = dg >= 0.0 && mu < 0.0 ? -r0 * mu - sqrt(dg) : -1.0;
+                float top = -r0 * mu + sqrt(max(r0 * r0 * (mu * mu - 1.0) + rt * rt, 0.0));
+                float len = ground > 0.0 ? ground : top;
+                float c = dot(dir, sun);
+                float phR = 0.0596831 * (1.0 + c * c);
+                float g = u_atmMie.w;
+                float phM = 0.0795775 * (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * c, 0.0001), 1.5);
+                vec3 T = vec3(1.0);
+                vec3 L = vec3(0.0);
+                vec3 F = vec3(0.0);
+                float prevT = 0.0;
+                for s in 0..30 {
+                    if (s < steps) {
+                        float t1 = len * ((s + 1.0) / steps) * ((s + 1.0) / steps);
+                        float t = 0.5 * (prevT + t1);
+                        float dt = t1 - prevT;
+                        prevT = t1;
+                        vec3 p = vec3(0.0, r0, 0.0) + dir * t;
+                        float pr = length(p);
+                        float h = pr - rg;
+                        vec3 scR = u_atmRayleigh.rgb * exp(-h / u_atmRayleigh.w);
+                        float scM = u_atmMie.x * exp(-h / u_atmMie.z);
+                        vec3 ext = scR + vec3(scM + u_atmMie.y * exp(-h / u_atmMie.z))
+                                 + u_atmOzone.rgb * max(1.0 - abs(h - u_atmOzone.w) / u_atmRadii.w, 0.0);
+                        // The sun's light here: the transmittance table, or none behind the planet.
+                        float smu = dot(p, sun) / pr;
+                        vec3 ts = vec3(0.0);
+                        if (smu > -sqrt(max(1.0 - (rg / pr) * (rg / pr), 0.0))) {
+                            float rho = sqrt(max(pr * pr - rg * rg, 0.0));
+                            float dd = -pr * smu + sqrt(max(pr * pr * (smu * smu - 1.0) + rt * rt, 0.0));
+                            float dmn = rt - pr;
+                            vec2 tq = vec2((dd - dmn) / max(rho + hz - dmn, 0.0001), rho / hz);
+                            ts = sampleLevel(transLut, (tq * (u_atmLut.xy - 1.0) + 0.5) / u_atmLut.xy, 0.0).rgb;
+                        }
+                        vec3 scat = vec3(0.0);
+                        if (MODE < 1.5) {
+                            scat = (scR + vec3(scM)) * ts * 0.0795775;   // the isotropic phase 1 / (4 pi)
+                        } else {
+                            vec2 mq = vec2(smu * 0.5 + 0.5, clamp(h / (rt - rg), 0.0, 1.0));
+                            vec3 ms = sampleLevel(multiLut, (mq * (u_atmLut.z - 1.0) + 0.5) / u_atmLut.z, 0.0).rgb;
+                            scat = (scR * phR + vec3(scM * phM)) * ts + (scR + vec3(scM)) * ms;
+                        }
+                        vec3 st = exp(-ext * dt);
+                        vec3 k1 = (vec3(1.0) - st) / max(ext, vec3(0.000001));
+                        L += T * scat * k1;
+                        F += T * (scR + vec3(scM)) * k1;
+                        T *= st;
+                    }
+                }
+                if (ground > 0.0) {   // the ground's bounce: lit by the sun through the air above it, seen through T
+                    vec3 gp = vec3(0.0, r0, 0.0) + dir * ground;
+                    vec3 gn = normalize(gp);
+                    float gmu = dot(gn, sun);
+                    float rgo = rg;
+                    float dd = -rgo * gmu + sqrt(max(rgo * rgo * (gmu * gmu - 1.0) + rt * rt, 0.0));
+                    vec2 tq = vec2((dd - (rt - rgo)) / max(hz - (rt - rgo), 0.0001), 0.0);
+                    vec3 tg = sampleLevel(transLut, (tq * (u_atmLut.xy - 1.0) + 0.5) / u_atmLut.xy, 0.0).rgb;
+                    L += T * tg * u_atmGround.rgb * (max(gmu, 0.0) * 0.3183099);
+                }
+                total += L;
+                fms += F;
+            }
+        }
+        if (MODE < 1.5) {
+            // The means over the sphere (the isotropic phase 1 / (4 pi) times the sphere's 4 pi): the second order (L2) and
+            // the share scattered at all (f_ms), then every order after the first as the geometric series L2 / (1 - f_ms).
+            vec3 l2 = total / 64.0;
+            vec3 f = fms / 64.0;
+            outc = l2 / max(vec3(1.0) - f, vec3(0.001));
+        } else {
+            outc = total;
+        }
+    }
+    color = vec4(outc, 1.0);
+}

@@ -1,0 +1,43 @@
+module navmesh_file_c
+import okay.mem
+import engine.okayinput.text_bytes as tb
+import navmesh as nm
+import navmesh_file as nf
+
+// The C interface of navmesh_file.okay (an `export "C"` list), in its own file as the other ports' are. A mesh is the
+// handle of navmesh_c.okay (a program that uses both links both objects on one shared OkayScript runtime, design note
+// 78, so a handle made here is destroyed by okay_navmesh_destroy). Text goes in as a pointer and a length and comes out
+// into a buffer: the result is the whole length, `room` bytes are copied.
+//   uint64_t okay_navmesh_save(uint64_t h, char* out, uint64_t room)       NavMesh::Serialize (0 for no mesh)
+//   uint64_t okay_navmesh_load(const char* text, uint64_t n, char* error, uint64_t room, uint64_t* errorLen)
+//            NavMesh::Deserialize: a new handle, or 0 with the message in `error`
+// Our own code.
+
+function Save(unsigned long h, unsigned char[] out) -> unsigned long {
+    if (h == 0) { return 0 }
+    unsafe {
+        ptr<nm.Mesh> p = h as ptr<nm.Mesh>
+        string t = nf.Serialize(ref *p)
+        return tb.ToC(t.AsStr(), out)
+    }
+}
+function Load(unsigned char[] text, unsigned char[] error, ref unsigned long errorLen) -> unsigned long {
+    string t = tb.FromC(text)
+    var m = nm.EmptyMesh()
+    string why = string()
+    errorLen = 0
+    if (!nf.Deserialize(t.AsStr(), ref m, ref why)) {
+        errorLen = tb.ToC(why.AsStr(), error)
+        return 0
+    }
+    unsafe {
+        ptr<nm.Mesh> h = mem.Alloc(SizeOf<nm.Mesh>()) as ptr<nm.Mesh>
+        *h = m
+        return h as unsigned long
+    }
+}
+
+export "C" "okay_navmesh_" {
+    save = Save
+    load = Load
+}

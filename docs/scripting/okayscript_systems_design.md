@@ -7768,7 +7768,11 @@ step numbers (`Nums` in `ActionSet.cpp`, and `press=` in `InputAsset.cpp`) went 
 the old `msvcrt.dll` atof. That one reads no hex numbers, `inf` or `nan`, so `deadzone(0x1p-2)` read 0, `scale(nan)` 0
 and `curve(inf)` was refused, on Windows only. The C standard defines `atof(s)` as `strtod(s, NULL)`, and MinGW's
 `strtod` follows the standard (hex, `inf`, `nan`), so both now call `std::strtod`: the intended rule, the same on every
-platform, and the port unchanged.
+platform, and the port unchanged. The first real ARM64 run differed in its counts only (14,178 steps accepted, not
+14,112; no value differed): the test drew two random values inside one `+` (a step list's separator and step, an
+override line's name and index), whose operands C++ evaluates in an open order, and g++ on arm64 picks the other one.
+They are now drawn into names first, in the order x86-64 used (the expected output is unchanged); checked under
+qemu-aarch64 with an AArch64 g++ build.
 
 **Planted bugs.** 8 one-line changes (`<=` made `<`, a separator dropped from the name fold, the finger cap, the
 double-tap gap, "past half", the layer number, a stick-key threshold, the stall cap): 7 caught. The one missed is

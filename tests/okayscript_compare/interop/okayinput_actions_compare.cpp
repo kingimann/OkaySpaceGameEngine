@@ -515,7 +515,12 @@ void CompareSteps() {
         }
         // A list of steps.
         std::string list;
-        for (uint32_t k = 0, n = r.Below(4); k < n; ++k) list += (k ? (r.Below(2) ? " " : ";") : "") + StepText(r);
+        // The step is drawn before its separator (the order x86-64's g++ picked when both were drawn in one `+`: C++
+        // leaves the order of an operator's operands open, and g++ on arm64 picks the other one).
+        for (uint32_t k = 0, n = r.Below(4); k < n; ++k) {
+            const std::string step = StepText(r);
+            list += (k ? (r.Below(2) ? " " : ";") : "") + step;
+        }
         std::vector<Processor> cl;
         const bool clok = ParseProcessors(list, cl);
         const std::string ct = clok ? ProcessorsToString(cl) : std::string();
@@ -803,7 +808,9 @@ std::string OverrideText(InputRandom& r) {
         const uint32_t kind = r.Below(5);
         std::string line;
         if (kind == 0) {
-            line = "ov " + ActionName(r) + " " + std::to_string((int)r.Below(4) - 1) + " ";
+            // The index is drawn before the name (x86-64's g++ order for the one `+` chain they were drawn in; see above).
+            const int index = (int)r.Below(4) - 1;
+            line = "ov " + ActionName(r) + " " + std::to_string(index) + " ";
             for (uint32_t p = 0, np = 1 + r.Below(4); p < np; ++p) line += (p ? "," : "") + Pick(r, kPartPool);
         } else if (kind == 1) {
             line = "ovlist " + ActionName(r) + " ";

@@ -16,6 +16,7 @@
 #include "okay/Components/TextRenderer.hpp"
 #include "okay/Input/Cursor.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -135,28 +136,107 @@ public:
             sl->anchor = UIAnchor::TopLeft; sl->position = {180.0f, ySlider + 6.0f}; sl->size = {220.0f, 12.0f};
             sl->minValue = 0.5f; sl->maxValue = 3.0f; sl->value = 1.0f; sl->step = 0.25f;
         }
-        if (auto* panel = root->GetComponent<UIPanel>()) {
-            float parentH = panel->size.y;
-            float buttonTop = parentH - 76.0f;
-            if (GameObject* back = named("BackButton")) {
-                if (auto* b = back->GetComponent<UIButton>()) {
-                    if (b->anchor == UIAnchor::BottomLeft || b->anchor == UIAnchor::BottomCenter ||
-                        b->anchor == UIAnchor::BottomRight)
-                        buttonTop = b->position.y + parentH - b->size.y;
-                    else buttonTop = b->position.y;
-                }
+        GrowToFit(root, ySlider + 28.0f + 8.0f);
+    }
+
+    /// The Done button's top kept below `needTop` (rows added under the last row): the panel grows by the difference.
+    static void GrowToFit(GameObject* root, float needTop) {
+        auto* panel = root ? root->GetComponent<UIPanel>() : nullptr;
+        if (!panel || !root->transform) return;
+        float parentH = panel->size.y;
+        float buttonTop = parentH - 76.0f;
+        for (Transform* c : root->transform->Children()) {
+            if (!c || !c->gameObject || c->gameObject->name != "BackButton") continue;
+            if (auto* b = c->gameObject->GetComponent<UIButton>()) {
+                if (b->anchor == UIAnchor::BottomLeft || b->anchor == UIAnchor::BottomCenter || b->anchor == UIAnchor::BottomRight)
+                    buttonTop = b->position.y + parentH - b->size.y;
+                else buttonTop = b->position.y;
             }
-            const float needTop = ySlider + 28.0f + 8.0f;
-            if (buttonTop < needTop) panel->size.y = parentH + (needTop - buttonTop);
         }
+        if (buttonTop < needTop) panel->size.y = parentH + (needTop - buttonTop);
+    }
+
+    /// The graphics rows (OkayRenderer's main switches, okay/Core/DisplaySettings.hpp "Renderer features"): three lists on
+    /// the left (smooth edges, shadows, shading in corners), three switches on the right (reflections, light beams in fog,
+    /// many lights), under a GRAPHICS caption below the last row; added when a saved Settings screen does not have them.
+    static constexpr int kGraphicsLists = 3, kGraphicsToggles = 3;
+    static RendererSwitch GraphicsList(int i) {
+        static const RendererSwitch v[kGraphicsLists] = {RendererSwitch::AntiAliasing, RendererSwitch::ShadowQuality, RendererSwitch::AmbientOcclusion};
+        return v[i];
+    }
+    static RendererSwitch GraphicsToggle(int i) {
+        static const RendererSwitch v[kGraphicsToggles] = {RendererSwitch::Reflections, RendererSwitch::VolumetricFog, RendererSwitch::ManyLights};
+        return v[i];
+    }
+    static std::string GraphicsName(RendererSwitch s) {   // "GraphicsAa", "GraphicsShadows", ... (the saved key, in words)
+        std::string out = "Graphics";
+        bool up = true;
+        for (const char* k = DisplaySettings::SwitchInfo(s).key; *k; ++k) {
+            if (*k == '_') { up = true; continue; }
+            out += up ? (char)std::toupper((unsigned char)*k) : *k;
+            up = false;
+        }
+        return out;
+    }
+    static void EnsureGraphicsRows(GameObject* root) {
+        if (!root || !root->scene() || !root->transform) return;
+        auto named = [&](const std::string& name) -> GameObject* {
+            for (Transform* c : root->transform->Children())
+                if (c && c->gameObject && c->gameObject->name == name) return c->gameObject;
+            return nullptr;
+        };
+        if (named("GraphicsCaption")) return;
+        float bottom = 0.0f;
+        for (Transform* c : root->transform->Children()) {
+            if (!c || !c->gameObject || c->gameObject->name == "BackButton") continue;
+            UIRect r = GetUIRect(c->gameObject);
+            if (!r.valid || !r.position || !r.sizePtr) continue;
+            if (r.anchor != UIAnchor::TopLeft && r.anchor != UIAnchor::TopCenter && r.anchor != UIAnchor::TopRight) continue;
+            bottom = std::max(bottom, r.position->y + r.sizePtr->y);
+        }
+        Scene& scene = *root->scene();
+        auto add = [&](const std::string& name) {
+            GameObject* g = scene.CreateGameObject(name);
+            if (g->transform) g->transform->SetParent(root->transform, false);
+            return g;
+        };
+        auto label = [&](const std::string& name, const std::string& text, float x, float y, float w) {
+            auto* t = add(name)->AddComponent<TextRenderer>();
+            t->text = text; t->screenSpace = true; t->anchor = UIAnchor::TopLeft;
+            t->screenPos = {x, y}; t->size = {w, 24.0f}; t->pixelSize = 2.0f;
+        };
+        const float y0 = bottom + 16.0f;
+        label("GraphicsCaption", "GRAPHICS", 28.0f, y0, 300.0f);
+        for (int i = 0; i < kGraphicsLists; ++i) {
+            const RendererSwitch s = GraphicsList(i);
+            const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(s);
+            const float y = y0 + 32.0f + 40.0f * (float)i;
+            label(GraphicsName(s) + "Label", info.label, 28.0f, y, 150.0f);
+            auto* dd = add(GraphicsName(s) + "Dropdown")->AddComponent<UIDropdown>();
+            dd->anchor = UIAnchor::TopLeft; dd->position = {178.0f, y}; dd->size = {220.0f, 32.0f};
+            dd->options.assign(info.choices, info.choices + info.values);
+            dd->value = DisplaySettings::RendererSwitchValue(s);
+        }
+        for (int i = 0; i < kGraphicsToggles; ++i) {
+            const RendererSwitch s = GraphicsToggle(i);
+            const float y = y0 + 32.0f + 40.0f * (float)i;
+            label(GraphicsName(s) + "Label", DisplaySettings::SwitchInfo(s).label, 500.0f, y, 340.0f);
+            auto* tg = add(GraphicsName(s) + "Toggle")->AddComponent<UIToggle>();
+            tg->anchor = UIAnchor::TopLeft; tg->position = {860.0f, y}; tg->size = {44.0f, 24.0f};
+            tg->style = UIToggle::Style::Switch; tg->label = ""; tg->on = DisplaySettings::RendererSwitchValue(s) != 0;
+        }
+        GrowToFit(root, y0 + 32.0f + 40.0f * (float)kGraphicsLists + 8.0f);
     }
 
     void Start() override {
         EnsureFocusRows(gameObject);
+        EnsureGraphicsRows(gameObject);
         Bind();
         BindFocusRows();
+        BindGraphicsRows();
         Pull();
         PullFocusRows();
+        PullGraphicsRows();
         Scene* s = GetScene();
         if (!s || !gameObject) return;
         // A pause menu in the same scene is the screen the player sees first.
@@ -169,11 +249,13 @@ public:
     void Update(float) override {
         if (!gameObject || !gameObject->active) { m_open = false; return; }
         EnsureFocusRows(gameObject);
+        EnsureGraphicsRows(gameObject);
         if (!m_open) {
             Bind();
             BindFocusRows();
+            BindGraphicsRows();
             const bool dragging = (m_music && m_music->IsDragging()) || (m_effects && m_effects->IsDragging());
-            if (!dragging) { Pull(); PullFocusRows(); }
+            if (!dragging) { Pull(); PullFocusRows(); PullGraphicsRows(); }
             m_open = true;
         }
         Cursor::Capture(false);
@@ -184,6 +266,7 @@ public:
         Push();
         RefreshConfirm();
         PushFocusRows();
+        PushGraphicsRows();
     }
 
     void LateUpdate(float) override {
@@ -230,6 +313,10 @@ private:
     bool        m_bound = false;
     UIToggle*   m_focusHigh = nullptr;
     UISlider*   m_focusThick = nullptr;
+    UIDropdown* m_gList[kGraphicsLists] = {};
+    UIToggle*   m_gToggle[kGraphicsToggles] = {};
+    TextRenderer* m_gListLabel[kGraphicsLists] = {};
+    TextRenderer* m_gToggleLabel[kGraphicsToggles] = {};
 
     GameObject* Child(const char* name) const {
         if (!gameObject || !gameObject->transform) return nullptr;
@@ -413,12 +500,9 @@ private:
         if (m_vsync) m_vsync->on = DisplaySettings::VSync();
         if (m_quality) {
             const std::size_t n = (std::size_t)DisplaySettings::kQualityLevels;
-            if (m_quality->options.size() == n || m_quality->options.size() == n + 1) {   // our own list (a custom one is left alone)
-                std::vector<std::string> labels;
-                for (int i = 0; i < DisplaySettings::kQualityLevels; ++i) labels.push_back(DisplaySettings::QualityOptionLabel(i));   // "High (recommended)"
-                if (DisplaySettings::AutoQualityEnabled() || DisplaySettings::QualityAuto()) labels.push_back(DisplaySettings::AutoQualityLabel());   // "Auto (High)"
-                m_quality->options = std::move(labels);
-            }
+            // Our own list: this one, or one saved before Ultra (three levels, perhaps with Auto); a custom list is left alone.
+            const std::size_t have = m_quality->options.size();
+            if (have + 1 >= n && have <= n + 1) FillQualityLabels();
             m_quality->value = QualityShown();
         }
         const AccessibilitySettings& a = Accessibility::Get();
@@ -472,6 +556,79 @@ private:
         if (m_holdToggle && m_holdToggle->on != a.toggleAllHolds) Accessibility::SetToggleAllHolds(m_holdToggle->on);
         if (m_aim && m_aim->value != AimIndex(a.aimAssist)) Accessibility::SetAimAssist(AimLevel(m_aim->value));
     }
+
+    /// Low / Medium / High / Ultra ("High (recommended)", "High (custom)"), then "Auto (High)" when the game offers it.
+    void FillQualityLabels() {
+        if (!m_quality) return;
+        std::vector<std::string> labels;
+        for (int i = 0; i < DisplaySettings::kQualityLevels; ++i) {
+            std::string l = DisplaySettings::QualityOptionLabel(i);
+            if (i == DisplaySettings::Quality() && DisplaySettings::QualityCustom()) l += " (custom)";
+            labels.push_back(l);
+        }
+        if (DisplaySettings::AutoQualityEnabled() || DisplaySettings::QualityAuto()) labels.push_back(DisplaySettings::AutoQualityLabel());
+        if (m_quality->options != labels) m_quality->options = std::move(labels);
+    }
+
+    void BindGraphicsRows() {
+        for (int i = 0; i < kGraphicsLists; ++i) {
+            const std::string n = GraphicsName(GraphicsList(i));
+            m_gList[i] = nullptr; m_gListLabel[i] = nullptr;
+            if (GameObject* g = Child((n + "Dropdown").c_str())) m_gList[i] = g->GetComponent<UIDropdown>();
+            if (GameObject* g = Child((n + "Label").c_str())) m_gListLabel[i] = g->GetComponent<TextRenderer>();
+        }
+        for (int i = 0; i < kGraphicsToggles; ++i) {
+            const std::string n = GraphicsName(GraphicsToggle(i));
+            m_gToggle[i] = nullptr; m_gToggleLabel[i] = nullptr;
+            if (GameObject* g = Child((n + "Toggle").c_str())) m_gToggle[i] = g->GetComponent<UIToggle>();
+            if (GameObject* g = Child((n + "Label").c_str())) m_gToggleLabel[i] = g->GetComponent<TextRenderer>();
+        }
+    }
+    /// The switches' values, and greyed out (with "not on this device" in the label) where the device cannot run them.
+    void PullGraphicsRows() {
+        auto mark = [](TextRenderer* t, RendererSwitch s, bool ok) {
+            if (t) t->text = std::string(DisplaySettings::SwitchInfo(s).label) + (ok ? "" : " (not on this device)");
+        };
+        for (int i = 0; i < kGraphicsLists; ++i) {
+            const RendererSwitch s = GraphicsList(i);
+            const bool ok = DisplaySettings::RendererSupported(s);
+            if (m_gList[i]) { m_gList[i]->value = ok ? DisplaySettings::RendererSwitchValue(s) : 0; m_gList[i]->interactable = ok; m_gListSeen[i] = m_gList[i]->value; }
+            mark(m_gListLabel[i], s, ok);
+        }
+        for (int i = 0; i < kGraphicsToggles; ++i) {
+            const RendererSwitch s = GraphicsToggle(i);
+            const bool ok = DisplaySettings::RendererSupported(s);
+            if (m_gToggle[i]) { m_gToggle[i]->on = ok && DisplaySettings::RendererSwitchValue(s) != 0; m_gToggle[i]->interactable = ok; m_gToggleSeen[i] = m_gToggle[i]->on; }
+            mark(m_gToggleLabel[i], s, ok);
+        }
+    }
+    /// A row the player changed (its value is not the one last shown) is their own choice (the level then shows as
+    /// custom); a refused one goes back. Rows nobody touched follow a new level.
+    void PushGraphicsRows() {
+        bool changed = false;
+        for (int i = 0; i < kGraphicsLists; ++i) {
+            const RendererSwitch s = GraphicsList(i);
+            if (!m_gList[i] || m_gList[i]->open || m_gList[i]->value == m_gListSeen[i]) continue;
+            if (!DisplaySettings::SetRendererSwitch(s, m_gList[i]->value)) m_gList[i]->value = DisplaySettings::RendererSwitchValue(s);
+            m_gListSeen[i] = m_gList[i]->value;
+            changed = true;
+        }
+        for (int i = 0; i < kGraphicsToggles; ++i) {
+            const RendererSwitch s = GraphicsToggle(i);
+            if (!m_gToggle[i] || m_gToggle[i]->on == m_gToggleSeen[i]) continue;
+            if (!DisplaySettings::SetRendererSwitch(s, m_gToggle[i]->on ? 1 : 0)) m_gToggle[i]->on = DisplaySettings::RendererSwitchValue(s) != 0;
+            m_gToggleSeen[i] = m_gToggle[i]->on;
+            changed = true;
+        }
+        if (changed || m_graphicsGen != DisplaySettings::Generation()) {
+            PullGraphicsRows();
+            FillQualityLabels();
+            m_graphicsGen = DisplaySettings::Generation();
+        }
+    }
+    int m_graphicsGen = -1;
+    int  m_gListSeen[kGraphicsLists] = {};
+    bool m_gToggleSeen[kGraphicsToggles] = {};
 
     void BindFocusRows() {
         m_focusHigh = nullptr;

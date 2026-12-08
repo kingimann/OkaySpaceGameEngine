@@ -16,6 +16,7 @@
 #include "gl_test_context.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Core/DisplaySettings.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
@@ -2328,6 +2329,31 @@ int main() {
             if (canCluster) {
                 CHECK(stC.clustered && stC.lights == 160 && stC.lightsDropped == 0);
                 CHECK(lumC > lumD + 5.0);
+                // The editor's or a game's "Many lights at once" (DisplaySettings): off, the next frame is the fixed list's
+                // picture; on again, the clusters' (lit is built again between the frames).
+                const SceneRenderer::ScreenSettings keepC = clusteredR->Screen(), keepF = fixedR.Screen();   // this test's choices
+                const bool keepCull = SceneRenderer::GpuShadowCulling();
+                CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::AntiAliasing, 0));   // no frame history: comparable pictures
+                CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::ManyLights, 0));
+                std::vector<std::uint8_t> offPx;
+                double msOff = 0;
+                draw(*clusteredR, s160, offPx, msOff);
+                const SceneRenderer::Stats stOff = clusteredR->LastStats();
+                std::vector<std::uint8_t> fixedNow;   // the fixed-list renderer under the same switches (they followed too)
+                draw(fixedR, s160, fixedNow, msOff);
+                int bigOff = 0;
+                const double meanOff = MeanAbs(offPx, fixedNow, &bigOff);
+                CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::ManyLights, 1));
+                std::vector<std::uint8_t> onPx;
+                draw(*clusteredR, s160, onPx, msOff);
+                const SceneRenderer::Stats stOn = clusteredR->LastStats();
+                std::printf("  the Many lights switch: off: %u lights, against the fixed list's picture %.3f; on: %u lights,"
+                            " mean brightness %.1f against %.1f\n", stOff.lights, meanOff, stOn.lights, meanLuma(onPx), meanLuma(offPx));
+                CHECK(!stOff.clustered && stOff.lights == 16 && meanOff < 0.05);
+                CHECK(stOn.clustered && stOn.lights == 160 && meanLuma(onPx) > meanLuma(offPx) + 5.0);
+                DisplaySettings::ClearRendererChoices();
+                clusteredR->Screen() = keepC; fixedR.Screen() = keepF;   // the rest of this test as before
+                SceneRenderer::GpuShadowCulling() = keepCull;
             }
             // More than two shadowed point lights: the local atlas grows to 8 x 8 tiles with the clusters (the fixed list
             // keeps 4 x 4: two point lights' twelve faces). Five lamps, each with a pillar beside it; the floor behind the

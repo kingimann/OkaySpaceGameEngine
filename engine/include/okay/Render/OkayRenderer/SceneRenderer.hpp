@@ -236,6 +236,10 @@ public:
         /// Ambient occlusion by horizons with normals (gtao.okayshader) where AO is on; false (OKAY_AO=legacy): the old
         /// depth-only SSAO surface the old renderers share, kept until they are deleted (like-for-like bench comparisons).
         bool aoHorizon = true;
+        /// Ambient occlusion at all (DisplaySettings' "Shading in corners" Off turns it off even where the scene asks).
+        bool ao = true;
+        /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
+        /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
     };
     ScreenSettings& Screen() { return m_screenSettings; }
@@ -446,6 +450,14 @@ private:
     bool ClustersPrepare(const std::vector<LightSample>& lights, const std::vector<float>& lightData, const Mat4& vp, const Vec3& eye);
     void BindClusters(const std::unordered_map<std::string, std::uint8_t>& stages);
     void ClustersOff();   // lit CLUSTERED could not be made: the fixed list (logged once)
+    bool BuildClusterProgram();   // cluster.okayshader on the device (m_clusterProg, m_clusterStage); false: none
+    /// Light clusters on or off while running: lit and its variants are built again (at a frame's start only).
+    void SetClustered(bool on);
+    /// DisplaySettings' renderer switches into this renderer (Screen(), GpuShadowCulling, the clusters, the texture
+    /// budget) when DisplaySettings::Generation() moved; `force` at Init. Also reports what the device can run.
+    void FollowSettings(bool force);
+    int m_settingsGen = -1;
+    bool m_clusterAllowed = true;   // ClusteredLighting() when this renderer started
     bool m_clusterOn = false;                 // lit was built CLUSTERED (the cluster program is there)
     ProgramHandle m_clusterProg;
     int m_clusterStage[2] = {0, 1};           // the cluster program's lights, clusters stages

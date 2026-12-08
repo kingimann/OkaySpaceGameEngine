@@ -284,15 +284,67 @@ int main() {
         auto* q = s.Find("QualityDropdown") ? s.Find("QualityDropdown")->GetComponent<UIDropdown>() : nullptr;
         CHECK(q != nullptr);
         if (q && screen) {
-            CHECK(q->options.size() == 4 && q->options[3] == "Auto (Medium)" && q->options[1] == "Medium (recommended)");
-            CHECK(q->value == 3);                       // the Auto row is the one shown
+            CHECK(q->options.size() == 5 && q->options[4] == "Auto (Medium)" && q->options[1] == "Medium (recommended)" &&
+                  q->options[3] == "Ultra");
+            CHECK(q->value == 4);                       // the Auto row is the one shown
             q->value = 2;                               // the player picks High: their choice from now on
             screen->Update(0.016f);
             CHECK(DisplaySettings::Quality() == 2 && !DisplaySettings::QualityAuto() && DisplaySettings::PlayerQuality() == 2);
-            q->value = 3;                               // and back to Auto
+            q->value = 4;                               // and back to Auto
             screen->Update(0.016f);
             CHECK(DisplaySettings::Quality() == 1 && DisplaySettings::QualityAuto() && Prefs::GetInt("video.quality.auto", 0) == 1);
         }
+        DisplaySettings::ResetToDefaults();
+        Prefs::Clear();
+    }
+
+    // --- The Settings screen's GRAPHICS rows: OkayRenderer's main switches, saved as the player's own choices. ---
+    {
+        using RS = RendererSwitch;
+        UICanvas::Set(1280, 720);
+        Prefs::Clear();
+        DisplaySettings::ResetToDefaults();
+        DisplaySettings::SetRendererSupport(RS::ManyLights, true);
+        DisplaySettings::SetRendererSupport(RS::VolumetricFog, false, "This graphics device has no compute shaders (test).");
+        Scene s("Graphics");
+        GameObject* settings = UITemplates::AddSettings(s);
+        s.Start();
+        settings->active = true;
+        auto* screen = settings->GetComponent<SettingsScreen>();
+        CHECK(screen != nullptr);
+        if (screen) screen->Update(0.016f);
+        auto dd = [&](const char* n) { GameObject* g = s.Find(n); return g ? g->GetComponent<UIDropdown>() : nullptr; };
+        auto tg = [&](const char* n) { GameObject* g = s.Find(n); return g ? g->GetComponent<UIToggle>() : nullptr; };
+        auto txt = [&](const char* n) { GameObject* g = s.Find(n); return g ? g->GetComponent<TextRenderer>() : nullptr; };
+        UIDropdown* aa = dd("GraphicsAaDropdown");
+        UIDropdown* shadows = dd("GraphicsShadowsDropdown");
+        UIToggle* refl = tg("GraphicsReflectionsToggle");
+        UIToggle* fog = tg("GraphicsVolumetricFogToggle");
+        UIToggle* lights = tg("GraphicsManyLightsToggle");
+        UIDropdown* q = dd("QualityDropdown");
+        CHECK(aa && shadows && refl && fog && lights && q && s.Find("GraphicsCaption"));
+        if (aa && shadows && refl && fog && lights && q && screen) {
+            // The rows show the level's values (High: smooth edges over time, high shadows, reflections on).
+            CHECK(aa->value == 3 && shadows->value == 3 && refl->on && lights->on);
+            CHECK(aa->options.size() == 4 && aa->options[3] == "Over time" && shadows->options.size() == 5);
+            // A switch the device cannot run is greyed out and says so.
+            CHECK(!fog->interactable && !fog->on && txt("GraphicsVolumetricFogLabel") &&
+                  txt("GraphicsVolumetricFogLabel")->text == "Light beams in fog (not on this device)");
+            // Changing a row is the player's own choice: saved, and the level shows as custom.
+            refl->on = false;
+            aa->value = 2;
+            screen->Update(0.016f);
+            CHECK(DisplaySettings::RendererSwitchValue(RS::Reflections) == 0 && DisplaySettings::RendererSwitchValue(RS::AntiAliasing) == 2);
+            CHECK(Prefs::GetInt("video.r.reflections", -1) == 0 && Prefs::GetInt("video.r.aa", -1) == 2);
+            CHECK(DisplaySettings::QualityCustom() && q->options[2] == "High (custom)");
+            // Choosing a level sets every row again.
+            q->value = 0;
+            screen->Update(0.016f);
+            screen->Update(0.016f);
+            CHECK(DisplaySettings::Quality() == 0 && !DisplaySettings::QualityCustom());
+            CHECK(aa->value == 1 && shadows->value == 0 && !refl->on && !lights->on && q->options[2] == "High");
+        }
+        DisplaySettings::SetRendererSupport(RS::VolumetricFog, true);
         DisplaySettings::ResetToDefaults();
         Prefs::Clear();
     }

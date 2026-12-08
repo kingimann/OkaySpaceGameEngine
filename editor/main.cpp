@@ -16,6 +16,7 @@
 #include "okay/Render/TextureCacheFiles.hpp"   // InvalidateTextureCacheForFile: a changed picture is shown changed
 #include "okay/Render/ModelImportProblem.hpp"   // DescribeModelImportProblem: why a model did not import
 #include "OwnSwitches.hpp"   // the table of own replacements that can be switched on (View > Rendering & Performance)
+#include "RendererSettingsPanel.hpp"   // Lighting > Graphics features (OkayRenderer's switches and the quality level)
 #include "OwnStack.hpp"   // OKAY_OWN_STACK=1 dogfood switch + the one-line startup stack report
 #include "CrashHandler.hpp"   // crash handlers + the crash context that fills okay_crash.txt (docs/online/crash_reports.md)
 #include "ActionExport.hpp"
@@ -2672,6 +2673,7 @@ void LoadSettings() {
         else if (k == "vsyncmode") g_vsyncMode = oked::autoperf::ClampMode(v);
         // Old "vsync" / "ssaa" lines were written for everyone (default or not), so they are ignored: everyone starts on Auto.
         else if (k == "smoothframetime") g_smoothFrameTime = (v != 0);
+        else if (oked::ApplyRendererSetting(k, v)) {}   // rquality, r_<switch> (Lighting > Graphics features)
         else if (k == "renderscalepct") g_renderScale = (v < 25 ? 25 : (v > 100 ? 100 : v)) / 100.0f;
         else if (k == "editorfpscap") g_fpsCapEditor = v < 0 ? 0 : (v > 1000 ? 1000 : v);
         else if (k == "idle_throttle") g_idleThrottle = (v != 0);   // (the old "idlethrottle" line was written for everyone, so it is not read: everyone starts on)
@@ -2738,6 +2740,7 @@ void SaveSettings() {
       << "autoperf "   << (g_autoPerf ? 1 : 0) << "\n"
       << "vsyncmode "  << g_vsyncMode << "\n"
       << "smoothframetime " << (g_smoothFrameTime ? 1 : 0) << "\n"
+      << oked::RendererSettingLines()
       << "aamode "     << g_aaMode << "\n"
       << "renderscalepct " << (int)(g_renderScale * 100 + 0.5f) << "\n"
       << "editorfpscap " << g_fpsCapEditor << "\n"
@@ -11372,6 +11375,11 @@ void DrawSceneSettings(EditorState& ed) {
         // Debug View: Scene-view overlays and camera knobs to inspect 3D geometry
         // yourself. These are editor-only (Scene view) and never affect the Game
         // view or a build. All persist across sessions.
+    }
+    // OkayRenderer's switches (okay/Core/DisplaySettings.hpp): the Scene and Game views follow on their next frame; a game's
+    // options menu offers the same ones to its players.
+    if (ImGui::CollapsingHeader("Graphics features", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (oked::DrawRendererSwitches()) SaveSettings();
     }
     if (ImGui::CollapsingHeader("Debug View (Scene only)")) {
         if (ImGui::Checkbox("Ground grid", &g_showGrid)) SaveSettings();

@@ -199,15 +199,118 @@ int main() {
         DisplaySettings::SetQuality(-3);
         CHECK(DisplaySettings::Quality() == 0);
         DisplaySettings::SetQuality(99);
-        CHECK(DisplaySettings::Quality() == 2);
-        CHECK(std::string(DisplaySettings::QualityName(0)) == "Low" && std::string(DisplaySettings::QualityName(1)) == "Medium" && std::string(DisplaySettings::QualityName(2)) == "High");
-        CHECK(&DisplaySettings::Preset(-1) == &DisplaySettings::Preset(0) && &DisplaySettings::Preset(7) == &DisplaySettings::Preset(2));
+        CHECK(DisplaySettings::Quality() == 3);
+        CHECK(std::string(DisplaySettings::QualityName(0)) == "Low" && std::string(DisplaySettings::QualityName(1)) == "Medium" &&
+              std::string(DisplaySettings::QualityName(2)) == "High" && std::string(DisplaySettings::QualityName(3)) == "Ultra");
+        CHECK(&DisplaySettings::Preset(-1) == &DisplaySettings::Preset(0) && &DisplaySettings::Preset(7) == &DisplaySettings::Preset(3));
         // ApplyQuality applies the chosen level; ApplyPreset any level.
         ShadowDistance() = 1.0f;
         DisplaySettings::ApplyQuality();
-        CHECK(ShadowDistance() == 120.0f);
+        CHECK(ShadowDistance() == 200.0f);
         DisplaySettings::ApplyPreset(0);
-        CHECK(ShadowDistance() == 40.0f && DisplaySettings::Quality() == 2);
+        CHECK(ShadowDistance() == 40.0f && DisplaySettings::Quality() == 3);
+    }
+
+    // ---- OkayRenderer's switches: the levels set them, own choices make the level "custom", saved and loaded ----
+    {
+        using RS = RendererSwitch;
+        Prefs::Clear();
+        DisplaySettings::ResetToDefaults();
+        ResetRenderer();
+        for (int i = 0; i < kRendererSwitches; ++i)   // everything but the round-3 switches runs here (no renderer reported)
+            if (!DisplaySettings::SwitchInfo((RS)i).roundThree) DisplaySettings::SetRendererSupport((RS)i, true);
+        // Every switch has a key, a label, a tooltip and in-range values at every level.
+        for (int i = 0; i < kRendererSwitches; ++i) {
+            const RendererSwitchInfo& info = DisplaySettings::SwitchInfo((RS)i);
+            CHECK(info.key && *info.key && info.label && *info.label && info.tooltip && *info.tooltip && info.values >= 2);
+            CHECK((info.values == 2) == (info.choices == nullptr));
+            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q)
+                CHECK(DisplaySettings::Preset(q).features[i] >= 0 && DisplaySettings::Preset(q).features[i] < info.values);
+        }
+        // The keys stay stable (saved files and the round-3 branches rely on them).
+        CHECK(std::string(DisplaySettings::SwitchInfo(RS::AntiAliasing).key) == "aa" &&
+              std::string(DisplaySettings::SwitchInfo(RS::ManyLights).key) == "many_lights" &&
+              std::string(DisplaySettings::SwitchInfo(RS::RayTracing).key) == "ray_tracing" &&
+              std::string(DisplaySettings::SwitchInfo(RS::RayTracedGi).key) == "rt_gi" &&
+              std::string(DisplaySettings::SwitchInfo(RS::Atmosphere).key) == "atmosphere" &&
+              std::string(DisplaySettings::SwitchInfo(RS::Clouds).key) == "clouds");
+        // Nothing chosen: High, which is every feature as it ships (on).
+        CHECK(DisplaySettings::RendererSwitchValue(RS::AntiAliasing) == 3 && DisplaySettings::RendererSwitchValue(RS::Reflections) == 1 &&
+              DisplaySettings::RendererSwitchValue(RS::VolumetricFog) == 1 && DisplaySettings::RendererSwitchValue(RS::AmbientOcclusion) == 2 &&
+              DisplaySettings::RendererSwitchValue(RS::ManyLights) == 1 && DisplaySettings::RendererSwitchValue(RS::GpuCulling) == 1);
+        // The presets set them all.
+        DisplaySettings::SetQuality(0);
+        CHECK(DisplaySettings::RendererSwitchValue(RS::AntiAliasing) == 1 && DisplaySettings::RendererSwitchValue(RS::Reflections) == 0 &&
+              DisplaySettings::RendererSwitchValue(RS::VolumetricFog) == 0 && DisplaySettings::RendererSwitchValue(RS::AmbientOcclusion) == 0 &&
+              DisplaySettings::RendererSwitchValue(RS::ManyLights) == 0 && DisplaySettings::RendererSwitchValue(RS::ShadowQuality) == 0);
+        DisplaySettings::SetQuality(1);
+        CHECK(DisplaySettings::RendererSwitchValue(RS::AmbientOcclusion) == 1 && DisplaySettings::RendererSwitchValue(RS::ShadowQuality) == 2 &&
+              DisplaySettings::RendererSwitchValue(RS::ManyLights) == 1 && DisplaySettings::RendererSwitchValue(RS::Reflections) == 0);
+        DisplaySettings::SetQuality(3);
+        CHECK(DisplaySettings::RendererSwitchValue(RS::ShadowQuality) == 4 && DisplaySettings::RendererSwitchValue(RS::TextureMemory) == 2 &&
+              DisplaySettings::RendererSwitchValue(RS::RayTracing) == 1);
+        CHECK(!DisplaySettings::QualityCustom() && DisplaySettings::QualityLabel() == "Ultra");
+        // An own choice: the level shows as custom, the choice is saved, the shadow switches follow at once.
+        int gen = DisplaySettings::Generation();
+        CHECK(DisplaySettings::SetRendererSwitch(RS::Reflections, 0));
+        CHECK(DisplaySettings::Generation() == gen + 1 && DisplaySettings::RendererSwitchChosen(RS::Reflections));
+        CHECK(DisplaySettings::QualityCustom() && DisplaySettings::QualityLabel() == "Ultra (custom)");
+        CHECK(Prefs::GetInt("video.r.reflections", -1) == 0 && !Prefs::Has("video.r.aa"));
+        CHECK(DisplaySettings::SetRendererSwitch(RS::ShadowQuality, 1));
+        CHECK(ShadowsEnabled() && ShadowMapResolution() == 1024 && ShadowCascades() == 1);
+        CHECK(DisplaySettings::SetRendererSwitch(RS::ShadowQuality, 0) && !ShadowsEnabled());
+        CHECK(DisplaySettings::SetRendererSwitch(RS::AntiAliasing, 9) && DisplaySettings::RendererSwitchValue(RS::AntiAliasing) == 3);   // clamped
+        // Saved and loaded: the round trip keeps the level and the own choices.
+        DisplaySettings::Save();
+        DisplaySettings::ResetToDefaults();
+        CHECK(!DisplaySettings::RendererSwitchChosen(RS::Reflections) && DisplaySettings::RendererSwitchValue(RS::Reflections) == 1);
+        DisplaySettings::Load();
+        CHECK(DisplaySettings::Quality() == 3 && DisplaySettings::RendererSwitchChosen(RS::Reflections));
+        CHECK(DisplaySettings::RendererSwitchValue(RS::Reflections) == 0 && DisplaySettings::RendererSwitchValue(RS::ShadowQuality) == 0);
+        CHECK(DisplaySettings::QualityLabel() == "Ultra (custom)" && !DisplaySettings::RendererSwitchChosen(RS::VolumetricFog));
+        Prefs::SetInt("video.r.ao", 77);   // a bad saved value is clamped
+        DisplaySettings::Load();
+        CHECK(DisplaySettings::RendererSwitchValue(RS::AmbientOcclusion) == 2);
+        // Choosing a level again clears the own choices.
+        DisplaySettings::SetQuality(2);
+        CHECK(!DisplaySettings::QualityCustom() && !DisplaySettings::RendererSwitchChosen(RS::Reflections) && !Prefs::Has("video.r.reflections"));
+        CHECK(ShadowsEnabled() && ShadowMapResolution() == 4096);
+        // ClearRendererChoices too, without changing the level.
+        DisplaySettings::SetRendererSwitch(RS::VolumetricFog, 0);
+        DisplaySettings::ClearRendererChoices();
+        CHECK(DisplaySettings::Quality() == 2 && DisplaySettings::RendererSwitchValue(RS::VolumetricFog) == 1 && !Prefs::Has("video.r.volumetric_fog"));
+        // A switch the device cannot run is refused, with the reason; off is always allowed; the renderer reads 0.
+        DisplaySettings::SetRendererSupport(RS::ManyLights, false, "This graphics device has no compute shaders (OpenGL).");
+        std::string why;
+        gen = DisplaySettings::Generation();
+        CHECK(!DisplaySettings::SetRendererSwitch(RS::ManyLights, 1, &why) && why.find("no compute shaders") != std::string::npos);
+        CHECK(DisplaySettings::Generation() == gen && !DisplaySettings::RendererSwitchChosen(RS::ManyLights));
+        CHECK(DisplaySettings::RendererSwitchValue(RS::ManyLights) == 1 && DisplaySettings::EffectiveRendererSwitch(RS::ManyLights) == 0);
+        CHECK(DisplaySettings::SetRendererSwitch(RS::ManyLights, 0));
+        std::string reason;
+        CHECK(!DisplaySettings::RendererSupported(RS::ManyLights, &reason) && reason.find("OpenGL") != std::string::npos);
+        DisplaySettings::SetRendererSupport(RS::ManyLights, true);
+        // The round-3 switches: kept and saved, not runnable in this build, with that said.
+        CHECK(!DisplaySettings::RendererSupported(RS::Clouds, &reason) && reason.find("round 3") != std::string::npos);
+        CHECK(!DisplaySettings::SetRendererSwitch(RS::RayTracing, 1, &why) && why.find("round 3") != std::string::npos);
+        CHECK(DisplaySettings::EffectiveRendererSwitch(RS::Atmosphere) == 0 && DisplaySettings::RendererSwitchValue(RS::Atmosphere) == 1);
+        // The environment variables override (the parsing, without changing the environment).
+        CHECK(DisplaySettings::EnvOverride(RS::Reflections, "0") == 0 && DisplaySettings::EnvOverride(RS::Reflections, "off") == 0 &&
+              DisplaySettings::EnvOverride(RS::Reflections, "on") == 1 && DisplaySettings::EnvOverride(RS::Reflections, "") == -1 &&
+              DisplaySettings::EnvOverride(RS::Reflections, nullptr) == -1 && DisplaySettings::EnvOverride(RS::Reflections, "maybe") == -1);
+        CHECK(DisplaySettings::EnvOverride(RS::AntiAliasing, "MSAA") == 2 && DisplaySettings::EnvOverride(RS::AntiAliasing, "taa") == 3 &&
+              DisplaySettings::EnvOverride(RS::AntiAliasing, "edge") == 1 && DisplaySettings::EnvOverride(RS::AntiAliasing, "off") == 0 &&
+              DisplaySettings::EnvOverride(RS::AntiAliasing, "host") == -1);
+        CHECK(DisplaySettings::EnvOverride(RS::AmbientOcclusion, "legacy") == 1 && DisplaySettings::EnvOverride(RS::AmbientOcclusion, "none") == 0 &&
+              DisplaySettings::EnvOverride(RS::AmbientOcclusion, "gtao") == 2);
+        CHECK(DisplaySettings::EnvOverride(RS::ShadowQuality, "ultra") == 4 && DisplaySettings::EnvOverride(RS::ShadowQuality, "1") == 1);
+        CHECK(DisplaySettings::EnvOverride(RS::ManyLights, "0") == 0);
+        CHECK(std::string(DisplaySettings::SwitchInfo(RS::Reflections).env) == "OKAY_SSR" &&
+              std::string(DisplaySettings::SwitchInfo(RS::ManyLights).env) == "OKAY_RENDERER_CLUSTERS");
+        CHECK(DisplaySettings::TextureBudgetBytes(0) == 256.0f * 1024 * 1024 && DisplaySettings::TextureBudgetBytes(9) == 2048.0f * 1024 * 1024);
+        Prefs::Clear();
+        DisplaySettings::ResetToDefaults();
+        ResetRenderer();
     }
 
     // ---- Persistence through Prefs ----
@@ -271,7 +374,7 @@ int main() {
         Prefs::SetInt("video.quality", 9);
         DisplaySettings::ResetToDefaults();
         DisplaySettings::Load();
-        CHECK(DisplaySettings::Mode() == WindowMode::Windowed && !DisplaySettings::HasResolution() && DisplaySettings::Quality() == 2);
+        CHECK(DisplaySettings::Mode() == WindowMode::Windowed && !DisplaySettings::HasResolution() && DisplaySettings::Quality() == 3);
         Prefs::Clear();
         Prefs::SetString("video.windowmode", "Borderless");
         Prefs::SetInt("video.width", 100);

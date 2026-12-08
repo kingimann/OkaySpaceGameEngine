@@ -6,6 +6,7 @@
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Core/DisplaySettings.hpp"
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
@@ -637,6 +638,49 @@ int main() {
                     CHECK(st.clustered == compute);
                     CHECK(st.lights + st.lightsDropped == 40);
                     CHECK(st.lights == (compute ? 40u : 16u));
+                }
+                TEST_STEP("renderer switches (DisplaySettings): followed from the next frame, refused where the device cannot");
+                if (sc) {
+                    using RS = RendererSwitch;
+                    const SceneRenderer::ScreenSettings before = sc->Screen();   // the earlier steps' choices, put back below
+                    const bool cullBefore = SceneRenderer::GpuShadowCulling();
+                    const bool compute = dev->GetComputeCaps().compute;
+                    std::string reason;
+                    // What the renderer reported when it started: the compute features where this device has compute.
+                    CHECK(DisplaySettings::RendererSupported(RS::VolumetricFog, &reason) == compute);
+                    CHECK(DisplaySettings::RendererSupported(RS::ManyLights) == compute);
+                    CHECK(!DisplaySettings::RendererSupported(RS::Clouds, &reason) && reason.find("round 3") != std::string::npos);
+                    // Each change shows on the next frame.
+                    auto frame = [&]() { CHECK(r->RenderScene(lamps, TestView(eye), eye, 64, 48, clear) != nullptr); };
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::Reflections, 0));
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::AntiAliasing, 1));
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::AmbientOcclusion, 0));
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::GpuCulling, 0));
+                    frame();
+                    CHECK(!sc->Screen().ssr.on && sc->Screen().antiAliasing == AntiAliasing::EdgeSmoothing && !sc->Screen().ao);
+                    CHECK(!SceneRenderer::GpuShadowCulling());
+                    if (compute) {   // the light clusters off and on again: lit is built again between two frames
+                        CHECK(DisplaySettings::SetRendererSwitch(RS::ManyLights, 0));
+                        frame();
+                        CHECK(!sc->LastStats().clustered && sc->LastStats().lights == 16u);
+                        CHECK(DisplaySettings::SetRendererSwitch(RS::ManyLights, 1));
+                        frame();
+                        CHECK(sc->LastStats().clustered && sc->LastStats().lights == 40u);
+                    }
+                    // A switch the device cannot run is refused with the reason, and the renderer keeps it off.
+                    std::string why;
+                    DisplaySettings::SetRendererSupport(RS::VolumetricFog, false, "This graphics device has no compute shaders (test).");
+                    CHECK(!DisplaySettings::SetRendererSwitch(RS::VolumetricFog, 1, &why) && why.find("compute") != std::string::npos);
+                    DisplaySettings::SetQuality(2);   // a level: every switch back to High's (the Generation moves)
+                    frame();
+                    CHECK(!sc->Screen().fog.on && sc->Screen().ssr.on && sc->Screen().antiAliasing == AntiAliasing::Temporal);
+                    CHECK(SceneRenderer::GpuShadowCulling() && sc->Screen().ao && sc->Screen().aoHorizon);
+                    DisplaySettings::SetRendererSupport(RS::VolumetricFog, compute, "This graphics device has no compute shaders (Noop).");
+                    DisplaySettings::ResetToDefaults();
+                    frame();
+                    CHECK(sc->Screen().fog.on == compute);
+                    sc->Screen() = before;
+                    SceneRenderer::GpuShadowCulling() = cullBefore;
                 }
             }
 

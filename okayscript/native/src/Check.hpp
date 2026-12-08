@@ -418,6 +418,8 @@ std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> f
 // that does. For a checked program (all its types are laid out).
 bool TypeNeedsCleanup(const Program& p, const Type* t);
 bool TypeHoldsLock(const Program& p, const Type* t);  // design note 22.1: never copied (okay.sync state)
+// A call's arguments as its callee takes them: the receiver first for a method call (`x.M(a)`: x, a), then the rest.
+std::vector<const Expr*> CallArgsWithReceiver(const Expr& call);
 // The name a method is shown by in messages and traces: "constructor" and "destructor" for the methods Init and Cleanup.
 std::string MemberWord(const std::string& name);
 // Visibility (owner point 3, design note 75). A struct, or the template a generic struct's instance was made from (the

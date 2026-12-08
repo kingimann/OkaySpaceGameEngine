@@ -60,6 +60,15 @@ std::string MemberWord(const std::string& name) {
     return name == "Init" ? "constructor" : name == "Cleanup" ? "destructor" : name;
 }
 
+std::vector<const Expr*> CallArgsWithReceiver(const Expr& call) {
+    std::vector<const Expr*> args;
+    if (call.kids.empty() || !call.kids[0]) return args;
+    if (call.kids[0]->kind == ExprKind::Field && call.thisMode >= 0 && !call.kids[0]->kids.empty())
+        args.push_back(call.kids[0]->kids[0].get());
+    for (std::size_t i = 1; i < call.kids.size(); ++i) args.push_back(call.kids[i].get());
+    return args;
+}
+
 bool TypeNeedsCleanup(const Program& P, const Type* t) {
     if (t->cleanup >= 0) return t->cleanup == 1;
     // a closure may own its captures, an interface value its struct, a type parameter anything (section 29); a class
@@ -10481,10 +10490,7 @@ private:
         const bool sliceOut = e.ty && HoldsSlice(e.ty);  // round E6 (X22): a slice result looks into items
         if (!placesOnly && (e.builtin == kCallValue || e.builtin == kCallCValue))  // a function value: what it captured
             ViewRoots(*e.kids[0], out);
-        std::vector<const Expr*> args;
-        if (e.kids[0]->kind == ExprKind::Field && e.thisMode >= 0 && !e.kids[0]->kids.empty())
-            args.push_back(e.kids[0]->kids[0].get());
-        for (std::size_t i = 1; i < e.kids.size(); ++i) args.push_back(e.kids[i].get());
+        const std::vector<const Expr*> args = CallArgsWithReceiver(e);
         const FuncInfo* g = e.callee >= 0 && e.builtin == kNoBuiltin ? &P.funcs[static_cast<std::size_t>(e.callee)] : nullptr;
         // a constructor call `T(args)`: its args are the Init method's parameters after `this`
         const std::size_t shift = g && g->methodOf >= 0 && e.kids[0]->kind != ExprKind::Field ? 1 : 0;

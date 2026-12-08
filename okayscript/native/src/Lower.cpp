@@ -2765,12 +2765,8 @@ private:
             if (e.orElse) ViewPlaces(*e.orElse, out, depth + 1);
             return;
         case ExprKind::Call: {
-            if (!IsViewType(e.ty) || e.kids.empty() || !e.kids[0]) return;
-            std::vector<const Expr*> args;
-            if (e.kids[0]->kind == ExprKind::Field && e.thisMode >= 0 && !e.kids[0]->kids.empty())
-                args.push_back(e.kids[0]->kids[0].get());
-            for (std::size_t i = 1; i < e.kids.size(); ++i) args.push_back(e.kids[i].get());
-            for (const Expr* a : args) {
+            if (!IsViewType(e.ty)) return;
+            for (const Expr* a : CallArgsWithReceiver(e)) {
                 if (!a || !a->ty || a->ownArg) continue;
                 if (IsViewType(a->ty)) ViewPlaces(*a, out, depth + 1);
                 else if (IsPlaceExpr(*a)) out.push_back(a);

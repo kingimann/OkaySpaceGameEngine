@@ -1,0 +1,8 @@
+pin type pairs: 144 compared, 0 differ
+names, scopes and Const texts: 40000 compared, 0 differ
+signatures: 60000 (valid: 10226)
+function signatures: 60000 compared, 0 differ
+type texts: 40000 (known: 17012)
+type texts: 40000 compared, 0 differ
+declared variable types: 40000 compared, 0 differ
+identical

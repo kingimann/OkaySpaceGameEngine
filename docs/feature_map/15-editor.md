@@ -147,15 +147,15 @@ Redesign plan (2026-11-29, owner: simpler, plain words, our own look, nothing ta
   - 15.6.2 Behavior Tree window - `editor/BehaviorTreeWindow.*` - `.okaybt` canvas, node palette, node inspector, blackboard, validation, live view in Play, Runner inspector
   - 15.6.3 Dialogue and Quests window - `editor/DialogueWindow.*` - `.okaydialog` graph editor with Test panel, Quests tab for `.okayquest`, inspectors for Dialogue Runner, Quest Log, Quest Trigger, Story State
   - 15.6.4 Localization window - `editor/LocalizationWindow.*` - string table as keys by languages, completeness, CSV import and export, pseudo-localized preview, Find in Scene, toolbar language preview, Localized inspector options, CJK font merge, Build Game copy
-  - 15.6.5 Modeling window - `editor/main.cpp` (`DrawModeling` ~26150-27440, edit mode helpers ~3021-3433) - mesh edit tools (area 3)
-  - 15.6.6 UV Editor - `editor/main.cpp` (`DrawUVEditor` ~25876-26149) - UV layout tools (3.4)
+  - 15.6.5 Modeling window - `editor/ModelingWindow.cpp` (`DrawModeling`), `editor/main.cpp` (the edit mode helpers) - mesh edit tools (area 3)
+  - 15.6.6 UV Editor - `editor/ModelingWindow.cpp` (`DrawUVEditor`) - UV layout tools (3.4)
 - **Code:** `editor/NavigationWindow.*`, `editor/BehaviorTreeWindow.*`, `editor/DialogueWindow.*`, `editor/LocalizationWindow.*`, `editor/main.cpp`
 - **API:** View > Editors & Tools > Navigation, Dialogue & Quests, Behavior Tree, Modeling, UV Editor, Localization
 - **Editor:** each window listed above
 - **Docs:** `docs/gameplay/navigation.md`, `docs/gameplay/behavior_trees.md`, `docs/gameplay/dialogue_quests.md`, `docs/engine/localization.md`, `docs/editor/modeling.md`, `docs/editor/editor.md`
 - **Tests:** `editor` (selftest only); engine side: `navmesh`, `behavior_tree`, `dialogue`, `quests`, `localization`, `meshedit`
 - **Status:** Works - each window has its own file or function; none has a unit test
-- **Open:** Modeling and UV Editor still live in `main.cpp`. The Localization window calls the translation grid, the missing-key and placeholder report, the project scan and the pseudo-locale preview (31.1, 31.3).
+- **Open:** The mesh edit mode the Modeling window drives still lives in `main.cpp` (with the Scene view). The Localization window calls the translation grid, the missing-key and placeholder report, the project scan and the pseudo-locale preview (31.1, 31.3).
 - **Related:** 9.1, 9.4, 10.2, 10.3, 1.8, 3.1, 31
 - **Words:** Navigation window, bake navmesh, Behavior Tree window, Dialogue window, Quests tab, Localization window, string table, Modeling window, UV Editor
 - **Seen as:** the navmesh does not bake or shows wrong polygons; a tree node cannot be wired; the dialogue Test panel does not match Play; a language preview shows keys; CJK text shows boxes

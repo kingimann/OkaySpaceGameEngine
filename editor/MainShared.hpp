@@ -11,6 +11,16 @@
 #include "ScriptIde.hpp"             // scriptide::QuickFix (ScriptLint)
 #include "CrashContext.hpp"           // okaycrash::ctx::Breadcrumb (OKAY_BREADCRUMB)
 #include "EditorLayoutMath.hpp"       // okay::edlayout::ViewPrefs (g_view)
+#include "EditorWidgets.hpp"          // EmptyState_Fill (kEmptyPanel)
+#include "ToolbarModel.hpp"           // oked::toolbar::Tool (g_tool)
+#include "okay/Math/Vec3.hpp"         // g_curvePts
+#include "okay/Render/Mesh.hpp"       // okay::Mesh (the mesh edit mode)
+#include "okay/Modeling/EditTransform.hpp"   // EditTransformSession (g_meModal)
+#include "okay/Modeling/MeshUndo.hpp"        // MeshUndoStep
+#include "okay/Modeling/PolyMesh.hpp"        // okay::modeling::PolyMesh (EditPoly)
+#include "okay/Modeling/PolyOps.hpp"         // okay::modeling::EdgeList
+#include "okay/Modeling/Reference.hpp"       // RefImageRecord
+#include "okay/Modeling/ShapeOps.hpp"        // okay::modeling::ShapeOp
 #include <unordered_map>
 #include <unordered_set>
 #include <filesystem>
@@ -23,6 +33,7 @@ namespace okay { class Scene; }
 namespace okay { struct ItemTip; class TtfFont; }
 namespace okay { class Component; struct Color; }
 namespace okay { class Image; }
+namespace okay { class MeshRenderer; }
 
 // The Script Editor's live (unsaved) text for a script, or null (main.cpp).
 const char* PeekCodeBuffer(void* key);
@@ -249,6 +260,99 @@ std::string ModelImportFailLine(const std::string& what, const std::string& path
 void DrawMaterialBall(ImDrawList* dl, const ImVec2& mn, const ImVec2& mx, const ImVec4& col);
 void PushHeadingFont();
 void PopHeadingFont();
+// The mesh edit mode and the Modeling window's helpers (main.cpp), which the Modeling window and the UV Editor
+// (ModelingWindow.cpp) drive: the tool and its snapping, the edit-mode state and selection, the brushes, the curve
+// being built, the edge-loop tools, the mesh undo, the polygon view, the modeling commands and the selection tools.
+static constexpr int kEmptyPanel = oked::EmptyState_Fill | oked::EmptyState_Mark;   // a whole panel: centred, with the mark
+using Tool = oked::toolbar::Tool;
+using RefImage = okay::modeling::RefImageRecord;   // saved in the scene (Scene::refImages)
+enum class PolyTool { None, LoopCut, Slide, Bevel, Knife };
+static const char* const kNeedFaces = "Select faces first: Face mode (key 3), then click faces in the 3D view.";
+static const char* const kNeedVerts = "Select vertices first: Vertex mode (key 1), then click vertices in the 3D view.";
+static const char* const kNeedEdges = "Select edges first: Edge mode (key 2), then click edges in the 3D view.";
+using MeshUndoStep = okay::modeling::MeshUndoStep;   // engine/include/okay/Modeling/MeshUndo.hpp (tested headless)
+struct ModelCmd {
+    std::string name, keys, group, hint;
+    bool ok = true;                  // can it run on the current selection?
+    std::string why;                 // what to do first, when it cannot
+    std::function<void()> run;
+};
+extern Tool& g_tool;
+extern float g_rotSnapDeg;
+extern int   g_snapTarget;
+extern float g_snapRadiusPct;
+extern int  g_symDefaultMask;
+extern bool  g_terrainSculpt;
+extern float g_terrainRadius;
+extern float g_terrainStrength;
+extern bool  g_meshEdit;
+extern okay::GameObject* g_meshEditObj;
+extern int   g_meshSelMode;
+extern std::vector<int> g_meshSelVerts;
+extern std::vector<int> g_meshSelFaces;
+extern std::vector<std::pair<int,int>> g_meshSelEdges;
+extern float g_extrudeDist;
+extern float g_insetAmt;
+extern bool  g_meshSculpt;
+extern int   g_sculptMode;
+extern float g_sculptRadius, g_sculptStrength;
+extern bool  g_meshSymX;
+extern bool  g_meshSymY;
+extern bool  g_meshSymZ;
+extern int   g_mePivot;
+extern bool  g_paintVertex;
+extern float g_paintHardness;
+extern std::vector<okay::Vec3> g_curvePts;
+extern bool  g_curveClosed;
+extern float g_curveTension;
+extern bool  g_curveShow;
+extern bool  g_meshSoftSel;
+extern float g_meshSoftRadius;
+extern bool  g_meshPaint;
+extern float g_paintColor[4];
+extern float g_paintRadius, g_paintBlend;
+extern PolyTool g_ptool;
+extern int   g_bevelSegments;
+extern float g_bevelProfile;
+extern okay::modeling::EditTransformSession g_meModal;
+extern std::vector<std::string> g_recentTools;
+extern std::string g_mdlFind, g_mdlHint;
+extern int g_mdlCurPage;
+extern const ImGuiWindow* g_mdlRoot;
+extern std::vector<MeshUndoStep> g_meshUndo, g_meshRedo;
+extern std::string g_lastCmdName;
+extern bool g_cmdPaletteRequest;
+extern float g_reduceRatio;
+extern int   g_quadTarget;
+extern bool  g_quadAllQuads;
+extern float g_bevelWeight;
+extern float g_creaseW;
+extern float g_wrapOffset;
+bool ApplyPoly(okay::editor::EditorState& ed, okay::MeshRenderer* mr, const std::function<bool(okay::modeling::PolyMesh&)>& op, bool undo = true);
+std::vector<ModelCmd> BuildModelCmds(okay::editor::EditorState& ed, okay::MeshRenderer* mr);
+bool CheckerDeselectNow(okay::Mesh& m);
+const okay::modeling::PolyMesh& EditPoly(okay::Mesh& m);
+const std::vector<std::pair<int, int>>& EditPolyEdges(okay::Mesh& m);
+void EditUndoPoint(okay::editor::EditorState& ed, okay::MeshRenderer* mr);
+okay::MeshRenderer* EditedRenderer();
+void EndPolyTool(bool keep);
+void FlipNormalsNow(okay::Mesh& m);
+okay::ui2d::Tex GetPrimitiveThumb(const char* name);
+void LoadMeshFileInto(okay::editor::EditorState& ed, okay::MeshRenderer* mr);
+void MdlMark(const char* label);
+bool MeshUndo(bool redo);
+bool ModelOp(okay::editor::EditorState& ed, okay::MeshRenderer* mr, const char* label, const std::function<void(okay::Mesh&)>& fn);
+std::uint64_t PolyTopologyKey(const okay::Mesh& m);
+okay::ui2d::Tex RenderObjectThumb(okay::Scene& sc, okay::GameObject* root);
+void SaveMeshAssetButton(okay::editor::EditorState& ed, okay::GameObject* go, okay::MeshRenderer* mr);
+void SaveMeshAssetNow(okay::editor::EditorState& ed, okay::GameObject* go, okay::MeshRenderer* mr);
+int SelectBoundaryLoopNow(okay::Mesh& m);
+int SelectProblemEdgesNow(okay::Mesh& m, bool borders, bool nonManifold);
+okay::modeling::EdgeList SelectedPolyEdges(okay::Mesh& m);
+void SetMeshEditMode(okay::editor::EditorState& ed, okay::GameObject* go, bool on);
+void ShapeOpButton(okay::editor::EditorState& ed, okay::MeshRenderer* mr, okay::modeling::ShapeOp op, bool smallButton, const char* idSuffix);
+bool ToolButton(const char* label, bool ok, const char* why, bool smallButton = false);
+void RunModelCmd(const ModelCmd& c);
 #if defined(OKAY_XBOX_UWP_EXPORT)
 // The last Xbox export's result (main.cpp), set by Build Game's Xbox export.
 extern bool g_xboxExportOk;

@@ -72,22 +72,7 @@ inline float OkayTestExp(float x) { return float(std::exp(double(x))); }
 #include <string>
 #include <vector>
 
-// InputActions.cpp's and Gestures.cpp's links to the rest of OkayInput (the runtime's tables, the recorder, the debug
-// overlay, the asset reader): never called by this test.
-namespace okay {
-static ActionSet g_unusedSet;
-ActionSet& InputRuntime::Actions() { return g_unusedSet; }
-ActionSet* InputRuntime::ActionsIfBuilt() { return nullptr; }
-void InputRuntime::RebuildActions() {}
-unsigned InputRuntime::ActionsSerial() { return 0; }
-void InputRuntime::ForEachSet(void (*)(ActionSet&, const void*), const void*) {}
-void InputRuntime::SyncPlayer0() {}
-void InputRuntime::Update(float) {}
-void InputRecorder::BeginFrame(float) {}
-void InputRecorder::EndFrame(float) {}
-void InputDebug::Record() {}
-std::vector<std::string> BindingParts(const InputBinding&) { return {}; }
-}  // namespace okay
+#include "okayinput_unused_links.hpp"
 
 using namespace okay;
 
@@ -515,7 +500,13 @@ void CompareSteps() {
         }
         // A list of steps.
         std::string list;
-        for (uint32_t k = 0, n = r.Below(4); k < n; ++k) list += (k ? (r.Below(2) ? " " : ";") : "") + StepText(r);
+        for (uint32_t k = 0, n = r.Below(4); k < n; ++k) {
+            // Each draw in its own statement: the two operands of + are unsequenced, and compilers take them in
+            // different orders (g++ on x86-64 right to left, g++ on AArch64 and clang++ left to right), which made
+            // different inputs on ARM64. This is the order the expected output was made with.
+            const std::string step = StepText(r);
+            list += (k ? (r.Below(2) ? " " : ";") : "") + step;
+        }
         std::vector<Processor> cl;
         const bool clok = ParseProcessors(list, cl);
         const std::string ct = clok ? ProcessorsToString(cl) : std::string();
@@ -803,7 +794,8 @@ std::string OverrideText(InputRandom& r) {
         const uint32_t kind = r.Below(5);
         std::string line;
         if (kind == 0) {
-            line = "ov " + ActionName(r) + " " + std::to_string((int)r.Below(4) - 1) + " ";
+            const int player = (int)r.Below(4) - 1;   // before ActionName: the operands of + are unsequenced (above)
+            line = "ov " + ActionName(r) + " " + std::to_string(player) + " ";
             for (uint32_t p = 0, np = 1 + r.Below(4); p < np; ++p) line += (p ? "," : "") + Pick(r, kPartPool);
         } else if (kind == 1) {
             line = "ovlist " + ActionName(r) + " ";

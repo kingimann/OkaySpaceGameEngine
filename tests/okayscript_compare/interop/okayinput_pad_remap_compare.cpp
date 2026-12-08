@@ -8,7 +8,7 @@
 // sent to four keys or to the mouse; up to three layers held by a button (also by none or a number that is no button).
 // Random player settings (the defaults, random ones and odd ones) and random frames (sticks past full, triggers below 0
 // and past 1, every button bit, NaN and infinities) and frame times (also zero, negative and long stalls): the same
-// fed frame (the same bits), the same keys in the same order, mouse buttons, mouse movement and layer, from
+// fed frame (the same bits), the same keys in the same order, mouse buttons, mouse movement (a NaN there only as a NaN) and layer, from
 // RemapControls, ProcessRemapped and ProcessWithOutputs; ProcessStick and ProcessTrigger alone on their own random
 // settings; PadPointer::Apply over runs of frames with and without the real mouse moving, in a window and without one.
 // The curve is powf. okay.math's float pow is correctly rounded; glibc's (and MinGW's) powf is sometimes one unit in the
@@ -37,6 +37,7 @@ inline float OkayTestPow(float x, float y) { return float(std::pow(double(x), do
 #include "../../../okayinput/src/Haptics.cpp"
 
 #include "compare_util.hpp"
+#include "okayinput_remap_c.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -45,28 +46,10 @@ inline float OkayTestPow(float x, float y) { return float(std::pow(double(x), do
 #include <vector>
 
 using namespace okay;
+using namespace okay_remap_c;
 
 namespace {
 struct V2C { float x, y; };
-struct AxisC { bool hasInner, hasOuter, hasCurve, hasShape; float inner, outer, curve, sensitivity; int32_t shape; };
-struct PadOutC { uint8_t kind; uint8_t key; int32_t mouse; };
-struct StickOutC { uint8_t kind; uint8_t keys[4]; float speed; };
-struct EntryC {
-    int32_t target[17];
-    bool swapSticks;
-    bool invert[4];
-    AxisC stick[2], trigger[2];
-    PadOutC out[17];
-    StickOutC stickOut[2];
-};
-struct LayerC {
-    int32_t hold;
-    bool set[17];
-    int32_t target[17];
-    PadOutC out[17];
-    bool stickSet[2];
-    StickOutC stick[2];
-};
 struct FrameC { V2C left, right; float lt, rt; uint32_t mask; };
 struct EmitC { FrameC fed; uint32_t mouse; V2C mouseMove; int32_t layer; int32_t keyCount; uint8_t keys[32]; };
 struct PointerC { V2C offset, lastSystem; bool seen; };
@@ -164,18 +147,6 @@ void RandEntry(InputRandom& r, PadRemapEntry& e) {
             e.layers.push_back(l);
         }
     }
-}
-
-PadOutC OutC(const PadOutput& o) { return PadOutC{(uint8_t)o.kind, (uint8_t)o.key, o.mouse}; }
-StickOutC StickC(const StickOutput& s) {
-    StickOutC c{};
-    c.kind = (uint8_t)s.kind;
-    for (int k = 0; k < 4; ++k) c.keys[k] = (uint8_t)s.keys[k];
-    c.speed = s.speed;
-    return c;
-}
-AxisC AxisOf(const RemapAxisShape& a) {
-    return AxisC{a.hasInner, a.hasOuter, a.hasCurve, a.hasShape, a.inner, a.outer, a.curve, a.sensitivity, (int32_t)a.shape};
 }
 
 void ToC(const PadRemapEntry& e, EntryC& c, std::vector<LayerC>& layers) {
@@ -303,8 +274,12 @@ void CompareBlocks() {
             okay_input_pad_process_with_outputs(&ec, lp, layers.size(), &player, FrameOf(raw), dt, &oe);
             ok = SameFrame(ce.fed, oe.fed, "outputs fed", i) && ok;
             ok = SameIntShown(ce.mouse, oe.mouse, "outputs mouse", i) && ok;
-            ok = SameBits(ce.mouseMove.x, oe.mouseMove.x, "outputs move", i) && ok;
-            ok = SameBits(ce.mouseMove.y, oe.mouseMove.y, "outputs move", i) && ok;
+            // Mouse movement: the same bits, but a NaN only as a NaN. A NaN made here (0 times an infinite speed,
+            // or infinities that cancel) has the CPU's sign (x86-64 sets it, AArch64 does not), and g++ on AArch64 writes
+            // `y -= v * step` as y + (-(v * step)), which flips that NaN's sign; the port subtracts. IEEE 754 does
+            // not give a NaN's sign here, so neither is wrong (design note: "its sign is not the source's choice").
+            ok = SameFloat(ce.mouseMove.x, oe.mouseMove.x, "outputs move", i, true) && ok;
+            ok = SameFloat(ce.mouseMove.y, oe.mouseMove.y, "outputs move", i, true) && ok;
             ok = SameIntShown(ce.layer, oe.layer, "outputs layer", i) && ok;
             ok = SameIntShown((long long)ce.keys.size(), oe.keyCount, "outputs keys", i) && ok;
             for (size_t k = 0; k < ce.keys.size() && k < 32; ++k)

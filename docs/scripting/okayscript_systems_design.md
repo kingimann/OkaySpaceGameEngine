@@ -8068,7 +8068,7 @@ Possible IP conflicts: none found.
 
 ## 100. Compiler and library gaps from the OkayInput port, part 2 (2026-12-08)
 
-The OkayInput port's second step (design note 97.2, on its own branch `claude/okayscript-okayinput-2`) listed six
+The OkayInput port's second step (design note 97.2, merged to main while this was built) listed six
 language gaps it worked around, and note 98.7 left one hole open. Each was first written as a test that failed, then
 fixed (or decided), and the test passes. Built on the local branch `claude/okayscript-compiler-fixes-2` (from
 `claude/okayscript-borrows`).
@@ -8080,8 +8080,8 @@ fixed (or decided), and the test passes. Built on the local branch `claude/okays
   views are (`StrEq`, `StrCompare`). Two strings keep string's `Equals` and `Compare`; a string with a number is still
   refused. Tests: `run/string_eq_view` (both orders, every operator, a new string from a call, List items' fields),
   `bad/string_eq_number`.
-- **A module function named `Joined` (97.2 gap 5): already fixed** on this line by note 98.3/98.7's `NamesNoValue` (a
-  query's source that is a module's name is not a query). The port's branch was made before that fix. The test
+- **A module function named `Joined` (97.2 gap 5): already fixed** by note 98.3/98.7's `NamesNoValue` (a query's
+  source that is a module's name is not a query). The port was written before that fix. The test
   `run/module_query_name` now also calls a `Joined` with a `ref` argument and no result, and a `Sorted`, through the
   module's name and through an alias, beside a real `xs.Joined(",")`.
 - **`in` as a parameter name (97.2 gap 6): kept a keyword, by design.** The lexer reserves twelve words (`var if else
@@ -8098,10 +8098,11 @@ fixed (or decided), and the test passes. Built on the local branch `claude/okays
   not UTF-8 (a file's or a player's bytes, which the engine's readers take as std::string does). They now cut with
   `ByteRange`; on UTF-8 every cut they make is where it was (next to an ASCII space, at a found separator), so their
   results do not change. Test: `run/text_byte_cuts` (multi-byte text, and bytes 0x80 and 0xC3 next to spaces and
-  separators). The port's `text_bytes.okay` (on its branch, not here) can then drop `TrimBytes` (`text.Trim`: the same
-  six spaces), `Sub`/`From` (`ByteRange`), `Begins` (`StartsWith`, a byte compare) and `LowerCopy` (`text.ToLower`, the
-  same ASCII rule); `FindByte`, `FindLastByte`, `SameNoCase` and `SplitTrim` have no library twin and stay there. That
-  change belongs to the port's branch (rule 19d: one copy), after this one merges.
+  separators). The port (merged to main while this was built, and merged in here) now calls the library for what it
+has: `text_bytes.okay` dropped `TrimBytes` (`text.Trim`: the same six spaces), `Sub` (`text.ByteRange`), `Begins`
+(`text.StartsWith`, a byte compare) and `LowerCopy` (`text.ToLower`, the same ASCII rule); `From`, `IsSpace`,
+`FindByte`, `FindLastByte`, `SameNoCase` and `SplitTrim` have no library twin and stay there (rule 19d: one copy).
+The OkayInput compare programs were run again after the change (results below).
 - **A number argument that changes the lent place's List (98.7 "Not done"), closed.**
   `xs.At(0).items.Push(Grow(ref xs))` compiled: a number is a copy, so its argument was not looked at, but Grow runs
   before the push and can move the item the push's receiver is in. A number (or literal copy) argument is now refused
@@ -8130,14 +8131,15 @@ fixed (or decided), and the test passes. Built on the local branch `claude/okays
 
 **Results** (`okayscript/native/build.sh --test`): native programs 335 (linux-x64), 333 (linux-arm64, simulator), 336
 (windows-x64, stand-ins) passed, 0 failed; panic programs 74 / 70 / 70, 0 failed; bad programs 651 on each target, 0
-failed; interop programs 70 (linux-x64), 70 (shared), 67 (stand-ins) passed, 0 failed, linux-arm64 objects of 69
-programs built; commands 20, shipped examples all passed; bench_check: no benchmark more than 2% above its baseline
+failed; after merging main (the OkayInput part 2 port) and moving it onto the library: interop programs 72
+(linux-x64), 72 (shared), 69 (stand-ins) passed, 0 failed (okayinput_actions_compare and
+okayinput_pad_remap_file_compare among them, 0 differences), linux-arm64 objects of 71 programs built; commands 20, shipped examples all passed; bench_check: no benchmark more than 2% above its baseline
 (text_bench 3.45% fewer arm64 instructions, ByteRange's cut has no character check). The wiki examples: 423 of 423.
 
 **Not done.** Two `ref` locals into one List at once (98.5) still end each other: `s.actions.At(0).uses += 1` ends a
-`ref` local to `s.actions.At(1)` (At is a `ref this` call on the List). The port's own workarounds (`AsStr()` on the
-left, `JoinList`, the two `ref var`s, the blocks, the `text_bytes` helpers that now have library twins) are on its
-branch and were not changed here.
+`ref` local to `s.actions.At(1)` (At is a `ref this` call on the List). The port's other workarounds (`AsStr()` on the
+left, `JoinList`, the two `ref var`s, the blocks) still compile and were left as they are; they can be simplified
+when that code is next changed.
 
 **Written from** our own checker and library (general compiler ideas: access paths, liveness of names in loops). Our own
 code; no other compiler's or library's code. **Possible IP conflicts:** none found.

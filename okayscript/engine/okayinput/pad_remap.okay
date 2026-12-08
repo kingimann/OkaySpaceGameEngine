@@ -484,7 +484,7 @@ function StyleKey(int s) -> string_view {
     return "generic"
 }
 function StyleFromKey(string_view key, ref int out) -> bool {
-    string l = tb.LowerCopy(key)
+    string l = text.ToLower(key)
     if (l.AsStr() == "xbox") {
         out = STYLE_XBOX
         return true
@@ -516,7 +516,7 @@ function MouseName(int b) -> string_view {
 }
 // MouseButtonFromName: left, right, middle, back, forward (any case), or -1.
 public function MouseButtonFromName(string_view name) -> int {
-    string l = tb.LowerCopy(name)
+    string l = text.ToLower(name)
     for (int i = 0; i < 5; i++) {
         if (l.AsStr() == MouseName(i)) { return i }
     }
@@ -612,7 +612,7 @@ function Words(string_view line) -> List<string> {
 }
 
 function InvertIndex(string_view w) -> int {
-    string l = tb.LowerCopy(w)
+    string l = text.ToLower(w)
     if (l.AsStr() == "lx") { return 0 }
     if (l.AsStr() == "ly") { return 1 }
     if (l.AsStr() == "rx") { return 2 }
@@ -620,14 +620,14 @@ function InvertIndex(string_view w) -> int {
     return -1
 }
 function StickIndex(string_view w) -> int {
-    string l = tb.LowerCopy(w)
+    string l = text.ToLower(w)
     if (l.AsStr() == "left") { return 0 }
     if (l.AsStr() == "right") { return 1 }
     return -1
 }
 // AxisOf: 0 left stick, 1 right stick, 2 left trigger, 3 right trigger, -1 none.
 function AxisIndex(string_view w) -> int {
-    string l = tb.LowerCopy(w)
+    string l = text.ToLower(w)
     if (l.AsStr() == "left") { return 0 }
     if (l.AsStr() == "right") { return 1 }
     if (l.AsStr() == "lt") { return 2 }
@@ -704,7 +704,7 @@ function DeviceLine(ref Reader r, string_view t, List<string> w) -> bool {
     e.entry = NewEntry()
     e.line = r.ln
     if (w.Length() < 2) { return Fail(ref r, "device needs: any, type, usb, name or id") }
-    string how = tb.LowerCopy(w[1])
+    string how = text.ToLower(w[1])
     if (how.AsStr() == "any" && w.Length() == 2) {
         e.match = MATCH_ANY
     } else if (how.AsStr() == "type" && w.Length() == 3) {
@@ -729,7 +729,7 @@ function DeviceLine(ref Reader r, string_view t, List<string> w) -> bool {
     } else if (how.AsStr() == "name" && w.Length() >= 3) {
         e.match = MATCH_NAME
         long at = text.Find(t, w[1].AsStr())
-        e.name = string(tb.TrimBytes(tb.From(t, (at as unsigned long) + w[1].Length())))
+        e.name = string(text.Trim(tb.From(t, (at as unsigned long) + w[1].Length())))
     } else if (how.AsStr() == "id" && w.Length() == 3) {
         e.match = MATCH_ID
         if (w[2].Length() == 0 || w[2].Length() > 8) { return Fail(ref r, "id must be up to 8 hex digits") }
@@ -753,7 +753,7 @@ function DeviceLine(ref Reader r, string_view t, List<string> w) -> bool {
 // One statement inside a block; false (with the error) when it is wrong.
 function Statement(ref Reader r, string_view t, List<string> w, string_view kw) -> bool {
     if (kw == "layer") {
-        if (w.Length() != 4 || tb.LowerCopy(w[2]).AsStr() != "hold") { return Fail(ref r, "layer needs: layer <name> hold <button>") }
+        if (w.Length() != 4 || text.ToLower(w[2]).AsStr() != "hold") { return Fail(ref r, "layer needs: layer <name> hold <button>") }
         int h = k.GamepadButtonFromName(w[3])
         if (h < 0) { return Fail(ref r, Quoted("unknown button ", w[3], "")) }
         ref var blk = r.p.entries.At(r.cur as unsigned long)
@@ -791,8 +791,8 @@ function Statement(ref Reader r, string_view t, List<string> w, string_view kw) 
         if (w.Length() < 3) { return Fail(ref r, "key needs a button and a key name") }
         int a = k.GamepadButtonFromName(w[1])
         if (a < 0) { return Fail(ref r, Quoted("unknown button ", w[1], "")) }
-        string r1 = string(tb.TrimBytes(tb.From(t, w[0].Length())))
-        string rest = string(tb.TrimBytes(tb.From(r1, w[1].Length())))
+        string r1 = string(text.Trim(tb.From(t, w[0].Length())))
+        string rest = string(text.Trim(tb.From(r1, w[1].Length())))
         unsigned char key = 0
         if (!KeyOf(rest, ref key)) { return Fail(ref r, Quoted("unknown key ", rest, "")) }
         SetButton(ref r, a, a, PadOut { kind = OUT_KEY, key = key, mouse = 0 })
@@ -845,7 +845,7 @@ function Statement(ref Reader r, string_view t, List<string> w, string_view kw) 
         }
         if (kw == "shape") {
             if (!isStick || w.Length() != 3) { return Fail(ref r, "shape needs left or right, then radial or axial") }
-            string v = tb.LowerCopy(w[2])
+            string v = text.ToLower(w[2])
             if (v.AsStr() == "radial") {
                 s.shape = SHAPE_RADIAL
             } else if (v.AsStr() == "axial") {
@@ -922,14 +922,14 @@ public function ParsePadRemap(string_view textIn, ref Profile out, ref string er
     while (i < textIn.length) {   // std::getline: a last piece after the last '\n' is a line when it is not empty
         long nl = tb.FindByte(textIn, 10, i)
         unsigned long e = if (nl < 0) textIn.length else nl as unsigned long
-        string_view line = tb.Sub(textIn, i, e)
+        string_view line = text.ByteRange(textIn, i, e)
         i = e + 1
         r.ln = r.ln + 1
-        if (line.length > 0 && line[line.length - 1] == 13) { line = tb.Sub(line, 0, line.length - 1) }
-        string_view t = tb.TrimBytes(line)
+        if (line.length > 0 && line[line.length - 1] == 13) { line = text.ByteRange(line, 0, line.length - 1) }
+        string_view t = text.Trim(line)
         if (t.length == 0 || t[0] == 35) { continue }
         List<string> w = Words(t)
-        string kw = tb.LowerCopy(w[0])
+        string kw = text.ToLower(w[0])
         if (!header) {
             float ver = 0.0
             if (w.Length() != 2 || kw.AsStr() != "okayremap" || !ParseDecimal(w[1], ref ver) || ver < 1.0 || ver != math.Floor(ver)) {
@@ -952,9 +952,9 @@ public function ParsePadRemap(string_view textIn, ref Profile out, ref string er
         if (kw.AsStr() == "keyboard-map" || kw.AsStr() == "keyboard-block") {
             ok = KeyboardLine(ref r, w, kw.AsStr() == "keyboard-map")
         } else if (kw.AsStr() == "name") {
-            r.p.name = string(tb.TrimBytes(tb.From(t, w[0].Length())))
+            r.p.name = string(text.Trim(tb.From(t, w[0].Length())))
         } else if (kw.AsStr() == "game") {
-            r.p.game = string(tb.TrimBytes(tb.From(t, w[0].Length())))
+            r.p.game = string(text.Trim(tb.From(t, w[0].Length())))
         } else if (kw.AsStr() == "device") {
             ok = DeviceLine(ref r, t, w)
         } else if (!IsStatement(kw)) {
@@ -989,7 +989,7 @@ public function ParsePadRemap(string_view textIn, ref Profile out, ref string er
 function OneLine(string_view s) -> string {
     string o = string()
     for (unsigned long i = 0; i < s.length; i++) { o.PushByte(if (s[i] == 10 || s[i] == 13) 32 else s[i]) }
-    return string(tb.TrimBytes(o))
+    return string(text.Trim(o))
 }
 
 function Hex(ref string o, unsigned long v, unsigned long digits) { o.AppendHex(v, digits) }

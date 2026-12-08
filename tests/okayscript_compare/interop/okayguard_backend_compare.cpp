@@ -90,26 +90,10 @@ namespace {
 using namespace okayac;
 using namespace okayac::backend;
 
-template <class F>
-std::string Out(F f) {
-    std::string b(4096, '\0');
-    const uint64_t n = f(reinterpret_cast<uint8_t*>(&b[0]), b.size());
-    if (n > b.size()) {
-        b.assign(n, '\0');
-        f(reinterpret_cast<uint8_t*>(&b[0]), b.size());
-    }
-    b.resize(n);
-    return b;
-}
-#define BUF(call) Out([&](uint8_t* o_, uint64_t r_) { return call; })
+#define BUF(call) RoomText([&](uint8_t* o_, uint64_t r_) { return call; })
 
-int compared = 0, bad = 0;
-bool Check(const std::string& a, const std::string& b, const char* what, int i) {
-    ++compared;
-    if (SameTextShown(a, b, what, i)) return true;
-    ++bad;
-    return false;
-}
+int& compared = TextsCompared();
+int& bad = CountedBad();
 std::string B(bool b) { return b ? "1" : "0"; }
 std::string ReqText(const Request& r) { return r.method + "\n" + r.path + "\n" + r.header + "\n" + r.function + "\n" + r.body; }
 std::string Built(bool ok, const Request& r, const std::string& err) { return ok ? "1" + ReqText(r) : "0" + err; }
@@ -187,7 +171,7 @@ std::string TimeText(InputRandom& r) {
 
 // A random JSON value (the shapes PostgREST sends, and some it never would).
 std::string JsonValue(InputRandom& r, int depth);
-std::string JsonString(InputRandom& r) {
+std::string JsonString(InputRandom& r) {   // dup-allow: random JSON string texts for the reader under test, not an escape
     static const char* parts[] = {"a", "okt1.abc.def", "banned", "machine", "account", "address", "\\n", "\\\"", "\\u00e9", "\\ud83d\\ude00",
                                   "\\ud83d", "\\udc00x", "\\x", "2026-10-25T12:00:00.123+00:00", "open", "reviewing", "does not exist",
                                   "permission denied", "\t", "\\/", "\xc3\xa9"};
@@ -280,46 +264,46 @@ std::string RowsBody(InputRandom& r) {
 void Values(InputRandom& r) {
     for (int i = 0; i < 20000; ++i) {
         const std::string u = Uuid(r), hw = HwHash(r);
-        Check(B(IsUuid(u)) + B(IsHwHash(hw)), B(okay_guard_backend_is_uuid(A_(u))) + B(okay_guard_backend_is_hw_hash(A_(hw))), "uuid and hash", i);
+        SameTextCounted(B(IsUuid(u)) + B(IsHwHash(hw)), B(okay_guard_backend_is_uuid(A_(u))) + B(okay_guard_backend_is_hw_hash(A_(hw))), "uuid and hash", i);
         const std::string t = AnyText(r, 12);
         const size_t cap = r.Below(4) == 0 ? r.Below(8) : r.Below(80);
         const bool keep = r.Below(2) == 0;
-        Check(og::CleanText(t, cap, keep), BUF(okay_guard_backend_clean_text(A_(t), cap, keep, o_, r_)), "clean text", i);
-        Check(Text(t, cap, keep), BUF(okay_guard_backend_text(A_(t), cap, keep, o_, r_)), "text", i);
-        Check(og::UrlEncodePath(t), BUF(okay_guard_backend_url_encode(A_(t), o_, r_)), "url path", i);
-        Check(RedactPaths(t), BUF(okay_guard_backend_redact(A_(t), o_, r_)), "redact", i);
+        SameTextCounted(og::CleanText(t, cap, keep), BUF(okay_guard_backend_clean_text(A_(t), cap, keep, o_, r_)), "clean text", i);
+        SameTextCounted(Text(t, cap, keep), BUF(okay_guard_backend_text(A_(t), cap, keep, o_, r_)), "text", i);
+        SameTextCounted(og::UrlEncodePath(t), BUF(okay_guard_backend_url_encode(A_(t), o_, r_)), "url path", i);
+        SameTextCounted(RedactPaths(t), BUF(okay_guard_backend_redact(A_(t), o_, r_)), "redact", i);
         const std::string tt = TimeText(r);
-        Check(std::to_string(ParseTime(tt)), std::to_string(okay_guard_backend_parse_time(A_(tt))), "parse time", i);
+        SameTextCounted(std::to_string(ParseTime(tt)), std::to_string(okay_guard_backend_parse_time(A_(tt))), "parse time", i);
         const uint32_t range = r.Below(4);
         long when = (long)(r.Next() % 4000000000ull);
         if (range == 1) when = -when;
         if (range == 2) when = (long)(r.Next() % 300000000000000ull) - 100000000000000l;
         if (range == 3) when = 86400l * ((long)r.Below(200000) - 100000) + (long)r.Below(3) - 1;   // day edges, before 1970 too
-        Check(IsoTime(when), BUF(okay_guard_backend_iso_time(when, o_, r_)), "iso time", i);
-        Check(std::to_string(ParseTime(IsoTime(when))), std::to_string(okay_guard_backend_parse_time(A_(IsoTime(when)))), "time back", i);
+        SameTextCounted(IsoTime(when), BUF(okay_guard_backend_iso_time(when, o_, r_)), "iso time", i);
+        SameTextCounted(std::to_string(ParseTime(IsoTime(when))), std::to_string(okay_guard_backend_parse_time(A_(IsoTime(when)))), "time back", i);
         const long y = (long)r.Below(40000) - 20000;
         const unsigned m = 1 + r.Below(12), d = 1 + r.Below(31);
-        Check(std::to_string(DaysFromCivil(y, m, d)), std::to_string(okay_guard_backend_days_from_civil(y, m, d)), "days from civil", i);
+        SameTextCounted(std::to_string(DaysFromCivil(y, m, d)), std::to_string(okay_guard_backend_days_from_civil(y, m, d)), "days from civil", i);
         const int choice = (int)r.Below(7) - 1;
-        Check(std::to_string(ExpiryFor(choice, when)), std::to_string(okay_guard_backend_expiry_for(choice, when)), "expiry", i);
+        SameTextCounted(std::to_string(ExpiryFor(choice, when)), std::to_string(okay_guard_backend_expiry_for(choice, when)), "expiry", i);
         const std::string st = PickFrom(r, std::vector<std::string>{"open", "reviewing", "actioned", "dismissed", "Open", "", "closed"});
-        Check(B(ValidStatus(st)), B(okay_guard_backend_valid_status(A_(st))), "status", i);
+        SameTextCounted(B(ValidStatus(st)), B(okay_guard_backend_valid_status(A_(st))), "status", i);
         std::string aud = r.Below(2) ? "arena-" + std::to_string(r.Below(9)) : AnyText(r, 3);
         if (r.Below(3) == 0) aud += "!";
         std::string cnf = r.Below(2) ? std::string() : AnyText(r, 2);
         cnf += HexText(r, cnf.empty() ? 43 : 41);
-        Check(B(IsTicketAudience(aud)) + B(IsKeyBinding(cnf)), B(okay_guard_backend_is_audience(A_(aud))) + B(okay_guard_backend_is_binding(A_(cnf))),
+        SameTextCounted(B(IsTicketAudience(aud)) + B(IsKeyBinding(cnf)), B(okay_guard_backend_is_audience(A_(aud))) + B(okay_guard_backend_is_binding(A_(cnf))),
               "audience and binding", i);
         const std::string ev = r.Below(3) == 0 ? std::string(16384, ' ') + "{}" : JsonValue(r, 0);
-        Check(B(ValidEvidence(ev)), B(okay_guard_backend_valid_evidence(A_(ev))), "valid evidence", i);
+        SameTextCounted(B(ValidEvidence(ev)), B(okay_guard_backend_valid_evidence(A_(ev))), "valid evidence", i);
     }
     for (int i = 0; i < 2000; ++i) {
         std::vector<std::string> ids;
         std::string lines;
         const uint32_t n = r.Below(6);
         for (uint32_t k = 0; k < n; ++k) { ids.push_back(Uuid(r)); lines += ids.back() + "\n"; }
-        Check(backend::detail::InList(ids), BUF(okay_guard_backend_in_list(A_(lines), o_, r_)), "in list", i);
-        Check(ReqText(Usernames(ids)), BUF(okay_guard_backend_usernames(A_(lines), o_, r_)), "usernames request", i);
+        SameTextCounted(backend::detail::InList(ids), BUF(okay_guard_backend_in_list(A_(lines), o_, r_)), "in list", i);
+        SameTextCounted(ReqText(Usernames(ids)), BUF(okay_guard_backend_usernames(A_(lines), o_, r_)), "usernames request", i);
     }
 }
 
@@ -331,58 +315,58 @@ void Builders(InputRandom& r) {
         Request q;
         std::string err;
         bool ok = FileReport(uid, game, reason, details, hw, q, &err);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_file_report(A_(uid), A_(game), A_(reason), A_(details), A_(hw), o_, r_)), "file report", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_file_report(A_(uid), A_(game), A_(reason), A_(details), A_(hw), o_, r_)), "file report", i);
         q = Request(); err.clear();
         ok = FileServerKick(uid, game, reason, details, q, &err, ev);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_server_kick(A_(uid), A_(game), A_(reason), A_(details), A_(ev), o_, r_)), "server kick", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_server_kick(A_(uid), A_(game), A_(reason), A_(details), A_(ev), o_, r_)), "server kick", i);
         q = Request();
         ok = FileClientCheck(game, reason, details, hw, q);
-        Check(Built(ok, q, std::string()), BUF(okay_guard_backend_client_check(A_(game), A_(reason), A_(details), A_(hw), o_, r_)), "client check", i);
-        Check(ReqText(MyBans(hw)), BUF(okay_guard_backend_my_bans(A_(hw), o_, r_)), "my bans", i);
+        SameTextCounted(Built(ok, q, std::string()), BUF(okay_guard_backend_client_check(A_(game), A_(reason), A_(details), A_(hw), o_, r_)), "client check", i);
+        SameTextCounted(ReqText(MyBans(hw)), BUF(okay_guard_backend_my_bans(A_(hw), o_, r_)), "my bans", i);
         const long id = (long)r.Below(5) - 1;
         q = Request(); err.clear();
         ok = FileAppeal(id, details, hw, q, &err);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_file_appeal(id, A_(details), A_(hw), o_, r_)), "appeal", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_file_appeal(id, A_(details), A_(hw), o_, r_)), "appeal", i);
         const std::string st = PickFrom(r, std::vector<std::string>{"open", "reviewing", "actioned", "dismissed", "accepted", "rejected", "", "x"});
         const int limit = (int)r.Below(400) - 50;
-        Check(ReqText(ListReports(st, limit)), BUF(okay_guard_backend_list_reports(A_(st), limit, o_, r_)), "list reports", i);
+        SameTextCounted(ReqText(ListReports(st, limit)), BUF(okay_guard_backend_list_reports(A_(st), limit, o_, r_)), "list reports", i);
         q = Request(); err.clear();
         ok = SetReportStatus(id, st, reason, q, &err);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_set_report_status(id, A_(st), A_(reason), o_, r_)), "report status", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_set_report_status(id, A_(st), A_(reason), o_, r_)), "report status", i);
         const long now = 1700000000l + (long)r.Below(100000000);
         const uint32_t u = r.Below(4);
         const long until = u == 0 ? 0 : u == 1 ? now - (long)r.Below(1000) : now + (long)r.Below(10000000);
         const long report = (long)r.Below(4) - 1;
         q = Request(); err.clear();
         ok = BanPlayer(uid, hw, reason, until, report, now, q, &err);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_ban_player(A_(uid), A_(hw), A_(reason), until, report, now, o_, r_)), "ban player", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_ban_player(A_(uid), A_(hw), A_(reason), until, report, now, o_, r_)), "ban player", i);
         q = Request(); err.clear();
         ok = Unban(id, reason, q, &err);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_unban(id, A_(reason), o_, r_)), "unban", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_unban(id, A_(reason), o_, r_)), "unban", i);
         const bool active = r.Below(2) == 0;
-        Check(ReqText(ListBans(active, now)), BUF(okay_guard_backend_list_bans(active, now, o_, r_)), "list bans", i);
-        Check(ReqText(ListAppeals(st)), BUF(okay_guard_backend_list_appeals(A_(st), o_, r_)), "list appeals", i);
+        SameTextCounted(ReqText(ListBans(active, now)), BUF(okay_guard_backend_list_bans(active, now, o_, r_)), "list bans", i);
+        SameTextCounted(ReqText(ListAppeals(st)), BUF(okay_guard_backend_list_appeals(A_(st), o_, r_)), "list appeals", i);
         q = Request(); err.clear();
         ok = DecideAppeal(id, active, reason, q, &err);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_decide_appeal(id, active, A_(reason), o_, r_)), "decide appeal", i);
-        Check(ReqText(UserByName(game)), BUF(okay_guard_backend_user_by_name(A_(game), o_, r_)), "user by name", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_decide_appeal(id, active, A_(reason), o_, r_)), "decide appeal", i);
+        SameTextCounted(ReqText(UserByName(game)), BUF(okay_guard_backend_user_by_name(A_(game), o_, r_)), "user by name", i);
         const std::string server = r.Below(4) ? "arena-" + std::to_string(r.Below(9)) : AnyText(r, 2);
-        Check(ReqText(SessionTicket(server, hw)), BUF(okay_guard_backend_ticket_simple(A_(server), A_(hw), o_, r_)), "ticket request", i);
+        SameTextCounted(ReqText(SessionTicket(server, hw)), BUF(okay_guard_backend_ticket_simple(A_(server), A_(hw), o_, r_)), "ticket request", i);
         const std::string cnf = r.Below(3) == 0 ? std::string() : r.Below(4) ? HexText(r, 43) : HexText(r, 42);
         const uint32_t dk = r.Below(6);
         const std::string dev = dk == 0 ? std::string() : dk == 1 ? "-.-.x" : dk == 2 ? "m1.-.c2" : dk == 3 ? "a.b" : HexText(r, 8) + "." + "-" + ".c";
         q = Request(); err.clear();
         ok = SessionTicket(server, hw, cnf, dev, q, &err);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_ticket(A_(server), A_(hw), A_(cnf), A_(dev), o_, r_)), "checked ticket request", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_ticket(A_(server), A_(hw), A_(cnf), A_(dev), o_, r_)), "checked ticket request", i);
         q = Request(); err.clear();
         ok = LinkedAccounts(uid, q, &err);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_linked(A_(uid), o_, r_)), "linked", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_linked(A_(uid), o_, r_)), "linked", i);
         q = Request(); err.clear();
         ok = BanWithDevices(uid, reason, until, report, now, q, &err);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_ban_devices(A_(uid), A_(reason), until, report, now, o_, r_)), "ban with devices", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_ban_devices(A_(uid), A_(reason), until, report, now, o_, r_)), "ban with devices", i);
         q = Request(); err.clear();
         ok = ReportEvidence(id, q, &err);
-        Check(Built(ok, q, err), BUF(okay_guard_backend_report_evidence(id, o_, r_)), "report evidence request", i);
+        SameTextCounted(Built(ok, q, err), BUF(okay_guard_backend_report_evidence(id, o_, r_)), "report evidence request", i);
     }
 }
 
@@ -404,7 +388,7 @@ void Parsers(InputRandom& r) {
                         F(x.reviewNote) + F(x.created) + "\n";
             rows += (int)rep.size();
         } else want = "no";
-        Check(want, BUF(okay_guard_backend_parse_reports(A_(body), o_, r_)), "reports", i);
+        SameTextCounted(want, BUF(okay_guard_backend_parse_reports(A_(body), o_, r_)), "reports", i);
         want.clear();
         std::vector<Ban> bans;
         if (ParseBans(body, bans)) {
@@ -413,14 +397,14 @@ void Parsers(InputRandom& r) {
                         F(x.lifted) + F(x.liftedFlag ? "1" : "0") + F(x.Active(now) ? "active" : "-") + "\n";
             rows += (int)bans.size();
         } else want = "no";
-        Check(want, BUF(okay_guard_backend_parse_bans(A_(body), now, o_, r_)), "bans", i);
+        SameTextCounted(want, BUF(okay_guard_backend_parse_bans(A_(body), now, o_, r_)), "bans", i);
         want.clear();
         std::vector<Appeal> ap;
         if (ParseAppeals(body, ap)) {
             for (const Appeal& x : ap)
                 want += F(x.id) + F(x.banId) + F(x.userId) + F(x.message) + F(x.status) + F(x.decisionNote) + F(x.created) + F(x.decided) + "\n";
         } else want = "no";
-        Check(want, BUF(okay_guard_backend_parse_appeals(A_(body), o_, r_)), "appeals", i);
+        SameTextCounted(want, BUF(okay_guard_backend_parse_appeals(A_(body), o_, r_)), "appeals", i);
         want.clear();
         std::vector<MyBan> mb;
         if (ParseMyBans(body, mb)) {
@@ -428,25 +412,25 @@ void Parsers(InputRandom& r) {
                 want += F(x.id) + F(x.until) + F(x.created) + F(x.reason) + F(x.appealStatus) + F(x.appealNote) + F((long)x.appealsLeft) +
                         F(x.CanAppeal() ? "can" : "-") + "\n";
         } else want = "no";
-        Check(want, BUF(okay_guard_backend_parse_my_bans(A_(body), o_, r_)), "my bans rows", i);
+        SameTextCounted(want, BUF(okay_guard_backend_parse_my_bans(A_(body), o_, r_)), "my bans rows", i);
         want.clear();
         std::map<std::string, std::string> names;
         if (ParseUsernames(body, names)) {
             for (const auto& kv : names) want += kv.first + "=" + kv.second + "\n";
         } else want = "no";
-        Check(want, BUF(okay_guard_backend_parse_usernames(A_(body), o_, r_)), "usernames", i);
+        SameTextCounted(want, BUF(okay_guard_backend_parse_usernames(A_(body), o_, r_)), "usernames", i);
         want.clear();
         std::vector<LinkedAccount> la;
         if (ParseLinkedAccounts(body, la)) {
             for (const LinkedAccount& x : la) want += F(x.userId) + F((long)x.sharedMachines) + F(x.lastSeen) + F(x.banned ? "1" : "0") + LinkedSummary(x) + "\n";
         } else want = "no";
-        Check(want, BUF(okay_guard_backend_parse_linked(A_(body), o_, r_)), "linked rows", i);
-        Check(ParseReportEvidence(body), BUF(okay_guard_backend_parse_report_evidence(A_(body), o_, r_)), "report evidence", i);
+        SameTextCounted(want, BUF(okay_guard_backend_parse_linked(A_(body), o_, r_)), "linked rows", i);
+        SameTextCounted(ParseReportEvidence(body), BUF(okay_guard_backend_parse_report_evidence(A_(body), o_, r_)), "report evidence", i);
         const std::string num = r.Below(3) ? JsonNumber(r) : body.substr(0, 70);
         int n1 = -7, n2 = -7;
         const bool c1 = ParseBanCount(num, n1);
         const bool c2 = okay_guard_backend_parse_ban_count(A_(num), &n2);
-        Check(B(c1) + (c1 ? std::to_string(n1) : ""), B(c2) + (c2 ? std::to_string(n2) : ""), "ban count", i);
+        SameTextCounted(B(c1) + (c1 ? std::to_string(n1) : ""), B(c2) + (c2 ? std::to_string(n2) : ""), "ban count", i);
         // the ticket service's answers and the error texts
         const long status = PickFrom(r, std::vector<long>{0, 200, 200, 403, 403, 401, 404, 500, 429, 400});
         std::string tb = body;
@@ -464,10 +448,10 @@ void Parsers(InputRandom& r) {
         if (tk == 2) tb = "{\"message\":" + JsonString(r) + "}";
         TicketReply tr;
         const bool tok = ParseTicket(status, tb, tr);
-        Check(std::string(tok ? "1|" : "0|") + F(tr.ticket) + F(tr.exp) + F(tr.iat) + (tr.banned ? "banned" : "-"),
+        SameTextCounted(std::string(tok ? "1|" : "0|") + F(tr.ticket) + F(tr.exp) + F(tr.iat) + (tr.banned ? "banned" : "-"),
               BUF(okay_guard_backend_parse_ticket(status, A_(tb), o_, r_)), "ticket answer", i);
-        Check(B(IsBannedReply(status, tb)), B(okay_guard_backend_banned_reply(status, A_(tb))), "banned answer", i);
-        Check(ErrorText(status, tb), BUF(okay_guard_backend_error_text(status, A_(tb), o_, r_)), "error text", i);
+        SameTextCounted(B(IsBannedReply(status, tb)), B(okay_guard_backend_banned_reply(status, A_(tb))), "banned answer", i);
+        SameTextCounted(ErrorText(status, tb), BUF(okay_guard_backend_error_text(status, A_(tb), o_, r_)), "error text", i);
     }
     std::printf("answers: %d of 20000 row lists read, %d rows\n", read, rows);
 }
@@ -614,14 +598,14 @@ ticket::JoinTarget TargetFor(InputRandom& r) {
 void Tickets(InputRandom& r) {
     for (int i = 0; i < 6000; ++i) {
         const std::string t = ConfigFile(r);
-        Check(ConfigText(ticket::ParseConfig(t)), BUF(okay_guard_backend_parse_config(A_(t), o_, r_)), "config", i);
+        SameTextCounted(ConfigText(ticket::ParseConfig(t)), BUF(okay_guard_backend_parse_config(A_(t), o_, r_)), "config", i);
         const ticket::JoinTarget jt = TargetFor(r);
-        Check(jt.Where() + "|" + ticket::AudienceFor(ticket::ParseConfig(t), jt),
+        SameTextCounted(jt.Where() + "|" + ticket::AudienceFor(ticket::ParseConfig(t), jt),
               BUF(okay_guard_backend_audience_for(A_(t), A_(jt.host), jt.port, jt.relayed, A_(jt.relayCode), o_, r_)), "audience for", i);
         const std::string m = PickFrom(r, std::vector<std::string>{"off", " Required ", "TRY", "0", "1", "yes", "no", "false", "true", "x", ""});
         ticket::Mode mode = ticket::Mode::Off;
         const bool ok = ticket::ParseMode(m, mode);
-        Check(ok ? std::to_string((int)mode) : "-1", std::to_string(okay_guard_backend_parse_mode(A_(m))), "mode", i);
+        SameTextCounted(ok ? std::to_string((int)mode) : "-1", std::to_string(okay_guard_backend_parse_mode(A_(m))), "mode", i);
     }
     int acquired = 0, ok = 0, decided = 0;
     for (int session = 0; session < 1500; ++session) {
@@ -662,7 +646,7 @@ void Tickets(InputRandom& r) {
                 const ticket::Result x = c.Acquire(aud, hw, cnf, dev);
                 ++acquired;
                 ok += x.outcome == ticket::Outcome::Ok;
-                Check(ResultText(x), BUF(okay_guard_backend_tc_acquire(h, have, PortHook, reinterpret_cast<uint64_t>(&b), A_(aud), A_(hw), A_(cnf), A_(dev), o_, r_)),
+                SameTextCounted(ResultText(x), BUF(okay_guard_backend_tc_acquire(h, have, PortHook, reinterpret_cast<uint64_t>(&b), A_(aud), A_(hw), A_(cnf), A_(dev), o_, r_)),
                       "acquire", acquired);
             } else if (what < 9) {
                 const std::string cfg = ConfigFile(r);
@@ -670,14 +654,14 @@ void Tickets(InputRandom& r) {
                 const std::string cnf = r.Below(3) ? std::string() : HexText(r, 43);
                 const ticket::Decision d = ticket::Decide(ticket::ParseConfig(cfg), c, hk, jt, cnf);
                 ++decided;
-                Check(F(d.allow ? "1" : "0") + F(d.useTicket ? "1" : "0") + F(d.ticket) + F((long)d.outcome) + d.message,
+                SameTextCounted(F(d.allow ? "1" : "0") + F(d.useTicket ? "1" : "0") + F(d.ticket) + F((long)d.outcome) + d.message,
                       BUF(okay_guard_backend_decide(h, have, PortHook, reinterpret_cast<uint64_t>(&b), A_(cfg), A_(jt.host), jt.port, jt.relayed,
                                                     A_(jt.relayCode), A_(cnf), o_, r_)), "decide", decided);
             } else {
                 c.Forget();
                 okay_guard_backend_tc_forget(h);
             }
-            Check(a.log + std::to_string(c.Cached()), b.log + std::to_string(okay_guard_backend_tc_cached(h)), "ticket calls", acquired + decided);
+            SameTextCounted(a.log + std::to_string(c.Cached()), b.log + std::to_string(okay_guard_backend_tc_cached(h)), "ticket calls", acquired + decided);
             a.log.clear();
             b.log.clear();
         }

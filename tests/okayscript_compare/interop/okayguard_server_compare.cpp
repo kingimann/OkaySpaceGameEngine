@@ -63,37 +63,9 @@ namespace {
 
 using namespace okay;
 
-template <class F>
-std::string Out(F f) {
-    std::string b(4096, '\0');
-    const uint64_t n = f(reinterpret_cast<uint8_t*>(&b[0]), b.size());
-    if (n > b.size()) {
-        b.assign(n, '\0');
-        f(reinterpret_cast<uint8_t*>(&b[0]), b.size());
-    }
-    b.resize(n);
-    return b;
-}
-std::string Hex32(float f) {
-    char b[12];
-    std::snprintf(b, sizeof b, "%08x", Bits(f));
-    return b;
-}
-std::string Hex64(double d) {
-    uint64_t u;
-    std::memcpy(&u, &d, 8);
-    char b[20];
-    std::snprintf(b, sizeof b, "%016llx", (unsigned long long)u);
-    return b;
-}
 
-int compared = 0, bad = 0;
-bool Check(const std::string& a, const std::string& b, const char* what, int i) {
-    ++compared;
-    if (SameTextShown(a, b, what, i)) return true;
-    ++bad;
-    return false;
-}
+int& compared = TextsCompared();
+int& bad = CountedBad();
 
 // ---- the game's hooks: answers that depend only on the question, so both sides get the same ones
 
@@ -264,12 +236,12 @@ void Settings(InputRandom& r) {
         std::string err;
         const bool ok = AntiCheatSettings::Parse(t, s, &err);
         taken += ok;
-        Check(ok ? "1" + s.ToText() : "0" + err, Out([&](uint8_t* o, uint64_t n) { return okay_guard_server_parse(CBytes(t), t.size(), o, n); }),
+        SameTextCounted(ok ? "1" + s.ToText() : "0" + err, RoomText([&](uint8_t* o, uint64_t n) { return okay_guard_server_parse(CBytes(t), t.size(), o, n); }),
               "settings", i);
     }
     std::printf("settings texts taken: %d of 15000\n", taken);
     for (int k = -1; k < 13; ++k)
-        Check(CheatKindName((CheatKind)k), Out([&](uint8_t* o, uint64_t n) { return okay_guard_server_kind_name(k, o, n); }), "kind name", k);
+        SameTextCounted(CheatKindName((CheatKind)k), RoomText([&](uint8_t* o, uint64_t n) { return okay_guard_server_kind_name(k, o, n); }), "kind name", k);
 }
 
 // ---- spawn messages
@@ -302,8 +274,8 @@ void Spawns(InputRandom& r) {
     for (int i = 0; i < 30000; ++i) {
         const std::string t = SpawnText(r, r.Below(5));
         const SpawnMessage m = ParseSpawnMessage(t);
-        Check(m.path + "|" + Hex32(m.pos.x) + " " + Hex32(m.pos.y) + " " + Hex32(m.pos.z) + "|" + m.netId,
-              Out([&](uint8_t* o, uint64_t n) { return okay_guard_server_spawn(CBytes(t), t.size(), o, n); }), "spawn message", i);
+        SameTextCounted(m.path + "|" + Hex32(m.pos.x) + " " + Hex32(m.pos.y) + " " + Hex32(m.pos.z) + "|" + m.netId,
+              RoomText([&](uint8_t* o, uint64_t n) { return okay_guard_server_spawn(CBytes(t), t.size(), o, n); }), "spawn message", i);
     }
 }
 
@@ -386,7 +358,7 @@ void Sessions(InputRandom& r) {
             ++bad;
             continue;
         }
-        Check(ac.settings.ToText(), Out([&](uint8_t* o, uint64_t n) { return okay_guard_server_text(h, o, n); }), "session settings", session);
+        SameTextCounted(ac.settings.ToText(), RoomText([&](uint8_t* o, uint64_t n) { return okay_guard_server_text(h, o, n); }), "session settings", session);
         float px[8] = {0}, pz[8] = {0};
         const int count = 100 + (int)r.Below(500);
         for (int k = 0; k < count; ++k, ++ops) {
@@ -459,7 +431,7 @@ void Sessions(InputRandom& r) {
             } else if (what < 99) {
                 const std::string w = PickFrom(r, std::vector<std::string>{"rifle", "laser", "bow", ""});
                 const std::string key = kKeys[r.Below(15)];
-                Check(std::string(ac.KnownWeapon(w) ? "1" : "0") + (ac.IsServerVar(key) ? "1" : "0"),
+                SameTextCounted(std::string(ac.KnownWeapon(w) ? "1" : "0") + (ac.IsServerVar(key) ? "1" : "0"),
                       std::string(okay_guard_server_known_weapon(h, CBytes(w), w.size()) ? "1" : "0") +
                           (okay_guard_server_server_var(h, CBytes(key), key.size()) ? "1" : "0"), "weapon and server var", ops);
             } else {
@@ -467,12 +439,12 @@ void Sessions(InputRandom& r) {
                 okay_guard_server_reset(h);
             }
             refused += !x;
-            Check(x ? "1" : "0", y ? "1" : "0", "answer", ops);
+            SameTextCounted(x ? "1" : "0", y ? "1" : "0", "answer", ops);
             if (k % 25 == 24 || k + 1 == count) {
                 lines += (int)std::count(log.begin(), log.end(), '\n');
                 responses += (int)std::count(rlog.begin(), rlog.end(), '\n');
-                Check(log, Out([&](uint8_t* o, uint64_t n) { return okay_guard_server_log(h, o, n); }), "log", ops);
-                Check(rlog, Out([&](uint8_t* o, uint64_t n) { return okay_guard_server_responses(h, o, n); }), "responses", ops);
+                SameTextCounted(log, RoomText([&](uint8_t* o, uint64_t n) { return okay_guard_server_log(h, o, n); }), "log", ops);
+                SameTextCounted(rlog, RoomText([&](uint8_t* o, uint64_t n) { return okay_guard_server_responses(h, o, n); }), "responses", ops);
                 log.clear();
                 rlog.clear();
                 std::string a = std::to_string(ac.TotalReports()) + " " + std::to_string(ac.UnclaimedWrites()) + " " +
@@ -481,14 +453,14 @@ void Sessions(InputRandom& r) {
                     a += " " + std::to_string(ac.Violations(p)) + ":" + Hex32(ac.detector.Risk(p)) + ":" + std::to_string((int)ac.detector.Action(p));
                 }
                 for (const char* id : kIds) a += " " + std::to_string(ac.OwnerOf(id));
-                std::string b = Out([&](uint8_t* o, uint64_t n) { return okay_guard_server_state(h, o, n); });
+                std::string b = RoomText([&](uint8_t* o, uint64_t n) { return okay_guard_server_state(h, o, n); });
                 for (uint32_t p = 0; p <= 6; ++p) {
                     b += " " + std::to_string(okay_guard_server_violations(h, p)) + ":";
-                    const std::string rk = Out([&](uint8_t* o, uint64_t n) { return okay_guard_server_risk(h, p, o, n); });
+                    const std::string rk = RoomText([&](uint8_t* o, uint64_t n) { return okay_guard_server_risk(h, p, o, n); });
                     b += rk.substr(0, 8) + ":" + rk.substr(9);
                 }
                 for (const char* id : kIds) b += " " + std::to_string(okay_guard_server_owner_of(h, CBytes(std::string(id)), std::strlen(id)));
-                Check(a, b, "state", ops);
+                SameTextCounted(a, b, "state", ops);
             }
         }
     }
@@ -518,7 +490,7 @@ void Edges(InputRandom& r) {
             const std::string name = "burst" + std::to_string(k < 80 ? k : 60 + k % 10);
             const bool a = ac.CountRpc(3, name);
             const bool b = okay_guard_server_count_rpc(h, 3, CBytes(name), name.size());
-            Check(a ? "1" : "0", b ? "1" : "0", "rpc burst", n);
+            SameTextCounted(a ? "1" : "0", b ? "1" : "0", "rpc burst", n);
         }
         // the per-minute window in steps of exactly 0.5 s (it ends when the timer reaches 60 s exactly)
         for (int k = 0; k < 300; ++k, ++n) {
@@ -530,7 +502,7 @@ void Edges(InputRandom& r) {
                     okay_guard_server_count_rpc(h, 4, CBytes(std::string("flood")), 5);
                 }
             }
-            Check(std::to_string(ac.Violations(4)), std::to_string(okay_guard_server_violations(h, 4)), "minute window", n);
+            SameTextCounted(std::to_string(ac.Violations(4)), std::to_string(okay_guard_server_violations(h, 4)), "minute window", n);
         }
         float x = 0.0f;
         for (int k = 0; k < 150; ++k, ++n) {
@@ -553,11 +525,11 @@ void Edges(InputRandom& r) {
                 a = ac.CountRpc(2, name);
                 b = okay_guard_server_count_rpc(h, 2, CBytes(name), name.size());
             }
-            Check(a ? "1" : "0", b ? "1" : "0", "edge answer", n);
-            Check(std::to_string(ac.Violations(1)) + " " + std::to_string(ac.Violations(2)),
+            SameTextCounted(a ? "1" : "0", b ? "1" : "0", "edge answer", n);
+            SameTextCounted(std::to_string(ac.Violations(1)) + " " + std::to_string(ac.Violations(2)),
                   std::to_string(okay_guard_server_violations(h, 1)) + " " + std::to_string(okay_guard_server_violations(h, 2)), "edge violations", n);
         }
-        Check(log, Out([&](uint8_t* o, uint64_t m) { return okay_guard_server_log(h, o, m); }), "edge log", session);
+        SameTextCounted(log, RoomText([&](uint8_t* o, uint64_t m) { return okay_guard_server_log(h, o, m); }), "edge log", session);
     }
     Log::sink = nullptr;
     okay_guard_server_free(h);
@@ -586,7 +558,7 @@ void Timing(InputRandom& r) {
     for (int i = 0; i < 300; ++i) texts.push_back(SettingsText(r, true));
     const double c2 = BestSeconds([&] { for (const auto& t : texts) { AntiCheatSettings s; sink += AntiCheatSettings::Parse(t, s, nullptr); } });
     const double o2 = BestSeconds([&] {
-        for (const auto& t : texts) sink += Out([&](uint8_t* b, uint64_t n) { return okay_guard_server_parse(CBytes(t), t.size(), b, n); }).size();
+        for (const auto& t : texts) sink += RoomText([&](uint8_t* b, uint64_t n) { return okay_guard_server_parse(CBytes(t), t.size(), b, n); }).size();
     });
     TimingLine("settings text", c2, o2, 300, "text");
     okay_guard_server_free(h);

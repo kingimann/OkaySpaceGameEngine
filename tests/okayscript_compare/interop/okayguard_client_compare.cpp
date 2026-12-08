@@ -92,19 +92,8 @@ std::string FindingsText(const std::vector<Finding>& v) {
     return s;
 }
 // A C function's text: f(out, room) -> the whole length (a large buffer, then the exact size if it did not fit).
-template <class F>
-std::string Out(F f) {
-    std::string b(4096, '\0');
-    const uint64_t n = f(reinterpret_cast<uint8_t*>(&b[0]), b.size());
-    if (n > b.size()) {
-        b.assign(n, '\0');
-        f(reinterpret_cast<uint8_t*>(&b[0]), b.size());
-    }
-    b.resize(n);
-    return b;
-}
-#define TEXT1(fn, a) Out([&](uint8_t* o, uint64_t r) { return fn(CBytes(a), (a).size(), o, r); })
-#define HTEXT(fn, h, a) Out([&](uint8_t* o, uint64_t r) { return fn(h, CBytes(a), (a).size(), o, r); })
+#define TEXT1(fn, a) RoomText([&](uint8_t* o, uint64_t r) { return fn(CBytes(a), (a).size(), o, r); })
+#define HTEXT(fn, h, a) RoomText([&](uint8_t* o, uint64_t r) { return fn(h, CBytes(a), (a).size(), o, r); })
 
 std::string Hex(const std::vector<uint8_t>& b) {
     static const char* d = "0123456789abcdef";
@@ -118,13 +107,8 @@ std::string HexText(InputRandom& r, size_t n) {
     return s;
 }
 
-int compared = 0, bad = 0;
-bool Check(const std::string& a, const std::string& b, const char* what, int i) {
-    ++compared;
-    if (SameTextShown(a, b, what, i)) return true;
-    ++bad;
-    return false;
-}
+int& compared = TextsCompared();
+int& bad = CountedBad();
 
 // ---- inputs
 
@@ -387,10 +371,10 @@ const uint8_t* OKAY_C PortProbe(uint64_t user, int32_t kind, const uint8_t* in, 
 void Paths(InputRandom& r) {
     for (int i = 0; i < 20000; ++i) {
         const std::string p = PathText(r);
-        Check(NormalizeModulePath(p), TEXT1(okay_guard_client_normalize, p), "normalize", i);
-        Check(FileNameOf(p), TEXT1(okay_guard_client_file_name, p), "file name", i);
+        SameTextCounted(NormalizeModulePath(p), TEXT1(okay_guard_client_normalize, p), "normalize", i);
+        SameTextCounted(FileNameOf(p), TEXT1(okay_guard_client_file_name, p), "file name", i);
         const std::string rel = RelText(r);
-        Check(detail::IsCodeFile(rel) ? "1" : "0", okay_guard_client_is_code_file(CBytes(rel), rel.size()) ? "1" : "0", "code file", i);
+        SameTextCounted(detail::IsCodeFile(rel) ? "1" : "0", okay_guard_client_is_code_file(CBytes(rel), rel.size()) ? "1" : "0", "code file", i);
     }
 }
 
@@ -427,16 +411,16 @@ void Allowlists(InputRandom& r, uint64_t h) {
         std::string lines;
         for (int k = 0; k < 12; ++k) {
             const std::string p = PathText(r);
-            Check(ModuleAllowed(a, p) ? "1" : "0", okay_guard_client_allowed(h, CBytes(p), p.size()) ? "1" : "0", "allowed", session * 12 + k);
+            SameTextCounted(ModuleAllowed(a, p) ? "1" : "0", okay_guard_client_allowed(h, CBytes(p), p.size()) ? "1" : "0", "allowed", session * 12 + k);
             if (p.find('\n') == std::string::npos) { loaded.push_back(p); lines += p + "\n"; }
         }
-        Check(FindingsText(CheckModules(loaded, a)), HTEXT(okay_guard_client_modules, h, lines), "check modules", session);
+        SameTextCounted(FindingsText(CheckModules(loaded, a)), HTEXT(okay_guard_client_modules, h, lines), "check modules", session);
     }
     for (int bits = 0; bits < 16; ++bits) {
         DebuggerProbes p;
         if (bits & 1) p.local = [bits] { return (bits & 2) != 0; };
         if (bits & 4) p.remote = [bits] { return (bits & 8) != 0; };
-        Check(FindingsText(CheckDebugger(p)), Out([&](uint8_t* o, uint64_t n) {
+        SameTextCounted(FindingsText(CheckDebugger(p)), RoomText([&](uint8_t* o, uint64_t n) {
                   return okay_guard_client_debugger(bits & 1, bits & 2, bits & 4, bits & 8, o, n); }), "debugger", bits);
     }
 }
@@ -482,7 +466,7 @@ void Detectors(InputRandom& r, uint64_t h, const PackGen& g, Files& files) {
             const std::vector<HandleHolder> hs = s.Holders();
             const bool tracer = r.Below(4) == 0;
             const std::string ht = HoldersText(hs);
-            Check(SignalsText(CheckProcessAccess(hs, tracer, pack)), Out([&](uint8_t* o, uint64_t m) {
+            SameTextCounted(SignalsText(CheckProcessAccess(hs, tracer, pack)), RoomText([&](uint8_t* o, uint64_t m) {
                       return okay_guard_client_access(h, CBytes(ht), ht.size(), tracer, o, m); }), "process access", n);
             const std::vector<ModuleInfo> ms = s.Modules();
             const std::string mt = ModulesText(ms);
@@ -490,18 +474,18 @@ void Detectors(InputRandom& r, uint64_t h, const PackGen& g, Files& files) {
             okay_guard_client_allow_clear(h);
             if (r.Below(2)) { AllowDir(a, "c:/windows/"); okay_guard_client_allow_dir(h, CBytes(std::string("c:/windows/")), 11); }
             if (r.Below(2)) { AllowName(a, "x.dll"); okay_guard_client_allow_name(h, CBytes(std::string("x.dll")), 5); }
-            Check(SignalsText(CheckInjectedModules(ms, a, pack)), HTEXT(okay_guard_client_injected, h, mt), "injected", n);
+            SameTextCounted(SignalsText(CheckInjectedModules(ms, a, pack)), HTEXT(okay_guard_client_injected, h, mt), "injected", n);
             const std::vector<ExecRegion> ex = s.Exec();
             const std::string et = RangesText(ex);
-            Check(SignalsText(CheckExecPrivate(ex, pack)), HTEXT(okay_guard_client_exec, h, et), "exec private", n);
+            SameTextCounted(SignalsText(CheckExecPrivate(ex, pack)), HTEXT(okay_guard_client_exec, h, et), "exec private", n);
             const std::vector<uint64_t> st = s.Starts();
             const std::vector<ModuleRange> rg = s.Ranges();
             const std::string stt = StartsText(st), rgt = RangesText(rg);
-            Check(SignalsText(CheckThreads(st, rg, pack)), Out([&](uint8_t* o, uint64_t m) {
+            SameTextCounted(SignalsText(CheckThreads(st, rg, pack)), RoomText([&](uint8_t* o, uint64_t m) {
                       return okay_guard_client_threads(h, CBytes(stt), stt.size(), CBytes(rgt), rgt.size(), o, m); }), "threads", n);
             const std::vector<DriverInfo> dv = s.Drivers();
             const std::string dt = DriversText(dv);
-            Check(SignalsText(CheckDrivers(dv, pack)), HTEXT(okay_guard_client_drivers, h, dt), "drivers", n);
+            SameTextCounted(SignalsText(CheckDrivers(dv, pack)), HTEXT(okay_guard_client_drivers, h, dt), "drivers", n);
         }
         // a code integrity session on this pack
         CodeIntegrity ci;
@@ -511,7 +495,7 @@ void Detectors(InputRandom& r, uint64_t h, const PackGen& g, Files& files) {
             const std::vector<CodeRegion> regs = s.Regions();
             const bool dbg = r.Below(4) == 0;
             const std::string rt = RegionsText(regs);
-            Check(SignalsText(ci.Check(regs, dbg, pack)), Out([&](uint8_t* o, uint64_t m) {
+            SameTextCounted(SignalsText(ci.Check(regs, dbg, pack)), RoomText([&](uint8_t* o, uint64_t m) {
                       return okay_guard_client_code(h, CBytes(rt), rt.size(), dbg, o, m); }), "code", round * 6 + k);
         }
     }
@@ -610,7 +594,7 @@ void Pe(InputRandom& r) {
                         std::to_string(s.rawSize) + "\t" + std::to_string(s.characteristics) + "\n";
         }
         const std::string bytes(d.begin(), d.end());
-        Check(want, TEXT1(okay_guard_client_pe, bytes), "pe parse", n++);
+        SameTextCounted(want, TEXT1(okay_guard_client_pe, bytes), "pe parse", n++);
         if (!ok) continue;
         for (int k = 0; k < 6; ++k) {
             const uint32_t rva = r.Below(3) ? 0x1000 + r.Below(0x4000) : (uint32_t)r.Next();
@@ -618,7 +602,7 @@ void Pe(InputRandom& r) {
             const bool x = pe::RvaToOffset(im, rva, a);
             const bool y = okay_guard_client_pe_rva(CBytes(bytes), bytes.size(), rva, &b);
             ++rvas;
-            Check(x ? std::to_string(a) : "-", y ? std::to_string(b) : "-", "rva to offset", n++);
+            SameTextCounted(x ? std::to_string(a) : "-", y ? std::to_string(b) : "-", "rva to offset", n++);
         }
         for (size_t si = 0; si < im.sections.size(); ++si) {
             const PeSection& s = im.sections[si];
@@ -636,7 +620,7 @@ void Pe(InputRandom& r) {
             const std::string want2 = sok ? std::string(out.begin(), out.end()) : std::string("(refused)");
             const std::string got2 = gl == (1ull << 63) ? std::string("(refused)") : got.substr(0, (size_t)gl);
             ++sections;
-            Check(Hex(std::vector<uint8_t>(want2.begin(), want2.end())), Hex(std::vector<uint8_t>(got2.begin(), got2.end())), "section bytes", n++);
+            SameTextCounted(Hex(std::vector<uint8_t>(want2.begin(), want2.end())), Hex(std::vector<uint8_t>(got2.begin(), got2.end())), "section bytes", n++);
         }
     }
     std::printf("pe images parsed: %d of 4000, %d offsets, %d sections loaded\n", parsed, rvas, sections);
@@ -684,7 +668,7 @@ void Maps(InputRandom& r) {
             want += std::to_string(m.start) + " " + std::to_string(m.end) + " " + std::to_string(m.offset) + (m.Exec() ? " x " : " - ") + m.perms +
                     "|" + m.path + "\n";
         }
-        Check(want, TEXT1(okay_guard_client_maps, text), "maps", i);
+        SameTextCounted(want, TEXT1(okay_guard_client_maps, text), "maps", i);
     }
     std::printf("maps lines read: %d\n", entries);
 }
@@ -727,9 +711,9 @@ void Recheck(InputRandom& r, uint64_t h, Files& files) {
         okay_guard_client_files(h, CBytes(lines), lines.size());
         const int steps = 1 + (int)r.Below(40);
         for (int k = 0; k < steps; ++k) {
-            Check(SignalsText(fr.Step(pack)), Out([&](uint8_t* o, uint64_t m) {
+            SameTextCounted(SignalsText(fr.Step(pack)), RoomText([&](uint8_t* o, uint64_t m) {
                       return okay_guard_client_files_step(h, PortProbe, reinterpret_cast<uint64_t>(&s), o, m); }), "file recheck", session * 100 + k);
-            Check(std::to_string(fr.Checked()), std::to_string(okay_guard_client_files_checked(h)), "files checked", session * 100 + k);
+            SameTextCounted(std::to_string(fr.Checked()), std::to_string(okay_guard_client_files_checked(h)), "files checked", session * 100 + k);
         }
     }
 }
@@ -779,7 +763,7 @@ void Scanner(InputRandom& r, uint64_t h, const PackGen& g, Files& files) {
         okay_guard_client_files(h, CBytes(lines), lines.size());
         okay_guard_client_scan_new(h, cfg.handlesEvery, cfg.codeEvery, cfg.modulesEvery, cfg.execEvery, cfg.threadsEvery, cfg.filesEvery,
                                    cfg.driversEvery, cfg.hashModules);
-        Check(sc.Available(), Out([&](uint8_t* o, uint64_t m) { return okay_guard_client_scan_available(h, have, o, m); }), "available", session);
+        SameTextCounted(sc.Available(), RoomText([&](uint8_t* o, uint64_t m) { return okay_guard_client_scan_available(h, have, o, m); }), "available", session);
         double now = r.Below(4) == 0 ? 0.0 : 0.25 * r.Below(100);
         const int count = 20 + (int)r.Below(200);
         for (int k = 0; k < count; ++k, ++ticks) {
@@ -787,10 +771,10 @@ void Scanner(InputRandom& r, uint64_t h, const PackGen& g, Files& files) {
             now += step == 0 ? 0.0 : step < 6 ? 0.25 * r.Below(8) : 0.5 * r.Below(60);
             const std::vector<Signal> fresh = sc.Tick(now, pack);
             signals += (int)fresh.size();
-            Check(SignalsText(fresh), Out([&](uint8_t* o, uint64_t m) {
+            SameTextCounted(SignalsText(fresh), RoomText([&](uint8_t* o, uint64_t m) {
                       return okay_guard_client_scan_tick(h, have, PortProbe, reinterpret_cast<uint64_t>(&b), now, o, m); }), "scanner tick", ticks);
         }
-        Check(SignalsText(sc.All()), Out([&](uint8_t* o, uint64_t m) { return okay_guard_client_scan_all(h, o, m); }), "scanner all", session);
+        SameTextCounted(SignalsText(sc.All()), RoomText([&](uint8_t* o, uint64_t m) { return okay_guard_client_scan_all(h, o, m); }), "scanner all", session);
     }
     std::printf("scanner: %d ticks, %d new signals\n", ticks, signals);
 }
@@ -825,7 +809,7 @@ void Heartbeats(InputRandom& r, uint64_t h) {
             if (what < 4 || open.empty()) {
                 const ClockChallenge c = hb.Issue(now);
                 const uint32_t seq = okay_guard_client_hb_issue(h, now, c.nonce);
-                Check(std::to_string(c.seq), std::to_string(seq), "heartbeat seq", answers);
+                SameTextCounted(std::to_string(c.seq), std::to_string(seq), "heartbeat seq", answers);
                 open.push_back(c);
                 if (open.size() > 24) open.erase(open.begin());
             } else {
@@ -846,8 +830,8 @@ void Heartbeats(InputRandom& r, uint64_t h) {
                 const auto v = hb.Accept(resp, at);
                 const int pv = okay_guard_client_hb_accept(h, resp.nonce, resp.seq, resp.clientMs, tagOk, at);
                 drift += v == ClockHeartbeat::Verdict::Drift;
-                Check(names[(int)v], pv >= 0 && pv < 4 ? names[pv] : "?", "heartbeat verdict", answers);
-                Check(HbState(hb), Out([&](uint8_t* o, uint64_t m) { return okay_guard_client_hb_state(h, o, m); }), "heartbeat state", answers);
+                SameTextCounted(names[(int)v], pv >= 0 && pv < 4 ? names[pv] : "?", "heartbeat verdict", answers);
+                SameTextCounted(HbState(hb), RoomText([&](uint8_t* o, uint64_t m) { return okay_guard_client_hb_state(h, o, m); }), "heartbeat state", answers);
                 ++answers;
             }
             const uint32_t dt = r.Below(8) == 0 ? r.Below(40000) : r.Below(1500);
@@ -885,10 +869,10 @@ void Guards(InputRandom& r, uint64_t h) {
             const bool x = g.Tick();
             const bool y = okay_guard_client_guard_tick(h, have, PortProbe, reinterpret_cast<uint64_t>(&b));
             quits += x;
-            Check(x ? "1" : "0", y ? "1" : "0", "guard tick", ticks);
+            SameTextCounted(x ? "1" : "0", y ? "1" : "0", "guard tick", ticks);
         }
         lines += (int)g.Findings().size();
-        Check(log, Out([&](uint8_t* o, uint64_t m) { return okay_guard_client_guard_log(h, o, m); }), "guard log", session);
+        SameTextCounted(log, RoomText([&](uint8_t* o, uint64_t m) { return okay_guard_client_guard_log(h, o, m); }), "guard log", session);
     }
     std::printf("guard: %d ticks, %d ended the game, %d findings\n", ticks, quits, lines);
 }

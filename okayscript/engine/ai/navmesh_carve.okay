@@ -1,0 +1,413 @@
+module navmesh_carve
+import okay.math
+import navmesh as nm
+
+// Obstacle carving (engine/src/AI/NavMeshCarve.cpp: NavCarveVolume's SetHull, SetCircle and Delta, NavCarveRects and
+// NavMesh::Carve) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 102;
+// docs/status/okayscript_migration.md, "AI and navigation"). The C++ stays the engine's code; nothing in the engine
+// calls this yet.
+//
+// A volume's footprint (a convex hull of up to 16 points in XZ, and a height range) is covered by axis-aligned strips one
+// bake cell wide, each grown by the agent radius; every polygon a strip overlaps, and whose floor the volume stands on,
+// has the strip subtracted, leaving up to four rectangles that take their heights from the original polygon; the
+// portals are rebuilt from the original ones, clipped to the rectangles that still touch, plus portals between the
+// pieces of one polygon. The same float operations in the same order as the C++, the same constants. Written from our
+// own C++ and general algorithms: the hull is Andrew's monotone chain (points sorted by x then z, the lower and the upper
+// chain, a turn that is not to the left removed), rectangle subtraction is the four leftover bands. Our own code. Its C
+// interface is navmesh_carve_c.okay; tests/okayscript_compare/interop/navmesh_carve_compare.cpp checks it against the
+// C++.
+
+const int MAX_POINTS = 16
+const float TOUCH = 0.002       // kTouch: coordinates this close are "the same edge"
+const float SLIVER = 0.02       // kSliver: a leftover rectangle thinner than this is dropped
+const float MIN_PORTAL = 0.02   // kMinPortal: a portal shorter than this is not a way through
+
+// okay::NavCarveVolume, laid out the same (140 bytes).
+public struct Volume {
+    public float[16] x
+    public float[16] z
+    public int count
+    public float minY
+    public float maxY
+}
+
+// okay::NavCarveRect, laid out the same (24 bytes).
+public struct CarveRect {
+    public float minX
+    public float maxX
+    public float minZ
+    public float maxZ
+    public float minY
+    public float maxY
+}
+
+// The anonymous Rect of NavMeshCarve.cpp.
+struct Rect {
+    internal float x0
+    internal float x1
+    internal float z0
+    internal float z1
+}
+
+function Cross(float ax, float az, float bx, float bz, float cx, float cz) -> float {
+    return (bx - ax) * (cz - az) - (bz - az) * (cx - ax)
+}
+
+// Point a before point b: by x, then by z.
+function Before(float[] xs, float[] zs, int a, int b) -> bool {
+    float xa = xs[nm.U(a)]
+    float xb = xs[nm.U(b)]
+    return xa < xb || (xa == xb && zs[nm.U(a)] < zs[nm.U(b)])
+}
+
+// NavCarveVolume::SetHull: the footprint becomes the convex hull of the n points (points within 1e-4 of an earlier one
+// in both x and z count as that one; at most 16 hull points are kept). Only x, z and count change; with n <= 0 the count
+// is 0 and nothing else changes. The points are sorted by insertion (the C++ sorts with std::sort; once the near
+// duplicates are gone no two points compare equal, so every sort gives the same order, as long as no coordinate is NaN).
+public function SetHull(ref Volume v, float[] xs, float[] zs, int n) {
+    v.count = 0
+    if (n <= 0) { return }
+    List<int> idx = List<int>()
+    idx.Reserve(nm.U(n))
+    for (int i = 0; i < n; i++) {
+        bool dup = false
+        for (unsigned long q = 0; q < idx.Length(); q++) {
+            int j = idx[q]
+            if (math.Abs(xs[nm.U(i)] - xs[nm.U(j)]) <= 0.0001 && math.Abs(zs[nm.U(i)] - zs[nm.U(j)]) <= 0.0001) {
+                dup = true
+                break
+            }
+        }
+        if (!dup) { idx.Push(i) }
+    }
+    int m = idx.Length() as int
+    for (unsigned long i = 1; i < idx.Length(); i++) {
+        int cur = idx[i]
+        unsigned long k = i
+        while (k > 0 && Before(xs, zs, cur, idx[k - 1])) {
+            idx[k] = idx[k - 1]
+            k--
+        }
+        idx[k] = cur
+    }
+    List<int> h = List<int>()
+    h.Reserve(nm.U(m) * 2 + 2)
+    for (int i = 0; i < m * 2 + 2; i++) { h.Push(0) }
+    int k = 0
+    for (int i = 0; i < m; i++) {   // lower hull
+        int c = idx[nm.U(i)]
+        while (k >= 2 && Cross(xs[nm.U(h[nm.U(k - 2)])], zs[nm.U(h[nm.U(k - 2)])], xs[nm.U(h[nm.U(k - 1)])],
+                               zs[nm.U(h[nm.U(k - 1)])], xs[nm.U(c)], zs[nm.U(c)]) <= 0.0) {
+            k--
+        }
+        h[nm.U(k)] = c
+        k++
+    }
+    int t = k + 1
+    for (int i = m - 2; i >= 0; i--) {   // upper hull
+        int c = idx[nm.U(i)]
+        while (k >= t && Cross(xs[nm.U(h[nm.U(k - 2)])], zs[nm.U(h[nm.U(k - 2)])], xs[nm.U(h[nm.U(k - 1)])],
+                               zs[nm.U(h[nm.U(k - 1)])], xs[nm.U(c)], zs[nm.U(c)]) <= 0.0) {
+            k--
+        }
+        h[nm.U(k)] = c
+        k++
+    }
+    if (k > 1) { k-- }   // the last point repeats the first
+    if (k > MAX_POINTS) { k = MAX_POINTS }
+    for (int i = 0; i < k; i++) {
+        v.x[nm.U(i)] = xs[nm.U(h[nm.U(i)])]
+        v.z[nm.U(i)] = zs[nm.U(h[nm.U(i)])]
+    }
+    v.count = k
+}
+
+// NavCarveVolume::SetCircle: a 16-sided polygon just outside the circle (the radius divided by cos(pi / 16), so the
+// circle is covered). Uses float cos and sin as the C++ does (std::cos(float)).
+public function SetCircle(ref Volume v, float cx, float cz, float radius) {
+    float step = 3.14159265 / (MAX_POINTS as float)
+    float r = math.Abs(radius) / math.Cos(step)
+    v.count = MAX_POINTS
+    for (int i = 0; i < MAX_POINTS; i++) {
+        float a = 6.28318531 * (i as float) / (MAX_POINTS as float)
+        v.x[nm.U(i)] = cx + r * math.Cos(a)
+        v.z[nm.U(i)] = cz + r * math.Sin(a)
+    }
+}
+
+// NavCarveVolume::Delta: the largest coordinate difference to `o` (1e9 when the point counts differ).
+public function Delta(Volume a, Volume o) -> float {
+    if (a.count != o.count) { return 1e9 }
+    float d = nm.MaxF(math.Abs(a.minY - o.minY), math.Abs(a.maxY - o.maxY))
+    for (int i = 0; i < a.count; i++) {
+        d = nm.MaxF(d, nm.MaxF(math.Abs(a.x[nm.U(i)] - o.x[nm.U(i)]), math.Abs(a.z[nm.U(i)] - o.z[nm.U(i)])))
+    }
+    return d
+}
+
+// okay::SafeInt (Core/SafeCast.hpp): toward zero, NaN as 0, out of range as the nearest end.
+function SafeInt(float f) -> int {
+    double v = f as double
+    if (v != v) { return 0 }
+    if (v >= 2147483648.0) { return 2147483647 }
+    if (v <= -2147483649.0) { return -2147483648 }
+    return v as int
+}
+
+function PushRect(ref List<CarveRect> out, Volume v, float inflate, float x0, float x1, float z0, float z1) {
+    out.Push(CarveRect { minX = x0 - inflate, maxX = x1 + inflate, minZ = z0 - inflate, maxZ = z1 + inflate,
+                         minY = v.minY, maxY = v.maxY })
+}
+
+// Take z into the strip's range [zlo, zhi].
+function Take(ref float zlo, ref float zhi, float z) {
+    zlo = nm.MinF(zlo, z)
+    zhi = nm.MaxF(zhi, z)
+}
+
+// NavCarveRects: cover the footprint with strips `strip` wide along x (at least 0.05; at most 64 strips), each the
+// footprint's z range over its x range, grown by `inflate`; one rectangle when the footprint already is one or is
+// narrower than a strip. Appends to `out` and returns how many were appended (0 for fewer than 3 points or a height
+// range that is not one).
+public function Rects(Volume v, float inflate, float strip, ref List<CarveRect> out) -> int {
+    if (v.count < 3 || !(v.maxY >= v.minY)) { return 0 }
+    float bx0 = 1e30
+    float bx1 = -1e30
+    float bz0 = 1e30
+    float bz1 = -1e30
+    float area = 0.0
+    for (int i = 0; i < v.count; i++) {
+        int j = (i + 1) % v.count
+        bx0 = nm.MinF(bx0, v.x[nm.U(i)])
+        bx1 = nm.MaxF(bx1, v.x[nm.U(i)])
+        bz0 = nm.MinF(bz0, v.z[nm.U(i)])
+        bz1 = nm.MaxF(bz1, v.z[nm.U(i)])
+        area = area + (v.x[nm.U(i)] * v.z[nm.U(j)] - v.x[nm.U(j)] * v.z[nm.U(i)])
+    }
+    area = math.Abs(area) * 0.5
+    float boxArea = (bx1 - bx0) * (bz1 - bz0)
+    unsigned long before = out.Length()
+    float width = bx1 - bx0
+    float st = nm.MaxF(strip, 0.05)
+    if (width <= st * 1.001 || area >= boxArea * 0.999) {   // already a rectangle (or one strip is enough)
+        PushRect(ref out, v, inflate, bx0, bx1, bz0, bz1)
+        return 1
+    }
+    int n = nm.ClampI(SafeInt(math.Ceil(width / st)), 1, 64)
+    for (int s = 0; s < n; s++) {
+        float xa = bx0 + width * (s as float) / (n as float)
+        float xb = bx0 + width * ((s + 1) as float) / (n as float)
+        float zlo = 1e30
+        float zhi = -1e30
+        for (int i = 0; i < v.count; i++) {
+            int j = (i + 1) % v.count
+            float x0 = v.x[nm.U(i)]
+            float z0 = v.z[nm.U(i)]
+            float x1 = v.x[nm.U(j)]
+            float z1 = v.z[nm.U(j)]
+            if (x0 >= xa && x0 <= xb) { Take(ref zlo, ref zhi, z0) }
+            if ((x0 < xa && x1 > xa) || (x0 > xa && x1 < xa)) {
+                Take(ref zlo, ref zhi, z0 + (z1 - z0) * (xa - x0) / (x1 - x0))
+            }
+            if ((x0 < xb && x1 > xb) || (x0 > xb && x1 < xb)) {
+                Take(ref zlo, ref zhi, z0 + (z1 - z0) * (xb - x0) / (x1 - x0))
+            }
+        }
+        if (zhi >= zlo) { PushRect(ref out, v, inflate, xa, xb, zlo, zhi) }
+    }
+    return (out.Length() - before) as int
+}
+
+function Same(float p, float q) -> bool { return math.Abs(p - q) < TOUCH }
+
+// Do a and b touch along a shared line of constant x (`alongX`, the range in z) or of constant z (the range in x), over
+// more than MIN_PORTAL? The x sides are tried first.
+function SharedEdge(Rect a, Rect b, ref bool alongX, ref float line, ref float lo, ref float hi) -> bool {
+    if (Same(a.x1, b.x0) || Same(a.x0, b.x1)) {
+        alongX = true
+        line = if (Same(a.x1, b.x0)) a.x1 else a.x0
+        lo = nm.MaxF(a.z0, b.z0)
+        hi = nm.MinF(a.z1, b.z1)
+        if (hi - lo > MIN_PORTAL) { return true }
+    }
+    if (Same(a.z1, b.z0) || Same(a.z0, b.z1)) {
+        alongX = false
+        line = if (Same(a.z1, b.z0)) a.z1 else a.z0
+        lo = nm.MaxF(a.x0, b.x0)
+        hi = nm.MinF(a.x1, b.x1)
+        if (hi - lo > MIN_PORTAL) { return true }
+    }
+    return false
+}
+
+function V(float x, float y, float z) -> nm.Vec3 { return nm.Vec3 { x = x, y = y, z = z } }
+
+// NavMesh::Carve: `out` becomes a copy of `m` with the volumes cut out (its settings and vertices copied, then the
+// pieces' corners added), finalized; `m` is not changed except for its query scratch. Returns how many polygons were cut
+// or removed (0: `out` is an exact copy). Every link of `m` must lead to one of its polygons.
+public function Carve(ref nm.Mesh m, Volume[] volumes, ref nm.Mesh out) -> int {
+    var o = nm.EmptyMesh()
+    o.settings = m.settings
+    o.vertices = m.vertices.Copy()
+    unsigned long np = m.polys.Length()
+
+    // The strips, and which polygons each reaches: (polygon, strip) pairs in strip order, then grouped per polygon
+    // (a stable counting sort, so each polygon's strips stay in strip order, as the C++ pushes them).
+    List<CarveRect> rects = List<CarveRect>()
+    for (unsigned long i = 0; i < volumes.length; i++) {
+        Rects(volumes[i], m.settings.agentRadius, m.settings.cellSize, ref rects)
+    }
+    List<int> pairPoly = List<int>()
+    List<int> pairRect = List<int>()
+    for (unsigned long r = 0; r < rects.Length(); r++) {
+        CarveRect c = rects[r]
+        nm.PolysNear(ref m, c.minX, c.minZ, c.maxX, c.maxZ)
+        for (unsigned long q = 0; q < m.near.Length(); q++) {
+            int pi = m.near[q]
+            nm.Poly p = m.polys[nm.U(pi)]
+            if (c.maxX - p.minX <= TOUCH || p.maxX - c.minX <= TOUCH || c.maxZ - p.minZ <= TOUCH ||
+                p.maxZ - c.minZ <= TOUCH) {
+                continue
+            }
+            // The volume must stand on this floor: reach above it and start below head room.
+            if (!(c.minY < p.maxY + m.settings.agentHeight && c.maxY > p.minY + 0.05)) { continue }
+            pairPoly.Push(pi)
+            pairRect.Push(r as int)
+        }
+    }
+    List<unsigned long> cutStart = List<unsigned long>()
+    cutStart.Reserve(np + 1)
+    for (unsigned long i = 0; i <= np; i++) { cutStart.Push(0) }
+    for (unsigned long q = 0; q < pairPoly.Length(); q++) { cutStart[nm.U(pairPoly[q]) + 1] += 1 }
+    for (unsigned long i = 1; i <= np; i++) { cutStart[i] += cutStart[i - 1] }
+    List<int> cuts = List<int>()
+    cuts.Reserve(pairPoly.Length())
+    for (unsigned long q = 0; q < pairPoly.Length(); q++) { cuts.Push(0) }
+    List<unsigned long> fill = cutStart.Copy()
+    for (unsigned long q = 0; q < pairPoly.Length(); q++) {
+        unsigned long pi = nm.U(pairPoly[q])
+        cuts[fill[pi]] = pairRect[q]
+        fill[pi] += 1
+    }
+
+    // New polygons: untouched ones keep their corners, the others become their leftover rectangles. The pieces of
+    // polygon i are pieceFirst[i] .. pieceFirst[i] + pieceCount[i] - 1 (one for an untouched polygon).
+    List<int> pieceFirst = List<int>()
+    List<int> pieceCount = List<int>()
+    List<Rect> rectOf = List<Rect>()
+    List<Rect> left = List<Rect>()
+    List<Rect> next = List<Rect>()
+    int changed = 0
+    for (unsigned long i = 0; i < np; i++) {
+        nm.Poly p = m.polys[i]
+        pieceFirst.Push(o.polys.Length() as int)
+        if (cutStart[i] == cutStart[i + 1]) {
+            o.polys.Push(p)
+            pieceCount.Push(1)
+            rectOf.Push(Rect { x0 = p.minX, x1 = p.maxX, z0 = p.minZ, z1 = p.maxZ })
+            continue
+        }
+        changed++
+        left.Clear()
+        left.Push(Rect { x0 = p.minX, x1 = p.maxX, z0 = p.minZ, z1 = p.maxZ })
+        for (unsigned long q = cutStart[i]; q < cutStart[i + 1]; q++) {
+            CarveRect c = rects[nm.U(cuts[q])]
+            next.Clear()
+            for (unsigned long w = 0; w < left.Length(); w++) {
+                Rect r = left[w]
+                float ix0 = nm.MaxF(r.x0, c.minX)
+                float ix1 = nm.MinF(r.x1, c.maxX)
+                float iz0 = nm.MaxF(r.z0, c.minZ)
+                float iz1 = nm.MinF(r.z1, c.maxZ)
+                if (ix1 - ix0 <= TOUCH || iz1 - iz0 <= TOUCH) {
+                    next.Push(r)
+                    continue
+                }
+                if (ix0 - r.x0 > SLIVER) { next.Push(Rect { x0 = r.x0, x1 = ix0, z0 = r.z0, z1 = r.z1 }) }
+                if (r.x1 - ix1 > SLIVER) { next.Push(Rect { x0 = ix1, x1 = r.x1, z0 = r.z0, z1 = r.z1 }) }
+                if (iz0 - r.z0 > SLIVER) { next.Push(Rect { x0 = ix0, x1 = ix1, z0 = r.z0, z1 = iz0 }) }
+                if (r.z1 - iz1 > SLIVER) { next.Push(Rect { x0 = ix0, x1 = ix1, z0 = iz1, z1 = r.z1 }) }
+            }
+            left = next.Copy()
+        }
+        for (unsigned long w = 0; w < left.Length(); w++) {
+            Rect r = left[w]
+            nm.Poly piece = nm.Poly { v = [0, 0, 0, 0], firstLink = 0, linkCount = 0, minX = 0.0, maxX = 0.0, minZ = 0.0,
+                                      maxZ = 0.0, minY = 0.0, maxY = 0.0, center = V(0.0, 0.0, 0.0), area = p.area }
+            float[4] xs = [r.x0, r.x1, r.x1, r.x0]
+            float[4] zs = [r.z0, r.z0, r.z1, r.z1]
+            for k in 0..4 {
+                piece.v[k] = o.vertices.Length() as int
+                o.vertices.Push(V(xs[k], nm.HeightAt(ref m, i as int, xs[k], zs[k]), zs[k]))
+            }
+            o.polys.Push(piece)
+            rectOf.Push(r)
+        }
+        pieceCount.Push(left.Length() as int)
+    }
+
+    // Portals. Both directions of an original portal exist as two links; each is clipped to the rectangles that still
+    // touch across it. Pieces of one cut polygon get portals to each other.
+    for (unsigned long li = 0; li < m.links.Length(); li++) {
+        nm.Link l = m.links[li]
+        unsigned long from = nm.U(l.from)
+        unsigned long to = nm.U(l.to)
+        if (from >= np || to >= np) { continue }   // a link that leads nowhere (the C++ would read past its lists)
+        bool fromCut = cutStart[from] != cutStart[from + 1]
+        bool toCut = cutStart[to] != cutStart[to + 1]
+        if (!fromCut && !toCut) {
+            o.links.Push(nm.Link { from = pieceFirst[from], to = pieceFirst[to], a = l.a, b = l.b })
+            continue
+        }
+        bool alongX = math.Abs(l.a.x - l.b.x) < TOUCH   // the portal runs along z at constant x
+        float c0 = if (alongX) l.a.z else l.a.x
+        float c1 = if (alongX) l.b.z else l.b.x
+        float span = c1 - c0
+        if (math.Abs(span) < 0.000001) { continue }
+        for (int pa = 0; pa < pieceCount[from]; pa++) {
+            int a = pieceFirst[from] + pa
+            for (int pb = 0; pb < pieceCount[to]; pb++) {
+                int b = pieceFirst[to] + pb
+                bool ax = false
+                float line = 0.0
+                float lo = 0.0
+                float hi = 0.0
+                if (!SharedEdge(rectOf[nm.U(a)], rectOf[nm.U(b)], ref ax, ref line, ref lo, ref hi) || ax != alongX) {
+                    continue
+                }
+                float onLine = if (alongX) l.a.x else l.a.z
+                if (math.Abs(line - onLine) > TOUCH * 5.0) { continue }
+                lo = nm.MaxF(lo, nm.MinF(c0, c1))
+                hi = nm.MinF(hi, nm.MaxF(c0, c1))
+                if (hi - lo <= MIN_PORTAL) { continue }
+                float t0 = (lo - c0) / span
+                float t1 = (hi - c0) / span
+                nm.Vec3 d = nm.Sub(l.b, l.a)
+                o.links.Push(nm.Link { from = a, to = b, a = nm.Add(l.a, nm.Scale(d, t0)), b = nm.Add(l.a, nm.Scale(d, t1)) })
+            }
+        }
+    }
+    for (unsigned long i = 0; i < np; i++) {
+        if (cutStart[i] == cutStart[i + 1]) { continue }
+        for (int pa = 0; pa < pieceCount[i]; pa++) {
+            int a = pieceFirst[i] + pa
+            for (int pb = 0; pb < pieceCount[i]; pb++) {
+                int b = pieceFirst[i] + pb
+                if (a == b) { continue }
+                bool alongX = false
+                float line = 0.0
+                float lo = 0.0
+                float hi = 0.0
+                if (!SharedEdge(rectOf[nm.U(a)], rectOf[nm.U(b)], ref alongX, ref line, ref lo, ref hi)) { continue }
+                float ya = if (alongX) nm.HeightAt(ref m, i as int, line, lo) else nm.HeightAt(ref m, i as int, lo, line)
+                float yb = if (alongX) nm.HeightAt(ref m, i as int, line, hi) else nm.HeightAt(ref m, i as int, hi, line)
+                nm.Vec3 ka = if (alongX) V(line, ya, lo) else V(lo, ya, line)
+                nm.Vec3 kb = if (alongX) V(line, yb, hi) else V(hi, yb, line)
+                o.links.Push(nm.Link { from = a, to = b, a = ka, b = kb })
+            }
+        }
+    }
+    nm.Finalize(ref o)
+    out = o
+    return changed
+}

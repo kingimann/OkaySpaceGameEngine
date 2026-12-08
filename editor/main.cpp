@@ -11037,11 +11037,27 @@ static void DrawLookSections(EditorState& ed) {
             if (ImGui::SliderFloat("Sun Disc", &rs.skySunDisc, 0.5f, 10.0f, "%.1f deg")) ed.dirty = true;
             if (ImGui::SliderFloat("Sun Halo", &rs.skySunHalo, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
             if (ImGui::SliderFloat("Horizon Haze", &rs.skyHaze, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+            if (ImGui::Checkbox("Realistic Sky", &rs.skyAtmosphere)) ed.dirty = true;
+            tip("A physically based atmosphere: the sky's colours come from how air scatters sunlight (Rayleigh and Mie\n"
+                "scattering, with an ozone layer), so it is blue by day and red at sunset, and the clouds are 3D (volumetric)\n"
+                "and cast shadows. Off: the colour gradient of the sun's height. Drawn by OkayRenderer.");
+            if (rs.skyAtmosphere) {
+                if (ImGui::SliderFloat("Sun Strength", &rs.skySunStrength, 1.0f, 64.0f, "%.1f")) ed.dirty = true;
+                tip("How bright the sun is above the air (its illuminance): sets how bright the sky and the clouds are.");
+                float ga[3] = {rs.skyGroundAlbedo.r, rs.skyGroundAlbedo.g, rs.skyGroundAlbedo.b};
+                if (ImGui::ColorEdit3("Ground Colour", ga)) { rs.skyGroundAlbedo = {ga[0], ga[1], ga[2], 1}; ed.dirty = true; }
+                tip("The colour of the planet's ground as the air sees it (its albedo): the light it reflects back up\n"
+                    "brightens the sky near the horizon.");
+            }
             if (ImGui::SliderFloat("Cloud Cover", &rs.cloudCover, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+            tip("How much of the sky the clouds cover: 0 clear, 1 overcast.");
             if (rs.cloudCover > 0.0f) {
                 if (ImGui::SliderFloat("Cloud Density", &rs.cloudDensity, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+                tip("How thick the clouds are: thin and see-through towards 0, dark and solid towards 1 (their optical density).");
                 if (ImGui::SliderFloat("Cloud Speed", &rs.cloudSpeed, 0.0f, 5.0f, "%.2f")) ed.dirty = true;
-                if (ImGui::SliderFloat("Cloud Scale", &rs.cloudScale, 0.25f, 4.0f, "%.2f")) ed.dirty = true;
+                tip("How fast the clouds drift. The scene's wind (Weather) moves them too.");
+                if (ImGui::SliderFloat("Cloud Size", &rs.cloudScale, 0.25f, 4.0f, "%.2f")) ed.dirty = true;
+                tip("How big the clouds are (the scale of their noise): bigger values make larger clouds.");
             }
             if (ImGui::SliderFloat("Star Density##proc", &rs.skyStarDensity, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
             if (ImGui::SliderFloat("Star Brightness##proc", &rs.skyStarBright, 0.0f, 1.0f, "%.2f")) ed.dirty = true;

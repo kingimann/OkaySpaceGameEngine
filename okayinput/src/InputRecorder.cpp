@@ -28,109 +28,11 @@ std::size_t g_at = 0;
 std::uint64_t g_seed = 0;
 std::string g_note;
 
-// A recording's frame line read field by field, as std::istringstream's >> reads it in the C locale (libstdc++'s
-// rules), but by our own code: the C library and the standard library under it read numbers differently on Windows
-// (numparse, okay/Core/NumberParse.hpp), and a recording must play back the same everywhere. The OkayScript port
+// A recording's frame line is read field by field as std::istringstream's >> reads it in the C locale (libstdc++'s
+// rules), but by our own code (numparse::StreamReader, okay/Core/NumberParse.hpp): the C library and the standard library
+// under it read numbers differently on Windows, and a recording must play back the same everywhere. The OkayScript port
 // (okayscript/engine/okayinput/recorder.okay) reads with the same rules.
-struct FieldReader {
-    std::string_view s;
-    std::size_t pos = 0;
-    bool failed = false, ended = false;
-    static bool Space(unsigned char c) { return c == ' ' || (c >= 9 && c <= 13); }
-    static bool IsDigit(unsigned char c) { return c >= '0' && c <= '9'; }
-    // The sentry: nothing is read once a read failed or the end was met; white space is skipped; the end fails.
-    bool Start() {
-        if (failed || ended) { failed = true; return false; }
-        while (pos < s.size() && Space((unsigned char)s[pos])) ++pos;
-        if (pos >= s.size()) { failed = ended = true; return false; }
-        return true;
-    }
-    void Word(std::string& out) {
-        if (!Start()) return;
-        const std::size_t a = pos;
-        while (pos < s.size() && !Space((unsigned char)s[pos])) ++pos;
-        if (pos >= s.size()) ended = true;
-        out.assign(s.substr(a, pos - a));
-    }
-    // A sign and decimal digits; `over` when the magnitude passed `limit`. Fails when no digit came.
-    std::uint64_t Magnitude(std::uint64_t limit, bool& negative, bool& over) {
-        negative = over = false;
-        if (s[pos] == '+' || s[pos] == '-') { negative = s[pos] == '-'; ++pos; }
-        std::uint64_t m = 0;
-        bool any = false;
-        for (; pos < s.size() && IsDigit((unsigned char)s[pos]); ++pos) {
-            const std::uint64_t d = (std::uint64_t)(s[pos] - '0');
-            any = true;
-            if (m > limit / 10) over = true;
-            else { m *= 10; if (m > limit - d) over = true; m += d; }
-        }
-        if (pos >= s.size()) ended = true;
-        if (!any) failed = true;
-        return m;
-    }
-    // >> int (libstdc++ reads a long, then fails a value outside int).
-    void Int(int& out) {
-        if (!Start()) return;
-        bool negative = false, over = false;
-        const std::uint64_t m = Magnitude(s[pos] == '-' ? (std::uint64_t)INT64_MAX + 1 : (std::uint64_t)INT64_MAX, negative, over);
-        if (failed) { out = 0; return; }
-        if (over || (negative ? m > (std::uint64_t)INT32_MAX + 1 : m > (std::uint64_t)INT32_MAX)) {
-            failed = true;
-            out = negative ? INT32_MIN : INT32_MAX;
-            return;
-        }
-        out = negative ? (int)(0 - (std::int64_t)m) : (int)m;
-    }
-    // >> unsigned: a minus wraps; too large is the largest value and fails.
-    void Unsigned(unsigned& out) {
-        if (!Start()) return;
-        bool negative = false, over = false;
-        const std::uint64_t m = Magnitude(UINT32_MAX, negative, over);
-        if (failed) { out = 0; return; }
-        if (over) { failed = true; out = UINT32_MAX; return; }
-        out = negative ? 0u - (unsigned)m : (unsigned)m;
-    }
-    // >> float: the characters a decimal number may use are gathered (a sign, leading zeros as one, digits, one point,
-    // one 'e' after a digit with a sign after it), then read whole as strtof would: not all of them fails with 0; a value
-    // too large for a float fails with the largest float of its sign.
-    void Float(float& out) {
-        if (!Start()) return;
-        std::string x;
-        bool end = false;
-        if (s[pos] == '+' || s[pos] == '-') { x += s[pos]; if (++pos >= s.size()) end = true; }
-        bool mantissa = false;
-        while (!end && s[pos] == '0') {
-            if (!mantissa) { x += '0'; mantissa = true; }
-            if (++pos >= s.size()) end = true;
-        }
-        bool point = false, sci = false;
-        while (!end) {
-            const char c = s[pos];
-            if (IsDigit((unsigned char)c)) { x += c; mantissa = true; }
-            else if (c == '.' && !point && !sci) { x += '.'; point = true; }
-            else if ((c == 'e' || c == 'E') && !sci && mantissa) {
-                x += 'e';
-                sci = true;
-                if (++pos >= s.size()) { end = true; break; }
-                if (s[pos] == '+' || s[pos] == '-') x += s[pos];
-                else continue;
-            } else break;
-            if (++pos >= s.size()) end = true;
-        }
-        if (end) ended = true;
-        float v = 0;
-        bool range = false;
-        if (x.empty() || numparse::ReadFloat(x, v, &range) != x.size()) {
-            out = 0;
-            failed = true;
-        } else if (range && std::isinf(v)) {
-            out = v > 0 ? FLT_MAX : -FLT_MAX;
-            failed = true;
-        } else {
-            out = v;
-        }
-    }
-};
+using FieldReader = numparse::StreamReader;
 
 } // namespace
 

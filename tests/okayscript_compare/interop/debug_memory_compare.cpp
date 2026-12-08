@@ -15,7 +15,6 @@
 #include "compare_util.hpp"
 
 #include <algorithm>
-#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -60,13 +59,6 @@ OKAY_C uint64_t okay_debug_memory_format_bytes(int64_t v, uint8_t* out, uint64_t
 
 namespace {
 
-std::string Hex(double v) {
-    uint64_t b;
-    std::memcpy(&b, &v, 8);
-    char t[20];
-    std::snprintf(t, sizeof t, "%016" PRIx64, b);
-    return t;
-}
 std::string ListText(const std::vector<int64_t>& v) {
     std::string s;
     for (int64_t x : v) s += std::to_string(x) + " ";
@@ -81,7 +73,7 @@ std::string LeakText(std::vector<okay::MemoryLeakSuspect> v) {
         s += std::to_string(p.category) + "\x1f" + p.name + "\x1f" + std::to_string(p.startBytes) + " " +
              std::to_string(p.endBytes) + " " + std::to_string(p.growthBytes) + " " + std::to_string(p.startCount) + " " +
              std::to_string(p.endCount) + " " + std::to_string(p.windowFrames) + " " + std::to_string(p.risingFrames) + " " +
-             Hex(p.bytesPerFrame) + "\n";
+             HexBits(p.bytesPerFrame) + "\n";
     return s;
 }
 

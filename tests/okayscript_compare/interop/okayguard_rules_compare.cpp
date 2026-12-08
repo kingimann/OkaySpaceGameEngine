@@ -62,13 +62,6 @@ namespace {
 
 using namespace okayac;
 
-std::string HexBits(double d) {
-    uint64_t b;
-    std::memcpy(&b, &d, 8);
-    char s[20];
-    std::snprintf(s, sizeof s, "%016llx", (unsigned long long)b);
-    return s;
-}
 
 // The pack as rule_pack_c.okay's Dump writes it.
 std::string Dump(const RulePack& p) {

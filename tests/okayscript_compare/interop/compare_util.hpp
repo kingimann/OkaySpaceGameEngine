@@ -300,6 +300,27 @@ inline float RandPixel(InputRandom& r, float lo, float hi) {
     return RandIn(r, lo, hi);
 }
 
+// A double's 16 hex digits, and a float's 8 (the debug ports' texts, debug_*_compare: numbers compared by their bits).
+inline std::string HexBits(double v) {
+    uint64_t b;
+    std::memcpy(&b, &v, 8);
+    char t[20];
+    std::snprintf(t, sizeof t, "%016llx", (unsigned long long)b);
+    return t;
+}
+inline std::string HexBits(float v) {
+    char t[12];
+    std::snprintf(t, sizeof t, "%08x", (unsigned)Bits(v));
+    return t;
+}
+// An okay::ConsoleSource (or a struct with its fields) as the debug ports' C interfaces write one: kind, path, guid,
+// component, node id, line, column and "valid" or "-", separated by 0x1f (debug_console_compare, debug_diagnostics_compare).
+template <class Src>
+void ConsoleSourceText(std::string& s, const Src& src) {
+    s += std::to_string((int)src.kind) + "\x1f" + src.path + "\x1f" + src.guid + "\x1f" + src.component + "\x1f" + src.nodeId +
+         "\x1f" + std::to_string(src.line) + "\x1f" + std::to_string(src.column) + "\x1f" + (src.Valid() ? "valid" : "-");
+}
+
 // glibc's float sinf and cosf are within one unit but not always correctly rounded (about 1 call in 80 for angles in
 // degrees times pi/180); OkayScript's okay.math rounds them correctly. A test that compiles engine code calling them
 // and compares bit for bit defines `sin` and `cos` as these before including that code (and undefines them after):

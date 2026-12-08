@@ -15,7 +15,6 @@
 
 #include "compare_util.hpp"
 
-#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -72,25 +71,18 @@ namespace {
 
 using okay::FrameHistory;
 
-std::string Hex(double v) {
-    uint64_t b;
-    std::memcpy(&b, &v, 8);
-    char t[20];
-    std::snprintf(t, sizeof t, "%016" PRIx64, b);
-    return t;
-}
 std::string RecordText(const okay::FrameRecord& r) {
-    std::string s = std::to_string(r.sequence) + " " + Hex(r.startMs) + " " + Hex(r.totalMs) + " " + Hex(r.cpuMs) + " " +
-                    Hex(r.gpuMs) + " " + std::to_string(r.objects) + " " + std::to_string(r.triangles) + " " +
+    std::string s = std::to_string(r.sequence) + " " + HexBits(r.startMs) + " " + HexBits(r.totalMs) + " " + HexBits(r.cpuMs) + " " +
+                    HexBits(r.gpuMs) + " " + std::to_string(r.objects) + " " + std::to_string(r.triangles) + " " +
                     std::to_string(r.particles) + "\n";
     for (const okay::FrameScope& c : r.scopes)
-        s += c.name + "\x1f" + Hex(c.inclusiveMs) + " " + Hex(c.selfMs) + " " + Hex(c.startMs) + " " + std::to_string(c.calls) +
+        s += c.name + "\x1f" + HexBits(c.inclusiveMs) + " " + HexBits(c.selfMs) + " " + HexBits(c.startMs) + " " + std::to_string(c.calls) +
              " " + std::to_string(c.depth) + " " + std::to_string(c.parent) + "\n";
     return s;
 }
 std::string DistText(const okay::Distribution& d) {
-    return std::to_string(d.count) + " " + Hex(d.sum) + " " + Hex(d.min) + " " + Hex(d.avg) + " " + Hex(d.max) + " " +
-           Hex(d.p50) + " " + Hex(d.p90) + " " + Hex(d.p95) + " " + Hex(d.p99);
+    return std::to_string(d.count) + " " + HexBits(d.sum) + " " + HexBits(d.min) + " " + HexBits(d.avg) + " " + HexBits(d.max) + " " +
+           HexBits(d.p50) + " " + HexBits(d.p90) + " " + HexBits(d.p95) + " " + HexBits(d.p99);
 }
 std::string StatText(const okay::ScopeStats& s) {
     return s.name + "\x1f" + DistText(s.dist) + " " + std::to_string(s.framesPresent) + " " + std::to_string(s.framesTotal) + "\n";
@@ -98,8 +90,8 @@ std::string StatText(const okay::ScopeStats& s) {
 std::string NodesText(const okay::FlameGraph& g) {
     std::string s = std::to_string(g.frames) + "\n";
     for (const okay::FlameNode& n : g.nodes) {
-        s += n.name + "\x1f" + std::to_string(n.parent) + " " + std::to_string(n.depth) + " " + Hex(n.inclusiveMs) + " " +
-             Hex(n.selfMs) + " " + std::to_string(n.calls);
+        s += n.name + "\x1f" + std::to_string(n.parent) + " " + std::to_string(n.depth) + " " + HexBits(n.inclusiveMs) + " " +
+             HexBits(n.selfMs) + " " + std::to_string(n.calls);
         for (int c : n.children) s += " " + std::to_string(c);
         s += "\n";
     }
@@ -210,11 +202,11 @@ int main() {
             if (c == 0) {
                 const size_t i = Index(rnd, size);
                 const std::string name = NameOf(rnd);
-                a = RecordText(cpp.At(i)) + Hex(cpp.At(i).SelfMs(name)) + " " + Hex(cpp.At(i).InclusiveMs(name)) + " " +
+                a = RecordText(cpp.At(i)) + HexBits(cpp.At(i).SelfMs(name)) + " " + HexBits(cpp.At(i).InclusiveMs(name)) + " " +
                     std::to_string(cpp.At(i).Has(name));
                 b = CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_frames_record(h, i, o, n); }) +
-                    Hex(okay_debug_frames_record_self(h, i, CBytes(name), name.size())) + " " +
-                    Hex(okay_debug_frames_record_inclusive(h, i, CBytes(name), name.size())) + " " +
+                    HexBits(okay_debug_frames_record_self(h, i, CBytes(name), name.size())) + " " +
+                    HexBits(okay_debug_frames_record_inclusive(h, i, CBytes(name), name.size())) + " " +
                     std::to_string(okay_debug_frames_record_has(h, i, CBytes(name), name.size()));
             } else if (c == 1) {
                 const uint64_t seq = cpp.TotalPushed() > 0 ? rnd.Below((uint32_t)cpp.TotalPushed() + 3) : rnd.Below(3);
@@ -224,11 +216,11 @@ int main() {
                     std::to_string(okay_debug_frames_index_of(h, seq));
             } else if (c == 2) {
                 const int s = (int)rnd.Below(3);
-                for (double v : cpp.SeriesValues((FrameHistory::Series)s, first, last)) a += Hex(v) + " ";
-                a += DistText(cpp.SeriesStats((FrameHistory::Series)s, first, last)) + " " + Hex(cpp.Fps(first, last));
+                for (double v : cpp.SeriesValues((FrameHistory::Series)s, first, last)) a += HexBits(v) + " ";
+                a += DistText(cpp.SeriesStats((FrameHistory::Series)s, first, last)) + " " + HexBits(cpp.Fps(first, last));
                 b = CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_frames_series(h, s, first, last, o, n); }) +
                     CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_frames_stats(h, s, first, last, o, n); }) + " " +
-                    Hex(okay_debug_frames_fps(h, first, last));
+                    HexBits(okay_debug_frames_fps(h, first, last));
             } else if (c == 3) {
                 const std::string name = NameOf(rnd);
                 const int m = (int)rnd.Below(2);
@@ -247,8 +239,8 @@ int main() {
                 const double k = ks[rnd.Below(6)];
                 const double minMs = rnd.Below(3) == 0 ? Ms(rnd) : 0.0;
                 for (const okay::FrameSpike& sp : cpp.FindSpikes(k, first, last, minMs)) {
-                    a += std::to_string(sp.frame) + " " + std::to_string(sp.sequence) + " " + Hex(sp.totalMs) + " " +
-                         Hex(sp.medianMs) + " " + Hex(sp.ratio) + " " + Hex(sp.culpritExtraMs) + " " + sp.culprit + "\n";
+                    a += std::to_string(sp.frame) + " " + std::to_string(sp.sequence) + " " + HexBits(sp.totalMs) + " " +
+                         HexBits(sp.medianMs) + " " + HexBits(sp.ratio) + " " + HexBits(sp.culpritExtraMs) + " " + sp.culprit + "\n";
                     ++spikesSeen;
                 }
                 b = CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_frames_spikes(h, k, first, last, minMs, o, n); });
@@ -260,11 +252,11 @@ int main() {
                 const int maxDepth = (int)rnd.Below(6) - 1;
                 const double pct = rnd.Below(2) == 0 ? 0.0 : (double)rnd.Below(40);
                 const double minFraction = rnd.Below(2) == 0 ? 0.0 : (double)rnd.Below(30) / 100.0;
-                a = NodesText(g) + Hex(g.SelfMs(name)) + "\n" + g.ToText(maxDepth, pct) + g.ToFolded() + g.ToJson() + "\n";
+                a = NodesText(g) + HexBits(g.SelfMs(name)) + "\n" + g.ToText(maxDepth, pct) + g.ToFolded() + g.ToJson() + "\n";
                 for (const auto& rc : g.Layout(minFraction))
-                    a += std::to_string(rc.node) + " " + std::to_string(rc.depth) + " " + Hex(rc.x0) + " " + Hex(rc.x1) + "\n";
+                    a += std::to_string(rc.node) + " " + std::to_string(rc.depth) + " " + HexBits(rc.x0) + " " + HexBits(rc.x1) + "\n";
                 b = CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_frames_flame_nodes(h, o, n); }) +
-                    Hex(okay_debug_frames_flame_self(h, CBytes(name), name.size())) + "\n" +
+                    HexBits(okay_debug_frames_flame_self(h, CBytes(name), name.size())) + "\n" +
                     CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_frames_flame_text(h, maxDepth, pct, o, n); }) +
                     CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_frames_flame_folded(h, o, n); }) +
                     CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_frames_flame_json(h, o, n); }) + "\n" +

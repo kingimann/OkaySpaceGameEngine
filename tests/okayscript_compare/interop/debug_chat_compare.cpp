@@ -15,7 +15,6 @@
 
 #include "compare_util.hpp"
 
-#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -77,13 +76,6 @@ std::string BlocksText(const std::vector<chat::MdBlock>& bs) {
         s += '\x1e';
     }
     return s;
-}
-std::string HexF(float v) {
-    uint32_t b;
-    std::memcpy(&b, &v, 4);
-    char t[12];
-    std::snprintf(t, sizeof t, "%08" PRIx32, b);
-    return t;
 }
 std::string Pick(InputRandom& r, std::initializer_list<const char*> v) {
     const uint32_t i = r.Below((uint32_t)v.size());
@@ -339,7 +331,7 @@ int main() {
             chat::LoadSettingsText(t, s);
             okay_debug_chat_settings_load(h, CBytes(t), t.size());
         }
-        Check(chat::SaveSettingsText(s) + HexF(s.temperature) + " " + HexF(s.fontScale) + "\n" + s.PromptAddendum(),
+        Check(chat::SaveSettingsText(s) + HexBits(s.temperature) + " " + HexBits(s.fontScale) + "\n" + s.PromptAddendum(),
               CBufferText([&](uint8_t* o, uint64_t k) { return okay_debug_chat_settings_text(h, o, k); }), "settings", i);
         for (int k = 0; k < 4; ++k) {
             const std::string c = commands[rnd.Below(sizeof commands / sizeof commands[0])];
@@ -353,7 +345,7 @@ int main() {
         chat::LoadSettingsText(saved, back);
         const uint64_t h2 = okay_debug_chat_settings_new();
         okay_debug_chat_settings_load(h2, CBytes(saved), saved.size());
-        Check(chat::SaveSettingsText(back) + HexF(back.temperature) + " " + HexF(back.fontScale) + "\n" + back.PromptAddendum(),
+        Check(chat::SaveSettingsText(back) + HexBits(back.temperature) + " " + HexBits(back.fontScale) + "\n" + back.PromptAddendum(),
               CBufferText([&](uint8_t* o, uint64_t k) { return okay_debug_chat_settings_text(h2, o, k); }), "settings again", i);
         okay_debug_chat_settings_free(h2);
         okay_debug_chat_settings_free(h);

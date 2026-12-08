@@ -53,16 +53,6 @@ OKAY_C uint64_t okay_debug_diag_required(uint64_t h, const uint8_t* n, uint64_t 
 namespace {
 
 void Sep(std::string& s) { s += '\x1f'; }
-void ConsoleText(std::string& s, const okay::ConsoleSource& src) {
-    s += std::to_string((int)src.kind); Sep(s);
-    s += src.path; Sep(s);
-    s += src.guid; Sep(s);
-    s += src.component; Sep(s);
-    s += src.nodeId; Sep(s);
-    s += std::to_string(src.line); Sep(s);
-    s += std::to_string(src.column); Sep(s);
-    s += src.Valid() ? "valid" : "-";
-}
 void SourceText(std::string& s, const okay::DiagSource& d) {
     s += d.objectGuid; Sep(s);
     s += d.objectPath; Sep(s);
@@ -98,7 +88,7 @@ void Sink(okay::Log::Level level, const std::string& msg) {
     Sep(g_log);
     g_log += msg;
     Sep(g_log);
-    ConsoleText(g_log, okay::ActiveConsoleSource());
+    ConsoleSourceText(g_log, okay::ActiveConsoleSource());
     g_log += '\x1e';
 }
 
@@ -163,7 +153,7 @@ int main() {
             const okay::DiagSource s = RandomSource(rnd);
             SendSource(h, s);
             std::string a = s.Key() + "|" + std::to_string(s.Empty()) + "|";
-            ConsoleText(a, s.ToConsole());
+            ConsoleSourceText(a, s.ToConsole());
             const std::string b = CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_diag_source_key(h, o, n); }) + "|" +
                                   std::to_string(okay_debug_diag_source_empty(h)) + "|" +
                                   CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_diag_source_console(h, o, n); });

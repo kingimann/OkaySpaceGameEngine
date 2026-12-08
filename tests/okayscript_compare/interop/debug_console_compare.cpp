@@ -14,7 +14,6 @@
 
 #include "compare_util.hpp"
 
-#include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -64,30 +63,13 @@ using Level = okay::Log::Level;
 // ---- the C++'s answers written as the port's C interface writes its own
 
 void Sep(std::string& s) { s += '\x1f'; }
-std::string HexOf(double v) {
-    uint64_t b;
-    std::memcpy(&b, &v, 8);
-    char t[20];
-    std::snprintf(t, sizeof t, "%016" PRIx64, b);
-    return t;
-}
-void SourceText(std::string& s, const ConsoleSource& src) {
-    s += std::to_string((int)src.kind); Sep(s);
-    s += src.path; Sep(s);
-    s += src.guid; Sep(s);
-    s += src.component; Sep(s);
-    s += src.nodeId; Sep(s);
-    s += std::to_string(src.line); Sep(s);
-    s += std::to_string(src.column); Sep(s);
-    s += src.Valid() ? "valid" : "-";
-}
 void EntryText(std::string& s, const okay::ConsoleEntry& e) {
     s += std::to_string(e.seq); Sep(s);
     s += std::to_string((int)e.level); Sep(s);
     s += e.category; Sep(s);
     s += e.message; Sep(s);
-    SourceText(s, e.source); Sep(s);
-    s += HexOf(e.timeSec); Sep(s);
+    ConsoleSourceText(s, e.source); Sep(s);
+    s += HexBits(e.timeSec); Sep(s);
     s += std::to_string(e.frame);
 }
 std::string RowsText(const std::vector<okay::ConsoleRow>& rows) {
@@ -97,7 +79,7 @@ std::string RowsText(const std::vector<okay::ConsoleRow>& rows) {
         s += std::to_string(r.repeat); Sep(s);
         s += std::to_string(r.lastSeq); Sep(s);
         s += std::to_string(r.lastFrame); Sep(s);
-        s += HexOf(r.lastTimeSec);
+        s += HexBits(r.lastTimeSec);
         s += '\x1e';
     }
     return s;
@@ -166,7 +148,7 @@ std::string MessageText(InputRandom& r) {
 }
 
 std::vector<std::string> g_pool;   // a small set of messages, so rows repeat and collapse
-std::string PoolOrNew(InputRandom& r) {
+std::string PoolMessage(InputRandom& r) {
     if (!g_pool.empty() && r.Below(3) != 0) return PickFrom(r, g_pool);
     std::string m = MessageText(r);
     if (g_pool.size() < 24) g_pool.push_back(m);
@@ -230,7 +212,7 @@ int main() {
         const std::string m = MessageText(rnd);
         std::string a;
         const ConsoleSource src = okay::ParseConsoleSource(m);
-        SourceText(a, src);
+        ConsoleSourceText(a, src);
         found += src.kind != ConsoleSource::Kind::None;
         const std::string b = CBufferText([&](uint8_t* o, uint64_t n) { return okay_debug_console_parse_source(CBytes(m), m.size(), o, n); });
         ++compared;
@@ -253,7 +235,7 @@ int main() {
             const uint32_t op = rnd.Below(40);
             if (op < 18) {   // Add
                 const Level level = (Level)rnd.Below(4);
-                const std::string m = PoolOrNew(rnd);
+                const std::string m = PoolMessage(rnd);
                 const std::string c = CategoryText(rnd);
                 const bool useExplicit = rnd.Below(3) == 0;
                 const bool useAmbient = rnd.Below(4) == 0;
@@ -275,7 +257,7 @@ int main() {
                 ++added;
             } else if (op < 24) {   // a Log line through the sink's path
                 const Level level = (Level)rnd.Below(4);
-                const std::string m = PoolOrNew(rnd);
+                const std::string m = PoolMessage(rnd);
                 const bool useAmbient = rnd.Below(4) == 0;
                 const ConsoleSource am = useAmbient ? RandomSource(rnd) : ConsoleSource{};
                 g_now = TimeValue(rnd);

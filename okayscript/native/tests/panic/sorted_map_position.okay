@@ -1,0 +1,10 @@
+module sorted_map_position
+
+function main() {
+    SortedMap<int, int> m = SortedMap<int, int>()
+    m.Set(1, 10)
+    unsigned long p = m.First()
+    print(m.KeyAt(p))
+    m.Remove(1)
+    print(m.KeyAt(p))
+}

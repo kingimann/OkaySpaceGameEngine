@@ -9341,3 +9341,68 @@ Tables, the X Resize and Rotate extension protocol, and Microsoft's public docum
 window messages and Shell_NotifyIcon; the C standard's descriptions of the integer and float conversions. Our own code;
 no other project's code. **Possible IP conflicts:** none found (the cursor ids, scan codes and message numbers are
 interface facts from public documentation, as in the C++).
+
+## 113. Standard library growth: ordered collections, a priority queue, List helpers, number prefixes (2026-12-08)
+
+Owner, 2026-12-08: "Just focus on expanding okayscript we will port once it's done". Library work only: no compiler
+change (another branch works in `okayscript/native/src/`). Each addition was written test-first (the `run/` program
+failed to compile before the library had it).
+
+**113.1 SortedMap<K, V> and SortedSet<K>** (`okay/collections.okay`). Keys in order by their `Compare` (`K:
+Ordered`), in an AA tree (A. Andersson, "Balanced search trees made simple", 1993: a level per node, leaves at 1, a
+left child one level down, a right child at most one level down and never two right steps on one level; skew and split
+repair it). Nodes are slots in three arrays (keys, values, links of left, right, parent and level as 32-bit numbers);
+slot 0 is the "no node" sentinel at level 0, so an all-zero SortedMap is empty and needs no constructor; removed slots
+are chained for reuse. Our own choices on top of the paper: parent links, so `Next`/`Prev` walk in amortized O(1) with
+no stack; insertion and removal are loops that walk back up through the parent links; and removal **relinks** the
+node before the doomed one (always a leaf in an AA tree) into its place instead of moving keys, so no key is compared
+after it is found (a key passed by reference into the map itself, as `m.Remove(m.KeyAt(p))`, stays safe) and every
+other position stays good. The walk is by positions (`First`, `Next`, `End` = 0, `KeyAt`, `ValueAt`) like `Map`'s
+slots; range queries `AtOrAfter`, `After`, `AtOrBefore`, `Before`. `SortedSet` is a `SortedMap<K, bool>` with set
+names (one copy of the tree code). `CheckShape()` checks every rule; `run/sorted_map` runs 10,000 random inserts and
+removes against a sorted List and checks the shape every 2,000 steps.
+
+**113.2 PriorityQueue<T> and PriorityQueueBy<T>.** A binary heap in a `List` (J. W. J. Williams, 1964), smallest
+first by `<`, or in the order of a stored function value (`order(a, b)`: a comes out first). Two types because one
+type with a default order would instantiate `a < b` for item types that have no `Compare` (OS2012 in the
+constructor's default lambda), and a stored function value has no zero, so `PriorityQueueBy` is made by its
+constructor (a struct field of that type gets one where the struct is made; OS2054 says so). The sift steps are
+generic over the sort's own `NaturalOrder` and `OrderByFunction`, so nothing is duplicated.
+
+**113.3 List helpers.** `List.Resize(n, fill)`, `List.Fill(value)` and `ListOf(n, value)`; each new item is its
+own `Copy()`. `fill`/`value` may be one of the List's own items: it is copied before the List grows (a Realloc would
+move it) or the item is cleaned up.
+
+**113.4 Number prefixes** (`okay/text.okay`). `ReadF32Prefix` is C's `strtof`: `ReadF64Prefix`'s scanner (note 94)
+now reads into the bits of either width (`ReadFloatPrefix`), a decimal number goes through `ParseF32Status` (one
+rounding from the exact value) and a hexadecimal one through `HexBits`, now written for any IEEE 754 binary format
+(precision 24 or 53, its exponent range), so a float is never a double rounded again. `ReadI64Prefix` and
+`ReadU64Prefix` are C23's `strtoll`/`strtoull` (7.24.1.7): bases 2 to 36 and 0, `0x` in base 16, `0b` in base 2 (new in
+C23; glibc 2.39 follows it), clamping with status 2 on overflow, status 1 for a bad base, and `-` negating in unsigned
+arithmetic for the unsigned one as C says. `interop/strtod_prefix` now also compares them with the C library: 300,000
+strtof texts and 200,000 strtoll/strtoull texts. One reference fix: glibc 2.39's `strtof` rounds a hexadecimal text
+whose result is subnormal as if the bits past the float's last place were not there (`0x1.cd4e11p-130` gives
+`0x1.cd4ep-130`; the decimal text of the same value gives the nearest, `0x1.cd4e2p-130`), so there the reference is
+`strtold`'s value rounded once to a float.
+
+**113.5 Already there.** Float and double bit casts are `math.Bits`/`math.FromBits` (either width) and
+round-half-to-even is `math.RoundEven` (note 82); nothing was added for them.
+
+**113.6 Not done.** Buffered readers and writers (`okay.io`): the open branch `claude2/okayscript-stdlib-gaps` has an
+`okay/io.okay` with buffered reads and writes and its test (`run/io_buffered`); writing another here would be a second
+copy (CLAUDE.md rule 19d), so it waits for that branch.
+
+**113.7 Language gaps found** (not fixed here: the compiler is another branch's): (1) a `List<T>` is not taken where a
+`T[]` is wanted (OS2002, "expected long[], found List<long>"): `Items()` is the way; (2) `foreach` cannot walk a
+SortedMap: a walker struct would have to lend each key (`ref` items from `Next()`) or hold a view of the map, which
+the view rule allows only for slices and strings; (3) a struct cannot have a static function (`List<T>.Filled(n, v)`),
+so `ListOf` is a free function; (4) a constructor parameter cannot share a field's name (OS2004 says it is already a
+field). None blocked the work.
+
+**Speed** (rule 2b): the benchmark check (`tests/bench/bench_check.py`) after these changes: see the PR's Speed line;
+no benchmark uses the new types, and `ReadF64Prefix` (moved behind `ReadFloatPrefix`) is in none of them.
+
+**Written from** A. Andersson's 1993 paper (AA tree rules), the textbook binary heap (Williams 1964), IEEE 754-2019
+(binary32 and binary64 formats, rounding to nearest with ties to even), and the C standard's descriptions of strtod,
+strtof, strtol and strtoull (C23 7.24.1.5 to 7.24.1.7). Our own code; no other project's code. **Possible IP
+conflicts:** none found.

@@ -592,4 +592,779 @@ extend List<T> {
             return items[0..count]
         }
     }
+    // ---- design note 113: n copies, Resize and Fill. Each new item is its own copy (Copy(); a value that owns nothing
+    // is copied as it is). `fill` may be one of this List's own items: it is copied before the List grows or changes.
+    // Exactly `n` items: the ones past n are cleaned up, or copies of `fill` are added at the end.
+    public function Resize(ref this, unsigned long n, T fill) {
+        if (n <= count) {
+            if (NeedsCleanup<T>()) {
+                for i in n..count {
+                    unsafe {
+                        CleanupAt(items + i)
+                    }
+                }
+            }
+            count = n
+            return
+        }
+        T keep = fill.Copy()
+        Reserve(n)
+        while (count + 1 < n) {
+            unsafe {
+                items[count] = keep.Copy()
+            }
+            count++
+        }
+        unsafe {
+            items[count] = keep
+        }
+        count++
+    }
+    // Every item made a copy of `value` (the old items are cleaned up); the length stays.
+    public function Fill(ref this, T value) {
+        for i in 0..count {
+            T next = value.Copy()
+            unsafe {
+                CleanupAt(items + i)
+                items[i] = next
+            }
+        }
+    }
+}
+
+// A List of `n` copies of `value` (design note 113): `ListOf(3, 0)` is [0, 0, 0].
+public function ListOf<T>(unsigned long n, T value) -> List<T> {
+    List<T> out = List<T>()
+    out.Resize(n, value)
+    return out
+}
+
+// ---- SortedMap<K, V> and SortedSet<K> (design note 113): keys kept in order by their Compare (core.Ordered), with
+// walks in order both ways and range queries. An AA tree (a balanced binary search tree whose balance is a whole-number
+// "level" per node; A. Andersson, "Balanced search trees made simple", 1993): every leaf is at level 1, a left child is
+// one level below its parent, a right child at the same level or one below, and a right child's right child below its
+// grandparent, so the height is at most 2 log2(n + 1). Insertion repairs the levels with two rotations, skew and split,
+// on the way back up; removal unlinks a node and lowers the levels on the way up, then skews and splits again.
+// Our own code, from that paper's rules and general binary search tree knowledge; the parent links (for walking to the
+// next key without a stack) and removal by relinking nodes (no key is moved or compared after it is found) are ours.
+//
+// Nodes are numbered: slot n holds keys[n], vals[n] and links[n]; slot 0 is a sentinel ("no node", level 0), so a
+// SortedMap whose bytes are all zero is empty and number 0 is End(). Free slots are chained through `right` (level 0).
+// A position (a node number) stays good until that key is removed or the map is cleared; it is not an index.
+struct TreeLink {
+    internal unsigned int left
+    internal unsigned int right
+    internal unsigned int up
+    internal unsigned int level
+}
+
+public struct SortedMap<K: Ordered, V> {
+    ptr<K> keys
+    ptr<V> vals
+    ptr<TreeLink> links
+    unsigned long count
+    unsigned long used    // slots handed out so far (the sentinel too), each live or free
+    unsigned long room
+    unsigned int root
+    unsigned int free     // the first free slot, 0 when none
+
+    public function Length(this) -> unsigned long {
+        return count
+    }
+    // The node of `key`, or 0.
+    function Find(this, K key) -> unsigned int {
+        unsigned int t = root
+        unsafe {
+            while (t != 0) {
+                int c = key.Compare(keys[t])
+                if (c == 0) {
+                    return t
+                }
+                t = if (c < 0) links[t].left else links[t].right
+            }
+        }
+        return 0
+    }
+    public function Has(this, K key) -> bool {
+        return Find(key) != 0
+    }
+    // The value of `key`, to read; a panic when the map has no such key (ask Has first).
+    public function Get(this, K key) -> ref V {
+        unsigned int t = Find(key)
+        if (t == 0) {
+            panic("the SortedMap has no such key")
+        }
+        unsafe {
+            return vals[t]
+        }
+    }
+    public function At(ref this, K key) -> ref V {
+        unsigned int t = Find(key)
+        if (t == 0) {
+            panic("the SortedMap has no such key")
+        }
+        unsafe {
+            return vals[t]
+        }
+    }
+    // Set the value of `key` (the old value, if any, is cleaned up; so is the key passed when the map has it already).
+    public function Set(ref this, own K key, own V value) {
+        Put(key, value)
+    }
+    // Set, and whether the key is new.
+    internal function Put(ref this, own K key, own V value) -> bool {
+        unsigned int t = root
+        unsigned int parent = 0
+        int c = 0
+        unsafe {
+            while (t != 0) {
+                c = key.Compare(keys[t])
+                if (c == 0) {
+                    CleanupAt(vals + t)
+                    vals[t] = value
+                    return false
+                }
+                parent = t
+                t = if (c < 0) links[t].left else links[t].right
+            }
+        }
+        unsigned int n = NewNode(key, value)
+        count++
+        unsafe {
+            links[n].up = parent
+            if (parent == 0) {
+                root = n
+                return true
+            }
+            if (c < 0) {
+                links[parent].left = n
+            } else {
+                links[parent].right = n
+            }
+        }
+        // back up to the root: skew, then split, at every node on the way (Andersson's insertion)
+        unsigned int at = parent
+        while (at != 0) {
+            unsafe {
+                unsigned int above = links[at].up
+                bool wasLeft = above != 0 && links[above].left == at
+                unsigned int top = Split(Skew(at))
+                Attach(above, wasLeft, top)
+                at = above
+            }
+        }
+        return true
+    }
+    // Remove `key` and clean up its key and value; false when the map has no such key.
+    public function Remove(ref this, K key) -> bool {
+        unsigned int z = Find(key)
+        if (z == 0) {
+            return false
+        }
+        unsafe {
+            unsigned int start = 0   // where the levels are repaired from, upwards
+            if (links[z].left != 0) {
+                // the node just before z (the rightmost of its left side) is always a leaf: it takes z's place
+                unsigned int p = links[z].left
+                while (links[p].right != 0) {
+                    p = links[p].right
+                }
+                unsigned int q = links[p].up
+                if (q == z) {
+                    links[z].left = 0
+                    start = p
+                } else {
+                    links[q].right = 0
+                    start = q
+                }
+                links[p].left = links[z].left
+                links[p].right = links[z].right
+                links[p].level = links[z].level
+                SetUp(links[p].left, p)
+                SetUp(links[p].right, p)
+                unsigned int above = links[z].up
+                Attach(above, above != 0 && links[above].left == z, p)
+            } else {
+                // no left side: z is at level 1 and its right side is nothing or one leaf, which takes its place
+                unsigned int r = links[z].right
+                unsigned int above = links[z].up
+                Attach(above, above != 0 && links[above].left == z, r)
+                start = above
+            }
+            FreeNode(z)
+            count--
+            unsigned int at = start
+            while (at != 0) {
+                unsigned int above = links[at].up
+                bool wasLeft = above != 0 && links[above].left == at
+                Attach(above, wasLeft, Rebalance(at))
+                at = above
+            }
+        }
+        return true
+    }
+    // Remove every key and value; the room stays.
+    public function Clear(ref this) {
+        unsafe {
+            for n in 1..used {
+                if (links[n].level != 0) {
+                    CleanupAt(keys + n)
+                    CleanupAt(vals + n)
+                }
+            }
+        }
+        count = 0
+        root = 0
+        free = 0
+        if (used > 1) {
+            used = 1
+        }
+    }
+
+    // ---- positions: End() is 0, "no key"; each other position holds one key and its value.
+    public function End(this) -> unsigned long {
+        return 0
+    }
+    // The position of the smallest key (End() when empty).
+    public function First(this) -> unsigned long {
+        return Leftmost(root) as unsigned long
+    }
+    // The position of the largest key.
+    public function Last(this) -> unsigned long {
+        unsigned int t = root
+        unsafe {
+            while (t != 0 && links[t].right != 0) {
+                t = links[t].right
+            }
+        }
+        return t as unsigned long
+    }
+    // The position of the next larger key (End() after the last).
+    public function Next(this, unsigned long at) -> unsigned long {
+        unsigned int t = Live(at)
+        unsafe {
+            if (links[t].right != 0) {
+                return Leftmost(links[t].right) as unsigned long
+            }
+            while (links[t].up != 0 && links[links[t].up].right == t) {
+                t = links[t].up
+            }
+            return links[t].up as unsigned long
+        }
+        return 0
+    }
+    // The position of the next smaller key (End() before the first).
+    public function Prev(this, unsigned long at) -> unsigned long {
+        unsigned int t = Live(at)
+        unsafe {
+            if (links[t].left != 0) {
+                unsigned int p = links[t].left
+                while (links[p].right != 0) {
+                    p = links[p].right
+                }
+                return p as unsigned long
+            }
+            while (links[t].up != 0 && links[links[t].up].left == t) {
+                t = links[t].up
+            }
+            return links[t].up as unsigned long
+        }
+        return 0
+    }
+    // Range queries: the position of the first key at or after `key` (C++'s lower_bound), after it (upper_bound), and
+    // of the last key at or before it, or before it; End() when there is none.
+    public function AtOrAfter(this, K key) -> unsigned long {
+        return Bound(key, true, true)
+    }
+    public function After(this, K key) -> unsigned long {
+        return Bound(key, true, false)
+    }
+    public function AtOrBefore(this, K key) -> unsigned long {
+        return Bound(key, false, true)
+    }
+    public function Before(this, K key) -> unsigned long {
+        return Bound(key, false, false)
+    }
+    function Bound(this, K key, bool after, bool equal) -> unsigned long {
+        unsigned int t = root
+        unsigned int best = 0
+        unsafe {
+            while (t != 0) {
+                int c = key.Compare(keys[t])
+                if (c == 0 && equal) {
+                    return t as unsigned long
+                }
+                // a key on the wanted side of `key` is a candidate; then look for a closer one
+                bool wanted = if (after) c < 0 else c > 0
+                if (wanted) {
+                    best = t
+                }
+                if (c < 0 || (c == 0 && after)) {
+                    t = if (c == 0) links[t].right else links[t].left
+                } else {
+                    t = if (c == 0) links[t].left else links[t].right
+                }
+            }
+        }
+        return best as unsigned long
+    }
+    public function KeyAt(this, unsigned long at) -> ref K {
+        unsigned int t = Live(at)
+        unsafe {
+            return keys[t]
+        }
+    }
+    public function ValueAt(ref this, unsigned long at) -> ref V {
+        unsigned int t = Live(at)
+        unsafe {
+            return vals[t]
+        }
+    }
+    // The node at a position, or a panic when it holds no key.
+    function Live(this, unsigned long at) -> unsigned int {
+        unsafe {
+            if (at == 0 || at >= used || links[at].level == 0) {
+                panic("this position of the SortedMap holds no key")
+            }
+        }
+        return at as unsigned int
+    }
+
+    // ---- what okay.core's Equality, Copying and Text give: the same keys in order with equal values; a copy of
+    // every key and value; text `{key: value, ...}` in key order.
+    public function Equals(this, SortedMap<K, V> other) -> bool {
+        if (count != other.count) {
+            return false
+        }
+        unsigned long a = First()
+        unsigned long b = other.First()
+        while (a != 0) {
+            unsafe {
+                if (keys[a].Compare(other.keys[b]) != 0 || vals[a] != other.vals[b]) {
+                    return false
+                }
+            }
+            a = Next(a)
+            b = other.Next(b)
+        }
+        return true
+    }
+    public function Copy(this) -> SortedMap<K, V> {
+        SortedMap<K, V> out = SortedMap<K, V>()
+        for (unsigned long p = First(); p != 0; p = Next(p)) {
+            unsafe {
+                out.Set(keys[p].Copy(), vals[p].Copy())
+            }
+        }
+        return out
+    }
+    public function AppendText(this, ref string out) {
+        out.Append("{")
+        for (unsigned long p = First(); p != 0; p = Next(p)) {
+            if (p != First()) {
+                out.Append(", ")
+            }
+            unsafe {
+                keys[p].AppendText(ref out)
+                out.Append(": ")
+                vals[p].AppendText(ref out)
+            }
+        }
+        out.Append("}")
+    }
+    // True when the tree keeps every rule: the AA levels, the parent links, the keys in order and the count (a check
+    // for tests).
+    public function CheckShape(this) -> bool {
+        unsafe {
+            if (root != 0 && links[root].up != 0) {
+                return false
+            }
+        }
+        unsigned long seen = 0
+        if (!CheckNode(root, ref seen)) {
+            return false
+        }
+        if (seen != count) {
+            return false
+        }
+        unsigned long p = First()
+        while (p != 0) {
+            unsigned long q = Next(p)
+            unsafe {
+                if (q != 0 && keys[p].Compare(keys[q]) >= 0) {
+                    return false
+                }
+            }
+            p = q
+        }
+        return true
+    }
+    function CheckNode(this, unsigned int t, ref unsigned long seen) -> bool {
+        if (t == 0) {
+            return true
+        }
+        seen++
+        unsafe {
+            unsigned int l = links[t].left
+            unsigned int r = links[t].right
+            unsigned int lv = links[t].level
+            if (lv == 0 || links[l].level + 1 != lv) {
+                return false
+            }
+            if (links[r].level != lv && links[r].level + 1 != lv) {
+                return false
+            }
+            if (r != 0 && links[links[r].right].level >= lv) {
+                return false
+            }
+            if ((l != 0 && links[l].up != t) || (r != 0 && links[r].up != t)) {
+                return false
+            }
+            return CheckNode(l, ref seen) && CheckNode(r, ref seen)
+        }
+        return false
+    }
+
+    // ---- the tree's own steps
+    function Leftmost(this, unsigned int from) -> unsigned int {
+        unsigned int t = from
+        unsafe {
+            while (t != 0 && links[t].left != 0) {
+                t = links[t].left
+            }
+        }
+        return t
+    }
+    unsafe function SetUp(ref this, unsigned int child, unsigned int parent) {
+        if (child != 0) {
+            links[child].up = parent
+        }
+    }
+    // Put `child` where the subtree under `above` was (the root when above is 0).
+    unsafe function Attach(ref this, unsigned int above, bool left, unsigned int child) {
+        if (above == 0) {
+            root = child
+        } else if (left) {
+            links[above].left = child
+        } else {
+            links[above].right = child
+        }
+        SetUp(child, above)
+    }
+    // A left child on t's own level is turned into t's parent (a right rotation). Returns the subtree's new top.
+    unsafe function Skew(ref this, unsigned int t) -> unsigned int {
+        if (t == 0) {
+            return 0
+        }
+        unsigned int l = links[t].left
+        if (l == 0 || links[l].level != links[t].level) {
+            return t
+        }
+        unsigned int above = links[t].up
+        links[t].left = links[l].right
+        SetUp(links[l].right, t)
+        links[l].right = t
+        links[t].up = l
+        links[l].up = above
+        return l
+    }
+    // Two right children on t's own level: the middle one goes up a level (a left rotation). Returns the new top.
+    unsafe function Split(ref this, unsigned int t) -> unsigned int {
+        if (t == 0) {
+            return 0
+        }
+        unsigned int r = links[t].right
+        if (r == 0 || links[r].right == 0 || links[links[r].right].level != links[t].level) {
+            return t
+        }
+        unsigned int above = links[t].up
+        links[t].right = links[r].left
+        SetUp(links[r].left, t)
+        links[r].left = t
+        links[t].up = r
+        links[r].up = above
+        links[r].level++
+        return r
+    }
+    // After a removal below t: lower t's level (and its right child's) to what its children allow, then skew and split
+    // down its right side (Andersson's removal). Returns the subtree's new top.
+    unsafe function Rebalance(ref this, unsigned int t0) -> unsigned int {
+        unsigned int t = t0
+        unsigned int l = links[t].left
+        unsigned int r = links[t].right
+        unsigned int should = links[l].level
+        if (links[r].level < should) {
+            should = links[r].level
+        }
+        should++
+        if (should < links[t].level) {
+            links[t].level = should
+            if (r != 0 && should < links[r].level) {
+                links[r].level = should
+            }
+        }
+        t = Skew(t)
+        unsigned int right = Skew(links[t].right)
+        links[t].right = right
+        SetUp(right, t)
+        if (right != 0) {
+            unsigned int rr = Skew(links[right].right)
+            links[right].right = rr
+            SetUp(rr, right)
+        }
+        t = Split(t)
+        right = Split(links[t].right)
+        links[t].right = right
+        SetUp(right, t)
+        return t
+    }
+    function NewNode(ref this, own K key, own V value) -> unsigned int {
+        unsigned long n = free as unsigned long
+        unsafe {
+            if (n != 0) {
+                free = links[n].right
+            } else {
+                if (used == room) {
+                    Grow()
+                }
+                n = used
+                used++
+            }
+            keys[n] = key
+            vals[n] = value
+            links[n] = TreeLink { left = 0, right = 0, up = 0, level = 1 }
+        }
+        return n as unsigned int
+    }
+    unsafe function FreeNode(ref this, unsigned int n) {
+        CleanupAt(keys + n)
+        CleanupAt(vals + n)
+        links[n] = TreeLink { left = 0, right = free, up = 0, level = 0 }
+        free = n
+    }
+    function Grow(ref this) {
+        unsigned long next = room * 2
+        if (next < 8) {
+            next = 8
+        }
+        if (next > 4294967296) {
+            next = 4294967296
+            if (room == next) {
+                panic("a SortedMap holds at most 4294967295 keys")
+            }
+        }
+        unsafe {
+            keys = Realloc(keys as ptr<unsigned char>, room * SizeOf<K>(), next * SizeOf<K>()) as ptr<K>
+            vals = Realloc(vals as ptr<unsigned char>, room * SizeOf<V>(), next * SizeOf<V>()) as ptr<V>
+            links = Realloc(links as ptr<unsigned char>, room * SizeOf<TreeLink>(), next * SizeOf<TreeLink>()) as ptr<TreeLink>
+            if (room == 0) {
+                links[0] = TreeLink { left = 0, right = 0, up = 0, level = 0 }   // the sentinel
+                used = 1
+            }
+        }
+        room = next
+    }
+    destructor() {
+        Clear()
+        unsafe {
+            Free(keys as ptr<unsigned char>, room * SizeOf<K>())
+            Free(vals as ptr<unsigned char>, room * SizeOf<V>())
+            Free(links as ptr<unsigned char>, room * SizeOf<TreeLink>())
+            keys = 0 as ptr<K>
+            vals = 0 as ptr<V>
+            links = 0 as ptr<TreeLink>
+        }
+        room = 0
+        used = 0
+    }
+}
+
+// A set of keys in order: a SortedMap with nothing beside each key, and its walks and range queries.
+public struct SortedSet<K: Ordered> {
+    SortedMap<K, bool> map
+
+    public function Length(this) -> unsigned long {
+        return map.Length()
+    }
+    // Add `key`; true when it was not there already (then the key passed is cleaned up).
+    public function Add(ref this, own K key) -> bool {
+        return map.Put(key, true)
+    }
+    public function Has(this, K key) -> bool {
+        return map.Has(key)
+    }
+    public function Remove(ref this, K key) -> bool {
+        return map.Remove(key)
+    }
+    public function Clear(ref this) {
+        map.Clear()
+    }
+    public function End(this) -> unsigned long {
+        return 0
+    }
+    public function First(this) -> unsigned long {
+        return map.First()
+    }
+    public function Last(this) -> unsigned long {
+        return map.Last()
+    }
+    public function Next(this, unsigned long at) -> unsigned long {
+        return map.Next(at)
+    }
+    public function Prev(this, unsigned long at) -> unsigned long {
+        return map.Prev(at)
+    }
+    public function AtOrAfter(this, K key) -> unsigned long {
+        return map.AtOrAfter(key)
+    }
+    public function After(this, K key) -> unsigned long {
+        return map.After(key)
+    }
+    public function AtOrBefore(this, K key) -> unsigned long {
+        return map.AtOrBefore(key)
+    }
+    public function Before(this, K key) -> unsigned long {
+        return map.Before(key)
+    }
+    public function KeyAt(this, unsigned long at) -> ref K {
+        return map.KeyAt(at)
+    }
+    public function Equals(this, SortedSet<K> other) -> bool {
+        return map.Equals(other.map)
+    }
+    public function Copy(this) -> SortedSet<K> {
+        return SortedSet<K> { map = map.Copy() }
+    }
+    // `{a, b, c}` in order
+    public function AppendText(this, ref string out) {
+        out.Append("{")
+        for (unsigned long p = map.First(); p != 0; p = map.Next(p)) {
+            if (p != map.First()) {
+                out.Append(", ")
+            }
+            map.KeyAt(p).AppendText(ref out)
+        }
+        out.Append("}")
+    }
+    public function CheckShape(this) -> bool {
+        return map.CheckShape()
+    }
+}
+
+// ---- PriorityQueue<T> and PriorityQueueBy<T> (design note 113): a binary heap in a List (item i's children are
+// 2i + 1 and 2i + 2; no item comes out before one that goes before it), so Push and Pop take O(log n) and Peek O(1).
+// PriorityQueue gives the smallest item first by `<`; PriorityQueueBy the item its function value puts first
+// (before(a, b) is true when a must come out before b: `(a, b) => a > b` gives the largest first). Items that go
+// equally first come out in no promised order. Our own code, from the textbook binary heap (J. W. J. Williams, 1964);
+// the orders are the sort's NaturalOrder and OrderByFunction.
+public struct PriorityQueue<T> {
+    List<T> items
+
+    public function Length(this) -> unsigned long {
+        return items.count
+    }
+    public function Push(ref this, own T value) {
+        items.Push(value)
+        unsafe {
+            HeapUp(items.items, items.count - 1, NaturalOrder<T> { unused = 0 })
+        }
+    }
+    // The first item, taken out.
+    public function Pop(ref this) -> T {
+        if (items.count == 0) {
+            panic("Pop on an empty PriorityQueue")
+        }
+        unsafe {
+            SwapAt(items.items, items.items + (items.count - 1))
+            T first = items.Pop()
+            HeapDown(items.items, items.count, NaturalOrder<T> { unused = 0 })
+            return first
+        }
+    }
+    // The item Pop would give, left in.
+    public function Peek(this) -> ref T {
+        if (items.count == 0) {
+            panic("Peek on an empty PriorityQueue")
+        }
+        unsafe {
+            return items.items[0]
+        }
+    }
+    public function Clear(ref this) {
+        items.Clear()
+    }
+}
+
+public struct PriorityQueueBy<T> {
+    List<T> items
+    (T, T) => bool before
+
+    // `order(a, b)`: true when a must come out before b. A lambda that keeps nothing, a named function, or an
+    // `own (..) => ..` lambda (one that borrows locals cannot be kept, OS2064).
+    public constructor(own (T, T) => bool order) {
+        before = order
+    }
+    public function Length(this) -> unsigned long {
+        return items.count
+    }
+    public function Push(ref this, own T value) {
+        items.Push(value)
+        unsafe {
+            HeapUp(items.items, items.count - 1, OrderByFunction<T, (T, T) => bool> { before = &before })
+        }
+    }
+    public function Pop(ref this) -> T {
+        if (items.count == 0) {
+            panic("Pop on an empty PriorityQueue")
+        }
+        unsafe {
+            SwapAt(items.items, items.items + (items.count - 1))
+            T first = items.Pop()
+            HeapDown(items.items, items.count, OrderByFunction<T, (T, T) => bool> { before = &before })
+            return first
+        }
+    }
+    public function Peek(this) -> ref T {
+        if (items.count == 0) {
+            panic("Peek on an empty PriorityQueue")
+        }
+        unsafe {
+            return items.items[0]
+        }
+    }
+    public function Clear(ref this) {
+        items.Clear()
+    }
+}
+
+// Move the item at i up while it goes before its parent.
+unsafe function HeapUp<T, O>(ptr<T> a, unsigned long i0, O order) {
+    unsigned long i = i0
+    while (i > 0) {
+        unsigned long parent = (i - 1) / 2
+        if (!order.Before(a[i], a[parent])) {
+            return
+        }
+        SwapAt(a + i, a + parent)
+        i = parent
+    }
+}
+
+// Move the first of the n items down while a child goes before it.
+unsafe function HeapDown<T, O>(ptr<T> a, unsigned long n, O order) {
+    unsigned long i = 0
+    while (true) {
+        unsigned long child = i * 2 + 1
+        if (child >= n) {
+            return
+        }
+        if (child + 1 < n && order.Before(a[child + 1], a[child])) {
+            child++
+        }
+        if (!order.Before(a[child], a[i])) {
+            return
+        }
+        SwapAt(a + i, a + child)
+        i = child
+    }
 }

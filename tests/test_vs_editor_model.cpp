@@ -714,7 +714,7 @@ int main() {
     // the script's list does the same thing as the Actions component for the same inputs.
     {
         auto ops = [] {
-            std::ifstream in(std::string(OKAY_SOURCE_DIR) + "/editor/main.cpp");
+            std::ifstream in(std::string(OKAY_SOURCE_DIR) + "/editor/ActionsTable.hpp");   // the tables (moved out of main.cpp, split move 6)
             std::string line;
             bool on = false;
             std::vector<std::string> out;

@@ -4,12 +4,58 @@
 // header of the module that ends up owning it.
 #include "imgui.h"
 #include "okay/UI/UIPainter.hpp"   // okay::ui2d::Tex
+#include "FileDialog.hpp"            // okay::filedialog::Callback
+#include "okay/Math/Mat4.hpp"        // Render3DTexture
+#include "okay/Math/Vec2.hpp"        // g_lastUICanvas
+#include "PainterBridge.hpp"         // okay::pb::Renderer
+#include "ScriptIde.hpp"             // scriptide::QuickFix (ScriptLint)
+#include <unordered_map>
+#include <unordered_set>
 #include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
 
 namespace okay { class GameObject; namespace editor { class EditorState; } }
+namespace okay { class Scene; }
+namespace okay { struct ItemTip; class TtfFont; }
+namespace okay { class Component; struct Color; }
+
+// The Script Editor's live (unsaved) text for a script, or null (main.cpp).
+const char* PeekCodeBuffer(void* key);
+// Script lint, the live script buffers and the Play pointer decisions (main.cpp, outside namespace oked); the self-test
+// (EditorSelfTest.cpp) checks them.
+struct ScriptLint {
+    int line;
+    std::string msg;
+    // Machine-applicable quick-fix (empty = none): replace whole-word `bad` with
+    // `fix` on `line` — powers the editor's click-to-fix gutter action.
+    std::string bad, fix;
+    int column = 0;   ///< 1-based, 0 = the whole line
+    std::vector<scriptide::QuickFix> fixes;   ///< more fixes (the built-in checks' and plugins'), shown by Alt+Enter
+};
+std::vector<ScriptLint> AnalyzeScriptWarnings(
+        const std::string& src,
+        const std::unordered_set<std::string>& known,
+        const std::unordered_map<std::string, int>& maxArgs);
+void SetCodeBuffer(void* key, const std::string& text);
+void CompileOpenScriptBuffers(okay::Scene& scene);
+bool ReleasePlayCursor(bool playing, bool wantText, bool escapeDown, bool& released);
+struct PlayPointerFrame {
+    bool released = false;
+    bool editorSeesMouse = true;
+    bool feedEscapeToGame = false;
+    /// This frame entered Play, or the user clicked the Game view, while a
+    /// text field still owned the keyboard. Clear it and feed the game.
+    bool clearTextFocus = false;
+    /// Keys and mouse go to the game. False while the user is typing in a
+    /// field they clicked during Play.
+    bool feedGame = false;
+};
+PlayPointerFrame DecidePlayPointer(bool playing, bool wantText, bool escapeEdge,
+                                         bool escapeHeld, bool wasReleased, bool grabbed,
+                                         bool gameClicked = false, bool playStarted = false);
+bool PlayStopShortcut(bool ctrl, bool keyPressed);
 
 namespace oked {
 
@@ -23,43 +69,10 @@ extern float g_editorFov;          // the Scene view's vertical field of view (d
 extern float g_uiScale;            // the display's UI scale (1.0 = 100%), from its DPI
 extern float g_uiScaleAll;         // what the UI is scaled by in the end: g_uiScale x Edit > Appearance > UI scale (sizes drawn by hand use this)
 
-// The timeline widgets the Animation window's editors share (main.cpp): the
-// Timeline window draws its transport, ruler, playhead and keys with the same
-// ones, so the two tools read alike.
-// A square toolbar button with a drawn glyph. `kind`: 0 record, 1 play, 2 pause,
-// 3 go to start, 4 previous key, 5 next key, 6 add key, 7 preview, 8 event flag,
-// 9 curves, 10 more, 11 presets, 12 go to end, 13 loop, 14 onion skin, 15 fit,
-// 16 key rows. An active button uses the accent, or `activeCol` when given.
-bool AnimGlyphButton(const char* id, int kind, const char* tip, bool active, ImU32 activeCol = 0);
-// The transport: go to start, previous key, play / pause, next key, go to end.
-// Returns 0..4 for the button pressed (in that order), -1 for none.
-int AnimTransport(bool playing);
-// The visible stretch of a timeline: `start` seconds at the left edge and `len`
-// seconds across (0 = not set yet: fit the clip).
-struct AnimTimeView { float start = 0.0f, len = 0.0f; };
-void AnimTimeViewFit(AnimTimeView& v, float clipLen);
-// Wheel zooms about the cursor (`mouseT` is the time under it), middle-drag pans.
-void AnimTimeViewInput(AnimTimeView& v, float pxPerSec, float mouseT);
-// A time ruler across the rect from `o`, `W` wide and `h` tall, with grid lines
-// down to `gridBottom` and the stretch past `clipLen` shaded; `pad` is the margin
-// the times are inset by.
-void AnimDrawRuler(ImDrawList* dl, ImVec2 o, float W, float h, float gridBottom,
-                   const AnimTimeView& v, float pad, float clipLen, int fps);
-// The playhead: a line from `top` to `bottom` with a flag at the top; red while recording.
-void AnimDrawPlayhead(ImDrawList* dl, float x, float top, float bottom, bool recording);
-// A key diamond of radius `r` at `c`: filled in `col` or hollow; white while hovered
-// or selected, outlined when it sits under the playhead.
-void AnimDrawDiamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled, bool hot, bool selected, bool atHead);
-
 // Script Editor: open a script file in a tab, scrolled to `line` (1-based).
 void OpenScriptFileInEditorAt(const std::string& path, int line);
 // Attach a script file (.okay, .lua, .js) to an object as a new Script component, one undo step (main.cpp).
 bool AttachScriptAsset(okay::editor::EditorState& ed, okay::GameObject* go, const std::string& path);
-
-// "Add animations from file...": pick clip files (FBX, glTF, DAE, BVH) and add
-// every clip to the Model Animator on `modelRoot`.
-// onDone runs after clips were added (the picker may answer on a later frame, so work that depends on the result goes there).
-void AddAnimationsFromFilesUI(okay::editor::EditorState& ed, okay::GameObject* modelRoot, std::function<void()> onDone = {});
 
 // Scene-view snapping (Snap toggle, or Ctrl held) and gizmo axes; the spline point
 // gizmo follows them like the move gizmo does.
@@ -102,6 +115,109 @@ extern ProjectSettings g_project;
 // The game's name now (main.cpp): Build Settings' product name when set, else the open project's folder name, else "".
 // Read it when it is needed (a project opened later changes it).
 std::string CurrentGameName();
+// The Animation window's visibility (main.cpp; the window is AnimationTab.cpp).
+extern bool g_showAnimation;
+// One render target per 3D view slot (0 = Scene viewport, 1 = Game view, 3 = Animation preview...) (main.cpp).
+extern okay::ui2d::Tex g_view3DTex[];
+// Render the scene's solid meshes (z-buffered) at w*h into the slot's texture;
+// transparent where nothing is drawn (so a grid/background shows through) (main.cpp).
+okay::ui2d::Tex Render3DTexture(const okay::Scene& scene, const okay::Mat4& vp, const okay::Vec3& eye,
+                                int w, int h, int slot = 0, const okay::GameObject* ignore = nullptr);
+// The Inspector's queued adds, applied after its component walk (ApplyPendingInspectorAdds, ActionsTable.cpp) (main.cpp).
+struct PendingCharacterModel { okay::GameObject* go = nullptr; std::string path; };
+extern std::vector<PendingCharacterModel> sPendingCharacterModels;
+extern bool sPendingPlayable;
+extern std::string sPendingPlayablePath;
+extern okay::GameObject* sPendingPlayableOnto;
+extern okay::GameObject* sPendingFitCollider;
+extern okay::GameObject* sPendingMeshPhysics;
+extern okay::GameObject* sPendingHumanoidIK;
+void EditorApplyMakePlayable(okay::editor::EditorState& ed, const std::string& path, okay::GameObject* onto);
+void EditorAttachCharacterModel(okay::editor::EditorState& ed, okay::GameObject* target, const std::string& path);
+// One click for an imported humanoid: Foot IK and Full Body IK with movable hand targets (main.cpp).
+void SetupHumanoidIK(okay::editor::EditorState& ed, okay::GameObject* root);
+// The pixel size of the canvas the UI overlay last laid out against (main.cpp).
+extern okay::Vec2 g_lastUICanvas;
+// The data asset and material editor windows' state, and the Services, Stats and Save Manager windows' visibility
+// (main.cpp; the windows are ProjectWindows.cpp).
+extern bool g_dataAssetOpen;
+extern std::string g_dataAssetPath;
+extern bool g_matAssetOpen;
+extern std::string g_matAssetPath;
+extern bool g_showServices;
+extern bool g_showStats;
+extern bool g_showSaveManager;
+// The editor's painter (main.cpp).
+extern okay::pb::Renderer* g_sdlRenderer;
+// The Scene-view camera's near clip (main.cpp).
+extern float g_editorNear;
+// The UI editor's state in the Scene view (main.cpp): snapping, the subdivision grid, the authoring zoom and pan,
+// the alignment guides, the move / resize drags and the marquee (the UI overlay and widget editing are SceneUIEdit.cpp).
+extern bool g_uiSmartSnap;
+extern bool g_uiShowSubdiv;
+extern int  g_uiSubdivX;
+extern int  g_uiSubdivY;
+extern int   g_uiGrid;
+extern float g_uiSnapDist;
+extern float g_uiEditZoom;
+extern ImVec2 g_uiEditPan;
+// Transform an incoming (pos,size) canvas by the UI authoring zoom about its center.
+inline void ApplyUIEditZoom(ImVec2& pos, ImVec2& size) {
+    if (g_uiEditZoom == 1.0f && g_uiEditPan.x == 0.0f && g_uiEditPan.y == 0.0f) return;
+    ImVec2 c(pos.x + size.x * 0.5f, pos.y + size.y * 0.5f);
+    size.x *= g_uiEditZoom; size.y *= g_uiEditZoom;
+    pos.x = c.x - size.x * 0.5f + g_uiEditPan.x;
+    pos.y = c.y - size.y * 0.5f + g_uiEditPan.y;
+}
+extern float g_uiGuideX;
+extern float g_uiGuideY;
+extern bool  g_uiDragRawValid;
+extern bool  g_uiResizeRawValid;
+extern float g_uiResizeRaw[4];
+extern okay::Vec2  g_uiDragRaw;
+extern okay::GameObject* g_uiDragTarget;
+extern std::string g_uiDragTargetGuid;
+extern bool  g_uiHandled;
+extern int   g_uiResizeHandle;
+extern bool   g_uiMarquee;
+extern bool   g_uiMarqueeAdd;
+extern ImVec2 g_uiMarqueeA, g_uiMarqueeB;
+// An item's icon, an item picture (or a colour tile with initials) and an item tooltip, drawn with Dear ImGui (main.cpp).
+okay::ui2d::Tex ItemThumb(const std::string& path);
+void DrawItemIconIm(ImDrawList* dl, ImVec2 p0, ImVec2 p1, const std::string& folder, const std::string& item);
+void DrawItemTipIm(ImDrawList* dl, ImVec2 origin, okay::Vec2 m, const okay::ItemTip& tip,
+                          ImU32 bg, ImU32 text, float viewW = 0.0f, float viewH = 0.0f);
+// What the Inspector loop set for the component the Character Model manages, shown by its header (main.cpp).
+extern const char* sManagedNote;
+extern const okay::Component* sManagedFor;
+// The project folder the object / prefab pickers list (set each frame by main) and the tag, clip and key pickers
+// the Actions editors share with the rule cards (main.cpp).
+extern std::string g_pickerProjectDir;
+bool TagPicker(const char* id, std::string& value, okay::Scene* scene);
+bool ClipPicker(const char* id, std::string& value, okay::Scene* scene);
+bool KeyPicker(const char* id, std::string& key, bool& dirty);
+// A Color as a packed Dear ImGui colour (main.cpp).
+ImU32 ToColor(const okay::Color& c);
+// Panel visibility flags (main.cpp; the panel table and the layouts are PanelLayout.cpp).
+extern bool g_showHierarchy, g_showInspector, g_showProblems, g_showGame, g_showProfiler, g_showCrashLog;
+extern bool g_showInputActions, g_showInputDebug, g_showCommandLine, g_showAudioMixer, g_showSpriteEditor;
+extern bool g_showUIThemer, g_showModeling, g_showUVEditor, g_showHistory, g_showSceneSettings, g_showUIEditor;
+extern bool g_showVisualScript;
+// Layout requests and state (main.cpp): rebuild, a preset to build, a saved layout's ini text, the layout's name,
+// whether the start-up layout was decided, the side tabs and the Scene dock node.
+extern bool g_resetLayout;
+extern int  g_layoutRequest;
+extern std::string g_layoutPendingIni;
+extern std::string g_layoutName;
+extern bool g_layoutSettled;
+extern int  g_sideTabs;
+extern ImGuiID g_sceneDockId;
+// A file in the editor's own per-user folder (main.cpp).
+std::string EditorFile(const char* name);
+// The "Save Layout" dialog, drawn once per frame (main.cpp).
+void DrawLayoutPopups();
+// File picker for any importable model (multi-select hands every chosen path to the callback) (main.cpp).
+void OpenModelFileDialog(const char* title, bool multi, okay::filedialog::Callback cb);
 #if defined(OKAY_XBOX_UWP_EXPORT)
 // The last Xbox export's result (main.cpp), set by Build Game's Xbox export.
 extern bool g_xboxExportOk;

@@ -40,7 +40,7 @@ PR #554 (animation integration) merged on 2026-11-10; #548-#551 were closed as d
   - 5.2.3 Object Animator component - `Components/Animator` - plays an AnimationClip on a Transform (position, rotation, scale tracks), events
   - 5.2.4 One-click presets - `Animation/ClipPresets` - Bob, Hover, Spin, Spin 2D, Pulse, Shake, Sway, Bounce, Pop In, Slide In
   - 5.2.5 Animation events - `Components/AnimClip`, `Components/ModelAnimator` - named markers; reach OnAnimationEvent, `anim_event()`, visual-script On Anim Event
-  - 5.2.6 Animation tab - `editor/main.cpp`, `editor/MainShared.hpp` - DrawCharacterAnim, DrawModelAnim, DrawObjectAnimTimeline, DrawAnimationEditor: dope sheet, curve editor, Record, onion skin, shared timeline widgets
+  - 5.2.6 Animation tab - `editor/AnimationTab.hpp`, `editor/AnimationTab.cpp`, `editor/AnimationTabCharacter.cpp` - DrawCharacterAnim, DrawModelAnim, DrawObjectAnimTimeline, DrawAnimationEditor: dope sheet, curve editor, Record, onion skin, shared timeline widgets
   - 5.2.7 Imported-clip tools - `Components/ModelAnimator` - Rename, Duplicate, Delete, Copy/Paste, Split, Reverse, Scale Time, Bake In-Place, events
   - 5.2.8 Pose Capture - `Components/PoseCapture` - in Play, Save pose or Record seconds as a clip on the Model Animator (`.okayclip`); `capture_pose()`
 - **Code:** `Components/AnimClip`, `Animation/AnimationClip`, `Animation/AnimationCurve`, `Animation/ClipPresets`, `Components/Animator`, `Components/PoseCapture`, `editor/MainShared.hpp`, `editor/main.cpp`
@@ -131,7 +131,7 @@ PR #554 (animation integration) merged on 2026-11-10; #548-#551 were closed as d
   - 5.6.4 Solver maths - `Math/TwoBoneIK`, `Math/Fabrik`, `Math/CCD`, `Math/IKMath`, `Math/JointLimit`, `Math/IKFade` - closed-form two-bone, FABRIK, CCD, finite/normalize guards, hinge and ball limits with presets, fade in and out
   - 5.6.5 Shared plumbing - `Components/IKBones`, `Components/IKRestore`, `Components/IKPose`, `Components/CharacterIK` - bone lookup near the character, per-frame restore so corrections never pile up, IK posing in the Scene view, controllers' footIK flag
   - 5.6.6 Poles, limits and target blending - `Components/LimbIK`, `Math/JointLimit` - Pole Mode (Auto keeps the animation's bend, Character, World), joint-limit presets, Target Blend 0.15 s
-  - 5.6.7 IK posing and helpers in the editor - `editor/main.cpp` - IK toggle in the Scene toolbar, Set up humanoid IK, IKJointLimitUI, MakeIKHelper
+  - 5.6.7 IK posing and helpers in the editor - `editor/main.cpp`, `editor/ActionsEditor.cpp` (IKJointLimitUI, MakeIKHelper) - IK toggle in the Scene toolbar, Set up humanoid IK, IKJointLimitUI, MakeIKHelper
 - **Code:** `Components/FootIK`, `Components/LimbIK`, `Components/ChainIK`, `Components/IKBones`, `Components/IKRestore`, `Components/IKPose`, `Components/CharacterIK`, `Math/TwoBoneIK`, `Math/Fabrik`, `Math/CCD`, `Math/IKMath`, `Math/JointLimit`, `Math/IKFade`
 - **API:** `FootIK`, `LimbIK`, `ChainIK`, `IKJointLimit`, `TwoBoneIK`, `Fabrik`; scripts `ik_enable`, `ik_set_weight`, `ik_set_target`, `ik_set_pole`
 - **Editor:** Add Component > Animation; Auto-Detect Bones buttons; Foot IK probe gizmos when selected; Model Animator > Set up humanoid IK

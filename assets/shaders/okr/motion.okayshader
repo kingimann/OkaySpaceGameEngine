@@ -5,28 +5,32 @@
 //                    previous, the post passes' uv with v = 0 at the bottom); b = the distance from the camera; a = 1.
 //                    Rasterized with the frame's jittered matrix (so its pixels line up with the colour pass), the motion
 //                    computed without the jitter.
-//   MODE 1 (surface): rgb = the world normal, a = the material's roughness (lit's rule), for the screen-space reflections.
-//   MODE 2 (reflection weight): the share lit.okayshader gives its environment's specular reflection, so SSR can put
-//                    what it hits in place of that term: lit's split sum (F0 A + F90 B), with F0 from the metalness (the
-//                    material colour) or the dielectric F0 (0.08 x specular, raised by reflectivity), F90 = 25 x F0 up to 1,
-//                    and A, B read from the environment atlas's split-sum table at (n.v, roughness) (lit's plain estimate
-//                    when there is no atlas); times a fade by roughness (u_mMat.y: rough surfaces keep lit's blurred
-//                    environment, which a sharp screen-space hit cannot stand for). rgb = that weight, a = its largest
-//                    channel. Geometric normal; no gloss, normal, metal-roughness, AO or albedo maps (u_mBase is the
-//                    material colour): an approximation of lit there.
-// Defines: SKINNED (1: skinned on the GPU, the world position and normal blended from four of bgfx's u_model matrices).
-// The previous position of a skinned vertex follows the object's motion only (last frame's joints are not kept).
+//   MODE 1 (surface): rgb = the world normal, a = the roughness its gloss implies, for the screen-space reflections (the
+//                    blur of a rough surface's reflection) and the ambient occlusion (the normal).
+//   MODE 2 (reflection weight): what lit.okayshader multiplies its environment reflection by, so SSR can put what it
+//                    hits in place of that term: rgb = lit's reflected share of the ambient light (F0 A + F90 B from the
+//                    split-sum table in the data picture, with the multiple-scattering term), a = its largest channel,
+//                    times a fade by the roughness (a rough surface's reflection is blurred, and only the roughest fade).
+//                    F0 = mix(the non-metal F0 u_mMat.x, the base colour, metalness), F90 = 25 F0 up to 1, as lit.
+//                    Geometric normal; no gloss, normal or metal-roughness maps, no albedo picture (u_mBase is the material
+//                    colour), no reflection probes or AO: an approximation of lit there.
+// Defines: SKINNED (1: skinned on the GPU, the world position and normal blended from four of bgfx's u_model matrices;
+// its last-frame position from the same four of last frame's joint matrices, u_mPrevJoints, so an animated arm has its
+// own motion and TAA does not smear it). DEFORMED (1: a mesh deformed on the CPU, a CPU-skinned rig: each vertex also
+// carries its world position of last frame, a_texcoord1, which the renderer kept).
 // Written from the usual definition of screen-space motion vectors (the clip position under this and the last frame's
 // matrices, divided by w), our own code.
 shader "Okay/Motion";
 program;
 define MODE = 0;
 define SKINNED = 0;
+define DEFORMED = 0;
 
 attribute vec3 a_position;
 attribute vec3 a_normal;
 attribute vec4 a_indices;
 attribute vec4 a_weight;
+attribute vec3 a_texcoord1;    // DEFORMED: the vertex's world position last frame
 varying vec4 v_cur;
 varying vec4 v_prev;
 varying vec3 v_world;
@@ -38,13 +42,11 @@ uniform mat4 u_mPrevViewProj;  // the last frame's, without the jitter
 uniform mat4 u_mModel;         // object -> world (not used when SKINNED)
 uniform mat4 u_mPrevFromCur;   // world now -> world last frame (the object's motion: last model x inverse of this model)
 uniform vec4 u_mEye;           // xyz camera position
-uniform vec4 u_mMat;           // MODE 1, 2: x roughness, y the roughness fade (0: no reflection, also unlit), z metalness,
-                               // w the dielectric F0
-uniform vec4 u_mBase;          // MODE 2: rgb the material colour in lit's light (linear when lit works linearly)
-uniform vec4 u_env;            // MODE 2: x 1 the environment atlas is bound (lit.okayshader's u_env)
-uniform vec4 u_envRect[9];     // MODE 2: the atlas's tiles (7: the split-sum table)
-uniform vec4 u_envAtlas;       // MODE 2: x, y the atlas size in texels
-texture envMap;                // MODE 2: the environment atlas (a 1 x 1 white picture without it)
+uniform vec4 u_mMat;           // x the non-metal F0 (0: none, unlit), y the roughness fade, z metalness, w the roughness
+uniform vec4 u_ldTable;        // MODE 2: the split-sum table's rectangle in the data picture (lit.okayshader's u_ldTable)
+texture lightData;             // MODE 2: lit's data picture (the split-sum table)
+uniform vec4 u_mBase;          // MODE 2: rgb the material colour in the frame's light (linear when lit works linearly)
+uniform mat4 u_mPrevJoints[32]; // SKINNED: last frame's joint matrices (object -> world), as u_model's this frame
 
 vertex {
     vec4 p = vec4(a_position, 1.0);
@@ -61,6 +63,12 @@ vertex {
     v_normal = n.xyz;
     v_cur = u_mViewProj * world;
     v_prev = u_mPrevViewProj * (u_mPrevFromCur * world);
+    if (SKINNED > 0.5) {
+        vec4 pw = (u_mPrevJoints[a_indices.x] * p) * a_weight.x + (u_mPrevJoints[a_indices.y] * p) * a_weight.y
+                + (u_mPrevJoints[a_indices.z] * p) * a_weight.z + (u_mPrevJoints[a_indices.w] * p) * a_weight.w;
+        v_prev = u_mPrevViewProj * pw;
+    }
+    if (DEFORMED > 0.5) v_prev = u_mPrevViewProj * vec4(a_texcoord1, 1.0);
     clip = u_mJitViewProj * world;
 }
 fragment {
@@ -69,25 +77,22 @@ fragment {
         vec2 prev = v_prev.xy / v_prev.w;
         color = vec4((cur - prev) * 0.5, length(v_world - u_mEye.xyz), 1.0);
     } else if (MODE < 1.5) {
-        color = vec4(normalize(v_normal), u_mMat.x);
+        color = vec4(normalize(v_normal), u_mMat.w);
     } else {
         vec3 n = normalize(v_normal);
         vec3 v = normalize(u_mEye.xyz - v_world);
-        float nv = max(dot(n, v), 0.0001);   // as lit (its N.V)
-        float rough = clamp(u_mMat.x, 0.045, 1.0);
-        vec3 f0 = mix(vec3(u_mMat.w), u_mBase.rgb, u_mMat.z);
+        float ndv = max(abs(dot(n, v)), 0.0001);
+        vec3 f0 = mix(vec3(u_mMat.x), u_mBase.rgb, u_mMat.z);
         float f90 = clamp(max(f0.r, max(f0.g, f0.b)) * 25.0, 0.0, 1.0);
-        vec2 ab = vec2(0.0);
-        if (u_env.x > 0.5) {
-            vec4 lr = u_envRect[7];
-            float lts = lr.z * u_envAtlas.x;
-            ab = sampleLevel(envMap, lr.xy + clamp(vec2(nv, rough), vec2(0.5 / lts), vec2(1.0 - 0.5 / lts)) * lr.zw, 0.0).rg;
-        } else {
-            float fcg = pow(1.0 - nv, 5.0);
-            ab = vec2(1.0 - fcg, fcg) * (1.0 - 0.5 * rough * rough);
+        vec3 we = vec3(0.0);
+        if (f90 > 0.0) {
+            vec2 lt = clamp(vec2(ndv, u_mMat.w), vec2(0.5 / 32.0), vec2(1.0 - 0.5 / 32.0));
+            vec2 ab = sampleLevel(lightData, u_ldTable.xy + lt * u_ldTable.zw, 0.0).rg;
+            vec3 ss = f0 * ab.x + vec3(f90 * ab.y);
+            float ems = 1.0 - (ab.x + ab.y);
+            vec3 fav = f0 + (vec3(1.0) - f0) / 21.0;   // dup-allow: lit.okayshader's multiple-scattering share (no functions to share)
+            we = (ss + ss * fav / (vec3(1.0) - fav * ems) * ems) * u_mMat.y;
         }
-        vec3 wt = (f0 * ab.x + vec3(f90 * ab.y)) * u_mMat.y;
-        if (f90 <= 0.0) wt = vec3(0.0);
-        color = vec4(wt, max(wt.r, max(wt.g, wt.b)));
+        color = vec4(we, max(we.r, max(we.g, we.b)));
     }
 }

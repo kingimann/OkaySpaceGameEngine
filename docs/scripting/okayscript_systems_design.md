@@ -7427,8 +7427,9 @@ engine. Four modules in `okayscript/engine/physics/`, each with a `*_c.okay` C i
 - **`shape.okay`**: all of `Shape.cpp` and `Horizon.hpp`. `TriangleSource` is a C++ interface with three kinds; here
   one `MeshSource` struct carries a kind (a triangle list with its own `dynamic_tree`, or a height grid) and an
   optional scale. One layer of scale only: the C++ allows a scaled source over a scaled source, which nothing in the
-  engine makes. `(int)std::floor(x)` in the height grid is written as x86-64 converts it (out of range gives
-  `INT_MIN`), which the C++ leaves to the CPU.
+  engine makes. `floor(x)` as an int in the height grid gives `INT_MIN` for a NaN or a value out of range, as x86-64
+  converts it. The C++ left that to the CPU (a plain `(int)` cast, undefined there; AArch64 saturates, so a grid seen
+  through a zero scale found triangles on arm64 and none on x86-64); it now says it too (`FloorToInt` in `Shape.cpp`).
 - **`collide.okay`**: all of `Collide.cpp`. The C++'s lambdas became small structs (`Sat` for the box-box axes) and
   fixed arrays became struct fields (`Points`: 40 vectors; `Contacts`: 64 points), passed by `ref`. `Collide` takes its
   shapes by `ref` because a mesh source's tree keeps its search lists between calls.
@@ -7679,9 +7680,9 @@ function from any of its threads at any time, so the heap must be locked whether
 - Not done: per-thread caches of free blocks, so an object's Alloc and Free need no compare-exchange in the common case;
   stopping okay.async's worker, timer and reactor threads (they run until the process ends, so a shared library with
   them cannot be unloaded); the general-dynamic TLS model (initial exec relies on the C library's spare static TLS for
-  a library loaded with dlopen); okay-ld (our linker) and the AArch64 simulator know no TLS, so the
-  `linux-arm64-okaycc` interop run leaves these programs out (`.only`); the Windows stand-ins of okay.os and okay.net
-  for objects; a message for a thread that runs off its stack in an object.
+  a library loaded with dlopen); threads in the `linux-arm64-okaycc` interop run (okay-cc's C library has no
+  `pthread_create`, so these programs leave that run out, `.only`; okay-ld links `.tdata` since 96.7); the Windows
+  stand-ins of okay.os and okay.net for objects; a message for a thread that runs off its stack in an object.
 - Unverified: real Windows (CreateThread and COFF TLS in a MinGW program: linked and checked, not run) and real ARM64
   (objects linked by lld, not run); Android's bionic with initial-exec TLS in a library loaded at run time.
 - Found on the way, not fixed: `return threads_rt.Total()` in another module is refused with "`threads_rt` is a module,
@@ -7698,6 +7699,31 @@ Format specification (the .tls section, the TLS directory, IMAGE_REL_AMD64_SECRE
 (ThreadLocalStoragePointer at gs:0x58), POSIX `pthread_create` and `pthread_detach`, the Linux futex(2) and mmap(2)
 pages, the Intel SDM vol. 2 encodings. Our own code; no code from GCC, LLVM, glibc, musl, MinGW's runtime or any other
 project. **Possible IP conflicts:** none found.
+
+### 96.7 okay-ld links thread-local data (AArch64)
+
+Every OkayScript object has thread-local data since 96.2 (at least `__okay_thread_self`), so after #1637 okay-ld
+refused all of the `linux-arm64-okaycc` interop programs ("unsupported AArch64 relocation 541"). okay-ld
+(`tools/okaycodegen/link/link.cpp`) now links them:
+- each object's `.tdata` and `.rela.tdata` are read; any other SHF_TLS section (`.tbss`) is refused, not dropped;
+- AArch64 TLS variant 1: the thread pointer points at a 16-byte thread control block and the TLS block follows at that
+  size rounded up to the block's alignment. No loader runs before an okay-ld program, so the linker lays out the
+  main thread's block in the image itself (TCB, then every `.tdata` with its relocations applied in place), and the
+  start code begins with `adrp x0, block; add x0, x0, :lo12:block; msr tpidr_el0, x0`. Programs without thread-local
+  data keep their old start code byte for byte;
+- R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 (541) and TLSIE_LD64_GOTTPREL_LO12_NC (542): one 8-byte GOT entry per symbol and
+  addend, after everything else, holding the TP offset of S + A (G(GTPREL(S+A))); the ADRP gets the entry's page and
+  the LDR its low 12 bits scaled by 8. A GOT entry rather than rewriting the pair into MOVZ/MOVK: it is right even when
+  the ADRP and the LDR use different registers;
+- refused: a TLS relocation against an ordinary symbol, an ordinary relocation against a thread-local one, 542 on an
+  instruction that is not a 64-bit LDR, and `.tdata` in x86-64 objects (okay-ld does not set `fs` up).
+Not done: threads (okay-cc's C library has none, so no copy of the block is ever made at run time), a `PT_TLS`
+program header, x86-64 TLS in okay-ld. Tests: `tools/okaycodegen/tests/test_arm64_link.cpp` (two objects sharing a
+thread-local variable, a third's local one, an ABS64 inside `.tdata`, run in the simulator, plus the refusals);
+`OKAY_INTEROP_TARGET=linux-arm64-okaycc run_interop.sh`: 11 passed, 0 failed (0 of 11 before). Written from ELF for
+the Arm 64-bit Architecture (AAELF64: the TLSIE relocations, G(GTPREL(S+A)), Page()), Drepper's "ELF Handling For
+Thread-Local Storage" (variant I, the TCB, the TP offset) and the Arm ARM (ADRP, ADD, LDR, MSR TPIDR_EL0); our own
+code, no code from lld, gold, binutils, mold or any other linker. **Possible IP conflicts:** none found.
 
 ## 97. OkayInput port: gestures, pad remapping and timing (2026-12-07)
 
@@ -7725,7 +7751,9 @@ response curve). okay.math's float versions are correctly rounded; glibc's are s
 recogniser calls). The tests therefore compute those three on the C++ side in double and round once, on every platform
 (what physics_collide_compare does on Windows); the engine's C++ with the C library's float functions can differ from
 the port in that last bit. A NaN made from two infinities in `FlingTrack` comes out with the other sign bit (the C++
-`ffc00000`, the port `7fc00000`); the fling check takes any NaN as equal to any NaN there.
+`ffc00000`, the port `7fc00000`); the fling check takes any NaN as equal to any NaN there. So does the pad remap
+check for mouse movement: on AArch64, g++ writes `y -= v * step` as `y + (-(v * step))`, which flips the sign of a
+NaN made by the multiply (the C++ `ffc00000`, the port `7fc00000`, which subtracts); IEEE 754 leaves a NaN's sign open.
 
 **Results** (`tests/okayscript_compare/interop/okayinput_gestures_compare.cpp`, `okayinput_pad_remap_compare.cpp`,
 `okayinput_timing_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`): 119,943 recogniser calls over 3,000
@@ -7883,7 +7911,8 @@ the reader's number scanning). Not tuned.
 **Language gaps found** (worked around, the compiler not changed): (1) `export "C"` entries of an imported module are
 not in the importing program's object: a program that needs two C interfaces links both objects (the remap test lists
 pad_profiles_c.okay and remap_model_c.okay); (2) a string field cannot be appended to while another field of the same
-struct is read in the same call (`e.text.Append(e.name)`, OS2049): copy first; (3) a fixed array cannot be made with
+struct is read in the same call (`e.text.Append(e.name)`, OS2049): copy first (section 98, merged after this was
+written, may have lifted this; not tried again); (3) a fixed array cannot be made with
 zeros as an expression (`int[256]()`): a struct holding it; (4) a `string_view` constant is refused (OS2002): functions;
 (5) a `List` field cannot be moved out (OS2058): `.Copy()` and a new list; (6) as 97.2's (3), `ref` cannot name a place
 inside a place (`(*P(h)).setup.At(i)`): the call moved into the module.

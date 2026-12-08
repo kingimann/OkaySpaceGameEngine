@@ -116,7 +116,7 @@ in: Shapes & Looks
 about: Draws a 3D shape or model on this object, with its colour and surface.
 example: Use it to make a red cube, a stone wall or a shiny car body.
 also: Mesh Renderer | Mesh Renderer (3D) | MeshRenderer | Mesh | Look
-basic: meshPath color texture metallic castShadows
+basic: meshPath color texture metallic roughness castShadows
 field meshPath: Model File | The 3D model to draw. Empty shows the built-in shape.
 field color: Colour | The main colour of the surface.
 field texture: Picture | A picture wrapped around the shape.
@@ -124,6 +124,7 @@ field metallic: Metal | 0 looks like plastic or wood, 1 looks like polished meta
 field castShadows: Casts Shadows | The shape throws a shadow on things behind it.
 field emissive: Glow | Makes the surface give off its own light colour.
 field specular: Shine | How bright the shiny highlight is.
+field roughness: Roughness | 0 is a mirror, 1 is fully rough (no sharp reflection). -1 takes it from the highlight size (shininess).
 field normalMap: Bump Picture | A special picture that makes a flat surface look bumpy (a normal map).
 field shader: Style | How the surface is drawn: lit, cartoon, flat colour and more (the shader).
 
@@ -157,6 +158,17 @@ in: Tools & Advanced
 about: Swaps in simpler models when the object is far away, so the game runs faster.
 example: Use it to draw a simple tree far away and a detailed one up close.
 also: LOD Group | LODGroup | Level of Detail
+
+part ReflectionProbe = Reflection Probe
+in: Lights & Camera
+about: Makes shiny surfaces in an area reflect that area (a room, a hall) instead of the sky.
+example: Use it in a room so a polished floor shows the walls and the lamps.
+also: Reflection Probe | ReflectionProbe | Reflection Capture | Cubemap Probe
+field size: Area Size | The box it covers, in metres, centred on the object.
+field blendDistance: Blend Edge | How far inside the box it fades to the sky.
+field resolution: Detail | Texels per side of each of its six pictures (64 to 256).
+field intensity: Brightness | How bright the reflection is.
+field boxProjection: Room Fit | Reflect the walls where they really are (rooms). Off for open spaces.
 
 part Occluder = View Blocker
 in: Tools & Advanced

@@ -2,7 +2,7 @@
 
 # Code index: engine-Components
 
-Back to the [code index](../code_index.md). 261 headers, 761 names.
+Back to the [code index](../code_index.md). 262 headers, 762 names.
 
 ## `engine/include/okay/Components/ActionList.hpp`
 
@@ -816,6 +816,10 @@ Back to the [code index](../code_index.md). 261 headers, 761 names.
 ## `engine/include/okay/Components/RangedWeapon.hpp`
 
 - `RangedWeapon` class, line 14: A gun. It fires on a rate, spends the rounds in the gun, and reloads from the
+
+## `engine/include/okay/Components/ReflectionProbe.hpp`
+
+- `ReflectionProbe` class, line 19
 
 ## `engine/include/okay/Components/RootMotion.hpp`
 

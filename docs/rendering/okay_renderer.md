@@ -131,7 +131,7 @@ has run here (no Vulkan driver, no Mac): unverified.
 | Views | What | Program |
 |---|---|---|
 | 0-3 | the sun's cascades in one depth atlas (`PlanShadows`); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
-| 4-67 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame view 4 is the traces' smoothing and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `rtresolve`, `raytrace` MODE 4, `ddgi` |
+| 4-67 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame view 4 is the traces' smoothing, 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `rtresolve`, `raytrace` MODE 4, `ddgi` |
 | 68-70 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
 | 71 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
 | 72-76 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |

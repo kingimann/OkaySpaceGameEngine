@@ -27,47 +27,47 @@ Back to the [code index](../code_index.md). 19 headers, 256 names.
 
 ## `engine/include/okay/AntiCheat/AntiCheatBackend.hpp`
 
-- `Request` struct, line 20
-- `SendTimed` function, line 30: Send through the signed-in account: a server function through its Functions, a table request through its Api. 'timeoutSec'
-- `Send` function, line 34
-- `IsUuid` function, line 37: ---- Values ------------------------------------------------------------------
-- `IsHwHash` function, line 46
-- `Text` function, line 51: Free text for the server: trimmed, control characters dropped, capped.
-- `JStr` function, line 54
-- `JStrOrNull` function, line 55
-- `DaysFromCivil` function, line 59: Days since 1970-01-01 for a civil date, and back (Howard Hinnant's algorithms):
-- `IsoTime` function, line 67
-- `ParseTime` function, line 86: "2026-10-25T12:00:00.123456+00:00" (PostgREST), "...Z", "... 12:00:00": seconds
-- `ExpiryFor` function, line 102: The ban lengths the Admin page offers: 0 permanent, 1 a day, 2 a week, 3 30 days, 4 a year.
-- `ValidStatus` function, line 108
-- `ValidEvidence` function, line 130: True when 'json' can ride in a report's evidence column: a JSON object within the cap.
-- `RedactPaths` function, line 176: What leaves the machine in a client_check report: every absolute path cut
-- `MyBans` function, line 224: My anti-cheat bans (by account, or by this machine's hash), with each one's latest appeal.
-- `FileAppeal` function, line 232
-- `ListReports` function, line 245: ---- Admin calls ---------------------------------------------------------------
-- `SetReportStatus` function, line 254
-- `Unban` function, line 285: Lift a ban (it stays on record; the server stamps who and when).
-- `ListBans` function, line 295
-- `ListAppeals` function, line 303
-- `DecideAppeal` function, line 312: Accepting an appeal lifts its ban (a trigger on the server).
-- `UserByName` function, line 323: A player by exact username (Admin > Anti-cheat > "Ban a player").
-- `Usernames` function, line 329
-- `SessionTicket` function, line 337: A session ticket for one game server (supabase/functions/session-ticket). The
-- `IsTicketAudience` function, line 345: What the ticket service accepts as a server id ("aud") and as a key binding ("cnf"): supabase/functions/session-ticket/index.ts, ticket.ts.
-- `IsKeyBinding` function, line 350
-- `Report` struct, line 383: ---- Rows ----------------------------------------------------------------------
-- `Ban` struct, line 389
-- `Appeal` struct, line 396
-- `MyBan` struct, line 402: One of my bans (rpc ac_my_bans): what I'm told, and where my appeal stands.
-- `ParseReports` function, line 433
-- `ParseBans` function, line 451
-- `ParseAppeals` function, line 469
-- `ParseMyBans` function, line 486
-- `ParseUsernames` function, line 503
-- `TicketReply` struct, line 516: The ticket service's answer: a ticket, or banned (403 {"error":"banned"}: the
-- `IsBannedReply` function, line 517
-- `ParseTicket` function, line 522
-- `ErrorText` function, line 535: A failed call, in words for a toast.
+- `Request` struct, line 22
+- `SendTimed` function, line 32: Send through the signed-in account: a server function through its Functions, a table request through its Api. 'timeoutSec'
+- `Send` function, line 36
+- `IsUuid` function, line 39: ---- Values ------------------------------------------------------------------
+- `IsHwHash` function, line 48
+- `Text` function, line 53: Free text for the server: trimmed, control characters dropped, capped.
+- `JStr` function, line 56
+- `JStrOrNull` function, line 57
+- `DaysFromCivil` function, line 61: Days since 1970-01-01 for a civil date, and back (Howard Hinnant's algorithms):
+- `IsoTime` function, line 69
+- `ParseTime` function, line 88: "2026-10-25T12:00:00.123456+00:00" (PostgREST), "...Z", "... 12:00:00": seconds
+- `ExpiryFor` function, line 104: The ban lengths the Admin page offers: 0 permanent, 1 a day, 2 a week, 3 30 days, 4 a year.
+- `ValidStatus` function, line 110
+- `ValidEvidence` function, line 132: True when 'json' can ride in a report's evidence column: a JSON object within the cap.
+- `RedactPaths` function, line 178: What leaves the machine in a client_check report: every absolute path cut
+- `MyBans` function, line 226: My anti-cheat bans (by account, or by this machine's hash), with each one's latest appeal.
+- `FileAppeal` function, line 234
+- `ListReports` function, line 247: ---- Admin calls ---------------------------------------------------------------
+- `SetReportStatus` function, line 256
+- `Unban` function, line 287: Lift a ban (it stays on record; the server stamps who and when).
+- `ListBans` function, line 297
+- `ListAppeals` function, line 305
+- `DecideAppeal` function, line 314: Accepting an appeal lifts its ban (a trigger on the server).
+- `UserByName` function, line 325: A player by exact username (Admin > Anti-cheat > "Ban a player").
+- `Usernames` function, line 331
+- `SessionTicket` function, line 339: A session ticket for one game server (supabase/functions/session-ticket). The
+- `IsTicketAudience` function, line 347: What the ticket service accepts as a server id ("aud") and as a key binding ("cnf"): supabase/functions/session-ticket/index.ts, ticket.ts.
+- `IsKeyBinding` function, line 352
+- `Report` struct, line 385: ---- Rows ----------------------------------------------------------------------
+- `Ban` struct, line 391
+- `Appeal` struct, line 398
+- `MyBan` struct, line 404: One of my bans (rpc ac_my_bans): what I'm told, and where my appeal stands.
+- `ParseReports` function, line 441
+- `ParseBans` function, line 459
+- `ParseAppeals` function, line 477
+- `ParseMyBans` function, line 494
+- `ParseUsernames` function, line 511
+- `TicketReply` struct, line 524: The ticket service's answer: a ticket, or banned (403 {"error":"banned"}: the
+- `IsBannedReply` function, line 525
+- `ParseTicket` function, line 530
+- `ErrorText` function, line 543: A failed call, in words for a toast.
 
 ## `engine/include/okay/AntiCheat/AntiCheatChecks.hpp`
 

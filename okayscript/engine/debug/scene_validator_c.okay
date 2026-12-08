@@ -1,0 +1,34 @@
+module engine.debug.scene_validator_c
+import engine.debug.scene_validator as sv
+import engine.debug.debug_util as du
+import engine.okayinput.text_bytes as tb
+
+// The C interface of scene_validator.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A
+// report comes in as text: the scene name, then each issue (severity, code, object, component, message separated by
+// 0x1f), records ended by 0x1e. Text out goes to a buffer and its room (the whole length returned).
+//   okay_debug_validator_text(report, atLeast, out), json(report, out), count(report, severity) -> int,
+//   count_code(report, code) -> int
+// Our own code.
+
+function ReportOf(string_view text) -> sv.Report {
+    List<string> recs = du.Records(text, 30)
+    sv.Report r = sv.Report()
+    if (recs.Length() == 0) { return r }
+    r.sceneName = recs[0].Copy()
+    for (unsigned long i = 1; i < recs.Length(); i++) {
+        List<string> f = du.Fields(recs[i], 31)
+        r.issues.Push(sv.Issue { severity = tb.Atoi(f[0]), code = f[1].Copy(), object = f[2].Copy(), component = f[3].Copy(), message = f[4].Copy() })
+    }
+    return r
+}
+function Text(unsigned char[] report, int atLeast, unsigned char[] out) -> unsigned long { return tb.ToC(sv.ToText(ReportOf(tb.FromC(report)), atLeast), out) }
+function Json(unsigned char[] report, unsigned char[] out) -> unsigned long { return tb.ToC(sv.ToJson(ReportOf(tb.FromC(report))), out) }
+function CountC(unsigned char[] report, int severity) -> int { return sv.Count(ReportOf(tb.FromC(report)), severity) }
+function CountCodeC(unsigned char[] report, unsigned char[] code) -> int { return sv.CountCode(ReportOf(tb.FromC(report)), tb.FromC(code)) }
+
+export "C" "okay_debug_validator_" {
+    text = Text
+    json = Json
+    count = CountC
+    count_code = CountCodeC
+}

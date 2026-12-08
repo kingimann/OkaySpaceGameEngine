@@ -47,7 +47,7 @@ std::string Clean(std::string s) {
     return s;
 }
 
-// ---- the Actions steps live in editor/main.cpp (two tables); read them the way the editor builds its catalogue ----
+// ---- the Actions steps live in editor/ActionsTable.hpp (two tables); read them the way the editor builds its catalogue ----
 struct Step { std::string op, label, group, desc; bool cond = false; };
 
 bool ParseEntry(const std::string& src, std::size_t& i, std::vector<std::string>& lits) {
@@ -82,7 +82,7 @@ bool ParseEntry(const std::string& src, std::size_t& i, std::vector<std::string>
 }
 
 void ReadSteps(const std::string& src, const char* array, bool cond, std::vector<Step>& out) {
-    const std::size_t a = src.find(std::string("static const ActionOpInfo ") + array + "[] = {");
+    const std::size_t a = src.find(std::string("inline const ActionOpInfo ") + array + "[] = {");
     if (a == std::string::npos) return;
     std::size_t i = src.find('{', src.find('=', a)) + 1;
     while (i < src.size()) {
@@ -159,7 +159,8 @@ std::vector<Row> CollectRows(std::vector<Step>* stepsOut = nullptr) {
         rows.push_back(r);
     }
     std::vector<Step> steps;
-    const std::string src = ReadFile(std::string(OKAY_SOURCE_DIR) + "/editor/main.cpp");
+    // The tables moved to editor/ActionsTable.hpp (the main.cpp split, move 6); kListOnly is still in editor/main.cpp.
+    const std::string src = ReadFile(std::string(OKAY_SOURCE_DIR) + "/editor/ActionsTable.hpp") + ReadFile(std::string(OKAY_SOURCE_DIR) + "/editor/main.cpp");
     ReadSteps(src, "kCondOps", true, steps);
     ReadSteps(src, "kInstrOps", false, steps);
     const std::set<std::string> listOnly = ReadListOnly(src);

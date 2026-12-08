@@ -1,0 +1,1 @@
+bad/float_literal_and_int.okay:4:15: error OS2012: `&` needs integers, found double

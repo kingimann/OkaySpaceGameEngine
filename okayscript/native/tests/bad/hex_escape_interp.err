@@ -1,0 +1,1 @@
+bad/hex_escape_interp.okay:5:16: error OS1001: `\x` needs two hex digits, as in \x41

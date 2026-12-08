@@ -2,7 +2,7 @@
 
 This page covers how to write and call functions in OkayScript module files: parameters and how they receive their
 arguments (read, `ref`, `own`), default values, named arguments, results and `ref` results, generic functions, function values and
-lambdas. It then covers every control-flow statement (`if`, `while`, `for`, `do`-`while`, `foreach`, `break`,
+lambdas. It then covers every control-flow statement (`if`, `while`, `for`, `do`-`while`, `repeat`, `foreach`, `break`,
 `continue`, `switch`, `match`), compile-time `when` blocks, typed errors (`throws`, `throw`, `try`, `catch`) and panics. Methods (functions inside a struct) are on
 [Structures and Objects](Structures-and-Objects).
 
@@ -19,6 +19,7 @@ Contents
 - [if and else](#if-and-else)
 - [while and for](#while-and-for)
 - [do-while](#do-while)
+- [repeat](#repeat)
 - [foreach](#foreach)
 - [break and continue](#break-and-continue)
 - [switch](#switch)
@@ -328,6 +329,10 @@ it is used with (monomorphization), so a generic call costs the same as a normal
   where the generic says them (`Fold(xs, 0 as long, (acc, x) => acc + x)`).
 - `const` type parameters (`<const N>`) are **Planned** (OS2011). A generic function cannot be used as a function
   value (wrap a call in a lambda).
+- A generic function that calls itself with a type one level bigger each time (`Deep<T>` calling `Deep(W<T> { .. })`)
+  would need a copy for every depth, without end. A copy for a type nested more than 32 levels deep is OS2240, which
+  names the function and the first copies made (design note 112); before 2026-12-08 the compiler ran until it was
+  stopped.
 
 ```okayscript run
 function Biggest<T>(T a, T b) -> T {
@@ -592,6 +597,88 @@ function main() {
 
 ```text
 nowhile.okay:8:5: error OS1002: expected `while (condition)` after the body of `do`, found 'print'
+        print(a)
+        ^
+```
+
+## repeat
+
+Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64; since 2026-12-08, design note
+section 112). The script VM refuses `repeat` with "not in OkayScript yet" (owner point 6 stays **Incomplete** until it
+has it).
+
+- `repeat N { ... }` runs the block N times. N is any whole-number expression; it is worked out once, before the first
+  round. Zero or a negative N runs the block no time. It is the same loop as `for i in 0..N { ... }` without a name for
+  the round's number, so it costs the same.
+- `repeat { ... } until (condition)` runs the block, then tests the condition; it stops once the condition is `true`.
+  The block always runs at least once. It is `do { ... } while (!(condition))`: `continue` jumps to the condition and
+  `break` leaves the loop.
+- Both need a block (`{ ... }`). The count is read like the head of `for i in a..b`: the `{` after it starts the block,
+  so `repeat grid.cells {` works, and a struct literal in the count goes in parentheses (`repeat (P { n = 2 }).n {`).
+- `repeat` is a word only at the start of a statement followed on the same line by `{` or a count, so it stays usable
+  as a name: `int repeat = 2`, `repeat += 1`, `e.repeat`.
+- A count that is not a whole number is OS2002 (`` `repeat` needs a whole number of times ``); a condition that is not
+  a `bool` is OS2012; `repeat { }` without `until (condition)` after the block is OS1002.
+
+```okayscript run
+module repeats
+
+function main() {
+    int stars = 0
+    repeat 3 {
+        stars += 1
+    }
+    print(stars)
+
+    // the count is read once, before the block changes `turns`: 2 rounds
+    int turns = 0
+    repeat turns + 2 {
+        turns += 10
+    }
+    print(turns)
+
+    repeat 0 {
+        print("never")
+    }
+
+    // repeat until: the block runs first, then the condition decides
+    int n = 1
+    repeat {
+        n = n * 2
+    } until (n > 100)
+    print(n)
+
+    int once = 0
+    repeat {
+        once += 1
+    } until (true)
+    print(once)
+}
+```
+
+```output
+3
+20
+128
+1
+```
+
+Forgetting the `until` part:
+
+```okayscript error=OS1002
+module nountil
+
+function main() {
+    int a = 0
+    repeat {
+        a += 1
+    }
+    print(a)
+}
+```
+
+```text
+nountil.okay:8:5: error OS1002: expected `until (condition)` after the body of `repeat { }` (or a count before the body: `repeat 3 { }`), found 'print'
         print(a)
         ^
 ```

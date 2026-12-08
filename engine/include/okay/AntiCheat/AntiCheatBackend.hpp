@@ -13,6 +13,8 @@
 #include <map>
 
 #include "AntiCheatIntegrity.hpp"   // og::json / CleanText / Trim, okay::account
+#include "okay/Core/NumberParse.hpp"   // numbers read by our own reader, not the C runtime's atol
+#include <climits>
 
 namespace okayac {
 namespace backend {
@@ -415,10 +417,16 @@ inline std::string S(const Value& o, const char* k) {
     if (v->kind == Value::String || v->kind == Value::Number) return v->str;
     return {};
 }
+// atol's rules (numparse::ReadLong); a value past `long` (32 bits on Windows) is its nearest end.
+inline long Atol(const std::string& s) {
+    std::int64_t v = 0;
+    okay::numparse::ReadLong(s, v);
+    return v > (std::int64_t)LONG_MAX ? LONG_MAX : v < (std::int64_t)LONG_MIN ? LONG_MIN : (long)v;
+}
 inline long N(const Value& o, const char* k) {
     const Value* v = o.get(k);
     if (!v || v->kind != Value::Number || v->str.empty() || v->str.size() > 18) return 0;
-    return std::atol(v->str.c_str());
+    return Atol(v->str);
 }
 inline bool B(const Value& o, const char* k) {
     const Value* v = o.get(k);

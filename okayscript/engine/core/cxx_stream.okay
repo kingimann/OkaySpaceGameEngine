@@ -128,6 +128,40 @@ public struct Reader {
         return true
     }
 
+    // `std::getline(is, out, delim)`: the bytes up to the next `delim` (taken, not kept) or the end of the text. Fails
+    // (out unchanged) after a failed read or when nothing at all was there to take.
+    public function LineTo(ref this, unsigned char delim, ref string_view out) -> bool {
+        if (failed || at == end) {
+            failed = true
+            return false
+        }
+        unsigned long from = at
+        while (at < end && s[at] != delim) { at++ }
+        out = ByteRange(s, from, at)
+        if (at < end) { at++ }
+        return true
+    }
+
+    // `is >> c` for a char: white space skipped, then one byte.
+    public function Char(ref this, ref unsigned char out) -> bool {
+        if (!Start()) { return false }
+        out = s[at]
+        at++
+        return true
+    }
+
+    // `is.get(c)`: the next byte as it is (no white space skipped). Fails after a failed read or at the end of the text
+    // (also when the last read stopped there: the stream's end-of-file bit is set then).
+    public function Get(ref this, ref unsigned char out) -> bool {
+        if (failed || at == end) {
+            failed = true
+            return false
+        }
+        out = s[at]
+        at++
+        return true
+    }
+
     // The stream's end-of-file bit: a read met the end of the text (after a successful Line that took the last '\n'
     // this is true one read early, which no `!in && !in.eof()` test can see: the stream has not failed then).
     public function AtEnd(this) -> bool { return at == end }

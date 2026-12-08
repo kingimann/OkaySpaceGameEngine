@@ -1,0 +1,167 @@
+module engine.debug.memory_tracker_c
+import okay.mem
+import okay.math
+import engine.debug.memory_tracker as mt
+import engine.debug.debug_util as du
+import engine.okayinput.text_bytes as tb
+
+// The C interface of memory_tracker.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The
+// tracker is a handle that also keeps the snapshots taken of it (by number, for diff). Text in is a pointer and a
+// count, text out a buffer and its room (the whole length returned). Histories and leak suspects come out as
+// debug_memory_compare.cpp writes the C++'s (numbers separated by spaces, one suspect per line, its bytes per frame as
+// 16 hex digits).
+//   okay_debug_memory_new(historyFrames) -> uint64_t, free(h), category(h, name) -> int32_t, find(h, name) -> int32_t,
+//   name(h, id, out), categories(h) -> int32_t, add(h, id, bytes, count), remove(h, id, bytes, count),
+//   resize(h, id, old, new), set(h, id, bytes, count), bytes(h, id), count(h, id), peak(h, id), total(h), peak_total(h),
+//   underflows(h), reset_peaks(h), reset(h), end_frame(h), frame(h), frame_delta(h, id), total_frame_delta(h),
+//   history(h, id, max, out), total_history(h, max, out), leaks(h, window, minGrowth, tolerance, minRising, out),
+//   snapshot(h, label) -> uint64_t, snapshot_text(h, i, out), snapshot_json(h, i, out), diff(h, before, after,
+//   includeUnchanged, out) (the text, then the JSON), format_bytes(v, out)
+// Our own code.
+
+struct Handle {
+    internal mt.Tracker t
+    internal List<mt.Snapshot> snaps
+}
+
+function New(int historyFrames) -> unsigned long {
+    unsafe {
+        ptr<Handle> h = mem.Alloc(SizeOf<Handle>()) as ptr<Handle>
+        *h = Handle()
+        (*h).t = mt.NewTracker(historyFrames)
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Handle> p = h as ptr<Handle>
+        Handle t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Handle>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<Handle> { return h as ptr<Handle> }
+
+function Category(unsigned long h, unsigned char[] name) -> int { unsafe { return mt.Category(ref (*P(h)).t, tb.FromC(name)) } }
+function Find(unsigned long h, unsigned char[] name) -> int { unsafe { return mt.FindCategory((*P(h)).t, tb.FromC(name)) } }
+function Name(unsigned long h, int id, unsigned char[] out) -> unsigned long { unsafe { return tb.ToC(mt.CategoryName((*P(h)).t, id), out) } }
+function Categories(unsigned long h) -> int { unsafe { return (*P(h)).t.slots.Length() as int } }
+function Add(unsigned long h, int id, long bytes, long count) { unsafe { mt.Add(ref (*P(h)).t, id, bytes, count) } }
+function Remove(unsigned long h, int id, long bytes, long count) { unsafe { mt.Remove(ref (*P(h)).t, id, bytes, count) } }
+function Resize(unsigned long h, int id, long oldBytes, long newBytes) { unsafe { mt.Resize(ref (*P(h)).t, id, oldBytes, newBytes) } }
+function Set(unsigned long h, int id, long bytes, long count) { unsafe { mt.Set(ref (*P(h)).t, id, bytes, count) } }
+function Bytes(unsigned long h, int id) -> long { unsafe { return mt.Bytes((*P(h)).t, id) } }
+function Count(unsigned long h, int id) -> long { unsafe { return mt.Count((*P(h)).t, id) } }
+function Peak(unsigned long h, int id) -> long { unsafe { return mt.PeakBytes((*P(h)).t, id) } }
+function Total(unsigned long h) -> long { unsafe { return (*P(h)).t.total } }
+function PeakTotal(unsigned long h) -> long { unsafe { return (*P(h)).t.totalPeak } }
+function Underflows(unsigned long h) -> long { unsafe { return (*P(h)).t.underflows } }
+function ResetPeaks(unsigned long h) { unsafe { mt.ResetPeaks(ref (*P(h)).t) } }
+function Reset(unsigned long h) { unsafe { mt.Reset(ref (*P(h)).t) } }
+function EndFrame(unsigned long h) { unsafe { mt.EndFrame(ref (*P(h)).t) } }
+function Frame(unsigned long h) -> unsigned long { unsafe { return (*P(h)).t.frame } }
+function FrameDelta(unsigned long h, int id) -> long { unsafe { return mt.FrameDelta((*P(h)).t, id) } }
+function TotalFrameDelta(unsigned long h) -> long { unsafe { return (*P(h)).t.totalLastDelta } }
+
+function ListText(List<long> v) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < v.Length(); i++) {
+        s.AppendI64(v[i])
+        s.PushByte(32)
+    }
+    return s
+}
+function History(unsigned long h, int id, unsigned long maxFrames, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(ListText(mt.History((*P(h)).t, id, maxFrames)), out) }
+}
+function TotalHistory(unsigned long h, unsigned long maxFrames, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(ListText(mt.TotalHistory((*P(h)).t, maxFrames)), out) }
+}
+function Leaks(unsigned long h, int window, long minGrowth, long tolerance, double minRising, unsigned char[] out) -> unsigned long {
+    mt.LeakOptions o = mt.LeakOptions()
+    o.windowFrames = window
+    o.minGrowthBytes = minGrowth
+    o.toleranceBytes = tolerance
+    o.minRisingFraction = minRising
+    List<mt.LeakSuspect> all = List<mt.LeakSuspect>()
+    unsafe { all = mt.LeakSuspects((*P(h)).t, o) }
+    string s = string()
+    for (unsigned long i = 0; i < all.Length(); i++) {
+        ref var p = all.Get(i)
+        s.AppendI64(p.category as long)
+        s.PushByte(31)
+        s.Append(p.name)
+        s.PushByte(31)
+        s.AppendI64(p.startBytes)
+        s.PushByte(32)
+        s.AppendI64(p.endBytes)
+        s.PushByte(32)
+        s.AppendI64(p.growthBytes)
+        s.PushByte(32)
+        s.AppendI64(p.startCount)
+        s.PushByte(32)
+        s.AppendI64(p.endCount)
+        s.PushByte(32)
+        s.AppendI64(p.windowFrames as long)
+        s.PushByte(32)
+        s.AppendI64(p.risingFrames as long)
+        s.PushByte(32)
+        s.AppendHex(math.Bits(p.bytesPerFrame), 16)
+        s.PushByte(10)
+    }
+    return tb.ToC(s, out)
+}
+function Snapshot(unsigned long h, unsigned char[] label) -> unsigned long {
+    unsafe {
+        mt.Snapshot s = mt.TakeSnapshot((*P(h)).t, tb.FromC(label))
+        (*P(h)).snaps.Push(s)
+        return (*P(h)).snaps.Length() - 1
+    }
+}
+function SnapshotText(unsigned long h, unsigned long i, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(mt.SnapshotText((*P(h)).snaps[i]), out) }
+}
+function SnapshotJson(unsigned long h, unsigned long i, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(mt.SnapshotJson((*P(h)).snaps[i]), out) }
+}
+function DiffOut(unsigned long h, unsigned long before, unsigned long after, bool includeUnchanged, unsigned char[] out) -> unsigned long {
+    mt.Diff d = mt.Diff()
+    unsafe { d = mt.DiffOf((*P(h)).snaps[before], (*P(h)).snaps[after], includeUnchanged) }
+    string s = mt.DiffText(d)
+    s.Append(mt.DiffJson(d))
+    return tb.ToC(s, out)
+}
+function FormatBytes(long v, unsigned char[] out) -> unsigned long { return tb.ToC(du.FormatBytes(v), out) }
+
+export "C" "okay_debug_memory_" {
+    new = New
+    free = Free
+    category = Category
+    find = Find
+    name = Name
+    categories = Categories
+    add = Add
+    remove = Remove
+    resize = Resize
+    set = Set
+    bytes = Bytes
+    count = Count
+    peak = Peak
+    total = Total
+    peak_total = PeakTotal
+    underflows = Underflows
+    reset_peaks = ResetPeaks
+    reset = Reset
+    end_frame = EndFrame
+    frame = Frame
+    frame_delta = FrameDelta
+    total_frame_delta = TotalFrameDelta
+    history = History
+    total_history = TotalHistory
+    leaks = Leaks
+    snapshot = Snapshot
+    snapshot_text = SnapshotText
+    snapshot_json = SnapshotJson
+    diff = DiffOut
+    format_bytes = FormatBytes
+}

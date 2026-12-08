@@ -66,16 +66,25 @@ function Same(string_view a, unsigned char[] b) -> bool {
     return true
 }
 
-// The reader's limits (okay::json::Limits).
+// The reader's limits (okay::json::Limits). `officialRules` reads as the launcher's small manifest reader does
+// (okayofficial::json::Reader, shared/OfficialGame.hpp, which the anti-cheat backend's answers go through): a number is
+// a '-' or a digit and then any run of digits, '.', 'e', 'E', '+' and '-' ("-" alone refused), kept as text (`text`; its
+// value is not read), and `maxDepth` counts the containers around each value (a value inside more than maxDepth of them
+// is refused, an empty container included) instead of the containers themselves.
 public struct Limits {
     public unsigned long maxBytes
     public int maxDepth
     public bool keepNumberText
+    public bool officialRules
 }
 
 // The C++ defaults: 64 MiB, 128 deep, numbers without their text.
 public function DefaultLimits() -> Limits {
-    return Limits { maxBytes = 67108864, maxDepth = 128, keepNumberText = false }
+    return Limits { maxBytes = 67108864, maxDepth = 128, keepNumberText = false, officialRules = false }
+}
+// okayofficial::json::Reader's rules: no size cap of its own, 16 containers around a value.
+public function OfficialLimits() -> Limits {
+    return Limits { maxBytes = 18446744073709551615, maxDepth = 16, keepNumberText = true, officialRules = true }
 }
 
 struct Reader {
@@ -252,12 +261,13 @@ function ReadNumber(ref Reader r, unsigned char[] t, ref double out) -> bool {
 }
 
 function ReadValue(ref Reader r, unsigned char[] t, ref Value v) -> bool {
+    if (r.lim.officialRules && r.depth > r.lim.maxDepth) { return Fail(ref r, "nested too deeply") }
     Ws(ref r, t)
     if (r.i >= t.length) { return Fail(ref r, "missing value") }
     unsigned char c = t[r.i]
     if (c == 123 || c == 91) {
         r.depth++
-        if (r.depth > r.lim.maxDepth) { return Fail(ref r, "nested too deeply") }
+        if (!r.lim.officialRules && r.depth > r.lim.maxDepth) { return Fail(ref r, "nested too deeply") }
         bool obj = c == 123
         if (obj) { v.type = OBJECT } else { v.type = ARRAY }
         r.i++
@@ -322,6 +332,17 @@ function ReadValue(ref Reader r, unsigned char[] t, ref Value v) -> bool {
     }
     v.type = NUMBER
     unsigned long start = r.i
+    if (r.lim.officialRules) {
+        if (c != 45 && !IsDigit(c)) { return Fail(ref r, "bad number") }
+        r.i++
+        while (r.i < t.length && (IsDigit(t[r.i]) || t[r.i] == 46 || t[r.i] == 101 || t[r.i] == 69 || t[r.i] == 43 || t[r.i] == 45)) { r.i++ }
+        v.text.Clear()
+        unsafe {
+            v.text.AppendBytes(t[start..r.i].Data(), r.i - start)
+        }
+        if (r.i - start == 1 && c == 45) { return Fail(ref r, "bad number") }
+        return true
+    }
     if (!ReadNumber(ref r, t, ref v.number)) { return false }
     if (r.lim.keepNumberText) {
         v.text.Clear()

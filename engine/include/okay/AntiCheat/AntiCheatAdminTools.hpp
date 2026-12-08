@@ -73,7 +73,7 @@ inline bool BanWithDevices(const std::string& uid, const std::string& reason, lo
 inline bool ParseBanCount(const std::string& body, int& out) {
     detail::Value root;
     if (body.size() > 64 || !og::json::Reader(body).Parse(root) || root.kind != detail::Value::Number) return false;
-    const long n = std::atol(root.str.c_str());
+    const long n = detail::Atol(root.str);
     if (n < 0 || n > 1000) return false;
     out = (int)n;
     return true;

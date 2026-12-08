@@ -116,18 +116,6 @@ namespace {
 
 using namespace okay;
 
-std::string Hex32(float f) {
-    char b[12];
-    std::snprintf(b, sizeof b, "%08x", Bits(f));
-    return b;
-}
-std::string Hex64(double d) {
-    uint64_t u;
-    std::memcpy(&u, &d, 8);
-    char b[20];
-    std::snprintf(b, sizeof b, "%016llx", (unsigned long long)u);
-    return b;
-}
 // cheat_detect.okay's SnapText and EvidenceText, written from the C++'s records.
 std::string SnapText(const StateSnap& s) {
     return Hex64(s.t) + " " + Hex32(s.pos.x) + " " + Hex32(s.pos.y) + " " + Hex32(s.pos.z) + " " + Hex32(s.yaw) + " " + Hex32(s.pitch) + " " +

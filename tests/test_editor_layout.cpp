@@ -1017,6 +1017,22 @@ int main() {
         const SideSplit bad = LaySideSplit(std::nanf(""), std::nanf(""), std::nanf(""));
         CHECK(bad.sidePx == 240.0f && bad.splitW == 8.0f);
         CHECK(LaySideSplit(-5.0f, 1200.0f, 1.0f).sidePx == 380.0f);
+        // Frame All on a node canvas (items 48, 50, 51): at 100% the old formula exactly
+        {
+            const CanvasFrame f = FrameCanvasBounds(20.0f, 10.0f, 500.0f, 210.0f, 800.0f, 500.0f, 1.0f);
+            const float z = std::clamp(std::min((800.0f - 80.0f) / 480.0f, (500.0f - 80.0f) / 200.0f), 0.25f, 1.25f);
+            CHECK(f.zoom == z && f.zoom == 1.25f);
+            CHECK(f.panX == 800.0f * 0.5f - 520.0f * 0.5f * z && f.panY == 500.0f * 0.5f - 220.0f * 0.5f * z);
+            // at 150% the zoom shown is smaller, and the drawn graph (zoom x 1.5) fits with 60 px round it, centred
+            const CanvasFrame g = FrameCanvasBounds(20.0f, 10.0f, 500.0f, 210.0f, 800.0f, 500.0f, 1.5f);
+            CHECK(std::fabs(g.zoom - 680.0f / 480.0f / 1.5f) < 1e-5f);
+            CHECK(480.0f * g.zoom * 1.5f <= 800.0f - 120.0f + 0.01f && 200.0f * g.zoom * 1.5f <= 500.0f - 120.0f + 0.01f);
+            CHECK(std::fabs(g.panX + 260.0f * g.zoom * 1.5f - 400.0f) < 1e-3f);   // the graph's centre is the canvas's centre
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 5000.0f, 5000.0f, 800.0f, 500.0f, 1.0f).zoom == 0.25f);   // never under 25%
+            const CanvasFrame bad = FrameCanvasBounds(std::nanf(""), 0.0f, 1.0f, 1.0f, 800.0f, 500.0f, 1.0f);
+            CHECK(bad.zoom == 1.0f && bad.panX == 0.0f && bad.panY == 0.0f);
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 100.0f, 100.0f, 800.0f, 500.0f, std::nanf("")).zoom == 1.25f);   // a bad scale counts as 1
+        }
         // audit item 50: the Behavior Tree's own numbers (360 px, at least 240, at most 50%)
         CHECK(LaySideSplit(360.0f, 1200.0f, 1.0f, 240.0f, 0.5f, 360.0f).sidePx == 360.0f);
         CHECK(LaySideSplit(360.0f, 1200.0f, 1.5f, 240.0f, 0.5f, 360.0f).sidePx == 540.0f);

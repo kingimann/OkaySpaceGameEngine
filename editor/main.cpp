@@ -46993,22 +46993,9 @@ int main(int argc, char** argv) {
                         // A small sample machine from the model's clips (screenshots).
                         auto* mx = r->GetComponent<ModelAnimator>();
                         if (mx && mx->ClipCount() >= 3) {
-                            using SM = AnimStateMachine;
                             auto names = mx->ClipNames();
-                            asmx->params = {{"speed", 0}, {"jump", 2}, {"grounded", 1}};
-                            SM::State idle; idle.name = "Idle"; idle.clip = names[0]; idle.nx = 20; idle.ny = 130;
-                            idle.ikCurve = {{0.0f, 1.0f}, {0.45f, 0.2f}, {1.0f, 1.0f}};
-                            SM::State move; move.name = "Locomotion"; move.blendTree = true; move.blendParam = "speed";
-                            move.motions = {{names[0], 0.0f}, {names[1], 1.5f}, {names[2], 5.0f}}; move.nx = 300; move.ny = 130;
-                            SM::State jump; jump.name = "Jump"; jump.clip = names[2]; jump.loop = false; jump.nx = 300; jump.ny = 10;
-                            jump.ikWeight = 0.0f; jump.enterEvent = "jump"; jump.exitEvent = "land";
-                            SM::Transition t1; t1.to = "Locomotion"; t1.cond = SM::Cond::FloatGreater; t1.param = "speed"; t1.value = 0.1f;
-                            SM::Transition t2; t2.to = "Idle"; t2.cond = SM::Cond::FloatLess; t2.param = "speed"; t2.value = 0.1f;
-                            SM::Transition t3; t3.to = "Locomotion"; t3.cond = SM::Cond::BoolTrue; t3.param = "grounded";
-                            t3.hasExitTime = true; t3.exitTime = 0.8f; t3.offset = 0.25f;
-                            SM::Transition any; any.to = "Jump"; any.cond = SM::Cond::Trigger; any.param = "jump";
-                            idle.transitions = {t1}; move.transitions = {t2}; jump.transitions = {t3};
-                            asmx->states = {idle, move, jump}; asmx->anyState = {any}; asmx->entry = "Idle";
+                            FillSampleAnimGraph(*asmx, names[0], names[1], names[2], names[2]);
+                            asmx->states[0].ikCurve = {{0.0f, 1.0f}, {0.45f, 0.2f}, {1.0f, 1.0f}};
                         }
                     }
                 }

@@ -725,7 +725,9 @@ void DrawLootTab(EditorState& ed) {
         ImGui::SameLine();
         ImGui::TextDisabled("how many times the table is picked");
 
-        const float previewH = oked::UiPx(340.0f);   // UI round 13 (audit item 52): the roll preview and the columns below follow the UI scale
+        // UI round 13 (audit item 52): the roll preview grows with the UI scale while the panel has room for it (half the panel at
+        // most), and is never shorter than its old 340 px; at 100% it is always 340 px.
+        const float previewH = std::min(oked::UiPx(340.0f), std::max(340.0f, ImGui::GetContentRegionAvail().y * 0.5f));
         ImGui::BeginChild("##lootentries", ImVec2(0, -previewH), false);
         // the number columns follow the UI scale but give way (down to half) so the Item column keeps at least 160 px at 100% (at 150%
         // it was squeezed to its arrow); where the table is wide enough nothing changes
@@ -799,8 +801,18 @@ void DrawLootTab(EditorState& ed) {
             s_loot.entries.push_back(e);
             CommitTab(ed, 1, before);
         }
-        ImGui::SameLine();
-        ImGui::TextDisabled("Weight picks the row. Chance is the odds it then drops. From and To are the count.");
+        {   // UI round 13 (audit item 52): next to "+ Entry" when it fits (as before), else on its own lines, wrapped at the panel's edge
+            const char* hint = "Weight picks the row. Chance is the odds it then drops. From and To are the count.";
+            ImGui::SameLine();
+            if (ImGui::GetContentRegionAvail().x + 0.5f >= ImGui::CalcTextSize(hint).x) {
+                ImGui::TextDisabled("%s", hint);
+            } else {
+                ImGui::NewLine();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("%s", hint);
+                ImGui::PopStyleColor();
+            }
+        }
         ImGui::EndChild();
 
         ImGui::BeginChild("##lootpreview", ImVec2(0, 0), true);

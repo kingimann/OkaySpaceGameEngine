@@ -467,8 +467,8 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
     auto frameAll = [&]() {
         float x0, y0, x1, y1;
         if (!bounds(x0, y0, x1, y1)) { u.pan = ImVec2(csz.x * 0.5f - kNodeW * 0.5f * uiS, 40.0f * uiS); u.zoom = 1.0f; return; }
-        u.zoom = std::clamp(std::min((csz.x - 80.0f * uiS) / std::max(x1 - x0, 1.0f), (csz.y - 80.0f * uiS) / std::max(y1 - y0, 1.0f)) / uiS, 0.25f, 1.25f);
-        u.pan = ImVec2(csz.x * 0.5f - (x0 + x1) * 0.5f * u.zoom * uiS, csz.y * 0.5f - (y0 + y1) * 0.5f * u.zoom * uiS);
+        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasBounds(x0, y0, x1, y1, csz.x, csz.y, uiS);
+        u.zoom = f.zoom; u.pan = ImVec2(f.panX, f.panY);
     };
     if (u.frameReq) { u.frameReq = false; frameAll(); }
     const float Z = u.zoom * uiS;   // graph units to pixels

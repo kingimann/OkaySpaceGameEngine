@@ -726,6 +726,22 @@ inline float CanvasUiScale(float uiScale) {
     return std::clamp(uiScale, 0.5f, 4.0f);
 }
 
+/// UI round 13 (audit items 48, 50, 51): "Frame All" for a node canvas (Animator, Behavior Tree, Dialogue). The graph's bounds
+/// (x0, y0)-(x1, y1) in graph units are fitted inside a canvas of cw x ch pixels, with 40 px times the scale left round them, and
+/// centred. The canvas draws graph units at zoom x uiS pixels, so the zoom returned (0.25 to 1.25) is the one the person sees.
+/// At uiS 1 this is the old formula exactly. Bad numbers give zoom 1 and no pan.
+struct CanvasFrame { float zoom = 1.0f, panX = 0.0f, panY = 0.0f; };
+inline CanvasFrame FrameCanvasBounds(float x0, float y0, float x1, float y1, float cw, float ch, float uiS) {
+    CanvasFrame f;
+    if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(cw) || !std::isfinite(ch))
+        return f;
+    const float s = CanvasUiScale(uiS);
+    f.zoom = std::clamp(std::min((cw - 80.0f * s) / std::max(x1 - x0, 1.0f), (ch - 80.0f * s) / std::max(y1 - y0, 1.0f)) / s, 0.25f, 1.25f);
+    f.panX = cw * 0.5f - (x0 + x1) * 0.5f * f.zoom * s;
+    f.panY = ch * 0.5f - (y0 + y1) * 0.5f * f.zoom * s;
+    return f;
+}
+
 /// UI round 13 (audit item 48): the Animator's side panel beside its canvas. `sideW100` is the panel's width written for 100% (what the
 /// window keeps), `availW` the room for canvas, splitter and panel, `scale` the UI scale. The panel is `sideW100` times the scale, at
 /// least 240 px times the scale and at most 60% of the room (but never under that least); the splitter is 8 px times the scale. The

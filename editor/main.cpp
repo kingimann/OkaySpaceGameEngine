@@ -46803,6 +46803,8 @@ int main(int argc, char** argv) {
                 okay::editor::vsed::State().frameAll = true;
                 g_showVisualScript = true;
             }
+            // OKAY_UI_VS_POPUP=open|saveas|prompt|rename|recipes|templates: open that Visual Script dialog (UI round 13 screenshots).
+            if (const char* vp = std::getenv("OKAY_UI_VS_POPUP"); vp && s_focusFrames == 60) VisualScriptAppDemoDialog(vp);
             if (const char* tp = std::getenv("OKAY_UI_VSTPL"); tp && std::strcmp(tp, "picker") == 0 && s_focusFrames == 55) {
                 g_showVisualScript = true;
                 okay::editor::vsed::State().openTemplates = true;

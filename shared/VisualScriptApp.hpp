@@ -289,6 +289,10 @@ public:
     /// draws the graph that much bigger (so a block's header holds its larger title). At 1 (never called: the standalone Visual
     /// Script program) everything is as before. A bad scale counts as 1.
     void SetUiScale(float scale);
+    /// Open one of the app's dialogs as its menu or key would (screenshots and tests; UI round 13): "open" (File > Open), "saveas"
+    /// (File > Save As), "prompt" (the "Save changes?" question, as closing a changed tab asks), "rename" (a comment frame's name:
+    /// a frame is put round the selection or the middle of the view), "recipes" (Pick a Recipe), "templates". False for other names.
+    bool OpenDialog(const std::string& which);
 
     struct Impl;
 

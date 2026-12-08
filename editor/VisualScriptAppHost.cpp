@@ -115,4 +115,9 @@ void DrawVisualScriptApp(okay::editor::EditorState& ed) {
     if (app.WantsKeyboard()) g_scriptCodeOwnsKeys = true;   // the editor routes every key to the hosted app this frame
 }
 
+void VisualScriptAppDemoDialog(const std::string& which) {
+    g_showVisualScript = true;
+    App().OpenDialog(which);
+}
+
 } // namespace oked

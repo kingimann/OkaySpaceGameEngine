@@ -2715,14 +2715,42 @@ bool AnimatorGraphFocused() { return g_showAnimatorGraph && g_focused; }
 void DrawAnimatorGraph(EditorState& ed) {
     g_focused = false;
     if (!g_showAnimatorGraph) return;
-    if (std::getenv("OKAY_UI_ANIMGRAPH")) {
+    if (const char* ag = std::getenv("OKAY_UI_ANIMGRAPH")) {
         ImGui::SetNextWindowPos(ImVec2(24, 48), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(1280, 780), ImGuiCond_Always);
+        const ImVec2 vp = ImGui::GetMainViewport()->Size;   // =demo: inside the editor's window, whatever its size
+        ImGui::SetNextWindowSize(std::strcmp(ag, "demo") == 0 ? ImVec2(std::min(1280.0f, vp.x - 48.0f), std::min(780.0f, vp.y - 72.0f))
+                                                             : ImVec2(1280, 780), ImGuiCond_Always);
     } else {
         ImGui::SetNextWindowSize(ImVec2(1100, 640), ImGuiCond_FirstUseEver);
     }
     if (!ImGui::Begin("Animator", &g_showAnimatorGraph)) { ImGui::End(); return; }
     g_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    // OKAY_UI_ANIMGRAPH=demo (dev screenshots, UI round 13): give the selected object a small sample machine (three states, a blend
+    // tree, transitions, Any State, four parameters) and an "Upper Body" layer, so the window has something to show without a model.
+    if (const char* e = std::getenv("OKAY_UI_ANIMGRAPH"); e && std::strcmp(e, "demo") == 0)
+        if (GameObject* go = ed.selected(); go && !go->GetComponent<SM>()) {
+            auto* m = go->AddComponent<SM>();
+            m->params = {{"speed", 0}, {"jump", 2}, {"grounded", 1}, {"weapon", 3}};
+            SM::State idle; idle.name = "Idle"; idle.clip = "idle"; idle.nx = 20; idle.ny = 130;
+            SM::State move; move.name = "Locomotion"; move.blendTree = true; move.blendParam = "speed";
+            move.motions = {{"idle", 0.0f}, {"walk", 1.5f}, {"run", 5.0f}}; move.nx = 300; move.ny = 130;
+            SM::State jump; jump.name = "Jump"; jump.clip = "jump"; jump.loop = false; jump.nx = 300; jump.ny = 10;
+            jump.ikWeight = 0.0f; jump.enterEvent = "jump"; jump.exitEvent = "land";
+            SM::Transition t1; t1.to = "Locomotion"; t1.cond = SM::Cond::FloatGreater; t1.param = "speed"; t1.value = 0.1f;
+            SM::Transition t2; t2.to = "Idle"; t2.cond = SM::Cond::FloatLess; t2.param = "speed"; t2.value = 0.1f;
+            SM::Transition t3; t3.to = "Locomotion"; t3.cond = SM::Cond::BoolTrue; t3.param = "grounded";
+            t3.hasExitTime = true; t3.exitTime = 0.8f; t3.offset = 0.25f;
+            SM::Transition any; any.to = "Jump"; any.cond = SM::Cond::Trigger; any.param = "jump";
+            idle.transitions = {t1}; move.transitions = {t2}; jump.transitions = {t3};
+            m->states = {idle, move, jump}; m->anyState = {any}; m->entry = "Idle";
+            auto* up = go->AddComponent<SM>();
+            up->layer = 1; up->layerName = "Upper Body"; up->maskBone = "Spine"; up->layerWeight = 0.8f;
+            SM::State none; none.name = "Empty"; none.nx = 20; none.ny = 60;
+            SM::State aim; aim.name = "Aim"; aim.clip = "aim"; aim.nx = 300; aim.ny = 60;
+            SM::Transition a1; a1.to = "Aim"; a1.cond = SM::Cond::IntEquals; a1.param = "weapon"; a1.value = 1.0f;
+            none.transitions = {a1};
+            up->states = {none, aim}; up->entry = "Empty";
+        }
 
     // Resolve the machine from the selection: self, then ancestors, then
     // descendants (a player selected with the machine on the model root).

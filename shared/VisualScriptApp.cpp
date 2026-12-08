@@ -1117,6 +1117,30 @@ int VisualScriptApp::AddBlock(const std::string& type, float x, float y) {
     s.paletteWorld = vsed::VsPoint(x, y);
     return vsed::VsAddFromPalette(s, *d);
 }
+bool VisualScriptApp::OpenDialog(const std::string& which) {
+    Impl& i = *m;
+    vsed::VsSession& ses = vsed::Session();
+    if (which == "open") {
+        i.openBox = true; i.openFocus = true; i.openBuf[0] = 0;
+        i.openFiles = i.folder.empty() ? std::vector<std::string>() : vsed::VsProjectGraphFiles(i.folder, 2000);
+    } else if (which == "saveas") {
+        i.saveAsTab = ses.active; i.saveAsBox = true; i.saveAsFocus = true;
+        std::snprintf(i.saveAsBuf, sizeof i.saveAsBuf, "%s", i.st().g.path.empty() ? "Assets/Untitled.okayvs" : i.st().g.path.c_str());
+    } else if (which == "prompt") {
+        i.promptOpen = true; i.promptQuit = false; i.promptTab = ses.active; i.promptMode = 0;
+    } else if (which == "rename") {
+        const UI::Vec2 c = i.toWorld((i.canvas.x0 + i.canvas.x1) * 0.5f, (i.canvas.y0 + i.canvas.y1) * 0.5f);
+        vsed::VsCommentAround(i.st(), c.x, c.y);
+        i.renameBox = true;
+    } else if (which == "recipes") {
+        i.recipeBox = true;
+    } else if (which == "templates") {
+        i.templateBox = true; i.tplBuf[0] = 0;
+    } else {
+        return false;
+    }
+    return true;
+}
 bool VisualScriptApp::RunCommand(const std::string& id) { return vsed::VsRunCommand(m->st(), id, m->root()); }
 bool VisualScriptApp::Undo() { return vsed::VsUndo(m->st()); }
 bool VisualScriptApp::Redo() { return vsed::VsRedo(m->st()); }

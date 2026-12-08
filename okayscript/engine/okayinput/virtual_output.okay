@@ -1,0 +1,898 @@
+module engine.okayinput.virtual_output
+import okay.math
+import engine.okayinput.pad_remap as pr
+import engine.okayinput.text_bytes as tb
+
+// OkayInput's keyboard and mouse virtual output in OkayScript (docs/status/okayscript_migration.md, row "OkayInput";
+// design note 97.3 of docs/scripting/okayscript_systems_design.md), a comparative port of the portable part of our own
+// C++ okayinput/src/VirtualOutput.cpp: the Windows key tables (WinKeyFor, KeyFromWin, Canon), an event as one line
+// (Describe) and as the fields of a Windows INPUT record (ToWinInput), the switch (OutputRequested), a profile's
+// keyboard rules (KeyboardRules::From) and the controller between the remapping engine and the sink: held counts for
+// every key and mouse button, the queue and its check against what was sent (Flush), the hook's decisions (the loop
+// guard, the panic hotkey Ctrl+Alt+Pause, swallowing, keyboard-map), releasing everything on off, a profile change, the
+// panic key and closing. The C++ keeps the Windows calls (SendInput, the hooks) and the threads: the controller here is
+// one value used from one thread, the C++'s spin lock and atomics are not needed, and what the C++ hands to the sink and
+// to the log is written to `trace` instead, one line each ("e " and the event, "l " and the log line).
+// tests/okayscript_compare/interop/okayinput_virtual_output_compare.cpp checks both give the same results. Written from
+// our own C++ (itself from Microsoft's public documentation of SendInput, INPUT, KEYBDINPUT, MOUSEINPUT, the low-level
+// hooks, the set 1 scan codes and the virtual-key code list); our own code.
+
+// Our tag in dwExtraInfo of every event we send ("OKI6").
+public const unsigned long TAG = 0x4F4B4936
+
+// Input's key codes used here.
+const unsigned char KEY_SHIFT = 16
+const unsigned char KEY_CTRL = 17
+const unsigned char KEY_LSHIFT = 146
+const unsigned char KEY_RSHIFT = 147
+const unsigned char KEY_LCTRL = 148
+const unsigned char KEY_RCTRL = 149
+const unsigned char KEY_ALT = 150
+const unsigned char KEY_LALT = 151
+const unsigned char KEY_RALT = 152
+public const unsigned char KEY_PAUSE = 173
+
+// Windows virtual-key codes the hook logic names.
+const unsigned int VK_CANCEL = 0x03
+const unsigned int VK_SHIFT = 0x10
+const unsigned int VK_CONTROL = 0x11
+const unsigned int VK_MENU = 0x12
+const unsigned int VK_PAUSE = 0x13
+const unsigned int VK_LCONTROL = 0xA2
+const unsigned int VK_RCONTROL = 0xA3
+const unsigned int VK_LMENU = 0xA4
+const unsigned int VK_RMENU = 0xA5
+
+// ---- Windows key tables ----------------------------------------------------------------------------------------------
+
+// WinKey: the C++ layout (6 bytes).
+public struct WinKey {
+    public unsigned short scan
+    public bool extended
+    public unsigned short vk
+}
+
+// One table row packed: the key code, the set 1 make code, the E0 flag, the virtual-key code.
+function Pack(unsigned long code, unsigned long scan, bool ext, unsigned long vk) -> unsigned long {
+    return (code << 40) | (scan << 24) | (if (ext) 1 << 16 else 0) | vk
+}
+function RowCode(unsigned long r) -> unsigned char { return ((r >> 40) & 255) as unsigned char }
+function RowScan(unsigned long r) -> unsigned short { return ((r >> 24) & 65535) as unsigned short }
+function RowExt(unsigned long r) -> bool { return ((r >> 16) & 1) != 0 }
+function RowVk(unsigned long r) -> unsigned short { return (r & 65535) as unsigned short }
+
+// Every key Input has a code for, in the C++ order (letters, the digit row, controls, punctuation, arrows, function
+// keys, the editing block, modifiers with the sided ones first, the numpad, locks and the rest).
+const int ROWS = 103
+function Row(int i) -> unsigned long {
+    switch (i) {
+        case 0: return Pack(97, 0x1E, false, 0x41)
+        case 1: return Pack(98, 0x30, false, 0x42)
+        case 2: return Pack(99, 0x2E, false, 0x43)
+        case 3: return Pack(100, 0x20, false, 0x44)
+        case 4: return Pack(101, 0x12, false, 0x45)
+        case 5: return Pack(102, 0x21, false, 0x46)
+        case 6: return Pack(103, 0x22, false, 0x47)
+        case 7: return Pack(104, 0x23, false, 0x48)
+        case 8: return Pack(105, 0x17, false, 0x49)
+        case 9: return Pack(106, 0x24, false, 0x4A)
+        case 10: return Pack(107, 0x25, false, 0x4B)
+        case 11: return Pack(108, 0x26, false, 0x4C)
+        case 12: return Pack(109, 0x32, false, 0x4D)
+        case 13: return Pack(110, 0x31, false, 0x4E)
+        case 14: return Pack(111, 0x18, false, 0x4F)
+        case 15: return Pack(112, 0x19, false, 0x50)
+        case 16: return Pack(113, 0x10, false, 0x51)
+        case 17: return Pack(114, 0x13, false, 0x52)
+        case 18: return Pack(115, 0x1F, false, 0x53)
+        case 19: return Pack(116, 0x14, false, 0x54)
+        case 20: return Pack(117, 0x16, false, 0x55)
+        case 21: return Pack(118, 0x2F, false, 0x56)
+        case 22: return Pack(119, 0x11, false, 0x57)
+        case 23: return Pack(120, 0x2D, false, 0x58)
+        case 24: return Pack(121, 0x15, false, 0x59)
+        case 25: return Pack(122, 0x2C, false, 0x5A)
+        case 26: return Pack(49, 0x02, false, 0x31)
+        case 27: return Pack(50, 0x03, false, 0x32)
+        case 28: return Pack(51, 0x04, false, 0x33)
+        case 29: return Pack(52, 0x05, false, 0x34)
+        case 30: return Pack(53, 0x06, false, 0x35)
+        case 31: return Pack(54, 0x07, false, 0x36)
+        case 32: return Pack(55, 0x08, false, 0x37)
+        case 33: return Pack(56, 0x09, false, 0x38)
+        case 34: return Pack(57, 0x0A, false, 0x39)
+        case 35: return Pack(48, 0x0B, false, 0x30)
+        case 36: return Pack(32, 0x39, false, 0x20)
+        case 37: return Pack(13, 0x1C, false, 0x0D)
+        case 38: return Pack(27, 0x01, false, 0x1B)
+        case 39: return Pack(8, 0x0E, false, 0x08)
+        case 40: return Pack(9, 0x0F, false, 0x09)
+        case 41: return Pack(45, 0x0C, false, 0xBD)
+        case 42: return Pack(61, 0x0D, false, 0xBB)
+        case 43: return Pack(91, 0x1A, false, 0xDB)
+        case 44: return Pack(93, 0x1B, false, 0xDD)
+        case 45: return Pack(92, 0x2B, false, 0xDC)
+        case 46: return Pack(59, 0x27, false, 0xBA)
+        case 47: return Pack(39, 0x28, false, 0xDE)
+        case 48: return Pack(96, 0x29, false, 0xC0)
+        case 49: return Pack(44, 0x33, false, 0xBC)
+        case 50: return Pack(46, 0x34, false, 0xBE)
+        case 51: return Pack(47, 0x35, false, 0xBF)
+        case 52: return Pack(1, 0x48, true, 0x26)
+        case 53: return Pack(2, 0x50, true, 0x28)
+        case 54: return Pack(3, 0x4B, true, 0x25)
+        case 55: return Pack(4, 0x4D, true, 0x27)
+        case 56: return Pack(128, 0x3B, false, 0x70)
+        case 57: return Pack(129, 0x3C, false, 0x71)
+        case 58: return Pack(130, 0x3D, false, 0x72)
+        case 59: return Pack(131, 0x3E, false, 0x73)
+        case 60: return Pack(132, 0x3F, false, 0x74)
+        case 61: return Pack(133, 0x40, false, 0x75)
+        case 62: return Pack(134, 0x41, false, 0x76)
+        case 63: return Pack(135, 0x42, false, 0x77)
+        case 64: return Pack(136, 0x43, false, 0x78)
+        case 65: return Pack(137, 0x44, false, 0x79)
+        case 66: return Pack(138, 0x57, false, 0x7A)
+        case 67: return Pack(139, 0x58, false, 0x7B)
+        case 68: return Pack(140, 0x52, true, 0x2D)
+        case 69: return Pack(141, 0x53, true, 0x2E)
+        case 70: return Pack(142, 0x47, true, 0x24)
+        case 71: return Pack(143, 0x4F, true, 0x23)
+        case 72: return Pack(144, 0x49, true, 0x21)
+        case 73: return Pack(145, 0x51, true, 0x22)
+        case 74: return Pack(146, 0x2A, false, 0xA0)
+        case 75: return Pack(147, 0x36, false, 0xA1)
+        case 76: return Pack(148, 0x1D, false, 0xA2)
+        case 77: return Pack(149, 0x1D, true, 0xA3)
+        case 78: return Pack(151, 0x38, false, 0xA4)
+        case 79: return Pack(152, 0x38, true, 0xA5)
+        case 80: return Pack(153, 0x5B, true, 0x5B)
+        case 81: return Pack(154, 0x52, false, 0x60)
+        case 82: return Pack(155, 0x4F, false, 0x61)
+        case 83: return Pack(156, 0x50, false, 0x62)
+        case 84: return Pack(157, 0x51, false, 0x63)
+        case 85: return Pack(158, 0x4B, false, 0x64)
+        case 86: return Pack(159, 0x4C, false, 0x65)
+        case 87: return Pack(160, 0x4D, false, 0x66)
+        case 88: return Pack(161, 0x47, false, 0x67)
+        case 89: return Pack(162, 0x48, false, 0x68)
+        case 90: return Pack(163, 0x49, false, 0x69)
+        case 91: return Pack(164, 0x35, true, 0x6F)
+        case 92: return Pack(165, 0x37, false, 0x6A)
+        case 93: return Pack(166, 0x4A, false, 0x6D)
+        case 94: return Pack(167, 0x4E, false, 0x6B)
+        case 95: return Pack(168, 0x1C, true, 0x0D)
+        case 96: return Pack(169, 0x53, false, 0x6E)
+        case 97: return Pack(170, 0x3A, false, 0x14)
+        case 98: return Pack(171, 0x37, true, 0x2C)
+        case 99: return Pack(172, 0x46, false, 0x91)
+        case 100: return Pack(174, 0x45, true, 0x90)
+        case 101: return Pack(175, 0x5D, true, 0x5D)
+        case 102: return Pack(173, 0x00, false, 0x13)
+        default: return 0
+    }
+}
+
+function RowFor(unsigned char key) -> long {
+    for (int i = 0; i < ROWS; i++) {
+        if (RowCode(Row(i)) == key) { return i as long }
+    }
+    return -1
+}
+
+// The one code a key is held under: lower case letters, Enter for '\n', the left key for the "either side" codes.
+public function Canon(unsigned char keyIn) -> unsigned char {
+    unsigned char key = if (keyIn >= 65 && keyIn <= 90) keyIn + 32 else keyIn
+    if (key == 10) { return 13 }
+    if (key == KEY_SHIFT) { return KEY_LSHIFT }
+    if (key == KEY_CTRL) { return KEY_LCTRL }
+    if (key == KEY_ALT) { return KEY_LALT }
+    return key
+}
+
+// The Windows key for one of Input's key codes; false for a code with no key.
+public function WinKeyFor(unsigned char keyIn, ref WinKey out) -> bool {
+    unsigned char key = Canon(keyIn)
+    long i = if (key != 0) RowFor(key) else -1
+    if (i < 0) { return false }
+    unsigned long r = Row(i as int)
+    out.scan = RowScan(r)
+    out.extended = RowExt(r)
+    out.vk = RowVk(r)
+    return true
+}
+
+// Back again, for what a hook sees: by scan code and the E0 flag first, then by virtual-key code. 0 when unknown.
+public function KeyFromWin(unsigned short vkCode, unsigned short scan, bool extended) -> unsigned char {
+    unsigned int vk = vkCode as unsigned int
+    if (vk == VK_PAUSE || vk == VK_CANCEL) { return KEY_PAUSE }   // Ctrl+Pause reports VK_CANCEL
+    if (scan != 0) {
+        for (int i = 0; i < ROWS; i++) {
+            unsigned long r = Row(i)
+            if (RowScan(r) == scan && RowExt(r) == extended) { return RowCode(r) }
+        }
+    }
+    if (vk == VK_SHIFT) { return KEY_LSHIFT }
+    if (vk == VK_CONTROL) { return KEY_LCTRL }
+    if (vk == VK_MENU) { return KEY_LALT }
+    for (int i = 0; i < ROWS; i++) {
+        unsigned long r = Row(i)
+        if (RowVk(r) == vkCode) { return RowCode(r) }
+    }
+    return 0
+}
+
+// ---- Events ----------------------------------------------------------------------------------------------------------
+
+// OutKind.
+public const unsigned char KEY_DOWN = 0
+public const unsigned char KEY_UP = 1
+public const unsigned char BUTTON_DOWN = 2
+public const unsigned char BUTTON_UP = 3
+public const unsigned char MOVE = 4
+public const unsigned char WHEEL = 5
+
+// OutEvent: the C++ layout (24 bytes).
+public struct OutEvent {
+    public unsigned char kind
+    public unsigned char key
+    public int button
+    public int dx
+    public int dy
+    public int wheel
+    public bool repeat
+}
+function KeyEvent(unsigned char k, bool down, bool rep) -> OutEvent {
+    OutEvent e = OutEvent()
+    e.kind = if (down) KEY_DOWN else KEY_UP
+    e.key = k
+    e.repeat = rep
+    return e
+}
+function ButtonEvent(int b, bool down) -> OutEvent {
+    OutEvent e = OutEvent()
+    e.kind = if (down) BUTTON_DOWN else BUTTON_UP
+    e.button = b
+    return e
+}
+
+function Signed(ref string o, int v) {
+    if (v >= 0) { o.PushByte(43) }
+    o.AppendI64(v as long)
+}
+function Hex2(ref string o, unsigned int v) {
+    o.Append("0x")
+    o.AppendHex(v as unsigned long, 2, true)
+}
+
+// One line for people: "key down space (scan 0x39)", "button up right", "move +12 -3", "wheel +1".
+public function Describe(OutEvent e, ref string o) {
+    switch (e.kind) {
+        case KEY_DOWN, KEY_UP: {
+            o.Append("key ")
+            o.Append(if (e.kind == KEY_DOWN) (if (e.repeat) "repeat " else "down ") else "up ")
+            pr.KeyToken(e.key, ref o)
+            WinKey wk = WinKey()
+            if (WinKeyFor(e.key, ref wk)) {
+                if (wk.scan != 0) {
+                    o.Append(" (scan ")
+                    if (wk.extended) { o.Append("E0 ") }
+                    Hex2(ref o, wk.scan as unsigned int)
+                    o.PushByte(41)
+                } else {
+                    o.Append(" (vk ")
+                    Hex2(ref o, wk.vk as unsigned int)
+                    o.PushByte(41)
+                }
+            } else {
+                o.Append(" (no Windows key)")
+            }
+        }
+        case BUTTON_DOWN, BUTTON_UP: {
+            o.Append("button ")
+            o.Append(if (e.kind == BUTTON_DOWN) "down " else "up ")
+            switch (e.button) {
+                case 0: o.Append("left")
+                case 1: o.Append("right")
+                case 2: o.Append("middle")
+                case 3: o.Append("back")
+                case 4: o.Append("forward")
+                default: o.PushByte(63)
+            }
+        }
+        case MOVE: {
+            o.Append("move ")
+            Signed(ref o, e.dx)
+            o.PushByte(32)
+            Signed(ref o, e.dy)
+        }
+        case WHEEL: {
+            o.Append("wheel ")
+            Signed(ref o, e.wheel)
+        }
+        default: o.PushByte(63)
+    }
+}
+
+// WinInput: the fields of one Windows INPUT record (the C++ layout, 24 bytes).
+public struct WinInput {
+    public unsigned int type
+    public unsigned short wVk
+    public unsigned short wScan
+    public unsigned int flags
+    public int dx
+    public int dy
+    public int mouseData
+}
+// KEYEVENTF_* and MOUSEEVENTF_* values (from Microsoft's documentation of KEYBDINPUT and MOUSEINPUT).
+const unsigned int INPUT_KEYBOARD = 1
+const unsigned int KEY_EXTENDED = 0x0001
+const unsigned int KEYF_UP = 0x0002
+const unsigned int KEY_SCANCODE = 0x0008
+const unsigned int MOUSE_MOVE = 0x0001
+const unsigned int WHEEL_FLAG = 0x0800
+const int WHEEL_DELTA = 120
+
+// False when the event has nothing to send (an unknown key, a zero move).
+public function ToWinInput(OutEvent e, ref WinInput out) -> bool {
+    out = WinInput()
+    switch (e.kind) {
+        case KEY_DOWN, KEY_UP: {
+            WinKey wk = WinKey()
+            if (!WinKeyFor(e.key, ref wk)) { return false }
+            out.type = INPUT_KEYBOARD
+            if (wk.scan != 0) {
+                out.wScan = wk.scan
+                out.flags = KEY_SCANCODE | (if (wk.extended) KEY_EXTENDED else 0)
+            } else {
+                out.wVk = wk.vk
+            }
+            if (e.kind == KEY_UP) { out.flags = out.flags | KEYF_UP }
+            return true
+        }
+        case BUTTON_DOWN, BUTTON_UP: {
+            bool d = e.kind == BUTTON_DOWN
+            switch (e.button) {
+                case 0: out.flags = if (d) 0x0002 else 0x0004
+                case 1: out.flags = if (d) 0x0008 else 0x0010
+                case 2: out.flags = if (d) 0x0020 else 0x0040
+                case 3: {
+                    out.flags = if (d) 0x0080 else 0x0100
+                    out.mouseData = 1
+                }
+                case 4: {
+                    out.flags = if (d) 0x0080 else 0x0100
+                    out.mouseData = 2
+                }
+                default: {
+                    out = WinInput()
+                    return false
+                }
+            }
+            return true
+        }
+        case MOVE: {
+            if (e.dx == 0 && e.dy == 0) { return false }
+            out.flags = MOUSE_MOVE   // relative (no MOUSEEVENTF_ABSOLUTE)
+            out.dx = e.dx
+            out.dy = e.dy
+            return true
+        }
+        case WHEEL: {
+            if (e.wheel == 0) { return false }
+            out.flags = WHEEL_FLAG
+            out.mouseData = e.wheel * WHEEL_DELTA   // wraps as the C++ int multiply does on its targets
+            return true
+        }
+        default: return false
+    }
+}
+
+// ---- The switch ------------------------------------------------------------------------------------------------------
+
+public function FLAG() -> string_view { return "--virtual-output" }
+public function ENV_VAR() -> string_view { return "OKAY_INPUT_VIRTUAL_OUTPUT" }
+public function PANIC_NAME() -> string_view { return "Ctrl+Alt+Pause" }
+
+// True when the command line has the flag, or the setting (given when `hasEnv`; read as C text) is exactly "1"; `why`
+// says which.
+public function OutputRequested(List<string> args, bool hasEnv, string_view env, ref string why) -> bool {
+    for (unsigned long i = 0; i < args.Length(); i++) {
+        if (args[i].AsStr() == FLAG()) {
+            why = string("the ")
+            why.Append(FLAG())
+            why.Append(" flag")
+            return true
+        }
+    }
+    if (hasEnv && tb.CStr(env) == "1") {
+        why = string("the setting ")
+        why.Append(ENV_VAR())
+        why.Append("=1")
+        return true
+    }
+    return false
+}
+
+// ---- Rules from a profile --------------------------------------------------------------------------------------------
+
+public struct KeyboardRules {
+    public unsigned char[256] mapTo   // a real key -> the key we send instead (0: not mapped)
+    public bool[256] block            // the real key is swallowed (mapped keys are too)
+}
+public function AnyRule(KeyboardRules r) -> bool {
+    for (int i = 0; i < 256; i++) {
+        if (r.block[i] || r.mapTo[i] != 0) { return true }
+    }
+    return false
+}
+public function Names(KeyboardRules r, unsigned char key) -> bool { return r.block[key as int] || r.mapTo[key as int] != 0 }
+
+// KeyboardRules::From: a profile's keyboard-map and keyboard-block lines.
+public function RulesFrom(List<pr.KeyRule> keyboard) -> KeyboardRules {
+    KeyboardRules r = KeyboardRules()
+    for (unsigned long i = 0; i < keyboard.Length(); i++) {
+        unsigned char kf = keyboard[i].from
+        unsigned char kt = keyboard[i].to
+        if (kf == 0 || kf == KEY_PAUSE) { continue }   // the parser refuses Pause too
+        unsigned char to = if (kt != 0) Canon(kt) else 0
+        WinKey wk = WinKey()
+        if (to != 0 && !WinKeyFor(to, ref wk)) { continue }   // nothing we could send
+        // A hook reports sided keys: "shift" names both Shift keys (likewise Ctrl and Alt).
+        unsigned char f0 = Canon(kf)
+        unsigned char f1 = if (kf == KEY_SHIFT) KEY_RSHIFT else if (kf == KEY_CTRL) KEY_RCTRL else if (kf == KEY_ALT) KEY_RALT else 0
+        if (f0 != 0) {
+            r.block[f0 as int] = true
+            r.mapTo[f0 as int] = to
+        }
+        if (f1 != 0) {
+            r.block[f1 as int] = true
+            r.mapTo[f1 as int] = to
+        }
+    }
+    return r
+}
+
+// ---- The controller --------------------------------------------------------------------------------------------------
+
+// What a low-level keyboard hook saw.
+public struct HookKey {
+    public unsigned short vkCode
+    public unsigned short scan
+    public bool extended
+    public bool up
+    public bool injected
+    public unsigned long extraInfo
+}
+public const int PASS = 0
+public const int SWALLOW = 1
+
+// HookCounts: the C++ layout (eight 64-bit counts).
+public struct Counts {
+    public unsigned long realKeys
+    public unsigned long ourKeys
+    public unsigned long otherInjectedKeys
+    public unsigned long swallowed
+    public unsigned long panics
+    public unsigned long realMouse
+    public unsigned long ourMouse
+    public unsigned long otherInjectedMouse
+}
+
+public struct Controller {
+    public bool hasSink               // a sink was given (the C++'s non-null OutputSink)
+    public string sinkName
+    public bool hasLog                // a log was set (SetLog)
+    public bool enabled
+    public KeyboardRules rules
+    public int[256] padCount
+    public int[256] kbdCount
+    public unsigned char[256] kbdActive   // a real key held through keyboard-map -> the key it holds
+    public bool[256] swallowedDown        // we swallowed this real key's press, so we swallow its release
+    public bool[256] realDown             // real key state from the hook, to tell auto-repeat from a press
+    public bool[2] ctrl
+    public bool[2] alt
+    public unsigned int padMouse
+    public float moveRestX
+    public float moveRestY
+    public List<OutEvent> queue
+    public List<string> pendingLog
+    public Counts counts
+    public bool[256] sentKey              // what we actually sent down
+    public unsigned int sentMouse
+    public string trace                   // what the sink received ("e ...") and the log lines ("l ...")
+}
+
+public function NewController(bool hasSink, string_view sinkName, bool hasLog) -> Controller {
+    Controller c = Controller()
+    c.hasSink = hasSink
+    c.sinkName = string(sinkName)
+    c.hasLog = hasLog
+    return c
+}
+
+function Log(ref Controller c, string_view s) {
+    if (!c.hasLog) { return }
+    c.trace.Append("l ")
+    c.trace.Append(s)
+    c.trace.PushByte(10)
+}
+function Sent(ref Controller c, OutEvent e) {
+    c.trace.Append("e ")
+    Describe(e, ref c.trace)
+    c.trace.PushByte(10)
+}
+
+function Total(Controller c, int k) -> int { return c.padCount[k] + c.kbdCount[k] }
+function SetTotal(ref Controller c, int k, int before) {
+    int now = Total(c, k)
+    if (before == 0 && now > 0) {
+        c.queue.Push(KeyEvent(k as unsigned char, true, false))
+    } else if (before > 0 && now == 0) {
+        c.queue.Push(KeyEvent(k as unsigned char, false, false))
+    }
+}
+
+// Queues a release for everything held; how many keys and buttons that was.
+function ReleaseAllQueued(ref Controller c, string_view why, bool hasWhy) -> int {
+    int n = 0
+    for (int k = 0; k < 256; k++) {
+        int before = Total(c, k)
+        c.padCount[k] = 0
+        c.kbdCount[k] = 0
+        if (before > 0 || c.sentKey[k]) {
+            c.queue.Push(KeyEvent(k as unsigned char, false, false))
+            n++
+        }
+    }
+    for (int k = 0; k < 256; k++) { c.kbdActive[k] = 0 }
+    unsigned int mouse = c.padMouse | c.sentMouse
+    for (int b = 0; b < 5; b++) {
+        if (((mouse >> b) & 1) != 0) {
+            c.queue.Push(ButtonEvent(b, false))
+            n++
+        }
+    }
+    c.padMouse = 0
+    c.moveRestX = 0.0
+    c.moveRestY = 0.0
+    if (hasWhy && n != 0 && c.hasLog) {
+        string line = string("[okayinput] released every key and button we held (")
+        line.Append(why)
+        line.PushByte(41)
+        c.pendingLog.Push(line)
+    }
+    return n
+}
+
+// Sends what makes sense now: a press while off is dropped; a release of something we never sent is dropped; a press of
+// something already down is dropped unless it is an auto-repeat.
+function Flush(ref Controller c) {
+    List<OutEvent> take = c.queue.Copy()
+    c.queue = List<OutEvent>()
+    List<string> logs = c.pendingLog.Copy()
+    c.pendingLog = List<string>()
+    List<OutEvent> send = List<OutEvent>()
+    bool on = c.enabled
+    for (unsigned long i = 0; i < take.Length(); i++) {
+        OutEvent e = take[i]
+        int k = e.key as int
+        switch (e.kind) {
+            case KEY_DOWN: {
+                if (on && !(c.sentKey[k] && !e.repeat) && !(!c.sentKey[k] && e.repeat)) {
+                    c.sentKey[k] = true
+                    send.Push(e)
+                }
+            }
+            case KEY_UP: {
+                if (c.sentKey[k]) {
+                    c.sentKey[k] = false
+                    send.Push(e)
+                }
+            }
+            case BUTTON_DOWN: {
+                if (on && ((c.sentMouse >> e.button) & 1) == 0) {
+                    c.sentMouse = c.sentMouse | (1 << e.button)
+                    send.Push(e)
+                }
+            }
+            case BUTTON_UP: {
+                if (((c.sentMouse >> e.button) & 1) != 0) {
+                    c.sentMouse = c.sentMouse & ~(1 << e.button)
+                    send.Push(e)
+                }
+            }
+            default: {
+                if (on) { send.Push(e) }
+            }
+        }
+    }
+    if (send.Length() > 0 && c.hasSink) {
+        for (unsigned long i = 0; i < send.Length(); i++) { Sent(ref c, send[i]) }
+    }
+    for (unsigned long i = 0; i < logs.Length(); i++) { Log(ref c, logs[i]) }
+}
+
+// Turn on; false (and nothing done) when already on.
+public function Enable(ref Controller c, string_view reason) -> bool {
+    if (c.enabled) { return false }
+    c.enabled = true
+    if (c.hasLog) {
+        string line = string("[okayinput] virtual output ON (")
+        line.Append(reason)
+        line.Append("), output: ")
+        line.Append(if (c.hasSink) c.sinkName.AsStr() else "none")
+        line.Append(". ")
+        line.Append(PANIC_NAME())
+        line.Append(" turns it off at once.")
+        Log(ref c, line)
+    }
+    return true
+}
+
+// Turn off and release every key and button we hold; false when already off.
+public function Disable(ref Controller c, string_view reason) -> bool {
+    bool was = c.enabled
+    c.enabled = false
+    ReleaseAllQueued(ref c, "", false)
+    for (int k = 0; k < 256; k++) { c.swallowedDown[k] = false }   // off: nothing is swallowed any more
+    Flush(ref c)
+    if (was && c.hasLog) {
+        string line = string("[okayinput] virtual output OFF (")
+        line.Append(reason)
+        line.Append("): every key and button we held was released.")
+        Log(ref c, line)
+    }
+    return was
+}
+
+// A new profile: everything held is released first, then the keyboard rules change.
+public function SetRules(ref Controller c, KeyboardRules rules, string_view profileName) {
+    ReleaseAllQueued(ref c, "profile change", true)
+    for (int k = 0; k < 256; k++) { c.kbdActive[k] = 0 }
+    c.rules = rules
+    Flush(ref c)
+    if (c.hasLog) {
+        string line = string("[okayinput] profile \"")
+        line.Append(profileName)
+        line.Append("\" in use")
+        if (AnyRule(rules)) { line.Append(" (it has keyboard lines)") }
+        Log(ref c, line)
+    }
+}
+
+// How many of a frame's keys want each key code held.
+struct Want {
+    public int[256] n
+}
+
+// One frame of the remapping engine's output: keys held now, mouse buttons held now, pointer movement.
+public function ApplyPadFrame(ref Controller c, unsigned char[] keys, unsigned int mouseIn, pr.V2 move) {
+    if (!c.enabled) {
+        c.moveRestX = 0.0
+        c.moveRestY = 0.0
+    } else {
+        Want want = Want()
+        for (unsigned long i = 0; i < keys.length; i++) {
+            WinKey wk = WinKey()
+            if (keys[i] != 0 && WinKeyFor(keys[i], ref wk)) {
+                int ck = Canon(keys[i]) as int
+                want.n[ck] = want.n[ck] + 1
+            }
+        }
+        // Releases first, then presses, so a key handed from one mapping to another never blips.
+        for (int pass = 0; pass < 2; pass++) {
+            for (int k = 0; k < 256; k++) {
+                if (want.n[k] == c.padCount[k]) { continue }
+                bool release = want.n[k] < c.padCount[k]
+                if ((pass == 0) != release) { continue }
+                int before = Total(c, k)
+                c.padCount[k] = want.n[k]
+                SetTotal(ref c, k, before)
+            }
+        }
+        unsigned int mouseButtons = mouseIn & 31
+        for (int b = 0; b < 5; b++) {
+            bool was = ((c.padMouse >> b) & 1) != 0
+            bool now = ((mouseButtons >> b) & 1) != 0
+            if (was != now) { c.queue.Push(ButtonEvent(b, now)) }
+        }
+        c.padMouse = mouseButtons
+        // Whole pixels go out; the rest waits for the next frame, so slow stick pushes still move.
+        if (math.IsFinite(move.x) && math.IsFinite(move.y)) {
+            c.moveRestX = c.moveRestX + move.x
+            c.moveRestY = c.moveRestY + move.y
+            float cap = 4096.0
+            if (c.moveRestX > cap) { c.moveRestX = cap }
+            if (c.moveRestX < -cap) { c.moveRestX = -cap }
+            if (c.moveRestY > cap) { c.moveRestY = cap }
+            if (c.moveRestY < -cap) { c.moveRestY = -cap }
+            int ix = c.moveRestX as int   // toward zero
+            int iy = c.moveRestY as int
+            c.moveRestX = c.moveRestX - ix as float
+            c.moveRestY = c.moveRestY - iy as float
+            if (ix != 0 || iy != 0) {
+                OutEvent e = OutEvent()
+                e.kind = MOVE
+                e.dx = ix
+                e.dy = iy
+                c.queue.Push(e)
+            }
+        }
+    }
+    Flush(ref c)
+}
+
+// Turn the wheel by `notches` (sent at once; nothing while off).
+public function Wheel(ref Controller c, int notches) {
+    if (notches == 0 || !c.enabled) { return }
+    OutEvent e = OutEvent()
+    e.kind = WHEEL
+    e.wheel = notches
+    c.queue.Push(e)
+    Flush(ref c)
+}
+
+// Send what the hook queued.
+public function Pump(ref Controller c) { Flush(ref c) }
+
+// Release every key and button we hold, keeping the switch as it is.
+public function ReleaseAll(ref Controller c, string_view why) {
+    int n = ReleaseAllQueued(ref c, "", false)
+    Flush(ref c)
+    if (n != 0 && c.hasLog && why.length > 0) {
+        string line = string("[okayinput] released every key and button we held (")
+        line.Append(why)
+        line.PushByte(41)
+        Log(ref c, line)
+    }
+}
+
+function PanicNow(ref Controller c) {
+    bool was = c.enabled
+    c.enabled = false
+    c.counts.panics++
+    ReleaseAllQueued(ref c, "", false)
+    for (int k = 0; k < 256; k++) { c.swallowedDown[k] = false }
+    string line = string()
+    if (was) {
+        line.Append("[okayinput] virtual output OFF (panic hotkey ")
+        line.Append(PANIC_NAME())
+        line.Append("): every key and button we held was released.")
+    } else {
+        line.Append("[okayinput] panic hotkey ")
+        line.Append(PANIC_NAME())
+        line.Append(": virtual output was already off.")
+    }
+    c.pendingLog.Push(line)
+}
+
+// The panic hotkey's action: off at once and everything released.
+public function Panic(ref Controller c) {
+    PanicNow(ref c)
+    Flush(ref c)
+}
+
+// The low-level keyboard hook's decision. Decides and queues only.
+public function OnHookKey(ref Controller c, HookKey k) -> int {
+    // 1. The loop guard: our own events are never read back.
+    if (k.extraInfo == TAG) {
+        c.counts.ourKeys++
+        return PASS
+    }
+    if (k.injected) { c.counts.otherInjectedKeys++ } else { c.counts.realKeys++ }
+    // 2. The modifiers and the panic hotkey, before anything can be swallowed.
+    unsigned int vk = k.vkCode as unsigned int
+    if (vk == VK_LCONTROL) {
+        c.ctrl[0] = !k.up
+    } else if (vk == VK_RCONTROL) {
+        c.ctrl[1] = !k.up
+    } else if (vk == VK_CONTROL) {
+        c.ctrl[0] = !k.up
+        c.ctrl[1] = !k.up
+    } else if (vk == VK_LMENU) {
+        c.alt[0] = !k.up
+    } else if (vk == VK_RMENU) {
+        c.alt[1] = !k.up
+    } else if (vk == VK_MENU) {
+        c.alt[0] = !k.up
+        c.alt[1] = !k.up
+    }
+    unsigned char key = KeyFromWin(k.vkCode, k.scan, k.extended)
+    if (key == KEY_PAUSE) {
+        if (!k.up && (c.ctrl[0] || c.ctrl[1]) && (c.alt[0] || c.alt[1])) { PanicNow(ref c) }
+        return PASS   // never swallowed, never remapped
+    }
+    if (key == 0) { return PASS }
+    int u = key as int
+    bool repeat = !k.up && c.realDown[u]
+    c.realDown[u] = !k.up
+    // 3. Off, another program's injected input, or a key the profile does not name: pass untouched.
+    if (!c.enabled) { return PASS }
+    if (k.up) {
+        // Swallow a release only when we swallowed its press.
+        if (!c.swallowedDown[u]) { return PASS }
+        c.swallowedDown[u] = false
+        unsigned char held = c.kbdActive[u]
+        if (held != 0) {
+            c.kbdActive[u] = 0
+            int t = held as int
+            int before = Total(c, t)
+            if (c.kbdCount[t] > 0) { c.kbdCount[t] = c.kbdCount[t] - 1 }
+            SetTotal(ref c, t, before)
+        }
+        c.counts.swallowed++
+        return SWALLOW
+    }
+    if (k.injected || !Names(c.rules, key)) { return PASS }
+    if (repeat && !c.swallowedDown[u]) { return PASS }   // held since before "on": leave it alone
+    c.swallowedDown[u] = true
+    c.counts.swallowed++
+    unsigned char to = c.rules.mapTo[u]
+    if (to != 0) {
+        int t = to as int
+        if (!repeat && c.kbdActive[u] == 0) {
+            c.kbdActive[u] = to
+            int before = Total(c, t)
+            c.kbdCount[t] = c.kbdCount[t] + 1
+            SetTotal(ref c, t, before)
+        } else if (c.kbdActive[u] != 0) {
+            c.queue.Push(KeyEvent(to, true, true))   // the real key repeats: so does the one we send
+        }
+    }
+    return SWALLOW
+}
+
+// The low-level mouse hook: counts only; mouse input is never swallowed.
+public function OnHookMouse(ref Controller c, bool injected, unsigned long extraInfo) -> int {
+    if (extraInfo == TAG) {
+        c.counts.ourMouse++
+    } else if (injected) {
+        c.counts.otherInjectedMouse++
+    } else {
+        c.counts.realMouse++
+    }
+    return PASS
+}
+
+public function HeldCount(Controller c, unsigned char key) -> int { return Total(c, key as int) }
+public function AnyHeld(Controller c) -> bool {
+    if (c.sentMouse != 0) { return true }
+    for (int k = 0; k < 256; k++) {
+        if (c.sentKey[k]) { return true }
+    }
+    return false
+}
+// True when a real press of `key` would be swallowed now.
+public function WouldSwallow(Controller c, unsigned char key) -> bool {
+    if (!c.enabled || key == 0 || key == KEY_PAUSE) { return false }
+    return Names(c.rules, key)
+}
+
+// From a crash handler: a release for every key and button we sent down.
+public function EmergencyRelease(ref Controller c) {
+    c.enabled = false
+    if (!c.hasSink) { return }
+    List<OutEvent> ev = List<OutEvent>()
+    for (int k = 0; k < 256; k++) {
+        if (c.sentKey[k]) {
+            c.sentKey[k] = false
+            ev.Push(KeyEvent(k as unsigned char, false, false))
+        }
+    }
+    unsigned int mb = c.sentMouse
+    c.sentMouse = 0
+    for (int b = 0; b < 5; b++) {
+        if (((mb >> b) & 1) != 0) { ev.Push(ButtonEvent(b, false)) }
+    }
+    for (unsigned long i = 0; i < ev.Length(); i++) { Sent(ref c, ev[i]) }
+}
+
+// The C++ destructor: nothing stays pressed when the controller goes away.
+public function Close(ref Controller c) {
+    if (c.enabled) {
+        Disable(ref c, "the program is closing")
+    } else {
+        ReleaseAll(ref c, "the program is closing")
+    }
+}

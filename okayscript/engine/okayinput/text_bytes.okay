@@ -71,3 +71,86 @@ public function SplitTrim(string_view s, unsigned char sep) -> List<string> {
     }
     return out
 }
+
+// The first `t` in `s` from `from` on, byte by byte (std::string::find), or -1.
+public function FindText(string_view s, string_view t, unsigned long from) -> long {
+    if (t.length > s.length) { return -1 }
+    for (unsigned long i = from; i + t.length <= s.length; i++) {
+        unsigned long j = 0
+        while (j < t.length && s[i + j] == t[j]) { j++ }
+        if (j == t.length) { return i as long }
+    }
+    return -1
+}
+// `s` up to its first zero byte: what a C call on `s.c_str()` sees.
+public function CStr(string_view s) -> string_view {
+    long z = FindByte(s, 0, 0)
+    return if (z < 0) s else Sub(s, 0, z as unsigned long)
+}
+// C's strtol(s + from, &end, 10) with a 64-bit long: white space, a sign, digits; too large saturates. `end` is where
+// it stopped, `from` itself when no digit was read.
+public function Strtol(string_view s, unsigned long from, ref unsigned long end) -> long {
+    unsigned long i = from
+    while (i < s.length && IsSpace(s[i])) { i++ }
+    bool negative = false
+    if (i < s.length && (s[i] == 43 || s[i] == 45)) {
+        negative = s[i] == 45
+        i++
+    }
+    unsigned long first = i
+    unsigned long mag = 0
+    bool over = false
+    while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+        unsigned long d = (s[i] - 48) as unsigned long
+        if (!over) {
+            if (mag > (18446744073709551615 - d) / 10) { over = true } else { mag = mag * 10 + d }
+        }
+        i++
+    }
+    end = if (i == first) from else i
+    if (negative) {
+        if (over || mag >= 9223372036854775808) { return -9223372036854775807 - 1 }
+        return -(mag as long)
+    }
+    if (over || mag > 9223372036854775807) { return 9223372036854775807 }
+    return mag as long
+}
+// std::atoi as glibc does it ((int)strtol with a 64-bit long: too large saturates, then the low 32 bits are kept).
+public function Atoi(string_view t) -> int {
+    unsigned long end = 0
+    return Strtol(t, 0, ref end) as int
+}
+// C's strtoull(s, nullptr, 10): white space, a sign, digits; too large is the largest value, a minus wraps.
+public function Strtoull(string_view s) -> unsigned long {
+    unsigned long i = 0
+    while (i < s.length && IsSpace(s[i])) { i++ }
+    bool negative = false
+    if (i < s.length && (s[i] == 43 || s[i] == 45)) {
+        negative = s[i] == 45
+        i++
+    }
+    unsigned long mag = 0
+    bool over = false
+    while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+        unsigned long d = (s[i] - 48) as unsigned long
+        if (!over) {
+            if (mag > (18446744073709551615 - d) / 10) { over = true } else { mag = mag * 10 + d }
+        }
+        i++
+    }
+    if (over) { return 18446744073709551615 }
+    if (!negative || mag == 0) { return mag }
+    return (~mag) + 1
+}
+
+// For the `*_c.okay` C interfaces: the bytes of a C buffer as a string, and a text given back into a C buffer (as much
+// as fits; the whole length returned).
+public function FromC(unsigned char[] b) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < b.length; i++) { s.PushByte(b[i]) }
+    return s
+}
+public function ToC(string_view s, unsigned char[] out) -> unsigned long {
+    for (unsigned long i = 0; i < s.length && i < out.length; i++) { out[i] = s[i] }
+    return s.length
+}

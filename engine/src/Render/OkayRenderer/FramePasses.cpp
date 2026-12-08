@@ -62,6 +62,7 @@ void PassProgram::Destroy() {
     if (m_dev && m_prog.Valid()) m_dev->Destroy(m_prog);
     m_prog = ProgramHandle{};
     m_u.clear();
+    m_presentKnown = false;
 }
 
 UniformHandle PassProgram::Find(const std::string& name) {
@@ -94,6 +95,9 @@ bool PassProgram::Texture(const char* name, TextureHandle tex, const SamplerDesc
         const UniformHandle h = Find("s_" + m_info.textures[i].name);
         if (!h.Valid()) return false;
         m_dev->SetTexture((std::uint8_t)i, h, tex, s);
+        // A binding counts for this program's next draw only if no other pass was submitted in between (it took them).
+        if (m_boundAt != Submits()) { m_bound = 0; m_boundAt = Submits(); }
+        if (i < 32) m_bound |= 1u << i;
         return true;
     }
     return false;
@@ -110,6 +114,17 @@ bool PassProgram::Buffer(const char* name, ComputeBufferHandle b, BufferAccess a
 
 void PassProgram::Submit(std::uint16_t view, const RenderState& st) {
     if (!m_dev || !m_prog.Valid()) return;
+    // The slots the built program really samples (a texture a define's dead branch never reads has no sampler).
+    if (!m_presentKnown) {
+        m_present = 0;
+        for (std::size_t k = 0; k < m_info.textures.size() && k < 32; ++k)
+            if (Find("s_" + m_info.textures[k].name).Valid()) m_present |= 1u << k;
+        m_presentKnown = true;
+    }
+    if (m_boundAt != Submits()) m_bound = 0;   // another pass's submit took these bindings
+    if ((m_bound & m_present) != m_present) ++m_unboundDraws;
+    m_bound = 0;   // bgfx forgets the textures with the submit
+    ++Submits();
     m_dev->SetState(st);
     m_dev->Submit(view, m_prog);
 }

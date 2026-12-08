@@ -519,6 +519,10 @@ int main() {
                             (int)on.autoExposure, (int)compute, (int)on.physicalBloom, (int)on.colorLut, sc->LutSize(), (int)on.bokeh,
                             (int)on.motionBlur, (int)on.filmGrain, on.postPasses);
                 CHECK(on.postChain && on.physicalBloom && on.colorLut && sc->LutSize() == 4 && on.bokeh && on.motionBlur && on.filmGrain);
+                // Every camera-effect draw had all its textures bound for itself (bgfx forgets them with each submit; on
+                // Direct3D 11 a slot left over from an earlier pass reads nothing: the depth of field once lost its depth).
+                std::printf("  camera-effect draws with a texture slot left unbound: %u\n", sc->CameraEffectsUnboundDraws());
+                CHECK(sc->CameraEffectsUnboundDraws() == 0);
                 if (compute) CHECK(on.autoExposure);
                 // Every switch off: the old glow and depth of field, no exposure, table, motion blur or grain.
                 SceneRenderer::ScreenSettings offS = sc->Screen();

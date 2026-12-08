@@ -93,6 +93,8 @@ public:
     /// The camera effects the last Apply ran (stats and tests).
     struct CameraEffectsRan { bool autoExposure = false, physicalBloom = false, lut = false, bokeh = false, motionBlur = false, grain = false; };
     const CameraEffectsRan& LastCameraEffects() const { return m_lastFx; }
+    /// Camera-effect draws so far that had a texture slot left unbound (PassProgram::UnboundDraws): always 0 when right.
+    std::uint32_t CameraEffectsUnboundDraws() const;
     /// The 3D look-up table last loaded (a .cube file or a strip picture): its size (0: none or it failed, with the reason).
     int LutSize() const { return m_lutSize; }
     const std::string& LutError() const { return m_lutError; }

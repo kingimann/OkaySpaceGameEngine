@@ -56,9 +56,20 @@ public:
     /// no stage of the program reads a buffer of that name.
     bool Buffer(const char* name, ComputeBufferHandle b, BufferAccess access = BufferAccess::Read);
     void Submit(std::uint16_t view, const RenderState& st);
+    /// Draws submitted while one of the program's texture slots had no Texture() call since the program's last submit.
+    /// bgfx forgets a draw's textures after each submit; OpenGL then still samples whatever the stage held before (often
+    /// the right picture by luck), Direct3D 11 reads nothing (black / zero). A program that should never do that is
+    /// checked by tests through this count.
+    std::uint32_t UnboundDraws() const { return m_unboundDraws; }
 
 private:
     UniformHandle Find(const std::string& name);
+    std::uint32_t m_bound = 0;          // texture slots given since the last submit of any pass program (bit per slot)
+    std::uint64_t m_boundAt = 0;        // the pass-program submit count when m_bound was started
+    static std::uint64_t& Submits() { static std::uint64_t n = 0; return n; }   // every PassProgram submit (one thread)
+    std::uint32_t m_unboundDraws = 0;
+    std::uint32_t m_present = 0;        // the slots whose sampler the built program has (found once)
+    bool m_presentKnown = false;
     Device* m_dev = nullptr;
     ProgramHandle m_prog;
     ProgramInfo m_info;

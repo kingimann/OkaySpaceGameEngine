@@ -14,6 +14,7 @@
 #include "TimelineKeyMove.hpp"           // moving Transform / Letterbox / Shake / Fade keys (never onto another key)
 #include "ConsolePanel.hpp"             // ConsoleLog
 #include "EditorWidgets.hpp"            // AccentCol, SameLineRight
+#include "EditorLayoutMath.hpp"         // KeyLabelFits: a key's label whole or not at all (UI round 13)
 #include "MainShared.hpp"               // the Animation window's transport, ruler, playhead and key widgets
 #include "okay/Components/Camera.hpp"
 #include "okay/Components/SequencePlayer.hpp"
@@ -867,7 +868,7 @@ void DrawGrid(EditorState& ed, const std::vector<Row>& rows) {
     // Entries, finding the one under the mouse on the way.
     Sel hot;
     const float headX = tToX(s.t);
-    auto nearDiamond = [&](ImVec2 c) { return hovered && std::fabs(mouse.x - c.x) <= 8.0f && std::fabs(mouse.y - c.y) <= 9.0f; };
+    auto nearDiamond = [&](ImVec2 c) { return hovered && std::fabs(mouse.x - c.x) <= oked::UiPx(8.0f) && std::fabs(mouse.y - c.y) <= oked::UiPx(9.0f); };
     const ImU32 textCol = ImGui::GetColorU32(ImGuiCol_Text, 0.85f);
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const Row& r = rows[i];
@@ -893,17 +894,20 @@ void DrawGrid(EditorState& ed, const std::vector<Row>& rows) {
             }
             continue;
         }
-        // A diamond with its label, which stops short of the next entry (`nextT`) on the row.
+        // A diamond with its label, which stops short of the next entry (`nextT`) on the row. UI round 13 (audit item 53): the diamond
+        // and its gaps follow the UI scale, and a short label (a key's value, "12%") is drawn whole or not at all: it was cut to "10("
+        // when the next key was close. A longer label (a clip, an event) is still cut at the next entry.
         auto diamond = [&](float t, float nextT, const std::string& label, bool selected, const Sel& id) {
             const ImVec2 c(tToX(t), cy);
             const bool over = nearDiamond(c);
             if (over) hot = id;
-            AnimDrawDiamond(dl, c, 6.0f, col, true, over, selected, std::fabs(t - s.t) < 1e-3f);
+            AnimDrawDiamond(dl, c, oked::UiPx(6.0f), col, true, over, selected, std::fabs(t - s.t) < 1e-3f);
             if (label.empty()) return;
-            const float xEnd = nextT > t ? tToX(nextT) - 8.0f : o.x + W;
-            if (xEnd <= c.x + 12.0f) return;
-            dl->PushClipRect(ImVec2(c.x + 9.0f, y), ImVec2(xEnd, y + kRowH), true);
-            dl->AddText(ImVec2(c.x + 9.0f, cy - ImGui::GetTextLineHeight() * 0.5f), textCol, label.c_str());
+            const float xEnd = nextT > t ? tToX(nextT) - oked::UiPx(8.0f) : o.x + W;
+            const float tx = c.x + oked::UiPx(9.0f);
+            if (!okay::edlayout::KeyLabelFits(tx, xEnd, ImGui::CalcTextSize(label.c_str()).x, label.size() <= 6, oked::UiPx(3.0f))) return;
+            dl->PushClipRect(ImVec2(tx, y), ImVec2(xEnd, y + kRowH), true);
+            dl->AddText(ImVec2(tx, cy - ImGui::GetTextLineHeight() * 0.5f), textCol, label.c_str());
             dl->PopClipRect();
         };
         if (r.kind == Kind::Transform) {
@@ -947,10 +951,12 @@ void DrawGrid(EditorState& ed, const std::vector<Row>& rows) {
             for (const auto& k : s.seq.shake.strength) addT(k.time);
             for (const auto& k : s.seq.shake.frequency) addT(k.time);
             std::sort(times.begin(), times.end());
-            for (float t : times) {
+            for (std::size_t j = 0; j < times.size(); ++j) {
+                const float t = times[j];
                 float st = 0.0f; Sequence::FloatAt(s.seq.shake.strength, t, st);
                 char lb[32]; std::snprintf(lb, sizeof(lb), "%.0f%%", st * 100.0f);
-                diamond(t, 0.0f, lb, s.sel.kind == Kind::Shake && std::fabs(s.sel.time - t) < 1e-3f, {Kind::Shake, 0, -1, t});
+                // its label stops at the next key, like every other row's (UI round 13: the labels were drawn over each other)
+                diamond(t, j + 1 < times.size() ? times[j + 1] : 0.0f, lb, s.sel.kind == Kind::Shake && std::fabs(s.sel.time - t) < 1e-3f, {Kind::Shake, 0, -1, t});
             }
         } else if (r.kind == Kind::Fade) {
             const auto& keys = s.seq.fade.keys;

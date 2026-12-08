@@ -1801,9 +1801,9 @@ int main() {
             }
         }
 
-        TEST_STEP("water: refraction moves an edge on the bottom to the column Snell's law (1.333) gives; off, it stays put");
+        TEST_STEP("water: refraction moves an edge on the bottom to the row Snell's law (1.333) gives; off, it stays put");
         {
-            const int W = 128, H = 64;
+            const int W = 64, H = 128;
             const Vec3 eye{0.0f, 3.0f, 0.0f};
             const Vec3 at{2.0f, -1.0f, 0.0f};
             const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
@@ -1820,22 +1820,25 @@ int main() {
                 wsc->Screen().water.refraction = true;
                 return px;
             };
+            // The middle column (looking along +x: lower rows are nearer, black; higher rows reach past the edge, white):
+            // the fractional row (counted from the bottom) where green crosses 128.
             auto edgeCol = [&](const std::vector<std::uint8_t>& px) {
-                const std::size_t row = (std::size_t)(H / 2) * W;
-                for (int x = 0; x + 1 < W; ++x) {
-                    const float a = px[(row + x) * 4 + 1], b = px[(row + x + 1) * 4 + 1];
-                    if (a < 128.0f && b >= 128.0f) return x + 0.5f + (128.0f - a) / std::max(b - a, 1.0f);
+                for (int y = 0; y + 1 < H; ++y) {
+                    const int ra = H - 1 - y, rb = H - 2 - y;   // rows from the top
+                    const float a = px[((std::size_t)ra * W + W / 2) * 4 + 1], b = px[((std::size_t)rb * W + W / 2) * 4 + 1];
+                    if (a < 128.0f && b >= 128.0f) return y + 0.5f + (128.0f - a) / std::max(b - a, 1.0f);
                 }
                 return -1.0f;
             };
-            // Where the edge should show: the column whose ray, bent at y = 0 by Snell's law into water, lands at x = edgeX.
+            // Where the edge should show: the row whose ray, bent at y = 0 by Snell's law into water, lands at x = edgeX.
             auto predict = [&](bool refr) {
-                float prev = -1e9f, prevX = 0.0f;
-                for (float x = 0.0f; x < (float)W; x += 0.01f) {
-                    const float ndc = x / W * 2.0f - 1.0f;
-                    const Vec4 a = inv * Vec4{ndc, 0.0f, -1.0f, 1.0f}, b = inv * Vec4{ndc, 0.0f, 1.0f, 1.0f};
+                float prev = -1e9f, prevY = 0.0f;
+                for (float y = 0.0f; y < (float)H; y += 0.01f) {
+                    const float ndc = y / H * 2.0f - 1.0f;
+                    const Vec4 a = inv * Vec4{0.0f, ndc, -1.0f, 1.0f}, b = inv * Vec4{0.0f, ndc, 1.0f, 1.0f};
                     const Vec3 pa{a.x / a.w, a.y / a.w, a.z / a.w}, pb{b.x / b.w, b.y / b.w, b.z / b.w};
                     const Vec3 dv = (pb - pa).Normalized();
+                    if (dv.y >= -1e-4f) break;
                     const Vec3 hit = pa + dv * (-pa.y / dv.y);
                     Vec3 t = dv;
                     if (refr) {
@@ -1845,14 +1848,14 @@ int main() {
                     }
                     const Vec3 bottom = hit + t * (d / -t.y);
                     const float diff = bottom.x - edgeX;
-                    if (prev < 0.0f && diff >= 0.0f) return prevX + (x - prevX) * (-prev / std::max(diff - prev, 1e-6f));
-                    prev = diff; prevX = x;
+                    if (prev < 0.0f && diff >= 0.0f) return prevY + (y - prevY) * (-prev / std::max(diff - prev, 1e-6f));
+                    prev = diff; prevY = y;
                 }
                 return -1.0f;
             };
             const std::vector<std::uint8_t> bent = shot(true), straight = shot(false);
             const float mb = edgeCol(bent), ms = edgeCol(straight), pb = predict(true), ps = predict(false);
-            std::printf("  the bottom's edge: bent at column %.2f (Snell %.2f), straight %.2f (no refraction %.2f)\n", mb, pb, ms, ps);
+            std::printf("  the bottom's edge: bent at row %.2f (Snell %.2f), straight %.2f (no refraction %.2f)\n", mb, pb, ms, ps);
             CHECK(std::fabs(mb - pb) < 1.0f && std::fabs(ms - ps) < 1.0f && std::fabs(pb - ps) > 3.0f);
         }
 
@@ -1924,7 +1927,7 @@ int main() {
             Scene sc{"fft"};
             Water* w = waterOnly(sc, 0.8f);
             w->style = Water::WaveStyle::Spectrum; w->windSpeed = 12.0f; w->patchSize = 40.0f; w->choppiness = 1.6f;
-            w->foamAmount = 1.0f; w->foamThreshold = 0.3f;
+            w->foamAmount = 1.0f; w->foamThreshold = 0.9f;
             w->SetWaveTime(3.0f);
             sc.Start(); w->SetWaveTime(3.0f);
             std::vector<std::uint8_t> px = renderAt(sc, fVp, fEye, FW, FH);
@@ -1945,8 +1948,8 @@ int main() {
                 fields(rx, rz, f);
                 return waves::Ocean::Jacobian(f);
             };
-            const FoamScore s = scoreFoam(px, 0.3f, J);
-            std::printf("  FFT ocean (GPU %d, %d x %d per cascade): foam where J < -0.15 at %d of %d pixels, clear where J > 0.35 at %d of %d\n",
+            const FoamScore s = scoreFoam(px, 0.9f, J);
+            std::printf("  FFT ocean (GPU %d, %d x %d per cascade): foam where J < 0.45 at %d of %d pixels, clear where J > 0.95 at %d of %d\n",
                         (int)st.oceanFft, WaterPasses::kGpuGrid, WaterPasses::kGpuGrid, s.foamGot, s.foamWant, s.clearGot, s.clearWant);
             CHECK(st.oceanFft && st.waterItems == 1);
             CHECK(s.foamWant > 100 && s.clearWant > 2000);
@@ -2027,7 +2030,7 @@ int main() {
             const std::size_t at = ((std::size_t)py * W + px) * 4;
             std::printf("  in the water under the block (pixel %d, %d): with reflections red %d green %d, without red %d\n", px, py, on[at], on[at + 1], off[at]);
             CHECK(py > H / 2 && py < H);
-            CHECK(on[at] > 40 && on[at] > on[at + 1] * 3 + 10 && off[at] < 10);
+            CHECK(on[at] >= off[at] + 15 && on[at] > on[at + 1] * 3 + 10 && off[at] <= on[at + 1] + 15);   // (off: the sky gradient's red only)
             CHECK(wsc->LastStats().waterReflections == false);   // (the last frame had them off)
         }
 
@@ -2093,7 +2096,7 @@ int main() {
                     GameObject* sand = sc.CreateGameObject("Sand");
                     auto* sm = sand->AddComponent<MeshRenderer>();
                     sm->mesh = Mesh::Cube(1.0f); sm->color = Color{0.85f, 0.76f, 0.55f, 1.0f};
-                    sand->transform->localScale = Vec3{80.0f, 1.0f, 80.0f};
+                    sand->transform->localScale = Vec3{300.0f, 1.0f, 300.0f};
                     sand->transform->localRotation = Quat::Euler(-6.0f, 0.0f, 0.0f);   // rising toward -z: a shore
                     sand->transform->localPosition = Vec3{0.0f, -3.5f, 0.0f};
                     const Color blocks[3] = {Color{0.8f, 0.2f, 0.15f, 1.0f}, Color{0.2f, 0.6f, 0.3f, 1.0f}, Color{0.9f, 0.8f, 0.2f, 1.0f}};
@@ -2109,7 +2112,7 @@ int main() {
                     auto* w = go->AddComponent<Water>();
                     w->ApplyPreset(7);   // Tropical
                     w->style = Water::WaveStyle::Spectrum; w->windSpeed = 7.0f; w->patchSize = 40.0f; w->choppiness = 1.2f;
-                    w->size = 80.0f; w->resolution = 128; w->lod = false; w->infinite = false; w->depth = 8.0f;
+                    w->size = 300.0f; w->resolution = 160; w->lod = false; w->infinite = false; w->depth = 8.0f;
                     w->underwaterEffect = true; w->causticStrength = 1.0f; w->causticDepth = 2.5f;
                     w->SetWaveTime(4.0f);
                     GameObject* sun = sc.CreateGameObject("Sun");

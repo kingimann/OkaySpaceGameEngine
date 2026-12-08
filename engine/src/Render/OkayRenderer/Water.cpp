@@ -158,7 +158,8 @@ bool WaterPasses::DrawCaustics(std::uint16_t view, const CausticsInput& in, Comp
     prog.Uniform4("u_cauSun", in.toSunLocal.x, in.toSunLocal.y, in.toSunLocal.z, std::max(in.depth, 0.05f));
     // The derivative step: about a texel (finer steps alias the shortest waves into noise).
     prog.Uniform4("u_cauInfo", in.time, (float)in.waveCount, std::max(in.rect[2] / (float)kCausticSize, 0.02f), (float)kGpuGrid);
-    prog.Uniform4("u_cauSize", std::max(p.patch, 0.1f), std::max(p.detailPatch, 0.1f), 2.0f, 0.0f);
+    // Cascade 0 only: the short waves of cascade 1 are finer than the picture's texels and would only add noise.
+    prog.Uniform4("u_cauSize", std::max(p.patch, 0.1f), std::max(p.detailPatch, 0.1f), 1.0f, 0.0f);
     prog.Uniform("u_cauWave", in.waves, 16);
     if (fft) prog.Buffer("ocean", ocean);
     quad.Bind();

@@ -1355,8 +1355,7 @@ void SceneRenderer::PrepareWater(const Scene& scene, const std::vector<visibilit
         int n = 0;
         if (main->style == Water::WaveStyle::Spectrum) {
             const waves::Ocean& oc = main->OceanNow();
-            n = oc.Cascade(0).StrongestWaves(4, wv);
-            n += oc.Cascade(1).StrongestWaves(8 - n, wv + n);
+            n = oc.Cascade(0).StrongestWaves(8, wv);   // (the short cascade is finer than the picture's texels)
         } else {
             const waves::Field& f = main->WavesNow();
             n = std::min(f.count(), 8);

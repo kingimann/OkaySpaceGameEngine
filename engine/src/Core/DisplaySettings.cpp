@@ -70,7 +70,6 @@ const char* const kShadowChoices[] = {"Off", "Low", "Medium", "High", "Ultra"};
 const char* const kTextureChoices[] = {"256 MB", "512 MB", "1 GB", "2 GB"};
 const char* const kScaleChoices[] = {"100 %", "85 %", "67 %", "50 %"};
 const char* const kDynamicChoices[] = {"Off", "30 fps", "60 fps", "120 fps"};
-const char* const kWaveChoices[] = {"Wave sums", "Ocean spectrum"};
 const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"aa", 4, "Smooth edges",
      "Anti-aliasing. Quick: edge smoothing on the finished picture (FXAA-style). Multisample: MSAA, 4 samples a pixel. "
@@ -147,11 +146,11 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"dynamic_resolution", 4, "Hold the frame rate",
      "Dynamic resolution: the render scale follows the frame time, between 50 % and 100 %, to keep this frame rate. "
      "Replaces the Render scale while on. Only with Smooth edges: Over time.", kDynamicChoices, "OKAY_DYNAMIC_RESOLUTION"},
-    {"ocean_waves", 2, "Ocean wave detail",
-     "How the short waves of an ocean from a wind spectrum are drawn. Ocean spectrum: thousands of waves summed by a fast "
-     "Fourier transform (FFT) on the graphics card every frame (needs compute shaders). Wave sums: its eight strongest "
+    {"ocean_waves", 2, "Ocean waves on the graphics card",
+     "How the short waves of an ocean from a wind spectrum are drawn. On: thousands of waves summed by a fast "
+     "Fourier transform (FFT) on the graphics card every frame (needs compute shaders). Off: its eight strongest "
      "short waves added per pixel (Gerstner waves). The big swell and floating things are the same either way.",
-     kWaveChoices, "OKAY_OCEAN_FFT"},
+     nullptr, "OKAY_OCEAN_FFT"},
     {"water_refraction", 2, "Water bends what is under it",
      "Refraction: the picture under the water is bent by its waves (Snell's law). Off: seen straight through. The light "
      "fading with depth (Beer-Lambert absorption) stays either way.", nullptr, "OKAY_WATER_REFRACTION"},

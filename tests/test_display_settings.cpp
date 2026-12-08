@@ -250,7 +250,6 @@ int main() {
                 const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(water[k]);
                 CHECK(std::string(info.key) == keys[k] && info.env && std::string(info.env) == envs[k] && info.values == 2);
             }
-            CHECK(std::string(DisplaySettings::SwitchInfo(RS::OceanWaves).choices[1]) == "Ocean spectrum");
             // In the levels: the FFT ocean and the caustics from High (Gerstner waves below), the water's reflections from
             // Medium, refraction, foam and the underwater view at every level.
             for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) {

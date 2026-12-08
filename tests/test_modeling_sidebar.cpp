@@ -76,7 +76,7 @@ int main() {
     std::set<int> icons; for (const Page& p : Pages()) CHECK(icons.insert((int)p.icon).second);
     CHECK(Pages().front().icon == PageIcon::Star && std::string(Pages().front().name) == "Easy");
     {
-        std::ifstream in(std::string(OKAY_SOURCE_DIR) + "/editor/main.cpp"); std::stringstream ss; ss << in.rdbuf();
+        std::ifstream in(std::string(OKAY_SOURCE_DIR) + "/editor/ModelingWindow.cpp"); std::stringstream ss; ss << in.rdbuf();
         CHECK(ss.str().find("ImGuiKey_Backslash") != std::string::npos);
         CHECK(ss.str().find("Back to the simple view") == std::string::npos);
         CHECK(ss.str().find("DrawPageList(") != std::string::npos);   // the window draws the shared page list

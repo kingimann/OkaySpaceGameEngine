@@ -1,0 +1,1 @@
+bad/thread_iface_late.okay:19:8: error OS2082: Holder<C> implements I, whose values go to other threads, but Holder<C> is not Transferable: its field `item` is a C: C is a class whose reference count is not atomic: write `shareable class C` to use its objects from several threads

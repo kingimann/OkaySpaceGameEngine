@@ -1,0 +1,1 @@
+bad/thread_iface_channel.okay:15:19: error OS2082: Channel<I>: what it holds goes from one thread to another, and an I cannot: I is implemented by D (D is a class whose reference count is not atomic: write `shareable class D` to use its objects from several threads)

@@ -48,6 +48,7 @@
 #include <vector>
 
 #include "AntiCheatIntegrity.hpp"   // ed25519, ParseSeed, ParseKeyList, EnvFn, og helpers
+#include "okay/Core/NumberParse.hpp"
 #include "okay/Crypto/Sha256.hpp"
 
 #ifndef OKAY_AC_RULES_KEYS
@@ -222,9 +223,9 @@ inline bool ParseNumber(const std::string& s, double& out, double lo, double hi)
     if (s.empty() || s.size() > 24) return false;
     for (char c : s)
         if (!((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E')) return false;
-    char* end = nullptr;
-    const double v = std::strtod(s.c_str(), &end);
-    if (!end || *end != '\0' || !(v >= lo && v <= hi)) return false;   // (NaN fails both)
+    // C's strtod rules, read by the engine's own reader so every C runtime reads the same text as the same number.
+    double v = 0;
+    if (okay::numparse::ReadDouble(s, v) != s.size() || !(v >= lo && v <= hi)) return false;   // (NaN fails both)
     out = v;
     return true;
 }

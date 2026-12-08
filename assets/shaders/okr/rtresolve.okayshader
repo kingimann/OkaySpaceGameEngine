@@ -1,0 +1,198 @@
+// OkayRenderer: the ray-traced results for lit.okayshader (docs/rendering/okay_renderer.md, "Ray tracing"). One invocation
+// per pixel reads what raytrace.okayshader wrote (rtShadow: sun visible share, ambient not blocked, distance; rtReflect:
+// the reflected colour and whether the ray hit; rtLocal: four local lights' visibility; rtClear: the nearest see-through
+// surface's sun share and distance), smooths the shadows and the occlusion over the 5 x 5 pixels around it that lie at
+// about the same distance (a cross-bilateral filter: a Gaussian in the picture times a weight that falls off with the
+// difference in distance, after C. Tomasi and R. Manduchi, "Bilateral filtering for gray and color images", ICCV 1998),
+// and writes four records per pixel into rtOut from record u_rtOut.z: (sun, open, distance, 1 where a surface was
+// drawn), (reflected colour, hit), (the local lights' visibility), (see-through: sun, 1, distance, 1 where one was drawn).
+// lit reads them by its pixel (RAYTRACED).
+// Temporal denoise (second round): the traced passes turn their noise every frame (u_rtFrame in raytrace.okayshader), and
+// this pass keeps a history of its results (histIn, written to histOut: the buffers swap every frame). A pixel's surface
+// point (its distance along its view ray) is moved into last frame's picture with last frame's view-projection; the record
+// there is taken when it was a surface and its distance from last frame's eye matches (else the point was hidden then: a
+// disocclusion, no history). The history is clamped to this frame's values in the 3 x 3 pixels around (their mean plus
+// or minus three times their spread, so a shadow that moved away does not linger) and blended in (u_rtHist.x of it kept). The spatial filter is then only 3 x 3.
+// GI's records are temporal already (the probes' hysteresis, ddgi.okayshader). Reflections (MODE 1's alpha: + or -
+// (1 + roughness), + where the ray hit) are smoothed over a window that grows with the roughness, as a cone of rays would
+// spread them, before the same history; record 1 is then (the mean colour of the hits, the share that hit). Texel rows match lit's pixel rows on every
+// backend: a target's row y is the row its pixels with fragcoord.y = y + 0.5 were drawn into.
+// The history is packed into one record a pixel (16 bytes; two buffers: 32 bytes a pixel), values as whole numbers that a
+// 32-bit float holds exactly (below 2^24) and multiples of powers of two, so packing and unpacking are exact:
+//   x  sun share x 4095 x 4096 + open share x 4095 (12 bits each)
+//   y  distance code x 4096 + reflection hit share x 4095; the code is 1 + 4094 steps of log2(distance / 0.01) over 20
+//      doublings (0.01 m .. 10.5 km, 0.34 % a step; the history's distance test allows 3 %); 0: no surface, no history
+//   z  the reflected colour, each channel c / (1 + c) in 8 bits (r x 65536 + g x 256 + b)
+//   w  the traced local lights' visibility: u_rtPack.x of them, u_rtPack.y bits each (12 for up to 2, 8 for 3, 6 for 4)
+shader "Okay/RayTraceResolve";
+program;
+
+uniform vec4 u_rtOut;      // x width, y height, z the first record, w the filter's reach in pixels (0: none)
+uniform mat4 u_rtInv;      // this frame's clip (OpenGL's) -> world
+uniform mat4 u_rtPrev;     // last frame's world -> clip
+uniform vec4 u_rtCam;      // xyz this frame's eye, w 1 when texture row 0 is the bottom of the picture (OpenGL)
+uniform vec4 u_rtHist;     // xyz last frame's eye, w how much of the history is kept (0: none, a fresh start)
+uniform vec4 u_rtPack;     // x the traced local lights (0..4), y 2^(bits each) for them in the history's w, z 1: write it
+texture rtShadow;
+texture rtReflect;
+texture rtLocal;
+texture rtClear;
+buffer rtOut write;
+buffer histIn read;        // last frame's results, one packed record per pixel (above)
+buffer histOut write;
+
+compute(8, 8) {
+    if (globalId.x < u_rtOut.x && globalId.y < u_rtOut.y) {
+        vec2 px = vec2(1.0 / u_rtOut.x, 1.0 / u_rtOut.y);
+        vec2 uv = (globalId.xy + vec2(0.5)) * px;
+        vec4 c = sampleLevel(rtShadow, uv, 0.0);
+        vec4 cr = sampleLevel(rtReflect, uv, 0.0);
+        float rough = max(abs(cr.w) - 1.0, 0.0);
+        float sigma = 0.15 + rough * 3.0;   // the reflection window: a mirror keeps its own pixel
+        vec4 sum = vec4(0.0);
+        vec4 lsum = vec4(0.0);
+        float wsum = 0.0;
+        vec3 rsum = vec3(0.0);
+        float rhit = 0.0;
+        float rall = 0.0;
+        vec4 sm1 = vec4(0.0);   // the 3 x 3 neighbourhood's sums and sums of squares: its mean and spread
+        vec4 sm2 = vec4(0.0);
+        vec4 lm1 = vec4(0.0);
+        vec4 lm2 = vec4(0.0);
+        float mn = 0.0;
+        vec3 rmin = vec3(1000.0);
+        vec3 rmax = vec3(-1000.0);
+        if (c.w > 0.5) {
+            float tol = c.z * 0.02 + 0.02;
+            for j in 0..5 {
+                for i in 0..5 {
+                    vec2 off = vec2(i - 2.0, j - 2.0);
+                    vec4 s = sampleLevel(rtShadow, uv + off * px, 0.0);
+                    if (s.w > 0.5) {
+                        float dz = abs(s.z - c.z) / tol;
+                        float near = abs(off.x) <= u_rtOut.w && abs(off.y) <= u_rtOut.w ? 1.0 : 0.0;
+                        float w = exp(-0.5 * dot(off, off) / 2.25 - dz * dz) * near;
+                        vec4 sl = sampleLevel(rtLocal, uv + off * px, 0.0);
+                        sum += vec4(s.xy, 0.0, 0.0) * w;
+                        lsum += sl * w;
+                        wsum += w;
+                        if (abs(off.x) < 1.5 && abs(off.y) < 1.5 && dz < 1.0) {   // the 3 x 3 for the history's clamp
+                            sm1 += s;
+                            sm2 += s * s;
+                            lm1 += sl;
+                            lm2 += sl * sl;
+                            mn += 1.0;
+                        }
+                        vec4 sr = sampleLevel(rtReflect, uv + off * px, 0.0);
+                        if (abs(sr.w) > 0.5) {
+                            float wr = exp(-0.5 * dot(off, off) / (sigma * sigma) - dz * dz);
+                            rall += wr;
+                            if (sr.w > 0.0) {
+                                rsum += sr.rgb * wr;
+                                rhit += wr;
+                                if (abs(off.x) < 1.5 && abs(off.y) < 1.5) {
+                                    rmin = min(rmin, sr.rgb);
+                                    rmax = max(rmax, sr.rgb);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        vec4 outS = vec4(1.0, 1.0, 0.0, 0.0);
+        vec4 outL = vec4(1.0);
+        vec4 outR = vec4(0.0);
+        if (wsum > 0.0) {
+            outS = vec4(sum.x / wsum, sum.y / wsum, c.z, 1.0);
+            outL = lsum / wsum;
+        }
+        if (rall > 0.0 && rhit > 0.0) outR = vec4(rsum / rhit, rhit / rall);
+        // The history: this point in last frame's picture.
+        float idx = globalId.y * u_rtOut.x + globalId.x;
+        if (c.w > 0.5 && u_rtHist.w > 0.0) {
+            vec2 ndc = uv * 2.0 - 1.0;
+            if (u_rtCam.w < 0.5) ndc.y = -ndc.y;
+            vec4 a = u_rtInv * vec4(ndc, -1.0, 1.0);
+            vec4 b = u_rtInv * vec4(ndc, 1.0, 1.0);
+            vec3 ro = a.xyz / a.w;
+            vec3 rd = normalize(b.xyz / b.w - ro);
+            vec3 wp = u_rtCam.xyz + rd * c.z;
+            vec4 pc = u_rtPrev * vec4(wp, 1.0);
+            if (pc.w > 0.0001) {
+                vec2 pn = pc.xy / pc.w;
+                if (u_rtCam.w < 0.5) pn.y = -pn.y;
+                vec2 puv = pn * 0.5 + 0.5;
+                if (puv.x >= 0.0 && puv.x < 1.0 && puv.y >= 0.0 && puv.y < 1.0) {
+                    vec2 pp = floor(puv * vec2(u_rtOut.x, u_rtOut.y));
+                    float hrec = pp.y * u_rtOut.x + pp.x;
+                    vec4 hp = histIn[hrec];
+                    float hy = floor(hp.y / 4096.0);
+                    float hx = floor(hp.x / 4096.0);
+                    vec4 h0 = vec4(hx / 4095.0, (hp.x - hx * 4096.0) / 4095.0, 0.01 * exp2((hy - 1.0) * (20.0 / 4094.0)), step(0.5, hy));
+                    float want = length(wp - u_rtHist.xyz);
+                    if (h0.w > 0.5 && abs(h0.z - want) < want * 0.03 + 0.05) {
+                        float k = u_rtHist.w;
+                        // The history clamped to this frame's neighbourhood: its mean plus or minus three times its spread
+                        // (variance clipping; a box of one-ray samples would pull a rare dark sample's history up), so
+                        // what changed (a shadow that moved away: every sample lit, no spread) is taken at once.
+                        vec4 smu = sm1 / max(mn, 1.0);
+                        vec4 ssd = sqrt(max(sm2 / max(mn, 1.0) - smu * smu, vec4(0.0)));
+                        vec4 lmu = lm1 / max(mn, 1.0);
+                        vec4 lsd = sqrt(max(lm2 / max(mn, 1.0) - lmu * lmu, vec4(0.0)));
+                        vec4 hs = clamp(h0, smu - ssd * 3.0 - 0.05, smu + ssd * 3.0 + 0.05);
+                        outS.xy = mix(outS.xy, hs.xy, k);
+                        // The local lights: u_rtPack.x values of u_rtPack.y levels, the first lowest; the rest keep this frame's.
+                        vec4 hq = vec4(0.0);
+                        float rest = hp.w;
+                        for q in 0..4 {
+                            float v = mod(rest, u_rtPack.y) / max(u_rtPack.y - 1.0, 1.0);
+                            rest = floor(rest / u_rtPack.y);
+                            if (q < 0.5) {
+                                hq.x = v;
+                            } else if (q < 1.5) {
+                                hq.y = v;
+                            } else if (q < 2.5) {
+                                hq.z = v;
+                            } else {
+                                hq.w = v;
+                            }
+                        }
+                        hq = mix(outL, hq, step(vec4(0.5, 1.5, 2.5, 3.5), vec4(u_rtPack.x)));
+                        vec4 hl = clamp(hq, lmu - lsd * 3.0 - 0.05, lmu + lsd * 3.0 + 0.05);
+                        outL = mix(outL, hl, k);
+                        float hr8 = floor(hp.z / 65536.0);
+                        float hg8 = floor((hp.z - hr8 * 65536.0) / 256.0);
+                        vec3 hc = vec3(hr8, hg8, hp.z - hr8 * 65536.0 - hg8 * 256.0) / 255.0;
+                        vec4 hr = vec4(hc / (vec3(1.0) - hc), (hp.y - hy * 4096.0) / 4095.0);
+                        if (outR.w > 0.0 && hr.w > 0.0) {
+                            outR.rgb = mix(outR.rgb, clamp(hr.rgb, rmin - 0.05, rmax + 0.05), k);
+                        }
+                        outR.w = mix(outR.w, hr.w, k * 0.5);
+                    }
+                }
+            }
+        }
+        // This frame's results packed for the next (above).
+        vec2 sq = floor(clamp(outS.xy, vec2(0.0), vec2(1.0)) * 4095.0 + 0.5);
+        float dcode = outS.w > 0.5 ? clamp(floor(log2(max(outS.z, 0.01) / 0.01) * (4094.0 / 20.0) + 0.5) + 1.0, 1.0, 4095.0) : 0.0;
+        vec3 rc = floor(min(max(outR.rgb, vec3(0.0)) / (vec3(1.0) + max(outR.rgb, vec3(0.0))), vec3(254.0 / 255.0)) * 255.0 + 0.5);
+        float lw = 0.0;
+        float scale = 1.0;
+        for q in 0..4 {
+            float lv = q < 0.5 ? outL.x : (q < 1.5 ? outL.y : (q < 2.5 ? outL.z : outL.w));
+            if (q < u_rtPack.x) lw += floor(clamp(lv, 0.0, 1.0) * (u_rtPack.y - 1.0) + 0.5) * scale;
+            scale *= u_rtPack.y;
+        }
+        if (u_rtPack.z > 0.5) {
+            histOut[idx] = vec4(sq.x * 4096.0 + sq.y, dcode * 4096.0 + floor(clamp(outR.w, 0.0, 1.0) * 4095.0 + 0.5),
+                                rc.x * 65536.0 + rc.y * 256.0 + rc.z, lw);
+        }
+        float rec = u_rtOut.z + idx * 4.0;
+        rtOut[rec] = outS;
+        rtOut[rec + 1.0] = outR;
+        rtOut[rec + 2.0] = outL;
+        vec4 t = sampleLevel(rtClear, uv, 0.0);   // a see-through surface: its own sun share, not smoothed
+        rtOut[rec + 3.0] = vec4(t.x, 1.0, t.z, t.w);
+    }
+}

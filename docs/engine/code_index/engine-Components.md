@@ -291,7 +291,7 @@ Back to the [code index](../code_index.md). 262 headers, 762 names.
 
 ## `engine/include/okay/Components/Decal.hpp`
 
-- `Decal` class, line 14
+- `Decal` class, line 17
 
 ## `engine/include/okay/Components/Destructible.hpp`
 

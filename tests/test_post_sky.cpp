@@ -40,6 +40,7 @@ int main() {
         rs.fogMatchSky = true;
         rs.skyMode = RS::SkyProcedural; rs.skySunDisc = 3.25f; rs.skySunHalo = 0.8f; rs.skyHaze = 0.9f;
         rs.cloudCover = 0.65f; rs.cloudDensity = 0.45f; rs.cloudSpeed = 2.5f; rs.cloudScale = 1.75f;
+        rs.skyAtmosphere = false; rs.skySunStrength = 22.5f; rs.skyGroundAlbedo = Color{0.1f, 0.2f, 0.4f, 1.0f};
         rs.vignette = 0.4f;
         auto& p = rs.post;
         p.exposure = 1.3f; p.tonemap = PS::TonemapFilmic;
@@ -60,6 +61,7 @@ int main() {
         CHECK(txt.find("okayscene 3\n") == 0);
         CHECK(txt.find("\nfogmode ") != std::string::npos);
         CHECK(txt.find("\nskyproc ") != std::string::npos);
+        CHECK(txt.find("\nskyair 0 22.5 ") != std::string::npos);
         CHECK(txt.find("\npost ") != std::string::npos);
         CHECK(txt.find("\nweather ") != std::string::npos);
         CHECK(txt.find("particleswind 0.25") != std::string::npos);
@@ -76,6 +78,8 @@ int main() {
         CHECK_NEAR(r.skySunDisc, 3.25f, 1e-5f); CHECK_NEAR(r.skySunHalo, 0.8f, 1e-5f); CHECK_NEAR(r.skyHaze, 0.9f, 1e-5f);
         CHECK_NEAR(r.cloudCover, 0.65f, 1e-5f); CHECK_NEAR(r.cloudDensity, 0.45f, 1e-5f);
         CHECK_NEAR(r.cloudSpeed, 2.5f, 1e-5f); CHECK_NEAR(r.cloudScale, 1.75f, 1e-5f);
+        CHECK(!r.skyAtmosphere); CHECK_NEAR(r.skySunStrength, 22.5f, 1e-5f);
+        CHECK_NEAR(r.skyGroundAlbedo.r, 0.1f, 1e-5f); CHECK_NEAR(r.skyGroundAlbedo.g, 0.2f, 1e-5f); CHECK_NEAR(r.skyGroundAlbedo.b, 0.4f, 1e-5f);
         CHECK_NEAR(r.vignette, 0.4f, 1e-5f);
         const auto& q = r.post;
         CHECK_NEAR(q.exposure, 1.3f, 1e-5f); CHECK(q.tonemap == PS::TonemapFilmic);
@@ -131,6 +135,7 @@ int main() {
         const std::string txt = SceneSerializer::Serialize(s);
         CHECK(txt.find("\npost ") == std::string::npos);
         CHECK(txt.find("\nskyproc ") == std::string::npos);
+        CHECK(txt.find("\nskyair ") == std::string::npos);
         CHECK(txt.find("\nfogmode ") == std::string::npos);
         CHECK(txt.find("\nweather ") == std::string::npos);
         CHECK(txt.find("particleswind") == std::string::npos);

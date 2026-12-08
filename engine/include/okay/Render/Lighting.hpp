@@ -123,6 +123,11 @@ inline float LuxFromLumens(float lumens, float coneCosHalf = -1.0f) {
 inline float SimpleIntensityFromLux(float lux, float referenceLux) {
     return referenceLux > 1e-6f ? lux / referenceLux : 0.0f;
 }
+/// A glowing surface's luminance in nits (candela per square metre) in the same scale: a white matte surface lit by E lux
+/// shows a luminance of E / pi nits (Lambert), and shows as E / referenceLux, so L nits show as pi * L / referenceLux.
+inline float SimpleEmissionFromNits(float nits, float referenceLux) {
+    return referenceLux > 1e-6f ? 3.14159265358979f * nits / referenceLux : 0.0f;
+}
 /// Auto brightness: the reference illuminance for a scene is that of its brightest light as seen from 2 m (a sun counts
 /// as its lux). A sunny scene is then "1.0", an evening lit by one lamp is also "about 1.0": the eye-like adaptation.
 inline float AutoReferenceLux(float brightestLuxAtTwoMetres) {
@@ -310,7 +315,9 @@ struct SceneLights {
     /// Index in List() of the main directional light (the one whose shadows the
     /// renderers draw), or -1 when there is none. Set by ApplySceneLight.
     static int& SunIndex() { static int i = -1; return i; }
-    static void Clear() { List().clear(); SunIndex() = -1; }
+    /// The illuminance (lux) that shows as 1.0 this frame (AutoReferenceLux or kDefaultReferenceLux; set by ApplySceneLight).
+    static float& ReferenceLux() { static float r = kDefaultReferenceLux; return r; }
+    static void Clear() { List().clear(); SunIndex() = -1; ReferenceLux() = kDefaultReferenceLux; }
     /// The main directional light's sample, or nullptr.
     static const LightSample* Sun() {
         int i = SunIndex();

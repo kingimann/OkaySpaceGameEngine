@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 77 headers, 732 names.
+Back to the [code index](../code_index.md). 80 headers, 764 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -31,8 +31,8 @@ Back to the [code index](../code_index.md). 77 headers, 732 names.
 - `WeatherPresetName` function, line 169
 - `PostSet` function, line 176: Set one post-processing value by name (the post_set builtin and
 - `ResetLook` function, line 207: Put the sky, fog, post and weather settings back to their defaults (the
-- `LookPresetNames` function, line 220: The look presets the editor's Lighting panel offers.
-- `ApplyLookPreset` function, line 229: Fill the settings with a ready-made look. Presets that need the sun at a
+- `LookPresetNames` function, line 221: The look presets the editor's Lighting panel offers.
+- `ApplyLookPreset` function, line 230: Fill the settings with a ready-made look. Presets that need the sun at a
 
 ## `engine/include/okay/Render/CameraStack.hpp`
 
@@ -100,6 +100,10 @@ Back to the [code index](../code_index.md). 77 headers, 732 names.
 - `ReadDxfBuffer` function, line 15
 - `ReadDxfFile` function, line 16
 
+## `engine/include/okay/Render/ExpandedVerts.hpp`
+
+- `BoxProjectedUv` function, line 25: The uv a mesh without uvs gets at point 'p' of a face whose unit normal's absolute components are ax, ay, az: the
+
 ## `engine/include/okay/Render/FbxReader.hpp`
 
 - `Limits` struct, line 38: Hard limits that keep hostile files cheap. Parsing fails (never crashes)
@@ -160,7 +164,7 @@ Back to the [code index](../code_index.md). 77 headers, 732 names.
 
 ## `engine/include/okay/Render/Gltf.hpp`
 
-- `LoadGLTF` function, line 622: Load a glTF/GLB file into one merged Mesh. 'ok' (optional) reports success;
+- `LoadGLTF` function, line 686: Load a glTF/GLB file into one merged Mesh. 'ok' (optional) reports success;
 
 ## `engine/include/okay/Render/GpuTexture.hpp`
 
@@ -209,14 +213,15 @@ Back to the [code index](../code_index.md). 77 headers, 732 names.
 - `SoftClipLight` function, line 107: Brightness roll-off for the summed light: exactly as before up to 1.0 (so ordinary lighting does not change), and above 1.0 a
 - `LuxFromLumens` function, line 117
 - `SimpleIntensityFromLux` function, line 123
-- `AutoReferenceLux` function, line 128: Auto brightness: the reference illuminance for a scene is that of its brightest light as seen from 2 m (a sun counts
-- `LightCookie` struct, line 134: A mask a light shines through (a window, blinds, leaves). 0 = blocked, 1 = open. Small grayscale grids, built in code
-- `LightCookies` struct, line 153
-- `CookieAt` function, line 224: How much of the light's mask is open at world point 'p' (1 when the light has no mask). Spot: the mask fits the cone.
-- `RectLightTerm` function, line 243: Area light as a real rectangle: the panel is sampled on a 3x3 grid; each sample lights the point like a small
-- `LightDiffuseTerm` function, line 262: One light's diffuse factor at point 'p' with unit normal 'nn': N.L (or the panel's average), distance falloff, spot cone and
-- `LightSpecularSetup` function, line 285: Direction to the light ('ld') and its strength at 'p' for the Blinn-Phong highlight; false when no light arrives.
-- `SceneLights` struct, line 305: Multi-light shading: the player/editor fill this list from the scene's Light
+- `SimpleEmissionFromNits` function, line 128: A glowing surface's luminance in nits (candela per square metre) in the same scale: a white matte surface lit by E lux
+- `AutoReferenceLux` function, line 133: Auto brightness: the reference illuminance for a scene is that of its brightest light as seen from 2 m (a sun counts
+- `LightCookie` struct, line 139: A mask a light shines through (a window, blinds, leaves). 0 = blocked, 1 = open. Small grayscale grids, built in code
+- `LightCookies` struct, line 158
+- `CookieAt` function, line 229: How much of the light's mask is open at world point 'p' (1 when the light has no mask). Spot: the mask fits the cone.
+- `RectLightTerm` function, line 248: Area light as a real rectangle: the panel is sampled on a 3x3 grid; each sample lights the point like a small
+- `LightDiffuseTerm` function, line 267: One light's diffuse factor at point 'p' with unit normal 'nn': N.L (or the panel's average), distance falloff, spot cone and
+- `LightSpecularSetup` function, line 290: Direction to the light ('ld') and its strength at 'p' for the Blinn-Phong highlight; false when no light arrives.
+- `SceneLights` struct, line 310: Multi-light shading: the player/editor fill this list from the scene's Light
 
 ## `engine/include/okay/Render/LightingPresets.hpp`
 
@@ -440,15 +445,15 @@ Back to the [code index](../code_index.md). 77 headers, 732 names.
 
 - `CubePrefilter` class, line 37: The prefiltering passes shared by the environment and the reflection probes (envlight.okayshader).
 - `EnvironmentLight` class, line 68
-- `LightDataTarget` class, line 122: The lit program's data picture (texture lightData): one RGBA16F render target holding, in its own regions (rows from the
+- `LightDataTarget` class, line 126: The lit program's data picture (texture lightData): one RGBA16F render target holding, in its own regions (rows from the
 
 ## `engine/include/okay/Render/OkayRenderer/FramePasses.hpp`
 
 - `DeviceClip` function, line 29: 'm' (OpenGL clip space, z from -w to w) as the device's clip space: unchanged where the depth runs -w..w, z' = (z+w)/2
 - `PassProgram` class, line 34: One program of the engine's own (an embedded .okayshader, optionally with a surface spliced in), built for the device.
-- `ScreenQuad` class, line 67: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
-- `SkyPass` class, line 81: The sky drawn behind the meshes (sky.okayshader): the procedural sky, or the Colour gradient while the post chain
-- `ParticleFramePass` class, line 112: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
+- `ScreenQuad` class, line 70: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
+- `SkyPass` class, line 88
+- `ParticleFramePass` class, line 159: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 
 ## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
 
@@ -479,28 +484,44 @@ Back to the [code index](../code_index.md). 77 headers, 732 names.
 - `SmithVisibility` function, line 73: Height-correlated Smith visibility V = G2 / (4 n.l n.v) for GGX (Heitz 2014).
 - `FresnelSchlick` function, line 82: Schlick's Fresnel for one channel.
 - `SpecularTerm` function, line 91: One light's specular reflection toward the eye, per unit of the light's colour x n.l, as the lit program computes it:
-- `RadicalInverse2` function, line 104: Base-2 radical inverse of i (van der Corput), with floats as the shader does it (exact for i < 2^24).
-- `SampleGgxHalf` function, line 115: A GGX-distributed half vector around +Z for the Hammersley point (u1, u2) (Walter et al. eq. 35-36).
-- `EnvironmentBrdf` function, line 124: The split-sum table entry for (n.v, roughness): the environment's specular reflection is prefiltered x (F0 A + B)
-- `CubePoint` function, line 151: The direction through texel coordinates (s, t) (each 0..1) of cube face 'face' (0..5: +X, -X, +Y, -Y, +Z, -Z), by the
-- `CubeDirection` function, line 162
-- `CubeFaceOf` function, line 165: The face and texel coordinates of direction 'd' (the inverse of CubeDirection).
-- `CubeTexelSolidAngle` function, line 177: The solid angle of the texel centred at (s, t) of a size x size face: the face is the plane at distance 1, so a texel
-- `BrdfTable` function, line 189: The split-sum table computed on the CPU (128 samples an entry): the reference the GPU's table (envlight mode 7) is
-- `ProbeGridPicture` function, line 208: A LightProbeGrid as raw floats for the lit program's data picture (LightDataTarget's probe region): per probe and
+- `SheenD` function, line 107: The "Charlie" sheen distribution for cloth: D(h) = (2 + 1/a) sin(theta_h)^(1/a) / (2 pi), a = sheen roughness^2
+- `SheenV` function, line 114: The cloth visibility 1 / (4 (n.l + n.v - n.l n.v)) (D. Neubelt, M. Pettineo, "Crafting a Next-Gen Material Pipeline
+- `GgxAnisoD` function, line 120: GGX anisotropic distribution for alphas along the tangent 'at' and bitangent 'ab' (Burley 2012; Walter et al. 2007's
+- `SmithAnisoVisibility` function, line 125: The matching height-correlated Smith visibility (Heitz 2014, eq. 99 with the anisotropic Lambda).
+- `AnisotropicAlphas` function, line 132: The alphas of an anisotropic surface as the glTF KHR_materials_anisotropy specification defines them: along the
+- `RadicalInverse2` function, line 141: Base-2 radical inverse of i (van der Corput), with floats as the shader does it (exact for i < 2^24).
+- `SampleGgxHalf` function, line 152: A GGX-distributed half vector around +Z for the Hammersley point (u1, u2) (Walter et al. eq. 35-36).
+- `EnvironmentBrdf` function, line 161: The split-sum table entry for (n.v, roughness): the environment's specular reflection is prefiltered x (F0 A + B)
+- `CubePoint` function, line 188: The direction through texel coordinates (s, t) (each 0..1) of cube face 'face' (0..5: +X, -X, +Y, -Y, +Z, -Z), by the
+- `CubeDirection` function, line 199
+- `CubeFaceOf` function, line 202: The face and texel coordinates of direction 'd' (the inverse of CubeDirection).
+- `CubeTexelSolidAngle` function, line 214: The solid angle of the texel centred at (s, t) of a size x size face: the face is the plane at distance 1, so a texel
+- `BrdfTable` function, line 226: The split-sum table computed on the CPU (128 samples an entry): the reference the GPU's table (envlight mode 7) is
+- `ProbeGridPicture` function, line 245: A LightProbeGrid as raw floats for the lit program's data picture (LightDataTarget's probe region): per probe and
+- `RefractInto` function, line 268: ---- transmission (lit.okayshader "transmission"; glTF KHR_materials_transmission, _volume, _ior) ----
+- `TransmissionExit` function, line 276: Where that ray leaves a slab 'thickness' thick (measured along -n): the path is thickness / cos(tt); 'path' gets it.
+- `VolumeTransmittance` function, line 284: Beer-Lambert absorption as KHR_materials_volume defines it: white light has 'attenuationColor' after
 
 ## `engine/include/okay/Render/OkayRenderer/PostPasses.hpp`
 
 - `PostTargets` struct, line 26: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
 - `PostPasses` class, line 44
 
+## `engine/include/okay/Render/OkayRenderer/RayTracing.hpp`
+
+- `RayInstanceFlag` enum, line 45: Instance flags (record 3's z of an instance): which rays see it.
+- `RayMaterial` struct, line 53: How a reflected ray shades an instance it hits: its colour, and optionally its base-colour picture's tile in the
+- `RayHit` struct, line 61
+- `RayScene` class, line 72: The frame's ray-traceable scene. Each frame: Begin, Add every instance, Commit; then upload Data() (or only the
+- `ConeSample` function, line 209: The ray-traced effects' world-space unit directions of a cone around 'axis' (unit) of half angle 'halfAngle'
+
 ## `engine/include/okay/Render/OkayRenderer/SceneRenderer.hpp`
 
-- `ScenePrecompileNames` function, line 75: The engine program and surface names PrecompileScenePrograms covers (a test checks every file of assets/shaders/okr is
-- `SceneVertexLayout` function, line 81: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
-- `ExpandMesh` function, line 88: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
-- `PassOfView` function, line 100: The pass a view of SceneRenderer's frame belongs to, for per-pass timing (FrameStats::viewTimes): "shadows" (sun cascades
-- `SceneRenderer` class, line 102
+- `ScenePrecompileNames` function, line 78: The engine program and surface names PrecompileScenePrograms covers (a test checks every file of assets/shaders/okr is
+- `SceneVertexLayout` function, line 84: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
+- `ExpandMesh` function, line 91: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
+- `PassOfView` function, line 103: The pass a view of SceneRenderer's frame belongs to, for per-pass timing (FrameStats::viewTimes): "shadows" (sun cascades
+- `SceneRenderer` class, line 105
 
 ## `engine/include/okay/Render/OkayRenderer/ScreenEffects.hpp`
 
@@ -551,6 +572,26 @@ Back to the [code index](../code_index.md). 77 headers, 732 names.
 - `ToComputeProgramDesc` function, line 88: The same for a compute program: what Device::CreateComputeProgram takes.
 - `BackendShadersAvailable` function, line 91: Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
 
+## `engine/include/okay/Render/OkayRenderer/Sky.hpp`
+
+- `AtmosphereModel` struct, line 39: An Earth-like atmosphere. Lengths in kilometres, coefficients per kilometre.
+- `SkySettings` struct, line 56: The settings of the sky's physical parts (SceneRenderer::ScreenSettings::sky). On by default (rule 17); switches back:
+- `Extinction` function, line 81: Extinction (scattering + absorption) per km at 'altitudeKm' above the ground.
+- `RayleighAt` function, line 83: Rayleigh scattering per km, and Mie scattering per km, at 'altitudeKm'.
+- `MieAt` function, line 84
+- `DistanceToTop` function, line 86: Distance from radius 'r' along a ray of zenith cosine 'mu' to the top of the atmosphere, and to the ground (< 0: none).
+- `DistanceToGround` function, line 87
+- `Transmittance` function, line 91: Transmittance from radius 'r' to the top of the atmosphere along zenith cosine 'mu', integrated numerically with
+- `TransmittanceUv` function, line 94: The transmittance table's coordinates (0..1, before the half-texel inset) of (r, mu), and back (Bruneton & Neyret's
+- `TransmittanceRMu` function, line 95
+- `SunTransmittance` function, line 101: The sun's colour seen from 'altitudeKm': its transmittance through the atmosphere (0 below the horizon).
+- `SkyAmbient` function, line 104: The light the sky gives a level surface's worth of ambient: the cosine-weighted mean sky radiance over the upper
+- `CloudNoise` struct, line 110: The cloud noise textures: made once on the CPU with okay::NoiseField (periodic, so they tile).
+- `AtmosphereLuts` class, line 125: The atmosphere's three lookup tables (atmosphere.okayshader MODE 0, 1, 2), RGBA16F render targets.
+- `CloudFrame` struct, line 175: What the clouds need from the frame.
+- `CloudLayer` class, line 196: The volumetric cloud layer (clouds.okayshader MODE 0 march, 1 temporal resolve, 2 shadow map, 3 a cube face of the
+- `SkyPhysical` struct, line 257: SkyPass's physical parts (FramePasses.hpp SkyPass::Parts).
+
 ## `engine/include/okay/Render/OkayRenderer/Textures.hpp`
 
 - `FormatOfDds` function, line 40: The device format of a DDS format.
@@ -562,9 +603,9 @@ Back to the [code index](../code_index.md). 77 headers, 732 names.
 
 ## `engine/include/okay/Render/OkayRenderer/VolumetricFog.hpp`
 
-- `VolumetricFogSettings` struct, line 24
-- `VolumetricFogInput` struct, line 35: What one frame's fog needs from the scene renderer (the frame's light: linear when the frame is).
-- `VolumetricFog` class, line 60
+- `VolumetricFogSettings` struct, line 25
+- `VolumetricFogInput` struct, line 36: What one frame's fog needs from the scene renderer (the frame's light: linear when the frame is).
+- `VolumetricFog` class, line 78
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 
@@ -955,12 +996,12 @@ Back to the [code index](../code_index.md). 77 headers, 732 names.
 
 - `Item` struct, line 18
 - `Frame` struct, line 29
-- `RenderViewFovY` function, line 65: Vertical field of view (degrees) the host was rendering with. Renderers pass
-- `OcclusionCullingEnabled` function, line 67
-- `ShadowLodBias` function, line 72: How many LOD levels coarser than the camera's a shadow caster with an LOD Group draws (clamped to its last level;
-- `StaticBatchingEnabled` function, line 73
-- `DynamicBatchingEnabled` function, line 74
-- `Current` function, line 78
+- `RenderViewFovY` function, line 68: Vertical field of view (degrees) the host was rendering with. Renderers pass
+- `OcclusionCullingEnabled` function, line 70
+- `ShadowLodBias` function, line 75: How many LOD levels coarser than the camera's a shadow caster with an LOD Group draws (clamped to its last level;
+- `StaticBatchingEnabled` function, line 76
+- `DynamicBatchingEnabled` function, line 77
+- `Current` function, line 81
 
 ## `engine/include/okay/Render/X3dReader.hpp`
 

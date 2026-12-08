@@ -5,6 +5,42 @@
 
 namespace okay {
 
+/// OkayRenderer's feature switches, part of the quality level (docs/engine/display_settings.md, "Renderer features").
+/// The keys (saved as `video.r.<key>`) stay the same from release to release; a new switch is added at the end.
+enum class RendererSwitch : int {
+    AntiAliasing = 0,     ///< 0 off, 1 edge smoothing (quick), 2 multisample (MSAA x4), 3 temporal (TAA)
+    Reflections,          ///< screen-space reflections (SSR): 0 / 1
+    VolumetricFog,        ///< light in the fog (froxels, compute): 0 / 1
+    AmbientOcclusion,     ///< 0 off, 1 simple (depth-only SSAO), 2 detailed (horizons with normals, GTAO)
+    ManyLights,           ///< clustered lighting (compute): 0 the first 16 lights by importance / 1 up to 1,024
+    GpuCulling,           ///< shadow casters culled on the GPU (compute + indirect draws): 0 / 1
+    ShadowQuality,        ///< 0 off, 1 low, 2 medium, 3 high, 4 ultra (size, reach and cascades of the sun's shadow)
+    TextureMemory,        ///< texture streaming budget: 0 256 MB, 1 512 MB, 2 1 GB, 3 2 GB
+    RayTracing,           ///< ray-traced sun and lamp shadows on the GPU (compute; OKAY_RAYTRACING)
+    RayTracedOcclusion,   ///< ray-traced ambient occlusion, with RayTracing (SceneRenderer::RayTracedOcclusion > 0)
+    RayTracedGi,          ///< ray-traced global illumination (DDGI probes), with RayTracing (OKAY_RAYTRACED_GI)
+    Atmosphere,           ///< the physically based sky from precomputed tables (LUTs) and aerial perspective (OKAY_ATMOSPHERE)
+    Clouds,               ///< volumetric clouds (OKAY_CLOUDS)
+    RayTracedReflections, ///< ray-traced mirror reflections of smooth surfaces, with RayTracing
+    RayTracedDenoise,     ///< the temporal denoiser of the traced shadows, occlusion and reflections (RayTracedHistory)
+    Decals,               ///< projected decals (SceneRenderer::DecalBudget; with the light clusters up to 256)
+    CloudShadows,         ///< the volumetric clouds' shadows on the ground and in the fog, with Clouds
+    Count
+};
+constexpr int kRendererSwitches = (int)RendererSwitch::Count;
+
+/// One switch's fixed facts: its saved key, how many values it has, the label people see (rule 19f: what it does, in
+/// plain words), the accurate name for the tooltip, the names of its values, and the environment variable that overrides
+/// it for tests and comparisons (nullptr: none). Which ones the device can run, the renderer reports (SetRendererSupport).
+struct RendererSwitchInfo {
+    const char* key;
+    int values;                   ///< 2 = off / on; more = the choices in `choices`
+    const char* label;
+    const char* tooltip;
+    const char* const* choices;   ///< `values` names; nullptr for off / on
+    const char* env;
+};
+
 /// What a quality level sets in the renderer's shared switches (declared in
 /// Render/SoftwareRenderer.hpp, read by the software path and by the OpenGL and Direct3D
 /// backends).
@@ -19,6 +55,7 @@ struct QualityPreset {
     float shadowDistance;     ///< world units the cascades reach (ShadowDistance())
     int   shadowCascades;     ///< ShadowCascades()
     float shadowSoftness;     ///< ShadowSoftness(), in texels
+    int   features[kRendererSwitches];   ///< OkayRenderer's switches at this level (RendererSwitch order)
 };
 
 /// The values the Settings screen drives: window mode, resolution, vsync and the
@@ -37,7 +74,7 @@ struct QualityPreset {
 struct DisplaySettings {
     static constexpr int kMinWidth = kDisplayMinWidth, kMinHeight = kDisplayMinHeight;
     static constexpr int kMaxWidth = kDisplayMaxWidth, kMaxHeight = kDisplayMaxHeight;
-    static constexpr int kQualityLevels = 3;
+    static constexpr int kQualityLevels = 4;   ///< Low, Medium, High, Ultra
 
     // ---- Window mode ----
     static WindowMode Mode();
@@ -132,11 +169,11 @@ struct DisplaySettings {
     static void SetVSyncForThisRun(bool on);
 
     // ---- Quality ----
-    static int  Quality();          ///< 0 low, 1 medium, 2 high
-    static void SetQuality(int q);  ///< clamped to 0..2; applies the preset and bumps Generation()
+    static int  Quality();          ///< 0 low, 1 medium, 2 high, 3 ultra
+    static void SetQuality(int q);  ///< clamped to 0..3; applies the preset (and its renderer switches) and bumps Generation()
     static bool QualityChosen();    ///< true once a level was chosen (the player, a saved setting, or the auto pick)
     static const QualityPreset& Preset(int quality);   ///< the table row for a level (clamped)
-    static const char* QualityName(int quality);       ///< "Low", "Medium", "High"
+    static const char* QualityName(int quality);       ///< "Low", "Medium", "High", "Ultra"
     /// Set the renderer's shadow, lighting and post switches from level `quality`, chosen or not.
     static void ApplyPreset(int quality);
     /// Apply the player's chosen quality: a host calls this when Generation() moves. Does
@@ -174,6 +211,49 @@ struct DisplaySettings {
     static bool AutoQualityEnabled();
     /// "Auto (High)": the Settings screen's Auto row (DetectedQuality(), else the level in force).
     static std::string AutoQualityLabel();
+
+    // ---- OkayRenderer's feature switches (Renderer features) ----
+    // Each switch's value comes from the quality level, unless the player chose it on its own (then the level shows as
+    // "custom" and the choice is saved under video.r.<key>). Choosing a level again clears the own choices. The
+    // renderer reads EffectiveRendererSwitch: the value, overridden by the switch's environment variable when it is set
+    // (tests, comparisons), and 0 where the device cannot run the feature. SetRendererSupport is the renderer's report of
+    // what the device can run.
+    static const RendererSwitchInfo& SwitchInfo(RendererSwitch s);
+    static int  RendererSwitchValue(RendererSwitch s);
+    /// Set a switch (clamped to its values). False, with the reason in `why`, when the device cannot run a value other
+    /// than off; nothing changes then. Saves the choice and bumps Generation() when it changes.
+    static bool SetRendererSwitch(RendererSwitch s, int value, std::string* why = nullptr);
+    /// True when the player chose this switch on its own (not from the level).
+    static bool RendererSwitchChosen(RendererSwitch s);
+    /// True when any own choice differs from the level's value: the level shows as "High (custom)".
+    static bool QualityCustom();
+    /// "High", or "High (custom)" when QualityCustom().
+    static std::string QualityLabel();
+    /// Forget the own choices: every switch back to the level's value (bumps Generation() when one changes).
+    static void ClearRendererChoices();
+    /// The renderer reports what the device can run (OkayRenderer at start: compute, indirect draws, the ray-tracing
+    /// programs). `reason` is shown in the tooltip of a greyed-out switch.
+    static void SetRendererSupport(RendererSwitch s, bool supported, const std::string& reason = std::string());
+    static bool RendererSupported(RendererSwitch s, std::string* reason = nullptr);
+    /// The value the renderer uses: the environment override (EnvOverride), else the value; 0 when not supported.
+    static int  EffectiveRendererSwitch(RendererSwitch s);
+    /// The value `envValue` (the text of the switch's environment variable) asks for, or -1 when it says nothing
+    /// (null, empty or not understood). Exposed so tests check the parsing without changing the environment.
+    static int  EnvOverride(RendererSwitch s, const char* envValue);
+    /// The game Settings screen's combined rows. Ray tracing: 0 Off (ray-traced shadows off), 1 Shadows (the shadows,
+    /// the corner shading and the denoiser; no reflections or bounced light), 2 Full (every ray-traced part); reading
+    /// gives 2 when every part is on, 1 when the shadows are, else 0. Realistic sky: the atmosphere, the volumetric clouds
+    /// and their shadows together (reads the atmosphere). Each sets the switches as own choices; false (nothing changed)
+    /// when the device cannot run them.
+    static int  RayTracingLevel();
+    static bool SetRayTracingLevel(int level, std::string* why = nullptr);
+    static bool RealisticSky();
+    static bool SetRealisticSky(bool on, std::string* why = nullptr);
+    /// The shadow switches (ShadowsEnabled, ShadowMapResolution, ShadowDistance, ShadowCascades, ShadowSoftness) for
+    /// ShadowQuality level `level` (0 off .. 4 ultra).
+    static void ApplyShadowQuality(int level);
+    /// Texture streaming budget in bytes for TextureMemory level `level`.
+    static float TextureBudgetBytes(int level);
 
     // ---- Persistence ----
     static int  Generation();       ///< bumps on every Set*, not on Load

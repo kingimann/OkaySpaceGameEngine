@@ -70,19 +70,19 @@ It is `0 x 0` when nothing is chosen and the desktop is unknown: keep the host's
 
 ## Quality presets
 
-`SetQuality(q)` (0, 1, 2; other numbers are clamped) applies the level to the renderer's shared
-switches and bumps `Generation()`. The table, `DisplaySettings::Preset(q)`:
+`SetQuality(q)` (0 to 3; other numbers are clamped) applies the level to the renderer's shared
+switches and bumps `Generation()`. The table, `DisplaySettings::Preset(q)` (Ultra since 2026-12-08):
 
-| | Low | Medium | High |
-| --- | --- | --- | --- |
-| shadows (`ShadowsEnabled`) | off | on | on |
-| shadow map size (`ShadowMapResolution`) | 1024 | 2048 | 4096 |
-| shadow distance (`ShadowDistance`) | 40 | 80 | 120 |
-| shadow cascades (`ShadowCascades`) | 1 | 3 | 4 |
-| shadow softness (`ShadowSoftness`) | 1.0 | 2.5 | 3.0 |
-| per-pixel lighting | off | off | on |
-| bloom, ambient occlusion | off | off | on |
-| FXAA | off | on | on |
+| | Low | Medium | High | Ultra |
+| --- | --- | --- | --- | --- |
+| shadows (`ShadowsEnabled`) | off | on | on | on |
+| shadow map size (`ShadowMapResolution`) | 1024 | 2048 | 4096 | 4096 |
+| shadow distance (`ShadowDistance`) | 40 | 80 | 120 | 200 |
+| shadow cascades (`ShadowCascades`) | 1 | 3 | 4 | 4 |
+| shadow softness (`ShadowSoftness`) | 1.0 | 2.5 | 3.0 | 3.0 |
+| per-pixel lighting | off | off | on | on |
+| bloom, ambient occlusion | off | off | on | on |
+| FXAA | off | on | on | on |
 
 Medium is the look the renderer ships with. Shadows, the shadow map size, distance and
 cascades, bloom and ambient occlusion are read by the software renderer and the GPU backends
@@ -109,6 +109,65 @@ the way back (the detected level, applied and saved with the mark). `SetAutoQual
 allows the pick (the player's start-up step sets it from Build Settings); only then does the Settings screen's Quality
 list get a fourth row, `AutoQualityLabel()` = "Auto (High)", after Low / Medium / High (so scripts that set index 0 to 2
 keep working). Opening Settings keeps a run-only level in force (it used to end it).
+
+## Renderer features (OkayRenderer's switches)
+
+Since 2026-12-08 each level also sets OkayRenderer's feature switches (`RendererSwitch`, `DisplaySettings::SwitchInfo`),
+so the editor (View > Rendering & Performance > Graphics features, a window of its own, and the same section at the
+end of the Lighting window) and a game's Settings screen (its GRAPHICS rows) can try them and turn them
+on and off. One model, in `DisplaySettings`; the renderer follows it (`SceneRenderer::FollowSettings`, at the start of
+the next frame after `Generation()` moves).
+
+| Switch (key) | What people see (the tooltip has the accurate name) | Low | Medium | High | Ultra |
+| --- | --- | --- | --- | --- | --- |
+| `aa` | Smooth edges: Off / Quick (edge smoothing) / Multisample (MSAA) / Over time (TAA) | Quick | Over time | Over time | Over time |
+| `reflections` | Reflections on shiny surfaces (SSR) | off | off | on | on |
+| `volumetric_fog` | Light beams in fog (volumetric fog, compute) | off | off | on | on |
+| `ao` | Shading in corners: Off / Simple (SSAO) / Detailed (GTAO) | Off | Simple | Detailed | Detailed |
+| `many_lights` | Many lights at once (clustered lighting, compute) | off | on | on | on |
+| `gpu_culling` | Faster shadows with many objects (GPU shadow caster culling) | on | on | on | on |
+| `shadows` | Shadow quality: Off / Low / Medium / High / Ultra | Off | Medium | High | Ultra |
+| `texture_memory` | Texture memory (streaming budget): 256 MB / 512 MB / 1 GB / 2 GB | 256 MB | 512 MB | 512 MB | 1 GB |
+| `decals` | Decals (projected marks; `SceneRenderer::DecalBudget`, 0 off) | on | on | on | on |
+| `ray_tracing` | Ray-traced shadows (sun and up to 4 lamps; compute) | off | off | off | on |
+| `rt_occlusion`, `rt_reflections`, `rt_gi` | Ray-traced corner shading, ray-traced reflections, light bouncing off walls (DDGI probes); with ray-traced shadows on | off | off | off | on |
+| `rt_denoise` | Steady ray-traced lighting (the temporal denoiser, `RayTracedHistory` 0.85 / 0) | off | off | off | on |
+| `atmosphere` | Realistic sky (the atmosphere's precomputed tables, aerial perspective) | off | on | on | on |
+| `clouds`, `cloud_shadows` | Volumetric clouds, their shadows on the ground and in the fog | off | off | on | on |
+
+**No level chosen** (a new install, the editor until a level is picked): the renderer as it ships, every feature on (rule
+17), ray tracing included, with High's shadows and texture memory; the editor says "(not chosen: every feature on)".
+Ray tracing is on only at **Ultra** among the levels: measured with `okay-render-bench` on llvmpipe (CPU rasteriser, so
+compute work is far slower than on a graphics card) it costs more than the whole High level adds (figures in the PR); High
+keeps the shadow maps. Unverified on a graphics card, where it may be cheap enough for High.
+
+**The game Settings screen** shows four lists (Smooth edges, Shadow quality, Shading in corners, Ray tracing) and four
+switches (Reflections, Light beams in fog, Many lights, Realistic sky) in two rows across the panel, so it still fits a
+720-pixel-high window. "Ray tracing" sets several switches: Off, Shadows (ray-traced shadows, corner shading, the
+denoiser), Full (also reflections and bounced light); "Realistic sky" sets the atmosphere, the clouds and their shadows
+(`DisplaySettings::SetRayTracingLevel`, `SetRealisticSky`). The finer switches (decals, GPU culling, texture memory, each
+ray-traced part) follow the level, and are in the editor's Graphics features window. A row the device cannot run is greyed
+out and its label dimmed (no tooltips in a game).
+
+A switch the player sets on
+its own (`SetRendererSwitch`) is saved as `video.r.<key>` and makes the level show as "High (custom)"
+(`QualityCustom`, `QualityLabel`); choosing a level again, or `ClearRendererChoices`, puts every switch back to the
+level's value. Shadow quality sets the same shadow switches as the table above (Off draws none). The keys stay the same
+from release to release; new switches are added at the end. A ray-traced part (or the cloud shadows) is greyed out in
+the editor while ray-traced shadows (the clouds) are off.
+
+**What the device can run.** The renderer reports it when it starts (`SetRendererSupport`): light beams in fog and
+many lights and ray tracing (with its parts) need compute shaders, the GPU culling also indirect draws. A switch the
+device cannot run is greyed out with the reason in its tooltip (the Settings screen dims its label), `SetRendererSwitch`
+refuses any value but off with that reason, and `EffectiveRendererSwitch` gives the renderer 0 for it.
+
+**Environment variables still win**, for tests and comparisons: `OKAY_ANTIALIAS`, `OKAY_SSR`, `OKAY_VOLUMETRIC_FOG`,
+`OKAY_AO`, `OKAY_RENDERER_CLUSTERS`, `OKAY_GPU_CULLING`, `OKAY_SHADOW_QUALITY`, `OKAY_RAYTRACING`, `OKAY_RAYTRACED_GI`,
+`OKAY_ATMOSPHERE`, `OKAY_CLOUDS` (`EnvOverride` reads their text; `OKAY_TEXTURE_STREAM_MB` keeps its exact size). The
+editor shows "(set for this run)" on a switch one of them sets.
+
+**Where it is saved.** A game: Prefs, with the other `video.*` values (the Settings screen saves on Done; a change is
+saved when made). The editor: its own settings file (`rquality`, `r_<key>` lines).
 
 ## Saved settings at start-up
 

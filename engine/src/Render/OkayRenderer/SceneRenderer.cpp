@@ -27,6 +27,7 @@
 #include "okay/Render/RHI/PostChain.hpp"     // PostSettingsFor: the chain's settings from the scene, as the old renderers
 #include "okay/Render/SsaoMath.hpp"           // ssao::kFar
 #include "okay/Render/ShadowSetup.hpp"
+#include "okay/Core/DisplaySettings.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"   // the shared texture cache, EnvSky, shadow settings, SceneAmbientColors
 #include "okay/Render/TextureAsset.hpp"
 #include "okay/Render/Visibility.hpp"
@@ -382,12 +383,31 @@ int PrecompileScenePrograms(ShaderCache& cache, const std::vector<ShaderTarget>&
     return stored;
 }
 
-SceneRenderer::ScreenSettings::ScreenSettings() {
-    if (const char* a = std::getenv("OKAY_ANTIALIAS")) ParseAntiAliasing(a, antiAliasing);
-    if (const char* v = std::getenv("OKAY_SSR")) ssr.on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O');   // 0 / off
-    if (const char* v = std::getenv("OKAY_VOLUMETRIC_FOG")) fog.on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O');
-    if (const char* v = std::getenv("OKAY_AO")) aoHorizon = !(v[0] == 'l' || v[0] == 'L' || v[0] == 'o' || v[0] == 'O' || v[0] == '0');   // legacy / old
+namespace {
+// DisplaySettings' "Smooth edges" values (RendererSwitch::AntiAliasing) as the renderer's modes; OKAY_ANTIALIAS=host keeps
+// the host's own smoothing (a value the setting does not offer).
+AntiAliasing AntiAliasingOf(int v) {
+    AntiAliasing a = v <= 0 ? AntiAliasing::Off : v == 1 ? AntiAliasing::EdgeSmoothing : v == 2 ? AntiAliasing::Msaa : AntiAliasing::Temporal;
+    AntiAliasing env;
+    if (const char* e = std::getenv("OKAY_ANTIALIAS"))
+        if (ParseAntiAliasing(e, env) && env == AntiAliasing::Host) a = env;
+    return a;
 }
+void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
+    using RS = RendererSwitch;
+    s.antiAliasing = AntiAliasingOf(DisplaySettings::EffectiveRendererSwitch(RS::AntiAliasing));
+    s.ssr.on = DisplaySettings::EffectiveRendererSwitch(RS::Reflections) != 0;
+    s.fog.on = DisplaySettings::EffectiveRendererSwitch(RS::VolumetricFog) != 0;
+    const int ao = DisplaySettings::EffectiveRendererSwitch(RS::AmbientOcclusion);
+    s.ao = ao != 0;
+    s.aoHorizon = ao == 2;
+    s.sky.atmosphere = DisplaySettings::EffectiveRendererSwitch(RS::Atmosphere) != 0;
+    s.sky.clouds = DisplaySettings::EffectiveRendererSwitch(RS::Clouds) != 0;
+    s.sky.cloudShadows = DisplaySettings::EffectiveRendererSwitch(RS::CloudShadows) != 0;
+}
+} // namespace
+
+SceneRenderer::ScreenSettings::ScreenSettings() { ScreenFromSettings(*this); }
 
 SceneRenderer::SceneRenderer(Device& dev) : m_dev(dev) { m_streamer.reset(new TextureStreamer(dev)); }
 
@@ -461,26 +481,16 @@ bool SceneRenderer::Init() {
     // ClusteredLighting: the cluster program first; lit is then built CLUSTERED. Where either fails, lit takes the fixed
     // list of 16 lights.
     m_clusterOn = false;
-    const char* clEnv = std::getenv("OKAY_RENDERER_CLUSTERS");   // "0": the fixed list (to compare the two)
-    if (ClusteredLighting() && !(clEnv && clEnv[0] == '0') && m_dev.GetComputeCaps().compute) {
-        std::string csrc, cpath;
-        if (EngineShaderSource("cluster", csrc, &cpath)) {
-            const ProgramBinaries cb = BuildProgram(csrc, oshader::ProgramOptions(), m_target, cpath.empty() ? "cluster.okayshader (built in)" : cpath);
-            if (cb.ok) m_clusterProg = m_dev.CreateComputeProgram(ToComputeProgramDesc(cb));
-            if (m_clusterProg.Valid()) {
-                for (std::size_t k = 0; k < cb.info.buffers.size() && k < 2; ++k) m_clusterStage[k] = cb.info.buffers[k].stage;
-                m_clusterOn = true;
-            } else {
-                Log::Warning("[OkayRenderer] light clusters: ", cb.ok ? m_dev.LastError() : cb.error, " (lit takes the first 16 lights)");
-            }
-        }
-    }
-    // Ray tracing: its programs first; lit is then built RAYTRACED too.
+    m_clusterAllowed = ClusteredLighting();   // this renderer may use clusters (a test builds one without)
+    FollowSettings(true);   // the switches, and what this device can run (before lit is built: the clusters)
+    if (m_clusterAllowed && DisplaySettings::EffectiveRendererSwitch(RendererSwitch::ManyLights) != 0 && m_dev.GetComputeCaps().compute)
+        m_clusterOn = BuildClusterProgram();
+    // Ray tracing: its programs first; lit is then built RAYTRACED too (DisplaySettings' "Ray-traced shadows", which
+    // OKAY_RAYTRACING=0 overrides; the RayTracing() switch can still turn it off for a test).
     m_rtOn = false;
-    if (RayTracing()) {
-        const char* rtEnv = std::getenv("OKAY_RAYTRACING");   // "0": the shadow maps only (to compare the two)
-        if (!(rtEnv && rtEnv[0] == '0')) m_rtOn = RayTracingInit();
-    }
+    m_rtAllowed = RayTracing();
+    m_rtWanted = m_rtAllowed && DisplaySettings::EffectiveRendererSwitch(RendererSwitch::RayTracing) != 0;
+    if (m_rtWanted) m_rtOn = RayTracingInit();
     std::string src, path;
     if (EngineShaderSource("lit", src, &path) && !path.empty()) {
         // OKAY_SHADER_DIR holds the programs: build them through the hot-reload library.
@@ -1323,6 +1333,86 @@ std::vector<std::pair<std::string, float>> SceneRenderer::LitDefines(std::vector
     return d;
 }
 
+bool SceneRenderer::BuildClusterProgram() {
+    if (m_clusterProg.Valid()) return true;
+    std::string csrc, cpath;
+    if (!EngineShaderSource("cluster", csrc, &cpath)) return false;
+    const ProgramBinaries cb = BuildProgram(csrc, oshader::ProgramOptions(), m_target, cpath.empty() ? "cluster.okayshader (built in)" : cpath);
+    if (cb.ok) m_clusterProg = m_dev.CreateComputeProgram(ToComputeProgramDesc(cb));
+    if (!m_clusterProg.Valid()) {
+        Log::Warning("[OkayRenderer] light clusters: ", cb.ok ? m_dev.LastError() : cb.error, " (lit takes the 16 lights that matter most)");
+        return false;
+    }
+    for (std::size_t k = 0; k < cb.info.buffers.size() && k < 2; ++k) m_clusterStage[k] = cb.info.buffers[k].stage;
+    return true;
+}
+
+void SceneRenderer::SetClustered(bool on) {
+    if (on == m_clusterOn) return;
+    if (on && !(m_dev.GetComputeCaps().compute && BuildClusterProgram())) return;
+    m_clusterOn = on;
+    if (!on) { m_dev.Destroy(m_clusterProg); m_clusterProg = ProgramHandle{}; }
+    RebuildLit();
+}
+
+void SceneRenderer::SetRayTraced(bool on) {
+    m_rtWanted = on && m_rtAllowed;
+    if (!m_rtWanted || m_rtOn) return;   // off: the frame takes the shadow maps; already built: nothing to do
+    if (!m_dev.GetComputeCaps().compute) { m_rtWanted = false; return; }
+    m_rtOn = RayTracingInit();
+    if (!m_rtOn) { RayTracingOff(); m_rtWanted = false; return; }
+    RebuildLit();
+}
+
+void SceneRenderer::RebuildLit() {
+    // lit again with this renderer's defines (CLUSTERED, RAYTRACED as Init builds it), then its variants and the custom
+    // surfaces. Where the device refuses it, the plain lit (the fixed list, the shadow maps).
+    std::string src, path;
+    EngineShaderSource("lit", src, &path);
+    bool made = false;
+    if (m_library && m_libId[0] >= 0 && !path.empty()) {
+        m_libId[0] = m_library->Load(ProgramRequest{path, "", LitDefines({})});
+        const ShaderLibrary::Program* p = m_library->Get(m_libId[0]);
+        made = p && p->binaries.ok && MakeProgram(0, p->binaries);
+    } else {
+        made = MakeProgram(0, BuildSceneProgram("lit", m_target, LitDefines({})));
+    }
+    if (!made) { ClustersOff(); RayTracingOff(); m_rtWanted = false; MakeProgram(0, BuildSceneProgram("lit", m_target)); }
+    BuildVariants();
+    for (auto& kv : m_custom) m_dev.Destroy(kv.second.prog);
+    m_custom.clear();
+}
+
+void SceneRenderer::FollowSettings(bool force) {
+    using RS = RendererSwitch;
+    if (force) {   // what this device can run (DisplaySettings greys the rest out, with the reason)
+        const ComputeCaps cc = m_dev.GetComputeCaps();
+        const std::string noCompute = "This graphics device has no compute shaders (" + std::string(BackendName(m_dev.GetCaps().backend)) + ").";
+        DisplaySettings::SetRendererSupport(RS::VolumetricFog, cc.compute, noCompute);
+        DisplaySettings::SetRendererSupport(RS::ManyLights, cc.compute, noCompute + " It lights with the 16 lights that matter most.");
+        DisplaySettings::SetRendererSupport(RS::GpuCulling, cc.compute && cc.drawIndirect,
+                                            cc.compute ? "This graphics device has no indirect draws." : noCompute);
+        // Ray tracing and its parts: compute shaders (and the ray-tracing programs, reported when they fail to build).
+        for (RS r : {RS::RayTracing, RS::RayTracedOcclusion, RS::RayTracedGi, RS::RayTracedReflections, RS::RayTracedDenoise})
+            DisplaySettings::SetRendererSupport(r, cc.compute, noCompute);
+    }
+    const int gen = DisplaySettings::Generation();
+    if (!force && gen == m_settingsGen) return;
+    m_settingsGen = gen;
+    ScreenFromSettings(m_screenSettings);
+    GpuShadowCulling() = DisplaySettings::EffectiveRendererSwitch(RS::GpuCulling) != 0;
+    // The ray-traced parts (process-wide switches, as the tests set them) and the decals.
+    RayTracedOcclusion() = DisplaySettings::EffectiveRendererSwitch(RS::RayTracedOcclusion) != 0 ? 1.0f : 0.0f;
+    RayTracedGI() = DisplaySettings::EffectiveRendererSwitch(RS::RayTracedGi) != 0;
+    RayTracedReflections() = DisplaySettings::EffectiveRendererSwitch(RS::RayTracedReflections) != 0;
+    RayTracedHistory() = DisplaySettings::EffectiveRendererSwitch(RS::RayTracedDenoise) != 0 ? 0.85f : 0.0f;
+    DecalBudget() = DisplaySettings::EffectiveRendererSwitch(RS::Decals) != 0 ? 8 : 0;
+    if (!force) SetRayTraced(DisplaySettings::EffectiveRendererSwitch(RS::RayTracing) != 0);   // Init builds it itself
+    if (!force) SetClustered(m_clusterAllowed && DisplaySettings::EffectiveRendererSwitch(RS::ManyLights) != 0);   // Init builds lit itself
+    if (!std::getenv("OKAY_TEXTURE_STREAM_MB"))   // the variable sets an exact size (tests, comparisons)
+        m_streamer->GetSettings().plan.budgetBytes = DisplaySettings::TextureBudgetBytes(DisplaySettings::EffectiveRendererSwitch(RS::TextureMemory));
+}
+
 void SceneRenderer::ClustersOff() {
     if (!m_clusterOn) return;
     Log::Warning("[OkayRenderer] lit with light clusters: ", m_error.empty() ? m_dev.LastError() : m_error, " (lit takes the first 16 lights)");
@@ -1820,6 +1910,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     ++m_frame;
     m_frameUploadBytes = 0;
     ReloadChanged();   // OKAY_SHADER_DIR: an edited program (lit, shadow, their variants, a pass) is built again
+    FollowSettings(false);   // DisplaySettings' renderer switches changed (the editor, a game's options): from this frame
     if (!m_prog.Valid()) { m_error = "Init() did not succeed"; return false; }
     const Caps& caps = m_dev.GetCaps();
     const auto& rs = scene.renderSettings;
@@ -1938,7 +2029,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     float litAoU[4] = {0, 0, 0, 0};
     Mat4 litAoPrevVp;
     {
-        const bool aoWantedNow = chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled();
+        const bool aoWantedNow = m_screenSettings.ao && (chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled());
         const int slot = (!m_bakingProbe && aoWantedNow && m_screenSettings.aoHorizon) ? FindViewSlot(vp, w, h) : -1;
         float strength = 1.0f, power = 1.0f;
         if (slot >= 0) litAoTex = m_post.HorizonAo(w, h, hdr, slot, strength, power);
@@ -2180,7 +2271,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const float sunDirU[4] = {toSun.x, toSun.y, toSun.z, 0};
     // The clouds' shadow on the sun's light (lit.okayshader u_cloudShadow): x on, y the sun's place among the lights; its
     // square on the ground (u_cloudRect: corner x, z and side, world units).
-    const bool cloudShadowOn = m_stats.clouds && m_sky.Parts() && m_lightData.Valid();
+    const bool cloudShadowOn = m_stats.clouds && m_screenSettings.sky.cloudShadows && m_sky.Parts() && m_lightData.Valid();
     const float* cloudRect = m_sky.Parts() ? m_sky.Parts()->clouds.ShadowRect() : nullptr;
     const float cloudShadowU[4] = {cloudShadowOn ? 1.0f : 0.0f, (float)sunIndex, 0.0f, 0.0f};
     const float cloudRectU[4] = {cloudRect ? cloudRect[0] : 0.0f, cloudRect ? cloudRect[1] : 0.0f,
@@ -2724,7 +2815,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // ---- screen effects before the chain: the motion (and surface) pass, screen-space reflections ----------------------
     std::uint16_t postView = kPostView;
     // Ambient occlusion by horizons (PostPasses, gtao.okayshader) needs the motion pass's distances and normals.
-    const bool aoWanted = !m_bakingProbe && (chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled());
+    const bool aoWanted = !m_bakingProbe && m_screenSettings.ao && (chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled());
     const bool aoHorizon = aoWanted && m_screenSettings.aoHorizon;
     const bool needSurface = ssrOn || aoHorizon;
     const bool screenFx = (taaOn || ssrOn || aoHorizon) &&
@@ -2863,6 +2954,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const rhi::PostChainSettings ps = rhi::PostSettingsFor(rs, hdr);
         if (ps.ao || ps.dof) withDepth();
         rhi::PostChainSettings psa = ps;
+        if (!m_screenSettings.ao) psa.ao = false;   // "Shading in corners: Off"
         if (aa == AntiAliasing::EdgeSmoothing) psa.edgeSmooth = true;
         else if (aa != AntiAliasing::Host) psa.edgeSmooth = false;
         const std::uint16_t end = m_post.Apply(postView, pt, psa);
@@ -2876,7 +2968,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         // Without the chain: ambient occlusion, then the glow, from the process-wide switches (View > Lighting), as the
         // old renderers. Any failure skips the effect (the frame is complete without it).
         std::uint16_t view = postView;
-        const bool wantAo = !m_bakingProbe && SSAOEnabled(), wantBloom = !m_bakingProbe && BloomEnabled();
+        const bool wantAo = !m_bakingProbe && m_screenSettings.ao && SSAOEnabled(), wantBloom = !m_bakingProbe && BloomEnabled();
         if ((wantAo || wantBloom) &&
             ensure(m_postTried, m_postOk, "post chain", [&](std::string& why) { const bool k = m_post.Init(m_dev); if (!k) why = m_post.Error(); return k; })) {
             if (wantAo && withDepth()) {
@@ -3070,7 +3162,7 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
     for (int k = 0; k < 4; ++k) { m_rtLocal[k] = -1; m_rtLocalU[k] = -1.0f; }
     m_giFrame = false;
     m_giRecords = 0;
-    if (!m_rtOn || !RayTracing() || m_dev.GetCaps().backend == Backend::Noop) return false;
+    if (!m_rtOn || !m_rtWanted || !RayTracing() || m_dev.GetCaps().backend == Backend::Noop) return false;
     if (!m_rt) m_rt = std::make_unique<RayScene>();
     // Another scene (its address and name: a new scene can get a freed one's address): nothing of the last one's history or
     // probes may carry over.
@@ -3448,6 +3540,7 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     v.clear[0] = v.clear[1] = v.clear[2] = v.clear[3] = 0.0f;
     m_dev.SetView(2, v);
     DrawOpaqueItems(2, m_rtReflectProg, m_rtReflectSkin, [&](const visibility::Item& it) {
+        if (!RayTracedReflections()) return false;   // DisplaySettings' "Ray-traced reflections" off
         const MeshRenderer* mr = it.mr;
         if (mr->unlit || mr->shader == MeshRenderer::Shader::Unlit) return false;
         if (!(mr->metallic > 0.01f || mr->specular > 0.01f || mr->reflectivity > 0.01f)) return false;

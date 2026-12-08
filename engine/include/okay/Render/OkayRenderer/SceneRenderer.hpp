@@ -294,6 +294,9 @@ public:
     /// it off. RayTracedGIProbes() probes shoot RayTracedGIRays (64) rays a frame, in turn; RayTracedGIHysteresis() of a
     /// probe's old light is kept at each update.
     static bool& RayTracedGI() { static bool on = true; return on; }
+    /// The mirror rays of smooth, reflective items (the reflection pass; off: their reflections from SSR and the
+    /// environment, as without ray tracing).
+    static bool& RayTracedReflections() { static bool on = true; return on; }
     static int& RayTracedGIProbes() { static int probes = 256; return probes; }
     static float& RayTracedGIHysteresis() { static float keep = 0.9f; return keep; }
     static constexpr int kRayTracedGIRays = 64, kRayTracedGITexels = 8;
@@ -314,6 +317,10 @@ public:
         /// Ambient occlusion by horizons with normals (gtao.okayshader) where AO is on; false (OKAY_AO=legacy): the old
         /// depth-only SSAO surface the old renderers share, kept until they are deleted (like-for-like bench comparisons).
         bool aoHorizon = true;
+        /// Ambient occlusion at all (DisplaySettings' "Shading in corners" Off turns it off even where the scene asks).
+        bool ao = true;
+        /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
+        /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
     };
     ScreenSettings& Screen() { return m_screenSettings; }
@@ -527,6 +534,20 @@ private:
     bool ClustersPrepare(const std::vector<LightSample>& lights, const std::vector<float>& lightData, const Mat4& vp, const Vec3& eye);
     void BindClusters(const std::unordered_map<std::string, std::uint8_t>& stages);
     void ClustersOff();   // lit CLUSTERED could not be made: the fixed list (logged once)
+    bool BuildClusterProgram();   // cluster.okayshader on the device (m_clusterProg, m_clusterStage); false: none
+    /// Light clusters on or off while running: lit and its variants are built again (at a frame's start only).
+    void SetClustered(bool on);
+    /// Ray tracing wanted or not while running: its programs and lit RAYTRACED are built the first time it is wanted
+    /// (at a frame's start); off, the frame takes the shadow maps (the programs stay for a later "on").
+    void SetRayTraced(bool on);
+    void RebuildLit();   // lit again with this renderer's defines (LitDefines), then its variants and the custom surfaces
+    bool m_rtWanted = true;    // DisplaySettings' "Ray-traced shadows" (and RayTracing()) this frame
+    bool m_rtAllowed = true;   // RayTracing() when this renderer started
+    /// DisplaySettings' renderer switches into this renderer (Screen(), GpuShadowCulling, the clusters, the texture
+    /// budget) when DisplaySettings::Generation() moved; `force` at Init. Also reports what the device can run.
+    void FollowSettings(bool force);
+    int m_settingsGen = -1;
+    bool m_clusterAllowed = true;   // ClusteredLighting() when this renderer started
     bool m_clusterOn = false;                 // lit was built CLUSTERED (the cluster program is there)
     ProgramHandle m_clusterProg;
     int m_clusterStage[2] = {0, 1};           // the cluster program's lights, clusters stages

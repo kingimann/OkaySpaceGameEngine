@@ -23,7 +23,7 @@ cube_yup_m_bin75.fbx	clips	-	0 0
 cube_yup_m_bin75.fbx	bbox	-	8.63397408 18 28.6339741 11.3660259 22 31.3660259
 cube_yup_m_bin75.fbx	area	-	40.0000172
 cube_yup_m_bin75.fbx	names	Cube|cube_yup_m_bin75	
-cube_yup_m_bin75.fbx	mat.Cube	-|-	0.899999976 0.100000001 0.100000001 1 0.100000001 0 0 0 0.66 0.575000048 0
+cube_yup_m_bin75.fbx	mat.Cube	-|-	0.899999976 0.100000001 0.100000001 1 0.100000001 0 0 0 0.66 0.5 0
 cube_yup_m_bin75.fbx	flat	-	24 36 1 1
 cube_zup_cm_ascii.fbx	uvsets.0	UVMap	20 20
 cube_zup_cm_ascii.fbx	uvmeshes	-	1
@@ -33,7 +33,7 @@ cube_zup_cm_ascii.fbx	clips	-	0 0
 cube_zup_cm_ascii.fbx	bbox	-	0.0863397494 0.28633976 -0.219999999 0.113660254 0.313660264 -0.180000007
 cube_zup_cm_ascii.fbx	area	-	0.00399999903
 cube_zup_cm_ascii.fbx	names	Cube|cube_zup_cm_ascii	
-cube_zup_cm_ascii.fbx	mat.Cube	-|-	0.899999976 0.100000001 0.100000001 1 0.100000001 0 0 0 0.66 0.575000048 0
+cube_zup_cm_ascii.fbx	mat.Cube	-|-	0.899999976 0.100000001 0.100000001 1 0.100000001 0 0 0 0.66 0.5 0
 cube_zup_cm_ascii.fbx	flat	-	24 36 1 1
 cube_zup_cm_bin.fbx	uvsets.0	UVMap	20 20
 cube_zup_cm_bin.fbx	uvmeshes	-	1
@@ -43,7 +43,7 @@ cube_zup_cm_bin.fbx	clips	-	0 0
 cube_zup_cm_bin.fbx	bbox	-	0.0863397494 0.28633976 -0.219999999 0.113660254 0.313660264 -0.180000007
 cube_zup_cm_bin.fbx	area	-	0.00399999903
 cube_zup_cm_bin.fbx	names	Cube|cube_zup_cm_bin	
-cube_zup_cm_bin.fbx	mat.Cube	cube_zup_cm_bin_tex0.png|-	1 1 1 1 0.100000001 0 0 0 0.66 0.575000048 0
+cube_zup_cm_bin.fbx	mat.Cube	cube_zup_cm_bin_tex0.png|-	1 1 1 1 0.100000001 0 0 0 0.66 0.5 0
 cube_zup_cm_bin.fbx	flat	-	24 36 1 1
 ngon_bin.fbx	uvmeshes	-	0
 ngon_bin.fbx	counts	-	4 2 0 0 8 0

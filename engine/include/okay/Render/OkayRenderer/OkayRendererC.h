@@ -106,6 +106,29 @@ okr_index_buffer  okr_create_index_buffer(okr_renderer* r, const uint32_t* indic
 /* `rgba`: width*height RGBA8, rows top-down. */
 okr_texture       okr_create_texture(okr_renderer* r, int32_t width, int32_t height, const void* rgba, int32_t linear, int32_t clamp);
 okr_target        okr_create_target(okr_renderer* r, const okr_target_desc* desc);
+
+/* ---- textures of any colour format, 2D or cube (okr::Device::CreateTextureLevels) ----
+ * The format numbers are okr::TextureFormat's: RGBA8 4 bytes a texel, RGBA16F 8 (half floats), BC1 / BC4 8 bytes a 4 x 4
+ * block, BC2 / BC3 / BC5 / BC6H (unsigned half floats) / BC7 16. A cube has six square faces (+X, -X, +Y, -Y, +Z, -Z), each
+ * with its levels, one after the other in `levels`. */
+typedef enum okr_format { OKR_FORMAT_RGBA8 = 0, OKR_FORMAT_RGBA16F = 1, OKR_FORMAT_BC1 = 4, OKR_FORMAT_BC2 = 5, OKR_FORMAT_BC3 = 6,
+                          OKR_FORMAT_BC4 = 7, OKR_FORMAT_BC5 = 8, OKR_FORMAT_BC6H = 9, OKR_FORMAT_BC7 = 10 } okr_format;
+typedef struct okr_texture_desc {
+    int32_t width, height;
+    int32_t format;                 /* okr_format */
+    int32_t cube;                   /* 1: six faces (width == height) */
+    int32_t linear, clamp;          /* the default sampling (as okr_create_texture) */
+} okr_texture_desc;
+typedef struct okr_texture_level { const void* data; uint32_t bytes; } okr_texture_level;
+/* `level_count` levels per face: 1, or the whole chain down to 1 x 1; `levels` holds level_count (2D) or 6 * level_count
+ * (cube) entries, each exactly okr_texture_level_bytes long. Invalid (okr_last_error says why) for a wrong count or size, a
+ * cube that is not square, a block format whose size is not a multiple of 4, or a format the device cannot take. */
+okr_texture       okr_create_texture_levels(okr_renderer* r, const okr_texture_desc* desc, const okr_texture_level* levels,
+                                            int32_t level_count);
+/* 1 when the device takes textures of `format` (natively or decoded by bgfx at creation); `cube`: as a cube texture. */
+int32_t           okr_format_usable(const okr_renderer* r, int32_t format, int32_t cube);
+/* Bytes of one width x height level of `format` (0 for a bad format or size). */
+uint32_t          okr_texture_level_bytes(int32_t format, int32_t width, int32_t height);
 okr_texture       okr_target_color(okr_renderer* r, okr_target t);
 okr_program       okr_create_program(okr_renderer* r, const okr_program_desc* desc);
 okr_uniform       okr_find_uniform(okr_renderer* r, okr_program p, const char* name);

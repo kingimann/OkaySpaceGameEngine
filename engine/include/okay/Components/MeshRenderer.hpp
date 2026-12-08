@@ -161,6 +161,10 @@ public:
     /// highlight and their environment reflection by the albedo color (so gold
     /// reflects gold). 0 = dielectric (plastic/wood), 1 = pure metal.
     float metallic = 0.0f;
+    /// Roughness [0,1] for the physically based renderer (OkayRenderer): 0 a mirror, 1 fully rough. -1 (every older
+    /// material) means "from `shininess`" (Blinn-Phong exponent n -> roughness (2 / (n + 2))^(1/4)). Model import sets it
+    /// from glTF's roughness so it reads back exactly; with a metal-roughness map it is the factor the map multiplies.
+    float roughness = -1.0f;
 
     /// Optional matcap (lit-sphere) image, sampled by the camera-space normal.
     /// This is the technique MakeHuman uses for soft, skin-like shading: it bakes

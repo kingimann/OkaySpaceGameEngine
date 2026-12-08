@@ -12,6 +12,7 @@
 #include "okay/Input/Haptics.hpp"
 #include "okay/Input/Gestures.hpp"
 #include "okay/Input/InputHost.hpp"   // storage, accessibility: the host fills them in (stage 4)
+#include "okay/Core/NumberParse.hpp"   // numbers read by our own code: the same on every platform
 #include "okay/Core/StringUtil.hpp"
 #include <algorithm>
 #include <cctype>
@@ -307,9 +308,22 @@ std::string GroupFor(const ActionSet& set, const InputBinding& b) {
 bool LoadResponse(const std::string& action, InputActions::Response& r) {
     const std::string key = "inputresp." + Lower(action);
     if (!okayinput::GetStorage().Has(key)) return false;
-    float v[3] = {0.0f, 1.0f, 1.0f}; int inv[2] = {0, 0};
+    float v[3] = {0.0f, 1.0f, 1.0f}; std::int64_t inv[2] = {0, 0};
     const std::string t = okayinput::GetStorage().GetString(key);
-    if (std::sscanf(t.c_str(), "%f;%f;%f;%d;%d", &v[0], &v[1], &v[2], &inv[0], &inv[1]) < 3) return false;
+    // The fields in order, each after the ';' that ends the one before, as sscanf "%f;%f;%f;%d;%d" read them before, but
+    // by our own reader so every platform reads the same text alike; the three numbers are needed, the two flags
+    // optional. (Only text SaveResponse never writes reads differently from glibc's sscanf: a number with a dangling
+    // exponent letter, "1e;", or a broken "infinity".)
+    std::string_view rest(t);
+    int got = 0;
+    for (int i = 0; i < 5; ++i) {
+        if (i > 0) { if (rest.empty() || rest[0] != ';') break; rest.remove_prefix(1); }
+        const std::size_t n = i < 3 ? numparse::ReadFloat(rest, v[i]) : numparse::ReadLong(rest, inv[i - 3]);
+        if (n == 0) break;
+        rest.remove_prefix(n);
+        ++got;
+    }
+    if (got < 3) return false;
     r.deadzone = std::clamp(v[0], 0.0f, 0.95f); r.curve = std::clamp(v[1], 0.1f, 8.0f);
     r.sensitivity = std::clamp(v[2], 0.05f, 20.0f); r.invertX = inv[0] != 0; r.invertY = inv[1] != 0;
     return true;
@@ -792,7 +806,7 @@ std::string InputActions::ExportBindings() {
 bool InputActions::ImportBindings(const std::string& text) {
     std::size_t pos = text.find('\n');
     if (text.rfind("okayinput ", 0) != 0 || pos == std::string::npos) return false;
-    if (std::atoi(text.c_str() + 10) != 1) return false;   // a newer file than we understand
+    if (numparse::Atoi(std::string_view(text).substr(10)) != 1) return false;   // a newer file than we understand
     bool any = false;
     while (pos != std::string::npos && pos + 1 < text.size()) {
         const std::size_t end = text.find('\n', pos + 1);

@@ -15,6 +15,7 @@
 #include "okay/Components/Canvas.hpp"
 #include "okay/Components/Lifetime.hpp"
 #include "okay/Components/Light.hpp"
+#include "okay/Components/ReflectionProbe.hpp"
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/Mover.hpp"
 #include "okay/Components/ParticleSystem.hpp"
@@ -261,6 +262,19 @@ void RegisterLight() {
     b.Commit();
 }
 
+// ---- ReflectionProbe (saved through the generic record, SceneSerializerRegistry.cpp) ----------------------------
+
+void RegisterReflectionProbe() {
+    PropertyBuilder<ReflectionProbe> b("ReflectionProbe", "reflectionprobe", "Rendering");
+    b.AddVec3("size", &ReflectionProbe::size).Range(0.1, 10000, 0.1).Tooltip("The box it covers, in metres, centred on the object (lined up with the world)")
+     .AddFloat("blendDistance", &ReflectionProbe::blendDistance).Range(0, 1000, 0.05).Tooltip("Metres inside the box over which it fades to the sky")
+     .AddInt("resolution", &ReflectionProbe::resolution).Range(64, 256).Tooltip("Texels per cube face: 64, 128 or 256")
+     .AddFloat("intensity", &ReflectionProbe::intensity).Range(0, 16, 0.01).Tooltip("Brightness of the reflection")
+     .AddBool("boxProjection", &ReflectionProbe::boxProjection).Tooltip("Reflect the box's walls where they are (rooms); off: as if far away (outdoors)")
+     .AddInt("bakeVersion", &ReflectionProbe::bakeVersion).RuntimeOnly().Tooltip("Raised to draw the reflection again");
+    b.Commit();
+}
+
 // ---- SpriteRenderer -----------------------------------------------------------------------
 
 void RegisterSpriteRenderer() {
@@ -305,6 +319,7 @@ void RegisterMeshRenderer() {
      .AddFloat("specular", &MeshRenderer::specular).Range(0, 1, 0.01)
      .AddFloat("shininess", &MeshRenderer::shininess).Range(1, 1024, 1)
      .AddFloat("metallic", &MeshRenderer::metallic).Range(0, 1, 0.01)
+     .AddFloat("roughness", &MeshRenderer::roughness).Range(-1, 1, 0.01).Tooltip("0 a mirror, 1 fully rough; -1: from shininess")
      .AddFloat("reflectivity", &MeshRenderer::reflectivity).Range(0, 1, 0.01)
      .Section("Textures")
      .AddAssetPath("texture", &MeshRenderer::texture, "image")
@@ -742,6 +757,7 @@ void RegisterBuiltinPropertyTable() {
     RegisterCamera();
     RegisterCameraRigs();
     RegisterLight();
+    RegisterReflectionProbe();
     RegisterSpriteRenderer();
     RegisterMeshRenderer();
     RegisterRigidbody2D();

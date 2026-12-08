@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <vector>
 
 inline uint32_t Bits(float f) {
     uint32_t b;
@@ -157,6 +158,19 @@ std::string BufferText(F f) {
     std::string s(n, '\0');
     if (n) f(&s[0], n);
     return s;
+}
+
+// The bytes of `s` for a C function that takes text as a pointer and a count.
+inline const uint8_t* CBytes(const std::string& s) { return reinterpret_cast<const uint8_t*>(s.data()); }
+// BufferText for a C function that writes uint8_t (the `*_c.okay` interfaces): f(out, room) -> the whole length.
+template <class F>
+std::string CBufferText(F f) {
+    return BufferText([&](char* b, uint64_t n) { return f(reinterpret_cast<uint8_t*>(b), n); });
+}
+// One item of `v`, picked by `r`.
+template <class T>
+const T& PickFrom(InputRandom& r, const std::vector<T>& v) {
+    return v[r.Below(uint32_t(v.size()))];
 }
 
 // Bytes for a difference line: printable ASCII as it is, every other byte as \xNN.

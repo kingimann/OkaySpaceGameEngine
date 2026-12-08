@@ -5,7 +5,9 @@
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/ScreenEffects.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -76,6 +78,7 @@ bool ScreenEffects::Init(Device& dev) {
     m_error.clear();
     if (!m_taa.Build(dev, "taa")) { m_error = "taa: " + m_taa.Error(); return false; }
     if (!m_ssr.Build(dev, "ssr")) { m_error = "ssr: " + m_ssr.Error(); m_taa.Destroy(); return false; }
+    if (!m_ssrBlur.Build(dev, "ssrblur")) { m_error = "ssrblur: " + m_ssrBlur.Error(); m_taa.Destroy(); m_ssr.Destroy(); return false; }
     if (!m_quad.Make(dev)) { m_error = "quad: " + dev.LastError(); m_taa.Destroy(); m_ssr.Destroy(); return false; }
     m_dev = &dev;
     return true;
@@ -83,13 +86,15 @@ bool ScreenEffects::Init(Device& dev) {
 
 void ScreenEffects::Destroy() {
     if (m_dev) {
-        for (RenderTargetHandle* t : {&m_motion, &m_surface, &m_weight, &m_ssrOut})
+        for (RenderTargetHandle* t : {&m_motion, &m_surface, &m_weight, &m_ssrOut, &m_blur[0], &m_blur[1]})
             if (t->Valid()) { m_dev->Destroy(*t); *t = RenderTargetHandle{}; }
         for (History& h : m_hist)
             for (RenderTargetHandle& t : h.t) if (t.Valid()) { m_dev->Destroy(t); t = RenderTargetHandle{}; }
     }
     m_taa.Destroy();
     m_ssr.Destroy();
+    m_ssrBlur.Destroy();
+    m_bw = m_bh = 0;
     m_quad.Destroy();
     m_mw = m_mh = m_sw = m_sh = 0;
     for (History& h : m_hist) h = History{};
@@ -131,27 +136,47 @@ void ScreenEffects::Pass(std::uint16_t view, RenderTargetHandle dst, int w, int 
 RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format,
                                            const Mat4& vp, const Vec3& eye, const SsrSettings& s, float startOffset,
                                            const float skyTop[3], const float skyHorizon[3], const float skyBottom[3],
-                                           bool litLinear, const EnvironmentLight& env, bool envOn,
-                                           TextureHandle fallback) {
+                                           bool litSkyReflection, TextureHandle envCube, bool envOn, bool frameLinear,
+                                           float envTopLevel) {
     m_passes = 0;
     if (!m_dev || !frame.Valid() || !m_motion.Valid() || !m_surface.Valid() || !m_weight.Valid()) return {};
     if (!EnsureFrameTarget(*m_dev, m_ssrOut, m_sw, m_sh, m_sf, w, h, format)) { m_error = "ssr target: " + m_dev->LastError(); return {}; }
+    // The blurred copies for rough surfaces: half size, then quarter size.
+    {
+        const int hw = std::max(w / 2, 1), hh = std::max(h / 2, 1), qw = std::max(w / 4, 1), qh = std::max(h / 4, 1);
+        int bw0 = m_bw, bh0 = m_bh, bw1 = std::max(m_bw / 2, 1), bh1 = std::max(m_bh / 2, 1);
+        TextureFormat bf0 = m_bf, bf1 = m_bf;
+        if (!EnsureFrameTarget(*m_dev, m_blur[0], bw0, bh0, bf0, hw, hh, format) ||
+            !EnsureFrameTarget(*m_dev, m_blur[1], bw1, bh1, bf1, qw, qh, format)) { m_error = "ssr blur: " + m_dev->LastError(); return {}; }
+        m_bw = hw; m_bh = hh; m_bf = format;
+        SamplerDesc lin; lin.clamp = true;
+        m_ssrBlur.Uniform4("u_blurTexel", 1.0f / (float)w, 1.0f / (float)h);
+        m_ssrBlur.Texture("src", frame, lin);
+        Pass(view++, m_blur[0], hw, hh, m_ssrBlur);
+        m_ssrBlur.Uniform4("u_blurTexel", 1.0f / (float)hw, 1.0f / (float)hh);
+        m_ssrBlur.Texture("src", m_dev->RenderTargetColor(m_blur[0]), lin);
+        Pass(view++, m_blur[1], qw, qh, m_ssrBlur);
+    }
     SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
+    SamplerDesc linearS; linearS.clamp = true;
+    m_ssr.Texture("blurHalf", m_dev->RenderTargetColor(m_blur[0]), linearS);
+    m_ssr.Texture("blurQuarter", m_dev->RenderTargetColor(m_blur[1]), linearS);
     const Mat4 inv = vp.Inverse();
     m_ssr.Uniform("u_ssrViewProj", vp.m);
     m_ssr.Uniform("u_ssrInvViewProj", inv.m);
     m_ssr.Uniform4("u_ssrEye", eye.x, eye.y, eye.z, s.maxDistance);
     const int steps = s.steps < 1 ? 1 : (s.steps > 48 ? 48 : s.steps);
     m_ssr.Uniform4("u_ssrParams", s.thickness, s.strength, startOffset, (float)steps);
-    m_ssr.Uniform4("u_ssrSkyTop", skyTop[0], skyTop[1], skyTop[2], 1.0f);
+    m_ssr.Uniform4("u_ssrSkyTop", skyTop[0], skyTop[1], skyTop[2], frameLinear ? 1.0f : 0.0f);
     m_ssr.Uniform4("u_ssrSkyHorizon", skyHorizon[0], skyHorizon[1], skyHorizon[2], 1.0f);
-    m_ssr.Uniform4("u_ssrSkyBottom", skyBottom[0], skyBottom[1], skyBottom[2], 1.0f);
+    m_ssr.Uniform4("u_ssrSkyBottom", skyBottom[0], skyBottom[1], skyBottom[2], envTopLevel);
+    if (envCube.Valid()) m_ssr.Texture("env", envCube, linearS);
     m_ssr.Texture("frame", frame, nearest);
     m_ssr.Texture("motion", m_dev->RenderTargetColor(m_motion), nearest);
     m_ssr.Texture("surface", m_dev->RenderTargetColor(m_surface), nearest);
     m_ssr.Texture("weight", m_dev->RenderTargetColor(m_weight), nearest);
-    m_ssr.Uniform4("u_ssrMode", litLinear ? 1.0f : 0.0f);
-    env.Bind(m_ssr, envOn, fallback);
+    const float focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);
+    m_ssr.Uniform4("u_ssrMode", litSkyReflection ? 1.0f : 0.0f, focalHalf, (float)h, envOn ? 1.0f : 0.0f);
     Pass(view++, m_ssrOut, w, h, m_ssr);
     return m_ssrOut;
 }

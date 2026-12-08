@@ -253,7 +253,7 @@ bool DecodeInto(const std::string& path, TextureAsset& a, std::string& err) {
         tex::DdsImage d;
         std::vector<std::uint8_t> rgba;
         std::string why;
-        if (tex::ReadDdsFile(path, &d, &why) && tex::DdsLevelToRGBA8(d, 0, &rgba)) img.Set(d.width, d.height, std::move(rgba));
+        if (tex::ReadDdsFile(path, &d, &why) && tex::DdsLevelToRGBA8(d, 0, &rgba, &why)) img.Set(d.width, d.height, std::move(rgba));
         else err = "cannot load '" + path + "': " + (why.empty() ? std::string("decode failed") : why);
     } else {
         std::string why;

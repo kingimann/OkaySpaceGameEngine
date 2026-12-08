@@ -6,6 +6,7 @@
 //   2. bgfx's OpenGL renderer on Mesa under Xvfb (skipped without a display): the clear program and the lit program with
 //      one light drawn into a read-back target, pixels checked against hand-worked values.
 #include "test_framework.hpp"
+#include "okr_engine_programs.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/ShaderCache.hpp"
@@ -65,7 +66,7 @@ int main() {
         Device& dev = *r->GetDevice();
         int made = 0;
         std::vector<std::pair<std::string, std::string>> cases;   // program, surface
-        for (const char* n : {"clear", "ui", "shadow", "shadow_cutout", "lit", "post", "sky", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "volfog_atlas", "volfog_apply"}) cases.push_back({n, ""});
+        for (const std::string& n : okrtest::EnginePrograms()) cases.push_back({n, ""});
         cases.push_back({"lit", ReadFile(kDir + "terrain.okayshader")});
         cases.push_back({"lit", ReadFile(kDir + "water.okayshader")});
         for (const rhi::PostSource& ps : rhi::PostSources()) cases.push_back({"post", ps.text});
@@ -148,8 +149,19 @@ int main() {
             }
         }
         {   // lit: one white sun straight on, then 60 degrees off (u_object and u_viewProjection identity)
-            const ProgramHandle prog = Make(dev, Build("lit", t));
+            const ProgramBinaries litB = Build("lit", t);
+            const ProgramHandle prog = Make(dev, litB);
             CHECK(prog.Valid());
+            // Every sampler gets a picture: a 1 x 1 white one, or a 1 x 1 black cube for lit's cube samplers (OpenGL
+            // refuses a draw whose 2D and cube samplers share a unit, which unbound ones do).
+            const std::uint8_t white[4] = {255, 255, 255, 255}, black[4] = {0, 0, 0, 255};
+            TextureDesc wd; wd.width = wd.height = 1;
+            const TextureHandle whiteTex = dev.CreateTexture(wd, white);
+            TextureLevel faces[6];
+            for (TextureLevel& f : faces) { f.data = black; f.bytes = 4; }
+            TextureDesc cd; cd.width = cd.height = 1; cd.cube = true;
+            const TextureHandle blackCube = dev.CreateTextureLevels(cd, faces, 1);
+            CHECK(whiteTex.Valid() && blackCube.Valid());
             if (prog.Valid()) {
                 const float v[] = {   // position, normal, colour
                     -1, -1, 0, 0, 0, 1, 1, 1, 1, 1,   1, -1, 0, 0, 0, 1, 1, 1, 1, 1,   1, 1, 0, 0, 0, 1, 1, 1, 1, 1,
@@ -175,6 +187,10 @@ int main() {
                     set("u_lightPos", 0, 0, 0, 0);
                     set("u_lightDir", 0, dy, dz, 10);
                     set("u_lightColor", 1, 1, 1, 0);
+                    for (std::size_t i = 0; i < litB.info.textures.size(); ++i) {
+                        const UniformHandle su = dev.FindUniform(prog, ("s_" + litB.info.textures[i].name).c_str());
+                        if (su.Valid()) dev.SetTexture((std::uint8_t)i, su, litB.info.textures[i].cube ? blackCube : whiteTex, SamplerDesc{});
+                    }
                     CHECK(dev.SetTransientVertices(L, v, 6));
                     dev.SetState(st);
                     dev.Submit(0, prog);
@@ -189,6 +205,8 @@ int main() {
                 CHECK(std::abs(centre(0) - 64) <= 1 && std::abs(centre(1) - 32) <= 1 && std::abs(centre(2) - 128) <= 1);
                 dev.Destroy(prog);
             }
+            dev.Destroy(whiteTex);
+            dev.Destroy(blackCube);
         }
         dev.Destroy(rt);
     }

@@ -467,6 +467,9 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
             else { g.Clear(); }
             if (!g.Baked()) g.Clear();
             if (clear) scene.renderSettings.probes = g;
+        } else if (token == "probegridgpu") {
+            int on = 0; in >> on;
+            if (clear) scene.renderSettings.probes.realtime = on != 0;
         } else if (token == "lightunits") {
             int on = 1; in >> on;
             if (clear) scene.renderSettings.autoBrightness = (on != 0);
@@ -1344,6 +1347,12 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         in >> std::ws;                       // optional metalness
                         int p = in.peek();
                         if (std::isdigit(p) || p == '-' || p == '.') in >> mr->metallic;
+                    }
+                } else if (field == "rough") {
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        float r = -1.0f;
+                        in >> r;
+                        mr->roughness = (std::isfinite(r) && r >= 0.0f) ? std::min(r, 1.0f) : -1.0f;
                     }
                 } else if (field == "specmap") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {

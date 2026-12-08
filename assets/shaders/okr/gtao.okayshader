@@ -1,0 +1,144 @@
+// OkayRenderer: ambient occlusion by horizons (PostPasses.hpp, RecordAo), in the manner of ground-truth ambient
+// occlusion (J. Jimenez, X. Wu, A. Pesce, A. Jarabo, "Practical Realtime Strategies for Accurate Indirect Occlusion",
+// 2016): for each pixel, two slices through the view direction (turned per pixel and per frame), in each the highest
+// horizon on both sides found by stepping through the distance picture, and the share of the cosine-weighted hemisphere
+// above the surface's normal (projected into the slice) that the horizons leave open, integrated in closed form. Our own
+// code, written from the paper's description of the slice integral.
+//   MODE 0: the occlusion of this frame (r, 1 = open) and the pixel's distance (g).
+//   MODE 1: blended with the history read where the pixel was last frame (the motion pass's motion), clamped to this
+//           frame's 3 x 3 neighbourhood; the history is dropped where it comes from outside the picture or from another
+//           surface (its distance differs by more than 10 %): no halo around moving objects.
+//   MODE 2: a 3 x 3 blur that keeps to one surface (weighted by distance), then strength and power; drawn with the
+//           multiply blend onto the frame.
+// Inputs: the motion pass's motion and distance (motion.okayshader MODE 0) and normals (MODE 1).
+shader "Okay/GTAO";
+program;
+define MODE = 0;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;          // x = 1 when texture row 0 is the top
+uniform mat4 u_aoInvViewProj;   // the camera's inverse view-projection, OpenGL clip space, no jitter
+uniform vec4 u_aoEye;           // xyz the camera, w aspect (width / height)
+uniform vec4 u_aoParams;        // x radius (world units), y 1 / (2 tan(fovY / 2)), z this frame's turn (0..1), w history weight
+uniform vec4 u_aoTexel;         // xy one texel, z strength, w power
+texture motion;
+texture surface;
+texture ao;                     // MODE 1: this frame's occlusion; MODE 2: the resolved one
+texture hist;                   // MODE 1: last frame's resolved occlusion
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec2 uv = v_uv;
+    vec2 t = u_aoTexel.xy;
+    vec4 mo = sampleLevel(motion, fl + uv * one, 0.0);
+    if (MODE < 0.5) {
+        color = vec4(1.0, mo.b, 0.0, 1.0);
+        if (mo.a > 0.5) {
+            vec2 ndc = uv * 2.0 - 1.0;
+            vec4 a = u_aoInvViewProj * vec4(ndc, -1.0, 1.0);
+            vec4 b = u_aoInvViewProj * vec4(ndc, 1.0, 1.0);
+            vec3 dir = normalize(b.xyz / b.w - a.xyz / a.w);
+            vec3 P = u_aoEye.xyz + dir * mo.b;
+            vec3 V = -dir;
+            vec3 N = normalize(sampleLevel(surface, fl + uv * one, 0.0).xyz);
+            float R = u_aoParams.x;
+            // The radius on screen: R at this distance, in picture heights (and widths through the aspect).
+            float rv = min(R * u_aoParams.y / max(mo.b, 0.001), 0.25);
+            vec2 rUv = vec2(rv / u_aoEye.w, rv);
+            // Interleaved gradient noise per pixel, turned by the frame (the TAA history averages the turns).
+            float ign = fract(fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))) * 52.9829189 + u_aoParams.z);
+            float jitter = fract(ign * 7.31 + 0.5);
+            float vis = 0.0;
+            for s in 0..2 {
+                float phi = (s + ign) * 1.5707963;
+                vec2 d2 = vec2(cos(phi), sin(phi));
+                // The slice's direction in the world: towards a point a little along d2 at the same distance.
+                vec2 nq = (uv + d2 * rUv * 0.05) * 2.0 - 1.0;
+                vec4 qa = u_aoInvViewProj * vec4(nq, -1.0, 1.0);
+                vec4 qb = u_aoInvViewProj * vec4(nq, 1.0, 1.0);
+                vec3 Q = u_aoEye.xyz + normalize(qb.xyz / qb.w - qa.xyz / qa.w) * mo.b;
+                vec3 sd = Q - P;
+                sd = normalize(sd - V * dot(sd, V) + vec3(0.000001));
+                vec3 axis = normalize(cross(sd, V) + vec3(0.000001));
+                vec3 np = N - axis * dot(N, axis);
+                float npl = max(length(np), 0.0001);
+                float cn = clamp(dot(np / npl, V), -1.0, 1.0);
+                float n = (dot(np, sd) < 0.0 ? -1.0 : 1.0) * acos(cn);   // the normal's angle from V, positive towards +sd
+                float c0 = -1.0;
+                float c1 = -1.0;
+                for k in 0..6 {
+                    float f = (k + jitter) / 6.0;
+                    for side in 0..2 {
+                        float sg = side < 0.5 ? -1.0 : 1.0;
+                        vec2 su = uv + d2 * rUv * (f * sg);
+                        if (su.x > 0.0 && su.x < 1.0 && su.y > 0.0 && su.y < 1.0) {
+                            vec4 m = sampleLevel(motion, fl + su * one, 0.0);
+                            if (m.a > 0.5) {
+                                vec2 sn = su * 2.0 - 1.0;
+                                vec4 sa = u_aoInvViewProj * vec4(sn, -1.0, 1.0);
+                                vec4 sb = u_aoInvViewProj * vec4(sn, 1.0, 1.0);
+                                vec3 S = u_aoEye.xyz + normalize(sb.xyz / sb.w - sa.xyz / sa.w) * m.b;
+                                vec3 dl = S - P;
+                                float ln = length(dl);
+                                float c = dot(dl / max(ln, 0.0001), V);
+                                float fall = clamp((R - ln) / (0.3 * R), 0.0, 1.0);   // samples past 70 % of the radius count less, none past it
+                                c = mix(-1.0, c, fall);
+                                if (side < 0.5) c0 = max(c0, c); else c1 = max(c1, c);
+                            }
+                        }
+                    }
+                }
+                // Horizon angles from the view direction; side 0 is the -sd side (negative angles).
+                float h0 = -acos(clamp(c0, -1.0, 1.0));
+                float h1 = acos(clamp(c1, -1.0, 1.0));
+                h0 = n + max(h0 - n, -1.5707963);
+                h1 = n + min(h1 - n, 1.5707963);
+                float sn0 = sin(n);
+                float cn0 = cos(n);
+                float a0 = -cos(2.0 * h0 - n) + cn0 + 2.0 * h0 * sn0;
+                float a1 = -cos(2.0 * h1 - n) + cn0 + 2.0 * h1 * sn0;
+                vis = vis + npl * 0.25 * (a0 + a1);
+            }
+            color = vec4(clamp(vis * 0.5, 0.0, 1.0), mo.b, 0.0, 1.0);
+        }
+    } else if (MODE < 1.5) {
+        vec4 cur = sampleLevel(ao, fl + uv * one, 0.0);
+        float mn = 1.0;
+        float mx = 0.0;
+        for i in 0..9 {
+            float fi = i;
+            vec2 o = vec2(mod(fi, 3.0) - 1.0, floor(fi / 3.0) - 1.0);
+            float v = sampleLevel(ao, fl + (uv + o * t) * one, 0.0).r;
+            mn = min(mn, v);
+            mx = max(mx, v);
+        }
+        vec2 prev = uv - mo.rg;
+        float w = u_aoParams.w;
+        if (mo.a < 0.5 || prev.x < 0.0 || prev.x > 1.0 || prev.y < 0.0 || prev.y > 1.0) w = 0.0;
+        vec4 h = sampleLevel(hist, fl + prev * one, 0.0);
+        if (abs(h.g - cur.g) > 0.1 * max(cur.g, 0.001)) w = 0.0;   // another surface was there: start again
+        float hv = clamp(h.r, mn, mx);
+        color = vec4(mix(cur.r, hv, w), cur.g, 0.0, 1.0);
+    } else {
+        vec4 c0 = sampleLevel(ao, fl + uv * one, 0.0);
+        float sum = 0.0;
+        float wsum = 0.0;
+        for i in 0..9 {
+            float fi = i;
+            vec2 o = vec2(mod(fi, 3.0) - 1.0, floor(fi / 3.0) - 1.0);
+            vec4 v = sampleLevel(ao, fl + (uv + o * t) * one, 0.0);
+            float wd = exp(-abs(v.g - c0.g) / max(0.05 * c0.g, 0.001));
+            sum = sum + v.r * wd;
+            wsum = wsum + wd;
+        }
+        float a = sum / max(wsum, 0.0001);
+        float k = 1.0 - clamp(u_aoTexel.z, 0.0, 1.0) * (1.0 - pow(clamp(a, 0.0, 1.0), u_aoTexel.w));
+        color = vec4(k, k, k, 1.0);
+    }
+}

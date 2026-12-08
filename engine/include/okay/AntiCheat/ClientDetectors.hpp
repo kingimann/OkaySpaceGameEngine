@@ -29,6 +29,7 @@
 // Written for OkayAntiCheat from Microsoft's Win32 / PE-COFF documentation and the Linux proc(5) manual page; no outside
 // code.
 // ---------------------------------------------------------------------------
+#include "okay/Core/NumberParse.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -306,13 +307,8 @@ namespace maps_scan {
 // sscanf's rules for "%llx" and "%s", written out so the result does not depend on the C library: glibc 2.39 reads a
 // "0x" with no digits after it as 0, newer ones (Ubuntu 26.04's) reject it, and the OkayScript port
 // (okayscript/engine/okayguard/client_detect.okay, ParseMaps) follows the first reading.
-inline bool Space(unsigned char c) { return c == ' ' || (c >= 9 && c <= 13); }
-inline int HexDigit(unsigned char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
+using okay::numparse::detail::HexDigit;   // the shared digit and space tests (okay/Core/NumberParse.hpp)
+inline bool Space(unsigned char c) { return okay::numparse::detail::IsSpace(c); }
 // White space, a sign, a "0x" after a leading 0, hex digits; the value as strtoull gives it (too large: the largest value;
 // a minus wraps). False when no digit came.
 inline bool Hex(const std::string& s, std::size_t& i, std::uint64_t& out) {

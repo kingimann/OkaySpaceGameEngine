@@ -5,4 +5,10 @@ titles: 30000 compared, 0 differ
 markdown: 100000 compared, 0 differ
 blocks: 87059, code blocks: 10126
 tool groups and settings: 36152 compared, 0 differ
+stream assembler: 25634 compared, 0 differ
+stream events: 123854, bad tool inputs: 196
+saved chats: 15000 compared, 0 differ
+chats read back: 6063
+layout: 6000 compared, 0 differ
+runs laid out: 124683
 identical

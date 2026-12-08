@@ -2,7 +2,10 @@ module engine.debug.chat_c
 import okay.mem
 import okay.math
 import engine.debug.chat as ch
+import engine.debug.chat_layout as cl
 import engine.okayinput.text_bytes as tb
+import engine.core.json as js
+import engine.debug.debug_util as du
 
 // The C interface of chat.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The events
 // parser, the token tally and the settings are handles. Text in is a pointer and a count, text out a buffer and its room
@@ -14,7 +17,16 @@ import engine.okayinput.text_bytes as tb
 //   markdown(text, out), code_blocks(text, out), tool_group(command) -> uint32_t, tool_group_name(g, out),
 //   settings_new() -> uint64_t, settings_free(h), settings_load(h, text), settings_text(h, out) (the saved text, then
 //   the floats' bits and the prompt addendum), tool_allowed(h, command, mutates), grouped(n, out),
-//   usage_line(in, cw, cr, output, onPlan, cost, out)
+//   usage_line(in, cw, cr, output, onPlan, cost, out),
+//   stream_new() -> uint64_t, stream_free(h), stream_take(h, event, data), stream_state(h, out) (started, done, failed,
+//   error, text, the message's JSON, the bad tool inputs (each ended by 0x1d), input and output tokens; 0x1f between),
+//   conversation(json, upTo, editIndex, out) (read, saved again, the text history, the last question and its session,
+//   then Retry and Edit: each whether it went, the question and the chat saved after), safe_id(id) -> bool,
+//   ordered(updated and created pairs, one per line, out) (the indexes newest first, one per line),
+//   layout(text, width, widths, lineHeight, barHeight, scale, out): ChatLayout with a measure that adds up a float width
+//   per byte (`widths`: 256 floats, 4 little-endian bytes each); out: width, height, used width, end x and y, then each
+//   run (kind, x, y, w, h, text) and each code block (y, bar height, code, language), floats as their bits' hex, fields
+//   separated by 0x1f, records ended by 0x1e
 // Our own code.
 
 // The parser and the events it gave that the caller has not taken yet.
@@ -199,6 +211,165 @@ function UsageLine(long input, long cw, long cr, long output, bool onPlan, doubl
     return tb.ToC(ch.UsageLine(U(input, cw, cr, output), onPlan, cost), out)
 }
 
+// ---- the stream assembler and the saved chats (design note 108)
+
+unsafe function Stream(unsigned long h) -> ptr<ch.StreamAssembler> { return h as ptr<ch.StreamAssembler> }
+function StreamNew() -> unsigned long {
+    unsafe {
+        ptr<ch.StreamAssembler> h = mem.Alloc(SizeOf<ch.StreamAssembler>()) as ptr<ch.StreamAssembler>
+        *h = ch.NewStreamAssembler()
+        return h as unsigned long
+    }
+}
+function StreamFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ch.StreamAssembler t = *Stream(h)   // moved out: cleaned up when this function ends
+        mem.Free(Stream(h) as ptr<unsigned char>, SizeOf<ch.StreamAssembler>())
+    }
+}
+function StreamTakeC(unsigned long h, unsigned char[] event, unsigned char[] data) {
+    ch.SseEvent e = ch.SseEvent { event = tb.FromC(event), data = tb.FromC(data) }
+    unsafe { ch.StreamTake(ref *Stream(h), e) }
+}
+function StreamState(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ref var a = *Stream(h)
+        s.PushByte(if (ch.StreamStarted(a)) 49 else 48)
+        s.PushByte(31)
+        s.PushByte(if (ch.StreamDone(a)) 49 else 48)
+        s.PushByte(31)
+        s.PushByte(if (ch.StreamFailed(a)) 49 else 48)
+        s.PushByte(31)
+        s.Append(ch.StreamError(a))
+        s.PushByte(31)
+        s.Append(ch.StreamText(a))
+        s.PushByte(31)
+        s.Append(js.WriteText(ch.StreamMessage(a)))
+        s.PushByte(31)
+        List<string> bad = ch.StreamBadInputs(a)
+        for (unsigned long i = 0; i < bad.Length(); i++) {
+            s.Append(bad[i])
+            s.PushByte(29)
+        }
+        s.PushByte(31)
+        s.AppendI64(ch.StreamInputTokens(a))
+        s.PushByte(31)
+        s.AppendI64(ch.StreamOutputTokens(a))
+    }
+    return tb.ToC(s, out)
+}
+function ConversationC(unsigned char[] text, unsigned long upTo, unsigned long editIndex, unsigned char[] out) -> unsigned long {
+    js.Value v = js.Null()
+    string err = string()
+    bool parsed = js.Parse(text, ref v, ref err)
+    ch.Conversation c = ch.Conversation()
+    bool ok = parsed && ch.ConversationFromJson(v, ref c)
+    string s = string(if (ok) "1" else "0")
+    s.PushByte(31)
+    s.Append(js.WriteText(ch.ConversationJson(c)))
+    s.PushByte(31)
+    s.Append(js.WriteText(ch.TextHistory(c, upTo)))
+    s.PushByte(31)
+    unsigned long last = ch.LastUserIndex(c)
+    s.AppendU64(last)
+    s.PushByte(31)
+    s.Append(ch.SessionBefore(c, last))
+    ch.Conversation r = c.Copy()
+    string q = string()
+    bool went = ch.PrepareRetry(ref r, ref q)
+    s.PushByte(31)
+    s.PushByte(if (went) 49 else 48)
+    s.PushByte(31)
+    s.Append(q)
+    s.PushByte(31)
+    s.Append(js.WriteText(ch.ConversationJson(r)))
+    ch.Conversation e = c.Copy()
+    string q2 = string()
+    went = ch.PrepareEdit(ref e, editIndex, ref q2)
+    s.PushByte(31)
+    s.PushByte(if (went) 49 else 48)
+    s.PushByte(31)
+    s.Append(q2)
+    s.PushByte(31)
+    s.Append(js.WriteText(ch.ConversationJson(e)))
+    return tb.ToC(s, out)
+}
+function SafeIdC(unsigned char[] id) -> bool { return ch.SafeId(tb.FromC(id)) }
+function OrderedC(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    List<ch.Conversation> chats = List<ch.Conversation>()
+    List<string> lines = du.Records(tb.FromC(text), 10)
+    for (unsigned long i = 0; i < lines.Length(); i++) {
+        List<string> f = du.Fields(lines[i], 32)
+        ch.Conversation c = ch.Conversation()
+        unsigned long end = 0
+        c.updated = tb.Strtol(f[0], 0, ref end)
+        c.created = tb.Strtol(f[1], 0, ref end)
+        chats.Push(c)
+    }
+    List<unsigned long> v = ch.Ordered(chats)
+    string s = string()
+    for (unsigned long i = 0; i < v.Length(); i++) {
+        s.AppendU64(v[i])
+        s.PushByte(10)
+    }
+    return tb.ToC(s, out)
+}
+
+// A measure that adds up one float width per byte, left to right (the test's).
+struct TableMeasure : cl.Measure {
+    internal List<float> widths
+    public function Width(ref this, string_view piece) -> float {
+        float s = 0.0
+        for (unsigned long i = 0; i < piece.length; i++) { s = s + widths[piece[i] as unsigned long] }
+        return s
+    }
+}
+function Bits(ref string s, float f) {
+    s.AppendHex(math.Bits(f) as unsigned long, 8)
+    s.PushByte(31)
+}
+function LayoutC(unsigned char[] text, float width, unsigned char[] widths, float lineHeight, float barHeight, float scale,
+                 unsigned char[] out) -> unsigned long {
+    TableMeasure m = TableMeasure { widths = List<float>() }
+    for (unsigned long i = 0; i < 256; i++) {
+        unsigned int b = (widths[i * 4] as unsigned int) | ((widths[i * 4 + 1] as unsigned int) << 8) | ((widths[i * 4 + 2] as unsigned int) << 16) |
+                         ((widths[i * 4 + 3] as unsigned int) << 24)
+        m.widths.Push(math.FromBits(b))
+    }
+    cl.Metrics mt = cl.Metrics { lineHeight = lineHeight, barHeight = barHeight, scale = scale }
+    cl.Layout l = cl.LayoutMarkdown(tb.FromC(text), width, ref m, mt)
+    string s = string()
+    Bits(ref s, l.width)
+    Bits(ref s, l.height)
+    Bits(ref s, l.usedW)
+    Bits(ref s, l.endX)
+    Bits(ref s, l.endY)
+    s.PushByte(30)
+    for (unsigned long i = 0; i < l.runs.Length(); i++) {
+        ref var r = l.runs.Get(i)
+        s.AppendI64(r.kind as long)
+        s.PushByte(31)
+        Bits(ref s, r.x)
+        Bits(ref s, r.y)
+        Bits(ref s, r.w)
+        Bits(ref s, r.h)
+        s.Append(r.text)
+        s.PushByte(30)
+    }
+    for (unsigned long i = 0; i < l.code.Length(); i++) {
+        ref var c = l.code.Get(i)
+        Bits(ref s, c.y)
+        Bits(ref s, c.barH)
+        s.Append(c.text)
+        s.PushByte(31)
+        s.Append(c.lang)
+        s.PushByte(30)
+    }
+    return tb.ToC(s, out)
+}
+
 export "C" "okay_debug_chat_" {
     sse_new = SseNew
     sse_free = SseFree
@@ -224,4 +395,12 @@ export "C" "okay_debug_chat_" {
     tool_allowed = ToolAllowed
     grouped = Grouped
     usage_line = UsageLine
+    stream_new = StreamNew
+    stream_free = StreamFree
+    stream_take = StreamTakeC
+    stream_state = StreamState
+    conversation = ConversationC
+    safe_id = SafeIdC
+    ordered = OrderedC
+    layout = LayoutC
 }

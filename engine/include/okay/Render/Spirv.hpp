@@ -191,8 +191,9 @@ public:
     Id MatTimesVec(Id m, Id v);
     Id MatTimesMat(Id a, Id b);
     /// vec4: a separate image and sampler combined (OpSampledImage), then sampled. lod = 0: implicit LOD (fragment
-    /// stage only); else an explicit level of detail (the float value `lod`), allowed in every stage.
-    Id SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod = 0);
+    /// stage only); else an explicit level of detail (the float value `lod`), allowed in every stage. `bias` (with lod 0):
+    /// the implicit level moved by the float value `bias` (Image Operands: Bias; fragment stage only).
+    Id SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod = 0, Id bias = 0);
     /// float: a depth image (ImageVar with depth) and a sampler combined, then compared against `dref` at level 0
     /// (OpImageSampleDrefExplicitLod; the sampler's compare function decides, its filter blends), allowed in every stage.
     Id SampleCompare(Id imageVar, Id samplerVar, Id uv, Id dref);

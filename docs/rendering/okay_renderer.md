@@ -139,6 +139,7 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 78 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
 | 79+ | the motion / SSR / fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
 | 79+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
+| (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
 | last - 2 | the occluders' small depth (`OcclusionCull`) | `lineardepth` |
 | last - 1 | the present copy into a window or host texture (`PresentScene`) | `post` with a copy surface |
@@ -1397,6 +1398,66 @@ edges over N x the shutter; an inverting LUT (strip picture and `.cube` file) in
 the mean, spreads the pixels and moves every frame. `okay_renderer` (Noop): every effect runs when asked and falls back
 with its switch off; the maths against hand-worked values; the settings saved and loaded. Not run on Direct3D, Vulkan or
 Metal; not measured for speed (owner: speed later).
+
+## Render scale and dynamic resolution (branch `local/okr-upscale`, 2026-12-08)
+
+The frame can be drawn smaller than the picture asked for and brought back to full size by TAA, and the size can follow a
+frame-time target.
+
+**What existed and what was extended.** TAA (`ScreenEffects::ApplyTaa`, `taa.okayshader`): the Halton jitter, the motion
+pass's velocities, a Catmull-Rom history read and a YCoCg neighbourhood clamp, all at the drawn size. The editor's own
+"Render scale" (`g_renderScale` in `editor/main.cpp`) and the OkayUI scene view's adaptive scale (`sv::PickRenderScale` in
+`editor/SceneViewCore.hpp`) draw fewer pixels and stretch the picture; neither is inside the renderer and neither
+upscales temporally, so they are left as they are. Nothing in OkayRenderer drew below the output's size. (`python3
+scripts/find_existing.py upscale "render scale" ...` ran out of time after 30 minutes; the search was done with `grep`.)
+TAA was extended in place; no second upscaler.
+
+- **Render scale** (`SceneRenderer::ScreenSettings::upscale`, `UpscaleSettings::renderScale`, 0.5-1, `OKAY_RENDER_SCALE`).
+  Only with TAA. `Draw` takes the output's size and draws everything up to and including the post chain at the drawn size
+  (`DrawnSize`): the colour pass, motion, SSR, GTAO, the volumetric fog, the clouds and every ray-traced pass with its
+  denoiser and GI (they all take the drawn size; the traced history is 32 bytes a drawn pixel). TAA then resolves into the
+  output's size: its history is kept at the output's size; the jitter is in drawn pixels and its cycle is longer below
+  full scale (`JitterFramesFor`: 8 / scale^2, at most 64); each output pixel takes the drawn sample whose jittered point is
+  nearest it, weighted by a Gaussian of the distance in output pixels (sigma half a pixel); the clamp is the drawn 3 x 3's
+  plain min / max box (the tighter variance box threw away details narrower than a drawn pixel in every frame that
+  missed them); with no history the drawn frame is read bilinearly at the pixel's own point. At full scale none of this
+  runs: the frame is the same as before. Views and slots are keyed by the output's size, so a scale change keeps the
+  TAA history. lit reads its material pictures with `sampleBias` (new in the shader language) at a bias of
+  log2(scale), the levels a full-size frame would pick.
+- **Adaptive sharpening** (`sharpen.okayshader`, `ScreenEffects::ApplySharpen`, `UpscaleSettings::sharpen` 0.35,
+  `OKAY_SHARPEN`), below full scale only: an unsharp mask of the four neighbours scaled by (1 - local contrast)^2 (the
+  Michelson contrast of the five pixels' luma), held within a quarter of their range beyond their min / max. Without TAA it
+  is a plain bilinear upscale (so a frame never comes out at the wrong size).
+- **Dynamic resolution** (`RenderScaleController`, `UpscaleSettings::dynamic` / `targetMs`, `OKAY_DYNAMIC_RESOLUTION=<ms>`):
+  the frame time (the device's GPU time where it measures it, else its CPU time) smoothed by an exponential moving average;
+  nothing changes within +/-8 % of the target; above it the scale drops at once to what time-proportional-to-pixels
+  predicts; below it the scale rises by at most 0.1 and only when the larger size is predicted to stay under 95 % of the
+  target; 8 frames' hold after every change; steps of 0.05.
+- **Settings.** `ScreenSettings::upscale` with the environment variables above (the renderer's existing pattern). The
+  player's Settings switches live on the settings branch (`claude/okayrenderer-ui`, `RendererSwitch` in
+  `DisplaySettings.hpp`), which is not on main yet: three rows go at the end of its list there (`RenderScale`,
+  `Sharpening`, `DynamicResolution`); not added here, so that branch does not conflict.
+
+**Checked** (Linux, OpenGL on llvmpipe; `okay_renderer_gl`, `okay_renderer`, `okr_shaders`):
+- A rotated box and thin bars (1.3 output pixels wide, 4 apart) at 64 x 64, edge pixels against a 16-sample reference:
+  TAA at full size 24.9; at 50 % (32 x 32 drawn) the first frame 56.5 and after 64 frames 20.3 (20.4 sharpened).
+- A box moving 1.5 output pixels a frame at 50 %: 0 background pixels brighter than 24 behind it.
+- The traced shadows, mirror reflections, SSR and the volumetric fog at 50 % (160 x 120 asked, 80 x 60 drawn, traced
+  history 153,600 bytes = 32 a drawn pixel) against 100 %: 8 x 8 blocks' brightness differ by 0.46 on average, 7.3 at most.
+- The controller (a modelled frame of 4 ms + 20 ms x scale^2, +/-0.3 ms of noise, target 16.7 ms): settles at 0.80 after
+  one change and stays (0 changes in frames 200-400, none over the target by 5 %); when the load doubles it steps to 0.55
+  on the first frame; back up to 0.75 when it goes back.
+- At full scale every existing TAA and ray-tracing step passes unchanged; `sampleBias` builds for GLSL, HLSL, MSL and
+  SPIR-V (the SPIR-V checker and the MSL checker learnt the Bias operand and `bias()`).
+
+**Not done:** the dynamic scale on llvmpipe follows the device's CPU time (no GPU timer queries there); not measured on a
+GPU; a change of size starts the drawn-size histories again (GTAO, clouds, the traced history); the editor's own render
+scale still stretches without TAA; the Settings rows wait for the settings branch. Direct3D, Vulkan, Metal: unverified.
+
+Written from: temporal supersampling and upsampling by reprojection with a jittered sample pattern and a neighbourhood
+clamp (L. Yang, D. Nehab, P. Sander, P. Sitthi-amorn, J. Lawrence, H. Hoppe, "Amortized supersampling", SIGGRAPH Asia
+2009; B. Karis, "High quality temporal supersampling", SIGGRAPH 2014 course), the Halton sequence, the unsharp mask and
+Michelson contrast, and a moving-average feedback controller with a dead band. Our own code; no other project's code read.
 
 ## Next: the plan after stage 3 (item 6)
 

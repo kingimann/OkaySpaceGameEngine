@@ -68,6 +68,63 @@ int main() {
     RUN_SUITE("okay_renderer");
     SetEnv("OKAY_RENDERER", nullptr);   // the developer's own setting must not decide these results
 
+    TEST_STEP("dynamic resolution: the render scale settles on a fixed load and steps down under a load spike");
+    {
+        // A modelled frame: 4 ms that do not depend on the size, plus 20 ms for every full-size frame's pixels (time
+        // proportional to scale^2), with a little noise; the target 16.7 ms. The scale that just fits: sqrt(12.7 / 20) = 0.80.
+        UpscaleSettings us;
+        us.dynamic = true;
+        us.targetMs = 16.7f;
+        RenderScaleController ctl;
+        std::uint32_t seed = 7u;
+        auto noise = [&]() { seed = seed * 1664525u + 1013904223u; return ((double)(seed >> 8) / 16777216.0 - 0.5) * 0.6; };   // +/- 0.3 ms
+        double load = 20.0, last = 0.0;
+        int changesLate = 0, overLate = 0;
+        float lateMin = 1.0f, lateMax = 0.0f;
+        for (int f = 0; f < 400; ++f) {
+            const float sc = ctl.Scale();
+            const double ms = 4.0 + load * (double)sc * sc + noise();
+            const int before = ctl.Changes();
+            ctl.Update(ms, us);
+            if (f >= 200) { changesLate += ctl.Changes() - before; overLate += ms > us.targetMs * 1.05 ? 1 : 0; lateMin = std::min(lateMin, sc); lateMax = std::max(lateMax, sc); }
+            last = ms;
+        }
+        std::printf("  fixed load: settled at %.2f (frames 200-400 between %.2f and %.2f, %d changes, %d frames over 5 %% above the"
+                    " target), last frame %.1f ms, %d changes in all\n", ctl.Scale(), lateMin, lateMax, changesLate, overLate, last, ctl.Changes());
+        CHECK(changesLate == 0);                       // no oscillation once settled
+        CHECK(lateMin >= 0.7f && lateMax <= 0.8f);     // at or just under the scale that fits
+        CHECK(overLate == 0);
+        // The spike: the size-dependent cost doubles for 120 frames (sqrt(12.7 / 40) = 0.56 fits), then goes back.
+        const float settled = ctl.Scale();
+        load = 40.0;
+        int framesToStep = -1, overDuring = 0;
+        for (int f = 0; f < 120; ++f) {
+            const float sc = ctl.Scale();
+            const double ms = 4.0 + load * (double)sc * sc + noise();
+            ctl.Update(ms, us);
+            if (framesToStep < 0 && ctl.Scale() < settled) framesToStep = f + 1;
+            if (f >= 40) overDuring += ms > us.targetMs * 1.05 ? 1 : 0;
+        }
+        const float spiked = ctl.Scale();
+        load = 20.0;
+        for (int f = 0; f < 200; ++f) { const float sc = ctl.Scale(); ctl.Update(4.0 + load * (double)sc * sc + noise(), us); }
+        std::printf("  load spike: stepped down after %d frames to %.2f (over the target by 5 %% in %d of frames 40-120); back up to %.2f"
+                    " when the load went back\n", framesToStep, spiked, overDuring, ctl.Scale());
+        CHECK(framesToStep > 0 && framesToStep <= 6);
+        CHECK(spiked <= 0.6f && spiked >= 0.5f);
+        CHECK(overDuring == 0);
+        CHECK(ctl.Scale() >= 0.7f);
+        // The jitter cycle and the drawn size.
+        int rw = 0, rh = 0;
+        DrawnSize(1920, 1080, 0.5f, rw, rh);
+        CHECK(rw == 960 && rh == 540);
+        DrawnSize(1280, 720, 1.0f, rw, rh);
+        CHECK(rw == 1280 && rh == 720);
+        DrawnSize(101, 55, 0.67f, rw, rh);
+        CHECK(rw == 68 && rh == 37);
+        CHECK(JitterFramesFor(8, 1.0f) == 8 && JitterFramesFor(8, 0.5f) == 32 && JitterFramesFor(8, 0.25f) == 64);
+    }
+
     TEST_STEP("backend names and the request");
     {
         Backend b;

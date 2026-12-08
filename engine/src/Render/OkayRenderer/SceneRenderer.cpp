@@ -294,7 +294,7 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     list.push_back({"ddgi", "", none, "ddgi", ""});                                 // compute
     list.push_back({"rtskin", "", {{"MODE", 0.0f}}, "rtskin (MODE 0)", ""});        // compute: skinning for the rays
     list.push_back({"rtskin", "", {{"MODE", 1.0f}}, "rtskin (MODE 1)", ""});        // compute: their boxes
-    for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "ssr", "ssrblur", "volfog_atlas", "volfog_apply", "envlight"})
+    for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "sharpen", "ssr", "ssrblur", "volfog_atlas", "volfog_apply", "envlight"})
         list.push_back({n, "", none, n, ""});
     list.push_back({"sky", "", {{"CUBE", 1.0f}}, "sky (CUBE)", ""});
     list.push_back({"ssr", "", {{"MASK", 1.0f}}, "ssr (MASK)", ""});   // the hit mask the ray-traced reflections read
@@ -417,6 +417,16 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     off("OKAY_BOKEH", s.camera.bokeh);
     off("OKAY_MOTION_BLUR", s.camera.motionBlur);
     off("OKAY_FILM_GRAIN", s.camera.filmGrain);
+    if (const char* v = std::getenv("OKAY_RENDER_SCALE")) {   // 0.5 or 50 (per cent)
+        const float f = (float)std::atof(v);
+        if (f > 0.0f) s.upscale.renderScale = std::min(std::max(f > 1.0f ? f / 100.0f : f, 0.5f), 1.0f);
+    }
+    if (const char* v = std::getenv("OKAY_SHARPEN")) s.upscale.sharpen = std::min(std::max((float)std::atof(v), 0.0f), 1.0f);
+    if (const char* v = std::getenv("OKAY_DYNAMIC_RESOLUTION")) {   // the target frame time in ms; 0 / off: none
+        const float ms = (float)std::atof(v);
+        s.upscale.dynamic = ms > 0.0f;
+        if (ms > 0.0f) s.upscale.targetMs = ms;
+    }
 }
 } // namespace
 
@@ -658,7 +668,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "motion", "taa", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "envlight", "cluster"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "motion", "taa", "sharpen", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "envlight", "cluster"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -1907,8 +1917,10 @@ bool SceneRenderer::RenderTo(const Scene& scene, const Mat4& vp, const Vec3& eye
     return true;
 }
 
-bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
+bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, int outW, int outH, const float clear[4],
                          const GameObject* ignore, int samples, RenderTargetHandle& picture) {
+    // `outW` x `outH`: the picture asked for. `w` x `h` (set below): the size drawn, smaller at a render scale below 1.
+    int w = outW, h = outH;
     // Reflection probes first: a probe that changed is drawn again in frames of its own (this function, once per face),
     // before anything of this frame is submitted.
     // The data picture too (split-sum table, light masks, light probes; GPU light probes drawn when the scene changed): its
@@ -1986,6 +1998,27 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // this frame (which stays the fallback). Its programs are built now: building runs a device frame.
     const bool volOn = volWanted && (hdr || !rs.tonemap) && linearDepthReady() &&
         ensure(m_volTried, m_volOk, "volumetric fog", [&](std::string& why) { const bool k = m_volFog.Init(m_dev); if (!k) why = m_volFog.Error(); return k; });
+    // The render scale (UpscaleSettings; docs "Render scale and dynamic resolution"): with TAA the frame is drawn smaller
+    // and TAA brings it to the output's size. Dynamic: the scale follows the frame time (the GPU's where it is measured,
+    // else the device's CPU time for the last frame).
+    float scale = 1.0f;
+    if (taaOn && !m_bakingProbe && screenReady()) {   // (built now: building runs a device frame)
+        const UpscaleSettings& up = m_screenSettings.upscale;
+        if (up.dynamic) {
+            const FrameStats fs = m_dev.LastFrame();
+            scale = m_scaleCtl.Update(fs.gpuMs > 0.0 ? fs.gpuMs : fs.cpuMs, up);
+        } else {
+            scale = up.renderScale;
+            m_scaleCtl.Reset(std::min(std::max(scale, up.minScale), up.maxScale));
+        }
+    }
+    DrawnSize(outW, outH, scale, w, h);
+    if (w == outW && h == outH) scale = 1.0f;
+    m_lastScale = scale;
+    m_stats.renderScale = scale;
+    m_stats.renderWidth = (std::uint32_t)w; m_stats.renderHeight = (std::uint32_t)h;
+    // Below full scale the material pictures are read at sharper mip levels (the levels a full-size frame would pick).
+    const float mipBiasU[4] = {scale < 1.0f ? std::log2(scale) : 0.0f, 0.0f, 0.0f, 0.0f};
     if (w <= 0 || h <= 0 || !EnsureTargets(w, h, hdr, samples, chain)) {
         m_error = "the colour target could not be made: " + m_dev.LastError();
         return false;
@@ -2048,7 +2081,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     Mat4 litAoPrevVp;
     {
         const bool aoWantedNow = m_screenSettings.ao && (chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled());
-        const int slot = (!m_bakingProbe && aoWantedNow && m_screenSettings.aoHorizon) ? FindViewSlot(vp, w, h) : -1;
+        const int slot = (!m_bakingProbe && aoWantedNow && m_screenSettings.aoHorizon) ? FindViewSlot(vp, outW, outH) : -1;
         float strength = 1.0f, power = 1.0f;
         if (slot >= 0) litAoTex = m_post.HorizonAo(w, h, hdr, slot, strength, power);
         if (litAoTex.Valid()) {
@@ -2175,10 +2208,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
     // ---- the colour pass ----------------------------------------------------------------------------------------------
     // With TAA every frame is drawn a sub-pixel off (the Halton cycle): `cvp` is the colour pass's view-projection.
+    // Below full scale the cycle is longer (JitterFramesFor), so every output pixel gets drawn samples near it.
     Mat4 cvp = vp;
+    float jx = 0.0f, jy = 0.0f;   // in drawn pixels
     if (taaOn) {
-        float jx = 0.0f, jy = 0.0f;
-        TaaJitter(m_frame, m_screenSettings.taa.jitterFrames, &jx, &jy);
+        TaaJitter(m_frame, JitterFramesFor(m_screenSettings.taa.jitterFrames, scale), &jx, &jy);
         cvp = JitterMatrix(2.0f * jx / (float)w, 2.0f * jy / (float)h) * vp;
     }
     // The volumetric clouds (Sky.hpp), in the views before the colour view: a quarter of the pixels, steadied over frames
@@ -2189,7 +2223,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         cf.eye = eye;
         cf.width = w; cf.height = h;
         cf.frame = m_frame;
-        const int slot = FindViewSlot(vp, w, h);
+        const int slot = FindViewSlot(vp, outW, outH);
         cf.slot = slot >= 0 ? slot : 0;
         cf.prevVp = slot >= 0 ? m_views[slot].vp : vp;
         cf.historyOk = slot >= 0;
@@ -2375,6 +2409,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const float timeU[4] = {Time::ElapsedTime(), 0.0f, 0.0f, 0.0f};   // a surface's `time` (Time::ElapsedTime, as GL)
         Uniform("u_time", timeU);
         Uniform("u_frame", frameU);
+        Uniform("u_mipBias", mipBiasU);   // the render scale's mip bias (0 at full scale)
         Uniform("u_ambientSky", ambSkyU);
         Uniform("u_ambientGround", ambGroundU);
         Uniform("u_skyTop", skyTop);
@@ -2848,7 +2883,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const bool screenFx = (taaOn || ssrOn || aoHorizon || mbWanted) &&
         screenReady() && m_screenFx.EnsureTargets(w, h, needSurface);
     if (screenFx) {
-        m_viewSlot = PickViewSlot(vp, w, h);
+        m_viewSlot = PickViewSlot(vp, outW, outH);
         DrawMotion(postView++, 0, cvp, vp, eye, w, h);
         m_stats.screenPasses += needSurface ? 2 : 1;
         if (needSurface) DrawMotion(postView++, 1, cvp, vp, eye, w, h);
@@ -3018,13 +3053,26 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
     // ---- temporal anti-aliasing on the finished picture -----------------------------------------------------------------
     if (screenFx && taaOn) {
-        const RenderTargetHandle t = m_screenFx.ApplyTaa(postEnd, m_dev.RenderTargetColor(readFrom), w, h, m_screenSettings.taa, m_viewSlot);
-        if (t.Valid()) { readFrom = t; m_stats.taa = true; m_stats.screenPasses += 1; }
+        const RenderTargetHandle t = m_screenFx.ApplyTaa(postEnd, m_dev.RenderTargetColor(readFrom), w, h, m_screenSettings.taa, m_viewSlot,
+                                                         outW, outH, jx, jy);
+        if (t.Valid()) { readFrom = t; m_stats.taa = true; m_stats.upscaled = w != outW || h != outH; m_stats.screenPasses += 1; }
         else Log::Error("[OkayRenderer] temporal anti-aliasing: ", m_screenFx.Error());
+    }
+    // ---- below full scale: adaptive sharpening of the upscaled picture (or, if TAA did not run, a plain upscale) ---------
+    if (w != outW || h != outH) {
+        const int inW = m_stats.taa ? outW : w, inH = m_stats.taa ? outH : h;
+        const float strength = m_stats.taa ? m_screenSettings.upscale.sharpen : 0.0f;
+        RenderTargetHandle sh;
+        if (strength > 0.0f || !m_stats.taa) sh = m_screenFx.ApplySharpen(postEnd, m_dev.RenderTargetColor(readFrom), inW, inH, outW, outH, strength);
+        if (sh.Valid()) { readFrom = sh; m_stats.sharpened = strength > 0.0f; m_stats.screenPasses += 1; }
+        else if (!m_stats.taa) {
+            m_error = "the render scale needs TAA or the sharpening pass to reach the output's size";
+            return false;
+        }
     }
     if (screenFx) {
         ViewState& vs = m_views[m_viewSlot];
-        vs.vp = vp; vs.w = w; vs.h = h; vs.lastFrame = m_frame;
+        vs.vp = vp; vs.w = outW; vs.h = outH; vs.lastFrame = m_frame;
         if ((m_frame % 300u) == 0u)
             for (auto it = vs.models.begin(); it != vs.models.end();)
                 it = m_frame - it->second.frame > 300u ? vs.models.erase(it) : std::next(it);

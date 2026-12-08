@@ -662,6 +662,17 @@ int main() {
         CHECK(Has(ErrorOf(Prog("", "vec3 x = u_view * a_position; " + kClip, "")), "mat4 multiplies"));
         CHECK(Has(ErrorOf(Prog("texture t;", "vec4 c = sample(t, vec2(0.0)); " + kClip, "")), "fragment stage"));
         CHECK(ErrorOf(Prog("texture t;", "vec4 c = sampleLevel(t, vec2(0.0), 0.0); " + kClip, "")) == "");
+        // sampleBias: fragment stage, programs only; each target's own form (GLSL texture(t, uv, b), HLSL SampleBias,
+        // MSL bias(), SPIR-V's Bias image operand, which our checker validates).
+        CHECK(Has(ErrorOf(Prog("texture t;", "vec4 c = sampleBias(t, vec2(0.0), -1.0); " + kClip, "")), "fragment stage"));
+        CHECK(Has(oshader::Compile("texture t; surface { albedo = sampleBias(t, uv, -1.0).rgb; }").FirstError(), "only in programs"));
+        {
+            const CompiledProgram b = oshader::CompileProgram(Prog("texture t; uniform vec4 u_b;", kClip, "color = sampleBias(t, vec2(0.5), u_b.x);"));
+            CHECK(b.ok);
+            CHECK(Has(b.fragment.glsl, "texture(") && Has(b.fragment.glsl, "u_b.x)") && Has(b.fragment.hlsl, "SampleBias(") && Has(b.fragment.msl, "bias("));
+            spirv::ModuleInfo binfo;
+            CHECK(!b.fragment.spirv.empty() && spirv::Validate(b.fragment.spirv, &binfo).empty());
+        }
         CHECK(Has(ErrorOf(Prog("", kClip + std::string(" discard;"), "")), "fragment stage"));
         CHECK(Has(ErrorOf(Prog("", kClip, "surface; surface;")), "once"));
         CHECK(Has(ErrorOf(Prog("", kClip, "") + "surface { }"), "belongs in a surface"));

@@ -1,0 +1,10 @@
+urls, locations and dot segments: 60000 compared, 0 differ
+urls read: 19565, locations resolved: 17345
+header lines, requests and ranges: 40000 compared, 0 differ
+requests built: 2316
+responses: 25000 compared, 0 differ
+answers read whole: 24338, connections with a body read: 6242, reusable: 907
+cookie jar steps: 80000 compared, 0 differ
+cookies stored: 18041
+content ranges and error names: 50018 compared, 0 differ
+identical

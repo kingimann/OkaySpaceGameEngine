@@ -1400,8 +1400,13 @@ void SceneRenderer::FollowSettings(bool force) {
     if (!force && gen == m_settingsGen) return;
     m_settingsGen = gen;
     ScreenFromSettings(m_screenSettings);
+    // The process-wide switches (GPU culling, the ray-traced parts, the decals): set when the settings change, and at
+    // start only when someone chose (a level, or a switch of their own): a renderer starting up (a test's second one, an
+    // editor view) does not undo what the process set them to.
+    bool chosen = DisplaySettings::QualityChosen();
+    for (int i = 0; i < kRendererSwitches && !chosen; ++i) chosen = DisplaySettings::RendererSwitchChosen((RS)i);
+    if (force && !chosen) return;
     GpuShadowCulling() = DisplaySettings::EffectiveRendererSwitch(RS::GpuCulling) != 0;
-    // The ray-traced parts (process-wide switches, as the tests set them) and the decals.
     RayTracedOcclusion() = DisplaySettings::EffectiveRendererSwitch(RS::RayTracedOcclusion) != 0 ? 1.0f : 0.0f;
     RayTracedGI() = DisplaySettings::EffectiveRendererSwitch(RS::RayTracedGi) != 0;
     RayTracedReflections() = DisplaySettings::EffectiveRendererSwitch(RS::RayTracedReflections) != 0;

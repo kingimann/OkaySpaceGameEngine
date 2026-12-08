@@ -324,6 +324,9 @@ public:
         ScreenSettings();
     };
     ScreenSettings& Screen() { return m_screenSettings; }
+    /// Follow DisplaySettings' renderer switches now (as the next frame would), outside a frame: never between a frame's
+    /// submissions (it may build programs). For a host that changed the settings between frames, and tests.
+    void FollowSettingsNow() { FollowSettings(false); }
     /// The volumetric fog's passes (tests read its atlas back for diagnostics).
     VolumetricFog& VolumetricFogPasses() { return m_volFog; }
     /// The sky pass (tests read the atmosphere's tables and the clouds' shadow map back through SkyPass::Parts).

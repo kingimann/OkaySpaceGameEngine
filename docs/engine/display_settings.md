@@ -137,9 +137,10 @@ the next frame after `Generation()` moves).
 
 **No level chosen** (a new install, the editor until a level is picked): the renderer as it ships, every feature on (rule
 17), ray tracing included, with High's shadows and texture memory; the editor says "(not chosen: every feature on)".
-Ray tracing is on only at **Ultra** among the levels: measured with `okay-render-bench` on llvmpipe (CPU rasteriser, so
-compute work is far slower than on a graphics card) it costs more than the whole High level adds (figures in the PR); High
-keeps the shadow maps. Unverified on a graphics card, where it may be cheap enough for High.
+Ray tracing is on only at **Ultra** among the levels: measured with `okay-render-bench` on llvmpipe (a CPU rasteriser,
+where compute work is far slower than on a graphics card; 320 x 180, 4 samples, two paired rounds, 2026-12-08) it about
+halves the frame rate: simple 20-21 fps against 29-31 without, shadows 12 against 22-23, many_objects 3.1 against 6.1. That
+is too much for High, which keeps the shadow maps. Unverified on a graphics card, where it may be cheap enough for High.
 
 **The game Settings screen** shows four lists (Smooth edges, Shadow quality, Shading in corners, Ray tracing) and four
 switches (Reflections, Light beams in fog, Many lights, Realistic sky) in two rows across the panel, so it still fits a

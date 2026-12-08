@@ -530,7 +530,7 @@ Back to the [code index](../code_index.md). 88 headers, 594 names.
 - `Atoi` function, line 334: C's atoi as glibc does it: ReadLong's value with only its low 32 bits kept (0 when there is no number).
 - `GText` function, line 344: printf's "%g" of 'v', with NaN and infinity written the same on every C runtime: "nan" or "-nan" by the sign bit and
 - `FixedText` function, line 355: printf's "%.*f" of 'v' ('decimals' digits after the point), with NaN and infinity written as GText writes them (a
-- `StreamReader` struct, line 370: 'std::istringstream in(text); in >> x' in the "C" locale, as libstdc++ does it, but by our own code, so a text reads
+- `StreamReader` struct, line 371: 'std::istringstream in(text); in >> x' in the "C" locale, as libstdc++ does it, but by our own code, so a text reads
 
 ## `engine/include/okay/Core/PathSafety.hpp`
 

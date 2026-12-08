@@ -110,25 +110,25 @@ function Unescape(string_view s) -> string {
 // InputBinding::Parse.
 public function Parse(string_view textIn) -> Binding {
     Binding b = Binding()
-    string low = tb.LowerCopy(tb.TrimBytes(textIn))
-    string_view text = low.AsStr()
-    bool padKind = tb.Begins(text, "pad:") || tb.Begins(text, "stick:") || tb.Begins(text, "dpad")
-    long at = tb.FindLastByte(text, 64)
+    string low = text.ToLower(text.Trim(textIn))
+    string_view lowText = low.AsStr()
+    bool padKind = text.StartsWith(lowText, "pad:") || text.StartsWith(lowText, "stick:") || text.StartsWith(lowText, "dpad")
+    long at = tb.FindLastByte(lowText, 64)
     if (padKind && at >= 0) {
-        string_view n = tb.TrimBytes(tb.From(text, (at + 1) as unsigned long))
+        string_view n = text.Trim(tb.From(lowText, (at + 1) as unsigned long))
         if (n.length == 1 && n[0] >= 48 && n[0] < 56) {
             b.player = (n[0] as int) - 48
         } else {
             return b   // a bad controller index is not a binding
         }
-        text = tb.TrimBytes(tb.Sub(text, 0, at as unsigned long))
+        lowText = text.Trim(text.ByteRange(lowText, 0, at as unsigned long))
     }
-    long colon = tb.FindByte(text, 58, 0)
-    string_view kind = text
+    long colon = tb.FindByte(lowText, 58, 0)
+    string_view kind = lowText
     string_view arg = ""
     if (colon >= 0) {
-        kind = tb.Sub(text, 0, colon as unsigned long)
-        arg = tb.TrimBytes(tb.From(text, (colon + 1) as unsigned long))
+        kind = text.ByteRange(lowText, 0, colon as unsigned long)
+        arg = text.Trim(tb.From(lowText, (colon + 1) as unsigned long))
     }
     if (kind == "dpad") {
         b.kind = DPAD
@@ -237,7 +237,7 @@ function KeyText(unsigned char key, ref string out) {
     } else {
         string n = string()
         k.KeyName(key, ref n)
-        out.Append(tb.LowerCopy(n))
+        out.Append(text.ToLower(n))
     }
 }
 
@@ -708,7 +708,7 @@ function Nums(string_view s) -> List<float> {
         long j = tb.FindByte(s, 44, i)
         unsigned long e = s.length
         if (j >= 0) { e = j as unsigned long }
-        string_view t = tb.Sub(s, i, e)
+        string_view t = text.ByteRange(s, i, e)
         if (t.length > 0) { o.Push(Atof(t) as float) }
         i = e + 1
     }
@@ -723,9 +723,9 @@ function NameArgs(string_view t, ref string_view name, ref string_view args) -> 
         args = ""
         return true
     }
-    name = tb.Sub(t, 0, lp as unsigned long)
+    name = text.ByteRange(t, 0, lp as unsigned long)
     if (t[t.length - 1] != 41) { return false }
-    args = tb.Sub(t, (lp + 1) as unsigned long, t.length - 1)
+    args = text.ByteRange(t, (lp + 1) as unsigned long, t.length - 1)
     return true
 }
 
@@ -797,7 +797,7 @@ public function ParseProcessors(string_view t, ref List<Processor> out) -> bool 
         while (j < t.length && t[j] != 32 && t[j] != 59) { j++ }
         if (j > i) {
             Processor p = Processor()
-            if (!ParseProcessor(tb.Sub(t, i, j), ref p)) { return false }
+            if (!ParseProcessor(text.ByteRange(t, i, j), ref p)) { return false }
             list.Push(p)
         }
         i = j
@@ -2249,7 +2249,7 @@ public function ExportOverrides(ActionSet s, ref string out) {
         bool add = s2 < 0
         if (!add) {
             string probe = string(" ")
-            probe.Append(tb.Sub(kl, (s1 + 1) as unsigned long, s2 as unsigned long))
+            probe.Append(text.ByteRange(kl, (s1 + 1) as unsigned long, s2 as unsigned long))
             probe.PushByte(32)
             add = s2 == s1 + 1 || text.Find(o.AsStr(), probe.AsStr()) < 0
         }
@@ -2276,13 +2276,13 @@ public function ImportOverrides(ref ActionSet s, string_view t) -> int {
     while (i < t.length) {
         long e0 = tb.FindByte(t, 10, i)
         unsigned long e = if (e0 < 0) t.length else e0 as unsigned long
-        string lineText = string(tb.Sub(t, i, e))
+        string lineText = string(text.ByteRange(t, i, e))
         string_view line = lineText.AsStr()
         i = e + 1
-        if (tb.Begins(line, "ovlist ")) {   // a whole list: "ovlist <action> <kind> <part>... [group=G];..."
+        if (text.StartsWith(line, "ovlist ")) {   // a whole list: "ovlist <action> <kind> <part>... [group=G];..."
             long s1 = tb.FindByte(line, 32, 7)
             long ai = -1
-            if (s1 >= 0) { ai = Find(s, tb.Sub(line, 7, s1 as unsigned long)) }
+            if (s1 >= 0) { ai = Find(s, text.ByteRange(line, 7, s1 as unsigned long)) }
             if (ai < 0) {
                 if (s1 >= 0) { KeepLine(ref s, line) }
                 continue
@@ -2293,7 +2293,7 @@ public function ImportOverrides(ref ActionSet s, string_view t) -> int {
             while (ok && j <= line.length) {
                 long semi0 = tb.FindByte(line, 59, j)
                 unsigned long semi = if (semi0 < 0) line.length else semi0 as unsigned long
-                string_view spec = tb.Sub(line, j, semi)
+                string_view spec = text.ByteRange(line, j, semi)
                 j = semi + 1
                 BindingSpec b = BindingSpec()
                 unsigned long q = 0
@@ -2301,13 +2301,13 @@ public function ImportOverrides(ref ActionSet s, string_view t) -> int {
                 while (q < spec.length) {
                     long sp0 = tb.FindByte(spec, 32, q)
                     unsigned long sp = if (sp0 < 0) spec.length else sp0 as unsigned long
-                    string_view tok = tb.Sub(spec, q, sp)
+                    string_view tok = text.ByteRange(spec, q, sp)
                     q = sp + 1
                     if (tok.length == 0) { continue }
                     if (first) {
                         ok = ParseBindingKind(tok, ref b.kind)
                         first = false
-                    } else if (tb.Begins(tok, "group=")) {
+                    } else if (text.StartsWith(tok, "group=")) {
                         b.group = string(tb.From(tok, 6))
                     } else if (Parse(tok).kind == NONE) {
                         ok = false
@@ -2326,18 +2326,18 @@ public function ImportOverrides(ref ActionSet s, string_view t) -> int {
             continue
         }
         // Only "ov" and "ovlist" lines live here; anything else is skipped and not kept.
-        if (!tb.Begins(line, "ov ")) { continue }
+        if (!text.StartsWith(line, "ov ")) { continue }
         long s1 = tb.FindByte(line, 32, 3)
         long s2 = if (s1 < 0) -1 else tb.FindByte(line, 32, (s1 + 1) as unsigned long)
         if (s2 < 0) { continue }
-        string_view name = tb.Sub(line, 3, s1 as unsigned long)
-        int bi = tb.Atoi(tb.Sub(line, (s1 + 1) as unsigned long, s2 as unsigned long))
+        string_view name = text.ByteRange(line, 3, s1 as unsigned long)
+        int bi = tb.Atoi(text.ByteRange(line, (s1 + 1) as unsigned long, s2 as unsigned long))
         List<string> parts = List<string>()
         unsigned long j = (s2 + 1) as unsigned long
         while (j <= line.length) {
             long c0 = tb.FindByte(line, 44, j)
             unsigned long c = if (c0 < 0) line.length else c0 as unsigned long
-            parts.Push(string(tb.Sub(line, j, c)))
+            parts.Push(string(text.ByteRange(line, j, c)))
             j = c + 1
         }
         long ai = Find(s, name)
@@ -2398,7 +2398,7 @@ public function ParseList(string_view t) -> List<Binding> {
     unsigned long start = 0
     for (unsigned long i = 0; i <= t.length; i++) {
         if (i == t.length || t[i] == 59) {
-            Binding b = Parse(tb.Sub(t, start, i))
+            Binding b = Parse(text.ByteRange(t, start, i))
             if (b.kind != NONE) { list.Push(b) }
             start = i + 1
         }

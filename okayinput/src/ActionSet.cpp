@@ -17,7 +17,7 @@ namespace {
 float Comp(const InputValue& v, int i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; }
 void SetComp(InputValue& v, int i, float f) { (i == 0 ? v.x : i == 1 ? v.y : v.z) = f; }
 float Sgn(float f) { return f < 0 ? -1.0f : f > 0 ? 1.0f : 0.0f; }
-std::string Num(float f) { char b[32]; std::snprintf(b, sizeof b, "%g", f); return b; }
+std::string Num(float f) { return numparse::GText(f); }   // "%g", NaN the same on every platform
 std::vector<float> Nums(const std::string& s) {
     std::vector<float> o; std::size_t i = 0;
     while (i <= s.size()) {

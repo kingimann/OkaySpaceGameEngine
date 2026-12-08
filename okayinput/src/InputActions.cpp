@@ -331,9 +331,10 @@ bool LoadResponse(const std::string& action, InputActions::Response& r) {
 void SaveResponse(const std::string& action, const InputActions::Response& r) {
     const std::string key = "inputresp." + Lower(action);
     if (r.deadzone == 0.0f && r.curve == 1.0f && r.sensitivity == 1.0f && !r.invertX && !r.invertY) { okayinput::GetStorage().Delete(key); return; }
-    char buf[96];
-    std::snprintf(buf, sizeof buf, "%g;%g;%g;%d;%d", r.deadzone, r.curve, r.sensitivity, r.invertX ? 1 : 0, r.invertY ? 1 : 0);
-    okayinput::GetStorage().SetString(key, buf);
+    // "%g;%g;%g;%d;%d", with NaN written the same on every platform (numparse::GText)
+    const std::string text = numparse::GText(r.deadzone) + ";" + numparse::GText(r.curve) + ";" + numparse::GText(r.sensitivity) +
+                             ";" + (r.invertX ? "1" : "0") + ";" + (r.invertY ? "1" : "0");
+    okayinput::GetStorage().SetString(key, text);
 }
 
 std::string Joined(const std::vector<InputBinding>& b) {

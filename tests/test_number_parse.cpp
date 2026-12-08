@@ -110,6 +110,10 @@ static void HandWorked() {
     CHECK(np::ReadULong("18446744073709551616", u, &r) == 20 && u == UINT64_MAX && r);
     CHECK(np::ReadULong("-1", u, &r) == 2 && u == UINT64_MAX && !r);
     CHECK(np::ReadULong("-099999999999999999999", u, &r) == 22 && u == UINT64_MAX && r);   // a recording's seed line
+    // GText: "%g" with NaN and infinity spelled the same on every C runtime (MinGW drops a NaN's sign)
+    CHECK(np::GText(0.25) == "0.25" && np::GText(-2.0f) == "-2" && np::GText(1e30) == "1e+30" && np::GText(0.0) == "0");
+    CHECK(np::GText(std::nan("")) == "nan" && np::GText(-std::nan("")) == "-nan");
+    CHECK(np::GText(HUGE_VAL) == "inf" && np::GText(-HUGE_VAL) == "-inf");
     CHECK(np::ReadULong("-0", u, &r) == 2 && u == 0);
     CHECK(np::ReadULong(" x", u, &r) == 0 && u == 0);
     CHECK(np::Atoi("4294967297") == 1);           // glibc: 64-bit long, then the low 32 bits

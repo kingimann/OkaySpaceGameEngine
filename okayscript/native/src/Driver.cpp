@@ -9,6 +9,8 @@
 //   okayscript profile <file.okay> [args...]  compile, run and sample it; the busiest functions and lines (Profile.hpp)
 //   okayscript debug <file.okay> [args...]  build with debug information and no optimization, open it in a debugger
 //                                       (gdb on Linux, WinDbg or Visual Studio on Windows; Debug.hpp)
+//   okayscript test [files|folders] [--filter text] [--release]  run the @test functions of module files (Test.hpp)
+//   okayscript doc <files|folders> [-o <folder>]  internal reference pages from `///` comments (Doc.hpp)
 //   okayscript migrate <folder> [--apply]  upgrade a project's OkayScript (okayscript/src/Migrate.cpp, run by the VM
 //                                       command line; here its upgraded module files are also checked by this compiler)
 // Anything else goes to the VM command line (okayscript/cli/main.cpp) as before, so `okayscript file.okay` is the same
@@ -26,6 +28,7 @@
 #include "Check.hpp"
 #include "Debug.hpp"
 #include "Diag.hpp"
+#include "Doc.hpp"
 #include "Format.hpp"
 #include "Frontend.hpp"
 #include "Lower.hpp"
@@ -34,6 +37,7 @@
 #include "Profile.hpp"
 #include "StdFiles.hpp"
 #include "Target.hpp"
+#include "Test.hpp"
 #include "WindowsOs.hpp"
 #include "okayscript/Migrate.hpp"
 
@@ -94,6 +98,9 @@ struct Options {
     std::string debugger;  // debug --debugger <path>
     bool noLaunch = false;  // debug --no-launch
     bool mi = false;        // debug --mi
+    // `okayscript test` (Test.hpp): the file's text with the runner's `main` added, compiled instead of the file on disk
+    bool haveSource = false;
+    std::string sourceText;
 };
 
 int Usage(const std::string& why) {
@@ -108,6 +115,8 @@ int Usage(const std::string& why) {
                  "       okayscript fmt [--check] <file.okay | folder>...\n"
                  "       okayscript profile <file.okay> [args...]\n"
                  "       okayscript debug [--no-launch] [--mi] [--debugger <path>] [-o <exe>] <file.okay> [args...]\n"
+                 "       okayscript test [file.okay | folder]... [--filter text] [--release]\n"
+                 "       okayscript doc <file.okay | folder>... [-o <folder>]\n"
                  "       okayscript migrate <project folder> [--apply]   (okayscript migrate --help)\n"
                  "targets: " << TargetNames() << " (default " << TargetName(HostTarget()) << ")\n";
     return 64;
@@ -127,6 +136,8 @@ int Help(bool asked) {
          "  profile <file.okay>  compile, run and sample it: the busiest functions and lines (Linux x86-64; [args...])\n"
          "  debug  <file.okay>   build with debug information, no optimization, and open it in a debugger: gdb on Linux,\n"
          "                       WinDbg or Visual Studio on Windows ([--no-launch] [--mi] [--debugger <path>] [args...])\n"
+         "  test   [files|folder] run the @test functions of module files that import okay.test ([--filter text] [--release])\n"
+         "  doc    <files|folder> internal reference pages (Markdown) from `///` comments on public declarations ([-o <folder>])\n"
          "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
          "`okayscript <file.okay>` with no command is the same as `okayscript script <file.okay>`.\n"
@@ -284,7 +295,9 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
             return 2;
         }
     } else {
-        if (!ReadFileFromDisk(o.input, source)) {
+        if (o.haveSource) {
+            source = o.sourceText;
+        } else if (!ReadFileFromDisk(o.input, source)) {
             std::cerr << "okayscript: can't read " << o.input << "\n";
             return 66;
         }
@@ -462,6 +475,27 @@ int RunExecutable(const std::vector<unsigned char>& exe, std::vector<std::string
     return 70;
 }
 #endif
+
+// `okayscript test` (Test.hpp): each test file compiled as `okayscript build` would for this machine, from the text
+// the runner gives (the file with its `main` added).
+int TestCommandHere(int argc, char** argv) {
+    TestBuild tb;
+    tb.compile = [](const std::string& path, const std::string& source, bool release, std::vector<unsigned char>& exe) {
+        Options o;
+        o.command = "build";
+        o.input = path;
+        o.haveSource = true;
+        o.sourceText = source;
+        o.release = release;
+        std::string moduleName;
+        std::vector<std::string> moduleNames, kernel32;
+        std::vector<MapEntry> map;
+        std::vector<unsigned char> pdb;
+        return Compile(o, exe, moduleName, moduleNames, map, kernel32, pdb);
+    };
+    tb.write = WriteExecutable;
+    return TestCommand(argc, argv, tb);
+}
 
 int NativeMain(int argc, char** argv) {
     Options o;
@@ -660,6 +694,8 @@ int main(int argc, char** argv) {
                       std::strcmp(argv[1], "debug") == 0))
         return okayscript::native::NativeMain(argc, argv);
     if (argc >= 2 && std::strcmp(argv[1], "fmt") == 0) return okayscript::native::FormatCommand(argc, argv);
+    if (argc >= 2 && std::strcmp(argv[1], "test") == 0) return okayscript::native::TestCommandHere(argc, argv);
+    if (argc >= 2 && std::strcmp(argv[1], "doc") == 0) return okayscript::native::DocCommand(argc, argv);
     if (argc == 2 && std::strcmp(argv[1], "lsp") == 0) return okayscript::native::RunLanguageServer();
     if (argc == 1) return okayscript::native::Help(false);
     if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0))

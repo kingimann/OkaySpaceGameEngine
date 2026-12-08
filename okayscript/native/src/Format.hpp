@@ -25,6 +25,7 @@
 // the reason is given. Formatting twice gives the same text as formatting once.
 
 #include <string>
+#include <vector>
 
 namespace okayscript {
 namespace native {
@@ -41,6 +42,10 @@ FormatResult FormatSource(const std::string& source);
 // --check writes nothing and lists the files that are not formatted; exit 1 when there is one. Exit 0 done, 2 a file
 // could not be formatted (the lexer refuses it), 64 usage, 66 a file can't be read, 73 can't be written.
 int FormatCommand(int argc, char** argv);
+
+// The .okay files named: a file as it is, a folder as every .okay file under it (sorted; folders starting with '.'
+// skipped). Shared by `fmt`, `test` and `doc`.
+std::vector<std::string> OkayFilesOf(const std::vector<std::string>& inputs);
 
 }  // namespace native
 }  // namespace okayscript

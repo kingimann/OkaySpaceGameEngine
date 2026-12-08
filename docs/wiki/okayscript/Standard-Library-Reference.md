@@ -27,6 +27,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.binary](#okaybinary)
 - [okay.math](#okaymath)
 - [okay.meta](#okaymeta)
+- [okay.test](#okaytest)
 - [okay.os](#okayos)
 - [okay.fs](#okayfs)
 - [okay.sync](#okaysync)
@@ -850,6 +851,44 @@ id
 7
 14
 2
+```
+
+## okay.test
+
+File: `okayscript/okay/test.okay` (design note 114, **Implemented** 2026-12-08, run by `okayscript test` on Linux
+x86-64; not yet run on Windows). The checks of [`okayscript test`](Compiler-Commands-and-Options#okayscript-test). A
+module file that imports it marks its tests with `@test`.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `@test` | `public attribute test` | marks a test: a function with no parameters and no result (`@t.test` when imported `as t`) |
+| `Equal` | `function Equal<T>(T got, T want)` | `got == want`, else the test fails with `Equal: got X, want Y` (any type with `==` and text: numbers, bool, char, strings, structs) |
+| `True` | `function True(bool condition)` | the condition holds, else `True: the condition is false` |
+| `Near` | `function Near(double got, double want, double within)` | at most `within` apart (two NaNs count as near), else `Near: got X, want Y (within Z)` |
+| `RunnerPicked` | `function RunnerPicked(string_view name) -> bool` | used by the program `okayscript test` makes: whether the program was started for the test `name` |
+
+A failed check ends its test: it writes `check failed: ...` on standard error and panics, so the stack trace gives the
+line and column of the check. A test is an ordinary function, so it can also be called by hand:
+
+```okayscript run
+module test_by_hand
+import okay.test
+
+@test
+function AddsUp() {
+    test.Equal(2 + 2, 4)
+    test.True(10 > 3)
+    test.Near(0.1 + 0.2, 0.3, 0.000001)
+}
+
+function main() {
+    AddsUp()
+    print("checked")
+}
+```
+
+```output
+checked
 ```
 
 ## okay.os

@@ -1513,7 +1513,7 @@ near plane. **Not done:** ray-traced reflections on the water (the trace passes 
 opaque surface behind the water; the water uses SSR, then the environment or a probe); the caustics' picture is from cascade 0 only (the short waves are finer than its texels) and for one
 depth and one Water a frame; the waves' horizontal shift is left out of the caustics; the underwater pass uses the tangent
 plane at the camera (far waves seen from below are their mean level); the water's own motion is not in the motion picture
-(TAA reprojects it by what is behind); no wave-to-wave reflections between waters. Direct3D, Vulkan, Metal: unverified.
+(TAA reprojects it by what is behind); no wave-to-wave reflections between waters; in the showcase picture from under the sea a band of empty sky just below the horizon stays white after the underwater pass (not diagnosed). Direct3D, Vulkan, Metal: unverified.
 Not measured for speed (owner: speed later).
 
 ## Next: the plan after stage 3 (item 6)

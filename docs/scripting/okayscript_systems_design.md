@@ -9417,15 +9417,15 @@ compare runs these on the C++ side, so the C++ and the port agree on the fixed r
 its own copy of the old `ParseIso`; listed.
 
 **Results** (`tests/okayscript_compare/interop/platform_social_compare.cpp`, `platform_chat_compare.cpp`,
-`platform_mobile_compare.cpp`, new sections of `platform_desktop_compare.cpp`): 2,818,567 community answers: 60,000 names and
+`platform_mobile_compare.cpp`, new sections of `platform_desktop_compare.cpp`): 2,818,429 community answers: 60,000 names and
 escapes; 150,000 JSON-reader calls on PostgREST answers built from rows of every field the headers read (strings with every
 escape, numbers past a long, nested objects and arrays, braces in strings) and damaged; 280,000 times, encodings, reasons and
 server addresses; 900,000 row-helper calls against each header's own copy; 446,000 privacy checks with 6,000 block-list
-sessions; 240,000 join-link checks (15,157 links read); 368,000 feed, rank, party and message checks; 80,000 workshop
-checks (7,985 listings read); 294,567 invite checks. 952,766 chat, filter and cache answers: 325,000 client-id, retry and
-queue-file checks (16,068 queued messages read back from damaged files), 60,000 history, scroll and unread checks, 360,000
-picture, file, link and limit checks, 88,120 filter answers over 2,000 sessions (14,885 texts refused; the player's list
-read and written through real files on the C++ side), 119,646 cache answers: 30,000 record and Cache-Control checks and
+sessions; 240,000 join-link checks (15,149 links read); 368,000 feed, rank, party and message checks; 80,000 workshop
+checks (7,951 listings read); 294,429 invite checks. 952,725 chat, filter and cache answers: 325,000 client-id, retry and
+queue-file checks (16,540 queued messages read back from damaged files), 60,000 history, scroll and unread checks, 360,000
+picture, file, link and limit checks, 88,078 filter answers over 2,000 sessions (14,865 texts refused; the player's list
+read and written through real files on the C++ side), 119,647 cache answers: 30,000 record and Cache-Control checks and
 600 sessions of 25 steps where the C++ `ResponseCache` works on a folder of files with a scripted network and clock and the
 port on its list, compared after every step (the answer, the conditional headers asked, and every stored record's text).
 450,000 mobile answers (200,000 power decisions, 4,000 lifecycle sessions of 40 steps, 3,000 run-state sessions),

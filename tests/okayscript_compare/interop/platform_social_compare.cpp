@@ -46,6 +46,7 @@
 #undef private
 
 #include "compare_util.hpp"
+#include "platform_fields.hpp"
 
 extern "C" {
 OKAY_C uint64_t okay_platform_social_call(int32_t op, const uint8_t* in, uint64_t n, uint8_t* out, uint64_t room);
@@ -55,31 +56,16 @@ namespace {
 
 namespace ad = okay::account::detail;
 namespace pv = okay::privacy;
+using namespace platform_fields;
 
-// ---- the field framing (engine.platform.c_fields)
-std::string P(const std::string& s) { return std::to_string(s.size()) + ":" + s; }
-std::string PI(long long v) { return P(std::to_string(v)); }
-std::string PU(unsigned long long v) { return P(std::to_string(v)); }
-std::string PB(bool b) { return P(b ? "1" : "0"); }
-std::string PL(const std::vector<std::string>& v) {
-    std::string s;
-    for (const auto& x : v) s += P(x);
-    return P(s);
-}
 std::string Ok(int op, const std::string& in) {
     return RoomText([&](uint8_t* o, uint64_t room) { return okay_platform_social_call(op, CBytes(in), in.size(), o, room); });
 }
 
-int g_n = 0, g_bad = 0;
 long g_found = 0;   // how many answers had something in them (that the inputs reach the readers' paths)
-void Same(const std::string& want, int op, const std::string& in, const char* what) {
-    ++g_n;
-    if (!SameTextShown(want, Ok(op, in), what, g_n)) ++g_bad;
-}
-void Report(const char* name) {
-    ReportCount(name, g_n, g_bad);
-    g_n = g_bad = 0;
-}
+Counter g_count;
+void Same(const std::string& want, int op, const std::string& in, const char* what) { g_count.Check(want, Ok(op, in), what); }
+void Report(const char* name) { g_count.Report(name); }
 
 // ---- inputs
 
@@ -109,13 +95,6 @@ std::string IsoText(InputRandom& r) {
     }
     return kTimes[r.Below(sizeof(kTimes) / sizeof(kTimes[0]))];
 }
-std::string Uuid(InputRandom& r) {
-    static const char* hex = "0123456789abcdefABCDEF";
-    std::string s;
-    for (int i = 0; i < 36; ++i) s += (i == 8 || i == 13 || i == 18 || i == 23) ? '-' : hex[r.Below(r.Below(5) == 0 ? 22 : 16)];
-    if (r.Below(8) == 0) s = DamagedText(r, s, "-gx0", 4, false);
-    return s;
-}
 std::string Name(InputRandom& r) {
     static const char* const kNames[] = {"maya", "alex.doe@x.com", " @x.com", "@", "  bob  @mail", "Zoë", "a@b@c", "", "x y",
                                          "\t@", "kim\n@x", "Player"};
@@ -128,7 +107,7 @@ std::string StrPiece(InputRandom& r) {
                                           "]", ",", ":", " ", "\xc3\xa9", "null", "true", "\"id\"", ".exe", "https://", "\\"};
     return kPieces[r.Below(sizeof(kPieces) / sizeof(kPieces[0]))];
 }
-std::string JsonStr(InputRandom& r) {
+std::string JsonStr(InputRandom& r) {   // dup-allow: random JSON string text for the inputs, not an escaper
     switch (r.Below(8)) {
     case 0: return "\"" + IsoText(r) + "\"";
     case 1: return "\"" + Uuid(r) + "\"";
@@ -375,8 +354,7 @@ int main() {
         for (const auto& other : {PL(okay::Friends::SplitObjects(json)), PL(okay::Messages::SplitObjects(json)),
                                   PL(okay::Parties::SplitObjects(json)), PL(okay::Profiles::SplitObjects(json)),
                                   PL(okay::Servers::SplitObjects(json)), PL(okay::Workshop::SplitObjects(json))}) {
-            ++g_n;
-            if (!SameTextShown(guarded, other, "SplitObjects copies", g_n)) ++g_bad;
+            g_count.Check(guarded, other, "SplitObjects copies");
         }
         const std::vector<std::string> objs = okay::Forums::SplitObjects(json);
         const std::string obj = objs.empty() || r.Below(5) == 0 ? json : objs[r.Below(uint32_t(objs.size()))];

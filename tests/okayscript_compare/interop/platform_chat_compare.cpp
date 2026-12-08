@@ -40,6 +40,7 @@
 #undef private
 
 #include "compare_util.hpp"
+#include "platform_fields.hpp"
 
 extern "C" {
 OKAY_C uint64_t okay_platform_chat_call(int32_t op, const uint8_t* in, uint64_t n, uint8_t* out, uint64_t room);
@@ -56,16 +57,8 @@ namespace {
 namespace ch = okay::chat;
 namespace tf = okay::textfilter;
 namespace fs = std::filesystem;
+using namespace platform_fields;
 
-std::string P(const std::string& s) { return std::to_string(s.size()) + ":" + s; }
-std::string PI(long long v) { return P(std::to_string(v)); }
-std::string PU(unsigned long long v) { return P(std::to_string(v)); }
-std::string PB(bool b) { return P(b ? "1" : "0"); }
-std::string PL(const std::vector<std::string>& v) {
-    std::string s;
-    for (const auto& x : v) s += P(x);
-    return P(s);
-}
 std::string Chat(int op, const std::string& in) {
     return RoomText([&](uint8_t* o, uint64_t room) { return okay_platform_chat_call(op, CBytes(in), in.size(), o, room); });
 }
@@ -82,25 +75,10 @@ std::string Cache(uint64_t h, int op, const std::string& in) {
     return b;
 }
 
-int g_n = 0, g_bad = 0;
-bool Check(const std::string& want, const std::string& got, const char* what) {
-    ++g_n;
-    if (SameTextShown(want, got, what, g_n)) return true;
-    ++g_bad;
-    return false;
-}
-void Report(const char* name) {
-    ReportCount(name, g_n, g_bad);
-    g_n = g_bad = 0;
-}
+Counter g_count;
+bool Check(const std::string& want, const std::string& got, const char* what) { return g_count.Check(want, got, what); }
+void Report(const char* name) { g_count.Report(name); }
 
-std::string Uuid(InputRandom& r) {
-    static const char* hex = "0123456789abcdefABCDEF";
-    std::string s;
-    for (int i = 0; i < 36; ++i) s += (i == 8 || i == 13 || i == 18 || i == 23) ? '-' : hex[r.Below(r.Below(5) == 0 ? 22 : 16)];
-    if (r.Below(6) == 0) s = DamagedText(r, s, "-g0", 3, false);
-    return s;
-}
 std::string Piece(InputRandom& r) {
     static const char* const kPieces[] = {"hello", " ", "\t", "\n", "\r", "\\", "\\t", "\\n", "\\x", "12", "-7", "\xc3\xa9", "\xe2\x82\xac",
                                           "\xf0\x9f\x8e\xae", "\xff", "okay_rule:rate_limited", "okay_rule:dm_nobody", "#", "a"};

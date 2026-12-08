@@ -68,7 +68,7 @@ const OpInfo kOps[] = {
     {OpCompositeExtract, "OpCompositeExtract", true, true, "iL"},
     {OpCompositeInsert, "OpCompositeInsert", true, true, "iiL"},
     {OpSampledImage, "OpSampledImage", true, true, "ii"},
-    {OpImageSampleImplicitLod, "OpImageSampleImplicitLod", true, true, "ii"},
+    {OpImageSampleImplicitLod, "OpImageSampleImplicitLod", true, true, "iiO"},
     {OpImageSampleExplicitLod, "OpImageSampleExplicitLod", true, true, "iilI"},
     {OpImageSampleDrefExplicitLod, "OpImageSampleDrefExplicitLod", true, true, "iiilI"},
     {OpConvertFToU, "OpConvertFToU", true, true, "i"},
@@ -507,10 +507,11 @@ Id Module::Sample(Id var, Id uv) {
 }
 Id Module::MatTimesVec(Id m, Id v) { return Emit(OpMatrixTimesVector, TVec(4), {m, v}); }
 Id Module::MatTimesMat(Id a, Id b) { return Emit(OpMatrixTimesMatrix, TMat4(), {a, b}); }
-Id Module::SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod) {
+Id Module::SampleSeparate(Id imageVar, Id samplerVar, Id uv, Id lod, Id bias) {
     const Id img = Load(imageVar), smp = Load(samplerVar);
     const Id it = TypeOf(img);   // a 2D or a cube image (ImageVar)
     const Id si = Emit(OpSampledImage, Type({OpTypeSampledImage, it}, OpTypeSampledImage, {it}), {img, smp});
+    if (!lod && bias) return Emit(OpImageSampleImplicitLod, TVec(4), {si, uv, 0x1u /* Image Operands: Bias */, bias});
     if (!lod) return Emit(OpImageSampleImplicitLod, TVec(4), {si, uv});
     return Emit(OpImageSampleExplicitLod, TVec(4), {si, uv, 0x2u /* Image Operands: Lod */, lod});
 }
@@ -687,6 +688,7 @@ private:
                         if (!term) return Fail(idx, "string without its terminating nul");
                         break;
                     }
+                    case 'O': if (p < end) { I.lits.push_back(W[p++]); while (p < end) I.ids.push_back(W[p++]); } break;   // optional image operands
                     case 'I': while (p < end) I.ids.push_back(W[p++]); break;
                     case 'F': while (p < end) I.fwd.push_back(W[p++]); break;
                     case 'L': while (p < end) I.lits.push_back(W[p++]); break;
@@ -1033,7 +1035,13 @@ private:
                         !(T(TypeOfValue(in.ids[1])).op == OpTypeVector && T(TypeOfValue(in.ids[1])).count == 3))
                         return Fail(i, "a cube image is sampled with a 3-component direction");
                 }
-                if (in.op == OpImageSampleImplicitLod) break;
+                if (in.op == OpImageSampleImplicitLod) {
+                    // Image operands: none, or only Bias (0x1) with one float scalar.
+                    if (in.lits.empty()) break;
+                    if (in.lits.size() != 1 || in.lits[0] != 0x1u) return Fail(i, "implicit-LOD sampling takes only the Bias image operand here");
+                    if (in.ids.size() != 3 || !IsFloatScalar(TypeOfValue(in.ids[2]))) return Fail(i, "the Bias operand is not one float");
+                    break;
+                }
                 // Image operands (section 3.14): only Lod (0x2) is known here, and it takes exactly one float scalar.
                 if (in.lits.size() != 1 || in.lits[0] != 0x2u) return Fail(i, "explicit-LOD sampling needs exactly the Lod image operand");
                 if (in.ids.size() != 3 || !IsFloatScalar(TypeOfValue(in.ids[2]))) return Fail(i, "the Lod operand is not one float");

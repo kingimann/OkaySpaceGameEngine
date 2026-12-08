@@ -1,0 +1,244 @@
+module engine.debug.chat_layout
+import okay.text as tx
+import engine.debug.chat as ch
+
+// The chat window's text layout in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and automation";
+// design note 108 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/include/okay/Automation/ChatLayout.hpp (okay::automation::chat::LayoutMarkdown): a Markdown reply (chat.okay's
+// ParseMarkdown blocks) laid out at a width into positioned runs (words, list markers, code lines, boxes, rules, dots),
+// the code blocks' places and where the text ends. The width of a piece of text is the Measure interface (the editor
+// measures with its font; the C++ hands its measure in). Every float is worked out in the same order as the C++, in
+// float. tests/okayscript_compare/interop/debug_chat_compare.cpp checks both give the same runs, bit for bit. Written
+// from our own C++ and the general greedy line-breaking method (fill a line word by word, break before the word that
+// does not fit, cut a word longer than the line where it fits, never inside a UTF-8 sequence); our own code.
+
+public const int TEXT = 0
+public const int BOLD = 1
+public const int ITALIC = 2
+public const int CODE_SPAN = 3
+public const int HEADING = 4
+public const int MARKER = 5
+public const int LANG = 6
+public const int CODE_LINE = 7
+public const int QUOTE_BAR = 8
+public const int CODE_BOX = 9
+public const int RULE = 10
+public const int DOT = 11
+
+public struct Run : Copying {
+    public int kind
+    public float x
+    public float y
+    public float w
+    public float h
+    public string text
+}
+public struct CodePlace : Copying {
+    public float y
+    public float barH
+    public string text
+    public string lang
+}
+public struct Layout : Copying {
+    public float width
+    public float height
+    public float usedW
+    public float endX
+    public float endY
+    public List<Run> runs
+    public List<CodePlace> code
+}
+
+// The drawn width of a piece of text (already scaled).
+public interface Measure {
+    function Width(ref this, string_view piece) -> float
+}
+public struct Metrics : Copying {
+    public float lineHeight
+    public float barHeight
+    public float scale
+}
+
+function Fmax(float a, float b) -> float { return if (a < b) b else a }   // std::max(a, b)
+
+function W<M: Measure>(ref M m, string_view s, unsigned long b, unsigned long e) -> float {
+    if (e <= b) { return 0.0 }
+    return m.Width(s.ByteRange(b, e))
+}
+// Step back to the first byte of a UTF-8 character (never below floor + 1).
+function CharStart(string_view s, unsigned long cutIn, unsigned long floor) -> unsigned long {
+    unsigned long cut = cutIn
+    while (cut > floor + 1 && cut < s.length && (s[cut] & 192) == 128) { cut-- }
+    return cut
+}
+// The longest piece s[b, cut) with cut <= e that fits in `room`, at least one whole character.
+function Fit<M: Measure>(ref M m, string_view s, unsigned long b, unsigned long e, float room) -> unsigned long {
+    unsigned long lo = b + 1
+    unsigned long hi = e
+    while (lo < hi) {
+        unsigned long mid = (lo + hi + 1) / 2
+        if (W(ref m, s, b, mid) <= room) { lo = mid } else { hi = mid - 1 }
+    }
+    unsigned long cut = CharStart(s, lo, b)
+    if (cut <= b) {   // one character wider than the room: take it whole
+        cut = b + 1
+        while (cut < e && (s[cut] & 192) == 128) { cut++ }
+    }
+    return cut
+}
+
+struct State {
+    internal Layout l
+    internal float y
+}
+function Push(ref State st, int kind, float x, float y, float w, float h, string_view t) {
+    st.l.runs.Push(Run { kind = kind, x = x, y = y, w = w, h = h, text = string(t) })
+}
+
+// Words flow from x0 and wrap at the width; a hard line break ("\n") starts a new line.
+function Flow<M: Measure>(ref State st, ref M m, Metrics mt, List<ch.Span> spans, float x0, int base, float spaceW) {
+    float width = st.l.width
+    float lh = mt.lineHeight
+    float x = x0
+    bool lineHasWord = false
+    for (unsigned long si = 0; si < spans.Length(); si++) {
+        ref var sp = spans.Get(si)
+        int kind = if (sp.code) CODE_SPAN else if (sp.bold) (if (base == HEADING) HEADING else BOLD) else if (sp.italic) ITALIC else base
+        string_view t = sp.text.AsStr()
+        unsigned long i = 0
+        while (i < t.length) {
+            if (t[i] == 32 || t[i] == 10) {
+                if (t[i] == 10) {
+                    x = x0
+                    st.y = st.y + lh
+                    lineHasWord = false
+                } else if (lineHasWord) {
+                    x = x + spaceW
+                }
+                i++
+                continue
+            }
+            unsigned long e = i
+            while (e < t.length && t[e] != 32 && t[e] != 10) { e++ }
+            if (lineHasWord && x + W(ref m, t, i, e) > width) {
+                x = x0
+                st.y = st.y + lh
+                lineHasWord = false
+            }
+            unsigned long b = i
+            while (b < e) {   // a word longer than the line is cut where it fits
+                unsigned long cut = e
+                float w = W(ref m, t, b, cut)
+                if (x + w > width) {
+                    cut = Fit(ref m, t, b, e, Fmax(1.0, width - x))
+                    w = W(ref m, t, b, cut)
+                }
+                Push(ref st, kind, x, st.y, w, lh, t.ByteRange(b, cut))
+                x = x + w
+                st.l.usedW = Fmax(st.l.usedW, x)
+                lineHasWord = true
+                b = cut
+                if (b < e) {
+                    x = x0
+                    st.y = st.y + lh
+                    lineHasWord = false
+                }
+            }
+            i = e
+        }
+    }
+    st.l.endX = x
+    st.l.endY = st.y
+    st.y = st.y + lh
+}
+
+// Lay out `text` (Markdown) at `width` (LayoutMarkdown).
+public function LayoutMarkdown<M: Measure>(string_view text, float width, ref M m, Metrics mt) -> Layout {
+    State st = State { l = Layout(), y = 0.0 }
+    st.l.width = width
+    float lh = mt.lineHeight
+    float fs = mt.scale
+    float gap = 4.0 * fs
+    float spaceW = Fmax(1.0, W(ref m, " ", 0, 1))
+    List<ch.MdBlock> blocks = ch.ParseMarkdown(text)
+    for (unsigned long bi = 0; bi < blocks.Length(); bi++) {
+        ref var b = blocks.Get(bi)
+        if (bi > 0) { st.y = st.y + gap }
+        if (b.kind == ch.HEADING) {
+            Flow(ref st, ref m, mt, b.spans, 0.0, HEADING, spaceW)
+            if (b.level <= 2) {
+                Push(ref st, RULE, 0.0, st.y + 1.0, width, 0.0, "")
+                st.y = st.y + 3.0 * fs
+            }
+        } else if (b.kind == ch.BULLET) {
+            float indent = (12.0 + 14.0 * (b.level as float)) * fs
+            Push(ref st, DOT, indent - 7.0 * fs, st.y + lh * 0.5, 2.2 * fs, 0.0, "")
+            Flow(ref st, ref m, mt, b.spans, indent, TEXT, spaceW)
+        } else if (b.kind == ch.NUMBERED) {
+            float indent = (22.0 + 14.0 * (b.level as float)) * fs
+            float mw = W(ref m, b.marker, 0, b.marker.Length())
+            Push(ref st, MARKER, indent - mw - 5.0 * fs, st.y, mw, lh, b.marker)
+            Flow(ref st, ref m, mt, b.spans, indent, TEXT, spaceW)
+        } else if (b.kind == ch.QUOTE) {
+            float top = st.y
+            Flow(ref st, ref m, mt, b.spans, 10.0 * fs, ITALIC, spaceW)
+            Push(ref st, QUOTE_BAR, 0.0, top, 3.0 * fs, st.y - top, "")
+        } else if (b.kind == ch.RULE) {
+            Push(ref st, RULE, 0.0, st.y + lh * 0.5, width, 0.0, "")
+            st.y = st.y + lh
+        } else if (b.kind == ch.CODE) {
+            float pad = 6.0 * fs
+            float top = st.y
+            unsigned long box = st.l.runs.Length()
+            Push(ref st, CODE_BOX, 0.0, top, width, 0.0, "")
+            if (b.lang.Length() > 0) {
+                Push(ref st, LANG, pad, top + (mt.barHeight - lh) * 0.5, W(ref m, b.lang, 0, b.lang.Length()), lh, b.lang)
+            }
+            st.y = top + mt.barHeight
+            float inner = Fmax(8.0, width - 2.0 * pad)
+            string_view code = b.text.AsStr()
+            unsigned long ls = 0
+            while (true) {
+                long nl = tx.Find(code.ByteRange(ls, code.length), "\n")
+                unsigned long le = if (nl < 0) code.length else ls + (nl as unsigned long)
+                string line = string(code.ByteRange(ls, le))
+                string tabs = string()
+                for (unsigned long k = 0; k < line.Length(); k++) {
+                    unsigned char c = line.AsStr()[k]
+                    tabs.PushByte(if (c == 9) 32 else c)
+                }
+                string_view lv = tabs.AsStr()
+                unsigned long p = 0
+                while (true) {   // a long code line wraps at the box's width
+                    unsigned long cut = lv.length
+                    float w = W(ref m, lv, p, cut)
+                    if (w > inner) {
+                        cut = Fit(ref m, lv, p, lv.length, inner)
+                        w = W(ref m, lv, p, cut)
+                    }
+                    if (cut > p) { Push(ref st, CODE_LINE, pad, st.y, w, lh, lv.ByteRange(p, cut)) }
+                    st.l.endX = pad + w
+                    st.l.endY = st.y
+                    st.y = st.y + lh
+                    p = cut
+                    if (p >= lv.length) { break }
+                }
+                if (le >= code.length) { break }
+                ls = le + 1
+            }
+            st.y = st.y + pad
+            st.l.runs.At(box).h = st.y - top
+            st.l.usedW = width
+            st.l.code.Push(CodePlace { y = top, barH = mt.barHeight, text = b.text.Copy(), lang = b.lang.Copy() })
+        } else {
+            Flow(ref st, ref m, mt, b.spans, 0.0, TEXT, spaceW)
+        }
+    }
+    if (blocks.Length() == 0) {
+        st.l.endX = 0.0
+        st.l.endY = 0.0
+        st.y = lh
+    }
+    st.l.height = st.y
+    return st.l.Copy()
+}

@@ -11,6 +11,7 @@
 #endif
 #include <windows.h>
 #include <d3dcompiler.h>
+#include "../RHI/D3DShared.hpp"   // CompileHlslCached: D3DCompile through the bytecode cache kept between runs
 #endif
 
 namespace okay {
@@ -29,22 +30,11 @@ bool CanCompileTarget(ShaderTarget target, std::string* why) {
 bool CompileHlsl(const std::string& hlsl, oshader::Stage stage, std::vector<std::uint8_t>& out, std::string& error) {
     out.clear();
 #ifdef OKAY_OKR_HAS_D3DCOMPILE
-    ID3DBlob* code = nullptr;
-    ID3DBlob* errs = nullptr;
     const char* profile = stage == oshader::Stage::Vertex ? "vs_5_0" : stage == oshader::Stage::Fragment ? "ps_5_0" : "cs_5_0";
-    const HRESULT hr = D3DCompile(hlsl.data(), (SIZE_T)hlsl.size(), "okayshader", nullptr, nullptr, "main", profile,
-                                  D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errs);
-    if (FAILED(hr) || !code) {
-        error = "D3DCompile (" + std::string(profile) + ") failed";
-        if (errs) { error += ": " + std::string((const char*)errs->GetBufferPointer(), errs->GetBufferSize()); errs->Release(); }
-        if (code) code->Release();
-        return false;
-    }
-    const std::uint8_t* p = (const std::uint8_t*)code->GetBufferPointer();
-    out.assign(p, p + code->GetBufferSize());
-    code->Release();
-    if (errs) errs->Release();
-    return true;
+    // Through the bytecode cache (rhi::d3d::CompileHlslCached): the same HLSL is compiled once per machine, not at every start.
+    if (rhi::d3d::CompileHlslCached(hlsl, "okayshader", "main", profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, out, error)) return true;
+    error = "D3DCompile (" + std::string(profile) + ") failed: " + error;
+    return false;
 #else
     (void)hlsl; (void)stage;
     CanCompileTarget(ShaderTarget::Dxbc, &error);

@@ -153,6 +153,7 @@ uniform vec4 u_ddgi;    // RAYTRACED with u_probeDims.w 2: the ray-traced probes
                         // side of a probe's maps, z the normal bias, w the bias toward the eye (metres)
 uniform vec4 u_lightMasks;        // x rows in the light-mask atlas        // x on, y texels per tile, z 1 where texture rows start at the bottom (OpenGL)
 uniform vec4 u_env;
+uniform vec4 u_mipBias;           // x the material pictures' mip bias (a lower render scale: log2 of it, sharper levels)
 uniform vec4 u_aoInfo;            // screen ambient occlusion (horizon-based, gtao.okayshader): x 1 on, y strength, z power,
                                   // w 1 where texture rows start at the top
 uniform mat4 u_aoPrevVP;          // last frame's view-projection (OpenGL clip space): where this point was in the AO picture
@@ -292,7 +293,7 @@ fragment {
     vec3 n0 = normalize(v_normal);
     vec3 N = n0;
     if (useNormalMap > 0.5) {   // the tangent-space normal map turns N
-        vec3 tn = sample(normalMap, v_uv).xyz * 2.0 - 1.0;
+        vec3 tn = sampleBias(normalMap, v_uv, u_mipBias.x).xyz * 2.0 - 1.0;
         tn.xy *= normalStrength;
         vec3 T = v_tangent - N * dot(N, v_tangent);
         if (length(T) > 0.00001) {
@@ -303,16 +304,16 @@ fragment {
         }
     }
     vec3 base = baseColor * v_color.rgb;
-    if (useAlbedoMap > 0.5) base *= sample(albedoMap, v_uv).rgb;
+    if (useAlbedoMap > 0.5) base *= sampleBias(albedoMap, v_uv, u_mipBias.x).rgb;
     vec3 emis = emissiveColor;
-    if (useEmissiveMap > 0.5) emis *= sample(emissiveMap, v_uv).rgb;
+    if (useEmissiveMap > 0.5) emis *= sampleBias(emissiveMap, v_uv, u_mipBias.x).rgb;
     float shiny = glossExponent;
     float metalK = metalness;
     float specK = specularAmount;
     float mapRough = -1.0;   // the roughness a metal-roughness map gives (-1: none; then it comes from the shininess)
     if (useMrMap > 0.5) {   // glTF packing: G roughness, B metalness; the importer's roughness factor (Pbr.hpp
                             // RoughnessFromImportedShininess) times the map, and glTF's 4 % for every non-metal
-        vec4 mr = sample(mrMap, v_uv);
+        vec4 mr = sampleBias(mrMap, v_uv, u_mipBias.x);
         metalK *= mr.b;
         float factor = roughness >= 0.0 ? roughness : clamp(1.0 - (glossExponent - 4.0) / 124.0, 0.0, 1.0);
         mapRough = clamp(factor * mr.g, 0.0, 1.0);
@@ -1125,14 +1126,14 @@ fragment {
         lit += amb * (vec3(1.0) - envE) * sao;   // the ambient, less what the surface reflects of its surroundings
         if (shadingMode > 7.5) lit += fz0 * fz0 * lit * 0.6;   // velvet: a fuzzy sheen at grazing angles
         float ao = 1.0;
-        if (useAoMap > 0.5) ao = 1.0 - aoStrength * (1.0 - luminance(sample(aoMap, v_uv).rgb));
+        if (useAoMap > 0.5) ao = 1.0 - aoStrength * (1.0 - luminance(sampleBias(aoMap, v_uv, u_mipBias.x).rgb));
         lit *= ao;
         if (!lin && !toon) {   // roll off above 1 (the filmic path has ACES instead)
             vec3 over = max(lit - 1.0, vec3(0.0));
             lit = clamp(lit, 0.0, 1.0) + 0.3 * (1.0 - exp(-over / 0.3));
         }
         float gloss = 1.0;
-        if (useGlossMap > 0.5) gloss = luminance(sample(glossMap, v_uv).rgb);
+        if (useGlossMap > 0.5) gloss = luminance(sampleBias(glossMap, v_uv, u_mipBias.x).rgb);
         // Metals have no diffuse; the environment's reflection is darkened by the ambient occlusion as well.
         // ---- transmission (glTF KHR_materials_transmission, _volume, _ior): the light from behind, refracted. The ray
         // bends into the surface (Snell's law, n1 sin t1 = n2 sin t2, written out as GLSL's refract), crosses the

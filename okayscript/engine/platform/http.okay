@@ -1,0 +1,1087 @@
+module engine.platform.http
+import engine.core.inflate as inflate
+import engine.core.text_util as tu
+import engine.okayinput.text_bytes as tb
+
+// The engine's HTTP/1.1 client logic in OkayScript (docs/status/okayscript_migration.md, row "Platform layer and
+// windowing"; design note 109 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/include/okay/Platform/OwnHttp.hpp (okay::ownhttp): URL parsing, dot segments, Location resolving, header
+// lines, the request builder, the response reader (status line, headers, Content-Length, chunked and close-delimited
+// bodies, gzip and deflate bodies through engine.core.inflate, the limits that keep a hostile server from taking memory
+// or time), the per-call cookie jar, Content-Range and Range parsing, the sensitive header names and the keep-alive
+// test. It reads from a list of chunks as the C++ reads from its Stream (the sockets, the proxy tunnel and TLS stay
+// C++, OwnHttpNet.hpp), so both see the same bytes cut in the same places. A clock is not read here: the cookie jar
+// takes the time in seconds as an argument. Not ported: Fetch (the redirect loop over a Connector) and the Brotli hook
+// (Limits::brotli, a C++ function pointer; this port behaves as the C++ does without one).
+// tests/okayscript_compare/interop/platform_http_compare.cpp checks both give the same answers. Written from our own
+// C++, itself written from RFC 9110 and RFC 9112 (HTTP semantics and HTTP/1.1 message syntax), RFC 3986 (URIs and
+// dot-segment removal), RFC 6265 (cookies, a strict subset) and RFC 9110 section 14 (ranges); our own code.
+
+// ---- errors (okay::ownhttp::Err)
+
+public const int ERR_NONE = 0
+public const int ERR_BAD_URL = 1
+public const int ERR_BAD_HEADER = 2
+public const int ERR_CONNECT = 3
+public const int ERR_TLS = 4
+public const int ERR_TIMEOUT = 5
+public const int ERR_IO = 6
+public const int ERR_BAD_RESPONSE = 7
+public const int ERR_TOO_LARGE = 8
+public const int ERR_TOO_MANY_REDIRECTS = 9
+public const int ERR_DOWNGRADE_REFUSED = 10
+public const int ERR_UNSUPPORTED = 11
+public const int ERR_PROXY = 12
+public const int ERR_ABORTED = 13
+
+public function ErrName(int e) -> string_view {
+    switch (e) {
+        case ERR_NONE: return "none"
+        case ERR_BAD_URL: return "bad-url"
+        case ERR_BAD_HEADER: return "bad-header"
+        case ERR_CONNECT: return "connect"
+        case ERR_TLS: return "tls"
+        case ERR_TIMEOUT: return "timeout"
+        case ERR_IO: return "io"
+        case ERR_BAD_RESPONSE: return "bad-response"
+        case ERR_TOO_LARGE: return "too-large"
+        case ERR_TOO_MANY_REDIRECTS: return "too-many-redirects"
+        case ERR_DOWNGRADE_REFUSED: return "downgrade-refused"
+        case ERR_UNSUPPORTED: return "unsupported"
+        case ERR_PROXY: return "proxy"
+        case ERR_ABORTED: return "aborted"
+        default: return "?"
+    }
+}
+
+// ---- small text rules (the C++'s detail::)
+
+// The same text, 'A'..'Z' and 'a'..'z' alike.
+public function IEq(string_view a, string_view b) -> bool { return tb.SameNoCase(a, b) }
+// `a` starts with `p`, letters in any case.
+public function IPrefix(string_view a, string_view p) -> bool { return a.length >= p.length && tb.SameNoCase(a.ByteRange(0, p.length), p) }
+public function Lower(string_view s) -> string {
+    string o = string()
+    o.Reserve(s.length)
+    for (unsigned long i = 0; i < s.length; i++) { o.PushByte(tu.LowerAsciiChar(s[i])) }
+    return o
+}
+// Without the spaces and tabs at the two ends (only those: HTTP's optional white space).
+public function TrimSpaceTab(string_view s) -> string_view {
+    unsigned long b = 0
+    unsigned long e = s.length
+    while (b < e && (s[b] == 32 || s[b] == 9)) { b++ }
+    while (e > b && (s[e - 1] == 32 || s[e - 1] == 9)) { e-- }
+    return s.ByteRange(b, e)
+}
+// RFC 9110's tchar: letters, digits and !#$%&'*+-.^_`|~
+public function IsTokenChar(unsigned char c) -> bool {
+    if ((c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90)) { return true }
+    switch (c) {
+        case 33, 35, 36, 37, 38, 39, 42, 43, 45, 46, 94, 95, 96, 124, 126: return true
+        default: return false
+    }
+}
+public function IsToken(string_view s) -> bool {
+    if (s.length == 0) { return false }
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (!IsTokenChar(s[i])) { return false }
+    }
+    return true
+}
+// A header value we send or accept: no control byte but tab, and no DEL.
+public function CleanValue(string_view s) -> bool {
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if ((c < 32 && c != 9) || c == 127) { return false }
+    }
+    return true
+}
+function FindFrom(string_view s, unsigned char c, unsigned long from) -> long { return tb.FindByte(s, c, from) }
+// The first byte of `s` from `from` on that is one of `set`, or -1 (std::string::find_first_of).
+function FindAnyOf(string_view s, string_view set, unsigned long from) -> long {
+    for (unsigned long i = from; i < s.length; i++) {
+        for (unsigned long k = 0; k < set.length; k++) {
+            if (s[i] == set[k]) { return i as long }
+        }
+    }
+    return -1
+}
+function From(string_view s, unsigned long a) -> string_view { return s.ByteRange(a, s.length) }
+function Upto(string_view s, long at) -> string_view { return if (at < 0) s else s.ByteRange(0, at as unsigned long) }
+
+// ---- URLs
+
+public struct Header {
+    public string name
+    public string value
+}
+
+public struct Url {
+    public string scheme   // "http" or "https"
+    public string host     // lower case, without [] for IPv6
+    public int port
+    public string target   // the path and query, never empty, starting with '/'
+}
+public function Https(Url u) -> bool {
+    string_view s = u.scheme
+    return s == "https"
+}
+public function DefaultPort(Url u) -> int { return if (Https(u)) 443 else 80 }
+public function IsV6(Url u) -> bool { return FindFrom(u.host, 58, 0) >= 0 }
+// The authority as Host: and CONNECT send it.
+public function HostPort(Url u) -> string {
+    string h = string()
+    if (IsV6(u)) {
+        h.PushByte(91)
+        h.Append(u.host)
+        h.PushByte(93)
+    } else {
+        h.Append(u.host)
+    }
+    if (u.port != DefaultPort(u)) {
+        h.PushByte(58)
+        h.AppendI64(u.port as long)
+    }
+    return h
+}
+public function SameOrigin(Url a, Url b) -> bool {
+    string_view as1 = a.scheme
+    string_view ah = a.host
+    return as1 == b.scheme && ah == b.host && a.port == b.port
+}
+
+function Fail(ref string why, string_view m) -> bool {
+    why = string(m)
+    return false
+}
+function IllegalUrlByte(unsigned char c) -> bool { return c <= 32 || c == 127 || c >= 128 || c == 92 }
+
+// An absolute http or https URL. `u` is set only when it reads; `why` only when it does not.
+public function ParseUrl(string_view text, ref Url u, ref string why) -> bool {
+    if (text.length > 8192) { return Fail(ref why, "url too long") }
+    for (unsigned long i = 0; i < text.length; i++) {
+        if (IllegalUrlByte(text[i])) { return Fail(ref why, "illegal character in url") }
+    }
+    Url r = Url()
+    unsigned long p = 0
+    if (IPrefix(text, "https://")) {
+        r.scheme = string("https")
+        p = 8
+    } else if (IPrefix(text, "http://")) {
+        r.scheme = string("http")
+        p = 7
+    } else {
+        return Fail(ref why, "unsupported scheme")
+    }
+    long af = FindAnyOf(text, "/?#", p)
+    unsigned long aend = if (af < 0) text.length else af as unsigned long
+    string_view auth = text.ByteRange(p, aend)
+    string_view portStr = ""
+    if (auth.length == 0) { return Fail(ref why, "empty host") }
+    if (FindFrom(auth, 64, 0) >= 0) { return Fail(ref why, "userinfo in url is not supported") }
+    string_view host = ""
+    if (auth[0] == 91) {
+        long cl = FindFrom(auth, 93, 0)
+        if (cl < 0) { return Fail(ref why, "bad ipv6 literal") }
+        host = auth.ByteRange(1, cl as unsigned long)
+        if (FindFrom(host, 58, 0) < 0) { return Fail(ref why, "bad ipv6 literal") }
+        for (unsigned long i = 0; i < host.length; i++) {
+            unsigned char c = host[i]
+            if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) || c == 58 || c == 46)) {
+                return Fail(ref why, "bad ipv6 literal")
+            }
+        }
+        string_view rest = From(auth, (cl + 1) as unsigned long)
+        if (rest.length != 0) {
+            if (rest[0] != 58) { return Fail(ref why, "bad authority") }
+            portStr = From(rest, 1)
+        }
+    } else {
+        long col = tb.FindLastByte(auth, 58)
+        if (col < 0) {
+            host = auth
+        } else {
+            host = auth.ByteRange(0, col as unsigned long)
+            portStr = From(auth, (col + 1) as unsigned long)
+        }
+        if (FindFrom(host, 58, 0) >= 0) { return Fail(ref why, "bad authority") }
+        for (unsigned long i = 0; i < host.length; i++) {
+            unsigned char c = host[i]
+            if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 45 || c == 95 || c == 46)) {
+                return Fail(ref why, "illegal character in host")
+            }
+        }
+    }
+    if (host.length == 0 || host.length > 253) { return Fail(ref why, "bad host") }
+    r.host = Lower(host)
+    if (portStr.length == 0) {
+        r.port = if (Https(r)) 443 else 80
+    } else {
+        if (portStr.length > 5) { return Fail(ref why, "bad port") }
+        int v = 0
+        for (unsigned long i = 0; i < portStr.length; i++) {
+            unsigned char c = portStr[i]
+            if (c < 48 || c > 57) { return Fail(ref why, "bad port") }
+            v = v * 10 + ((c - 48) as int)
+        }
+        if (v < 1 || v > 65535) { return Fail(ref why, "bad port") }
+        r.port = v
+    }
+    string_view rest = From(text, aend)
+    long hash = FindFrom(rest, 35, 0)
+    rest = Upto(rest, hash)
+    string target = string()
+    if (rest.length == 0 || rest[0] == 63) { target.PushByte(47) }
+    target.Append(rest)
+    r.target = target
+    u = r
+    return true
+}
+
+// `path` (starting with '/') with its "." and ".." segments resolved (RFC 3986 section 5.2.4).
+public function RemoveDotSegments(string_view path) -> string {
+    List<string_view> out = List<string_view>()
+    bool dirEnd = false
+    unsigned long i = 1
+    while (i <= path.length) {
+        long j = FindFrom(path, 47, i)
+        bool last = j < 0
+        unsigned long end = if (last) path.length else j as unsigned long
+        string_view seg = path.ByteRange(i, end)
+        if (seg == "..") {
+            if (out.Length() > 0) { out.Pop() }
+            dirEnd = last
+        } else if (seg == ".") {
+            dirEnd = last
+        } else if (seg.length == 0 && last) {
+            dirEnd = true
+        } else {
+            out.Push(seg)
+            dirEnd = false
+        }
+        if (last) { break }
+        i = end + 1
+    }
+    string r = string()
+    for (unsigned long k = 0; k < out.Length(); k++) {
+        r.PushByte(47)
+        r.Append(out[k])
+    }
+    if (r.Length() == 0 || dirEnd) { r.PushByte(47) }
+    return r
+}
+
+// A Location header resolved against the URL that answered with it.
+public function ResolveLocation(Url base, string_view locIn, ref Url out, ref string why) -> bool {
+    string_view loc = TrimSpaceTab(locIn)
+    if (loc.length == 0) { return Fail(ref why, "empty Location") }
+    for (unsigned long i = 0; i < loc.length; i++) {
+        if (IllegalUrlByte(loc[i])) { return Fail(ref why, "illegal character in Location") }
+    }
+    if (IPrefix(loc, "http://") || IPrefix(loc, "https://")) { return ParseUrl(loc, ref out, ref why) }
+    long colon = FindFrom(loc, 58, 0)
+    long slash = FindAnyOf(loc, "/?#", 0)
+    if (colon >= 0 && (slash < 0 || colon < slash)) { return Fail(ref why, "unsupported scheme in Location") }
+    if (loc.length >= 2 && loc[0] == 47 && loc[1] == 47) {
+        string t = base.scheme.Copy()
+        t.PushByte(58)
+        t.Append(loc)
+        return ParseUrl(t, ref out, ref why)
+    }
+    string origin = base.scheme.Copy()
+    origin.Append("://")
+    origin.Append(HostPort(base))
+    if (loc[0] == 47) {
+        origin.Append(loc)
+        return ParseUrl(origin, ref out, ref why)
+    }
+    string_view target = base.target
+    long q = FindFrom(target, 63, 0)
+    string_view path = Upto(target, q)
+    string_view query = if (q < 0) "" else From(target, q as unsigned long)
+    if (loc[0] == 63) {
+        origin.Append(path)
+        origin.Append(loc)
+        return ParseUrl(origin, ref out, ref why)
+    }
+    if (loc[0] == 35) {
+        origin.Append(path)
+        origin.Append(query)
+        return ParseUrl(origin, ref out, ref why)
+    }
+    long ls = tb.FindLastByte(path, 47)
+    string dir = string(if (ls < 0) "/" else path.ByteRange(0, (ls + 1) as unsigned long))
+    long t = FindAnyOf(loc, "?#", 0)
+    string_view rel = Upto(loc, t)
+    string_view tail = if (t < 0) "" else From(loc, t as unsigned long)
+    dir.Append(rel)
+    origin.Append(RemoveDotSegments(dir))
+    origin.Append(tail)
+    return ParseUrl(origin, ref out, ref why)
+}
+
+// ---- the request
+
+// "Name: value": false for anything that could start a second header or request line, or a name that is not a token.
+public function ParseHeaderLine(string_view line, ref Header h) -> bool {
+    long c = FindFrom(line, 58, 0)
+    if (c < 0) { return false }
+    string_view name = line.ByteRange(0, c as unsigned long)
+    string_view value = TrimSpaceTab(From(line, (c + 1) as unsigned long))
+    if (!IsToken(name) || !CleanValue(value)) { return false }
+    h.name = string(name)
+    h.value = string(value)
+    return true
+}
+
+function SetErr(ref int e, ref string m, int code, string_view msg) -> bool {
+    e = code
+    m = string(msg)
+    return false
+}
+
+// The request's bytes. `out` is set only when it builds; `e` is ERR_NONE then, else the error with its words in `m`.
+public function BuildRequest(string_view method, Url u, List<Header> headers, string_view body, bool absoluteForm, ref string out,
+                             ref int e, ref string m, bool acceptGzip, bool keepAlive, bool acceptBr) -> bool {
+    if (!IsToken(method) || method.length > 16) { return SetErr(ref e, ref m, ERR_BAD_HEADER, "bad method") }
+    string_view target = u.target
+    if (u.host.Length() == 0 || target.length == 0 || target[0] != 47) { return SetErr(ref e, ref m, ERR_BAD_URL, "bad url") }
+    for (unsigned long i = 0; i < target.length; i++) {
+        unsigned char c = target[i]
+        if (c <= 32 || c == 127 || c >= 128) { return SetErr(ref e, ref m, ERR_BAD_URL, "control character in url") }
+    }
+    bool haveUa = false
+    for (unsigned long i = 0; i < headers.Length(); i++) {
+        ref var h = headers.Get(i)
+        if (!IsToken(h.name) || !CleanValue(h.value)) { return SetErr(ref e, ref m, ERR_BAD_HEADER, "bad header") }
+        if (OwnedByClient(h.name)) { return SetErr(ref e, ref m, ERR_BAD_HEADER, "header is set by the client") }
+        if (IEq(h.name, "user-agent")) { haveUa = true }
+    }
+    string hp = HostPort(u)
+    string r = string(method)
+    r.PushByte(32)
+    if (absoluteForm) {
+        r.Append(u.scheme)
+        r.Append("://")
+        r.Append(hp)
+    }
+    r.Append(target)
+    r.Append(" HTTP/1.1\r\nHost: ")
+    r.Append(hp)
+    r.Append("\r\n")
+    if (!haveUa) { r.Append("User-Agent: OkaySpace/1.0\r\n") }
+    if (acceptGzip) {
+        r.Append(if (acceptBr) "Accept-Encoding: gzip, deflate, br\r\n" else "Accept-Encoding: gzip, deflate\r\n")
+    } else {
+        r.Append("Accept-Encoding: identity\r\n")
+    }
+    if (!keepAlive) { r.Append("Connection: close\r\n") }
+    for (unsigned long i = 0; i < headers.Length(); i++) {
+        ref var h = headers.Get(i)
+        r.Append(h.name)
+        r.Append(": ")
+        r.Append(h.value)
+        r.Append("\r\n")
+    }
+    if (body.length != 0 || method == "POST" || method == "PUT" || method == "PATCH") {
+        r.Append("Content-Length: ")
+        r.AppendU64(body.length)
+        r.Append("\r\n")
+    }
+    r.Append("\r\n")
+    r.Append(body)
+    out = r
+    e = ERR_NONE
+    return true
+}
+// The headers the client writes itself: a caller's copy is refused.
+function OwnedByClient(string_view n) -> bool {
+    return IEq(n, "host") || IEq(n, "content-length") || IEq(n, "transfer-encoding") || IEq(n, "connection") ||
+           IEq(n, "accept-encoding") || IEq(n, "expect") || IEq(n, "upgrade") || IEq(n, "te") || IEq(n, "proxy-connection") ||
+           IEq(n, "trailer")
+}
+
+// ---- the response
+
+public struct Limits {
+    public unsigned long maxHeaderBytes
+    public unsigned long maxHeaders
+    public unsigned long maxBodyBytes
+    public int maxRedirects
+    public bool allowGzip         // accept Content-Encoding gzip, x-gzip and deflate (else they are refused)
+    public unsigned long maxEncodedBytes
+}
+// okay::ownhttp::Limits' defaults (no Brotli decoder).
+public function DefaultLimits() -> Limits {
+    return Limits { maxHeaderBytes = 64 * 1024, maxHeaders = 100, maxBodyBytes = 64 * 1024 * 1024, maxRedirects = 10,
+                    allowGzip = false, maxEncodedBytes = 64 * 1024 * 1024 }
+}
+
+public struct Response {
+    public int status
+    public string reason
+    public int minor   // HTTP/1.x
+    public List<Header> headers
+    public string body
+    public unsigned long bodyBytes
+}
+// An empty response as the C++'s Response() (HTTP/1.1).
+public function NewResponse() -> Response {
+    Response r = Response()
+    r.minor = 1
+    return r
+}
+// The value of the first header called `name` (any case), or -1.
+public function Find(Response r, string_view name) -> long {
+    string lower = Lower(name)
+    for (unsigned long i = 0; i < r.headers.Length(); i++) {
+        ref var h = r.headers.Get(i)
+        if (IEq(h.name, lower)) { return i as long }
+    }
+    return -1
+}
+
+// What a Stream hands the reader: the bytes of each read, or an error. `error` < 0 is data; else the read fails with
+// that Err (ERR_NONE then counts as ERR_IO, as the C++ Reader does).
+public struct Chunk {
+    public string bytes
+    public int error
+}
+
+// The C++ Reader over a Stream whose reads give these chunks in order (a read of up to 16384 bytes takes what is left
+// of the current chunk, at most that many), then the end of the stream.
+public struct Reader {
+    public List<Chunk> chunks
+    public unsigned long next     // the chunk being read
+    public unsigned long within   // bytes of it already read
+    public string buf
+    public unsigned long pos
+    public bool eof
+    public unsigned long received   // every byte ever read from the stream
+}
+public function NewReader(own List<Chunk> chunks) -> Reader {
+    Reader r = Reader()
+    r.chunks = chunks
+    return r
+}
+public function Avail(Reader rd) -> unsigned long { return rd.buf.Length() - rd.pos }
+
+// The stream's Read: >0 bytes, 0 at the end, -1 for an error (`e` set by the chunk).
+function StreamRead(ref Reader rd, ref string into, unsigned long n, ref int e) -> long {
+    if (rd.next >= rd.chunks.Length()) { return 0 }
+    ref var c = rd.chunks.Get(rd.next)
+    if (c.error >= 0) {
+        e = c.error
+        return -1
+    }
+    string_view b = c.bytes
+    unsigned long take = b.length - rd.within
+    if (take > n) { take = n }
+    into.Append(b.ByteRange(rd.within, rd.within + take))
+    rd.within += take
+    if (rd.within >= b.length) {
+        rd.next++
+        rd.within = 0
+    }
+    if (take == 0) { return StreamRead(ref rd, ref into, n, ref e) }   // an empty chunk: the next one
+    return take as long
+}
+
+// Read more. False on an error (`e` set) or at the end of the stream (eof set, `e` none).
+public function Fill(ref Reader rd, ref int e) -> bool {
+    if (rd.eof) { return false }
+    if (rd.pos == rd.buf.Length()) {
+        rd.buf = string()
+        rd.pos = 0
+    } else if (rd.pos > 65536) {
+        string_view b = rd.buf
+        rd.buf = string(From(b, rd.pos))
+        rd.pos = 0
+    }
+    e = ERR_NONE
+    string got = string()
+    long n = StreamRead(ref rd, ref got, 16384, ref e)
+    if (n < 0) {
+        if (e == ERR_NONE) { e = ERR_IO }
+        return false
+    }
+    if (n == 0) {
+        rd.eof = true
+        return false
+    }
+    rd.buf.Append(got)
+    rd.received += n as unsigned long
+    return true
+}
+public function More(ref Reader rd, ref int e, ref string m) -> bool {
+    if (Fill(ref rd, ref e)) { return true }
+    if (e == ERR_NONE) {
+        SetErr(ref e, ref m, ERR_BAD_RESPONSE, "connection closed early")
+    } else {
+        string t = string("read failed: ")
+        t.Append(ErrName(e))
+        m = t
+    }
+    return false
+}
+
+// One line ended by CRLF, without it. A bare LF, CR or NUL is an error.
+public function Line(ref Reader rd, unsigned long maxLen, ref string line, ref int e, ref string m) -> bool {
+    unsigned long scanned = 0   // bytes after pos already searched (Fill may move pos)
+    while (true) {
+        string_view b = rd.buf
+        long nlf = FindFrom(b, 10, rd.pos + scanned)
+        if (nlf >= 0) {
+            unsigned long nl = nlf as unsigned long
+            if (nl == rd.pos || b[nl - 1] != 13) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bare LF in response") }
+            if (nl - rd.pos > maxLen) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "response line too long") }
+            string_view l = b.ByteRange(rd.pos, nl - 1)
+            if (FindFrom(l, 13, 0) >= 0 || FindFrom(l, 0, 0) >= 0) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bare CR or NUL in response") }
+            line = string(l)
+            rd.pos = nl + 1
+            return true
+        }
+        if (Avail(rd) > maxLen) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "response line too long") }
+        scanned = Avail(rd)
+        if (!More(ref rd, ref e, ref m)) { return false }
+    }
+    return false
+}
+
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+
+// The response head, past any 1xx interim answers but 101 (at most 8 of them).
+public function ReadHead(ref Reader rd, Limits lim, ref Response out, ref int e, ref string m) -> bool {
+    unsigned long headBytes = 0
+    for (int interim = 0; interim < 8; interim++) {
+        Response r = NewResponse()
+        string line = string()
+        if (!Line(ref rd, 4096, ref line, ref e, ref m)) { return false }
+        headBytes += line.Length() + 2
+        string_view l = line
+        if (l.length < 12 || l.ByteRange(0, 7) != "HTTP/1." || (l[7] != 48 && l[7] != 49) || l[8] != 32) {
+            return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad status line")
+        }
+        r.minor = (l[7] - 48) as int
+        for (unsigned long i = 9; i < 12; i++) {
+            if (!IsDigit(l[i])) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad status code") }
+        }
+        r.status = ((l[9] - 48) as int) * 100 + ((l[10] - 48) as int) * 10 + ((l[11] - 48) as int)
+        if (r.status < 100) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad status code") }
+        if (l.length > 12) {
+            if (l[12] != 32) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad status line") }
+            r.reason = string(From(l, 13))
+            if (!CleanValue(r.reason)) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad reason phrase") }
+        }
+        while (true) {
+            if (!Line(ref rd, lim.maxHeaderBytes, ref line, ref e, ref m)) { return false }
+            headBytes += line.Length() + 2
+            if (headBytes > lim.maxHeaderBytes) { return SetErr(ref e, ref m, ERR_TOO_LARGE, "response head too large") }
+            string_view hl = line
+            if (hl.length == 0) { break }
+            if (hl[0] == 32 || hl[0] == 9) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "obsolete line folding") }
+            long c = FindFrom(hl, 58, 0)
+            if (c < 0) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "header without colon") }
+            string_view name = hl.ByteRange(0, c as unsigned long)
+            string_view value = TrimSpaceTab(From(hl, (c + 1) as unsigned long))
+            if (!IsToken(name)) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad header name") }
+            if (!CleanValue(value)) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad header value") }
+            if (r.headers.Length() >= lim.maxHeaders) { return SetErr(ref e, ref m, ERR_TOO_LARGE, "too many headers") }
+            r.headers.Push(Header { name = string(name), value = string(value) })
+        }
+        if (r.status == 101) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "protocol switch refused") }
+        if (r.status >= 100 && r.status < 200) { continue }
+        out = r
+        e = ERR_NONE
+        return true
+    }
+    return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "too many interim responses")
+}
+
+public const int FRAMING_NONE = 0
+public const int FRAMING_LENGTH = 1
+public const int FRAMING_CHUNKED = 2
+public const int FRAMING_UNTIL_CLOSE = 3
+
+// 0 none, identity or not decodable; 1 gzip; 2 zlib "deflate". Only with Limits.allowGzip. (3, Brotli, needs the C++'s
+// decoder hook, which this port has not: "br" is 0 here as in the C++ without one.)
+public function ContentCoding(Response r, Limits lim) -> int {
+    long ce = Find(r, "content-encoding")
+    if (ce < 0 || !lim.allowGzip) { return 0 }
+    string_view v = TrimSpaceTab(r.headers[ce as unsigned long].value)
+    if (IEq(v, "gzip") || IEq(v, "x-gzip")) { return 1 }
+    if (IEq(v, "deflate")) { return 2 }
+    return 0
+}
+
+// How the body ends: no body, a length, chunks, or the end of the connection.
+public function DetermineFraming(Response r, string_view method, Limits lim, ref int f, ref unsigned long len, ref int e, ref string m) -> bool {
+    len = 0
+    if (method == "HEAD" || r.status == 204 || r.status == 304) {
+        f = FRAMING_NONE
+        e = ERR_NONE
+        return true
+    }
+    long ce = Find(r, "content-encoding")
+    if (ce >= 0 && !IEq(TrimSpaceTab(r.headers[ce as unsigned long].value), "identity") && ContentCoding(r, lim) == 0) {
+        return SetErr(ref e, ref m, ERR_UNSUPPORTED, "content encoding not supported")
+    }
+    string te = string()
+    bool haveTe = false
+    bool haveCl = false
+    string clVal = string()
+    for (unsigned long i = 0; i < r.headers.Length(); i++) {
+        ref var h = r.headers.Get(i)
+        if (IEq(h.name, "transfer-encoding")) {
+            if (haveTe) { te.PushByte(44) }
+            te.Append(h.value)
+            haveTe = true
+        } else if (IEq(h.name, "content-length")) {
+            string_view v = TrimSpaceTab(h.value)
+            string_view old = clVal
+            if (haveCl && v != old) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "conflicting Content-Length") }
+            haveCl = true
+            clVal = string(v)
+        }
+    }
+    if (haveTe) {
+        if (haveCl) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "Content-Length with Transfer-Encoding") }
+        if (!IEq(TrimSpaceTab(te), "chunked")) { return SetErr(ref e, ref m, ERR_UNSUPPORTED, "transfer encoding not supported") }
+        f = FRAMING_CHUNKED
+        e = ERR_NONE
+        return true
+    }
+    if (haveCl) {
+        string_view cv = clVal
+        if (cv.length == 0 || cv.length > 19) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad Content-Length") }
+        unsigned long v = 0
+        for (unsigned long i = 0; i < cv.length; i++) {
+            if (!IsDigit(cv[i])) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad Content-Length") }
+            v = v * 10 + ((cv[i] - 48) as unsigned long)
+        }
+        if (v > lim.maxBodyBytes) { return SetErr(ref e, ref m, ERR_TOO_LARGE, "body larger than the limit") }
+        len = v
+        f = FRAMING_LENGTH
+        e = ERR_NONE
+        return true
+    }
+    f = FRAMING_UNTIL_CLOSE
+    e = ERR_NONE
+    return true
+}
+
+// Where the body goes: the C++'s DataFn. With `has` false there is none (the bytes are counted and dropped); else
+// each piece is added to `data`, and the call numbered `abortAt` (from 0) answers false (the caller stops the transfer).
+public struct Sink {
+    public bool has
+    public long abortAt   // -1: never
+    public long calls
+    public string data
+}
+function Give(ref Sink s, string_view piece) -> bool {
+    if (s.abortAt >= 0 && s.calls == s.abortAt) { return false }
+    s.calls++
+    s.data.Append(piece)
+    return true
+}
+
+struct BodyState {
+    internal int coding
+    internal string encoded
+    internal unsigned long encodedTotal
+}
+
+function Min64(unsigned long a, unsigned long b) -> unsigned long { return if (a < b) a else b }
+
+// `n` bytes of the reader to the sink (or to the encoded body).
+function GiveBytes(ref Reader rd, ref BodyState st, Limits lim, ref Sink sink, unsigned long n, ref unsigned long total, ref int e, ref string m) -> bool {
+    string_view b = rd.buf
+    if (st.coding != 0) {
+        if (st.encodedTotal + n > Min64(lim.maxEncodedBytes, lim.maxBodyBytes)) { return SetErr(ref e, ref m, ERR_TOO_LARGE, "encoded body larger than the limit") }
+        st.encoded.Append(b.ByteRange(rd.pos, rd.pos + n))
+        st.encodedTotal += n
+        rd.pos += n
+        return true
+    }
+    if (total + n > lim.maxBodyBytes) { return SetErr(ref e, ref m, ERR_TOO_LARGE, "body larger than the limit") }
+    if (n != 0 && sink.has && !Give(ref sink, b.ByteRange(rd.pos, rd.pos + n))) { return SetErr(ref e, ref m, ERR_ABORTED, "aborted by the caller") }
+    total += n
+    rd.pos += n
+    return true
+}
+
+// The end of a gzip or deflate body: decoded at once (capped) and handed on.
+function FinishBody(ref BodyState st, Limits lim, ref Sink sink, ref unsigned long total, ref int e, ref string m) -> bool {
+    if (st.coding == 0) { return true }
+    unsigned long maxOut = Min64(lim.maxBodyBytes, 9223372036854775807)   // SIZE_MAX / 2
+    string out = string()
+    int r = 0
+    string_view ev = st.encoded
+    int kind = if (st.coding == 1) 2 else 1   // gzip, else zlib ("deflate")
+    unsafe { r = inflate.DecodeTo(kind, ev.Data()[0..ev.length], maxOut, ref out) }
+    if (r != 0) {
+        string_view why = inflate.Message(r)
+        SetErr(ref e, ref m, if (tb.FindText(why, "larger than the limit", 0) >= 0) ERR_TOO_LARGE else ERR_BAD_RESPONSE, why)
+        return false
+    }
+    st.encoded = string()
+    if (out.Length() != 0 && sink.has && !Give(ref sink, out)) { return SetErr(ref e, ref m, ERR_ABORTED, "aborted by the caller") }
+    total = out.Length()
+    e = ERR_NONE
+    return true
+}
+
+function HexDigit(unsigned char c) -> int { return tu.HexDigitValue(c) }
+
+// The body of `head` to `sink`; false with `e` and `m` set on any violation. `total` is the bytes handed on (the
+// decoded size of a gzip or deflate body).
+public function ReadBody(ref Reader rd, Response head, string_view method, Limits lim, ref Sink sink, ref unsigned long total, ref int e, ref string m) -> bool {
+    total = 0
+    int f = FRAMING_NONE
+    unsigned long len = 0
+    if (!DetermineFraming(head, method, lim, ref f, ref len, ref e, ref m)) { return false }
+    BodyState st = BodyState()
+    st.coding = if (f == FRAMING_NONE) 0 else ContentCoding(head, lim)
+    if (f == FRAMING_NONE) {
+        e = ERR_NONE
+        return true
+    }
+    if (f == FRAMING_LENGTH) {
+        unsigned long left = len
+        while (left != 0) {
+            if (Avail(rd) == 0 && !More(ref rd, ref e, ref m)) { return false }
+            unsigned long n = Min64(left, Avail(rd))
+            if (!GiveBytes(ref rd, ref st, lim, ref sink, n, ref total, ref e, ref m)) { return false }
+            left -= n
+        }
+        e = ERR_NONE
+        return FinishBody(ref st, lim, ref sink, ref total, ref e, ref m)
+    }
+    if (f == FRAMING_UNTIL_CLOSE) {
+        while (true) {
+            if (Avail(rd) != 0 && !GiveBytes(ref rd, ref st, lim, ref sink, Avail(rd), ref total, ref e, ref m)) { return false }
+            if (!Fill(ref rd, ref e)) {
+                if (e != ERR_NONE) {
+                    m = string("read failed")
+                    return false
+                }
+                e = ERR_NONE
+                return FinishBody(ref st, lim, ref sink, ref total, ref e, ref m)   // the end of the stream ends the body
+            }
+        }
+    }
+    // chunked
+    while (true) {
+        string line = string()
+        if (!Line(ref rd, 4096, ref line, ref e, ref m)) { return false }
+        string_view lv = line
+        string_view hex = Upto(lv, FindFrom(lv, 59, 0))
+        if (hex.length == 0 || hex.length > 16) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad chunk size") }
+        unsigned long sz = 0
+        for (unsigned long i = 0; i < hex.length; i++) {
+            int dg = HexDigit(hex[i])
+            if (dg < 0) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad chunk size") }
+            sz = sz * 16 + (dg as unsigned long)
+        }
+        if (sz == 0) {
+            unsigned long trailer = 0
+            while (true) {   // trailers: read, checked and dropped
+                if (!Line(ref rd, 4096, ref line, ref e, ref m)) { return false }
+                string_view tl = line
+                if (tl.length == 0) {
+                    e = ERR_NONE
+                    return FinishBody(ref st, lim, ref sink, ref total, ref e, ref m)
+                }
+                trailer += tl.length + 2
+                if (trailer > 16384) { return SetErr(ref e, ref m, ERR_TOO_LARGE, "trailers too large") }
+                if (tl[0] == 32 || tl[0] == 9 || FindFrom(tl, 58, 0) < 0) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "bad trailer") }
+            }
+        }
+        if (sz > lim.maxBodyBytes || total + sz > lim.maxBodyBytes) { return SetErr(ref e, ref m, ERR_TOO_LARGE, "body larger than the limit") }
+        unsigned long left = sz
+        while (left != 0) {
+            if (Avail(rd) == 0 && !More(ref rd, ref e, ref m)) { return false }
+            unsigned long n = Min64(left, Avail(rd))
+            if (!GiveBytes(ref rd, ref st, lim, ref sink, n, ref total, ref e, ref m)) { return false }
+            left -= n
+        }
+        while (Avail(rd) < 2) {
+            if (!More(ref rd, ref e, ref m)) { return false }
+        }
+        string_view b = rd.buf
+        if (b[rd.pos] != 13 || b[rd.pos + 1] != 10) { return SetErr(ref e, ref m, ERR_BAD_RESPONSE, "chunk not followed by CRLF") }
+        rd.pos += 2
+    }
+    return false
+}
+
+// The connection that carried `head` (its body read) can serve another request: HTTP/1.1, no "Connection: close", a
+// body with a clear end, and no bytes behind it.
+public function ConnectionReusable(Response head, string_view method, Limits lim, Reader rd) -> bool {
+    if (head.minor != 1 || Avail(rd) != 0 || rd.eof) { return false }
+    for (unsigned long i = 0; i < head.headers.Length(); i++) {
+        ref var h = head.headers.Get(i)
+        if (!IEq(h.name, "connection")) { continue }
+        if (tb.FindText(Lower(h.value), "close", 0) >= 0) { return false }
+    }
+    int f = FRAMING_NONE
+    unsigned long len = 0
+    int e = ERR_NONE
+    string m = string()
+    if (!DetermineFraming(head, method, lim, ref f, ref len, ref e, ref m)) { return false }
+    return f != FRAMING_UNTIL_CLOSE
+}
+
+// ---- cookies (a strict, host-only jar for one call; the C++'s CookieJar)
+
+public struct Cookie {
+    public string name
+    public string value
+    public string host
+    public string path
+    public bool secure
+    public bool hasExpiry
+    public long expires   // seconds, on the caller's clock
+}
+public struct CookieJar {
+    public List<Cookie> items
+}
+public const unsigned long MAX_COOKIES = 64
+public const unsigned long MAX_COOKIE_BYTES = 4096
+public const unsigned long MAX_COOKIE_HEADER_BYTES = 8000
+
+function SameCookie(Cookie a, Cookie b) -> bool {
+    string_view a1 = a.name
+    string_view a2 = a.host
+    string_view a3 = a.path
+    return a1 == b.name && a2 == b.host && a3 == b.path
+}
+
+// One Set-Cookie value that came from `from`, at time `now` (seconds). False when the cookie was refused.
+public function Store(ref CookieJar jar, Url from, string_view setCookie, long now) -> bool {
+    if (setCookie.length > MAX_COOKIE_BYTES || !CleanValue(setCookie)) { return false }
+    long semi = FindFrom(setCookie, 59, 0)
+    string_view pair = TrimSpaceTab(Upto(setCookie, semi))
+    long eq = FindFrom(pair, 61, 0)
+    if (eq < 0) { return false }
+    Cookie c = Cookie()
+    c.name = string(TrimSpaceTab(pair.ByteRange(0, eq as unsigned long)))
+    c.value = string(TrimSpaceTab(From(pair, (eq + 1) as unsigned long)))
+    if (!IsToken(c.name)) { return false }
+    c.host = from.host.Copy()
+    string path = string()
+    bool deleteIt = false
+    long i = semi
+    while (i >= 0 && (i as unsigned long) < setCookie.length) {
+        long j = FindFrom(setCookie, 59, (i + 1) as unsigned long)
+        unsigned long end = if (j < 0) setCookie.length else j as unsigned long
+        string_view attr = TrimSpaceTab(setCookie.ByteRange((i + 1) as unsigned long, end))
+        i = j
+        long e2 = FindFrom(attr, 61, 0)
+        string an = Lower(TrimSpaceTab(Upto(attr, e2)))
+        string_view anv = an
+        string_view av = if (e2 < 0) "" else TrimSpaceTab(From(attr, (e2 + 1) as unsigned long))
+        if (anv == "domain") {
+            string d = Lower(av)
+            string_view dv = d
+            if (dv.length != 0 && dv[0] == 46) { dv = From(dv, 1) }
+            string_view fh = from.host
+            if (dv != fh) { return false }   // a host-only jar: a wider domain is refused
+        } else if (anv == "path") {
+            if (av.length != 0 && av[0] == 47) { path = string(av) }
+        } else if (anv == "secure") {
+            c.secure = true
+        } else if (anv == "max-age") {
+            bool neg = av.length != 0 && av[0] == 45
+            unsigned long k = if (neg) 1 else 0
+            long v = 0
+            bool digits = k < av.length && av.length - k < 10
+            while (k < av.length) {
+                if (!IsDigit(av[k])) {
+                    digits = false
+                    break
+                }
+                v = v * 10 + ((av[k] - 48) as long)
+                k++
+            }
+            if (!digits) { continue }   // an unreadable Max-Age is ignored
+            if (neg || v == 0) {
+                deleteIt = true
+            } else {
+                c.hasExpiry = true
+                c.expires = now + v
+            }
+        }
+    }
+    if (c.secure && !Https(from)) { return false }
+    if (path.Length() == 0) {   // the default path: the request path up to (not including) its last '/'
+        string_view t = from.target
+        string_view rp = Upto(t, FindFrom(t, 63, 0))
+        long ls = tb.FindLastByte(rp, 47)
+        path = string(if (ls <= 0) "/" else rp.ByteRange(0, ls as unsigned long))
+    }
+    c.path = path
+    for (unsigned long k = 0; k < jar.items.Length(); k++) {
+        if (SameCookie(jar.items[k], c)) {
+            if (deleteIt) {
+                jar.items.RemoveAt(k)
+            } else {
+                jar.items.At(k) = c
+            }
+            return true
+        }
+    }
+    if (deleteIt) { return true }
+    if (jar.items.Length() >= MAX_COOKIES) { return false }
+    jar.items.Push(c)
+    return true
+}
+
+// The Cookie header's value for a request to `u` at time `now` ("a=1; b=2"; longer paths first), empty when none match.
+public function HeaderFor(CookieJar jar, Url u, long now) -> string {
+    string_view t = u.target
+    string_view rp = Upto(t, FindFrom(t, 63, 0))
+    List<unsigned long> hit = List<unsigned long>()
+    for (unsigned long k = 0; k < jar.items.Length(); k++) {
+        ref var c = jar.items.Get(k)
+        string_view ch = c.host
+        if (ch != u.host) { continue }
+        if (c.secure && !Https(u)) { continue }
+        if (c.hasExpiry && c.expires <= now) { continue }
+        string_view cp = c.path
+        bool pathOk = rp == cp || (rp.length >= cp.length && rp.ByteRange(0, cp.length) == cp &&
+                                   (cp[cp.length - 1] == 47 || (rp.length > cp.length && rp[cp.length] == 47)))
+        if (!pathOk) { continue }
+        // stable: after every hit with a path at least as long
+        unsigned long at = hit.Length()
+        while (at > 0 && jar.items[hit[at - 1]].path.Length() < c.path.Length()) { at-- }
+        hit.Insert(at, k)
+    }
+    string out = string()
+    for (unsigned long k = 0; k < hit.Length(); k++) {
+        ref var c = jar.items.Get(hit[k])
+        unsigned long one = c.name.Length() + 1 + c.value.Length()
+        if (out.Length() + one + 2 > MAX_COOKIE_HEADER_BYTES) { break }
+        if (out.Length() != 0) { out.Append("; ") }
+        out.Append(c.name)
+        out.PushByte(61)
+        out.Append(c.value)
+    }
+    return out
+}
+
+// ---- ranges
+
+// Up to 18 digits as a number (false for none, more, or another byte).
+function Digits18(string_view t, ref unsigned long o) -> bool {
+    if (t.length == 0 || t.length > 18) { return false }
+    o = 0
+    for (unsigned long i = 0; i < t.length; i++) {
+        if (!IsDigit(t[i])) { return false }
+        o = o * 10 + ((t[i] - 48) as unsigned long)
+    }
+    return true
+}
+
+// "bytes first-last/total" (total may be "*", then 0): digits only, first <= last < total.
+public function ParseContentRange(string_view v, ref unsigned long first, ref unsigned long last, ref unsigned long total) -> bool {
+    string_view s = TrimSpaceTab(v)
+    if (!IPrefix(s, "bytes ")) { return false }
+    s = TrimSpaceTab(From(s, 6))
+    long dash = FindFrom(s, 45, 0)
+    long slash = FindFrom(s, 47, 0)
+    if (dash < 0 || slash < 0 || slash < dash) { return false }
+    string_view a = s.ByteRange(0, dash as unsigned long)
+    string_view b = s.ByteRange((dash + 1) as unsigned long, slash as unsigned long)
+    string_view t = From(s, (slash + 1) as unsigned long)
+    if (!Digits18(a, ref first) || !Digits18(b, ref last) || first > last) { return false }
+    if (t == "*") {
+        total = 0
+    } else {
+        if (!Digits18(t, ref total) || last >= total) { return false }
+    }
+    return true
+}
+
+// The first byte of the first "Range: bytes=N-" or "bytes=N-M" header; false when there is none (`any` false) or it
+// has another shape.
+public function RequestedRangeStart(List<Header> headers, ref unsigned long start, ref bool any) -> bool {
+    any = false
+    for (unsigned long i = 0; i < headers.Length(); i++) {
+        ref var h = headers.Get(i)
+        if (!IEq(h.name, "range")) { continue }
+        any = true
+        string_view v = TrimSpaceTab(h.value)
+        if (!IPrefix(v, "bytes=")) { return false }
+        v = From(v, 6)
+        long dash = FindFrom(v, 45, 0)
+        if (dash <= 0 || dash > 18 || FindFrom(v, 44, 0) >= 0) { return false }
+        start = 0
+        for (unsigned long k = 0; k < dash as unsigned long; k++) {
+            if (!IsDigit(v[k])) { return false }
+            start = start * 10 + ((v[k] - 48) as unsigned long)
+        }
+        return true
+    }
+    return false
+}
+
+public const int RANGE_NONE = 0
+public const int RANGE_FROM = 1
+public const int RANGE_BOUNDED = 2
+public const int RANGE_SUFFIX = 3
+public const int RANGE_UNVERIFIABLE = 4   // several ranges, or a form that cannot be read
+
+public struct RangeSpec {
+    public int kind
+    public unsigned long first   // From: first. Bounded: first..last. Suffix: the last `first` bytes
+    public unsigned long last
+}
+
+// What the first Range header asks for, so a 206 answer can be checked against it.
+public function ParseRangeRequest(List<Header> headers) -> RangeSpec {
+    RangeSpec rs = RangeSpec()
+    for (unsigned long i = 0; i < headers.Length(); i++) {
+        ref var h = headers.Get(i)
+        if (!IEq(h.name, "range")) { continue }
+        rs.kind = RANGE_UNVERIFIABLE
+        string_view v = TrimSpaceTab(h.value)
+        if (!IPrefix(v, "bytes=")) { return rs }
+        v = From(v, 6)
+        long dash = FindFrom(v, 45, 0)
+        if (dash < 0 || FindFrom(v, 44, 0) >= 0 || FindFrom(v, 45, (dash + 1) as unsigned long) >= 0) { return rs }
+        string_view a = v.ByteRange(0, dash as unsigned long)
+        string_view b = From(v, (dash + 1) as unsigned long)
+        unsigned long x = 0
+        unsigned long y = 0
+        if (a.length == 0) {
+            if (!Digits18(b, ref x) || x == 0) { return rs }
+            rs.kind = RANGE_SUFFIX
+            rs.first = x
+            return rs
+        }
+        if (!Digits18(a, ref x)) { return rs }
+        if (b.length == 0) {
+            rs.kind = RANGE_FROM
+            rs.first = x
+            return rs
+        }
+        if (!Digits18(b, ref y) || y < x) { return rs }
+        rs.kind = RANGE_BOUNDED
+        rs.first = x
+        rs.last = y
+        return rs
+    }
+    return rs
+}
+
+// A header that must not follow a redirect to another origin: its lower-case name holds auth, key, token, secret,
+// cookie, password or session.
+public function SensitiveHeader(string_view name) -> bool {
+    string n = Lower(name)
+    string_view v = n
+    return tb.FindText(v, "auth", 0) >= 0 || tb.FindText(v, "key", 0) >= 0 || tb.FindText(v, "token", 0) >= 0 ||
+           tb.FindText(v, "secret", 0) >= 0 || tb.FindText(v, "cookie", 0) >= 0 || tb.FindText(v, "password", 0) >= 0 ||
+           tb.FindText(v, "session", 0) >= 0
+}

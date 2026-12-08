@@ -12,6 +12,7 @@
 
 #include "okay/Automation/Chat.hpp"
 #include "../../../engine/src/Automation/Chat.cpp"
+#include "okay/Automation/ChatLayout.hpp"
 
 #include "compare_util.hpp"
 
@@ -47,6 +48,15 @@ OKAY_C bool okay_debug_chat_tool_allowed(uint64_t h, const uint8_t* t, uint64_t 
 OKAY_C uint64_t okay_debug_chat_grouped(int64_t n, uint8_t* out, uint64_t room);
 OKAY_C uint64_t okay_debug_chat_usage_line(int64_t in, int64_t cw, int64_t cr, int64_t out, bool onPlan, double cost,
                                            uint8_t* o, uint64_t room);
+OKAY_C uint64_t okay_debug_chat_stream_new();
+OKAY_C void okay_debug_chat_stream_free(uint64_t h);
+OKAY_C void okay_debug_chat_stream_take(uint64_t h, const uint8_t* e, uint64_t ne, const uint8_t* d, uint64_t nd);
+OKAY_C uint64_t okay_debug_chat_stream_state(uint64_t h, uint8_t* out, uint64_t room);
+OKAY_C uint64_t okay_debug_chat_conversation(const uint8_t* t, uint64_t nt, uint64_t upTo, uint64_t editIndex, uint8_t* out, uint64_t room);
+OKAY_C bool okay_debug_chat_safe_id(const uint8_t* t, uint64_t nt);
+OKAY_C uint64_t okay_debug_chat_ordered(const uint8_t* t, uint64_t nt, uint8_t* out, uint64_t room);
+OKAY_C uint64_t okay_debug_chat_layout(const uint8_t* t, uint64_t nt, float width, const uint8_t* w, uint64_t nw, float lineHeight,
+                                       float barHeight, float scale, uint8_t* out, uint64_t room);
 }
 
 namespace {
@@ -174,6 +184,205 @@ std::string SettingsText(InputRandom& r) {
         s += key + "=" + value + Pick(r, {"\n", "\r\n", "\n", "=\n"});
     }
     if (r.Below(6) == 0) s = DamagedText(r, s, "=\n1._ ", 6, true);
+    return s;
+}
+
+// ---- the Messages API stream and saved chats (design note 108)
+
+namespace json = okay::json;
+
+std::string PickText(InputRandom& r, std::initializer_list<const char*> v) { return *(v.begin() + r.Below((uint32_t)v.size())); }
+
+json::Value RandomIndex(InputRandom& r, int blocks) {
+    const uint32_t k = r.Below(24);
+    if (k == 0) return json::Value::Num(-1);
+    if (k == 1) return json::Value::Num(1e300);
+    if (k == 2) return json::Value::Num(5000);
+    if (k == 3) return json::Value::Num(1.5);
+    if (k == 4) return json::Value::Str("2");
+    if (k == 5) return json::Value::Num(r.Below(2) == 0 ? 4096 : 4095);   // the cap's edge
+    return json::Value::Num(r.Below((uint32_t)blocks + 1));
+}
+// One stream event (its "event:" name and its data), as the Messages API sends them, now and then odd.
+chat::SseEvent StreamEvent(InputRandom& r, int& blocks, std::string& pendingJson) {
+    chat::SseEvent e;
+    json::Value v = json::Value::Obj();
+    const uint32_t k = r.Below(30);
+    std::string type;
+    if (k == 0) type = "message_start";
+    else if (k < 4) type = "content_block_start";
+    else if (k < 16) type = "content_block_delta";
+    else if (k < 19) type = "content_block_stop";
+    else if (k < 21) type = "message_delta";
+    else if (k == 21) type = "message_stop";
+    else if (k == 22) type = "ping";
+    else if (k == 23) type = "error";
+    else if (k == 24) { e.data = PickText(r, {"[DONE]", "{", "5", "\"x\"", ""}); return e; }
+    else if (k == 25) type = "something_new";
+    else type = "content_block_delta";
+    const bool named = r.Below(6) == 0;   // the type only as the event's name
+    e.event = r.Below(3) == 0 || named ? type : std::string();
+    if (!named) v.Set("type", json::Value::Str(type));
+    if (type == "message_start") {
+        if (r.Below(8) != 0) {
+            json::Value m = json::Value::Obj();
+            if (r.Below(5) != 0) m.Set("id", json::Value::Str(PickText(r, {"msg_1", "msg_\xc3\xa9"})));
+            if (r.Below(5) != 0) m.Set("model", r.Below(6) == 0 ? json::Value::Num(3) : json::Value::Str("claude-opus-5-5"));
+            if (r.Below(4) != 0) {
+                if (r.Below(6) == 0) m.Set("usage", json::Value::Str("u"));
+                else {
+                    json::Value u = json::Value::Obj();
+                    u.Set("input_tokens", json::Value::Num(RandInt(r, 0, 5000)));
+                    u.Set("cache_read_input_tokens", json::Value::Num(RandInt(r, 0, 900)));
+                    if (r.Below(9) == 0) u.Set("output_tokens", json::Value::Num(1e300));   // saturates (never summed)
+                    m.Set("usage", u);
+                }
+            }
+            v.Set("message", r.Below(12) == 0 ? json::Value::Arr() : m);
+        }
+    } else if (type == "content_block_start") {
+        v.Set("index", RandomIndex(r, blocks));
+        if (r.Below(10) != 0) {
+            json::Value cb = json::Value::Obj();
+            const uint32_t t = r.Below(6);
+            if (t < 2) {
+                cb.Set("type", json::Value::Str("text"));
+                if (r.Below(3) != 0) cb.Set("text", json::Value::Str(PickText(r, {"", "Hello", "\n"})));
+            } else if (t < 4) {
+                cb.Set("type", json::Value::Str(r.Below(4) == 0 ? "server_tool_use" : "tool_use"));
+                if (r.Below(6) != 0) cb.Set("id", json::Value::Str("toolu_" + std::to_string(blocks)));
+                cb.Set("name", json::Value::Str("object_create"));
+                if (r.Below(2) == 0) cb.Set("input", json::Value::Obj());
+                pendingJson = PickText(r, {"{\"name\":\"Box\",\"position\":[1,2,3]}", "{}", "{\"a\":", "[1]", "{\"t\":\"\\u00e9\"}"});
+            } else if (t == 4) {
+                cb.Set("type", json::Value::Str("thinking"));
+                cb.Set("thinking", json::Value::Str(""));
+            } else {
+                cb.Set("type", json::Value::Num(2));
+            }
+            v.Set("content_block", r.Below(15) == 0 ? json::Value::Str("cb") : cb);
+        }
+        ++blocks;
+    } else if (type == "content_block_delta") {
+        v.Set("index", RandomIndex(r, blocks));
+        if (r.Below(12) != 0) {
+            json::Value d = json::Value::Obj();
+            const uint32_t t = r.Below(10);
+            if (t < 4) {
+                d.Set("type", json::Value::Str("text_delta"));
+                d.Set("text", json::Value::Str(PickText(r, {"Hi", " there", "\n", "", "\xc3\xa9 x", "line\n"})));
+            } else if (t < 7) {
+                d.Set("type", json::Value::Str("input_json_delta"));
+                const size_t n = pendingJson.empty() ? 0 : 1 + r.Below((uint32_t)pendingJson.size());
+                d.Set("partial_json", json::Value::Str(pendingJson.substr(0, n)));
+                pendingJson.erase(0, n);
+            } else if (t == 7) {
+                d.Set("type", json::Value::Str("thinking_delta"));
+                d.Set("thinking", json::Value::Str(PickText(r, {"Let me", " think"})));
+            } else if (t == 8) {
+                d.Set("type", json::Value::Str("signature_delta"));
+                d.Set("signature", json::Value::Str(PickText(r, {"sig1", "sig2"})));
+            } else {
+                d.Set("type", r.Below(2) ? json::Value::Str("citations_delta") : json::Value::Num(1));
+            }
+            v.Set("delta", d);
+        }
+    } else if (type == "content_block_stop") {
+        v.Set("index", RandomIndex(r, blocks));
+    } else if (type == "message_delta") {
+        if (r.Below(4) != 0) v.Set("delta", json::Value::Obj().Set("stop_reason", json::Value::Str(PickText(r, {"end_turn", "tool_use", "max_tokens"}))));
+        if (r.Below(3) != 0) {
+            json::Value u = json::Value::Obj().Set("output_tokens", json::Value::Num(RandInt(r, 0, 900)));
+            if (r.Below(3) == 0) u.Set("cache_creation_input_tokens", json::Value::Num(RandInt(r, 0, 99)));
+            if (r.Below(5) == 0) u.Set("input_tokens", json::Value::Num(-7.5));
+            v.Set("usage", r.Below(8) == 0 ? json::Value::Num(1) : u);
+        }
+    } else if (type == "error") {
+        if (r.Below(5) != 0) {
+            json::Value err = json::Value::Obj();
+            if (r.Below(4) != 0) err.Set("type", json::Value::Str("overloaded_error"));
+            if (r.Below(4) != 0) err.Set("message", json::Value::Str("Overloaded"));
+            v.Set("error", err);
+        }
+    }
+    e.data = json::Write(v);
+    return e;
+}
+std::string StreamStateText(const chat::StreamAssembler& a) {
+    std::string s = std::string(a.started() ? "1" : "0") + "\x1f" + (a.done() ? "1" : "0") + "\x1f" + (a.failed() ? "1" : "0") + "\x1f" + a.error() +
+                    "\x1f" + a.text() + "\x1f" + json::Write(a.Message()) + "\x1f";
+    for (const std::string& b : a.badToolInputs()) s += b + "\x1d";
+    return s + "\x1f" + std::to_string(a.inputTokens()) + "\x1f" + std::to_string(a.outputTokens());
+}
+
+chat::Conversation RandomConversation(InputRandom& r) {
+    chat::Conversation c;
+    c.id = PickText(r, {"c1700000000-00ab", "c1-x", "", "a b", "c\xc3\xa9"});
+    c.title = PickText(r, {"New chat", "Make a \"level\"", ""});
+    c.titleSet = r.Below(2) == 0;
+    c.created = RandInt(r, 0, 9);
+    c.updated = RandInt(r, 0, 9);
+    if (r.Below(2) == 0) c.claudeSession = "sess-1";
+    const uint32_t n = r.Below(9);
+    for (uint32_t i = 0; i < n; ++i) {
+        chat::Message m;
+        const uint32_t role = r.Below(5);
+        m.role = role < 2 ? chat::Message::Role::User : role < 4 ? chat::Message::Role::Assistant : chat::Message::Role::Notice;
+        m.text = PickText(r, {"Make a cube", "", "Done.\nTwo lines", "\xc3\xa9"});
+        m.time = RandInt(r, 0, 2000000000);
+        m.streaming = r.Below(10) == 0;
+        if (m.role == chat::Message::Role::Assistant) {
+            const uint32_t steps = r.Below(3);
+            for (uint32_t k = 0; k < steps; ++k) {
+                chat::StepView sv;
+                sv.plain = "Create a cube";
+                sv.command = "object.create";
+                sv.state = RandInt(r, 0, 4);
+                if (r.Below(2) == 0) sv.detail = "It broke";
+                m.steps.push_back(sv);
+            }
+            m.usage.input = RandInt(r, 0, 5000);
+            m.usage.cacheRead = RandInt(r, 0, 50000);
+            m.usage.output = RandInt(r, 0, 900);
+            m.costUsd = r.Below(2) == 0 ? 0.0 : RandInt(r, 1, 999) / 1000.0;
+            m.model = "claude-opus-5-5";
+            m.onPlan = r.Below(3) == 0;
+            m.failed = r.Below(5) == 0;
+            m.undoSteps = RandInt(r, 0, 4);
+        }
+        c.messages.push_back(m);
+    }
+    const uint32_t b = r.Below(3);
+    for (uint32_t i = 0; i < b; ++i) c.sessionBefore.emplace_back((size_t)RandInt(r, 0, 6), "s" + std::to_string(i));
+    return c;
+}
+// Something wrong put into a saved chat now and then: wrong kinds, odd numbers.
+void Damage(InputRandom& r, json::Value& v) {
+    const uint32_t k = r.Below(12);
+    json::Value odd = k == 0 ? json::Value::Num(1e300) : k == 1 ? json::Value::Num(-5e10) : k == 2 ? json::Value::Str("x") : k == 3 ? json::Value::Num(-3)
+                    : k == 4 ? json::Value::Num(2.75) : k == 5 ? json::Value::Arr() : json::Value();
+    const char* keys[] = {"id", "title", "title_set", "created", "updated", "claude_session", "session_before", "messages"};
+    const uint32_t which = r.Below(10);
+    if (which < 8) { v.Set(keys[which], odd); return; }
+    json::Value* ms = nullptr;
+    for (auto& kv : v.object) if (kv.first == "messages") ms = &kv.second;
+    if (!ms || !ms->IsArray() || ms->array.empty()) return;
+    json::Value& m = ms->array[r.Below((uint32_t)ms->array.size())];
+    const char* mk[] = {"role", "text", "time", "steps", "usage", "cost", "undo_steps", "failed", "on_plan"};
+    if (r.Below(8) == 0) { m = odd; return; }
+    const uint32_t mw = r.Below(9);
+    if (mw == 3 && r.Below(2) == 0) {
+        m.Set("steps", json::Value::Arr().Push(json::Value::Obj().Set("state", odd)).Push(json::Value::Num(1)));
+        return;
+    }
+    m.Set(mk[mw], odd);
+}
+
+std::string LayoutText(const chat::TextLayout& l) {
+    auto f = [](float v) { return HexBits(v) + "\x1f"; };
+    std::string s = f(l.width) + f(l.height) + f(l.usedW) + f(l.endX) + f(l.endY) + "\x1e";
+    for (const chat::TextRun& r : l.runs) s += std::to_string((int)r.kind) + "\x1f" + f(r.x) + f(r.y) + f(r.w) + f(r.h) + r.text + "\x1e";
+    for (const auto& c : l.code) s += f(c.y) + f(c.barH) + c.text + "\x1f" + c.lang + "\x1e";
     return s;
 }
 
@@ -351,6 +560,123 @@ int main() {
         okay_debug_chat_settings_free(h);
     }
     ReportCount("tool groups and settings", compared, bad);
+
+    // ---- the Messages API stream (StreamAssembler)
+    compared = bad = 0;
+    long long streamEvents = 0, badInputs = 0;
+    for (int i = 0; i < 6000; ++i) {
+        chat::StreamAssembler a;
+        const uint64_t h = okay_debug_chat_stream_new();
+        int blocks = 0;
+        std::string pending;
+        const uint32_t n = 1 + rnd.Below(40);
+        for (uint32_t k = 0; k < n; ++k) {
+            const chat::SseEvent e = StreamEvent(rnd, blocks, pending);
+            a.Take(e);
+            okay_debug_chat_stream_take(h, CBytes(e.event), e.event.size(), CBytes(e.data), e.data.size());
+            ++streamEvents;
+            if (rnd.Below(6) == 0 || k + 1 == n)
+                Check(StreamStateText(a), CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_chat_stream_state(h, o, room); }),
+                      "stream", i);
+        }
+        badInputs += (long long)a.badToolInputs().size();
+        okay_debug_chat_stream_free(h);
+    }
+    ReportCount("stream assembler", compared, bad);
+    std::printf("stream events: %lld, bad tool inputs: %lld\n", streamEvents, badInputs);
+
+    // ---- saved chats (Conversation's JSON, the text history, Retry and Edit), ids, the order of chats
+    compared = bad = 0;
+    int readBack = 0;
+    for (int i = 0; i < 8000; ++i) {
+        const chat::Conversation src = RandomConversation(rnd);
+        json::Value v = src.ToJson();
+        if (rnd.Below(3) == 0) Damage(rnd, v);
+        std::string text = json::Write(v);
+        if (rnd.Below(40) == 0) text = PickText(rnd, {"[]", "{", "5", "{\"id\":7}"});
+        const size_t upTo = rnd.Below(4) == 0 ? (size_t)-1 : (size_t)rnd.Below(10);
+        const size_t edit = rnd.Below(10);
+        json::Value parsed;
+        chat::Conversation c;
+        const bool ok = json::Parse(text, parsed) && chat::Conversation::FromJson(parsed, c);
+        if (ok) ++readBack;
+        const size_t last = c.LastUserIndex();
+        std::string want = std::string(ok ? "1" : "0") + "\x1f" + json::Write(c.ToJson()) + "\x1f" + json::Write(c.TextHistory(upTo)) + "\x1f" +
+                           std::to_string(last) + "\x1f" + c.SessionBefore(last);
+        chat::Conversation r = c;
+        std::string q;
+        const bool went = chat::PrepareRetry(r, q);
+        want += std::string("\x1f") + (went ? "1" : "0") + "\x1f" + q + "\x1f" + json::Write(r.ToJson());
+        chat::Conversation e = c;
+        std::string q2;
+        const bool went2 = chat::PrepareEdit(e, edit, q2);
+        want += std::string("\x1f") + (went2 ? "1" : "0") + "\x1f" + q2 + "\x1f" + json::Write(e.ToJson());
+        Check(want, CBufferText([&](uint8_t* o, uint64_t room) {
+                  return okay_debug_chat_conversation(CBytes(text), text.size(), (uint64_t)upTo, (uint64_t)edit, o, room);
+              }), "conversation", i);
+    }
+    for (int i = 0; i < 4000; ++i) {
+        std::string id;
+        const uint32_t n = rnd.Below(70);
+        for (uint32_t k = 0; k < n; ++k) id.push_back((char)(rnd.Below(5) == 0 ? rnd.Below(256) : PickText(rnd, {"a", "Z", "0", "-", "_"})[0]));
+        const bool want = chat::SafeId(id);   // ChatStore's: a chat with an unsafe id is never saved
+        ++compared;
+        if (!SameIntShown(want, okay_debug_chat_safe_id(CBytes(id), id.size()), "safe id", i)) ++bad;
+    }
+    for (int i = 0; i < 3000; ++i) {
+        chat::ChatStore store;
+        std::string text;
+        const uint32_t n = rnd.Below(12);
+        for (uint32_t k = 0; k < n; ++k) {
+            chat::Conversation& c = store.New(0);
+            c.updated = RandInt(rnd, -3, 3);
+            c.created = RandInt(rnd, -3, 3);
+            text += std::to_string(c.updated) + " " + std::to_string(c.created) + "\n";
+        }
+        std::string want;
+        for (const chat::Conversation* c : store.Ordered()) want += std::to_string(c - &store.all()[0]) + "\n";
+        Check(want, CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_chat_ordered(CBytes(text), text.size(), o, room); }), "ordered", i);
+    }
+    ReportCount("saved chats", compared, bad);
+    std::printf("chats read back: %d\n", readBack);
+
+    // ---- the chat window's layout (ChatLayout.hpp), measured by a float width per byte
+    compared = bad = 0;
+    long long runs = 0;
+    for (int i = 0; i < 6000; ++i) {
+        float table[256];
+        const bool whole = rnd.Below(2) == 0;
+        const float base = RandIn(rnd, 4.0f, 9.0f);
+        for (int b = 0; b < 256; ++b) {
+            const uint32_t k = rnd.Below(6);
+            table[b] = k == 0 ? 0.0f : k == 1 ? base : RandIn(rnd, 1.0f, 14.0f);
+            if (whole) table[b] = (float)(int)table[b];   // whole widths: a piece fits the room exactly now and then
+        }
+        std::string wbytes(1024, '\0');
+        std::memcpy(&wbytes[0], table, 1024);
+        const float scale = rnd.Below(2) == 0 ? 1.0f : RandIn(rnd, 0.8f, 1.6f);
+        float width = rnd.Below(10) == 0 ? RandIn(rnd, 0.0f, 12.0f) : RandIn(rnd, 30.0f, 420.0f);
+        if (whole) width = (float)(int)width;
+        chat::LayoutMetrics m;
+        m.measure = [&](const char* b, const char* e) {
+            float w = 0.0f;
+            for (const char* p = b; p < e; ++p) w += table[(uint8_t)*p];
+            return w;
+        };
+        m.lineHeight = 16.0f * scale;
+        m.barHeight = 20.0f * scale;
+        m.scale = scale;
+        std::string text = MarkdownText(rnd);
+        if (rnd.Below(8) == 0) text += "\n```\n\tlong_code_line_" + std::string(rnd.Below(200), 'x') + "\n";
+        if (rnd.Below(10) == 0) text += " averyveryverylongwordwithoutanybreak\xc3\xa9\xc3\xa9\xc3\xa9";
+        const chat::TextLayout l = chat::LayoutMarkdown(text, width, m);
+        runs += (long long)l.runs.size();
+        Check(LayoutText(l), CBufferText([&](uint8_t* o, uint64_t room) {
+                  return okay_debug_chat_layout(CBytes(text), text.size(), width, CBytes(wbytes), 1024, m.lineHeight, m.barHeight, scale, o, room);
+              }), "layout", i);
+    }
+    ReportCount("layout", compared, bad);
+    std::printf("runs laid out: %lld\n", runs);
 
     if (TimingWanted()) {
         std::vector<std::string> md;

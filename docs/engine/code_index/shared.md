@@ -492,81 +492,81 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 - `FitsOnLine` function, line 640: Buttons laid out in rows that wrap: true when an item 'w' wide still fits after the one ending at 'lastRight' (with 'spacing'
 - `ImportSame` function, line 642: The same settings as far as the panel shows them (the fields of the asset's kind).
 - `PostValues` struct, line 659: The open scene's post-processing values (scene render settings), copied in and back by the host.
-- `PostProcessModel` struct, line 675
-- `PostProcessIntent` struct, line 682
-- `PostChainText` function, line 703
-- `PlayerSettingsModel` struct, line 711
-- `PlayerSettingsIntent` struct, line 720
-- `RenderingSettingsModel` struct, line 722
-- `RenderingSettingsIntent` struct, line 727
-- `LoadingScreenModel` struct, line 736
-- `LoadingScreenIntent` struct, line 746
-- `ShortcutRow` struct, line 758
-- `ShortcutSection` struct, line 759
-- `KeyboardShortcuts` function, line 762: The editor's bindings, in the order the window lists them.
-- `FilterShortcuts` function, line 840: The sections and rows whose keys or description contain 'filter' (any case); a section with no match is left out. Empty: all.
-- `ShortcutsState` struct, line 853
-- `NetTrafficRow` struct, line 859
-- `NetSimModel` struct, line 861
-- `NetSimIntent` struct, line 871
-- `ClampNetSim` function, line 874: The ranges the simulator accepts: no negative delay, loss and duplicate between 0 and 1. A NaN becomes the lower bound.
-- `NetWireText` function, line 879
-- `FindHit` struct, line 891
-- `FindInFilesModel` struct, line 895
-- `FindInFilesState` struct, line 902
-- `FindInFilesIntent` struct, line 908
-- `FindInFilesCanReplace` function, line 915: Replace in All Files is offered only once a search with a term has found something.
-- `FindInFilesStatus` function, line 918: The line under the field: a hint before the first search, else how many hits (and whether the cap was reached).
-- `FindHitLabel` function, line 928: A hit's label: the file's name (no folders) and the line, "Player.okay:12".
-- `FindHitPreview` function, line 933: A hit's preview, at most 120 bytes (the line as it was found, leading blanks dropped by the search).
-- `DataAssetModel` struct, line 939
-- `DataAssetIntent` struct, line 944
-- `PluginRow` struct, line 958
-- `PluginManagerModel` struct, line 966
-- `PluginManagerIntent` struct, line 968
-- `PluginScopeText` function, line 978
-- `BoneMapModel` struct, line 990
-- `BoneMapIntent` struct, line 1002
-- `BonePickText` function, line 1010: What a slot's list shows closed: "Auto (<found>)", "None", or the bone picked.
-- `BoneMapStatus` function, line 1014
-- `SaveKeyRow` struct, line 1022
-- `SaveTypeName` function, line 1027
-- `SaveRawValue` function, line 1032: A stored value: the type's letter, a colon, the payload.
-- `SaveKeyRows` function, line 1035: The file's keys as rows, sorted by key (an empty value is a string; a value shorter than "t:" has no payload).
-- `SaveKeyMatches` function, line 1043: The key filter: any case, part of the key. Empty: every key.
-- `SaveManagerModel` struct, line 1051
-- `SaveManagerState` struct, line 1058
-- `SaveManagerIntent` struct, line 1065
-- `MaterialModel` struct, line 1085
-- `MaterialIntent` struct, line 1096
-- `MaterialPreviewColor` function, line 1103: The preview ball's colour: the albedo brightened by the emissive (at 60%), each channel at most 1.
-- `MaterialBall` struct, line 1108: Where a material ball goes in a rectangle: the ball, the soft light spot at its upper left, and the specular glint (the Project
-- `MaterialBallIn` function, line 1109
-- `PerfSection` struct, line 1124
-- `PerfOverlayModel` struct, line 1126
-- `PerfOverlayIntent` struct, line 1139
-- `PerfFpsColor` function, line 1142: The FPS colour: green from 100, amber from 60, red below.
-- `PerfTimesText` function, line 1147
-- `PerfSleepText` function, line 1153: "Without the limiter's sleep ..." when the limiter slept a noticeable part of the frame; empty otherwise.
-- `PerfPlotTop` function, line 1160: The graph's top (at least a 60 FPS frame, else 10% over the worst) and its caption.
-- `PerfPlotCaption` function, line 1161
-- `PerfSectionBar` function, line 1166
-- `PerfViewText` function, line 1171
-- `PerfSections` function, line 1178: The sections biggest first, the ones under 0.005 ms left out (except 'keep', the Scene view, which is always listed); each
-- `InputResponse` struct, line 1195
-- `InputPanelModel` struct, line 1197
-- `InputPanelState` struct, line 1212
-- `InputPanelIntent` struct, line 1216
-- `TextLines` function, line 1234: The text split into its lines (a trailing newline makes no empty last line; "\r" before a newline is dropped).
-- `InputActionRow` struct, line 1255
-- `InputActionMapRow` struct, line 1256
-- `InputBindingRow` struct, line 1262
-- `InputActionsModel` struct, line 1264
-- `InputActionsState` struct, line 1281
-- `InputActionsIntent` struct, line 1293
-- `InputMapTitle` function, line 1313: A map's title line: "Gameplay  (priority 0, consumes, off)".
-- `InputActionLabel` function, line 1317: An action's row in the list: "    Jump  [button]".
-- `InputPartOffsets` function, line 1319: The first part field of each binding in InputActionsState::partBufs (the parts of every binding one after the other).
+- `PostProcessModel` struct, line 684
+- `PostProcessIntent` struct, line 691
+- `PostChainText` function, line 712
+- `PlayerSettingsModel` struct, line 720
+- `PlayerSettingsIntent` struct, line 729
+- `RenderingSettingsModel` struct, line 731
+- `RenderingSettingsIntent` struct, line 736
+- `LoadingScreenModel` struct, line 745
+- `LoadingScreenIntent` struct, line 755
+- `ShortcutRow` struct, line 767
+- `ShortcutSection` struct, line 768
+- `KeyboardShortcuts` function, line 771: The editor's bindings, in the order the window lists them.
+- `FilterShortcuts` function, line 849: The sections and rows whose keys or description contain 'filter' (any case); a section with no match is left out. Empty: all.
+- `ShortcutsState` struct, line 862
+- `NetTrafficRow` struct, line 868
+- `NetSimModel` struct, line 870
+- `NetSimIntent` struct, line 880
+- `ClampNetSim` function, line 883: The ranges the simulator accepts: no negative delay, loss and duplicate between 0 and 1. A NaN becomes the lower bound.
+- `NetWireText` function, line 888
+- `FindHit` struct, line 900
+- `FindInFilesModel` struct, line 904
+- `FindInFilesState` struct, line 911
+- `FindInFilesIntent` struct, line 917
+- `FindInFilesCanReplace` function, line 924: Replace in All Files is offered only once a search with a term has found something.
+- `FindInFilesStatus` function, line 927: The line under the field: a hint before the first search, else how many hits (and whether the cap was reached).
+- `FindHitLabel` function, line 937: A hit's label: the file's name (no folders) and the line, "Player.okay:12".
+- `FindHitPreview` function, line 942: A hit's preview, at most 120 bytes (the line as it was found, leading blanks dropped by the search).
+- `DataAssetModel` struct, line 948
+- `DataAssetIntent` struct, line 953
+- `PluginRow` struct, line 967
+- `PluginManagerModel` struct, line 975
+- `PluginManagerIntent` struct, line 977
+- `PluginScopeText` function, line 987
+- `BoneMapModel` struct, line 999
+- `BoneMapIntent` struct, line 1011
+- `BonePickText` function, line 1019: What a slot's list shows closed: "Auto (<found>)", "None", or the bone picked.
+- `BoneMapStatus` function, line 1023
+- `SaveKeyRow` struct, line 1031
+- `SaveTypeName` function, line 1036
+- `SaveRawValue` function, line 1041: A stored value: the type's letter, a colon, the payload.
+- `SaveKeyRows` function, line 1044: The file's keys as rows, sorted by key (an empty value is a string; a value shorter than "t:" has no payload).
+- `SaveKeyMatches` function, line 1052: The key filter: any case, part of the key. Empty: every key.
+- `SaveManagerModel` struct, line 1060
+- `SaveManagerState` struct, line 1067
+- `SaveManagerIntent` struct, line 1074
+- `MaterialModel` struct, line 1094
+- `MaterialIntent` struct, line 1105
+- `MaterialPreviewColor` function, line 1112: The preview ball's colour: the albedo brightened by the emissive (at 60%), each channel at most 1.
+- `MaterialBall` struct, line 1117: Where a material ball goes in a rectangle: the ball, the soft light spot at its upper left, and the specular glint (the Project
+- `MaterialBallIn` function, line 1118
+- `PerfSection` struct, line 1133
+- `PerfOverlayModel` struct, line 1135
+- `PerfOverlayIntent` struct, line 1148
+- `PerfFpsColor` function, line 1151: The FPS colour: green from 100, amber from 60, red below.
+- `PerfTimesText` function, line 1156
+- `PerfSleepText` function, line 1162: "Without the limiter's sleep ..." when the limiter slept a noticeable part of the frame; empty otherwise.
+- `PerfPlotTop` function, line 1169: The graph's top (at least a 60 FPS frame, else 10% over the worst) and its caption.
+- `PerfPlotCaption` function, line 1170
+- `PerfSectionBar` function, line 1175
+- `PerfViewText` function, line 1180
+- `PerfSections` function, line 1187: The sections biggest first, the ones under 0.005 ms left out (except 'keep', the Scene view, which is always listed); each
+- `InputResponse` struct, line 1204
+- `InputPanelModel` struct, line 1206
+- `InputPanelState` struct, line 1221
+- `InputPanelIntent` struct, line 1225
+- `TextLines` function, line 1243: The text split into its lines (a trailing newline makes no empty last line; "\r" before a newline is dropped).
+- `InputActionRow` struct, line 1264
+- `InputActionMapRow` struct, line 1265
+- `InputBindingRow` struct, line 1271
+- `InputActionsModel` struct, line 1273
+- `InputActionsState` struct, line 1290
+- `InputActionsIntent` struct, line 1302
+- `InputMapTitle` function, line 1322: A map's title line: "Gameplay  (priority 0, consumes, off)".
+- `InputActionLabel` function, line 1326: An action's row in the list: "    Jump  [button]".
+- `InputPartOffsets` function, line 1328: The first part field of each binding in InputActionsState::partBufs (the parts of every binding one after the other).
 
 ## `shared/FileDialog.hpp`
 
@@ -609,12 +609,12 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 - `SetContextGetter` function, line 133: For apps with several UI contexts (the launcher's chat has its own OS window): the getter returns the context drawing right
 - `BrowserEntry` struct, line 137
 - `BrowserModel` class, line 140: The state of the built-in browser, without any drawing, so it can be tested.
-- `DrawBuiltin` function, line 184: Draws the built-in browser as a modal window when a request is waiting; call once per frame
-- `BuiltinOpen` function, line 185
-- `BuiltinModel` function, line 186
-- `FinishBuiltin` function, line 189: Ends the showing dialog: accepted -> the callback gets model->Result(); otherwise nothing is
-- `CancelBuiltin` function, line 190
-- `AnswerBuiltinForTests` function, line 193: Tests / automation: answers the showing built-in dialog with 'paths' as if the user chose them.
+- `DrawBuiltin` function, line 186: Draws the built-in browser as a modal window when a request is waiting; call once per frame
+- `BuiltinOpen` function, line 187
+- `BuiltinModel` function, line 188
+- `FinishBuiltin` function, line 191: Ends the showing dialog: accepted -> the callback gets model->Result(); otherwise nothing is
+- `CancelBuiltin` function, line 192
+- `AnswerBuiltinForTests` function, line 195: Tests / automation: answers the showing built-in dialog with 'paths' as if the user chose them.
 
 ## `shared/FileLock.hpp`
 
@@ -797,42 +797,42 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/OfficialGame.hpp`
 
-- `File` struct, line 46
-- `Manifest` struct, line 52
-- `Plan` struct, line 62: What an update needs: files to fetch (new or changed) and files to delete.
-- `Lower` function, line 69
-- `LooksLikeVersion` function, line 76: ---- Versions --------------------------------------------------------------
-- `CompareVersions` function, line 88: -1 / 0 / 1 for a < b / a == b / a > b ("1.10" > "1.9", "1.2" == "1.2.0").
-- `SafeRelPath` function, line 113: ---- Path safety -----------------------------------------------------------
-- `ResolveInside` function, line 148: root / rel, or "" if rel isn't safe or (through an existing link) resolves
-- `UrlEncodePath` function, line 165: A manifest path made safe for a URL: each part percent-encoded.
-- `Value` struct, line 179
-- `Reader` class, line 191
-- `Escape` function, line 312
-- `ParseSize` function, line 328: A whole non-negative integer ("123"; no sign, fraction or exponent).
-- `CleanText` function, line 337: Text for the UI: control characters dropped (newlines kept when asked), capped.
-- `ParseManifest` function, line 354: Parse + validate a manifest. False (with a reason) for anything malformed or
-- `ToJson` function, line 406
-- `FileSha256` function, line 446: ---- Files -----------------------------------------------------------------
-- `Verify` function, line 462: The file exists with the size and sha256 the manifest says.
-- `MetaDir` function, line 468
-- `StagingDir` function, line 469
-- `ManifestPath` function, line 470
-- `ReadText` function, line 472
-- `LoadInstalled` function, line 484: The installed manifest (false = not installed, or unreadable).
-- `MoveInto` function, line 490: Move a file to 'to' (making its folder), replacing whatever is there.
-- `Recover` function, line 593: After a crash mid-swap: finish it if the new manifest was written, otherwise
-- `LocalFile` struct, line 632
-- `PublishFolder` struct, line 638: A built game folder (File > Build Game), as read by ScanFolder.
-- `Trim` function, line 657
-- `ScanFolder` function, line 677: Read a built game folder: every file (hidden files and folders, and links,
-- `SuggestVersion` function, line 740: The version to suggest, as the script picks it: the folder's VERSION.txt,
-- `PublishNotes` function, line 793: The "what's new" text: the admin's lines, else "- <name> v<ver>" (as the script).
-- `ContentType` function, line 811: The Content-Type each file is uploaded with (as the script's ctype()).
-- `StorageEntry` struct, line 824: ---- The bucket ------------------------------------------------------------
-- `ParseStorageList` function, line 830
-- `VersionFolders` function, line 850: The version folders of a list of official/ ("v1.2.0" -> "1.2.0"), newest first.
-- `StorageDenied` function, line 904: Storage refused a write because of its policies: the SQL that lets admins
+- `File` struct, line 47
+- `Manifest` struct, line 53
+- `Plan` struct, line 63: What an update needs: files to fetch (new or changed) and files to delete.
+- `Lower` function, line 70
+- `LooksLikeVersion` function, line 77: ---- Versions --------------------------------------------------------------
+- `CompareVersions` function, line 89: -1 / 0 / 1 for a < b / a == b / a > b ("1.10" > "1.9", "1.2" == "1.2.0").
+- `SafeRelPath` function, line 114: ---- Path safety -----------------------------------------------------------
+- `ResolveInside` function, line 149: root / rel, or "" if rel isn't safe or (through an existing link) resolves
+- `UrlEncodePath` function, line 170: A manifest path made safe for a URL: each part percent-encoded.
+- `Value` struct, line 184
+- `Reader` class, line 196
+- `Escape` function, line 317
+- `ParseSize` function, line 333: A whole non-negative integer ("123"; no sign, fraction or exponent).
+- `CleanText` function, line 342: Text for the UI: control characters dropped (newlines kept when asked), capped.
+- `ParseManifest` function, line 359: Parse + validate a manifest. False (with a reason) for anything malformed or
+- `ToJson` function, line 411
+- `FileSha256` function, line 451: ---- Files -----------------------------------------------------------------
+- `Verify` function, line 467: The file exists with the size and sha256 the manifest says.
+- `MetaDir` function, line 473
+- `StagingDir` function, line 474
+- `ManifestPath` function, line 475
+- `ReadText` function, line 477
+- `LoadInstalled` function, line 489: The installed manifest (false = not installed, or unreadable).
+- `MoveInto` function, line 495: Move a file to 'to' (making its folder), replacing whatever is there.
+- `Recover` function, line 598: After a crash mid-swap: finish it if the new manifest was written, otherwise
+- `LocalFile` struct, line 637
+- `PublishFolder` struct, line 643: A built game folder (File > Build Game), as read by ScanFolder.
+- `Trim` function, line 662
+- `ScanFolder` function, line 682: Read a built game folder: every file (hidden files and folders, and links,
+- `SuggestVersion` function, line 745: The version to suggest, as the script picks it: the folder's VERSION.txt,
+- `PublishNotes` function, line 798: The "what's new" text: the admin's lines, else "- <name> v<ver>" (as the script).
+- `ContentType` function, line 816: The Content-Type each file is uploaded with (as the script's ctype()).
+- `StorageEntry` struct, line 829: ---- The bucket ------------------------------------------------------------
+- `ParseStorageList` function, line 835
+- `VersionFolders` function, line 855: The version folders of a list of official/ ("v1.2.0" -> "1.2.0"), newest first.
+- `StorageDenied` function, line 909: Storage refused a write because of its policies: the SQL that lets admins
 
 ## `shared/OkayScriptUIBridge.hpp`
 

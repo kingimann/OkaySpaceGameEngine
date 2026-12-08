@@ -145,6 +145,8 @@ public:
         bool cloudsInFrame = false;        ///< they were drawn inside the frame, depth-tested against the meshes
         bool postChain = false;            ///< the post chain ran (else: ambient occlusion / bloom alone, or nothing)
         std::uint32_t postPasses = 0;
+        // The camera effects the post chain ran (PostPasses; docs/rendering/okay_renderer.md "Camera effects").
+        bool autoExposure = false, physicalBloom = false, colorLut = false, bokeh = false, motionBlur = false, filmGrain = false;
         bool hdr = false;                  ///< the colour pass was linear light (RGBA16F)
         std::uint32_t samples = 1;         ///< MSAA samples asked for the colour pass
         std::uint32_t particles = 0;       ///< particles drawn inside the frame
@@ -166,6 +168,10 @@ public:
         std::uint32_t compressedTextures = 0;  ///< pictures block-compressed on the device (DDS)
         std::uint32_t textureRemakes = 0;      ///< pictures made (again) this frame at a new base level
         bool taa = false;                      ///< temporal anti-aliasing resolved this frame
+        float renderScale = 1.0f;              ///< the share of the output's width and height drawn this frame (UpscaleSettings)
+        std::uint32_t renderWidth = 0, renderHeight = 0;   ///< the drawn size (the output's at full scale)
+        bool upscaled = false;                 ///< TAA brought a smaller frame to the output's size
+        bool sharpened = false;                ///< the adaptive sharpening ran after the upscale
         bool ssr = false;                      ///< screen-space reflections drawn this frame
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
         bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
@@ -311,6 +317,7 @@ public:
     struct ScreenSettings {
         AntiAliasing antiAliasing = AntiAliasing::Temporal;  ///< OKAY_ANTIALIAS=taa|msaa|edge|host|off
         TaaSettings taa;
+        UpscaleSettings upscale;                             ///< the render scale, its sharpening, dynamic resolution
         SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
         VolumetricFogSettings fog;                           ///< on with the scene's fog; OKAY_VOLUMETRIC_FOG=0 turns it off
         SkySettings sky;                                     ///< the physical atmosphere and volumetric clouds; OKAY_ATMOSPHERE=0, OKAY_CLOUDS=0
@@ -319,6 +326,8 @@ public:
         bool aoHorizon = true;
         /// Ambient occlusion at all (DisplaySettings' "Shading in corners" Off turns it off even where the scene asks).
         bool ao = true;
+        /// The camera effects this renderer may run (a scene's post settings choose which a frame uses).
+        CameraEffectSwitches camera;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -327,6 +336,15 @@ public:
     /// Follow DisplaySettings' renderer switches now (as the next frame would), outside a frame: never between a frame's
     /// submissions (it may build programs). For a host that changed the settings between frames, and tests.
     void FollowSettingsNow() { FollowSettings(false); }
+    /// The seconds eye adaptation (automatic exposure) counts per frame: -1 (the default) Time::DeltaTime(), clamped to
+    /// 0..0.25 (1/60 while it is 0); a value >= 0 is used as it is (tests, recordings at a fixed rate).
+    static float& ExposureFrameSeconds() { static float s = -1.0f; return s; }
+    /// Forget the adapted exposure of every view (the next frame measures afresh).
+    void ResetExposure() { for (int i = 0; i < 4; ++i) m_post.ResetExposure(i); }
+    /// The post chain's look-up table (its size, 0 when none loaded, and why).
+    int LutSize() const { return m_post.LutSize(); }
+    /// Camera-effect draws that left a texture slot unbound (PostPasses::CameraEffectsUnboundDraws): 0 when right.
+    std::uint32_t CameraEffectsUnboundDraws() const { return m_post.CameraEffectsUnboundDraws(); }
     /// The volumetric fog's passes (tests read its atlas back for diagnostics).
     VolumetricFog& VolumetricFogPasses() { return m_volFog; }
     /// The sky pass (tests read the atmosphere's tables and the clouds' shadow map back through SkyPass::Parts).
@@ -480,6 +498,8 @@ private:
     SkySettings m_skyFrame;   // this frame's: ScreenSettings::sky with the scene's sky settings
     ViewState m_views[ScreenEffects::kViews];
     int m_viewSlot = 0;
+    RenderScaleController m_scaleCtl;   // dynamic resolution (UpscaleSettings::dynamic)
+    float m_lastScale = 1.0f;           // the scale the last frame was drawn at
     int PickViewSlot(const Mat4& vp, int w, int h);
     /// The slot PickViewSlot would pick for this camera, without taking one (-1: none matches).
     int FindViewSlot(const Mat4& vp, int w, int h) const;

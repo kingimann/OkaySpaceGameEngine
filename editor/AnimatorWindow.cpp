@@ -13,7 +13,8 @@
 #include "ConsolePanel.hpp"             // ConsoleLog
 #include "EditorWidgets.hpp"            // AccentCol, SearchField
 #include "EditorLayoutMath.hpp"         // AnimStateSubLineY
-#include "MainShared.hpp"               // AddAnimationsFromFilesUI
+#include "AnimationTab.hpp"             // AddAnimationsFromFilesUI
+#include "MainShared.hpp"               // g_uiScaleAll (the canvas is drawn the UI scale bigger)
 #include "okay/Animation/ClipGraph.hpp"       // an Animator graph from an imported model's clips
 #include "okay/Animation/HumanoidLibrary.hpp" // built-in clip names, the default humanoid graph
 #include "okay/Components/AnimStateMachine.hpp"

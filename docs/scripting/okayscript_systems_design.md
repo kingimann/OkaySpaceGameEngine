@@ -9082,3 +9082,262 @@ Windows and a real ARM64 run.
 JSON Schema's core vocabulary (draft 2020-12), the Netpbm PPM format's description (P6 and P3, `#` comments), the
 JUnit XML report's usual shape and XML 1.0's character rules, and the FNV-1a hash's public description. Our own code; no
 other project's code. **Possible IP conflicts:** none found.
+
+## 108. Debug, testing and automation port, step 3: MCP server, AI agent, stream assembler, saved chats, chat layout, validator report (2026-12-08)
+
+The third step of the "Debug, testing and automation" row, after notes 106 and 107: the rest of the pure logic their
+"Not done" listed, ported and compared with the C++; not switched on in the engine. Four modules in
+`okayscript/engine/debug/` are new (`mcp.okay`, `agent.okay`, `chat_layout.okay`, `scene_validator.okay`), `chat.okay`
+grew, and four C interfaces are new or grew:
+
+- **`mcp.okay`** (`Mcp.cpp`, all of `McpServer` but the transport): one JSON-RPC 2.0 message in (a request, a
+  notification or a batch), its answer out as one line of text: the parse error, the invalid request in each of its
+  forms (not an object, a bad id, no method, a wrong `jsonrpc`, a method that is not a string, params that are neither
+  object nor array), a client's response left unanswered, initialize with version negotiation and the options, ping,
+  tools/list (descriptions, annotations, the gate's offer), tools/call (no name, an unknown tool, the gate's refusal, a
+  call held for the person when its arguments are right, a long command answered later by `Pump`, waited for inside a
+  batch), resources/list and resources/read (a resource whose command the host lacks is not offered; the command
+  reference as Markdown), resources/templates/list, prompts/list and prompts/get (the arguments filled in, a missing
+  required one refused), the notifications (the session tag, a cancelled request's job stopped and its answer dropped),
+  unknown methods; `Pump`'s progress notifications (only a real step forward) and deferred answers; and `ServeStdio`'s
+  line handling over a whole text (`ServeText`: '\r' taken off, blank lines skipped, each job run out before the next
+  line). What `McpServer` reaches in the host is the `Hooks` interface: the approval gate (has one, offers, needs, start
+  the held call's job), running a command, the job table (find, running, pump, cancel). The sockets and stdio stay C++.
+- **`agent.okay`** (`Agent.cpp` but its HTTP transport, its key file and the environment): the whole agent, API key and
+  Claude Code backends, as a state machine over `Hooks` (the transport's start, poll, poll a chunk and abort; the host's
+  undo count, run, jobs; the `claude` process's start, poll, stop and exit code; the OS's random session tag). The
+  request builders (`RequestBody`: the allowed tools sorted by name, deferred behind the tool search tool when the model
+  has it, eager input streaming, the effort the model takes, fallbacks, temperature, stream; `RequestHeaders`, the key
+  being an input; `ClaudeCodeArgs`; `ToolsJson`), the answer readers (`TakeResponse`: a whole answer or a stream through
+  chat.okay's parser and assembler, cut-off and stopped streams, inputs that arrived broken, the API's error statuses with
+  their hints, refusal, `max_tokens`, `pause_turn`, usage; `TakeClaudeCodeEvent`: system, stream events, assistant
+  messages with their usage counted once per message, tool results, the result with its errors in plain words), the
+  steps (approval once or "always", refusals, jobs, the tool_result blocks with their images, the limits by steps,
+  tokens and cost), `Stop`, `UndoRun`, follow-ups with the history repaired and trimmed (`TrimOldResults`,
+  `EstimateTokens`), `Describe`, `PlainValue`, `CutResult`, the prices, `EffortForModel`, `ToolSearchForModel`,
+  `PlanError`, `DefaultEndpoint` (the environment variable an input) and the `ApprovalGate` (its `offer` function is
+  the run's chat settings, which is all the C++ ever puts there). The key only goes into the request's header; nothing
+  stores, logs or shows it, and the tests use a fake value.
+- **`chat.okay`** grew `Chat.cpp`'s `StreamAssembler` (message_start, the content blocks' start, deltas of text, tool
+  input, thinking and signature, and stop, message_delta's usage replacing, message_stop and "[DONE]", ping, error, an
+  index capped at 4096, `Message()`, the token counts) and the saved chats: `Conversation`'s JSON written and read back,
+  `TextHistory`, `LastUserIndex`, `SessionBefore`, `PrepareRetry`, `PrepareEdit`, `ChatStore`'s `SafeId` and `Ordered`.
+  The chat files (`ChatStore`'s folder, load, save, rename, delete) stay C++.
+- **`chat_layout.okay`** (`ChatLayout.hpp`'s `LayoutMarkdown`): the runs, code blocks, used width and end of a Markdown
+  reply at a width, every float worked out in the same order as the C++, in float; the width of a piece of text is the
+  `Measure` interface (the editor's font; the test's table of a float per byte).
+- **`scene_validator.okay`** (`SceneValidator.cpp`'s report): `SeverityName`, the counts, `ToText` from a severity up
+  (errors first, each severity in the order found) and `ToJson`. The checks read a live Scene (objects, components,
+  transforms, files) and cannot take plain data until the scene itself is ported; they stay C++.
+
+No cryptography is in this step (the session tag's random bytes are the C++'s; the key is an opaque input).
+
+**Shared code extended** (rule 19c): `engine.core.json` gained the builders the C++'s `json::Value` has (`Str`, `Num`,
+`Boolean`, `Arr`, `Obj`, `Set`, `Push`), `Clone` (a deep copy: the C++ copies a Value by assignment), `GetText`, `Index`
+and `WriteText`; the MCP and agent answers are built as values and written by its writer, the same bytes as
+`json::Write`. `automation.okay` gained `CommandFromText` (moved from `automation_c.okay`: the C interfaces' command
+text, now shared by the MCP and agent interfaces); `mcp.okay` has `AnswerFromText` and `JobViewFromText` (the hooks'
+text, shared by `mcp_c.okay` and `agent_c.okay`). The tests' shared helpers went into `compare_util.hpp`:
+`AutomationCommandText` (moved from `debug_automation_compare.cpp`), `AutomationAnswerText`, `AutomationJobText`,
+`SplitAt` and `DoubleFromHexBits`. `json_compare`, `debug_automation_compare` and `debug_chat_compare` were run again.
+
+**Engine changes** (compiled with g++ and MinGW, `-fsyntax-only`, and into the comparison programs; headers
+unchanged): `Chat.cpp` reads JSON numbers as whole numbers through `SafeInt64` (token counts, times) and `SafeInt`
+(a step's state, undo steps), and a stream event's index through `SafeSize` (a huge index was an undefined cast; on
+x86-64 1e300 became index 0). `Agent.cpp` writes `Describe`'s numbers with `numparse::GText` (was "%g" through
+snprintf), the cost limit and the finish line's cost with `numparse::FixedText`, and reads the answer's token counts
+through `SafeInt64`.
+
+**Found and fixed:** `Agent::TakeResponse` reset the stream assembler before it read its error, so a stream stopped by
+an `error` event failed with "The Anthropic API stopped the answer: " and no reason. The C++ and the port now read the
+error first.
+
+**Results** (`tests/okayscript_compare/interop/debug_mcp_compare.cpp`, `debug_agent_compare.cpp`,
+`debug_validator_compare.cpp`, and `debug_chat_compare.cpp` grown; each side gets its own copy of one fake world):
+1,200 MCP sessions (43,923 checks: every answer of 4,421 tools/call messages and the rest of a random mix of
+requests, notifications, batches and broken messages, 8,609 of them JSON-RPC errors; 158 deferred answers, 30 progress
+notifications, 54 decisions on held calls; the state after each) and 400 whole stdio texts with their command references
+and the tool names (806 checks); 2,400 agent sessions, a third of them on the Claude Code backend (113,941 checks of
+everything the agent shows after each of its actions, every request sent and every command line started: 1,979 requests,
+767 steps, 258 approvals, 350 runs done, 819 failed, 435 stopped, 28 streams cut off or stopped, 8 runs undone) and
+83,172 checks of the helpers (Describe, ClaudeCodeArgs, ToolsJson, effort, tool search, prices, CutResult, PlanError,
+TrimOldResults, EstimateTokens, the state names, the endpoint, the gate's rules); 6,000 stream-assembler sessions
+(123,854 events, odd indexes among them, 175 broken tool inputs; 25,634 checks), 8,000 saved chats, damaged now and then
+(6,063 read back), 4,000 ids and 3,000 chat orders (15,000 checks), 6,000 layouts (126,113 runs, every float compared by
+its bits); 20,000 validator reports (89,941 issues; 160,000 checks). 0 differences. Run as linux-x64 objects, as a shared
+library and as windows-x64 code through the stand-ins; the linux-arm64 objects build. The four new programs are not
+linked for windows-x64 by MinGW: they compile `Agent.cpp`, whose network half MinGW's linker would still ask for after
+`--gc-sections` (note 107), so each would need stand-ins for the HTTP client, the job system and the paths; not done.
+Step 1 and 2's programs and `json_compare` were run again on the three targets: no difference.
+
+**Planted bugs.** 14 one-line changes (the version for an unknown one, `destructiveHint`, progress's `>`, the style
+argument's text, the stream index cap, failed replies in the text history, a bullet's dot radius, `Fit`'s `<=`, the
+recent tool calls `TrimOldResults` keeps, the step limit's `>=`, `transform.set`'s first separator, the task's trailing
+new lines, a refused Claude Code step, the report's severity filter): all caught; three (the index cap, `Fit` and the
+kept tool calls) only after the tests gained the cap's exact edges, whole-number widths and a plant that changes
+behaviour (the first version of that plant changed a loop condition that could not change the result).
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C boundary, each including its text in and out): a
+tools/list and a tools/call message 1.9x the C++ time, `Describe` 23x (the C interface parses the parameters' JSON each
+call), a 200-issue validator JSON 5.0x (the report is read from text each call), a Markdown reply 5.4x (note 106). Not
+tuned.
+
+**Not bit for bit, on purpose.** Nothing in the outputs. `McpServer::Handle` catches a C++ exception from a handler as
+an internal error; the port's hooks do not throw, so that path is not compared. The job table's `Pump` runs slices for a
+time budget, so the tests give the jobs a fixed number of steps (or one) and pump with a budget of 0, or only compare
+answers that do not depend on how many slices ran (the stdio texts carry no progress tokens).
+
+**Language gaps found** (worked around): (1) a `string_view` constant is still refused (OS2002, note 107 (2)): the
+model names and URLs are functions; (2) a function-type alias (`type F = extern "C" (...) => ...`) does not exist:
+the hook's type is written out at each use; (3) a value lent to be changed cannot be read again in the same call
+(OS2049, note 106 (4)): copies first; (4) a field of a non-`Copying` value cannot be moved out (OS2058): `Copy()` or a
+local list built directly. None blocked the port.
+
+**Not done** (the next steps): switches in the engine (the editor's MCP link, the agent panel and the chat window on
+the ports); `SceneValidator`'s checks, `ProjectDiagnostics`, `PlayTest`, `GoldenImage`, `EngineCommands` and
+`SystemCommands` once the scene is ported; `ChatStore`'s files and `Link.cpp` with the OS layer. A real Windows and a
+real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/Automation/Mcp.hpp`, `Agent.hpp`, `Chat.hpp`, `ChatLayout.hpp`,
+`engine/include/okay/Testing/SceneValidator.hpp` and their `.cpp` files), JSON-RPC 2.0 (request, notification, response,
+error object, batch, the error codes), the Model Context Protocol's public specification (lifecycle, tools, resources,
+prompts, progress, cancellation), the Anthropic Messages API's public documentation (the request and response fields,
+the streaming events, tool use and tool results, the headers), Claude Code's public CLI reference (print mode, the
+stream-json events, the options the C++ passes), the WHATWG HTML standard's server-sent events section, RFC 8259 (JSON),
+the C standard's `printf` ("%g", "%.2f", "%.3f") and `toupper` / `tolower` in the C locale, and the general greedy
+line-breaking method. Our own code; no other project's code. **Possible IP conflicts:** none found ("Claude", "Claude
+Code" and "Anthropic" appear as the names of the service the C++ already talks to, in strings the C++ already sends).
+
+## 109. Platform layer port, step 1: the HTTP client logic, HID descriptors, the pad map file, the desktop tables (2026-12-08)
+
+The first step of the "Platform layer and windowing" row (`docs/status/okayscript_migration.md`): the largest pure parts
+of the platform layer, ported and compared with the C++; not switched on in the engine. A survey of the 27,158 lines
+(`engine/src/Platform/**` with `Account/` and `Steam/`, and the 42 headers of `engine/include/okay/Platform/**`) first
+sorted every file into three kinds:
+
+- **Pure logic** (data in, data out): `OwnHttp.hpp` (all but the `Fetch` loop's Connector and clock), `HidParser.hpp`,
+  `PadMap.hpp`, `DisplayModeMath.hpp`, `CursorMap.hpp`, `Win32Keys.hpp`, `HeldInput.hpp`, `UriList.hpp`,
+  `TrayProtocol.hpp`, `WindowLogic.hpp`, `Win32Messages.hpp` (click counting and the window procedure's decisions),
+  `Win32PadIdentity.hpp`, `Win32XInput.hpp` (slots, hot-plug, rumble timer), `AudioPump.hpp`, `PullAudio.hpp` (its
+  conversion; the atomics are one thread's here), `WebInput.hpp`, `HardwareModel.cpp` (cpuid decoding, names, profiles,
+  the report text), `TrianglePainter.cpp` (the painters' API-free rules), `BmpWriter.hpp`, `Lifecycle.hpp`,
+  `SuspendSave.hpp`, `MobilePower.hpp`, `Mobile.cpp`'s rules and `MobileSettings.cpp` (but `ApplyAtStart`),
+  `TextFilter.hpp` (but its file read), `Privacy.hpp`, `ChatDelivery.hpp`, `HttpCache.hpp`'s rules, and the request
+  builders and answer readers inside `Account/AccountService.hpp`, `AccountData.hpp`, `Friends.hpp`, `Invites.hpp`,
+  `Messages.hpp`, `Forums.hpp`, `Workshop.hpp`, `Profiles.hpp`, `Parties.hpp`, `Servers.hpp`, `Admin.hpp`,
+  `TestSessions.hpp`, `Notifications.hpp`, `ProjectSync.hpp` (its plans and texts) and `PlayFab.hpp`.
+- **OS, window, audio, GPU, socket and process glue**: `OwnWin32.cpp`, `OwnWin32Audio.cpp`, `OwnWin32Hid.cpp`,
+  `Win32Display.hpp`, `Win32Ime.hpp`, `Win32Icon.hpp`, `Win32KeyMouse.hpp`, `Win32Hid.hpp`, `OwnLinux.cpp/.hpp`,
+  `OwnLinuxX11.cpp`, `OwnLinuxEvdev.cpp`, `OwnLinuxAudio.cpp`, `WebBackend.cpp` (the browser), `GLPainter.cpp`,
+  `D3D11Painter.cpp`, `Painter.cpp/.hpp`, `NullAudio.cpp`, `Platform.cpp`, `BackendWait.cpp`, `Internal.hpp`,
+  `Hardware.cpp`, `HardwareGpu.cpp`, `SystemWindow.hpp`, `Mobile.cpp`'s platform hooks, `MobileScriptApi.cpp` (script
+  bindings), `OwnHttpNet.hpp` (sockets, the proxy tunnel, TLS through the system library), `OwnHttpDownload.hpp`
+  (files and resume), `NativeHttp.hpp` and `NativeFetch.hpp` (WinHTTP and the HTTP seam), `WebFetch.hpp`,
+  `Achievements.hpp` and `GameIpc.hpp` (files), `BlockList.hpp` (network calls), the network calls of every social
+  header above, `Account/Account.cpp`, and `Steam/` (the Steamworks SDK hook and its simulation).
+- **Cryptography** (rule 18, stays C++; a port takes its results as inputs): SHA-256, HMAC-SHA-256 and PBKDF2 used by
+  `Account/AccountDetail.hpp` and `AccountService.hpp` (password hashing, signed requests), the SHA-256 checks of
+  `NativeFetch.hpp`, `OwnHttpDownload.hpp` and `ProjectSync.hpp`, and TLS in `OwnHttpNet.hpp`.
+
+Four modules in `okayscript/engine/platform/`, each with a `*_c.okay` C interface:
+
+- **`http.okay`** (`OwnHttp.hpp`, 959 lines): `ParseUrl` (http and https only, IPv6 literals, no user info, ports
+  1..65535, the fragment dropped, an empty path made "/"), `RemoveDotSegments` (RFC 3986 5.2.4), `ResolveLocation`
+  (absolute, scheme-relative, absolute-path, query-only, fragment-only and relative Locations), `ParseHeaderLine`,
+  `BuildRequest` (the client's own headers refused in any case, User-Agent, Accept-Encoding, Connection, the
+  Content-Length rule), the response `Reader` over a list of chunks as the C++'s reader is over its `Stream` (reads of
+  up to 16 KiB, empty reads skipped, read errors with their `Err`), `Line` (bare LF, CR or NUL refused, the line
+  limits), `ReadHead` (interim answers, 101 refused, the head and header-count limits), `ContentCoding`,
+  `DetermineFraming`, `ReadBody` (length, chunked with extensions and trailers, close-delimited; gzip and deflate
+  bodies collected under `maxEncodedBytes` and decoded at the end; a sink that can stop the transfer), the cookie jar
+  (`Store` and `HeaderFor`: host-only, Path, Secure, Max-Age, the 64-cookie and 8000-byte caps, longer paths first,
+  stably), `ParseContentRange`, `RequestedRangeStart`, `ParseRangeRequest`, `SensitiveHeader`, `ConnectionReusable`,
+  `ErrName`. The clock is not read: the jar takes the time in seconds.
+- **`hid.okay`** (`HidParser.hpp`): the HID 1.11 short-item parser (global, local and main items, push and pop to depth
+  8, long items skipped, the 4096-field, 4096-usage and 65536-bit limits, a field's usages filled with the last one),
+  `ReportBits`, `ReadBits` (little-endian bit order, sign extension, a wrapping bit offset), `LayoutFromFields` (8 axes,
+  32 buttons, 2 hats), `NormalizeAxis`, `HatBits`.
+- **`pad_map.okay`** (`PadMap.hpp`): standard axes and buttons from raw axes, buttons and hats (inverted, one half, a
+  trigger's 0..32767, a stick past a quarter as a press), `GuessMap`, the pad map file (sections, hex ids, names cut at 80
+  bytes, every control, comments, a later entry replacing an earlier one, each problem reported with its line), the
+  product name made safe to show (cut at 63 bytes outside a UTF-8 character) and the fallback name. Not OkayInput's
+  controller mapping (`okayscript/engine/okayinput/controller_mapping.okay`), which ports a separate C++ system with its
+  own text; each port follows its own C++.
+- **`desktop.okay`**: `DisplayModeMath.hpp` (a mode line's rate, the mode list with the current one first),
+  `CursorMap.hpp` (both tables), `Win32Keys.hpp` (scan codes with and without the extended flag), `HeldInput.hpp` (the
+  held table, Shift/Ctrl/Alt/Gui, the release events copied from a base event, `Sync`), `UriList.hpp` (percent-decoding
+  and file URIs), `TrayProtocol.hpp` (both callback versions, positions, the actions, "TaskbarCreated") and
+  `WindowLogic.hpp` (DIPs to pixels, the first-run UI scale, the focus rules).
+
+**Shared code extended:** `engine.core.inflate` got `DecodeTo(kind, bytes, maxOut, ref out)` (zlib or gzip into a
+`string` with the strict options of `okay::inflate::Zlib` / `Gzip`), listed in `docs/engine/shared_code.md`. It gives
+the decoder a block of its whole limit, so the decoder's grow callback is never called: a first try with a small limit
+and, when that runs out, tries with four times the room up to `maxOut` (a try that ends within a smaller limit ends the
+same with a larger one, so the last try's answer is the answer with `maxOut`). The `inflate_compare` program still
+passes. Other reuse: `engine.core.text_util` (`LowerAsciiChar`, `LowerAscii`, `HexDigitValue`) and
+`engine.okayinput.text_bytes` (`SameNoCase`, `FindByte`, `FindLastByte`, `FindText`, the C text helpers).
+
+**Engine change** (`engine/src/Platform/DisplayModeMath.hpp`; `-fsyntax-only` with g++ and MinGW, and compiled into
+`platform_desktop_compare`): `RefreshFromModeLine` turned a double into an int with a plain cast, undefined for a rate
+past 2^31 (a broken mode line with a huge clock and tiny totals); it now goes through `SafeInt`, which saturates as
+OkayScript's `as int` does. Header interfaces unchanged.
+
+**Not bit for bit, on purpose.** Nothing in the outputs. The port has no Brotli hook (`Limits::brotli` is a C++
+function pointer); the tests give the C++ none either, and then both treat "br" alike. The cookie jar's expiry is
+compared only where no cookie can expire: the C++ reads the steady clock and the port takes 0, and a Max-Age is at
+least one second while a jar session in the test lasts microseconds. `Fetch` (the redirect loop over a `Connector`,
+deadlines, the keep-alive pool) is not ported.
+
+**Results** (`tests/okayscript_compare/interop/platform_http_compare.cpp`, `platform_hid_compare.cpp`,
+`platform_pad_map_compare.cpp`, `platform_desktop_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`):
+60,000 URLs from pieces and damaged (19,565 read), each with a Location resolved against it (17,345 resolved) and a
+dot-segment path; 40,000 header lines, requests from any method, raw URL parts, headers and bodies, and the Range checks
+on their headers; 25,000 response streams (interim answers, status lines good and bad, every framing and its
+conflicts, chunk sizes of 16 and 17 hex digits, lines at the 4096-byte and head limits, gzip and zlib bodies written by
+the engine's own DEFLATE writer and damaged, up to three answers on one connection, read errors, small limits, a sink
+that stops) cut into random reads; 80,000 cookie-jar steps (17,999 cookies stored); 50,018 Content-Range and error-name
+checks; 40,000 HID descriptors (126,571 fields; runs of push and pop; reports read through every layout) and 300,000
+bit reads, scales and hats; 3,000 pad-map databases fed 9,000 files (3,641 entries, 94,528 problems reported) with
+24,000 reads through them and through guesses, 60,000 sources, product names and fallback names; 200,000 mode lines,
+30,000 mode lists, every cursor shape and scan code, 180,000 held-input steps, 60,000 uri-lists (5,839 paths), 200,000
+tray callbacks and 220,008 window-rule checks. 0 differences. Run as linux-x64 objects, as a shared library and as
+windows-x64 code through the stand-ins; the four programs linked for windows-x64 by MinGW and checked by `check_pe`
+(not run); the linux-arm64 objects build.
+
+**Planted bugs.** 15 one-line changes (the rate's rounding, ReleaseKeys keeping mods, the percent-escape's last
+position, the tray position without wParam, the push depth, ReadBits' signed test, a 4-way hat, the head limit's `>`,
+the chunk size's 16 digits, the cookie default path at '/', the trailing '/' of dot segments, a line's length limit,
+the pad map index limit, the product name's 63 bytes, and `Line`'s `Avail() > maxLen`): 14 caught. Three needed
+stronger inputs first (runs of push, 16- and 17-digit chunk sizes, lines at the limits). The last one is missed: with
+`maxLen + 1` the reader asks for one more read and then reports the same "response line too long", unless the stream
+ends at exactly that byte; it is listed rather than chased.
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C boundary): a 2,000-line uri-list 2.8x the C++ time, a
+usual pad's descriptor and layout 4.7x (a `List` per field's usages), a 66 KB chunked response 11x (it was 33x until the
+C interface copied each chunk in one go; most of what is left is the copies at the boundary). Not tuned.
+
+**Language gaps found** (worked around, the compiler not changed): (1) an `export "C"` function of an *imported* module
+gets no Microsoft x64 edge stub in a windows-x64 object, so its name used as a C function pointer does not link there
+(it does on linux-x64): `DecodeTo` was written without a callback; (2) `in` is a reserved word, not a parameter name
+(OS1002); (3) no `[0; N]` array repeat (OS1002): a struct field holds the zeroed array; (4) a struct with a `string`
+field has no `.Copy()` (OS2010): a copy function; (5) `ref var` on a place reached through `(*p).` is refused (OS2161):
+indexing instead; (6) `List` has no `Set`: `At(i) = v`; (7) as in note 106, no `\x..` escape: `PushByte`. None blocked
+the port.
+
+**Still C++, and why.** The OS, window, audio, GPU, socket, file and process glue and the cryptography above.
+**Not done** (the next steps, by size of pure logic): the social headers' request builders and answer readers
+(`AccountService`, `Messages`, `ProjectSync`'s plans, `Friends`, `Workshop`, `Forums`, `Profiles`, `Invites`,
+`ChatDelivery`, `Admin`, `Servers`, `TestSessions`, `Parties`, `Privacy`, `TextFilter`, `HttpCache`'s rules,
+`Notifications`, `PlayFab`), `MobileSettings.cpp` and `Mobile.cpp`'s rules, `MobilePower`, `Lifecycle`, `SuspendSave`,
+`PullAudio`, `AudioPump`, `WebInput`, `Win32Messages`, `Win32PadIdentity`, `Win32XInput`, `HardwareModel.cpp`,
+`TrianglePainter.cpp`, `BmpWriter`, `Fetch`'s redirect loop; then switches in the engine. The Steam folder was not
+started. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/Platform/OwnHttp.hpp`, `WindowLogic.hpp`,
+`engine/src/Platform/HidParser.hpp`, `PadMap.hpp`, `DisplayModeMath.hpp`, `CursorMap.hpp`, `Win32Keys.hpp`,
+`HeldInput.hpp`, `UriList.hpp`, `TrayProtocol.hpp`), themselves written from RFC 9110 and RFC 9112, RFC 3986, RFC 6265
+(a strict subset), RFC 2483, RFC 1950 and RFC 1952, the USB "Device Class Definition for HID 1.11" and HID Usage
+Tables, the X Resize and Rotate extension protocol, and Microsoft's public documentation of scan codes, cursor ids,
+window messages and Shell_NotifyIcon; the C standard's descriptions of the integer and float conversions. Our own code;
+no other project's code. **Possible IP conflicts:** none found (the cursor ids, scan codes and message numbers are
+interface facts from public documentation, as in the C++).

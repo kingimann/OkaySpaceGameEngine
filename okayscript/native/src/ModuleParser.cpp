@@ -9,7 +9,8 @@
 #include "ModuleParser.hpp"
 
 #include "Diag.hpp"
-#include "okayscript/Lexer.hpp"
+#include "okayscript/Lexer.hpp"  // the one lexer, and ReadEscape (one reading of escapes)
+#include "okayscript/detail/Text.hpp"  // Utf8Encode
 #include "okayscript/TypeNames.hpp"  // the messages for the old declaration forms (shared with the script VM)
 
 #include <algorithm>
@@ -37,8 +38,6 @@ const char* LaterStage(const std::string& word) {
 }
 
 std::vector<Token> Lex(const std::string& source);
-std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what);
-std::string EncodeUtf8(std::uint32_t cp);
 
 class Parser {
 public:
@@ -583,6 +582,7 @@ private:
         case Tok::Ident: return "'" + tk.text + "'";
         case Tok::Number: return "'" + tk.text + "'";
         case Tok::String: return "a string";
+        case Tok::Char: return "a character";
         default: return TokName(tk.type);
         }
     }
@@ -2222,7 +2222,7 @@ private:
         Pattern p;
         p.line = Peek().line;
         p.col = Peek().column;
-        if (Is(Tok::Number) || Is(Tok::String) || Is(Tok::True) || Is(Tok::False) || Is(Tok::Minus)) {
+        if (Is(Tok::Number) || Is(Tok::String) || Is(Tok::Char) || Is(Tok::True) || Is(Tok::False) || Is(Tok::Minus)) {
             p.kind = Pattern::Kind::Literal;
             ++depth_;
             p.literal = Unary();
@@ -2815,14 +2815,15 @@ private:
             e->text = at.text;
             return e;
         }
+        case Tok::Char: {  // a character literal: its code point and UTF-8 bytes, read by the lexer
+            Next();
+            ExprP e = NewExpr(ExprKind::Char, at.line, at.column);
+            e->text = at.text;
+            e->value = static_cast<__int128>(at.number);
+            return e;
+        }
         case Tok::String: {
             Next();
-            if (at.isLong) {  // a character literal (see FixLiterals)
-                ExprP e = NewExpr(ExprKind::Char, at.line, at.column);
-                e->text = at.text;
-                e->value = static_cast<__int128>(at.number);
-                return e;
-            }
             ExprP e = NewExpr(ExprKind::Str, at.line, at.column);
             e->text = at.text;
             return e;
@@ -3014,7 +3015,7 @@ private:
                             err = "write `{{` or `}}` for a brace in an interpolated string, not a backslash";
                         Fail("OS1001", p.first, p.second, err);
                     }
-                    text += EncodeUtf8(cp);
+                    text += okayscript::detail::Utf8Encode(cp);
                 }
                 continue;
             }
@@ -3131,237 +3132,12 @@ private:
     }
 };
 
-// The lexer reads `0..3` as the one number "0..3", and `i..3` as `i`, '.', then the number ".3". Put the range's two
-// dots back as two '.' tokens and the numbers beside them as numbers.
-std::vector<Token> SplitRanges(std::vector<Token> in) {
-    std::vector<Token> out;
-    auto number = [](const std::string& text, const Token& at, int col) {
-        Token t{Tok::Number, text, 0.0, at.line};
-        try {
-            t.number = std::stod(text);
-        } catch (const std::out_of_range&) {  // the end of a range too large for a double (the lexer's own message)
-            Fail("OS1001", at.line, col, "number out of range");
-        }
-        t.column = col;
-        return t;
-    };
-    auto dot = [](const Token& at, int col) {
-        Token t{Tok::Dot, "", 0.0, at.line};
-        t.column = col;
-        return t;
-    };
-    auto digits = [](const std::string& x) {
-        for (char c : x)
-            if (c < '0' || c > '9') return false;
-        return true;
-    };
-    auto numberDots = [&](const std::string& left, const Token& tk, int col) {  // `left` and the range's two dots
-        if (!left.empty()) out.push_back(number(left, tk, col));
-        out.push_back(dot(tk, col + static_cast<int>(left.size())));
-        out.push_back(dot(tk, col + static_cast<int>(left.size()) + 1));
-    };
-    for (std::size_t ti = 0; ti < in.size(); ++ti) {
-        const Token& tk = in[ti];
-        std::size_t two = tk.type == Tok::Number ? tk.text.find("..") : std::string::npos;
-        if (two != std::string::npos && !tk.suffix && !tk.isLong && digits(tk.text.substr(0, two)) &&
-            digits(tk.text.substr(two + 2))) {
-            std::string left = tk.text.substr(0, two), right = tk.text.substr(two + 2);
-            int col = tk.column;
-            numberDots(left, tk, col);
-            if (!right.empty()) out.push_back(number(right, tk, col + static_cast<int>(left.size()) + 2));
-            continue;
-        }
-        if (tk.type == Tok::Number && tk.text.size() > 1 && tk.text[0] == '.' && !tk.suffix && !out.empty() &&
-            out.back().type == Tok::Dot && out.back().line == tk.line && out.back().column + 1 == tk.column &&
-            digits(tk.text.substr(1))) {
-            out.push_back(dot(tk, tk.column));
-            out.push_back(number(tk.text.substr(1), tk, tk.column + 1));
-            continue;
-        }
-        out.push_back(tk);
-    }
-    return out;
-}
-
-// ---- literals the lexer reads too simply
-// The lexer (okayscript/src/Lexer.cpp, not changed here) reads `1e5` as the number 1 and the name e5, `1.5e-7` as four
-// tokens, a character literal as a one-character string, and turns `\r`, `\0` and `\u{..}` in a string into other
-// characters. This pass joins and re-reads those from the source text, where each token says it starts (line, column).
-// A character literal becomes a String token with isLong set and the code point in `number` (the Token type has no
-// character kind); its text is the UTF-8 bytes.
-
-std::string EncodeUtf8(std::uint32_t cp) {
-    std::string o;
-    if (cp < 0x80) {
-        o += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        o += static_cast<char>(0xC0 | (cp >> 6));
-        o += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        o += static_cast<char>(0xE0 | (cp >> 12));
-        o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        o += static_cast<char>(0x80 | (cp & 0x3F));
-    } else {
-        o += static_cast<char>(0xF0 | (cp >> 18));
-        o += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        o += static_cast<char>(0x80 | (cp & 0x3F));
-    }
-    return o;
-}
-
-bool ValidScalar(std::uint32_t cp) { return cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF); }
-
-// The UTF-8 sequence at s[i] (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF); advances i.
-bool DecodeUtf8At(const std::string& s, std::size_t& i, std::uint32_t& cp) {
-    unsigned char c = static_cast<unsigned char>(s[i]);
-    int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-    if (n == 0 || i + static_cast<std::size_t>(n) > s.size()) return false;
-    std::uint32_t v = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
-    for (int k = 1; k < n; ++k) {
-        unsigned char d = static_cast<unsigned char>(s[i + static_cast<std::size_t>(k)]);
-        if ((d >> 6) != 2) return false;
-        v = (v << 6) | (d & 0x3F);
-    }
-    static const std::uint32_t least[5] = {0, 0, 0x80, 0x800, 0x10000};
-    if (v < least[n] || !ValidScalar(v)) return false;
-    cp = v;
-    i += static_cast<std::size_t>(n);
-    return true;
-}
-
-// The escape that starts at s[i] (a backslash): its code point, with i moved past it. Returns "" or the message.
-std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what) {
-    std::size_t start = i;
-    ++i;
-    if (i >= s.size()) return std::string("unterminated ") + what;
-    char c = s[i++];
-    switch (c) {
-    case 'n': cp = 10; return "";
-    case 't': cp = 9; return "";
-    case 'r': cp = 13; return "";
-    case '0': cp = 0; return "";
-    case '\\': cp = '\\'; return "";
-    case '"': cp = '"'; return "";
-    case '\'': cp = '\''; return "";
-    case 'u': break;
-    default: return std::string("unknown escape `\\") + c + "` in a " + what;
-    }
-    if (i >= s.size() || s[i] != '{') return std::string("`\\u` needs {hex digits}, as in \\u{1F600}");
-    ++i;
-    std::uint64_t v = 0;
-    int digits = 0;
-    while (i < s.size() && std::isxdigit(static_cast<unsigned char>(s[i]))) {
-        char d = s[i++];
-        v = v * 16 + static_cast<std::uint64_t>(d <= '9' ? d - '0' : (d | 0x20) - 'a' + 10);
-        if (++digits > 8) break;
-    }
-    if (i >= s.size() || s[i] != '}' || digits == 0) return std::string("`\\u` needs {hex digits}, as in \\u{1F600}");
-    ++i;
-    if (v > 0x10FFFF || !ValidScalar(static_cast<std::uint32_t>(v))) return "`" + s.substr(start, i - start) + "` is not a valid character";
-    cp = static_cast<std::uint32_t>(v);
-    return "";
-}
-
-std::vector<Token> FixLiterals(std::vector<Token> in, const std::string& src) {
-    std::vector<std::size_t> lineStart(1, 0);
-    for (std::size_t i = 0; i < src.size(); ++i)
-        if (src[i] == '\n') lineStart.push_back(i + 1);
-    auto offset = [&](const Token& t) -> std::size_t {
-        if (t.line < 1 || static_cast<std::size_t>(t.line) > lineStart.size()) return src.size();
-        return lineStart[static_cast<std::size_t>(t.line) - 1] + static_cast<std::size_t>(t.column - 1);
-    };
-    auto digitsOnly = [](const std::string& x) {
-        if (x.empty()) return false;
-        for (char c : x)
-            if (c < '0' || c > '9') return false;
-        return true;
-    };
-    auto adjacent = [](const Token& a, std::size_t len, const Token& b) {
-        return a.line == b.line && b.column == a.column + static_cast<int>(len);
-    };
-    std::vector<Token> out;
-    for (std::size_t i = 0; i < in.size(); ++i) {
-        Token tk = in[i];
-        if (tk.type == Tok::Number && !tk.suffix && !tk.isLong && i + 1 < in.size() && in[i + 1].type == Tok::Ident &&
-            adjacent(tk, tk.text.size(), in[i + 1])) {
-            const std::string& id = in[i + 1].text;
-            if (tk.text == "0" && id.size() > 1 && (id[0] == 'x' || id[0] == 'X' || id[0] == 'b' || id[0] == 'B')) {
-                // 0x9E3779B1, 0b1010 (section 21): the shared lexer reads `0` and a name; the literal's value becomes its
-                // decimal text, which is what the checker reads.
-                const unsigned base = (id[0] == 'x' || id[0] == 'X') ? 16 : 2;
-                unsigned __int128 v = 0;
-                for (std::size_t k = 1; k < id.size(); ++k) {
-                    const char c = id[k];
-                    int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
-                    if (d >= static_cast<int>(base))
-                        Fail("OS1001", tk.line, tk.column, "`0" + id + "` is not a number: '" + std::string(1, c) + "' is not a base-" +
-                                                               std::to_string(base) + " digit");
-                    v = v * base + static_cast<unsigned>(d);
-                    if (v >> 64) Fail("OS1001", tk.line, tk.column, "`0" + id + "` does not fit in unsigned long");
-                }
-                std::string dec;
-                std::uint64_t u = static_cast<std::uint64_t>(v);
-                do {
-                    dec.insert(dec.begin(), static_cast<char>('0' + u % 10));
-                    u /= 10;
-                } while (u);
-                tk.text = dec;
-                ++i;
-            } else if (id.size() > 1 && (id[0] == 'e' || id[0] == 'E') && digitsOnly(id.substr(1))) {
-                tk.text += id;  // 1e16
-                ++i;
-            } else if ((id == "e" || id == "E") && i + 3 < in.size() &&
-                       (in[i + 2].type == Tok::Minus || in[i + 2].type == Tok::Plus) &&
-                       adjacent(in[i + 1], 1, in[i + 2]) && in[i + 3].type == Tok::Number && !in[i + 3].suffix &&
-                       adjacent(in[i + 2], 1, in[i + 3]) && digitsOnly(in[i + 3].text)) {
-                tk.text += id + (in[i + 2].type == Tok::Minus ? "-" : "+") + in[i + 3].text;  // 1.5e-7
-                i += 3;
-            }
-            tk.number = std::strtod(tk.text.c_str(), nullptr);
-        }
-        if (tk.type == Tok::String) {
-            std::size_t o = offset(tk);
-            if (o < src.size() && src[o] == '\'') {
-                std::size_t j = o + 1;
-                std::uint32_t cp = 0;
-                if (j >= src.size() || src[j] == '\'') Fail("OS1001", tk.line, tk.column, "an empty character literal");
-                if (src[j] == '\\') {
-                    std::string err = ReadEscape(src, j, cp, "character literal");
-                    if (!err.empty()) Fail("OS1001", tk.line, tk.column, err);
-                } else if (!DecodeUtf8At(src, j, cp)) {
-                    Fail("OS1001", tk.line, tk.column, "this character is not valid UTF-8");
-                }
-                if (j >= src.size() || src[j] != '\'')
-                    Fail("OS1001", tk.line, tk.column, "a character literal holds exactly one character");
-                tk.text = EncodeUtf8(cp);
-                tk.number = static_cast<double>(cp);
-                tk.isLong = true;
-            } else if (o < src.size() && src[o] == '"' && !(o + 2 < src.size() && src[o + 1] == '"' && src[o + 2] == '"')) {
-                std::string bytes;
-                std::size_t j = o + 1;
-                while (j < src.size() && src[j] != '"') {
-                    if (src[j] == '\\') {
-                        std::uint32_t cp = 0;
-                        std::string err = ReadEscape(src, j, cp, "string");
-                        if (!err.empty()) Fail("OS1001", tk.line, tk.column, err);
-                        bytes += EncodeUtf8(cp);
-                    } else {
-                        bytes += src[j++];
-                    }
-                }
-                tk.text = bytes;
-            }
-        }
-        out.push_back(std::move(tk));
-    }
-    return out;
-}
-
 std::vector<Token> Lex(const std::string& source) {
     try {
+        // The shared lexer reads every number, escape and character literal (one reading with the script VM:
+        // LANGUAGE_COMPLETENESS U-2, U-3).
         Lexer lx(source, true);  // attributes (`@packed`, round E3)
-        return FixLiterals(SplitRanges(lx.Scan()), source);
+        return lx.Scan();
     } catch (const ScriptError& e) {
         Fail("OS1001", e.line, e.column, e.what());
     }

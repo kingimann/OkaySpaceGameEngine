@@ -1891,20 +1891,18 @@ private:
 
     ExprPtr ParsePrimary() {
         if (Match(Tok::Number)) {
-            // The lexer reads digits and dots as one number: `0..3` would be 0 and `1.2.3` 1.2, without a word.
-            const std::string& text = Prev().text;
-            if (text.find("..") != std::string::npos)
-                throw ScriptError("ranges (`" + text + "`) are not in OkayScript script files yet: use range(from, to) "
-                                  "(`for i in range(0, 3)`)", Prev().line, Prev().column);
-            if (std::count(text.begin(), text.end(), '.') > 1)
-                throw ScriptError("'" + text + "' is not a number (more than one '.')", Prev().line, Prev().column);
-            // A name glued to the number (`1e5`, `0x10`, `1_000`): the lexer stops at the letter, so this was the number
-            // 1 (or 0) and a separate name, without a word.
-            const Token& glued = Peek();
-            const int numberEnd = Prev().column + (int)text.size() + (Prev().suffix || Prev().isLong ? 1 : 0);
-            if (glued.type == Tok::Ident && glued.line == Prev().line && glued.column == numberEnd)
-                throw ScriptError("'" + text + glued.text + "' is not a number script files can read (no exponents, hex "
-                                  "or '_' in numbers yet): write the plain digits", Prev().line, Prev().column);
+            // The shared lexer read the number (decimal, exponent, hex, binary) and refused a malformed one. `0..3` is
+            // the number 0 and two dots: a range, which script files do not have yet.
+            const Token& num = Prev();
+            if (Check(Tok::Dot) && m_toks[m_pos + 1].type == Tok::Dot && Peek().line == num.line &&
+                m_toks[m_pos + 1].column == Peek().column + 1)
+            {
+                const Token& end = m_toks[m_pos + 2];
+                const bool endNumber = end.type == Tok::Number && end.line == num.line && end.column == Peek().column + 2;
+                throw ScriptError("ranges (`" + num.text + ".." + (endNumber ? end.text : std::string()) + "`) are not in "
+                                  "OkayScript script files yet: use range(from, to) (`for i in range(0, 3)`)",
+                                  num.line, num.column);
+            }
             auto n = std::make_unique<NumberExpr>(Prev().number);
             if (Prev().isLong) {
                 errno = 0;
@@ -1916,6 +1914,9 @@ private:
             return n;
         }
         if (Match(Tok::String)) return std::make_unique<StringExpr>(Prev().text);
+        // A character literal: the lexer read it (one character, its code point and UTF-8 bytes). The script VM keeps
+        // it as text of that one character.
+        if (Match(Tok::Char)) return std::make_unique<StringExpr>(Prev().text);
         // `function (a, b) { ... }` as a value: the same as the lambda `(a, b) => { ... }`.
         if (Check(Tok::Function) && m_toks[m_pos + 1].type == Tok::LParen) {
             ++m_pos;
@@ -1934,7 +1935,7 @@ private:
             const std::size_t close = two ? w1 + 2 : w1 + 1;
             const Tok after = m_toks[close + 1].type;
             const bool operand = after == Tok::Ident || after == Tok::Number || after == Tok::LParen ||
-                                 after == Tok::String || after == Tok::Minus || after == Tok::Not;
+                                 after == Tok::String || after == Tok::Char || after == Tok::Minus || after == Tok::Not;
             if (m_toks[close].type == Tok::RParen && operand) {
                 const std::string& ty = m_toks[w1].text;
                 if (two || kCastTypes.count(ty) || RemovedTypeWord(ty) || ty == "signed" || ty == "unsigned") {

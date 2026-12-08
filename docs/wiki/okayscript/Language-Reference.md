@@ -299,8 +299,13 @@ Status: **Implemented**.
 | hexadecimal | `0xFF`, `0X1f` | digits `0-9a-fA-F`; at most 64 bits (OS1001 otherwise) |
 | binary | `0b1010` | digits `0` and `1` |
 
-- There are no digit separators (`1_000` is OS1002), no octal form, and no suffixes (`5L`, `2u`, `1.0f` are OS2011:
-  "a number suffix is not in the language").
+- There are no digit separators (`1_000` is OS1001: `'1_000' is not a number`), no octal form, and no suffixes (`5L`,
+  `2u`, `1.0f` are OS2011: "a number suffix is not in the language").
+- A malformed number is refused where it is written (OS1001): two points (`1.2.3`), a letter glued on (`12abc`), a digit
+  that is not of the base (`0x12G4`, `0b102`), a hex or binary number past 64 bits, a value too large for a double
+  (`1e999`). Compiled programs and game scripts read numbers, escapes and character literals with the same code (one
+  lexer, since 2026-12-08), so they take the same values and give the same errors; a script keeps the value in its own
+  number model ([Scripts and Programs](Scripts-and-Programs#what-works-where)).
 - A whole-number literal has no fixed type. It takes the type it is used as: the declared type of the variable, the
   parameter's type, or the other operand's type (`unsigned char a ...; a + 1000` makes `1000` an `unsigned char`, which does not fit:
   OS2003). When nothing decides, it is `int` (`var a = 5` is an `int`; `var a = 3000000000` is OS2003).

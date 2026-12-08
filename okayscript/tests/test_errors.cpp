@@ -155,7 +155,7 @@ int main() {
     CHECK_EQ(Run("print(\"a\\qb\")"), std::string("ERROR syntax 1: unknown escape `\\q` in a string"));
     CHECK_EQ(Run("print($\"a\\q{1}\")"), std::string("ERROR syntax 1: unknown escape `\\q` in a string"));
     CHECK_EQ(Run("print($\"a\\{1}\")"), std::string("ERROR syntax 1: write `{{` or `}}` for a brace in an interpolated string, not a backslash"));
-    CHECK_EQ(Run("print(\"\\u{110000}\")"), std::string("ERROR syntax 1: `\\u{..}` is not a character: a code point is at most 10FFFF and not D800 to DFFF"));
+    CHECK_EQ(Run("print(\"\\u{110000}\")"), std::string("ERROR syntax 1: `\\u{110000}` is not a valid character"));
     CHECK_EQ(Run("print(\"\\u263A\")"), std::string("ERROR syntax 1: `\\u` needs {hex digits}, as in \\u{1F600}"));
     CHECK_EQ(Run("print(\"t\\tq\\\"b\\\\s\\'e\\u{263A}\\u{41}\")"), std::string("t\tq\"b\\s'e\xE2\x98\xBA" "A\n"));
     CHECK_EQ(Run("print(len(\"a\\rb\\0c\"))"), std::string("5\n"));

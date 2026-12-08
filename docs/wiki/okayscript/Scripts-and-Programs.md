@@ -111,7 +111,9 @@ explains it.
 | `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
 | `??`, `?.` | yes (on `T?`) | yes (on `null`) | |
 | `match`, enums with data | yes | no | [Functions and Control Flow](Functions-and-Control-Flow) |
-| Escapes `\n \t \r \0 \\ \" \'` and `\u{263A}` in text | yes | yes (since 2026-12-08; before, `\r`, `\0`, `\'` and `\u{..}` lost their backslash) | any other escape (`\q`) is an error on both sides (OS1001) |
+| Escapes `\n \t \r \0 \\ \" \'` and `\u{263A}` in text | yes | yes (since 2026-12-08; before, `\r`, `\0`, `\'` and `\u{..}` lost their backslash) | any other escape (`\q`) is an error on both sides (OS1001); one reader of escapes for both |
+| Number literals: `42`, `2.5`, `.5`, `1e3`, `1.5e-7`, `0xFF`, `0b1010` | yes | yes (since 2026-12-08; before, a script refused exponents, hex and binary) | the same lexer reads them for both, and refuses `1.2.3`, `12abc`, `1_000`, `0x12G4` and `1e999` the same way; a script's number model still differs (below) |
+| Character literals `'a'`, `'é'`, `'\u{1F600}'` | yes, a `char` (a code point) | yes, read the same (exactly one character, the same errors); the value is text of that one character | `'ab'`, `''`, `'\q'` and `'\u{D800}'` are errors on both sides |
 | `$"..{x}.."` interpolation | yes | yes | the format marks differ: `{v:x16}` in programs, `{hp:.1f}` in scripts |
 | Typed variables `int`, `long`, `string` ... | yes, required | yes, optional | [Data Types and Variables](Data-Types-and-Variables) |
 | `var`, `let`, `const` | `var` (type worked out), `const` | `var`, `let`, `const` | `let` is not a word in programs (OS2001) |

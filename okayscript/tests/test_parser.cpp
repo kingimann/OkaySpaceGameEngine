@@ -142,9 +142,7 @@ int main() {
                          "(`for i in range(0, 3)`)"));
     CHECK_EQ(Err("print(0..3)").substr(0, 11), std::string("1: ranges ("));
     CHECK_EQ(Err("print(1.2.3)"), std::string("1: '1.2.3' is not a number (more than one '.')"));
-    CHECK_EQ(Err("var x = 1e5"), std::string("1: '1e5' is not a number script files can read (no exponents, hex or '_' in "
-                                             "numbers yet): write the plain digits"));
-    CHECK_EQ(Err("var x = 0x10").substr(0, 10), std::string("1: '0x10' "));
+    CHECK_EQ(Err("var x = 1e5\nvar y = 0x10\nvar z = 0b11"), std::string("no error"));   // read by the shared lexer (U-2)
     CHECK_EQ(Err("var x = 1_000").substr(0, 11), std::string("1: '1_000' "));
     CHECK_EQ(Err("var x = 5f\nvar y = 2L\nvar z = 3 * x"), std::string("no error"));   // suffixes stay as they were
     TEST("function Name(params) -> type, constructor and destructor (2026-12-05); the old forms are OS2101");

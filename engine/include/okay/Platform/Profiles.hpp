@@ -22,6 +22,7 @@
 #include "okay/Platform/Achievements.hpp"
 #include "okay/Platform/Friends.hpp"
 #include "okay/Platform/Workshop.hpp"
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <ctime>
@@ -37,18 +38,18 @@ struct PublicProfile {
     int  accent = 0;
     int  bannerAccent = -1;          // -1 = follow accent
     bool online = false;
-    long lastSeen = 0, memberSince = 0;
+    std::int64_t lastSeen = 0, memberSince = 0;
     std::vector<std::string> showcaseAch;   // achievement ids, in display order
-    std::vector<long>        showcaseGames; // workshop_items ids, in display order
+    std::vector<std::int64_t>        showcaseGames; // workshop_items ids, in display order
     bool verified = false;                  // staff-set blue check (profile_extras.sql)
     std::vector<std::pair<std::string, std::string>> socials;   // ("x", "@handle" or url), in display order
 };
 
 // Someone in a followers / following list.
-struct FollowEntry { std::string id, username, display, avatar; long lastSeen = 0; bool online = false; };
+struct FollowEntry { std::string id, username, display, avatar; std::int64_t lastSeen = 0; bool online = false; };
 
 // Time played in one game (or "editor" for time in the editor).
-struct PlaytimeEntry { std::string key, title; long seconds = 0, lastPlayed = 0; };
+struct PlaytimeEntry { std::string key, title; std::int64_t seconds = 0, lastPlayed = 0; };
 
 struct ProfileBundle {
     bool found = false;              // the profile row was read
@@ -70,7 +71,7 @@ struct ProfileBundle {
     std::vector<FriendEvent> activity;       // visible only to friends (RLS)
     // My relationship to them.
     bool isMe = false;
-    long friendRow = 0;              // friendships.id (0 = none)
+    std::int64_t friendRow = 0;              // friendships.id (0 = none)
     std::string friendStatus;        // "" | "pending" | "accepted"
     bool incoming = false;           // pending request they sent me
 };
@@ -135,7 +136,7 @@ public:
         p.online = p.lastSeen > 0 && std::difftime(std::time(nullptr), (std::time_t)p.lastSeen) < 180.0;
         if (b.showcaseSupported) {
             p.showcaseAch = Array(o, "showcase_achievements");
-            for (const auto& s : Array(o, "showcase_games")) { long id = okay::numparse::Atol(s.c_str()); if (id > 0) p.showcaseGames.push_back(id); }
+            for (const auto& s : Array(o, "showcase_games")) { std::int64_t id = okay::numparse::Atol(s.c_str()); if (id > 0) p.showcaseGames.push_back(id); }
             std::string ba = Field(o, "banner_accent");
             p.bannerAccent = ba.empty() ? -1 : (int)okay::numparse::Atol(ba.c_str());
         }
@@ -239,7 +240,7 @@ public:
 
     // Save MY showcase picks (needs profile_showcase.sql). bannerAccent -1
     // clears the override. Returns false when the columns don't exist.
-    bool SaveShowcase(const std::vector<std::string>& ach, const std::vector<long>& games, int bannerAccent) {
+    bool SaveShowcase(const std::vector<std::string>& ach, const std::vector<std::int64_t>& games, int bannerAccent) {
         if (!acct_.IsLoggedIn()) return false;
         std::string id = MyId();
         if (id.empty()) return false;
@@ -309,7 +310,7 @@ public:
         for (std::size_t i = 0; i < all.size(); ++i) {
             if (i) body += ",";
             body += "{\"game_key\":" + JStr(all[i].key.substr(0, 200)) + ",\"title\":" + JStr(all[i].title.substr(0, 120)) +
-                    ",\"seconds\":" + std::to_string(std::max(0L, all[i].seconds));
+                    ",\"seconds\":" + std::to_string(std::max<std::int64_t>(0, all[i].seconds));
             if (all[i].lastPlayed > 0) body += ",\"last_played\":" + JStr(Iso(all[i].lastPlayed));
             body += "}";
         }
@@ -383,10 +384,10 @@ public:
         if (!acct_.IsLoggedIn() || uid.empty()) return false;
         return acct_.Db().From("friendships").Insert("{\"addressee\":" + JStr(uid) + "}").ok;
     }
-    bool Accept(long row) {
+    bool Accept(std::int64_t row) {
         return row > 0 && acct_.Db().From("friendships").Eq("id", std::to_string(row)).Update("{\"status\":\"accepted\"}").ok;
     }
-    bool Remove(long row) {
+    bool Remove(std::int64_t row) {
         return row > 0 && acct_.Db().From("friendships").Eq("id", std::to_string(row)).Delete().ok;
     }
 
@@ -402,12 +403,12 @@ private:
         return myId_;
     }
 
-    static std::string Iso(long t) {
+    static std::string Iso(std::int64_t t) {
         char iso[32]; std::time_t tt = (std::time_t)t; std::tm* g = std::gmtime(&tt);
         return (g && std::strftime(iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", g)) ? iso : "";
     }
-    static long ParseIso(const std::string& ls) {
-        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
+    static std::int64_t ParseIso(const std::string& ls) {
+        return (std::int64_t)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
     static std::string Trim(const std::string& s) {
         std::size_t a = 0, e = s.size();

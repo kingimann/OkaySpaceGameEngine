@@ -8,6 +8,7 @@
 // what it always sent (tests/test_okay_backend_golden_community1.cpp). The party id
 // and the user ids are sent unencoded, as they always were (docs/platform/
 // okay_backend.md section 18).
+#include <cstdint>
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Privacy.hpp"
 
@@ -26,7 +27,7 @@ struct PartyMember {
     bool ready = false;
     bool online = false;
     std::string playing;        // their presence text
-    long joinedAt = 0;
+    std::int64_t joinedAt = 0;
     std::string Name() const { return display.empty() ? username : display; }
 };
 
@@ -87,7 +88,7 @@ public:
                     for (auto& m : out.members) if (m.uid == id) {
                         m.username = okay::account::PublicName(Field(o, "username")); m.display = okay::account::PublicName(Field(o, "display_name"));
                         m.avatar = Field(o, "avatar_url"); m.playing = Field(o, "playing");
-                        const long seen = ParseIso(Field(o, "last_seen"));
+                        const std::int64_t seen = ParseIso(Field(o, "last_seen"));
                         m.online = seen > 0 && std::difftime(std::time(nullptr), (std::time_t)seen) < 180.0;
                     }
                 }
@@ -157,8 +158,8 @@ private:
         }
         return false;
     }
-    static long ParseIso(const std::string& ls) {
-        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
+    static std::int64_t ParseIso(const std::string& ls) {
+        return (std::int64_t)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
     static std::vector<std::string> SplitObjects(const std::string& json) {
         std::vector<std::string> out; int depth = 0; std::size_t start = 0; bool inStr = false;

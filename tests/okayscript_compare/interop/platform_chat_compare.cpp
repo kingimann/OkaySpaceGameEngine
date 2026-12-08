@@ -8,6 +8,7 @@
 // lists; cache records and Cache-Control heads written and damaged; and cache sessions: the C++ ResponseCache on a
 // folder of files with a scripted network and clock, the port on a list with the same answers, compared after every
 // step (the answer, what was asked, and every stored record). Every answer: the same fields, byte for byte. Our own code.
+#include <cinttypes>
 #include "c_abi.hpp"
 
 #include <algorithm>
@@ -99,15 +100,15 @@ std::string NumText(InputRandom& r) {
     return kNums[k];
 }
 
-ch::QueuedMessage Queued(InputRandom& r, long now) {
+ch::QueuedMessage Queued(InputRandom& r, std::int64_t now) {
     ch::QueuedMessage m;
     m.clientId = Uuid(r);
     m.toUid = r.Below(3) ? "" : Uuid(r);
-    m.toGroup = r.Below(3) ? 0 : long(r.Below(50)) - 5;
-    m.toChannel = r.Below(3) ? 0 : long(r.Below(50)) - 5;
+    m.toGroup = r.Below(3) ? 0 : std::int64_t(r.Below(50)) - 5;
+    m.toChannel = r.Below(3) ? 0 : std::int64_t(r.Below(50)) - 5;
     m.body = r.Below(8) == 0 ? "" : Text(r);
-    m.replyTo = r.Below(3) ? 0 : long(r.Below(900));
-    m.created = r.Below(5) == 0 ? 0 : now - long(r.Below(1300000));
+    m.replyTo = r.Below(3) ? 0 : std::int64_t(r.Below(900));
+    m.created = r.Below(5) == 0 ? 0 : now - std::int64_t(r.Below(1300000));
     m.attempts = int(r.Below(9));
     return m;
 }
@@ -118,7 +119,7 @@ std::string QueueOut(const std::vector<ch::QueuedMessage>& q) {
     return P(all);
 }
 
-struct LogRow { long id = 0; std::string text; };
+struct LogRow { std::int64_t id = 0; std::string text; };
 
 std::string Link(InputRandom& r) {
     static const char* const kStarts[] = {"https://", "http://", "HTTPS://", "okay://join?game=A", "javascript:", "file:///", "ftp://",
@@ -186,9 +187,9 @@ std::string MetaText(InputRandom& r) {
     e.url = r.Below(5) ? "https://x/a?b=1" : Text(r);
     e.etag = r.Below(2) ? "\"v1\"" : "";
     e.lastModified = r.Below(2) ? "Tue, 08 Dec 2026 01:02:03 GMT" : "";
-    e.stored = long(r.Below(100000));
-    e.used = long(r.Below(100000));
-    e.seq = long(r.Below(1000));
+    e.stored = std::int64_t(r.Below(100000));
+    e.used = std::int64_t(r.Below(100000));
+    e.seq = std::int64_t(r.Below(1000));
     e.maxAge = int(r.Below(100000));
     e.size = r.Below(70000);
     std::string s = okay::http::cache_detail::WriteMeta(e);
@@ -206,7 +207,7 @@ std::string MetaText(InputRandom& r) {
 
 int main() {
     InputRandom r(0xc4a7de11eeULL);
-    const long now = 1765000000L;
+    const std::int64_t now = 1765000000L;
 
     // ---- client ids, retries, the queue file
     for (int i = 0; i < 40000; ++i) {
@@ -215,7 +216,7 @@ int main() {
         okay::account::ApiResponse a;
         a.ok = r.Below(5) == 0;
         a.reached = r.Below(4) != 0;
-        static const long kSt[] = {0, 200, 400, 401, 404, 408, 425, 429, 500, 503, 302};
+        static const std::int64_t kSt[] = {0, 200, 400, 401, 404, 408, 425, 429, 500, 503, 302};
         a.status = kSt[r.Below(11)];
         a.body = Text(r);
         Check(PB(ch::IsRetryable(a)), Chat(2, PB(a.ok) + PB(a.reached) + PI(a.status) + P(a.body)), "IsRetryable");
@@ -226,12 +227,12 @@ int main() {
         Check(P(ch::detail::Unesc(t)), Chat(5, P(t)), "Unesc");
         const std::string nt = NumText(r);
         Check(PI(ch::detail::ToLong(nt)), Chat(6, P(nt)), "ToLong");
-        const long created = r.Below(4) == 0 ? 0 : now - long(r.Below(1300000));
+        const std::int64_t created = r.Below(4) == 0 ? 0 : now - std::int64_t(r.Below(1300000));
         ch::QueuedMessage m;
         m.created = created;
         Check(PB(ch::ShouldGiveUp(m, now)), Chat(10, PI(created) + PI(now)), "ShouldGiveUp");
     }
-    long decoded = 0;
+    std::int64_t decoded = 0;
     for (int i = 0; i < 15000; ++i) {
         std::vector<ch::QueuedMessage> q;
         const uint32_t n = r.Below(7);
@@ -251,12 +252,12 @@ int main() {
             damaged += "\tbody\n";
         }
         const std::vector<ch::QueuedMessage> back = ch::DecodeQueue(damaged);
-        decoded += long(back.size());
+        decoded += std::int64_t(back.size());
         Check(QueueOut(back), Chat(8, P(damaged)), "DecodeQueue");
         Check(QueueOut(ch::ResumeQueue(q, now)), Chat(9, qin + PI(now)), "ResumeQueue");
     }
     Report("client ids, retries, queue files");
-    std::printf("queued messages read back: %ld\n", decoded);
+    std::printf("queued messages read back: %" PRId64 "\n", decoded);
 
     // ---- history, scroll, unread counts
     for (int i = 0; i < 15000; ++i) {
@@ -264,14 +265,14 @@ int main() {
         std::string lin, iin;
         for (uint32_t k = 0, n = r.Below(8); k < n; ++k) {
             LogRow row;
-            row.id = long(r.Below(20)) - 3;
+            row.id = std::int64_t(r.Below(20)) - 3;
             row.text = Text(r);
             log.push_back(row);
             lin += P(PI(row.id) + P(row.text));
         }
         for (uint32_t k = 0, n = r.Below(8); k < n; ++k) {
             LogRow row;
-            row.id = long(r.Below(20)) - 3;
+            row.id = std::int64_t(r.Below(20)) - 3;
             row.text = Text(r);
             inc.push_back(row);
             iin += P(PI(row.id) + P(row.text));
@@ -294,16 +295,16 @@ int main() {
         std::string rin;
         for (uint32_t j = 0, n = r.Below(12); j < n; ++j) {
             ch::UnreadRow u;
-            u.id = long(r.Below(50));
+            u.id = std::int64_t(r.Below(50));
             u.sender = kPeople[r.Below(5)];
             u.recipient = kPeople[r.Below(5)];
             rows.push_back(u);
             rin += P(PI(u.id) + P(u.sender) + P(u.recipient));
         }
-        std::map<std::string, long> seen;
+        std::map<std::string, std::int64_t> seen;
         for (uint32_t j = 0, n = r.Below(4); j < n; ++j) {
             const std::string who = kPeople[r.Below(5)];
-            seen[who] = long(r.Below(50));
+            seen[who] = std::int64_t(r.Below(50));
         }
         std::string sin;
         for (const auto& kv : seen) sin += P(P(kv.first) + PI(kv.second));
@@ -314,7 +315,7 @@ int main() {
         std::string per;
         for (const auto& kv : u.perPeer) per += P(P(kv.first) + PI(kv.second));
         Check(P(per) + PI(u.total) + PI(u.conversations), Chat(13, P(rin) + P("me") + P(sin) + PL(bl)), "CountUnread");
-        const long floor = long(r.Below(40)) - 5;
+        const std::int64_t floor = std::int64_t(r.Below(40)) - 5;
         std::string sw;
         for (const auto& kv : ch::SeenWithFloor(seen, rows, floor)) sw += P(P(kv.first) + PI(kv.second));
         Check(P(sw), Chat(14, P(sin) + P(rin) + PI(floor)), "SeenWithFloor");
@@ -322,7 +323,7 @@ int main() {
     Report("history, scroll, unread counts");
 
     // ---- messages with pictures, files and links
-    long webLinks = 0;
+    std::int64_t webLinks = 0;
     for (int i = 0; i < 40000; ++i) {
         std::string body;
         for (uint32_t k = 0, n = r.Below(4); k < n; ++k) {
@@ -354,19 +355,19 @@ int main() {
         Check(PI(int(click.action)) + P(click.url) + P(click.text), Chat(22, P(url)), "ClickLink");
         std::string out = r.Below(5) == 0 ? std::string(" \t\r\n") : Text(r);
         if (r.Below(20) == 0) out = std::string(3990 + r.Below(20), 'a') + "\xc3\xa9\xe2\x82";
-        std::vector<long> sends;
+        std::vector<std::int64_t> sends;
         std::vector<std::string> sendText;
         for (uint32_t k = 0, n = r.Below(3) == 0 ? 25 + r.Below(10) : r.Below(5); k < n; ++k) {
-            sends.push_back(now - long(r.Below(90)));
+            sends.push_back(now - std::int64_t(r.Below(90)));
             sendText.push_back(std::to_string(sends.back()));
         }
         Check(P(ch::CheckOutgoing(out, sends, now)), Chat(23, P(out) + PL(sendText) + PI(now)), "CheckOutgoing");
     }
     Report("pictures, files, links, limits");
-    std::printf("web links: %ld\n", webLinks);
+    std::printf("web links: %" PRId64 "\n", webLinks);
 
     // ---- the text filter
-    long refused = 0;
+    std::int64_t refused = 0;
     for (int sess = 0; sess < 2000; ++sess) {
         tf::Filter f;
         const uint64_t h = okay_platform_text_filter_new();
@@ -426,7 +427,7 @@ int main() {
         okay_platform_text_filter_free(h);
     }
     Report("text filter");
-    std::printf("texts refused: %ld\n", refused);
+    std::printf("texts refused: %" PRId64 "\n", refused);
 
     // ---- the HTTP cache: records, Cache-Control, sessions
     for (int i = 0; i < 30000; ++i) {
@@ -445,11 +446,11 @@ int main() {
     }
     const fs::path dir = fs::temp_directory_path() /
                          ("okay_http_cache_cmp_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count() % 1000000007));
-    long fresh = 0, revalidated = 0, stale = 0, stored = 0;
+    std::int64_t fresh = 0, revalidated = 0, stale = 0, stored = 0;
     for (int sess = 0; sess < 600; ++sess) {
         std::error_code ec;
         fs::remove_all(dir, ec);
-        long clock = 1000 + long(r.Below(100000));
+        std::int64_t clock = 1000 + std::int64_t(r.Below(100000));
         Net net;
         okay::http::CacheOptions opt;
         opt.dir = dir;
@@ -465,7 +466,7 @@ int main() {
         const uint64_t h = okay_platform_http_cache_new(opt.maxBytes, opt.defaultMaxAgeSec);
         static const char* const kUrls[] = {"https://x/a", "https://x/b", "https://x/c?q=1", "https://y/", "https://x/a#\r\n"};
         for (int step = 0; step < 25; ++step) {
-            if (r.Below(2) != 0) clock += long(r.Below(5) == 0 ? r.Below(400) : r.Below(20));   // else the same second (ties in age)
+            if (r.Below(2) != 0) clock += std::int64_t(r.Below(5) == 0 ? r.Below(400) : r.Below(20));   // else the same second (ties in age)
             const std::string url = kUrls[r.Below(5)];
             std::vector<std::string> headers;
             if (r.Below(3) == 0) headers.push_back("Authorization: Bearer u" + std::to_string(r.Below(2)));
@@ -479,7 +480,7 @@ int main() {
             } else {
                 okay::http::ExResult a;
                 a.reached = r.Below(6) != 0;
-                static const long kSt[] = {200, 200, 200, 304, 304, 404, 500, 206};
+                static const std::int64_t kSt[] = {200, 200, 200, 304, 304, 404, 500, 206};
                 a.status = a.reached ? kSt[r.Below(8)] : 0;
                 a.rawHead = Head(r);
                 a.etag = r.Below(2) ? "\"e" + std::to_string(r.Below(3)) + "\"" : "";
@@ -521,7 +522,7 @@ int main() {
         fs::remove_all(dir, ec);
     }
     Report("http cache");
-    std::printf("cache: %ld fresh, %ld revalidated, %ld stale, %ld stored\n", fresh, revalidated, stale, stored);
+    std::printf("cache: %" PRId64 " fresh, %" PRId64 " revalidated, %" PRId64 " stale, %" PRId64 " stored\n", fresh, revalidated, stale, stored);
 
     if (TimingWanted()) {
         std::vector<ch::QueuedMessage> q;

@@ -9,6 +9,7 @@
 // sent before (tests/test_okay_backend_golden_community2.cpp).
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Privacy.hpp"
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -19,10 +20,10 @@
 
 namespace okay {
 
-struct Server  { long id = 0; std::string name; std::string invite; std::string owner; };
-struct Channel { long id = 0; std::string name; };
-struct ChannelMessage { long id = 0; std::string author; std::string body; long when = 0; bool edited = false; long likes = 0; bool liked = false; };
-struct ServerMember { std::string uid, name, avatar, role; bool online = false; long lastSeen = 0; };
+struct Server  { std::int64_t id = 0; std::string name; std::string invite; std::string owner; };
+struct Channel { std::int64_t id = 0; std::string name; };
+struct ChannelMessage { std::int64_t id = 0; std::string author; std::string body; std::int64_t when = 0; bool edited = false; std::int64_t likes = 0; bool liked = false; };
+struct ServerMember { std::string uid, name, avatar, role; bool online = false; std::int64_t lastSeen = 0; };
 
 class Servers {
 public:
@@ -74,7 +75,7 @@ public:
         return true;
     }
 
-    std::vector<Channel> Channels(long serverId) {
+    std::vector<Channel> Channels(std::int64_t serverId) {
         std::vector<Channel> out;
         if (serverId <= 0) return out;
         auto r = acct_.Db().From("channels").Eq("server_id", std::to_string(serverId)).Select("id,name").Order("position").Order("id").Get();
@@ -88,7 +89,7 @@ public:
 
     // Members of a server (with display name, avatar and online status), owner
     // first. Resolves profiles in one batched query.
-    std::vector<ServerMember> Members(long serverId) {
+    std::vector<ServerMember> Members(std::int64_t serverId) {
         std::vector<ServerMember> out;
         if (serverId <= 0) return out;
         auto r = acct_.Db().From("server_members").Eq("server_id", std::to_string(serverId)).Select("member,role").Get();
@@ -111,7 +112,7 @@ public:
                     std::string disp = okay::account::PublicName(Field(o, "display_name"));
                     m.name = disp.empty() ? okay::account::PublicName(Field(o, "username")) : disp;
                     m.avatar = Field(o, "avatar_url");
-                    long seen = ParseIso(Field(o, "last_seen"));
+                    std::int64_t seen = ParseIso(Field(o, "last_seen"));
                     m.online = seen > 0 && std::difftime(std::time(nullptr), (std::time_t)seen) < 180.0;
                     m.lastSeen = seen > 978307200 ? seen : 0;   // "Invisible" backdates to 2000
                 }
@@ -126,12 +127,12 @@ public:
         return out;
     }
 
-    bool CreateChannel(long serverId, const std::string& name) {
+    bool CreateChannel(std::int64_t serverId, const std::string& name) {
         if (serverId <= 0 || name.empty()) return false;
         return acct_.Db().From("channels").Insert("{\"server_id\":" + std::to_string(serverId) + ",\"name\":" + JStr(name) + "}").ok;
     }
 
-    std::vector<ChannelMessage> Messages(long channelId, int limit = 60) {
+    std::vector<ChannelMessage> Messages(std::int64_t channelId, int limit = 60) {
         std::vector<ChannelMessage> out;
         if (channelId <= 0) return out;
         auto r = acct_.Db().From("channel_messages").Eq("channel_id", std::to_string(channelId))
@@ -147,34 +148,34 @@ public:
         return out;
     }
 
-    bool Post(long channelId, const std::string& body) {
+    bool Post(std::int64_t channelId, const std::string& body) {
         if (!acct_.IsLoggedIn() || channelId <= 0 || body.empty()) return false;
         return acct_.Db().From("channel_messages")
             .Insert("{\"channel_id\":" + std::to_string(channelId) + ",\"body\":" + JStr(body) + ",\"author_name\":" + JStr(acct_.CurrentSession().username) + "}").ok;
     }
 
     // Edit one of my own channel messages (RLS blocks editing others').
-    bool EditMessage(long messageId, const std::string& body) {
+    bool EditMessage(std::int64_t messageId, const std::string& body) {
         if (!acct_.IsLoggedIn() || messageId <= 0 || body.empty()) return false;
         return acct_.Db().From("channel_messages").Eq("id", std::to_string(messageId)).Update("{\"body\":" + JStr(body) + ",\"edited\":true}").ok;
     }
     // ---- Reactions ("likes") on channel messages ---------------------------
-    bool Like(long messageId, bool on) {
+    bool Like(std::int64_t messageId, bool on) {
         if (!acct_.IsLoggedIn() || messageId <= 0) return false;
         if (on)
             return acct_.Db().From("message_reactions").Prefer("resolution=ignore-duplicates")
                 .Insert("{\"scope\":\"channel\",\"target_id\":" + std::to_string(messageId) + ",\"emoji\":\"heart\"}").ok;
         return acct_.Db().From("message_reactions").Eq("scope", "channel").Eq("target_id", std::to_string(messageId)).Eq("emoji", "heart").Delete().ok;
     }
-    std::map<long,long> Likes() {
-        std::map<long,long> out;
+    std::map<std::int64_t,std::int64_t> Likes() {
+        std::map<std::int64_t,std::int64_t> out;
         auto r = acct_.Db().From("message_reactions").Select("target_id").Eq("scope", "channel").Eq("emoji", "heart").Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) out[okay::numparse::Atol(Field(o,"target_id").c_str())] += 1;
         return out;
     }
-    std::map<long,bool> MyLikes() {
-        std::map<long,bool> out;
+    std::map<std::int64_t,bool> MyLikes() {
+        std::map<std::int64_t,bool> out;
         std::string mine = MyUid();
         if (mine.empty()) return out;
         auto r = acct_.Db().From("message_reactions").Select("target_id").Eq("scope", "channel").Eq("emoji", "heart").Eq("reactor", mine, kAsIs).Get();
@@ -185,26 +186,26 @@ public:
 
     // Leave a server: delete MY membership row only. (Without the member filter an
     // owner or admin would also match, and be allowed to remove, everyone below them.)
-    bool Leave(long serverId) {
+    bool Leave(std::int64_t serverId) {
         if (serverId <= 0) return false;
         const std::string me = MyUid(); if (me.empty()) return false;
         return acct_.Db().From("server_members").Eq("server_id", std::to_string(serverId)).Eq("member", me, kAsIs).Delete().ok;
     }
 
     // ---- owner management (RLS restricts these to the server's owner) ------
-    bool RenameChannel(long channelId, const std::string& name) {
+    bool RenameChannel(std::int64_t channelId, const std::string& name) {
         if (channelId <= 0 || name.empty()) return false;
         return acct_.Db().From("channels").Eq("id", std::to_string(channelId)).Update("{\"name\":" + JStr(name) + "}").ok;
     }
-    bool DeleteChannel(long channelId) {   // cascades its messages
+    bool DeleteChannel(std::int64_t channelId) {   // cascades its messages
         if (channelId <= 0) return false;
         return acct_.Db().From("channels").Eq("id", std::to_string(channelId)).Delete().ok;
     }
-    bool RenameServer(long serverId, const std::string& name) {
+    bool RenameServer(std::int64_t serverId, const std::string& name) {
         if (serverId <= 0 || name.empty()) return false;
         return acct_.Db().From("servers").Eq("id", std::to_string(serverId)).Update("{\"name\":" + JStr(name) + "}").ok;
     }
-    bool DeleteServer(long serverId) {     // cascades members, channels, messages
+    bool DeleteServer(std::int64_t serverId) {     // cascades members, channels, messages
         if (serverId <= 0) return false;
         return acct_.Db().From("servers").Eq("id", std::to_string(serverId)).Delete().ok;
     }
@@ -215,8 +216,8 @@ private:
     /// Values sent unchanged in the address (ids from the server, my own id), as these requests always sent them.
     static constexpr okay::backend::ValueText kAsIs = okay::backend::ValueText::AsIs;
 
-    static long ParseIso(const std::string& ls) {
-        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
+    static std::int64_t ParseIso(const std::string& ls) {
+        return (std::int64_t)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
 public:
     // Tiny JSON helpers (public so the tests can reach them).

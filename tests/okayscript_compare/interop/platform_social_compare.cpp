@@ -8,6 +8,7 @@
 // emails; server times good and bad; network reasons; join links from parts and damaged; invites of every kind and status
 // at random times; block-list sessions. Each header's own copy of SplitObjects, Field and JStr is compared with the
 // port's kind for it. Every answer: the same fields, byte for byte. Our own code.
+#include <cinttypes>
 #include "c_abi.hpp"
 
 #include <algorithm>
@@ -62,7 +63,7 @@ std::string Ok(int op, const std::string& in) {
     return RoomText([&](uint8_t* o, uint64_t room) { return okay_platform_social_call(op, CBytes(in), in.size(), o, room); });
 }
 
-long g_found = 0;   // how many answers had something in them (that the inputs reach the readers' paths)
+std::int64_t g_found = 0;   // how many answers had something in them (that the inputs reach the readers' paths)
 Counter g_count;
 void Same(const std::string& want, int op, const std::string& in, const char* what) { g_count.Check(want, Ok(op, in), what); }
 void Report(const char* name) { g_count.Report(name); }
@@ -243,12 +244,12 @@ std::string LinkText(InputRandom& r) {
     return s;
 }
 
-okay::GameInvite Invite(InputRandom& r, long now) {
+okay::GameInvite Invite(InputRandom& r, std::int64_t now) {
     static const char* const kKinds[] = {"game", "party", "server", "room", "", "other"};
     static const char* const kStatus[] = {"pending", "accepted", "declined", "cancelled", "expired", "x"};
     static const char* const kTitles[] = {"Star Arena", "", "a", "My \"Game\"", "Zoë"};
     okay::GameInvite g;
-    g.id = r.Below(6) == 0 ? -long(r.Below(5)) : long(r.Below(400));
+    g.id = r.Below(6) == 0 ? -std::int64_t(r.Below(5)) : std::int64_t(r.Below(400));
     g.senderId = Uuid(r);
     g.recipientId = Uuid(r);
     g.senderName = r.Below(4) == 0 ? std::string() : Name(r);
@@ -259,9 +260,9 @@ okay::GameInvite Invite(InputRandom& r, long now) {
     g.gameVersion = r.Below(5) == 0 ? std::string(50, 'v') : "1.0";
     g.target = r.Below(2) ? "exported" : "";
     g.status = kStatus[r.Below(6)];
-    g.created = r.Below(4) == 0 ? 0 : now - long(r.Below(40000));
+    g.created = r.Below(4) == 0 ? 0 : now - std::int64_t(r.Below(40000));
     const uint32_t e = r.Below(4);
-    g.expires = e == 0 ? 0 : now - 20000 + long(r.Below(60000));
+    g.expires = e == 0 ? 0 : now - 20000 + std::int64_t(r.Below(60000));
     return g;
 }
 std::string InviteFields(const okay::GameInvite& g) {
@@ -293,7 +294,7 @@ std::string Text(InputRandom& r) {
 
 int main() {
     InputRandom r(0x50c1a1f00dULL);
-    const long now = 1765000000L;
+    const std::int64_t now = 1765000000L;
 
     // ---- AccountDetail: names, JSON readers, times, percent-encoding, reasons, server address
     for (int i = 0; i < 20000; ++i) {
@@ -326,7 +327,7 @@ int main() {
         Same(PL(nums), 7, P(json) + P(key), "JsonNumberValues");
     }
     Report("account JSON readers");
-    std::printf("fields found: %ld\n", g_found);
+    std::printf("fields found: %" PRId64 "\n", g_found);
     g_found = 0;
     for (int i = 0; i < 40000; ++i) {
         const std::string t = r.Below(5) == 0 ? DamagedText(r, IsoText(r), "0123456789-T: ", 14, true) : IsoText(r);
@@ -396,8 +397,8 @@ int main() {
         const uint32_t n = r.Below(3);
         for (uint32_t k = 0; k < n; ++k) body += kBodies[r.Below(15)];
         if (r.Below(4) == 0) body = DamagedText(r, body, "_ok:", 4, true);
-        static const long kStatus[] = {0, 200, 400, 401, 403, 404, 500, 409};
-        const long st = kStatus[r.Below(8)];
+        static const std::int64_t kStatus[] = {0, 200, 400, 401, 403, 404, 500, 409};
+        const std::int64_t st = kStatus[r.Below(8)];
         Same(PB(pv::IsMissingTable(st, body)), 30, PI(st) + P(body), "IsMissingTable");
         const pv::Rule rule = pv::ParseRule(body);
         Same(PI(int(rule)), 31, P(body), "ParseRule");
@@ -469,7 +470,7 @@ int main() {
         m.game = Text(r); m.addr = r.Below(2) ? "1.2.3.4:5" : ""; m.relay = r.Below(2) ? Text(r) : ""; m.code = r.Below(2) ? "K-1" : "";
         m.room = Text(r); m.name = Text(r); m.password = r.Below(3) ? "" : Text(r); m.needsPassword = r.Below(2) == 0;
         m.host = Name(r); m.version = Text(r); m.engine = Text(r); m.target = r.Below(2) ? "project" : "";
-        m.players = int(r.Below(10)) - 2; m.maxPlayers = int(r.Below(10)) - 2; m.inviteId = long(r.Below(100)) - 5;
+        m.players = int(r.Below(10)) - 2; m.maxPlayers = int(r.Below(10)) - 2; m.inviteId = std::int64_t(r.Below(100)) - 5;
         Same(P(m.Format()), 51, LinkOut(m), "JoinLink::Format");
         const std::string u = r.Below(2) ? t : m.Format();
         okay::JoinLink a, b;
@@ -488,7 +489,7 @@ int main() {
         Same(P(okay::JoinLink::Dec(d)), 55, P(d), "Dec");
     }
     Report("join links");
-    std::printf("links read: %ld\n", g_found);
+    std::printf("links read: %" PRId64 "\n", g_found);
     g_found = 0;
 
     // ---- Friends' feed, Admin, Parties, Messages
@@ -506,7 +507,7 @@ int main() {
             e.actorId = kIds[r.Below(4)];
             e.kind = kEvKinds[r.Below(4)];
             e.detail = kDetails[r.Below(3)];
-            e.when = r.Below(5) == 0 ? 0 : now - long(r.Below(1300000));
+            e.when = r.Below(5) == 0 ? 0 : now - std::int64_t(r.Below(1300000));
             evs.push_back(e);
             items += P(P(e.actor) + P(e.actorId) + P(e.kind) + P(e.detail) + PI(e.when));
         }
@@ -537,8 +538,8 @@ int main() {
         static const char* const kErr[] = {"client_id", "PGRST204", "42703", "42P01", "PGRST205", "does not exist", "x"};
         std::string eb;
         for (uint32_t k = 0, ne = r.Below(3); k < ne; ++k) eb += kErr[r.Below(7)];
-        static const long kSt[] = {400, 404, 401, 500, 0};
-        const long st = kSt[r.Below(5)];
+        static const std::int64_t kSt[] = {400, 404, 401, 500, 0};
+        const std::int64_t st = kSt[r.Below(5)];
         Same(PB(okay::Messages::ClientIdColumnMissing(st, eb)), 66, PI(st) + P(eb), "ClientIdColumnMissing");
         Same(PB(okay::Messages::IsMissingTable(st, eb)), 67, PI(st) + P(eb), "Messages::IsMissingTable");
         const std::string json = Answer(r);
@@ -621,7 +622,7 @@ int main() {
         const bool review = r.Below(2) == 0;
         std::string all;
         const std::vector<okay::WorkshopItem> listed = okay::Workshop::ParseItems(body, sv, review);
-        g_found += long(listed.size());
+        g_found += std::int64_t(listed.size());
         for (const auto& it : listed)
             all += P(PI(it.id) + P(it.title) + P(it.author) + P(it.description) + P(it.kind) + P(it.url) + PI(it.downloads) + P(it.status) +
                      P(it.reviewNote) + P(it.authorId) + PB(it.reviewsLocked) + PB(it.featured) + PI(it.created) + PL(it.platforms) +
@@ -629,19 +630,19 @@ int main() {
         Same(P(all), 76, P(body) + P(sv) + PB(review), "ParseItems");
     }
     Report("workshop");
-    std::printf("listings read: %ld\n", g_found);
+    std::printf("listings read: %" PRId64 "\n", g_found);
     g_found = 0;
 
     // ---- Invites
     for (int i = 0; i < 30000; ++i) {
         const okay::GameInvite g = Invite(r, now);
-        const long t = now - 30000 + long(r.Below(60000));
+        const std::int64_t t = now - 30000 + std::int64_t(r.Below(60000));
         const bool known = r.Below(2) == 0;
         const std::string link = r.Below(2) ? g.link : LinkText(r);
         Same(ViewOut(okay::ViewInvite(g, t, known ? okay::PresenceSeen::Known : okay::PresenceSeen::Unknown, link)), 80,
              InviteFields(g) + PI(t) + PB(known) + P(link), "ViewInvite");
-        long sent = r.Below(4) == 0 ? 0 : t - long(r.Below(40000));
-        if (r.Below(8) == 0) sent = t - 60 + long(r.Below(3)) - 1;   // around the minute: "less than a minute" ends at 60 s
+        std::int64_t sent = r.Below(4) == 0 ? 0 : t - std::int64_t(r.Below(40000));
+        if (r.Below(8) == 0) sent = t - 60 + std::int64_t(r.Below(3)) - 1;   // around the minute: "less than a minute" ends at 60 s
         Same(ViewOut(okay::ViewLegacyInvite(g.senderName, g.title, sent, t)), 81, P(g.senderName) + P(g.title) + PI(sent) + PI(t), "ViewLegacyInvite");
         const std::string rname = r.Below(3) ? Name(r) : "";
         Same(ViewOut(okay::ViewSentInvite(g, t, rname)), 82, InviteFields(g) + PI(t) + P(rname), "ViewSentInvite");
@@ -688,7 +689,7 @@ int main() {
     for (int i = 0; i < 5000; ++i) {
         std::vector<okay::GameInvite> list;
         std::string items;
-        std::map<long, std::string> known;
+        std::map<std::int64_t, std::string> known;
         std::map<std::string, std::string> names;
         const uint32_t n = r.Below(8);
         for (uint32_t k = 0; k < n; ++k) {
@@ -704,11 +705,11 @@ int main() {
         for (const auto& kv : known) kt += P(PI(kv.first) + P(kv.second));
         for (const auto& kv : names) nt += P(P(kv.first) + P(kv.second));
         Same(EventsOut(okay::AnsweredInviteEvents(list, known, names)), 84, P(items) + P(kt) + P(nt), "AnsweredInviteEvents");
-        const long seen = long(r.Below(400)) - 10;
+        const std::int64_t seen = std::int64_t(r.Below(400)) - 10;
         Same(EventsOut(okay::InviteEventsSince(list, seen, now)), 86, P(items) + PI(seen) + PI(now), "InviteEventsSince");
     }
     Report("invites");
-    std::printf("joins allowed: %ld\n", g_found);
+    std::printf("joins allowed: %" PRId64 "\n", g_found);
 
     if (TimingWanted()) {
         std::string big = "[";

@@ -15,6 +15,7 @@
 #include "okay/Backend/SupabaseRoutes.hpp"
 #include "okay/Platform/TextFilter.hpp"   // titles, descriptions and reviews are checked before they are sent
 #include "okay/Core/Json.hpp"
+#include <cstdint>
 #include <string>
 #include <filesystem>
 #include <vector>
@@ -44,20 +45,20 @@ inline constexpr WorkshopKind kWorkshopKinds[] = {
 inline constexpr int kWorkshopKindN = (int)(sizeof(kWorkshopKinds) / sizeof(kWorkshopKinds[0]));
 
 struct WorkshopItem {
-    long        id = 0;
+    std::int64_t        id = 0;
     std::string title;
     std::string author;       // author_name as published
     std::string description;
     std::string kind;         // "game" | "scene" | "template"
     std::string url;          // public download URL (stored in storage_path)
-    long        downloads = 0;
+    std::int64_t        downloads = 0;
     // Marketplace review (docs/sql/admin.sql); "approved" when the server has no review.
     std::string status = "approved";   // pending | approved | rejected
     std::string reviewNote;            // why it was rejected
     std::string authorId;
     bool        reviewsLocked = false;
     bool        featured = false;
-    long        created = 0;
+    std::int64_t        created = 0;
     // Where it runs (docs/sql/workshop_platforms.sql): "windows", "android", "ios", "web"; and what the file is:
     // "windows_exe" (an exported Windows program), "data" (a data-folder game the player runs), "scene", "template".
     // A server without that file reads as a Windows program, so a phone never lists it.
@@ -69,7 +70,7 @@ struct WorkshopReview {
     std::string reviewer;     // reviewer_name as written
     int         rating = 0;   // 1-5 stars
     std::string body;
-    long        when = 0;
+    std::int64_t        when = 0;
     bool        mine = false; // true when it's my own review
 };
 
@@ -119,21 +120,21 @@ public:
         return Query(status.empty() ? "&order=created_at.desc" : "&status=eq." + status + "&order=created_at.asc", "");
     }
     /// Approve / reject / re-queue a listing (moderators; RLS + trigger enforce it).
-    bool SetStatus(long id, const std::string& status, const std::string& note) {
+    bool SetStatus(std::int64_t id, const std::string& status, const std::string& note) {
         return acct_.Api("/rest/v1/workshop_items?id=eq." + std::to_string(id), "PATCH",
                          "{\"status\":" + JStr(status) + ",\"review_note\":" + JStr(note) + "}").ok;
     }
-    bool SetFeatured(long id, bool on) {
+    bool SetFeatured(std::int64_t id, bool on) {
         return acct_.Api("/rest/v1/workshop_items?id=eq." + std::to_string(id), "PATCH",
                          std::string("{\"featured\":") + (on ? "true" : "false") + "}").ok;
     }
     /// Turn reviews off / on for an item (its author or a moderator).
-    bool SetReviewsLocked(long id, bool on) {
+    bool SetReviewsLocked(std::int64_t id, bool on) {
         return acct_.Api("/rest/v1/workshop_items?id=eq." + std::to_string(id), "PATCH",
                          std::string("{\"reviews_locked\":") + (on ? "true" : "false") + "}").ok;
     }
     /// Remove one review (moderators).
-    bool RemoveReviewBy(long itemId, const std::string& reviewerName) {
+    bool RemoveReviewBy(std::int64_t itemId, const std::string& reviewerName) {
         return acct_.Api("/rest/v1/workshop_reviews?item_id=eq." + std::to_string(itemId) +
                          "&reviewer_name=eq." + Url(reviewerName), "DELETE").ok;
     }
@@ -254,7 +255,7 @@ private:
 public:
 
     // Edit one of my own items (RLS "edit own item" blocks editing others').
-    bool Update(long id, const std::string& title, const std::string& description,
+    bool Update(std::int64_t id, const std::string& title, const std::string& description,
                 const std::string& kind, const std::string& url, std::string* err = nullptr) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in to edit."; return false; }
         if (id <= 0 || title.empty()) { if (err) *err = "A title is required."; return false; }
@@ -269,14 +270,14 @@ public:
     }
 
     // Best-effort download-counter bump (fire and forget).
-    void NoteDownload(long id, long current) {
+    void NoteDownload(std::int64_t id, std::int64_t current) {
         if (!acct_.IsLoggedIn() || id <= 0) return;
         acct_.Api("/rest/v1/workshop_items?id=eq." + std::to_string(id),
                   "PATCH", "{\"downloads\":" + std::to_string(current + 1) + "}");
     }
 
     // Remove one of my own items (RLS blocks removing others').
-    bool Remove(long id) {
+    bool Remove(std::int64_t id) {
         if (id <= 0) return false;
         return acct_.Api("/rest/v1/workshop_items?id=eq." + std::to_string(id),
                          "DELETE").ok;
@@ -287,13 +288,13 @@ public:
     // Aggregate rating per item: itemId -> (sumOfStars, count). One request;
     // the launcher turns this into an average + star display in the list. If
     // the reviews table is missing/empty this is just an empty map (no-op).
-    std::map<long, std::pair<long, long>> Ratings() {
-        std::map<long, std::pair<long, long>> out;
+    std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>> Ratings() {
+        std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>> out;
         auto r = acct_.Api("/rest/v1/workshop_reviews?select=item_id,rating", "GET");
         if (!r.ok) return out;
         for (const auto& obj : SplitObjects(r.body)) {
-            long id = okay::numparse::Atol(Field(obj, "item_id").c_str());
-            long rt = okay::numparse::Atol(Field(obj, "rating").c_str());
+            std::int64_t id = okay::numparse::Atol(Field(obj, "item_id").c_str());
+            std::int64_t rt = okay::numparse::Atol(Field(obj, "rating").c_str());
             if (id <= 0 || rt < 1) continue;
             out[id].first += rt; out[id].second += 1;
         }
@@ -301,7 +302,7 @@ public:
     }
 
     // All reviews for one item, newest first.
-    std::vector<WorkshopReview> Reviews(long itemId) {
+    std::vector<WorkshopReview> Reviews(std::int64_t itemId) {
         std::vector<WorkshopReview> out;
         if (itemId <= 0) return out;
         auto r = acct_.Api("/rest/v1/workshop_reviews"
@@ -325,7 +326,7 @@ public:
     // Post (or replace) my review for an item. Deletes any prior review of mine
     // first (RLS scopes the delete to my own row), then inserts the new one, so
     // re-rating just overwrites. reviewer defaults to auth.uid() server-side.
-    bool SubmitReview(long itemId, int rating, const std::string& body,
+    bool SubmitReview(std::int64_t itemId, int rating, const std::string& body,
                       std::string* err = nullptr) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in to review."; return false; }
         if (itemId <= 0 || rating < 1 || rating > 5) { if (err) *err = "Pick 1-5 stars."; return false; }
@@ -342,7 +343,7 @@ public:
     }
 
     // Delete my review for an item (RLS scopes to my own row).
-    bool RemoveMyReview(long itemId) {
+    bool RemoveMyReview(std::int64_t itemId) {
         if (!acct_.IsLoggedIn() || itemId <= 0) return false;
         return acct_.Api("/rest/v1/workshop_reviews?item_id=eq." + std::to_string(itemId) +
                          "&reviewer=eq." + Url(MyUid()), "DELETE").ok;
@@ -399,8 +400,8 @@ private:
         return myUid_.empty() ? std::string("-") : myUid_;
     }
 
-    static long ParseIso(const std::string& ls) {
-        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
+    static std::int64_t ParseIso(const std::string& ls) {
+        return (std::int64_t)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
 public:
     // Tiny JSON helpers (public so the tests can reach them).

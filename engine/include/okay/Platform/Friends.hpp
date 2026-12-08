@@ -22,6 +22,7 @@
 #include "okay/Platform/Privacy.hpp"
 #include "okay/Platform/TextFilter.hpp"   // checked before a name, bio, status, message or listing is sent
 #include "okay/Backend/SupabaseRoutes.hpp"   // IsServerPublicObjectUrl (avatars on our own server)
+#include <cstdint>
 #include <algorithm>
 #include <filesystem>
 #include <string>
@@ -39,7 +40,7 @@ struct Friend {
     std::string status;      // "accepted" | "pending"
     bool incoming = false;   // pending request sent TO me (I can accept/decline)
     bool online   = false;   // last_seen within a few minutes
-    long lastSeen = 0;       // last presence heartbeat (unix seconds; 0 = never / hidden)
+    std::int64_t lastSeen = 0;       // last presence heartbeat (unix seconds; 0 = never / hidden)
     std::string playing;     // presence text ("Playing Asteroids", "In the launcher", ...)
     std::string sessionCode; // relay room code if they're hosting a joinable game
     std::string display;     // friendly display name (falls back to username)
@@ -49,7 +50,7 @@ struct Friend {
     std::string customStatus;// free-form status / tagline
     std::string favoriteGame;// a game they want to show off
     std::string location;    // optional free-form location
-    long rowId    = 0;       // friendships.id (for accept/remove)
+    std::int64_t rowId    = 0;       // friendships.id (for accept/remove)
 };
 
 struct FriendEvent {
@@ -57,7 +58,7 @@ struct FriendEvent {
     std::string actorId;     // their user id (profiles.id)
     std::string kind;        // online | playing | achievement | publish
     std::string detail;
-    long        when = 0;    // unix time
+    std::int64_t        when = 0;    // unix time
 };
 
 /// One line of the friends' activity panel: the newest of a run of the same event (same person, same kind, same detail), how
@@ -67,7 +68,7 @@ struct FeedLine { FriendEvent latest; int count = 1, thisWeek = 0; };
 /// The activity panel's lines from the feed (newest first): your own events are left out (the server's activity policy lets
 /// you read your own rows: docs/sql/social.sql "see friends activity"), and repeats are grouped into one line kept at the
 /// newest one's place. `myId` / `myName` say who "you" are (an event with no actor id is matched by name).
-inline std::vector<FeedLine> GroupFeed(const std::vector<FriendEvent>& evs, const std::string& myId, const std::string& myName, long now) {
+inline std::vector<FeedLine> GroupFeed(const std::vector<FriendEvent>& evs, const std::string& myId, const std::string& myName, std::int64_t now) {
     std::vector<FeedLine> out;
     for (const FriendEvent& e : evs) {
         if (!myId.empty() && e.actorId == myId) continue;
@@ -207,10 +208,10 @@ public:
                           "No player with code '" + code + "'.", err);
     }
 
-    bool Accept(long rowId) {
+    bool Accept(std::int64_t rowId) {
         return acct_.Db().From("friendships").Eq("id", std::to_string(rowId)).Update("{\"status\":\"accepted\"}").ok;
     }
-    bool Remove(long rowId) {   // decline a request or unfriend
+    bool Remove(std::int64_t rowId) {   // decline a request or unfriend
         return acct_.Db().From("friendships").Eq("id", std::to_string(rowId)).Delete().ok;
     }
 
@@ -324,7 +325,7 @@ private:
     okay::account::AccountService& acct_;
     std::string lastPresence_, lastSession_;
 
-    struct Profile { std::string username, friendCode, playing, sessionCode, displayName, avatar, bio, status, favoriteGame, location; int accent = 0; long lastSeen = 0; };
+    struct Profile { std::string username, friendCode, playing, sessionCode, displayName, avatar, bio, status, favoriteGame, location; int accent = 0; std::int64_t lastSeen = 0; };
 
     // PATCH my own profile row with a JSON object body.
     bool PatchMe(const std::string& body) {
@@ -422,8 +423,8 @@ private:
 
 public:
     /// "2023-11-14T22:13:20..." (UTC, as PostgREST returns timestamptz) -> unix seconds; 0 when unreadable.
-    static long ParseIso(const std::string& ls) {
-        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
+    static std::int64_t ParseIso(const std::string& ls) {
+        return (std::int64_t)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
 
 private:

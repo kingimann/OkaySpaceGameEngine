@@ -6,6 +6,7 @@
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Admin.hpp"   // verify and badges: one path, through the gateway
 #include "okay/Platform/TextFilter.hpp"   // checked before a name, bio, status, message or listing is sent
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <map>
@@ -19,30 +20,30 @@
 namespace okay {
 
 struct ForumThread {
-    long id = 0; std::string title; std::string author; long when = 0;
+    std::int64_t id = 0; std::string title; std::string author; std::int64_t when = 0;
     std::string body;        // optional self-text (Reddit-style)
     std::string category;    // optional topic / "subforum"
-    long score = 0;          // net votes (filled by the UI from Scores())
+    std::int64_t score = 0;          // net votes (filled by the UI from Scores())
     int  comments = 0;       // reply count (filled by the UI)
     int  myVote = 0;         // -1 / 0 / +1 for the signed-in player
-    long sectionId = 0;      // forum_sections.id (0 = the general board)
+    std::int64_t sectionId = 0;      // forum_sections.id (0 = the general board)
     bool pinned = false, locked = false;   // set by the section's moderators
     std::string authorId;    // forum_threads.author (the account id)
     bool edited = false;     // its author changed it (docs/sql/forum_edits.sql's edited_at)
-    long latest = 0;         // the newest reply's time (0 = none; filled from CommentCounts' latest)
+    std::int64_t latest = 0;         // the newest reply's time (0 = none; filled from CommentCounts' latest)
 };
 // A Reddit-style community (docs/sql/forum_sections.sql). Its creator is admin.
 struct ForumSection {
-    long id = 0; std::string slug, name, description, rules, owner;
-    int color = 0; long members = 0, threads = 0;
+    std::int64_t id = 0; std::string slug, name, description, rules, owner;
+    int color = 0; std::int64_t members = 0, threads = 0;
     std::string myRole;      // "" (not joined) | member | moderator | admin
     bool banned = false;     // I'm banned from posting here
 };
-struct ForumMember { std::string uid, name, role; long since = 0; };
-struct ForumBan { std::string uid, name, reason; long when = 0; };
+struct ForumMember { std::string uid, name, role; std::int64_t since = 0; };
+struct ForumBan { std::string uid, name, reason; std::int64_t when = 0; };
 struct ForumPost {
-    long id = 0; std::string author; std::string body; long when = 0;
-    long score = 0; int myVote = 0;
+    std::int64_t id = 0; std::string author; std::string body; std::int64_t when = 0;
+    std::int64_t score = 0; int myVote = 0;
     std::string authorId;    // forum_posts.author (the account id)
     bool edited = false;     // its author changed it (docs/sql/forum_edits.sql's edited_at)
 };
@@ -81,7 +82,7 @@ public:
     }
     // Reddit-style: a post has a title, optional self-text body, and a category.
     bool StartThread(const std::string& title, const std::string& body,
-                     const std::string& category, std::string* err, long sectionId = 0) {
+                     const std::string& category, std::string* err, std::int64_t sectionId = 0) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in to post."; return false; }
         if (title.empty())       { if (err) *err = "Enter a title.";   return false; }
         if (!textfilter::Default().Allowed(title) || !textfilter::Default().Allowed(body)) { if (err) *err = textfilter::RefusalText(); return false; }
@@ -98,7 +99,7 @@ public:
 
     // ---- Voting (Reddit-style up/down) ------------------------------------
     // value: +1 up, -1 down, 0 clears my vote. Replaces any prior vote of mine.
-    bool Vote(const std::string& kind, long targetId, int value) {
+    bool Vote(const std::string& kind, std::int64_t targetId, int value) {
         if (!acct_.IsLoggedIn() || targetId <= 0) return false;
         // Remove my existing vote for this target (RLS scopes the delete to me).
         acct_.Api("/rest/v1/forum_votes?target_kind=eq." + kind +
@@ -110,8 +111,8 @@ public:
                          ",\"value\":" + std::to_string(value > 0 ? 1 : -1) + "}").ok;
     }
     // Net score per target of a kind ('thread'|'post'): id -> sum(value).
-    std::map<long, long> Scores(const std::string& kind) {
-        std::map<long, long> out;
+    std::map<std::int64_t, std::int64_t> Scores(const std::string& kind) {
+        std::map<std::int64_t, std::int64_t> out;
         auto r = acct_.Api("/rest/v1/forum_votes?select=target_id,value&target_kind=eq." + kind, "GET");
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
@@ -119,8 +120,8 @@ public:
         return out;
     }
     // My own vote per target of a kind: id -> (-1|+1). Empty when signed out.
-    std::map<long, int> MyVotes(const std::string& kind) {
-        std::map<long, int> out;
+    std::map<std::int64_t, int> MyVotes(const std::string& kind) {
+        std::map<std::int64_t, int> out;
         std::string uid = MyUid();
         if (uid.empty()) return out;
         auto r = acct_.Api("/rest/v1/forum_votes?select=target_id,value&target_kind=eq." + kind +
@@ -132,19 +133,19 @@ public:
     }
     // Reply count per thread (one GET of all post thread_ids, counted here). With `latest`, also each thread's newest
     // reply time (the same GET with created_at).
-    std::map<long, int> CommentCounts(std::map<long, long>* latest = nullptr) {
-        std::map<long, int> out;
+    std::map<std::int64_t, int> CommentCounts(std::map<std::int64_t, std::int64_t>* latest = nullptr) {
+        std::map<std::int64_t, int> out;
         auto r = acct_.Api(latest ? "/rest/v1/forum_posts?select=thread_id,created_at" : "/rest/v1/forum_posts?select=thread_id", "GET");
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) {
-            const long id = okay::numparse::Atol(Field(o, "thread_id").c_str());
+            const std::int64_t id = okay::numparse::Atol(Field(o, "thread_id").c_str());
             out[id] += 1;
-            if (latest) { long& l = (*latest)[id]; l = std::max(l, ParseIso(Field(o, "created_at"))); }
+            if (latest) { std::int64_t& l = (*latest)[id]; l = std::max(l, ParseIso(Field(o, "created_at"))); }
         }
         return out;
     }
     // Delete my own thread (RLS blocks deleting others'; moderators may remove any in their section).
-    bool DeleteThread(long id) {
+    bool DeleteThread(std::int64_t id) {
         if (!acct_.IsLoggedIn() || id <= 0) return false;
         return acct_.Api("/rest/v1/forum_threads?id=eq." + std::to_string(id), "DELETE").ok;
     }
@@ -152,14 +153,14 @@ public:
     // RLS does not refuse a delete or an update it does not allow; it changes no rows. These ask for the changed rows back
     // (Prefer: return=representation) and say Changed only when there was one.
     enum class Change { Changed, NotAllowed, Failed };
-    Change RemoveThread(long id) { return Changed(acct_.Api("/rest/v1/forum_threads?id=eq." + std::to_string(id), "DELETE", "", kReturnRows)); }
-    Change RemovePost(long id) { return Changed(acct_.Api("/rest/v1/forum_posts?id=eq." + std::to_string(id), "DELETE", "", kReturnRows)); }
-    Change SetThreadFlag(long id, const char* flag, bool on) {
+    Change RemoveThread(std::int64_t id) { return Changed(acct_.Api("/rest/v1/forum_threads?id=eq." + std::to_string(id), "DELETE", "", kReturnRows)); }
+    Change RemovePost(std::int64_t id) { return Changed(acct_.Api("/rest/v1/forum_posts?id=eq." + std::to_string(id), "DELETE", "", kReturnRows)); }
+    Change SetThreadFlag(std::int64_t id, const char* flag, bool on) {
         return Changed(acct_.Api("/rest/v1/forum_threads?id=eq." + std::to_string(id), "PATCH",
                                  std::string("{\"") + flag + "\":" + (on ? "true" : "false") + "}", kReturnRows));
     }
     // Change my own post's title and text, or my reply's text (docs/sql/forum_edits.sql lets authors do it).
-    Change EditThread(long id, const std::string& title, const std::string& body, std::string* err) {
+    Change EditThread(std::int64_t id, const std::string& title, const std::string& body, std::string* err) {
         if (title.empty()) { if (err) *err = "Enter a title."; return Change::Failed; }
         if (!textfilter::Default().Allowed(title) || !textfilter::Default().Allowed(body)) { if (err) *err = textfilter::RefusalText(); return Change::Failed; }
         return Changed(acct_.Api("/rest/v1/forum_threads?id=eq." + std::to_string(id), "PATCH",
@@ -167,8 +168,8 @@ public:
     }
     // The ids of the posts (threadId 0) or of one thread's replies that their authors edited; empty on a server without
     // docs/sql/forum_edits.sql (a separate read, so the lists above work there).
-    std::set<long> Edited(long threadId = 0) {
-        std::set<long> out;
+    std::set<std::int64_t> Edited(std::int64_t threadId = 0) {
+        std::set<std::int64_t> out;
         auto r = threadId > 0 ? acct_.Api("/rest/v1/forum_posts?select=id,edited_at&edited_at=not.is.null&thread_id=eq." + std::to_string(threadId), "GET")
                               : acct_.Api("/rest/v1/forum_threads?select=id,edited_at&edited_at=not.is.null", "GET");
         if (r.ok)
@@ -176,13 +177,13 @@ public:
                 if (!Field(o, "edited_at").empty()) out.insert(okay::numparse::Atol(Field(o, "id").c_str()));   // only rows that say when
         return out;
     }
-    Change EditPost(long id, const std::string& body, std::string* err) {
+    Change EditPost(std::int64_t id, const std::string& body, std::string* err) {
         if (body.empty()) { if (err) *err = "Write a message."; return Change::Failed; }
         if (!textfilter::Default().Allowed(body)) { if (err) *err = textfilter::RefusalText(); return Change::Failed; }
         return Changed(acct_.Api("/rest/v1/forum_posts?id=eq." + std::to_string(id), "PATCH", "{\"body\":" + JStr(body) + "}", kReturnRows));
     }
 
-    std::vector<ForumPost> Posts(long threadId) {
+    std::vector<ForumPost> Posts(std::int64_t threadId) {
         std::vector<ForumPost> out;
         if (threadId <= 0) return out;
         auto r = acct_.Api("/rest/v1/forum_posts?select=id,author,author_name,body,created_at"
@@ -201,7 +202,7 @@ public:
         return out;
     }
 
-    bool Reply(long threadId, const std::string& body, std::string* err = nullptr) {
+    bool Reply(std::int64_t threadId, const std::string& body, std::string* err = nullptr) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in to post."; return false; }
         if (threadId <= 0 || body.empty()) { if (err) *err = "Write a message."; return false; }
         if (!textfilter::Default().Allowed(body)) { if (err) *err = textfilter::RefusalText(); return false; }
@@ -229,25 +230,25 @@ public:
         }
         auto rc = acct_.Api("/rest/v1/rpc/forum_section_counts", "POST", "{}");
         if (rc.ok) for (const auto& o : SplitObjects(rc.body)) {
-            const long id = okay::numparse::Atol(Field(o, "section_id").c_str());
+            const std::int64_t id = okay::numparse::Atol(Field(o, "section_id").c_str());
             for (auto& x : out) if (x.id == id) { x.members = okay::numparse::Atol(Field(o, "members").c_str()); x.threads = okay::numparse::Atol(Field(o, "threads").c_str()); }
         }
         const std::string me = MyUid();
         if (!me.empty()) {
             auto rm = acct_.Api("/rest/v1/forum_section_members?select=section_id,role&user_id=eq." + me, "GET");
             if (rm.ok) for (const auto& o : SplitObjects(rm.body)) {
-                const long id = okay::numparse::Atol(Field(o, "section_id").c_str());
+                const std::int64_t id = okay::numparse::Atol(Field(o, "section_id").c_str());
                 for (auto& x : out) if (x.id == id) x.myRole = Field(o, "role");
             }
             auto rb = acct_.Api("/rest/v1/forum_section_bans?select=section_id&user_id=eq." + me, "GET");
             if (rb.ok) for (const auto& o : SplitObjects(rb.body)) {
-                const long id = okay::numparse::Atol(Field(o, "section_id").c_str());
+                const std::int64_t id = okay::numparse::Atol(Field(o, "section_id").c_str());
                 for (auto& x : out) if (x.id == id) x.banned = true;
             }
         }
         return out;
     }
-    long CreateSection(const std::string& slug, const std::string& name, const std::string& desc, int color, std::string* err) {
+    std::int64_t CreateSection(const std::string& slug, const std::string& name, const std::string& desc, int color, std::string* err) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in first."; return 0; }
         auto r = acct_.Api("/rest/v1/forum_sections", "POST",
                            "{\"slug\":" + JStr(slug) + ",\"name\":" + JStr(name) + ",\"description\":" + JStr(desc) +
@@ -260,20 +261,20 @@ public:
         auto o = SplitObjects(r.body);
         return o.empty() ? 0 : okay::numparse::Atol(Field(o[0], "id").c_str());
     }
-    bool UpdateSection(long id, const std::string& desc, const std::string& rules, int color) {
+    bool UpdateSection(std::int64_t id, const std::string& desc, const std::string& rules, int color) {
         return acct_.Api("/rest/v1/forum_sections?id=eq." + std::to_string(id), "PATCH",
                          "{\"description\":" + JStr(desc) + ",\"rules\":" + JStr(rules) + ",\"color\":" + std::to_string(color) + "}").ok;
     }
-    bool DeleteSection(long id) { return acct_.Api("/rest/v1/forum_sections?id=eq." + std::to_string(id), "DELETE").ok; }
-    bool Join(long sectionId) {
+    bool DeleteSection(std::int64_t id) { return acct_.Api("/rest/v1/forum_sections?id=eq." + std::to_string(id), "DELETE").ok; }
+    bool Join(std::int64_t sectionId) {
         return acct_.Api("/rest/v1/forum_section_members", "POST",
                          "{\"section_id\":" + std::to_string(sectionId) + ",\"user_name\":" + JStr(acct_.CurrentSession().username) + "}").ok;
     }
-    bool Leave(long sectionId) {
+    bool Leave(std::int64_t sectionId) {
         const std::string me = MyUid(); if (me.empty()) return false;
         return acct_.Api("/rest/v1/forum_section_members?section_id=eq." + std::to_string(sectionId) + "&user_id=eq." + me, "DELETE").ok;
     }
-    std::vector<ForumMember> Members(long sectionId) {
+    std::vector<ForumMember> Members(std::int64_t sectionId) {
         std::vector<ForumMember> out;
         auto r = acct_.Api("/rest/v1/forum_section_members?select=user_id,user_name,role,joined_at&section_id=eq." +
                            std::to_string(sectionId) + "&order=joined_at.asc", "GET");
@@ -284,19 +285,19 @@ public:
         return out;
     }
     // Admin tools: roles, removal, bans (RLS checks the caller's role).
-    bool SetRole(long sectionId, const std::string& uid, const std::string& role) {
+    bool SetRole(std::int64_t sectionId, const std::string& uid, const std::string& role) {
         return acct_.Api("/rest/v1/forum_section_members?section_id=eq." + std::to_string(sectionId) + "&user_id=eq." + uid,
                          "PATCH", "{\"role\":" + JStr(role) + "}").ok;
     }
-    bool AddMember(long sectionId, const std::string& uid, const std::string& name, const std::string& role) {
+    bool AddMember(std::int64_t sectionId, const std::string& uid, const std::string& name, const std::string& role) {
         return acct_.Api("/rest/v1/forum_section_members?on_conflict=section_id,user_id", "POST",
                          "{\"section_id\":" + std::to_string(sectionId) + ",\"user_id\":" + JStr(uid) +
                          ",\"user_name\":" + JStr(name) + ",\"role\":" + JStr(role) + "}", "Prefer: resolution=merge-duplicates").ok;
     }
-    bool RemoveMember(long sectionId, const std::string& uid) {
+    bool RemoveMember(std::int64_t sectionId, const std::string& uid) {
         return acct_.Api("/rest/v1/forum_section_members?section_id=eq." + std::to_string(sectionId) + "&user_id=eq." + uid, "DELETE").ok;
     }
-    std::vector<ForumBan> Bans(long sectionId) {
+    std::vector<ForumBan> Bans(std::int64_t sectionId) {
         std::vector<ForumBan> out;
         auto r = acct_.Api("/rest/v1/forum_section_bans?select=user_id,user_name,reason,created_at&section_id=eq." +
                            std::to_string(sectionId) + "&order=created_at.desc", "GET");
@@ -306,22 +307,22 @@ public:
         }
         return out;
     }
-    bool Ban(long sectionId, const std::string& uid, const std::string& name, const std::string& reason) {
+    bool Ban(std::int64_t sectionId, const std::string& uid, const std::string& name, const std::string& reason) {
         RemoveMember(sectionId, uid);
         return acct_.Api("/rest/v1/forum_section_bans", "POST",
                          "{\"section_id\":" + std::to_string(sectionId) + ",\"user_id\":" + JStr(uid) +
                          ",\"user_name\":" + JStr(name) + ",\"reason\":" + JStr(reason) + "}").ok;
     }
-    bool Unban(long sectionId, const std::string& uid) {
+    bool Unban(std::int64_t sectionId, const std::string& uid) {
         return acct_.Api("/rest/v1/forum_section_bans?section_id=eq." + std::to_string(sectionId) + "&user_id=eq." + uid, "DELETE").ok;
     }
-    bool SetPinned(long threadId, bool on) {
+    bool SetPinned(std::int64_t threadId, bool on) {
         return acct_.Api("/rest/v1/forum_threads?id=eq." + std::to_string(threadId), "PATCH", on ? "{\"pinned\":true}" : "{\"pinned\":false}").ok;
     }
-    bool SetLocked(long threadId, bool on) {
+    bool SetLocked(std::int64_t threadId, bool on) {
         return acct_.Api("/rest/v1/forum_threads?id=eq." + std::to_string(threadId), "PATCH", on ? "{\"locked\":true}" : "{\"locked\":false}").ok;
     }
-    bool DeletePost(long postId) { return acct_.Api("/rest/v1/forum_posts?id=eq." + std::to_string(postId), "DELETE").ok; }
+    bool DeletePost(std::int64_t postId) { return acct_.Api("/rest/v1/forum_posts?id=eq." + std::to_string(postId), "DELETE").ok; }
     // A user's id from their username ("" if none).
     std::string UidFor(const std::string& username) {
         std::string enc; for (char c : username) {
@@ -370,8 +371,8 @@ private:
         return myUid_;
     }
 
-    static long ParseIso(const std::string& ls) {
-        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
+    static std::int64_t ParseIso(const std::string& ls) {
+        return (std::int64_t)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
 public:
     // Tiny JSON helpers (public so the tests can reach them).

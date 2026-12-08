@@ -196,10 +196,10 @@ inline std::vector<QueuedMessage> ResumeQueue(const std::vector<QueuedMessage>& 
 // ---- history -----------------------------------------------------------------------------------
 
 /// Merge `incoming` (an older page, a re-poll, a resent copy) into `log`: one row per `id`, the incoming
-/// copy wins (it may be an edit), oldest first. Works with any row type that has a `long id`.
+/// copy wins (it may be an edit), oldest first. Works with any row type that has a 64-bit `id`.
 template <class Row>
 inline void MergeById(std::vector<Row>& log, const std::vector<Row>& incoming) {
-    std::map<long, Row> byId;
+    std::map<std::int64_t, Row> byId;
     for (const Row& r : log) byId[r.id] = r;
     for (const Row& r : incoming) byId[r.id] = r;
     log.clear();
@@ -207,8 +207,8 @@ inline void MergeById(std::vector<Row>& log, const std::vector<Row>& incoming) {
 }
 /// The cursor for "load older messages": the smallest id held, 0 when empty.
 template <class Row>
-inline long OldestId(const std::vector<Row>& log) {
-    long m = 0;
+inline std::int64_t OldestId(const std::vector<Row>& log) {
+    std::int64_t m = 0;
     for (const Row& r : log) if (m == 0 || r.id < m) m = r.id;
     return m;
 }
@@ -225,7 +225,7 @@ inline float KeepScrollAfterPrepend(float oldScroll, float oldMax, float newMax)
 
 // ---- unread counts -----------------------------------------------------------------------------
 
-struct UnreadRow { long id = 0; std::string sender, recipient; };
+struct UnreadRow { std::int64_t id = 0; std::string sender, recipient; };
 struct UnreadSummary {
     std::map<std::string, int> perPeer;   ///< unread messages from each person (only people with some)
     int total = 0;                        ///< all of them
@@ -234,7 +234,7 @@ struct UnreadSummary {
 /// Count messages sent TO me with an id above what I have seen from that person (`seen`, 0 / missing = nothing
 /// seen). Blocked people never count.
 inline UnreadSummary CountUnread(const std::vector<UnreadRow>& rows, const std::string& myId,
-                                 const std::map<std::string, long>& seen, const std::set<std::string>& blocked) {
+                                 const std::map<std::string, std::int64_t>& seen, const std::set<std::string>& blocked) {
     UnreadSummary u;
     for (const UnreadRow& r : rows) {
         if (r.recipient != myId || r.sender == myId || r.sender.empty() || blocked.count(r.sender)) continue;
@@ -248,11 +248,11 @@ inline UnreadSummary CountUnread(const std::vector<UnreadRow>& rows, const std::
 /// The `seen` map for CountUnread with a floor: nothing at or below `floor` counts as unread. The floor is the old
 /// "seen up to" mark from before per-conversation counts, so a conversation never opened does not suddenly show every
 /// old message as new. Only people in `rows` get an entry.
-inline std::map<std::string, long> SeenWithFloor(const std::map<std::string, long>& seen, const std::vector<UnreadRow>& rows, long floor) {
-    std::map<std::string, long> out = seen;
+inline std::map<std::string, std::int64_t> SeenWithFloor(const std::map<std::string, std::int64_t>& seen, const std::vector<UnreadRow>& rows, std::int64_t floor) {
+    std::map<std::string, std::int64_t> out = seen;
     if (floor <= 0) return out;
     for (const UnreadRow& r : rows) {
-        long& v = out[r.sender];
+        std::int64_t& v = out[r.sender];
         if (v < floor) v = floor;
     }
     return out;
@@ -384,12 +384,12 @@ inline LinkClick ClickLink(const std::string& raw) {
 
 /// "" when `body` may be sent now, else a plain sentence. `recentSends` are the unix times of my own
 /// recent sends (any order; older ones are ignored).
-inline std::string CheckOutgoing(const std::string& body, const std::vector<long>& recentSends, long now) {
+inline std::string CheckOutgoing(const std::string& body, const std::vector<std::int64_t>& recentSends, std::int64_t now) {
     if (body.find_first_not_of(" \t\r\n") == std::string::npos) return "Write a message first.";
     if ((int)okay::utf8::Length(body) > kMaxBodyChars)   // characters, as the server's char_length counts them
         return privacy::RuleText(privacy::Rule::TooLong);
     int n = 0;
-    for (long t : recentSends) if (now - t < 60) ++n;
+    for (std::int64_t t : recentSends) if (now - t < 60) ++n;
     if (n >= kMaxPerMinute) return privacy::RuleText(privacy::Rule::RateLimited);
     return {};
 }
@@ -403,9 +403,9 @@ struct Event {
     std::string fromUid, fromName;   ///< who (a public name, never an email)
     std::string text;                ///< a short preview / sentence
     std::string peerUid;             ///< the DM conversation to open (Message, JoinRequest)
-    long groupId = 0;                ///< the group to open (GroupMessage)
-    long messageId = 0;              ///< the message id
-    long inviteId = 0;               ///< the game_invites id (Invite, InviteAnswered; 0 for a chat-only invite)
+    std::int64_t groupId = 0;                ///< the group to open (GroupMessage)
+    std::int64_t messageId = 0;              ///< the message id
+    std::int64_t inviteId = 0;               ///< the game_invites id (Invite, InviteAnswered; 0 for a chat-only invite)
 };
 
 }  // namespace chat

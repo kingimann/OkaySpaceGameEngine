@@ -111,7 +111,7 @@ struct okay_launcher {
         };
         const std::vector<fs::path> scenes = okaygames::FindScenes(dir, history.libraryDirs, skipOfficial);
         const std::vector<fs::path> web = okaygames::FindWebGames(dir, history.libraryDirs, skipOfficial);
-        const std::map<std::string, long> secs = okaygames::ReadPlaytimeSeconds(okay::Achievements::Dir() + "/playtime.txt");
+        const std::map<std::string, std::int64_t> secs = okaygames::ReadPlaytimeSeconds(okay::Achievements::Dir() + "/playtime.txt");
         const fs::path community = dir / "community";
         games = okaygames::CollectLibrary(scenes, web, exports, Now(), history, secs,
                                           [&](const std::string& p) { return !okaygames::CommunityItemRoot(community, p).empty(); });
@@ -201,7 +201,7 @@ int PlayGame(okay_launcher* l, const okay::launcherlayout::PlayGame& g, const st
         l->message = "Could not start " + g.name + ": " + err;
         return Fail(OKAY_ERR, l->message);
     }
-    okaygames::RecordPlayInFile(l->Cfg(), g.path, (long)std::time(nullptr));
+    okaygames::RecordPlayInFile(l->Cfg(), g.path, (std::int64_t)std::time(nullptr));
     if (l->message.empty()) l->message = join.empty() ? "Playing " + g.name : "Starting " + g.name + " and joining the server";
     l->Refresh();
     return (int)OKAY_OK;

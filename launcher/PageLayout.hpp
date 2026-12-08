@@ -4,6 +4,8 @@
 // tested headless (tests/test_launcher_page_layout.cpp): text fits its button, nothing overlaps, nothing leaves its card,
 // at the small window size and at UI scale 1.5.
 #pragma once
+#include <cinttypes>
+#include <cstdint>
 #include "okay/Core/StringUtil.hpp"         // okay::str::LowerAscii (the Play page search, std only)
 #include "../editor/EditorLayoutMath.hpp"   // okay::edlayout::Rc, Overlaps, Inside: the one rectangle test, shared with the editor (std only)
 #include <algorithm>
@@ -263,8 +265,8 @@ struct MarketQuery {
     int view = 0, kind = -1;
     float minRating = 0.0f;
     std::string needle;
-    long detail = 0;
-    void Open(long id) { detail = id; }
+    std::int64_t detail = 0;
+    void Open(std::int64_t id) { detail = id; }
     void Back() { detail = 0; }
 };
 /// Does one listing pass the query? `haystack` is its title, description and seller in lower case.
@@ -313,7 +315,7 @@ inline std::vector<MarketRail> MarketRailEntries(int categories) {
 /// average rating). Shared by the launcher and the engine's C interface (engine/src/CApi/Marketplace.cpp: the phone app), so
 /// both order listings the same way.
 struct MarketEntry {
-    long created = 0, downloads = 0;
+    std::int64_t created = 0, downloads = 0;
     float avg = 0.0f;
     bool featured = false;
     std::string author, status;
@@ -345,7 +347,7 @@ inline std::vector<std::size_t> ShowcaseOrder(const std::vector<MarketEntry>& e,
     return v;
 }
 /// The showcase's "Top creators": everyone who listed something, by their downloads added up (ties by name), at most `n`.
-struct CreatorStat { std::string name; long downloads = 0; int creations = 0; };
+struct CreatorStat { std::string name; std::int64_t downloads = 0; int creations = 0; };
 inline std::vector<CreatorStat> TopCreators(const std::vector<MarketEntry>& e, std::size_t n) {
     std::vector<CreatorStat> v;
     for (const MarketEntry& x : e) {
@@ -364,12 +366,12 @@ inline std::vector<CreatorStat> TopCreators(const std::vector<MarketEntry>& e, s
 }
 
 /// "980", "1.5k", "12k", "1.2M": short enough for a tile.
-inline std::string ShortCount(long n) {
+inline std::string ShortCount(std::int64_t n) {
     char b[24];
     if (n >= 1000000) std::snprintf(b, sizeof(b), "%.1fM", n / 1000000.0);
-    else if (n >= 10000) std::snprintf(b, sizeof(b), "%ldk", n / 1000);
+    else if (n >= 10000) std::snprintf(b, sizeof(b), "%" PRId64 "k", n / 1000);
     else if (n >= 1000) std::snprintf(b, sizeof(b), "%.1fk", n / 1000.0);
-    else std::snprintf(b, sizeof(b), "%ld", n);
+    else std::snprintf(b, sizeof(b), "%" PRId64, n);
     return b;
 }
 
@@ -529,7 +531,7 @@ struct PlayGame {
     bool favorite = false, installed = false, web = false, inCollection = true;
     std::size_t recentRank = kPlayNotRecent;   // 0 = played last
     int plays = 0;
-    long lastPlayed = 0, seconds = 0;          // unix time; total play time
+    std::int64_t lastPlayed = 0, seconds = 0;          // unix time; total play time
     unsigned long long bytes = 0;              // size on disk (0 = not known yet)
 };
 inline bool PlayOnShelf(const PlayGame& g, PlayShelf s) {
@@ -593,14 +595,14 @@ inline int PlayKeyMove(int sel, int count, int cols, int dx, int dy) {
     return std::clamp(n, 0, count - 1);
 }
 /// "3 h 20 min", "45 min", "Under a minute"; "" when never played.
-inline std::string PlaytimeText(long seconds) {
+inline std::string PlaytimeText(std::int64_t seconds) {
     if (seconds <= 0) return std::string();
     if (seconds < 60) return "Under a minute";
-    const long mins = seconds / 60, h = mins / 60, m = mins % 60;
+    const std::int64_t mins = seconds / 60, h = mins / 60, m = mins % 60;
     char b[40];
-    if (h == 0) std::snprintf(b, sizeof(b), "%ld min", mins);
-    else if (h >= 100 || m == 0) std::snprintf(b, sizeof(b), "%ld h", h);
-    else std::snprintf(b, sizeof(b), "%ld h %ld min", h, m);
+    if (h == 0) std::snprintf(b, sizeof(b), "%" PRId64 " min", mins);
+    else if (h >= 100 || m == 0) std::snprintf(b, sizeof(b), "%" PRId64 " h", h);
+    else std::snprintf(b, sizeof(b), "%" PRId64 " h %" PRId64 " min", h, m);
     return b;
 }
 

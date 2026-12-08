@@ -12,6 +12,7 @@
 #include "okay/Platform/Privacy.hpp"
 #include "okay/Platform/ChatDelivery.hpp"
 #include "okay/Platform/TextFilter.hpp"   // checked before a name, bio, status, message or listing is sent
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <map>
@@ -27,14 +28,14 @@
 namespace okay {
 
 struct DirectMessage {
-    long        id = 0;
+    std::int64_t        id = 0;
     std::string body;
-    long        when = 0;
+    std::int64_t        when = 0;
     bool        mine = false;   // true when I sent it
     bool        edited = false; // body was edited after sending
-    long        likes = 0;      // ❤ reaction count (filled by the UI)
+    std::int64_t        likes = 0;      // ❤ reaction count (filled by the UI)
     bool        liked = false;  // I reacted (filled by the UI)
-    long        replyTo = 0;    // id of the message this one replies to (0 = none)
+    std::int64_t        replyTo = 0;    // id of the message this one replies to (0 = none)
 };
 
 class Messages {
@@ -49,7 +50,7 @@ public:
     // `clientId` (okay::chat::MakeClientId, picked once per message and kept across retries) makes a resend
     // safe: the server stores (sender, client_id) once (docs/sql/chat_invites.sql). Until that SQL has run
     // the column is missing and the message is sent without it (remembered for the session).
-    bool Send(const std::string& friendUid, const std::string& body, long replyTo = 0, const std::string& clientId = {}) {
+    bool Send(const std::string& friendUid, const std::string& body, std::int64_t replyTo = 0, const std::string& clientId = {}) {
         if (!acct_.IsLoggedIn() || friendUid.empty() || body.empty()) return false;
         if (!textfilter::Default().Allowed(body)) { lastSendError_ = textfilter::RefusalText(); lastSend_ = {}; return false; }
         std::string j = "{\"recipient\":" + JStr(friendUid) + ",\"body\":" + JStr(body);
@@ -76,7 +77,7 @@ public:
         return chat::IsClientId(clientId) ? ",\"client_id\":\"" + clientId + "\"" : std::string();
     }
     /// The server has no client_id column yet (chat_invites.sql not run): PGRST204 or 42703 naming it.
-    static bool ClientIdColumnMissing(long status, const std::string& body) {
+    static bool ClientIdColumnMissing(std::int64_t status, const std::string& body) {
         if (status != 400) return false;
         return body.find("client_id") != std::string::npos &&
                (body.find("PGRST204") != std::string::npos || body.find("42703") != std::string::npos);
@@ -84,7 +85,7 @@ public:
     /// One page of the conversation with `friendUid` on a Query of "messages": the newest `limit` messages
     /// below `beforeId` (0 = the newest), newest first, plus one extra row that says whether there is more.
     /// The id is percent-encoded with "~" encoded too (%7E), as this request always sent it.
-    static void ShapePage(Query& q, const std::string& friendUid, long beforeId, int limit) {
+    static void ShapePage(Query& q, const std::string& friendUid, std::int64_t beforeId, int limit) {
         if (limit < 1) limit = 1;
         if (limit > 200) limit = 200;
         std::string u;
@@ -95,14 +96,14 @@ public:
         q.Order("id", true).Limit(limit + 1);
     }
     /// The address of that page (pure; tests/test_chat_invites.cpp).
-    static std::string PageQuery(const std::string& friendUid, long beforeId, int limit) {
+    static std::string PageQuery(const std::string& friendUid, std::int64_t beforeId, int limit) {
         return PathOf("messages", [&](Query& q) { ShapePage(q, friendUid, beforeId, limit); });
     }
 
     /// One page of history (oldest first) for "load older messages": up to `limit` messages older than
     /// `beforeId` (0 = the newest page). `hasMore` says whether an older page exists. Merge into the log
     /// with okay::chat::MergeById; the next cursor is okay::chat::OldestId.
-    std::vector<DirectMessage> WithPage(const std::string& friendUid, long beforeId, int limit, bool* hasMore = nullptr) {
+    std::vector<DirectMessage> WithPage(const std::string& friendUid, std::int64_t beforeId, int limit, bool* hasMore = nullptr) {
         std::vector<DirectMessage> out;
         if (hasMore) *hasMore = false;
         if (!acct_.IsLoggedIn() || friendUid.empty()) return out;
@@ -132,7 +133,7 @@ public:
     std::string MyUserId() { return MyId(); }
 
     // Delete one of my own sent messages (RLS blocks deleting others').
-    bool Delete(long messageId) {
+    bool Delete(std::int64_t messageId) {
         if (!acct_.IsLoggedIn() || messageId <= 0) return false;
         return acct_.Db().From("messages").Eq("id", std::to_string(messageId)).Delete().ok;
     }
@@ -143,7 +144,7 @@ public:
     // A call is announced with an ordinary DM, "[Call] <code> <key>", and closed
     // with "[CallEnd] <code> <seconds>"; the ringer polls the recent ones sent
     // to me. (The audio itself goes over the UDP relay, not through here.)
-    struct CallSignal { long id = 0; std::string from, body; long when = 0; };
+    struct CallSignal { std::int64_t id = 0; std::string from, body; std::int64_t when = 0; };
     std::vector<CallSignal> RecentCallSignals(int maxAgeSecs = 90) {
         std::vector<CallSignal> out;
         if (!acct_.IsLoggedIn()) return out;
@@ -163,7 +164,7 @@ public:
     // Game and party invites sent to me ("[Invite] ..." / "[Party] ..."), newest
     // first: id > sinceId and no older than maxAgeSecs. Drives the launcher's
     // "X invited you to play" pop-up even when the chat isn't open.
-    std::vector<CallSignal> InvitesSince(long sinceId, int maxAgeSecs = 900) {
+    std::vector<CallSignal> InvitesSince(std::int64_t sinceId, int maxAgeSecs = 900) {
         std::vector<CallSignal> out;
         if (!acct_.IsLoggedIn()) return out;
         std::string mine = MyId(); if (mine.empty()) return out;
@@ -181,10 +182,10 @@ public:
     }
 
     // One incoming message, for the launcher's desktop notifications (UnreadSince with `incoming`).
-    struct IncomingMessage { long id = 0; std::string from, body; };
+    struct IncomingMessage { std::int64_t id = 0; std::string from, body; };
     // `incoming` (optional): the unread incoming messages themselves (sender and text), oldest first, so a new one can
     // pop up as "Sam: are you there?". The same query, with the sender and body columns added.
-    int UnreadSince(long sinceId, long& newestOut, std::vector<IncomingMessage>* incoming = nullptr) {
+    int UnreadSince(std::int64_t sinceId, std::int64_t& newestOut, std::vector<IncomingMessage>* incoming = nullptr) {
         newestOut = sinceId;
         if (incoming) incoming->clear();
         if (!acct_.IsLoggedIn()) return 0;
@@ -195,7 +196,7 @@ public:
         int n = 0;
         for (const auto& obj : SplitObjects(r.body)) {
             if (Field(obj, "recipient") != mine) continue;   // only messages sent TO me
-            long id = okay::numparse::Atol(Field(obj, "id").c_str());
+            std::int64_t id = okay::numparse::Atol(Field(obj, "id").c_str());
             if (id > newestOut) newestOut = id;
             if (id > sinceId) {
                 ++n;
@@ -212,8 +213,8 @@ public:
     struct ConversationPreview {
         std::string uid;
         std::string lastBody;
-        long        when = 0;
-        long        lastId = 0;
+        std::int64_t        when = 0;
+        std::int64_t        lastId = 0;
         bool        lastMine = false;
     };
     std::vector<ConversationPreview> Conversations() {
@@ -264,28 +265,28 @@ public:
     }
 
     // Edit one of my own sent messages (RLS blocks editing others').
-    bool Edit(long messageId, const std::string& body) {
+    bool Edit(std::int64_t messageId, const std::string& body) {
         if (!acct_.IsLoggedIn() || messageId <= 0 || body.empty() || !textfilter::Default().Allowed(body)) return false;
         return acct_.Db().From("messages").Eq("id", std::to_string(messageId)).Update("{\"body\":" + JStr(body) + ",\"edited\":true}").ok;
     }
 
     // ---- Reactions ("likes") ----------------------------------------------
     // Toggle my ❤ on a message. Insert when `on`, delete when off.
-    bool Like(long messageId, bool on) {
+    bool Like(std::int64_t messageId, bool on) {
         if (!acct_.IsLoggedIn() || messageId <= 0) return false;
         return React(messageId, "heart", on);
     }
     // Like count per message id across this conversation.
-    std::map<long,long> Likes() {
-        std::map<long,long> out;
+    std::map<std::int64_t,std::int64_t> Likes() {
+        std::map<std::int64_t,std::int64_t> out;
         auto r = acct_.Db().From("message_reactions").Select("target_id").Eq("scope", "dm").Eq("emoji", "heart").Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body)) out[okay::numparse::Atol(Field(o,"target_id").c_str())] += 1;
         return out;
     }
     // Message ids I've liked.
-    std::map<long,bool> MyLikes() {
-        std::map<long,bool> out;
+    std::map<std::int64_t,bool> MyLikes() {
+        std::map<std::int64_t,bool> out;
         std::string mine = MyId();
         if (mine.empty()) return out;
         auto r = acct_.Db().From("message_reactions").Select("target_id").Eq("scope", "dm").Eq("emoji", "heart").Eq("reactor", mine, kAsIs).Get();
@@ -298,13 +299,13 @@ public:
     // Toggle my `emoji` reaction (a short key like "heart","laugh","fire") on a
     // message. The table keys on (reactor,scope,target_id,emoji), so each person
     // may leave several different reactions on the same message.
-    bool React(long messageId, const std::string& emoji, bool on) {
+    bool React(std::int64_t messageId, const std::string& emoji, bool on) {
         if (!acct_.IsLoggedIn() || messageId <= 0 || emoji.empty()) return false;
         return ReactIn("dm", messageId, emoji, on);
     }
     // Reaction counts per message: id -> (emoji -> count).
-    std::map<long, std::map<std::string,long>> Reactions() {
-        std::map<long, std::map<std::string,long>> out;
+    std::map<std::int64_t, std::map<std::string,std::int64_t>> Reactions() {
+        std::map<std::int64_t, std::map<std::string,std::int64_t>> out;
         auto r = acct_.Db().From("message_reactions").Select("target_id,emoji").Eq("scope", "dm").Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
@@ -312,8 +313,8 @@ public:
         return out;
     }
     // The emojis I've reacted with, per message: id -> set<emoji>.
-    std::map<long, std::set<std::string>> MyReactions() {
-        std::map<long, std::set<std::string>> out;
+    std::map<std::int64_t, std::set<std::string>> MyReactions() {
+        std::map<std::int64_t, std::set<std::string>> out;
         std::string mine = MyId(); if (mine.empty()) return out;
         auto r = acct_.Db().From("message_reactions").Select("target_id,emoji").Eq("scope", "dm").Eq("reactor", mine, kAsIs).Get();
         if (!r.ok) return out;
@@ -331,7 +332,7 @@ public:
     // relation (42P01). 401/403/5xx and "couldn't reach the server" are NOT
     // "missing": an RLS refusal or an outage must not be reported as an
     // un-run migration.
-    static bool IsMissingTable(long status, const std::string& body) {
+    static bool IsMissingTable(std::int64_t status, const std::string& body) {
         if (status == 404) return true;
         if (status == 400)
             return body.find("42P01") != std::string::npos || body.find("PGRST205") != std::string::npos ||
@@ -365,8 +366,8 @@ public:
         if (!r.ok) return false;
         auto o = SplitObjects(r.body);
         if (o.empty()) return false;
-        long at = ParseIso(Field(o[0], "at"));
-        long now = (long)std::time(nullptr);
+        std::int64_t at = ParseIso(Field(o[0], "at"));
+        std::int64_t now = (std::int64_t)std::time(nullptr);
         return at > 0 && (now - at) >= -2 && (now - at) < 6;   // fresh (allow small skew)
     }
 
@@ -375,7 +376,7 @@ public:
     // `peer` (upsert on (reader, peer)); drives the other side's "Seen" marker.
     // Also stamps updated_at: re-sent every few seconds while the conversation
     // is open and focused, that doubles as "I'm in the chat" presence.
-    bool MarkRead(const std::string& peerUid, long lastId) {
+    bool MarkRead(const std::string& peerUid, std::int64_t lastId) {
         if (!acct_.IsLoggedIn() || peerUid.empty() || lastId <= 0) return false;
         auto r = acct_.Db().From("message_reads").OnConflict("reader,peer")
                      .Upsert("{\"peer\":" + JStr(peerUid) + ",\"last_read_id\":" + std::to_string(lastId) + ",\"updated_at\":" + JStr(IsoNow()) + "}");
@@ -386,7 +387,7 @@ public:
     // have read, when their read row was last refreshed (fresh = they have our
     // chat open right now), and when their launcher was last online (a message
     // older than that has reached them: "Delivered").
-    struct PeerState { long readId = 0; long viewingAt = 0; long lastSeen = 0; bool ok = false; };
+    struct PeerState { std::int64_t readId = 0; std::int64_t viewingAt = 0; std::int64_t lastSeen = 0; bool ok = false; };
     PeerState PeerStateOf(const std::string& peerUid, bool withLastSeen) {
         PeerState st;
         if (!acct_.IsLoggedIn() || peerUid.empty()) return st;
@@ -407,7 +408,7 @@ public:
         return st;
     }
     // The id up to which `peer` has read OUR conversation (0 = not read yet).
-    long PeerReadId(const std::string& peerUid) {
+    std::int64_t PeerReadId(const std::string& peerUid) {
         if (!acct_.IsLoggedIn() || peerUid.empty()) return 0;
         std::string mine = MyId(); if (mine.empty()) return 0;
         auto r = acct_.Db().From("message_reads").Select("last_read_id").Eq("reader", peerUid, kAsIs).Eq("peer", mine, kAsIs).Get();
@@ -421,30 +422,30 @@ public:
     // group_messages), modelled on the Servers stack rather than the 1:1
     // `messages` table, so existing DMs are untouched.
     struct GroupConvo {
-        long        id = 0;
+        std::int64_t        id = 0;
         std::string title;          // may be empty -> the UI derives one from members
         std::string owner;          // owner uuid
         int         members = 0;    // member count
         std::string lastBody;
         std::string lastSender;     // sender_name of the last message
-        long        when = 0;
-        long        lastId = 0;
-        long        lastRead = 0;   // my last_read marker (unread = lastId > lastRead)
+        std::int64_t        when = 0;
+        std::int64_t        lastId = 0;
+        std::int64_t        lastRead = 0;   // my last_read marker (unread = lastId > lastRead)
     };
     struct GroupMessage {
-        long        id = 0;
+        std::int64_t        id = 0;
         std::string body;
         std::string sender;         // sender uuid
         std::string senderName;     // denormalized display name
-        long        when = 0;
+        std::int64_t        when = 0;
         bool        mine = false;
         bool        edited = false;
-        long        replyTo = 0;
+        std::int64_t        replyTo = 0;
     };
 
     // Create a group with an initial member set (uuids, excluding me — the RPC
     // adds me as owner). Returns the new conversation id (0 on failure).
-    long CreateGroup(const std::string& title, const std::vector<std::string>& memberUids) {
+    std::int64_t CreateGroup(const std::string& title, const std::vector<std::string>& memberUids) {
         if (!acct_.IsLoggedIn()) return 0;
         std::string arr = "[";
         for (std::size_t i = 0; i < memberUids.size(); ++i) { if (i) arr += ","; arr += JStr(memberUids[i]); }
@@ -479,7 +480,7 @@ public:
     }
 
     // Member uuids of a group.
-    std::vector<std::string> GroupMemberIds(long convoId) {
+    std::vector<std::string> GroupMemberIds(std::int64_t convoId) {
         std::vector<std::string> out;
         if (!acct_.IsLoggedIn() || convoId <= 0) return out;
         auto r = acct_.Db().From("group_members").Eq("convo_id", std::to_string(convoId)).Select("member").Get();
@@ -491,8 +492,8 @@ public:
     // Everyone in a group with their name, avatar, how far they've read
     // (last_read: drives "Seen by") and when they were last online. Two
     // round-trips: the member rows, then their profiles.
-    struct GroupMemberInfo { std::string uid, username, name, avatar, role; long lastRead = 0; long lastSeen = 0; };   // role: owner/admin/member ("" before member_moderation.sql)
-    std::vector<GroupMemberInfo> GroupMembersInfo(long convoId) {
+    struct GroupMemberInfo { std::string uid, username, name, avatar, role; std::int64_t lastRead = 0; std::int64_t lastSeen = 0; };   // role: owner/admin/member ("" before member_moderation.sql)
+    std::vector<GroupMemberInfo> GroupMembersInfo(std::int64_t convoId) {
         std::vector<GroupMemberInfo> out;
         if (!acct_.IsLoggedIn() || convoId <= 0) return out;
         // `role` exists only after docs/sql/member_moderation.sql; fall back without it.
@@ -541,7 +542,7 @@ public:
         return m;
     }
     // The messages of a group, oldest first.
-    std::vector<GroupMessage> GroupThread(long convoId) {
+    std::vector<GroupMessage> GroupThread(std::int64_t convoId) {
         std::vector<GroupMessage> out;
         if (!acct_.IsLoggedIn() || convoId <= 0) return out;
         std::string mine = MyId();
@@ -554,7 +555,7 @@ public:
 
     // Send a message to a group (optionally a reply). sender_name is denormalized
     // so the UI can show the author without a profiles join per row.
-    bool SendGroup(long convoId, const std::string& body, long replyTo = 0, const std::string& clientId = {}) {
+    bool SendGroup(std::int64_t convoId, const std::string& body, std::int64_t replyTo = 0, const std::string& clientId = {}) {
         if (!acct_.IsLoggedIn() || convoId <= 0 || body.empty()) return false;
         if (!textfilter::Default().Allowed(body)) { lastSendError_ = textfilter::RefusalText(); lastSend_ = {}; return false; }
         std::string j = "{\"convo_id\":" + std::to_string(convoId) + ",\"body\":" + JStr(body) +
@@ -565,37 +566,37 @@ public:
         lastSend_ = r;
         return r.ok;
     }
-    bool EditGroup(long messageId, const std::string& body) {
+    bool EditGroup(std::int64_t messageId, const std::string& body) {
         if (!acct_.IsLoggedIn() || messageId <= 0 || body.empty() || !textfilter::Default().Allowed(body)) return false;
         return acct_.Db().From("group_messages").Eq("id", std::to_string(messageId)).Update("{\"body\":" + JStr(body) + ",\"edited\":true}").ok;
     }
-    bool DeleteGroup(long messageId) {
+    bool DeleteGroup(std::int64_t messageId) {
         if (!acct_.IsLoggedIn() || messageId <= 0) return false;
         return acct_.Db().From("group_messages").Eq("id", std::to_string(messageId)).Delete().ok;
     }
 
     // Membership management: add (owner only, via RPC), leave (self), rename (owner).
-    bool AddGroupMember(long convoId, const std::string& uid) {
+    bool AddGroupMember(std::int64_t convoId, const std::string& uid) {
         if (!acct_.IsLoggedIn() || convoId <= 0 || uid.empty()) return false;
         return acct_.Db().Rpc("add_group_member", "{\"p_convo\":" + std::to_string(convoId) + ",\"p_member\":" + JStr(uid) + "}").ok;
     }
-    bool LeaveGroup(long convoId) {
+    bool LeaveGroup(std::int64_t convoId) {
         if (!acct_.IsLoggedIn() || convoId <= 0) return false;
         std::string mine = MyId(); if (mine.empty()) return false;
         return acct_.Db().From("group_members").Eq("convo_id", std::to_string(convoId)).Eq("member", mine, kAsIs).Delete().ok;
     }
     /// Take someone out of a group (the group's owner only: the "leave or kick" rule of docs/sql/group_chats.sql).
-    bool RemoveGroupMember(long convoId, const std::string& uid) {
+    bool RemoveGroupMember(std::int64_t convoId, const std::string& uid) {
         if (!acct_.IsLoggedIn() || convoId <= 0 || uid.empty()) return false;
         return acct_.Db().From("group_members").Eq("convo_id", std::to_string(convoId)).Eq("member", uid, kAsIs).Delete().ok;
     }
-    bool RenameGroup(long convoId, const std::string& title) {
+    bool RenameGroup(std::int64_t convoId, const std::string& title) {
         if (!acct_.IsLoggedIn() || convoId <= 0) return false;
         return acct_.Db().From("group_convos").Eq("id", std::to_string(convoId)).Update("{\"title\":" + JStr(title) + "}").ok;
     }
 
     // Mark the group read up to lastId (updates my last_read row).
-    bool MarkGroupRead(long convoId, long lastId) {
+    bool MarkGroupRead(std::int64_t convoId, std::int64_t lastId) {
         if (!acct_.IsLoggedIn() || convoId <= 0 || lastId <= 0) return false;
         std::string mine = MyId(); if (mine.empty()) return false;
         return acct_.Db().From("group_members").Eq("convo_id", std::to_string(convoId)).Eq("member", mine, kAsIs)
@@ -604,20 +605,20 @@ public:
 
     // Group reactions (scope 'group'; shares the message_reactions table). Mirror
     // the DM React/Reactions/MyReactions API.
-    bool GroupReact(long messageId, const std::string& emoji, bool on) {
+    bool GroupReact(std::int64_t messageId, const std::string& emoji, bool on) {
         if (!acct_.IsLoggedIn() || messageId <= 0 || emoji.empty()) return false;
         return ReactIn("group", messageId, emoji, on);
     }
-    std::map<long, std::map<std::string,long>> GroupReactions() {
-        std::map<long, std::map<std::string,long>> out;
+    std::map<std::int64_t, std::map<std::string,std::int64_t>> GroupReactions() {
+        std::map<std::int64_t, std::map<std::string,std::int64_t>> out;
         auto r = acct_.Db().From("message_reactions").Select("target_id,emoji").Eq("scope", "group").Get();
         if (!r.ok) return out;
         for (const auto& o : SplitObjects(r.body))
             out[okay::numparse::Atol(Field(o,"target_id").c_str())][Field(o,"emoji")] += 1;
         return out;
     }
-    std::map<long, std::set<std::string>> GroupMyReactions() {
-        std::map<long, std::set<std::string>> out;
+    std::map<std::int64_t, std::set<std::string>> GroupMyReactions() {
+        std::map<std::int64_t, std::set<std::string>> out;
         std::string mine = MyId(); if (mine.empty()) return out;
         auto r = acct_.Db().From("message_reactions").Select("target_id,emoji").Eq("scope", "group").Eq("reactor", mine, kAsIs).Get();
         if (!r.ok) return out;
@@ -628,12 +629,12 @@ public:
 
     /// The reactions on some messages only (the ones on screen), in one request: who left which emoji on which message.
     /// Reactions() / GroupReactions() read every reaction of every chat; this reads only `ids` in `scope` ("dm", "group").
-    struct ReactionRow { long target = 0; std::string emoji, reactor; };
-    std::vector<ReactionRow> ReactionsFor(const std::string& scope, const std::vector<long>& ids) {
+    struct ReactionRow { std::int64_t target = 0; std::string emoji, reactor; };
+    std::vector<ReactionRow> ReactionsFor(const std::string& scope, const std::vector<std::int64_t>& ids) {
         std::vector<ReactionRow> out;
         if (!acct_.IsLoggedIn() || ids.empty()) return out;
         std::vector<std::string> list;
-        for (long id : ids) if (id > 0) list.push_back(std::to_string(id));
+        for (std::int64_t id : ids) if (id > 0) list.push_back(std::to_string(id));
         if (list.empty()) return out;
         auto r = acct_.Db().From("message_reactions").Select("target_id,emoji,reactor").Eq("scope", scope, kAsIs)
                      .In("target_id", list, kAsIs).Get();
@@ -644,7 +645,7 @@ public:
     }
     /// One page of a group's messages, as WithPage is for a direct chat: up to `limit` older than `beforeId` (0 = the
     /// newest), oldest first; `hasMore` says whether an older page exists.
-    std::vector<GroupMessage> GroupPage(long convoId, long beforeId, int limit, bool* hasMore = nullptr) {
+    std::vector<GroupMessage> GroupPage(std::int64_t convoId, std::int64_t beforeId, int limit, bool* hasMore = nullptr) {
         std::vector<GroupMessage> out;
         if (hasMore) *hasMore = false;
         if (!acct_.IsLoggedIn() || convoId <= 0) return out;
@@ -669,12 +670,12 @@ public:
     // see. scope is "dm" (uid = the other person) or "group" (groupId set).
     struct SearchHit {
         std::string scope;          // "dm" | "group"
-        long        id = 0;
+        std::int64_t        id = 0;
         std::string uid;            // dm: the other person
-        long        groupId = 0;    // group: its conversation id
+        std::int64_t        groupId = 0;    // group: its conversation id
         std::string senderName;     // group: who wrote it
         std::string body;
-        long        when = 0;
+        std::int64_t        when = 0;
         bool        mine = false;
     };
     std::vector<SearchHit> Search(const std::string& query, int limit = 40) {
@@ -715,15 +716,15 @@ public:
     // ---- Edit history (message_edits; docs/sql/chat_extras.sql) ------------
     // Before an edit is saved, the text it replaces is recorded, so anyone in
     // the chat can see earlier versions. scope: "dm" or "group".
-    bool RecordEdit(const std::string& scope, long messageId, const std::string& oldBody) {
+    bool RecordEdit(const std::string& scope, std::int64_t messageId, const std::string& oldBody) {
         if (!acct_.IsLoggedIn() || messageId <= 0) return false;
         return acct_.Db().From("message_edits")
             .Insert("{\"scope\":" + JStr(scope) + ",\"target_id\":" + std::to_string(messageId) + ",\"old_body\":" + JStr(oldBody) + "}").ok;
     }
-    struct EditVersion { std::string body; long when = 0; };
+    struct EditVersion { std::string body; std::int64_t when = 0; };
     // Earlier versions of a message, oldest first. `supported` is false when the
     // server doesn't have the table yet.
-    std::vector<EditVersion> EditHistory(const std::string& scope, long messageId, bool* supported = nullptr) {
+    std::vector<EditVersion> EditHistory(const std::string& scope, std::int64_t messageId, bool* supported = nullptr) {
         std::vector<EditVersion> out;
         if (supported) *supported = true;
         if (!acct_.IsLoggedIn() || messageId <= 0) return out;
@@ -737,8 +738,8 @@ public:
     // ---- Pinned messages (message_pins; docs/sql/chat_extras.sql) ----------
     // Shared pins: everyone in the chat sees them. A pin is keyed by (scope,
     // message id); Pins() returns every pin I can see (RLS: messages I can read).
-    struct PinInfo { long id = 0; long when = 0; std::string by; };
-    bool Pin(const std::string& scope, long messageId, bool on) {
+    struct PinInfo { std::int64_t id = 0; std::int64_t when = 0; std::string by; };
+    bool Pin(const std::string& scope, std::int64_t messageId, bool on) {
         if (!acct_.IsLoggedIn() || messageId <= 0) return false;
         if (on)
             return acct_.Db().From("message_pins").Prefer("resolution=ignore-duplicates")
@@ -900,7 +901,7 @@ private:
     /// requests always sent them (docs/platform/okay_backend.md section 19).
     static constexpr okay::backend::ValueText kAsIs = okay::backend::ValueText::AsIs;
     /// Add or take back my `emoji` reaction on a message in `scope` ("dm", "group"): the emoji is sent as it is.
-    bool ReactIn(const char* scope, long messageId, const std::string& emoji, bool on) {
+    bool ReactIn(const char* scope, std::int64_t messageId, const std::string& emoji, bool on) {
         if (on)
             return acct_.Db().From("message_reactions").Prefer("resolution=ignore-duplicates")
                 .Insert(std::string("{\"scope\":\"") + scope + "\",\"target_id\":" + std::to_string(messageId) + ",\"emoji\":" + JStr(emoji) + "}").ok;
@@ -945,8 +946,8 @@ private:
         return buf;
     }
 
-    static long ParseIso(const std::string& ls) {
-        return (long)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
+    static std::int64_t ParseIso(const std::string& ls) {
+        return (std::int64_t)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
 public:
     // Tiny JSON helpers (also used by the launcher's emoji/GIF code).
@@ -996,13 +997,13 @@ public:
 /// `lastSeen` (group id -> newest message id seen) is updated; a group seen for the first time only sets its mark, so
 /// the first look after a start is not a burst. Messages I sent (`myName`, my public name), messages already read
 /// (last_read) and muted groups (`mutedKeys` holds "g:<id>") give no event.
-inline std::vector<chat::Event> GroupMessageEvents(const std::vector<Messages::GroupConvo>& groups, std::map<long, long>& lastSeen,
+inline std::vector<chat::Event> GroupMessageEvents(const std::vector<Messages::GroupConvo>& groups, std::map<std::int64_t, std::int64_t>& lastSeen,
                                                    const std::string& myName, const std::set<std::string>& mutedKeys = {}) {
     std::vector<chat::Event> out;
     for (const Messages::GroupConvo& g : groups) {
         auto it = lastSeen.find(g.id);
         const bool first = it == lastSeen.end();
-        const long prev = first ? 0 : it->second;
+        const std::int64_t prev = first ? 0 : it->second;
         lastSeen[g.id] = std::max(prev, g.lastId);
         if (first || g.lastId <= prev || g.lastId <= g.lastRead) continue;
         const std::string who = okay::account::PublicName(g.lastSender);

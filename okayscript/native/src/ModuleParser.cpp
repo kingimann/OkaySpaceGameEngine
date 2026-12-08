@@ -1819,6 +1819,18 @@ private:
             if (terminated) EndOfStatement();
             return s;
         }
+        if (const char* bitOp = BitAssign()) {  // a <<= b, a >>= b, a &= b, a |= b, a ^= b (design note 116)
+            StmtP s = NewStmt(StmtKind::Assign, at);
+            s->opLine = Peek().line;
+            s->opCol = Peek().column;
+            Next();
+            Next();
+            s->op = bitOp;
+            s->target = std::move(e);
+            s->expr = Expression();
+            if (terminated) EndOfStatement();
+            return s;
+        }
         if (Is(Tok::Assign) || Is(Tok::PlusEq) || Is(Tok::MinusEq) || Is(Tok::StarEq) || Is(Tok::SlashEq) ||
             Is(Tok::PercentEq)) {
             StmtP s = NewStmt(StmtKind::Assign, at);
@@ -2404,6 +2416,18 @@ private:
         return Peek().type == k && Peek(1).type == Tok::PercentEq && Peek(1).line == Peek().line &&
                Peek(1).column == Peek().column + 1;
     }
+    // `<<=`, `>>=`, `&=`, `|=`, `^=` (design note 116): the lexer has no tokens for them, so they are read as it
+    // gives them, side by side with nothing between: '<' '<=', '>' '>=', and '&', '|' or '^' then '='. No expression
+    // has those pairs, so the binary operators stop before them. Returns the statement's operator, or null.
+    const char* BitAssign() const {
+        const Token& a = Peek();
+        const Token& b = Peek(1);
+        if (b.line != a.line || b.column != a.column + 1) return nullptr;
+        if (a.type == Tok::Lt && b.type == Tok::Le) return "<<=";
+        if (a.type == Tok::Gt && b.type == Tok::Ge) return ">>=";
+        if (b.type != Tok::Assign) return nullptr;
+        return a.type == Tok::BitAnd ? "&=" : a.type == Tok::BitOr ? "|=" : a.type == Tok::BitXor ? "^=" : nullptr;
+    }
 
     ExprP Or() {
         ExprP l = And();
@@ -2428,7 +2452,7 @@ private:
     ExprP BitOr() {
         ExprP l = BitXor();
         Deeper chain(*this);
-        while (Is(Tok::BitOr) && Continues()) {
+        while (Is(Tok::BitOr) && !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             l = Binary(std::move(l), op, "|", BitXor());
@@ -2438,7 +2462,7 @@ private:
     ExprP BitXor() {
         ExprP l = BitAnd();
         Deeper chain(*this);
-        while (Is(Tok::BitXor) && Continues()) {
+        while (Is(Tok::BitXor) && !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             l = Binary(std::move(l), op, "^", BitAnd());
@@ -2448,7 +2472,7 @@ private:
     ExprP BitAnd() {
         ExprP l = Equality();
         Deeper chain(*this);
-        while (Is(Tok::BitAnd) && Continues()) {
+        while (Is(Tok::BitAnd) && !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             l = Binary(std::move(l), op, "&", Equality());
@@ -2469,7 +2493,7 @@ private:
         ExprP l = Shift();
         Deeper chain(*this);
         while ((Is(Tok::Lt) || Is(Tok::Gt) || Is(Tok::Le) || Is(Tok::Ge)) && !IsShift(Tok::Lt) && !IsShift(Tok::Gt) &&
-               Continues()) {
+               !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             const char* s = op.type == Tok::Lt ? "<" : op.type == Tok::Gt ? ">" : op.type == Tok::Le ? "<=" : ">=";

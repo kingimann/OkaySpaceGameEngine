@@ -4498,7 +4498,7 @@ private:
             } else if (t->kind == Type::Kind::Struct && !WrapOpName(s.op.substr(0, s.op.size() - 1))) {
                 // `a += b` on a struct: `a = a + b` (the operator's method, section 29)
                 auto sum = std::make_unique<Expr>(MakeNode(ExprKind::Binary, s.opLine, s.opCol));
-                sum->op = s.op.substr(0, 1);
+                sum->op = s.op.substr(0, s.op.size() - 1);
                 sum->kids.push_back(CloneExpr(&target));
                 sum->kids.push_back(std::move(s.expr));
                 s.expr = std::move(sum);
@@ -4513,6 +4513,13 @@ private:
                     NeedUnsafe(s.line, s.col, "pointer arithmetic");
                     const Type* rt = Check(*s.expr, nullptr);
                     if (!rt->IsInt()) FailAt("OS2002", *s.expr, "expected an integer, found " + rt->name);
+                } else if (op == "<<" || op == ">>") {
+                    // `a <<= n` (design note 116): the count is any integer, with the checks of `a << n`
+                    if (!t->IsInt()) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
+                    const Type* rt = Check(*s.expr, nullptr);
+                    if (!rt->IsInt()) FailAt("OS2002", *s.expr, "expected an integer, found " + rt->name);
+                    if (s.expr->isConst && (s.expr->value < 0 || s.expr->value >= t->size * 8))
+                        FailAt("OS2015", *s.expr, "shift by " + Dec(s.expr->value) + " is past the width of " + t->name);
                 } else {
                     bool floatOk = t->IsFloat() && op != "%" && op != "&" && op != "|" && op != "^";
                     if (!t->IsInt() && !floatOk) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);

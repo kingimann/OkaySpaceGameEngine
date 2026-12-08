@@ -9563,3 +9563,29 @@ their condition in parentheses, so the clash cannot happen there. What was left 
 - **Written from** our own compiler code and these rules: the hexadecimal escape of C11 6.4.4.4 (one byte), fixed at
   two digits, and the Unicode standard's definition of a scalar value for characters; the loops from the owner's point 6. Our own code; no
   other project's code. **Possible IP conflicts:** none found.
+
+## 116. Language and systems gaps, part 4: bit assignments, loop names, type aliases, static checks, checked arithmetic, opaque pointers, bit functions (2026-12-09)
+
+Owner, 2026-12-09: "keep going full force on expanding okayscript". Work order steps 11 and 12 of
+`okayscript/LANGUAGE_COMPLETENESS.md`, native compiler only (the script VM has none of these yet, so the tracker rows
+say "native only"). Each part has its tests on linux-x64, the windows-x64 stand-ins and the linux-arm64 simulator.
+
+### 116.1 Bit assignments `<<= >>= &= |= ^=` (tracker row S-39)
+
+- **What.** `a <<= n` is `a = a << n` with the place `a` worked out once (`arr[Index()] |= 1` calls `Index` once), and
+  the same for `>>=`, `&=`, `|=`, `^=`. Locals, fields, elements, class fields, places behind pointers; in generics
+  (`T: math.Integer`) and while compiling.
+- **Reading.** The shared lexer has no tokens for them and is not changed (another branch is moving literal reading
+  there). The parser reads the pairs the lexer already gives, side by side with nothing between: `<` `<=`, `>` `>=`,
+  and `&`, `|` or `^` then `=` (`BitAssign` in `ModuleParser.cpp`, the way `+%=` is read). No expression has those
+  pairs, so the binary operator loops stop before them. `a & = b` (a space inside) stays OS1002.
+- **Checking.** The place must be a whole number (OS2012 on a float). `&= |= ^=` take a value of the place's type
+  (OS2002 otherwise, as `+=`). The shifts take a count of any integer type; a constant count below zero or not below
+  the width is OS2015, the words of `<<`. A constant place is OS2022.
+- **Code.** Nothing new: the statement reaches `Arith` in `Lower.cpp` with the operator without its `=`, which already
+  had the shift panic ("shift past the width of long (count 64)"), the cut to the place's width after `<<` and the
+  arithmetic `>>` of signed values. The compile-time evaluator's `Arith` is shared the same way.
+- **Formatter.** `okayscript fmt` knows the five operators (one piece each, a space either side).
+- **Tests.** `run/bit_assign`; `bad/bit_assign_float`, `_shift_wide`, `_shift_float`, `_const`, `_width`, `_spaced`;
+  `panic/bit_assign_shift`; `tests/fmt/cases/statements`. The first build of this branch already had the change, so
+  the run test was not seen failing first; before, the tracker's audit recorded the parse error.

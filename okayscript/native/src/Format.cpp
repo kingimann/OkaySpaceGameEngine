@@ -43,12 +43,12 @@ bool IsWordStart(char c) { return std::isalpha(static_cast<unsigned char>(c)) ||
 bool IsWordChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
 bool IsDigit(char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }
 
-// The operators, longest first (the lexer's own set, plus `+%`, `-%`, `*%` and their `=` forms, which the parser reads
-// from two tokens side by side and which must stay side by side).
-const char* const kOps[] = {"...", "..=", "..", "+%=", "-%=", "*%=", "?\?=", "+%", "-%", "*%", "??", "?.", "->", "=>", "==", "!=", "<=",
-                            ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "+", "-", "*", "/", "%",
-                            "^", "~", "(", ")", "{", "}", "[", "]", "?", ":", ",", ";", ".", "=", "!", "<", ">",
-                            "&", "|", "@"};
+// The operators, longest first (the lexer's own set, plus `+%`, `-%`, `*%` and their `=` forms and `<<=`, `>>=`, `&=`,
+// `|=`, `^=`, which the parser reads from two tokens side by side and which must stay side by side).
+const char* const kOps[] = {"...", "..=", "..", "+%=", "-%=", "*%=", "<<=", ">>=", "?\?=", "&=", "|=", "^=", "+%",
+                            "-%", "*%", "??", "?.", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=",
+                            "-=", "*=", "/=", "%=", "+", "-", "*", "/", "%", "^", "~", "(", ")", "{", "}", "[", "]",
+                            "?", ":", ",", ";", ".", "=", "!", "<", ">", "&", "|", "@"};
 
 bool Scan(const std::string& s, std::vector<Piece>& out, std::string& why) {
     std::size_t i = 0;
@@ -241,7 +241,7 @@ bool EndsValue(const Piece& p) {
 
 bool Binary(const std::string& t) {
     return In(t, {"=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "??", "?\?=", "=>", "->", "|", "^", "/",
-                  "%", "+%", "-%", "*%", "+%=", "-%=", "*%="});
+                  "%", "+%", "-%", "*%", "+%=", "-%=", "*%=", "<<=", ">>=", "&=", "|=", "^="});
 }
 bool MaybeUnary(const std::string& t) { return In(t, {"+", "-", "*", "&"}); }
 // Written spacing kept (see Format.hpp).

@@ -219,7 +219,7 @@ Each mistake shows a refused program, the compiler's exact output, and a fixed p
 
 ### OS1002: a syntax error
 
-Often a missing bracket, a `?:` or a C operator OkayScript does not have (`x++` inside an expression, `<<=`, `??=`).
+Often a missing bracket, a `?:` or a C operator OkayScript does not have (`x++` inside an expression, `**`, `??=`).
 
 ```okayscript error=OS1002
 module syntax

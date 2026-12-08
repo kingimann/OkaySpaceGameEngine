@@ -119,7 +119,7 @@ prim       = "signed" "char" | "short" | "int" | "long"                  // 1, 2
            | "float" | "double" | "bool" | "char" | "string_view" | "string"  // char: 4 bytes, one Unicode scalar
                                     // anything else (i32, u8, f64, str, String, signed, long long...) is OS2100
 stmt       = ( type | "var" ) ident [ "=" expr ]
-           | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr  // no &= |= ^= <<= >>=: write x = x & m
+           | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) expr
            | place "++" | place "--"
            | "if" "(" expr ")" stmt [ "else" stmt ]
            | "if" "(" expr "is" ident ident ")" stmt             // look inside an interface value

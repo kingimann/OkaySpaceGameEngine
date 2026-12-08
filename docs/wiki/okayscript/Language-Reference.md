@@ -515,7 +515,7 @@ From the tightest binding (1) to the loosest (13). Operators on one row group le
 float, `bool` (use `!`), `char` or a float vector it is OS2012. Constants with `~` are worked out while compiling.
 
 Not operators in OkayScript (each is refused): the ternary `c ? a : b`, `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
-`<<=`, `>>=`, `&=`, `|=`, `^=`, `**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as long` is
+`**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as long` is
 `a * (2 as long)`.
 
 Rules for the operands:
@@ -533,6 +533,11 @@ Rules for the operands:
 - **Shifts**: an `unsigned char` or `unsigned short` shifted left by a constant not below its width, where a wider
   unsigned type is wanted, is computed in that type (`unsigned int w = b << 24`, round E1); otherwise a constant shift
   past the width is OS2015.
+- **Bit assignments** `<<= >>= &= |= ^=` (**Implemented** in the native compiler, design note 116; the script VM
+  does not have them): `a <<= n` is `a = a << n` with the place `a` read once, and the same for the others. The place
+  must be a whole number (a float is OS2012); `&= |= ^=` take a value of the place's type, the shifts a count of any
+  integer type, with the checks of `<<` and `>>` (a constant count past the width is OS2015, a run-time one panics).
+  The operator is written with nothing between its characters (`a & = b` is OS1002).
 - **Optionals** `??`, `?.` need a `T?` on the left (OS2002).
 - **Structs** have operators only through methods with fixed names: `Plus` (`+`), `Minus` (`-`), `Times` (`*`),
   `Divide` (`/`), `Remainder` (`%`), `Negate` (unary `-`), `Equals` (`==`, `!=`), `Compare` (`<`, `<=`, `>`, `>=`; it
@@ -546,6 +551,20 @@ Rules for the operands:
   result does not fit (integer overflow). `--release` makes the overflow cases wrap (two's complement); the others
   always panic. Float operations never panic (`1.0 / 0.0` is `inf`).
 - **At compile time**: a constant division by zero or shift past the width is OS2015.
+
+```okayscript run
+unsigned int flags = 1
+flags <<= 4      // 16
+flags |= 3       // 19
+flags ^= 1       // 18
+flags &= 0x1E    // 18
+flags >>= 1      // 9
+print(flags)
+```
+
+```output
+9
+```
 
 ```okayscript run
 print(2 + 3 * 4)

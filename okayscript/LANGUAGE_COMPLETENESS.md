@@ -144,7 +144,7 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-36 | Bitwise `& \| ^ ~` | Complete for small signed values | yes; `~` also on integer vectors | yes | `run/bitwise`, `bit_not`, `bit_not_vector`; VT | `bad/bit_not_vector` (float vector) | - | `~` on `unsigned int` differs on the VM | - | U-1 |
 | S-37 | Shifts `<< >>` | Inconsistent | width-checked | unbounded | NT run, bad, panic | NT bad OS2015 | - | no `>>>` | `Check.cpp:6380-6392` | U-1 |
 | S-38 | `+= -= *= /= %=` | Complete (results differ for `/=`) | yes | yes | NT `run/compound_assign`; VT | NT panic | - | see S-28 | `ModuleParser.cpp:1823-1829` | - |
-| S-39 | `<<= >>= &= \|= ^=` | Missing | refused | parse error | - | - | - | - | wiki Language-Reference:500 | - |
+| S-39 | `<<= >>= &= \|= ^=` | Incomplete (native only, 2026-12-09) | yes: the place read once; the width and shift checks of the plain operators; in generics and at compile time | parse error | NT `run/bit_assign` (x64, sim, SI) | NT `bad/bit_assign_float`, `bit_assign_shift_wide`, `bit_assign_shift_float`, `bit_assign_const`, `bit_assign_width`, `bit_assign_spaced`; `panic/bit_assign_shift` | native suite | the VM has none; read from two tokens side by side (no lexer token) | `ModuleParser.cpp` (BitAssign); `Check.cpp` | U-8 |
 | S-40 | Statement `x++` / `x--` | Complete | yes | yes | NT run; VT | - | - | - | - | - |
 | S-41 | `++x` and `x++` inside expressions | Incomplete | refused | yes | VT | NT bad | - | - | - | - |
 | S-42 | Ternary `c ? a : b` | Incomplete | refused | yes | VT | - | - | N uses `if` as a value | `Parser.cpp:1433` | S-56 |

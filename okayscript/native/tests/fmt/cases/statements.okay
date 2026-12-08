@@ -36,6 +36,11 @@ function main() {
     repeat {
         m+=3
     }   until (m > 40)
+    m<<=2
+    m >>=1
+    m&=0xFF
+    m|= 1
+    m ^=3
     print(digits)
     print(Grade(95))
 }

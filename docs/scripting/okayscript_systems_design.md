@@ -7770,7 +7770,9 @@ and `curve(inf)` was refused, on Windows only. The C standard defines `atof(s)` 
 `strtod` reads hex, `inf` and `nan`, so both now go through `AtofText` (`ActionSet.hpp`), which calls `std::strtod`. One
 more difference showed on the next Windows run: MinGW's `strtod` gives -0 for a sign with no number after it (`-`, `--1`,
 `-.`, as in `smooth(-.)`), where C says nothing was read and the result is 0 (+0, as glibc and the port give).
-`AtofText` returns 0 when strtod read nothing. The intended rule, the same on every platform, and the port unchanged
+It also drops the sign of `-nan` (`scale(-nan)` read as `scale(nan)`). `AtofText` therefore reads the white space and
+the sign itself, gives the unsigned rest to strtod, returns 0 when nothing was read, and puts the sign on with
+`copysign`, so -0 and -nan keep it (5 million random texts give glibc's atof bits on Linux). The intended rule, the same on every platform, and the port unchanged
 (`tests/test_action_set.cpp` checks those texts). The first real ARM64 run differed in its counts only (14,178 steps accepted, not
 14,112; no value differed): the test drew two random values inside one `+` (a step list's separator and step, an
 override line's name and index), whose operands C++ evaluates in an open order, and g++ on arm64 picks the other one.

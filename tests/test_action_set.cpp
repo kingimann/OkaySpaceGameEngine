@@ -52,6 +52,10 @@ int main() {
         // +0, not -0 (MinGW's strtod gave -0 for these, and its atof read no hex, inf or nan).
         for (const char* t : {"-", "--", "-.", "--1", "+", "-x"}) CHECK(AtofText(t) == 0.0 && !std::signbit(AtofText(t)));
         CHECK(std::signbit(AtofText("-0")) && AtofText("0x1p-2") == 0.25 && std::isinf(AtofText("inf")) && std::isnan(AtofText("nan")));
+        CHECK(std::isnan(AtofText("-nan")) && std::signbit(AtofText("-nan")) && std::isnan(AtofText("+nan")) && !std::signbit(AtofText("+nan")));
+        CHECK(std::isinf(AtofText("-inf")) && AtofText("-inf") < 0 && AtofText("-0x1p-2") == -0.25 && AtofText(" \t-1.5x") == -1.5);
+        CHECK(AtofText("- 1") == 0.0 && !std::signbit(AtofText("- 1")) && AtofText("+-1") == 0.0 && !std::signbit(AtofText("-+1")));
+        CHECK(Processor::Parse("scale(-nan)", p) && p.ToString() == "scale(-nan)" && std::signbit(p.a));
         CHECK(Processor::Parse("smooth(-.)", p) && p.ToString() == "smooth(0)" && !std::signbit(p.a));
         CHECK(Processor::Parse("deadzone(--1)", p) && p.ToString() == "deadzone(0)" && !std::signbit(p.a));
         CHECK(Processor::Parse("deadzone(0x1p-2)", p) && p.a == 0.25f);

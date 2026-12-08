@@ -27,7 +27,8 @@ enum class ValueType { Button, Axis1D, Vector2, Vector3 };
 const char* ValueTypeName(ValueType t);               // "button", "axis", "vector2", "vector3"
 bool ParseValueType(const std::string& s, ValueType& out);
 // The number at the start of `s` as C's atof reads it (white space first; hex, inf and nan too), 0 when there is none,
-// on every platform: MinGW's atof is msvcrt's (no hex, inf, nan), and its strtod gives -0 for "-" or "-." with no number.
+// on every platform, the sign exact (-0, -nan): MinGW's atof is msvcrt's (no hex, inf, nan), and its strtod gives -0
+// for "-" or "-." with no number and drops the sign of "-nan".
 double AtofText(const std::string& s);
 
 struct InputValue {

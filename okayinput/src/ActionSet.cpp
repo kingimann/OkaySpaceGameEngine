@@ -39,12 +39,21 @@ bool ParseValueType(const std::string& s, ValueType& out) {
     return true;
 }
 double AtofText(const std::string& s) {
-    // C says atof(s) is strtod(s, NULL), and strtod returns 0 (+0) when no number is read. MinGW's atof is the old
-    // msvcrt.dll one (no hex numbers, "inf" or "nan"), so strtod; and MinGW's strtod gives -0 for a sign with no number
-    // after it ("-", "--1", "-."), so the "nothing read" case is checked here. glibc's strtod already does both.
+    // C says atof(s) is strtod(s, NULL): white space, an optional sign, then a number (decimal, hex, inf or nan), and 0
+    // (+0) when no number is read. MinGW's atof is the old msvcrt.dll one (no hex numbers, "inf" or "nan"), and MinGW's
+    // strtod gives -0 for a sign with nothing after it and drops the sign of "-nan". So the white space and the sign are
+    // read here, strtod reads the unsigned rest, and the sign is put on the result with copysign (exact for every value,
+    // a NaN and 0 included). glibc's strtod gives the same results on its own.
+    const char* p = s.c_str();
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\v' || *p == '\f' || *p == '\r') ++p;
+    const bool negative = *p == '-';
+    if (*p == '-' || *p == '+') ++p;
+    // A second sign or white space after the sign is not a number ("--1", "- 1"); strtod would skip or take it.
+    if (*p == '-' || *p == '+' || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\v' || *p == '\f' || *p == '\r') return 0.0;
     char* end = nullptr;
-    const double v = std::strtod(s.c_str(), &end);
-    return end == s.c_str() ? 0.0 : v;
+    const double v = std::strtod(p, &end);
+    if (end == p) return 0.0;
+    return std::copysign(v, negative ? -1.0 : 1.0);
 }
 float InputValue::Length() const { return std::sqrt(x * x + y * y + z * z); }
 

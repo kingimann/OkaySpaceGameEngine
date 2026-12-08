@@ -712,7 +712,11 @@ int main() {
                 SunAndStart(many);
                 const Vec3 eye{0, 6, 8};
                 const Mat4 vp = TestView(eye);
+                // Without the contact shadows' distance pre-pass (round 6), which draws the items one by one (not instanced).
+                const bool contactKeep = sc ? sc->Screen().contactShadows : false;
+                if (sc) sc->Screen().contactShadows = false;
                 CHECK(r->RenderScene(many, vp, eye, 64, 48, clear) != nullptr);
+                if (sc) sc->Screen().contactShadows = contactKeep;
                 if (sc) {
                     const SceneRenderer::Stats& st = sc->LastStats();
                     std::printf("  items %u: colour draws %u, shadow draws %u, instanced draws %u, copies %u\n",

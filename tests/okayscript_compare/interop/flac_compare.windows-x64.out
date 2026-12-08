@@ -1,0 +1,9 @@
+crc-8 and crc-16: 40000 compared, 0 differ
+flac streams: 6000 compared (5155 decoded, 845 refused; 23506275 samples), 0 differ
+  refused: not FLAC 124, metadata cut 157, bad stream info 109, unsupported 77, no stream info 28, no readable frame 348
+  FlacStream: 1795 opened, 8978 reads (3395944 samples), 4549 seeks
+  made: 35480 frames (8702 variable), subframes constant 4188, verbatim 11299, fixed 29570 (orders 0-4: 6041 5949 5992 5807 5781), LPC 39879 (up to order 32)
+  made: wasted bits 14262, Rice2 27364, escaped partitions 224747, partition order above 0 30884, left/side 4000, side/right 3915, mid/side 3982
+  made: block size codes 84 3138 1373 1159 131 82 16911 10046 738 623 599 502 58 15 11 10; rate codes 14545 580 590 462 347 414 480 475 338 482 378 461 4062 3497 8361 8; size codes 23240 2114 2099 14 2073 2095 1943 1902; coded number bytes 28456 3492 3064 96 94 93 73
+repository inputs: not run (no repository checkout here)
+identical

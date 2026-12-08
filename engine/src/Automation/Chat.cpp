@@ -2,6 +2,8 @@
 // Anthropic Messages API's public streaming and usage documentation, and CommonMark's description of headings, lists,
 // block quotes, fenced code and emphasis (a small subset of our own). Our own code.
 #include "okay/Automation/Chat.hpp"
+#include "okay/Core/NumberParse.hpp"   // numparse::ReadDouble, FixedText: the same numbers on every platform
+#include "okay/Core/SafeCast.hpp"
 #include "okay/Core/StringUtil.hpp"   // str::SkipSpacesTabs
 
 #include <algorithm>
@@ -736,9 +738,8 @@ const char* ModeName(ToolMode m) { return m == ToolMode::ChatOnly ? "chat" : m =
 }  // namespace
 
 std::string SaveSettingsText(const ChatSettings& s) {
-    char t[32], f[32];
-    std::snprintf(t, sizeof t, "%.2f", s.temperature);
-    std::snprintf(f, sizeof f, "%.2f", s.fontScale);
+    const std::string t = numparse::FixedText(s.temperature, 2);
+    const std::string f = numparse::FixedText(s.fontScale, 2);
     std::string o;
     o += "style=" + std::to_string(s.style) + "\n";
     o += "instructions=" + EscapeLine(s.instructions) + "\n";
@@ -759,14 +760,15 @@ std::string SaveSettingsText(const ChatSettings& s) {
 }
 
 void LoadSettingsText(const std::string& text, ChatSettings& s) {
+    // strtod's rules on the value's text up to a NUL byte (numparse: the same on Windows), clamped; NaN stays NaN, so the
+    // whole numbers go through SafeInt / SafeUInt32 (NaN is 0).
     auto num = [](const std::string& v, double lo, double hi, double def) {
-        char* end = nullptr;
-        const double d = std::strtod(v.c_str(), &end);
-        if (end == v.c_str()) return def;
+        double d = 0.0;
+        if (numparse::ReadDouble(std::string_view(v.c_str()), d) == 0) return def;
         return d < lo ? lo : d > hi ? hi : d;
     };
     str::ForEachKeyValueLine(text, [&](const std::string& k, const std::string& v) {
-        if (k == "style") s.style = (int)num(v, 0, 2, 1);
+        if (k == "style") s.style = SafeInt(num(v, 0, 2, 1));
         else if (k == "instructions") s.instructions = UnescapeLine(v);
         else if (k == "use_temperature") s.useTemperature = v == "1";
         else if (k == "temperature") s.temperature = (float)num(v, 0, 1, 1);
@@ -777,7 +779,7 @@ void LoadSettingsText(const std::string& text, ChatSettings& s) {
         else if (k == "show_usage") s.showUsage = v == "1";
         else if (k == "show_times") s.showTimes = v == "1";
         else if (k == "tool_mode") s.toolMode = v == "chat" ? ToolMode::ChatOnly : v == "look" ? ToolMode::LookOnly : ToolMode::LookAndChange;
-        else if (k == "tool_groups") s.toolGroups = (unsigned)num(v, 0, kGroupAll, kGroupAll) & kGroupAll;
+        else if (k == "tool_groups") s.toolGroups = SafeUInt32(num(v, 0, kGroupAll, kGroupAll)) & kGroupAll;
         else if (k == "effort") {
             const std::string e = UnescapeLine(v);
             s.effort = (e == "low" || e == "medium" || e == "high" || e == "xhigh" || e == "max") ? e : std::string();
@@ -821,7 +823,7 @@ std::string UsageLine(const Message& m) {
     if (u.cacheRead) s += " \xC2\xB7 cached " + Grouped(u.cacheRead);
     s += " \xC2\xB7 out " + Grouped(u.output);
     if (m.onPlan) s += " \xC2\xB7 on your Claude plan";
-    else if (m.costUsd > 0) { char b[32]; std::snprintf(b, sizeof b, "%.3f", m.costUsd); s += std::string(" \xC2\xB7 about $") + b; }
+    else if (m.costUsd > 0) s += " \xC2\xB7 about $" + numparse::FixedText(m.costUsd, 3);
     return s;
 }
 

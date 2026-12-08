@@ -93,6 +93,79 @@ public struct Reader {
         return true
     }
 
+    // `is >> int` as Int, but on a failure after the sentry `out` gets what libstdc++ stores there (C++11's rule, as a
+    // later `!in.eof()` test can see it): 0 when there were no digits, the nearest end of int when too large.
+    public function IntStored(ref this, ref int out) -> bool {
+        if (!Start()) { return false }
+        unsigned long mag = 0
+        bool negative = false
+        int status = Integer(9223372036854775807, 9223372036854775808, ref mag, ref negative)
+        if (status == 1) {
+            out = 0
+            failed = true
+            return false
+        }
+        if (status == 2 || (negative && mag > 2147483648) || (!negative && mag > 2147483647)) {
+            out = if (negative) -2147483648 else 2147483647
+            failed = true
+            return false
+        }
+        out = if (negative) (0 - (mag as long)) as int else mag as int
+        return true
+    }
+
+    // `std::getline(is, out)`: the bytes up to the next '\n' (taken, not kept) or the end of the text. Fails (out
+    // unchanged) after a failed read or at the end of the text.
+    public function Line(ref this, ref string_view out) -> bool {
+        if (failed || at == end) {
+            failed = true
+            return false
+        }
+        unsigned long from = at
+        while (at < end && s[at] != 10) { at++ }
+        out = ByteRange(s, from, at)
+        if (at < end) { at++ }
+        return true
+    }
+
+    // `std::getline(is, out, delim)`: the bytes up to the next `delim` (taken, not kept) or the end of the text. Fails
+    // (out unchanged) after a failed read or when nothing at all was there to take.
+    public function LineTo(ref this, unsigned char delim, ref string_view out) -> bool {
+        if (failed || at == end) {
+            failed = true
+            return false
+        }
+        unsigned long from = at
+        while (at < end && s[at] != delim) { at++ }
+        out = ByteRange(s, from, at)
+        if (at < end) { at++ }
+        return true
+    }
+
+    // `is >> c` for a char: white space skipped, then one byte.
+    public function Char(ref this, ref unsigned char out) -> bool {
+        if (!Start()) { return false }
+        out = s[at]
+        at++
+        return true
+    }
+
+    // `is.get(c)`: the next byte as it is (no white space skipped). Fails after a failed read or at the end of the text
+    // (also when the last read stopped there: the stream's end-of-file bit is set then).
+    public function Get(ref this, ref unsigned char out) -> bool {
+        if (failed || at == end) {
+            failed = true
+            return false
+        }
+        out = s[at]
+        at++
+        return true
+    }
+
+    // The stream's end-of-file bit: a read met the end of the text (after a successful Line that took the last '\n'
+    // this is true one read early, which no `!in && !in.eof()` test can see: the stream has not failed then).
+    public function AtEnd(this) -> bool { return at == end }
+
     // `is >> size_t`: a negative number wraps (as unsigned arithmetic does); no digits gives 0 and too large the
     // largest value, both as failures.
     public function Size(ref this, ref unsigned long out) -> bool {
@@ -163,6 +236,27 @@ public struct Reader {
         float v = 0.0
         int status = ParseF32Status(gathered.AsStr(), ref v)
         if (status == 1 || (status == 2 && math.IsInf(v))) {
+            failed = true
+            return false
+        }
+        out = v
+        return true
+    }
+
+    // `is >> float` as Float, but on a failure after the sentry `out` gets what libstdc++ stores: 0 when strtof does not
+    // take all the gathered text, the largest float of the number's sign when it is too large.
+    public function FloatStored(ref this, ref float out) -> bool {
+        if (!Start()) { return false }
+        GatherReal()
+        float v = 0.0
+        int status = ParseF32Status(gathered.AsStr(), ref v)
+        if (status == 1) {
+            out = 0.0
+            failed = true
+            return false
+        }
+        if (status == 2 && math.IsInf(v)) {
+            out = if (v > 0.0) 340282346638528859811704183484516925440.0 else -340282346638528859811704183484516925440.0
             failed = true
             return false
         }

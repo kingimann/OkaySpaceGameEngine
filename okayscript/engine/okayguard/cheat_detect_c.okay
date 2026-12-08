@@ -1,0 +1,475 @@
+module engine.okayguard.cheat_detect_c
+import okay.mem
+import okay.math
+import engine.math.vec3 as v3
+import engine.okayguard.detect_settings as ds
+import engine.okayguard.detect_inspector as di
+import engine.okayguard.evidence_bundle as eb
+import engine.okayguard.cheat_detect as cd
+import engine.okayinput.text_bytes as tb
+
+// The C interface of cheat_detect.okay, detect_settings.okay, detect_inspector.okay and evidence_bundle.okay (an
+// `export "C"` list), in its own file as the other ports' `*_c.okay`. A detector is a handle (its settings, the world's
+// two hooks as C functions, and the inspector's observe memory); text in is a pointer and a count, text out a buffer and
+// its room (the whole length returned). Records come out as cheat_detect.okay's EvidenceText and SnapText lines, which
+// okayguard_detect_compare.cpp writes the same way from the C++.
+//   okay_guard_detect_new(ground, blocked) -> uint64_t, free(h), world(h, present bits, user), line(h, key, value, out)
+//   -> 0 or the error's length, text(h, out), log(h, out) (the callbacks' lines since the last call; cleared), advance(h, now), now(h),
+//   join, forget, seed_risk, ping, teleport, respawn, migration, boost, force, flight, move, input, aim, jump, press,
+//   shot, balance, grant, claim, item, release, ability, message -> bool, sequence -> bool, malformed, replay,
+//   correction, tick, clock, violation, risk(h, peer) -> float, action, count, suppressed, peers, evidence(h, peer, out),
+//   snapshots(h, peer, out), bundle(h, peer, ..., out), reset(h);
+//   field(i, out), find_field(key) -> int, field_value(h, i, out), set_field(h, key, value, out) -> 0 or the error's
+//   length, observe(h) -> bool, set_observe(h, on), ui_text(h, out), from_text(h, text, out) -> 0 or the error's length;
+//   scrub(text, maxLen, out), parse_bundle(text, out) ("ok" or "error: " first), parse_f(text, out float) -> bool, parse_i, read_f(text,
+//   out float) -> used, remainder(x) (std::remainder(x, 360.0f))
+// Our own code.
+
+public struct CWorld : cd.World {
+    public unsigned int present   // 1: ground, 2: blocked
+    public extern "C" (unsigned long, float, float, float, ptr<float>) => bool ground
+    public extern "C" (unsigned long, float, float, float, float, float, float) => bool blocked
+    public unsigned long user
+    public function GroundAt(ref this, v3.Vec3 pos, ref float groundY) -> bool {
+        if ((present & 1) == 0) { return false }
+        float g = groundY
+        bool r = false
+        unsafe { r = ground(user, pos.x, pos.y, pos.z, &g as ptr<float>) }
+        groundY = g
+        return r
+    }
+    public function HasBlocked(ref this) -> bool { return (present & 2) != 0 }
+    public function StaticBlocked(ref this, v3.Vec3 a, v3.Vec3 b) -> bool {
+        if ((present & 2) == 0) { return false }
+        unsafe { return blocked(user, a.x, a.y, a.z, b.x, b.y, b.z) }
+    }
+}
+
+public struct Kept {
+    public cd.Detector d
+    public CWorld w
+    public di.ObserveMemory mem
+}
+
+function New(extern "C" (unsigned long, float, float, float, ptr<float>) => bool ground,
+             extern "C" (unsigned long, float, float, float, float, float, float) => bool blocked) -> unsigned long {
+    unsafe {
+        ptr<Kept> h = mem.Alloc(SizeOf<Kept>()) as ptr<Kept>
+        *h = Kept { d = cd.NewDetector(), w = CWorld { present = 0, ground = ground, blocked = blocked, user = 0 }, mem = di.ObserveMemory() }
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Kept> p = h as ptr<Kept>
+        Kept t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Kept>())
+    }
+}
+unsafe function K(unsigned long h) -> ptr<Kept> { return h as ptr<Kept> }
+
+function World(unsigned long h, unsigned int present, unsigned long user) {
+    unsafe {
+        (*K(h)).w.present = present
+        (*K(h)).w.user = user
+    }
+}
+// 0 when the line was taken, else the error's length (the error in `out`).
+function Line(unsigned long h, unsigned char[] key, unsigned char[] value, unsigned char[] out) -> unsigned long {
+    string err = string()
+    bool ok = false
+    unsafe { ok = ds.ParseLine(ref (*K(h)).d.settings, tb.FromC(key), tb.FromC(value), ref err) }
+    return if (ok) 0 else tb.ToC(err, out)
+}
+function Text(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(ds.ToText((*K(h)).d.settings), out) }
+}
+function Log(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe {
+        unsigned long n = tb.ToC((*K(h)).d.log, out)
+        (*K(h)).d.log.Clear()
+        return n
+    }
+}
+function Advance(unsigned long h, double now) {
+    unsafe { cd.Advance(ref (*K(h)).d, now) }
+}
+function Now(unsigned long h) -> double {
+    unsafe { return cd.Now((*K(h)).d) }
+}
+function Join(unsigned long h, unsigned int peer, double t) {
+    unsafe { cd.NoteJoin(ref (*K(h)).d, peer, t) }
+}
+function Forget(unsigned long h, unsigned int peer) {
+    unsafe { cd.ForgetPeer(ref (*K(h)).d, peer) }
+}
+function SeedRisk(unsigned long h, unsigned int peer, float risk, double t) {
+    unsafe { cd.SeedRisk(ref (*K(h)).d, peer, risk, t) }
+}
+function Ping(unsigned long h, unsigned int peer, float rtt) {
+    unsafe { cd.SetPing(ref (*K(h)).d, peer, rtt) }
+}
+function Teleport(unsigned long h, unsigned int peer, double t) {
+    unsafe { cd.NoteTeleport(ref (*K(h)).d, peer, t) }
+}
+function Respawn(unsigned long h, unsigned int peer, double t) {
+    unsafe { cd.NoteRespawn(ref (*K(h)).d, peer, t) }
+}
+function Migration(unsigned long h, double t) {
+    unsafe { cd.NoteHostMigration(ref (*K(h)).d, t) }
+}
+function Boost(unsigned long h, unsigned int peer, float mult, double until) {
+    unsafe { cd.NoteSpeedBoost(ref (*K(h)).d, peer, mult, until) }
+}
+function Force(unsigned long h, unsigned int peer, double until) {
+    unsafe { cd.NoteExternalForce(ref (*K(h)).d, peer, until) }
+}
+function Flight(unsigned long h, unsigned int peer, double until) {
+    unsafe { cd.NoteFlightAllowed(ref (*K(h)).d, peer, until) }
+}
+function Move(unsigned long h, unsigned int peer, unsigned char[] subject, float x, float y, float z, double t) {
+    unsafe {
+        ptr<Kept> k = K(h)
+        cd.OnMove(ref (*k).d, ref (*k).w, peer, tb.FromC(subject), v3.Vec3(x, y, z), t)
+    }
+}
+function Input(unsigned long h, unsigned int peer, float mx, float my, double t) {
+    unsafe { cd.OnInput(ref (*K(h)).d, peer, mx, my, t) }
+}
+function Aim(unsigned long h, unsigned int peer, float yaw, float pitch, double t) {
+    unsafe { cd.OnAim(ref (*K(h)).d, peer, yaw, pitch, t) }
+}
+function Jump(unsigned long h, unsigned int peer, double t) {
+    unsafe { cd.OnJump(ref (*K(h)).d, peer, t) }
+}
+function Press(unsigned long h, unsigned int peer, int button, double pressTime, double t) {
+    unsafe { cd.OnPress(ref (*K(h)).d, peer, button, pressTime, t) }
+}
+// flags: 1 hit, 2 headshot, 4 blocked by a wall, 8 bad origin, 16 out of range
+function ShotC(unsigned long h, unsigned int peer, double t, unsigned char[] weapon, unsigned int flags, float damage, float distance,
+               float offRay, float allowedOffRay) {
+    cd.Shot s = cd.Shot()
+    s.t = t
+    s.weapon = tb.FromC(weapon)
+    s.hit = (flags & 1) != 0
+    s.headshot = (flags & 2) != 0
+    s.blockedByWall = (flags & 4) != 0
+    s.badOrigin = (flags & 8) != 0
+    s.outOfRange = (flags & 16) != 0
+    s.damage = damage
+    s.distance = distance
+    s.offRay = offRay
+    s.allowedOffRay = allowedOffRay
+    unsafe { cd.OnShot(ref (*K(h)).d, peer, s) }
+}
+function Balance(unsigned long h, unsigned int peer, unsigned char[] key, float value, double t) {
+    unsafe { cd.SetBalance(ref (*K(h)).d, peer, tb.FromC(key), value, t) }
+}
+function Grant(unsigned long h, unsigned int peer, unsigned char[] key, float amount, double t) {
+    unsafe { cd.OnGrant(ref (*K(h)).d, peer, tb.FromC(key), amount, t) }
+}
+function Claim(unsigned long h, unsigned int peer, unsigned char[] key, float value, double t) {
+    unsafe { cd.OnClaimedValue(ref (*K(h)).d, peer, tb.FromC(key), value, t) }
+}
+function Item(unsigned long h, unsigned int peer, unsigned char[] uid, unsigned char[] name, double t) {
+    unsafe { cd.OnItemAcquire(ref (*K(h)).d, peer, tb.FromC(uid), tb.FromC(name), t) }
+}
+function Release(unsigned long h, unsigned int peer, unsigned char[] uid) {
+    unsafe { cd.OnItemRelease(ref (*K(h)).d, peer, tb.FromC(uid)) }
+}
+function AbilityC(unsigned long h, unsigned int peer, unsigned char[] name, double t) {
+    unsafe { cd.OnAbility(ref (*K(h)).d, peer, tb.FromC(name), t) }
+}
+function Message(unsigned long h, unsigned int peer, double t) -> bool {
+    unsafe { return cd.OnMessage(ref (*K(h)).d, peer, t) }
+}
+function Sequence(unsigned long h, unsigned int peer, unsigned long seq, double t) -> bool {
+    unsafe { return cd.OnSequence(ref (*K(h)).d, peer, seq, t) }
+}
+function Malformed(unsigned long h, unsigned int peer, unsigned char[] what, double t) {
+    unsafe { cd.OnMalformed(ref (*K(h)).d, peer, tb.FromC(what), t) }
+}
+function Replay(unsigned long h, unsigned int peer, double t) {
+    unsafe { cd.OnReplay(ref (*K(h)).d, peer, t) }
+}
+function Correction(unsigned long h, unsigned int peer, double t) {
+    unsafe { cd.OnCorrection(ref (*K(h)).d, peer, t) }
+}
+function Tick(unsigned long h, unsigned int peer, unsigned long tick, double t) {
+    unsafe { cd.OnClientTick(ref (*K(h)).d, peer, tick, t) }
+}
+function Clock(unsigned long h, unsigned int peer, double clientSeconds, double t) {
+    unsafe { cd.OnClock(ref (*K(h)).d, peer, clientSeconds, t) }
+}
+function Violation(unsigned long h, unsigned int peer, unsigned char[] what, unsigned char[] detail, double t, float scale) {
+    unsafe { cd.OnViolation(ref (*K(h)).d, peer, tb.FromC(what), tb.FromC(detail), t, scale) }
+}
+function RiskC(unsigned long h, unsigned int peer) -> float {
+    unsafe { return cd.Risk((*K(h)).d, peer) }
+}
+function ActionC(unsigned long h, unsigned int peer) -> int {
+    unsafe { return cd.Action((*K(h)).d, peer) }
+}
+function CountC(unsigned long h, unsigned int peer, int k) -> int {
+    unsafe { return cd.Count((*K(h)).d, peer, k) }
+}
+function SuppressedC(unsigned long h, unsigned int peer, int k) -> int {
+    unsafe { return cd.Suppressed((*K(h)).d, peer, k) }
+}
+function PeersC(unsigned long h) -> unsigned long {
+    unsafe { return cd.Peers((*K(h)).d) }
+}
+// The records, one per line; "-" for an unknown peer.
+function EvidenceC(unsigned long h, unsigned int peer, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        if (!cd.Known((*K(h)).d, peer)) {
+            s.Append("-")
+        } else {
+            List<eb.Evidence> ev = cd.EvidenceOf((*K(h)).d, peer)
+            for (unsigned long i = 0; i < ev.Length(); i++) {
+                cd.EvidenceText(ref s, ev[i])
+                s.PushByte(10)
+            }
+        }
+    }
+    return tb.ToC(s, out)
+}
+function SnapshotsC(unsigned long h, unsigned int peer, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        List<eb.Snap> sn = cd.SnapshotsOf((*K(h)).d, peer)
+        for (unsigned long i = 0; i < sn.Length(); i++) {
+            cd.SnapText(ref s, sn[i])
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+// A bundle's fields with their bits, after its JSON (what the tests compare).
+function BundleDump(ref string s, eb.Bundle b) {
+    s.AppendI64(b.version as long)
+    s.PushByte(32)
+    s.AppendU64(b.peer as unsigned long)
+    s.PushByte(32)
+    s.AppendHex(math.Bits(b.risk) as unsigned long, 8)
+    s.PushByte(32)
+    s.AppendHex(math.Bits(b.t), 16)
+    s.Append(if (b.truncated) " 1|" else " 0|")
+    s.Append(b.game)
+    s.PushByte(124)
+    s.Append(b.server)
+    s.PushByte(124)
+    s.Append(b.account)
+    s.PushByte(124)
+    s.Append(b.address)
+    s.PushByte(124)
+    s.Append(b.action)
+    s.PushByte(10)
+    for (unsigned long i = 0; i < b.counts.Length(); i++) {
+        s.Append("c ")
+        s.Append(b.counts[i].name)
+        s.PushByte(32)
+        s.AppendI64(b.counts[i].n as long)
+        s.PushByte(10)
+    }
+    for (unsigned long i = 0; i < b.thresholds.Length(); i++) {
+        s.Append("h ")
+        s.Append(b.thresholds[i].name)
+        s.PushByte(32)
+        s.AppendHex(math.Bits(b.thresholds[i].v) as unsigned long, 8)
+        s.PushByte(10)
+    }
+    for (unsigned long i = 0; i < b.evidence.Length(); i++) {
+        s.Append("e ")
+        cd.EvidenceText(ref s, b.evidence[i])
+        s.PushByte(10)
+    }
+    for (unsigned long i = 0; i < b.snaps.Length(); i++) {
+        s.Append("s ")
+        cd.SnapText(ref s, b.snaps[i])
+        s.PushByte(10)
+    }
+}
+// flags: 1 include the account, 2 include the address
+function BundleC(unsigned long h, unsigned int peer, unsigned int flags, int maxEvidence, int maxSnapshots, unsigned char[] server,
+                 unsigned char[] game, unsigned char[] account, unsigned char[] address, unsigned long maxBytes, unsigned char[] out)
+                 -> unsigned long {
+    cd.BundleOptions o = cd.BundleOptions()
+    o.includeAccount = (flags & 1) != 0
+    o.includeAddress = (flags & 2) != 0
+    o.maxEvidence = maxEvidence
+    o.maxSnapshots = maxSnapshots
+    o.server = tb.FromC(server)
+    o.game = tb.FromC(game)
+    eb.Bundle b = eb.Bundle()
+    unsafe { b = cd.MakeBundle((*K(h)).d, peer, o, tb.FromC(account), tb.FromC(address)) }
+    string s = eb.ToJson(b, maxBytes)
+    s.PushByte(10)
+    BundleDump(ref s, b)
+    return tb.ToC(s, out)
+}
+function ResetC(unsigned long h) {
+    unsafe { cd.Reset(ref (*K(h)).d) }
+}
+
+// ---- the inspector
+
+// Field i as "group|key|label|tip|isInt index|lo bits|hi bits|speed bits|fmt" ("" past the end).
+function FieldC(int i, unsigned char[] out) -> unsigned long {
+    string s = string()
+    if (i >= 0 && i < di.FIELD_COUNT) {
+        di.Field f = di.FieldAt(i)
+        s.Append(f.group)
+        s.PushByte(124)
+        s.Append(f.key)
+        s.PushByte(124)
+        s.Append(f.label)
+        s.PushByte(124)
+        s.Append(f.tip)
+        s.Append(if (f.isInt) "|1 " else "|0 ")
+        s.AppendI64(f.index as long)
+        s.PushByte(124)
+        s.AppendHex(math.Bits(f.lo) as unsigned long, 8)
+        s.PushByte(124)
+        s.AppendHex(math.Bits(f.hi) as unsigned long, 8)
+        s.PushByte(124)
+        s.AppendHex(math.Bits(f.speed) as unsigned long, 8)
+        s.PushByte(124)
+        s.Append(f.fmt)
+    }
+    return tb.ToC(s, out)
+}
+function FindFieldC(unsigned char[] key) -> int { return di.FindField(tb.FromC(key)) }
+function FieldValueC(unsigned long h, int i, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(di.FieldValueText((*K(h)).d.settings, di.FieldAt(i)), out) }
+}
+function SetFieldC(unsigned long h, unsigned char[] key, unsigned char[] value, unsigned char[] out) -> unsigned long {
+    string err = string()
+    bool ok = false
+    unsafe { ok = di.SetField(ref (*K(h)).d.settings, tb.FromC(key), tb.FromC(value), ref err) }
+    return if (ok) 0 else tb.ToC(err, out)
+}
+function ObserveC(unsigned long h) -> bool {
+    unsafe { return di.IsObserveMode((*K(h)).d.settings) }
+}
+function SetObserveC(unsigned long h, bool on) {
+    unsafe {
+        ptr<Kept> k = K(h)
+        di.SetObserveMode(ref (*k).d.settings, on, ref (*k).mem)
+    }
+}
+function UiTextC(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(di.ToText((*K(h)).d.settings), out) }
+}
+function FromTextC(unsigned long h, unsigned char[] text, unsigned char[] out) -> unsigned long {
+    string err = string()
+    bool ok = false
+    unsafe { ok = di.FromText(ref (*K(h)).d.settings, tb.FromC(text), ref err) }
+    return if (ok) 0 else tb.ToC(err, out)
+}
+
+// ---- without a detector
+
+function ScrubC(unsigned char[] text, unsigned long maxLen, unsigned char[] out) -> unsigned long {
+    return tb.ToC(eb.Scrub(tb.FromC(text), maxLen), out)
+}
+// The bundle read back: "ok\n", its JSON and its fields (BundleDump); or "error: " and the error.
+function ParseBundleC(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    eb.Bundle b = eb.Bundle()
+    string err = string()
+    if (!eb.Parse(tb.FromC(text), ref b, ref err)) {
+        string e = string("error: ")
+        e.Append(err)
+        return tb.ToC(e, out)
+    }
+    string s = string("ok\n")
+    s.Append(eb.ToJson(b, 0))
+    s.PushByte(10)
+    BundleDump(ref s, b)
+    return tb.ToC(s, out)
+}
+function ParseFC(unsigned char[] text, ptr<float> out) -> bool {
+    float f = 0.0
+    bool ok = ds.ParseF(tb.FromC(text), ref f)
+    unsafe { *out = f }
+    return ok
+}
+function ParseIC(unsigned char[] text, ptr<int> out) -> bool {
+    int v = 0
+    bool ok = ds.ParseI(tb.FromC(text), ref v)
+    unsafe { *out = v }
+    return ok
+}
+function RemainderC(float x) -> float { return cd.Remainder360(x) }
+function ReadFC(unsigned char[] text, ptr<float> out) -> unsigned long {
+    float f = 0.0
+    unsigned long n = ds.ReadF32Prefix(tb.FromC(text), ref f)
+    unsafe { *out = f }
+    return n
+}
+
+export "C" "okay_guard_detect_" {
+    new = New
+    free = Free
+    world = World
+    line = Line
+    text = Text
+    log = Log
+    advance = Advance
+    now = Now
+    join = Join
+    forget = Forget
+    seed_risk = SeedRisk
+    ping = Ping
+    teleport = Teleport
+    respawn = Respawn
+    migration = Migration
+    boost = Boost
+    force = Force
+    flight = Flight
+    move = Move
+    input = Input
+    aim = Aim
+    jump = Jump
+    press = Press
+    shot = ShotC
+    balance = Balance
+    grant = Grant
+    claim = Claim
+    item = Item
+    release = Release
+    ability = AbilityC
+    message = Message
+    sequence = Sequence
+    malformed = Malformed
+    replay = Replay
+    correction = Correction
+    tick = Tick
+    clock = Clock
+    violation = Violation
+    risk = RiskC
+    action = ActionC
+    count = CountC
+    suppressed = SuppressedC
+    peers = PeersC
+    evidence = EvidenceC
+    snapshots = SnapshotsC
+    bundle = BundleC
+    reset = ResetC
+    field = FieldC
+    find_field = FindFieldC
+    field_value = FieldValueC
+    set_field = SetFieldC
+    observe = ObserveC
+    set_observe = SetObserveC
+    ui_text = UiTextC
+    from_text = FromTextC
+    scrub = ScrubC
+    parse_bundle = ParseBundleC
+    parse_f = ParseFC
+    parse_i = ParseIC
+    read_f = ReadFC
+    remainder = RemainderC
+}

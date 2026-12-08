@@ -10,7 +10,9 @@
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/Device.hpp"
 #include "okay/Render/OkayRenderer/FramePasses.hpp"
+#include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Math/Mat4.hpp"
+#include "okay/Render/Lighting.hpp"   // LightSample
 #include "okay/Math/Vec3.hpp"
 
 #include <cstdint>
@@ -46,11 +48,42 @@ struct VolumetricFogInput {
     TextureHandle shadowMap;        ///< the cascades' atlas (a compare texture)
     int lights = 0;                 ///< point / spot lights, at most 8
     float lightPos[8 * 4] = {}, lightDir[8 * 4] = {}, lightColor[8 * 4] = {}, lightCone[8 * 4] = {};
+    /// Per light: x its first tile in the local shadow atlas (-1: no shadow), y tiles (1 a spot, 6 a point light), z strength.
+    float lightShadow[8 * 4] = {-1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0};
+    const float* localMatrices = nullptr;   ///< 16 tiles x 16 floats: world -> a tile's (u, v, depth); only lights whose
+                                            ///< tiles are all among the first 16 get shadows in the fog
+    int localGrid = 4;                      ///< tiles per side of the local atlas (4; 8 when the light clusters grow it)
+    TextureHandle localShadowMap;           ///< the local atlas (a compare texture); invalid: no local shadows
+    bool localRowsFromBottom = true;        ///< texture rows start at the bottom (OpenGL)
     float depthFar = 1.0f;          ///< the distance the linear depth picture's 1.0 stands for
+    /// Ray-traced global illumination (SceneRenderer, "Ray-traced global illumination"): its probes' mean radiance scales the
+    /// fog colour's scattered light where they are (a dark closed room's fog is dark, a lit corridor's bright), relative to
+    /// `giAmbient` (the luminance of the ambient light the fog colour stands for). Invalid `giProbes`: the fog colour as is.
+    ComputeBufferHandle giProbes;
+    float giGrid[4] = {0, 0, 0, 0};     ///< xyz probe counts, w the probes' first record
+    float giOrigin[4] = {0, 0, 0, 1};   ///< xyz probe (0, 0, 0), w the spacing
+    float giStride = 0.0f;              ///< records per probe
+    float giAmbient = 1.0f;
+    /// The physical atmosphere (Sky.hpp; null: none): its air scatters the sun (through the transmittance table) and the
+    /// sky's light (the multiple scattering table) in every cell, the aerial perspective.
+    const AtmosphereLuts* atmosphere = nullptr;
+    /// The clouds' shadow on the sun's light (invalid: none): the texture holding it, its square on the ground (x, z of
+    /// the corner and the side, world units) and its region in the texture (origin and size, texture coordinates).
+    TextureHandle cloudShadow;
+    float cloudRect[3] = {0, 0, 1};
+    float cloudUv[4] = {0, 0, 1, 1};
+    const SkySettings* sky = nullptr;
 };
 
 class VolumetricFog {
 public:
+    /// The point and spot lights the froxel pass takes (at most `cap`, kMaxLights): ChooseLights' order among them
+    /// (ShadowSetup.hpp: brightness, reach and distance to this view; a light kept last frame counts 1.25 times, so the
+    /// choice is steady). Returns their places in `lights`, most important first; `kept` carries last frame's choice.
+    static constexpr std::size_t kMaxLights = 8;
+    static std::vector<int> ChooseLights(const std::vector<LightSample>& lights, const Mat4& vp, const Vec3& eye,
+                                         std::vector<std::uint8_t>& kept, std::size_t cap = kMaxLights);
+
     VolumetricFog() = default;
     ~VolumetricFog() { Destroy(); }
     VolumetricFog(const VolumetricFog&) = delete;
@@ -82,6 +115,7 @@ private:
     bool EnsureResources(const VolumetricFogSettings& s, int w, int h, TextureFormat format);
     Device* m_dev = nullptr;
     ProgramHandle m_scatter, m_integrate;
+    int m_probesStage = -1;               // the scatter program's `probes` buffer (ray-traced GI)
     int m_stage[2][2] = {{0, 1}, {0, 1}};   // per program: the stage of the cells (cellsOut / cellsIn) and of `result`
     PassProgram m_atlasProg, m_apply;
     PassProgram m_debugCopy;      // DebugReadAtlas's copy (post.okayshader with a copy surface), made on first use

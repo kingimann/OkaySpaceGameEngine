@@ -1,17 +1,21 @@
 // OkayRenderer: screen-space reflections (ScreenEffects.hpp). For each pixel of a surface that reflects (motion.okayshader
-// MODE 1: its normal and roughness; MODE 2: the weight lit.okayshader gives its environment's specular reflection, the
-// split sum F0 A + F90 B, faded out on rough surfaces), the view ray is reflected about the normal and marched through
-// the frame's distances (motion.okayshader MODE 0, b): a step whose point lies behind the surface seen there (by less
-// than a thickness) is a hit, refined by halving the last step four times; the frame's colour there is the reflection.
-// The reflection shares lit's weight: where the ray hits, what it hits takes the place of the environment term lit added
-// (colour + weight x (hit - environment in that direction at that roughness), the environment read from the same atlas
-// tiles lit reads, or lit's sky gradient when there is no atlas); where it misses, lit's environment term stays, so
-// nothing is counted twice. Faded near the picture's edges and where the ray turns back towards the camera. With
-// temporal anti-aliasing on, each frame starts its march at a different offset inside the first step, and the history
-// smooths the result.
+// MODE 1: its normal and roughness; MODE 2: the weight lit.okayshader gives its environment reflection, the split sum
+// with multiple scattering, faded only on the roughest surfaces), the view ray is reflected about the normal and marched
+// through the frame's distances (motion.okayshader MODE 0, b): a step whose point lies behind the surface seen there (by
+// less than a thickness) is a hit, refined by halving the last step four times; the frame's colour there is the
+// reflection. The reflection shares lit's weight: where the ray hits, what it hits takes the place of the environment
+// term lit added (colour + weight x (hit - environment in that direction), read from the same prefiltered environment
+// cube level lit reads for that roughness, or lit's sky gradient without the cube); where it misses, lit's term stays, so
+// nothing is counted twice. On a rough surface (MODE 1's alpha) the hit colour comes from blurred copies of the frame,
+// chosen by the reflected cone's width. Faded near the picture's edges and where the ray turns back towards the camera.
+// With temporal anti-aliasing on, each frame starts its march at a different offset inside the first step (and every
+// pixel at its own, by a per-pixel noise), and the history smooths the result.
 // Written from the general description of screen-space ray marching against a depth buffer, our own code.
+// MASK (1): instead of the frame, where the march hit something (r = 1) or not (r = 0): ray tracing's reflection pass
+// reads it next frame and traces only the pixels SSR missed (SceneRenderer, "SSR first, rays for the misses").
 shader "Okay/SSR";
 program;
+define MASK = 0;
 
 attribute vec2 a_position;
 varying vec2 v_uv;
@@ -23,15 +27,16 @@ uniform vec4 u_ssrParams;  // x thickness (world units), y overall strength, z s
 uniform vec4 u_ssrSkyTop;
 uniform vec4 u_ssrSkyHorizon;
 uniform vec4 u_ssrSkyBottom;
-uniform vec4 u_ssrMode;    // x 1 when lit works in linear light (filmic): the environment as lit adds it
-uniform vec4 u_env;        // x 1 the environment atlas is bound, y its last specular level (lit.okayshader's u_env)
-uniform vec4 u_envRect[9]; // the atlas's tiles: 0..5 the environment prefiltered for roughness k / 5
-uniform vec4 u_envAtlas;   // x, y the atlas size in texels
+uniform vec4 u_ssrMode;    // x 1 when lit added its sky reflection (the skybox is on), y 1 / (2 tan(fovY / 2)), z height in pixels,
+                           // w 1: lit's reflection came from the environment cube (env), read at the surface's roughness
+                           // (MODE 1's alpha x u_ssrSkyBottom.w levels), turned to display colours when u_ssrSkyTop.w is 0
 texture frame;
+texture blurHalf;          // the frame blurred at half and quarter size (ssrblur.okayshader): rough surfaces' reflections
+texture blurQuarter;
 texture motion;
 texture surface;
 texture weight;
-texture envMap;            // the environment atlas (a 1 x 1 white picture without it)
+texture env cube;          // lit's environment cube (EnvironmentLight; a black cube when there is none)
 
 vertex {
     v_uv = a_position * 0.5 + 0.5;
@@ -47,6 +52,7 @@ fragment {
     vec4 wt = sampleLevel(weight, fl + uv * one, 0.0) * u_ssrParams.y;
     float k = wt.a;
     color = c;
+    if (MASK > 0.5) color = vec4(0.0, 0.0, 0.0, 1.0);
     if (k > 0.001 && mo.a > 0.5) {
         vec2 ndc = uv * 2.0 - 1.0;
         vec4 a = u_ssrInvViewProj * vec4(ndc, -1.0, 1.0);
@@ -55,32 +61,20 @@ fragment {
         vec3 pos = u_ssrEye.xyz + dir * mo.b;
         vec3 n = normalize(sf.xyz);
         vec3 r = reflect(dir, n);
-        // The environment lit reflected in this direction (lit.okayshader's split-sum term without its weight): two
-        // prefiltered levels of the atlas by roughness (the octahedral map, +Y the pole), or lit's sky gradient.
-        vec3 sky = vec3(0.0);
-        if (u_env.x > 0.5) {
-            float rs1 = abs(r.x) + abs(r.y) + abs(r.z);
-            vec2 rp = r.xz / max(rs1, 0.000001);
-            if (r.y < 0.0) rp = (vec2(1.0) - abs(rp.yx)) * vec2(rp.x >= 0.0 ? 1.0 : -1.0, rp.y >= 0.0 ? 1.0 : -1.0);
-            vec2 ruv = rp * 0.5 + 0.5;
-            float lv = clamp(sf.a, 0.045, 1.0) * u_env.y;   // dup-allow: .okayshader has no shared functions; the same two-level atlas read as lit.okayshader, so SSR subtracts exactly what lit added
-            float l0 = floor(lv);
-            float l1 = min(l0 + 1.0, u_env.y);
-            vec4 ra = u_envRect[l0];
-            vec4 rb = u_envRect[l1];
-            float ta0 = ra.z * u_envAtlas.x;
-            float tb0 = rb.z * u_envAtlas.x;
-            vec3 ea = sampleLevel(envMap, ra.xy + clamp(ruv, vec2(0.5 / ta0), vec2(1.0 - 0.5 / ta0)) * ra.zw, 0.0).rgb;
-            vec3 eb = sampleLevel(envMap, rb.xy + clamp(ruv, vec2(0.5 / tb0), vec2(1.0 - 0.5 / tb0)) * rb.zw, 0.0).rgb;
-            sky = mix(ea, eb, lv - l0);
-            if (u_ssrMode.x < 0.5) sky = pow(max(sky, vec3(0.0)), vec3(1.0 / 2.2));   // the atlas is linear light
-        } else {
-            float ry = clamp(r.y, -1.0, 1.0);
-            sky = mix(u_ssrSkyHorizon.rgb, ry >= 0.0 ? u_ssrSkyTop.rgb : u_ssrSkyBottom.rgb, abs(ry));
+        // The sky in the reflected direction: the gradient above the horizon towards the top, below towards the bottom.
+        vec3 sky = mix(u_ssrSkyHorizon.rgb, u_ssrSkyTop.rgb, clamp(r.y, 0.0, 1.0));
+        if (r.y < 0.0) sky = mix(u_ssrSkyHorizon.rgb, u_ssrSkyBottom.rgb, clamp(-r.y, 0.0, 1.0));
+        if (u_ssrMode.w > 0.5) {   // what lit added: the environment cube at this roughness (not the gradient)
+            sky = sampleLevel(env, r, sf.a * u_ssrSkyBottom.w).rgb;
+            if (u_ssrSkyTop.w < 0.5) sky = pow(max(sky, vec3(0.0)), vec3(1.0 / 2.2));
         }
         float steps = u_ssrParams.w;
         float stepLen = u_ssrEye.w / steps;
-        float tRay = stepLen * u_ssrParams.z + 0.02;
+        // The start inside the first step: the frame's offset turned by a per-pixel interleaved gradient noise (J. Jimenez
+        // 2014), so neighbouring pixels step at different places (noise TAA smooths, not bands along the floor).
+        vec2 q = fragcoord.xy + vec2(44.7, 44.7) * u_ssrParams.z;   // moved every frame, so the frames' patterns differ
+        float ign = fract(52.9829189 * fract(dot(q, vec2(0.06711056, 0.00583715))));
+        float tRay = stepLen * fract(u_ssrParams.z + ign) + 0.02;
         float hit = 0.0;
         float lo = 0.0;
         vec2 hitUv = uv;
@@ -94,7 +88,8 @@ fragment {
                 } else {
                     vec4 m = sampleLevel(motion, fl + puv * one, 0.0);
                     float rayD = length(p - u_ssrEye.xyz);
-                    if (m.a > 0.5 && rayD > m.b && rayD < m.b + u_ssrParams.x) {
+                    // A step longer than the thickness would jump past a surface's back: the step counts as thick enough.
+                    if (m.a > 0.5 && rayD > m.b && rayD < m.b + max(u_ssrParams.x, stepLen)) {
                         hit = 1.0;
                         hitUv = puv;
                     } else {
@@ -105,6 +100,7 @@ fragment {
             }
         }
         vec3 outc = c.rgb;
+        if (MASK > 0.5) outc = vec3(0.0);
         if (hit > 0.5 && hit < 1.5) {
             // Refine between the last miss and the hit: four halvings.
             float hi = tRay;
@@ -119,10 +115,21 @@ fragment {
             vec2 e = min(hitUv, vec2(1.0) - hitUv);
             float edge = clamp(min(e.x, e.y) * 10.0, 0.0, 1.0);
             float back = 1.0 - smoothstep(0.6, 1.0, dot(r, -dir));   // a ray turned back at the camera sees what is not drawn
-            vec3 hc = sampleLevel(frame, fl + hitUv * one, 0.0).rgb;
+            // A rough surface reflects a cone: its width where the ray hit (roughness x the ray's length, in pixels at the
+            // hit's distance) picks the sharp frame, the half-size or the quarter-size blur, blended between them.
+            vec4 mh = sampleLevel(motion, fl + hitUv * one, 0.0);
+            float cone = sf.a * 0.6 * hi * u_ssrMode.y / max(mh.b, 0.001) * u_ssrMode.z;
+            float lv = clamp(log2(max(cone, 1.0)) * 0.5, 0.0, 2.0);
+            vec3 h0c = sampleLevel(frame, fl + hitUv * one, 0.0).rgb;
+            vec3 h1c = sampleLevel(blurHalf, fl + hitUv * one, 0.0).rgb;
+            vec3 h2c = sampleLevel(blurQuarter, fl + hitUv * one, 0.0).rgb;
+            vec3 hc = lv < 1.0 ? mix(h0c, h1c, lv) : mix(h1c, h2c, lv - 1.0);
             vec3 replaced = c.rgb + wt.rgb * (hc - sky);
+            if (u_ssrMode.x < 0.5) replaced = c.rgb * (1.0 - clamp(k, 0.0, 1.0)) + wt.rgb * hc;
             outc = mix(c.rgb, max(replaced, vec3(0.0)), edge * back);
+            if (MASK > 0.5) outc = vec3(edge * back > 0.5 ? 1.0 : 0.0, 0.0, 0.0);
         }
         color = vec4(outc, c.a);
+        if (MASK > 0.5) color = vec4(outc.r, 0.0, 0.0, 1.0);
     }
 }

@@ -61,6 +61,11 @@ struct BtValue {
     static bool TypeFromName(const std::string& n, Type& out);
 };
 
+/// The live object an object value's id names (BehaviorTree.cpp: the scene's instance table): its name, and its
+/// position (false when there is no such object, or it has no transform).
+bool BtLiveObjectName(std::uint64_t id, std::string& name);
+bool BtLiveObjectPosition(std::uint64_t id, Vec3& position);
+
 /// Named, typed values an NPC's tree, its scripts and the editor read and write.
 /// The tree declares the keys and their defaults; a runner may override them.
 class Blackboard {

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <vector>
 
 inline uint32_t Bits(float f) {
     uint32_t b;
@@ -159,6 +160,19 @@ std::string BufferText(F f) {
     return s;
 }
 
+// The bytes of `s` for a C function that takes text as a pointer and a count.
+inline const uint8_t* CBytes(const std::string& s) { return reinterpret_cast<const uint8_t*>(s.data()); }
+// BufferText for a C function that writes uint8_t (the `*_c.okay` interfaces): f(out, room) -> the whole length.
+template <class F>
+std::string CBufferText(F f) {
+    return BufferText([&](char* b, uint64_t n) { return f(reinterpret_cast<uint8_t*>(b), n); });
+}
+// One item of `v`, picked by `r`.
+template <class T>
+const T& PickFrom(InputRandom& r, const std::vector<T>& v) {
+    return v[r.Below(uint32_t(v.size()))];
+}
+
 // Bytes for a difference line: printable ASCII as it is, every other byte as \xNN.
 inline std::string ShownBytes(const std::string& s) {
     std::string o;
@@ -186,6 +200,45 @@ inline bool SameTextShown(const std::string& a, const std::string& b, const char
     return false;
 }
 
+// A float's and a double's bits in hex ("%08x", "%016llx"), as the `*_c.okay` interfaces write them.
+inline std::string Hex32(float f) {
+    char b[12];
+    std::snprintf(b, sizeof b, "%08x", Bits(f));
+    return b;
+}
+inline std::string Hex64(double d) {
+    uint64_t u;
+    std::memcpy(&u, &d, 8);
+    char b[20];
+    std::snprintf(b, sizeof b, "%016llx", (unsigned long long)u);
+    return b;
+}
+// A text from a C function that fills a buffer and returns the whole length, called once with 4 KiB of room and again
+// with the exact room only when it did not fit (for the calls whose answer does not change when repeated; a call that
+// changes state, such as one that hands out and clears a log, must answer within the first room).
+template <class F>
+std::string RoomText(F f) {
+    std::string b(4096, '\0');
+    const uint64_t n = f(reinterpret_cast<uint8_t*>(&b[0]), b.size());
+    if (n > b.size()) {
+        b.assign(n, '\0');
+        f(reinterpret_cast<uint8_t*>(&b[0]), b.size());
+    }
+    b.resize(n);
+    return b;
+}
+// SameTextShown, counted: one more in TextsCompared() for each call and in CountedBad() for each that differs.
+inline int& TextsCompared() {
+    static int n = 0;
+    return n;
+}
+inline int& CountedBad();
+inline bool SameTextCounted(const std::string& a, const std::string& b, const char* what, int i) {
+    ++TextsCompared();
+    if (SameTextShown(a, b, what, i)) return true;
+    ++CountedBad();
+    return false;
+}
 // Repository inputs (the ports of the engine's Core, design note 86): the repository's root folder is
 // OKAY_INTEROP_ROOT (run_interop.sh sets it), else ../../.. (the runner starts each program in okayscript/native/tests).
 inline std::string RepoRoot() {
@@ -245,6 +298,27 @@ inline int RandInt(InputRandom& r, int lo, int hi) { return lo + int(r.Below(uin
 inline float RandPixel(InputRandom& r, float lo, float hi) {
     if (r.Below(3) == 0) return float(RandInt(r, int(lo), int(hi)));
     return RandIn(r, lo, hi);
+}
+
+// A double's 16 hex digits, and a float's 8 (the debug ports' texts, debug_*_compare: numbers compared by their bits).
+inline std::string HexBits(double v) {
+    uint64_t b;
+    std::memcpy(&b, &v, 8);
+    char t[20];
+    std::snprintf(t, sizeof t, "%016llx", (unsigned long long)b);
+    return t;
+}
+inline std::string HexBits(float v) {
+    char t[12];
+    std::snprintf(t, sizeof t, "%08x", (unsigned)Bits(v));
+    return t;
+}
+// An okay::ConsoleSource (or a struct with its fields) as the debug ports' C interfaces write one: kind, path, guid,
+// component, node id, line, column and "valid" or "-", separated by 0x1f (debug_console_compare, debug_diagnostics_compare).
+template <class Src>
+void ConsoleSourceText(std::string& s, const Src& src) {
+    s += std::to_string((int)src.kind) + "\x1f" + src.path + "\x1f" + src.guid + "\x1f" + src.component + "\x1f" + src.nodeId +
+         "\x1f" + std::to_string(src.line) + "\x1f" + std::to_string(src.column) + "\x1f" + (src.Valid() ? "valid" : "-");
 }
 
 // glibc's float sinf and cosf are within one unit but not always correctly rounded (about 1 call in 80 for angles in

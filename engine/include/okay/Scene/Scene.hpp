@@ -540,6 +540,12 @@ public:
         float cloudDensity = 0.6f;    // 0..1 opacity of the cloud layer
         float cloudSpeed   = 1.0f;    // drift speed multiplier
         float cloudScale   = 1.0f;    // noise scale (bigger = larger clouds)
+        // The Procedural sky's air (OkayRenderer, docs/rendering/okay_renderer.md "Sky: atmosphere and clouds"): on, the
+        // sky's colours come from how air scatters sunlight and the clouds are volumetric; off, the gradient above.
+        // Saved as `skyair` when not the defaults.
+        bool  skyAtmosphere = true;
+        float skySunStrength = 16.0f;                         // the sun's brightness above the air (the sky's light)
+        Color skyGroundAlbedo = Color{0.3f, 0.3f, 0.3f, 1.0f};  // the ground's colour as the air sees it (light it gives back)
 
         // ---- Post-processing (GPU renderers; the software renderer keeps its
         // own output). With everything off / neutral the frame is untouched. ----

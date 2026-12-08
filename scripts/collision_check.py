@@ -385,7 +385,9 @@ def main():
         try: prs = L.gh_pages("/pulls?state=open", a.repo, 3)
         except Exception: prs = []
         try:
-            merged = {p["head"]["sha"] for p in L.gh_pages("/pulls?state=closed&sort=updated&direction=desc", a.repo, 12) if p.get("merged_at") and p.get("head")}
+            # A closed PR's head is finished work: merged, or closed unmerged (superseded). Its branch is not live until
+            # something new is pushed to it.
+            merged = {p["head"]["sha"] for p in L.gh_pages("/pulls?state=closed&sort=updated&direction=desc", a.repo, 12) if p.get("head")}
         except Exception: merged = set()
     br = a.branch[len("origin/"):] if a.branch and a.branch.startswith("origin/") else a.branch
     rep = build_report(root, comments, prs, a.base, a.behind, a.max_age_days, br, merged_heads=merged)

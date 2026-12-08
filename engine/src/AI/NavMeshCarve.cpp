@@ -6,6 +6,7 @@
 // their heights from the original polygon. Portals between the surviving rectangles are rebuilt from the
 // original portals, clipped to the rectangles that still touch.
 #include "okay/AI/NavMesh.hpp"
+#include "okay/Core/SafeCast.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -103,7 +104,8 @@ int NavCarveRects(const NavCarveVolume& v, float inflate, float strip, std::vect
         push(bx0, bx1, bz0, bz1);
         return 1;
     }
-    const int n = std::clamp((int)std::ceil(width / strip), 1, 64);
+    // SafeInt: a NaN or a count past int is the same on every CPU (a plain cast is undefined there).
+    const int n = std::clamp(SafeInt(std::ceil(width / strip)), 1, 64);
     for (int s = 0; s < n; ++s) {
         const float xa = bx0 + width * (float)s / (float)n, xb = bx0 + width * (float)(s + 1) / (float)n;
         float zlo = 1e30f, zhi = -1e30f;

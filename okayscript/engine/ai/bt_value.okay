@@ -1,0 +1,558 @@
+module bt_value
+import okay.math
+import okay.text
+import engine.core.cxx_stream as cs
+import engine.math.vec3 as v3
+
+// Behavior-tree values and the blackboard (engine/src/AI/BtValue.cpp: okay::BtValue's AsNumber, AsBool, AsString,
+// AsVector, IsSet, ==, ToText, FromText, Infer, Converted, TypeName and TypeFromName, and okay::Blackboard's Find, Set,
+// Declare, Remove, Clear, the getters and the version) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md section 102; docs/status/okayscript_migration.md, "AI and navigation").
+// The C++ stays the engine's code; nothing in the engine calls this yet. What needs the scene stays C++ (AsObject, the
+// visual-script conversions, Blackboard's GetGameObject and GetPosition); the live object an object value names is
+// asked of a World here (a list of the live objects' ids, names and positions), as the C++ asks BtLiveObjectName and
+// BtLiveObjectPosition.
+//
+// Text follows the C++ to the byte: white space and letter case are the "C" locale's (okay.text's Trim and ToLower), a
+// number is the whole of the trimmed text as strtof reads it (decimal, hexadecimal, inf, nan; the text ends at a 0 byte
+// as a C string does), a vector is three floats read as std::istringstream's >> reads them (engine.core.cxx_stream),
+// and a number is written as vs::VsValue::FormatNumber writes it (a whole number as an integer, else "%f" without the
+// zeros at the end). Written from our own C++, the C standard's strtof (7.22.1.3) and IEEE 754's rounding (to nearest,
+// ties to even); our own code. Its C interface is bt_value_c.okay; tests/okayscript_compare/interop/bt_value_compare.cpp
+// checks it against the C++.
+
+// BtValue::Type.
+public const int NUMBER = 0
+public const int BOOL = 1
+public const int STRING = 2
+public const int VECTOR = 3
+public const int OBJECT = 4
+
+// okay::BtValue.
+public struct Value {
+    public int type
+    public float number
+    public bool boolean
+    public string text            // String; for an Object, the object's name
+    public v3.Vec3 vector
+    public unsigned long objectId // Object: the live instance (0: look the name up)
+}
+
+function Zero3() -> v3.Vec3 { return v3.Vec3 { x = 0.0, y = 0.0, z = 0.0 } }
+
+public function Number(float v) -> Value {
+    return Value { type = NUMBER, number = v, boolean = false, text = string(), vector = Zero3(), objectId = 0 }
+}
+public function Bool(bool v) -> Value {
+    return Value { type = BOOL, number = 0.0, boolean = v, text = string(), vector = Zero3(), objectId = 0 }
+}
+public function String(string_view s) -> Value {
+    return Value { type = STRING, number = 0.0, boolean = false, text = string(s), vector = Zero3(), objectId = 0 }
+}
+public function Vector(v3.Vec3 v) -> Value {
+    return Value { type = VECTOR, number = 0.0, boolean = false, text = string(), vector = v, objectId = 0 }
+}
+public function Object(string_view name, unsigned long id) -> Value {
+    return Value { type = OBJECT, number = 0.0, boolean = false, text = string(name), vector = Zero3(), objectId = id }
+}
+// A copy of `v` (its text copied).
+public function Copy(Value v) -> Value {
+    return Value { type = v.type, number = v.number, boolean = v.boolean, text = v.text.Copy(), vector = v.vector,
+                   objectId = v.objectId }
+}
+
+// One live object: what BtLiveObjectName and BtLiveObjectPosition answer for its id.
+public struct LiveObject {
+    public unsigned long id
+    public string name
+    public bool hasTransform
+    public v3.Vec3 position
+}
+// The live objects (the scene's instance table, as far as these values ask it).
+public struct World {
+    public List<LiveObject> objects
+}
+public function EmptyWorld() -> World { return World { objects = List<LiveObject>() } }
+
+function FindLive(ref World w, unsigned long id) -> long {
+    if (id == 0) { return -1 }
+    for (unsigned long i = 0; i < w.objects.Length(); i++) {
+        if (w.objects[i].id == id) { return i as long }
+    }
+    return -1
+}
+
+// ---- text
+
+// vs::VsValue::FormatNumber.
+public function NumText(ref string out, float f) {
+    if (math.IsNan(f)) {
+        out.Append("nan")
+        return
+    }
+    if (math.IsInf(f)) {
+        out.Append(if (f < 0.0) "-inf" else "inf")
+        return
+    }
+    if (math.Abs(f) < 9.0e18 && f == ((f as long) as float)) {
+        out.AppendI64(f as long)
+        return
+    }
+    var s = string()
+    s.AppendFixed(f as double, 6)
+    string_view t = s.AsStr()
+    long dot = -1
+    for (unsigned long i = 0; i < t.length; i++) {
+        if (t[i] == 46) {
+            dot = i as long
+            break
+        }
+    }
+    unsigned long keep = t.length
+    if (dot >= 0) {
+        unsigned long last = t.length   // the last byte that is not '0' (there is one: the '.')
+        while (last > 0 && t[last - 1] == 48) { last-- }
+        keep = if (last - 1 > (dot as unsigned long)) last else dot as unsigned long
+    }
+    out.Append(ByteRange(t, 0, keep))
+}
+public function VecText(ref string out, v3.Vec3 v) {
+    NumText(ref out, v.x)
+    out.Append(" ")
+    NumText(ref out, v.y)
+    out.Append(" ")
+    NumText(ref out, v.z)
+}
+
+function HexDigit(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 97 && c <= 102) { return (c - 87) as int }
+    if (c >= 65 && c <= 70) { return (c - 55) as int }
+    return -1
+}
+
+// A hexadecimal number's digits from `at` (after "0x") to `end` (where strtod stopped: digits, a point, and a "p" with
+// its exponent), rounded once to a float (to nearest, ties to even, subnormals; too large is infinity).
+function HexF32(string_view s, unsigned long at, unsigned long end, bool negative) -> float {
+    unsigned long mant = 0
+    bool sticky = false
+    long exp2 = 0
+    bool point = false
+    unsigned long i = at
+    while (i < end) {
+        unsigned char c = s[i]
+        if (c == 46) {
+            point = true
+            i++
+            continue
+        }
+        int d = HexDigit(c)
+        if (d < 0) { break }
+        if (mant < 1152921504606846976) {   // below 2^60: room for one more digit
+            mant = mant * 16 + (d as unsigned long)
+            if (point) { exp2 -= 4 }
+        } else {
+            if (d != 0) { sticky = true }
+            if (!point) { exp2 += 4 }
+        }
+        i++
+    }
+    if (i < end && (s[i] == 112 || s[i] == 80)) {   // 'p' or 'P', then a signed decimal exponent
+        i++
+        bool eneg = false
+        if (i < end && (s[i] == 43 || s[i] == 45)) {
+            eneg = s[i] == 45
+            i++
+        }
+        long x = 0
+        while (i < end && s[i] >= 48 && s[i] <= 57) {
+            if (x < 1000000000) { x = x * 10 + ((s[i] - 48) as long) }
+            i++
+        }
+        exp2 += if (eneg) -x else x
+    }
+    unsigned int bits = 0
+    if (mant != 0) {
+        long len = 0
+        for (unsigned long m = mant; m != 0; m = m >> 1) { len++ }
+        long top = len - 1 + exp2                     // the value is in [2^top, 2^(top + 1))
+        long lsb = if (top - 23 < -149) -149 else top - 23   // the exponent of the result's last bit
+        long shift = lsb - exp2
+        unsigned long sig = 0
+        if (shift <= 0) {
+            sig = mant << ((0 - shift) as unsigned long)  // exact (mant has at most 24 bits then)
+        } else {
+            bool half = false
+            bool below = sticky
+            if (shift > 64) {
+                below = true
+            } else if (shift == 64) {
+                half = (mant >> 63) != 0
+                below = below || (mant & 9223372036854775807) != 0
+            } else {
+                unsigned long sh = shift as unsigned long
+                sig = mant >> sh
+                half = ((mant >> (sh - 1)) & 1) != 0
+                below = below || (mant & (((1 as unsigned long) << (sh - 1)) - 1)) != 0
+            }
+            if (half && (below || (sig & 1) != 0)) { sig++ }
+            if (sig == 16777216) {   // rounded up to 2^24
+                sig = 8388608
+                lsb++
+            }
+        }
+        if (sig >= 8388608) {   // a normal float
+            long biased = lsb + 23 + 127
+            if (biased >= 255) {
+                bits = 2139095040
+            } else {
+                bits = ((biased as unsigned int) << 23) | ((sig - 8388608) as unsigned int)
+            }
+        } else {
+            bits = sig as unsigned int   // a subnormal (or 0)
+        }
+    }
+    if (negative) { bits = bits | 2147483648 }
+    float out = 0.0
+    unsafe { (&out as ptr<unsigned int>)[0] = bits }
+    return out
+}
+
+// C's strtof on the start of `s` (white space first): the bytes it used (0: no number, `out` 0).
+public function Strtof(string_view s, ref float out) -> unsigned long {
+    double d = 0.0
+    int status = 0
+    unsigned long n = ReadF64Prefix(s, ref d, ref status)
+    out = 0.0
+    if (n == 0) { return 0 }
+    unsigned long i = 0
+    while (i < n && (s[i] == 32 || (s[i] >= 9 && s[i] <= 13))) { i++ }
+    unsigned long signAt = i
+    bool negative = false
+    if (s[i] == 43 || s[i] == 45) {
+        negative = s[i] == 45
+        i++
+    }
+    unsigned char c = s[i]
+    if (c == 105 || c == 73 || c == 110 || c == 78) {   // inf, infinity or nan: exact in a float
+        out = d as float
+        return n
+    }
+    if (c == 48 && i + 1 < n && (s[i + 1] == 120 || s[i + 1] == 88)) {   // "0x" and hex digits
+        out = HexF32(s, i + 2, n, negative)
+        return n
+    }
+    // A decimal number: its digits, point and exponent as ParseF32Status reads them (one rounding to a float).
+    var t = string()
+    if (negative) { t.Append("-") }
+    unsigned long k = i
+    bool digits = false
+    while (k < n && s[k] >= 48 && s[k] <= 57) {
+        t.PushByte(s[k])
+        digits = true
+        k++
+    }
+    if (!digits) { t.Append("0") }
+    if (k < n && s[k] == 46) {
+        k++
+        bool frac = false
+        var f = string()
+        while (k < n && s[k] >= 48 && s[k] <= 57) {
+            f.PushByte(s[k])
+            frac = true
+            k++
+        }
+        if (frac) {
+            t.Append(".")
+            t.Append(f.AsStr())
+        }
+    }
+    if (k < n) {   // the exponent: 'e' or 'E', a sign, digits
+        t.Append("e")
+        t.Append(ByteRange(s, k + 1, n))
+    }
+    float v = 0.0
+    ParseF32Status(t.AsStr(), ref v)
+    out = v
+    return n
+}
+
+// BtText's ParseNumber: the whole of the trimmed text as strtof reads it (what follows the number must be the end of the
+// text or a 0 byte, where a C string ends). False for an empty text or one with anything left over.
+public function ParseNumber(string_view s, ref float out) -> bool {
+    string_view t = Trim(s)
+    if (t.length == 0) { return false }
+    float v = 0.0
+    unsigned long end = Strtof(t, ref v)
+    if (end < t.length && t[end] != 0) { return false }
+    out = v
+    return true
+}
+
+// BtText's ParseVector: ',', '(' and ')' read as spaces, then three floats as a stream reads them.
+public function ParseVector(string_view s, ref v3.Vec3 out) -> bool {
+    var t = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        t.PushByte(if (c == 44 || c == 40 || c == 41) 32 else c)
+    }
+    var rd = cs.Over(t.AsStr())
+    v3.Vec3 v = Zero3()
+    rd.FloatStored(ref v.x)
+    rd.FloatStored(ref v.y)
+    rd.FloatStored(ref v.z)
+    if (rd.failed) { return false }
+    out = v
+    return true
+}
+
+// ---- BtValue
+
+// An object value that names or holds something.
+public function IsSet(Value v) -> bool { return v.type != OBJECT || v.objectId != 0 || v.text.Length() != 0 }
+
+public function AsNumber(Value v) -> float {
+    if (v.type == NUMBER) { return v.number }
+    if (v.type == BOOL) { return if (v.boolean) 1.0 else 0.0 }
+    if (v.type == STRING) {
+        float f = 0.0
+        return if (ParseNumber(v.text.AsStr(), ref f)) f else 0.0
+    }
+    if (v.type == VECTOR) { return v.vector.Magnitude() }
+    if (v.type == OBJECT) { return if (IsSet(v)) 1.0 else 0.0 }
+    return 0.0
+}
+
+public function AsBool(Value v) -> bool {
+    if (v.type == NUMBER) { return v.number != 0.0 }
+    if (v.type == BOOL) { return v.boolean }
+    if (v.type == STRING) {
+        string l = ToLower(Trim(v.text.AsStr()))
+        return l.Length() != 0 && l != "0" && l != "false"
+    }
+    if (v.type == VECTOR) { return v.vector.x != 0.0 || v.vector.y != 0.0 || v.vector.z != 0.0 }
+    if (v.type == OBJECT) { return IsSet(v) }
+    return false
+}
+
+public function AsString(ref World w, Value v) -> string {
+    var out = string()
+    if (v.type == NUMBER) {
+        NumText(ref out, v.number)
+    } else if (v.type == BOOL) {
+        out.Append(if (v.boolean) "true" else "false")
+    } else if (v.type == STRING) {
+        out.Append(v.text.AsStr())
+    } else if (v.type == VECTOR) {
+        VecText(ref out, v.vector)
+    } else if (v.type == OBJECT) {
+        long k = FindLive(ref w, v.objectId)
+        if (k >= 0) {
+            out.Append(w.objects[k as unsigned long].name.AsStr())
+        } else {
+            out.Append(v.text.AsStr())
+        }
+    }
+    return out
+}
+
+public function AsVector(ref World w, Value v) -> v3.Vec3 {
+    if (v.type == VECTOR) { return v.vector }
+    if (v.type == NUMBER) { return v3.Vec3 { x = v.number, y = v.number, z = v.number } }
+    if (v.type == STRING) {
+        v3.Vec3 r = Zero3()
+        return if (ParseVector(v.text.AsStr(), ref r)) r else Zero3()
+    }
+    if (v.type == OBJECT) {
+        long k = FindLive(ref w, v.objectId)
+        if (k >= 0 && w.objects[k as unsigned long].hasTransform) { return w.objects[k as unsigned long].position }
+        return Zero3()
+    }
+    return Zero3()
+}
+
+// BtValue::operator==.
+public function Equals(ref World w, Value a, Value o) -> bool {
+    if (a.type != o.type) { return AsString(ref w, a) == AsString(ref w, o) }
+    if (a.type == NUMBER) { return a.number == o.number }
+    if (a.type == BOOL) { return a.boolean == o.boolean }
+    if (a.type == STRING) { return a.text == o.text }
+    if (a.type == VECTOR) { return a.vector.x == o.vector.x && a.vector.y == o.vector.y && a.vector.z == o.vector.z }
+    if (a.type == OBJECT) {
+        if (a.objectId != 0 && o.objectId != 0) { return a.objectId == o.objectId }
+        return AsString(ref w, a) == AsString(ref w, o)
+    }
+    return false
+}
+
+public function ToText(ref World w, Value v) -> string {
+    if (v.type == BOOL) { return string(if (v.boolean) "1" else "0") }
+    if (v.type == OBJECT) { return v.text.Copy() }
+    return AsString(ref w, v)
+}
+
+public function FromText(int type, string_view s) -> Value {
+    if (type == NUMBER) {
+        float f = 0.0
+        ParseNumber(s, ref f)
+        return Number(f)
+    }
+    if (type == BOOL) {
+        string l = ToLower(Trim(s))
+        return Bool(l == "1" || l == "true" || l == "yes" || l == "on")
+    }
+    if (type == STRING) { return String(s) }
+    if (type == VECTOR) {
+        v3.Vec3 v = Zero3()
+        ParseVector(s, ref v)
+        return Vector(v)
+    }
+    if (type == OBJECT) { return Object(Trim(s), 0) }
+    return Number(0.0)
+}
+
+public function Infer(string_view s) -> Value {
+    string_view t = Trim(s)
+    float f = 0.0
+    if (ParseNumber(t, ref f)) { return Number(f) }
+    string l = ToLower(t)
+    if (l == "true" || l == "false") { return Bool(l == "true") }
+    bool space = false
+    for (unsigned long i = 0; i < t.length; i++) {
+        if (t[i] == 32) { space = true }
+    }
+    v3.Vec3 v = Zero3()
+    if (space && ParseVector(t, ref v)) { return Vector(v) }
+    return String(s)
+}
+
+// BtValue::Converted: `v` in this value's type (a number written into a bool key becomes a bool).
+public function Converted(ref World w, Value self, Value v) -> Value {
+    if (v.type == self.type) { return Copy(v) }
+    if (self.type == NUMBER) { return Number(AsNumber(v)) }
+    if (self.type == BOOL) { return Bool(AsBool(v)) }
+    if (self.type == STRING) {
+        string s = AsString(ref w, v)
+        return String(s.AsStr())
+    }
+    if (self.type == VECTOR) { return Vector(AsVector(ref w, v)) }
+    if (self.type == OBJECT) {
+        string s = AsString(ref w, v)
+        return Object(s.AsStr(), if (v.type == OBJECT) v.objectId else 0)
+    }
+    return Copy(v)
+}
+
+public function TypeName(int t) -> string_view {
+    if (t == BOOL) { return "bool" }
+    if (t == STRING) { return "string" }
+    if (t == VECTOR) { return "vector" }
+    if (t == OBJECT) { return "object" }
+    return "number"
+}
+
+public function TypeFromName(string_view n, ref int out) -> bool {
+    string l = ToLower(Trim(n))
+    if (l == "number" || l == "float" || l == "int") {
+        out = NUMBER
+        return true
+    }
+    if (l == "bool" || l == "boolean") {
+        out = BOOL
+        return true
+    }
+    if (l == "string" || l == "text") {
+        out = STRING
+        return true
+    }
+    if (l == "vector" || l == "vec3" || l == "position") {
+        out = VECTOR
+        return true
+    }
+    if (l == "object" || l == "gameobject") {
+        out = OBJECT
+        return true
+    }
+    return false
+}
+
+// ---- Blackboard
+
+public struct Entry {
+    public string name
+    public Value value
+}
+
+// okay::Blackboard: named, typed values, in the order they were first set or declared, and a version that bumps on
+// every change.
+public struct Board {
+    public List<Entry> entries
+    public unsigned int version
+}
+public function EmptyBoard() -> Board { return Board { entries = List<Entry>(), version = 0 } }
+
+public function Find(ref Board b, string_view name) -> long {
+    for (unsigned long i = 0; i < b.entries.Length(); i++) {
+        if (b.entries[i].name == name) { return i as long }
+    }
+    return -1
+}
+
+// Set: an existing key keeps its declared type (the value is converted); a new key takes the value's type.
+public function Set(ref Board b, ref World w, string_view name, Value v) {
+    if (name.length == 0) { return }
+    b.version = b.version +% 1
+    long k = Find(ref b, name)
+    if (k >= 0) {
+        Value cur = Copy(b.entries[k as unsigned long].value)
+        b.entries[k as unsigned long].value = Converted(ref w, cur, v)
+        return
+    }
+    b.entries.Push(Entry { name = string(name), value = Copy(v) })
+}
+
+// Declare (or redeclare) a key with its type and default.
+public function Declare(ref Board b, string_view name, Value def) {
+    if (name.length == 0) { return }
+    b.version = b.version +% 1
+    long k = Find(ref b, name)
+    if (k >= 0) {
+        b.entries[k as unsigned long].value = Copy(def)
+        return
+    }
+    b.entries.Push(Entry { name = string(name), value = Copy(def) })
+}
+
+public function Remove(ref Board b, string_view name) {
+    b.version = b.version +% 1
+    var kept = List<Entry>()
+    for (unsigned long i = 0; i < b.entries.Length(); i++) {
+        if (b.entries[i].name != name) {
+            kept.Push(Entry { name = b.entries[i].name.Copy(), value = Copy(b.entries[i].value) })
+        }
+    }
+    b.entries = kept
+}
+
+public function Clear(ref Board b) {
+    b.entries.Clear()
+    b.version = b.version +% 1
+}
+
+public function GetNumber(ref Board b, string_view name, float fallback) -> float {
+    long k = Find(ref b, name)
+    return if (k >= 0) AsNumber(b.entries[k as unsigned long].value) else fallback
+}
+public function GetBool(ref Board b, string_view name, bool fallback) -> bool {
+    long k = Find(ref b, name)
+    return if (k >= 0) AsBool(b.entries[k as unsigned long].value) else fallback
+}
+public function GetString(ref Board b, ref World w, string_view name, string_view fallback) -> string {
+    long k = Find(ref b, name)
+    if (k >= 0) { return AsString(ref w, b.entries[k as unsigned long].value) }
+    return string(fallback)
+}
+public function GetVector(ref Board b, ref World w, string_view name, v3.Vec3 fallback) -> v3.Vec3 {
+    long k = Find(ref b, name)
+    return if (k >= 0) AsVector(ref w, b.entries[k as unsigned long].value) else fallback
+}

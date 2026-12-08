@@ -2,11 +2,22 @@
 // override, the scene path on bgfx's Noop renderer (every call accepted, nothing drawn: the API and
 // the frame logic), the software renderer as the fallback, and the C interface. Pixels on a real API: okay_renderer_gl.
 #include "test_framework.hpp"
+#include "test_sandbox.hpp"
 #include "renderer_box_scene.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Render/OkayRenderer/Sky.hpp"
+#include "okay/Core/DisplaySettings.hpp"
+#include "okay/Components/WorldStreamer.hpp"
+#include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/OkayRenderer/RayTracing.hpp"
+#include "okay/Render/ModelImport.hpp"
+#include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Scene/SceneSerializer.hpp"
+#include <filesystem>
+#include <fstream>
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Optimize/MipBudget.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"
@@ -14,6 +25,7 @@
 #include "okay/Texture/Mip.hpp"
 #include "okay/Texture/Texture.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +35,11 @@ using namespace okay;
 using namespace okay::okr;
 
 namespace {
+// The end of a glTF file with one triangle (0,0,0) (1,0,0) (0,1,0) in an inline buffer: its accessor, view and buffer.
+const std::string kOneTriangleGltfData =
+    "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
+    "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+    "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]}";
 void SetEnv(const char* k, const char* v) {
 #if defined(_WIN32)
     _putenv_s(k, v ? v : "");
@@ -123,7 +140,8 @@ int main() {
             samplers += u.type == UniformType::Sampler;
             if (u.type == UniformType::ShadowSampler) { ++shadowSamplers; CHECK(u.name == "s_shadowMap" || u.name == "s_localShadowMap"); }
         }
-        CHECK(samplers == 9);         // albedo, normal, metal-roughness, emissive, AO, gloss, light masks, environment, probes
+        CHECK(samplers == 11);        // albedo, normal, metal-roughness, emissive, AO, gloss, light masks, environment cube,
+                                      // data picture (split-sum table, light probes), two reflection probes' cubes
         CHECK(shadowSamplers == 2);   // the sun and local shadow atlases, read with the hardware depth compare
         CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
         CHECK(SceneVertexLayout().Stride() == 60);
@@ -398,7 +416,7 @@ int main() {
                 sc->Screen().ssr.on = true;
                 for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
-                CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 5);   // motion, surface, weight, SSR, TAA
+                CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 7);   // motion, surface, weight, two blurs, SSR, TAA
                 CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
                 // Volumetric fog: with the scene's fog on and compute on the device it replaces the analytic fog.
                 b.s.renderSettings.fog = true;
@@ -449,6 +467,95 @@ int main() {
                 CHECK(on.shadowCasters >= on.cascades);           // the floor and the big cube still cast
             }
 
+            TEST_STEP("geometry streaming: an upload cap per frame, coarse LOD levels meanwhile, a memory budget, loaded cells first");
+            {
+                const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes(), budget0 = SceneRenderer::MeshBudgetBytes();
+                auto distinct = [](int i) { Mesh m = Mesh::Sphere(0.4f, 24); for (Vec3& v : m.vertices) v.y += 0.001f * (float)i; return m; };
+                const std::uint64_t one = (std::uint64_t)distinct(0).triangles.size() * 64u;   // MeshFor's estimate of one
+                // 1. The cap: 30 different meshes, room for about 4 a frame.
+                Scene cs{"cap"};
+                for (int i = 0; i < 30; ++i) {
+                    GameObject* go = cs.CreateGameObject("Ball");
+                    go->AddComponent<MeshRenderer>()->mesh = distinct(i);
+                    go->transform->localPosition = Vec3{(float)(i % 6) - 2.5f, 0.0f, (float)(i / 6) - 2.0f};
+                }
+                SunAndStart(cs);
+                const Vec3 ce{0, 8, 9};
+                SceneRenderer::MeshUploadCapBytes() = one * 4;
+                CHECK(r->RenderScene(cs, TestView(ce), ce, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats first = sc->LastStats();
+                int frames = 1;
+                while (frames < 20 && sc->LastStats().meshDeferred > 0) { r->RenderScene(cs, TestView(ce), ce, 64, 48, clear); ++frames; }
+                std::printf("  cap of 4 meshes a frame: first frame %u drawn, %u uploads, %u put off; all 30 after %d frames (%u drawn)\n",
+                            first.items, first.meshUploads, first.meshDeferred, frames, sc->LastStats().items);
+                CHECK(first.meshDeferred > 0 && first.meshUploads <= 5 && first.items < 30);
+                CHECK(sc->LastStats().meshDeferred == 0 && sc->LastStats().items == 30 && frames <= 10);
+                // 2. Coarse LOD levels meanwhile: two LOD objects whose full meshes do not both fit in one frame.
+                Scene ls{"lod"};
+                for (int i = 0; i < 2; ++i) {
+                    GameObject* go = ls.CreateGameObject("Rock");
+                    auto* mr = go->AddComponent<MeshRenderer>();
+                    mr->mesh = Mesh::Sphere(0.5f + 0.1f * (float)i, 48);
+                    go->AddComponent<LODGroup>()->Generate(mr->mesh);
+                    go->transform->localPosition = Vec3{(float)i * 2.0f - 1.0f, 0.0f, 0.0f};
+                }
+                SunAndStart(ls);
+                const Vec3 le{0, 1, 3};   // near: the camera's level is the full mesh
+                SceneRenderer::MeshUploadCapBytes() = (std::uint64_t)Mesh::Sphere(0.5f, 48).triangles.size() * 64u;
+                CHECK(r->RenderScene(ls, TestView(le), le, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats lod1 = sc->LastStats();
+                r->RenderScene(ls, TestView(le), le, 64, 48, clear);
+                r->RenderScene(ls, TestView(le), le, 64, 48, clear);
+                const SceneRenderer::Stats lod3 = sc->LastStats();
+                std::printf("  LOD: first frame %u drawn, %u with a coarser level; third frame %u drawn, %u coarser\n", lod1.items,
+                            lod1.lodFallbacks, lod3.items, lod3.lodFallbacks);
+                CHECK(lod1.lodFallbacks >= 1 && lod1.items == 2);   // both show at once, one of them coarse
+                CHECK(lod3.lodFallbacks == 0 && lod3.items == 2);
+                SceneRenderer::MeshUploadCapBytes() = cap0;
+                // 3. The budget: the cap scene's 30 meshes are on the device; looking away, a small budget drops the unused.
+                const Vec3 away{0, 8, 9};
+                const Mat4 awayVp = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(away, Vec3{0, 8, 30}, Vec3{0, 1, 0});
+                r->RenderScene(cs, TestView(ce), ce, 64, 48, clear);
+                const std::uint64_t residentAll = sc->LastStats().meshResidentBytes;
+                SceneRenderer::MeshBudgetBytes() = one * 3;
+                r->RenderScene(cs, awayVp, away, 64, 48, clear);
+                const SceneRenderer::Stats ev = sc->LastStats();
+                std::printf("  budget of 3 meshes: %llu bytes on the device before, %llu after (%u entries dropped)\n",
+                            (unsigned long long)residentAll, (unsigned long long)ev.meshResidentBytes, ev.meshEvicted);
+                CHECK(ev.meshEvicted >= 20 && ev.meshResidentBytes <= one * 4 && ev.meshResidentBytes < residentAll);
+                SceneRenderer::MeshBudgetBytes() = budget0;
+                r->RenderScene(cs, TestView(ce), ce, 64, 48, clear);   // back: they upload again
+                CHECK(sc->LastStats().meshUploads > 0);
+                // 4. Loaded cells first: objects behind the camera, handed over as a loaded cell, are uploaded before they show.
+                Scene ps{"cell"};
+                GameObject* cell = ps.CreateGameObject("Cell");
+                for (int i = 0; i < 6; ++i) {
+                    GameObject* go = ps.CreateGameObject("Crate");
+                    auto* cmr = go->AddComponent<MeshRenderer>();
+                    cmr->mesh = distinct(100 + i);
+                    cmr->castShadows = false;   // only the camera would see them
+                    go->transform->SetParent(cell->transform);
+                    go->transform->localPosition = Vec3{(float)i * 4.0f - 10.0f, 0.0f, -250.0f};   // past the shadows' reach
+                }
+                GameObject* here = ps.CreateGameObject("Here");
+                here->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                here->transform->localPosition = Vec3{0, 0, 10};   // in front of the first view
+                SunAndStart(ps);
+                const Vec3 pe{0, 2, 5};
+                const Mat4 front = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, 10}, Vec3{0, 1, 0});
+                const Mat4 back = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, -250}, Vec3{0, 1, 0});
+                r->RenderScene(ps, front, pe, 64, 48, clear);   // the crates are behind: not drawn, not uploaded
+                WorldStreamer::LoadedCellRoots().push_back(cell->InstanceId());
+                r->RenderScene(ps, front, pe, 64, 48, clear);
+                const SceneRenderer::Stats pre = sc->LastStats();
+                r->RenderScene(ps, back, pe, 64, 48, clear);
+                const SceneRenderer::Stats turned = sc->LastStats();
+                std::printf("  loaded cell: %u meshes uploaded before they showed; on turning round %u drawn, %u uploads\n",
+                            pre.meshPrefetched, turned.items, turned.meshUploads);
+                CHECK(pre.meshPrefetched == 6);
+                CHECK(turned.items >= 6 && turned.meshUploads == 0);
+            }
+
             TEST_STEP("a mesh that changes every frame is animated: one plain upload per frame, then still once it stops");
             {
                 MeshRenderer* boxMr = nullptr;
@@ -469,6 +576,20 @@ int main() {
                         CHECK(sc->LastStats().meshUploads == 0);
                     }
                     for (Vec3& v : boxMr->mesh.vertices) v.y -= 0.06f;   // as it was
+                    CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                    // A new mesh object at the same address each frame (what a freed mesh's address reused by a new scene
+                    // looks like): new arrays every time, so it is not animation; the in-place change above is.
+                    const Mesh keep = boxMr->mesh;
+                    std::uint32_t animated = 0;
+                    for (int f = 0; f < 5; ++f) {
+                        Mesh fresh = Mesh::Cube(1.0f + 0.01f * (float)f);
+                        boxMr->mesh = Mesh();
+                        boxMr->mesh = std::move(fresh);
+                        CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                        animated += sc->LastStats().animatedMeshes;
+                    }
+                    CHECK(animated == 0);
+                    boxMr->mesh = keep;
                     CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 }
             }
@@ -499,6 +620,91 @@ int main() {
                     CHECK(st.shadowDraws >= 1 && st.shadowDraws <= st.cascades);   // at most one draw per cascade
                 }
                 CHECK(dev->LastFrame().draws < 24);
+            }
+
+            TEST_STEP("clustered lighting: past 16 lights where the device has compute (the fixed list of 16 elsewhere)");
+            {
+                Scene lamps{"lamps"};
+                GameObject* floor = lamps.CreateGameObject("Floor");
+                floor->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                floor->transform->localScale = Vec3{30.0f, 0.2f, 30.0f};
+                for (int i = 0; i < 40; ++i) {
+                    GameObject* lamp = lamps.CreateGameObject("Lamp");
+                    auto* l = lamp->AddComponent<Light>();
+                    l->type = Light::Type::Point;
+                    l->range = 2.0f;
+                    lamp->transform->localPosition = Vec3{(float)(i % 8) * 3.0f - 10.5f, 1.0f, (float)(i / 8) * 3.0f - 6.0f};
+                }
+                lamps.Start(); lamps.Update(0.0f);
+                ApplySceneLight(lamps);
+                const Vec3 eye{0, 10, 12};
+                CHECK(r->RenderScene(lamps, TestView(eye), eye, 64, 48, clear) != nullptr);
+                if (sc) {
+                    const SceneRenderer::Stats& st = sc->LastStats();
+                    const bool compute = dev->GetComputeCaps().compute;
+                    std::printf("  40 lights: clustered %s, %u lights, %u dropped\n", st.clustered ? "yes" : "no", st.lights, st.lightsDropped);
+                    CHECK(st.clustered == compute);
+                    CHECK(st.lights + st.lightsDropped == 40);
+                    CHECK(st.lights == (compute ? 40u : 16u));
+                }
+                TEST_STEP("renderer switches (DisplaySettings): followed from the next frame, refused where the device cannot");
+                if (sc) {
+                    using RS = RendererSwitch;
+                    const SceneRenderer::ScreenSettings before = sc->Screen();   // the earlier steps' choices, put back below
+                    const bool cullBefore = SceneRenderer::GpuShadowCulling();
+                    const bool compute = dev->GetComputeCaps().compute;
+                    std::string reason;
+                    // What the renderer reported when it started: the compute features where this device has compute.
+                    CHECK(DisplaySettings::RendererSupported(RS::VolumetricFog, &reason) == compute);
+                    CHECK(DisplaySettings::RendererSupported(RS::ManyLights) == compute);
+                    CHECK(DisplaySettings::RendererSupported(RS::RayTracing) == compute && DisplaySettings::RendererSupported(RS::Clouds));
+                    const float occBefore = SceneRenderer::RayTracedOcclusion(), histBefore = SceneRenderer::RayTracedHistory();
+                    const bool giBefore = SceneRenderer::RayTracedGI(), reflBefore = SceneRenderer::RayTracedReflections();
+                    const int decalsBefore = SceneRenderer::DecalBudget();
+                    // Each change shows on the next frame.
+                    auto frame = [&]() { CHECK(r->RenderScene(lamps, TestView(eye), eye, 64, 48, clear) != nullptr); };
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::Reflections, 0));
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::AntiAliasing, 1));
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::AmbientOcclusion, 0));
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::GpuCulling, 0));
+                    frame();
+                    CHECK(!sc->Screen().ssr.on && sc->Screen().antiAliasing == AntiAliasing::EdgeSmoothing && !sc->Screen().ao);
+                    CHECK(!SceneRenderer::GpuShadowCulling());
+                    // Round 3: the ray-traced parts, the decals and the sky follow the same way.
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::Decals, 0) && DisplaySettings::SetRendererSwitch(RS::RayTracedGi, 0));
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::RayTracedDenoise, 0) && DisplaySettings::SetRendererSwitch(RS::RayTracedOcclusion, 0));
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::RayTracedReflections, 0) && DisplaySettings::SetRendererSwitch(RS::Atmosphere, 0));
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::CloudShadows, 0));
+                    frame();
+                    CHECK(SceneRenderer::DecalBudget() == 0 && !SceneRenderer::RayTracedGI() && SceneRenderer::RayTracedHistory() == 0.0f);
+                    CHECK(SceneRenderer::RayTracedOcclusion() == 0.0f && !SceneRenderer::RayTracedReflections());
+                    CHECK(!sc->Screen().sky.atmosphere && !sc->Screen().sky.cloudShadows && sc->Screen().sky.clouds);
+                    if (compute) {   // the light clusters off and on again: lit is built again between two frames
+                        CHECK(DisplaySettings::SetRendererSwitch(RS::ManyLights, 0));
+                        frame();
+                        CHECK(!sc->LastStats().clustered && sc->LastStats().lights == 16u);
+                        CHECK(DisplaySettings::SetRendererSwitch(RS::ManyLights, 1));
+                        frame();
+                        CHECK(sc->LastStats().clustered && sc->LastStats().lights == 40u);
+                    }
+                    // A switch the device cannot run is refused with the reason, and the renderer keeps it off.
+                    std::string why;
+                    DisplaySettings::SetRendererSupport(RS::VolumetricFog, false, "This graphics device has no compute shaders (test).");
+                    CHECK(!DisplaySettings::SetRendererSwitch(RS::VolumetricFog, 1, &why) && why.find("compute") != std::string::npos);
+                    DisplaySettings::SetQuality(2);   // a level: every switch back to High's (the Generation moves)
+                    frame();
+                    CHECK(!sc->Screen().fog.on && sc->Screen().ssr.on && sc->Screen().antiAliasing == AntiAliasing::Temporal);
+                    CHECK(SceneRenderer::GpuShadowCulling() && sc->Screen().ao && sc->Screen().aoHorizon);
+                    DisplaySettings::SetRendererSupport(RS::VolumetricFog, compute, "This graphics device has no compute shaders (Noop).");
+                    DisplaySettings::ResetToDefaults();
+                    frame();
+                    CHECK(sc->Screen().fog.on == compute);
+                    sc->Screen() = before;
+                    SceneRenderer::GpuShadowCulling() = cullBefore;
+                    SceneRenderer::RayTracedOcclusion() = occBefore; SceneRenderer::RayTracedHistory() = histBefore;
+                    SceneRenderer::RayTracedGI() = giBefore; SceneRenderer::RayTracedReflections() = reflBefore;
+                    SceneRenderer::DecalBudget() = decalsBefore;
+                }
             }
 
             TEST_STEP("one device per process");
@@ -585,6 +791,32 @@ int main() {
         CHECK(okr_last_frame_draws(c) == 1);
         std::vector<std::uint8_t> pixels(32 * 32 * 4, 7);
         CHECK(okr_read_target(c, t, pixels.data()) == 1);   // Noop: the call works; the bytes say nothing
+        // Textures of any format through the C interface: sizes, what the device takes, a BC1 2D chain, an RGBA8 cube,
+        // refusals with the reason.
+        CHECK(okr_texture_level_bytes(OKR_FORMAT_RGBA8, 3, 2) == 24 && okr_texture_level_bytes(OKR_FORMAT_RGBA16F, 2, 2) == 32);
+        CHECK(okr_texture_level_bytes(OKR_FORMAT_BC1, 5, 5) == 32 && okr_texture_level_bytes(OKR_FORMAT_BC7, 4, 4) == 16);
+        CHECK(okr_texture_level_bytes(2, 4, 4) == 0 && okr_texture_level_bytes(OKR_FORMAT_BC3, 0, 4) == 0);   // a depth format, a bad size
+        CHECK(okr_format_usable(c, OKR_FORMAT_RGBA8, 0) == 1 && okr_format_usable(c, OKR_FORMAT_RGBA8, 1) == 1);
+        CHECK(okr_format_usable(c, 3, 0) == 0);
+        {
+            std::vector<std::uint8_t> b8(8, 0x55);
+            const okr_texture_level bc[3] = {{b8.data(), 8}, {b8.data(), 8}, {b8.data(), 8}};   // 4 x 4, 2 x 2, 1 x 1
+            okr_texture_desc td{4, 4, OKR_FORMAT_BC1, 0, 1, 1};
+            const okr_texture bt = okr_create_texture_levels(c, &td, bc, 3);
+            CHECK(bt.id != 0xffff);
+            okr_destroy_texture(c, bt);
+            CHECK(okr_create_texture_levels(c, &td, bc, 2).id == 0xffff && std::strlen(okr_last_error(c)) > 0);   // neither 1 level nor the chain
+            std::vector<std::uint8_t> px(2 * 2 * 4, 9);
+            std::vector<okr_texture_level> faces(6, okr_texture_level{px.data(), 16});
+            okr_texture_desc cd{2, 2, OKR_FORMAT_RGBA8, 1, 0, 1};
+            const okr_texture ct = okr_create_texture_levels(c, &cd, faces.data(), 1);
+            CHECK(ct.id != 0xffff);
+            okr_destroy_texture(c, ct);
+            cd.height = 1;
+            CHECK(okr_create_texture_levels(c, &cd, faces.data(), 1).id == 0xffff && std::string(okr_last_error(c)).find("square") != std::string::npos);
+            okr_texture_desc bad{4, 4, 2, 0, 1, 1};   // a depth format
+            CHECK(okr_create_texture_levels(c, &bad, bc, 1).id == 0xffff && std::string(okr_last_error(c)).find("format") != std::string::npos);
+        }
         okr_destroy_program(c, p);
         okr_destroy_target(c, t);
         okr_destroy_vertex_buffer(c, vb);
@@ -595,6 +827,523 @@ int main() {
         CHECK(okr_get_caps(soft, &caps) == 0);
         CHECK(okr_create_vertex_buffer(soft, &layout, tri, 3).id == 0xffff);   // no device: nothing made
         okr_destroy(soft);
+    }
+
+    // ---- ray tracing (docs/rendering/okay_renderer.md, "Ray tracing"): the CPU side of the GPU's hierarchy ----
+    TEST_STEP("ray tracing: the packed two-level hierarchy answers every ray as testing every triangle does");
+    {
+        // A scene of instances of three meshes (a sphere, a cube, a wavy grid), moved, turned and scaled (some not
+        // uniformly), and 2,000 random rays from inside and outside: the nearest hit's distance and triangle must be the
+        // brute force's, and a shadow ray (any hit) must agree that something is hit.
+        Mesh sphere = Mesh::Sphere(0.6f, 16, 12), cube = Mesh::Cube(1.0f), grid;
+        for (int z = 0; z <= 12; ++z)
+            for (int x = 0; x <= 12; ++x) grid.vertices.push_back(Vec3{x * 0.5f - 3.0f, 0.3f * std::sin(x * 0.9f) * std::cos(z * 0.7f), z * 0.5f - 3.0f});
+        for (int z = 0; z < 12; ++z)
+            for (int x = 0; x < 12; ++x) {
+                const int a = z * 13 + x;
+                grid.triangles.insert(grid.triangles.end(), {a, a + 13, a + 1, a + 1, a + 13, a + 14});
+            }
+        RayScene rs;
+        std::uint32_t seed = 12345u;
+        auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };
+        auto place = [&](int frame) {
+            rs.Begin();
+            seed = 777u + (std::uint32_t)frame;   // the same placement for the same frame number
+            for (int i = 0; i < 60; ++i) {
+                const Mesh& m = i % 3 == 0 ? sphere : i % 3 == 1 ? cube : grid;
+                const Vec3 pos{rnd() * 20.0f - 10.0f, rnd() * 6.0f - 3.0f, rnd() * 20.0f - 10.0f};
+                const Vec3 scl = i % 5 == 0 ? Vec3{0.5f + rnd(), 0.5f + rnd() * 2.0f, 0.5f + rnd()} : Vec3{1, 1, 1} * (0.5f + rnd());
+                const Mat4 model = Mat4::TRS(pos, Quat::Euler(rnd() * 360.0f, rnd() * 360.0f, rnd() * 360.0f), scl);
+                rs.Add(m, model, RayMaterial{}, i % 7 == 0 ? (std::uint32_t)kRayReflects : (std::uint32_t)kRayAll);
+            }
+            return rs.Commit(1000000);
+        };
+        CHECK(place(0));
+        std::printf("  %d instances of %u meshes, %llu triangles, %u records (%u KB)\n", rs.Instances(), rs.Meshes(),
+                    (unsigned long long)rs.Triangles(), rs.Records(), rs.Records() * 16u / 1024u);
+        CHECK(rs.Instances() == 60 && rs.Meshes() == 3 && rs.MeshesBuilt() == 3);
+        CHECK(rs.DirtyFirst() == 0 && rs.DirtyCount() == rs.Records());
+        seed = 4242u;
+        int hits = 0, nearestBad = 0, anyBad = 0, shadowBad = 0, maxSteps = 0;
+        long totalSteps = 0;
+        for (int k = 0; k < 2000; ++k) {
+            const Vec3 o{rnd() * 30.0f - 15.0f, rnd() * 12.0f - 6.0f, rnd() * 30.0f - 15.0f};
+            const Vec3 d = Vec3{rnd() - 0.5f, rnd() - 0.5f, rnd() - 0.5f}.Normalized();
+            RayHit a, b, c, e, f;
+            int steps = 0;
+            const bool ha = rs.Trace(o, d, 100.0f, false, a, 0, 0, &steps);
+            const bool hb = rs.TraceBruteForce(o, d, 100.0f, b);
+            const bool hc = rs.Trace(o, d, 100.0f, true, c);
+            totalSteps += steps; maxSteps = std::max(maxSteps, steps);
+            if (ha != hb || (ha && (std::fabs(a.t - b.t) > 1e-4f * std::max(1.0f, b.t) || a.instance != b.instance))) ++nearestBad;
+            if (hc != hb || (hc && c.t < b.t - 1e-4f)) ++anyBad;
+            // Shadow rays count only the instances that cast.
+            const bool he = rs.Trace(o, d, 100.0f, true, e, kRayCastsShadow);
+            const bool hf = rs.TraceBruteForce(o, d, 100.0f, f, kRayCastsShadow);
+            if (he != hf) ++shadowBad;
+            hits += ha;
+        }
+        std::printf("  2000 rays: %d hit; nearest wrong %d, any-hit wrong %d, shadow rays wrong %d; nodes visited mean %.1f, most %d\n",
+                    hits, nearestBad, anyBad, shadowBad, totalSteps / 2000.0, maxSteps);
+        CHECK(hits > 200 && hits < 1900);
+        CHECK(nearestBad == 0 && anyBad == 0 && shadowBad == 0);
+        // The same frame again: nothing to upload. One instance moved: only the top level.
+        CHECK(place(0));
+        CHECK(rs.DirtyCount() == 0 && !rs.TopRebuilt() && rs.MeshesBuilt() == 0);
+        CHECK(place(1));
+        CHECK(rs.TopRebuilt() && rs.MeshesBuilt() == 0 && rs.DirtyFirst() > 0 && rs.DirtyFirst() + rs.DirtyCount() == rs.Records());
+        // Over the triangle budget: nothing to trace.
+        rs.Begin();
+        rs.Add(grid, Mat4::Identity(), RayMaterial{});
+        CHECK(!rs.Commit(10));
+        RayHit none;
+        CHECK(!rs.Trace(Vec3{0, 5, 0}, Vec3{0, -1, 0}, 100.0f, false, none));
+        CHECK(rs.Commit(1000000));
+        RayHit down;
+        CHECK(rs.Trace(Vec3{0.1f, 5, 0.2f}, Vec3{0, -1, 0}, 100.0f, false, down) && down.normal.y > 0.5f);
+        // The cone's directions: all within the half angle, spread on both sides of the axis.
+        const Vec3 axis = Vec3{0.3f, 1.0f, 0.2f}.Normalized();
+        float minCos = 1.0f; Vec3 mean{0, 0, 0};
+        for (int i = 0; i < 16; ++i) { const Vec3 v = ConeSample(axis, 0.1f, i, 16, 0.37f); minCos = std::min(minCos, Vec3::Dot(v, axis)); mean = mean + v; }
+        std::printf("  cone of 0.1 rad: widest sample %.4f rad, mean off the axis %.4f rad\n", std::acos(std::min(minCos, 1.0f)),
+                    std::acos(std::min(Vec3::Dot(mean.Normalized(), axis), 1.0f)));
+        CHECK(minCos >= std::cos(0.1001f) && minCos < std::cos(0.05f));
+        CHECK(Vec3::Dot(mean.Normalized(), axis) > std::cos(0.02f));
+    }
+
+    TEST_STEP("ray tracing: a deforming mesh is refitted, vertex normals are blended, and each ray sees what its mask lets it");
+    {
+        // A wavy sheet whose vertices move every frame (as a skinned character's would): its tree is built once and then
+        // refitted; after each refit the packed walk must still match testing every triangle.
+        Mesh sheet;
+        for (int z = 0; z <= 16; ++z)
+            for (int x = 0; x <= 16; ++x) sheet.vertices.push_back(Vec3{x * 0.25f - 2.0f, 0.0f, z * 0.25f - 2.0f});
+        for (int z = 0; z < 16; ++z)
+            for (int x = 0; x < 16; ++x) {
+                const int a = z * 17 + x;
+                sheet.triangles.insert(sheet.triangles.end(), {a, a + 17, a + 1, a + 1, a + 17, a + 18});
+            }
+        Mesh ball = Mesh::Sphere(0.5f, 24, 16);
+        RayScene rs;
+        int built = 0, refit = 0, wrong = 0, hits = 0;
+        std::uint32_t seed = 31u;
+        auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };
+        std::vector<Vec3> pos = sheet.vertices, nrm;
+        std::uint32_t firstDirty = 0, topRoot = 0;
+        for (int frame = 0; frame < 5; ++frame) {
+            for (std::size_t v = 0; v < pos.size(); ++v) {
+                const Vec3 b = sheet.vertices[v];
+                pos[v] = Vec3{b.x, 0.6f * std::sin(b.x * 1.3f + frame * 0.8f) * std::cos(b.z * 0.9f), b.z + 0.3f * frame};
+            }
+            rs.Begin();
+            rs.AddDeforming(&sheet, sheet, pos, nrm, Mat4::TRS(Vec3{0, 1, 0}, Quat::Euler(0, 20, 0), Vec3{1, 1, 1}), RayMaterial{});
+            rs.Add(ball, Mat4::TRS(Vec3{3, 1, 0}, Quat::Identity, Vec3{1, 1, 1}), RayMaterial{}, kRayReflects);   // casts no shadow
+            CHECK(rs.Commit(1000000));
+            built += (int)rs.MeshesBuilt(); refit += (int)rs.MeshesRefit();
+            if (frame == 2) { firstDirty = rs.DirtyFirst(); topRoot = rs.TopRoot(); }
+            for (int k = 0; k < 300; ++k) {
+                const Vec3 o{rnd() * 8.0f - 4.0f, 4.0f, rnd() * 8.0f - 2.0f};
+                const Vec3 d = Vec3{rnd() - 0.5f, -1.0f, rnd() - 0.5f}.Normalized();
+                RayHit a, b;
+                const bool ha = rs.Trace(o, d, 100.0f, false, a), hb = rs.TraceBruteForce(o, d, 100.0f, b);
+                if (ha != hb || (ha && std::fabs(a.t - b.t) > 1e-4f * std::max(1.0f, b.t))) ++wrong;
+                hits += ha;
+            }
+        }
+        std::printf("  deforming sheet over 5 frames: trees built %d, refitted %d; 1500 rays, %d hit, %d wrong; a refit uploads"
+                    " from record %u (the top level starts at %u)\n", built, refit, hits, wrong, firstDirty, topRoot);
+        CHECK(built == 2 && refit == 4 && wrong == 0 && hits > 300);
+        CHECK(firstDirty < topRoot);
+        // The ball: reflection rays see it, shadow rays pass through it.
+        RayHit r, sh;
+        CHECK(rs.Trace(Vec3{3, 5, 0}, Vec3{0, -1, 0}, 100.0f, false, r, kRayReflects));
+        CHECK(!rs.Trace(Vec3{3, 5, 0}, Vec3{0, -1, 0}, 100.0f, true, sh, kRayCastsShadow) || sh.instance != r.instance);
+        // Blended vertex normals: on the sphere, the shading normal is the true one (the point's direction from the
+        // centre) far closer than the flat face's.
+        float faceErr = 0.0f, shadeErr = 0.0f;
+        for (int k = 0; k < 50; ++k) {
+            const Vec3 o{3.0f + rnd() * 0.6f - 0.3f, 5.0f, rnd() * 0.6f - 0.3f};
+            RayHit h;
+            if (!rs.Trace(o, Vec3{0, -1, 0}, 100.0f, false, h, kRayReflects)) continue;
+            const Vec3 truth = (o + Vec3{0, -1, 0} * h.t - Vec3{3, 1, 0}).Normalized();
+            faceErr += 1.0f - Vec3::Dot(h.normal, truth);
+            shadeErr += 1.0f - Vec3::Dot(h.shadingNormal, truth);
+        }
+        std::printf("  sphere hits: flat normal off by %.5f, blended normal by %.5f (1 - cos, summed over 50)\n", faceErr, shadeErr);
+        CHECK(shadeErr < faceErr * 0.5f);
+    }
+
+    TEST_STEP("ray tracing: a GPU-skinned mesh's tables rebuild its own records (rtskin.okayshader's steps, done here)");
+    {
+        // rtskin.okayshader's two steps worked here on the bind pose (every joint the identity): skinning each tree triangle
+        // from its corners' vertices and uvs, then the boxes depth by depth from the deepest through the node table, must
+        // give back exactly the records RayScene packed for the mesh. And every node is in one depth, its children one deeper.
+        Mesh ball = Mesh::Sphere(0.6f, 16, 24);
+        RayScene rs;
+        rs.Begin();
+        CHECK(rs.AddSkinnedGpu(&ball, ball, Mat4::Identity(), Vec3{-1, -1, -1}, Vec3{1, 1, 1}, RayMaterial{}));
+        CHECK(rs.Commit(1000000));
+        CHECK(rs.SkinnedGpu().size() == 1);
+        if (rs.SkinnedGpu().size() == 1) {
+            const RayScene::GpuSkinned& g = rs.SkinnedGpu()[0];
+            const std::vector<float>& data = rs.Data();
+            std::vector<float> out(data.size(), 0.0f);
+            std::vector<Vec3> corner((std::size_t)g.triangles * 3);
+            // MODE 0
+            for (std::uint32_t t = 0; t < g.triangles; ++t) {
+                const float* uv = &(*g.tris)[(std::size_t)t * 24];
+                float* o = &out[((std::size_t)g.triBase + 6u * t) * 4];
+                for (int k = 0; k < 3; ++k) {
+                    const int v = (*g.corners)[(std::size_t)t * 3 + (std::size_t)k];
+                    const Vec3 p = ball.vertices[(std::size_t)v], n = ball.normals[(std::size_t)v].Normalized();
+                    corner[(std::size_t)t * 3 + (std::size_t)k] = p;
+                    o[k * 4] = p.x; o[k * 4 + 1] = p.y; o[k * 4 + 2] = p.z; o[k * 4 + 3] = uv[k * 4 + 3];
+                    o[12 + k * 4] = n.x; o[12 + k * 4 + 1] = n.y; o[12 + k * 4 + 2] = n.z; o[12 + k * 4 + 3] = uv[12 + k * 4 + 3];
+                }
+            }
+            // MODE 1
+            std::vector<float> boxes((std::size_t)g.nodes * 6, 0.0f);
+            std::vector<int> seen(g.nodes, 0), depthOf(g.nodes, -1);
+            for (std::size_t lv = 0; lv < g.levels->size(); ++lv)
+                for (int nd : (*g.levels)[lv]) { ++seen[(std::size_t)nd]; depthOf[(std::size_t)nd] = (int)lv; }
+            bool levelsOk = (*g.levels)[0].size() == 1 && (*g.levels)[0][0] == 0;
+            for (std::size_t lv = g.levels->size(); lv-- > 0;)
+                for (int nd : (*g.levels)[lv]) {
+                    const float* T = &(*g.nodeTable)[(std::size_t)nd * 8];
+                    Vec3 mn{1e30f, 1e30f, 1e30f}, mx{-1e30f, -1e30f, -1e30f};
+                    if (T[1] > 0.5f) {
+                        for (int k = 0; k < (int)T[1]; ++k)
+                            for (int c = 0; c < 3; ++c) {
+                                const Vec3 q = corner[(std::size_t)(T[0] + k) * 3 + (std::size_t)c];
+                                mn = Vec3::Min(mn, q); mx = Vec3::Max(mx, q);
+                            }
+                    } else {
+                        for (int ch : {(int)T[0], (int)T[2]}) {
+                            levelsOk = levelsOk && depthOf[(std::size_t)ch] == (int)lv + 1;
+                            const float* b = &boxes[(std::size_t)ch * 6];
+                            mn = Vec3::Min(mn, Vec3{b[0], b[1], b[2]}); mx = Vec3::Max(mx, Vec3{b[3], b[4], b[5]});
+                        }
+                    }
+                    float* b = &boxes[(std::size_t)nd * 6];
+                    b[0] = mn.x; b[1] = mn.y; b[2] = mn.z; b[3] = mx.x; b[4] = mx.y; b[5] = mx.z;
+                    float* o = &out[((std::size_t)g.root + 2u * (std::uint32_t)nd) * 4];
+                    o[0] = mn.x; o[1] = mn.y; o[2] = mn.z;
+                    o[3] = T[1] > 0.5f ? (float)g.triBase + 6.0f * T[4] : (float)g.root + T[4];
+                    o[4] = mx.x; o[5] = mx.y; o[6] = mx.z; o[7] = T[5];
+                }
+            for (int c : seen) levelsOk = levelsOk && c == 1;
+            int mismatched = 0;
+            for (std::size_t r = (std::size_t)g.root * 4; r < ((std::size_t)g.triBase + 6u * g.triangles) * 4; ++r)
+                if (std::fabs(out[r] - data[r]) > 1e-5f) ++mismatched;
+            std::printf("  GPU-skinned ball: %u triangles, %u nodes in %zu depths; %d floats differ from RayScene's records\n",
+                        g.triangles, g.nodes, g.levels->size(), mismatched);
+            CHECK(levelsOk);
+            CHECK(g.levels->size() >= 4);
+            CHECK(mismatched == 0);
+        }
+    }
+
+    TEST_STEP("volumetric fog: its 8 point / spot lights are ChooseLights' most important, and stay chosen as the camera moves");
+    {
+        // A sun first (the fog takes none: it has its own sun term), then 12 lamps in a row down -z, 2 m apart, the far ones
+        // first in the list; one spot light near the eye.
+        std::vector<LightSample> L;
+        LightSample sun; sun.type = 0; L.push_back(sun);
+        for (int k = 11; k >= 0; --k) {
+            LightSample p; p.type = 1; p.range = 4.0f; p.pos = Vec3{0.0f, 1.0f, -2.0f * (float)k}; L.push_back(p);
+        }
+        LightSample spot; spot.type = 2; spot.range = 6.0f; spot.pos = Vec3{0.5f, 1.0f, 0.5f}; spot.dir = Vec3{0, -1, 0}; L.push_back(spot);
+        const Vec3 eye{0.0f, 1.5f, 3.0f};
+        const Mat4 vp = Mat4::Perspective(60.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 1, -10}, Vec3{0, 1, 0});
+        std::vector<std::uint8_t> kept;
+        const std::vector<int> pick = VolumetricFog::ChooseLights(L, vp, eye, kept);
+        CHECK(pick.size() == VolumetricFog::kMaxLights);
+        bool noSun = true, spotIn = false;
+        float farthest = 0.0f;
+        for (int i : pick) {
+            noSun = noSun && L[(std::size_t)i].type != 0;
+            spotIn = spotIn || L[(std::size_t)i].type == 2;
+            farthest = std::max(farthest, -L[(std::size_t)i].pos.z);
+        }
+        CHECK(noSun && spotIn);
+        CHECK(farthest <= 2.0f * 6.0f + 0.01f);   // the nearest seven lamps and the spot; the far lamps listed first are left out
+        CHECK(L[(std::size_t)pick[0]].pos.z > -2.5f);   // the most important first: one of the nearest
+        // A small move toward the lamps: the same eight stay (last frame's choice carried in `kept`).
+        const Vec3 eye2{0.0f, 1.5f, 2.6f};
+        const Mat4 vp2 = Mat4::Perspective(60.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye2, Vec3{0, 1, -10}, Vec3{0, 1, 0});
+        std::vector<int> a = pick, b = VolumetricFog::ChooseLights(L, vp2, eye2, kept);
+        std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
+        CHECK(a == b);
+        // Fewer lamps than the cap: all of them, no sun.
+        std::vector<LightSample> few = {sun, L[1], L[2]};
+        std::vector<std::uint8_t> k2;
+        CHECK(VolumetricFog::ChooseLights(few, vp, eye, k2).size() == 2);
+    }
+
+    TEST_STEP("the atmosphere's maths: transmittance against hand-worked integrals, the tables' mapping, a redder sunset");
+    {
+        const AtmosphereModel m;
+        // Straight up from the ground: each part's optical depth has a closed form. Rayleigh and Mie fall off
+        // exponentially: beta x H x (1 - exp(-100 km / H)); the ozone tent (1 at 25 km, 0 at 10 and 40 km) has area 15 km.
+        const float top = m.topRadius - m.groundRadius;
+        auto closedForm = [&](float h0) {
+            const float rayl = m.rayleighHeight * (std::exp(-h0 / m.rayleighHeight) - std::exp(-top / m.rayleighHeight));
+            const float mie = m.mieHeight * (std::exp(-h0 / m.mieHeight) - std::exp(-top / m.mieHeight));
+            // The tent's area above h0 (h0 below 10 km: all of it; 50 km: none).
+            const float oz = h0 <= m.ozoneCentre - m.ozoneHalfWidth ? m.ozoneHalfWidth : 0.0f;
+            const Vec3 od = m.rayleighScattering * rayl + Vec3{1, 1, 1} * ((m.mieScattering + m.mieAbsorption) * mie) + m.ozoneAbsorption * oz;
+            return Vec3{std::exp(-od.x), std::exp(-od.y), std::exp(-od.z)};
+        };
+        const Vec3 up0 = atmosphere::Transmittance(m, m.groundRadius, 1.0f, 2048);
+        const Vec3 hand0 = closedForm(0.0f);
+        std::printf("  zenith transmittance from the ground: %.4f %.4f %.4f (hand-worked %.4f %.4f %.4f)\n", up0.x, up0.y, up0.z,
+                    hand0.x, hand0.y, hand0.z);
+        CHECK(std::fabs(up0.x - hand0.x) < 2e-4f && std::fabs(up0.y - hand0.y) < 2e-4f && std::fabs(up0.z - hand0.z) < 2e-4f);
+        // About (0.93, 0.86, 0.75): blue is scattered most, the sun at noon is a little yellow.
+        CHECK(up0.z < up0.y && up0.y < up0.x && up0.x > 0.9f && up0.z > 0.7f);
+        const Vec3 up50 = atmosphere::Transmittance(m, m.groundRadius + 50.0f, 1.0f, 2048), hand50 = closedForm(50.0f);
+        CHECK(std::fabs(up50.x - hand50.x) < 1e-4f && std::fabs(up50.z - hand50.z) < 1e-4f);
+        CHECK(up50.z > 0.99f);   // little air above 50 km
+        // The table's mapping goes both ways, and its corners are the zenith (u 0) and the horizon (u 1) at the ground (v 0).
+        for (float v : {0.0f, 0.3f, 0.8f, 1.0f})
+            for (float u : {0.0f, 0.25f, 0.6f, 1.0f}) {
+                float r = 0, mu = 0, u2 = 0, v2 = 0;
+                atmosphere::TransmittanceRMu(m, u, v, r, mu);
+                atmosphere::TransmittanceUv(m, r, mu, u2, v2);
+                CHECK(std::fabs(u2 - u) < 2e-3f && std::fabs(v2 - v) < 2e-3f);
+            }
+        float r0 = 0, mu0 = 0;
+        atmosphere::TransmittanceRMu(m, 0.0f, 0.0f, r0, mu0);
+        CHECK(std::fabs(r0 - m.groundRadius) < 1e-3f && std::fabs(mu0 - 1.0f) < 1e-4f);
+        atmosphere::TransmittanceRMu(m, 1.0f, 0.0f, r0, mu0);
+        CHECK(std::fabs(mu0) < 1e-3f);
+        // The sun near the horizon comes through far more air: much redder than at noon; below it, none.
+        const float s3 = std::sin(3.0f * 3.14159265f / 180.0f);
+        const Vec3 sunLow{std::sqrt(1.0f - s3 * s3), s3, 0.0f}, sunHigh{0.5f, 0.8660254f, 0.0f};
+        const Vec3 tLow = atmosphere::SunTransmittance(m, 0.0f, sunLow), tHigh = atmosphere::SunTransmittance(m, 0.0f, sunHigh);
+        std::printf("  sun through the air: 60 degrees %.3f %.3f %.3f, 3 degrees %.3f %.3f %.3f\n", tHigh.x, tHigh.y, tHigh.z,
+                    tLow.x, tLow.y, tLow.z);
+        CHECK(tLow.x / tLow.z > 3.0f * (tHigh.x / tHigh.z));
+        CHECK(atmosphere::SunTransmittance(m, 0.0f, Vec3{1, -0.2f, 0}.Normalized()).x == 0.0f);
+        // The sky by single scattering: blue overhead at noon; at sunset the horizon towards the sun is redder than the sky
+        // above it and than the noon horizon.
+        const Vec3 zen = atmosphere::SingleScatteringRadiance(m, 0.0f, Vec3{0, 1, 0}, sunHigh);
+        CHECK(zen.z > zen.y && zen.y > zen.x);
+        const float e2 = std::sin(2.0f * 3.14159265f / 180.0f);
+        const Vec3 horizonDir{std::sqrt(1.0f - e2 * e2) * 0.8660254f, e2, std::sqrt(1.0f - e2 * e2) * 0.5f};   // 30 degrees off the sun
+        const Vec3 hzSunset = atmosphere::SingleScatteringRadiance(m, 0.0f, horizonDir, sunLow);
+        const Vec3 upSunset = atmosphere::SingleScatteringRadiance(m, 0.0f, Vec3{0, 1, 0}, sunLow);
+        const Vec3 hzNoon = atmosphere::SingleScatteringRadiance(m, 0.0f, horizonDir, sunHigh);
+        std::printf("  sunset horizon %.4f %.4f %.4f, sunset zenith %.4f %.4f %.4f, noon horizon %.4f %.4f %.4f\n", hzSunset.x,
+                    hzSunset.y, hzSunset.z, upSunset.x, upSunset.y, upSunset.z, hzNoon.x, hzNoon.y, hzNoon.z);
+        CHECK(hzSunset.x / hzSunset.z > upSunset.x / upSunset.z);
+        CHECK(hzSunset.x / hzSunset.z > hzNoon.x / hzNoon.z);
+        const Vec3 amb = atmosphere::SkyAmbient(m, 0.0f, sunHigh);
+        CHECK(amb.z > amb.x && amb.x > 0.0f);
+    }
+
+    TEST_STEP("the clouds' noise: the weather map covers exactly the asked fraction; the shape volume tiles");
+    {
+        const std::vector<std::uint8_t> wm = CloudNoise::WeatherMap(64, 7u);
+        CHECK(wm.size() == 64u * 64u * 4u);
+        for (float c : {0.1f, 0.3f, 0.5f, 0.75f}) {
+            const float f = CloudNoise::CoveredFraction(wm, c);
+            CHECK(std::fabs(f - c) < 0.01f);
+        }
+        CHECK(CloudNoise::CoveredFraction(wm, 0.0f) == 0.0f);
+        CHECK(CloudNoise::CoveredFraction(wm, 1.0f) == 1.0f);
+        // Neighbours are close (it is noise, not shuffled): the mean step between texels is a small part of the range.
+        double step = 0.0;
+        for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x)
+            step += std::abs((int)wm[((std::size_t)y * 64 + x) * 4] - (int)wm[((std::size_t)y * 64 + (x + 1) % 64) * 4]);
+        step /= 64.0 * 64.0;
+        std::printf("  weather map: mean step between neighbours %.1f of 255\n", step);
+        CHECK(step < 30.0);
+        const int S = 16, tiles = 4, T = S + 2;
+        const std::vector<std::uint8_t> sh = CloudNoise::ShapeAtlas(S, tiles, 3u);
+        const int W = T * tiles;
+        CHECK(sh.size() == (std::size_t)W * (std::size_t)(T * (S / tiles)) * 4u);
+        // The border texels repeat the far side of their slice.
+        auto at = [&](int slice, int x, int y) { return sh[((std::size_t)((slice / tiles) * T + y) * W + (std::size_t)((slice % tiles) * T + x)) * 4]; };
+        bool wraps = true;
+        for (int s2 = 0; s2 < S; ++s2)
+            for (int k = 1; k <= S; ++k) {
+                wraps = wraps && at(s2, 0, k) == at(s2, S, k) && at(s2, S + 1, k) == at(s2, 1, k);
+                wraps = wraps && at(s2, k, 0) == at(s2, k, S) && at(s2, k, S + 1) == at(s2, k, 1);
+            }
+        CHECK(wraps);
+        int lo = 255, hi = 0;
+        int loG = 255, hiG = 0;
+        for (std::size_t i = 0; i < sh.size(); i += 4) {
+            lo = std::min(lo, (int)sh[i]); hi = std::max(hi, (int)sh[i]);
+            loG = std::min(loG, (int)sh[i + 1]); hiG = std::max(hiG, (int)sh[i + 1]);
+        }
+        std::printf("  shape volume: Perlin-Worley %d..%d, Worley %d..%d (of 255)\n", lo, hi, loG, hiG);
+        CHECK(hi - lo > 100 && hiG - loG > 60);
+    }
+
+    TEST_STEP("glTF import: roughness as it is, F0 4 % for non-metals; saved and loaded; older materials keep -1");
+    {
+        // Two triangles, one smooth metal (roughness 0) and one rough (roughness 1), in a glTF with its buffer inline.
+        const std::string gltf =
+            "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],"
+            "\"nodes\":[{\"mesh\":0,\"name\":\"Smooth\"},{\"mesh\":1,\"name\":\"Rough\"}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]},{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":1}]}],"
+            "\"materials\":[{\"pbrMetallicRoughness\":{\"metallicFactor\":1.0,\"roughnessFactor\":0.0}},"
+            "{\"pbrMetallicRoughness\":{\"metallicFactor\":0.0,\"roughnessFactor\":1.0}}],"
+            + kOneTriangleGltfData;
+        const okaytest::Sandbox tmpDir("okr_roughness", std::string(), false);   // this run's own (runs share the temp folder)
+        const std::filesystem::path dir = tmpDir.Dir();
+        std::filesystem::create_directories(dir);
+        const std::string file = (dir / "two.gltf").string();
+        { std::ofstream f(file, std::ios::binary); f << gltf; }
+        Scene s{"rough"};
+        bool ok = false;
+        ImportModelScene(s, file, &ok);
+        CHECK(ok);
+        float smooth = -2.0f, rough = -2.0f;
+        for (const auto& go : s.Objects())
+            if (auto* mr = go->GetComponent<MeshRenderer>()) {
+                if (mr->metallic > 0.5f) smooth = mr->roughness; else rough = mr->roughness;
+                // glTF's non-metals reflect 4 %: specular 0.5 (F0 = 0.08 x specular), and no extra reflectivity.
+                CHECK(mr->specular == 0.5f && mr->reflectivity == 0.0f);
+                CHECK(std::fabs(pbr::DielectricF0(mr->specular, mr->reflectivity) - 0.04f) < 1e-6f);
+            }
+        std::printf("  imported roughness: smooth metal %.3f, rough %.3f\n", smooth, rough);
+        CHECK(smooth == 0.0f && rough == 1.0f);
+        // Saved and loaded: the field comes back; an older material (-1) writes nothing and stays -1.
+        GameObject* old = s.CreateGameObject("Older");
+        old->AddComponent<MeshRenderer>()->shininess = 32.0f;
+        const std::string text = SceneSerializer::Serialize(s);
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        float bs = -2.0f, br = -2.0f, bo = -2.0f;
+        for (const auto& go : back.Objects())
+            if (auto* mr = go->GetComponent<MeshRenderer>()) {
+                if (go->name == "Older") bo = mr->roughness;
+                else if (mr->metallic > 0.5f) bs = mr->roughness; else br = mr->roughness;
+            }
+        CHECK(bs == 0.0f && br == 1.0f && bo == -1.0f);
+        CHECK(SceneSerializer::Serialize(back) == text);   // save, load, save: the same text
+        // A light-probe grid kept up to date on the GPU (LightProbeGrid::realtime): on by default and then not written (a
+        // scene saved before the setting existed reads as on); off is saved after its grid and read back.
+        LightProbeGrid& pg = s.renderSettings.probes;
+        pg.nx = pg.ny = pg.nz = 1; pg.sh.assign(12, 0.25f);
+        CHECK(pg.realtime);
+        Scene back2{"back2"}, back3{"back3"};
+        const std::string text2 = SceneSerializer::Serialize(s);
+        CHECK(text2.find("probegridgpu") == std::string::npos && SceneSerializer::Deserialize(back2, text2));
+        CHECK(back2.renderSettings.probes.Baked() && back2.renderSettings.probes.realtime);
+        pg.realtime = false;
+        const std::string text3 = SceneSerializer::Serialize(s);
+        CHECK(text3.find("probegridgpu 0") != std::string::npos && SceneSerializer::Deserialize(back3, text3));
+        CHECK(back3.renderSettings.probes.Baked() && !back3.renderSettings.probes.realtime);
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST_STEP("glTF material extensions: clear coat, sheen, anisotropy, emissive strength, diffuse transmission, volume; saved and loaded");
+    {
+        // One triangle per material, written from the Khronos extension specs (KHR_materials_clearcoat, _sheen,
+        // _anisotropy, _emissive_strength, _diffuse_transmission, _volume).
+        const std::string tri = "{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":%d}]}";
+        std::string meshes, nodes;
+        for (int i = 0; i < 5; ++i) {
+            char buf[160];
+            std::snprintf(buf, sizeof buf, tri.c_str(), i);
+            meshes += (i ? "," : "") + std::string(buf);
+            std::snprintf(buf, sizeof buf, "{\"mesh\":%d,\"name\":\"M%d\"}", i, i);
+            nodes += (i ? "," : "") + std::string(buf);
+        }
+        const std::string gltf =
+            "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1,2,3,4]}],"
+            "\"extensionsUsed\":[\"KHR_materials_clearcoat\",\"KHR_materials_sheen\",\"KHR_materials_anisotropy\","
+            "\"KHR_materials_emissive_strength\",\"KHR_materials_diffuse_transmission\",\"KHR_materials_volume\"],"
+            "\"nodes\":[" + nodes + "],\"meshes\":[" + meshes + "],"
+            "\"materials\":["
+            "{\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":0.75,\"clearcoatRoughnessFactor\":0.25}}},"
+            "{\"extensions\":{\"KHR_materials_sheen\":{\"sheenColorFactor\":[0.5,0.25,1.0],\"sheenRoughnessFactor\":0.75}}},"
+            "{\"extensions\":{\"KHR_materials_anisotropy\":{\"anisotropyStrength\":0.5,\"anisotropyRotation\":1.5707963},"
+            "\"KHR_materials_emissive_strength\":{\"emissiveStrength\":4.0}},\"emissiveFactor\":[1,0.5,0]},"
+            "{\"extensions\":{\"KHR_materials_diffuse_transmission\":{\"diffuseTransmissionFactor\":0.5,"
+            "\"diffuseTransmissionColorFactor\":[1.0,0.5,0.25]},\"KHR_materials_volume\":{\"thicknessFactor\":0.25,"
+            "\"attenuationColor\":[0.2,0.2,0.2]}}},"
+            "{\"extensions\":{\"KHR_materials_transmission\":{\"transmissionFactor\":0.9},\"KHR_materials_ior\":{\"ior\":1.33},"
+            "\"KHR_materials_volume\":{\"thicknessFactor\":0.5,\"attenuationColor\":[0.5,0.75,1.0],\"attenuationDistance\":2.0},"
+            "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":1.0,\"clearcoatTexture\":{\"index\":0},\"clearcoatRoughnessTexture\":{\"index\":1}},"
+            "\"KHR_materials_sheen\":{\"sheenColorTexture\":{\"index\":0},\"sheenRoughnessTexture\":{\"index\":1}},"
+            "\"KHR_materials_anisotropy\":{\"anisotropyStrength\":0.5,\"anisotropyTexture\":{\"index\":1}}}}],"
+            "\"images\":[{\"uri\":\"coat.png\"},{\"uri\":\"rough.png\"}],\"textures\":[{\"source\":0},{\"source\":1}],"
+            + kOneTriangleGltfData;
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "okr_material_ext_test";
+        std::filesystem::create_directories(dir);
+        const std::string file = (dir / "ext.gltf").string();
+        { std::ofstream f(file, std::ios::binary); f << gltf; }
+        Scene s{"ext"};
+        bool ok = false;
+        ImportModelScene(s, file, &ok);
+        CHECK(ok);
+        auto find = [](Scene& sc, const char* name) -> MeshRenderer* {
+            for (const auto& go : sc.Objects())
+                if (go->name == name) {
+                    if (auto* mr = go->GetComponent<MeshRenderer>()) return mr;
+                    for (Transform* c : go->transform->Children())
+                        if (auto* mr = c->gameObject->GetComponent<MeshRenderer>()) return mr;
+                }
+            for (const auto& go : sc.Objects())   // the importer may name the drawn part after its mesh
+                if (go->name.find(name) != std::string::npos)
+                    if (auto* mr = go->GetComponent<MeshRenderer>()) return mr;
+            return nullptr;
+        };
+        auto checkAll = [&](Scene& sc, const char* label) {
+            MeshRenderer *m0 = find(sc, "M0"), *m1 = find(sc, "M1"), *m2 = find(sc, "M2"), *m3 = find(sc, "M3");
+            CHECK(m0 && m1 && m2 && m3);
+            if (!(m0 && m1 && m2 && m3)) return;
+            std::printf("  %s: coat %.2f / %.2f; sheen %.2f %.2f %.2f / %.2f; brushed %.2f at %.1f deg, glow x%.1f; "
+                        "subsurface %.2f colour %.2f %.2f %.2f, thickness %.2f\n", label, m0->clearCoat, m0->clearCoatRoughness,
+                        m1->sheenColor.r, m1->sheenColor.g, m1->sheenColor.b, m1->sheenRoughness, m2->anisotropy, m2->anisotropyRotation,
+                        m2->emissiveStrength, m3->subsurface, m3->subsurfaceColor.r, m3->subsurfaceColor.g, m3->subsurfaceColor.b, m3->thickness);
+            CHECK(std::fabs(m0->clearCoat - 0.75f) < 1e-5f && std::fabs(m0->clearCoatRoughness - 0.25f) < 1e-5f);
+            CHECK(m1->clearCoat == 0.0f);
+            CHECK(std::fabs(m1->sheenColor.r - 0.5f) < 1e-5f && std::fabs(m1->sheenColor.g - 0.25f) < 1e-5f && std::fabs(m1->sheenColor.b - 1.0f) < 1e-5f);
+            CHECK(std::fabs(m1->sheenRoughness - 0.75f) < 1e-5f);
+            CHECK(std::fabs(m2->anisotropy - 0.5f) < 1e-5f && std::fabs(m2->anisotropyRotation - 90.0f) < 1e-3f);
+            CHECK(std::fabs(m2->emissiveStrength - 4.0f) < 1e-5f);
+            CHECK(std::fabs(m3->subsurface - 0.5f) < 1e-5f && std::fabs(m3->thickness - 0.25f) < 1e-5f);
+            CHECK(std::fabs(m3->subsurfaceColor.r - 1.0f) < 1e-5f && std::fabs(m3->subsurfaceColor.g - 0.5f) < 1e-5f);
+            CHECK(m0->sheenColor.r == 0.0f && m0->anisotropy == 0.0f && m0->subsurface == 0.0f && m0->emissiveStrength == 1.0f);
+        };
+        checkAll(s, "imported");
+        auto checkGlass = [&](Scene& sc, const char* label) {
+            MeshRenderer* m4 = find(sc, "M4");
+            CHECK(m4 != nullptr);
+            if (!m4) return;
+            auto ends = [](const std::string& a, const char* b) { const std::string t(b); return a.size() >= t.size() && a.compare(a.size() - t.size(), t.size(), t) == 0; };
+            std::printf("  %s glass: transmission %.2f, ior %.2f, thickness %.2f, tint %.2f %.2f %.2f after %.2f m; maps %s %s %s %s %s\n", label,
+                        m4->transmission, m4->ior, m4->thickness, m4->attenuationColor.r, m4->attenuationColor.g, m4->attenuationColor.b,
+                        m4->attenuationDistance, m4->clearCoatMap.c_str(), m4->clearCoatRoughnessMap.c_str(), m4->sheenColorMap.c_str(),
+                        m4->sheenRoughnessMap.c_str(), m4->anisotropyMap.c_str());
+            CHECK(std::fabs(m4->transmission - 0.9f) < 1e-5f && std::fabs(m4->ior - 1.33f) < 1e-5f && std::fabs(m4->thickness - 0.5f) < 1e-5f);
+            CHECK(std::fabs(m4->attenuationColor.g - 0.75f) < 1e-5f && std::fabs(m4->attenuationDistance - 2.0f) < 1e-5f);
+            CHECK(ends(m4->clearCoatMap, "coat.png") && ends(m4->clearCoatRoughnessMap, "rough.png"));
+            CHECK(ends(m4->sheenColorMap, "coat.png") && ends(m4->sheenRoughnessMap, "rough.png") && ends(m4->anisotropyMap, "rough.png"));
+            if (MeshRenderer* m0 = find(sc, "M0")) CHECK(m0->transmission == 0.0f && m0->ior == 1.5f && m0->clearCoatMap.empty());
+        };
+        checkGlass(s, "imported");
+        // Saved and loaded (the "matx" record), and the same text again; glow in nits too.
+        if (MeshRenderer* m2 = find(s, "M2")) m2->emissiveNits = 500.0f;
+        const std::string text = SceneSerializer::Serialize(s);
+        CHECK(text.find("  matx") != std::string::npos);
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        checkAll(back, "saved and loaded");
+        checkGlass(back, "saved and loaded");
+        if (MeshRenderer* m2 = find(back, "M2")) CHECK(m2->emissiveNits == 500.0f);
+        CHECK(SceneSerializer::Serialize(back) == text);
+        // A plain material writes no matx record.
+        Scene plain{"plain"};
+        plain.CreateGameObject("P")->AddComponent<MeshRenderer>();
+        CHECK(SceneSerializer::Serialize(plain).find("matx") == std::string::npos);
+        std::filesystem::remove_all(dir);
     }
 
     TEST_MAIN_RESULT();

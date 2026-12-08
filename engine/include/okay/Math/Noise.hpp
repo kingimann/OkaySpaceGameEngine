@@ -62,21 +62,24 @@ public:
     }
 
     // ---- gradient (Perlin) noise ----
-    float Perlin2(float x, float y) const {
+    /// `period` > 0: the lattice repeats every `period` units on each axis, so a picture of `period` units tiles
+    /// without a seam (the cloud noise textures, okr::CloudNoise). 0: no repeat.
+    float Perlin2(float x, float y, int period = 0) const {
         int xi = FloorI(x), yi = FloorI(y);
         float xf = x - xi, yf = y - yi;
         float u = Fade(xf), v = Fade(yf);
-        float n00 = G2(Hash(xi, yi), xf, yf),         n10 = G2(Hash(xi + 1, yi), xf - 1, yf);
-        float n01 = G2(Hash(xi, yi + 1), xf, yf - 1), n11 = G2(Hash(xi + 1, yi + 1), xf - 1, yf - 1);
+        const int x0 = Wrap(xi, period), x1 = Wrap(xi + 1, period), y0 = Wrap(yi, period), y1 = Wrap(yi + 1, period);
+        float n00 = G2(Hash(x0, y0), xf, yf),         n10 = G2(Hash(x1, y0), xf - 1, yf);
+        float n01 = G2(Hash(x0, y1), xf, yf - 1), n11 = G2(Hash(x1, y1), xf - 1, yf - 1);
         return Clamp1(Lerp(Lerp(n00, n10, u), Lerp(n01, n11, u), v));
     }
-    float Perlin3(float x, float y, float z) const {
+    float Perlin3(float x, float y, float z, int period = 0) const {
         int xi = FloorI(x), yi = FloorI(y), zi = FloorI(z);
         float xf = x - xi, yf = y - yi, zf = z - zi;
         float u = Fade(xf), v = Fade(yf), w = Fade(zf);
         float n[2][2][2];
         for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx)
-            n[dz][dy][dx] = G3(Hash(xi + dx, yi + dy, zi + dz), xf - dx, yf - dy, zf - dz);
+            n[dz][dy][dx] = G3(Hash(Wrap(xi + dx, period), Wrap(yi + dy, period), Wrap(zi + dz, period)), xf - dx, yf - dy, zf - dz);
         float x00 = Lerp(n[0][0][0], n[0][0][1], u), x10 = Lerp(n[0][1][0], n[0][1][1], u);
         float x01 = Lerp(n[1][0][0], n[1][0][1], u), x11 = Lerp(n[1][1][0], n[1][1][1], u);
         return Clamp1(Lerp(Lerp(x00, x10, v), Lerp(x01, x11, v), w));
@@ -113,12 +116,13 @@ public:
         r.f1 = Mathf::Sqrt(f1); r.f2 = Mathf::Sqrt(f2); r.id = U(best ^ 0xA5A5A5A5u);
         return r;
     }
-    WorleyResult Worley3(float x, float y, float z, float jitter = 1.0f) const {
+    /// `period` > 0: the cells repeat every `period` units (as Perlin3's).
+    WorleyResult Worley3(float x, float y, float z, float jitter = 1.0f, int period = 0) const {
         int xi = FloorI(x), yi = FloorI(y), zi = FloorI(z);
         WorleyResult r; float f1 = 1e30f, f2 = 1e30f; std::uint32_t best = 0;
         for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
             int cx = xi + dx, cy = yi + dy, cz = zi + dz;
-            std::uint32_t h = Hash(cx, cy, cz);
+            std::uint32_t h = Hash(Wrap(cx, period), Wrap(cy, period), Wrap(cz, period));
             std::uint32_t h2 = h * 0x9E3779B1u + 0x7F4A7C15u, h3 = h2 * 0x9E3779B1u + 0x7F4A7C15u;
             float px = cx + 0.5f + (U(h) - 0.5f) * jitter;
             float py = cy + 0.5f + (U(h2) - 0.5f) * jitter;
@@ -162,6 +166,7 @@ public:
 
 private:
     static int FloorI(float v) { return (int)Mathf::Floor(v); }
+    static int Wrap(int v, int period) { return period > 0 ? ((v % period) + period) % period : v; }
     static float Fade(float t) { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); }
     static float Lerp(float a, float b, float t) { return a + (b - a) * t; }
     static float Clamp1(float v) { return v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v); }

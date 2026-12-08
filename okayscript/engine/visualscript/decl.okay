@@ -1,0 +1,979 @@
+module engine.visualscript.decl
+import okay.math
+import okay.text
+import engine.math.vec3 as v3
+import engine.visualscript.value as vv
+import engine.visualscript.pin_types as pt
+
+// Declared (typed) visual-script variables, struct types and the value literals their defaults are written in
+// (engine/include/okay/VisualScript/VsDecl.hpp and engine/src/VisualScript/VsDecl.cpp, okay::vs) in OkayScript, a
+// comparative port (docs/scripting/okayscript_systems_design.md section 100). Ported: all of VsDecl.cpp (scope names,
+// type names and their parser, the literal writer and reader with their limits and error texts, VsDescribe,
+// VsDefaultFor, VsDeepCopy, VsCoerce, VsParseTyped, VsCompare) and DeclOutType / DeclInType of VsTypes.cpp.
+//
+//   decl <name> <Type> <object|scene|global> [<literal>]
+//   struct <Name> <field>:<Type>[=<literal>] ...
+// A literal is `1.5`, `true`, `"text"`, `(1, 2, 3)`, `#ff8800` (or #rrggbbaa), `[a, b]`, `{key: v}`, `@Name`.
+//
+// Written from our own C++, the same steps in the same order with the same messages; numbers are read as C's strtod
+// reads them (okay.text's ReadF64Prefix) and rounded to a float. No outside source. Our own code. Its C interface is
+// value_c.okay; tests/okayscript_compare/interop/visualscript_values_compare.cpp and visualscript_types_compare.cpp
+// check it against the C++.
+
+public const int SCOPE_OBJECT = 0
+public const int SCOPE_SCENE = 1
+public const int SCOPE_GLOBAL = 2
+
+// The literal reader's limits: nesting, items, text (1 MB).
+const int MAX_DEPTH = 16
+const int MAX_ITEMS = 100000
+const unsigned long MAX_TEXT = 1048576
+
+public function VarScopeName(int s) -> string_view {
+    if (s == SCOPE_SCENE) { return "scene" }
+    if (s == SCOPE_GLOBAL) { return "global" }
+    return "object"
+}
+
+public function VarScopeFromName(string_view s, ref int out) -> bool {
+    var l = vv.Lower(s)
+    string_view t = l.AsStr()
+    if (t == "object" || t == "graph" || t == "local") {
+        out = SCOPE_OBJECT
+        return true
+    }
+    if (t == "scene") {
+        out = SCOPE_SCENE
+        return true
+    }
+    if (t == "global") {
+        out = SCOPE_GLOBAL
+        return true
+    }
+    return false
+}
+
+// VsValidIdent: letters, digits and _, not starting with a digit (the same rule as a function's name).
+public function ValidIdent(string_view s) -> bool { return pt.ValidName(s) }
+
+// A variable's declared type. For List / Map, `elem` is the element type (ANY = untyped). A struct is a Map whose
+// `structName` is set.
+public struct VarType {
+    public unsigned char base
+    public unsigned char elem
+    public string structName
+}
+public function AnyType() -> VarType { return VarType { base = pt.ANY, elem = pt.ANY, structName = string() } }
+public function BaseType(unsigned char b) -> VarType { return VarType { base = b, elem = pt.ANY, structName = string() } }
+public function IsStruct(VarType t) -> bool { return t.structName.Length() != 0 }
+
+public struct StructField {
+    public string name
+    public VarType type
+    public vv.Value def
+}
+public struct StructDef {
+    public string name
+    public List<StructField> fields
+}
+public struct VarDecl {
+    public string name
+    public VarType type
+    public int scope
+    public bool legacy
+}
+
+// The struct of that name, or -1.
+public function FindStruct(List<StructDef> structs, string_view name) -> long {
+    for k in 0..structs.Length() {
+        if (structs.Get(k).name.AsStr() == name) { return k as long }
+    }
+    return -1
+}
+
+function BaseFromName(string_view name, ref unsigned char out) -> bool {
+    var l = vv.Lower(name)
+    string_view t = l.AsStr()
+    if (t == "any") { out = pt.ANY; return true }
+    if (t == "number" || t == "float" || t == "int") { out = pt.NUMBER; return true }
+    if (t == "bool" || t == "boolean") { out = pt.BOOL; return true }
+    if (t == "text" || t == "string") { out = pt.TEXT; return true }
+    if (t == "vector3" || t == "vec3") { out = pt.VEC3; return true }
+    if (t == "color" || t == "colour") { out = pt.COLOR; return true }
+    if (t == "object" || t == "gameobject") { out = pt.OBJECT; return true }
+    return false
+}
+
+// "Number", "Vector3", "List<Vector3>", "Enemy"...
+public function AppendTypeText(ref string out, VarType t) {
+    if (IsStruct(t)) {
+        out.Append(t.structName.AsStr())
+        return
+    }
+    if (t.base == pt.LIST || t.base == pt.MAP) {
+        out.Append(if (t.base == pt.LIST) "List" else "Map")
+        if (t.elem != pt.ANY) {
+            out.PushByte(60)
+            out.Append(pt.PinTypeName(t.elem))
+            out.PushByte(62)
+        }
+        return
+    }
+    out.Append(pt.PinTypeName(t.base))
+}
+public function VarTypeText(VarType t) -> string {
+    var o = string()
+    AppendTypeText(ref o, t)
+    return o
+}
+
+// ParseVarType: white space anywhere is ignored; `structs` resolves struct names. False with `err` when unknown (`out`
+// is then Any).
+public function ParseVarType(string_view textIn, List<StructDef> structs, ref VarType out, ref string err) -> bool {
+    var packed = string()
+    for (unsigned long i = 0; i < textIn.length; i++) {
+        if (!vv.IsSpace(textIn[i])) { packed.PushByte(textIn[i]) }
+    }
+    string_view t = packed.AsStr()
+    out = AnyType()
+    unsigned long lt = t.length
+    for (unsigned long i = 0; i < t.length; i++) {
+        if (t[i] == 60) {
+            lt = i
+            break
+        }
+    }
+    if (lt != t.length) {
+        if (t[t.length - 1] != 62) {
+            err.Clear()
+            err.Append("'")
+            err.Append(textIn)
+            err.Append("' is missing a '>'")
+            return false
+        }
+        var head = vv.Lower(t.ByteRange(0, lt))
+        string_view inner = if (t.length >= lt + 2) t.ByteRange(lt + 1, t.length - 1) else ""
+        unsigned char elem = pt.ANY
+        if (!BaseFromName(inner, ref elem)) {
+            err.Clear()
+            err.Append("list and map elements can be Number, Bool, Text, Vector3, Color, Object or Any, not '")
+            err.Append(inner)
+            err.Append("'")
+            return false
+        }
+        string_view h = head.AsStr()
+        if (h == "list" || h == "array") {
+            out.base = pt.LIST
+            out.elem = elem
+            return true
+        }
+        if (h == "map" || h == "dictionary") {
+            out.base = pt.MAP
+            out.elem = elem
+            return true
+        }
+        err.Clear()
+        err.Append("only List<T> and Map<T> take an element type")
+        return false
+    }
+    var l = vv.Lower(t)
+    string_view lw = l.AsStr()
+    if (lw == "list" || lw == "array") {
+        out.base = pt.LIST
+        return true
+    }
+    if (lw == "map" || lw == "dictionary") {
+        out.base = pt.MAP
+        return true
+    }
+    if (BaseFromName(t, ref out.base)) { return true }
+    if (FindStruct(structs, t) >= 0) {
+        out.base = pt.MAP
+        out.structName = string(t)
+        return true
+    }
+    err.Clear()
+    err.Append("unknown type '")
+    err.Append(textIn)
+    err.Append("' (Number, Bool, Text, Vector3, Color, Object, List, Map, List<T>, Map<T>, or a struct name)")
+    return false
+}
+
+// ---- literal text
+
+function Num(ref string out, float f) {
+    if (!math.IsFinite(f)) {
+        out.PushByte(48)
+        return
+    }
+    vv.AppendNumber(ref out, f)
+}
+
+function Quote(ref string out, string_view s) {
+    out.PushByte(34)
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 34 || c == 92) {
+            out.PushByte(92)
+            out.PushByte(c)
+        } else if (c == 10) {
+            out.Append("\\n")
+        } else if (c == 9) {
+            out.Append("\\t")
+        } else {
+            out.PushByte(c)
+        }
+    }
+    out.PushByte(34)
+}
+
+function Lit(ref string out, vv.Value v, int depth) {
+    if (v.kind == vv.NUMBER) {
+        Num(ref out, v.number)
+    } else if (v.kind == vv.BOOL) {
+        out.Append(if (v.flag) "true" else "false")
+    } else if (v.kind == vv.TEXT) {
+        Quote(ref out, v.text.AsStr())
+    } else if (v.kind == vv.VEC3) {
+        out.PushByte(40)
+        Num(ref out, v.vec.x)
+        out.Append(", ")
+        Num(ref out, v.vec.y)
+        out.Append(", ")
+        Num(ref out, v.vec.z)
+        out.PushByte(41)
+    } else if (v.kind == vv.COLOR) {
+        vv.AppendHexColor(ref out, v.color)
+    } else if (v.kind == vv.OBJECT) {
+        out.PushByte(64)
+        if (v.id != 0) { out.Append(v.text.AsStr()) }   // "@" alone for no object or one that is gone
+    } else if (v.kind == vv.LIST) {
+        if (depth >= MAX_DEPTH) {
+            out.Append("[]")
+            return
+        }
+        out.PushByte(91)
+        for k in 0..v.items.Length() {
+            if (k != 0) { out.Append(", ") }
+            Lit(ref out, v.items.Get(k), depth + 1)
+        }
+        out.PushByte(93)
+    } else if (v.kind == vv.MAP) {
+        if (depth >= MAX_DEPTH) {
+            out.Append("{}")
+            return
+        }
+        out.PushByte(123)
+        for k in 0..v.entries.Length() {
+            if (k != 0) { out.Append(", ") }
+            string_view key = v.entries.Get(k).key.AsStr()
+            if (ValidIdent(key)) { out.Append(key) } else { Quote(ref out, key) }
+            out.Append(": ")
+            Lit(ref out, v.entries.Get(k).value, depth + 1)
+        }
+        out.PushByte(125)
+    } else {
+        out.PushByte(48)
+    }
+}
+
+// VsToLiteral: a value as literal text; lists and maps nested past 16 levels (counting from `depth`) print as [] / {}.
+public function ToLiteral(vv.Value v, int depth) -> string {
+    var o = string()
+    Lit(ref o, v, depth)
+    return o
+}
+
+struct Parser {
+    internal unsigned long i
+    internal int items
+    internal string err
+}
+
+function Fail(ref Parser p, string_view m) -> bool {
+    if (p.err.Length() == 0) {
+        p.err.Append(m)
+        p.err.Append(" (at character ")
+        p.err.AppendU64(p.i + 1)
+        p.err.Append(")")
+    }
+    return false
+}
+
+function Ws(ref Parser p, string_view s) {
+    while (p.i < s.length && vv.IsSpace(s[p.i])) { p.i++ }
+}
+
+// strtod at s.c_str() + i, rounded to a float.
+function ReadNumber(ref Parser p, string_view s, ref float f) -> bool {
+    double d = 0.0
+    int status = 0
+    unsigned long used = text.ReadF64Prefix(vv.CText(s, p.i), ref d, ref status)
+    if (used == 0) { return Fail(ref p, "expected a number") }
+    p.i = p.i + used
+    if (!math.IsFinite(d)) { return Fail(ref p, "a number is too big or not a number") }
+    f = d as float
+    return true
+}
+
+function ReadStr(ref Parser p, string_view s, ref string out) -> bool {
+    p.i++   // the opening quote
+    out.Clear()
+    while (p.i < s.length) {
+        unsigned char c = s[p.i]
+        p.i++
+        if (c == 34) { return true }
+        if (c == 92 && p.i < s.length) {
+            unsigned char n = s[p.i]
+            p.i++
+            out.PushByte(if (n == 110) 10 else if (n == 116) 9 else n)
+        } else {
+            out.PushByte(c)
+        }
+        if (out.Length() > MAX_TEXT) { return Fail(ref p, "text is too long") }
+    }
+    return Fail(ref p, "a quote is never closed")
+}
+
+function HexValue(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    unsigned char l = vv.ToLower(c)
+    return if (l >= 97 && l <= 102) (l - 87) as int else -1
+}
+
+// s.compare(i, word.size(), word) == 0 and the byte after it is not a letter or digit.
+function WordAt(string_view s, unsigned long i, string_view word) -> bool {
+    if (i + word.length > s.length) { return false }
+    for k in 0..word.length {
+        if (s[i + k] != word[k]) { return false }
+    }
+    unsigned long e = i + word.length
+    return e >= s.length || !vv.IsAlnum(s[e])
+}
+
+function ReadValue(ref Parser p, string_view s, ref vv.Value out, int depth) -> bool {
+    if (depth > MAX_DEPTH) { return Fail(ref p, "nested too deep") }
+    p.items++
+    if (p.items > MAX_ITEMS) { return Fail(ref p, "too many items") }
+    Ws(ref p, s)
+    if (p.i >= s.length) { return Fail(ref p, "expected a value") }
+    unsigned char c = s[p.i]
+    if (c == 34) {
+        var t = string()
+        if (!ReadStr(ref p, s, ref t)) { return false }
+        out = vv.TextOf(t)
+        return true
+    }
+    if (c == 40) {
+        p.i++
+        float x = 0.0
+        float y = 0.0
+        float z = 0.0
+        for k in 0..3 {
+            Ws(ref p, s)
+            float f = 0.0
+            if (!ReadNumber(ref p, s, ref f)) { return false }
+            if (k == 0) { x = f } else if (k == 1) { y = f } else { z = f }
+            Ws(ref p, s)
+            if (k < 2) {
+                if (p.i >= s.length || s[p.i] != 44) { return Fail(ref p, "a vector needs three numbers (x, y, z)") }
+                p.i++
+            }
+        }
+        if (p.i >= s.length || s[p.i] != 41) { return Fail(ref p, "a vector needs three numbers (x, y, z)") }
+        p.i++
+        out = vv.Vec(v3.V(x, y, z))
+        return true
+    }
+    if (c == 35) {
+        int[8] h
+        unsigned long n = 0
+        while (p.i + 1 + n < s.length && n < 9 && HexValue(s[p.i + 1 + n]) >= 0) {
+            h[if (n < 8) n else 0] = HexValue(s[p.i + 1 + n])
+            n++
+        }
+        if (n != 6 && n != 8) { return Fail(ref p, "a colour is #rrggbb or #rrggbbaa") }
+        float[4] ch
+        ch[0] = 0.0
+        ch[1] = 0.0
+        ch[2] = 0.0
+        ch[3] = 1.0
+        for k in 0..n / 2 {
+            ch[k] = ((h[2 * k] * 16 + h[2 * k + 1]) as float) / 255.0
+        }
+        p.i = p.i + 1 + n
+        out = vv.Col(ch[0], ch[1], ch[2], ch[3])
+        return true
+    }
+    if (c == 91) {
+        p.i++
+        var a = vv.NewList()
+        Ws(ref p, s)
+        if (p.i < s.length && s[p.i] == 93) {
+            p.i++
+            out = a
+            return true
+        }
+        while (true) {
+            var e = vv.Number(0.0)
+            if (!ReadValue(ref p, s, ref e, depth + 1)) { return false }
+            a.items.Push(e)
+            Ws(ref p, s)
+            if (p.i < s.length && s[p.i] == 44) {
+                p.i++
+                continue
+            }
+            if (p.i < s.length && s[p.i] == 93) {
+                p.i++
+                break
+            }
+            return Fail(ref p, "expected ',' or ']'")
+        }
+        out = a
+        return true
+    }
+    if (c == 123) {
+        p.i++
+        var m = vv.NewMap()
+        Ws(ref p, s)
+        if (p.i < s.length && s[p.i] == 125) {
+            p.i++
+            out = m
+            return true
+        }
+        while (true) {
+            Ws(ref p, s)
+            var k = string()
+            if (p.i < s.length && s[p.i] == 34) {
+                if (!ReadStr(ref p, s, ref k)) { return false }
+            } else {
+                while (p.i < s.length && (vv.IsAlnum(s[p.i]) || s[p.i] == 95 || s[p.i] == 45 || s[p.i] == 46)) {
+                    k.PushByte(s[p.i])
+                    p.i++
+                }
+                if (k.Length() == 0) { return Fail(ref p, "expected a key") }
+            }
+            Ws(ref p, s)
+            if (p.i >= s.length || s[p.i] != 58) { return Fail(ref p, "expected ':' after the key") }
+            p.i++
+            var e = vv.Number(0.0)
+            if (!ReadValue(ref p, s, ref e, depth + 1)) { return false }
+            vv.MapSet(ref m, k.AsStr(), e)
+            Ws(ref p, s)
+            if (p.i < s.length && s[p.i] == 44) {
+                p.i++
+                continue
+            }
+            if (p.i < s.length && s[p.i] == 125) {
+                p.i++
+                break
+            }
+            return Fail(ref p, "expected ',' or '}'")
+        }
+        out = m
+        return true
+    }
+    if (c == 64) {
+        p.i++
+        var n = string()
+        while (p.i < s.length && s[p.i] != 44 && s[p.i] != 93 && s[p.i] != 125 && s[p.i] != 41 && !vv.IsSpace(s[p.i])) {
+            n.PushByte(s[p.i])
+            p.i++
+        }
+        out = vv.TextOf(n)   // an object by name / @guid: text; nodes resolve it
+        return true
+    }
+    if (WordAt(s, p.i, "true")) {
+        p.i = p.i + 4
+        out = vv.Bool(true)
+        return true
+    }
+    if (WordAt(s, p.i, "false")) {
+        p.i = p.i + 5
+        out = vv.Bool(false)
+        return true
+    }
+    if (vv.IsDigit(c) || c == 45 || c == 43 || c == 46) {
+        float f = 0.0
+        if (!ReadNumber(ref p, s, ref f)) { return false }
+        out = vv.Number(f)
+        return true
+    }
+    var m = string()
+    m.Append("unexpected '")
+    m.PushByte(c)
+    m.Append("'")
+    return Fail(ref p, m.AsStr())
+}
+
+// VsParseLiteral: false with `err` on bad input (`out` unchanged); nesting 16, 100000 items and 1 MB make hostile
+// text fail rather than hang.
+public function ParseLiteral(string_view s, ref vv.Value out, ref string err) -> bool {
+    if (s.length > MAX_TEXT) {
+        err.Clear()
+        err.Append("the value is too long")
+        return false
+    }
+    var p = Parser { i = 0, items = 0, err = string() }
+    var v = vv.Number(0.0)
+    if (!ReadValue(ref p, s, ref v, 0)) {
+        err.Clear()
+        err.Append(p.err.AsStr())
+        return false
+    }
+    Ws(ref p, s)
+    if (p.i != s.length) {
+        err.Clear()
+        err.Append("unexpected text after the value (at character ")
+        err.AppendU64(p.i + 1)
+        err.Append(")")
+        return false
+    }
+    out = v
+    return true
+}
+
+// ---- VsDescribe: a short reading for watch panels
+
+function Describe1(ref string out, vv.Value x, int depth, int maxItems) {
+    if (x.kind == vv.TEXT) {
+        string_view t = x.text.AsStr()
+        out.PushByte(34)
+        if (t.length > 40) {
+            out.Append(t.ByteRange(0, 37))
+            out.Append("...")
+        } else {
+            out.Append(t)
+        }
+        out.PushByte(34)
+    } else if (x.kind == vv.OBJECT) {
+        if (x.id == 0) {
+            out.Append("(no object)")
+        } else {
+            out.PushByte(39)
+            out.Append(x.text.AsStr())
+            out.PushByte(39)
+            if (x.text.Length() == 0) { out.Append(" (destroyed)") }
+        }
+    } else if (x.kind == vv.LIST) {
+        unsigned long n = x.items.Length()
+        out.Append("list(")
+        out.AppendU64(n)
+        out.PushByte(41)
+        if (n == 0 || depth >= 3) { return }
+        out.Append(" [")
+        for (unsigned long i = 0; i < n && (i as long) < (maxItems as long); i++) {
+            if (i != 0) { out.Append(", ") }
+            Describe1(ref out, x.items.Get(i), depth + 1, maxItems)
+        }
+        if ((n as long) > (maxItems as long)) { out.Append(", ...") }
+        out.PushByte(93)
+    } else if (x.kind == vv.MAP) {
+        unsigned long n = x.entries.Length()
+        out.Append("map(")
+        out.AppendU64(n)
+        out.PushByte(41)
+        if (n == 0 || depth >= 3) { return }
+        out.Append(" {")
+        int k = 0
+        for j in 0..n {
+            if (k >= maxItems) {
+                out.Append(", ...")
+                break
+            }
+            if (k != 0) { out.Append(", ") }
+            k++
+            out.Append(x.entries.Get(j).key.AsStr())
+            out.Append(": ")
+            Describe1(ref out, x.entries.Get(j).value, depth + 1, maxItems)
+        }
+        out.PushByte(125)
+    } else {
+        vv.AppendString(ref out, x)
+    }
+}
+
+public function Describe(vv.Value v, int maxItems) -> string {
+    var o = string()
+    Describe1(ref o, v, 0, maxItems)
+    return o
+}
+
+// ---- defaults, copies, fitting a value to a type
+
+// VsDeepCopy: lists and maps nested past 64 levels (counting from `depth`) come out empty.
+public function DeepCopy(vv.Value v, int depth) -> vv.Value {
+    if (depth > 64) {
+        if (v.kind == vv.LIST) { return vv.NewList() }
+        if (v.kind == vv.MAP) { return vv.NewMap() }
+        return vv.Clone(v)
+    }
+    if (v.kind == vv.LIST) {
+        var o = vv.NewList()
+        for k in 0..v.items.Length() { o.items.Push(DeepCopy(v.items.Get(k), depth + 1)) }
+        return o
+    }
+    if (v.kind == vv.MAP) {
+        var o = vv.NewMap()
+        for k in 0..v.entries.Length() {
+            vv.MapSet(ref o, v.entries.Get(k).key.AsStr(), DeepCopy(v.entries.Get(k).value, depth + 1))
+        }
+        return o
+    }
+    return vv.Clone(v)
+}
+
+// VsDefaultFor: 0, false, "", (0,0,0), white, no object, an empty list / map, a struct with each field's default.
+public function DefaultFor(VarType t, List<StructDef> structs) -> vv.Value {
+    if (IsStruct(t)) {
+        var m = vv.NewMap()
+        long at = FindStruct(structs, t.structName.AsStr())
+        if (at >= 0) {
+            unsigned long a = at as unsigned long
+            for k in 0..structs.Get(a).fields.Length() {
+                vv.MapSet(ref m, structs.Get(a).fields.Get(k).name.AsStr(), DeepCopy(structs.Get(a).fields.Get(k).def, 0))
+            }
+        }
+        return m
+    }
+    if (t.base == pt.BOOL) { return vv.Bool(false) }
+    if (t.base == pt.TEXT) { return vv.Text("") }
+    if (t.base == pt.VEC3) { return vv.Vec(v3.V(0.0, 0.0, 0.0)) }
+    if (t.base == pt.COLOR) { return vv.Col(1.0, 1.0, 1.0, 1.0) }
+    if (t.base == pt.OBJECT) { return vv.Object(0, 0, 0, "", false) }
+    if (t.base == pt.LIST) { return vv.NewList() }
+    if (t.base == pt.MAP) { return vv.NewMap() }
+    return vv.Number(0.0)
+}
+
+function Bad(ref string err, string_view why) -> bool {
+    err.Clear()
+    err.Append(why)
+    return false
+}
+function Expected(ref string err, VarType t, vv.Value v) -> bool {
+    err.Clear()
+    err.Append("expected ")
+    AppendTypeText(ref err, t)
+    err.Append(", got ")
+    err.Append(vv.KindName(v))
+    return false
+}
+
+function Fit(VarType t, ref vv.Value v, List<StructDef> structs, ref string err, int depth) -> bool {
+    if (depth > 32) { return Bad(ref err, "nested too deep") }
+    if (IsStruct(t)) {
+        long at = FindStruct(structs, t.structName.AsStr())
+        if (at < 0) {
+            err.Clear()
+            err.Append("unknown struct '")
+            err.Append(t.structName.AsStr())
+            err.Append("'")
+            return false
+        }
+        if (v.kind != vv.MAP) { return Expected(ref err, t, v) }
+        unsigned long a = at as unsigned long
+        for j in 0..v.entries.Length() {
+            bool known = false
+            for k in 0..structs.Get(a).fields.Length() {
+                if (structs.Get(a).fields.Get(k).name.AsStr() == v.entries.Get(j).key.AsStr()) { known = true }
+            }
+            if (!known) {
+                err.Clear()
+                err.Append("'")
+                err.Append(t.structName.AsStr())
+                err.Append("' has no field '")
+                err.Append(v.entries.Get(j).key.AsStr())
+                err.Append("'")
+                return false
+            }
+        }
+        for k in 0..structs.Get(a).fields.Length() {
+            bool found = false
+            unsigned long e = vv.MapFind(v, structs.Get(a).fields.Get(k).name.AsStr(), ref found)
+            if (!found) {
+                vv.MapSet(ref v, structs.Get(a).fields.Get(k).name.AsStr(), DeepCopy(structs.Get(a).fields.Get(k).def, 0))
+                continue
+            }
+            var sub = string()
+            if (!Fit(structs.Get(a).fields.Get(k).type, ref v.entries.At(e).value, structs, ref sub, depth + 1)) {
+                err.Clear()
+                err.Append("field ")
+                err.Append(structs.Get(a).fields.Get(k).name.AsStr())
+                err.Append(": ")
+                err.Append(sub.AsStr())
+                return false
+            }
+        }
+        return true
+    }
+    unsigned char b = t.base
+    if (b == pt.ANY) { return true }
+    if (b == pt.NUMBER) {
+        if (v.kind == vv.NUMBER) { return true }
+        if (v.kind == vv.BOOL) {
+            v = vv.Number(vv.AsFloat(v))
+            return true
+        }
+        if (v.kind == vv.TEXT) {
+            float f = 0.0
+            if (vv.ParseFinite(v.text.AsStr(), ref f)) {
+                v = vv.Number(f)
+                return true
+            }
+        }
+        return Expected(ref err, t, v)
+    }
+    if (b == pt.BOOL) {
+        if (v.kind == vv.BOOL) { return true }
+        if (v.kind == vv.NUMBER || v.kind == vv.TEXT) {
+            v = vv.Bool(vv.AsBool(v))
+            return true
+        }
+        return Expected(ref err, t, v)
+    }
+    if (b == pt.TEXT) {
+        if (v.kind == vv.TEXT) { return true }
+        if (v.kind == vv.NUMBER || v.kind == vv.BOOL || v.kind == vv.VEC3 || v.kind == vv.COLOR) {
+            var s = vv.AsString(v)
+            v = vv.TextOf(s)
+            return true
+        }
+        return Expected(ref err, t, v)
+    }
+    if (b == pt.VEC3) {
+        if (v.kind == vv.VEC3) { return true }
+        if (v.kind == vv.COLOR || v.kind == vv.NUMBER) {
+            v = vv.Vec(vv.AsVec3(v))
+            return true
+        }
+        return Expected(ref err, t, v)
+    }
+    if (b == pt.COLOR) {
+        if (v.kind == vv.COLOR) { return true }
+        if (v.kind == vv.VEC3) {
+            vv.Color c = vv.AsColor(v)
+            v = vv.Col(c.r, c.g, c.b, c.a)
+            return true
+        }
+        if (v.kind == vv.TEXT) {
+            var parsed = vv.Number(0.0)
+            var perr = string()
+            if (ParseLiteral(v.text.AsStr(), ref parsed, ref perr) && parsed.kind == vv.COLOR) {
+                v = parsed
+                return true
+            }
+        }
+        return Expected(ref err, t, v)
+    }
+    if (b == pt.OBJECT) {
+        if (v.kind == vv.OBJECT || v.kind == vv.TEXT) { return true }
+        if (v.kind == vv.NUMBER && vv.AsFloat(v) == 0.0) {
+            v = vv.Object(0, 0, 0, "", false)
+            return true
+        }
+        return Expected(ref err, t, v)
+    }
+    if (b == pt.LIST) {
+        if (v.kind != vv.LIST) { return Expected(ref err, t, v) }
+        if (t.elem == pt.ANY) { return true }
+        VarType et = BaseType(t.elem)
+        for i in 0..v.items.Length() {
+            var sub = string()
+            if (!Fit(et, ref v.items.At(i), structs, ref sub, depth + 1)) {
+                err.Clear()
+                err.Append("item ")
+                err.AppendU64(i)
+                err.Append(": ")
+                err.Append(sub.AsStr())
+                return false
+            }
+        }
+        return true
+    }
+    if (b == pt.MAP) {
+        if (v.kind != vv.MAP) { return Expected(ref err, t, v) }
+        if (t.elem == pt.ANY) { return true }
+        VarType et = BaseType(t.elem)
+        for j in 0..v.entries.Length() {
+            var sub = string()
+            if (!Fit(et, ref v.entries.At(j).value, structs, ref sub, depth + 1)) {
+                err.Clear()
+                err.Append("entry '")
+                err.Append(v.entries.Get(j).key.AsStr())
+                err.Append("': ")
+                err.Append(sub.AsStr())
+                return false
+            }
+        }
+        return true
+    }
+    return true
+}
+
+// VsCoerce: make `v` fit `t`, converting where that means something and every element of a list / map / struct in
+// place. False with `err` saying what is wrong and where; `v` may be partly converted then.
+public function Coerce(VarType t, ref vv.Value v, List<StructDef> structs, ref string err) -> bool {
+    return Fit(t, ref v, structs, ref err, 0)
+}
+
+// VsParseTyped: literal text fitted to `t` (a text that is not a literal counts as text where the type is Text or
+// Object). `out` is only set on success.
+public function ParseTyped(VarType t, string_view s, List<StructDef> structs, ref vv.Value out, ref string err) -> bool {
+    var v = vv.Number(0.0)
+    var perr = string()
+    if (!ParseLiteral(s, ref v, ref perr)) {
+        if (t.base == pt.TEXT || t.base == pt.OBJECT) {
+            v = vv.Text(s)
+        } else {
+            err.Clear()
+            err.Append(perr.AsStr())
+            return false
+        }
+    }
+    if (!Coerce(t, ref v, structs, ref err)) { return false }
+    out = v
+    return true
+}
+
+function CmpF(float x, float y) -> int {
+    bool nx = math.IsNan(x)
+    bool ny = math.IsNan(y)
+    if (nx || ny) { return if (nx == ny) 0 else if (nx) -1 else 1 }
+    return if (x < y) -1 else if (x > y) 1 else 0
+}
+
+// VsCompare: a total order over any two values (kind first: Number < Bool < Text < Vector3 < Color < Object < List <
+// Map; then content; NaN first; lists and maps by their size).
+public function Compare(vv.Value a, vv.Value b) -> int {
+    if (a.kind != b.kind) { return if (a.kind < b.kind) -1 else 1 }
+    if (a.kind == vv.NUMBER) { return CmpF(a.number, b.number) }
+    if (a.kind == vv.BOOL) { return (if (a.flag) 1 else 0) - (if (b.flag) 1 else 0) }
+    if (a.kind == vv.TEXT) {
+        int c = StrCompare(a.text.AsStr(), b.text.AsStr())
+        return if (c < 0) -1 else if (c > 0) 1 else 0
+    }
+    if (a.kind == vv.VEC3) {
+        int c = CmpF(a.vec.x, b.vec.x)
+        if (c != 0) { return c }
+        c = CmpF(a.vec.y, b.vec.y)
+        if (c != 0) { return c }
+        return CmpF(a.vec.z, b.vec.z)
+    }
+    if (a.kind == vv.COLOR) {
+        int c = CmpF(a.color.r, b.color.r)
+        if (c != 0) { return c }
+        c = CmpF(a.color.g, b.color.g)
+        if (c != 0) { return c }
+        c = CmpF(a.color.b, b.color.b)
+        if (c != 0) { return c }
+        return CmpF(a.color.a, b.color.a)
+    }
+    if (a.kind == vv.OBJECT) { return if (a.id < b.id) -1 else if (a.id > b.id) 1 else 0 }
+    if (a.kind == vv.LIST) { return CmpF(a.items.Length() as float, b.items.Length() as float) }
+    if (a.kind == vv.MAP) { return CmpF(a.entries.Length() as float, b.entries.Length() as float) }
+    return 0
+}
+
+// ---- the types variable nodes get from declarations (VsTypes.cpp)
+
+// `type` is verb + "Var" / "SceneVar" / "GlobalVar": true with its scope.
+function VarNodeScope(string_view type, string_view verb, ref int scope) -> bool {
+    if (type.length < verb.length) { return false }
+    for k in 0..verb.length {
+        if (type[k] != verb[k]) { return false }
+    }
+    string_view rest = type.ByteRange(verb.length, type.length)
+    if (rest == "Var") {
+        scope = SCOPE_OBJECT
+        return true
+    }
+    if (rest == "SceneVar") {
+        scope = SCOPE_SCENE
+        return true
+    }
+    if (rest == "GlobalVar") {
+        scope = SCOPE_GLOBAL
+        return true
+    }
+    return false
+}
+
+function FindDeclIn(List<VarDecl> decls, string_view name, int scope) -> long {
+    for k in 0..decls.Length() {
+        if (decls.Get(k).name.AsStr() == name && decls.Get(k).scope == scope && !decls.Get(k).legacy) { return k as long }
+    }
+    return -1
+}
+
+// DeclOutType: Get Var / Get Scene Var / Get Global Var give the variable's declared type (pin 0); ANY otherwise.
+// `elem` gets a List / Map's element type when the declaration is found.
+public function DeclOutType(string_view type, string_view arg, int pin, List<VarDecl> decls, ref unsigned char elem) -> unsigned char {
+    int sc = SCOPE_OBJECT
+    if (pin != 0 || !VarNodeScope(type, "Get", ref sc)) { return pt.ANY }
+    long d = FindDeclIn(decls, arg, sc)
+    if (d < 0) { return pt.ANY }
+    elem = decls.Get(d as unsigned long).type.elem
+    return decls.Get(d as unsigned long).type.base
+}
+
+// DeclInType: Set Var / Set Scene Var / Set Global Var take the declared type (pin 0).
+public function DeclInType(string_view type, string_view arg, int pin, List<VarDecl> decls) -> unsigned char {
+    int sc = SCOPE_OBJECT
+    if (pin != 0 || !VarNodeScope(type, "Set", ref sc)) { return pt.ANY }
+    long d = FindDeclIn(decls, arg, sc)
+    return if (d < 0) pt.ANY else decls.Get(d as unsigned long).type.base
+}
+
+// ---- the binary form at the C boundary (value.okay's, plus): a type is its base letter, its element letter and its
+// struct name (u32 length, bytes); a struct table is u32 count, then each struct's name, u32 field count and each
+// field's name, type and default value; a declaration list is u32 count, then each one's name, type, scope (byte) and
+// legacy flag (byte).
+
+public function EncodeType(ref string out, VarType t) {
+    out.PushByte(t.base)
+    out.PushByte(t.elem)
+    vv.PutText(ref out, t.structName.AsStr())
+}
+
+public function DecodeType(string_view s, ref vv.Reader r, ref VarType t) -> bool {
+    t = AnyType()
+    return vv.GetByte(s, ref r, ref t.base) && vv.GetByte(s, ref r, ref t.elem) && vv.GetText(s, ref r, ref t.structName)
+}
+
+public function DecodeStructs(string_view s, ref vv.Reader r, ref List<StructDef> out) -> bool {
+    unsigned long n = 0
+    if (!vv.GetU32(s, ref r, ref n)) { return false }
+    for (unsigned long i = 0; i < n; i++) {
+        var sd = StructDef { name = string(), fields = List<StructField>() }
+        unsigned long nf = 0
+        if (!vv.GetText(s, ref r, ref sd.name) || !vv.GetU32(s, ref r, ref nf)) { return false }
+        for (unsigned long k = 0; k < nf; k++) {
+            var f = StructField { name = string(), type = AnyType(), def = vv.Number(0.0) }
+            if (!vv.GetText(s, ref r, ref f.name) || !DecodeType(s, ref r, ref f.type) || !vv.Decode(s, ref r, ref f.def, 0)) {
+                return false
+            }
+            sd.fields.Push(f)
+        }
+        out.Push(sd)
+    }
+    return true
+}
+
+public function DecodeDecls(string_view s, ref vv.Reader r, ref List<VarDecl> out) -> bool {
+    unsigned long n = 0
+    if (!vv.GetU32(s, ref r, ref n)) { return false }
+    for (unsigned long i = 0; i < n; i++) {
+        var d = VarDecl { name = string(), type = AnyType(), scope = SCOPE_OBJECT, legacy = false }
+        unsigned char scope = 0
+        unsigned char legacy = 0
+        if (!vv.GetText(s, ref r, ref d.name) || !DecodeType(s, ref r, ref d.type) || !vv.GetByte(s, ref r, ref scope) ||
+            !vv.GetByte(s, ref r, ref legacy)) {
+            return false
+        }
+        d.scope = scope as int
+        d.legacy = legacy != 0
+        out.Push(d)
+    }
+    return true
+}

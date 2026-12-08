@@ -1,0 +1,584 @@
+module engine.okayinput.controller_mapping
+import okay.math
+import engine.okayinput.keys as k
+import engine.okayinput.gamepad_info as gi
+import okay.text as tx
+import engine.okayinput.text_bytes as tb
+
+// OkayInput's raw-controller mapping in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note
+// 97.3 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// okayinput/src/ControllerMapping.cpp: the mapping from a device's numbered axes, buttons and hats to the logical pad
+// (ApplyMapping), its one line of text (Serialize, Parse with the C library's strtol rules), MappedCount, the generic
+// guess for a device nothing maps (BuildGenericMapping), the device key, and "Controller Setup" (the session that asks
+// the player to press each control: Begin, Feed, Skip, Back, Cancel, Prompt). No device is read: the raw state comes in
+// as a Raw. tests/okayscript_compare/interop/okayinput_controller_compare.cpp checks both give the same results.
+// Written from our own C++ (itself from the general idea of axis / button / hat controllers); our own code.
+
+// PadSource::Kind.
+public const unsigned char SRC_NONE = 0
+public const unsigned char SRC_AXIS = 1
+public const unsigned char SRC_BUTTON = 2
+public const unsigned char SRC_HAT = 3
+public const unsigned char SRC_AXIS_DIR = 4
+
+// MapSource.
+public const int MAP_NONE = 0
+public const int MAP_BUILTIN = 1
+public const int MAP_GENERIC = 2
+public const int MAP_USER = 3
+
+// HatDir bits.
+public const unsigned char HAT_UP = 1
+public const unsigned char HAT_RIGHT = 2
+public const unsigned char HAT_DOWN = 4
+public const unsigned char HAT_LEFT = 8
+
+public const int AXES = 6
+public const int BUTTONS = 15
+// LogicalAxis and LogicalButton (the ones used here).
+const int AX_LEFT_X = 0
+const int AX_TRIGGER_LEFT = 4
+const int AX_TRIGGER_RIGHT = 5
+const int BT_DPAD_UP = 11
+
+const int REST_LOW = -30000   // an axis that idles below this is a trigger
+const int PRESS = 16000       // how far an axis must move to count as pressed or captured
+
+// PadSource: the C++ layout (5 bytes).
+public struct Source : Equality {
+    public unsigned char kind
+    public unsigned char index
+    public unsigned char dir
+    public bool invert
+    public bool restLow
+}
+
+// ControllerMapping: the C++ layout (112 bytes).
+public struct Mapping {
+    public int source
+    public Source[6] axis
+    public Source[15] button
+}
+
+// LogicalPadState: the C++ layout (28 bytes).
+public struct Logical {
+    public short[6] axis
+    public bool[15] button
+}
+
+// RawPadState.
+public struct Raw : Copying {
+    public List<short> axes
+    public List<unsigned char> buttons
+    public List<unsigned char> hats
+}
+public function RawEmpty(Raw r) -> bool { return r.axes.Length() == 0 && r.buttons.Length() == 0 && r.hats.Length() == 0 }
+
+public function MapSourceName(int s) -> string_view {
+    switch (s) {
+        case MAP_BUILTIN: return "built-in"
+        case MAP_GENERIC: return "generic"
+        case MAP_USER: return "user"
+        default: return "none"
+    }
+}
+
+function Clamp16(int v) -> short { return math.Max(-32768, math.Min(32767, v)) as short }
+function AxisAt(Raw r, int i) -> int { return if (i >= 0 && i < r.axes.Length() as int) r.axes[i as unsigned long] as int else 0 }
+function ButtonAt(Raw r, int i) -> bool { return i >= 0 && i < r.buttons.Length() as int && r.buttons[i as unsigned long] != 0 }
+function HatAt(Raw r, int i) -> unsigned char {
+    return if (i >= 0 && i < r.hats.Length() as int) r.hats[i as unsigned long] else 0
+}
+function Abs(int v) -> int { return if (v < 0) -v else v }
+
+function Pressed(Source s, Raw r) -> bool {
+    int i = s.index as int
+    switch (s.kind) {
+        case SRC_BUTTON: return ButtonAt(r, i)
+        case SRC_HAT: return (HatAt(r, i) & s.dir) != 0
+        case SRC_AXIS_DIR: {
+            int v = AxisAt(r, i)
+            return if ((s.dir & 1) != 0) v > PRESS else v < -PRESS
+        }
+        case SRC_AXIS: {
+            int v = AxisAt(r, i)
+            if (s.restLow) { v = (v + 32768) / 2 }
+            if (s.invert) { v = -v }
+            return v > PRESS
+        }
+        default: return false
+    }
+}
+
+function Value(Source s, Raw r, bool trigger) -> short {
+    if (s.kind == SRC_AXIS) {
+        int v = AxisAt(r, s.index as int)
+        if (trigger) {
+            if (s.restLow) { v = (v + 32768) / 2 }   // -32768..32767 -> 0..32767
+            if (s.invert) { v = 32767 - v }
+            return Clamp16(math.Max(0, v))
+        }
+        if (s.invert) { v = -v }
+        return Clamp16(v)
+    }
+    if (s.kind == SRC_NONE) { return 0 }
+    return if (Pressed(s, r)) 32767 else 0
+}
+
+function Token(Source s, ref string o) {
+    switch (s.kind) {
+        case SRC_AXIS:
+            o.PushByte(97)
+            o.AppendI64(s.index as long)
+            if (s.invert) { o.PushByte(105) }
+            if (s.restLow) { o.PushByte(108) }
+        case SRC_BUTTON:
+            o.PushByte(98)
+            o.AppendI64(s.index as long)
+        case SRC_HAT, SRC_AXIS_DIR:
+            o.PushByte(if (s.kind == SRC_HAT) 104 else 100)
+            o.AppendI64(s.index as long)
+            o.PushByte(46)
+            o.AppendI64(s.dir as long)
+        default:
+            o.PushByte(45)
+    }
+}
+
+// ParseToken: the C++ reads the token through c_str(), so its first zero byte ends it for strtol and the checks.
+function ParseToken(string_view t, ref Source out) -> bool {
+    out = Source()
+    if (t == "-") { return true }
+    if (t.length < 2) { return false }
+    string_view c = tb.CStr(t)   // t[0] is not zero when this matters: a zero there is refused below either way
+    unsigned long end = 0
+    long idx = tb.Strtol(c, 1, ref end)
+    if (end == 1 || idx < 0 || idx > 255) { return false }
+    out.index = idx as unsigned char
+    switch (t[0]) {
+        case 97: {
+            out.kind = SRC_AXIS
+            while (end < c.length) {
+                if (c[end] == 105) { out.invert = true } else if (c[end] == 108) { out.restLow = true } else { return false }
+                end++
+            }
+            return true
+        }
+        case 98:
+            out.kind = SRC_BUTTON
+            return end == c.length
+        case 104, 100: {
+            out.kind = if (t[0] == 104) SRC_HAT else SRC_AXIS_DIR
+            if (end >= c.length || c[end] != 46) { return false }
+            unsigned long e2 = 0
+            long d = tb.Strtol(c, end + 1, ref e2)
+            if (e2 < c.length || d < 0 || d > 15) { return false }
+            out.dir = d as unsigned char
+            return true
+        }
+        default: return false
+    }
+}
+
+// ControllerMapping::Serialize: "okpad1 a0=a0 ... b14=h0.8".
+public function Serialize(Mapping m, ref string o) {
+    o.Append("okpad1")
+    for (int i = 0; i < AXES; i++) {
+        o.Append(" a")
+        o.AppendI64(i as long)
+        o.PushByte(61)
+        Token(m.axis[i], ref o)
+    }
+    for (int i = 0; i < BUTTONS; i++) {
+        o.Append(" b")
+        o.AppendI64(i as long)
+        o.PushByte(61)
+        Token(m.button[i], ref o)
+    }
+}
+
+// ControllerMapping::Parse: false (and `out` unchanged) when the text is not a whole mapping.
+public function Parse(string_view text, ref Mapping out) -> bool {
+    Mapping m = Mapping()
+    unsigned long i = 0
+    int seen = 0
+    bool first = true
+    while (true) {
+        while (i < text.length && text[i] == 32) { i++ }
+        if (i >= text.length) { break }
+        unsigned long s = i
+        while (i < text.length && text[i] != 32) { i++ }
+        string_view tok = tx.ByteRange(text, s, i)
+        if (first) {
+            if (tok != "okpad1") { return false }
+            first = false
+            continue
+        }
+        long eq = tb.FindByte(tok, 61, 0)
+        if (eq < 2) { return false }
+        unsigned char kind = tok[0]
+        unsigned long end = 0
+        long n = tb.Strtol(tb.CStr(tb.From(tok, 1)), 0, ref end)
+        if (end + 1 != eq as unsigned long) { return false }
+        Source src = Source()
+        if (!ParseToken(tb.From(tok, (eq + 1) as unsigned long), ref src)) { return false }
+        if (kind == 97 && n >= 0 && n < AXES as long) {
+            m.axis[n as int] = src
+        } else if (kind == 98 && n >= 0 && n < BUTTONS as long) {
+            m.button[n as int] = src
+        } else {
+            return false
+        }
+        seen++
+    }
+    if (first || seen != AXES + BUTTONS) { return false }
+    m.source = MAP_USER
+    out = m
+    return true
+}
+
+public function MappedCount(Mapping m) -> int {
+    int n = 0
+    for (int i = 0; i < AXES; i++) { if (m.axis[i].kind != SRC_NONE) { n++ } }
+    for (int i = 0; i < BUTTONS; i++) { if (m.button[i].kind != SRC_NONE) { n++ } }
+    return n
+}
+
+public function SameMapping(Mapping a, Mapping b) -> bool {
+    for (int i = 0; i < AXES; i++) { if (a.axis[i] != b.axis[i]) { return false } }
+    for (int i = 0; i < BUTTONS; i++) { if (a.button[i] != b.button[i]) { return false } }
+    return a.source == b.source
+}
+
+// Raw -> logical through the mapping; raw inputs past the end read as idle.
+public function Apply(Mapping m, Raw raw) -> Logical {
+    Logical o = Logical()
+    for (int i = 0; i < AXES; i++) { o.axis[i] = Value(m.axis[i], raw, i >= AX_TRIGGER_LEFT) }
+    for (int i = 0; i < BUTTONS; i++) { o.button[i] = Pressed(m.button[i], raw) }
+    return o
+}
+
+function AxisSrc(int i, bool low) -> Source {
+    return Source { kind = SRC_AXIS, index = i as unsigned char, dir = 0, invert = false, restLow = low }
+}
+function ButtonSrc(int i) -> Source {
+    return Source { kind = SRC_BUTTON, index = i as unsigned char, dir = 0, invert = false, restLow = false }
+}
+// The usual face-button order of a generic pad: A B X Y LB RB Back Start L3 R3 Guide (logical button numbers).
+function GenericOrder(int i) -> int {
+    switch (i) {
+        case 0: return 0
+        case 1: return 1
+        case 2: return 2
+        case 3: return 3
+        case 4: return 9
+        case 5: return 10
+        case 6: return 4
+        case 7: return 6
+        case 8: return 7
+        case 9: return 8
+        default: return 5
+    }
+}
+
+// BuildGenericMapping: sticks and triggers from the idle sample, the d-pad from the first hat or four buttons, face
+// buttons in the usual order.
+public function BuildGeneric(Raw idle) -> Mapping {
+    Mapping m = Mapping()
+    m.source = MAP_GENERIC
+    int na = idle.axes.Length() as int
+    int nb = idle.buttons.Length() as int
+    int nh = idle.hats.Length() as int
+    List<int> trig = List<int>()
+    List<int> stick = List<int>()
+    for (int i = 0; i < na; i++) {
+        if (idle.axes[i as unsigned long] as int <= REST_LOW) { trig.Push(i) } else { stick.Push(i) }
+    }
+    if (trig.Length() == 0 && na >= 6) {
+        stick = List<int>()
+        for (int i = 0; i < 4; i++) { stick.Push(i) }
+        trig.Push(4)
+        trig.Push(5)
+    }
+    bool zeroRestTriggers = trig.Length() > 0 && idle.axes[trig[0] as unsigned long] as int > REST_LOW
+    for (int i = 0; i < 4 && i < stick.Length() as int; i++) { m.axis[AX_LEFT_X + i] = AxisSrc(stick[i as unsigned long], false) }
+    if (trig.Length() >= 1) { m.axis[AX_TRIGGER_LEFT] = AxisSrc(trig[0], !zeroRestTriggers) }
+    if (trig.Length() >= 2) { m.axis[AX_TRIGGER_RIGHT] = AxisSrc(trig[1], !zeroRestTriggers) }
+    for (int i = 0; i < nb && i < 11; i++) { m.button[GenericOrder(i)] = ButtonSrc(i) }
+    if (nh >= 1) {
+        for (int j = 0; j < 4; j++) {
+            unsigned char d = if (j == 0) HAT_UP else if (j == 1) HAT_DOWN else if (j == 2) HAT_LEFT else HAT_RIGHT
+            m.button[BT_DPAD_UP + j] = Source { kind = SRC_HAT, index = 0, dir = d, invert = false, restLow = false }
+        }
+    } else if (nb >= 15) {
+        for (int j = 0; j < 4; j++) { m.button[BT_DPAD_UP + j] = ButtonSrc(11 + j) }
+    }
+    return m
+}
+
+// "vvvv:pppp:aNbNhN".
+public function DeviceKey(unsigned int v, unsigned int p, int axes, int buttons, int hats, ref string o) {
+    o.AppendHex(v as unsigned long, 4)
+    o.PushByte(58)
+    o.AppendHex(p as unsigned long, 4)
+    o.Append(":a")
+    o.AppendI64(math.Max(axes, 0) as long)
+    o.PushByte(98)
+    o.AppendI64(math.Max(buttons, 0) as long)
+    o.PushByte(104)
+    o.AppendI64(math.Max(hats, 0) as long)
+}
+
+// ---- Controller Setup ------------------------------------------------------------------------------------------------
+
+// ControllerSetup::Step: LeftX .. RightY (0..3), LeftTrigger, RightTrigger (4, 5), A .. RightStick (6..15),
+// DpadUp .. DpadRight (16..19).
+public const int STEPS = 20
+const int STEP_LEFT_TRIGGER = 4
+const int STEP_RIGHT_TRIGGER = 5
+const int STEP_A = 6
+const int STEP_DPAD_UP = 16
+
+// The logical button each button step fills (kStepButton).
+function StepButton(int i) -> int {
+    switch (i) {
+        case 0: return 0
+        case 1: return 1
+        case 2: return 2
+        case 3: return 3
+        case 4: return 9
+        case 5: return 10
+        case 6: return 4
+        case 7: return 6
+        case 8: return 7
+        case 9: return 8
+        default: return 11 + (i - 10)   // the d-pad: 11..14
+    }
+}
+
+public struct Setup : Copying {
+    public Raw idle
+    public Mapping map
+    public int family
+    public int step
+    public bool active
+    public bool finished
+    public bool wantNeutral
+    public string last
+}
+
+function SlotOf(Mapping m, int step) -> Source {
+    return if (step < STEP_A) m.axis[step] else m.button[StepButton(step - STEP_A)]
+}
+function SetSlot(ref Mapping m, int step, Source s) {
+    if (step < STEP_A) { m.axis[step] = s } else { m.button[StepButton(step - STEP_A)] = s }
+}
+
+// Start (or restart) with a sample taken with nothing touched.
+public function Begin(ref Setup s, Raw idle, int family) {
+    s.idle = idle.Copy()
+    s.map = Mapping()
+    s.map.source = MAP_USER
+    s.family = family
+    s.step = 0
+    s.active = true
+    s.finished = false
+    s.wantNeutral = false
+    s.last = string()
+}
+
+function Used(Setup st, Source s) -> bool {
+    for (int i = 0; i < STEPS; i++) {
+        Source u = SlotOf(st.map, i)
+        if (u.kind == SRC_NONE || u.kind != s.kind || u.index != s.index) { continue }
+        if (s.kind == SRC_HAT || s.kind == SRC_AXIS_DIR) {
+            if (u.dir == s.dir) { return true }
+        } else {
+            return true
+        }
+    }
+    return false
+}
+
+function Neutral(Setup st, Raw now) -> bool {
+    for (int i = 0; i < now.axes.Length() as int; i++) {
+        if (Abs(now.axes[i as unsigned long] as int - AxisAt(st.idle, i)) > 8000) { return false }
+    }
+    for (int i = 0; i < now.buttons.Length() as int; i++) {
+        if (now.buttons[i as unsigned long] != 0 && !ButtonAt(st.idle, i)) { return false }
+    }
+    for (int i = 0; i < now.hats.Length() as int; i++) {
+        if (now.hats[i as unsigned long] != HatAt(st.idle, i)) { return false }
+    }
+    return true
+}
+
+function Advance(ref Setup s) {
+    s.wantNeutral = true
+    s.step++
+    if (s.step >= STEPS) {
+        s.finished = true
+        s.active = false
+    }
+}
+
+public function Skip(ref Setup s) {
+    if (s.active) {
+        s.last = string("skipped")
+        Advance(ref s)
+        s.wantNeutral = false   // the next press counts at once
+    }
+}
+public function Cancel(ref Setup s) {
+    s.active = false
+    s.wantNeutral = false
+}
+public function Back(ref Setup s) {
+    if (!s.active || s.step == 0) { return }
+    s.step--
+    SetSlot(ref s.map, s.step, Source())
+    s.wantNeutral = false
+    s.last = string("back")
+}
+
+// Called every frame with the live raw state: captures the pressed control for the current step.
+public function Feed(ref Setup st, Raw now) {
+    if (!st.active) { return }
+    if (st.wantNeutral) {
+        if (!Neutral(st, now)) { return }
+        st.wantNeutral = false
+    }
+    int step = st.step
+    Source got = Source()
+    string what = string()
+    int na = now.axes.Length() as int
+    int nb = now.buttons.Length() as int
+    int nh = now.hats.Length() as int
+    if (step <= 3) {
+        for (int i = 0; i < na && got.kind == SRC_NONE; i++) {
+            int dev = now.axes[i as unsigned long] as int - AxisAt(st.idle, i)
+            if (AxisAt(st.idle, i) <= REST_LOW || Abs(dev) <= PRESS) { continue }
+            Source s = Source { kind = SRC_AXIS, index = i as unsigned char, dir = 0, invert = dev < 0, restLow = false }
+            if (Used(st, s)) { continue }
+            got = s
+            what.Append("axis ")
+            what.AppendI64(i as long)
+            if (s.invert) { what.Append(" (inverted)") }
+        }
+    } else if (step == STEP_LEFT_TRIGGER || step == STEP_RIGHT_TRIGGER) {
+        for (int i = 0; i < na && got.kind == SRC_NONE; i++) {
+            int dev = now.axes[i as unsigned long] as int - AxisAt(st.idle, i)
+            if (dev <= PRESS) { continue }
+            Source s = Source { kind = SRC_AXIS, index = i as unsigned char, dir = 0, invert = false,
+                                restLow = AxisAt(st.idle, i) <= REST_LOW }
+            if (Used(st, s)) { continue }
+            got = s
+            what.Append("axis ")
+            what.AppendI64(i as long)
+            if (s.restLow) { what.Append(" (rests low)") }
+        }
+        for (int i = 0; i < nb && got.kind == SRC_NONE; i++) {
+            if (now.buttons[i as unsigned long] == 0 || ButtonAt(st.idle, i)) { continue }
+            Source s = ButtonSrc(i)
+            if (Used(st, s)) { continue }
+            got = s
+            what.Append("button ")
+            what.AppendI64(i as long)
+            what.Append(" (digital trigger)")
+        }
+    } else {
+        for (int i = 0; i < nb && got.kind == SRC_NONE; i++) {
+            if (now.buttons[i as unsigned long] == 0 || ButtonAt(st.idle, i)) { continue }
+            Source s = ButtonSrc(i)
+            if (Used(st, s)) { continue }
+            got = s
+            what.Append("button ")
+            what.AppendI64(i as long)
+        }
+        if (got.kind == SRC_NONE && step >= STEP_DPAD_UP) {
+            for (int i = 0; i < nh && got.kind == SRC_NONE; i++) {
+                unsigned char d = now.hats[i as unsigned long] & ~HatAt(st.idle, i)
+                if (d == 0) { continue }
+                Source s = Source { kind = SRC_HAT, index = i as unsigned char, dir = d, invert = false, restLow = false }
+                if (Used(st, s)) { continue }
+                got = s
+                what.Append("hat ")
+                what.AppendI64(i as long)
+                what.Append(" bits ")
+                what.AppendI64(d as long)
+            }
+        }
+        if (got.kind == SRC_NONE) {   // a digital control reported on an axis (trigger as a button, d-pad as axes)
+            for (int i = 0; i < na && got.kind == SRC_NONE; i++) {
+                int dev = now.axes[i as unsigned long] as int - AxisAt(st.idle, i)
+                if (AxisAt(st.idle, i) <= REST_LOW) {
+                    if (dev <= 24000) { continue }
+                } else if (Abs(dev) <= 24000) {
+                    continue
+                }
+                Source s = Source { kind = SRC_AXIS_DIR, index = i as unsigned char, dir = if (dev > 0) 1 else 2,
+                                    invert = false, restLow = false }
+                if (Used(st, s)) { continue }
+                got = s
+                what.Append("axis ")
+                what.AppendI64(i as long)
+                what.Append(" as a button")
+            }
+        }
+    }
+    if (got.kind == SRC_NONE) { return }
+    SetSlot(ref st.map, step, got)
+    st.last = what
+    Advance(ref st)
+}
+
+// "Push the LEFT stick all the way to the RIGHT", "Press the BOTTOM face button (Cross)" ...
+public function Prompt(Setup s, ref string o) {
+    if (s.finished) {
+        o.Append("Done")
+        return
+    }
+    if (!s.active) { return }
+    int f = s.family
+    switch (s.step) {
+        case 0: o.Append("Push the LEFT stick all the way to the RIGHT")
+        case 1: o.Append("Push the LEFT stick all the way DOWN")
+        case 2: o.Append("Push the RIGHT stick all the way to the RIGHT")
+        case 3: o.Append("Push the RIGHT stick all the way DOWN")
+        case 4: Named(ref o, "Pull the LEFT trigger (", gi.PadButtonName(k.PAD_LT, f), ") all the way")
+        case 5: Named(ref o, "Pull the RIGHT trigger (", gi.PadButtonName(k.PAD_RT, f), ") all the way")
+        case 6: Named(ref o, "Press the BOTTOM face button (", gi.PadButtonName(0, f), ")")
+        case 7: Named(ref o, "Press the RIGHT face button (", gi.PadButtonName(1, f), ")")
+        case 8: Named(ref o, "Press the LEFT face button (", gi.PadButtonName(2, f), ")")
+        case 9: Named(ref o, "Press the TOP face button (", gi.PadButtonName(3, f), ")")
+        case 10: Named(ref o, "Press the LEFT bumper (", gi.PadButtonName(6, f), ")")
+        case 11: Named(ref o, "Press the RIGHT bumper (", gi.PadButtonName(7, f), ")")
+        case 12: Named(ref o, "Press the BACK button (", gi.PadButtonName(4, f), ")")
+        case 13: Named(ref o, "Press the START button (", gi.PadButtonName(5, f), ")")
+        case 14: Named(ref o, "CLICK the left stick in (", gi.PadButtonName(12, f), ")")
+        case 15: Named(ref o, "CLICK the right stick in (", gi.PadButtonName(13, f), ")")
+        case 16: o.Append("Press the D-pad UP")
+        case 17: o.Append("Press the D-pad DOWN")
+        case 18: o.Append("Press the D-pad LEFT")
+        case 19: o.Append("Press the D-pad RIGHT")
+        default: {}
+    }
+}
+// The session for a test or the Controller station: "11 7|button 3|Press the RIGHT bumper (RB)" (active, finished, the
+// step, the last capture, the prompt).
+public function StateText(Setup s, ref string o) {
+    o.PushByte(if (s.active) 49 else 48)
+    o.PushByte(if (s.finished) 49 else 48)
+    o.PushByte(32)
+    o.AppendI64(s.step as long)
+    o.PushByte(124)
+    o.Append(s.last)
+    o.PushByte(124)
+    Prompt(s, ref o)
+}
+
+function Named(ref string o, string_view a, string_view name, string_view b) {
+    o.Append(a)
+    o.Append(name)
+    o.Append(b)
+}

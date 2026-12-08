@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 87 headers, 585 names.
+Back to the [code index](../code_index.md). 88 headers, 596 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -237,8 +237,10 @@ Back to the [code index](../code_index.md). 87 headers, 585 names.
 
 ## `engine/include/okay/Core/DisplaySettings.hpp`
 
-- `QualityPreset` struct, line 11: What a quality level sets in the renderer's shared switches (declared in
-- `DisplaySettings` struct, line 37: The values the Settings screen drives: window mode, resolution, vsync and the
+- `RendererSwitch` enum, line 10: OkayRenderer's feature switches, part of the quality level (docs/engine/display_settings.md, "Renderer features").
+- `RendererSwitchInfo` struct, line 35: One switch's fixed facts: its saved key, how many values it has, the label people see (rule 19f: what it does, in
+- `QualityPreset` struct, line 47: What a quality level sets in the renderer's shared switches (declared in
+- `DisplaySettings` struct, line 74: The values the Settings screen drives: window mode, resolution, vsync and the
 
 ## `engine/include/okay/Core/DrivingSettings.hpp`
 
@@ -519,6 +521,18 @@ Back to the [code index](../code_index.md). 87 headers, 585 names.
 - `MemoryReportTick` function, line 524: Call once per frame from a main loop: emits the report when MemoryReportEverySeconds says one is due. 'seconds' = time since
 - `ProcessAgeMs` function, line 530: Milliseconds since this process started, as the operating system recorded the start (Linux: /proc/self/stat starttime
 - `StartupMark` function, line 534: A start-up milestone ("first frame drawn", "interactive"): with OKAY_STARTUP_REPORT=1 the line "<title>: <what> at N ms (heap M MB)"
+
+## `engine/include/okay/Core/NumberParse.hpp`
+
+- `ReadDouble` function, line 269: C's strtod on the start of 's': white space, then the longest number there (decimal, hexadecimal "0x...p...",
+- `ReadFloat` function, line 276: C's strtof: as ReadDouble, rounded once to a float (not through a double).
+- `Atof` function, line 284: C's atof: ReadDouble's value (0 when there is none).
+- `ReadLong` function, line 292: C's strtol(s, &end, 10) with a 64-bit long: white space, a sign, decimal digits; out of range saturates ('range').
+- `ReadULong` function, line 315: C's strtoull(s, &end, 10): white space, a sign, decimal digits; too large is the largest value ('range'), a minus
+- `Atoi` function, line 334: C's atoi as glibc does it: ReadLong's value with only its low 32 bits kept (0 when there is no number).
+- `GText` function, line 344: printf's "%g" of 'v', with NaN and infinity written the same on every C runtime: "nan" or "-nan" by the sign bit and
+- `FixedText` function, line 355: printf's "%.*f" of 'v' ('decimals' digits after the point), with NaN and infinity written as GText writes them (a
+- `StreamReader` struct, line 371: 'std::istringstream in(text); in >> x' in the "C" locale, as libstdc++ does it, but by our own code, so a text reads
 
 ## `engine/include/okay/Core/PathSafety.hpp`
 

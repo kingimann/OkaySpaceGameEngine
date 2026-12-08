@@ -52,6 +52,9 @@ public:
     void Uniform4(const char* name, float x, float y = 0.0f, float z = 0.0f, float w = 0.0f);
     /// False when the program has no texture slot of that name.
     bool Texture(const char* name, TextureHandle tex, const SamplerDesc& s);
+    /// Bind the compute buffer `b` to the program's read buffer `name` (`buffer name read;`) for the next draw. False when
+    /// no stage of the program reads a buffer of that name.
+    bool Buffer(const char* name, ComputeBufferHandle b, BufferAccess access = BufferAccess::Read);
     void Submit(std::uint16_t view, const RenderState& st);
 
 private:
@@ -78,33 +81,77 @@ private:
 
 /// The sky drawn behind the meshes (sky.okayshader): the procedural sky, or the Colour gradient while the post chain
 /// runs (as the OpenGL renderer). Owns its clock and the clouds' drift.
+struct SkyPhysical;      // Sky.hpp: the atmosphere's tables and the volumetric clouds
+struct SkySettings;
+struct CloudFrame;
+
 class SkyPass {
 public:
+    SkyPass();
+    ~SkyPass();
+    SkyPass(const SkyPass&) = delete;
+    SkyPass& operator=(const SkyPass&) = delete;
     bool Init(Device& dev);
     void Destroy();
+    /// The physical sky (Sky.hpp), before the frame's views and the environment bake: in the Procedural mode with
+    /// `s.atmosphere`, (re)draws the atmosphere's tables that changed (their own Frame()). Draw and DrawDirections then
+    /// draw the atmosphere; false (and the analytic sky) where it is off or could not be made (no RGBA16F targets).
+    bool UpdatePhysical(const Scene& scene, const SkySettings& s, const Vec3& eye, const ScreenQuad& quad);
+    bool Physical() const { return m_physOn; }
+    /// The volumetric clouds into views `view` .. `view + 2` (Sky.hpp CloudLayer::Draw) when the physical sky is on, the
+    /// clouds are on and the scene has cloud cover; the next Draw puts them in the sky. False when none were drawn.
+    bool DrawClouds(std::uint16_t view, const Scene& scene, const SkySettings& s, CloudFrame f, const ScreenQuad& quad);
+    bool CloudsDrawn() const { return m_cloudsOn; }
+    /// After the meshes in the colour view: the clouds inside the frame (CloudLayer::DrawInFrame), when this frame's
+    /// DrawClouds put them there (the camera below the layer, SkySettings::cloudsInFrame). `deviceVp`: the colour pass's
+    /// view-projection in the device's clip space.
+    bool DrawCloudsInFrame(std::uint16_t view, const Mat4& deviceVp, bool linearOut);
+    bool CloudsInFrame() const { return m_cloudsInFrame; }
+    /// Whether the environment bake puts the volumetric clouds in (its key: a change bakes it again).
+    bool CloudsInEnvironment() const;
+    /// The parts (tests, the fog, lit's cloud shadow); null before Init.
+    SkyPhysical* Parts() { return m_phys; }
+    /// Counts the atmosphere's sky changes (the environment bake keys on it).
+    std::uint32_t PhysicalGeneration() const;
     /// Whether the scene wants the sky drawn in the frame this frame (skybox on, sky pass on, procedural or `postChain`).
     static bool Wanted(const Scene& scene, bool postChain);
     /// Submit the sky as the first draw of `view` (depth test off, nothing written but colour). `linearOut`: the frame is
     /// linear light (HDR chain).
     void Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, bool linearOut,
               const ScreenQuad& quad);
-    /// The sky in every direction, as an octahedral map (sky.okayshader's OCTA variant, Pbr.hpp OctDecode) in linear light,
-    /// into `view` (its target and rectangle set by the caller): the environment image-based light reads it
+    /// The sky in every direction through cube face `face` (0..5, sky.okayshader's CUBE variant, Pbr.hpp CubePoint) in
+    /// linear light, into `view` (its target and rectangle set by the caller): the environment image-based light reads it
     /// (EnvironmentLight). Always the Procedural sky's maths; `zenith`, `horizon`, `ground` are its gradient, `sunOn` its
     /// disc and halo, `clouds` its cloud layer. `rowsFromTop`: the device's texture rows start at the top. False when the
-    /// OCTA program could not be built.
+    /// CUBE program could not be built.
     bool DrawDirections(std::uint16_t view, const Scene& scene, const Vec3& zenith, const Vec3& horizon, const Vec3& ground,
-                        bool sunOn, bool clouds, bool rowsFromTop, const ScreenQuad& quad);
+                        bool sunOn, bool clouds, int face, bool rowsFromTop, const ScreenQuad& quad);
     const std::string& Error() const { return m_prog.Error(); }
 private:
     void SetSkyUniforms(PassProgram& p, const Scene& scene, const Vec3& eye, int w, int h);
+    void SetPhysicalUniforms(PassProgram& p, bool clouds);
+    bool EnsureClouds(const Scene& scene, const SkySettings& s);
+    void FillCloudFrame(const Scene& scene, CloudFrame& f) const;
     PassProgram m_prog;
-    PassProgram m_octProg;   // the OCTA variant (built with Init; invalid when it could not be)
+    PassProgram m_cubeProg;   // the CUBE variant (built with Init; invalid when it could not be)
+    SkyPhysical* m_phys = nullptr;
+    Device* m_dev = nullptr;
+    bool m_physOn = false;
+    bool m_cloudsOn = false;
+    bool m_cloudsInFrame = false;
+    bool m_cubeClouds = false;   // DrawDirections: the clouds follow in the cube face
+    Vec3 m_cloudEye{0, 0, 0};    // the last camera the clouds were drawn for (the environment's clouds use its height)
+    double m_fixedClock = -1.0;  // >= 0: SkySettings::clockSeconds (the sky's time and the clouds' drift)
     bool m_clockSet = false;
     double m_clock0 = 0.0;
     float m_time = 0.0f;
     float m_cloud[2] = {0.0f, 0.0f};
 };
+
+/// Copy `tex` (w x h) into an RGBA8 picture and read it back top-down (tests' diagnostics), with `copy` (built on first use
+/// from post.okayshader) and `quad`, in the device's second-to-last views. False when the copy cannot be made or read.
+bool ReadTextureBack(Device& dev, PassProgram& copy, ScreenQuad& quad, TextureHandle tex, int w, int h,
+                     std::vector<std::uint8_t>& rgba);
 
 /// Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 /// quad, one instanced draw per system, alpha blended back to front, depth-tested against the frame's depth without

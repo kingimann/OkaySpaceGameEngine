@@ -3,6 +3,7 @@
 #include "okay/Input/ActionSet.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Input/InputHost.hpp"   // storage, accessibility: the host fills them in (stage 4)
+#include "okay/Core/NumberParse.hpp"   // atof and atoi by our own code: the same numbers on every platform
 #include "okay/Core/StringUtil.hpp"
 #include <cctype>
 #include <algorithm>
@@ -16,13 +17,13 @@ namespace {
 float Comp(const InputValue& v, int i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; }
 void SetComp(InputValue& v, int i, float f) { (i == 0 ? v.x : i == 1 ? v.y : v.z) = f; }
 float Sgn(float f) { return f < 0 ? -1.0f : f > 0 ? 1.0f : 0.0f; }
-std::string Num(float f) { char b[32]; std::snprintf(b, sizeof b, "%g", f); return b; }
+std::string Num(float f) { return numparse::GText(f); }   // "%g", NaN the same on every platform
 std::vector<float> Nums(const std::string& s) {
     std::vector<float> o; std::size_t i = 0;
     while (i <= s.size()) {
         std::size_t j = s.find(',', i); if (j == std::string::npos) j = s.size();
         const std::string t = s.substr(i, j - i);
-        if (!t.empty()) o.push_back((float)std::atof(t.c_str()));
+        if (!t.empty()) o.push_back((float)numparse::Atof(t));
         i = j + 1;
     }
     return o;
@@ -947,7 +948,7 @@ int ActionSet::ImportOverrides(const std::string& text) {
         const std::size_t s1 = line.find(' ', 3), s2 = s1 == std::string::npos ? s1 : line.find(' ', s1 + 1);
         if (s2 == std::string::npos) continue;
         const std::string name = line.substr(3, s1 - 3);
-        const int bi = std::atoi(line.substr(s1 + 1, s2 - s1 - 1).c_str());
+        const int bi = numparse::Atoi(std::string_view(line).substr(s1 + 1, s2 - s1 - 1));
         std::vector<std::string> parts;
         std::size_t j = s2 + 1;
         while (j <= line.size()) { std::size_t c = line.find(',', j); if (c == std::string::npos) c = line.size(); parts.push_back(line.substr(j, c - j)); j = c + 1; }

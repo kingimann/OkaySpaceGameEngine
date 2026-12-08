@@ -92,6 +92,14 @@ fragment {
   3.10 specifications (compute shaders, shader storage blocks), Microsoft's HLSL reference (compute shaders, typed
   buffers), Apple's MSL specification (kernel functions, device address space), the SPIR-V specification (sections on
   GLCompute, BufferBlock, OpTypeRuntimeArray) and bgfx's renderers for its binding numbers.
+- **Read buffers in a vertex / fragment program:** `buffer <name> read;` is allowed in a program too (write, readwrite
+  and indirect stay compute-only), read as `name[i]` in either stage. Each stage declares only the buffers it reads
+  (`ProgramBuffer::inVertex` / `inFragment`), so a read inside a branch a `define` turns off declares nothing: lit's
+  `CLUSTERED` variant reads its lights from two buffers, its plain form declares none (and still compiles as ESSL 3.00).
+  Per target as the compute ones, read-only: GLSL a `readonly buffer` std430 block at binding = stage, HLSL
+  `Buffer<float4>` at t = stage, MSL a `const device float4*` at buffer(stage + 1) (bgfx's Metal renderer binds a draw's
+  buffer there), SPIR-V a NonWritable BufferBlock at binding 2 + stage with the Vulkan table entry in that stage's
+  container. The shader cache keeps a program's buffers (flag 32, each buffer's stages in its bits byte).
 - **Compare textures (shadow maps):** `texture shadowMap compare;` declares a depth texture read with the hardware depth
   compare; `sampleCompare(shadowMap, uv, depth)` gives a float: the share of the 2 x 2 nearest texels whose stored depth
   passes the sampler's compare (the renderer binds it with less-or-equal), blended bilinearly; level 0, so any stage.
@@ -168,10 +176,13 @@ bgfx as of 2026-12-04. When the lead's vendored copy (`third_party/bgfx`) is a d
 | Shadow depth | `shadow.okayshader`, `shadow_cutout.okayshader` | depth only; the cutout version discards texels under `cutoff` |
 | Lit | `lit.okayshader` | the Standard lighting, physically based (GGX metal-roughness; image-based light from the environment atlas, the baked light probes or the hemisphere ambient; 16 directional / point / spot / area lights with linear or windowed inverse-square falloff and smooth cones, normal, metallic-roughness, emissive and AO maps, three fog modes, ACES + sRGB), sun shadows from up to 4 cascades with a 12-tap rotated golden-angle disk and the outer 18 % of each cascade blended into the next, `SKINNED` (4 of bgfx's 32 `u_model` joints), and `surface;` for custom surfaces |
 | Post | `post.okayshader` | full-screen host; every pass of `rhi::PostSources()` (bloom, blur, AO, AO apply, uber tone/grade/vignette, depth of field, edge smoothing) compiles into it unchanged |
-| Sky | `sky.okayshader` | the Physical sky: gradient, haze toward the sun, sun disc and halo, stars, a five-octave cloud layer (our noise, so a different pattern) |
+| Sky | `sky.okayshader` | the Physical sky: gradient, haze toward the sun, sun disc and halo, stars, a five-octave cloud layer (our noise, so a different pattern); in the Procedural mode with the atmosphere on, the sky-view table, the sun's disc through the transmittance table and the volumetric clouds (Sky.hpp) |
+| Atmosphere | `atmosphere.okayshader` | the physical atmosphere's tables (`MODE` 0 transmittance, 1 multiple scattering, 2 sky view), full-screen passes into RGBA16F targets |
+| Clouds | `clouds.okayshader` | the volumetric clouds (`MODE` 0 the march at a quarter of the pixels, 1 the temporal resolve, 2 the cloud shadow map) |
 | Particles | `particles.okayshader` | the RHI particle pass: instanced camera-facing (or stretched) quads, picture or soft puff |
 | Terrain | `terrain.okayshader` (a surface for lit) | grass / dirt / stone by slope and height, world-space tiling |
 | Water | `water.okayshader` (a surface for lit) | two drifting ripple layers turn the normal, shallow-to-deep colour, white caps |
+| Ray tracing | `raytrace.okayshader`, `rtresolve.okayshader` (compute) | the walk of the ray-traced scene's two-level hierarchy in a fragment stage with no stack (escape records; one loop of 4,096 steps shared by a pixel's rays; MODE 0 sun cone + occlusion, 1 mirror reflection, 2 camera rays for tests, 3 local lights' shadows, 4 the light probes' rays), the smoothing and temporal history into the buffer lit `RAYTRACED` reads, `ddgi.okayshader` (compute: the probes' update), `rtskin.okayshader` (compute: MODE 0 skins a GPU-skinned mesh's triangles into the ray scene, MODE 1 refits its tree one depth a dispatch with two box buffers swapped, so nothing reads a buffer it writes), and `ssr.okayshader` `MASK=1` (SSR's hit mask, which the reflection rays skip). No new language features: read and write buffers, loops, defines (`okay_renderer.md`, "Ray tracing") |
 
 **Not ported yet** (the OpenGL renderer has them): rectangular area-light panels, light masks (cookies), spot / point
 shadow tiles, the shadow filter's ring early-out, the eight Standard shader modes (toon, gradient, fresnel, iridescent, hologram,
@@ -197,8 +208,10 @@ be bound to a 1x1 white picture by the renderer (bgfx binds nothing by itself).
 - **Export:** `okr::Precompile(cache, programs, targets)` builds every program for every target this machine can make,
   so the game ships the folder and needs no compiler; Direct3D entries must be made on Windows. **Wired** (stage 3): the
   exporter (`editor/BuildGame.cpp`) calls `okr::PrecompileScenePrograms` into the game's `data/ShaderCache` folder:
-  `lit` and `shadow` with their `SKINNED` and `INSTANCED` variants, `sky`, `particles`, `lineardepth` and `contactshadow`
-  (with `SKINNED`), `motion` (`MODE` 0, 1 and 2, with `SKINNED`), `envlight`, `taa`, `ssr`, `volfog_atlas`, `volfog_apply`, every post pass, the present copy, and `lit` with every `.okayshader` file in the project's Assets
+  every program file of `assets/shaders/okr` with the variants the renderer makes (`lit` and `shadow` with `SKINNED` and
+  `INSTANCED`; `lineardepth`, `contactshadow` and `motion` with `SKINNED`; `gtao` and `motion` per `MODE`; the compute
+  passes `volfog` per `MODE` and `cull` per `RESET`; `clear`, `ui`, `shadow_cutout` too), every post pass, the present copy,
+  `lit` with the engine surfaces `terrain` and `water`, and `lit` with every `.okayshader` file in the project's Assets
   (and its `SKINNED` variant). Targets: Direct3D bytecode, SPIR-V and GLSL when the editor runs on Windows; GLSL and
   SPIR-V elsewhere (Direct3D is listed as skipped in the build report). The player sets that folder as the **runtime
   cache** (`okr::SetRuntimeShaderCache(dir, readOnly = true)`): every `BuildProgram` call reads it first, so a shipped game

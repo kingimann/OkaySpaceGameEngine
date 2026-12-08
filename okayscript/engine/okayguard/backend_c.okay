@@ -1,0 +1,511 @@
+module engine.okayguard.backend_c
+import okay.mem
+import okay.math
+import engine.okayguard.backend as be
+import engine.okayinput.text_bytes as tb
+
+// The C interface of backend.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Text in is a
+// pointer and a count, text out a buffer and its room (the whole length returned). A request comes out as
+// "<method>\n<path>\n<header>\n<server function>\n<body>", after "1" (built) or, for a builder that can refuse, "0" and
+// the error; rows come out one per line with their fields separated by '|', as okayguard_backend_compare.cpp writes the
+// C++'s. The ticket client is a handle; what it injects (the transport, the clocks, the wait, the sign-in, and the join's
+// hooks) is one C function hook(user, kind, in, n, &len) -> text: 1 send (in: the request text; answer "<reached>
+// <status>\n<body>"), 2 now (decimal), 3 monotonic seconds (the double's bits in hex), 4 wait (in: the seconds' bits), 5
+// renew the sign-in ("1"/"0"), 6 hardware hash, 7 device id, 8 banned, 9 signed in ("1"/"0"); `have` bits 1 send, 16
+// renew, 32 hash, 64 device, 128 banned, 256 signed in. Our own code.
+
+function T(unsigned char[] b) -> string { return tb.FromC(b) }
+function RequestText(be.Request r) -> string {
+    string s = r.method.Copy()
+    s.Append("\n")
+    s.Append(r.path.AsStr())
+    s.Append("\n")
+    s.Append(r.header.AsStr())
+    s.Append("\n")
+    s.Append(r.serverFunction.AsStr())
+    s.Append("\n")
+    s.Append(r.body.AsStr())
+    return s
+}
+function Built(bool ok, be.Request r, string err, unsigned char[] out) -> unsigned long {
+    string s = string(if (ok) "1" else "0")
+    string body = if (ok) RequestText(r) else err.Copy()
+    s.Append(body.AsStr())
+    return tb.ToC(s, out)
+}
+function Lines(string_view s) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long a = 0
+    while (a < s.length) {
+        unsigned long b = a
+        while (b < s.length && s[b] != 10) { b++ }
+        out.Push(string(s.ByteRange(a, b)))
+        a = b + 1
+    }
+    return out
+}
+
+function IsUuid(unsigned char[] t) -> bool { return be.IsUuid(T(t)) }
+function IsHwHash(unsigned char[] t) -> bool { return be.IsHwHash(T(t)) }
+function CleanText(unsigned char[] t, unsigned long cap, bool keep, unsigned char[] out) -> unsigned long { return tb.ToC(be.CleanText(T(t), cap, keep), out) }
+function Text(unsigned char[] t, unsigned long cap, bool keep, unsigned char[] out) -> unsigned long { return tb.ToC(be.Text(T(t), cap, keep), out) }
+function UrlEncode(unsigned char[] t, unsigned char[] out) -> unsigned long { return tb.ToC(be.UrlEncodePath(T(t)), out) }
+function IsoTime(long t, unsigned char[] out) -> unsigned long { return tb.ToC(be.IsoTime(t), out) }
+function ParseTime(unsigned char[] t) -> long { return be.ParseTime(T(t)) }
+function DaysFromCivil(long y, unsigned int m, unsigned int d) -> long { return be.DaysFromCivil(y, m, d) }
+function ExpiryFor(int choice, long now) -> long { return be.ExpiryFor(choice, now) }
+function ValidStatus(unsigned char[] t) -> bool { return be.ValidStatus(T(t)) }
+function InList(unsigned char[] lines, unsigned char[] out) -> unsigned long { return tb.ToC(be.InList(Lines(T(lines))), out) }
+function ValidEvidence(unsigned char[] t) -> bool { return be.ValidEvidence(T(t)) }
+function Redact(unsigned char[] t, unsigned char[] out) -> unsigned long { return tb.ToC(be.RedactPaths(T(t)), out) }
+function IsAudience(unsigned char[] t) -> bool { return be.IsTicketAudience(T(t)) }
+function IsBinding(unsigned char[] t) -> bool { return be.IsKeyBinding(T(t)) }
+
+function FileReport(unsigned char[] uid, unsigned char[] game, unsigned char[] reason, unsigned char[] details, unsigned char[] hw,
+                    unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.FileReport(T(uid), T(game), T(reason), T(details), T(hw), ref r, ref err)
+    return Built(ok, r, err, out)
+}
+function ServerKick(unsigned char[] uid, unsigned char[] game, unsigned char[] reason, unsigned char[] details, unsigned char[] evidence,
+                    unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.FileServerKick(T(uid), T(game), T(reason), T(details), ref r, ref err, T(evidence))
+    return Built(ok, r, err, out)
+}
+function ClientCheck(unsigned char[] game, unsigned char[] check, unsigned char[] detail, unsigned char[] hw, unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    bool ok = be.FileClientCheck(T(game), T(check), T(detail), T(hw), ref r)
+    return Built(ok, r, string(), out)
+}
+function MyBans(unsigned char[] hw, unsigned char[] out) -> unsigned long { return tb.ToC(RequestText(be.MyBans(T(hw))), out) }
+function FileAppeal(long banId, unsigned char[] msg, unsigned char[] hw, unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.FileAppeal(banId, T(msg), T(hw), ref r, ref err)
+    return Built(ok, r, err, out)
+}
+function ListReports(unsigned char[] status, int limit, unsigned char[] out) -> unsigned long { return tb.ToC(RequestText(be.ListReports(T(status), limit)), out) }
+function SetReportStatus(long id, unsigned char[] status, unsigned char[] note, unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.SetReportStatus(id, T(status), T(note), ref r, ref err)
+    return Built(ok, r, err, out)
+}
+function BanPlayer(unsigned char[] uid, unsigned char[] hw, unsigned char[] reason, long until, long reportId, long now, unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.BanPlayer(T(uid), T(hw), T(reason), until, reportId, now, ref r, ref err)
+    return Built(ok, r, err, out)
+}
+function Unban(long banId, unsigned char[] why, unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.Unban(banId, T(why), ref r, ref err)
+    return Built(ok, r, err, out)
+}
+function ListBans(bool active, long now, unsigned char[] out) -> unsigned long { return tb.ToC(RequestText(be.ListBans(active, now)), out) }
+function ListAppeals(unsigned char[] status, unsigned char[] out) -> unsigned long { return tb.ToC(RequestText(be.ListAppeals(T(status))), out) }
+function DecideAppeal(long id, bool accept, unsigned char[] note, unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.DecideAppeal(id, accept, T(note), ref r, ref err)
+    return Built(ok, r, err, out)
+}
+function UserByName(unsigned char[] name, unsigned char[] out) -> unsigned long { return tb.ToC(RequestText(be.UserByName(T(name))), out) }
+function Usernames(unsigned char[] lines, unsigned char[] out) -> unsigned long { return tb.ToC(RequestText(be.Usernames(Lines(T(lines)))), out) }
+function TicketSimple(unsigned char[] server, unsigned char[] hw, unsigned char[] out) -> unsigned long {
+    return tb.ToC(RequestText(be.SessionTicketSimple(T(server), T(hw))), out)
+}
+function Ticket(unsigned char[] server, unsigned char[] hw, unsigned char[] cnf, unsigned char[] dev, unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.SessionTicket(T(server), T(hw), T(cnf), T(dev), ref r, ref err)
+    return Built(ok, r, err, out)
+}
+function Linked(unsigned char[] uid, unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.LinkedAccounts(T(uid), ref r, ref err)
+    return Built(ok, r, err, out)
+}
+function BanDevices(unsigned char[] uid, unsigned char[] reason, long until, long reportId, long now, unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.BanWithDevices(T(uid), T(reason), until, reportId, now, ref r, ref err)
+    return Built(ok, r, err, out)
+}
+function ReportEvidence(long id, unsigned char[] out) -> unsigned long {
+    be.Request r = be.Request()
+    string err = string()
+    bool ok = be.ReportEvidence(id, ref r, ref err)
+    return Built(ok, r, err, out)
+}
+
+// ---- rows
+
+function Field(ref string s, string_view v) {
+    s.Append(v)
+    s.Append("|")
+}
+function Num(ref string s, long v) {
+    s.AppendI64(v)
+    s.Append("|")
+}
+function ParseReports(unsigned char[] body, unsigned char[] out) -> unsigned long {
+    List<be.ReportRow> l = List<be.ReportRow>()
+    if (!be.ParseReports(T(body), ref l)) { return tb.ToC("no", out) }
+    string s = string()
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        Num(ref s, l[i].id)
+        Field(ref s, l[i].reporter.AsStr())
+        Field(ref s, l[i].reported.AsStr())
+        Field(ref s, l[i].kind.AsStr())
+        Field(ref s, l[i].game.AsStr())
+        Field(ref s, l[i].reason.AsStr())
+        Field(ref s, l[i].details.AsStr())
+        Field(ref s, l[i].hwHash.AsStr())
+        Field(ref s, l[i].status.AsStr())
+        Field(ref s, l[i].reviewNote.AsStr())
+        Num(ref s, l[i].created)
+        s.Append("\n")
+    }
+    return tb.ToC(s, out)
+}
+function ParseBans(unsigned char[] body, long now, unsigned char[] out) -> unsigned long {
+    List<be.BanRow> l = List<be.BanRow>()
+    if (!be.ParseBans(T(body), ref l)) { return tb.ToC("no", out) }
+    string s = string()
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        Num(ref s, l[i].id)
+        Num(ref s, l[i].reportId)
+        Field(ref s, l[i].userId.AsStr())
+        Field(ref s, l[i].hwHash.AsStr())
+        Field(ref s, l[i].reason.AsStr())
+        Field(ref s, l[i].liftReason.AsStr())
+        Num(ref s, l[i].until)
+        Num(ref s, l[i].created)
+        Num(ref s, l[i].lifted)
+        Field(ref s, if (l[i].liftedFlag) "1" else "0")
+        Field(ref s, if (be.BanActive(l[i], now)) "active" else "-")
+        s.Append("\n")
+    }
+    return tb.ToC(s, out)
+}
+function ParseAppeals(unsigned char[] body, unsigned char[] out) -> unsigned long {
+    List<be.AppealRow> l = List<be.AppealRow>()
+    if (!be.ParseAppeals(T(body), ref l)) { return tb.ToC("no", out) }
+    string s = string()
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        Num(ref s, l[i].id)
+        Num(ref s, l[i].banId)
+        Field(ref s, l[i].userId.AsStr())
+        Field(ref s, l[i].message.AsStr())
+        Field(ref s, l[i].status.AsStr())
+        Field(ref s, l[i].decisionNote.AsStr())
+        Num(ref s, l[i].created)
+        Num(ref s, l[i].decided)
+        s.Append("\n")
+    }
+    return tb.ToC(s, out)
+}
+function ParseMyBans(unsigned char[] body, unsigned char[] out) -> unsigned long {
+    List<be.MyBanRow> l = List<be.MyBanRow>()
+    if (!be.ParseMyBans(T(body), ref l)) { return tb.ToC("no", out) }
+    string s = string()
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        Num(ref s, l[i].id)
+        Num(ref s, l[i].until)
+        Num(ref s, l[i].created)
+        Field(ref s, l[i].reason.AsStr())
+        Field(ref s, l[i].appealStatus.AsStr())
+        Field(ref s, l[i].appealNote.AsStr())
+        Num(ref s, l[i].appealsLeft as long)
+        Field(ref s, if (be.CanAppeal(l[i])) "can" else "-")
+        s.Append("\n")
+    }
+    return tb.ToC(s, out)
+}
+// id=username lines, sorted by id as bytes (std::map's order).
+function ParseUsernames(unsigned char[] body, unsigned char[] out) -> unsigned long {
+    Map<string, string> m = Map<string, string>()
+    if (!be.ParseUsernames(T(body), ref m)) { return tb.ToC("no", out) }
+    List<string> keys = List<string>()
+    for (unsigned long sl = 0; sl < m.Slots(); sl++) {
+        if (m.Filled(sl)) { keys.Push(m.KeyAt(sl).Copy()) }
+    }
+    keys.SortBy((string a, string b) => ByteLess(a.AsStr(), b.AsStr()))
+    string s = string()
+    for (unsigned long i = 0; i < keys.Length(); i++) {
+        s.Append(keys[i].AsStr())
+        s.Append("=")
+        s.Append(m.Get(keys[i]).AsStr())
+        s.Append("\n")
+    }
+    return tb.ToC(s, out)
+}
+function ByteLess(string_view a, string_view b) -> bool {
+    unsigned long n = if (a.length < b.length) a.length else b.length
+    for (unsigned long i = 0; i < n; i++) {
+        if (a[i] != b[i]) { return a[i] < b[i] }
+    }
+    return a.length < b.length
+}
+function BannedReply(long status, unsigned char[] body) -> bool { return be.IsBannedReply(status, T(body)) }
+function ParseTicket(long status, unsigned char[] body, unsigned char[] out) -> unsigned long {
+    be.TicketReply t = be.TicketReply()
+    bool ok = be.ParseTicket(status, T(body), ref t)
+    string s = string(if (ok) "1|" else "0|")
+    Field(ref s, t.ticket.AsStr())
+    Num(ref s, t.exp)
+    Num(ref s, t.iat)
+    s.Append(if (t.banned) "banned" else "-")
+    return tb.ToC(s, out)
+}
+function ErrorText(long status, unsigned char[] body, unsigned char[] out) -> unsigned long { return tb.ToC(be.ErrorText(status, T(body)), out) }
+function ParseLinked(unsigned char[] body, unsigned char[] out) -> unsigned long {
+    List<be.LinkedAccount> l = List<be.LinkedAccount>()
+    if (!be.ParseLinkedAccounts(T(body), ref l)) { return tb.ToC("no", out) }
+    string s = string()
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        Field(ref s, l[i].userId.AsStr())
+        Num(ref s, l[i].sharedMachines as long)
+        Num(ref s, l[i].lastSeen)
+        Field(ref s, if (l[i].banned) "1" else "0")
+        s.Append(be.LinkedSummary(l[i]).AsStr())
+        s.Append("\n")
+    }
+    return tb.ToC(s, out)
+}
+function ParseBanCount(unsigned char[] body, ptr<int> n) -> bool {
+    int v = 0
+    bool ok = be.ParseBanCount(T(body), ref v)
+    unsafe { n[0] = v }
+    return ok
+}
+function ParseReportEvidence(unsigned char[] body, unsigned char[] out) -> unsigned long { return tb.ToC(be.ParseReportEvidence(T(body)), out) }
+
+// ---- the ticket client
+
+public struct CTicketHooks : be.TicketHooks, be.JoinHooks {
+    public unsigned int have
+    public extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn
+    public unsigned long user
+    public function Ask(ref this, int kind, string_view input) -> string {
+        string t = string()
+        unsafe {
+            unsigned long n = 0
+            string q = string(input)
+            ptr<unsigned char> p = fn(user, kind, q.AsStr().Data(), q.Length(), &n as ptr<unsigned long>)
+            if (n > 0) { t.AppendBytes(p, n) }
+        }
+        return t
+    }
+    public function HasSend(ref this) -> bool { return (have & 1) != 0 }
+    public function Send(ref this, be.Request r) -> be.Reply {
+        string a = Ask(1, RequestText(r).AsStr())
+        be.Reply y = be.Reply()
+        string_view v = a.AsStr()
+        y.reached = v.length > 0 && v[0] == 49
+        unsigned long i = 2
+        long st = 0
+        while (i < v.length && v[i] != 10) {
+            st = st * 10 + ((v[i] - 48) as long)
+            i++
+        }
+        y.status = st
+        if (i < v.length) { y.body = string(v.ByteRange(i + 1, v.length)) }
+        return y
+    }
+    public function Now(ref this) -> long {
+        string a = Ask(2, "")
+        unsigned long end = 0
+        return tb.Strtol(a.AsStr(), 0, ref end)
+    }
+    public function Mono(ref this) -> double {
+        string a = Ask(3, "")
+        return math.FromBits(HexValue(a.AsStr()))
+    }
+    public function Sleep(ref this, double seconds) {
+        string q = string()
+        q.AppendHex(math.Bits(seconds), 16)
+        Ask(4, q.AsStr())
+    }
+    public function HasRefresh(ref this) -> bool { return (have & 16) != 0 }
+    public function RefreshSignIn(ref this) -> bool { return Ask(5, "") == "1" }
+    public function HasHwHash(ref this) -> bool { return (have & 32) != 0 }
+    public function HwHash(ref this) -> string { return Ask(6, "") }
+    public function HasDeviceId(ref this) -> bool { return (have & 64) != 0 }
+    public function DeviceId(ref this) -> string { return Ask(7, "") }
+    public function HasOnBanned(ref this) -> bool { return (have & 128) != 0 }
+    public function OnBanned(ref this) { Ask(8, "") }
+    public function HasSignedIn(ref this) -> bool { return (have & 256) != 0 }
+    public function SignedIn(ref this) -> bool { return Ask(9, "") == "1" }
+}
+function HexValue(string_view s) -> unsigned long {
+    unsigned long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        v = v * 16 + (if (c >= 97) (c - 87) as unsigned long else (c - 48) as unsigned long)
+    }
+    return v
+}
+
+function TcNew(int maxAttempts, double deadline, double backoff, double backoffMax, long minUseful, long skewWarn) -> unsigned long {
+    be.TicketOptions o = be.TicketOptions {
+        maxAttempts = maxAttempts, deadlineSeconds = deadline, backoffSeconds = backoff, backoffMaxSeconds = backoffMax,
+        minUsefulSeconds = minUseful, skewWarnSeconds = skewWarn
+    }
+    unsafe {
+        ptr<be.TicketClient> h = mem.Alloc(SizeOf<be.TicketClient>()) as ptr<be.TicketClient>
+        *h = be.NewTicketClient(o)
+        return h as unsigned long
+    }
+}
+function TcFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<be.TicketClient> p = h as ptr<be.TicketClient>
+        be.TicketClient t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<be.TicketClient>())
+    }
+}
+unsafe function C(unsigned long h) -> ptr<be.TicketClient> { return h as ptr<be.TicketClient> }
+function ResultText(be.TicketResult r) -> string {
+    string s = string()
+    Num(ref s, r.outcome as long)
+    Field(ref s, r.ticket.AsStr())
+    Num(ref s, r.exp)
+    Num(ref s, r.expLocal)
+    Num(ref s, r.skew)
+    Num(ref s, r.attempts as long)
+    Field(ref s, if (r.signInRenewed) "1" else "0")
+    Field(ref s, if (r.fromCache) "1" else "0")
+    s.Append(r.message.AsStr())
+    return s
+}
+function TcAcquire(unsigned long h, unsigned int have,
+                   extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn,
+                   unsigned long user, unsigned char[] aud, unsigned char[] hw, unsigned char[] cnf, unsigned char[] dev, unsigned char[] out) -> unsigned long {
+    CTicketHooks k = CTicketHooks { have = have, fn = fn, user = user }
+    unsafe { return tb.ToC(ResultText(be.Acquire(ref *C(h), ref k, T(aud), T(hw), T(cnf), T(dev))), out) }
+}
+function TcForget(unsigned long h) {
+    unsafe { be.Forget(ref *C(h)) }
+}
+function TcCached(unsigned long h) -> unsigned long {
+    unsafe { return be.Cached(*C(h)) }
+}
+function Target(unsigned char[] host, unsigned short port, bool relayed, unsigned char[] code) -> be.JoinTarget {
+    return be.JoinTarget { host = T(host), port = port, relayed = relayed, relayCode = T(code) }
+}
+function ConfigText(be.TicketConfig c) -> string {
+    string s = string()
+    Num(ref s, c.mode as long)
+    s.Append(be.ModeName(c.mode))
+    s.Append("|")
+    Field(ref s, c.audience.AsStr())
+    s.Append(if (c.badLine) "bad\n" else "-\n")
+    List<string> keys = List<string>()
+    for (unsigned long sl = 0; sl < c.servers.Slots(); sl++) {
+        if (c.servers.Filled(sl)) { keys.Push(c.servers.KeyAt(sl).Copy()) }
+    }
+    keys.SortBy((string a, string b) => ByteLess(a.AsStr(), b.AsStr()))
+    for (unsigned long i = 0; i < keys.Length(); i++) {
+        s.Append(keys[i].AsStr())
+        s.Append("=")
+        s.Append(c.servers.Get(keys[i]).AsStr())
+        s.Append("\n")
+    }
+    return s
+}
+function ParseConfig(unsigned char[] text, unsigned char[] out) -> unsigned long { return tb.ToC(ConfigText(be.ConfigFromFile(T(text))), out) }
+function ParseModeC(unsigned char[] text) -> int {
+    int m = -1
+    if (!be.ParseMode(T(text), ref m)) { return -1 }
+    return m
+}
+function AudienceFor(unsigned char[] config, unsigned char[] host, unsigned short port, bool relayed, unsigned char[] code, unsigned char[] out) -> unsigned long {
+    be.TicketConfig c = be.ConfigFromFile(T(config))
+    be.JoinTarget t = Target(host, port, relayed, code)
+    string s = be.Where(t)
+    s.Append("|")
+    s.Append(be.AudienceFor(c, t).AsStr())
+    return tb.ToC(s, out)
+}
+function Decide(unsigned long h, unsigned int have,
+                extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user,
+                unsigned char[] config, unsigned char[] host, unsigned short port, bool relayed, unsigned char[] code, unsigned char[] cnf,
+                unsigned char[] out) -> unsigned long {
+    CTicketHooks k = CTicketHooks { have = have, fn = fn, user = user }
+    CTicketHooks j = CTicketHooks { have = have, fn = fn, user = user }
+    be.TicketConfig c = be.ConfigFromFile(T(config))
+    be.Decision d = be.Decision()
+    unsafe { d = be.Decide(c, ref *C(h), ref k, ref j, Target(host, port, relayed, code), T(cnf)) }
+    string s = string()
+    Field(ref s, if (d.allow) "1" else "0")
+    Field(ref s, if (d.useTicket) "1" else "0")
+    Field(ref s, d.ticket.AsStr())
+    Num(ref s, d.outcome as long)
+    s.Append(d.message.AsStr())
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_guard_backend_" {
+    is_uuid = IsUuid
+    is_hw_hash = IsHwHash
+    clean_text = CleanText
+    text = Text
+    url_encode = UrlEncode
+    iso_time = IsoTime
+    parse_time = ParseTime
+    days_from_civil = DaysFromCivil
+    expiry_for = ExpiryFor
+    valid_status = ValidStatus
+    in_list = InList
+    valid_evidence = ValidEvidence
+    redact = Redact
+    is_audience = IsAudience
+    is_binding = IsBinding
+    file_report = FileReport
+    server_kick = ServerKick
+    client_check = ClientCheck
+    my_bans = MyBans
+    file_appeal = FileAppeal
+    list_reports = ListReports
+    set_report_status = SetReportStatus
+    ban_player = BanPlayer
+    unban = Unban
+    list_bans = ListBans
+    list_appeals = ListAppeals
+    decide_appeal = DecideAppeal
+    user_by_name = UserByName
+    usernames = Usernames
+    ticket_simple = TicketSimple
+    ticket = Ticket
+    linked = Linked
+    ban_devices = BanDevices
+    report_evidence = ReportEvidence
+    parse_reports = ParseReports
+    parse_bans = ParseBans
+    parse_appeals = ParseAppeals
+    parse_my_bans = ParseMyBans
+    parse_usernames = ParseUsernames
+    banned_reply = BannedReply
+    parse_ticket = ParseTicket
+    error_text = ErrorText
+    parse_linked = ParseLinked
+    parse_ban_count = ParseBanCount
+    parse_report_evidence = ParseReportEvidence
+    tc_new = TcNew
+    tc_free = TcFree
+    tc_acquire = TcAcquire
+    tc_forget = TcForget
+    tc_cached = TcCached
+    parse_config = ParseConfig
+    parse_mode = ParseModeC
+    audience_for = AudienceFor
+    decide = Decide
+}

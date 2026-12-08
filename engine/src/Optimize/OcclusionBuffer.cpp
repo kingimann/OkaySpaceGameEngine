@@ -202,14 +202,14 @@ void OcclusionBuffer::LoadInverseDepth(const float* src, bool erode) {
     std::vector<float> out(n);
     for (int y = 0; y < h_; ++y)
         for (int x = 0; x < w_; ++x) {
-            float far = src[static_cast<std::size_t>(y) * w_ + x];
+            float farthest = src[static_cast<std::size_t>(y) * w_ + x];
             for (int dy = -1; dy <= 1; ++dy)
                 for (int dx = -1; dx <= 1; ++dx) {
                     const int xx = x + dx, yy = y + dy;
                     if (xx < 0 || yy < 0 || xx >= w_ || yy >= h_) continue;
-                    far = std::min(far, src[static_cast<std::size_t>(yy) * w_ + xx]);   // smaller 1/d = farther
+                    farthest = std::min(farthest, src[static_cast<std::size_t>(yy) * w_ + xx]);   // smaller 1/d = farther
                 }
-            out[static_cast<std::size_t>(y) * w_ + x] = far;
+            out[static_cast<std::size_t>(y) * w_ + x] = farthest;
         }
     inv_.swap(out);
 }

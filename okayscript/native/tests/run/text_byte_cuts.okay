@@ -1,0 +1,50 @@
+module text_byte_cuts
+import okay.text
+
+// Design note 101 (a report from the OkayInput port, note 97.2): okay.text's own functions cut text at byte positions
+// they found themselves, and cut with `s[a..b]`, which asks both ends to start a character. CountOf and FindLast tried
+// every byte offset, so they panicked on correct UTF-8 ("aé"); Trim, Split, Lines and Replace panicked on text that is
+// not UTF-8 (a file's or a player's bytes). They now cut with ByteRange; `s[a..b]` itself still checks (design note 89).
+
+// Text of any bytes: `b` gives each byte.
+function Bytes(unsigned char[] b) -> string {
+    string s = string()
+    foreach (c in b) { s.PushByte(c) }
+    return s
+}
+
+function Show(string_view s) {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        o.Append($"{s[i] as int} ")
+    }
+    print(o.AsStr())
+}
+
+function main() {
+    // correct UTF-8, offsets inside a character
+    print(text.CountOf("aéaé", "a"))     // 2
+    print(text.CountOf("aé", "x"))       // 0
+    print(text.FindLast("aé", "x"))      // -1
+    print(text.FindLast("éaé", "a"))     // 2
+    print(text.Trim("  é  ") == "é")     // true
+    // bytes that are not UTF-8: 0x80 is a byte that continues a character, 0xC3 one that starts a two-byte one
+    unsigned char[5] raw = [32, 128, 120, 195, 9]
+    string r = Bytes(raw)
+    Show(text.Trim(r))                   // 128 120 195
+    Show(text.TrimStart(r))              // 128 120 195 9
+    Show(text.TrimEnd(r))                // 32 128 120 195
+    print(text.CountOf(r, "x"))          // 1
+    print(text.FindLast(r, "x"))         // 2
+    unsigned char[5] csv = [97, 44, 128, 44, 195]
+    string c = Bytes(csv)
+    foreach (part in text.Split(c, ",")) {
+        Show(part)                       // 97 / 128 / 195
+    }
+    unsigned char[6] lines = [97, 10, 128, 13, 10, 98]
+    string l = Bytes(lines)
+    foreach (line in text.Lines(l)) {
+        Show(line)                       // 97 / 128 / 98
+    }
+    Show(text.Replace(c, ",", ";").AsStr())  // 97 59 128 59 195
+}

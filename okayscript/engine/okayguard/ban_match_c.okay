@@ -1,0 +1,60 @@
+module engine.okayguard.ban_match_c
+import engine.okayguard.ban_match as bm
+import engine.okayinput.text_bytes as tb
+
+// The C interface of ban_match.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Text in is
+// a pointer and a count, text out a buffer and its room (the whole length returned). An address comes out as
+// "<ok> <32 hex digits> <v4>", a range as "<ok> <32 hex> <v4> <prefix> <too wide>" (the bytes as the call left them).
+//   okay_guard_banmatch_addr(text, out), net(text, out), from_v4(uint32_t, out),
+//   contains(const uint8_t net[16], int32_t prefix, const uint8_t a[16]) -> bool,
+//   valid_device(text) -> bool, device_match(x, y) -> bool
+// The texts are written as okayguard_ban_compare.cpp writes the C++ results. Our own code.
+
+public function AddrText(bm.Addr a, ref string s) {
+    for (int i = 0; i < 16; i++) { s.AppendHex(a.b[i] as unsigned long, 2) }
+    s.Append(if (a.v4) " 1" else " 0")
+}
+
+function Addr(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    bm.Addr a = bm.Addr()
+    bool ok = bm.ParseAddr(tb.FromC(text), ref a)
+    string s = string(if (ok) "1 " else "0 ")
+    AddrText(a, ref s)
+    return tb.ToC(s, out)
+}
+function Net(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    bm.Addr a = bm.Addr()
+    int prefix = -1
+    bool ok = bm.ParseNet(tb.FromC(text), ref a, ref prefix)
+    string s = string(if (ok) "1 " else "0 ")
+    AddrText(a, ref s)
+    s.Append(" ")
+    s.AppendI64(prefix as long)
+    s.Append(if (ok && bm.TooWide(a, prefix)) " 1" else " 0")
+    return tb.ToC(s, out)
+}
+function FromV4(unsigned int v, unsigned char[] out) -> unsigned long {
+    string s = string()
+    AddrText(bm.FromV4(v), ref s)
+    return tb.ToC(s, out)
+}
+function Contains(unsigned char[] net, int prefix, unsigned char[] a) -> bool {
+    bm.Addr x = bm.Addr()
+    bm.Addr y = bm.Addr()
+    for (int i = 0; i < 16; i++) {
+        x.b[i] = net[i]
+        y.b[i] = a[i]
+    }
+    return bm.Contains(x, prefix, y)
+}
+function ValidDevice(unsigned char[] text) -> bool { return bm.ValidDevice(tb.FromC(text)) }
+function DeviceMatch(unsigned char[] x, unsigned char[] y) -> bool { return bm.DeviceMatch(tb.FromC(x), tb.FromC(y)) }
+
+export "C" "okay_guard_banmatch_" {
+    addr = Addr
+    net = Net
+    from_v4 = FromV4
+    contains = Contains
+    valid_device = ValidDevice
+    device_match = DeviceMatch
+}

@@ -7,6 +7,7 @@
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
 #include "okay/Render/OkayRenderer/ScreenEffects.hpp"   // EnsureFrameTarget
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/ShadowSetup.hpp"   // ChooseLights
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,18 @@
 
 namespace okay {
 namespace okr {
+
+std::vector<int> VolumetricFog::ChooseLights(const std::vector<LightSample>& lights, const Mat4& vp, const Vec3& eye,
+                                             std::vector<std::uint8_t>& kept, std::size_t cap) {
+    std::vector<LightSample> local;
+    std::vector<int> place;
+    for (std::size_t i = 0; i < lights.size(); ++i)
+        if (lights[i].type == 1 || lights[i].type == 2) { local.push_back(lights[i]); place.push_back((int)i); }
+    std::vector<int> order;
+    okay::ChooseLights(local, vp, eye, cap, kept, order);
+    for (int& o : order) o = place[(std::size_t)o];
+    return order;
+}
 
 bool VolumetricFog::Init(Device& dev) {
     Destroy();
@@ -28,6 +41,7 @@ bool VolumetricFog::Init(Device& dev) {
     for (int mode = 0; mode < 2; ++mode) {
         oshader::ProgramOptions o;
         o.defines = {{"MODE", (float)mode}};
+        o.spirv = target == ShaderTarget::Spirv;   // the same options as the exporter's precompile (its cache key)
         const ProgramBinaries b = BuildProgram(src, o, target, path.empty() ? "volfog.okayshader (built in)" : path);
         if (!b.ok) { m_error = b.error; Destroy(); return false; }
         ProgramHandle& p = mode == 0 ? m_scatter : m_integrate;
@@ -36,6 +50,7 @@ bool VolumetricFog::Init(Device& dev) {
         for (const oshader::ProgramBuffer& pb : b.info.buffers) {
             if (pb.name == (mode == 0 ? "cellsOut" : "cellsIn")) m_stage[mode][0] = pb.stage;
             if (pb.name == "result") m_stage[mode][1] = pb.stage;
+            if (mode == 0 && pb.name == "probes") m_probesStage = pb.stage;
         }
     }
     m_dev = &dev;   // (the PassPrograms below take the device themselves)
@@ -103,32 +118,7 @@ bool VolumetricFog::EnsureResources(const VolumetricFogSettings& s, int w, int h
 
 bool VolumetricFog::DebugReadAtlas(std::vector<std::uint8_t>& rgba) {
     if (!m_dev || !m_atlas.Valid() || m_aw <= 0 || m_ah <= 0) return false;
-    Device& dev = *m_dev;
-    if (!m_debugCopy.Valid() &&
-        !m_debugCopy.Build(dev, "post", "shader \"okr volfog debug copy\";\nmode unlit;\ntexture src;\nsurface {\n  vec4 c = sample(src, uv);\n"
-                                         "  albedo = c.rgb;\n  alpha = c.a;\n}\n"))
-        return false;
-    RenderTargetDesc d;
-    d.width = m_aw; d.height = m_ah; d.depth = false; d.readBack = true;
-    const RenderTargetHandle t = dev.CreateRenderTarget(d);
-    if (!t.Valid()) return false;
-    const std::uint16_t view = (std::uint16_t)(dev.GetCaps().maxViews >= 8 ? dev.GetCaps().maxViews - 4 : 200);
-    ViewDesc v;
-    v.target = t;
-    v.width = m_aw; v.height = m_ah;
-    dev.SetView(view, v);
-    m_debugCopy.Uniform4("u_uvFlip", dev.GetCaps().originBottomLeft ? 0.0f : 1.0f);
-    m_debugCopy.Uniform4("u_time", 0.0f);
-    SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
-    m_debugCopy.Texture("src", dev.RenderTargetColor(m_atlas), nearest);
-    m_quad.Bind();
-    RenderState st;
-    st.depth = RenderState::Depth::Off; st.depthWrite = false; st.cull = RenderState::Cull::None;
-    m_debugCopy.Submit(view, st);
-    rgba.assign((std::size_t)m_aw * (std::size_t)m_ah * 4u, 0);
-    const bool ok = dev.ReadRenderTarget(t, rgba.data());
-    dev.Destroy(t);
-    return ok;
+    return ReadTextureBack(*m_dev, m_debugCopy, m_quad, m_dev->RenderTargetColor(m_atlas), m_aw, m_ah, rgba);
 }
 
 RenderTargetHandle VolumetricFog::Apply(std::uint16_t& view, const VolumetricFogSettings& s, const VolumetricFogInput& in,
@@ -175,8 +165,45 @@ RenderTargetHandle VolumetricFog::Apply(std::uint16_t& view, const VolumetricFog
             set(p, "u_vfLightDir", in.lightDir, 8);
             set(p, "u_vfLightColor", in.lightColor, 8);
             set(p, "u_vfLightCone", in.lightCone, 8);
+            const bool local = in.localShadowMap.Valid() && in.localMatrices;
+            float localM[16 * 16] = {};
+            if (local) std::copy(in.localMatrices, in.localMatrices + 16 * 16, localM);
+            const float localAtlas[4] = {local ? 1.0f : 0.0f, in.localRowsFromBottom ? 1.0f : 0.0f, (float)std::max(in.localGrid, 1), 0.0f};
+            set(p, "u_vfLocalShadow", in.lightShadow, 8);
+            set(p, "u_vfLocalMatrix", localM, 16);
+            set(p, "u_vfLocalAtlas", localAtlas);
             SamplerDesc cmp; cmp.clamp = true; cmp.compareLessEqual = true;
             if (shadow) dev.SetTexture(0, dev.FindUniform(p, "s_shadowMap"), in.shadowMap, cmp);
+            if (local) dev.SetTexture(1, dev.FindUniform(p, "s_localShadowMap"), in.localShadowMap, cmp);
+            const bool gi = in.giProbes.Valid() && in.giStride > 0.0f;
+            const float giU[4] = {gi ? 1.0f : 0.0f, in.giStride, std::max(in.giAmbient, 0.01f), in.giGrid[3]};
+            set(p, "u_vfGi", giU);
+            set(p, "u_vfGiGrid", in.giGrid);
+            set(p, "u_vfGiOrigin", in.giOrigin);
+            if (m_probesStage >= 0) dev.SetComputeBuffer((std::uint8_t)m_probesStage, gi ? in.giProbes : m_result, BufferAccess::Read);
+            // The aerial perspective: the atmosphere's air in each cell (coefficients per km to per world unit, stretched
+            // by the sky's aerialScale), lit through its tables.
+            const bool atm = in.atmosphere && in.sky && in.atmosphere->Valid();
+            const float kmPerUnit = atm ? std::max(in.sky->metresPerUnit, 1e-6f) * 0.001f : 0.0f;
+            const float atmU[4] = {atm ? 1.0f : 0.0f, atm ? kmPerUnit * std::max(in.sky->aerialScale, 0.0f) : 0.0f, kmPerUnit,
+                                   atm ? in.sky->sunIlluminance : 0.0f};
+            set(p, "u_vfAtm", atmU);
+            const bool cloud = in.cloudShadow.Valid();
+            const float cloudRect[4] = {cloud ? 1.0f : 0.0f, in.cloudRect[0], in.cloudRect[1], std::max(in.cloudRect[2], 1e-3f)};
+            set(p, "u_vfCloudRect", cloudRect);
+            set(p, "u_vfCloudUv", in.cloudUv);
+            if (cloud) {
+                SamplerDesc lin; lin.clamp = true; lin.linear = true;
+                dev.SetTexture(4, dev.FindUniform(p, "s_cloudShadow"), in.cloudShadow, lin);
+            }
+            if (atm) {
+                float av[AtmosphereLuts::kUniforms][4];
+                in.atmosphere->UniformValues(in.sky->model, av);
+                for (int k = 0; k < AtmosphereLuts::kUniforms; ++k) set(p, AtmosphereLuts::kUniformNames[k], av[k]);
+                SamplerDesc lin; lin.clamp = true; lin.linear = true;
+                dev.SetTexture(2, dev.FindUniform(p, "s_transLut"), in.atmosphere->Transmittance(), lin);
+                dev.SetTexture(3, dev.FindUniform(p, "s_multiLut"), in.atmosphere->MultipleScattering(), lin);
+            }
             dev.SetComputeBuffer((std::uint8_t)m_stage[0][0], m_cells, BufferAccess::Write);
             dev.Dispatch(view, p, (m_cellCount + 63) / 64);
         } else {

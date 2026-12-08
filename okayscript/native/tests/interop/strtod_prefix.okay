@@ -1,16 +1,40 @@
 module strtod_prefix
 
-// okay.text's ReadF64Prefix (design note 94) for strtod_prefix.cpp, which checks it against the C library's strtod on
-// many texts: the value's bits, the bytes used and ERANGE. Text crosses as bytes and a length. Our own code.
+// okay.text's ReadF64Prefix (design note 94), and ReadF32Prefix, ReadI64Prefix and ReadU64Prefix (design note 113),
+// for strtod_prefix.cpp, which checks them against the C library's strtod, strtof, strtoll and strtoull on many texts:
+// the value's bits, the bytes used and ERANGE. Text crosses as bytes and a length. Our own code.
 
-function Read(unsigned char[] text, ref double out, ref int status) -> unsigned long {
+function Text(unsigned char[] text) -> string {
     var s = string()
     unsafe {
         if (text.length > 0) { s.AppendBytes(&text[0], text.length) }
     }
+    return s
+}
+
+function Read(unsigned char[] text, ref double out, ref int status) -> unsigned long {
+    string s = Text(text)
     return ReadF64Prefix(s.AsStr(), ref out, ref status)
+}
+
+function ReadFloat(unsigned char[] text, ref float out, ref int status) -> unsigned long {
+    string s = Text(text)
+    return ReadF32Prefix(s.AsStr(), ref out, ref status)
+}
+
+function ReadLong(unsigned char[] text, unsigned int base, ref long out, ref int status) -> unsigned long {
+    string s = Text(text)
+    return ReadI64Prefix(s.AsStr(), ref out, ref status, base)
+}
+
+function ReadUnsigned(unsigned char[] text, unsigned int base, ref unsigned long out, ref int status) -> unsigned long {
+    string s = Text(text)
+    return ReadU64Prefix(s.AsStr(), ref out, ref status, base)
 }
 
 export "C" "okay_strtod_prefix_" {
     read = Read
+    read_float = ReadFloat
+    read_long = ReadLong
+    read_unsigned = ReadUnsigned
 }

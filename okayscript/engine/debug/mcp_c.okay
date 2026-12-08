@@ -3,7 +3,6 @@ import okay.mem
 import okay.math
 import engine.debug.mcp as mcp
 import engine.debug.automation as au
-import engine.debug.debug_util as du
 import engine.okayinput.text_bytes as tb
 
 // The C interface of mcp.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A handle holds the
@@ -41,23 +40,10 @@ public struct CHooks : mcp.Hooks {
         string q = Two(command, argsJson)
         q.PushByte(31)
         q.PushByte(if (background) 49 else 48)
-        string a = Ask(5, q)
-        List<string> f = du.Fields(a, 31)
-        return AnswerOf(f, 0)
+        return mcp.AnswerFromText(Ask(5, q))
     }
     public function Job(ref this, string_view id) -> mcp.JobView {
-        string a = Ask(6, id)
-        List<string> f = du.Fields(a, 31)
-        mcp.JobView j = mcp.JobView()
-        j.found = f[0] == "1"
-        if (!j.found) { return j }
-        j.running = f[1] == "1"
-        j.changes = tb.Strtoull(f[2])
-        j.progress = math.FromBits(Hex(f[3]))
-        j.total = math.FromBits(Hex(f[4]))
-        j.message = f[5].Copy()
-        j.result = AnswerOf(f, 6)
-        return j
+        return mcp.JobViewFromText(Ask(6, id))
     }
     public function JobsRunning(ref this) -> bool { return Ask(7, "") == "1" }
     public function PumpJobs(ref this, double budgetMs) {
@@ -73,27 +59,6 @@ function Two(string_view a, string_view b) -> string {
     q.Append(b)
     return q
 }
-function Hex(string_view s) -> unsigned long {
-    unsigned long v = 0
-    for (unsigned long i = 0; i < s.length; i++) {
-        unsigned char c = s[i]
-        v = v * 16 + (if (c >= 97) (c - 87) as unsigned long else (c - 48) as unsigned long)
-    }
-    return v
-}
-function AnswerOf(List<string> f, unsigned long at) -> mcp.Answer {
-    mcp.Answer a = mcp.Answer()
-    a.ok = f[at] == "1"
-    a.job = f[at + 1].Copy()
-    a.resultJson = f[at + 2].Copy()
-    List<string> atts = du.Records(f[at + 3], 29)
-    for (unsigned long i = 0; i < atts.Length(); i++) {
-        List<string> q = du.Fields(atts[i], 28)
-        a.attachments.Push(mcp.Attachment { base64 = q[0].Copy(), mimeType = q[1].Copy() })
-    }
-    return a
-}
-
 struct Handle {
     internal mcp.Server s
     internal string out

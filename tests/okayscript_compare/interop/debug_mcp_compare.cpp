@@ -134,31 +134,12 @@ struct Side {
 };
 
 std::string AnswerText(const Result& r) {
-    std::string s = std::string(r.ok ? "1" : "0") + "\x1f" + r.job + "\x1f" + json::Write(r.ToJson()) + "\x1f";
-    for (const Attachment& a : r.attachments) s += a.base64 + "\x1c" + a.mimeType + "\x1d";
-    return s;
-}
-std::vector<std::string> Split(const std::string& s, char sep) {
-    std::vector<std::string> v;
-    std::size_t a = 0;
-    for (;;) {
-        const std::size_t b = s.find(sep, a);
-        v.push_back(s.substr(a, b == std::string::npos ? std::string::npos : b - a));
-        if (b == std::string::npos) break;
-        a = b + 1;
-    }
-    return v;
-}
-double FromBits(const std::string& hex) {
-    const uint64_t u = std::stoull(hex, nullptr, 16);
-    double d;
-    std::memcpy(&d, &u, 8);
-    return d;
+    return AutomationAnswerText(r, [](const Result& x) { return json::Write(x.ToJson()); });
 }
 
 const uint8_t* OKAY_C PortHook(uint64_t user, int32_t kind, const uint8_t* in, uint64_t n, uint64_t* len) {
     Side& s = *reinterpret_cast<Side*>(user);
-    const std::vector<std::string> f = Split(std::string(reinterpret_cast<const char*>(in), n), '\x1f');
+    const std::vector<std::string> f = SplitAt(std::string(reinterpret_cast<const char*>(in), n), '\x1f');
     s.text.clear();
     switch (kind) {
     case 1: s.text = s.hasGate ? "1" : "0"; break;
@@ -184,13 +165,11 @@ const uint8_t* OKAY_C PortHook(uint64_t user, int32_t kind, const uint8_t* in, u
     }
     case 6: {
         const JobInfo* j = s.host.jobs().Find(f[0]);
-        if (!j) { s.text = "0"; break; }
-        s.text = std::string("1\x1f") + (j->state == JobInfo::State::Running ? "1" : "0") + "\x1f" + std::to_string(j->changes) + "\x1f" +
-                 HexBits(j->progress) + "\x1f" + HexBits(j->total) + "\x1f" + j->message + "\x1f" + AnswerText(j->result);
+        s.text = AutomationJobText(j, j && j->state == JobInfo::State::Running, [](const Result& x) { return json::Write(x.ToJson()); });
         break;
     }
     case 7: s.text = s.host.jobs().Running() > 0 ? "1" : "0"; break;
-    case 8: s.host.jobs().Pump(s.host, FromBits(f[0])); break;
+    case 8: s.host.jobs().Pump(s.host, DoubleFromHexBits(f[0])); break;
     case 9: s.host.jobs().Cancel(f[0]); break;
     default: break;
     }

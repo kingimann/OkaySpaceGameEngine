@@ -2,6 +2,9 @@ module engine.debug.mcp
 import okay.text as tx
 import engine.core.json as js
 import engine.debug.automation as au
+import engine.debug.debug_util as du
+import engine.okayinput.text_bytes as tb
+import okay.math
 
 // The automation command table served over the Model Context Protocol, in OkayScript (docs/status/okayscript_migration.md,
 // row "Debug, testing and automation"; design note 108 of docs/scripting/okayscript_systems_design.md), a comparative
@@ -54,6 +57,47 @@ public struct JobView : Copying {
     public double total
     public string message
     public Answer result   // once it is not running
+}
+
+// ---- the C interfaces' text of an answer and a job (mcp_c.okay's and agent_c.okay's hooks)
+
+function HexValue(string_view s) -> unsigned long {
+    unsigned long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        v = v * 16 + (if (c >= 97) (c - 87) as unsigned long else (c - 48) as unsigned long)
+    }
+    return v
+}
+function AnswerAt(List<string> f, unsigned long at) -> Answer {
+    Answer a = Answer()
+    a.ok = f[at] == "1"
+    a.job = f[at + 1].Copy()
+    a.resultJson = f[at + 2].Copy()
+    List<string> atts = du.Records(f[at + 3], 29)
+    for (unsigned long i = 0; i < atts.Length(); i++) {
+        List<string> q = du.Fields(atts[i], 28)
+        a.attachments.Push(Attachment { base64 = q[0].Copy(), mimeType = q[1].Copy() })
+    }
+    return a
+}
+// An answer as the hooks give it: ok ("1"/"0"), job, Result JSON, the images (each ended by 0x1d: base64 0x1c MIME
+// type), separated by 0x1f.
+public function AnswerFromText(string_view text) -> Answer { return AnswerAt(du.Fields(text, 31), 0) }
+// A job as the hooks give it: found ("0" alone when not), running, changes, progress's and total's bits (hex), message,
+// then its answer, separated by 0x1f.
+public function JobViewFromText(string_view text) -> JobView {
+    List<string> f = du.Fields(text, 31)
+    JobView j = JobView()
+    j.found = f[0] == "1"
+    if (!j.found) { return j }
+    j.running = f[1] == "1"
+    j.changes = tb.Strtoull(f[2])
+    j.progress = math.FromBits(HexValue(f[3]))
+    j.total = math.FromBits(HexValue(f[4]))
+    j.message = f[5].Copy()
+    j.result = AnswerAt(f, 6)
+    return j
 }
 
 // What the C++ hands in: the approval gate (none: never asks, offers everything), running a command, the job table.

@@ -340,6 +340,41 @@ std::string AutomationCommandText(const Cmd& c, DefaultJson defaultJson) {
     return s;
 }
 
+// The automation ports' hook texts (mcp.okay's AnswerFromText and JobViewFromText): a Result as ok, job, its JSON and
+// its images (base64 0x1c MIME type, each ended by 0x1d), separated by 0x1f; a job as found, running, changes,
+// progress's and total's bits, message, then its result ("0" alone when there is none) (debug_mcp_compare,
+// debug_agent_compare). `writeJson` writes a Result's ToJson().
+template <class R, class WriteJson>
+std::string AutomationAnswerText(const R& r, WriteJson writeJson) {
+    std::string s = std::string(r.ok ? "1" : "0") + "\x1f" + r.job + "\x1f" + writeJson(r) + "\x1f";
+    for (const auto& a : r.attachments) s += a.base64 + "\x1c" + a.mimeType + "\x1d";
+    return s;
+}
+template <class J, class WriteJson>
+std::string AutomationJobText(const J* j, bool running, WriteJson writeJson) {
+    if (!j) return "0";
+    return std::string("1\x1f") + (running ? "1" : "0") + "\x1f" + std::to_string(j->changes) + "\x1f" + HexBits(j->progress) + "\x1f" +
+           HexBits(j->total) + "\x1f" + j->message + "\x1f" + AutomationAnswerText(j->result, writeJson);
+}
+// `s` split at every `sep` (an empty piece kept), and a double back from HexBits' text.
+inline std::vector<std::string> SplitAt(const std::string& s, char sep) {
+    std::vector<std::string> v;
+    std::size_t a = 0;
+    for (;;) {
+        const std::size_t b = s.find(sep, a);
+        v.push_back(s.substr(a, b == std::string::npos ? std::string::npos : b - a));
+        if (b == std::string::npos) break;
+        a = b + 1;
+    }
+    return v;
+}
+inline double DoubleFromHexBits(const std::string& hex) {
+    const uint64_t u = std::stoull(hex, nullptr, 16);
+    double d;
+    std::memcpy(&d, &u, 8);
+    return d;
+}
+
 // glibc's float sinf and cosf are within one unit but not always correctly rounded (about 1 call in 80 for angles in
 // degrees times pi/180); OkayScript's okay.math rounds them correctly. A test that compiles engine code calling them
 // and compares bit for bit defines `sin` and `cos` as these before including that code (and undefines them after):

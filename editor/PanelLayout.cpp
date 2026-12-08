@@ -370,7 +370,7 @@ void ApplyPendingLayoutIni() {
 static const char* kDockIniFile = "imgui.ini";
 static std::string g_dockIniSaved;      // the text last written (or read): nothing is written while it is the same
 static std::string g_panelOpenSaved;    // PanelOpenSettingLines() as last written by SaveSettings
-static bool ApplyPanelOpenSetting(const std::string& key, int value) {
+bool ApplyPanelOpenSetting(const std::string& key, int value) {
     int n = 0; const DockPanelDef* defs = DockPanels(n);
     std::vector<std::string> labels;
     for (int i = 0; i < n; ++i) labels.push_back(defs[i].label);
@@ -380,7 +380,7 @@ static bool ApplyPanelOpenSetting(const std::string& key, int value) {
     return true;
 }
 // The side tabs' group, kept across a restart by the panel that chose it (okay::edtabs::SideAnchorLine); it was session only.
-static bool ApplySideAnchorSetting(const std::string& key) {
+bool ApplySideAnchorSetting(const std::string& key) {
     int n = 0; const DockPanelDef* defs = DockPanels(n);
     std::vector<std::string> labels;
     for (int i = 0; i < n; ++i) labels.push_back(defs[i].label);
@@ -389,11 +389,11 @@ static bool ApplySideAnchorSetting(const std::string& key) {
     if (idx >= 0) g_sideAnchor = defs[idx].window;
     return true;
 }
-static std::string SideAnchorSettingLine() {
+std::string SideAnchorSettingLine() {
     const DockPanelDef* d = g_sideAnchor.empty() ? nullptr : PanelDefForWindow(g_sideAnchor.c_str());
     return d ? okay::edtabs::SideAnchorLine(d->label) : std::string();
 }
-static std::string PanelOpenSettingLines() {
+std::string PanelOpenSettingLines() {
     int n = 0; const DockPanelDef* defs = DockPanels(n);
     std::vector<std::pair<std::string, bool>> panels;
     for (int i = 0; i < n; ++i) {

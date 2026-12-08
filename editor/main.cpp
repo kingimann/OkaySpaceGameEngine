@@ -2185,10 +2185,6 @@ void AddRecent(const std::string& path) {
 
 // Persisted editor preferences (a tiny key/value file beside the working dir).
 void SaveSettings();   // defined below; LoadSettings calls it for the one-time migration
-static bool ApplyPanelOpenSetting(const std::string& key, int value);   // "panel_<name> 0|1": which panels are open (after DockPanels)
-static std::string PanelOpenSettingLines();                           // those lines, for SaveSettings
-static bool ApplySideAnchorSetting(const std::string& key);            // "sideanchor_<name> 1": the group the side tabs show (after DockPanels)
-static std::string SideAnchorSettingLine();                            // that line, for SaveSettings
 void LoadSettings() {
     std::ifstream f(EditorFile("okay_settings.txt"));
     g_firstRun = !f.good();   // no settings file yet → brand-new install (auto-scale UI to the display)

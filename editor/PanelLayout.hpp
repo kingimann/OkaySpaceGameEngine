@@ -49,4 +49,9 @@ void DrawAudioMixer();
 void DrawCrashLog();
 void DrawHistory(okay::editor::EditorState& ed);
 
+// Which panels are open and the side tabs' group, as okay_settings.txt lines (LoadSettings and SaveSettings in main.cpp).
+bool ApplyPanelOpenSetting(const std::string& key, int value);   // "panel_<name> 0|1": which panels are open (after DockPanels)
+std::string PanelOpenSettingLines();                           // those lines, for SaveSettings
+bool ApplySideAnchorSetting(const std::string& key);            // "sideanchor_<name> 1": the group the side tabs show (after DockPanels)
+std::string SideAnchorSettingLine();                            // that line, for SaveSettings
 } // namespace oked

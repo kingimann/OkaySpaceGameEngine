@@ -1,0 +1,213 @@
+# Move 16 of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): sections 39 and 40 (the Scene
+# view's right-click "add here" menu, the 2D scene view DrawScene2D, the overlays, the light and camera gizmos and the
+# 3D scene view DrawScene3D) -> editor/SceneViews.hpp/.cpp, with what only they use: the collider wireframe template
+# DrawShapeWire, the bone shapes queued for drawing (SkelDraw) and the light / camera handle drag (g_lcDrag).
+# The mesh edit mode's state and tools, the creators, the IK overlay queue and the view toggles stay in main.cpp
+# (other panels use them too); the Game view and the Profiler (section 42) stay: open pull request #1664 edits them.
+# Check it with (the parent of the move 16 commit):
+#   python3 scripts/check_pure_move.py --base <move 16 commit>~1 --head <move 16 commit> --source editor/main.cpp \
+#       --dest editor/SceneViews.hpp --dest editor/SceneViews.cpp --dest editor/MainShared.hpp \
+#       --rules docs/editor/main_split/16_scene_views.rules
+# struct IkOverlay moved into MainShared.hpp whole (main.cpp queues the overlay, the 3D view draws it). Inside
+# SceneViews.cpp the overlays' anonymous namespace is closed around DrawOutlinedText, SceneStatsLineText and
+# SceneStatsLineRect, which main.cpp's viewport also calls (namespace lines only).
+
+# Names main.cpp uses: `static` dropped, declared in SceneViews.hpp; the default arguments of DrawScene2D, DrawScene3D
+# and DrawOutlinedText move to those declarations.
+change: static void SceneAddRun(EditorState& ed, const std::string& id, const std::string& label) { ==> void SceneAddRun(EditorState& ed, const std::string& id, const std::string& label) {
+change: ImVec2 canvasEnd, bool hovered, ImGuiIO& io, bool gameView = false) { ==> ImVec2 canvasEnd, bool hovered, ImGuiIO& io, bool gameView) {
+change: ImVec2 canvasEnd, bool hovered, ImGuiIO& io, bool gameView = false) { ==> ImVec2 canvasEnd, bool hovered, ImGuiIO& io, bool gameView) {
+change: void DrawOutlinedText(ImDrawList* dl, ImVec2 pos, ImU32 col, const char* text, float alpha = 1.0f, float scale = 1.0f) { ==> void DrawOutlinedText(ImDrawList* dl, ImVec2 pos, ImU32 col, const char* text, float alpha, float scale) {
+
+# main.cpp: what the Scene views use there loses `static` (AddWaterObject's default argument moves to its declaration;
+# FocusSelected's static forward declaration goes), declared in MainShared.hpp.
+drop: ^ *static bool g_view3DGpuParticles = false;$
+drop: ^ *static std::vector<IkOverlay> g_ikOverlay;$
+drop: ^ *static void QueueIkLine\(const okay::Vec3\& a, const okay::Vec3\& b, ImU32 col, float th\) \{$
+drop: ^ *static void QueueIkText\(const okay::Vec3\& at, ImU32 col, float dx, float dy, const char\* s\) \{$
+drop: ^ *static void QueueIkMarker\(const okay::Vec3\& at, ImU32 col, float r\) \{$
+drop: ^ *static bool ColliderHandlesFor\(okay::GameObject\* g\) \{$
+drop: ^ *static okay::Collider3D\* RoundShapeFor\(okay::GameObject\* g\) \{$
+drop: ^ *static bool IkPoseable\(Transform\* t\) \{$
+drop: ^ *static std::string g_nextUndoLabel;   // the name the next mesh undo step is filed under \(the tool just pressed\)$
+drop: ^ *static int  g_cmdPaletteSel = 0;$
+drop: ^ *static char g_cmdFilter\[64\] = "";$
+drop: ^ *static bool s_insActive = false; static Mesh s_insStart; static std::vector<int> s_insFaces; static ImVec2 s_insC; static float s_insD0 = 100\.0f;   // live inset state$
+drop: ^ *static bool s_selDrag = false; static ImVec2 s_selStart; static std::vector<ImVec2> s_lasso;                                    // box / lasso drag state$
+drop: ^ *static bool g_isolating = false;                    // local view is on \(the hidden faces are the ones outside it\)$
+drop: ^ *static int  g_pendingMove = 0;                      // 1: start a Move \(G\) next frame; 2: \.\.\. locked to the selection's normal axis$
+drop: ^ *static Vec3 g_cursorOrigin\{0, 0, 0\}, g_cursorDir\{0, 0, \-1\};   // the mouse ray in the 3D view, last seen while the pointer was over it$
+drop: ^ *static float SegDistPx\(ImVec2 p, ImVec2 a, ImVec2 b\) \{$
+drop: ^ *static void FocusSelected\(EditorState\& ed\);                                          // \(the Scene view section, below\)$
+drop: ^ *static GameObject\* CreatePrimitiveByName\(EditorState\& ed, const std::string\& mesh, const std::string\& label\) \{$
+drop: ^ *static GameObject\* AddLightObject\(EditorState\& ed, int kind\) \{   // 0 directional, 1 point, 2 spot \(EditorState::CreateLight\)$
+drop: ^ *static GameObject\* AddAudioSourceObject\(EditorState\& ed\) \{$
+drop: ^ *static GameObject\* AddMusicPlayerObject\(EditorState\& ed\) \{$
+drop: ^ *static GameObject\* AddParticleObject\(EditorState\& ed\) \{$
+drop: ^ *static GameObject\* AddWaterObject\(EditorState\& ed, int preset = 1\) \{$
+drop: ^ *static GameObject\* AddTerrainObject\(EditorState\& ed\) \{$
+drop: ^ *static GameObject\* AddCharacterObject\(EditorState\& ed\) \{$
+drop: ^ *static GameObject\* AddTilemapObject\(EditorState\& ed\) \{$
+drop: ^ *static GameObject\* AddPlayerControllerObject\(EditorState\& ed\) \{$
+drop: ^ *static void DrawCreateSlot\(EditorState\& ed, const std::string\& id, GameObject\* parent\) \{$
+drop: ^ *static void FocusSelected\(EditorState\& ed\) \{$
+drop: ^ *static void HierEmptyAction\(EditorState\& ed, const std::string\& id\) \{$
+drop: ^ *static okay::GameObject\*\& SceneRefDrag\(\) \{ static okay::GameObject\* g = nullptr; return g; \}$
+drop: ^ *static ImVec2 SceneObjectChipSize\(const okay::GameObject\* go\) \{$
+drop: ^ *static void SceneObjectDragChipAt\(okay::GameObject\* go, ImVec2 topLeft, float alpha\) \{$
+drop: ^ *static void SceneObjectDragChip\(okay::GameObject\* go, ImVec2 screen\) \{$
+add: ^ *bool g_view3DGpuParticles = false;$
+add: ^ *std::vector<IkOverlay> g_ikOverlay;$
+add: ^ *void QueueIkLine\(const okay::Vec3\& a, const okay::Vec3\& b, ImU32 col, float th\) \{$
+add: ^ *void QueueIkText\(const okay::Vec3\& at, ImU32 col, float dx, float dy, const char\* s\) \{$
+add: ^ *void QueueIkMarker\(const okay::Vec3\& at, ImU32 col, float r\) \{$
+add: ^ *bool ColliderHandlesFor\(okay::GameObject\* g\) \{$
+add: ^ *okay::Collider3D\* RoundShapeFor\(okay::GameObject\* g\) \{$
+add: ^ *bool IkPoseable\(Transform\* t\) \{$
+add: ^ *std::string g_nextUndoLabel;   // the name the next mesh undo step is filed under \(the tool just pressed\)$
+add: ^ *int  g_cmdPaletteSel = 0;$
+add: ^ *char g_cmdFilter\[64\] = "";$
+add: ^ *bool s_insActive = false; Mesh s_insStart; std::vector<int> s_insFaces; ImVec2 s_insC; float s_insD0 = 100\.0f;   // live inset state$
+add: ^ *bool s_selDrag = false; ImVec2 s_selStart; std::vector<ImVec2> s_lasso;                                    // box / lasso drag state$
+add: ^ *bool g_isolating = false;                    // local view is on \(the hidden faces are the ones outside it\)$
+add: ^ *int  g_pendingMove = 0;                      // 1: start a Move \(G\) next frame; 2: \.\.\. locked to the selection's normal axis$
+add: ^ *Vec3 g_cursorOrigin\{0, 0, 0\}, g_cursorDir\{0, 0, \-1\};   // the mouse ray in the 3D view, last seen while the pointer was over it$
+add: ^ *float SegDistPx\(ImVec2 p, ImVec2 a, ImVec2 b\) \{$
+add: ^ *GameObject\* CreatePrimitiveByName\(EditorState\& ed, const std::string\& mesh, const std::string\& label\) \{$
+add: ^ *GameObject\* AddLightObject\(EditorState\& ed, int kind\) \{   // 0 directional, 1 point, 2 spot \(EditorState::CreateLight\)$
+add: ^ *GameObject\* AddAudioSourceObject\(EditorState\& ed\) \{$
+add: ^ *GameObject\* AddMusicPlayerObject\(EditorState\& ed\) \{$
+add: ^ *GameObject\* AddParticleObject\(EditorState\& ed\) \{$
+add: ^ *GameObject\* AddWaterObject\(EditorState\& ed, int preset\) \{$
+add: ^ *GameObject\* AddTerrainObject\(EditorState\& ed\) \{$
+add: ^ *GameObject\* AddCharacterObject\(EditorState\& ed\) \{$
+add: ^ *GameObject\* AddTilemapObject\(EditorState\& ed\) \{$
+add: ^ *GameObject\* AddPlayerControllerObject\(EditorState\& ed\) \{$
+add: ^ *void DrawCreateSlot\(EditorState\& ed, const std::string\& id, GameObject\* parent\) \{$
+add: ^ *void FocusSelected\(EditorState\& ed\) \{$
+add: ^ *void HierEmptyAction\(EditorState\& ed, const std::string\& id\) \{$
+add: ^ *okay::GameObject\*\& SceneRefDrag\(\) \{ static okay::GameObject\* g = nullptr; return g; \}$
+add: ^ *ImVec2 SceneObjectChipSize\(const okay::GameObject\* go\) \{$
+add: ^ *void SceneObjectDragChipAt\(okay::GameObject\* go, ImVec2 topLeft, float alpha\) \{$
+add: ^ *void SceneObjectDragChip\(okay::GameObject\* go, ImVec2 screen\) \{$
+
+# The new declarations: SceneViews.hpp (what main.cpp calls), SceneViews.cpp (Lower, as FindInFiles.cpp declares it)
+# and MainShared.hpp (what the Scene views use from main.cpp).
+add: ^ *void DrawScene2D\(okay::editor::EditorState\& ed, ImDrawList\* dl, ImVec2 canvasPos, ImVec2 canvasSize,$
+add: ^ *ImVec2 canvasEnd, bool hovered, ImGuiIO\& io, bool gameView = false\);$
+add: ^ *void DrawScene3D\(okay::editor::EditorState\& ed, ImDrawList\* dl, ImVec2 canvasPos, ImVec2 canvasSize,$
+add: ^ *ImVec2 canvasEnd, bool hovered, ImGuiIO\& io, bool gameView = false\);$
+add: ^ *void SceneAddRun\(okay::editor::EditorState\& ed, const std::string\& id, const std::string\& label\);$
+add: ^ *using okay::edlayout::Rc;   // a rectangle on the screen \(EditorLayoutMath\.hpp\)$
+add: ^ *std::string SceneStatsLineText\(const okay::editor::EditorState\& ed, ImVec2 canvasPos, ImVec2 canvasSize\);$
+add: ^ *Rc SceneStatsLineRect\(ImVec2 canvasPos, ImVec2 canvasSize, const std::string\& text\);   // where that line sits$
+add: ^ *void DrawOutlinedText\(ImDrawList\* dl, ImVec2 pos, ImU32 col, const char\* text, float alpha = 1\.0f, float scale = 1\.0f\);$
+add: ^ *std::string Lower\(std::string s\);$
+add: ^ *namespace okay \{ class Collider3D; class Transform; class NPCController; \}$
+add: ^ *okay::GameObject\* AddAudioSourceObject\(okay::editor::EditorState\& ed\);$
+add: ^ *okay::GameObject\* AddCharacterObject\(okay::editor::EditorState\& ed\);$
+add: ^ *okay::GameObject\* AddLightObject\(okay::editor::EditorState\& ed, int kind\);$
+add: ^ *okay::GameObject\* AddMusicPlayerObject\(okay::editor::EditorState\& ed\);$
+add: ^ *okay::GameObject\* AddParticleObject\(okay::editor::EditorState\& ed\);$
+add: ^ *okay::GameObject\* AddPlayerControllerObject\(okay::editor::EditorState\& ed\);$
+add: ^ *okay::GameObject\* AddTerrainObject\(okay::editor::EditorState\& ed\);$
+add: ^ *okay::GameObject\* AddTilemapObject\(okay::editor::EditorState\& ed\);$
+add: ^ *okay::GameObject\* AddWaterObject\(okay::editor::EditorState\& ed, int preset = 1\);$
+add: ^ *bool ColliderHandlesFor\(okay::GameObject\* g\);$
+add: ^ *okay::GameObject\* CreatePrimitiveByName\(okay::editor::EditorState\& ed, const std::string\& mesh, const std::string\& label\);$
+add: ^ *void DrawCreateSlot\(okay::editor::EditorState\& ed, const std::string\& id, okay::GameObject\* parent\);$
+add: ^ *void FocusSelected\(okay::editor::EditorState\& ed\);$
+add: ^ *void HierEmptyAction\(okay::editor::EditorState\& ed, const std::string\& id\);$
+add: ^ *bool IkPoseable\(okay::Transform\* t\);$
+add: ^ *void QueueIkLine\(const okay::Vec3\& a, const okay::Vec3\& b, ImU32 col, float th\);$
+add: ^ *void QueueIkMarker\(const okay::Vec3\& at, ImU32 col, float r\);$
+add: ^ *void QueueIkText\(const okay::Vec3\& at, ImU32 col, float dx, float dy, const char\* s\);$
+add: ^ *okay::ui2d::Tex RenderCameraStackView\(const okay::Scene\& scene, int w, int h, int slot, const okay::GameObject\* playIgnore\);$
+add: ^ *okay::Collider3D\* RoundShapeFor\(okay::GameObject\* g\);$
+add: ^ *ImVec2 SceneObjectChipSize\(const okay::GameObject\* go\);$
+add: ^ *void SceneObjectDragChip\(okay::GameObject\* go, ImVec2 screen\);$
+add: ^ *void SceneObjectDragChipAt\(okay::GameObject\* go, ImVec2 topLeft, float alpha\);$
+add: ^ *okay::GameObject\*\& SceneRefDrag\(\);$
+add: ^ *float SegDistPx\(ImVec2 p, ImVec2 a, ImVec2 b\);$
+add: ^ *extern bool g_axisGizmoHot;$
+add: ^ *extern okay::modeling::EdgeList g_bevelEdges;$
+add: ^ *extern okay::Vec3 g_bevelPivot;$
+add: ^ *extern float g_bevelPxPerUnit;$
+add: ^ *extern std::vector<std::pair<int, int>> g_bevelSelEdges;$
+add: ^ *extern std::vector<int> g_bevelSelVerts, g_bevelSelFaces;$
+add: ^ *extern okay::Mesh g_bevelStart;$
+add: ^ *extern float g_circleRadius;$
+add: ^ *extern std::string g_clipboard;$
+add: ^ *extern char g_cmdFilter\[64\];$
+add: ^ *extern int g_cmdPaletteSel;$
+add: ^ *extern int g_colliderDragAxis;$
+add: ^ *extern int g_colliderDragSign;$
+add: ^ *extern bool g_colliderEdit;$
+add: ^ *extern okay::Vec3 g_cursorOrigin, g_cursorDir;$
+add: ^ *extern okay::Vec3 g_dragRawPos;$
+add: ^ *extern okay::Vec3 g_dragRawScale;$
+add: ^ *extern bool g_dragRawValid;$
+add: ^ *extern int g_gizmoAxis;$
+add: ^ *extern bool g_gizmoGrab;$
+add: ^ *extern int g_gizmoHover;$
+add: ^ *extern okay::GameObject\* g_hoverBone;$
+add: ^ *extern okay::Vec3 g_ikTarget, g_ikEndLocal;$
+add: ^ *extern std::vector<IkOverlay> g_ikOverlay;$
+add: ^ *extern bool g_ikPose;$
+add: ^ *extern okay::GameObject\* g_isolate;$
+add: ^ *extern bool g_isolating;$
+add: ^ *extern std::vector<okay::Vec3> g_knifePos;$
+add: ^ *extern std::vector<okay::modeling::KnifePoint> g_knifePts;$
+add: ^ *extern okay::Mat4 g_lastSceneVP;$
+add: ^ *extern okay::Vec3 g_lastSceneEye;$
+add: ^ *extern int g_lastSceneW, g_lastSceneH;$
+add: ^ *extern int g_loopCuts;$
+add: ^ *extern int g_meEditAxis;$
+add: ^ *extern bool g_meEditGrab;$
+add: ^ *extern okay::modeling::EditTransformSession g_meHandle;$
+add: ^ *extern okay::Vec3 g_meHandleOff;$
+add: ^ *extern ImVec2 g_meModalMouse0, g_meModalPrevMouse;$
+add: ^ *extern okay::GameObject\* g_meModalObj;$
+add: ^ *extern std::string g_meModalObjGuid;$
+add: ^ *extern okay::modeling::Ray g_meModalRay0;$
+add: ^ *extern bool g_meshXray;$
+add: ^ *extern std::string g_nextUndoLabel;$
+add: ^ *extern int g_pendingMove;$
+add: ^ *extern bool g_physDebug;$
+add: ^ *extern ImVec2 g_ptoolMouse0;$
+add: ^ *extern okay::modeling::NumericInput g_ptoolTyped;$
+add: ^ *extern float g_rotAccum;$
+add: ^ *extern float g_rotApplied;$
+add: ^ *extern float g_rotStartAng;$
+add: ^ *extern float g_rotTotal;$
+add: ^ *extern bool g_sceneSkybox;$
+add: ^ *extern bool g_sceneViewHovered;$
+add: ^ *extern int g_selTool;$
+add: ^ *extern bool g_showColliders;$
+add: ^ *extern bool g_showGizmos;$
+add: ^ *extern bool g_showGrid;$
+add: ^ *extern bool g_showUIOverlay;$
+add: ^ *extern bool g_showWorldAxes;$
+add: ^ *extern int g_skeletonMode;$
+add: ^ *extern bool g_slideAfterCut;$
+add: ^ *extern std::vector<okay::Vec2> g_slideUVFrom, g_slideCornerUVFrom;$
+add: ^ *extern std::vector<okay::Vec3> g_slideFrom;$
+add: ^ *extern okay::modeling::EdgeList g_slideLoop;$
+add: ^ *extern okay::modeling::PolyMesh g_slidePoly;$
+add: ^ *extern std::vector<int> g_slideTriFace;$
+add: ^ *extern int g_spriteHandle;$
+add: ^ *extern int g_terrainBrush;$
+add: ^ *extern float g_terrainFlattenH;$
+add: ^ *extern float g_terrainHardness;$
+add: ^ *extern bool g_uiOnlyMode;$
+add: ^ *extern bool g_view3DGpuParticles;$
+add: ^ *extern bool g_wireframeAll;$
+add: ^ *extern okay::NPCController\* g_wpPlace;$
+add: ^ *extern bool s_insActive;$
+add: ^ *extern okay::Mesh s_insStart;$
+add: ^ *extern std::vector<int> s_insFaces;$
+add: ^ *extern ImVec2 s_insC;$
+add: ^ *extern float s_insD0;$
+add: ^ *extern bool s_selDrag;$
+add: ^ *extern ImVec2 s_selStart;$
+add: ^ *extern std::vector<ImVec2> s_lasso;$

@@ -1,0 +1,17 @@
+module guard_temp_mutex
+
+// UH-2 (design note 30.6): Lock() on a temporary Mutex. The Mutex ends with the statement, and the Guard would go on
+// pointing into it (its data and its lock word), so a later Mutex made in the same memory would be changed.
+import okay.sync
+
+function Make(long v) -> sync.Mutex<List<long>> {
+    List<long> l = List<long>()
+    l.Push(v)
+    return sync.Mutex<List<long>>(l)
+}
+
+function main() {
+    var g = Make(1).Lock()
+    g.At().Push(11)
+    print(g.Get().Length())
+}

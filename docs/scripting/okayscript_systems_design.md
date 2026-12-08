@@ -2830,10 +2830,30 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
   or List of one), so it cannot outlive its Mutex across functions. Inside okay.sync, okay.thread and okay.mem the code is
   `unsafe` and was checked by hand: every shared word is read and written with the atomic builtins, the channel's
   fields change only under its lock, the heap's lists only under the heap lock.
-- **Known gaps (unsafe sharing the checker does not see yet):** a Guard taken from a temporary Mutex
-  (`sync.Mutex<i64>(5).Lock()`) or kept while its Mutex variable is reassigned in the same function points at memory
-  that is gone, as a `str` taken from a String can (22.6): both need borrow lifetimes on struct values. The implicit
-  Cleanup calls are not followed by the race walk. `unsafe` code is trusted.
+- **Closed 2026-12-08 (the language audit's UH-1 to UH-5 and CRASH-1):**
+  - UH-2: `Lock()` on a temporary Mutex is refused (OS2088), and so is `Lock()` on a Mutex inside an object of a class
+    that is not `shareable` (another reference to the object could replace the Mutex while the Guard holds it).
+  - UH-3: a Guard kept in a local variable is tied to the local variables its Mutex is inside (`VarInfo::guardOf`, set
+    from the `Lock()` call's receiver, through fields, array items, `ref` locals and `ref` results such as
+    `shared.Get()`); replacing, moving or lending one of them with `ref` while the Guard is in scope, set and not moved
+    is OS2088 (only for a place that holds a Mutex: another field of the struct is free). A module variable's Mutex
+    cannot be replaced or lent with `ref` at all: any function or thread may hold a Guard of it.
+  - UH-4: the race walk follows a call through an interface value to the method of every type that implements it.
+  - UH-5: the race walk follows the destructors each reached function's values run when they end (its variables and
+    its temporaries: their own Cleanup and those of their fields, List and Box items, enum cases and every type that
+    implements an interface they hold). Calls through function values and lambdas were already followed.
+  - CRASH-1: Transferable and Shareable had no case for an interface type (the checker crashed on one at a thread
+    boundary). An interface value is Transferable (Shareable) only when every type in the program that implements it
+    is; the error names the type. The uses are recorded per interface, and an implementation the checker meets later (a
+    generic struct's instance, `extend`) is checked against them (OS2082/OS2083 at its declaration).
+  - UH-1 (section 38): a `string_view` or slice argument made from a place inside a class object (`d.text.AsStr()`,
+    `b.items.Items()`, a slice of it, a call's view result made from it) marks the object busy to read for the call, as a
+    place lent to read does: replacing or growing that place through another reference to the object inside the call
+    panics instead of freeing the bytes the view shows (`Lower.cpp` `ViewPlaces`/`LendViews`).
+  - A constant `Order` that an Atomic's Load (Release, AcqRel) or Store (Acquire, AcqRel) cannot take is OS2086 while
+    compiling (a value worked out while running still panics).
+- **Known gaps:** `unsafe` code is trusted. A Guard is tied to whole local variables: replacing a second Mutex field of
+  the same struct while a Guard of the first lives is refused too (safe, stricter than needed).
 - **Stack overflow:** a new thread's 1 MiB stack has a 1 MiB guard of no-access pages below it on Linux; running off
   the end ends the process with SIGSEGV (checked: a thread recursing 100,000,000 deep with 512-byte frames ends with
   signal 11, exit status 139, nothing overwritten). There is no message: a fault handler that prints the thread's trace
@@ -2851,10 +2871,10 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
 ### 30.7 Not done, unverified
 
 - Not done: spawning methods and function values kept in variables (lambdas written at the spawn and the structured
-  calls are done: section 71; the race walk does not follow calls through function values or interface values yet);
+  calls are done: section 71; the race walk follows function values, interface calls and destructors since 2026-12-08);
   `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
-  out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (User `class` types: only a `shareable class`
+  out the holder's time slice when there are more threads than cores); threads in `--emit obj`. (User `class` types: only a `shareable class`
   is Transferable or Shareable, section 38.)
 - Unverified: real Windows (CreateThread, SRW locks, TLS slots, the real kernel32; the stand-ins model them with Linux
   threads) and real ARM64 hardware (the simulator interleaves but does not reorder memory, so the barriers of the
@@ -3759,6 +3779,9 @@ Sharing makes two dangers that a value with one owner does not have; both are ch
   says so, and an assignment that replaces such a place checks it first: a conflict is a panic ("a place inside this
   object is replaced while a call, match or foreach uses it"), never a use after free. Shareable classes need no busy
   word: their fields cannot be changed after Init.
+  A `string_view` or slice argument made from such a place (`Show(d.text.AsStr(), d)`, `Sum(b.items.Items(), b)`)
+  lends it to read in the same way (2026-12-08, UH-1 of note 30.6): before, the call could replace the place through
+  the second reference and go on reading freed bytes through the view.
 - What is not covered: the `str` borrows of 22.6 (a str taken from a String field of an object, kept after the String
   changes); `unsafe` code.
 

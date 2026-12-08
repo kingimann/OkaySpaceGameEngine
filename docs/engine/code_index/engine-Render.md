@@ -576,21 +576,21 @@ Back to the [code index](../code_index.md). 80 headers, 764 names.
 
 - `AtmosphereModel` struct, line 39: An Earth-like atmosphere. Lengths in kilometres, coefficients per kilometre.
 - `SkySettings` struct, line 56: The settings of the sky's physical parts (SceneRenderer::ScreenSettings::sky). On by default (rule 17); switches back:
-- `Extinction` function, line 81: Extinction (scattering + absorption) per km at 'altitudeKm' above the ground.
-- `RayleighAt` function, line 83: Rayleigh scattering per km, and Mie scattering per km, at 'altitudeKm'.
-- `MieAt` function, line 84
-- `DistanceToTop` function, line 86: Distance from radius 'r' along a ray of zenith cosine 'mu' to the top of the atmosphere, and to the ground (< 0: none).
-- `DistanceToGround` function, line 87
-- `Transmittance` function, line 91: Transmittance from radius 'r' to the top of the atmosphere along zenith cosine 'mu', integrated numerically with
-- `TransmittanceUv` function, line 94: The transmittance table's coordinates (0..1, before the half-texel inset) of (r, mu), and back (Bruneton & Neyret's
-- `TransmittanceRMu` function, line 95
-- `SunTransmittance` function, line 101: The sun's colour seen from 'altitudeKm': its transmittance through the atmosphere (0 below the horizon).
-- `SkyAmbient` function, line 104: The light the sky gives a level surface's worth of ambient: the cosine-weighted mean sky radiance over the upper
-- `CloudNoise` struct, line 110: The cloud noise textures: made once on the CPU with okay::NoiseField (periodic, so they tile).
-- `AtmosphereLuts` class, line 125: The atmosphere's three lookup tables (atmosphere.okayshader MODE 0, 1, 2), RGBA16F render targets.
-- `CloudFrame` struct, line 175: What the clouds need from the frame.
-- `CloudLayer` class, line 196: The volumetric cloud layer (clouds.okayshader MODE 0 march, 1 temporal resolve, 2 shadow map, 3 a cube face of the
-- `SkyPhysical` struct, line 257: SkyPass's physical parts (FramePasses.hpp SkyPass::Parts).
+- `Extinction` function, line 82: Extinction (scattering + absorption) per km at 'altitudeKm' above the ground.
+- `RayleighAt` function, line 84: Rayleigh scattering per km, and Mie scattering per km, at 'altitudeKm'.
+- `MieAt` function, line 85
+- `DistanceToTop` function, line 87: Distance from radius 'r' along a ray of zenith cosine 'mu' to the top of the atmosphere, and to the ground (< 0: none).
+- `DistanceToGround` function, line 88
+- `Transmittance` function, line 92: Transmittance from radius 'r' to the top of the atmosphere along zenith cosine 'mu', integrated numerically with
+- `TransmittanceUv` function, line 95: The transmittance table's coordinates (0..1, before the half-texel inset) of (r, mu), and back (Bruneton & Neyret's
+- `TransmittanceRMu` function, line 96
+- `SunTransmittance` function, line 102: The sun's colour seen from 'altitudeKm': its transmittance through the atmosphere (0 below the horizon).
+- `SkyAmbient` function, line 105: The light the sky gives a level surface's worth of ambient: the cosine-weighted mean sky radiance over the upper
+- `CloudNoise` struct, line 111: The cloud noise textures: made once on the CPU with okay::NoiseField (periodic, so they tile).
+- `AtmosphereLuts` class, line 126: The atmosphere's three lookup tables (atmosphere.okayshader MODE 0, 1, 2), RGBA16F render targets.
+- `CloudFrame` struct, line 176: What the clouds need from the frame.
+- `CloudLayer` class, line 197: The volumetric cloud layer (clouds.okayshader MODE 0 march, 1 temporal resolve, 2 shadow map, 3 a cube face of the
+- `SkyPhysical` struct, line 258: SkyPass's physical parts (FramePasses.hpp SkyPass::Parts).
 
 ## `engine/include/okay/Render/OkayRenderer/Textures.hpp`
 

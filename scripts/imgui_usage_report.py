@@ -47,8 +47,8 @@ ALIASES = {
 # (label, file, function) of the screens that have an OkayUI port.
 PORTED = [
     ("Console", "editor/ConsolePanel.cpp", "DrawConsole"),
-    ("Crash Log", "editor/main.cpp", "DrawCrashLog"),
-    ("Audio Mixer", "editor/main.cpp", "DrawAudioMixer"),
+    ("Crash Log", "editor/PanelLayout.cpp", "DrawCrashLog"),
+    ("Audio Mixer", "editor/PanelLayout.cpp", "DrawAudioMixer"),
     ("What's New", "launcher/main.cpp", "(page)"),
     ("Tips", "launcher/main.cpp", "(page)"),
 ]

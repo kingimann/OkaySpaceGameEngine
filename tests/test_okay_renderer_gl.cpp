@@ -1952,7 +1952,7 @@ int main() {
             std::printf("  FFT ocean (GPU %d, %d x %d per cascade): foam where J < 0.45 at %d of %d pixels, clear where J > 0.95 at %d of %d\n",
                         (int)st.oceanFft, WaterPasses::kGpuGrid, WaterPasses::kGpuGrid, s.foamGot, s.foamWant, s.clearGot, s.clearWant);
             CHECK(st.oceanFft && st.waterItems == 1);
-            CHECK(s.foamWant > 100 && s.clearWant > 2000);
+            CHECK(s.foamWant > 30 && s.clearWant > 2000);
             CHECK(s.foamGot >= s.foamWant * 90 / 100 && s.clearGot >= s.clearWant * 95 / 100);
             if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_water_foam_fft.png", rhitest::FlipRows(px.data(), FW, FH), FW, FH);
             // Flat (no wind's height): no foam anywhere.

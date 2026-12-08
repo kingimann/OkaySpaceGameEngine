@@ -238,6 +238,34 @@ int main() {
               std::string(DisplaySettings::SwitchInfo(RS::RayTracedDenoise).key) == "rt_denoise" &&
               std::string(DisplaySettings::SwitchInfo(RS::Decals).key) == "decals" &&
               std::string(DisplaySettings::SwitchInfo(RS::CloudShadows).key) == "cloud_shadows");
+        // The camera effects and the render scale: appended after the round-3 switches, with their keys and variables.
+        CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25 && kRendererSwitches == 26);
+        {
+            const RS camUp[] = {RS::AutoExposure, RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain,
+                                RS::RenderScale, RS::Sharpening, RS::DynamicResolution};
+            const char* keys[] = {"auto_exposure", "bloom", "colour_grading", "depth_of_field", "motion_blur", "film_grain",
+                                  "render_scale", "sharpening", "dynamic_resolution"};
+            const char* envs[] = {"OKAY_AUTO_EXPOSURE", "OKAY_PHYSICAL_BLOOM", "OKAY_LUT", "OKAY_BOKEH", "OKAY_MOTION_BLUR",
+                                  "OKAY_FILM_GRAIN", "OKAY_RENDER_SCALE", "OKAY_SHARPEN", "OKAY_DYNAMIC_RESOLUTION"};
+            for (int k = 0; k < 9; ++k) {
+                const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(camUp[k]);
+                CHECK(std::string(info.key) == keys[k] && info.env && std::string(info.env) == envs[k]);
+            }
+        }
+        // In the levels: exposure, bloom, the look-up table and grain (the scene's choice) at every level; depth of field
+        // and motion blur from Medium; Low at 67 % with sharpening, Medium 85 %, High and Ultra 100 %; dynamic resolution off.
+        for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) {
+            const int* f = DisplaySettings::Preset(q).features;
+            CHECK(f[(int)RS::AutoExposure] == 1 && f[(int)RS::Bloom] == 1 && f[(int)RS::ColourGrading] == 1 && f[(int)RS::FilmGrain] == 1);
+            CHECK(f[(int)RS::DepthOfField] == (q >= 1 ? 1 : 0) && f[(int)RS::MotionBlur] == (q >= 1 ? 1 : 0));
+            CHECK(f[(int)RS::RenderScale] == (q == 0 ? 2 : q == 1 ? 1 : 0) && f[(int)RS::Sharpening] == 1 && f[(int)RS::DynamicResolution] == 0);
+        }
+        CHECK(DisplaySettings::RenderScaleOf(0) == 1.0f && DisplaySettings::RenderScaleOf(1) == 0.85f &&
+              DisplaySettings::RenderScaleOf(2) == 0.67f && DisplaySettings::RenderScaleOf(3) == 0.5f && DisplaySettings::RenderScaleOf(9) == 0.5f);
+        CHECK(DisplaySettings::DynamicResolutionTargetMs(0) == 0.0f && std::fabs(DisplaySettings::DynamicResolutionTargetMs(2) - 16.667f) < 0.01f &&
+              std::fabs(DisplaySettings::DynamicResolutionTargetMs(1) - 33.333f) < 0.01f);
+        CHECK(std::string(DisplaySettings::SwitchInfo(RS::RenderScale).choices[2]) == "67 %" &&
+              std::string(DisplaySettings::SwitchInfo(RS::DynamicResolution).choices[2]) == "60 fps");
         // Round 3 in the levels: ray tracing and its parts only at Ultra; decals at every level; the realistic sky from
         // Medium, the clouds and their shadows from High.
         for (RS r : {RS::RayTracing, RS::RayTracedOcclusion, RS::RayTracedGi, RS::RayTracedReflections, RS::RayTracedDenoise})
@@ -254,11 +282,16 @@ int main() {
               DisplaySettings::RendererSwitchValue(RS::VolumetricFog) == 1 && DisplaySettings::RendererSwitchValue(RS::AmbientOcclusion) == 2 &&
               DisplaySettings::RendererSwitchValue(RS::ManyLights) == 1 && DisplaySettings::RendererSwitchValue(RS::GpuCulling) == 1);
         for (int i = 0; i < kRendererSwitches; ++i)
-            if (i != (int)RS::ShadowQuality && i != (int)RS::TextureMemory) CHECK(DisplaySettings::RendererSwitchValue((RS)i) >= 1);
+            if (i != (int)RS::ShadowQuality && i != (int)RS::TextureMemory && i != (int)RS::RenderScale && i != (int)RS::DynamicResolution)
+                CHECK(DisplaySettings::RendererSwitchValue((RS)i) >= 1);
+        // ... each camera effect as the scene sets it, full render scale with the sharpening as shipped, no dynamic resolution.
+        CHECK(DisplaySettings::RendererSwitchValue(RS::RenderScale) == 0 && DisplaySettings::RendererSwitchValue(RS::DynamicResolution) == 0 &&
+              DisplaySettings::RendererSwitchValue(RS::Sharpening) == 1 && DisplaySettings::RendererSwitchValue(RS::FilmGrain) == 1);
         CHECK(DisplaySettings::RayTracingLevel() == 2 && !DisplaySettings::QualityChosen() && !DisplaySettings::QualityCustom());
         // The presets set them all.
-        DisplaySettings::SetQuality(0);
-        CHECK(DisplaySettings::RendererSwitchValue(RS::AntiAliasing) == 1 && DisplaySettings::RendererSwitchValue(RS::Reflections) == 0 &&
+        DisplaySettings::SetQuality(0);   // (smooth edges over time: TAA brings Low's 67 % render scale to full size)
+        CHECK(DisplaySettings::RendererSwitchValue(RS::AntiAliasing) == 3 && DisplaySettings::RendererSwitchValue(RS::RenderScale) == 2 &&
+              DisplaySettings::RendererSwitchValue(RS::DepthOfField) == 0 && DisplaySettings::RendererSwitchValue(RS::MotionBlur) == 0 && DisplaySettings::RendererSwitchValue(RS::Reflections) == 0 &&
               DisplaySettings::RendererSwitchValue(RS::VolumetricFog) == 0 && DisplaySettings::RendererSwitchValue(RS::AmbientOcclusion) == 0 &&
               DisplaySettings::RendererSwitchValue(RS::ManyLights) == 0 && DisplaySettings::RendererSwitchValue(RS::ShadowQuality) == 0);
         DisplaySettings::SetQuality(1);
@@ -338,6 +371,16 @@ int main() {
               DisplaySettings::EnvOverride(RS::AmbientOcclusion, "gtao") == 2);
         CHECK(DisplaySettings::EnvOverride(RS::ShadowQuality, "ultra") == 4 && DisplaySettings::EnvOverride(RS::ShadowQuality, "1") == 1);
         CHECK(DisplaySettings::EnvOverride(RS::ManyLights, "0") == 0);
+        // The render scale's variables give numbers: the nearest choice is shown (the renderer uses the exact value).
+        CHECK(DisplaySettings::EnvOverride(RS::RenderScale, "0.5") == 3 && DisplaySettings::EnvOverride(RS::RenderScale, "85") == 1 &&
+              DisplaySettings::EnvOverride(RS::RenderScale, "0.7") == 2 && DisplaySettings::EnvOverride(RS::RenderScale, "1") == 0 &&
+              DisplaySettings::EnvOverride(RS::RenderScale, "abc") == -1);
+        CHECK(DisplaySettings::EnvOverride(RS::Sharpening, "0") == 0 && DisplaySettings::EnvOverride(RS::Sharpening, "0.5") == 1 &&
+              DisplaySettings::EnvOverride(RS::Sharpening, "off") == 0);
+        CHECK(DisplaySettings::EnvOverride(RS::DynamicResolution, "16.7") == 2 && DisplaySettings::EnvOverride(RS::DynamicResolution, "33") == 1 &&
+              DisplaySettings::EnvOverride(RS::DynamicResolution, "8") == 3 && DisplaySettings::EnvOverride(RS::DynamicResolution, "0") == 0 &&
+              DisplaySettings::EnvOverride(RS::DynamicResolution, "x") == -1);
+        CHECK(DisplaySettings::EnvOverride(RS::MotionBlur, "0") == 0 && DisplaySettings::EnvOverride(RS::AutoExposure, "on") == 1);
         CHECK(std::string(DisplaySettings::SwitchInfo(RS::Reflections).env) == "OKAY_SSR" &&
               std::string(DisplaySettings::SwitchInfo(RS::ManyLights).env) == "OKAY_RENDERER_CLUSTERS");
         CHECK(DisplaySettings::TextureBudgetBytes(0) == 256.0f * 1024 * 1024 && DisplaySettings::TextureBudgetBytes(9) == 2048.0f * 1024 * 1024);

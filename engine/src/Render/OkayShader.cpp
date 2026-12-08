@@ -242,6 +242,7 @@ enum class Bi : std::uint8_t {
     Length, Distance, Dot, Luminance,
     Cross, Noise, Hash, Sample,
     SampleLod,   // programs only: sampleLevel(texture, uv, lod)
+    SampleBias,  // programs only, fragment stage: sampleBias(texture, uv, bias), the chosen mip level moved by `bias` levels
     SampleCmp,   // programs only: sampleCompare(compare texture, uv, depth), the hardware depth compare (0..1)
     AddInstance, // compute only: addInstance(indirect, command): one more instance in a draw command, atomically; the old count
 };
@@ -257,7 +258,7 @@ const BiInfo kBuiltins[] = {
     {"clamp", Bi::Clamp, 3}, {"mix", Bi::Mix, 3}, {"smoothstep", Bi::Smoothstep, 3},
     {"length", Bi::Length, 1}, {"distance", Bi::Distance, 2}, {"dot", Bi::Dot, 2}, {"luminance", Bi::Luminance, 1},
     {"cross", Bi::Cross, 2}, {"noise", Bi::Noise, 1}, {"hash", Bi::Hash, 1}, {"sample", Bi::Sample, 2},
-    {"sampleLevel", Bi::SampleLod, 3}, {"sampleCompare", Bi::SampleCmp, 3},
+    {"sampleLevel", Bi::SampleLod, 3}, {"sampleCompare", Bi::SampleCmp, 3}, {"sampleBias", Bi::SampleBias, 3},
 };
 const BiInfo* FindBuiltin(const std::string& n) {
     for (const BiInfo& b : kBuiltins) if (n == b.name) return &b;
@@ -1339,6 +1340,7 @@ private:
         }
         const BiInfo* bi = FindBuiltin(fn.text);
         if (bi && bi->id == Bi::SampleLod && !m_program) Error(fn, "sampleLevel is only in programs (a surface uses sample)");
+        if (bi && bi->id == Bi::SampleBias && !m_program) Error(fn, "sampleBias is only in programs (a surface uses sample)");
         if (bi && bi->id == Bi::SampleCmp && !m_program) Error(fn, "sampleCompare is only in programs");
         std::vector<int> args = ParseArgs();
         if (!bi) {
@@ -1351,9 +1353,10 @@ private:
             return NewNode(NK::Num, fn, Type::Void);
         }
         for (int a : args) if (T(a) == Type::Void) return NewNode(NK::Num, fn, Type::Void);
-        const bool sampling = bi->id == Bi::Sample || bi->id == Bi::SampleLod || bi->id == Bi::SampleCmp;
+        const bool sampling = bi->id == Bi::Sample || bi->id == Bi::SampleLod || bi->id == Bi::SampleBias || bi->id == Bi::SampleCmp;
         bool cubeTex = false;   // a cube texture: sampled with a vec3 direction instead of a vec2 coordinate
         if (bi->id == Bi::Sample && m_program && m_stage != 2) Error(fn, "sample needs the fragment stage (the vertex stage uses sampleLevel(texture, uv, lod))");
+        if (bi->id == Bi::SampleBias && m_program && m_stage != 2) Error(fn, "sampleBias needs the fragment stage (it moves the level the screen's derivatives choose)");
         if (sampling) {
             const Node& t0 = nodes[(std::size_t)args[0]];
             if (t0.t != Type::Texture) { TypeError(t0.line, t0.col, "the first argument of " + std::string(bi->name) + " must be a texture"); return NewNode(NK::Num, fn, Type::Void); }
@@ -1414,7 +1417,7 @@ private:
             case Bi::Sample:
                 if (at[1] == (cubeTex ? Type::Vec3 : Type::Vec2)) { ty = Type::Vec4; promote = at[1]; } else noVersion();
                 break;
-            case Bi::SampleLod:
+            case Bi::SampleLod: case Bi::SampleBias:
                 if (at[1] == (cubeTex ? Type::Vec3 : Type::Vec2) && at[2] == Type::Float) { ty = Type::Vec4; promote = at[1]; } else noVersion();
                 break;
             case Bi::SampleCmp:   // the share of the 2 x 2 nearest texels whose depth passes `depth <= texel`, bilinearly blended
@@ -1876,6 +1879,12 @@ private:
                 if (M) return tex + ".sample(" + tex + "Sampler, " + arg(1) + ", level(" + lod + "))";
                 if (H) return tex + "Texture.SampleLevel(" + tex + "Sampler, " + arg(1) + ", " + lod + ")";
                 return "textureLod(" + tex + ", " + arg(1) + ", " + lod + ")";
+            }
+            case Bi::SampleBias: {   // programs only, fragment stage; the bias is a float (not widened like the coordinate)
+                const std::string tex = Expr(nd.kids[0]), bias = Expr(nd.kids[2]);
+                if (M) return tex + ".sample(" + tex + "Sampler, " + arg(1) + ", bias(" + bias + "))";
+                if (H) return tex + "Texture.SampleBias(" + tex + "Sampler, " + arg(1) + ", " + bias + ")";
+                return "texture(" + tex + ", " + arg(1) + ", " + bias + ")";
             }
             case Bi::SampleCmp: {   // programs only; level 0 (a shadow map has one), so any stage and any control flow
                 const std::string tex = Expr(nd.kids[0]), ref = Expr(nd.kids[2]);
@@ -2380,12 +2389,13 @@ private:
             case Bi::Cross: return e2(spirv::GlslCross);
             case Bi::Noise: return Noise(arg(0), pw);
             case Bi::Hash: return M.Bin(spirv::OpFDiv, Cell(Ext(spirv::GlslFloor, rt, {arg(0)}), pw), M.CFloat(251.0f));
-            case Bi::Sample: case Bi::SampleLod: {
+            case Bi::Sample: case Bi::SampleLod: case Bi::SampleBias: {
                 const int slot = P.syms[(std::size_t)P.nodes[(std::size_t)nd.kids[0]].sym].index;
                 const spirv::Id uv = arg(1);
                 if (m_cp) {
                     auto it = m_imgs.find(slot);
                     if (it == m_imgs.end()) return Scalar(0.0f, 4);
+                    if (nd.bi == Bi::SampleBias) return M.SampleSeparate(it->second.first, it->second.second, uv, 0, Expr(nd.kids[2]));
                     const spirv::Id lod = nd.bi == Bi::SampleLod ? Expr(nd.kids[2]) : 0;
                     return M.SampleSeparate(it->second.first, it->second.second, uv, lod);
                 }

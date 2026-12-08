@@ -47,13 +47,18 @@ const DisplayResolution kStandard[] = {
 // with larger, longer shadows; Ultra reaches the shadows further and gives the textures more memory.
 // OkayRenderer's switches (RendererSwitch order): anti-aliasing, reflections, light in the fog, ambient occlusion, many
 // lights, GPU culling, shadow quality, texture memory, ray tracing, ray-traced occlusion, ray-traced GI, atmosphere,
-// clouds, ray-traced reflections, the denoiser, decals, cloud shadows. High is what the renderer does when nobody chose a
-// level. Ray tracing (and the parts that need it) only at Ultra: see docs/engine/display_settings.md for its measured cost.
+// clouds, ray-traced reflections, the denoiser, decals, cloud shadows; then the camera effects (automatic exposure, bloom,
+// colour grading, depth of field, motion blur, film grain: each allows what the scene asks for), render scale (0 = 100 %),
+// sharpening and dynamic resolution. Ray tracing (and the parts that need it) only at Ultra: see
+// docs/engine/display_settings.md for its measured cost. Exposure, bloom, the look-up table and grain at every level (grain
+// stays off unless the scene sets it); depth of field and motion blur from Medium; Low draws at 67 % with sharpening,
+// Medium at 85 %; dynamic resolution only when the player turns it on. Low smooths edges over time (TAA): TAA is what
+// brings its 67 % picture back to full size (with the quick edge smoothing the render scale would do nothing).
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0}},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0}},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1}},
-    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0}},
 };
 
 // OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
@@ -61,6 +66,8 @@ const char* const kAaChoices[] = {"Off", "Quick", "Multisample", "Over time"};
 const char* const kAoChoices[] = {"Off", "Simple", "Detailed"};
 const char* const kShadowChoices[] = {"Off", "Low", "Medium", "High", "Ultra"};
 const char* const kTextureChoices[] = {"256 MB", "512 MB", "1 GB", "2 GB"};
+const char* const kScaleChoices[] = {"100 %", "85 %", "67 %", "50 %"};
+const char* const kDynamicChoices[] = {"Off", "30 fps", "60 fps", "120 fps"};
 const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"aa", 4, "Smooth edges",
      "Anti-aliasing. Quick: edge smoothing on the finished picture (FXAA-style). Multisample: MSAA, 4 samples a pixel. "
@@ -109,6 +116,34 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
      "Projected decals (marks, stains, signs on surfaces).", nullptr, nullptr},
     {"cloud_shadows", 2, "Cloud shadows",
      "The volumetric clouds' shadows on the ground and in the fog, with volumetric clouds on.", nullptr, nullptr},
+    {"auto_exposure", 2, "Automatic brightness",
+     "Automatic exposure: the picture's brightness measured every frame (a luminance histogram) and adjusted over time, "
+     "as an eye adapts. Used where the scene turns it on; needs compute shaders.", nullptr, "OKAY_AUTO_EXPOSURE"},
+    {"bloom", 2, "Glow around bright light",
+     "Physically based bloom: bright light spreads into its surroundings without adding light. Used where the scene has "
+     "bloom. Off: the older, simpler glow.", nullptr, "OKAY_PHYSICAL_BLOOM"},
+    {"colour_grading", 2, "Colour grading",
+     "Colour grading through the scene's 3D look-up table (LUT: a .cube file or a strip picture), where the scene sets one.",
+     nullptr, "OKAY_LUT"},
+    {"depth_of_field", 2, "Camera lens blur",
+     "Depth of field from the camera's lens (f-stop, focal length) with round bokeh highlights, where the scene turns "
+     "depth of field on. Off: the older, simpler blur by focus range.", nullptr, "OKAY_BOKEH"},
+    {"motion_blur", 2, "Motion blur",
+     "Per-object motion blur along each object's motion, as a camera's open shutter. Used where the scene turns it on.",
+     nullptr, "OKAY_MOTION_BLUR"},
+    {"film_grain", 2, "Film grain",
+     "Fine moving noise like film's grain, where the scene sets it (an artistic choice; off in a new scene).", nullptr,
+     "OKAY_FILM_GRAIN"},
+    {"render_scale", 4, "Render scale",
+     "The share of the screen's width and height the 3D picture is drawn at; temporal anti-aliasing brings it back to "
+     "full size (TAA upscaling). Lower is faster and softer. Only with Smooth edges: Over time; otherwise full size.",
+     kScaleChoices, "OKAY_RENDER_SCALE"},
+    {"sharpening", 2, "Sharpening",
+     "Adaptive sharpening after the picture is brought back to full size: an unsharp mask, weaker where there is already "
+     "contrast. Only below a 100 % render scale.", nullptr, "OKAY_SHARPEN"},
+    {"dynamic_resolution", 4, "Hold the frame rate",
+     "Dynamic resolution: the render scale follows the frame time, between 50 % and 100 %, to keep this frame rate. "
+     "Replaces the Render scale while on. Only with Smooth edges: Over time.", kDynamicChoices, "OKAY_DYNAMIC_RESOLUTION"},
 };
 
 int  g_switch[kRendererSwitches] = {};
@@ -128,8 +163,9 @@ void InitSwitches() {
 
 int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1); }
 
-// The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High.
-const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+// The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High,
+// each camera effect as the scene sets it, full render scale, no dynamic resolution.
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0};
 
 // Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
 struct ShadowLevel { int resolution; float distance; int cascades; float softness; };
@@ -678,6 +714,26 @@ int DisplaySettings::EnvOverride(RendererSwitch s, const char* envValue) {
             if (v == "legacy" || v == "old" || v == "simple" || v == "0" || v == "off") return 1;
             if (v == "gtao" || v == "horizon" || v == "detailed" || v == "1" || v == "on") return 2;
             return -1;
+        case RendererSwitch::RenderScale:   // 0.5 or 50 (per cent): the nearest choice
+        case RendererSwitch::Sharpening:    // the strength: 0 off, more than 0 on
+        case RendererSwitch::DynamicResolution: {   // the target frame time in ms: 0 off, else the nearest frame rate
+            if (onOff() == 0) return 0;
+            char* end = nullptr;
+            float f = std::strtof(v.c_str(), &end);
+            if (end == v.c_str() || !(f >= 0.0f)) return -1;
+            if (s == RendererSwitch::Sharpening) return f > 0.0f ? 1 : 0;
+            if (s == RendererSwitch::DynamicResolution) {
+                if (f <= 0.0f) return 0;
+                const float fps = 1000.0f / f;
+                return fps < 42.4f ? 1 : fps < 84.9f ? 2 : 3;   // nearer 30, 60 or 120 (by ratio)
+            }
+            if (f <= 0.0f) return -1;
+            if (f > 1.0f) f /= 100.0f;
+            int best = 0;
+            for (int k = 1; k < 4; ++k)
+                if (std::fabs(RenderScaleOf(k) - f) < std::fabs(RenderScaleOf(best) - f)) best = k;
+            return best;
+        }
         case RendererSwitch::ShadowQuality: {
             for (int k = 0; k < 5; ++k) if (v == Lower(kShadowChoices[k])) return k;
             if (v.size() == 1 && v[0] >= '0' && v[0] <= '4') return v[0] - '0';
@@ -737,6 +793,16 @@ void DisplaySettings::ApplyShadowQuality(int level) {
     ShadowDistance() = l.distance;
     ShadowCascades() = l.cascades;
     ShadowSoftness() = l.softness;
+}
+
+float DisplaySettings::RenderScaleOf(int value) {
+    static const float kScale[4] = {1.0f, 0.85f, 0.67f, 0.5f};
+    return kScale[std::clamp(value, 0, 3)];
+}
+
+float DisplaySettings::DynamicResolutionTargetMs(int value) {
+    static const float kMs[4] = {0.0f, 1000.0f / 30.0f, 1000.0f / 60.0f, 1000.0f / 120.0f};
+    return kMs[std::clamp(value, 0, 3)];
 }
 
 float DisplaySettings::TextureBudgetBytes(int level) {

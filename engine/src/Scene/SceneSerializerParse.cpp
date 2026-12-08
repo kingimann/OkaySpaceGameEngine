@@ -512,6 +512,20 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
             p.bloom = bloom != 0; p.grading = grading != 0; p.fxaa = fxaa != 0; p.ssao = ssao != 0; p.dof = dof != 0;
             if (p.tonemap < 0 || p.tonemap > 2) p.tonemap = Scene::RenderSettings::PostSettings::TonemapACES;
             if (clear) scene.renderSettings.post = p;
+        } else if (token == "postcam") {
+            KvIn k(in);
+            if (clear) {
+                auto& p = scene.renderSettings.post;
+                k.b("ae", p.autoExposure); k.f("aeEv", p.exposureCompensation); k.f("aeSpeed", p.adaptationSpeed);
+                k.str("lut", p.gradingLut); k.f("lutStr", p.lutStrength); k.f("fstop", p.dofFStop); k.f("focal", p.dofFocalLength);
+                k.f("sensor", p.dofSensorHeight); k.b("mblur", p.motionBlur); k.f("shutter", p.motionBlurShutter);
+                k.f("grain", p.filmGrain); k.f("grainSize", p.grainSize);
+                auto fin = [](float& v, float lo, float hi, float def) { v = std::isfinite(v) ? std::min(hi, std::max(lo, v)) : def; };
+                fin(p.exposureCompensation, -10.0f, 10.0f, 0.0f); fin(p.adaptationSpeed, 0.0f, 100.0f, 1.5f);
+                fin(p.lutStrength, 0.0f, 1.0f, 1.0f); fin(p.dofFStop, 0.0f, 128.0f, 0.0f); fin(p.dofFocalLength, 1.0f, 2000.0f, 50.0f);
+                fin(p.dofSensorHeight, 1.0f, 200.0f, 24.0f); fin(p.motionBlurShutter, 0.0f, 1.0f, 0.5f);
+                fin(p.filmGrain, 0.0f, 1.0f, 0.0f); fin(p.grainSize, 0.5f, 8.0f, 1.0f);
+            }
         } else if (token == "postq") {
             float soft = 0.0f, power = 1.0f;
             in >> soft >> power;

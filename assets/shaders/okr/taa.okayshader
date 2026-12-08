@@ -8,6 +8,12 @@
 //   3. a history that comes from outside the picture, or the first frame, is not used;
 //   4. the new frame is sharpened a little before it is blended in (`u_taa2.x`, an unsharp mask of the 4 neighbours),
 //      against the softening the blending brings.
+//   5. upscaling (`u_taa.w` 1: the frame was drawn at a lower render scale, `u_taa3` its texel and this frame's jitter in
+//      its pixels): the history is at the output's size; each output pixel takes the drawn sample nearest it (the drawn
+//      pixel whose jittered sample point is closest), weighted by how close it is (a Gaussian of the distance in output
+//      pixels), so over the jitter cycle every output pixel gathers samples that fell near it; the neighbourhood clamp is
+//      the drawn 3 x 3 around that sample (its plain min / max box); with no history (the first frame, or from outside the picture) the drawn frame
+//      read bilinearly where this pixel's point is. At full scale (`u_taa.w` 0) nothing of this runs.
 // Written from the general description of temporal anti-aliasing (jittered frames accumulated by reprojection with a
 // neighbourhood clamp) and the YCoCg transform (Y = R/4 + G/2 + B/4, Co = R/2 - B/2, Cg = -R/4 + G/2 - B/4), our own code.
 shader "Okay/TAA";
@@ -16,8 +22,9 @@ program;
 attribute vec2 a_position;
 varying vec2 v_uv;
 uniform vec4 u_uvFlip;   // x = 1 when texture row 0 is the top (the post host's rule)
-uniform vec4 u_taa;      // xy one texel, z the history's weight (0: no history), w unused
+uniform vec4 u_taa;      // xy one output texel, z the history's weight (0: no history), w 1 when upscaling
 uniform vec4 u_taa2;     // x sharpen (0..1)
+uniform vec4 u_taa3;     // upscaling: xy one texel of the drawn frame, zw this frame's jitter in its pixels (x right, y up)
 texture cur;
 texture hist;
 texture motion;
@@ -32,7 +39,18 @@ fragment {
     // The texture coordinate of a picture point (v = 0 at the bottom) on this device.
     vec2 fl = vec2(0.0, u_uvFlip.x);
     vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
-    vec4 c = sampleLevel(cur, fl + uv * one, 0.0);
+    // Where the drawn frame is read: this pixel (full scale), or the drawn pixel whose jittered sample is nearest it.
+    bool up = u_taa.w > 0.5;
+    vec2 ti = up ? u_taa3.xy : t;
+    vec2 base = uv;
+    vec2 dOut = vec2(0.0);
+    if (up) {
+        vec2 inSize = vec2(1.0) / ti;
+        vec2 cell = floor(uv * inSize + u_taa3.zw);   // its sample point (cell + 0.5 - jitter) is the nearest to uv
+        base = (cell + 0.5) * ti;
+        dOut = (uv * inSize - (cell + 0.5 - u_taa3.zw)) * (ti / t);   // from the sample to this pixel, in output pixels
+    }
+    vec4 c = sampleLevel(cur, fl + base * one, 0.0);
     vec3 mn = vec3(1000000.0);
     vec3 mx = vec3(-1000000.0);
     vec3 sum4 = vec3(0.0);
@@ -43,7 +61,7 @@ fragment {
     for i in 0..9 {
         float fi = i;
         vec2 o = vec2(mod(fi, 3.0) - 1.0, floor(fi / 3.0) - 1.0);
-        vec2 q = uv + o * t;
+        vec2 q = base + o * ti;
         vec3 s = sampleLevel(cur, fl + q * one, 0.0).rgb;
         vec3 y = vec3(dot(s, vec3(0.25, 0.5, 0.25)), dot(s, vec3(0.5, 0.0, -0.5)), dot(s, vec3(-0.25, 0.5, -0.25)));
         mn = min(mn, y);
@@ -60,6 +78,7 @@ fragment {
     if (prev.x < 0.0 || prev.x > 1.0 || prev.y < 0.0 || prev.y > 1.0) w = 0.0;
     // Fast motion keeps less history (each reprojection softens a little): down to half the weight at 16 pixels a frame.
     w = w * clamp(1.0 - length(vel / t) / 32.0, 0.5, 1.0);
+    float hasHistory = w;
     // The history at `prev` through a Catmull-Rom filter (the cubic convolution kernel with a = -0.5), nine bilinear
     // reads: the two middle taps of each axis merged into one read between them. Sharper than one bilinear read, so a
     // moving picture does not soften frame after frame.
@@ -90,8 +109,19 @@ fragment {
     // max), tighter than min / max where a thin object and the background share the neighbourhood.
     vec3 mean = m1 / 9.0;
     vec3 sd = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0)));
-    hy = clamp(hy, max(mn, mean - sd * 1.25), min(mx, mean + sd * 1.25));
+    // Upscaling: the drawn 3 x 3's plain min / max box (a detail narrower than a drawn pixel is in some of the jittered
+    // frames and not in others; the tighter box would throw its history away every frame it is missing).
+    hy = up ? clamp(hy, mn, mx) : clamp(hy, max(mn, mean - sd * 1.25), min(mx, mean + sd * 1.25));
     // Back from YCoCg: R = Y + Co - Cg, G = Y + Cg, B = Y - Co - Cg.
     vec3 hc = vec3(hy.x + hy.y - hy.z, hy.x + hy.z, hy.x - hy.y - hy.z);
-    color = vec4(mix(sharp, hc, w), c.a);
+    if (!up) {
+        color = vec4(mix(sharp, hc, w), c.a);
+    } else {
+        // The drawn sample counts by how near it fell (a Gaussian, sigma half an output pixel); with no history the drawn
+        // frame read bilinearly at this pixel's own point (its jitter undone).
+        float near = exp(-dot(dOut, dOut) * 2.0);
+        vec3 fill = sampleLevel(cur, fl + (uv + u_taa3.zw * ti) * one, 0.0).rgb;
+        vec3 res = hasHistory > 0.0001 ? mix(hc, sharp, clamp((1.0 - w) * near * 2.0, 0.0, 1.0)) : fill;
+        color = vec4(res, c.a);
+    }
 }

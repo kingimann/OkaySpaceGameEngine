@@ -328,6 +328,9 @@ int main() {
         UIToggle* lights = part("GraphicsManyLightsToggle", (UIToggle*)nullptr);
         UIDropdown* q = part("QualityDropdown", (UIDropdown*)nullptr);
         CHECK(aa && shadows && refl && fog && lights && q && s.Find("GraphicsCaption"));
+        // The render scale and motion blur are not on this screen: a third row made it 754 pixels high (over 720); they are
+        // in the editor's Graphics features window and follow the level.
+        CHECK(!s.Find("GraphicsRenderScaleDropdown") && !s.Find("GraphicsMotionBlurToggle"));
         if (auto* panel = settings->GetComponent<UIPanel>()) {   // the screen still fits a 720-pixel-high window, Done below the rows
             GameObject* done = s.Find("BackButton");
             auto* b = done ? done->GetComponent<UIButton>() : nullptr;
@@ -361,7 +364,8 @@ int main() {
             screen->Update(0.016f);
             screen->Update(0.016f);
             CHECK(DisplaySettings::Quality() == 0 && !DisplaySettings::QualityCustom());
-            CHECK(aa->value == 1 && shadows->value == 0 && !refl->on && !lights->on && q->options[2] == "High");
+            CHECK(aa->value == 3 && shadows->value == 0 && !refl->on && !lights->on && q->options[2] == "High");
+            CHECK(DisplaySettings::RendererSwitchValue(RS::RenderScale) == 2 && DisplaySettings::RendererSwitchValue(RS::MotionBlur) == 0);   // Low: 67 %, no motion blur
             CHECK(rt && rt->value == 0 && sky && !sky->on);   // Low: no ray tracing, the simple sky
         }
         DisplaySettings::SetRendererSupport(RS::VolumetricFog, true);

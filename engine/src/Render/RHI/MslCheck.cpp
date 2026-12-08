@@ -82,6 +82,7 @@ const std::unordered_set<std::string>& LibraryFunctions() {
         "length_squared", "distance", "distance_squared", "dot", "cross", "normalize", "reflect", "refract", "faceforward",
         "select", "all", "any", "isnan", "isinf", "isfinite", "discard_fragment", "dfdx", "dfdy", "fwidth",
         "level",   // a sampling option (section 6.12: texture.sample(s, coord, level(lod))), used by OkayShader programs' sampleLevel
+        "bias",    // a sampling option (section 6.12: texture.sample(s, coord, bias(b))), used by OkayShader programs' sampleBias
         "atomic_fetch_add_explicit", "memory_order_relaxed",   // section 6.15 atomics (OkayShader compute programs' addInstance)
     };
     return f;

@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 88 headers, 591 names.
+Back to the [code index](../code_index.md). 88 headers, 592 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -522,12 +522,13 @@ Back to the [code index](../code_index.md). 88 headers, 591 names.
 
 ## `engine/include/okay/Core/NumberParse.hpp`
 
-- `ReadDouble` function, line 266: C's strtod on the start of 's': white space, then the longest number there (decimal, hexadecimal "0x...p...",
-- `ReadFloat` function, line 273: C's strtof: as ReadDouble, rounded once to a float (not through a double).
-- `Atof` function, line 281: C's atof: ReadDouble's value (0 when there is none).
-- `ReadLong` function, line 289: C's strtol(s, &end, 10) with a 64-bit long: white space, a sign, decimal digits; out of range saturates ('range').
-- `ReadULong` function, line 312: C's strtoull(s, &end, 10): white space, a sign, decimal digits; too large is the largest value ('range'), a minus
-- `Atoi` function, line 331: C's atoi as glibc does it: ReadLong's value with only its low 32 bits kept (0 when there is no number).
+- `ReadDouble` function, line 269: C's strtod on the start of 's': white space, then the longest number there (decimal, hexadecimal "0x...p...",
+- `ReadFloat` function, line 276: C's strtof: as ReadDouble, rounded once to a float (not through a double).
+- `Atof` function, line 284: C's atof: ReadDouble's value (0 when there is none).
+- `ReadLong` function, line 292: C's strtol(s, &end, 10) with a 64-bit long: white space, a sign, decimal digits; out of range saturates ('range').
+- `ReadULong` function, line 315: C's strtoull(s, &end, 10): white space, a sign, decimal digits; too large is the largest value ('range'), a minus
+- `Atoi` function, line 334: C's atoi as glibc does it: ReadLong's value with only its low 32 bits kept (0 when there is no number).
+- `GText` function, line 344: printf's "%g" of 'v', with NaN and infinity written the same on every C runtime: "nan" or "-nan" by the sign bit and
 
 ## `engine/include/okay/Core/PathSafety.hpp`
 

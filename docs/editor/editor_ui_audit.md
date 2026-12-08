@@ -347,13 +347,39 @@ text boxes with titles above them, a different form), the UI Theme window (`UIRu
 Guided panel (`GuidedPanel.cpp`, single fields inside toolbars), Project Settings > Mobile (`MobileSettingsPanel.cpp`), and the forms in
 `editor/main.cpp` (Project Settings pages, Modeling pages, Animation, Sprite Editor: about 1900 labelled fields, not swept one by one).
 
+## Batch 18: the rest of the one form look, first sizes at 150%, on `claude2/editor-ui-18`
+
+Checked by eye like batch 17: the editor built on Linux and photographed under Xvfb (OpenGL on Mesa) at 150% in a 1280 x 800 editor
+window, and at 100% in 1920 x 1080 for the windows that must not move at 100%. "Before" is round 17's head (7ad450652) with only this
+batch's developer settings added (`OKAY_UI_MENU`, `OKAY_UI_UPGRADE`, `OKAY_UI_SIM` keys `yours` and `menu`; they change nothing a person
+sees), "after" this branch.
+
+| # | Where | Problem | Fix | Test |
+|---|---|---|---|---|
+| 70 | `editor/DeviceEmulator.cpp` (`CustomEditor`), `editor/DialogueWindow.cpp` (`DrawNodeInspector`, the Graph tab's Name and Start), `editor/GuidedPanel.cpp` (the Customise settings and Variation), `editor/MobileSettingsPanel.cpp`, `editor/main.cpp` (Build Settings pages Player, Display, Quality, Content and Output; the Lighting window `DrawSceneSettings`); `editor/EditorWidgets.cpp` (`FitComboWidth` knows the label column, new `FormLabel`) | Labels after their fields, unlike the Inspector (the rest of round 17's sweep). In Build Settings at 150% the Quality preset box was cut to "Custom" and Display's Width / Height boxes cut "1280" to "12". | `PushInspectorForm` / `PopInspectorForm` round each form, so they use the Inspector's one style (label column 36% of the width, 100 to 170 px times the scale). Rows with a "..." button after a path box (Build Settings Output folder, Icon, Splash; Dialogue Portrait, Sound) leave room for the button. Text labels drawn before their own widget ("Default UI Font", "UI Quality", "Thunder Sound") use the new `FormLabel`, which puts them in the column. The Lighting window's post-processing and wind sections are drawn by the Inspector's own code and keep their look. **This moves at 100% too, on purpose:** these forms now look like the Inspector at every scale. | screenshots below; `editor_layout` |
+| 70a | `editor/DialogueWindow.cpp` (`##dlgsidebody`) | Found here: the Dialogue window's side panel (Node, Graph, Problems, Test) was cut short after a few rows at every scale. The Node tab hid Portrait, Sound, Auto-advance and Next; the Test tab showed two lines. Cause: the one-argument `BeginChild` uses OkayUI's short default height, not "fill". | `BeginChild("##dlgsidebody", ImVec2(0, 0))` fills the panel. **Moves at 100% too** (the panel was wrong there). | screenshot `cmp_70_dlg.png` |
+| 70b | `okayui/src/OkayUI.cpp` (`InputInt_raw`) | Found here: a whole-number box in a label column drew its label twice (once in the column, again after the box, "12 Width"). | In the column the label is drawn once. Outside a column nothing changes. | `okayui_*` goldens unchanged; screenshot `cmp_build2.png` |
+| 70c | `editor/PluginsWindow.cpp` (New Plugin template), `docs/editor/editor-plugins.md` | Found here: a plugin made with **Plugins > New Plugin** did not load ("'random_range' is not part of the OkayEngine API"). | The template uses `Okay.Math.random(low, high)`; the guide says the same. | the plugin window opens (`after_1.5_1280x800_plugin.png`) |
+| 70d | `editor/DeviceEmulator.cpp` (`DevEmuSidePanelWidth`) | The Simulator's side panel stopped at 340 px at every scale, so at 150% the new form's column left little room for the boxes. | The 340 px cap grows with the UI scale (42% of the window, as before). At 100% nothing moves. | screenshot `cmp_70_sim.png` |
+
+**Forms checked and left.** UI Theme (`UIRuntimeTools.cpp`) has no labelled fields of its own (cards and buttons); the fields named in
+round 17 are in the Inspector's UI Style Variant part, which already has the column. Project Settings Player, Physics, Rendering and
+Loading screen are OkayUI screens with their own two-column layout, already lined up. Build Settings Scenes (a list), Server and Xbox
+pages and `BuildSettingsWindow.cpp`'s extra pages were not changed (they are lists and toggles; not swept one by one). Modeling,
+Animation and Sprite Editor forms in `main.cpp` were not swept.
+
+**Photographed for item 3 of the brief (round 17's sizes at 150%).** Scripting Reference (`before_1.5_1280x800_docs.png`), Connect to
+Claude (`before_1.5_1280x800_claude.png`) and a plugin window (`after_1.5_1280x800_plugin.png`; before this batch no plugin could be
+made to open, see 70c) open half again as big as at 100% and inside the editor window.
+
 ## Open: found, not fixed yet
 
 | # | Where | Problem | Size |
 |---|---|---|---|
-| 69 | `editor/main.cpp` (UV Editor 620 x 680, Modeling 900 x 640, Simulator 820 x 860), `editor/ProjectUpgradeUI.cpp` (its dialogs, 560 to 660 px wide, every frame) | First sizes and dialog widths that stay at 100% at 150% (found in round 17's sweep, not photographed). | Small |
-| 70 | `editor/DeviceEmulator.cpp` (`CustomEditor`), `DialogueWindow.cpp` (`DrawNodeInspector`), `UIRuntimeTools.cpp` (UI Theme), `GuidedPanel.cpp`, `MobileSettingsPanel.cpp`, forms in `main.cpp` | Labels after their fields, unlike the Inspector (the rest of round 17's item 2 sweep; see batch 17). | Medium |
+| 71 | `editor/main.cpp` (Modeling, Animation and Sprite Editor pages), `editor/BuildSettingsWindow.cpp` (`DrawBuildPageExtra`, `DrawBuildPageMore`), Build Settings Server and Xbox pages | Not swept for the one form look (labels after fields may remain). | Medium |
+| 72 | `editor/DeviceEmulator.cpp` (the Game view's "..." device menu with Your devices open) | The popup's width with the label column was reasoned from the code (about 330 to 380 px at 100%), not photographed. | Small |
+| 73 | `editor/ContentEditors.cpp` (Loot Tables entry table) | At 150% in a 960 x 720 editor window the table's Item column is squeezed to a sliver ("Item" under "Weight", the item names hidden); seen in round 18's narrow-window shot `after_1.5_960x720_items1.png`. The roll preview's narrow layouts are still checked by the test only. | Small |
 
 ## How to try
 
-Batch 1: `docs/try_it/editor-ui-1.md`. Batch 2: `docs/try_it/editor-ui-2.md`. Batch 3: `docs/try_it/editor-ui-3.md`. Batch 4: `docs/try_it/editor-ui-4.md`. Batch 5: `docs/try_it/editor-ui-5.md`. Batch 6: `docs/try_it/editor-ui-6.md`. Batch 7: `docs/try_it/editor-ui-7.md`. Batch 8: `docs/try_it/editor-ui-8.md`. Batch 9: `docs/try_it/editor-ui-9.md`. Batch 10: `docs/try_it/editor-ui-10.md`. Batch 11: `docs/try_it/editor-ui-11.md`. Batch 12: `docs/try_it/editor-ui-12.md`. Batch 13: `docs/try_it/editor-ui-13.md`. Batch 14: `docs/try_it/editor-ui-14.md`. Batch 15: `docs/try_it/editor-ui-15.md`. Batch 16: `docs/try_it/editor-ui-16.md`.
+Batch 1: `docs/try_it/editor-ui-1.md`. Batch 2: `docs/try_it/editor-ui-2.md`. Batch 3: `docs/try_it/editor-ui-3.md`. Batch 4: `docs/try_it/editor-ui-4.md`. Batch 5: `docs/try_it/editor-ui-5.md`. Batch 6: `docs/try_it/editor-ui-6.md`. Batch 7: `docs/try_it/editor-ui-7.md`. Batch 8: `docs/try_it/editor-ui-8.md`. Batch 9: `docs/try_it/editor-ui-9.md`. Batch 10: `docs/try_it/editor-ui-10.md`. Batch 11: `docs/try_it/editor-ui-11.md`. Batch 12: `docs/try_it/editor-ui-12.md`. Batch 13: `docs/try_it/editor-ui-13.md`. Batch 14: `docs/try_it/editor-ui-14.md`. Batch 15: `docs/try_it/editor-ui-15.md`. Batch 16: `docs/try_it/editor-ui-16.md`. Batch 17: `docs/try_it/editor-ui-17.md`. Batch 18: `docs/try_it/editor-ui-18.md`.

@@ -1,0 +1,38 @@
+// OkayRenderer: per-object motion blur (CameraEffects.hpp). Each pixel averages kMotionTaps reads of the frame along its
+// own motion since the last frame (TAA's motion picture, motion.okayshader MODE 0: picture units, v = 0 at the bottom),
+// centred on the pixel and scaled by the shutter (0.5: half the frame time open), at most u_mb.y pixels long. Pixels with
+// no surface (the sky) do not move. Our own code, from the definition of a shutter integrating the image over its open
+// time.
+shader "Okay/MotionBlur";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;   // x = 1 when texture row 0 is the top
+uniform vec4 u_mb;       // x shutter, y longest blur (pixels), zw the picture's size (pixels)
+texture frame;
+texture motion;
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec2 uv = v_uv;
+    vec4 mo = sampleLevel(motion, fl + uv * one, 0.0);
+    vec2 v = mo.a > 0.5 ? mo.rg * u_mb.x : vec2(0.0);
+    float lp = length(v * u_mb.zw);
+    if (lp > u_mb.y) v *= u_mb.y / lp;
+    vec4 c = sampleLevel(frame, fl + uv * one, 0.0);
+    if (lp > 0.5) {
+        vec3 sum = vec3(0.0);
+        for k in 0..12 {
+            float t = (k + 0.5) / 12.0 - 0.5;
+            sum += sampleLevel(frame, fl + (uv - v * t) * one, 0.0).rgb;
+        }
+        c = vec4(sum / 12.0, c.a);
+    }
+    color = c;
+}

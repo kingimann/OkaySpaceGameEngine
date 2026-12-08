@@ -315,6 +315,11 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     modes("atmosphere", "MODE", 3, false);
     modes("clouds", "MODE", 5, false);
     modes("cull", "RESET", 2, false);    // compute
+    // The camera effects (PostPasses): bloom, bokeh, automatic exposure (compute), its apply pass, motion blur, the finish.
+    modes("bloom", "MODE", 4, false);
+    modes("bokeh", "MODE", 2, false);
+    modes("exposure", "MODE", 3, false);   // compute
+    for (const char* n : {"exposure_apply", "motionblur", "finish"}) list.push_back({n, "", none, n, ""});
     for (const rhi::PostSource& ps : rhi::PostSources()) list.push_back({"post", ps.text, none, std::string("post: ") + ps.name, ""});
     list.push_back({"post", kPresentSurfaceText, none, "post: present", ""});
     // The engine's own surfaces (terrain, water) spliced into lit, as a custom surface is.
@@ -387,6 +392,14 @@ SceneRenderer::ScreenSettings::ScreenSettings() {
     if (const char* v = std::getenv("OKAY_SSR")) ssr.on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O');   // 0 / off
     if (const char* v = std::getenv("OKAY_VOLUMETRIC_FOG")) fog.on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O');
     if (const char* v = std::getenv("OKAY_AO")) aoHorizon = !(v[0] == 'l' || v[0] == 'L' || v[0] == 'o' || v[0] == 'O' || v[0] == '0');   // legacy / old
+    // The camera effects: each on; its variable set to 0 / off turns it off (comparisons, tests).
+    auto off = [](const char* name, bool& on) { if (const char* v = std::getenv(name)) on = !(v[0] == '0' || v[0] == 'o' || v[0] == 'O'); };
+    off("OKAY_AUTO_EXPOSURE", camera.autoExposure);
+    off("OKAY_PHYSICAL_BLOOM", camera.physicalBloom);
+    off("OKAY_LUT", camera.lut);
+    off("OKAY_BOKEH", camera.bokeh);
+    off("OKAY_MOTION_BLUR", camera.motionBlur);
+    off("OKAY_FILM_GRAIN", camera.filmGrain);
 }
 
 SceneRenderer::SceneRenderer(Device& dev) : m_dev(dev) { m_streamer.reset(new TextureStreamer(dev)); }
@@ -2710,6 +2723,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     RenderTargetHandle readFrom = m_colorTarget;
     PostTargets pt;
     pt.frame = m_colorTarget; pt.w = w; pt.h = h; pt.hdr = hdr; pt.out = m_out;
+    pt.camera = m_screenSettings.camera;
+    pt.frameNumber = m_frame;
+    {
+        const float fixed = ExposureFrameSeconds();
+        const float dt = fixed >= 0.0f ? fixed : Time::DeltaTime();
+        pt.dt = fixed >= 0.0f ? dt : (dt > 0.0f ? std::min(dt, 0.25f) : 1.0f / 60.0f);
+    }
     const int hw = w / 2 > 0 ? w / 2 : 1, hh = h / 2 > 0 ? h / 2 : 1;
     auto withDepth = [&]() {
         if (!linearDepthReady()) return false;
@@ -2727,13 +2747,17 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const bool aoWanted = !m_bakingProbe && (chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled());
     const bool aoHorizon = aoWanted && m_screenSettings.aoHorizon;
     const bool needSurface = ssrOn || aoHorizon;
-    const bool screenFx = (taaOn || ssrOn || aoHorizon) &&
+    // Motion blur reads the motion pass's picture (the same TAA uses).
+    const bool mbWanted = chain && rs.post.motionBlur && m_screenSettings.camera.motionBlur;
+    const bool screenFx = (taaOn || ssrOn || aoHorizon || mbWanted) &&
         screenReady() && m_screenFx.EnsureTargets(w, h, needSurface);
     if (screenFx) {
         m_viewSlot = PickViewSlot(vp, w, h);
         DrawMotion(postView++, 0, cvp, vp, eye, w, h);
         m_stats.screenPasses += needSurface ? 2 : 1;
         if (needSurface) DrawMotion(postView++, 1, cvp, vp, eye, w, h);
+        pt.slot = m_viewSlot;
+        if (mbWanted) pt.velocity = m_dev.RenderTargetColor(m_screenFx.Motion());
         if (aoHorizon) {
             pt.motion = m_dev.RenderTargetColor(m_screenFx.Motion());
             pt.surface = m_dev.RenderTargetColor(m_screenFx.Surface());
@@ -2871,6 +2895,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         m_stats.postChain = true;
         m_stats.postPasses = (std::uint32_t)m_post.LastPasses();
         m_stats.aoHorizon = m_post.LastAoHorizon();
+        const PostPasses::CameraEffectsRan& fx = m_post.LastCameraEffects();
+        m_stats.autoExposure = fx.autoExposure; m_stats.physicalBloom = fx.physicalBloom; m_stats.colorLut = fx.lut;
+        m_stats.bokeh = fx.bokeh; m_stats.motionBlur = fx.motionBlur; m_stats.filmGrain = fx.grain;
         readFrom = m_out;
     } else {
         // Without the chain: ambient occlusion, then the glow, from the process-wide switches (View > Lighting), as the

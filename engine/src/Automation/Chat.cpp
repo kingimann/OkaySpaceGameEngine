@@ -75,9 +75,14 @@ const std::string* Str(const json::Value& v, const char* key) {
     const json::Value* x = v.IsObject() ? v.Get(key) : nullptr;
     return x && x->IsString() ? &x->string : nullptr;
 }
+// Numbers through SafeInt64 / SafeInt: a huge or NaN number is clamped, not an undefined cast (design note 108).
 long long Int(const json::Value* obj, const char* key) {
     const json::Value* x = obj && obj->IsObject() ? obj->Get(key) : nullptr;
-    return x && x->IsNumber() ? (long long)x->number : 0LL;
+    return x && x->IsNumber() ? SafeInt64(x->number) : 0LL;
+}
+int SmallInt(const json::Value* obj, const char* key) {
+    const json::Value* x = obj && obj->IsObject() ? obj->Get(key) : nullptr;
+    return x && x->IsNumber() ? SafeInt(x->number) : 0;
 }
 json::Value* Field(json::Value& obj, const char* key) {
     for (auto& kv : obj.object) if (kv.first == key) return &kv.second;
@@ -115,7 +120,7 @@ void StreamAssembler::Take(const SseEvent& e) {
         return;
     }
     const json::Value* idx = v.Get("index");
-    const std::size_t index = idx && idx->IsNumber() && idx->number >= 0 ? (std::size_t)idx->number : 0;
+    const std::size_t index = idx && idx->IsNumber() && idx->number >= 0 ? SafeSize(idx->number) : 0;
     if (type == "content_block_start") {
         Block& b = At(index);
         if (const json::Value* cb = v.Get("content_block")) b.value = *cb;
@@ -316,7 +321,7 @@ bool Conversation::FromJson(const json::Value& v, Conversation& c) {
         m.time = Int(&o, "time");
         if (const json::Value* st = o.Get("steps")) if (st->IsArray()) for (const json::Value& s : st->array) {
             StepView sv;
-            sv.plain = GetStr(s, "plain"); sv.command = GetStr(s, "command"); sv.state = (int)Int(&s, "state"); sv.detail = GetStr(s, "detail");
+            sv.plain = GetStr(s, "plain"); sv.command = GetStr(s, "command"); sv.state = SmallInt(&s, "state"); sv.detail = GetStr(s, "detail");
             m.steps.push_back(std::move(sv));
         }
         m.usage = UsageFrom(o.Get("usage"));
@@ -324,7 +329,7 @@ bool Conversation::FromJson(const json::Value& v, Conversation& c) {
         m.model = GetStr(o, "model");
         m.onPlan = GetBool(o, "on_plan");
         m.failed = GetBool(o, "failed");
-        m.undoSteps = (int)Int(&o, "undo_steps");
+        m.undoSteps = SmallInt(&o, "undo_steps");
         m.revision = 1;
         c.messages.push_back(std::move(m));
     }

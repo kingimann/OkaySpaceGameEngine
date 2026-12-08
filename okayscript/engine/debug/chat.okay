@@ -2,6 +2,7 @@ module engine.debug.chat
 import okay.text as tx
 import engine.core.text_util as tu
 import engine.debug.debug_util as du
+import engine.core.json as js
 
 // The AI chat's text model in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and automation";
 // design note 106 of docs/scripting/okayscript_systems_design.md), a comparative port of the parts of our own C++
@@ -742,4 +743,508 @@ public function UsageLine(Usage u, bool onPlan, double costUsd) -> string {
         du.AppendFixedText(ref s, costUsd, 3)
     }
     return s
+}
+
+// ---- the Messages API stream (design note 108)
+
+// The usage object of the API (Usage::From): missing fields are 0, numbers through SafeInt64 (the cast saturates).
+function IntOf(js.Value o, string_view key) -> long {
+    long k = js.Index(o, key)
+    if (k < 0 || o.object.Get(k as unsigned long).value.type != js.NUMBER) { return 0 }
+    return o.object.Get(k as unsigned long).value.number as long
+}
+public function UsageFromApi(js.Value u) -> Usage {
+    return Usage { input = IntOf(u, "input_tokens"), cacheWrite = IntOf(u, "cache_creation_input_tokens"),
+                   cacheRead = IntOf(u, "cache_read_input_tokens"), output = IntOf(u, "output_tokens") }
+}
+
+struct Block {
+    internal js.Value value   // the content block as it is built
+    internal string partial   // tool_use: the input JSON so far
+    internal bool open
+}
+// The stream events put back together into the message a non-streamed answer gives (StreamAssembler).
+public struct StreamAssembler {
+    internal List<Block> blocks
+    internal js.Value usage
+    internal string id
+    internal string model
+    internal string stop
+    internal string error
+    internal string text
+    internal List<string> badInputs
+    internal bool started
+    internal bool done
+}
+public function NewStreamAssembler() -> StreamAssembler {
+    return StreamAssembler { blocks = List<Block>(), usage = js.Obj(), id = string(), model = string(), stop = string(), error = string(),
+                             text = string(), badInputs = List<string>(), started = false, done = false }
+}
+public function StreamStarted(StreamAssembler a) -> bool { return a.started }
+public function StreamDone(StreamAssembler a) -> bool { return a.done }
+public function StreamFailed(StreamAssembler a) -> bool { return a.error.Length() > 0 }
+public function StreamError(StreamAssembler a) -> string { return a.error.Copy() }
+public function StreamText(StreamAssembler a) -> string { return a.text.Copy() }
+public function StreamTextLength(StreamAssembler a) -> unsigned long { return a.text.Length() }
+public function StreamBadInputs(StreamAssembler a) -> List<string> { return a.badInputs.Copy() }
+
+// The text of `key` when `v` is an object with a string there (the C++'s Str).
+function TextAt(js.Value v, string_view key, ref string out) -> bool { return js.GetText(v, key, ref out) }
+// The index of the pair under `key` whatever `v` is (the C++'s Field looks through the pairs).
+function FieldAt(js.Value v, string_view key) -> long {
+    for (unsigned long k = 0; k < v.object.Length(); k++) {
+        if (v.object.Get(k).key.AsStr() == key) { return k as long }
+    }
+    return -1
+}
+function BlockAt(ref StreamAssembler a, unsigned long indexIn) -> unsigned long {
+    unsigned long index = if (indexIn > 4096) 4096 else indexIn   // a hostile index cannot make us allocate without end
+    while (a.blocks.Length() <= index) { a.blocks.Push(Block { value = js.Null(), partial = string(), open = false }) }
+    return index
+}
+function AppendField(ref js.Value v, string_view key, string_view s) {
+    if (v.type != js.OBJECT) { v = js.Obj() }
+    long f = FieldAt(v, key)
+    if (f >= 0) {
+        ref var fv = v.object.At(f as unsigned long).value
+        if (fv.type == js.STRING) { fv.text.Append(s) } else { fv = js.Str(s) }
+    } else {
+        js.Set(ref v, key, js.Str(s))
+    }
+}
+
+// Take one event. Unknown events are ignored.
+public function StreamTake(ref StreamAssembler a, SseEvent e) {
+    if (e.data == "[DONE]") {
+        a.done = true
+        return
+    }
+    js.Value v = js.Null()
+    string err = string()
+    bool ok = false
+    unsafe { ok = js.Parse(e.data.AsStr().Data()[0..e.data.Length()], ref v, ref err) }
+    if (!ok || v.type != js.OBJECT) { return }
+    string type = string()
+    if (!TextAt(v, "type", ref type)) { type = e.event.Copy() }
+    if (type == "ping") { return }
+    if (type == "error") {
+        string et = string()
+        string em = string()
+        bool hasT = false
+        bool hasM = false
+        long ek = js.Index(v, "error")
+        if (ek >= 0) {
+            hasT = TextAt(v.object[ek as unsigned long].value, "type", ref et)
+            hasM = TextAt(v.object[ek as unsigned long].value, "message", ref em)
+        }
+        a.error = if (hasT) et else string("error")
+        if (hasM) {
+            a.error.Append(": ")
+            a.error.Append(em)
+        }
+        return
+    }
+    if (type == "message_start") {
+        a.started = true
+        long mk = js.Index(v, "message")
+        if (mk >= 0) {
+            ref var m = v.object.Get(mk as unsigned long).value
+            string s = string()
+            if (TextAt(m, "id", ref s)) { a.id = s.Copy() }
+            if (TextAt(m, "model", ref s)) { a.model = s.Copy() }
+            long uk = js.Index(m, "usage")
+            if (uk >= 0 && m.object[uk as unsigned long].value.type == js.OBJECT) { a.usage = js.Clone(m.object[uk as unsigned long].value) }
+        }
+        return
+    }
+    long ik = js.Index(v, "index")
+    unsigned long index = 0
+    if (ik >= 0 && v.object[ik as unsigned long].value.type == js.NUMBER && v.object[ik as unsigned long].value.number >= 0.0) {
+        index = v.object[ik as unsigned long].value.number as unsigned long   // SafeSize: a huge index saturates
+    }
+    if (type == "content_block_start") {
+        unsigned long bi = BlockAt(ref a, index)
+        ref var b = a.blocks.At(bi)
+        long ck = js.Index(v, "content_block")
+        if (ck >= 0) { b.value = js.Clone(v.object[ck as unsigned long].value) }
+        b.open = true
+        b.partial = string()
+        string bt = string()
+        if (TextAt(b.value, "type", ref bt) && bt == "text") {
+            string t = string()
+            if (TextAt(b.value, "text", ref t)) {
+                if (a.text.Length() > 0 && t.Length() > 0) { a.text.Append("\n\n") }
+                a.text.Append(t)
+            } else if (a.text.Length() > 0) {
+                a.text.Append("\n\n")
+            }
+        }
+        return
+    }
+    if (type == "content_block_delta") {
+        unsigned long bi = BlockAt(ref a, index)
+        long dk = js.Index(v, "delta")
+        if (dk < 0) { return }
+        ref var d = v.object.Get(dk as unsigned long).value
+        string dt = string()
+        if (!TextAt(d, "type", ref dt)) { return }
+        ref var b = a.blocks.At(bi)
+        string s = string()
+        if (dt == "text_delta") {
+            if (TextAt(d, "text", ref s)) {
+                if (FieldAt(b.value, "text") < 0 && a.text.Length() > 0 && a.text.AsStr()[a.text.Length() - 1] != 10) { a.text.Append("\n\n") }
+                AppendField(ref b.value, "text", s)
+                a.text.Append(s)
+            }
+        } else if (dt == "input_json_delta") {
+            if (TextAt(d, "partial_json", ref s)) { b.partial.Append(s) }
+        } else if (dt == "thinking_delta") {
+            if (TextAt(d, "thinking", ref s)) { AppendField(ref b.value, "thinking", s) }
+        } else if (dt == "signature_delta") {
+            if (TextAt(d, "signature", ref s)) {
+                long f = FieldAt(b.value, "signature")
+                if (f >= 0) { b.value.object.At(f as unsigned long).value = js.Str(s) } else { js.Set(ref b.value, "signature", js.Str(s)) }
+            }
+        }
+        return
+    }
+    if (type == "content_block_stop") {
+        unsigned long bi = BlockAt(ref a, index)
+        ref var b = a.blocks.At(bi)
+        b.open = false
+        string bt = string()
+        if (TextAt(b.value, "type", ref bt) && (bt == "tool_use" || bt == "server_tool_use")) {
+            js.Value input = js.Obj()
+            bool good = true
+            if (b.partial.Length() > 0) {
+                string why = string()
+                unsafe { good = js.Parse(b.partial.AsStr().Data()[0..b.partial.Length()], ref input, ref why) }
+                good = good && input.type == js.OBJECT
+            }
+            if (!good) {
+                input = js.Obj()
+                string id = string()
+                if (TextAt(b.value, "id", ref id)) { a.badInputs.Push(id) }
+            }
+            long f = FieldAt(b.value, "input")
+            if (f >= 0) { b.value.object.At(f as unsigned long).value = input } else { js.Set(ref b.value, "input", input) }
+        }
+        return
+    }
+    if (type == "message_delta") {
+        long dk = js.Index(v, "delta")
+        if (dk >= 0) {
+            string s = string()
+            if (TextAt(v.object[dk as unsigned long].value, "stop_reason", ref s)) { a.stop = s }
+        }
+        long uk = js.Index(v, "usage")
+        if (uk >= 0 && v.object[uk as unsigned long].value.type == js.OBJECT) {
+            if (a.usage.type != js.OBJECT) { a.usage = js.Obj() }
+            ref var u = v.object.Get(uk as unsigned long).value
+            for (unsigned long k = 0; k < u.object.Length(); k++) {   // the totals so far: they replace
+                long f = FieldAt(a.usage, u.object[k].key)
+                if (f >= 0) {
+                    a.usage.object.At(f as unsigned long).value = js.Clone(u.object[k].value)
+                } else {
+                    js.Set(ref a.usage, u.object[k].key, js.Clone(u.object[k].value))
+                }
+            }
+        }
+        return
+    }
+    if (type == "message_stop") { a.done = true }
+}
+
+// The answer in the shape of a non-streamed one: {"id", "type", "role", "model", "content", "stop_reason", "usage"}.
+public function StreamMessage(StreamAssembler a) -> js.Value {
+    js.Value content = js.Arr()
+    for (unsigned long i = 0; i < a.blocks.Length(); i++) {
+        ref var b = a.blocks.Get(i)
+        if (b.value.type != js.OBJECT) { continue }   // an index the stream skipped
+        js.Value v = js.Clone(b.value)
+        string bt = string()
+        if (TextAt(v, "type", ref bt) && (bt == "tool_use" || bt == "server_tool_use") && js.Index(v, "input") < 0) {
+            js.Set(ref v, "input", js.Obj())
+        }
+        js.Push(ref content, v)
+    }
+    js.Value m = js.Obj()
+    js.Set(ref m, "id", js.Str(a.id))
+    js.Set(ref m, "type", js.Str("message"))
+    js.Set(ref m, "role", js.Str("assistant"))
+    js.Set(ref m, "model", js.Str(a.model))
+    js.Set(ref m, "content", content)
+    js.Set(ref m, "stop_reason", if (a.stop.Length() == 0) js.Null() else js.Str(a.stop))
+    js.Set(ref m, "usage", js.Clone(a.usage))
+    return m
+}
+public function StreamInputTokens(StreamAssembler a) -> long {
+    return IntOf(a.usage, "input_tokens") + IntOf(a.usage, "cache_creation_input_tokens") + IntOf(a.usage, "cache_read_input_tokens")
+}
+public function StreamOutputTokens(StreamAssembler a) -> long { return IntOf(a.usage, "output_tokens") }
+
+// ---- chats (Conversation; design note 108). The files (ChatStore's folder) stay C++.
+
+public struct StepView : Copying {
+    public string plain
+    public string command
+    public int state
+    public string detail
+}
+public const int ROLE_USER = 0
+public const int ROLE_ASSISTANT = 1
+public const int ROLE_NOTICE = 2
+
+public struct Message : Copying {
+    public int role
+    public string text
+    public long time
+    public List<StepView> steps
+    public Usage usage
+    public double costUsd
+    public string model
+    public bool onPlan
+    public bool streaming
+    public bool failed
+    public int undoSteps
+    public unsigned long revision
+}
+public struct SessionMark : Copying {
+    public unsigned long index
+    public string session
+}
+public struct Conversation : Copying {
+    public string id
+    public string title
+    public bool titleSet
+    public long created
+    public long updated
+    public List<Message> messages
+    public string claudeSession
+    public List<SessionMark> sessionBefore
+    public bool allowAll
+}
+
+public const unsigned long NPOS = 18446744073709551615
+
+function RoleName(int r) -> string_view { return if (r == ROLE_USER) "user" else if (r == ROLE_ASSISTANT) "assistant" else "notice" }
+function UsageJson(Usage u) -> js.Value {
+    js.Value o = js.Obj()
+    js.Set(ref o, "input", js.Num(u.input as double))
+    js.Set(ref o, "cache_write", js.Num(u.cacheWrite as double))
+    js.Set(ref o, "cache_read", js.Num(u.cacheRead as double))
+    js.Set(ref o, "output", js.Num(u.output as double))
+    return o
+}
+
+// The chat as saved (Conversation::ToJson): messages still arriving are left out.
+public function ConversationJson(Conversation c) -> js.Value {
+    js.Value msgs = js.Arr()
+    for (unsigned long i = 0; i < c.messages.Length(); i++) {
+        ref var m = c.messages.Get(i)
+        if (m.streaming) { continue }
+        js.Value o = js.Obj()
+        js.Set(ref o, "role", js.Str(RoleName(m.role)))
+        js.Set(ref o, "text", js.Str(m.text))
+        js.Set(ref o, "time", js.Num(m.time as double))
+        if (m.role == ROLE_ASSISTANT) {
+            js.Value steps = js.Arr()
+            for (unsigned long k = 0; k < m.steps.Length(); k++) {
+                ref var s = m.steps.Get(k)
+                js.Value so = js.Obj()
+                js.Set(ref so, "plain", js.Str(s.plain))
+                js.Set(ref so, "command", js.Str(s.command))
+                js.Set(ref so, "state", js.Num(s.state as double))
+                js.Set(ref so, "detail", js.Str(s.detail))
+                js.Push(ref steps, so)
+            }
+            js.Set(ref o, "steps", steps)
+            js.Set(ref o, "usage", UsageJson(m.usage))
+            js.Set(ref o, "cost", js.Num(m.costUsd))
+            js.Set(ref o, "model", js.Str(m.model))
+            js.Set(ref o, "on_plan", js.Boolean(m.onPlan))
+            js.Set(ref o, "failed", js.Boolean(m.failed))
+            js.Set(ref o, "undo_steps", js.Num(m.undoSteps as double))
+        }
+        js.Push(ref msgs, o)
+    }
+    js.Value before = js.Arr()
+    for (unsigned long i = 0; i < c.sessionBefore.Length(); i++) {
+        js.Value b = js.Obj()
+        js.Set(ref b, "index", js.Num(c.sessionBefore[i].index as double))
+        js.Set(ref b, "session", js.Str(c.sessionBefore[i].session))
+        js.Push(ref before, b)
+    }
+    js.Value o = js.Obj()
+    js.Set(ref o, "version", js.Num(1.0))
+    js.Set(ref o, "id", js.Str(c.id))
+    js.Set(ref o, "title", js.Str(c.title))
+    js.Set(ref o, "title_set", js.Boolean(c.titleSet))
+    js.Set(ref o, "created", js.Num(c.created as double))
+    js.Set(ref o, "updated", js.Num(c.updated as double))
+    js.Set(ref o, "claude_session", js.Str(c.claudeSession))
+    js.Set(ref o, "session_before", before)
+    js.Set(ref o, "messages", msgs)
+    return o
+}
+
+function TextOr(js.Value v, string_view key) -> string {
+    string s = string()
+    bool got = js.GetText(v, key, ref s)
+    return s
+}
+function BoolAt(js.Value v, string_view key) -> bool {
+    long k = js.Index(v, key)
+    return k >= 0 && v.object[k as unsigned long].value.type == js.BOOL && v.object[k as unsigned long].value.boolean
+}
+// A whole-number field as an int (SafeInt: NaN 0, out of range clamped).
+function SmallIntOf(js.Value o, string_view key) -> int {
+    long k = js.Index(o, key)
+    if (k < 0 || o.object.Get(k as unsigned long).value.type != js.NUMBER) { return 0 }
+    return o.object.Get(k as unsigned long).value.number as int
+}
+
+// A saved chat read back (Conversation::FromJson): false for anything that is not an object with an id.
+public function ConversationFromJson(js.Value v, ref Conversation out) -> bool {
+    if (v.type != js.OBJECT) { return false }
+    Conversation c = Conversation()
+    c.id = TextOr(v, "id")
+    out = c.Copy()
+    if (c.id.Length() == 0) { return false }
+    c.title = TextOr(v, "title")
+    c.titleSet = BoolAt(v, "title_set")
+    c.created = IntOf(v, "created")
+    c.updated = IntOf(v, "updated")
+    c.claudeSession = TextOr(v, "claude_session")
+    long bk = js.Index(v, "session_before")
+    if (bk >= 0 && v.object[bk as unsigned long].value.type == js.ARRAY) {
+        ref var arr = v.object.Get(bk as unsigned long).value
+        for (unsigned long i = 0; i < arr.array.Length(); i++) {
+            c.sessionBefore.Push(SessionMark { index = IntOf(arr.array[i], "index") as unsigned long, session = TextOr(arr.array[i], "session") })
+        }
+    }
+    long mk = js.Index(v, "messages")
+    if (mk >= 0 && v.object[mk as unsigned long].value.type == js.ARRAY) {
+        ref var ms = v.object.Get(mk as unsigned long).value
+        for (unsigned long i = 0; i < ms.array.Length(); i++) {
+            ref var o = ms.array.Get(i)
+            if (o.type != js.OBJECT) { continue }
+            Message m = Message()
+            string role = TextOr(o, "role")
+            m.role = if (role == "user") ROLE_USER else if (role == "assistant") ROLE_ASSISTANT else ROLE_NOTICE
+            m.text = TextOr(o, "text")
+            m.time = IntOf(o, "time")
+            long sk = js.Index(o, "steps")
+            if (sk >= 0 && o.object[sk as unsigned long].value.type == js.ARRAY) {
+                ref var st = o.object.Get(sk as unsigned long).value
+                for (unsigned long k = 0; k < st.array.Length(); k++) {
+                    ref var s = st.array.Get(k)
+                    m.steps.Push(StepView { plain = TextOr(s, "plain"), command = TextOr(s, "command"), state = SmallIntOf(s, "state"),
+                                            detail = TextOr(s, "detail") })
+                }
+            }
+            long uk = js.Index(o, "usage")
+            if (uk >= 0) {
+                ref var u = o.object.Get(uk as unsigned long).value
+                m.usage = Usage { input = IntOf(u, "input"), cacheWrite = IntOf(u, "cache_write"), cacheRead = IntOf(u, "cache_read"),
+                                  output = IntOf(u, "output") }
+            }
+            long ck = js.Index(o, "cost")
+            if (ck >= 0 && o.object[ck as unsigned long].value.type == js.NUMBER) { m.costUsd = o.object[ck as unsigned long].value.number }
+            m.model = TextOr(o, "model")
+            m.onPlan = BoolAt(o, "on_plan")
+            m.failed = BoolAt(o, "failed")
+            m.undoSteps = SmallIntOf(o, "undo_steps")
+            m.revision = 1
+            c.messages.Push(m)
+        }
+    }
+    out = c
+    return true
+}
+
+// The chat as plain user / assistant text turns (Conversation::TextHistory): consecutive messages of one side joined,
+// notices and failed or empty replies left out, starting with the person.
+public function TextHistory(Conversation c, unsigned long upTo) -> js.Value {
+    js.Value out = js.Arr()
+    string pendRole = string()
+    string pendText = string()
+    for (unsigned long i = 0; i < c.messages.Length() && i < upTo; i++) {
+        ref var m = c.messages.Get(i)
+        if (m.role == ROLE_NOTICE || m.streaming || (m.role == ROLE_ASSISTANT && (m.failed || m.text.Length() == 0))) { continue }
+        string_view role = if (m.role == ROLE_USER) "user" else "assistant"
+        if (out.array.Length() == 0 && pendRole.Length() == 0 && role != "user") { continue }
+        if (role != pendRole.AsStr()) { FlushTurn(ref out, ref pendRole, ref pendText) }
+        pendRole = string(role)
+        if (pendText.Length() > 0) { pendText.Append("\n\n") }
+        pendText.Append(m.text)
+    }
+    FlushTurn(ref out, ref pendRole, ref pendText)
+    return out
+}
+function FlushTurn(ref js.Value out, ref string role, ref string text) {
+    if (role.Length() > 0 && text.Length() > 0) {
+        js.Value o = js.Obj()
+        js.Set(ref o, "role", js.Str(role))
+        js.Set(ref o, "content", js.Str(text))
+        js.Push(ref out, o)
+    }
+    role = string()
+    text = string()
+}
+
+// The index of the person's last message (NPOS when none).
+public function LastUserIndex(Conversation c) -> unsigned long {
+    unsigned long i = c.messages.Length()
+    while (i > 0) {
+        i--
+        if (c.messages[i].role == ROLE_USER) { return i }
+    }
+    return NPOS
+}
+public function SessionBefore(Conversation c, unsigned long userIndex) -> string {
+    for (unsigned long i = 0; i < c.sessionBefore.Length(); i++) {
+        if (c.sessionBefore[i].index == userIndex) { return c.sessionBefore[i].session.Copy() }
+    }
+    return string()
+}
+function DropFrom(ref Conversation c, unsigned long at) {
+    while (c.messages.Length() > at) { Message gone = c.messages.RemoveAt(c.messages.Length() - 1) }
+}
+// Retry: drop everything from the last question on and give the question back.
+public function PrepareRetry(ref Conversation c, ref string question) -> bool {
+    unsigned long u = LastUserIndex(c)
+    if (u == NPOS) { return false }
+    question = c.messages[u].text.Copy()
+    DropFrom(ref c, u)
+    return true
+}
+// Edit and resend: drop the question at `userIndex` and everything after it, and give its text back.
+public function PrepareEdit(ref Conversation c, unsigned long userIndex, ref string question) -> bool {
+    if (userIndex >= c.messages.Length() || c.messages[userIndex].role != ROLE_USER) { return false }
+    question = c.messages[userIndex].text.Copy()
+    DropFrom(ref c, userIndex)
+    return true
+}
+// A chat id that can be a file name: 1 to 64 letters, digits, '-' and '_'.
+public function SafeId(string_view id) -> bool {
+    if (id.length == 0 || id.length > 64) { return false }
+    for (unsigned long i = 0; i < id.length; i++) {
+        unsigned char c = id[i]
+        if (!IsAlnum(c) && c != 45 && c != 95) { return false }
+    }
+    return true
+}
+// The chats newest first by their last change, then by creation (ChatStore::Ordered, stable): their indexes.
+public function Ordered(List<Conversation> chats) -> List<unsigned long> {
+    List<unsigned long> v = List<unsigned long>()
+    for (unsigned long i = 0; i < chats.Length(); i++) {
+        unsigned long at = v.Length()
+        while (at > 0 && Newer(chats[i], chats[v[at - 1]])) { at-- }
+        v.Insert(at, i)
+    }
+    return v
+}
+function Newer(Conversation a, Conversation b) -> bool {
+    return if (a.updated != b.updated) a.updated > b.updated else a.created > b.created
 }

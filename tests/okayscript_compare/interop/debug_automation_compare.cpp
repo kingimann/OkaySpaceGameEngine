@@ -137,17 +137,7 @@ Command RandomCommand(InputRandom& r) {
     return c;
 }
 std::string CommandText(const Command& c) {
-    std::string s = c.name + "\x1f" + c.summary + "\x1f" + c.result + "\x1f" + std::to_string(c.flags) + "\x1f" + c.undoName + "\x1f" +
-                    (c.handler ? "1" : "0") + "\x1f";
-    for (const auto& e : c.errors) s += e + "\x1d";
-    s += "\x1f";
-    for (const Param& p : c.params) {
-        s += p.name + "\x1c" + std::to_string((int)p.type) + "\x1c" + p.description + "\x1c" + (p.required ? "1" : "0") + "\x1c";
-        for (const auto& o : p.options) s += o + "\x1b";
-        s += "\x1c" + (p.defaultValue.IsNull() ? std::string() : json::Write(p.defaultValue));
-        s += "\x1d";
-    }
-    return s;
+    return AutomationCommandText(c, [](const json::Value& v) { return v.IsNull() ? std::string() : json::Write(v); });
 }
 json::Value RandomParams(InputRandom& r, const Command* c) {
     const uint32_t k = r.Below(12);

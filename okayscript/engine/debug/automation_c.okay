@@ -39,30 +39,6 @@ function Free(unsigned long h) {
 }
 unsafe function P(unsigned long h) -> ptr<Handle> { return h as ptr<Handle> }
 
-function CommandOf(string_view text) -> au.Command {
-    List<string> f = du.Fields(text, 31)
-    au.Command c = au.Command()
-    c.name = f[0].Copy()
-    c.summary = f[1].Copy()
-    c.result = f[2].Copy()
-    c.flags = tb.Strtoull(f[3]) as unsigned int
-    c.undoName = f[4].Copy()
-    c.hasHandler = f[5] == "1"
-    c.errors = du.Records(f[6], 29)
-    List<string> ps = du.Records(f[7], 29)
-    for (unsigned long i = 0; i < ps.Length(); i++) {
-        List<string> q = du.Fields(ps[i], 28)
-        au.Param p = au.Param()
-        p.name = q[0].Copy()
-        p.type = tb.Atoi(q[1])
-        p.description = q[2].Copy()
-        p.required = q[3] == "1"
-        p.options = du.Records(q[4], 27)
-        p.defaultJson = q[5].Copy()
-        c.params.Push(p)
-    }
-    return c
-}
 function ParamsOf(unsigned char[] text) -> js.Value {
     js.Value v = js.Null()
     string err = string()
@@ -73,7 +49,7 @@ function ParamsOf(unsigned char[] text) -> js.Value {
 }
 
 function Add(unsigned long h, unsigned char[] command) -> bool {
-    au.Command c = CommandOf(tb.FromC(command))
+    au.Command c = au.CommandFromText(tb.FromC(command))
     unsafe { return au.Add(ref (*P(h)).r, c) }
 }
 function Alias(unsigned long h, unsigned char[] alias, unsigned char[] target) -> bool {

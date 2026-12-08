@@ -2,6 +2,8 @@ module engine.debug.automation
 import okay.math
 import okay.text as tx
 import engine.core.json as js
+import engine.debug.debug_util as du
+import engine.okayinput.text_bytes as tb
 
 // The automation command table's checks in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and
 // automation"; design note 107 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
@@ -366,6 +368,34 @@ public function Validate(Command c, js.Value params) -> string {
         if (k < 0 || params.object[k as unsigned long].value.type == js.NULL) { return Needed(p.name) }
     }
     return string()
+}
+
+// A command as the C interfaces' text gives it (automation_c.okay's header), fields separated by 0x1f: name, summary,
+// result, flags, undo name, has a handler (0 or 1), the errors (each ended by 0x1d), the parameters (each ended by 0x1d:
+// name, type, description, required, options (each ended by 0x1b), default JSON, separated by 0x1c).
+public function CommandFromText(string_view text) -> Command {
+    List<string> f = du.Fields(text, 31)
+    Command c = Command()
+    c.name = f[0].Copy()
+    c.summary = f[1].Copy()
+    c.result = f[2].Copy()
+    c.flags = tb.Strtoull(f[3]) as unsigned int
+    c.undoName = f[4].Copy()
+    c.hasHandler = f[5] == "1"
+    c.errors = du.Records(f[6], 29)
+    List<string> ps = du.Records(f[7], 29)
+    for (unsigned long i = 0; i < ps.Length(); i++) {
+        List<string> q = du.Fields(ps[i], 28)
+        Param p = Param()
+        p.name = q[0].Copy()
+        p.type = tb.Atoi(q[1])
+        p.description = q[2].Copy()
+        p.required = q[3] == "1"
+        p.options = du.Records(q[4], 27)
+        p.defaultJson = q[5].Copy()
+        c.params.Push(p)
+    }
+    return c
 }
 
 // ---- the registry

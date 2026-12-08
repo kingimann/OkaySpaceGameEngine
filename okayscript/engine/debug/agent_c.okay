@@ -1,0 +1,412 @@
+module engine.debug.agent_c
+import okay.mem
+import okay.math
+import engine.debug.agent as ag
+import engine.debug.automation as au
+import engine.debug.chat as ch
+import engine.debug.debug_util as du
+import engine.debug.mcp as mcp
+import engine.core.json as js
+import engine.okayinput.text_bytes as tb
+
+// The C interface of agent.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A handle holds
+// an agent (with its command table: add takes automation_c.okay's command text). Settings come in as text, fields
+// separated by 0x1f: model, endpoint, max steps, max tokens, max cost (the double's bits in hex), ask first, allow
+// scripts, max output tokens, the claude program and the okay program (each argument ended by 0x1d), result
+// characters, trim history tokens, keep results, then the chat settings' saved text. What the C++ keeps is one C
+// function hook(user, kind, in, n, &len) -> text, fields separated by 0x1f: 1 send (url, headers each ended by 0x1d,
+// stream "1"/"0", body); 2 poll -> "0", or "1" then reached, status, error, body; 3 poll a chunk -> "0", or "1" and the
+// bytes; 4 abort; 5 the undo count (decimal); 6 run (command, params JSON, background) -> an answer (mcp.okay's text);
+// 7 a job (id) -> its view (mcp.okay's text); 8 jobs running; 9 pump (the budget's bits); 10 cancel (id); 11 start the
+// process (the arguments each ended by 0x1d) -> "1", or "0" and the error; 12 poll it -> alive, out, err; 13 stop it;
+// 14 its exit code; 15 a random session tag.
+//   okay_debug_agent_new(settings, key, backend, hasTransport, hasProcess, hasGate) -> uint64_t, free(h), add(h, command),
+//   start(h, fn, user, text) -> bool, follow_up(h, fn, user, text) -> bool, tick(h, fn, user), stop(h, fn, user),
+//   approve(h, fn, user, yes, always), undo_run(h, fn, user) -> bool, set_history(h, json), set_resume(h, id, fork),
+//   gate_request(h, command, params, plain) -> int, gate_decide(h, id, allow), view(h, out), describe(h, command,
+//   params, out), claude_args(h, task, tag, resume, fork, out), tools_json(h, out), effort(model, effort, out),
+//   tool_search(model) -> bool, cut_result(text, n, out), estimate(json) -> int64, trim(json, over, keep, out), prices(model,
+//   out), state_name(s, out), plan_error(text, out), endpoint(hasBase, base, out), gate_needs(h, command, tag) -> bool,
+//   gate_offers(h, command, tag) -> bool
+// Our own code.
+
+public struct CHooks : ag.Hooks {
+    public extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn
+    public unsigned long user
+    public function Ask(ref this, int kind, string_view input) -> string {
+        string t = string()
+        unsafe {
+            unsigned long n = 0
+            string q = string(input)
+            ptr<unsigned char> p = fn(user, kind, q.AsStr().Data(), q.Length(), &n as ptr<unsigned long>)
+            if (n > 0) { t.AppendBytes(p, n) }
+        }
+        return t
+    }
+    public function Send(ref this, string_view url, List<string> headers, string_view body, bool stream) {
+        string q = string(url)
+        q.PushByte(31)
+        for (unsigned long i = 0; i < headers.Length(); i++) {
+            q.Append(headers[i])
+            q.PushByte(29)
+        }
+        q.PushByte(31)
+        q.PushByte(if (stream) 49 else 48)
+        q.PushByte(31)
+        q.Append(body)
+        Ask(1, q)
+    }
+    public function Poll(ref this, ref ag.Response out) -> bool {
+        string a = Ask(2, "")
+        if (a.Length() == 0 || a.AsStr()[0] != 49) { return false }
+        // reached, status, error, then the body (which may hold any byte)
+        string_view v = a.AsStr().ByteRange(1, a.Length())
+        List<string> f = List<string>()
+        unsigned long at = 0
+        for (unsigned long k = 0; k < 3; k++) {
+            long e = tb.FindByte(v, 31, at)
+            f.Push(string(v.ByteRange(at, e as unsigned long)))
+            at = (e as unsigned long) + 1
+        }
+        out.reached = f[0] == "1"
+        unsigned long end = 0
+        out.status = tb.Strtol(f[1], 0, ref end)
+        out.error = f[2].Copy()
+        out.body = string(v.ByteRange(at, v.length))
+        return true
+    }
+    public function PollChunk(ref this, ref string out) -> bool {
+        string a = Ask(3, "")
+        if (a.Length() == 0 || a.AsStr()[0] != 49) { return false }
+        out.Append(a.AsStr().ByteRange(1, a.Length()))
+        return true
+    }
+    public function Abort(ref this) { Ask(4, "") }
+    public function UndoCount(ref this) -> int { return tb.Atoi(Ask(5, "")) }
+    public function Run(ref this, string_view command, string_view paramsJson, bool background) -> mcp.Answer {
+        string q = string(command)
+        q.PushByte(31)
+        q.Append(paramsJson)
+        q.PushByte(31)
+        q.PushByte(if (background) 49 else 48)
+        return mcp.AnswerFromText(Ask(6, q))
+    }
+    public function Job(ref this, string_view id) -> mcp.JobView { return mcp.JobViewFromText(Ask(7, id)) }
+    public function JobsRunning(ref this) -> bool { return Ask(8, "") == "1" }
+    public function PumpJobs(ref this, double budgetMs) {
+        string q = string()
+        q.AppendHex(math.Bits(budgetMs), 16)
+        Ask(9, q)
+    }
+    public function Cancel(ref this, string_view id) { Ask(10, id) }
+    public function ProcStart(ref this, List<string> argv, ref string error) -> bool {
+        string q = string()
+        for (unsigned long i = 0; i < argv.Length(); i++) {
+            q.Append(argv[i])
+            q.PushByte(29)
+        }
+        string a = Ask(11, q)
+        if (a == "1") { return true }
+        error = string(a.AsStr().ByteRange(1, a.Length()))
+        return false
+    }
+    public function ProcPoll(ref this, ref string out, ref string err) -> bool {
+        List<string> f = du.Fields(Ask(12, ""), 31)
+        out.Append(f[1])
+        err.Append(f[2])
+        return f[0] == "1"
+    }
+    public function ProcStop(ref this) { Ask(13, "") }
+    public function ProcExitCode(ref this) -> int { return tb.Atoi(Ask(14, "")) }
+    public function RandomTag(ref this) -> string { return Ask(15, "") }
+}
+
+function T(unsigned char[] b) -> string { return tb.FromC(b) }
+function Hex(string_view s) -> unsigned long {
+    unsigned long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        v = v * 16 + (if (c >= 97) (c - 87) as unsigned long else (c - 48) as unsigned long)
+    }
+    return v
+}
+function SettingsOf(string_view text) -> ag.Settings {
+    List<string> f = du.Fields(text, 31)
+    ag.Settings s = ag.DefaultSettings(f[1])
+    s.model = f[0].Copy()
+    s.maxSteps = tb.Atoi(f[2])
+    unsigned long end = 0
+    s.maxTokens = tb.Strtol(f[3], 0, ref end)
+    s.maxCostUsd = math.FromBits(Hex(f[4]))
+    s.askFirst = f[5] == "1"
+    s.allowScripts = f[6] == "1"
+    s.maxOutputTokens = tb.Atoi(f[7])
+    s.claudeProgram = du.Records(f[8], 29)
+    s.okayProgram = du.Records(f[9], 29)
+    s.resultChars = tb.Atoi(f[10])
+    s.trimHistoryTokens = tb.Strtol(f[11], 0, ref end)
+    s.keepResults = tb.Atoi(f[12])
+    ch.LoadSettingsText(f[13], ref s.chat)
+    return s
+}
+function ParseJson(string_view text) -> js.Value {
+    js.Value v = js.Null()
+    string err = string()
+    unsafe { bool ok = js.Parse(text.Data()[0..text.length], ref v, ref err) }
+    return v
+}
+
+unsafe function P(unsigned long h) -> ptr<ag.Agent> { return h as ptr<ag.Agent> }
+function New(unsigned char[] settings, unsigned char[] key, int backend, bool hasTransport, bool hasProcess, bool hasGate) -> unsigned long {
+    ag.Settings s = SettingsOf(T(settings))
+    unsafe {
+        ptr<ag.Agent> h = mem.Alloc(SizeOf<ag.Agent>()) as ptr<ag.Agent>
+        *h = ag.NewAgent(au.Registry(), s, T(key), backend, hasTransport, hasProcess, hasGate)
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ag.Agent t = *P(h)   // moved out: cleaned up when this function ends
+        mem.Free(P(h) as ptr<unsigned char>, SizeOf<ag.Agent>())
+    }
+}
+function Add(unsigned long h, unsigned char[] command) -> bool {
+    au.Command c = au.CommandFromText(T(command))
+    unsafe { return au.Add(ref (*P(h)).registry, c) }
+}
+function Start(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user, unsigned char[] text) -> bool {
+    CHooks k = CHooks { fn = fn, user = user }
+    string t = T(text)
+    unsafe { return ag.Begin(ref *P(h), ref k, t, false) }
+}
+function FollowUp(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user, unsigned char[] text) -> bool {
+    CHooks k = CHooks { fn = fn, user = user }
+    string t = T(text)
+    unsafe { return ag.Begin(ref *P(h), ref k, t, true) }
+}
+function Tick(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user) {
+    CHooks k = CHooks { fn = fn, user = user }
+    unsafe { ag.Tick(ref *P(h), ref k) }
+}
+function Stop(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user) {
+    CHooks k = CHooks { fn = fn, user = user }
+    unsafe { ag.Stop(ref *P(h), ref k) }
+}
+function Approve(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user, bool yes, bool always) {
+    CHooks k = CHooks { fn = fn, user = user }
+    unsafe { ag.Approve(ref *P(h), ref k, yes, always) }
+}
+function UndoRun(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user) -> bool {
+    CHooks k = CHooks { fn = fn, user = user }
+    unsafe { return ag.UndoRun(ref *P(h), ref k) }
+}
+function SetHistory(unsigned long h, unsigned char[] json) {
+    js.Value v = ParseJson(T(json))
+    unsafe { ag.SetHistory(ref *P(h), v) }
+}
+function SetResume(unsigned long h, unsigned char[] id, bool fork) { unsafe { ag.SetResume(ref *P(h), T(id), fork) } }
+function GateRequest(unsigned long h, unsigned char[] command, unsigned char[] params, unsigned char[] plain) -> int {
+    unsafe { return ag.GateRequest(ref (*P(h)).gate, T(command), T(params), T(plain)) }
+}
+function GateDecide(unsigned long h, int id, bool allow) { unsafe { ag.GateDecide(ref (*P(h)).gate, id, allow) } }
+
+function F(ref string s) { s.PushByte(31) }
+function View(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ref var a = *P(h)
+        s.AppendI64(a.state as long)
+        F(ref s)
+        s.Append(a.task)
+        F(ref s)
+        s.Append(a.plan)
+        F(ref s)
+        s.Append(a.final)
+        F(ref s)
+        s.Append(a.error)
+        F(ref s)
+        s.AppendI64(a.inTokens)
+        F(ref s)
+        s.AppendI64(a.outTokens)
+        F(ref s)
+        s.AppendHex(math.Bits(ag.CostUsd(a)), 16)
+        F(ref s)
+        s.AppendI64(a.requests as long)
+        F(ref s)
+        s.AppendI64(a.undoSteps as long)
+        F(ref s)
+        s.Append(a.sessionId)
+        F(ref s)
+        s.Append(ag.ReplyText(a))
+        F(ref s)
+        s.AppendI64(a.usage.input)
+        s.PushByte(44)
+        s.AppendI64(a.usage.cacheWrite)
+        s.PushByte(44)
+        s.AppendI64(a.usage.cacheRead)
+        s.PushByte(44)
+        s.AppendI64(a.usage.output)
+        F(ref s)
+        s.PushByte(if (ag.AllowedAll(a)) 49 else 48)
+        F(ref s)
+        s.Append(js.WriteText(a.messages))
+        F(ref s)
+        s.Append(js.WriteText(ag.Body(a)))
+        F(ref s)
+        long gateAsk = -1
+        long w = ag.WaitingStep(a, ref gateAsk)
+        if (w >= 0) {
+            s.AppendI64(a.steps[w as unsigned long].index as long)
+            s.PushByte(44)
+            s.Append(a.steps[w as unsigned long].command)
+            s.PushByte(44)
+            s.Append(a.steps[w as unsigned long].plain)
+        } else if (gateAsk >= 0) {
+            s.AppendI64(a.steps.Length() as long)
+            s.PushByte(44)
+            s.Append(a.gate.asks[gateAsk as unsigned long].command)
+            s.PushByte(44)
+            s.Append(a.gate.asks[gateAsk as unsigned long].plain)
+        } else {
+            s.Append("-")
+        }
+        F(ref s)
+        s.PushByte(if (a.gate.active) 49 else 48)
+        s.PushByte(if (a.gate.askAll) 49 else 48)
+        s.PushByte(if (a.gate.scriptsAllowed) 49 else 48)
+        s.PushByte(44)
+        s.Append(a.gate.tag)
+        s.PushByte(44)
+        long gw = ag.GateWaiting(a.gate)
+        s.AppendI64(if (gw >= 0) a.gate.asks[gw as unsigned long].id as long else -1)
+        for (unsigned long i = 0; i < a.gate.asks.Length(); i++) {
+            s.PushByte(44)
+            s.AppendI64(a.gate.asks[i].decision as long)
+        }
+        s.PushByte(30)
+        for (unsigned long i = 0; i < a.log.Length(); i++) {
+            s.Append(a.log[i])
+            s.PushByte(29)
+        }
+        s.PushByte(30)
+        for (unsigned long i = 0; i < a.steps.Length(); i++) {
+            ref var st = a.steps.Get(i)
+            s.AppendI64(st.index as long)
+            s.PushByte(28)
+            s.Append(st.toolUseId)
+            s.PushByte(28)
+            s.Append(st.command)
+            s.PushByte(28)
+            s.Append(js.WriteText(st.params))
+            s.PushByte(28)
+            s.AppendI64(st.state as long)
+            s.PushByte(28)
+            s.Append(st.summary)
+            s.PushByte(28)
+            s.Append(st.plain)
+            s.PushByte(28)
+            s.Append(st.result.resultJson)
+            s.PushByte(28)
+            s.PushByte(if (st.changes) 49 else 48)
+            s.PushByte(28)
+            s.AppendI64(st.undoSteps as long)
+            s.PushByte(28)
+            s.Append(st.job)
+            s.PushByte(29)
+        }
+    }
+    return tb.ToC(s, out)
+}
+
+function DescribeC(unsigned long h, unsigned char[] command, unsigned char[] params, unsigned char[] out) -> unsigned long {
+    js.Value p = ParseJson(T(params))
+    unsafe { return tb.ToC(ag.Describe((*P(h)).registry, T(command), p), out) }
+}
+function ClaudeArgs(unsigned long h, unsigned char[] task, unsigned char[] tag, unsigned char[] resume, bool fork, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        List<string> v = ag.ClaudeCodeArgs((*P(h)).settings, T(task), T(tag), T(resume), fork)
+        for (unsigned long i = 0; i < v.Length(); i++) {
+            s.Append(v[i])
+            s.PushByte(29)
+        }
+    }
+    return tb.ToC(s, out)
+}
+function ToolsJsonC(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(js.WriteText(ag.ToolsJson((*P(h)).registry)), out) }
+}
+function Effort(unsigned char[] model, unsigned char[] effort, unsigned char[] out) -> unsigned long {
+    return tb.ToC(ag.EffortForModel(T(model), T(effort)), out)
+}
+function ToolSearch(unsigned char[] model) -> bool { return ag.ToolSearchForModel(T(model)) }
+function CutResultC(unsigned char[] text, unsigned long n, unsigned char[] out) -> unsigned long { return tb.ToC(ag.CutResult(T(text), n), out) }
+function Estimate(unsigned char[] json) -> long { return ag.EstimateTokens(ParseJson(T(json))) }
+function Trim(unsigned char[] json, long over, int keep, unsigned char[] out) -> unsigned long {
+    js.Value v = ParseJson(T(json))
+    bool changed = ag.TrimOldResults(ref v, over, keep)
+    string s = string(if (changed) "1" else "0")
+    s.PushByte(31)
+    s.Append(js.WriteText(v))
+    return tb.ToC(s, out)
+}
+function PricesC(unsigned char[] model, unsigned char[] out) -> unsigned long {
+    double i = 0.0
+    double o = 0.0
+    ag.Prices(T(model), ref i, ref o)
+    string s = string()
+    s.AppendHex(math.Bits(i), 16)
+    s.PushByte(31)
+    s.AppendHex(math.Bits(o), 16)
+    return tb.ToC(s, out)
+}
+function StateNameC(int st, unsigned char[] out) -> unsigned long { return tb.ToC(ag.StateName(st), out) }
+function PlanErrorC(unsigned char[] text, unsigned char[] out) -> unsigned long { return tb.ToC(ag.PlanError(T(text)), out) }
+function Endpoint(bool hasBase, unsigned char[] base, unsigned char[] out) -> unsigned long { return tb.ToC(ag.DefaultEndpoint(hasBase, T(base)), out) }
+function GateNeeds(unsigned long h, unsigned char[] command, unsigned char[] tag) -> bool {
+    unsafe {
+        long ci = au.Find((*P(h)).registry, T(command))
+        if (ci < 0) { return false }
+        return ag.GateNeeds((*P(h)).gate, (*P(h)).registry.commands[ci as unsigned long], T(tag))
+    }
+}
+function GateOffers(unsigned long h, unsigned char[] command, unsigned char[] tag) -> bool {
+    unsafe {
+        long ci = au.Find((*P(h)).registry, T(command))
+        if (ci < 0) { return false }
+        return ag.GateOffers((*P(h)).gate, (*P(h)).registry.commands[ci as unsigned long], T(tag))
+    }
+}
+
+export "C" "okay_debug_agent_" {
+    new = New
+    free = Free
+    add = Add
+    start = Start
+    follow_up = FollowUp
+    tick = Tick
+    stop = Stop
+    approve = Approve
+    undo_run = UndoRun
+    set_history = SetHistory
+    set_resume = SetResume
+    gate_request = GateRequest
+    gate_decide = GateDecide
+    view = View
+    describe = DescribeC
+    claude_args = ClaudeArgs
+    tools_json = ToolsJsonC
+    effort = Effort
+    tool_search = ToolSearch
+    cut_result = CutResultC
+    estimate = Estimate
+    trim = Trim
+    prices = PricesC
+    state_name = StateNameC
+    plan_error = PlanErrorC
+    endpoint = Endpoint
+    gate_needs = GateNeeds
+    gate_offers = GateOffers
+}

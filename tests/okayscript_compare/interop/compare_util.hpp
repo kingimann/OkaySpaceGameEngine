@@ -321,6 +321,49 @@ void ConsoleSourceText(std::string& s, const Src& src) {
          "\x1f" + std::to_string(src.line) + "\x1f" + std::to_string(src.column) + "\x1f" + (src.Valid() ? "valid" : "-");
 }
 
+// An okay::automation::Command as the automation ports' C interfaces read one (automation.okay's CommandFromText):
+// name, summary, result, flags, undo name, has a handler, the errors (each ended by 0x1d), the parameters (each ended by
+// 0x1d: name, type, description, required, options (each ended by 0x1b), default JSON, separated by 0x1c), separated by
+// 0x1f. `defaultJson(value)` writes a parameter's default ("" for none) (debug_automation_compare, debug_mcp_compare).
+template <class Cmd, class DefaultJson>
+std::string AutomationCommandText(const Cmd& c, DefaultJson defaultJson) {
+    std::string s = c.name + "\x1f" + c.summary + "\x1f" + c.result + "\x1f" + std::to_string(c.flags) + "\x1f" + c.undoName + "\x1f" +
+                    (c.handler ? "1" : "0") + "\x1f";
+    for (const auto& e : c.errors) s += e + "\x1d";
+    s += "\x1f";
+    for (const auto& p : c.params) {
+        s += p.name + "\x1c" + std::to_string((int)p.type) + "\x1c" + p.description + "\x1c" + (p.required ? "1" : "0") + "\x1c";
+        for (const auto& o : p.options) s += o + "\x1b";
+        s += "\x1c" + defaultJson(p.defaultValue);
+        s += "\x1d";
+    }
+    return s;
+}
+
+// The automation ports' hook texts (mcp.okay's AnswerFromText and JobViewFromText): a Result as ok, job, its JSON and
+// its images (base64 0x1c MIME type, each ended by 0x1d), separated by 0x1f; a job as found, running, changes,
+// progress's and total's bits, message, then its result ("0" alone when there is none) (debug_mcp_compare,
+// debug_agent_compare). `writeJson` writes a Result's ToJson().
+template <class R, class WriteJson>
+std::string AutomationAnswerText(const R& r, WriteJson writeJson) {
+    std::string s = std::string(r.ok ? "1" : "0") + "\x1f" + r.job + "\x1f" + writeJson(r) + "\x1f";
+    for (const auto& a : r.attachments) s += a.base64 + "\x1c" + a.mimeType + "\x1d";
+    return s;
+}
+template <class J, class WriteJson>
+std::string AutomationJobText(const J* j, bool running, WriteJson writeJson) {
+    if (!j) return "0";
+    return std::string("1\x1f") + (running ? "1" : "0") + "\x1f" + std::to_string(j->changes) + "\x1f" + HexBits(j->progress) + "\x1f" +
+           HexBits(j->total) + "\x1f" + j->message + "\x1f" + AutomationAnswerText(j->result, writeJson);
+}
+// A double back from HexBits' text (the hooks' numbers).
+inline double DoubleFromHexBits(const std::string& hex) {
+    const uint64_t u = std::stoull(hex, nullptr, 16);
+    double d;
+    std::memcpy(&d, &u, 8);
+    return d;
+}
+
 // glibc's float sinf and cosf are within one unit but not always correctly rounded (about 1 call in 80 for angles in
 // degrees times pi/180); OkayScript's okay.math rounds them correctly. A test that compiles engine code calling them
 // and compares bit for bit defines `sin` and `cos` as these before including that code (and undefines them after):

@@ -99,15 +99,7 @@ public:
             return nullptr;
         };
         if (named("FocusHighVisToggle") && named("FocusThicknessSlider")) return;
-        float bottom = 0.0f;
-        for (Transform* c : root->transform->Children()) {
-            if (!c || !c->gameObject || c->gameObject->name == "BackButton") continue;
-            UIRect r = GetUIRect(c->gameObject);
-            if (!r.valid || !r.position || !r.sizePtr) continue;
-            if (r.anchor != UIAnchor::TopLeft && r.anchor != UIAnchor::TopCenter && r.anchor != UIAnchor::TopRight)
-                continue;
-            bottom = std::max(bottom, r.position->y + r.sizePtr->y);
-        }
+        const float bottom = LowestRow(root);
         const float yToggle = bottom + 12.0f;
         const float ySlider = yToggle + 36.0f;
         Scene& scene = *root->scene();
@@ -137,6 +129,19 @@ public:
             sl->minValue = 0.5f; sl->maxValue = 3.0f; sl->value = 1.0f; sl->step = 0.25f;
         }
         GrowToFit(root, ySlider + 28.0f + 8.0f);
+    }
+
+    /// The bottom of the lowest row placed from the top (Done not counted): where rows added later go.
+    static float LowestRow(GameObject* root) {
+        float bottom = 0.0f;
+        for (Transform* c : root->transform->Children()) {
+            if (!c || !c->gameObject || c->gameObject->name == "BackButton") continue;
+            UIRect r = GetUIRect(c->gameObject);
+            if (!r.valid || !r.position || !r.sizePtr) continue;
+            if (r.anchor != UIAnchor::TopLeft && r.anchor != UIAnchor::TopCenter && r.anchor != UIAnchor::TopRight) continue;
+            bottom = std::max(bottom, r.position->y + r.sizePtr->y);
+        }
+        return bottom;
     }
 
     /// The Done button's top kept below `needTop` (rows added under the last row): the panel grows by the difference, and
@@ -190,14 +195,7 @@ public:
             return nullptr;
         };
         if (named("GraphicsCaption")) return;
-        float bottom = 0.0f;
-        for (Transform* c : root->transform->Children()) {
-            if (!c || !c->gameObject || c->gameObject->name == "BackButton") continue;
-            UIRect r = GetUIRect(c->gameObject);
-            if (!r.valid || !r.position || !r.sizePtr) continue;
-            if (r.anchor != UIAnchor::TopLeft && r.anchor != UIAnchor::TopCenter && r.anchor != UIAnchor::TopRight) continue;
-            bottom = std::max(bottom, r.position->y + r.sizePtr->y);
-        }
+        const float bottom = LowestRow(root);
         Scene& scene = *root->scene();
         auto add = [&](const std::string& name) {
             GameObject* g = scene.CreateGameObject(name);

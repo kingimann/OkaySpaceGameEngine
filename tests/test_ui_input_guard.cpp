@@ -4,6 +4,7 @@
 #include "okay/Scene/UITemplates.hpp"
 #include <cstdio>
 #include <string>
+#include <type_traits>
 
 using namespace okay;
 
@@ -314,15 +315,18 @@ int main() {
         auto* screen = settings->GetComponent<SettingsScreen>();
         CHECK(screen != nullptr);
         if (screen) screen->Update(0.016f);
-        auto dd = [&](const char* n) { GameObject* g = s.Find(n); return g ? g->GetComponent<UIDropdown>() : nullptr; };
-        auto tg = [&](const char* n) { GameObject* g = s.Find(n); return g ? g->GetComponent<UIToggle>() : nullptr; };
-        auto txt = [&](const char* n) { GameObject* g = s.Find(n); return g ? g->GetComponent<TextRenderer>() : nullptr; };
-        UIDropdown* aa = dd("GraphicsAaDropdown");
-        UIDropdown* shadows = dd("GraphicsShadowsDropdown");
-        UIToggle* refl = tg("GraphicsReflectionsToggle");
-        UIToggle* fog = tg("GraphicsVolumetricFogToggle");
-        UIToggle* lights = tg("GraphicsManyLightsToggle");
-        UIDropdown* q = dd("QualityDropdown");
+        // The graphics rows by their names (SettingsScreen::GraphicsName: "Graphics" + the switch's key in words).
+        auto part = [&](const std::string& n, auto* none) -> decltype(none) {
+            GameObject* g = s.Find(n);
+            return g ? g->template GetComponent<std::remove_pointer_t<decltype(none)>>() : none;
+        };
+        auto txt = [&](const char* n) { return part(n, (TextRenderer*)nullptr); };
+        UIDropdown* aa = part("GraphicsAaDropdown", (UIDropdown*)nullptr);
+        UIDropdown* shadows = part("GraphicsShadowsDropdown", (UIDropdown*)nullptr);
+        UIToggle* refl = part("GraphicsReflectionsToggle", (UIToggle*)nullptr);
+        UIToggle* fog = part("GraphicsVolumetricFogToggle", (UIToggle*)nullptr);
+        UIToggle* lights = part("GraphicsManyLightsToggle", (UIToggle*)nullptr);
+        UIDropdown* q = part("QualityDropdown", (UIDropdown*)nullptr);
         CHECK(aa && shadows && refl && fog && lights && q && s.Find("GraphicsCaption"));
         if (auto* panel = settings->GetComponent<UIPanel>()) {   // the screen still fits a 720-pixel-high window, Done below the rows
             GameObject* done = s.Find("BackButton");

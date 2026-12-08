@@ -202,6 +202,7 @@ public:
         std::uint32_t rtGIUpdated = 0;           ///< probes that shot their rays this frame
         bool rtGIReset = false;                  ///< the grid changed: every probe starts again
         bool rtHistory = false;                  ///< the temporal denoise had last frame's results to blend in
+        std::uint64_t rtHistoryBytes = 0;        ///< the denoise history's two buffers (16 bytes a pixel each; 0 off)
         bool rtSsrMask = false;                  ///< the reflection pass skipped last frame's SSR hits
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
@@ -614,8 +615,9 @@ private:
     PassProgram m_rtLocalProg, m_rtLocalSkin, m_rtLocalInst;      // MODE 3: local lights' shadow rays
     ProgramHandle m_rtResolve;
     int m_rtResolveStage[7] = {0, 1, 2, 3, 4, 5, 6};   // rtShadow, rtReflect, rtLocal, rtClear, rtOut, histIn, histOut
-    // The temporal denoise's history (rtresolve.okayshader): 3 records a pixel, two buffers swapped every frame.
+    // The temporal denoise's history (rtresolve.okayshader): one packed record a pixel, two buffers swapped every frame.
     ComputeBufferHandle m_rtHist[2];
+    int m_rtHistLocals = 0;                    // the traced local lights the history was packed for
     std::uint32_t m_rtHistCap = 0;
     int m_rtHistCur = 0;
     bool m_rtHistValid = false;

@@ -12,6 +12,7 @@
 // 12 on WARP with OKAY_RENDERER_ADAPTER=warp, the job "OkayRenderer on Windows (WARP)"). Then the backend must start
 // (exit 1 if not, never a skip), and the comparisons with the old OpenGL renderer run only where it can draw ($DISPLAY).
 #include "test_framework.hpp"
+#include "test_sandbox.hpp"
 #include "renderer_box_scene.hpp"
 #include "gl_test_context.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
@@ -191,6 +192,9 @@ bool Near(const std::uint8_t* px, int r, int g, int b, int tol) {
 
 int main() {
     RUN_SUITE("okay_renderer_gl");
+    // This run's own temp folder: runs and agents share the system one, so a fixed name there can be removed or rewritten
+    // by another run in the middle of this one.
+    const okaytest::Sandbox tmpDir("okay_renderer_gl", std::string(), false);
     Backend want = Backend::OpenGL;
     const char* named = std::getenv("OKAY_RENDERER_TEST_BACKEND");
     if (named && *named && (!ParseBackend(named, want) || want == Backend::Auto || want == Backend::Software || want == Backend::Noop)) {
@@ -596,8 +600,7 @@ int main() {
         compare("toon and gradient", px, oldFrame(s, sVp, sEye, SW, SH, 1, false), 4.0, 30);
 
         // A custom surface: an unlit flat green written by the surface.
-        std::error_code tmpEc;   // the system temp folder (Windows has no /tmp)
-        const std::string path = (std::filesystem::temp_directory_path(tmpEc) / "okr_test_green.okayshader").generic_string();
+        const std::string path = tmpDir.Path("okr_test_green.okayshader");
         if (FILE* f = std::fopen(path.c_str(), "wb")) {
             std::fputs("shader \"okr test green\";\nmode unlit;\nproperty color tint = (0.0, 1.0, 0.0);\nsurface {\n  albedo = tint;\n  emission = vec3(0.0);\n}\n", f);
             std::fclose(f);
@@ -1259,7 +1262,7 @@ int main() {
                 const int chk = ((x / 8) + (y / 8)) % 2 ? 40 : 0;
                 p[0] = (std::uint8_t)(x * 4); p[1] = (std::uint8_t)(y * 3 + chk); p[2] = (std::uint8_t)(200 - chk); p[3] = 255;
             }
-        const std::string dir = std::filesystem::temp_directory_path().string();   // /tmp does not exist on Windows
+        const std::string dir = tmpDir.Dir().generic_string();
         SceneRenderer* sc = r->Scene3D();
         CHECK(sc != nullptr);
         for (tex::BcFormat bc : {tex::BcFormat::BC1, tex::BcFormat::BC3}) {
@@ -1333,7 +1336,7 @@ int main() {
     TEST_STEP("BC7 and cube .dds files: a BC7 picture drawn from its blocks, a BC1 cube map made from a file");
     {
         SceneRenderer* sc = r->Scene3D();
-        const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+        const std::string dir = tmpDir.Dir().generic_string();
         // An 8 x 8 BC7 picture, every block the colour (201, 101, 51) in mode 6, the whole chain (8, 4, 2, 1).
         tex::DdsImage d7;
         d7.format = tex::DdsFormat::BC7; d7.width = d7.height = 8;
@@ -3415,6 +3418,8 @@ int main() {
         }
         SceneRenderer::RayTracedHistory() = keep;
         std::printf("  %.1f ms a frame with the history, %.1f without (%d x %d)\n", msOn, msOff, W, H);
+        std::printf("  history memory %llu bytes (%.1f a pixel)\n", (unsigned long long)st.rtHistoryBytes, (double)st.rtHistoryBytes / (W * H));
+        CHECK(st.rtHistoryBytes == 32ull * W * H);   // one packed record a pixel in each of the two buffers
         CHECK(st.rtHistory);
         CHECK(noise[11] < n0 * 0.5);
         CHECK(noise[11] <= noise[1] + 0.01 && noise[7] <= noise[1] + 0.01);

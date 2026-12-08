@@ -2983,14 +2983,17 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
     // Ray-traced global illumination: its probe grid and records (in the results buffer, before the pixels' records).
     m_giFrame = m_giOn && RayTracedGI() && RayTracingGIPrepare(scene);
     if (!m_giFrame) m_giRecords = 0;
-    // The temporal denoise's history: two buffers of 3 records a pixel, swapped every frame (a new size starts again).
-    const std::uint32_t histRecords = 3u * (std::uint32_t)w * (std::uint32_t)h;
+    // The temporal denoise's history: two buffers of one packed record a pixel (rtresolve.okayshader: 16 bytes, 32 for the
+    // pair), swapped every frame (a new size starts again). With the history off, one record each (bound, not used).
+    const bool histOn = RayTracedHistory() > 0.0f;
+    const std::uint32_t histRecords = histOn ? (std::uint32_t)w * (std::uint32_t)h : 1u;
     if (!m_rtHist[0].Valid() || !m_rtHist[1].Valid() || m_rtHistCap != histRecords) {
         for (ComputeBufferHandle& b : m_rtHist) { m_dev.Destroy(b); b = m_dev.CreateComputeBuffer(histRecords); }
         m_rtHistCap = histRecords;
         m_rtHistValid = false;
         if (!m_rtHist[0].Valid() || !m_rtHist[1].Valid()) { m_rtHistCap = 0; return false; }
     }
+    if (!histOn) m_rtHistValid = false;
     // Without the light clusters the results have a buffer of their own.
     const std::uint32_t outRecords = m_giRecords + 4u * (std::uint32_t)w * (std::uint32_t)h;
     if (!m_clusterOn && m_rtOutCap < outRecords) {
@@ -3273,18 +3276,27 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     m_dev.SetComputeBuffer((std::uint8_t)m_rtResolveStage[6], m_rtHist[m_rtHistCur ^ 1], BufferAccess::Write);
     const float outU[4] = {(float)w, (float)h, (float)base, m_rtHistValid ? 1.0f : 2.0f};
     m_stats.rtHistory = m_rtHistValid && RayTracedHistory() > 0.0f;
+    m_stats.rtHistoryBytes = (std::uint64_t)m_rtHistCap * 16u * 2u;
     m_stats.rtSsrMask = ssrMask.Valid();
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtOut"), outU);
     const Mat4 inv = vp.Inverse();
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtInv"), inv.m);
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtPrev"), m_rtPrevVp.m);
     const float camU[4] = {eye.x, eye.y, eye.z, caps.originBottomLeft ? 1.0f : 0.0f};
-    const float histU[4] = {m_rtPrevEye.x, m_rtPrevEye.y, m_rtPrevEye.z, m_rtHistValid ? std::min(std::max(RayTracedHistory(), 0.0f), 0.98f) : 0.0f};
+    // The packed history's local lights: as many as are traced, with as many bits each as fit (12, 8 or 6); another count
+    // reads the last frame's record another way, so the history starts again.
+    const int locals = (int)std::min<std::uint32_t>(m_stats.rtLocalLights, 4u);
+    if (locals != m_rtHistLocals) { m_rtHistValid = false; m_rtHistLocals = locals; }
+    const bool histOn = RayTracedHistory() > 0.0f && m_rtHistCap == (std::uint32_t)w * (std::uint32_t)h;
+    const float histU[4] = {m_rtPrevEye.x, m_rtPrevEye.y, m_rtPrevEye.z,
+                            (histOn && m_rtHistValid) ? std::min(std::max(RayTracedHistory(), 0.0f), 0.98f) : 0.0f};
+    const float packU[4] = {(float)locals, locals <= 2 ? 4096.0f : locals == 3 ? 256.0f : 64.0f, histOn ? 1.0f : 0.0f, 0.0f};
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtCam"), camU);
     m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtHist"), histU);
+    m_dev.SetUniform(m_dev.FindUniform(m_rtResolve, "u_rtPack"), packU);
     m_dev.Dispatch(kLocalViewBase, m_rtResolve, ((std::uint32_t)w + 7u) / 8u, ((std::uint32_t)h + 7u) / 8u);
     m_rtHistCur ^= 1;
-    m_rtHistValid = true;
+    m_rtHistValid = histOn;
     m_rtPrevVp = vp;
     m_rtPrevEye = eye;
     m_rtU[0] = 1.0f; m_rtU[1] = (float)w; m_rtU[2] = (float)base;

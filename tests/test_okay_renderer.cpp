@@ -2,6 +2,7 @@
 // override, the scene path on bgfx's Noop renderer (every call accepted, nothing drawn: the API and
 // the frame logic), the software renderer as the fallback, and the C interface. Pixels on a real API: okay_renderer_gl.
 #include "test_framework.hpp"
+#include "test_sandbox.hpp"
 #include "renderer_box_scene.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
@@ -1026,7 +1027,8 @@ int main() {
             "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
             "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
             "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]}";
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "okr_roughness_test";
+        const okaytest::Sandbox tmpDir("okr_roughness", std::string(), false);   // this run's own (runs share the temp folder)
+        const std::filesystem::path dir = tmpDir.Dir();
         std::filesystem::create_directories(dir);
         const std::string file = (dir / "two.gltf").string();
         { std::ofstream f(file, std::ios::binary); f << gltf; }

@@ -840,8 +840,9 @@ area lights; MSAA edges read the nearest pixel's traced value. Direct3D 11 /
 
 **Round 3 (same branch, 2026-12-07, with stage 6's TAA, SSR, clusters and physically based light merged in).**
 1. *Temporal denoise.* The trace passes turn their noise every frame (`u_rtFrame.x`: the frame times the golden ratio,
-   fractional part, added to the interleaved gradient noise). rtresolve.okayshader keeps a history: two buffers of 3
-   records a pixel (sun and occlusion, local shadows, reflection), swapped every frame. Each pixel finds where it was last
+   fractional part, added to the interleaved gradient noise). rtresolve.okayshader keeps a history: two buffers of one
+   packed record a pixel (sun and occlusion, distance, reflection, local shadows; see the memory line below), swapped
+   every frame. Each pixel finds where it was last
    frame with last frame's view-projection (with its TAA jitter) and takes that history only if the distance from the
    eye there matches (a point hidden last frame starts again). The history is clipped to this frame's 3 x 3 neighbourhood
    (mean plus or minus 3 standard deviations, plus 0.05; Salvi 2016's variance clipping), then `RayTracedHistory()` (0.85)
@@ -881,8 +882,12 @@ RayScene's records exactly (744 triangles, 511 nodes, 9 depths). `okr_shaders`: 
 (192 x 192; a second run on a quieter machine 23.8 against 24.6, so within noise); SSR first with its mask 67.0 ms against
 60.5 with the rays alone (160 x 120; second run 23.3 against 20.1, about 15 % for the SSR pass and its mask); GPU skinning of a 30,720-triangle
 mesh 50.1 ms a frame against 44.1 ms skinned on the CPU (llvmpipe runs the "GPU" on the CPU, so this says nothing about a
-GPU; real-GPU speed unverified). Memory: the history is 2 buffers x 3 records x 16 bytes = 96 bytes a pixel, about 199 MB
-at 1920 x 1080 (large: half-float records would halve it; not done). GPU skinning: 48 bytes a triangle of corners and
+GPU; real-GPU speed unverified). Memory: the history is packed into one record a pixel (rtresolve.okayshader's header: sun and
+occlusion 12 bits each, distance as a 12-bit log code with 0.34 % steps, the reflection's hit share 12 bits and colour
+8 bits a channel as c / (1 + c), the traced local lights 12, 8 or 6 bits each for up to 2, 3 or 4 of them; whole numbers a
+32-bit float holds exactly), so 2 buffers x 16 bytes = 32 bytes a pixel: 66 MB at 1920 x 1080, 265 MB at 3840 x 2160
+(it was 96 bytes a pixel, 199 MB at 1080p). With `RayTracedHistory()` 0 the buffers are one record each.
+`Stats::rtHistoryBytes`. The tests' results stayed within their tolerances (flicker at frame 12: 0.010 against 0.009). GPU skinning: 48 bytes a triangle of corners and
 2 x 32 bytes a node of boxes, plus its tables.
 
 **Round 3 not done:** the history is rejected only by distance (a camera cut at the same distance keeps a frame of old

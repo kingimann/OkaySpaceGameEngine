@@ -704,6 +704,13 @@ UI::Rect FramedBar(float frac, const char* text, UI::Color32 fill, float width =
 UI::Color32 Rgbf(float r, float g, float b) { return UI::RGBA(B(r), B(g), B(b)); }
 } // namespace
 
+// UI round 13 (audit item 54): the next text goes on the same line when all of it fits there, else on the next line (in a narrow
+// Profiler, or at 150%, "16.7ms=60FPS  33.3ms=30FPS" and the "| avg ... peak" readout ran off the panel's right edge).
+static void SameLineIfFits(const char* text) {
+    UI::SameLine();
+    if (UI::GetContentRegionAvail().x + 0.5f < UI::CalcTextWidth(text)) UI::NewLine();
+}
+
 ProfilerResult DrawProfiler(ProfilerModel& m, float x, float y, float w, float h) {
     ProfilerResult res;
     const int n = ProfilerFrameCount(m);
@@ -727,7 +734,7 @@ ProfilerResult DrawProfiler(ProfilerModel& m, float x, float y, float w, float h
                 res.frameSlider = UI::GetItemRect();
             }
         } else UI::TextDisabled("(pause to scrub frames)");
-        UI::SameLine(); UI::TextDisabled("16.7ms=60FPS  33.3ms=30FPS");
+        SameLineIfFits("16.7ms=60FPS  33.3ms=30FPS"); UI::TextDisabled("16.7ms=60FPS  33.3ms=30FPS");
 
         // ---- the timeline graphs, oldest to newest ----
         const std::string ov = ProfilerOverlay(m);
@@ -755,9 +762,9 @@ ProfilerResult DrawProfiler(ProfilerModel& m, float x, float y, float w, float h
         char t[128];
         std::snprintf(t, sizeof(t), "Frame %.2f ms (%.0f FPS)", m.frameMs, m.frameMs > 0.001 ? 1000.0 / m.frameMs : 0.0);
         UI::Text(t);
-        std::snprintf(t, sizeof(t), "CPU %.2f", m.cpuMs); UI::SameLine(); UI::TextColored(140, 204, 255, t);
-        std::snprintf(t, sizeof(t), "GPU %.2f", m.gpuMs); UI::SameLine(); UI::TextColored(255, 199, 115, t);
-        std::snprintf(t, sizeof(t), "| avg %.2f  peak %.2f", m.avg, m.peak); UI::SameLine(); UI::Text(t);
+        std::snprintf(t, sizeof(t), "CPU %.2f", m.cpuMs); SameLineIfFits(t); UI::TextColored(140, 204, 255, t);
+        std::snprintf(t, sizeof(t), "GPU %.2f", m.gpuMs); SameLineIfFits(t); UI::TextColored(255, 199, 115, t);
+        std::snprintf(t, sizeof(t), "| avg %.2f  peak %.2f", m.avg, m.peak); SameLineIfFits(t); UI::Text(t);
         std::snprintf(t, sizeof(t), "Meshes %d    Triangles %d    Particles %d", m.meshes, m.triangles, m.particles);
         UI::Text(t);
 

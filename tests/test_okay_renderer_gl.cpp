@@ -1324,7 +1324,7 @@ int main() {
     TEST_STEP("BC7 and cube .dds files: a BC7 picture drawn from its blocks, a BC1 cube map made from a file");
     {
         SceneRenderer* sc = r->Scene3D();
-        const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+        const std::string dir = std::filesystem::temp_directory_path().string();   // /tmp does not exist on Windows
         // An 8 x 8 BC7 picture, every block the colour (201, 101, 51) in mode 6, the whole chain (8, 4, 2, 1).
         tex::DdsImage d7;
         d7.format = tex::DdsFormat::BC7; d7.width = d7.height = 8;

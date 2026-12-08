@@ -4919,7 +4919,7 @@ static void SyncOutboxFile(const std::string& user) {
         std::ifstream f(OutboxFile(user), std::ios::binary);
         std::stringstream ss; ss << f.rdbuf();
         savedText = ss.str();
-        const auto back = okay::chat::ResumeQueue(okay::chat::DecodeQueue(savedText), (long)std::time(nullptr));
+        const auto back = okay::chat::ResumeQueue(okay::chat::DecodeQueue(savedText), (std::int64_t)std::time(nullptr));
         if (back.empty()) return;
         okay::thr::LockMutex(g_outMutex);
         for (const auto& m : back) {

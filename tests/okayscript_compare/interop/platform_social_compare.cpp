@@ -322,7 +322,7 @@ int main() {
         Same(PL(ad::JsonStringArray(json, key)), 5, P(json) + P(key), "JsonStringArray");
         Same(PL(ad::JsonFieldValues(json, key)), 6, P(json) + P(key), "JsonFieldValues");
         std::vector<std::string> nums;
-        for (long v : ad::JsonNumberValues(json, key)) nums.push_back(std::to_string(v));
+        for (std::int64_t v : ad::JsonNumberValues(json, key)) nums.push_back(std::to_string(v));
         Same(PL(nums), 7, P(json) + P(key), "JsonNumberValues");
     }
     Report("account JSON readers");

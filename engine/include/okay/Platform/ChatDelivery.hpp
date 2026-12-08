@@ -44,7 +44,7 @@ namespace chat {
 
 constexpr int kMaxBodyChars = 4000;   // docs/sql/chat_invites.sql okay_private.chat_limits
 constexpr int kMaxPerMinute = 30;
-constexpr long kGiveUpSeconds = 7L * 86400L;
+constexpr std::int64_t kGiveUpSeconds = std::int64_t(7) * 86400;
 
 // ---- client ids --------------------------------------------------------------------------------
 
@@ -104,11 +104,11 @@ inline int RetryDelaySeconds(int attempts) {
 struct QueuedMessage {
     std::string clientId;
     std::string toUid;      ///< a DM to this user, or
-    long toGroup = 0;       ///< a group chat, or
-    long toChannel = 0;     ///< a community server channel
+    std::int64_t toGroup = 0;       ///< a group chat, or
+    std::int64_t toChannel = 0;     ///< a community server channel
     std::string body;
-    long replyTo = 0;
-    long created = 0;       ///< unix seconds when written
+    std::int64_t replyTo = 0;
+    std::int64_t created = 0;       ///< unix seconds when written
     int attempts = 0;       ///< failed sends so far
 };
 
@@ -136,12 +136,13 @@ inline std::vector<std::string> TabFields(const std::string& line) {
     return f;
 }
 /// strtol's whole-field rule, read by okay::numparse on every platform: the number when the field (up to a zero byte, as
-/// before) is all number, else 0; past `long`, held to it.
-inline long ToLong(const std::string& s) {
+/// before) is all number, else 0; past 64 bits, held to them. 64 bits on every platform: `long` is 32 bits on Windows,
+/// where a stored id or time past 2^31 used to be cut to LONG_MAX.
+inline std::int64_t ToLong(const std::string& s) {
     const std::string_view t(s.c_str());
     std::int64_t v = 0;
     if (okay::numparse::ReadLong(t, v) != t.size()) return 0;
-    return v > (std::int64_t)LONG_MAX ? LONG_MAX : v < (std::int64_t)LONG_MIN ? LONG_MIN : (long)v;
+    return v;
 }
 }  // namespace detail
 
@@ -177,11 +178,11 @@ inline std::vector<QueuedMessage> DecodeQueue(const std::string& text) {
     return out;
 }
 /// A queued message older than a week is dropped rather than posted late.
-inline bool ShouldGiveUp(const QueuedMessage& m, long now) { return m.created > 0 && now - m.created > kGiveUpSeconds; }
+inline bool ShouldGiveUp(const QueuedMessage& m, std::int64_t now) { return m.created > 0 && now - m.created > kGiveUpSeconds; }
 
 /// The queue read back after a restart: what is not too old, once per client id, with the tries counted from 0 again
 /// (the connection may be back). The same client ids are kept, so a message that did arrive is not stored twice.
-inline std::vector<QueuedMessage> ResumeQueue(const std::vector<QueuedMessage>& q, long now) {
+inline std::vector<QueuedMessage> ResumeQueue(const std::vector<QueuedMessage>& q, std::int64_t now) {
     std::vector<QueuedMessage> out;
     std::set<std::string> ids;
     for (QueuedMessage m : q) {

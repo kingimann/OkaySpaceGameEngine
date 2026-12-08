@@ -1,0 +1,1 @@
+bad/ref_same_item_index.okay:21:47: error OS2049: `bodies` is lent to be changed twice in this call

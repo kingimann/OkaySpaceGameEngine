@@ -1,0 +1,5 @@
+thread 0: own 500, spawned 321
+thread 1: own 500, spawned 321
+thread 2: own 500, spawned 321
+thread 3: own 500, spawned 321
+total 3200

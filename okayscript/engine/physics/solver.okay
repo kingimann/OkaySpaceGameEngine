@@ -1,0 +1,559 @@
+module engine.physics.solver
+import okay.math
+import engine.math.vec3 as v3
+import engine.physics.pmath as pm
+import engine.physics.shape as sh
+import engine.physics.world_data as wd
+import engine.physics.joint as jt
+
+// The island solver of the physics core's world (engine/src/Physics/Core/Solver.cpp, okay::phys::SolveIsland) in
+// OkayScript, for the physics port (docs/status/okayscript_migration.md, "Physics"; design note 95, part 2): sequential
+// impulses with warm starting, friction (a cone or a pyramid), the block solver for a manifold's normal points,
+// restitution as a separate pass, rolling resistance, then a position pass. Every function does the same float
+// operations in the same order as the C++. Two changes of shape, not of result: a contact point keeps a copy of its
+// pair's impulses (the C++ keeps a pointer into the ContactPair), read when the island is set up and written back at the
+// end (each contact is in one island and nothing else reads it in between); and a contact's two solver bodies are taken
+// out of the list, changed and put back (two refs into one list cannot be held at once, design note 95).
+//
+// Written from our own C++ (Solver.cpp), itself written from: E. Catto, "Iterative Dynamics with Temporal Coherence"
+// (2005) and "Fast and Simple Physics using Sequential Impulses" (GDC 2006); E. Catto, "Continuous Collision" (GDC
+// 2013) for speculative contacts; K. Erleben, PhD thesis (2004), ch. 6 for the position pass; Coulomb friction as a
+// cone or a pyramid; the direct method for small linear complementarity problems (K. Murty, "Linear Complementarity,
+// Linear and Nonlinear Programming", 1988, ch. 1). No outside source. Our own code.
+
+const float STATIC_SPEED = 0.12   // m/s: below this sliding speed a contact uses its still grip
+
+struct CPoint {
+    internal v3.Vec3 n            // normal and friction directions of this point
+    internal v3.Vec3 t1
+    internal v3.Vec3 t2
+    internal v3.Vec3 rA           // arms from the centres of mass (world) at the start of the step
+    internal v3.Vec3 rB
+    internal v3.Vec3 cA           // contact points relative to the centres of mass, in each body's frame (position pass)
+    internal v3.Vec3 cB
+    internal float nMass
+    internal float[2] tMass
+    internal float bias           // speculative room: separation / dt when apart
+    internal float relVel         // normal speed before the solve
+    internal float normalImpulse  // the pair's impulses (ContactPointState), written back at the end
+    internal float[2] tangentImpulse
+    internal float maxNormalImpulse
+}
+
+struct CSolver {
+    internal int ci               // index in World.contacts
+    internal int a
+    internal int b
+    internal v3.Vec3 n
+    internal v3.Vec3 t1
+    internal v3.Vec3 t2
+    internal float friction
+    internal float restitution
+    internal float rolling
+    internal float staticFriction
+    internal float positionCorrection
+    internal int count
+    internal bool mixed
+    internal CPoint[4] p
+    internal v3.Vec3 rollImpulse
+    internal float rollRadius
+}
+
+struct FixedSlot {
+    internal unsigned int id
+    internal int slot
+}
+
+function V0() -> v3.Vec3 { return pm.Zero() }
+function MaxF(float a, float b) -> float { return pm.MaxF(a, b) }
+function MinF(float a, float b) -> float { return pm.MinF(a, b) }
+
+function Apply(ref wd.SolverBody A, ref wd.SolverBody B, v3.Vec3 P, v3.Vec3 rA, v3.Vec3 rB) {
+    if (A.dynamic) {
+        A.v -= pm.Mul(A.invMassAxis, P)
+        A.w -= pm.MulV(A.invI, pm.Cross(rA, P))
+    }
+    if (B.dynamic) {
+        B.v += pm.Mul(B.invMassAxis, P)
+        B.w += pm.MulV(B.invI, pm.Cross(rB, P))
+    }
+}
+
+// All the normal constraints of one manifold at once (a small LCP: impulses x >= 0, normal speeds w = K x + b >= 0,
+// x_i w_i = 0), by trying the active sets from "all points push" down to "none" and taking the first consistent one;
+// K gets a tiny diagonal term so four points on a face pick the evenly spread answer. Returns the summed impulse.
+function BlockNormal(ref CSolver c, ref wd.SolverBody A, ref wd.SolverBody B) -> float {
+    int n = c.count
+    float[16] K
+    float[4] b
+    float[4] a
+    v3.Vec3[4] ra
+    v3.Vec3[4] rb
+    for i in 0..n {
+        ra[i] = pm.Cross(c.p[i].rA, c.n)
+        rb[i] = pm.Cross(c.p[i].rB, c.n)
+        a[i] = c.p[i].normalImpulse
+    }
+    float linA = if (A.dynamic) pm.Dot(c.n, pm.Mul(A.invMassAxis, c.n)) else 0.0
+    float linB = if (B.dynamic) pm.Dot(c.n, pm.Mul(B.invMassAxis, c.n)) else 0.0
+    float lin = linA + linB
+    float diag = 0.0
+    for i in 0..n {
+        for j in 0..n {
+            float k = lin
+            if (A.dynamic) { k += pm.Dot(ra[i], pm.MulV(A.invI, ra[j])) }
+            if (B.dynamic) { k += pm.Dot(rb[i], pm.MulV(B.invI, rb[j])) }
+            K[i * 4 + j] = k
+            if (i == j) { diag = MaxF(diag, k) }
+        }
+    }
+    float reg = 0.0001 * diag + 0.000000000001
+    for i in 0..n { K[i * 5] += reg }
+    for i in 0..n {
+        float vn = pm.Dot(wd.VelAt(B, c.p[i].rB) - wd.VelAt(A, c.p[i].rA), c.n) + c.p[i].bias
+        float ka = 0.0
+        for j in 0..n { ka += K[i * 4 + j] * a[j] }
+        b[i] = vn - ka   // the normal speed with the accumulated impulses taken out
+    }
+    // active sets, biggest first
+    int[16] order = [15, 7, 11, 13, 14, 3, 5, 6, 9, 10, 12, 1, 2, 4, 8, 0]
+    if (n == 3) {
+        order = [7, 3, 5, 6, 1, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    } else if (n != 4) {
+        order = [3, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    }
+    int sets = 1 << n
+    float[4] x = [0.0, 0.0, 0.0, 0.0]
+    bool found = false
+    for (int si = 0; si < sets && !found; si++) {
+        int mask = order[si]
+        int[4] idx
+        int m = 0
+        for i in 0..n {
+            if ((mask & (1 << i)) != 0) {
+                idx[m] = i
+                m += 1
+            }
+        }
+        float[20] M   // m rows of m + 1 (the right-hand side last), 5 to a row
+        for r in 0..m {
+            for cc in 0..m { M[r * 5 + cc] = K[idx[r] * 4 + idx[cc]] }
+            M[r * 5 + m] = -b[idx[r]]
+        }
+        bool ok = true
+        for (int col = 0; col < m && ok; col++) {   // Gaussian elimination with partial pivoting
+            int piv = col
+            for (int r = col + 1; r < m; r++) {
+                if (math.Abs(M[r * 5 + col]) > math.Abs(M[piv * 5 + col])) { piv = r }
+            }
+            if (math.Abs(M[piv * 5 + col]) < 0.00000000000000000001) {
+                ok = false
+                break
+            }
+            if (piv != col) {
+                for (int cc = 0; cc <= m; cc++) {
+                    float t = M[piv * 5 + cc]
+                    M[piv * 5 + cc] = M[col * 5 + cc]
+                    M[col * 5 + cc] = t
+                }
+            }
+            for r in 0..m {
+                if (r == col) { continue }
+                float f = M[r * 5 + col] / M[col * 5 + col]
+                for (int cc = col; cc <= m; cc++) { M[r * 5 + cc] -= f * M[col * 5 + cc] }
+            }
+        }
+        if (!ok) { continue }
+        float[4] xs = [0.0, 0.0, 0.0, 0.0]
+        for r in 0..m {
+            xs[idx[r]] = M[r * 5 + m] / M[r * 5 + r]
+            if (xs[idx[r]] < 0.0) { ok = false }
+        }
+        if (!ok) { continue }
+        for (int i = 0; i < n && ok; i++) {   // the points left out must not be closing
+            if ((mask & (1 << i)) != 0) { continue }
+            float wv = b[i]
+            for j in 0..n { wv += K[i * 4 + j] * xs[j] }
+            if (wv < -0.000001) { ok = false }
+        }
+        if (!ok) { continue }
+        for i in 0..n { x[i] = xs[i] }
+        found = true
+    }
+    float sum = 0.0
+    if (!found) {   // (degenerate numbers: one point at a time)
+        for i in 0..n {
+            float vn = pm.Dot(wd.VelAt(B, c.p[i].rB) - wd.VelAt(A, c.p[i].rA), c.n)
+            float o = c.p[i].normalImpulse
+            float nw = MaxF(o - c.p[i].nMass * (vn + c.p[i].bias), 0.0)
+            c.p[i].normalImpulse = nw
+            c.p[i].maxNormalImpulse = MaxF(c.p[i].maxNormalImpulse, nw)
+            Apply(ref A, ref B, c.n * (nw - o), c.p[i].rA, c.p[i].rB)
+            sum += nw
+        }
+        return sum
+    }
+    for i in 0..n {
+        float d = x[i] - a[i]
+        c.p[i].normalImpulse = x[i]
+        c.p[i].maxNormalImpulse = MaxF(c.p[i].maxNormalImpulse, x[i])
+        Apply(ref A, ref B, c.n * d, c.p[i].rA, c.p[i].rB)
+        sum += x[i]
+    }
+    return sum
+}
+
+// The steps of SolveIsland for one contact (design note 98: the two bodies are lent in place from the island's list,
+// `ref sb[c.a], ref sb[c.b]`, where the port copied them out and back; a contact's two slots always differ).
+function WarmStartContact(ref CSolver c, ref wd.SolverBody A, ref wd.SolverBody B) {
+    for k in 0..c.count {
+        CPoint p = c.p[k]
+        v3.Vec3 P = p.n * p.normalImpulse + p.t1 * p.tangentImpulse[0] + p.t2 * p.tangentImpulse[1]
+        Apply(ref A, ref B, P, p.rA, p.rB)
+    }
+}
+
+function SolveContact(ref CSolver c, ref wd.SolverBody A, ref wd.SolverBody B, int it, bool blockNormals, float ks,
+                      wd.SolveSettings s) {
+    // friction first (it is bounded by the normal impulse of the last pass), then the normal, which wins
+    for kk in 0..c.count {
+        int k = if ((it & 1) != 0) c.count - 1 - kk else kk
+        ref CPoint p = c.p[k]
+        v3.Vec3 dv = wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA)
+        // the still grip holds while the two barely slide against each other
+        float coef = c.friction
+        if (c.staticFriction > c.friction) {
+            float s1 = pm.Dot(dv, p.t1)
+            float s2 = pm.Dot(dv, p.t2)
+            if (s1 * s1 + s2 * s2 < ks * ks) { coef = c.staticFriction }
+        }
+        float maxF = coef * p.normalImpulse
+        if (s.frictionCone) {
+            float l1 = -p.tMass[0] * pm.Dot(dv, p.t1)
+            float l2 = -p.tMass[1] * pm.Dot(dv, p.t2)
+            float o1 = p.tangentImpulse[0]
+            float o2 = p.tangentImpulse[1]
+            float n1 = o1 + l1
+            float n2 = o2 + l2
+            float len = math.Sqrt(n1 * n1 + n2 * n2)
+            if (len > maxF) {
+                float sc = if (len > 0.0) maxF / len else 0.0
+                n1 *= sc
+                n2 *= sc
+            }
+            p.tangentImpulse[0] = n1
+            p.tangentImpulse[1] = n2
+            Apply(ref A, ref B, p.t1 * (n1 - o1) + p.t2 * (n2 - o2), p.rA, p.rB)
+        } else {
+            for t in 0..2 {
+                v3.Vec3 tn = if (t == 0) p.t1 else p.t2
+                v3.Vec3 dvt = wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA)
+                float l = -p.tMass[t] * pm.Dot(dvt, tn)
+                float o = p.tangentImpulse[t]
+                float nw = MinF(MaxF(o + l, -maxF), maxF)
+                p.tangentImpulse[t] = nw
+                Apply(ref A, ref B, tn * (nw - o), p.rA, p.rB)
+            }
+        }
+    }
+    float sumN = 0.0
+    if (c.count >= 2 && blockNormals && !c.mixed) {
+        sumN = BlockNormal(ref c, ref A, ref B)
+    } else {
+        // (the points are visited forward on even passes and backward on odd ones, so no corner is always first)
+        for kk in 0..c.count {
+            int k = if ((it & 1) != 0) c.count - 1 - kk else kk
+            ref CPoint p = c.p[k]
+            float vn = pm.Dot(wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA), p.n)
+            float l = -p.nMass * (vn + p.bias)
+            float o = p.normalImpulse
+            float nw = MaxF(o + l, 0.0)
+            p.normalImpulse = nw
+            p.maxNormalImpulse = MaxF(p.maxNormalImpulse, nw)
+            Apply(ref A, ref B, p.n * (nw - o), p.rA, p.rB)
+            sumN += nw
+        }
+    }
+    // rolling resistance: an angular friction that resists the relative spin, bounded by the normal push
+    // times rolling * radius (the round body's lever)
+    if (c.rolling > 0.0 && sumN > 0.0 && (A.dynamic || B.dynamic)) {
+        v3.Vec3 wr = B.w - A.w
+        float ws = pm.Len(wr)
+        if (ws > 0.000000001) {
+            v3.Vec3 dir = wr * (1.0 / ws)
+            float m = wd.AngEffMass(A, B, dir)
+            v3.Vec3 old = c.rollImpulse
+            v3.Vec3 nw = old - dir * (m * ws)
+            float maxR = c.rolling * sumN * MaxF(c.rollRadius, 0.05)
+            float l = pm.Len(nw)
+            if (l > maxR) { nw = nw * (maxR / l) }
+            v3.Vec3 d = nw - old
+            c.rollImpulse = nw
+            wd.ApplyAngular(ref A, -d)
+            wd.ApplyAngular(ref B, d)
+        }
+    }
+}
+
+function RestituteContact(ref CSolver c, ref wd.SolverBody A, ref wd.SolverBody B, wd.SolveSettings s) {
+    for k in 0..c.count {
+        ref CPoint p = c.p[k]
+        if (p.relVel > -s.restitutionThreshold || p.maxNormalImpulse <= 0.0) { continue }
+        float vn = pm.Dot(wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA), p.n)
+        float l = -p.nMass * (vn + c.restitution * p.relVel)
+        float o = p.normalImpulse
+        float nw = MaxF(o + l, 0.0)
+        p.normalImpulse = nw
+        Apply(ref A, ref B, p.n * (nw - o), p.rA, p.rB)
+    }
+}
+
+function PushApart(CSolver c, ref wd.SolverBody A, ref wd.SolverBody B, wd.SolveSettings s) {
+    if (!A.dynamic && !B.dynamic) { return }
+    for k in 0..c.count {
+        CPoint p = c.p[k]
+        v3.Vec3 rA = pm.Rotate(A.q, p.cA)
+        v3.Vec3 rB = pm.Rotate(B.q, p.cB)
+        float sep = pm.Dot((B.com + rB) - (A.com + rA), p.n)
+        float C = MaxF(MinF(c.positionCorrection * (sep + s.linearSlop), 0.0), -s.maxCorrection)
+        if (C >= 0.0) { continue }
+        float m = wd.EffMass(A, B, rA, rB, p.n)
+        v3.Vec3 P = p.n * (-C * m)
+        if (A.dynamic) {
+            A.com -= pm.Mul(A.invMassAxis, P)
+            A.q = pm.Integrate(A.q, pm.MulV(A.invI, pm.Cross(rA, P)) * -1.0, 1.0)
+        }
+        if (B.dynamic) {
+            B.com += pm.Mul(B.invMassAxis, P)
+            B.q = pm.Integrate(B.q, pm.MulV(B.invI, pm.Cross(rB, P)), 1.0)
+        }
+    }
+}
+
+// The solver slot of a body (0 = the fixed world): a dynamic body of this island has its own; any other body gets a
+// fixed slot the first time it is asked for.
+function SlotOf(ref wd.World w, ref List<wd.SolverBody> sb, ref List<FixedSlot> fixed, unsigned int id) -> int {
+    if (id == wd.INVALID) { return 0 }
+    wd.Body b = w.bodies[wd.Ix(id)]
+    if (b.type == wd.DYNAMIC && b.awake && b.slot >= 0 && (b.slot as unsigned long) < sb.Length() &&
+        sb[b.slot as unsigned long].id == id) {
+        return b.slot
+    }
+    for (unsigned long i = 0; i < fixed.Length(); i++) {
+        if (fixed[i].id == id) { return fixed[i].slot }
+    }
+    wd.SolverBody x = wd.EmptySolverBody()
+    x.id = id
+    x.dynamic = false
+    x.com = b.com
+    x.q = b.xf.q
+    x.localCom = b.localCom
+    if (b.type == wd.KINEMATIC) {
+        x.v = b.v
+        x.w = b.w
+    }
+    sb.Push(x)
+    int slot = (sb.Length() - 1) as int
+    fixed.Push(FixedSlot { id = id, slot = slot })
+    return slot
+}
+
+public function SolveIsland(ref wd.World w, wd.IslandWork is, wd.SolveSettings s) {
+    float dt = s.dt
+    float invDt = 1.0 / dt
+    List<wd.SolverBody> sb = List<wd.SolverBody>()
+    sb.Reserve(is.bodies.Length() + 8)
+    sb.Push(wd.EmptySolverBody())   // slot 0: the fixed world
+    List<FixedSlot> fixed = List<FixedSlot>()   // static and kinematic bodies this island reads
+
+    for (unsigned long bi = 0; bi < is.bodies.Length(); bi++) {
+        unsigned int id = is.bodies[bi]
+        ref wd.Body b = w.bodies.At(wd.Ix(id))
+        b.slot = sb.Length() as int
+        wd.SolverBody x = wd.EmptySolverBody()
+        x.id = id
+        x.dynamic = true
+        x.com = b.com
+        x.q = b.xf.q
+        x.localCom = b.localCom
+        x.invMass = b.invMass
+        for k in 0..3 { pm.Set(ref x.invMassAxis, k, if (wd.Bit(b.lockLin, k)) 0.0 else b.invMass) }
+        x.lockAng = b.lockAng
+        x.invI = wd.WorldInvInertia(b.invInertiaLocal, b.xf.q, b.lockAng)
+        // integrate forces into velocity (semi-implicit Euler)
+        v3.Vec3 v = b.v + (s.gravity * b.gravityScale + b.force * b.invMass) * dt
+        v3.Vec3 av = b.w + pm.MulV(x.invI, b.torque) * dt
+        v = v * (1.0 / (1.0 + dt * b.linDamp))
+        av = av * (1.0 / (1.0 + dt * b.angDamp))
+        for k in 0..3 {
+            if (wd.Bit(b.lockLin, k)) { pm.Set(ref v, k, 0.0) }
+            if (wd.Bit(b.lockAng, k)) { pm.Set(ref av, k, 0.0) }
+        }
+        b.force = pm.Zero()
+        b.torque = pm.Zero()
+        x.v = v
+        x.w = av
+        sb.Push(x)
+    }
+
+    // ---- contacts ----
+    List<CSolver> cs = List<CSolver>()
+    cs.Reserve(is.contacts.Length())
+    for (unsigned long ii = 0; ii < is.contacts.Length(); ii++) {
+        int ci = is.contacts[ii]
+        wd.ContactPair cp = w.contacts[ci as unsigned long]
+        wd.Collider ca = w.colliders[wd.Ix(cp.a)]
+        wd.Collider cb = w.colliders[wd.Ix(cp.b)]
+        CSolver c = CSolver()
+        c.ci = ci
+        c.a = SlotOf(ref w, ref sb, ref fixed, ca.body)
+        c.b = SlotOf(ref w, ref sb, ref fixed, cb.body)
+        c.n = cp.normal
+        v3.Vec3 t1 = V0()
+        v3.Vec3 t2 = V0()
+        pm.Basis(c.n, ref t1, ref t2)   // (field-level borrows: not yet, design note 95)
+        c.t1 = t1
+        c.t2 = t2
+        c.friction = cp.friction
+        c.positionCorrection = MaxF(s.positionCorrection, MaxF(ca.def.positionCorrection, cb.def.positionCorrection))
+        c.restitution = cp.restitution
+        c.rolling = cp.rolling
+        c.staticFriction = cp.staticFriction
+        int kindA = wd.ShapeKind(ca.def.shape)
+        int kindB = wd.ShapeKind(cb.def.shape)
+        float innerB = if (kindB == sh.PLANE) 1e30 else wd.InnerRadius(cb.def.shape)
+        c.rollRadius = MaxF(MinF(wd.InnerRadius(ca.def.shape), innerB), 0.0)
+        if (kindB != sh.PLANE && kindA == sh.PLANE) { c.rollRadius = wd.InnerRadius(cb.def.shape) }
+        c.count = cp.count
+        c.mixed = cp.mixed
+        wd.Body BA = w.bodies[wd.Ix(ca.body)]
+        wd.Body BB = w.bodies[wd.Ix(cb.body)]
+        wd.SolverBody A = sb[c.a as unsigned long]
+        wd.SolverBody B = sb[c.b as unsigned long]
+        for k in 0..cp.count {
+            wd.ContactPointState st = cp.pts[k]
+            v3.Vec3 pA = pm.Apply(BA.xf, st.localA)
+            v3.Vec3 pB = pm.Apply(BB.xf, st.localB)
+            ref CPoint p = c.p[k]
+            p.rA = pA - A.com
+            p.rB = pB - B.com
+            p.cA = st.localA - BA.localCom
+            p.cB = st.localB - BB.localCom
+            if (cp.mixed) {
+                p.n = st.normal
+                v3.Vec3 u1 = V0()
+                v3.Vec3 u2 = V0()
+                pm.Basis(p.n, ref u1, ref u2)
+                p.t1 = u1
+                p.t2 = u2
+            } else {
+                p.n = c.n
+                p.t1 = c.t1
+                p.t2 = c.t2
+            }
+            p.nMass = wd.EffMass(A, B, p.rA, p.rB, p.n)
+            p.tMass[0] = wd.EffMass(A, B, p.rA, p.rB, p.t1)
+            p.tMass[1] = wd.EffMass(A, B, p.rA, p.rB, p.t2)
+            p.relVel = pm.Dot(wd.VelAt(B, p.rB) - wd.VelAt(A, p.rA), p.n)
+            p.bias = if (st.separation > 0.0) st.separation * invDt else 0.0
+            p.maxNormalImpulse = 0.0
+            if (s.warmStarting) {
+                p.normalImpulse = st.normalImpulse
+                p.tangentImpulse = st.tangentImpulse
+            }
+        }
+        cs.Push(c)
+    }
+
+    // ---- joints ----
+    List<jt.JointSolver> js = List<jt.JointSolver>()
+    js.Reserve(is.joints.Length())
+    for (unsigned long ji = 0; ji < is.joints.Length(); ji++) {
+        unsigned int id = is.joints[ji]
+        wd.JointDef d = w.joints[wd.Ix(id)].def
+        int a = SlotOf(ref w, ref sb, ref fixed, d.bodyA)
+        int b = SlotOf(ref w, ref sb, ref fixed, d.bodyB)
+        wd.SolverBody A = sb[a as unsigned long]
+        wd.SolverBody B = sb[b as unsigned long]
+        js.Push(jt.PrepareJoint(ref w.joints.At(wd.Ix(id)), id, A, B, a, b, s))
+    }
+
+    // ---- warm start ----
+    if (s.warmStarting) {
+        jt.WarmStart(ref js, ref sb)
+        for (unsigned long i = 0; i < cs.Length(); i++) {
+            ref CSolver c = cs.At(i)
+            WarmStartContact(ref c, ref sb[c.a as unsigned long], ref sb[c.b as unsigned long])
+        }
+    }
+
+    // ---- velocity iterations ----
+    bool blockNormals = s.blockSolver
+    float ks = STATIC_SPEED
+    for (int it = 0; it < s.velocityIterations; it++) {
+        jt.SolveVelocity(ref js, ref sb)
+        for (unsigned long i = 0; i < cs.Length(); i++) {
+            ref CSolver c = cs.At(i)
+            SolveContact(ref c, ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], it, blockNormals, ks, s)
+        }
+    }
+
+    // ---- restitution: points that were closing fast and got pushed bounce back with e times that speed ----
+    for (unsigned long i = 0; i < cs.Length(); i++) {
+        ref CSolver c = cs.At(i)
+        if (c.restitution <= 0.0) { continue }
+        RestituteContact(ref c, ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], s)
+    }
+
+    // ---- integrate positions ----
+    for (unsigned long i = 0; i < sb.Length(); i++) {
+        ref wd.SolverBody b = sb.At(i)
+        if (!b.dynamic) { continue }
+        float lv = pm.Len(b.v)
+        if (lv > s.maxLinearSpeed) { b.v = b.v * (s.maxLinearSpeed / lv) }
+        float la = pm.Len(b.w)
+        if (la > s.maxAngularSpeed) { b.w = b.w * (s.maxAngularSpeed / la) }
+        b.com += b.v * dt
+        b.q = pm.Integrate(b.q, b.w, dt)
+    }
+
+    // ---- position iterations: remove what is left of overlaps and joint drift ----
+    for (int it = 0; it < s.positionIterations; it++) {
+        jt.SolvePosition(ref w, ref js, ref sb, s)
+        for (unsigned long i = 0; i < cs.Length(); i++) {
+            ref CSolver c = cs.At(i)
+            PushApart(c, ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], s)
+        }
+    }
+
+    jt.Finish(ref w, ref js, s)
+
+    // ---- write back: the contacts' impulses, then the bodies ----
+    for (unsigned long i = 0; i < cs.Length(); i++) {
+        CSolver c = cs[i]
+        ref wd.ContactPair cp = w.contacts.At(c.ci as unsigned long)
+        for k in 0..c.count {
+            cp.pts[k].normalImpulse = c.p[k].normalImpulse
+            cp.pts[k].tangentImpulse = c.p[k].tangentImpulse
+            cp.pts[k].maxNormalImpulse = c.p[k].maxNormalImpulse
+        }
+    }
+    float linSq = s.sleepLinear * s.sleepLinear
+    float angSq = s.sleepAngular * s.sleepAngular
+    for (unsigned long i = 0; i < sb.Length(); i++) {
+        wd.SolverBody x = sb[i]
+        if (!x.dynamic) { continue }
+        ref wd.Body b = w.bodies.At(wd.Ix(x.id))
+        b.v = x.v
+        b.w = x.w
+        b.com = x.com
+        b.xf.q = x.q
+        b.xf.p = x.com - pm.Rotate(x.q, b.localCom)
+        if (pm.LenSq(b.v) > linSq || pm.LenSq(b.w) > angSq) {
+            b.sleepTime = 0.0
+        } else {
+            b.sleepTime += dt
+        }
+        b.slot = -1
+    }
+}

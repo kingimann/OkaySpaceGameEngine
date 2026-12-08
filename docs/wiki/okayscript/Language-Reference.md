@@ -637,7 +637,7 @@ Status: **Implemented** unless marked.
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
 | `defer` | `defer stmt` | round E8: `stmt` runs at every way out of the block (its end, `return`, `break`, `continue`, an error), the latest `defer` first; only directly in a block (OS2183); it cannot leave its own code (OS2184), and what it uses cannot move before it runs (OS2185) or be a view or a name pointing into another variable (OS2186). A panic does not run it. Details: [Memory Management](Memory-Management#defer-code-that-runs-when-a-block-is-left) |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
-| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
+| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`, `panic_hook`, `object`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 | `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
 
 Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), a range
@@ -968,9 +968,13 @@ rook
 Round E6 (X21). `ref var x = place` (or `ref T x = place`, T the place's own type) names a place that exists: a
 variable, a field or item of one, a slice's item, or a call with a `ref` result (`items.At(i)`, `items[i]`,
 `map.At(key)`). Changing x changes the place. Like a `match` name, x points into its variable: after that variable is
-changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees memory that moved. x can change the
+changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees memory that moved. Only a change that
+can reach x's place counts: after `ref var b = w.bodies.At(0)`, changing `w.steps` or pushing to another List of `w`
+leaves b usable, while `w.bodies.Push(..)` or `w = ..` ends it. x can change the
 place when the place can be changed (`At`, or `[ ]` on a List the function may change); otherwise it is read only
-(OS2006). A new value or a field of a class object is OS2161.
+(OS2006). A new value or a field of a class object is OS2161. x ends with its block: once the block is left, its
+variable can be changed or lent again freely, also inside a later loop (since 2026-12-07; before, a `ref` local from
+an earlier loop made `for ... { Change(ref list) }` fail with OS2059, design note 95).
 
 ```okayscript run
 List<long> xs = List<long>()
@@ -987,6 +991,39 @@ print(a[1])
 ```output
 14
 20
+```
+
+Two `ref`s to different parts of one value can be given to one call: different fields, and two items of one List,
+which the call checks while the program runs (a panic when they are the same item).
+
+```okayscript run
+struct Body {
+    public float v
+}
+struct World {
+    public List<Body> bodies
+    public int steps
+}
+function Apply(ref Body a, ref Body b, float j) {
+    a.v -= j
+    b.v += j
+}
+World w = World { bodies = List<Body>(), steps = 0 }
+w.bodies.Push(Body { v = 1.0 })
+w.bodies.Push(Body { v = 2.0 })
+long i = 0
+long k = 1
+Apply(ref w.bodies[i as unsigned long], ref w.bodies[k as unsigned long], 0.5)
+ref var first = w.bodies.At(0)
+w.steps += 1
+first.v += 10.0
+print(w.bodies[0].v)
+print(w.bodies[1].v)
+```
+
+```output
+10.5
+2.5
 ```
 
 ## Modules and imports

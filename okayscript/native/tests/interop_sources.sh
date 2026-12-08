@@ -6,10 +6,10 @@
 # (interop/*.cpp here) and the ports compared with the engine's own C++ (ROOT/tests/okayscript_compare/interop/*.cpp:
 # they include engine headers, so they live outside okayscript/, which includes none,
 # okayscript/tests/check_no_engine.cmake). INTEROP_INCLUDES: the include folders of their C++ sides (the engine's
-# headers, and interop/ here for c_abi.hpp).
+# headers, OkayInput's (okayinput/include, for the okayinput_*_compare ports), and interop/ here for c_abi.hpp).
 interop_programs() {
   programs=(interop/*.cpp "$1"/tests/okayscript_compare/interop/*.cpp)
-  INTEROP_INCLUDES=(-I "$1/engine/include" -I "$1/okayscript/native/tests/interop")
+  INTEROP_INCLUDES=(-I "$1/engine/include" -I "$1/okayinput/include" -I "$1/okayscript/native/tests/interop")
 }
 # interop_sources BASE ROOT: the OkayScript side of BASE.cpp (BASE: the program's path without .cpp) in the array
 # `sources` (BASE.okay and BASE_*.okay if there, then the files listed in BASE.sources, paths from the repository root

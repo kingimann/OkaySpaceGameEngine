@@ -94,6 +94,11 @@ struct Inst {
     // An integer Add, Sub, And, Or, Xor or Mul whose result is kept as its low 32 bits, zero-extended (x64 selection
     // folds "op t, a, b; mov.u32 d, t" into one 32-bit instruction when nothing else reads t).
     bool low32 = false;
+    // A LeaSym of a thread-local symbol (Global::tls): the address of the running thread's own copy of it. The ELF
+    // writers reach it through the initial-exec model (System V AMD64 psABI and ELF for the Arm 64-bit Architecture, the
+    // TLS relocations; Drepper, "ELF Handling For Thread-Local Storage"), the COFF writer through _tls_index and the
+    // thread's TLS array (PE/COFF specification, "The .tls Section"). Only in objects a C library's loader starts.
+    bool tls = false;
     // Set only inside x64 instruction selection (x64/select.cpp foldAddresses, on its own copy of the function): a Load
     // or Store whose address is a + disp, plus args[0] * scale when scale is above 0 (an x86-64 base + index * scale +
     // displacement operand). The optimizer and the other targets never see them.
@@ -257,6 +262,10 @@ struct Global {
     bool localSym = false;  // internal linkage: a static global or a constexpr static member
     bool weakSym = false;   // a vtable of a class defined in a header: one copy kept by the linker
     bool hiddenSym = false;  // as Function::hiddenSym
+    // Thread-local (an object's .tdata, or COFF .tls$): every thread has its own copy, starting as `bytes` (and relocs);
+    // reached only through a LeaSym with Inst::tls. An executable OkayCodegen writes has none (it has no loader that
+    // makes the copies).
+    bool tls = false;
     std::vector<unsigned char> bytes;
     std::string reloc;  // if set, the 8-byte value is the address of this symbol
     std::vector<std::pair<int, std::string>> relocs;  // (byte offset, symbol) 8-byte addresses inside bytes

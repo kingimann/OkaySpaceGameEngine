@@ -621,7 +621,7 @@ Audited 2026-12-08 on main 2877ea1ca. Native: `okayscript/okay/*.okay` (about 15
 | L-100 | Panics, stack traces | Complete (native) | yes | runtime errors with line | `panic/*` (74) | same | real Win/ARM64 | - | `core.okay` | - |
 | L-101 | Typed errors | Inconsistent | enums, `throws` | any value, `finally` | `run/err_*` (20) | `bad` OS2090 | - | see U-15 | - | - |
 | L-102 | Logging | Missing | - | engine `Okay.log` only | - | - | - | - | - | L-2 |
-| L-103 | Test helpers, test runner | In progress (`okay.test` + `okayscript test`, branch `claude/okayscript-tools-test-doc`) | - | - | - | - | - | - | - | - |
+| L-103 | Test helpers, test runner | Complete (linux-x64); Experimental on Windows | `okay.test`: `Equal`, `True`, `Near`; `@test` | no | `tests/testcmd/run_testcmd.sh` (12 cases) | failing checks, panics, refused files, bad options (same script) | not run on Windows | no time limit per test | `okayscript/okay/test.okay`; `native/src/Test.cpp` | D-27 |
 | L-104 | `SizeOf`, `NeedsCleanup` | Complete (native) | yes | - | `run/struct_layout` | - | - | - | - | - |
 | L-105 | SIMD | see Y-9 | - | - | `run/simd_*` | `panic/simd_*` | - | - | - | - |
 | L-106 | Raw syscalls | see Y-25 | - | - | `run/syscall_direct` | - | real Win/ARM64 | - | - | - |
@@ -689,8 +689,8 @@ Audited 2026-12-08 on main 2877ea1ca. Benchmarks (`tests/compare/run_compare.sh`
 | D-24 | DWARF | Complete (Linux) | yes | n/a | `check_dwarf`; gdb test | - | release keeps location lists | language code says C99 | `obj/debug_info.cpp` | O-15 |
 | D-25 | PDB | Experimental | yes | n/a | `tests/pdb/run_lldb_pdb.sh`; `check_pdb` | - | cdb in CI (P-15); never WinDbg/VS by hand | - | `obj/pdb.cpp` | O-15 |
 | D-26 | Panic stack traces | Complete (debug builds) | yes | ? | `tests/panic/` | same | real Windows/ARM64 | `--release` panics show no frames | - | - |
-| D-27 | `okayscript test` | In progress (PR #1675) | - | - | `tests/testcmd/` | - | - | no time limit; no `--target` | branch `claude/okayscript-tools-test-doc` | - |
-| D-28 | `okayscript doc` | In progress (PR #1675) | - | - | `tests/doc/` | - | - | no `extend` methods, no links | same branch | - |
+| D-27 | `okayscript test` | Complete (linux-x64); Experimental on Windows | each test in its own process; `--filter`, `--release` | no | `tests/testcmd/run_testcmd.sh` (passing tests, `--release`, `--filter`, alias) | failing `Equal`/`True`/`Near`, a panic then the next test, a parameter on a test, a file with its own `main`, no match, exit 2 and 64 | Windows `_spawnv` path only syntax-checked | no time limit; tests run one by one; host target only | `native/src/Test.cpp`; `Driver.cpp` | L-103 |
+| D-28 | `okayscript doc` | Complete (linux-x64) | Markdown pages from `///` comments with the checker's declarations | no | `tests/testcmd/run_testcmd.sh` (stdout and `-o` vs `tests/doc/geometry.expected.md`) | a module with a mistake (exit 2), usage errors (64) | - | no `extend` methods; no links between pages | `native/src/Doc.cpp`, `DeclText.cpp` | D-10 |
 | D-29 | Packages and project manifest | Missing (Planned) | no | no | - | - | - | imports resolve by path | roadmap | - |
 | D-30 | Engine Script Editor on the native checker | Inconsistent | no | yes | - | - | completion through the VM | roadmap "Planned" | `editor/ScriptAssist.cpp:680-780` | D-9 |
 | D-31 | Compiler fuzzing | Incomplete | yes | ? | `tests/fuzz/run_fuzz.sh` | `regress.sh` stale (M-40) | not in CI | - | `tests/fuzz/` | - |

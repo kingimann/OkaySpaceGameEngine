@@ -182,5 +182,59 @@ int main() {
     CHECK_EQ(Run("import okay.math\nprint(1)"),
              std::string("ERROR syntax 1: `import okay.math` names a module, which `okayscript run` compiles; a script file imports another script by its path: `import \"file.okay\" as name`"));
 
+    // The typed number model (Limits::nativeNumbers, on in `okayscript script`; LANGUAGE_COMPLETENESS U-1). Each
+    // expected text is what `okayscript run` prints for the same program (checked by native/tests/both/).
+    auto Typed = [](const std::string& src) {
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        return Run(src, &in);
+    };
+    TEST("typed numbers: integer division, declared types, exact whole numbers");
+    CHECK_EQ(Typed("print(7 / 2)\nprint(-7 / 2)\nprint(-7 % 2)"), std::string("3\n-3\n-1\n"));
+    CHECK_EQ(Typed("long a = 7\nprint(a / 2)"), std::string("3\n"));
+    CHECK_EQ(Typed("int x = 16777217\nprint(x + 1)"), std::string("16777218\n"));
+    CHECK_EQ(Typed("long x = 2147483647 + 1\nprint(x)"), std::string("2147483648\n"));
+    CHECK_EQ(Typed("double d = 7 / 2\nprint(d)"), std::string("3.0\n"));
+    CHECK_EQ(Typed("unsigned long u = 18446744073709551615\nprint(u / 2)"), std::string("9223372036854775807\n"));
+    CHECK_EQ(Typed("long m = -9223372036854775808\nprint(m)"), std::string("-9223372036854775808\n"));
+    CHECK_EQ(Typed("var x = 3000000000"), std::string("ERROR runtime 1: 3000000000 does not fit in int"));
+    CHECK_EQ(Typed("unsigned char b = 256"), std::string("ERROR runtime 1: 256 does not fit in unsigned char"));
+    CHECK_EQ(Typed("print(1 + 2.5)\nprint(typeof(7))"), std::string("3.5\nint\n"));
+    TEST("typed numbers: overflow, division by zero and shifts are panics, as natively; try does not catch them");
+    CHECK_EQ(Typed("int big = 2147483647\nprint(big + 1)"), std::string("ERROR runtime 2: integer overflow in int addition"));
+    CHECK_EQ(Typed("unsigned int u = 0\nprint(u - 1)"), std::string("ERROR runtime 2: integer overflow in unsigned int subtraction"));
+    CHECK_EQ(Typed("signed char c = 127\nc++"), std::string("ERROR runtime 2: integer overflow in signed char addition"));
+    CHECK_EQ(Typed("long m = -9223372036854775808\nprint(-m)"), std::string("ERROR runtime 2: integer overflow in long negation"));
+    CHECK_EQ(Typed("int m = -2147483648\nint d = -1\nprint(m / d)"), std::string("ERROR runtime 3: integer overflow in int division"));
+    CHECK_EQ(Typed("int z = 0\nprint(1 / z)"), std::string("ERROR runtime 2: division by zero"));
+    CHECK_EQ(Typed("int z = 0\nprint(1 % z)"), std::string("ERROR runtime 2: remainder by zero"));
+    CHECK_EQ(Typed("int s = 32\nprint(1 << s)"), std::string("ERROR runtime 2: shift past the width of int (count 32)"));
+    CHECK_EQ(Typed("int z = 0\ntry {\n  print(1 / z)\n} catch (e) {\n  print(\"caught\")\n}"),
+             std::string("ERROR runtime 3: division by zero"));
+    {
+        bool panic = false;
+        okayscript::Interpreter in;
+        in.GetLimits().nativeNumbers = true;
+        try { in.Run("int z = 0\nvar q = 1 / z"); } catch (const okayscript::PanicError&) { panic = true; } catch (...) {}
+        CHECK(panic);
+    }
+    TEST("typed numbers: IEEE doubles and floats, printed as natively (shortest text that reads back)");
+    CHECK_EQ(Typed("print(1.0 / 0.0)\nprint(-1.0 / 0.0)\nprint(0.0 / 0.0)"), std::string("inf\n-inf\nnan\n"));
+    CHECK_EQ(Typed("print(0.1 + 0.2)\nprint(1e3)\nprint(1e20)\nprint(1e-7)\nprint(0.00001)\nprint(-0.0)"),
+             std::string("0.30000000000000004\n1000.0\n1e20\n1e-7\n0.00001\n-0.0\n"));
+    CHECK_EQ(Typed("float f = 0.1\nprint(f)\nprint(f * 3)\ndouble d = f\nprint(d)"),
+             std::string("0.1\n0.3\n0.10000000149011612\n"));
+    CHECK_EQ(Typed("print(5e-324)\nprint(1.7976931348623157e308)\nprint(123456789012345680000.0)"),
+             std::string("5e-324\n1.7976931348623157e308\n1.2345678901234568e20\n"));
+    TEST("typed numbers: chars are code points; `as` converts as natively");
+    CHECK_EQ(Typed("char c = 'a'\nprint(c)\nprint(c as unsigned int)\nprint(955 as char)\nprint('\u00e9' > 'z')"),
+             std::string("a\n97\n\xce\xbb\ntrue\n"));
+    CHECK_EQ(Typed("print(1000 as signed char)\nprint(-1 as unsigned long)\nprint(2.9e10 as int)\nprint(-3.7 as int)"),
+             std::string("-24\n18446744073709551615\n2147483647\n-3\n"));
+    TEST("typed numbers are off by default: the engine's rules are unchanged");
+    CHECK_EQ(Run("print(7 / 2)\nint z = 0\nprint(1 / z)\nprint(1e3)"), std::string("3.5\n0\n1000\n"));
+    CHECK_EQ(Run("print('a')\nprint(16777217)"), std::string("a\n16777216\n"));
+
     TEST_RESULT();
 }

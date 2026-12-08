@@ -11,6 +11,7 @@
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/Native.hpp"
+#include "okayscript/detail/TypedNumbers.hpp"   // TypedNumbersOn (Limits::nativeNumbers)
 #include <atomic>
 #include <deque>
 #include <exception>
@@ -116,6 +117,12 @@ struct Limits {
     /// refuses it (OS2001), instead of reading as 0. The okayscript command line: on. The engine (whose scripts treat
     /// an unset name as null) and the library's default: off.
     bool unknownNamesAreErrors = false;
+    /// The typed number model (detail/TypedNumbers.hpp; LANGUAGE_COMPLETENESS U-1): whole numbers with the native
+    /// compiler's types and IEEE doubles and floats instead of 32-bit floats, declared types kept exactly, and the
+    /// native division, overflow and divide-by-zero rules (a panic). The okayscript command line: on. The engine (whose
+    /// scenes keep their numbers as 32-bit floats: changing that is the owner's decision) and the library's default:
+    /// off. It decides how code is compiled, so set it before Run. Only the standalone value has these numbers.
+    bool nativeNumbers = false;
     /// Per Interpreter::Run or Call (LimitScope): how many bytecode instructions it may run, counting every function
     /// it calls; 0 = no limit. While a budget is set, the machine counts each instruction (a little slower).
     long long maxInstructions = 0;
@@ -148,6 +155,7 @@ inline long long& StepBudget() { return Budgets().steps; }
 class LimitScope {
 public:
     explicit LimitScope(const Limits& l) {
+        if (l.nativeNumbers) { m_typedSaved = detail::TypedNumbersOn(); detail::TypedNumbersOn() = true; m_typed = true; }
         RunBudgets& b = Budgets();
         if (l.maxInstructions > 0 && b.instructions < 0) { b.instructions = l.maxInstructions; m_instructions = true; }
         if (l.maxMemoryBytes > 0 && l.memoryMeter && !b.meter) {
@@ -159,6 +167,7 @@ public:
         }
     }
     ~LimitScope() {
+        if (m_typed) detail::TypedNumbersOn() = m_typedSaved;
         RunBudgets& b = Budgets();
         if (m_instructions) b.instructions = -1;
         if (m_memory) { b.meter = nullptr; b.memoryLimit = 0; b.memoryGiven = 0; }
@@ -168,6 +177,7 @@ public:
 
 private:
     bool m_instructions = false, m_memory = false;
+    bool m_typed = false, m_typedSaved = false;
 };
 
 /// `exit(code)` from a script: stops the program; Run lets it through so the host can end with that code.

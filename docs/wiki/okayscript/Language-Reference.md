@@ -304,8 +304,9 @@ Status: **Implemented**.
 - A malformed number is refused where it is written (OS1001): two points (`1.2.3`), a letter glued on (`12abc`), a digit
   that is not of the base (`0x12G4`, `0b102`), a hex or binary number past 64 bits, a value too large for a double
   (`1e999`). Compiled programs and game scripts read numbers, escapes and character literals with the same code (one
-  lexer, since 2026-12-08), so they take the same values and give the same errors; a script keeps the value in its own
-  number model ([Scripts and Programs](Scripts-and-Programs#what-works-where)).
+  lexer, since 2026-12-08), so they take the same values and give the same errors; `okayscript script` gives the value
+  the same type too, while game scripts in the engine keep it as a 32-bit float
+  ([Scripts and Programs](Scripts-and-Programs#the-same-text-the-same-numbers)).
 - A whole-number literal has no fixed type. It takes the type it is used as: the declared type of the variable, the
   parameter's type, or the other operand's type (`unsigned char a ...; a + 1000` makes `1000` an `unsigned char`, which does not fit:
   OS2003). When nothing decides, it is `int` (`var a = 5` is an `int`; `var a = 3000000000` is OS2003).

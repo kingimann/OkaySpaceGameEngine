@@ -5,6 +5,7 @@
 // raised inside a try body goes to its catch through the handler TryBegin set up.
 #include "okayscript/detail/Runtime.ipp"
 #include <cmath>
+#include <cstring>
 #include <exception>
 #include <memory>
 
@@ -107,8 +108,12 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
         for (int k = 0; k < c.iterators; ++k) gen->iters[(std::size_t)k] = std::move(iters[(std::size_t)k]);
         gen->counters.assign(counters, counters + c.loops);
     };
+    // The typed number model (Limits::nativeNumbers) is on for this run: a literal with no type yet that is stored
+    // where no type is declared settles (detail::Settle). Read once here, so the engine's rules pay one test of a local.
+    const bool settle = detail::HasInt<V>::value && detail::TypedNumbersOn();
     // A local's declaration: the slot holds v from now on, with no type rule (as `var` always was).
     auto declare = [&](int i, V&& v) {
+        if (settle) detail::Settle(v);   // a literal with no type yet: an int or a double (the typed number model)
         slots[i] = std::move(v);
         if (state[i] != kDeclared) { state[i] = kDeclared; BumpVars(); }
     };
@@ -130,7 +135,20 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         if (debug && in.a > 0 && debug->Active()) debug->AtLine(*this, in.a, DebugDepth());   // (line 0: a part with no line of its own)
                         break;
                     case Op::PushNum: bp[sp++].SetNumber(in.f); break;
-                    case Op::PushInt: bp[sp++] = detail::MakeInt<V>(c.ints[(std::size_t)in.k]); break;
+                    case Op::PushInt:
+                        if constexpr (detail::HasInt<V>::value) {
+                            if (in.a != 0) { bp[sp++] = V::Int(c.ints[(std::size_t)in.k], (IntKind)in.a); break; }
+                        }
+                        bp[sp++] = detail::MakeInt<V>(c.ints[(std::size_t)in.k]);
+                        break;
+                    case Op::PushReal: {
+                        double d = 0.0;
+                        const std::int64_t bits = c.ints[(std::size_t)in.k];
+                        std::memcpy(&d, &bits, sizeof d);
+                        if constexpr (detail::HasInt<V>::value) bp[sp++] = V::MakeReal(d, (RealKind)in.a);
+                        else bp[sp++] = V{(float)d};
+                        break;
+                    }
                     case Op::PushBool: bp[sp++].SetBool(in.a != 0); break;
                     case Op::PushStr: bp[sp++] = V{strs[in.k]}; break;
                     case Op::PushNull: bp[sp++] = V{}; break;
@@ -150,6 +168,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::StorePop: {
                         NameCache& nc = caches[in.b];
                         V& v = bp[sp - 1];
+                        if (settle) detail::Settle(v);
                         if (CacheGood(nc) && nc.writable) {
                             V& to = *static_cast<V*>(nc.value);
                             if (const auto* f = v.NumberPtr()) to.SetNumber(*f);
@@ -165,6 +184,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::StoreSlotPop: {
                         V& v = bp[sp - 1];
                         if (state[in.a] == kDeclared) {
+                            if (settle) detail::Settle(v);
                             V& to = slots[in.a];
                             if (const auto* f = v.NumberPtr()) to.SetNumber(*f);
                             else if (in.op == Op::StoreSlotPop) to = std::move(v);
@@ -178,6 +198,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         break;
                     }
                     case Op::Define:
+                        if (settle) detail::Settle(bp[sp - 1]);
                         Define(strs[in.k], bp[sp - 1]);
                         --sp;
                         break;
@@ -185,7 +206,8 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::DefineTyped: {
                         const std::string& name = strs[in.k];
                         const unsigned char kind = (unsigned char)in.b;
-                        const V& v = bp[--sp];
+                        V& v = bp[--sp];
+                        if (settle && !(kind & 0x0F)) detail::Settle(v);   // `const x = 5`: no type, an int
                         if (in.a < 0) { DefineTyped(name, v, kind); break; }
                         slots[in.a] = (kind & 0x0F) ? CoerceToKind<V>(kind, v, name) : v;
                         state[in.a] = (unsigned char)(kDeclared | (kind & 0x1F));
@@ -253,6 +275,9 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     }
                     case Op::Unary: {
                         V& v = bp[sp - 1];
+                        if constexpr (detail::HasInt<V>::value) {   // the typed number model's - and ~
+                            if (detail::TypedUnary(in.tok, v)) break;
+                        }
                         if (in.tok == Tok::Minus) {
                             if (v.IsVec3()) v = V{v.AsVec3() * -1.0f};
                             else if (const std::int64_t* i = detail::IntOf(v)) v = detail::MakeInt<V>((std::int64_t)(0 - (std::uint64_t)*i));
@@ -570,7 +595,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
         } catch (const std::exception& ex) {
             // An error inside a try body: go to its catch (with what it takes), or past it when it has none, or to
             // its finally code (which rethrows it at its end).
-            if (handlers.empty()) {
+            if (handlers.empty() || dynamic_cast<const PanicError*>(&ex)) {   // a panic is never caught (as natively)
                 // Nothing in the program will catch it: the debugger sees it first, while this frame is alive.
                 if (debug && openTries == 0 && debug->ErrorsActive() && debugReported != std::current_exception()) {
                     debugReported = std::current_exception();

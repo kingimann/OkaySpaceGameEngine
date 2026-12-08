@@ -3,8 +3,8 @@
 #   commands.sh <okayscript>
 # build, run and check compile natively; script (and the bare `okayscript file.okay`) runs the script VM, with its
 # limits and arguments passed on unchanged; a program file needs no `main` and no `module`. The same text gives the
-# native answer with run (7 / 2 is 3: integer division) and the VM's with script (3.5). Expected values worked out by
-# hand. Our own code.
+# same answer both ways (7 / 2 is 3: integer division; before 2026-12-08 the VM gave 3.5, LANGUAGE_COMPLETENESS U-1).
+# Expected values worked out by hand. Our own code.
 set -u
 OK="${1:-$(dirname "$0")/../build/okayscript}"
 OK="$(cd "$(dirname "$OK")" && pwd)/$(basename "$OK")"
@@ -49,8 +49,8 @@ expect "check a mistake" 2 "bad.okay:3:12: error OS2112: \`x\` is a variable of 
         return x
                ^" "$OK" check bad.okay
 expect "run: native integer division" 0 "3" "$OK" run div.okay
-expect "script: the VM" 0 "3.5" "$OK" script div.okay
-expect "no command: the VM, as script" 0 "3.5" "$OK" div.okay
+expect "script: the VM agrees" 0 "3" "$OK" script div.okay
+expect "no command: the VM, as script" 0 "3" "$OK" div.okay
 expect "script passes the arguments" 0 "[x, y]" "$OK" script args.okay x y
 expect "script passes the limits" 1 "loop.okay:2:16: the script ran out of its instruction budget and was stopped (an endless loop?)" \
   "$OK" script --max-instructions 1000 loop.okay

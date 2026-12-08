@@ -13,7 +13,7 @@ Status: both ways are **Implemented**. Making them one language (one parser, one
 
 - [The two ways at a glance](#the-two-ways-at-a-glance)
 - [Which one to use](#which-one-to-use)
-- [The same text, different results](#the-same-text-different-results)
+- [The same text, the same numbers](#the-same-text-the-same-numbers)
 - [What works where](#what-works-where)
 - [Side by side: the same job both ways](#side-by-side-the-same-job-both-ways)
 - [Game scripts in the engine](#game-scripts-in-the-engine)
@@ -29,7 +29,7 @@ Status: both ways are **Implemented**. Making them one language (one parser, one
 | Command | `okayscript run f.okay`, `okayscript build f.okay -o f`, `okayscript check f.okay` | `okayscript script f.okay` (or the bare `okayscript f.okay`) |
 | In the engine | engine systems built into the engine ([below](#engine-systems-written-in-okayscript)) | the Script component on an object, in the editor's Play mode and in exported games |
 | Types | checked while compiling: every variable has one type | checked while running; `var` takes any value |
-| Numbers | `int` is 32-bit, `long` 64-bit, `double` 64-bit float, and so on; exact integer maths | a number is a float; typed `int` drops decimals when it is set |
+| Numbers | `int` is 32-bit, `long` 64-bit, `double` 64-bit float, and so on; exact integer maths | `okayscript script`: the same types and rules (since 2026-12-08); in the engine a number is a 32-bit float and a typed `int` drops decimals when it is set |
 | Mistakes | found before the program runs (error codes `OS....`) | found when the line runs (an error with its line and column) |
 | Speed | machine code, about as fast as C++ `-O2` ([Faster Than C++](Faster-Than-Cpp)) | bytecode on a stack machine: much slower, fine for game logic |
 | Memory | owners and destructors, no garbage collector ([Memory Management](Memory-Management)) | reference counting; a cycle is never freed |
@@ -49,11 +49,15 @@ is always a compiled module: the VM refuses it at that line.
 - **A library that C or C++ code calls**: a compiled module built with `--emit obj`
   ([Native Library Interoperability](Native-Library-Interoperability)).
 - **Not sure?** Write the logic as a compiled program first if it is heavy or must be exact (money, big counts, bit
-  work). A script's numbers are floats, so a count over about 16 million stops being exact in the engine.
+  work). A game script's numbers in the engine are 32-bit floats, so a count over about 16 million stops being exact
+  there (`okayscript script` has the compiled program's exact numbers).
 
-## The same text, different results
+## The same text, the same numbers
 
-The same three lines run both ways, and print different numbers:
+Since 2026-12-08 the command-line script runner (`okayscript script`) uses the compiled program's numbers: whole numbers
+with their exact types (`int` 32-bit, `long` 64-bit, `unsigned char` 8-bit and so on), 64-bit `double` and 32-bit
+`float`, the same division, overflow and divide-by-zero rules, and the same printing. The same three lines print the
+same number both ways:
 
 ```okayscript run
 int a = 7
@@ -65,8 +69,6 @@ print(a / b)
 3
 ```
 
-A compiled program divides whole numbers and drops the rest, as C++ does.
-
 ```okayscript vm
 var a = 7
 var b = 2
@@ -74,20 +76,25 @@ print(a / b)
 ```
 
 ```output
-3.5
+3
 ```
 
-In a script, `a` and `b` are numbers (floats), so `7 / 2` is `3.5`. Other differences of the same kind:
+`var a = 7` is an `int`, as in a compiled program, so `7 / 2` drops the rest. The game scripts inside the engine keep
+their old numbers for now (every number a 32-bit float, so there `7 / 2` is `3.5`): the engine's scenes store floats,
+and changing that is the owner's decision. Where the two ways still differ:
 
-| Text | Compiled program | Game script |
-|---|---|---|
-| `7 / 2` with whole numbers | `3` | `3.5` (a typed `int` variable then drops it to 3 when it is set) |
-| `x / 0` | a panic: `division by zero`, exit code 70 | `0`, no error |
-| an `int` past 2,147,483,647 | a panic (`integer overflow`); with `--release` it wraps | keeps counting (a float) |
-| a top-level variable | a local variable of the program; functions cannot see it (OS2112) | a global; every function sees it |
-| a name nobody declared | refused while compiling (OS2001) | `okayscript script`: an error with its line and column; in the engine it still reads as `0` (null) |
-| `a[99]` outside a list | a panic: index out of range | reads as `0` |
-| `"HP " + 3` | refused: `+` does not join text; write `$"HP {3}"` | `"HP 3"` |
+| Text | Compiled program | `okayscript script` | Game script in the engine |
+|---|---|---|---|
+| `7 / 2` with whole numbers | `3` | `3` | `3.5` |
+| `x / 0` with whole numbers | a panic: `division by zero`, exit code 70 | the same panic, exit code 70 | `0`, no error |
+| an `int` past 2,147,483,647 | a panic (`integer overflow in int addition`); with `--release` it wraps | the same panic | keeps counting (a float) |
+| `1.0 / 0.0` | `inf` | `inf` | `0` |
+| `print(0.1 + 0.2)` | `0.30000000000000004` | `0.30000000000000004` | `0.3` |
+| mixing types (`int` with `unsigned int`, an `int` variable with a `double`) | refused while compiling (OS2012) | not checked yet: the wider type or a double | floats |
+| a top-level variable | a local variable of the program; functions cannot see it (OS2112) | a global; every function sees it | a global |
+| a name nobody declared | refused while compiling (OS2001) | an error with its line and column | reads as `0` (null) |
+| `a[99]` outside a list | a panic: index out of range | reads as `0` | reads as `0` |
+| `"HP " + 3` | refused: `+` does not join text; write `$"HP {3}"` | `"HP 3"` | `"HP 3"` |
 
 Always write the command: `okayscript run prog.okay` for a program, `okayscript script game.okay` for a script.
 
@@ -113,7 +120,9 @@ explains it.
 | `match`, enums with data | yes | no | [Functions and Control Flow](Functions-and-Control-Flow) |
 | Escapes `\n \t \r \0 \\ \" \'` and `\u{263A}` in text | yes | yes (since 2026-12-08; before, `\r`, `\0`, `\'` and `\u{..}` lost their backslash) | any other escape (`\q`) is an error on both sides (OS1001); one reader of escapes for both |
 | Number literals: `42`, `2.5`, `.5`, `1e3`, `1.5e-7`, `0xFF`, `0b1010` | yes | yes (since 2026-12-08; before, a script refused exponents, hex and binary) | the same lexer reads them for both, and refuses `1.2.3`, `12abc`, `1_000`, `0x12G4` and `1e999` the same way; a script's number model still differs (below) |
-| Character literals `'a'`, `'é'`, `'\u{1F600}'` | yes, a `char` (a code point) | yes, read the same (exactly one character, the same errors); the value is text of that one character | `'ab'`, `''`, `'\q'` and `'\u{D800}'` are errors on both sides |
+| Character literals `'a'`, `'é'`, `'\u{1F600}'` | yes, a `char` (a code point) | yes, read the same (exactly one character, the same errors); `okayscript script`: a `char` (a code point) since 2026-12-08; in the engine, text of that one character | `'ab'`, `''`, `'\q'` and `'\u{D800}'` are errors on both sides |
+| Number types `signed char` ... `unsigned long`, `float`, `double`; overflow and divide-by-zero panics | yes | `okayscript script`: yes, the same rules and messages, exit code 70 (since 2026-12-08); in the engine every number is a 32-bit float | [above](#the-same-text-the-same-numbers); a script's `try` does not catch a panic |
+| `x as T` (numbers, `char`, `bool`, `string`) | yes | yes (since 2026-12-08), the same conversions in `okayscript script` | `(int)x` and `int(x)` are the script's older spellings |
 | `$"..{x}.."` interpolation | yes | yes | the format marks differ: `{v:x16}` in programs, `{hp:.1f}` in scripts |
 | Typed variables `int`, `long`, `string` ... | yes, required | yes, optional | [Data Types and Variables](Data-Types-and-Variables) |
 | `var`, `let`, `const` | `var` (type worked out), `const` | `var`, `let`, `const` | `let` is not a word in programs (OS2001) |

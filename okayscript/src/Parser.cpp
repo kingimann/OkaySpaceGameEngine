@@ -674,6 +674,11 @@ private:
             const std::string& w = m_toks[run[r].first].text;
             if (w == "const" || w == "readonly") flags |= KConst;
             else if (w == "static") flags |= KStatic;
+            else if ((w == "signed" || w == "unsigned") && r + 2 < run.size() && !run[r + 1].second &&
+                     TypeKind(w + " " + m_toks[run[r + 1].first].text)) {
+                kind = TypeKind(w + " " + m_toks[run[r + 1].first].text);   // `unsigned int`, `signed char`: one type
+                ++r;
+            }
             else if (!run[r].second && TypeKind(w)) kind = TypeKind(w);
         }
         return (unsigned char)(kind | flags);
@@ -681,7 +686,7 @@ private:
     // Catch the obvious mistakes while typing: `int lives = "three";`,
     // `string name = 5;`, `int half = 0.5;` (becomes 0).
     void CheckLiteralInit(unsigned char kind, const std::string& name, Expr* init, int line, int column) {
-        const unsigned char t = kind & 0x0F;
+        const unsigned char t = CoarseKind(kind);
         if (!t || !init) return;
         const bool isStr = dynamic_cast<StringExpr*>(init) || dynamic_cast<InterpStringExpr*>(init);
         auto* num = dynamic_cast<NumberExpr*>(init);
@@ -1262,11 +1267,15 @@ private:
             auto st = std::make_unique<ForStmt>();
             // init: a var declaration (var or typed), an expression, or empty.
             if (!Match(Tok::Semicolon)) {
-                if (Match(Tok::Var) || IsTypedVarDeclAhead()) {
+                const bool isVar = Match(Tok::Var);
+                if (isVar || IsTypedVarDeclAhead()) {
+                    const unsigned char kind = isVar ? (unsigned char)KAny : DeclKindAhead();
                     std::string name = ConsumeIdentRun("variable name");
                     ExprPtr in;
                     if (Match(Tok::Assign)) in = ParseExpression();
-                    st->init = std::make_unique<VarDeclStmt>(name, std::move(in));
+                    auto decl = std::make_unique<VarDeclStmt>(name, std::move(in), kind);
+                    decl->loopInit = true;
+                    st->init = std::move(decl);
                 } else {
                     st->init = std::make_unique<ExprStmt>(ParseExpression());
                 }
@@ -1688,8 +1697,8 @@ private:
         return l;
     }
     ExprPtr ParseFactor() {
-        auto l = ParseUnary();
-        while (Check(Tok::Star) || Check(Tok::Slash) || Check(Tok::Percent)) { Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseUnary()); }
+        auto l = ParseAsCast();
+        while (Check(Tok::Star) || Check(Tok::Slash) || Check(Tok::Percent)) { Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseAsCast()); }
         return l;
     }
     ExprPtr ParseUnary() {
@@ -1733,6 +1742,19 @@ private:
             return call;
         }
         return std::make_unique<MemberExpr>(std::move(e), parts.back(), safe);
+    }
+    // `value as T` (the native compiler's conversion, between unary and * / %: `-1 as unsigned long` converts -1): T a
+    // number type, char, bool or string; the same node as `(T)x`.
+    ExprPtr ParseAsCast() {
+        ExprPtr e = ParseUnary();
+        while (Check(Tok::Ident) && Peek().text == "as" && Peek().line == Prev().line) {
+            std::string type;
+            const int n = BuiltinTypeAt(m_pos + 1, type);
+            if (!n || type == "void" || type == "string_view") break;
+            m_pos += 1 + (std::size_t)n;
+            e = std::make_unique<CastExpr>(type, std::move(e));
+        }
+        return e;
     }
     ExprPtr ParsePostfix() {
         ExprPtr e = ParsePrimary();
@@ -1904,6 +1926,13 @@ private:
                                   num.line, num.column);
             }
             auto n = std::make_unique<NumberExpr>(Prev().number);
+            n->isWhole = false;
+            if (!num.isFloat && !num.suffix) {   // a whole number: its text is decimal digits (the lexer's rule)
+                n->isWhole = true;
+                errno = 0;
+                n->whole = (std::uint64_t)std::strtoull(num.text.c_str(), nullptr, 10);
+                n->wholeFits = errno != ERANGE;
+            }
             if (Prev().isLong) {
                 errno = 0;
                 const long long iv = std::strtoll(Prev().text.c_str(), nullptr, 10);
@@ -1916,7 +1945,12 @@ private:
         if (Match(Tok::String)) return std::make_unique<StringExpr>(Prev().text);
         // A character literal: the lexer read it (one character, its code point and UTF-8 bytes). The script VM keeps
         // it as text of that one character.
-        if (Match(Tok::Char)) return std::make_unique<StringExpr>(Prev().text);
+        if (Match(Tok::Char)) {
+            auto c = std::make_unique<StringExpr>(Prev().text);
+            c->isChar = true;
+            c->codePoint = (std::uint32_t)Prev().number;
+            return c;
+        }
         // `function (a, b) { ... }` as a value: the same as the lambda `(a, b) => { ... }`.
         if (Check(Tok::Function) && m_toks[m_pos + 1].type == Tok::LParen) {
             ++m_pos;

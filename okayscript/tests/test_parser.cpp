@@ -85,7 +85,8 @@ int main() {
         CHECK_EQ(prog.functions.at("add").params.size(), (std::size_t)2);
         CHECK_EQ(DumpList(prog.functions.at("add").body), std::string("(block (return (+ a b)))"));
         CHECK_EQ(prog.functions.at("sq").line, 2);
-        CHECK_EQ((int)prog.functions.at("Half").returnKind, (int)KInt);
+        CHECK_EQ((int)prog.functions.at("Half").returnKind, (int)KI32);   // int: its exact kind (2026-12-08)
+        CHECK_EQ((int)CoarseKind(prog.functions.at("Half").returnKind), (int)KInt);   // the engine's rule: an int
         CHECK((bool)prog.functions.at("Half").defaults[1]);
         CHECK_EQ(prog.functions.at("Half").line, 3);
     }

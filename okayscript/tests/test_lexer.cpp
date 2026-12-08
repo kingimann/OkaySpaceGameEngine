@@ -17,6 +17,14 @@ static std::string KindsText(const std::string& s) {
     return out;
 }
 
+// The lexer's error for `s` ("no error" when there is none), with its line and column; any other exception escaping
+// the lexer is named as one (a number too large once escaped as std::out_of_range).
+static std::string LexErr(const std::string& s, int& line, int& col) {
+    try { Lex(s); } catch (const ScriptError& e) { line = e.line; col = e.column; return std::string(e.what()); }
+    catch (const std::exception& e) { return std::string("other exception: ") + e.what(); }
+    return std::string("no error");
+}
+
 int main() {
     TEST("every operator and punctuation token");
     CHECK_EQ(KindsText("+ - * / % = += -= *= /= %= ++ --"),
@@ -84,36 +92,27 @@ int main() {
 
     TEST("lexer errors carry their line and column");
     {
-        auto err = [](const std::string& s, int& line, int& col) {
-            try { Lex(s); } catch (const ScriptError& e) { line = e.line; col = e.column; return std::string(e.what()); }
-            return std::string("no error");
-        };
         int line = 0, col = 0;
-        CHECK_EQ(err("var a = 1\nvar s = \"open", line, col), std::string("unterminated string"));
+        CHECK_EQ(LexErr("var a = 1\nvar s = \"open", line, col), std::string("unterminated string"));
         CHECK_EQ(line, 2); CHECK_EQ(col, 9);
-        CHECK_EQ(err("x\n\n  y @ z", line, col), std::string("unexpected character '@'"));
+        CHECK_EQ(LexErr("x\n\n  y @ z", line, col), std::string("unexpected character '@'"));
         CHECK_EQ(line, 3); CHECK_EQ(col, 5);
-        CHECK_EQ(err("'ab", line, col), std::string("unterminated character literal"));
+        CHECK_EQ(LexErr("'ab", line, col), std::string("unterminated character literal"));
         CHECK_EQ(line, 1);
-        CHECK_EQ(err("\n$\"never closed", line, col), std::string("unterminated string"));
+        CHECK_EQ(LexErr("\n$\"never closed", line, col), std::string("unterminated string"));
         CHECK_EQ(line, 2);
     }
     TEST("a number too large or too close to zero for a double is a lexer error at the number");
     {
         // std::stod throws std::out_of_range for these; it used to escape the lexer (the native compiler stopped with
         // an uncaught exception; the CLI said "bad number: stod" with no line).
-        auto err = [](const std::string& s, int& line, int& col) {
-            try { Lex(s); } catch (const ScriptError& e) { line = e.line; col = e.column; return std::string(e.what()); }
-            catch (const std::exception& e) { return std::string("other exception: ") + e.what(); }
-            return std::string("no error");
-        };
         int line = 0, col = 0;
-        CHECK_EQ(err("x = 1\n  y = " + std::string(400, '9') + ".5", line, col), std::string("number out of range"));
+        CHECK_EQ(LexErr("x = 1\n  y = " + std::string(400, '9') + ".5", line, col), std::string("number out of range"));
         CHECK_EQ(line, 2); CHECK_EQ(col, 7);
-        CHECK_EQ(err("0." + std::string(400, '0') + "1", line, col), std::string("number out of range"));
+        CHECK_EQ(LexErr("0." + std::string(400, '0') + "1", line, col), std::string("number out of range"));
         CHECK_EQ(line, 1); CHECK_EQ(col, 1);
-        CHECK_EQ(err("0." + std::string(400, '0') + " 1e308 " + std::string(308, '9'), line, col), std::string("no error"));
-        CHECK_EQ(err("x = 1e309", line, col), std::string("number out of range"));   // an exponent is read now (U-2)
+        CHECK_EQ(LexErr("0." + std::string(400, '0') + " 1e308 " + std::string(308, '9'), line, col), std::string("no error"));
+        CHECK_EQ(LexErr("x = 1e309", line, col), std::string("number out of range"));   // an exponent is read now (U-2)
         CHECK_EQ(line, 1); CHECK_EQ(col, 5);
     }
     TEST("one reading of numbers with the native compiler: exponents, hex, binary, ranges, malformed numbers (U-2)");
@@ -132,23 +131,19 @@ int main() {
         auto r = Lex("t.0.1 x(.5)");
         CHECK(r[1].type == Tok::Number && r[1].text == ".0.1");   // a tuple's items, read by the parser
         CHECK(r[4].type == Tok::Number && r[4].number == 0.5);
-        auto err = [](const std::string& s, int& line, int& col) {
-            try { Lex(s); } catch (const ScriptError& e) { line = e.line; col = e.column; return std::string(e.what()); }
-            return std::string("no error");
-        };
         int line = 0, col = 0;
-        CHECK_EQ(err("x = 1.2.3", line, col), std::string("'1.2.3' is not a number (more than one '.')"));
+        CHECK_EQ(LexErr("x = 1.2.3", line, col), std::string("'1.2.3' is not a number (more than one '.')"));
         CHECK_EQ(col, 5);
-        CHECK_EQ(err("print(0x12G4)", line, col), std::string("`0x12G4` is not a number: 'G' is not a base-16 digit"));
+        CHECK_EQ(LexErr("print(0x12G4)", line, col), std::string("`0x12G4` is not a number: 'G' is not a base-16 digit"));
         CHECK_EQ(col, 7);
-        CHECK_EQ(err("0b102", line, col), std::string("`0b102` is not a number: '2' is not a base-2 digit"));
-        CHECK_EQ(err("0x1FFFFFFFFFFFFFFFF", line, col), std::string("`0x1FFFFFFFFFFFFFFFF` does not fit in unsigned long"));
-        CHECK_EQ(err("a = 12abc", line, col), std::string("'12abc' is not a number"));
+        CHECK_EQ(LexErr("0b102", line, col), std::string("`0b102` is not a number: '2' is not a base-2 digit"));
+        CHECK_EQ(LexErr("0x1FFFFFFFFFFFFFFFF", line, col), std::string("`0x1FFFFFFFFFFFFFFFF` does not fit in unsigned long"));
+        CHECK_EQ(LexErr("a = 12abc", line, col), std::string("'12abc' is not a number"));
         CHECK_EQ(col, 5);
-        CHECK_EQ(err("1_000", line, col), std::string("'1_000' is not a number"));
-        CHECK_EQ(err("0x", line, col), std::string("'0x' is not a number"));
-        CHECK_EQ(err("5fo", line, col), std::string("'5fo' is not a number"));
-        CHECK_EQ(err("1.5L", line, col), std::string("a number with a fraction can't be a whole number (L)"));
+        CHECK_EQ(LexErr("1_000", line, col), std::string("'1_000' is not a number"));
+        CHECK_EQ(LexErr("0x", line, col), std::string("'0x' is not a number"));
+        CHECK_EQ(LexErr("5fo", line, col), std::string("'5fo' is not a number"));
+        CHECK_EQ(LexErr("1.5L", line, col), std::string("a number with a fraction can't be a whole number (L)"));
     }
     TEST("character literals are one code point; one escape reader with the native compiler (U-3, S-11)");
     {
@@ -157,20 +152,16 @@ int main() {
         CHECK(t[1].number == 'H');
         CHECK(t[2].number == '\\' && t[3].number == '\'' && t[4].number == 0 && t[4].text == std::string(1, '\0'));
         CHECK(t[5].number == 0xE9 && t[5].text == "\xc3\xa9");
-        auto err = [](const std::string& s, int& line, int& col) {
-            try { Lex(s); } catch (const ScriptError& e) { line = e.line; col = e.column; return std::string(e.what()); }
-            return std::string("no error");
-        };
         int line = 0, col = 0;
-        CHECK_EQ(err("c = ''", line, col), std::string("an empty character literal"));
+        CHECK_EQ(LexErr("c = ''", line, col), std::string("an empty character literal"));
         CHECK_EQ(col, 5);
-        CHECK_EQ(err("c = 'ab'", line, col), std::string("a character literal holds exactly one character"));
+        CHECK_EQ(LexErr("c = 'ab'", line, col), std::string("a character literal holds exactly one character"));
         CHECK_EQ(col, 5);
-        CHECK_EQ(err("c = '\\q'", line, col), std::string("unknown escape `\\q` in a character literal"));
+        CHECK_EQ(LexErr("c = '\\q'", line, col), std::string("unknown escape `\\q` in a character literal"));
         CHECK_EQ(col, 5);
-        CHECK_EQ(err("c = '\\u{D800}'", line, col), std::string("`\\u{D800}` is not a valid character"));
-        CHECK_EQ(err("c = '\xff'", line, col), std::string("this character is not valid UTF-8"));
-        CHECK_EQ(err("s = \"a\\u{110000}\"", line, col), std::string("`\\u{110000}` is not a valid character"));
+        CHECK_EQ(LexErr("c = '\\u{D800}'", line, col), std::string("`\\u{D800}` is not a valid character"));
+        CHECK_EQ(LexErr("c = '\xff'", line, col), std::string("this character is not valid UTF-8"));
+        CHECK_EQ(LexErr("s = \"a\\u{110000}\"", line, col), std::string("`\\u{110000}` is not a valid character"));
         CHECK_EQ(col, 7);   // a string's escape error is at its backslash
     }
     TEST("a lexer error from a whole program is a SyntaxError with the line");

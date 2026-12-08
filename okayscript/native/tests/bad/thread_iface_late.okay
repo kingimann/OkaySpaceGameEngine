@@ -1,0 +1,28 @@
+module thread_iface_late
+
+// CRASH-1: the checker meets an implementation after the interface was found safe for threads (a generic struct's
+// instance made later): that instance is checked against the earlier use, and refused, naming it.
+import okay.sync
+
+interface I { function V(this) -> long }
+
+struct Num : I {
+    public long v
+    public function V(this) -> long { return v }
+}
+
+class C {
+    public long v
+    public constructor() { v = 2 }
+}
+
+struct Holder<T> : I {
+    public T item
+    public function V(this) -> long { return 1 }
+}
+
+function main() {
+    var ch = sync.Channel<I>(4)
+    Holder<C> h = Holder<C>{item = C()}
+    print(h.V())
+}

@@ -193,8 +193,8 @@ whole number of 1, 2, 4 or 8 bytes, `bool`, `char`, a plain enum or a raw pointe
 | Method | What it does |
 |---|---|
 | `sync.Atomic<T>(start)` | makes one |
-| `Load(order)` | reads (`Release` and `AcqRel` panic) |
-| `Store(v, order)` | writes (`Acquire` and `AcqRel` panic) |
+| `Load(order)` | reads (`Release` and `AcqRel` are refused while compiling when written as a constant, OS2086; a value worked out while running panics) |
+| `Store(v, order)` | writes (`Acquire` and `AcqRel`: the same, OS2086 or a panic) |
 | `Exchange(v, order)` | writes `v`; gives the value before |
 | `CompareExchange(expected, desired, order)` | if the value is `expected`, it becomes `desired`; gives the value before |
 | `Add(v, order)`, `Sub(v, order)` | wrapping add/subtract; gives the value before |
@@ -256,6 +256,30 @@ until no other thread holds the lock and gives a `sync.Guard<T>`; `g.At()` chang
 earlier if the Guard is put in a smaller `{ }` block.
 
 A Guard cannot leave the function that locked: it cannot be returned, stored in a field or put in a List (OS2088).
+The Mutex must outlive its Guard (design note 30.6), so these are refused with OS2088 too: `Lock()` on a temporary
+Mutex (`Make().Lock()`: keep the Mutex in a variable first), `Lock()` on a Mutex inside an object of a class that is
+not `shareable` (another reference could replace it), replacing, moving or lending with `ref` a variable while a Guard
+of a Mutex inside it lives (end the Guard first, in a block of its own), and replacing a module variable's Mutex at all
+(any function or thread may hold a Guard of it).
+
+```okayscript error=OS2088
+module main
+import okay.sync
+
+function main() {
+    var m = sync.Mutex<long>(1)
+    var g = m.Lock()
+    m = sync.Mutex<long>(2)
+    print(g.Get())
+}
+```
+
+```text
+main.okay:7:5: error OS2088: `m` is replaced, moved or lent with `ref` while the Guard `g` (line 6) holds the lock of a Mutex inside it: the Guard would unlock and reach a Mutex that is gone; end the Guard first (lock in a block of its own)
+        m = sync.Mutex<long>(2)
+        ^
+```
+
 A module variable may be a `Mutex` only of data that needs no cleanup (`sync.Mutex<long>`); a `Mutex<List<T>>` is shared
 through `sync.Shared` or a field of a `shareable class` (OS2060 for a module variable).
 
@@ -721,8 +745,14 @@ main.okay:7:5: error OS2084: `counter` is a module variable that every thread sh
         ^
 ```
 
-Two gaps the walk does not cover yet: calls through function values and interface values, and the implicit destructor
-calls. `unsafe` code is trusted.
+The walk follows direct calls, calls through function values and lambdas, calls through an interface value (the
+method of every type in the program that implements the interface), and the destructors that the values of each
+function it reaches run when they end (a struct's own, and those of what it holds: fields, List and Box items, every
+type that implements an interface it holds). `unsafe` code is trusted.
+
+An interface value goes to another thread (spawn, a Channel, Shared, a lambda thread.Gather runs) only when every type
+in the program that implements the interface could go itself; otherwise the error names the type (OS2082, OS2083). A
+type the checker meets later (a generic struct's instance) is checked against those earlier uses.
 
 ## Panics in threads
 
@@ -766,9 +796,9 @@ with no message.
 | OS2083 | not Shareable inside `Shared<T>` | "Shared<Node>: several threads read what it holds at once, and a Node cannot be shared" |
 | OS2084 | a data race on a module variable | "counter is a module variable that every thread shares" |
 | OS2085 | `threadlocal` on a constant, or on a value that needs cleanup | "a threadlocal variable cannot hold a string" |
-| OS2086 | `Atomic<T>` of a type that is not a 1, 2, 4 or 8-byte number, bool, char, plain enum or pointer | "Atomic<string>: an Atomic holds a whole number, bool, char, plain enum or raw pointer" |
+| OS2086 | `Atomic<T>` of a type that is not a 1, 2, 4 or 8-byte number, bool, char, plain enum or pointer; a constant order a Load or Store cannot take | "Atomic<string>: an Atomic holds a whole number, bool, char, plain enum or raw pointer"; "an Atomic load cannot take Order.Release" |
 | OS2087 | `sys.SetThreadPointer` in an object for C or C++ (`--emit obj`), or `sys.StartThread`/`sys.EndThread` in a Linux one: the C library owns the thread pointer and the threads there | "`sys.SetThreadPointer` is not for an object for a C or C++ program (--emit obj)" |
-| OS2088 | a `Guard` that would leave the function that locked (a result, a field, a List item) | "the result of Get cannot hold a Guard<long>" |
+| OS2088 | a `Guard` that would leave the function that locked (a result, a field, a List item), or outlive its Mutex (a temporary Mutex, a Mutex in a class that is not `shareable`, a Mutex variable replaced while its Guard lives, a module variable's Mutex replaced) | "the result of Get cannot hold a Guard<long>"; "`Lock()` on a temporary Mutex" |
 | OS2170 | `Gather`, `Each`, `Scope` or `Start` given a function value from a variable, or an `own` lambda | "thread.Gather takes a lambda written here or a function's name" |
 | OS2171 | a structured task (or a Scope's own lambda) changes a variable it borrows | "count may be read by other threads at the same time" |
 | OS2172 | a structured task uses a value that is not Shareable (a raw pointer, a plain class object) | "the lambda given to thread.Gather uses c, which threads would read at the same time" |
@@ -1238,9 +1268,8 @@ engine test `test_scripting_examples` plays the shipped scene.)
   ARM64 and Windows runs of the object tests.
 - A message when a thread runs off its stack.
 - A heap lock that sleeps (it spins; with more threads than cores a waiting thread waits out the holder's time slice).
-- Closing the Guard gaps: a Guard taken from a temporary Mutex, or kept while its Mutex variable is replaced in the
-  same function, is not caught (design note 30.6).
-- The race walk does not follow calls through function values or interface values.
+- A Guard and a Mutex in a struct field: the checker ties a Guard to the variable its Mutex is in, so replacing another
+  Mutex field of the same variable while the Guard lives is refused too (safe, but stricter than needed).
 
 ## Sources
 

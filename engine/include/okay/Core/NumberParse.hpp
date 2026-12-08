@@ -366,7 +366,8 @@ inline std::string FixedText(double v, int decimals) {
 /// failbit, `ended` its eofbit. OkayScript's engine.core.cxx_stream reads with the same rules. Written from the C++
 /// standard's description of num_get and operator>> (and libstdc++'s documented choices: an int is read as a long and
 /// then checked; an unsigned number takes a minus and wraps); our own code. Users: OkayInput's recordings, the
-/// .okaynav reader (engine/src/AI/NavMesh.cpp), BtValue's vectors.
+/// .okaynav reader (engine/src/AI/NavMesh.cpp), BtValue's vectors, the anti-cheat's spawn and transform messages
+/// (engine/src/AntiCheat/AntiCheat.cpp).
 struct StreamReader {
     std::string_view s;
     std::size_t pos = 0;
@@ -391,15 +392,28 @@ struct StreamReader {
         if (pos >= s.size()) ended = true;
         out.assign(s.substr(a, pos - a));
     }
-    /// std::getline(in, out): the bytes up to the next '\n' (taken, not kept) or the end; nothing at all fails.
-    void Line(std::string& out) {
+    /// std::getline(in, out, delim): the bytes up to the next `delim` (taken, not kept) or the end; nothing at all fails.
+    void Line(std::string& out, char delim = '\n') {
         if (failed || ended) { failed = true; return; }
         const std::size_t a = pos;
-        while (pos < s.size() && s[pos] != '\n') ++pos;
+        while (pos < s.size() && s[pos] != delim) ++pos;
         out.assign(s.substr(a, pos - a));
         if (pos < s.size()) { ++pos; return; }
         ended = true;
         if (pos == a) failed = true;
+    }
+    /// >> char: white space skipped, then one byte.
+    void Char(char& out) {
+        if (!Start()) return;
+        out = s[pos++];
+    }
+    /// in.get(c): the next byte as it is (no white space skipped); fails once a read failed or the end was met, and at
+    /// the end.
+    bool Get(char& out) {
+        if (failed || ended) { failed = true; return false; }
+        if (pos >= s.size()) { failed = ended = true; return false; }
+        out = s[pos++];
+        return true;
     }
     /// A sign and decimal digits; `over` when the magnitude passed `limit`. Fails when no digit came.
     std::uint64_t Magnitude(std::uint64_t limit, bool& negative, bool& over) {

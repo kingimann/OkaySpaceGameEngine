@@ -1,0 +1,1098 @@
+module engine.okayguard.client_detect
+import okay.math
+import okay.text as tx
+import engine.okayguard.rule_pack as rp
+
+// OkayGuard's client checks in OkayScript (docs/status/okayscript_migration.md, row "OkayGuard"; design note 105 of
+// docs/scripting/okayscript_systems_design.md), a comparative port of the plain-logic halves of our own C++
+// engine/include/okay/AntiCheat/AntiCheatChecks.hpp and ClientDetectors.hpp: what the probe answers MEAN, taken as data.
+//   * AntiCheatChecks: module paths normalised, the module allowlist (trusted folders, files, overlay names, the default
+//     one), CheckModules, CheckDebugger, the clock-drift heartbeat's windows and verdicts (ClockHeartbeat) and the
+//     player's RuntimeGuard schedule (every 5 s the debugger, every 10 s the modules, every second the clock).
+//   * ClientDetectors: CheckProcessAccess, CodeIntegrity (against the file, else against the first hash seen),
+//     the PE/COFF section reader with base relocations (pe::Parse, RvaToOffset, LoadedSectionBytes), /proc/<pid>/maps
+//     lines (ParseMaps, sscanf's rules), CheckInjectedModules, CheckExecPrivate, CheckThreads, FileRecheck's walk,
+//     CheckDrivers, and the ClientScanner's schedule, its one-signal-once memory and its "what ran" line.
+// Stays C++ and comes in as data: every OS probe (debugger, handle table, module list, memory regions, threads, drivers,
+// /proc) and everything cryptographic (rule 18 of CLAUDE.md): a program or module name's SHA-256 (NameHash) and a file's
+// SHA-256 come in as hex, the code baseline's hash of the bytes in memory comes in as hex, the heartbeat's HMAC tag comes
+// in as "checked: right or wrong" and its nonce comes from the caller (the C++ draws it from its own generator).
+// The probes are interfaces (Probes, GuardProbes, Verifier) as the detection engine's World is.
+// tests/okayscript_compare/interop/okayguard_client_compare.cpp checks both give the same answers. Written from our own
+// C++, Microsoft's "PE Format" specification (the header fields and relocation blocks), the proc(5) manual page and the C
+// standard's descriptions of sscanf, strtoull and printf's "%llx" and "%.1f"; our own code.
+
+// One thing a detector found (Signal): a rule id, its category, short "key=value" evidence.
+public struct Signal : Copying {
+    public string rule
+    public int category = rp.OTHER
+    public string evidence
+}
+// One finding of the runtime checks (Finding): "debugger", "module" or "clock", and what was seen.
+public struct Finding : Copying {
+    public string check
+    public string detail
+}
+
+// ---- paths and the module allowlist (AntiCheatChecks.hpp)
+
+// Lower case, '/' separators, a "\\?\" prefix taken off (NormalizeModulePath; tolower in the C locale).
+public function NormalizeModulePath(string_view p) -> string {
+    unsigned long from = if (tx.StartsWith(p, "\\\\?\\")) 4 else 0
+    string s = string()
+    for (unsigned long i = from; i < p.length; i++) {
+        unsigned char c = p[i]
+        if (c == 92) { s.PushByte(47) } else { s.PushByte(if (c >= 65 && c <= 90) c + 32 else c) }
+    }
+    return s
+}
+function LastSlash(string_view s) -> long {
+    long i = s.length as long - 1
+    while (i >= 0) {
+        if (s[i as unsigned long] == 47) { return i }
+        i--
+    }
+    return -1
+}
+// The lower-case file name of a path (FileNameOf); NameHash is the SHA-256 of this text and stays C++.
+public function FileNameOf(string_view path) -> string {
+    string n = NormalizeModulePath(path)
+    long s = LastSlash(n)
+    if (s < 0) { return n }
+    return string(n.AsStr().ByteRange((s + 1) as unsigned long, n.Length()))
+}
+// "0x" and lower-case hex digits (HexU64: "%llx").
+public function HexU64(unsigned long v) -> string {
+    string s = string("0x")
+    s.AppendHex(v)
+    return s
+}
+function Lower(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        o.PushByte(if (c >= 65 && c <= 90) c + 32 else c)
+    }
+    return o
+}
+
+public struct Allowlist : Copying {
+    public List<string> trustedDirs       // normalised, ending in '/'
+    public Map<string, bool> trustedFiles // normalised full paths
+    public Map<string, bool> names        // lower-case file names
+}
+public function AllowDir(ref Allowlist a, string_view dir) {
+    string d = NormalizeModulePath(dir)
+    if (d.Length() == 0) { return }
+    if (d.AsStr()[d.Length() - 1] != 47) { d.PushByte(47) }
+    a.trustedDirs.Push(d)
+}
+public function AllowFile(ref Allowlist a, string_view path) { a.trustedFiles.Set(NormalizeModulePath(path), true) }
+public function AllowName(ref Allowlist a, string_view name) { a.names.Set(Lower(name), true) }
+
+public function ModuleAllowed(Allowlist a, string_view path) -> bool {
+    string n = NormalizeModulePath(path)
+    if (n.Length() == 0) { return false }
+    if (a.trustedFiles.Has(n)) { return true }
+    for (unsigned long i = 0; i < a.trustedDirs.Length(); i++) {
+        string_view d = a.trustedDirs[i].AsStr()
+        if (n.Length() > d.length && tx.StartsWith(n.AsStr(), d)) { return true }
+    }
+    long slash = LastSlash(n)
+    if (slash < 0) { return a.names.Has(n) }
+    return a.names.Has(string(n.AsStr().ByteRange((slash + 1) as unsigned long, n.Length())))
+}
+
+public function CheckModules(List<string> loaded, Allowlist a) -> List<Finding> {
+    List<Finding> out = List<Finding>()
+    for (unsigned long i = 0; i < loaded.Length(); i++) {
+        if (!ModuleAllowed(a, loaded[i].AsStr())) {
+            string d = string("unexpected module loaded: ")
+            d.Append(loaded[i].AsStr())
+            out.Push(Finding { check = string("module"), detail = d })
+        }
+    }
+    return out
+}
+
+// KnownOverlayModules: matched by name only (a convenience for report mode, not a security boundary).
+public function KnownOverlayModules() -> List<string> {
+    List<string> v = List<string>()
+    v.Push(string("gameoverlayrenderer64.dll"))
+    v.Push(string("gameoverlayrenderer.dll"))
+    v.Push(string("discordhook64.dll"))
+    v.Push(string("discordhook.dll"))
+    return v
+}
+
+// detail::IsCodeFile: the extension as std::filesystem names it (the last '.' of the file name, not a leading one; "."
+// and ".." have none), lower-cased, one of the code kinds.
+public function IsCodeFile(string_view rel) -> bool {
+    long s = LastSlash(rel)
+    string_view name = if (s < 0) rel else rel.ByteRange((s + 1) as unsigned long, rel.length)
+    if (name == "." || name == "..") { return false }
+    long dot = -1
+    for (unsigned long i = 0; i < name.length; i++) {
+        if (name[i] == 46) { dot = i as long }
+    }
+    if (dot <= 0) { return false }
+    string e = Lower(name.ByteRange(dot as unsigned long, name.length))
+    return e == ".exe" || e == ".dll" || e == ".so" || e == ".dylib" || e == ".asi" || e == ".sys" || e == ".com"
+}
+
+// DefaultModuleAllowlist: the Windows folder, the manifest's code files under the game folder (or the whole game folder
+// when there is no manifest), the overlays by name. `manifestFiles` are the manifest's relative paths.
+public function DefaultModuleAllowlist(string_view gameRoot, string_view windowsDir, bool hasManifest, List<string> manifestFiles) -> Allowlist {
+    Allowlist a = Allowlist()
+    if (windowsDir.length > 0) { AllowDir(ref a, windowsDir) }
+    string root = NormalizeModulePath(gameRoot)
+    if (root.Length() > 0 && root.AsStr()[root.Length() - 1] != 47) { root.PushByte(47) }
+    if (hasManifest) {
+        for (unsigned long i = 0; i < manifestFiles.Length(); i++) {
+            if (IsCodeFile(manifestFiles[i].AsStr())) {
+                string p = root.Copy()
+                p.Append(manifestFiles[i].AsStr())
+                AllowFile(ref a, p)
+            }
+        }
+    } else if (root.Length() > 0) {
+        AllowDir(ref a, root)
+    }
+    List<string> o = KnownOverlayModules()
+    for (unsigned long i = 0; i < o.Length(); i++) { AllowName(ref a, o[i].AsStr()) }
+    return a
+}
+
+// CheckDebugger: each probe that is there and answers yes.
+public function CheckDebugger(bool hasLocal, bool local, bool hasRemote, bool remote) -> List<Finding> {
+    List<Finding> out = List<Finding>()
+    if (hasLocal && local) { out.Push(Finding { check = string("debugger"), detail = string("a debugger is attached to the game") }) }
+    if (hasRemote && remote) { out.Push(Finding { check = string("debugger"), detail = string("a debugger process is attached") }) }
+    return out
+}
+
+// ---- rule lookups (cd_detail)
+
+public function CategoryOf(rp.Pack p, string_view id, int fallback) -> int {
+    long i = rp.Find(p, id)
+    return if (i < 0) fallback else p.rules[i as unsigned long].category
+}
+// The first rule with a match of `k`, else `fallback`.
+public function RuleWith(rp.Pack p, int k, string_view fallback) -> string {
+    List<rp.RuleMatch> m = rp.OfKind(p, k)
+    if (m.Length() > 0) { return p.rules[m[0].rule].id.Copy() }
+    return string(fallback)
+}
+function Sig(string_view rule, int category, string_view evidence) -> Signal {
+    return Signal { rule = string(rule), category = category, evidence = string(evidence) }
+}
+// The value of a pack's hex text (its access_mask values: at most 8 hex digits, checked when the pack was read), as
+// strtoul(.., 16) reads it.
+function HexValue(string_view s) -> unsigned long {
+    unsigned long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        unsigned long d = 0
+        if (c >= 48 && c <= 57) {
+            d = (c - 48) as unsigned long
+        } else if (c >= 97 && c <= 102) {
+            d = (c - 87) as unsigned long
+        } else if (c >= 65 && c <= 70) {
+            d = (c - 55) as unsigned long
+        } else {
+            return v
+        }
+        v = v *% 16 +% d
+    }
+    return v
+}
+
+// ---- 1. protected-process interaction
+
+// A process holding a handle to the game (HandleHolder); `nameHash` is NameHash of its image ("?" when unknown), from
+// the C++.
+public struct HandleHolder : Copying {
+    public unsigned int pid = 0
+    public unsigned int access = 0
+    public string nameHash
+    public bool system = false
+    public bool parent = false
+}
+
+public function CheckProcessAccess(List<HandleHolder> holders, bool tracer, rp.Pack pack) -> List<Signal> {
+    List<Signal> out = List<Signal>()
+    if (tracer) {
+        string id = RuleWith(pack, rp.TRACER, "ac.debugger.attached")
+        out.Push(Sig(id.AsStr(), CategoryOf(pack, id.AsStr(), rp.DEBUGGER), "tracer=1"))
+    }
+    unsigned int mask = 0
+    List<rp.RuleMatch> masks = rp.OfKind(pack, rp.ACCESS_MASK)
+    for (unsigned long i = 0; i < masks.Length(); i++) {
+        mask = mask | (HexValue(pack.rules[masks[i].rule].matches[masks[i].match].value.AsStr()) as unsigned int)
+    }
+    if (mask == 0) { mask = 56 }
+    string generic = RuleWith(pack, rp.ACCESS_MASK, "ac.process.memory_handle")
+    for (unsigned long i = 0; i < holders.Length(); i++) {
+        HandleHolder h = holders[i].Copy()
+        if (h.system || h.parent || (h.access & mask) == 0) { continue }
+        string ev = string("access=")
+        ev.Append(HexU64(h.access as unsigned long).AsStr())
+        ev.Append(" holder=")
+        ev.Append(h.nameHash.AsStr().ByteRange(0, math.Min(16, h.nameHash.Length())))
+        List<unsigned long> named = rp.Matching(pack, rp.HOLDER_SHA256, h.nameHash.AsStr())
+        if (named.Length() > 0) {
+            for (unsigned long j = 0; j < named.Length(); j++) {
+                out.Push(Sig(pack.rules[named[j]].id.AsStr(), pack.rules[named[j]].category, ev.AsStr()))
+            }
+        } else {
+            out.Push(Sig(generic.AsStr(), CategoryOf(pack, generic.AsStr(), rp.PROCESS), ev.AsStr()))
+        }
+    }
+    return out
+}
+
+// ---- 2. the game's code in memory against the program file
+
+// A code region (CodeRegion): the bytes in memory, the bytes the file says (`hasExpected`; none: compared with the first
+// hash this run saw), and `memHash`, the C++'s SHA-256 of the bytes in memory (used only without the file's bytes).
+public struct CodeRegion : Copying {
+    public string name
+    public unsigned long address = 0
+    public List<unsigned char> memory
+    public bool hasExpected = false
+    public List<unsigned char> expected
+    public string memHash
+}
+
+// CodeIntegrity: the first hash of each region seen this run, by "name@address".
+public struct CodeIntegrity {
+    internal Map<string, string> baseline
+}
+public function ResetBaseline(ref CodeIntegrity c) { c.baseline = Map<string, string>() }
+
+public function CheckCode(ref CodeIntegrity c, List<CodeRegion> regions, bool debuggerAttached, rp.Pack pack) -> List<Signal> {
+    List<Signal> out = List<Signal>()
+    for (unsigned long ri = 0; ri < regions.Length(); ri++) {
+        unsigned long len = regions[ri].memory.Length()
+        unsigned long changed = 0
+        unsigned long first = 18446744073709551615
+        bool vsFile = false
+        bool vsStart = false
+        if (regions[ri].hasExpected && regions[ri].expected.Length() > 0) {
+            vsFile = true
+            unsigned long el = regions[ri].expected.Length()
+            unsigned long n = math.Min(len, el)
+            for (unsigned long i = 0; i < n; i++) {
+                if (regions[ri].memory[i] != regions[ri].expected[i]) {
+                    if (first == 18446744073709551615) { first = i }
+                    changed++
+                }
+            }
+            if (len != el) { changed++ }
+        } else {
+            string key = regions[ri].name.Copy()
+            key.Append("@")
+            key.AppendU64(regions[ri].address)
+            if (!c.baseline.Has(key)) {
+                c.baseline.Set(key, regions[ri].memHash.Copy())
+            } else {
+                vsStart = c.baseline.Get(key) != regions[ri].memHash
+            }
+        }
+        if (changed == 0 && !vsStart) { continue }
+        string id = string()
+        List<rp.RuleMatch> secs = rp.OfKind(pack, rp.CODE_SECTION)
+        for (unsigned long i = 0; i < secs.Length(); i++) {
+            if (pack.rules[secs[i].rule].matches[secs[i].match].value == regions[ri].name) {
+                id = pack.rules[secs[i].rule].id.Copy()
+                break
+            }
+        }
+        if (id.Length() == 0) { id = string("ac.memory.code_patched") }
+        string ev = string("section=")
+        ev.Append(regions[ri].name.AsStr())
+        if (vsFile) {
+            ev.Append(" changed_bytes=")
+            ev.AppendU64(changed)
+        }
+        if (first != 18446744073709551615) {
+            ev.Append(" first=")
+            ev.Append(HexU64(first).AsStr())
+        }
+        if (vsStart) { ev.Append(" since_start=1") }
+        if (debuggerAttached) {
+            string dbg = RuleWith(pack, rp.TRACER, "ac.debugger.attached")
+            ev.Append(" debugger=1")
+            out.Push(Sig(dbg.AsStr(), CategoryOf(pack, dbg.AsStr(), rp.DEBUGGER), ev.AsStr()))
+        } else {
+            out.Push(Sig(id.AsStr(), CategoryOf(pack, id.AsStr(), rp.MEMORY), ev.AsStr()))
+        }
+    }
+    return out
+}
+
+// ---- PE/COFF (Microsoft's "PE Format" specification)
+
+public struct PeSection : Copying {
+    public string name
+    public unsigned int rva = 0
+    public unsigned int virtualSize = 0
+    public unsigned int rawOffset = 0
+    public unsigned int rawSize = 0
+    public unsigned int characteristics = 0
+}
+public struct PeImage : Copying {
+    public bool pe64 = false
+    public unsigned long imageBase = 0
+    public unsigned int relocRva = 0
+    public unsigned int relocSize = 0
+    public List<PeSection> sections
+}
+public const unsigned int SCN_EXECUTE = 536870912
+public const unsigned int SCN_CODE = 32
+
+function U16(unsigned char[] d, unsigned long p) -> unsigned int { return (d[p] as unsigned int) | ((d[p + 1] as unsigned int) << 8) }
+function U32(unsigned char[] d, unsigned long p) -> unsigned int {
+    return (d[p] as unsigned int) | ((d[p + 1] as unsigned int) << 8) | ((d[p + 2] as unsigned int) << 16) | ((d[p + 3] as unsigned int) << 24)
+}
+function U64(unsigned char[] d, unsigned long p) -> unsigned long {
+    return (U32(d, p) as unsigned long) | ((U32(d, p + 4) as unsigned long) << 32)
+}
+
+// The headers and section table (pe::Parse); false for anything malformed (bounds-checked).
+public function ParsePe(unsigned char[] d, ref PeImage out) -> bool {
+    unsigned long n = d.length
+    if (n < 64 || d[0] != 77 || d[1] != 90) { return false }
+    unsigned long nt = U32(d, 60) as unsigned long
+    if (nt > n || n - nt < 24 || d[nt] != 80 || d[nt + 1] != 69 || d[nt + 2] != 0 || d[nt + 3] != 0) { return false }
+    unsigned long fh = nt + 4
+    unsigned long nsec = U16(d, fh + 2) as unsigned long
+    unsigned long optSize = U16(d, fh + 16) as unsigned long
+    unsigned long opt = nt + 24
+    if (nsec > 96 || optSize < 2 || opt + optSize > n) { return false }
+    unsigned int magic = U16(d, opt)
+    PeImage im = PeImage()
+    unsigned long ddir = 0
+    unsigned long ndd = 0
+    if (magic == 523) {
+        if (optSize < 112) { return false }
+        im.pe64 = true
+        im.imageBase = U64(d, opt + 24)
+        ndd = U32(d, opt + 108) as unsigned long
+        ddir = opt + 112
+    } else if (magic == 267) {
+        if (optSize < 96) { return false }
+        im.imageBase = U32(d, opt + 28) as unsigned long
+        ndd = U32(d, opt + 92) as unsigned long
+        ddir = opt + 96
+    } else {
+        return false
+    }
+    if (ndd > 5 && ddir + 48 <= opt + optSize) {
+        im.relocRva = U32(d, ddir + 40)
+        im.relocSize = U32(d, ddir + 44)
+    }
+    unsigned long sh = opt + optSize
+    if (sh + nsec * 40 > n) { return false }
+    for (unsigned long i = 0; i < nsec; i++) {
+        unsigned long s = sh + i * 40
+        PeSection ps = PeSection()
+        for (unsigned long k = 0; k < 8; k++) {   // the name: up to its first zero byte (a char[9] read as a C string)
+            if (d[s + k] == 0) { break }
+            ps.name.PushByte(d[s + k])
+        }
+        ps.virtualSize = U32(d, s + 8)
+        ps.rva = U32(d, s + 12)
+        ps.rawSize = U32(d, s + 16)
+        ps.rawOffset = U32(d, s + 20)
+        ps.characteristics = U32(d, s + 36)
+        im.sections.Push(ps)
+    }
+    out = im
+    return true
+}
+
+// The file offset of an RVA (pe::RvaToOffset), in 32 bits as the C++ adds it.
+public function RvaToOffset(PeImage im, unsigned int rva, ref unsigned int off) -> bool {
+    for (unsigned long i = 0; i < im.sections.Length(); i++) {
+        PeSection s = im.sections[i].Copy()
+        if (rva >= s.rva && rva - s.rva < math.Max(s.rawSize, s.virtualSize) && rva - s.rva < s.rawSize) {
+            off = s.rawOffset +% (rva - s.rva)
+            return true
+        }
+    }
+    return false
+}
+
+// The bytes of a section as the loader leaves them at `actualBase` (pe::LoadedSectionBytes): the raw data, zero-filled
+// past it, with the DIR64 (10) and HIGHLOW (3) relocations that fall inside applied. False for a malformed file (`out`
+// is then not to be used).
+public function LoadedSectionBytes(unsigned char[] d, PeImage im, PeSection s, unsigned long actualBase, ref List<unsigned char> out) -> bool {
+    unsigned long n = d.length
+    unsigned int len = if (s.virtualSize != 0) s.virtualSize else s.rawSize
+    if (len == 0 || len > 268435456) { return false }
+    out = List<unsigned char>()
+    out.Reserve(len as unsigned long)
+    unsigned int copy = math.Min(len, s.rawSize)
+    if (copy != 0) {
+        if (s.rawOffset as unsigned long > n || n - (s.rawOffset as unsigned long) < copy as unsigned long) { return false }
+    }
+    for (unsigned long i = 0; i < len as unsigned long; i++) {
+        out.Push(if (i < copy as unsigned long) d[(s.rawOffset as unsigned long) + i] else 0)
+    }
+    unsigned long delta = actualBase -% im.imageBase
+    if (delta == 0 || im.relocRva == 0 || im.relocSize == 0) { return true }
+    unsigned int ro = 0
+    if (!RvaToOffset(im, im.relocRva, ref ro) || ro as unsigned long > n || n - (ro as unsigned long) < im.relocSize as unsigned long) { return false }
+    unsigned long p = ro as unsigned long
+    unsigned long end = (ro as unsigned long) + (im.relocSize as unsigned long)
+    while (p + 8 <= end) {
+        unsigned long page = U32(d, p) as unsigned long
+        unsigned long blockSize = U32(d, p + 4) as unsigned long
+        if (blockSize < 8 || p + blockSize > end) { return false }
+        unsigned long e = p + 8
+        while (e + 2 <= p + blockSize) {
+            unsigned int ent = U16(d, e)
+            unsigned int kind = ent >> 12
+            unsigned long rva = page + ((ent & 4095) as unsigned long)
+            e = e + 2
+            if (kind == 0) { continue }
+            unsigned long width = if (kind == 10) 8 else if (kind == 3) 4 else 0
+            if (width == 0) { continue }
+            if (rva < s.rva as unsigned long || rva + width > (s.rva as unsigned long) + (len as unsigned long)) { continue }
+            unsigned long at = rva - (s.rva as unsigned long)
+            if (width == 8) {
+                unsigned long v = 0
+                for (unsigned long k = 0; k < 8; k++) { v = v | ((out[at + k] as unsigned long) << (8 * k)) }
+                v = v +% delta
+                for (unsigned long k = 0; k < 8; k++) { out[at + k] = (v >> (8 * k)) as unsigned char }
+            } else {
+                unsigned int v = 0
+                for (unsigned long k = 0; k < 4; k++) { v = v | ((out[at + k] as unsigned int) << (8 * k)) }
+                v = v +% (delta as unsigned int)
+                for (unsigned long k = 0; k < 4; k++) { out[at + k] = (v >> (8 * k)) as unsigned char }
+            }
+        }
+        p = p + blockSize
+    }
+    return true
+}
+
+// ---- /proc/<pid>/maps lines (ParseMaps)
+
+public struct MapEntry : Copying {
+    public unsigned long start = 0
+    public unsigned long end = 0
+    public unsigned long offset = 0
+    public string perms
+    public string path
+}
+public function Exec(MapEntry m) -> bool { return m.perms.Length() >= 3 && m.perms.AsStr()[2] == 120 }
+
+function ScanSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+function HexDigitOf(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 97 && c <= 102) { return (c - 87) as int }
+    if (c >= 65 && c <= 70) { return (c - 55) as int }
+    return -1
+}
+// sscanf's "%llx" at `i` (glibc's rules): white space skipped, a sign, a "0x" after a leading 0, hex digits; the value as
+// strtoull gives it (too large: the largest value; a minus wraps). False when no digit came.
+function ScanHex(string_view s, ref unsigned long i, ref unsigned long out) -> bool {
+    while (i < s.length && ScanSpace(s[i])) { i++ }
+    bool negative = false
+    if (i < s.length && (s[i] == 43 || s[i] == 45)) {
+        negative = s[i] == 45
+        i++
+    }
+    bool any = false
+    unsigned long v = 0
+    bool over = false
+    if (i < s.length && s[i] == 48) {
+        any = true
+        i++
+        if (i < s.length && (s[i] == 120 || s[i] == 88)) { i++ }
+    }
+    while (i < s.length && HexDigitOf(s[i]) >= 0) {
+        unsigned long dg = HexDigitOf(s[i]) as unsigned long
+        any = true
+        if (v > 1152921504606846975) { over = true } else { v = v * 16 + dg }
+        i++
+    }
+    if (!any) { return false }
+    if (over) {
+        out = 18446744073709551615
+    } else {
+        out = if (negative) 0 -% v else v
+    }
+    return true
+}
+// "%7s" / "%*s": white space skipped, then up to `max` bytes that are not white space (0: no limit). False at the end.
+function ScanWord(string_view s, ref unsigned long i, unsigned long max, ref string out) -> bool {
+    while (i < s.length && ScanSpace(s[i])) { i++ }
+    if (i >= s.length) { return false }
+    unsigned long from = i
+    while (i < s.length && !ScanSpace(s[i]) && (max == 0 || i - from < max)) { i++ }
+    out = string(s.ByteRange(from, i))
+    return true
+}
+
+// One mapping per line, "start-end perms offset dev inode path" (at most 65,536), read as
+// sscanf(line, "%llx-%llx %7s %llx %*s %*s%n") reads it: a line with fewer than four fields is skipped; the path (trimmed)
+// only when both of the two fields after the offset are there.
+public function ParseMaps(string_view text) -> List<MapEntry> {
+    List<MapEntry> out = List<MapEntry>()
+    unsigned long pos = 0
+    while (pos < text.length && out.Length() < 65536) {
+        unsigned long nl = pos
+        while (nl < text.length && text[nl] != 10) { nl++ }
+        string_view line = text.ByteRange(pos, nl)
+        pos = nl + 1
+        // sscanf sees the line up to its first zero byte
+        unsigned long z = 0
+        while (z < line.length && line[z] != 0) { z++ }
+        string_view c = line.ByteRange(0, z)
+        unsigned long i = 0
+        MapEntry m = MapEntry()
+        if (!ScanHex(c, ref i, ref m.start)) { continue }
+        if (i >= c.length || c[i] != 45) { continue }
+        i++
+        if (!ScanHex(c, ref i, ref m.end)) { continue }
+        if (!ScanWord(c, ref i, 7, ref m.perms)) { continue }
+        if (!ScanHex(c, ref i, ref m.offset)) { continue }
+        string skip = string()
+        unsigned long consumed = 0
+        if (ScanWord(c, ref i, 0, ref skip) && ScanWord(c, ref i, 0, ref skip)) { consumed = i }
+        if (consumed > 0 && consumed < line.length) { m.path = string(rp.Trim(line.ByteRange(consumed, line.length))) }
+        out.Push(m)
+    }
+    return out
+}
+
+// ---- 3. code injection
+
+// A loaded module (ModuleInfo): its path, its file's SHA-256 ("" = not hashed), and NameHash of its file name (from the
+// C++; used only in the evidence of an unknown module without a file hash).
+public struct ModuleInfo : Copying {
+    public string path
+    public string sha256
+    public string nameHash
+}
+function HasIndex(List<unsigned long> l, unsigned long v) -> bool {
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        if (l[i] == v) { return true }
+    }
+    return false
+}
+
+public function CheckInjectedModules(List<ModuleInfo> mods, Allowlist allow, rp.Pack pack) -> List<Signal> {
+    List<Signal> out = List<Signal>()
+    for (unsigned long mi = 0; mi < mods.Length(); mi++) {
+        string name = FileNameOf(mods[mi].path.AsStr())
+        List<unsigned long> hits = List<unsigned long>()
+        if (mods[mi].sha256.Length() > 0) { hits = rp.Matching(pack, rp.MODULE_SHA256, Lower(mods[mi].sha256.AsStr()).AsStr()) }
+        bool allowed = ModuleAllowed(allow, mods[mi].path.AsStr())
+        if (!allowed) {
+            List<unsigned long> byName = rp.Matching(pack, rp.MODULE_NAME, name.AsStr())
+            for (unsigned long j = 0; j < byName.Length(); j++) {
+                if (!HasIndex(hits, byName[j])) { hits.Push(byName[j]) }
+            }
+        }
+        if (hits.Length() > 0) {
+            for (unsigned long j = 0; j < hits.Length(); j++) {
+                string ev = string("module=")
+                ev.Append(name.AsStr())
+                if (mods[mi].sha256.Length() > 0) {
+                    ev.Append(" sha256=")
+                    ev.Append(mods[mi].sha256.AsStr())
+                }
+                out.Push(Sig(pack.rules[hits[j]].id.AsStr(), pack.rules[hits[j]].category, ev.AsStr()))
+            }
+        } else if (!allowed) {
+            string ev = string()
+            if (mods[mi].sha256.Length() == 0) {
+                ev.Append("name_hash=")
+                ev.Append(mods[mi].nameHash.AsStr().ByteRange(0, math.Min(16, mods[mi].nameHash.Length())))
+            } else {
+                ev.Append("sha256=")
+                ev.Append(mods[mi].sha256.AsStr())
+            }
+            out.Push(Sig("ac.inject.unknown_module", CategoryOf(pack, "ac.inject.unknown_module", rp.INJECTION), ev.AsStr()))
+        }
+    }
+    return out
+}
+
+public struct Range : Copying {
+    public unsigned long base = 0
+    public unsigned long size = 0
+}
+// A pack's decimal text (its exec_private_kib values: digits, checked when the pack was read), as strtoull reads it.
+function DecValue(string_view s) -> unsigned long {
+    unsigned long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] < 48 || s[i] > 57) { return v }
+        v = v *% 10 +% ((s[i] - 48) as unsigned long)
+    }
+    return v
+}
+
+// Executable memory outside every module (CheckExecPrivate): the total in KiB against each exec_private_kib rule.
+public function CheckExecPrivate(List<Range> regions, rp.Pack pack) -> List<Signal> {
+    List<Signal> out = List<Signal>()
+    unsigned long total = 0
+    for (unsigned long i = 0; i < regions.Length(); i++) { total = total +% regions[i].size }
+    unsigned long kib = total / 1024
+    if (regions.Length() == 0) { return out }
+    List<rp.RuleMatch> ks = rp.OfKind(pack, rp.EXEC_PRIVATE_KIB)
+    for (unsigned long i = 0; i < ks.Length(); i++) {
+        unsigned long need = DecValue(pack.rules[ks[i].rule].matches[ks[i].match].value.AsStr())
+        if (kib >= need) {
+            string ev = string("kib=")
+            ev.AppendU64(kib)
+            ev.Append(" regions=")
+            ev.AppendU64(regions.Length())
+            out.Push(Sig(pack.rules[ks[i].rule].id.AsStr(), pack.rules[ks[i].rule].category, ev.AsStr()))
+        }
+    }
+    return out
+}
+
+// Threads that start outside every module (CheckThreads); a start of 0 was not readable.
+public function CheckThreads(List<unsigned long> starts, List<Range> modules, rp.Pack pack) -> List<Signal> {
+    List<Signal> out = List<Signal>()
+    int outside = 0
+    for (unsigned long i = 0; i < starts.Length(); i++) {
+        unsigned long s = starts[i]
+        if (s == 0) { continue }
+        bool inside = false
+        for (unsigned long j = 0; j < modules.Length(); j++) {
+            if (s >= modules[j].base && s - modules[j].base < modules[j].size) {
+                inside = true
+                break
+            }
+        }
+        if (!inside) { outside = outside +% 1 }
+    }
+    if (outside == 0) { return out }
+    List<rp.RuleMatch> ks = rp.OfKind(pack, rp.THREAD_OUTSIDE)
+    for (unsigned long i = 0; i < ks.Length(); i++) {
+        string ev = string("threads_outside=")
+        ev.AppendI64(outside as long)
+        out.Push(Sig(pack.rules[ks[i].rule].id.AsStr(), pack.rules[ks[i].rule].category, ev.AsStr()))
+    }
+    return out
+}
+
+// ---- 4. file tampering: the signed manifest re-checked one file a step
+
+// Whether file `index` of the manifest is still as the manifest says (the C++ resolves it inside the game folder and
+// checks its size and SHA-256).
+public interface Verifier {
+    function FileOk(ref this, unsigned long index) -> bool
+}
+public struct FileRecheck : Copying {
+    public List<string> files      // the manifest's paths, in its order
+    internal unsigned long next
+    internal Map<string, bool> reported
+}
+public function NewFileRecheck(List<string> files) -> FileRecheck {
+    return FileRecheck { files = files.Copy(), next = 0, reported = Map<string, bool>() }
+}
+public function Active(FileRecheck f) -> bool { return f.files.Length() > 0 }
+public function Checked(FileRecheck f) -> unsigned long { return f.next }
+public function Step<V: Verifier>(ref FileRecheck f, ref V verify, rp.Pack pack) -> List<Signal> {
+    long index = StepIndex(ref f)
+    if (index < 0) { return List<Signal>() }
+    return StepResult(ref f, index as unsigned long, verify.FileOk(index as unsigned long), pack)
+}
+// Step in two halves: the file to check next (-1: none, or one already reported), then its answer.
+public function StepIndex(ref FileRecheck f) -> long {
+    if (f.files.Length() == 0) { return -1 }
+    unsigned long index = f.next % f.files.Length()
+    f.next = f.next +% 1
+    if (f.reported.Has(f.files[index])) { return -1 }
+    return index as long
+}
+public function StepResult(ref FileRecheck f, unsigned long index, bool ok, rp.Pack pack) -> List<Signal> {
+    List<Signal> out = List<Signal>()
+    if (!ok) {
+        string path = f.files[index].Copy()
+        f.reported.Set(path, true)
+        string id = RuleWith(pack, rp.FILE_CHANGED, "ac.file.changed")
+        string ev = string("file=")
+        ev.Append(f.files[index].AsStr())
+        out.Push(Sig(id.AsStr(), CategoryOf(pack, id.AsStr(), rp.FILE), ev.AsStr()))
+    }
+    return out
+}
+
+// ---- 5. drivers: only those the pack lists are named
+
+public struct DriverInfo : Copying {
+    public string name
+    public string sha256
+}
+public function CheckDrivers(List<DriverInfo> drivers, rp.Pack pack) -> List<Signal> {
+    List<Signal> out = List<Signal>()
+    for (unsigned long i = 0; i < drivers.Length(); i++) {
+        string n = Lower(drivers[i].name.AsStr())
+        List<unsigned long> hits = rp.Matching(pack, rp.DRIVER_NAME, n.AsStr())
+        if (drivers[i].sha256.Length() > 0) {
+            List<unsigned long> bySha = rp.Matching(pack, rp.DRIVER_SHA256, Lower(drivers[i].sha256.AsStr()).AsStr())
+            for (unsigned long j = 0; j < bySha.Length(); j++) {
+                if (!HasIndex(hits, bySha[j])) { hits.Push(bySha[j]) }
+            }
+        }
+        for (unsigned long j = 0; j < hits.Length(); j++) {
+            string ev = string("driver=")
+            ev.Append(n.AsStr())
+            out.Push(Sig(pack.rules[hits[j]].id.AsStr(), pack.rules[hits[j]].category, ev.AsStr()))
+        }
+    }
+    return out
+}
+
+// ---- the scanner
+
+// The probes a platform has (ClientProbes): an empty one in the C++ is a Has* false here (the detector is skipped). A
+// module's file hash (cd_detail::FileHashCached, SHA-256 of the file) is asked through FileHash.
+public interface Probes {
+    function HasHandleHolders(ref this) -> bool
+    function HandleHolders(ref this) -> List<HandleHolder>
+    function HasTracer(ref this) -> bool
+    function Tracer(ref this) -> bool
+    function HasCodeRegions(ref this) -> bool
+    function CodeRegions(ref this) -> List<CodeRegion>
+    function HasModules(ref this) -> bool
+    function Modules(ref this) -> List<ModuleInfo>
+    function HasExecPrivate(ref this) -> bool
+    function ExecPrivate(ref this) -> List<Range>
+    function HasThreadStarts(ref this) -> bool
+    function ThreadStarts(ref this) -> List<unsigned long>
+    function HasModuleRanges(ref this) -> bool
+    function ModuleRanges(ref this) -> List<Range>
+    function HasDrivers(ref this) -> bool
+    function Drivers(ref this) -> List<DriverInfo>
+    function FileHash(ref this, string_view path) -> string
+    function FileOk(ref this, unsigned long index) -> bool
+}
+
+// How often each detector runs, in seconds (ClientScanner::Config).
+public struct ScanConfig : Copying {
+    public double handlesEvery = 15.0
+    public double codeEvery = 20.0
+    public double modulesEvery = 10.0
+    public double execEvery = 15.0
+    public double threadsEvery = 15.0
+    public double filesEvery = 0.5
+    public double driversEvery = 60.0
+    public bool hashModules = true
+}
+public struct Scanner {
+    public ScanConfig cfg
+    public Allowlist allowlist
+    public CodeIntegrity code
+    public FileRecheck files
+    internal double nHandles
+    internal double nCode
+    internal double nMods
+    internal double nExec
+    internal double nThreads
+    internal double nFiles
+    internal double nDrivers
+    internal Map<string, bool> seen
+    internal List<Signal> all
+}
+public function NewScanner(ScanConfig cfg, Allowlist allowlist) -> Scanner {
+    Scanner s = Scanner()
+    s.cfg = cfg.Copy()
+    s.allowlist = allowlist.Copy()
+    s.files = NewFileRecheck(List<string>())
+    return s
+}
+function Due(ref double next, double now, double every) -> bool {
+    if (now < next) { return false }
+    next = now + every
+    return true
+}
+// Call once a frame with a monotonic clock in seconds (ClientScanner::Tick): at most one detector runs, the first one
+// due in the C++'s order; only signals not seen before (rule and evidence) come back.
+public function Tick<P: Probes>(ref Scanner s, ref P p, double now, rp.Pack pack) -> List<Signal> {
+    List<Signal> found = List<Signal>()
+    if ((p.HasHandleHolders() || p.HasTracer()) && Due(ref s.nHandles, now, s.cfg.handlesEvery)) {
+        List<HandleHolder> h = if (p.HasHandleHolders()) p.HandleHolders() else List<HandleHolder>()
+        bool tr = p.HasTracer() && p.Tracer()
+        found = CheckProcessAccess(h, tr, pack)
+    } else if (p.HasCodeRegions() && Due(ref s.nCode, now, s.cfg.codeEvery)) {
+        List<CodeRegion> r = p.CodeRegions()
+        bool tr = p.HasTracer() && p.Tracer()
+        found = CheckCode(ref s.code, r, tr, pack)
+    } else if (p.HasModules() && Due(ref s.nMods, now, s.cfg.modulesEvery)) {
+        List<ModuleInfo> mods = p.Modules()
+        if (s.cfg.hashModules) {
+            for (unsigned long i = 0; i < mods.Length(); i++) {
+                if (mods[i].sha256.Length() == 0 && !ModuleAllowed(s.allowlist, mods[i].path.AsStr())) {
+                    mods[i].sha256 = p.FileHash(mods[i].path.AsStr())
+                }
+            }
+        }
+        found = CheckInjectedModules(mods, s.allowlist, pack)
+    } else if (p.HasExecPrivate() && Due(ref s.nExec, now, s.cfg.execEvery)) {
+        found = CheckExecPrivate(p.ExecPrivate(), pack)
+    } else if (p.HasThreadStarts() && p.HasModuleRanges() && Due(ref s.nThreads, now, s.cfg.threadsEvery)) {
+        List<unsigned long> st = p.ThreadStarts()
+        found = CheckThreads(st, p.ModuleRanges(), pack)
+    } else if (Active(s.files) && Due(ref s.nFiles, now, s.cfg.filesEvery)) {
+        long index = StepIndex(ref s.files)
+        if (index >= 0) { found = StepResult(ref s.files, index as unsigned long, p.FileOk(index as unsigned long), pack) }
+    } else if (p.HasDrivers() && Due(ref s.nDrivers, now, s.cfg.driversEvery)) {
+        found = CheckDrivers(p.Drivers(), pack)
+    }
+    List<Signal> fresh = List<Signal>()
+    for (unsigned long i = 0; i < found.Length(); i++) {
+        string key = found[i].rule.Copy()
+        key.Append("|")
+        key.Append(found[i].evidence.AsStr())
+        if (!s.seen.Has(key)) {
+            s.seen.Set(key, true)
+            if (s.seen.Length() < 4096) { fresh.Push(found[i].Copy()) }
+        }
+    }
+    for (unsigned long i = 0; i < fresh.Length(); i++) { s.all.Push(fresh[i].Copy()) }
+    if (s.all.Length() > 256) {
+        List<Signal> kept = List<Signal>()
+        for (unsigned long i = s.all.Length() - 256; i < s.all.Length(); i++) { kept.Push(s.all[i].Copy()) }
+        s.all = kept
+    }
+    return fresh
+}
+public function All(Scanner s) -> List<Signal> { return s.all.Copy() }
+
+// Which detectors this platform can run (ClientScanner::Available).
+public function Available<P: Probes>(Scanner s, ref P p) -> string {
+    string o = string()
+    AddName(ref o, p.HasHandleHolders(), "handles")
+    AddName(ref o, p.HasTracer(), "tracer")
+    AddName(ref o, p.HasCodeRegions(), "code")
+    AddName(ref o, p.HasModules(), "modules")
+    AddName(ref o, p.HasExecPrivate(), "exec_private")
+    AddName(ref o, p.HasThreadStarts() && p.HasModuleRanges(), "threads")
+    AddName(ref o, Active(s.files), "files")
+    AddName(ref o, p.HasDrivers(), "drivers")
+    return o
+}
+function AddName(ref string o, bool on, string_view n) {
+    if (!on) { return }
+    if (o.Length() > 0) { o.Append(",") }
+    o.Append(n)
+}
+
+// ---- the clock-drift heartbeat (ClockHeartbeat)
+
+public const int PENDING = 0
+public const int OK = 1
+public const int DRIFT = 2
+public const int BAD_RESPONSE = 3
+public const double CLOCK_TOLERANCE = 0.05
+public const unsigned long MAX_OUTSTANDING = 16
+
+struct Out : Copying {
+    internal unsigned long nonce
+    internal unsigned int seq
+    internal unsigned long issuedAt
+}
+struct Sample : Copying {
+    internal double server
+    internal double client
+    internal double halfRtt
+    internal bool set
+}
+public struct Heartbeat {
+    public double tol = 0.05
+    public unsigned long win = 2000
+    public int sustain = 3
+    internal unsigned int seq
+    internal List<Out> pending
+    internal Sample anchor
+    public double last = 0.0
+    internal int run
+    internal int runSign
+    public int flags = 0
+    public int bad = 0
+}
+public function NewHeartbeat(double tolerance, unsigned long windowMs, int sustain) -> Heartbeat {
+    Heartbeat h = Heartbeat()
+    h.tol = tolerance
+    h.win = windowMs
+    h.sustain = if (sustain < 1) 1 else sustain
+    return h
+}
+// A challenge (Issue): unanswered ones older than 30 s are dropped, at most 16 kept; `nonce` is the caller's random number.
+// Its sequence number comes back.
+public function Issue(ref Heartbeat h, unsigned long nowMs, unsigned long nonce) -> unsigned int {
+    List<Out> kept = List<Out>()
+    for (unsigned long i = 0; i < h.pending.Length(); i++) {
+        if (!(nowMs > h.pending[i].issuedAt +% 30000)) { kept.Push(h.pending[i].Copy()) }
+    }
+    h.pending = kept
+    if (h.pending.Length() >= MAX_OUTSTANDING) { h.pending.RemoveAt(0) }
+    h.seq = h.seq +% 1
+    h.pending.Push(Out { nonce = nonce, seq = h.seq, issuedAt = nowMs })
+    return h.seq
+}
+// An answer (Accept): `tagOk` is whether its HMAC tag is right (checked by the C++). PENDING, OK, DRIFT or BAD_RESPONSE.
+public function Accept(ref Heartbeat h, unsigned long nonce, unsigned int seq, unsigned long clientMs, bool tagOk, unsigned long nowMs) -> int {
+    long at = -1
+    for (unsigned long i = 0; i < h.pending.Length(); i++) {
+        if (h.pending[i].nonce == nonce && h.pending[i].seq == seq) {
+            at = i as long
+            break
+        }
+    }
+    if (at < 0 || nowMs < h.pending[at as unsigned long].issuedAt) {
+        h.bad = h.bad +% 1
+        return BAD_RESPONSE
+    }
+    if (!tagOk) {
+        h.bad = h.bad +% 1
+        return BAD_RESPONSE
+    }
+    unsigned long issuedAt = h.pending[at as unsigned long].issuedAt
+    Sample s = Sample {
+        server = ((issuedAt +% nowMs) as double) / 2.0, client = clientMs as double, halfRtt = ((nowMs - issuedAt) as double) / 2.0,
+        set = true
+    }
+    h.pending.RemoveAt(at as unsigned long)
+    if (!h.anchor.set) {
+        h.anchor = s
+        return PENDING
+    }
+    double dS = s.server - h.anchor.server
+    if (dS < h.win as double) { return if (h.run >= h.sustain) DRIFT else PENDING }
+    h.last = (s.client - h.anchor.client) / dS - 1.0
+    double allowance = (s.halfRtt + h.anchor.halfRtt) / dS
+    h.anchor = s
+    int sign = if (math.Abs(h.last) <= h.tol + allowance) 0 else if (h.last > 0.0) 1 else -1
+    if (sign != 0 && sign == h.runSign) {
+        h.run = h.run +% 1
+    } else {
+        h.run = if (sign != 0) 1 else 0
+        h.runSign = sign
+    }
+    if (h.run >= h.sustain) {
+        if (h.run == h.sustain) { h.flags = h.flags +% 1 }
+        return DRIFT
+    }
+    return OK
+}
+public function Outstanding(Heartbeat h) -> unsigned long { return h.pending.Length() }
+public function ResetHeartbeat(ref Heartbeat h) {
+    h.anchor = Sample()
+    h.pending = List<Out>()
+    h.run = 0
+    h.runSign = 0
+}
+
+// ---- the guard the player runs (RuntimeGuard)
+
+public const int MODE_OFF = 0
+public const int MODE_REPORT = 1
+public const int MODE_ENFORCE = 2
+
+// GuardProbes: the debugger's two probes, the module list, the verifier's clock and the game's clock (in ms).
+public interface GuardProbes {
+    function HasLocal(ref this) -> bool
+    function Local(ref this) -> bool
+    function HasRemote(ref this) -> bool
+    function Remote(ref this) -> bool
+    function HasModules(ref this) -> bool
+    function Modules(ref this) -> List<string>
+    function HasTrustedMs(ref this) -> bool
+    function TrustedMs(ref this) -> unsigned long
+    function HasGameMs(ref this) -> bool
+    function GameMs(ref this) -> unsigned long
+}
+public struct Guard {
+    public int mode = 0
+    public Allowlist allowlist
+    public List<Finding> findings
+    // "[anti-cheat] <check>: <detail>" for each finding, as the C++ hands them to its log function.
+    public List<string> log
+    internal Heartbeat hb
+    internal unsigned long nonce
+    internal bool started
+    internal bool quit
+    internal bool clockFlagged
+    internal unsigned long nextDbg
+    internal unsigned long nextMod
+    internal unsigned long nextClock
+    internal Map<string, bool> seen
+}
+// A challenge a second, 5 s windows, 3 in a row before it counts. The in-process heartbeat's key and nonces are the
+// C++'s own secret; here every answer is the guard's own, so its tag is right and its nonce is a counter.
+public function NewGuard(int mode, Allowlist allowlist) -> Guard {
+    Guard g = Guard()
+    g.mode = mode
+    g.allowlist = allowlist.Copy()
+    g.hb = NewHeartbeat(CLOCK_TOLERANCE, 5000, 3)
+    return g
+}
+function Add(ref Guard g, Finding f, bool dedupe) {
+    string id = f.check.Copy()
+    id.Append("|")
+    id.Append(f.detail.AsStr())
+    if (dedupe) {
+        if (g.seen.Has(id)) { return }
+        g.seen.Set(id, true)
+    }
+    string line = string("[anti-cheat] ")
+    line.Append(f.check.AsStr())
+    line.Append(": ")
+    line.Append(f.detail.AsStr())
+    g.findings.Push(f.Copy())
+    g.log.Push(line)
+    if (g.mode == MODE_ENFORCE) { g.quit = true }
+}
+// Once a frame (RuntimeGuard::Tick): true when the mode is enforce and something was found (the game should end).
+public function GuardTick<P: GuardProbes>(ref Guard g, ref P p) -> bool {
+    if (g.mode == MODE_OFF || !p.HasTrustedMs() || g.quit) { return g.quit }
+    unsigned long now = p.TrustedMs()
+    if (!g.started) {
+        g.started = true
+        g.nextDbg = now
+        g.nextMod = now
+        g.nextClock = now
+    }
+    if (now >= g.nextDbg) {
+        g.nextDbg = now +% 5000
+        bool hl = p.HasLocal()
+        bool l = hl && p.Local()
+        bool hr = p.HasRemote()
+        bool r = hr && p.Remote()
+        List<Finding> f = CheckDebugger(hl, l, hr, r)
+        for (unsigned long i = 0; i < f.Length(); i++) { Add(ref g, f[i], true) }
+    }
+    if (p.HasModules() && now >= g.nextMod) {
+        g.nextMod = now +% 10000
+        List<Finding> f = CheckModules(p.Modules(), g.allowlist)
+        for (unsigned long i = 0; i < f.Length(); i++) { Add(ref g, f[i], true) }
+    }
+    if (p.HasGameMs() && now >= g.nextClock) {
+        g.nextClock = now +% 1000
+        g.nonce = g.nonce +% 1
+        unsigned int seq = Issue(ref g.hb, now, g.nonce)
+        unsigned long game = p.GameMs()
+        int v = Accept(ref g.hb, g.nonce, seq, game, true, p.TrustedMs())
+        if (v == DRIFT && !g.clockFlagged) {
+            g.clockFlagged = true
+            string d = string("the game clock runs ")
+            d.AppendFixed(math.Abs(g.hb.last) * 100.0, 1)
+            d.Append(if (g.hb.last > 0.0) "% faster than the system clock" else "% slower than the system clock")
+            Add(ref g, Finding { check = string("clock"), detail = d }, false)
+        } else if (v == OK) {
+            g.clockFlagged = false
+        }
+    }
+    return g.quit
+}

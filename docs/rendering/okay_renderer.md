@@ -1321,7 +1321,11 @@ as black), nothing logged; each part's own effect (the decal's blue, the glass's
 index of 1, the clear coat's highlight, the sail only in the traced floor reflection, the red wall's GI bleed, the
 clouds' shadow); and that turning decals, glass or clear coat off changes only their own region on screen and its mirror
 image in the floor. Without the rays that is exact (0 pixels outside); with them the allowance is what the GI's probes
-move by on their own over the same frames.
+move by on their own over the same frames. With the rays the glass's region also holds its sun shadow on the floor (its box
+carried along the low sunlight to the ground): a see-through object's traced shadow is lighter than an opaque one's, so
+turning the glass's transmission off rightly changes that shadow. Measured on the combined branch: glass off changed 341
+pixels outside its box and mirror image (allowance 291) before this, 125 outside the box, mirror and shadow after (the
+probes alone 11 there; the region is 14,278 of 36,864 pixels: the shadow is a long strip at this sun height).
 
 **What it found, fixed here:**
 - A Decal's own cut mesh (the older renderers' way of drawing a decal) was in the ray scene and in the trace passes;

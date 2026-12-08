@@ -358,6 +358,20 @@ std::pair<Vec3, Vec3> CourtyardBounds(GameObject* go) {
     return {mn, mx};
 }
 
+// Where a box's sun shadow falls on the floor (y = 0): its 8 corners carried along the light's direction (the sun's
+// forward axis) down to the floor, and the box itself, as one box (at most 60 units long).
+std::pair<Vec3, Vec3> CourtyardShadowFootprint(const std::pair<Vec3, Vec3>& b, GameObject* sun) {
+    const Vec3 d = sun->transform->Forward().Normalized();
+    Vec3 mn = b.first, mx = b.second;
+    for (int k = 0; k < 8; ++k) {
+        const Vec3 p{(k & 1) ? b.second.x : b.first.x, (k & 2) ? b.second.y : b.first.y, (k & 4) ? b.second.z : b.first.z};
+        const float t = d.y < -1e-4f ? std::min(p.y / -d.y, 60.0f) : 60.0f;
+        const Vec3 q = p + d * t;
+        mn = Vec3::Min(mn, Vec3{q.x, 0.0f, q.z}); mx = Vec3::Max(mx, Vec3{q.x, 0.0f, q.z});
+    }
+    return {mn, mx};
+}
+
 std::pair<Vec3, Vec3> CourtyardDecalBounds(GameObject* go) {
     const Decal* d = go->GetComponent<Decal>();
     Vec3 mn{1e9f, 1e9f, 1e9f}, mx{-1e9f, -1e9f, -1e9f};
@@ -513,7 +527,12 @@ void CombinationTest(OkayRenderer& r, const char* shots, const float clear[4]) {
             std::vector<std::uint8_t> off = settle(16);
             offs[k].set(false);
             const std::vector<std::uint8_t> after = settle(16);
-            const std::vector<char> reg = CourtyardRegion(vp, W, H, offs[k].boxes, 4, true);
+            // With the rays a see-through object's sun shadow is traced through it (lighter than an opaque one's), so in the
+            // traced pass the glass's region also holds its shadow on the floor: its box carried along the sunlight to the
+            // ground (the sun is low here, so that is a long strip behind it).
+            std::vector<std::pair<Vec3, Vec3>> boxes = offs[k].boxes;
+            if (pass == 0 && std::string(offs[k].name) == "glass") boxes.push_back(CourtyardShadowFootprint(boxes[0], c.sun));
+            const std::vector<char> reg = CourtyardRegion(vp, W, H, boxes, 4, true);
             int inside = 0, total = 0;
             for (std::size_t i = 0; i < reg.size(); ++i) total += reg[i];
             for (std::size_t i = 0; i < reg.size(); ++i)

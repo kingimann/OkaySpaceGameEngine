@@ -83,7 +83,7 @@ Two OkayScript languages exist side by side: id `okayscript` (the default; since
 - **Parts:**
   - 13.4.1 VM interface and factory - `Scripting/ScriptVM` - `IScriptVM`, `ScriptHost`, `ScriptDiagnostic`, `CreateScriptVM`, `AvailableScriptLanguages`
   - 13.4.2 Script component - `Components/ScriptComponent` - language, source or file path, Reload, lifecycle forwarding, serialized per-instance field overrides
-  - 13.4.3 Public fields in the Inspector - `editor/main.cpp` (`ParseScriptFields` ~25567-25708, Script header ~31140) - reads `public` fields and `[Header]`, `[Tooltip]`, `[Range]` from the source
+  - 13.4.3 Public fields in the Inspector - `editor/ActionsEditor.cpp` (`ParseScriptFields`), `editor/main.cpp` (the Script header) - reads `public` fields and `[Header]`, `[Tooltip]`, `[Range]` from the source
   - 13.4.4 Starter scripts - `Scripting/StarterScripts` - what a new empty script starts as, per language
   - 13.4.5 Script UI bridge - `Scripting/ScriptUI`, `shared/OkayScriptUIBridge.hpp` - `ui_*` builtins forward to a host toolkit (OkayUI); see 40.4
 - **Code:** `Scripting/ScriptVM`, `Components/ScriptComponent`, `Scripting/StarterScripts`, `Scripting/ScriptUI`, `shared/OkayScriptUIBridge.hpp`

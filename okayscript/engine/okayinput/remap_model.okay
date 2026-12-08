@@ -2,6 +2,7 @@ module engine.okayinput.remap_model
 import engine.okayinput.actions as a
 import engine.okayinput.keys as k
 import engine.okayinput.pad_profiles as pp
+import okay.text as tx
 import engine.okayinput.text_bytes as tb
 
 // The "Controls" screen's model in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note 97.3 of
@@ -265,11 +266,11 @@ public function Conflicts(Table t, string_view action, string_view text, int par
     a.Binding nb = a.Parse(text)
     if (nb.kind == a.NONE) { return out }
     long me = Find(t, action)
-    string myContext = if (me >= 0) tb.LowerCopy(t.actions[me as unsigned long].context) else string()
+    string myContext = if (me >= 0) tx.ToLower(t.actions[me as unsigned long].context) else string()
     for (unsigned long ai = 0; ai < t.actions.Length(); ai++) {
         Action act = t.actions[ai].Copy()
         bool same = tb.SameNoCase(act.name, action)
-        if (!same && tb.LowerCopy(act.context).AsStr() != myContext.AsStr()) { continue }   // another context
+        if (!same && tx.ToLower(act.context).AsStr() != myContext.AsStr()) { continue }   // another context
         long slot = if (same) SlotIn(act.bindings, a.IsGamepad(nb)) else -1
         for (unsigned long bi = 0; bi < act.bindings.Length(); bi++) {
             a.Binding b = act.bindings[bi]
@@ -304,7 +305,7 @@ public function AllConflicts(Table t, Options o) -> List<Duplicate> {
         if (!Listed(o.hidden, t.actions[i].name)) { list.Push(i) }
     }
     List<string> contexts = List<string>()   // each action's context in lower case, read once
-    for (unsigned long i = 0; i < t.actions.Length(); i++) { contexts.Push(tb.LowerCopy(t.actions[i].context)) }
+    for (unsigned long i = 0; i < t.actions.Length(); i++) { contexts.Push(tx.ToLower(t.actions[i].context)) }
     for (unsigned long i = 0; i < list.Length(); i++) {
         unsigned long xi = list[i]
         for (unsigned long j = i + 1; j < list.Length(); j++) {

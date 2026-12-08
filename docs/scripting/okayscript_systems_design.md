@@ -8250,3 +8250,81 @@ real ARM64 run.
 the C standard's descriptions of `strtof`, `strtod` (7.22.1.3), `printf`'s `%f`, `lround` and the "C" locale's
 `isspace`, `isalpha` and `tolower`, with IEEE 754's rounding to nearest, ties to even. No other project's code. Our own
 code. **Possible IP conflicts:** none found.
+
+## 101. Compiler and library gaps from the OkayInput port, part 2 (2026-12-08)
+
+The OkayInput port's second step (design note 97.2, merged to main while this was built) listed six
+language gaps it worked around, and note 98.7 left one hole open. Each was first written as a test that failed, then
+fixed (or decided), and the test passes. Built on the local branch `claude/okayscript-compiler-fixes-2` (from
+`claude/okayscript-borrows`).
+
+- **`string == string_view` (97.2 gap 2), fixed.** It was OS2002 ("expected string, found string_view"): `==` on a
+  `string` called string's `Equals(string)`, which a view could not be given, so the port wrote `name.AsStr() == x`.
+  Now a `string` compared with a `string_view`, either way round (`s == "key"`, `view != s`, `s < "m"`), is read as
+  its view (`AsStr()`, the same rewrite as everywhere a view is wanted, round E5 X28) and compared by bytes, as two
+  views are (`StrEq`, `StrCompare`). Two strings keep string's `Equals` and `Compare`; a string with a number is still
+  refused. Tests: `run/string_eq_view` (both orders, every operator, a new string from a call, List items' fields),
+  `bad/string_eq_number`.
+- **A module function named `Joined` (97.2 gap 5): already fixed** by note 98.3/98.7's `NamesNoValue` (a query's
+  source that is a module's name is not a query). The port was written before that fix. The test
+  `run/module_query_name` now also calls a `Joined` with a `ref` argument and no result, and a `Sorted`, through the
+  module's name and through an alias, beside a real `xs.Joined(",")`.
+- **`in` as a parameter name (97.2 gap 6): kept a keyword, by design.** The lexer reserves twelve words (`var if else
+  while for in function return true false break continue`, Language Reference, Keywords); `in` is foreach's
+  (`foreach (x in xs)`) and is shared with the script VM's lexer. Making it a name only outside a `foreach` head would
+  make `foreach (in in xs)` legal and buys little. What changed is the message: a reserved word where a name is wanted
+  now says so (OS1002 "..., found 'in', a word the language reserves (it is never a name): pick another name"). Test:
+  `bad/param_name_in`.
+- **okay.text cutting text that is not UTF-8 (97.2 gap 1), fixed in the library; `s[a..b]` kept.** `s[a..b]` asks both
+  ends to start a character by design (note 89; a cut in the middle of a character is almost always a mistake), and
+  `ByteRange(s, a, b)` is the cut at any byte. But okay.text's own functions cut with `s[a..b]` at offsets they found
+  themselves: `CountOf` and `FindLast` tried every byte offset, so they **panicked on correct UTF-8** (`CountOf("aé",
+  "x")`, `FindLast("aé", "x")`); `Trim`, `TrimStart`, `TrimEnd`, `Split`, `Lines` and `Replace` panicked on text that is
+  not UTF-8 (a file's or a player's bytes, which the engine's readers take as std::string does). They now cut with
+  `ByteRange`; on UTF-8 every cut they make is where it was (next to an ASCII space, at a found separator), so their
+  results do not change. Test: `run/text_byte_cuts` (multi-byte text, and bytes 0x80 and 0xC3 next to spaces and
+  separators). The port (merged to main while this was built, and merged in here) now calls the library for what it
+has: `text_bytes.okay` dropped `TrimBytes` (`text.Trim`: the same six spaces), `Sub` (`text.ByteRange`), `Begins`
+(`text.StartsWith`, a byte compare) and `LowerCopy` (`text.ToLower`, the same ASCII rule); `From`, `IsSpace`,
+`FindByte`, `FindLastByte`, `SameNoCase` and `SplitTrim` have no library twin and stay there (rule 19d: one copy).
+The OkayInput compare programs were run again after the change (results below).
+- **A number argument that changes the lent place's List (98.7 "Not done"), closed.**
+  `xs.At(0).items.Push(Grow(ref xs))` compiled: a number is a copy, so its argument was not looked at, but Grow runs
+  before the push and can move the item the push's receiver is in. A number (or literal copy) argument is now refused
+  (OS2049) when the lent place is reached through a call with a `ref` result (a List's At, a Map's At) and a call inside
+  the argument lends, with `ref` or as a `ref this` receiver, the List the place is in or what holds it (a place that is
+  a prefix of the lent place's path up to its last List item, or may be the same item of that List). Reading the List
+  (`Count(xs)`, `xs.Length()`), changing another variable, changing a field apart from the path, and `ys.Push(Grow(ref
+  ys))` (the receiver is the variable itself, which does not move) stay allowed. Before closing it, every `.okay` under
+  `okayscript/engine` was checked with `okayscript check --emit obj`: 95 of 95 on this line and 99 of 99 on the
+  OkayInput part 2 branch compile with it (none refused). Tests: `bad/push_number_call_lent`, `run/push_number_reads`.
+- **`ref` to a place inside a place (97.2 gap 3, OS2161), fixed.** `ref var b = s.actions.At(i).bindings.At(j)` was
+  refused ("`ref` names a place inside a variable") because the `ref` local's variable was looked for with the plain
+  field walk, which stops at a call. It now goes through the calls as note 98's places do (`LocOf`), so b points into
+  `s` with the path `.actions @i .bindings @j`; a change apart from that path leaves b usable and one that can reach it
+  ends it (OS2059), as one place deep. A path through a class object is still refused. Tests:
+  `run/ref_place_in_place`, `bad/ref_place_in_place_ended`.
+- **A `ref` local "moved" by a loop that never reads it (97.2 gap 4, OS2059), fixed.** With `ref var a =
+  s.actions.At(i)` still in scope, `for (..) { Change(ref s) }` was refused ("`a` moves out here inside a loop, so the
+  next round would use it moved") although the loop never uses a. Ending a `ref` local is not a use of it, so the loop
+  rule (`LoopMoves`) now lets one through that the loop does not read or write (each loop keeps the set of such names
+  it uses, as the view rule's loop check does); one the loop does use is still OS2059. Tests: `run/ref_place_in_place`
+  (the loop part), `bad/ref_local_read_in_loop`.
+- **Found while checking that: a write through an ended `ref` local was let through.** `ref var f = xs.At(0)`,
+  `xs.Push(2)`, then `f += 1` or `f = 5` compiled (a read of f was OS2059), and wrote where the item had been. A write
+  to a `ref` local whose variable changed since is now refused like a read. Test: `bad/ref_local_write_after_change`.
+
+**Results** (`okayscript/native/build.sh --test`): native programs 335 (linux-x64), 333 (linux-arm64, simulator), 336
+(windows-x64, stand-ins) passed, 0 failed; panic programs 74 / 70 / 70, 0 failed; bad programs 651 on each target, 0
+failed; after merging main (the OkayInput part 2 port) and moving it onto the library: interop programs 72
+(linux-x64), 72 (shared), 69 (stand-ins) passed, 0 failed (okayinput_actions_compare and
+okayinput_pad_remap_file_compare among them, 0 differences), linux-arm64 objects of 71 programs built; commands 20, shipped examples all passed; bench_check: no benchmark more than 2% above its baseline
+(text_bench 3.45% fewer arm64 instructions, ByteRange's cut has no character check). The wiki examples: 423 of 423.
+
+**Not done.** Two `ref` locals into one List at once (98.5) still end each other: `s.actions.At(0).uses += 1` ends a
+`ref` local to `s.actions.At(1)` (At is a `ref this` call on the List). The port's other workarounds (`AsStr()` on the
+left, `JoinList`, the two `ref var`s, the blocks) still compile and were left as they are; they can be simplified
+when that code is next changed.
+
+**Written from** our own checker and library (general compiler ideas: access paths, liveness of names in loops). Our own
+code; no other compiler's or library's code. **Possible IP conflicts:** none found.

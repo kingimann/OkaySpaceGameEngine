@@ -4,29 +4,17 @@ import engine.okayinput.keys as k
 
 // Text cut byte by byte, for OkayInput's text readers in OkayScript (actions.okay's binding and override text,
 // pad_remap.okay's profile file; design note 97.2 of docs/scripting/okayscript_systems_design.md). Their text comes
-// from files and players, so any byte may be in it, as in the std::string the C++ reads. okay.text's Trim and
-// `s[a..b]` refuse a cut that is not on a UTF-8 character boundary, and engine.core.text_util's byte helpers take an
-// `unsigned char[]`, which a string_view cannot be passed as; these cut with ByteRange instead. White space is the C
-// locale's (std::isspace: space, \t, \n, \v, \f, \r), letters are ASCII only (std::tolower in the C locale). Written
-// from the C++ standard library's descriptions of the calls they stand for (std::string's find, rfind and substr,
-// std::isspace, std::tolower); our own code.
+// from files and players, so any byte may be in it, as in the std::string the C++ reads. okay.text's Trim, StartsWith,
+// ToLower and ByteRange cut and compare bytes (design note 101: okay.text's own cuts no longer ask for UTF-8 character
+// starts), so the readers call those; what okay.text has no twin for is here. White space is the C locale's
+// (std::isspace: space, \t, \n, \v, \f, \r), letters are ASCII only (std::tolower in the C locale). Written from the C++
+// standard library's descriptions of the calls they stand for (std::string's find, rfind and substr, std::isspace,
+// std::tolower); our own code.
 
-// Binding text comes from files and players: any byte may be in it. okay.text's Trim and `s[a..b]` refuse a cut that is
-// not on a UTF-8 character boundary, so these cut bytes (ByteRange) as std::string does.
-
-public function Sub(string_view s, unsigned long a, unsigned long b) -> string_view { return s.ByteRange(a, b) }
+// `s` from byte `a` on (std::string's substr(a)).
 public function From(string_view s, unsigned long a) -> string_view { return s.ByteRange(a, s.length) }
 
 public function IsSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
-
-// `s` without the C locale's white space at its two ends.
-public function TrimBytes(string_view s) -> string_view {
-    unsigned long a = 0
-    unsigned long b = s.length
-    while (a < b && IsSpace(s[a])) { a++ }
-    while (b > a && IsSpace(s[b - 1])) { b-- }
-    return Sub(s, a, b)
-}
 
 // The first `c` in `s` from `from` on, or -1.
 public function FindByte(string_view s, unsigned char c, unsigned long from) -> long {
@@ -43,15 +31,6 @@ public function FindLastByte(string_view s, unsigned char c) -> long {
     }
     return -1
 }
-public function Begins(string_view s, string_view p) -> bool {
-    return s.length >= p.length && Sub(s, 0, p.length) == p
-}
-// `s` with 'A'..'Z' lowered (std::tolower in the C locale).
-public function LowerCopy(string_view s) -> string {
-    string o = string()
-    for (unsigned long i = 0; i < s.length; i++) { o.PushByte(k.LowerKey(s[i])) }
-    return o
-}
 public function SameNoCase(string_view a, string_view b) -> bool {
     if (a.length != b.length) { return false }
     for (unsigned long i = 0; i < a.length; i++) {
@@ -65,7 +44,7 @@ public function SplitTrim(string_view s, unsigned char sep) -> List<string> {
     unsigned long start = 0
     for (unsigned long i = 0; i <= s.length; i++) {
         if (i == s.length || s[i] == sep) {
-            out.Push(string(TrimBytes(Sub(s, start, i))))
+            out.Push(string(text.Trim(text.ByteRange(s, start, i))))
             start = i + 1
         }
     }
@@ -85,7 +64,7 @@ public function FindText(string_view s, string_view t, unsigned long from) -> lo
 // `s` up to its first zero byte: what a C call on `s.c_str()` sees.
 public function CStr(string_view s) -> string_view {
     long z = FindByte(s, 0, 0)
-    return if (z < 0) s else Sub(s, 0, z as unsigned long)
+    return if (z < 0) s else text.ByteRange(s, 0, z as unsigned long)
 }
 // C's strtol(s + from, &end, 10) with a 64-bit long: white space, a sign, digits; too large saturates. `end` is where
 // it stopped, `from` itself when no digit was read.

@@ -2,6 +2,7 @@ module engine.okayinput.virtual_output_c
 import okay.mem
 import engine.okayinput.pad_remap as pr
 import engine.okayinput.virtual_output as vo
+import okay.text as tx
 import engine.okayinput.text_bytes as tb
 
 // The C interface of virtual_output.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Text in
@@ -35,7 +36,7 @@ function Requested(unsigned char[] args, bool hasEnv, unsigned char[] env, unsig
     unsigned long start = 0
     for (unsigned long i = 0; i <= a.Length(); i++) {
         if (i == a.Length() || a.AsStr()[i] == 10) {
-            if (i > start || i < a.Length()) { list.Push(string(tb.Sub(a, start, i))) }
+            if (i > start || i < a.Length()) { list.Push(string(tx.ByteRange(a, start, i))) }
             start = i + 1
         }
     }

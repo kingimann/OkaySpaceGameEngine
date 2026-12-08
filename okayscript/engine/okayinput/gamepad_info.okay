@@ -1,5 +1,6 @@
 module engine.okayinput.gamepad_info
 import engine.okayinput.keys as k
+import okay.text as tx
 import engine.okayinput.text_bytes as tb
 
 // OkayInput's controller classifier in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note
@@ -304,7 +305,7 @@ public function CoarseFamily(int f) -> int {
 
 public function Classify(Identity id) -> Info {
     Info g = Info()
-    string n = tb.LowerCopy(id.name)
+    string n = tx.ToLower(id.name)
     int f = UNKNOWN
     string_view by = "default"
     if (id.vendor != 0 || id.product != 0) {

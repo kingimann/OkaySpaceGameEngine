@@ -21,7 +21,10 @@
 // strtof, strtol and strtoull on random text.
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -333,6 +336,17 @@ inline int Atoi(std::string_view s) {
     ReadLong(s, v);
     const std::uint32_t low = (std::uint32_t)(std::uint64_t)v;
     return low <= (std::uint32_t)INT32_MAX ? (int)low : (int)((std::int64_t)low - ((std::int64_t)1 << 32));
+}
+
+/// printf's "%g" of `v`, with NaN and infinity written the same on every C runtime: "nan" or "-nan" by the sign bit and
+/// "inf" or "-inf", as glibc writes them (Microsoft's and MinGW's runtimes drop the sign of a NaN). The text this file
+/// reads back; finite numbers go through snprintf, which writes "%g" the same everywhere.
+inline std::string GText(double v) {
+    if (std::isnan(v)) return std::signbit(v) ? "-nan" : "nan";
+    if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
+    char b[40];
+    std::snprintf(b, sizeof b, "%g", v);
+    return b;
 }
 
 } // namespace okay::numparse

@@ -2,6 +2,7 @@ module engine.okayinput.controller_mapping
 import okay.math
 import engine.okayinput.keys as k
 import engine.okayinput.gamepad_info as gi
+import okay.text as tx
 import engine.okayinput.text_bytes as tb
 
 // OkayInput's raw-controller mapping in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note
@@ -207,7 +208,7 @@ public function Parse(string_view text, ref Mapping out) -> bool {
         if (i >= text.length) { break }
         unsigned long s = i
         while (i < text.length && text[i] != 32) { i++ }
-        string_view tok = tb.Sub(text, s, i)
+        string_view tok = tx.ByteRange(text, s, i)
         if (first) {
             if (tok != "okpad1") { return false }
             first = false

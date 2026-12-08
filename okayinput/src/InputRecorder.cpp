@@ -205,17 +205,17 @@ void InputRecorder::EndFrame(float dt) {
 std::string InputRecorder::Text() {
     std::ostringstream o;
     o << "okayinputrec 1\nseed " << g_seed << "\nnote " << g_note << "\nframes " << g_frames.size() << "\n";
-    char buf[160];
     for (const Frame& f : g_frames) {
-        std::snprintf(buf, sizeof buf, "f %g m %g %g %u %g k", f.dt, f.mouse.x, f.mouse.y, f.mouseMask, f.wheel);
-        o << buf;
+        // "%g" through numparse::GText: NaN written the same on every platform
+        o << "f " << numparse::GText(f.dt) << " m " << numparse::GText(f.mouse.x) << ' ' << numparse::GText(f.mouse.y) << ' '
+          << f.mouseMask << ' ' << numparse::GText(f.wheel) << " k";
         for (unsigned char k : f.keys) o << ' ' << (int)k;
         for (int p = 0; p < Input::kMaxGamepads; ++p) {
             const PadFrame& pf = f.pads[p];
             if (!pf.connected && pf.mask == 0) continue;
-            std::snprintf(buf, sizeof buf, " | p%d %d %g %g %g %g %g %g %u", p, pf.connected ? 1 : 0, pf.axis.x, pf.axis.y,
-                          pf.right.x, pf.right.y, pf.lt, pf.rt, pf.mask);
-            o << buf;
+            o << " | p" << p << ' ' << (pf.connected ? 1 : 0);
+            for (float v : {pf.axis.x, pf.axis.y, pf.right.x, pf.right.y, pf.lt, pf.rt}) o << ' ' << numparse::GText(v);
+            o << ' ' << pf.mask;
         }
         o << "\n";
     }

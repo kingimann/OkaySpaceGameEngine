@@ -236,7 +236,9 @@ Status: **Implemented**.
 
 Status: **Implemented** unless the row says **Planned**.
 
-Reserved by the lexer (never names): `var if else while for in function return true false break continue`.
+Reserved by the lexer (never names): `var if else while for in function return true false break continue`. Using one
+where a name is expected (`function F(int in)`) is OS1002, and the message says the word is reserved; `in` stays
+reserved by design, for `foreach (x in xs)` (design note 101).
 
 Words with a meaning in module files:
 
@@ -972,9 +974,13 @@ changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees m
 can reach x's place counts: after `ref var b = w.bodies.At(0)`, changing `w.steps` or pushing to another List of `w`
 leaves b usable, while `w.bodies.Push(..)` or `w = ..` ends it. x can change the
 place when the place can be changed (`At`, or `[ ]` on a List the function may change); otherwise it is read only
-(OS2006). A new value or a field of a class object is OS2161. x ends with its block: once the block is left, its
+(OS2006). A new value or a field of a class object is OS2161. A place inside a place is fine
+(`ref var b = s.actions.At(i).bindings.At(j)`, `grid.At(i).At(j)`; design note 101): x points into `s`, and a change
+to `s` that can reach the path ends it. x ends with its block: once the block is left, its
 variable can be changed or lent again freely, also inside a later loop (since 2026-12-07; before, a `ref` local from
-an earlier loop made `for ... { Change(ref list) }` fail with OS2059, design note 95).
+an earlier loop made `for ... { Change(ref list) }` fail with OS2059, design note 95). A loop that changes or lends the
+variable while x is still in scope is fine when the loop does not read x (design note 101); one that reads x is OS2059
+(the next round would read it after the change).
 
 ```okayscript run
 List<long> xs = List<long>()

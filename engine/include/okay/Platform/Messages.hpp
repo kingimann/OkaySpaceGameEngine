@@ -13,6 +13,7 @@
 #include "okay/Platform/ChatDelivery.hpp"
 #include "okay/Platform/TextFilter.hpp"   // checked before a name, bio, status, message or listing is sent
 #include <cstdint>
+#include "okay/Core/StringUtil.hpp"
 #include <string>
 #include <vector>
 #include <map>
@@ -861,8 +862,7 @@ public:
         return buf;
     }
     static std::string MimeFor(const std::string& name) {
-        std::string ext = std::filesystem::path(name).extension().string();
-        for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
+        const std::string ext = okay::str::LowerAscii(std::string(okay::str::NameExtension(name)));
         if (ext == ".png")  return "image/png";
         if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
         if (ext == ".gif")  return "image/gif";

@@ -23,6 +23,7 @@
 #include "okay/Platform/TextFilter.hpp"   // checked before a name, bio, status, message or listing is sent
 #include "okay/Backend/SupabaseRoutes.hpp"   // IsServerPublicObjectUrl (avatars on our own server)
 #include <cstdint>
+#include "okay/Core/StringUtil.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <string>
@@ -130,8 +131,7 @@ public:
     }
     /// The content type of an avatar file by its ending ("image/png", "image/jpeg", "image/webp"), "" for anything else.
     static std::string AvatarContentType(const std::string& path) {
-        std::string ext = std::filesystem::u8path(path).extension().u8string();
-        for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+        const std::string ext = okay::str::LowerAscii(std::string(okay::str::NameExtension(path, true)));   // a local path: '\\' splits too
         if (ext == ".png") return "image/png";
         if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
         if (ext == ".webp") return "image/webp";

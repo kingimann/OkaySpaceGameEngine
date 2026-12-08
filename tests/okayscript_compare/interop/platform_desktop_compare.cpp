@@ -16,6 +16,8 @@
 #include "../../../engine/src/Platform/TrayProtocol.hpp"
 #include "../../../engine/src/Platform/UriList.hpp"
 #include "../../../engine/src/Platform/Win32Keys.hpp"
+#include "../../../engine/src/Platform/Win32Messages.hpp"
+#include "okay/Platform/BmpWriter.hpp"
 
 #include "compare_util.hpp"
 
@@ -58,6 +60,16 @@ OKAY_C bool okay_platform_desktop_reclaim_focus(int32_t prev, int32_t now, bool 
 OKAY_C bool okay_platform_desktop_active_rate(bool a, bool b, bool c);
 OKAY_C bool okay_platform_desktop_attention_flash(bool a, bool b);
 OKAY_C bool okay_platform_desktop_background_window(bool a, bool b);
+OKAY_C uint64_t okay_platform_desktop_click_new();
+OKAY_C void okay_platform_desktop_click_free(uint64_t h);
+OKAY_C int32_t okay_platform_desktop_click_down(uint64_t h, int32_t button, int32_t x, int32_t y, uint32_t t, uint32_t gap, int32_t bw,
+                                                int32_t bh);
+OKAY_C int32_t okay_platform_desktop_click_up(uint64_t h, int32_t button);
+OKAY_C bool okay_platform_desktop_swallow_syscommand(uint64_t wParam, int64_t lParam);
+OKAY_C int64_t okay_platform_desktop_menuchar_reply();
+OKAY_C uint64_t okay_platform_desktop_bmp32(const uint8_t* p, uint64_t n, int32_t w, int32_t h, uint8_t* out, uint64_t room);
+OKAY_C uint64_t okay_platform_desktop_bmp32_bgra(const uint8_t* p, uint64_t n, int32_t w, int32_t h, int32_t pitch, uint8_t* out,
+                                                 uint64_t room);
 }
 
 namespace {
@@ -376,6 +388,73 @@ int main() {
             if (!SameIntShown(pf::IsBackgroundWindow(a, b), okay_platform_desktop_background_window(a, b), "background", m)) ++bad;
         }
         ReportCount("window rules", n, bad);
+    }
+    // ---- the window procedure's decisions (Win32Messages.hpp; step 2, design note 110)
+    {
+        int bad = 0, n = 0, doubles = 0;
+        for (int sess = 0; sess < 4000; ++sess) {
+            pf::win32msg::ClickCounter cc;
+            const uint64_t h = okay_platform_desktop_click_new();
+            uint32_t t = r.Below(4) == 0 ? 0xFFFFFFFFu - r.Below(3000) : r.Below(100000);
+            int x = RandInt(r, -2000, 4000), y = RandInt(r, -2000, 4000);
+            for (int step = 0; step < 30; ++step, ++n) {
+                t += r.Below(3) == 0 ? r.Below(8000) : r.Below(600);
+                if (r.Below(3) == 0) {
+                    x += RandInt(r, -6, 6);
+                    y += RandInt(r, -6, 6);
+                } else if (r.Below(8) == 0) {
+                    x = RandInt(r, -2000, 4000);
+                    y = RandInt(r, -2000, 4000);
+                }
+                const int button = RandInt(r, 0, 3);
+                static const uint32_t kGaps[] = {0, 500, 200, 5000, 5001, 0xFFFFFFFFu};
+                const uint32_t gap = kGaps[r.Below(6)];
+                const int bw = RandInt(r, 0, 8), bh = RandInt(r, 0, 8);
+                const int c = cc.Down(button, x, y, t, gap, bw, bh);
+                doubles += c >= 2;
+                const int upButton = RandInt(r, 0, 3);
+                const std::string want = std::to_string(c) + " " + std::to_string(cc.Up(upButton));
+                const int oc = okay_platform_desktop_click_down(h, button, x, y, t, gap, bw, bh);
+                const std::string got = std::to_string(oc) + " " + std::to_string(okay_platform_desktop_click_up(h, upButton));
+                if (!SameTextShown(want, got, "clicks", n)) ++bad;
+            }
+            okay_platform_desktop_click_free(h);
+        }
+        for (int i = 0; i < 100000; ++i, ++n) {
+            static const uint64_t kW[] = {0xF100, 0xF101, 0xF10F, 0xF110, 0xF000, 0xF060, 0x1F100};
+            const uint64_t w = r.Below(3) == 0 ? r.Next() : kW[r.Below(7)];
+            static const int64_t kL[] = {0, 32, 'a', 'F', -1, 0x20, 0x10020};
+            const int64_t l = r.Below(4) == 0 ? int64_t(r.Next()) : kL[r.Below(7)];
+            if (!SameIntShown(pf::win32msg::SwallowSysCommand(w, l), okay_platform_desktop_swallow_syscommand(w, l), "syscommand", i)) ++bad;
+        }
+        if (!SameIntShown(pf::win32msg::MenuCharReply(), okay_platform_desktop_menuchar_reply(), "menuchar", 0)) ++bad;
+        ReportCount("window messages", n + 1, bad);
+        std::printf("double clicks: %d\n", doubles);
+    }
+    // ---- BMP files (BmpWriter.hpp)
+    {
+        int bad = 0, n = 0;
+        for (int i = 0; i < 3000; ++i, ++n) {
+            const int w = r.Below(10) == 0 ? RandInt(r, -3, 0) : RandInt(r, 1, 40);
+            const int h = r.Below(10) == 0 ? RandInt(r, -3, 0) : RandInt(r, 1, 40);
+            const int pitch = (w > 0 ? w * 4 : 4) + (r.Below(3) == 0 ? RandInt(r, -4, 12) : 0);
+            const size_t need = size_t(w > 0 ? w : 1) * size_t(h > 0 ? h : 1) * 4 + size_t(pitch > 0 ? pitch : 0) * size_t(h > 0 ? h : 1);
+            std::string px(r.Below(25) == 0 ? 0 : need, '\0');
+            for (char& c : px) c = char(r.Next() >> 56);
+            const uint8_t* p = px.empty() ? nullptr : CBytes(px);
+            std::vector<uint8_t> a;
+            const bool ok = pf::EncodeBmp32(p, w, h, a);
+            const std::string want = std::string(ok ? "1" : "0") + std::string(a.begin(), a.end());
+            const std::string got = RoomText([&](uint8_t* o, uint64_t room) { return okay_platform_desktop_bmp32(p, px.size(), w, h, o, room); });
+            if (!SameTextShown(want, got, "bmp32", i)) ++bad;
+            std::vector<uint8_t> b;
+            const bool ok2 = pf::EncodeBmp32Bgra(p, w, h, pitch, b);
+            const std::string want2 = std::string(ok2 ? "1" : "0") + (ok2 ? std::string(b.begin(), b.end()) : std::string());
+            const std::string got2 =
+                RoomText([&](uint8_t* o, uint64_t room) { return okay_platform_desktop_bmp32_bgra(p, px.size(), w, h, pitch, o, room); });
+            if (!SameTextShown(want2, got2, "bmp32 bgra", i)) ++bad;
+        }
+        ReportCount("bmp files", n, bad);
     }
     std::printf("%s\n", DifferTotal() == 0 ? "identical" : "DIFFERENT");
     return DifferTotal() == 0 ? 0 : 1;

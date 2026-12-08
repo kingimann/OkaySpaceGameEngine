@@ -446,6 +446,9 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
         // optional trailing field so older scenes still load).
         if (mr->reflectivity > 0.0f || mr->metallic > 0.0f)
             out << "  reflect " << mr->reflectivity << " " << mr->metallic << "\n";
+        // Physically based roughness (separate record, only when set: older scenes and materials keep -1, from shininess).
+        if (mr->roughness >= 0.0f)
+            out << "  rough " << mr->roughness << "\n";
         // Specular/gloss map (separate record so older scenes still load).
         if (!mr->specularMap.empty())
             out << "  specmap " << Quote(mr->specularMap) << "\n";

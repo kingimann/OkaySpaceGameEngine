@@ -6,7 +6,14 @@
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Components/WorldStreamer.hpp"
+#include "okay/Components/LODGroup.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/ModelImport.hpp"
+#include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Scene/SceneSerializer.hpp"
+#include <filesystem>
+#include <fstream>
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Optimize/MipBudget.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"
@@ -14,6 +21,7 @@
 #include "okay/Texture/Mip.hpp"
 #include "okay/Texture/Texture.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -123,7 +131,8 @@ int main() {
             samplers += u.type == UniformType::Sampler;
             if (u.type == UniformType::ShadowSampler) { ++shadowSamplers; CHECK(u.name == "s_shadowMap" || u.name == "s_localShadowMap"); }
         }
-        CHECK(samplers == 9);         // albedo, normal, metal-roughness, emissive, AO, gloss, light masks, environment, probes
+        CHECK(samplers == 11);        // albedo, normal, metal-roughness, emissive, AO, gloss, light masks, environment cube,
+                                      // data picture (split-sum table, light probes), two reflection probes' cubes
         CHECK(shadowSamplers == 2);   // the sun and local shadow atlases, read with the hardware depth compare
         CHECK(!BuildSceneProgram("nope", ShaderTarget::Glsl).ok);
         CHECK(SceneVertexLayout().Stride() == 60);
@@ -398,7 +407,7 @@ int main() {
                 sc->Screen().ssr.on = true;
                 for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
-                CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 5);   // motion, surface, weight, SSR, TAA
+                CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 7);   // motion, surface, weight, two blurs, SSR, TAA
                 CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
                 // Volumetric fog: with the scene's fog on and compute on the device it replaces the analytic fog.
                 b.s.renderSettings.fog = true;
@@ -449,6 +458,95 @@ int main() {
                 CHECK(on.shadowCasters >= on.cascades);           // the floor and the big cube still cast
             }
 
+            TEST_STEP("geometry streaming: an upload cap per frame, coarse LOD levels meanwhile, a memory budget, loaded cells first");
+            {
+                const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes(), budget0 = SceneRenderer::MeshBudgetBytes();
+                auto distinct = [](int i) { Mesh m = Mesh::Sphere(0.4f, 24); for (Vec3& v : m.vertices) v.y += 0.001f * (float)i; return m; };
+                const std::uint64_t one = (std::uint64_t)distinct(0).triangles.size() * 64u;   // MeshFor's estimate of one
+                // 1. The cap: 30 different meshes, room for about 4 a frame.
+                Scene cs{"cap"};
+                for (int i = 0; i < 30; ++i) {
+                    GameObject* go = cs.CreateGameObject("Ball");
+                    go->AddComponent<MeshRenderer>()->mesh = distinct(i);
+                    go->transform->localPosition = Vec3{(float)(i % 6) - 2.5f, 0.0f, (float)(i / 6) - 2.0f};
+                }
+                SunAndStart(cs);
+                const Vec3 ce{0, 8, 9};
+                SceneRenderer::MeshUploadCapBytes() = one * 4;
+                CHECK(r->RenderScene(cs, TestView(ce), ce, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats first = sc->LastStats();
+                int frames = 1;
+                while (frames < 20 && sc->LastStats().meshDeferred > 0) { r->RenderScene(cs, TestView(ce), ce, 64, 48, clear); ++frames; }
+                std::printf("  cap of 4 meshes a frame: first frame %u drawn, %u uploads, %u put off; all 30 after %d frames (%u drawn)\n",
+                            first.items, first.meshUploads, first.meshDeferred, frames, sc->LastStats().items);
+                CHECK(first.meshDeferred > 0 && first.meshUploads <= 5 && first.items < 30);
+                CHECK(sc->LastStats().meshDeferred == 0 && sc->LastStats().items == 30 && frames <= 10);
+                // 2. Coarse LOD levels meanwhile: two LOD objects whose full meshes do not both fit in one frame.
+                Scene ls{"lod"};
+                for (int i = 0; i < 2; ++i) {
+                    GameObject* go = ls.CreateGameObject("Rock");
+                    auto* mr = go->AddComponent<MeshRenderer>();
+                    mr->mesh = Mesh::Sphere(0.5f + 0.1f * (float)i, 48);
+                    go->AddComponent<LODGroup>()->Generate(mr->mesh);
+                    go->transform->localPosition = Vec3{(float)i * 2.0f - 1.0f, 0.0f, 0.0f};
+                }
+                SunAndStart(ls);
+                const Vec3 le{0, 1, 3};   // near: the camera's level is the full mesh
+                SceneRenderer::MeshUploadCapBytes() = (std::uint64_t)Mesh::Sphere(0.5f, 48).triangles.size() * 64u;
+                CHECK(r->RenderScene(ls, TestView(le), le, 64, 48, clear) != nullptr);
+                const SceneRenderer::Stats lod1 = sc->LastStats();
+                r->RenderScene(ls, TestView(le), le, 64, 48, clear);
+                r->RenderScene(ls, TestView(le), le, 64, 48, clear);
+                const SceneRenderer::Stats lod3 = sc->LastStats();
+                std::printf("  LOD: first frame %u drawn, %u with a coarser level; third frame %u drawn, %u coarser\n", lod1.items,
+                            lod1.lodFallbacks, lod3.items, lod3.lodFallbacks);
+                CHECK(lod1.lodFallbacks >= 1 && lod1.items == 2);   // both show at once, one of them coarse
+                CHECK(lod3.lodFallbacks == 0 && lod3.items == 2);
+                SceneRenderer::MeshUploadCapBytes() = cap0;
+                // 3. The budget: the cap scene's 30 meshes are on the device; looking away, a small budget drops the unused.
+                const Vec3 away{0, 8, 9};
+                const Mat4 awayVp = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(away, Vec3{0, 8, 30}, Vec3{0, 1, 0});
+                r->RenderScene(cs, TestView(ce), ce, 64, 48, clear);
+                const std::uint64_t residentAll = sc->LastStats().meshResidentBytes;
+                SceneRenderer::MeshBudgetBytes() = one * 3;
+                r->RenderScene(cs, awayVp, away, 64, 48, clear);
+                const SceneRenderer::Stats ev = sc->LastStats();
+                std::printf("  budget of 3 meshes: %llu bytes on the device before, %llu after (%u entries dropped)\n",
+                            (unsigned long long)residentAll, (unsigned long long)ev.meshResidentBytes, ev.meshEvicted);
+                CHECK(ev.meshEvicted >= 20 && ev.meshResidentBytes <= one * 4 && ev.meshResidentBytes < residentAll);
+                SceneRenderer::MeshBudgetBytes() = budget0;
+                r->RenderScene(cs, TestView(ce), ce, 64, 48, clear);   // back: they upload again
+                CHECK(sc->LastStats().meshUploads > 0);
+                // 4. Loaded cells first: objects behind the camera, handed over as a loaded cell, are uploaded before they show.
+                Scene ps{"cell"};
+                GameObject* cell = ps.CreateGameObject("Cell");
+                for (int i = 0; i < 6; ++i) {
+                    GameObject* go = ps.CreateGameObject("Crate");
+                    auto* cmr = go->AddComponent<MeshRenderer>();
+                    cmr->mesh = distinct(100 + i);
+                    cmr->castShadows = false;   // only the camera would see them
+                    go->transform->SetParent(cell->transform);
+                    go->transform->localPosition = Vec3{(float)i * 4.0f - 10.0f, 0.0f, -250.0f};   // past the shadows' reach
+                }
+                GameObject* here = ps.CreateGameObject("Here");
+                here->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                here->transform->localPosition = Vec3{0, 0, 10};   // in front of the first view
+                SunAndStart(ps);
+                const Vec3 pe{0, 2, 5};
+                const Mat4 front = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, 10}, Vec3{0, 1, 0});
+                const Mat4 back = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, -250}, Vec3{0, 1, 0});
+                r->RenderScene(ps, front, pe, 64, 48, clear);   // the crates are behind: not drawn, not uploaded
+                WorldStreamer::LoadedCellRoots().push_back(cell->InstanceId());
+                r->RenderScene(ps, front, pe, 64, 48, clear);
+                const SceneRenderer::Stats pre = sc->LastStats();
+                r->RenderScene(ps, back, pe, 64, 48, clear);
+                const SceneRenderer::Stats turned = sc->LastStats();
+                std::printf("  loaded cell: %u meshes uploaded before they showed; on turning round %u drawn, %u uploads\n",
+                            pre.meshPrefetched, turned.items, turned.meshUploads);
+                CHECK(pre.meshPrefetched == 6);
+                CHECK(turned.items >= 6 && turned.meshUploads == 0);
+            }
+
             TEST_STEP("a mesh that changes every frame is animated: one plain upload per frame, then still once it stops");
             {
                 MeshRenderer* boxMr = nullptr;
@@ -469,6 +567,20 @@ int main() {
                         CHECK(sc->LastStats().meshUploads == 0);
                     }
                     for (Vec3& v : boxMr->mesh.vertices) v.y -= 0.06f;   // as it was
+                    CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                    // A new mesh object at the same address each frame (what a freed mesh's address reused by a new scene
+                    // looks like): new arrays every time, so it is not animation; the in-place change above is.
+                    const Mesh keep = boxMr->mesh;
+                    std::uint32_t animated = 0;
+                    for (int f = 0; f < 5; ++f) {
+                        Mesh fresh = Mesh::Cube(1.0f + 0.01f * (float)f);
+                        boxMr->mesh = Mesh();
+                        boxMr->mesh = std::move(fresh);
+                        CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                        animated += sc->LastStats().animatedMeshes;
+                    }
+                    CHECK(animated == 0);
+                    boxMr->mesh = keep;
                     CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 }
             }
@@ -499,6 +611,33 @@ int main() {
                     CHECK(st.shadowDraws >= 1 && st.shadowDraws <= st.cascades);   // at most one draw per cascade
                 }
                 CHECK(dev->LastFrame().draws < 24);
+            }
+
+            TEST_STEP("clustered lighting: past 16 lights where the device has compute (the fixed list of 16 elsewhere)");
+            {
+                Scene lamps{"lamps"};
+                GameObject* floor = lamps.CreateGameObject("Floor");
+                floor->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                floor->transform->localScale = Vec3{30.0f, 0.2f, 30.0f};
+                for (int i = 0; i < 40; ++i) {
+                    GameObject* lamp = lamps.CreateGameObject("Lamp");
+                    auto* l = lamp->AddComponent<Light>();
+                    l->type = Light::Type::Point;
+                    l->range = 2.0f;
+                    lamp->transform->localPosition = Vec3{(float)(i % 8) * 3.0f - 10.5f, 1.0f, (float)(i / 8) * 3.0f - 6.0f};
+                }
+                lamps.Start(); lamps.Update(0.0f);
+                ApplySceneLight(lamps);
+                const Vec3 eye{0, 10, 12};
+                CHECK(r->RenderScene(lamps, TestView(eye), eye, 64, 48, clear) != nullptr);
+                if (sc) {
+                    const SceneRenderer::Stats& st = sc->LastStats();
+                    const bool compute = dev->GetComputeCaps().compute;
+                    std::printf("  40 lights: clustered %s, %u lights, %u dropped\n", st.clustered ? "yes" : "no", st.lights, st.lightsDropped);
+                    CHECK(st.clustered == compute);
+                    CHECK(st.lights + st.lightsDropped == 40);
+                    CHECK(st.lights == (compute ? 40u : 16u));
+                }
             }
 
             TEST_STEP("one device per process");
@@ -585,6 +724,32 @@ int main() {
         CHECK(okr_last_frame_draws(c) == 1);
         std::vector<std::uint8_t> pixels(32 * 32 * 4, 7);
         CHECK(okr_read_target(c, t, pixels.data()) == 1);   // Noop: the call works; the bytes say nothing
+        // Textures of any format through the C interface: sizes, what the device takes, a BC1 2D chain, an RGBA8 cube,
+        // refusals with the reason.
+        CHECK(okr_texture_level_bytes(OKR_FORMAT_RGBA8, 3, 2) == 24 && okr_texture_level_bytes(OKR_FORMAT_RGBA16F, 2, 2) == 32);
+        CHECK(okr_texture_level_bytes(OKR_FORMAT_BC1, 5, 5) == 32 && okr_texture_level_bytes(OKR_FORMAT_BC7, 4, 4) == 16);
+        CHECK(okr_texture_level_bytes(2, 4, 4) == 0 && okr_texture_level_bytes(OKR_FORMAT_BC3, 0, 4) == 0);   // a depth format, a bad size
+        CHECK(okr_format_usable(c, OKR_FORMAT_RGBA8, 0) == 1 && okr_format_usable(c, OKR_FORMAT_RGBA8, 1) == 1);
+        CHECK(okr_format_usable(c, 3, 0) == 0);
+        {
+            std::vector<std::uint8_t> b8(8, 0x55);
+            const okr_texture_level bc[3] = {{b8.data(), 8}, {b8.data(), 8}, {b8.data(), 8}};   // 4 x 4, 2 x 2, 1 x 1
+            okr_texture_desc td{4, 4, OKR_FORMAT_BC1, 0, 1, 1};
+            const okr_texture bt = okr_create_texture_levels(c, &td, bc, 3);
+            CHECK(bt.id != 0xffff);
+            okr_destroy_texture(c, bt);
+            CHECK(okr_create_texture_levels(c, &td, bc, 2).id == 0xffff && std::strlen(okr_last_error(c)) > 0);   // neither 1 level nor the chain
+            std::vector<std::uint8_t> px(2 * 2 * 4, 9);
+            std::vector<okr_texture_level> faces(6, okr_texture_level{px.data(), 16});
+            okr_texture_desc cd{2, 2, OKR_FORMAT_RGBA8, 1, 0, 1};
+            const okr_texture ct = okr_create_texture_levels(c, &cd, faces.data(), 1);
+            CHECK(ct.id != 0xffff);
+            okr_destroy_texture(c, ct);
+            cd.height = 1;
+            CHECK(okr_create_texture_levels(c, &cd, faces.data(), 1).id == 0xffff && std::string(okr_last_error(c)).find("square") != std::string::npos);
+            okr_texture_desc bad{4, 4, 2, 0, 1, 1};   // a depth format
+            CHECK(okr_create_texture_levels(c, &bad, bc, 1).id == 0xffff && std::string(okr_last_error(c)).find("format") != std::string::npos);
+        }
         okr_destroy_program(c, p);
         okr_destroy_target(c, t);
         okr_destroy_vertex_buffer(c, vb);
@@ -595,6 +760,103 @@ int main() {
         CHECK(okr_get_caps(soft, &caps) == 0);
         CHECK(okr_create_vertex_buffer(soft, &layout, tri, 3).id == 0xffff);   // no device: nothing made
         okr_destroy(soft);
+    }
+
+    TEST_STEP("volumetric fog: its 8 point / spot lights are ChooseLights' most important, and stay chosen as the camera moves");
+    {
+        // A sun first (the fog takes none: it has its own sun term), then 12 lamps in a row down -z, 2 m apart, the far ones
+        // first in the list; one spot light near the eye.
+        std::vector<LightSample> L;
+        LightSample sun; sun.type = 0; L.push_back(sun);
+        for (int k = 11; k >= 0; --k) {
+            LightSample p; p.type = 1; p.range = 4.0f; p.pos = Vec3{0.0f, 1.0f, -2.0f * (float)k}; L.push_back(p);
+        }
+        LightSample spot; spot.type = 2; spot.range = 6.0f; spot.pos = Vec3{0.5f, 1.0f, 0.5f}; spot.dir = Vec3{0, -1, 0}; L.push_back(spot);
+        const Vec3 eye{0.0f, 1.5f, 3.0f};
+        const Mat4 vp = Mat4::Perspective(60.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 1, -10}, Vec3{0, 1, 0});
+        std::vector<std::uint8_t> kept;
+        const std::vector<int> pick = VolumetricFog::ChooseLights(L, vp, eye, kept);
+        CHECK(pick.size() == VolumetricFog::kMaxLights);
+        bool noSun = true, spotIn = false;
+        float farthest = 0.0f;
+        for (int i : pick) {
+            noSun = noSun && L[(std::size_t)i].type != 0;
+            spotIn = spotIn || L[(std::size_t)i].type == 2;
+            farthest = std::max(farthest, -L[(std::size_t)i].pos.z);
+        }
+        CHECK(noSun && spotIn);
+        CHECK(farthest <= 2.0f * 6.0f + 0.01f);   // the nearest seven lamps and the spot; the far lamps listed first are left out
+        CHECK(L[(std::size_t)pick[0]].pos.z > -2.5f);   // the most important first: one of the nearest
+        // A small move toward the lamps: the same eight stay (last frame's choice carried in `kept`).
+        const Vec3 eye2{0.0f, 1.5f, 2.6f};
+        const Mat4 vp2 = Mat4::Perspective(60.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye2, Vec3{0, 1, -10}, Vec3{0, 1, 0});
+        std::vector<int> a = pick, b = VolumetricFog::ChooseLights(L, vp2, eye2, kept);
+        std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
+        CHECK(a == b);
+        // Fewer lamps than the cap: all of them, no sun.
+        std::vector<LightSample> few = {sun, L[1], L[2]};
+        std::vector<std::uint8_t> k2;
+        CHECK(VolumetricFog::ChooseLights(few, vp, eye, k2).size() == 2);
+    }
+
+    TEST_STEP("glTF import: roughness as it is, F0 4 % for non-metals; saved and loaded; older materials keep -1");
+    {
+        // Two triangles, one smooth metal (roughness 0) and one rough (roughness 1), in a glTF with its buffer inline.
+        const std::string gltf =
+            "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],"
+            "\"nodes\":[{\"mesh\":0,\"name\":\"Smooth\"},{\"mesh\":1,\"name\":\"Rough\"}],"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]},{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":1}]}],"
+            "\"materials\":[{\"pbrMetallicRoughness\":{\"metallicFactor\":1.0,\"roughnessFactor\":0.0}},"
+            "{\"pbrMetallicRoughness\":{\"metallicFactor\":0.0,\"roughnessFactor\":1.0}}],"
+            "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
+            "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+            "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]}";
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "okr_roughness_test";
+        std::filesystem::create_directories(dir);
+        const std::string file = (dir / "two.gltf").string();
+        { std::ofstream f(file, std::ios::binary); f << gltf; }
+        Scene s{"rough"};
+        bool ok = false;
+        ImportModelScene(s, file, &ok);
+        CHECK(ok);
+        float smooth = -2.0f, rough = -2.0f;
+        for (const auto& go : s.Objects())
+            if (auto* mr = go->GetComponent<MeshRenderer>()) {
+                if (mr->metallic > 0.5f) smooth = mr->roughness; else rough = mr->roughness;
+                // glTF's non-metals reflect 4 %: specular 0.5 (F0 = 0.08 x specular), and no extra reflectivity.
+                CHECK(mr->specular == 0.5f && mr->reflectivity == 0.0f);
+                CHECK(std::fabs(pbr::DielectricF0(mr->specular, mr->reflectivity) - 0.04f) < 1e-6f);
+            }
+        std::printf("  imported roughness: smooth metal %.3f, rough %.3f\n", smooth, rough);
+        CHECK(smooth == 0.0f && rough == 1.0f);
+        // Saved and loaded: the field comes back; an older material (-1) writes nothing and stays -1.
+        GameObject* old = s.CreateGameObject("Older");
+        old->AddComponent<MeshRenderer>()->shininess = 32.0f;
+        const std::string text = SceneSerializer::Serialize(s);
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        float bs = -2.0f, br = -2.0f, bo = -2.0f;
+        for (const auto& go : back.Objects())
+            if (auto* mr = go->GetComponent<MeshRenderer>()) {
+                if (go->name == "Older") bo = mr->roughness;
+                else if (mr->metallic > 0.5f) bs = mr->roughness; else br = mr->roughness;
+            }
+        CHECK(bs == 0.0f && br == 1.0f && bo == -1.0f);
+        CHECK(SceneSerializer::Serialize(back) == text);   // save, load, save: the same text
+        // A light-probe grid kept up to date on the GPU (LightProbeGrid::realtime): on by default and then not written (a
+        // scene saved before the setting existed reads as on); off is saved after its grid and read back.
+        LightProbeGrid& pg = s.renderSettings.probes;
+        pg.nx = pg.ny = pg.nz = 1; pg.sh.assign(12, 0.25f);
+        CHECK(pg.realtime);
+        Scene back2{"back2"}, back3{"back3"};
+        const std::string text2 = SceneSerializer::Serialize(s);
+        CHECK(text2.find("probegridgpu") == std::string::npos && SceneSerializer::Deserialize(back2, text2));
+        CHECK(back2.renderSettings.probes.Baked() && back2.renderSettings.probes.realtime);
+        pg.realtime = false;
+        const std::string text3 = SceneSerializer::Serialize(s);
+        CHECK(text3.find("probegridgpu 0") != std::string::npos && SceneSerializer::Deserialize(back3, text3));
+        CHECK(back3.renderSettings.probes.Baked() && !back3.renderSettings.probes.realtime);
+        std::filesystem::remove_all(dir);
     }
 
     TEST_MAIN_RESULT();

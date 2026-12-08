@@ -21,8 +21,11 @@
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Render/Visibility.hpp"
 #include "okay/Components/LODGroup.hpp"
+#include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Components/ReflectionProbe.hpp"
+#include "okay/Render/LightProbeBake.hpp"
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Texture/Bc.hpp"
 #include "okay/Texture/Dds.hpp"
@@ -131,6 +134,53 @@ void SolidBc7(int r, int g, int b, int a, std::uint8_t out[16]) {
     std::memcpy(out, w.b, 16);
 }
 
+// The byte offset (RGBA8, rows top-down) of the pixel a world point lands on in a w x h picture drawn with `vp`.
+std::size_t PixelOf(const Mat4& vp, const Vec3& p, int w, int h) {
+    const Vec4 c = vp * Vec4{p, 1.0f};
+    const int x = (int)((c.x / c.w * 0.5f + 0.5f) * (float)w), y = (int)((0.5f - c.y / c.w * 0.5f) * (float)h);
+    return ((std::size_t)y * (std::size_t)w + (std::size_t)x) * 4;
+}
+
+// A program that writes, at pixel x, the cube texture `tex` read in one direction: pixels 0..5 the six faces' centres
+// (+X -X +Y -Y +Z -Z), then whatever `more` adds (lines of the fragment block that set d by i), at level u_lod.x.
+std::string CubeFaceProgram(const std::string& more = std::string()) {
+    return "program;\nattribute vec2 a_position;\ntexture tex cube;\nuniform vec4 u_lod;\n"
+           "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
+           "fragment {\n"
+           "  float i = floor(fragcoord.x);\n"
+           "  vec3 d = vec3(1.0, 0.0, 0.0);\n"
+           "  if (i > 0.5) d = vec3(-1.0, 0.0, 0.0);\n"
+           "  if (i > 1.5) d = vec3(0.0, 1.0, 0.0);\n"
+           "  if (i > 2.5) d = vec3(0.0, -1.0, 0.0);\n"
+           "  if (i > 3.5) d = vec3(0.0, 0.0, 1.0);\n"
+           "  if (i > 4.5) d = vec3(0.0, 0.0, -1.0);\n" + more +
+           "  color = sampleLevel(tex, d, u_lod.x);\n"
+           "}\n";
+}
+
+// The fog scenes' back wall: a dark unlit plane far behind, so the fog has a surface to sit in front of.
+void AddFogBackWall(Scene& s) {
+    GameObject* wall = s.CreateGameObject("Wall");
+    auto* wr = wall->AddComponent<MeshRenderer>();
+    wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(5, 5, 5);
+    wall->transform->localPosition = Vec3{0, 0, -20.0f};
+    wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
+}
+
+// The camera straight in front of a 2 m cube at the origin (the texture checks), the scene started and lit.
+void FrontOfCube(Scene& s, Vec3& eye, Mat4& vp) {
+    eye = Vec3{0, 0, 3.2f};
+    vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+}
+
+// A 64 x 64 frame of `s` (its lights applied first) and its centre pixel's byte offset.
+std::vector<std::uint8_t> Shot64(OkayRenderer& r, Scene& s, const Mat4& vp, const Vec3& eye, const float clear[4]) {
+    ApplySceneLight(s);
+    return rhitest::Bytes(r.RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
+}
+constexpr std::size_t kMid64 = ((std::size_t)32 * 64 + 32) * 4;
+
 bool Near(const std::uint8_t* px, int r, int g, int b, int tol) {
     return std::abs(px[0] - r) <= tol && std::abs(px[1] - g) <= tol && std::abs(px[2] - b) <= tol;
 }
@@ -236,9 +286,7 @@ int main() {
         s.Start(); s.Update(0.0f);
         ApplySceneLight(s);
         std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, 128, 96, clear), 128, 96);
-        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
-            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * 128), y = (int)((0.5f - c.y / c.w * 0.5f) * 96);
-            return ((std::size_t)y * 128 + (std::size_t)x) * 4; };
+        auto pix = [&](Vec3 p) { return PixelOf(vp, p, 128, 96); };
         const std::size_t nearL = pix(Vec3{-2.0f, 0.0f, 0.0f}), farL = pix(Vec3{2.5f, 0.0f, 0.0f});
         std::printf("  near the lamp %d %d %d, far %d %d %d\n", px[nearL], px[nearL + 1], px[nearL + 2], px[farL], px[farL + 1], px[farL + 2]);
         CHECK(px[nearL] > px[nearL + 1] + 40);            // red light: red well above green near it
@@ -261,9 +309,7 @@ int main() {
         const Mat4 vp = Mat4::Perspective(50.0f, 128.0f / 96.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
         s.Start(); s.Update(0.0f);
         ApplySceneLight(s);
-        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
-            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * 128), y = (int)((0.5f - c.y / c.w * 0.5f) * 96);
-            return ((std::size_t)y * 128 + (std::size_t)x) * 4; };
+        auto pix = [&](Vec3 p) { return PixelOf(vp, p, 128, 96); };
         // A floor point the box does not cover in the picture but is under it from the sun: just behind the box's foot.
         const Vec3 under{0.0f, 0.0f, -0.35f}, open{3.0f, 0.0f, 2.0f};
         const bool wasOn = ShadowsEnabled();
@@ -468,9 +514,7 @@ int main() {
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         const Vec3 eye{0, 8, 7};
         const Mat4 vp = Mat4::Perspective(55.0f, (float)SW / (float)SH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
-            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * SW), y = (int)((0.5f - c.y / c.w * 0.5f) * SH);
-            return ((std::size_t)y * SW + (std::size_t)x) * 4; };
+        auto pix = [&](Vec3 p) { return PixelOf(vp, p, SW, SH); };
         const bool wasOn = ShadowsEnabled();
         ShadowsEnabled() = true;
         const std::vector<std::uint8_t> on = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, clear), SW, SH);
@@ -514,9 +558,7 @@ int main() {
         const Mat4 vp = Mat4::Perspective(55.0f, (float)SW / (float)SH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
         const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, clear), SW, SH);
         // The blinds: stripes under the spot, so the floor there is not one brightness.
-        auto pix = [&](Vec3 p) { const Vec4 c = vp * Vec4{p, 1.0f};
-            const int x = (int)((c.x / c.w * 0.5f + 0.5f) * SW), y = (int)((0.5f - c.y / c.w * 0.5f) * SH);
-            return ((std::size_t)y * SW + (std::size_t)x) * 4; };
+        auto pix = [&](Vec3 p) { return PixelOf(vp, p, SW, SH); };
         float lo = 1e9f, hi = -1e9f;
         for (int k = 0; k < 24; ++k) { const float l = Luma(px, pix(Vec3{-2.0f, 0.0f, -1.2f + 0.1f * (float)k})); lo = std::min(lo, l); hi = std::max(hi, l); }
         std::printf("  under the masked spot: luma %.1f .. %.1f\n", lo, hi);
@@ -679,6 +721,21 @@ int main() {
         CHECK(peak[0] > peak[1] + 20.0f);
         CHECK(peak[1] > 10.0f);
         CHECK(area[0] > 0 && area[0] * 4 < area[1]);
+        // MeshRenderer::roughness (an import's glTF roughness) wins over the shininess: 1 with shininess 256 is rough.
+        Scene a{"ggx roughness 1"}, b{"ggx roughness 1, no sun"};
+        sphereScene(a, Color{0.8f, 0.8f, 0.8f, 1.0f}, 1.0f, 0.5f, 256.0f, 0.6f, 0.05f);
+        sphereScene(b, Color{0.8f, 0.8f, 0.8f, 1.0f}, 1.0f, 0.5f, 256.0f, 0.0f, 0.05f);
+        for (Scene* sc : {&a, &b})
+            for (const auto& go : sc->Objects()) if (auto* mr = go->GetComponent<MeshRenderer>()) mr->roughness = 1.0f;
+        const std::vector<std::uint8_t> lit = renderBall(a), dark = renderBall(b);
+        float pk = 0.0f;
+        int ar = 0;
+        std::vector<float> d((std::size_t)PW * PH, 0.0f);
+        for (std::size_t i = 0; i < d.size(); ++i)
+            if (onBall(lit, i)) { d[i] = Luma(lit, i * 4) - Luma(dark, i * 4); pk = std::max(pk, d[i]); }
+        for (float v : d) ar += v > 0.5f * pk;
+        std::printf("  roughness 1 (shininess 256): peak %.1f, %d pixels above half of it\n", pk, ar);
+        CHECK(pk < peak[0] - 20.0f && ar > area[0] * 4);
     }
 
     TEST_STEP("metal against dielectric: a metal's highlight takes its colour and it has no diffuse");
@@ -718,8 +775,9 @@ int main() {
     TEST_STEP("white furnace: a sphere inside an even grey sky with the same ambient shows that grey (energy kept)");
     {
         // No light, the sky one grey C everywhere and the ambient C: a non-metal shows C at every angle and roughness
-        // (what it reflects of the environment it does not also diffuse); a white metal shows C x (A + B) of the split-sum
-        // table (Pbr.hpp EnvironmentBrdf), the one-bounce GGX energy.
+        // (what it reflects of the environment it does not also diffuse); a white metal shows C too, now that the light
+        // lost by one-bounce GGX (C x (1 - A - B) of Pbr.hpp EnvironmentBrdf) is added back by the multiple-scattering
+        // compensation (Fdez-Aguera 2019).
         const float C = 0.5f;
         struct Case { float metal, shin; const char* name; };
         const Case cases[3] = {{0.0f, 256.0f, "smooth non-metal"}, {0.0f, 2.0f, "rough non-metal"}, {1.0f, 2.0f, "rough white metal"}};
@@ -739,17 +797,15 @@ int main() {
             }
             const double mean = n ? sum / (3.0 * n) : 0.0;
             const std::size_t centre = (std::size_t)(PH / 2) * PW + PW / 2;
-            float want = C * 255.0f;
-            if (c.metal > 0.5f) {   // the centre faces the camera: n.v about 1
-                float A = 0, B = 0;
-                pbr::EnvironmentBrdf(0.984f, pbr::RoughnessFromShininess(c.shin), 256, A, B);
-                want *= A + B;
-            }
-            std::printf("  %s: mean %.1f over %d pixels, centre %d (expected %.1f), grey within %d\n", c.name, mean, n, px[centre * 4], want, worst);
+            const float want = C * 255.0f;
+            float A = 0, B = 0;   // what one bounce alone would give the metal's centre (n.v about 1)
+            pbr::EnvironmentBrdf(0.984f, pbr::RoughnessFromShininess(c.shin), 256, A, B);
+            std::printf("  %s: mean %.1f over %d pixels, centre %d (expected %.1f; one bounce alone %.1f), grey within %d\n",
+                        c.name, mean, n, px[centre * 4], want, want * (A + B), worst);
             CHECK(n > 1000);
-            CHECK(std::abs((float)px[centre * 4] - want) <= 6.0f);
+            CHECK(std::abs((float)px[centre * 4] - want) <= 4.0f);
             CHECK(worst <= 3);
-            if (c.metal < 0.5f) CHECK(std::fabs(mean - want) <= 4.0);
+            CHECK(std::fabs(mean - want) <= 4.0);
         }
     }
 
@@ -804,12 +860,13 @@ int main() {
         auto fill = [&](Vec3 c) {
             LightProbeGrid& g = s.renderSettings.probes;
             g.enabled = true; g.origin = Vec3{-4, -1, -4}; g.spacing = 8.0f; g.nx = g.ny = g.nz = 2;
+            g.realtime = false;   // this step checks the CPU grid's upload (the GPU drawing of probes is the next steps')
             g.sh.assign(8u * 12u, 0.0f);
             for (int p = 0; p < 8; ++p) { g.sh[p * 12 + 0] = c.x / LightProbeGrid::kY00; g.sh[p * 12 + 1] = c.y / LightProbeGrid::kY00; g.sh[p * 12 + 2] = c.z / LightProbeGrid::kY00; }
         };
         s.Start(); s.Update(0.0f);
-        auto shot = [&]() { ApplySceneLight(s); return rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64); };
-        const std::size_t mid = ((std::size_t)32 * 64 + 32) * 4;
+        auto shot = [&]() { return Shot64(*r, s, vp, eye, clear); };
+        const std::size_t mid = kMid64;
         const std::vector<std::uint8_t> plain = shot();
         CHECK(!r->Scene3D()->LastStats().probes);
         fill(Vec3{0.8f, 0.1f, 0.05f});
@@ -838,6 +895,183 @@ int main() {
         CHECK(up1 == up0 + 1 && up2 == up1 + 1);   // uploaded when it changed, not every frame
         CHECK(off == plain);
         s.renderSettings.probes.Clear();
+    }
+
+    TEST_STEP("reflection probes: a mirror ball in a red room reflects the room, not the blue sky; baked once, again when moved");
+    {
+        Scene s{"probe room"};
+        // A room 8 x 4 x 8 of red walls (thin boxes), lit only by the ambient; a smooth white metal ball in the middle.
+        auto wall = [&](Vec3 pos, Vec3 scale) {
+            GameObject* w = s.CreateGameObject("Wall");
+            auto* mr = w->AddComponent<MeshRenderer>();
+            mr->mesh = Mesh::Cube(1.0f);
+            mr->color = Color{0.9f, 0.1f, 0.05f, 1.0f};
+            w->transform->localPosition = pos;
+            w->transform->localScale = scale;
+        };
+        wall({0, -0.1f, 0}, {8, 0.2f, 8});  wall({0, 4.1f, 0}, {8, 0.2f, 8});
+        wall({-4.1f, 2, 0}, {0.2f, 4, 8}); wall({4.1f, 2, 0}, {0.2f, 4, 8});
+        wall({0, 2, -4.1f}, {8, 4, 0.2f}); wall({0, 2, 4.1f}, {8, 4, 0.2f});
+        GameObject* ball = s.CreateGameObject("Ball");
+        auto* bm = ball->AddComponent<MeshRenderer>();
+        bm->mesh = Mesh::Sphere(0.8f, 48, 64);
+        bm->color = Color::White;
+        bm->metallic = 1.0f;
+        bm->roughness = 0.05f;
+        ball->transform->localPosition = Vec3{0, 2, 0};
+        GameObject* sun = s.CreateGameObject("Sun");
+        auto* l = sun->AddComponent<Light>();
+        l->intensity = 0.0f;
+        l->ambient = 0.6f;
+        s.renderSettings.skybox = true;
+        s.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+        s.renderSettings.skyTop = s.renderSettings.skyHorizon = s.renderSettings.skyBottom = Color{0.1f, 0.3f, 0.9f, 1.0f};
+        s.renderSettings.tonemap = false;
+        s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+        const Vec3 eye{0, 2, 3.5f};
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 2, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        auto shot = [&]() { return Shot64(*r, s, vp, eye, clear); };
+        const std::size_t mid = kMid64;   // the ball's centre: it reflects what is behind the camera
+        const std::vector<std::uint8_t> sky = shot();
+        GameObject* probeGo = s.CreateGameObject("Probe");
+        auto* probe = probeGo->AddComponent<ReflectionProbe>();
+        probe->size = Vec3{8, 4, 8};
+        probe->blendDistance = 0.0f;
+        probe->resolution = 64;
+        probeGo->transform->localPosition = Vec3{0, 2, 0};
+        const std::vector<std::uint8_t> room = shot();
+        const SceneRenderer::Stats st1 = r->Scene3D()->LastStats();
+        const std::vector<std::uint8_t> again = shot();
+        const SceneRenderer::Stats st2 = r->Scene3D()->LastStats();
+        probeGo->transform->localPosition = Vec3{0, 2.2f, 0};   // moved: drawn again
+        shot();
+        const SceneRenderer::Stats st3 = r->Scene3D()->LastStats();
+        probe->Rebake();
+        shot();
+        const SceneRenderer::Stats st4 = r->Scene3D()->LastStats();
+        std::printf("  ball centre without a probe %d %d %d, with it %d %d %d; probes %u, bakes %u, then %u, moved %u, Rebake %u\n",
+                    sky[mid], sky[mid + 1], sky[mid + 2], room[mid], room[mid + 1], room[mid + 2], st1.reflectionProbes,
+                    st1.reflectionProbeBakes, st2.reflectionProbeBakes, st3.reflectionProbeBakes, st4.reflectionProbeBakes);
+        CHECK(sky[mid + 2] > sky[mid] + 40);     // the sky's blue
+        CHECK(room[mid] > room[mid + 2] + 40);   // the room's red walls
+        CHECK(st1.reflectionProbes == 1 && st1.reflectionProbeBakes == 1);
+        CHECK(st2.reflectionProbeBakes == 0 && again == room);
+        CHECK(st3.reflectionProbeBakes == 1 && st4.reflectionProbeBakes == 1);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_pbr_probe_room.png", rhitest::FlipRows(room.data(), 64, 64), 64, 64);
+    }
+
+    TEST_STEP("light probes on the GPU: the same harmonics as the CPU bake, drawn again when the scene changes, none when still");
+    {
+        // A grey floor, a red wall and the sun; the CPU bake is the reference. Then the GPU bake starts from a wrong value
+        // (the grid zeroed) and must come back to the CPU's picture.
+        Scene s{"gpu probes"};
+        AddLightFloor(s, 10.0f);
+        GameObject* wall = s.CreateGameObject("Red wall");
+        auto* wm = wall->AddComponent<MeshRenderer>();
+        wm->mesh = Mesh::Cube(1.0f);
+        wm->color = Color{0.9f, 0.1f, 0.05f, 1.0f};
+        wall->transform->localPosition = Vec3{0, 1.5f, -2.0f};
+        wall->transform->localScale = Vec3{6.0f, 3.0f, 0.3f};
+        GameObject* sun = s.CreateGameObject("Sun");
+        auto* sl = sun->AddComponent<Light>();
+        sl->intensity = 1.0f;
+        sl->ambient = 0.3f;
+        sun->transform->localRotation = Quat::Euler(50.0f, 160.0f, 0);
+        s.renderSettings.skybox = true;
+        s.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+        s.renderSettings.skyTop = s.renderSettings.skyHorizon = s.renderSettings.skyBottom = Color{0.5f, 0.6f, 0.8f, 1.0f};
+        s.renderSettings.tonemap = false;
+        s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const LightProbeBakeResult br = BakeLightProbes(s, s.renderSettings.probes, 2.5f);
+        s.renderSettings.probes.realtime = false;   // the CPU bake as it is first (on by default)
+        std::printf("  CPU bake: %s\n", br.message.c_str());
+        CHECK(br.ok);
+        const Vec3 eye{0, 3.5f, 6.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, -1.0f}, Vec3{0, 1, 0});
+        auto shot = [&]() { return Shot64(*r, s, vp, eye, clear); };
+        const std::vector<std::uint8_t> cpu = shot();
+        CHECK(r->Scene3D()->LastStats().probes && r->Scene3D()->LastStats().lightProbeBakes == 0);
+        // The GPU: every probe drawn in one frame (a large budget), from a zeroed start.
+        const std::vector<float> cpuSh = s.renderSettings.probes.sh;
+        std::fill(s.renderSettings.probes.sh.begin(), s.renderSettings.probes.sh.end(), 0.0f);
+        const std::vector<std::uint8_t> zero = shot();
+        s.renderSettings.probes.realtime = true;
+        const int budgetWas = SceneRenderer::LightProbeBudget();
+        SceneRenderer::LightProbeBudget() = 1000;
+        const std::vector<std::uint8_t> gpu = shot();
+        const std::uint32_t first = r->Scene3D()->LastStats().lightProbeBakes;
+        const std::vector<std::uint8_t> still = shot();
+        const std::uint32_t second = r->Scene3D()->LastStats().lightProbeBakes;
+        int bigC = 0, bigZ = 0;
+        const double dCpu = MeanAbs(gpu, cpu, &bigC), dZero = MeanAbs(zero, cpu, &bigZ);
+        std::printf("  %d probes: GPU against CPU mean %.2f (%d off by > 40); the zeroed grid against CPU %.2f; GPU bakes %u, then %u while still\n",
+                    br.probes, dCpu, bigC, dZero, first, second);
+        CHECK(first == (std::uint32_t)br.probes && second == 0);
+        CHECK(dZero > 3.0);              // the probes matter in this picture
+        CHECK(dCpu < 6.0 && bigC == 0 && dCpu < dZero / 5.0);
+        // The wall moves: drawn again, two a frame with a budget of 2.
+        SceneRenderer::LightProbeBudget() = 2;
+        wall->transform->localPosition = Vec3{0.5f, 1.5f, -2.0f};
+        shot();
+        const std::uint32_t moved = r->Scene3D()->LastStats().lightProbeBakes;
+        shot();
+        const std::uint32_t next = r->Scene3D()->LastStats().lightProbeBakes;
+        std::printf("  after the wall moved: %u probes this frame, %u the next (budget 2)\n", moved, next);
+        CHECK(moved == 2 && next == 2);
+        SceneRenderer::LightProbeBudget() = budgetWas;
+        s.renderSettings.probes.realtime = false;
+        s.renderSettings.probes.sh = cpuSh;
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_probes_cpu.png", rhitest::FlipRows(cpu.data(), 64, 64), 64, 64);
+            rhitest::SaveUpright(std::string(shots) + "/okr_probes_gpu.png", rhitest::FlipRows(gpu.data(), 64, 64), 64, 64);
+        }
+    }
+
+    TEST_STEP("a reflection probe's irradiance lights the diffuse inside its box");
+    {
+        Scene s{"probe irradiance"};
+        auto wall = [&](Vec3 pos, Vec3 scale) {
+            GameObject* w = s.CreateGameObject("Wall");
+            auto* mr = w->AddComponent<MeshRenderer>();
+            mr->mesh = Mesh::Cube(1.0f);
+            mr->color = Color{0.9f, 0.1f, 0.05f, 1.0f};
+            mr->emissive = Color{0.6f, 0.05f, 0.02f, 1.0f};   // glowing red walls: the room's light is red
+            w->transform->localPosition = pos;
+            w->transform->localScale = scale;
+        };
+        wall({0, -0.1f, 0}, {8, 0.2f, 8});  wall({0, 4.1f, 0}, {8, 0.2f, 8});
+        wall({-4.1f, 2, 0}, {0.2f, 4, 8}); wall({4.1f, 2, 0}, {0.2f, 4, 8});
+        wall({0, 2, -4.1f}, {8, 4, 0.2f}); wall({0, 2, 4.1f}, {8, 4, 0.2f});
+        GameObject* ball = s.CreateGameObject("Ball");
+        auto* bm = ball->AddComponent<MeshRenderer>();
+        bm->mesh = Mesh::Sphere(0.8f, 32, 48);
+        bm->color = Color::White;   // a plain white non-metal: only diffuse
+        ball->transform->localPosition = Vec3{1.0f, 1.5f, 0};
+        GameObject* sun = s.CreateGameObject("Sun");
+        auto* l = sun->AddComponent<Light>();
+        l->intensity = 0.0f;
+        l->ambient = 0.4f;   // a grey ambient
+        s.renderSettings.skybox = false;
+        s.renderSettings.tonemap = false;
+        s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+        const Vec3 eye{1.0f, 1.5f, 3.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{1.0f, 1.5f, 0}, Vec3{0, 1, 0});
+        s.Start(); s.Update(0.0f);
+        auto shot = [&]() { return Shot64(*r, s, vp, eye, clear); };
+        const std::size_t mid = kMid64;
+        const std::vector<std::uint8_t> grey = shot();
+        GameObject* pg = s.CreateGameObject("Probe");
+        auto* probe = pg->AddComponent<ReflectionProbe>();
+        probe->size = Vec3{8, 4, 8};
+        probe->blendDistance = 0.0f;
+        pg->transform->localPosition = Vec3{0, 2, 0};
+        const std::vector<std::uint8_t> red = shot();
+        std::printf("  white ball: grey ambient %d %d %d; with the probe in the red room %d %d %d\n",
+                    grey[mid], grey[mid + 1], grey[mid + 2], red[mid], red[mid + 1], red[mid + 2]);
+        CHECK(std::abs((int)grey[mid] - (int)grey[mid + 2]) <= 6);
+        CHECK(red[mid] > red[mid + 2] + 40);
     }
 
     TEST_STEP("statistics and the GPU frame timer");
@@ -893,21 +1127,8 @@ int main() {
         TextureDesc bad = td; bad.height = 2;
         CHECK(!dev.CreateTextureLevels(bad, levels.data(), 3).Valid() && !dev.LastError().empty());
         CHECK(!dev.CreateTextureLevels(td, levels.data(), 2).Valid());   // neither 1 level nor the whole chain
-        const std::string program =
-            "program;\nattribute vec2 a_position;\ntexture tex cube;\nuniform vec4 u_lod;\n"
-            "vertex { clip = vec4(a_position, 0.0, 1.0); }\n"
-            "fragment {\n"
-            "  float i = floor(fragcoord.x);\n"
-            "  vec3 d = vec3(1.0, 0.0, 0.0);\n"
-            "  if (i > 0.5) d = vec3(-1.0, 0.0, 0.0);\n"
-            "  if (i > 1.5) d = vec3(0.0, 1.0, 0.0);\n"
-            "  if (i > 2.5) d = vec3(0.0, -1.0, 0.0);\n"
-            "  if (i > 3.5) d = vec3(0.0, 0.0, 1.0);\n"
-            "  if (i > 4.5) d = vec3(0.0, 0.0, -1.0);\n"
-            "  if (i > 5.5) d = vec3(1.0, -0.6, 0.0);\n"     // +X, below the middle: t = 0.8, the white last row
-            "  if (i > 6.5) d = vec3(0.0, 1.0, 0.6);\n"      // +Y, towards +Z: t = 0.8, the white last row
-            "  color = sampleLevel(tex, d, u_lod.x);\n"
-            "}\n";
+        // Pixels 6 and 7: +X below the middle and +Y towards +Z (t = 0.8, the white last row).
+        const std::string program = CubeFaceProgram("  if (i > 5.5) d = vec3(1.0, -0.6, 0.0);\n  if (i > 6.5) d = vec3(0.0, 1.0, 0.6);\n");
         SamplerDesc sd; sd.linear = false; sd.clamp = true;
         for (int lod = 0; lod < 3 && cube.Valid(); ++lod) {
             const std::vector<std::uint8_t> px = Probe(dev, program, cube, sd, (float)lod, 8);
@@ -1083,9 +1304,8 @@ int main() {
                 GameObject* q = s.CreateGameObject("Box");
                 auto* mr = q->AddComponent<MeshRenderer>();
                 mr->mesh = Mesh::Cube(2.0f); mr->unlit = true; mr->texture = path;
-                const Vec3 eye{0, 0, 3.2f};
-                const Mat4 vp = Mat4::Perspective(50.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                Vec3 eye; Mat4 vp;
+                FrontOfCube(s, eye, vp);
                 const std::vector<std::uint8_t> old = oldFrame(s, vp, eye, 64, 64, 1, false);
                 mr->texture = refName;   // the two renderers' usual difference on this scene, with an RGBA8 picture
                 const std::vector<std::uint8_t> oldRef = oldFrame(s, vp, eye, 64, 64, 1, false);
@@ -1099,6 +1319,65 @@ int main() {
             }
             std::remove(path.c_str());
         }
+    }
+
+    TEST_STEP("BC7 and cube .dds files: a BC7 picture drawn from its blocks, a BC1 cube map made from a file");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const std::string dir = std::filesystem::temp_directory_path().string();   // /tmp does not exist on Windows
+        // An 8 x 8 BC7 picture, every block the colour (201, 101, 51) in mode 6, the whole chain (8, 4, 2, 1).
+        tex::DdsImage d7;
+        d7.format = tex::DdsFormat::BC7; d7.width = d7.height = 8;
+        std::uint8_t blk[16];
+        SolidBc7(201, 101, 51, 255, blk);
+        for (int l = 0; l < 4; ++l) {
+            int w = 0, h = 0; tex::MipSize(8, 8, l, &w, &h);
+            const int blocks = ((w + 3) / 4) * ((h + 3) / 4);
+            std::vector<std::uint8_t> m;
+            for (int b = 0; b < blocks; ++b) m.insert(m.end(), blk, blk + 16);
+            d7.mips.push_back(m);
+        }
+        const std::string p7 = dir + "/okr_tex_bc7.dds";
+        { const std::vector<std::uint8_t> f = tex::WriteDds(d7); std::ofstream o(p7, std::ios::binary); o.write((const char*)f.data(), (std::streamsize)f.size()); }
+        // The CPU renderers cannot decode it: the picture asset is refused with the reason.
+        std::string why;
+        CHECK(!textures::Load(p7, &why).Valid() && why.find("BPTC") != std::string::npos);
+        Scene s{"bc7"};
+        GameObject* q = s.CreateGameObject("Box");
+        auto* mr = q->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::Cube(2.0f); mr->unlit = true; mr->texture = p7;
+        Vec3 eye; Mat4 vp;
+        FrontOfCube(s, eye, vp);
+        const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, 64, 64, clear), 64, 64);
+        const std::size_t c = ((std::size_t)32 * 64 + 32) * 4;
+        std::printf("  BC7 .dds on a box: %s on the device, centre %d %d %d\n", sc->Textures().Describe(p7).c_str(), px[c], px[c + 1], px[c + 2]);
+        if (TextureFormatUsable(r->GetDevice()->GetCaps(), TextureFormat::BC7)) {
+            CHECK(sc->Textures().Describe(p7) == "BC7");
+            CHECK(Near(&px[c], 201, 101, 51, 3));
+        }
+        std::remove(p7.c_str());
+        // A BC1 cube map from a file: six solid faces of different colours, sampled by direction.
+        tex::DdsImage dc;
+        dc.format = tex::DdsFormat::BC1; dc.width = dc.height = 4; dc.faces = 6;
+        const int faceRgb[6][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}, {255, 0, 255}, {0, 255, 255}};
+        for (int f = 0; f < 6; ++f) {
+            std::vector<std::uint8_t> solid(64);
+            for (int i = 0; i < 16; ++i) { solid[i * 4] = (std::uint8_t)faceRgb[f][0]; solid[i * 4 + 1] = (std::uint8_t)faceRgb[f][1]; solid[i * 4 + 2] = (std::uint8_t)faceRgb[f][2]; solid[i * 4 + 3] = 255; }
+            dc.mips.push_back(tex::EncodeBc(solid.data(), 4, 4, tex::BcFormat::BC1));
+        }
+        const std::vector<std::uint8_t> cf = tex::WriteDds(dc);
+        tex::DdsImage rc;
+        std::string err;
+        CHECK(tex::ReadDds(cf.data(), cf.size(), &rc, &err) && rc.faces == 6);
+        SamplerDesc sd; sd.linear = false; sd.clamp = true;
+        const okr::TextureHandle cube = CreateDdsCube(*r->GetDevice(), rc, sd, &err);
+        if (!cube.Valid()) std::printf("  cube map refused: %s\n", err.c_str());
+        CHECK(cube.Valid());
+        const std::string program = CubeFaceProgram();
+        const std::vector<std::uint8_t> faces = cube.Valid() ? Probe(*r->GetDevice(), program, cube, sd, 0.0f, 6) : std::vector<std::uint8_t>();
+        CHECK(faces.size() == 24);
+        for (int f = 0; f < 6 && faces.size() == 24; ++f) CHECK(Near(&faces[(std::size_t)f * 4], faceRgb[f][0], faceRgb[f][1], faceRgb[f][2], 8));
+        if (cube.Valid()) r->GetDevice()->Destroy(cube);
     }
 
     TEST_STEP("texture streaming: far away only the small levels are on the device, close up the finer ones stream in");
@@ -1331,6 +1610,9 @@ int main() {
             fr->color = Color::FromBytes(90, 90, 90);
             fr->reflectivity = 1.0f;   // lit: F0 1 (a mirror's reflectance), the environment's weight SSR shares
             fr->shininess = shininess;
+            // The roughness these exponents meant when this test was written (the importer's linear rule: 128 a mirror,
+            // 66 half, 4 fully rough), set as the material's own (lit's Walter mapping would make 128 and 66 alike).
+            fr->roughness = pbr::RoughnessFromImportedShininess(shininess);
             floor->transform->localPosition = Vec3{0, -0.1f, 0};
             floor->transform->localScale = Vec3{20.0f, 0.2f, 20.0f};
             GameObject* cube = s.CreateGameObject("Red");
@@ -1354,30 +1636,234 @@ int main() {
         const Vec4 c = vp * Vec4{hit, 1.0f};
         const int px = (int)((c.x / c.w * 0.5f + 0.5f) * SW), py = (int)((0.5f - c.y / c.w * 0.5f) * SH);
         const std::size_t at = ((std::size_t)py * SW + (std::size_t)px) * 4;
-        auto redness = [&](float shininess, bool on, double* ms) {
+        // The reflection's edge along the row through the hit point: on a rough floor the cube's mirror image is blurred
+        // (more pixels in the soft edge between the floor and the reflected cube).
+        int edgeWidth = 0;
+        auto softEdge = [&](const std::vector<std::uint8_t>& p) {
+            int peak = 0, lo = 1 << 20, n = 0;
+            for (int x = 0; x < SW; ++x) { const std::size_t i = ((std::size_t)py * SW + (std::size_t)x) * 4; const int rr = (int)p[i] - ((int)p[i + 1] + (int)p[i + 2]) / 2; peak = std::max(peak, rr); lo = std::min(lo, rr); }
+            for (int x = 0; x < SW; ++x) {
+                const std::size_t i = ((std::size_t)py * SW + (std::size_t)x) * 4;
+                const int rr = (int)p[i] - ((int)p[i + 1] + (int)p[i + 2]) / 2;
+                n += rr > lo + (peak - lo) / 5 && rr < lo + (peak - lo) * 4 / 5;
+            }
+            return n;
+        };
+        std::vector<std::uint8_t> lastPx;
+        auto redness2 = [&](float shininess, bool on, double* ms) {
             Scene s{"ssr"};
             make(s, shininess);
             sc->Screen().ssr.on = on;
-            std::vector<std::uint8_t> p;
             const auto t0 = std::chrono::steady_clock::now();
-            for (int f = 0; f < 4; ++f) p = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, black), SW, SH);
+            for (int f = 0; f < 4; ++f) lastPx = rhitest::Bytes(r->RenderScene(s, vp, eye, SW, SH, black), SW, SH);
             if (ms) *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 4.0;
-            std::printf("    shininess %.0f, SSR %s: floor pixel (%d, %d) = %d %d %d\n", shininess, on ? "on" : "off", px, py, p[at], p[at + 1], p[at + 2]);
-            return (int)p[at] - ((int)p[at + 1] + (int)p[at + 2]) / 2;
+            std::printf("    shininess %.0f, SSR %s: floor pixel (%d, %d) = %d %d %d\n", shininess, on ? "on" : "off", px, py, lastPx[at], lastPx[at + 1], lastPx[at + 2]);
+            return (int)lastPx[at] - ((int)lastPx[at + 1] + (int)lastPx[at + 2]) / 2;
         };
         double msOff = 0, msOn = 0;
-        // Each floor against itself with SSR off: lit's environment term depends on the roughness (the prefiltered
-        // environment, the split-sum table), so "keeps lit's reflection" is checked at the same roughness.
-        const int off = redness(128.0f, false, &msOff), mirror = redness(128.0f, true, &msOn);
-        const int halfOff = redness(66.0f, false, nullptr), half = redness(66.0f, true, nullptr);
-        const int roughOff = redness(4.0f, false, nullptr), rough = redness(4.0f, true, nullptr);
-        std::printf("  redness: SSR off %d, mirror %d, half rough %d (off %d), rough %d (off %d); %.1f ms a frame without, %.1f with SSR\n",
-                    off, mirror, half, halfOff, rough, roughOff, msOff, msOn);
+        const int off = redness2(128.0f, false, &msOff);
+        const int mirror = redness2(128.0f, true, &msOn);
+        const int edgeMirror = softEdge(lastPx);
+        const int half = redness2(66.0f, true, nullptr);
+        const int edgeHalf = softEdge(lastPx);
+        const int rough = redness2(4.0f, true, nullptr);
+        edgeWidth = edgeHalf;
+        std::printf("  the reflection's soft edge along the row: %d pixels on the mirror, %d on the half-rough floor\n", edgeMirror, edgeWidth);
+        std::printf("  redness: SSR off %d, mirror %d, half rough %d, rough %d; %.1f ms a frame without, %.1f with SSR\n", off, mirror,
+                    half, rough, msOff, msOn);
         CHECK(sc->LastStats().ssr);
-        CHECK(off < 0);                   // lit's environment reflection: a bluish floor
-        CHECK(mirror > 120);              // the red cube in the mirror, in place of the environment
-        CHECK(half > halfOff + 20 && half < mirror);   // a rougher floor: some of the cube, the rest stays the environment
-        CHECK(std::abs(rough - roughOff) <= 2);        // a rough floor keeps lit's environment reflection only (no double reflection)
+        CHECK(off < 0);                   // lit's sky reflection: a bluish floor
+        CHECK(mirror > 120);              // the red cube in the mirror, in place of the sky
+        CHECK(half > off + 60 && half <= mirror);  // a half-rough floor: the cube's reflection is there ...
+        CHECK(edgeHalf > edgeMirror);              // ... and blurred
+        CHECK(rough < half && rough > off);        // the roughest: faint and blurred, mostly lit's sky
+        sc->Screen() = keep;
+    }
+
+    TEST_STEP("TAA on a skinned arm (GPU and CPU skinning): last frame's joints / positions give the arm its own motion, no ghost");
+    for (int gpuPass = 1; gpuPass >= 0; --gpuPass) {
+        const bool gpu = gpuPass == 1;
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const bool gpuWas = SkinnedMesh::GpuSkinning();
+        SkinnedMesh::GpuSkinning() = gpu;   // off: the rig deforms on the CPU (as dual quaternion and big rigs do)
+        Scene s{"arm"};
+        GameObject* meshGo = s.CreateGameObject("Arm");
+        auto* mr = meshGo->AddComponent<MeshRenderer>();
+        mr->unlit = true;
+        mr->color = Color::FromBytes(240, 240, 240);
+        auto* sm = meshGo->AddComponent<SkinnedMesh>();
+        // Two boxes, 0..1 and 1..2 along x, 0.3 thick: the first on joint 0 (still), the second on joint 1 (the elbow at x 1).
+        const Mesh unit = Mesh::Cube(1.0f);
+        for (int part = 0; part < 2; ++part) {
+            const int base = (int)sm->bind.vertices.size();
+            for (std::size_t v = 0; v < unit.vertices.size(); ++v) {
+                const Vec3 u = unit.vertices[v];
+                sm->bind.vertices.push_back(Vec3{u.x + 0.5f + (float)part, u.y * 0.3f, u.z * 0.3f});
+                if (v < unit.normals.size()) sm->bind.normals.push_back(unit.normals[v]);
+                if (v < unit.uvs.size()) sm->bind.uvs.push_back(unit.uvs[v]);
+                sm->jointIdx.push_back({part, 0, 0, 0});
+                sm->jointWt.push_back({1.0f, 0.0f, 0.0f, 0.0f});
+            }
+            for (int t : unit.triangles) sm->bind.triangles.push_back(base + t);
+        }
+        GameObject* j0 = s.CreateGameObject("Shoulder");
+        GameObject* j1 = s.CreateGameObject("Elbow");
+        j1->transform->localPosition = Vec3{1.0f, 0, 0};
+        sm->joints = {j0->transform, j1->transform};
+        sm->inverseBind = {Mat4::Identity(), Mat4::Translate(Vec3{-1.0f, 0, 0})};
+        mr->mesh = sm->bind;
+        GameObject* wall = s.CreateGameObject("Wall");
+        auto* wr = wall->AddComponent<MeshRenderer>();
+        wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(10, 10, 10);
+        wall->transform->localPosition = Vec3{0, 0, -3.0f};
+        wall->transform->localScale = Vec3{40.0f, 40.0f, 1.0f};
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        CHECK(sm->UsesGpuSkinning() == gpu);
+        const int SW2 = 96, SH2 = 72;
+        const Vec3 eye{1.0f, 0.5f, 4.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)SW2 / (float)SH2, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{1.0f, 0.5f, 0}, Vec3{0, 1, 0});
+        const float blackBg[4] = {0, 0, 0, 1};
+        auto pose = [&](int f) { j1->transform->localRotation = Quat::Euler(0.0f, 0.0f, 5.0f * (float)f); s.Update(0.0f); };
+        auto ghosts = [&](int* worst) {
+            sc->Screen().antiAliasing = AntiAliasing::Temporal;
+            std::vector<std::uint8_t> taa;
+            for (int f = 0; f < 14; ++f) {
+                pose(f);
+                taa = rhitest::Bytes(r->RenderScene(s, vp, eye, SW2, SH2, blackBg), SW2, SH2);
+            }
+            sc->Screen().antiAliasing = AntiAliasing::Off;
+            const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(s, vp, eye, SW2, SH2, blackBg), SW2, SH2);
+            // The arm itself: how far the TAA frame is from the frame without anti-aliasing where the arm is (a wrong motion
+            // would blend in history from beside it).
+            double armErr = 0; int armN = 0;
+            for (std::size_t i = 0; i < ref.size(); i += 4) if (ref[i] > 200) { armErr += std::abs((int)taa[i] - (int)ref[i]); ++armN; }
+            std::printf("  %s skinning, on the arm (%d pixels): mean difference from the frame without AA %.2f\n", gpu ? "GPU" : "CPU", armN, armN ? armErr / armN : 0.0);
+            CHECK(armN > 50 && armErr / std::max(armN, 1) < 12.0);   // GPU 9.6 with last frame's joints (13.7 without); CPU 7.1 with last frame's positions (24.1 without)
+            int n = 0; *worst = 0;
+            for (int y = 2; y < SH2 - 2; ++y)
+                for (int x = 2; x < SW2 - 2; ++x) {
+                    bool nearArm = false;   // pixels within 2 of the arm in the reference are its edge, not a ghost
+                    for (int dy = -2; dy <= 2 && !nearArm; ++dy)
+                        for (int dx = -2; dx <= 2 && !nearArm; ++dx) nearArm = ref[((std::size_t)(y + dy) * SW2 + (std::size_t)(x + dx)) * 4] > 40;
+                    if (nearArm) continue;
+                    const int v = taa[((std::size_t)y * SW2 + (std::size_t)x) * 4];
+                    *worst = std::max(*worst, v);
+                    n += v > 40;
+                }
+            return n;
+        };
+        int worst = 0;
+        const int g = ghosts(&worst);
+        std::printf("  a skinned arm swinging 5 degrees a frame under TAA: %d background pixels brighter than 40 away from it (brightest %d)\n", g, worst);
+        CHECK(sc->LastStats().samples == 1);
+        CHECK(g <= SW2 * SH2 / 400);
+        SkinnedMesh::GpuSkinning() = gpuWas;
+        sc->Screen() = keep;
+    }
+
+    TEST_STEP("ambient occlusion by horizons: a corner darker than open floor, a still frame settles, no halo behind a moving box");
+    {
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const float sky[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        const int AW = 96, AH = 72;
+        Scene s{"ao"};
+        AddLightFloor(s, 20.0f);
+        GameObject* wall = s.CreateGameObject("Wall");
+        auto* wr = wall->AddComponent<MeshRenderer>();
+        wr->mesh = Mesh::Cube(1.0f); wr->color = Color::FromBytes(220, 220, 220);
+        wall->transform->localPosition = Vec3{0, 2.0f, -2.0f};
+        wall->transform->localScale = Vec3{20.0f, 4.0f, 0.2f};
+        GameObject* box = s.CreateGameObject("Box");
+        auto* br = box->AddComponent<MeshRenderer>();
+        br->mesh = Mesh::Cube(1.0f); br->color = Color::FromBytes(200, 80, 60);
+        box->transform->localPosition = Vec3{-2.5f, 0.5f, 0.5f};
+        // The ambient light alone first: lit applies the horizon AO to the ambient light only (not to the lights), so the
+        // corner test needs a scene lit by its ambient.
+        GameObject* lamp = s.CreateGameObject("Sun");
+        auto* lampL = lamp->AddComponent<Light>();
+        lampL->intensity = 0.0f;
+        lampL->ambient = 0.6f;
+        lamp->transform->localRotation = Quat::Euler(60.0f, 20.0f, 0);
+        s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+        s.renderSettings.skybox = false;
+        s.renderSettings.post.ssao = true;
+        s.renderSettings.post.ssaoRadius = 0.6f;
+        s.renderSettings.post.ssaoIntensity = 1.0f;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const Vec3 eye{0, 2.2f, 4.0f};
+        const Mat4 vp = Mat4::Perspective(55.0f, (float)AW / (float)AH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0.3f, -1.0f}, Vec3{0, 1, 0});
+        auto pix = [&](Vec3 p) { return PixelOf(vp, p, AW, AH); };
+        auto frames = [&](int n) { std::vector<std::uint8_t> px; for (int f = 0; f < n; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, AW, AH, sky), AW, AH); return px; };
+        s.renderSettings.post.ssao = false;
+        const std::vector<std::uint8_t> noAo = frames(1);
+        s.renderSettings.post.ssao = true;
+        sc->Screen().aoHorizon = true;
+        std::vector<std::uint8_t> a15 = frames(15), a16 = frames(1);
+        CHECK(sc->LastStats().aoHorizon);
+        const std::size_t corner = pix(Vec3{1.0f, 0.02f, -1.85f}), open = pix(Vec3{1.5f, 0.02f, 1.6f}), wallLow = pix(Vec3{1.0f, 0.15f, -1.9f});
+        auto ratio = [&](const std::vector<std::uint8_t>& a, std::size_t at) { return Luma(a, at) / std::max(Luma(noAo, at), 1.0f); };
+        const float rc = ratio(a16, corner), ro = ratio(a16, open), rw = ratio(a16, wallLow);
+        int bigS = 0;
+        const double settle = MeanAbs(a15, a16, &bigS);
+        std::printf("  horizon AO: corner %.2f, wall foot %.2f, open floor %.2f of the frame without AO; frame 15 vs 16: mean %.2f (%d off by > 40)\n",
+                    rc, rw, ro, settle, bigS);
+        if (shots) {   // the occlusion as a picture: the frame with AO over the frame without
+            std::vector<std::uint8_t> q(a16.size(), 255);
+            for (std::size_t i = 0; i < q.size(); i += 4) {
+                const float v = std::min(255.0f, 255.0f * Luma(a16, i) / std::max(Luma(noAo, i), 1.0f));
+                q[i] = q[i + 1] = q[i + 2] = (std::uint8_t)v;
+            }
+            rhitest::SaveUpright(std::string(shots) + "/okr_gtao_ratio.png", rhitest::FlipRows(q.data(), AW, AH), AW, AH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gtao.png", rhitest::FlipRows(a16.data(), AW, AH), AW, AH);
+        }
+        CHECK(ro > 0.93f);              // open floor: almost nothing occluded
+        CHECK(rc < ro - 0.1f);          // the corner where floor meets wall: darker
+        CHECK(settle < 0.6 && bigS == 0);   // a still frame has settled
+        CHECK(sc->LastStats().aoInLit);    // lit applied it (last frame's, where each point was), not a multiply on the frame
+        // The sun alone (almost no ambient): the same corner is as bright with AO as without, since AO only darkens the
+        // ambient light now.
+        lampL->intensity = 1.0f;
+        lampL->ambient = 0.001f;
+        ApplySceneLight(s);
+        s.renderSettings.post.ssao = false;
+        const std::vector<std::uint8_t> sunNoAo = frames(16);   // settled: the anti-aliasing history holds the last light too
+        s.renderSettings.post.ssao = true;
+        const std::vector<std::uint8_t> sunAo = frames(16);
+        // The pixels the AO darkened under the ambient light (to 0.93 or less) that the sun lights: as bright with AO.
+        double sumAo = 0.0, sumNo = 0.0;
+        int occluded = 0;
+        for (std::size_t i = 0; i + 3 < sunAo.size(); i += 4) {
+            if (Luma(a16, i) / std::max(Luma(noAo, i), 1.0f) > 0.93f || Luma(sunNoAo, i) < 15.0f) continue;
+            sumAo += Luma(sunAo, i); sumNo += Luma(sunNoAo, i); ++occluded;
+        }
+        const double rSun = sumAo / std::max(sumNo, 1.0);
+        std::printf("  sun only: %d sunlit pixels the AO darkens under ambient light are %.3f of their light without AO (in lit: %d)\n",
+                    occluded, rSun, (int)sc->LastStats().aoInLit);
+        CHECK(sc->LastStats().aoInLit && occluded >= 5 && rSun > 0.97);
+        lampL->intensity = 0.0f;
+        lampL->ambient = 0.6f;
+        ApplySceneLight(s);
+        // The old SSAO (OKAY_AO=legacy) still runs where asked.
+        sc->Screen().aoHorizon = false;
+        frames(1);
+        CHECK(!sc->LastStats().aoHorizon);
+        sc->Screen().aoHorizon = true;
+        // The box slides along the floor; then the frame against a settled frame of the box where it stopped: the floor
+        // it left must not stay darkened (history from the box's place is dropped by its distance).
+        for (int f = 0; f < 16; ++f) { box->transform->localPosition = Vec3{-2.5f + 0.12f * (float)f, 0.5f, 0.5f}; frames(1); }
+        const std::vector<std::uint8_t> moving = frames(1);
+        // A settled frame at the end position: a new camera slot is not possible here, so the same scene drawn 24 more frames still.
+        const std::vector<std::uint8_t> settled = frames(24);
+        int halo = 0;
+        for (std::size_t i = 0; i < moving.size(); i += 4) {
+            const float m = Luma(moving, i), st = Luma(settled, i);
+            halo += (st - m) > 25.0f;
+        }
+        std::printf("  a moving box: %d pixels darker by more than 25 than the settled frame (of %d)\n", halo, AW * AH);
+        CHECK(halo <= AW * AH / 200);
         sc->Screen() = keep;
     }
 
@@ -1511,15 +1997,57 @@ int main() {
             ShadowsEnabled() = wasOn;
             sc->Screen() = keep;
         }
-        // 3. A point light in the fog: the fog around it glows (no shadow for local lights).
+        // 3b. A spot light's shadow in the fog: a plate under the lamp covers the left half of its cone; with the lamp
+        //     casting shadows the fog below the plate on the left gets none of its light, on the right it glows.
+        if (cc.compute) {
+            auto cone = [&](bool shadows, std::vector<std::uint8_t>& out) {
+                Scene s{"spot fog"};
+                AddFogBackWall(s);
+                GameObject* plate = s.CreateGameObject("Plate");
+                auto* pr = plate->AddComponent<MeshRenderer>();
+                pr->mesh = Mesh::Cube(1.0f); pr->unlit = true; pr->color = Color::FromBytes(5, 5, 5);
+                plate->transform->localPosition = Vec3{-2.0f, 2.5f, -6.0f};
+                plate->transform->localScale = Vec3{4.0f, 0.1f, 4.0f};
+                GameObject* dim = s.CreateGameObject("Dim sun");
+                Light* dl = dim->AddComponent<Light>();
+                dl->type = Light::Type::Directional; dl->intensity = 0.0f; dl->castShadows = false;
+                GameObject* lg = s.CreateGameObject("Lamp");
+                Light* sl = lg->AddComponent<Light>();
+                sl->type = Light::Type::Spot; sl->spotAngle = 90.0f; sl->range = 9.0f; sl->intensity = 4.0f;
+                sl->castShadows = shadows;
+                lg->transform->localPosition = Vec3{0, 4.0f, -6.0f};
+                lg->transform->LookAt(Vec3{0, -2.0f, -6.0f}, Vec3{0, 0, 1});
+                s.renderSettings.fog = true;
+                s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+                s.renderSettings.fogDensity = 0.08f;
+                s.renderSettings.fogColor = Color::FromBytes(5, 5, 8);
+                s.renderSettings.skybox = false;
+                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                const Vec3 eye{0, 1.0f, 4.0f};
+                const Mat4 vp = Mat4::Perspective(50.0f, (float)FW / (float)FH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 1.0f, -10}, Vec3{0, 1, 0});
+                sc->Screen().fog.on = true;
+                out = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
+                // The fog just below the plate's height, left (x -1.5) and right (x 1.5) of the lamp, 6 m in.
+                auto at = [&](Vec3 pnt) { return PixelOf(vp, pnt, FW, FH); };
+                return std::make_pair(Luma(out, at(Vec3{-1.5f, 1.2f, -6.0f})), Luma(out, at(Vec3{1.5f, 1.2f, -6.0f})));
+            };
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            std::vector<std::uint8_t> a, b;
+            const auto withShadow = cone(true, a), without = cone(false, b);
+            ShadowsEnabled() = wasOn;
+            std::printf("  a spot light's shadow in the fog: below the plate %.1f, beside it %.1f (shadows on); %.1f / %.1f (off)\n",
+                        withShadow.first, withShadow.second, without.first, without.second);
+            CHECK(withShadow.second > withShadow.first + 10.0f);              // the plate's shadow in the fog
+            CHECK(std::fabs(without.second - without.first) < 6.0f);          // no shadow: the same on both sides
+            CHECK(withShadow.second > without.second * 0.7f);                 // the lit side unchanged by the shadow
+            sc->Screen() = keep;
+        }
+        // 3. A point light in the fog: the fog around it glows.
         if (cc.compute) {
             auto frameWith = [&](bool light) {
                 Scene s{"glow"};
-                GameObject* wall = s.CreateGameObject("Wall");
-                auto* wr = wall->AddComponent<MeshRenderer>();
-                wr->mesh = Mesh::Cube(1.0f); wr->unlit = true; wr->color = Color::FromBytes(5, 5, 5);
-                wall->transform->localPosition = Vec3{0, 0, -20.0f};
-                wall->transform->localScale = Vec3{200.0f, 200.0f, 1.0f};
+                AddFogBackWall(s);
                 GameObject* sunGo = s.CreateGameObject("Dim sun");   // a light so the default sun does not light the fog
                 Light* dl = sunGo->AddComponent<Light>();
                 dl->type = Light::Type::Directional; dl->intensity = 0.0f;
@@ -1683,6 +2211,164 @@ int main() {
         CHECK(stOn.items + stOn.occlusionCulled == stOff.items);
         CHECK(big == 0 && mean < 0.05);                  // nothing that shows was left out
         SceneRenderer::OcclusionCulling() = true;
+    }
+
+    TEST_STEP("geometry streaming: the mesh upload cap spreads a burst of new meshes over frames");
+    {
+        auto burst = [&](std::uint64_t cap, float salt, double& worstMs, int& framesToAll) {
+            Scene s{"burst"};
+            AddLightFloor(s, 40.0f);
+            for (int i = 0; i < 400; ++i) {   // 400 different meshes appear at once (a cell's worth)
+                Mesh m = Mesh::Sphere(0.3f, 32);
+                for (Vec3& v : m.vertices) v.x += 0.0001f * (float)i + salt;   // new content each run: nothing on the device yet
+                GameObject* go = s.CreateGameObject("New");
+                go->AddComponent<MeshRenderer>()->mesh = m;
+                go->transform->localPosition = Vec3{(float)(i % 20) - 9.5f, 0.3f, (float)(i / 20) - 9.5f};
+            }
+            GameObject* sun = s.CreateGameObject("Sun");
+            sun->AddComponent<Light>();
+            sun->transform->localRotation = Quat::Euler(55.0f, 30.0f, 0);
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+            const Vec3 eye{0, 12, 16};
+            const Mat4 vp = Mat4::Perspective(55.0f, 160.0f / 90.0f, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            SceneRenderer::MeshUploadCapBytes() = cap;
+            worstMs = 0; framesToAll = 0;
+            for (int f = 0; f < 40; ++f) {
+                const auto t0 = std::chrono::steady_clock::now();
+                r->RenderScene(s, vp, eye, 160, 90, clear);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                worstMs = std::max(worstMs, ms);
+                ++framesToAll;
+                if (r->Scene3D() && r->Scene3D()->LastStats().meshDeferred == 0) break;
+            }
+        };
+        const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes();
+        double worstNoCap = 0, worstCap = 0;
+        int framesNoCap = 0, framesCap = 0;
+        burst(~0ull, 0.01f, worstNoCap, framesNoCap);
+        burst(4ull << 20, 0.02f, worstCap, framesCap);
+        SceneRenderer::MeshUploadCapBytes() = cap0;
+        std::printf("  400 new meshes (about 29 MB): no cap: worst frame %.1f ms, %d frame(s); a 4 MB cap: worst frame %.1f ms, all in after %d frames\n",
+                    worstNoCap, framesNoCap, worstCap, framesCap);
+        CHECK(framesNoCap == 1 && framesCap > 1 && framesCap < 40);
+    }
+
+    TEST_STEP("clustered lighting: the lights sorted into clusters on the GPU; past 16 lights, every one shows");
+    {
+        // A floor under a grid of coloured point lights. `lamps` lights; the fixed-list renderer (a second SceneRenderer on
+        // the same device, built without clusters) takes the first 16.
+        auto scene = [&](Scene& s, int lamps) {
+            AddLightFloor(s, 60.0f);
+            for (int i = 0; i < lamps; ++i) {
+                GameObject* lamp = s.CreateGameObject("Lamp");
+                auto* l = lamp->AddComponent<Light>();
+                l->type = Light::Type::Point;
+                l->color = Color::FromBytes((std::uint8_t)(80 + (i * 53) % 176), (std::uint8_t)(80 + (i * 97) % 176), (std::uint8_t)(80 + (i * 31) % 176));
+                l->intensity = 1.5f;
+                l->range = 3.5f;
+                l->castShadows = false;
+                lamp->transform->localPosition = Vec3{(float)(i % 16) * 3.0f - 22.5f, 0.8f, -(float)(i / 16) * 3.0f + 4.0f};
+            }
+            s.renderSettings.skybox = false;
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+        };
+        const int CW = 192, CH = 108;
+        const Vec3 eye{0, 14, 14};
+        const Mat4 vp = Mat4::Perspective(60.0f, (float)CW / (float)CH, 0.1f, 150.0f) * Mat4::LookAt(eye, Vec3{0, 0, -10}, Vec3{0, 1, 0});
+        SceneRenderer* clusteredR = r->Scene3D();
+        SceneRenderer::ClusteredLighting() = false;
+        SceneRenderer fixedR(*r->GetDevice());
+        const bool fixedOk = fixedR.Init();
+        SceneRenderer::ClusteredLighting() = true;
+        CHECK(fixedOk);
+        if (clusteredR) fixedR.Screen() = clusteredR->Screen();   // the same screen effects (anti-aliasing, SSR, AO, fog)
+        const bool canCluster = r->GetDevice()->GetComputeCaps().compute;
+        auto draw = [&](SceneRenderer& sr, Scene& s, std::vector<std::uint8_t>& px, double& ms) {
+            px.assign((std::size_t)CW * CH * 4, 0);
+            sr.Render(s, vp, eye, CW, CH, clear, nullptr, px.data());   // warm-up
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 5; ++f) sr.Render(s, vp, eye, CW, CH, clear, nullptr, px.data());
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 5.0;
+        };
+        auto meanLuma = [&](const std::vector<std::uint8_t>& px) {
+            double sum = 0;
+            for (std::size_t i = 0; i + 3 < px.size(); i += 4) sum += Luma(px, i);
+            return sum / (double)(px.size() / 4);
+        };
+        if (clusteredR && fixedOk) {
+            // 16 lights: both paths shade the same lights, so the pictures match.
+            Scene s16{"16 lamps"};
+            scene(s16, 16);
+            std::vector<std::uint8_t> a, b;
+            double msA = 0, msB = 0;
+            draw(*clusteredR, s16, a, msA);
+            const SceneRenderer::Stats st16 = clusteredR->LastStats();
+            draw(fixedR, s16, b, msB);
+            int big = 0;
+            const double mean = MeanAbs(a, b, &big);
+            std::printf("  16 lights: clustered %s, %.1f ms; the fixed list %.1f ms; pictures: mean difference %.3f, %d pixels off by more than 40\n",
+                        st16.clustered ? "yes" : "no", msA, msB, mean, big);
+            CHECK(st16.clustered == canCluster);
+            CHECK(mean < 0.5 && big == 0);
+            // 160 lights: the clusters take all of them, the fixed list 16; the floor far from the first 16 is lit only with
+            // clusters.
+            Scene s160{"160 lamps"};
+            scene(s160, 160);
+            double msC = 0, msD = 0;
+            draw(*clusteredR, s160, a, msC);
+            const SceneRenderer::Stats stC = clusteredR->LastStats();
+            draw(fixedR, s160, b, msD);
+            const SceneRenderer::Stats stD = fixedR.LastStats();
+            const double lumC = meanLuma(a), lumD = meanLuma(b);
+            std::printf("  160 lights: clustered %u lights (%u dropped), mean brightness %.1f, %.1f ms; the fixed list %u lights (%u dropped),"
+                        " mean brightness %.1f, %.1f ms\n", stC.lights, stC.lightsDropped, lumC, msC, stD.lights, stD.lightsDropped, lumD, msD);
+            CHECK(stD.lights == 16 && stD.lightsDropped == 144 && !stD.clustered);
+            if (canCluster) {
+                CHECK(stC.clustered && stC.lights == 160 && stC.lightsDropped == 0);
+                CHECK(lumC > lumD + 5.0);
+            }
+            // More than two shadowed point lights: the local atlas grows to 8 x 8 tiles with the clusters (the fixed list
+            // keeps 4 x 4: two point lights' twelve faces). Five lamps, each with a pillar beside it; the floor behind the
+            // farthest pillar is in its lamp's shadow only where that lamp has tiles.
+            Scene s5{"five shadowed lamps"};
+            AddLightFloor(s5, 40.0f);
+            for (int i = 0; i < 5; ++i) {
+                const float z = 4.0f - 4.0f * (float)i;
+                GameObject* lamp = s5.CreateGameObject("Lamp");
+                auto* l = lamp->AddComponent<Light>();
+                l->type = Light::Type::Point; l->range = 6.0f; l->intensity = 2.0f;
+                lamp->transform->localPosition = Vec3{0.0f, 2.0f, z};
+                GameObject* pillar = s5.CreateGameObject("Pillar");
+                pillar->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                pillar->transform->localPosition = Vec3{1.2f, 1.0f, z};
+                pillar->transform->localScale = Vec3{0.4f, 2.0f, 0.4f};
+            }
+            s5.renderSettings.skybox = false;
+            s5.Start(); s5.Update(0.0f); ApplySceneLight(s5);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            std::vector<std::uint8_t> withC(CW * CH * 4), withF(CW * CH * 4);
+            const Vec3 eye5{0, 12, 12};
+            const Mat4 vp5 = Mat4::Perspective(60.0f, (float)CW / (float)CH, 0.1f, 150.0f) * Mat4::LookAt(eye5, Vec3{0, 0, -4}, Vec3{0, 1, 0});
+            clusteredR->Render(s5, vp5, eye5, CW, CH, clear, nullptr, withC.data());
+            const SceneRenderer::Stats stT = clusteredR->LastStats();
+            fixedR.Render(s5, vp5, eye5, CW, CH, clear, nullptr, withF.data());
+            const SceneRenderer::Stats stF = fixedR.LastStats();
+            ShadowsEnabled() = wasOn;
+            auto pix5 = [&](Vec3 p) { const Vec4 c = vp5 * Vec4{p, 1.0f};
+                const int x = (int)((c.x / c.w * 0.5f + 0.5f) * CW), y = (int)((0.5f - c.y / c.w * 0.5f) * CH);
+                return ((std::size_t)y * CW + (std::size_t)x) * 4; };
+            const Vec3 behindFar{2.4f, 0.0f, -12.0f};   // behind the farthest pillar, seen from its lamp
+            std::printf("  five shadowed point lights: clustered %u local tiles, behind the far pillar %.1f; the fixed list %u tiles, %.1f\n",
+                        stT.localShadowTiles, Luma(withC, pix5(behindFar)), stF.localShadowTiles, Luma(withF, pix5(behindFar)));
+            CHECK(stF.localShadowTiles == 12);
+            if (canCluster) {
+                CHECK(stT.localShadowTiles == 30);
+                CHECK(Luma(withC, pix5(behindFar)) < Luma(withF, pix5(behindFar)) - 8.0f);
+            }
+        }
     }
 
     TEST_STEP("compute: a compute pass writes per-instance data and indirect draw commands that a draw then reads");

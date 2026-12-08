@@ -25,6 +25,14 @@ namespace okay {
 
 struct LightProbeBakeResult { bool ok = false; int probes = 0; int triangles = 0; std::string message; };
 
+/// The bake's sky scale: the sky colours (`top`, `hor`, `bot`) times this give the ambient level `amb` for a fully open sky.
+/// Shared with OkayRenderer's GPU light probes (LightProbesGpu.cpp), so both scale the sky alike.
+inline float LightProbeSkyScale(const Vec3& top, const Vec3& hor, const Vec3& bot, const Vec3& amb) {
+    const float ambAvg = (amb.x + amb.y + amb.z) / 3.0f;
+    const float skyAvg = ((top.x + top.y + top.z) + (hor.x + hor.y + hor.z) + (bot.x + bot.y + bot.z)) / 9.0f;
+    return skyAvg > 1e-3f ? ambAvg / skyAvg : 1.0f;
+}
+
 inline LightProbeBakeResult BakeLightProbes(Scene& scene, LightProbeGrid& grid, float spacing = 2.0f, int maxTriangles = 40000) {
     LightProbeBakeResult res;
     struct Tri { Vec3 a, b, c, n; Vec3 albedo; };
@@ -68,9 +76,7 @@ inline LightProbeBakeResult BakeLightProbes(Scene& scene, LightProbeGrid& grid, 
     const auto& lights = SceneLights::List();
     Vec3 top, hor, bot; EffectiveSkyColors(scene.renderSettings, top, hor, bot);
     const Vec3 amb = SceneLights::AmbientColor();
-    const float ambAvg = (amb.x + amb.y + amb.z) / 3.0f;
-    const float skyAvg = ((top.x + top.y + top.z) + (hor.x + hor.y + hor.z) + (bot.x + bot.y + bot.z)) / 9.0f;
-    const float skyScale = skyAvg > 1e-3f ? ambAvg / skyAvg : 1.0f;
+    const float skyScale = LightProbeSkyScale(top, hor, bot, amb);
     auto sky = [&](const Vec3& d) {            // the sky colours blended by height, scaled to the ambient level
         const Vec3 c = d.y >= 0.0f ? hor + (top - hor) * std::fmin(1.0f, d.y * 1.5f) : hor + (bot - hor) * std::fmin(1.0f, -d.y * 1.5f);
         return c * skyScale;

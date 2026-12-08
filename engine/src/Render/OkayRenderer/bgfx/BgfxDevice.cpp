@@ -30,6 +30,8 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <algorithm>
+#include "okay/Optimize/MipBudget.hpp"
 #include <vector>
 
 #if defined(_WIN32)
@@ -374,6 +376,8 @@ public:
             if (fc & BGFX_CAPS_FORMAT_TEXTURE_2D) m_caps.textureFormats |= bit;
             else if (fc & BGFX_CAPS_FORMAT_TEXTURE_2D_EMULATED) m_caps.emulatedFormats |= bit;
             if (fc & (BGFX_CAPS_FORMAT_TEXTURE_CUBE | BGFX_CAPS_FORMAT_TEXTURE_CUBE_EMULATED)) m_caps.cubeFormats |= bit;
+            // Cube render targets: a native cube format the API can also draw into.
+            if ((fc & BGFX_CAPS_FORMAT_TEXTURE_CUBE) && (fc & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)) m_caps.cubeTargetFormats |= bit;
         }
         m_compute.compute = (c->supported & BGFX_CAPS_COMPUTE) != 0;
         m_compute.drawIndirect = (c->supported & BGFX_CAPS_DRAW_INDIRECT) != 0;
@@ -551,6 +555,50 @@ public:
         return AddTarget(t);
     }
 
+    // ---- cube render targets ----
+    TextureHandle CreateCubeTarget(int size, TextureFormat format, int mipCount) override {
+        m_error.clear();
+        const std::uint32_t maxSize = m_caps.maxTextureSize ? m_caps.maxTextureSize : 16384u;
+        if (size <= 0 || (std::uint32_t)size > maxSize) { m_error = "cube size out of range"; return {}; }
+        if (!((m_caps.cubeTargetFormats >> (unsigned)format) & 1u)) {
+            m_error = m_caps.rendererName + " cannot draw into cube textures of this format"; return {};
+        }
+        const int full = optimize::FullMipCount(size, size);
+        if (mipCount < 1 || mipCount > full) { m_error = "a cube target has 1 to " + std::to_string(full) + " levels"; return {}; }
+        // bgfx makes the whole chain or one level; a shorter chain is the whole one with the small levels never drawn.
+        const bgfx::TextureHandle h = bgfx::createTextureCube((std::uint16_t)size, mipCount > 1, 1, ToBgfx(format),
+                                                              BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP);
+        if (!bgfx::isValid(h)) { m_error = "out of texture handles"; return {}; }
+        std::uint64_t bytes = 0;
+        for (int l = 0, s = size; l < (mipCount > 1 ? full : 1); ++l, s = s > 1 ? s / 2 : 1) bytes += 6ull * TextureLevelBytes(format, s, s);
+        Upload(bytes);
+        m_cubeSizes[h.idx] = size;
+        return TextureHandle{h.idx};
+    }
+    RenderTargetHandle CubeFaceTarget(TextureHandle cube, int face, int mip, bool depth) override {
+        m_error.clear();
+        const auto it = m_cubeSizes.find(cube.id);
+        if (!cube.Valid() || it == m_cubeSizes.end()) { m_error = "not a cube made by CreateCubeTarget"; return {}; }
+        if (face < 0 || face > 5) { m_error = "a cube has faces 0..5"; return {}; }
+        const int full = optimize::FullMipCount(it->second, it->second);
+        if (mip < 0 || mip >= full) { m_error = "no such level"; return {}; }
+        const int s = std::max(1, it->second >> mip);
+        Target t;
+        t.width = t.height = s;
+        t.borrowedColor = true;
+        t.color = bgfx::TextureHandle{cube.id};
+        bgfx::Attachment att[2];
+        att[0].init(t.color, bgfx::Access::Write, (std::uint16_t)face, 1, (std::uint16_t)mip, BGFX_ATTACHMENT_NONE);
+        std::uint8_t n = 1;
+        if (depth) {
+            t.depth = bgfx::createTexture2D((std::uint16_t)s, (std::uint16_t)s, false, 1, ToBgfx(TextureFormat::Depth24), BGFX_TEXTURE_RT_WRITE_ONLY);
+            att[n++].init(t.depth);
+        }
+        t.fb = bgfx::createFrameBuffer(n, att, false);
+        if (!bgfx::isValid(t.fb)) { FreeTarget(t); m_error = "the cube face could not be drawn into"; return {}; }
+        return AddTarget(t);
+    }
+
     RenderTargetHandle CreateWindowTarget(void* nativeWindow, int w, int h) override {
         m_error.clear();
         if (!nativeWindow || w <= 0 || h <= 0) { m_error = "no window"; return {}; }
@@ -708,7 +756,11 @@ public:
 
     void Destroy(VertexBufferHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::VertexBufferHandle{h.id}); }
     void Destroy(IndexBufferHandle h) override { if (h.Valid()) { bgfx::destroy(bgfx::IndexBufferHandle{h.id}); m_index32.erase(h.id); } }
-    void Destroy(TextureHandle h) override { if (h.Valid()) bgfx::destroy(bgfx::TextureHandle{h.id}); }
+    void Destroy(TextureHandle h) override {
+        if (!h.Valid()) return;
+        m_cubeSizes.erase(h.id);
+        bgfx::destroy(bgfx::TextureHandle{h.id});
+    }
     void Destroy(RenderTargetHandle h) override {
         if (Target* t = TargetOf(h)) {
             // bgfx may still write a started read into the buffer: keep it alive until that frame has run.
@@ -884,6 +936,7 @@ private:
     struct Target {
         bool used = false;
         bool present = false;   // a window's swap chain or the host's texture (drawn without a read-back)
+        bool borrowedColor = false;   // `color` is a cube's (CubeFaceTarget): not destroyed with the target
         int width = 0, height = 0, samples = 1;
         TextureFormat colorFormat = TextureFormat::RGBA8;
         bgfx::FrameBufferHandle fb = BGFX_INVALID_HANDLE;
@@ -910,7 +963,7 @@ private:
     }
     static void FreeTarget(Target& t) {
         if (bgfx::isValid(t.fb)) bgfx::destroy(t.fb);
-        if (bgfx::isValid(t.color)) bgfx::destroy(t.color);
+        if (bgfx::isValid(t.color) && !t.borrowedColor) bgfx::destroy(t.color);
         if (bgfx::isValid(t.depth)) bgfx::destroy(t.depth);
         if (bgfx::isValid(t.readback)) bgfx::destroy(t.readback);
         t.fb = BGFX_INVALID_HANDLE; t.color = t.depth = t.readback = BGFX_INVALID_HANDLE;
@@ -994,6 +1047,7 @@ private:
     bool m_started = false;
     std::string m_error;
     std::vector<Target> m_targets;
+    std::unordered_map<std::uint16_t, int> m_cubeSizes;   // cube render targets (CreateCubeTarget): their face size
     std::vector<Program> m_programs;
     std::unordered_map<std::uint16_t, bool> m_index32;
     std::vector<std::uint8_t> m_readScratch;

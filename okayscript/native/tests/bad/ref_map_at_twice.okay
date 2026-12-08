@@ -1,0 +1,13 @@
+module ref_map_at_twice
+
+// Design note 98: a Map's At may add the key and grow the table, moving every value: two `ref m.At(..)` in one call
+// would leave the first pointing at freed memory. Only a List's At and Get name an item without moving the others.
+
+function Add(ref long a, ref long b) {
+    a += b
+}
+
+function main() {
+    Map<long, long> m = Map<long, long>()
+    Add(ref m.At(1), ref m.At(2))
+}

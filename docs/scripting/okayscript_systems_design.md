@@ -1733,7 +1733,8 @@ when T allows it (OS2054 otherwise). `void Cleanup(ref this)` runs by itself (ca
 **Parameter modes** (3.1 rule 3): `ref T x` (the caller writes `ref a`) and `own T x` (`own a`, optional), checked
 both ways (OS2048). Exclusive change (rule 5, OS2049): `Swap(ref a, ref a)` is refused, `Swap(ref c[0], ref c[3])` and
 different fields are allowed; a number, bool, char or pointer read from the lent value as another argument is allowed
-(`list.Push(list.Length())`: it is copied into a register before the call), an aggregate is not.
+(`list.Push(list.Length())`: it is copied into a register before the call), an aggregate is not unless it is another
+part of the value. Two items of one List are allowed with a check while the program runs (design note 98).
 
 **Enums and `match`** (2.1, 1.4): plain enums (`enum Dir : u8 { N, E = 5 }`, compared, `as` integer, `switch`) and
 enums with data (`Shape.Circle(2.0)`), laid out as the tag then the largest case. `match` takes enums, integers,
@@ -7820,6 +7821,147 @@ A real Windows and a real ARM64 run.
 `okayinput/include/okay/Input/Input.hpp`, `ActionSet.hpp`, `PadRemap.hpp`) and the C++ standard library's descriptions
 of the calls it uses (`std::isspace`, `std::tolower`, `std::atoi`, `std::atof`, `printf`'s `%g`). Our own code; no
 other project's code. **Possible IP conflicts:** none found.
+
+## 98. Two `ref`s to different parts of one value (2026-12-07)
+
+Ported engine code copied values out and back because the checker treated a lent place as its whole variable: in
+`Basis(c.n, ref c.t1, ref c.t2)` the read of `c.n` was OS2049, and a `ref` local into `w.bodies` ended when `w.steps`
+changed (OS2059). Built on the local branch `claude/okayscript-borrows`.
+
+### 98.1 What was there
+
+`ExclusiveCheck` (Check.cpp) already let two `ref`s to different fields or different constant array items through
+(`Swap(ref c[0], ref c[3])`), but any aggregate read of the same variable was refused, and a place reached through a
+call with a `ref` result (`xs.At(i)`, `xs[i]`) had no variable at all, so it was **not checked**:
+`Apply(ref xs.At(i), ref xs.At(i))` and even `Grow(ref xs.At(0), ref xs)` were accepted (Grow could push, move the items
+and leave its first argument pointing at freed memory). The report said `Apply(ref sb.At(a), ref sb.At(b))` was
+refused; on main it was accepted without any check. The ref-local rule (`ChangedPlace`) ended every `ref` local into a
+variable whenever any part of the variable changed.
+
+### 98.2 The design: places as steps, and one compare for List items
+
+A place is its root variable and its steps from there: `.f` a field, `[k]` an array item at a constant index, `[?]`
+one at an index not known while compiling, and `@i` an item of a List reached through okay.collections' `At` or `Get`
+(the two calls that name an item without moving the others). Any other call with a `ref` result (a Map's `At`, which
+may add the key and grow the table) stands for its whole receiver. A `ref` local stands for the place it names (its
+variable and the steps it was made from). Two places of one variable are compared step by step:
+
+- different fields, or array or List items at different constant indexes: **apart**, allowed (fields of a struct
+  never overlap; there are no unions);
+- one is a prefix of the other, or the same index expression twice (`xs.At(i)` and `xs.At(i)`: the same constant, or the
+  same variables, fields, casts and operators, no call): **the same**, OS2049 while compiling;
+- they differ only in List items whose indexes are not known to differ (`xs.At(i)`, `xs.At(j)`): **maybe**.
+
+For *maybe* the checker records a check on the call: the lowering compares the two addresses just before the call and
+panics ("the same List item is given twice to one call that changes it with `ref`") when they are the same item. It is
+one subtraction and one compare per pair. A place that is a field of the item (`ref xs.At(i).v`) is compared through its
+item (its address minus the field's offset, worked out while checking), so `ref xs.At(i).v` and `ref xs.At(j)` panic
+only when i == j, and `ref xs.At(i).v` with `ref xs.At(i).w` is apart without a check. Two different Lists can never
+give one address (each has its own buffer); an item of size 0 is never checked (two such are never in conflict). The
+same check runs when a function runs while compiling (CompileTime.cpp: a compile error that names the panic).
+
+Why a check while running and not a library call such as `xs.Pair(i, j)` that returns two `ref`s: OkayScript has no
+value that holds two `ref`s, the call sites the ports need are already written as `F(ref xs[a], ref xs[b])`, and the
+check is the same cost as the bounds check `At` already makes. The compare only covers places given in the call itself:
+a `ref` local that may be the same item as an argument (`ref var p = xs.At(i)` then `F(ref p, ref xs.At(j))`) is
+refused while compiling (OS2049, with a note saying so), and a call of a C function never gets the check (refused
+instead).
+
+Reading another argument from the lent variable follows the same steps: `Basis(c.n, ref c.t1, ref c.t2)` reads a field
+apart from both, so it is allowed; `Basis(c.t1, ref c.t1, ..)` is still OS2049. A read that may be the same List item as
+a lent one (`F(ref xs.At(i), xs[j])`) gets the same check (an aggregate is passed by its address).
+
+**The ref-local gap.** A `ref` local keeps its steps (VarInfo::lentPath). A change to its variable ends it only when the
+changed place is not apart from it: after `ref var b = w.bodies.At(0)`, `w.steps += 1`, `w.gravity[0] = 1` and
+`w.asleep.Push(..)` leave b usable; `w.bodies.Push(..)` or `w = ..` end it (OS2059, as before). This works with the
+loop rule of the physics part 2 branch (a `ref` local whose block ended is not counted), which only skips names out of
+scope.
+
+### 98.3 Also fixed
+
+`stats.Total()` (a module's function whose name is also a query step: Total, Any, CountOf, ..) was read as a query over
+a value named `stats` and refused with "`stats` is a module, not a value"; `stats.Count()` worked because Count is not
+a query step. The report (`threads_rt.Total()`) reproduced. A query's source that is a module's name or an enum's name
+is now not a query (`NamesNoValue`).
+
+### 98.4 Tests and results
+
+New: `run/ref_parts.okay` (fields read and lent together, two List items by `At` and `[ ]` at run-time indexes, fields of
+one item, items of two Lists of one struct, a `ref` local kept across changes to other fields and another List),
+`run/module_query_name/` (a module's Total and Any called through its name, and a real query beside them),
+`panic/ref_same_item.okay` (equal indexes: the panic and its trace), and bad/: `ref_same_field` (the same field twice),
+`ref_field_read_lent` (a lent field read), `ref_same_item_index` (the same index expression twice),
+`ref_item_and_list` (an item and its List: the hole above), `ref_local_list_push` (a `ref` local across a push to its
+List), `ref_local_maybe_item` (a `ref` local that may be the item), `ref_map_at_twice` (a Map's At twice),
+`ref_same_item_const` (the check while compiling).
+
+**The physics port uses it** (merged from main, design note 95 part 2): solver.okay's four per-contact loops (warm
+start, velocity, restitution, position) and joint.okay's WarmStart, SolveVelocity and SolvePosition no longer copy the
+two solver bodies out of the island's list and back; each loop body became a function (`SolveContact(ref c,
+ref sb[c.a as unsigned long], ref sb[c.b as unsigned long], ..)`, `WarmStartOne`, ..) with the same float operations
+in the same order. A contact's and a joint's two slots always differ (two different bodies), so the check never fires.
+
+**Results** (`okayscript/native/build.sh --test`, after merging main with the physics part 2): native programs 329
+(linux-x64), 327 (linux-arm64, simulator), 330 (windows-x64, stand-ins) passed, 0 failed; panic programs 74 / 70 / 70,
+0 failed; bad programs 643 on each target, 0 failed; interop programs 61 (linux-x64), 61 (shared), 58 (stand-ins)
+passed, 0 failed, with `physics_world_compare` still 400 worlds, 0 differ (60,074 steps, every body, joint and contact
+pair the same bits); bench_check: no benchmark more than 2% above its baseline. The wiki examples: 423 of 423. The speed
+of the physics port without the copies was not measured.
+
+### 98.5 Not done, unverified
+
+- Two `ref` locals into one List at once (`ref var a = xs.At(i)`, `ref var b = xs.At(j)`): the second `At` still ends
+  the first (OS2059). It would need the same compare when the second is made and a rule that the two stay items; the
+  ports can pass `ref xs[i], ref xs[j]` to a function instead.
+- Slices: `F(ref s[i], ref s[j])` on a slice is not checked (as before): two slices can view the same memory, so the
+  root variable says nothing. Unchanged by this note.
+- A place reached through a class object (`o.inner.v`) is compared by its root variable as before; two variables that
+  refer to one object are not seen as the same (design note 38's busy flags guard objects while the program runs).
+- Two read-only copies stay in the physics port (solver.okay's contact setup and joint setup read `A = sb[..]`,
+  `B = sb[..]` without writing back): two `ref` locals into one List are not allowed (above).
+- windows-x64 and linux-arm64 were run through the exit test only (stand-ins and the ARM64 simulator), not on a real
+  machine.
+
+### 98.6 Written from, and IP
+
+General compiler ideas: places as paths from a root variable (the access paths of alias analysis, as in textbooks on
+data-flow analysis) and a run-time exclusivity check where the compiler cannot prove two places apart. Our own code;
+no code from any other compiler. **Possible IP conflicts:** none found.
+
+### 98.7 A literal that reads the lent value is a copy (2026-12-07)
+
+The Game UI port (its design note, "Language findings") wrote three pushes through a local because
+`g.traps.Push(Trap { restore = g.focus })` was OS2049: the literal's argument mentions `g`, and the read rule above only
+let a number or a place apart from the lent one through. The refusal was false: a struct, array or tuple literal is a
+new value built in its own place before the call starts, and what it reads is copied into it then, so nothing in it
+can see the push move the List's items. Such a literal now counts as a copy (`BuiltCopy`, Check.cpp) when it only
+reads: its parts are numbers, names, fields, array items, List items through `At`, `Get` or `[ ]` (which move
+nothing), casts, operators and other such literals. A literal with any other call in it is still refused, since that
+call could change the lent variable before the borrowing call starts (`xs.At(0).items.Push(Item { n = Grow(ref xs) })`:
+Grow may move the item the push is about to use). An item of the List itself given as it is (`b.verts.Push(b.verts[0])`)
+is passed by its address and stays OS2049.
+
+Tests: `run/push_literal_reads_own.okay` (struct, nested, array and tuple literals reading fields, array items and the
+same List's items, and a `ref` call with a literal copy of the lent field); bad/ `push_literal_call_lent` and
+`push_item_of_same_list`.
+
+**Not done (found while checking this):** a *number* argument is let through without looking at what it calls, so
+`xs.At(0).items.Push(Grow(ref xs))`, where Grow pushes to xs, is accepted though the receiver item may move while the
+argument is worked out. It was so before this section; closing it needs the same "changes nothing" walk for numbers,
+and the ports should be checked against it first.
+
+Written from our own checker; general compiler ideas only. **Possible IP conflicts:** none found.
+
+**The Game UI port's other two findings (section 99), fixed with this.** The `switch` in `RingStep` that crashed
+through the export list: not the switch itself but x86-64's frame (OkayCodegen `x64/select.cpp`, slotCount), which
+gave a slot only to values seen in integer operands; the float parameter `t`, seen only as a call's float argument,
+had none, so its spill before the call wrote over the saved rbx, and the C wrapper then read through a float's bits.
+The jump table only made the function small enough for the two to meet. Slots now come from the register homes and
+the float parameters, as on ARM64 (test: interop/float_param_spill, which crashed before). `fo.First(...)` through an
+alias was the query-step read of 98.3, already fixed there; a chain on such a function's result
+(`s.First(6).Keep(..)`) is now a query too (test: run/module_alias_names). The port's original `switch`, `First` and
+`Last` compiled and compared with ui_focus_compare: the same output as the C++.
+
 ## 99. Game UI port, step 1: focus, frame transforms, the keyboard lift, inventory hit tests, batching (2026-12-07)
 
 The first step of the Game UI row (`docs/status/okayscript_migration.md`): the pure logic of `engine/src/UI/`, ported

@@ -249,18 +249,15 @@ void loadRcx(Image& im, const Operand& o) {
 }
 
 
-int slotCount(const Function& f) {
-    int n = f.params;
-    for (const Block& b : f.blocks) {
-        for (const Inst& in : b.code) {
-            if (in.dst >= n) n = in.dst + 1;
-            if (in.a.kind == Operand::Kind::Reg && in.a.reg >= n) n = in.a.reg + 1;
-            if (in.b.kind == Operand::Kind::Reg && in.b.reg >= n) n = in.b.reg + 1;
-            for (const Operand& arg : in.args) {
-                if (arg.kind == Operand::Kind::Reg && arg.reg >= n) n = arg.reg + 1;
-            }
-        }
-    }
+// One 8-byte slot per vreg (slotDisp), for every vreg the function names: the register homes' count (assignRegs counts
+// every operand, the float arguments and float parameters too), and never fewer than the parameters. A vreg seen only
+// as a float argument or float parameter once had no slot here, so its spill wrote over the first saved register's
+// place (a float parameter passed on to a call in a function with few other vregs; the Game UI's RingStep).
+int slotCount(const Function& f, const RegHomes& homes) {
+    int n = static_cast<int>(homes.home.size());
+    if (f.params > n) n = f.params;
+    for (int v : f.fpParams)
+        if (v + 1 > n) n = v + 1;
     return n;
 }
 
@@ -1704,7 +1701,7 @@ void selectFunction(Image& im, const Function& original, Target target) {
     curPoolOwner = f.name;
     std::size_t start = im.bytes.size();
     im.labels[f.name] = start;
-    int slots = slotCount(f);
+    int slots = slotCount(f, homes);
     int cursor = slots * 8;
     std::vector<int> localOff;
     for (const Block& b : f.blocks) {

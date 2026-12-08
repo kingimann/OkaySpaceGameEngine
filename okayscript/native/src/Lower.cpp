@@ -4735,6 +4735,8 @@ private:
             in.args.push_back(R(result));
         }
         std::size_t first = 0;
+        // design note 98: the addresses of the places a same-item check compares (kid 0: the receiver)
+        std::vector<Operand> placeAt(e.sameItem.empty() ? 0 : e.kids.size(), I(0));
         std::vector<Lend> lends = std::move(preLends_);  // places inside objects this call uses (design note 38)
         preLends_.clear();
         if (self) {  // `this` given (an interface method's: the struct inside the interface value)
@@ -4751,6 +4753,7 @@ private:
             // the receiver: by its address (a borrow, to read or with `ref this` to change), or a copy with `own this`
             const Expr& recv = *e.kids[0]->kids[0];
             Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
+            if (!placeAt.empty()) placeAt[0] = v;
             if (g.modes[0] != ParamMode::Own) LendOf(recv, g.modes[0] == ParamMode::Ref, lends);
             if (g.modes[0] == ParamMode::Own && RefersToStorage(recv)) {
                 int copy = Local(g.params[0]->size);
@@ -4766,6 +4769,7 @@ private:
             const Type* pt = g.params[first + i - 1];
             if (g.modes[first + i - 1] == ParamMode::Ref) {  // the caller's storage itself
                 in.args.push_back(Address(arg));
+                if (!placeAt.empty()) placeAt[i] = in.args.back();
                 LendOf(arg, true, lends);
                 continue;
             }
@@ -4774,6 +4778,7 @@ private:
                 continue;
             }
             Operand v = Value(arg);
+            if (!placeAt.empty()) placeAt[i] = v;  // an aggregate: its address (before any copy)
             if (g.modes[first + i - 1] == ParamMode::Read && pt->IsAggregate() && RefersToStorage(arg)) LendOf(arg, false, lends);
             if (g.modes[first + i - 1] == ParamMode::Own && pt->IsAggregate()) InFlight(v, 0, pt);  // moves into the call
             // A value that holds a lock (design note 22.1) is lent as itself: a copy would be a second lock.
@@ -4804,6 +4809,11 @@ private:
         }
         if (err) in.b = R(NewReg());  // the error word (design note 35)
         pos_ = SrcPos{F.file, e.line, e.col};
+        for (const SameItemCheck& c : e.sameItem) {  // design note 98: two places that may be one List item
+            int apart = Bin(Op::Sub, placeAt[static_cast<std::size_t>(c.a)], placeAt[static_cast<std::size_t>(c.b)]);
+            PanicIf(R(Bin(Op::Ceq, R(apart), I(c.delta))), 0, kSameItemMessage);
+            pos_ = SrcPos{F.file, e.line, e.col};
+        }
         for (const Lend& l : lends) BusyBegin(l.obj, l.write);
         pos_ = SrcPos{F.file, e.line, e.col};
         int dst = Emit(in).dst;

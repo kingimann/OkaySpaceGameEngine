@@ -183,10 +183,13 @@ add_library(okay_engine
     src/Render/OkayRenderer/EnvironmentLight.cpp
     src/Render/OkayRenderer/ReflectionProbes.cpp
     src/Render/OkayRenderer/LightProbesGpu.cpp
+    src/Render/OkayRenderer/Decals.cpp
     src/Render/OkayRenderer/PostPasses.cpp
+    src/Render/OkayRenderer/RayTracing.cpp
     src/Render/OkayRenderer/Textures.cpp
     src/Render/OkayRenderer/ScreenEffects.cpp
     src/Render/OkayRenderer/VolumetricFog.cpp
+    src/Render/OkayRenderer/Sky.cpp
     src/Render/D3D11Renderer.cpp
     src/Render/D3D11Draw2D.cpp
     src/Render/D3D12Renderer.cpp

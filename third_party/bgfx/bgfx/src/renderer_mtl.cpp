@@ -3108,7 +3108,7 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 											{
 												if (NULL == constantBuffer)
 												{
-													constantBuffer = UniformBuffer::create(1024);
+													constantBuffer = UniformBuffer::create(8192); // okay: was 1024 (README.okay.md)
 												}
 
 												UniformType::Enum type = convertMtlType(dataType);

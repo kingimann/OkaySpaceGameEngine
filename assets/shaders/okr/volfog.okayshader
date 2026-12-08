@@ -36,13 +36,30 @@ uniform vec4 u_vfLightCone[8]; // x cos(outer), y cos(inner)
 uniform vec4 u_vfLocalShadow[8]; // per light: x its first shadow tile (-1: none), y tiles (1 a spot, 6 a point light), z strength
 uniform mat4 u_vfLocalMatrix[16]; // per tile: world -> the tile's (u, v, depth), 0..1 inside it
 uniform vec4 u_vfLocalAtlas;  // x 1 with the local shadow atlas, y 1 when texture rows start at the bottom, z tiles per side
+uniform vec4 u_vfAtm;         // the physical atmosphere (Sky.hpp): x on, y km per world unit for its coefficients (aerial
+                              // scale included), z km per world unit for heights, w the sun's illuminance
+uniform vec4 u_atmRadii;      // AtmosphereLuts::Bind's: x ground radius, y top radius, z sqrt(top^2 - ground^2), w ozone half width
+uniform vec4 u_atmRayleigh;
+uniform vec4 u_atmMie;
+uniform vec4 u_atmOzone;
+uniform vec4 u_atmLut;
 texture shadowMap compare;
 texture localShadowMap compare;
+texture transLut;             // the atmosphere's transmittance and multiple scattering tables
+texture multiLut;
+texture cloudShadow;          // the volumetric clouds' shadow map (the light data picture's region 4, Sky.hpp CloudLayer)
+uniform vec4 u_vfCloudRect;   // x 1 with the clouds' shadow; the map's square on the ground: y, z its corner (world x, z), w its side
+uniform vec4 u_vfCloudUv;     // the square's region in the picture: xy origin, zw size (texture coordinates)
 // The cells: one compute buffer, written by MODE 0 through `cellsOut` and read by MODE 1 through `cellsIn` (a read-only
 // view). Direct3D 11 cannot load four floats from a read-write (typed UAV) buffer, so a pass never reads what it may write.
 buffer cellsOut write;        // MODE 0: per cell (light rgb, density)
 buffer cellsIn read;          // MODE 1: the same cells
 buffer result write;          // MODE 1: per cell 2 vec4: (L rgb, T), (atlas x, atlas y, 0, 0)
+buffer probes read;           // MODE 0 with u_vfGi.x: ray-traced GI's probes (ddgi.okayshader's layout)
+uniform vec4 u_vfGi;          // x 1: the probes light the fog, y records per probe, z the ambient luminance the fog colour
+                              // stands for, w the probes' first record
+uniform vec4 u_vfGiGrid;      // xyz probe counts
+uniform vec4 u_vfGiOrigin;    // xyz probe (0, 0, 0), w the spacing
 
 compute(64) {
     float i = globalId.x;
@@ -71,9 +88,40 @@ compute(64) {
                 dens = u_vfFogParams.z * exp(-max(p.y - u_vfFogHeight.x, 0.0) * u_vfFogHeight.y);
             }
             vec3 light = u_vfFog.rgb;
+            float giSun = 1.0;   // with the probes and no cascades (a ray-traced frame): the sun's share the probes see
+            if (u_vfGi.x > 0.5) {
+                // Ray-traced GI: the 8 probes around the cell, their mean radiance (what an evenly scattering fog takes in
+                // from every direction), blended trilinearly, scale the fog colour by its brightness against the ambient's.
+                vec3 g = clamp((p - u_vfGiOrigin.xyz) / u_vfGiOrigin.w, vec3(0.0), u_vfGiGrid.xyz - 1.0);
+                vec3 gb = min(floor(g), max(u_vfGiGrid.xyz - 2.0, vec3(0.0)));
+                vec3 gf = clamp(g - gb, vec3(0.0), vec3(1.0));
+                vec3 mr = vec3(0.0);
+                float mw = 0.0;
+                float sv = 0.0;   // the probes' share of the sun they see (their first ray goes to it)
+                for k in 0..8 {
+                    vec3 o = vec3(mod(k, 2.0), mod(floor(k / 2.0), 2.0), floor(k / 4.0));
+                    vec3 gi = min(gb + o, u_vfGiGrid.xyz - 1.0);
+                    float rec = u_vfGi.w + (gi.x + u_vfGiGrid.x * (gi.y + u_vfGiGrid.y * gi.z)) * u_vfGi.y;
+                    vec4 hdr = probes[rec];
+                    vec4 dc = probes[rec + u_vfGi.y - 1.0];
+                    vec3 t3 = mix(vec3(1.0) - gf, gf, o);
+                    float w = t3.x * t3.y * t3.z;
+                    if (hdr.w > 0.5 && hdr.w < 1.5 && dc.w > 1.5 && w > 0.0) {
+                        mr += dc.rgb * w;
+                        sv += (dc.w - 2.0) * w;
+                        mw += w;
+                    }
+                }
+                if (mw > 0.0) {
+                    light = u_vfFog.rgb * clamp(dot(mr / mw, vec3(0.2126, 0.7152, 0.0722)) / u_vfGi.z, 0.0, 4.0);
+                    giSun = sv / mw;
+                }
+            }
+            float sunVis = 1.0;
             // The sun, through its cascades.
             if (u_vfSun.w > 0.5) {
                 float lit = 1.0;
+                if (u_vfShadow.x < 0.5 && u_vfGi.x > 0.5) lit = giSun;   // (light shafts at the probes' spacing)
                 if (u_vfShadow.x > 0.5) {
                     float pick = -1.0;
                     for c in 0..4 {
@@ -88,10 +136,15 @@ compute(64) {
                         }
                     }
                 }
+                if (u_vfCloudRect.x > 0.5) {   // under the clouds
+                    vec2 cq = clamp((p.xz - u_vfCloudRect.yz) / u_vfCloudRect.w, vec2(0.004), vec2(0.996));
+                    lit = lit * sampleLevel(cloudShadow, u_vfCloudUv.xy + cq * u_vfCloudUv.zw, 0.0).r;
+                }
                 float g = u_vfSunColor.w;
                 float cosT = dot(dir, u_vfSun.xyz);
                 float ph = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosT, 0.0001), 1.5);
                 light = light + u_vfSunColor.rgb * (lit * ph * u_vfFogParams.w);
+                sunVis = lit;
             }
             // The point and spot lights in range (no shadows).
             for k in 0..8 {
@@ -135,6 +188,38 @@ compute(64) {
                     }
                     light = light + u_vfLightColor[k].rgb * (att * u_vfFogParams.w);
                 }
+            }
+            // The air (aerial perspective): Rayleigh and Mie scattering of the sun through the transmittance table (and
+            // its shadow cascades) and of the sky's light through the multiple scattering table, added to the fog as one
+            // medium: its grey extinction (the mean of the air's) beside the fog's density, the light weighted by each.
+            if (u_vfAtm.x > 0.5) {
+                float hk = max(p.y * u_vfAtm.z, 0.0);
+                float rga = u_atmRadii.x;
+                float pr = rga + max(hk, 0.002);
+                vec3 scR = u_atmRayleigh.rgb * exp(-hk / u_atmRayleigh.w);
+                float scM = u_atmMie.x * exp(-hk / u_atmMie.z);
+                vec3 ext = scR + vec3(scM + u_atmMie.y * exp(-hk / u_atmMie.z))
+                         + u_atmOzone.rgb * max(1.0 - abs(hk - u_atmOzone.w) / u_atmRadii.w, 0.0);
+                float smu = u_vfSun.y;
+                vec3 ts = vec3(0.0);
+                if (u_vfSun.w > 0.5 && smu > -sqrt(max(1.0 - (rga / pr) * (rga / pr), 0.0))) {
+                    float rho = sqrt(max(pr * pr - rga * rga, 0.0));
+                    float dd = -pr * smu + sqrt(max(pr * pr * (smu * smu - 1.0) + u_atmRadii.y * u_atmRadii.y, 0.0));
+                    float dmn = u_atmRadii.y - pr;
+                    vec2 tq = vec2((dd - dmn) / max(rho + u_atmRadii.z - dmn, 0.0001), rho / u_atmRadii.z);
+                    ts = sampleLevel(transLut, (tq * (u_atmLut.xy - 1.0) + 0.5) / u_atmLut.xy, 0.0).rgb * sunVis;
+                }
+                vec2 mq = vec2(smu * 0.5 + 0.5, clamp(hk / (u_atmRadii.y - rga), 0.0, 1.0));
+                vec3 ms = sampleLevel(multiLut, (mq * (u_atmLut.z - 1.0) + 0.5) / u_atmLut.z, 0.0).rgb;
+                float ca = dot(dir, u_vfSun.xyz);
+                float ga = u_atmMie.w;
+                float phR = 0.0596831 * (1.0 + ca * ca);
+                float phM = 0.0795775 * (1.0 - ga * ga) / pow(max(1.0 + ga * ga - 2.0 * ga * ca, 0.0001), 1.5);
+                vec3 airLight = ((scR * phR + vec3(scM * phM)) * ts + (scR + vec3(scM)) * ms) * (u_vfAtm.w * u_vfAtm.y);
+                float airExt = dot(ext, vec3(0.3333333)) * u_vfAtm.y;
+                float both = dens + airExt;
+                light = (light * dens + airLight) / max(both, 0.000001);
+                dens = both;
             }
             cellsOut[i] = vec4(light, dens);
         }

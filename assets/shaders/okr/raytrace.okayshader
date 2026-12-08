@@ -1,0 +1,561 @@
+// OkayRenderer: ray-traced shadows, ambient occlusion and reflections (docs/rendering/okay_renderer.md, "Ray tracing").
+// Drawn over the meshes before the colour pass: each pixel walks the scene's two-level hierarchy (the rtScene buffer,
+// made on the CPU by okay/Render/OkayRenderer/RayTracing.hpp, which walks it the same way) and writes what its rays
+// found; rtresolve.okayshader then smooths it into the buffer lit.okayshader reads (RAYTRACED).
+//
+// The walk has no stack (the language has none): both levels are stored depth first with "escape" records (Smits 1998),
+// so a box that is hit goes on to the next node and a box that is missed jumps to its escape; a top-level leaf moves the
+// ray into its instance's space (the world-to-local rows) and walks that mesh's tree, then comes back. A leaf's
+// triangles are tested one per step. One loop of at most 4096 steps serves all of the pixel's rays in turn; a ray still
+// walking when the steps run out counts as having hit nothing.
+// Records (vec4): node = (min, escape or first triangle record), (max, triangle count; 0 = inner); triangle = its three
+// corners (w: corner 0's uv, corner 1's u), then their normals (w: corner 1's v, corner 2's uv); instance = three
+// world-to-local rows, (tree root, tree end, flags, index), (albedo, 0), (picture tile in the atlas), (tiling, offset),
+// (emission, 0).
+// Flags: 1 shadow rays stop at it, 2 reflection and camera rays see it.
+// Box test: the slab test (Kay and Kajiya 1986). Triangle test: Moller and Trumbore 1997, two-sided, with the CPU side's
+// tolerances (okay/Physics/TriMesh.hpp trimesh::RayTri). Cone samples: a golden-angle spiral (Vogel 1979), turned per pixel
+// by interleaved gradient noise (Jimenez 2014), as okr::ConeSample.
+// MODE 0: the sun's visibility through a cone of SUN_RAYS rays (its half angle u_rtSun.w: hard at contact, softer with
+//         distance from the caster, as a real penumbra) and one ambient-occlusion ray (u_rtAmbient.w long; 0: none).
+//         Out: (sun visible share, ambient not blocked, distance from the eye, 1). Also drawn for see-through items.
+// MODE 1: one mirror reflection ray; where it hits, the hit is shaded: its albedo times its picture (the atlas tile) and
+//         the blended vertex normal, lit by the sun (with a shadow ray from the hit), the ambient light and the first
+//         u_rtLights.x of the frame's lights (the `lights` buffer, lit's CLUSTERED layout; no shadows for those).
+//         Out: (colour, 1) where it hit, (0, 0, 0, 0) where it missed.
+// MODE 2: (tests) one ray per pixel from the camera through u_rtInvViewProj. Out: (t / u_rtScene.w, (instance + 1) / 255,
+//         steps / 4096, 1 when hit).
+// MODE 3: shadow rays toward up to four spot / point lights (u_rtLocalPos[k]: position, range; u_rtLocalSize[k].x the
+//         light's size for a soft edge): one ray each, toward a point of a disk of that size turned per pixel. Out: each
+//         light's visibility (1 where it is out of reach or the surface faces away).
+// MODE 4: the light probes' rays (dynamic diffuse global illumination, after Majercik et al. 2019, "Dynamic Diffuse Global
+//         Illumination with Ray-Traced Irradiance Fields", JCGT 8(2)): one pixel per ray, a full-screen quad of rays x
+//         probes. Row y is probe (u_ddgiGrid.w + y) mod the probes; column x its ray x of a spherical Fibonacci set
+//         turned by u_ddgiRot. A hit is shaded as MODE 1's (its picture, the sun with a shadow ray, the first lights) plus
+//         its emission, with the probes' own last irradiance as its ambient (so light bounces again each update); a miss is
+//         the sky's hemisphere colour. Out: (radiance, distance; negative where the ray hit a back face).
+//         ddgi.okayshader blends the rays into the probes.
+// INSTANCED: many copies of one mesh in one draw (the copy's model matrix in i_data0..3, as lit's INSTANCED).
+shader "Okay/RayTrace";
+program;
+define SKINNED = 0;
+define INSTANCED = 0;
+define MODE = 0;
+define SUN_RAYS = 3;
+
+attribute vec3 a_position;
+attribute vec3 a_normal;
+attribute vec4 a_indices;
+attribute vec4 a_weight;
+attribute vec4 i_data0;   // INSTANCED: the copy's model matrix, column by column
+attribute vec4 i_data1;
+attribute vec4 i_data2;
+attribute vec4 i_data3;
+varying vec3 v_world;
+varying vec3 v_normal;
+
+uniform mat4 u_rtViewProj;     // the camera's view-projection in the device's clip space
+uniform mat4 u_rtModel;        // object -> world (not used when SKINNED or INSTANCED)
+uniform mat4 u_rtInvViewProj;  // MODE 2: clip (OpenGL's) -> world
+uniform vec4 u_rtEye;          // xyz the camera
+uniform vec4 u_rtScene;        // x first top-level record, y the record after it, z rays' longest reach, w MODE 2's scale
+uniform vec4 u_rtSun;          // xyz toward the sun (unit), w the cone's half angle (radians); xyz 0: no sun
+uniform vec4 u_rtSunColor;     // rgb the sun's colour (MODE 1's shading)
+uniform vec4 u_rtAmbient;      // rgb the ambient light (MODE 1's shading), w the occlusion ray's length (0: none)
+uniform vec4 u_rtLights;       // MODE 1: x lights to shade a hit with (from the lights buffer), y the atlas is bound
+uniform vec4 u_rtLocalPos[4];  // MODE 3: xyz a light's position, w its range (0: the slot is empty)
+uniform vec4 u_rtLocalSize[4]; // MODE 3: x the light's size (metres)
+uniform vec4 u_ddgiGrid;       // the probe grid: xyz probe counts, w the first probe of this frame's rows (MODE 4)
+uniform vec4 u_ddgiInfo;       // x the probes' first record, y texels per side of a probe's maps, z rays per probe, w 1: on
+uniform vec4 u_ddgiOrigin;     // xyz probe (0, 0, 0), w the spacing (metres)
+uniform mat4 u_ddgiRot;        // this frame's turn of the rays (MODE 4)
+uniform vec4 u_rtSky;          // rgb the sky's ambient colour (above), w the probe rays' longest reach
+uniform vec4 u_rtGround;       // rgb the ground's ambient colour (below)
+uniform vec4 u_rtFrame;        // x this frame's turn of the noise (0..1), y the draw's roughness (MODE 1), z 1: ssrMask holds
+                               // last frame's screen-space hits, w 1 when texture row 0 is the bottom of the picture
+uniform mat4 u_rtPrevVP;       // MODE 1: last frame's world -> clip (OpenGL's), where ssrMask was made
+buffer rtScene read;
+buffer lights read;            // MODE 1 and 4: the frame's lights, 8 records each (lit.okayshader CLUSTERED's layout)
+buffer probes read;            // MODE 1 and 4 with u_ddgiInfo.w: the light probes (ddgi.okayshader's layout)
+texture rtAtlas;               // MODE 1: the scene's base-colour pictures, one 64 x 64 tile each
+texture ssrMask;               // MODE 1: last frame's screen-space reflection hits (r > 0.5), ScreenEffects::SsrMask
+
+vertex {
+    vec4 p = vec4(a_position, 1.0);
+    vec4 n = vec4(a_normal, 0.0);
+    vec4 world = u_rtModel * p;
+    vec3 wn = (u_rtModel * n).xyz;
+    if (INSTANCED > 0.5) {   // the copy's model matrix, column by column
+        world = i_data0 * p.x + i_data1 * p.y + i_data2 * p.z + i_data3;
+        wn = (i_data0 * n.x + i_data1 * n.y + i_data2 * n.z).xyz;
+    }
+    if (SKINNED > 0.5) {   // dup-allow: .okayshader has no shared functions; the four-joint blend of lit and lineardepth
+        world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
+              + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
+        wn = ((u_model[a_indices.x] * n) * a_weight.x + (u_model[a_indices.y] * n) * a_weight.y
+            + (u_model[a_indices.z] * n) * a_weight.z + (u_model[a_indices.w] * n) * a_weight.w).xyz;
+    }
+    v_world = world.xyz;
+    v_normal = wn;
+    clip = u_rtViewProj * world;
+    if ((MODE > 1.5 && MODE < 2.5) || MODE > 3.5) {   // a full-screen quad: a_position.xy is the clip position
+        v_world = vec3(a_position.xy, 0.0);
+        v_normal = vec3(0.0, 1.0, 0.0);
+        clip = vec4(a_position.xy, 0.0, 1.0);
+    }
+}
+
+fragment {
+    vec3 P = v_world;
+    vec3 N = vec3(0.0, 1.0, 0.0);
+    if (length(v_normal) > 0.000001) N = normalize(v_normal);
+    vec3 V = normalize(u_rtEye.xyz - P);
+    if (dot(N, V) < 0.0) N = -N;   // both faces: the side the camera sees
+    float dist = length(u_rtEye.xyz - P);
+    if (MODE > 1.5 && MODE < 2.5) {
+        vec4 a = u_rtInvViewProj * vec4(v_world.xy, -1.0, 1.0);
+        vec4 b = u_rtInvViewProj * vec4(v_world.xy, 1.0, 1.0);
+        P = a.xyz / a.w;
+        V = -normalize(b.xyz / b.w - P);
+    }
+    // Interleaved gradient noise (J. Jimenez, SIGGRAPH 2014): a per-pixel turn of the sample pattern, and a second one.
+    // Turned on every frame (u_rtFrame.x, a golden-ratio walk) so the temporal denoise sees new samples.
+    float turn = fract(52.9829189 * fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))) + u_rtFrame.x);
+    float turn2 = fract(52.9829189 * fract(dot(fragcoord.xy + vec2(17.0, 59.0), vec2(0.06711056, 0.00583715))) + u_rtFrame.x * 1.618034);
+    // MODE 1: a pixel screen-space reflections hit last frame (where this point was then) is not traced: SSR draws it.
+    bool ssrHit = false;
+    if (MODE > 0.5 && MODE < 1.5) {
+        if (u_rtFrame.z > 0.5) {
+            vec4 mc = u_rtPrevVP * vec4(P, 1.0);
+            if (mc.w > 0.0001) {
+                vec2 mn = mc.xy / mc.w;
+                if (u_rtFrame.w < 0.5) mn.y = -mn.y;
+                vec2 muv = mn * 0.5 + 0.5;
+                if (muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) ssrHit = sampleLevel(ssrMask, muv, 0.0).r > 0.5;
+            }
+        }
+    }
+    // The surface's start point: off the surface along its normal, more with distance (depth precision grows coarser).
+    float bias = max(0.002, dist * 0.0006);
+    vec3 start = P + N * bias;
+    vec3 T = normalize(cross(abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), N));
+    vec3 B = cross(N, T);
+    vec3 sunAxis = u_rtSun.xyz;
+    bool sunOn = dot(sunAxis, sunAxis) > 0.5;
+    vec3 sT = normalize(cross(abs(sunAxis.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), sunAxis));
+    vec3 sB = cross(sunAxis, sT);
+    float coneTan = sin(u_rtSun.w) / max(cos(u_rtSun.w), 0.0001);
+
+    float rays = 1.0;   // MODE 2
+    if (MODE < 0.5) rays = SUN_RAYS + 1.0;
+    if (MODE > 0.5 && MODE < 1.5) rays = 2.0;
+    if (MODE > 2.5 && MODE < 3.5) rays = 4.0;
+    if (MODE > 3.5) rays = 2.0;
+    // MODE 4: this pixel's probe and ray.
+    float probe = 0.0;
+    vec3 probePos = vec3(0.0);
+    vec3 probeDir = vec3(0.0, 1.0, 0.0);
+    float probeStride = 2.0 + u_ddgiInfo.y * u_ddgiInfo.y * 2.0;
+    if (MODE > 3.5) {
+        float total = u_ddgiGrid.x * u_ddgiGrid.y * u_ddgiGrid.z;
+        probe = mod(u_ddgiGrid.w + floor(fragcoord.y), total);
+        float pz = floor(probe / (u_ddgiGrid.x * u_ddgiGrid.y));
+        float py = floor((probe - pz * u_ddgiGrid.x * u_ddgiGrid.y) / u_ddgiGrid.x);
+        float px = probe - pz * u_ddgiGrid.x * u_ddgiGrid.y - py * u_ddgiGrid.x;
+        vec4 hdr = probes[u_ddgiInfo.x + probe * probeStride];
+        probePos = u_ddgiOrigin.xyz + vec3(px, py, pz) * u_ddgiOrigin.w + hdr.xyz;
+        // Ray i of n on a spherical Fibonacci set (an even spread), turned by this frame's rotation.
+        float ri = floor(fragcoord.x);
+        float fz = 1.0 - (2.0 * ri + 1.0) / u_ddgiInfo.z;
+        float fr = sqrt(max(1.0 - fz * fz, 0.0));
+        float fp = ri * 2.39996323;
+        probeDir = normalize((u_ddgiRot * vec4(fr * cos(fp), fz, fr * sin(fp), 0.0)).xyz);
+        if (ri < 0.5 && dot(u_rtSun.xyz, u_rtSun.xyz) > 0.5) probeDir = u_rtSun.xyz;   // ray 0: does the probe see the sun?
+    }
+    // The walk's state.
+    float ray = 0.0;          // the ray being walked
+    bool setup = true;        // the next step starts ray `ray`
+    bool want = false;        // the ray is walked (false: it is skipped)
+    bool anyHit = false;
+    float need = 2.0;         // the flag an instance needs for this ray (1 shadow rays, 2 the others)
+    vec3 ow = vec3(0.0);
+    vec3 dw = vec3(0.0, 1.0, 0.0);
+    vec3 o = ow;
+    vec3 d = dw;
+    vec3 inv = vec3(1.0);
+    float best = 0.0;
+    float node = 0.0;
+    float stop = 0.0;
+    float resume = 0.0;
+    bool inMesh = false;
+    float tri = 0.0;          // the triangle of the current leaf being tested
+    float inst = 0.0;         // the instance record the walk is in
+    vec4 r0 = vec4(1.0, 0.0, 0.0, 0.0);
+    vec4 r1 = vec4(0.0, 1.0, 0.0, 0.0);
+    vec4 r2 = vec4(0.0, 0.0, 1.0, 0.0);
+    bool found = false;
+    float hitInst = 0.0;
+    float hitTri = 0.0;       // the hit triangle's first record
+    vec2 hitBary = vec2(0.0);
+    vec4 hitR0 = r0;
+    vec4 hitR1 = r1;
+    vec4 hitR2 = r2;
+    vec3 hitN = vec3(0.0, 1.0, 0.0);
+    bool hitBack = false;
+    float steps = 0.0;
+    // What the rays found.
+    float sunSeen = 0.0;
+    float sunRays = 0.0;
+    float open = 1.0;
+    vec3 refl = vec3(0.0);
+    float reflHit = 0.0;
+    vec3 hitP = vec3(0.0);
+    vec3 hitAlbedo = vec3(0.0);
+    vec3 hitShadeN = vec3(0.0, 1.0, 0.0);
+    float hitT = 0.0;
+    float cam = 0.0;
+    vec4 localSeen = vec4(1.0);
+
+    for s0 in 0..64 {
+      if (ray < rays) {
+        for s1 in 0..64 {
+          if (ray < rays) {
+            if (setup) {
+                setup = false;
+                want = true;
+                anyHit = true;
+                need = 1.0;
+                ow = start;
+                best = u_rtScene.z;
+                if (MODE < 0.5) {
+                    if (ray < SUN_RAYS - 0.5) {   // a sun ray: a point of the cone's disk
+                        float rr = sqrt((ray + 0.5) / SUN_RAYS);
+                        float ph = ray * 2.39996323 + turn * 6.28318531;
+                        dw = normalize(sunAxis + (sT * cos(ph) + sB * sin(ph)) * (rr * coneTan));
+                        want = sunOn && dot(dw, N) > 0.0;
+                    } else {                      // the occlusion ray: cosine-weighted about the normal
+                        float rr = sqrt(turn2);
+                        float ph = turn * 6.28318531;
+                        dw = normalize(T * (rr * cos(ph)) + B * (rr * sin(ph)) + N * sqrt(max(1.0 - turn2, 0.0)));
+                        best = u_rtAmbient.w;
+                        want = u_rtAmbient.w > 0.0;
+                    }
+                } else if (MODE < 1.5 || MODE > 3.5) {
+                    if (ray < 0.5) {              // the reflected ray, or (MODE 4) the probe's ray
+                        dw = reflect(-V, N);
+                        float gl = u_rtFrame.y * u_rtFrame.y * 1.2;   // a rough surface: a cone around the mirror ray
+                        if (MODE < 1.5 && gl > 0.0005) {
+                            vec3 gT = normalize(cross(abs(dw.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), dw));
+                            vec3 gB = cross(dw, gT);
+                            float gr = sqrt(turn2) * sin(gl) / max(cos(gl), 0.05);
+                            vec3 gd = normalize(dw + (gT * cos(turn * 6.28318531) + gB * sin(turn * 6.28318531)) * gr);
+                            if (dot(gd, N) > 0.0) dw = gd;
+                        }
+                        if (MODE < 1.5 && ssrHit) want = false;
+                        if (MODE > 3.5) {
+                            ow = probePos;
+                            dw = probeDir;
+                            best = u_rtSky.w;
+                        }
+                        anyHit = false;
+                        need = 2.0;
+                    } else {                      // from what it hit toward the sun
+                        ow = hitP + hitN * max(0.002, hitT * 0.0006);
+                        dw = sunAxis;
+                        want = reflHit > 0.5 && reflHit < 1.5 && sunOn && dot(hitN, sunAxis) > 0.0;
+                    }
+                } else if (MODE < 2.5) {
+                    ow = P;
+                    dw = -V;
+                    anyHit = false;
+                    need = 2.0;
+                } else if (MODE < 3.5) {
+                    // A local light's shadow ray: toward a point of a disk of the light's size, across the ray.
+                    vec4 lpos = u_rtLocalPos[ray];
+                    vec3 toL = lpos.xyz - start;
+                    float ld = length(toL);
+                    vec3 lz = toL / max(ld, 0.0001);
+                    vec3 lx = normalize(cross(abs(lz.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), lz));
+                    vec3 ly = cross(lz, lx);
+                    float rr = sqrt(turn2) * u_rtLocalSize[ray].x;
+                    float ph = turn * 6.28318531;
+                    vec3 target = lpos.xyz + (lx * cos(ph) + ly * sin(ph)) * rr;
+                    dw = normalize(target - start);
+                    best = max(length(target - start) - 0.01, 0.0);
+                    want = lpos.w > 0.0 && ld < lpos.w && dot(dw, N) > 0.0;
+                }
+                o = ow;
+                d = dw;
+                node = u_rtScene.x;
+                stop = u_rtScene.y;
+                if (!want) node = stop;
+                inMesh = false;
+                tri = 0.0;
+                found = false;
+            }
+            steps += 1.0;
+            bool done = false;
+            if (node >= stop) {
+                if (inMesh) {   // the mesh's tree is done: back to the top level, in world space
+                    inMesh = false;
+                    node = resume;
+                    stop = u_rtScene.y;
+                    o = ow;
+                    d = dw;
+                } else {
+                    done = true;
+                }
+            } else {
+                vec4 A = rtScene[node];
+                vec4 C = rtScene[node + 1.0];
+                bool leaf = C.w > 0.5;
+                // The slab test against the box, within (0, best]; a zero direction component as a very large inverse.
+                vec3 dd = d;
+                if (abs(dd.x) < 0.0000000001) dd.x = 0.0000000001;
+                if (abs(dd.y) < 0.0000000001) dd.y = 0.0000000001;
+                if (abs(dd.z) < 0.0000000001) dd.z = 0.0000000001;
+                inv = vec3(1.0) / dd;
+                vec3 ta = (A.xyz - o) * inv;
+                vec3 tb = (C.xyz - o) * inv;
+                vec3 tn = min(ta, tb);
+                vec3 tf = max(ta, tb);
+                float t0 = max(max(tn.x, tn.y), max(tn.z, 0.0));
+                float t1 = min(min(tf.x, tf.y), min(tf.z, best));
+                if (t0 > t1) {
+                    tri = 0.0;
+                    node = leaf ? node + 2.0 : A.w;
+                } else if (!leaf) {
+                    node = node + 2.0;
+                } else if (!inMesh) {
+                    // An instance: into its space (t stays the same) and its mesh's tree, if this ray sees it.
+                    inst = A.w;
+                    vec4 info = rtScene[inst + 3.0];
+                    node = node + 2.0;
+                    bool sees = need < 1.5 ? mod(info.z, 2.0) > 0.5 : mod(floor(info.z / 2.0), 2.0) > 0.5;
+                    if (sees) {
+                        r0 = rtScene[inst];
+                        r1 = rtScene[inst + 1.0];
+                        r2 = rtScene[inst + 2.0];
+                        o = vec3(dot(r0.xyz, ow) + r0.w, dot(r1.xyz, ow) + r1.w, dot(r2.xyz, ow) + r2.w);
+                        d = vec3(dot(r0.xyz, dw), dot(r1.xyz, dw), dot(r2.xyz, dw));
+                        resume = node;
+                        node = info.x;
+                        stop = info.y;
+                        inMesh = true;
+                    }
+                } else {
+                    // One triangle of the leaf per step (Moller and Trumbore).
+                    float tr = A.w + tri * 6.0;
+                    vec3 va = rtScene[tr].xyz;
+                    vec3 e1 = rtScene[tr + 1.0].xyz - va;
+                    vec3 e2 = rtScene[tr + 2.0].xyz - va;
+                    vec3 pv = cross(d, e2);
+                    float det = dot(e1, pv);
+                    if (abs(det) > 0.0) {
+                        float id = 1.0 / det;
+                        vec3 sv = o - va;
+                        float u = dot(sv, pv) * id;
+                        vec3 qv = cross(sv, e1);
+                        float v = dot(d, qv) * id;
+                        float t = dot(e2, qv) * id;
+                        if (u >= -0.000001 && u <= 1.000001 && v >= -0.000001 && u + v <= 1.000001 && t >= 0.0 && t < best) {
+                            best = t;
+                            found = true;
+                            hitInst = inst;
+                            hitTri = tr;
+                            hitBary = vec2(u, v);
+                            hitR0 = r0;
+                            hitR1 = r1;
+                            hitR2 = r2;
+                            vec3 nl = cross(e1, e2);   // to world by the inverse transpose: the rows' columns
+                            hitN = normalize(r0.xyz * nl.x + r1.xyz * nl.y + r2.xyz * nl.z);
+                            hitBack = dot(hitN, dw) > 0.0;   // the ray met the triangle's back (its winding)
+                            if (hitBack) hitN = -hitN;
+                        }
+                    }
+                    tri += 1.0;
+                    if (tri > C.w - 0.5) {
+                        tri = 0.0;
+                        node = node + 2.0;
+                    }
+                    if (found && anyHit) {   // a shadow ray needs only one
+                        inMesh = false;
+                        node = u_rtScene.y;
+                        stop = u_rtScene.y;
+                    }
+                }
+            }
+            if (done) {
+                // The ray is finished: what it found.
+                if (MODE < 0.5) {
+                    if (ray < SUN_RAYS - 0.5) {
+                        if (want) {
+                            sunRays += 1.0;
+                            if (!found) sunSeen += 1.0;
+                        }
+                    } else {
+                        if (want && found) open = clamp(best / u_rtAmbient.w, 0.0, 1.0);
+                    }
+                } else if (MODE < 1.5 || MODE > 3.5) {
+                    if (ray < 0.5) {
+                        if (MODE > 3.5) reflHit = found && hitBack ? 2.0 : 0.0;   // (a back face: no shading, flagged)
+                        if (found && !hitBack || found && MODE < 3.5) {
+                            reflHit = 1.0;
+                            hitT = best;
+                            hitP = ow + dw * best;
+                            // The hit's blended vertex normal and uv, its albedo times its picture.
+                            float w0 = 1.0 - hitBary.x - hitBary.y;
+                            vec4 c0 = rtScene[hitTri];
+                            vec4 c1 = rtScene[hitTri + 1.0];
+                            vec4 c2 = rtScene[hitTri + 2.0];
+                            vec4 n0 = rtScene[hitTri + 3.0];
+                            vec4 n1 = rtScene[hitTri + 4.0];
+                            vec4 n2 = rtScene[hitTri + 5.0];
+                            vec3 nl = n0.xyz * w0 + n1.xyz * hitBary.x + n2.xyz * hitBary.y;
+                            hitShadeN = normalize(hitR0.xyz * nl.x + hitR1.xyz * nl.y + hitR2.xyz * nl.z);
+                            if (dot(hitShadeN, dw) > 0.0) hitShadeN = -hitShadeN;
+                            vec2 huv = vec2(c0.w, c1.w) * w0 + vec2(c2.w, n0.w) * hitBary.x + vec2(n1.w, n2.w) * hitBary.y;
+                            hitAlbedo = rtScene[hitInst + 4.0].rgb;
+                            vec4 tile = rtScene[hitInst + 5.0];
+                            if (u_rtLights.y > 0.5 && tile.z > 0.0) {
+                                vec4 tt = rtScene[hitInst + 6.0];
+                                vec2 tuv = fract(huv * tt.xy + tt.zw);
+                                vec2 auv = tile.xy + clamp(tuv, vec2(0.5 / 64.0), vec2(1.0 - 0.5 / 64.0)) * tile.zw;
+                                hitAlbedo *= sampleLevel(rtAtlas, auv, 0.0).rgb;
+                            }
+                            refl = hitAlbedo * u_rtAmbient.rgb + rtScene[hitInst + 7.0].rgb;   // ambient, emission
+                        }
+                    } else {
+                        if (want && !found) refl += hitAlbedo * u_rtSunColor.rgb * max(dot(hitShadeN, sunAxis), 0.0);
+                    }
+                } else if (MODE < 2.5) {
+                    if (found) {
+                        cam = 1.0;
+                        hitT = best;
+                        hitInst = (rtScene[hitInst + 3.0].w + 1.0) / 255.0;
+                    }
+                } else {
+                    float seen = (want && found) ? 0.0 : 1.0;
+                    if (ray < 0.5) localSeen.x = seen;
+                    if (ray > 0.5 && ray < 1.5) localSeen.y = seen;
+                    if (ray > 1.5 && ray < 2.5) localSeen.z = seen;
+                    if (ray > 2.5) localSeen.w = seen;
+                }
+                ray += 1.0;
+                setup = true;
+            }
+          }
+        }
+      }
+    }
+    if (((MODE > 0.5 && MODE < 1.5) || MODE > 3.5) && u_ddgiInfo.w > 0.5) {
+        if (reflHit > 0.5 && reflHit < 1.5) {
+            // The probes' irradiance at the hit (their last update) in place of the flat ambient: the 8 around it in front of
+            // the hit's surface, blended trilinearly, each read at the texel of the hit's normal (no distance test here).
+            // dup-allow: .okayshader has no functions; lit.okayshader's probe read, without visibility
+            vec3 hg = clamp((hitP - u_ddgiOrigin.xyz) / u_ddgiOrigin.w, vec3(0.0), u_ddgiGrid.xyz - 1.0);
+            vec3 hb = min(floor(hg), max(u_ddgiGrid.xyz - 2.0, vec3(0.0)));
+            vec3 hf = clamp(hg - hb, vec3(0.0), vec3(1.0));
+            float hs = abs(hitShadeN.x) + abs(hitShadeN.y) + abs(hitShadeN.z);
+            vec2 ho = hitShadeN.xz / max(hs, 0.000001);
+            if (hitShadeN.y < 0.0) ho = (vec2(1.0) - abs(ho.yx)) * vec2(ho.x >= 0.0 ? 1.0 : -1.0, ho.y >= 0.0 ? 1.0 : -1.0);
+            vec2 ht = clamp(floor((ho * 0.5 + 0.5) * u_ddgiInfo.y), vec2(0.0), vec2(u_ddgiInfo.y - 1.0));
+            float htex = ht.y * u_ddgiInfo.y + ht.x;
+            vec3 hirr = vec3(0.0);
+            float hw = 0.0;
+            for hk in 0..8 {
+                vec3 hoff = vec3(mod(hk, 2.0), mod(floor(hk / 2.0), 2.0), floor(hk / 4.0));
+                vec3 gi = min(hb + hoff, u_ddgiGrid.xyz - 1.0);
+                float hrec = u_ddgiInfo.x + (gi.x + u_ddgiGrid.x * (gi.y + u_ddgiGrid.y * gi.z)) * probeStride;
+                vec4 hh = probes[hrec];
+                vec3 tw3 = mix(vec3(1.0) - hf, hf, hoff);
+                float tw = tw3.x * tw3.y * tw3.z;
+                // Only probes in front of the hit's surface (a probe behind a wall must not light its other side).
+                vec3 hpp = u_ddgiOrigin.xyz + gi * u_ddgiOrigin.w + hh.xyz;
+                if (dot(hpp - hitP, hitShadeN) < 0.0) tw = 0.0;
+                if (hh.w > 0.5 && hh.w < 1.5 && tw > 0.0) {
+                    // ... and that see it: the Chebyshev test on the probe's distance moments toward the hit (lit's).
+                    vec3 hq = hitP + hitShadeN * (0.1 * u_ddgiOrigin.w) - hpp;
+                    float hd = max(length(hq), 0.0001);
+                    vec3 hv = hq / hd;
+                    float hvs = abs(hv.x) + abs(hv.y) + abs(hv.z);
+                    vec2 hvo = hv.xz / max(hvs, 0.000001);
+                    if (hv.y < 0.0) hvo = (vec2(1.0) - abs(hvo.yx)) * vec2(hvo.x >= 0.0 ? 1.0 : -1.0, hvo.y >= 0.0 ? 1.0 : -1.0);
+                    vec2 hvt = clamp(floor((hvo * 0.5 + 0.5) * u_ddgiInfo.y), vec2(0.0), vec2(u_ddgiInfo.y - 1.0));
+                    vec4 hmA = probes[hrec + 1.0 + (hvt.y * u_ddgiInfo.y + hvt.x) * 2.0];
+                    vec4 hmB = probes[hrec + 2.0 + (hvt.y * u_ddgiInfo.y + hvt.x) * 2.0];
+                    if (hd > hmA.w) {
+                        float hvar = abs(hmB.x - hmA.w * hmA.w);
+                        float hdd = hd - hmA.w;
+                        float hch = hvar / max(hvar + hdd * hdd, 0.000001);
+                        tw *= hch * hch * hch;
+                    }
+                }
+                if (hh.w > 0.5 && hh.w < 1.5 && tw > 0.0) {
+                    hirr += probes[hrec + 1.0 + htex * 2.0].rgb * tw;
+                    hw += tw;
+                }
+            }
+            if (hw > 0.0) refl += hitAlbedo * (hirr / hw - u_rtAmbient.rgb);
+        }
+    }
+    if ((MODE > 0.5 && MODE < 1.5) || MODE > 3.5) {
+        // The frame's local lights at the hit (lit's falloff and cone; no shadows for them here).
+        for li in 0..16 {
+            if (reflHit > 0.5 && reflHit < 1.5 && li < u_rtLights.x) {
+                vec4 lp = lights[li * 8.0];
+                vec4 ldr = lights[li * 8.0 + 1.0];
+                vec4 lc = lights[li * 8.0 + 2.0];
+                vec4 cone = lights[li * 8.0 + 3.0];
+                if (lp.w > 0.5) {
+                    vec3 toL = lp.xyz - hitP;
+                    float ld = length(toL);
+                    vec3 L = toL / max(ld, 0.0001);
+                    float rng = max(ldr.w, 0.0001);
+                    float at = 0.0;
+                    if (lc.w > 0.5) {
+                        float dr = ld / rng;
+                        float win = max(1.0 - dr * dr * dr * dr, 0.0);
+                        at = win * win / (1.0 + 8.0 * ld * ld / (rng * rng));
+                    } else {
+                        at = max(1.0 - ld / rng, 0.0);
+                        at = at * at;
+                    }
+                    if (lp.w > 1.5 && lp.w < 2.5) {   // a spot: its cone
+                        float cd = dot(normalize(ldr.xyz), -L);
+                        at *= smoothstep(cone.x, max(cone.y, cone.x + 0.0001), cd);
+                    }
+                    refl += hitAlbedo * lc.rgb * (max(dot(hitShadeN, L), 0.0) * at);
+                }
+            }
+        }
+    }
+    if (MODE < 0.5) {
+        // A ray still walking when the steps ran out counts as open sky; a face turned from the sun is in its own shadow.
+        if (ray < SUN_RAYS - 0.5 && sunOn) {
+            sunSeen += SUN_RAYS - ray;
+            sunRays += SUN_RAYS - ray;
+        }
+        float vis = sunRays > 0.5 ? sunSeen / max(sunRays, 1.0) : 0.0;
+        if (!sunOn) vis = 1.0;
+        color = vec4(vis, open, dist, 1.0);
+    } else if (MODE < 1.5) {
+        // + (1 + roughness) where the ray hit, - (1 + roughness) where it missed (rtresolve's window), 0 where SSR draws it.
+        color = vec4(refl, (reflHit > 0.5 ? 1.0 : -1.0) * (1.0 + u_rtFrame.y));
+        if (ssrHit) color = vec4(0.0);
+    } else if (MODE < 2.5) {
+        color = vec4(clamp(hitT / u_rtScene.w, 0.0, 1.0), cam > 0.5 ? hitInst : 0.0, steps / 4096.0, cam);
+    } else if (MODE < 3.5) {
+        color = localSeen;
+    } else {
+        // A probe's ray: what it brings back, and how far it went (negative: a back face, the probe may be inside).
+        vec3 sky = mix(u_rtGround.rgb, u_rtSky.rgb, clamp(probeDir.y * 0.5 + 0.5, 0.0, 1.0));
+        if (reflHit > 1.5) {
+            color = vec4(0.0, 0.0, 0.0, -max(hitT, 0.0001));
+        } else if (reflHit > 0.5) {
+            color = vec4(refl, hitT);
+        } else {
+            color = vec4(sky, u_rtSky.w);
+        }
+    }
+}

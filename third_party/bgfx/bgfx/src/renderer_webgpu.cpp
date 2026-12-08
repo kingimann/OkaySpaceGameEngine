@@ -5314,7 +5314,7 @@ WGPU_IMPORT
 						{
 							if (NULL == m_constantBuffer)
 							{
-								m_constantBuffer = UniformBuffer::create(1024);
+								m_constantBuffer = UniformBuffer::create(8192); // okay: was 1024 (README.okay.md)
 							}
 
 							kind = "user";

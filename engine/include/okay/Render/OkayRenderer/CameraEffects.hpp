@@ -13,8 +13,8 @@
 //    (the exponential decay of Pattanaik et al., "Time-Dependent Visual Adaptation for Fast Realistic Image Display",
 //    SIGGRAPH 2000); light-to-dark adapts more slowly than dark-to-light (kDarkSlowdown).
 //  * Bloom: the frame halved kBloomLevels times; each halving reads 13 bilinear taps (a 4 x 4 box in the middle and four
-//    3 x 3 boxes at the corners, weights 0.5 and 0.125 x 4), the first one averaging its five boxes with the weight
-//    1 / (1 + luma) of each (so one very bright pixel cannot make a flickering blob: no fireflies); then back up, each
+//    3 x 3 boxes at the corners, weights 0.5 and 0.125 x 4), the first one weighing each of its 13 reads by
+//    1 / (1 + luma) (so one very bright pixel cannot make a flickering blob: no fireflies); then back up, each
 //    level a 3 x 3 tent of the smaller one added to its own. The result replaces strength of the frame:
 //    out = mix(frame, bloom, strength), so light is moved, not added. After Jimenez, "Next Generation Post Processing in
 //    Call of Duty: Advanced Warfare" (SIGGRAPH 2014 course), and Karis, "Real Time Rendering of Physically Based

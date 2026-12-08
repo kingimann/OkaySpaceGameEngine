@@ -5603,17 +5603,25 @@ int main() {
             CHECK(cs->LastStats().physicalBloom);
             CHECK(std::fabs(eb / ea - 1.0) < 0.04);   // energy kept (the frame's edges lose a little)
             CHECK(outB > outA + 0.05 * ea);           // and spread out
-            // Fireflies: a very bright small object should not make a halo in proportion to its brightness (the first
-            // halving weighs bright boxes down).
-            Scene c{"dim dot"}, d{"bright dot"};
-            glowScene(c, 4.0f, 0.12f, true);
-            glowScene(d, 40.0f, 0.12f, true);
-            double hc = 0, hd = 0;
-            energy(frame(c), &hc);
-            const std::vector<std::uint8_t> pd = frame(d);
-            energy(pd, &hd);
-            std::printf("  the halo of a small dot at 4: %.3f, at 40 (10 x brighter): %.3f (ratio %.2f)\n", hc, hd, hd / std::max(hc, 1e-9));
-            CHECK(hd > hc && hd / std::max(hc, 1e-9) < 4.0);
+            // Fireflies: a dot about a pixel wide made 10 x brighter should not glow 10 x more, and the more it is made
+            // brighter the less its glow grows (the first halving weighs each box by 1 / (1 + luma), so one very bright
+            // pixel cannot flood its neighbourhood or flicker it as it moves between pixels).
+            auto halo = [&](float strength, float size) {
+                Scene d{"dot"};
+                glowScene(d, strength, size, true);
+                double h = 0;
+                energy(frame(d), &h);
+                return h;
+            };
+            const double dot6 = halo(6.0f, 0.06f), dot60 = halo(60.0f, 0.06f), dot600 = halo(600.0f, 0.06f);
+            const double hc = halo(4.0f, 0.12f), hd = halo(40.0f, 0.12f);
+            std::printf("  the glow of a pixel-wide dot at 6: %.3f, at 60: %.3f, at 600: %.3f (ratios %.2f, %.2f); a 3-pixel square at 4: %.3f,"
+                        " at 40: %.3f (ratio %.2f)\n", dot6, dot60, dot600, dot60 / std::max(dot6, 1e-9), dot600 / std::max(dot60, 1e-9),
+                        hc, hd, hd / std::max(hc, 1e-9));
+            // Each 10 x brighter step glows less than 10 x more, and less with every step (it saturates).
+            CHECK(dot6 > 0.0 && dot60 > dot6 && dot60 / dot6 < 9.0);
+            CHECK(dot600 / dot60 < dot60 / dot6 && dot600 / dot60 < 6.0);
+            CHECK(hd > hc && hd / std::max(hc, 1e-9) < 9.0);
             if (shots) {
                 rhitest::SaveUpright(std::string(shots) + "/okr_cam_bloom_off.png", rhitest::FlipRows(pa.data(), CW, CH), CW, CH);
                 rhitest::SaveUpright(std::string(shots) + "/okr_cam_bloom_on.png", rhitest::FlipRows(pb.data(), CW, CH), CW, CH);
@@ -5693,11 +5701,12 @@ int main() {
             auto colOf = [&](float x) { const Vec4 c = cVp * Vec4{x, 0.0f, 0.0f, 1.0f}; return (c.x / c.w * 0.5f + 0.5f) * CW; };
             const float movePx = colOf(0.3f) - colOf(0.0f);
             const int ws = edgeWidth(still), wm = edgeWidth(moving), wp = edgeWidth(plain);
-            std::printf("  edge pixels: still %d, moving %.1f px a frame without blur %d, with blur %d (expected about 2 x %.1f); ran %d\n",
+            std::printf("  edge pixels: still %d, moving %.1f px a frame without blur %d, with blur %d (expected about 2 x 0.8 x %.1f); ran %d\n",
                         ws, movePx, wp, wm, movePx * 0.5f, (int)ran);
             CHECK(ran);
             CHECK(ws <= 4 && wp <= 4);
-            CHECK(std::fabs(wm - 2.0f * movePx * 0.5f) <= 4.0f);
+            // Each edge ramps over the smear (motion x shutter) on both sides of it; 10 % .. 90 % of the ramp is 0.8 of it.
+            CHECK(std::fabs(wm - 2.0f * 0.8f * movePx * 0.5f) <= 3.0f);
             if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_cam_motion_blur.png", rhitest::FlipRows(moving.data(), CW, CH), CW, CH);
         }
 
@@ -5760,6 +5769,84 @@ int main() {
                 rhitest::SaveUpright(std::string(shots) + "/okr_cam_lut.png", rhitest::FlipRows(inv.data(), CW, CH), CW, CH);
                 rhitest::SaveUpright(std::string(shots) + "/okr_cam_grain.png", rhitest::FlipRows(g1.data(), CW, CH), CW, CH);
             }
+        }
+        // Large before / after pictures for people to look at (only with OKAY_SHOT_DIR or OKAY_TEST_SHOTS set).
+        if (shots && cs) {
+            TEST_STEP("camera effects showcase (960 x 540): before and after");
+            const int SW = 960, SH = 540;
+            const Vec3 sEye{0, 1.4f, 6.5f};
+            const Mat4 sVp = Mat4::Perspective(40.0f, (float)SW / SH, 0.1f, 80.0f) * Mat4::LookAt(sEye, Vec3{0, 0.8f, 0}, Vec3{0, 1, 0});
+            // A warm look as a strip table: a little more red, less blue, crushed blacks (written here, no outside data).
+            const int N = 16;
+            Image warm(N * N, N);
+            for (int b = 0; b < N; ++b)
+                for (int g = 0; g < N; ++g)
+                    for (int rr = 0; rr < N; ++rr) {
+                        const float R = rr / (float)(N - 1), G = g / (float)(N - 1), B = b / (float)(N - 1);
+                        auto curve = [](float v) { return std::min(1.0f, std::max(0.0f, (v - 0.04f) / 0.96f)); };
+                        warm.SetPixel(b * N + rr, g, Color{curve(std::pow(R, 0.9f)), curve(G), curve(std::pow(B, 1.15f) * 0.92f), 1.0f});
+                    }
+            RegisterTexture("@okr_lut_warm", warm);
+            auto show = [&](bool after, bool moving, const char* name) {
+                Scene s{"show"};
+                s.renderSettings.skybox = true;
+                s.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+                s.renderSettings.skyTop = Color{0.25f, 0.4f, 0.75f, 1.0f};
+                s.renderSettings.skyHorizon = Color{0.8f, 0.75f, 0.65f, 1.0f};
+                s.renderSettings.skyBottom = Color{0.3f, 0.28f, 0.25f, 1.0f};
+                s.renderSettings.tonemap = true;
+                GameObject* fl = s.CreateGameObject("Floor");
+                auto* fm = fl->AddComponent<MeshRenderer>();
+                fm->mesh = Mesh::Cube(1.0f); fm->color = Color{0.45f, 0.45f, 0.48f, 1.0f}; fm->specular = 0.5f; fm->roughness = 0.35f;
+                fl->transform->localScale = Vec3{30.0f, 0.2f, 30.0f}; fl->transform->localPosition = Vec3{0, -0.1f, 0};
+                const Color cols[5] = {{0.8f, 0.15f, 0.1f, 1}, {0.9f, 0.7f, 0.2f, 1}, {0.2f, 0.6f, 0.3f, 1}, {0.2f, 0.35f, 0.85f, 1}, {0.85f, 0.85f, 0.85f, 1}};
+                for (int k = 0; k < 5; ++k) {
+                    GameObject* b = s.CreateGameObject("Ball");
+                    auto* m = b->AddComponent<MeshRenderer>();
+                    m->mesh = Mesh::Sphere(0.5f, 32, 48); m->color = cols[k]; m->specular = 0.5f; m->roughness = 0.25f;
+                    b->transform->localPosition = Vec3{-2.4f + 1.2f * k, 0.5f, 1.5f - 2.2f * k};
+                }
+                GameObject* lamp = s.CreateGameObject("Lamp");
+                auto* lm = lamp->AddComponent<MeshRenderer>();
+                lm->mesh = Mesh::Sphere(0.18f, 24, 32); lm->color = Color::Black; lm->specular = 0.0f;
+                lm->emissive = Color{1.0f, 0.75f, 0.45f, 1.0f}; lm->emissiveStrength = 25.0f;
+                lamp->transform->localPosition = Vec3{0.6f, 1.6f, 0.2f};
+                GameObject* mover = s.CreateGameObject("Mover");
+                auto* mm = mover->AddComponent<MeshRenderer>();
+                mm->mesh = Mesh::Cube(0.6f); mm->color = Color{0.9f, 0.9f, 0.95f, 1.0f}; mm->specular = 0.5f;
+                mover->transform->localPosition = Vec3{-1.2f, 0.3f, 2.4f};
+                GameObject* sun = s.CreateGameObject("Sun");
+                auto* l = sun->AddComponent<Light>();
+                l->intensity = 1.3f; l->ambient = 0.25f;
+                sun->transform->localRotation = Quat::Euler(35.0f, 200.0f, 0);
+                if (sun->transform->Forward().z > 0.0f) sun->transform->localRotation = Quat::Euler(35.0f, 20.0f, 0);
+                auto& p = s.renderSettings.post;
+                p.bloom = true; p.bloomIntensity = 1.2f;
+                p.dof = after; p.dofFocus = 6.5f; p.dofFStop = 1.8f; p.dofFocalLength = 85.0f;
+                p.autoExposure = after; p.exposureCompensation = 0.6f;
+                p.gradingLut = after ? "@okr_lut_warm" : ""; p.lutStrength = 1.0f;
+                p.filmGrain = after ? 0.12f : 0.0f;
+                p.motionBlur = moving;
+                s.renderSettings.vignette = after ? 0.35f : 0.0f;
+                SceneRenderer::ScreenSettings keep = cs->Screen();
+                if (!after) cs->Screen().camera = CameraEffectSwitches{false, false, false, false, false, false};
+                cs->ResetExposure();
+                s.Start();
+                std::vector<std::uint8_t> px;
+                for (int f = 0; f < 12; ++f) {
+                    if (moving) mover->transform->localPosition = Vec3{-1.2f + 0.08f * f, 0.3f, 2.4f};
+                    s.Update(0.0f); ApplySceneLight(s);
+                    px = rhitest::Bytes(r->RenderScene(s, sVp, sEye, SW, SH, clear), SW, SH);
+                }
+                rhitest::SaveUpright(std::string(shots) + "/" + name, rhitest::FlipRows(px.data(), SW, SH), SW, SH);
+                cs->Screen() = keep;
+            };
+            const float keepSec = SceneRenderer::ExposureFrameSeconds();
+            SceneRenderer::ExposureFrameSeconds() = 0.5f;
+            show(false, false, "okr_camera_effects_before.png");
+            show(true, false, "okr_camera_effects_after.png");
+            show(true, true, "okr_camera_effects_motion_blur.png");
+            SceneRenderer::ExposureFrameSeconds() = keepSec;
         }
     }
 

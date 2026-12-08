@@ -1,8 +1,9 @@
 // OkayRenderer: physically based bloom (CameraEffects.hpp has the sources and the CPU form). The frame halved five times,
 // then built back up, then a small share of the frame replaced by the result:
 //   MODE 0 (first halving) and 1 (the next ones): 13 bilinear reads around the texel (a 4 x 4 box from the four inner
-//          reads, weight 0.5, and four 3 x 3 boxes at the corners, 0.125 each). MODE 0 weighs each box by
-//          1 / (1 + its luma) and divides by the weights' sum, so one very bright pixel cannot make a flickering blob.
+//          reads, weight 0.5, and four 3 x 3 boxes at the corners, 0.125 each: per read 1/8 for the centre and the inner
+//          four, 1/16 for the sides, 1/32 for the corners). MODE 0 weighs each read by 1 / (1 + its luma) and divides by
+//          the weights' sum, so one very bright pixel cannot make a flickering blob.
 //   MODE 2 (up): this level's halving plus the smaller level read with a 3 x 3 tent (1 2 1 / 2 4 2 / 1 2 1, sixteenths).
 //   MODE 3 (composite): mix(frame, bloom / levels, strength); the frame's alpha kept.
 // u_bloom: x the source's texel width, y its height, z strength (MODE 3), w levels (MODE 3). Our own code.
@@ -47,12 +48,24 @@ fragment {
         vec3 b3 = (c + f + h + k) * 0.25;
         vec3 o = vec3(0.0);
         if (MODE < 0.5) {
-            float wi = 0.5 / (1.0 + luminance(inner));
-            float w0 = 0.125 / (1.0 + luminance(b0));
-            float w1 = 0.125 / (1.0 + luminance(b1));
-            float w2 = 0.125 / (1.0 + luminance(b2));
-            float w3 = 0.125 / (1.0 + luminance(b3));
-            o = (inner * wi + b0 * w0 + b1 * w1 + b2 * w2 + b3 * w3) / max(wi + w0 + w1 + w2 + w3, 0.000001);
+            // Each read keeps its share of the filter (centre and inner reads 1/8, side reads 1/16, corner reads 1/32)
+            // times 1 / (1 + its luma), and the sum is divided by the weights: a lone very bright read counts little.
+            float wc = 0.125 / (1.0 + luminance(c));
+            float w1 = 0.125 / (1.0 + luminance(i1));
+            float w2 = 0.125 / (1.0 + luminance(i2));
+            float w3 = 0.125 / (1.0 + luminance(i3));
+            float w4 = 0.125 / (1.0 + luminance(i4));
+            float wa = 0.03125 / (1.0 + luminance(a));
+            float wd = 0.03125 / (1.0 + luminance(d));
+            float wg = 0.03125 / (1.0 + luminance(g));
+            float wk = 0.03125 / (1.0 + luminance(k));
+            float wb = 0.0625 / (1.0 + luminance(b));
+            float we = 0.0625 / (1.0 + luminance(e));
+            float wf = 0.0625 / (1.0 + luminance(f));
+            float wh = 0.0625 / (1.0 + luminance(h));
+            float wsum = wc + w1 + w2 + w3 + w4 + wa + wd + wg + wk + wb + we + wf + wh;
+            o = (c * wc + i1 * w1 + i2 * w2 + i3 * w3 + i4 * w4 + a * wa + d * wd + g * wg + k * wk + b * wb + e * we + f * wf + h * wh)
+                / max(wsum, 0.000001);
         } else {
             o = inner * 0.5 + (b0 + b1 + b2 + b3) * 0.125;
         }

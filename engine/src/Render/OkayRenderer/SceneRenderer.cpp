@@ -1015,10 +1015,10 @@ void SceneRenderer::BindEntry(const MeshEntry& e, std::uint32_t first, std::uint
 namespace {
 // One caster of a shadow view by the rules DrawCasters and the shadow cache share: what every GPU renderer draws
 // (visibility::Frame::ShadowCaster), inside a local light's range, not narrower than the cascade's `minDiameter`. Its
-// mesh, or null; `small`: left out for being narrower.
+// mesh, or null; `tooSmall`: left out for being narrower.
 const Mesh* ViewCaster(const visibility::Frame& vis, GameObject* go, const GameObject* ignore, const Frustum& lightFr,
-                       const LightSample* range, float minDiameter, bool* small) {
-    if (small) *small = false;
+                       const LightSample* range, float minDiameter, bool* tooSmall) {
+    if (tooSmall) *tooSmall = false;
     const MeshRenderer* cmr = nullptr;
     const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);   // the casters every GPU renderer draws
     if (!mesh) return nullptr;
@@ -1026,7 +1026,7 @@ const Mesh* ViewCaster(const visibility::Frame& vis, GameObject* go, const GameO
         Vec3 cc; float cr;
         if (ObjectWorldSphere(go, cmr, cc, cr)) {
             if (range && !CasterInLightRange(*range, cc, cr)) return nullptr;
-            if (2.0f * cr < minDiameter) { if (small) *small = true; return nullptr; }
+            if (2.0f * cr < minDiameter) { if (tooSmall) *tooSmall = true; return nullptr; }
         }
     }
     return mesh;
@@ -1057,9 +1057,9 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
         if (m_cullActive && range == nullptr && m_cullOnGpu.count(go)) continue;   // the GPU culls and draws it (GpuCastersDraw)
-        bool small = false;
-        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, &small);
-        if (!mesh) { if (small) ++m_stats.smallCastersSkipped; continue; }
+        bool tooSmall = false;
+        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, &tooSmall);
+        if (!mesh) { if (tooSmall) ++m_stats.smallCastersSkipped; continue; }
         ++m_stats.shadowCasters;
         const Mat4 casterModel = go->transform->LocalToWorldMatrix();
         const bool dynamic = go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr;

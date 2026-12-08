@@ -112,7 +112,11 @@ int& bad = CountedBad();
 
 // ---- inputs
 
-const char* kDirs[] = {"C:\\Windows\\", "c:/windows/system32/", "C:/Games/My Game/", "/usr/lib/", "/opt/game", "D:\\Steam\\steamapps\\",
+// No made-up path may name a real file on the machine that runs this: the scanner hashes the files its module paths name
+// (cd_detail::FileHashCached), and a real C:\Windows\System32\kernel32.dll made the Windows run raise 7 more signals than
+// Linux (its sha256 instead of a name hash). So "c:/windows/" is followed by a folder no system has; RealFileInputs()
+// checks every undamaged combination before the run. Only MakeFiles' own files are real.
+const char* kDirs[] = {"C:\\Windows\\", "c:/windows/okayguard-none/", "C:/Games/My Game/", "/usr/lib/", "/opt/game", "D:\\Steam\\steamapps\\",
                        "\\\\?\\C:\\Games\\X\\", "/home/p/.local/share/game/", "", "/"};
 const char* kNames[] = {"x.dll", "Cheat.DLL", "kernel32.dll", "GameOverlayRenderer64.dll", "discordhook.dll", "speed.asi", "game.exe",
                         "libc.so.6", "inject.so", "a", ".dll", "x.DyLib", "drv.sys", "noext", "w.com", "z.Exe."};
@@ -908,7 +912,19 @@ void Timing(InputRandom& r, uint64_t h, const PackGen& g, const Files& files) {
 
 } // namespace
 
+// The made-up module paths that name a real file here (each printed); 0 is what the expected output needs.
+int RealFileInputs() {
+    int found = 0;
+    for (const char* a : kDirs)
+        for (const char* b : kDirs)
+            for (const char* n : kNames)
+                for (const std::string& p : {std::string(a) + n, std::string(a) + b + n})
+                    if (!cd_detail::FileHashCached(p).empty()) { std::printf("input names a real file: %s\n", p.c_str()); ++found; }
+    return found;
+}
+
 int main() {
+    if (RealFileInputs() != 0) return 2;
     InputRandom r(0x0c11e47ull);
     const uint64_t h = okay_guard_client_new();
     Paths(r);

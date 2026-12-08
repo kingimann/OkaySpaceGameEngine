@@ -1,0 +1,75 @@
+# Move 10 of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): section 14 (panel tabs and layouts:
+# the panel table, tab icons, built-in and saved layouts, what is kept between runs, the Add Tab menu, the tab overflow
+# list, the side tab strip and the Ctrl+Tab switcher) and section 17 (the Audio Mixer, Crash Log and History panels)
+# -> editor/PanelLayout.hpp/.cpp. The "Save Layout" dialog (DrawLayoutPopups) stays in main.cpp: open pull request
+# #1636 edits it. It loses `static` so DrawPanelTabsExtras can call it.
+# Check it with (the parent of the move 10 commit):
+#   python3 scripts/check_pure_move.py --base <move 10 commit>~1 --head <move 10 commit> --source editor/main.cpp \
+#       --dest editor/PanelLayout.hpp --dest editor/PanelLayout.cpp --dest editor/MainShared.hpp \
+#       --rules docs/editor/main_split/10_panel_layout.rules
+# struct DockPanelDef and struct TabPaddingScope (main.cpp uses both) moved into PanelLayout.hpp whole.
+
+# Names main.cpp uses: `static` dropped (external linkage), declared in PanelLayout.hpp.
+change: static const DockPanelDef* DockPanels(int& n) { ==> const DockPanelDef* DockPanels(int& n) {
+change: static float TabPadX()      { return TabIconInset() + TabIconPx() + oked::EditorSpacingNow().tabIconGap; } ==> float TabPadX()      { return TabIconInset() + TabIconPx() + oked::EditorSpacingNow().tabIconGap; }
+change: static std::vector<std::string> g_focusQueue; ==> std::vector<std::string> g_focusQueue;
+change: static std::vector<okay::edtabs::SavedLayout> g_userLayouts; ==> std::vector<okay::edtabs::SavedLayout> g_userLayouts;
+change: static bool g_openSaveLayout = false;      // open the "Save Layout" dialog next frame ==> bool g_openSaveLayout = false;      // open the "Save Layout" dialog next frame
+change: static okay::edlayout::MaximizeState g_max;   // Shift+Space: the Scene fills the editor; this holds the layout to come back to ==> okay::edlayout::MaximizeState g_max;   // Shift+Space: the Scene fills the editor; this holds the layout to come back to
+change: static bool g_maxToggle = false;              // toggle it next frame (menu item, Restore button, Shift+Space) ==> bool g_maxToggle = false;              // toggle it next frame (menu item, Restore button, Shift+Space)
+change: static void LoadUserLayouts() { ==> void LoadUserLayouts() {
+change: static void SaveCurrentLayoutAs(const std::string& name) { ==> void SaveCurrentLayoutAs(const std::string& name) {
+change: static void LeaveMaximizeState() {   // another layout was picked: forget the maximized one without restoring it ==> void LeaveMaximizeState() {   // another layout was picked: forget the maximized one without restoring it
+change: static void ApplyPendingLayoutIni() { ==> void ApplyPendingLayoutIni() {
+change: static void LoadDockLayout() { ==> void LoadDockLayout() {
+change: static void SaveDockLayout(bool now) { ==> void SaveDockLayout(bool now) {
+change: static void SavePanelStateIfChanged() { ==> void SavePanelStateIfChanged() {
+change: static void BuildLayoutPreset(int preset, ImGuiID dockId, ImVec2 size) { ==> void BuildLayoutPreset(int preset, ImGuiID dockId, ImVec2 size) {
+change: static void DrawLayoutMenuItems() { ==> void DrawLayoutMenuItems() {
+change: static void InspectAllDevHook(EditorState& ed) { ==> void InspectAllDevHook(EditorState& ed) {
+change: static float SideStripWidth() { return std::round(64.0f * g_uiScaleAll); } ==> float SideStripWidth() { return std::round(64.0f * g_uiScaleAll); }
+change: static void DrawSideTabStrip(float height) { ==> void DrawSideTabStrip(float height) {
+change: static void DrawPanelTabsExtras() { ==> void DrawPanelTabsExtras() {
+
+# main.cpp: DrawLayoutPopups loses `static` (declared in MainShared.hpp).
+drop: ^static void DrawLayoutPopups\(\) \{$
+add: ^void DrawLayoutPopups\(\) \{$
+
+# The new declarations: PanelLayout.hpp (the moved names) and MainShared.hpp (the panel flags and layout state main.cpp
+# already defined with external linkage, EditorFile, DrawLayoutPopups).
+add: ^ *const DockPanelDef\* DockPanels\(int\& n\);$
+add: ^ *float TabPadX\(\);$
+add: ^ *extern std::vector<okay::edtabs::SavedLayout> g_userLayouts;$
+add: ^ *extern bool g_openSaveLayout;$
+add: ^ *extern okay::edlayout::MaximizeState g_max;$
+add: ^ *extern bool g_maxToggle;$
+add: ^ *extern std::vector<std::string> g_focusQueue;$
+add: ^ *void LoadUserLayouts\(\);$
+add: ^ *void SaveCurrentLayoutAs\(const std::string\& name\);$
+add: ^ *void LeaveMaximizeState\(\);$
+add: ^ *void ApplyPendingLayoutIni\(\);$
+add: ^ *void LoadDockLayout\(\);$
+add: ^ *void SaveDockLayout\(bool now\);$
+add: ^ *void SavePanelStateIfChanged\(\);$
+add: ^ *void BuildLayoutPreset\(int preset, ImGuiID dockId, ImVec2 size\);$
+add: ^ *void DrawLayoutMenuItems\(\);$
+add: ^ *void InspectAllDevHook\(okay::editor::EditorState\& ed\);$
+add: ^ *float SideStripWidth\(\);$
+add: ^ *void DrawSideTabStrip\(float height\);$
+add: ^ *void DrawPanelTabsExtras\(\);$
+add: ^ *void DrawAudioMixer\(\);$
+add: ^ *void DrawCrashLog\(\);$
+add: ^ *void DrawHistory\(okay::editor::EditorState\& ed\);$
+add: ^ *extern bool g_showHierarchy, g_showInspector, g_showProblems, g_showGame, g_showProfiler, g_showCrashLog;$
+add: ^ *extern bool g_showInputActions, g_showInputDebug, g_showCommandLine, g_showAudioMixer, g_showSpriteEditor;$
+add: ^ *extern bool g_showUIThemer, g_showModeling, g_showUVEditor, g_showHistory, g_showSceneSettings, g_showUIEditor;$
+add: ^ *extern bool g_showVisualScript;$
+add: ^ *extern bool g_resetLayout;$
+add: ^ *extern int  g_layoutRequest;$
+add: ^ *extern std::string g_layoutPendingIni;$
+add: ^ *extern std::string g_layoutName;$
+add: ^ *extern bool g_layoutSettled;$
+add: ^ *extern int  g_sideTabs;$
+add: ^ *extern ImGuiID g_sceneDockId;$
+add: ^ *std::string EditorFile\(const char\* name\);$
+add: ^ *void DrawLayoutPopups\(\);$

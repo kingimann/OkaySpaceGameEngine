@@ -9082,3 +9082,128 @@ Windows and a real ARM64 run.
 JSON Schema's core vocabulary (draft 2020-12), the Netpbm PPM format's description (P6 and P3, `#` comments), the
 JUnit XML report's usual shape and XML 1.0's character rules, and the FNV-1a hash's public description. Our own code; no
 other project's code. **Possible IP conflicts:** none found.
+
+## 108. Debug, testing and automation port, step 3: MCP server, AI agent, stream assembler, saved chats, chat layout, validator report (2026-12-08)
+
+The third step of the "Debug, testing and automation" row, after notes 106 and 107: the rest of the pure logic their
+"Not done" listed, ported and compared with the C++; not switched on in the engine. Four modules in
+`okayscript/engine/debug/` are new (`mcp.okay`, `agent.okay`, `chat_layout.okay`, `scene_validator.okay`), `chat.okay`
+grew, and four C interfaces are new or grew:
+
+- **`mcp.okay`** (`Mcp.cpp`, all of `McpServer` but the transport): one JSON-RPC 2.0 message in (a request, a
+  notification or a batch), its answer out as one line of text: the parse error, the invalid request in each of its
+  forms (not an object, a bad id, no method, a wrong `jsonrpc`, a method that is not a string, params that are neither
+  object nor array), a client's response left unanswered, initialize with version negotiation and the options, ping,
+  tools/list (descriptions, annotations, the gate's offer), tools/call (no name, an unknown tool, the gate's refusal, a
+  call held for the person when its arguments are right, a long command answered later by `Pump`, waited for inside a
+  batch), resources/list and resources/read (a resource whose command the host lacks is not offered; the command
+  reference as Markdown), resources/templates/list, prompts/list and prompts/get (the arguments filled in, a missing
+  required one refused), the notifications (the session tag, a cancelled request's job stopped and its answer dropped),
+  unknown methods; `Pump`'s progress notifications (only a real step forward) and deferred answers; and `ServeStdio`'s
+  line handling over a whole text (`ServeText`: '\r' taken off, blank lines skipped, each job run out before the next
+  line). What `McpServer` reaches in the host is the `Hooks` interface: the approval gate (has one, offers, needs, start
+  the held call's job), running a command, the job table (find, running, pump, cancel). The sockets and stdio stay C++.
+- **`agent.okay`** (`Agent.cpp` but its HTTP transport, its key file and the environment): the whole agent, API key and
+  Claude Code backends, as a state machine over `Hooks` (the transport's start, poll, poll a chunk and abort; the host's
+  undo count, run, jobs; the `claude` process's start, poll, stop and exit code; the OS's random session tag). The
+  request builders (`RequestBody`: the allowed tools sorted by name, deferred behind the tool search tool when the model
+  has it, eager input streaming, the effort the model takes, fallbacks, temperature, stream; `RequestHeaders`, the key
+  being an input; `ClaudeCodeArgs`; `ToolsJson`), the answer readers (`TakeResponse`: a whole answer or a stream through
+  chat.okay's parser and assembler, cut-off and stopped streams, inputs that arrived broken, the API's error statuses with
+  their hints, refusal, `max_tokens`, `pause_turn`, usage; `TakeClaudeCodeEvent`: system, stream events, assistant
+  messages with their usage counted once per message, tool results, the result with its errors in plain words), the
+  steps (approval once or "always", refusals, jobs, the tool_result blocks with their images, the limits by steps,
+  tokens and cost), `Stop`, `UndoRun`, follow-ups with the history repaired and trimmed (`TrimOldResults`,
+  `EstimateTokens`), `Describe`, `PlainValue`, `CutResult`, the prices, `EffortForModel`, `ToolSearchForModel`,
+  `PlanError`, `DefaultEndpoint` (the environment variable an input) and the `ApprovalGate` (its `offer` function is
+  the run's chat settings, which is all the C++ ever puts there). The key only goes into the request's header; nothing
+  stores, logs or shows it, and the tests use a fake value.
+- **`chat.okay`** grew `Chat.cpp`'s `StreamAssembler` (message_start, the content blocks' start, deltas of text, tool
+  input, thinking and signature, and stop, message_delta's usage replacing, message_stop and "[DONE]", ping, error, an
+  index capped at 4096, `Message()`, the token counts) and the saved chats: `Conversation`'s JSON written and read back,
+  `TextHistory`, `LastUserIndex`, `SessionBefore`, `PrepareRetry`, `PrepareEdit`, `ChatStore`'s `SafeId` and `Ordered`.
+  The chat files (`ChatStore`'s folder, load, save, rename, delete) stay C++.
+- **`chat_layout.okay`** (`ChatLayout.hpp`'s `LayoutMarkdown`): the runs, code blocks, used width and end of a Markdown
+  reply at a width, every float worked out in the same order as the C++, in float; the width of a piece of text is the
+  `Measure` interface (the editor's font; the test's table of a float per byte).
+- **`scene_validator.okay`** (`SceneValidator.cpp`'s report): `SeverityName`, the counts, `ToText` from a severity up
+  (errors first, each severity in the order found) and `ToJson`. The checks read a live Scene (objects, components,
+  transforms, files) and cannot take plain data until the scene itself is ported; they stay C++.
+
+No cryptography is in this step (the session tag's random bytes are the C++'s; the key is an opaque input).
+
+**Shared code extended** (rule 19c): `engine.core.json` gained the builders the C++'s `json::Value` has (`Str`, `Num`,
+`Boolean`, `Arr`, `Obj`, `Set`, `Push`), `Clone` (a deep copy: the C++ copies a Value by assignment), `GetText`, `Index`
+and `WriteText`; the MCP and agent answers are built as values and written by its writer, the same bytes as
+`json::Write`. `automation.okay` gained `CommandFromText` (moved from `automation_c.okay`: the C interfaces' command
+text, now shared by the MCP and agent interfaces); `mcp.okay` has `AnswerFromText` and `JobViewFromText` (the hooks'
+text, shared by `mcp_c.okay` and `agent_c.okay`). The tests' shared helpers went into `compare_util.hpp`:
+`AutomationCommandText` (moved from `debug_automation_compare.cpp`), `AutomationAnswerText`, `AutomationJobText`,
+`SplitAt` and `DoubleFromHexBits`. `json_compare`, `debug_automation_compare` and `debug_chat_compare` were run again.
+
+**Engine changes** (compiled with g++ and MinGW, `-fsyntax-only`, and into the comparison programs; headers
+unchanged): `Chat.cpp` reads JSON numbers as whole numbers through `SafeInt64` (token counts, times) and `SafeInt`
+(a step's state, undo steps), and a stream event's index through `SafeSize` (a huge index was an undefined cast; on
+x86-64 1e300 became index 0). `Agent.cpp` writes `Describe`'s numbers with `numparse::GText` (was "%g" through
+snprintf), the cost limit and the finish line's cost with `numparse::FixedText`, and reads the answer's token counts
+through `SafeInt64`.
+
+**Found, not changed** (kept bit for bit; for the bug lane): `Agent::TakeResponse` resets the stream assembler before
+it reads its error, so a stream stopped by an `error` event fails with "The Anthropic API stopped the answer: " and no
+reason. The port does the same (marked in `agent.okay`); the C++ should read `m_stream.error()` before `Reset()`.
+
+**Results** (`tests/okayscript_compare/interop/debug_mcp_compare.cpp`, `debug_agent_compare.cpp`,
+`debug_validator_compare.cpp`, and `debug_chat_compare.cpp` grown; each side gets its own copy of one fake world):
+1,200 MCP sessions (43,923 checks: every answer of 4,421 tools/call messages and the rest of a random mix of
+requests, notifications, batches and broken messages, 8,609 of them JSON-RPC errors; 158 deferred answers, 30 progress
+notifications, 54 decisions on held calls; the state after each) and 400 whole stdio texts with their command references
+and the tool names (806 checks); 2,400 agent sessions, a third of them on the Claude Code backend (113,941 checks of
+everything the agent shows after each of its actions, every request sent and every command line started: 1,979 requests,
+767 steps, 258 approvals, 350 runs done, 819 failed, 435 stopped, 28 streams cut off or stopped, 8 runs undone) and
+83,172 checks of the helpers (Describe, ClaudeCodeArgs, ToolsJson, effort, tool search, prices, CutResult, PlanError,
+TrimOldResults, EstimateTokens, the state names, the endpoint, the gate's rules); 6,000 stream-assembler sessions
+(123,854 events, odd indexes among them, 175 broken tool inputs; 25,634 checks), 8,000 saved chats, damaged now and then
+(6,063 read back), 4,000 ids and 3,000 chat orders (15,000 checks), 6,000 layouts (126,113 runs, every float compared by
+its bits); 20,000 validator reports (89,941 issues; 160,000 checks). 0 differences. Run as linux-x64 objects, as a shared
+library and as windows-x64 code through the stand-ins; the linux-arm64 objects build. The four new programs are not
+linked for windows-x64 by MinGW: they compile `Agent.cpp`, whose network half MinGW's linker would still ask for after
+`--gc-sections` (note 107), so each would need stand-ins for the HTTP client, the job system and the paths; not done.
+Step 1 and 2's programs and `json_compare` were run again on the three targets: no difference.
+
+**Planted bugs.** 14 one-line changes (the version for an unknown one, `destructiveHint`, progress's `>`, the style
+argument's text, the stream index cap, failed replies in the text history, a bullet's dot radius, `Fit`'s `<=`, the
+recent tool calls `TrimOldResults` keeps, the step limit's `>=`, `transform.set`'s first separator, the task's trailing
+new lines, a refused Claude Code step, the report's severity filter): all caught; three (the index cap, `Fit` and the
+kept tool calls) only after the tests gained the cap's exact edges, whole-number widths and a plant that changes
+behaviour (the first version of that plant changed a loop condition that could not change the result).
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C boundary, each including its text in and out): a
+tools/list and a tools/call message 1.9x the C++ time, `Describe` 23x (the C interface parses the parameters' JSON each
+call), a 200-issue validator JSON 5.0x (the report is read from text each call), a Markdown reply 5.4x (note 106). Not
+tuned.
+
+**Not bit for bit, on purpose.** Nothing in the outputs. `McpServer::Handle` catches a C++ exception from a handler as
+an internal error; the port's hooks do not throw, so that path is not compared. The job table's `Pump` runs slices for a
+time budget, so the tests give the jobs a fixed number of steps (or one) and pump with a budget of 0, or only compare
+answers that do not depend on how many slices ran (the stdio texts carry no progress tokens).
+
+**Language gaps found** (worked around): (1) a `string_view` constant is still refused (OS2002, note 107 (2)): the
+model names and URLs are functions; (2) a function-type alias (`type F = extern "C" (...) => ...`) does not exist:
+the hook's type is written out at each use; (3) a value lent to be changed cannot be read again in the same call
+(OS2049, note 106 (4)): copies first; (4) a field of a non-`Copying` value cannot be moved out (OS2058): `Copy()` or a
+local list built directly. None blocked the port.
+
+**Not done** (the next steps): switches in the engine (the editor's MCP link, the agent panel and the chat window on
+the ports); `SceneValidator`'s checks, `ProjectDiagnostics`, `PlayTest`, `GoldenImage`, `EngineCommands` and
+`SystemCommands` once the scene is ported; `ChatStore`'s files and `Link.cpp` with the OS layer. A real Windows and a
+real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/Automation/Mcp.hpp`, `Agent.hpp`, `Chat.hpp`, `ChatLayout.hpp`,
+`engine/include/okay/Testing/SceneValidator.hpp` and their `.cpp` files), JSON-RPC 2.0 (request, notification, response,
+error object, batch, the error codes), the Model Context Protocol's public specification (lifecycle, tools, resources,
+prompts, progress, cancellation), the Anthropic Messages API's public documentation (the request and response fields,
+the streaming events, tool use and tool results, the headers), Claude Code's public CLI reference (print mode, the
+stream-json events, the options the C++ passes), the WHATWG HTML standard's server-sent events section, RFC 8259 (JSON),
+the C standard's `printf` ("%g", "%.2f", "%.3f") and `toupper` / `tolower` in the C locale, and the general greedy
+line-breaking method. Our own code; no other project's code. **Possible IP conflicts:** none found ("Claude", "Claude
+Code" and "Anthropic" appear as the names of the service the C++ already talks to, in strings the C++ already sends).

@@ -200,6 +200,7 @@ json::Value RandomIndex(InputRandom& r, int blocks) {
     if (k == 2) return json::Value::Num(5000);
     if (k == 3) return json::Value::Num(1.5);
     if (k == 4) return json::Value::Str("2");
+    if (k == 5) return json::Value::Num(r.Below(2) == 0 ? 4096 : 4095);   // the cap's edge
     return json::Value::Num(r.Below((uint32_t)blocks + 1));
 }
 // One stream event (its "event:" name and its data), as the Messages API sends them, now and then odd.
@@ -644,15 +645,18 @@ int main() {
     long long runs = 0;
     for (int i = 0; i < 6000; ++i) {
         float table[256];
+        const bool whole = rnd.Below(2) == 0;
         const float base = RandIn(rnd, 4.0f, 9.0f);
         for (int b = 0; b < 256; ++b) {
             const uint32_t k = rnd.Below(6);
             table[b] = k == 0 ? 0.0f : k == 1 ? base : RandIn(rnd, 1.0f, 14.0f);
+            if (whole) table[b] = (float)(int)table[b];   // whole widths: a piece fits the room exactly now and then
         }
         std::string wbytes(1024, '\0');
         std::memcpy(&wbytes[0], table, 1024);
         const float scale = rnd.Below(2) == 0 ? 1.0f : RandIn(rnd, 0.8f, 1.6f);
-        const float width = rnd.Below(10) == 0 ? RandIn(rnd, 0.0f, 12.0f) : RandIn(rnd, 30.0f, 420.0f);
+        float width = rnd.Below(10) == 0 ? RandIn(rnd, 0.0f, 12.0f) : RandIn(rnd, 30.0f, 420.0f);
+        if (whole) width = (float)(int)width;
         chat::LayoutMetrics m;
         m.measure = [&](const char* b, const char* e) {
             float w = 0.0f;

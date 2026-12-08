@@ -21,6 +21,7 @@
 #include "../../../engine/src/Automation/Agent.cpp"
 #include "../../../engine/src/Automation/Mcp.cpp"
 
+#include "okay/Core/StringUtil.hpp"   // str::SplitExact
 #include "compare_util.hpp"
 
 #include <cstdint>
@@ -260,7 +261,7 @@ const uint8_t* OKAY_C PortHook(uint64_t user, int32_t kind, const uint8_t* in, u
         const size_t a = q.find('\x1f'), b = q.find('\x1f', a + 1), c = q.find('\x1f', b + 1);
         AgentHttpRequest r;
         r.url = q.substr(0, a);
-        for (const std::string& h : SplitAt(q.substr(a + 1, b - a - 1), '\x1d')) if (!h.empty()) r.headers.push_back(h);
+        for (const std::string& h : okay::str::SplitExact(q.substr(a + 1, b - a - 1), '\x1d')) if (!h.empty()) r.headers.push_back(h);
         r.stream = q.substr(b + 1, c - b - 1) == "1";
         r.body = q.substr(c + 1);
         s.Start(r);
@@ -280,7 +281,7 @@ const uint8_t* OKAY_C PortHook(uint64_t user, int32_t kind, const uint8_t* in, u
     case 4: s.Abort(); break;
     case 5: s.text = std::to_string(s.host.UndoCount()); break;
     case 6: {
-        const std::vector<std::string> f = SplitAt(q, '\x1f');
+        const std::vector<std::string> f = okay::str::SplitExact(q, '\x1f');
         json::Value p;
         json::Parse(f[1], p);
         RunOptions ro;
@@ -298,7 +299,7 @@ const uint8_t* OKAY_C PortHook(uint64_t user, int32_t kind, const uint8_t* in, u
     case 10: s.host.jobs().Cancel(q); break;
     case 11: {
         std::vector<std::string> argv;
-        for (const std::string& a : SplitAt(q, '\x1d')) argv.push_back(a);
+        for (const std::string& a : okay::str::SplitExact(q, '\x1d')) argv.push_back(a);
         if (!argv.empty()) argv.pop_back();   // after the last separator
         std::string err;
         s.text = s.ProcStart(argv, err) ? "1" : "0" + err;
@@ -458,7 +459,12 @@ std::string ClaudeCodeOutput(InputRandom& r, int& n, const std::vector<std::stri
                 content.Push(tu);
             }
             json::Value msg = json::Value::Obj().Set("id", json::Value::Str("msg_" + std::to_string(r.Below(3)))).Set("content", content);
-            if (r.Below(3) != 0) msg.Set("usage", json::Value::Obj().Set("input_tokens", json::Value::Num(RandInt(r, 0, 900))).Set("output_tokens", json::Value::Num(RandInt(r, 0, 90))));
+            if (r.Below(3) != 0) {
+                json::Value u = json::Value::Obj();
+                u.Set("input_tokens", json::Value::Num(RandInt(r, 0, 900)));   // one draw per statement
+                u.Set("output_tokens", json::Value::Num(RandInt(r, 0, 90)));
+                msg.Set("usage", u);
+            }
             line(json::Value::Obj().Set("type", json::Value::Str("assistant")).Set("message", msg));
         } else if (k < 8 && !ids.empty()) {
             json::Value tr = json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("tool_use_id", json::Value::Str(ids[r.Below((uint32_t)ids.size())]));
@@ -477,7 +483,12 @@ std::string ClaudeCodeOutput(InputRandom& r, int& n, const std::vector<std::stri
             if (!sub.empty()) res.Set("subtype", json::Value::Str(sub));
             if (r.Below(4) == 0) res.Set("is_error", json::Value::Boolean(true));
             res.Set("result", json::Value::Str(Pick(r, {"All done.", "", "Invalid API key: please run /login", "Usage limit reached"})));
-            if (r.Below(2) == 0) res.Set("usage", json::Value::Obj().Set("input_tokens", json::Value::Num(RandInt(r, 0, 5000))).Set("output_tokens", json::Value::Num(RandInt(r, 0, 500))));
+            if (r.Below(2) == 0) {
+                json::Value u = json::Value::Obj();
+                u.Set("input_tokens", json::Value::Num(RandInt(r, 0, 5000)));
+                u.Set("output_tokens", json::Value::Num(RandInt(r, 0, 500)));
+                res.Set("usage", u);
+            }
             res.Set("session_id", json::Value::Str("sess-final"));
             line(res);
         }

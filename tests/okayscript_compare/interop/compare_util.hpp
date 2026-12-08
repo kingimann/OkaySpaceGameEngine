@@ -356,18 +356,7 @@ std::string AutomationJobText(const J* j, bool running, WriteJson writeJson) {
     return std::string("1\x1f") + (running ? "1" : "0") + "\x1f" + std::to_string(j->changes) + "\x1f" + HexBits(j->progress) + "\x1f" +
            HexBits(j->total) + "\x1f" + j->message + "\x1f" + AutomationAnswerText(j->result, writeJson);
 }
-// `s` split at every `sep` (an empty piece kept), and a double back from HexBits' text.
-inline std::vector<std::string> SplitAt(const std::string& s, char sep) {
-    std::vector<std::string> v;
-    std::size_t a = 0;
-    for (;;) {
-        const std::size_t b = s.find(sep, a);
-        v.push_back(s.substr(a, b == std::string::npos ? std::string::npos : b - a));
-        if (b == std::string::npos) break;
-        a = b + 1;
-    }
-    return v;
-}
+// A double back from HexBits' text (the hooks' numbers).
 inline double DoubleFromHexBits(const std::string& hex) {
     const uint64_t u = std::stoull(hex, nullptr, 16);
     double d;

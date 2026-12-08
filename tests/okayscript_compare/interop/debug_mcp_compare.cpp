@@ -18,6 +18,7 @@
 #include "../../../engine/src/Automation/Agent.cpp"
 #include "../../../engine/src/Automation/Mcp.cpp"
 
+#include "okay/Core/StringUtil.hpp"   // str::SplitExact
 #include "compare_util.hpp"
 
 #include <cstdint>
@@ -139,7 +140,7 @@ std::string AnswerText(const Result& r) {
 
 const uint8_t* OKAY_C PortHook(uint64_t user, int32_t kind, const uint8_t* in, uint64_t n, uint64_t* len) {
     Side& s = *reinterpret_cast<Side*>(user);
-    const std::vector<std::string> f = SplitAt(std::string(reinterpret_cast<const char*>(in), n), '\x1f');
+    const std::vector<std::string> f = okay::str::SplitExact(std::string(reinterpret_cast<const char*>(in), n), '\x1f');
     s.text.clear();
     switch (kind) {
     case 1: s.text = s.hasGate ? "1" : "0"; break;

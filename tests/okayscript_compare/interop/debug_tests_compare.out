@@ -1,0 +1,7 @@
+patterns: 100000 compared, 0 differ
+select: 6000 compared, 0 differ
+tests selected: 13171
+reports: 16000 compared, 0 differ
+command lines: 3000 compared, 0 differ
+command lines that ran tests: 1170
+identical

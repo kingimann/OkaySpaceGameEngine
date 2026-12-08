@@ -1,0 +1,172 @@
+module engine.debug.draw_calls_c
+import okay.mem
+import engine.debug.draw_calls as dc
+import engine.debug.debug_util as du
+import engine.okayinput.text_bytes as tb
+
+// The C interface of draw_calls.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A handle
+// holds one recorder. A call comes in as text, fields separated by 0x1f: kind, name, pass, object path, material, mesh,
+// render target, shader, blend, depth test, depth write, cull back, wireframe (0 or 1), the extra pairs ("name 0x1c
+// value" each ended by 0x1d), x, y, width, height, vertex count, index count, instance count, triangle count, groups x,
+// y and z (decimal). A filter: text, case sensitive, kind mask, pass, material, mesh, shader, min triangles, executed
+// only; an empty filter text means "no filter" for the exports. Text out goes to a buffer and its room (the whole
+// length returned).
+//   okay_debug_draws_new(maxCalls) -> uint64_t, free(h), request(h), cancel(h), clear(h), status(h) -> int32_t,
+//   max_calls(h, n), begin(h, frame), end(h), record(h, call) -> int32_t, skip(h, order) -> bool, count(h), frame(h),
+//   truncated(h) -> bool, set_break(h, n), break_after(h) -> int32_t, forward(h) -> bool, back(h) -> bool, executed(h),
+//   current(h) -> int32_t, replay(h, on), filter(h, filter, out) (the orders, one per line),
+//   summary(h, executedOnly, out), export_json(h, filter, out), export_text(h, filter, out)
+// Our own code.
+
+struct Handle {
+    internal dc.Recorder r
+}
+function New(unsigned long maxCalls) -> unsigned long {
+    unsafe {
+        ptr<Handle> h = mem.Alloc(SizeOf<Handle>()) as ptr<Handle>
+        *h = Handle()
+        (*h).r = dc.NewRecorder(maxCalls)
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Handle> p = h as ptr<Handle>
+        Handle t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Handle>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<Handle> { return h as ptr<Handle> }
+
+function U(string_view s) -> unsigned long { return tb.Strtoull(s) }
+function RecordOf(string_view text) -> dc.Record {
+    List<string> f = du.Fields(text, 31)
+    dc.Record r = dc.NewRecord()
+    r.kind = tb.Atoi(f[0])
+    r.name = f[1].Copy()
+    r.pass = f[2].Copy()
+    r.objectPath = f[3].Copy()
+    r.material = f[4].Copy()
+    r.mesh = f[5].Copy()
+    r.renderTarget = f[6].Copy()
+    r.shader = f[7].Copy()
+    r.blend = f[8].Copy()
+    r.depthTest = f[9] == "1"
+    r.depthWrite = f[10] == "1"
+    r.cullBack = f[11] == "1"
+    r.wireframe = f[12] == "1"
+    List<string> pairs = du.Records(f[13], 29)
+    for (unsigned long i = 0; i < pairs.Length(); i++) {
+        List<string> nv = du.Fields(pairs[i], 28)
+        dc.NameValue x = dc.NameValue()
+        x.name = nv[0].Copy()
+        x.value = nv[1].Copy()
+        r.extra.Push(x)
+    }
+    r.x = tb.Atoi(f[14])
+    r.y = tb.Atoi(f[15])
+    r.width = tb.Atoi(f[16])
+    r.height = tb.Atoi(f[17])
+    r.vertexCount = U(f[18]) as unsigned int
+    r.indexCount = U(f[19]) as unsigned int
+    r.instanceCount = U(f[20]) as unsigned int
+    r.triangleCount = U(f[21])
+    r.groupsX = U(f[22]) as unsigned int
+    r.groupsY = U(f[23]) as unsigned int
+    r.groupsZ = U(f[24]) as unsigned int
+    return r
+}
+function FilterOf(string_view text, ref bool use) -> dc.Filter {
+    dc.Filter f = dc.NewFilter()
+    use = text.length > 0
+    if (!use) { return f }
+    List<string> p = du.Fields(text, 31)
+    f.text = p[0].Copy()
+    f.caseSensitive = p[1] == "1"
+    f.kindMask = U(p[2]) as unsigned int
+    f.pass = p[3].Copy()
+    f.material = p[4].Copy()
+    f.mesh = p[5].Copy()
+    f.shader = p[6].Copy()
+    f.minTriangles = U(p[7])
+    f.executedOnly = p[8] == "1"
+    return f
+}
+
+function Request(unsigned long h) { unsafe { dc.RequestCapture(ref (*P(h)).r) } }
+function Cancel(unsigned long h) { unsafe { dc.CancelCapture(ref (*P(h)).r) } }
+function Clear(unsigned long h) { unsafe { dc.ClearCapture(ref (*P(h)).r) } }
+function StatusC(unsigned long h) -> int { unsafe { return dc.Status((*P(h)).r) } }
+function MaxCalls(unsigned long h, unsigned long n) { unsafe { (*P(h)).r.maxCalls = n } }
+function Begin(unsigned long h, unsigned long frame) { unsafe { dc.BeginFrame(ref (*P(h)).r, frame) } }
+function End(unsigned long h) { unsafe { dc.EndFrame(ref (*P(h)).r) } }
+function RecordC(unsigned long h, unsigned char[] call) -> int {
+    dc.Record r = RecordOf(tb.FromC(call))
+    unsafe { return dc.RecordCall(ref (*P(h)).r, r) }
+}
+function Skip(unsigned long h, unsigned int order) -> bool { unsafe { return dc.ShouldSkipDraw((*P(h)).r, order) } }
+function CountC(unsigned long h) -> unsigned long { unsafe { return dc.Count((*P(h)).r) } }
+function Frame(unsigned long h) -> unsigned long { unsafe { return dc.CapturedFrame((*P(h)).r) } }
+function TruncatedC(unsigned long h) -> bool { unsafe { return dc.Truncated((*P(h)).r) } }
+function SetBreak(unsigned long h, int n) { unsafe { dc.SetBreakAfter(ref (*P(h)).r, n) } }
+function BreakAfter(unsigned long h) -> int { unsafe { return (*P(h)).r.brk } }
+function Forward(unsigned long h) -> bool { unsafe { return dc.StepForward(ref (*P(h)).r) } }
+function Back(unsigned long h) -> bool { unsafe { return dc.StepBack(ref (*P(h)).r) } }
+function Executed(unsigned long h) -> unsigned long { unsafe { return dc.ExecutedCount((*P(h)).r) } }
+function Current(unsigned long h) -> int { unsafe { return dc.CurrentIndex((*P(h)).r) } }
+function Replay(unsigned long h, bool on) { unsafe { (*P(h)).r.replaying = on } }
+function FilterC(unsigned long h, unsigned char[] filter, unsigned char[] out) -> unsigned long {
+    bool use = false
+    dc.Filter f = FilterOf(tb.FromC(filter), ref use)
+    string s = string()
+    unsafe {
+        List<unsigned int> orders = dc.FilterCalls((*P(h)).r, f)
+        for (unsigned long i = 0; i < orders.Length(); i++) {
+            s.AppendU64(orders[i] as unsigned long)
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+function SummaryC(unsigned long h, bool executedOnly, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(dc.SummaryText(dc.Summarize((*P(h)).r, executedOnly)), out) }
+}
+function ExportJsonC(unsigned long h, unsigned char[] filter, unsigned char[] out) -> unsigned long {
+    bool use = false
+    dc.Filter f = FilterOf(tb.FromC(filter), ref use)
+    unsafe { return tb.ToC(dc.ExportJson((*P(h)).r, use, f), out) }
+}
+function ExportTextC(unsigned long h, unsigned char[] filter, unsigned char[] out) -> unsigned long {
+    bool use = false
+    dc.Filter f = FilterOf(tb.FromC(filter), ref use)
+    unsafe { return tb.ToC(dc.ExportText((*P(h)).r, use, f), out) }
+}
+
+export "C" "okay_debug_draws_" {
+    new = New
+    free = Free
+    request = Request
+    cancel = Cancel
+    clear = Clear
+    status = StatusC
+    max_calls = MaxCalls
+    begin = Begin
+    end = End
+    record = RecordC
+    skip = Skip
+    count = CountC
+    frame = Frame
+    truncated = TruncatedC
+    set_break = SetBreak
+    break_after = BreakAfter
+    forward = Forward
+    back = Back
+    executed = Executed
+    current = Current
+    replay = Replay
+    filter = FilterC
+    summary = SummaryC
+    export_json = ExportJsonC
+    export_text = ExportTextC
+}

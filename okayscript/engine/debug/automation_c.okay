@@ -1,0 +1,187 @@
+module engine.debug.automation_c
+import okay.math
+import okay.mem
+import engine.debug.automation as au
+import engine.debug.debug_util as du
+import engine.core.json as js
+import engine.okayinput.text_bytes as tb
+
+// The C interface of automation.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A handle
+// holds a registry and one job's state. A command comes in as text, fields separated by 0x1f: name, summary, result,
+// flags, undo name, has a handler (0 or 1), the errors (each ended by 0x1d), the parameters (each ended by 0x1d: name,
+// type, description, required, options (each ended by 0x1b), default JSON, separated by 0x1c). Parameters to check are
+// JSON text ("" for none: null). Text out goes to a buffer and its room (the whole length returned).
+//   okay_debug_auto_new() -> uint64_t, free(h), add(h, command) -> bool, alias(h, alias, target) -> bool,
+//   list(h, prefix, out) (names, one per line), describe(h, name, out), validate(h, name, params, out),
+//   run_check(h, name, params, hasEditor, hasScene, playing, out), call_get(params, name, out) (Str, Num's bits, Int,
+//   Bool and Vec with its three floats' bits, separated by 0x1f), job_new(h, id, command), job_report(h, done, outOf,
+//   what), job_note(h, line), job_state(h, state, resultJson), job_json(h, withResult, out), job_changes(h)
+// Our own code.
+
+struct Handle {
+    internal au.Registry r
+    internal au.JobInfo job
+}
+function New() -> unsigned long {
+    unsafe {
+        ptr<Handle> h = mem.Alloc(SizeOf<Handle>()) as ptr<Handle>
+        *h = Handle()
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Handle> p = h as ptr<Handle>
+        Handle t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Handle>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<Handle> { return h as ptr<Handle> }
+
+function CommandOf(string_view text) -> au.Command {
+    List<string> f = du.Fields(text, 31)
+    au.Command c = au.Command()
+    c.name = f[0].Copy()
+    c.summary = f[1].Copy()
+    c.result = f[2].Copy()
+    c.flags = tb.Strtoull(f[3]) as unsigned int
+    c.undoName = f[4].Copy()
+    c.hasHandler = f[5] == "1"
+    c.errors = du.Records(f[6], 29)
+    List<string> ps = du.Records(f[7], 29)
+    for (unsigned long i = 0; i < ps.Length(); i++) {
+        List<string> q = du.Fields(ps[i], 28)
+        au.Param p = au.Param()
+        p.name = q[0].Copy()
+        p.type = tb.Atoi(q[1])
+        p.description = q[2].Copy()
+        p.required = q[3] == "1"
+        p.options = du.Records(q[4], 27)
+        p.defaultJson = q[5].Copy()
+        c.params.Push(p)
+    }
+    return c
+}
+function ParamsOf(unsigned char[] text) -> js.Value {
+    js.Value v = js.Null()
+    string err = string()
+    if (text.length > 0) {
+        bool ok = js.Parse(text, ref v, ref err)
+    }
+    return v
+}
+
+function Add(unsigned long h, unsigned char[] command) -> bool {
+    au.Command c = CommandOf(tb.FromC(command))
+    unsafe { return au.Add(ref (*P(h)).r, c) }
+}
+function Alias(unsigned long h, unsigned char[] alias, unsigned char[] target) -> bool {
+    unsafe { return au.AddAlias(ref (*P(h)).r, tb.FromC(alias), tb.FromC(target)) }
+}
+function ListC(unsigned long h, unsigned char[] prefix, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        List<unsigned long> v = au.WithPrefix((*P(h)).r, tb.FromC(prefix))
+        for (unsigned long i = 0; i < v.Length(); i++) {
+            s.Append((*P(h)).r.commands[v[i]].name)
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+function DescribeC(unsigned long h, unsigned char[] name, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        long k = au.Find((*P(h)).r, tb.FromC(name))
+        if (k >= 0) { s = au.Describe((*P(h)).r.commands[k as unsigned long]) }
+    }
+    return tb.ToC(s, out)
+}
+function ValidateC(unsigned long h, unsigned char[] name, unsigned char[] params, unsigned char[] out) -> unsigned long {
+    js.Value v = ParamsOf(params)
+    string s = string()
+    unsafe {
+        long k = au.Find((*P(h)).r, tb.FromC(name))
+        if (k >= 0) { s = au.Validate((*P(h)).r.commands[k as unsigned long], v) }
+    }
+    return tb.ToC(s, out)
+}
+function RunCheckC(unsigned long h, unsigned char[] name, unsigned char[] params, bool hasEditor, bool hasScene, bool playing,
+                   unsigned char[] out) -> unsigned long {
+    js.Value v = ParamsOf(params)
+    unsafe { return tb.ToC(au.RunCheck((*P(h)).r, tb.FromC(name), v, hasEditor, hasScene, playing), out) }
+}
+function CallGet(unsigned char[] params, unsigned char[] nameIn, unsigned char[] out) -> unsigned long {
+    js.Value v = ParamsOf(params)
+    string name = tb.FromC(nameIn)
+    string s = au.CallStr(v, name, "def")
+    s.PushByte(31)
+    s.AppendHex(math.Bits(au.CallNum(v, name, -1.5)), 16)
+    s.PushByte(31)
+    s.AppendI64(au.CallInt(v, name, -7))
+    s.PushByte(31)
+    s.PushByte(if (au.CallBool(v, name, true)) 49 else 48)
+    float x = 1.0
+    float y = 2.0
+    float z = 3.0
+    long k = -1
+    unsafe {
+        k = js.Find(v, nameIn)
+    }
+    if (k >= 0 && v.object[k as unsigned long].value.type != js.NULL) {
+        float a = 0.0
+        float b = 0.0
+        float c = 0.0
+        if (au.ReadVec3(v.object[k as unsigned long].value, ref a, ref b, ref c)) {
+            x = a
+            y = b
+            z = c
+        }
+    }
+    s.PushByte(31)
+    s.AppendHex(math.Bits(x) as unsigned long, 8)
+    s.PushByte(31)
+    s.AppendHex(math.Bits(y) as unsigned long, 8)
+    s.PushByte(31)
+    s.AppendHex(math.Bits(z) as unsigned long, 8)
+    return tb.ToC(s, out)
+}
+function JobNew(unsigned long h, unsigned char[] id, unsigned char[] command) {
+    au.JobInfo j = au.JobInfo()
+    j.id = tb.FromC(id)
+    j.command = tb.FromC(command)
+    unsafe { (*P(h)).job = j }
+}
+function JobReport(unsigned long h, double done, double outOf, unsigned char[] what) {
+    unsafe { au.Report(ref (*P(h)).job, done, outOf, tb.FromC(what)) }
+}
+function JobNote(unsigned long h, unsigned char[] line) { unsafe { au.Note(ref (*P(h)).job, tb.FromC(line)) } }
+function JobState(unsigned long h, int state, unsigned char[] resultJson) {
+    unsafe {
+        (*P(h)).job.state = state
+        (*P(h)).job.resultJson = tb.FromC(resultJson)
+    }
+}
+function JobJson(unsigned long h, bool withResult, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(au.JobJson((*P(h)).job, withResult), out) }
+}
+function JobChanges(unsigned long h) -> unsigned long { unsafe { return (*P(h)).job.changes } }
+
+export "C" "okay_debug_auto_" {
+    new = New
+    free = Free
+    add = Add
+    alias = Alias
+    list = ListC
+    describe = DescribeC
+    validate = ValidateC
+    run_check = RunCheckC
+    call_get = CallGet
+    job_new = JobNew
+    job_report = JobReport
+    job_note = JobNote
+    job_state = JobState
+    job_json = JobJson
+    job_changes = JobChanges
+}

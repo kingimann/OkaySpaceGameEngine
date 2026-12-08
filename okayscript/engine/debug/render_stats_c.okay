@@ -1,0 +1,225 @@
+module engine.debug.render_stats_c
+import okay.math
+import okay.mem
+import engine.debug.render_stats as rs
+import engine.debug.stats_overlay as so
+import engine.debug.frame_history as fh
+import engine.debug.memory_tracker as mt
+import engine.debug.debug_util as du
+import engine.okayinput.text_bytes as tb
+
+// The C interface of render_stats.okay and stats_overlay.okay (an `export "C"` list), in its own file as the other
+// ports' `*_c.okay`. A handle holds a render stats collector and the overlay's other sources (a frame history fed with
+// frame times, a memory tracker), its options and the providers' line texts. Options come in as text, fields separated
+// by 0x1f: showFps, showFrameTime, showCpuGpu, showMemory, showLeakWarning, showRender, showSpikes (0 or 1),
+// smoothFrames, topCategories, spikeFactor (decimal digits of the double's bits), graphPoints, graphMaxMs, targetMs
+// (bits). Text out goes to a buffer and its room (the whole length returned): a frame's stats as its text, '\n' and its
+// JSON; a graph as min, avg, max, target (doubles' hex bits), targetY (a float's), the unit, then each point's x and y
+// (floats' hex bits), value (hex bits) and 0 or 1, 0x1f between fields and 0x1e after the head and each point.
+//   okay_debug_render_new(historyFrames, frameCapacity, memoryHistory) -> uint64_t, free(h), begin(h), end(h),
+//   draw(h, tris, verts, instances), dispatch(h), bind(h, kind, id), texture(h, created, bytes), mesh(h, created, bytes),
+//   upload(h, bytes), readback(h, bytes), uniforms(h, n), gpu(h, ms), reset(h), current(h, out), last(h, out),
+//   history(h, max, out), estimate(w, h, bpp, mips, layers) -> uint64_t, frame(h, total, cpu, gpu),
+//   category(h, name) -> int32_t, memory(h, op, category, bytes, count) (op 0 Add, 1 Remove), memory_end(h),
+//   options(h, text), extra(h, lines), lines(h, detailed, frames, memory, render, out), frame_graph(h, frames, out),
+//   memory_graph(h, memory, out), format_count(n, out)
+// Our own code.
+
+struct Handle {
+    internal rs.Collector c
+    internal fh.History frames
+    internal mt.Tracker memory
+    internal so.Options opt
+    internal List<string> extra
+}
+function New(unsigned long historyFrames, unsigned long frameCapacity, int memoryHistory) -> unsigned long {
+    unsafe {
+        ptr<Handle> h = mem.Alloc(SizeOf<Handle>()) as ptr<Handle>
+        *h = Handle()
+        (*h).c = rs.NewCollector(historyFrames)
+        (*h).frames = fh.NewHistory(frameCapacity)
+        (*h).memory = mt.NewTracker(memoryHistory)
+        (*h).opt = so.DefaultOptions()
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Handle> p = h as ptr<Handle>
+        Handle t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Handle>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<Handle> { return h as ptr<Handle> }
+
+function Begin(unsigned long h) { unsafe { rs.BeginFrame(ref (*P(h)).c) } }
+function End(unsigned long h) { unsafe { rs.EndFrame(ref (*P(h)).c) } }
+function Draw(unsigned long h, unsigned long tris, unsigned long verts, unsigned int instances) {
+    unsafe { rs.DrawCall(ref (*P(h)).c, tris, verts, instances) }
+}
+function Dispatch(unsigned long h) { unsafe { rs.Dispatch(ref (*P(h)).c) } }
+function Bind(unsigned long h, int kind, unsigned long id) { unsafe { rs.Bind(ref (*P(h)).c, kind, id) } }
+function Texture(unsigned long h, bool created, unsigned long bytes) {
+    unsafe {
+        if (created) { rs.TextureCreated(ref (*P(h)).c, bytes) } else { rs.TextureDestroyed(ref (*P(h)).c, bytes) }
+    }
+}
+function Mesh(unsigned long h, bool created, unsigned long bytes) {
+    unsafe {
+        if (created) { rs.MeshCreated(ref (*P(h)).c, bytes) } else { rs.MeshDestroyed(ref (*P(h)).c, bytes) }
+    }
+}
+function Upload(unsigned long h, unsigned long bytes) { unsafe { rs.Upload(ref (*P(h)).c, bytes) } }
+function Readback(unsigned long h, unsigned long bytes) { unsafe { rs.Readback(ref (*P(h)).c, bytes) } }
+function Uniforms(unsigned long h, unsigned int n) { unsafe { rs.UniformSets(ref (*P(h)).c, n) } }
+function Gpu(unsigned long h, double ms) { unsafe { rs.SetGpuMs(ref (*P(h)).c, ms) } }
+function Reset(unsigned long h) { unsafe { rs.Reset(ref (*P(h)).c) } }
+function StatsText(rs.FrameStats s) -> string {
+    string t = rs.ToText(s)
+    t.PushByte(10)
+    t.Append(rs.ToJson(s))
+    return t
+}
+function CurrentC(unsigned long h, unsigned char[] out) -> unsigned long { unsafe { return tb.ToC(StatsText(rs.Current((*P(h)).c)), out) } }
+function LastC(unsigned long h, unsigned char[] out) -> unsigned long { unsafe { return tb.ToC(StatsText((*P(h)).c.last), out) } }
+function HistoryC(unsigned long h, unsigned long maxFrames, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        List<rs.FrameStats> all = rs.History((*P(h)).c, maxFrames)
+        for (unsigned long i = 0; i < all.Length(); i++) {
+            s.Append(rs.ToJson(all[i]))
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+function Estimate(int w, int hh, int bpp, bool mips, int layers) -> unsigned long { return rs.EstimateTextureBytes(w, hh, bpp, mips, layers) }
+
+function Frame(unsigned long h, double total, double cpu, double gpu) {
+    fh.Record r = fh.Record()
+    r.totalMs = total
+    r.cpuMs = cpu
+    r.gpuMs = gpu
+    unsafe { unsigned long seq = fh.Push(ref (*P(h)).frames, r) }
+}
+function CategoryC(unsigned long h, unsigned char[] name) -> int { unsafe { return mt.Category(ref (*P(h)).memory, tb.FromC(name)) } }
+function Memory(unsigned long h, int op, int category, long bytes, long count) {
+    unsafe {
+        if (op == 0) { mt.Add(ref (*P(h)).memory, category, bytes, count) } else { mt.Remove(ref (*P(h)).memory, category, bytes, count) }
+    }
+}
+function MemoryEnd(unsigned long h) { unsafe { mt.EndFrame(ref (*P(h)).memory) } }
+
+function Bits(string_view s) -> double { return math.FromBits(tb.Strtoull(s)) }
+function OptionsC(unsigned long h, unsigned char[] text) {
+    List<string> f = du.Fields(tb.FromC(text), 31)
+    so.Options o = so.DefaultOptions()
+    o.showFps = f[0] == "1"
+    o.showFrameTime = f[1] == "1"
+    o.showCpuGpu = f[2] == "1"
+    o.showMemory = f[3] == "1"
+    o.showLeakWarning = f[4] == "1"
+    o.showRender = f[5] == "1"
+    o.showSpikes = f[6] == "1"
+    o.smoothFrames = tb.Atoi(f[7])
+    o.topCategories = tb.Atoi(f[8])
+    o.spikeFactor = Bits(f[9])
+    o.graphPoints = tb.Strtoull(f[10])
+    o.graphMaxMs = Bits(f[11])
+    o.targetMs = Bits(f[12])
+    unsafe { (*P(h)).opt = o }
+}
+function Extra(unsigned long h, unsigned char[] lines) { unsafe { (*P(h)).extra = du.Records(tb.FromC(lines), 30) } }
+function SourcesOf(unsigned long h, bool frames, bool memory, bool render) -> so.Sources {
+    so.Sources s = so.Sources()
+    s.hasFrames = frames
+    s.hasMemory = memory
+    s.hasRender = render
+    unsafe {
+        if (frames) { s.frames = (*P(h)).frames.Copy() }
+        if (memory) { s.memory = (*P(h)).memory.Copy() }
+        s.renderLast = (*P(h)).c.last.Copy()
+    }
+    return s
+}
+function Lines(unsigned long h, bool detailed, bool frames, bool memory, bool render, unsigned char[] out) -> unsigned long {
+    so.Sources src = SourcesOf(h, frames, memory, render)
+    string s = string()
+    unsafe {
+        List<string> lines = so.BuildLines(src, (*P(h)).opt, detailed, (*P(h)).extra)
+        for (unsigned long i = 0; i < lines.Length(); i++) {
+            s.Append(lines[i])
+            s.PushByte(10)
+        }
+    }
+    return tb.ToC(s, out)
+}
+function Sep(ref string s) { s.PushByte(31) }
+function GraphText(so.Graph g) -> string {
+    string s = string()
+    s.AppendHex(math.Bits(g.minValue), 16)
+    Sep(ref s)
+    s.AppendHex(math.Bits(g.avgValue), 16)
+    Sep(ref s)
+    s.AppendHex(math.Bits(g.maxValue), 16)
+    Sep(ref s)
+    s.AppendHex(math.Bits(g.target), 16)
+    Sep(ref s)
+    s.AppendHex(math.Bits(g.targetY) as unsigned long, 8)
+    Sep(ref s)
+    s.Append(g.unit)
+    s.PushByte(30)
+    for (unsigned long i = 0; i < g.points.Length(); i++) {
+        ref var p = g.points.Get(i)
+        s.AppendHex(math.Bits(p.x) as unsigned long, 8)
+        Sep(ref s)
+        s.AppendHex(math.Bits(p.y) as unsigned long, 8)
+        Sep(ref s)
+        s.AppendHex(math.Bits(p.value), 16)
+        Sep(ref s)
+        s.PushByte(if (p.overTarget) 49 else 48)
+        s.PushByte(30)
+    }
+    return s
+}
+function FrameGraph(unsigned long h, bool frames, unsigned char[] out) -> unsigned long {
+    so.Sources src = SourcesOf(h, frames, false, false)
+    unsafe { return tb.ToC(GraphText(so.BuildFrameGraph(src, (*P(h)).opt)), out) }
+}
+function MemoryGraph(unsigned long h, bool memory, unsigned char[] out) -> unsigned long {
+    so.Sources src = SourcesOf(h, false, memory, false)
+    unsafe { return tb.ToC(GraphText(so.BuildMemoryGraph(src, (*P(h)).opt)), out) }
+}
+function FormatCount(unsigned long n, unsigned char[] out) -> unsigned long { return tb.ToC(so.FormatCount(n), out) }
+
+export "C" "okay_debug_render_" {
+    new = New
+    free = Free
+    begin = Begin
+    end = End
+    draw = Draw
+    dispatch = Dispatch
+    bind = Bind
+    texture = Texture
+    mesh = Mesh
+    upload = Upload
+    readback = Readback
+    uniforms = Uniforms
+    gpu = Gpu
+    reset = Reset
+    current = CurrentC
+    last = LastC
+    history = HistoryC
+    estimate = Estimate
+    frame = Frame
+    category = CategoryC
+    memory = Memory
+    memory_end = MemoryEnd
+    options = OptionsC
+    extra = Extra
+    lines = Lines
+    frame_graph = FrameGraph
+    memory_graph = MemoryGraph
+    format_count = FormatCount
+}

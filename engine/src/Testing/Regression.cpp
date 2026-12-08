@@ -1,5 +1,8 @@
 #include "okay/Testing/Regression.hpp"
 
+#include "okay/Core/NumberParse.hpp"
+#include "okay/Core/SafeCast.hpp"
+
 #include "okay/Scene/Scene.hpp"
 #include "okay/Testing/ObjectPath.hpp"
 
@@ -110,13 +113,14 @@ std::vector<Piece> Pieces(const std::string& s) {
              ((s[i] == '-' || s[i] == '+' || s[i] == '.') && i + 1 < s.size() &&
               (std::isdigit((unsigned char)s[i + 1]) || (s[i + 1] == '.' && i + 2 < s.size() && std::isdigit((unsigned char)s[i + 2])))));
         if (startsNumber) {
-            const char* begin = s.c_str() + i;
-            char* end = nullptr;
-            const double v = std::strtod(begin, &end);
-            if (end && end > begin && !(end < s.c_str() + s.size() && IsWordChar(*end) && *end != 'e' && *end != 'E')) {
+            // strtod's number by numparse::ReadDouble (Microsoft's C runtime reads "0x1p3" as 0).
+            double v = 0.0;
+            const std::size_t used = numparse::ReadDouble(std::string_view(s).substr(i), v);
+            const std::size_t end = i + used;
+            if (used > 0 && !(end < s.size() && IsWordChar(s[end]) && s[end] != 'e' && s[end] != 'E')) {
                 flush();
-                out.push_back({true, std::string(begin, (const char*)end), v});
-                i += (std::size_t)(end - begin);
+                out.push_back({true, s.substr(i, used), v});
+                i = end;
                 continue;
             }
         }
@@ -219,7 +223,8 @@ GoldenResult CompareBinary(const std::vector<std::uint8_t>& actual, const std::v
             std::memcpy(&e, &expected[i], 4);
             const bool bothNan = std::isnan(a) && std::isnan(e);
             if (bothNan || a == e || std::fabs((double)a - (double)e) <= (double)o.floatTolerance) continue;
-            note("float " + std::to_string(i / 4) + ": " + std::to_string(a) + " vs golden " + std::to_string(e));
+            // "%f" by numparse::FixedText: a NaN is written with its sign on every C runtime.
+            note("float " + std::to_string(i / 4) + ": " + numparse::FixedText(a, 6) + " vs golden " + numparse::FixedText(e, 6));
         }
     }
     for (; i < actual.size(); ++i) {
@@ -420,7 +425,7 @@ ImageCompareResult CompareImages(const Image& actual, const Image& expected, con
         }
     r.meanChannelDiff = total ? sum / (double)(total * (std::size_t)channels) : 0.0;
     const double fraction = o.maxDifferingFraction < 0.0 ? 0.0 : (o.maxDifferingFraction > 1.0 ? 1.0 : o.maxDifferingFraction);
-    const std::size_t byFraction = (std::size_t)std::floor(fraction * (double)total);
+    const std::size_t byFraction = SafeSize(std::floor(fraction * (double)total));   // a NaN fraction: 0
     const std::size_t allowed = std::max(o.maxDifferingPixels, byFraction);
     r.match = r.differingPixels <= allowed;
     if (!r.match)
@@ -460,7 +465,7 @@ bool LoadPpm(const std::string& path, Image& out, std::string* error) {
     std::string magic, ws, hs, ms;
     if (!NextToken(d, pos, magic) || (magic != "P6" && magic != "P3")) return fail("not a P6/P3 PPM");
     if (!NextToken(d, pos, ws) || !NextToken(d, pos, hs) || !NextToken(d, pos, ms)) return fail("truncated header");
-    const int w = std::atoi(ws.c_str()), h = std::atoi(hs.c_str()), maxv = std::atoi(ms.c_str());
+    const int w = numparse::Atoi(ws), h = numparse::Atoi(hs), maxv = numparse::Atoi(ms);
     if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || maxv <= 0 || maxv > 255) return fail("unsupported size or max value");
     std::vector<std::uint8_t> rgba((std::size_t)w * h * 4, 255);
     const std::size_t pixels = (std::size_t)w * h;
@@ -475,7 +480,7 @@ bool LoadPpm(const std::string& path, Image& out, std::string* error) {
         for (std::size_t i = 0; i < pixels; ++i)
             for (int c = 0; c < 3; ++c) {
                 if (!NextToken(d, pos, tok)) return fail("truncated pixel data");
-                rgba[i * 4 + (std::size_t)c] = (std::uint8_t)(std::atoi(tok.c_str()) * 255 / maxv);
+                rgba[i * 4 + (std::size_t)c] = (std::uint8_t)((long long)numparse::Atoi(tok) * 255 / maxv);   // no int overflow
             }
     }
     out.Set(w, h, std::move(rgba));

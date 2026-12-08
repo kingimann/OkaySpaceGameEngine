@@ -59,8 +59,9 @@ public function UpperAscii(unsigned char[] s, ref string out) {
 }
 
 // `s` for an XML attribute or element, added to `out`: & < > " ' as entities, the control bytes XML 1.0 does not allow
-// (below 0x20 except tab, newline and carriage return) left out, every other byte as it is.
-public function XmlEscape(unsigned char[] s, ref string out) {
+// (below 0x20 except tab, newline and carriage return) left out (or, with `bad` 0..255, written as that byte: the test
+// reports' '?'), every other byte as it is.
+public function XmlEscape(unsigned char[] s, ref string out, int bad = -1) {
     out.Reserve(out.Length() + s.length)
     foreach (c in s) {
         if (c == 38) {
@@ -75,6 +76,8 @@ public function XmlEscape(unsigned char[] s, ref string out) {
             out.Append("&apos;")
         } else if (c >= 32 || c == 9 || c == 10 || c == 13) {
             out.PushByte(c)
+        } else if (bad >= 0) {
+            out.PushByte(bad as unsigned char)
         }
     }
 }

@@ -2,6 +2,7 @@ module engine.debug.debug_util
 import okay.math
 import okay.text as tx
 import engine.core.json as js
+import engine.core.text_util as tu
 
 // The small shared helpers of the engine's debugging data layers in OkayScript (docs/status/okayscript_migration.md,
 // row "Debug, testing and automation"; design note 106 of docs/scripting/okayscript_systems_design.md), a comparative
@@ -90,4 +91,24 @@ public function AppendFixedText(ref string out, double v, unsigned long decimals
     } else {
         out.AppendFixed(v, decimals)
     }
+}
+
+// For the debug ports' C interfaces (`*_c.okay`): `s` cut at every `sep` byte, each piece a record ended by `sep` (so a
+// final piece with no `sep` after it counts only when it is not empty): "a\x1eb\x1e" -> "a", "b". A record's fields are
+// tu.SplitExact's pieces.
+public function Records(string_view s, unsigned char sep) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long a = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == sep) {
+            out.Push(string(s.ByteRange(a, i)))
+            a = i + 1
+        }
+    }
+    if (a < s.length) { out.Push(string(s.ByteRange(a, s.length))) }
+    return out
+}
+// A record's fields: every piece between `sep` bytes, empty ones too (engine.core.text_util's SplitExact).
+public function Fields(string_view s, unsigned char sep) -> List<string> {
+    unsafe { return tu.SplitExact(s.Data()[0..s.length], sep) }
 }

@@ -1,0 +1,124 @@
+module engine.debug.test_registry_c
+import okay.math
+import engine.debug.test_registry as tr
+import engine.debug.debug_util as du
+import engine.okayinput.text_bytes as tb
+
+// The C interface of test_registry.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Lists
+// come in as text, records ended by 0x1e and fields separated by 0x1f: cases "suite 0x1f name"; outcomes "status 0x1f
+// seconds 0x1f failures 0x1f notes 0x1f skip reason 0x1f error" (seconds as the decimal digits of the double's bits,
+// failures as "message 0x1c file 0x1c line" each ended by 0x1d, notes each ended by 0x1d); results "suite 0x1f name
+// 0x1f file 0x1f line 0x1f" and an outcome's fields; arguments one per record. Text out goes to a buffer and its room
+// (the whole length returned).
+//   okay_debug_tests_matches(pattern, name) -> bool, select(cases, include, exclude, out) (the full names, one per line),
+//   text_report(results, seconds, out), junit(results, seconds, root, out), result_text(results, verbose, out) (each
+//   result's line and details), main(args, cases, outcomes, seconds, junitOk, textOk, out) -> the whole length; the
+//   exit code is the first line.
+// Our own code.
+
+function Cases(string_view s) -> List<tr.Case> {
+    List<tr.Case> out = List<tr.Case>()
+    List<string> rs = du.Records(s, 30)
+    for (unsigned long i = 0; i < rs.Length(); i++) {
+        List<string> f = du.Fields(rs[i], 31)
+        tr.Case c = tr.Case()
+        c.suite = f[0].Copy()
+        if (f.Length() > 1) { c.name = f[1].Copy() }
+        out.Push(c)
+    }
+    return out
+}
+function Seconds(string_view s) -> double { return math.FromBits(tb.Strtoull(s)) }
+// An outcome's six fields from `f[at..]`.
+function OutcomeOf(List<string> f, unsigned long at) -> tr.Outcome {
+    tr.Outcome o = tr.Outcome()
+    o.status = tb.Atoi(f[at])
+    o.seconds = Seconds(f[at + 1])
+    List<string> fs = du.Records(f[at + 2], 29)
+    for (unsigned long k = 0; k < fs.Length(); k++) {
+        List<string> p = du.Fields(fs[k], 28)
+        tr.Failure x = tr.Failure()
+        x.message = p[0].Copy()
+        x.file = p[1].Copy()
+        x.line = tb.Atoi(p[2])
+        o.failures.Push(x)
+    }
+    o.notes = du.Records(f[at + 3], 29)
+    o.skipReason = f[at + 4].Copy()
+    o.error = f[at + 5].Copy()
+    return o
+}
+function Outcomes(string_view s) -> List<tr.Outcome> {
+    List<tr.Outcome> out = List<tr.Outcome>()
+    List<string> rs = du.Records(s, 30)
+    for (unsigned long i = 0; i < rs.Length(); i++) { out.Push(OutcomeOf(du.Fields(rs[i], 31), 0)) }
+    return out
+}
+function Results(string_view s) -> List<tr.Result> {
+    List<tr.Result> out = List<tr.Result>()
+    List<string> rs = du.Records(s, 30)
+    for (unsigned long i = 0; i < rs.Length(); i++) {
+        List<string> f = du.Fields(rs[i], 31)
+        tr.Outcome o = OutcomeOf(f, 4)
+        tr.Result r = tr.Result()
+        r.suite = f[0].Copy()
+        r.name = f[1].Copy()
+        r.file = f[2].Copy()
+        r.line = tb.Atoi(f[3])
+        r.status = o.status
+        r.seconds = o.seconds
+        r.failures = o.failures.Copy()
+        r.notes = o.notes.Copy()
+        r.skipReason = o.skipReason.Copy()
+        r.error = o.error.Copy()
+        out.Push(r)
+    }
+    return out
+}
+
+function MatchesC(unsigned char[] pattern, unsigned char[] name) -> bool { return tr.Matches(tb.FromC(pattern), tb.FromC(name)) }
+function SelectC(unsigned char[] cases, unsigned char[] include, unsigned char[] exclude, unsigned char[] out) -> unsigned long {
+    List<tr.Case> cs = Cases(tb.FromC(cases))
+    List<unsigned long> sel = tr.Select(cs, du.Records(tb.FromC(include), 30), du.Records(tb.FromC(exclude), 30))
+    string s = string()
+    for (unsigned long k = 0; k < sel.Length(); k++) {
+        s.Append(tr.FullName(cs[sel[k]].suite, cs[sel[k]].name))
+        s.PushByte(10)
+    }
+    return tb.ToC(s, out)
+}
+function TextReportC(unsigned char[] results, unsigned long secondsBits, unsigned char[] out) -> unsigned long {
+    return tb.ToC(tr.TextReport(Results(tb.FromC(results)), math.FromBits(secondsBits)), out)
+}
+function JUnitC(unsigned char[] results, unsigned long secondsBits, unsigned char[] root, unsigned char[] out) -> unsigned long {
+    return tb.ToC(tr.JUnitXml(Results(tb.FromC(results)), math.FromBits(secondsBits), tb.FromC(root)), out)
+}
+function ResultTextC(unsigned char[] results, bool verbose, unsigned char[] out) -> unsigned long {
+    List<tr.Result> rs = Results(tb.FromC(results))
+    string s = string()
+    for (unsigned long i = 0; i < rs.Length(); i++) {
+        tr.ResultLine(ref s, rs[i])
+        tr.AppendDetails(ref s, rs[i], verbose)
+    }
+    return tb.ToC(s, out)
+}
+function MainC(unsigned char[] args, unsigned char[] cases, unsigned char[] outcomes, unsigned long secondsBits, bool junitOk,
+               bool textOk, unsigned char[] out) -> unsigned long {
+    string text = string()
+    int code = tr.RunMain(du.Records(tb.FromC(args), 30), Cases(tb.FromC(cases)), Outcomes(tb.FromC(outcomes)),
+                          math.FromBits(secondsBits), junitOk, textOk, ref text)
+    string s = string()
+    s.AppendI64(code as long)
+    s.PushByte(10)
+    s.Append(text)
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_debug_tests_" {
+    matches = MatchesC
+    select = SelectC
+    text_report = TextReportC
+    junit = JUnitC
+    result_text = ResultTextC
+    main = MainC
+}

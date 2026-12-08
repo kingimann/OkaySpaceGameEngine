@@ -393,14 +393,37 @@ window (960 x 720 for the Loot table, 1280 x 800 for the Simulator and the devic
 Developer settings added for the screenshots (they change nothing a person sees): `OKAY_UI_BUILDSCROLL` now scrolls every Build Settings
 page, not only page 3.
 
+## Batch 20: long form labels show whole, a top bar that fits a small window, on `claude2/editor-ui-20`
+
+Checked by eye like batch 19: the editor built on Linux and photographed under Xvfb (OpenGL on Mesa) at 150% in 1280 x 800 and
+960 x 720 editor windows (1920 x 1080 and 100% for the places that must not move). "Before" is round 19's head (58967693f), "after"
+this branch. Before / after pictures: `cmp_1.5_960x720_main.png` (top bar), `cmp_1.5_1280x800_sim.png` (Simulator form),
+`cmp_1.5_960x720_items0.png` (Items path), `cmp_1.5_1280x800_filemenu.png` (File menu), `cmp_1.5_1280x800_topbar.png`.
+
+| # | Where | Problem | Fix | Test |
+|---|---|---|---|---|
+| 75 | `okayui/src/OkayUI.cpp` (`LabelColumn::placed`, new `LabelColumnWidestLabel`, `LabelColumnNoteLabel`), `okayui/src/OkayUI_Tooltips.cpp`, `editor/EditorWidgets.cpp` (`PushInspectorForm`, `FormLabel`), `editor/EditorLayoutMath.hpp` (`GrowLabelColumn`) | Long field labels were cut with "..." in the label column, at 100% too ("Bottom inset (po...", "Pixels per point /..." in the Simulator at 150%); the whole label could not be read. | Two parts, both in one shared place so every form and the Inspector get them. (1) A label cut in the column shows its whole text in a tooltip on hover; when the field asks for its own tooltip too, the two are joined (label first). `FormLabel` labels do the same. (2) OkayUI remembers the widest column label each window drew on the frame before; `PushInspectorForm` widens the column to show it whole, but never past half the width, never past 240 px times the scale, and always leaves the box column 120 px times the scale. OkayUI's own rule is unchanged (a label longer than the column is still cut; its test still checks that). **Moves at 100% only where a label was cut** (deliberate: one look, labels readable). | `editor_layout` (`GrowLabelColumn`); `okayui_windows` new suite "a cut column label shows whole on hover" (fails when the tooltip is switched off); screenshot `cmp_1.5_1280x800_sim.png` |
+| 74 | `editor/ContentEditors.cpp` (Items tab, Loot and Recipes path lines), `editor/EditorWidgets.cpp` (new `PathTextDisabled`), `editor/EditorLayoutMath.hpp` (`ShortenMiddle`) | The content file's path line ran past a narrow window's edge (150%, 960 x 720). | The path is shortened in the middle ("/tmp/claude-0/-home-user-Oka...8f1-.../content/items.okayitems") to fit the line, never through a UTF-8 character, and shows whole in a tooltip on hover; " unsaved" after it is never cut. A path that fits is unchanged. | `editor_layout` (`ShortenMiddle`); screenshot `cmp_1.5_960x720_items0.png` |
+| 77 | `editor/main.cpp` (`DrawMenuAndToolbar`, `DrawMainMenus`), `editor/EditorLayoutMath.hpp` (`PlanTopBar`) | Found here: at 150% in a 960 x 720 window the centred Play / Pause / Step group was drawn over "Plugins" and hid "Help", and the Layout dropdown covered Build. At 1280 x 800 at 150%, Play makes the readout longer ("PLAYING") and the Layout dropdown came within a few pixels of Build. | `PlanTopBar` keeps every part apart: centred when it fits (as before), else moved just enough; when that is not enough, step by step, the readout keeps only the mode ("EDIT"; the version and frame rate are in the status bar too), the three buttons get narrower, Build shows only its icon. Planned with the widest readout, so the group does not move when the frame rate changes. **At 100% in 1280 x 800 and at 150% in 1920 x 1080 the menus, the Play group and Build are pixel for pixel as before** (the readout on the right changes with the frame rate, as before); at 150% in 1280 x 800 the group sits about 60 px left of centre. | `editor_layout` (`PlanTopBar`); screenshots `cmp_1.5_960x720_main.png`, `cmp_1.5_1280x800_topbar.png` |
+| 78 | `okayui/src/OkayUI_Menus.cpp` (`menuListBegin`) | Found here: a menu bar's list that scrolls (File at 150% in an 800 px window) drew its scroll bar over the right padding, touching "Ctrl+Shift+S". | The list gets 10 px of its own for the bar, as a tall sub-menu already did (round 10). Lists that fit do not change. | `okayui_*` tests pass; screenshot `cmp_1.5_1280x800_filemenu.png` |
+
+**Tests run on this branch (Linux):** `test_editor_layout` 9757 checks, 0 failures; `test_okayui_windows` 339 checks, 0 failures
+(with the new suite; it fails with the label tooltip switched off); `test_okayui_widgets` 14559, `test_okayui_behaviour` 159,
+`test_okayui_contexts` 28, `test_okayui_golden` 15, `test_okayui_port_addpart` 28, all 0 failures; `test_okayui` all passed.
+
+**Swept at 150% and left as they are.** Hierarchy, Console (its search, filter, count chips), Project / Script Editor tabs, the Scene
+toolbar, the status bar, Edit menu and Edit > Appearance (at 960 x 720 the Appearance list opens over the Edit menu, with the Design
+cards and the Options header; it fits) are not cramped at 1280 x 800 or 960 x 720. Hierarchy names are cut with "..." in the narrow
+default column at 960 x 720 (as at 100% in a narrow column).
+
 ## Open: found, not fixed yet
 
 | # | Where | Problem | Size |
 |---|---|---|---|
-| 74 | `editor/ContentEditors.cpp` (Items tab header) | The content folder's path line is cut in a narrow window when the path is long (an absolute path). | Small |
-| 75 | label columns (OkayUI `StyleVar_LabelColumn`) | Long field labels are cut with "..." at 100% too, for example the Simulator's "Bottom inset (port...". The whole label shows only by widening the panel. A tooltip with the full label would help. | Small |
 | 76 | `editor/main.cpp` (Build Settings Xbox page) | Compiled only with `OKAY_XBOX_UWP_EXPORT`; not built or photographed in this round. | Small |
+| 79 | `editor/main.cpp` (`DrawInspector`), `editor/EditorLayoutMath.hpp` (`ComputeInspectorMetrics` "stacked") | A narrow Inspector (at 150% in a 960 x 720 window, about 300 px) is too narrow for the label column, so it falls back to the old look: labels after their boxes ("Untagged  Tag"). One style would put the label above its box instead. Needs an OkayUI "label above" mode for the column. | Medium |
+| 80 | `editor/LocalizationWindow.cpp` (`DrawLanguageToolbar`) | The top bar's language box (only in a project with languages) is drawn after Build but is not in `PlanTopBar`, so in a narrow window it can still meet the Layout dropdown. Not photographed. | Small |
 
 ## How to try
 
-Batch 1: `docs/try_it/editor-ui-1.md`. Batch 2: `docs/try_it/editor-ui-2.md`. Batch 3: `docs/try_it/editor-ui-3.md`. Batch 4: `docs/try_it/editor-ui-4.md`. Batch 5: `docs/try_it/editor-ui-5.md`. Batch 6: `docs/try_it/editor-ui-6.md`. Batch 7: `docs/try_it/editor-ui-7.md`. Batch 8: `docs/try_it/editor-ui-8.md`. Batch 9: `docs/try_it/editor-ui-9.md`. Batch 10: `docs/try_it/editor-ui-10.md`. Batch 11: `docs/try_it/editor-ui-11.md`. Batch 12: `docs/try_it/editor-ui-12.md`. Batch 13: `docs/try_it/editor-ui-13.md`. Batch 14: `docs/try_it/editor-ui-14.md`. Batch 15: `docs/try_it/editor-ui-15.md`. Batch 16: `docs/try_it/editor-ui-16.md`. Batch 17: `docs/try_it/editor-ui-17.md`. Batch 18: `docs/try_it/editor-ui-18.md`. Batch 19: `docs/try_it/editor-ui-19.md`.
+Batch 1: `docs/try_it/editor-ui-1.md`. Batch 2: `docs/try_it/editor-ui-2.md`. Batch 3: `docs/try_it/editor-ui-3.md`. Batch 4: `docs/try_it/editor-ui-4.md`. Batch 5: `docs/try_it/editor-ui-5.md`. Batch 6: `docs/try_it/editor-ui-6.md`. Batch 7: `docs/try_it/editor-ui-7.md`. Batch 8: `docs/try_it/editor-ui-8.md`. Batch 9: `docs/try_it/editor-ui-9.md`. Batch 10: `docs/try_it/editor-ui-10.md`. Batch 11: `docs/try_it/editor-ui-11.md`. Batch 12: `docs/try_it/editor-ui-12.md`. Batch 13: `docs/try_it/editor-ui-13.md`. Batch 14: `docs/try_it/editor-ui-14.md`. Batch 15: `docs/try_it/editor-ui-15.md`. Batch 16: `docs/try_it/editor-ui-16.md`. Batch 17: `docs/try_it/editor-ui-17.md`. Batch 18: `docs/try_it/editor-ui-18.md`. Batch 19: `docs/try_it/editor-ui-19.md`. Batch 20: `docs/try_it/editor-ui-20.md`.

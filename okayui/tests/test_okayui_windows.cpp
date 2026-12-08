@@ -1490,6 +1490,48 @@ void TestLabelColumn() {
     CHECK(clear);
 }
 
+// Round 20 (editor UI audit item 75): a label cut in the column shows its whole text in a tooltip on hover (a label that fits does not),
+// and LabelColumnWidestLabel tells the host how wide the window's widest column label wanted to be (its width and the 8 px gap).
+void TestLabelColumnTooltip() {
+    RUN_SUITE("windows: a cut column label shows whole on hover; the widest label is reported");
+    Reset();
+    Sim sim(640, 480);
+    bool enabled = false, other = false;
+    const char* second = "A label far too long for the column";
+    UI::Rect re{}, r2{};
+    float left = 0.0f, widest = 0.0f;
+    auto ui = [&] {
+        if (BeginFieldsWindow()) {
+            left = UI::GetCursorScreenPos().x;
+            widest = UI::LabelColumnWidestLabel();
+            UI::Checkbox("Enabled", &enabled);   re = UI::GetItemRect();
+            UI::Checkbox(second, &other);        r2 = UI::GetItemRect();
+        }
+        EndFieldsWindow();
+    };
+    sim.Frames(3, ui);
+    CHECK(widest > 128.0f);   // the long label wants more than the 120 px column
+    // the pixels right of the column, just under the pointer (where a tooltip goes), with the pointer on a row's label
+    auto shot = [&](const char* label2, bool onSecond) {
+        second = label2;
+        sim.Frames(2, ui);
+        const float y = onSecond ? CenterY(r2) : CenterY(re);
+        sim.Move(left + 10.0f, y); sim.Frames(2, ui);
+        const Bitmap& b = sim.Draw(0, 0, 0);
+        std::vector<unsigned> px;
+        for (int yy = (int)y + 18; yy < (int)y + 30; ++yy)
+            for (int xx = (int)left + 130; xx < (int)left + 300; ++xx) px.push_back(PixelAt(b, xx, yy));
+        return px;
+    };
+    auto differ = [](const std::vector<unsigned>& a, const std::vector<unsigned>& b) {
+        int n = 0; for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) n += a[i] != b[i]; return n; };
+    const std::vector<unsigned> cut = shot("A label far too long for the column", true), fits = shot("Short", true);
+    CHECK(differ(cut, fits) > 50);   // the cut label draws its tooltip; one that fits does not
+    const std::vector<unsigned> e1 = shot("A label far too long for the column", false), e2 = shot("Short", false);
+    CHECK(differ(e1, e2) == 0);      // on "Enabled" (it fits): no tooltip either way
+    second = "A label far too long for the column";
+}
+
 // Round 7: a labelled field put with SameLine after a field whose label is in the column (the Mesh Renderer's Cast Shadows, then Receive
 // Shadows) gets a row of its own with its label in the column too; a field after SameLine on a row the column did not start keeps the
 // plain layout (its label on the right), and so does one with no visible label.
@@ -2117,6 +2159,7 @@ int main() {
     TestTabBarSlides();
     TestLabelColumn();
     TestLabelColumnSameLine();
+    TestLabelColumnTooltip();
     TestFrameBorder();
     TestTallModalScrolls();
     TestNextItemWidthMinusOne();

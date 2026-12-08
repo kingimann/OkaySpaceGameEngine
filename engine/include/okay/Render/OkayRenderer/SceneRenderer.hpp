@@ -134,6 +134,7 @@ public:
         std::uint32_t items = 0;           ///< visible items drawn in the colour pass
         std::uint32_t shadowCasters = 0;   ///< draws in the shadow views
         std::uint32_t cascades = 0;
+        std::uint32_t fogCascades = 0;           ///< a traced frame's sun cascades, drawn for the volumetric fog only (views 62-65)
         std::uint32_t lights = 0;
         std::uint32_t meshUploads = 0;     ///< static meshes uploaded this frame
         std::uint32_t textures = 0;        ///< pictures on the device

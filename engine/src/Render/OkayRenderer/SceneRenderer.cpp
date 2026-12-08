@@ -40,6 +40,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <map>
 #include <cmath>
 #include <cstring>
 
@@ -63,6 +64,9 @@ constexpr std::uint16_t kPostView = kColorView + 8;      // the post chain's fir
 // Ray-traced global illumination: the probes' rays and their update take the last two local-tile views (a traced frame
 // then draws at most 62 local tiles).
 constexpr std::uint16_t kGIRayView = kSkyViewBase - 2, kGIUpdateView = kSkyViewBase - 1;
+// In a traced frame with the froxel fog: the sun's cascades for the fog only (lit takes the rays' shadow), in the local
+// tile views just below the GI's (views 0-3, the cascades' own, are the trace passes').
+constexpr std::uint16_t kFogCascadeView = kGIRayView - 4;
 constexpr int kFloatsPerVertex = kSceneFloatsPerVertex;   // SceneVertexLayout: position 3, normal 3, tangent 3, uv 2, colour 4
 
 // The engine's clip space (OpenGL's: z from -w to w) to the device's: 0..w where the device wants it (Caps::homogeneousDepth).
@@ -1199,21 +1203,25 @@ void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassP
     const auto& items = visibility::Current().items;
     // Copies of one static mesh (the colour pass's rule: no skinning, no deforming, not batched) are grouped by their
     // mesh entry and drawn as one instanced draw each (instProg); the rest one by one.
+    // Copies that share the draw's per-item uniforms only: the reflection pass's roughness comes from the shininess, so
+    // copies with another shininess are another group (one roughness for a whole group gave the wrong blur to all but one).
     std::vector<std::pair<const MeshEntry*, std::vector<std::size_t>>> groups;
-    std::unordered_map<const MeshEntry*, std::size_t> groupOf;
+    std::map<std::pair<const MeshEntry*, float>, std::size_t> groupOf;
     for (std::size_t k = 0; k < items.size(); ++k) {
         const visibility::Item& it = items[k];
         GameObject* go = it.go;
         MeshRenderer* mr = it.mr;
         if (!go || !mr || !it.mesh || mr->wireframe || (mr->color.a < 0.999f) != seeThrough) continue;
+        if (!it.batched && go->GetComponent<Decal>() != nullptr) continue;   // a Decal's cut mesh: lit projects the decal
         if (!pick(it)) continue;
         const Mesh& mesh = *it.mesh;
         if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
         if (instProg && instProg->Valid() && !it.batched && go->GetComponent<Character>() == nullptr &&
             go->GetComponent<SkinnedMesh>() == nullptr) {
             if (const MeshEntry* e = MeshFor(mesh, false)) {
-                auto g = groupOf.find(e);
-                if (g == groupOf.end()) { groupOf.emplace(e, groups.size()); groups.push_back({e, {k}}); }
+                const std::pair<const MeshEntry*, float> key{e, mr->shininess};
+                auto g = groupOf.find(key);
+                if (g == groupOf.end()) { groupOf.emplace(key, groups.size()); groups.push_back({e, {k}}); }
                 else groups[g->second].second.push_back(k);
                 continue;
             }
@@ -1995,6 +2003,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // ---- the sun's cascades -------------------------------------------------------------------------------------------
     ShadowPlan plan;
     bool shadowOn = false, localOn = false;
+    bool fogCascades = false;   // a traced frame's cascades, drawn for the volumetric fog only
     if (ShadowsEnabled()) {
         const int maxTex = (int)std::min<std::uint32_t>(caps.maxTextureSize ? caps.maxTextureSize : 4096u, 8192u);
         // With the light clusters every light may cast and the local atlas may grow to 8 x 8 tiles; the fixed list: 16, 4 x 4.
@@ -2002,8 +2011,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     &m_lightImportance);
         if (m_rtFrame) RayTracingPickLocal(plan, lights);   // spot / point lights whose shadows the rays trace (no tiles)
         const int S = plan.cascadeSize;
-        if (plan.cascades > 0 && S > 0 && !m_rtFrame && EnsureShadowAtlas(S * plan.cascades, S)) {
-            shadowOn = true;
+        const bool forFog = m_rtFrame && volOn && plan.cascades <= 4;
+        if (plan.cascades > 0 && S > 0 && (!m_rtFrame || forFog) && EnsureShadowAtlas(S * plan.cascades, S)) {
+            shadowOn = !m_rtFrame;
+            fogCascades = m_rtFrame;
+            const std::uint16_t view0 = m_rtFrame ? kFogCascadeView : 0;
             m_cullActive = GpuShadowCulling() && GpuCastersPrepare(scene, ignore, plan);
             for (int c = 0; c < plan.cascades; ++c) {
                 // Every cascade view covers the whole atlas, scissored to its tile; the first clears the atlas once.
@@ -2012,14 +2024,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 v.width = S * plan.cascades; v.height = S;
                 v.scissorX = c * S; v.scissorY = 0; v.scissorWidth = S; v.scissorHeight = S;
                 v.clearDepth = c == 0;
-                m_dev.SetView((std::uint16_t)c, v);
+                const std::uint16_t cv0 = (std::uint16_t)(view0 + c);
+                m_dev.SetView(cv0, v);
                 const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;
-                DrawCasters((std::uint16_t)c, scene, ignore, plan.cascade[c].vp, cascadeToDevice, nullptr,
+                DrawCasters(cv0, scene, ignore, plan.cascade[c].vp, cascadeToDevice, nullptr,
                             SmallCasterTexels() * plan.cascade[c].texelWorld);
-                if (m_cullActive) GpuCastersDraw((std::uint16_t)c, c, cascadeToDevice * plan.cascade[c].vp);
+                if (m_cullActive) GpuCastersDraw(cv0, c, cascadeToDevice * plan.cascade[c].vp);
             }
             m_cullActive = false;
-            m_stats.cascades = (std::uint32_t)plan.cascades;
+            (shadowOn ? m_stats.cascades : m_stats.fogCascades) = (std::uint32_t)plan.cascades;
         }
         // Spot / point / area lights: one perspective tile per spot light, six per point / area light (cube faces), in
         // the local atlas (PlanShadows assigns the tiles; the OpenGL renderer's local pass). One view per tile.
@@ -2035,6 +2048,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 for (int f = 0; f < ls.tiles; ++f) {
                     const int t = ls.firstTile + f;
                     if (m_giFrame && kLocalViewBase + t >= kGIRayView) continue;   // (those views are the probes')
+                    if (fogCascades && kLocalViewBase + t >= kFogCascadeView) continue;   // (and these the fog's cascades)
                     if (t < 0 || t >= G * G) continue;
                     const std::uint16_t view = (std::uint16_t)(kLocalViewBase + t);
                     ViewDesc v;   // the whole atlas, scissored to the tile; the first tile's view clears it once
@@ -2746,8 +2760,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                                                              envOn ? m_env.Cube() : m_env.BlackCube(), envOn, hdr,
                                                              (float)(CubePrefilter::kSpecLevels - 1));
             if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.ssr = true; m_stats.screenPasses += 1 + (std::uint32_t)m_screenFx.LastPasses(); }
-            if (o.Valid() && m_screenFx.SsrMask().Valid()) m_rtSsrMaskFrame = m_frame;
             else Log::Error("[OkayRenderer] screen-space reflections: ", m_screenFx.Error());
+            // (Its hit mask is drawn only for a traced frame; without one, no mask and nothing to report.)
+            if (o.Valid() && m_screenFx.SsrMask().Valid()) m_rtSsrMaskFrame = m_frame;
         }
     }
     // ---- volumetric fog: the froxel grid (compute), applied by distance --------------------------------------------------
@@ -2805,11 +2820,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             vi.cloudRect[0] = cloudRect[0]; vi.cloudRect[1] = cloudRect[1]; vi.cloudRect[2] = cloudRect[2];
             for (int k = 0; k < 4; ++k) vi.cloudUv[k] = ldClouds[k];
         }
-        if (shadowOn) {
+        if (shadowOn || fogCascades) {
             vi.cascades = plan.cascades;
             vi.cascadeMatrices = casM;
             vi.cascadeSpheres = casSphere;
-            vi.shadowMap = shadowTex;
+            vi.shadowMap = shadowOn ? shadowTex : m_dev.RenderTargetDepth(m_shadow);
         }
         if (localOn) {
             vi.localMatrices = localM;
@@ -3077,6 +3092,7 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         const MeshRenderer* mr = nullptr;
         const Mesh* mesh = vis.OpaqueAnyView(go, ignore, &mr);
         if (!mesh || !mr) continue;
+        if (go->GetComponent<Decal>() != nullptr) continue;   // a Decal's cut mesh is not a surface (lit projects the decal)
         RayMaterial mat;
         mat.albedo = Vec3{mr->color.r, mr->color.g, mr->color.b};
         RayAtlasTile(mr->texture, mat.tile);

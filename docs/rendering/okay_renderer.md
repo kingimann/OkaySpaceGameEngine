@@ -863,7 +863,8 @@ area lights; MSAA edges read the nearest pixel's traced value. Direct3D 11 /
 4. *GI in the volumetric fog.* The fog has no harmonics grid to write into (it never read one), so the traced probes
    go to it directly: volfog reads the probes buffer (`u_vfGi*`), and each froxel's in-scattered light is scaled by its
    probes' mean radiance. In a traced frame there are no sun cascades, so the probes' first ray goes to the sun and its
-   share of hits is stored in the probe; the fog uses that for the sun. Its light shafts are as fine as the probe spacing.
+   share of hits is stored in the probe; the fog uses that for the sun when it has no cascades. (Since the courtyard test the
+   sun's cascades are drawn for the fog in traced frames, "All of it together".)
 5. *Skinning on the GPU for the rays.* rtskin.okayshader (compute) replaces the CPU copy. MODE 0 runs once a triangle:
    it blends each corner by its four joints' matrices (the same sum as the SKINNED programs) and writes the triangle's
    records into the ray scene buffer. MODE 1 then refits the tree one depth at a time from the deepest: a leaf's box is
@@ -897,8 +898,7 @@ occlusion 12 bits each, distance as a 12-bit log code with 0.34 % steps, the ref
 
 **Round 3 not done:** the history is rejected only by distance (a camera cut at the same distance keeps a frame of old
 light until the clip catches it); glossy is one ray a pixel a frame, so rough reflections are grainy while the camera
-moves (the 960 x 540 glossy picture shows dither at the reflection's edges); the fog's light shafts in traced frames are
-only as fine as the probes; GPU skinning keeps the CPU copy's bind-pose records in RayScene's own data (`RayScene::Trace`
+moves (the 960 x 540 glossy picture shows dither at the reflection's edges); GPU skinning keeps the CPU copy's bind-pose records in RayScene's own data (`RayScene::Trace`
 on the CPU sees the bind pose for these meshes). Direct3D 11 / 12, Vulkan, Metal: unverified (compiled only).
 
 Written from: T. Kay and J. Kajiya 1986 (slab test), T. Moller and B. Trumbore 1997 (ray-triangle test), J. D.
@@ -1309,6 +1309,52 @@ noon, sunset and cloudy, each with the atmosphere and the clouds on and off.
 Not done: never run on Direct3D / Vulkan / Metal; the clouds are not in the volumetric fog as a medium (only their shadow
 is); the cloud shadow covers 8 km around the camera; from above or inside the layer the clouds stay behind every mesh; the
 environment's clouds do not drift between bakes; no night sky from the atmosphere (the moon), the stars stay as they were.
+
+## All of it together: the courtyard (branch `local/okr7-mix`, 2026-12-08)
+
+Every recent part had been tested on its own. `okay_renderer_gl` now draws one scene with all of them on at once
+("everything at once: the courtyard ..."): ray tracing and its GI, clustered decals (one low enough for the floor to
+reflect it), a glass block, a clear-coat ball, the physical sky with volumetric clouds at sunset, TAA, SSR and the
+volumetric fog, a street lamp with a traced soft shadow, and a glowing red sail above the courtyard, outside the frame.
+Built-in meshes only (`BuildCourtyard` in the test). It checks: drawn with every part active, no black pixel (a NaN shows
+as black), nothing logged; each part's own effect (the decal's blue, the glass's offset against the same glass with an
+index of 1, the clear coat's highlight, the sail only in the traced floor reflection, the red wall's GI bleed, the
+clouds' shadow); and that turning decals, glass or clear coat off changes only their own region on screen and its mirror
+image in the floor. Without the rays that is exact (0 pixels outside); with them the allowance is what the GI's probes
+move by on their own over the same frames.
+
+**What it found, fixed here:**
+- A Decal's own cut mesh (the older renderers' way of drawing a decal) was in the ray scene and in the trace passes;
+  with it the traced sun shadows vanished from the whole courtyard. lit projects the decal itself, so the cut mesh is now
+  left out of both, as it already was from the colour pass.
+- The trace passes drew copies of one mesh as one instanced draw with the first copy's roughness: a glossy floor drawn
+  with a glass block's roughness reflected sharply or not depending on which came first. Copies are now grouped by mesh
+  and shininess.
+- Without the rays, every frame logged "screen-space reflections:" with no message (an `else` that belonged to the SSR
+  result had ended up on the hit-mask line).
+- SSR drew stripes along a glossy floor: every pixel started its march at the same place, and a step was longer than the
+  thickness, so rays jumped past surfaces. Each pixel now starts at its own place (interleaved gradient noise, moved every
+  frame) and a step counts as thick enough.
+- In a traced frame the volumetric fog had no sun shadow but the probes' (as coarse as their spacing). The sun's cascades
+  are now drawn in a traced frame too when the froxel fog runs, for the fog only (views 62-65; lit keeps the rays'
+  shadow). `Stats::fogCascades`.
+- With no probe grid of its own a scene's GI grid spans everything the rays can hit; over a 200 m ground the probes were
+  25 m apart and the courtyard got no bounce. Not changed: the courtyard sets its own grid (`renderSettings.probes`).
+
+**Numbers** (Linux, OpenGL on llvmpipe, 256 x 144, each picture the mean of the last 8 of 16-48 frames): decal blue
+over red 85 (off -47); the post through the glass at column 149.70 against 148.58 through glass of index 1; the clear
+coat's brightest point 183.6 against 167.3; the sail's reflection red over green 28 traced, 12 without the rays; the
+floor by the red wall red over green 48 with GI, 22 without; the sunlit floor 160.3 under an overcast sky, 221.8 without
+clouds (the sun raised to 40 degrees for this: at sunset the clouds that shade a point are past the 8 km shadow map).
+Turning off decals / glass / clear coat changed 601 / 822 / 30 of their own pixels and 202 / 196 / 121 outside (the
+probes alone moved 145 / 112 / 247 there); without the rays 506 / 803 / 25 inside and 0 outside.
+
+**Showcase** (`OKAY_TEST_SHOTS`): the courtyard at 1280 x 720 at sunset with everything on, and with everything new off
+(no rays, GI, SSR, TAA, froxel fog, physical sky, clouds, glass, clear coat or light clusters). Not done: light shafts
+through the window do not show at the thin fog the decals' colours need; the physical sky at a 3.4 degree sun stays blue
+overhead with a warm horizon (the analytic sky in the "off" picture is the redder one); the glass block's top shows a
+speckle of traced reflection; the red wall's reflection at the floor's right edge has a stepped edge. Not saved as an
+example scene.
 
 ## Next: the plan after stage 3 (item 6)
 

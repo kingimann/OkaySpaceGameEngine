@@ -192,6 +192,435 @@ bool Near(const std::uint8_t* px, int r, int g, int b, int tol) {
     return std::abs(px[0] - r) <= tol && std::abs(px[1] - g) <= tol && std::abs(px[2] - b) <= tol;
 }
 
+// ---- Everything at once: the courtyard (docs/rendering/okay_renderer.md, "All of it together") -----------------------
+// One scene with every recent part of OkayRenderer in it: ray tracing (sun and lamp shadows, glossy reflections) and its
+// global illumination, clustered decals, a glass panel, a clear-coat ball, the physical sky with volumetric clouds at
+// sunset, TAA, SSR and the volumetric fog. A low wall with a window stands in the sun on the left (light shafts in the
+// fog), a terracotta wall on the right throws red light on the floor, a red sail stretched above the courtyard (out of
+// the frame) shows only in the floor's traced reflection. Built-in meshes only.
+struct Courtyard {
+    GameObject* glass = nullptr;
+    GameObject* coat = nullptr;
+    GameObject* sail = nullptr;
+    GameObject* sun = nullptr;
+    std::vector<GameObject*> decals;
+    Vec3 eye{0.8f, 1.9f, 7.5f}, target{0.0f, 0.5f, -2.5f};
+};
+
+MeshRenderer* CourtyardBox(Scene& s, const char* name, Vec3 pos, Vec3 scale, Color c, Mesh mesh = Mesh::Cube(1.0f)) {
+    GameObject* g = s.CreateGameObject(name);
+    auto* mr = g->AddComponent<MeshRenderer>();
+    mr->mesh = std::move(mesh);
+    mr->color = c;
+    g->transform->localPosition = pos;
+    g->transform->localScale = scale;
+    return mr;
+}
+
+void BuildCourtyard(Scene& s, Courtyard& c, float cloudCover) {
+    // The floor: warm stone, glossy (traced reflections blur with its roughness).
+    MeshRenderer* floor = CourtyardBox(s, "Floor", Vec3{0, -0.1f, -1.0f}, Vec3{200.0f, 0.2f, 200.0f}, Color{0.50f, 0.46f, 0.42f, 1.0f});
+    floor->specular = 0.3f; floor->shininess = 400.0f;
+    // The back wall (decals on it), the terracotta wall on the right, the low wall with a window on the left.
+    CourtyardBox(s, "Back wall", Vec3{0, 2.25f, -6.4f}, Vec3{15.0f, 4.5f, 0.4f}, Color{0.82f, 0.77f, 0.68f, 1.0f});
+    CourtyardBox(s, "Red wall", Vec3{6.8f, 1.75f, -2.4f}, Vec3{0.4f, 3.5f, 8.0f}, Color{0.72f, 0.24f, 0.16f, 1.0f});
+    const Color stone{0.74f, 0.70f, 0.62f, 1.0f};
+    const float wx = -4.6f, wz0 = -5.0f, wz1 = 0.0f, oz0 = -3.4f, oz1 = -2.0f, oy0 = 1.3f, oy1 = 3.0f, top = 4.0f;
+    CourtyardBox(s, "Window wall low", Vec3{wx, oy0 * 0.5f, (wz0 + wz1) * 0.5f}, Vec3{0.35f, oy0, wz1 - wz0}, stone);
+    CourtyardBox(s, "Window wall high", Vec3{wx, (oy1 + top) * 0.5f, (wz0 + wz1) * 0.5f}, Vec3{0.35f, top - oy1, wz1 - wz0}, stone);
+    CourtyardBox(s, "Window wall back", Vec3{wx, (oy0 + oy1) * 0.5f, (wz0 + oz0) * 0.5f}, Vec3{0.35f, oy1 - oy0, oz0 - wz0}, stone);
+    CourtyardBox(s, "Window wall front", Vec3{wx, (oy0 + oy1) * 0.5f, (oz1 + wz1) * 0.5f}, Vec3{0.35f, oy1 - oy0, wz1 - oz1}, stone);
+    // A dark post behind the glass (the glass's offset shows on its edge), the glass panel, the clear-coat ball.
+    CourtyardBox(s, "Post", Vec3{1.9f, 1.5f, -3.2f}, Vec3{0.3f, 3.0f, 0.3f}, Color{0.12f, 0.11f, 0.10f, 1.0f});
+    MeshRenderer* g = CourtyardBox(s, "Glass", Vec3{1.7f, 1.1f, -1.2f}, Vec3{1.4f, 2.2f, 0.4f}, Color::White);   // a thick block
+    g->specular = 0.5f; g->roughness = 0.05f; g->transmission = 1.0f; g->ior = 1.5f; g->thickness = 0.4f;
+    g->attenuationColor = Color{0.75f, 0.9f, 0.95f, 1.0f}; g->attenuationDistance = 0.6f;
+    c.glass = g->gameObject;
+    c.glass->transform->localRotation = Quat::Euler(0, 40.0f, 0);
+    MeshRenderer* ball = CourtyardBox(s, "Coat ball", Vec3{-1.4f, 0.65f, 1.6f}, Vec3{1.3f, 1.3f, 1.3f}, Color{0.04f, 0.10f, 0.42f, 1.0f},
+                                      Mesh::Sphere(0.5f, 48, 32));
+    ball->specular = 0.5f; ball->roughness = 0.55f; ball->clearCoat = 1.0f; ball->clearCoatRoughness = 0.04f;
+    c.coat = ball->gameObject;
+    // The sail: out of the frame above the courtyard; only the floor's reflection rays find it.
+    MeshRenderer* sail = CourtyardBox(s, "Sail", Vec3{0.3f, 7.4f, -3.6f}, Vec3{5.0f, 0.08f, 0.6f}, Color{0.85f, 0.16f, 0.12f, 1.0f});
+    sail->emissive = Color{1.0f, 0.15f, 0.06f, 1.0f};   // a glowing red canopy (lit from inside: its underside shows)
+    c.sail = sail->gameObject;
+    // A street lamp with a bench beside it: the lamp's traced soft shadow.
+    Mesh lampMesh = Mesh::StreetLamp();
+    float lampTop = 0.0f;
+    for (const Vec3& v : lampMesh.vertices) lampTop = std::max(lampTop, v.y);
+    CourtyardBox(s, "Lamp", Vec3{4.0f, 0.0f, 1.2f}, Vec3{1, 1, 1}, Color{0.15f, 0.15f, 0.16f, 1.0f}, lampMesh);
+    CourtyardBox(s, "Bench", Vec3{3.2f, 0.0f, 2.2f}, Vec3{1, 1, 1}, Color{0.45f, 0.30f, 0.18f, 1.0f}, Mesh::Bench());
+    GameObject* lamp = s.CreateGameObject("Lamp light");
+    Light* ll = lamp->AddComponent<Light>();
+    ll->type = Light::Type::Point;
+    ll->color = Color{1.0f, 0.72f, 0.42f, 1.0f};
+    ll->intensity = 2.2f; ll->range = 7.0f; ll->castShadows = true; ll->shadowSoftness = 0.8f;
+    lamp->transform->localPosition = Vec3{4.0f, std::max(lampTop - 0.25f, 1.5f), 1.2f};
+    // Decals on the back wall: a blue banner, a gold band low enough for the floor to reflect it, a green square.
+    struct D { Vec3 at; Vec3 size; Color tint; };
+    const D decals[3] = {{Vec3{-1.8f, 2.7f, -5.6f}, Vec3{2.4f, 1.6f, 1.0f}, Color{0.10f, 0.25f, 0.85f, 1.0f}},
+                         {Vec3{2.2f, 0.9f, -5.6f}, Vec3{5.0f, 0.35f, 1.0f}, Color{0.95f, 0.70f, 0.10f, 1.0f}},
+                         {Vec3{3.8f, 2.9f, -5.6f}, Vec3{1.0f, 1.0f, 1.0f}, Color{0.15f, 0.65f, 0.25f, 1.0f}}};
+    for (const D& d : decals) {
+        GameObject* go = s.CreateGameObject("Decal");
+        go->transform->localPosition = d.at;
+        go->transform->localRotation = Quat::Euler(0, 180.0f, 0);
+        if (go->transform->Forward().z > 0.0f) go->transform->localRotation = Quat::Euler(0, 0, 0);   // projecting along -z
+        auto* dc = go->AddComponent<Decal>();
+        dc->size = d.size;
+        dc->tint = d.tint;
+        c.decals.push_back(go);
+    }
+    // The sun low in the west (from -x, a little from behind), the sunset sky with clouds, fog in the air.
+    c.sun = s.CreateGameObject("Sun");
+    Light* sl = c.sun->AddComponent<Light>();
+    sl->intensity = 5.0f; sl->ambient = 0.2f; sl->shadowSoftness = 0.25f;   // (the air reddens and dims it near the horizon)
+    c.sun->transform->localRotation = Quat::LookRotation(Vec3{1.0f, -0.06f, 0.10f}.Normalized());
+    auto& rs = s.renderSettings;
+    rs.skybox = true;
+    rs.skyMode = Scene::RenderSettings::SkyProcedural;
+    rs.cloudCover = cloudCover;
+    rs.cloudDensity = 0.7f;
+    rs.cloudSpeed = 0.0f;
+    rs.cloudScale = 2.0f;   // (with the pinned clock: the courtyard in sunshine between the clouds)
+    rs.tonemap = true;
+    rs.fog = true;
+    rs.fogMode = Scene::RenderSettings::FogExponential;
+    rs.fogDensity = 0.01f;
+    rs.fogColor = Color{0.42f, 0.38f, 0.36f, 1.0f};
+    rs.ambientMode = Scene::RenderSettings::AmbientHemisphere;
+    // The light-probe grid over the courtyard (the rays' GI lights it; without one the grid would be placed over
+    // everything the rays can hit, the whole 200 m ground, and its probes would be 25 m apart).
+    rs.probes.origin = Vec3{-6.0f, 0.6f, -5.5f};
+    rs.probes.spacing = 1.5f;
+    rs.probes.nx = 9; rs.probes.ny = 3; rs.probes.nz = 8;
+}
+
+// Switches everything this test combines on (on = true) or back to how it was.
+struct ComboSwitches {
+    bool rt = false, gi = false, shadows = false, sky = false;
+    SceneRenderer::ScreenSettings screen;
+};
+
+// The pixel a world point lands on in RenderScene's read-back (top row first); -1 off the picture.
+long CourtyardPixel(const Mat4& vp, int W, int H, Vec3 p) {
+    const Vec4 c = vp * Vec4{p, 1.0f};
+    if (c.w <= 0.0f) return -1;
+    const int x = (int)std::floor((c.x / c.w * 0.5f + 0.5f) * W), yUp = (int)std::floor((c.y / c.w * 0.5f + 0.5f) * H);
+    if (x < 0 || x >= W || yUp < 0 || yUp >= H) return -1;
+    const int y = H - 1 - yUp;   // RenderScene's read-back: its top row first
+    return (long)(((std::size_t)y * W + (std::size_t)x) * 4);
+}
+
+// The read-back's pixels a world box covers on screen (its 8 corners' rectangle, `margin` pixels wider), and the same for
+// its mirror image in the floor (y -> -y) when `mirror`: where turning that object's feature off may change the picture.
+std::vector<char> CourtyardRegion(const Mat4& vp, int W, int H, const std::vector<std::pair<Vec3, Vec3>>& boxes,
+                                  int margin, bool mirror) {
+    std::vector<char> in((std::size_t)W * H, 0);
+    for (const auto& b : boxes)
+        for (int m = 0; m < (mirror ? 2 : 1); ++m) {
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+            bool behind = false;
+            for (int k = 0; k < 8; ++k) {
+                Vec3 p{(k & 1) ? b.second.x : b.first.x, (k & 2) ? b.second.y : b.first.y, (k & 4) ? b.second.z : b.first.z};
+                if (m == 1) p.y = -p.y;
+                const Vec4 c = vp * Vec4{p, 1.0f};
+                if (c.w <= 0.01f) { behind = true; break; }
+                const float x = (c.x / c.w * 0.5f + 0.5f) * W, yUp = (c.y / c.w * 0.5f + 0.5f) * H;
+                x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, yUp); y1 = std::max(y1, yUp);
+            }
+            if (behind) { std::fill(in.begin(), in.end(), 1); continue; }
+            for (int yUp = std::max(0, (int)y0 - margin); yUp <= std::min(H - 1, (int)y1 + margin); ++yUp)
+                for (int x = std::max(0, (int)x0 - margin); x <= std::min(W - 1, (int)x1 + margin); ++x)
+                    in[(std::size_t)(H - 1 - yUp) * W + (std::size_t)x] = 1;   // (top row first)
+        }
+    return in;
+}
+
+// Pixels outside `region` whose colour changed by more than `limit` in any channel between two pictures.
+int CourtyardChangedOutside(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, const std::vector<char>& region, int limit) {
+    int n = 0;
+    for (std::size_t i = 0; i < region.size() && i * 4 + 2 < a.size() && i * 4 + 2 < b.size(); ++i) {
+        if (region[i]) continue;
+        for (int ch = 0; ch < 3; ++ch)
+            if (std::abs((int)a[i * 4 + ch] - (int)b[i * 4 + ch]) > limit) { ++n; break; }
+    }
+    return n;
+}
+
+std::pair<Vec3, Vec3> CourtyardBounds(GameObject* go) {
+    const MeshRenderer* mr = go->GetComponent<MeshRenderer>();
+    Vec3 mn{1e9f, 1e9f, 1e9f}, mx{-1e9f, -1e9f, -1e9f};
+    const Mat4 m = go->transform->LocalToWorldMatrix();
+    if (mr)
+        for (const Vec3& v : mr->mesh.vertices) { const Vec3 w = m.MultiplyPoint(v); mn = Vec3::Min(mn, w); mx = Vec3::Max(mx, w); }
+    return {mn, mx};
+}
+
+std::pair<Vec3, Vec3> CourtyardDecalBounds(GameObject* go) {
+    const Decal* d = go->GetComponent<Decal>();
+    Vec3 mn{1e9f, 1e9f, 1e9f}, mx{-1e9f, -1e9f, -1e9f};
+    const Mat4 m = go->transform->LocalToWorldMatrix();
+    for (int k = 0; k < 8; ++k) {
+        const Vec3 p = m.MultiplyPoint(Vec3{(k & 1) ? d->size.x * 0.5f : -d->size.x * 0.5f, (k & 2) ? d->size.y * 0.5f : -d->size.y * 0.5f,
+                                            (k & 4) ? d->size.z : 0.0f});
+        mn = Vec3::Min(mn, p); mx = Vec3::Max(mx, p);
+    }
+    return {mn, mx};
+}
+
+// Every feature on (`on`), or the state before (restored from `keep`).
+void CourtyardSwitches(SceneRenderer& sc, bool on, ComboSwitches& keep) {
+    if (on) {
+        keep.rt = SceneRenderer::RayTracing(); keep.gi = SceneRenderer::RayTracedGI(); keep.shadows = ShadowsEnabled();
+        keep.sky = SkyPassEnabled(); keep.screen = sc.Screen();
+        SceneRenderer::RayTracing() = true;
+        SceneRenderer::RayTracedGI() = true;
+        ShadowsEnabled() = true;
+        SkyPassEnabled() = true;
+        sc.Screen().antiAliasing = AntiAliasing::Temporal;
+        sc.Screen().ssr.on = true;
+        sc.Screen().fog.on = true;
+        sc.Screen().sky = SkySettings();
+        sc.Screen().sky.clockSeconds = 0.0;   // pinned: the same clouds every run
+        sc.Screen().sky.atmosphere = true;
+        sc.Screen().sky.clouds = true;
+    } else {
+        SceneRenderer::RayTracing() = keep.rt; SceneRenderer::RayTracedGI() = keep.gi; ShadowsEnabled() = keep.shadows;
+        SkyPassEnabled() = keep.sky; sc.Screen() = keep.screen;
+    }
+}
+
+void CombinationTest(OkayRenderer& r, const char* shots, const float clear[4]) {
+    SceneRenderer* sc = r.Scene3D();
+    if (!sc || !r.GetDevice()->GetComputeCaps().compute || !sc->RayTracingReady()) {
+        std::printf("  (no compute or no ray tracing here: not run)\n");
+        return;
+    }
+    ComboSwitches keep;
+    CourtyardSwitches(*sc, true, keep);
+    // Every warning or error the renderer logs while drawing it.
+    std::vector<std::string> logged;
+    const Log::Sink oldSink = Log::sink;
+    Log::sink = [&](Log::Level lv, const std::string& line) {
+        if (lv == Log::Level::Warning || lv == Log::Level::Error) logged.push_back(line);
+        if (oldSink) oldSink(lv, line);
+    };
+    const int W = 256, H = 144;
+    Courtyard c;
+    Scene s{"courtyard"};
+    BuildCourtyard(s, c, 0.3f);
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    const Mat4 vp = Mat4::Perspective(65.0f, (float)W / H, 0.1f, 400.0f) * Mat4::LookAt(c.eye, c.target, Vec3{0, 1, 0});
+    // `frames` frames, the picture the mean of the last eight (TAA's whole jitter cycle; the traced noise turns every frame).
+    auto settle = [&](int frames) {
+        std::vector<std::uint32_t> sum;
+        std::vector<std::uint8_t> px;
+        for (int k = 0; k < frames; ++k) {
+            px = rhitest::Bytes(r.RenderScene(s, vp, c.eye, W, H, clear), W, H);
+            if (k + 8 < frames) continue;
+            if (sum.empty()) sum.assign(px.size(), 0);
+            for (std::size_t i = 0; i < px.size(); ++i) sum[i] += px[i];
+        }
+        const std::uint32_t n = (std::uint32_t)std::min(frames, 8);
+        for (std::size_t i = 0; i < px.size() && !sum.empty(); ++i) px[i] = (std::uint8_t)((sum[i] + n / 2) / n);
+        return px;
+    };
+    const std::vector<std::uint8_t> base = settle(48);   // (the GI and the clouds settle over tens of frames)
+    const SceneRenderer::Stats st = sc->LastStats();
+    // 1. Drawn, every part in it, no NaN (a NaN reaches the picture as black: the sky and the ambient light leave none).
+    int black = 0;
+    for (std::size_t i = 0; i + 3 < base.size(); i += 4) black += (base[i] == 0 && base[i + 1] == 0 && base[i + 2] == 0) ? 1 : 0;
+    std::printf("  courtyard: fog cascades %u, traced %s, GI %s (%u probes), clustered decals %s, see-through %u (frame copied %s), atmosphere %s,"
+                " clouds %s, volumetric fog %s, SSR %s, TAA %s, traced local lights %u, reflectors %u; black pixels %d; %zu warnings\n",
+                st.fogCascades, st.rayTraced ? "yes" : "no", st.rtGI ? "yes" : "no", st.rtGIProbes, st.decalsClustered ? "yes" : "no", st.transmissive,
+                st.refraction ? "yes" : "no", st.atmosphere ? "yes" : "no", st.clouds ? "yes" : "no", st.volumetricFog ? "yes" : "no",
+                st.ssr ? "yes" : "no", st.taa ? "yes" : "no", st.rtLocalLights, st.rtReflectors, black, logged.size());
+    for (const std::string& l : logged) std::printf("    logged: %s\n", l.c_str());
+    CHECK(st.fogCascades > 0);
+    CHECK(st.rayTraced && st.rtGI && st.decalsClustered && st.transmissive >= 1 && st.refraction && st.atmosphere && st.clouds &&
+          st.volumetricFog && st.ssr && st.taa);
+    CHECK(black == 0);
+    CHECK(logged.empty());
+    // 2. Each part's own effect.
+    // Decal: the blue banner's centre is blue.
+    const long atBanner = CourtyardPixel(vp, W, H, Vec3{-1.8f, 2.7f, -6.2f});
+    // Clear coat: its brightest point, against the coat off; the glass: the post's edge along a row through the glass.
+    auto brightest = [&](const std::vector<std::uint8_t>& px, GameObject* go) {
+        const auto bb = CourtyardBounds(go);
+        const std::vector<char> reg = CourtyardRegion(vp, W, H, {bb}, 0, false);
+        float best = 0.0f;
+        for (std::size_t i = 0; i < reg.size(); ++i) if (reg[i]) best = std::max(best, Luma(px, i * 4));
+        return best;
+    };
+    const long glassRow = CourtyardPixel(vp, W, H, Vec3{1.7f, 1.4f, -1.2f});
+    auto postEdge = [&](const std::vector<std::uint8_t>& px) {   // the post's centre near it, along the glass's row: the
+        if (glassRow < 0) return -1.0f;                            // darkness-weighted mean column (to a fraction of a pixel)
+        const std::size_t row = (std::size_t)glassRow / 4 / (std::size_t)W;
+        const long postCol = CourtyardPixel(vp, W, H, Vec3{1.9f, 1.4f, -3.2f});
+        if (postCol < 0) return -1.0f;
+        const int mid = (int)(((std::size_t)postCol / 4) % (std::size_t)W);
+        float lightest = 0.0f;
+        for (int x = std::max(mid - 8, 0); x <= std::min(mid + 8, W - 1); ++x) lightest = std::max(lightest, Luma(px, (row * W + (std::size_t)x) * 4));
+        double sw = 0.0, sx = 0.0;
+        for (int x = std::max(mid - 8, 0); x <= std::min(mid + 8, W - 1); ++x) {
+            const double dark = std::max(0.0, (double)lightest - Luma(px, (row * W + (std::size_t)x) * 4) - 10.0);
+            sw += dark; sx += dark * x;
+        }
+        return sw > 0.0 ? (float)(sx / sw) : -1.0f;
+    };
+    // GI: the floor at the foot of the red wall, red over green; the traced reflection: the sail's mirror image in the floor.
+    const long atBleed = CourtyardPixel(vp, W, H, Vec3{5.9f, 0.0f, -2.0f});
+    const Vec3 sailAt = c.sail->transform->localPosition;
+    const long sailOnScreen = CourtyardPixel(vp, W, H, sailAt);
+    // The floor point that mirrors the sail's centre: on the line from the eye to its image below the floor, at y = 0.
+    const Vec3 image{sailAt.x, -sailAt.y, sailAt.z};
+    const Vec3 mirrorAt = c.eye + (image - c.eye) * (c.eye.y / (c.eye.y - image.y));
+    const long atMirror = CourtyardPixel(vp, W, H, mirrorAt);
+    auto redness = [](const std::vector<std::uint8_t>& px, long at) { return at < 0 ? 0 : (int)px[(std::size_t)at] - (int)px[(std::size_t)at + 1]; };
+    // The reddest point within 4 pixels of `at` (the glossy floor spreads the reflection around the mirror point).
+    auto reddest = [&](const std::vector<std::uint8_t>& px, long at) {
+        if (at < 0) return 0;
+        const int x0 = (int)((at / 4) % W), y0 = (int)((at / 4) / W);
+        int best = -255;
+        for (int y = std::max(y0 - 4, 0); y <= std::min(y0 + 4, H - 1); ++y)
+            for (int x = std::max(x0 - 4, 0); x <= std::min(x0 + 4, W - 1); ++x) best = std::max(best, redness(px, ((long)y * W + x) * 4));
+        return best;
+    };
+    auto blueness = [](const std::vector<std::uint8_t>& px, long at) { return at < 0 ? 0 : (int)px[(std::size_t)at + 2] - (int)px[(std::size_t)at]; };
+    // 3. Each part off in turn: only its own region changes (beyond what four more frames change anyway).
+    struct Off { const char* name; std::function<void(bool)> set; std::vector<std::pair<Vec3, Vec3>> boxes; };
+    std::vector<std::pair<Vec3, Vec3>> decalBoxes;
+    for (GameObject* d : c.decals) decalBoxes.push_back(CourtyardDecalBounds(d));
+    MeshRenderer* glassMr = c.glass->GetComponent<MeshRenderer>();
+    MeshRenderer* coatMr = c.coat->GetComponent<MeshRenderer>();
+    std::vector<Off> offs = {
+        {"decals", [&](bool off) { for (GameObject* d : c.decals) d->active = !off; }, decalBoxes},
+        {"glass", [&](bool off) { glassMr->transmission = off ? 0.0f : 1.0f; }, {CourtyardBounds(c.glass)}},
+        {"clear coat", [&](bool off) { coatMr->clearCoat = off ? 0.0f : 1.0f; }, {CourtyardBounds(c.coat)}},
+    };
+    // Each against the pictures just before and after it with everything on: the GI's probes and the clouds still move a
+    // little over tens of frames, so what those two differ by outside the region is what the region test allows.
+    // Twice: with the rays (their GI's probes keep moving a little, so the allowance is what the pictures before and
+    // after differ by there), then without them, where nothing else moves and the test is exact.
+    std::vector<std::uint8_t> offPx[3];
+    for (int pass = 0; pass < 2; ++pass) {
+        SceneRenderer::RayTracing() = pass == 0;
+        for (std::size_t k = 0; k < offs.size(); ++k) {
+            const std::vector<std::uint8_t> before = settle(16);
+            offs[k].set(true);
+            std::vector<std::uint8_t> off = settle(16);
+            offs[k].set(false);
+            const std::vector<std::uint8_t> after = settle(16);
+            const std::vector<char> reg = CourtyardRegion(vp, W, H, offs[k].boxes, 4, true);
+            int inside = 0, total = 0;
+            for (std::size_t i = 0; i < reg.size(); ++i) total += reg[i];
+            for (std::size_t i = 0; i < reg.size(); ++i)
+                if (reg[i]) for (int ch = 0; ch < 3; ++ch) if (std::abs((int)off[i * 4 + ch] - (int)after[i * 4 + ch]) > 12) { ++inside; break; }
+            const int outside = CourtyardChangedOutside(after, off, reg, 12);
+            const int drift = CourtyardChangedOutside(before, after, reg, 12);
+            std::printf("  %s, %s off: %d of its %d pixels changed, %d outside them (on before and after differ there by %d)\n",
+                        pass == 0 ? "traced" : "not traced", offs[k].name, inside, total, outside, drift);
+            CHECK(inside > 20);
+            CHECK(outside <= drift + (pass == 0 ? W * H / 200 : W * H / 2000));
+            if (pass == 0) offPx[k] = std::move(off);
+        }
+    }
+    SceneRenderer::RayTracing() = true;
+    settle(16);
+    const float coatOn = brightest(base, c.coat), coatOff = brightest(offPx[2], c.coat);
+    // The glass's offset: the same glass with an index of refraction of 1 (its reflections the same, the post seen straight).
+    std::vector<float> e15, e10;
+    for (int round = 0; round < 2; ++round) {   // twice each, in turn
+        glassMr->ior = 1.5f; e15.push_back(postEdge(settle(8)));
+        glassMr->ior = 1.0f; e10.push_back(postEdge(settle(8)));
+    }
+    const float edgeGlass = 0.5f * (e15[0] + e15[1]), edgeNoGlass = 0.5f * (e10[0] + e10[1]);
+    glassMr->ior = 1.5f;
+    settle(12);   // back to everything on
+    // The traced reflection: ray tracing off (SSR alone cannot see the sail).
+    SceneRenderer::RayTracing() = false;
+    const std::vector<std::uint8_t> noRt = settle(12);
+    SceneRenderer::RayTracing() = true;
+    settle(12);
+    // GI off.
+    SceneRenderer::RayTracedGI() = false;
+    const std::vector<std::uint8_t> noGi = settle(8);
+    SceneRenderer::RayTracedGI() = true;
+    // The clouds' shadow: overcast against no clouds, on the sunlit floor in front of the red wall.
+    // (The sun 40 degrees up for this: at sunset the clouds that shade a point are tens of kilometres away, past the
+    // clouds' shadow map.)
+    const long atSunlit = CourtyardPixel(vp, W, H, Vec3{1.0f, 0.0f, 3.5f});
+    const Quat sunWas = c.sun->transform->localRotation;
+    c.sun->transform->localRotation = Quat::LookRotation(Vec3{1.0f, -0.85f, 0.10f}.Normalized());
+    ApplySceneLight(s);
+    s.renderSettings.cloudCover = 1.0f;
+    const std::vector<std::uint8_t> overcast = settle(16);
+    sc->Screen().sky.clouds = false;
+    const std::vector<std::uint8_t> noClouds = settle(8);
+    sc->Screen().sky.clouds = true;
+    s.renderSettings.cloudCover = 0.3f;
+    c.sun->transform->localRotation = sunWas;
+    ApplySceneLight(s);
+    std::printf("  decal: the banner's blue over red %d (off %d); glass: the post's centre at column %.2f through it, %.2f through glass that does not bend light (index 1);"
+                " clear coat: brightest %.1f (off %.1f)\n", blueness(base, atBanner), blueness(offPx[0], atBanner), edgeGlass,
+                edgeNoGlass, coatOn, coatOff);
+    std::printf("  the sail %s the frame; its mirror image in the floor: red over green %d traced, %d without the rays; GI: the floor"
+                " by the red wall red over green %d, %d without; the sunlit floor %.1f under an overcast sky, %.1f without clouds\n",
+                sailOnScreen < 0 ? "outside" : "INSIDE", reddest(base, atMirror), reddest(noRt, atMirror), redness(base, atBleed),
+                redness(noGi, atBleed), Luma(overcast, (std::size_t)std::max(atSunlit, 0L)), Luma(noClouds, (std::size_t)std::max(atSunlit, 0L)));
+    CHECK(blueness(base, atBanner) > blueness(offPx[0], atBanner) + 30);
+    CHECK(edgeGlass >= 0.0f && edgeNoGlass >= 0.0f && std::fabs(edgeGlass - edgeNoGlass) >= 0.5f);
+    CHECK(coatOn > coatOff + 8.0f);
+    CHECK(sailOnScreen < 0 && atMirror >= 0);
+    CHECK(reddest(base, atMirror) > reddest(noRt, atMirror) + 6);
+    CHECK(redness(base, atBleed) > redness(noGi, atBleed) + 2);
+    CHECK(atSunlit >= 0 && Luma(overcast, (std::size_t)atSunlit) < Luma(noClouds, (std::size_t)atSunlit) - 10.0f);
+    CHECK(logged.empty());
+    if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_combo_courtyard.png", rhitest::FlipRows(base.data(), W, H), W, H);
+    Log::sink = oldSink;
+    CourtyardSwitches(*sc, false, keep);
+}
+
+// The owner's showcase (1280 x 720, only with OKAY_TEST_SHOTS): the courtyard at sunset with everything on, and with
+// everything new off (no rays, no GI, no SSR, no TAA, the flat fog, the gradient sky, no clouds, no glass or clear coat,
+// no light clusters).
+void CourtyardShowcase(OkayRenderer& r, const char* shots, const float clear[4]) {
+    SceneRenderer* sc = r.Scene3D();
+    if (!sc || !shots) return;
+    ComboSwitches keep;
+    CourtyardSwitches(*sc, true, keep);
+    const int W = 1280, H = 720;
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool on = pass == 0;
+        Courtyard c;
+        Scene s{"courtyard showcase"};
+        BuildCourtyard(s, c, 0.3f);
+        if (!on) {
+            c.glass->GetComponent<MeshRenderer>()->transmission = 0.0f;
+            c.coat->GetComponent<MeshRenderer>()->clearCoat = 0.0f;
+        }
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        SceneRenderer::RayTracing() = on;
+        SceneRenderer::RayTracedGI() = on;
+        SceneRenderer::ClusteredLighting() = on;
+        sc->Screen().antiAliasing = on ? AntiAliasing::Temporal : AntiAliasing::Host;
+        sc->Screen().ssr.on = on;
+        sc->Screen().fog.on = on;
+        sc->Screen().sky.atmosphere = on;
+        sc->Screen().sky.clouds = on;
+        const Mat4 vp = Mat4::Perspective(65.0f, (float)W / H, 0.1f, 400.0f) * Mat4::LookAt(c.eye, c.target, Vec3{0, 1, 0});
+        std::vector<std::uint8_t> px;
+        for (int k = 0; k < (on ? 24 : 2); ++k) px = rhitest::Bytes(r.RenderScene(s, vp, c.eye, W, H, clear), W, H);
+        rhitest::SaveUpright(std::string(shots) + (on ? "/okr_showcase_full_on.png" : "/okr_showcase_full_off.png"),
+                             rhitest::FlipRows(px.data(), W, H), W, H);
+    }
+    SceneRenderer::ClusteredLighting() = true;
+    CourtyardSwitches(*sc, false, keep);
+}
+
+
 } // namespace
 
 int main() {
@@ -5029,6 +5458,11 @@ int main() {
     } else {
         std::printf("  (OKAY_TEST_SHOTS not set: not drawn)\n");
     }
+
+    TEST_STEP("everything at once: the courtyard with ray tracing, GI, decals, glass, clear coat, sky, clouds, TAA, SSR, fog");
+    CombinationTest(*r, shots, clear);
+    TEST_STEP("the courtyard showcase at 1280 x 720, everything on and off (only with OKAY_TEST_SHOTS)");
+    CourtyardShowcase(*r, shots, clear);
 
     TEST_STEP("shut down");
     r.reset();

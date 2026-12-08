@@ -1,0 +1,1 @@
+bad/guard_temp_mutex.okay:14:13: error OS2088: `Lock()` on a temporary Mutex: the Mutex ends with this statement while its Guard still points into it; keep the Mutex in a variable first (`var m = ..`, then `m.Lock()`)

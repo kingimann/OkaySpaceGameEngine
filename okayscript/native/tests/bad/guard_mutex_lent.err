@@ -1,0 +1,1 @@
+bad/guard_mutex_lent.okay:16:15: error OS2088: `c` is replaced, moved or lent with `ref` while the Guard `g` (line 15) holds the lock of a Mutex inside it: the Guard would unlock and reach a Mutex that is gone; end the Guard first (lock in a block of its own)

@@ -2734,6 +2734,54 @@ private:
         out.push_back(Lend{it->second, write});
         return true;
     }
+    // A view or slice argument (UH-1, design note 30.6): the places inside class objects it may look into, so the call
+    // marks those objects busy (to read) as it does for a place lent to read; otherwise the callee could replace the
+    // place through another reference to the object and free the bytes the view still shows. Mirrors the checker's
+    // ViewRoots/CallArgRoots for places: a string or List read as a view, a slice of one, a call's view result made
+    // from what the call was lent.
+    static bool IsViewType(const Type* t) { return t && (t->kind == Type::Kind::Str || t->kind == Type::Kind::Slice); }
+    static bool IsPlaceExpr(const Expr& e) {
+        return e.kind == ExprKind::Name || e.kind == ExprKind::Field || e.kind == ExprKind::Index;
+    }
+    void ViewPlaces(const Expr& e, std::vector<const Expr*>& out, int depth = 0) {
+        if (!e.ty || depth > 16) return;
+        if (e.toSlice) {  // a List or array used as a slice
+            if (IsPlaceExpr(e)) out.push_back(&e);
+            return;
+        }
+        switch (e.kind) {
+        case ExprKind::Slice:
+            if (!e.kids.empty() && e.kids[0]) {
+                if (IsPlaceExpr(*e.kids[0]) && !IsViewType(e.kids[0]->ty)) out.push_back(e.kids[0].get());
+                else ViewPlaces(*e.kids[0], out, depth + 1);
+            }
+            return;
+        case ExprKind::Cast:
+        case ExprKind::IfExpr:
+        case ExprKind::MatchExpr:
+        case ExprKind::Coalesce:
+            for (const auto& k : e.kids)
+                if (k) ViewPlaces(*k, out, depth + 1);
+            if (e.orElse) ViewPlaces(*e.orElse, out, depth + 1);
+            return;
+        case ExprKind::Call: {
+            if (!IsViewType(e.ty)) return;
+            for (const Expr* a : CallArgsWithReceiver(e)) {
+                if (!a || !a->ty || a->ownArg) continue;
+                if (IsViewType(a->ty)) ViewPlaces(*a, out, depth + 1);
+                else if (IsPlaceExpr(*a)) out.push_back(a);
+            }
+            if (e.orElse) ViewPlaces(*e.orElse, out, depth + 1);
+            return;
+        }
+        default: return;
+        }
+    }
+    void LendViews(const Expr& arg, std::vector<Lend>& out) {
+        std::vector<const Expr*> places;
+        ViewPlaces(arg, places);
+        for (const Expr* p : places) LendOf(*p, false, out);
+    }
     void BusyBegin(Operand obj, bool write) {
         int b = Load(Plus(obj, kBusyAt), 4, false);  // sign-extended: -1 while a call changes a place inside
         if (write) {
@@ -4755,6 +4803,7 @@ private:
             Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
             if (!placeAt.empty()) placeAt[0] = v;
             if (g.modes[0] != ParamMode::Own) LendOf(recv, g.modes[0] == ParamMode::Ref, lends);
+            if (IsViewType(g.params[0])) LendViews(recv, lends);
             if (g.modes[0] == ParamMode::Own && RefersToStorage(recv)) {
                 int copy = Local(g.params[0]->size);
                 Copy(R(copy), v, g.params[0]);
@@ -4779,6 +4828,7 @@ private:
             }
             Operand v = Value(arg);
             if (!placeAt.empty()) placeAt[i] = v;  // an aggregate: its address (before any copy)
+            if (IsViewType(pt)) LendViews(arg, lends);  // UH-1: a view of a place inside an object
             if (g.modes[first + i - 1] == ParamMode::Read && pt->IsAggregate() && RefersToStorage(arg)) LendOf(arg, false, lends);
             if (g.modes[first + i - 1] == ParamMode::Own && pt->IsAggregate()) InFlight(v, 0, pt);  // moves into the call
             // A value that holds a lock (design note 22.1) is lent as itself: a copy would be a second lock.

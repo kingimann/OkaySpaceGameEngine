@@ -8628,3 +8628,93 @@ in `okaycodegen-run`.
 (strtof, printf's "%g" and "%.4f", num_get and getline, std::lower_bound, std::sort's ordering), IEEE 754's rounding
 rule and general algorithms (Andrew's monotone chain, a linear congruential generator). Our own code; no other
 project's code. **Possible IP conflicts:** none found.
+
+## 103. OkayGuard port, step 1: bans, rule packs and enforcement (2026-12-08)
+
+The first step of the OkayGuard row (`docs/status/okayscript_migration.md`): the anti-cheat's plain logic, ported and
+compared with the C++; not switched on in the engine. A survey of the 9,014 lines first sorted them into three kinds:
+
+- **Pure logic** (taken as data, answers as data): `BanMatch.hpp`, the ban list of `AntiCheatLog.cpp`, the reader,
+  writer and built-in rules of `RulePack.hpp`, all of `Enforcement.hpp`, `DetectInspector.hpp`'s settings text,
+  `CheatDetect` (the server's detection engine), the "plain logic" halves of `ClientDetectors.hpp` and
+  `AntiCheatChecks.hpp`, `AntiCheat.cpp`'s ownership and rate checks, the request builders and answer parsers of
+  `AntiCheatBackend.hpp`, `AntiCheatAdminTools.hpp` and `TicketClient.hpp`.
+- **OS and process glue**: the probes of `AntiCheatChecks.hpp` and `ClientDetectors.hpp` (debugger, module list,
+  memory regions, handles, `/proc`), `AntiCheatHardware.hpp`'s machine id reads, `CheatSim.cpp` (starts servers),
+  the files of `RulePackStore`, `BanList::Load`/`Save` and `AuditLog`.
+- **Cryptographic** (rule 18 of CLAUDE.md: stays C++ on libsodium and the engine's SHA-256): `AntiCheatCrypto.hpp`,
+  the pack signature (`SignRulePack`, `VerifyRulePack`, the key lists), the integrity manifest's signature, the hardware
+  hash's HMAC, `IncidentLog`'s hash chain and HMAC, the audit log's salted SHA-256 tags, the clock heartbeat's HMAC. The
+  port takes their results as inputs: a pack's `signature` line is read into `keyId` and `signature` and handed on.
+
+Four modules in `okayscript/engine/okayguard/`, each with a `*_c.okay` C interface:
+
+- **`ban_match.okay`**: all of `BanMatch.hpp` (RFC 4291 address texts with "::" and dotted tails, IPv4 kept
+  IPv4-mapped, RFC 4632 prefixes, `Contains`, `TooWide`, device ids `<machine>.<volume>.<cpu>` and their fuzzy match).
+- **`ban_list.okay`**: `BanList` on text: the file's lines read as `Load` reads them (getline's lines, a `\r` taken
+  off, the 512-byte line and 10,000-entry caps, columns split on tabs), `IsBanned`, `Check` (account, anonymous address,
+  ranges, devices; the longest ban wins), `Add` (expired bans dropped first, hours turned to seconds and rounded half
+  away from zero as `llround`, a longer ban kept), `Remove`, the saved text (sorted by identity as `std::string`'s `<`),
+  `ValidIdent`, `CleanText`, `BanKindName` and `UtcTimeText` (the Gregorian calendar counted in 400-year cycles; our own
+  arithmetic, not the C library's `gmtime`). Files stay with the C++.
+- **`rule_pack.okay`**: levels, categories and match kinds with their names; `ParseRulePack` with every error text and
+  line number; `RulePackText` (window and cooldown as the C++ stream writes a double: `%g`, `AppendGeneral(v, 6)`);
+  `BuiltInRules`, `WithBuiltIns`, `Find`, `Matching`, `OfKind` (indexes instead of pointers), `ForGame`,
+  `RuleSignedBytes`, `RulePackObjectPath`.
+- **`enforcement.okay`**: `EnforcementConfig::ParseLine` and `ToText` (`std::to_string` of a double: `AppendFixed(v,
+  6)`; the C++'s ordered maps written sorted), and `EnforcementPolicy::Decide` with every protection, word for word, the
+  per-player tracks (the last 64 times per rule), `Forget`, and the eviction past 4,096 players.
+
+**One engine change.** `RulePack.hpp`'s `ParseNumber` read numbers with the C runtime's `strtod`; it now uses
+`numparse::ReadDouble` (`engine/include/okay/Core/NumberParse.hpp`), the engine's own reader of C's rules, so a pack
+and an `enforce.banHours` line read the same on Windows as on Linux. The anti-cheat's independence check (`tests/check_anticheat_deps.cmake`, section 12.7 of `okay_anticheat.md`) now allows that one header in the core: it includes only system headers. The port reads them with okay.text's
+`ReadF64Prefix`, the same rules. Only digits, `.`, signs and `e` reach it, so no NaN, infinity or hexadecimal text.
+
+**Not bit for bit, on purpose.** Nothing in the outputs: every text, number and float bit compared is the same. Where the
+C++'s answer depends on `std::unordered_map`'s order, the tests ask only what does not: `Check` reports the winning ban's
+end time (two bans ending at the same second are equal answers; which entry the C++ hands back follows its hash order),
+and the players past the cap are evicted by "quietest first", which the eviction test makes unambiguous by giving every
+finding a later time than the last. Two C++ cases are left out of the inputs because the C++ itself is undefined or
+runtime-dependent there: a finding time so far from the last action that `(int)(t - lastActed)` overflows, and
+`UtcTimeText` outside 1970..3000 (Windows' `gmtime_s` refuses those; the port answers as glibc does).
+
+**Results** (`tests/okayscript_compare/interop/okayguard_ban_compare.cpp`, `okayguard_rules_compare.cpp`, run by
+`okayscript/native/tests/run_interop.sh`): 120,000 address and range texts (IPv4 with out-of-range and long parts, IPv6
+in every short form, mixed case, dotted tails, prefixes right and wrong, damaged), 80,000 range checks (random bytes,
+prefixes -3..132, bits flipped next to the prefix's edge) and IPv4 conversions, 80,000 device checks; 160,000 identity,
+kind, UTC time and clean-text cases; 1,500 ban list files read by both (the C++ from a real file) with 73,257 checked
+calls (9,488 entries read, 45,004 lines skipped, 4,796 bans found, 1,004 checks that matched, 6,751 added, 2,814
+removed) and each list's saved file compared byte for byte, plus a list filled to its cap (100 refused, then room once
+the timed bans ended); 240,001 name, number, value-check and identifier cases; 12,000 pack texts (7,190 read, 37,008
+rules; the canonical text of each read again by both), merged packs, `Find`, `Matching`, `OfKind`, `ForGame`; 19,542
+setting checks; 106,188 decisions over 1,500 random sessions (63,048 log, 10,834 warn, 7,939 block, 19,296
+disconnect, 2,540 ban), 600 decisions on repeats around 64, 18,000 checks past the player cap. 0 differences. Run as
+linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; both programs linked for
+windows-x64 by MinGW and checked by `check_pe` (not run); the linux-arm64 objects build.
+
+**Planted bugs.** 10 one-line changes (the range mask, the two-of-three device rule, the longer-ban test, the line
+length limit, the 400-year leap rule, the window's upper bound, `%g`'s precision, the 600-second evidence window, the
+64-finding track, the one-hour quiet rule): all caught. Three were missed by the first tests (the longer-ban test, the
+line limit, the range mask); same-second re-bans, lines of exactly 512 and 513 bytes, bit flips at the prefix edge and
+a long-repeat session were added and they are caught now.
+
+**Speed** (default level, through the C boundary, both sides writing their answer as text): address and range texts
+0.78x the C++ time (the C++ test writes its hex with `snprintf`), a pack read and dumped 1.7x, a decision 3.6x (the
+port copies the rule and looks the player up three times per decision). Not tuned.
+
+**Language gaps found** (worked around, the compiler not changed): (1) as in 97.3 (3), a fixed array cannot be made as
+an expression (`unsigned int[8]()`, `string_view[5]()`): a struct holding it; (2) a value taken from a `List` or a
+`Map` (`l.entries.Get(key)`, `p.rules[i]`) cannot be moved out (OS2058): `.Copy()`, or `ref var`; (3) a parameter must
+be `own` to be pushed into a list (OS2057); (4) a branch of an `if` expression may not give a `string_view` into a
+value it makes (OS2108): a variable first; (5) a struct's fields are private to it unless marked (OS2190), even inside
+its own module: `internal`. None blocked the port.
+
+**Not done.** `DetectInspector`'s settings text, `CheatDetect` (about 1,800 lines, the largest pure part), the plain
+halves of `ClientDetectors` and `AntiCheatChecks`, `AntiCheat.cpp`'s checks, the backend request builders; then switches
+in the engine. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/AntiCheat/BanMatch.hpp`, `RulePack.hpp`, `Enforcement.hpp`,
+`AntiCheatLog.hpp`, `engine/src/AntiCheat/AntiCheatLog.cpp`, themselves written from RFC 4291 and RFC 4632 and the
+design document) and the C and C++ standard libraries' descriptions of the calls the C++ uses (`strtod`, `llround`,
+`std::getline`, `std::to_string`, the stream's default float format, `std::isalnum` and `std::tolower` in the C locale,
+`gmtime`'s calendar). Our own code; no other project's code. **Possible IP conflicts:** none found.

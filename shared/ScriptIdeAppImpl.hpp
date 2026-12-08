@@ -9,6 +9,7 @@
 #include "okay/UI/OkayUIDesign.hpp"
 #include "ScriptIdeApp.hpp"
 #include "ChildProcess.hpp"   // Run of a program: `okayscript run`, its output read while it runs
+#include "ScriptIdeLanguageServer.hpp"   // compiled OkayScript's errors, completion and hover from `okayscript lsp`
 #include "OkayUIAppKit.hpp"   // the colours, the dialog box, the tab strip
 #include "ScriptIdeRows.hpp"  // IdeSizes, FitFindBar: the fixed sizes at the host's UI scale (UI round 11)
 #include "okay/UI/OkayUI.hpp"
@@ -117,6 +118,16 @@ struct ScriptIdeApp::Impl {
         std::vector<Symbol> outline;    // the file's symbols, for the sticky header and the breadcrumb
         std::string shownFind;          // what the widget highlights (the find bar's text; "" none)
         bool shownFindCase = false;
+        // compiled OkayScript and the language server (ScriptIdeAppCompiled.cpp)
+        std::string lspUri;             // what the server knows it as ("" = not sent)
+        unsigned lspSent = ~0u;         // the text version last sent
+        std::string lspText;            // that text (the diagnostics' columns are counted in it)
+        std::vector<Diagnostic> lspProblems;   // its diagnostics for the text sent last
+        bool lspChecked = false;        // they came at least once
+        bool hoverOwned = false;        // the widget's hover asks the server's answers (set every frame while it does)
+        mutable unsigned kindVersion = ~0u;   // Auto's answer (DetectRunKind) for this text version and language, worked out once
+        mutable std::string kindLanguage;
+        mutable RunKind kindDetected = RunKind::GameScript;
     };
 
     Config cfg;
@@ -266,8 +277,9 @@ struct ScriptIdeApp::Impl {
     char runArgsBuf[512] = "", runFolderBuf[1024] = "", compilerBuf[1024] = "";
     bool runBufsLoaded = false;
     bool runActive();
+    bool buildActive();
     bool runGameScript(Doc& d);
-    bool runProgram(Doc& d, RunKind kind);
+    bool runProgram(Doc& d, RunKind kind, CompilerAction action = CompilerAction::Run);
     void stopRun();
     bool pumpRun();
     void addRunLine(RunRecord& r, int stream, const std::string& text);
@@ -282,6 +294,35 @@ struct ScriptIdeApp::Impl {
     float runToolbarWidth() const;
     void drawRunPage(float X, float Y, float W, float H, bool modal);
     void loadRunBufs();
+
+    // ---- compiled OkayScript: the language server (ScriptIdeAppCompiled.cpp) ----
+    std::unique_ptr<LanguageServerClient> lsp;      // started when the first program or module file is open
+    bool lspMissingSaid = false;                    // the status line said once that no compiler was found
+    double lspNextLook = 0.0;                       // when to look for the compiler again (it may be chosen or installed meanwhile)
+    std::string lspStatus;                          // CompiledChecksStatus
+    std::set<std::string> lspOpenUris;              // the documents the server was told about
+    int acRequest = 0;                              // the completion asked of the server (its id; 0 none)
+    std::string acReqKey;                           // ...for this document, on this line, asked with Ctrl+Space or not
+    int acReqLine = -1;
+    bool acReqAsked = false;
+    int hoverRequest = 0;                           // the hover asked of the server
+    std::string hoverAsked, hoverReqDoc, hoverReqWord;   // what was asked ("<doc>\n<line>\n<start>\n<version>"), for which doc and word
+    std::string hoverDoc, hoverWord, hoverText;     // the last answer: for this document and word
+    double hoverRestAt = 0.0;                       // when the pointer last moved over the code
+    float hoverMx = -1.0f, hoverMy = -1.0f;
+    int newKind = (int)RunKind::GameScript;         // the New Script box: what it makes (Program and Module: compiled files)
+    bool compiledDoc(const Doc& d) const;           // an OkayScript program or module file
+    bool compiledChecks() const;                    // the server checks such files now (or is on its way)
+    void pumpLanguageServer();                      // every frame: start it, send the texts, take its answers
+    void lspSync(Doc& d, bool now);                 // send the doc's text when it changed (`now`: even while typing)
+    std::string uriFor(const Doc& d) const;
+    void askCompletion(Doc& d, int line0, int col, bool asked);
+    void takeCompletion(const okay::json::Value& result);
+    void hoverCompiled(Doc& d, bool modal);         // after the code is drawn: ask the server what the word under the pointer is
+    bool createCompiled(const std::string& typed, RunKind kind, std::string* outPath);   // New OkayScript Program / Module
+    void drawNewCompiled(float X, float Y, float W, float H);   // their box
+    bool checkCompiled(Doc& d);                     // check() for a program or module (false: the script checker's checks)
+    std::vector<std::unique_ptr<LanguageServerClient>> lspRetired;   // servers put aside (a changed compiler), shutting down on their own
 
     // ---- the sidebar (ScriptIdeAppSide.cpp) ----
     std::string treeSel;                            // the Files page's selected row (a file or a folder)
@@ -607,9 +648,15 @@ struct ScriptIdeApp::Impl {
     }
 
     void check(Doc& d) {
+        if (compiledDoc(d) && checkCompiled(d)) return;   // the compiler's own checks (ScriptIdeAppCompiled.cpp)
         const std::string text = d.code.Edit().GetText();
         d.problems = cfg.check ? cfg.check(d.language, d.path, text) : CheckScript(d.language, text);
         if (cfg.moreProblems) d.problems = cfg.moreProblems(d.language, d.path, text, std::move(d.problems));
+        showProblems(d);
+    }
+
+    // The problems' marks on the lines (and the paused line over them).
+    void showProblems(Doc& d) {
         d.checkedVersion = d.code.Edit().Version();
         std::map<int, std::string> marks;   // one per line, an error over a warning
         for (const Diagnostic& p : d.problems) {
@@ -703,6 +750,8 @@ struct ScriptIdeApp::Impl {
         }
         acItems = cfg.complete ? cfg.complete(d.language, text, c.line + 1, c.col, prefix)
                                : DefaultCompletions(wordsFor(d.language), text, prefix);
+        // a program or module: the compiler's list replaces this one when it comes (ScriptIdeAppCompiled.cpp)
+        if (compiledDoc(d)) askCompletion(d, c.line, c.col, asked);
         // items taken before come first, in the order the provider gave
         std::stable_sort(acItems.begin(), acItems.end(), [this](const CompletionItem& x, const CompletionItem& y) {
             const auto ix = taken.find(x.label), iy = taken.find(y.label);

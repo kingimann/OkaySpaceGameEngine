@@ -360,7 +360,10 @@ std::vector<AppCommand> ScriptIdeApp::Impl::commands() {
     add("Save All", "Ctrl+Shift+S", [this] { saveAll(); });
     add("Close Tab", "Ctrl+W", [this] { requestClose(active); });
     add("Reopen Closed Tab", "Ctrl+Shift+T", [this] { reopenClosed(); });
-    add("New Script...", "", [this] { openNewScript(); });
+    add("New Game Script...", "", [this] { openNewScript(); });
+    add("New OkayScript Program...", "", [this] { openNewScript(); newKind = (int)RunKind::Program; std::snprintf(newName, sizeof newName, "%s", "NewProgram"); });
+    add("New OkayScript Module...", "", [this] { openNewScript(); newKind = (int)RunKind::Module; std::snprintf(newName, sizeof newName, "%s", "NewModule"); });
+    add("Build (OkayScript program or module)", "", [this] { buildActive(); });
     add("Open Folder...", "Ctrl+O", [this] { folderOpen = true; folderFocus = true; std::snprintf(folderBuf, sizeof folderBuf, "%s", folder.c_str()); });
     add("Go to File...", "Ctrl+Shift+N", [this] { goOpen = true; goBuf[0] = 0; goSel = 0; });
     add("Go to Line...", "Ctrl+G", [this] { openPicker(K_Line); });

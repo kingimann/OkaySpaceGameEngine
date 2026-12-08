@@ -8841,3 +8841,138 @@ in the engine. A real Windows and a real ARM64 run.
 design document) and the C and C++ standard libraries' descriptions of the calls the C++ uses (`strtod`, `llround`,
 `std::getline`, `std::to_string`, the stream's default float format, `std::isalnum` and `std::tolower` in the C locale,
 `gmtime`'s calendar). Our own code; no other project's code. **Possible IP conflicts:** none found.
+
+## 106. Debug, testing and automation port, step 1: console, frame history, memory, diagnostics, chat text (2026-12-08)
+
+The first step of the "Debug, testing and automation" row (`docs/status/okayscript_migration.md`): the largest pure
+parts of the engine's debugging data layers and of the AI chat's text model, ported and compared with the C++; not
+switched on in the engine. A survey of the 15,075 lines first sorted every file into three kinds:
+
+- **Pure logic** (taken as data, answers as data): `DebugUtil.hpp` (but the spin lock and `WriteTextFile`),
+  `ConsoleModel.cpp` (but the Log hook, the lock, the clock and the thread-local source stack), `FrameHistory.cpp` (but
+  the file writers), `MemoryTracker.cpp` (its atomics are plain counters on one thread), `Diagnostics.cpp` (but
+  `ApplyDiagnosticFix`), the text halves of `RenderStats.cpp` (`GpuFrameStats::ToText` / `ToJson`,
+  `EstimateTextureBytes`), `DrawCallRecorder.cpp`'s capture model (filter, step, summary, exports; not its hook slot),
+  `DebugStatsOverlay.cpp`'s lines and graphs (it reads the models above), `TestRegistry.cpp` (glob patterns, the
+  command line, the text and JUnit XML reports; not the running of tests), `Regression.cpp`'s text golden compare
+  (lines, numbers within tolerances), `SceneDigest`'s text and FNV-1a hash, `DiffDigests`, `CompareImages` and the PPM
+  reader and writer (on bytes), `SceneValidator`'s report text and JSON, `ChatLayout.hpp` (greedy line breaking with a
+  measure function), `Chat.cpp` (the events parser, the stream assembler, token counts, titles, saved chats as JSON,
+  Markdown, settings), `Automation.cpp`'s parameter schema and checks, `Mcp.cpp`'s JSON-RPC answers (over a command
+  table), `Agent.cpp`'s request builders and answer readers, `Link.cpp`'s `ReadLinkInfo`.
+- **OS, GPU, network and process glue**: `GpuTimer.cpp` (GPU timestamp queries and the CPU fence), `MemoryHooks.hpp`
+  (replaces operator new), the renderers' hooks (`RenderStatsCollector`'s atomics, `DrawCallRecorder`'s hook slot and
+  replay), `Link.cpp` (127.0.0.1 sockets, the OS's random token, the user-only file), `Agent.cpp`'s HTTP request on the
+  job system and its protected key file, `ScriptRun.cpp` (runs the Lua, JavaScript and OkayScript runtimes),
+  `ChatStore`'s files, `Mcp.cpp`'s stdio transport, the files of `Regression.cpp` and `TestRegistry.cpp`.
+- **Scene-bound** (they read or change a live `Scene`): `SceneValidator.cpp`'s checks, `ProjectDiagnostics.cpp`,
+  `PlayTest.cpp`, `GoldenImage.cpp` (the software renderer), `ObjectPath`, `DigestScene`, `ApplyDiagnosticFix`,
+  `EngineCommands.cpp` and `SystemCommands.cpp` (each command calls the system it drives), `Automation.cpp`'s hosts.
+  These can take data instead of the scene only after the scene itself is ported; they stay C++.
+
+No cryptography is in this row. Six modules in `okayscript/engine/debug/`, each but the first with a `*_c.okay` C
+interface:
+
+- **`debug_util.okay`**: `DebugUtil.hpp`'s `FormatBytes` ("1.50 MB": the binary units, "%lld" below 1 KB, "%.2f"
+  above), `AppendNum` (NaN and infinity as 0), `PercentileSorted`, the case-free `Contains`; `AppendJsonString` is
+  `engine.core.json`'s `Escape` (the same escapes, no second copy); printf's byte-counted "%-Ns" and "%Ns", and
+  numparse's `FixedText` (a NaN with its sign). Listed in `docs/engine/shared_code.md`.
+- **`console_model.okay`**: `ParseConsoleSource` (the earliest `[Object: ..]` / `[GameObject: ..]` / `[Asset: ..]` /
+  `[File: ..]` tag with a body, any case; a `file.ext:line[:col]` token anywhere, the extension 1 to 10 letters and
+  digits with a letter, at most 9 digits; an OkayScript error's "line N, column M:"), the `[tag] ` category prefix, the
+  ring (capacity 0 drops, a full ring overwrites the oldest, `SetCapacity` keeps the newest), pause and the dropped count,
+  pause on error, filters (level mask, exact category, text in the message, category or path, with or without case),
+  rows with repeats collapsed wherever they are (the row stays where its first entry was), `Find` forward and back with
+  wrapping, `FindAll`, `FormatRow` ("[12.345s f60] ERROR [net] message (x3)"), `CopyAll`, the counts. The C++ asks a
+  clock and a thread-local `ConsoleSourceScope` stack; the port takes the time and the active source as arguments.
+- **`frame_history.okay`**: records and their scope trees (`AddScope` finds the parent by depth; a name's self time,
+  its inclusive time with recursion counted once), `FromProfiler` (buckets sorted by start, then depth, stably) and
+  `Capture` over the Profiler's frames given as a list (a Profiler whose time runs behind starts over), the ring with
+  sequence numbers, `Distribution` (sum in sorted order, percentiles interpolated), `ScopeStat`, `AllScopeStats` (per
+  frame a name's values summed in scope order; the highest average first, then by name), `FindSpikes` (the culprit is
+  the name rising most above its own median, names in byte order as the C++'s `std::map`), the call tree (children by
+  inclusive time, stably), its text at any depth and percent, folded stacks (`llround` of microseconds), JSON and layout
+  rectangles, and the text, JSON and Chrome trace exports.
+- **`memory_tracker.okay`**: the ten built-in categories and the 64 cap, Add / Remove (clamped at zero, underflows
+  counted) / Resize / Set with their peaks and the total, `EndFrame`'s history rings (the count ring shares the bytes
+  ring's head) and deltas, `LeakSuspects`, snapshots and diffs with their text (snprintf's cut at the buffer's 160 and
+  200 bytes kept) and JSON.
+- **`diagnostics.okay`**: `DiagSource::Key`, `Empty`, `ToConsole`, `Report`, `ReplaceOwner` (the first old row of a key
+  gives its id), `ClearOwner`, `ClearSource`, the counts, `ForObject` (worst first, stably), the log line, and the node
+  requirement table (sorted by component). The C++ logs through `Log::Error` / `Log::Warning` inside a
+  `ConsoleSourceScope`; the port keeps each line with its level and console source for the caller to take.
+- **`chat.okay`**: the plain-text parts of `Chat.cpp`: the server-sent events parser (CR, LF and CRLF, a CRLF split
+  between chunks, comments, one space after the colon taken off, the last event without its blank line), `Usage`,
+  `UsageTally` (a message seen again keeps the larger count of each field; a total wins), `CostUsd`, `TitleFrom` (never
+  cut inside a UTF-8 character), the Markdown subset (`ParseInline`: `code` runs, bold, italic, backslash escapes of C's
+  `ispunct`, snake_case; `ParseMarkdown`: headings, rules, quotes, bullets and numbered items with their indent, fenced
+  code open or closed, paragraphs joined; `CodeBlocks`), `ToolGroupOf`, `ToolGroupName`, `ChatSettings` (`ToolAllowed`,
+  `PromptAddendum`, the "key=value" text read and written), `Grouped`, `UsageLine`.
+
+**Engine change** (`engine/src/Automation/Chat.cpp`; compiled with g++ and MinGW, `-fsyntax-only`, and into the chat
+comparison program, which is built for Linux and, by MinGW, for Windows): `LoadSettingsText` read numbers with the C
+runtime's `strtod` (Microsoft's reads "nan", "inf" and hexadecimal text as 0); it now uses `numparse::ReadDouble` on
+the same text (up to a NUL byte, as the C string was). A NaN then reaches the whole-number settings, so `style` and
+`tool_groups` go through `SafeInt` / `SafeUInt32` (NaN is 0; `(int)NaN` was undefined). The "%.2f" of the temperature
+and font size and the "%.3f" of a price are `numparse::FixedText`, so a NaN is written the same on every runtime. The
+port reads with okay.text's `ReadF64Prefix` and writes with `AppendFixed` (`AppendGeneral` for a NaN, which keeps its
+sign). Headers unchanged.
+
+**Not bit for bit, on purpose.** Nothing in the outputs: every text, number and float bit compared is the same. Where
+the C++'s answer is open, the tests ask only what is not: `LeakSuspects` sorts with `std::sort` (equal growth in no set
+order), so the port sorts equal growth by category and the test sorts the C++'s list the same way first. The tests keep
+away from three C++ spots that are undefined or truncate: an OkayScript error line number past 2^31 (`int` overflow; the
+port wraps, as GCC's code did on the inputs that reached it), byte counts near 2^63 (signed overflow in Add) and NaN frame
+times (`std::sort` of NaN). `MemoryTracker`'s relaxed atomics and the console's lock are one thread's plain values here.
+
+**Results** (`tests/okayscript_compare/interop/debug_console_compare.cpp`, `debug_frames_compare.cpp`,
+`debug_memory_compare.cpp`, `debug_diagnostics_compare.cpp`, `debug_chat_compare.cpp`, run by
+`okayscript/native/tests/run_interop.sh`): 120,000 message sources (tags in any case, empty bodies, paths with lines and
+columns, OkayScript errors, damaged; 70,509 found); 1,500 console sessions (71,572 entries with explicit and active
+sources, Log lines with their prefix, frames, pause, pause on error, clears, capacity changes, filters; 22,504 checks of
+rows, entries, finds, copies and counts; 399 collapsed rows seen); 600 frame-history sessions (11,138 frames with
+recursive names, jumping and negative depths, odd times; 22,438 checks: records, series and distributions, FPS, scope
+statistics, 641 spikes, 20,797 call-tree nodes with their text, folded stacks, JSON and layout, the three exports),
+20,000 Profiler frames with tied starts and depths through `FromProfiler`, 612 captures from two real Profilers (one
+paused for a while); 100,016 byte texts at every unit's edge, 500 tracker sessions (64,871 operations, 84,107 frames,
+1,310 leak suspects; 23,435 checks), the category cap and 10,871 snapshot diffs in both orders; 30,000 sources' keys and
+console sources, 1,500 diagnostics sessions (24,034 reports, 30,605 staged rows with repeats, every one of the 31,100 log
+lines compared with the C++'s Log sink and its `ConsoleSourceScope`; 74,223 checks), 5,391 node requirement checks;
+20,000 event streams cut at random (34,757 events), 32,000 token, price and usage-line checks, 30,000 titles, 40,000
+inline texts and 30,000 Markdown replies (87,059 blocks, 10,126 code blocks), 36,152 settings and tool-group checks
+(nan, hexadecimal, NUL bytes, out of range; each saved text read back). 0 differences. Run as linux-x64 objects, as a
+shared library and as windows-x64 code through the stand-ins; the five programs linked for windows-x64 by MinGW and
+checked by `check_pe` (not run); the linux-arm64 objects build. The tests' shared helpers went into `compare_util.hpp`:
+`HexBits` (a double's or a float's bits as hex; `okayguard_rules_compare.cpp`'s own copy removed) and
+`ConsoleSourceText`.
+
+**Planted bugs.** 14 one-line changes (the category prefix's 33-byte limit, the 9-digit line limit, the row key without
+the category, the scope statistics' name order, the spike culprit's `>`, folded stacks' `us > 0`, Remove's count
+underflow, the leak tolerance's `<`, the 160-byte snapshot line, ClearSource's node rule, the title's half-way word cut,
+snake_case's `_`, the events parser's one space, `FormatBytes`' `>= 1024`): all caught.
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C boundary): a console line added 4.0x the C++ time
+(`ParseSource` lowers the whole message per tag), a 600-frame JSON export and call tree 1.2x, a tracker Add and Remove
+0.81x, a diagnostics report 2.5x, a Markdown reply 4.5x (a `string` per span and per line). Not tuned.
+
+**Language gaps found** (worked around, the compiler not changed): (1) a type named `Lines` clashes with okay.text's
+`Lines` function (OS2005: "takes 1 argument"): renamed; (2) a string's `\x..` escape does not exist (OS1001): a byte
+loop for a NUL, `PushByte` for others; (3) as in note 103 (2), a string field cannot be moved out (OS2058): `.Copy()`
+then `Clear()`; (4) a value lent to be changed cannot be read again in the same call (OS2049): copies first. None
+blocked the port. Stateful C functions called twice by `CBufferText` (once for the length) were reshaped: the events
+and log lines wait in the handle and a `take` call returns them, cleared once they fit.
+
+**Still C++, and why.** The OS, GPU, network and process glue and the scene-bound code above. **Not done** (the next
+steps, by size of pure logic): `TestRegistry`'s patterns, command line and reports; `Regression`'s text golden compare,
+digest text, image compare and PPM; `DrawCallRecorder`'s capture model; `RenderStats` and `DebugStatsOverlay` texts;
+`ChatLayout`; `Chat`'s stream assembler and saved chats (on `engine.core.json`); `Automation`'s parameter checks;
+`Mcp`'s answers; `Agent`'s request builders; `SceneValidator`'s report text; then switches in the engine. A real
+Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/Debug/DebugUtil.hpp`, `ConsoleModel.hpp`, `FrameHistory.hpp`,
+`MemoryTracker.hpp`, `Diagnostics.hpp`, `engine/include/okay/Automation/Chat.hpp` and their `.cpp` files, themselves
+written from the WHATWG HTML standard's server-sent events section, the Anthropic Messages API's public usage fields and
+CommonMark's description of the constructs above), the C standard's descriptions of `printf` ("%.*f", "%-Ns", "%lld",
+"%+lld" and snprintf's cut), `strtod`, `atoi`, `llround`, `ispunct` and `isalnum` in the C locale, and the C++
+standard's `std::stable_sort`, `std::map` order and `std::string` comparison. Our own code; no other project's code.
+**Possible IP conflicts:** none found.

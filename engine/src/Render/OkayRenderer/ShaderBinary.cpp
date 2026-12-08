@@ -222,10 +222,12 @@ ShaderBinary MakeStageBinary(const oshader::CompiledProgram& p, oshader::Stage s
         if (frag) bu.type = (std::uint8_t)(bu.type | kUniformFragmentBit);
         b.uniforms.push_back(bu);
     }
-    // Vulkan finds a compute stage's buffers in the table (bgfx renderer_vk.cpp: type End, regIndex = binding 2 + stage,
-    // regCount = the storage buffer descriptor id). The other renderers bind buffers by stage alone.
-    if (comp && target == ShaderTarget::Spirv)
+    // Vulkan finds a stage's buffers in the table (bgfx renderer_vk.cpp: type End, regIndex = binding 2 + stage,
+    // regCount = the storage buffer descriptor id). The other renderers bind buffers by stage alone. A vertex or fragment
+    // stage lists the buffers it reads.
+    if (target == ShaderTarget::Spirv)
         for (const oshader::ProgramBuffer& pb : p.buffers) {
+            if (!comp && !(frag ? pb.inFragment : pb.inVertex)) continue;
             BinaryUniform bu;
             bu.name = "okb_" + pb.name;
             bu.type = kUniformBuffer;

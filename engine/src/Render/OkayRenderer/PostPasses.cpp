@@ -8,6 +8,8 @@
 
 #include "okay/Core/Log.hpp"
 
+#include <cmath>
+
 namespace okay {
 namespace okr {
 
@@ -17,6 +19,12 @@ struct PostPasses::Set {
     RenderTargetHandle ping[2];          // full size RGBA8
     RenderTargetHandle aoA, aoB;         // the depth image's size, RGBA8 (made when first needed)
     int dw = 0, dh = 0;
+    // The horizon-based occlusion at full size (RGBA16F: occlusion, distance): this frame's, and per view two history
+    // pictures (ping-pong).
+    RenderTargetHandle hRaw, hHist[4][2];
+    int hCur[4] = {0, 0, 0, 0};
+    bool hValid[4] = {false, false, false, false};
+    float hStrength[4] = {1, 1, 1, 1}, hPower[4] = {1, 1, 1, 1};   // what the resolve last used (lit applies them too)
     std::uint64_t lastUse = 0;
 };
 
@@ -42,6 +50,13 @@ bool PostPasses::Init(Device& dev) {
         m_prog.push_back(std::move(p));
     }
     if (!m_quad.Make(dev)) { m_error = "post quad: " + dev.LastError(); m_prog.clear(); return false; }
+    // The horizon-based occlusion's three passes; without them the old SSAO stays.
+    for (int mode = 0; mode < 3; ++mode)
+        if (!m_gtao[mode].Build(dev, "gtao", std::string(), {{"MODE", (float)mode}})) {
+            Log::Warning("[OkayRenderer] horizon-based ambient occlusion: ", m_gtao[mode].Error(), " (the depth-only SSAO is used)");
+            for (PassProgram& p : m_gtao) p.Destroy();
+            break;
+        }
     m_dev = &dev;
     return true;
 }
@@ -49,11 +64,15 @@ bool PostPasses::Init(Device& dev) {
 void PostPasses::Destroy() {
     if (m_dev) {
         for (auto& s : m_sets)
-            for (RenderTargetHandle* t : {&s->bA, &s->bB, &s->bC, &s->bD, &s->ping[0], &s->ping[1], &s->aoA, &s->aoB})
+        {
+            for (RenderTargetHandle* t : {&s->bA, &s->bB, &s->bC, &s->bD, &s->ping[0], &s->ping[1], &s->aoA, &s->aoB, &s->hRaw})
                 if (t->Valid()) m_dev->Destroy(*t);
+            for (auto& v : s->hHist) for (RenderTargetHandle& t : v) if (t.Valid()) m_dev->Destroy(t);
+        }
     }
     m_sets.clear();
     m_prog.clear();
+    for (PassProgram& p : m_gtao) p.Destroy();
     m_quad.Destroy();
     m_dev = nullptr;
 }
@@ -68,8 +87,9 @@ PostPasses::Set* PostPasses::EnsureSet(const PostTargets& t) {
         std::size_t old = 0;
         for (std::size_t i = 1; i < m_sets.size(); ++i) if (m_sets[i]->lastUse < m_sets[old]->lastUse) old = i;
         Set& o = *m_sets[old];
-        for (RenderTargetHandle* h : {&o.bA, &o.bB, &o.bC, &o.bD, &o.ping[0], &o.ping[1], &o.aoA, &o.aoB})
+        for (RenderTargetHandle* h : {&o.bA, &o.bB, &o.bC, &o.bD, &o.ping[0], &o.ping[1], &o.aoA, &o.aoB, &o.hRaw})
             if (h->Valid()) m_dev->Destroy(*h);
+        for (auto& v : o.hHist) for (RenderTargetHandle& h : v) if (h.Valid()) m_dev->Destroy(h);
         m_sets.erase(m_sets.begin() + (std::ptrdiff_t)old);
     }
     std::unique_ptr<Set> s(new Set());
@@ -116,6 +136,16 @@ bool PostPasses::EnsureAo(Set& s, int dw, int dh) {
 void PostPasses::Pass(std::uint16_t& view, RenderTargetHandle dst, int w, int h, int prog, std::initializer_list<Bind> tex,
                       RenderState::Blend blend) {
     PassProgram& p = *m_prog[(std::size_t)prog];
+    for (const Bind& b : tex) {
+        SamplerDesc sd;
+        sd.clamp = true;
+        sd.linear = !b.nearest;
+        p.Texture(b.name, b.tex, sd);
+    }
+    PassOn(view, dst, w, h, p, blend);
+}
+
+void PostPasses::PassOn(std::uint16_t& view, RenderTargetHandle dst, int w, int h, PassProgram& p, RenderState::Blend blend) {
     ViewDesc v;
     v.target = dst;
     v.width = w; v.height = h;
@@ -123,12 +153,6 @@ void PostPasses::Pass(std::uint16_t& view, RenderTargetHandle dst, int w, int h,
     // The passes read v = 0 at the bottom row (OpenGL's way); where a target's row 0 is its top, the host flips it.
     p.Uniform4("u_uvFlip", m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
     p.Uniform4("u_time", 0.0f, 0.0f, 0.0f, 0.0f);
-    for (const Bind& b : tex) {
-        SamplerDesc sd;
-        sd.clamp = true;
-        sd.linear = !b.nearest;
-        p.Texture(b.name, b.tex, sd);
-    }
     m_quad.Bind();
     RenderState st;
     st.depth = RenderState::Depth::Off;
@@ -140,8 +164,69 @@ void PostPasses::Pass(std::uint16_t& view, RenderTargetHandle dst, int w, int h,
     ++m_lastPasses;
 }
 
+TextureHandle PostPasses::HorizonAo(int w, int h, bool hdr, int slot, float& strength, float& power) const {
+    if (slot < 0 || slot >= 4) return {};
+    for (const auto& s : m_sets) {
+        if (s->w != w || s->h != h || s->hdr != hdr || !s->hValid[slot]) continue;
+        strength = s->hStrength[slot];
+        power = s->hPower[slot];
+        return Color(s->hHist[slot][s->hCur[slot]]);
+    }
+    return {};
+}
+
+void PostPasses::ResetAoHistory(int slot) {
+    if (slot < 0 || slot >= 4) return;
+    for (auto& s : m_sets) s->hValid[slot] = false;
+}
+
+bool PostPasses::RecordHorizonAo(std::uint16_t& view, const PostTargets& t, Set& s, float radius, float strength, float power) {
+    if (!t.motion.Valid() || !t.surface.Valid() || !m_gtao[0].Valid() || t.slot < 0 || t.slot >= 4) return false;
+    RenderTargetDesc d;
+    d.width = t.w; d.height = t.h; d.colorFormat = TextureFormat::RGBA16F; d.depth = false;
+    if (!s.hRaw.Valid()) s.hRaw = m_dev->CreateRenderTarget(d);
+    for (RenderTargetHandle& h : s.hHist[t.slot]) if (!h.Valid()) h = m_dev->CreateRenderTarget(d);
+    if (!s.hRaw.Valid() || !s.hHist[t.slot][0].Valid() || !s.hHist[t.slot][1].Valid()) return false;
+    const int prev = s.hCur[t.slot];
+    const int cur = prev ^ 1;
+    s.hCur[t.slot] = cur;
+    // The slices turn by the golden ratio's fraction each frame: the history sees every angle within a few frames.
+    const double g = (double)(t.frameNumber % 1024u) * 0.6180339887;
+    const float turn = (float)(g - std::floor(g));
+    for (PassProgram& p : m_gtao) {
+        p.Uniform("u_aoInvViewProj", t.invViewProj.m);
+        p.Uniform4("u_aoEye", t.eye.x, t.eye.y, t.eye.z, (float)t.w / (float)t.h);
+        p.Uniform4("u_aoParams", radius, t.focalHalf, turn, s.hValid[t.slot] ? 0.9f : 0.0f);
+        p.Uniform4("u_aoTexel", 1.0f / (float)t.w, 1.0f / (float)t.h, strength, power);
+    }
+    auto bindIn = [&](PassProgram& p) {
+        SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
+        p.Texture("motion", t.motion, nearest);
+        p.Texture("surface", t.surface, nearest);
+    };
+    SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
+    SamplerDesc linear; linear.clamp = true;
+    bindIn(m_gtao[0]);
+    PassOn(view, s.hRaw, t.w, t.h, m_gtao[0], RenderState::Blend::None);
+    bindIn(m_gtao[1]);
+    m_gtao[1].Texture("ao", Color(s.hRaw), nearest);
+    m_gtao[1].Texture("hist", Color(s.hHist[t.slot][prev]), linear);
+    PassOn(view, s.hHist[t.slot][cur], t.w, t.h, m_gtao[1], RenderState::Blend::None);
+    if (m_aoToFrame) {   // else lit.okayshader applied last frame's to the ambient light only (SetAoToFrame)
+        bindIn(m_gtao[2]);
+        m_gtao[2].Texture("ao", Color(s.hHist[t.slot][cur]), nearest);
+        PassOn(view, t.frame, t.w, t.h, m_gtao[2], RenderState::Blend::Multiply);
+    }
+    s.hValid[t.slot] = true;
+    s.hStrength[t.slot] = strength;
+    s.hPower[t.slot] = power;
+    return true;
+}
+
 void PostPasses::RecordAo(std::uint16_t& view, const PostTargets& t, Set& s, float radius, float strength, float power,
                           float depthFar) {
+    m_lastHorizon = RecordHorizonAo(view, t, s, radius, strength, power);
+    if (m_lastHorizon) return;
     const float dw = (float)s.dw, dh = (float)s.dh;
     PassProgram& ao = *m_prog[rhi::kPostAo];
     ao.Prop("texel", 1.0f / dw, 1.0f / dh); ao.Prop("radius", radius); ao.Prop("far", depthFar);
@@ -159,9 +244,12 @@ void PostPasses::RecordAo(std::uint16_t& view, const PostTargets& t, Set& s, flo
 std::uint16_t PostPasses::ApplyAo(std::uint16_t firstView, const PostTargets& t, float radius, float strength, float power,
                                   float depthFar) {
     m_lastPasses = 0;
-    if (!m_dev || !t.frame.Valid() || !t.depth.Valid() || t.w <= 0 || t.h <= 0 || t.dw <= 0 || t.dh <= 0) return firstView;
+    m_lastHorizon = false;
+    const bool horizon = t.motion.Valid() && t.surface.Valid() && m_gtao[0].Valid();
+    if (!m_dev || !t.frame.Valid() || t.w <= 0 || t.h <= 0) return firstView;
+    if (!horizon && (!t.depth.Valid() || t.dw <= 0 || t.dh <= 0)) return firstView;
     Set* s = EnsureSet(t);
-    if (!s || !EnsureAo(*s, t.dw, t.dh)) return firstView;
+    if (!s || (!horizon && !EnsureAo(*s, t.dw, t.dh))) return firstView;
     std::uint16_t view = firstView;
     RecordAo(view, t, *s, radius, strength, power, depthFar);
     return view;
@@ -191,12 +279,14 @@ std::uint16_t PostPasses::ApplyBloom(std::uint16_t firstView, const PostTargets&
 
 std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, const rhi::PostChainSettings& ps) {
     m_lastPasses = 0;
+    m_lastHorizon = false;
     if (!m_dev || !t.frame.Valid() || !t.out.Valid() || t.w <= 0 || t.h <= 0) { m_error = "post: nothing to work on"; return firstView; }
     Set* sp = EnsureSet(t);
     if (!sp) return firstView;
     Set& s = *sp;
     const bool haveDepth = t.depth.Valid() && t.dw > 0 && t.dh > 0;
-    const bool aoOn = ps.ao && haveDepth && EnsureAo(s, t.dw, t.dh);
+    const bool horizon = t.motion.Valid() && t.surface.Valid() && m_gtao[0].Valid();
+    const bool aoOn = ps.ao && (horizon || (haveDepth && EnsureAo(s, t.dw, t.dh)));
     const bool dofOn = ps.dof && haveDepth;
     std::uint16_t view = firstView;
     const TextureHandle frame = Color(t.frame);

@@ -7,6 +7,7 @@
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
 #include "okay/Render/OkayRenderer/ScreenEffects.hpp"   // EnsureFrameTarget
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
+#include "okay/Render/ShadowSetup.hpp"   // ChooseLights
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,18 @@
 
 namespace okay {
 namespace okr {
+
+std::vector<int> VolumetricFog::ChooseLights(const std::vector<LightSample>& lights, const Mat4& vp, const Vec3& eye,
+                                             std::vector<std::uint8_t>& kept, std::size_t cap) {
+    std::vector<LightSample> local;
+    std::vector<int> place;
+    for (std::size_t i = 0; i < lights.size(); ++i)
+        if (lights[i].type == 1 || lights[i].type == 2) { local.push_back(lights[i]); place.push_back((int)i); }
+    std::vector<int> order;
+    okay::ChooseLights(local, vp, eye, cap, kept, order);
+    for (int& o : order) o = place[(std::size_t)o];
+    return order;
+}
 
 bool VolumetricFog::Init(Device& dev) {
     Destroy();
@@ -28,6 +41,7 @@ bool VolumetricFog::Init(Device& dev) {
     for (int mode = 0; mode < 2; ++mode) {
         oshader::ProgramOptions o;
         o.defines = {{"MODE", (float)mode}};
+        o.spirv = target == ShaderTarget::Spirv;   // the same options as the exporter's precompile (its cache key)
         const ProgramBinaries b = BuildProgram(src, o, target, path.empty() ? "volfog.okayshader (built in)" : path);
         if (!b.ok) { m_error = b.error; Destroy(); return false; }
         ProgramHandle& p = mode == 0 ? m_scatter : m_integrate;
@@ -175,8 +189,16 @@ RenderTargetHandle VolumetricFog::Apply(std::uint16_t& view, const VolumetricFog
             set(p, "u_vfLightDir", in.lightDir, 8);
             set(p, "u_vfLightColor", in.lightColor, 8);
             set(p, "u_vfLightCone", in.lightCone, 8);
+            const bool local = in.localShadowMap.Valid() && in.localMatrices;
+            float localM[16 * 16] = {};
+            if (local) std::copy(in.localMatrices, in.localMatrices + 16 * 16, localM);
+            const float localAtlas[4] = {local ? 1.0f : 0.0f, in.localRowsFromBottom ? 1.0f : 0.0f, (float)std::max(in.localGrid, 1), 0.0f};
+            set(p, "u_vfLocalShadow", in.lightShadow, 8);
+            set(p, "u_vfLocalMatrix", localM, 16);
+            set(p, "u_vfLocalAtlas", localAtlas);
             SamplerDesc cmp; cmp.clamp = true; cmp.compareLessEqual = true;
             if (shadow) dev.SetTexture(0, dev.FindUniform(p, "s_shadowMap"), in.shadowMap, cmp);
+            if (local) dev.SetTexture(1, dev.FindUniform(p, "s_localShadowMap"), in.localShadowMap, cmp);
             dev.SetComputeBuffer((std::uint8_t)m_stage[0][0], m_cells, BufferAccess::Write);
             dev.Dispatch(view, p, (m_cellCount + 63) / 64);
         } else {

@@ -1,48 +1,63 @@
-// OkayRenderer: the environment atlas for image-based light (EnvironmentLight.cpp, docs/rendering/okay_renderer.md
-// "Physically based light"). One full-screen pass per tile of the atlas; u_envMode.x picks what the tile holds:
-//   0 copy: the source map as it is (roughness 0)
+// OkayRenderer: the environment cube for image-based light and the reflection probes (EnvironmentLight.cpp,
+// docs/rendering/okay_renderer.md "Physically based light"). One full-screen pass per face and level of a cube render
+// target; u_envFace.x is the face drawn, u_envMode.x what it holds:
+//   0 copy: the source cube as it is (roughness 0)
 //   1 GGX prefilter by sampling: 128 GGX-distributed half vectors around the texel's direction (normal = view =
 //     reflection, Karis 2013), each sample's light weighted by n.l, read from the full-size source
-//   2 GGX prefilter by summing: every texel of the 32 x 32 copy of the source, weighted by D(n.h) x n.l x its solid angle
+//   2 GGX prefilter by summing: every texel of the 16 x 16 x 6 copy of the source, weighted by D(n.h) x n.l x its solid angle
 //     (the same integral as 1 written as a sum, which has no sampling noise for broad lobes)
 //   3 irradiance: every texel of the small copy weighted by max(n.l, 0) x solid angle / pi (a uniform sky C gives C, as
 //     LightProbeGrid::Evaluate)
 //   4 mean: the small copy's average over the sphere (each texel by its solid angle / 4 pi)
-//   5 the split-sum table: x n.v, y roughness -> (A, B) with F0 A + F90 B the reflected share (Karis 2013, with the
-//     height-correlated Smith term of Heitz 2014), 64 GGX samples
-//   6 shrink: the 32 x 32 copy, each texel the solid-angle weighted mean of its 4 x 4 source texels
-// Every map is octahedral with +Y as the pole (Pbr.hpp OctEncode / OctDecode); the texel at texture coordinates (u, v)
-// holds direction OctDecode(u, v) on every backend (u_envMode.z flips the rows where they start at the top). A texel's
-// solid angle is (2 / size)^2 / |p|^3 for its unnormalised octahedron point p (our own derivation, Pbr.hpp).
-// Written from the papers named in Pbr.hpp; our own text.
+//   5 shrink: the 16 x 16 copy, each texel the solid-angle weighted mean of 16 x 16 directions of the source under it
+//   6 picture: a reflection probe's face from the scene drawn by a camera at the probe (envPicture, u_envVP: that camera's
+//     view-projection with its eye at the origin): each texel's direction projected into the picture; u_envMode.w 1 turns
+//     the picture's display colours back into linear light (x^2.2); where the picture is empty (alpha 0) the environment
+//     cube bound as envSource shows instead, times u_envFace.z (a light probe's capture scales the sky as the CPU bake does)
+// Passes into the lit program's data picture (LightDataTarget; 2D, not a cube face):
+//   7 table: the split-sum table (Karis 2013, with the height-correlated Smith term of Heitz 2014): x n.v, y roughness ->
+//     (A, B), 64 GGX samples (Pbr.hpp EnvironmentBrdf is the CPU form)
+//   8 copy: envPicture as it is (nearest), the pass's texel coordinates = the picture's
+//   9 light probe: one colour channel (u_envFace.y: 0 red, 1 green, 2 blue) of a light probe's first-order spherical
+//     harmonics from its 32 x 32 x 6 capture (envSource): (L00, L1y, L1z, L1x) = the sum of radiance x Y x solid angle,
+//     the same projection as LightProbeGrid::Accumulate (LightProbes.hpp) written as a sum over the faces: 16 x 16 points a
+//     face, each read between four texels with bilinear filtering (their mean), so every texel counts
+// Directions: the OpenGL face table (Pbr.hpp CubePoint); a texel's solid angle is (2 / size)^2 / |p|^3 for its point p on
+// the face plane at distance 1. u_envMode.z flips t where texture rows start at the top. Written from the papers named in
+// Pbr.hpp (Walter et al. 2007, Heitz 2014, Karis 2013); our own text.
 shader "Okay/EnvLight";
 program;
 
 attribute vec2 a_position;
 varying vec2 v_ndc;
 
-uniform vec4 u_envMode;   // x mode (above), y GGX alpha (roughness^2), z 1: texture rows start at the top, w source size (128)
-texture envSource;        // the full-size source map (the sky, linear light)
-texture envSmall;         // its 32 x 32 copy (mode 6's output)
+uniform vec4 u_envMode;   // x mode (above), y GGX alpha (roughness^2), z 1: texture rows start at the top
+uniform vec4 u_envFace;   // x the face drawn (0..5: +X, -X, +Y, -Y, +Z, -Z); mode 9: y the colour channel; mode 6: z background scale
+uniform mat4 u_envVP;     // mode 6: the capture camera's view-projection, eye at the origin (OpenGL clip space)
+texture envSource cube;   // the full-size source (the sky, or a reflection probe's view of the scene; linear light)
+texture envSmall cube;    // its 16 x 16 copy (mode 5's output)
+texture envPicture;       // mode 6: the scene drawn by the capture camera
 
 vertex {
     v_ndc = a_position;
     clip = vec4(a_position, 0.5, 1.0);
 }
 fragment {
-    vec2 uv = v_ndc * 0.5 + 0.5;
-    if (u_envMode.z > 0.5) uv.y = 1.0 - uv.y;
+    vec2 st = v_ndc * 0.5 + 0.5;
+    if (u_envMode.z > 0.5) st.y = 1.0 - st.y;
     // This texel's direction.
-    vec2 dp = uv * 2.0 - 1.0;
-    float dy = 1.0 - abs(dp.x) - abs(dp.y);
-    if (dy < 0.0) dp = (vec2(1.0) - abs(dp.yx)) * vec2(dp.x >= 0.0 ? 1.0 : -1.0, dp.y >= 0.0 ? 1.0 : -1.0);
-    vec3 N = normalize(vec3(dp.x, dy, dp.y));
+    float sc = st.x * 2.0 - 1.0;
+    float tc = st.y * 2.0 - 1.0;
+    float cf = u_envFace.x;   // dup-allow: the cube face table (Pbr.hpp CubePoint) again: .okayshader programs have no functions or includes
+    vec3 cp = cf < 0.5 ? vec3(1.0, -tc, -sc) : cf < 1.5 ? vec3(-1.0, -tc, sc) : cf < 2.5 ? vec3(sc, 1.0, tc)
+            : cf < 3.5 ? vec3(sc, -1.0, -tc) : cf < 4.5 ? vec3(sc, -tc, 1.0) : vec3(-sc, -tc, -1.0);
+    vec3 N = normalize(cp);
     float mode = u_envMode.x;
     float ga = max(u_envMode.y, 0.000001);
     float ga2 = ga * ga;
     vec3 outc = vec3(0.0);
     if (mode < 0.5) {
-        outc = sampleLevel(envSource, uv, 0.0).rgb;
+        outc = sampleLevel(envSource, N, 0.0).rgb;
     } else if (mode < 1.5) {
         // A frame around N; then the GGX half vectors (Walter et al. 2007, eq. 35-36) of Hammersley points.
         vec3 up = abs(N.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -63,15 +78,12 @@ fragment {
             }
             float phi = 6.2831853 * (i + 0.5) / 128.0;
             float ct = sqrt((1.0 - rad) / (1.0 + (ga2 - 1.0) * rad));
-            float st = sqrt(max(1.0 - ct * ct, 0.0));
-            vec3 H = T * (st * cos(phi)) + B * (st * sin(phi)) + N * ct;
+            float sn = sqrt(max(1.0 - ct * ct, 0.0));
+            vec3 H = T * (sn * cos(phi)) + B * (sn * sin(phi)) + N * ct;
             vec3 L = H * (2.0 * dot(N, H)) - N;
             float nl = dot(N, L);
             if (nl > 0.0) {
-                float ls = abs(L.x) + abs(L.y) + abs(L.z);
-                vec2 lp = L.xz / ls;
-                if (L.y < 0.0) lp = (vec2(1.0) - abs(lp.yx)) * vec2(lp.x >= 0.0 ? 1.0 : -1.0, lp.y >= 0.0 ? 1.0 : -1.0);
-                sum += sampleLevel(envSource, lp * 0.5 + 0.5, 0.0).rgb * nl;
+                sum += sampleLevel(envSource, L, 0.0).rgb * nl;
                 wsum += nl;
             }
           }
@@ -80,44 +92,66 @@ fragment {
     } else if (mode < 4.5) {
         vec3 sum = vec3(0.0);
         float wsum = 0.0;
-        for ky in 0..32 {
-          for kx in 0..32 {   // every texel of the 32 x 32 copy
-            vec2 suv = (vec2(kx, ky) + 0.5) / 32.0;
-            vec2 sp = suv * 2.0 - 1.0;
-            float sy = 1.0 - abs(sp.x) - abs(sp.y);
-            if (sy < 0.0) sp = (vec2(1.0) - abs(sp.yx)) * vec2(sp.x >= 0.0 ? 1.0 : -1.0, sp.y >= 0.0 ? 1.0 : -1.0);
-            vec3 pv = vec3(sp.x, sy, sp.y);
-            float pl = length(pv);
-            vec3 L = pv / pl;
-            float dw = (4.0 / 1024.0) / (pl * pl * pl);   // (2 / 32)^2 / |p|^3
-            float nl = dot(N, L);
-            float w = 0.0;
-            if (mode < 2.5) {
-                if (nl > 0.0) {
-                    float nh = max(dot(N, normalize(N + L)), 0.0);
-                    float dd = nh * nh * (ga2 - 1.0) + 1.0;
-                    w = ga2 / (3.14159265 * dd * dd) * nl * dw;
+        for f in 0..6 {
+          for ky in 0..16 {
+            for kx in 0..16 {   // every texel of the 16 x 16 x 6 copy
+                float qs = (kx + 0.5) / 8.0 - 1.0;
+                float qt = (ky + 0.5) / 8.0 - 1.0;
+                vec3 qp = f < 0.5 ? vec3(1.0, -qt, -qs) : f < 1.5 ? vec3(-1.0, -qt, qs) : f < 2.5 ? vec3(qs, 1.0, qt)
+                        : f < 3.5 ? vec3(qs, -1.0, -qt) : f < 4.5 ? vec3(qs, -qt, 1.0) : vec3(-qs, -qt, -1.0);
+                float ql = length(qp);
+                vec3 L = qp / ql;
+                float dw = (1.0 / 64.0) / (ql * ql * ql);   // (2 / 16)^2 / |p|^3
+                float nl = dot(N, L);
+                float w = 0.0;
+                if (mode < 2.5) {
+                    if (nl > 0.0) {
+                        float nh = max(dot(N, normalize(N + L)), 0.0);
+                        float dd = nh * nh * (ga2 - 1.0) + 1.0;
+                        w = ga2 / (3.14159265 * dd * dd) * nl * dw;
+                    }
+                } else if (mode < 3.5) {
+                    w = max(nl, 0.0) * dw / 3.14159265;
+                } else {
+                    w = dw / 12.5663706;
                 }
-            } else if (mode < 3.5) {
-                w = max(nl, 0.0) * dw / 3.14159265;
-            } else {
-                w = dw / 12.5663706;
+                sum += sampleLevel(envSmall, L, 0.0).rgb * w;
+                wsum += w;
             }
-            sum += sampleLevel(envSmall, suv, 0.0).rgb * w;
-            wsum += w;
           }
         }
         outc = mode < 2.5 ? sum / max(wsum, 0.000001) : sum;
-    } else if (mode < 5.5) {
-        float nv = max(uv.x, 0.0001);
-        float rough = max(uv.y, 0.045);
+    } else if (mode > 8.5) {
+        vec4 shc = vec4(0.0);
+        for f in 0..6 {
+          for ky in 0..16 {
+            for kx in 0..16 {
+                float qs = (kx + 0.5) / 8.0 - 1.0;
+                float qt = (ky + 0.5) / 8.0 - 1.0;
+                vec3 qp = f < 0.5 ? vec3(1.0, -qt, -qs) : f < 1.5 ? vec3(-1.0, -qt, qs) : f < 2.5 ? vec3(qs, 1.0, qt)
+                        : f < 3.5 ? vec3(qs, -1.0, -qt) : f < 4.5 ? vec3(qs, -qt, 1.0) : vec3(-qs, -qt, -1.0);
+                float ql = length(qp);
+                vec3 L = qp / ql;
+                float dw = (1.0 / 64.0) / (ql * ql * ql);   // (2 / 16)^2 / |p|^3
+                vec3 rad = sampleLevel(envSource, L, 0.0).rgb;
+                float rc = u_envFace.y < 0.5 ? rad.r : (u_envFace.y < 1.5 ? rad.g : rad.b);
+                shc += vec4(0.282095, 0.488603 * L.y, 0.488603 * L.z, 0.488603 * L.x) * (rc * dw);
+            }
+          }
+        }
+        color = shc;
+    } else if (mode > 7.5) {
+        color = sampleLevel(envPicture, st, 0.0);
+    } else if (mode > 6.5) {
+        float nv = max(st.x, 0.0001);
+        float rough = max(st.y, 0.045);
         float ta = rough * rough;
         float ta2 = ta * ta;
         vec3 V = vec3(sqrt(max(1.0 - nv * nv, 0.0)), 0.0, nv);
         float A = 0.0;
         float Bs = 0.0;
         for i in 0..64 {
-            float rad = 0.0;
+            float rad = 0.0;   // the base-2 radical inverse of i
             float hf = 0.5;
             float hx = i;
             for b in 0..6 {
@@ -127,8 +161,8 @@ fragment {
             }
             float phi = 6.2831853 * (i + 0.5) / 64.0;
             float ct = sqrt((1.0 - rad) / (1.0 + (ta2 - 1.0) * rad));
-            float st = sqrt(max(1.0 - ct * ct, 0.0));
-            vec3 H = vec3(st * cos(phi), st * sin(phi), ct);
+            float sn = sqrt(max(1.0 - ct * ct, 0.0));
+            vec3 H = vec3(sn * cos(phi), sn * sin(phi), ct);
             float vh = dot(V, H);
             vec3 L = H * (2.0 * vh) - V;
             if (L.z > 0.0 && vh > 0.0) {
@@ -141,24 +175,37 @@ fragment {
                 Bs += fc * g;
             }
         }
-        outc = vec3(A / 64.0, Bs / 64.0, 0.0);
+        color = vec4(A / 64.0, Bs / 64.0, 0.0, 1.0);
+    } else if (mode > 5.5) {
+        vec4 pc = u_envVP * vec4(N, 1.0);
+        vec2 puv = (pc.xy / max(pc.w, 0.000001)) * 0.5 + 0.5;
+        if (u_envMode.z > 0.5) puv.y = 1.0 - puv.y;
+        vec4 pic = sampleLevel(envPicture, clamp(puv, vec2(0.0), vec2(1.0)), 0.0);
+        vec3 pcol = pic.rgb;
+        if (u_envMode.w > 0.5) pcol = pow(max(pcol, vec3(0.0)), vec3(2.2));
+        // Where the picture has nothing (alpha 0: no mesh, no sky drawn), the environment behind it (envSource).
+        vec3 bg = sampleLevel(envSource, N, 0.0).rgb;
+        if (u_envMode.w < 0.5) bg = pow(max(bg, vec3(0.0)), vec3(1.0 / 2.2));   // lit's own colours: the sky as lit adds it
+        outc = mix(bg * u_envFace.z, pcol, clamp(pic.a, 0.0, 1.0));
     } else {
-        // Shrink: the source's 4 x 4 texels under this one, each by its solid angle.
-        float ss = u_envMode.w;   // 128: four source texels per small texel each way
-        vec2 base = floor(uv * 32.0) * 4.0;
+        // Shrink: 16 x 16 directions under this texel of the 16 x 16 face, each by its solid angle.
+        vec2 base = floor(st * 16.0);
         vec3 sum = vec3(0.0);
         float wsum = 0.0;
-        for k in 0..16 {
-            vec2 tuv = (base + vec2(mod(k, 4.0), floor(k / 4.0)) + 0.5) / ss;
-            vec2 tp = tuv * 2.0 - 1.0;
-            float ty = 1.0 - abs(tp.x) - abs(tp.y);
-            if (ty < 0.0) tp = (vec2(1.0) - abs(tp.yx)) * vec2(tp.x >= 0.0 ? 1.0 : -1.0, tp.y >= 0.0 ? 1.0 : -1.0);
-            float tl = length(vec3(tp.x, ty, tp.y));
-            float w = 1.0 / (tl * tl * tl);
-            sum += sampleLevel(envSource, tuv, 0.0).rgb * w;
+        for ky in 0..16 {
+          for kx in 0..16 {
+            vec2 sub = (base + (vec2(kx, ky) + 0.5) / 16.0) / 16.0;
+            float us = sub.x * 2.0 - 1.0;
+            float ut = sub.y * 2.0 - 1.0;
+            vec3 up2 = cf < 0.5 ? vec3(1.0, -ut, -us) : cf < 1.5 ? vec3(-1.0, -ut, us) : cf < 2.5 ? vec3(us, 1.0, ut)
+                     : cf < 3.5 ? vec3(us, -1.0, -ut) : cf < 4.5 ? vec3(us, -ut, 1.0) : vec3(-us, -ut, -1.0);
+            float ul = length(up2);
+            float w = 1.0 / (ul * ul * ul);
+            sum += sampleLevel(envSource, up2 / ul, 0.0).rgb * w;
             wsum += w;
+          }
         }
         outc = sum / max(wsum, 0.000001);
     }
-    color = vec4(outc, 1.0);
+    if (mode < 6.5) color = vec4(outc, 1.0);
 }

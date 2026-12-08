@@ -3,7 +3,7 @@
 > **What this is:** a list of concrete problems in how the editor looks and feels, each with its file and line, what was fixed and what is
 > left. Owner request (2026-12-06): "focus an agent on improving the UI of the editor." Small, testable fixes, not a redesign.
 >
-> **Status:** batches 1 to 10 fixed (below). Item 6 is done (6b in batch 7; first window sizes are now held inside the editor window, batch 8 item 27); items 29 and 30 were fixed in batch 9, with 33 to 35 found and fixed there; 36 to 40 were found and fixed in batch 10; 41 to 43 were fixed in batch 11; 44 was fixed and 45 to 47 were found and fixed in batch 12; 48 to 54 were found and fixed in batch 13; 55 to 57 in batch 14; 58 to 61 were found and fixed and item 8 done in batch 15; 62 was fixed and 63 to 65 found and fixed in batch 16; 31 and 32 were found and fixed in batch 8.
+> **Status:** batches 1 to 10 fixed (below). Item 6 is done (6b in batch 7; first window sizes are now held inside the editor window, batch 8 item 27); items 29 and 30 were fixed in batch 9, with 33 to 35 found and fixed there; 36 to 40 were found and fixed in batch 10; 41 to 43 were fixed in batch 11; 44 was fixed and 45 to 47 were found and fixed in batch 12; 48 to 54 were found and fixed in batch 13; 55 to 57 in batch 14; 58 to 61 were found and fixed and item 8 done in batch 15; 62 was fixed and 63 to 65 found and fixed in batch 16; 66 was fixed and 67 and 68 found and fixed in batch 17 (69 and 70 found, open); 31 and 32 were found and fixed in batch 8.
 >
 > **How it was done:** by reading the code (`editor/`, `okayui/`, `shared/`) and the earlier screenshot audits (`docs/ui/own_ui_toolkit.md`
 > sections 39 and 42, round 10, which looked at the running editor at 100%, 125% and 150%). **No new screenshots were taken this time.**
@@ -323,11 +323,36 @@ Open).
 Pictures (outside the repository, in the session's scratch folder `edui16/`): `before_*` / `after_*` and the side-by-sides named in the
 table.
 
+## Batch 17: one form look (labels on the left), the Loot preview's words off its bars, on `claude2/editor-ui-17`
+
+Checked by eye like batch 16: the editor built on Linux and photographed under Xvfb (OpenGL on Mesa) at 100% and 150%, in 1280 x 800
+and 1920 x 1080 editor windows. "Before" is round 16's head (a947f5146) with only this batch's developer setting `OKAY_UI_WEAPON` added
+(it changes nothing a person sees), "after" this branch. Pictures: Items, Loot and Recipes tabs, Weapons, Navigation, each at 150% in both
+window sizes and at 100% in 1280 x 800 (15 pairs).
+
+| # | Where | Problem | Fix | Test |
+|---|---|---|---|---|
+| 66 | `editor/ContentEditors.cpp` (Items tab form, the recipe's fields, the Loot roll preview); new `editor/EditorWidgets.hpp` `oked::PushInspectorForm` / `PopInspectorForm`; new `editor/EditorLayoutMath.hpp` `LayoutLabelledBar` | The Items form put each label after its field (right of a wide box, beside a short one); the recipe's Count, Crafting Time, Bench and Unlock did the same, with "Makes" on a line above its box. The Inspector puts labels in a column on the left. The roll preview drew "Wood   sample 3.12 / roll   expected about 3.12" across the middle of each bar. | `PushInspectorForm` pushes exactly what `DrawInspector` pushes (row spacing, field padding, inner spacing and OkayUI's label column, all from `ComputeInspectorMetrics` for the form's width: a column of 36% of the width, 100 to 170 px times the UI scale), and the Inspector itself now calls it too (`DrawInspector`), so these forms are the Inspector's one style, not a new one (the Inspector's pixels in the before and after pictures are identical, apart from the FPS counter). Text boxes run to the right edge, number boxes keep their short widths, the item's icon sits under its field in the value column (56 px now grows with the scale). A form too narrow for the column keeps the plain layout, as a narrow Inspector does. "Crafting Time (seconds)" was cut to "Crafting Time (s..." in the column at 150% in a 1280 x 800 editor: the label is now "Crafting Time" and the box shows "1.5 s" (the tooltip says seconds). Roll preview: each row is the item's name in the same label column (cut with "...", whole name in a tooltip), then the bar, then the numbers in dim text after it; when the row is too short the numbers go under the bar, and with no column the name goes on a line of its own above it (`LayoutLabelledBar`). At 1920 x 1080 and 150% the three bars are 654 px long with the numbers at their right; nothing overlaps at 100% or 150% in either window. | `editor_layout` (9692 checks: new `LayoutLabelledBar` wide, 150%, narrow, no column, a column with no room, bad numbers); screenshots `cmp_1.5_1280x800_items0.png`, `cmp_1.5_1920x1080_items1.png` (the preview), `cmp_*_items2.png` (recipes), `cmp_1.0_1280x800_items*.png` |
+| 67 | `editor/WeaponEditor.cpp` (the weapon's fields), `editor/NavigationWindow.cpp` (the Navigation window's Bake Settings and File field) | The same "label after the field" layout (the item 2 sweep below). Navigation's bake settings are the same function the Nav Mesh Surface part draws in the Inspector, where they already had the label column, so one set of fields had two looks. | `PushInspectorForm` round the Weapons form and round Navigation's bake settings and File field. Navigation's Areas list, Scene View check boxes and agent list are rows of their own and keep their layout. In Navigation at 150% "Include Dynamic Bodies" is cut to "Include Dynamic Bo..." (its tooltip says what it does), exactly as in the Inspector at that width. | screenshots `cmp_*_weapons.png`, `cmp_*_nav.png` (a scene with a Nav Mesh Surface) |
+| 68 | `editor/NavigationWindow.cpp` (400 x 620), `editor/ScriptAssist.cpp` (Scripting Reference, 680 x 720), `editor/AutomationPanel.cpp` (Connect to Claude, 820 x 700), `editor/PluginsWindow.cpp` (a plugin's window, 320 x 260) | First sizes at 100% at every UI scale: at 150% Navigation's fields and words were squeezed into 400 px. Rounds 7 to 16 had not listed these four. | Batch 14's `SetFirstUseToolWindowSize`: times the UI scale, inside the editor window. **At 100% nothing moves**; a window the person sized keeps its size. | Navigation in the screenshots (about 600 px wide at 150%, was 400); the other three compiled, not photographed. `okayui_port_ai_chat` (13 checks), `okayui_port_console` (8), `okayui_port_scenemanager` (6), `okayui_port_android` (19) pass with their goldens unchanged (they link `EditorWidgets.cpp`). |
+
+**Item 2 sweep ("label after the field" in other windows).** Searched `editor/*.cpp` for labelled fields (`InputText`, `Drag*`,
+`Slider*`, `Combo`, `ColorEdit`, `Checkbox` with a visible label) outside the Inspector. Drawn inside the Inspector already (label
+column on): `WindTools.cpp`, `VolumeTools.cpp`, `LevelTools.cpp`, `SplineTools.cpp`, `UIInspector*.cpp`, `FpHandsWindow.cpp`'s body,
+Navigation's Inspector part. Already a label column of their own: `AndroidBuildPage.cpp`. Fixed here (plain forms): Items, the recipe
+fields, Weapons, Navigation's bake settings and File. Left, listed as item 70: the Device Simulator's "Your devices" editor
+(`DeviceEmulator.cpp` `CustomEditor`, 23 fields, drawn in the Simulator's side panel and in the Game view's "..." menu, a popup where a
+label column needs a width check first), the Dialogue window's node fields (`DialogueWindow.cpp` `DrawNodeInspector`, mostly full-width
+text boxes with titles above them, a different form), the UI Theme window (`UIRuntimeTools.cpp`, 7 fields mixed with buttons), the
+Guided panel (`GuidedPanel.cpp`, single fields inside toolbars), Project Settings > Mobile (`MobileSettingsPanel.cpp`), and the forms in
+`editor/main.cpp` (Project Settings pages, Modeling pages, Animation, Sprite Editor: about 1900 labelled fields, not swept one by one).
+
 ## Open: found, not fixed yet
 
 | # | Where | Problem | Size |
 |---|---|---|---|
-| 66 | `editor/ContentEditors.cpp` (Items tab, Loot roll preview) | The item form puts each label after its field (the Inspector puts labels in a column on the left), so the form does not look like the rest of the editor; the roll preview's bar labels are drawn over the bars. | Medium |
+| 69 | `editor/main.cpp` (UV Editor 620 x 680, Modeling 900 x 640, Simulator 820 x 860), `editor/ProjectUpgradeUI.cpp` (its dialogs, 560 to 660 px wide, every frame) | First sizes and dialog widths that stay at 100% at 150% (found in round 17's sweep, not photographed). | Small |
+| 70 | `editor/DeviceEmulator.cpp` (`CustomEditor`), `DialogueWindow.cpp` (`DrawNodeInspector`), `UIRuntimeTools.cpp` (UI Theme), `GuidedPanel.cpp`, `MobileSettingsPanel.cpp`, forms in `main.cpp` | Labels after their fields, unlike the Inspector (the rest of round 17's item 2 sweep; see batch 17). | Medium |
 
 ## How to try
 

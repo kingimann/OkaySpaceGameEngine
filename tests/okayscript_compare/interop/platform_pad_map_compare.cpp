@@ -88,8 +88,12 @@ std::string FileText(InputRandom& r, std::vector<std::pair<uint16_t, uint16_t>>&
             const uint16_t p = uint16_t(r.Below(4));
             ids.back().second = p;
             t += "pid=" + std::to_string(p);
-        } else if (kind == 3) t += (r.Below(2) ? "vid = " : "pid = ") + PickFrom(r, kHex);
-        else if (kind == 4) t += "name = " + std::string(r.Below(2) ? "Some Pad" : std::string(100, 'n'));
+        } else if (kind == 3) {
+            // Two draws, one per statement (the operands of `+` have no set order: g++ on AArch64 and clang took the
+            // other one); this is g++ x86-64's order, which the expected output was written from.
+            const std::string hex = PickFrom(r, kHex);
+            t += (r.Below(2) ? "vid = " : "pid = ") + hex;
+        } else if (kind == 4) t += "name = " + std::string(r.Below(2) ? "Some Pad" : std::string(100, 'n'));
         else if (kind == 5) t += "# a comment";
         else if (kind == 6) t += "";
         else if (kind == 7 && r.Below(10) == 0) t += std::string(600, 'L');

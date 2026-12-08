@@ -18,6 +18,11 @@
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt or --release).
 # OKAY_INTEROP_RUNS=N runs each linked program N times, every run checked (a race shows up as a wrong run).
 # OKAY_INTEROP_NAMES="a b" runs only the programs of those names (while working on them; the full run has none).
+# CXX=clang++ builds the C++ sides with clang instead of g++ (build.sh --test does this run too when clang++ is
+# installed): clang evaluates the operands of `+` and a call's arguments left to right where g++ on x86-64 goes right to
+# left (and g++ on AArch64 left to right), so a C++ side that draws two random numbers in one such expression gets other
+# inputs and fails against its NAME.out here, on x86-64, before the ARM64 job finds it. Draw once per statement, in g++
+# x86-64's order. interop/NAME.noclang (its first line the reason) leaves a program out of the clang run.
 # OKAY_INTEROP_TARGET=windows-stand-ins runs the same programs with the windows-x64 objects' code (section 33): each
 # object is built with `--target windows-x64 --windows-stand-ins` (the same code as the COFF object, written as an ELF
 # object whose kernel32 functions are Linux stand-ins that check the Microsoft x64 convention), and the C++ side calls it
@@ -109,6 +114,10 @@ for cpp in "${programs[@]}"; do
   base="${cpp%.cpp}"
   if [[ -f "$base.only" ]] && ! grep -qE -- "(^|[[:space:]])$RUN([[:space:]]|\$)" "$base.only"; then continue; fi
   if [[ -n "${OKAY_INTEROP_NAMES:-}" && " $OKAY_INTEROP_NAMES " != *" $name "* ]]; then continue; fi
+  if [[ "$(basename "$CXX")" == clang* && -f "$base.noclang" ]]; then
+    echo "skipped ${cpp#"$ROOT"/} with $CXX: $(head -n 1 "$base.noclang")"
+    continue
+  fi
   problem=""
   interop_sources "$base" "$ROOT"
   CXXF=()

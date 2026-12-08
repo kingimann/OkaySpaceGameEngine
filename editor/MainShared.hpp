@@ -34,6 +34,7 @@ namespace okay { struct ItemTip; class TtfFont; }
 namespace okay { class Component; struct Color; }
 namespace okay { class Image; }
 namespace okay { class MeshRenderer; }
+namespace okay { class Collider3D; class Transform; class NPCController; }
 
 // The Script Editor's live (unsaved) text for a script, or null (main.cpp).
 const char* PeekCodeBuffer(void* key);
@@ -353,6 +354,123 @@ void SetMeshEditMode(okay::editor::EditorState& ed, okay::GameObject* go, bool o
 void ShapeOpButton(okay::editor::EditorState& ed, okay::MeshRenderer* mr, okay::modeling::ShapeOp op, bool smallButton, const char* idSuffix);
 bool ToolButton(const char* label, bool ok, const char* why, bool smallButton = false);
 void RunModelCmd(const ModelCmd& c);
+// What the Scene views (SceneViews.cpp) use from main.cpp: the creators, the IK overlay queue, collider shapes, the
+// scene chips, the transform gizmo and drag state, the mesh edit mode's tools and live state, and the view toggles.
+struct IkOverlay {
+    int kind = 0;   // 0 line, 1 text, 2 marker
+    okay::Vec3 a{}, b{};
+    ImU32 col = 0;
+    float th = 1.0f;
+    float dx = 0.0f, dy = 0.0f;
+    char text[48]{};
+};
+okay::GameObject* AddAudioSourceObject(okay::editor::EditorState& ed);
+okay::GameObject* AddCharacterObject(okay::editor::EditorState& ed);
+okay::GameObject* AddLightObject(okay::editor::EditorState& ed, int kind);
+okay::GameObject* AddMusicPlayerObject(okay::editor::EditorState& ed);
+okay::GameObject* AddParticleObject(okay::editor::EditorState& ed);
+okay::GameObject* AddPlayerControllerObject(okay::editor::EditorState& ed);
+okay::GameObject* AddTerrainObject(okay::editor::EditorState& ed);
+okay::GameObject* AddTilemapObject(okay::editor::EditorState& ed);
+okay::GameObject* AddWaterObject(okay::editor::EditorState& ed, int preset = 1);
+bool ColliderHandlesFor(okay::GameObject* g);
+okay::GameObject* CreatePrimitiveByName(okay::editor::EditorState& ed, const std::string& mesh, const std::string& label);
+void DrawCreateSlot(okay::editor::EditorState& ed, const std::string& id, okay::GameObject* parent);
+void FocusSelected(okay::editor::EditorState& ed);
+void HierEmptyAction(okay::editor::EditorState& ed, const std::string& id);
+bool IkPoseable(okay::Transform* t);
+void QueueIkLine(const okay::Vec3& a, const okay::Vec3& b, ImU32 col, float th);
+void QueueIkMarker(const okay::Vec3& at, ImU32 col, float r);
+void QueueIkText(const okay::Vec3& at, ImU32 col, float dx, float dy, const char* s);
+okay::ui2d::Tex RenderCameraStackView(const okay::Scene& scene, int w, int h, int slot, const okay::GameObject* playIgnore);
+okay::Collider3D* RoundShapeFor(okay::GameObject* g);
+ImVec2 SceneObjectChipSize(const okay::GameObject* go);
+void SceneObjectDragChip(okay::GameObject* go, ImVec2 screen);
+void SceneObjectDragChipAt(okay::GameObject* go, ImVec2 topLeft, float alpha);
+okay::GameObject*& SceneRefDrag();
+float SegDistPx(ImVec2 p, ImVec2 a, ImVec2 b);
+extern bool g_axisGizmoHot;
+extern okay::modeling::EdgeList g_bevelEdges;
+extern okay::Vec3 g_bevelPivot;
+extern float g_bevelPxPerUnit;
+extern std::vector<std::pair<int, int>> g_bevelSelEdges;
+extern std::vector<int> g_bevelSelVerts, g_bevelSelFaces;
+extern okay::Mesh g_bevelStart;
+extern float g_circleRadius;
+extern std::string g_clipboard;
+extern char g_cmdFilter[64];
+extern int g_cmdPaletteSel;
+extern int g_colliderDragAxis;
+extern int g_colliderDragSign;
+extern bool g_colliderEdit;
+extern okay::Vec3 g_cursorOrigin, g_cursorDir;
+extern okay::Vec3 g_dragRawPos;
+extern okay::Vec3 g_dragRawScale;
+extern bool g_dragRawValid;
+extern int g_gizmoAxis;
+extern bool g_gizmoGrab;
+extern int g_gizmoHover;
+extern okay::GameObject* g_hoverBone;
+extern okay::Vec3 g_ikTarget, g_ikEndLocal;
+extern std::vector<IkOverlay> g_ikOverlay;
+extern bool g_ikPose;
+extern okay::GameObject* g_isolate;
+extern bool g_isolating;
+extern std::vector<okay::Vec3> g_knifePos;
+extern std::vector<okay::modeling::KnifePoint> g_knifePts;
+extern okay::Mat4 g_lastSceneVP;
+extern okay::Vec3 g_lastSceneEye;
+extern int g_lastSceneW, g_lastSceneH;
+extern int g_loopCuts;
+extern int g_meEditAxis;
+extern bool g_meEditGrab;
+extern okay::modeling::EditTransformSession g_meHandle;
+extern okay::Vec3 g_meHandleOff;
+extern ImVec2 g_meModalMouse0, g_meModalPrevMouse;
+extern okay::GameObject* g_meModalObj;
+extern std::string g_meModalObjGuid;
+extern okay::modeling::Ray g_meModalRay0;
+extern bool g_meshXray;
+extern std::string g_nextUndoLabel;
+extern int g_pendingMove;
+extern bool g_physDebug;
+extern ImVec2 g_ptoolMouse0;
+extern okay::modeling::NumericInput g_ptoolTyped;
+extern float g_rotAccum;
+extern float g_rotApplied;
+extern float g_rotStartAng;
+extern float g_rotTotal;
+extern bool g_sceneSkybox;
+extern bool g_sceneViewHovered;
+extern int g_selTool;
+extern bool g_showColliders;
+extern bool g_showGizmos;
+extern bool g_showGrid;
+extern bool g_showUIOverlay;
+extern bool g_showWorldAxes;
+extern int g_skeletonMode;
+extern bool g_slideAfterCut;
+extern std::vector<okay::Vec2> g_slideUVFrom, g_slideCornerUVFrom;
+extern std::vector<okay::Vec3> g_slideFrom;
+extern okay::modeling::EdgeList g_slideLoop;
+extern okay::modeling::PolyMesh g_slidePoly;
+extern std::vector<int> g_slideTriFace;
+extern int g_spriteHandle;
+extern int g_terrainBrush;
+extern float g_terrainFlattenH;
+extern float g_terrainHardness;
+extern bool g_uiOnlyMode;
+extern bool g_view3DGpuParticles;
+extern bool g_wireframeAll;
+extern okay::NPCController* g_wpPlace;
+extern bool s_insActive;
+extern okay::Mesh s_insStart;
+extern std::vector<int> s_insFaces;
+extern ImVec2 s_insC;
+extern float s_insD0;
+extern bool s_selDrag;
+extern ImVec2 s_selStart;
+extern std::vector<ImVec2> s_lasso;
 #if defined(OKAY_XBOX_UWP_EXPORT)
 // The last Xbox export's result (main.cpp), set by Build Game's Xbox export.
 extern bool g_xboxExportOk;

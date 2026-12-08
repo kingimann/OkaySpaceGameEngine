@@ -1,0 +1,298 @@
+module engine.okayguard.server_checks_c
+import okay.mem
+import okay.math
+import engine.math.vec3 as v3
+import engine.okayguard.cheat_detect as cd
+import engine.okayguard.server_checks as sc
+import engine.okayinput.text_bytes as tb
+
+// The C interface of server_checks.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The
+// anti-cheat is a handle with its hooks: one C function hook(user, kind, in, n, &len) -> text answers every question the
+// game's hooks answer (kinds: 1 server owns <id>, 2 position of <peer> ("1 <x> <y> <z>" as float bits in hex, or "0"),
+// 3 exists <id>, 4 claimable <id>, 5 validate rpc "<peer> <name length> <name><data>", 6 round trip of <peer> (float bits
+// in hex), 7 rpc rules for <name> ("<ownRate> <ownSize>"), 8 covers <rpc>; yes/no answers are "1"/"0"), and `have` bit k-1
+// says hook k is there. Text in is a pointer and a count, text out a buffer and its room (the whole length returned).
+//   okay_guard_server_new() -> uint64_t, free(h), hooks(h, have, hook, user), parse(text, out) -> "1" and the settings'
+//   text, or "0" and the error, settings(h, text) -> bool (parse into the handle), text(h, out), spawn(text, out),
+//   kind_name(k, out), validate(h, peer, channel, data) -> bool, sync_var(h, peer, key) -> bool, count_rpc(h, peer, name)
+//   -> bool, known_weapon(h, name) -> bool, server_var(h, key) -> bool, tick(h, dt), forget(h, peer), park(h, peer,
+//   ident), restore(h, peer, ident), reset(h), allow_teleport(h, id), set_owner(h, id, peer), report(h, peer, kind,
+//   detail) -> bool, owner_of(h, id), violations(h, peer), state(h, out) ("total unclaimed tracked <clock bits>"),
+//   risk(h, peer, out) ("<risk bits> <action>"), log(h, out) and responses(h, out) (the lines since the last call; cleared)
+// Our own code.
+
+public struct CHooks : sc.Hooks {
+    public unsigned int have
+    public extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn
+    public unsigned long user
+    public function Ask(ref this, int kind, string_view input) -> string {
+        string t = string()
+        unsafe {
+            unsigned long n = 0
+            string q = string(input)
+            ptr<unsigned char> p = fn(user, kind, q.AsStr().Data(), q.Length(), &n as ptr<unsigned long>)
+            if (n > 0) { t.AppendBytes(p, n) }
+        }
+        return t
+    }
+    public function HasServerOwns(ref this) -> bool { return (have & 1) != 0 }
+    public function ServerOwns(ref this, string_view netId) -> bool { return Ask(1, netId) == "1" }
+    public function HasPositionOf(ref this) -> bool { return (have & 2) != 0 }
+    public function PositionOf(ref this, unsigned int peer, ref v3.Vec3 at) -> bool {
+        string q = string()
+        q.AppendU64(peer as unsigned long)
+        string a = Ask(2, q.AsStr())
+        if (a.Length() < 1 || a.AsStr()[0] != 49) { return false }
+        at = v3.Vec3(math.FromBits(HexAt(a.AsStr(), 2) as unsigned int), math.FromBits(HexAt(a.AsStr(), 11) as unsigned int),
+                     math.FromBits(HexAt(a.AsStr(), 20) as unsigned int))
+        return true
+    }
+    public function HasExists(ref this) -> bool { return (have & 4) != 0 }
+    public function Exists(ref this, string_view netId) -> bool { return Ask(3, netId) == "1" }
+    public function HasClaimable(ref this) -> bool { return (have & 8) != 0 }
+    public function Claimable(ref this, string_view netId) -> bool { return Ask(4, netId) == "1" }
+    public function HasValidateRpc(ref this) -> bool { return (have & 16) != 0 }
+    public function ValidateRpc(ref this, unsigned int peer, string_view name, string_view data) -> bool {
+        string q = string()
+        q.AppendU64(peer as unsigned long)
+        q.Append(" ")
+        q.AppendU64(name.length)
+        q.Append(" ")
+        q.Append(name)
+        q.Append(data)
+        return Ask(5, q.AsStr()) == "1"
+    }
+    public function HasRttOf(ref this) -> bool { return (have & 32) != 0 }
+    public function RttOf(ref this, unsigned int peer) -> float {
+        string q = string()
+        q.AppendU64(peer as unsigned long)
+        string a = Ask(6, q.AsStr())
+        return math.FromBits(HexAt(a.AsStr(), 0) as unsigned int)
+    }
+    public function HasRpcRulesFor(ref this) -> bool { return (have & 64) != 0 }
+    public function RpcRulesFor(ref this, string_view rpc, ref bool ownRate, ref bool ownSize) {
+        string a = Ask(7, rpc)
+        ownRate = a.Length() > 0 && a.AsStr()[0] == 49
+        ownSize = a.Length() > 2 && a.AsStr()[2] == 49
+    }
+    public function HasCoversRpc(ref this) -> bool { return (have & 128) != 0 }
+    public function CoversRpc(ref this, string_view rpc) -> bool { return Ask(8, rpc) == "1" }
+}
+// Eight hex digits from `at`.
+function HexAt(string_view s, unsigned long at) -> unsigned long {
+    unsigned long v = 0
+    for (unsigned long i = at; i < at + 8 && i < s.length; i++) {
+        unsigned char c = s[i]
+        v = v * 16 + (if (c >= 97) (c - 87) as unsigned long else (c - 48) as unsigned long)
+    }
+    return v
+}
+
+public struct Kept {
+    public sc.AntiCheat a
+    public CHooks h
+}
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<Kept> h = mem.Alloc(SizeOf<Kept>()) as ptr<Kept>
+        *h = Kept {
+            a = sc.NewAntiCheat(),
+            h = CHooks { have = 0, fn = 0 as extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char>, user = 0 }
+        }
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Kept> p = h as ptr<Kept>
+        Kept t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Kept>())
+    }
+}
+unsafe function K(unsigned long h) -> ptr<Kept> { return h as ptr<Kept> }
+
+function SetHooks(unsigned long h, unsigned int have,
+                  extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user) {
+    unsafe { (*K(h)).h = CHooks { have = have, fn = fn, user = user } }
+}
+function Parse(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    sc.Settings s = sc.NewSettings()
+    string err = string()
+    if (!sc.Parse(tb.FromC(text), ref s, ref err)) {
+        string o = string("0")
+        o.Append(err.AsStr())
+        return tb.ToC(o, out)
+    }
+    string o = string("1")
+    o.Append(sc.ToText(s).AsStr())
+    return tb.ToC(o, out)
+}
+function Settings(unsigned long h, unsigned char[] text) -> bool {
+    sc.Settings s = sc.NewSettings()
+    string err = string()
+    if (!sc.Parse(tb.FromC(text), ref s, ref err)) { return false }
+    unsafe { (*K(h)).a.settings = s }
+    return true
+}
+function Text(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(sc.ToText((*K(h)).a.settings), out) }
+}
+function Spawn(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    sc.SpawnMessage m = sc.ParseSpawnMessage(tb.FromC(text))
+    string o = m.path.Copy()
+    o.Append("|")
+    o.AppendHex(math.Bits(m.pos.x) as unsigned long, 8)
+    o.Append(" ")
+    o.AppendHex(math.Bits(m.pos.y) as unsigned long, 8)
+    o.Append(" ")
+    o.AppendHex(math.Bits(m.pos.z) as unsigned long, 8)
+    o.Append("|")
+    o.Append(m.netId.AsStr())
+    return tb.ToC(o, out)
+}
+function KindName(int k, unsigned char[] out) -> unsigned long { return tb.ToC(sc.CheatKindName(k), out) }
+function Validate(unsigned long h, unsigned int peer, unsigned char[] channel, unsigned char[] data) -> bool {
+    unsafe {
+        ptr<Kept> k = K(h)
+        return sc.ValidateMessage(ref (*k).a, ref (*k).h, peer, tb.FromC(channel), tb.FromC(data))
+    }
+}
+function SyncVar(unsigned long h, unsigned int peer, unsigned char[] key) -> bool {
+    unsafe {
+        ptr<Kept> k = K(h)
+        return sc.ValidateSyncVar(ref (*k).a, ref (*k).h, peer, tb.FromC(key))
+    }
+}
+function CountRpc(unsigned long h, unsigned int peer, unsigned char[] name) -> bool {
+    unsafe {
+        ptr<Kept> k = K(h)
+        return sc.CountRpc(ref (*k).a, ref (*k).h, peer, tb.FromC(name))
+    }
+}
+function KnownWeapon(unsigned long h, unsigned char[] name) -> bool {
+    unsafe {
+        ptr<Kept> k = K(h)
+        return sc.KnownWeapon((*k).a, ref (*k).h, tb.FromC(name))
+    }
+}
+function ServerVar(unsigned long h, unsigned char[] key) -> bool {
+    unsafe { return sc.IsServerVar((*K(h)).a, tb.FromC(key)) }
+}
+function Tick(unsigned long h, float dt) {
+    unsafe { sc.Tick(ref (*K(h)).a, dt) }
+}
+function Forget(unsigned long h, unsigned int peer) {
+    unsafe { sc.ForgetPeer(ref (*K(h)).a, peer) }
+}
+function Park(unsigned long h, unsigned int peer, unsigned char[] ident) {
+    unsafe { sc.ParkPeer(ref (*K(h)).a, peer, tb.FromC(ident)) }
+}
+function Restore(unsigned long h, unsigned int peer, unsigned char[] ident) {
+    unsafe { sc.RestorePeer(ref (*K(h)).a, peer, tb.FromC(ident)) }
+}
+function Reset(unsigned long h) {
+    unsafe { sc.Reset(ref (*K(h)).a) }
+}
+function AllowTeleport(unsigned long h, unsigned char[] id) {
+    unsafe { sc.AllowTeleport(ref (*K(h)).a, tb.FromC(id)) }
+}
+function SetOwner(unsigned long h, unsigned char[] id, unsigned int peer) {
+    unsafe { sc.SetOwner(ref (*K(h)).a, tb.FromC(id), peer) }
+}
+function Report(unsigned long h, unsigned int peer, int kind, unsigned char[] detail) -> bool {
+    unsafe { return sc.Report(ref (*K(h)).a, peer, kind, tb.FromC(detail)) }
+}
+function OwnerOf(unsigned long h, unsigned char[] id) -> unsigned int {
+    unsafe { return sc.OwnerOf((*K(h)).a, tb.FromC(id)) }
+}
+function Violations(unsigned long h, unsigned int peer) -> int {
+    unsafe { return sc.Violations((*K(h)).a, peer) }
+}
+function State(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ptr<Kept> k = K(h)
+        s.AppendI64(sc.TotalReports((*k).a) as long)
+        s.Append(" ")
+        s.AppendI64(sc.UnclaimedWrites((*k).a) as long)
+        s.Append(" ")
+        s.AppendU64(sc.TrackedObjects((*k).a))
+        s.Append(" ")
+        s.AppendHex(math.Bits(sc.Clock((*k).a)), 16)
+    }
+    return tb.ToC(s, out)
+}
+function Risk(unsigned long h, unsigned int peer, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ptr<Kept> k = K(h)
+        s.AppendHex(math.Bits(cd.Risk((*k).a.detector, peer)) as unsigned long, 8)
+        s.Append(" ")
+        s.AppendI64(cd.Action((*k).a.detector, peer) as long)
+    }
+    return tb.ToC(s, out)
+}
+function Log(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ptr<Kept> k = K(h)
+        for (unsigned long i = 0; i < (*k).a.log.Length(); i++) {
+            s.Append((*k).a.log[i].AsStr())
+            s.Append("\n")
+        }
+        (*k).a.log = List<string>()
+    }
+    return tb.ToC(s, out)
+}
+// The detector's response lines ("R ..."), its scored-record lines left out.
+function Responses(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ptr<Kept> k = K(h)
+        string_view l = (*k).a.detector.log.AsStr()
+        unsigned long a = 0
+        while (a < l.length) {
+            unsigned long b = a
+            while (b < l.length && l[b] != 10) { b++ }
+            if (l[a] == 82) {
+                s.Append(l.ByteRange(a, b))
+                s.Append("\n")
+            }
+            a = b + 1
+        }
+        (*k).a.detector.log.Clear()
+    }
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_guard_server_" {
+    new = New
+    free = Free
+    hooks = SetHooks
+    parse = Parse
+    settings = Settings
+    text = Text
+    spawn = Spawn
+    kind_name = KindName
+    validate = Validate
+    sync_var = SyncVar
+    count_rpc = CountRpc
+    known_weapon = KnownWeapon
+    server_var = ServerVar
+    tick = Tick
+    forget = Forget
+    park = Park
+    restore = Restore
+    reset = Reset
+    allow_teleport = AllowTeleport
+    set_owner = SetOwner
+    report = Report
+    owner_of = OwnerOf
+    violations = Violations
+    state = State
+    risk = Risk
+    log = Log
+    responses = Responses
+}

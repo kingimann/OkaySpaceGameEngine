@@ -8144,6 +8144,113 @@ navigation and tabindex, textbook 2D affine maps, the platforms' documented keyb
 SDL's documented drawing rules and Bresenham (1965). No other engine's or UI library's code was read. Our own code.
 Possible IP conflicts: none found.
 
+## 100. Visual Scripting port, step 1: values, literals, declared types, pin types, signatures, the .okayvs text (2026-12-08)
+
+The first step of the Visual Scripting row (`docs/status/okayscript_migration.md`), which was "blocked" on dynamic
+values. The survey of the 18,727 lines found that most of the folder is not logic that can move on its own yet:
+
+- **Scene and runtime glue (stays C++ for now).** `NodeGraph.cpp` (the node factory, Pull and Run, suspension, the
+  debugger hooks), the ~500 node classes in the `Nodes*.hpp` headers (each reads or changes GameObjects, components,
+  physics, audio, input, the story system), `VsApi.cpp`, `VsBuiltins.cpp`, `VsCustomNodes.cpp` (custom nodes run
+  OkayScript snippets through the VM), `VsVariables.cpp` (scene and global variable tables keyed by `Scene*`),
+  `VsDebug.cpp`, `ActionGraph.cpp` (reads the ActionList component). They wait for the scene's C boundary (note 92)
+  and a decision on how a graph's nodes would be dispatched from compiled code.
+- **Data shared by the editor, runtime and checker (stays in one home, C++).** The node table of `VsTypes.cpp` (about
+  600 rows plus `library_rows.inc` and `gplib_rows.inc`), with the quick blocks, API entries, built-ins and custom
+  nodes added at run time. A second copy would break rule 19c.
+- **Pure logic (ported).** The value on a wire and every conversion, the literal text of declared values, declared
+  types, the pin-type rules, function signatures and the `.okayvs` quoting and references. These are what the
+  graph's text, the Inspector, the checker and every node lean on, so they are the base the later steps build on.
+
+Four modules in `okayscript/engine/visualscript/`, with three C interfaces (`value_c.okay`, `pin_types_c.okay`,
+`okayvs_text_c.okay`):
+
+- **`value.okay`**: `VsValue.hpp` as data: the eight kinds, `AsFloat`, `AsBool`, `AsVec3`, `AsColor`, `AsString` with
+  `FormatNumber` (`%f` through okay.text's `AppendFixed`, then the zeros trimmed) and `HexColor` (lround), `VsParseFinite`
+  (C's `strtof` on the whole text: decimal through `ParseF32Status`, hexadecimal rounded once here from the exact
+  value with a sticky bit, because `ReadF64Prefix` then a cast would round twice), `VsKindName`, and the binary form a
+  value crosses the C boundary in. Two design differences, neither visible in what these functions return: a list or
+  map is a tree the value owns (the C++ shares them through `shared_ptr`; nothing ported here shares one, and
+  `VsSameValue`'s identity test stays with the runtime), and an object reference carries the name and the alive flag the
+  host found, because the port cannot look the scene up (`VsObjectName`, `VsObjectAlive`, `VsComponentName`,
+  `VsComponentAlive` are the host's answers, as the frame-transform port takes the scene's facts as input, note 99).
+  Maps keep their entries sorted by the key's bytes, as `std::map<std::string>` does.
+- **`decl.okay`**: all of `VsDecl.cpp` (scope names, `ParseVarType` and `VarTypeText`, the literal writer and reader
+  with the 16-level, 100,000-item and 1 MB limits and the same "(at character N)" messages, `VsDescribe`,
+  `VsDefaultFor`, `VsDeepCopy` with its 64-level cut, `VsCoerce` with its in-place conversion and 32-level limit,
+  `VsParseTyped`, `VsCompare`) and `DeclOutType` / `DeclInType` of `VsTypes.cpp`. Numbers in literals are read as
+  `strtod` reads them (`ReadF64Prefix` on the text up to its first NUL byte, as `c_str()` ends there) and cast to float.
+- **`pin_types.okay`**: the pin letters, `PinTypeName`, `PinCompatible`, `ConversionHint`, `PinTypeFromName`,
+  `ConstType`, `FunctionNameOf` and `ParseFunctionSignature` with its error texts and the partial result it leaves.
+  `VsValidIdent` (VsDecl.cpp) and `ValidName` (VsTypes.cpp) are the same rule; the port has one (`ValidName`).
+- **`okayvs_text.okay`**: `TokenizeLine` (two passes: with escapes, then the old escape-free way when a quote never
+  closes), `QuoteText`, `QuoteIfNeeded`, `ParseQuoted`, and `VsRefs.hpp` (`@self`, `@guid:`, `@prefab:` and the other
+  asset prefixes, `VsBareAsset`, `VsClipToken`, `VsExtOf`, `VsExtOk`, `VsUpgradeRefString` without a scene).
+
+**One engine change.** The four quoting functions moved unchanged from `NodeGraph.cpp` to a new
+`engine/src/VisualScript/VsQuote.cpp` (declared in `NodeGraph.hpp` as before), so a test can compile them without the
+node factory: compiling `NodeGraph.cpp` pulls in every node header, and the first try at that was killed for lack of
+memory.
+
+**Tests** (`tests/okayscript_compare/interop/visualscript_values_compare.cpp`, `visualscript_types_compare.cpp`,
+`visualscript_text_compare.cpp`). The engine's `VsDecl.cpp`, `VsTypes.cpp` and `VsQuote.cpp` are compiled into them
+unchanged; `VsTypes.cpp`'s node table and checker are dropped by one section per function and `--gc-sections` (GNU
+linker on ELF, so these are not in the windows-x64 run; the windows-x64 code runs through the stand-ins). The scene
+lookups are fixed stand-ins in the test (some names empty, some objects dead, component handles). Values cross in the
+port's binary form, so every float keeps its bits, NaN payloads included. Results, 0 differences each:
+
+- values: 40,000 random values (every kind; NaN with payloads, infinities, -0, subnormals, any bits; texts of the
+  characters the readers treat specially; objects alive, gone and component handles; 853 large or nested past the
+  16-level literal and 64-level copy limits), each through all four conversions, the literal at a random depth,
+  `VsDescribe` with a random item limit and `VsDeepCopy` at a random depth; 60,006 literal texts (27,654 read; written
+  from random values, damaged, numbers in every strtod form, colours of 4 to 10 digits, nesting 14 to 18, and the
+  limits: 100,001 items, a text past 1 MB); 200,000 numbers written; 100,000 texts read as finite numbers (decimal,
+  `%a` hexadecimal, hexadecimal with up to 26 digits near the float's ends, damaged); 60,000 compares; 40,400
+  `VsCoerce` calls against random struct tables (15,163 fit; 400 of them a struct whose field is itself, 20 to 45
+  levels deep); 40,000 typed literals; 20,000 defaults.
+- types: every pair of 12 letters (the nine types and three that are none) through `PinCompatible` and
+  `ConversionHint`; 40,000 type names, identifiers, scope names and Const texts (with NUL bytes); 60,000 function
+  signatures (10,226 valid; random and damaged); 40,000 type texts against struct tables (17,012 known); 40,000
+  declared-type lookups.
+- text: 60,000 random lines (each tokenized, quoted both ways and read back as a quoted field three ways), the 6,114
+  lines of the repository's 72 `.okayvs` files, 40,000 references of every kind.
+
+Run as linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; the linux-arm64 objects
+build (not run: no ARM64 machine here).
+
+**Not bit for bit in one place.** A vector's length (`AsFloat` of a Vector3) with two NaN components is a NaN whose
+payload and sign depend on which operand of `+` the CPU keeps, and the compiler may swap the operands of a commutative
+add; the test takes any NaN as that NaN there (49 of the first 40,000 values hit it). Everything else is the same bytes.
+
+**Planted bugs.** 15 one-line changes in the port (the zero trim, the hexadecimal rounding, the nesting limit, the
+40-byte cut in `VsDescribe`, the Object fit of 0, NaN's place in the order, "no" as false, an end check in
+`VsParseFinite`, a pin rule, the Const quote test, the "array" spelling, the pin check of `DeclInType`, the backslash
+escape, the clip token's dot rule, the tab in `QuoteIfNeeded`): 13 caught. The two missed are equivalent (`strtof` never
+reads past the trimmed end, so `!=` and `<` agree there; a one-byte `"` is Text either way).
+
+**Speed** (`--release` objects, each call through the C boundary against the C++ compiled into the test, best of 5, on a
+shared machine, two runs): reading a literal and writing the value's binary form 2.8-2.9x the C++ time; a value's four
+conversions, its literal, its description and its deep copy 3.5-3.6x (at the default level, not `--release`: 3.6x and 7.0x). The port copies more than the C++ (each value is one wide struct
+with every kind's fields; deep copies clone texts that the C++ shares), and the C interface copies its input. A proof
+of the same results, not a replacement yet: nothing in the engine calls it.
+
+**Language findings.** No compiler bug was hit; nothing blocked the port. (1) `string_view` cannot be an `export "C"`
+parameter (note 21.7), so each C entry copies its bytes into a `string` (`value.okay`'s `FromBytes`). (2) There is
+no `strtof` prefix reader in okay.text, only the double one; the port composes one from `ReadF64Prefix`,
+`ParseF32Status` and its own hexadecimal rounding (`StrtofPrefix`), which could move to okay.text when another port needs
+it.
+
+**Not done.** The runtime (`NodeGraph`, the nodes, variables, the debugger), the node table and the checker
+(`ValidateGraphText`, which loads the graph with the runtime's parser), `ActionGraph`, the quick-block expansion of
+`QuickBlocks.hpp`, `VsSameValue`. Then a switch in the engine as the other integrated rows have. A real Windows and a
+real ARM64 run.
+
+**Written from** our own C++ (`engine/src/VisualScript/VsDecl.cpp`, `VsTypes.cpp`, `VsQuote.cpp`,
+`engine/include/okay/VisualScript/VsValue.hpp`, `VsRefs.hpp`, `VsPinType.hpp`), the same steps in the same order, and
+the C standard's descriptions of `strtof`, `strtod` (7.22.1.3), `printf`'s `%f`, `lround` and the "C" locale's
+`isspace`, `isalpha` and `tolower`, with IEEE 754's rounding to nearest, ties to even. No other project's code. Our own
+code. **Possible IP conflicts:** none found.
+
 ## 101. Compiler and library gaps from the OkayInput port, part 2 (2026-12-08)
 
 The OkayInput port's second step (design note 97.2, merged to main while this was built) listed six
@@ -8221,3 +8328,651 @@ when that code is next changed.
 
 **Written from** our own checker and library (general compiler ideas: access paths, liveness of names in loops). Our own
 code; no other compiler's or library's code. **Possible IP conflicts:** none found.
+
+## 103. OkayGuard port, step 1: bans, rule packs and enforcement (2026-12-08)
+
+The first step of the OkayGuard row (`docs/status/okayscript_migration.md`): the anti-cheat's plain logic, ported and
+compared with the C++; not switched on in the engine. A survey of the 9,014 lines first sorted them into three kinds:
+
+- **Pure logic** (taken as data, answers as data): `BanMatch.hpp`, the ban list of `AntiCheatLog.cpp`, the reader,
+  writer and built-in rules of `RulePack.hpp`, all of `Enforcement.hpp`, `DetectInspector.hpp`'s settings text,
+  `CheatDetect` (the server's detection engine), the "plain logic" halves of `ClientDetectors.hpp` and
+  `AntiCheatChecks.hpp`, `AntiCheat.cpp`'s ownership and rate checks, the request builders and answer parsers of
+  `AntiCheatBackend.hpp`, `AntiCheatAdminTools.hpp` and `TicketClient.hpp`.
+- **OS and process glue**: the probes of `AntiCheatChecks.hpp` and `ClientDetectors.hpp` (debugger, module list,
+  memory regions, handles, `/proc`), `AntiCheatHardware.hpp`'s machine id reads, `CheatSim.cpp` (starts servers),
+  the files of `RulePackStore`, `BanList::Load`/`Save` and `AuditLog`.
+- **Cryptographic** (rule 18 of CLAUDE.md: stays C++ on libsodium and the engine's SHA-256): `AntiCheatCrypto.hpp`,
+  the pack signature (`SignRulePack`, `VerifyRulePack`, the key lists), the integrity manifest's signature, the hardware
+  hash's HMAC, `IncidentLog`'s hash chain and HMAC, the audit log's salted SHA-256 tags, the clock heartbeat's HMAC. The
+  port takes their results as inputs: a pack's `signature` line is read into `keyId` and `signature` and handed on.
+
+Four modules in `okayscript/engine/okayguard/`, each with a `*_c.okay` C interface:
+
+- **`ban_match.okay`**: all of `BanMatch.hpp` (RFC 4291 address texts with "::" and dotted tails, IPv4 kept
+  IPv4-mapped, RFC 4632 prefixes, `Contains`, `TooWide`, device ids `<machine>.<volume>.<cpu>` and their fuzzy match).
+- **`ban_list.okay`**: `BanList` on text: the file's lines read as `Load` reads them (getline's lines, a `\r` taken
+  off, the 512-byte line and 10,000-entry caps, columns split on tabs), `IsBanned`, `Check` (account, anonymous address,
+  ranges, devices; the longest ban wins), `Add` (expired bans dropped first, hours turned to seconds and rounded half
+  away from zero as `llround`, a longer ban kept), `Remove`, the saved text (sorted by identity as `std::string`'s `<`),
+  `ValidIdent`, `CleanText`, `BanKindName` and `UtcTimeText` (the Gregorian calendar counted in 400-year cycles; our own
+  arithmetic, not the C library's `gmtime`). Files stay with the C++.
+- **`rule_pack.okay`**: levels, categories and match kinds with their names; `ParseRulePack` with every error text and
+  line number; `RulePackText` (window and cooldown as the C++ stream writes a double: `%g`, `AppendGeneral(v, 6)`);
+  `BuiltInRules`, `WithBuiltIns`, `Find`, `Matching`, `OfKind` (indexes instead of pointers), `ForGame`,
+  `RuleSignedBytes`, `RulePackObjectPath`.
+- **`enforcement.okay`**: `EnforcementConfig::ParseLine` and `ToText` (`std::to_string` of a double: `AppendFixed(v,
+  6)`; the C++'s ordered maps written sorted), and `EnforcementPolicy::Decide` with every protection, word for word, the
+  per-player tracks (the last 64 times per rule), `Forget`, and the eviction past 4,096 players.
+
+**One engine change.** `RulePack.hpp`'s `ParseNumber` read numbers with the C runtime's `strtod`; it now uses
+`numparse::ReadDouble` (`engine/include/okay/Core/NumberParse.hpp`), the engine's own reader of C's rules, so a pack
+and an `enforce.banHours` line read the same on Windows as on Linux. The port reads them with okay.text's
+`ReadF64Prefix`, the same rules. Only digits, `.`, signs and `e` reach it, so no NaN, infinity or hexadecimal text.
+
+**Not bit for bit, on purpose.** Nothing in the outputs: every text, number and float bit compared is the same. Where the
+C++'s answer depends on `std::unordered_map`'s order, the tests ask only what does not: `Check` reports the winning ban's
+end time (two bans ending at the same second are equal answers; which entry the C++ hands back follows its hash order),
+and the players past the cap are evicted by "quietest first", which the eviction test makes unambiguous by giving every
+finding a later time than the last. Two C++ cases are left out of the inputs because the C++ itself is undefined or
+runtime-dependent there: a finding time so far from the last action that `(int)(t - lastActed)` overflows, and
+`UtcTimeText` outside 1970..3000 (Windows' `gmtime_s` refuses those; the port answers as glibc does).
+
+**Results** (`tests/okayscript_compare/interop/okayguard_ban_compare.cpp`, `okayguard_rules_compare.cpp`, run by
+`okayscript/native/tests/run_interop.sh`): 120,000 address and range texts (IPv4 with out-of-range and long parts, IPv6
+in every short form, mixed case, dotted tails, prefixes right and wrong, damaged), 80,000 range checks (random bytes,
+prefixes -3..132, bits flipped next to the prefix's edge) and IPv4 conversions, 80,000 device checks; 160,000 identity,
+kind, UTC time and clean-text cases; 1,500 ban list files read by both (the C++ from a real file) with 73,257 checked
+calls (9,488 entries read, 45,004 lines skipped, 4,796 bans found, 1,004 checks that matched, 6,751 added, 2,814
+removed) and each list's saved file compared byte for byte, plus a list filled to its cap (100 refused, then room once
+the timed bans ended); 240,001 name, number, value-check and identifier cases; 12,000 pack texts (7,190 read, 37,008
+rules; the canonical text of each read again by both), merged packs, `Find`, `Matching`, `OfKind`, `ForGame`; 19,542
+setting checks; 106,188 decisions over 1,500 random sessions (63,048 log, 10,834 warn, 7,939 block, 19,296
+disconnect, 2,540 ban), 600 decisions on repeats around 64, 18,000 checks past the player cap. 0 differences. Run as
+linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; both programs linked for
+windows-x64 by MinGW and checked by `check_pe` (not run); the linux-arm64 objects build.
+
+**Planted bugs.** 10 one-line changes (the range mask, the two-of-three device rule, the longer-ban test, the line
+length limit, the 400-year leap rule, the window's upper bound, `%g`'s precision, the 600-second evidence window, the
+64-finding track, the one-hour quiet rule): all caught. Three were missed by the first tests (the longer-ban test, the
+line limit, the range mask); same-second re-bans, lines of exactly 512 and 513 bytes, bit flips at the prefix edge and
+a long-repeat session were added and they are caught now.
+
+**Speed** (default level, through the C boundary, both sides writing their answer as text): address and range texts
+0.78x the C++ time (the C++ test writes its hex with `snprintf`), a pack read and dumped 1.7x, a decision 3.6x (the
+port copies the rule and looks the player up three times per decision). Not tuned.
+
+**Language gaps found** (worked around, the compiler not changed): (1) as in 97.3 (3), a fixed array cannot be made as
+an expression (`unsigned int[8]()`, `string_view[5]()`): a struct holding it; (2) a value taken from a `List` or a
+`Map` (`l.entries.Get(key)`, `p.rules[i]`) cannot be moved out (OS2058): `.Copy()`, or `ref var`; (3) a parameter must
+be `own` to be pushed into a list (OS2057); (4) a branch of an `if` expression may not give a `string_view` into a
+value it makes (OS2108): a variable first; (5) a struct's fields are private to it unless marked (OS2190), even inside
+its own module: `internal`. None blocked the port.
+
+**Not done.** `DetectInspector`'s settings text, `CheatDetect` (about 1,800 lines, the largest pure part), the plain
+halves of `ClientDetectors` and `AntiCheatChecks`, `AntiCheat.cpp`'s checks, the backend request builders; then switches
+in the engine. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/AntiCheat/BanMatch.hpp`, `RulePack.hpp`, `Enforcement.hpp`,
+`AntiCheatLog.hpp`, `engine/src/AntiCheat/AntiCheatLog.cpp`, themselves written from RFC 4291 and RFC 4632 and the
+design document) and the C and C++ standard libraries' descriptions of the calls the C++ uses (`strtod`, `llround`,
+`std::getline`, `std::to_string`, the stream's default float format, `std::isalnum` and `std::tolower` in the C locale,
+`gmtime`'s calendar). Our own code; no other project's code. **Possible IP conflicts:** none found.
+
+## 104. OkayGuard port, step 2: the detection engine and the inspector's settings (2026-12-08)
+
+The second step of the OkayGuard row (`docs/status/okayscript_migration.md`), after note 103: the server-side detection
+engine `CheatDetect` (the largest pure part, 1,780 lines of C++) and `DetectInspector`'s settings text, ported and
+compared with the C++; not switched on in the engine.
+
+Four new modules in `okayscript/engine/okayguard/`, reached from C through one interface file, `cheat_detect_c.okay`
+(the settings and the inspector work on a detector handle's settings, so they share it):
+
+- **`detect_settings.okay`**: the 26 detector kinds and 7 responses with their names, `DetectSettings` with every
+  default, the weapon, ability and counter tables, `ParseLine` (every `detect.*` key with every error text: 68 numbers,
+  13 whole numbers, 26 weights, `weapon`, `ability`, `economy`, `enabled`) and `ToText`. The C++ finds each number
+  through a table of member pointers; here the numbers are two arrays in that table's order (`F_*`, `I_*`), so the reader,
+  the writer and the inspector walk them the same way. Numbers are read as `strtof` reads them (`ReadF32Prefix`: white
+  space, signs, decimal through `okay.text`'s `ParseF32Status`, one rounding; hexadecimal through our own `HexToF32`, also
+  one rounding, subnormals included) and whole numbers as `std::from_chars` (a `-` allowed, past an int refused).
+- **`evidence_bundle.okay`**: snapshots, evidence records, the bundle, `Scrub`, the compact JSON (`%.Ng` through
+  `AppendGeneral`, cut to size by the C++'s order) and the bounded reader with its errors. The reader keeps every value in
+  one list (an object or array holds its members' indexes) where the C++ nests `JVal`s.
+- **`cheat_detect.okay`**: `CheatDetector`: every detector (travel budget, three speed windows, teleport, ghost movement,
+  fly, hover, wall climb, noclip, jump rate, button regularity, recorded macros, damage, reach, fire rate, aim snaps,
+  accuracy, headshots, counters, items, abilities, message bursts, replays, malformed packets, corrections, client ticks,
+  the clock, violations), the suspicion model (risk halving over time, the response ladder and its release, soft detectors
+  and their confirmations, one score per interval, evidence snapshots), the grace rules, the queries and `Bundle`.
+  Every float and double operation is the C++'s, in its order and width (`as double` where the C++ widens a float).
+- **`detect_inspector.okay`**: the inspector's 30-field table (group, key, label, tooltip, range, drag speed, format),
+  `FindField`, `FieldValueText`, `SetField`, observe mode and its memory, `ToText`, `FromText` (all or nothing, the bad
+  line's number).
+
+**What differs in form.** The C++'s callbacks (`onResponse`, `onEvidence`, `onEnforce`) are a log in the detector (one
+line per response and per scored record, in the order the C++ calls them), read and cleared by the caller. The world's
+hooks are an interface (`World`: `GroundAt`, `HasBlocked`, `StaticBlocked`) handed to `OnMove`, as the streaming grid's
+`Hooks` (the C interface's `CWorld` calls two C functions). A player's scoring state (`Score`) is its own struct and its
+movement tracks live beside the players (`Detector.tracks`), so a detector holding a track (`ref var tr`) can score
+(`Raise(.., ref p.sc, p.ring, ..)`) without lending the whole player twice (OS2049). `std::remainder(x, 360.0f)` is
+`Remainder360`: `fmod` by 720 (exact, keeps the quotient's parity), one exact subtraction (Sterbenz), the tie at 540 to
+the even multiple, a zero with x's sign.
+
+**Engine changes** (`engine/src/AntiCheat/CheatDetect.cpp`; compiled with g++ and MinGW, `-fsyntax-only`; the engine's
+tests that include `CheatDetect.hpp` are unchanged, the header is):
+- `ParseF` read settings with the C runtime's `strtof`; it now uses `numparse::ReadFloat` (Microsoft's runtime reads
+  `inf`, `nan` and hexadecimal text differently). The evidence reader's `strtod` is `numparse::ReadDouble`.
+- `LogSev` took `std::log10` of a float (`log10f`, not correctly rounded in every C library: glibc's and the port's
+  correctly rounded one differed in the last bit about once in a few hundred damage records); it now takes the logarithm
+  in double and rounds once, so a damage or economy severity, and the risk it adds, is the same on every platform.
+- Seven float-to-integer casts in detail texts that a hostile or odd value could take out of range (a damage of 1e30, a
+  clock rate, a gap after hours of silence, an economy jump past 2^63) are `SafeInt` / `SafeInt64` (saturating, NaN to
+  0), which is also what OkayScript's `as int` does.
+
+**Not bit for bit, on purpose.** Nothing in the outputs. Where the C++'s answer depends on `std::unordered_map`'s order
+the tests stay where it cannot: past 16 movement tracks a player's C++ drops the first other track in hash order, the port
+the oldest other one; the generator uses at most 7 subjects per player. `std::pow` (risk decay) and `std::log10` in
+double are glibc's on the C++ side and `okay.math`'s on the port's (within one unit in the last place, almost always the
+same); the float they are rounded to was the same in every case compared.
+
+**Results** (`tests/okayscript_compare/interop/okayguard_detect_compare.cpp`): 60,000 number texts through `ParseF`,
+`strtof` and `ParseI` (decimal, hexadecimal with long mantissas and subnormals, inf, nan, signs, white space, junk,
+damaged; 28,612 taken); 200,000 `std::remainder` cases (every tie, random bits, NaN, infinities); 400 settings sessions,
+12,537 lines (4,221 taken) with their errors and texts; 1,500 inspector sessions (23,071 checks: fields set, observe mode,
+9,364 texts read back with comments, `\r`, damage; 5,197 taken; every field's value text after each step); 300 detector
+sessions with 1 to 4 players (peers up to 2^32-1), 133,713 events, each answer, each callback line and the clock compared
+(12,101 scored records, 2,430 responses, every one of the 26 kinds scored at least 4 times), 3,488 checkpoints (every
+player's risk bits, rung, counts, suppressed counts, records, snapshots, and a bundle with random options and caps);
+8,829 bundle texts read (the bundles above, damaged, and hostile JSON: deep nesting, long strings, escapes, 700-element
+arrays; 3,787 read); 40,000 `Scrub` texts. 0 differences. Run as linux-x64 objects, as a shared library and as windows-x64
+code through the stand-ins; linked for windows-x64 by MinGW and checked by `check_pe` (not run); the linux-arm64 objects
+build. About 40 s for one run.
+
+**Planted bugs.** 13 one-line changes: the 1e9 bound, the half-even rounding of a hexadecimal float, the evidence
+interval, the risk floor, the remainder's tie, the macro's fewest presses, the window's keep time, Scrub's 32-byte run,
+the reader's 512 elements, `FromText`'s `\r` trim, the replay window's edge, the fly check's 0.15 s. 11 caught. Four were
+missed by the first tests: the remainder's tie (the aim check only uses the turn's size, so the sign of an exact 180 never
+shows: a direct `std::remainder` comparison was added, which also found the port giving +0 where `remainder` gives -0;
+fixed), the macro's fewest presses (sessions now set `macroPatternMinPresses` to the edge of three copies) and the replay
+window's edge (sequence numbers exactly a window behind are generated now): caught now. The window's keep time (+1 s to
++0.5 s) is not caught and cannot be: the trim always keeps one sample older than the keep time, so both windows find the
+same start sample (an equivalent change).
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C boundary): a detector event (move, aim, a third of a
+shot, a message) 7.2x the C++ time (2.3 us against 0.32 us; maps of strings looked up per event, `List.RemoveAt(0)` for
+the C++'s deques, the log text written for every record); a bundle read and written back 3.5x. Not tuned.
+
+**Language gaps** (worked around, the compiler not changed): (1) a `ref` local into a part of a value reached through a
+Map's `At` stands for the whole map, so holding a track and scoring the same player needed the two kept in different maps
+(OS2049); (2) `var` is a keyword (a variable named `var` is OS1002); (3) no deque: `List.RemoveAt(0)`. None blocked the
+port.
+
+**Still C++, and why.** Everything cryptographic (rule 18: the pack and manifest signatures, the hardware hash's HMAC,
+`IncidentLog`'s chain, the audit tags, the clock heartbeat's HMAC) and everything that asks the OS or a process (the
+probes of `AntiCheatChecks` and `ClientDetectors`, `AntiCheatHardware`, `CheatSim`, the files). **Not done** (the next
+step): the plain halves of `ClientDetectors` and `AntiCheatChecks`, `AntiCheat.cpp` (its settings text, which forwards
+`detect.*` lines here, the ownership, spawn, message and RPC checks), the backend request builders and answer parsers;
+then switches in the engine. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/AntiCheat/CheatDetect.hpp`, `DetectInspector.hpp`,
+`engine/src/AntiCheat/CheatDetect.cpp`), RFC 8259 (JSON's grammar), the C standard's descriptions of `strtof`,
+`remainder`, `fmod` and printf's `%g`, IEEE 754's rounding and remainder rules, and the C++ standard's `std::from_chars`,
+`std::to_string`, `std::getline` and the stream's float format. The tooltips are our own text, copied from our C++. Our
+own code; no other project's code. **Possible IP conflicts:** none found.
+
+## 105. OkayGuard port, step 3: client checks, server checks and the backend calls (2026-12-08)
+
+The third step of the OkayGuard row (`docs/status/okayscript_migration.md`), after notes 103 and 104: the rest of the
+anti-cheat's plain logic (data in, data out), ported and compared with the C++; not switched on in the engine. With it
+every pure part the survey of note 103 listed is ported.
+
+Three new modules in `okayscript/engine/okayguard/`, each with a `*_c.okay` C interface:
+
+- **`client_detect.okay`**: the plain halves of `AntiCheatChecks.hpp` and `ClientDetectors.hpp`. Module paths
+  (`NormalizeModulePath`, `FileNameOf`, `IsCodeFile` with std::filesystem's extension rule), the allowlist and
+  `DefaultModuleAllowlist`, `CheckModules`, `CheckDebugger`; `CheckProcessAccess`, `CodeIntegrity` (against the file's
+  bytes, else against the first hash this run saw), the PE/COFF reader (`ParsePe`, `RvaToOffset`, `LoadedSectionBytes`
+  with DIR64 and HIGHLOW relocations, 32-bit sums wrapping as the C++'s), `/proc` maps lines (`ParseMaps`, sscanf's
+  "%llx-%llx %7s %llx %*s %*s%n" rules: a sign, "0x" after a leading 0, too large is the largest value, the path only
+  when both fields after the offset are there, the line seen up to its first zero byte), `CheckInjectedModules`,
+  `CheckExecPrivate`, `CheckThreads`, `FileRecheck`'s walk, `CheckDrivers`; the `ClientScanner`'s schedule (one
+  detector per call, the first due in the C++'s order), its one-signal-once memory (4,096) and its last 256 signals,
+  `Available`; `ClockHeartbeat` (windows, the round-trip allowance, runs of off windows, one flag per episode, expiry of
+  unanswered challenges) and `RuntimeGuard` (5 s debugger, 10 s modules, a challenge a second, the "%.1f%%" clock
+  text, the enforce mode's quit).
+- **`server_checks.okay`**: `AntiCheat.cpp`. `AntiCheatSettings::Parse` (every key and error text; "detect.*" lines go
+  to `detect_settings.ParseLine`, "enforce.*" lines are checked by `enforcement.ParseLine`; the ticket key is checked as
+  32 bytes of strict unpadded base64url through `engine.core.base64`) and `ToText` (floats as the stream writes them,
+  the defaults left out), `ParseSpawnMessage`, `CheatKindName`, and the checks: ownership (SpawnOwned ids, claiming,
+  unowned objects refused once-logged and not counted), spawns (allowlist, per second, live count, radius), despawns,
+  transforms (the travel budget at 1.25 x maxSyncSpeed, re-anchored on a refused jump), SyncVars (server-only and client
+  prefixes, every '.'/'/' prefix as an object, the rate), RPCs and "__ev" events (size, per-name rate with the shared
+  count past 64 names, the game's rule), `Tick`'s windows, `ForgetPeer`, `ParkPeer`/`RestorePeer`, `Reset`, `Report`,
+  and the detection engine (cheat_detect.okay) fed as the C++ feeds it (ping, message budget, kick, moves, malformed
+  positions, violations with forgeries weighing 2).
+- **`backend.okay`**: `AntiCheatBackend.hpp`, `AntiCheatAdminTools.hpp` and `TicketClient.hpp`. Every request built
+  (reports, server kicks with evidence, client checks with paths cut to file names, appeals, the admin calls, linked
+  accounts, bans with devices, session tickets short and checked with `hw_parts`) with its checks and error texts;
+  every answer parsed (report, ban, appeal, my-ban, username and linked rows, the ban count, a report's raw evidence
+  text, the ticket answer, `ErrorText`); `IsoTime` ("%04ld" with a sign for years before 0) and `ParseTime` (sscanf's
+  "%4d-%2d-%2d%c%2d:%2d:%2d" and the offset's "%2d:%2d", each on the text as a C string from where the C++ starts);
+  `og::CleanText`, `og::UrlEncodePath`; the ticket client (`okay_tickets.cfg`, `AudienceFor`, `Acquire` with retries,
+  growing waits inside the time budget, the renewed sign-in, the cache, the service's clock against ours, and `Decide`).
+
+**What differs in form.** The C++'s std::function probes and hooks are interfaces: `Probes` and `GuardProbes`
+(client), `Hooks` (the server's serverOwns, positionOf, exists, claimable, validateRpc, rttOf, rpcRulesFor, coversRpc),
+`TicketHooks` and `JoinHooks` (transport, clocks, wait, sign-in, the machine's hash and device id, the ban page); a
+missing std::function is a `Has*` false. The C++'s callbacks and log (`onCheat`, `onForgetPeer`, `onParkPeer`,
+`onRestorePeer`, every OKAY_WARN) are one list of lines in `server_checks`' `AntiCheat.log`. Cryptographic results come
+in as data (rule 18): a name's or file's SHA-256 (`NameHash`, `FileHashCached`, the code baseline's hash), the
+heartbeat's HMAC check (`tagOk`) and its nonce; the guard's in-process heartbeat answers itself, so its tag is right and
+its nonce is a counter (the verdicts do not depend on the nonce's value). `FileRecheck`'s "is this file still right"
+(resolve inside the game folder, size, SHA-256) is asked of the caller.
+
+**Shared code extended, not copied.** `engine.core.json` got `Limits.officialRules` and `OfficialLimits()`: the
+launcher's small reader (`okayofficial::json::Reader`, which every backend answer goes through) takes any run of digits,
+'.', 'e', 'E', '+', '-' after a '-' or a digit as a number's text and counts depth per value (16 containers around a
+value); the backend reads its JSON there instead of a second reader. `engine.core.cxx_stream` got `LineTo` (getline with
+a delimiter), `Char` (`>> char`) and `Get` (`get(c)`). `detect_settings`' whole-number reader is split into
+`FromCharsInt` (std::from_chars of an int), which `ParseI` and `server_checks.ParseInt` both use.
+
+**Engine changes** (compiled with g++ and MinGW, `-fsyntax-only`; headers' interfaces unchanged):
+- `engine/src/AntiCheat/AntiCheat.cpp`: `ParseFloat` read settings with the C runtime's `strtof`; it now uses
+  `numparse::ReadFloat`. `ParseSpawnMessage` and the two readings of a "__xform" position used `std::stringstream`; they
+  now use `numparse::StreamReader`, extended in `Core/NumberParse.hpp` with `Char`, `Get` and `Line(out, delim)`. A
+  scratch program read 2,000,000 odd texts (numbers in every form, separators, cut off, any byte) with the old stream
+  code and the new: the same path, position bits and id every time, and the same position answer.
+- `AntiCheatBackend.hpp`: the rows' numbers (`detail::N`) and `ParseBanCount` read with `atol`; they now use
+  `detail::Atol` (`numparse::ReadLong`, saturated to `long`). `long` itself is 32 bits on Windows (times after 2038 and
+  ids past 2^31 still differ there; the port follows the 64-bit `long`): the header's types were left as they are.
+- `docs/engine/shared_code.md`'s NumberParse row names the new users and functions.
+
+**Not bit for bit, on purpose.** Nothing in the outputs. The C++'s `Decide` asks for the machine's hash and the device
+id as two arguments of one call, in an order the compiler picks; the test does not compare that order (both answers are
+the same either way). The scanner's tracer and holder probes are likewise two arguments of one call; each probe kind has
+its own script in the test, so the order does not change the answers. Paths with a tab or newline are not in the
+client test (the C interface's lists are lines of tab-separated fields). Damaged PE sizes between 64 KiB and 256 MiB
+are not loaded twice (both refuse above 256 MiB; the sizes below are compared).
+
+**Results** (`tests/okayscript_compare/interop/okayguard_client_compare.cpp`, `okayguard_server_compare.cpp`,
+`okayguard_backend_compare.cpp`): client: 60,000 path cases, 7,816 allowlist checks (600 allowlists, random and
+default), 39,000 detector checks over 1,500 random packs (every client match kind), 4,000 PE images (3,715 parsed;
+22,290 offsets, 9,131 sections loaded with relocations at moved bases), 6,000 maps texts (28,203 lines read, odd
+numbers, signs, "0x", zero bytes), 1,540 file-recheck steps over real files (changed, missing, outside the folder), 400
+scanner sessions (46,750 ticks, 18,981 new signals), 1,500 heartbeat sessions (93,329 answers, forged, altered, unknown,
+late; 825 drift verdicts; 250,491 compared), 300 guard sessions (78,280 ticks). Server: 15,000 settings texts (6,577
+taken) with their texts or errors, 30,000 spawn messages, 500 sessions (173,134 operations, 78,284 refused, 114,783 log
+lines, 5,928 detector responses; 196,798 compared), 200 edge sessions (moves at the travel budget, RPC name bursts past
+64, the minute window in exact half seconds; 138,200 compared). Backend: 264,000 value cases, 360,000 requests, 20,000
+answer bodies (6,993 row lists read, 4,934 rows; damaged and hostile JSON) with ticket answers and error texts, 6,000
+config texts, 5,660 `Acquire` and 2,886 `Decide` calls over a scripted transport and clock (every call each side made
+compared in order). 0 differences. Run as linux-x64 objects, as a shared library and as windows-x64 code through the
+stand-ins; the three programs linked for windows-x64 by MinGW and checked by `check_pe` (not run); the linux-arm64
+objects build. The other comparisons on the changed shared modules (`json`, `save_text`, `import_settings`, `navmesh`,
+`bt_value`, `base64`, and steps 1 and 2) pass on the same three.
+
+**Planted bugs.** 14 one-line changes: the default access mask, the maps "%7s" width, a relocation at a section's end,
+the heartbeat's round-trip allowance, the guard's module interval, the travel budget's 1.25, the 64 RPC names, the five
+refusals logged a minute, the minute window's edge, the leap second in `ParseTime`, the UTF-8 cut of `CleanText`, the
+back-off doubling, the floor of a negative time in `IsoTime`, and the official reader refusing a lone "-": all caught.
+Four were missed by the first tests (the 1.25, the 64 names, the minute edge, the negative floor): moves near the
+budget, a burst of 90 names in one second, ticks of exactly 0.5 s and times on day edges before 1970 were added, and
+they are caught now.
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C boundary, both sides writing text): injected-module
+check 6.4x the C++ time, a 40-line maps text 2.9x, a transform check 5.6x (each hook a C call with text), a settings
+text 8.1x, ban rows 4.1x, a ban request 3.3x. Not tuned.
+
+**Language gaps** (worked around, the compiler not changed): (1) as in note 103, a fixed array cannot be made as an
+expression (a List and `Items()` for the base64 buffer); (2) `function` is a reserved word, so `Request.function` is
+`serverFunction`; (3) a generic struct implementing an interface for a generic parameter (a verifier over `P: Probes`)
+was avoided: `FileRecheck.Step` is two halves (`StepIndex`, `StepResult`); (4) an `if` expression may not give a text
+that looks into a value made in the branch (OS2108): a variable first. None blocked the port.
+
+**Still C++, and why.** Every OS probe (debugger, handle table, module list and ranges, memory regions, threads,
+drivers, `/proc`, the program file), the files (rule packs, bans, audit and evidence logs, the manifest's files) and
+everything cryptographic (rule 18: SHA-256 names and files, HMACs, Ed25519, the hash chain). **Not done:** switches in
+the engine (the engine still runs the C++); `LoadConfig`'s file read and `Send`'s network call (the port takes the
+file's text and an injected transport); a real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/AntiCheat/AntiCheatChecks.hpp`, `ClientDetectors.hpp`,
+`AntiCheatBackend.hpp`, `AntiCheatAdminTools.hpp`, `TicketClient.hpp`, `engine/src/AntiCheat/AntiCheat.cpp`,
+`shared/OfficialGame.hpp`'s JSON reader, CleanText and UrlEncodePath), Microsoft's public "PE Format" specification (the
+headers, section table and base relocation blocks), the proc(5) manual page, RFC 8259 (JSON), RFC 4648 (base64url),
+RFC 3986 (percent-encoding), the C standard's descriptions of sscanf, strtoull, strtol, atol, printf's "%llx", "%04ld"
+and "%.1f", and the C++ standard's std::getline, std::from_chars, num_get and std::filesystem::path::extension. Our own
+code; no other project's code. **Possible IP conflicts:** none found.
+
+## 102. AI and navigation port, step 2: random points, the .okaynav file, carving, blackboard values (2026-12-08)
+
+The rest of the pure logic the tracker's "AI and navigation" row listed (owner direction: port the engine to
+OkayScript system by system; the coordinator's AI port, step 2, on the local branch `claude/okayscript-ai-2`). The C++
+stays the engine's code; nothing in the engine calls the ports yet.
+
+- **First, the C++ reads and writes the same everywhere.** `NavMesh::Deserialize` read with `std::istringstream`, whose
+  numbers come from the C runtime (Microsoft's reads "nan", "inf" and hexadecimal text as 0), and `Serialize` wrote with
+  `snprintf` into a 160-byte buffer (a bounds or link line of huge coordinates was cut off, and MinGW writes a negative
+  NaN as "nan"). It now reads with `numparse::StreamReader`, which is OkayInput's recorder's reader (`FieldReader`)
+  moved into `Core/NumberParse.hpp` and extended (`Size` for `size_t`, `Line` for `std::getline`, the `ended` bit), and
+  writes with `numparse::GText` ("%g") and the new `numparse::FixedText` ("%.4f", a NaN's sign kept); InputRecorder.cpp
+  now uses the shared reader (no copy left). A scratch program read 300,000 odd texts (records in any order, numbers in
+  every form, cut off, with random bytes put in) with the old istream reader and the new one: the same answer, message
+  and mesh every time (10,633 loaded). `NavCarveRects` turned `ceil(width / strip)` into an int with a plain cast, which
+  is undefined for a NaN or a value past int (x86 gives INT_MIN, so 1 strip; ARM64 saturates, so 64): it is now
+  `SafeInt`, the same on every CPU.
+- **BtValue without the scene.** BtValue and Blackboard lived in `BehaviorTree.cpp` beside the tree reader and the
+  scene calls. Their value logic moved to `engine/src/AI/BtValue.cpp` (with `BtText.hpp`: ParseNumber, ParseVector,
+  NumText, VecText, which BehaviorTree.cpp keeps using; its own Trim and Lower were copies of `okay::str::Trim` and
+  `LowerAscii`, Core/StringUtil.hpp, and both files now call those); the live object behind an object value is asked
+  through `BtLiveObjectName` and `BtLiveObjectPosition` (BehaviorTree.cpp answers from the scene's instance table, the
+  test from its own list). `AsObject`, `ToVs`, `FromVs`, `GetGameObject` and `GetPosition` stay in BehaviorTree.cpp.
+  ParseNumber now reads with `numparse::ReadFloat` (strtof's rules, a 0 byte still ending the text as `c_str()` did)
+  and ParseVector with `StreamReader`.
+- **`navmesh.okay`, extended in place:** the mesh keeps its bake settings (`Settings`, NavMeshBuildSettings' layout)
+  and the running area sums Finalize makes; `Area`, `RandomPoint` (the C++'s LCG draw, `std::lower_bound`'s halving
+  steps, so even a NaN in the sums gives the same index), `RandomPointNear` and `SamplePosition` are ported, and
+  Finalize, PolysNear, HeightAt and Contains are public for the new modules. The shipped example (`path_demo`) still
+  builds and prints its `.out` three ways.
+- **`navmesh_file.okay`** (C interface `navmesh_file_c.okay`): `Serialize` and `Deserialize` of `.okaynav` text, every
+  refusal message, a file cut off in a record still loading as the C++ does. It reads with `engine.core.cxx_stream`,
+  which got `IntStored` and `FloatStored` (the value libstdc++ stores when a read fails after the sentry: 0, or the
+  nearest end of int, or the largest float; a later `!in.eof()` test sees it), `Line` (std::getline) and `AtEnd` (the
+  eof bit).
+- **`navmesh_carve.okay`** (C interface `navmesh_carve_c.okay`): `SetHull` (monotone chain after the near-duplicate
+  merge; the C++'s `std::sort` is an insertion sort here, which gives the same order because no two points compare
+  equal after the merge), `SetCircle`, `Delta`, `NavCarveRects` and `NavMesh::Carve` (per-polygon cut lists and pieces
+  kept as start/count runs instead of vectors of vectors).
+- **`bt_value.okay`** (C interface `bt_value_c.okay`): BtValue's reads (AsNumber, AsBool, AsString, AsVector, IsSet),
+  `==`, ToText, FromText, Infer, Converted, TypeName, TypeFromName, and the Blackboard (Find, Set, Declare, Remove,
+  Clear, the getters, the version). The live objects are a `World` (ids, names, positions). strtof on a text is
+  `Strtof` here: okay.text has `ReadF64Prefix` (strtod) but no float twin, so the decimal part goes through
+  `ParseF32Status` (one rounding) and a hexadecimal number through its own exact rounding to 24 bits (rounding the
+  double again could land on the wrong side of a halfway point).
+- **C interfaces.** The three navmesh interfaces work on one handle (`okay_navmesh_create`/`load`/`carve` make one,
+  `okay_navmesh_destroy` ends any), so `navmesh_compare` links `navmesh_c`, `navmesh_file_c` and `navmesh_carve_c`
+  on one shared runtime (`navmesh_compare.runtime`, design note 78). New on `navmesh_c`: `area`, `random_point`,
+  `random_point_near`, `sample_position`, `settings`, `set_settings`, `vertices`.
+
+**Results.** `tests/okayscript_compare/interop/navmesh_compare.cpp` (everything it compared before, unchanged, plus):
+random points on 400 meshes (20 draws each from a random seed: 7,880 drawn; the area), 10,000 RandomPointNear (9,399
+found; radii below 0, 0 and NaN) and 10,000 SamplePosition: 0 differences, the same seed after every draw; 400 files
+written by both with random settings (a third with NaN of both signs, infinities, -0, tiny and huge values): the same
+bytes; 28,400 texts read by both (the 400 written, 20,000 made of odd records and numbers, 6,000 damaged copies, 2,000
+random bytes; 5,700 loaded): the same answer, message and mesh (vertices, polygons, links, bounds, settings byte for
+byte, and the same text written again); 6,000 footprints (4,550 hulls, 1,450 circles), their strips (51,247) and Delta:
+0 differences; Carve on 400 meshes with 1-4 volumes each (3,280 polygons cut): the same count and the same carved mesh
+byte for byte, and 4,000 paths and 4,000 raycasts on the carved meshes: 0 differences.
+`bt_value_compare.cpp`: 60,000 values read every way, 60,000 pairs compared and converted, 60,000 texts read as each
+of the five types and inferred, 2,007 type names, 11,969 blackboard steps on 300 boards (entries, version and getters
+after each): 0 differences. Both programs pass on linux-x64, as a shared library and as windows-x64 code through the
+stand-ins; their linux-arm64 objects build (not run here). The other compare programs that share the changed code
+(`grid_path`, `perception`, `okayinput_recorder`, `save_text`, `import_settings`, `data_asset`) pass on the same three.
+
+**Not bit for bit, and why.** (1) RandomPointNear and SetCircle call `std::cos`/`std::sin` of a float, which is the C
+library's cosf and sinf; glibc's are not correctly rounded (a scratch run: 2,634 of 200,000 angles differ from the
+correctly rounded cosine in the last bit), Microsoft's have their own errors, OkayScript's `math.Cos` and `math.Sin` of
+a float are correctly rounded. Where the answers differ (11 of 10,000 RandomPointNear calls on glibc 2.39; no circle),
+the test recomputes the C++ steps with correctly rounded cos and sin (through volatile doubles, so the compiler does not
+turn them back into cosf) and the port must then agree, as the perception test does for acosf. (2) A blackboard number
+made from the length of a vector holding NaNs of both signs is a NaN of either sign (which NaN an add keeps depends on
+the operand order the compiler picks; IEEE 754 does not say): such numbers are compared as "both NaN". (3) `SetHull` on
+a NaN coordinate: the C++'s std::sort with a comparator that is not a strict order is unspecified, so NaN hull points
+are not compared.
+
+**Planted bugs.** 14 one-line changes; 12 caught: the LCG's mask, the negative radius, the overflow value a failed
+float read stores, the area clamp, "a failed read at the end ends the file", a sliver test, the strip minimum, the
+trailing-zero cut of a number's text, the hexadecimal tie rule, Remove's version bump, the "0" string as false, and
+`lower_bound`'s "not below" (first missed: it matters only when a draw lands exactly on a running sum, so a test with
+zero-area polygons first and a draw of exactly 0, from seeds worked out with the LCG's inverse, was added). 2 not
+caught and found to change nothing the tests can reach: `Line` not taking the '\n' (every read after it skips white
+space first) and the carve's "portal on this line" tolerance 0.01 made 0.008 (the test's portals lie on their edges).
+
+**Speed** (C++ time = 1; debug / `--release`, through the C boundary): random points 2.6x / 1.8x; file read 2.8x /
+2.1x; file written 25x / 11x (okay.text's AppendFixed writes "%.4f" from the exact binary value with big integers, the
+C library's printf is faster); carve 5.0x / 2.5x; BtValue Infer 3.4x / 2.4x; AsString 11x / 5.5x (each call builds a
+string from the C text and copies the answer out). Kept-mesh paths 3.7x / 1.9x, raycasts 2.1x / 1.9x (as before). Not
+tuned.
+
+**Language and library gaps found** (worked around; the compiler not changed): (1) no `ReadF32Prefix` (strtof on the
+start of a text) in okay.text: `bt_value.Strtof` with its own hexadecimal rounding; (2) a `List<float>` cannot be
+handed where a `float[]` is wanted (no slice of a List's items), so `okay_navmesh_carve_hull` takes the C arrays as
+slices directly; (3) `in` is reserved (note 101), the stream variable is `rd`; (4) a struct's fields are private to the
+struct unless marked (`internal` on carve's Rect); (5) a struct of strings has no automatic copy (`bt_value.Copy`), as
+note 90 found.
+
+**Not done.** The bake, agents and steering, the behavior-tree runner and node evaluation (scene calls),
+`NavGrid3D`'s probes, `GridPath2D`, `Navigation.cpp`, `NavMeshSurface.cpp` (files, logging), the sight ray; BtValue's
+visual-script conversions. The engine's own unit tests (`test_navmesh*`, `test_behavior_tree`, the input recorder
+tests) were not built or run here (no engine build tree: the disk is short); the compare programs include and run the
+changed C++ files (NavMesh.cpp, NavMeshCarve.cpp, BtValue.cpp, InputRecorder.cpp). Real Windows and ARM64 runs happen
+in `okaycodegen-run`.
+
+**Written from** our own C++ (`engine/src/AI/NavMesh.cpp`, `NavMeshCarve.cpp`, `BehaviorTree.cpp`/`BtValue.cpp`,
+`VisualScript/VsValue.hpp`'s FormatNumber), the C and C++ standard libraries' descriptions of the calls the C++ uses
+(strtof, printf's "%g" and "%.4f", num_get and getline, std::lower_bound, std::sort's ordering), IEEE 754's rounding
+rule and general algorithms (Andrew's monotone chain, a linear congruential generator). Our own code; no other
+project's code. **Possible IP conflicts:** none found.
+
+## 103. OkayGuard port, step 1: bans, rule packs and enforcement (2026-12-08)
+
+The first step of the OkayGuard row (`docs/status/okayscript_migration.md`): the anti-cheat's plain logic, ported and
+compared with the C++; not switched on in the engine. A survey of the 9,014 lines first sorted them into three kinds:
+
+- **Pure logic** (taken as data, answers as data): `BanMatch.hpp`, the ban list of `AntiCheatLog.cpp`, the reader,
+  writer and built-in rules of `RulePack.hpp`, all of `Enforcement.hpp`, `DetectInspector.hpp`'s settings text,
+  `CheatDetect` (the server's detection engine), the "plain logic" halves of `ClientDetectors.hpp` and
+  `AntiCheatChecks.hpp`, `AntiCheat.cpp`'s ownership and rate checks, the request builders and answer parsers of
+  `AntiCheatBackend.hpp`, `AntiCheatAdminTools.hpp` and `TicketClient.hpp`.
+- **OS and process glue**: the probes of `AntiCheatChecks.hpp` and `ClientDetectors.hpp` (debugger, module list,
+  memory regions, handles, `/proc`), `AntiCheatHardware.hpp`'s machine id reads, `CheatSim.cpp` (starts servers),
+  the files of `RulePackStore`, `BanList::Load`/`Save` and `AuditLog`.
+- **Cryptographic** (rule 18 of CLAUDE.md: stays C++ on libsodium and the engine's SHA-256): `AntiCheatCrypto.hpp`,
+  the pack signature (`SignRulePack`, `VerifyRulePack`, the key lists), the integrity manifest's signature, the hardware
+  hash's HMAC, `IncidentLog`'s hash chain and HMAC, the audit log's salted SHA-256 tags, the clock heartbeat's HMAC. The
+  port takes their results as inputs: a pack's `signature` line is read into `keyId` and `signature` and handed on.
+
+Four modules in `okayscript/engine/okayguard/`, each with a `*_c.okay` C interface:
+
+- **`ban_match.okay`**: all of `BanMatch.hpp` (RFC 4291 address texts with "::" and dotted tails, IPv4 kept
+  IPv4-mapped, RFC 4632 prefixes, `Contains`, `TooWide`, device ids `<machine>.<volume>.<cpu>` and their fuzzy match).
+- **`ban_list.okay`**: `BanList` on text: the file's lines read as `Load` reads them (getline's lines, a `\r` taken
+  off, the 512-byte line and 10,000-entry caps, columns split on tabs), `IsBanned`, `Check` (account, anonymous address,
+  ranges, devices; the longest ban wins), `Add` (expired bans dropped first, hours turned to seconds and rounded half
+  away from zero as `llround`, a longer ban kept), `Remove`, the saved text (sorted by identity as `std::string`'s `<`),
+  `ValidIdent`, `CleanText`, `BanKindName` and `UtcTimeText` (the Gregorian calendar counted in 400-year cycles; our own
+  arithmetic, not the C library's `gmtime`). Files stay with the C++.
+- **`rule_pack.okay`**: levels, categories and match kinds with their names; `ParseRulePack` with every error text and
+  line number; `RulePackText` (window and cooldown as the C++ stream writes a double: `%g`, `AppendGeneral(v, 6)`);
+  `BuiltInRules`, `WithBuiltIns`, `Find`, `Matching`, `OfKind` (indexes instead of pointers), `ForGame`,
+  `RuleSignedBytes`, `RulePackObjectPath`.
+- **`enforcement.okay`**: `EnforcementConfig::ParseLine` and `ToText` (`std::to_string` of a double: `AppendFixed(v,
+  6)`; the C++'s ordered maps written sorted), and `EnforcementPolicy::Decide` with every protection, word for word, the
+  per-player tracks (the last 64 times per rule), `Forget`, and the eviction past 4,096 players.
+
+**One engine change.** `RulePack.hpp`'s `ParseNumber` read numbers with the C runtime's `strtod`; it now uses
+`numparse::ReadDouble` (`engine/include/okay/Core/NumberParse.hpp`), the engine's own reader of C's rules, so a pack
+and an `enforce.banHours` line read the same on Windows as on Linux. The anti-cheat's independence check (`tests/check_anticheat_deps.cmake`, section 12.7 of `okay_anticheat.md`) now allows that one header in the core: it includes only system headers. The port reads them with okay.text's
+`ReadF64Prefix`, the same rules. Only digits, `.`, signs and `e` reach it, so no NaN, infinity or hexadecimal text.
+
+**Not bit for bit, on purpose.** Nothing in the outputs: every text, number and float bit compared is the same. Where the
+C++'s answer depends on `std::unordered_map`'s order, the tests ask only what does not: `Check` reports the winning ban's
+end time (two bans ending at the same second are equal answers; which entry the C++ hands back follows its hash order),
+and the players past the cap are evicted by "quietest first", which the eviction test makes unambiguous by giving every
+finding a later time than the last. Two C++ cases are left out of the inputs because the C++ itself is undefined or
+runtime-dependent there: a finding time so far from the last action that `(int)(t - lastActed)` overflows, and
+`UtcTimeText` outside 1970..3000 (Windows' `gmtime_s` refuses those; the port answers as glibc does).
+
+**Results** (`tests/okayscript_compare/interop/okayguard_ban_compare.cpp`, `okayguard_rules_compare.cpp`, run by
+`okayscript/native/tests/run_interop.sh`): 120,000 address and range texts (IPv4 with out-of-range and long parts, IPv6
+in every short form, mixed case, dotted tails, prefixes right and wrong, damaged), 80,000 range checks (random bytes,
+prefixes -3..132, bits flipped next to the prefix's edge) and IPv4 conversions, 80,000 device checks; 160,000 identity,
+kind, UTC time and clean-text cases; 1,500 ban list files read by both (the C++ from a real file) with 73,257 checked
+calls (9,488 entries read, 45,004 lines skipped, 4,796 bans found, 1,004 checks that matched, 6,751 added, 2,814
+removed) and each list's saved file compared byte for byte, plus a list filled to its cap (100 refused, then room once
+the timed bans ended); 240,001 name, number, value-check and identifier cases; 12,000 pack texts (7,190 read, 37,008
+rules; the canonical text of each read again by both), merged packs, `Find`, `Matching`, `OfKind`, `ForGame`; 19,542
+setting checks; 106,188 decisions over 1,500 random sessions (63,048 log, 10,834 warn, 7,939 block, 19,296
+disconnect, 2,540 ban), 600 decisions on repeats around 64, 18,000 checks past the player cap. 0 differences. Run as
+linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins; both programs linked for
+windows-x64 by MinGW and checked by `check_pe` (not run); the linux-arm64 objects build.
+
+**Planted bugs.** 10 one-line changes (the range mask, the two-of-three device rule, the longer-ban test, the line
+length limit, the 400-year leap rule, the window's upper bound, `%g`'s precision, the 600-second evidence window, the
+64-finding track, the one-hour quiet rule): all caught. Three were missed by the first tests (the longer-ban test, the
+line limit, the range mask); same-second re-bans, lines of exactly 512 and 513 bytes, bit flips at the prefix edge and
+a long-repeat session were added and they are caught now.
+
+**Speed** (default level, through the C boundary, both sides writing their answer as text): address and range texts
+0.78x the C++ time (the C++ test writes its hex with `snprintf`), a pack read and dumped 1.7x, a decision 3.6x (the
+port copies the rule and looks the player up three times per decision). Not tuned.
+
+**Language gaps found** (worked around, the compiler not changed): (1) as in 97.3 (3), a fixed array cannot be made as
+an expression (`unsigned int[8]()`, `string_view[5]()`): a struct holding it; (2) a value taken from a `List` or a
+`Map` (`l.entries.Get(key)`, `p.rules[i]`) cannot be moved out (OS2058): `.Copy()`, or `ref var`; (3) a parameter must
+be `own` to be pushed into a list (OS2057); (4) a branch of an `if` expression may not give a `string_view` into a
+value it makes (OS2108): a variable first; (5) a struct's fields are private to it unless marked (OS2190), even inside
+its own module: `internal`. None blocked the port.
+
+**Not done.** `DetectInspector`'s settings text, `CheatDetect` (about 1,800 lines, the largest pure part), the plain
+halves of `ClientDetectors` and `AntiCheatChecks`, `AntiCheat.cpp`'s checks, the backend request builders; then switches
+in the engine. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/AntiCheat/BanMatch.hpp`, `RulePack.hpp`, `Enforcement.hpp`,
+`AntiCheatLog.hpp`, `engine/src/AntiCheat/AntiCheatLog.cpp`, themselves written from RFC 4291 and RFC 4632 and the
+design document) and the C and C++ standard libraries' descriptions of the calls the C++ uses (`strtod`, `llround`,
+`std::getline`, `std::to_string`, the stream's default float format, `std::isalnum` and `std::tolower` in the C locale,
+`gmtime`'s calendar). Our own code; no other project's code. **Possible IP conflicts:** none found.
+
+## 106. Debug, testing and automation port, step 1: console, frame history, memory, diagnostics, chat text (2026-12-08)
+
+The first step of the "Debug, testing and automation" row (`docs/status/okayscript_migration.md`): the largest pure
+parts of the engine's debugging data layers and of the AI chat's text model, ported and compared with the C++; not
+switched on in the engine. A survey of the 15,075 lines first sorted every file into three kinds:
+
+- **Pure logic** (taken as data, answers as data): `DebugUtil.hpp` (but the spin lock and `WriteTextFile`),
+  `ConsoleModel.cpp` (but the Log hook, the lock, the clock and the thread-local source stack), `FrameHistory.cpp` (but
+  the file writers), `MemoryTracker.cpp` (its atomics are plain counters on one thread), `Diagnostics.cpp` (but
+  `ApplyDiagnosticFix`), the text halves of `RenderStats.cpp` (`GpuFrameStats::ToText` / `ToJson`,
+  `EstimateTextureBytes`), `DrawCallRecorder.cpp`'s capture model (filter, step, summary, exports; not its hook slot),
+  `DebugStatsOverlay.cpp`'s lines and graphs (it reads the models above), `TestRegistry.cpp` (glob patterns, the
+  command line, the text and JUnit XML reports; not the running of tests), `Regression.cpp`'s text golden compare
+  (lines, numbers within tolerances), `SceneDigest`'s text and FNV-1a hash, `DiffDigests`, `CompareImages` and the PPM
+  reader and writer (on bytes), `SceneValidator`'s report text and JSON, `ChatLayout.hpp` (greedy line breaking with a
+  measure function), `Chat.cpp` (the events parser, the stream assembler, token counts, titles, saved chats as JSON,
+  Markdown, settings), `Automation.cpp`'s parameter schema and checks, `Mcp.cpp`'s JSON-RPC answers (over a command
+  table), `Agent.cpp`'s request builders and answer readers, `Link.cpp`'s `ReadLinkInfo`.
+- **OS, GPU, network and process glue**: `GpuTimer.cpp` (GPU timestamp queries and the CPU fence), `MemoryHooks.hpp`
+  (replaces operator new), the renderers' hooks (`RenderStatsCollector`'s atomics, `DrawCallRecorder`'s hook slot and
+  replay), `Link.cpp` (127.0.0.1 sockets, the OS's random token, the user-only file), `Agent.cpp`'s HTTP request on the
+  job system and its protected key file, `ScriptRun.cpp` (runs the Lua, JavaScript and OkayScript runtimes),
+  `ChatStore`'s files, `Mcp.cpp`'s stdio transport, the files of `Regression.cpp` and `TestRegistry.cpp`.
+- **Scene-bound** (they read or change a live `Scene`): `SceneValidator.cpp`'s checks, `ProjectDiagnostics.cpp`,
+  `PlayTest.cpp`, `GoldenImage.cpp` (the software renderer), `ObjectPath`, `DigestScene`, `ApplyDiagnosticFix`,
+  `EngineCommands.cpp` and `SystemCommands.cpp` (each command calls the system it drives), `Automation.cpp`'s hosts.
+  These can take data instead of the scene only after the scene itself is ported; they stay C++.
+
+No cryptography is in this row. Six modules in `okayscript/engine/debug/`, each but the first with a `*_c.okay` C
+interface:
+
+- **`debug_util.okay`**: `DebugUtil.hpp`'s `FormatBytes` ("1.50 MB": the binary units, "%lld" below 1 KB, "%.2f"
+  above), `AppendNum` (NaN and infinity as 0), `PercentileSorted`, the case-free `Contains`; `AppendJsonString` is
+  `engine.core.json`'s `Escape` (the same escapes, no second copy); printf's byte-counted "%-Ns" and "%Ns", and
+  numparse's `FixedText` (a NaN with its sign). Listed in `docs/engine/shared_code.md`.
+- **`console_model.okay`**: `ParseConsoleSource` (the earliest `[Object: ..]` / `[GameObject: ..]` / `[Asset: ..]` /
+  `[File: ..]` tag with a body, any case; a `file.ext:line[:col]` token anywhere, the extension 1 to 10 letters and
+  digits with a letter, at most 9 digits; an OkayScript error's "line N, column M:"), the `[tag] ` category prefix, the
+  ring (capacity 0 drops, a full ring overwrites the oldest, `SetCapacity` keeps the newest), pause and the dropped count,
+  pause on error, filters (level mask, exact category, text in the message, category or path, with or without case),
+  rows with repeats collapsed wherever they are (the row stays where its first entry was), `Find` forward and back with
+  wrapping, `FindAll`, `FormatRow` ("[12.345s f60] ERROR [net] message (x3)"), `CopyAll`, the counts. The C++ asks a
+  clock and a thread-local `ConsoleSourceScope` stack; the port takes the time and the active source as arguments.
+- **`frame_history.okay`**: records and their scope trees (`AddScope` finds the parent by depth; a name's self time,
+  its inclusive time with recursion counted once), `FromProfiler` (buckets sorted by start, then depth, stably) and
+  `Capture` over the Profiler's frames given as a list (a Profiler whose time runs behind starts over), the ring with
+  sequence numbers, `Distribution` (sum in sorted order, percentiles interpolated), `ScopeStat`, `AllScopeStats` (per
+  frame a name's values summed in scope order; the highest average first, then by name), `FindSpikes` (the culprit is
+  the name rising most above its own median, names in byte order as the C++'s `std::map`), the call tree (children by
+  inclusive time, stably), its text at any depth and percent, folded stacks (`llround` of microseconds), JSON and layout
+  rectangles, and the text, JSON and Chrome trace exports.
+- **`memory_tracker.okay`**: the ten built-in categories and the 64 cap, Add / Remove (clamped at zero, underflows
+  counted) / Resize / Set with their peaks and the total, `EndFrame`'s history rings (the count ring shares the bytes
+  ring's head) and deltas, `LeakSuspects`, snapshots and diffs with their text (snprintf's cut at the buffer's 160 and
+  200 bytes kept) and JSON.
+- **`diagnostics.okay`**: `DiagSource::Key`, `Empty`, `ToConsole`, `Report`, `ReplaceOwner` (the first old row of a key
+  gives its id), `ClearOwner`, `ClearSource`, the counts, `ForObject` (worst first, stably), the log line, and the node
+  requirement table (sorted by component). The C++ logs through `Log::Error` / `Log::Warning` inside a
+  `ConsoleSourceScope`; the port keeps each line with its level and console source for the caller to take.
+- **`chat.okay`**: the plain-text parts of `Chat.cpp`: the server-sent events parser (CR, LF and CRLF, a CRLF split
+  between chunks, comments, one space after the colon taken off, the last event without its blank line), `Usage`,
+  `UsageTally` (a message seen again keeps the larger count of each field; a total wins), `CostUsd`, `TitleFrom` (never
+  cut inside a UTF-8 character), the Markdown subset (`ParseInline`: `code` runs, bold, italic, backslash escapes of C's
+  `ispunct`, snake_case; `ParseMarkdown`: headings, rules, quotes, bullets and numbered items with their indent, fenced
+  code open or closed, paragraphs joined; `CodeBlocks`), `ToolGroupOf`, `ToolGroupName`, `ChatSettings` (`ToolAllowed`,
+  `PromptAddendum`, the "key=value" text read and written), `Grouped`, `UsageLine`.
+
+**Engine change** (`engine/src/Automation/Chat.cpp`; compiled with g++ and MinGW, `-fsyntax-only`, and into the chat
+comparison program, which is built for Linux and, by MinGW, for Windows): `LoadSettingsText` read numbers with the C
+runtime's `strtod` (Microsoft's reads "nan", "inf" and hexadecimal text as 0); it now uses `numparse::ReadDouble` on
+the same text (up to a NUL byte, as the C string was). A NaN then reaches the whole-number settings, so `style` and
+`tool_groups` go through `SafeInt` / `SafeUInt32` (NaN is 0; `(int)NaN` was undefined). The "%.2f" of the temperature
+and font size and the "%.3f" of a price are `numparse::FixedText`, so a NaN is written the same on every runtime. The
+port reads with okay.text's `ReadF64Prefix` and writes with `AppendFixed` (`AppendGeneral` for a NaN, which keeps its
+sign). Headers unchanged.
+
+**Not bit for bit, on purpose.** Nothing in the outputs: every text, number and float bit compared is the same. Where
+the C++'s answer is open, the tests ask only what is not: `LeakSuspects` sorts with `std::sort` (equal growth in no set
+order), so the port sorts equal growth by category and the test sorts the C++'s list the same way first. The tests keep
+away from three C++ spots that are undefined or truncate: an OkayScript error line number past 2^31 (`int` overflow; the
+port wraps, as GCC's code did on the inputs that reached it), byte counts near 2^63 (signed overflow in Add) and NaN frame
+times (`std::sort` of NaN). `MemoryTracker`'s relaxed atomics and the console's lock are one thread's plain values here.
+
+**Results** (`tests/okayscript_compare/interop/debug_console_compare.cpp`, `debug_frames_compare.cpp`,
+`debug_memory_compare.cpp`, `debug_diagnostics_compare.cpp`, `debug_chat_compare.cpp`, run by
+`okayscript/native/tests/run_interop.sh`): 120,000 message sources (tags in any case, empty bodies, paths with lines and
+columns, OkayScript errors, damaged; 70,509 found); 1,500 console sessions (71,572 entries with explicit and active
+sources, Log lines with their prefix, frames, pause, pause on error, clears, capacity changes, filters; 22,504 checks of
+rows, entries, finds, copies and counts; 399 collapsed rows seen); 600 frame-history sessions (11,138 frames with
+recursive names, jumping and negative depths, odd times; 22,438 checks: records, series and distributions, FPS, scope
+statistics, 641 spikes, 20,797 call-tree nodes with their text, folded stacks, JSON and layout, the three exports),
+20,000 Profiler frames with tied starts and depths through `FromProfiler`, 612 captures from two real Profilers (one
+paused for a while); 100,016 byte texts at every unit's edge, 500 tracker sessions (64,871 operations, 84,107 frames,
+1,310 leak suspects; 23,435 checks), the category cap and 10,871 snapshot diffs in both orders; 30,000 sources' keys and
+console sources, 1,500 diagnostics sessions (24,034 reports, 30,605 staged rows with repeats, every one of the 31,100 log
+lines compared with the C++'s Log sink and its `ConsoleSourceScope`; 74,223 checks), 5,391 node requirement checks;
+20,000 event streams cut at random (34,757 events), 32,000 token, price and usage-line checks, 30,000 titles, 40,000
+inline texts and 30,000 Markdown replies (87,059 blocks, 10,126 code blocks), 36,152 settings and tool-group checks
+(nan, hexadecimal, NUL bytes, out of range; each saved text read back). 0 differences. Run as linux-x64 objects, as a
+shared library and as windows-x64 code through the stand-ins; the five programs linked for windows-x64 by MinGW and
+checked by `check_pe` (not run); the linux-arm64 objects build. The tests' shared helpers went into `compare_util.hpp`:
+`HexBits` (a double's or a float's bits as hex; `okayguard_rules_compare.cpp`'s own copy removed) and
+`ConsoleSourceText`.
+
+**Planted bugs.** 14 one-line changes (the category prefix's 33-byte limit, the 9-digit line limit, the row key without
+the category, the scope statistics' name order, the spike culprit's `>`, folded stacks' `us > 0`, Remove's count
+underflow, the leak tolerance's `<`, the 160-byte snapshot line, ClearSource's node rule, the title's half-way word cut,
+snake_case's `_`, the events parser's one space, `FormatBytes`' `>= 1024`): all caught.
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C boundary): a console line added 4.0x the C++ time
+(`ParseSource` lowers the whole message per tag), a 600-frame JSON export and call tree 1.2x, a tracker Add and Remove
+0.81x, a diagnostics report 2.5x, a Markdown reply 4.5x (a `string` per span and per line). Not tuned.
+
+**Language gaps found** (worked around, the compiler not changed): (1) a type named `Lines` clashes with okay.text's
+`Lines` function (OS2005: "takes 1 argument"): renamed; (2) a string's `\x..` escape does not exist (OS1001): a byte
+loop for a NUL, `PushByte` for others; (3) as in note 103 (2), a string field cannot be moved out (OS2058): `.Copy()`
+then `Clear()`; (4) a value lent to be changed cannot be read again in the same call (OS2049): copies first. None
+blocked the port. Stateful C functions called twice by `CBufferText` (once for the length) were reshaped: the events
+and log lines wait in the handle and a `take` call returns them, cleared once they fit.
+
+**Still C++, and why.** The OS, GPU, network and process glue and the scene-bound code above. **Not done** (the next
+steps, by size of pure logic): `TestRegistry`'s patterns, command line and reports; `Regression`'s text golden compare,
+digest text, image compare and PPM; `DrawCallRecorder`'s capture model; `RenderStats` and `DebugStatsOverlay` texts;
+`ChatLayout`; `Chat`'s stream assembler and saved chats (on `engine.core.json`); `Automation`'s parameter checks;
+`Mcp`'s answers; `Agent`'s request builders; `SceneValidator`'s report text; then switches in the engine. A real
+Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/Debug/DebugUtil.hpp`, `ConsoleModel.hpp`, `FrameHistory.hpp`,
+`MemoryTracker.hpp`, `Diagnostics.hpp`, `engine/include/okay/Automation/Chat.hpp` and their `.cpp` files, themselves
+written from the WHATWG HTML standard's server-sent events section, the Anthropic Messages API's public usage fields and
+CommonMark's description of the constructs above), the C standard's descriptions of `printf` ("%.*f", "%-Ns", "%lld",
+"%+lld" and snprintf's cut), `strtod`, `atoi`, `llround`, `ispunct` and `isalnum` in the C locale, and the C++
+standard's `std::stable_sort`, `std::map` order and `std::string` comparison. Our own code; no other project's code.
+**Possible IP conflicts:** none found.

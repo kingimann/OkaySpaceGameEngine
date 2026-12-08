@@ -431,6 +431,14 @@ static void TestNoise() {
     CHECK(differ > 40);
     CHECK(n.Seed() == 42u); n3.SetSeed(42); CHECK(n3.Value3(1.5f, 2.5f, 3.5f) == n.Value3(1.5f, 2.5f, 3.5f));
     CHECK(n.Hash(1, 2, 3) == n2.Hash(1, 2, 3)); CHECK(n.Hash(1, 2, 3) != n.Hash(3, 2, 1));
+    // A period makes the noise repeat (the cloud textures tile); without one it does not.
+    for (int i = 0; i < 20; ++i) {
+        const float x = i * 0.37f + 0.13f, y = i * 0.53f - 2.1f, z = i * 0.29f + 0.7f;
+        CHECK(std::fabs(n.Perlin2(x, y, 8) - n.Perlin2(x + 8.0f, y - 16.0f, 8)) < 1e-5f);
+        CHECK(std::fabs(n.Perlin3(x, y, z, 5) - n.Perlin3(x - 5.0f, y + 10.0f, z + 5.0f, 5)) < 1e-5f);
+        CHECK(std::fabs(n.Worley3(x, y, z, 1.0f, 4).f1 - n.Worley3(x + 4.0f, y, z - 8.0f, 1.0f, 4).f1) < 1e-4f);
+    }
+    CHECK(std::fabs(n.Perlin2(0.37f, 0.61f) - n.Perlin2(8.37f, 0.61f)) > 1e-4f);
 
     // Range, spread, continuity, zero at lattice (gradient noise), non-constant.
     struct Stat { float lo = 1e9f, hi = -1e9f; double sum = 0, sq = 0; int cnt = 0; void add(float v) { lo = std::min(lo, v); hi = std::max(hi, v); sum += v; sq += (double)v * v; ++cnt; } };

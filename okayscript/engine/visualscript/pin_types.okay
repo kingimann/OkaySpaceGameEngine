@@ -1,0 +1,234 @@
+module engine.visualscript.pin_types
+import okay.text
+import engine.visualscript.value as vv
+
+// What a visual script's data pin carries, and the checks on it (engine/include/okay/VisualScript/VsPinType.hpp and the
+// pure parts of engine/src/VisualScript/VsTypes.cpp) in OkayScript, a comparative port (docs/scripting/
+// okayscript_systems_design.md section 100). Ported: the pin types (one letter each, as the node table stores them),
+// PinTypeName, PinCompatible, ConversionHint, PinTypeFromName, ConstType, and the function signatures of Function
+// nodes (FunctionNameOf, ParseFunctionSignature) with the same error texts. Not ported: the node table itself
+// (SignatureFor, InputType, OutputType, AllNodeTypes: about 600 rows of data that the editor, the runtime and the
+// checker share, plus the quick blocks, API entries, built-ins and custom nodes, which are made at run time; it stays
+// in one home, the C++) and the graph checker (ValidateGraphText, which loads the graph with the runtime's parser).
+// Written from our own C++, the same steps in the same order. No outside source. Our own code. Its C interface is
+// pin_types_c.okay; tests/okayscript_compare/interop/visualscript_types_compare.cpp checks it against the C++.
+
+// PinType's letters (VsPinType.hpp).
+public const unsigned char ANY = 65      // 'A'
+public const unsigned char NUMBER = 78   // 'N'
+public const unsigned char BOOL = 66     // 'B'
+public const unsigned char TEXT = 84     // 'T'
+public const unsigned char VEC3 = 86     // 'V'
+public const unsigned char OBJECT = 79   // 'O'
+public const unsigned char LIST = 76     // 'L'
+public const unsigned char MAP = 77      // 'M'
+public const unsigned char COLOR = 67    // 'C'
+
+// The display name ("Number", "Vector3"...), "?" for a letter that is no pin type.
+public function PinTypeName(unsigned char t) -> string_view {
+    if (t == ANY) { return "Any" }
+    if (t == NUMBER) { return "Number" }
+    if (t == BOOL) { return "Bool" }
+    if (t == TEXT) { return "Text" }
+    if (t == VEC3) { return "Vector3" }
+    if (t == OBJECT) { return "Object" }
+    if (t == LIST) { return "List" }
+    if (t == MAP) { return "Map" }
+    if (t == COLOR) { return "Color" }
+    return "?"
+}
+
+// Can a value of type `from` feed an input of type `to` and mean something?
+public function PinCompatible(unsigned char from, unsigned char to) -> bool {
+    if (from == to || from == ANY || to == ANY) { return true }
+    if (to == TEXT) { return true }                                   // everything prints
+    if ((from == NUMBER && to == BOOL) || (from == BOOL && to == NUMBER)) { return true }
+    if ((from == VEC3 && to == COLOR) || (from == COLOR && to == VEC3)) { return true }   // RGB
+    if (from == TEXT && to == OBJECT) { return true }                 // a name
+    if (from == TEXT && to == COLOR) { return true }                  // "#rrggbb"
+    if (from == OBJECT && to == BOOL) { return true }                 // still exists?
+    return false
+}
+
+// What to use instead when `from` can't feed `to` ("" when there's no tip).
+public function ConversionHint(unsigned char from, unsigned char to) -> string_view {
+    if (from == COLOR && to == NUMBER) { return "use Split Color to get a channel" }
+    if (from == NUMBER && to == COLOR) { return "use Make Color" }
+    if (from == VEC3 && to == NUMBER) { return "use Vec X / Vec Y / Vec Z or Vec3 Length" }
+    if (from == NUMBER && to == VEC3) { return "use Make Vec3" }
+    if (from == TEXT && to == NUMBER) { return "use To Number" }
+    if (from == TEXT && to == BOOL) { return "compare it with Equals, or check Text Length" }
+    if (from == OBJECT && to == VEC3) { return "use Object Position (or Get Position with this object as Target)" }
+    if (from == OBJECT && to == NUMBER) { return "use Distance To, or Get X / Y / Z with this object as Target" }
+    if (from == MAP && to == LIST) { return "use Map Keys or Map Values" }
+    if (from == LIST && to == MAP) { return "build a map with New Map and Map Set" }
+    if (from == LIST && to == NUMBER) { return "use the Count output" }
+    if (from == LIST && to == OBJECT) { return "use the Nearest output" }
+    if (to == OBJECT) { return "wire an object (Self, Other Object, Find Object, Spawn...) or type a name" }
+    return ""
+}
+
+// The type a Const node's typed value has: a quoted text is Text, true/false Bool, "" and a whole number as strtod
+// reads it Number, the rest Text.
+public function ConstType(string_view a) -> unsigned char {
+    if (a.length >= 2 && a[0] == 34 && a[a.length - 1] == 34) { return TEXT }
+    if (a == "true" || a == "false") { return BOOL }
+    if (a.length == 0) { return NUMBER }   // a blank Const is 0
+    // strtod(a.c_str(), &end) and *end == '\0': it read everything up to the first NUL byte (or nothing was there)
+    string_view c = vv.CText(a, 0)
+    double d = 0.0
+    int status = 0
+    unsigned long used = text.ReadF64Prefix(c, ref d, ref status)
+    return if (used == c.length) NUMBER else TEXT
+}
+
+// ---- function signatures: `Damage(amount: Number, who: Object) -> left: Number, dead: Bool`
+
+// White space (isspace) taken off both ends.
+public function Trim(string_view s) -> string_view {
+    unsigned long b = 0
+    unsigned long e = s.length
+    while (b < e && vv.IsSpace(s[b])) { b++ }
+    while (e > b && vv.IsSpace(s[e - 1])) { e-- }
+    return s.ByteRange(b, e)
+}
+
+// Letters, digits and _, not starting with a digit.
+public function ValidName(string_view s) -> bool {
+    if (s.length == 0 || !(vv.IsAlpha(s[0]) || s[0] == 95)) { return false }
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (!(vv.IsAlnum(s[i]) || s[i] == 95)) { return false }
+    }
+    return true
+}
+
+// PinTypeFromName: a type as a signature or a custom node writes it (any case; "" is Any); false when unknown.
+public function PinTypeFromName(string_view name, ref unsigned char out) -> bool {
+    var l = vv.Lower(name)
+    string_view t = l.AsStr()
+    if (t.length == 0 || t == "any") { out = ANY; return true }
+    if (t == "number" || t == "float" || t == "int" || t == "n") { out = NUMBER; return true }
+    if (t == "bool" || t == "boolean" || t == "b") { out = BOOL; return true }
+    if (t == "text" || t == "string" || t == "t") { out = TEXT; return true }
+    if (t == "vector3" || t == "vec3" || t == "v") { out = VEC3; return true }
+    if (t == "color" || t == "colour" || t == "c") { out = COLOR; return true }
+    if (t == "object" || t == "gameobject" || t == "o") { out = OBJECT; return true }
+    if (t == "list" || t == "l") { out = LIST; return true }
+    if (t == "map" || t == "dictionary" || t == "m") { out = MAP; return true }
+    return false
+}
+
+public struct Pin {
+    public string name
+    public unsigned char type
+}
+public struct FunctionSig {
+    public string name
+    public List<Pin> params
+    public List<Pin> returns
+}
+public function NewSig() -> FunctionSig {
+    return FunctionSig { name = string(), params = List<Pin>(), returns = List<Pin>() }
+}
+
+function SetErr(ref string err, string_view a, string_view b, string_view c) {
+    err.Clear()
+    err.Append(a)
+    err.Append(b)
+    err.Append(c)
+}
+
+// One item of a parameter or return list (`name: Type`); an empty item is skipped.
+function FlushPin(string_view raw, ref List<Pin> out, ref string err, string_view what) -> bool {
+    string_view item = Trim(raw)
+    if (item.length == 0) { return true }
+    unsigned long colon = item.length
+    for (unsigned long i = 0; i < item.length; i++) {
+        if (item[i] == 58) {
+            colon = i
+            break
+        }
+    }
+    string_view name = Trim(if (colon == item.length) item else item.ByteRange(0, colon))
+    string_view type = if (colon == item.length) "" else Trim(item.ByteRange(colon + 1, item.length))
+    var p = Pin { name = string(name), type = ANY }
+    if (!ValidName(name)) {
+        err.Clear()
+        err.Append(what)
+        err.Append(" name '")
+        err.Append(name)
+        err.Append("' isn't a valid name")
+        return false
+    }
+    if (!PinTypeFromName(type, ref p.type)) {
+        SetErr(ref err, "unknown type '", type, "' (use Number, Bool, Text, Vector3, Color, Object, List, Map or Any)")
+        return false
+    }
+    for k in 0..out.Length() {
+        if (out.Get(k).name.AsStr() == name) {
+            err.Clear()
+            err.Append(what)
+            err.Append(" '")
+            err.Append(name)
+            err.Append("' is listed twice")
+            return false
+        }
+    }
+    out.Push(p)
+    return true
+}
+
+function ParsePins(string_view list, ref List<Pin> out, ref string err, string_view what) -> bool {
+    unsigned long from = 0
+    for (unsigned long i = 0; i < list.length; i++) {
+        if (list[i] == 44) {
+            if (!FlushPin(list.ByteRange(from, i), ref out, ref err, what)) { return false }
+            from = i + 1
+        }
+    }
+    return FlushPin(list.ByteRange(from, list.length), ref out, ref err, what)
+}
+
+function FindByte(string_view s, unsigned char c) -> unsigned long {
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == c) { return i }
+    }
+    return s.length
+}
+
+// The function name a signature text starts with (whatever is before '('), trimmed.
+public function FunctionNameOf(string_view body) -> string_view {
+    unsigned long open = FindByte(body, 40)
+    return Trim(body.ByteRange(0, open))
+}
+
+// ParseFunctionSignature: false with `err` when `textIn` isn't a valid signature; `out` keeps what was read before
+// the mistake (as the C++ leaves it).
+public function ParseFunctionSignature(string_view textIn, ref FunctionSig out, ref string err) -> bool {
+    out = NewSig()
+    string_view body = Trim(textIn)
+    unsigned long open = FindByte(body, 40)
+    unsigned long close = FindByte(body, 41)
+    out.name = string(FunctionNameOf(body))
+    if (!ValidName(out.name.AsStr())) {
+        if (out.name.Length() == 0) {
+            SetErr(ref err, "the function has no name (write e.g. Damage(amount: Number))", "", "")
+        } else {
+            SetErr(ref err, "'", out.name.AsStr(), "' isn't a valid function name (letters, digits and _)")
+        }
+        return false
+    }
+    if (open == body.length) { return true }   // "Reset" = Reset()
+    if (close == body.length || close < open) {
+        SetErr(ref err, "missing ')' after the parameters", "", "")
+        return false
+    }
+    if (!ParsePins(body.ByteRange(open + 1, close), ref out.params, ref err, "parameter")) { return false }
+    string_view rest = Trim(body.ByteRange(close + 1, body.length))
+    if (rest.length == 0) { return true }
+    if (rest.length < 2 || rest[0] != 45 || rest[1] != 62) {
+        SetErr(ref err, "write the return values after '->'", "", "")
+        return false
+    }
+    return ParsePins(rest.ByteRange(2, rest.length), ref out.returns, ref err, "return value")
+}

@@ -6,7 +6,8 @@
 #      system or library headers and only checked for a launcher/ or editor/ path.
 #   2b. The engine-independent core (docs/online/okay_anticheat.md section 12.7): the rules database, enforcement policy,
 #      client detectors and evidence log (RulePack.hpp, Enforcement.hpp, ClientDetectors.hpp, IncidentLog.hpp) include
-#      only system headers, other files of the home ("X.hpp" or "okay/AntiCheat/X.hpp") and okay/Crypto/: no scene,
+#      only system headers, other files of the home ("X.hpp" or "okay/AntiCheat/X.hpp"), okay/Crypto/ and
+#      okay/Core/NumberParse.hpp (the C-rule number reader, itself system headers only): no scene,
 #      network, renderer or platform code, so they can sit behind the C SDK unchanged.
 #   3. INCLUDES (optional): the include folders the okay_anticheat target is compiled with, one per line (written by
 #      engine/CMakeLists.txt at generate time). None of them may be launcher/ or editor/.
@@ -70,8 +71,8 @@ function(_ac_scan root out)
                 continue()
             endif()
             set(name "${CMAKE_MATCH_1}")
-            if(NOT name MATCHES "^[A-Za-z0-9_]+\\.hpp$" AND NOT name MATCHES "^okay/(AntiCheat|Crypto)/")
-                list(APPEND problems "${inc}/${core}: includes \"${name}\" (the engine-independent core may only include the anti-cheat home and okay/Crypto/)")
+            if(NOT name MATCHES "^[A-Za-z0-9_]+\\.hpp$" AND NOT name MATCHES "^okay/(AntiCheat|Crypto)/" AND NOT name STREQUAL "okay/Core/NumberParse.hpp")
+                list(APPEND problems "${inc}/${core}: includes \"${name}\" (the engine-independent core may only include the anti-cheat home, okay/Crypto/ and okay/Core/NumberParse.hpp)")
             endif()
         endforeach()
     endforeach()

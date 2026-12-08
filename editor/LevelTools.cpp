@@ -477,7 +477,18 @@ static void DecalInspector(EditorState& ed, Decal* d) {
     if (ImGui::SliderFloat("Max Angle##decal", &d->maxAngle, 1.0f, 89.0f, "%.0f deg")) redo = true;
     Tip("Surfaces turned further than this away from the projector get no decal (stops smearing on side walls).");
     if (ImGui::DragFloat("Lift##decal", &d->lift, 0.001f, 0.0f, 0.5f, "%.3f")) redo = true;
-    Tip("How far the decal floats above the surface.");
+    Tip("How far the decal floats above the surface (the older renderers' cut mesh).");
+    if (PathField("Bump Picture##decal", d->normalMap, "image")) ed.dirty = true;
+    Tip("A normal picture: cracks and dents tilt the light on the surface under the decal.");
+    if (!d->normalMap.empty() && ImGui::SliderFloat("Bump Strength##decal", &d->normalStrength, 0.0f, 4.0f, "%.2f")) ed.dirty = true;
+    bool setRough = d->roughness >= 0.0f;
+    if (ImGui::Checkbox("Change Roughness##decal", &setRough)) { d->roughness = setRough ? 0.2f : -1.0f; ed.dirty = true; }
+    Tip("Make the surface under the decal glossier (a puddle, wet paint) or rougher.");
+    if (setRough && ImGui::SliderFloat("Roughness##decal", &d->roughness, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+    if (ImGui::SliderFloat("Angle Fade##decal", &d->angleFade, 0.0f, 60.0f, "%.0f deg")) ed.dirty = true;
+    Tip("How many degrees before the Max Angle the decal fades out, so it softens on surfaces turned away.");
+    if (ImGui::DragFloat("Fade Distance##decal", &d->fadeDistance, 0.5f, 0.0f, 10000.0f, d->fadeDistance > 0.0f ? "%.1f m" : "never")) ed.dirty = true;
+    Tip("Metres from the camera where the decal has faded out. 0 keeps it at any distance.");
     if (ImGui::Button("Project##decal")) redo = true;
     Tip("Cut the decal from the surfaces in the box now. Do this after moving the surfaces.");
     ImGui::SameLine();

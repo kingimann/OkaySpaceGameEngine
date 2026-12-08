@@ -13,6 +13,7 @@
 //      Precompile over the engine programs
 //   7. hot reload: an edit swaps the program, a broken edit keeps the last good one, a surface edit rebuilds the host
 #include "test_framework.hpp"
+#include "test_sandbox.hpp"
 #include "okr_engine_programs.hpp"
 #include "okay/Render/OkayShader.hpp"
 #include "okay/Render/Spirv.hpp"
@@ -508,7 +509,7 @@ int main() {
             ProgramOptions co; co.defines = {{"MODE", mode}};
             const CompiledProgram vf = oshader::CompileProgram(ReadFile(kDir + "volfog.okayshader"), co);
             if (!vf.ok) std::cerr << "  volfog.okayshader: " << vf.FirstError() << "\n";
-            CHECK(vf.ok && vf.isCompute && vf.buffers.size() == 3);
+            CHECK(vf.ok && vf.isCompute && vf.buffers.size() == 4);   // (+ probes: ray-traced GI)
             // Direct3D: no pass loads from a read-write buffer (a typed UAV load of four floats is not in Direct3D 11);
             // the pass that reads the cells reads them through a read-only Buffer (an SRV).
             if (vf.ok) {
@@ -625,7 +626,8 @@ int main() {
         CHECK(q.ok && q.buffers[1].inFragment && Has(q.fragment.glsl, "okb_spare"));
         // The cache keeps the buffers and their stages.
         namespace fs = std::filesystem;
-        const fs::path bdir = fs::temp_directory_path() / ("okr_shaders_readbuf_" + std::to_string((long long)std::hash<std::string>()(OKAY_SOURCE_DIR)));
+        const okaytest::Sandbox bbox("okr_shaders_readbuf", std::string(), false);   // this run's own (runs share the temp folder)
+        const fs::path bdir = bbox.Dir() / "cache";
         std::error_code bec;
         fs::remove_all(bdir, bec);
         okr::ShaderCache bcache(bdir.string());
@@ -804,7 +806,8 @@ int main() {
     }
 
     namespace fs = std::filesystem;
-    const fs::path tmp = fs::temp_directory_path() / ("okr_shaders_test_" + std::to_string((long long)std::hash<std::string>()(OKAY_SOURCE_DIR)));
+    const okaytest::Sandbox tmpBox("okr_shaders_test", std::string(), false);   // this run's own (runs share the temp folder)
+    const fs::path tmp = tmpBox.Dir();
     fs::remove_all(tmp);
     fs::create_directories(tmp);
 

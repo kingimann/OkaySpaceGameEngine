@@ -349,4 +349,154 @@ inline std::string GText(double v) {
     return b;
 }
 
+/// printf's "%.*f" of `v` (`decimals` digits after the point), with NaN and infinity written as GText writes them (a
+/// NaN's sign kept, as glibc does). Finite numbers go through snprintf, which writes them exactly on every C runtime the
+/// engine is built with (glibc, MinGW's own printf, Microsoft's UCRT).
+inline std::string FixedText(double v, int decimals) {
+    if (std::isnan(v) || std::isinf(v)) return GText(v);
+    char b[400];
+    std::snprintf(b, sizeof b, "%.*f", decimals, v);
+    return b;
+}
+
+/// `std::istringstream in(text); in >> x` in the "C" locale, as libstdc++ does it, but by our own code, so a text reads
+/// the same on every platform (the number conversion is ReadFloat, not the C runtime's strtof). Each read is the
+/// stream's sentry (nothing is read once a read failed or the end was met; white space is skipped; the end fails and
+/// leaves the value as it was), then the characters num_get gathers, then their value. `failed` is the stream's
+/// failbit, `ended` its eofbit. OkayScript's engine.core.cxx_stream reads with the same rules. Written from the C++
+/// standard's description of num_get and operator>> (and libstdc++'s documented choices: an int is read as a long and
+/// then checked; an unsigned number takes a minus and wraps); our own code. Users: OkayInput's recordings, the
+/// .okaynav reader (engine/src/AI/NavMesh.cpp), BtValue's vectors, the anti-cheat's spawn and transform messages
+/// (engine/src/AntiCheat/AntiCheat.cpp).
+struct StreamReader {
+    std::string_view s;
+    std::size_t pos = 0;
+    bool failed = false, ended = false;
+
+    StreamReader() = default;
+    explicit StreamReader(std::string_view text) : s(text) {}
+    static bool Space(unsigned char c) { return detail::IsSpace(c); }
+    static bool IsDigit(unsigned char c) { return c >= '0' && c <= '9'; }
+    /// The sentry: nothing is read once a read failed or the end was met; white space is skipped; the end fails.
+    bool Start() {
+        if (failed || ended) { failed = true; return false; }
+        while (pos < s.size() && Space((unsigned char)s[pos])) ++pos;
+        if (pos >= s.size()) { failed = ended = true; return false; }
+        return true;
+    }
+    /// >> std::string: the bytes up to the next white space.
+    void Word(std::string& out) {
+        if (!Start()) return;
+        const std::size_t a = pos;
+        while (pos < s.size() && !Space((unsigned char)s[pos])) ++pos;
+        if (pos >= s.size()) ended = true;
+        out.assign(s.substr(a, pos - a));
+    }
+    /// std::getline(in, out, delim): the bytes up to the next `delim` (taken, not kept) or the end; nothing at all fails.
+    void Line(std::string& out, char delim = '\n') {
+        if (failed || ended) { failed = true; return; }
+        const std::size_t a = pos;
+        while (pos < s.size() && s[pos] != delim) ++pos;
+        out.assign(s.substr(a, pos - a));
+        if (pos < s.size()) { ++pos; return; }
+        ended = true;
+        if (pos == a) failed = true;
+    }
+    /// >> char: white space skipped, then one byte.
+    void Char(char& out) {
+        if (!Start()) return;
+        out = s[pos++];
+    }
+    /// in.get(c): the next byte as it is (no white space skipped); fails once a read failed or the end was met, and at
+    /// the end.
+    bool Get(char& out) {
+        if (failed || ended) { failed = true; return false; }
+        if (pos >= s.size()) { failed = ended = true; return false; }
+        out = s[pos++];
+        return true;
+    }
+    /// A sign and decimal digits; `over` when the magnitude passed `limit`. Fails when no digit came.
+    std::uint64_t Magnitude(std::uint64_t limit, bool& negative, bool& over) {
+        negative = over = false;
+        if (s[pos] == '+' || s[pos] == '-') { negative = s[pos] == '-'; ++pos; }
+        std::uint64_t m = 0;
+        bool any = false;
+        for (; pos < s.size() && IsDigit((unsigned char)s[pos]); ++pos) {
+            const std::uint64_t d = (std::uint64_t)(s[pos] - '0');
+            any = true;
+            if (m > limit / 10) over = true;
+            else { m *= 10; if (m > limit - d) over = true; m += d; }
+        }
+        if (pos >= s.size()) ended = true;
+        if (!any) failed = true;
+        return m;
+    }
+    /// >> int (libstdc++ reads a long, then fails a value outside int with the nearest end; no digit gives 0).
+    void Int(int& out) {
+        if (!Start()) return;
+        bool negative = false, over = false;
+        const std::uint64_t m = Magnitude(s[pos] == '-' ? (std::uint64_t)INT64_MAX + 1 : (std::uint64_t)INT64_MAX, negative, over);
+        if (failed) { out = 0; return; }
+        if (over || (negative ? m > (std::uint64_t)INT32_MAX + 1 : m > (std::uint64_t)INT32_MAX)) {
+            failed = true;
+            out = negative ? INT32_MIN : INT32_MAX;
+            return;
+        }
+        out = negative ? (int)(0 - (std::int64_t)m) : (int)m;
+    }
+    /// >> an unsigned number of at most `limit`: a minus wraps; too large is `limit` and fails; no digit gives 0.
+    std::uint64_t UnsignedUpTo(std::uint64_t limit, std::uint64_t current) {
+        if (!Start()) return current;
+        bool negative = false, over = false;
+        const std::uint64_t m = Magnitude(limit, negative, over);
+        if (failed) return 0;
+        if (over) { failed = true; return limit; }
+        return negative ? (0 - m) & limit : m;
+    }
+    /// >> unsigned.
+    void Unsigned(unsigned& out) { out = (unsigned)UnsignedUpTo(UINT32_MAX, out); }
+    /// >> std::size_t (64 bits on every platform the engine is built for).
+    void Size(std::uint64_t& out) { out = UnsignedUpTo(UINT64_MAX, out); }
+    /// >> float: the characters a decimal number may use are gathered (a sign, leading zeros as one, digits, one point,
+    /// one 'e' after a digit with a sign after it), then read whole as strtof would: not all of them fails with 0; a
+    /// value too large for a float fails with the largest float of its sign.
+    void Float(float& out) {
+        if (!Start()) return;
+        std::string x;
+        bool end = false;
+        if (s[pos] == '+' || s[pos] == '-') { x += s[pos]; if (++pos >= s.size()) end = true; }
+        bool mantissa = false;
+        while (!end && s[pos] == '0') {
+            if (!mantissa) { x += '0'; mantissa = true; }
+            if (++pos >= s.size()) end = true;
+        }
+        bool point = false, sci = false;
+        while (!end) {
+            const char c = s[pos];
+            if (IsDigit((unsigned char)c)) { x += c; mantissa = true; }
+            else if (c == '.' && !point && !sci) { x += '.'; point = true; }
+            else if ((c == 'e' || c == 'E') && !sci && mantissa) {
+                x += 'e';
+                sci = true;
+                if (++pos >= s.size()) { end = true; break; }
+                if (s[pos] == '+' || s[pos] == '-') x += s[pos];
+                else continue;
+            } else break;
+            if (++pos >= s.size()) end = true;
+        }
+        if (end) ended = true;
+        float v = 0;
+        bool range = false;
+        if (x.empty() || ReadFloat(x, v, &range) != x.size()) {
+            out = 0;
+            failed = true;
+        } else if (range && std::isinf(v)) {
+            out = v > 0 ? 3.40282347e38f : -3.40282347e38f;
+            failed = true;
+        } else {
+            out = v;
+        }
+    }
+};
+
 } // namespace okay::numparse

@@ -52,7 +52,21 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = Mix(h, (std::uint64_t)mr.texFilter);
     h = MixF(h, mr.color.r); h = MixF(h, mr.color.g); h = MixF(h, mr.color.b); h = MixF(h, mr.color.a);
     h = MixF(h, mr.emissive.r); h = MixF(h, mr.emissive.g); h = MixF(h, mr.emissive.b);
-    h = MixF(h, mr.metallic); h = MixF(h, mr.specular); h = MixF(h, mr.shininess); h = MixF(h, mr.roughness);
+    h = MixF(h, mr.metallic); h = MixF(h, mr.specular); h = MixF(h, mr.shininess);
+    // Roughness and the richer material values (#1649) only when they differ from their defaults (MeshRenderer.hpp):
+    // then a material that leaves them alone keeps the key it had before they existed. The key is also the draw order's
+    // material id (DrawOrder sorts by it), so mixing unset defaults in reordered every scene's materials and cost cubes400
+    // one more constant set (gpu_frame_bench 1990 > 1989). Each set value is mixed with its place, so two values never swap.
+    if (mr.roughness >= 0.0f) h = MixF(h, mr.roughness);
+    const float rich[][2] = {
+        {mr.clearCoat, 0.0f}, {mr.clearCoatRoughness, 0.03f}, {mr.sheenColor.r, 0.0f}, {mr.sheenColor.g, 0.0f},
+        {mr.sheenColor.b, 0.0f}, {mr.sheenRoughness, 0.5f}, {mr.subsurface, 0.0f}, {mr.subsurfaceColor.r, 1.0f},
+        {mr.subsurfaceColor.g, 0.35f}, {mr.subsurfaceColor.b, 0.25f}, {mr.thickness, 0.1f}, {mr.anisotropy, 0.0f},
+        {mr.anisotropyRotation, 0.0f}, {mr.emissiveStrength, 1.0f}, {mr.emissiveNits, 0.0f}, {mr.transmission, 0.0f},
+        {mr.ior, 1.5f}, {mr.attenuationColor.r, 1.0f}, {mr.attenuationColor.g, 1.0f}, {mr.attenuationColor.b, 1.0f},
+        {mr.attenuationDistance, 0.0f}};
+    for (std::uint64_t i = 0; i < sizeof rich / sizeof rich[0]; ++i)
+        if (rich[i][0] != rich[i][1]) { h = Mix(h, i + 1); h = MixF(h, rich[i][0]); }
     h = MixF(h, mr.reflectivity); h = MixF(h, mr.tiling.x); h = MixF(h, mr.tiling.y);
     h = MixF(h, mr.texOffset.x); h = MixF(h, mr.texOffset.y);
     h = Mix(h, std::hash<std::string>{}(mr.texture));
@@ -61,6 +75,13 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = Mix(h, std::hash<std::string>{}(mr.aoMap));
     h = Mix(h, std::hash<std::string>{}(mr.metallicRoughnessMap));
     h = Mix(h, std::hash<std::string>{}(mr.emissiveMap));
+    // The richer models' maps likewise only when set: mixing an empty name's hash in still changes every key (it reordered
+    // cubes400 again, 1990 > 1989, measured). Each set map is mixed with its place.
+    std::uint64_t mapPlace = 100;
+    for (const std::string* m : {&mr.clearCoatMap, &mr.clearCoatRoughnessMap, &mr.sheenColorMap, &mr.sheenRoughnessMap, &mr.anisotropyMap}) {
+        ++mapPlace;
+        if (!m->empty()) { h = Mix(h, mapPlace); h = Mix(h, std::hash<std::string>{}(*m)); }
+    }
     return h;
 }
 
@@ -188,9 +209,17 @@ const Mesh* Frame::ShadowMesh(const GameObject* go, const MeshRenderer* mr) cons
 }
 
 const Mesh* Frame::ShadowCasterAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
+    const MeshRenderer* mr = nullptr;
+    const Mesh* mesh = OpaqueAnyView(go, ignore, &mr);
+    if (!mesh || !mr->castShadows) return nullptr;
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
+const Mesh* Frame::OpaqueAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
     if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) return nullptr;
     const auto* mr = go->GetComponent<MeshRenderer>();
-    if (!mr || mr->wireframe || !mr->enabled || !mr->castShadows) return nullptr;
+    if (!mr || mr->wireframe || !mr->enabled) return nullptr;
     if (mr->color.a < 0.999f) return nullptr;   // transparent meshes don't cast
     const Mesh* mesh = ShadowMesh(go, mr);
     if (!mesh || mesh->vertices.empty() || mesh->triangles.size() < 3) return nullptr;   // LOD dropped it, or nothing to draw

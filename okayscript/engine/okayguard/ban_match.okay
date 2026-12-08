@@ -1,0 +1,259 @@
+module engine.okayguard.ban_match
+
+// The matching rules behind OkayGuard's three kinds of ban (docs/status/okayscript_migration.md, row "OkayGuard";
+// design note 103 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/include/okay/AntiCheat/BanMatch.hpp: address ranges ("203.0.113.7", "198.51.100.0/24", "2001:db8::/32", an
+// IPv4 address kept as an IPv4-mapped IPv6 address, RFC 4291 section 2.5.5.2, so one comparison covers both) and
+// device ids ("<machine>.<volume>.<cpu>", 32 lower-case hex digits or "-" each; two ids are the same machine when the
+// machine part is the same or at least two of the three parts are). Texts are cut byte by byte, as the C++'s
+// std::string. tests/okayscript_compare/interop/okayguard_ban_compare.cpp checks both give the same answers. Written
+// from our own C++, itself written from RFC 4291 section 2.2 and RFC 4632 section 3.1; our own code.
+
+public struct Addr {
+    public unsigned char[16] b
+    public bool v4   // written as an IPv4 address (stored IPv4-mapped)
+}
+
+// An IPv4 address given as the engine's address number (first octet in the high byte, as in net::Endpoint).
+public function FromV4(unsigned int a) -> Addr {
+    Addr r = Addr()
+    r.b[10] = 255
+    r.b[11] = 255
+    r.b[12] = ((a >> 24) & 255) as unsigned char
+    r.b[13] = ((a >> 16) & 255) as unsigned char
+    r.b[14] = ((a >> 8) & 255) as unsigned char
+    r.b[15] = (a & 255) as unsigned char
+    r.v4 = true
+    return r
+}
+
+struct Quad {
+    internal unsigned char[4] q
+}
+
+// "a.b.c.d": four decimal numbers 0..255, no sign, no empty part, at most three digits each.
+function ParseV4(string_view s, ref Quad out) -> bool {
+    int part = 0
+    int digits = 0
+    int val = 0
+    for (unsigned long i = 0; i <= s.length; i++) {
+        if (i == s.length || s[i] == 46) {
+            if (digits == 0 || part > 3) { return false }
+            out.q[part] = val as unsigned char
+            part++
+            digits = 0
+            val = 0
+            continue
+        }
+        unsigned char c = s[i]
+        if (c < 48 || c > 57) { return false }
+        digits++
+        if (digits > 3) { return false }
+        val = val * 10 + ((c - 48) as int)
+        if (val > 255) { return false }
+    }
+    return part == 4
+}
+
+function HexVal(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 97 && c <= 102) { return (c - 97) as int + 10 }
+    if (c >= 65 && c <= 70) { return (c - 65) as int + 10 }
+    return -1
+}
+
+function FindByteFrom(string_view s, unsigned char c, unsigned long from) -> long {
+    for (unsigned long i = from; i < s.length; i++) {
+        if (s[i] == c) { return i as long }
+    }
+    return -1
+}
+
+struct Groups {
+    internal unsigned int[8] w
+    internal int n
+}
+
+// RFC 4291 2.2: groups split on ':', one "::" allowed, the last group may be a dotted IPv4 address.
+function ParseV6(string_view s, ref Addr out) -> bool {
+    if (s.length < 2 || s.length > 45) { return false }
+    Groups head = Groups()
+    Groups tail = Groups()
+    bool gap = false
+    unsigned long i = 0
+    if (s[0] == 58 && s[1] == 58) {
+        gap = true
+        i = 2
+    } else if (s[0] == 58) {
+        return false
+    }
+    while (i < s.length) {
+        long jf = FindByteFrom(s, 58, i)
+        bool last = jf < 0
+        unsigned long j = if (last) s.length else jf as unsigned long
+        string_view g = s.ByteRange(i, j)
+        if (g.length == 0) { return false }
+        int groups = head.n + tail.n
+        if (last && FindByteFrom(g, 46, 0) >= 0) {   // dotted IPv4 tail: two groups
+            Quad q = Quad()
+            if (!ParseV4(g, ref q) || groups + 2 > 8) { return false }
+            unsigned int hi = ((q.q[0] as unsigned int) << 8) | (q.q[1] as unsigned int)
+            unsigned int lo = ((q.q[2] as unsigned int) << 8) | (q.q[3] as unsigned int)
+            if (gap) {
+                tail.w[tail.n] = hi
+                tail.n++
+                tail.w[tail.n] = lo
+                tail.n++
+            } else {
+                head.w[head.n] = hi
+                head.n++
+                head.w[head.n] = lo
+                head.n++
+            }
+            break
+        }
+        if (g.length > 4 || groups + 1 > 8) { return false }
+        unsigned int v = 0
+        for (unsigned long k = 0; k < g.length; k++) {
+            int h = HexVal(g[k])
+            if (h < 0) { return false }
+            v = v * 16 + (h as unsigned int)
+        }
+        if (gap) {
+            tail.w[tail.n] = v
+            tail.n++
+        } else {
+            head.w[head.n] = v
+            head.n++
+        }
+        if (last) { break }
+        if (j + 1 < s.length && s[j + 1] == 58) {   // "::"
+            if (gap) { return false }                // only one
+            gap = true
+            i = j + 2
+            if (i == s.length) { break }              // trailing "::"
+        } else {
+            i = j + 1
+            if (i == s.length) { return false }       // a single trailing ':'
+        }
+    }
+    int total = head.n + tail.n
+    if (gap) {
+        if (total > 7) { return false }            // "::" stands for at least one zero group
+    } else if (total != 8) {
+        return false
+    }
+    Groups all = Groups()
+    for (int k = 0; k < head.n; k++) { all.w[k] = head.w[k] }
+    for (int k = 0; k < tail.n; k++) { all.w[8 - tail.n + k] = tail.w[k] }
+    for (int k = 0; k < 8; k++) {
+        out.b[2 * k] = ((all.w[k] >> 8) & 255) as unsigned char
+        out.b[2 * k + 1] = (all.w[k] & 255) as unsigned char
+    }
+    return true
+}
+
+// One address, IPv4 dotted or IPv6 text. `out` is left as it was when the text is not one.
+public function ParseAddr(string_view s, ref Addr out) -> bool {
+    Addr r = Addr()
+    if (FindByteFrom(s, 58, 0) < 0) {
+        Quad q = Quad()
+        if (!ParseV4(s, ref q)) { return false }
+        unsigned int n = ((q.q[0] as unsigned int) << 24) | ((q.q[1] as unsigned int) << 16)
+        n = n | ((q.q[2] as unsigned int) << 8) | (q.q[3] as unsigned int)
+        r = FromV4(n)
+    } else {
+        if (!ParseV6(s, ref r)) { return false }
+        r.v4 = false
+    }
+    out = r
+    return true
+}
+
+// "address" or "address/prefix". `prefix` comes back in the 128-bit space (an IPv4 /24 is 120); a bare address is the
+// whole address (/32 or /128). As the C++: `out` is set as soon as the address reads, even when the prefix then fails.
+public function ParseNet(string_view s, ref Addr out, ref int prefix) -> bool {
+    long slash = FindByteFrom(s, 47, 0)
+    string_view a = if (slash < 0) s else s.ByteRange(0, slash as unsigned long)
+    if (!ParseAddr(a, ref out)) { return false }
+    int full = if (out.v4) 32 else 128
+    int p = full
+    if (slash >= 0) {
+        string_view n = s.ByteRange((slash + 1) as unsigned long, s.length)
+        if (n.length == 0 || n.length > 3) { return false }
+        p = 0
+        for (unsigned long k = 0; k < n.length; k++) {
+            unsigned char c = n[k]
+            if (c < 48 || c > 57) { return false }
+            p = p * 10 + ((c - 48) as int)
+        }
+        if (p > full) { return false }
+    }
+    prefix = if (out.v4) 96 + p else p
+    return true
+}
+
+// Does the range (net, prefix in the 128-bit space) hold `a`?
+public function Contains(Addr net, int prefix, Addr a) -> bool {
+    if (prefix < 0 || prefix > 128) { return false }
+    int whole = prefix / 8
+    int rest = prefix % 8
+    for (int i = 0; i < whole; i++) {
+        if (net.b[i] != a.b[i]) { return false }
+    }
+    if (rest == 0) { return true }
+    unsigned int mask = (255 << ((8 - rest) as unsigned int)) & 255
+    return ((net.b[whole] as unsigned int) & mask) == ((a.b[whole] as unsigned int) & mask)
+}
+
+// A range wide enough to be a mistake: shorter than /8 for IPv4 or /16 for IPv6.
+public function TooWide(Addr net, int prefix) -> bool { return if (net.v4) prefix < 96 + 8 else prefix < 16 }
+
+// ---- Device ids
+
+public function IsPart(string_view p) -> bool {
+    if (p.length == 1 && p[0] == 45) { return true }
+    if (p.length != 32) { return false }
+    for (unsigned long i = 0; i < p.length; i++) {
+        unsigned char c = p[i]
+        if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) { return false }
+    }
+    return true
+}
+function IsDash(string_view p) -> bool { return p.length == 1 && p[0] == 45 }
+
+public struct DeviceParts {
+    public string_view[3] p
+}
+
+// Split "<machine>.<volume>.<cpu>"; false unless it is exactly that shape. A usable id has the machine part, or both
+// of the other two (a CPU model alone is shared by thousands of machines).
+public function SplitDevice(string_view id, ref DeviceParts parts) -> bool {
+    long a = FindByteFrom(id, 46, 0)
+    if (a < 0) { return false }
+    long b = FindByteFrom(id, 46, (a + 1) as unsigned long)
+    if (b < 0 || FindByteFrom(id, 46, (b + 1) as unsigned long) >= 0) { return false }
+    parts.p[0] = id.ByteRange(0, a as unsigned long)
+    parts.p[1] = id.ByteRange((a + 1) as unsigned long, b as unsigned long)
+    parts.p[2] = id.ByteRange((b + 1) as unsigned long, id.length)
+    for (int i = 0; i < 3; i++) {
+        if (!IsPart(parts.p[i])) { return false }
+    }
+    return !IsDash(parts.p[0]) || (!IsDash(parts.p[1]) && !IsDash(parts.p[2]))
+}
+public function ValidDevice(string_view id) -> bool {
+    DeviceParts p = DeviceParts()
+    return SplitDevice(id, ref p)
+}
+
+// Same machine: the machine part matches, or at least two of the three parts do. A missing part ("-") never counts.
+public function DeviceMatch(string_view x, string_view y) -> bool {
+    DeviceParts a = DeviceParts()
+    DeviceParts b = DeviceParts()
+    if (!SplitDevice(x, ref a) || !SplitDevice(y, ref b)) { return false }
+    int same = 0
+    for (int i = 0; i < 3; i++) {
+        if (!IsDash(a.p[i]) && a.p[i] == b.p[i]) { same++ }
+    }
+    return (!IsDash(a.p[0]) && a.p[0] == b.p[0]) || same >= 2
+}

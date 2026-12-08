@@ -1,0 +1,605 @@
+module engine.okayguard.evidence_bundle
+import okay.math
+import okay.text as tx
+import engine.math.vec3 as v3
+import engine.okayguard.detect_settings as ds
+
+// What OkayGuard's detection engine keeps and reports, in OkayScript (docs/status/okayscript_migration.md, row
+// "OkayGuard"; design note 104 of docs/scripting/okayscript_systems_design.md), a comparative port of the evidence half
+// of our own C++ engine/include/okay/AntiCheat/CheatDetect.hpp and engine/src/AntiCheat/CheatDetect.cpp: a state
+// snapshot, an evidence record, the evidence bundle a server attaches to a report, Scrub (control characters out, long
+// token-like runs redacted), the bundle's compact JSON (numbers as "%.Ng", cut to a size by halving the snapshots,
+// then dropping the per-record ones, then the oldest records) and the bounded reader of a bundle a (possibly hostile)
+// peer sent, with every error text. The reader keeps its values in one list (each object or array holds the indexes of
+// its members) where the C++ nests them. tests/okayscript_compare/interop/okayguard_detect_compare.cpp checks both give
+// the same answers. Written from our own C++ and RFC 8259's JSON grammar; our own code.
+
+public const int VERSION = 1
+public const unsigned long MAX_PARSE_BYTES = 262144
+
+public struct Snap : Copying {
+    public double t = 0.0
+    public v3.Vec3 pos
+    public float yaw = 0.0
+    public float pitch = 0.0
+    public float rtt = 0.0
+}
+
+public struct Evidence : Copying {
+    public int kind = ds.VIOLATION
+    public double t = 0.0
+    public unsigned long tick = 0   // the detector's own count of events seen from this player
+    public float value = 0.0        // what was measured
+    public float threshold = 0.0    // what was allowed
+    public float weight = 0.0       // risk this record added
+    public string detail
+    public List<Snap> snaps
+}
+
+public struct Count : Copying {
+    public string name
+    public int n = 0
+}
+public struct Threshold : Copying {
+    public string name
+    public float v = 0.0
+}
+
+public struct Bundle : Copying {
+    public int version = VERSION
+    public string game
+    public string server
+    public string account
+    public string address
+    public unsigned int peer = 0
+    public float risk = 0.0
+    public string action
+    public double t = 0.0
+    public bool truncated = false
+    public List<Count> counts          // scored records per kind
+    public List<Threshold> thresholds  // the settings that matter to the verdict
+    public List<Evidence> evidence
+    public List<Snap> snaps
+}
+
+// ---- Scrub
+
+function TokenChar(unsigned char c) -> bool {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45 || c == 43 || c == 47 ||
+           c == 61 || c == 46
+}
+// A free-text field with control and non-ASCII bytes turned into spaces and every run of 32 or more token characters
+// (letters, digits, _ - + / = .) turned into "[redacted]", cut to maxLen bytes.
+public function Scrub(string_view s, unsigned long maxLen) -> string {
+    string out = string()
+    unsigned long i = 0
+    while (i < s.length && out.Length() < maxLen) {
+        unsigned char c = s[i]
+        if (TokenChar(c)) {
+            unsigned long j = i
+            while (j < s.length && TokenChar(s[j])) { j++ }
+            if (j - i >= 32) {
+                out.Append("[redacted]")   // a key / token / ticket must never ride along
+            } else {
+                out.Append(s.ByteRange(i, j))
+            }
+            i = j
+            continue
+        }
+        out.PushByte(if (c < 32 || c >= 127) 32 else c)
+        i++
+    }
+    if (out.Length() > maxLen) { out = string(out.Slice(0, maxLen)) }
+    return out
+}
+
+// ---- JSON out
+
+function PutStr(ref string o, string_view s) {
+    o.PushByte(34)
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 34 || c == 92) {
+            o.PushByte(92)
+            o.PushByte(c)
+        } else if (c < 32 || c >= 127) {
+            o.Append("\\u")
+            o.AppendHex((if (c < 127) c else 63) as unsigned long, 4)
+        } else {
+            o.PushByte(c)
+        }
+    }
+    o.PushByte(34)
+}
+// printf's "%.<digits>g", 0 for a number that is not finite.
+public function PutNum(ref string o, double v, unsigned long digits) {
+    o.AppendGeneral(if (math.IsFinite(v)) v else 0.0, digits)
+}
+function PutSnap(ref string o, Snap s) {
+    o.PushByte(91)
+    PutNum(ref o, s.t, 9)
+    o.PushByte(44)
+    PutNum(ref o, s.pos.x as double, 7)
+    o.PushByte(44)
+    PutNum(ref o, s.pos.y as double, 7)
+    o.PushByte(44)
+    PutNum(ref o, s.pos.z as double, 7)
+    o.PushByte(44)
+    PutNum(ref o, s.yaw as double, 5)
+    o.PushByte(44)
+    PutNum(ref o, s.pitch as double, 5)
+    o.PushByte(44)
+    PutNum(ref o, s.rtt as double, 4)
+    o.PushByte(93)
+}
+function Emit(Bundle b, bool truncated) -> string {
+    string o = string("{\"v\":")
+    PutNum(ref o, b.version as double, 4)
+    o.Append(",\"peer\":")
+    PutNum(ref o, b.peer as double, 10)
+    o.Append(",\"risk\":")
+    PutNum(ref o, b.risk as double, 5)
+    o.Append(",\"action\":")
+    PutStr(ref o, b.action)
+    o.Append(",\"t\":")
+    PutNum(ref o, b.t, 12)
+    o.Append(",\"trunc\":")
+    o.Append(if (truncated) "true" else "false")
+    if (b.game.Length() > 0) {
+        o.Append(",\"game\":")
+        PutStr(ref o, b.game)
+    }
+    if (b.server.Length() > 0) {
+        o.Append(",\"server\":")
+        PutStr(ref o, b.server)
+    }
+    if (b.account.Length() > 0) {
+        o.Append(",\"acct\":")
+        PutStr(ref o, b.account)
+    }
+    if (b.address.Length() > 0) {
+        o.Append(",\"addr\":")
+        PutStr(ref o, b.address)
+    }
+    o.Append(",\"counts\":{")
+    for (unsigned long i = 0; i < b.counts.Length(); i++) {
+        if (i > 0) { o.PushByte(44) }
+        PutStr(ref o, b.counts[i].name)
+        o.PushByte(58)
+        PutNum(ref o, b.counts[i].n as double, 8)
+    }
+    o.Append("},\"thr\":{")
+    for (unsigned long i = 0; i < b.thresholds.Length(); i++) {
+        if (i > 0) { o.PushByte(44) }
+        PutStr(ref o, b.thresholds[i].name)
+        o.PushByte(58)
+        PutNum(ref o, b.thresholds[i].v as double, 6)
+    }
+    o.Append("},\"ev\":[")
+    for (unsigned long i = 0; i < b.evidence.Length(); i++) {
+        ref var e = b.evidence.Get(i)
+        if (i > 0) { o.PushByte(44) }
+        o.Append("{\"k\":")
+        PutStr(ref o, ds.KindName(e.kind))
+        o.Append(",\"t\":")
+        PutNum(ref o, e.t, 12)
+        o.Append(",\"tick\":")
+        PutNum(ref o, e.tick as double, 12)
+        o.Append(",\"val\":")
+        PutNum(ref o, e.value as double, 5)
+        o.Append(",\"thr\":")
+        PutNum(ref o, e.threshold as double, 5)
+        o.Append(",\"w\":")
+        PutNum(ref o, e.weight as double, 5)
+        o.Append(",\"d\":")
+        PutStr(ref o, e.detail)
+        o.Append(",\"s\":[")
+        for (unsigned long j = 0; j < e.snaps.Length(); j++) {
+            if (j > 0) { o.PushByte(44) }
+            PutSnap(ref o, e.snaps[j])
+        }
+        o.Append("]}")
+    }
+    o.Append("],\"snap\":[")
+    for (unsigned long i = 0; i < b.snaps.Length(); i++) {
+        if (i > 0) { o.PushByte(44) }
+        PutSnap(ref o, b.snaps[i])
+    }
+    o.Append("]}")
+    return o
+}
+
+// Compact JSON, at most maxBytes (0 = no cap); `trunc` says it was cut.
+public function ToJson(Bundle b, unsigned long maxBytes) -> string {
+    string full = Emit(b, b.truncated)
+    if (maxBytes == 0 || full.Length() <= maxBytes) { return full }
+    // Too big: halve the top-level snapshots, then drop the per-record ones, then the oldest records, until it fits.
+    Bundle c = b.Copy()
+    for (int guard = 0; guard < 4096; guard++) {
+        string out = Emit(c, true)
+        if (out.Length() <= maxBytes) { return out }
+        if (c.snaps.Length() > 0) {
+            unsigned long keep = c.snaps.Length() / 2
+            while (c.snaps.Length() > keep) { c.snaps.Pop() }
+            continue
+        }
+        bool had = false
+        for (unsigned long i = 0; i < c.evidence.Length(); i++) {
+            ref var e = c.evidence.At(i)
+            if (e.snaps.Length() > 0) {
+                e.snaps.Clear()
+                had = true
+            }
+        }
+        if (had) { continue }
+        if (c.evidence.Length() > 0) {
+            c.evidence.RemoveAt(0)
+            continue
+        }
+        if (c.thresholds.Length() > 0) {
+            c.thresholds.Clear()
+            continue
+        }
+        if (c.counts.Length() > 0) {
+            c.counts.Clear()
+            continue
+        }
+        c.game.Clear()
+        c.server.Clear()
+        c.account.Clear()
+        c.address.Clear()
+        return Emit(c, true)
+    }
+    return Emit(c, true)
+}
+
+// ---- a bounded JSON reader
+
+const int J_NULL = 0
+const int J_BOOL = 1
+const int J_NUM = 2
+const int J_STR = 3
+const int J_ARR = 4
+const int J_OBJ = 5
+const int MAX_DEPTH = 8
+const int MAX_NODES = 20000
+const unsigned long MAX_ARR = 512
+const unsigned long MAX_OBJ = 64
+const unsigned long MAX_STR = 512
+
+struct JNode : Copying {
+    internal int type = J_NULL
+    internal bool b = false
+    internal double n = 0.0
+    internal string s
+    internal List<unsigned long> items   // an array's elements or an object's values (indexes into the reader's nodes)
+    internal List<string> keys           // an object's keys
+}
+struct JReader {
+    internal string_view s
+    internal unsigned long i = 0
+    internal int count = 0
+    internal string err
+    internal List<JNode> nodes
+}
+
+function JFail(ref JReader r, string_view m) -> bool {
+    if (r.err.Length() == 0) { r.err = string(m) }
+    return false
+}
+function Ws(ref JReader r) {
+    while (r.i < r.s.length && (r.s[r.i] == 32 || r.s[r.i] == 9 || r.s[r.i] == 10 || r.s[r.i] == 13)) { r.i++ }
+}
+function JStr(ref JReader r, ref string out) -> bool {
+    if (r.i >= r.s.length || r.s[r.i] != 34) { return JFail(ref r, "expected a string") }
+    r.i++
+    while (r.i < r.s.length && r.s[r.i] != 34) {
+        unsigned char c = r.s[r.i]
+        r.i++
+        if (out.Length() >= MAX_STR) { return JFail(ref r, "string too long") }
+        if (c < 32) { return JFail(ref r, "control character in string") }
+        if (c != 92) {
+            out.PushByte(if (c >= 127) 63 else c)
+            continue
+        }
+        if (r.i >= r.s.length) { return JFail(ref r, "bad escape") }
+        unsigned char e = r.s[r.i]
+        r.i++
+        switch (e) {
+            case 34: out.PushByte(34)
+            case 92: out.PushByte(92)
+            case 47: out.PushByte(47)
+            case 110, 116, 114, 98, 102: out.PushByte(32)
+            case 117: {
+                if (r.i + 4 > r.s.length) { return JFail(ref r, "bad escape") }
+                unsigned int v = 0
+                for (int k = 0; k < 4; k++) {
+                    unsigned char h = r.s[r.i]
+                    r.i++
+                    v = v << 4
+                    if (h >= 48 && h <= 57) {
+                        v = v | (h - 48) as unsigned int
+                    } else if (h >= 97 && h <= 102) {
+                        v = v | (h - 87) as unsigned int
+                    } else if (h >= 65 && h <= 70) {
+                        v = v | (h - 55) as unsigned int
+                    } else {
+                        return JFail(ref r, "bad escape")
+                    }
+                }
+                out.PushByte(if (v >= 32 && v < 127) v as unsigned char else (if (v < 32) 32 else 63))
+            }
+            default: return JFail(ref r, "bad escape")
+        }
+    }
+    if (r.i >= r.s.length) { return JFail(ref r, "unterminated string") }
+    r.i++
+    return true
+}
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+function Word(ref JReader r, string_view w) -> bool {
+    if (r.i + w.length > r.s.length) { return false }
+    return r.s.ByteRange(r.i, r.i + w.length) == w
+}
+// One value at r.i; its node's index in `at`.
+function JVal(ref JReader r, int depth, ref unsigned long at) -> bool {
+    if (depth > MAX_DEPTH) { return JFail(ref r, "nested too deep") }
+    r.count++
+    if (r.count > MAX_NODES) { return JFail(ref r, "too many values") }
+    Ws(ref r)
+    if (r.i >= r.s.length) { return JFail(ref r, "unexpected end") }
+    at = r.nodes.Length()
+    r.nodes.Push(JNode())
+    unsigned char c = r.s[r.i]
+    if (c == 123) {
+        r.i++
+        r.nodes.At(at).type = J_OBJ
+        Ws(ref r)
+        if (r.i < r.s.length && r.s[r.i] == 125) {
+            r.i++
+            return true
+        }
+        while (true) {
+            if (r.nodes[at].keys.Length() >= MAX_OBJ) { return JFail(ref r, "too many keys") }
+            Ws(ref r)
+            string k = string()
+            if (!JStr(ref r, ref k)) { return false }
+            Ws(ref r)
+            if (r.i >= r.s.length) { return JFail(ref r, "expected ':'") }
+            unsigned char colon = r.s[r.i]
+            r.i++
+            if (colon != 58) { return JFail(ref r, "expected ':'") }
+            unsigned long child = 0
+            if (!JVal(ref r, depth + 1, ref child)) { return false }
+            r.nodes.At(at).keys.Push(k)
+            r.nodes.At(at).items.Push(child)
+            Ws(ref r)
+            if (r.i < r.s.length && r.s[r.i] == 44) {
+                r.i++
+                continue
+            }
+            if (r.i < r.s.length && r.s[r.i] == 125) {
+                r.i++
+                return true
+            }
+            return JFail(ref r, "expected ',' or '}'")
+        }
+    }
+    if (c == 91) {
+        r.i++
+        r.nodes.At(at).type = J_ARR
+        Ws(ref r)
+        if (r.i < r.s.length && r.s[r.i] == 93) {
+            r.i++
+            return true
+        }
+        while (true) {
+            if (r.nodes[at].items.Length() >= MAX_ARR) { return JFail(ref r, "too many elements") }
+            unsigned long child = 0
+            if (!JVal(ref r, depth + 1, ref child)) { return false }
+            r.nodes.At(at).items.Push(child)
+            Ws(ref r)
+            if (r.i < r.s.length && r.s[r.i] == 44) {
+                r.i++
+                continue
+            }
+            if (r.i < r.s.length && r.s[r.i] == 93) {
+                r.i++
+                return true
+            }
+            return JFail(ref r, "expected ',' or ']'")
+        }
+    }
+    if (c == 34) {
+        r.nodes.At(at).type = J_STR
+        string str = string()
+        bool ok = JStr(ref r, ref str)
+        r.nodes.At(at).s = str
+        return ok
+    }
+    if (Word(ref r, "true")) {
+        r.i = r.i + 4
+        r.nodes.At(at).type = J_BOOL
+        r.nodes.At(at).b = true
+        return true
+    }
+    if (Word(ref r, "false")) {
+        r.i = r.i + 5
+        r.nodes.At(at).type = J_BOOL
+        return true
+    }
+    if (Word(ref r, "null")) {
+        r.i = r.i + 4
+        return true
+    }
+    // a number: -?digits[.digits][e[+-]digits], nothing else
+    unsigned long j = r.i
+    if (j < r.s.length && r.s[j] == 45) { j++ }
+    unsigned long d0 = j
+    while (j < r.s.length && IsDigit(r.s[j])) { j++ }
+    if (j == d0) { return JFail(ref r, "unexpected character") }
+    if (j < r.s.length && r.s[j] == 46) {
+        j++
+        unsigned long f0 = j
+        while (j < r.s.length && IsDigit(r.s[j])) { j++ }
+        if (j == f0) { return JFail(ref r, "bad number") }
+    }
+    if (j < r.s.length && (r.s[j] == 101 || r.s[j] == 69)) {
+        j++
+        if (j < r.s.length && (r.s[j] == 43 || r.s[j] == 45)) { j++ }
+        unsigned long e0 = j
+        while (j < r.s.length && IsDigit(r.s[j])) { j++ }
+        if (j == e0) { return JFail(ref r, "bad number") }
+    }
+    if (j - r.i > 40) { return JFail(ref r, "number too long") }
+    double d = 0.0
+    int status = 0
+    tx.ReadF64Prefix(r.s.ByteRange(r.i, j), ref d, ref status)
+    if (!math.IsFinite(d) || math.Abs(d) > 1000000000000000.0) { return JFail(ref r, "number out of range") }
+    r.nodes.At(at).type = J_NUM
+    r.nodes.At(at).n = d
+    r.i = j
+    return true
+}
+
+// The value of key k in object node o (the first with that name), or -1.
+function Get(JReader r, unsigned long o, string_view k) -> long {
+    if (r.nodes[o].type != J_OBJ) { return -1 }
+    for (unsigned long x = 0; x < r.nodes[o].keys.Length(); x++) {
+        if (r.nodes[o].keys[x] == k) { return r.nodes[o].items[x] as long }
+    }
+    return -1
+}
+function Num(JReader r, long v, ref double d) -> bool {
+    if (v < 0 || r.nodes[v as unsigned long].type != J_NUM) { return false }
+    d = r.nodes[v as unsigned long].n
+    return true
+}
+function Text(JReader r, long v, ref string s, unsigned long cap) -> bool {
+    if (v < 0) { return true }
+    if (r.nodes[v as unsigned long].type != J_STR) { return false }
+    s = Scrub(r.nodes[v as unsigned long].s, cap)
+    return true
+}
+function ReadSnap(JReader r, unsigned long v, ref Snap s) -> bool {
+    ref var n = r.nodes.Get(v)
+    if (n.type != J_ARR || n.items.Length() != 7) { return false }
+    for (unsigned long k = 0; k < 7; k++) {
+        if (r.nodes[n.items[k]].type != J_NUM) { return false }
+    }
+    s.t = r.nodes[n.items[0]].n
+    s.pos = v3.Vec3(r.nodes[n.items[1]].n as float, r.nodes[n.items[2]].n as float, r.nodes[n.items[3]].n as float)
+    s.yaw = r.nodes[n.items[4]].n as float
+    s.pitch = r.nodes[n.items[5]].n as float
+    s.rtt = r.nodes[n.items[6]].n as float
+    return true
+}
+function PFail(ref string error, string_view m) -> bool {
+    error = string(m)
+    return false
+}
+
+// Parse JSON a (possibly hostile) peer sent: bounded size, depth and counts, finite numbers, strings cleaned. False and
+// `error` on anything else (out unchanged).
+public function Parse(string_view text, ref Bundle out, ref string error) -> bool {
+    if (text.length > MAX_PARSE_BYTES) { return PFail(ref error, "bundle too large") }
+    JReader r = JReader()
+    r.s = text
+    unsigned long root = 0
+    if (!JVal(ref r, 0, ref root)) { return PFail(ref error, r.err) }
+    Ws(ref r)
+    if (r.i != text.length) { return PFail(ref error, "trailing data") }
+    if (r.nodes[root].type != J_OBJ) { return PFail(ref error, "a bundle is an object") }
+    Bundle b = Bundle()
+    double d = 0.0
+    if (!Num(r, Get(r, root, "v"), ref d) || d != VERSION as double) { return PFail(ref error, "unsupported version") }
+    if (!Num(r, Get(r, root, "peer"), ref d) || d < 0.0 || d > 4294967295.0) { return PFail(ref error, "bad peer") }
+    b.peer = d as unsigned int
+    if (!Num(r, Get(r, root, "risk"), ref d) || d < 0.0 || d > 1000000.0) { return PFail(ref error, "bad risk") }
+    b.risk = d as float
+    if (!Num(r, Get(r, root, "t"), ref b.t)) { return PFail(ref error, "bad time") }
+    long a = Get(r, root, "action")
+    if (a >= 0) {
+        if (r.nodes[a as unsigned long].type != J_STR) { return PFail(ref error, "bad action") }
+        b.action = Scrub(r.nodes[a as unsigned long].s, 32)
+    }
+    long tr = Get(r, root, "trunc")
+    if (tr >= 0) {
+        if (r.nodes[tr as unsigned long].type != J_BOOL) { return PFail(ref error, "bad trunc") }
+        b.truncated = r.nodes[tr as unsigned long].b
+    }
+    if (!Text(r, Get(r, root, "game"), ref b.game, 64) || !Text(r, Get(r, root, "server"), ref b.server, 64) ||
+        !Text(r, Get(r, root, "acct"), ref b.account, 64) || !Text(r, Get(r, root, "addr"), ref b.address, 64)) {
+        return PFail(ref error, "bad text field")
+    }
+    long c = Get(r, root, "counts")
+    if (c >= 0) {
+        ref var o = r.nodes.Get(c as unsigned long)
+        if (o.type != J_OBJ) { return PFail(ref error, "bad counts") }
+        for (unsigned long k = 0; k < o.keys.Length(); k++) {
+            ref var v = r.nodes.Get(o.items[k])
+            if (v.type != J_NUM) { return PFail(ref error, "bad counts") }
+            Count n = Count()
+            n.name = Scrub(o.keys[k], 40)
+            n.n = math.MinOrFirst(math.MaxOrFirst(v.n, 0.0), 1000000000.0) as int
+            b.counts.Push(n)
+        }
+    }
+    long th = Get(r, root, "thr")
+    if (th >= 0) {
+        ref var o = r.nodes.Get(th as unsigned long)
+        if (o.type != J_OBJ) { return PFail(ref error, "bad thresholds") }
+        for (unsigned long k = 0; k < o.keys.Length(); k++) {
+            ref var v = r.nodes.Get(o.items[k])
+            if (v.type != J_NUM) { return PFail(ref error, "bad thresholds") }
+            Threshold n = Threshold()
+            n.name = Scrub(o.keys[k], 40)
+            n.v = v.n as float
+            b.thresholds.Push(n)
+        }
+    }
+    long evs = Get(r, root, "ev")
+    if (evs >= 0) {
+        ref var arr = r.nodes.Get(evs as unsigned long)
+        if (arr.type != J_ARR) { return PFail(ref error, "bad evidence") }
+        for (unsigned long x = 0; x < arr.items.Length(); x++) {
+            unsigned long ev = arr.items[x]
+            if (r.nodes[ev].type != J_OBJ) { return PFail(ref error, "bad evidence record") }
+            long k = Get(r, ev, "k")
+            Evidence e = Evidence()
+            if (k < 0 || r.nodes[k as unsigned long].type != J_STR || !ds.KindFromName(r.nodes[k as unsigned long].s, ref e.kind)) {
+                return PFail(ref error, "unknown detector kind")
+            }
+            double v = 0.0
+            if (!Num(r, Get(r, ev, "t"), ref e.t) || !Num(r, Get(r, ev, "val"), ref v)) { return PFail(ref error, "bad evidence record") }
+            e.value = v as float
+            if (Num(r, Get(r, ev, "thr"), ref v)) { e.threshold = v as float }
+            if (Num(r, Get(r, ev, "w"), ref v)) { e.weight = v as float }
+            if (Num(r, Get(r, ev, "tick"), ref v) && v >= 0.0) { e.tick = v as unsigned long }
+            if (!Text(r, Get(r, ev, "d"), ref e.detail, 120)) { return PFail(ref error, "bad evidence detail") }
+            long ss = Get(r, ev, "s")
+            if (ss >= 0) {
+                ref var sa = r.nodes.Get(ss as unsigned long)
+                if (sa.type != J_ARR) { return PFail(ref error, "bad snapshots") }
+                for (unsigned long y = 0; y < sa.items.Length(); y++) {
+                    Snap s = Snap()
+                    if (!ReadSnap(r, sa.items[y], ref s)) { return PFail(ref error, "bad snapshot") }
+                    e.snaps.Push(s)
+                }
+            }
+            b.evidence.Push(e)
+        }
+    }
+    long ss = Get(r, root, "snap")
+    if (ss >= 0) {
+        ref var sa = r.nodes.Get(ss as unsigned long)
+        if (sa.type != J_ARR) { return PFail(ref error, "bad snapshots") }
+        for (unsigned long y = 0; y < sa.items.Length(); y++) {
+            Snap s = Snap()
+            if (!ReadSnap(r, sa.items[y], ref s)) { return PFail(ref error, "bad snapshot") }
+            b.snaps.Push(s)
+        }
+    }
+    out = b
+    return true
+}

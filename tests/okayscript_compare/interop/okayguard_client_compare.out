@@ -1,0 +1,15 @@
+paths: 60000 compared, 0 differ
+allowlists: 7816 compared, 0 differ
+detectors: 39000 compared, 0 differ
+pe images parsed: 3715 of 4000, 22290 offsets, 9131 sections loaded
+pe: 35421 compared, 0 differ
+maps lines read: 28203
+maps: 6000 compared, 0 differ
+file recheck: 1540 compared, 0 differ
+scanner: 46750 ticks, 18981 new signals
+scanner: 47550 compared, 0 differ
+heartbeat: 93329 answers, 825 drift verdicts
+heartbeat: 250491 compared, 0 differ
+guard: 78280 ticks, 8550 ended the game, 1767 findings
+guard: 78580 compared, 0 differ
+identical

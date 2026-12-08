@@ -113,7 +113,11 @@ private:
 ///   rows 0..31, columns 0..31:  the split-sum table (x n.v, y roughness -> A, B), drawn once on the GPU (envlight mode 7);
 ///   rows 32..543, columns 0..63: the light masks (LightCookies, 64 x 64 each, eight one under the other), copied from
 ///                               their picture when they change (envlight mode 8);
-///   from row 544:               the light-probe grid's first-order harmonics, raw floats: per probe and colour channel one
+///   rows 544..1055, columns 0..1023: picture tiles, 8 x 4 of 128: the decals' pictures and the visible materials' maps
+///                               (clear coat, sheen, anisotropy), copied in when first used;
+///   rows 0..127, the 128 columns at the right edge (right of the picture tiles and the probes): the volumetric clouds'
+///                               shadow map (Sky.hpp CloudLayer), drawn when the clouds move;
+///   from row 1056:               the light-probe grid's first-order harmonics, raw floats: per probe and colour channel one
 ///                               texel (L00, L1y, L1z, L1x) at column c nx + x, row z ny + y of the region (Pbr.hpp
 ///                               PackLightData's layout), copied from the CPU bake (an RGBA16F picture of the grid) or
 ///                               written probe by probe by the GPU bake (envlight mode 9 from a capture of the scene).
@@ -121,7 +125,13 @@ private:
 /// through its rectangle in texture coordinates (Rects), which accounts for where the device's texture rows start.
 class LightDataTarget {
 public:
-    static constexpr int kTable = 32, kMaskWidth = 64, kMaskRows = 8, kMaskHeight = 64 * 8, kProbeRow = 32 + 64 * 8;
+    static constexpr int kTable = 32, kMaskWidth = 64, kMaskRows = 8, kMaskHeight = 64 * 8;
+    /// The picture tiles (Decal colour and normal pictures, MeshRenderer's clear coat / sheen / anisotropy maps), 8 x 4
+    /// tiles of 128, under the masks.
+    static constexpr int kDecalTile = 128, kDecalCols = 8, kDecalRowsOfTiles = 4, kDecalRow = 32 + 64 * 8,
+                         kDecalWidth = kDecalTile * kDecalCols, kDecalHeight = kDecalTile * kDecalRowsOfTiles;
+    static constexpr int kProbeRow = kDecalRow + kDecalHeight;
+    static constexpr int kClouds = 128;   ///< region 4: the volumetric clouds' shadow map (Sky.hpp CloudLayer), at the right edge
     ~LightDataTarget() { Destroy(); }
     void Destroy();
     /// The target for a grid of nx x ny x nz probes (0: none). True when it was made (again): every region must be drawn.
@@ -131,13 +141,20 @@ public:
     TextureHandle Texture() const;
     int Width() const { return m_w; }
     int Height() const { return m_h; }
-    /// Region `r` (0 table, 1 masks, 2 probes) in view coordinates.
+    /// Region `r` (0 table, 1 masks, 2 probes, 3 decal pictures, 4 the clouds' shadow) in view coordinates.
     void Region(int r, int& x, int& y, int& w, int& h) const;
     /// The view rectangle (1 x 1) of logical texel (col, row) of the probe region (row 0 = the region's first row as the
     /// lit program counts it).
     void ProbeTexel(int col, int row, int& x, int& y) const;
     /// The lit program's u_ldTable, u_ldMasks, u_ldProbes: each region's origin (xy) and size (zw) in texture coordinates.
     void Rects(float table4[4], float masks4[4], float probes4[4]) const;
+    /// The decal region's rectangle (u_ldDecals), and the view rectangle (kDecalTile square) of picture tile `tile` (0..31:
+    /// column tile % 8, row tile / 8 as the lit program counts them).
+    void DecalRect(float decals4[4]) const;
+    void DecalTileView(int tile, int& x, int& y) const;
+    std::vector<std::string> decalTiles;   ///< the picture in each picture tile ("" free), kept while the target lives
+    /// Region `r`'s origin and size in texture coordinates (Rects' for one region; lit's u_ldClouds for region 4).
+    void RectOf(int r, float out4[4]) const;
 
     bool tableDrawn = false;           ///< the split-sum table is in place
     std::size_t maskCount = (std::size_t)-1;   ///< the light masks copied (LightCookies::Store().size(); -1: none yet)

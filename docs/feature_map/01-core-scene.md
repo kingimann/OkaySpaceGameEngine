@@ -354,14 +354,15 @@ Everything is on main. 2.851.0 is live: it holds 2.850.0 (#574 tools wave 2, #57
 ### 1.15 Display settings
 - **System:** Display Settings - The window mode, monitor, resolution, refresh rate, vsync and quality preset a player can choose.
   Home: `engine/include/okay/Core/DisplaySettings.hpp`, `engine/include/okay/Core/DisplayModes.hpp`. Entry: `engine/include/okay/Core/DisplaySettings.hpp`. Also called: DisplaySettings, resolution, fullscreen, vsync, quality preset.
-- **What:** The Settings screen's window mode, monitor, resolution, refresh rate, vsync and the Low/Medium/High quality preset.
+- **What:** The Settings screen's window mode, monitor, resolution, refresh rate, vsync and the Low/Medium/High/Ultra quality preset, with OkayRenderer's feature switches under it.
 - **Parts:**
   - 1.15.1 Settings values - `Core/DisplaySettings` - window mode, resolution, refresh, monitor, VSync, Quality (0-2), `Generation()` bumps on every Set so hosts know to apply; stored in Prefs as `video.*`
   - 1.15.2 Quality preset - `Core/DisplaySettings` - `ApplyQuality` flips shadows, per-pixel lighting, bloom, SSAO and FXAA, and sets shadow resolution, cascade count and shadow distance
   - 1.15.3 Mode list and fallback - `Core/DisplayModes` - filter and sort modes, pick a connected monitor and a listed size and rate when the saved one is gone, the 10-second confirm clock, and the saved text
+  - 1.15.4 Renderer features - `Core/DisplaySettings`, `Render/OkayRenderer/SceneRenderer`, `editor/RendererSettingsPanel`, `Components/SettingsScreen` - OkayRenderer's switches (smooth edges, reflections, light beams in fog, shading in corners, many lights, GPU culling, shadow quality, texture memory, ray-traced shadows, corner shading, reflections and bounced light (DDGI), the denoiser, decals, the atmosphere, volumetric clouds and their shadows; ray tracing only at Ultra, everything on while no level is chosen) set by the level, the player's own choices ("High (custom)", saved as `video.r.<key>`), environment overrides, greyed out with the reason where the device cannot run them; the renderer follows on the next frame; Lighting > Graphics features in the editor, the GRAPHICS rows of a game's Settings screen (four lists and four switches, with combined Ray tracing and Realistic sky rows)
 - **Code:** `Core/DisplaySettings`, `Core/DisplayModes`
 - **API:** `DisplaySettings::SetMode`, `SetResolution`, `SetRefreshHz`, `SetMonitorName`, `ResolveSaved`, `BeginTrial`, `FilterDisplayModes`, `ResolveDisplay`
-- **Editor:** none (the player reads it; Settings screen component, 12.8)
+- **Editor:** View > Rendering & Performance > Graphics features, and Lighting > Graphics features (the level and the renderer switches); the game's Settings screen component (12.8)
 - **Docs:** `docs/engine/display_settings.md`
 - **Tests:** `display_settings`, `visibility_lod`
 - **Status:** Works - the choice, the fallback and the confirm clock are plain data with tests; a host applies them when Generation() moves. `FXAAEnabled()` and `PerPixelLighting()` are still read only by the software path
@@ -369,7 +370,7 @@ Everything is on main. 2.851.0 is live: it holds 2.850.0 (#574 tools wave 2, #57
 - **Related:** 12.8, 38.1, 2.3, 2.5
 - **Words:** DisplaySettings, fullscreen, vsync, quality, graphics settings, Low Medium High, video settings
 - **Seen as:** the quality setting changes nothing on a GPU machine; fullscreen is not remembered
-- **Ask me like:** "Add a Ultra quality level with soft shadows"
+- **Ask me like:** "Add a Ultra quality level with soft shadows"; "Turn off reflections for players on slow PCs"; "Why is Light beams in fog greyed out?"
 
 ### 1.16 Localization tools
 - **System:** Localization

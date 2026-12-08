@@ -7,6 +7,7 @@
 #include "FileDialog.hpp"            // okay::filedialog::Callback
 #include "okay/Math/Mat4.hpp"        // Render3DTexture
 #include "okay/Math/Vec2.hpp"        // g_lastUICanvas
+#include "PainterBridge.hpp"         // okay::pb::Renderer
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -14,6 +15,7 @@
 
 namespace okay { class GameObject; namespace editor { class EditorState; } }
 namespace okay { class Scene; }
+namespace okay { struct ItemTip; class TtfFont; }
 
 namespace oked {
 
@@ -105,6 +107,46 @@ extern std::string g_matAssetPath;
 extern bool g_showServices;
 extern bool g_showStats;
 extern bool g_showSaveManager;
+// The editor's painter (main.cpp).
+extern okay::pb::Renderer* g_sdlRenderer;
+// The Scene-view camera's near clip (main.cpp).
+extern float g_editorNear;
+// The UI editor's state in the Scene view (main.cpp): snapping, the subdivision grid, the authoring zoom and pan,
+// the alignment guides, the move / resize drags and the marquee (the UI overlay and widget editing are SceneUIEdit.cpp).
+extern bool g_uiSmartSnap;
+extern bool g_uiShowSubdiv;
+extern int  g_uiSubdivX;
+extern int  g_uiSubdivY;
+extern int   g_uiGrid;
+extern float g_uiSnapDist;
+extern float g_uiEditZoom;
+extern ImVec2 g_uiEditPan;
+// Transform an incoming (pos,size) canvas by the UI authoring zoom about its center.
+inline void ApplyUIEditZoom(ImVec2& pos, ImVec2& size) {
+    if (g_uiEditZoom == 1.0f && g_uiEditPan.x == 0.0f && g_uiEditPan.y == 0.0f) return;
+    ImVec2 c(pos.x + size.x * 0.5f, pos.y + size.y * 0.5f);
+    size.x *= g_uiEditZoom; size.y *= g_uiEditZoom;
+    pos.x = c.x - size.x * 0.5f + g_uiEditPan.x;
+    pos.y = c.y - size.y * 0.5f + g_uiEditPan.y;
+}
+extern float g_uiGuideX;
+extern float g_uiGuideY;
+extern bool  g_uiDragRawValid;
+extern bool  g_uiResizeRawValid;
+extern float g_uiResizeRaw[4];
+extern okay::Vec2  g_uiDragRaw;
+extern okay::GameObject* g_uiDragTarget;
+extern std::string g_uiDragTargetGuid;
+extern bool  g_uiHandled;
+extern int   g_uiResizeHandle;
+extern bool   g_uiMarquee;
+extern bool   g_uiMarqueeAdd;
+extern ImVec2 g_uiMarqueeA, g_uiMarqueeB;
+// An item's icon, an item picture (or a colour tile with initials) and an item tooltip, drawn with Dear ImGui (main.cpp).
+okay::ui2d::Tex ItemThumb(const std::string& path);
+void DrawItemIconIm(ImDrawList* dl, ImVec2 p0, ImVec2 p1, const std::string& folder, const std::string& item);
+void DrawItemTipIm(ImDrawList* dl, ImVec2 origin, okay::Vec2 m, const okay::ItemTip& tip,
+                          ImU32 bg, ImU32 text, float viewW = 0.0f, float viewH = 0.0f);
 // File picker for any importable model (multi-select hands every chosen path to the callback) (main.cpp).
 void OpenModelFileDialog(const char* title, bool multi, okay::filedialog::Callback cb);
 #if defined(OKAY_XBOX_UWP_EXPORT)

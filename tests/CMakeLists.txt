@@ -4785,6 +4785,11 @@ add_test(NAME fbx_exact COMMAND test_fbx_exact)
 add_executable(test_decimal_to_double test_decimal_to_double.cpp)
 add_test(NAME decimal_to_double COMMAND test_decimal_to_double)
 set_tests_properties(decimal_to_double PROPERTIES TIMEOUT 300)
+# C-style numbers read by our own code, the same on every platform (engine/include/okay/Core/NumberParse.hpp: strtod,
+# strtof, strtol, strtoull, atoi, atof rules): hand-worked bits and, on glibc, random texts against the C library.
+add_executable(test_number_parse test_number_parse.cpp)
+target_include_directories(test_number_parse PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
+add_test(NAME number_parse COMMAND test_number_parse)
 # Not a test: speed and peak heap of our FBX reader and import (docs/content/model_readers.md (FBX part), "Speed and memory").
 # Built, never run by ctest. Synthetic large inputs: python3 scripts/gen_fbx_bench.py <dir>.
 add_executable(bench_fbx_reader bench_fbx_reader.cpp)

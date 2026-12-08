@@ -7850,6 +7850,84 @@ A real Windows and a real ARM64 run.
 of the calls it uses (`std::isspace`, `std::tolower`, `std::atoi`, `std::atof`, `printf`'s `%g`). Our own code; no
 other project's code. **Possible IP conflicts:** none found.
 
+### 97.3 OkayInput port, part 3: controllers, the Controls model, the recorder and virtual output (2026-12-08)
+
+The third step of the OkayInput row: the rest of `okayinput/`'s pure logic, ported and compared with the C++; still not
+switched on in `okay_input`. In `okayscript/engine/okayinput/`, each with a `*_c.okay` C interface:
+
+- **`gamepad_info.okay`**: all of `GamepadInfo.cpp` (`ClassifyGamepad` with its USB id table, the host's controller
+  type, the name, the maker and the shape; `FamilyName`, `GlyphStyleOf`, `CoarseFamily`, `FormatUsbId`,
+  `PadButtonName`, `PadExtraName`). Needed by the profiles and the setup prompts.
+- **`controller_mapping.okay`**: all of `ControllerMapping.cpp`: `ApplyMapping`, the one-line text (`Serialize`,
+  `Parse` with the C library's `strtol` rules: white space and a sign before the digits, a zero byte ending the token as
+  `c_str()` does), `MappedCount`, `BuildGenericMapping`, `DeviceKey`, and Controller Setup (`Begin`, `Feed`, `Skip`,
+  `Back`, `Cancel`, `Prompt`). `Mapping` and `Logical` have the C++ layouts.
+- **`pad_profiles.okay`**: `PadProfiles.cpp` as one `Profiles` value instead of statics: connect and disconnect with the
+  notices, `Update` (driving the slot's setup), the texts (`ButtonName`, `BindingLabel`, `Describe`, `RawText`,
+  `BatteryText`), `BeginSetup`, `SaveSetup`, `ClearSaved`, `HasSaved`, `SaveMapping`, `LoadMapping`, the event queue and
+  the requests (lightbar, trigger rumble with `std::clamp`/`std::max`'s NaN and -0, swap, mirror). The Prefs entries it
+  reads and writes (`padmap.<device key>`) are its `store` and the notices the C++ hands to the toast handler are its
+  `toasts`; what Input says (the game's pad family, the last controller) comes in as numbers.
+- **`remap_model.okay`**: all of `RemapModel.cpp` (`RemapOverlap`, `RemapRows`, `RemapDirectionChoices`,
+  `RemapConflicts`, `RemapAllConflicts`, `RemapBind` with cancel, swap, unbind and allow) on a plain table of actions,
+  with InputActions' `Find`, `Rebind` and `SetBindings` ported on it; a binding list given to an action reads back as
+  InputActions' view shows it (through its saved text; a four-key direction with a nameless key as none).
+- **`recorder.okay`**: `InputRecorder.cpp` but the copy to and from Input's state: the frames and switches, `BeginFrame`'s
+  step (it says which frame the C++ puts back), `Text`, and `StartPlayback`'s reading through `std::istringstream`. The
+  port follows libstdc++'s `>>` as the x86-64 build gives it: the sentry and its fail and end-of-text bits, the
+  characters `num_get` gathers for a float (one point, one `e` after a digit, a sign after it, leading zeros as one)
+  then `strtof` on all of them (too large: the largest float and a failure), `>> int` read as a long and failed outside
+  int, `>> unsigned` with a minus that wraps; `std::getline`, `std::atoi`, `std::strtoull` on `c_str()`.
+- **`virtual_output.okay`**: the portable part of `VirtualOutput.cpp`: the Windows key tables both ways, `Describe`,
+  `ToWinInput`, `OutputRequested`, `KeyboardRules::From`, and the controller (held counts, the queue checked against
+  what was sent, the hook's decisions with the loop guard and Ctrl+Alt+Pause, releasing on off, a profile change, the
+  panic call, the crash handler and closing). One value used from one thread: the spin lock and atomics are not needed;
+  what the C++ hands its sink and its log is written to `trace`. The Windows calls and the hook threads stay C++.
+- **`text_bytes.okay`**, extended: `FindText`, `CStr`, `Strtol`, `Atoi` (moved from actions.okay), `Strtoull`, and
+  `FromC`/`ToC` for the C interfaces (the copies in `actions_c.okay` and `pad_remap_c.okay` now use them).
+
+**Results** (`tests/okayscript_compare/interop/okayinput_controller_compare.cpp`, `okayinput_profiles_compare.cpp`,
+`okayinput_remap_model_compare.cpp`, `okayinput_recorder_compare.cpp`, `okayinput_virtual_output_compare.cpp`): 32,679
+classifier and name cases (every USB id row, names built from the words it looks for and damaged); 320,000 mapping cases
+(written, read back right, damaged and as random token lines with signs, white space and zero bytes: 8,794 read; random
+raw states through random mappings; generic guesses; device keys); 853,232 checks over 3,000 Controller Setup sessions
+(224 finished); 447,292 checks over 1,500 profile sessions (13,719 connects, 43 setups saved, damaged saved text);
+45,003 checks of the Controls model on the C++ InputActions (15,002 rebinds, 5,811 done, every way of resolving);
+83,849 recorder checks (texts written, damaged and made of odd numbers: 1,184 of 6,000 read; playback); 74,512 table,
+event and rule cases and 178,776 controller checks (34,876 events sent). 0 differences, every float the same bits. Run as
+linux-x64 objects, as a shared library and as windows-x64 code through the stand-ins.
+
+**Planted bugs.** 11 one-line changes (a key bound, the point after an exponent, the press threshold, a token's index
+limit, a USB id row, the repeat check, the movement cap, the event queue's length, `std::max`'s operand order, the
+unbind's fall back to defaults, a four-key overlap): 10 caught. The first tests missed three; the id table rows, the
+odd recorder numbers and frame heads that read were added and two are caught now. The one missed (a repeat press of a
+key not sent down) needs the crash-handler release and then a held mapped key's auto-repeat; the sessions do not reach it.
+
+**Speed** (default level, through the C boundary, the raw state copied into lists per call): a mapping applied 12x the
+C++ time, a mapping text read 2.7x, a pad frame through virtual output 6.4x, a profile update 18x, every conflict of
+the table 2.9x (36x before the actions stopped being copied per pair), a recording read 52x and written 34x (`%g` and
+the reader's number scanning). Not tuned.
+
+**Language gaps found** (worked around, the compiler not changed): (1) `export "C"` entries of an imported module are
+not in the importing program's object: a program that needs two C interfaces links both objects (the remap test lists
+pad_profiles_c.okay and remap_model_c.okay); (2) a string field cannot be appended to while another field of the same
+struct is read in the same call (`e.text.Append(e.name)`, OS2049): copy first (section 98, merged after this was
+written, may have lifted this; not tried again); (3) a fixed array cannot be made with
+zeros as an expression (`int[256]()`): a struct holding it; (4) a `string_view` constant is refused (OS2002): functions;
+(5) a `List` field cannot be moved out (OS2058): `.Copy()` and a new list; (6) as 97.2's (3), `ref` cannot name a place
+inside a place (`(*P(h)).setup.At(i)`): the call moved into the module.
+
+**Not done.** InputActions' glue around the table and the toast and Prefs links of the profiles; then switches in
+`okay_input`. A real Windows and a real ARM64 run (the linux-arm64 objects were not built this time).
+
+**Written from** our own C++ (`okayinput/src/GamepadInfo.cpp`, `ControllerMapping.cpp`, `PadProfiles.cpp`,
+`RemapModel.cpp`, `InputActions.cpp`, `InputRecorder.cpp`, `VirtualOutput.cpp` and their headers; the Windows tables
+were written there from Microsoft's public scan code and virtual-key documentation) and the C and C++ standard
+libraries' descriptions of the calls the C++ uses (`strtol`, `strtoull`, `strtof`, `atoi`, `std::getline`, `num_get`'s
+reading of numbers, `std::clamp`, `std::max`, `printf`'s `%g`, `%.2f`, `%02X`, `%+d`). Our own code; no other project's
+code. **Possible IP conflicts:** none found (the virtual-key and scan code values are Windows interface facts, already in
+the C++ and recorded there).
+
 ## 98. Two `ref`s to different parts of one value (2026-12-07)
 
 Ported engine code copied values out and back because the checker treated a lent place as its whole variable: in
@@ -8065,3 +8143,81 @@ the renderer and stay C++. A real Windows and a real ARM64 run.
 navigation and tabindex, textbook 2D affine maps, the platforms' documented keyboard behaviour (Android's adjustPan),
 SDL's documented drawing rules and Bresenham (1965). No other engine's or UI library's code was read. Our own code.
 Possible IP conflicts: none found.
+
+## 101. Compiler and library gaps from the OkayInput port, part 2 (2026-12-08)
+
+The OkayInput port's second step (design note 97.2, merged to main while this was built) listed six
+language gaps it worked around, and note 98.7 left one hole open. Each was first written as a test that failed, then
+fixed (or decided), and the test passes. Built on the local branch `claude/okayscript-compiler-fixes-2` (from
+`claude/okayscript-borrows`).
+
+- **`string == string_view` (97.2 gap 2), fixed.** It was OS2002 ("expected string, found string_view"): `==` on a
+  `string` called string's `Equals(string)`, which a view could not be given, so the port wrote `name.AsStr() == x`.
+  Now a `string` compared with a `string_view`, either way round (`s == "key"`, `view != s`, `s < "m"`), is read as
+  its view (`AsStr()`, the same rewrite as everywhere a view is wanted, round E5 X28) and compared by bytes, as two
+  views are (`StrEq`, `StrCompare`). Two strings keep string's `Equals` and `Compare`; a string with a number is still
+  refused. Tests: `run/string_eq_view` (both orders, every operator, a new string from a call, List items' fields),
+  `bad/string_eq_number`.
+- **A module function named `Joined` (97.2 gap 5): already fixed** by note 98.3/98.7's `NamesNoValue` (a query's
+  source that is a module's name is not a query). The port was written before that fix. The test
+  `run/module_query_name` now also calls a `Joined` with a `ref` argument and no result, and a `Sorted`, through the
+  module's name and through an alias, beside a real `xs.Joined(",")`.
+- **`in` as a parameter name (97.2 gap 6): kept a keyword, by design.** The lexer reserves twelve words (`var if else
+  while for in function return true false break continue`, Language Reference, Keywords); `in` is foreach's
+  (`foreach (x in xs)`) and is shared with the script VM's lexer. Making it a name only outside a `foreach` head would
+  make `foreach (in in xs)` legal and buys little. What changed is the message: a reserved word where a name is wanted
+  now says so (OS1002 "..., found 'in', a word the language reserves (it is never a name): pick another name"). Test:
+  `bad/param_name_in`.
+- **okay.text cutting text that is not UTF-8 (97.2 gap 1), fixed in the library; `s[a..b]` kept.** `s[a..b]` asks both
+  ends to start a character by design (note 89; a cut in the middle of a character is almost always a mistake), and
+  `ByteRange(s, a, b)` is the cut at any byte. But okay.text's own functions cut with `s[a..b]` at offsets they found
+  themselves: `CountOf` and `FindLast` tried every byte offset, so they **panicked on correct UTF-8** (`CountOf("aé",
+  "x")`, `FindLast("aé", "x")`); `Trim`, `TrimStart`, `TrimEnd`, `Split`, `Lines` and `Replace` panicked on text that is
+  not UTF-8 (a file's or a player's bytes, which the engine's readers take as std::string does). They now cut with
+  `ByteRange`; on UTF-8 every cut they make is where it was (next to an ASCII space, at a found separator), so their
+  results do not change. Test: `run/text_byte_cuts` (multi-byte text, and bytes 0x80 and 0xC3 next to spaces and
+  separators). The port (merged to main while this was built, and merged in here) now calls the library for what it
+has: `text_bytes.okay` dropped `TrimBytes` (`text.Trim`: the same six spaces), `Sub` (`text.ByteRange`), `Begins`
+(`text.StartsWith`, a byte compare) and `LowerCopy` (`text.ToLower`, the same ASCII rule); `From`, `IsSpace`,
+`FindByte`, `FindLastByte`, `SameNoCase` and `SplitTrim` have no library twin and stay there (rule 19d: one copy).
+The OkayInput compare programs were run again after the change (results below).
+- **A number argument that changes the lent place's List (98.7 "Not done"), closed.**
+  `xs.At(0).items.Push(Grow(ref xs))` compiled: a number is a copy, so its argument was not looked at, but Grow runs
+  before the push and can move the item the push's receiver is in. A number (or literal copy) argument is now refused
+  (OS2049) when the lent place is reached through a call with a `ref` result (a List's At, a Map's At) and a call inside
+  the argument lends, with `ref` or as a `ref this` receiver, the List the place is in or what holds it (a place that is
+  a prefix of the lent place's path up to its last List item, or may be the same item of that List). Reading the List
+  (`Count(xs)`, `xs.Length()`), changing another variable, changing a field apart from the path, and `ys.Push(Grow(ref
+  ys))` (the receiver is the variable itself, which does not move) stay allowed. Before closing it, every `.okay` under
+  `okayscript/engine` was checked with `okayscript check --emit obj`: 95 of 95 on this line and 99 of 99 on the
+  OkayInput part 2 branch compile with it (none refused). Tests: `bad/push_number_call_lent`, `run/push_number_reads`.
+- **`ref` to a place inside a place (97.2 gap 3, OS2161), fixed.** `ref var b = s.actions.At(i).bindings.At(j)` was
+  refused ("`ref` names a place inside a variable") because the `ref` local's variable was looked for with the plain
+  field walk, which stops at a call. It now goes through the calls as note 98's places do (`LocOf`), so b points into
+  `s` with the path `.actions @i .bindings @j`; a change apart from that path leaves b usable and one that can reach it
+  ends it (OS2059), as one place deep. A path through a class object is still refused. Tests:
+  `run/ref_place_in_place`, `bad/ref_place_in_place_ended`.
+- **A `ref` local "moved" by a loop that never reads it (97.2 gap 4, OS2059), fixed.** With `ref var a =
+  s.actions.At(i)` still in scope, `for (..) { Change(ref s) }` was refused ("`a` moves out here inside a loop, so the
+  next round would use it moved") although the loop never uses a. Ending a `ref` local is not a use of it, so the loop
+  rule (`LoopMoves`) now lets one through that the loop does not read or write (each loop keeps the set of such names
+  it uses, as the view rule's loop check does); one the loop does use is still OS2059. Tests: `run/ref_place_in_place`
+  (the loop part), `bad/ref_local_read_in_loop`.
+- **Found while checking that: a write through an ended `ref` local was let through.** `ref var f = xs.At(0)`,
+  `xs.Push(2)`, then `f += 1` or `f = 5` compiled (a read of f was OS2059), and wrote where the item had been. A write
+  to a `ref` local whose variable changed since is now refused like a read. Test: `bad/ref_local_write_after_change`.
+
+**Results** (`okayscript/native/build.sh --test`): native programs 335 (linux-x64), 333 (linux-arm64, simulator), 336
+(windows-x64, stand-ins) passed, 0 failed; panic programs 74 / 70 / 70, 0 failed; bad programs 651 on each target, 0
+failed; after merging main (the OkayInput part 2 port) and moving it onto the library: interop programs 72
+(linux-x64), 72 (shared), 69 (stand-ins) passed, 0 failed (okayinput_actions_compare and
+okayinput_pad_remap_file_compare among them, 0 differences), linux-arm64 objects of 71 programs built; commands 20, shipped examples all passed; bench_check: no benchmark more than 2% above its baseline
+(text_bench 3.45% fewer arm64 instructions, ByteRange's cut has no character check). The wiki examples: 423 of 423.
+
+**Not done.** Two `ref` locals into one List at once (98.5) still end each other: `s.actions.At(0).uses += 1` ends a
+`ref` local to `s.actions.At(1)` (At is a `ref this` call on the List). The port's other workarounds (`AsStr()` on the
+left, `JoinList`, the two `ref var`s, the blocks) still compile and were left as they are; they can be simplified
+when that code is next changed.
+
+**Written from** our own checker and library (general compiler ideas: access paths, liveness of names in loops). Our own
+code; no other compiler's or library's code. **Possible IP conflicts:** none found.

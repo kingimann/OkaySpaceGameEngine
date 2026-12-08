@@ -356,7 +356,10 @@ int main() {
         else if (how == 3) {
             uint32_t bits = (uint32_t)(r.Next() >> 32);
             std::memcpy(&x, &bits, 4);
-        } else x = 180.0f * (float)((int)r.Below(201) - 100) + (r.Below(2) ? 1e-5f : -1e-5f);
+        } else {
+            const int turns = (int)r.Below(201) - 100;  // one draw per statement: + does not order its operands
+            x = 180.0f * (float)turns + (r.Below(2) ? 1e-5f : -1e-5f);
+        }
         ++compared;
         if (!SameFloat(std::remainder(x, 360.0f), okay_guard_detect_remainder(x), "remainder", i, true)) ++bad;
     }
@@ -540,7 +543,10 @@ int main() {
                 case 23: {
                     // three copies of a macro, and the fewest presses at the edge of what they make (3 x length + 1)
                     set("macroPatternRepeats", "3");
-                    set("macroPatternMinPresses", std::to_string(3 * (2 + r.Below(5)) + r.Below(2)));
+                    {
+                        const uint32_t len = 2 + r.Below(5);  // one draw per statement
+                        set("macroPatternMinPresses", std::to_string(3 * len + r.Below(2)));
+                    }
                     break;
                 }
                 default: set("riskCap", std::to_string(r.Below(250))); break;

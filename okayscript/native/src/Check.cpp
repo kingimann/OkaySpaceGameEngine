@@ -8416,26 +8416,14 @@ private:
             }
         }
     }
-    // A struct, array or tuple literal is a new value, built in its own place before the call starts, and what it reads
-    // is copied into it then (design note 98.7). Only literals that read and change nothing are counted: their parts are
-    // numbers, names, fields, items (of arrays, or of a List through At, Get or [ ], which move nothing), casts,
-    // operators and such literals, with no other call (a call could change the lent variable before the call that
-    // borrows it starts: `xs.At(0).items.Push(Item { n = Grow(ref xs) })`).
     // Design note 100: a place reached through a call with a `ref` result (a List's At, a Map's At): its storage can
     // move when its variable changes. A place of fields and array items only is in the variable itself, which stays.
     static bool ReachedThroughCall(const Expr* e) {
-        while (e) {
-            if (e->kind == ExprKind::Field && !e->kids.empty() && e->kids[0]) {
-                e = e->kids[0].get();
-            } else if (e->kind == ExprKind::Index && e->kids[0]->ty && e->kids[0]->ty->kind == Type::Kind::Array) {
-                e = e->kids[0].get();
-            } else if (e->kind == ExprKind::Call && e->refPlace && e->thisMode >= 0 && e->kids[0]->kind == ExprKind::Field) {
-                return true;
-            } else {
-                return false;
-            }
-        }
-        return false;
+        if (!e) return false;
+        if (e->kind == ExprKind::Call) return e->refPlace && e->thisMode >= 0 && e->kids[0]->kind == ExprKind::Field;
+        const bool inside = (e->kind == ExprKind::Field && !e->kids.empty()) ||
+                            (e->kind == ExprKind::Index && e->kids[0]->ty && e->kids[0]->ty->kind == Type::Kind::Array);
+        return inside && ReachedThroughCall(e->kids[0].get());
     }
     // The part of a lent place whose change can move it: the List it is an item of (its steps before the last List
     // item step), or, through another call with a `ref` result (a Map's At, which LocOf counts as its whole receiver),
@@ -8473,6 +8461,11 @@ private:
         if (e.stmt && e.stmt->expr && LendsVar(*e.stmt->expr, moving)) return true;
         return false;
     }
+    // A struct, array or tuple literal is a new value, built in its own place before the call starts, and what it reads
+    // is copied into it then (design note 98.7). Only literals that read and change nothing are counted: their parts are
+    // numbers, names, fields, items (of arrays, or of a List through At, Get or [ ], which move nothing), casts,
+    // operators and such literals, with no other call (a call could change the lent variable before the call that
+    // borrows it starts: `xs.At(0).items.Push(Item { n = Grow(ref xs) })`).
     bool BuiltCopy(const Expr& e) const {
         if (e.kind != ExprKind::StructLit && e.kind != ExprKind::ArrayLit && e.kind != ExprKind::Tuple) return false;
         return ReadsOnly(e);

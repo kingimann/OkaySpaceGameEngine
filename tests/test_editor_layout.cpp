@@ -1072,6 +1072,83 @@ int main() {
             // the shown zoom never passes 125%, even when the 100% fit is bigger than 150%'s
             CHECK(FrameCanvasBounds(0.0f, 0.0f, 100.0f, 100.0f, 800.0f, 500.0f, 0.5f, 800.0f).zoom == 1.25f);
         }
+        {   // UI round 15, audit item 61: a number box shows fewer decimals when its number does not fit
+            auto w = [](int d) { return 8.0f * (float)(2 + d); };   // "0." and d digits, 8 px a character
+            CHECK(DecimalsThatFit(200.0f, 6.0f, 3.0f, w) == 3);                               // room: 3, as before
+            CHECK(DecimalsThatFit(40.0f + 18.0f, 6.0f, 3.0f, w) == 3);                        // an exact fit of "0.000"
+            CHECK(DecimalsThatFit(57.0f, 6.0f, 3.0f, w) == 2);                                // one pixel short: "0.00"
+            CHECK(DecimalsThatFit(42.0f, 6.0f, 3.0f, w) == 1);
+            CHECK(DecimalsThatFit(10.0f, 6.0f, 3.0f, w) == 0);                                // nothing fits: no decimals
+            CHECK(DecimalsThatFit(std::nanf(""), 6.0f, 3.0f, w) == 3);                        // nothing to measure: as before
+        }
+        {   // UI round 15, audit item 59: a canvas's help line leaves out its last hints, whole, to fit left of the minimap
+            const std::string dot = "  \xC2\xB7  ";
+            const std::string line = "drag: move" + dot + "wheel: zoom" + dot + "double-click: add";
+            auto w = [](const std::string& t) { return (float)t.size() * 7.0f; };   // 7 px a byte
+            CHECK(FitHintLine(line, 1000.0f, w) == line);                                     // it fits: nothing left out
+            CHECK(FitHintLine(line, w(line), w) == line);                                     // an exact fit
+            CHECK(FitHintLine(line, w(line) - 1.0f, w) == "drag: move" + dot + "wheel: zoom");
+            CHECK(FitHintLine(line, 80.0f, w) == "drag: move");                               // the first hint always stays
+            CHECK(FitHintLine("one long hint with no dots", 10.0f, w) == "one long hint with no dots");
+            CHECK(FitHintLine(line, std::nanf(""), w) == line);
+        }
+        {   // UI round 15, audit item 58: Frame All keeps the nodes off the minimap's corner
+            // three 160 x 60 nodes down a diagonal (bounds 800 x 460) in an 800 x 500 canvas; the minimap's block is 190 x 130
+            const std::vector<Rc> diag = {MakeRc(0, 0, 160, 60), MakeRc(320, 200, 160, 60), MakeRc(640, 400, 160, 60)};
+            const Rc none{};
+            const CanvasCorner hidden{}, map{190.0f, 130.0f};
+            // the minimap hidden: exactly FrameCanvasBounds, at 100% and 150%
+            for (float sc : {1.0f, 1.5f}) {
+                const CanvasFrame p = FrameCanvasBounds(0.0f, 0.0f, 800.0f, 460.0f, 800.0f, 500.0f, sc);
+                const CanvasFrame q = FrameCanvasClear(diag, 800.0f, 500.0f, sc, 0.0f, false, none, hidden);
+                CHECK(q.zoom == p.zoom && q.panX == p.panX && q.panY == p.panY);
+            }
+            // the plain frame puts the last node on the minimap ...
+            const CanvasFrame plain = FrameCanvasBounds(0.0f, 0.0f, 800.0f, 460.0f, 800.0f, 500.0f, 1.0f);
+            CHECK(FrameHitsCorner(plain, 1.0f, diag, 800.0f, 500.0f, map));
+            // ... Frame All with the minimap keeps every node off it, as big as it can (here a little smaller), inside the canvas
+            const CanvasFrame c = FrameCanvasClear(diag, 800.0f, 500.0f, 1.0f, 0.0f, false, none, map);
+            CHECK(!FrameHitsCorner(c, 1.0f, diag, 800.0f, 500.0f, map));
+            CHECK(c.zoom < plain.zoom && c.zoom > 0.7f);
+            CHECK(c.panX >= 10.0f - 1e-3f && c.panY >= 10.0f - 1e-3f);                     // the whole graph still shows
+            CHECK(c.panX + 800.0f * c.zoom <= 800.0f - 10.0f + 1e-3f && c.panY + 460.0f * c.zoom <= 500.0f - 10.0f + 1e-3f);
+            // a graph that does not reach the corner: nothing moves
+            const std::vector<Rc> away = {MakeRc(0, 0, 160, 60), MakeRc(0, 400, 160, 60), MakeRc(640, 0, 160, 60)};
+            const CanvasFrame ac = FrameCanvasClear(away, 800.0f, 500.0f, 1.0f, 0.0f, false, none, map);
+            CHECK(ac.zoom == plain.zoom && ac.panX == plain.panX && ac.panY == plain.panY);
+            // a flat graph that has room above the minimap keeps its zoom and only moves up
+            const std::vector<Rc> flat = {MakeRc(0, 0, 160, 60), MakeRc(640, 80, 160, 60)};
+            const CanvasFrame fp = FrameCanvasBounds(0.0f, 0.0f, 800.0f, 140.0f, 900.0f, 600.0f, 1.0f);
+            const CanvasCorner tall{190.0f, 400.0f};
+            CHECK(FrameHitsCorner(fp, 1.0f, flat, 900.0f, 600.0f, tall));
+            const CanvasFrame fc = FrameCanvasClear(flat, 900.0f, 600.0f, 1.0f, 0.0f, false, none, tall);
+            CHECK(fc.zoom == fp.zoom && fc.panX == fp.panX && fc.panY < fp.panY);
+            CHECK(!FrameHitsCorner(fc, 1.0f, flat, 900.0f, 600.0f, tall));
+            // at 150% (the Animator in a 1280 x 800 editor: a 612 x 515 canvas, a 285 x 195 block) the graph keeps the zoom the
+            // 100% floor gave it and moves up, clear of the minimap
+            const std::vector<Rc> ag = {MakeRc(0, 120, 150, 40), MakeRc(370, 120, 160, 52), MakeRc(160, 240, 190, 52), MakeRc(370, 240, 160, 52)};
+            const Rc idle = MakeRc(160, 240, 190, 52);
+            const CanvasFrame ap = FrameCanvasBounds(0.0f, 120.0f, 530.0f, 292.0f, 612.0f, 515.0f, 1.5f, 802.0f, true, idle.x0, idle.y0, idle.x1, idle.y1);
+            const CanvasCorner map15{285.0f, 195.0f};
+            const CanvasFrame a15 = FrameCanvasClear(ag, 612.0f, 515.0f, 1.5f, 802.0f, true, idle, map15);
+            CHECK(!FrameHitsCorner(a15, 1.5f, ag, 612.0f, 515.0f, map15));
+            if (FrameHitsCorner(ap, 1.5f, ag, 612.0f, 515.0f, map15)) CHECK(a15.zoom == ap.zoom && a15.panX == ap.panX);
+            // a graph far too big to clear the block even at 25%: the plain frame stays, its anchor in view
+            std::vector<Rc> huge;
+            for (int i = 0; i < 40; ++i) huge.push_back(MakeRc(i * 200.0f, (i % 5) * 120.0f, 160.0f, 60.0f));
+            const Rc an = MakeRc(0, 0, 160, 60);
+            const CanvasFrame hp = FrameCanvasBounds(0.0f, 0.0f, 7960.0f, 540.0f, 800.0f, 500.0f, 1.0f, 0.0f, true, an.x0, an.y0, an.x1, an.y1);
+            const CanvasFrame hc = FrameCanvasClear(huge, 800.0f, 500.0f, 1.0f, 0.0f, true, an, map);
+            CHECK(hc.zoom == 0.25f);
+            CHECK(hc.panX + an.x0 * 0.25f >= 0.0f && hc.panX + an.x1 * 0.25f <= 800.0f);
+            if (FrameHitsCorner(hc, 1.0f, huge, 800.0f, 500.0f, map)) CHECK(hc.panX == hp.panX && hc.panY == hp.panY);
+            // bad numbers: no nodes give the default frame; a bad block keeps nothing off
+            const CanvasFrame e = FrameCanvasClear({}, 800.0f, 500.0f, 1.0f, 0.0f, false, none, map);
+            CHECK(e.zoom == 1.0f && e.panX == 0.0f && e.panY == 0.0f);
+            const CanvasFrame nk = FrameCanvasClear(diag, 800.0f, 500.0f, 1.0f, 0.0f, false, none, CanvasCorner{std::nanf(""), 130.0f});
+            CHECK(nk.zoom == plain.zoom && nk.panX == plain.panX && nk.panY == plain.panY);
+            CHECK(!FrameHitsCorner(plain, 1.0f, diag, 800.0f, 500.0f, CanvasCorner{-5.0f, 130.0f}));
+        }
         {   // UI round 14, audit item 57: a big tool window's first size grows with the UI scale, inside the editor's window
             const WinSize a = FirstUseWindowSize(1100.0f, 640.0f, 1.0f, 1920.0f, 1080.0f);
             CHECK(a.w == 1100.0f && a.h == 640.0f);                                         // 100%: exactly as before

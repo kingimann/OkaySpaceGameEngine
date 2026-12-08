@@ -1130,7 +1130,7 @@ void DrawContentEditors(EditorState& ed) {
         ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 12.0f, vp->WorkPos.y + 36.0f), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(std::max(640.0f, vp->WorkSize.x - 24.0f), std::max(480.0f, vp->WorkSize.y - 48.0f)), ImGuiCond_Always);
     } else {
-        ImGui::SetNextWindowSize(ImVec2(1180, 740), ImGuiCond_FirstUseEver);
+        oked::SetFirstUseToolWindowSize(1180.0f, 740.0f);   // UI round 15: grows with the UI scale, as the graph windows (item 57)
     }
     if (!ImGui::Begin("Items, Loot & Recipes", &g_showItemDatabase)) {
         s_focused = false;

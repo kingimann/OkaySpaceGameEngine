@@ -465,6 +465,12 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         }
         return x1 >= x0;
     };
+    // The minimap in the canvas's bottom-right corner (drawn below; its size and margins follow the UI scale, UI round 15), and the
+    // block Frame All keeps the cards off: the map, its margin to the edges and the same gap on its other two sides (audit item 58).
+    const bool mapShown = u.minimap && csz.x > UiPx(360.0f) && csz.y > UiPx(220.0f) && !t.nodes.empty();
+    const ImVec2 msz(UiPx(170.0f), UiPx(110.0f));
+    const okay::edlayout::CanvasCorner mapCorner = mapShown ? okay::edlayout::CanvasCorner{msz.x + 2.0f * UiPx(10.0f), msz.y + 2.0f * UiPx(10.0f)}
+                                                            : okay::edlayout::CanvasCorner{};
     auto frameAll = [&]() {
         float x0, y0, x1, y1;
         if (!bounds(x0, y0, x1, y1)) { u.pan = ImVec2(csz.x * 0.5f - kNodeW * 0.5f * uiS, 40.0f * uiS); u.zoom = 1.0f; return; }
@@ -472,9 +478,13 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         // than the canvas, the selected node (or the root) stays in view.
         const BtNode* an = u.primary >= 0 ? t.Find(u.primary) : nullptr;
         if (!an && t.root >= 0) an = t.Find(t.root);
-        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasBounds(x0, y0, x1, y1, csz.x, csz.y, uiS, csz.x + u.canvasMore100, an != nullptr,
-                                                                                an ? an->x : 0.0f, an ? an->y : 0.0f,
-                                                                                an ? an->x + kNodeW : 0.0f, an ? an->y + kNodeH : 0.0f);
+        // UI round 15 (audit item 58): and no card lands under the minimap (its corner is left out when it covers a card).
+        std::vector<okay::edlayout::Rc> boxes;
+        for (const auto& n : t.nodes)
+            if (!BtIsService(n.type)) boxes.push_back(okay::edlayout::MakeRc(n.x, n.y, kNodeW, BehaviorTree::CardHeight(t, n.id, kNodeH, kServiceRowH)));
+        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasClear(boxes, csz.x, csz.y, uiS, csz.x + u.canvasMore100, an != nullptr,
+                                                                               an ? okay::edlayout::MakeRc(an->x, an->y, kNodeW, kNodeH) : okay::edlayout::Rc{},
+                                                                               mapCorner);
         u.zoom = f.zoom; u.pan = ImVec2(f.panX, f.panY);
     };
     if (u.frameReq) { u.frameReq = false; frameAll(); }
@@ -823,9 +833,8 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
 
     // ---- minimap ----
     const bool spaceHeld = keys && ImGui::IsKeyDown(ImGuiKey_Space);
-    if (u.minimap && csz.x > 360.0f && csz.y > 220.0f && !cards.empty()) {
-        const ImVec2 msz(170.0f, 110.0f);
-        const ImVec2 m0(org.x + csz.x - msz.x - 10.0f, org.y + csz.y - msz.y - 10.0f);
+    if (mapShown && !cards.empty()) {
+        const ImVec2 m0(org.x + csz.x - msz.x - UiPx(10.0f), org.y + csz.y - msz.y - UiPx(10.0f));
         const ImRect mr(m0, m0 + msz);
         float x0, y0, x1, y1;
         bounds(x0, y0, x1, y1);
@@ -984,8 +993,13 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         } else if (u.sel.size() > 1) s = std::to_string(u.sel.size()) + " nodes selected  \xC2\xB7  drag to move, Delete, Ctrl+C / Ctrl+D";
         else s = "drag: move / reorder  \xC2\xB7  drop on a node: reparent  \xC2\xB7  drag empty: box select  \xC2\xB7  wheel: zoom  \xC2\xB7  middle / right drag: pan  \xC2\xB7  double-click: rename";
         const float ofs = ImGui::GetFontSize() * 0.92f;
+        // UI round 15 (audit item 59): as the Animator's (round 13), the line keeps left of the minimap and inside the canvas; when it
+        // is too long, its last hints are left out, whole, instead of running under the minimap or off the edge.
+        const float hintRight = mapShown && !cards.empty() ? csz.x - msz.x - UiPx(10.0f) - UiPx(8.0f) : csz.x;
+        s = okay::edlayout::FitHintLine(std::move(s), hintRight - UiPx(8.0f) - UiPx(8.0f),
+                                        [&](const std::string& t) { return font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, t.c_str()).x; });
         const ImVec2 ts = font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, s.c_str());
-        const ImVec2 at(org.x + 8.0f, org.y + csz.y - ts.y - 6.0f);
+        const ImVec2 at(org.x + UiPx(8.0f), org.y + csz.y - ts.y - UiPx(6.0f));
         dl->AddRectFilled(at - ImVec2(4, 2), at + ts + ImVec2(4, 2), ImGui::GetColorU32(ImGuiCol_WindowBg, 0.75f), 3.0f);
         dl->AddText(font, ofs, at, c.playing && c.live ? PlayCol() : ImGui::GetColorU32(ImGuiCol_TextDisabled), s.c_str());
         const std::string zs = std::to_string((int)std::lround(u.zoom * 100.0f)) + "%";
@@ -1467,7 +1481,25 @@ void DrawBlackboardTab(Ctx& c, Ui& u) {
                 switch (k.value.type) {
                     case BtValue::Type::Number: Tweak(k.value.number, [&](float& x) { return ImGui::DragFloat("##kv", &x, 0.05f); }); break;
                     case BtValue::Type::Bool: Tweak(k.value.boolean, [&](bool& x) { return ImGui::Checkbox("##kv", &x); }); break;
-                    case BtValue::Type::Vector: Tweak(k.value.vector, [&](Vec3& x) { return ImGui::DragFloat3("##kv", &x.x, 0.05f); }); break;
+                    case BtValue::Type::Vector: {
+                        // UI round 15 (audit item 61): at 150% the three boxes cut "0.000" to "0.00("; they show fewer decimals
+                        // when the widest number does not fit (the value keeps every digit). With room, 3 decimals as before.
+                        const float each = (ImGui::GetContentRegionAvail().x - 2.0f * ImGui::GetStyle().ItemInnerSpacing.x) / 3.0f;
+                        const Vec3& kv = k.value.vector;
+                        const int dec = okay::edlayout::DecimalsThatFit(each, ImGui::GetStyle().FramePadding.x, UiPx(3.0f), [&](int d) {
+                            float w = 0.0f;
+                            for (float x : {kv.x, kv.y, kv.z}) {
+                                char b[48];
+                                std::snprintf(b, sizeof(b), "%.*f", d, (double)x);
+                                w = std::max(w, ImGui::CalcTextSize(b).x);
+                            }
+                            return w;
+                        });
+                        char fmt[8];
+                        std::snprintf(fmt, sizeof(fmt), "%%.%df", dec);
+                        Tweak(k.value.vector, [&](Vec3& x) { return ImGui::DragFloat3("##kv", &x.x, 0.05f, 0.0f, 0.0f, fmt); });
+                        break;
+                    }
                     default: {
                         char buf[128];
                         std::snprintf(buf, sizeof(buf), "%s", k.value.text.c_str());
@@ -1490,7 +1522,8 @@ void DrawBlackboardTab(Ctx& c, Ui& u) {
                 } else ImGui::TextDisabled("-");
             }
             ImGui::TableNextColumn();
-            if (ImGui::SmallButton("x")) remove = k.name;
+            // UI round 15 (audit item 61): a frame-tall "x", level with the row's fields (a small button sat at the row's top)
+            if (ImGui::Button("x", ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight()))) remove = k.name;
             Tip("Remove the key");
             ImGui::PopID();
         }

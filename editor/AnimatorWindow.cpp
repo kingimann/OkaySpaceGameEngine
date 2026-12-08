@@ -617,6 +617,12 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         u.zoom = std::clamp(u.zoom * (io.MouseWheel > 0.0f ? 1.12f : 1.0f / 1.12f), 0.25f, 2.5f);
         u.pan = mouse - org - g * (u.zoom * uiS);
     }
+    // The minimap in the canvas's bottom-right corner (drawn below), and the block Frame All keeps the states off: the map, its margin
+    // to the edges and the same gap on its other two sides (UI round 15, audit item 58).
+    const bool mapShown = u.minimap && csz.x > UiPx(360.0f) && csz.y > UiPx(220.0f) && (n > 0);
+    const ImVec2 msz(UiPx(170.0f), UiPx(110.0f));
+    const okay::edlayout::CanvasCorner mapCorner = mapShown ? okay::edlayout::CanvasCorner{msz.x + 2.0f * UiPx(10.0f), msz.y + 2.0f * UiPx(10.0f)}
+                                                            : okay::edlayout::CanvasCorner{};
     auto frameAll = [&]() {
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
         for (const auto& st : sm.states) { x0 = std::min(x0, st.nx); y0 = std::min(y0, st.ny); x1 = std::max(x1, st.nx + kNodeW); y1 = std::max(y1, st.ny + kNodeH); }
@@ -628,8 +634,13 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         const int entryAt = sm.entry.empty() ? 0 : c.StateIndex(sm.entry);
         const int anchor = u.primary >= 0 && u.primary < n ? u.primary : entryAt >= 0 && entryAt < n ? entryAt : -1;
         const float ax = anchor >= 0 ? sm.states[anchor].nx : 0.0f, ay = anchor >= 0 ? sm.states[anchor].ny : 0.0f;
-        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasBounds(x0, y0, x1, y1, csz.x, csz.y, uiS, csz.x + u.canvasMore100,
-                                                                                anchor >= 0, ax, ay, ax + kNodeW, ay + kNodeH);
+        // UI round 15 (audit item 58): and no state lands under the minimap (its corner is left out when it covers a node).
+        std::vector<okay::edlayout::Rc> boxes;
+        boxes.reserve(sm.states.size() + 1);
+        for (const auto& st : sm.states) boxes.push_back(okay::edlayout::MakeRc(st.nx, st.ny, kNodeW, kNodeH));
+        boxes.push_back(okay::edlayout::MakeRc(ap.x, ap.y, kAnyW, kAnyH));
+        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasClear(boxes, csz.x, csz.y, uiS, csz.x + u.canvasMore100, anchor >= 0,
+                                                                               okay::edlayout::MakeRc(ax, ay, kNodeW, kNodeH), mapCorner);
         u.zoom = f.zoom; u.pan = ImVec2(f.panX, f.panY);
     };
     if (u.frameReq) { u.frameReq = false; frameAll(); }
@@ -1005,8 +1016,7 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
     // ---- minimap ----
     const bool spaceHeld = keys && ImGui::IsKeyDown(ImGuiKey_Space);
     float hintRight = csz.x;   // the help line at the bottom stops left of the minimap (UI round 13)
-    if (u.minimap && csz.x > UiPx(360.0f) && csz.y > UiPx(220.0f) && (n > 0)) {
-        const ImVec2 msz(UiPx(170.0f), UiPx(110.0f));
+    if (mapShown) {
         hintRight = csz.x - msz.x - UiPx(10.0f) - UiPx(8.0f);
         const ImVec2 m0(org.x + csz.x - msz.x - UiPx(10.0f), org.y + csz.y - msz.y - UiPx(10.0f));
         const ImRect mr(m0, m0 + msz);
@@ -1187,12 +1197,8 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         const float ofs = ImGui::GetFontSize() * 0.92f;
         // UI round 13 (audit item 48): the line keeps left of the minimap and inside the canvas; when it is too long, the last
         // hints ("... · double-click: rename / add") are left out, whole, instead of running under the minimap or off the edge.
-        const float maxW = hintRight - UiPx(8.0f) - UiPx(8.0f);
-        while (font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, s.c_str()).x > maxW) {
-            const std::size_t cut = s.rfind("  \xC2\xB7  ");
-            if (cut == std::string::npos || cut == 0) break;
-            s.erase(cut);
-        }
+        s = okay::edlayout::FitHintLine(std::move(s), hintRight - UiPx(8.0f) - UiPx(8.0f),
+                                        [&](const std::string& t) { return font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, t.c_str()).x; });
         const ImVec2 ts = font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, s.c_str());
         const ImVec2 at(org.x + UiPx(8.0f), org.y + csz.y - ts.y - UiPx(6.0f));
         dl->AddRectFilled(at - ImVec2(4, 2), at + ts + ImVec2(4, 2), ImGui::GetColorU32(ImGuiCol_WindowBg, 0.75f), 3.0f);
@@ -2237,7 +2243,7 @@ void DrawParameters(Ctx& c, Ui& u) {
         ImGui::PushID(pi);
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
-        ImGui::Selectable(":##drag", false, ImGuiSelectableFlags_None, ImVec2(UiPx(12.0f), 0));
+        ImGui::Selectable(":##drag", false, ImGuiSelectableFlags_None, ImVec2(UiPx(12.0f), ImGui::GetFrameHeight()));   // a row tall (UI round 15)
         if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
             ImGui::SetDragDropPayload("AG_PARAM", &pi, sizeof(int));
             ImGui::Text("Move %s", p.name.c_str());
@@ -2289,7 +2295,7 @@ void DrawParameters(Ctx& c, Ui& u) {
         if (p.type == 0) DragF(ed, "##pd", p.def, 0.05f, 0.0f, 0.0f, "%.2f");
         else if (p.type == 1) { bool b = p.def != 0.0f; if (ImGui::Checkbox("##pdb", &b)) { EditPush(ed); p.def = b ? 1.0f : 0.0f; ed.dirty = true; } }
         else if (p.type == 3) { int v = (int)std::lround(p.def); if (ImGui::DragInt("##pdi", &v, 0.1f)) { EditPush(ed); p.def = (float)v; ed.dirty = true; } }
-        else ImGui::TextDisabled("-");
+        else { ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("-"); }   // level with the row's fields (UI round 15)
         if (ImGui::IsItemHovered() && p.type != 2) ImGui::SetTooltip("The value when the machine starts (unless gameplay set one already).");
         if (playing) {
             ImGui::TableSetColumnIndex(4);
@@ -2311,7 +2317,8 @@ void DrawParameters(Ctx& c, Ui& u) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Unused: no transition, blend tree or speed multiplier reads it.");
         }
         ImGui::TableSetColumnIndex(playing ? 6 : 5);
-        if (ImGui::SmallButton("x##pd")) del = pi;
+        // UI round 15 (audit item 61): a frame-tall "x", level with the row's fields (a small button sat at the row's top)
+        if (ImGui::Button("x##pd", ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight()))) del = pi;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove the declaration (transitions keep the name).");
         ImGui::PopID();
     }

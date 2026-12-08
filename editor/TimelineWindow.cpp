@@ -1496,7 +1496,7 @@ void DrawTimeline(EditorState& ed) {
             ImGui::SetNextWindowSize(ImVec2(1248, 748), ImGuiCond_Always);
         }
     } else {
-        ImGui::SetNextWindowSize(ImVec2(1100, 420), ImGuiCond_FirstUseEver);
+        oked::SetFirstUseToolWindowSize(1100.0f, 420.0f);   // UI round 15: grows with the UI scale, as the graph windows (item 57)
     }
     if (!ImGui::Begin("Timeline", &g_showTimeline, tlFlags)) { ImGui::End(); if (s.binding.Bound()) ReleasePreview(); return; }
     ScaleSizes();

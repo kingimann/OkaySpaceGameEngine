@@ -594,6 +594,16 @@ inline bool TextFitsBox(float textW, float boxW, float padX, float air) {
     return textW + 2.0f * (padX + air) <= boxW;
 }
 
+/// UI round 15 (audit item 61): how many decimals (3 down to 0) a number box `boxW` wide shows, so that its number fits it the way
+/// TextFitsBox counts (`padX` the box's padding, `air` a little more). `widthAt(d)` is the width of the number written with d decimals
+/// (for boxes in a row, the widest of them). With room, 3, as before; 0 when even no decimals fit (the box then cuts it as before).
+template <class Measure>
+inline int DecimalsThatFit(float boxW, float padX, float air, Measure widthAt) {
+    for (int d = 3; d > 0; --d)
+        if (TextFitsBox(widthAt(d), boxW, padX, air)) return d;
+    return 0;
+}
+
 /// Build Settings' two page columns and the summary box under them (UI round 8, audit item 27). The dialog is as tall as the editor's
 /// window allows; at 150% in a 1280 x 800 window the rows above the columns and the footer (summary, buttons) left the columns no room,
 /// and a column asked for "all but the footer" with no room left fills everything, which pushed the Build buttons out of the dialog.
@@ -718,6 +728,20 @@ inline bool KeyLabelFits(float x, float xEnd, float textW, bool whole, float min
     return xEnd > x + minRoom;
 }
 
+/// UI round 13 (audit item 48, the Animator) and round 15 (audit item 59, the Behavior Tree and Dialogue): a node canvas's help line
+/// at its bottom, which must fit `maxW` pixels (left of the minimap). Its last hints, after the "  \xC2\xB7  " between them, are left
+/// out, whole, until it fits; the first hint always stays. `measure(text)` gives a text's width. Nothing is left out when it fits.
+template <class Measure>
+inline std::string FitHintLine(std::string s, float maxW, Measure measure) {
+    if (!std::isfinite(maxW)) return s;
+    while (measure(s) > maxW) {
+        const std::size_t cut = s.rfind("  \xC2\xB7  ");
+        if (cut == std::string::npos || cut == 0) break;
+        s.erase(cut);
+    }
+    return s;
+}
+
 /// UI round 13 (audit item 48): how much bigger a node canvas (the Animator's state graph) draws its graph than at 100%: the UI scale,
 /// kept between 0.5 and 4 (a bad scale counts as 1). The canvas multiplies its zoom by it, so a node, its title and its clip line grow
 /// together and the title is not cut at 150%. At 1 the canvas is exactly as before.
@@ -748,6 +772,20 @@ inline float FrameAxisCentre(float g0, float g1, float view, bool hasAnchor, flo
     if (lo <= hi) return std::clamp(c, lo, hi);
     return (a0 + a1) * 0.5f;   // the anchor is bigger than the view: centre it
 }
+/// The pan for a graph (x0, y0)-(x1, y1) shown at `zoom` (the zoom the person sees) in a cw x ch canvas drawn at scale `s`: centred, or
+/// keeping the anchor in view when the graph is bigger than the canvas (FrameAxisCentre, 40 px times the scale round it).
+inline CanvasFrame FrameCanvasAtZoom(float x0, float y0, float x1, float y1, float cw, float ch, float s, float zoom,
+                                     bool hasAnchor, float ax0, float ay0, float ax1, float ay1) {
+    CanvasFrame f;
+    f.zoom = zoom;
+    const float z = f.zoom * s;   // graph units to pixels
+    const float m = 40.0f * s / z;   // the 40 px margin in graph units
+    const float cx = FrameAxisCentre(x0, x1, cw / z, hasAnchor, ax0, ax1, m);
+    const float cy = FrameAxisCentre(y0, y1, ch / z, hasAnchor, ay0, ay1, m);
+    f.panX = cw * 0.5f - cx * z;
+    f.panY = ch * 0.5f - cy * z;
+    return f;
+}
 inline CanvasFrame FrameCanvasBounds(float x0, float y0, float x1, float y1, float cw, float ch, float uiS, float cw100 = 0.0f,
                                      bool hasAnchor = false, float ax0 = 0.0f, float ay0 = 0.0f, float ax1 = 0.0f, float ay1 = 0.0f) {
     CanvasFrame f;
@@ -760,14 +798,81 @@ inline CanvasFrame FrameCanvasBounds(float x0, float y0, float x1, float y1, flo
     const float gw = std::max(x1 - x0, 1.0f), gh = std::max(y1 - y0, 1.0f);
     const float fit = std::clamp(std::min((cw - 80.0f * s) / gw, (ch - 80.0f * s) / gh) / s, 0.25f, 1.25f);
     const float onScreen100 = std::clamp(std::min((cw100 - 80.0f) / gw, (ch - 80.0f) / gh), 0.25f, 1.25f);
-    f.zoom = std::clamp(std::max(fit, onScreen100 / s), 0.25f, 1.25f);
-    const float z = f.zoom * s;   // graph units to pixels
-    const float m = 40.0f * s / z;   // the 40 px margin in graph units
-    const float cx = FrameAxisCentre(x0, x1, cw / z, hasAnchor, ax0, ax1, m);
-    const float cy = FrameAxisCentre(y0, y1, ch / z, hasAnchor, ay0, ay1, m);
-    f.panX = cw * 0.5f - cx * z;
-    f.panY = ch * 0.5f - cy * z;
-    return f;
+    return FrameCanvasAtZoom(x0, y0, x1, y1, cw, ch, s, std::clamp(std::max(fit, onScreen100 / s), 0.25f, 1.25f), hasAnchor, ax0, ay0, ax1, ay1);
+}
+
+/// UI round 15 (audit item 58): the corner a node canvas's minimap takes, which Frame All keeps the nodes off. The block is `w` x `h`
+/// pixels in the canvas's bottom-right corner as drawn: the minimap, its margin to the canvas's right and bottom edges, and the same gap
+/// on its left and top. A block with no width or height (the minimap is hidden, or the canvas is too small to draw it) keeps nothing off.
+struct CanvasCorner { float w = 0.0f, h = 0.0f; };
+
+/// Whether a box of `nodes` (graph units), drawn with frame `f` at zoom x uiS pixels per unit, lands on the corner block of a cw x ch
+/// canvas (touching its edge is not landing on it). A block with no size, or a bad one, never hits.
+inline bool FrameHitsCorner(const CanvasFrame& f, float uiS, const std::vector<Rc>& nodes, float cw, float ch, const CanvasCorner& k) {
+    if (!(k.w > 0.0f) || !(k.h > 0.0f) || !std::isfinite(k.w) || !std::isfinite(k.h)) return false;
+    const float z = f.zoom * CanvasUiScale(uiS);
+    const Rc block{cw - k.w + 0.5f, ch - k.h + 0.5f, cw, ch};
+    for (const Rc& n : nodes) {
+        const Rc s{n.x0 * z + f.panX, n.y0 * z + f.panY, n.x1 * z + f.panX, n.y1 * z + f.panY};
+        if (Overlaps(s, block)) return true;
+    }
+    return false;
+}
+
+/// UI round 15 (audit item 58): Frame All that keeps the nodes clear of the minimap. `nodes` are the node boxes in graph units; their
+/// bounds are what is framed, and the rest is as FrameCanvasBounds (`anchor` is used when `hasAnchor`). First the plain Frame All: when
+/// no box lands on the corner block, or there is no block (a hidden minimap), that is the answer, so nothing moves. Otherwise the graph
+/// is framed again in the canvas left of the block and in the canvas above it. Those keep their 40 px margin but let it reach 40 px
+/// into the block, so the nodes stop at the block's edge, the gap away from the minimap. In each, the biggest zoom up to the plain one
+/// whose boxes all miss the block is found (first the plain zoom, moved only; then halving between it and the zoom at which the whole
+/// graph fits that part, which always misses). When the plain frame showed the whole graph, the new one must too, 10 px times the
+/// scale in from the canvas's edges. The bigger zoom of the two wins; on a tie, the one that moves the view less. When neither
+/// can miss the block (a graph too big even at 25%), the plain Frame All stays.
+inline CanvasFrame FrameCanvasClear(const std::vector<Rc>& nodes, float cw, float ch, float uiS, float cw100, bool hasAnchor, const Rc& anchor,
+                                    const CanvasCorner& k) {
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+    for (const Rc& n : nodes) { x0 = std::min(x0, n.x0); y0 = std::min(y0, n.y0); x1 = std::max(x1, n.x1); y1 = std::max(y1, n.y1); }
+    if (!(x1 >= x0) || !(y1 >= y0)) return CanvasFrame{};
+    const CanvasFrame plain = FrameCanvasBounds(x0, y0, x1, y1, cw, ch, uiS, cw100, hasAnchor, anchor.x0, anchor.y0, anchor.x1, anchor.y1);
+    if (!FrameHitsCorner(plain, uiS, nodes, cw, ch, k)) return plain;
+    if (hasAnchor && (!std::isfinite(anchor.x0) || !std::isfinite(anchor.y0) || !std::isfinite(anchor.x1) || !std::isfinite(anchor.y1) ||
+                      anchor.x1 < anchor.x0 || anchor.y1 < anchor.y0))
+        hasAnchor = false;
+    const float s = CanvasUiScale(uiS);
+    const float gw = std::max(x1 - x0, 1.0f), gh = std::max(y1 - y0, 1.0f);
+    // When the plain frame shows the whole graph, a frame that misses the block must too, at least 10 px times the scale in from the
+    // canvas's edges (the minimap's own gap); otherwise only the anchor has to stay in view, as in the plain frame.
+    auto inside = [&](const CanvasFrame& f, float edge) {
+        const float z = f.zoom * s;
+        return x0 * z + f.panX >= edge - 1e-3f && y0 * z + f.panY >= edge - 1e-3f && x1 * z + f.panX <= cw - edge + 1e-3f &&
+               y1 * z + f.panY <= ch - edge + 1e-3f;
+    };
+    const bool whole = inside(plain, 0.0f);
+    auto clear = [&](const CanvasFrame& f) { return !FrameHitsCorner(f, uiS, nodes, cw, ch, k) && (!whole || inside(f, 10.0f * s)); };
+    CanvasFrame best = plain;
+    bool found = false;
+    float bestMove = 0.0f;
+    for (int part = 0; part < 2; ++part) {   // 0: left of the block, 1: above it
+        const float pw = part == 0 ? cw - k.w + 40.0f * s : cw, ph = part == 0 ? ch : ch - k.h + 40.0f * s;
+        if (!(pw > 80.0f * s + 1.0f) || !(ph > 80.0f * s + 1.0f)) continue;
+        auto at = [&](float zoom) { return FrameCanvasAtZoom(x0, y0, x1, y1, pw, ph, s, zoom, hasAnchor, anchor.x0, anchor.y0, anchor.x1, anchor.y1); };
+        CanvasFrame f = at(plain.zoom);
+        if (!clear(f)) {
+            float lo = std::clamp(std::min((pw - 80.0f * s) / gw, (ph - 80.0f * s) / gh) / s, 0.25f, plain.zoom), hi = plain.zoom;
+            f = at(lo);
+            if (!clear(f)) continue;   // not even the whole-graph fit misses it (25% is too big)
+            for (int i = 0; i < 24 && hi - lo > 1e-4f; ++i) {
+                const float mid = (lo + hi) * 0.5f;
+                if (clear(at(mid))) lo = mid; else hi = mid;
+            }
+            f = at(lo);
+        }
+        const float move = std::fabs(f.panX - plain.panX) + std::fabs(f.panY - plain.panY);
+        if (!found || f.zoom > best.zoom + 1e-6f || (std::fabs(f.zoom - best.zoom) <= 1e-6f && move < bestMove)) {
+            best = f; bestMove = move; found = true;
+        }
+    }
+    return best;
 }
 
 /// UI round 14 (audit item 57): the size a big tool window (Animator, Behavior Tree, Dialogue) takes the first time it opens. `w100` x

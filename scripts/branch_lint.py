@@ -26,7 +26,8 @@ binaries: fails when a branch ADDS or CHANGES a built program or library (.exe .
           (owner rule, 2026-11-17: no screenshots in the repo); test fixtures under tests/, okayui/tests/, assets/, examples/ are fine.
 okayinput: the input core library (okayinput/, docs/engine/input_plan.md section 7) has no engine link. Every file under
           okayinput/ may include its own headers (okayinput/include/okay/Input/...) and, from engine/include, only the
-          header-only files in OKAYINPUT_ALLOWED (math, string helpers, the controller interface okay/Platform/Gamepad.hpp).
+          header-only files in OKAYINPUT_ALLOWED (math, string and number-text helpers, the controller interface
+          okay/Platform/Gamepad.hpp).
           Any other "okay/..." or engine include (okay/Core/Prefs.hpp, okay/Scene/..., okay/Render/..., okay/Components/...)
           is an error. The whole folder is checked, not only the branch's lines. The ctest okay_input_no_engine runs it too.
 bgfx:     OkayRenderer keeps bgfx behind its own API (docs/rendering/okay_renderer.md, "Isolation"). Only files under
@@ -141,6 +142,7 @@ def check_docs(root, base, head, rev=None):
 
 # The input core's include rule (also run by the ctest okay_input_no_engine, okayinput/CMakeLists.txt).
 OKAYINPUT_ALLOWED = ("okay/Math/Mathf.hpp", "okay/Math/Vec2.hpp", "okay/Core/StringUtil.hpp", "okay/Core/StringId.hpp",
+                     "okay/Core/NumberParse.hpp",
                      "okay/Platform/Gamepad.hpp")
 QUOTED_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"')
 

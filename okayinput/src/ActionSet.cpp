@@ -3,6 +3,7 @@
 #include "okay/Input/ActionSet.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Input/InputHost.hpp"   // storage, accessibility: the host fills them in (stage 4)
+#include "okay/Core/NumberParse.hpp"   // atof and atoi by our own code: the same numbers on every platform
 #include "okay/Core/StringUtil.hpp"
 #include <cctype>
 #include <algorithm>
@@ -22,7 +23,7 @@ std::vector<float> Nums(const std::string& s) {
     while (i <= s.size()) {
         std::size_t j = s.find(',', i); if (j == std::string::npos) j = s.size();
         const std::string t = s.substr(i, j - i);
-        if (!t.empty()) o.push_back((float)std::atof(t.c_str()));
+        if (!t.empty()) o.push_back((float)numparse::Atof(t));
         i = j + 1;
     }
     return o;
@@ -947,7 +948,7 @@ int ActionSet::ImportOverrides(const std::string& text) {
         const std::size_t s1 = line.find(' ', 3), s2 = s1 == std::string::npos ? s1 : line.find(' ', s1 + 1);
         if (s2 == std::string::npos) continue;
         const std::string name = line.substr(3, s1 - 3);
-        const int bi = std::atoi(line.substr(s1 + 1, s2 - s1 - 1).c_str());
+        const int bi = numparse::Atoi(std::string_view(line).substr(s1 + 1, s2 - s1 - 1));
         std::vector<std::string> parts;
         std::size_t j = s2 + 1;
         while (j <= line.size()) { std::size_t c = line.find(',', j); if (c == std::string::npos) c = line.size(); parts.push_back(line.substr(j, c - j)); j = c + 1; }

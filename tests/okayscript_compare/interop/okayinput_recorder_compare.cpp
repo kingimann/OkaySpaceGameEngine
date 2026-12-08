@@ -1,7 +1,7 @@
 // OkayInput's input recorder (okayinput/src/InputRecorder.cpp: the frames, the switches, BeginFrame's step, the text
-// form and StartPlayback's reading of it through std::istringstream) against the OkayScript port
-// (okayscript/engine/okayinput/recorder.okay through recorder_c.okay, compiled with `okayscript build --emit obj` and
-// linked here).
+// form and StartPlayback's reading of it with std::istringstream's >> rules, by its own FieldReader) against the
+// OkayScript port (okayscript/engine/okayinput/recorder.okay through recorder_c.okay, compiled with `okayscript build
+// --emit obj` and linked here).
 //   - recording: random recordings (frame times, mouse, wheel and controller values with NaN, infinities, -0, tiny and
 //     huge numbers; held keys; connected and unplugged controllers with buttons held; seeds; notes with any byte) written
 //     as text: the same text;

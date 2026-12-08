@@ -515,7 +515,13 @@ void CompareSteps() {
         }
         // A list of steps.
         std::string list;
-        for (uint32_t k = 0, n = r.Below(4); k < n; ++k) list += (k ? (r.Below(2) ? " " : ";") : "") + StepText(r);
+        for (uint32_t k = 0, n = r.Below(4); k < n; ++k) {
+            // Each draw in its own statement: the two operands of + are unsequenced, and compilers take them in
+            // different orders (g++ on x86-64 right to left, g++ on AArch64 and clang++ left to right), which made
+            // different inputs on ARM64. This is the order the expected output was made with.
+            const std::string step = StepText(r);
+            list += (k ? (r.Below(2) ? " " : ";") : "") + step;
+        }
         std::vector<Processor> cl;
         const bool clok = ParseProcessors(list, cl);
         const std::string ct = clok ? ProcessorsToString(cl) : std::string();
@@ -803,7 +809,8 @@ std::string OverrideText(InputRandom& r) {
         const uint32_t kind = r.Below(5);
         std::string line;
         if (kind == 0) {
-            line = "ov " + ActionName(r) + " " + std::to_string((int)r.Below(4) - 1) + " ";
+            const int player = (int)r.Below(4) - 1;   // before ActionName: the operands of + are unsequenced (above)
+            line = "ov " + ActionName(r) + " " + std::to_string(player) + " ";
             for (uint32_t p = 0, np = 1 + r.Below(4); p < np; ++p) line += (p ? "," : "") + Pick(r, kPartPool);
         } else if (kind == 1) {
             line = "ovlist " + ActionName(r) + " ";

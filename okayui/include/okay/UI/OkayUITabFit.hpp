@@ -12,8 +12,11 @@
 // Steps: if every whole title fits, nothing changes. Otherwise tabs drop their titles one at a time, the one that
 // gives back the most room first (on a tie, the one further right), until the strip fits. `keep` (the chosen tab, UI
 // round 5: the owner wants the open panel's name always shown) never drops its title while another tab can; clicking an
-// icon-only tab therefore gives it its name back and the others move, but the tab still covers the pointer. If even icons
-// only do not fit, every tab is made narrower by the same factor (as the strip did before, for every tab).
+// icon-only tab therefore gives it its name back and the others move, but the tab still covers the pointer. When the
+// chosen tab would lose its title too (or icons only do not fit), the other tabs leave the strip from the right until its whole title
+// fits or no other is left, and it shows its title, cut with "..." when it must (UI round 22); with no chosen tab, or when it alone is
+// too wide, every tab is made narrower by the same factor.
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 
@@ -53,7 +56,33 @@ inline TabFit FitTabs(const std::vector<float>& full, const std::vector<float>& 
         out.width[best] -= bestSave;
         total -= bestSave;
     }
-    if (total > room && total > 0.0f) {   // icons only still too wide: every tab narrower by the same factor
+    // UI round 22: the chosen tab lost its title, or icons only are still too wide (the Tall layout's Project strip at 150%: three tabs
+    // of 64 px in about 175). Before, every
+    // tab was made narrower by the same factor, too narrow for its icon, so the strip showed nothing but the chosen tab's close cross.
+    // Now the other tabs leave the strip, the rightmost first (width 0: not drawn; the host's tab list still has them), until the chosen
+    // tab's whole title fits or no other tab is left; the chosen tab gets its title back with the room there is (the strip cuts a title
+    // that is still too long with "...").
+    if (keep < n && (total > room || out.iconOnly[keep])) {
+        const float keepFull = full[keep] > 0.0f ? full[keep] : 0.0f;
+        auto keepShort = [&] { return out.iconOnly[keep] && total - out.width[keep] + keepFull > room; };   // its whole title does not fit
+        for (std::size_t j = n; j-- > 0 && (total > room || keepShort());) {   // (the chosen tab's name comes before the others' icons)
+            if (j == keep || out.width[j] <= 0.0f) continue;
+            total -= out.width[j];
+            out.width[j] = 0.0f;
+            out.iconOnly[j] = true;
+        }
+        if (out.iconOnly[keep] && total - out.width[keep] + keepFull > room) {   // its whole title does not fit: what there is, cut
+            const float give = std::max(out.width[keep], room - (total - out.width[keep]));
+            total += give - out.width[keep];
+            out.width[keep] = give;
+            out.iconOnly[keep] = false;
+        } else if (out.iconOnly[keep]) {   // the whole title fits again
+            total += keepFull - out.width[keep];
+            out.width[keep] = keepFull;
+            out.iconOnly[keep] = false;
+        }
+    }
+    if (total > room && total > 0.0f) {   // still too wide (no chosen tab, or it alone is wider): every tab narrower by the same factor
         const float k = room / total;
         for (float& w : out.width) w *= k;
     }

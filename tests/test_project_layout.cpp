@@ -188,6 +188,9 @@ static void layout_details_strip_height() {
     CHECK(DetailsStripHeight(0.0f, want, minStrip) == 0.0f);
     CHECK(DetailsStripHeight(-5.0f, want, minStrip) == 0.0f);
     CHECK(DetailsStripHeight(40.0f, want, minStrip) <= 40.0f);
+    CHECK(DetailsStripHeight(66.0f, 70.0f, 70.0f) == 0.0f);   // round 22: too short for the strip's line: no strip, the files get it all
+    CHECK(DetailsStripHeight(89.0f, want, minStrip) == 0.0f && DetailsStripHeight(90.0f, want, minStrip) >= minStrip);   // 0.4 * 90 = 36
+    for (float a = 1.0f; a < 1000.0f; a += 7.0f) { const float h = DetailsStripHeight(a, want, minStrip); CHECK(h == 0.0f || h >= minStrip); }
     for (float a = 1.0f; a < 1000.0f; a += 7.0f) {   // never negative, never more than the space, the list never below 60% or kMinListH
         const float h = DetailsStripHeight(a, want, minStrip);
         CHECK(h >= 0.0f && h <= a);
@@ -258,10 +261,101 @@ static void layout_scaled_sizes() {
     CHECK(WrapRows({}, 18, 100).empty() && RowCount({}) == 0);
 }
 
+// UI round 22: the one-column fallback, a tile's name always in view, two-line names, the folder buttons row.
+static float fakeW(const std::string& t) {   // 10 px a character ("..." U+2026 is one character)
+    float n = 0; for (unsigned char c : t) if ((c & 0xC0) != 0x80) n += 1; return n * 10.0f;
+}
+static void layout_round22() {
+    // two columns need the tree's least width, the divider and the files' least width side by side
+    CHECK(!TooNarrowForTwoColumns(347.0f, 1.0f) && TooNarrowForTwoColumns(346.0f, 1.0f));   // 140 + 7 + 200 at 100%
+    CHECK(TooNarrowForTwoColumns(230.0f, 1.5f));                                           // the Tall layout at 150%
+    CHECK(!TooNarrowForTwoColumns(521.0f, 1.5f) && TooNarrowForTwoColumns(520.0f, 1.5f));  // 210 + 11 + 300
+    CHECK(!TooNarrowForTwoColumns(570.0f, 1.5f));                                          // the default dock in 1280 x 800 at 150%
+    CHECK(!TooNarrowForTwoColumns(0.0f) && !TooNarrowForTwoColumns(-5.0f) && !TooNarrowForTwoColumns(std::nanf("")));
+    for (float w = 1.0f; w < 1200.0f; w += 7.0f)   // exactly where ClampTreeWidth gives up and takes 40%
+        for (float k : {1.0f, 1.25f, 1.5f, 2.0f})
+            CHECK(TooNarrowForTwoColumns(w, k) == (std::fabs(ClampTreeWidth(w, 200.0f, k) - w * 0.4f) < 0.001f &&
+                                                   ClampTreeWidth(w, 200.0f, k) < kMinTreeW * k));
+    // the name stays in view: a 70 px grid at 150% (line 25, one-line reserve 60, name needs 37) gets a 33 px tile, not 40
+    CHECK_NEAR(TileSide(96, 1.5f, 70, 60), 40, 0.01);               // (without the name rule: 40, name out of sight)
+    CHECK_NEAR(TileSide(96, 1.5f, 70, 60, 37), 33, 0.01);
+    CHECK(TileSide(96, 1.5f, 70, 60, 37) + 37 <= 70.0f + 0.01f);
+    CHECK_NEAR(TileSide(96, 1.5f, 40, 60, 37), 24, 0.01);           // never under 16 px times the scale
+    CHECK_NEAR(TileSide(64, 1.0f, 500, 47, 29), 64, 0.01);          // room: unchanged
+    CHECK_NEAR(TileSide(128, 1.0f, 100, 47, 29), 53, 0.01);         // the name showed: unchanged
+    CHECK_NEAR(TileSide(64, 1.5f, std::nanf(""), 60, 37), 96, 0.01);
+    for (float h = 10.0f; h < 400.0f; h += 3.0f)                    // whenever the smallest tile and its name fit, both show
+        if (h >= 24.0f + 37.0f) CHECK(TileSide(96, 1.5f, h, 60, 37) + 37.0f <= h + 0.01f);
+    // the plan: column width, lines
+    TilePlan tp = PlanTile(96, 1.5f, 70, 25, 60, 37);
+    CHECK_NEAR(tp.side, 33, 0.01); CHECK_NEAR(tp.colW, 84, 0.01); CHECK(tp.lines == 1);
+    tp = PlanTile(64, 1.0f, 120, 17, 47, 29);                       // 64 + 47 + 17 = 128 > 120: one line
+    CHECK(tp.lines == 1); CHECK_NEAR(tp.side, 64, 0.01); CHECK_NEAR(tp.colW, 64, 0.01);
+    tp = PlanTile(64, 1.0f, 128, 17, 47, 29);                       // tall enough: two lines, a full tile
+    CHECK(tp.lines == 2); CHECK_NEAR(tp.side, 64, 0.01);
+    tp = PlanTile(96, 1.5f, 600, 25, 60, 37);
+    CHECK(tp.lines == 2); CHECK_NEAR(tp.side, 144, 0.01); CHECK_NEAR(tp.colW, 144, 0.01);
+    tp = PlanTile(96, 1.5f, std::nanf(""), 25, 60, 37);
+    CHECK(tp.lines == 1); CHECK_NEAR(tp.side, 144, 0.01);
+    CHECK(PlanTile(96, 1.5f, 600, std::nanf(""), 60, 37).lines == 1);
+    // tile names
+    CHECK((TileNameLines("Audio", 100, 2, fakeW) == std::vector<std::string>{"Audio"}));
+    CHECK((TileNameLines("Audio", 40, 1, fakeW) == std::vector<std::string>{"Aud\xE2\x80\xA6"}));
+    CHECK((TileNameLines("Audio", 5, 1, fakeW) == std::vector<std::string>{"A\xE2\x80\xA6"}));   // always a cut name, never nothing
+    CHECK(TileNameLines("", 100, 2, fakeW).empty());
+    std::vector<std::string> l = TileNameLines("a_really_long_texture_name.png", 100, 2, fakeW);
+    CHECK(l.size() == 2 && l[0] == "a_really_" && l[1] == "long_text\xE2\x80\xA6");
+    l = TileNameLines("Empty Folder", 100, 2, fakeW);
+    CHECK((l == std::vector<std::string>{"Empty", "Folder"}));
+    l = TileNameLines("Materials", 50, 2, fakeW);                   // no break point: between letters
+    CHECK((l == std::vector<std::string>{"Mater", "ials"}));
+    l = TileNameLines("Materials", 50, 1, fakeW);
+    CHECK((l == std::vector<std::string>{"Mate\xE2\x80\xA6"}));
+    l = TileNameLines("ab_cdefghij", 60, 2, fakeW);                 // the "_" is in the first half: not used
+    CHECK((l == std::vector<std::string>{"ab_cde", "fghij"}));
+    l = TileNameLines("\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9", 20, 2, fakeW);   // never inside a UTF-8 character
+    CHECK((l == std::vector<std::string>{"\xC3\xA9\xC3\xA9", "\xC3\xA9\xC3\xA9"}));
+    for (int lines = 1; lines <= 3; ++lines)
+        for (float w = 10.0f; w < 200.0f; w += 10.0f) {
+            const auto got = TileNameLines("the_quick brown-fox.jumps", w, lines, fakeW);
+            CHECK(!got.empty() && (int)got.size() <= lines);
+            for (const std::string& g : got) CHECK(!g.empty() && (fakeW(g) <= w || g.size() <= 4));
+        }
+    CHECK(ElideName("", 50, fakeW).empty() && ElideName("Assets", 30, fakeW) == "As\xE2\x80\xA6" && ElideName("Assets", 60, fakeW) == "Assets");
+    // the list's Type / Size / Date columns leave a narrow list (Date first)
+    const float cw100[3] = {110, 70, 110}, cw150[3] = {165, 105, 165};
+    CHECK(ListColumnsShown(900, 120, cw100) == 3);
+    CHECK(ListColumnsShown(120 + 174, 120, cw100) == 3 && ListColumnsShown(120 + 173, 120, cw100) == 2);   // 0.6 * 290 = 174
+    CHECK(ListColumnsShown(215, 180, cw150) == 0);                  // the one-column list in the Tall layout at 150%
+    CHECK(ListColumnsShown(180 + 100, 180, cw150) == 1 && ListColumnsShown(180 + 98, 180, cw150) == 0);   // (0.6 * 165 = 99)
+    CHECK(ListColumnsShown(180 + 163, 180, cw150) == 2);
+    CHECK(ListColumnsShown(std::nanf(""), 120, cw100) == 3);
+    for (float w = 0.0f; w < 1000.0f; w += 9.0f) {                  // more room never shows fewer columns
+        CHECK(ListColumnsShown(w, 120, cw100) <= ListColumnsShown(w + 9.0f, 120, cw100));
+    }
+    // the folder buttons row: arrows 40, gaps 2 / 12, Assets 90 (its least 50)
+    NavRowPlan np = PlanNavRow(1000, 40, 2, 12, 90, 50, 0);
+    CHECK(np.backForward && np.rootShown == 90);
+    np = PlanNavRow(230, 40, 2, 12, 90, 50, 0);                     // the Tall layout at 150%: 268 px wanted
+    CHECK(!np.backForward && np.rootShown == 90);                   // 184 px without Back / Forward
+    np = PlanNavRow(230, 40, 2, 12, 90, 50, 80);                    // inside a folder: Assets gives up room
+    CHECK(!np.backForward && np.rootShown == 56);
+    np = PlanNavRow(230, 40, 2, 12, 90, 50, 200);
+    CHECK(!np.backForward && np.rootShown == 50);                   // ... down to its least
+    np = PlanNavRow(268, 40, 2, 12, 90, 50, 0);
+    CHECK(np.backForward);                                          // exactly fits
+    for (float w = 100.0f; w < 600.0f; w += 5.0f) {                 // what is planned fits when anything can
+        const NavRowPlan p = PlanNavRow(w, 40, 2, 12, 90, 50, 60);
+        const float used = (p.backForward ? 84.0f : 0.0f) + 94.0f + p.rootShown + 60.0f;
+        CHECK(used <= w + 0.01f || p.rootShown == 50.0f);
+        CHECK(p.rootShown >= 50.0f && p.rootShown <= 90.0f);
+    }
+}
+
 int main() {
     layout_columns_value(); layout_divider_clamp(); layout_split_widths(); layout_divider_drag();
     layout_indent_and_arrow(); layout_flatten_closed(); layout_flatten_open_in_place(); layout_flatten_guards();
     layout_keys_up_down(); layout_keys_right_left(); layout_keys_enter(); layout_rows_find_and_parent();
-    layout_saved_with_editor_layout(); layout_details_strip_height(); layout_toolbar_row(); layout_breadcrumb_fit(); layout_scaled_sizes();
+    layout_saved_with_editor_layout(); layout_details_strip_height(); layout_toolbar_row(); layout_breadcrumb_fit(); layout_scaled_sizes(); layout_round22();
     TEST_MAIN_RESULT();
 }

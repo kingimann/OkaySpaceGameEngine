@@ -581,6 +581,7 @@ void DockSpace(Rect area) {
     const std::string heldTab = c.kind == Ctx::TabPress && c.moving ? c.dragWin : std::string();
     for (int pass = 0; pass < 2; ++pass) for (const TabRect& tl : c.tabs) {
         if ((tl.name == heldTab) != (pass == 1)) continue;   // the held tab is drawn last, over the ones sliding under it
+        if (tl.r.w <= 0.0f) continue;   // a tab left out of a too-narrow strip (tabfit, round 22): in the host's tab list only
         TabRect t = tl;
         { const float dx = t.shownX - t.r.x; t.r.x += dx; t.close.x += dx; }
         const DockLayout::Node* n = c.layout.Find(t.node);

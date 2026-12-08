@@ -29,7 +29,11 @@ The Project panel is the editor's asset browser: a folder tree on the left, the 
   In the tree, the arrow only opens or closes a folder and the name shows it. Cut-off names in the list view show whole on hover. An
   empty folder, an empty search and a project still being read each say so in words.
 - **Look.** Grid or list (the button in the toolbar), and a tile-size slider; the **...** menu has Small, Medium and Large and shows
-  how many assets are indexed and how long the last refresh took. Textures, audio (a waveform), models, mesh files, materials (a
+  how many assets are indexed and how long the last refresh took. In a narrow or short dock (UI round 22): a panel too narrow for the
+  tree beside the files shows the one-column list until it is wider (the saved choice is kept); Back and Forward move into the list
+  beside "Assets" when the row has no room; a tile always shows its name (the tile gets smaller in a very short dock) and a long name
+  may use two lines when the grid is tall enough; a narrow list drops its Date, Size and Type columns (`TooNarrowForTwoColumns`,
+  `PlanNavRow`, `PlanTile`, `TileNameLines`, `ListColumnsShown` in `editor/ProjectLayout.hpp`). Textures, audio (a waveform), models, mesh files, materials (a
   sphere), prefabs and scenes get a real picture; a script or data file keeps its type icon. Pictures come from the database's
   thumbnail cache: made on demand, a few milliseconds per frame (the icon shows until a picture is ready), kept in `.okay/thumbs`
   inside the project and used again next time, and made again when the file changes, or when a texture or mesh a prefab, scene

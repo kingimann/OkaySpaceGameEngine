@@ -6896,7 +6896,18 @@ static void DrawFolderTree(const std::filesystem::path& dir, char* dirBuf, std::
         if (g_treeReq && isCur) { ImGui::SetNextItemOpen(g_treeReq == 1); g_treeReq = 0; }   // Right / Left on the keyboard
         g_treeIds[s.string()] = ImGui::GetID(s.string().c_str());
         TreeApplyAct(s);                                                                       // Expand / Collapse from a folder's menu
-        bool open = ImGui::TreeNodeEx(s.string().c_str(), f, "     %s", s.filename().u8string().c_str());   // (u8string: the UI draws UTF-8)
+        // UI round 22: the name is cut with "..." before the item count (whole on hover); in a narrow tree at 150% "Materials" ran under
+        // its "2" and "Empty Folder" was sliced at the tree's edge. The node's id is the path, so cutting the words does not change it.
+        const std::string treeName = s.filename().u8string();   // (u8string: the UI draws UTF-8)
+        std::string treeShown = treeName;
+        {
+            char cntTmp[8]; std::snprintf(cntTmp, sizeof(cntTmp), "%d", pr.items);
+            const float room = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing() - ImGui::CalcTextSize("     ").x -
+                               (pr.items > 0 ? ImGui::CalcTextSize(cntTmp).x + UiPx(12) : UiPx(4));
+            treeShown = oked::projectlayout::ElideName(treeName, std::max(UiPx(12), room), [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; });
+        }
+        bool open = ImGui::TreeNodeEx(s.string().c_str(), f, "     %s", treeShown.c_str());
+        if (treeShown != treeName && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", treeName.c_str());
         TreeNote(s.string(), open);
         {   // drawn folder glyph in the label's leading space + a dim item count on the right
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
@@ -7278,6 +7289,12 @@ void DrawProject(EditorState& ed) {
     if (!s_prefsLoaded) { LoadProjectViewPrefs(); s_prefsLoaded = true; }
     // One column (a single list, folders open in place) or two columns (folder tree + contents); saved with the editor layout.
     bool oneCol = oked::projectlayout::ColumnsFromInt(g_view.projectColumns) == oked::projectlayout::Columns::One;
+    // UI round 22: a panel too narrow for the tree and the files side by side (the Tall layout's middle column: the tree was about
+    // 90 px and a side row showed only "... 8") shows the one-column list until it is wider again (ProjectLayout.hpp
+    // TooNarrowForTwoColumns). The saved choice stays as it is.
+    const bool pjTooNarrow = !oneCol && oked::projectlayout::TooNarrowForTwoColumns(ImGui::GetContentRegionAvail().x,
+                                                                                     oked::projectlayout::UsableScale(g_uiScaleAll));
+    if (pjTooNarrow) oneCol = true;
     static std::set<std::string> s_openFolders;   // folders opened in place in the one-column list (generic paths)
     static std::uint64_t s_openVer = 0;           // bumped whenever s_openFolders changes, so the list is made again
     // A pending "ping": jump to the asset's folder, filter to its name, select it.
@@ -7433,21 +7450,49 @@ void DrawProject(EditorState& ed) {
         s_navBack.pop_back();
         s_navSuppress = true; s_navLast = dirBuf;
     };
-    ImGui::BeginDisabled(s_navBack.empty());
-    if (ImGui::ArrowButton("##navb", ImGuiDir_Left)) goBack();
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Back (the folder you were in before)");
-    ImGui::SameLine(0, 2);
-    ImGui::BeginDisabled(s_navFwd.empty());
-    if (ImGui::ArrowButton("##navf", ImGuiDir_Right)) {
+    auto goForward = [&] {
         s_navBack.push_back(dirBuf);
         std::strncpy(dirBuf, s_navFwd.back().c_str(), sizeof(dirBuf) - 1); dirBuf[sizeof(dirBuf) - 1] = '\0';
         s_navFwd.pop_back();
         s_navSuppress = true; s_navLast = dirBuf;
+    };
+    // UI round 22 (ProjectLayout.hpp PlanNavRow): in a narrow panel the row [<] [>] [^] [Assets] [v] was wider than the panel and
+    // "Assets" was cut at its edge (the Tall layout at 150%). Back and Forward then leave the row for the [v] list, and when that is
+    // not enough the Assets button is shortened ("A...", whole on hover) so the folder you are in keeps its room.
+    const float navSepW = ImGui::CalcTextSize("/").x + 8.0f, navPadW = ImGui::GetStyle().FramePadding.x * 2.0f;
+    std::vector<fs::path> navParts, navAccs;   // the folders between Assets and the one shown (for the breadcrumb below)
+    fs::path navRel;
+    {
+        std::error_code re;
+        navRel = fs::relative(dir, root, re);
+        if (!re && !navRel.empty() && navRel.native()[0] != '.') {
+            fs::path acc = root;
+            for (const auto& part : navRel) { acc /= part; navParts.push_back(part); navAccs.push_back(acc); }
+        }
     }
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Forward");
-    ImGui::SameLine(0, 2);
+    std::vector<float> navWidths;
+    for (const fs::path& part : navParts) navWidths.push_back(navSepW + ImGui::CalcTextSize(part.u8string().c_str()).x + navPadW);
+    const float navEllW = navSepW + ImGui::CalcTextSize("...").x + navPadW;
+    const auto navPlan = [&] {
+        float tail = 0.0f;   // what must follow Assets: the folder you are in (and "..." for the ones before it), or the smart view
+        if (!navWidths.empty()) tail = navWidths.back() + (navWidths.size() > 1 ? navEllW : 0.0f);
+        if (s_smart >= 0) tail += navSepW + ImGui::CalcTextSize(smartName(s_smart)).x + navPadW + 2.0f + ImGui::CalcTextSize("x").x + navPadW;
+        const float rootMinW = ImGui::CalcTextSize("A\xE2\x80\xA6").x + navPadW;
+        return oked::projectlayout::PlanNavRow(rowRight - rowLeft, tbFh, 2.0f, ImGui::GetStyle().ItemSpacing.x,
+                                               ImGui::CalcTextSize("Assets").x + navPadW, rootMinW, tail);
+    }();
+    if (navPlan.backForward) {
+        ImGui::BeginDisabled(s_navBack.empty());
+        if (ImGui::ArrowButton("##navb", ImGuiDir_Left)) goBack();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Back (the folder you were in before)");
+        ImGui::SameLine(0, 2);
+        ImGui::BeginDisabled(s_navFwd.empty());
+        if (ImGui::ArrowButton("##navf", ImGuiDir_Right)) goForward();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Forward");
+        ImGui::SameLine(0, 2);
+    }
     const bool atRoot = fs::path(dirBuf) == root;
     ImGui::BeginDisabled(atRoot && s_smart < 0);
     if (ImGui::ArrowButton("##navup", ImGuiDir_Up)) {
@@ -7457,14 +7502,24 @@ void DrawProject(EditorState& ed) {
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(atRoot && s_smart < 0 ? "Up: you are in Assets, the top folder" : "Up one folder (Backspace)");
     ImGui::SameLine();
-    if (ImGui::SmallButton("Assets")) { std::strncpy(dirBuf, root.string().c_str(), sizeof(dirBuf) - 1); dirBuf[sizeof(dirBuf) - 1] = '\0'; s_smart = -1; }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The project's top folder");
+    {
+        const float rootFullW = ImGui::CalcTextSize("Assets").x + navPadW;
+        const std::string rootLbl = navPlan.rootShown + 0.5f >= rootFullW ? std::string("Assets")
+            : oked::projectlayout::ElideName("Assets", navPlan.rootShown - navPadW, [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; });
+        if (ImGui::SmallButton((rootLbl + "##navroot").c_str())) { std::strncpy(dirBuf, root.string().c_str(), sizeof(dirBuf) - 1); dirBuf[sizeof(dirBuf) - 1] = '\0'; s_smart = -1; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Assets: the project's top folder");
+    }
     {   // the views next to the folders (was a second toolbar row): Favourites and Recent, in a small list under the arrow
         namespace pt = oked::projecttabs;
         ImGui::SameLine(0, 2);
         if (ImGui::ArrowButton("##projviews", ImGuiDir_Down)) ImGui::OpenPopup("##projviewlist");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Favourites and recent files");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(navPlan.backForward ? "Favourites and recent files" : "Back, Forward, Favourites and recent files");
         if (ImGui::BeginPopup("##projviewlist")) {
+            if (!navPlan.backForward) {   // (round 22: a narrow panel has no room for the Back and Forward buttons)
+                if (ImGui::MenuItem("Back", nullptr, false, !s_navBack.empty())) goBack();
+                if (ImGui::MenuItem("Forward", nullptr, false, !s_navFwd.empty())) goForward();
+                ImGui::Separator();
+            }
             const pt::Tab activeNow = pt::ActiveTab(s_smart, search);
             const int favN = (int)g_fav.List().size();
             for (int ti = 0; ti < 3; ++ti) {
@@ -7478,14 +7533,12 @@ void DrawProject(EditorState& ed) {
     }
     {   // breadcrumb of folders between root and the current dir. A deep path keeps the folder you are in and drops the oldest
         // folders behind a "..." button (ProjectLayout.hpp, BreadcrumbFirstShown), instead of running under the toolbar.
-        fs::path rel = fs::relative(dir, root, ec);
-        if (!ec && !rel.empty() && rel.native()[0] != '.') {
-            std::vector<fs::path> parts, accs;
-            fs::path acc = root;
-            for (const auto& part : rel) { acc /= part; parts.push_back(part); accs.push_back(acc); }
-            const float sepW = ImGui::CalcTextSize("/").x + 8.0f, padW = ImGui::GetStyle().FramePadding.x * 2.0f;
-            std::vector<float> widths;
-            for (const fs::path& part : parts) widths.push_back(sepW + ImGui::CalcTextSize(part.u8string().c_str()).x + padW);
+        const fs::path& rel = navRel;
+        if (!navParts.empty()) {
+            const std::vector<fs::path>& parts = navParts;
+            const std::vector<fs::path>& accs = navAccs;
+            const float sepW = navSepW, padW = navPadW;
+            const std::vector<float>& widths = navWidths;
             const float usedX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
             const float smartW = s_smart >= 0 ? 220.0f : 0.0f;
             // the toolbar shares the row when the panel is wide enough for it and a short path; then the path keeps out of its way
@@ -7502,9 +7555,19 @@ void DrawProject(EditorState& ed) {
             for (std::size_t i = (std::size_t)first; i < parts.size(); ++i) {
                 ImGui::SameLine(0, 4); ImGui::TextDisabled("/"); ImGui::SameLine(0, 4);
                 ImGui::PushID((int)i);
-                if (ImGui::SmallButton(parts[i].u8string().c_str())) {   // (u8string: the name as UTF-8, as the UI draws it; string() is the ANSI code page on Windows)
+                std::string partLbl = parts[i].u8string();   // (u8string: the name as UTF-8, as the UI draws it; string() is the ANSI code page on Windows)
+                bool partCut = false;
+                if (i + 1 == parts.size()) {   // round 22: the folder you are in is cut with "..." when even it alone does not fit (whole on hover)
+                    const float room = rowRight - (ImGui::GetCursorScreenPos().x - ImGui::GetWindowPos().x) - smartW - padW;
+                    if (ImGui::CalcTextSize(partLbl.c_str()).x > room) {
+                        partLbl = oked::projectlayout::ElideName(partLbl, room, [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; });
+                        partCut = true;
+                    }
+                }
+                if (ImGui::SmallButton((partLbl + "##crumb").c_str())) {
                     std::strncpy(dirBuf, accs[i].string().c_str(), sizeof(dirBuf) - 1); dirBuf[sizeof(dirBuf) - 1] = '\0';
                 }
+                if (partCut && ImGui::IsItemHovered()) ImGui::SetTooltip("Assets/%s", rel.generic_u8string().c_str());
                 ImGui::PopID();
             }
         }
@@ -7918,16 +7981,25 @@ void DrawProject(EditorState& ed) {
     const float listW = std::max(1.0f, ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize);
     // In a narrow panel the three columns shrink together so Date still fits beside a name column of at least 120 pixels.
     // UI round 21: the saved widths are at 100% and shown times the UI scale (at 150% "Date" and "Size" were cut by bigger text).
-    const float colsWant = (s_listTypeW + s_listSizeW + s_listDateW) * pjScale, colsRoom = std::max(UiPx(60), listW - UiPx(120));
+    // UI round 22: a list too narrow for them drops the Date, then the Size, then the Type column (ProjectLayout.hpp ListColumnsShown);
+    // in the one-column list of the Tall layout at 150% they were squeezed to about 30 px each and ran into each other.
+    const float listColWant[3] = {s_listTypeW * pjScale, s_listSizeW * pjScale, s_listDateW * pjScale};
+    const int listCols = oked::projectlayout::ListColumnsShown(listW, UiPx(120), listColWant);
+    const float colsWant = (listCols >= 1 ? listColWant[0] : 0.0f) + (listCols >= 2 ? listColWant[1] : 0.0f) + (listCols >= 3 ? listColWant[2] : 0.0f);
+    const float colsRoom = std::max(UiPx(60), listW - UiPx(120));
     const float colK = (colsWant > colsRoom ? colsRoom / colsWant : 1.0f) * pjScale;
-    const float kTypeCol = s_listTypeW * colK, kSizeCol = s_listSizeW * colK, kDateCol = s_listDateW * colK;
-    const float nameW = std::clamp(listW * s_listNameFrac, UiPx(120), std::max(UiPx(120), listW - kTypeCol - kSizeCol - kDateCol));
+    const float kTypeCol = listCols >= 1 ? s_listTypeW * colK : 0.0f, kSizeCol = listCols >= 2 ? s_listSizeW * colK : 0.0f,
+                kDateCol = listCols >= 3 ? s_listDateW * colK : 0.0f;
+    const float nameW = listCols < 3 ? std::max(1.0f, listW - kTypeCol - kSizeCol - kDateCol)   // (fewer columns: the name takes the rest)
+                                     : std::clamp(listW * s_listNameFrac, UiPx(120), std::max(UiPx(120), listW - kTypeCol - kSizeCol - kDateCol));
     const float typeOff = nameW;                      // x from a row's left edge
     const float sizeOff = typeOff + kTypeCol;
     const float dateOff = sizeOff + kSizeCol;
     // Column headers for the list view: click Name / Type / Size / Date to sort by it (the sorted column is in the text colour with a
     // small arrow); drag the line between two headers to resize.
-    if (vw == 1) {
+    // (round 22: a list with no room for any column beside the names has no header: "Name" alone took a row from a short panel; the
+    // sort is in "..." > Sort by)
+    if (vw == 1 && listCols >= 1) {
         const ImVec2 h0 = ImGui::GetCursorScreenPos();
         const float hh = ImGui::GetTextLineHeight() + UiPx(8);
         ImDrawList* hdl = ImGui::GetWindowDrawList();
@@ -7937,6 +8009,7 @@ void DrawProject(EditorState& ed) {
         if (names[3].rfind("Date", 0) == 0) names[3] = "Date";   // "Date Modified" is too wide for its column
         const float offs[5] = {0.0f, typeOff, sizeOff, dateOff, dateOff + kDateCol};
         for (int c = 0; c < 4; ++c) {
+            if (c > listCols) continue;   // (a dropped column: no header)
             ImGui::SetCursorScreenPos(ImVec2(h0.x + offs[c], h0.y));
             ImGui::PushID(c);
             if (ImGui::InvisibleButton("##hdr", ImVec2(std::max(8.0f, offs[c + 1] - offs[c] - 6.0f), hh))) { s_sort = c; SaveProjectViewPrefs(); }
@@ -7954,6 +8027,7 @@ void DrawProject(EditorState& ed) {
             }
         }
         for (int b = 1; b < 4; ++b) {   // the borders: drag to resize the column on their left
+            if (b > listCols) continue;
             const float bx = h0.x + offs[b] - 4.0f;
             ImGui::SetCursorScreenPos(ImVec2(bx - 3.0f, h0.y));
             ImGui::PushID(100 + b);
@@ -8082,10 +8156,17 @@ void DrawProject(EditorState& ed) {
     // at least one full row, names included, fits instead of being cut off mid-tile.
     // UI round 21: the tile is the saved size times the UI scale (ProjectLayout.hpp TileSide), so at 150% a name under a tile has the
     // room it has at 100% ("Au...", "E..." under 64 px tiles before); the slider keeps its 48..128 (100%) range.
+    // UI round 22 (ProjectLayout.hpp PlanTile): the name always stays in view (a grid too short for a 40 px tile and its name, the
+    // default dock at 150% in a 1280 x 800 window, showed tiles with no name at all: the tile gets smaller instead); a small tile's
+    // column is at least 56 px times the scale wide so its name shows a few letters; and when the grid is tall enough for a whole
+    // tile and two name lines, every name may use two lines (all tiles keep the same height).
     const float tileLabelH = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + UiPx(10);
-    const float cell = oked::projectlayout::TileSide(s_cell, pjScale, gridAvailH, tileLabelH);
+    const float tileNameNeedH = ImGui::GetStyle().ItemSpacing.y + ImGui::GetTextLineHeight() + UiPx(4);   // (a little slack: the dock can clip a few px)
+    const oked::projectlayout::TilePlan tilePlan =
+        oked::projectlayout::PlanTile(s_cell, pjScale, gridAvailH, ImGui::GetTextLineHeight(), tileLabelH, tileNameNeedH);
+    const float cell = tilePlan.side, tileColW = tilePlan.colW;
     float availW = ImGui::GetContentRegionAvail().x;
-    int cols = (int)(availW / (cell + ImGui::GetStyle().ItemSpacing.x));
+    int cols = (int)(availW / (tileColW + ImGui::GetStyle().ItemSpacing.x));
     if (cols < 1) cols = 1;
     // Selection with modifier keys: Ctrl-click toggles an item in the multi-select
     // set (keeping the others), Shift-click selects the whole visible range from
@@ -8163,7 +8244,7 @@ void DrawProject(EditorState& ed) {
         if (starts("sort:"))  { s_sort = std::clamp(act[5] - '0', 0, 3); SaveProjectViewPrefs(); return; }
         if (starts("tiles:")) {
             const int n = std::clamp(act[6] - '0', 1, 3);
-            s_cell = n == 1 ? 64.0f : n == 2 ? 96.0f : 128.0f; s_view = 0; if (oneCol) { g_view.projectColumns = 2; oneCol = false; SaveSettings(); } SaveProjectViewPrefs();
+            s_cell = n == 1 ? 64.0f : n == 2 ? 96.0f : 128.0f; s_view = 0; if (oneCol && !pjTooNarrow) { g_view.projectColumns = 2; oneCol = false; SaveSettings(); } SaveProjectViewPrefs();
             return;
         }
         if (starts("label:")) {
@@ -8318,7 +8399,7 @@ void DrawProject(EditorState& ed) {
             if (selected.empty() && !shownPaths.empty()) selected = shownPaths.front();
             return;
         }
-        if (act == "view:grid") { s_view = 0; if (oneCol) { g_view.projectColumns = 2; oneCol = false; SaveSettings(); } SaveProjectViewPrefs(); return; }
+        if (act == "view:grid") { s_view = 0; if (oneCol && !pjTooNarrow) { g_view.projectColumns = 2; oneCol = false; SaveSettings(); } SaveProjectViewPrefs(); return; }
         if (act == "view:list") { s_view = 1; SaveProjectViewPrefs(); return; }
         if (act == "up" && dir != root) {
             std::strncpy(dirBuf, dir.parent_path().string().c_str(), sizeof(dirBuf) - 1);
@@ -8424,6 +8505,8 @@ void DrawProject(EditorState& ed) {
         if (vw == 0) {
             // ---- Grid tile (thumbnail / icon + wrapped name) ----
             ImGui::BeginGroup();
+            const ImVec2 tileAt = ImGui::GetCursorScreenPos();   // the column's top-left
+            if (tileColW > cell) ImGui::SetCursorScreenPos(ImVec2(tileAt.x + std::floor((tileColW - cell) * 0.5f), tileAt.y));   // a small tile: in the middle of its column
             ImVec4 cv = ImGui::ColorConvertU32ToFloat4(k.col);
             okay::ui2d::Tex thumb = isDir ? nullptr : ProjectThumb(full);   // from the database's thumbnail cache; the icon shows until it is made
             ImVec4 matCol;
@@ -8487,20 +8570,21 @@ void DrawProject(EditorState& ed) {
                 ImGui::EndDragDropSource();
             }
             if (isDir) AssetDropTarget(fs::path(full));
-            {   // one line, elided to the tile width (the tooltip has the full name), so
-                // a long name can't spill past the row the grid reserved for it
-                std::string lbl = name;
-                if (ImGui::CalcTextSize(lbl.c_str()).x > cell) {
-                    while (lbl.size() > 1 && ImGui::CalcTextSize((lbl + "\xE2\x80\xA6").c_str()).x > cell) {
-                        // drop a whole UTF-8 character (its continuation bytes, then its lead byte)
-                        while (lbl.size() > 1 && ((unsigned char)lbl.back() & 0xC0) == 0x80) lbl.pop_back();
-                        lbl.pop_back();
-                    }
-                    lbl += "\xE2\x80\xA6";
+            {   // the name in the plan's lines (one, or two in a tall grid), cut with "..." to the column's width (the tooltip has the
+                // full name), so a long name can't spill past the room the grid reserved for it. Every tile reserves the same lines.
+                // (ProjectLayout.hpp TileNameLines; round 22. Before, one line cut to the tile's own width, which in a short dock at
+                // 150% was so small that nothing of the name was left.)
+                const std::vector<std::string> lines = oked::projectlayout::TileNameLines(name, tileColW, tilePlan.lines,
+                    [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; });
+                ImGui::SetCursorScreenPos(ImVec2(tileAt.x, ImGui::GetCursorScreenPos().y));   // the name starts at the column's left
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                const float lh = ImGui::GetTextLineHeight();
+                const ImU32 tc = isSel ? ImGui::GetColorU32(AccentCol(1.0f)) : ImGui::GetColorU32(ImGuiCol_Text);
+                for (std::size_t li = 0; li < lines.size(); ++li) {   // (centred under a small tile; else at the left, as before)
+                    const float lx = tileColW > cell ? std::floor((tileColW - ImGui::CalcTextSize(lines[li].c_str()).x) * 0.5f) : 0.0f;
+                    ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + std::max(0.0f, lx), at.y + lh * (float)li), tc, lines[li].c_str());
                 }
-                if (isSel) ImGui::PushStyleColor(ImGuiCol_Text, AccentCol(1.0f));
-                ImGui::TextUnformatted(lbl.c_str());
-                if (isSel) ImGui::PopStyleColor();
+                ImGui::Dummy(ImVec2(tileColW, lh * (float)tilePlan.lines));
             }
             ImGui::EndGroup();
             hov = ImGui::IsItemHovered();
@@ -8569,15 +8653,18 @@ void DrawProject(EditorState& ed) {
             }
             float sizeX = mn.x + sizeOff, typeX = mn.x + typeOff, dateX = mn.x + dateOff;
             // Clip the name so a long filename never runs into the Type column.
-            if (hov && c1.x + 7.0f + ImGui::CalcTextSize(name.c_str()).x > typeX - 6.0f) ImGui::SetTooltip("%s", name.c_str());   // a cut-off name: the whole name
-            dl->PushClipRect(ImVec2(c1.x + 7.0f, mn.y), ImVec2(typeX - 6.0f, mx.y - 0.0f), true);
-            dl->AddText(ImVec2(c1.x + 7.0f, ty), tcol, name.c_str());
-            if (e.missingRefs > 0) DrawBrokenBadge(dl, ImVec2(c1.x + 7.0f + ImGui::CalcTextSize(name.c_str()).x + 12.0f, (mn.y + mx.y) * 0.5f), 6.0f);
+            // (round 22: a cut name ends in "..." instead of being sliced; with no Type column it runs to the row's end)
+            const float nameEnd = listCols >= 1 ? typeX - 6.0f : mx.x - 4.0f;
+            if (hov && c1.x + 7.0f + ImGui::CalcTextSize(name.c_str()).x > nameEnd) ImGui::SetTooltip("%s", name.c_str());   // a cut-off name: the whole name
+            const std::string rowName = oked::projectlayout::ElideName(name, std::max(1.0f, nameEnd - (c1.x + 7.0f)), [](const std::string& t) { return ImGui::CalcTextSize(t.c_str()).x; });
+            dl->PushClipRect(ImVec2(c1.x + 7.0f, mn.y), ImVec2(nameEnd, mx.y - 0.0f), true);
+            dl->AddText(ImVec2(c1.x + 7.0f, ty), tcol, rowName.c_str());
+            if (e.missingRefs > 0) DrawBrokenBadge(dl, ImVec2(c1.x + 7.0f + ImGui::CalcTextSize(rowName.c_str()).x + 12.0f, (mn.y + mx.y) * 0.5f), 6.0f);
             dl->PopClipRect();
-            if (typeX > c1.x + 40.0f) dl->AddText(ImVec2(typeX, ty), dcol, tn.c_str());
-            if (!szs.empty())         dl->AddText(ImVec2(sizeX, ty), dcol, szs.c_str());
+            if (listCols >= 1 && typeX > c1.x + 40.0f) dl->AddText(ImVec2(typeX, ty), dcol, tn.c_str());
+            if (listCols >= 2 && !szs.empty())         dl->AddText(ImVec2(sizeX, ty), dcol, szs.c_str());
             std::string ago = AgoShort(e.modified);
-            if (!ago.empty())         dl->AddText(ImVec2(dateX, ty), dcol, ago.c_str());
+            if (listCols >= 3 && !ago.empty())         dl->AddText(ImVec2(dateX, ty), dcol, ago.c_str());
         }
 
         if (s_scrollToSel && full == selected) { ImGui::SetScrollHereY(0.5f); s_scrollToSel = false; }
@@ -8635,6 +8722,8 @@ void DrawProject(EditorState& ed) {
     // do the same so this is an inspector, not just a bare file list. Nothing
     // selected -> just the item count and clipboard hint. It is a child of its own: in a short dock its lines scroll
     // instead of running past the bottom of the panel.
+    // (round 22: a panel too short for the strip's one line has no strip: DetailsStripHeight gives 0 and the files get the room)
+    if (detailsH > 0.0f) {
     ImGui::Separator();
     ImGui::BeginChild("##details", ImVec2(0, 0), false);
     if (selected.empty()) {
@@ -8783,6 +8872,7 @@ void DrawProject(EditorState& ed) {
         ImGui::EndGroup();
     }
     ImGui::EndChild();   // ##details
+    }   // (detailsH > 0)
 
     // ---- Actions: each one goes through okaypb (safe, undo-able, references kept) ---------
     const bool panelFocus = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput &&
@@ -9082,11 +9172,16 @@ void DrawProject(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Thumbnail size");
             tbNext();
         }
-        if (IconButton("##pview", (s_view == 0 && !oneCol) ? TbIcon::List : TbIcon::Grid, oneCol ? "Grid view (two columns)" : (s_view == 0 ? "List view" : "Grid view"))) {
-            if (oneCol) { g_view.projectColumns = 2; oneCol = false; s_view = 0; SaveSettings(); }   // tiles need the two-column layout
+        ImGui::BeginDisabled(pjTooNarrow);   // (round 22: a panel too narrow for two columns has only the list)
+        if (IconButton("##pview", (s_view == 0 && !oneCol) ? TbIcon::List : TbIcon::Grid,
+                       pjTooNarrow ? nullptr : oneCol ? "Grid view (two columns)" : (s_view == 0 ? "List view" : "Grid view"))) {
+            if (oneCol && !pjTooNarrow) { g_view.projectColumns = 2; oneCol = false; s_view = 0; SaveSettings(); }   // tiles need the two-column layout
             else s_view ^= 1;
             prefsChanged = true;
         }
+        ImGui::EndDisabled();
+        if (pjTooNarrow && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("The panel is too narrow for the folder tree beside the files, so it shows one list.\nWiden it to get the tree and the tiles back.");
         tbNext();
         if (IconButton("##pmore", TbIcon::More, "View options")) ImGui::OpenPopup("##projopts");
         if (ImGui::BeginPopup("##projopts")) {
@@ -9109,6 +9204,7 @@ void DrawProject(EditorState& ed) {
                 pl::Columns pick = now;
                 if (ImGui::MenuItem(pl::ColumnsLabel(pl::Columns::One), nullptr, now == pl::Columns::One)) pick = pl::Columns::One;
                 if (ImGui::MenuItem(pl::ColumnsLabel(pl::Columns::Two), nullptr, now == pl::Columns::Two)) pick = pl::Columns::Two;
+                if (pjTooNarrow) ImGui::TextDisabled("Too narrow for two: one list until wider");
                 if (pick != now) { g_view.projectColumns = pl::ColumnsToInt(pick); oneCol = pick == pl::Columns::One; g_treeFocused = false; SaveSettings(); }
             }
             ImGui::Separator();
@@ -9125,7 +9221,7 @@ void DrawProject(EditorState& ed) {
             ImGui::SliderFloat("##size", &s_cell, 48.0f, 128.0f, "%.0f px");
             prefsChanged |= ImGui::IsItemDeactivatedAfterEdit();
             for (const auto& sz : {std::pair<const char*, float>{"Small", 64.0f}, {"Medium", 96.0f}, {"Large", 128.0f}}) {
-                if (ImGui::SmallButton(sz.first)) { s_cell = sz.second; s_view = 0; if (oneCol) { g_view.projectColumns = 2; oneCol = false; SaveSettings(); } prefsChanged = true; }
+                if (ImGui::SmallButton(sz.first)) { s_cell = sz.second; s_view = 0; if (oneCol && !pjTooNarrow) { g_view.projectColumns = 2; oneCol = false; SaveSettings(); } prefsChanged = true; }
                 ImGui::SameLine();
             }
             ImGui::NewLine();

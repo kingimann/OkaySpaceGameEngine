@@ -508,8 +508,9 @@ int main() {
             CHECK(f.iconOnly[0] && !f.iconOnly[1] && f.iconOnly[2]);
             CHECK_NEAR(f.width[1], full[1], 1e-4);
             CHECK(TotalWidth(f) <= room + 1e-3f);
-            const auto g = FitTabs(full, icon, 3.0f * (pad + close), 1);   // no room for any title: the chosen one goes too
-            CHECK(g.iconOnly[0] && g.iconOnly[1] && g.iconOnly[2]);
+            const auto g = FitTabs(full, icon, 3.0f * (pad + close), 1);   // no room for its title beside the icons: round 22, the others
+            CHECK(g.iconOnly[0] && !g.iconOnly[1] && g.iconOnly[2]);         // leave the strip and the chosen one shows its name, cut
+            CHECK(g.width[0] == 0.0f && g.width[2] == 0.0f); CHECK_NEAR(g.width[1], 3.0f * (pad + close), 1e-3);
         }
         {   // icons only still too wide: every tab is narrower by the same factor and the strip exactly fills the room
             const float room = 2.0f * (pad + close);
@@ -532,6 +533,26 @@ int main() {
         {   // the order of the call does not matter to which tab the person clicked: same widths in, same answer out
             const auto a = FitTabs(full, icon, 300.0f), b = FitTabs(full, icon, 300.0f);
             CHECK(a.iconOnly == b.iconOnly);
+        }
+        {   // UI round 22: icons only still too wide with a chosen tab (the Tall layout's Project strip at 150%, about 175 px): the other
+            // tabs leave the strip (width 0) and the chosen one keeps its name, cut to the room (before: three 58 px tabs, too narrow for
+            // their icons, so nothing but a close cross showed)
+            const auto f = FitTabs(full, icon, 175.0f, 2);
+            CHECK(f.width[0] == 0.0f && f.width[1] == 0.0f && f.iconOnly[0] && f.iconOnly[1]);
+            CHECK(!f.iconOnly[2]); CHECK_NEAR(f.width[2], 175.0f, 1e-3);
+            const auto g = FitTabs(full, icon, full[2] + 64.0f - 1.0f, 2);   // room for the chosen title and almost one icon: the icon goes
+            CHECK(!g.iconOnly[2]); CHECK_NEAR(g.width[2], full[2], 1e-3); CHECK(g.width[0] == 0.0f && g.width[1] == 0.0f);
+            const auto h = FitTabs(full, icon, full[2] + 64.0f + 1.0f, 2);   // ... and with a little more, Console's icon stays
+            CHECK(!h.iconOnly[2] && h.iconOnly[0] && h.width[0] == 64.0f && h.width[1] == 0.0f);
+            CHECK(TotalWidth(h) <= full[2] + 65.0f + 1e-3f);
+            const auto k = FitTabs(full, icon, 40.0f, 0);   // narrower than one icon: the chosen tab alone, made to fit
+            CHECK(k.width[1] == 0.0f && k.width[2] == 0.0f); CHECK_NEAR(TotalWidth(k), 40.0f, 1e-3);
+            for (float room = 0.0f; room < 700.0f; room += 7.0f)
+                for (std::size_t keep = 0; keep < 3; ++keep) {
+                    const auto r = FitTabs(full, icon, room, keep);
+                    CHECK(TotalWidth(r) <= room + 1e-3f);
+                    CHECK(r.width[keep] > 0.0f || room == 0.0f);   // the chosen tab is always in the strip
+                }
         }
         {   // safe with nothing, or no room
             CHECK(FitTabs({}, {}, 100.0f).width.empty());

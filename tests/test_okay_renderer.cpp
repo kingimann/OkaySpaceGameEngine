@@ -112,11 +112,11 @@ int main() {
         CHECK(ctl.Scale() >= 0.7f);
         // The jitter cycle and the drawn size.
         int rw = 0, rh = 0;
-        RenderSize(1920, 1080, 0.5f, rw, rh);
+        DrawnSize(1920, 1080, 0.5f, rw, rh);
         CHECK(rw == 960 && rh == 540);
-        RenderSize(1280, 720, 1.0f, rw, rh);
+        DrawnSize(1280, 720, 1.0f, rw, rh);
         CHECK(rw == 1280 && rh == 720);
-        RenderSize(101, 55, 0.67f, rw, rh);
+        DrawnSize(101, 55, 0.67f, rw, rh);
         CHECK(rw == 68 && rh == 37);
         CHECK(JitterFramesFor(8, 1.0f) == 8 && JitterFramesFor(8, 0.5f) == 32 && JitterFramesFor(8, 0.25f) == 64);
     }

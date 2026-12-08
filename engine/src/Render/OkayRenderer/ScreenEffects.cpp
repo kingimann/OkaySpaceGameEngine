@@ -43,7 +43,7 @@ void TaaJitter(std::uint64_t frame, int count, float* x, float* y) {
     if (y) *y = Halton(i, 3) - 0.5f;
 }
 
-void RenderSize(int w, int h, float scale, int& rw, int& rh) {
+void DrawnSize(int w, int h, float scale, int& rw, int& rh) {
     const float s = std::isfinite(scale) ? std::min(std::max(scale, 0.25f), 1.0f) : 1.0f;
     rw = std::max(1, (int)std::lround((double)w * s));
     rh = std::max(1, (int)std::lround((double)h * s));

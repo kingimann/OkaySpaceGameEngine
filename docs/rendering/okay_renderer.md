@@ -1376,7 +1376,7 @@ TAA was extended in place; no second upscaler.
 
 - **Render scale** (`SceneRenderer::ScreenSettings::upscale`, `UpscaleSettings::renderScale`, 0.5-1, `OKAY_RENDER_SCALE`).
   Only with TAA. `Draw` takes the output's size and draws everything up to and including the post chain at the drawn size
-  (`RenderSize`): the colour pass, motion, SSR, GTAO, the volumetric fog, the clouds and every ray-traced pass with its
+  (`DrawnSize`): the colour pass, motion, SSR, GTAO, the volumetric fog, the clouds and every ray-traced pass with its
   denoiser and GI (they all take the drawn size; the traced history is 32 bytes a drawn pixel). TAA then resolves into the
   output's size: its history is kept at the output's size; the jitter is in drawn pixels and its cycle is longer below
   full scale (`JitterFramesFor`: 8 / scale^2, at most 64); each output pixel takes the drawn sample whose jittered point is

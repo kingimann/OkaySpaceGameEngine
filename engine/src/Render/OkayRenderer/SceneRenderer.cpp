@@ -1903,7 +1903,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_scaleCtl.Reset(std::min(std::max(scale, up.minScale), up.maxScale));
         }
     }
-    RenderSize(outW, outH, scale, w, h);
+    DrawnSize(outW, outH, scale, w, h);
     if (w == outW && h == outH) scale = 1.0f;
     m_lastScale = scale;
     m_stats.renderScale = scale;

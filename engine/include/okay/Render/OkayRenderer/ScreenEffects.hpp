@@ -65,7 +65,7 @@ struct UpscaleSettings {
     float minScale = 0.5f, maxScale = 1.0f;   ///< the dynamic scale's range
 };
 /// The drawn size for an output of `w` x `h` at `scale` (clamped to 0.25 .. 1; at least 1 x 1).
-void RenderSize(int w, int h, float scale, int& rw, int& rh);
+void DrawnSize(int w, int h, float scale, int& rw, int& rh);
 /// The jitter cycle for a render scale: TaaSettings::jitterFrames at full scale, more below it (an output pixel needs
 /// samples from every part of it: base / scale^2, at most 64).
 int JitterFramesFor(int base, float scale);

@@ -43,6 +43,48 @@ void TaaJitter(std::uint64_t frame, int count, float* x, float* y) {
     if (y) *y = Halton(i, 3) - 0.5f;
 }
 
+void RenderSize(int w, int h, float scale, int& rw, int& rh) {
+    const float s = std::isfinite(scale) ? std::min(std::max(scale, 0.25f), 1.0f) : 1.0f;
+    rw = std::max(1, (int)std::lround((double)w * s));
+    rh = std::max(1, (int)std::lround((double)h * s));
+    if (s >= 0.9999f) { rw = std::max(w, 1); rh = std::max(h, 1); }
+}
+
+int JitterFramesFor(int base, float scale) {
+    if (base < 1) base = 1;
+    const float s = std::min(std::max(scale, 0.25f), 1.0f);
+    if (s >= 0.9999f) return base;
+    return std::min(64, (int)std::ceil((double)base / ((double)s * (double)s) - 1e-6));
+}
+
+float RenderScaleController::Update(double frameMs, const UpscaleSettings& s) {
+    const float lo = std::min(std::max(s.minScale, 0.25f), 1.0f), hi = std::min(std::max(s.maxScale, lo), 1.0f);
+    m_scale = std::min(std::max(m_scale, lo), hi);
+    if (!(frameMs > 0.0) || !(s.targetMs > 0.0f)) return m_scale;
+    m_ema = m_ema < 0.0 ? frameMs : m_ema + 0.25 * (frameMs - m_ema);
+    if (m_hold > 0) { --m_hold; return m_scale; }
+    const double target = s.targetMs, ratio = target / m_ema;
+    auto snap = [](double v) { return (float)(std::floor(v * 20.0 + 1e-6) / 20.0); };   // steps of 0.05, never above the need
+    float next = m_scale;
+    if (ratio < 0.92) {   // too slow: the scale the cost model needs, at once
+        next = snap((double)m_scale * std::sqrt(ratio));
+        if (next >= m_scale) next = m_scale - 0.05f;
+    } else if (ratio > 1.08 && m_scale < hi) {   // room: up by at most 0.1, only if the larger size stays under 95 %
+        float up = std::min(snap((double)m_scale * std::sqrt(ratio * 0.95)), m_scale + 0.1f);
+        const double predicted = m_ema * ((double)up * up) / ((double)m_scale * m_scale);
+        if (up > m_scale && predicted <= 0.95 * target) next = up;
+    }
+    next = std::min(std::max(next, lo), hi);
+    if (std::fabs(next - m_scale) > 1e-4f) {
+        // The smoothed time now stands for the new size (the cost model's guess), until frames at that size replace it.
+        m_ema *= ((double)next * next) / ((double)m_scale * m_scale);
+        m_scale = next;
+        m_hold = 8;
+        ++m_changes;
+    }
+    return m_scale;
+}
+
 Mat4 JitterMatrix(float ndcX, float ndcY) {
     Mat4 j;              // identity; column 3 (elements 12, 13) adds w times the offset to x and y
     j.m[12] = ndcX;
@@ -80,6 +122,7 @@ bool ScreenEffects::Init(Device& dev) {
     if (!m_ssr.Build(dev, "ssr")) { m_error = "ssr: " + m_ssr.Error(); m_taa.Destroy(); return false; }
     if (!m_ssrBlur.Build(dev, "ssrblur")) { m_error = "ssrblur: " + m_ssrBlur.Error(); m_taa.Destroy(); m_ssr.Destroy(); return false; }
     m_ssrMask.Build(dev, "ssr", std::string(), {{"MASK", 1.0f}});   // (optional: ray tracing's reflections then trace every pixel)
+    m_sharpen.Build(dev, "sharpen");   // (optional: the render scale's upscale is then not sharpened)
     if (!m_quad.Make(dev)) { m_error = "quad: " + dev.LastError(); m_taa.Destroy(); m_ssr.Destroy(); return false; }
     m_dev = &dev;
     return true;
@@ -87,6 +130,10 @@ bool ScreenEffects::Init(Device& dev) {
 
 void ScreenEffects::Destroy() {
     m_ssrMask.Destroy();
+    m_sharpen.Destroy();
+    if (m_dev && m_sharpOut.Valid()) m_dev->Destroy(m_sharpOut);
+    m_sharpOut = RenderTargetHandle{};
+    m_shw = m_shh = 0;
     if (m_dev && m_maskOut.Valid()) m_dev->Destroy(m_maskOut);
     m_maskOut = RenderTargetHandle{};
     m_mw2 = m_mh2 = 0;
@@ -224,17 +271,20 @@ RenderTargetHandle ScreenEffects::ApplySsr(std::uint16_t& view, TextureHandle fr
     return m_ssrOut;
 }
 
-RenderTargetHandle ScreenEffects::ApplyTaa(std::uint16_t& view, TextureHandle frame, int w, int h, const TaaSettings& s, int slot) {
+RenderTargetHandle ScreenEffects::ApplyTaa(std::uint16_t& view, TextureHandle frame, int w, int h, const TaaSettings& s, int slot,
+                                           int outW, int outH, float jitterX, float jitterY) {
     m_passes = 0;
     if (!m_dev || !frame.Valid() || !m_motion.Valid() || slot < 0 || slot >= kViews) return {};
+    if (outW <= 0 || outH <= 0) { outW = w; outH = h; }
+    const bool up = outW != w || outH != h;
     History& H = m_hist[slot];
-    if (!H.t[0].Valid() || H.w != w || H.h != h) {
+    if (!H.t[0].Valid() || H.w != outW || H.h != outH) {
         for (RenderTargetHandle& t : H.t) if (t.Valid()) { m_dev->Destroy(t); t = RenderTargetHandle{}; }
         RenderTargetDesc d;
-        d.width = w; d.height = h; d.depth = false; d.readBack = true;
+        d.width = outW; d.height = outH; d.depth = false; d.readBack = true;
         H.t[0] = m_dev->CreateRenderTarget(d);
         H.t[1] = m_dev->CreateRenderTarget(d);
-        H.w = w; H.h = h;
+        H.w = outW; H.h = outH;
         H.valid = false;
         if (!H.t[0].Valid() || !H.t[1].Valid()) { m_error = "taa history: " + m_dev->LastError(); return {}; }
     }
@@ -242,14 +292,30 @@ RenderTargetHandle ScreenEffects::ApplyTaa(std::uint16_t& view, TextureHandle fr
     H.cur ^= 1;
     SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
     SamplerDesc linear; linear.clamp = true;
-    m_taa.Uniform4("u_taa", 1.0f / (float)w, 1.0f / (float)h, H.valid ? s.historyWeight : 0.0f, 0.0f);
+    m_taa.Uniform4("u_taa", 1.0f / (float)outW, 1.0f / (float)outH, H.valid ? s.historyWeight : 0.0f, up ? 1.0f : 0.0f);
     m_taa.Uniform4("u_taa2", s.sharpen, 0.0f, 0.0f, 0.0f);
-    m_taa.Texture("cur", frame, nearest);
+    m_taa.Uniform4("u_taa3", 1.0f / (float)w, 1.0f / (float)h, up ? jitterX : 0.0f, up ? jitterY : 0.0f);
+    // Upscaling reads the frame at its texel centres (exact with either filter) and bilinearly where there is no history.
+    m_taa.Texture("cur", frame, up ? linear : nearest);
     m_taa.Texture("hist", m_dev->RenderTargetColor(H.t[prev]), linear);
     m_taa.Texture("motion", m_dev->RenderTargetColor(m_motion), nearest);
-    Pass(view++, H.t[H.cur], w, h, m_taa);
+    Pass(view++, H.t[H.cur], outW, outH, m_taa);
     H.valid = true;
     return H.t[H.cur];
+}
+
+RenderTargetHandle ScreenEffects::ApplySharpen(std::uint16_t& view, TextureHandle frame, int w, int h, int outW, int outH, float strength) {
+    m_passes = 0;
+    if (!m_dev || !frame.Valid() || !m_sharpen.Valid() || outW < 1 || outH < 1) return {};
+    TextureFormat f = m_shf;
+    if (!EnsureFrameTarget(*m_dev, m_sharpOut, m_shw, m_shh, f, outW, outH, TextureFormat::RGBA8)) { m_error = "sharpen target: " + m_dev->LastError(); return {}; }
+    m_shf = f;
+    SamplerDesc sd; sd.clamp = true; sd.linear = w != outW || h != outH;   // the same size: texel centres, exact
+    m_sharpen.Uniform4("u_sharpen", std::min(std::max(strength, 0.0f), 1.0f), 1.0f / (float)outW, 1.0f / (float)outH, 0.0f);
+    m_sharpen.Texture("src", frame, sd);
+    Pass(view++, m_sharpOut, outW, outH, m_sharpen);
+    m_passes = 1;
+    return m_sharpOut;
 }
 
 } // namespace okr

@@ -166,6 +166,10 @@ public:
         std::uint32_t compressedTextures = 0;  ///< pictures block-compressed on the device (DDS)
         std::uint32_t textureRemakes = 0;      ///< pictures made (again) this frame at a new base level
         bool taa = false;                      ///< temporal anti-aliasing resolved this frame
+        float renderScale = 1.0f;              ///< the share of the output's width and height drawn this frame (UpscaleSettings)
+        std::uint32_t renderWidth = 0, renderHeight = 0;   ///< the drawn size (the output's at full scale)
+        bool upscaled = false;                 ///< TAA brought a smaller frame to the output's size
+        bool sharpened = false;                ///< the adaptive sharpening ran after the upscale
         bool ssr = false;                      ///< screen-space reflections drawn this frame
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
         bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
@@ -308,6 +312,7 @@ public:
     struct ScreenSettings {
         AntiAliasing antiAliasing = AntiAliasing::Temporal;  ///< OKAY_ANTIALIAS=taa|msaa|edge|host|off
         TaaSettings taa;
+        UpscaleSettings upscale;                             ///< the render scale, its sharpening, dynamic resolution
         SsrSettings ssr;                                     ///< on; OKAY_SSR=0 turns it off
         VolumetricFogSettings fog;                           ///< on with the scene's fog; OKAY_VOLUMETRIC_FOG=0 turns it off
         SkySettings sky;                                     ///< the physical atmosphere and volumetric clouds; OKAY_ATMOSPHERE=0, OKAY_CLOUDS=0
@@ -470,6 +475,8 @@ private:
     SkySettings m_skyFrame;   // this frame's: ScreenSettings::sky with the scene's sky settings
     ViewState m_views[ScreenEffects::kViews];
     int m_viewSlot = 0;
+    RenderScaleController m_scaleCtl;   // dynamic resolution (UpscaleSettings::dynamic)
+    float m_lastScale = 1.0f;           // the scale the last frame was drawn at
     int PickViewSlot(const Mat4& vp, int w, int h);
     /// The slot PickViewSlot would pick for this camera, without taking one (-1: none matches).
     int FindViewSlot(const Mat4& vp, int w, int h) const;

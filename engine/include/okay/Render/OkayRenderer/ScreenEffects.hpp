@@ -8,6 +8,9 @@
 //    taa.okayshader blends the new frame into the earlier ones read where each pixel was last frame, with the history
 //    clamped to the new frame's 3 x 3 neighbourhood in YCoCg and dropped where it comes from outside the picture. It runs
 //    on the finished display picture (after the post chain), so its history is never touched by the post passes.
+//  * Render scale: the frame may be drawn smaller than the output; TAA then resolves it into the output's size (its
+//    history is at the output's size) and an adaptive sharpening pass follows (sharpen.okayshader); the scale can follow
+//    a frame-time target (RenderScaleController).
 //  * Screen-space reflections (SSR): ssr.okayshader marches the reflected view ray through the motion pass's distances;
 //    where it hits, what it hits takes the place of the sky term lit.okayshader added (the same weight: the motion pass's
 //    MODE 2), where it misses lit's sky term stays. Before the post chain.
@@ -50,6 +53,43 @@ struct TaaSettings {
     float historyWeight = 0.9f;   ///< how much of the history a pixel keeps each frame (0.9: about the last 10 frames)
     float sharpen = 0.25f;        ///< 0 off .. 1 strong: the new frame's unsharp mask before it is blended in
     int jitterFrames = 8;         ///< the Halton cycle's length
+};
+
+/// Drawing below the output's size and bringing it back with TAA (docs/rendering/okay_renderer.md, "Render scale and dynamic
+/// resolution"). Only with temporal anti-aliasing: TAA's jittered history is what puts the detail back.
+struct UpscaleSettings {
+    float renderScale = 1.0f;     ///< the share of the output's width and height drawn, 0.5 .. 1 (OKAY_RENDER_SCALE: 0.5 or 50)
+    float sharpen = 0.35f;        ///< the adaptive sharpening after the upscale, 0 off .. 1 (OKAY_SHARPEN); only below full scale
+    bool dynamic = false;         ///< the scale follows `targetMs` (RenderScaleController; OKAY_DYNAMIC_RESOLUTION=<ms>)
+    float targetMs = 16.7f;       ///< the frame time the dynamic scale aims for
+    float minScale = 0.5f, maxScale = 1.0f;   ///< the dynamic scale's range
+};
+/// The drawn size for an output of `w` x `h` at `scale` (clamped to 0.25 .. 1; at least 1 x 1).
+void RenderSize(int w, int h, float scale, int& rw, int& rh);
+/// The jitter cycle for a render scale: TaaSettings::jitterFrames at full scale, more below it (an output pixel needs
+/// samples from every part of it: base / scale^2, at most 64).
+int JitterFramesFor(int base, float scale);
+
+/// Dynamic resolution: the render scale that keeps the frame time near a target. Its own design, from the general method
+/// of a smoothed feedback loop with a dead band: the frame time is smoothed (an exponential moving average); inside
+/// +/-8 % of the target nothing changes; above it the scale goes down at once by what the cost model (time proportional
+/// to the pixels drawn, so to scale^2) says is needed; below it the scale goes up only when the larger size is predicted
+/// to stay under 95 % of the target, and by at most 0.1; after every change it waits 8 frames (the smoothed time has to
+/// see the new size). Steps of 0.05, so the sizes repeat and the targets made for them are kept.
+class RenderScaleController {
+public:
+    /// One frame's time (GPU time where the device measures it, else the device's CPU time; <= 0: unknown, nothing
+    /// changes). Returns the scale for the next frame.
+    float Update(double frameMs, const UpscaleSettings& s);
+    float Scale() const { return m_scale; }
+    double Smoothed() const { return m_ema; }
+    int Changes() const { return m_changes; }
+    void Reset(float scale) { m_scale = scale; m_ema = -1.0; m_hold = 0; }
+private:
+    float m_scale = 1.0f;
+    double m_ema = -1.0;
+    int m_hold = 0;
+    int m_changes = 0;
 };
 
 struct SsrSettings {
@@ -96,7 +136,13 @@ public:
     static constexpr int kViews = 4;
     /// TAA of the display picture `frame` (RGBA8, w x h) into the slot's next history target; returns it (the frame to show;
     /// it can be read back). The history starts again when the size changes or after ResetHistory.
-    RenderTargetHandle ApplyTaa(std::uint16_t& view, TextureHandle frame, int w, int h, const TaaSettings& s, int slot = 0);
+    /// Upscaling: the frame is `w` x `h` and the history and the result `outW` x `outH` (0: the frame's size), `jitterX` /
+    /// `jitterY` this frame's jitter in the frame's pixels (TaaJitter). The history starts again when the output size changes.
+    RenderTargetHandle ApplyTaa(std::uint16_t& view, TextureHandle frame, int w, int h, const TaaSettings& s, int slot = 0,
+                                int outW = 0, int outH = 0, float jitterX = 0.0f, float jitterY = 0.0f);
+    /// Adaptive sharpening (sharpen.okayshader) of `frame` (`w` x `h`) into an `outW` x `outH` RGBA8 target that can be read
+    /// back; a smaller frame is upscaled bilinearly on the way. Returns it (invalid on failure).
+    RenderTargetHandle ApplySharpen(std::uint16_t& view, TextureHandle frame, int w, int h, int outW, int outH, float strength);
     void ResetHistory(int slot) { if (slot >= 0 && slot < kViews) m_hist[slot].valid = false; }
     void ResetHistory() { for (auto& h : m_hist) h.valid = false; }
     int LastPasses() const { return m_passes; }
@@ -112,6 +158,10 @@ private:
     bool BlurChain(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, RenderTargetHandle atlas, int atlasCopies);
     Device* m_dev = nullptr;
     PassProgram m_taa, m_ssr, m_ssrBlur;
+    PassProgram m_sharpen;               // sharpen.okayshader (optional: without it the upscale is not sharpened)
+    RenderTargetHandle m_sharpOut;
+    int m_shw = 0, m_shh = 0;
+    TextureFormat m_shf = TextureFormat::RGBA8;
     PassProgram m_ssrMask;               // ssr.okayshader MASK
     RenderTargetHandle m_maskOut;
     int m_mw2 = 0, m_mh2 = 0;

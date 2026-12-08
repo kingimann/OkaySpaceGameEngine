@@ -2744,6 +2744,116 @@ int main() {
         sc->Screen() = keep;
     }
 
+    TEST_STEP("render scale: at 50 % TAA brings the edges close to a full-size frame's; a moving box leaves no trail");
+    {
+        // A rotated white box and thin bars: the 16-sample reference at 64 x 64, TAA at full size, and TAA drawing a 32 x 32
+        // frame upscaled to 64 x 64. Edge pixels (where the reference is between white and background) compared.
+        SceneRenderer* sc = r->Scene3D();
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const float black[4] = {0, 0, 0, 1};
+        Scene s{"upscale"};
+        GameObject* q = s.CreateGameObject("Box");
+        auto* mr = q->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::Cube(1.0f);
+        mr->unlit = true;
+        mr->color = Color::FromBytes(240, 240, 240);
+        q->transform->localRotation = Quat::Euler(0.0f, 0.0f, 23.0f);
+        q->transform->localScale = Vec3{0.8f, 0.8f, 0.8f};
+        // Thin bars beside it, about 1.3 output pixels wide and 4 apart (two drawn pixels apart at 50 %, the most a drawn
+        // frame can show): one drawn frame catches them or not; the jittered history puts them back.
+        for (int k = 0; k < 5; ++k) {
+            GameObject* bar = s.CreateGameObject("Bar");
+            auto* bm = bar->AddComponent<MeshRenderer>();
+            bm->mesh = Mesh::Cube(1.0f);
+            bm->unlit = true;
+            bm->color = Color::FromBytes(240, 240, 240);
+            bar->transform->localPosition = Vec3{0.7f + 0.18f * (float)k, 0.0f, 0.0f};
+            bar->transform->localScale = Vec3{0.06f, 2.4f, 0.1f};
+            bar->transform->localRotation = Quat::Euler(0.0f, 0.0f, 4.0f);
+        }
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const Vec3 eye{0, 0, 4};
+        const int W = 64;
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0.4f, 0, 0}, Vec3{0, 1, 0});
+        auto frame = [&](int size) { return rhitest::Bytes(r->RenderScene(s, vp, eye, size, size, black), size, size); };
+        sc->Screen().antiAliasing = AntiAliasing::Off;
+        const std::vector<std::uint8_t> big = frame(W * 4);
+        std::vector<std::uint8_t> ref((std::size_t)W * W * 4, 255);
+        for (int y = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x)
+                for (int k = 0; k < 3; ++k) {
+                    int sum = 0;
+                    for (int yy = 0; yy < 4; ++yy) for (int xx = 0; xx < 4; ++xx) sum += big[(((std::size_t)(y * 4 + yy) * W * 4) + (std::size_t)(x * 4 + xx)) * 4 + k];
+                    ref[((std::size_t)y * W + x) * 4 + k] = (std::uint8_t)((sum + 8) / 16);
+                }
+        auto edgeError = [&](const std::vector<std::uint8_t>& px, int* count) {
+            double e = 0; int n = 0;
+            for (std::size_t i = 0; i < ref.size(); i += 4)
+                if (ref[i] > 20 && ref[i] < 220) { e += std::abs((int)px[i] - (int)ref[i]); ++n; }
+            if (count) *count = n;
+            return n ? e / n : 0.0;
+        };
+        sc->Screen().antiAliasing = AntiAliasing::Temporal;
+        std::vector<std::uint8_t> native, first, half, halfPlain;
+        for (int f = 0; f < 64; ++f) native = frame(W);
+        const SceneRenderer::Stats stNative = sc->LastStats();
+        sc->Screen().antiAliasing = AntiAliasing::Off;   // (one frame without TAA: its history starts again)
+        frame(W);
+        sc->Screen().antiAliasing = AntiAliasing::Temporal;
+        sc->Screen().upscale.renderScale = 0.5f;
+        sc->Screen().upscale.sharpen = 0.0f;
+        for (int f = 0; f < 64; ++f) { halfPlain = frame(W); if (f == 0) first = halfPlain; }
+        sc->Screen().upscale.sharpen = UpscaleSettings().sharpen;
+        for (int f = 0; f < 64; ++f) half = frame(W);
+        const SceneRenderer::Stats stHalf = sc->LastStats();
+        int edges = 0;
+        const double eNative = edgeError(native, &edges), eFirst = edgeError(first, nullptr), eHalf = edgeError(half, nullptr),
+                     ePlain = edgeError(halfPlain, nullptr);
+        std::printf("  edge pixels against the 16-sample reference (%d): TAA at full size %.1f; at 50 %% (32 x 32 drawn): first frame"
+                    " %.1f, after 64 frames %.1f without sharpening, %.1f with it; drawn %u x %u, upscaled %s, sharpened %s, scale %.2f\n",
+                    edges, eNative, eFirst, ePlain, eHalf, stHalf.renderWidth, stHalf.renderHeight, stHalf.upscaled ? "yes" : "no",
+                    stHalf.sharpened ? "yes" : "no", stHalf.renderScale);
+        CHECK(stNative.renderScale == 1.0f && stNative.renderWidth == (std::uint32_t)W && !stNative.upscaled && !stNative.sharpened);
+        CHECK(stHalf.taa && stHalf.upscaled && stHalf.sharpened && stHalf.renderWidth == (std::uint32_t)W / 2 && stHalf.renderHeight == (std::uint32_t)W / 2);
+        CHECK(edges > 20);
+        CHECK(ePlain < eFirst * 0.75);           // the history gathered the jittered samples: far closer than one upscaled frame
+        CHECK(ePlain < eNative + 12.0);          // and close to TAA at full size
+        CHECK(eHalf < eNative + 14.0);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_upscale_box_native.png", rhitest::FlipRows(native.data(), W, W), W, W);
+            rhitest::SaveUpright(std::string(shots) + "/okr_upscale_box_half_first.png", rhitest::FlipRows(first.data(), W, W), W, W);
+            rhitest::SaveUpright(std::string(shots) + "/okr_upscale_box_half.png", rhitest::FlipRows(half.data(), W, W), W, W);
+        }
+        // A box moving right by 1.5 output pixels a frame at 50 %: the background it left must be the background again.
+        for (const auto& up : s.Objects()) if (up->name == "Bar") up->active = false;
+        std::vector<std::uint8_t> moving, still;
+        int ghosts = 0, worst = 0;
+        for (int f = 0; f < 24; ++f) {
+            q->transform->localPosition = Vec3{-1.2f + 0.06f * (float)f, 0, 0};
+            moving = frame(W);
+        }
+        sc->Screen().antiAliasing = AntiAliasing::Off;
+        still = frame(W);
+        for (int y = 1; y < W - 1; ++y)
+            for (int x = 1; x < W - 1; ++x) {
+                bool nearBox = false;   // more than two pixels from the box where it ended
+                for (int dy = -2; dy <= 2 && !nearBox; ++dy)
+                    for (int dx = -2; dx <= 2 && !nearBox; ++dx) {
+                        const int xx = std::min(std::max(x + dx, 0), W - 1), yy = std::min(std::max(y + dy, 0), W - 1);
+                        nearBox = still[((std::size_t)yy * W + xx) * 4] > 10;
+                    }
+                if (nearBox) continue;
+                const int v = moving[((std::size_t)y * W + x) * 4];
+                worst = std::max(worst, v);
+                ghosts += v > 24;
+            }
+        std::printf("  moving box at 50 %%: %d background pixels brighter than 24 (brightest %d) behind it\n", ghosts, worst);
+        CHECK(ghosts == 0);
+        q->transform->localPosition = Vec3{0, 0, 0};
+        sc->Screen() = keep;
+    }
+
     TEST_STEP("the defaults: TAA and SSR on, the picture close to the host's mode; OKAY_ANTIALIAS / OKAY_SSR go back");
     {
         SceneRenderer* sc = r->Scene3D();
@@ -5273,6 +5383,98 @@ int main() {
             rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gi_fog.png", rhitest::FlipRows(on.data(), W, H), W, H);
             rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gi_fog_off.png", rhitest::FlipRows(off.data(), W, H), W, H);
         }
+    }
+
+    TEST_STEP("render scale: the traced passes, their denoiser, SSR and the volumetric fog run at the drawn size and are upscaled");
+    if (SceneRenderer* sc = r->Scene3D()) {
+        // A mirror floor, a red box and a green ball on it, the sun low with traced soft shadows, fog in the air. Drawn at
+        // 100 % and at 50 %: the traced shadow, the reflection and the fog land in the same places, and the traced passes
+        // (their history: 32 bytes a drawn pixel) and SSR ran at the drawn size.
+        const SceneRenderer::ScreenSettings keep = sc->Screen();
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        auto build = [&](Scene& s) {
+            GameObject* floor = s.CreateGameObject("Floor");
+            auto* fr = floor->AddComponent<MeshRenderer>();
+            fr->mesh = Mesh::Cube(1.0f);
+            fr->color = Color::FromBytes(200, 200, 205);
+            fr->metallic = 1.0f; fr->specular = 1.0f; fr->shininess = 2000.0f;
+            floor->transform->localPosition = Vec3{0, -0.1f, 0};
+            floor->transform->localScale = Vec3{40, 0.2f, 40};
+            GameObject* box = s.CreateGameObject("Red");
+            auto* br = box->AddComponent<MeshRenderer>();
+            br->mesh = Mesh::Cube(1.0f);
+            br->color = Color::FromBytes(220, 40, 30);
+            box->transform->localPosition = Vec3{-1.2f, 0.75f, -1.0f};
+            box->transform->localScale = Vec3{1.5f, 1.5f, 1.5f};
+            GameObject* ball = s.CreateGameObject("Green");
+            auto* gm = ball->AddComponent<MeshRenderer>();
+            gm->mesh = Mesh::Sphere(0.5f, 32, 24);
+            gm->color = Color::FromBytes(40, 190, 70);
+            ball->transform->localPosition = Vec3{1.4f, 0.6f, 0.3f};
+            ball->transform->localScale = Vec3{1.2f, 1.2f, 1.2f};
+            rtSun(s, 35.0f, 150.0f, 0.4f);
+            s.renderSettings.skybox = false;
+            s.renderSettings.fog = true;
+            s.renderSettings.fogMode = Scene::RenderSettings::FogExponential;
+            s.renderSettings.fogDensity = 0.03f;
+            s.renderSettings.fogColor = Color::FromBytes(150, 160, 175);
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+        };
+        sc->Screen().antiAliasing = AntiAliasing::Temporal;
+        sc->Screen().ssr.on = true;
+        sc->Screen().fog.on = true;
+        auto draw = [&](int W, int H, float scale, int frames, SceneRenderer::Stats* st) {
+            Scene s{"upscale rt"};
+            build(s);
+            sc->Screen().upscale.renderScale = scale;
+            const Vec3 eye{0, 2.4f, 6.5f};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0.4f, -0.5f}, Vec3{0, 1, 0});
+            std::vector<std::uint8_t> px;
+            for (int f = 0; f < frames; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            if (st) *st = sc->LastStats();
+            return px;
+        };
+        const int W = 160, H = 120;
+        SceneRenderer::Stats full{}, half{};
+        const std::vector<std::uint8_t> a = draw(W, H, 1.0f, 32, &full);
+        const std::vector<std::uint8_t> b = draw(W, H, 0.5f, 64, &half);
+        // Compared over 8 x 8 blocks (the upscale may move an edge by a pixel, not a shadow or a reflection).
+        double worst = 0.0, mean = 0.0;
+        int blocks = 0;
+        for (int by = 0; by + 8 <= H; by += 8)
+            for (int bx = 0; bx + 8 <= W; bx += 8) {
+                double sa = 0, sb = 0;
+                for (int y = by; y < by + 8; ++y)
+                    for (int x = bx; x < bx + 8; ++x) { sa += Luma(a, ((std::size_t)y * W + x) * 4); sb += Luma(b, ((std::size_t)y * W + x) * 4); }
+                const double d = std::fabs(sa - sb) / 64.0;
+                worst = std::max(worst, d); mean += d; ++blocks;
+            }
+        mean /= std::max(blocks, 1);
+        std::printf("  100 %%: traced %s, SSR %s, volumetric fog %s, denoise history %llu bytes; 50 %%: drawn %u x %u, traced %s, SSR %s,"
+                    " volumetric fog %s, upscaled %s, history %llu bytes (%.1f a drawn pixel); 8 x 8 blocks' brightness against 100 %%:"
+                    " mean %.2f, largest %.2f\n", full.rayTraced ? "yes" : "no", full.ssr ? "yes" : "no", full.volumetricFog ? "yes" : "no",
+                    (unsigned long long)full.rtHistoryBytes, half.renderWidth, half.renderHeight, half.rayTraced ? "yes" : "no",
+                    half.ssr ? "yes" : "no", half.volumetricFog ? "yes" : "no", half.upscaled ? "yes" : "no",
+                    (unsigned long long)half.rtHistoryBytes, (double)half.rtHistoryBytes / ((double)half.renderWidth * half.renderHeight), mean, worst);
+        CHECK(full.rayTraced && full.ssr && full.volumetricFog && !full.upscaled && full.rtHistoryBytes == 32ull * W * H);
+        CHECK(half.rayTraced && half.ssr && half.volumetricFog && half.upscaled);
+        CHECK(half.renderWidth == (std::uint32_t)W / 2 && half.rtHistoryBytes == 32ull * (W / 2) * (H / 2));
+        CHECK(mean < 4.0 && worst < 20.0);
+        if (shots) {   // the owner's pictures: 1280 x 720 at 100 %, at 50 % with and without the sharpening
+            const int SW = 1280, SH = 720;
+            const std::vector<std::uint8_t> p100 = draw(SW, SH, 1.0f, 24, nullptr);
+            sc->Screen().upscale.sharpen = 0.0f;
+            const std::vector<std::uint8_t> p50plain = draw(SW, SH, 0.5f, 48, nullptr);
+            sc->Screen().upscale.sharpen = UpscaleSettings().sharpen;
+            const std::vector<std::uint8_t> p50 = draw(SW, SH, 0.5f, 48, nullptr);
+            rhitest::SaveUpright(std::string(shots) + "/okr_upscale_scene_100.png", rhitest::FlipRows(p100.data(), SW, SH), SW, SH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_upscale_scene_50_nosharpen.png", rhitest::FlipRows(p50plain.data(), SW, SH), SW, SH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_upscale_scene_50.png", rhitest::FlipRows(p50.data(), SW, SH), SW, SH);
+        }
+        ShadowsEnabled() = wasOn;
+        sc->Screen() = keep;
     }
 
     TEST_STEP("ray tracing: large pictures for people to look at (only with OKAY_TEST_SHOTS)");

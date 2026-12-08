@@ -1,0 +1,520 @@
+module engine.okayinput.pad_profiles
+import engine.okayinput.actions as a
+import engine.okayinput.controller_mapping as cm
+import engine.okayinput.gamepad_info as gi
+import engine.okayinput.keys as k
+import engine.okayinput.text_bytes as tb
+
+// OkayInput's per-controller profiles in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note
+// 97.3 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++ okayinput/src/PadProfiles.cpp:
+// what the engine knows about each controller slot (who it is, which mapping drives it, its raw and logical state, its
+// battery and extras), connecting and disconnecting with the notices, Controller Setup per slot and keeping its result
+// (SaveSetup, ClearSaved, HasSaved, SaveMapping, LoadMapping), the texts for people (ButtonName, BindingLabel, Describe,
+// RawText, BatteryText) and the requests the host takes (lightbar colour, trigger rumble, slot swap, mirrored
+// triggers). No device is read and nothing is stored: the C++ statics are one Profiles value here, the Prefs entries the
+// C++ reads and writes ("padmap.<device key>") are its `store` (the C++ glue keeps them in step with Prefs), and the
+// notices it hands to the toast handler or the host's toast are its `toasts`. What Input says about the game's pad
+// family and the last controller used comes in as numbers. tests/okayscript_compare/interop/okayinput_profiles_compare.cpp
+// checks both give the same results. Written from our own C++; our own code.
+
+public const int SLOTS = 8
+
+public struct Profile : Copying {
+    public bool present
+    public int instanceId = -1
+    public gi.Identity id
+    public gi.Info info
+    public string deviceKey
+    public int mapSource
+    public cm.Mapping mapping
+    public bool useMapping
+    public bool hostMapped = true
+    public cm.Mapping generic
+    public cm.Raw raw
+    public cm.Logical logical
+    public int power = -1
+    public int touchpads
+    public bool hostGyro
+    public bool hostAccel
+    public bool hostTriggerRumble
+}
+
+public struct Event : Copying {
+    public bool connected = true
+    public int slot
+    public string name
+    public string familyName
+    public string text
+}
+
+// One stored setting: its key ("padmap.<device key>") and text.
+public struct Stored : Copying {
+    public string key
+    public string text
+}
+
+public struct Profiles {
+    public List<Profile> pads
+    public List<cm.Setup> setup
+    public List<Event> events
+    public List<string> toasts
+    public bool[8] lightPending
+    public int[24] light
+    public bool mirror
+    public bool[8] trigPending
+    public float[24] trig
+    public bool swapPending
+    public int swapA
+    public int swapB
+    public List<Stored> store
+}
+
+public function NewProfiles() -> Profiles {
+    Profiles s = Profiles()
+    for (int i = 0; i < SLOTS; i++) {
+        s.pads.Push(Profile())
+        s.setup.Push(cm.Setup())
+    }
+    return s
+}
+// Forget everything but the store (the C++ Reset leaves Prefs alone).
+public function Reset(ref Profiles s) {
+    List<Stored> keep = s.store.Copy()
+    s = NewProfiles()
+    s.store = keep
+}
+
+function Ok(int slot) -> bool { return slot >= 0 && slot < SLOTS }
+function U(int slot) -> unsigned long { return slot as unsigned long }
+
+// ---- the store
+
+function StoreAt(Profiles s, string_view key) -> long {
+    for (unsigned long i = 0; i < s.store.Length(); i++) {
+        if (s.store[i].key.AsStr() == key) { return i as long }
+    }
+    return -1
+}
+function MapKey(string_view key) -> string {
+    string m = string("padmap.")
+    m.Append(key)
+    return m
+}
+public function SetStored(ref Profiles s, string_view key, string_view text) {
+    long i = StoreAt(s, key)
+    if (i >= 0) {
+        s.store.At(i as unsigned long).text = string(text)
+    } else {
+        s.store.Push(Stored { key = string(key), text = string(text) })
+    }
+}
+public function DeleteStored(ref Profiles s, string_view key) {
+    long i = StoreAt(s, key)
+    if (i >= 0) { s.store.RemoveAt(i as unsigned long) }
+}
+// Save / load a mapping by device key ("padmap.<key>").
+public function SaveMapping(ref Profiles s, string_view key, cm.Mapping m) {
+    string t = string()
+    cm.Serialize(m, ref t)
+    SetStored(ref s, MapKey(key), t)
+}
+public function LoadMapping(Profiles s, string_view key, ref cm.Mapping out) -> bool {
+    long i = StoreAt(s, MapKey(key))
+    if (i < 0) { return false }
+    return cm.Parse(s.store[i as unsigned long].text, ref out)
+}
+
+// ---- host side
+
+function Notify(ref Profiles s, Event e) {
+    if (s.events.Length() >= 16) { s.events.RemoveAt(0) }
+    s.toasts.Push(e.text.Copy())
+    s.events.Push(e.Copy())
+}
+
+function SlotText(ref string t, int slot) {
+    t.Append("Controller ")
+    t.AppendI64((slot as long) + 1)
+}
+
+// A controller took `slot`: the saved mapping for this device, else the host's own layout (builtinMapped), else a
+// generic one built from `idle`.
+public function Connect(ref Profiles s, int slot, int instanceId, gi.Identity id, cm.Raw idle, bool builtinMapped, bool notify) {
+    if (!Ok(slot)) { return }
+    Profile p = Profile()
+    p.present = true
+    p.instanceId = instanceId
+    p.id = id.Copy()
+    p.hostMapped = builtinMapped
+    gi.Identity ident = id.Copy()
+    ident.axes = idle.axes.Length() as int
+    ident.buttons = idle.buttons.Length() as int
+    ident.hats = idle.hats.Length() as int
+    p.info = gi.Classify(ident)
+    string key = string()
+    cm.DeviceKey(id.vendor, id.product, ident.axes, ident.buttons, ident.hats, ref key)
+    p.deviceKey = key
+    p.raw = idle.Copy()
+    p.generic = cm.BuildGeneric(idle)
+    cm.Mapping saved = cm.Mapping()
+    if (LoadMapping(s, p.deviceKey, ref saved)) {
+        p.mapping = saved
+        p.mapSource = cm.MAP_USER
+        p.useMapping = true
+    } else if (!builtinMapped) {
+        p.mapping = p.generic
+        p.mapSource = cm.MAP_GENERIC
+        p.useMapping = true
+    } else {
+        p.mapSource = cm.MAP_BUILTIN
+    }
+    Event e = Event()
+    e.connected = true
+    e.slot = slot
+    e.name = id.name.Copy()
+    e.familyName = p.info.familyName.Copy()
+    SlotText(ref e.text, slot)
+    e.text.Append(" connected: ")
+    e.text.Append(if (id.name.Length() == 0) p.info.familyName.AsStr() else id.name.AsStr())
+    s.pads.At(U(slot)) = p
+    s.setup.At(U(slot)) = cm.Setup()
+    if (notify) { Notify(ref s, e) }
+}
+
+public function Disconnect(ref Profiles s, int slot, bool notify) {
+    if (!Ok(slot) || !s.pads[U(slot)].present) { return }
+    Event e = Event()
+    e.connected = false
+    e.slot = slot
+    e.name = s.pads[U(slot)].id.name.Copy()
+    e.familyName = s.pads[U(slot)].info.familyName.Copy()
+    SlotText(ref e.text, slot)
+    e.text.Append(" disconnected: ")
+    string who = if (e.name.Length() == 0) e.familyName.Copy() else e.name.Copy()
+    e.text.Append(who)
+    s.pads.At(U(slot)) = Profile()
+    s.setup.At(U(slot)) = cm.Setup()
+    if (notify) { Notify(ref s, e) }
+}
+
+// Once per frame per slot: the raw state and battery. Also drives Controller Setup.
+public function Update(ref Profiles s, int slot, cm.Raw raw, int power) {
+    if (!Ok(slot) || !s.pads[U(slot)].present) { return }
+    {
+        ref var p = s.pads.At(U(slot))
+        p.raw = raw.Copy()
+        p.power = power
+    }
+    if (s.setup[U(slot)].active) {
+        ref var su = s.setup.At(U(slot))
+        cm.Feed(ref su, raw)
+    }
+    {
+        ref var p = s.pads.At(U(slot))
+        if (p.useMapping) { p.logical = cm.Apply(p.mapping, raw) }
+    }
+}
+
+// What the host fills in through Edit for Describe: touchpads and the sensors it can read.
+public function SetExtras(ref Profiles s, int slot, int touchpads, bool gyro, bool accel, bool triggerRumble) {
+    if (!Ok(slot)) { return }
+    ref var p = s.pads.At(U(slot))
+    p.touchpads = touchpads
+    p.hostGyro = gyro
+    p.hostAccel = accel
+    p.hostTriggerRumble = triggerRumble
+}
+
+// The mapping FeedPadAt applies for this slot; false to use the host's own layout.
+public function MappingOf(Profiles s, int slot, ref cm.Mapping out) -> bool {
+    if (!Ok(slot)) { return false }
+    if (!s.pads[U(slot)].present || !s.pads[U(slot)].useMapping) { return false }
+    out = s.pads[U(slot)].mapping
+    return true
+}
+
+// ---- readers
+
+// A pad button as this controller names it; `inputFamily` is Input::GamepadFamily of the slot (of slot 0 when the slot
+// is not one), for an empty slot.
+public function ButtonName(Profiles s, int slot, int b, int inputFamily, ref string out) {
+    if (Ok(slot) && s.pads[U(slot)].present) {
+        out.Append(gi.PadButtonName(b, s.pads[U(slot)].info.family))
+        return
+    }
+    int f = if (inputFamily == k.FAMILY_PLAYSTATION) gi.DUALSENSE else if (inputFamily == k.FAMILY_SWITCH) gi.SWITCH_PRO else gi.UNKNOWN
+    out.Append(gi.PadButtonName(b, f))
+}
+
+// An action's binding as the connected controller names it. `lastPad` is Input::LastGamepad(), `lastFamily`
+// Input::GamepadFamily(Input::LastGamepad()).
+public function BindingLabel(Profiles s, a.Binding b, int lastPad, int lastFamily, ref string out) {
+    if (b.kind != a.PAD_BUTTON) {
+        a.Label(b, lastFamily, ref out)
+        return
+    }
+    int slot = -1
+    if (b.player > 0 && Ok(b.player) && s.pads[U(b.player)].present) {
+        slot = b.player
+    } else if (Ok(lastPad) && s.pads[U(lastPad)].present) {
+        slot = lastPad
+    } else {
+        for (int i = 0; i < SLOTS && slot < 0; i++) {
+            if (s.pads[U(i)].present) { slot = i }
+        }
+    }
+    if (slot < 0) {
+        a.Label(b, k.FAMILY_XBOX, ref out)
+        return
+    }
+    out.Append(gi.PadButtonName(b.code, s.pads[U(slot)].info.family))
+    if (b.player > 0) {
+        out.Append(" (Pad ")
+        out.AppendI64((b.player as long) + 1)
+        out.PushByte(41)
+    }
+}
+
+function PowerName(int p) -> string_view {
+    switch (p) {
+        case 0: return "empty"
+        case 1: return "low"
+        case 2: return "medium"
+        case 3: return "full"
+        case 4: return "wired"
+        default: return "unknown"
+    }
+}
+public function BatteryText(Profiles s, int slot) -> string_view {
+    return if (Ok(slot)) PowerName(s.pads[U(slot)].power) else "unknown"
+}
+
+function Add(ref string ex, bool on, string_view n) {
+    if (!on) { return }
+    if (ex.Length() > 0) { ex.Append(", ") }
+    ex.Append(n)
+}
+
+// Several lines for the Controller station or a bug report.
+public function Describe(Profiles s, int slot, ref string o) {
+    if (!Ok(slot) || !s.pads[U(slot)].present) {
+        SlotText(ref o, slot)
+        o.Append(": none connected")
+        return
+    }
+    Profile p = s.pads[U(slot)].Copy()
+    SlotText(ref o, slot)
+    o.Append(": ")
+    o.Append(if (p.id.name.Length() == 0) "(no name)" else p.id.name.AsStr())
+    o.Append("\nids ")
+    gi.FormatUsbId(p.id.vendor, p.id.product, ref o)
+    o.Append("  sdl type ")
+    o.AppendI64(p.id.sdlType as long)
+    o.Append("  family ")
+    o.Append(p.info.familyName)
+    if (!p.info.recognised) { o.Append(" (not recognised: generic)") }
+    o.Append("  found by ")
+    o.Append(p.info.matchedBy)
+    o.Append("\nmapping ")
+    o.Append(cm.MapSourceName(p.mapSource))
+    o.Append("  key ")
+    o.Append(p.deviceKey)
+    o.Append("  raw ")
+    o.AppendU64(p.raw.axes.Length())
+    o.Append(" axes ")
+    o.AppendU64(p.raw.buttons.Length())
+    o.Append(" buttons ")
+    o.AppendU64(p.raw.hats.Length())
+    o.Append(" hats  battery ")
+    o.Append(BatteryText(s, slot))
+    string ex = string()
+    Add(ref ex, p.info.touchpad, "touchpad")
+    Add(ref ex, p.info.gyro, "gyro")
+    Add(ref ex, p.info.lightbar, "lightbar")
+    Add(ref ex, p.info.playerLeds, "player LEDs")
+    Add(ref ex, p.info.adaptiveTriggers, "adaptive triggers")
+    Add(ref ex, p.info.triggerRumble, "trigger rumble")
+    Add(ref ex, p.info.hdHaptics, "HD haptics")
+    o.Append("\nhas: ")
+    o.Append(if (ex.Length() == 0) "rumble only" else ex.AsStr())
+    ex = string()
+    Add(ref ex, p.touchpads > 0, "touchpad")
+    Add(ref ex, p.hostGyro, "gyro")
+    Add(ref ex, p.hostAccel, "accelerometer")
+    Add(ref ex, p.hostTriggerRumble, "trigger rumble")
+    o.Append("\nreadable here: sticks and buttons")
+    if (ex.Length() > 0) {
+        o.Append(", ")
+        o.Append(ex)
+    }
+}
+
+function HatText(unsigned char h, ref string o) {
+    if (h == 0) {
+        o.Append("centre")
+        return
+    }
+    string s = string()
+    if ((h & cm.HAT_UP) != 0) { AddPlus(ref s, "up") }
+    if ((h & cm.HAT_DOWN) != 0) { AddPlus(ref s, "down") }
+    if ((h & cm.HAT_LEFT) != 0) { AddPlus(ref s, "left") }
+    if ((h & cm.HAT_RIGHT) != 0) { AddPlus(ref s, "right") }
+    o.Append(s)
+}
+function AddPlus(ref string s, string_view n) {
+    if (s.Length() > 0) { s.PushByte(43) }
+    s.Append(n)
+}
+
+// The raw axes, buttons and hats: "axes 0.00 0.50 ...\nbuttons 0,3   hat0 up".
+public function RawText(Profiles s, int slot, ref string o) {
+    if (!Ok(slot) || !s.pads[U(slot)].present) { return }
+    cm.Raw r = s.pads[U(slot)].raw.Copy()
+    o.Append("axes")
+    for (unsigned long i = 0; i < r.axes.Length(); i++) {
+        o.PushByte(32)
+        float v = (r.axes[i] as float) / 32767.0
+        o.AppendFixed(v as double, 2)
+    }
+    o.Append("\nbuttons")
+    bool any = false
+    for (unsigned long i = 0; i < r.buttons.Length(); i++) {
+        if (r.buttons[i] == 0) { continue }
+        o.PushByte(if (any) 44 else 32)
+        o.AppendU64(i)
+        any = true
+    }
+    if (!any) { o.Append(" none") }
+    for (unsigned long i = 0; i < r.hats.Length(); i++) {
+        o.Append("   hat")
+        o.AppendU64(i)
+        o.PushByte(32)
+        HatText(r.hats[i], ref o)
+    }
+}
+
+// ---- Controller Setup
+
+// Starts asking; false when the slot is empty.
+public function BeginSetup(ref Profiles s, int slot) -> bool {
+    if (!Ok(slot) || !s.pads[U(slot)].present) { return false }
+    cm.Raw raw = s.pads[U(slot)].raw.Copy()
+    int family = s.pads[U(slot)].info.family
+    ref var su = s.setup.At(U(slot))
+    cm.Begin(ref su, raw, family)
+    return true
+}
+public function CancelSetup(ref Profiles s, int slot) {
+    if (!Ok(slot)) { return }
+    ref var su = s.setup.At(U(slot))
+    cm.Cancel(ref su)
+}
+// The slot's session (PadProfiles::Setup(slot)): Skip and Back.
+public function SetupSkip(ref Profiles s, int slot) {
+    if (!Ok(slot)) { return }
+    ref var su = s.setup.At(U(slot))
+    cm.Skip(ref su)
+}
+public function SetupBack(ref Profiles s, int slot) {
+    if (!Ok(slot)) { return }
+    ref var su = s.setup.At(U(slot))
+    cm.Back(ref su)
+}
+// Keep a finished (or partly skipped) setup: saved under the device key and used by every slot with the same pad.
+public function SaveSetup(ref Profiles s, int slot) -> bool {
+    if (!Ok(slot) || !s.pads[U(slot)].present) { return false }
+    cm.Mapping result = s.setup[U(slot)].map
+    if (cm.MappedCount(result) == 0) { return false }
+    string key = s.pads[U(slot)].deviceKey.Copy()
+    SaveMapping(ref s, key, result)
+    for (int i = 0; i < SLOTS; i++) {
+        ref var p = s.pads.At(U(i))
+        if (p.present && p.deviceKey.AsStr() == key.AsStr()) {
+            p.mapping = result
+            p.mapSource = cm.MAP_USER
+            p.useMapping = true
+        }
+    }
+    return true
+}
+// Forget the saved mapping for this slot's device; back to built-in or generic.
+public function ClearSaved(ref Profiles s, int slot) {
+    if (!Ok(slot) || !s.pads[U(slot)].present) { return }
+    string key = s.pads[U(slot)].deviceKey.Copy()
+    DeleteStored(ref s, MapKey(key))
+    for (int i = 0; i < SLOTS; i++) {
+        ref var p = s.pads.At(U(i))
+        if (!p.present || p.deviceKey.AsStr() != key.AsStr()) { continue }
+        if (p.hostMapped) {
+            p.useMapping = false
+            p.mapSource = cm.MAP_BUILTIN
+        } else {
+            p.mapping = p.generic
+            p.useMapping = true
+            p.mapSource = cm.MAP_GENERIC
+        }
+    }
+}
+public function HasSaved(Profiles s, int slot) -> bool {
+    cm.Mapping m = cm.Mapping()
+    return Ok(slot) && s.pads[U(slot)].present && LoadMapping(s, s.pads[U(slot)].deviceKey, ref m)
+}
+
+// ---- events and requests
+
+public function PopEvent(ref Profiles s, ref Event out) -> bool {
+    if (s.events.Length() == 0) { return false }
+    out = s.events[0].Copy()
+    s.events.RemoveAt(0)
+    return true
+}
+
+function ClampInt(int v, int lo, int hi) -> int { return if (v < lo) lo else if (hi < v) hi else v }
+// std::clamp and std::max on floats, NaN and -0 as they give them.
+function ClampFloat(float v, float lo, float hi) -> float { return if (v < lo) lo else if (hi < v) hi else v }
+function MaxFloat(float x, float y) -> float { return if (x < y) y else x }
+
+public function RequestLightbar(ref Profiles s, int slot, int r, int g, int b) {
+    if (!Ok(slot)) { return }
+    s.lightPending[slot] = true
+    s.light[slot * 3] = ClampInt(r, 0, 255)
+    s.light[slot * 3 + 1] = ClampInt(g, 0, 255)
+    s.light[slot * 3 + 2] = ClampInt(b, 0, 255)
+}
+public function TakeLightbar(ref Profiles s, int slot, ref int r, ref int g, ref int b) -> bool {
+    if (!Ok(slot) || !s.lightPending[slot]) { return false }
+    s.lightPending[slot] = false
+    r = s.light[slot * 3]
+    g = s.light[slot * 3 + 1]
+    b = s.light[slot * 3 + 2]
+    return true
+}
+public function RequestTriggerRumble(ref Profiles s, int slot, float l, float r, float sec) {
+    if (!Ok(slot)) { return }
+    s.trigPending[slot] = true
+    s.trig[slot * 3] = ClampFloat(l, 0.0, 1.0)
+    s.trig[slot * 3 + 1] = ClampFloat(r, 0.0, 1.0)
+    s.trig[slot * 3 + 2] = MaxFloat(0.0, sec)
+}
+public function TakeTriggerRumble(ref Profiles s, int slot, ref float l, ref float r, ref float sec) -> bool {
+    if (!Ok(slot) || !s.trigPending[slot]) { return false }
+    s.trigPending[slot] = false
+    l = s.trig[slot * 3]
+    r = s.trig[slot * 3 + 1]
+    sec = s.trig[slot * 3 + 2]
+    return true
+}
+public function RequestSwap(ref Profiles s, int x, int y) {
+    if (Ok(x) && Ok(y) && x != y) {
+        s.swapPending = true
+        s.swapA = x
+        s.swapB = y
+    }
+}
+public function TakeSwap(ref Profiles s, ref int x, ref int y) -> bool {
+    if (!s.swapPending) { return false }
+    s.swapPending = false
+    x = s.swapA
+    y = s.swapB
+    return true
+}

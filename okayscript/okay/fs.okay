@@ -102,6 +102,61 @@ public struct File {
             done = done + n as unsigned long
         }
     }
+    // Move the position the next Read or Write starts at: `offset` bytes from the start, from where it is now, or from
+    // the end (`from`); the new position from the start. InvalidArgument for a position before the start; a position
+    // past the end is allowed (a Write there makes the file longer, the gap reads as 0 bytes).
+    public function Seek(ref this, long offset, SeekFrom from) -> unsigned long throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        long whence = 0
+        match (from) {
+            Start => whence = 0
+            Current => whence = 1
+            End => whence = 2
+        }
+        return try os.Checked(layer.Seek(handle, offset, whence)) as unsigned long
+    }
+    // Where the next Read or Write starts, from the start of the file.
+    public function Position(ref this) -> unsigned long throws os.IoError {
+        return try Seek(0, SeekFrom.Current)
+    }
+    // Up to `max` bytes from byte `offset` of the file appended to `out`, without moving the position (Linux pread;
+    // on Windows the position is kept and put back): how many (0 at or past the end).
+    public function ReadAt(ref this, ref string out, unsigned long max, unsigned long offset) -> unsigned long throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        out.Reserve(out.Length() + max)
+        long n = 0
+        unsafe {
+            ptr<unsigned char> end = out.AsStr().Data() + out.Length()
+            n = layer.ReadAt(handle, end, max, offset)
+            if (n > 0) {
+                out.AppendBytes(end, n as unsigned long)  // the bytes are already in place: this only counts them
+            }
+        }
+        return try os.Checked(n) as unsigned long
+    }
+    // All of `data` at byte `offset` of the file (made longer when needed), without moving the position. A File opened
+    // with OpenAppend writes at the end on Linux whatever the offset (pwrite(2)); open with OpenReadWrite instead.
+    public function WriteAt(ref this, string_view data, unsigned long offset) throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        unsigned long done = 0
+        while (done < data.length) {
+            long n = 0
+            unsafe {
+                n = layer.WriteAt(handle, data.Data() + done, data.length - done, offset + done)
+            }
+            try os.Checked(n)
+            if (n == 0) {
+                throw os.IoError.DeviceFailed
+            }
+            done = done + n as unsigned long
+        }
+    }
     // Close it now. Closing a File that is not open does nothing.
     public function Close(ref this) throws os.IoError {
         if (handle < 0) {
@@ -139,6 +194,14 @@ public function Create(string_view path) -> File throws os.IoError {
 public function OpenAppend(string_view path) -> File throws os.IoError {
     return try OpenMode(path, 2)
 }
+
+// `path` opened to read and write anywhere in it (Seek, ReadAt, WriteAt), made if missing, kept as it is if there.
+public function OpenReadWrite(string_view path) -> File throws os.IoError {
+    return try OpenMode(path, 3)
+}
+
+// Where File.Seek counts from.
+public enum SeekFrom { Start, Current, End }
 
 // ---- what is there
 

@@ -94,5 +94,20 @@ if [[ "$out" == *"0 to upgrade"* ]]; then pass=$((pass + 1)); else
 "$OK" > /dev/null 2>&1
 rc=$?
 if [[ "$rc" == 64 ]]; then pass=$((pass + 1)); else echo "FAIL commands: no arguments gave exit $rc (want 64)"; fail=$((fail + 1)); fi
+# okay.io's Reader of standard input (2026-12-05) on every target: lines with "\r\n" and "\n" ends and a last line
+# without one, piped in (the run/ programs cannot give a program standard input). linux-arm64 runs in the simulator
+# beside this okayscript (arm64_run), windows-x64 with the kernel32 stand-ins.
+printf 'module stdin_lines\nimport okay.io\nfunction main() {\n    io.Reader r = io.Stdin()\n    string line = string("")\n    long n = 0\n    while (r.ReadLine(ref line) catch false) {\n        n++\n        print($"{n}: [{line.AsStr()}]")\n    }\n}\n' > "$W/stdin_lines.okay"
+ARM64RUN="$(dirname "$OK")/arm64_run"
+lines=$'1: [first]\n2: []\n3: [third line]\n4: [last]'
+for t in linux-x64 linux-arm64 windows-x64; do
+  flags=(--target "$t")
+  [[ "$t" == windows-x64 ]] && flags+=(--windows-stand-ins)
+  run=("$W/stdin_$t")
+  [[ "$t" == linux-arm64 ]] && run=("$ARM64RUN" "$W/stdin_$t")
+  [[ "$t" == linux-arm64 && ! -x "$ARM64RUN" ]] && continue
+  expect "build the stdin reader ($t)" 0 "" "$OK" build stdin_lines.okay "${flags[@]}" -o "stdin_$t"
+  expect "io.Stdin lines ($t)" 0 "$lines" bash -c 'printf "first\r\n\nthird line\nlast" | "$@"' _ "${run[@]}"
+done
 echo "okayscript commands: $pass passed, $fail failed"
 (( fail == 0 ))

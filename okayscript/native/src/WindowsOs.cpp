@@ -93,7 +93,8 @@ Function WriteV() {
 
 // ---- threads (design note 30), from Microsoft's Win32 reference pages of CreateThread, ExitThread, CloseHandle,
 // TlsAlloc, TlsGetValue, TlsSetValue, SwitchToThread, VirtualProtect, AcquireSRWLockExclusive, ReleaseSRWLockExclusive,
-// SleepConditionVariableSRW and WakeAllConditionVariable (all kernel32.dll).
+// SleepConditionVariableSRW and WakeAllConditionVariable, QueryPerformanceCounter and QueryPerformanceFrequency (all
+// kernel32.dll).
 const char* const kFutexTable = "__okay_os_futex_table";  // 64 buckets of { SRWLOCK, CONDITION_VARIABLE }, zeros to start
 const char* const kTlsSlot = "__okay_os_tls_slot";        // TlsAlloc's index + 1, or 0 before the first set
 
@@ -107,10 +108,13 @@ Inst Sym(int dst, const std::string& name) {
 // a slim reader/writer lock and a condition variable per bucket of addresses. A waiter takes its bucket's lock, sleeps
 // only if the 32-bit word at addr still holds `value` (SleepConditionVariableSRW lets the lock go and sleeps in one step),
 // so a waker, which changes the word first and then takes the same lock to wake the bucket, cannot be missed. A wake
-// wakes the whole bucket: a woken waiter whose word did not change waits again, as futex callers must anyway. No
-// timeouts (INFINITE); 0, or -ENOSYS (-38) for another operation.
+// wakes the whole bucket: a woken waiter whose word did not change waits again, as futex callers must anyway. A wait
+// with a timeout (a relative timespec at v3, as FUTEX_WAIT takes it; 2026-12-05, okay.sync's timed waits) sleeps at most
+// that many milliseconds, rounded up (SleepConditionVariableSRW's dwMilliseconds, below INFINITE); when it comes back
+// FALSE (the time ran out) the result is -ETIMEDOUT (-110), as futex(2) gives. 0, or -ENOSYS (-38) for another operation.
 Function Futex() {
-    // v0 addr, v1 op, v2 value, v3..v5 unused, v6 kind, v7 test, v8 bucket, v9 cv, v10 word, v11 value's low 32 bits
+    // v0 addr, v1 op, v2 value, v3 timeout (0: none), v4, v5 unused, v6 kind, v7 test, v8 bucket, v9 cv, v10 word,
+    // v11 value's low 32 bits, v12 milliseconds, v13 seconds, v14 nanoseconds, v15 slept (BOOL)
     return func("__okay_os_futex", 6,
                 {block("entry", {op(Op::And, 6, v(1), n(127)), Sym(8, kFutexTable), op(Op::Shr, 7, v(0), n(2)),
                                  op(Op::And, 7, v(7), n(63)), op(Op::Mul, 7, v(7), n(16)), op(Op::Add, 8, v(8), v(7)),
@@ -118,8 +122,15 @@ Function Futex() {
                  block("wait", {call(kWin + "AcquireSRWLockExclusive", -1, {v(8)}), Load(10, 0, 4),
                                 op(Op::And, 11, v(2), n(0xFFFFFFFFLL)), op(Op::Ceq, 7, v(10), v(11)),
                                 br(v(7), "sleep", "done")}),
-                 block("sleep", {call(kWin + "SleepConditionVariableSRW", -1, {v(9), v(8), n(0xFFFFFFFFLL), n(0)}),
-                                 jmp("done")}),
+                 block("sleep", {op(Op::Mov, 12, n(0xFFFFFFFFLL)), br(v(3), "timed", "call")}),
+                 block("timed", {Load(13, 3, 8), op(Op::Add, 14, v(3), n(8)), Load(14, 14, 8), op(Op::Mul, 13, v(13), n(1000)),
+                                 op(Op::Add, 14, v(14), n(999999)), op(Op::Div, 14, v(14), n(1000000)),
+                                 op(Op::Add, 12, v(13), v(14)), Unsigned(op(Op::Cgt, 7, v(12), n(0xFFFFFFFELL))),
+                                 br(v(7), "clamp", "call")}),
+                 block("clamp", {op(Op::Mov, 12, n(0xFFFFFFFELL)), jmp("call")}),
+                 block("call", {call(kWin + "SleepConditionVariableSRW", 15, {v(9), v(8), v(12), n(0)}), Low32(15, 15),
+                                br(v(15), "done", "late")}),
+                 block("late", {call(kWin + "ReleaseSRWLockExclusive", -1, {v(8)}), ret(n(-110))}),
                  block("done", {call(kWin + "ReleaseSRWLockExclusive", -1, {v(8)}), ret(n(0))}),
                  block("other", {op(Op::Ceq, 7, v(6), n(1)), br(v(7), "wake", "bad")}),
                  block("wake", {call(kWin + "AcquireSRWLockExclusive", -1, {v(8)}),
@@ -160,6 +171,19 @@ std::vector<Function> ThreadFunctions() {
                       {block("entry", {call(kWin + "CreateThread", 2, {n(0), n(0), v(0), v(1), n(0), n(0)}),
                                        br(v(2), "ok", "bad")}),
                        block("ok", {call(kWin + "CloseHandle", -1, {v(2)}), ret(n(1))}), block("bad", {ret(n(-11))})}));
+    // __okay_os_clock_gettime(clock, ts): CLOCK_MONOTONIC (1) from QueryPerformanceCounter and QueryPerformanceFrequency
+    // (ticks split into whole seconds and the rest, so ticks * 10^9 cannot overflow), as clock_gettime(2) fills a
+    // timespec; 0, or -EINVAL (-22) for another clock. For okay.sync's timed waits (2026-12-05).
+    // v0 clock, v1 ts, v2 count's slot, v3 frequency's slot, v4 test, v5 count, v6 frequency, v7 seconds, v8 rest
+    fs.push_back(func("__okay_os_clock_gettime", 2,
+                      {block("entry", {op(Op::Ceq, 4, v(0), n(1)), br(v(4), "go", "bad")}),
+                       block("go", {op(Op::Local, 2, n(8)), op(Op::Local, 3, n(8)), store(v(2), n(0), 8),
+                                    store(v(3), n(1), 8), call(kWin + "QueryPerformanceCounter", -1, {v(2)}),
+                                    call(kWin + "QueryPerformanceFrequency", -1, {v(3)}), Load(5, 2, 8), Load(6, 3, 8),
+                                    op(Op::Div, 7, v(5), v(6)), op(Op::Mod, 8, v(5), v(6)),
+                                    op(Op::Mul, 8, v(8), n(1000000000)), op(Op::Div, 8, v(8), v(6)), store(v(1), v(7), 8),
+                                    op(Op::Add, 4, v(1), n(8)), store(v(4), v(8), 8), ret(n(0))}),
+                       block("bad", {ret(n(-22))})}));
     // __okay_os_thread_exit(code): ExitThread(code); it does not come back.
     fs.push_back(func("__okay_os_thread_exit", 1,
                       {block("entry", {call(kWin + "ExitThread", -1, {v(0)}), ret(n(0))})}));
@@ -222,7 +246,8 @@ const std::vector<std::string>& WindowsImports(bool threads) {
         std::vector<std::string> all = names;
         for (const char* n : {"AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "SleepConditionVariableSRW",
                               "WakeAllConditionVariable", "SwitchToThread", "VirtualProtect", "TlsAlloc", "TlsGetValue",
-                              "TlsSetValue", "CreateThread", "CloseHandle", "ExitThread"})
+                              "TlsSetValue", "CreateThread", "CloseHandle", "ExitThread", "QueryPerformanceCounter",
+                              "QueryPerformanceFrequency"})
             all.push_back(n);
         return all;
     }();

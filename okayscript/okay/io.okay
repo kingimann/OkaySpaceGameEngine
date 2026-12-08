@@ -1,0 +1,337 @@
+module okay.io
+import okay.os.layer as layer
+import okay.os as os
+import okay.fs as fs
+import okay.mem as mem
+
+// Buffered reading and writing (design note 8, okay.io; section 28.5 listed it as not done). A Reader takes bytes from
+// a file or standard input in large reads (64 KiB) and hands them out a line or a count at a time; a Writer gathers
+// small writes and gives them to the operating system in large ones (Flush, or when its buffer is full, or when it
+// ends). The same on linux-x64, linux-arm64 and windows-x64: the reads and writes are okay.os.layer's (read(2) and
+// write(2) on Linux, ReadFile and WriteFile on Windows). Errors are os.IoError, as in okay.fs.
+// A Reader or a Writer is for one thread at a time (move it to another thread, do not share it). print() and os.Write
+// write at once, around a Writer's buffer: Flush the Writer of standard output before printing.
+// Our own code, written from this design note and the read(2)/write(2) and ReadFile/WriteFile reference pages.
+
+const unsigned long kBuffer = 65536
+
+// Reads a file or standard input through a buffer. OpenReader and ReaderOf own their file (it is closed when the
+// Reader ends, or by Close); Stdin does not close standard input.
+// (The Reader keeps the file's handle, not an fs.File field: a struct's fields start as zero bytes, and a File of zero
+// bytes is handle 0, standard input on Linux, which the assignment to the field would close.)
+public struct Reader {
+    internal long handle            // what is read: the file's handle, or standard input's; -1 once closed
+    bool owns              // the handle is the Reader's to close
+    ptr<unsigned char> buffer
+    unsigned long start    // buffer[start..end] was read and not handed out yet
+    unsigned long end
+    bool ended             // a read gave 0 bytes: the end of the input
+
+    public constructor(own fs.File f) {
+        handle = f.handle
+        owns = handle >= 0
+        f.handle = -1  // the Reader closes it now
+        unsafe {
+            buffer = mem.Alloc(kBuffer)
+        }
+    }
+    // Up to the buffer's room more bytes after buffer[end] (what was handed out is dropped first): how many, 0 at the end.
+    function Fill(ref this) -> unsigned long throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        long n = 0
+        unsafe {
+            if (start > 0) {
+                mem.MoveBytes(buffer, buffer + start, end - start)
+                end = end - start
+                start = 0
+            }
+            n = layer.Read(handle, buffer + end, kBuffer - end)
+        }
+        try os.Checked(n)
+        if (n == 0) {
+            ended = true
+        }
+        end = end + n as unsigned long
+        return n as unsigned long
+    }
+    // The next line into `line` (its old text is cleared), without its "\n" and without a "\r" just before it (Windows
+    // line ends): true, or false at the end of the input when nothing was left. A last line without "\n" is a line.
+    public function ReadLine(ref this, ref string line) -> bool throws os.IoError {
+        line.Clear()
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        bool got = false
+        while (true) {
+            unsafe {
+                for (unsigned long k = start; k < end; k++) {
+                    if (buffer[k] == 10) {
+                        unsigned long e = k
+                        if (e > start && buffer[e - 1] == 13) {
+                            e--
+                        }
+                        line.AppendBytes(buffer + start, e - start)
+                        start = k + 1
+                        return true
+                    }
+                }
+                if (ended) {
+                    if (start < end) {
+                        line.AppendBytes(buffer + start, end - start)
+                        start = end
+                        return true
+                    }
+                    return got
+                }
+                // no "\n" yet: keep what came, but leave a "\r" at the end in the buffer (it may come before a "\n")
+                unsigned long keep = if (end > start && buffer[end - 1] == 13) 1 else 0
+                if (end - keep > start) {
+                    line.AppendBytes(buffer + start, end - keep - start)
+                    got = true
+                }
+                start = end - keep
+            }
+            try Fill()
+        }
+        return got
+    }
+    // Up to `n` bytes appended to `out`: n, or fewer only at the end of the input. A large read past what is buffered
+    // goes straight into `out`.
+    public function ReadBytes(ref this, ref string out, unsigned long n) -> unsigned long throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        unsigned long done = 0
+        while (done < n) {
+            if (start == end) {
+                if (ended) {
+                    return done
+                }
+                if (n - done >= kBuffer) {
+                    // straight into out's room (the bytes are already in place: AppendBytes only counts them)
+                    out.Reserve(out.Length() + (n - done))
+                    long got = 0
+                    unsafe {
+                        ptr<unsigned char> at = out.AsStr().Data() + out.Length()
+                        got = layer.Read(handle, at, n - done)
+                        if (got > 0) {
+                            out.AppendBytes(at, got as unsigned long)
+                        }
+                    }
+                    try os.Checked(got)
+                    if (got == 0) {
+                        ended = true
+                    }
+                    done = done + got as unsigned long
+                    continue
+                }
+                try Fill()
+                continue
+            }
+            unsigned long take = end - start
+            if (take > n - done) {
+                take = n - done
+            }
+            unsafe {
+                out.AppendBytes(buffer + start, take)
+            }
+            start = start + take
+            done = done + take
+        }
+        return done
+    }
+    // Everything left, appended to `out`: how many bytes.
+    public function ReadAll(ref this, ref string out) -> unsigned long throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        unsigned long done = 0
+        while (true) {
+            if (start < end) {
+                unsafe {
+                    out.AppendBytes(buffer + start, end - start)
+                }
+                done = done + (end - start)
+                start = end
+            }
+            if (ended) {
+                return done
+            }
+            try Fill()
+        }
+        return done
+    }
+    // Close the file the Reader owns (standard input is left open); reading after it is NotOpen.
+    public function Close(ref this) throws os.IoError {
+        long h = handle
+        handle = -1
+        if (owns && h >= 0) {
+            owns = false
+            try os.Checked(layer.Close(h))
+        }
+    }
+    destructor() {
+        if (owns && handle >= 0) {
+            layer.Close(handle)
+            handle = -1
+        }
+        unsafe {
+            if (buffer as unsigned long != 0) {
+                mem.Free(buffer, kBuffer)
+                buffer = 0 as ptr<unsigned char>
+            }
+        }
+    }
+}
+
+// Writes to a file, standard output or standard error through a buffer. What is written reaches the file at Flush, when
+// the buffer is full, at Close, or when the Writer ends (errors there are lost: Flush or Close first to see them).
+public struct Writer {
+    internal long handle            // -1 once closed
+    bool owns              // the handle is the Writer's to close
+    ptr<unsigned char> buffer
+    unsigned long count
+
+    public constructor(own fs.File f) {
+        handle = f.handle
+        owns = handle >= 0
+        f.handle = -1  // the Writer closes it now
+        unsafe {
+            buffer = mem.Alloc(kBuffer)
+        }
+    }
+    // All of `data`.
+    public function Write(ref this, string_view data) throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        if (count + data.length > kBuffer) {
+            try Flush()
+        }
+        if (data.length >= kBuffer) {
+            unsafe {
+                try Put(data.Data(), data.length)
+            }
+            return
+        }
+        unsafe {
+            mem.CopyBytes(buffer + count, data.Data(), data.length)
+        }
+        count = count + data.length
+    }
+    // `data` and "\n".
+    public function WriteLine(ref this, string_view data) throws os.IoError {
+        try Write(data)
+        try Write("\n")
+    }
+    // n bytes from p to the file now, all of them.
+    unsafe function Put(ref this, ptr<unsigned char> p, unsigned long n) throws os.IoError {
+        unsigned long done = 0
+        while (done < n) {
+            long w = layer.Write(handle, p + done, n - done)
+            try os.Checked(w)
+            if (w == 0) {
+                throw os.IoError.DeviceFailed
+            }
+            done = done + w as unsigned long
+        }
+    }
+    // What is in the buffer, to the file now.
+    public function Flush(ref this) throws os.IoError {
+        if (count == 0) {
+            return
+        }
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        unsigned long n = count
+        count = 0  // dropped even when the write fails: the error says so once
+        unsafe {
+            try Put(buffer, n)
+        }
+    }
+    // Flush, then close the file the Writer owns (standard output and error are left open).
+    public function Close(ref this) throws os.IoError {
+        try Flush()
+        long h = handle
+        handle = -1
+        if (owns && h >= 0) {
+            owns = false
+            try os.Checked(layer.Close(h))
+        }
+    }
+    destructor() {
+        unsafe {
+            if (count > 0 && handle >= 0) {
+                unsigned long done = 0
+                while (done < count) {
+                    long w = layer.Write(handle, buffer + done, count - done)
+                    if (w <= 0) {
+                        break
+                    }
+                    done = done + w as unsigned long
+                }
+                count = 0
+            }
+            if (owns && handle >= 0) {
+                layer.Close(handle)
+                handle = -1
+            }
+            if (buffer as unsigned long != 0) {
+                mem.Free(buffer, kBuffer)
+                buffer = 0 as ptr<unsigned char>
+            }
+        }
+    }
+}
+
+// A Reader of the file at `path` (NotFound and the other errors of fs.Open).
+public function OpenReader(string_view path) -> Reader throws os.IoError {
+    fs.File f = try fs.Open(path)
+    return Reader(f)
+}
+
+// A Reader of an open File (it is closed when the Reader ends).
+public function ReaderOf(own fs.File f) -> Reader {
+    return Reader(f)
+}
+
+// A Reader of standard input (left open when the Reader ends).
+public function Stdin() -> Reader {
+    Reader r = Reader(fs.File())
+    r.handle = layer.StdHandle(0)
+    return r
+}
+
+// A Writer of the file at `path`, made if missing and emptied if there.
+public function CreateWriter(string_view path) -> Writer throws os.IoError {
+    fs.File f = try fs.Create(path)
+    return Writer(f)
+}
+
+// A Writer that adds to the end of the file at `path`, made if missing.
+public function AppendWriter(string_view path) -> Writer throws os.IoError {
+    fs.File f = try fs.OpenAppend(path)
+    return Writer(f)
+}
+
+// A Writer of an open File (it is closed when the Writer ends).
+public function WriterOf(own fs.File f) -> Writer {
+    return Writer(f)
+}
+
+// A Writer of standard output (left open when the Writer ends).
+public function Stdout() -> Writer {
+    Writer w = Writer(fs.File())
+    w.handle = layer.StdHandle(1)
+    return w
+}
+
+// A Writer of standard error.
+public function Stderr() -> Writer {
+    Writer w = Writer(fs.File())
+    w.handle = layer.StdHandle(2)
+    return w
+}

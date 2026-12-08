@@ -1,0 +1,90 @@
+module os_env_change
+import okay.os
+import okay.fs
+
+// okay.os SetEnv and UnsetEnv, and RunIn/RunCaptureIn (a started program's working folder), on every target
+// (2026-12-05). The program changes its environment, reads it back, then starts itself ("child") to show that a started
+// program gets the changed environment, once in a folder of its own; then the errors. Linux: the program's own copy
+// of its environment, execve's envp, chdir in the started copy; Windows: SetEnvironmentVariableW and CreateProcessW's
+// lpCurrentDirectory. Names differ only in their letters' case nowhere here (Windows compares them without case).
+
+function Has(string_view entry) -> bool {
+    List<string> all = os.EnvList()
+    foreach (e in all) {
+        if (e.AsStr() == entry) {
+            return true
+        }
+    }
+    return false
+}
+
+function Show(string_view name) {
+    string v = string("")
+    if (os.Env(name, ref v)) {
+        print($"{name}=[{v.AsStr()}]")
+    } else {
+        print($"{name} is not set")
+    }
+}
+
+function main() {
+    List<string> args = os.Args()
+    if (args.Length() >= 2 && args.Get(1).AsStr() == "child") {
+        Show("OKAY_ENV_ONE")
+        Show("OKAY_ENV_TWO")
+        Show("OKAY_ENV_GONE")
+        string cwd = os.CurrentDir() catch string("?")
+        print($"folder {fs.FileName(cwd.AsStr())}")
+        os.Exit(3)
+    }
+    try {
+        try os.SetEnv("OKAY_ENV_GONE", "soon gone")
+        try os.SetEnv("OKAY_ENV_ONE", "first")
+        Show("OKAY_ENV_ONE")
+        try os.SetEnv("OKAY_ENV_ONE", "second value \u{e9}")
+        Show("OKAY_ENV_ONE")
+        try os.SetEnv("OKAY_ENV_TWO", "")
+        Show("OKAY_ENV_TWO")
+        print(Has("OKAY_ENV_ONE=second value \u{e9}"))
+        print(Has("OKAY_ENV_GONE=soon gone"))
+        try os.UnsetEnv("OKAY_ENV_GONE")
+        Show("OKAY_ENV_GONE")
+        print(Has("OKAY_ENV_GONE=soon gone"))
+        try os.UnsetEnv("OKAY_ENV_NEVER_SET")
+        print("unset of a missing variable: ok")
+    } catch (os.IoError e) {
+        print($"env: {os.ErrorText(e)}")
+    }
+    try { try os.SetEnv("", "x") } catch (os.IoError e) { print($"empty name: {os.ErrorText(e)}") }
+    try { try os.SetEnv("A=B", "x") } catch (os.IoError e) { print($"name with =: {os.ErrorText(e)}") }
+    try { try os.UnsetEnv("A=B") } catch (os.IoError e) { print($"unset name with =: {os.ErrorText(e)}") }
+
+    // a started program gets the changed environment, in this folder and in a folder of its own
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    string work = fs.Join(base.AsStr(), "okay_env_work")
+    try { try fs.MakeDirs(work.AsStr()) } catch (os.IoError e) { print($"MakeDirs: {os.ErrorText(e)}") }
+    List<string> childArgs = List<string>()
+    childArgs.Push(string("child"))
+    string out = string("")
+    print(os.RunCaptureIn(work.AsStr(), args.Get(0).AsStr(), childArgs, ref out) catch -1)
+    os.Write(1, out.AsStr())
+    print(os.RunIn(work.AsStr(), args.Get(0).AsStr(), childArgs) catch -1)
+    try {
+        try os.RunIn(fs.Join(work.AsStr(), "missing").AsStr(), args.Get(0).AsStr(), childArgs)
+        print("not reached")
+    } catch (os.IoError e) {
+        print($"missing folder: {os.ErrorText(e)}")
+    }
+    string file = fs.Join(work.AsStr(), "a_file.txt")
+    try { try fs.WriteAll(file.AsStr(), "x") } catch (os.IoError e) { }
+    try {
+        try os.RunIn(file.AsStr(), args.Get(0).AsStr(), childArgs)
+        print("not reached")
+    } catch (os.IoError e) {
+        print($"file as folder: {os.ErrorText(e)}")
+    }
+    try { try fs.RemoveAll(work.AsStr()) } catch (os.IoError e) { print($"RemoveAll: {os.ErrorText(e)}") }
+}

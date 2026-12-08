@@ -34,6 +34,11 @@ using namespace okay;
 using namespace okay::okr;
 
 namespace {
+// The end of a glTF file with one triangle (0,0,0) (1,0,0) (0,1,0) in an inline buffer: its accessor, view and buffer.
+const std::string kOneTriangleGltfData =
+    "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
+    "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
+    "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]}";
 void SetEnv(const char* k, const char* v) {
 #if defined(_WIN32)
     _putenv_s(k, v ? v : "");
@@ -1127,9 +1132,7 @@ int main() {
             "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]},{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":1}]}],"
             "\"materials\":[{\"pbrMetallicRoughness\":{\"metallicFactor\":1.0,\"roughnessFactor\":0.0}},"
             "{\"pbrMetallicRoughness\":{\"metallicFactor\":0.0,\"roughnessFactor\":1.0}}],"
-            "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
-            "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
-            "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]}";
+            + kOneTriangleGltfData;
         const okaytest::Sandbox tmpDir("okr_roughness", std::string(), false);   // this run's own (runs share the temp folder)
         const std::filesystem::path dir = tmpDir.Dir();
         std::filesystem::create_directories(dir);
@@ -1211,9 +1214,7 @@ int main() {
             "\"KHR_materials_sheen\":{\"sheenColorTexture\":{\"index\":0},\"sheenRoughnessTexture\":{\"index\":1}},"
             "\"KHR_materials_anisotropy\":{\"anisotropyStrength\":0.5,\"anisotropyTexture\":{\"index\":1}}}}],"
             "\"images\":[{\"uri\":\"coat.png\"},{\"uri\":\"rough.png\"}],\"textures\":[{\"source\":0},{\"source\":1}],"
-            "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
-            "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
-            "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]}";
+            + kOneTriangleGltfData;
         const std::filesystem::path dir = std::filesystem::temp_directory_path() / "okr_material_ext_test";
         std::filesystem::create_directories(dir);
         const std::string file = (dir / "ext.gltf").string();

@@ -1,0 +1,409 @@
+module engine.okayinput.keys
+
+// Input's key and controller-button names in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design
+// note 97.2 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++:
+//   - okayinput/include/okay/Input/Input.hpp: Input::KeyFromName, Input::IsKnownKeyName and their FindKeyName table
+//     and LowerKey;
+//   - okayinput/src/Input.cpp: Input::KeyName, Input::GamepadButtonFromName, GamepadButtonKey, GamepadButtonName and
+//     GamepadButtonLabel (the PlayStation and Nintendo names).
+// A key is its Input key char as a byte (0..255): the letters, digits and punctuation as themselves, the arrows 1..4,
+// Shift 16, Ctrl 17, F1..F12 128..139 and the other physical keys up to 175 (Input.hpp). The device reads stay C++.
+// Used by actions.okay (the binding text) and checked through it by
+// tests/okayscript_compare/interop/okayinput_actions_compare.cpp. Written from our own C++ (the functions named
+// above); no outside source. Our own code.
+
+public const unsigned char KEY_UP = 1
+public const unsigned char KEY_DOWN = 2
+public const unsigned char KEY_LEFT = 3
+public const unsigned char KEY_RIGHT = 4
+public const unsigned char KEY_SHIFT = 16
+public const unsigned char KEY_CTRL = 17
+public const unsigned char KEY_F1 = 128
+public const unsigned char KEY_F12 = 139
+public const unsigned char KEY_CMD = 153
+public const unsigned char KEY_KP0 = 154
+public const unsigned char KEY_KP9 = 163
+
+// Input::PadButton numbers.
+public const int PAD_A = 0
+public const int PAD_UP = 8
+public const int PAD_DOWN = 9
+public const int PAD_LEFT = 10
+public const int PAD_RIGHT = 11
+public const int PAD_LT = 14
+public const int PAD_RT = 15
+public const int PAD_GUIDE = 16
+public const int PAD_BUTTONS = 17
+
+// Input::PadFamily.
+public const int FAMILY_XBOX = 0
+public const int FAMILY_PLAYSTATION = 1
+public const int FAMILY_SWITCH = 2
+public const int FAMILY_GENERIC = 3
+
+// Input::LowerKey: 'A'..'Z' lowered, every other byte as it is.
+public function LowerKey(unsigned char c) -> unsigned char {
+    if (c >= 65 && c <= 90) { return c + 32 }
+    return c
+}
+
+function Same(string_view a, string_view b) -> bool {
+    if (a.length != b.length) { return false }
+    for (unsigned long i = 0; i < a.length; i++) {
+        if (a[i] != b[i]) { return false }
+    }
+    return true
+}
+
+// The FindKeyName table: names (folded) and their key chars, in the C++ order.
+function TableName(int i) -> string_view {
+    switch (i) {
+        case 0: return "space"
+        case 1: return "up"
+        case 2: return "down"
+        case 3: return "left"
+        case 4: return "right"
+        case 5: return "enter"
+        case 6: return "return"
+        case 7: return "escape"
+        case 8: return "esc"
+        case 9: return "backspace"
+        case 10: return "tab"
+        case 11: return "shift"
+        case 12: return "ctrl"
+        case 13: return "control"
+        case 14: return "alt"
+        case 15: return "cmd"
+        case 16: return "command"
+        case 17: return "meta"
+        case 18: return "gui"
+        case 19: return "f1"
+        case 20: return "f2"
+        case 21: return "f3"
+        case 22: return "f4"
+        case 23: return "f5"
+        case 24: return "f6"
+        case 25: return "f7"
+        case 26: return "f8"
+        case 27: return "f9"
+        case 28: return "f10"
+        case 29: return "f11"
+        case 30: return "f12"
+        case 31: return "insert"
+        case 32: return "ins"
+        case 33: return "delete"
+        case 34: return "del"
+        case 35: return "home"
+        case 36: return "end"
+        case 37: return "pageup"
+        case 38: return "pgup"
+        case 39: return "pagedown"
+        case 40: return "pgdn"
+        case 41: return "lshift"
+        case 42: return "leftshift"
+        case 43: return "rshift"
+        case 44: return "rightshift"
+        case 45: return "lctrl"
+        case 46: return "leftctrl"
+        case 47: return "leftcontrol"
+        case 48: return "rctrl"
+        case 49: return "rightctrl"
+        case 50: return "rightcontrol"
+        case 51: return "lalt"
+        case 52: return "leftalt"
+        case 53: return "ralt"
+        case 54: return "rightalt"
+        case 55: return "minus"
+        case 56: return "equals"
+        case 57: return "leftbracket"
+        case 58: return "rightbracket"
+        case 59: return "backslash"
+        case 60: return "semicolon"
+        case 61: return "apostrophe"
+        case 62: return "quote"
+        case 63: return "grave"
+        case 64: return "backquote"
+        case 65: return "comma"
+        case 66: return "period"
+        case 67: return "slash"
+        case 68: return "kp0"
+        case 69: return "kp1"
+        case 70: return "kp2"
+        case 71: return "kp3"
+        case 72: return "kp4"
+        case 73: return "kp5"
+        case 74: return "kp6"
+        case 75: return "kp7"
+        case 76: return "kp8"
+        case 77: return "kp9"
+        case 78: return "numpad0"
+        case 79: return "numpad1"
+        case 80: return "numpad2"
+        case 81: return "numpad3"
+        case 82: return "numpad4"
+        case 83: return "numpad5"
+        case 84: return "numpad6"
+        case 85: return "numpad7"
+        case 86: return "numpad8"
+        case 87: return "numpad9"
+        case 88: return "kpdivide"
+        case 89: return "numpaddivide"
+        case 90: return "kpmultiply"
+        case 91: return "numpadmultiply"
+        case 92: return "kpminus"
+        case 93: return "numpadminus"
+        case 94: return "kpplus"
+        case 95: return "numpadplus"
+        case 96: return "kpenter"
+        case 97: return "numpadenter"
+        case 98: return "kpperiod"
+        case 99: return "numpadperiod"
+        case 100: return "capslock"
+        case 101: return "printscreen"
+        case 102: return "scrolllock"
+        case 103: return "pause"
+        case 104: return "numlock"
+        case 105: return "menu"
+        case 106: return "application"
+        default: return ""
+    }
+}
+function TableCode(int i) -> unsigned char {
+    if (i <= 0) { return 32 }
+    if (i <= 4) { return i as unsigned char }                    // up, down, left, right
+    if (i <= 6) { return 13 }                                    // enter, return
+    if (i <= 8) { return 27 }
+    if (i == 9) { return 8 }
+    if (i == 10) { return 9 }
+    if (i == 11) { return KEY_SHIFT }
+    if (i <= 13) { return KEY_CTRL }
+    if (i == 14) { return 150 }                                  // alt
+    if (i <= 18) { return KEY_CMD }
+    if (i <= 30) { return (128 + i - 19) as unsigned char }      // f1..f12
+    if (i <= 32) { return 140 }
+    if (i <= 34) { return 141 }
+    if (i == 35) { return 142 }
+    if (i == 36) { return 143 }
+    if (i <= 38) { return 144 }
+    if (i <= 40) { return 145 }
+    if (i <= 42) { return 146 }
+    if (i <= 44) { return 147 }
+    if (i <= 47) { return 148 }
+    if (i <= 50) { return 149 }
+    if (i <= 52) { return 151 }
+    if (i <= 54) { return 152 }
+    if (i == 55) { return 45 }      // -
+    if (i == 56) { return 61 }      // =
+    if (i == 57) { return 91 }      // [
+    if (i == 58) { return 93 }      // ]
+    if (i == 59) { return 92 }      // backslash
+    if (i == 60) { return 59 }      // ;
+    if (i <= 62) { return 39 }      // '
+    if (i <= 64) { return 96 }      // `
+    if (i == 65) { return 44 }      // ,
+    if (i == 66) { return 46 }      // .
+    if (i == 67) { return 47 }      // /
+    if (i <= 77) { return (154 + i - 68) as unsigned char }      // kp0..kp9
+    if (i <= 87) { return (154 + i - 78) as unsigned char }      // numpad0..numpad9
+    if (i <= 99) { return (164 + (i - 88) / 2) as unsigned char }   // kpdivide .. numpadperiod, two names each
+    if (i <= 104) { return (170 + i - 100) as unsigned char }    // capslock .. numlock
+    return 175                                                    // menu, application
+}
+
+// Input::FindKeyName: the key char of a multi-character name (case, spaces, '_' and '-' ignored), or -1.
+public function FindKeyName(string_view s) -> int {
+    string k = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c != 32 && c != 95 && c != 45) { k.PushByte(LowerKey(c)) }
+    }
+    for (int i = 0; i < 107; i++) {
+        if (Same(k, TableName(i))) { return TableCode(i) as int }
+    }
+    return -1
+}
+
+// Input::KeyFromName.
+public function KeyFromName(string_view s) -> unsigned char {
+    if (s.length == 0) { return 0 }
+    if (s.length == 1) { return LowerKey(s[0]) }
+    int e = FindKeyName(s)
+    if (e >= 0) { return e as unsigned char }
+    return LowerKey(s[0])
+}
+
+// Input::IsKnownKeyName.
+public function IsKnownKeyName(string_view s) -> bool { return s.length == 1 || FindKeyName(s) >= 0 }
+
+function Named(unsigned char key) -> string_view {
+    switch (key as int) {
+        case 0: return "None"
+        case 32: return "Space"
+        case 13: return "Enter"
+        case 10: return "Enter"
+        case 27: return "Escape"
+        case 8: return "Backspace"
+        case 9: return "Tab"
+        case 16: return "Shift"
+        case 17: return "Ctrl"
+        case 153: return "Command"
+        case 1: return "Up"
+        case 2: return "Down"
+        case 3: return "Left"
+        case 4: return "Right"
+        case 140: return "Insert"
+        case 141: return "Delete"
+        case 142: return "Home"
+        case 143: return "End"
+        case 144: return "Page Up"
+        case 145: return "Page Down"
+        case 146: return "Left Shift"
+        case 147: return "Right Shift"
+        case 148: return "Left Ctrl"
+        case 149: return "Right Ctrl"
+        case 150: return "Alt"
+        case 151: return "Left Alt"
+        case 152: return "Right Alt"
+        case 164: return "Numpad Divide"
+        case 165: return "Numpad Multiply"
+        case 166: return "Numpad Minus"
+        case 167: return "Numpad Plus"
+        case 168: return "Numpad Enter"
+        case 169: return "Numpad Period"
+        case 170: return "Caps Lock"
+        case 171: return "Print Screen"
+        case 172: return "Scroll Lock"
+        case 173: return "Pause"
+        case 174: return "Num Lock"
+        case 175: return "Menu"
+        default: return ""
+    }
+}
+
+// Input::KeyName, added to `out`.
+public function KeyName(unsigned char key, ref string out) {
+    string_view n = Named(key)
+    if (n.length > 0) {
+        out.Append(n)
+        return
+    }
+    if (key >= KEY_KP0 && key <= KEY_KP9) {
+        out.Append("Numpad ")
+        out.AppendI64((key - KEY_KP0) as long)
+        return
+    }
+    if (key >= KEY_F1 && key <= KEY_F12) {
+        out.PushByte(70)
+        out.AppendI64((key - KEY_F1 + 1) as long)
+        return
+    }
+    if (key >= 97 && key <= 122) {
+        out.PushByte(key - 32)
+        return
+    }
+    out.PushByte(key)
+}
+
+// Input's kPadNames (the saved spelling); "" out of range (GamepadButtonKey).
+public function GamepadButtonKey(int b) -> string_view {
+    switch (b) {
+        case 0: return "a"
+        case 1: return "b"
+        case 2: return "x"
+        case 3: return "y"
+        case 4: return "back"
+        case 5: return "start"
+        case 6: return "lb"
+        case 7: return "rb"
+        case 8: return "up"
+        case 9: return "down"
+        case 10: return "left"
+        case 11: return "right"
+        case 12: return "ls"
+        case 13: return "rs"
+        case 14: return "lt"
+        case 15: return "rt"
+        case 16: return "guide"
+        default: return ""
+    }
+}
+
+// Input's kPadLabels; "?" out of range (GamepadButtonName).
+public function GamepadButtonName(int b) -> string_view {
+    switch (b) {
+        case 0: return "A"
+        case 1: return "B"
+        case 2: return "X"
+        case 3: return "Y"
+        case 4: return "Back"
+        case 5: return "Start"
+        case 6: return "LB"
+        case 7: return "RB"
+        case 8: return "D-pad Up"
+        case 9: return "D-pad Down"
+        case 10: return "D-pad Left"
+        case 11: return "D-pad Right"
+        case 12: return "Left Stick"
+        case 13: return "Right Stick"
+        case 14: return "LT"
+        case 15: return "RT"
+        case 16: return "Guide"
+        default: return "?"
+    }
+}
+
+function PlayStationName(int b) -> string_view {
+    switch (b) {
+        case 0: return "Cross"
+        case 1: return "Circle"
+        case 2: return "Square"
+        case 3: return "Triangle"
+        case 4: return "Share"
+        case 5: return "Options"
+        case 6: return "L1"
+        case 7: return "R1"
+        case 12: return "L3"
+        case 13: return "R3"
+        case 14: return "L2"
+        case 15: return "R2"
+        case 16: return "PS"
+        default: return GamepadButtonName(b)   // the d-pad: the same words
+    }
+}
+
+// Nintendo swaps the face buttons by position: the right button is A, the bottom one B.
+function SwitchName(int b) -> string_view {
+    switch (b) {
+        case 0: return "B"
+        case 1: return "A"
+        case 2: return "Y"
+        case 3: return "X"
+        case 4: return "-"
+        case 5: return "+"
+        case 6: return "L"
+        case 7: return "R"
+        case 14: return "ZL"
+        case 15: return "ZR"
+        case 16: return "Home"
+        default: return GamepadButtonName(b)   // the d-pad and the stick buttons
+    }
+}
+
+// Input::GamepadButtonLabel.
+public function GamepadButtonLabel(int b, int family) -> string_view {
+    if (b < 0 || b >= PAD_BUTTONS) { return "?" }
+    if (family == FAMILY_PLAYSTATION) { return PlayStationName(b) }
+    if (family == FAMILY_SWITCH) { return SwitchName(b) }
+    return GamepadButtonName(b)
+}
+
+// Input::GamepadButtonFromName: the button of a saved name (any case; "home" is the guide button), or -1.
+public function GamepadButtonFromName(string_view name) -> int {
+    string n = string()
+    for (unsigned long i = 0; i < name.length; i++) { n.PushByte(LowerKey(name[i])) }
+    for (int i = 0; i < PAD_BUTTONS; i++) {
+        if (Same(n, GamepadButtonKey(i))) { return i }
+    }
+    if (Same(n, "home")) { return PAD_GUIDE }
+    return -1
+}

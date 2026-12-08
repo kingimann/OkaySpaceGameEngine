@@ -59,6 +59,15 @@ struct Caps {
     bool gpuTiming = false;                 ///< FrameStats::gpuMs is measured (timer queries)
     bool instancing = false;                ///< SetTransientInstances works
     std::uint16_t maxTransforms = 1;        ///< matrices one SetTransform may give a draw (u_model's size)
+
+    // ---- textures: formats and cube textures (CreateTextureLevels) ----
+    /// Bit (1 << TextureFormat) set: 2D textures of that format are sampled natively. TextureFormatNative() reads it.
+    std::uint32_t textureFormats = 0;
+    /// Bit set: the device takes 2D textures of that format but decodes them to RGBA8 on the CPU when they are made
+    /// (bgfx's own decode, for a format the API lacks): they look the same and use four bytes a texel.
+    std::uint32_t emulatedFormats = 0;
+    /// Bit set: cube textures of that format can be made (natively or decoded as above).
+    std::uint32_t cubeFormats = 0;
 };
 
 /// Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
@@ -81,7 +90,30 @@ struct VertexLayout {
     std::uint32_t Stride() const { std::uint32_t s = 0; for (int i = 0; i < count; ++i) s += elements[i].floats * 4u; return s; }
 };
 
-enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F };
+/// Colour, depth and block-compressed formats. The block formats (4 x 4 texels a block, CreateTextureLevels only):
+/// BC1 (RGB + 1-bit alpha, 8 bytes a block), BC2 (explicit 4-bit alpha, 16), BC3 (interpolated alpha, 16), BC4 (one
+/// channel, read as red, 8), BC5 (two channels, red and green, 16), BC6H (unsigned half-float RGB, HDR, 16), BC7 (RGBA,
+/// 16). Which ones a device has: Caps::textureFormats / emulatedFormats (TextureFormatUsable).
+enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F, BC1, BC2, BC3, BC4, BC5, BC6H, BC7 };
+
+// ---- Compressed, cube and partly resident textures (CreateTextureLevels; docs/rendering/okay_renderer.md "Textures") ----
+/// One level of one face for CreateTextureLevels: its bytes in the texture's format (TextureLevelBytes).
+struct TextureLevel {
+    const void* data = nullptr;
+    std::uint32_t bytes = 0;
+};
+/// Bytes of one w x h level of `f`: RGBA8 4 a texel, RGBA16F 8 (rows top-down, no padding); a block format 8 or 16 per
+/// 4 x 4 block, edge blocks whole (a 1 x 1 level is one block). 0 for depth formats or a bad size.
+std::uint32_t TextureLevelBytes(TextureFormat f, int w, int h);
+/// True for BC1 ... BC7.
+inline bool IsBlockFormat(TextureFormat f) { return f >= TextureFormat::BC1 && f <= TextureFormat::BC7; }
+inline bool TextureFormatNative(const Caps& c, TextureFormat f) { return ((c.textureFormats >> (unsigned)f) & 1u) != 0; }
+/// The device takes `f` at all (natively or decoded at creation); `cube`: as a cube texture.
+inline bool TextureFormatUsable(const Caps& c, TextureFormat f, bool cube = false) {
+    const std::uint32_t bit = 1u << (unsigned)f;
+    return cube ? (c.cubeFormats & bit) != 0 : ((c.textureFormats | c.emulatedFormats) & bit) != 0;
+}
+// ---- end of the texture block ----
 
 /// Sampling of a texture stage.
 struct SamplerDesc {
@@ -101,6 +133,10 @@ struct TextureDesc {
     /// down to 1 x 1; level 0 is `rgba` of CreateTexture. 0 or 1: no mip levels. A chain that is not complete is ignored.
     const void* const* mipLevels = nullptr;
     int mipCount = 0;
+    /// CreateTextureLevels only: a cube texture, six square faces (width == height) in the order +X, -X, +Y, -Y, +Z, -Z.
+    /// A face's row 0 is t = 0 and its first texel s = 0 of the face as the cube map face selection of OpenGL and
+    /// Direct3D defines them (the same on both): a direction picks the face of its largest axis, then s and t.
+    bool cube = false;
 };
 
 /// An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
@@ -150,6 +186,10 @@ struct ViewDesc {
     bool clearDepth = false;
     float clearDepthValue = 1.0f;
     bool sequential = true;      ///< draw in submit order (the scene sorts its items itself)
+    /// Pixels outside this rectangle (same coordinates as x, y) are not drawn; scissorWidth 0: no scissor. The clear
+    /// still covers the whole view rectangle. Lets several views draw tiles of one target whose first view clears all
+    /// of it at once (a whole-target clear is far cheaper than one clear per tile on some drivers).
+    int scissorX = 0, scissorY = 0, scissorWidth = 0, scissorHeight = 0;
     /// The view's camera, for programs that read bgfx's own camera uniforms (u_viewProj, u_invViewProj, u_view,
     /// u_proj, u_modelViewProj, ...): column-major, OpenGL clip space as everywhere here. Without it those are identity.
     bool camera = false;
@@ -218,7 +258,39 @@ struct DeviceOptions {
     Backend sharedFor = Backend::Direct3D11;
     /// The native display for window targets on Linux (X11 Display*); null: the default display.
     void* nativeDisplay = nullptr;
+    /// Direct3D 11 / 12 only: start on Windows' software adapter, WARP (DXGI's "Microsoft Basic Render Driver", vendor
+    /// 0x1414, device 0x008C), even when a GPU is present. For CI and for comparing a GPU's pictures with a CPU rasterizer.
+    /// A device asked for WARP that gets another adapter refuses to start (the reason names the adapter it got).
+    /// OkayRenderer::Create sets it from OKAY_RENDERER_ADAPTER=warp. Other backends ignore it.
+    bool softwareAdapter = false;
 };
+
+// ---- Compute and indirect draws (GPU-driven rendering, docs/rendering/okay_renderer.md "Stage 5") -------------------
+// A compute program is an .okayshader `compute(x, y, z) { }` program (OkayShader.hpp), built by ShaderCompile's
+// BuildProgram and handed over as a ComputeProgramDesc (okr::ToComputeProgramDesc). Its buffers are vec4 arrays
+// (ComputeBuffer) and draw-command arrays (IndirectBuffer); both bind at the stage the compiler gave them
+// (oshader::ProgramBuffer::stage, after the textures). A compute buffer is also usable as per-instance data
+// (SetInstanceBuffer), so a compute pass can write what a draw reads without a trip through the CPU.
+struct ComputeBufferHandle  { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
+struct IndirectBufferHandle { std::uint16_t id = 0xffff; bool Valid() const { return id != 0xffff; } };
+enum class BufferAccess : std::uint8_t { Read, Write, ReadWrite };
+/// What the device can do here (bgfx's BGFX_CAPS_COMPUTE, BGFX_CAPS_DRAW_INDIRECT).
+struct ComputeCaps {
+    bool compute = false;        ///< compute programs, compute buffers and Dispatch
+    bool drawIndirect = false;   ///< indirect buffers and SubmitIndirect
+};
+/// One compute stage in one language: a bgfx compute container (ShaderBinary.hpp, kind 'C').
+struct ComputeBinary {
+    ShaderLanguage language = ShaderLanguage::None;
+    std::vector<std::uint8_t> code;
+};
+struct ComputeProgramDesc {
+    std::string name;
+    std::vector<ComputeBinary> binaries;   ///< the device takes the one for its language
+    std::vector<UniformDecl> uniforms;     ///< every uniform and sampler it reads (okr::UniformsOf)
+};
+/// One indirect draw command's size in bytes (bgfx's BGFX_CONFIG_DRAW_INDIRECT_STRIDE): two uint4.
+constexpr std::uint32_t kIndirectCommandBytes = 32;
 
 /// The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
 class Device {
@@ -236,6 +308,13 @@ public:
     virtual IndexBufferHandle  CreateIndexBuffer(const std::uint32_t* indices, std::uint32_t count) = 0;
     /// `rgba` is width*height RGBA8, rows top-down (row 0 is texture coordinate v = 0); null leaves it undefined.
     virtual TextureHandle      CreateTexture(const TextureDesc& desc, const void* rgba) = 0;
+    /// A texture from its levels in any colour format, 2D or cube (desc.cube): `levelCount` levels per face, 1 or the
+    /// complete chain (optimize::FullMipCount, Optimize/MipBudget.hpp), largest first; a cube's faces one after the other (face 0's levels, then face
+    /// 1's ...), so `levels` holds levelCount (2D) or 6 * levelCount (cube) entries, each exactly TextureLevelBytes long.
+    /// desc.mipLevels / mipCount are not used. Invalid (LastError) for a wrong count or size, a cube that is not square,
+    /// a format the device cannot take (TextureFormatUsable), or a block format whose top level is not a multiple of 4 on
+    /// both sides (Direct3D refuses those; decode such a picture to RGBA8).
+    virtual TextureHandle      CreateTextureLevels(const TextureDesc& desc, const TextureLevel* levels, int levelCount) = 0;
     virtual RenderTargetHandle CreateRenderTarget(const RenderTargetDesc& desc) = 0;
     /// The colour or depth texture of a target, to sample in a later view.
     virtual TextureHandle      RenderTargetColor(RenderTargetHandle rt) = 0;
@@ -290,6 +369,40 @@ public:
     /// The GPU time of API frame `apiFrame` (FrameStats::apiFrame) once the timer queries have answered for it (a frame
     /// or two later). False while unknown or when the device has no timer.
     virtual bool GpuTime(std::uint64_t apiFrame, double& ms) const = 0;
+
+    // ---- compute and indirect draws (the block above the class) ----
+    virtual ComputeCaps GetComputeCaps() const = 0;
+    /// Invalid (LastError) without compute, without a build for the device's language, or when the driver refuses it.
+    virtual ProgramHandle CreateComputeProgram(const ComputeProgramDesc& desc) = 0;
+    /// `count` vec4 elements, filled from `data` (count * 16 bytes) or zero when null; read and written by compute
+    /// programs, read by draws as per-instance data.
+    /// `recordVec4s`: vec4s per record when the buffer is per-instance data (4: a matrix, i_data0..3), else 1.
+    virtual ComputeBufferHandle CreateComputeBuffer(std::uint32_t count, const float* data = nullptr, std::uint16_t recordVec4s = 1) = 0;
+    /// Elements [first, first + count) from the CPU (count * 16 bytes), seen by the next dispatch or draw. In a buffer of
+    /// records, `first` is the start of a record.
+    virtual void UpdateComputeBuffer(ComputeBufferHandle b, std::uint32_t first, const float* data, std::uint32_t count) = 0;
+    /// `commands` draw commands (kIndirectCommandBytes each), written by compute programs.
+    virtual IndirectBufferHandle CreateIndirectBuffer(std::uint32_t commands) = 0;
+    virtual void Destroy(ComputeBufferHandle h) = 0;
+    virtual void Destroy(IndirectBufferHandle h) = 0;
+    /// Bind a buffer for the next Dispatch at `stage` (the program's ProgramBuffer::stage).
+    virtual void SetComputeBuffer(std::uint8_t stage, ComputeBufferHandle b, BufferAccess access) = 0;
+    virtual void SetComputeBuffer(std::uint8_t stage, IndirectBufferHandle b, BufferAccess access) = 0;
+    /// Run `program` over x * y * z workgroups in `view` (in view order with the draws; uniforms and textures are set as
+    /// for a draw). Clears the dispatch's settings.
+    virtual void Dispatch(std::uint16_t view, ProgramHandle program, std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) = 0;
+    /// Per-instance data for the next draw from a compute buffer: records [first, first + count) of the buffer's record
+    /// size (CreateComputeBuffer's recordVec4s: i_data0 .. i_data<n-1>). An indirect command's first instance counts from `first`.
+    virtual void SetInstanceBuffer(ComputeBufferHandle b, std::uint32_t first, std::uint32_t count) = 0;
+    /// Draw with commands [first, first + count) of `indirect` (indexed when an index buffer is set, as by
+    /// SetIndexBuffer, else plain). The vertex / index buffers, state and instance data are set as for Submit.
+    virtual void SubmitIndirect(std::uint16_t view, ProgramHandle program, IndirectBufferHandle indirect, std::uint32_t first,
+                                std::uint32_t count) = 0;
+    /// A read-back that does not wait (GPU-driven rendering reads small pictures one or two frames late): start copying
+    /// a readBack target's colour after this frame's views (false when one is already under way for it or it cannot be
+    /// read); FinishRead copies it into `rgbaTopDown` (width*height*4) once it has arrived, else returns false.
+    virtual bool StartRead(RenderTargetHandle rt) = 0;
+    virtual bool FinishRead(RenderTargetHandle rt, std::uint8_t* rgbaTopDown) = 0;
 };
 
 const char* BackendName(Backend b);

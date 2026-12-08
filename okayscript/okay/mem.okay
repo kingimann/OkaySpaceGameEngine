@@ -23,7 +23,13 @@ const unsigned long kClasses = 9
 // with no call (heapShared is set only on the main thread, before its first new thread exists; the clone or CreateThread
 // that follows orders it for the new threads). The lock word holds the holder's thread pointer, so Alloc and Free run
 // their own code once the holder is inside: the locked path is SharedAlloc and SharedFree around them.
-unsigned int heapShared = 0
+when object {
+    // An object for a C or C++ program (design note 96): that program may call in from several of its threads at once,
+    // whether or not this code starts any, so the heap takes its lock from the start.
+    unsigned int heapShared = 1
+} else {
+    unsigned int heapShared = 0
+}
 unsigned long heapHolder = 0  // the thread pointer of the thread that holds the heap, 0 when free
 
 unsigned long[9] freeHeads    // per size: the address of the first free block, 0 when none

@@ -679,8 +679,12 @@ void emitMemory(Image& im, const Inst& in, int localOff) {
         storeValue(im, in.dst, X0);
         break;
     case Inst::Op::LeaSym:
-        adrp(im, X0, in.func);
-        addLo12(im, X0, X0, in.func);
+        if (in.tls) {
+            leaTls(im, X0, X1, in.func);
+        } else {
+            adrp(im, X0, in.func);
+            addLo12(im, X0, X0, in.func);
+        }
         storeValue(im, in.dst, X0);
         break;
     case Inst::Op::Load: {

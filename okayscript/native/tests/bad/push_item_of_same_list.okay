@@ -1,0 +1,20 @@
+module push_item_of_same_list
+import okay.collections
+
+// Design note 98.7: a literal is a copy, but an item of the List being pushed to, given as it is, is passed by its
+// address: the push may move the items before it reads it.
+
+struct Vec2 {
+    public float x
+    public float y
+}
+struct Batch {
+    public List<Vec2> verts
+}
+
+function main() {
+    Batch b = Batch { verts = List<Vec2>() }
+    b.verts.Push(Vec2 { x = 1.0, y = 2.0 })
+    b.verts.Push(Vec2 { x = b.verts[0].x, y = 0.0 })
+    b.verts.Push(b.verts[0])
+}

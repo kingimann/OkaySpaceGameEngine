@@ -1,0 +1,2444 @@
+module engine.okayinput.actions
+import okay.math
+import okay.text
+import engine.okayinput.keys as k
+import engine.okayinput.gestures as g
+import engine.okayinput.pad_remap as pr
+import engine.okayinput.text_bytes as tb
+
+// OkayInput's action layer in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note 97.2 of
+// docs/scripting/okayscript_systems_design.md), a comparative port of our own C++:
+//   - okayinput/src/InputActions.cpp: InputBinding (Parse, ToString, Label, Value, Vector, IsGamepad, IsDirection) with
+//     its KeyText and Unescape, and the saved binding list (ParseList, Joined) and SetResponse's limits;
+//   - okayinput/src/ActionSet.cpp: processors (Processor::Apply, Parse, ToString; ParseProcessors,
+//     ProcessorsToString), interactions (Interaction::Parse, ToString, Progress and ActionSet::RunInteractions), the
+//     player's response (ApplyResponse, ShapeResponse), and the ActionSet itself: maps, schemes, actions, bindings and
+//     their evaluation every frame (Eval, EvalAction, Update: composites, chords that hold their keys, maps that consume
+//     or block the maps below, per-controller reads, on-screen contributions, hold-to-toggle, press timing, phases),
+//     the input contexts (PushMap, PopMap, Consumed), the editing calls (Remove/Rename of actions, maps and schemes)
+//     and the runtime rebinding with its text (Rebind, Conflicts, SetBindings, AuthoredBindings, ExportOverrides,
+//     ImportOverrides, ResetOverrides, ResetOverride).
+// No device is read here: what Input and Gestures report this frame comes in as plain data (Devices below: the keys a
+// binding sees through Input::GetKeyGameExact, the mouse buttons, wheel and movement, each controller's buttons,
+// triggers and sticks, the gestures that happened, the device used last). The C++ keeps the global glue around the
+// table (InputActions' registry, its Prefs store and read-only view, InputRuntime's players), the phase callbacks
+// (Subscribe: the port gives the events as a list) and the accessibility setting (each action's `toggle` is given).
+// tests/okayscript_compare/interop/okayinput_actions_compare.cpp checks both give the same results: the same bits for
+// every value, the same events, the same text. Written from our own C++ (the functions named above); no outside source.
+// Our own code.
+
+// "%g" of a float (std::snprintf "%g": six significant digits).
+function AddNum(ref string out, float f) { out.AppendGeneral(f as double, 6) }
+
+// std::atof: the number at the start of `t` (white space first), 0 when there is none.
+function Atof(string_view t) -> double {
+    double v = 0.0
+    int status = 0
+    text.ReadF64Prefix(t, ref v, ref status)
+    return v
+}
+// std::atoi as glibc does it ((int)strtol with a 64-bit long: too large saturates, then the low 32 bits are kept).
+function Atoi(string_view t) -> int {
+    unsigned long i = 0
+    while (i < t.length && tb.IsSpace(t[i])) { i++ }
+    bool negative = false
+    if (i < t.length && (t[i] == 43 || t[i] == 45)) {
+        negative = t[i] == 45
+        i++
+    }
+    unsigned long mag = 0
+    bool over = false
+    while (i < t.length && t[i] >= 48 && t[i] <= 57) {
+        unsigned long d = (t[i] - 48) as unsigned long
+        if (!over) {
+            if (mag > (18446744073709551615 - d) / 10) { over = true } else { mag = mag * 10 + d }
+        }
+        i++
+    }
+    long v = 0
+    if (negative) {
+        if (over || mag > 9223372036854775808) { v = -9223372036854775807 - 1 }
+        else if (mag == 9223372036854775808) { v = -9223372036854775807 - 1 }
+        else { v = -(mag as long) }
+    } else {
+        if (over || mag > 9223372036854775807) { v = 9223372036854775807 } else { v = mag as long }
+    }
+    return v as int
+}
+
+// ---- InputBinding -------------------------------------------------------------------------------------------------
+
+// InputBinding::Kind.
+public const int NONE = 0
+public const int KEY = 1
+public const int MOUSE = 2
+public const int PAD_BUTTON = 3
+public const int KEYS4 = 4
+public const int STICK_LEFT = 5
+public const int STICK_RIGHT = 6
+public const int DPAD = 7
+public const int MOUSE_DELTA = 8
+public const int CHORD = 9
+public const int WHEEL = 10
+public const int GESTURE = 11
+
+public const int MAX_PADS = 8
+
+// InputBinding: the C++ layout (16 bytes).
+public struct Binding {
+    public int kind
+    public int code      // key char, mouse button (0..4), pad button, wheel direction or gesture index
+    public int player
+    public unsigned char[4] keys
+}
+
+public function IsGamepad(Binding b) -> bool {
+    return b.kind == PAD_BUTTON || b.kind == STICK_LEFT || b.kind == STICK_RIGHT || b.kind == DPAD
+}
+public function IsDirection(Binding b) -> bool {
+    return b.kind == KEYS4 || b.kind == STICK_LEFT || b.kind == STICK_RIGHT || b.kind == DPAD || b.kind == MOUSE_DELTA
+}
+
+function MouseName(int i) -> string_view {
+    switch (i) {
+        case 0: return "left"
+        case 1: return "right"
+        case 2: return "middle"
+        case 3: return "x1"
+        case 4: return "x2"
+        default: return ""
+    }
+}
+
+// "%3b", "%2c", "%25" and "%2b" back to ';', ',', '%' and '+'.
+function Unescape(string_view s) -> string {
+    string out = string()
+    unsigned long i = 0
+    while (i < s.length) {
+        if (s[i] == 37 && i + 3 <= s.length) {
+            unsigned char h0 = s[i + 1]
+            unsigned char h1 = s[i + 2]
+            unsigned char c = 0
+            if (h0 == 51 && h1 == 98) { c = 59 }
+            if (h0 == 50 && h1 == 99) { c = 44 }
+            if (h0 == 50 && h1 == 53) { c = 37 }
+            if (h0 == 50 && h1 == 98) { c = 43 }
+            if (c != 0) {
+                out.PushByte(c)
+                i += 3
+                continue
+            }
+        }
+        out.PushByte(s[i])
+        i++
+    }
+    return out
+}
+
+// InputBinding::Parse.
+public function Parse(string_view textIn) -> Binding {
+    Binding b = Binding()
+    string low = tb.LowerCopy(tb.TrimBytes(textIn))
+    string_view text = low.AsStr()
+    bool padKind = tb.Begins(text, "pad:") || tb.Begins(text, "stick:") || tb.Begins(text, "dpad")
+    long at = tb.FindLastByte(text, 64)
+    if (padKind && at >= 0) {
+        string_view n = tb.TrimBytes(tb.From(text, (at + 1) as unsigned long))
+        if (n.length == 1 && n[0] >= 48 && n[0] < 56) {
+            b.player = (n[0] as int) - 48
+        } else {
+            return b   // a bad controller index is not a binding
+        }
+        text = tb.TrimBytes(tb.Sub(text, 0, at as unsigned long))
+    }
+    long colon = tb.FindByte(text, 58, 0)
+    string_view kind = text
+    string_view arg = ""
+    if (colon >= 0) {
+        kind = tb.Sub(text, 0, colon as unsigned long)
+        arg = tb.TrimBytes(tb.From(text, (colon + 1) as unsigned long))
+    }
+    if (kind == "dpad") {
+        b.kind = DPAD
+        return b
+    }
+    if (kind == "wheel") {
+        if (arg == "up") {
+            b.kind = WHEEL
+            b.code = 1
+        } else if (arg == "down") {
+            b.kind = WHEEL
+            b.code = -1
+        } else if (arg == "right") {
+            b.kind = WHEEL
+            b.code = 2
+        } else if (arg == "left") {
+            b.kind = WHEEL
+            b.code = -2
+        }
+        return b
+    }
+    if (kind == "gesture") {
+        int gi = g.NameIndex(arg)
+        if (gi >= 0) {
+            b.kind = GESTURE
+            b.code = gi
+        }
+        return b
+    }
+    if (kind == "chord") {
+        List<string> parts = tb.SplitTrim(arg, 43)
+        if (parts.Length() >= 2 && parts.Length() <= 4) {
+            bool ok = true
+            for (unsigned long i = 0; i < parts.Length(); i++) {
+                string key = Unescape(parts[i])
+                if (key.Length() == 0 || !k.IsKnownKeyName(key)) {
+                    ok = false
+                    break
+                }
+                b.keys[i] = k.KeyFromName(key)
+            }
+            if (ok) {
+                b.kind = CHORD
+            } else {
+                for (int i = 0; i < 4; i++) { b.keys[i] = 0 }
+            }
+        }
+        return b
+    }
+    bool keyKind = kind == "key" && arg.length > 0
+    if (keyKind) {
+        string un = Unescape(arg)
+        keyKind = k.IsKnownKeyName(un)
+        if (keyKind) {
+            b.kind = KEY
+            b.code = k.KeyFromName(un) as int
+        }
+    }
+    if (keyKind) {
+    } else if (kind == "mouse") {
+        if (arg == "delta") {
+            b.kind = MOUSE_DELTA
+            return b
+        }
+        for (int i = 0; i < 5; i++) {
+            if (arg == MouseName(i)) {
+                b.kind = MOUSE
+                b.code = i
+            }
+        }
+    } else if (kind == "pad") {
+        int id = k.GamepadButtonFromName(arg)
+        if (id >= 0) {
+            b.kind = PAD_BUTTON
+            b.code = id
+        }
+    } else if (kind == "stick") {
+        if (arg == "left") { b.kind = STICK_LEFT } else if (arg == "right") { b.kind = STICK_RIGHT }
+    } else if (kind == "keys") {
+        List<string> parts = tb.SplitTrim(arg, 44)
+        if (parts.Length() == 4) {
+            bool ok = true
+            for (unsigned long i = 0; i < 4; i++) {
+                string key = Unescape(parts[i])
+                if (key.Length() == 0 || !k.IsKnownKeyName(key)) {
+                    ok = false
+                } else {
+                    b.keys[i] = k.KeyFromName(key)
+                }
+            }
+            if (ok) { b.kind = KEYS4 }
+        }
+    }
+    if (!IsGamepad(b)) { b.player = 0 }
+    return b
+}
+
+// A key as binding text: ';' ',' '%' escaped (a saved list is "a;b" and four keys "keys:w,s,a,d"), else its name lowered.
+function KeyText(unsigned char key, ref string out) {
+    if (key == 59) {
+        out.Append("%3b")
+    } else if (key == 44) {
+        out.Append("%2c")
+    } else if (key == 37) {
+        out.Append("%25")
+    } else {
+        string n = string()
+        k.KeyName(key, ref n)
+        out.Append(tb.LowerCopy(n))
+    }
+}
+
+function AddPlayer(Binding b, ref string out) {
+    if (b.player > 0) {
+        out.PushByte(64)
+        out.AppendI64(b.player as long)
+    }
+}
+
+// InputBinding::ToString, added to `out`.
+public function ToText(Binding b, ref string out) {
+    switch (b.kind) {
+        case KEY:
+            out.Append("key:")
+            KeyText(b.code as unsigned char, ref out)
+        case MOUSE:
+            out.Append("mouse:")
+            out.Append(MouseName(b.code))
+        case PAD_BUTTON:
+            out.Append("pad:")
+            out.Append(k.GamepadButtonKey(b.code))
+            AddPlayer(b, ref out)
+        case KEYS4:
+            out.Append("keys:")
+            for (int i = 0; i < 4; i++) {
+                if (i > 0) { out.PushByte(44) }
+                KeyText(b.keys[i], ref out)
+            }
+        case STICK_LEFT:
+            out.Append("stick:left")
+            AddPlayer(b, ref out)
+        case STICK_RIGHT:
+            out.Append("stick:right")
+            AddPlayer(b, ref out)
+        case DPAD:
+            out.Append("dpad")
+            AddPlayer(b, ref out)
+        case MOUSE_DELTA:
+            out.Append("mouse:delta")
+        case WHEEL:
+            if (b.code == 2) {
+                out.Append("wheel:right")
+            } else if (b.code == -2) {
+                out.Append("wheel:left")
+            } else if (b.code >= 0) {
+                out.Append("wheel:up")
+            } else {
+                out.Append("wheel:down")
+            }
+        case GESTURE:
+            out.Append("gesture:")
+            out.Append(g.NameKey(b.code))
+        case CHORD:
+            out.Append("chord:")
+            for (int i = 0; i < 4 && b.keys[i] != 0; i++) {
+                if (i > 0) { out.PushByte(43) }
+                if (b.keys[i] == 43) { out.Append("%2b") } else { KeyText(b.keys[i], ref out) }
+            }
+        default: {}
+    }
+}
+public function ToString(Binding b) -> string {
+    string s = string()
+    ToText(b, ref s)
+    return s
+}
+
+function AddWho(Binding b, ref string out) {
+    if (b.player > 0) {
+        out.Append(" (Pad ")
+        out.AppendI64((b.player + 1) as long)
+        out.PushByte(41)
+    }
+}
+
+// InputBinding::Label(family), added to `out`.
+public function Label(Binding b, int family, ref string out) {
+    switch (b.kind) {
+        case KEY:
+            k.KeyName(b.code as unsigned char, ref out)
+        case MOUSE:
+            if (b.code == 0) {
+                out.Append("Left Mouse")
+            } else if (b.code == 1) {
+                out.Append("Right Mouse")
+            } else if (b.code == 2) {
+                out.Append("Middle Mouse")
+            } else {
+                out.Append("Mouse ")
+                out.AppendI64((b.code + 1) as long)
+            }
+        case PAD_BUTTON:
+            out.Append(k.GamepadButtonLabel(b.code, family))
+            AddWho(b, ref out)
+        case KEYS4:
+            k.KeyName(b.keys[0], ref out)
+            out.PushByte(32)
+            k.KeyName(b.keys[2], ref out)
+            out.PushByte(32)
+            k.KeyName(b.keys[1], ref out)
+            out.PushByte(32)
+            k.KeyName(b.keys[3], ref out)
+        case STICK_LEFT:
+            out.Append("Left Stick")
+            AddWho(b, ref out)
+        case STICK_RIGHT:
+            out.Append("Right Stick")
+            AddWho(b, ref out)
+        case DPAD:
+            out.Append("D-pad")
+            AddWho(b, ref out)
+        case MOUSE_DELTA:
+            out.Append("Mouse")
+        case WHEEL:
+            if (b.code == 2) {
+                out.Append("Wheel Right")
+            } else if (b.code == -2) {
+                out.Append("Wheel Left")
+            } else if (b.code >= 0) {
+                out.Append("Wheel Up")
+            } else {
+                out.Append("Wheel Down")
+            }
+        case GESTURE:
+            out.Append(g.NameLabel(b.code))
+        case CHORD:
+            for (int i = 0; i < 4 && b.keys[i] != 0; i++) {
+                if (i > 0) { out.Append(" + ") }
+                k.KeyName(b.keys[i], ref out)
+            }
+        default: {}
+            out.Append("None")
+    }
+}
+
+// ---- What the devices report this frame ------------------------------------------------------------------------------
+
+// One controller: its button bits (Input::GetGamepadButton), triggers (GamepadTrigger) and sticks (GamepadAxis,
+// GamepadRightAxis). 28 bytes.
+public struct Pad {
+    public unsigned int buttons
+    public float lt
+    public float rt
+    public pr.V2 left
+    public pr.V2 right
+}
+
+// Input::Device.
+public const int DEVICE_KEYBOARD = 0
+public const int DEVICE_MOUSE = 1
+public const int DEVICE_GAMEPAD = 2
+public const int DEVICE_TOUCH = 3
+
+// The frame's device state as the bindings read it (516 bytes in C).
+public struct Devices {
+    public bool[256] keys           // Input::GetKeyGameExact of each key char
+    public unsigned int mouse        // GetMouseButton 0..4 as bits
+    public float wheel               // MouseWheel
+    public float wheelX              // MouseWheelX
+    public pr.V2 mouseDelta          // MouseDelta (screen pixels, y down)
+    public float mouseDeltaScale     // InputActions::mouseDeltaScale
+    public unsigned int gestures     // Gestures::Happened of each index as bits
+    public Pad[8] pads
+    public int lastDevice            // Input::LastDevice
+    public int lastPad               // Input::LastGamepad
+}
+
+function KeyDown(Devices d, unsigned char key) -> bool { return d.keys[key] }
+function PadDown(Devices d, int button, int player) -> bool {
+    if (player < 0 || player >= MAX_PADS || button < 0 || button > 31) { return false }
+    return ((d.pads[player].buttons >> (button as unsigned int)) & 1) != 0
+}
+function Trigger(Devices d, int side, int player) -> float {
+    if (player < 0 || player >= MAX_PADS) { return 0.0 }
+    if (side == 0) { return d.pads[player].lt }
+    return d.pads[player].rt
+}
+function Stick(Devices d, bool right, int player) -> pr.V2 {
+    if (player < 0 || player >= MAX_PADS) { return pr.V2() }
+    if (right) { return d.pads[player].right }
+    return d.pads[player].left
+}
+function One(bool b) -> float {
+    if (b) { return 1.0 }
+    return 0.0
+}
+
+// InputBinding::Vector.
+public function Vector(Binding b, Devices d) -> pr.V2 {
+    switch (b.kind) {
+        case KEYS4:
+            return pr.V2 { x = One(KeyDown(d, b.keys[3])) - One(KeyDown(d, b.keys[2])),
+                           y = One(KeyDown(d, b.keys[0])) - One(KeyDown(d, b.keys[1])) }
+        case STICK_LEFT: return Stick(d, false, b.player)
+        case STICK_RIGHT: return Stick(d, true, b.player)
+        case DPAD:
+            return pr.V2 { x = One(PadDown(d, k.PAD_RIGHT, b.player)) - One(PadDown(d, k.PAD_LEFT, b.player)),
+                           y = One(PadDown(d, k.PAD_UP, b.player)) - One(PadDown(d, k.PAD_DOWN, b.player)) }
+        case MOUSE_DELTA:
+            float s = 1.0
+            if (d.mouseDeltaScale > 0.0) { s = d.mouseDeltaScale }
+            return pr.V2 { x = d.mouseDelta.x / s, y = -d.mouseDelta.y / s }
+        default: return pr.V2()
+    }
+}
+
+// std::min(1.0f, x): x when it is below 1, else 1 (also for a NaN).
+function MinOne(float x) -> float {
+    if (x < 1.0) { return x }
+    return 1.0
+}
+
+// InputBinding::Value.
+public function Value(Binding b, Devices d) -> float {
+    switch (b.kind) {
+        case KEY: return One(KeyDown(d, b.code as unsigned char))
+        case MOUSE: return One(b.code >= 0 && b.code < 5 && ((d.mouse >> (b.code as unsigned int)) & 1) != 0)
+        case WHEEL:
+            if (b.code == 2 || b.code == -2) {
+                float sx = -1.0
+                if (b.code > 0) { sx = 1.0 }
+                return One(d.wheelX * sx > 0.0)
+            }
+            float sy = -1.0
+            if (b.code >= 0) { sy = 1.0 }
+            return One(d.wheel * sy > 0.0)
+        case GESTURE: return One(b.code >= 0 && b.code < 10 && ((d.gestures >> (b.code as unsigned int)) & 1) != 0)
+        case CHORD:
+            for (int i = 0; i < 4 && b.keys[i] != 0; i++) {
+                if (!KeyDown(d, b.keys[i])) { return 0.0 }
+            }
+            return 1.0
+        case PAD_BUTTON:
+            if (b.code == k.PAD_LT) { return Trigger(d, 0, b.player) }
+            if (b.code == k.PAD_RT) { return Trigger(d, 1, b.player) }
+            return One(PadDown(d, b.code, b.player))
+        case NONE: return 0.0
+        default: {}
+            pr.V2 v = Vector(b, d)
+            return MinOne(math.Sqrt(v.x * v.x + v.y * v.y))
+    }
+}
+
+// ---- Values and processors --------------------------------------------------------------------------------------------
+
+// InputValue.
+public struct Value3 : Equality {
+    public float x
+    public float y
+    public float z
+}
+function Length(Value3 v) -> float { return math.Sqrt(v.x * v.x + v.y * v.y + v.z * v.z) }
+function ClampLength(ref Value3 v) {
+    float len = Length(v)
+    if (len > 1.0) {
+        v.x = v.x / len
+        v.y = v.y / len
+        v.z = v.z / len
+    }
+}
+function Comp(Value3 v, int i) -> float {
+    if (i == 0) { return v.x }
+    if (i == 1) { return v.y }
+    return v.z
+}
+
+// Processor::Kind.
+public const int P_DEADZONE = 0
+public const int P_INVERT = 1
+public const int P_SCALE = 2
+public const int P_NORMALIZE = 3
+public const int P_SWIZZLE = 4
+public const int P_SMOOTH = 5
+public const int P_CURVE = 6
+public const int P_CLAMP = 7
+public const int P_AXIAL = 8
+
+// Processor: the C++ layout (140 bytes).
+public struct Processor : Copying {
+    public int kind = 2
+    public float a
+    public float b
+    public float c
+    public int mask = 7
+    public float[3] state
+    public bool primed
+    public float[24] slotState      // [controller][3]
+    public bool[8] slotPrimed
+}
+
+// std::clamp(v, lo, hi).
+function ClampTo(float v, float lo, float hi) -> float {
+    if (v < lo) { return lo }
+    if (hi < v) { return hi }
+    return v
+}
+
+function AxialOne(float x, pr.StickSettings stick) -> float {
+    if (!math.IsFinite(x)) { return 0.0 }
+    return pr.ProcessStick(pr.V2 { x = x, y = 0.0 }, stick).x
+}
+
+// Processor::Apply: `slot` 0 is the combined read, 1..8 the controllers (each with its own Smooth memory).
+public function Apply(ref Processor p, Value3 v, float dt, int slot) -> Value3 {
+    switch (p.kind) {
+        case P_DEADZONE:
+            float lo = p.a
+            float hi = 1.0
+            if (p.b > p.a) { hi = p.b }
+            float len = Length(v)
+            if (len <= lo) { return Value3() }
+            float kk = MinOne((len - lo) / (hi - lo)) / len
+            return Value3 { x = v.x * kk, y = v.y * kk, z = v.z * kk }
+        case P_AXIAL:
+            pr.StickSettings stick = pr.StickSettings()
+            stick.shape = pr.SHAPE_AXIAL
+            stick.deadZone = p.a
+            stick.outerZone = 1.0
+            if (p.b > p.a) { stick.outerZone = p.b }
+            stick.curve = 1.0
+            return Value3 { x = AxialOne(v.x, stick), y = AxialOne(v.y, stick), z = AxialOne(v.z, stick) }
+        case P_INVERT:
+            Value3 o = v
+            if ((p.mask & 1) != 0) { o.x = -o.x }
+            if ((p.mask & 2) != 0) { o.y = -o.y }
+            if ((p.mask & 4) != 0) { o.z = -o.z }
+            return o
+        case P_SCALE:
+            if (p.mask <= 1) { return Value3 { x = v.x * p.a, y = v.y * p.a, z = v.z * p.a } }
+            float z = v.z
+            if (p.mask >= 3) { z = v.z * p.c }
+            return Value3 { x = v.x * p.a, y = v.y * p.b, z = z }
+        case P_NORMALIZE:
+            float len = Length(v)
+            if (len > 0.0) { return Value3 { x = v.x / len, y = v.y / len, z = v.z / len } }
+            return Value3()
+        case P_SWIZZLE:
+            float[3] o
+            for (int i = 0; i < 3; i++) {
+                int src = (p.mask >> (3 * i)) & 7
+                if (src > 2) { src = i }
+                o[i] = Comp(v, src)
+            }
+            return Value3 { x = o[0], y = o[1], z = o[2] }
+        case P_SMOOTH:
+            // Exponential approach: `a` seconds to cover most of the way. Each slot remembers its own output.
+            int base = -1
+            if (slot >= 1 && slot <= MAX_PADS) { base = (slot - 1) * 3 }
+            bool primed = p.primed
+            if (base >= 0) { primed = p.slotPrimed[slot - 1] }
+            if (!primed || p.a <= 0.0 || dt <= 0.0) {
+                if (base >= 0) {
+                    p.slotState[base] = v.x
+                    p.slotState[base + 1] = v.y
+                    p.slotState[base + 2] = v.z
+                    p.slotPrimed[slot - 1] = true
+                } else {
+                    p.state[0] = v.x
+                    p.state[1] = v.y
+                    p.state[2] = v.z
+                    p.primed = true
+                }
+                return v
+            }
+            float kk = 1.0 - math.Exp(-dt / p.a)
+            if (base >= 0) {
+                p.slotState[base] = p.slotState[base] + (v.x - p.slotState[base]) * kk
+                p.slotState[base + 1] = p.slotState[base + 1] + (v.y - p.slotState[base + 1]) * kk
+                p.slotState[base + 2] = p.slotState[base + 2] + (v.z - p.slotState[base + 2]) * kk
+                return Value3 { x = p.slotState[base], y = p.slotState[base + 1], z = p.slotState[base + 2] }
+            }
+            p.state[0] = p.state[0] + (v.x - p.state[0]) * kk
+            p.state[1] = p.state[1] + (v.y - p.state[1]) * kk
+            p.state[2] = p.state[2] + (v.z - p.state[2]) * kk
+            return Value3 { x = p.state[0], y = p.state[1], z = p.state[2] }
+        case P_CURVE:
+            // out = in ^ a keeping the sign; a vector keeps its direction and its length is curved.
+            float pw = 1.0
+            if (p.a > 0.0) { pw = p.a }
+            float len = Length(v)
+            if (len <= 0.0) { return Value3() }
+            float m = len
+            if (1.0 < len) { m = 1.0 }
+            float over = 1.0
+            if (len > 1.0) { over = len }
+            float kk = math.Pow(m, pw) / len * over
+            return Value3 { x = v.x * kk, y = v.y * kk, z = v.z * kk }
+        case P_CLAMP:
+            float lo = p.a
+            float hi = p.a
+            if (p.b > p.a) { hi = p.b }
+            return Value3 { x = ClampTo(v.x, lo, hi), y = ClampTo(v.y, lo, hi), z = ClampTo(v.z, lo, hi) }
+        default: return v
+    }
+}
+
+// Processor::ToString, added to `out`.
+public function ProcessorText(Processor p, ref string out) {
+    switch (p.kind) {
+        case P_DEADZONE:
+            out.Append("deadzone(")
+            AddNum(ref out, p.a)
+            if (p.b > p.a) {
+                out.PushByte(44)
+                AddNum(ref out, p.b)
+            }
+            out.PushByte(41)
+        case P_AXIAL:
+            out.Append("axial(")
+            AddNum(ref out, p.a)
+            if (p.b > p.a) {
+                out.PushByte(44)
+                AddNum(ref out, p.b)
+            }
+            out.PushByte(41)
+        case P_INVERT:
+            out.Append("invert(")
+            if ((p.mask & 1) != 0) { out.PushByte(120) }
+            if ((p.mask & 2) != 0) { out.PushByte(121) }
+            if ((p.mask & 4) != 0) { out.PushByte(122) }
+            out.PushByte(41)
+        case P_SCALE:
+            out.Append("scale(")
+            AddNum(ref out, p.a)
+            if (p.mask >= 2) {
+                out.PushByte(44)
+                AddNum(ref out, p.b)
+            }
+            if (p.mask >= 3) {
+                out.PushByte(44)
+                AddNum(ref out, p.c)
+            }
+            out.PushByte(41)
+        case P_NORMALIZE:
+            out.Append("normalize")
+        case P_SWIZZLE:
+            out.Append("swizzle(")
+            for (int i = 0; i < 3; i++) {
+                int src = (p.mask >> (3 * i)) & 7
+                if (src > 2) { src = i }
+                out.PushByte((120 + src) as unsigned char)
+            }
+            out.PushByte(41)
+        case P_SMOOTH:
+            out.Append("smooth(")
+            AddNum(ref out, p.a)
+            out.PushByte(41)
+        case P_CURVE:
+            out.Append("curve(")
+            AddNum(ref out, p.a)
+            out.PushByte(41)
+        case P_CLAMP:
+            out.Append("clamp(")
+            AddNum(ref out, p.a)
+            out.PushByte(44)
+            AddNum(ref out, p.b)
+            out.PushByte(41)
+        default: {}
+    }
+}
+
+// The numbers of "a,b,c" (each piece through atof; empty pieces left out).
+function Nums(string_view s) -> List<float> {
+    List<float> o = List<float>()
+    unsigned long i = 0
+    while (i <= s.length) {
+        long j = tb.FindByte(s, 44, i)
+        unsigned long e = s.length
+        if (j >= 0) { e = j as unsigned long }
+        string_view t = tb.Sub(s, i, e)
+        if (t.length > 0) { o.Push(Atof(t) as float) }
+        i = e + 1
+    }
+    return o
+}
+
+// "name(args)": the name and the arguments; false when a '(' is not closed by the last byte.
+function NameArgs(string_view t, ref string_view name, ref string_view args) -> bool {
+    long lp = tb.FindByte(t, 40, 0)
+    if (lp < 0) {
+        name = t
+        args = ""
+        return true
+    }
+    name = tb.Sub(t, 0, lp as unsigned long)
+    if (t[t.length - 1] != 41) { return false }
+    args = tb.Sub(t, (lp + 1) as unsigned long, t.length - 1)
+    return true
+}
+
+// Processor::Parse: false (and `out` unchanged) for an unknown step or a bad number.
+public function ParseProcessor(string_view t, ref Processor out) -> bool {
+    string_view name = ""
+    string_view args = ""
+    if (!NameArgs(t, ref name, ref args)) { return false }
+    List<float> n = Nums(args)
+    Processor p = Processor()
+    if (name == "deadzone" || name == "axial") {
+        if (n.Length() == 0 || n[0] < 0.0) { return false }
+        p.kind = if (name == "deadzone") P_DEADZONE else P_AXIAL
+        p.a = n[0]
+        if (n.Length() > 1) { p.b = n[1] }
+    } else if (name == "invert") {
+        p.kind = P_INVERT
+        p.mask = 0
+        if (args.length == 0) { p.mask = 7 }
+        for (unsigned long i = 0; i < args.length; i++) {
+            unsigned char ch = args[i]
+            if (ch == 120) { p.mask = p.mask | 1 } else if (ch == 121) { p.mask = p.mask | 2 } else if (ch == 122) { p.mask = p.mask | 4 } else { return false }
+        }
+    } else if (name == "scale") {
+        if (n.Length() == 0) { return false }
+        p.kind = P_SCALE
+        p.a = n[0]
+        if (n.Length() > 1) { p.b = n[1] }
+        if (n.Length() > 2) { p.c = n[2] }
+        p.mask = if (n.Length() > 3) 3 else n.Length() as int
+    } else if (name == "normalize") {
+        p.kind = P_NORMALIZE
+    } else if (name == "swizzle") {
+        if (args.length != 3) { return false }
+        p.kind = P_SWIZZLE
+        p.mask = 0
+        for (int i = 0; i < 3; i++) {
+            unsigned char ch = args[i as unsigned long]
+            if (ch != 120 && ch != 121 && ch != 122) { return false }
+            p.mask = p.mask | (((ch as int) - 120) << (3 * i))
+        }
+    } else if (name == "smooth") {
+        if (n.Length() == 0 || n[0] < 0.0) { return false }
+        p.kind = P_SMOOTH
+        p.a = n[0]
+    } else if (name == "curve") {
+        if (n.Length() == 0 || n[0] <= 0.0) { return false }
+        p.kind = P_CURVE
+        p.a = n[0]
+    } else if (name == "clamp") {
+        if (n.Length() < 2 || n[1] < n[0]) { return false }
+        p.kind = P_CLAMP
+        p.a = n[0]
+        p.b = n[1]
+    } else {
+        return false
+    }
+    out = p
+    return true
+}
+
+// ParseProcessors: steps between spaces or ';'. False on any unknown step, and `out` is left as it was.
+public function ParseProcessors(string_view t, ref List<Processor> out) -> bool {
+    List<Processor> list = List<Processor>()
+    unsigned long i = 0
+    while (i < t.length) {
+        while (i < t.length && (t[i] == 32 || t[i] == 59)) { i++ }
+        unsigned long j = i
+        while (j < t.length && t[j] != 32 && t[j] != 59) { j++ }
+        if (j > i) {
+            Processor p = Processor()
+            if (!ParseProcessor(tb.Sub(t, i, j), ref p)) { return false }
+            list.Push(p)
+        }
+        i = j
+    }
+    out = list
+    return true
+}
+public function ProcessorsText(List<Processor> list, ref string out) {
+    for (unsigned long i = 0; i < list.Length(); i++) {
+        if (i > 0) { out.PushByte(32) }
+        ProcessorText(list[i], ref out)
+    }
+}
+
+// ---- The player's response (InputActions::Response) ----------------------------------------------------------------
+
+// The C++ layout (16 bytes).
+public struct Response : Copying {
+    public float deadzone
+    public float curve = 1.0
+    public float sensitivity = 1.0
+    public bool invertX
+    public bool invertY
+}
+
+// ApplyResponse: the response as processors (the same maths as authored ones).
+function ApplyResponse(Response r, ref Value3 v, bool button, float dt) {
+    if (r.deadzone == 0.0 && r.curve == 1.0 && r.sensitivity == 1.0 && !r.invertX && !r.invertY) { return }
+    Processor p = Processor()
+    if (r.deadzone > 0.0) {
+        p.kind = P_DEADZONE
+        p.a = r.deadzone
+        p.b = 1.0
+        v = Apply(ref p, v, dt, 0)
+    }
+    if (r.curve != 1.0 && r.curve > 0.0) {
+        p.kind = P_CURVE
+        p.a = r.curve
+        v = Apply(ref p, v, dt, 0)
+    }
+    if (r.sensitivity != 1.0) {
+        p.kind = P_SCALE
+        p.a = r.sensitivity
+        p.mask = 1
+        v = Apply(ref p, v, dt, 0)
+    }
+    if (r.invertX || r.invertY) {
+        p.kind = P_INVERT
+        p.mask = 0
+        if (r.invertX) { p.mask = 1 }
+        if (r.invertY) { p.mask = p.mask | 2 }
+        v = Apply(ref p, v, dt, 0)
+    }
+    if (button && v.x > 1.0) { v.x = 1.0 }
+}
+
+// ShapeResponse (InputActions::ShapeValue): a 0..1 reading through a response.
+public function ShapeResponse(float reading, Response r) -> float {
+    float x = reading
+    if (reading < 0.0) { x = 0.0 } else if (reading > 1.0) { x = 1.0 }
+    Value3 v = Value3 { x = x, y = 0.0, z = 0.0 }
+    ApplyResponse(r, ref v, false, 0.0)
+    return v.x
+}
+
+// InputActions::SetResponse's limits.
+public function ClampResponse(Response r) -> Response {
+    return Response { deadzone = ClampTo(r.deadzone, 0.0, 0.95), curve = ClampTo(r.curve, 0.1, 8.0),
+                      sensitivity = ClampTo(r.sensitivity, 0.05, 20.0), invertX = r.invertX, invertY = r.invertY }
+}
+
+// ---- Interactions ---------------------------------------------------------------------------------------------------
+
+// Interaction::Kind.
+public const int I_PRESS = 0
+public const int I_RELEASE = 1
+public const int I_PRESS_RELEASE = 2
+public const int I_HOLD = 3
+public const int I_TAP = 4
+public const int I_MULTITAP = 5
+public const int I_REPEAT = 6
+public const int I_CHORDED = 7
+
+public struct Interaction : Copying {
+    public int kind
+    public float a
+    public float b
+    public float c
+    public string arg
+    public int stage
+    public int taps
+    public float t
+    public float gap
+    public float next
+}
+
+// Interaction::Progress.
+public function Progress(Interaction i) -> float {
+    if (i.kind != I_HOLD) { return 0.0 }
+    if (i.stage == 2) { return 1.0 }
+    if (i.stage == 1 && i.a > 0.0) { return MinOne(i.t / i.a) }
+    return 0.0
+}
+
+// Interaction::ToString, added to `out`.
+public function InteractionText(Interaction i, ref string out) {
+    switch (i.kind) {
+        case I_PRESS: out.Append("press")
+        case I_RELEASE: out.Append("release")
+        case I_PRESS_RELEASE: out.Append("press_release")
+        case I_HOLD:
+            out.Append("hold(")
+            AddNum(ref out, i.a)
+            out.PushByte(41)
+        case I_TAP:
+            out.Append("tap(")
+            AddNum(ref out, i.a)
+            out.PushByte(41)
+        case I_MULTITAP:
+            out.Append("multitap(")
+            AddNum(ref out, i.a)
+            out.PushByte(44)
+            AddNum(ref out, i.b)
+            out.PushByte(44)
+            AddNum(ref out, i.c)
+            out.PushByte(41)
+        case I_REPEAT:
+            out.Append("repeat(")
+            AddNum(ref out, i.a)
+            out.PushByte(44)
+            AddNum(ref out, i.b)
+            out.PushByte(41)
+        case I_CHORDED:
+            out.Append("chorded(")
+            out.Append(i.arg)
+            out.PushByte(41)
+        default: {}
+    }
+}
+
+// Interaction::Parse: false (and `out` unchanged) for an unknown name or a bad number.
+public function ParseInteraction(string_view t, ref Interaction out) -> bool {
+    string_view name = ""
+    string_view args = ""
+    if (!NameArgs(t, ref name, ref args)) { return false }
+    List<float> n = Nums(args)
+    Interaction i = Interaction()
+    if (name == "press") {
+        i.kind = I_PRESS
+    } else if (name == "release") {
+        i.kind = I_RELEASE
+    } else if (name == "press_release") {
+        i.kind = I_PRESS_RELEASE
+    } else if (name == "hold" || name == "tap") {
+        i.kind = if (name == "hold") I_HOLD else I_TAP
+        i.a = if (name == "hold") 0.5 else 0.2
+        if (n.Length() > 0) { i.a = n[0] }
+        if (i.a <= 0.0) { return false }
+    } else if (name == "multitap") {
+        i.kind = I_MULTITAP
+        i.a = if (n.Length() > 0) n[0] else 2.0
+        i.b = if (n.Length() > 1) n[1] else 0.3
+        i.c = if (n.Length() > 2) n[2] else 0.2
+        if (i.a < 2.0 || i.b <= 0.0 || i.c <= 0.0) { return false }
+    } else if (name == "repeat") {
+        i.kind = I_REPEAT
+        i.a = if (n.Length() > 0) n[0] else 0.1
+        i.b = if (n.Length() > 1) n[1] else i.a
+        if (i.a <= 0.0 || i.b <= 0.0) { return false }
+    } else if (name == "chorded") {
+        if (args.length == 0) { return false }
+        i.kind = I_CHORDED
+        i.arg = string(args)
+    } else {
+        return false
+    }
+    out = i
+    return true
+}
+
+// (int)f as x86-64's cvttss2si gives it: the truncated value, or INT_MIN when it does not fit (a NaN too).
+function TruncInt(float f) -> int {
+    if (f > -2147483649.0 && f < 2147483648.0) { return (f as double) as int }
+    return -2147483647 - 1
+}
+
+// ---- The action set -------------------------------------------------------------------------------------------------
+
+// ValueType.
+public const int T_BUTTON = 0
+public const int T_AXIS = 1
+public const int T_VECTOR2 = 2
+public const int T_VECTOR3 = 3
+
+// BindingSpec::Kind.
+public const int B_SINGLE = 0
+public const int B_VECTOR2 = 1
+public const int B_VECTOR3 = 2
+public const int B_AXIS = 3
+public const int B_CHORD = 4
+
+// Phase.
+public const int PH_WAITING = 0
+public const int PH_STARTED = 1
+public const int PH_PERFORMED = 2
+public const int PH_CANCELED = 3
+
+public struct BindingSpec : Copying {
+    public int kind
+    public List<string> parts
+    public string group
+    public List<string> original      // the parts before a runtime rebind (empty: never rebound)
+    public List<Processor> processors
+    public List<Binding> leaves       // parsed `parts` (filled on first use)
+    public bool built
+}
+
+function Build(ref BindingSpec b) {
+    if (b.built) { return }
+    List<Binding> leaves = List<Binding>()
+    for (unsigned long i = 0; i < b.parts.Length(); i++) { leaves.Push(Parse(b.parts[i])) }
+    b.leaves = leaves
+    b.built = true
+}
+
+// ActionDef::PadState (16 bytes).
+public struct PadState {
+    public float value
+    public float previous
+    public pr.V2 vector
+}
+
+public struct ActionDef {
+    public string name
+    public string map
+    public int type
+    public List<BindingSpec> bindings
+    public List<Processor> processors
+    public float pressPoint = 0.5
+    public bool sum
+    public Response response
+    public bool perPlayer
+    public List<BindingSpec> authored
+    public bool reshaped
+    public List<Interaction> interactions
+    public bool started
+    public bool performed
+    public bool canceled
+    public int phase
+    public Value3 prevValue
+    public Value3 value
+    public bool pressed
+    public bool down
+    public bool released
+    public int activeBinding = -1
+    public bool live
+    public PadState[8] pads
+    public double pressedAt = -1.0e9
+    public double prevPressedAt = -1.0e9
+    public double heldSince = -1.0
+    public bool pressConsumed
+    public bool latchActive
+    public bool latchHeld
+    public float contribValue
+    public pr.V2 contribVector
+    public bool contributed
+    public bool toggle                // the accessibility setting: this button action toggles instead of being held
+}
+
+// ActionDef::Magnitude / PrevMagnitude.
+function MagnitudeOf(int type, Value3 v) -> float {
+    if (type == T_BUTTON || type == T_AXIS) { return math.Abs(v.x) }
+    return Length(v)
+}
+public function Magnitude(ActionDef a) -> float { return MagnitudeOf(a.type, a.value) }
+
+// ActionDef::Progress: the first Hold interaction's progress.
+public function ActionProgress(ActionDef a) -> float {
+    for (unsigned long i = 0; i < a.interactions.Length(); i++) {
+        if (a.interactions[i].kind == I_HOLD) { return Progress(a.interactions[i]) }
+    }
+    return 0.0
+}
+
+public struct ActionMap : Copying {
+    public string name
+    public int priority
+    public bool consume
+    public bool enabled = true
+    public bool block
+}
+
+public struct Scheme : Copying {
+    public string name
+    public bool keyboard
+    public bool mouse
+    public bool gamepad
+    public bool touch
+}
+
+function Uses(Scheme s, int d) -> bool {
+    if (d == DEVICE_KEYBOARD) { return s.keyboard }
+    if (d == DEVICE_MOUSE) { return s.mouse }
+    if (d == DEVICE_GAMEPAD) { return s.gamepad }
+    return s.touch
+}
+
+struct Pushed : Copying {
+    public string name
+    public int priority
+    public bool consume
+    public bool block
+    public bool enabled
+    public bool added
+}
+
+// PhaseEvent, with the action as its index in the set.
+public struct PhaseEvent {
+    public long action
+    public int phase
+    public int interaction
+    public Value3 value
+    public float held
+    public bool down
+}
+
+public struct ActionSet {
+    public List<ActionDef> actions
+    public List<Scheme> schemes
+    public string scheme
+    public bool autoSwitch
+    public int pad = -1
+    public bool seenDevice
+    public int lastDevice
+    public List<ActionMap> maps
+    public List<string> keep            // override lines Import could not apply: exported again as they were
+    internal List<Pushed> pushed
+    internal List<int> claims
+    internal List<int> chordClaims
+    public bool allSchemes
+    public unsigned int revision = 1
+    public float lastDt
+    public List<PhaseEvent> events
+    public double time
+}
+
+public function NewSet() -> ActionSet { return ActionSet() }
+
+// ---- maps and schemes
+
+public function AddScheme(ref ActionSet s, Scheme sc) {
+    for (unsigned long i = 0; i < s.schemes.Length(); i++) {
+        if (s.schemes[i].name == sc.name) {
+            s.schemes.At(i) = sc.Copy()
+            return
+        }
+    }
+    s.schemes.Push(sc.Copy())
+    if (s.scheme.Length() == 0) { s.scheme = sc.name.Copy() }
+}
+public function SetScheme(ref ActionSet s, string_view name) -> bool {
+    for (unsigned long i = 0; i < s.schemes.Length(); i++) {
+        if (s.schemes[i].name.AsStr() == name) {
+            s.scheme = string(name)
+            return true
+        }
+    }
+    return false
+}
+public function AddMap(ref ActionSet s, string_view name, int priority, bool consume, bool enabled) -> unsigned long {
+    for (unsigned long i = 0; i < s.maps.Length(); i++) {
+        if (s.maps[i].name.AsStr() == name) {
+            ref var m = s.maps.At(i)
+            m.priority = priority
+            m.consume = consume
+            m.enabled = enabled
+            return i
+        }
+    }
+    s.maps.Push(ActionMap { name = string(name), priority = priority, consume = consume, enabled = enabled, block = false })
+    return s.maps.Length() - 1
+}
+public function SetMapEnabled(ref ActionSet s, string_view name, bool on) -> bool {
+    for (unsigned long i = 0; i < s.maps.Length(); i++) {
+        if (s.maps[i].name.AsStr() == name) {
+            s.maps.At(i).enabled = on
+            return true
+        }
+    }
+    return false
+}
+public function SetMapPriority(ref ActionSet s, string_view name, int p) -> bool {
+    for (unsigned long i = 0; i < s.maps.Length(); i++) {
+        if (s.maps[i].name.AsStr() == name) {
+            s.maps.At(i).priority = p
+            return true
+        }
+    }
+    return false
+}
+public function MapEnabled(ActionSet s, string_view name) -> bool {
+    for (unsigned long i = 0; i < s.maps.Length(); i++) {
+        if (s.maps[i].name.AsStr() == name) { return s.maps[i].enabled }
+    }
+    return name.length == 0
+}
+
+// IsBaseMapName: "" and "Gameplay" (any case).
+public function IsBaseMapName(string_view m) -> bool { return m.length == 0 || tb.SameNoCase(m, "gameplay") }
+
+// ---- actions
+
+// Find: the action of exactly that name, or -1.
+public function Find(ActionSet s, string_view name) -> long {
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        if (s.actions[i].name.AsStr() == name) { return i as long }
+    }
+    return -1
+}
+// FindNoCase: the first action whose name is `name` when case is ignored ("jump" finds "Jump"), or -1.
+public function FindNoCase(ActionSet s, string_view name) -> long {
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        if (tb.SameNoCase(s.actions[i].name, name)) { return i as long }
+    }
+    return -1
+}
+
+// ActionSet::Add: the action's index (an existing one of that name gets the type and, if given, the map).
+public function Add(ref ActionSet s, string_view name, int type, string_view map) -> unsigned long {
+    if (map.length > 0) {
+        bool have = false
+        for (unsigned long i = 0; i < s.maps.Length(); i++) {
+            if (s.maps[i].name.AsStr() == map) { have = true }
+        }
+        if (!have) { AddMap(ref s, map, 0, false, true) }
+    }
+    s.revision = s.revision +% 1
+    long f = Find(s, name)
+    if (f >= 0) {
+        ref var a = s.actions.At(f as unsigned long)
+        a.type = type
+        if (map.length > 0) { a.map = string(map) }
+        return f as unsigned long
+    }
+    ActionDef a = ActionDef()
+    a.name = string(name)
+    a.type = type
+    a.map = string(map)
+    s.actions.Push(a)
+    return s.actions.Length() - 1
+}
+
+// ActionDef's Add... builders: a binding of `kind` with no parts yet (AddPart adds them) and its processors' text.
+public function AddBinding(ref ActionSet s, unsigned long action, int kind, string_view group, string_view procs) -> unsigned long {
+    BindingSpec b = BindingSpec()
+    b.kind = kind
+    b.group = string(group)
+    ParseProcessors(procs, ref b.processors)
+    ref var a = s.actions.At(action)
+    a.bindings.Push(b)
+    return a.bindings.Length() - 1
+}
+public function AddPart(ref ActionSet s, unsigned long action, unsigned long binding, string_view part) {
+    ref var a = s.actions.At(action)
+    ref var b = a.bindings.At(binding)
+    b.parts.Push(string(part))
+    b.built = false
+}
+// ActionDef::AddInteraction.
+public function AddInteraction(ref ActionSet s, unsigned long action, string_view t) -> bool {
+    Interaction i = Interaction()
+    if (!ParseInteraction(t, ref i)) { return false }
+    s.actions.At(action).interactions.Push(i)
+    return true
+}
+
+public function BindingActive(ActionSet s, BindingSpec b) -> bool {
+    return s.allSchemes || b.group.Length() == 0 || s.schemes.Length() == 0 || b.group == s.scheme
+}
+
+// ---- the editing calls
+
+public function RemoveAction(ref ActionSet s, string_view name) -> bool {
+    long f = Find(s, name)
+    if (f < 0) { return false }
+    s.actions.RemoveAt(f as unsigned long)
+    s.revision = s.revision +% 1
+    return true
+}
+public function RenameAction(ref ActionSet s, string_view from, string_view to) -> bool {
+    if (to.length == 0 || Find(s, to) >= 0) { return false }
+    long f = Find(s, from)
+    if (f < 0) { return false }
+    string old = string(from)
+    s.actions.At(f as unsigned long).name = string(to)
+    s.revision = s.revision +% 1
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        ref var o = s.actions.At(i)
+        for (unsigned long j = 0; j < o.interactions.Length(); j++) {
+            ref var it = o.interactions.At(j)
+            if (it.kind == I_CHORDED && it.arg == old) { it.arg = string(to) }
+        }
+    }
+    return true
+}
+public function RemoveMap(ref ActionSet s, string_view name) -> bool {
+    for (unsigned long i = 0; i < s.maps.Length(); i++) {
+        if (s.maps[i].name.AsStr() == name) {
+            for (unsigned long j = 0; j < s.actions.Length(); j++) {
+                if (s.actions[j].map.AsStr() == name) { s.actions.At(j).map.Clear() }
+            }
+            s.maps.RemoveAt(i)
+            return true
+        }
+    }
+    return false
+}
+public function RenameMap(ref ActionSet s, string_view from, string_view to) -> bool {
+    if (to.length == 0) { return false }
+    for (unsigned long i = 0; i < s.maps.Length(); i++) {
+        if (s.maps[i].name.AsStr() == to) { return false }
+    }
+    for (unsigned long i = 0; i < s.maps.Length(); i++) {
+        if (s.maps[i].name.AsStr() == from) {
+            string old = string(from)
+            s.maps.At(i).name = string(to)
+            for (unsigned long j = 0; j < s.actions.Length(); j++) {
+                if (s.actions[j].map == old) { s.actions.At(j).map = string(to) }
+            }
+            return true
+        }
+    }
+    return false
+}
+public function RemoveScheme(ref ActionSet s, string_view name) -> bool {
+    for (unsigned long i = 0; i < s.schemes.Length(); i++) {
+        if (s.schemes[i].name.AsStr() == name) {
+            string old = string(name)
+            for (unsigned long j = 0; j < s.actions.Length(); j++) {
+                ref var a = s.actions.At(j)
+                for (unsigned long q = 0; q < a.bindings.Length(); q++) {
+                    if (a.bindings[q].group == old) { a.bindings.At(q).group.Clear() }
+                }
+            }
+            s.schemes.RemoveAt(i)
+            if (s.scheme == old) {
+                if (s.schemes.Length() == 0) { s.scheme = string() } else { s.scheme = s.schemes[0].name.Copy() }
+            }
+            return true
+        }
+    }
+    return false
+}
+public function RenameScheme(ref ActionSet s, string_view from, string_view to) -> bool {
+    if (to.length == 0) { return false }
+    for (unsigned long i = 0; i < s.schemes.Length(); i++) {
+        if (s.schemes[i].name.AsStr() == to) { return false }
+    }
+    for (unsigned long i = 0; i < s.schemes.Length(); i++) {
+        if (s.schemes[i].name.AsStr() == from) {
+            string old = string(from)
+            s.schemes.At(i).name = string(to)
+            for (unsigned long j = 0; j < s.actions.Length(); j++) {
+                ref var a = s.actions.At(j)
+                for (unsigned long q = 0; q < a.bindings.Length(); q++) {
+                    if (a.bindings[q].group == old) { a.bindings.At(q).group = string(to) }
+                }
+            }
+            if (s.scheme == old) { s.scheme = string(to) }
+            return true
+        }
+    }
+    return false
+}
+
+// ---- evaluation
+
+// Each physical input gets an id so a map (an input context) can claim it from the maps below.
+function KeyId(unsigned char key) -> int { return 1000 + (key as int) }
+function PadId(int button, int player) -> int { return 3000 + player * 100 + button }
+
+// ForClaims: every physical input a binding listens to, added to `out`.
+function ClaimIds(Binding b, ref List<int> out) {
+    switch (b.kind) {
+        case KEY: out.Push(1000 + ((b.code as unsigned int) & 255) as int)
+        case MOUSE: out.Push(2000 + b.code)
+        case PAD_BUTTON: out.Push(PadId(b.code, b.player))
+        case KEYS4:
+            for (int i = 0; i < 4; i++) { out.Push(KeyId(b.keys[i])) }
+        case CHORD:
+            for (int i = 0; i < 4; i++) {
+                if (b.keys[i] != 0) { out.Push(KeyId(b.keys[i])) }
+            }
+        case WHEEL:
+            if (b.code == 2) {
+                out.Push(5003)
+            } else if (b.code == -2) {
+                out.Push(5004)
+            } else if (b.code >= 0) {
+                out.Push(5001)
+            } else {
+                out.Push(5002)
+            }
+        case GESTURE: out.Push(6000 + b.code)
+        case STICK_LEFT: out.Push(4000 + b.player)
+        case STICK_RIGHT: out.Push(4100 + b.player)
+        case DPAD:
+            out.Push(PadId(k.PAD_UP, b.player))
+            out.Push(PadId(k.PAD_DOWN, b.player))
+            out.Push(PadId(k.PAD_LEFT, b.player))
+            out.Push(PadId(k.PAD_RIGHT, b.player))
+        case MOUSE_DELTA: out.Push(5000)
+        default: {}
+    }
+}
+
+function Has(List<int> l, int id) -> bool {
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        if (l[i] == id) { return true }
+    }
+    return false
+}
+// Is `id` swallowed: by a map above (`a`) or, with `useChords`, by a held chord (`c`)?
+function Claimed(int id, List<int> a, List<int> c, bool useChords) -> bool {
+    return Has(a, id) || (useChords && Has(c, id))
+}
+function AnyClaimed(Binding b, List<int> a, List<int> c, bool useChords) -> bool {
+    List<int> ids = List<int>()
+    ClaimIds(b, ref ids)
+    for (unsigned long i = 0; i < ids.Length(); i++) {
+        if (Claimed(ids[i], a, c, useChords)) { return true }
+    }
+    return false
+}
+// A binding read with some of its inputs swallowed: the free keys of a four-key direction or the d-pad still count.
+function MaskedVector(Binding b, List<int> a, List<int> c, bool useChords, Devices d) -> pr.V2 {
+    if (b.kind == KEYS4) {
+        float[4] f
+        for (int i = 0; i < 4; i++) { f[i] = One(!Claimed(KeyId(b.keys[i]), a, c, useChords) && KeyDown(d, b.keys[i])) }
+        return pr.V2 { x = f[3] - f[2], y = f[0] - f[1] }
+    }
+    if (b.kind == DPAD) {
+        float r = One(!Claimed(PadId(k.PAD_RIGHT, b.player), a, c, useChords) && PadDown(d, k.PAD_RIGHT, b.player))
+        float l = One(!Claimed(PadId(k.PAD_LEFT, b.player), a, c, useChords) && PadDown(d, k.PAD_LEFT, b.player))
+        float u = One(!Claimed(PadId(k.PAD_UP, b.player), a, c, useChords) && PadDown(d, k.PAD_UP, b.player))
+        float dn = One(!Claimed(PadId(k.PAD_DOWN, b.player), a, c, useChords) && PadDown(d, k.PAD_DOWN, b.player))
+        return pr.V2 { x = r - l, y = u - dn }
+    }
+    if (AnyClaimed(b, a, c, useChords)) { return pr.V2() }
+    return Vector(b, d)
+}
+function MaskedValue(Binding b, List<int> a, List<int> c, bool useChords, Devices d) -> float {
+    if (IsDirection(b)) {
+        pr.V2 v = MaskedVector(b, a, c, useChords, d)
+        return MinOne(math.Sqrt(v.x * v.x + v.y * v.y))
+    }
+    if (AnyClaimed(b, a, c, useChords)) { return 0.0 }
+    return Value(b, d)
+}
+
+// One part of a binding as read now (ActionSet::Eval's `leaf`). `pad` >= 0: that controller's own reading.
+function Leaf(ActionSet s, BindingSpec b, unsigned long i, int pad, Devices d) -> Value3 {
+    if (i >= b.leaves.Length()) { return Value3() }
+    Binding lb = b.leaves[i]
+    if (lb.kind == NONE) { return Value3() }
+    if (pad >= 0) {   // its pad (a binding for the first pad follows it), the keyboard and mouse on pad 0
+        if (IsGamepad(lb)) {
+            if (lb.player != 0 && lb.player != pad) { return Value3() }
+            lb.player = pad
+        } else if (pad != 0) {
+            return Value3()
+        }
+    } else if (s.pad >= 0 && IsGamepad(lb)) {
+        lb.player = s.pad   // a paired player reads their own controller
+    }
+    bool chords = lb.kind != CHORD && s.chordClaims.Length() > 0
+    if (s.claims.Length() == 0 && !chords) {
+        if (IsDirection(lb)) {
+            pr.V2 v = Vector(lb, d)
+            return Value3 { x = v.x, y = v.y, z = 0.0 }
+        }
+        return Value3 { x = Value(lb, d), y = 0.0, z = 0.0 }
+    }
+    if (IsDirection(lb)) {
+        pr.V2 v = MaskedVector(lb, s.claims, s.chordClaims, chords, d)
+        return Value3 { x = v.x, y = v.y, z = 0.0 }
+    }
+    return Value3 { x = MaskedValue(lb, s.claims, s.chordClaims, chords, d), y = 0.0, z = 0.0 }
+}
+
+// ActionSet::Eval: a binding's value (its leaves already built).
+function Eval(ActionSet s, BindingSpec b, int pad, Devices d) -> Value3 {
+    Value3 v = Value3()
+    switch (b.kind) {
+        case B_SINGLE: v = Leaf(s, b, 0, pad, d)
+        case B_AXIS:
+            float n = Leaf(s, b, 0, pad, d).x
+            float p = Leaf(s, b, 1, pad, d).x
+            v.x = p - n
+        case B_VECTOR2:
+            float up = Leaf(s, b, 0, pad, d).x
+            float dn = Leaf(s, b, 1, pad, d).x
+            float l = Leaf(s, b, 2, pad, d).x
+            float r = Leaf(s, b, 3, pad, d).x
+            v.y = up - dn
+            v.x = r - l
+            ClampLength(ref v)
+        case B_VECTOR3:
+            float up = Leaf(s, b, 0, pad, d).x
+            float dn = Leaf(s, b, 1, pad, d).x
+            float l = Leaf(s, b, 2, pad, d).x
+            float r = Leaf(s, b, 3, pad, d).x
+            float f = Leaf(s, b, 4, pad, d).x
+            float bk = Leaf(s, b, 5, pad, d).x
+            v.y = up - dn
+            v.x = r - l
+            v.z = f - bk
+            ClampLength(ref v)
+        case B_CHORD:
+            if (b.leaves.Length() == 0) { return v }
+            for (unsigned long i = 0; i + 1 < b.leaves.Length(); i++) {
+                if (Leaf(s, b, i, pad, d).x < 0.5) { return Value3() }   // a modifier is not held
+            }
+            v = Leaf(s, b, b.leaves.Length() - 1, pad, d)
+        default: {}
+    }
+    return v
+}
+
+// The strongest (or, with `sum`, the added) binding of action `ai` for `pad` (-1: the combined read).
+function ReadAction(ref ActionSet s, unsigned long ai, int pad, bool enabled, float dt, Devices d) -> Value3 {
+    Value3 best = Value3()
+    Value3 total = Value3()
+    float bestLen = -1.0
+    int bestIdx = -1
+    int slot = if (pad < 0) 0 else pad + 1
+    unsigned long n = s.actions[ai].bindings.Length()
+    for (unsigned long i = 0; i < n && enabled; i++) {
+        if (!BindingActive(s, s.actions[ai].bindings[i])) { continue }
+        Value3 v = Eval(s, s.actions[ai].bindings[i], pad, d)
+        ref var act = s.actions.At(ai)
+        ref var bs = act.bindings.At(i)
+        for (unsigned long q = 0; q < bs.processors.Length(); q++) { v = Apply(ref bs.processors.At(q), v, dt, slot) }
+        float len = Length(v)
+        if (len > bestLen) {
+            bestLen = len
+            best = v
+            bestIdx = i as int
+        }
+        total.x = total.x + v.x
+        total.y = total.y + v.y
+        total.z = total.z + v.z
+    }
+    ref var a = s.actions.At(ai)
+    Value3 v = if (bestLen < 0.0) Value3() else best
+    if (a.sum && a.type != T_BUTTON && bestLen >= 0.0) {   // keys and a stick at once add up
+        v = total
+        ClampLength(ref v)
+    }
+    if (pad < 0) { a.activeBinding = if (bestLen > 0.0) bestIdx else -1 }
+    return v
+}
+
+// ActionSet::EvalAction.
+function EvalAction(ref ActionSet s, unsigned long ai, bool enabled, float dt, Devices d) {
+    s.actions.At(ai).live = enabled
+    Value3 v = ReadAction(ref s, ai, -1, enabled, dt, d)
+    int type = s.actions[ai].type
+    bool button = type == T_BUTTON
+    {
+        ref var a = s.actions.At(ai)
+        for (unsigned long q = 0; q < a.processors.Length(); q++) { v = Apply(ref a.processors.At(q), v, dt, 0) }
+        if (type == T_BUTTON) {   // the type decides which components exist
+            v = Value3 { x = Length(v), y = 0.0, z = 0.0 }
+        } else if (type == T_AXIS) {
+            v = Value3 { x = v.x, y = 0.0, z = 0.0 }
+        } else if (type == T_VECTOR2) {
+            v.z = 0.0
+        }
+        ApplyResponse(a.response, ref v, button, dt)
+        a.value = v
+    }
+    if (!s.actions[ai].perPlayer) { return }
+    for (int p = 0; p < MAX_PADS; p++) {
+        Value3 pv = ReadAction(ref s, ai, p, enabled, dt, d)
+        if (button) {
+            pv = Value3 { x = Length(pv), y = 0.0, z = 0.0 }
+        } else if (type == T_VECTOR2) {
+            pv.z = 0.0
+        }
+        ApplyResponse(s.actions[ai].response, ref pv, button, dt)
+        ref var b = s.actions.At(ai)
+        b.pads[p].vector = pr.V2 { x = pv.x, y = pv.y }
+        b.pads[p].value = if (button || type == T_AXIS) math.Abs(pv.x) else Length(pv)
+    }
+}
+
+function EmitPhase(ref ActionDef a, long ai, int idx, int ph, bool down, float held, ref List<PhaseEvent> events) {
+    if (ph == PH_STARTED) { a.started = true } else if (ph == PH_PERFORMED) { a.performed = true } else if (ph == PH_CANCELED) { a.canceled = true }
+    a.phase = ph
+    events.Push(PhaseEvent { action = ai, phase = ph, interaction = idx, value = a.value, held = held, down = down })
+}
+
+// ActionSet::RunInteractions; `gated`: a Chorded interaction's action is not held.
+function RunInteractions(ref ActionDef a, long ai, bool wasDown, float dt, bool gated, ref List<PhaseEvent> ev) {
+    if (a.interactions.Length() == 0) {
+        if (a.type == T_BUTTON) {
+            if (a.down && !wasDown) {
+                EmitPhase(ref a, ai, -1, PH_STARTED, true, 0.0, ref ev)
+                EmitPhase(ref a, ai, -1, PH_PERFORMED, true, 0.0, ref ev)
+            } else if (!a.down && wasDown) {
+                EmitPhase(ref a, ai, -1, PH_CANCELED, true, 0.0, ref ev)
+            }
+        } else {
+            bool now = Length(a.value) > 0.0
+            bool was = Length(a.prevValue) > 0.0
+            if (now && !was) { EmitPhase(ref a, ai, -1, PH_STARTED, true, 0.0, ref ev) }
+            if (now && !(a.value == a.prevValue)) { EmitPhase(ref a, ai, -1, PH_PERFORMED, true, 0.0, ref ev) }
+            if (!now && was) { EmitPhase(ref a, ai, -1, PH_CANCELED, true, 0.0, ref ev) }
+        }
+        return
+    }
+    for (unsigned long q = 0; q < a.interactions.Length(); q++) {
+        int idx = q as int
+        if (a.interactions[q].kind == I_CHORDED) { continue }   // it gates the others
+        bool down = a.down && !gated
+        bool was = wasDown
+        bool pressEdge = down && !was
+        bool releaseEdge = !down && was
+        Interaction it = a.interactions[q].Copy()
+        switch (it.kind) {
+            case I_PRESS:
+                if (pressEdge) {
+                    EmitPhase(ref a, ai, idx, PH_STARTED, true, 0.0, ref ev)
+                    EmitPhase(ref a, ai, idx, PH_PERFORMED, true, 0.0, ref ev)
+                }
+            case I_RELEASE:
+                if (pressEdge) {
+                    it.stage = 1
+                    EmitPhase(ref a, ai, idx, PH_STARTED, true, 0.0, ref ev)
+                } else if (it.stage == 1 && releaseEdge) {
+                    it.stage = 0
+                    EmitPhase(ref a, ai, idx, PH_PERFORMED, false, 0.0, ref ev)
+                } else if (it.stage == 1 && gated) {
+                    it.stage = 0
+                    EmitPhase(ref a, ai, idx, PH_CANCELED, true, 0.0, ref ev)
+                }
+            case I_PRESS_RELEASE:
+                if (pressEdge) {
+                    EmitPhase(ref a, ai, idx, PH_STARTED, true, 0.0, ref ev)
+                    EmitPhase(ref a, ai, idx, PH_PERFORMED, true, 0.0, ref ev)
+                } else if (releaseEdge) {
+                    EmitPhase(ref a, ai, idx, PH_PERFORMED, false, 0.0, ref ev)
+                }
+            case I_HOLD:
+                if (it.stage == 0 && pressEdge) {
+                    it.stage = 1
+                    it.t = 0.0
+                    EmitPhase(ref a, ai, idx, PH_STARTED, true, 0.0, ref ev)
+                } else if (it.stage == 1) {
+                    it.t = it.t + dt
+                    if (!down) {
+                        it.stage = 0
+                        EmitPhase(ref a, ai, idx, PH_CANCELED, false, it.t, ref ev)
+                    } else if (it.t >= it.a) {
+                        it.stage = 2
+                        EmitPhase(ref a, ai, idx, PH_PERFORMED, true, it.t, ref ev)
+                    }
+                } else if (it.stage == 2 && !down) {
+                    it.stage = 0
+                }
+            case I_TAP:
+                if (it.stage == 0 && pressEdge) {
+                    it.stage = 1
+                    it.t = 0.0
+                    EmitPhase(ref a, ai, idx, PH_STARTED, true, 0.0, ref ev)
+                } else if (it.stage == 1) {
+                    it.t = it.t + dt
+                    if (!down) {
+                        it.stage = 0
+                        EmitPhase(ref a, ai, idx, if (it.t <= it.a) PH_PERFORMED else PH_CANCELED, false, it.t, ref ev)
+                    } else if (it.t > it.a) {
+                        it.stage = 3
+                        EmitPhase(ref a, ai, idx, PH_CANCELED, true, it.t, ref ev)
+                    }
+                } else if (it.stage == 3 && !down) {
+                    it.stage = 0
+                }
+            case I_MULTITAP:
+                if (it.stage == 2) {
+                    it.gap = it.gap + dt
+                    if (!pressEdge && it.gap > it.b) {
+                        it.stage = 0
+                        it.taps = 0
+                        EmitPhase(ref a, ai, idx, PH_CANCELED, true, 0.0, ref ev)
+                    }
+                }
+                if ((it.stage == 0 || it.stage == 2) && pressEdge) {
+                    if (it.taps == 0) { EmitPhase(ref a, ai, idx, PH_STARTED, true, 0.0, ref ev) }
+                    it.stage = 1
+                    it.t = 0.0
+                } else if (it.stage == 1) {
+                    it.t = it.t + dt
+                    if (!down) {
+                        if (it.t <= it.c) {
+                            it.taps = it.taps + 1
+                            if (it.taps >= TruncInt(it.a)) {
+                                it.taps = 0
+                                it.stage = 0
+                                EmitPhase(ref a, ai, idx, PH_PERFORMED, false, it.t, ref ev)
+                            } else {
+                                it.stage = 2
+                                it.gap = 0.0
+                            }
+                        } else {
+                            it.stage = 0
+                            it.taps = 0
+                            EmitPhase(ref a, ai, idx, PH_CANCELED, false, it.t, ref ev)
+                        }
+                    } else if (it.t > it.c) {
+                        it.stage = 3
+                        it.taps = 0
+                        EmitPhase(ref a, ai, idx, PH_CANCELED, true, it.t, ref ev)
+                    }
+                } else if (it.stage == 3 && !down) {
+                    it.stage = 0
+                }
+            case I_REPEAT:
+                if (it.stage == 0 && pressEdge) {
+                    it.stage = 1
+                    it.t = 0.0
+                    it.next = it.b
+                    EmitPhase(ref a, ai, idx, PH_STARTED, true, 0.0, ref ev)
+                    EmitPhase(ref a, ai, idx, PH_PERFORMED, true, 0.0, ref ev)
+                } else if (it.stage == 1) {
+                    it.t = it.t + dt
+                    if (!down) {
+                        it.stage = 0
+                        EmitPhase(ref a, ai, idx, PH_CANCELED, false, it.t, ref ev)
+                    } else {
+                        while (it.t >= it.next) {
+                            EmitPhase(ref a, ai, idx, PH_PERFORMED, true, it.t, ref ev)
+                            it.next = it.next + it.a
+                        }
+                    }
+                }
+            default: {}
+        }
+        a.interactions.At(q) = it
+    }
+}
+
+// The maps in the order Update runs them: highest priority first, equal ones in the order they were added.
+function MapOrder(ActionSet s) -> List<unsigned long> {
+    List<unsigned long> order = List<unsigned long>()
+    for (unsigned long m = 0; m < s.maps.Length(); m++) {
+        order.Push(m)
+        unsigned long i = order.Length() - 1
+        while (i > 0 && s.maps[order[i - 1]].priority < s.maps[order[i]].priority) {
+            order.Swap(i - 1, i)
+            i--
+        }
+    }
+    return order
+}
+
+// One map's actions evaluated; a consuming map then claims its inputs from the maps below. True when it blocks them.
+function RunMap(ref ActionSet s, string_view name, bool enabled, bool consume, bool block, bool blocked, float dt,
+                Devices d) -> bool {
+    bool on = enabled && !blocked
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        if (s.actions[i].map.AsStr() == name) { EvalAction(ref s, i, on, dt, d) }
+    }
+    if (on && consume) {
+        for (unsigned long i = 0; i < s.actions.Length(); i++) {
+            if (s.actions[i].map.AsStr() != name) { continue }
+            for (unsigned long q = 0; q < s.actions[i].bindings.Length(); q++) {
+                if (!BindingActive(s, s.actions[i].bindings[q])) { continue }
+                for (unsigned long j = 0; j < s.actions[i].bindings[q].leaves.Length(); j++) {
+                    Binding l = s.actions[i].bindings[q].leaves[j]
+                    if (s.pad >= 0 && IsGamepad(l)) { l.player = s.pad }
+                    ClaimIds(l, ref s.claims)
+                }
+            }
+        }
+    }
+    return on && block
+}
+
+// ActionSet::Update: every action read from `d` for a frame of `dt` seconds.
+public function Update(ref ActionSet s, Devices d, float dt) {
+    // Auto switch: follow the device last used (a paired set only follows its own controller).
+    if (s.autoSwitch && s.schemes.Length() > 0) {
+        int dev = d.lastDevice
+        bool mine = dev != DEVICE_GAMEPAD || s.pad < 0 || d.lastPad == s.pad
+        if (mine && (!s.seenDevice || dev != s.lastDevice)) {
+            s.seenDevice = true
+            s.lastDevice = dev
+            bool ok = false
+            for (unsigned long i = 0; i < s.schemes.Length(); i++) {
+                if (s.schemes[i].name == s.scheme && Uses(s.schemes[i], dev)) { ok = true }
+            }
+            if (!ok) {
+                for (unsigned long i = 0; i < s.schemes.Length(); i++) {
+                    if (Uses(s.schemes[i], dev)) {
+                        s.scheme = s.schemes[i].name.Copy()
+                        break
+                    }
+                }
+            }
+        }
+    }
+    s.time = s.time + (dt as double)
+    s.lastDt = if (dt > 0.0) dt else 0.0
+    s.events.Clear()
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        ref var a = s.actions.At(i)
+        a.started = false
+        a.performed = false
+        a.canceled = false
+        if (a.phase == PH_PERFORMED || a.phase == PH_CANCELED) { a.phase = PH_WAITING }
+        a.prevValue = a.value
+        for (int p = 0; p < MAX_PADS; p++) { a.pads[p].previous = a.pads[p].value }
+    }
+    // A chord that is held wins over the single keys inside it (Ctrl+Z does not also Crouch).
+    s.chordClaims.Clear()
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        for (unsigned long q = 0; q < s.actions[i].bindings.Length(); q++) {
+            if (!BindingActive(s, s.actions[i].bindings[q])) { continue }
+            {
+                {
+                    ref var act = s.actions.At(i)
+                    Build(ref act.bindings.At(q))
+                }
+            }
+            for (unsigned long j = 0; j < s.actions[i].bindings[q].leaves.Length(); j++) {
+                Binding l = s.actions[i].bindings[q].leaves[j]
+                if (l.kind == CHORD && Value(l, d) > 0.0) { ClaimIds(l, ref s.chordClaims) }
+            }
+        }
+    }
+    // Map by map, highest priority first; a consuming map claims its inputs from the maps below it and a blocking map
+    // leaves them nothing. The unnamed map sits at priority 0.
+    List<unsigned long> order = MapOrder(s)
+    s.claims.Clear()
+    bool blocked = false
+    bool defaultDone = false
+    for (unsigned long o = 0; o < order.Length(); o++) {
+        unsigned long m = order[o]
+        if (!defaultDone && s.maps[m].priority < 0) {
+            if (RunMap(ref s, "", true, false, false, blocked, dt, d)) { blocked = true }
+            defaultDone = true
+        }
+        string name = s.maps[m].name.Copy()
+        bool en = s.maps[m].enabled
+        bool co = s.maps[m].consume
+        bool bl = s.maps[m].block
+        if (RunMap(ref s, name, en, co, bl, blocked, dt, d)) { blocked = true }
+    }
+    if (!defaultDone) { RunMap(ref s, "", true, false, false, blocked, dt, d) }
+    s.claims.Clear()
+    // On-screen controls, added after the devices so a key and a virtual stick share one action. A map that is off or
+    // blocked does not get them.
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        ref var a = s.actions.At(i)
+        if (!a.contributed) { continue }
+        if (a.live) {
+            if (a.type == T_VECTOR2 || a.type == T_VECTOR3) {
+                a.value.x = a.value.x + a.contribVector.x
+                a.value.y = a.value.y + a.contribVector.y
+                ClampLength(ref a.value)
+            } else {
+                float extra = a.contribValue
+                float len = math.Sqrt(a.contribVector.x * a.contribVector.x + a.contribVector.y * a.contribVector.y)
+                if (len > extra) { extra = if (len > 1.0) 1.0 else len }
+                if (extra > a.value.x) { a.value.x = extra }
+            }
+        }
+        a.contributed = false
+        a.contribValue = 0.0
+        a.contribVector = pr.V2()
+    }
+    // Hold-to-toggle (accessibility): a button action the player asked to toggle stays on after the input comes up,
+    // until the next press.
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        ref var a = s.actions.At(i)
+        if (a.type != T_BUTTON || !a.toggle) {
+            a.latchActive = false
+            a.latchHeld = false
+            continue
+        }
+        bool down = a.value.x >= a.pressPoint
+        if (down && !a.latchHeld) { a.latchActive = !a.latchActive }   // each press flips it
+        a.latchHeld = down
+        a.value.x = if (a.latchActive) 1.0 else 0.0
+    }
+    // Held / pressed / released, and the press timing for buffering, double tap and hold to confirm.
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        ref var a = s.actions.At(i)
+        bool was = a.down
+        a.down = Magnitude(a) >= a.pressPoint
+        a.pressed = a.down && !was
+        a.released = !a.down && was
+        if (a.pressed) {
+            a.prevPressedAt = a.pressedAt
+            a.pressedAt = s.time
+            a.pressConsumed = false
+            a.heldSince = s.time
+        }
+        if (!a.down) { a.heldSince = -1.0 }
+    }
+    // Interactions run after every value is known, so a chorded action can look at another one.
+    List<bool> gated = List<bool>()
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        bool gt = false
+        for (unsigned long q = 0; q < s.actions[i].interactions.Length(); q++) {
+            if (s.actions[i].interactions[q].kind != I_CHORDED) { continue }
+            long f = Find(s, s.actions[i].interactions[q].arg)
+            if (f < 0 || !s.actions[f as unsigned long].down) { gt = true }
+        }
+        gated.Push(gt)
+    }
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        ref var a = s.actions.At(i)
+        bool wasDown = (a.down && !a.pressed) || a.released
+        RunInteractions(ref a, i as long, wasDown, dt, gated[i], ref s.events)
+    }
+}
+
+// ---- input contexts
+
+// PushMap: `name` enabled above every other map (added when missing), consuming and/or blocking the maps below.
+public function PushMap(ref ActionSet s, string_view name, bool consume, bool block) {
+    long mi = -1
+    for (unsigned long i = 0; i < s.maps.Length(); i++) {
+        if (tb.SameNoCase(s.maps[i].name, name)) { mi = i as long }
+    }
+    bool added = false
+    if (mi < 0) {
+        mi = AddMap(ref s, name, 0, false, false) as long
+        added = true
+    }
+    unsigned long m = mi as unsigned long
+    Pushed saved = Pushed { name = s.maps[m].name.Copy(), priority = s.maps[m].priority, consume = s.maps[m].consume,
+                            block = s.maps[m].block, enabled = s.maps[m].enabled, added = added }
+    for (unsigned long i = 0; i < s.pushed.Length(); i++) {
+        if (s.pushed[i].name == s.maps[m].name) {   // re-pushed: keep what it was before the first push
+            saved = s.pushed.RemoveAt(i)
+            break
+        }
+    }
+    s.pushed.Push(saved)
+    int top = 0
+    for (unsigned long i = 0; i < s.maps.Length(); i++) {
+        if (i != m && s.maps[i].priority > top) { top = s.maps[i].priority }
+    }
+    ref var mp = s.maps.At(m)
+    mp.priority = top + 1
+    mp.consume = consume
+    mp.block = block
+    mp.enabled = true
+}
+// PopMap: the map goes back to its authored priority, consume and enabled state.
+public function PopMap(ref ActionSet s, string_view name) {
+    for (unsigned long i = 0; i < s.pushed.Length(); i++) {
+        if (!tb.SameNoCase(s.pushed[i].name, name)) { continue }
+        Pushed p = s.pushed.RemoveAt(i)
+        for (unsigned long j = 0; j < s.maps.Length(); j++) {
+            if (s.maps[j].name == p.name) {
+                ref var e = s.maps.At(j)
+                e.priority = p.priority
+                e.consume = p.consume
+                e.block = p.block
+                e.enabled = p.enabled
+            }
+        }
+        return
+    }
+}
+// Consumed: an enabled map above the base maps swallows this input.
+public function Consumed(ref ActionSet s, Binding leaf) -> bool {
+    List<int> want = List<int>()
+    ClaimIds(leaf, ref want)
+    bool hit = false
+    for (unsigned long m = 0; m < s.maps.Length(); m++) {
+        if (!s.maps[m].enabled || s.maps[m].priority <= 0 || IsBaseMapName(s.maps[m].name)) { continue }
+        if (s.maps[m].block) { return true }
+        if (!s.maps[m].consume) { continue }
+        for (unsigned long i = 0; i < s.actions.Length(); i++) {
+            if (s.actions[i].map != s.maps[m].name) { continue }
+            for (unsigned long q = 0; q < s.actions[i].bindings.Length(); q++) {
+                if (!BindingActive(s, s.actions[i].bindings[q])) { continue }
+                {
+                    ref var act = s.actions.At(i)
+                    Build(ref act.bindings.At(q))
+                }
+                for (unsigned long j = 0; j < s.actions[i].bindings[q].leaves.Length(); j++) {
+                    List<int> ids = List<int>()
+                    ClaimIds(s.actions[i].bindings[q].leaves[j], ref ids)
+                    for (unsigned long x = 0; x < ids.Length(); x++) {
+                        if (Has(want, ids[x])) { hit = true }
+                    }
+                }
+            }
+        }
+    }
+    return hit
+}
+
+// ---- on-screen controls
+
+public function Contribute(ref ActionSet s, string_view action, float value) {
+    long f = FindNoCase(s, action)
+    if (f < 0) { return }
+    ref var a = s.actions.At(f as unsigned long)
+    if (!a.contributed || value > a.contribValue) { a.contribValue = value }
+    a.contributed = true
+}
+public function ContributeVector(ref ActionSet s, string_view action, pr.V2 v) {
+    long f = FindNoCase(s, action)
+    if (f < 0) { return }
+    ref var a = s.actions.At(f as unsigned long)
+    a.contribVector.x = a.contribVector.x + v.x
+    a.contribVector.y = a.contribVector.y + v.y
+    a.contributed = true
+}
+public function ClearContributions(ref ActionSet s) {
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        ref var a = s.actions.At(i)
+        a.contributed = false
+        a.contribValue = 0.0
+        a.contribVector = pr.V2()
+    }
+}
+
+// ---- press timing
+
+public function Buffered(ActionSet s, string_view name, float window) -> bool {
+    long f = FindNoCase(s, name)
+    if (f < 0) { return false }
+    unsigned long i = f as unsigned long
+    if (s.actions[i].pressConsumed || !(window >= 0.0) || s.actions[i].pressedAt < -1.0e8) { return false }
+    return s.time - s.actions[i].pressedAt <= (window as double)
+}
+public function ConsumeAny(ref ActionSet s, string_view name) -> bool {
+    long f = FindNoCase(s, name)
+    if (f < 0) { return false }
+    ref var a = s.actions.At(f as unsigned long)
+    if (a.pressConsumed || a.pressedAt < -1.0e8) { return false }
+    a.pressConsumed = true
+    return true
+}
+public function Consume(ref ActionSet s, string_view name, float window) -> bool {
+    if (!Buffered(s, name, window)) { return false }
+    return ConsumeAny(ref s, name)
+}
+public function DoubleTap(ActionSet s, string_view name, float window) -> bool {
+    long f = FindNoCase(s, name)
+    if (f < 0) { return false }
+    unsigned long i = f as unsigned long
+    if (!s.actions[i].pressed || !(window >= 0.0) || s.actions[i].prevPressedAt < -1.0e8) { return false }
+    return s.actions[i].pressedAt - s.actions[i].prevPressedAt <= (window as double)
+}
+public function HeldFor(ActionSet s, string_view name) -> float {
+    long f = FindNoCase(s, name)
+    if (f < 0 || s.actions[f as unsigned long].heldSince < 0.0) { return 0.0 }
+    return (s.time - s.actions[f as unsigned long].heldSince) as float
+}
+public function HoldReached(ActionSet s, string_view name, float seconds) -> bool {
+    long f = FindNoCase(s, name)
+    if (f < 0 || s.actions[f as unsigned long].heldSince < 0.0 || !(seconds > 0.0)) { return false }
+    double held = s.time - s.actions[f as unsigned long].heldSince
+    return held >= (seconds as double) && held - (s.lastDt as double) < (seconds as double)
+}
+
+// ---- runtime rebinding
+
+function RebindAt(ref ActionSet s, unsigned long ai, int binding, int part, string_view path) -> bool {
+    ref var a = s.actions.At(ai)
+    if (binding < 0 || (binding as unsigned long) >= a.bindings.Length()) { return false }
+    ref var b = a.bindings.At(binding as unsigned long)
+    if (part < 0 || (part as unsigned long) >= b.parts.Length()) { return false }
+    if (Parse(path).kind == NONE) { return false }
+    if (b.original.Length() == 0) { b.original = b.parts.Copy() }
+    b.parts.At(part as unsigned long) = string(path)
+    b.built = false
+    s.revision = s.revision +% 1
+    return true
+}
+// Rebind: one part of one binding. False for an unknown action, binding or part, or a path that is no binding.
+public function Rebind(ref ActionSet s, string_view action, int binding, int part, string_view path) -> bool {
+    long f = Find(s, action)
+    if (f < 0) { return false }
+    return RebindAt(ref s, f as unsigned long, binding, part, path)
+}
+
+// Conflicts: the other places that already use `path` ("Action" or "Action.binding.part").
+public function Conflicts(ActionSet s, string_view action, int binding, int part, string_view path) -> List<string> {
+    List<string> out = List<string>()
+    long me = Find(s, action)
+    if (me < 0) { return out }
+    string want = ToString(Parse(path))
+    unsigned long mi = me as unsigned long
+    string group = string()
+    if (binding >= 0 && (binding as unsigned long) < s.actions[mi].bindings.Length()) { group = s.actions[mi].bindings[binding as unsigned long].group.Copy() }
+    for (unsigned long ai = 0; ai < s.actions.Length(); ai++) {
+        if (s.actions[ai].map != s.actions[mi].map) { continue }
+        for (unsigned long bi = 0; bi < s.actions[ai].bindings.Length(); bi++) {
+            if (s.actions[ai].bindings[bi].group.Length() > 0 && group.Length() > 0 && s.actions[ai].bindings[bi].group != group) { continue }
+            unsigned long np = s.actions[ai].bindings[bi].parts.Length()
+            for (unsigned long pi = 0; pi < np; pi++) {
+                if (ai == mi && (bi as long) == (binding as long) && (pi as long) == (part as long)) { continue }
+                if (ToString(Parse(s.actions[ai].bindings[bi].parts[pi])) != want) { continue }
+                string o = s.actions[ai].name.Copy()
+                if (np > 1) {
+                    o.PushByte(46)
+                    o.AppendU64(bi)
+                    o.PushByte(46)
+                    o.AppendU64(pi)
+                }
+                out.Push(o)
+            }
+        }
+    }
+    return out
+}
+
+public function BindingKindName(int kind) -> string_view {
+    if (kind == B_VECTOR2) { return "vector2" }
+    if (kind == B_VECTOR3) { return "vector3" }
+    if (kind == B_AXIS) { return "axis" }
+    if (kind == B_CHORD) { return "chord" }
+    return "single"
+}
+function ParseBindingKind(string_view t, ref int kind) -> bool {
+    if (t == "single") { kind = B_SINGLE } else if (t == "vector2") { kind = B_VECTOR2 } else if (t == "vector3") { kind = B_VECTOR3 }
+    else if (t == "axis") { kind = B_AXIS } else if (t == "chord") { kind = B_CHORD } else { return false }
+    return true
+}
+
+// AuthoredBindings: the list Reset goes back to.
+public function AuthoredBindings(ActionDef a) -> List<BindingSpec> {
+    if (a.reshaped) { return a.authored.Copy() }
+    List<BindingSpec> out = a.bindings.Copy()
+    for (unsigned long i = 0; i < out.Length(); i++) {
+        ref var b = out.At(i)
+        if (b.original.Length() > 0) {
+            b.parts = b.original.Copy()
+            b.original.Clear()
+            b.built = false
+        }
+    }
+    return out
+}
+
+function SameStrings(List<string> a, List<string> b) -> bool {
+    if (a.Length() != b.Length()) { return false }
+    for (unsigned long i = 0; i < a.Length(); i++) {
+        if (a[i] != b[i]) { return false }
+    }
+    return true
+}
+
+// SetBindings: an action's whole binding list. The authored shape kept: per-binding rebinds; otherwise the authored list
+// is kept in `authored` and the override is exported as one "ovlist" line.
+public function SetBindings(ref ActionSet s, string_view action, List<BindingSpec> list) -> bool {
+    long f = Find(s, action)
+    if (f < 0) { return false }
+    unsigned long ai = f as unsigned long
+    List<BindingSpec> auth = AuthoredBindings(s.actions[ai])
+    bool same = list.Length() == auth.Length()
+    for (unsigned long i = 0; same && i < list.Length(); i++) {
+        same = list[i].kind == auth[i].kind && list[i].parts.Length() == auth[i].parts.Length()
+    }
+    if (same) {
+        {
+            ref var a = s.actions.At(ai)
+            a.authored.Clear()
+            a.reshaped = false
+            a.bindings = auth.Copy()
+        }
+        for (unsigned long i = 0; i < list.Length(); i++) {
+            for (unsigned long q = 0; q < list[i].parts.Length(); q++) {
+                if (ToString(Parse(list[i].parts[q])) != ToString(Parse(auth[i].parts[q]))) {
+                    RebindAt(ref s, ai, i as int, q as int, list[i].parts[q])
+                }
+            }
+        }
+    } else {
+        ref var a = s.actions.At(ai)
+        a.authored = auth.Copy()
+        a.reshaped = true
+        a.bindings = list.Copy()
+        for (unsigned long i = 0; i < a.bindings.Length(); i++) {
+            ref var b = a.bindings.At(i)
+            b.original.Clear()
+            b.built = false
+            if (b.processors.Length() == 0 && i < auth.Length() && auth[i].kind == b.kind) { b.processors = auth[i].processors.Copy() }
+        }
+    }
+    s.revision = s.revision +% 1
+    return true
+}
+
+// ExportOverrides: "ov <action> <binding> <parts joined by ','>" for every rebound binding, one "ovlist" line for an
+// action whose list changed shape, then the kept lines of other assets.
+public function ExportOverrides(ActionSet s, ref string out) {
+    string o = string()
+    for (unsigned long ai = 0; ai < s.actions.Length(); ai++) {
+        if (s.actions[ai].reshaped) {
+            o.Append("ovlist ")
+            o.Append(s.actions[ai].name)
+            o.PushByte(32)
+            for (unsigned long bi = 0; bi < s.actions[ai].bindings.Length(); bi++) {
+                BindingSpec b = s.actions[ai].bindings[bi].Copy()
+                if (bi > 0) { o.PushByte(59) }
+                o.Append(BindingKindName(b.kind))
+                List<string> parts = if (b.original.Length() == 0) b.parts.Copy() else b.original.Copy()
+                for (unsigned long q = 0; q < parts.Length(); q++) {
+                    o.PushByte(32)
+                    o.Append(parts[q])
+                }
+                if (b.group.Length() > 0) {
+                    o.Append(" group=")
+                    o.Append(b.group)
+                }
+            }
+            o.PushByte(10)
+        }
+        for (unsigned long bi = 0; bi < s.actions[ai].bindings.Length(); bi++) {
+            BindingSpec b = s.actions[ai].bindings[bi].Copy()
+            if (b.original.Length() == 0 || SameStrings(b.original, b.parts)) { continue }
+            o.Append("ov ")
+            o.Append(s.actions[ai].name)
+            o.PushByte(32)
+            o.AppendU64(bi)
+            o.PushByte(32)
+            for (unsigned long q = 0; q < b.parts.Length(); q++) {
+                if (q > 0) { o.PushByte(44) }
+                o.Append(b.parts[q])
+            }
+            o.PushByte(10)
+        }
+    }
+    for (unsigned long i = 0; i < s.keep.Length(); i++) {
+        string_view kl = s.keep[i]
+        long s1 = tb.FindByte(kl, 32, 0)
+        long s2 = if (s1 < 0) -1 else tb.FindByte(kl, 32, (s1 + 1) as unsigned long)
+        bool add = s2 < 0
+        if (!add) {
+            string probe = string(" ")
+            probe.Append(tb.Sub(kl, (s1 + 1) as unsigned long, s2 as unsigned long))
+            probe.PushByte(32)
+            add = s2 == s1 + 1 || text.Find(o.AsStr(), probe.AsStr()) < 0
+        }
+        if (add) {
+            o.Append(kl)
+            o.PushByte(10)
+        }
+    }
+    out.Append(o)
+}
+
+function KeepLine(ref ActionSet s, string_view line) {
+    for (unsigned long i = 0; i < s.keep.Length(); i++) {
+        if (s.keep[i].AsStr() == line) { return }
+    }
+    s.keep.Push(string(line))
+}
+
+// ImportOverrides: the "ov" and "ovlist" lines applied (others skipped); lines for actions this set lacks are kept.
+// How many applied.
+public function ImportOverrides(ref ActionSet s, string_view t) -> int {
+    int applied = 0
+    unsigned long i = 0
+    while (i < t.length) {
+        long e0 = tb.FindByte(t, 10, i)
+        unsigned long e = if (e0 < 0) t.length else e0 as unsigned long
+        string lineText = string(tb.Sub(t, i, e))
+        string_view line = lineText.AsStr()
+        i = e + 1
+        if (tb.Begins(line, "ovlist ")) {   // a whole list: "ovlist <action> <kind> <part>... [group=G];..."
+            long s1 = tb.FindByte(line, 32, 7)
+            long ai = -1
+            if (s1 >= 0) { ai = Find(s, tb.Sub(line, 7, s1 as unsigned long)) }
+            if (ai < 0) {
+                if (s1 >= 0) { KeepLine(ref s, line) }
+                continue
+            }
+            List<BindingSpec> list = List<BindingSpec>()
+            bool ok = true
+            unsigned long j = (s1 + 1) as unsigned long
+            while (ok && j <= line.length) {
+                long semi0 = tb.FindByte(line, 59, j)
+                unsigned long semi = if (semi0 < 0) line.length else semi0 as unsigned long
+                string_view spec = tb.Sub(line, j, semi)
+                j = semi + 1
+                BindingSpec b = BindingSpec()
+                unsigned long q = 0
+                bool first = true
+                while (q < spec.length) {
+                    long sp0 = tb.FindByte(spec, 32, q)
+                    unsigned long sp = if (sp0 < 0) spec.length else sp0 as unsigned long
+                    string_view tok = tb.Sub(spec, q, sp)
+                    q = sp + 1
+                    if (tok.length == 0) { continue }
+                    if (first) {
+                        ok = ParseBindingKind(tok, ref b.kind)
+                        first = false
+                    } else if (tb.Begins(tok, "group=")) {
+                        b.group = string(tb.From(tok, 6))
+                    } else if (Parse(tok).kind == NONE) {
+                        ok = false
+                    } else {
+                        b.parts.Push(string(tok))
+                    }
+                }
+                if (first && spec.length == 0 && line.length == (s1 + 1) as unsigned long) { break }   // "ovlist Dig " = no bindings
+                if (first || b.parts.Length() == 0) { ok = false }
+                list.Push(b)
+            }
+            if (ok) {
+                string name = s.actions[ai as unsigned long].name.Copy()
+                if (SetBindings(ref s, name, list)) { applied++ }
+            }
+            continue
+        }
+        // Only "ov" and "ovlist" lines live here; anything else is skipped and not kept.
+        if (!tb.Begins(line, "ov ")) { continue }
+        long s1 = tb.FindByte(line, 32, 3)
+        long s2 = if (s1 < 0) -1 else tb.FindByte(line, 32, (s1 + 1) as unsigned long)
+        if (s2 < 0) { continue }
+        string_view name = tb.Sub(line, 3, s1 as unsigned long)
+        int bi = Atoi(tb.Sub(line, (s1 + 1) as unsigned long, s2 as unsigned long))
+        List<string> parts = List<string>()
+        unsigned long j = (s2 + 1) as unsigned long
+        while (j <= line.length) {
+            long c0 = tb.FindByte(line, 44, j)
+            unsigned long c = if (c0 < 0) line.length else c0 as unsigned long
+            parts.Push(string(tb.Sub(line, j, c)))
+            j = c + 1
+        }
+        long ai = Find(s, name)
+        if (ai < 0 || bi < 0 || (bi as unsigned long) >= s.actions[ai as unsigned long].bindings.Length()
+            || parts.Length() != s.actions[ai as unsigned long].bindings[bi as unsigned long].parts.Length()) {
+            KeepLine(ref s, line)   // kept for the asset it was made for
+            continue
+        }
+        bool ok = true
+        for (unsigned long q = 0; q < parts.Length(); q++) {
+            if (Parse(parts[q]).kind == NONE) { ok = false }
+        }
+        if (!ok) { continue }
+        for (unsigned long q = 0; q < parts.Length(); q++) { RebindAt(ref s, ai as unsigned long, bi, q as int, parts[q]) }
+        applied++
+    }
+    return applied
+}
+
+public function ResetOverrides(ref ActionSet s) {
+    s.keep.Clear()
+    for (unsigned long i = 0; i < s.actions.Length(); i++) {
+        ref var a = s.actions.At(i)
+        if (a.reshaped) {
+            a.bindings = a.authored.Copy()
+            a.authored.Clear()
+            a.reshaped = false
+        }
+        for (unsigned long q = 0; q < a.bindings.Length(); q++) {
+            ref var b = a.bindings.At(q)
+            if (b.original.Length() > 0) {
+                b.parts = b.original.Copy()
+                b.original.Clear()
+                b.built = false
+            }
+        }
+    }
+    s.revision = s.revision +% 1
+}
+public function ResetOverride(ref ActionSet s, string_view action, int binding) -> bool {
+    long f = Find(s, action)
+    if (f < 0 || binding < 0 || (binding as unsigned long) >= s.actions[f as unsigned long].bindings.Length()) { return false }
+    ref var a = s.actions.At(f as unsigned long)
+    ref var b = a.bindings.At(binding as unsigned long)
+    if (b.original.Length() == 0) { return false }
+    b.parts = b.original.Copy()
+    b.original.Clear()
+    b.built = false
+    s.revision = s.revision +% 1
+    return true
+}
+
+// ---- InputActions' saved list ("binding;binding")
+
+// ParseList: the bindings of a saved text (the ones that parse).
+public function ParseList(string_view t) -> List<Binding> {
+    List<Binding> list = List<Binding>()
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= t.length; i++) {
+        if (i == t.length || t[i] == 59) {
+            Binding b = Parse(tb.Sub(t, start, i))
+            if (b.kind != NONE) { list.Push(b) }
+            start = i + 1
+        }
+    }
+    return list
+}
+// Joined (InputActions.cpp): the list as saved text.
+public function JoinList(List<Binding> list, ref string out) {
+    string o = string()
+    for (unsigned long i = 0; i < list.Length(); i++) {
+        if (o.Length() > 0) { o.PushByte(59) }
+        ToText(list[i], ref o)
+    }
+    out.Append(o)
+}

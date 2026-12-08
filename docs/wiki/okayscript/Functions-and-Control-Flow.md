@@ -105,7 +105,9 @@ How a parameter receives its argument is written on the parameter, and for `ref`
 - Writing `ref` at the call is required for a `ref` parameter, and refused for others (OS2048).
 - A `ref` argument must have exactly the parameter's type (`ref int` does not take a `long`: OS2002).
 - One call cannot lend the same value to be changed twice (`Swap(ref a, ref a)` is OS2049). Different elements or
-  fields are fine (`Swap(ref c[0], ref c[3])`).
+  fields are fine (`Swap(ref c[0], ref c[3])`, `Basis(c.n, ref c.t1, ref c.t2)`), and so are two items of one List
+  (`Apply(ref xs[i], ref xs[j])`): the call checks while the program runs that i and j are not the same item, and
+  panics if they are.
 - Moves only matter for values that need cleanup (`string`, `List`, structs that hold them, ...); see
   [Memory Management](Memory-Management).
 
@@ -903,8 +905,11 @@ when CONDITION { items or statements } [else when CONDITION { ... }] [else { ...
 ```
 
 - **The build constants.** `os` is `linux` or `windows`, and `arch` is `x64` or `arm64`; both come from
-  `okayscript build --target`. `release` is true with `--release`, `debug` is true without it.
-- **A condition** is made only of `os == v`, `os != v`, `arch == v`, `arch != v`, `release`, `debug`, `!`, `&&`, `||`
+  `okayscript build --target`. `release` is true with `--release`, `debug` is true without it. `panic_hook` is true
+  with `--panic-hook`, and `object` is true in an object for a C or C++ program (`--emit obj`, `--emit runtime`), whose
+  C library owns the threads (okay.thread uses it, design note 96).
+- **A condition** is made only of `os == v`, `os != v`, `arch == v`, `arch != v`, `release`, `debug`, `panic_hook`,
+  `object`, `!`, `&&`, `||`
   and parentheses. Any other name, or a value the constant does not have (a typo such as `linxu`), is refused
   (OS2099), so a misspelling cannot quietly turn a branch off.
 - **Where.** At the top of a file, among the items (functions, structs, constants, module variables, nested `when`;

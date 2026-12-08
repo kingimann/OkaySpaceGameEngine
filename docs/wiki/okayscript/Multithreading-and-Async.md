@@ -9,8 +9,8 @@ can touch the same memory without one of those tools (a **data race**), and refu
 `async function` and `await` run work as **tasks** on `okay.async`'s pool of worker threads, without a thread per task
 (see [async and await](#async-and-await)).
 
-Threads are **Implemented** on linux-x64, linux-arm64 and windows-x64 for executables. They are not available in
-objects for C or C++ programs (`--emit obj`). This page is about module files (`okayscript build`); the script VM
+Threads are **Implemented** on linux-x64, linux-arm64 and windows-x64, in executables and in objects for C or C++
+programs (`--emit obj`, see [Threads in objects for C and C++](#threads-in-objects-for-c-and-c)). This page is about module files (`okayscript build`); the script VM
 (`okayscript file.okay`) has no threads, but it has `async` and `await` on a scheduler of its own (see
 [async and await in the script VM](#async-and-await-in-the-script-vm)).
 
@@ -29,6 +29,7 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
 - [Data races on module variables](#data-races-on-module-variables)
 - [Panics in threads](#panics-in-threads)
 - [What the compiler refuses (OS2080 to OS2088, OS2170 to OS2175)](#what-the-compiler-refuses-os2080-to-os2088-os2170-to-os2175)
+- [Threads in objects for C and C++](#threads-in-objects-for-c-and-c)
 - [How it works and what it costs](#how-it-works-and-what-it-costs)
 - [async and await](#async-and-await)
   - [async and await in the script VM](#async-and-await-in-the-script-vm)
@@ -766,7 +767,7 @@ with no message.
 | OS2084 | a data race on a module variable | "counter is a module variable that every thread shares" |
 | OS2085 | `threadlocal` on a constant, or on a value that needs cleanup | "a threadlocal variable cannot hold a string" |
 | OS2086 | `Atomic<T>` of a type that is not a 1, 2, 4 or 8-byte number, bool, char, plain enum or pointer | "Atomic<string>: an Atomic holds a whole number, bool, char, plain enum or raw pointer" |
-| OS2087 | threads or `threadlocal` in an object for C or C++ (`--emit obj`) | "threads are not done yet in an object for a C or C++ program (--emit obj)" |
+| OS2087 | `sys.SetThreadPointer` in an object for C or C++ (`--emit obj`), or `sys.StartThread`/`sys.EndThread` in a Linux one: the C library owns the thread pointer and the threads there | "`sys.SetThreadPointer` is not for an object for a C or C++ program (--emit obj)" |
 | OS2088 | a `Guard` that would leave the function that locked (a result, a field, a List item) | "the result of Get cannot hold a Guard<long>" |
 | OS2170 | `Gather`, `Each`, `Scope` or `Start` given a function value from a variable, or an `own` lambda | "thread.Gather takes a lambda written here or a function's name" |
 | OS2171 | a structured task (or a Scope's own lambda) changes a variable it borrows | "count may be read by other threads at the same time" |
@@ -813,6 +814,38 @@ main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, boo
     sync.Atomic<double> level
     ^
 ```
+
+## Threads in objects for C and C++
+
+Status: **Implemented** (2026-12-07, design note 96) on linux-x64 and windows-x64 objects; linux-arm64 objects are built
+but not run here (unverified). An object built with `--emit obj` (or `--shared-runtime`, `--emit runtime`) may use
+`spawn`, `thread.Gather`/`Each`/`Scope`, `okay.sync`, `threadlocal` variables, `okay.async` and `okay.net`, and its
+`export "C"` functions may be called from several of the C or C++ program's own threads at once.
+
+```cpp
+// C++: call into OkayScript from four std::threads; the OkayScript code starts threads of its own too
+extern "C" long long os_spawn(long long n, long long parts);
+std::thread t[4];
+for (auto& x : t) x = std::thread([] { os_spawn(1000, 4); });
+for (auto& x : t) x.join();
+```
+
+What is different from an executable:
+
+- **The C library owns the threads.** In an executable OkayScript sets the thread pointer itself; in an object the C or
+  C++ program's C library already does. So on Linux `spawn` starts the thread with the C library's `pthread_create`
+  (the program's C library, nothing new is linked), and on Windows with `CreateThread` as in programs. The thread's
+  stack is the C library's (8 MiB on Linux, the program's default on Windows).
+- **`threadlocal` variables are the platform's thread-local data**: each one is an ELF `.tdata` item (Linux) or a COFF
+  `.tls$` item (Windows) that the C library or Windows loader copies for every thread, the C++ program's threads too.
+  Each such thread starts with the variable's starting value.
+- **The heap is locked from the start**: the C++ program may call in from any thread, whether or not the object starts
+  threads itself. This costs one compare-exchange per allocation and per free in objects only; executables are as before.
+- **`thread.Current()`** is 0 on a thread the C or C++ program started (and on its main thread), and 1, 2, ... on threads
+  `spawn` started.
+- A panic on any thread prints its message (and calls the `--panic-hook` hook) and ends the process, as in programs.
+- `okay.async`'s worker, timer and reactor threads start the first time they are needed and run until the process ends.
+  An object in a shared library that is unloaded while they run is not supported.
 
 ## How it works and what it costs
 
@@ -1199,7 +1232,10 @@ engine test `test_scripting_examples` plays the shipped scene.)
 - Starting a structured task costs a new OS thread each time (a stack from `mmap`); a pool of reusable threads is not
   done.
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (a jobs system).
-- Thread-local variables that need cleanup; threads in `--emit obj` objects.
+- Thread-local variables that need cleanup.
+- In objects: stopping okay.async's threads (they run until the process ends); a shared library loaded with `dlopen`
+  that uses `threadlocal` relies on the C library's spare static TLS room (initial-exec model, design note 96); real
+  ARM64 and Windows runs of the object tests.
 - A message when a thread runs off its stack.
 - A heap lock that sleeps (it spins; with more threads than cores a waiting thread waits out the holder's time slice).
 - Closing the Guard gaps: a Guard taken from a temporary Mutex, or kept while its Mutex variable is replaced in the

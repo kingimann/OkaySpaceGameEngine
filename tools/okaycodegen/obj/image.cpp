@@ -28,11 +28,15 @@ void layoutData(Image& im, const Module& m) {
     // [roStart, roEnd) and [dataStart, dataEnd). Interleaved, a vtable in .rodata between two .data
     // items fell inside the .data run and its relocations were written for the wrong section (its
     // slots were null at run time).
-    for (int pass = 0; pass < 2; ++pass)
+    // Thread-local items (Global::tls) come third, as their own run [tlsStart, tlsEnd), each 16-aligned.
+    for (int pass = 0; pass < 3; ++pass)
     for (const Global& g : m.globals) {
-        bool ro = g.rodata;
-        if (ro != (pass == 0)) continue;
-        if (ro) {
+        bool ro = g.rodata && !g.tls;
+        if (g.tls ? pass != 2 : ro != (pass == 0) || pass == 2) continue;
+        if (g.tls) {
+            while (im.bytes.size() % 16) u8(im, 0);
+            if (im.tlsStart == im.tlsEnd) im.tlsStart = im.bytes.size();
+        } else if (ro) {
             if (im.roStart == im.roEnd) {
                 while (im.bytes.size() % im.dataAlign) u8(im, 0);
                 im.roStart = im.bytes.size();
@@ -88,12 +92,13 @@ void layoutData(Image& im, const Module& m) {
             int n = g.size > 0 ? g.size : static_cast<int>(g.bytes.size());
             for (int i = 0; i < n; ++i) u8(im, 0);
         }
-        if (ro) im.roEnd = im.bytes.size();
+        if (g.tls) im.tlsEnd = im.bytes.size();
+        else if (ro) im.roEnd = im.bytes.size();
         else im.dataEnd = im.bytes.size();
         Image::Pub p;
         p.name = g.name;
-        p.off = item - (ro ? im.roStart : im.dataStart);
-        p.sec = ro ? 2 : 3;
+        p.off = item - (g.tls ? im.tlsStart : ro ? im.roStart : im.dataStart);
+        p.sec = g.tls ? 4 : ro ? 2 : 3;
         p.size = static_cast<int>(im.bytes.size() - item);
         p.func = false;
         p.global = !g.localSym && (g.name.empty() || g.name[0] != '.');

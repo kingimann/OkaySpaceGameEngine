@@ -16,6 +16,7 @@
 # fatal: an object without .note.GNU-stack would make the stack executable and fail here), run, and its standard output and exit code
 # must equal NAME.out and NAME.code (default 0); its standard error must equal NAME.err (default: empty).
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt or --release).
+# OKAY_INTEROP_RUNS=N runs each linked program N times, every run checked (a race shows up as a wrong run).
 # OKAY_INTEROP_NAMES="a b" runs only the programs of those names (while working on them; the full run has none).
 # OKAY_INTEROP_TARGET=windows-stand-ins runs the same programs with the windows-x64 objects' code (section 33): each
 # object is built with `--target windows-x64 --windows-stand-ins` (the same code as the COFF object, written as an ELF
@@ -170,11 +171,14 @@ for cpp in "${programs[@]}"; do
          "${objs[@]}" "${LOADER[@]}" 2> "$OUT/$name.lerr"; then
     problem="did not link: $(grep -m 1 -E 'error|warning' "$OUT/$name.lerr")"
   fi
-  if [[ -z "$problem" ]]; then
+  # OKAY_INTEROP_RUNS=N: run each program N times (the races of design note 96's thread programs), each run checked
+  runs="${OKAY_INTEROP_RUNS:-1}"
+  for (( run = 0; run < runs && ${#problem} == 0; run++ )); do
     "${RUNNER[@]}" "$exe" > "$exe.got" 2> "$exe.goterr"
     code=$?
     expected_result "$base" "$exe" "$code"
-  fi
+    (( runs > 1 )) && [[ -n "$problem" ]] && problem="run $((run + 1)) of $runs: $problem"
+  done
   if [[ -n "$problem" ]]; then
     echo "FAIL ${cpp#"$ROOT"/}: $problem"
     fail=$((fail + 1))

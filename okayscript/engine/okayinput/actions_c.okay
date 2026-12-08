@@ -1,0 +1,502 @@
+module engine.okayinput.actions_c
+import okay.mem
+import engine.okayinput.actions as a
+import engine.okayinput.keys as k
+import engine.okayinput.pad_remap as pr
+
+// The C interface of actions.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Text is a
+// pointer and a count; text out is a buffer and its room: as much as fits is written and the whole length returned.
+// Binding, Processor and Response have the C++ layouts (InputBinding, Processor, InputActions::Response); Devices, Pad,
+// Value3 (InputValue), V2, State and Event the layouts given in actions.okay and here. A set is a handle (0 is none).
+//   bindings: okay_input_actions_parse(text, Binding*), to_string(const Binding*, out), label(const Binding*, family,
+//             out), value(const Binding*, const Devices*) -> float, vector(const Binding*, const Devices*, V2*),
+//             parse_list(text, out) (InputActions' saved "a;b" list, parsed and written again)
+//   keys:     key_name(uint8_t, out), key_from_name(text) -> uint8_t, key_known(text) -> bool,
+//             pad_from_name(text) -> int32_t, pad_label(int32_t button, int32_t family, out)
+//   steps:    proc_parse(text, Processor*) -> bool, proc_text(const Processor*, out), proc_apply(Processor*,
+//             const Value3*, float dt, int32_t slot, Value3* out), procs_parse(text, out) -> int64_t (-1: refused),
+//             inter_parse(text, Inter* out, text out) -> int64_t (-1: refused), shape(float, const Response*) -> float,
+//             clamp_response(const Response*, Response* out)
+//   sets:     create() -> uint64_t, destroy(h); add_map, set_map_enabled, set_map_priority, map_enabled, add_action ->
+//             index, add_binding -> index, add_part, action_processors, add_interaction, set_action, set_response,
+//             add_scheme, set_scheme, set_auto, set_pad, set_all_schemes, push_map, pop_map, contribute,
+//             contribute_vector, clear_contributions, update(h, const Devices*, float dt), count, state(h, i, State*),
+//             event_count, event(h, i, Event*), buffered, consume, consume_any, double_tap, held_for, hold_reached,
+//             time, consumed(h, text), rebind, conflicts(.., out) (each name and '\n'), export_overrides(h, out),
+//             import_overrides(h, text) -> int32_t, reset_overrides, reset_override, remove_action, rename_action,
+//             remove_map, rename_map, remove_scheme, rename_scheme, dump(h, out) (the set's structure as text, the
+//             form okayinput_actions_compare.cpp writes for the C++ set)
+// Our own code.
+
+function Str(unsigned char[] b) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < b.length; i++) { s.PushByte(b[i]) }
+    return s
+}
+function Give(string_view s, unsigned char[] out) -> unsigned long {
+    for (unsigned long i = 0; i < s.length && i < out.length; i++) { out[i] = s[i] }
+    return s.length
+}
+
+// ---- bindings and keys
+
+function Parse(unsigned char[] t, ref a.Binding out) { out = a.Parse(Str(t)) }
+function ToStringC(ref a.Binding b, unsigned char[] out) -> unsigned long { return Give(a.ToString(b), out) }
+function LabelC(ref a.Binding b, int family, unsigned char[] out) -> unsigned long {
+    string s = string()
+    a.Label(b, family, ref s)
+    return Give(s, out)
+}
+function ValueC(ref a.Binding b, ref a.Devices d) -> float { return a.Value(b, d) }
+function VectorC(ref a.Binding b, ref a.Devices d, ref pr.V2 out) { out = a.Vector(b, d) }
+function ParseList(unsigned char[] t, unsigned char[] out) -> unsigned long {
+    string s = string()
+    List<a.Binding> list = a.ParseList(Str(t))
+    a.JoinList(list, ref s)
+    return Give(s, out)
+}
+function KeyName(unsigned char key, unsigned char[] out) -> unsigned long {
+    string s = string()
+    k.KeyName(key, ref s)
+    return Give(s, out)
+}
+function KeyFromName(unsigned char[] t) -> unsigned char { return k.KeyFromName(Str(t)) }
+function KeyKnown(unsigned char[] t) -> bool { return k.IsKnownKeyName(Str(t)) }
+function PadFromName(unsigned char[] t) -> int { return k.GamepadButtonFromName(Str(t)) }
+function PadLabel(int b, int family, unsigned char[] out) -> unsigned long { return Give(k.GamepadButtonLabel(b, family), out) }
+
+export "C" "okay_input_actions_" {
+    parse = Parse
+    to_string = ToStringC
+    label = LabelC
+    value = ValueC
+    vector = VectorC
+    parse_list = ParseList
+    key_name = KeyName
+    key_from_name = KeyFromName
+    key_known = KeyKnown
+    pad_from_name = PadFromName
+    pad_label = PadLabel
+}
+
+// ---- processors, interactions, responses
+
+// An interaction's kind and numbers (16 bytes).
+struct Inter {
+    public int kind
+    public float a
+    public float b
+    public float c
+}
+
+function ProcParse(unsigned char[] t, ref a.Processor out) -> bool { return a.ParseProcessor(Str(t), ref out) }
+function ProcText(ref a.Processor p, unsigned char[] out) -> unsigned long {
+    string s = string()
+    a.ProcessorText(p, ref s)
+    return Give(s, out)
+}
+function ProcApply(ref a.Processor p, ref a.Value3 v, float dt, int slot, ref a.Value3 out) {
+    out = a.Apply(ref p, v, dt, slot)
+}
+function ProcsParse(unsigned char[] t, unsigned char[] out) -> long {
+    List<a.Processor> list = List<a.Processor>()
+    if (!a.ParseProcessors(Str(t), ref list)) { return -1 }
+    string s = string()
+    a.ProcessorsText(list, ref s)
+    return Give(s, out) as long
+}
+function InterParse(unsigned char[] t, ref Inter fields, unsigned char[] out) -> long {
+    a.Interaction i = a.Interaction()
+    if (!a.ParseInteraction(Str(t), ref i)) { return -1 }
+    fields = Inter { kind = i.kind, a = i.a, b = i.b, c = i.c }
+    string s = string()
+    a.InteractionText(i, ref s)
+    return Give(s, out) as long
+}
+function Shape(float v, ref a.Response r) -> float { return a.ShapeResponse(v, r) }
+function ClampResponse(ref a.Response r, ref a.Response out) { out = a.ClampResponse(r) }
+
+export "C" "okay_input_actions_" {
+    proc_parse = ProcParse
+    proc_text = ProcText
+    proc_apply = ProcApply
+    procs_parse = ProcsParse
+    inter_parse = InterParse
+    shape = Shape
+    clamp_response = ClampResponse
+}
+
+// ---- sets
+
+// One action's state after an update (200 bytes).
+struct State {
+    public double pressedAt
+    public double prevPressedAt
+    public double heldSince
+    public a.Value3 value
+    public a.Value3 prevValue
+    public int activeBinding
+    public int phase
+    public float progress
+    public a.PadState[8] pads
+    public bool pressed
+    public bool down
+    public bool released
+    public bool live
+    public bool started
+    public bool performed
+    public bool canceled
+    public bool pressConsumed
+    public bool latchActive
+    public bool latchHeld
+}
+
+// One phase change (40 bytes).
+struct Event {
+    public long action
+    public int phase
+    public int interaction
+    public a.Value3 value
+    public float held
+    public bool down
+}
+
+function Create() -> unsigned long {
+    unsafe {
+        ptr<a.ActionSet> h = mem.Alloc(SizeOf<a.ActionSet>()) as ptr<a.ActionSet>
+        *h = a.NewSet()
+        return h as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<a.ActionSet> p = h as ptr<a.ActionSet>
+        a.ActionSet s = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<a.ActionSet>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<a.ActionSet> { return h as ptr<a.ActionSet> }
+
+function AddMap(unsigned long h, unsigned char[] name, int priority, bool consume, bool enabled) {
+    unsafe { a.AddMap(ref *P(h), Str(name), priority, consume, enabled) }
+}
+function SetMapEnabled(unsigned long h, unsigned char[] name, bool on) -> bool {
+    unsafe { return a.SetMapEnabled(ref *P(h), Str(name), on) }
+}
+function SetMapPriority(unsigned long h, unsigned char[] name, int p) -> bool {
+    unsafe { return a.SetMapPriority(ref *P(h), Str(name), p) }
+}
+function MapEnabled(unsigned long h, unsigned char[] name) -> bool {
+    unsafe { return a.MapEnabled(*P(h), Str(name)) }
+}
+function AddAction(unsigned long h, unsigned char[] name, int type, unsigned char[] map) -> unsigned long {
+    unsafe { return a.Add(ref *P(h), Str(name), type, Str(map)) }
+}
+function AddBinding(unsigned long h, unsigned long action, int kind, unsigned char[] group, unsigned char[] procs) -> unsigned long {
+    unsafe { return a.AddBinding(ref *P(h), action, kind, Str(group), Str(procs)) }
+}
+function AddPart(unsigned long h, unsigned long action, unsigned long binding, unsigned char[] part) {
+    unsafe { a.AddPart(ref *P(h), action, binding, Str(part)) }
+}
+function ActionProcessorsIn(ref a.ActionSet s, unsigned long action, string_view t) -> bool {
+    ref var act = s.actions.At(action)
+    return a.ParseProcessors(t, ref act.processors)
+}
+function ActionProcessors(unsigned long h, unsigned long action, unsigned char[] t) -> bool {
+    unsafe { return ActionProcessorsIn(ref *P(h), action, Str(t)) }
+}
+function AddInteraction(unsigned long h, unsigned long action, unsigned char[] t) -> bool {
+    unsafe { return a.AddInteraction(ref *P(h), action, Str(t)) }
+}
+function SetActionIn(ref a.ActionSet s, unsigned long action, float pressPoint, bool sum, bool perPlayer, bool toggle) {
+    ref var act = s.actions.At(action)
+    act.pressPoint = pressPoint
+    act.sum = sum
+    act.perPlayer = perPlayer
+    act.toggle = toggle
+}
+function SetAction(unsigned long h, unsigned long action, float pressPoint, bool sum, bool perPlayer, bool toggle) {
+    unsafe { SetActionIn(ref *P(h), action, pressPoint, sum, perPlayer, toggle) }
+}
+function SetResponseIn(ref a.ActionSet s, unsigned long action, a.Response r) {
+    s.actions.At(action).response = r.Copy()
+}
+function SetResponse(unsigned long h, unsigned long action, ref a.Response r) {
+    unsafe { SetResponseIn(ref *P(h), action, r) }
+}
+function AddScheme(unsigned long h, unsigned char[] name, bool keyboard, bool mouse, bool gamepad, bool touch) {
+    unsafe {
+        a.AddScheme(ref *P(h), a.Scheme { name = Str(name), keyboard = keyboard, mouse = mouse, gamepad = gamepad, touch = touch })
+    }
+}
+function SetSchemeC(unsigned long h, unsigned char[] name) -> bool {
+    unsafe { return a.SetScheme(ref *P(h), Str(name)) }
+}
+function SetAuto(unsigned long h, bool on) {
+    unsafe { (*P(h)).autoSwitch = on }
+}
+function SetPad(unsigned long h, int pad) {
+    unsafe { (*P(h)).pad = pad }
+}
+function SetAllSchemes(unsigned long h, bool on) {
+    unsafe { (*P(h)).allSchemes = on }
+}
+function PushMap(unsigned long h, unsigned char[] name, bool consume, bool block) {
+    unsafe { a.PushMap(ref *P(h), Str(name), consume, block) }
+}
+function PopMap(unsigned long h, unsigned char[] name) {
+    unsafe { a.PopMap(ref *P(h), Str(name)) }
+}
+function Contribute(unsigned long h, unsigned char[] name, float v) {
+    unsafe { a.Contribute(ref *P(h), Str(name), v) }
+}
+function ContributeVector(unsigned long h, unsigned char[] name, float x, float y) {
+    unsafe { a.ContributeVector(ref *P(h), Str(name), pr.V2 { x = x, y = y }) }
+}
+function ClearContributions(unsigned long h) {
+    unsafe { a.ClearContributions(ref *P(h)) }
+}
+function Update(unsigned long h, ref a.Devices d, float dt) {
+    unsafe { a.Update(ref *P(h), d, dt) }
+}
+function Count(unsigned long h) -> unsigned long {
+    unsafe { return (*P(h)).actions.Length() }
+}
+function StateIn(ref a.ActionSet s, unsigned long i, ref State out) {
+    {
+        ref var x = s.actions.At(i)
+        out.pressedAt = x.pressedAt
+        out.prevPressedAt = x.prevPressedAt
+        out.heldSince = x.heldSince
+        out.value = x.value
+        out.prevValue = x.prevValue
+        out.activeBinding = x.activeBinding
+        out.phase = x.phase
+        out.progress = a.ActionProgress(x)
+        for (int q = 0; q < 8; q++) { out.pads[q] = x.pads[q] }
+        out.pressed = x.pressed
+        out.down = x.down
+        out.released = x.released
+        out.live = x.live
+        out.started = x.started
+        out.performed = x.performed
+        out.canceled = x.canceled
+        out.pressConsumed = x.pressConsumed
+        out.latchActive = x.latchActive
+        out.latchHeld = x.latchHeld
+    }
+}
+function StateC(unsigned long h, unsigned long i, ref State out) {
+    unsafe { StateIn(ref *P(h), i, ref out) }
+}
+function EventCount(unsigned long h) -> unsigned long {
+    unsafe { return (*P(h)).events.Length() }
+}
+function EventIn(ref a.ActionSet s, unsigned long i, ref Event out) {
+    ref var e = s.events.At(i)
+    out = Event { action = e.action, phase = e.phase, interaction = e.interaction, value = e.value, held = e.held, down = e.down }
+}
+function EventC(unsigned long h, unsigned long i, ref Event out) {
+    unsafe { EventIn(ref *P(h), i, ref out) }
+}
+function Buffered(unsigned long h, unsigned char[] name, float window) -> bool {
+    unsafe { return a.Buffered(*P(h), Str(name), window) }
+}
+function Consume(unsigned long h, unsigned char[] name, float window) -> bool {
+    unsafe { return a.Consume(ref *P(h), Str(name), window) }
+}
+function ConsumeAny(unsigned long h, unsigned char[] name) -> bool {
+    unsafe { return a.ConsumeAny(ref *P(h), Str(name)) }
+}
+function DoubleTap(unsigned long h, unsigned char[] name, float window) -> bool {
+    unsafe { return a.DoubleTap(*P(h), Str(name), window) }
+}
+function HeldFor(unsigned long h, unsigned char[] name) -> float {
+    unsafe { return a.HeldFor(*P(h), Str(name)) }
+}
+function HoldReached(unsigned long h, unsigned char[] name, float seconds) -> bool {
+    unsafe { return a.HoldReached(*P(h), Str(name), seconds) }
+}
+function Time(unsigned long h) -> double {
+    unsafe { return (*P(h)).time }
+}
+function ConsumedC(unsigned long h, unsigned char[] leaf) -> bool {
+    unsafe { return a.Consumed(ref *P(h), a.Parse(Str(leaf))) }
+}
+function Rebind(unsigned long h, unsigned char[] action, int binding, int part, unsigned char[] path) -> bool {
+    unsafe { return a.Rebind(ref *P(h), Str(action), binding, part, Str(path)) }
+}
+function Conflicts(unsigned long h, unsigned char[] action, int binding, int part, unsigned char[] path, unsigned char[] out) -> unsigned long {
+    List<string> list = List<string>()
+    unsafe { list = a.Conflicts(*P(h), Str(action), binding, part, Str(path)) }
+    string s = string()
+    for (unsigned long i = 0; i < list.Length(); i++) {
+        s.Append(list[i])
+        s.PushByte(10)
+    }
+    return Give(s, out)
+}
+function ExportOverrides(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { a.ExportOverrides(*P(h), ref s) }
+    return Give(s, out)
+}
+function ImportOverrides(unsigned long h, unsigned char[] t) -> int {
+    unsafe { return a.ImportOverrides(ref *P(h), Str(t)) }
+}
+function ResetOverrides(unsigned long h) {
+    unsafe { a.ResetOverrides(ref *P(h)) }
+}
+function ResetOverride(unsigned long h, unsigned char[] action, int binding) -> bool {
+    unsafe { return a.ResetOverride(ref *P(h), Str(action), binding) }
+}
+function RemoveAction(unsigned long h, unsigned char[] name) -> bool {
+    unsafe { return a.RemoveAction(ref *P(h), Str(name)) }
+}
+function RenameAction(unsigned long h, unsigned char[] from, unsigned char[] to) -> bool {
+    unsafe { return a.RenameAction(ref *P(h), Str(from), Str(to)) }
+}
+function RemoveMap(unsigned long h, unsigned char[] name) -> bool {
+    unsafe { return a.RemoveMap(ref *P(h), Str(name)) }
+}
+function RenameMap(unsigned long h, unsigned char[] from, unsigned char[] to) -> bool {
+    unsafe { return a.RenameMap(ref *P(h), Str(from), Str(to)) }
+}
+function RemoveScheme(unsigned long h, unsigned char[] name) -> bool {
+    unsafe { return a.RemoveScheme(ref *P(h), Str(name)) }
+}
+function RenameScheme(unsigned long h, unsigned char[] from, unsigned char[] to) -> bool {
+    unsafe { return a.RenameScheme(ref *P(h), Str(from), Str(to)) }
+}
+
+// One binding list in the dump: "<prefix> <kind> group=<g> parts=<p>|<p> orig=<p>|<p> procs=<steps>".
+function DumpBindings(List<a.BindingSpec> list, string_view prefix, ref string s) {
+    for (unsigned long q = 0; q < list.Length(); q++) {
+        s.Append(prefix)
+        s.PushByte(32)
+        s.Append(a.BindingKindName(list[q].kind))
+        s.Append(" group=")
+        s.Append(list[q].group)
+        s.Append(" parts=")
+        for (unsigned long j = 0; j < list[q].parts.Length(); j++) {
+            if (j > 0) { s.PushByte(124) }
+            s.Append(list[q].parts[j])
+        }
+        s.Append(" orig=")
+        for (unsigned long j = 0; j < list[q].original.Length(); j++) {
+            if (j > 0) { s.PushByte(124) }
+            s.Append(list[q].original[j])
+        }
+        s.Append(" procs=")
+        a.ProcessorsText(list[q].processors, ref s)
+        s.PushByte(10)
+    }
+}
+function Flag(bool b, ref string s) {
+    s.PushByte(32)
+    s.PushByte(if (b) 49 else 48)
+}
+function DumpIn(ref a.ActionSet set, ref string s) {
+    {
+        for (unsigned long i = 0; i < set.actions.Length(); i++) {
+            ref var x = set.actions.At(i)
+            s.Append("action ")
+            s.Append(x.name)
+            s.Append(" map=")
+            s.Append(x.map)
+            s.Append(" type=")
+            s.AppendI64(x.type as long)
+            Flag(x.reshaped, ref s)
+            s.PushByte(10)
+            DumpBindings(x.bindings, " b", ref s)
+            DumpBindings(x.authored, " a", ref s)
+            for (unsigned long q = 0; q < x.interactions.Length(); q++) {
+                s.Append(" i ")
+                a.InteractionText(x.interactions[q], ref s)
+                s.PushByte(10)
+            }
+        }
+        for (unsigned long i = 0; i < set.maps.Length(); i++) {
+            ref var m = set.maps.At(i)
+            s.Append("map ")
+            s.Append(m.name)
+            s.PushByte(32)
+            s.AppendI64(m.priority as long)
+            Flag(m.consume, ref s)
+            Flag(m.enabled, ref s)
+            Flag(m.block, ref s)
+            s.PushByte(10)
+        }
+        for (unsigned long i = 0; i < set.schemes.Length(); i++) {
+            ref var c = set.schemes.At(i)
+            s.Append("scheme ")
+            s.Append(c.name)
+            Flag(c.keyboard, ref s)
+            Flag(c.mouse, ref s)
+            Flag(c.gamepad, ref s)
+            Flag(c.touch, ref s)
+            s.PushByte(10)
+        }
+        s.Append("current ")
+        s.Append(set.scheme)
+        s.PushByte(10)
+    }
+}
+function Dump(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { DumpIn(ref *P(h), ref s) }
+    return Give(s, out)
+}
+
+export "C" "okay_input_actions_" {
+    create = Create
+    destroy = Destroy
+    add_map = AddMap
+    set_map_enabled = SetMapEnabled
+    set_map_priority = SetMapPriority
+    map_enabled = MapEnabled
+    add_action = AddAction
+    add_binding = AddBinding
+    add_part = AddPart
+    action_processors = ActionProcessors
+    add_interaction = AddInteraction
+    set_action = SetAction
+    set_response = SetResponse
+    add_scheme = AddScheme
+    set_scheme = SetSchemeC
+    set_auto = SetAuto
+    set_pad = SetPad
+    set_all_schemes = SetAllSchemes
+    push_map = PushMap
+    pop_map = PopMap
+    contribute = Contribute
+    contribute_vector = ContributeVector
+    clear_contributions = ClearContributions
+    update = Update
+    count = Count
+    state = StateC
+    event_count = EventCount
+    event = EventC
+    buffered = Buffered
+    consume = Consume
+    consume_any = ConsumeAny
+    double_tap = DoubleTap
+    held_for = HeldFor
+    hold_reached = HoldReached
+    time = Time
+    consumed = ConsumedC
+    rebind = Rebind
+    conflicts = Conflicts
+    export_overrides = ExportOverrides
+    import_overrides = ImportOverrides
+    reset_overrides = ResetOverrides
+    reset_override = ResetOverride
+    remove_action = RemoveAction
+    rename_action = RenameAction
+    remove_map = RemoveMap
+    rename_map = RenameMap
+    remove_scheme = RemoveScheme
+    rename_scheme = RenameScheme
+    dump = Dump
+}

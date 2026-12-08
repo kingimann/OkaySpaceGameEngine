@@ -1,0 +1,25 @@
+module ref_same_field
+
+// Design note 98: different fields of one struct may be lent together; the same field twice may not.
+
+struct Vec2 {
+    public float x
+    public float y
+}
+
+struct Contact {
+    public Vec2 n
+    public Vec2 t1
+    public Vec2 t2
+}
+
+function Basis(Vec2 n, ref Vec2 t1, ref Vec2 t2) {
+    t1.x = n.y
+    t2.y = n.x
+}
+
+function main() {
+    Contact c = Contact()
+    Basis(c.n, ref c.t1, ref c.t2)
+    Basis(c.n, ref c.t1, ref c.t1)
+}

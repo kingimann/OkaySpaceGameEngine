@@ -194,6 +194,26 @@ void OcclusionBuffer::RasterizeMesh(const Mesh& mesh, const Mat4& model, bool cu
     }
 }
 
+void OcclusionBuffer::LoadInverseDepth(const float* src, bool erode) {
+    if (!src) return;
+    const std::size_t n = static_cast<std::size_t>(w_) * static_cast<std::size_t>(h_);
+    inv_.assign(src, src + n);
+    if (!erode) return;
+    std::vector<float> out(n);
+    for (int y = 0; y < h_; ++y)
+        for (int x = 0; x < w_; ++x) {
+            float far = src[static_cast<std::size_t>(y) * w_ + x];
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int xx = x + dx, yy = y + dy;
+                    if (xx < 0 || yy < 0 || xx >= w_ || yy >= h_) continue;
+                    far = std::min(far, src[static_cast<std::size_t>(yy) * w_ + xx]);   // smaller 1/d = farther
+                }
+            out[static_cast<std::size_t>(y) * w_ + x] = far;
+        }
+    inv_.swap(out);
+}
+
 OcclusionResult OcclusionBuffer::Test(const Bounds& box) const {
     ++stats_.queries;
     const Vec3 mn = box.Min(), mx = box.Max();

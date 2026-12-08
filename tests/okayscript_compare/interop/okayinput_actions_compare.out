@@ -1,0 +1,9 @@
+names: 20340 compared, 0 differ
+bindings: 106000 compared, 0 differ
+bindings that parse: 19431, device frames: 3000, readings not zero: 9286
+steps: 30000 compared, 0 differ
+steps accepted: 14112
+sets: 1500 compared, 0 differ
+frames: 60000, phase events: 87573, presses: 19928, calls between frames: 20047
+override lines applied: 323, rebinds: 167, conflict lists: 133, consumed inputs: 98
+identical

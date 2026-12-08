@@ -10,6 +10,8 @@
 #include "DialogueWindow.hpp"
 #include "ConsolePanel.hpp"             // ConsoleLog
 #include "EditorWidgets.hpp"            // AccentCol
+#include "EditorLayoutMath.hpp"         // CanvasUiScale: the node canvas at the UI scale (UI round 13)
+#include "MainShared.hpp"               // g_uiScaleAll
 #include "okay/Components/DialogueGraph.hpp"
 #include "okay/Components/DialogueRunner.hpp"
 #include "okay/Components/QuestLog.hpp"
@@ -742,7 +744,7 @@ void DrawProblems(EditorState& ed) {
         std::string label = i.node >= 0 ? "#" + std::to_string(i.node) + ": " + i.text : i.text;
         if (ImGui::Selectable(label.c_str(), i.node >= 0 && u.primary == i.node) && i.node >= 0) {
             Select(u, i.node); u.forceSideTab = 0;
-            if (const DialogueNode* n = u.graph.Find(i.node)) { u.pan = ImVec2(200.0f - n->x * u.zoom, 200.0f - n->y * u.zoom); }
+            if (const DialogueNode* n = u.graph.Find(i.node)) { const float zs = u.zoom * okay::edlayout::CanvasUiScale(g_uiScaleAll); u.pan = ImVec2(200.0f - n->x * zs, 200.0f - n->y * zs); }
         }
         ImGui::PopID();
     }
@@ -868,20 +870,23 @@ void DrawCanvas(EditorState& ed, ImVec2 size) {
     const bool keys = windowFocused && !io.WantTextInput;
     const ImVec2 mouse = io.MousePos;
 
+    // UI round 13 (audit item 51): the graph is drawn the UI scale bigger (u.zoom is the zoom the person sees, 100% = 1), so a node
+    // holds its larger text the way it does at 100%. At 100% nothing moves.
+    const float uiS = okay::edlayout::CanvasUiScale(g_uiScaleAll);
     if (canvasHovered && io.MouseWheel != 0.0f && !io.KeyCtrl) {
-        const ImVec2 gpt = (mouse - org - u.pan) / u.zoom;
+        const ImVec2 gpt = (mouse - org - u.pan) / (u.zoom * uiS);
         u.zoom = std::clamp(u.zoom * (io.MouseWheel > 0.0f ? 1.12f : 1.0f / 1.12f), 0.25f, 2.5f);
-        u.pan = mouse - org - gpt * u.zoom;
+        u.pan = mouse - org - gpt * (u.zoom * uiS);
     }
     auto frameAll = [&]() {
         if (g.nodes.empty()) { u.pan = ImVec2(60, 60); u.zoom = 1.0f; return; }
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
         for (const auto& n : g.nodes) { x0 = std::min(x0, n.x); y0 = std::min(y0, n.y); x1 = std::max(x1, n.x + kNodeW); y1 = std::max(y1, n.y + NodeH(n)); }
-        u.zoom = std::clamp(std::min((csz.x - 80.0f) / std::max(x1 - x0, 1.0f), (csz.y - 80.0f) / std::max(y1 - y0, 1.0f)), 0.25f, 1.25f);
-        u.pan = ImVec2(csz.x * 0.5f - (x0 + x1) * 0.5f * u.zoom, csz.y * 0.5f - (y0 + y1) * 0.5f * u.zoom);
+        u.zoom = std::clamp(std::min((csz.x - 80.0f * uiS) / std::max(x1 - x0, 1.0f), (csz.y - 80.0f * uiS) / std::max(y1 - y0, 1.0f)) / uiS, 0.25f, 1.25f);
+        u.pan = ImVec2(csz.x * 0.5f - (x0 + x1) * 0.5f * u.zoom * uiS, csz.y * 0.5f - (y0 + y1) * 0.5f * u.zoom * uiS);
     };
     if (u.frameReq && csz.x > 10.0f) { u.frameReq = false; frameAll(); }
-    const float Z = u.zoom;
+    const float Z = u.zoom * uiS;   // graph units to pixels
     auto toScreen = [&](ImVec2 p) { return org + u.pan + p * Z; };
     auto toGraph = [&](ImVec2 s) { return (s - org - u.pan) / Z; };
     auto centreOn = [&](ImVec2 p) { u.pan = ImVec2(csz.x * 0.5f - p.x * Z, csz.y * 0.5f - p.y * Z); };
@@ -901,7 +906,7 @@ void DrawCanvas(EditorState& ed, ImVec2 size) {
     }
 
     ImFont* font = ImGui::GetFont();
-    const float fs = ImGui::GetFontSize() * std::clamp(Z, 0.55f, 1.3f);
+    const float fs = ImGui::GetFontSize() * std::clamp(u.zoom, 0.55f, 1.3f);   // the font is already at the UI scale
     auto nodeRect = [&](const DialogueNode& n) { const ImVec2 p = toScreen(ImVec2(n.x, n.y)); return ImRect(p, p + ImVec2(kNodeW * Z, NodeH(n) * Z)); };
     auto inPort = [&](const DialogueNode& n) { return toScreen(ImVec2(n.x, n.y + kHeadH * 0.5f)); };
     auto outPort = [&](const DialogueNode& n, int i) { return toScreen(ImVec2(n.x + kNodeW, n.y + PortY(n, i))); };

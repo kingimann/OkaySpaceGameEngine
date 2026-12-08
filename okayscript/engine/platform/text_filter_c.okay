@@ -1,0 +1,62 @@
+module engine.platform.text_filter_c
+import okay.mem
+import engine.platform.c_fields as cf
+import engine.platform.text_filter as tf
+import engine.okayinput.text_bytes as tb
+
+// The C interface of text_filter.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A filter is
+// a handle (okay_platform_text_filter_new() with the built-in list, _free(h)); okay_platform_text_filter_call(h, op, in,
+// out) -> the answer's whole length, the fields framed by engine.platform.c_fields. Ops: 1 AddWord(w) -> added
+// 2 RemoveWord(w) -> removed 3 UserWords -> list 4 Check(text) -> allowed, term 5 Words(text) -> list 6 FoldWord(w)
+// 7 LoadUserText(text) 8 SaveUserText -> text. platform_chat_compare.cpp writes the C++ results the same way. Our own
+// code.
+
+struct FilterHandle {
+    internal tf.Filter f
+}
+function New() -> unsigned long {
+    unsafe {
+        ptr<FilterHandle> p = mem.Alloc(SizeOf<FilterHandle>()) as ptr<FilterHandle>
+        *p = FilterHandle { f = tf.NewFilter() }
+        return p as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<FilterHandle> p = h as ptr<FilterHandle>
+        FilterHandle gone = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<FilterHandle>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<FilterHandle> { return h as ptr<FilterHandle> }
+
+function Call(unsigned long h, int op, unsigned char[] input, unsigned char[] outBuf) -> unsigned long {
+    string inText = tb.FromC(input)
+    List<string> a = cf.Split(inText)
+    string o = string()
+    unsafe {
+        switch (op) {
+            case 1: cf.PutB(ref o, tf.AddWord(ref (*P(h)).f, cf.Arg(a, 0)))
+            case 2: cf.PutB(ref o, tf.RemoveWord(ref (*P(h)).f, cf.Arg(a, 0)))
+            case 3: cf.PutList(ref o, tf.UserWords((*P(h)).f))
+            case 4: {
+                tf.Verdict v = tf.Check((*P(h)).f, cf.Arg(a, 0))
+                cf.PutB(ref o, v.allowed)
+                cf.Put(ref o, v.term)
+            }
+            case 5: cf.PutList(ref o, tf.Words(cf.Arg(a, 0)))
+            case 6: cf.Put(ref o, tf.FoldWord(cf.Arg(a, 0)))
+            case 7: tf.LoadUserText(ref (*P(h)).f, cf.Arg(a, 0))
+            case 8: cf.Put(ref o, tf.SaveUserText((*P(h)).f))
+            default: {}
+        }
+    }
+    return tb.ToC(o, outBuf)
+}
+
+export "C" "okay_platform_text_filter_" {
+    new = New
+    free = Free
+    call = Call
+}

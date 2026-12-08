@@ -146,7 +146,7 @@ inline void ReadCacheControl(const std::string& rawHead, bool& noStore, bool& no
                 if (n.size() >= 2 && n.front() == '"' && n.back() == '"') n = n.substr(1, n.size() - 2);
                 long long x = 0;
                 bool digits = !n.empty() && n.size() < 12;
-                for (char c : n) { if (c < '0' || c > '9') digits = false; else x = x * 10 + (c - '0'); }
+                for (char c : n) { if (c < '0' || c > '9') digits = false; else if (digits) x = x * 10 + (c - '0'); }   // only while it can be a value: no overflow
                 if (digits) maxAge = x > 0x7fffffff ? 0x7fffffff : (int)x;
             }
         }

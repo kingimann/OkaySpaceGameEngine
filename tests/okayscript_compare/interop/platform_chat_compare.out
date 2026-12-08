@@ -1,0 +1,10 @@
+client ids, retries, queue files: 325000 compared, 0 differ
+queued messages read back: 16068
+history, scroll, unread counts: 60000 compared, 0 differ
+pictures, files, links, limits: 360000 compared, 0 differ
+web links: 8884
+text filter: 88120 compared, 0 differ
+texts refused: 14885
+http cache: 119646 compared, 0 differ
+cache: 1058 fresh, 264 revalidated, 246 stale, 3837 stored
+identical

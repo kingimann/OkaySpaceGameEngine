@@ -1,0 +1,1779 @@
+module engine.debug.agent
+import okay.math
+import okay.text as tx
+import engine.core.json as js
+import engine.debug.automation as au
+import engine.debug.chat as ch
+import engine.debug.debug_util as du
+import engine.debug.mcp as mcp
+import engine.okayinput.text_bytes as tb
+
+// The AI agent in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and automation"; design note 108
+// of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++ engine/src/Automation/Agent.cpp
+// (okay::automation::Agent): the Messages API request it builds (the body with the allowed tools, tool search, effort,
+// fallbacks and streaming; the headers, the key being an input), the answers it reads (a whole answer or a stream of
+// events through chat.okay's parser and assembler: text, tool_use steps, stop reasons, usage, the API's errors), the
+// steps it runs and their tool_result blocks, approval, stopping, the limits, undoing a run, history trimming, the
+// plain-words Describe, the prices, the approval gate, and the Claude Code backend's command line and its stream-json
+// events. What stays C++, given as the Hooks: the HTTP request itself (the transport), the host that runs commands and
+// its jobs, the `claude` process, the OS's random session tag, the key file and the environment. JSON through
+// engine.core.json. tests/okayscript_compare/interop/debug_agent_compare.cpp checks both agents do the same, step by
+// step. Written from our own C++, the Anthropic Messages API's public documentation (request: model, max_tokens, system,
+// tools with name, description and input_schema, messages, stream; response: content blocks, stop_reason, usage;
+// tool_result blocks; the x-api-key and anthropic-version headers) and Claude Code's public CLI reference (print mode,
+// stream-json); our own code. Nothing here stores, logs or shows the key: it only goes into the request's header.
+
+public function DefaultModel() -> string_view { return "claude-opus-5-5" }
+public function MessagesUrl() -> string_view { return "https://api.anthropic.com/v1/messages" }
+public function ToolSearchType() -> string_view { return "tool_search_tool_bm25_20251119" }
+public function ToolSearchName() -> string_view { return "tool_search_tool_bm25" }
+public function RemovedResult() -> string_view { return "(old result removed to save tokens)" }
+
+public const int BACKEND_API = 0
+public const int BACKEND_CLAUDE_CODE = 1
+
+public const int IDLE = 0
+public const int THINKING = 1
+public const int WAITING_APPROVAL = 2
+public const int RUNNING = 3
+public const int DONE = 4
+public const int STOPPED = 5
+public const int FAILED = 6
+
+public const int STEP_WAITING = 0
+public const int STEP_RUNNING = 1
+public const int STEP_DONE = 2
+public const int STEP_FAILED = 3
+public const int STEP_SKIPPED = 4
+
+function SystemPrompt() -> string {
+    string s = string("You are the AI assistant inside the OkaySpace game editor. The person chats with you about their game project and the ")
+    s.Append("scene that is open. Answer questions directly and briefly.\n")
+    s.Append("When they ask you to do something in the editor, do it with the tools: the editor's automation commands (a tool name is ")
+    s.Append("a command name with '.' written as '_'). Look before you change (scene_hierarchy, scene_find, object_inspect); objects are ")
+    s.Append("named by id, a path such as Parent/Child, or a unique name. Prefer the specific commands; op_list and op_run reach every ")
+    s.Append("menu item; automation_describe explains a command.\n")
+    s.Append("For a task of several steps, begin with a short numbered plan. Every change is one undo step. Do not save the scene unless ")
+    s.Append("asked. A step the person refuses comes back as an error: respect it. A failed command says why: fix the call, do not ")
+    s.Append("repeat it unchanged. End a task with a short summary of what you did.\n")
+    s.Append("Write Markdown: short paragraphs, lists, `code`, and fenced code blocks for scripts.")
+    return s
+}
+
+// ---- small helpers
+
+function Dec(long v) -> string {
+    string s = string()
+    s.AppendI64(v)
+    return s
+}
+// `s` cut to `n` bytes (never inside a UTF-8 character) with "... (cut: N more characters)".
+public function Cut(string_view s, unsigned long nIn) -> string {
+    if (s.length <= nIn) { return string(s) }
+    unsigned long n = nIn
+    while (n > 0 && (s[n] & 192) == 128) { n-- }
+    string o = string(s.ByteRange(0, n))
+    o.Append("... (cut: ")
+    o.AppendU64(s.length - n)
+    o.Append(" more characters)")
+    return o
+}
+// A command's answer cut for the tool_result (Agent::CutResult).
+public function CutResult(string_view s, unsigned long nIn) -> string {
+    if (s.length <= nIn) { return string(s) }
+    unsigned long n = nIn
+    while (n > 0 && (s[n] & 192) == 128) { n-- }
+    string o = string(s.ByteRange(0, n))
+    o.Append("\n(cut: ")
+    o.AppendU64(s.length - n)
+    o.Append(" more characters; ask for a narrower query)")
+    return o
+}
+function StartsWithAny(string_view s, List<string> prefixes) -> bool {
+    for (unsigned long i = 0; i < prefixes.Length(); i++) {
+        if (tx.StartsWith(s, prefixes[i])) { return true }
+    }
+    return false
+}
+function Names(string_view joined) -> List<string> { return du.Fields(joined, 124) }
+
+// The models the Messages API's server-side refusal fallback is documented for.
+public function UsesServerFallbacks(string_view model) -> bool {
+    List<string> v = Names("claude-fable-5-2|claude-fable-5-1|claude-opus-5-5|claude-opus-5|claude-sonnet-5-5")
+    for (unsigned long i = 0; i < v.Length(); i++) {
+        if (v[i].AsStr() == model) { return true }
+    }
+    return false
+}
+// The effort sent for `model` (Agent::EffortForModel).
+public function EffortForModel(string_view model, string_view effort) -> string {
+    if (effort.length == 0) { return string() }
+    if (StartsWithAny(model, Names("claude-3|claude-haiku-4-5|claude-sonnet-4-5|claude-sonnet-4-0|claude-sonnet-4-2025|claude-opus-4-0|claude-opus-4-1|claude-opus-4-2025"))) {
+        return string()
+    }
+    if (tx.StartsWith(model, "claude-opus-4-5") && (effort == "xhigh" || effort == "max")) { return string("high") }
+    if ((tx.StartsWith(model, "claude-opus-4-6") || tx.StartsWith(model, "claude-sonnet-4-6")) && effort == "xhigh") { return string("high") }
+    return string(effort)
+}
+// Whether `model` has the tool search tool.
+public function ToolSearchForModel(string_view model) -> bool {
+    return !StartsWithAny(model, Names("claude-3|claude-sonnet-4-0|claude-sonnet-4-2025|claude-opus-4-0|claude-opus-4-1|claude-opus-4-2025"))
+}
+// The list price of `model` per million input and output tokens (0 when unknown).
+public function Prices(string_view model, ref double inPrice, ref double outPrice) {
+    List<string> names = Names("claude-fable-5-2|claude-fable-5-1|claude-fable-5|claude-opus-5-5|claude-opus-5|claude-opus-4-8|claude-opus-4-7|claude-opus-4-6|claude-sonnet-5-5|claude-sonnet-5|claude-sonnet-4-6|claude-haiku-5-5|claude-haiku-4-5")
+    double[] ins = [8.0, 10.0, 10.0, 4.0, 5.0, 5.0, 5.0, 5.0, 2.0, 2.0, 3.0, 0.10, 1.0]
+    double[] outs = [40.0, 50.0, 50.0, 20.0, 25.0, 25.0, 25.0, 25.0, 10.0, 10.0, 15.0, 0.50, 5.0]
+    inPrice = 0.0
+    outPrice = 0.0
+    for (unsigned long i = 0; i < names.Length(); i++) {
+        if (names[i].AsStr() == model) {
+            inPrice = ins[i]
+            outPrice = outs[i]
+            return
+        }
+    }
+}
+// The Messages API address: ANTHROPIC_BASE_URL (given: `hasBase`) + "/v1/messages", else MessagesUrl().
+public function DefaultEndpoint(bool hasBase, string_view base) -> string {
+    if (hasBase) {
+        unsigned long n = base.length
+        while (n > 0 && base[n - 1] == 47) { n-- }
+        if (n > 0) {
+            string s = string(base.ByteRange(0, n))
+            s.Append("/v1/messages")
+            return s
+        }
+    }
+    return string(MessagesUrl())
+}
+
+// ---- describing a call in plain words
+
+// printf's "%g" of a number, with anything below 1e-9 written as 0.
+function Num(double v) -> string {
+    string s = string()
+    s.AppendGeneral(if (math.Abs(v) < 1e-9) 0.0 else v, 6)
+    return s
+}
+function Member(js.Value v, string_view key) -> long { return js.Index(v, key) }
+// A parameter value in plain words: text in quotes, numbers as they are, {x,y,z} as "x, y, z", lists joined.
+public function PlainValue(js.Value v) -> string {
+    if (v.type == js.STRING) {
+        string s = string("\"")
+        s.Append(Cut(v.text, 80))
+        s.Append("\"")
+        return s
+    }
+    if (v.type == js.NUMBER) { return Num(v.number) }
+    if (v.type == js.BOOL) { return string(if (v.boolean) "yes" else "no") }
+    if (v.type == js.OBJECT) {
+        long x = Member(v, "x")
+        long y = Member(v, "y")
+        long z = Member(v, "z")
+        if (x >= 0 && y >= 0 && v.object[x as unsigned long].value.type == js.NUMBER && v.object[y as unsigned long].value.type == js.NUMBER) {
+            string s = Num(v.object[x as unsigned long].value.number)
+            s.Append(", ")
+            s.Append(Num(v.object[y as unsigned long].value.number))
+            if (z >= 0 && v.object[z as unsigned long].value.type == js.NUMBER) {
+                s.Append(", ")
+                s.Append(Num(v.object[z as unsigned long].value.number))
+            }
+            return s
+        }
+    }
+    if (v.type == js.ARRAY) {
+        string out = string()
+        for (unsigned long i = 0; i < v.array.Length() && i < 6; i++) {
+            if (i > 0) { out.Append(", ") }
+            out.Append(PlainValue(v.array[i]))
+        }
+        if (v.array.Length() > 6) { out.Append(", ...") }
+        return out
+    }
+    return Cut(js.WriteText(v), 80)
+}
+function P(js.Value p, string_view k) -> string {
+    if (p.type != js.OBJECT) { return string() }
+    long i = Member(p, k)
+    if (i < 0 || p.object[i as unsigned long].value.type == js.NULL) { return string() }
+    return PlainValue(p.object[i as unsigned long].value)
+}
+function Has(js.Value p, string_view k) -> bool { return P(p, k).Length() > 0 }
+function Cat2(string_view a, string_view b) -> string {
+    string s = string(a)
+    s.Append(b)
+    return s
+}
+
+// One command call in plain words (Agent::Describe).
+public function Describe(au.Registry registry, string_view command, js.Value p) -> string {
+    if (command == "object.create") {
+        string k = string("empty")
+        long ki = if (p.type == js.OBJECT) Member(p, "kind") else -1
+        if (ki >= 0 && p.object[ki as unsigned long].value.type == js.STRING) { k = p.object[ki as unsigned long].value.text.Copy() }
+        string s = string("Create ")
+        if (k == "empty") {
+            s.Append("an empty object")
+        } else {
+            s.Append(if (k.Length() > 0 && k.AsStr()[0] == 101) "an " else "a ")
+            s.Append(k)
+        }
+        if (Has(p, "name")) { s.Append(Cat2(" called ", P(p, "name"))) }
+        if (Has(p, "parent")) { s.Append(Cat2(" under ", P(p, "parent"))) }
+        if (Has(p, "position")) { s.Append(Cat2(" at ", P(p, "position"))) }
+        return s
+    }
+    if (command == "transform.set") {
+        List<string> parts = List<string>()
+        if (Has(p, "position")) { parts.Push(Cat2("to ", P(p, "position"))) }
+        if (Has(p, "rotation")) {
+            string r = Cat2("turned ", P(p, "rotation"))
+            r.Append(" degrees")
+            parts.Push(r)
+        }
+        if (Has(p, "scale")) { parts.Push(Cat2("sized ", P(p, "scale"))) }
+        if (parts.Length() == 0) {
+            string s = Cat2("Change ", P(p, "object"))
+            s.Append("'s position, rotation and size")
+            return s
+        }
+        string s = Cat2(if (Has(p, "position")) "Move " else "Change ", P(p, "object"))
+        for (unsigned long i = 0; i < parts.Length(); i++) {
+            s.Append(if (i > 0) ", " else " ")
+            s.Append(parts[i])
+        }
+        return s
+    }
+    if (command == "object.delete") {
+        string s = Cat2("Delete ", P(p, "objects"))
+        s.Append(P(p, "object"))
+        return s
+    }
+    if (command == "object.rename") {
+        string s = Cat2("Rename ", P(p, "object"))
+        s.Append(Cat2(" to ", P(p, "name")))
+        return s
+    }
+    if (command == "object.reparent") {
+        string s = Cat2("Put ", P(p, "object"))
+        if (Has(p, "parent")) { s.Append(Cat2(" under ", P(p, "parent"))) } else { s.Append(" at the top of the scene") }
+        return s
+    }
+    if (command == "object.duplicate") { return Cat2("Duplicate ", P(p, "object")) }
+    if (command == "component.add") {
+        string s = Cat2("Add a ", P(p, "type"))
+        s.Append(Cat2(" to ", P(p, "object")))
+        return s
+    }
+    if (command == "component.set") {
+        string s = Cat2("Set ", P(p, "path"))
+        s.Append(Cat2(" of ", P(p, "object")))
+        s.Append(Cat2(" to ", P(p, "value")))
+        return s
+    }
+    if (command == "material.assign") {
+        string s = Cat2("Give ", P(p, "objects"))
+        s.Append(Cat2(" the material ", P(p, "path")))
+        return s
+    }
+    if (command == "material.create") { return Cat2("Make the material ", P(p, "path")) }
+    if (command == "undo.undo") {
+        if (Has(p, "steps")) {
+            string s = Cat2("Undo ", P(p, "steps"))
+            s.Append(" steps")
+            return s
+        }
+        return string("Undo the last step")
+    }
+    if (command == "scene.save") {
+        string s = string("Save the scene")
+        if (Has(p, "path")) { s.Append(Cat2(" as ", P(p, "path"))) }
+        return s
+    }
+    if (command == "play.step") {
+        string s = string("Run the game for ")
+        string f = if (Has(p, "frames")) P(p, "frames") else string("1")
+        s.Append(f)
+        s.Append(" frames")
+        return s
+    }
+    if (command == "script.run") {
+        string s = string("Run a ")
+        string l = if (Has(p, "language")) P(p, "language") else string("script")
+        s.Append(l)
+        s.Append(" script in the editor")
+        return s
+    }
+    // Any other command: its own summary (the first sentence), then its parameters.
+    long ci = au.Find(registry, command)
+    string s = if (ci >= 0) registry.commands[ci as unsigned long].summary.Copy() else string(command)
+    long stop = tx.Find(s, ". ")
+    if (stop >= 0) { s = string(s.AsStr().ByteRange(0, stop as unsigned long)) }
+    if (s.Length() > 1 && s.AsStr()[s.Length() - 1] == 46) { s = string(s.AsStr().ByteRange(0, s.Length() - 1)) }
+    if (s.Length() > 120) {
+        string c = string(s.AsStr().ByteRange(0, 117))
+        c.Append("...")
+        s = c
+    }
+    string args = string()
+    if (p.type == js.OBJECT) {
+        for (unsigned long i = 0; i < p.object.Length(); i++) {
+            ref var kv = p.object.Get(i)
+            if (kv.value.type == js.NULL) { continue }
+            if (args.Length() > 0) { args.Append("; ") }
+            args.Append(kv.key)
+            args.Append(": ")
+            args.Append(PlainValue(kv.value))
+        }
+    }
+    if (args.Length() == 0) { return s }
+    s.Append(" (")
+    s.Append(Cut(args, 200))
+    s.Append(")")
+    return s
+}
+
+public function StateName(int s) -> string_view {
+    if (s == IDLE) { return "Idle" }
+    if (s == THINKING) { return "Thinking..." }
+    if (s == WAITING_APPROVAL) { return "Waiting for your approval" }
+    if (s == RUNNING) { return "Working" }
+    if (s == DONE) { return "Done" }
+    if (s == STOPPED) { return "Stopped" }
+    if (s == FAILED) { return "Failed" }
+    return "idle"
+}
+
+// ---- the approval gate (ApprovalGate): the Claude Code backend's steps that wait for the person
+
+public struct Ask : Copying {
+    public int id
+    public string command
+    public string paramsJson
+    public string plain
+    public int decision   // 0 waiting, 1 allowed, -1 skipped
+}
+public struct Gate : Copying {
+    public List<Ask> asks
+    public int next
+    public bool active
+    public bool askAll
+    public bool scriptsAllowed
+    public string tag
+    public bool hasOffer        // the run's chat settings decide what is offered (the C++'s `offer` function)
+    public ch.Settings offer
+}
+public function NewGate() -> Gate {
+    return Gate { asks = List<Ask>(), next = 1, active = false, askAll = true, scriptsAllowed = false, tag = string(), hasOffer = false,
+                  offer = ch.DefaultSettings() }
+}
+function RealName(au.Command c) -> string_view { return if (c.aliasOf.Length() == 0) c.name.AsStr() else c.aliasOf.AsStr() }
+public function GateNeeds(Gate g, au.Command c, string_view sessionTag) -> bool {
+    if (!g.active || g.tag.Length() == 0 || sessionTag != g.tag.AsStr()) { return false }
+    if (RealName(c) == "script.run") { return !g.scriptsAllowed }
+    return g.askAll && (c.flags & au.MUTATES) != 0
+}
+public function GateOffers(Gate g, au.Command c, string_view sessionTag) -> bool {
+    if (!g.hasOffer || g.tag.Length() == 0 || sessionTag != g.tag.AsStr()) { return true }
+    return ch.ToolAllowed(g.offer, RealName(c), (c.flags & au.MUTATES) != 0)
+}
+public function GateRequest(ref Gate g, string_view command, string_view paramsJson, string_view plain) -> int {
+    int id = g.next
+    g.next = g.next + 1
+    g.asks.Push(Ask { id = id, command = string(command), paramsJson = string(paramsJson), plain = string(plain), decision = 0 })
+    return id
+}
+public function GateDecision(Gate g, int id) -> int {
+    for (unsigned long i = 0; i < g.asks.Length(); i++) {
+        if (g.asks[i].id == id) { return g.asks[i].decision }
+    }
+    return -2
+}
+public function GateDecide(ref Gate g, int id, bool allow) {
+    for (unsigned long i = 0; i < g.asks.Length(); i++) {
+        if (g.asks[i].id == id && g.asks[i].decision == 0) { g.asks.At(i).decision = if (allow) 1 else -1 }
+    }
+}
+// The oldest undecided request, or -1.
+public function GateWaiting(Gate g) -> long {
+    for (unsigned long i = 0; i < g.asks.Length(); i++) {
+        if (g.asks[i].decision == 0) { return i as long }
+    }
+    return -1
+}
+public function GateReset(ref Gate g) {
+    for (unsigned long i = 0; i < g.asks.Length(); i++) {
+        if (g.asks[i].decision == 0) { g.asks.At(i).decision = -1 }
+    }
+    while (g.asks.Length() > 64) { Ask gone = g.asks.RemoveAt(0) }
+    g.active = false
+    g.askAll = true
+    g.tag = string()
+    g.hasOffer = false
+}
+
+// ---- settings and the request
+
+public struct Settings : Copying {
+    public string model
+    public string endpoint
+    public int maxSteps
+    public long maxTokens
+    public double maxCostUsd
+    public bool askFirst
+    public bool allowScripts
+    public int maxOutputTokens
+    public int backend
+    public List<string> claudeProgram
+    public List<string> okayProgram
+    public int resultChars
+    public long trimHistoryTokens
+    public int keepResults
+    public ch.Settings chat
+}
+public function DefaultSettings(string_view endpoint) -> Settings {
+    return Settings { model = string(DefaultModel()), endpoint = string(endpoint), maxSteps = 40, maxTokens = 200000, maxCostUsd = 1.0,
+                      askFirst = true, allowScripts = false, maxOutputTokens = 16000, backend = BACKEND_API, claudeProgram = List<string>(),
+                      okayProgram = List<string>(), resultChars = 8000, trimHistoryTokens = 40000, keepResults = 3,
+                      chat = ch.DefaultSettings() }
+}
+
+// Claude Code's tool name for a command.
+public function ClaudeCodeToolName(string_view command) -> string { return Cat2("mcp__okayspace__", mcp.ToolName(command)) }
+
+// The command line the Claude Code backend runs for `task` (Agent::ClaudeCodeArgs).
+public function ClaudeCodeArgs(Settings s, string_view task, string_view sessionTag, string_view resume, bool fork) -> List<string> {
+    bool chatOnly = s.chat.toolMode == ch.MODE_CHAT
+    js.Value args = js.Arr()
+    for (unsigned long i = 1; i < s.okayProgram.Length(); i++) { js.Push(ref args, js.Str(s.okayProgram[i])) }
+    js.Push(ref args, js.Str("mcp"))
+    js.Push(ref args, js.Str("--editor"))
+    js.Push(ref args, js.Str("--session-tag"))
+    js.Push(ref args, js.Str(sessionTag))
+    string mcpText = string("{\"mcpServers\":{}}")
+    if (!chatOnly) {
+        js.Value server = js.Obj()
+        js.Set(ref server, "command", js.Str(if (s.okayProgram.Length() == 0) "okay" else s.okayProgram[0].AsStr()))
+        js.Set(ref server, "args", args)
+        js.Value servers = js.Obj()
+        js.Set(ref servers, "okayspace", server)
+        js.Value top = js.Obj()
+        js.Set(ref top, "mcpServers", servers)
+        mcpText = js.WriteText(top)
+    }
+    string system = SystemPrompt()
+    string add = ch.PromptAddendum(s.chat)
+    if (add.Length() > 0) {
+        system.Append("\n")
+        system.Append(add)
+    }
+    List<string> a = s.claudeProgram.Copy()
+    if (a.Length() == 0) { a.Push(string("claude")) }
+    a.Push(string("-p"))
+    a.Push(string(tb.CStr(task)))   // the C++ hands the task over as a C string
+    List<string> fixed = Names("--output-format|stream-json|--verbose|--include-partial-messages|--mcp-config")
+    for (unsigned long i = 0; i < fixed.Length(); i++) { a.Push(fixed[i].Copy()) }
+    a.Push(mcpText)
+    a.Push(string("--strict-mcp-config"))
+    a.Push(string("--tools"))
+    a.Push(string())
+    fixed = Names("--allowedTools|mcp__okayspace|--permission-mode|dontAsk|--max-turns")
+    for (unsigned long i = 0; i < fixed.Length(); i++) { a.Push(fixed[i].Copy()) }
+    a.Push(Dec(if (s.maxSteps < 1) 1 else s.maxSteps as long))
+    a.Push(string("--append-system-prompt"))
+    a.Push(system)
+    if (resume.length > 0) {
+        a.Push(string("--resume"))
+        a.Push(string(resume))
+        if (fork) { a.Push(string("--fork-session")) }
+    }
+    if (s.model.Length() > 0 && s.model.AsStr() != DefaultModel()) {
+        a.Push(string("--model"))
+        a.Push(s.model.Copy())
+    }
+    return a
+}
+
+// The commands offered as tools (Agent::ToolsJson): every command but the aliases and the per-menu-item ops.
+public function ToolsJson(au.Registry r) -> js.Value {
+    js.Value tools = js.Arr()
+    for (unsigned long i = 0; i < r.commands.Length(); i++) {
+        ref var c = r.commands.Get(i)
+        if (c.aliasOf.Length() > 0) { continue }
+        if (tx.StartsWith(c.name, "op.") && c.name != "op.list" && c.name != "op.run") { continue }
+        string desc = c.summary.Copy()
+        if (c.result.Length() > 0) {
+            desc.Append(" Returns ")
+            desc.Append(c.result)
+            desc.Append(".")
+        }
+        if ((c.flags & au.UNDOABLE) != 0) { desc.Append(" One undo step.") }
+        if ((c.flags & au.NEEDS_PLAY) != 0) { desc.Append(" Only while playing.") }
+        string schema = string()
+        au.InputSchema(ref schema, c)
+        js.Value sv = js.Null()
+        string err = string()
+        unsafe { bool ok = js.Parse(schema.AsStr().Data()[0..schema.Length()], ref sv, ref err) }
+        js.Value t = js.Obj()
+        js.Set(ref t, "name", js.Str(mcp.ToolName(c.name)))
+        js.Set(ref t, "description", js.Str(desc))
+        js.Set(ref t, "input_schema", sv)
+        js.Push(ref tools, t)
+    }
+    return tools
+}
+
+// About how many tokens `messages` is (its JSON bytes / 4).
+public function EstimateTokens(js.Value messages) -> long { return (js.WriteText(messages).Length() / 4) as long }
+
+function TypeOf(js.Value b) -> string {
+    string t = string()
+    bool got = js.GetText(b, "type", ref t)
+    return t
+}
+function HasText(List<string> v, string_view s) -> bool {
+    for (unsigned long i = 0; i < v.Length(); i++) {
+        if (v[i].AsStr() == s) { return true }
+    }
+    return false
+}
+
+// Replace old tool answers and take out thinking blocks once the history is over `overTokens` (Agent::TrimOldResults).
+public function TrimOldResults(ref js.Value messages, long overTokens, int keep) -> bool {
+    if (overTokens <= 0 || messages.type != js.ARRAY || EstimateTokens(messages) <= overTokens) { return false }
+    List<string> recent = List<string>()
+    unsigned long i = messages.array.Length()
+    while (i > 0 && (recent.Length() as long) < (keep as long)) {
+        i--
+        long ck = js.Index(messages.array[i], "content")
+        if (ck < 0 || messages.array[i].object[ck as unsigned long].value.type != js.ARRAY) { continue }
+        ref var content = messages.array.Get(i).object.Get(ck as unsigned long).value
+        unsigned long k = content.array.Length()
+        while (k > 0 && (recent.Length() as long) < (keep as long)) {
+            k--
+            ref var b = content.array.Get(k)
+            string id = string()
+            if (TypeOf(b) == "tool_use" && js.GetText(b, "id", ref id)) { recent.Push(id) }
+        }
+    }
+    bool changed = false
+    for (unsigned long m = 0; m < messages.array.Length(); m++) {
+        ref var msg = messages.array.At(m)
+        long ck = -1
+        for (unsigned long k = 0; k < msg.object.Length(); k++) {
+            if (msg.object[k].key == "content") { ck = k as long }   // the last pair named "content", as the C++'s loop
+        }
+        if (ck < 0 || msg.object[ck as unsigned long].value.type != js.ARRAY) { continue }
+        ref var content = msg.object.At(ck as unsigned long).value
+        List<js.Value> kept = List<js.Value>()
+        bool hadAny = content.array.Length() > 0
+        for (unsigned long k = 0; k < content.array.Length(); k++) {
+            js.Value b = js.Clone(content.array[k])
+            string type = TypeOf(b)
+            if (type == "thinking" || type == "redacted_thinking") {
+                changed = true
+                continue
+            }
+            if (type == "tool_result") {
+                string id = string()
+                bool keepIt = js.GetText(b, "tool_use_id", ref id) && HasText(recent, id)
+                string c = string()
+                bool removed = js.GetText(b, "content", ref c) && c.AsStr() == RemovedResult()
+                if (!keepIt && !removed) {
+                    js.Set(ref b, "content", js.Str(RemovedResult()))
+                    changed = true
+                }
+            }
+            kept.Push(b)
+        }
+        if (kept.Length() == 0 && hadAny) {
+            js.Value note = js.Obj()
+            js.Set(ref note, "type", js.Str("text"))
+            js.Set(ref note, "text", js.Str("(earlier reasoning removed)"))
+            kept.Push(note)
+        }
+        content.array = kept
+    }
+    return changed
+}
+
+// The request body (Agent::RequestBody): model, max_tokens, system, the allowed tools (sorted by name; deferred behind
+// the tool search tool when the model has it), messages, cache_control, fallbacks, effort, temperature, stream.
+public function RequestBody(Settings st, au.Registry r, js.Value messages) -> js.Value {
+    ch.Settings cs = st.chat.Copy()
+    js.Value body = js.Obj()
+    js.Set(ref body, "model", js.Str(st.model))
+    js.Set(ref body, "max_tokens", js.Num(st.maxOutputTokens as double))
+    string system = SystemPrompt()
+    string add = ch.PromptAddendum(cs)
+    if (add.Length() > 0) {
+        system.Append("\n")
+        system.Append(add)
+    }
+    js.Set(ref body, "system", js.Str(system))
+    if (cs.toolMode != ch.MODE_CHAT) {
+        bool toolSearch = cs.toolSearch && ToolSearchForModel(st.model)
+        js.Value all = ToolsJson(r)
+        List<string> names = List<string>()
+        js.Value allowed = js.Arr()
+        for (unsigned long i = 0; i < all.array.Length(); i++) {
+            js.Value t = js.Clone(all.array[i])
+            string n = string()
+            bool hasName = js.GetText(t, "name", ref n)
+            long ci = -1
+            if (hasName) {
+                for (unsigned long k = 0; k < r.commands.Length(); k++) {
+                    if (mcp.ToolName(r.commands[k].name) == n) {
+                        ci = k as long
+                        break
+                    }
+                }
+            }
+            if (ci >= 0) {
+                ref var c = r.commands.Get(ci as unsigned long)
+                if (!ch.ToolAllowed(cs, c.name, (c.flags & au.MUTATES) != 0)) { continue }
+            }
+            if (cs.stream) { js.Set(ref t, "eager_input_streaming", js.Boolean(true)) }
+            if (toolSearch) { js.Set(ref t, "defer_loading", js.Boolean(true)) }
+            // stable by name (std::stable_sort)
+            unsigned long at = names.Length()
+            while (at > 0 && n.AsStr() < names[at - 1].AsStr()) { at-- }
+            names.Insert(at, n)
+            allowed.array.Insert(at, t)
+        }
+        if (allowed.array.Length() > 0) {
+            js.Value tools = js.Arr()
+            if (toolSearch) {
+                js.Value ts = js.Obj()
+                js.Set(ref ts, "type", js.Str(ToolSearchType()))
+                js.Set(ref ts, "name", js.Str(ToolSearchName()))
+                js.Push(ref tools, ts)
+            }
+            for (unsigned long i = 0; i < allowed.array.Length(); i++) { js.Push(ref tools, js.Clone(allowed.array[i])) }
+            js.Set(ref body, "tools", tools)
+        }
+    }
+    js.Set(ref body, "messages", js.Clone(messages))
+    js.Value cc = js.Obj()
+    js.Set(ref cc, "type", js.Str("ephemeral"))
+    js.Set(ref body, "cache_control", cc)
+    if (UsesServerFallbacks(st.model)) { js.Set(ref body, "fallbacks", js.Str("default")) }
+    string effort = EffortForModel(st.model, cs.effort)
+    if (effort.Length() > 0) {
+        js.Value oc = js.Obj()
+        js.Set(ref oc, "effort", js.Str(effort))
+        js.Set(ref body, "output_config", oc)
+    }
+    if (cs.useTemperature) { js.Set(ref body, "temperature", js.Num(cs.temperature as double)) }
+    if (cs.stream) { js.Set(ref body, "stream", js.Boolean(true)) }
+    return body
+}
+
+// The request's headers: the key goes only here (never logged or shown).
+public function RequestHeaders(Settings st, string_view key) -> List<string> {
+    List<string> h = List<string>()
+    h.Push(string("content-type: application/json"))
+    h.Push(string("anthropic-version: 2023-06-01"))
+    h.Push(Cat2("x-api-key: ", key))
+    if (UsesServerFallbacks(st.model)) { h.Push(string("anthropic-beta: server-side-fallback-2026-07-01")) }
+    return h
+}
+
+// Claude Code's error text in plain words, with what to do.
+public function PlanError(string_view text) -> string {
+    string low = tx.ToLower(text)
+    if (tx.Find(low, "login") >= 0 || tx.Find(low, "logged in") >= 0 || tx.Find(low, "invalid api key") >= 0 || tx.Find(low, "authenticat") >= 0) {
+        string s = string("Claude Code is not signed in: run `claude` once in a terminal to sign in, then try again. (")
+        s.Append(Cut(text, 200))
+        s.Append(")")
+        return s
+    }
+    if (tx.Find(low, "limit") >= 0) { return Cat2("Your Claude plan's limit was reached: ", Cut(text, 300)) }
+    return string(text)
+}
+
+// ---- the agent
+
+// What the C++ hands in: the transport (one request at a time), the host (commands, jobs, its undo count), the
+// `claude` process, and the OS's random session tag.
+public struct Response : Copying {
+    public bool reached
+    public long status
+    public string body
+    public string error
+}
+public interface Hooks {
+    function Send(ref this, string_view url, List<string> headers, string_view body, bool stream)
+    function Poll(ref this, ref Response out) -> bool
+    function PollChunk(ref this, ref string out) -> bool
+    function Abort(ref this)
+    function UndoCount(ref this) -> int
+    function Run(ref this, string_view command, string_view paramsJson, bool background) -> mcp.Answer
+    function Job(ref this, string_view id) -> mcp.JobView
+    function JobsRunning(ref this) -> bool
+    function PumpJobs(ref this, double budgetMs)
+    function Cancel(ref this, string_view id)
+    function ProcStart(ref this, List<string> argv, ref string error) -> bool
+    function ProcPoll(ref this, ref string out, ref string err) -> bool
+    function ProcStop(ref this)
+    function ProcExitCode(ref this) -> int
+    function RandomTag(ref this) -> string
+}
+
+public struct Step {
+    public int index
+    public string toolUseId
+    public string command
+    public js.Value params
+    public int state
+    public string summary
+    public string plain
+    public mcp.Answer result
+    public bool changes
+    public int undoSteps
+    public string job
+}
+
+public struct Agent {
+    public au.Registry registry
+    public Settings settings
+    internal string key
+    public bool hasTransport
+    public bool hasProcess
+    public bool hasGate
+    public Gate gate
+    public int state
+    public string task
+    public string plan
+    public string final
+    public string error
+    public js.Value messages
+    internal js.Value pendingResults
+    internal List<unsigned long> queue
+    public List<Step> steps
+    public List<string> log
+    public long inTokens
+    public long outTokens
+    public int requests
+    public int undoSteps
+    internal int undoAtStart
+    internal bool askAlways
+    internal bool inFlight
+    internal string outBuf
+    internal string errBuf
+    internal string tag
+    internal bool gotResult
+    internal string turnText
+    internal ch.SseParser sse
+    internal ch.StreamAssembler stream
+    internal unsigned long streamFed
+    public string sessionId
+    internal string resume
+    internal bool fork
+    internal ch.UsageTally tally
+    public ch.Usage usage
+    public unsigned long revision
+}
+
+// The API key path (`hasTransport`: a way to reach the API) or the Claude Code backend (`hasProcess`, `hasGate`).
+public function NewAgent(au.Registry r, Settings s, string_view key, int backend, bool hasTransport, bool hasProcess, bool hasGate) -> Agent {
+    Settings st = s.Copy()
+    st.backend = backend
+    return Agent { registry = r.Copy(), settings = st, key = string(key), hasTransport = hasTransport, hasProcess = hasProcess,
+                   hasGate = hasGate, gate = NewGate(), state = IDLE, task = string(), plan = string(), final = string(), error = string(),
+                   messages = js.Null(), pendingResults = js.Null(), queue = List<unsigned long>(), steps = List<Step>(),
+                   log = List<string>(), inTokens = 0, outTokens = 0, requests = 0, undoSteps = 0, undoAtStart = -1, askAlways = true,
+                   inFlight = false, outBuf = string(), errBuf = string(), tag = string(), gotResult = false, turnText = string(),
+                   sse = ch.SseParser(), stream = ch.NewStreamAssembler(), streamFed = 0, sessionId = string(), resume = string(),
+                   fork = false, tally = ch.UsageTally(), usage = ch.Usage(), revision = 0 }
+}
+public function OnPlan(Agent a) -> bool { return a.settings.backend == BACKEND_CLAUDE_CODE }
+public function Running(Agent a) -> bool { return a.state == THINKING || a.state == WAITING_APPROVAL || a.state == RUNNING }
+public function TokensUsed(Agent a) -> long { return a.inTokens + a.outTokens }
+public function AllowedAll(Agent a) -> bool {
+    if (OnPlan(a)) { return a.hasGate && a.gate.active && !a.gate.askAll }
+    return a.settings.askFirst && !a.askAlways
+}
+public function SetHistory(ref Agent a, own js.Value messages) { a.messages = messages }
+public function SetResume(ref Agent a, string_view sessionId, bool fork) {
+    a.resume = string(sessionId)
+    a.fork = fork
+}
+// The reply so far: every text block of this turn, and the text still streaming in.
+public function ReplyText(Agent a) -> string {
+    string live = ch.StreamText(a.stream)
+    if (live.Length() == 0) { return a.turnText.Copy() }
+    if (a.turnText.Length() == 0) { return live }
+    string s = a.turnText.Copy()
+    s.Append("\n\n")
+    s.Append(live)
+    return s
+}
+public function CostUsd(Agent a) -> double {
+    if (OnPlan(a)) { return 0.0 }
+    double inP = 0.0
+    double outP = 0.0
+    Prices(a.settings.model, ref inP, ref outP)
+    if (inP == 0.0 && outP == 0.0) { Prices(DefaultModel(), ref inP, ref outP) }
+    double input = (a.usage.input as double) * inP + (a.usage.cacheWrite as double) * inP * 1.25 + (a.usage.cacheRead as double) * inP * 0.1
+    return input / 1e6 + (a.outTokens as double) / 1e6 * outP
+}
+public function Body(Agent a) -> js.Value { return RequestBody(a.settings, a.registry, a.messages) }
+
+function Note(ref Agent a, string_view line) {
+    a.log.Push(string(line))
+    a.revision++
+}
+function IndexOf(Agent a, unsigned long si) -> int { return a.steps[si].index }
+function StepNote(ref Agent a, int index, string_view rest) {
+    string s = string("Step ")
+    s.AppendI64(index as long)
+    s.Append(rest)
+    Note(ref a, s)
+}
+function OverLimit(Agent a, ref string why) -> bool {
+    if (OnPlan(a)) { return false }
+    int ran = 0
+    for (unsigned long i = 0; i < a.steps.Length(); i++) {
+        if (a.steps[i].state == STEP_DONE || a.steps[i].state == STEP_FAILED) { ran++ }
+    }
+    if (ran >= a.settings.maxSteps) {
+        why = string("The step limit (")
+        why.AppendI64(a.settings.maxSteps as long)
+        why.Append(" commands) was reached.")
+        return true
+    }
+    if (a.settings.maxTokens > 0 && TokensUsed(a) >= a.settings.maxTokens) {
+        why = string("The token limit (")
+        why.AppendI64(a.settings.maxTokens)
+        why.Append(") was reached.")
+        return true
+    }
+    if (a.settings.maxCostUsd > 0.0 && CostUsd(a) >= a.settings.maxCostUsd) {
+        why = string("The cost limit ($")
+        du.AppendFixedText(ref why, a.settings.maxCostUsd, 2)
+        why.Append(") was reached.")
+        return true
+    }
+    return false
+}
+
+function Finish<H: Hooks>(ref Agent a, ref H h, int s, string_view why) {
+    if (a.inFlight) {
+        h.Abort()
+        a.inFlight = false
+    }
+    if (ch.StreamTextLength(a.stream) > 0) {   // stopped while text streamed in: keep what had arrived
+        if (a.turnText.Length() > 0) { a.turnText.Append("\n\n") }
+        string live = ch.StreamText(a.stream)
+        a.turnText.Append(live)
+        a.stream = ch.NewStreamAssembler()
+    }
+    a.state = s
+    if (s == FAILED) { a.error = string(why) } else if (why.length > 0) { a.error = string(why) }
+    string line = string(if (s == DONE) "Done" else if (s == STOPPED) "Stopped" else "Failed")
+    if (why.length > 0) {
+        line.Append(": ")
+        line.Append(why)
+    }
+    line.Append(" (")
+    line.AppendI64(TokensUsed(a))
+    line.Append(" tokens, ")
+    if (OnPlan(a)) {
+        line.Append("on your Claude plan")
+    } else {
+        line.Append("about $")
+        du.AppendFixedText(ref line, CostUsd(a), 3)
+    }
+    line.Append(", ")
+    line.AppendI64(a.undoSteps as long)
+    line.Append(" undo steps)")
+    Note(ref a, line)
+}
+
+function SendRequest<H: Hooks>(ref Agent a, ref H h) {
+    string why = string()
+    if (OverLimit(a, ref why)) {
+        Finish(ref a, ref h, STOPPED, why)
+        return
+    }
+    List<string> headers = RequestHeaders(a.settings, a.key)
+    string body = js.WriteText(Body(a))
+    a.sse = ch.SseParser()
+    a.stream = ch.NewStreamAssembler()
+    a.streamFed = 0
+    a.requests = a.requests + 1
+    a.state = THINKING
+    a.inFlight = true
+    string n = string("Asking ")
+    n.Append(a.settings.model)
+    n.Append(" (request ")
+    n.AppendI64(a.requests as long)
+    n.Append(")...")
+    Note(ref a, n)
+    h.Send(a.settings.endpoint, headers, body, a.settings.chat.stream)
+}
+
+function FailAnswer(string_view code, string_view message) -> mcp.Answer {
+    return mcp.Answer { ok = false, resultJson = au.FailJson(code, message, ""), attachments = List<mcp.Attachment>(), job = string() }
+}
+// The error message of a Result's JSON ("" for none).
+function ErrorMessage(string_view resultJson) -> string {
+    js.Value v = js.Null()
+    string err = string()
+    unsafe { bool ok = js.Parse(resultJson.Data()[0..resultJson.length], ref v, ref err) }
+    long ek = js.Index(v, "error")
+    string m = string()
+    if (ek >= 0) { bool got = js.GetText(v.object[ek as unsigned long].value, "message", ref m) }
+    return m
+}
+
+function FinishTool<H: Hooks>(ref Agent a, ref H h, unsigned long si, own mcp.Answer r) {
+    int after = h.UndoCount()
+    ref var s = a.steps.At(si)
+    int before = s.undoSteps
+    s.undoSteps = if (before >= 0 && after > before) after - before else 0
+    a.undoSteps = a.undoSteps + s.undoSteps
+    s.job = string()
+    s.state = if (r.ok) STEP_DONE else STEP_FAILED
+    s.summary = s.plain.Copy()
+    if (r.ok) {
+        s.summary.Append(" - done")
+    } else {
+        s.summary.Append(" - did not work: ")
+        s.summary.Append(ErrorMessage(r.resultJson))
+    }
+    int index = s.index
+    string summary = s.summary.Copy()
+    string toolUseId = s.toolUseId.Copy()
+    StepNote(ref a, index, Cat2(": ", summary))
+    js.Value blocks = js.Arr()
+    js.Value tb = js.Obj()
+    js.Set(ref tb, "type", js.Str("text"))
+    js.Set(ref tb, "text", js.Str(CutResult(r.resultJson, (if (a.settings.resultChars < 200) 200 else a.settings.resultChars) as unsigned long)))
+    js.Push(ref blocks, tb)
+    for (unsigned long i = 0; i < r.attachments.Length(); i++) {
+        js.Value src = js.Obj()
+        js.Set(ref src, "type", js.Str("base64"))
+        js.Set(ref src, "media_type", js.Str(r.attachments[i].mimeType))
+        js.Set(ref src, "data", js.Str(r.attachments[i].base64))
+        js.Value im = js.Obj()
+        js.Set(ref im, "type", js.Str("image"))
+        js.Set(ref im, "source", src)
+        js.Push(ref blocks, im)
+    }
+    js.Value tr = js.Obj()
+    js.Set(ref tr, "type", js.Str("tool_result"))
+    js.Set(ref tr, "tool_use_id", js.Str(toolUseId))
+    js.Set(ref tr, "content", blocks)
+    if (!r.ok) { js.Set(ref tr, "is_error", js.Boolean(true)) }
+    js.Push(ref a.pendingResults, tr)
+    a.steps.At(si).result = r
+    if (a.queue.Length() > 0) { unsigned long gone = a.queue.RemoveAt(0) }
+    if (a.state != RUNNING && a.state != WAITING_APPROVAL) { return }   // stopped meanwhile
+    a.state = RUNNING
+    if (a.queue.Length() > 0) {
+        RunNextTool(ref a, ref h)
+        return
+    }
+    // Every tool_use of the turn has its result: all of them go back in one user message.
+    js.Value results = js.Clone(a.pendingResults)
+    PushTurn(ref a, "user", results)
+    a.pendingResults = js.Arr()
+    SendRequest(ref a, ref h)
+}
+function PushTurn(ref Agent a, string_view role, js.Value content) {
+    js.Value m = js.Obj()
+    js.Set(ref m, "role", js.Str(role))
+    js.Set(ref m, "content", js.Clone(content))
+    js.Push(ref a.messages, m)
+}
+
+function RunNextTool<H: Hooks>(ref Agent a, ref H h) {
+    while (a.queue.Length() > 0 && a.state == RUNNING) {
+        unsigned long si = a.queue[0]
+        string why = string()
+        if (OverLimit(a, ref why)) {
+            Finish(ref a, ref h, STOPPED, why)
+            return
+        }
+        long ci = au.Find(a.registry, a.steps[si].command)
+        if (ci < 0) {
+            string m = string("There is no tool called ")
+            m.Append(a.steps[si].command)
+            m.Append(".")
+            FinishTool(ref a, ref h, si, FailAnswer("unknown_command", m))
+            continue
+        }
+        ref var c = a.registry.commands.Get(ci as unsigned long)
+        bool changes = (c.flags & au.MUTATES) != 0
+        bool script = RealName(c) == "script.run"
+        a.steps.At(si).changes = changes
+        if ((script && !a.settings.allowScripts) || (changes && a.askAlways)) {
+            a.steps.At(si).state = STEP_WAITING
+            a.state = WAITING_APPROVAL
+            string plain = a.steps[si].plain.Copy()
+            StepNote(ref a, IndexOf(a, si), Cat2(" waits for your approval: ", plain))
+            return
+        }
+        a.steps.At(si).state = STEP_RUNNING
+        a.steps.At(si).undoSteps = h.UndoCount()
+        string command = a.steps[si].command.Copy()
+        mcp.Answer r = h.Run(command, js.WriteText(a.steps[si].params), true)
+        if (r.job.Length() > 0) {
+            a.steps.At(si).job = r.job.Copy()
+            string plain = a.steps[si].plain.Copy()
+            plain.Append(" (running...)")
+            StepNote(ref a, IndexOf(a, si), Cat2(": ", plain))
+            return
+        }
+        FinishTool(ref a, ref h, si, r)
+        return
+    }
+}
+
+function TakeStreamBytes(ref Agent a, string_view bytes) {
+    a.streamFed = a.streamFed + bytes.length
+    List<ch.SseEvent> events = List<ch.SseEvent>()
+    ch.SseFeed(ref a.sse, bytes, ref events)
+    unsigned long before = ch.StreamTextLength(a.stream)
+    for (unsigned long i = 0; i < events.Length(); i++) { ch.StreamTake(ref a.stream, events[i]) }
+    if (ch.StreamTextLength(a.stream) != before) { a.revision++ }
+}
+
+function TakeResponse<H: Hooks>(ref Agent a, ref H h, Response r) {
+    List<string> badInputs = List<string>()
+    string body = r.body.Copy()
+    if (r.reached && r.status == 200) {
+        unsigned long i = 0
+        string_view rb = r.body.AsStr()
+        while (i < rb.length && (rb[i] == 32 || rb[i] == 10 || rb[i] == 13)) { i++ }
+        if (i < rb.length && rb[i] != 123) {
+            unsigned long fed = a.streamFed
+            if (fed < rb.length) { TakeStreamBytes(ref a, rb.ByteRange(fed, rb.length)) }
+            List<ch.SseEvent> tail = List<ch.SseEvent>()
+            ch.SseFinish(ref a.sse, ref tail)
+            for (unsigned long k = 0; k < tail.Length(); k++) { ch.StreamTake(ref a.stream, tail[k]) }
+            if (ch.StreamFailed(a.stream)) {
+                string m = Cat2("The Anthropic API stopped the answer: ", ch.StreamError(a.stream))   // read before the reset
+                a.stream = ch.NewStreamAssembler()
+                Finish(ref a, ref h, FAILED, m)
+                return
+            }
+            if (!ch.StreamStarted(a.stream)) {
+                a.stream = ch.NewStreamAssembler()
+                Finish(ref a, ref h, FAILED, "The API's streamed answer had no message.")
+                return
+            }
+            if (!ch.StreamDone(a.stream)) {
+                a.stream = ch.NewStreamAssembler()
+                Finish(ref a, ref h, FAILED, "The answer was cut off: the connection ended before the end of the answer. Try again.")
+                return
+            }
+            body = js.WriteText(ch.StreamMessage(a.stream))
+            badInputs = ch.StreamBadInputs(a.stream)
+            a.stream = ch.NewStreamAssembler()
+        }
+    }
+    if (!r.reached) {
+        Finish(ref a, ref h, FAILED, Cat2("The Anthropic API could not be reached: ", if (r.error.Length() == 0) "no answer" else r.error.AsStr()))
+        return
+    }
+    js.Value v = js.Null()
+    string why = string()
+    bool parsed = false
+    unsafe { parsed = js.Parse(body.AsStr().Data()[0..body.Length()], ref v, ref why) }
+    if (r.status != 200) {
+        string msg = string()
+        if (parsed) {
+            long ek = js.Index(v, "error")
+            if (ek >= 0) { bool got = js.GetText(v.object[ek as unsigned long].value, "message", ref msg) }
+        }
+        string_view hint = ""
+        if (r.status == 401) {
+            hint = " (the API key was refused: check it)"
+        } else if (r.status == 429 || r.status == 529) {
+            hint = " (the service is busy or the account's rate limit was reached: try again in a minute)"
+        } else if (r.status == 413) {
+            hint = " (the request is too big: start a new chat, or offer fewer tool groups)"
+        } else if (r.status >= 500) {
+            hint = " (a problem on the service's side: try again in a minute)"
+        }
+        string m = string("The Anthropic API answered ")
+        m.AppendI64(r.status)
+        m.Append(hint)
+        if (msg.Length() == 0) {
+            m.Append(".")
+        } else {
+            m.Append(": ")
+            m.Append(msg)
+        }
+        Finish(ref a, ref h, FAILED, m)
+        return
+    }
+    if (!parsed) {
+        Finish(ref a, ref h, FAILED, Cat2("The API's answer is not JSON: ", why))
+        return
+    }
+    long uk = js.Index(v, "usage")
+    if (uk >= 0) {
+        ref var u = v.object.Get(uk as unsigned long).value
+        ch.Usage got = ch.UsageFromApi(u)
+        a.inTokens = a.inTokens + got.input + got.cacheWrite + got.cacheRead
+        a.outTokens = a.outTokens + got.output
+        a.usage.input = a.usage.input + got.input
+        a.usage.cacheWrite = a.usage.cacheWrite + got.cacheWrite
+        a.usage.cacheRead = a.usage.cacheRead + got.cacheRead
+        a.usage.output = a.usage.output + got.output
+    }
+    string stopReason = string()
+    bool hasStop = js.GetText(v, "stop_reason", ref stopReason)
+    if (stopReason == "refusal") {
+        Finish(ref a, ref h, FAILED, "The model declined this task.")
+        return
+    }
+    long ck = js.Index(v, "content")
+    if (ck < 0 || v.object[ck as unsigned long].value.type != js.ARRAY) {
+        Finish(ref a, ref h, FAILED, "The API's answer has no content.")
+        return
+    }
+    ref var content = v.object.Get(ck as unsigned long).value
+    PushTurn(ref a, "assistant", content)
+    a.queue = List<unsigned long>()
+    a.pendingResults = js.Arr()
+    for (unsigned long bi = 0; bi < content.array.Length(); bi++) {
+        ref var b = content.array.Get(bi)
+        string type = string()
+        if (!js.GetText(b, "type", ref type)) { continue }
+        if (type == "text") {
+            string t = string()
+            if (!js.GetText(b, "text", ref t) || t.Length() == 0) { continue }
+            TakeText(ref a, t)
+        } else if (type == "tool_use") {
+            Step s = NewStep(a, b)
+            s.state = STEP_RUNNING
+            a.revision++
+            if (HasText(badInputs, s.toolUseId)) {
+                // The streamed input was cut off or is not JSON: never run a guess; tell Claude so it can send it again.
+                s.state = STEP_FAILED
+                s.summary = s.plain.Copy()
+                s.summary.Append(" - did not work: its input arrived incomplete")
+                int index = s.index
+                string summary = s.summary.Copy()
+                js.Value tr = js.Obj()
+                js.Set(ref tr, "type", js.Str("tool_result"))
+                js.Set(ref tr, "tool_use_id", js.Str(s.toolUseId))
+                js.Set(ref tr, "content", js.Str("INVALID_JSON: the tool input was incomplete or not valid JSON. Send the call again."))
+                js.Set(ref tr, "is_error", js.Boolean(true))
+                StepNote(ref a, index, Cat2(": ", summary))
+                js.Push(ref a.pendingResults, tr)
+                a.steps.Push(s)
+                continue
+            }
+            a.steps.Push(s)
+            a.queue.Push(a.steps.Length() - 1)
+        }
+    }
+    if (a.queue.Length() == 0 && a.pendingResults.array.Length() > 0) {
+        if (stopReason == "max_tokens") {
+            Finish(ref a, ref h, FAILED, "The answer reached its length limit in the middle of a step (raise Max output tokens).")
+            return
+        }
+        js.Value results = js.Clone(a.pendingResults)
+        PushTurn(ref a, "user", results)
+        a.pendingResults = js.Arr()
+        SendRequest(ref a, ref h)
+        return
+    }
+    if (a.queue.Length() == 0) {
+        if (stopReason == "pause_turn") {
+            SendRequest(ref a, ref h)
+            return
+        }
+        if (stopReason == "max_tokens") { Note(ref a, "The answer reached its length limit.") }
+        Finish(ref a, ref h, DONE, "")
+        return
+    }
+    a.state = RUNNING
+    RunNextTool(ref a, ref h)
+}
+// A text block of Claude's: the plan (the first), the summary (the last), this turn's text and the log.
+function TakeText(ref Agent a, string_view t) {
+    if (a.plan.Length() == 0) { a.plan = string(t) }
+    a.final = string(t)
+    if (a.turnText.Length() > 0) { a.turnText.Append("\n\n") }
+    a.turnText.Append(t)
+    a.revision++
+    Note(ref a, Cat2("Claude: ", Cut(t, 2000)))
+}
+// A tool_use block as a step: its id, the command its tool name stands for (`claudeCode`: Claude Code's names), its
+// input and its plain words.
+function StepOf(Agent a, js.Value b, bool claudeCode) -> Step {
+    Step s = Step { index = (a.steps.Length() + 1) as int, toolUseId = string(), command = string(), params = js.Null(), state = STEP_RUNNING,
+                    summary = string(), plain = string(), result = NoAnswer(), changes = false, undoSteps = 0, job = string() }
+    string id = string()
+    if (js.GetText(b, "id", ref id)) { s.toolUseId = id }
+    string tool = string()
+    bool got = js.GetText(b, "name", ref tool)
+    s.command = tool.Copy()
+    for (unsigned long i = 0; i < a.registry.commands.Length(); i++) {
+        string n = if (claudeCode) ClaudeCodeToolName(a.registry.commands[i].name) else mcp.ToolName(a.registry.commands[i].name)
+        if (n == tool) {
+            s.command = a.registry.commands[i].name.Copy()
+            break
+        }
+    }
+    long ik = js.Index(b, "input")
+    if (ik >= 0) { s.params = js.Clone(b.object[ik as unsigned long].value) }
+    s.plain = Describe(a.registry, s.command, s.params)
+    return s
+}
+// A step's result before it has one (a default Result: {"ok":true,"data":null}).
+function NoAnswer() -> mcp.Answer {
+    return mcp.Answer { ok = true, resultJson = string("{\"ok\":true,\"data\":null}"), attachments = List<mcp.Attachment>(), job = string() }
+}
+function NewStep(Agent a, js.Value b) -> Step { return StepOf(a, b, false) }
+
+// Advance: send the next request, take its answer, run commands, follow jobs. Never waits.
+public function Tick<H: Hooks>(ref Agent a, ref H h) {
+    if (OnPlan(a)) {
+        if (Running(a)) { TickClaudeCode(ref a, ref h) }
+        return
+    }
+    if (a.state == THINKING && a.inFlight) {
+        string bytes = string()
+        if (h.PollChunk(ref bytes)) { TakeStreamBytes(ref a, bytes) }
+        Response r = Response()
+        if (h.Poll(ref r)) {
+            a.inFlight = false
+            TakeResponse(ref a, ref h, r)
+        }
+        return
+    }
+    if (a.state == RUNNING && a.queue.Length() > 0) {
+        unsigned long si = a.queue[0]
+        if (a.steps[si].job.Length() == 0) { return }
+        if (h.JobsRunning()) { h.PumpJobs(8.0) }
+        mcp.JobView j = h.Job(a.steps[si].job)
+        if (!j.found) {
+            FinishTool(ref a, ref h, si, FailAnswer("internal", "The job was lost."))
+            return
+        }
+        if (j.running) { return }
+        FinishTool(ref a, ref h, si, j.result.Copy())
+    }
+}
+
+// Begin a run (Start) or a follow-up in the same chat (Continue). False (with `error`) when one is running, the text
+// is empty or there is no way to reach Claude.
+public function Begin<H: Hooks>(ref Agent a, ref H h, string_view text, bool followUp) -> bool {
+    if (Running(a)) {
+        a.error = string("A run is going on; stop it first.")
+        return false
+    }
+    unsigned long n = text.length
+    while (n > 0 && (text[n - 1] == 32 || text[n - 1] == 10)) { n-- }
+    string t = string(text.ByteRange(0, n))
+    if (t.Length() == 0) {
+        a.error = string("Type what the agent should do.")
+        return false
+    }
+    bool plan = OnPlan(a)
+    if (!plan && a.key.Length() == 0) {
+        a.error = string("No API key: set ANTHROPIC_API_KEY or save a key for this user.")
+        return false
+    }
+    if (!plan && !a.hasTransport) {
+        a.error = string("This build has no way to reach the API.")
+        return false
+    }
+    if (plan && !a.hasProcess) {
+        a.error = string("Claude Code was not found on this computer.")
+        return false
+    }
+    a.task = t
+    a.plan = string()
+    a.final = string()
+    a.error = string()
+    a.steps = List<Step>()
+    a.log = List<string>()
+    a.queue = List<unsigned long>()
+    a.inTokens = 0
+    a.outTokens = 0
+    a.requests = 0
+    a.undoSteps = 0
+    a.undoAtStart = h.UndoCount()
+    a.askAlways = a.settings.askFirst
+    a.pendingResults = js.Arr()
+    a.turnText = string()
+    a.stream = ch.NewStreamAssembler()
+    a.sse = ch.SseParser()
+    a.streamFed = 0
+    a.tally = ch.UsageTally()
+    a.usage = ch.Usage()
+    a.revision++
+    if (!followUp) {
+        a.messages = js.Arr()
+        a.resume = string()
+        a.fork = false
+    } else if (plan && a.resume.Length() == 0 && !a.fork && a.sessionId.Length() > 0) {
+        a.resume = a.sessionId.Copy()
+    }
+    if (a.messages.type != js.ARRAY) { a.messages = js.Arr() }
+    // The history must alternate and every tool_use needs its tool_result: a stopped turn's unanswered calls, or the
+    // person's unanswered message, join the new text.
+    js.Value userContent = js.Arr()
+    unsigned long count = a.messages.array.Length()
+    if (count > 0) {
+        string role = string()
+        bool hasRole = js.GetText(a.messages.array[count - 1], "role", ref role)
+        if (hasRole && role == "assistant") {
+            long ck = js.Index(a.messages.array[count - 1], "content")
+            if (ck >= 0 && a.messages.array[count - 1].object[ck as unsigned long].value.type == js.ARRAY) {
+                ref var content = a.messages.array.Get(count - 1).object.Get(ck as unsigned long).value
+                for (unsigned long i = 0; i < content.array.Length(); i++) {
+                    string id = string()
+                    if (TypeOf(content.array[i]) == "tool_use" && js.GetText(content.array[i], "id", ref id)) {
+                        js.Value tr = js.Obj()
+                        js.Set(ref tr, "type", js.Str("tool_result"))
+                        js.Set(ref tr, "tool_use_id", js.Str(id))
+                        js.Set(ref tr, "content", js.Str("Not run: the person stopped this step."))
+                        js.Set(ref tr, "is_error", js.Boolean(true))
+                        js.Push(ref userContent, tr)
+                    }
+                }
+            }
+        } else if (hasRole && role == "user") {
+            long ck = js.Index(a.messages.array[count - 1], "content")
+            if (ck >= 0) {
+                ref var content = a.messages.array.Get(count - 1).object.Get(ck as unsigned long).value
+                if (content.type == js.STRING) {
+                    js.Value tb = js.Obj()
+                    js.Set(ref tb, "type", js.Str("text"))
+                    js.Set(ref tb, "text", js.Str(content.text))
+                    js.Push(ref userContent, tb)
+                } else if (content.type == js.ARRAY) {
+                    for (unsigned long i = 0; i < content.array.Length(); i++) { js.Push(ref userContent, js.Clone(content.array[i])) }
+                }
+            }
+            js.Value gone = a.messages.array.RemoveAt(count - 1)
+        }
+    }
+    if (followUp && !plan && TrimOldResults(ref a.messages, a.settings.trimHistoryTokens, a.settings.keepResults)) {
+        Note(ref a, "The chat is long: old command answers were replaced by a short note to save tokens.")
+    }
+    if (userContent.array.Length() == 0) {
+        js.Value m = js.Obj()
+        js.Set(ref m, "role", js.Str("user"))
+        js.Set(ref m, "content", js.Str(a.task))
+        js.Push(ref a.messages, m)
+    } else {
+        js.Value tb = js.Obj()
+        js.Set(ref tb, "type", js.Str("text"))
+        js.Set(ref tb, "text", js.Str(a.task))
+        js.Push(ref userContent, tb)
+        js.Value m = js.Obj()
+        js.Set(ref m, "role", js.Str("user"))
+        js.Set(ref m, "content", userContent)
+        js.Push(ref a.messages, m)
+    }
+    string task = a.task.Copy()
+    Note(ref a, Cat2("Task: ", task))
+    if (plan) {
+        a.tag = h.RandomTag()   // the OS's random bytes, as hex (the C++'s OsRandom)
+        a.outBuf = string()
+        a.errBuf = string()
+        a.gotResult = false
+        if (a.hasGate) {
+            GateReset(ref a.gate)
+            a.gate.active = true
+            a.gate.askAll = a.settings.askFirst
+            a.gate.scriptsAllowed = a.settings.allowScripts
+            a.gate.tag = a.tag.Copy()
+        }
+        if (a.settings.chat.toolMode != ch.MODE_CHAT && a.hasGate) {
+            a.gate.hasOffer = true
+            a.gate.offer = a.settings.chat.Copy()
+        }
+        string err = string()
+        string resume = a.resume.Copy()
+        bool fork = a.fork
+        a.resume = string()
+        a.fork = false
+        if (!h.ProcStart(ClaudeCodeArgs(a.settings, a.task, a.tag, resume, fork), ref err)) {
+            if (a.hasGate) { GateReset(ref a.gate) }
+            a.error = if (err.Length() == 0) string("Claude Code could not be started.") else err
+            string e = a.error.Copy()
+            Note(ref a, Cat2("Failed: ", e))
+            a.state = FAILED
+            return false
+        }
+        a.state = THINKING
+        Note(ref a, "Claude Code is working on your Claude plan...")
+        return true
+    }
+    SendRequest(ref a, ref h)
+    return true
+}
+
+// Stop now: the request is dropped, a running job is cancelled, waiting steps are skipped.
+public function Stop<H: Hooks>(ref Agent a, ref H h) {
+    if (!Running(a)) { return }
+    if (OnPlan(a)) {
+        if (a.hasProcess) { h.ProcStop() }
+        if (a.hasGate) { GateReset(ref a.gate) }
+        int after = h.UndoCount()
+        a.undoSteps = if (a.undoAtStart >= 0 && after > a.undoAtStart) after - a.undoAtStart else 0
+        for (unsigned long i = 0; i < a.steps.Length(); i++) {
+            if (a.steps[i].state == STEP_RUNNING) { a.steps.At(i).state = STEP_SKIPPED }
+        }
+        Finish(ref a, ref h, STOPPED, "Stopped by the person.")
+        return
+    }
+    if (a.inFlight) {
+        h.Abort()
+        a.inFlight = false
+    }
+    for (unsigned long q = 0; q < a.queue.Length(); q++) {
+        ref var s = a.steps.At(a.queue[q])
+        if (s.job.Length() > 0) {
+            h.Cancel(s.job)
+            s.job = string()
+        }
+        if (s.state == STEP_WAITING || s.state == STEP_RUNNING) { s.state = STEP_SKIPPED }
+    }
+    a.queue = List<unsigned long>()
+    Finish(ref a, ref h, STOPPED, "Stopped by the person.")
+}
+
+// Answer the step that waits for approval; `always`: do not ask again in this run (scripts still ask).
+public function Approve<H: Hooks>(ref Agent a, ref H h, bool yes, bool always) {
+    if (OnPlan(a)) {
+        if (a.state != WAITING_APPROVAL || !a.hasGate) { return }
+        long w = GateWaiting(a.gate)
+        if (w < 0) { return }
+        if (yes && always) { a.gate.askAll = false }
+        GateDecide(ref a.gate, a.gate.asks[w as unsigned long].id, yes)
+        a.state = RUNNING
+        return
+    }
+    if (a.state != WAITING_APPROVAL || a.queue.Length() == 0) { return }
+    unsigned long si = a.queue[0]
+    a.state = RUNNING
+    if (!yes) {
+        a.steps.At(si).undoSteps = h.UndoCount()
+        FinishTool(ref a, ref h, si, FailAnswer("refused", "The person did not allow this step."))
+        if (a.steps[si].state == STEP_FAILED) { a.steps.At(si).state = STEP_SKIPPED }
+        return
+    }
+    if (always) { a.askAlways = false }
+    a.steps.At(si).undoSteps = h.UndoCount()
+    string command = a.steps[si].command.Copy()
+    mcp.Answer r = h.Run(command, js.WriteText(a.steps[si].params), true)
+    if (r.job.Length() > 0) {
+        a.steps.At(si).job = r.job.Copy()
+        a.steps.At(si).state = STEP_RUNNING
+        string plain = a.steps[si].plain.Copy()
+        plain.Append(" (running...)")
+        StepNote(ref a, IndexOf(a, si), Cat2(": ", plain))
+        return
+    }
+    FinishTool(ref a, ref h, si, r)
+}
+
+// Take back every undo step this run recorded. False with `error` when there is nothing or the history has changed.
+public function UndoRun<H: Hooks>(ref Agent a, ref H h) -> bool {
+    if (Running(a)) {
+        a.error = string("Stop the run first.")
+        return false
+    }
+    if (a.undoSteps <= 0) {
+        a.error = string("This run changed nothing that Undo can take back.")
+        return false
+    }
+    if (a.undoAtStart >= 0 && h.UndoCount() != a.undoAtStart + a.undoSteps) {
+        a.error = string("The undo history has changed since the run (other edits or undos): use Edit > Undo step by step instead.")
+        return false
+    }
+    js.Value p = js.Obj()
+    js.Set(ref p, "steps", js.Num(a.undoSteps as double))
+    mcp.Answer r = h.Run("undo.undo", js.WriteText(p), false)
+    if (!r.ok) {
+        a.error = ErrorMessage(r.resultJson)
+        return false
+    }
+    string n = string("Undid the run's ")
+    n.AppendI64(a.undoSteps as long)
+    n.Append(" steps.")
+    Note(ref a, n)
+    a.undoSteps = 0
+    return true
+}
+
+// The step that waits for approval (its index in `steps`), or -1; the Claude Code backend's waiting request is
+// `gateAsk` (its index in the gate) with -2 here.
+public function WaitingStep(Agent a, ref long gateAsk) -> long {
+    gateAsk = -1
+    if (a.state != WAITING_APPROVAL) { return -1 }
+    if (OnPlan(a)) {
+        if (!a.hasGate) { return -1 }
+        gateAsk = GateWaiting(a.gate)
+        return if (gateAsk < 0) -1 else -2
+    }
+    if (a.queue.Length() == 0) { return -1 }
+    return a.queue[0] as long
+}
+
+// ---- the Claude Code backend
+
+function TickClaudeCode<H: Hooks>(ref Agent a, ref H h) {
+    if (!a.hasProcess) { return }
+    string out = string()
+    string err = string()
+    bool alive = h.ProcPoll(ref out, ref err)
+    a.outBuf.Append(out)
+    a.errBuf.Append(err)
+    while (true) {
+        long nl = tx.Find(a.outBuf, "\n")
+        if (nl < 0) { break }
+        string line = string(a.outBuf.AsStr().ByteRange(0, nl as unsigned long))
+        a.outBuf = string(a.outBuf.AsStr().ByteRange((nl as unsigned long) + 1, a.outBuf.Length()))
+        if (line.Length() > 0 && line.AsStr()[line.Length() - 1] == 13) { line = string(line.AsStr().ByteRange(0, line.Length() - 1)) }
+        if (line.Length() == 0) { continue }
+        js.Value ev = js.Null()
+        string why = string()
+        bool ok = false
+        unsafe { ok = js.Parse(line.AsStr().Data()[0..line.Length()], ref ev, ref why) }
+        if (ok && ev.type == js.OBJECT) { TakeClaudeCodeEvent(ref a, ev) }
+    }
+    long w = if (a.hasGate) GateWaiting(a.gate) else -1
+    if (w >= 0) {
+        if (a.state != WAITING_APPROVAL) {
+            string plain = a.gate.asks[w as unsigned long].plain.Copy()
+            Note(ref a, Cat2("Waiting for your approval: ", plain))
+        }
+        a.state = WAITING_APPROVAL
+    } else if (Running(a)) {
+        bool open = false
+        for (unsigned long i = 0; i < a.steps.Length(); i++) {
+            if (a.steps[i].state == STEP_RUNNING) { open = true }
+        }
+        a.state = if (open) RUNNING else THINKING
+    }
+    if (!alive) { FinishClaudeCode(ref a, ref h) }
+}
+
+function FinishClaudeCode<H: Hooks>(ref Agent a, ref H h) {
+    if (a.hasGate) { GateReset(ref a.gate) }
+    int after = h.UndoCount()
+    a.undoSteps = if (a.undoAtStart >= 0 && after > a.undoAtStart) after - a.undoAtStart else 0
+    for (unsigned long i = 0; i < a.steps.Length(); i++) {
+        if (a.steps[i].state == STEP_RUNNING) { a.steps.At(i).state = STEP_SKIPPED }
+    }
+    if (!a.gotResult && a.error.Length() == 0) {
+        unsigned long n = a.errBuf.Length()
+        string_view eb = a.errBuf.AsStr()
+        while (n > 0 && (eb[n - 1] == 10 || eb[n - 1] == 13 || eb[n - 1] == 32)) { n-- }
+        if (n == 0) {
+            string m = string("Claude Code ended without an answer (exit code ")
+            m.AppendI64((if (a.hasProcess) h.ProcExitCode() else -1) as long)
+            m.Append(").")
+            a.error = m
+        } else {
+            a.error = PlanError(Cut(eb.ByteRange(0, n), 400))
+        }
+    }
+    string e = a.error.Copy()
+    Finish(ref a, ref h, if (e.Length() == 0) DONE else FAILED, e)
+}
+
+function RefreshTokens(ref Agent a) {
+    a.usage = ch.TallyGet(a.tally)
+    a.inTokens = ch.AllInput(a.usage)
+    a.outTokens = a.usage.output
+}
+
+// One stream-json event of Claude Code (Agent::TakeClaudeCodeEvent).
+function TakeClaudeCodeEvent(ref Agent a, js.Value ev) {
+    string type = string()
+    if (!js.GetText(ev, "type", ref type)) { return }
+    string sid = string()
+    if (js.GetText(ev, "session_id", ref sid) && sid.Length() > 0) { a.sessionId = sid }
+    if (type == "stream_event") {   // the API's own stream events, for the live text
+        long ek = js.Index(ev, "event")
+        if (ek >= 0 && ev.object[ek as unsigned long].value.type == js.OBJECT) {
+            ref var e = ev.object.Get(ek as unsigned long).value
+            string et = string()
+            bool hasEt = js.GetText(e, "type", ref et)
+            if (hasEt && et == "message_start") { a.stream = ch.NewStreamAssembler() }
+            ch.SseEvent se = ch.SseEvent { event = if (hasEt) et.Copy() else string(), data = js.WriteText(e) }
+            unsigned long before = ch.StreamTextLength(a.stream)
+            ch.StreamTake(ref a.stream, se)
+            if (ch.StreamTextLength(a.stream) != before) { a.revision++ }
+        }
+        return
+    }
+    if (type == "system") {
+        long sk = js.Index(ev, "mcp_servers")
+        if (sk >= 0) {
+            ref var servers = ev.object.Get(sk as unsigned long).value
+            for (unsigned long i = 0; i < servers.array.Length(); i++) {
+                string name = string()
+                string st = string()
+                if (js.GetText(servers.array[i], "name", ref name) && name == "okayspace" && js.GetText(servers.array[i], "status", ref st) &&
+                    st != "connected") {
+                    string n = string("Claude Code could not reach this editor (")
+                    n.Append(st)
+                    n.Append("); is View > Automation Link on?")
+                    Note(ref a, n)
+                }
+            }
+        }
+        return
+    }
+    if (type == "assistant") {
+        long mk = js.Index(ev, "message")
+        if (mk < 0) { return }
+        ref var msg = ev.object.Get(mk as unsigned long).value
+        long ck = js.Index(msg, "content")
+        if (ck < 0 || msg.object[ck as unsigned long].value.type != js.ARRAY) { return }
+        ref var content = msg.object.Get(ck as unsigned long).value
+        for (unsigned long bi = 0; bi < content.array.Length(); bi++) {
+            ref var b = content.array.Get(bi)
+            string bt = string()
+            if (!js.GetText(b, "type", ref bt)) { continue }
+            if (bt == "text") {
+                string t = string()
+                if (!js.GetText(b, "text", ref t) || t.Length() == 0) { continue }
+                if (a.plan.Length() == 0) { a.plan = t.Copy() }
+                a.final = t.Copy()
+                if (a.turnText.Length() > 0) { a.turnText.Append("\n\n") }
+                a.turnText.Append(t)
+                a.stream = ch.NewStreamAssembler()   // the streamed copy of this text is now whole
+                a.revision++
+                Note(ref a, Cat2("Claude: ", Cut(t, 2000)))
+            } else if (bt == "tool_use") {
+                Step st = StepOf(a, b, true)
+                long ci = au.Find(a.registry, st.command)
+                if (ci >= 0) { st.changes = (a.registry.commands[ci as unsigned long].flags & au.MUTATES) != 0 }
+                st.state = STEP_RUNNING
+                int index = st.index
+                string plain = st.plain.Copy()
+                plain.Append("...")
+                StepNote(ref a, index, Cat2(": ", plain))
+                a.steps.Push(st)
+                a.revision++
+            }
+        }
+        string id = string()
+        bool hasId = js.GetText(msg, "id", ref id)
+        long uk = js.Index(msg, "usage")
+        if (uk >= 0) { ch.TallyAdd(ref a.tally, if (hasId) id.AsStr() else "", ch.UsageFromApi(msg.object[uk as unsigned long].value)) }
+        RefreshTokens(ref a)
+        return
+    }
+    if (type == "user") {
+        long mk = js.Index(ev, "message")
+        if (mk < 0) { return }
+        ref var msg = ev.object.Get(mk as unsigned long).value
+        long ck = js.Index(msg, "content")
+        if (ck < 0 || msg.object[ck as unsigned long].value.type != js.ARRAY) { return }
+        ref var content = msg.object.Get(ck as unsigned long).value
+        for (unsigned long bi = 0; bi < content.array.Length(); bi++) {
+            ref var b = content.array.Get(bi)
+            if (TypeOf(b) != "tool_result") { continue }
+            string id = string()
+            bool hasId = js.GetText(b, "tool_use_id", ref id)
+            long ek = js.Index(b, "is_error")
+            bool isErr = ek >= 0 && b.object[ek as unsigned long].value.type == js.BOOL && b.object[ek as unsigned long].value.boolean
+            for (unsigned long si = 0; si < a.steps.Length(); si++) {
+                if (!hasId || a.steps[si].toolUseId != id) { continue }
+                string text = string()
+                long tk = js.Index(b, "content")
+                if (tk >= 0) {
+                    ref var c = b.object.Get(tk as unsigned long).value
+                    if (c.type == js.STRING) {
+                        text = c.text.Copy()
+                    } else if (c.type == js.ARRAY) {
+                        for (unsigned long k = 0; k < c.array.Length(); k++) {
+                            string piece = string()
+                            if (js.GetText(c.array[k], "text", ref piece)) { text.Append(piece) }
+                        }
+                    }
+                }
+                js.Value parsed = js.Null()
+                string perr = string()
+                bool ok = !isErr
+                string why = string()
+                bool isJson = false
+                unsafe { isJson = js.Parse(text.AsStr().Data()[0..text.Length()], ref parsed, ref perr) }
+                mcp.Answer res = mcp.Answer()
+                if (isJson && parsed.type == js.OBJECT) {
+                    long ok2 = js.Index(parsed, "ok")
+                    if (ok2 >= 0 && parsed.object[ok2 as unsigned long].value.type == js.BOOL) { ok = ok && parsed.object[ok2 as unsigned long].value.boolean }
+                    long ek2 = js.Index(parsed, "error")
+                    if (ek2 >= 0) { bool got = js.GetText(parsed.object[ek2 as unsigned long].value, "message", ref why) }
+                    if (ok) {
+                        long dk = js.Index(parsed, "data")
+                        js.Value r = js.Obj()
+                        js.Set(ref r, "ok", js.Boolean(true))
+                        js.Set(ref r, "data", if (dk >= 0) js.Clone(parsed.object[dk as unsigned long].value) else js.Obj())
+                        res = mcp.Answer { ok = true, resultJson = js.WriteText(r), attachments = List<mcp.Attachment>(), job = string() }
+                    } else {
+                        res = FailAnswer("failed", why)
+                    }
+                } else {
+                    why = Cut(text, 200)
+                    res = if (ok) mcp.Answer { ok = true, resultJson = string("{\"ok\":true,\"data\":{}}"), attachments = List<mcp.Attachment>(), job = string() }
+                          else FailAnswer("failed", why)
+                }
+                ref var st = a.steps.At(si)
+                st.result = res
+                st.state = if (ok) STEP_DONE else (if (tx.Find(why, "did not allow") >= 0) STEP_SKIPPED else STEP_FAILED)
+                st.summary = st.plain.Copy()
+                if (ok) {
+                    st.summary.Append(" - done")
+                } else {
+                    st.summary.Append(" - did not work: ")
+                    st.summary.Append(why)
+                }
+                int index = st.index
+                string summary = st.summary.Copy()
+                StepNote(ref a, index, Cat2(": ", summary))
+                a.revision++
+            }
+        }
+        return
+    }
+    if (type == "result") {
+        a.gotResult = true
+        long uk = js.Index(ev, "usage")
+        if (uk >= 0) {
+            ch.TallySetTotal(ref a.tally, ch.UsageFromApi(ev.object[uk as unsigned long].value))
+            RefreshTokens(ref a)
+        }
+        string text = string()
+        bool hasText = js.GetText(ev, "result", ref text)
+        long ek = js.Index(ev, "is_error")
+        bool isErr = ek >= 0 && ev.object[ek as unsigned long].value.type == js.BOOL && ev.object[ek as unsigned long].value.boolean
+        string sub = string()
+        bool hasSub = js.GetText(ev, "subtype", ref sub)
+        bool failed = isErr || (hasSub && sub != "success")
+        if (!failed) {
+            if (text.Length() > 0) { a.final = text }
+            return
+        }
+        if (hasSub && sub == "error_max_turns") {
+            a.error = string("The step limit (")
+            a.error.AppendI64(a.settings.maxSteps as long)
+            a.error.Append(" turns) was reached.")
+            return
+        }
+        if (text.Length() > 0) {
+            a.error = PlanError(text)
+        } else {
+            a.error = PlanError(if (hasSub) sub.AsStr() else "Claude Code stopped with an error.")
+        }
+    }
+}

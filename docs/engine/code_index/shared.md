@@ -609,12 +609,12 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 - `SetContextGetter` function, line 133: For apps with several UI contexts (the launcher's chat has its own OS window): the getter returns the context drawing right
 - `BrowserEntry` struct, line 137
 - `BrowserModel` class, line 140: The state of the built-in browser, without any drawing, so it can be tested.
-- `DrawBuiltin` function, line 184: Draws the built-in browser as a modal window when a request is waiting; call once per frame
-- `BuiltinOpen` function, line 185
-- `BuiltinModel` function, line 186
-- `FinishBuiltin` function, line 189: Ends the showing dialog: accepted -> the callback gets model->Result(); otherwise nothing is
-- `CancelBuiltin` function, line 190
-- `AnswerBuiltinForTests` function, line 193: Tests / automation: answers the showing built-in dialog with 'paths' as if the user chose them.
+- `DrawBuiltin` function, line 186: Draws the built-in browser as a modal window when a request is waiting; call once per frame
+- `BuiltinOpen` function, line 187
+- `BuiltinModel` function, line 188
+- `FinishBuiltin` function, line 191: Ends the showing dialog: accepted -> the callback gets model->Result(); otherwise nothing is
+- `CancelBuiltin` function, line 192
+- `AnswerBuiltinForTests` function, line 195: Tests / automation: answers the showing built-in dialog with 'paths' as if the user chose them.
 
 ## `shared/FileLock.hpp`
 
@@ -797,42 +797,42 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/OfficialGame.hpp`
 
-- `File` struct, line 46
-- `Manifest` struct, line 52
-- `Plan` struct, line 62: What an update needs: files to fetch (new or changed) and files to delete.
-- `Lower` function, line 69
-- `LooksLikeVersion` function, line 76: ---- Versions --------------------------------------------------------------
-- `CompareVersions` function, line 88: -1 / 0 / 1 for a < b / a == b / a > b ("1.10" > "1.9", "1.2" == "1.2.0").
-- `SafeRelPath` function, line 113: ---- Path safety -----------------------------------------------------------
-- `ResolveInside` function, line 148: root / rel, or "" if rel isn't safe or (through an existing link) resolves
-- `UrlEncodePath` function, line 165: A manifest path made safe for a URL: each part percent-encoded.
-- `Value` struct, line 179
-- `Reader` class, line 191
-- `Escape` function, line 312
-- `ParseSize` function, line 328: A whole non-negative integer ("123"; no sign, fraction or exponent).
-- `CleanText` function, line 337: Text for the UI: control characters dropped (newlines kept when asked), capped.
-- `ParseManifest` function, line 354: Parse + validate a manifest. False (with a reason) for anything malformed or
-- `ToJson` function, line 406
-- `FileSha256` function, line 446: ---- Files -----------------------------------------------------------------
-- `Verify` function, line 462: The file exists with the size and sha256 the manifest says.
-- `MetaDir` function, line 468
-- `StagingDir` function, line 469
-- `ManifestPath` function, line 470
-- `ReadText` function, line 472
-- `LoadInstalled` function, line 484: The installed manifest (false = not installed, or unreadable).
-- `MoveInto` function, line 490: Move a file to 'to' (making its folder), replacing whatever is there.
-- `Recover` function, line 593: After a crash mid-swap: finish it if the new manifest was written, otherwise
-- `LocalFile` struct, line 632
-- `PublishFolder` struct, line 638: A built game folder (File > Build Game), as read by ScanFolder.
-- `Trim` function, line 657
-- `ScanFolder` function, line 677: Read a built game folder: every file (hidden files and folders, and links,
-- `SuggestVersion` function, line 740: The version to suggest, as the script picks it: the folder's VERSION.txt,
-- `PublishNotes` function, line 793: The "what's new" text: the admin's lines, else "- <name> v<ver>" (as the script).
-- `ContentType` function, line 811: The Content-Type each file is uploaded with (as the script's ctype()).
-- `StorageEntry` struct, line 824: ---- The bucket ------------------------------------------------------------
-- `ParseStorageList` function, line 830
-- `VersionFolders` function, line 850: The version folders of a list of official/ ("v1.2.0" -> "1.2.0"), newest first.
-- `StorageDenied` function, line 904: Storage refused a write because of its policies: the SQL that lets admins
+- `File` struct, line 47
+- `Manifest` struct, line 53
+- `Plan` struct, line 63: What an update needs: files to fetch (new or changed) and files to delete.
+- `Lower` function, line 70
+- `LooksLikeVersion` function, line 77: ---- Versions --------------------------------------------------------------
+- `CompareVersions` function, line 89: -1 / 0 / 1 for a < b / a == b / a > b ("1.10" > "1.9", "1.2" == "1.2.0").
+- `SafeRelPath` function, line 114: ---- Path safety -----------------------------------------------------------
+- `ResolveInside` function, line 149: root / rel, or "" if rel isn't safe or (through an existing link) resolves
+- `UrlEncodePath` function, line 170: A manifest path made safe for a URL: each part percent-encoded.
+- `Value` struct, line 184
+- `Reader` class, line 196
+- `Escape` function, line 317
+- `ParseSize` function, line 333: A whole non-negative integer ("123"; no sign, fraction or exponent).
+- `CleanText` function, line 342: Text for the UI: control characters dropped (newlines kept when asked), capped.
+- `ParseManifest` function, line 359: Parse + validate a manifest. False (with a reason) for anything malformed or
+- `ToJson` function, line 411
+- `FileSha256` function, line 451: ---- Files -----------------------------------------------------------------
+- `Verify` function, line 467: The file exists with the size and sha256 the manifest says.
+- `MetaDir` function, line 473
+- `StagingDir` function, line 474
+- `ManifestPath` function, line 475
+- `ReadText` function, line 477
+- `LoadInstalled` function, line 489: The installed manifest (false = not installed, or unreadable).
+- `MoveInto` function, line 495: Move a file to 'to' (making its folder), replacing whatever is there.
+- `Recover` function, line 598: After a crash mid-swap: finish it if the new manifest was written, otherwise
+- `LocalFile` struct, line 637
+- `PublishFolder` struct, line 643: A built game folder (File > Build Game), as read by ScanFolder.
+- `Trim` function, line 662
+- `ScanFolder` function, line 682: Read a built game folder: every file (hidden files and folders, and links,
+- `SuggestVersion` function, line 745: The version to suggest, as the script picks it: the folder's VERSION.txt,
+- `PublishNotes` function, line 798: The "what's new" text: the admin's lines, else "- <name> v<ver>" (as the script).
+- `ContentType` function, line 816: The Content-Type each file is uploaded with (as the script's ctype()).
+- `StorageEntry` struct, line 829: ---- The bucket ------------------------------------------------------------
+- `ParseStorageList` function, line 835
+- `VersionFolders` function, line 855: The version folders of a list of official/ ("v1.2.0" -> "1.2.0"), newest first.
+- `StorageDenied` function, line 909: Storage refused a write because of its policies: the SQL that lets admins
 
 ## `shared/OkayScriptUIBridge.hpp`
 

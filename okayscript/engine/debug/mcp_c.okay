@@ -1,0 +1,153 @@
+module engine.debug.mcp_c
+import okay.mem
+import okay.math
+import engine.debug.mcp as mcp
+import engine.debug.automation as au
+import engine.okayinput.text_bytes as tb
+
+// The C interface of mcp.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A handle holds the
+// server (with its command table: add and alias take automation_c.okay's command text). What the C++ keeps (the gate,
+// running commands, the job table) is one C function hook(user, kind, in, n, &len) -> text, fields separated by 0x1f:
+// 1 has a gate ("1"/"0"); 2 offers (command, tag) and 3 needs (command, tag) ("1"/"0"); 4 start the approval job
+// (command, arguments JSON) -> its id; 5 run (command, arguments JSON, background "1"/"0") -> an answer; 6 a job (id) ->
+// found, running, changes, progress's bits, total's bits, message, then its answer; 7 jobs running ("1"/"0"); 8 pump
+// (the budget's bits); 9 cancel (id). An answer is ok ("1"/"0"), job, Result JSON, then the images (each ended by 0x1d:
+// base64 0x1c MIME type). handle, pump and serve keep their text in the handle and take(h, out) gives it (cleared once it
+// fits), so a C caller can ask for the length first.
+//   okay_debug_mcp_new(name, version, instructions) -> uint64_t, free(h), add(h, command) -> bool,
+//   alias(h, alias, target) -> bool, handle(h, fn, user, message), pump(h, fn, user, budget), serve(h, fn, user, input),
+//   take(h, out), state(h, out) (initialized, version, session tag, busy), tool_name(command, out), reference(h, out)
+// Our own code.
+
+public struct CHooks : mcp.Hooks {
+    public extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn
+    public unsigned long user
+    public function Ask(ref this, int kind, string_view input) -> string {
+        string t = string()
+        unsafe {
+            unsigned long n = 0
+            string q = string(input)
+            ptr<unsigned char> p = fn(user, kind, q.AsStr().Data(), q.Length(), &n as ptr<unsigned long>)
+            if (n > 0) { t.AppendBytes(p, n) }
+        }
+        return t
+    }
+    public function HasGate(ref this) -> bool { return Ask(1, "") == "1" }
+    public function Offers(ref this, string_view command, string_view sessionTag) -> bool { return Ask(2, Two(command, sessionTag)) == "1" }
+    public function Needs(ref this, string_view command, string_view sessionTag) -> bool { return Ask(3, Two(command, sessionTag)) == "1" }
+    public function StartApproval(ref this, string_view command, string_view argsJson) -> string { return Ask(4, Two(command, argsJson)) }
+    public function Run(ref this, string_view command, string_view argsJson, bool background) -> mcp.Answer {
+        string q = Two(command, argsJson)
+        q.PushByte(31)
+        q.PushByte(if (background) 49 else 48)
+        return mcp.AnswerFromText(Ask(5, q))
+    }
+    public function Job(ref this, string_view id) -> mcp.JobView {
+        return mcp.JobViewFromText(Ask(6, id))
+    }
+    public function JobsRunning(ref this) -> bool { return Ask(7, "") == "1" }
+    public function PumpJobs(ref this, double budgetMs) {
+        string q = string()
+        q.AppendHex(math.Bits(budgetMs), 16)
+        Ask(8, q)
+    }
+    public function Cancel(ref this, string_view id) { Ask(9, id) }
+}
+function Two(string_view a, string_view b) -> string {
+    string q = string(a)
+    q.PushByte(31)
+    q.Append(b)
+    return q
+}
+struct Handle {
+    internal mcp.Server s
+    internal string out
+}
+unsafe function P(unsigned long h) -> ptr<Handle> { return h as ptr<Handle> }
+
+function New(unsigned char[] name, unsigned char[] version, unsigned char[] instructions) -> unsigned long {
+    mcp.Options o = mcp.Options { serverName = tb.FromC(name), serverVersion = tb.FromC(version), instructions = tb.FromC(instructions) }
+    unsafe {
+        ptr<Handle> h = mem.Alloc(SizeOf<Handle>()) as ptr<Handle>
+        *h = Handle { s = mcp.NewServer(au.Registry(), o), out = string() }
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        Handle t = *P(h)   // moved out: cleaned up when this function ends
+        mem.Free(P(h) as ptr<unsigned char>, SizeOf<Handle>())
+    }
+}
+function Add(unsigned long h, unsigned char[] command) -> bool {
+    au.Command c = au.CommandFromText(tb.FromC(command))
+    unsafe { return au.Add(ref (*P(h)).s.registry, c) }
+}
+function Alias(unsigned long h, unsigned char[] alias, unsigned char[] target) -> bool {
+    unsafe { return au.AddAlias(ref (*P(h)).s.registry, tb.FromC(alias), tb.FromC(target)) }
+}
+function HandleC(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn,
+                 unsigned long user, unsigned char[] message) {
+    CHooks k = CHooks { fn = fn, user = user }
+    string m = tb.FromC(message)
+    unsafe { (*P(h)).out = mcp.Handle(ref (*P(h)).s, ref k, m) }
+}
+function PumpC(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn,
+               unsigned long user, double budget) {
+    CHooks k = CHooks { fn = fn, user = user }
+    string s = string()
+    unsafe {
+        List<string> lines = mcp.Pump(ref (*P(h)).s, ref k, budget)
+        for (unsigned long i = 0; i < lines.Length(); i++) {
+            s.Append(lines[i])
+            s.PushByte(10)
+        }
+        (*P(h)).out = s
+    }
+}
+function Serve(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn,
+               unsigned long user, unsigned char[] input) {
+    CHooks k = CHooks { fn = fn, user = user }
+    string text = tb.FromC(input)
+    unsafe { (*P(h)).out = mcp.ServeText(ref (*P(h)).s, ref k, text) }
+}
+function Take(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe {
+        unsigned long n = tb.ToC((*P(h)).out, out)
+        if (out.length >= n) { (*P(h)).out = string() }
+        return n
+    }
+}
+function State(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ref var sv = (*P(h)).s
+        s.PushByte(if (mcp.Initialized(sv)) 49 else 48)
+        s.PushByte(31)
+        s.Append(mcp.ProtocolVersion(sv))
+        s.PushByte(31)
+        s.Append(mcp.SessionTag(sv))
+        s.PushByte(31)
+        s.PushByte(if (mcp.Busy(sv)) 49 else 48)
+    }
+    return tb.ToC(s, out)
+}
+function ToolNameC(unsigned char[] command, unsigned char[] out) -> unsigned long { return tb.ToC(mcp.ToolName(tb.FromC(command)), out) }
+function Reference(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(mcp.CommandReference((*P(h)).s.registry), out) }
+}
+
+export "C" "okay_debug_mcp_" {
+    new = New
+    free = Free
+    add = Add
+    alias = Alias
+    handle = HandleC
+    pump = PumpC
+    serve = Serve
+    take = Take
+    state = State
+    tool_name = ToolNameC
+    reference = Reference
+}

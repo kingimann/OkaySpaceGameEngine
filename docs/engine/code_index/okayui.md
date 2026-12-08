@@ -2,7 +2,7 @@
 
 # Code index: okayui
 
-Back to the [code index](../code_index.md). 14 headers, 727 names.
+Back to the [code index](../code_index.md). 15 headers, 731 names.
 
 ## `okayui/include/okay/UI/OkayUI.hpp`
 
@@ -350,20 +350,22 @@ Back to the [code index](../code_index.md). 14 headers, 727 names.
 - `SetImeRect` function, line 1619
 - `SetNextWindowPos` function, line 1621: Where / how big the next ImGui-style window is (see Cond and the Begin below); the Begin that takes the title and flags.
 - `SetNextWindowSize` function, line 1622
-- `BeginDisabled` function, line 1631: Widgets between BeginDisabled(true) and EndDisabled() take no input and draw with their colours halfway to the panel colour. Pairs nest; with
-- `EndDisabled` function, line 1632
-- `IsDisabled` function, line 1633
-- `Style` function, line 1636: The active theme (mutable — tweak colors/sizes in place).
-- `PushStyleColor` function, line 1667: Temporarily override a theme color (RGBA 0..255). Every PushStyleColor must be
-- `PopStyleColor` function, line 1671
-- `SetStyleColor` function, line 1673: Set a colour until ResetStyleColor (or the next UseLauncherLook), outside the push / pop stack.
-- `ResetStyleColor` function, line 1674
-- `GetStyleColorVec4` function, line 1677: What the colour is now, as RGBA floats 0..1: the pushed / set value, or the base theme's value for a colour never set.
-- `GetStyleColorName` function, line 1678
-- `ColorConvertU32ToFloat4` function, line 1680: Dear ImGui style colour conversions (all components 0..1; hue wraps).
-- `ColorConvertFloat4ToU32` function, line 1681
-- `ColorConvertRGBtoHSV` function, line 1682
-- `ColorConvertHSVtoRGB` function, line 1683
+- `SetKeepWindowsOnDisplay` function, line 1632: Off by default (margin < 0). With a margin of 0 or more, a window begun with the Begin above that opens (its first frame, or the
+- `KeepWindowsOnDisplay` function, line 1633
+- `BeginDisabled` function, line 1638: Widgets between BeginDisabled(true) and EndDisabled() take no input and draw with their colours halfway to the panel colour. Pairs nest; with
+- `EndDisabled` function, line 1639
+- `IsDisabled` function, line 1640
+- `Style` function, line 1643: The active theme (mutable — tweak colors/sizes in place).
+- `PushStyleColor` function, line 1674: Temporarily override a theme color (RGBA 0..255). Every PushStyleColor must be
+- `PopStyleColor` function, line 1678
+- `SetStyleColor` function, line 1680: Set a colour until ResetStyleColor (or the next UseLauncherLook), outside the push / pop stack.
+- `ResetStyleColor` function, line 1681
+- `GetStyleColorVec4` function, line 1684: What the colour is now, as RGBA floats 0..1: the pushed / set value, or the base theme's value for a colour never set.
+- `GetStyleColorName` function, line 1685
+- `ColorConvertU32ToFloat4` function, line 1687: Dear ImGui style colour conversions (all components 0..1; hue wraps).
+- `ColorConvertFloat4ToU32` function, line 1688
+- `ColorConvertRGBtoHSV` function, line 1689
+- `ColorConvertHSVtoRGB` function, line 1690
 
 ## `okayui/include/okay/UI/OkayUICapture.hpp`
 
@@ -768,6 +770,11 @@ Back to the [code index](../code_index.md). 14 headers, 727 names.
 - `TabFit` struct, line 22
 - `FitTabs` function, line 27
 - `TotalWidth` function, line 64: The sum of the widths (what the strip uses).
+
+## `okayui/include/okay/UI/OkayUIWindowFit.hpp`
+
+- `Rect` struct, line 19
+- `FitRectInside` function, line 21
 
 ## `okayui/include/okay/UI/OkayUI_D3D11.hpp`
 

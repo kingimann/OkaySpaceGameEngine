@@ -9,6 +9,7 @@
 #include <deque>
 #include "imgui_internal.h"
 #include "InspectorPanelModel.hpp"   // InspFitText: a label cut to the label column
+#include "EditorLayoutMath.hpp"       // TextFitsBox: the axis tag in a narrow number box
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
@@ -158,7 +159,7 @@ bool AssetPickerPopup(const char* popupId, std::string& value, const char* kind,
         const std::string needle = LowerS(filter);
         if (ImGui::Selectable("None", value.empty())) { value.clear(); changed = true; ImGui::CloseCurrentPopup(); }
         ImGui::Separator();
-        ImGui::BeginChild("##files", ImVec2(0, 260));
+        ImGui::BeginChild("##files", ImVec2(0, oked::UiPx(260.0f)));
         int shown = 0;
         for (const std::string& f : files) {
             std::string rel = f;
@@ -247,7 +248,7 @@ bool ObjectField(const char* label, std::string& guid, okay::Scene& scene, bool 
         const std::string needle = LowerS(filter);
         if (ImGui::Selectable("None", guid.empty())) { guid.clear(); changed = true; ImGui::CloseCurrentPopup(); }
         ImGui::Separator();
-        ImGui::BeginChild("##objs", ImVec2(0, 260));
+        ImGui::BeginChild("##objs", ImVec2(0, oked::UiPx(260.0f)));
         int shown2 = 0;
         for (const auto& up : scene.Objects()) {
             GameObject* g = up.get();
@@ -329,10 +330,26 @@ unsigned FloatRow(const char* id, float* v, int n, const std::vector<bool>& mixe
         ImGui::PushID(i);
         ImGui::SetNextItemWidth(each);
         const bool mx = i < (int)mixedAxis.size() && mixedAxis[(std::size_t)i];
+        // UI round 8: at 150% in a narrow Inspector "X 1.000" did not fit its box and showed as "X 1.00(". When the tag and the number
+        // do not fit (EditorLayoutMath.hpp TextFitsBox), the box shows the number alone and a thin bar in the axis colour on its left
+        // says which axis it is (as the Transform rows do). Rows that fit, every one at 100% in the usual Inspector, are unchanged.
+        char shown[48];
+        if (mx) std::snprintf(shown, sizeof(shown), "%s -", tags[i]);
+        else std::snprintf(shown, sizeof(shown), "%s %.3f", tags[i], v[i]);
+        const bool tagFits = okay::edlayout::TextFitsBox(ImGui::CalcTextSize(shown).x, each, ImGui::GetStyle().FramePadding.x, oked::UiPx(3.0f));
         char fmt[24];
-        std::snprintf(fmt, sizeof(fmt), mx ? "%s -" : "%s %%.3f", tags[i]);
+        if (tagFits) std::snprintf(fmt, sizeof(fmt), mx ? "%s -" : "%s %%.3f", tags[i]);
+        else std::snprintf(fmt, sizeof(fmt), "%s", mx ? "-" : "%.3f");
         const float mn = d.hasRange ? (float)d.rangeMin : 0.0f, mxv = d.hasRange ? (float)d.rangeMax : 0.0f;
         if (ImGui::DragFloat("##f", &v[i], DragSpeed(d, v[i]), mn, mxv, fmt, d.hasRange ? ImGuiSliderFlags_AlwaysClamp : 0)) edited |= 1u << i;
+        if (!tagFits) {
+            static const ImU32 kAxisCols[4] = {IM_COL32(224, 84, 84, 255), IM_COL32(122, 196, 122, 255), IM_COL32(88, 148, 232, 255),
+                                               IM_COL32(170, 170, 178, 255)};
+            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            const float bw = std::max(2.0f, std::round(oked::UiPx(2.0f)));
+            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x, a.y), ImVec2(a.x + bw, b.y), kAxisCols[i & 3]);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tags[i]);
+        }
         ImGui::PopID();
     }
     ImGui::PopID();

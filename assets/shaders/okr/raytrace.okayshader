@@ -36,12 +36,16 @@
 //         the sky's hemisphere colour. Out: (radiance, distance; negative where the ray hit a back face).
 //         ddgi.okayshader blends the rays into the probes.
 // INSTANCED: many copies of one mesh in one draw (the copy's model matrix in i_data0..3, as lit's INSTANCED).
+// WATER (round 7, with MODE 1): a Water's surface. Its normal is not the mesh's but the one lit WATER shades the pixel with
+// (the waves per pixel and the ripples): lit WATER 2 drew it into `waterNormal` just before, read here at this pixel
+// (u_rtWaterPx: one over the picture's size), so the mirror ray leaves along the same normal the water is lit with.
 shader "Okay/RayTrace";
 program;
 define SKINNED = 0;
 define INSTANCED = 0;
 define MODE = 0;
 define SUN_RAYS = 3;
+define WATER = 0;
 
 attribute vec3 a_position;
 attribute vec3 a_normal;
@@ -79,6 +83,8 @@ buffer lights read;            // MODE 1 and 4: the frame's lights, 8 records ea
 buffer probes read;            // MODE 1 and 4 with u_ddgiInfo.w: the light probes (ddgi.okayshader's layout)
 texture rtAtlas;               // MODE 1: the scene's base-colour pictures, one 64 x 64 tile each
 texture ssrMask;               // MODE 1: last frame's screen-space reflection hits (r > 0.5), ScreenEffects::SsrMask
+texture waterNormal;           // MODE 1 with WATER: the water's per-pixel normal (xyz; w 1 where drawn), lit WATER 2
+uniform vec4 u_rtWaterPx;      // WATER: xy one over the picture's width and height (this pixel in waterNormal)
 
 vertex {
     vec4 p = vec4(a_position, 1.0);
@@ -109,6 +115,10 @@ fragment {
     vec3 P = v_world;
     vec3 N = vec3(0.0, 1.0, 0.0);
     if (length(v_normal) > 0.000001) N = normalize(v_normal);
+    if (WATER > 0.5) {
+        vec4 wn = sampleLevel(waterNormal, fragcoord.xy * u_rtWaterPx.xy, 0.0);
+        if (wn.w > 0.5 && dot(wn.xyz, wn.xyz) > 0.0001) N = normalize(wn.xyz);
+    }
     vec3 V = normalize(u_rtEye.xyz - P);
     if (dot(N, V) < 0.0) N = -N;   // both faces: the side the camera sees
     float dist = length(u_rtEye.xyz - P);

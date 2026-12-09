@@ -1,6 +1,6 @@
 // The `okayscript` command with the native compiler (design note 6.6, 10, 20 and 65). The command, not the file, says
 // how a file runs:
-//   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
+//   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [-O] [--release]
 //   okayscript run <file.okay> [args...]        compile natively and run
 //   okayscript check <file.okay> [--target <t>] [--emit exe|obj]  find mistakes without building
 //   okayscript script [limits] <file.okay> [args...]  run on the script VM (the engine's scripting mode)
@@ -78,7 +78,8 @@ struct Options {
     bool printIr = false;
     bool printAsm = false;  // --asm: the x86-64 listing (OkayCodegen x64/listing.hpp; linux-x64 only)
     bool optimize = true;
-    bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
+    bool release = false;  // integer overflow wraps instead of panicking (design note 3.2); optimizes like -O
+    bool fullOpt = false;  // -O, --optimize: level 2 (inlining, loop code motion) with overflow checks kept (note 115)
     bool panicHook = false;  // --panic-hook: panics call the host's okayscript_panic first (design note 58)
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
     // --emit runtime (design note 78): the one standard library object the --shared-runtime objects of a program
@@ -99,7 +100,7 @@ struct Options {
 int Usage(const std::string& why) {
     if (!why.empty()) std::cerr << "okayscript: " << why << "\n";
     std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm]"
-                 " [--no-opt] [--release]\n"
+                 " [--no-opt] [-O] [--release]\n"
                  "                        [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]\n"
                  "       okayscript check <file.okay> [--target <t>] [--emit exe|obj]\n"
                  "                        build, check and run also take --warnings-as-errors and --no-warnings\n"
@@ -118,7 +119,7 @@ int Usage(const std::string& why) {
 int Help(bool asked) {
     std::ostream& o = asked ? std::cout : std::cerr;
     o << "usage: okayscript <command> <file.okay> ...\n"
-         "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]\n"
+         "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [-O] [--release] [--ir] [--asm]\n"
          "                       [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook])\n"
          "  run    <file.okay>   compile natively and run it ([args...])\n"
          "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])\n"
@@ -313,6 +314,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
             std::cerr << "okayscript: can't read " << o.input << "\n";
             return 66;
         }
+        okaycodegen::PhaseClock t("check");
         int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r, o.release, o.panicHook);
         if (rc != 0) return rc;
     }
@@ -325,17 +327,27 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     lower.overflowChecks = !o.release;
     lower.objectFile = o.emitObj;
     lower.target = o.target;
-    okaycodegen::Module m = LowerProgram(*p, map, lower);
+    okaycodegen::Module m;
+    {
+        okaycodegen::PhaseClock t("lower");
+        m = LowerProgram(*p, map, lower);
+    }
     std::set<std::string> systems;  // --emit runtime: the modules of the files named (each has its own object)
     for (std::size_t i = 0; o.emitRuntime && i < r.files.size() && i < p->files.size(); ++i)
         for (const std::string& in : o.inputs)
             if (r.files[i].path == in) systems.insert(p->files[i]->name);
     if (o.emitRuntime) PruneRuntime(*p, m, systems);
-    // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); --release
-    // also inlines small calls and moves loop-invariant code, and an inlined call has no frame of its own (section 25).
-    if (o.optimize) okaycodegen::optimizeModule(m, o.release ? 2 : 1);
-    else
-        for (okaycodegen::Function& f : m.funcs) f.debugKeepVars = true;  // a debugger can read every variable to the end
+    else if (!o.emitObj) PruneExecutable(m);
+    // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); -O and
+    // --release also inline small calls and move loop-invariant code, and an inlined call has no frame of its own
+    // (section 25). -O keeps the overflow checks; --release also turns them off (design note 115).
+    {
+        okaycodegen::PhaseClock t("optimize");
+        if (o.optimize) okaycodegen::optimizeModule(m, o.release || o.fullOpt ? 2 : 1);
+        else
+            for (okaycodegen::Function& f : m.funcs) f.debugKeepVars = true;  // a debugger can read every variable to the end
+    }
+    okaycodegen::PhaseClock writeClock("machine code and file");
     // The shared runtime (design note 78): after optimizing, so what was inlined stays inlined.
     const std::string mark = SharedRuntimeMark(o.target, o.release, o.panicHook);
     if (o.emitRuntime) FinishRuntime(*p, m, systems, mark);
@@ -518,6 +530,8 @@ int NativeMain(int argc, char** argv) {
             o.optimize = false;
         } else if (a == "--release" && o.command != "check") {
             o.release = true;
+        } else if ((a == "-O" || a == "--optimize") && o.command != "check") {
+            o.fullOpt = true;
         } else if (a == "--panic-hook" && o.command == "build") {
             o.panicHook = true;
         } else if (a == "--emit" && o.command != "run") {  // check --emit obj: checked as an object (no main of its own)

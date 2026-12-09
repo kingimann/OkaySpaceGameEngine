@@ -285,7 +285,11 @@ void ScriptIdeApp::Impl::loadRunBufs() {
 
 // ---- drawing: the toolbar in the menu row, the Output panel, the Run page --------------------------------------------------------
 
-float ScriptIdeApp::Impl::runToolbarWidth() const { return sz.runToolbarW; }   // 300 px at 100% (UI round 11: follows the UI scale)
+// What the Run as list shows for a file: the kind chosen for it, or "Auto: " and the kind its text was taken for.
+std::string ScriptIdeApp::Impl::runAsPreview(const Doc& d) const {
+    const RunKind chosen = chosenKind(d.path.empty() ? d.key : d.path);
+    return chosen == RunKind::Auto ? std::string("Auto: ") + RunKindName(kindFor(d)) : RunKindName(chosen);
+}
 
 void ScriptIdeApp::Impl::drawRunToolbar(float X, float Y, float W, float h, bool modal) {
     Doc* d = activeDoc();
@@ -322,15 +326,16 @@ void ScriptIdeApp::Impl::drawRunToolbar(float X, float Y, float W, float h, bool
         dl->AddText(UI::Vec2(cx + px(12), cy - UI::GetTextLineHeight() * 0.5f), (d && !proc) ? kText : kDim, RunVerb(shownKind));
     }
     // Run as: Auto / Game script / Program / Script VM, for the shown file
-    const float cw = std::min(sz.runAsW, W - (px(8) + sw + px(4) + rw + px(6)) - px(24));   // 170 px at 100%; less in a narrow row
+    // as wide as its text in a wide row; without "Run as: " and narrower in a narrow one; left out before Run and Stop are (runFit)
+    const float cw = runFit.runAsW;
     x -= cw + px(6);
-    if (d) {
+    if (d && runFit.runAs) {
         const RunKind chosen = chosenKind(d->path.empty() ? d->key : d->path);
         const RunKind meant = kindFor(*d);
-        std::string preview = chosen == RunKind::Auto ? std::string("Auto: ") + RunKindName(meant) : RunKindName(chosen);
+        const std::string preview = runAsPreview(*d);
         UI::SetCursorScreenPos(UI::Vec2(x, by + (bh - UI::GetFrameHeight()) * 0.5f));
         UI::SetNextItemWidth(cw);
-        if (UI::BeginCombo("##runas", ("Run as: " + preview).c_str())) {
+        if (UI::BeginCombo("##runas", ((runFit.prefix ? "Run as: " : "") + preview).c_str())) {
             for (int k = 0; k <= kRunKindLast; ++k) {
                 std::string label = RunKindName((RunKind)k);
                 if (k == 0) label += " (" + std::string(RunKindName(DetectRunKind(d->language, d->code.Edit().GetText()))) + " here)";

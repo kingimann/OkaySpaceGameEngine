@@ -540,16 +540,23 @@ void ScriptIdeApp::Impl::drawPicker(float X, float Y, float W, float H) {
         const auto& dl = UI::GetWindowDrawList();
         const UI::Vec2 m = UI::GetMousePos();
         const float textDy = (rowH - UI::GetTextLineHeight()) * 0.5f;   // 4 px at 100%; the text in the row's middle at every scale
+        const float listTop = y;
         for (int i = std::max(0, first); i < (int)items.size() && i < first + rows; ++i) {
             const bool hover = m.x >= bx - px(6.0f) && m.x < bx + bw - px(20.0f) && m.y >= y && m.y < y + rowH;
             if (i == pickSel) dl->AddRectFilled(UI::Vec2(bx - px(6.0f), y), UI::Vec2(bx + bw - px(22.0f), y + rowH), kHover, px(4.0f));
+            else if (hover) dl->AddRectFilled(UI::Vec2(bx - px(6.0f), y), UI::Vec2(bx + bw - px(22.0f), y + rowH), RowHoverFill(), px(4.0f));   // the row a click would pick
             const float dw = items[(std::size_t)i].detail.empty() ? 0.0f : std::min(px(220.0f), UI::CalcTextWidth(items[(std::size_t)i].detail.c_str()));
             dl->AddText(UI::Vec2(bx, y + textDy), kText, Fit(items[(std::size_t)i].label, bw - dw - px(50.0f)).c_str());
             if (dw > 0) dl->AddText(UI::Vec2(bx + bw - px(30.0f) - dw, y + textDy), kDim, Fit(items[(std::size_t)i].detail, px(220.0f)).c_str());
             if (hover && UI::IsMouseClicked(0)) pick = i;
             y += rowH;
         }
-        if (items.empty()) dl->AddText(UI::Vec2(bx, y + textDy), kDim, picker == K_Bookmarks ? "No bookmarks: F11 marks the caret's line" : "Nothing matches");
+        // more rows than fit: a thin bar at the rows' right edge shows where in the list the shown rows are
+        MoreRowsBar(dl, bx + bw - px(19.0f), listTop, rowH * (float)rows, first, rows, (int)items.size(), px(2.0f));
+        if (items.empty())
+            dl->AddText(UI::Vec2(bx, y + textDy), kDim,
+                        picker == K_Bookmarks ? Fit("No bookmarks. F11 marks the caret's line (while a script is paused, F11 is Step Into).", bw - px(30.0f)).c_str()
+                                              : "Nothing matches");
         if (enter && !items.empty()) pick = pickSel;
         if (UI::IsKeyPressed(UI::KeyId_Escape, false)) picker = K_None;
         if (pick >= 0 && pick < (int)items.size()) {

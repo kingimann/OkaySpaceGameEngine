@@ -1286,5 +1286,156 @@ int main() {
         const LabelledBarRow f = LayoutLabelledBar(std::nanf(""), std::nanf(""), -5.0f, std::nanf(""), std::nanf(""));
         CHECK(f.labelAbove && f.noteBelow && f.barW == 1.0f && f.barX == 0.0f && f.noteX == 0.0f);
     }
+    {   // UI round 18: the tab strip of the Script Editor and the Visual Script editor (shared/ScriptIdeRows.hpp, FitTabStrip)
+        using namespace okayscriptide;
+        const float gap = 2.0f, minW = 96.0f, moreW = 60.0f;
+        auto used = [&](const TabStripFit& f) { float t = 0.0f; for (int i = f.first; i < f.first + f.count; ++i) t += f.width[(std::size_t)i] + gap; return t; };
+        {   // every tab fits whole: nothing changes, no button
+            const std::vector<float> full = {120.0f, 150.0f, 90.0f};
+            const TabStripFit f = FitTabStrip(full, minW, gap, 400.0f, moreW, 1);
+            CHECK(!f.more && f.hidden == 0 && f.first == 0 && f.count == 3);
+            CHECK(f.width[0] == 120.0f && f.width[1] == 150.0f && f.width[2] == 90.0f);   // 90: a short label stays under the minimum
+        }
+        {   // they fit when some are narrower: the open tab keeps its whole label, nothing is hidden, nothing passes the edge
+            const std::vector<float> full = {200.0f, 200.0f, 200.0f, 200.0f};
+            const TabStripFit f = FitTabStrip(full, minW, gap, 600.0f, moreW, 2);
+            CHECK(!f.more && f.hidden == 0 && f.count == 4);
+            CHECK(f.width[2] == 200.0f);
+            CHECK(used(f) <= 600.0f + 1e-3f);
+            for (float w : f.width) CHECK(w >= minW - 1e-3f && w <= 200.0f);
+        }
+        // 12 tabs in a narrow strip (a 600 px Script Editor leaves about 430 px for tabs): whichever is open is drawn, no tab passes
+        // the edge, the count of hidden tabs is right, and the run does not move when a drawn tab is clicked
+        const std::vector<float> many(12, 180.0f);
+        const float room = 430.0f;
+        int first = 0;
+        for (int open = 0; open < 12; ++open) {
+            const TabStripFit f = FitTabStrip(many, minW, gap, room, moreW, open, first);
+            first = f.first;
+            CHECK(f.more && f.count >= 1 && f.hidden == 12 - f.count && f.hidden > 0);
+            CHECK(open >= f.first && open < f.first + f.count);
+            CHECK(used(f) + moreW <= room + 1e-3f);
+            for (int i = 0; i < 12; ++i) CHECK((f.width[(std::size_t)i] > 0.0f) == (i >= f.first && i < f.first + f.count));
+        }
+        CHECK(first == 12 - 3);   // 430 - 60 - 2 = 368 px hold three tabs of 96 + 2; the last run ends at the last tab
+        {
+            const TabStripFit at = FitTabStrip(many, minW, gap, room, moreW, 11, 9);
+            const TabStripFit click = FitTabStrip(many, minW, gap, room, moreW, 10, at.first);   // a click on the tab before it
+            CHECK(click.first == at.first && click.count == at.count);                              // the tabs stay under the pointer
+            const TabStripFit back = FitTabStrip(many, minW, gap, room, moreW, 2, at.first);         // Ctrl+Tab to one left of the run
+            CHECK(back.first == 2 && back.count == 3);
+            const TabStripFit closed = FitTabStrip(std::vector<float>(5, 180.0f), minW, gap, room, moreW, 4, 9);   // tabs were closed
+            CHECK(closed.first + closed.count == 5 && closed.first == 2);                            // no room left unused at the right
+        }
+        {   // a strip narrower than one tab: the open tab is cut to the room, never drawn past it
+            const TabStripFit f = FitTabStrip(many, minW, gap, 120.0f, moreW, 5);
+            CHECK(f.more && f.count == 1 && f.first == 5 && f.hidden == 11);
+            CHECK(f.width[5] + gap <= 120.0f - moreW - gap + 1e-3f && f.width[5] > 0.0f);
+        }
+        {   // nothing open, no tabs, bad numbers
+            CHECK(FitTabStrip({}, minW, gap, room, moreW, 0).count == 0 && !FitTabStrip({}, minW, gap, room, moreW, 0).more);
+            const TabStripFit f = FitTabStrip(many, std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), -7, 99);
+            CHECK(f.count >= 1 && f.first >= 0 && f.first + f.count <= 12);
+            for (float w : f.width) CHECK(std::isfinite(w) && w >= 0.0f);
+        }
+    }
+    {   // UI round 18: the Script Editor's Run toolbar in a narrow row (FitRunToolbar)
+        using namespace okayscriptide;
+        const IdeSizes one = FitIdeSizes(1.0f, 15.0f);
+        const float words = 318.0f, prefix = 50.0f, preview = 115.0f, extra = 44.0f;   // "Run as: " + "Auto: Game script" + arrow and padding
+        const RunToolbarFit wide = FitRunToolbar(one, 1.0f, 900.0f, words, preview, prefix, extra);
+        CHECK(wide.show && wide.runAs && wide.prefix);
+        CHECK(wide.runAsW == 209.0f);                                     // its whole text (it was 170 px and cut "Game sc")
+        CHECK(wide.width == 24.0f + 209.0f + 6.0f + 100.0f);
+        CHECK(FitRunToolbar(one, 1.0f, 900.0f, words, 40.0f, prefix, extra).runAsW == 170.0f);   // a short name: the 170 px it always had
+        const RunToolbarFit narrow = FitRunToolbar(one, 1.0f, 600.0f, words, preview, prefix, extra);   // a 600 px docked panel at 100%
+        CHECK(narrow.show);                                               // Run and Stop are there (the whole toolbar used to vanish)
+        CHECK(narrow.runAs && !narrow.prefix);                            // the list lost "Run as: " first
+        CHECK(narrow.runAsW >= 110.0f && narrow.runAsW <= 159.0f);
+        CHECK(narrow.width <= 600.0f - words);
+        const RunToolbarFit tight = FitRunToolbar(one, 1.0f, 500.0f, words, preview, prefix, extra);
+        CHECK(tight.show && !tight.runAs && tight.width == 108.0f);       // then only the list goes; Run and Stop stay
+        CHECK(!FitRunToolbar(one, 1.0f, 420.0f, words, preview, prefix, extra).show);   // no room beside the menu's words at all
+        float last = 0.0f;
+        for (float w = 300.0f; w <= 1200.0f; w += 7.0f) {                 // never over the menu's words, never shrinking as the row grows
+            const RunToolbarFit f = FitRunToolbar(one, 1.0f, w, words, preview, prefix, extra);
+            CHECK(f.width <= std::max(0.0f, w - words) + 1e-3f);
+            CHECK(f.width >= last);
+            last = f.width;
+        }
+        const IdeSizes big = FitIdeSizes(1.5f, 15.0f);                    // the editor at 150%: the same steps at bigger sizes
+        const RunToolbarFit b = FitRunToolbar(big, 1.5f, 900.0f, 470.0f, 172.0f, 75.0f, 66.0f);
+        CHECK(b.show && b.runAs && !b.prefix && b.width <= 430.0f);
+        const RunToolbarFit bad = FitRunToolbar(one, std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""));
+        CHECK(!bad.show && bad.width == 0.0f);
+    }
+    {   // UI round 18: a box beside the caret stays inside the app (PlaceCaretPopup): the completion list, quick fixes, signature help
+        using namespace okayscriptide;
+        const float ax = 100.0f, ay = 50.0f, aw = 800.0f, ah = 600.0f, lineH = 20.0f;
+        const CaretPopup mid = PlaceCaretPopup(300.0f, 200.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+        CHECK(!mid.above && mid.x == 300.0f && mid.y == 200.0f);          // room everywhere: at the caret, under its line, as before
+        const CaretPopup lastLine = PlaceCaretPopup(300.0f, 640.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);   // the caret on the last line
+        CHECK(lastLine.above && lastLine.y == 640.0f - lineH - 180.0f);   // above the caret's line, touching it
+        CHECK(lastLine.y + 180.0f <= ay + ah);
+        const CaretPopup right = PlaceCaretPopup(880.0f, 200.0f, lineH, 520.0f, 180.0f, ax, ay, aw, ah);      // the caret at the right edge
+        CHECK(right.x == ax + aw - 520.0f && right.x + 520.0f <= ax + aw && right.y == 200.0f);
+        const CaretPopup wide = PlaceCaretPopup(300.0f, 200.0f, lineH, 2000.0f, 180.0f, ax, ay, aw, ah);      // wider than the app
+        CHECK(wide.x == ax);
+        const CaretPopup sig = PlaceCaretPopup(300.0f, 300.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, true, 2.0f);   // signature help
+        CHECK(sig.above && sig.y == 300.0f - lineH - 30.0f - 2.0f);       // above the line, 2 px clear of it, as before
+        const CaretPopup sig1 = PlaceCaretPopup(300.0f, 90.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, true, 2.0f);   // on line 1
+        CHECK(!sig1.above && sig1.y == 92.0f);                            // no room above (it covered the tabs): under the line
+        const CaretPopup none = PlaceCaretPopup(300.0f, 300.0f, lineH, 220.0f, 900.0f, ax, ay, aw, ah);       // taller than the app
+        CHECK(none.y >= ay);
+        const CaretPopup bad = PlaceCaretPopup(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""),
+                                               std::nanf(""), std::nanf(""), std::nanf(""));
+        CHECK(std::isfinite(bad.x) && std::isfinite(bad.y));
+    }
+    {   // UI round 18: the mark for "more rows than shown" in the completion list and the pickers (FitMoreRowsMark)
+        using namespace okayscriptide;
+        CHECK(FitMoreRowsMark(0, 10, 10, 200.0f, 8.0f).len == 0.0f && FitMoreRowsMark(0, 10, 4, 200.0f, 8.0f).len == 0.0f);   // all shown
+        const MoreRowsMark top = FitMoreRowsMark(0, 10, 40, 200.0f, 8.0f), end = FitMoreRowsMark(30, 10, 40, 200.0f, 8.0f);
+        CHECK(top.y0 == 0.0f && top.len == 50.0f && end.y0 + end.len == 200.0f);
+        const MoreRowsMark tiny = FitMoreRowsMark(500, 10, 5000, 200.0f, 8.0f);
+        CHECK(tiny.len == 8.0f && tiny.y0 > 0.0f && tiny.y0 + tiny.len <= 200.0f);
+        CHECK(FitMoreRowsMark(0, 10, 40, std::nanf(""), 8.0f).len == 0.0f && FitMoreRowsMark(99, 10, 40, 200.0f, 8.0f).y0 == 150.0f);
+    }
+    {   // UI round 18: a shortened label never ends in half a character (okaypanels::HierEllipsize, which the Script Editor's Fit now
+        // uses with "..."; it cut one byte at a time). One pixel a byte here, so the cut is easy to see.
+        auto w1 = [](const std::string& t) { return (float)t.size(); };
+        auto validUtf8 = [](const std::string& t) {
+            for (std::size_t i = 0; i < t.size();) {
+                const unsigned char c = (unsigned char)t[i];
+                const std::size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+                if (n == 0 || i + n > t.size()) return false;
+                for (std::size_t k = 1; k < n; ++k) if (((unsigned char)t[i + k] & 0xC0) != 0x80) return false;
+                i += n;
+            }
+            return true;
+        };
+        auto ends = [](const std::string& t) { return t.size() >= 3 && t.compare(t.size() - 3, 3, "...") == 0; };
+        const std::string accented = "Jos\xC3\xA9" "Mu\xC3\xB1oz\xC3\x89t\xC3\xA9.okay";                 // JoséMuñozÉté.okay
+        const std::string kana = "\xE3\x83\x97\xE3\x83\xAC\xE3\x82\xA4\xE3\x83\xA4\xE3\x83\xBC.okay";   // プレイヤー.okay
+        const std::string emoji = "ship\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80.lua";            // four-byte characters
+        for (const std::string& name : {accented, kana, emoji})
+            for (float maxW = 0.0f; maxW <= (float)name.size() + 2.0f; maxW += 1.0f) {
+                const std::string cut = okaypanels::HierEllipsize(name, maxW, w1, "...", -1.0e30f);
+                CHECK(validUtf8(cut));
+                if (maxW >= (float)name.size()) CHECK(cut == name);
+                else { CHECK(ends(cut)); CHECK(w1(cut) <= std::max(maxW, 3.0f)); CHECK(name.compare(0, cut.size() - 3, cut, 0, cut.size() - 3) == 0); }
+            }
+        CHECK(okaypanels::HierEllipsize(accented, 7.0f, w1, "...", -1.0e30f) == "Jos...");                // one byte of room after "Jos": the two-byte letter is left out whole
+        CHECK(okaypanels::HierEllipsize(accented, 8.0f, w1, "...", -1.0e30f) == "Jos\xC3\xA9...");
+        CHECK(okaypanels::HierEllipsize("abcdefghij", 6.0f, w1, "...", -1.0e30f) == "abc...");            // the same cut as before for plain letters
+        CHECK(okaypanels::HierEllipsize("abcdefghij", -5.0f, w1, "...", -1.0e30f) == "...");              // no room at all: the dots alone, as before
+        // the same answers as dropping one character at a time (the old way), with far fewer measurements
+        int measured = 0;
+        auto counted = [&](const std::string& t) { ++measured; return (float)t.size(); };
+        const std::string longName(4000, 'x');
+        CHECK(okaypanels::HierEllipsize(longName, 103.0f, counted, "...", -1.0e30f) == std::string(100, 'x') + "...");
+        CHECK(measured <= 16);
+        CHECK(okaypanels::HierEllipsize("abcdefghijklmnopqrstuvwxyz", 15.0f, w1) == "abcdefghijkl\xE2\x80\xA6");   // the default "…" is unchanged
+        CHECK(okaypanels::HierEllipsize("abcdefghijklmnopqrstuvwxyz", 8.0f, w1).size() == 26);                       // and so is "under 12 px: not cut"
+    }
     TEST_MAIN_RESULT();
 }

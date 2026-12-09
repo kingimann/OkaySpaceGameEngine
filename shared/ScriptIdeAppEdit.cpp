@@ -153,19 +153,22 @@ bool ScriptIdeApp::Impl::applyFix(const QuickFix& f) {
 void ScriptIdeApp::Impl::drawQuickFixes() {
     Doc* d = activeDoc();
     if (!d || fixes.empty()) { fixesOpen = false; return; }
-    const UI::Vec2 at = d->code.Edit().CaretScreenPosBelow();
     const float rowH = UI::GetTextLineHeight() + 8.0f;
-    float w = 200.0f;
+    float w = px(200.0f);
     for (const QuickFix& f : fixes) w = std::max(w, UI::CalcTextWidth(f.title.c_str()) + 30.0f);
+    if (appW > 0.0f) w = std::min(w, std::max(px(200.0f), appW));   // a long fix is cut to the app's width (Fit below)
     const float h = rowH * (float)fixes.size() + 8.0f;
+    const okayscriptide::CaretPopup at = caretBox(d->code.Edit(), w, h);   // under the caret; above it at the app's bottom edge
     const auto& fg = PopupBox(at.x, at.y, w, h);
     const UI::Vec2 m = UI::GetMousePos();
     int pick = -1;
     for (std::size_t i = 0; i < fixes.size(); ++i) {
         const float ry = at.y + 4 + rowH * (float)i;
+        const bool hover = m.x >= at.x && m.x < at.x + w && m.y >= ry && m.y < ry + rowH;
         if ((int)i == fixSel) fg->AddRectFilled(UI::Vec2(at.x + 3, ry), UI::Vec2(at.x + w - 3, ry + rowH), kHover, 3.0f);
-        fg->AddText(UI::Vec2(at.x + 12, ry + 4), kText, fixes[i].title.c_str());
-        if (m.x >= at.x && m.x < at.x + w && m.y >= ry && m.y < ry + rowH && UI::IsMouseClicked(0)) pick = (int)i;
+        else if (hover) fg->AddRectFilled(UI::Vec2(at.x + 3, ry), UI::Vec2(at.x + w - 3, ry + rowH), RowHoverFill(), 3.0f);
+        fg->AddText(UI::Vec2(at.x + 12, ry + 4), kText, Fit(fixes[i].title, w - 24.0f).c_str());
+        if (hover && UI::IsMouseClicked(0)) pick = (int)i;
     }
     if (!fixesFresh) {
         if (UI::IsKeyPressed(UI::KeyId_Down)) fixSel = (fixSel + 1) % (int)fixes.size();
@@ -272,12 +275,13 @@ void ScriptIdeApp::Impl::updateSignature(Doc& d) {
 void ScriptIdeApp::Impl::drawSignature(Doc& d) {
     if (sigText.empty()) return;
     UI::CodeEdit& e = d.code.Edit();
-    const UI::Vec2 below = e.CaretScreenPosBelow();
     const float lh = UI::GetTextLineHeight(), rowH = lh + 4.0f;
     const float h = rowH * (sigDoc.empty() ? 1.0f : 2.0f) + 8.0f;
     float w = std::max(UI::CalcTextWidth(sigText.c_str()), UI::CalcTextWidth(sigDoc.c_str())) + 20.0f;
-    w = std::min(w, 520.0f);
-    const float x = below.x, y = below.y - e.LineHeight() - h - 2.0f;
+    w = std::min(w, appW > 0.0f ? std::min(px(520.0f), appW) : px(520.0f));
+    // above the caret's line, 2 px clear of it; under the line when there is no room above (line 1 under the tabs)
+    const okayscriptide::CaretPopup at = caretBox(e, w, h, true, 2.0f);
+    const float x = at.x, y = at.y;
     const auto& fg = PopupBox(x, y, w, h);
     fg->AddText(UI::Vec2(x + 10, y + 4), Rgb(255, 214, 140), Fit(sigText, w - 20).c_str());
     if (!sigDoc.empty()) fg->AddText(UI::Vec2(x + 10, y + 4 + rowH), kDim, Fit(sigDoc, w - 20).c_str());

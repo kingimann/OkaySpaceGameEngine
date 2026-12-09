@@ -351,8 +351,11 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
                 if (UI::MenuItem("Back", "Alt+Left", false, !back.empty())) goBack(false);
                 if (UI::MenuItem("Forward", "Alt+Right", false, !forward.empty())) goBack(true);
                 if (UI::MenuItem("Switch Tab...", "Ctrl+E", false, !docs.empty())) openPicker(K_Switch);
-                if (UI::MenuItem("Toggle Bookmark", "F11", false, d != nullptr)) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
-                if (UI::MenuItem("Bookmarks...", "Shift+F11")) openPicker(K_Bookmarks);
+                {   // while a script is paused F11 and Shift+F11 are Step Into and Step Out (the Run menu), so no key is shown here
+                    const bool stepKeys = cfg.debug && d && d->execLine > 0;
+                    if (UI::MenuItem("Toggle Bookmark", stepKeys ? nullptr : "F11", false, d != nullptr)) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
+                    if (UI::MenuItem("Bookmarks...", stepKeys ? nullptr : "Shift+F11")) openPicker(K_Bookmarks);
+                }
                 UI::EndMenu();
             }
             if (UI::BeginMenu("View")) {
@@ -410,16 +413,14 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
             drawHelpMenu();
             UI::EndMenuBar();
         }
-        // Run as, Run and Stop at the right. At another UI scale than 1 (UI round 11) a narrow row gives the toolbar what the menu's
-        // words leave, its Run as list down to 110 px (times the scale), rather than hiding it.
-        float tw = runToolbarWidth();
-        bool showRun = W > sz.menuRunMinW;
-        if (!showRun && uiScale != 1.0f) {
-            const float words = UI::CalcTextWidth("FileEditGoViewRunInsertHelp") + 8.0f * px(16.0f);
-            tw = std::min(tw, W - words);
-            showRun = tw >= sz.runToolbarW - (sz.runAsW - px(110.0f));
-        }
-        if (showRun) drawRunToolbar(X + W - tw, Y, tw, h, modalOpen());
+        // Run as, Run and Stop at the right. A narrow row gives the toolbar what the menu's words leave: the Run as list loses its
+        // "Run as: " and gets narrower before it is left out, and Run and Stop stay (okayscriptide::FitRunToolbar; UI round 18: at
+        // 100% the whole toolbar used to vanish at 680 px and under, and the list cut its own text at every width).
+        const float words = UI::CalcTextWidth("FileEditGoViewRunInsertHelp") + 8.0f * px(16.0f);
+        const float boxExtra = UI::GetFrameHeight() + px(20.0f);   // the list's arrow and the padding on both sides of its text
+        runFit = okayscriptide::FitRunToolbar(sz, uiScale, W, words, d ? UI::CalcTextWidth(runAsPreview(*d).c_str()) : 0.0f,
+                                              UI::CalcTextWidth("Run as: "), boxExtra);
+        if (runFit.show) drawRunToolbar(X + W - runFit.width, Y, runFit.width, h, modalOpen());
     }
     UI::End();
 }
@@ -525,7 +526,11 @@ void ScriptIdeApp::Impl::drawTabs(float X, float Y, float W, float h, bool modal
     if (UI::Begin((pre + "_tabs").c_str(), X, Y, W, h)) {
         std::vector<std::string> labels;
         for (const auto& d : docs) labels.push_back((dirty(*d) ? "* " : "") + d->label);
-        const okayuiapp::TabStripResult r = okayuiapp::DrawTabStrip(X, Y, W, h, labels, active, modal, Fit);
+        std::vector<std::string> tips;   // under the pointer: the file's place in the project (two files may share a name)
+        for (const auto& d : docs) tips.push_back(d->path.empty() ? std::string() : relative(d->path));
+        okayuiapp::TabStripMore more;
+        more.tips = &tips; more.firstShown = &tabFirst; more.scale = uiScale;
+        const okayuiapp::TabStripResult r = okayuiapp::DrawTabStrip(X, Y, W, h, labels, active, modal, Fit, px(4.0f), more);
         if (r.clicked >= 0) active = r.clicked;
         if (r.close >= 0) requestClose(r.close);
     }
@@ -830,6 +835,7 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (ctrl && !alt) UI::GetIO().InputQueueCharacters.resize(0);   // Ctrl+<key> is a shortcut, never typing
     const bool modal = modalOpen();
     keysTaken = false;
+    appX = X; appY = Y; appW = W; appH = H;   // the boxes beside the caret stay inside this rectangle
     auto key = [](UI::KeyId k) { return UI::IsKeyPressed(k, false); };
     Doc* d = activeDoc();
     if (!modal) {
@@ -854,6 +860,10 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
         else if (!ctrl && !shift && key(UI::KeyId_F12) && d) goToDefinition(std::string());
         else if (alt && key(UI::KeyId_Left)) { goBack(false); keysTaken = true; }
         else if (alt && key(UI::KeyId_Right)) { goBack(true); keysTaken = true; }
+        // F11 and Shift+F11 are the debugger's Step Into and Step Out while a script is paused (the Run menu and the Debugger panel
+        // say so); at any other time they are the bookmark keys. The bookmark keys used to come first, so the step keys never worked.
+        else if (shift && key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("out");
+        else if (key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("into");
         else if (shift && key(UI::KeyId_F11)) openPicker(K_Bookmarks);
         else if (key(UI::KeyId_F11) && d) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
         else if (ctrl && !shift && key(UI::KeyId_O)) { folderOpen = true; folderFocus = true; std::snprintf(folderBuf, sizeof folderBuf, "%s", folder.c_str()); }
@@ -866,8 +876,6 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
         else if (ctrl && key(UI::KeyId_F8) && cfg.debug) cfg.debug("pause");
         else if (key(UI::KeyId_F8) && cfg.debug && d && d->execLine > 0) cfg.debug("continue");
         else if (key(UI::KeyId_F10) && cfg.debug && d && d->execLine > 0) cfg.debug("step");
-        else if (shift && key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("out");
-        else if (key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("into");
         else if (ctrl && key(UI::KeyId_F7) && !folder.empty()) startCheckAll();
         else if (key(UI::KeyId_F7) && d) { check(*d); notice = std::to_string(d->problems.size()) + " problems"; }
         else if (shift && key(UI::KeyId_F5)) stopRun();

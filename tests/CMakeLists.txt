@@ -6286,3 +6286,10 @@ if(TARGET okay_player_run)
     add_test(NAME player_run COMMAND test_player_run)
     set_tests_properties(player_run PROPERTIES TIMEOUT 120)
 endif()
+
+# Mesh safety (engine/include/okay/Render/Mesh.hpp, engine/src/Render/MeshShapes.cpp, engine/src/Modeling/PolyOps.cpp): a repeated
+# face number and a bad vertex number in the face tools, the shared triangle budget (Mesh::kMaxTriangles) in Subdivide, Array,
+# Icosphere, Catmull-Clark and loop cut, segment counts of 0 or huge, Box with three sizes, every closed shape facing outward.
+add_executable(test_mesh_safety test_mesh_safety.cpp)
+target_link_libraries(test_mesh_safety PRIVATE okay::engine)
+add_test(NAME mesh_safety COMMAND test_mesh_safety)

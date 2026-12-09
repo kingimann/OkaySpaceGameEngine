@@ -243,9 +243,8 @@ static bool ApplyModifierImpl(const Mesh& in, const MeshModifier& mod, const Mod
             bool ok = true;
             out = ViaPoly(in, [&](modeling::PolyMesh& pm, std::string*) {
                 // Each level multiplies the face count by ~4; refuse a runaway result.
-                long long faces = (long long)pm.faces.size();
-                for (int i = 0; i < levels; ++i) faces *= 4;
-                if (faces > 1500000) {
+                long long faces = 0;
+                if (!modeling::CatmullClarkFits(pm, levels, &faces)) {
                     if (error) *error = "Too many faces for that many levels (" + std::to_string(faces) + ")";
                     return false;
                 }

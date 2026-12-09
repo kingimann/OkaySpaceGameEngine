@@ -299,10 +299,12 @@ std::vector<EdgeChain> OrderChains(const EdgeList& edges) {
 // ---------------------------------------------------------------------------
 EdgeList LoopCut(PolyMesh& pm, int a, int b, int cuts, float position) {
     if (!std::isfinite(position)) return {};
-    if (cuts < 1) cuts = 1;
+    cuts = std::clamp(cuts, 1, kMaxLoopCuts);
     PolyTopology T(pm);
     const Ring r = RingWalk(pm, T, a, b);
     if (r.edges.empty() || r.quads.empty()) return {};
+    // Each cut adds one face per quad of the ring: refuse (mesh unchanged) above the shared budget.
+    if (Mesh::WouldExceedBudget((long long)pm.faces.size() + (long long)r.quads.size() * cuts)) return {};
     const int n = (int)r.edges.size();
     const float pos = std::clamp(position, 0.01f, 0.99f);
     auto frac = [&](int k) { return cuts == 1 ? pos : (float)k / (float)(cuts + 1); };
@@ -677,6 +679,7 @@ int BridgeFaces(PolyMesh& pm, const std::vector<int>& faces, std::string* error)
 // ---------------------------------------------------------------------------
 int SplitEdge(PolyMesh& pm, int a, int b, float t) {
     if (!std::isfinite(t)) return -1;
+    t = std::clamp(t, 0.0f, 1.0f);                      // outside 0..1 the new vertex would leave the edge
     bool any = false;
     for (const PolyFace& f : pm.faces) if (Runs(f, a, b) || Runs(f, b, a)) any = true;
     if (!any) return -1;
@@ -1380,8 +1383,18 @@ PolyMesh CatmullClarkOnce(const PolyMesh& pm) {
 }
 } // namespace
 
+bool CatmullClarkFits(const PolyMesh& pm, int levels, long long* resultFaces) {
+    // Each level multiplies the face count by about 4. Stop counting once over the budget so a huge level
+    // number cannot overflow the sum.
+    long long faces = (long long)pm.faces.size();
+    for (int i = 0; i < levels && !Mesh::WouldExceedBudget(faces); ++i) faces *= 4;
+    if (resultFaces) *resultFaces = faces;
+    return !Mesh::WouldExceedBudget(faces);
+}
+
 PolyMesh CatmullClark(const PolyMesh& pm, int levels) {
     PolyMesh cur = pm;
+    if (!CatmullClarkFits(pm, levels)) return cur;      // refused: the mesh comes back as it was
     for (int i = 0; i < levels; ++i) cur = CatmullClarkOnce(cur);
     return cur;
 }

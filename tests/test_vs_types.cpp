@@ -631,5 +631,56 @@ entry OnStart 0
         CHECK(reqArgs == (std::set<std::string>{"GetVar", "LoadScene", "MoveTowards", "PlayClip", "SetVar"}));
     }
 
+
+    // ---- Checked edits (OkayBuilder Stage 2): a refused edit changes nothing and says why with a fixed code ----
+    {
+        okay::vs::VsEditGraph g;
+        auto refused = [&](const okay::vs::VsEditResult& r, const char* code) {
+            if (r.code != code) std::printf("  expected %s, got '%s' (%s)\n", code, r.code.c_str(), r.message.c_str());
+            return r.code == code && !r.message.empty() && !r.ok();
+        };
+        CHECK(refused(okay::vs::VsAddChecked(g, "NoSuchBlock", 0, 0), "block.unknown"));
+        CHECK(g.nodes.empty() && g.nextId == 1);
+        const auto start = okay::vs::VsAddChecked(g, "OnStart", 0, 0);
+        const auto branch = okay::vs::VsAddChecked(g, "Branch", 0, 0);
+        const auto print = okay::vs::VsAddChecked(g, "Print", 0, 0);
+        const auto add = okay::vs::VsAddChecked(g, "Add", 0, 0);
+        const auto pos = okay::vs::VsAddChecked(g, "GetPosition", 0, 0);
+        const auto old = okay::vs::VsAddChecked(g, "Translate", 0, 0);   // an old name is a known block
+        CHECK(start.ok() && branch.ok() && print.ok() && add.ok() && pos.ok() && old.ok());
+        CHECK(g.find(old.id) && g.find(old.id)->type == "MoveByXYZ");
+        // Flow.
+        CHECK(okay::vs::VsLinkExecChecked(g, start.id, 0, branch.id).ok());
+        CHECK(okay::vs::VsLinkExecChecked(g, branch.id, 1, print.id).ok());   // False
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, branch.id, 2, print.id), "flow.exit.missing"));
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, branch.id, -1, print.id), "flow.exit.missing"));
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, start.id, 0, add.id), "flow.input.missing"));
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, start.id, 0, 99), "block.missing"));
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, 99, 0, print.id), "block.missing"));
+        CHECK(g.execLinks.size() == 2);
+        const int seq = g.add("Sequence", 0, 0);
+        g.find(seq)->arg = "5";
+        CHECK(okay::vs::VsLinkExecChecked(g, seq, 4, print.id).ok());   // a Sequence of 5 has exits 0 to 4
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, seq, 5, print.id), "flow.exit.missing"));
+        // Values.
+        CHECK(okay::vs::VsLinkDataChecked(g, print.id, 0, add.id, 0).ok());
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, branch.id, 1, add.id, 0), "wire.input.missing"));
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, print.id, 0, add.id, 1), "wire.output.missing"));
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, branch.id, 0, pos.id, 0), "wire.type.mismatch"));   // a position is not true or false
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, add.id, 0, add.id, 0), "wire.loop"));
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, add.id, 0, 99, 0), "block.missing"));
+        CHECK(g.dataLinks.size() == 1);
+        // A function block's pins come from its signature.
+        const int fn = g.add("FunctionStart", 0, 0);
+        g.find(fn)->arg = "Hurt(amount: Number) -> left: Number";
+        const int call = g.add("CallFunction", 0, 0);
+        g.find(call)->arg = "Hurt";
+        CHECK(okay::vs::VsLinkDataChecked(g, call, 0, add.id, 0).ok());
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, call, 1, add.id, 0), "wire.input.missing"));
+        CHECK(okay::vs::VsLinkDataChecked(g, add.id, 0, call, 0).ok());
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, add.id, 1, call, 1), "wire.output.missing"));
+        CHECK(okay::vs::VsExitCount(*g.find(branch.id)) == 2 && okay::vs::VsExitCount(*g.find(add.id)) == 0);
+    }
+
     TEST_MAIN_RESULT();
 }

@@ -9,7 +9,10 @@
 #include "okay/VisualScript/NodeGraph.hpp"
 #include "okay/VisualScript/NodeAliases.hpp"    // CanonicalNodeType: renamed blocks load as their current name
 #include "okay/VisualScript/QuickBlocks.hpp"
+#include "okay/VisualScript/VsApi.hpp"
+#include "okay/VisualScript/VsBuiltins.hpp"
 #include "okay/VisualScript/VsCustomNodes.hpp"
+#include "okay/VisualScript/VsNodeRegistry.hpp"
 #include "okay/VisualScript/VsDecl.hpp"
 #include "okay/VisualScript/VsTypes.hpp"
 #include "okay/VisualScript/VsValue.hpp"
@@ -467,6 +470,12 @@ public:
         for (const auto& n : nodes) maxId = std::max(maxId, n.id);
         return nextId > maxId + 1 ? nextId : 0;
     }
+    /// A block's `node` line as the file has it: "node <id> <type> <text field>".
+    static std::string NodeLine(const VsEditNode& n) {
+        std::string line = "node " + std::to_string(n.id) + ' ' + n.type;
+        if (!n.arg.empty()) line += ' ' + (n.type == "Const" ? VsConstField(n.arg) : okay::vs::QuoteIfNeeded(n.arg));
+        return line;
+    }
     std::string toText() const {
         std::ostringstream o;
         o << kHeaderLine << "\n";
@@ -474,9 +483,7 @@ public:
         o << nodeLibText();
         o << declText();
         for (const auto& n : nodes) {
-            o << "node " << n.id << ' ' << n.type;
-            if (!n.arg.empty()) o << ' ' << (n.type == "Const" ? VsConstField(n.arg) : okay::vs::QuoteIfNeeded(n.arg));
-            o << "\n";
+            o << NodeLine(n) << "\n";
             for (const auto& kv : n.pinDefault)
                 if (!kv.second.empty()) o << "default " << n.id << ' ' << kv.first << ' ' << VsLiteral(kv.second) << "\n";
             o << "pos " << n.id << ' ' << VsCoord(n.x) << ' ' << VsCoord(n.y) << "\n";
@@ -770,6 +777,101 @@ inline std::vector<int> VsExecTargets(const VsEditGraph& g, int fromNode, int pi
     std::vector<int> out;
     for (const auto& l : g.execLinks) if (l.from == fromNode && l.pin == pin) out.push_back(l.to);
     return out;
+}
+
+// ---- Checked edits (OkayBuilder Stage 2): the same edits as add / linkExec / linkData, but a call that would make a block or a wire
+// the game cannot use is refused and says why, with a code that never changes, instead of being made. Nothing is changed when one
+// is refused. The plain calls stay as they were (the canvas and old callers use them). ----
+/// What a checked edit says: `ok()`, or a code (block.unknown, block.missing, flow.exit.missing, flow.input.missing,
+/// wire.input.missing, wire.output.missing, wire.type.mismatch, wire.loop) and words for a person. `id` is the new block's id.
+struct VsEditResult {
+    std::string code, message;
+    int id = -1;
+    bool ok() const { return code.empty(); }
+};
+inline VsEditResult VsEditRefused(std::string code, std::string message) { VsEditResult r; r.code = std::move(code); r.message = std::move(message); return r; }
+
+/// True when the game can build a block of `type`: a block in the table, a Quick block, an engine-API block, a text-script builtin,
+/// an escape-hatch block, an old name of one of those, or a custom block whose script is loaded.
+inline bool VsKnownBlockType(const std::string& type) {
+    if (type.empty()) return false;
+    if (okay::vs::IsCustomNodeType(type)) { okay::vs::VsNodeInfo info; return okay::vs::CustomVsNodeInfo(type, info); }
+    return okay::vs::SignatureFor(type) != nullptr;
+}
+/// How many flow exits block `n` has: the game builds the block from its own line and says (the checker counts them the same
+/// way, so a Sequence of 5 has 5 and a Switch has one per case and a Default). -1 when the game cannot build it.
+inline int VsExitCount(const VsEditNode& n) {
+    std::string err;
+    const auto g = okay::vs::NodeGraph::Parse(VsEditGraph::NodeLine(n) + "\n", &err);
+    if (!g) return -1;
+    for (int i = 0; i < g->NodeCount(); ++i)
+        if (const okay::vs::VsNode* b = g->Node(i); b && !b->internal && b->fileId == n.id) return b->ExecOutCount();
+    return -1;
+}
+/// How many value inputs (`outputs` false) or outputs a block in graph `g` has: a function block's from its signature, a custom
+/// block's from its script, any other from the pin table. -1 when that is not known.
+inline int VsValuePinCount(const VsEditGraph& g, const VsEditNode& n, bool outputs) {
+    if (IsFunctionNode(n.type)) {
+        okay::vs::FunctionSig sig;
+        if (!VsSigFor(g, n, sig)) return 0;
+        if (n.type == "FunctionStart") return outputs ? (int)sig.params.size() : 0;
+        if (n.type == "Return") return outputs ? 0 : (int)sig.returns.size();
+        return outputs ? (int)sig.returns.size() : (int)sig.params.size();
+    }
+    if (okay::vs::IsCustomNodeType(n.type)) {
+        okay::vs::VsNodeInfo info;
+        if (!okay::vs::CustomVsNodeInfo(n.type, info)) return -1;
+        return outputs ? (int)info.outs.size() : (int)info.ins.size();
+    }
+    const okay::vs::NodeSignature* sig = okay::vs::SignatureFor(n.type);
+    if (!sig) return -1;
+    return outputs ? (int)sig->outs.size() : (int)sig->ins.size();
+}
+inline bool VsHasFlowIn(const VsEditNode& n) {
+    if (okay::vs::IsCustomNodeType(n.type)) { okay::vs::VsNodeInfo info; return okay::vs::CustomVsNodeInfo(n.type, info) && info.execIn; }
+    const okay::vs::NodeSignature* sig = okay::vs::SignatureFor(n.type);
+    return sig && sig->execIn;
+}
+
+/// add(), refused for a type the game cannot build.
+inline VsEditResult VsAddChecked(VsEditGraph& g, const std::string& type, float x, float y) {
+    if (!VsKnownBlockType(type)) return VsEditRefused("block.unknown", "there is no block called '" + type + "'");
+    VsEditResult r;
+    r.id = g.add(type, x, y);
+    return r;
+}
+/// linkExec(), refused when a block is not in the graph, `pin` is not one of `from`'s flow exits, or `to` takes no flow.
+inline VsEditResult VsLinkExecChecked(VsEditGraph& g, int from, int pin, int to) {
+    const VsEditNode* a = g.find(from);
+    const VsEditNode* b = g.find(to);
+    if (!a || !b) return VsEditRefused("block.missing", "block #" + std::to_string(a ? to : from) + " is not in the graph");
+    const int exits = VsExitCount(*a);
+    if (pin < 0 || pin >= exits)
+        return VsEditRefused("flow.exit.missing", "'" + a->type + "' (#" + std::to_string(from) + ") has no flow exit #" + std::to_string(pin + 1) +
+                                                  " (it has " + std::to_string(exits < 0 ? 0 : exits) + ")");
+    if (!VsHasFlowIn(*b))
+        return VsEditRefused("flow.input.missing", "'" + b->type + "' (#" + std::to_string(to) + ") gives a value; flow does not go into it");
+    g.linkExec(from, pin, to);
+    return {};
+}
+/// linkData(), refused when a block is not in the graph, a pin number is not one the block has, the value cannot mean what the
+/// input expects (the same rule the canvas uses, PinCompatible), or a block would read its own output.
+inline VsEditResult VsLinkDataChecked(VsEditGraph& g, int consumer, int inPin, int producer, int outPin) {
+    const VsEditNode* c = g.find(consumer);
+    const VsEditNode* p = g.find(producer);
+    if (!c || !p) return VsEditRefused("block.missing", "block #" + std::to_string(c ? producer : consumer) + " is not in the graph");
+    if (consumer == producer) return VsEditRefused("wire.loop", "'" + c->type + "' (#" + std::to_string(consumer) + ") cannot read its own output");
+    const int ins = VsValuePinCount(g, *c, false), outs = VsValuePinCount(g, *p, true);
+    if (inPin < 0 || (ins >= 0 && inPin >= ins))
+        return VsEditRefused("wire.input.missing", "'" + c->type + "' (#" + std::to_string(consumer) + ") has no input #" + std::to_string(inPin + 1));
+    if (outPin < 0 || (outs >= 0 && outPin >= outs))
+        return VsEditRefused("wire.output.missing", "'" + p->type + "' (#" + std::to_string(producer) + ") has no output #" + std::to_string(outPin + 1));
+    const okay::vs::PinType from = VsOutPinType(g, producer, outPin), to = VsInPinType(g, consumer, inPin);
+    if (!okay::vs::PinCompatible(from, to))
+        return VsEditRefused("wire.type.mismatch", std::string("a ") + okay::vs::PinTypeName(from) + " value cannot go into a " +
+                                                   okay::vs::PinTypeName(to) + " input");
+    g.linkData(consumer, inPin, producer, outPin);
+    return {};
 }
 
 // ---- Copy and paste ----

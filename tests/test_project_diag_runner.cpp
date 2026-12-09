@@ -5,10 +5,13 @@
 // still reaches the list, merged with the scene's own problems without doubles.
 #include "test_framework.hpp"
 #include "ProjectDiagRunner.hpp"
+#include "island_scene.hpp"
 #include <Okay.hpp>
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <thread>
 
@@ -68,6 +71,84 @@ int main() {
         CHECK(CountCode(run.Items(), "asset.db.missing") == 0);
         { oked::ProjectDiagRunner gone; gone.Tick(scene, 1, root.generic_string(), 0.0); }   // destroyed with its pass running
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
+
+    RUN_SUITE("the scene hash notices every kind of change the scene's checks read");
+    {
+        Scene scene;
+        GameObject* a = scene.CreateGameObject("A");
+        GameObject* b = scene.CreateGameObject("B");
+        auto* mr = a->AddComponent<MeshRenderer>();
+        auto* sr = b->AddComponent<SpriteRenderer>();
+        auto* sc = a->AddComponent<ScriptComponent>();
+        auto* vs = b->AddComponent<VisualScriptComponent>();
+        auto* ft = b->AddComponent<FollowTarget2D>();
+        auto* cam = a->AddComponent<Camera>();
+        auto* sm = b->AddComponent<AnimStateMachine>();
+        auto* nav = a->AddComponent<NavMeshSurface>();
+        std::uint64_t last = oked::ProjectDiagRunner::SceneHash(scene);
+        CHECK(last == oked::ProjectDiagRunner::SceneHash(scene));   // the same scene, the same hash
+        auto changed = [&](const char* what, const std::function<void()>& edit) {
+            edit();
+            const std::uint64_t h = oked::ProjectDiagRunner::SceneHash(scene);
+            if (h == last) std::printf("  not noticed: %s\n", what);
+            CHECK(h != last);
+            last = h;
+        };
+        changed("rename", [&] { a->name = "A2"; });
+        changed("deactivate", [&] { b->active = false; });
+        changed("mesh path", [&] { mr->meshPath = "Models/rock.obj"; });
+        changed("sprite texture", [&] { sr->texture = "Textures/a.png"; });
+        changed("script path", [&] { sc->SetPath("Scripts/a.okay"); });
+        changed("script text", [&] { sc->SetSource("fn start() {}"); });
+        changed("visual script path", [&] { vs->SetPath("Scripts/b.okayvs"); });
+        changed("follow target", [&] { ft->target = "A2"; });
+        changed("main camera", [&] { cam->main = !cam->main; });
+        changed("state count", [&] { sm->states.emplace_back(); });
+        changed("nav mesh path", [&] { nav->navPath = "Nav/a.nav"; });
+        changed("added object", [&] { scene.CreateGameObject("C"); });
+        changed("added component", [&] { b->AddComponent<MeshRenderer>(); });
+        changed("removed component", [&] { a->RemoveComponent(nav); });
+        changed("removed object", [&] { scene.DestroyImmediate(b); });
+    }
+
+    RUN_SUITE("the scene hash is worked out at most every 0.25 s, and a change is still picked up within that time");
+    {
+        Scene scene;
+        GameObject* a = scene.CreateGameObject("A");
+        oked::ProjectDiagRunner run;
+        run.refreshSeconds = 1000.0;
+        int calls = 0;
+        auto hash = [&] { ++calls; return oked::ProjectDiagRunner::SceneHash(scene); };
+        double t = 100.0;
+        run.Tick(scene, hash, "", t);                              // the first tick always checks
+        CHECK(calls == 1);
+        for (int f = 1; f <= 60; ++f) run.Tick(scene, hash, "", t + f / 60.0);   // one second at 60 frames a second
+        CHECK(calls <= 5);                                         // before: 61
+        CHECK(run.SceneHashesWorkedOut() == calls);
+        t += 1.0;
+        a->name = "Missing camera?";                               // an edit nobody announced
+        bool seen = false;
+        for (int f = 1; f <= 16 && !seen; ++f) { run.Tick(scene, hash, "", t + f / 60.0); seen = calls > 5; }
+        CHECK(seen);                                                // within 16 frames (0.27 s)
+        const int passCalls = calls;
+        run.Tick(scene, hash, "", t + 0.3);
+        CHECK(calls == passCalls);                                  // not again straight away
+    }
+
+    RUN_SUITE("cost of the scene hash on the island (446 objects): what the Problems list did every frame");
+    {
+        Scene scene;
+        islandscene::Build(scene);
+        const int n = 200;
+        std::uint64_t sink = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < n; ++i) sink ^= oked::ProjectDiagRunner::SceneHash(scene);
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / n;
+        std::printf("  SceneHash: %.1f us per call on %zu objects (sink %llu); at 60 frames a second %.2f ms per second before, "
+                    "at most %.2f ms now\n", us, scene.Objects().size(), (unsigned long long)(sink & 1), us * 60 / 1000.0,
+                    us * 4 / 1000.0);
+        CHECK(us > 0.0);
     }
 
     std::error_code ec;

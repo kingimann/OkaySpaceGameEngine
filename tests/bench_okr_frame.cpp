@@ -13,6 +13,8 @@
 //          bench_okr_frame --trees 600 --frames 60 --size 1072x473
 //          bench_okr_frame --moving                the camera moves every frame (no cached shadow views)
 //          bench_okr_frame --backend gl --views    --profile, and each view (pass) of the last frame on a line of its own
+//          bench_okr_frame --save DIR              the last frame of each variant as DIR/<variant>.png and .rgba (raw
+//                                                  RGBA8 rows, for comparing two runs byte by byte; never into the repo)
 //          bench_okr_frame --quality 1             the Medium level (0 Low .. 3 Ultra); without it no level is chosen,
 //                                                  which is how the editor starts: every feature on, ray tracing included
 // Each line is one variant of the scene: plain, with the sea, with fog, with both, and without the trees (what the
@@ -24,12 +26,14 @@
 #include "island_scene.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
+#include "okay/Core/ImageWrite.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -49,6 +53,7 @@ struct Args {
     Backend backend = Backend::Noop;
     int frames = 30, warmup = 10, w = 1072, h = 473, trees = 300;
     bool profile = false, moving = false, views = false;
+    std::string save;   // a folder for the last frame's picture ("" = none)
     int quality = -1;   // -1: no level chosen (the renderer as it ships: every feature on); 0 Low .. 3 Ultra
 };
 
@@ -80,6 +85,11 @@ void Run(OkayRenderer& r, const Args& a, const Variant& v) {
         const std::uint32_t* px = r.RenderScene(s, vp, eye, a.w, a.h, clear, nullptr, 4);
         const auto t1 = std::chrono::steady_clock::now();
         if (!px) { std::printf("  %-14s RenderScene failed\n", v.name); return; }
+        if (!a.save.empty() && f == a.warmup + a.frames - 1) {
+            const std::string base = a.save + "/" + v.name;
+            std::ofstream(base + ".rgba", std::ios::binary).write(reinterpret_cast<const char*>(px), (std::streamsize)a.w * a.h * 4);
+            ImageWrite::WritePNG(base + ".png", a.w, a.h, 4, reinterpret_cast<const std::uint8_t*>(px));
+        }
         if (f < a.warmup) continue;
         ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
         st = sc->LastStats();
@@ -127,6 +137,7 @@ int main(int argc, char** argv) {
         else if (k == "--trees") { a.trees = std::max(0, std::atoi(v)); ++i; }
         else if (k == "--size") { if (std::sscanf(v, "%dx%d", &a.w, &a.h) != 2) { a.w = 1072; a.h = 473; } ++i; }
         else if (k == "--quality") { a.quality = std::min(std::max(std::atoi(v), 0), DisplaySettings::kQualityLevels - 1); ++i; }
+        else if (k == "--save") { a.save = v; ++i; }
         else if (k == "--profile") a.profile = true;
         else if (k == "--views") a.profile = a.views = true;   // --profile, and every view of the last frame on its own line
         else if (k == "--moving") a.moving = true;

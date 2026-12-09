@@ -2062,6 +2062,13 @@ void TestClaudeConnect(const TempDir& tmp) {
 
 // ---- World Building through the commands, the registry, and the agent's stability ------------------------------------
 
+/// world.check finds nothing; what it found is printed when it does.
+bool CheckIsClean(Driver& d, const char* params = "{}") {
+    const Result r = d.Run("world.check", params);
+    if (r.ok && !d.D(r, "ok")->boolean) std::cout << "  left: " << json::Write(*d.D(r, "issues")).substr(0, 900) << "\n";
+    return r.ok && d.D(r, "ok")->boolean;
+}
+
 void TestWorld(Driver& d, const TempDir& tmp) {
     RUN_SUITE("World Building commands: place a level in one undo step, read it back, the ground, the check and its fix, sky and fog, the Scene view camera");
     CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
@@ -2150,9 +2157,7 @@ void TestWorld(Driver& d, const TempDir& tmp) {
         CHECK(!automation::Commands().Run(d.host, "world.scatter", J(R"({"terrain":"Land","minScale":2,"maxScale":1})")).ok);
         r = d.Run("world.objects", R"({"kind":"Foliage"})");
         CHECK(r.ok && d.D(r, "total")->number == 1);
-        r = d.Run("world.check");
-        if (r.ok && !d.D(r, "ok")->boolean) std::cout << "  left: " << json::Write(*d.D(r, "issues")).substr(0, 900) << "\n";
-        CHECK(r.ok && d.D(r, "ok")->boolean);   // the plants and the far terrain raise no false alarm
+        CHECK(CheckIsClean(d));   // the plants and the far terrain raise no false alarm
     }
 
     // Stage 2: land, water, roads, buildings and streets as commands, each one undo step; a whole plan in one world.build.
@@ -2179,9 +2184,7 @@ void TestWorld(Driver& d, const TempDir& tmp) {
         before = d.ed.UndoDepth();
         r = d.Run("world.street", R"({"road":"Main Street","name":"Shop","width":8,"depth":6,"max":12,"seed":3})");
         CHECK(r.ok && d.D(r, "built")->number >= 8 && d.ed.UndoDepth() == before + 1);
-        r = d.Run("world.check", R"({"max":5})");
-        if (r.ok && !d.D(r, "ok")->boolean) std::cout << "  left: " << json::Write(*d.D(r, "issues")).substr(0, 900) << "\n";
-        CHECK(r.ok && d.D(r, "ok")->boolean);
+        CHECK(CheckIsClean(d, R"({"max":5})"));
         r = d.Run("world.building", R"({"name":"Hall","position":[-22,0,-22],"width":10,"depth":8,"floors":2,"door":"east","roof":"hip","wallColor":"#d8c8a8"})");
         if (r.ok) std::cout << "  world.building: " << json::Write(r.data).substr(0, 400) << "\n";
         CHECK(r.ok && d.D(r, "doorFacing")->array[0].number == 1 && d.D(r, "parts")->number > 10 && std::fabs(d.D(r, "box")->Get("min")->array[1].number) < 0.02);

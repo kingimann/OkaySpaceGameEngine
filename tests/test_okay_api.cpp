@@ -36,6 +36,13 @@ static const float kDt = 1.0f / 60.0f;
 
 static bool Near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
 
+/// Report a script's load error, start the scene and run one frame.
+static void StartScene(Scene& s, const std::string& loadError) {
+    if (!loadError.empty()) std::printf("  okayscript: %s\n", loadError.c_str());
+    s.Start();
+    s.Update(kDt);
+}
+
 // ---- One scene, every area ----
 static void SceneEveryArea() {
     okayapi::ResetServices();
@@ -141,10 +148,7 @@ static void SceneEveryArea() {
         "function count() { every_count = every_count + 1; }\n"
         "function on_ping(p) { heard = p; }\n"
         "function on_hit_begin(other) { if (Okay.Objects.name(other) == \"Floor\") hit = 1; }\n", &err));
-    if (!err.empty()) std::printf("  okayscript: %s\n", err.c_str());
-
-    s.Start();
-    s.Update(kDt);
+    StartScene(s, err);
 
     auto G = [&](const char* n) { return sc->VM()->GetGlobal(n); };
     // Objects and Transform
@@ -222,9 +226,7 @@ static void WorldArea() {
         "    Okay.World.place(\"mesh:Pine\", vec3(5, 0, -5), true);\n"
         "    foreach (var p in Okay.World.problems(5)) { lines = lines + 1; }\n"
         "}\n", &err));
-    if (!err.empty()) std::printf("  okayscript: %s\n", err.c_str());
-    s.Start();
-    s.Update(kDt);
+    StartScene(s, err);
     auto G = [&](const char* n) { return sc->VM()->GetGlobal(n); };
     CHECK(Near(G("h").AsFloat(), 0.5f, 0.01f) && Near(G("slope").AsFloat(), 0.0f, 0.5f) && !G("edge").AsBool());
     GameObject* tree = s.Find("Tree");

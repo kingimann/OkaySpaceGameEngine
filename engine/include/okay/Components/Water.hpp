@@ -399,6 +399,13 @@ public:
     }
     /// The travelling waves the Ocean and Calm styles add (the renderer sums the same waves per pixel).
     const waves::Field& WavesNow() const { return FieldNow(); }
+    /// How the waves' pattern travels as a whole (water-local metres per second of water time; waves::PatternFlow): the
+    /// renderer's motion picture carries the water's look by it. Classic: none.
+    waves::PatternFlow PatternFlowNow() const {
+        if (style == WaveStyle::Spectrum) return OceanNow().Flow();
+        if (style == WaveStyle::Classic) return waves::PatternFlow{};
+        return FieldNow().Flow();
+    }
 private:
     void DisplaceNow(float x0, float z0, float& x, float& y, float& z) const {
         if (style == WaveStyle::Spectrum) OceanNow().Displace(x0, z0, m_time, x, y, z);

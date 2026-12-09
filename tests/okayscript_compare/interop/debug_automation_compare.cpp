@@ -245,6 +245,83 @@ int main() {
     ReportCount("registries", n, bad);
     std::printf("commands added: %d, runs that would go on: %d, refused: %d\n", added, ran, refused);
 
+    // ---- numbers that are too large for a float (the engine keeps numbers as floats): a Number and each part of a
+    // Vec3 must be finite as a float too, whichever form the Vec3 has; an Integer and an Any are not checked that way.
+    // Around FLT_MAX (3.4028234664e38): a double up to half a step above it still rounds to FLT_MAX, the next one is
+    // infinity as a float.
+    bad = 0;
+    n = 0;
+    int tooLarge = 0, fits = 0;
+    {
+        Registry reg;
+        const uint64_t h = okay_debug_auto_new();
+        Command c;
+        c.name = "scene.place";
+        c.handler = [](Call&) { return Result::Ok(); };
+        struct P { const char* name; ParamType type; };
+        for (const P& d : {P{"speed", ParamType::Number}, P{"count", ParamType::Integer}, P{"position", ParamType::Vec3}, P{"extra", ParamType::Any}}) {
+            Param q;
+            q.name = d.name;
+            q.type = d.type;
+            c.params.push_back(q);
+        }
+        reg.Add(c);
+        const std::string t = CommandText(c);
+        okay_debug_auto_add(h, CBytes(t), t.size());
+        const double values[] = {0.0, 1.5, -2.0, 1e-50, 3.4e38, 3.4028234664e38, 3.4028235e38, 3.4028235677973362e38, 3.4028235677973366e38,
+                                 3.402823568e38, 3.5e38, -3.4028235677973362e38, -3.4028235677973366e38, -3.5e38, 1e39, -1e39, 1e308,
+                                 1.7976931348623157e308, -1.7976931348623157e308};
+        std::vector<json::Value> all;
+        for (const double v : values) {
+            const json::Value num = json::Value::Num(v);
+            for (const char* key : {"speed", "count", "extra"}) all.push_back(json::Value::Obj().Set(key, num));
+            for (int at = 0; at < 3; ++at) {
+                json::Value o = json::Value::Obj(), a = json::Value::Arr();
+                const char* keys[3] = {"x", "y", "z"};
+                for (int i = 0; i < 3; ++i) {
+                    o.Set(keys[i], i == at ? num : json::Value::Num(i + 1));
+                    a.Push(i == at ? num : json::Value::Num(i + 1));
+                }
+                all.push_back(json::Value::Obj().Set("position", o));
+                all.push_back(json::Value::Obj().Set("position", a));
+                all.push_back(json::Value::Obj().Set("position", a).Set("speed", num));
+            }
+        }
+        for (size_t i = 0; i < all.size(); ++i) {
+            const json::Value& params = all[i];
+            const std::string pj = json::Write(params);
+            const std::string said = Registry::Validate(c, params);
+            if (said.find("finite number") != std::string::npos) ++tooLarge;
+            if (said.empty()) ++fits;
+            ++n;
+            if (!SameTextShown(said, CBufferText([&](uint8_t* o, uint64_t room) {
+                    return okay_debug_auto_validate(h, CBytes(c.name), c.name.size(), CBytes(pj), pj.size(), o, room);
+                }), "validate a large number", (int)i)) ++bad;
+            TestHost host;
+            const Result r = reg.Run(host, c.name, params);
+            ++n;
+            if (!SameTextShown(r.ok ? std::string() : json::Write(r.ToJson()), CBufferText([&](uint8_t* o, uint64_t room) {
+                    return okay_debug_auto_run_check(h, CBytes(c.name), c.name.size(), CBytes(pj), pj.size(), host.editor, host.scenePresent,
+                                                     host.playing, o, room);
+                }), "run with a large number", (int)i)) ++bad;
+            Call call(host, params);
+            for (const char* key : {"speed", "position"}) {
+                float v[3];
+                call.Vec(key, v, 1.0f, 2.0f, 3.0f);
+                const std::string want = call.Str(key, "def") + "\x1f" + Hex(call.Num(key, -1.5)) + "\x1f" + std::to_string(call.Int(key, -7)) + "\x1f" +
+                                         (call.Bool(key, true) ? "1" : "0") + "\x1f" + HexBits(v[0]) + "\x1f" + HexBits(v[1]) + "\x1f" + HexBits(v[2]);
+                const std::string k = key;
+                ++n;
+                if (!SameTextShown(want, CBufferText([&](uint8_t* o, uint64_t room) {
+                        return okay_debug_auto_call_get(CBytes(pj), pj.size(), CBytes(k), k.size(), o, room);
+                    }), "call with a large number", (int)i)) ++bad;
+            }
+        }
+        okay_debug_auto_free(h);
+    }
+    ReportCount("large numbers", n, bad);
+    std::printf("parameters that fit: %d, refused as not finite: %d\n", fits, tooLarge);
+
     // ---- jobs
     bad = 0;
     n = 0;

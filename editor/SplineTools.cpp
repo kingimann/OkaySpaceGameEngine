@@ -6,6 +6,7 @@
 #include "ConsolePanel.hpp"     // ConsoleLog
 #include "EditorWidgets.hpp"    // AccentCol
 #include "MainShared.hpp"       // g_snap, g_snapSize, g_gizmoLocal, GetThumb
+#include "okay/Scene/WorldBuild.hpp"   // GroundAt
 #include "okay/Components/LineRenderer.hpp"
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/Spline.hpp"
@@ -269,9 +270,9 @@ void CurvePoints(const Spline& sp, std::vector<Vec3>& pts, std::vector<float>& t
 
 // The ground under a world point (colliders and terrain), ignoring `self`.
 bool GroundBelow(Scene& sc, const Vec3& at, GameObject* self, Vec3& out) {
-    const RaycastHit3D h = sc.physics3D().Raycast(sc, at + Vec3{0, 60, 0}, {0, -1, 0}, 400.0f, self, Physics3D::kAllLayers, false);
-    if (!h.hit) return false;
-    out = h.point;
+    const okay::world::GroundHit g = okay::world::GroundAt(sc, at.x, at.z, self, at.y + 60.0f);   // the engine's one ground query
+    if (!g.hit) return false;
+    out = Vec3{at.x, g.height, at.z};
     return true;
 }
 

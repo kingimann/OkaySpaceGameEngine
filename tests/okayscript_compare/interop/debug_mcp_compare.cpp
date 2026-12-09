@@ -32,6 +32,7 @@ typedef const uint8_t* (OKAY_C* HookFn)(uint64_t user, int32_t kind, const uint8
 
 extern "C" {
 OKAY_C uint64_t okay_debug_mcp_new(const uint8_t* a, uint64_t na, const uint8_t* b, uint64_t nb, const uint8_t* c, uint64_t nc);
+OKAY_C void okay_debug_mcp_world_notes(uint64_t h, const uint8_t* t, uint64_t nt);
 OKAY_C void okay_debug_mcp_free(uint64_t h);
 OKAY_C bool okay_debug_mcp_add(uint64_t h, const uint8_t* c, uint64_t nc);
 OKAY_C bool okay_debug_mcp_alias(uint64_t h, const uint8_t* a, uint64_t na, const uint8_t* t, uint64_t nt);
@@ -344,6 +345,13 @@ void Build(Pair& p, InputRandom& r) {
     if (r.Below(4) == 0) o.instructions = "Say \"hi\".";
     p.h = okay_debug_mcp_new(CBytes(o.serverName), o.serverName.size(), CBytes(o.serverVersion), o.serverVersion.size(), CBytes(o.instructions),
                              o.instructions.size());
+    // The command table's world notes (Registry::WorldNotes): in the engine EngineRegistrySummary writes them; here a
+    // fixed text on half of the servers, handed to the port as text. They follow the default instructions.
+    if (r.Below(2) == 0) {
+        static const std::string notes = "World facts: 1 unit = 1 metre, +Y is up.\nUse \"world_place\".";
+        p.cpp.reg.SetWorldNotes(+[](const Registry&) { return notes; });
+        okay_debug_mcp_world_notes(p.h, CBytes(notes), notes.size());
+    }
     const uint32_t count = 3 + r.Below(10);
     for (uint32_t i = 0; i < count; ++i) {
         const Command c = MakeCmd(r, kNames[r.Below(12)]);

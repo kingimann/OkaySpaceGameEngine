@@ -140,10 +140,10 @@ Graphs are saved as `.okayvs` text (OkayVS); about 250 node types across eight n
   - 14.6.1 Actions component - `Components/ActionList` - triggers (start, update, key, collision, click, trigger, mouse), conditions, instructions, extra handlers
   - 14.6.2 Actions to graph - `VisualScript/ActionGraph` - an older Actions component becomes an `.okayvs` graph that behaves the same
   - 14.6.3 Actions step library as nodes - `VisualScript/NodesActions` - Action, Actions, Condition, Delay nodes running a private list
-  - 14.6.4 Actions editor widgets - `editor/main.cpp` (`DrawSimpleRules`), `editor/ActionsTable.hpp` (step catalogs `kCondOps` / `kInstrOps`), `editor/ActionsEditor.cpp` (`DrawActionItem`, pickers) - WHEN / DO rule editor and the Inspector Actions card
+  - 14.6.4 Actions editor widgets - `editor/ActionsTable.hpp` (step catalogs `kCondOps` / `kInstrOps`), `editor/ActionsEditor.cpp` (`DrawActionItem`, pickers) - the Inspector Actions card. The WHEN / DO rule cards (`DrawSimpleRules`, `editor/main.cpp`) are still in the file but nothing calls them (checked 2026-12-09); to be deleted, see `docs/design/okaybuilder_audit.md`
   - 14.6.5 Custom Actions library - `editor/main.cpp` (~2115-2406) - reusable action templates saved globally
   - 14.6.6 No-code gameplay components - `Components/NoCode` - Collectible, Damage On Touch, Teleporter, Jump Pad, Trigger Zone
-  - 14.6.7 Retired Flow Graph window - `editor/main.cpp` (`DrawFlowGraph` ~23127-24191) - kept in the file, never called
+  - 14.6.7 Retired Flow Graph window - gone: `DrawFlowGraph` is no longer in `editor/main.cpp` (checked 2026-12-09)
 - **Code:** `Components/ActionList`, `VisualScript/ActionGraph`, `VisualScript/NodesActions`, `Components/NoCode`, `editor/main.cpp`
 - **API:** `ActionList::Trigger`, `ActionList::Item`, `vs::ActionListToGraph`, `vs::ActionTriggerToEvent`; Collectible, DamageOnTouch, Teleporter, JumpPad, TriggerZone components
 - **Editor:** Inspector "Actions" card, View > Editors & Tools > Custom Actions, the graph editor's Action / Actions nodes
@@ -181,8 +181,8 @@ Graphs are saved as `.okayvs` text (OkayVS); about 250 node types across eight n
 - **Parts:**
   - 14.8.1 Graph to OkayScript - `editor/VisualScriptModel.hpp` (`CompileToOkayScript`) - live preview beside the canvas, Copy to clipboard
   - 14.8.2 Actions to OkayScript - `editor/ActionExport.hpp` (`ActionListToCode`) - the list's own text passed to `actions_load`, so every step and trigger runs on an Actions component
-  - 14.8.3 OkayScript to Actions - `editor/main.cpp` (~18975-19134) - best-effort import of simple calls
-  - 14.8.4 Script recipes - `editor/main.cpp` (~19135-19491) - one-click starter handlers ("Jump on Space")
+  - 14.8.3 OkayScript to Actions - `editor/ActionsTable.cpp` (`VsCodeToHandlers`, `VsCodeLineToItem`) - best-effort import of simple calls; nothing calls it (checked 2026-12-09); to be deleted, see `docs/design/okaybuilder_audit.md`
+  - 14.8.4 Script recipes - gone: `ScriptRecipes` is no longer in `editor/main.cpp` (checked 2026-12-09); the one-click graphs are `VsRecipes()` (14.1)
 - **Code:** `editor/VisualScriptModel.hpp`, `editor/ActionExport.hpp`, `editor/main.cpp`
 - **API:** menu items in the graph editor (OkayScript preview, Copy); Inspector Actions card conversion buttons
 - **Editor:** Visual Script window preview panel; Inspector Actions card
@@ -215,3 +215,28 @@ Graphs are saved as `.okayvs` text (OkayVS); about 250 node types across eight n
 - **Words:** visual script program, standalone visual script, okay-visual-script, Visual Script (App), node editor program
 - **Seen as:** the program does not open a graph; a block cannot be wired in the app; the app and the editor's window disagree about a graph; a slot does not take a dropped object
 - **Ask me like:** "work on 14.9.2, add the Preview pane back to the Add Block list"
+
+### 14.10 OkayBuilder (guided generation of visual scripts)
+- **System:** OkayBuilder - Makes a visual script from choices and answers: it creates, sets, arranges and wires ordinary blocks in the Visual Script graph by fixed rules (no AI, offline), and can rebuild one part later without losing hand-made changes.
+  Home: `engine/include/okay/VisualScript/Builder/` (planned), `engine/src/VisualScript/Builder/` (planned), `engine/include/okay/VisualScript/Builder/OkayBuilder.hpp` (planned). Entry: `engine/include/okay/VisualScript/Builder/OkayBuilder.hpp`. Doc: `docs/design/okaybuilder.md`. Also called: Build it for me, OkayBuilder rules, generation rules, rule packs, .okayrule, vs.build, okay::vs::builder.
+- **What:** A part of Visual Scripting, not a system beside it (owner, 2026-12-09: "automatically generates visual scripts through guided user selections. This is NOT an AI system"). The user picks what an object should do and answers questions; each chosen rule becomes one section of ordinary blocks, wires, variables, events and functions in the existing editable graph (`VsEditGraph`), with a comment frame, saved as ordinary `.okayvs` and run by the existing runtime. No OkayScript text is made on the way. It grows out of the Recipes, More recipes and Templates lists and the Quick-block body language, which it replaces or extends (rules 19c, 19d).
+- **Parts:**
+  - 14.10.1 Rules - one `.okayrule` data file per behaviour: questions, what it provides and needs, a graph body in the Quick-block body language (extended), and scenarios that prove it; built-in rules compiled into the engine - planned
+  - 14.10.2 Resolver - setup plus registry gives a plan or plain problems: requirements, computed footprints, claims, recorded bans, order - planned
+  - 14.10.3 Writer and gate - checked calls on the editable graph; parse, check by difference, round trip, same output twice, entry order - planned
+  - 14.10.4 Sections and regeneration - ownership marks as `#ob` comment lines in the `.okayvs`; a three-way merge per field, pin and wire; tombstones; Keep mine / Use new - planned
+  - 14.10.5 Layout - one lane and one comment frame per section; nothing overlaps after a rebuild - planned
+  - 14.10.6 The page - "Build it for me" in the Visual Script app (`shared/VisualScriptAppBuilder.cpp`, planned): questions, read-only preview, Apply as one undo step, section rows, saved setups, Check, Play; `vs.build` commands - planned
+  - 14.10.7 Mass tests - `tests/test_vs_builder.cpp` with `tests/builder/` (planned): rules alone, interacting pairs, nightly deep runs, proof by difference, mutation checks, shrinking, the case store, the ban list - planned
+  - 14.10.8 Rule packs from other developers - planned, last
+- **Code:** `docs/design/okaybuilder.md`, `docs/design/okaybuilder_audit.md`; grows out of `editor/VisualScriptModel.hpp`, `editor/VisualScriptRecipes.hpp`, `editor/VisualScriptTemplates.hpp`, `editor/VsEditorActions.hpp`, `engine/include/okay/VisualScript/QuickBlocks.hpp`
+- **API:** none yet
+- **Editor:** none yet; planned as a page of the Visual Script window in place of Pick a Recipe and Templates
+- **Docs:** `docs/design/okaybuilder.md` (the design, stages, accepted limits, owner decisions), `docs/design/okaybuilder_audit.md` (what exists, what is reused, what must be improved first, overlaps)
+- **Tests:** none yet
+- **Status:** Planned - design and audit written on 2026-12-09; nothing built, nothing run
+- **Open:** everything; the stages are in the design note, section 11. Owner decisions waiting (the safe default is taken until then): the on-screen label, the block names the first rules use (rule 19g), recipe cards making several real blocks, tidy or removable sections
+- **Related:** 14.1, 14.6, 14.9, 24.3
+- **Words:** okaybuilder, build it for me, guided script, generate a visual script, rule, rule pack, setup, section, regenerate, rebuild a part, keep mine
+- **Seen as:** (nothing shipped yet)
+- **Ask me like:** "work on 14.10.3, write the checked calls on the graph model"

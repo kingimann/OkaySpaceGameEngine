@@ -282,10 +282,13 @@ void simplify(Inst& in, bool floats) {
 // ---- the facts ----
 
 struct Cell {
-    int kind = 0;  // 0 unknown yet, 1 constant, 2 copy of src, 3 many values
-    std::int64_t n = 0;
-    int src = -1;
+    // 16 bytes, not 24 (the fields in this order): propagate keeps two of these per register per block (design note 115)
+    std::int32_t kind;  // 0 unknown yet, 1 constant, 2 copy of src, 3 many values
+    std::int32_t src;
+    std::int64_t n;
+    Cell(int k = 0, std::int64_t value = 0, int from = -1) : kind(k), src(from), n(value) {}
 };
+static_assert(sizeof(Cell) == 16, "a cell is two words");
 const Cell kMany{3, 0, -1};
 
 Cell joinCell(const Cell& a, const Cell& b) {
@@ -477,11 +480,24 @@ bool propagate(Function& f, const std::vector<char>& taken) {
     // Registers that are never written in the function (and are not parameters) hold whatever the stack had:
     // they are not constants either, but they stay "unknown" and are never replaced, which is safe.
     long long budget = static_cast<long long>(n) * 4 + 64;
+    // A block is walked again only when a predecessor's facts changed after its last walk (design note 115): walking
+    // it on the same facts gives the same result, so skipping it changes nothing but the time (each walk copies and
+    // joins a state of every register, and a big function after inlining has thousands of both).
+    long long tick = 0;
+    std::vector<long long> walkedAt(static_cast<std::size_t>(n), -1), changedAt(static_cast<std::size_t>(n), -1);
     bool changed = true;
     while (changed) {
         if (budget-- <= 0) return false;
         changed = false;
         for (int i = 0; i < n; ++i) {
+            bool stale = walkedAt[static_cast<std::size_t>(i)] < 0 && i == 0;
+            for (int p : g.pred[static_cast<std::size_t>(i)])
+                stale = stale || changedAt[static_cast<std::size_t>(p)] > walkedAt[static_cast<std::size_t>(i)] ||
+                        (p == i && changedAt[static_cast<std::size_t>(p)] == walkedAt[static_cast<std::size_t>(i)] &&
+                         walkedAt[static_cast<std::size_t>(i)] >= 0);
+            if (!stale) continue;
+            const long long now = tick++;
+            walkedAt[static_cast<std::size_t>(i)] = now;
             std::vector<Cell> joined;
             bool any = false;
             if (i == 0) {
@@ -509,6 +525,7 @@ bool propagate(Function& f, const std::vector<char>& taken) {
                 outS[static_cast<std::size_t>(i)] = std::move(st);
                 feas[static_cast<std::size_t>(i)] = std::move(fs);
                 ready[static_cast<std::size_t>(i)] = 1;
+                changedAt[static_cast<std::size_t>(i)] = now;
                 changed = true;
             }
         }

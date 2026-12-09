@@ -1423,7 +1423,7 @@ Order in the chain: AO, automatic exposure (multiplied onto the HDR frame), moti
 exposure, tone curve, grading, vignette), depth of field, the look-up table and grain, edge smoothing; TAA after. The
 CPU forms are in `Render/OkayRenderer/CameraEffects.hpp` and `Render/DofMath.hpp` (`ThinLensCoc`); the scene's settings are
 saved as one `postcam` record (key = value) when not the defaults. Samplers: at most two per pass (bloom, bokeh three);
-lit is unchanged. Lens flare: not built (not in this round's list). **DisplaySettings:** the six switches are
+lit is unchanged. Lens flare: built in round 9 (below), between bloom and the uber pass. **DisplaySettings:** the six switches are
 `RendererSwitch` entries (`AutoExposure`, `Bloom`, `ColourGrading`, `DepthOfField`, `MotionBlur`, `FilmGrain`; keys
 `auto_exposure` ... `film_grain`), set by the quality level (exposure, bloom, the look-up table and grain at every level,
 depth of field and motion blur from Medium; each allows what the scene asks for) and read into
@@ -1804,6 +1804,103 @@ Written from: the optical-flow constraint (brightness constancy, B. Horn and B. 
 1981) and least squares, worked out here for a sum of travelling waves; the deep-water dispersion relation w^2 = g k
 (as round 5); the perspective projection of a direction (a point infinitely far moves only with the camera's turning);
 whole numbers in IEEE 754 single precision (24-bit significand) for the packing. Our own code; no other project's code read.
+
+## Round 9: the running waves' TAA smear found and fixed, lens flare (branch `local/okayrenderer-r9`, 2026-12-09)
+
+**Chosen** from round 8's "not done": the smear TAA left on running waves (about 4 grey levels over still waves, cause
+unknown) and lens flare, which round 8 left because it needs a scene setting, a switch, the editor and the saved record:
+all four are done here. The clouds' own drift in the sky's motion (round 8's third gap) is not done (below).
+
+**What existed** (searched with `grep` / `rg` for flare, lens flare, ghost, starburst, halo: nothing in the code; the camera
+effects' plumbing of round `local/okr-post` for the pattern; `find_existing.py lens flare` ran for over 20 minutes on this
+machine and was stopped): the camera effects (`PostPasses::Apply`, `CameraEffectSwitches`, `PostChainSettings`, the
+`postcam` record, the editor's Post-processing panel, the `RendererSwitch` table), TAA (`taa.okayshader`), the water's
+foam (lit `WATER`). Extended in place; no second copy.
+
+**1. The smear's real cause, measured** (a scratch copy of round 8's scene, OpenGL on Mesa llvmpipe, mean grey-level
+difference of the TAA frame against the same frame without anti-aliasing over the near sea): one wave still 0.92, its
+waves running 4.41; **a sea of still waves moved rigidly toward the camera at the wave's phase speed (the same motion on
+screen, about a pixel a frame) 3.69**. So almost all of it was not about the waves: anything moving at a fraction of a
+pixel a frame got it. Ruled out one by one with shader copies (`OKAY_SHADER_DIR`): the history clamp (without it: worse,
+4.73 / 5.46), the sun's glints (water's specular off: 4.59, no change), the foam's break-up pattern (frozen: 4.41 -> 4.03,
+a tenth of it; it stood still while the crests ran through it). The cause: the history is read between its texels every
+frame, and the Catmull-Rom filter loses a little fine detail there; kept frame after frame (weight 0.9), the loss
+compounds: for a pattern 4 pixels across read half a texel off, the filter's response is 0.88 and the history keeps
+0.1 / (1 - 0.9 x 0.88) = 0.49 of the contrast. Lowering the history's weight for moving pixels brought the error down in
+proportion (x 0.7 when moving: 2.25 / 2.88), which confirmed it.
+- **The fix in TAA:** the history counts less the further between its texels it is read: weight x (1 - 0.6 (fx + fy)), f
+  the distance from the nearest texel centre per axis (`TaaSettings::subTexel`, 0.6; 0 the old weight; `u_taa2.y`). 1 for
+  a still picture or motion by whole pixels. 0.5 / 0.6 / 0.8 / 1.0 measured; 0.6 keeps at least 0.36 of the history at
+  the worst place (half a texel off on both axes).
+- **The foam rides the waves:** lit's foam pattern is read at the rest point minus the pattern's drift (`u_waterFlow`:
+  `waves::PatternFlow` x its coherence, the velocity the motion picture carries the water by) x the water's time, so it
+  travels with the crests, with the pattern's motion on (`WaterSettings::patternMotion`, on; any anti-aliasing: the look
+  does not depend on TAA). `OKAY_WATER_PATTERN_MOTION=0` turns both off: `check_backend.py` sets it, since the old
+  renderers' foam stands still (the bench's water scene was DIFFERENT with it, 1.30 % bad; "close" without).
+- **Numbers** (the new step in `okay_renderer_gl`, where the steps before put the jitter elsewhere): one wave still 0.77,
+  moved rigidly 2.22 (4.01 with the old weight), its waves running 2.54 (3.98 with the old weight, the foam already
+  riding); six waves still 0.49, running 2.43 (4.08). Round 8's own step now: carried 2.77 (was 4.57), six waves 1.57
+  (4.24). What is left over the still sea (about 1.5 grey levels) is TAA's softness on anything moving at fractions of a
+  pixel, the same for the rigid sea; less of it would mean less history, so less smoothing of moving edges.
+  Those are single frames. A moving picture's error swings with the frame's place in the jitter cycle (the newest
+  frame counts for more now, and it is drawn up to half a pixel off): the running wave 2.02 to 3.45 over the 8 places,
+  the moved sea 1.87 to 3.25 (old weight: 3.97 to 4.35 and 3.69 to 4.10); at two of the eight places the weighting
+  takes only a fifth off, not a third. The step now takes each number as the mean over a whole cycle (the test's
+  `RunningSeaTaaError`): moved 2.46 to 2.53 (old weight 3.94 to 4.10), running 2.55 to 2.60 (4.11 to 4.26), six waves
+  2.11 to 2.14 (4.32 to 4.37), whatever was drawn before; with single frames it failed on Direct3D 11 (WARP) and with
+  `OKAY_TEST_SHOTS`. Not looked at yet: whether that swing shows as a shimmer on moving water.
+
+**2. Lens flare** (`flare.okayshader`, `PostPasses::RecordLensFlare`; the CPU form in `CameraEffects.hpp`: `SunInPicture`,
+`FlareEdgeFade`, `SunVisibility`, `FlareGhostMag`). In the frame's linear light, after bloom and before the uber pass:
+the light above a threshold (4 in the HDR chain: over the gradient sky's halo, under the sun's disc and a lit bulb; 0.98
+for a frame already in display values) at quarter size, its luma capped at 16; the chain's gaussian ("post blur", reused)
+before the ghosts (the smaller copies would skip texels) and after; five ghosts (copies magnified -0.6, -1.05, 0.45,
+-1.7, -2.6 about the picture's centre, each tinted and read slightly apart for red, green and blue) and a halo (the
+picture mirrored through the centre, spread over a ring of 0.32 picture heights); then the composite adds them x the
+strength, plus the sun's star where the sun is in front of the camera: a soft glow and six spikes with six thinner ones
+between (the aperture's blades), its visibility the share of 16 points on the sun's disc the depth picture shows as sky
+(a wall in front: no star), fading out as the sun leaves the picture by a quarter of it. Six passes at quarter size and
+one at full size; textures bound right before each submit (`AllUnboundDraws` 0).
+- **When it runs:** inside the post chain. On its own it starts the chain only while the sun is in front of the camera and
+  near or in the picture (and the sky is drawn); other bright light (a lamp's bulb) flares whenever the chain runs for
+  something else. A scene with no post effects and no sun in view keeps the plain path.
+- **Settings:** the scene's `post.lensFlare` (on, rule 17) and `lensFlareStrength` (1; 0 to 4), saved in `postcam` as
+  `flare` / `flareStr` only when changed (a file from before loads with the flare on); the editor's Post-processing panel
+  ("Lens Flare", "Flare Strength"); the player's switch "Lens flare" (`RendererSwitch::LensFlare`, key `lens_flare`, on at
+  every level, `OKAY_LENS_FLARE=0`), shown under "Camera" in the editor's Graphics features window;
+  `CameraEffectSwitches::lensFlare`; `Stats::lensFlare`, `Stats::sunStar`. The old renderers have no flare:
+  `okay_renderer_gl` turns it off for its comparisons with them, and `tools/render_bench/check_backend.py` sets
+  `OKAY_LENS_FLARE=0` (9 of 9 scenes "close" or "same" on Linux OpenGL with both round-9 variables set).
+- **Measured** (`okay_renderer_gl`, 192 x 108, the physical sky, the sun up and right of the centre; the frames with and
+  without the flare both through the HDR chain): the star's ring (2 to 10 disc radii) 3.70 grey levels brighter, the
+  ghosts' half of the picture 6.47; with a wall over the sun 0.01 / 0.00; the switch off: 0.000 and the flare not run; the
+  sun behind the camera: neither the flare nor the chain run. On the gradient sky (its disc about 10 in linear light) the
+  ghosts are faint; the physical sky's disc is thousands.
+
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb, `okay_renderer_gl` 648 checks, 0 failures; `okay_renderer` on Noop:
+the flare runs in the chain, off with its switch, the switch follows `DisplaySettings`, `postcam` saved and loaded, an old
+file and a hostile strength; `display_settings`: the switch's key, label, variable and levels; `okayui_editor_panels`: the
+Post-processing panel's two golden pictures redrawn, as they were already out of date since the camera effects' rows
+(Automatic Exposure, Colour Look-up Table, Motion Blur; the new Lens Flare rows fall below the picture); `okr_shaders`,
+`okr_shaders_gl`, `okr_shaders_bgfx` with `flare` in the programs list and precompiled for exported games;
+`water_visuals`; `check_backend.py --expect OpenGL` 9 of 9). The new checks fail before
+round 9: the running wave's error against the still sea (3.98 against a limit of 3.38) and against the old weight (the
+same number before), the flare's differences (0 without it).
+
+**Not done / unverified:** the clouds' own drift in the sky's motion (round 8's gap): the sky's motion quad would need the
+clouds' coverage per pixel to mix the wind's motion in, and the motion pass runs before the clouds are drawn; left for a
+later round. The flare's ghosts and halo come from the bright parts of the picture only (a light off the picture makes no
+ghost); no anamorphic streaks, no dirt texture; the star has one fixed shape (six blades). The TAA weighting trades a
+little smoothing of moving edges for sharpness (not measured as flicker). Direct3D, Vulkan, Metal: unverified (the WARP
+job's margins are guesses of about 25 %); not measured for speed (owner: speed later).
+
+Written from: the Catmull-Rom (cubic convolution, a = -0.5) kernel's frequency response, worked out here; the
+exponential history of TAA as a geometric series; the optical flow of round 8. Lens flare from the physics of a camera
+lens: reflections between glass surfaces make images magnified about the optical axis (the ghosts' positions on the
+line through the light and the picture's centre follow from that), a ring from the mirrored picture, diffraction by an
+aperture's straight blades making spikes at right angles to them; interleaved gradient noise (Jimenez 2014) to turn the
+halo's reads. Our own code and formulation; no other project's code read. The look (a star of six spikes, a row of
+tinted discs) resembles what photographs and many games show; nothing was taken from a particular product.
 
 ## Next: the plan after stage 3 (item 6)
 

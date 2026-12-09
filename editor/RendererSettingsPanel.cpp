@@ -127,6 +127,7 @@ bool DrawRendererSwitches() {
     changed |= DrawSwitch(RendererSwitch::DepthOfField);
     changed |= DrawSwitch(RendererSwitch::MotionBlur);
     changed |= DrawSwitch(RendererSwitch::FilmGrain);
+    changed |= DrawSwitch(RendererSwitch::LensFlare);
     ImGui::TextDisabled("Resolution");
     const int overTime = 3;   // Smooth edges: "Over time" (TAA brings the smaller picture to full size)
     changed |= DrawSwitch(RendererSwitch::RenderScale, RendererSwitch::AntiAliasing, overTime);

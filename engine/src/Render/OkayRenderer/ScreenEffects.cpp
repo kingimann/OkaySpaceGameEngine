@@ -293,7 +293,7 @@ RenderTargetHandle ScreenEffects::ApplyTaa(std::uint16_t& view, TextureHandle fr
     SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
     SamplerDesc linear; linear.clamp = true;
     m_taa.Uniform4("u_taa", 1.0f / (float)outW, 1.0f / (float)outH, H.valid ? s.historyWeight : 0.0f, up ? 1.0f : 0.0f);
-    m_taa.Uniform4("u_taa2", s.sharpen, 0.0f, 0.0f, 0.0f);
+    m_taa.Uniform4("u_taa2", s.sharpen, std::max(s.subTexel, 0.0f), 0.0f, 0.0f);
     m_taa.Uniform4("u_taa3", 1.0f / (float)w, 1.0f / (float)h, up ? jitterX : 0.0f, up ? jitterY : 0.0f);
     // Upscaling reads the frame at its texel centres (exact with either filter) and bilinearly where there is no history.
     m_taa.Texture("cur", frame, up ? linear : nearest);

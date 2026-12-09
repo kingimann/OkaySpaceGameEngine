@@ -27,6 +27,12 @@
 //    motion scaled by the shutter (0.5: half the frame time, a 180 degree shutter), longest kMotionMaxPixels.
 //  * Film grain: per-pixel, per-frame interleaved gradient noise (GrainNoise) turned into noise of mean 0, scaled by the strength
 //    and by sqrt(luma x (1 - luma)) x 2 so it shows most in the mid-tones.
+//  * Lens flare (round 9; flare.okayshader): ghosts are copies of the bright parts magnified by kFlareGhostMag(k) about the
+//    picture's centre (the lens's axis); the sun's star where the sun is in front of the camera (SunInPicture: the
+//    direction projected by the view-projection with w = 0, a point infinitely far), its strength fading out as it
+//    leaves the picture (FlareEdgeFade), its visibility the share of points on its disc the depth picture shows as sky
+//    (SunVisibility, the same 16-point golden-angle spiral as the pass). Written from the physics of reflections
+//    between lens surfaces and diffraction at the aperture, our own formulation.
 // ---------------------------------------------------------------------------------------------------------------------
 #include <algorithm>
 #include <cmath>
@@ -213,6 +219,61 @@ inline float GrainNoise(float x, float y, float frame) {
     const float f = d - std::floor(d);
     const float g = 52.9829189f * f;
     return g - std::floor(g);
+}
+
+// ---- lens flare (round 9) ----
+constexpr int kFlareGhosts = 5;
+constexpr float kFlareHalo = 0.32f;          ///< the halo's radius, picture heights
+/// The bright pass's threshold on the frame's linear light (the HDR chain): above a sky's brightest parts (the gradient
+/// sky's halo next to the sun is about 2.5), below the sun's disc (about 10) and a lit lamp's bulb.
+constexpr float kFlareThresholdHdr = 4.0f;
+constexpr float kFlareThresholdLdr = 0.98f;  ///< ... on a frame already in display values (the scene's tone curve off)
+constexpr float kFlareSunStar = 0.5f;        ///< the sun's star: its light x this x the strength
+/// Ghost k's magnification about the centre (negative: across the centre from the light; flare.okayshader's table).
+inline float FlareGhostMag(int k) {
+    static const float kMag[kFlareGhosts] = {-0.6f, -1.05f, 0.45f, -1.7f, -2.6f};
+    return kMag[std::min(std::max(k, 0), kFlareGhosts - 1)];
+}
+
+/// Where the sun is in the picture: `vp` the view-projection (column-major, OpenGL clip space), `toSun` the direction
+/// toward the sun, `discRadians` its disc's angular radius. False when it is behind the camera. `u`, `v` the picture
+/// point (0..1, v = 0 at the bottom; outside 0..1 off the picture); `radius` the disc's radius in picture heights.
+struct SunPlace { bool inFront = false; float u = 0.5f, v = 0.5f, radius = 0.0f; };
+inline SunPlace SunInPicture(const float* vp, float tx, float ty, float tz, float discRadians) {
+    SunPlace s;
+    const float cx = vp[0] * tx + vp[4] * ty + vp[8] * tz;
+    const float cy = vp[1] * tx + vp[5] * ty + vp[9] * tz;
+    const float cw = vp[3] * tx + vp[7] * ty + vp[11] * tz;
+    if (!(cw > 1e-6f)) return s;
+    s.inFront = true;
+    s.u = cx / cw * 0.5f + 0.5f;
+    s.v = cy / cw * 0.5f + 0.5f;
+    // P[1][1] is the length of the projection's second row (a rotation times the focal scale); half of it maps a tangent
+    // at distance 1 to picture heights. For the sun near the axis this is its disc's radius; off the axis a little larger.
+    const float p11 = std::sqrt(vp[1] * vp[1] + vp[5] * vp[5] + vp[9] * vp[9]);
+    s.radius = std::tan(std::max(discRadians, 0.0f)) * p11 * 0.5f;
+    return s;
+}
+/// The star's strength as the sun's place leaves the picture: 1 inside, falling to 0 a quarter of the picture outside.
+inline float FlareEdgeFade(const SunPlace& s) {
+    if (!s.inFront) return 0.0f;
+    const float dx = std::max(std::max(-s.u, s.u - 1.0f), 0.0f), dy = std::max(std::max(-s.v, s.v - 1.0f), 0.0f);
+    const float d = std::max(dx, dy);
+    return std::max(0.0f, 1.0f - d / 0.25f);
+}
+/// The share of the sun's disc that is sky: `isSky(u, v)` says whether the depth picture shows nothing there; points off
+/// the picture count as hidden. 16 points on a golden-angle spiral (flare.okayshader MODE 2 reads the same ones).
+template <class SkyAt>
+inline float SunVisibility(const SunPlace& s, float aspect, SkyAt isSky) {
+    if (!s.inFront) return 0.0f;
+    int seen = 0;
+    for (int i = 0; i < 16; ++i) {
+        const float rr = std::sqrt(((float)i + 0.5f) / 16.0f) * s.radius;
+        const float a = (float)i * 2.3999632f;
+        const float u = s.u + std::cos(a) * rr / std::max(aspect, 1e-4f), v = s.v + std::sin(a) * rr;
+        if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f && isSky(u, v)) ++seen;
+    }
+    return (float)seen / 16.0f;
 }
 
 } // namespace camfx

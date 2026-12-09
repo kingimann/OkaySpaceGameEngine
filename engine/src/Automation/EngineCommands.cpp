@@ -912,6 +912,10 @@ void AddAnimation(Registry& r) {
 
 // ---- viewport.* ------------------------------------------------------------------------------------------------------
 
+namespace detail {
+bool FrameRequest(Call& c, const std::string& what, float fovDegrees, float aspect, world::View& out, std::string& framed, Result& fail);   // WorldCommands.cpp
+}
+
 /// The second half of viewport.screenshot, which needs no scene: PNG, the file, base64. Runs on a worker when the
 /// caller lets the command go on in the background (the editor's frame never waits for it), else right here.
 Result FinishShot(const Image& img, std::string path, bool inlinePicture, std::size_t drawn) {
@@ -994,25 +998,10 @@ void AddViewport(Registry& r) {
                       if (view == "editor") {
                           if (!c.host().EditorView(eye, target, ortho, size)) return Result::Fail(code::Unavailable, "This host has no editor view; use view camera, custom or frame.");
                       } else if (view == "frame") {
-                          Bounds box;
-                          const std::string what = c.Str("frame", "scene");
-                          if (what == "scene") {
-                              world::ListFilter f;
-                              f.limit = 0;
-                              box = world::ListObjects(c.scene(), f).box;
-                          } else {
-                              Error e;
-                              GameObject* g = FindObject(c.scene(), what, e);
-                              if (!g) return Fail(e);
-                              box = world::ObjectBounds(*g);
-                              if (box.IsEmpty() && g->transform) box = Bounds(g->transform->Position(), Vec3{2, 2, 2});
-                          }
-                          float yaw = 45.0f, pitch = 35.0f;
-                          world::ViewAngles(c.Str("side", "corner"), yaw, pitch);
-                          if (c.Has("yaw")) yaw = (float)c.Num("yaw", yaw);
-                          if (c.Has("pitch")) pitch = (float)c.Num("pitch", pitch);
-                          if (!(pitch >= -89.0f && pitch <= 89.0f)) return Result::Fail(code::InvalidParams, "pitch must be -89 to 89.");
-                          const world::View v = world::FrameBox(box, yaw, pitch, (float)fov, (float)opt.width / (float)opt.height);
+                          world::View v;
+                          std::string framed;
+                          Result fail;
+                          if (!detail::FrameRequest(c, c.Str("frame", "scene"), (float)fov, (float)opt.width / (float)opt.height, v, framed, fail)) return fail;
                           eye[0] = v.eye.x; eye[1] = v.eye.y; eye[2] = v.eye.z;
                           target[0] = v.target.x; target[1] = v.target.y; target[2] = v.target.z;
                           farClip = std::max(1000.0f, v.distance * 4.0f);   // a big level must not be cut off by the far plane

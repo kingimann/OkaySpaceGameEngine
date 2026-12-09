@@ -259,17 +259,17 @@ void TestViews() {
     float yaw = 0, pitch = 0;
     CHECK(world::ViewAngles("top", yaw, pitch) && pitch > 85.0f);
     CHECK(world::ViewAngles("corner", yaw, pitch) && std::fabs(yaw - 45.0f) < 1e-3f && !world::ViewAngles("sideways", yaw, pitch));
-    const world::View top = world::FrameBox(box, 0.0f, 89.0f, 60.0f, 16.0f / 9.0f);
+    const world::View top = world::FrameView(box, 0.0f, 89.0f, 60.0f, 16.0f / 9.0f);
     CHECK(std::fabs(top.target.y - 3.0f) < 1e-3f && top.eye.y > 25.0f && std::fabs(top.eye.x) < 1e-3f);
     // The sphere around the box (radius = half the diagonal) fits a 60 degree view: distance >= radius / sin(30) = 2 * radius.
     const float radius = box.extents.Magnitude();
     CHECK(top.distance >= 2.0f * radius && top.distance < 2.2f * radius);
-    const world::View corner = world::FrameBox(box, 45.0f, 35.0f);
+    const world::View corner = world::FrameView(box, 45.0f, 35.0f);
     CHECK(corner.eye.x > 0 && corner.eye.z > 0 && corner.eye.y > corner.target.y);
     const world::View back = world::ViewFromEye(corner.eye, corner.target);
     CHECK(std::fabs(back.yawDegrees - 45.0f) < 0.01f && std::fabs(back.pitchDegrees - 35.0f) < 0.01f && std::fabs(back.distance - corner.distance) < 1e-2f);
     // Bad input never gives a view at infinity or NaN.
-    const world::View odd = world::FrameBox(Bounds(), std::numeric_limits<float>::quiet_NaN(), 500.0f, -3.0f, 0.0f);
+    const world::View odd = world::FrameView(Bounds(), std::numeric_limits<float>::quiet_NaN(), 500.0f, -3.0f, 0.0f);
     CHECK(std::isfinite(odd.eye.x) && std::isfinite(odd.eye.y) && std::isfinite(odd.eye.z) && odd.distance > 0.0f);
 }
 

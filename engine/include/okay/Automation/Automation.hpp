@@ -326,6 +326,8 @@ GameObject* FindObject(Scene& scene, const std::string& ref, Error& error);
 /// {id (GUID), name, path, active, components: [type names]}; with `deep` also transform and children ids.
 json::Value ObjectSummary(const GameObject& go, bool deep = false);
 json::Value Vec3Json(float x, float y, float z);
+/// Read {x, y, z} or [x, y, z]: false unless all three are numbers that are finite as floats.
+bool JsonToVec3(const json::Value& v, float out[3]);
 
 /// Script values <-> JSON (EngineCommands.cpp): numbers, true/false, text, {x,y,z} (Vec3), {r,g,b,a} (Color),
 /// {"object": id|path|name} (a GameObject), arrays and other objects (maps).

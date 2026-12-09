@@ -169,7 +169,7 @@ Engine (no editor, no AI): `okay/Scene/WorldBuild.hpp`, namespace `okay::world`.
 | `SnapToGround` | `world.snap_to_ground` | Rest objects on the ground |
 | `Scatter`, `ScatterLayer` | `world.scatter` | A nature shape planted over a terrain into its Foliage layer; the Terrain inspector's Scatter button calls it |
 | `Check`, `Fix` | `world.check`, `world.fix` | Floating, sunk, overlap, building on a steep slope, under water, no ground, far away; fix settles floating and sunk |
-| `ViewAngles`, `FrameBox`, `ViewFromEye` | `view.get`, `view.set`; `viewport.screenshot` `frame` / `side` | Where a camera stands to fit a box from a named side; the Scene view camera (`Host::SetEditorView`) |
+| `ViewAngles`, `FrameView`, `ViewFromEye` | `view.get`, `view.set`; `viewport.screenshot` `frame` / `side` | Where a camera stands to fit a box from a named side; the Scene view camera (`Host::SetEditorView`) |
 | - (`Scene::RenderSettings`) | `scene.environment` | Sky colours, fog, base light, sun disc |
 
 Scripts reach all of them today through `automation_call` inside `script.run`; the Okay API `World` area is stage 2.

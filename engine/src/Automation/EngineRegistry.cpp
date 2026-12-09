@@ -4,6 +4,7 @@
 #include "okay/Automation/EngineRegistry.hpp"
 
 #include "okay/Core/ImportSettings.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include "okay/Physics/PhysicsMaterialAsset.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/WorldBuild.hpp"
@@ -278,7 +279,7 @@ void RegisterRegistryCommands(Registry& r) {
                   const std::string section = c.Str("section");
                   Value sec = EngineRegistrySection(r, section);
                   if (!sec.IsArray()) return Result::Ok(Value::Obj().Set("section", Value::Str(section)).Set("entry", std::move(sec)));
-                  auto low = [](std::string t) { for (char& ch : t) ch = (char)std::tolower((unsigned char)ch); return t; };
+                  auto low = [](const std::string& t) { return str::LowerAscii(t); };
                   if (c.Has("name")) {
                       const std::string want = low(c.Str("name"));
                       std::string flat = want;

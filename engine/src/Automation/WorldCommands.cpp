@@ -40,15 +40,8 @@ Value BoxJson(const Bounds& b) {
 }
 
 bool ReadVec(const Value& v, Vec3& out) {
-    const char* keys[3] = {"x", "y", "z"};
     float f[3];
-    for (int i = 0; i < 3; ++i) {
-        const Value* c = nullptr;
-        if (v.IsArray()) { if (v.array.size() != 3) return false; c = &v.array[(std::size_t)i]; }
-        else if (v.IsObject()) c = v.Get(keys[i]);
-        if (!c || !c->IsNumber() || !std::isfinite((float)c->number)) return false;
-        f[i] = (float)c->number;
-    }
+    if (!JsonToVec3(v, f)) return false;
     out = Vec3{f[0], f[1], f[2]};
     return true;
 }
@@ -455,6 +448,45 @@ Value ViewJson(const world::View& v, bool ortho, float size) {
     return j;
 }
 
+} // namespace
+
+namespace detail {
+/// The view that fits what a command asks to frame: the object named `what` (with what is below it), the box given as
+/// boxMin / boxMax, or with neither the whole scene; from `side`, or from `yaw` and `pitch` when given. view.set and
+/// viewport.screenshot's view "frame" share it. False with `fail` set when the object does not exist or an angle is bad.
+bool FrameRequest(Call& c, const std::string& what, float fovDegrees, float aspect, world::View& out, std::string& framed, Result& fail) {
+    Bounds box;
+    if (!what.empty() && what != "scene") {
+        Error e;
+        GameObject* g = FindObject(c.scene(), what, e);
+        if (!g) { fail = Fail(e); return false; }
+        box = world::ObjectBounds(*g);
+        if (box.IsEmpty() && g->transform) box = Bounds(g->transform->Position(), Vec3{2, 2, 2});
+        framed = g->Path();
+    } else if (c.Has("boxMin") || c.Has("boxMax")) {
+        if (!c.Has("boxMin") || !c.Has("boxMax")) { fail = Result::Fail(code::InvalidParams, "Give both boxMin and boxMax."); return false; }
+        float a[3], b[3];
+        c.Vec("boxMin", a); c.Vec("boxMax", b);
+        box = Bounds::FromMinMax(Vec3{std::min(a[0], b[0]), std::min(a[1], b[1]), std::min(a[2], b[2])}, Vec3{std::max(a[0], b[0]), std::max(a[1], b[1]), std::max(a[2], b[2])});
+        framed = "box";
+    } else {
+        world::ListFilter f;
+        f.limit = 0;
+        box = world::ListObjects(c.scene(), f).box;
+        framed = "scene";
+    }
+    float yaw = 45.0f, pitch = 35.0f;
+    world::ViewAngles(c.Str("side", "corner"), yaw, pitch);
+    if (c.Has("yaw")) yaw = (float)c.Num("yaw", yaw);
+    if (c.Has("pitch")) pitch = (float)c.Num("pitch", pitch);
+    if (!std::isfinite(yaw) || !(pitch >= -89.0f && pitch <= 89.0f)) { fail = Result::Fail(code::InvalidParams, "pitch must be -89 to 89 and yaw a finite number."); return false; }
+    out = world::FrameView(box, yaw, pitch, fovDegrees, aspect);
+    return true;
+}
+} // namespace detail
+
+namespace {
+
 void AddView(Registry& r) {
     r.Add(MakeCommand("view.get", "Where the editor's Scene view camera is: its eye, what it looks at, the distance, and its yaw and pitch in degrees.",
               {}, "{eye, target, distance, yaw, pitch}", 0, [](Call& c) {
@@ -487,31 +519,8 @@ void AddView(Registry& r) {
                       if (!(v.distance > 0.01f)) return Result::Fail(code::InvalidParams, "eye and target are the same point.");
                       framed = "eye";
                   } else {
-                      Bounds box;
-                      if (c.Has("object")) {
-                          Error e;
-                          GameObject* g = FindObject(c.scene(), c.Str("object"), e);
-                          if (!g) return Fail(e);
-                          box = world::ObjectBounds(*g);
-                          if (box.IsEmpty() && g->transform) box = Bounds(g->transform->Position(), Vec3{2, 2, 2});
-                          framed = g->Path();
-                      } else if (c.Has("boxMin") || c.Has("boxMax")) {
-                          if (!c.Has("boxMin") || !c.Has("boxMax")) return Result::Fail(code::InvalidParams, "Give both boxMin and boxMax.");
-                          float a[3], b[3];
-                          c.Vec("boxMin", a); c.Vec("boxMax", b);
-                          box = Bounds::FromMinMax(Vec3{std::min(a[0], b[0]), std::min(a[1], b[1]), std::min(a[2], b[2])}, Vec3{std::max(a[0], b[0]), std::max(a[1], b[1]), std::max(a[2], b[2])});
-                          framed = "box";
-                      } else {
-                          world::ListFilter f;
-                          f.limit = 0;
-                          box = world::ListObjects(c.scene(), f).box;
-                      }
-                      float yaw = 45.0f, pitch = 35.0f;
-                      world::ViewAngles(c.Str("side", "corner"), yaw, pitch);
-                      if (c.Has("yaw")) yaw = (float)c.Num("yaw", yaw);
-                      if (c.Has("pitch")) pitch = (float)c.Num("pitch", pitch);
-                      if (!std::isfinite(yaw) || !(pitch >= -89.0f && pitch <= 89.0f)) return Result::Fail(code::InvalidParams, "pitch must be -89 to 89 and yaw a finite number.");
-                      v = world::FrameBox(box, yaw, pitch);
+                      Result fail;
+                      if (!detail::FrameRequest(c, c.Has("object") ? c.Str("object") : std::string(), 60.0f, 16.0f / 9.0f, v, framed, fail)) return fail;
                       if (c.Has("distance")) {
                           const double d = c.Num("distance", v.distance);
                           if (!(d >= 0.05 && d <= 1000000.0)) return Result::Fail(code::InvalidParams, "distance must be 0.05 to 1000000.");

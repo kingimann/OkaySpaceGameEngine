@@ -4,6 +4,7 @@
 #include "okay/Scene/WorldBuild.hpp"
 
 #include "okay/Components/Camera.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include "okay/Components/Foliage.hpp"
 #include "okay/Components/Light.hpp"
 #include "okay/Components/MeshRenderer.hpp"
@@ -30,17 +31,13 @@ namespace okay::world {
 
 namespace {
 
-std::string Lower(std::string s) {
-    for (char& c : s) c = (char)std::tolower((unsigned char)c);
-    return s;
-}
 bool ContainsNoCase(const std::string& hay, const std::string& needle) {
-    return needle.empty() || Lower(hay).find(Lower(needle)) != std::string::npos;
+    return needle.empty() || str::LowerAscii(hay).find(str::LowerAscii(needle)) != std::string::npos;
 }
 bool Finite(const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 bool EndsWith(const std::string& s, const char* tail) {
     const std::string t = tail;
-    return s.size() >= t.size() && Lower(s.substr(s.size() - t.size())) == t;
+    return s.size() >= t.size() && str::LowerAscii(s.substr(s.size() - t.size())) == t;
 }
 bool Live(const GameObject* g) { return g && !g->IsDestroyed() && !g->transient; }
 
@@ -180,10 +177,10 @@ const std::vector<Kind>& Kinds() {
 }
 
 const Kind* FindKind(const std::string& id) {
-    const std::string want = Lower(id);
+    const std::string want = str::LowerAscii(id);
     for (const Kind& k : Kinds()) {
-        if (Lower(k.id) == want) return &k;
-        if (!k.mesh.empty() && (want == "mesh:" + Lower(k.mesh) || want == Lower(k.mesh))) return &k;
+        if (str::LowerAscii(k.id) == want) return &k;
+        if (!k.mesh.empty() && (want == "mesh:" + str::LowerAscii(k.mesh) || want == str::LowerAscii(k.mesh))) return &k;
     }
     return nullptr;
 }
@@ -229,7 +226,7 @@ ListResult ListObjects(Scene& scene, const ListFilter& f) {
     ListResult out;
     const GameObject* under = f.under.empty() ? nullptr : FindRef(scene, f.under);
     if (!f.under.empty() && !under) return out;
-    const std::string wantKind = Lower(f.kind);
+    const std::string wantKind = str::LowerAscii(f.kind);
     const Bounds region = f.useBox ? Bounds::FromMinMax(f.boxMin, f.boxMax) : Bounds();
     for (const auto& up : scene.Objects()) {
         GameObject* g = up.get();
@@ -237,7 +234,7 @@ ListResult ListObjects(Scene& scene, const ListFilter& f) {
         if (under && (g == under || !IsUnder(*g, *under))) continue;
         if (f.rootsOnly && g->transform && g->transform->Parent() && g->transform->Parent()->gameObject != under) continue;
         if (!ContainsNoCase(g->name, f.nameContains)) continue;
-        if (!wantKind.empty() && Lower(KindOf(*g)) != wantKind) continue;
+        if (!wantKind.empty() && str::LowerAscii(KindOf(*g)) != wantKind) continue;
         Bounds box;
         if (f.useBox) {
             box = ObjectBounds(*g);
@@ -340,10 +337,10 @@ std::string CheckItem(const PlaceItem& it) {
     if (EndsWith(it.kind, ".okayprefab")) return std::string();
     if (FindKind(it.kind)) return std::string();
     // A near miss gets a hint: the kind whose name contains, or is contained in, what was asked for.
-    std::string want = Lower(it.kind);
+    std::string want = str::LowerAscii(it.kind);
     if (want.rfind("mesh:", 0) == 0) want = want.substr(5);
     for (const Kind& k : Kinds()) {
-        const std::string l = Lower(k.mesh.empty() ? k.id : k.mesh);
+        const std::string l = str::LowerAscii(k.mesh.empty() ? k.id : k.mesh);
         if (!want.empty() && (l.find(want) != std::string::npos || want.find(l) != std::string::npos))
             return "there is no kind '" + it.kind + "' (did you mean " + k.id + "?)";
     }
@@ -574,7 +571,7 @@ int Fix(Scene& scene, const CheckReport& report) {
 // ---- Views -------------------------------------------------------------------------------------------------------------
 
 bool ViewAngles(const std::string& preset, float& yaw, float& pitch) {
-    const std::string p = Lower(preset);
+    const std::string p = str::LowerAscii(preset);
     if (p == "top") { yaw = 0.0f; pitch = 89.0f; return true; }
     if (p == "front") { yaw = 0.0f; pitch = 10.0f; return true; }
     if (p == "back") { yaw = 180.0f; pitch = 10.0f; return true; }
@@ -585,7 +582,7 @@ bool ViewAngles(const std::string& preset, float& yaw, float& pitch) {
     return false;
 }
 
-View FrameBox(const Bounds& box, float yaw, float pitch, float fovDegrees, float aspect) {
+View FrameView(const Bounds& box, float yaw, float pitch, float fovDegrees, float aspect) {
     View v;
     if (!std::isfinite(yaw)) yaw = 45.0f;
     if (!std::isfinite(pitch)) pitch = 35.0f;

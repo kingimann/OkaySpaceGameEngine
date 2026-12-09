@@ -104,19 +104,6 @@ bool Call::Bool(const char* name, bool def) const {
 namespace {
 
 /// A Vec3 in either JSON form; false when `v` is neither (or a part is not a finite number).
-bool ReadVec3(const json::Value& v, float out[3]) {
-    const char* keys[3] = {"x", "y", "z"};
-    for (int i = 0; i < 3; ++i) {
-        const json::Value* c = nullptr;
-        if (v.IsArray()) { if (v.array.size() != 3) return false; c = &v.array[(std::size_t)i]; }
-        else if (v.IsObject()) c = v.Get(keys[i]);
-        // Finite as a float too: 1e39 is a fine double but becomes infinity in a position, and an object at infinity
-        // breaks every box, ray and camera that meets it.
-        if (!c || !c->IsNumber() || !std::isfinite(c->number) || !std::isfinite((float)c->number)) return false;
-        out[i] = (float)c->number;
-    }
-    return true;
-}
 
 bool ValidName(const std::string& n) {
     if (n.empty() || n.size() > 64 || n.front() == '.' || n.back() == '.') return false;
@@ -183,7 +170,7 @@ bool Fits(ParamType t, const json::Value& v) {
     case ParamType::Boolean: return v.IsBool();
     case ParamType::Object: return v.IsObject();
     case ParamType::Array: return v.IsArray();
-    case ParamType::Vec3: { float f[3]; return ReadVec3(v, f); }
+    case ParamType::Vec3: { float f[3]; return JsonToVec3(v, f); }
     case ParamType::Any: return true;
     }
     return false;
@@ -193,9 +180,23 @@ std::string Plain(const std::string& code, const std::string& what) { return cod
 
 } // namespace
 
+bool JsonToVec3(const json::Value& v, float out[3]) {
+    const char* keys[3] = {"x", "y", "z"};
+    for (int i = 0; i < 3; ++i) {
+        const json::Value* c = nullptr;
+        if (v.IsArray()) { if (v.array.size() != 3) return false; c = &v.array[(std::size_t)i]; }
+        else if (v.IsObject()) c = v.Get(keys[i]);
+        // Finite as a float too: 1e39 is a fine double but becomes infinity in a position, and an object at infinity
+        // breaks every box, ray and camera that meets it.
+        if (!c || !c->IsNumber() || !std::isfinite(c->number) || !std::isfinite((float)c->number)) return false;
+        out[i] = (float)c->number;
+    }
+    return true;
+}
+
 void Call::Vec(const char* name, float out[3], float dx, float dy, float dz) const {
     out[0] = dx; out[1] = dy; out[2] = dz;
-    if (const json::Value* v = Get(name)) { float f[3]; if (ReadVec3(*v, f)) { out[0] = f[0]; out[1] = f[1]; out[2] = f[2]; } }
+    if (const json::Value* v = Get(name)) { float f[3]; if (JsonToVec3(*v, f)) { out[0] = f[0]; out[1] = f[1]; out[2] = f[2]; } }
 }
 
 // ---- Registry ------------------------------------------------------------------------------------------------------

@@ -212,7 +212,7 @@ struct View {
 /// The named sides: "top", "front", "back", "left", "right", "corner" (from above at 45 degrees; the default), "low".
 bool ViewAngles(const std::string& preset, float& yawDegrees, float& pitchDegrees);
 /// Where a camera with this vertical field of view stands so that `box` fills the picture, from the given angles.
-View FrameBox(const Bounds& box, float yawDegrees, float pitchDegrees, float fovDegrees = 60.0f, float aspect = 16.0f / 9.0f);
+View FrameView(const Bounds& box, float yawDegrees, float pitchDegrees, float fovDegrees = 60.0f, float aspect = 16.0f / 9.0f);
 /// The same from an eye and a target (for a host that keeps yaw, pitch and distance).
 View ViewFromEye(const Vec3& eye, const Vec3& target);
 

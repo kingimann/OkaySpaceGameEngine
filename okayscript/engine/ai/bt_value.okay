@@ -1,6 +1,5 @@
 module bt_value
 import okay.math
-import okay.text
 import engine.core.cxx_stream as cs
 import engine.math.vec3 as v3
 
@@ -227,7 +226,7 @@ public function Strtof(string_view s, ref float out) -> unsigned long {
     if (n == 0) { return 0 }
     unsigned long i = 0
     while (i < n && (s[i] == 32 || (s[i] >= 9 && s[i] <= 13))) { i++ }
-    unsigned long signAt = i
+    unsigned long _signAt = i
     bool negative = false
     if (s[i] == 43 || s[i] == 45) {
         negative = s[i] == 45

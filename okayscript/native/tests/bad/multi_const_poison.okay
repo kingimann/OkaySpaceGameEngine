@@ -1,0 +1,16 @@
+// A constant and a module variable that fail are reported once each (design note 117); the functions that use them
+// say nothing about them, and a mistake of their own is still found.
+module multi_const_poison
+
+const int LIMIT = nothing_here
+int counter = "text"
+
+function Use() -> int {
+    counter = counter + LIMIT
+    return LIMIT + counter
+}
+
+function main() {
+    print(Use())
+    print(also_missing)
+}

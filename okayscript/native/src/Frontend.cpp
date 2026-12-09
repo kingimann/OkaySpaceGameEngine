@@ -5,6 +5,9 @@
 
 #include "ModuleParser.hpp"
 #include "StdFiles.hpp"
+#include "Warn.hpp"
+
+#include <algorithm>
 
 #include <cstring>
 #include <fstream>
@@ -96,6 +99,25 @@ bool FindModule(const std::string& module, const std::string& importer, const st
     return false;
 }
 
+// "Did you mean" for a module that was not found: the standard library's modules and the ones already read.
+void ModuleNote(CompileError& e, const std::string& module, const std::vector<SourceFile>& files) {
+    std::vector<std::string> names;
+    for (const StdFile& f : StdFiles()) {
+        std::string m = std::string("okay.") + f.name;
+        if (m.size() > 5) m.resize(m.size() - 5);
+        for (char& c : m)
+            if (c == '/') c = '.';
+        names.push_back(m);
+    }
+    for (const SourceFile& f : files)
+        if (f.tree && !f.tree->name.empty()) names.push_back(f.tree->name);
+    const std::string best = ClosestName(module, names);
+    if (best.empty()) return;
+    e.note = "did you mean `" + best + "`?";
+    e.fix = best;
+    e.fixOf = module;
+}
+
 struct LoadFailure {
     int index;  // the file the mistake is in
     CompileError error;
@@ -125,15 +147,17 @@ void LoadImports(std::vector<SourceFile>& files, std::size_t index, const std::s
             if (f.tree->name == im.path) have = true;
         if (have) continue;
         SourceFile f;
-        if (!FindModule(im.path, files[index].path, rootDir, target, read, f.path, f.source, known))
-            throw LoadFailure{static_cast<int>(index),
-                              CompileError("OS2027", im.line, im.col,
-                                           "cannot find module `" + im.path + "` (looked for " +
-                                               RelativePath(im.path) + " beside this file" +
-                                               (im.path.compare(0, 7, "engine.") == 0
-                                                    ? " and in the folders above it, and their okayscript/"
-                                                    : "") +
-                                               ")")};
+        if (!FindModule(im.path, files[index].path, rootDir, target, read, f.path, f.source, known)) {
+            CompileError notFound("OS2027", im.line, im.col,
+                                  "cannot find module `" + im.path + "` (looked for " + RelativePath(im.path) +
+                                      " beside this file" +
+                                      (im.path.compare(0, 7, "engine.") == 0
+                                           ? " and in the folders above it, and their okayscript/"
+                                           : "") +
+                                      ")");
+            ModuleNote(notFound, im.path, files);
+            throw LoadFailure{static_cast<int>(index), notFound};
+        }
         files.push_back(std::move(f));
         const int self = static_cast<int>(files.size()) - 1;
         try {
@@ -159,7 +183,34 @@ void SetError(FrontendResult& r, int file, const CompileError& e) {
     r.line = e.line;
     r.col = e.col;
     r.message = e.what();
+    r.errors.insert(r.errors.begin(), ToDiagnostic(e, file));
+    r.errors.front().file = file;
 }
+
+// Design note 117: the run's mistakes as they are shown. The first one found stays first (it is the one mistake a
+// compiler that stops at once reports); the others follow in file order, each place and code once.
+void SetErrors(FrontendResult& r, int file, const CompileError& first, const std::vector<CompileError>& rest) {
+    std::vector<Diagnostic> more;
+    for (const CompileError& e : rest) {
+        Diagnostic d = ToDiagnostic(e, file);
+        bool have = d.file == (first.file >= 0 ? first.file : file) && d.line == first.line && d.col == first.col &&
+                    d.code == first.code;
+        for (const Diagnostic& m : more) have = have || (m.file == d.file && m.line == d.line && m.col == d.col && m.code == d.code);
+        if (!have) more.push_back(std::move(d));
+    }
+    std::stable_sort(more.begin(), more.end(), [](const Diagnostic& a, const Diagnostic& b) {
+        if (a.file != b.file) return a.file < b.file;
+        if (a.line != b.line) return a.line < b.line;
+        return a.col < b.col;
+    });
+    if (static_cast<int>(more.size()) > kMaxErrorsShown - 1) {
+        r.moreErrors = static_cast<int>(more.size()) - (kMaxErrorsShown - 1);
+        more.resize(static_cast<std::size_t>(kMaxErrorsShown - 1));
+    }
+    r.errors = std::move(more);
+    SetError(r, first.file >= 0 ? first.file : file, first);
+}
+
 
 // CheckSource's work; `extra` are imports the program file gets beside its own (the systems of a shared runtime,
 // found through `known`).
@@ -188,12 +239,13 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
     files[1].path = "okay/core.okay";
     files[1].source = core->text;
     for (std::size_t i = 0; i < 2; ++i) {
+        std::vector<CompileError> more;  // design note 117: the parser goes on at the next declaration
         try {
             // files[0] may be a program file (no `module` line, design note 65); okay.core is a module file
-            files[i].tree = std::make_unique<ModuleFile>(
-                ParseModule(files[i].source, files[i].path, build, i == 0 ? FileRole::Program : FileRole::Module));
+            files[i].tree = std::make_unique<ModuleFile>(ParseModule(
+                files[i].source, files[i].path, build, i == 0 ? FileRole::Program : FileRole::Module, std::string(), &more));
         } catch (const CompileError& e) {
-            SetError(r, static_cast<int>(i), e);
+            SetErrors(r, static_cast<int>(i), e, more);
             return r;
         }
     }
@@ -220,12 +272,59 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
         SetError(r, f.index, f.error);
         return r;
     }
+    // The warnings that need no types (Warn.hpp), found on the trees as the parser made them: the program's own files
+    // (a standard library file only when it is the file being checked).
+    std::vector<WarnList> warn(files.size());
+    {
+        std::vector<const ModuleFile*> all;
+        for (const SourceFile& f : files) all.push_back(f.tree.get());
+        for (std::size_t i = 0; i < files.size(); ++i)
+            if (i == 0 || (i != 1 && !IsLibraryPath(files[i].path)))
+                WarnFile(*files[i].tree, static_cast<int>(i), files[i].source, all, warn[i]);
+    }
     std::vector<std::unique_ptr<ModuleFile>> trees;
     for (SourceFile& f : files) trees.push_back(std::move(f.tree));
+    CheckReport report;
+    report.warn = &warn;
+    std::unique_ptr<Program> program;
     try {
-        r.program = CheckProgram(std::move(trees), target, objectMode);
-    } catch (const CompileError& e) {
-        SetError(r, e.file >= 0 ? e.file : 0, e);
+        program = CheckProgram(std::move(trees), target, objectMode, &report);
+    } catch (const CompileError& e) {  // not expected with a report; kept as the one mistake
+        report.errors.insert(report.errors.begin(), e);
+        report.bodiesOnly = false;
+    }
+    if (!report.errors.empty()) {
+        const CompileError first = report.errors.front();
+        report.errors.erase(report.errors.begin());
+        SetErrors(r, 0, first, report.errors);
+        if (report.bodiesOnly) r.partial = std::move(program);
+    } else {
+        r.program = std::move(program);
+    }
+    if (r.errors.empty() || report.bodiesOnly) {
+        for (std::size_t i = 0; i < warn.size(); ++i) {
+            for (Diagnostic& d : warn[i].ready) r.warnings.push_back(std::move(d));
+            for (WarnVar& v : warn[i].vars)
+                if (v.seen && !v.cleanup) r.warnings.push_back(std::move(v.d));
+        }
+        for (Diagnostic& d : report.warnings)
+            if (d.file == 0 || (d.file >= 0 && static_cast<std::size_t>(d.file) < files.size() && d.file != 1 &&
+                                !IsLibraryPath(files[static_cast<std::size_t>(d.file)].path)))
+                r.warnings.push_back(std::move(d));
+        // a line with `// allow(CODE)` silences that code there; each place and code once; in file order
+        std::vector<Diagnostic> kept;
+        for (Diagnostic& d : r.warnings) {
+            bool drop = d.file < 0 || static_cast<std::size_t>(d.file) >= files.size() ||
+                        WarningAllowed(files[static_cast<std::size_t>(d.file)].source, d.line, d.code);
+            for (const Diagnostic& k : kept) drop = drop || (k.file == d.file && k.line == d.line && k.col == d.col && k.code == d.code);
+            if (!drop) kept.push_back(std::move(d));
+        }
+        std::stable_sort(kept.begin(), kept.end(), [](const Diagnostic& a, const Diagnostic& b) {
+            if (a.file != b.file) return a.file < b.file;
+            if (a.line != b.line) return a.line < b.line;
+            return a.col < b.col;
+        });
+        r.warnings = std::move(kept);
     }
     return r;
 }

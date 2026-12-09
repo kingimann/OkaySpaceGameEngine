@@ -1,5 +1,5 @@
 module with_copy
-import okay.text
+
 
 // Round E1 (X3): `v with { f = x }` is a copy of the struct v with those fields changed. A value that needs cleanup
 // moves in (v cannot be used after unless it is set again); the old value of a changed field is cleaned up.

@@ -131,6 +131,74 @@ float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
     return at + 2 < px.size() ? 0.2126f * px[at] + 0.7152f * px[at + 1] + 0.0722f * px[at + 2] : -1.0f;
 }
 
+// A sea of still waves (wave speed 0: a fixed pattern of foam and glints) under a sun, no sky and no tone mapping: the scene
+// of the water's TAA and motion-blur steps, which carry it sideways or set its waves running. Gives the sea's object.
+GameObject* StillSea(Scene& sc) {
+    GameObject* go = sc.CreateGameObject("Sea");
+    auto* w = go->AddComponent<Water>();
+    w->size = 60.0f; w->resolution = 96;
+    w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+    w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f; w->waveCount = 6;
+    w->waveSpeed = 0.0f;
+    w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
+    w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
+    GameObject* sun = sc.CreateGameObject("Sun");
+    auto* l = sun->AddComponent<Light>();
+    l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
+    sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
+    sc.renderSettings.skybox = false;
+    sc.renderSettings.tonemap = false;
+    return go;
+}
+
+// The mean difference in brightness between two W x H frames over their lower two thirds (the sea close to the camera in
+// those steps, where the pattern is a few pixels across).
+double LowerDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, int W, int H) {
+    double e = 0.0;
+    int n = 0;
+    for (int y = H / 3; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const std::size_t i = ((std::size_t)y * W + x) * 4;
+            e += std::fabs(Luma(a, i) - Luma(b, i)); ++n;
+        }
+    return e / std::max(n, 1);
+}
+
+// One measurement of the running-sea steps (rounds 8 and 9): the still sea with `count` waves toward the camera (down the
+// picture), 16 frames of 1/30 s with TAA, the waves running at `speed` and the sea itself carried `move` metres a frame
+// toward the camera; then the same last frame without anti-aliasing. Gives TAA's mean error against it (LowerDiff).
+// `pattern`: the motion picture carries the waves' travel (round 8); `subTexel`: TaaSettings::subTexel (round 9).
+// `patternItems`: the last TAA frame's count of pattern-carried waters.
+double RunningSeaTaaError(OkayRenderer& r, SceneRenderer& sr, int count, float speed, float move, bool pattern, float subTexel,
+                          std::uint32_t* patternItems = nullptr) {
+    const int W = 160, H = 96;
+    const Vec3 eye{0.0f, 7.0f, 7.0f};
+    const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+    Scene sc{"running sea"};
+    GameObject* go = StillSea(sc);
+    auto* w = go->GetComponent<Water>();
+    w->waveCount = count; w->waveDirection = 90.0f;   // toward +z: toward the camera, down the picture
+    w->waveSpeed = speed;
+    sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+    const SceneRenderer::ScreenSettings keepS = sr.Screen();
+    const float black[4] = {0, 0, 0, 1};
+    sr.Screen().antiAliasing = AntiAliasing::Temporal;
+    sr.Screen().water.patternMotion = pattern;
+    sr.Screen().taa.subTexel = subTexel;
+    std::vector<std::uint8_t> taa;
+    for (int f = 0; f < 16; ++f) {
+        w->SetWaveTime(2.0f + (float)f * speed / 30.0f);
+        go->transform->localPosition = Vec3{0.0f, 0.0f, move * (float)f};
+        sc.Update(0.0f);   // the mesh at that time
+        taa = rhitest::Bytes(r.RenderScene(sc, vp, eye, W, H, black), W, H);
+    }
+    if (patternItems) *patternItems = sr.LastStats().waterPatternMotion;
+    sr.Screen().antiAliasing = AntiAliasing::Off;
+    const std::vector<std::uint8_t> ref = rhitest::Bytes(r.RenderScene(sc, vp, eye, W, H, black), W, H);
+    sr.Screen() = keepS;
+    return LowerDiff(taa, ref, W, H);
+}
+
 // Draw one full-screen pass of `program` (an .okayshader program text with `attribute vec2 a_position;` and a texture
 // slot `tex`) into a w x 1 RGBA8 target and read it back: the device-level probe of the texture checks (cube faces and
 // levels, compressed formats). `lod` goes to the program's u_lod.x. Empty when anything fails (printed).
@@ -2233,20 +2301,7 @@ int main() {
             const Vec3 eye{0.0f, 7.0f, 7.0f};
             const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
             Scene sc{"moving sea"};
-            GameObject* go = sc.CreateGameObject("Sea");
-            auto* w = go->AddComponent<Water>();
-            w->size = 60.0f; w->resolution = 96;
-            w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
-            w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f; w->waveCount = 6;
-            w->waveSpeed = 0.0f;
-            w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
-            w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
-            GameObject* sun = sc.CreateGameObject("Sun");
-            auto* l = sun->AddComponent<Light>();
-            l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
-            sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
-            sc.renderSettings.skybox = false;
-            sc.renderSettings.tonemap = false;
+            GameObject* go = StillSea(sc);
             sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
             const SceneRenderer::ScreenSettings keepS = wsc->Screen();
             const float black[4] = {0, 0, 0, 1};
@@ -2261,15 +2316,7 @@ int main() {
                 motionItems = wsc->LastStats().waterMotion;
                 wsc->Screen().antiAliasing = AntiAliasing::Off;
                 const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-                // The sea's lower two thirds (the near water, where the pattern is a few pixels across).
-                double e = 0.0;
-                int n = 0;
-                for (int y = H / 3; y < H; ++y)
-                    for (int x = 0; x < W; ++x) {
-                        const std::size_t i = ((std::size_t)y * W + x) * 4;
-                        e += std::fabs(Luma(taa, i) - Luma(ref, i)); ++n;
-                    }
-                return std::make_pair(e / std::max(n, 1), taa);
+                return std::make_pair(LowerDiff(taa, ref, W, H), taa);
             };
             std::uint32_t mStill = 0, mMove = 0;
             const auto still = run(0.0f, mStill);
@@ -2291,20 +2338,7 @@ int main() {
             const Vec3 eye{0.0f, 7.0f, 7.0f};
             const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
             Scene sc{"blurred sea"};
-            GameObject* go = sc.CreateGameObject("Sea");
-            auto* w = go->AddComponent<Water>();
-            w->size = 60.0f; w->resolution = 96;
-            w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
-            w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f; w->waveCount = 6;
-            w->waveSpeed = 0.0f;
-            w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
-            w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
-            GameObject* sun = sc.CreateGameObject("Sun");
-            auto* l = sun->AddComponent<Light>();
-            l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
-            sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
-            sc.renderSettings.skybox = false;
-            sc.renderSettings.tonemap = false;
+            GameObject* go = StillSea(sc);
             sc.renderSettings.post.motionBlurShutter = 0.5f;
             sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
             const SceneRenderer::ScreenSettings keepS = wsc->Screen();
@@ -2326,14 +2360,7 @@ int main() {
             const std::vector<std::uint8_t> stillBlur = run(0.0f, true, nullptr), stillPlain = run(0.0f, false, nullptr);
             wsc->Screen() = keepS;
             sc.renderSettings.post.motionBlur = false;
-            auto lower = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
-                double e = 0.0;
-                int n = 0;
-                for (int y = H / 3; y < H; ++y)
-                    for (int x = 0; x < W; ++x) { const std::size_t i = ((std::size_t)y * W + x) * 4; e += std::fabs(Luma(a, i) - Luma(b, i)); ++n; }
-                return e / std::max(n, 1);
-            };
-            const double dMove = lower(moveBlur, movePlain), dStill = lower(stillBlur, stillPlain);
+            const double dMove = LowerDiff(moveBlur, movePlain, W, H), dStill = LowerDiff(stillBlur, stillPlain, W, H);
             std::printf("  motion blur against the same frame without it: sea moving 0.4 m a frame %.2f, still sea %.2f; blur ran %d;"
                         " water in the motion picture %u\n", dMove, dStill, (int)stMove.motionBlur, stMove.waterMotion);
             CHECK(stMove.motionBlur && stMove.waterMotion == 1);
@@ -2369,49 +2396,8 @@ int main() {
             // GPU: a sea whose waves run (the sea itself still), TAA on: against the same frame without anti-aliasing, the
             // pattern carried by its own travel stays as close as a sea of still waves; carried by the corners' heave only
             // (before round 8) the history is read where the pattern no longer is, and it smears.
-            const int W = 160, H = 96;
-            const Vec3 eye{0.0f, 7.0f, 7.0f};
-            const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
             auto runSea = [&](int count, float speed, bool pattern, std::uint32_t* patternItems) {
-                Scene sc{"running sea"};
-                GameObject* go = sc.CreateGameObject("Sea");
-                auto* w = go->AddComponent<Water>();
-                w->size = 60.0f; w->resolution = 96;
-                w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
-                w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f;
-                w->waveCount = count; w->waveDirection = 90.0f;   // toward +z: toward the camera, down the picture
-                w->waveSpeed = speed;
-                w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
-                w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
-                GameObject* sun = sc.CreateGameObject("Sun");
-                auto* l = sun->AddComponent<Light>();
-                l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
-                sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
-                sc.renderSettings.skybox = false;
-                sc.renderSettings.tonemap = false;
-                sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
-                const SceneRenderer::ScreenSettings keepS = wsc->Screen();
-                const float black[4] = {0, 0, 0, 1};
-                wsc->Screen().antiAliasing = AntiAliasing::Temporal;
-                wsc->Screen().water.patternMotion = pattern;
-                std::vector<std::uint8_t> taa;
-                for (int f = 0; f < 16; ++f) {
-                    w->SetWaveTime(2.0f + (float)f * speed / 30.0f);
-                    sc.Update(0.0f);   // the mesh at that time
-                    taa = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-                }
-                if (patternItems) *patternItems = wsc->LastStats().waterPatternMotion;
-                wsc->Screen().antiAliasing = AntiAliasing::Off;
-                const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-                wsc->Screen() = keepS;
-                double e = 0.0;
-                int n = 0;
-                for (int y = H / 3; y < H; ++y)
-                    for (int x = 0; x < W; ++x) {
-                        const std::size_t i = ((std::size_t)y * W + x) * 4;
-                        e += std::fabs(Luma(taa, i) - Luma(ref, i)); ++n;
-                    }
-                return e / std::max(n, 1);
+                return RunningSeaTaaError(*r, *wsc, count, speed, 0.0f, pattern, wsc->Screen().taa.subTexel, patternItems);
             };
             std::uint32_t pOn = 0, pOff = 0;
             const double still1 = runSea(1, 0.0f, true, nullptr);
@@ -7692,47 +7678,8 @@ int main() {
         // the foam's break-up pattern standing still while the crests ran through it (now it rides them). The same sea
         // as round 8's step, its waves running toward the camera (the crests move down the picture); "moved": still
         // waves, the sea itself carried toward the camera by the phase speed each frame.
-        const int W = 160, H = 96;
-        const Vec3 eye{0.0f, 7.0f, 7.0f};
-        const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
         auto runSea = [&](int count, float speed, float move, float subTexel) {
-            Scene sc{"running sea 9"};
-            GameObject* go = sc.CreateGameObject("Sea");
-            auto* w = go->AddComponent<Water>();
-            w->size = 60.0f; w->resolution = 96;
-            w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
-            w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f;
-            w->waveCount = count; w->waveDirection = 90.0f;
-            w->waveSpeed = speed;
-            w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
-            w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
-            GameObject* sun = sc.CreateGameObject("Sun");
-            auto* l = sun->AddComponent<Light>();
-            l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
-            sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
-            sc.renderSettings.skybox = false;
-            sc.renderSettings.tonemap = false;
-            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
-            const SceneRenderer::ScreenSettings keepS = rs9->Screen();
-            const float black[4] = {0, 0, 0, 1};
-            rs9->Screen().antiAliasing = AntiAliasing::Temporal;
-            rs9->Screen().water.patternMotion = true;
-            rs9->Screen().taa.subTexel = subTexel;
-            std::vector<std::uint8_t> taa;
-            for (int f = 0; f < 16; ++f) {
-                w->SetWaveTime(2.0f + (float)f * speed / 30.0f);
-                go->transform->localPosition = Vec3{0.0f, 0.0f, move * (float)f};
-                sc.Update(0.0f);
-                taa = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-            }
-            rs9->Screen().antiAliasing = AntiAliasing::Off;
-            const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-            rs9->Screen() = keepS;
-            double e = 0.0;
-            int n = 0;
-            for (int y = H / 3; y < H; ++y)
-                for (int x = 0; x < W; ++x) { const std::size_t i = ((std::size_t)y * W + x) * 4; e += std::fabs(Luma(taa, i) - Luma(ref, i)); ++n; }
-            return e / std::max(n, 1);
+            return RunningSeaTaaError(*r, *rs9, count, speed, move, true, subTexel);
         };
         const float phase = std::sqrt(9.81f * 4.0f / 6.2831853f) / 30.0f;   // the 4 m wave's phase speed x one frame (1/30 s)
         const float sub = TaaSettings().subTexel;

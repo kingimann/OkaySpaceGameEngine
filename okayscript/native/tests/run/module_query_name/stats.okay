@@ -1,5 +1,5 @@
 module stats
-import okay.text
+
 
 // Functions whose names are also query steps (Total, Any, CountOf): called through the module's name they are these
 // functions, not a query over a value named `stats`.

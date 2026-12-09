@@ -17,6 +17,7 @@ is done, is [Faster Than C++](Faster-Than-Cpp).
 - [okay.math against the C library](#okaymath-against-the-c-library)
 - [Other measurements](#other-measurements)
 - [Debug builds and release builds](#debug-builds-and-release-builds)
+- [Compile time](#compile-time)
 - [Writing fast OkayScript](#writing-fast-okayscript)
 - [What is still slow, and why](#what-is-still-slow-and-why)
 - [How to run the measurements](#how-to-run-the-measurements)
@@ -236,7 +237,47 @@ The ratios above are for `--release`. A debug build (the default) is slower beca
 - every class object carries an extra word for the leak report.
 
 The okay.math run of 2026-12-04 shows the gap: Pow 45 ns debug against 30 ns release, Hypot 44 against 20,
-IsFinite 17 against 2. Measure with `--release`.
+IsFinite 17 against 2. Measure with `--release`. `-O` (since 2026-12-08) gives the optimizer of `--release` with the
+overflow checks of a debug build, so only the checks cost extra.
+
+## Compile time
+
+Measured 2026-12-08 on the shared machine (other builds running, so about 20% noise; best of 3 wall-clock runs, peak
+memory of the compiler, size of the program written), main before the change against the branch
+`claude/okayscript-compile-speed` (design note 115). The chain files are a function calling the next, 7 lines each;
+the fan-out file is 300 small functions each called from 4 big ones (both written by
+`okayscript/native/tests/compile_time/gen_stress.py`).
+
+| Program | Build | Before | After |
+|---|---|---|---|
+| hello world (1 line) | default | 0.20 s, 0.32 MB program | 0.07 s, 0.09 MB |
+| hello world | `--release` | 0.94 s, 0.35 MB | 0.09 s, 0.05 MB |
+| json_bench (52 lines) | default | 0.31 s | 0.19 s |
+| json_bench | `--release` | 2.92 s, 93 MB | 1.21 s, 67 MB |
+| chain, 250 deep (1,750 lines) | `--release` | 1.80 s, 126 MB, 1.58 MB program | 0.23 s, 44 MB, 0.31 MB |
+| chain, 500 deep | `--release` | 2.97 s, 241 MB, 3.11 MB | 0.23 s, 48 MB, 0.38 MB |
+| chain, 2,000 deep (14,000 lines) | `--release` | 10.65 s, 925 MB, 12.31 MB | 0.32 s, 67 MB, 0.80 MB |
+| fan-out, 300 (3,000 lines) | default | 2.42 s, 263 MB | 1.14 s, 159 MB |
+| fan-out, 300 | `--release` | 2.74 s, 369 MB | 1.02 s, 114 MB |
+| fan-out, 300 | `-O` | (no `-O` before) | 3.2 s, 160 MB |
+
+The audit on main 2877ea1ca measured the 2,000-deep chain at 354 s and 1.1 GB on a busier machine; the size and
+memory match these runs. What changed:
+
+- **Unreachable functions are left out before optimizing.** Every program carried the whole standard library it
+  imports through the optimizer and into the file; now only what `main` reaches is optimized and written. This is
+  where a small program's `--release` time went.
+- **Inlining has a total for the whole program**: three times the program's size, at least 40,000 instructions. The
+  per-caller limit (1,200 per pass) stays; without a total, a program of many small functions calling each other grew
+  by that much in every function. No benchmark comes near the total (json_typed uses 17,372 of 40,000).
+- **The optimizer's slow parts on big functions**: the constant propagation walks a block again only when what flows
+  into it changed; the redundancy pass moves its table to a block's last child instead of copying it; a cut block gives
+  back its room after inlining. All three give exactly the same code (checked: the same `--ir`, function by function,
+  for the 19 benchmarks and 414 test programs, default and `--release`).
+
+`okayscript/native/tests/compile_time/run_compile_time.py` (in `build.sh --test`) builds the 2,000-deep chain and
+the fan-out with `--no-opt`, `-O` and `--release` and fails a build that takes over 30 s, uses over 300 MB, or
+writes a program over 3 times the `--no-opt` one. `OKAYCODEGEN_TIME=1` prints each phase's time and peak memory.
 
 ## Writing fast OkayScript
 
@@ -359,8 +400,6 @@ From design note 32.3, 34.4 and 39 and the [Faster Than C++](Faster-Than-Cpp) pl
 - **list, dispatch**: a call through a function value per element; specializing a generic function for a known
   function value would inline it.
 
-- **matmul**: two bounds checks stay in the inner loop (`c[i*n+j]`, `b[k*n+j]`). Loop versioning (one check of the
-  whole range before the loop) would remove them.
 - **dispatch**: three `Shape` implementations, so the interface calls stay indirect (round I1 tests at most two
   targets; three measured slower than the call).
 - **lexer**: byte classification goes through `string.At` with its bounds check.

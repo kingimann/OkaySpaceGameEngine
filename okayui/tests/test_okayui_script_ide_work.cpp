@@ -5,10 +5,12 @@
 //   * many script files (400) are indexed on a worker: "n of 400 files" rises to 400, Go to Definition then finds a function
 //     in one of them; a cancelled index hands nothing over;
 //   * Check All Scripts checks one file per step: the count rises by one per step to N, the files with mistakes are listed;
-//     cancelling it stops it with nothing listed.
+//     cancelling it stops it with nothing listed;
+//   * F11 and Shift+F11 step the debugger while a script is paused and are the bookmark keys otherwise.
 #include "test_framework.hpp"
 #include "OkayUIAppTestKit.hpp"
 #include "ScriptIdeApp.hpp"
+#include "ScriptIdeRows.hpp"   // CheckAllNotice: the status line after Check All Scripts
 
 #include <chrono>
 #include <filesystem>
@@ -174,6 +176,12 @@ int main() {
         int broken = 0;
         for (const auto& kv : app.ProjectProblems()) broken += kv.first.find("Unit") != std::string::npos;
         CHECK(broken == kFiles / 50);   // Unit7, Unit57, ... each has one syntax error
+        int errors = 0, warnings = 0;
+        for (const auto& kv : app.ProjectProblems())
+            for (const auto& d : kv.second) (d.severity == 0 ? errors : warnings)++;
+        // the status line counts them, one of each in the singular (okayscriptide::CheckAllNotice; it said "1 warnings in 1 files")
+        CHECK(app.Notice() == okayscriptide::CheckAllNotice(kScripts, errors, warnings, (int)app.ProjectProblems().size()));
+        CHECK(app.Notice().find("Checked " + std::to_string(kScripts) + " scripts: ") == 0);
         std::cout << "  check all: " << counts.size() << " steps, " << app.ProjectProblems().size() << " files with problems\n";
     }
     {   // cancelled part way: stops, keeps nothing
@@ -184,6 +192,79 @@ int main() {
         app.CancelWork("Checking project scripts");
         CHECK(Find(app.Work(), "Checking project scripts") == nullptr);
         CHECK(app.ProjectProblems().empty());
+    }
+
+    // ---- F11 and Shift+F11: the debugger's step keys while a script is paused, the bookmark keys otherwise (UI round 19) ----
+    // The Run menu and the Debugger panel have always said "Step Into (F11)" and "Step Out (Shift+F11)", but the bookmark keys were
+    // looked at first, so while paused F11 put a mark on the line and Shift+F11 opened the Bookmarks list; neither stepped.
+    {
+        Sim ksim(1000, 640);
+        si::ScriptIdeApp::Config kc = cfg;
+        kc.idPrefix = "##test_work_keys";
+        kc.settingsPath.clear();
+        std::vector<std::string> debugCalls;
+        kc.debug = [&debugCalls](const std::string& c) { debugCalls.push_back(c); };
+        si::ScriptIdeApp keys(kc);
+        auto kui = [&] { keys.Frame(0, 0, 1000, 640); };
+        si::DocumentSpec spec;
+        spec.key = "scene:keys/0";
+        spec.label = "Keys.lua";
+        spec.language = "lua";
+        spec.text = "local a = 1\nlocal b = 2\nlocal c = a + b\nprint(c)\n";
+        CHECK(keys.OpenDocument(spec));
+        ksim.Frames(2, kui);
+        UI::CodeEdit* e = keys.ActiveEdit();
+        CHECK(e != nullptr);
+        if (e) {
+            auto keyOf = [&](const char* title) {   // the key the command list (Ctrl+Shift+P) shows beside a command
+                for (const si::AppCommand& c : keys.Commands()) if (c.title == title) return c.shortcut;
+                return std::string("(no such command)");
+            };
+            auto pressF9 = [&] { ksim.Hold(UI::KeyId_F9, true); ksim.Frame(kui); ksim.Hold(UI::KeyId_F9, false); ksim.Frame(kui); };
+            auto press = [&](bool shift) {
+                ksim.shift = shift;
+                ksim.Hold(UI::KeyId_F11, true); ksim.Frame(kui); ksim.Hold(UI::KeyId_F11, false);
+                ksim.shift = false;
+                ksim.Frame(kui);
+            };
+            e->Focus();
+            e->SetCaret(UI::CodePos{1, 0});
+            // not paused: F11 marks the caret's line and Shift+F11 lists the marks, as before; the debugger hears nothing
+            press(false);
+            CHECK(keys.Breakpoints(spec.key) == std::vector<int>{2});
+            press(true);
+            CHECK(keys.PickerOpen() != 0);
+            ksim.Hold(UI::KeyId_Escape, true); ksim.Frame(kui); ksim.Hold(UI::KeyId_Escape, false); ksim.Frame(kui);
+            CHECK(keys.PickerOpen() == 0);
+            CHECK(debugCalls.empty());
+            // paused on line 3: F11 steps into, Shift+F11 steps out; no mark is added or taken away and no list opens
+            CHECK(keys.SetExecutionLine(spec.key, 3));
+            ksim.Frames(40, kui);   // over 0.45 s since the last Shift: a second Shift sooner is "Shift twice" (Search Everywhere)
+            press(false);
+            CHECK(debugCalls == std::vector<std::string>{"into"});
+            CHECK(keys.Breakpoints(spec.key) == std::vector<int>{2});
+            press(true);
+            CHECK(debugCalls == (std::vector<std::string>{"into", "out"}));
+            CHECK(keys.PickerOpen() == 0);
+            CHECK(keys.Breakpoints(spec.key) == std::vector<int>{2});
+            // while paused F9 still takes away and adds the mark on the caret's line (the marks are the breakpoints), and the
+            // command list shows the keys that work now, as the Go menu does: F9, and no key for the Bookmarks list
+            CHECK(keyOf("Toggle Bookmark") == "F9" && keyOf("Bookmarks...").empty());
+            e->SetCaret(UI::CodePos{1, 0});
+            pressF9();
+            CHECK(keys.Breakpoints(spec.key).empty());
+            pressF9();
+            CHECK(keys.Breakpoints(spec.key) == std::vector<int>{2});
+            CHECK(debugCalls.size() == 2);
+            // running again: the same keys are the bookmark keys again
+            CHECK(keys.SetExecutionLine(spec.key, 0));
+            ksim.Frames(2, kui);
+            CHECK(keyOf("Toggle Bookmark") == "F11" && keyOf("Bookmarks...") == "Shift+F11");
+            e->SetCaret(UI::CodePos{3, 0});
+            press(false);
+            CHECK(keys.Breakpoints(spec.key) == (std::vector<int>{2, 4}));
+            CHECK(debugCalls.size() == 2);
+        }
     }
 
     fs::remove_all(dir, ec);

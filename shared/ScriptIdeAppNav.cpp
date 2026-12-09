@@ -210,6 +210,50 @@ std::size_t ScriptIdeApp::Impl::replaceInFiles(const std::string& needle, const 
     return total;
 }
 
+// ---- the find options and the find bar's rows (UI round 20) -----------------------------------------------------------------
+
+namespace {
+// One set of words for the three options wherever they are drawn (they were "Aa / Word / .*", "Case / Word / Regex" and
+// "Match case / Whole word / Regex"). The short words are used only where they save a line or a whole one does not fit on one
+// (FitFindOptions); the tooltip says what the option does either way, with the precise term for Pattern.
+const char* const kFindOptLong[3] = {"Match case", "Whole word", "Pattern"};
+const char* const kFindOptShort[3] = {"Case", "Word", "Pattern"};
+const char* const kFindOptTip[3] = {
+    "Match case: capital and small letters must be the same, so \"Health\" does not find \"health\".",
+    "Whole word: finds the text only as a word by itself, so \"hit\" does not find \"white\".",
+    "Pattern: the text is a pattern (a regular expression), not plain text.\nFor example h.t finds hit, hat and hot, and [0-9]+ finds any whole number."};
+} // namespace
+
+void ScriptIdeApp::Impl::findOptionWidths(float longW[3], float shortW[3]) const {
+    for (int i = 0; i < 3; ++i) { longW[i] = checkW(kFindOptLong[i]); shortW[i] = checkW(kFindOptShort[i]); }
+}
+
+void ScriptIdeApp::Impl::drawFindOption(int which, const char* idTail, FindOptions& opt, bool shortWords, float x, float y) {
+    if (which < 0 || which > 2) return;
+    bool* value = which == 0 ? &opt.matchCase : which == 1 ? &opt.wholeWord : &opt.regex;
+    const char* word = shortWords ? kFindOptShort[which] : kFindOptLong[which];
+    UI::SetCursorScreenPos(UI::Vec2(x, y));
+    UI::Checkbox((std::string(word) + "##opt" + idTail).c_str(), value);
+    const float square = UI::GetItemRect().w - 8.0f - UI::CalcTextWidth(word);
+    if (square > 0.0f) checkBoxW = square;
+    if (UI::IsItemHovered()) UI::SetTooltip("%s", kFindOptTip[which]);
+}
+
+okayscriptide::FindBarFit ScriptIdeApp::Impl::fitFindBar(float W) {
+    float optW[3], shortW[3];
+    findOptionWidths(optW, shortW);
+    const float gap = px(8.0f);
+    // the count's room is its longest text, so the row does not move while the person types
+    const float countW = std::max(UI::CalcTextWidth("9999 of 9999"), std::max(UI::CalcTextWidth("bad pattern"), UI::CalcTextWidth("no matches")));
+    const float navW = buttonW("Previous") + gap + buttonW("Next") + gap + countW;
+    fbToggleW = std::max(buttonW("Hide Replace"), buttonW("Replace..."));
+    const okayscriptide::FindBarFit f = okayscriptide::FitFindBarRow(W, px(8.0f), gap, px(120.0f), px(480.0f), optW, navW, fbToggleW, buttonW("x"));
+    // the Replace row: the field as wide as the Find field (120 px at least) when Replace and Replace All fit after it; in a very
+    // narrow bar the two buttons go under the field (FitReplaceRow), and the bar is a row taller (findBarHeight)
+    fbReplace = okayscriptide::FitReplaceRow(W, px(8.0f), gap, std::max(f.fieldW, px(120.0f)), px(60.0f), buttonW("Replace") + gap + buttonW("Replace All"));
+    return f;
+}
+
 void ScriptIdeApp::Impl::drawFindBar(float X, float Y, float W, float h, bool modal) {
     Doc* d = activeDoc();
     UI::BareNextWindow();
@@ -217,20 +261,28 @@ void ScriptIdeApp::Impl::drawFindBar(float X, float Y, float W, float h, bool mo
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + h), kPanel);
         dl->AddLine(UI::Vec2(X, Y + h - 2), UI::Vec2(X + W, Y + h - 2), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
-        // The rows follow the fields' height and the host's UI scale (UI round 11, audit item 42, FitFindBar): 5 px down, and the
-        // Replace row 30 px under the Find row while a field and 4 px fit in that (they used to overlap when the fields were taller).
-        UI::SetCursorScreenPos(UI::Vec2(X + px(8), Y + fbRows.top));
-        UI::SetNextItemWidth(std::min(px(300.0f), W * 0.35f));
+        // The rows follow the fields' height and the host's UI scale (UI round 11, audit item 42, FitFindBar): 5 px down, and each
+        // row 30 px under the one before while a field and 4 px fit in that. UI round 20 (FitFindBarRow, worked out in frame() for
+        // this width): the row is laid out from the right, so the close button and the Replace toggle are never cut; the field
+        // takes what is left; Previous, Next and the count, and then the options, move to a row of their own when they do not fit.
+        // The field's width is never 0 (OkayUI reads 0 as "to the right edge"): in a bar too narrow for it beside the pinned
+        // buttons it has the row under them (f.fieldLine).
+        const okayscriptide::FindBarFit& f = fbFit;
+        const float gap = px(8.0f);
+        auto at = [&](float x, int line) { UI::SetCursorScreenPos(UI::Vec2(X + x, Y + fbRows.top + fbRows.step * (float)line)); };
+        at(f.fieldX, f.fieldLine);
+        UI::SetNextItemWidth(f.fieldW);
         if (barFocus) { UI::SetKeyboardFocusHere(); barFocus = false; }
         const bool enter = UI::InputTextWithHint("##barfind", "Find", barFind, (int)sizeof barFind, UI::InputText_EnterReturnsTrue);
-        UI::SameLine(); UI::Checkbox("Aa##bar", &barOpt.matchCase);
-        UI::SameLine(); UI::Checkbox("Word##bar", &barOpt.wholeWord);
-        UI::SameLine(); UI::Checkbox(".*##bar", &barOpt.regex);
-        UI::SameLine();
+        for (int i = 0; i < 3; ++i)
+            drawFindOption(i, "bar", barOpt, false, X + f.optX[i], Y + fbRows.top + fbRows.step * (float)f.optLine[i]);
+        at(f.navX, f.navLine);
         const bool prev = UI::Button("Previous##bar");
-        UI::SameLine();
+        if (UI::IsItemHovered()) UI::SetTooltip("The match before this one (Shift+F3, or Shift+Enter in the field)");
+        UI::SameLine(0.0f, gap);
         const bool next = UI::Button("Next##bar");
-        UI::SameLine();
+        if (UI::IsItemHovered()) UI::SetTooltip("The next match (F3, or Enter in the field)");
+        UI::SameLine(0.0f, gap);
         std::string count;
         if (d && barFind[0]) {
             const std::vector<TextMatch>& hits = barHits(*d);
@@ -239,18 +291,22 @@ void ScriptIdeApp::Impl::drawFindBar(float X, float Y, float W, float h, bool mo
                   : (cur >= 0 ? std::to_string(cur + 1) + " of " : std::string()) + std::to_string(hits.size());
         }
         UI::TextDisabled(count.c_str());
-        UI::SameLine();
-        if (UI::Button(barReplace ? "Hide Replace##bar" : "Replace...##bar")) barReplace = !barReplace;
-        UI::SameLine();
+        if (!barError.empty() && UI::IsItemHovered()) UI::SetTooltip("The pattern cannot be read: %s", barError.c_str());
+        at(f.toggleX, 0);
+        if (UI::Button(barReplace ? "Hide Replace##bar" : "Replace...##bar", UI::Vec2(fbToggleW, 0.0f))) barReplace = !barReplace;
+        if (UI::IsItemHovered()) UI::SetTooltip("%s", barReplace ? "Hide the Replace row" : "Show a row to replace what is found (Ctrl+H)");
+        at(f.closeX, 0);
         const bool closeBar = UI::Button("x##bar");
+        if (UI::IsItemHovered()) UI::SetTooltip("Close the find bar (Esc)");
         bool doOne = false, doAll = false;
         if (barReplace) {
-            UI::SetCursorScreenPos(UI::Vec2(X + px(8), Y + fbRows.top + fbRows.step));
-            UI::SetNextItemWidth(std::min(px(300.0f), W * 0.35f));
+            at(f.fieldX, f.lines);
+            UI::SetNextItemWidth(fbReplace.fieldW);
             const bool enterR = UI::InputTextWithHint("##barwith", "Replace with", barWith, (int)sizeof barWith, UI::InputText_EnterReturnsTrue);
-            UI::SameLine();
+            if (fbReplace.below) at(f.fieldX, f.lines + 1);
+            else UI::SameLine(0.0f, gap);
             doOne = UI::Button("Replace##bar") || enterR;
-            UI::SameLine();
+            UI::SameLine(0.0f, gap);
             doAll = UI::Button("Replace All##bar");
         }
         if (!modal) {
@@ -373,8 +429,9 @@ std::vector<AppCommand> ScriptIdeApp::Impl::commands() {
     add("Back", "Alt+Left", [this] { goBack(false); });
     add("Forward", "Alt+Right", [this] { goBack(true); });
     add("Switch Tab...", "Ctrl+E", [this] { openPicker(K_Switch); });
-    add("Bookmarks...", "Shift+F11", [this] { openPicker(K_Bookmarks); });
-    add("Toggle Bookmark", "F11", [this] { if (Doc* d = activeDoc()) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line); });
+    const BookmarkKeys bk = bookmarkKeys();   // the keys that work right now, the same as the Go menu shows
+    add("Bookmarks...", bk.list ? bk.list : "", [this] { openPicker(K_Bookmarks); });
+    add("Toggle Bookmark", bk.toggle, [this] { if (Doc* d = activeDoc()) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line); });
     add("Find...", "Ctrl+F", [this] { openFindBar(false); });
     add("Replace...", "Ctrl+H", [this] { openFindBar(true); });
     add("Find in Files", "Ctrl+Shift+F", [this] { panel = P_Find; findFocus = true; });
@@ -540,16 +597,25 @@ void ScriptIdeApp::Impl::drawPicker(float X, float Y, float W, float H) {
         const auto& dl = UI::GetWindowDrawList();
         const UI::Vec2 m = UI::GetMousePos();
         const float textDy = (rowH - UI::GetTextLineHeight()) * 0.5f;   // 4 px at 100%; the text in the row's middle at every scale
+        const float listTop = y;
         for (int i = std::max(0, first); i < (int)items.size() && i < first + rows; ++i) {
             const bool hover = m.x >= bx - px(6.0f) && m.x < bx + bw - px(20.0f) && m.y >= y && m.y < y + rowH;
             if (i == pickSel) dl->AddRectFilled(UI::Vec2(bx - px(6.0f), y), UI::Vec2(bx + bw - px(22.0f), y + rowH), kHover, px(4.0f));
+            else if (hover) dl->AddRectFilled(UI::Vec2(bx - px(6.0f), y), UI::Vec2(bx + bw - px(22.0f), y + rowH), RowHoverFill(), px(4.0f));   // the row a click would pick
             const float dw = items[(std::size_t)i].detail.empty() ? 0.0f : std::min(px(220.0f), UI::CalcTextWidth(items[(std::size_t)i].detail.c_str()));
             dl->AddText(UI::Vec2(bx, y + textDy), kText, Fit(items[(std::size_t)i].label, bw - dw - px(50.0f)).c_str());
             if (dw > 0) dl->AddText(UI::Vec2(bx + bw - px(30.0f) - dw, y + textDy), kDim, Fit(items[(std::size_t)i].detail, px(220.0f)).c_str());
             if (hover && UI::IsMouseClicked(0)) pick = i;
             y += rowH;
         }
-        if (items.empty()) dl->AddText(UI::Vec2(bx, y + textDy), kDim, picker == K_Bookmarks ? "No bookmarks: F11 marks the caret's line" : "Nothing matches");
+        // more rows than fit: a thin bar at the rows' right edge shows where in the list the shown rows are
+        MoreRowsBar(dl, bx + bw - px(19.0f), listTop, rowH * (float)rows, first, rows, (int)items.size(), px(2.0f));
+        if (items.empty())
+            dl->AddText(UI::Vec2(bx, y + textDy), kDim,
+                        picker == K_Bookmarks ? Fit(bookmarkKeys().list ? "No bookmarks. F11 or F9 marks the caret's line."
+                                                                              : "No bookmarks. F9 marks the caret's line (F11 is Step Into while a script is paused).",
+                                                       bw - px(30.0f)).c_str()
+                                              : "Nothing matches");
         if (enter && !items.empty()) pick = pickSel;
         if (UI::IsKeyPressed(UI::KeyId_Escape, false)) picker = K_None;
         if (pick >= 0 && pick < (int)items.size()) {

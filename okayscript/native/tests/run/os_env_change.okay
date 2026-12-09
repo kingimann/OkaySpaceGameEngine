@@ -66,14 +66,22 @@ function main() {
     }
     string work = fs.Join(base.AsStr(), "okay_env_work")
     try { try fs.MakeDirs(work.AsStr()) } catch (os.IoError e) { print($"MakeDirs: {os.ErrorText(e)}") }
+    // the child runs in another folder, so a relative program path ("./name", as CI starts it) is made full first
+    string self = string("")
+    try {
+        string abs = try fs.Absolute(args.Get(0).AsStr())
+        self.Append(abs.AsStr())
+    } catch (os.IoError e) {
+        self.Append(args.Get(0).AsStr())
+    }
     List<string> childArgs = List<string>()
     childArgs.Push(string("child"))
     string out = string("")
-    print(os.RunCaptureIn(work.AsStr(), args.Get(0).AsStr(), childArgs, ref out) catch -1)
+    print(os.RunCaptureIn(work.AsStr(), self.AsStr(), childArgs, ref out) catch -1)
     os.Write(1, out.AsStr())
-    print(os.RunIn(work.AsStr(), args.Get(0).AsStr(), childArgs) catch -1)
+    print(os.RunIn(work.AsStr(), self.AsStr(), childArgs) catch -1)
     try {
-        try os.RunIn(fs.Join(work.AsStr(), "missing").AsStr(), args.Get(0).AsStr(), childArgs)
+        try os.RunIn(fs.Join(work.AsStr(), "missing").AsStr(), self.AsStr(), childArgs)
         print("not reached")
     } catch (os.IoError e) {
         print($"missing folder: {os.ErrorText(e)}")
@@ -81,7 +89,7 @@ function main() {
     string file = fs.Join(work.AsStr(), "a_file.txt")
     try { try fs.WriteAll(file.AsStr(), "x") } catch (os.IoError e) { }
     try {
-        try os.RunIn(file.AsStr(), args.Get(0).AsStr(), childArgs)
+        try os.RunIn(file.AsStr(), self.AsStr(), childArgs)
         print("not reached")
     } catch (os.IoError e) {
         print($"file as folder: {os.ErrorText(e)}")

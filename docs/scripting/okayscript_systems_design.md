@@ -9789,6 +9789,27 @@ futex(2); Microsoft's pages "File path formats on Windows systems", GetTempPath2
 code; no other project's code. **Possible IP conflicts:** none found. PCG32 is a published algorithm (we know of no patent on it;
 unverified); its reference numbers are used only as test data.
 
+### 115.5 Follow-up after the merges of main (2026-12-09)
+
+- **Threaded stand-in objects link again.** Section 114.2's timed waits made `__okay_os_clock_gettime` (which calls
+  `QueryPerformanceCounter` and `QueryPerformanceFrequency`) a part of every Windows object with threads. A stand-in
+  *program* gets the OkayScript stand-ins of both (`kernel32_standins.okay`); a stand-in *object* has only OkayCodegen's
+  machine-code ones (`x64/windows_pe.cpp`, `standIn`), which had neither, so `interop/threads_obj` and
+  `interop/panic_thread_obj` did not link on `windows-stand-ins` (undefined `__okay_win_QueryPerformanceCounter`).
+  Both now have a machine-code stand-in: the counter is `clock_gettime(CLOCK_MONOTONIC)` in nanoseconds with the
+  timespec in the shadow space, the frequency is 10^9. Test code only: a real COFF object imports both from kernel32.
+  Limit: in a stand-in object `SleepConditionVariableSRW`'s machine-code stand-in still waits without a time limit, so
+  a timed wait there ends only when it is woken; the stand-in programs (the `run/` tests) time out as Windows does.
+- **Negative tests added**: `bad/set_of_struct_without_hash` (a Set's value needs `Hash`, as a Map's key does), and in
+  `commands.sh` standard input that is empty (no line, no bytes; three targets) and closed (`IoError.NotOpen`;
+  linux-x64 and the stand-ins: the simulator hands its programs an empty input instead).
+- `run/io_buffered` and `run/text_chars` no longer import a module they never name (the compiler's coming OS3003).
+- Still open, as 115.3 says: `File.Truncate` and `File.Sync` (two system calls the compiler's table does not have; an
+  `fs.File` writes straight through, so it has nothing of its own to flush: `io.Writer.Flush` is the buffered one).
+
+Written from Microsoft's pages of QueryPerformanceCounter and QueryPerformanceFrequency, the Linux man page
+clock_gettime(2) and the Intel SDM volume 2 (encodings). Our own code. **Possible IP conflicts:** none found.
+
 ## 112. Language gaps from the ports, part 3: `~` on vectors, `\xHH`, `repeat`, views of a sibling field, float literals, `1.2.3`, polymorphic recursion (2026-12-08)
 
 Owner, 2026-12-08: "Just focus on expanding okayscript we will port once it's done". The gaps the recent ports wrote

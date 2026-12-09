@@ -2,7 +2,6 @@ module io_buffered
 import okay.os
 import okay.fs
 import okay.io
-import okay.text
 
 // okay.io on every target (2026-12-05): a Writer that gathers many small writes into a file, a Reader that reads it
 // back line by line (Windows "\r\n" ends, a last line without "\n", an empty line, a line longer than the 64 KiB

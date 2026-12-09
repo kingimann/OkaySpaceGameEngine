@@ -1,7 +1,6 @@
 // okay.text's character tools (2026-12-08): CharCount, IsValidUtf8, Chars, and the ASCII character classes.
 // Expected output worked out by hand from RFC 3629 (UTF-8) and the ASCII table (code points 0..127).
 import okay.text
-import okay.collections
 
 // "aé😀z": a (1 byte), é (2 bytes, C3 A9), 😀 (4 bytes, F0 9F 98 80), z (1 byte): 8 bytes, 4 characters
 string_view s = "aé😀z"

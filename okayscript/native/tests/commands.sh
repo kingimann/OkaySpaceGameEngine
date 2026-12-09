@@ -115,6 +115,28 @@ function main() {
     io.PrintError(42)
 }
 OKAY
+# Standard input with nothing in it, and closed: no line and no bytes, then IoError NotOpen (read(2) EBADF; ReadFile
+# on a handle that is not there). The simulator gives its programs an empty input for a closed one, so the closed case
+# is not run there.
+cat > "$W/stdin_edge.okay" <<'OKAY'
+module stdin_edge
+import okay.io
+import okay.os
+
+function main() {
+    io.Reader r = io.Stdin()
+    string line = string("")
+    try {
+        bool got = try r.ReadLine(ref line)
+        print($"line: {got}")
+        string all = string("")
+        unsigned long n = try r.ReadAll(ref all)
+        print($"rest: {n}")
+    } catch (os.IoError e) {
+        print($"error: {e}")
+    }
+}
+OKAY
 for t in linux-x64 linux-arm64 windows-x64; do
   flags=(--target "$t")
   [[ "$t" == windows-x64 ]] && flags+=(--windows-stand-ins)
@@ -128,6 +150,11 @@ for t in linux-x64 linux-arm64 windows-x64; do
   expect "build the stdin_all program ($t)" 0 "" "$OK" build stdin_all.okay "${flags[@]}" -o "stdin_all_$t"
   expect "io.Stdin ReadAll ($t)" 0 "read 27 bytes" bash -c 'printf "first\r\n\nthird line\nlast\n\n\n\n" | "$@" 2>/dev/null' _ "${run2[@]}"
   expect "io.PrintError ($t)" 0 $'error line, 27\n42' bash -c 'printf "first\r\n\nthird line\nlast\n\n\n\n" | "$@" 2>&1 >/dev/null' _ "${run2[@]}"
+  run3=("$W/stdin_edge_$t")
+  [[ "$t" == linux-arm64 ]] && run3=("$ARM64RUN" "$W/stdin_edge_$t")
+  expect "build the stdin_edge program ($t)" 0 "" "$OK" build stdin_edge.okay "${flags[@]}" -o "stdin_edge_$t"
+  expect "io.Stdin empty ($t)" 0 $'line: false\nrest: 0' bash -c '"$@" < /dev/null' _ "${run3[@]}"
+  [[ "$t" != linux-arm64 ]] && expect "io.Stdin closed ($t)" 0 "error: NotOpen" bash -c '"$@" <&-' _ "${run3[@]}"
 done
 echo "okayscript commands: $pass passed, $fail failed"
 (( fail == 0 ))

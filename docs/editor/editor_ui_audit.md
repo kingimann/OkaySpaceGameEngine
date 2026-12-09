@@ -3,7 +3,7 @@
 > **What this is:** a list of concrete problems in how the editor looks and feels, each with its file and line, what was fixed and what is
 > left. Owner request (2026-12-06): "focus an agent on improving the UI of the editor." Small, testable fixes, not a redesign.
 >
-> **Status:** batches 1 to 10 fixed (below). Item 6 is done (6b in batch 7; first window sizes are now held inside the editor window, batch 8 item 27); items 29 and 30 were fixed in batch 9, with 33 to 35 found and fixed there; 36 to 40 were found and fixed in batch 10; 41 to 43 were fixed in batch 11; 44 was fixed and 45 to 47 were found and fixed in batch 12; 48 to 54 were found and fixed in batch 13; 55 to 57 in batch 14; 58 to 61 were found and fixed and item 8 done in batch 15; 62 was fixed and 63 to 65 found and fixed in batch 16; 66 was fixed and 67 and 68 found and fixed in batch 17 (69 and 70 found, open); 31 and 32 were found and fixed in batch 8.
+> **Status:** batches 1 to 10 fixed (below). Item 6 is done (6b in batch 7; first window sizes are now held inside the editor window, batch 8 item 27); items 29 and 30 were fixed in batch 9, with 33 to 35 found and fixed there; 36 to 40 were found and fixed in batch 10; 41 to 43 were fixed in batch 11; 44 was fixed and 45 to 47 were found and fixed in batch 12; 48 to 54 were found and fixed in batch 13; 55 to 57 in batch 14; 58 to 61 were found and fixed and item 8 done in batch 15; 62 was fixed and 63 to 65 found and fixed in batch 16; 66 was fixed and 67 and 68 found and fixed in batch 17 (69 and 70 found, open); 71 to 73 were found and fixed in batch 18 (the Lighting window is the first of item 70's forms in `main.cpp`); 31 and 32 were found and fixed in batch 8.
 >
 > **How it was done:** by reading the code (`editor/`, `okayui/`, `shared/`) and the earlier screenshot audits (`docs/ui/own_ui_toolkit.md`
 > sections 39 and 42, round 10, which looked at the running editor at 100%, 125% and 150%). **No new screenshots were taken this time.**
@@ -346,6 +346,16 @@ label column needs a width check first), the Dialogue window's node fields (`Dia
 text boxes with titles above them, a different form), the UI Theme window (`UIRuntimeTools.cpp`, 7 fields mixed with buttons), the
 Guided panel (`GuidedPanel.cpp`, single fields inside toolbars), Project Settings > Mobile (`MobileSettingsPanel.cpp`), and the forms in
 `editor/main.cpp` (Project Settings pages, Modeling pages, Animation, Sprite Editor: about 1900 labelled fields, not swept one by one).
+
+## Batch 18: the owner's two reports of 2026-12-09 (test build 2.904.0.942), on `claude/editor-lighting-ui`
+
+"When I go into modeling tab it glitches my editor" and "lighting tabs UI needs to be fixed". Not seen in the running editor: the editor
+does not fit this machine's build budget. Checked with OkayUI's headless software painter instead (the toolkit's own tests, and
+pictures made outside the repository).
+
+| # | Where | Problem | Fix | Test |
+|---|---|---|---|---|
+| 71 | `editor/main.cpp` `DrawInspector`; `okayui/src/OkayUIDock.cpp` `DockBegin` / `DockEnd` | In the owner's screenshots a small square sat over "Fi" of the File menu with a line of garbled white text beside it, at the window's top-left corner, outside every panel. Cause: the Inspector was the one docked window whose `Begin` result nobody checked. OkayUI opens no window for a tab that is not the chosen one (Dear ImGui opened a hidden one), so while Lighting, Stats or a panel docked beside it (Modeling) hid the Inspector, its widgets did nothing, but each part's header glyph, name and hairline, drawn straight onto the draw list (`CompHeader`), had no window and no clip and landed at (0, 0), one part's name on top of the next. The whole-Inspector drop target took another window's rectangle the same way. | The Inspector returns when its `Begin` says it is not shown, as every other panel does. And the toolkit: a `DockBegin` that opens no window holds an empty clip until its `DockEnd`, so a host that goes on drawing shows nothing (this covers plugins and future panels too). `scripts/bug_patterns.py` warns on a new `ImGui::Begin(...);` whose result is thrown away (`begin-unchecked`). | `okayui_dockaware` (a new case: a tab that is not chosen draws a glyph, a name and a row after an unchecked `Begin`; before the toolkit fix 1244 stray pixels, 1116 of them in the top-left corner, and the test failed; after it 0, and the frame is identical to one without those calls; the chosen tab still draws, inside its panel only), 94 checks. `okayui_dock` (474), `okayui_docknodes` (78), `okayui_dockbuilder` (590) pass unchanged. A scratch picture of an editor-like frame (File menu row, Scene, Inspector behind Lighting) shows the square and the overlapping names in the corner before, and a clean corner with either fix alone. |
 
 ## Open: found, not fixed yet
 

@@ -10787,7 +10787,12 @@ static void ColliderLayerField(const char* label, int& layer) {
 }
 
 void DrawInspector(EditorState& ed) {
-    ImGui::Begin("Inspector", &g_showInspector);
+    // Not shown (another tab of its group is chosen: Lighting, Stats, or a panel docked beside it): draw nothing. This Begin was the
+    // one docked window whose result nobody checked. The toolkit opens no window for a tab that is not chosen, so the parts' glyphs,
+    // names and lines, which are drawn straight onto the draw list, had no window and no clip and landed in the editor's top-left
+    // corner, over the File menu (owner, 2026-12-09: "when I go into modeling tab it glitches my editor"). The drop target at the
+    // end took another window's rectangle the same way.
+    if (!ImGui::Begin("Inspector", &g_showInspector)) { ImGui::End(); return; }
     // Row spacing, field height and the label / value split come from the editor's one spacing scale and the panel's width
     // (EditorLayoutMath.hpp ComputeInspectorMetrics): 34 px rows with 10 px between them at 100%, one label column. Until UI round 5
     // the Inspector always drew with the old Compact numbers (rows the text + 8 px): a setting meant to say Comfortable said 0.

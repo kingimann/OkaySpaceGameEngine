@@ -5379,6 +5379,7 @@ int main() {
         const SceneRenderer::Stats stOff = shs->LastStats();
         std::vector<std::uint8_t> on = frames(true);
         const SceneRenderer::Stats stOn = shs->LastStats();
+        bool movedKept = false;   // editor speed round 3: a frame of the moved cube kept its distances (below)
         Vec3 away = SceneLight::Direction();
         away.y = 0.0f;
         away = away.Normalized();
@@ -5415,6 +5416,7 @@ int main() {
             pebble->transform->localPosition = side * 0.3f + Vec3{0, 0.03f, 0};
             s.Update(0.0f);
             moved = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            movedKept = movedKept || shs->LastStats().distanceKept;
             nowB += strip(moved, side * 0.3f, away) * 0.25f;
             wasB += strip(moved, Vec3{0, 0, 0}, away) * 0.25f;
         }
@@ -5422,6 +5424,7 @@ int main() {
         CHECK(nowB < onO - 15.0f);
         CHECK(nowB < onO - 30.0f);   // round 7: with the contact shadows' own smoothing, most of the new shadow on its first frame
         CHECK(wasB > onO - 6.0f);
+        CHECK(!movedKept);   // the moved cube's frame drew the distances again
         pebble->transform->localPosition = Vec3{0, 0.03f, 0};
         // Round 7: the contact shadows' own temporal smoothing. Without TAA, a still scene's contact shadow changes from frame
         // to frame (each frame's rays start at another step offset); with the smoothing (last frame's picture read where the
@@ -5562,6 +5565,21 @@ int main() {
             lamp->active = true;
             sl->intensity = sunI;
         }
+        // Editor speed round 3: a still frame keeps last frame's full-size distances (OpaqueDistanceKey); a moved object or
+        // camera draws them again (the moved cube above: movedKept). Last in this step, so the frame counts above stay.
+        shs->Screen().contactShadows = true;
+        for (int f = 0; f < 2; ++f) r->RenderScene(s, vp, eye, W, H, clear);
+        const bool settledKept = shs->LastStats().distanceKept;
+        r->RenderScene(s, Mat4::Perspective(40.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye + Vec3{0.05f, 0, 0}, Vec3{0, 0, 0}, Vec3{0, 1, 0}),
+                       eye + Vec3{0.05f, 0, 0}, W, H, clear);
+        const bool camMovedKept = shs->LastStats().distanceKept;
+        r->RenderScene(s, vp, eye, W, H, clear);
+        const bool backKept = shs->LastStats().distanceKept;
+        r->RenderScene(s, vp, eye, W, H, clear);
+        const bool stillKept = shs->LastStats().distanceKept;
+        std::printf("  distances kept: still %d, camera moved %d, back %d, still again %d\n", (int)settledKept, (int)camMovedKept,
+                    (int)backKept, (int)stillKept);
+        CHECK(settledKept && !camMovedKept && !backKept && stillKept);
         shs->Screen() = keep;
         SceneRenderer::SmallCasterTexels() = smallWas;
         ShadowsEnabled() = wasOn;

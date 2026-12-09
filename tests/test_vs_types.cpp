@@ -5,7 +5,10 @@
 #include "okay/VisualScript/ActionGraph.hpp"
 #include "okay/VisualScript/VsTypes.hpp"
 #include "okay/VisualScript/VsApi.hpp"
+#include "okay/VisualScript/VsEditGraph.hpp"   // the editable graph, with no editor code (OkayBuilder Stage 2)
+#include <algorithm>
 #include <cmath>
+#include <set>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -540,6 +543,298 @@ entry OnStart 0
         if (WithCode(dyn, "flow.exit.missing")) for (const auto& i : dyn) std::printf("  %d #%d %s\n", i.severity, i.node, i.message.c_str());
         const auto seq = ValidateGraphText("node 1 OnStart\nentry OnStart 1\nnode 2 Sequence 2\nexec 1 0 2\nnode 3 Print\nexec 2 2 3\n");
         CHECK(WithCode(seq, "flow.exit.missing", 2) == 1);   // a Sequence of 2 has exits 0 and 1
+    }
+
+
+    // ---- The editable graph is engine code (OkayBuilder Stage 2): a program with no editor in it builds a graph, saves it as
+    // text, reads it back and runs it through the game's own parser. ----
+    {
+        okay::vs::VsEditGraph g;
+        const int start = g.add("OnStart", 10, 20), print = g.add("Print", 300, 20), k = g.add("Const", 10, 120);
+        g.find(k)->arg = "7";
+        g.linkExec(start, 0, print);
+        g.linkData(print, 0, k, 0);
+        g.comments.push_back({0, 0, 400, 200, "Say seven", 1});
+        const std::string text = g.toText();
+        okay::vs::VsEditGraph back;
+        back.fromText(text);
+        CHECK(back.toText() == text);
+        CHECK(back.nodes.size() == 3 && back.execLinks.size() == 1 && back.dataLinks.size() == 1 && back.comments.size() == 1);
+        CHECK(back.nextId == 4);
+        std::string err;
+        CHECK(okay::vs::NodeGraph::Parse(text, &err) != nullptr);
+        CHECK(okay::vs::VsEntryName("OnKey", "") == "OnKey:space");
+        CHECK(okay::vs::VsOutPinType(back, k, 0) == okay::vs::PinType::Number);
+        CHECK(ValidateGraphText(text).empty());
+        // Paste gives fresh ids and keeps the wires between the pasted blocks.
+        const std::set<int> made = okay::vs::VsPasteText(back, okay::vs::VsSelectionText(back, {start, print}), 0, 400);
+        CHECK(made.size() == 2 && back.nodes.size() == 5 && back.execLinks.size() == 2);
+        CHECK(!made.count(start) && !made.count(print));
+    }
+
+
+    // ---- One block table (OkayBuilder Stage 2): pins, labels, flow exits and required flags in one row per block ----
+    {
+        const auto& table = BlockTable();
+        CHECK(table.size() > 1100);
+        int bad = 0, targets = 0;
+        for (const BlockInfo& b : table) {
+            const NodeSignature* sig = SignatureFor(b.type);
+            // The pin-type answers and the table are the same rows (the editor's startup warning used to say when they were not).
+            if (!sig || sig->execIn != b.execIn || sig->ins.size() != b.ins.size() || sig->outs.size() != b.outs.size()) {
+                ++bad;
+                std::printf("  %s: the block table and SignatureFor disagree\n", b.type.c_str());
+            }
+            for (const BlockPin& p : b.ins) if (std::string("ANBTVOLMC").find((char)p.type) == std::string::npos) ++bad;
+            for (const BlockPin& p : b.outs) if (std::string("ANBTVOLMC").find((char)p.type) == std::string::npos) ++bad;
+            // A block that acts on an object has its Target input last (it was a warning on stderr; now it fails here).
+            const int tp = TargetPinFor(b.type);
+            if (tp >= 0) {
+                ++targets;
+                if (tp != (int)b.ins.size() - 1 || b.ins.back().label != "Target" || b.ins.back().type != PinType::Object) {
+                    ++bad;
+                    std::printf("  %s: Target expected at pin %d, the block has %d inputs\n", b.type.c_str(), tp, (int)b.ins.size());
+                }
+            }
+            CHECK(FindBlock(b.type) == &b);
+        }
+        CHECK(bad == 0);
+        CHECK(targets > 20);
+        std::printf("  block table: %d blocks, %d with a Target input\n", (int)table.size(), targets);
+        // Lookups by label.
+        CHECK(PinIndex("Branch", PinSide::Input, "Condition") == 0);
+        CHECK(PinIndex("Branch", PinSide::Exit, "True") == 0);
+        CHECK(PinIndex("Branch", PinSide::Exit, "False") == 1);
+        CHECK(PinIndex("Branch", PinSide::Input, "Cond") == -1);          // the old word is not a label any more
+        CHECK(PinIndex("Branch", PinSide::Output, "Condition") == -1);
+        CHECK(PinIndex("NoSuchBlock", PinSide::Input, "Condition") == -1);
+        CHECK(PinIndex("OnVarChanged", PinSide::Output, "Previous") == 1);
+        CHECK(PinIndex("Translate", PinSide::Input, "Target") == PinIndex("MoveByXYZ", PinSide::Input, "Target"));   // old name
+        CHECK(PinIndex("MoveByXYZ", PinSide::Input, "Target") == 3);
+        CHECK(FindBlock("Translate") == FindBlock("MoveByXYZ") && FindBlock("MoveByXYZ") != nullptr);
+        const BlockInfo* seq = FindBlock("Sequence");
+        CHECK(seq && seq->exits.size() == 2 && seq->exits[0] == "First");
+        const BlockInfo* start = FindBlock("OnStart");
+        CHECK(start && !start->execIn && start->exits.size() == 1 && start->exits[0].empty() && start->cat == CAT_EVENT);
+        const BlockInfo* fmt = FindBlock("Format");   // labels may hold braces
+        CHECK(fmt && fmt->ins.size() == 3 && fmt->ins[0].label == "{0}" && fmt->param == 1 && fmt->paramHint == "Score: {0}");
+        // Quick blocks are in the table: their fields are their inputs.
+        int quick = 0;
+        for (const BlockInfo& b : table) if (b.quick) { ++quick; CHECK(SignatureFor(b.type) && SignatureFor(b.type)->ins.size() == b.ins.size()); }
+        CHECK(quick > 50);
+        // Required flags: exactly what the checker's required-input warnings cover today.
+        std::set<std::string> reqPins, reqArgs;
+        for (const BlockInfo& b : table) {
+            for (std::size_t i = 0; i < b.ins.size(); ++i) if (b.ins[i].required) reqPins.insert(b.type + "/" + std::to_string(i));
+            if (b.argRequired) reqArgs.insert(b.type);
+        }
+        CHECK(reqPins == (std::set<std::string>{"Branch/0", "MoveTowards/1"}));
+        CHECK(reqArgs == (std::set<std::string>{"GetVar", "LoadScene", "MoveTowards", "PlayClip", "SetVar"}));
+    }
+
+
+    // ---- Checked edits (OkayBuilder Stage 2): a refused edit changes nothing and says why with a fixed code ----
+    {
+        okay::vs::VsEditGraph g;
+        auto refused = [&](const okay::vs::VsEditResult& r, const char* code) {
+            if (r.code != code) std::printf("  expected %s, got '%s' (%s)\n", code, r.code.c_str(), r.message.c_str());
+            return r.code == code && !r.message.empty() && !r.ok();
+        };
+        CHECK(refused(okay::vs::VsAddChecked(g, "NoSuchBlock", 0, 0), "block.unknown"));
+        CHECK(g.nodes.empty() && g.nextId == 1);
+        const auto start = okay::vs::VsAddChecked(g, "OnStart", 0, 0);
+        const auto branch = okay::vs::VsAddChecked(g, "Branch", 0, 0);
+        const auto print = okay::vs::VsAddChecked(g, "Print", 0, 0);
+        const auto add = okay::vs::VsAddChecked(g, "Add", 0, 0);
+        const auto pos = okay::vs::VsAddChecked(g, "GetPosition", 0, 0);
+        const auto old = okay::vs::VsAddChecked(g, "Translate", 0, 0);   // an old name is a known block
+        CHECK(start.ok() && branch.ok() && print.ok() && add.ok() && pos.ok() && old.ok());
+        CHECK(g.find(old.id) && g.find(old.id)->type == "MoveByXYZ");
+        // Flow.
+        CHECK(okay::vs::VsLinkExecChecked(g, start.id, 0, branch.id).ok());
+        CHECK(okay::vs::VsLinkExecChecked(g, branch.id, 1, print.id).ok());   // False
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, branch.id, 2, print.id), "flow.exit.missing"));
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, branch.id, -1, print.id), "flow.exit.missing"));
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, start.id, 0, add.id), "flow.input.missing"));
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, start.id, 0, 99), "block.missing"));
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, 99, 0, print.id), "block.missing"));
+        CHECK(g.execLinks.size() == 2);
+        const int seq = g.add("Sequence", 0, 0);
+        g.find(seq)->arg = "5";
+        CHECK(okay::vs::VsLinkExecChecked(g, seq, 4, print.id).ok());   // a Sequence of 5 has exits 0 to 4
+        CHECK(refused(okay::vs::VsLinkExecChecked(g, seq, 5, print.id), "flow.exit.missing"));
+        // Values.
+        CHECK(okay::vs::VsLinkDataChecked(g, print.id, 0, add.id, 0).ok());
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, branch.id, 1, add.id, 0), "wire.input.missing"));
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, print.id, 0, add.id, 1), "wire.output.missing"));
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, branch.id, 0, pos.id, 0), "wire.type.mismatch"));   // a position is not true or false
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, add.id, 0, add.id, 0), "wire.loop"));
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, add.id, 0, 99, 0), "block.missing"));
+        CHECK(g.dataLinks.size() == 1);
+        // A function block's pins come from its signature.
+        const int fn = g.add("FunctionStart", 0, 0);
+        g.find(fn)->arg = "Hurt(amount: Number) -> left: Number";
+        const int call = g.add("CallFunction", 0, 0);
+        g.find(call)->arg = "Hurt";
+        CHECK(okay::vs::VsLinkDataChecked(g, call, 0, add.id, 0).ok());
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, call, 1, add.id, 0), "wire.input.missing"));
+        CHECK(okay::vs::VsLinkDataChecked(g, add.id, 0, call, 0).ok());
+        CHECK(refused(okay::vs::VsLinkDataChecked(g, add.id, 1, call, 1), "wire.output.missing"));
+        CHECK(okay::vs::VsExitCount(*g.find(branch.id)) == 2 && okay::vs::VsExitCount(*g.find(add.id)) == 0);
+    }
+
+
+    // ---- VsMergeFragment (OkayBuilder Stage 2): fresh ids, the id map, clashes reported instead of hidden, frames and knots ----
+    {
+        okay::vs::VsEditGraph g;
+        const int s1 = g.add("OnStart", 0, 0);
+        std::string err;
+        CHECK(g.declare("hp", "Number", "object", &err));
+        CHECK(g.declare("same", "Number", "object", &err));
+        okay::vs::VsEditGraph part;
+        const int a = part.add("OnUpdate", 100, 50), b = part.add("Print", 300, 50), c = part.add("Add", 300, 150);
+        part.linkExec(a, 0, b);
+        part.linkData(b, 0, c, 0);
+        part.execLinks.push_back({b, 0, 77});                         // a wire to a block that is not in the fragment
+        CHECK(part.declare("hp", "Text", "object", &err));            // clashes: the graph's Number hp stays
+        CHECK(part.declare("same", "Number", "object", &err));        // the same: no clash
+        CHECK(part.declare("speed", "Number", "object", &err));       // new: added
+        part.comments.push_back({90, 40, 400, 200, "Each frame", 2});
+        part.knots.push_back({true, a, 0, b, 200, 60});
+        part.knots.push_back({false, b, 0, 0, 250, 90});
+        const okay::vs::VsMergeResult r = okay::vs::VsMergeFragment(g, part, 100, 50, 1000, 500);
+        CHECK(r.ids.size() == 3 && r.ids.at(a) != a && r.ids.at(a) > s1);
+        CHECK(g.nodes.size() == 4 && g.find(r.ids.at(b)) && g.find(r.ids.at(b))->x == 1200 && g.find(r.ids.at(b))->y == 500);
+        CHECK(g.execLinks.size() == 1 && g.execLinks[0].from == r.ids.at(a) && g.execLinks[0].to == r.ids.at(b));
+        CHECK(g.dataLinks.size() == 1 && g.dataLinks[0].consumer == r.ids.at(b) && g.dataLinks[0].producer == r.ids.at(c));
+        CHECK(r.varClashes == std::vector<std::string>{"hp"});
+        CHECK(r.structClashes.empty());
+        CHECK(g.vars.size() == 3 && g.vars[0].type == "Number" && g.vars[2].name == "speed");
+        CHECK(r.frames == 1 && g.comments.size() == 1 && g.comments[0].x == 990 && g.comments[0].y == 490);
+        CHECK(g.knots.size() == 2 && g.knots[0].a == r.ids.at(a) && g.knots[0].c == r.ids.at(b) && g.knots[0].x == 1100);
+        CHECK(g.knots[1].a == r.ids.at(b) && !g.knots[1].exec);
+        CHECK(g.nextId == 5 && g.dirty);
+        // Record types: the graph's own kept, a different one listed.
+        okay::vs::VsEditGraph g2, p2;
+        CHECK(g2.declareStruct("Hit", &err) && g2.addStructField(0, "amount", "Number", &err));
+        CHECK(p2.declareStruct("Hit", &err) && p2.addStructField(0, "amount", "Text", &err));
+        p2.add("OnStart", 0, 0);
+        const okay::vs::VsMergeResult r2 = okay::vs::VsMergeFragment(g2, p2, 0, 0, 0, 0);
+        CHECK(r2.structClashes == std::vector<std::string>{"Hit"} && g2.structs.size() == 1 && g2.structs[0].fields[0].type == "Number");
+        // Paste is built on it and is unchanged: top-left block lands on the point, no knots, the graph's variable wins silently.
+        okay::vs::VsEditGraph g3;
+        const std::set<int> made = okay::vs::VsPasteText(g3, part.toText(), 10, 20);
+        CHECK(made.size() == 3 && g3.knots.empty() && g3.comments.size() == 1 && g3.comments[0].x == 0 && g3.comments[0].y == 10);
+        CHECK(g3.find(*made.begin())->x == 10 && g3.find(*made.begin())->y == 20);
+    }
+
+
+    // ---- Checker additions (OkayBuilder Stage 2): every problem has a code that never changes; typed values that do not fit
+    // their pin; value wires in a loop; required inputs from the block table ----
+    {
+        auto codes = [](const std::string& text) {
+            std::multiset<std::string> out;
+            for (const VsIssue& i : ValidateGraphText(text)) out.insert(i.code);
+            return out;
+        };
+        // Every check gives a code: graphs that trip most of them.
+        const char* kBad[] = {
+            "node 1 OnStart\nnode 2 Print\n",                                                               // event.empty, block.unreached
+            "node 1 OnStart\nentry OnStart 1\nnode 2 Branch\nexec 1 0 2\nnode 3 GetPosition\ndata 2 0 3 0\n",  // wire type
+            "node 1 OnStart\nentry OnStart 1\nnode 2 GetVar\nnode 3 Print\nexec 1 0 3\ndata 3 0 2 0\n",    // field.required
+            "node 1 OnStart\nentry OnStart 1\nnode 2 GetVar hp\nnode 3 Print\nexec 1 0 3\ndata 3 0 2 0\n", // variable.unset
+            "node 1 OnStart\nentry OnStart 1\nnode 2 Return\nexec 1 0 2\n",
+            "node 1 FunctionStart \"Hurt(a: Number)\"\nnode 2 CallFunction Nope\n",
+            "node 1 OnStart\nentry OnStart 1\nnode 2 Spawn\nexec 1 0 2\n",
+            "node 1 OnStart\nentry OnStart 1\nnode 2 Break\nexec 1 0 2\nnode 3 While\nexec 2 0 3\n",
+            "node 1 OnStart\nentry OnStart 1\nnode 2 KeyDown spacebar\nnode 3 Branch\nexec 1 0 3\ndata 3 0 2 0\n",
+            "this is not a graph line at all\nnode x\n",
+        };
+        int uncoded = 0, total = 0;
+        for (const char* t : kBad)
+            for (const VsIssue& i : ValidateGraphText(t, ".")) {
+                ++total;
+                if (i.code.empty()) { ++uncoded; std::printf("  no code: %s\n", i.message.c_str()); }
+            }
+        CHECK(total >= 10);
+        CHECK(uncoded == 0);
+        CHECK(codes(kBad[0]).count("event.empty") == 1);
+        CHECK(codes(kBad[1]).count("wire.type.mismatch") == 1);
+        CHECK(codes(kBad[2]).count("field.required") == 1);
+        CHECK(codes(kBad[3]).count("variable.unset") == 1);
+        // A typed value that does not fit its pin: a word in a number input, a word in a true-or-false input.
+        const std::string base = "node 1 OnStart\nentry OnStart 1\nnode 2 MoveByXYZ\nexec 1 0 2\n";
+        CHECK(codes(base + "default 2 0 \"fast\"\n").count("value.type.mismatch") == 1);
+        CHECK(codes(base + "default 2 0 3.5\ndefault 2 1 -2\ndefault 2 2 1e3\n").count("value.type.mismatch") == 0);
+        const std::string br = "node 1 OnStart\nentry OnStart 1\nnode 2 Branch\nexec 1 0 2\n";
+        CHECK(codes(br + "default 2 0 maybe\n").count("value.type.mismatch") == 1);
+        CHECK(codes(br + "default 2 0 true\n").count("value.type.mismatch") == 0);
+        CHECK(codes(br + "default 2 0 0\n").count("value.type.mismatch") == 0);   // a number counts as true or false
+        // Value wires in a loop: the game would read them forever.
+        const std::string loop = "node 1 OnStart\nentry OnStart 1\nnode 2 Print\nexec 1 0 2\nnode 3 Add\nnode 4 Add\n"
+                                 "data 2 0 3 0\ndata 3 0 4 0\ndata 4 0 3 0\n";
+        CHECK(codes(loop).count("wire.loop") == 1);
+        CHECK(codes("node 1 OnStart\nentry OnStart 1\nnode 2 Print\nexec 1 0 2\nnode 3 Add\ndata 2 0 3 0\ndata 3 1 3 0\n").count("wire.loop") == 1);
+        CHECK(codes("node 1 OnStart\nentry OnStart 1\nnode 2 Print\nexec 1 0 2\nnode 3 Add\nnode 4 Add\ndata 2 0 3 0\ndata 3 0 4 0\ndata 3 1 4 0\n").count("wire.loop") == 0);
+        // Required inputs come from the block table: Branch's Condition.
+        CHECK(codes(br).count("input.required") == 1);
+        CHECK(codes(br + "default 2 0 true\n").count("input.required") == 0);
+    }
+
+
+    // ---- Hand-kept lists checked against the block table (OkayBuilder Stage 2) ----
+    {
+        // Every event block in the table gets an entry name (VsEntryName's list), or the game never runs it.
+        std::vector<std::string> noEntry;
+        int events = 0;
+        for (const BlockInfo& b : BlockTable()) {
+            if (b.cat != CAT_EVENT || b.execIn || b.quick) continue;
+            ++events;
+            if (okay::vs::VsEntryName(b.type, "").empty()) noEntry.push_back(b.type);
+        }
+        for (const std::string& t : noEntry) std::printf("  event block %s has no entry name\n", t.c_str());
+        CHECK(events > 60);
+        CHECK(noEntry.empty());
+        // The variable blocks a rename follows: each is a block. Known gap, kept so it can only shrink: "ToggleVar" is no block
+        // (the toggle block is "Toggle", which names a saved value, not a declared variable).
+        std::vector<std::string> notBlocks;
+        for (const std::string& t : okay::vs::VsEditGraph::VarBlockTypes()) {
+            if (!FindBlock(t)) notBlocks.push_back(t);
+            CHECK(std::string(okay::vs::VsEditGraph::VarBlockScope(t)).size() > 0);
+        }
+        CHECK(notBlocks == std::vector<std::string>{"ToggleVar"});
+        CHECK(std::string(okay::vs::VsEditGraph::VarBlockScope("SetSceneVar")) == "scene");
+        CHECK(std::string(okay::vs::VsEditGraph::VarBlockScope("Print")).empty());
+        // A rename follows the blocks in its own scope only.
+        okay::vs::VsEditGraph g;
+        std::string err;
+        CHECK(g.declare("hp", "Number", "object", &err) && g.declare("hp", "Number", "scene", &err));
+        const int get = g.add("GetVar", 0, 0), scn = g.add("GetSceneVar", 0, 0), print = g.add("Print", 0, 0);
+        g.find(get)->arg = "hp"; g.find(scn)->arg = "hp"; g.find(print)->arg = "hp";
+        CHECK(g.renameVar(0, "health", &err));
+        CHECK(g.find(get)->arg == "health" && g.find(scn)->arg == "hp" && g.find(print)->arg == "hp");
+    }
+
+    // ---- Pure layout helpers (OkayBuilder Stage 2): arrange blocks by flow, frame blocks ----
+    {
+        okay::vs::VsEditGraph g;
+        const int a = g.add("OnStart", 500, 300), b = g.add("Print", 100, 100), c = g.add("Const", 400, 900);
+        g.linkExec(a, 0, b);
+        g.linkData(b, 0, c, 0);
+        const okay::vs::VsBlockSizer size = [](const okay::vs::VsEditNode&) { return okay::vs::VsBlockSize{200, 100}; };
+        CHECK(okay::vs::VsArrangeBlocks(g, {a}, size) == 0);                 // one block: nothing to arrange
+        CHECK(g.find(a)->x == 500);
+        CHECK(okay::vs::VsArrangeBlocks(g, {a, b, c}, size) == 3);
+        // The group keeps its top-left corner (100, 100); the event, then the value block before its reader, then the reader.
+        CHECK(g.find(a)->x == 100 && g.find(a)->y == 100);
+        CHECK(g.find(b)->x > g.find(a)->x && g.find(c)->x < g.find(b)->x);
+        bool ok = false;
+        const okay::vs::VsComment f = okay::vs::VsFrameAround(g, {a, b}, &ok);
+        CHECK(ok);
+        CHECK(f.x == std::min(g.find(a)->x, g.find(b)->x) - 24 && f.y == std::min(g.find(a)->y, g.find(b)->y) - 42);
+        CHECK(f.w == std::max(g.find(a)->x, g.find(b)->x) + 230 - std::min(g.find(a)->x, g.find(b)->x) + 48);
+        okay::vs::VsFrameAround(g, {99}, &ok);
+        CHECK(!ok);
     }
 
     TEST_MAIN_RESULT();

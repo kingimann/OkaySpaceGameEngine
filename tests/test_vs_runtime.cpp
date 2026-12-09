@@ -1,6 +1,7 @@
 // Visual-script logic and runtime: latent loops, maps, switches, coercion,
 // hot reload of node state, script/graph calls, and runtime errors.
 #include "test_framework.hpp"
+#include "vs_test_helpers.hpp"
 #include <Okay.hpp>
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/SurvivalComponents.hpp"
@@ -19,25 +20,9 @@ static std::string Ex(const char* name) {
     return std::string(OKAY_SOURCE_DIR) + "/examples/visual_script/" + name;
 }
 
-static VisualScriptComponent* Attach(Scene& s, const char* name, const std::string& text) {
-    GameObject* go = s.CreateGameObject(name);
-    auto* vc = go->AddComponent<VisualScriptComponent>();
-    std::string err;
-    if (!vc->LoadFromText(text, &err)) std::printf("  load: %s\n", err.c_str());
-    return vc;
-}
-
-static VisualScriptComponent* AttachFile(Scene& s, const char* name, const std::string& path) {
-    GameObject* go = s.CreateGameObject(name);
-    auto* vc = go->AddComponent<VisualScriptComponent>();
-    std::string err;
-    if (!vc->LoadFromFile(path, &err)) std::printf("  load file %s: %s\n", path.c_str(), err.c_str());
-    return vc;
-}
-
-static void Updates(Scene& s, int n, float dt) {
-    for (int i = 0; i < n; ++i) s.Update(dt);
-}
+static VisualScriptComponent* Attach(Scene& s, const char* name, const std::string& text) { return okaytest::AttachVs(s, name, text); }
+using okaytest::Updates;
+static VisualScriptComponent* AttachFile(Scene& s, const char* name, const std::string& path) { return okaytest::AttachVsFile(s, name, path); }
 
 static std::vector<std::string> g_errs;
 static void OnErr(const vs::VsRuntimeError& e) {

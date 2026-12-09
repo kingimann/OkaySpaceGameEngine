@@ -3,7 +3,8 @@
 // plain-words pass; the saved identifiers did not, and this test is what proves it.
 // Every graph in the repository (tests/ too), every recipe and every template also: saves, loads and saves again as the same text
 // in the editor's model, holds no line of a kind the editor does not know, and has no wire to a pin its block does not have
-// (the checker's wire.input.missing / wire.output.missing / flow.exit.missing; docs/design/okaybuilder.md, Stages 0 and 1).
+// (the checker's wire.input.missing / wire.output.missing / flow.exit.missing / value.type.mismatch / wire.loop; docs/design/okaybuilder.md,
+// Stages 0 to 2).
 #include "test_framework.hpp"
 #include "test_sandbox.hpp"
 #include "VisualScriptModel.hpp"
@@ -47,7 +48,10 @@ void CheckKeeps(const std::string& what, const std::string& text, const std::str
     CHECK(g.idsLineValue() == 0 && once.find("#ob ids") == std::string::npos && once.find("\nids ") == std::string::npos);
     for (const std::string& t : {text, once})
         for (const okay::vs::VsIssue& is : okay::vs::ValidateGraphText(t, path.empty() ? std::string() : fs::path(path).parent_path().string())) {
-            const bool pinGone = is.code == "wire.input.missing" || is.code == "wire.output.missing" || is.code == "flow.exit.missing";
+            // Stage 0's three codes and Stage 2's new rules (a typed value that does not fit its pin, a value wire loop): none of the
+            // repository's graphs, recipes or templates may get one.
+            const bool pinGone = is.code == "wire.input.missing" || is.code == "wire.output.missing" || is.code == "flow.exit.missing" ||
+                                 is.code == "value.type.mismatch" || is.code == "wire.loop";
             CHECK(!pinGone);
             if (pinGone) std::printf("  %s: block #%d: %s\n", what.c_str(), is.node, is.message.c_str());
         }

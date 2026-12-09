@@ -868,9 +868,87 @@ programs; nothing run on Windows; Build Game itself was not run (`ShipFile` is t
 **Stage 2 not started.** It is a large, separate change (the model's move to the engine, one block table for about 1,100 block
 types, checked calls, the merge function, undo begin / commit, the shared test helpers). It was not begun, so no stage is half built.
 
+### 11.3 Stage 2 as built (2026-12-09)
+
+Built on Linux, Release, and run there. Not run on Windows; the editor, launcher and player programs were not built or opened.
+Changed files were syntax-checked with g++ and MinGW. All six items were done, each as its own commit, in the stage's order.
+Nothing changed in what a person sees or what a game does, except the three new checker warnings below.
+
+1. **The editable graph is in the engine.** `VsEditGraph` with its blocks, wires, frames and knots, the `.okayvs` reader and
+   writer, the pin types of a block in a graph (`VsOutPinType`, `VsInPinType`), `VsFind`, the Switch and function helpers,
+   `VsEntryName`, copy and paste moved unchanged to `engine/include/okay/VisualScript/VsEditGraph.hpp` (`okay::vs`). The editor
+   keeps its names as using-declarations, so no caller changed. One change inside: `add()` no longer asks the editor's registry
+   before giving a block its starting text; the list is `VsEditGraph::StartArgs()` and a test checks that every type in it is a
+   block the editor lists (it is). A program with no editor code now builds, saves, reloads and runs a graph (`vs_types`).
+   Not moved: the editor's node registry (`VsDef`, `Registry()`, `FindDef`: titles, plain words, levels stay the editor's),
+   `VsWireOk` (its refusal words are the editor's), `VsEstBox` (sizes of drawn blocks).
+2. **One block table.** The editor's hand-written node list (titles, topics, flow exits, pin labels, text fields), the engine's
+   pin-type rows and the 24 pin renames in `VisualScriptNames.hpp` are now one row per block in `engine/src/VisualScript/VsTypes.cpp`:
+   `{"Branch", "Branch", CAT_FLOW, true, "True;False;", "B!:Condition;", "", 0, nullptr}` (per pin its type letter, `!` when the
+   block does not work without a value there, its label). `BlockInfo`, `BlockTable()`, `FindBlock()` (an old name finds its new
+   one) and `PinIndex(type, side, label)` read it; Quick blocks are in it too. The editor builds its rows from it and keeps only
+   titles, plain words and levels. The logic and gameplay library generators write the new rows (the editor's generated
+   `*_reg.inc` files are gone); `scripts/gen_vs_node_docs.py` reads the table and writes the same `VisualScriptNodeDocs.inc` byte
+   for byte. The editor's start-up warning when the two lists disagreed is gone (there is one list) and the Target-pin warning is
+   a failing check in `vs_types`. **Checked:** every row of the editor's registry (type, title, topic, flow in, exits, inputs,
+   outputs, text field, hint, level; 4,276 rows with the engine-API, builtin and Quick rows) printed before and after the change is
+   identical, and the pin letters of all 1,111 rows are the same as the old table's. Required flags mark only what the checker
+   already required (Branch's Condition, Move Towards' object, and the text field of Play Clip, Move Towards, Load Scene, Get Var,
+   Set Var). Not in the table: engine-API blocks, text-script builtins, the nine escape-hatch blocks (Get Property ...) and custom
+   blocks, which keep their own single sources.
+3. **Checked edits.** `VsAddChecked`, `VsLinkExecChecked`, `VsLinkDataChecked` do what `add`, `linkExec`, `linkData` do, or refuse
+   and change nothing: `block.unknown`, `block.missing`, `flow.exit.missing`, `flow.input.missing`, `wire.input.missing`,
+   `wire.output.missing`, `wire.type.mismatch`, `wire.loop` (a block reading its own output). Flow exits are counted by the game's
+   own node built from the block's line (`VsExitCount`), as the checker counts them; function blocks' pins from their signature.
+4. **`VsMergeFragment`.** Merges a piece of graph with fresh ids and returns the id map; a variable or record type the graph already
+   has keeps the graph's version and is listed when the fragment's differs (paste hid this); frames and (when asked) knots come
+   along. `VsPasteText` is built on it and behaves as before.
+5. **Checker codes and new rules.** Every problem `ValidateGraphText` reports has a code now (29 checks got one; for example
+   `block.unreached`, `event.empty`, `variable.unset`, `function.unknown`, `key.unknown`, `prefab.missing`). New warnings:
+   `value.type.mismatch` (a word typed into a number or true-or-false input; the game reads it as 0 or false without a word) and
+   `wire.loop` (value wires in a loop, which the game could never finish reading; found without recursion). Required inputs and
+   text fields come from the table's flags, with the six blocks' own words kept (`input.required`, `field.required`). The tests
+   were written first: `vs_types` with the old checker gave 10 failures (16 problems with no code, and each new rule missing).
+   **Over the repository's graphs:** all 72 `.okayvs` files, the 16 + 5 recipes and the 30 templates give neither new warning
+   (`vs_saved_graphs`: 7,241 checks, 0 failures). Not added: flow loops (a loop is fine when a block in it waits; the table has no "waits"
+   flag yet), required inputs beyond the six blocks (flags for more blocks are a per-block decision).
+6. **The rest.**
+   - Hand-kept lists tested against the table: every event block has an entry name (72 of 72); the variable blocks a rename follows
+     (`VsEditGraph::VarBlockScope`, which `renameVar` now uses) are all blocks except `ToggleVar`, **a dead entry found** (the toggle
+     block is `Toggle`, which names a saved value); kept as a known gap the test only lets shrink. The starting texts: item 1.
+   - Pure layout: auto-arrange moved to `okay/VisualScript/VsArrange.hpp`; `VsArrangeBlocks` (arrange blocks by flow, sizes from the
+     caller) and `VsFrameAround` (the frame around blocks) work on a graph with no drawing. The Arrange command and Comment Around
+     use them. One fix in passing: Comment Around with a selection whose blocks are all gone made a frame of nonsense size; it now
+     makes the frame where the menu was opened.
+   - Undo as one named step: `VsUndoBegin` / `VsUndoCommit` (frames in between commit nothing), `VsUndoName`.
+   - `okay::testing::ResetProcessState()` and `LiftAllFingers()` (`PlayTest.hpp`) replace the copies in `test_vs_registry_effect`;
+     `tests/vs_test_helpers.hpp` replaces the Attach / Keys / Updates copies in `test_vs_runtime`, `test_vs_templates` and
+     `test_vs_recipes`. About ten other test programs still keep their own small Attach (not in the audit's list).
+
+**Found on the way (not fixed, not part of this stage):** `tools/gen_gameplay_library.py` no longer reproduces the committed
+`NodesGameplayLib.hpp` (two health actions were changed by hand in the generated file); running the generator would undo them.
+Only the row output of the generator was used here.
+
+**Tests.** 92 test programs were built and run: every `vs_*` program and every program that uses the graph model, the node table,
+the checker or the Visual Script app (found by following includes and links), with `content_validators`, `build_pipeline`,
+`physics_queries_ext`, `action_graph`, `visualscript`, `okay_api`, `automation`, `examples_work` and the OkayUI Visual Script app
+tests. Some counts: `vs_types` 6,539 checks, `vs_names` 27,419, `vs_saved_graphs` 7,241, `vs_editor_model` 2,137, `automation`
+1,135, `okay_api` 782, `examples_work` 459, `vs_templates` 381, `vs_recipes` 256, `okayui_visual_script_app` 248,
+`vs_registry_effect` 237, `vs_builder` 120; all with 0 failures in the end. Failed first, and fixed: `vs_types` (the 10 failures
+written on purpose before item 5, then one wrong expectation of mine: a number into a true-or-false input is allowed);
+`vs_names` (228: it linted every label in the table, also the groups whose labels are not renamed yet such as "B"; it now lints
+the finished groups, as the title check does); `vs_registry_effect` (1: with `ResetProcessState` between passes the save store no
+longer leaks from one pass into the next, so Quick block Save Number is now proven and leaves the known-gaps list).
+`engine_registry` failed on the branch's starting point for a reason outside this work (12 modeling commands missing from
+`scripts/okay_registry.json`; main had already fixed it); after merging main it passes (38 checks). After the merge these were built and run again: `automation` 1,173 checks, `engine_registry` 38,
+`vs_editor_model` 2,137, `vs_saved_graphs` 7,289, `vs_start` 303, `vs_types` 6,592, `okayui_visual_script_app` 555,
+`okayui_visual_script_work` 67, all 0 failures; `vs_types` first failed once because main's new `Okay.World` bindings were missing
+from `docs/engine_api.md` (main has the same failure); the file was rewritten from the binding table. The other 84 programs were
+not run again after the merge (main's changes do not touch the files this stage changed).
+
 ## 12. Accepted limits
 
-1. Only Stages 0 and 1 were built and run, on Linux (11.1, 11.2). Still unverified: open claims on #422, most pin labels beyond the
+1. Only Stages 0 to 2 were built and run, on Linux (11.1, 11.2, 11.3). Still unverified: open claims on #422, most pin labels beyond the
    worked example, anything on Windows. Action List score and scene score are two scores (11.2), not joined.
 2. A lot of groundwork lands before the owner can try anything. Stages 1 and 2 touch a 3,910-line header used by about 30 files
    and 60 tests. The page arrives at Stage 6.

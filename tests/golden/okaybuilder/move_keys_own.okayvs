@@ -67,7 +67,7 @@ data 20 0 19 0
 data 20 1 10 0
 data 21 0 11 0
 data 21 1 20 0
-comment 40 40 1728 1266 2 "Move with keys: own, 5 steps a second"
+comment 40 40 1728 1266 1 "Move with keys: own, 5 steps a second"
 #ob section s1 okay.core/move.keys 1 "axes=all;down=k;keys=own;left=j;right=l;speed=5;up=i" parts -
 #ob node 1 s1 u OnUpdate live "" ""
 #ob node 2 s1 ra Key live "l exact" ""
@@ -111,4 +111,4 @@ comment 40 40 1728 1266 2 "Move with keys: own, 5 steps a second"
 #ob wire s1 w t 0 f 0 live
 #ob wire s1 w t 1 k 0 live
 #ob wire s1 x u 0 t live
-#ob frame s1 0 40 40 1728 1266 "Move with keys: own, 5 steps a second" 1844
+#ob frame s1 0 40 40 1728 1266 "Move with keys: own, 5 steps a second" 57a8

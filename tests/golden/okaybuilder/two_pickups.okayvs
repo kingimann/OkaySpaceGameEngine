@@ -32,12 +32,12 @@ comment 40 356 858 236 1 "Collect: gives 10 point(s), then hides"
 #ob node 3 s2 hide SetOn live "self" "On=0"
 #ob wire s2 x touch 0 add live
 #ob wire s2 x add 0 hide live
-#ob frame s2 0 40 40 858 236 "Collect: gives 1 point(s), then hides" b20e
+#ob frame s2 0 40 40 858 236 "Collect: gives 1 point(s), then hides" 3ad1
 #ob section s3 okay.core/pickup.score 1 "points=10;sound=no;tag=B;who=tag" parts Trigger
 #ob node 4 s3 touch OnTagEnter live "B" ""
 #ob node 5 s3 add AddSceneVar live "{slot:score.total}" "Amount=10"
 #ob node 6 s3 hide SetOn live "self" "On=0"
 #ob wire s3 x touch 0 add live
 #ob wire s3 x add 0 hide live
-#ob frame s3 1 40 356 858 236 "Collect: gives 10 point(s), then hides" 9094
+#ob frame s3 1 40 356 858 236 "Collect: gives 10 point(s), then hides" b9df
 #ob var score.total scene score s1,s2,s3 "0"

@@ -55,7 +55,7 @@ comment 40 500 858 380 5 "Count points: 10;20"
 #ob wire s1 x call_1 0 call_2 live
 #ob wire s1 x call_2 0 call_3 live
 #ob wire s1 x start 0 call_1 live
-#ob frame s1 0 40 40 1148 380 "Count points: 1;2;3" 41f5
+#ob frame s1 0 40 40 1148 380 "Count points: 1;2;3" a868
 #ob section s2 test/count.points 1 "amounts=10\\;20" parts -
 #ob var total scene counted_total_2 s2 "0" private
 #ob node 7 s2 AddUp FunctionStart live "AddUp2(amount: Number)" ""
@@ -67,4 +67,4 @@ comment 40 500 858 380 5 "Count points: 10;20"
 #ob wire s2 x AddUp 0 add live
 #ob wire s2 x call_1 0 call_2 live
 #ob wire s2 x start 0 call_1 live
-#ob frame s2 1 40 500 858 380 "Count points: 10;20" 0423
+#ob frame s2 1 40 500 858 380 "Count points: 10;20" 18be

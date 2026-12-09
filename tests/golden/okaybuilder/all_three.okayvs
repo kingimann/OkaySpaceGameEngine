@@ -82,7 +82,7 @@ data 20 0 19 0
 data 20 1 10 0
 data 21 0 11 0
 data 21 1 20 0
-comment 40 40 1728 1266 2 "Move with keys: arrows, 5 steps a second"
+comment 40 40 1728 1266 1 "Move with keys: arrows, 5 steps a second"
 comment 40 1386 1148 236 1 "Collect: gives 3 point(s), then hides"
 #ob section s1 okay.core/move.keys 1 "axes=all;keys=arrows;speed=5" parts -
 #ob node 1 s1 u OnUpdate live "" ""
@@ -127,7 +127,7 @@ comment 40 1386 1148 236 1 "Collect: gives 3 point(s), then hides"
 #ob wire s1 w t 0 f 0 live
 #ob wire s1 w t 1 k 0 live
 #ob wire s1 x u 0 t live
-#ob frame s1 0 40 40 1728 1266 "Move with keys: arrows, 5 steps a second" 25c7
+#ob frame s1 0 40 40 1728 1266 "Move with keys: arrows, 5 steps a second" fe67
 #ob section s2 okay.core/score.keep 1 "start=1" parts -
 #ob section s3 okay.core/pickup.score 1 "points=3;sound=yes;who=anything" parts Trigger,Audio
 #ob node 22 s3 touch OnOverlapBegin live "" ""
@@ -137,5 +137,5 @@ comment 40 1386 1148 236 1 "Collect: gives 3 point(s), then hides"
 #ob wire s3 x touch 0 add live
 #ob wire s3 x add 0 play live
 #ob wire s3 x play 0 hide live
-#ob frame s3 1 40 1386 1148 236 "Collect: gives 3 point(s), then hides" 1c3e
+#ob frame s3 1 40 1386 1148 236 "Collect: gives 3 point(s), then hides" 64c8
 #ob var score.total scene score s2,s3 "1"

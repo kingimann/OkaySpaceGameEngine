@@ -25,5 +25,5 @@ comment 40 40 1148 236 1 "Collect: gives 2 point(s), then hides"
 #ob wire s2 x touch 0 add live
 #ob wire s2 x add 0 play live
 #ob wire s2 x play 0 hide live
-#ob frame s2 0 40 40 1148 236 "Collect: gives 2 point(s), then hides" ca4a
+#ob frame s2 0 40 40 1148 236 "Collect: gives 2 point(s), then hides" d26a
 #ob var score.total scene score s1,s2 "0"

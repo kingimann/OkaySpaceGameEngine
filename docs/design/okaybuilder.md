@@ -1039,7 +1039,17 @@ and right only move the object the right way and not otherwise, a coin gives 2 a
 object add 1 and 10 to one score and ignore tag C, all three together. One setup's resolve, build and gate costs about 1 ms (the seven
 goldens in 6-9 ms on the shared build machine). `automation` (`vs.build`: two sections, parts and needs, a refused setup leaves the
 file alone, Undo puts it back). `okayui_visual_script_app` opens four generated graphs and Frame All shows every block.
-RESULTS_PLACEHOLDER
+**Results.** First runs failed, and each was fixed: `vs_builder` 32 failures on its first run (the gate's save / load / save caught
+the Quick-block upgrade on load; the Key block's quoted text field; my own wrong expectations: the arrow keys are fed by
+`Input::KeyFromName`, not the letter `r`, a frame step is limited, so the distances were lowered, and "both" gives W A S D as the second
+key), then 25, 6, 3, 0. After merging main (with Stage 2 merged as #1708), built and run again: `vs_builder` 332 checks,
+`vs_quick_blocks` 1,632, `automation` 1,181, `engine_registry` 38 (after `scripts/okay_registry.json` got `vs.build`),
+`okayui_visual_script_app` 575, `okayui_visual_script_work` 67, and the other 60 programs of 11.3's list (every `vs_*` program,
+`content_validators`, `build_pipeline`, `physics_queries_ext`, `action_graph`, `visualscript`, `examples_work`, `templates_work`,
+`okay_api`, `scripting_examples`, `save_nocode`, `scripting_density`, `inventory_script`, `module_vs_weapons`): all 0 failures except
+two, which fail the same way on main and are not this stage's: `vs_categories` (91) and `vs_palette_categories` (90), every one an
+`Okay.World.*` engine-API block that main's #1705 added with no palette place. `capi` was not built (not a target in this build
+folder, which has the editor programs off). Not run: anything on Windows.
 
 **Not done in Stage 3.** Scenarios are read and kept, not run (the harness is Stage 5); the ban list (step 5); the typed part table
 replacing `VsAddTemplateComponents`'s word matching, and adding parts (Stage 4, with the paired undo); reading the records back

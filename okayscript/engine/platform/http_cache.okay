@@ -1,0 +1,382 @@
+module engine.platform.http_cache
+import engine.okayinput.text_bytes as tb
+
+// The rules of the HTTP answer cache in OkayScript (design note 110 of docs/scripting/okayscript_systems_design.md), a
+// comparative port of our own C++ engine/include/okay/Platform/HttpCache.hpp (okay::http::ResponseCache): the entry
+// record's text (WriteMeta, ParseMeta), Cache-Control (no-store, no-cache, max-age), and what Get does: fresh answers
+// from the store, a conditional request (If-None-Match, else If-Modified-Since) when stale, the stored copy when no
+// answer comes, a 304 that keeps the body, which 200 answers are kept, and the least recently used entries dropped to
+// stay under the size cap. The C++ keeps entries in files named by a SHA-256 of the address and headers; here the
+// store is a list in memory, the key is given by the caller (the hash stays C++, CLAUDE.md rule 18), the clock is an
+// argument and the network answer is an input (Get says what it would have asked). The files and the network stay
+// C++. tests/okayscript_compare/interop/platform_chat_compare.cpp drives both with the same answers and compares every
+// answer and every stored record. Written from our own C++, itself written from RFC 9111 (HTTP caching) and RFC 7232
+// (conditional requests); our own code.
+
+public struct Entry {
+    public string url
+    public string etag
+    public string lastModified
+    public long stored
+    public long used
+    public long seq
+    public int maxAge
+    public unsigned long size
+}
+public function NewEntry() -> Entry {
+    return Entry { url = string(), etag = string(), lastModified = string(), stored = 0, used = 0, seq = 0, maxAge = 0, size = 0 }
+}
+function CopyEntry(Entry e) -> Entry {
+    return Entry { url = e.url.Copy(), etag = e.etag.Copy(), lastModified = e.lastModified.Copy(), stored = e.stored, used = e.used,
+                   seq = e.seq, maxAge = e.maxAge, size = e.size }
+}
+
+function OneLine(string_view v) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < v.length; i++) { o.PushByte(if (v[i] == 13 || v[i] == 10) 32 else v[i]) }
+    return o
+}
+public function WriteMeta(Entry e) -> string {
+    string s = string("url=")
+    s.Append(OneLine(e.url))
+    s.Append("\netag=")
+    s.Append(OneLine(e.etag))
+    s.Append("\nlast-modified=")
+    s.Append(OneLine(e.lastModified))
+    s.Append("\nstored=")
+    s.AppendI64(e.stored)
+    s.Append("\nused=")
+    s.AppendI64(e.used)
+    s.Append("\nseq=")
+    s.AppendI64(e.seq)
+    s.Append("\nmax-age=")
+    s.AppendI64(e.maxAge as long)
+    s.Append("\nsize=")
+    s.AppendU64(e.size)
+    s.PushByte(10)
+    return s
+}
+// std::stoll's rule: a number at the start (white space and a sign allowed), 0 when there is none or it is out of range.
+function Num(string_view v) -> long {
+    unsigned long end = 0
+    long x = tb.Strtol(v, 0, ref end)
+    if (end == 0) { return 0 }
+    // Strtol saturates; a saturated value from text that is out of range is std::stoll's out_of_range: 0.
+    if (x == 9223372036854775807 || x == -9223372036854775807 - 1) {
+        if (OutOfRange(v)) { return 0 }
+    }
+    return x
+}
+// The number at the start of `v` is past a 64-bit long.
+function OutOfRange(string_view v) -> bool {
+    unsigned long i = 0
+    while (i < v.length && tb.IsSpace(v[i])) { i++ }
+    bool negative = false
+    if (i < v.length && (v[i] == 43 || v[i] == 45)) {
+        negative = v[i] == 45
+        i++
+    }
+    while (i < v.length && v[i] == 48) { i++ }
+    unsigned long first = i
+    while (i < v.length && v[i] >= 48 && v[i] <= 57) { i++ }
+    string_view digits = v.ByteRange(first, i)
+    string_view limit = if (negative) "9223372036854775808" else "9223372036854775807"
+    if (digits.length != limit.length) { return digits.length > limit.length }
+    for (unsigned long k = 0; k < digits.length; k++) {
+        if (digits[k] != limit[k]) { return digits[k] > limit[k] }
+    }
+    return false
+}
+// The record's lines ("key=value"); true when it has a url line.
+public function ParseMeta(string_view text, ref Entry e) -> bool {
+    unsigned long p = 0
+    bool any = false
+    while (p < text.length) {
+        long nlAt = tb.FindByte(text, 10, p)
+        unsigned long nl = if (nlAt < 0) text.length else nlAt as unsigned long
+        string_view line = text.ByteRange(p, nl)
+        p = nl + 1
+        long eq = tb.FindByte(line, 61, 0)
+        if (eq < 0) { continue }
+        string_view k = line.ByteRange(0, eq as unsigned long)
+        string_view v = line.ByteRange(eq as unsigned long + 1, line.length)
+        if (k == "url") {
+            e.url = string(v)
+            any = true
+        } else if (k == "etag") {
+            e.etag = string(v)
+        } else if (k == "last-modified") {
+            e.lastModified = string(v)
+        } else if (k == "stored") {
+            e.stored = Num(v)
+        } else if (k == "used") {
+            e.used = Num(v)
+        } else if (k == "seq") {
+            e.seq = Num(v)
+        } else if (k == "max-age") {
+            long n = Num(v)
+            e.maxAge = if (n < 0) 0 else if (n > 2147483647) 2147483647 else n as int
+        } else if (k == "size") {
+            long n = Num(v)
+            e.size = if (n < 0) 0 else n as unsigned long
+        }
+    }
+    return any
+}
+
+public struct CacheControl {
+    public bool noStore
+    public bool noCache
+    public int maxAge   // -1 when not given
+}
+function Lower(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) { o.PushByte(if (s[i] >= 65 && s[i] <= 90) s[i] + 32 else s[i]) }
+    return o
+}
+function IsTrim(unsigned char c) -> bool { return c == 32 || c == 9 || c == 13 }
+// Cache-Control of an answer's head (RFC 9111 5.2.2); every Cache-Control line is read, a later max-age wins.
+public function ReadCacheControl(string_view rawHead) -> CacheControl {
+    CacheControl cc = CacheControl { noStore = false, noCache = false, maxAge = -1 }
+    unsigned long p = 0
+    while (p < rawHead.length) {
+        long nlAt = tb.FindByte(rawHead, 10, p)
+        unsigned long nl = if (nlAt < 0) rawHead.length else nlAt as unsigned long
+        string_view line = rawHead.ByteRange(p, nl)
+        p = nl + 1
+        long colon = tb.FindByte(line, 58, 0)
+        if (colon < 0) { continue }
+        string nameL = Lower(line.ByteRange(0, colon as unsigned long))
+        string_view name = nameL
+        unsigned long ne = name.length
+        while (ne > 0 && (name[ne - 1] == 32 || name[ne - 1] == 9)) { ne-- }
+        if (!(name.ByteRange(0, ne) == "cache-control")) { continue }
+        string vL = Lower(line.ByteRange(colon as unsigned long + 1, line.length))
+        string_view v = vL
+        unsigned long q = 0
+        while (q <= v.length) {
+            long commaAt = tb.FindByte(v, 44, q)
+            unsigned long comma = if (commaAt < 0) v.length else commaAt as unsigned long
+            string_view d = v.ByteRange(q, comma)
+            q = comma + 1
+            unsigned long a = 0
+            unsigned long b = d.length
+            while (a < b && IsTrim(d[a])) { a++ }
+            if (a == b) { continue }
+            while (b > a && IsTrim(d[b - 1])) { b-- }
+            d = d.ByteRange(a, b)
+            if (d == "no-store") {
+                cc.noStore = true
+            } else if (d == "no-cache") {
+                cc.noCache = true
+            } else if (d.length >= 8 && d.ByteRange(0, 8) == "max-age=") {
+                string_view n = d.ByteRange(8, d.length)
+                if (n.length >= 2 && n[0] == 34 && n[n.length - 1] == 34) { n = n.ByteRange(1, n.length - 1) }
+                long x = 0
+                bool digits = n.length > 0 && n.length < 12
+                for (unsigned long i = 0; i < n.length; i++) {
+                    if (n[i] < 48 || n[i] > 57) { digits = false } else if (digits) { x = x * 10 + (n[i] - 48) as long }
+                }
+                if (digits) { cc.maxAge = if (x > 2147483647) 2147483647 else x as int }
+            }
+        }
+    }
+    return cc
+}
+
+// ---- the cache (ResponseCache over a list in memory)
+
+public struct Stored {
+    public string key
+    public Entry meta
+    public string body
+}
+public struct Cache {
+    public List<Stored> entries
+    public long seq
+    public unsigned long maxBytes
+    public int defaultMaxAgeSec
+}
+public function NewCache(unsigned long maxBytes, int defaultMaxAgeSec) -> Cache {
+    return Cache { entries = List<Stored>(), seq = 0, maxBytes = maxBytes, defaultMaxAgeSec = defaultMaxAgeSec }
+}
+// What the network said (ExResult's parts that Get reads).
+public struct NetAnswer {
+    public bool reached
+    public long status
+    public string rawHead
+    public string etag
+    public string lastModified
+    public string body
+    public string error
+}
+// What Get gives back (CachedAnswer), and what it asked the network: `fetched`, with the conditional headers.
+public struct Answer {
+    public bool reached
+    public bool ok
+    public long status
+    public string body
+    public bool fromCache
+    public bool revalidated
+    public bool stale
+    public string error
+    public bool fetched
+    public string ifNoneMatch
+    public string ifModifiedSince
+}
+
+function Find(Cache c, string_view key) -> long {
+    for (unsigned long i = 0; i < c.entries.Length(); i++) {
+        if (c.entries[i].key.AsStr() == key) { return i as long }
+    }
+    return -1
+}
+public function Drop(ref Cache c, string_view key) -> bool {
+    long at = Find(c, key)
+    if (at < 0) { return true }
+    List<Stored> kept = List<Stored>()
+    for (unsigned long i = 0; i < c.entries.Length(); i++) {
+        if (i != at as unsigned long) {
+            ref var s = c.entries.Get(i)
+            kept.Push(Stored { key = s.key.Copy(), meta = CopyEntry(s.meta), body = s.body.Copy() })
+        }
+    }
+    c.entries = kept
+    return true
+}
+function Put(ref Cache c, string_view key, Entry e, string_view body, bool withBody) {
+    long at = Find(c, key)
+    if (at < 0) {
+        c.entries.Push(Stored { key = string(key), meta = CopyEntry(e), body = string(body) })
+        return
+    }
+    ref var s = c.entries.At(at as unsigned long)
+    s.meta = CopyEntry(e)
+    if (withBody) { s.body = string(body) }
+}
+function Touch(ref Cache c, string_view key, ref Entry e, long now) {
+    e.used = now
+    c.seq++
+    e.seq = c.seq
+    Put(ref c, key, e, "", false)
+}
+public function TotalBytes(Cache c) -> unsigned long {
+    unsigned long n = 0
+    for (unsigned long i = 0; i < c.entries.Length(); i++) { n += c.entries[i].meta.size }
+    return n
+}
+// Least recently used first (then the older sequence number), the entry just stored last, until the bodies fit.
+function Evict(ref Cache c, string_view keep) {
+    unsigned long total = TotalBytes(c)
+    if (total <= c.maxBytes) { return }
+    List<unsigned long> order = List<unsigned long>()
+    for (unsigned long i = 0; i < c.entries.Length(); i++) {
+        unsigned long k = order.Length()
+        order.Push(i)
+        while (k > 0 && Before(c, keep, order[k], order[k - 1])) {
+            unsigned long t = order[k - 1]
+            order.At(k - 1) = order[k]
+            order.At(k) = t
+            k--
+        }
+    }
+    List<string> drop = List<string>()
+    for (unsigned long i = 0; i < order.Length(); i++) {
+        if (total <= c.maxBytes) { break }
+        ref var s = c.entries.Get(order[i])
+        drop.Push(s.key.Copy())
+        total -= s.meta.size
+    }
+    for (unsigned long i = 0; i < drop.Length(); i++) { Drop(ref c, drop[i]) }
+}
+function Before(Cache c, string_view keep, unsigned long a, unsigned long b) -> bool {
+    ref var x = c.entries.Get(a)
+    ref var y = c.entries.Get(b)
+    bool xk = x.key.AsStr() == keep
+    bool yk = y.key.AsStr() == keep
+    if (xk != yk) { return yk }
+    if (x.meta.used != y.meta.used) { return x.meta.used < y.meta.used }
+    return x.meta.seq < y.meta.seq
+}
+
+// Get through the cache: `key` names the address and headers (the C++'s hash of them), `maxAgeSec` >= 0 overrides how
+// long an answer stays fresh, `now` is the clock, `net` what the network answers if it is asked.
+public function Get(ref Cache c, string_view key, string_view url, int maxAgeSec, long now, NetAnswer net) -> Answer {
+    Answer out = Answer { reached = false, ok = false, status = 0, body = string(), fromCache = false, revalidated = false, stale = false,
+                          error = string(), fetched = false, ifNoneMatch = string(), ifModifiedSince = string() }
+    long at = Find(c, key)
+    bool have = at >= 0
+    Entry e = NewEntry()
+    string body = string()
+    if (have) {
+        ref var s = c.entries.Get(at as unsigned long)
+        e = CopyEntry(s.meta)
+        body = s.body.Copy()
+        int maxAge = if (maxAgeSec >= 0) maxAgeSec else e.maxAge
+        if (now - e.stored >= 0 && now - e.stored < maxAge as long) {
+            Touch(ref c, key, ref e, now)
+            out.reached = true
+            out.ok = true
+            out.fromCache = true
+            out.status = 200
+            out.body = body
+            return out
+        }
+        if (e.etag.Length() > 0) {
+            out.ifNoneMatch = e.etag.Copy()
+        } else if (e.lastModified.Length() > 0) {
+            out.ifModifiedSince = e.lastModified.Copy()
+        }
+    }
+    out.fetched = true
+    if (!net.reached) {
+        out.error = if (net.error.Length() == 0) string("no answer") else net.error.Copy()
+        if (have) {
+            Touch(ref c, key, ref e, now)
+            out.reached = true
+            out.ok = true
+            out.fromCache = true
+            out.stale = true
+            out.status = 200
+            out.body = body
+        }
+        return out
+    }
+    CacheControl cc = ReadCacheControl(net.rawHead)
+    int freshFor = if (cc.noCache) 0 else if (cc.maxAge >= 0) cc.maxAge else c.defaultMaxAgeSec
+    if (net.status == 304 && have) {
+        e.stored = now
+        e.maxAge = freshFor
+        if (net.etag.Length() > 0) { e.etag = net.etag.Copy() }
+        if (net.lastModified.Length() > 0) { e.lastModified = net.lastModified.Copy() }
+        if (cc.noStore) { Drop(ref c, key) } else { Touch(ref c, key, ref e, now) }
+        out.reached = true
+        out.ok = true
+        out.fromCache = true
+        out.revalidated = true
+        out.status = 200
+        out.body = body
+        return out
+    }
+    out.reached = true
+    out.status = net.status
+    out.ok = net.status >= 200 && net.status < 300
+    out.body = net.body.Copy()
+    if (net.status == 200 && !cc.noStore && net.body.Length() <= c.maxBytes) {
+        Entry ne = NewEntry()
+        ne.url = string(url)
+        ne.etag = net.etag.Copy()
+        ne.lastModified = net.lastModified.Copy()
+        ne.stored = now
+        ne.maxAge = freshFor
+        ne.size = net.body.Length()
+        ne.used = now
+        c.seq++
+        ne.seq = c.seq
+        Put(ref c, key, ne, net.body, true)
+        Evict(ref c, key)
+    } else if (net.status == 200 && have) {
+        Drop(ref c, key)
+    }
+    return out
+}

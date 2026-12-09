@@ -1,6 +1,8 @@
 // The public profile page (PublicProfilePage.hpp): someone's profile with its banner, showcase, achievements, friends
 // and activity, plus the sample profile for demo runs. Moved out of launcher/main.cpp unchanged
 // (docs/engine/modularization_plan.md, Part C section 21, batch L6).
+#include <cinttypes>
+#include <cstdint>
 #include "LauncherShared.hpp"
 #include "PublicProfilePage.hpp"
 #include "okay/Platform/Account/AccountService.hpp"
@@ -51,8 +53,8 @@ struct PfJob {
     int type = 0; unsigned serial = 0;
     std::string target; bool byName = false;   // whose profile to (re)load
     bool syncLocal = false;                    // mirror my local achievements first
-    std::vector<std::string> ach; std::vector<long> games; int banner = -1;
-    long row = 0;
+    std::vector<std::string> ach; std::vector<std::int64_t> games; int banner = -1;
+    std::int64_t row = 0;
 };
 static int ProfileWorker(void* arg) {
     PfJob* j = (PfJob*)arg;
@@ -91,7 +93,7 @@ PfLocalShowcase LoadLocalShowcase() {
     std::string line;
     while (std::getline(f, line)) {
         if (line.rfind("ach=", 0) == 0 && line.size() > 4) s.ach.push_back(line.substr(4));
-        else if (line.rfind("game=", 0) == 0) { long id = std::atol(line.c_str() + 5); if (id > 0) s.games.push_back(id); }
+        else if (line.rfind("game=", 0) == 0) { std::int64_t id = std::atoll(line.c_str() + 5); if (id > 0) s.games.push_back(id); }
         else if (line.rfind("banner=", 0) == 0) s.banner = std::atoi(line.c_str() + 7);
     }
     return s;
@@ -100,7 +102,7 @@ void SaveLocalShowcase(const PfLocalShowcase& s) {
     std::ofstream f(PfLocalShowcasePath(), std::ios::trunc);
     if (!f) return;
     for (const auto& a : s.ach) f << "ach=" << a << "\n";
-    for (long g : s.games) f << "game=" << g << "\n";
+    for (std::int64_t g : s.games) f << "game=" << g << "\n";
     f << "banner=" << s.banner << "\n";
 }
 
@@ -157,7 +159,7 @@ void DrawVerifiedBadge(ImDrawList* d, ImVec2 c, float r) {
 
 // A badge on a profile: earned from what you've done, or awarded by staff.
 struct ProfileBadge { std::string name, desc; ImU32 color; char glyph; };
-static std::vector<ProfileBadge> ProfileBadges(const okay::ProfileBundle& b, int achN, int points, int gameN, long playSecs, long editorSecs) {
+static std::vector<ProfileBadge> ProfileBadges(const okay::ProfileBundle& b, int achN, int points, int gameN, std::int64_t playSecs, std::int64_t editorSecs) {
     std::vector<ProfileBadge> out;
     for (const auto& s : b.badges) {   // staff-awarded first
         if (s == "staff")     out.push_back({"Staff", "Works on OkaySpace.", okaytheme::DangerFillU32(), 'S'});
@@ -166,7 +168,7 @@ static std::vector<ProfileBadge> ProfileBadges(const okay::ProfileBundle& b, int
         if (s == "beta")      out.push_back({"Beta Tester", "Tested OkaySpace before release.", okaytheme::WarningFillU32(), 'B'});
         if (s == "partner")   out.push_back({"Partner", "An official OkaySpace partner.", okaytheme::WarningFillU32(), 'P'});
     }
-    const long now = (long)std::time(nullptr);
+    const std::int64_t now = (std::int64_t)std::time(nullptr);
     if (b.p.memberSince > 0 && b.p.memberSince < 1767225600L)   // joined before 2026
         out.push_back({"Early Adopter", "Joined OkaySpace in its first year.", okaytheme::U32(kAccent), 'E'});
     if (b.p.memberSince > 0 && now - b.p.memberSince > 365L * 86400)
@@ -180,11 +182,11 @@ static std::vector<ProfileBadge> ProfileBadges(const okay::ProfileBundle& b, int
     if (editorSecs >= 50L * 3600) out.push_back({"Builder", "50+ hours in the editor.", okaytheme::SuccessFillU32(), 'E'});
     return out;
 }
-static std::string HoursText(long secs) {
+static std::string HoursText(std::int64_t secs) {
     char b[32];
-    if (secs < 3600) std::snprintf(b, sizeof(b), "%ld min", std::max(1L, secs / 60));
+    if (secs < 3600) std::snprintf(b, sizeof(b), "%" PRId64 " min", std::max<std::int64_t>(1, secs / 60));
     else if (secs < 36000) std::snprintf(b, sizeof(b), "%.1f h", secs / 3600.0);
-    else std::snprintf(b, sizeof(b), "%ld h", secs / 3600);
+    else std::snprintf(b, sizeof(b), "%" PRId64 " h", secs / 3600);
     return b;
 }
 
@@ -192,13 +194,13 @@ static okay::ProfileBundle DemoProfileBundle(const PfOpenReq& r, const std::stri
     okay::ProfileBundle b;
     b.found = b.reached = b.showcaseSupported = b.achSupported = true;
     b.followSupported = true; b.followers = 128; b.following = 37; b.followsMe = true;
-    const long t0 = (long)std::time(nullptr), day = 86400;
+    const std::int64_t t0 = (std::int64_t)std::time(nullptr), day = 86400;
     okay::PublicProfile& p = b.p;
-    auto ach = [&](const char* id, const char* label, long ago) {
+    auto ach = [&](const char* id, const char* label, std::int64_t ago) {
         okay::Achievement a; a.id = id; a.label = label; a.when = t0 - ago; b.achievements.push_back(a); };
-    auto game = [&](long id, const char* t, const char* d, const char* k, long dls) {
+    auto game = [&](std::int64_t id, const char* t, const char* d, const char* k, std::int64_t dls) {
         okay::WorkshopItem w; w.id = id; w.title = t; w.description = d; w.kind = k; w.downloads = dls; b.games.push_back(w); };
-    auto ev = [&](const char* k, const char* d, long ago) {
+    auto ev = [&](const char* k, const char* d, std::int64_t ago) {
         okay::FriendEvent e; e.kind = k; e.detail = d; e.when = t0 - ago; b.activity.push_back(e); };
     const std::string key = !r.username.empty() ? r.username : r.uid;
     if (key == me || r.uid == "me") {
@@ -224,7 +226,7 @@ static okay::ProfileBundle DemoProfileBundle(const PfOpenReq& r, const std::stri
         b.extrasSupported = true; p.verified = true;
         p.socials = {{"youtube", "neondriftdev"}, {"twitch", "kingimann"}, {"x", "okayspace"}, {"website", "https://okayspace.dev"}};
         b.badges = {"developer", "beta"};
-        auto pt = [&](const char* k, const char* t, long h, long ago) { okay::PlaytimeEntry e; e.key = k; e.title = t; e.seconds = h * 3600 + 1200; e.lastPlayed = t0 - ago; b.playtime.push_back(e); };
+        auto pt = [&](const char* k, const char* t, std::int64_t h, std::int64_t ago) { okay::PlaytimeEntry e; e.key = k; e.title = t; e.seconds = h * 3600 + 1200; e.lastPlayed = t0 - ago; b.playtime.push_back(e); };
         pt("editor", "OkaySpace Editor", 214, 3600); pt("game:Neon Drift", "Neon Drift", 86, 2 * 3600);
         pt("game:Dungeon Dash", "Dungeon Dash", 31, day); pt("game:Pixel Farm", "Pixel Farm", 12, 4 * day);
         pt("game:Asteroid Belt", "Asteroid Belt", 3, 20 * day);
@@ -251,13 +253,13 @@ static okay::ProfileBundle DemoProfileBundle(const PfOpenReq& r, const std::stri
         p.display = !r.name.empty() ? r.name : p.username;
         p.avatar = r.avatar;
         unsigned h = 2166136261u; for (char c : p.username) h = (h ^ (unsigned char)c) * 16777619u;   // dup-allow: moved unchanged from launcher/main.cpp (L6); one copy
-        p.accent = (int)(h % 7u); p.online = (h & 1u) != 0; p.lastSeen = t0 - (long)(h % 20u + 1) * 3600;
-        p.memberSince = t0 - (long)(h % 500u + 30) * day;
+        p.accent = (int)(h % 7u); p.online = (h & 1u) != 0; p.lastSeen = t0 - (std::int64_t)(h % 20u + 1) * 3600;
+        p.memberSince = t0 - (std::int64_t)(h % 500u + 30) * day;
         p.bio = "Making games with friends on OkaySpace.";
         p.favoriteGame = (h & 2u) ? "Asteroid Belt" : "Pixel Farm";
         ach("first_win", "First Victory", 3 * day); ach("explorer", "Explorer", 12 * day);
         ach("night_owl", "Night Owl", 40 * day);
-        if (h & 4u) game(120 + (long)(h % 50u), "Untitled Platformer", "A work-in-progress platformer.", "game", (long)(h % 300u));
+        if (h & 4u) game(120 + (std::int64_t)(h % 50u), "Untitled Platformer", "A work-in-progress platformer.", "game", (std::int64_t)(h % 300u));
         b.friends = (int)(h % 30u) + 2;
         if (!r.uid.empty()) { b.friendRow = 9; b.friendStatus = "accepted"; ev("online", "", 3 * 3600); }
     }
@@ -312,12 +314,12 @@ std::string PfPrettyId(const std::string& id) {
     }
     return o;
 }
-static std::string PfCount(long n) {   // 4210 -> "4.2k"
+static std::string PfCount(std::int64_t n) {   // 4210 -> "4.2k"
     char b[32];
     if (n >= 1000000) std::snprintf(b, sizeof(b), "%.1fM", n / 1e6);
-    else if (n >= 10000) std::snprintf(b, sizeof(b), "%ldk", n / 1000);
+    else if (n >= 10000) std::snprintf(b, sizeof(b), "%" PRId64 "k", n / 1000);
     else if (n >= 1000) std::snprintf(b, sizeof(b), "%.1fk", n / 1e3);
-    else std::snprintf(b, sizeof(b), "%ld", n);
+    else std::snprintf(b, sizeof(b), "%" PRId64, n);
     return b;
 }
 
@@ -340,7 +342,7 @@ PfPageOut DrawPublicProfilePage(okay::account::AccountService& account, int from
     static std::vector<okay::Achievement> s_local;   // my local unlocks (newest first)
     static PfLocalShowcase s_localShow;        // my device-side picks
     static bool s_edit = false;                // "Edit showcase" mode (own profile)
-    static std::vector<std::string> e_ach; static std::vector<long> e_games; static int e_banner = -1;
+    static std::vector<std::string> e_ach; static std::vector<std::int64_t> e_games; static int e_banner = -1;
     auto refreshLocal = [&]() {
         s_local = okay::Achievements::All();
         std::reverse(s_local.begin(), s_local.end());
@@ -462,13 +464,13 @@ PfPageOut DrawPublicProfilePage(okay::account::AccountService& account, int from
     const std::vector<okay::Achievement>& achAll = (me && !kDemo) ? s_local : s_b.achievements;
     const bool achKnown = me || s_b.achSupported;
     const std::vector<std::string> pickA = s_b.showcaseSupported ? p.showcaseAch : (me ? s_localShow.ach : std::vector<std::string>());
-    const std::vector<long> pickG = s_b.showcaseSupported ? p.showcaseGames : (me ? s_localShow.games : std::vector<long>());
+    const std::vector<std::int64_t> pickG = s_b.showcaseSupported ? p.showcaseGames : (me ? s_localShow.games : std::vector<std::int64_t>());
     const int pickBanner = s_b.showcaseSupported ? p.bannerAccent : (me ? s_localShow.banner : -1);
     auto findAch = [&](const std::string& id) -> const okay::Achievement* {
         for (const auto& a : achAll) if (a.id == id) return &a;
         return nullptr;
     };
-    auto findGame = [&](long id) -> const okay::WorkshopItem* {
+    auto findGame = [&](std::int64_t id) -> const okay::WorkshopItem* {
         for (const auto& g : s_b.games) if (g.id == id) return &g;
         return nullptr;
     };
@@ -481,10 +483,10 @@ PfPageOut DrawPublicProfilePage(okay::account::AccountService& account, int from
     const bool achPinned = !shownA.empty();
     if (!achPinned) for (std::size_t i = 0; i < achAll.size() && i < 6; ++i) shownA.push_back(achAll[i]);
     std::vector<okay::WorkshopItem> shownG;
-    for (long id : pickG) { if (shownG.size() >= 4) break; if (const okay::WorkshopItem* g = findGame(id)) shownG.push_back(*g); }
+    for (std::int64_t id : pickG) { if (shownG.size() >= 4) break; if (const okay::WorkshopItem* g = findGame(id)) shownG.push_back(*g); }
     const bool gamesPinned = !shownG.empty();
     if (!gamesPinned) for (std::size_t i = 0; i < s_b.games.size() && i < 4; ++i) shownG.push_back(s_b.games[i]);
-    long totalDl = 0; for (const auto& g : s_b.games) totalDl += g.downloads;
+    std::int64_t totalDl = 0; for (const auto& g : s_b.games) totalDl += g.downloads;
     const int achN = (int)achAll.size(), gameN = (int)s_b.games.size();
     (void)totalDl;
     const int achPts = okay::Achievements::TotalPoints(achAll);
@@ -492,7 +494,7 @@ PfPageOut DrawPublicProfilePage(okay::account::AccountService& account, int from
     // Time played: theirs from the server; mine from this device until the table exists.
     if (me && !kDemo) LoadPlaytime();
     const std::vector<okay::PlaytimeEntry>& playAll = (me && !kDemo && s_b.playtime.empty()) ? g_playtime : s_b.playtime;
-    long playSecs = 0, editorSecs = 0;
+    std::int64_t playSecs = 0, editorSecs = 0;
     for (const auto& e : playAll) { if (e.key == "editor") editorSecs += e.seconds; else playSecs += e.seconds; }
     int bannerIdx = (s_edit ? e_banner : pickBanner);
     if (bannerIdx < 0 || bannerIdx >= nPresets) bannerIdx = p.accent;
@@ -820,7 +822,7 @@ PfPageOut DrawPublicProfilePage(okay::account::AccountService& account, int from
                 if (s_b.followers >= 0) std::snprintf(v1s, sizeof(v1s), "%d", s_b.followers); else std::snprintf(v1s, sizeof(v1s), "\xE2\x80\x94");
             } else std::snprintf(v1s, sizeof(v1s), "%d", gameN);
             if (achKnown) std::snprintf(v2s, sizeof(v2s), "%d", achPts); else std::snprintf(v2s, sizeof(v2s), "\xE2\x80\x94");
-            if (playSecs + editorSecs > 0) std::snprintf(v3s, sizeof(v3s), "%ld", (playSecs + editorSecs) / 3600);
+            if (playSecs + editorSecs > 0) std::snprintf(v3s, sizeof(v3s), "%" PRId64, (playSecs + editorSecs) / 3600);
             else std::snprintf(v3s, sizeof(v3s), "\xE2\x80\x94");
             const char* vals[4] = {v0s, v1s, v2s, v3s};
             const char* labs[4] = {"FRIENDS", s_b.followSupported ? "FOLLOWERS" : "GAMES PUBLISHED", "ACHIEVEMENT POINTS", "HOURS PLAYED"};
@@ -1093,7 +1095,7 @@ PfPageOut DrawPublicProfilePage(okay::account::AccountService& account, int from
         char right[48]; std::snprintf(right, sizeof(right), "%s total", HoursText(playSecs + editorSecs).c_str());
         cardTitle("PLAYTIME", right, false);
         ImDrawList* d = ImGui::GetWindowDrawList();
-        long top = 1; for (const auto& e : playAll) top = std::max(top, e.seconds);
+        std::int64_t top = 1; for (const auto& e : playAll) top = std::max(top, e.seconds);
         const float cw = ImGui::GetContentRegionAvail().x;
         int n = 0;
         for (const auto& e : playAll) {

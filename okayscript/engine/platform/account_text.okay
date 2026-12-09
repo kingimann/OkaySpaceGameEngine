@@ -1,0 +1,395 @@
+module engine.platform.account_text
+import engine.core.json as js
+import engine.okayinput.text_bytes as tb
+
+// The account service's text helpers in OkayScript (docs/status/okayscript_migration.md, row "Platform layer and
+// windowing"; design note 110 of docs/scripting/okayscript_systems_design.md), a comparative port of the pure part of our
+// own C++ engine/include/okay/Platform/Account/AccountDetail.hpp (okay::account and okay::account::detail): the public
+// name rule, the small JSON readers and the escaper the community headers and the backend use, the server time reader,
+// percent-encoding, the plain-words network reason and the server address choice. Not ported, on purpose: SHA-256,
+// HMAC, PBKDF2, the password records and the OS random bytes (cryptography stays C++ and libsodium, CLAUDE.md rule 18),
+// and the file writes. tests/okayscript_compare/interop/platform_social_compare.cpp checks both give the same answers.
+// Written from our own C++, itself written from RFC 8259 (JSON strings and \u escapes), RFC 3629 (UTF-8), RFC 3986
+// (percent-encoding) and the WinHTTP error-code list; our own code.
+
+function Find(string_view s, string_view t, unsigned long from) -> long {
+    if (from > s.length) { return -1 }
+    return tb.FindText(s, t, from)
+}
+function FindByte(string_view s, unsigned char c, unsigned long from) -> long { return tb.FindByte(s, c, from) }
+function Quoted(string_view key) -> string {
+    string n = string()
+    n.PushByte(34)
+    n.Append(key)
+    n.PushByte(34)
+    return n
+}
+function IsAlnum(unsigned char c) -> bool { return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+// The name shown to OTHER people for an account (PublicName): an email cut to the part before the "@" with the white
+// space at its ends dropped, "Player-" and the first four letters or digits of the account id when nothing is left
+// ("Player" without any). Anything without an "@" stays as it is.
+public function PublicName(string_view name, string_view userId) -> string {
+    long at = FindByte(name, 64, 0)
+    if (at < 0) { return string(name) }
+    unsigned long b = 0
+    unsigned long e = at as unsigned long
+    while (e > b && tb.IsSpace(name[e - 1])) { e-- }
+    while (b < e && tb.IsSpace(name[b])) { b++ }
+    if (e > b) { return string(name.ByteRange(b, e)) }
+    string tag = string()
+    for (unsigned long i = 0; i < userId.length; i++) {
+        if (IsAlnum(userId[i])) { tag.PushByte(userId[i]) }
+        if (tag.Length() == 4) { break }
+    }
+    if (tag.Length() == 0) { return string("Player") }
+    string o = string("Player-")
+    o.Append(tag)
+    return o
+}
+
+// JsonEscape: the text between the quotes of a JSON string (okay::json::Escape without its quotes).
+public function JsonEscape(string_view s) -> string {
+    string q = string()
+    unsafe { js.Escape(s.Data()[0..s.length], ref q) }
+    return string(q.AsStr().ByteRange(1, q.Length() - 1))
+}
+
+function Hex4(string_view s, unsigned long at, ref unsigned int v) -> bool {
+    if (at + 4 > s.length) { return false }
+    v = 0
+    for (unsigned long k = at; k < at + 4; k++) {
+        unsigned char h = s[k]
+        v = v << 4
+        if (h >= 48 && h <= 57) {
+            v = v | (h - 48) as unsigned int
+        } else if (h >= 97 && h <= 102) {
+            v = v | (h - 87) as unsigned int
+        } else if (h >= 65 && h <= 70) {
+            v = v | (h - 55) as unsigned int
+        } else {
+            return false
+        }
+    }
+    return true
+}
+function PushCode(ref string out, unsigned int cp) {
+    if (cp < 128) {
+        out.PushByte(cp as unsigned char)
+    } else if (cp < 2048) {
+        out.PushByte((192 | (cp >> 6)) as unsigned char)
+        out.PushByte((128 | (cp & 63)) as unsigned char)
+    } else if (cp < 65536) {
+        out.PushByte((224 | (cp >> 12)) as unsigned char)
+        out.PushByte((128 | ((cp >> 6) & 63)) as unsigned char)
+        out.PushByte((128 | (cp & 63)) as unsigned char)
+    } else {
+        out.PushByte((240 | (cp >> 18)) as unsigned char)
+        out.PushByte((128 | ((cp >> 12) & 63)) as unsigned char)
+        out.PushByte((128 | ((cp >> 6) & 63)) as unsigned char)
+        out.PushByte((128 | (cp & 63)) as unsigned char)
+    }
+}
+
+// JsonReadString: the JSON string whose opening quote is at json[q], its escapes decoded (\uXXXX as UTF-8, a pair of
+// surrogates joined), added to `out`. Returns the index just past the closing quote (the length when there is none).
+public function JsonReadString(string_view json, unsigned long q, ref string out) -> unsigned long {
+    unsigned long i = q + 1
+    while (i < json.length) {
+        unsigned char c = json[i]
+        if (c == 34) { return i + 1 }
+        if (c != 92 || i + 1 >= json.length) {
+            out.PushByte(c)
+            i++
+            continue
+        }
+        i++
+        c = json[i]
+        switch (c) {
+            case 110: out.PushByte(10)
+            case 116: out.PushByte(9)
+            case 114: out.PushByte(13)
+            case 98: out.PushByte(8)
+            case 102: out.PushByte(12)
+            case 117: {
+                unsigned int cp = 0
+                unsigned int lo = 0
+                if (!Hex4(json, i + 1, ref cp)) {
+                    out.PushByte(117)
+                } else {
+                    i += 4
+                    if (cp >= 55296 && cp < 56320 && i + 2 < json.length && json[i + 1] == 92 && json[i + 2] == 117 &&
+                        Hex4(json, i + 3, ref lo) && lo >= 56320 && lo < 57344) {
+                        cp = 65536 + ((cp - 55296) << 10) + (lo - 56320)
+                        i += 6
+                    }
+                    PushCode(ref out, cp)
+                }
+            }
+            default: out.PushByte(c)
+        }
+        i++
+    }
+    return i
+}
+
+// JsonField: the string value of the first "key" in a flat JSON object ("" when there is none).
+public function JsonField(string_view json, string_view key) -> string {
+    string needle = Quoted(key)
+    long k = Find(json, needle, 0)
+    if (k < 0) { return string() }
+    long colon = FindByte(json, 58, k as unsigned long + needle.Length())
+    if (colon < 0) { return string() }
+    long q1 = FindByte(json, 34, colon as unsigned long + 1)
+    if (q1 < 0) { return string() }
+    string out = string()
+    JsonReadString(json, q1 as unsigned long, ref out)
+    return out
+}
+
+// JsonStringArray: the strings of the array after the first "key" (up to the first ']').
+public function JsonStringArray(string_view json, string_view key) -> List<string> {
+    List<string> out = List<string>()
+    string needle = Quoted(key)
+    long k = Find(json, needle, 0)
+    if (k < 0) { return out }
+    long lb = FindByte(json, 91, k as unsigned long + needle.Length())
+    if (lb < 0) { return out }
+    long rbAt = FindByte(json, 93, lb as unsigned long)
+    unsigned long rb = if (rbAt < 0) json.length else rbAt as unsigned long
+    unsigned long i = lb as unsigned long + 1
+    while (i < rb) {
+        long q1 = FindByte(json, 34, i)
+        if (q1 < 0 || q1 as unsigned long >= rb) { break }
+        string s = string()
+        i = JsonReadString(json, q1 as unsigned long, ref s)
+        out.Push(s)
+    }
+    return out
+}
+
+// JsonFieldValues: the string value of every "key" in turn (a PostgREST array of objects).
+public function JsonFieldValues(string_view json, string_view key) -> List<string> {
+    List<string> out = List<string>()
+    string needle = Quoted(key)
+    unsigned long pos = 0
+    while (true) {
+        long at = Find(json, needle, pos)
+        if (at < 0) { break }
+        pos = at as unsigned long
+        long colon = FindByte(json, 58, pos + needle.Length())
+        pos += needle.Length()
+        if (colon < 0) { break }
+        long q1 = FindByte(json, 34, colon as unsigned long + 1)
+        if (q1 < 0) { break }
+        string s = string()
+        pos = JsonReadString(json, q1 as unsigned long, ref s)
+        out.Push(s)
+    }
+    return out
+}
+
+// JsonNumberValues: the number after every "key" (spaces and tabs skipped, a sign, decimal digits); a number past a
+// 64-bit long is left out, as std::stol leaves it.
+public function JsonNumberValues(string_view json, string_view key) -> List<long> {
+    List<long> out = List<long>()
+    string needle = Quoted(key)
+    unsigned long pos = 0
+    while (true) {
+        long at = Find(json, needle, pos)
+        if (at < 0) { break }
+        pos = at as unsigned long
+        long colon = FindByte(json, 58, pos + needle.Length())
+        pos += needle.Length()
+        if (colon < 0) { break }
+        unsigned long i = colon as unsigned long + 1
+        while (i < json.length && (json[i] == 32 || json[i] == 9)) { i++ }
+        unsigned long start = i
+        bool negative = false
+        if (i < json.length && (json[i] == 45 || json[i] == 43)) {
+            negative = json[i] == 45
+            i++
+        }
+        unsigned long first = i
+        unsigned long mag = 0
+        bool over = false
+        while (i < json.length && json[i] >= 48 && json[i] <= 57) {
+            unsigned long d = (json[i] - 48) as unsigned long
+            if (!over) {
+                if (mag > (18446744073709551615 - d) / 10) { over = true } else { mag = mag * 10 + d }
+            }
+            i++
+        }
+        if (i > start && i > first) {
+            if (negative) {
+                if (!over && mag <= 9223372036854775808) {
+                    if (mag == 9223372036854775808) { out.Push(-9223372036854775807 - 1) } else { out.Push(-(mag as long)) }
+                }
+            } else if (!over && mag <= 9223372036854775807) {
+                out.Push(mag as long)
+            }
+        }
+        pos = i
+    }
+    return out
+}
+
+// ParseIsoUtc: unix seconds of "YYYY-MM-DDTHH:MM:SS" (a space for the T; anything after the seconds ignored, read as
+// UTC), counted by hand with the Gregorian leap rule; 0 when it is not one or is before 1970.
+function Num(string_view t, unsigned long at, unsigned long n, ref int out) -> bool {
+    if (at + n > t.length) { return false }
+    out = 0
+    for (unsigned long i = at; i < at + n; i++) {
+        if (t[i] < 48 || t[i] > 57) { return false }
+        out = out * 10 + (t[i] - 48) as int
+    }
+    return true
+}
+function Leap(int y) -> bool { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+public function ParseIsoUtc(string_view t) -> long {
+    int y = 0
+    int mo = 0
+    int d = 0
+    int h = 0
+    int mi = 0
+    int se = 0
+    if (!Num(t, 0, 4, ref y) || !Num(t, 5, 2, ref mo) || !Num(t, 8, 2, ref d) || !Num(t, 11, 2, ref h) ||
+        !Num(t, 14, 2, ref mi) || !Num(t, 17, 2, ref se)) {
+        return 0
+    }
+    if (t[4] != 45 || t[7] != 45 || (t[10] != 84 && t[10] != 32) || t[13] != 58 || t[16] != 58) { return 0 }
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 60) { return 0 }
+    int[12] days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    long n = 0
+    for (int yr = 1970; yr < y; yr++) { n += if (Leap(yr)) 366 else 365 }
+    for (int m = 1; m < mo; m++) {
+        n += days[(m - 1) as unsigned long] as long
+        if (m == 2 && Leap(y)) { n += 1 }
+    }
+    n += (d - 1) as long
+    return ((n * 24 + h as long) * 60 + mi as long) * 60 + se as long
+}
+
+// PercentEncode: RFC 3986 percent-encoding of everything but the unreserved characters, upper-case hex.
+public function PercentEncode(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (IsAlnum(c) || c == 45 || c == 95 || c == 46 || c == 126) {
+            o.PushByte(c)
+        } else {
+            o.PushByte(37)
+            o.AppendHex(c as unsigned long, 2, true)
+        }
+    }
+    return o
+}
+
+// PlainNetReason: why a request got no answer, in plain words, from the HTTP seam's low-level reason; the reason itself
+// follows in brackets with every "?..." part cut (to the next white space), line ends made spaces, at most 160 bytes.
+// "" in, "" out.
+function Starts(string_view s, string_view p) -> bool { return s.length >= p.length && s.ByteRange(0, p.length) == p }
+function CodeAfter(string_view raw, string_view tag) -> long {
+    long p = Find(raw, tag, 0)
+    if (p < 0) { return -1 }
+    long v = 0
+    bool any = false
+    for (unsigned long i = p as unsigned long + tag.length; i < raw.length && raw[i] >= 48 && raw[i] <= 57; i++) {
+        v = v * 10 + (raw[i] - 48) as long
+        any = true
+        if (v > 99999) { break }
+    }
+    return if (any) v else -1
+}
+public function PlainNetReason(string_view rawIn) -> string {
+    if (rawIn.length == 0) { return string() }
+    string raw = string(rawIn)
+    while (true) {
+        long q = FindByte(raw, 63, 0)
+        if (q < 0) { break }
+        unsigned long e = raw.Length()
+        for (unsigned long i = q as unsigned long; i < raw.Length(); i++) {
+            unsigned char c = raw.AsStr()[i]
+            if (c == 32 || c == 9 || c == 13 || c == 10) {
+                e = i
+                break
+            }
+        }
+        string cut = string(raw.AsStr().ByteRange(0, q as unsigned long))
+        cut.Append(raw.AsStr().ByteRange(e, raw.Length()))
+        raw = cut
+    }
+    string fixed = string()
+    for (unsigned long i = 0; i < raw.Length() && i < 160; i++) {
+        unsigned char c = raw.AsStr()[i]
+        fixed.PushByte(if (c == 13 || c == 10) 32 else c)
+    }
+    string_view r = fixed
+    string_view words = ""
+    long w = CodeAfter(r, "winhttp error ")
+    switch (w) {
+        case 12002: words = "The server took too long to answer."
+        case 12007: words = "The server's name could not be looked up (no internet, or DNS is blocked)."
+        case 12029: words = "Could not connect to the server (no internet, or a firewall blocks it)."
+        case 12030, 12031: words = "The connection was cut off before the server answered."
+        case 12152: words = "The server sent an answer that could not be read."
+        case 12037, 12038, 12044, 12045, 12057, 12157, 12169, 12170, 12175, 12179:
+            words = "The secure connection failed (a certificate or security setting on this PC, or a program that inspects HTTPS)."
+        case 12166, 12167, 12180: words = "Windows' proxy settings could not be used."
+        default: {}
+    }
+    if (words.length == 0 && w < 0) {
+        if (Starts(r, "connect: cannot resolve host")) {
+            words = "The server's name could not be looked up (no internet, or DNS is blocked)."
+        } else if (Starts(r, "connect: connect timed out")) {
+            words = "The server took too long to answer."
+        } else if (Starts(r, "connect: ")) {
+            words = "Could not connect to the server (no internet, or a firewall blocks it)."
+        } else if (Starts(r, "tls: ")) {
+            words = "The secure connection failed (a certificate or security setting on this PC, or a program that inspects HTTPS)."
+        } else if (Starts(r, "io: ")) {
+            words = "The connection was cut off before the server answered."
+        } else if (Starts(r, "proxy: ")) {
+            words = "A proxy on this network refused the connection."
+        }
+    }
+    if (words.length == 0) {
+        if (Find(r, "timeout", 0) >= 0) {
+            words = "The server took too long to answer."
+        } else if (Find(r, "proxy-auth", 0) >= 0) {
+            words = "A proxy on this network wants a password."
+        } else if (Find(r, "bad-url", 0) >= 0) {
+            words = "The account server address is not a valid web address."
+        }
+    }
+    string o = string()
+    if (words.length > 0) {
+        o.Append(words)
+        o.PushByte(32)
+    }
+    o.PushByte(91)
+    o.Append(r)
+    o.PushByte(93)
+    return o
+}
+
+// NotReachedMessage: the fixed first line, then "Details: " and the plain reason on a second line when there is one.
+public function NotReachedMessage(string_view base, string_view rawReason) -> string {
+    string why = PlainNetReason(rawReason)
+    string o = string(base)
+    if (why.Length() == 0) { return o }
+    o.Append("\nDetails: ")
+    o.Append(why)
+    return o
+}
+
+// ChooseServerUrl: the configured address without the CR, LF and spaces at its end and the spaces at its start, when it
+// starts with "http"; the built-in one otherwise.
+public function ChooseServerUrl(string_view configured, string_view builtIn) -> string {
+    unsigned long b = 0
+    unsigned long e = configured.length
+    while (e > b && (configured[e - 1] == 13 || configured[e - 1] == 10 || configured[e - 1] == 32)) { e-- }
+    while (b < e && configured[b] == 32) { b++ }
+    string_view c = configured.ByteRange(b, e)
+    return if (Starts(c, "http")) string(c) else string(builtIn)
+}

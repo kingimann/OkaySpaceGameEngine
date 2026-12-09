@@ -38,6 +38,16 @@ struct FrontendResult {
     int col = 0;
     std::string message;
     int status = 0;  // 0 checked, 2 a mistake (above), 70 the compiler itself is incomplete (message says why)
+    // Design note 117: every mistake of the run, the first-found one first (the fields above are errors[0]) and the
+    // rest in file order (file, line, column), at most kMaxErrorsShown; `moreErrors` counts the ones left out.
+    std::vector<Diagnostic> errors;
+    int moreErrors = 0;
+    // The warnings (Warn.hpp, OS3xxx) of the program's own files (not the standard library's, unless one is the file
+    // being checked), in file order. Only when no mistake was found before the function bodies were checked.
+    std::vector<Diagnostic> warnings;
+    // When the only mistakes are inside function bodies, constants or variables: the Program all the same, for
+    // reading (the language server's hover, definition and completion in a file with a mistake). Never compiled.
+    std::unique_ptr<Program> partial;
 };
 
 // Parse and check `source` (the text of the program file `path`) with everything it imports, as `okayscript check`

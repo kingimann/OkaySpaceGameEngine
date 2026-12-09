@@ -1,0 +1,9 @@
+bad/multi_const_poison.okay:5:19: error OS2001: unknown name `nothing_here`
+    const int LIMIT = nothing_here
+                      ^
+bad/multi_const_poison.okay:6:15: error OS2002: expected int, found string_view
+    int counter = "text"
+                  ^
+bad/multi_const_poison.okay:15:11: error OS2001: unknown name `also_missing`
+        print(also_missing)
+              ^

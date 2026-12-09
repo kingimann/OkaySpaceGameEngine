@@ -1,0 +1,169 @@
+module engine.platform.chat_delivery_c
+import engine.platform.c_fields as cf
+import engine.platform.chat_delivery as cd
+import engine.okayinput.text_bytes as tb
+
+// The C interface of chat_delivery.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`: one call
+// by number, okay_platform_chat_call(op, in, out) -> the answer's whole length, the fields framed by
+// engine.platform.c_fields. A queued message goes as (clientId, toUid, toGroup, toChannel, body, replyTo, created,
+// attempts), a history row as (id, text), an unread row as (id, sender, recipient), a person's number as (peer, n),
+// floats as their bits. Ops:
+//   1 IsClientId(s) 2 IsRetryable(ok, reached, status, body) 3 RetryDelaySeconds(n) 4 Esc(s) 5 Unesc(s) 6 ToLong(s)
+//   7 EncodeQueue(list) 8 DecodeQueue(text) -> list 9 ResumeQueue(list, now) -> list 10 ShouldGiveUp(created, now)
+//   11 MergeById(log, incoming) -> list, OldestId 12 KeepScrollAfterPrepend(3 float bits) -> bits
+//   13 CountUnread(rows, myId, seen, blocked) -> per person, total, conversations 14 SeenWithFloor(seen, rows, floor)
+//   15 FirstImageUrl(body) 16 ParseFileMessage(body) -> ok, name, size, url 17 BadgeText(n) 18 LinkHost(url)
+//   19 ClassifyLink(url) 20 LooksDeceptive(url) 21 ConfirmText(url) 22 ClickLink(raw) -> action, url, text
+//   23 CheckOutgoing(body, recent sends, now)
+// platform_chat_compare.cpp writes the C++ results the same way. Our own code.
+
+function QueueIn(string_view t) -> List<cd.QueuedMessage> {
+    List<cd.QueuedMessage> out = List<cd.QueuedMessage>()
+    List<string> items = cf.Split(t)
+    for (unsigned long i = 0; i < items.Length(); i++) {
+        List<string> f = cf.Split(items[i])
+        out.Push(cd.QueuedMessage { clientId = string(cf.Arg(f, 0)), toUid = string(cf.Arg(f, 1)), toGroup = cf.ArgI(f, 2),
+                                    toChannel = cf.ArgI(f, 3), body = string(cf.Arg(f, 4)), replyTo = cf.ArgI(f, 5),
+                                    created = cf.ArgI(f, 6), attempts = cf.ArgI(f, 7) as int })
+    }
+    return out
+}
+function QueueOut(ref string out, List<cd.QueuedMessage> q) {
+    string all = string()
+    for (unsigned long i = 0; i < q.Length(); i++) {
+        ref var m = q.Get(i)
+        string s = string()
+        cf.Put(ref s, m.clientId)
+        cf.Put(ref s, m.toUid)
+        cf.PutI(ref s, m.toGroup)
+        cf.PutI(ref s, m.toChannel)
+        cf.Put(ref s, m.body)
+        cf.PutI(ref s, m.replyTo)
+        cf.PutI(ref s, m.created)
+        cf.PutI(ref s, m.attempts as long)
+        cf.Put(ref all, s)
+    }
+    cf.Put(ref out, all)
+}
+function RowsIn(string_view t) -> List<cd.Row> {
+    List<cd.Row> out = List<cd.Row>()
+    List<string> items = cf.Split(t)
+    for (unsigned long i = 0; i < items.Length(); i++) {
+        List<string> f = cf.Split(items[i])
+        out.Push(cd.Row { id = cf.ArgI(f, 0), text = string(cf.Arg(f, 1)) })
+    }
+    return out
+}
+function UnreadIn(string_view t) -> List<cd.UnreadRow> {
+    List<cd.UnreadRow> out = List<cd.UnreadRow>()
+    List<string> items = cf.Split(t)
+    for (unsigned long i = 0; i < items.Length(); i++) {
+        List<string> f = cf.Split(items[i])
+        out.Push(cd.UnreadRow { id = cf.ArgI(f, 0), sender = string(cf.Arg(f, 1)), recipient = string(cf.Arg(f, 2)) })
+    }
+    return out
+}
+function PeersIn(string_view t) -> List<cd.PeerCount> {
+    List<cd.PeerCount> out = List<cd.PeerCount>()
+    List<string> items = cf.Split(t)
+    for (unsigned long i = 0; i < items.Length(); i++) {
+        List<string> f = cf.Split(items[i])
+        cd.PeerSet(ref out, cf.Arg(f, 0), cf.ArgI(f, 1))
+    }
+    return out
+}
+function PeersOut(ref string out, List<cd.PeerCount> m) {
+    string all = string()
+    for (unsigned long i = 0; i < m.Length(); i++) {
+        string s = string()
+        cf.Put(ref s, m[i].peer)
+        cf.PutI(ref s, m[i].n)
+        cf.Put(ref all, s)
+    }
+    cf.Put(ref out, all)
+}
+function FloatIn(List<string> f, unsigned long i) -> float {
+    unsigned int bits = cf.ArgU(f, i) as unsigned int
+    unsafe { return *(&bits as ptr<float>) }
+}
+function FloatOut(ref string out, float v) {
+    float x = v
+    unsigned int bits = 0
+    unsafe { bits = *(&x as ptr<unsigned int>) }
+    cf.PutU(ref out, bits as unsigned long)
+}
+
+function Call(int op, unsigned char[] input, unsigned char[] outBuf) -> unsigned long {
+    string inText = tb.FromC(input)
+    List<string> f = cf.Split(inText)
+    string o = string()
+    switch (op) {
+        case 1: cf.PutB(ref o, cd.IsClientId(cf.Arg(f, 0)))
+        case 2: cf.PutB(ref o, cd.IsRetryable(cf.ArgB(f, 0), cf.ArgB(f, 1), cf.ArgI(f, 2), cf.Arg(f, 3)))
+        case 3: cf.PutI(ref o, cd.RetryDelaySeconds(cf.ArgI(f, 0) as int) as long)
+        case 4: cf.Put(ref o, cd.Esc(cf.Arg(f, 0)))
+        case 5: cf.Put(ref o, cd.Unesc(cf.Arg(f, 0)))
+        case 6: cf.PutI(ref o, cd.ToLong(cf.Arg(f, 0)))
+        case 7: cf.Put(ref o, cd.EncodeQueue(QueueIn(cf.Arg(f, 0))))
+        case 8: QueueOut(ref o, cd.DecodeQueue(cf.Arg(f, 0)))
+        case 9: QueueOut(ref o, cd.ResumeQueue(QueueIn(cf.Arg(f, 0)), cf.ArgI(f, 1)))
+        case 10: {
+            cd.QueuedMessage m = cd.NewQueued()
+            m.created = cf.ArgI(f, 0)
+            cf.PutB(ref o, cd.ShouldGiveUp(m, cf.ArgI(f, 1)))
+        }
+        case 11: {
+            List<cd.Row> log = RowsIn(cf.Arg(f, 0))
+            cd.MergeById(ref log, RowsIn(cf.Arg(f, 1)))
+            string all = string()
+            for (unsigned long i = 0; i < log.Length(); i++) {
+                string s = string()
+                cf.PutI(ref s, log[i].id)
+                cf.Put(ref s, log[i].text)
+                cf.Put(ref all, s)
+            }
+            cf.Put(ref o, all)
+            cf.PutI(ref o, cd.OldestId(log))
+        }
+        case 12: FloatOut(ref o, cd.KeepScrollAfterPrepend(FloatIn(f, 0), FloatIn(f, 1), FloatIn(f, 2)))
+        case 13: {
+            cd.UnreadSummary u = cd.CountUnread(UnreadIn(cf.Arg(f, 0)), cf.Arg(f, 1), PeersIn(cf.Arg(f, 2)), cf.ArgList(f, 3))
+            PeersOut(ref o, u.perPeer)
+            cf.PutI(ref o, u.total as long)
+            cf.PutI(ref o, u.conversations as long)
+        }
+        case 14: PeersOut(ref o, cd.SeenWithFloor(PeersIn(cf.Arg(f, 0)), UnreadIn(cf.Arg(f, 1)), cf.ArgI(f, 2)))
+        case 15: cf.Put(ref o, cd.FirstImageUrl(cf.Arg(f, 0)))
+        case 16: {
+            cd.FileMessage m = cd.FileMessage { name = string("?"), size = string("?"), url = string("?") }
+            bool ok = cd.ParseFileMessage(cf.Arg(f, 0), ref m)
+            cf.PutB(ref o, ok)
+            cf.Put(ref o, m.name)
+            cf.Put(ref o, m.size)
+            cf.Put(ref o, m.url)
+        }
+        case 17: cf.Put(ref o, cd.BadgeText(cf.ArgI(f, 0) as int))
+        case 18: cf.Put(ref o, cd.LinkHost(cf.Arg(f, 0)))
+        case 19: cf.PutI(ref o, cd.ClassifyLink(cf.Arg(f, 0)) as long)
+        case 20: cf.PutB(ref o, cd.LooksDeceptive(cf.Arg(f, 0)))
+        case 21: cf.Put(ref o, cd.ConfirmText(cf.Arg(f, 0)))
+        case 22: {
+            cd.LinkClick c = cd.ClickLink(cf.Arg(f, 0))
+            cf.PutI(ref o, c.action as long)
+            cf.Put(ref o, c.url)
+            cf.Put(ref o, c.text)
+        }
+        case 23: {
+            List<long> sends = List<long>()
+            List<string> s = cf.ArgList(f, 1)
+            for (unsigned long i = 0; i < s.Length(); i++) { sends.Push(cf.ArgI(s, i)) }
+            cf.Put(ref o, cd.CheckOutgoing(cf.Arg(f, 0), sends, cf.ArgI(f, 2)))
+        }
+        default: {}
+    }
+    return tb.ToC(o, outBuf)
+}
+
+export "C" "okay_platform_chat_" {
+    call = Call
+}

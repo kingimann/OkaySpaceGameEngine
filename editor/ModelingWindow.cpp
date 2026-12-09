@@ -1100,7 +1100,7 @@ void DrawModeling(EditorState& ed) {
         static int   s_arrayN = 3; static float s_arrayDX = 1.5f;
         ImGui::SetNextItemWidth(UiPx(70)); ImGui::DragInt("##arrn", &s_arrayN, 0.1f, 1, 64);
         ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(80)); ImGui::DragFloat("##arrdx", &s_arrayDX, 0.05f, -50.0f, 50.0f, "dx %.2f");
-        ImGui::SameLine(); if (ImGui::Button("Array X##model")) ModelOp(ed, mr, "Array X", [&](Mesh& m) { m.Array(s_arrayN, {s_arrayDX, 0, 0}); });
+        ImGui::SameLine(); if (ImGui::Button("Array X##model")) { std::string why; ModelOp(ed, mr, "Array X", [&](Mesh& m) { m.Array(s_arrayN, {s_arrayDX, 0, 0}, &why); }); if (!why.empty()) ConsoleLog(why, 1); }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Repeat the mesh N times, each shifted further along X (fences, columns, stairs).");
 
         static float s_voxel = 0.25f;
@@ -1557,16 +1557,16 @@ void DrawModeling(EditorState& ed) {
             ImGui::DragFloat("##extdist", &g_extrudeDist, 0.01f, -10.0f, 10.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Extrude Faces##me", !g_meshSelFaces.empty(), kNeedFaces)) {
-                EditUndoPoint(ed, mr); mr->mesh.ExtrudeFaces(g_meshSelFaces, g_extrudeDist); ed.dirty = true;
+                EditUndoPoint(ed, mr); { std::string why; mr->mesh.ExtrudeFaces(g_meshSelFaces, g_extrudeDist, &why); if (!why.empty()) ConsoleLog(why, 1); } ed.dirty = true;
             }
             ImGui::SetNextItemWidth(UiPx(110));
             ImGui::DragFloat("##insamt", &g_insetAmt, 0.01f, 0.0f, 1.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Inset Faces##me", !g_meshSelFaces.empty(), kNeedFaces)) {
-                EditUndoPoint(ed, mr); mr->mesh.InsetFaces(g_meshSelFaces, g_insetAmt); ed.dirty = true;
+                EditUndoPoint(ed, mr); { std::string why; mr->mesh.InsetFaces(g_meshSelFaces, g_insetAmt, &why); if (!why.empty()) ConsoleLog(why, 1); } ed.dirty = true;
             }
             if (ToolButton("Subdivide Sel##me", !g_meshSelFaces.empty(), kNeedFaces)) {
-                EditUndoPoint(ed, mr); mr->mesh.SubdivideFaces(g_meshSelFaces); g_meshSelFaces.clear(); ed.dirty = true;
+                EditUndoPoint(ed, mr); { std::string why; mr->mesh.SubdivideFaces(g_meshSelFaces, &why); if (!why.empty()) ConsoleLog(why, 1); } g_meshSelFaces.clear(); ed.dirty = true;
             }
             // Per-face detailing (Blender's Individual ops): each selected face is
             // poked / extruded / inset on its own — studs, spikes, panels, greebles.
@@ -1575,21 +1575,21 @@ void DrawModeling(EditorState& ed) {
             ImGui::DragFloat("##pokeh", &s_poke, 0.01f, -2.0f, 2.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Poke##me", !g_meshSelFaces.empty(), kNeedFaces)) {
-                EditUndoPoint(ed, mr); mr->mesh.PokeFaces(g_meshSelFaces, s_poke); g_meshSelFaces.clear(); ed.dirty = true;
+                EditUndoPoint(ed, mr); { std::string why; mr->mesh.PokeFaces(g_meshSelFaces, s_poke, &why); if (!why.empty()) ConsoleLog(why, 1); } g_meshSelFaces.clear(); ed.dirty = true;
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fan each selected face from a centre point raised by this height — spikes, pyramids, dimples.");
             ImGui::SetNextItemWidth(UiPx(90));
             ImGui::DragFloat("##indext", &s_indivExt, 0.01f, -5.0f, 5.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Extrude Indiv##me", !g_meshSelFaces.empty(), kNeedFaces)) {
-                EditUndoPoint(ed, mr); mr->mesh.ExtrudeFacesIndividual(g_meshSelFaces, s_indivExt); g_meshSelFaces.clear(); ed.dirty = true;
+                EditUndoPoint(ed, mr); { std::string why; mr->mesh.ExtrudeFacesIndividual(g_meshSelFaces, s_indivExt, &why); if (!why.empty()) ConsoleLog(why, 1); } g_meshSelFaces.clear(); ed.dirty = true;
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Push each selected face out along ITS OWN normal as a separate stud (greebles, rivets, spikes).");
             ImGui::SetNextItemWidth(UiPx(90));
             ImGui::DragFloat("##indins", &s_indivInset, 0.01f, 0.0f, 1.0f, "%.2f");
             ImGui::SameLine();
             if (ToolButton("Inset Indiv##me", !g_meshSelFaces.empty(), kNeedFaces)) {
-                EditUndoPoint(ed, mr); mr->mesh.InsetFacesIndividual(g_meshSelFaces, s_indivInset); g_meshSelFaces.clear(); ed.dirty = true;
+                EditUndoPoint(ed, mr); { std::string why; mr->mesh.InsetFacesIndividual(g_meshSelFaces, s_indivInset, &why); if (!why.empty()) ConsoleLog(why, 1); } g_meshSelFaces.clear(); ed.dirty = true;
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inset each selected face independently (panels/frames) — pair with Extrude Indiv.");
             if (ToolButton("Delete Faces##me", !g_meshSelFaces.empty(), kNeedFaces)) {
@@ -1838,13 +1838,14 @@ void DrawModeling(EditorState& ed) {
                 if (ToolButton("Loop Cut##me", haveEdges, kNeedSomeEdges)) {
                     const auto first = SelectedPolyEdges(mr->mesh).front();
                     pmo::EdgeList made;
+                    std::string why;                     // the engine's reason when no cut was made
                     if (ApplyPoly(ed, mr, [&](pmo::PolyMesh& p) {
-                            made = pmo::LoopCut(p, first.first, first.second, s_cuts, s_cutPos);
+                            made = pmo::LoopCut(p, first.first, first.second, s_cuts, s_cutPos, &why);
                             if (made.empty()) return false;
                             g_meshSelEdges = made; g_meshSelVerts.clear(); g_meshSelMode = 2;
                             return true; }))
                         ConsoleLog("Loop cut: " + std::to_string(s_cuts) + " new loop(s)");
-                    else ConsoleLog("Loop cut: no ring of quads through the selected edge", 1);
+                    else ConsoleLog("Loop cut: " + (why.empty() ? std::string("no ring of quads through the selected edge") : why), 1);
                 }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cut new edge loops across the ring of quads through the (first) selected edge.\nIn the 3D view: Ctrl+R, point at an edge, scroll for more cuts, click, then slide.");
                 ImGui::SameLine();

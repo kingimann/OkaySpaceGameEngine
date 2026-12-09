@@ -601,6 +601,7 @@ struct Mesh {
         }
         for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
             int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+            if (!VertexNumbersInRange(a, b, c)) continue;   // a damaged triangle adds nothing and is never read
             Vec3 fn = Vec3::Cross(vertices[b] - vertices[a], vertices[c] - vertices[a]);
             normals[grp[a]] += fn; normals[grp[b]] += fn; normals[grp[c]] += fn;
         }
@@ -621,6 +622,9 @@ struct Mesh {
     void ComputeAutoSmoothNormals(float angleDeg = 30.0f) {
         const int nt = (int)triangles.size() / 3;
         if (nt == 0 || vertices.empty()) return;
+        // This rebuilds the vertex list from the triangles, so one vertex number out of range would be read:
+        // a damaged mesh keeps the normals it has (Repair or Cleanup it first).
+        for (int t = 0; t < nt; ++t) if (!TriangleUsable(t)) return;
         const float cosT = std::cos(angleDeg * 0.01745329252f);
         const bool hasUV = uvs.size() == vertices.size();
         // Area-weighted face normals (+ unit copies for the angle tests). Zero-area
@@ -723,10 +727,74 @@ struct Mesh {
         ComputeSmoothNormals();                       // was smooth: rebuild at the new resolution
     }
 
+    // ---- Size limit shared by every tool that multiplies triangles --------
+    /// The most triangles a growing tool (Subdivide, SubdivideSmooth, Array, Icosphere, and Catmull-Clark and
+    /// loop cut in Modeling/PolyOps) may leave behind. Above it the tool refuses and the mesh stays as it was,
+    /// so a few clicks or a script loop cannot freeze the editor or run it out of memory. The same number the
+    /// Subdivision modifier has always used.
+    static constexpr int kMaxTriangles = 1500000;
+    /// True when a result of `resultTriangles` triangles is over the budget (a negative count, from an
+    /// overflowed sum, counts as over).
+    static constexpr bool WouldExceedBudget(long long resultTriangles) {
+        return resultTriangles < 0 || resultTriangles > (long long)kMaxTriangles;
+    }
+    /// The most vertices a copying tool may leave behind: three for every triangle of the budget (a mesh
+    /// where no two triangles share a vertex). It closes the gap the triangle count leaves open: loose
+    /// vertices, or a mesh whose faces were all deleted, would otherwise copy without limit.
+    static constexpr long long kMaxVertices = 3LL * kMaxTriangles;
+    /// True when `count` copies of this mesh in one mesh (Array, the Array and Curve Array modifiers) stay
+    /// inside the triangle budget and the vertex limit.
+    bool CopiesFit(long long count) const {
+        if (count <= 1) return true;
+        const long long tris = TriangleCount(), verts = (long long)vertices.size();
+        // Divide instead of multiply so a huge count cannot overflow the sum.
+        return (tris == 0 || count <= (long long)kMaxTriangles / tris) && (verts == 0 || count <= kMaxVertices / verts);
+    }
+    /// What the growing tools say when they refuse (one wording for the editor, scripts and tools).
+    static const char* BudgetText() { return "Too many triangles: the result would pass 1,500,000, so nothing was changed."; }
+    /// True when the three vertex numbers of a triangle are inside `vertices`.
+    bool VertexNumbersInRange(int a, int b, int c) const {
+        const std::size_t nv = vertices.size();   // a negative number becomes a huge one, so one compare each
+        return (std::size_t)a < nv && (std::size_t)b < nv && (std::size_t)c < nv;
+    }
+    /// True when triangle `f` exists and its three vertex numbers are inside `vertices`.
+    bool TriangleUsable(int f) const {
+        if (f < 0 || f >= TriangleCount()) return false;
+        return VertexNumbersInRange(triangles[(std::size_t)f * 3], triangles[(std::size_t)f * 3 + 1], triangles[(std::size_t)f * 3 + 2]);
+    }
+    /// A face list made safe for the face tools: each triangle number once (in the order first given), and
+    /// only triangles that exist and whose vertex numbers are in range (TriangleUsable).
+    std::vector<int> UsableFaces(const std::vector<int>& faces) const {
+        std::vector<int> out;
+        std::vector<char> seen((std::size_t)TriangleCount(), 0);
+        for (int f : faces) {
+            if (!TriangleUsable(f) || seen[(std::size_t)f]) continue;
+            seen[(std::size_t)f] = 1;
+            out.push_back(f);
+        }
+        return out;
+    }
+    /// The start of every face tool: the usable faces of `picked`, or an empty list with `error` saying why
+    /// (nothing usable, or `addedPerFace` more triangles for each face would pass the budget).
+    std::vector<int> FacesForTool(const std::vector<int>& picked, long long addedPerFace, std::string* error) const {
+        std::vector<int> faces = UsableFaces(picked);
+        if (faces.empty()) { if (error) *error = "None of the picked faces can be used."; return faces; }
+        if (WouldExceedBudget((long long)TriangleCount() + addedPerFace * (long long)faces.size())) {
+            if (error) *error = BudgetText();
+            faces.clear();
+        }
+        return faces;
+    }
+
     // ---- Primitive generators -----------------------------------------
     static Mesh Quad(float size = 1.0f);
 
     static Mesh Cube(float size = 1.0f);
+
+    /// A box with its own width (X), height (Y) and depth (Z), centred on the origin, faces pointing out.
+    /// Same 8 vertices and 12 triangles, in the same order, as Cube (Cube(size) is Box(size, size, size)).
+    /// It has no primitive name, so it is saved as it is. A size that is not a number counts as 0.
+    static Mesh Box(float width = 1.0f, float height = 1.0f, float depth = 1.0f);
 
     /// A wedge / ramp: a right-triangular prism (a cube sliced corner-to-corner)
     /// rising along +Z toward +Y. Great for ramps, rooftops, and level blockouts.
@@ -809,6 +877,8 @@ struct Mesh {
     /// A geodesic sphere: an icosahedron subdivided `subdivisions` times and
     /// projected to the radius. Triangles are near-uniform (no pinching at the
     /// poles like the UV Sphere), so it shades and tessellates evenly.
+    /// `subdivisions` is kept to 0..kMaxIcosphereSubdivisions (6 rounds = 81,920 triangles).
+    static constexpr int kMaxIcosphereSubdivisions = 6;
     static Mesh Icosphere(float radius = 0.5f, int subdivisions = 2);
 
     /// A broadleaf tree: a tapered trunk under a rounded leafy canopy. Sits on
@@ -1634,7 +1704,10 @@ public:
     /// Subdivide every triangle into 4 by splitting each edge at its midpoint —
     /// adds detail (and, after re-projecting, smooths primitives). Midpoints are
     /// shared between adjacent triangles so the mesh stays welded.
-    void Subdivide() {
+    /// Returns false, and leaves the mesh as it was, when the result would pass kMaxTriangles.
+    /// A triangle with a vertex number out of range is kept as it is (never read).
+    bool Subdivide(std::string* error = nullptr) {
+        if (WouldExceedBudget((long long)TriangleCount() * 4)) { if (error) *error = BudgetText(); return false; }
         AttrGuard attrGuard_(*this);
         std::vector<int> out;
         std::map<std::pair<int, int>, int> mids;     // edge -> new midpoint index
@@ -1652,6 +1725,11 @@ public:
         std::vector<Color> outCols;
         for (std::size_t i = 0, face = 0; i + 2 < triangles.size(); i += 3, ++face) {
             int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+            if (!TriangleUsable((int)face)) {        // a bad vertex number: pass the triangle through untouched
+                out.insert(out.end(), {a, b, c});
+                if (faceCols) outCols.push_back(triColors[face]);
+                continue;
+            }
             int ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
             out.insert(out.end(), {a, ab, ca,  ab, b, bc,  ca, bc, c,  ab, bc, ca});
             if (faceCols) { Color fc = triColors[face]; outCols.insert(outCols.end(), {fc, fc, fc, fc}); }
@@ -1660,6 +1738,7 @@ public:
         if (faceCols) triColors = std::move(outCols);
         name = "";
         RefreshNormals();                            // keep lighting valid at the new resolution
+        return true;
     }
 
     /// Push every vertex onto a sphere of the given radius about the origin —
@@ -1680,6 +1759,7 @@ public:
         std::vector<Vec3> n(vertices.size(), Vec3{0, 0, 0});
         for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
             int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+            if (!VertexNumbersInRange(a, b, c)) continue;   // a damaged triangle adds nothing and is never read
             Vec3 face = Vec3::Cross(vertices[b] - vertices[a], vertices[c] - vertices[a]);
             n[a] += face; n[b] += face; n[c] += face;   // area-weighted accumulation
         }
@@ -1757,6 +1837,7 @@ public:
             sum[ra] = sum[ra] + vertices[rb]; ++cnt[ra]; };
         for (std::size_t t = 0; t + 2 < triangles.size(); t += 3) {
             int i0 = triangles[t], i1 = triangles[t + 1], i2 = triangles[t + 2];
+            if (!VertexNumbersInRange(i0, i1, i2)) continue;   // a damaged triangle links nothing and is never read
             link(i0, i1); link(i1, i0); link(i1, i2); link(i2, i1); link(i2, i0); link(i0, i2);
         }
         std::vector<Vec3> moved(n);
@@ -1773,12 +1854,19 @@ public:
     /// Take low-poly geometry up to smooth high-poly: `iterations` rounds of
     /// Subdivide() + Taubin smoothing (a shrink pass then an inflate pass) so the
     /// result rounds out WITHOUT collapsing/shrinking like plain Laplacian.
-    void SubdivideSmooth(int iterations = 1, float amount = 0.5f) {
+    /// Returns false, and leaves the mesh as it was, when the rounds asked for would pass kMaxTriangles.
+    bool SubdivideSmooth(int iterations = 1, float amount = 0.5f, std::string* error = nullptr) {
+        long long result = TriangleCount();
+        for (int i = 0; i < iterations && result > 0; ++i) {
+            result *= 4;
+            if (WouldExceedBudget(result)) { if (error) *error = BudgetText(); return false; }
+        }
         for (int i = 0; i < iterations && !triangles.empty(); ++i) {
-            Subdivide();
+            if (!Subdivide()) return false;
             Smooth(amount);                       // shrink toward neighbours
             Smooth(-(amount * 1.05f + 0.02f));    // inflate back (Taubin) — keeps volume
         }
+        return true;
     }
 
     // ---- Interactive editing (Blender-like mesh ops) -------------------
@@ -1852,6 +1940,7 @@ public:
         auto link = [&](int a, int b) { sum[a] += vertices[b]; ++cnt[a]; };
         for (std::size_t t = 0; t + 2 < triangles.size(); t += 3) {
             int i0 = triangles[t], i1 = triangles[t + 1], i2 = triangles[t + 2];
+            if (!VertexNumbersInRange(i0, i1, i2)) continue;   // a damaged triangle links nothing and is never read
             link(i0, i1); link(i1, i0); link(i1, i2); link(i2, i1); link(i2, i0); link(i0, i2);
         }
         std::vector<Vec3> moved = vertices;
@@ -1949,14 +2038,30 @@ public:
         return out;
     }
 
+    /// The side walls of a region extrude or inset: two triangles for each edge used by exactly one picked
+    /// face. False (with `error`) when they would take the mesh over the budget.
+    bool WallsFit(const std::map<std::pair<int, int>, int>& edgeCount, std::string* error) const {
+        long long walls = 0;
+        for (const auto& kv : edgeCount) if (kv.second == 1) walls += 2;
+        if (!WouldExceedBudget((long long)TriangleCount() + walls)) return true;
+        if (error) *error = BudgetText();
+        return false;
+    }
+
     /// Region-extrude the selected set of triangles along their averaged normal:
     /// the selected faces are detached and pushed out by `dist`, and the boundary
     /// of the region is bridged with side walls so the cap stays connected. The
     /// passed `faces` indices stay valid (those slots are re-pointed, not removed),
     /// so the caller's selection still refers to the extruded cap.
-    void ExtrudeFaces(const std::vector<int>& faces, float dist) {
+    /// A repeated triangle number counts once, and a triangle that does not exist or has a vertex number out
+    /// of range is skipped (UsableFaces).
+    /// Returns true when the mesh changed. A result over kMaxTriangles is refused (mesh unchanged); `error`
+    /// then says why.
+    bool ExtrudeFaces(const std::vector<int>& facesIn, float dist, std::string* error = nullptr) {
+        if (facesIn.empty() || !std::isfinite(dist)) return false;
+        const std::vector<int> faces = FacesForTool(facesIn, 0, error);
+        if (faces.empty()) return false;
         AttrGuard attrGuard_(*this);
-        if (faces.empty() || !std::isfinite(dist)) return;
         // Averaged (area-weighted) normal of the selected faces.
         Vec3 N{0, 0, 0};
         for (int f : faces) {
@@ -1978,6 +2083,7 @@ public:
             auto k2 = ekey(b, c); ++edgeCount[{k2.first, k2.second}];
             auto k3 = ekey(c, a); ++edgeCount[{k3.first, k3.second}];
         }
+        if (!WallsFit(edgeCount, error)) return false;   // two wall triangles for each edge on the rim
         // Duplicate every vertex used by the selected region, pushed out by N*dist.
         std::map<int, int> newIndex;
         for (int f : faces) {
@@ -2012,15 +2118,22 @@ public:
         }
         name = "";
         RefreshNormals();     // keep the mesh's shading mode (flat stays flat → hard extrude edges)
+        return true;
     }
 
     /// Inset the selected region: duplicate its vertices, pulled toward the region
     /// centroid by `amount` (a [0,1] fraction of each vertex's distance to centre),
     /// re-point the selected faces to the inner ring, and bridge the boundary so a
     /// smaller inner cap sits inside the original outline.
-    void InsetFaces(const std::vector<int>& faces, float amount) {
+    /// A repeated triangle number counts once, and a triangle that does not exist or has a vertex number out
+    /// of range is skipped (UsableFaces).
+    /// Returns true when the mesh changed. A result over kMaxTriangles is refused (mesh unchanged); `error`
+    /// then says why.
+    bool InsetFaces(const std::vector<int>& facesIn, float amount, std::string* error = nullptr) {
+        if (facesIn.empty() || !std::isfinite(amount)) return false;
+        const std::vector<int> faces = FacesForTool(facesIn, 0, error);
+        if (faces.empty()) return false;
         AttrGuard attrGuard_(*this);
-        if (faces.empty() || !std::isfinite(amount)) return;
         float t = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
         // Boundary edges (used by exactly one selected triangle).
         std::map<std::pair<int, int>, int> edgeCount;
@@ -2033,6 +2146,7 @@ public:
             auto k2 = ekey(b, c); ++edgeCount[{k2.first, k2.second}];
             auto k3 = ekey(c, a); ++edgeCount[{k3.first, k3.second}];
         }
+        if (!WallsFit(edgeCount, error)) return false;   // two wall triangles for each edge on the rim
         // Centroid of all vertices used by the selected faces.
         std::map<int, int> newIndex;
         Vec3 C{0, 0, 0}; int count = 0;
@@ -2070,14 +2184,20 @@ public:
         }
         name = "";
         RefreshNormals();     // keep the mesh's shading mode (flat stays flat → hard extrude edges)
+        return true;
     }
 
     /// 1->4 midpoint subdivision of ONLY the listed triangles. Midpoints are
     /// shared between the selected faces (via an edge->midpoint map) so the region
     /// stays welded; unselected triangles are left untouched.
-    void SubdivideFaces(const std::vector<int>& faces) {
+    /// Triangles that do not exist or have a vertex number out of range are skipped (UsableFaces), and a
+    /// result over kMaxTriangles is refused (the mesh stays as it was). Returns true when the mesh changed;
+    /// `error` says why when it did not.
+    bool SubdivideFaces(const std::vector<int>& facesIn, std::string* error = nullptr) {
+        if (facesIn.empty()) return false;
+        const std::vector<int> faces = FacesForTool(facesIn, 3, error);
+        if (faces.empty()) return false;
         AttrGuard attrGuard_(*this);
-        if (faces.empty()) return;
         std::map<int, bool> sel;
         for (int f : faces) sel[f] = true;
         std::map<std::pair<int, int>, int> mids;       // edge -> new midpoint index
@@ -2104,17 +2224,21 @@ public:
         triangles = std::move(out);
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Poke: fan each selected triangle from a new centre vertex (1 -> 3 tris).
     /// `height` raises the centre along the face normal — 0 keeps it flat (adds an
     /// editable centre point); positive spikes it, negative dimples it. Blender's
     /// Poke Faces. Face colors of the poked triangle carry to its three children.
-    void PokeFaces(const std::vector<int>& faces, float height = 0.0f) {
+    /// Returns true when the mesh changed; a result over kMaxTriangles is refused and `error` says why.
+    bool PokeFaces(const std::vector<int>& faces, float height = 0.0f, std::string* error = nullptr) {
+        if (!std::isfinite(height)) return false;   // a NaN or infinite amount would turn every vertex into NaN
+        if (faces.empty()) return false;
+        const std::vector<int> usable = FacesForTool(faces, 2, error);   // each face once; bad triangle and vertex numbers skipped
+        if (usable.empty()) return false;
         AttrGuard attrGuard_(*this);
-        if (!std::isfinite(height)) return;   // a NaN or infinite amount would turn every vertex into NaN
-        if (faces.empty()) return;
-        std::set<int> sel(faces.begin(), faces.end());
+        std::set<int> sel(usable.begin(), usable.end());
         const bool hadColors = HasFaceColors();
         const bool hadSlots = HasSlots();
         std::vector<int> out; out.reserve(triangles.size() * 2);
@@ -2136,16 +2260,21 @@ public:
         if (hadColors) triColors = std::move(outC);
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Extrude each selected face on its OWN normal as a separate protrusion
     /// (studs, greebles, spikes) — Blender's "Extrude Individual Faces". Unlike
     /// ExtrudeFaces (one connected cap along the averaged normal), each face gets
     /// its own detached cap + side walls. Vertices are duplicated per face.
-    void ExtrudeFacesIndividual(const std::vector<int>& faces, float dist) {
+    /// Each face becomes 7 triangles. Returns true when the mesh changed; a result over kMaxTriangles is
+    /// refused and `error` says why.
+    bool ExtrudeFacesIndividual(const std::vector<int>& faces, float dist, std::string* error = nullptr) {
+        if (faces.empty() || !std::isfinite(dist) || std::fabs(dist) < 1e-8f) return false;
+        const std::vector<int> usable = FacesForTool(faces, 6, error);   // each face once; bad triangle and vertex numbers skipped
+        if (usable.empty()) return false;
         AttrGuard attrGuard_(*this);
-        if (faces.empty() || !std::isfinite(dist) || std::fabs(dist) < 1e-8f) return;
-        std::set<int> sel(faces.begin(), faces.end());
+        std::set<int> sel(usable.begin(), usable.end());
         const bool hadColors = HasFaceColors();
         std::vector<int> out; out.reserve(triangles.size() * 3);
         std::vector<Color> outC; if (hadColors) outC.reserve(triColors.size() * 3);
@@ -2167,16 +2296,21 @@ public:
         if (hadColors) triColors = std::move(outC);
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Inset each selected face independently (a smaller face inside + a border
     /// ring), per face rather than as one shared region — Blender's "Inset
     /// Individual". Pairs with ExtrudeFacesIndividual for panel/greeble looks.
-    void InsetFacesIndividual(const std::vector<int>& faces, float amount) {
-        AttrGuard attrGuard_(*this);
-        if (faces.empty() || !std::isfinite(amount)) return;
+    /// Each face becomes 7 triangles. Returns true when the mesh changed; a result over kMaxTriangles is
+    /// refused and `error` says why.
+    bool InsetFacesIndividual(const std::vector<int>& faces, float amount, std::string* error = nullptr) {
+        if (faces.empty() || !std::isfinite(amount)) return false;
         float t = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
-        std::set<int> sel(faces.begin(), faces.end());
+        const std::vector<int> usable = FacesForTool(faces, 6, error);   // each face once; bad triangle and vertex numbers skipped
+        if (usable.empty()) return false;
+        AttrGuard attrGuard_(*this);
+        std::set<int> sel(usable.begin(), usable.end());
         const bool hadColors = HasFaceColors();
         std::vector<int> out; out.reserve(triangles.size() * 3);
         std::vector<Color> outC; if (hadColors) outC.reserve(triColors.size() * 3);
@@ -2198,6 +2332,7 @@ public:
         if (hadColors) triColors = std::move(outC);
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Delete the listed triangles (erasing their 3 indices each). Sorted
@@ -2376,14 +2511,19 @@ public:
 
     /// Array modifier: keep the original and append `count-1` more copies, each
     /// shifted a further `offset` along. Great for fences, columns, stairs, gears.
-    void Array(int count, const Vec3& offset) {
+    /// Returns false, and leaves the mesh as it was, when the copies together would pass kMaxTriangles or
+    /// kMaxVertices (CopiesFit; `error` then says so), or there is nothing to do: a count of 1 or less, an
+    /// empty mesh, an offset that is not a number.
+    bool Array(int count, const Vec3& offset, std::string* error = nullptr) {
+        if (count <= 1 || vertices.empty() || !std::isfinite(offset.x + offset.y + offset.z)) return false;   // a NaN or infinite offset would turn the copies into NaN
+        if (!CopiesFit(count)) { if (error) *error = BudgetText(); return false; }
         AttrGuard attrGuard_(*this);
-        if (count <= 1 || vertices.empty() || !std::isfinite(offset.x + offset.y + offset.z)) return;   // a NaN or infinite offset would turn the copies into NaN
         Mesh base = *this;
         for (int i = 1; i < count; ++i)
             Add(base, {offset.x * (float)i, offset.y * (float)i, offset.z * (float)i});
         name = "";
         ComputeSmoothNormals();
+        return true;
     }
 
     /// Decimate modifier (vertex clustering): snap vertices to a grid of `cellSize`
@@ -2422,7 +2562,9 @@ public:
     /// (A−B), or intersect (A∩B), via a shared voxel grid. Robust on any closed
     /// input (no fragile coplanar-triangle clipping); the result is blocky at the
     /// voxel scale, so pick `voxel` small for crisp seams and Smooth() to taste.
-    static Mesh Boolean(const Mesh& a, const Mesh& b, BoolOp op, float voxel, int maxDim = 96);
+    /// The grid has at most `maxDim` cells a side, so on big models the cells are bigger than `voxel`:
+    /// `usedVoxel` receives the cell size that was really used (0 when nothing was built).
+    static Mesh Boolean(const Mesh& a, const Mesh& b, BoolOp op, float voxel, int maxDim = 96, float* usedVoxel = nullptr);
 
     /// Convex Hull: the tight convex shell around a set of points (incremental
     /// algorithm). Great for turning a scan/blockout into a clean collider or a
@@ -2598,16 +2740,40 @@ public:
     /// (0=X 1=Y 2=Z) and weld the cut vertices into rings — adds editable divisions
     /// to a wall/box/extruded shape on any topology. (This was called "Loop Cut";
     /// the real edge-ring Loop Cut is modeling::LoopCut, Ctrl+R in Edit Mesh.)
-    void SliceAxis(int axis, int count) {
-        if (axis < 0 || axis > 2 || count < 1 || vertices.empty()) return;
+    /// Returns true when it cut. Each cut makes 3 triangles of every triangle it crosses, so before each cut the
+    /// crossed triangles are counted: a result over kMaxTriangles is refused, the mesh is put back as it was and
+    /// `error` says why (a guess from the triangle count alone refused big models that one cut hardly grows).
+    bool SliceAxis(int axis, int count, std::string* error = nullptr) {
+        if (axis < 0 || axis > 2 || count < 1 || vertices.empty()) return false;
         Vec3 lo, hi; Bounds(lo, hi);
         float a0 = (&lo.x)[axis], a1 = (&hi.x)[axis];
-        if (a1 - a0 < 1e-5f) return;
-        for (int k = 1; k <= count; ++k)
-            SplitByPlane(axis, a0 + (a1 - a0) * (float)k / (float)(count + 1));
+        if (a1 - a0 < 1e-5f) return false;
+        // The most a triangle can become under `count` parallel cuts is (count + 1) squared pieces. Only a mesh
+        // that could pass the budget at that rate pays for the copy and the counting.
+        const bool check = WouldExceedBudget((long long)TriangleCount() * ((long long)count + 1) * ((long long)count + 1));
+        Mesh before;
+        if (check) before = *this;
+        for (int k = 1; k <= count; ++k) {
+            const float coord = a0 + (a1 - a0) * (float)k / (float)(count + 1);
+            if (check) {
+                long long crossed = 0;   // the same "really crosses" test as SplitByPlane
+                for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
+                    const float s0 = (&vertices[(std::size_t)triangles[i]].x)[axis] - coord, s1 = (&vertices[(std::size_t)triangles[i + 1]].x)[axis] - coord,
+                                s2 = (&vertices[(std::size_t)triangles[i + 2]].x)[axis] - coord;
+                    if (std::fmin(s0, std::fmin(s1, s2)) < -1e-5f && std::fmax(s0, std::fmax(s1, s2)) > 1e-5f) ++crossed;
+                }
+                if (WouldExceedBudget((long long)TriangleCount() + 2 * crossed)) {
+                    *this = std::move(before);
+                    if (error) *error = BudgetText();
+                    return false;
+                }
+            }
+            SplitByPlane(axis, coord);
+        }
         WeldVertices();                                         // merge coincident cut verts into loops
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Chamfer the listed vertices: each selected corner is cut back by `amount`

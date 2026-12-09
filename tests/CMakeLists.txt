@@ -6351,3 +6351,32 @@ if(TARGET okay_player_run)
     add_test(NAME player_run COMMAND test_player_run)
     set_tests_properties(player_run PROPERTIES TIMEOUT 120)
 endif()
+
+# Mesh safety (engine/include/okay/Render/Mesh.hpp, engine/src/Render/MeshShapes.cpp, engine/src/Modeling/PolyOps.cpp): a repeated
+# face number and a bad vertex number in the face tools, the shared triangle budget (Mesh::kMaxTriangles) in Subdivide, Array,
+# Icosphere, Catmull-Clark and loop cut, segment counts of 0 or huge, Box with three sizes, every closed shape facing outward.
+add_executable(test_mesh_safety test_mesh_safety.cpp)
+target_link_libraries(test_mesh_safety PRIVATE okay::engine)
+add_test(NAME mesh_safety COMMAND test_mesh_safety)
+
+# The one table of modeling operations (okay/Modeling/ModelOps.hpp): every row well formed and run on a cube, exact
+# sizes for push out along a direction, the even-width inset, the circle and grid of copies, hostile input refused
+# with the setting named and the mesh untouched, step lists all or nothing.
+add_executable(test_model_ops test_model_ops.cpp)
+target_link_libraries(test_model_ops PRIVATE okay::engine)
+add_test(NAME model_ops COMMAND test_model_ops)
+
+# Reading a model back and checking it (okay/Modeling/MeshDescribe.hpp): faces as polygons a page at a time, faces
+# picked by rule, the summary, the health report (holes, shared edges, no-area faces, inside-out parts, loose parts,
+# budget, damaged vertex numbers) and the angle between two faces or edges.
+add_executable(test_mesh_describe test_mesh_describe.cpp)
+target_link_libraries(test_mesh_describe PRIVATE okay::engine)
+add_test(NAME mesh_describe COMMAND test_mesh_describe)
+
+# The mesh-only half of the model.* automation commands (editor/AutomationModeling.cpp, oked::automation::modelcmd):
+# real sizes, faces read back and picked by rule, steps all or nothing, hostile input, the older ids, answers under
+# the AI agent's cut-off, guided templates by seed. The commands on the editor's state are in test_automation.
+add_executable(test_model_commands test_model_commands.cpp)
+target_include_directories(test_model_commands PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_commands PRIVATE okay_editor_core okay::engine)
+add_test(NAME model_commands COMMAND test_model_commands)

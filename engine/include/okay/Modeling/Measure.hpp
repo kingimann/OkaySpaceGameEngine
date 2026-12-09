@@ -3,6 +3,7 @@
 // (distances, triangle areas, closest point on a segment or triangle).
 //
 //   MeasureMesh / MeasureSelection  sizes, edge lengths, distance between two vertices, face area
+//   AngleBetweenFaces / Edges       the angle between two faces or two edges, in degrees
 //   SnapToGeometry                  the nearest vertex, edge point or face point to a position
 //
 // Everything is in the mesh's own space; pass `scale` to read sizes in world units.
@@ -32,6 +33,15 @@ Measurement MeasureMesh(const Mesh& m, const Vec3& scale = Vec3{1, 1, 1});
 /// With nothing selected the result is empty (all zero). Out-of-range numbers are ignored.
 Measurement MeasureSelection(const Mesh& m, const std::vector<int>& verts, const std::vector<int>& tris,
                              const std::vector<std::pair<int, int>>& edges, const Vec3& scale = Vec3{1, 1, 1});
+
+/// The angle in degrees between the ways two triangles face: 0 = the same way (flat across them), 90 = a square
+/// corner, 180 = back to back. False (degrees untouched) when a number is not a triangle of the mesh, a corner
+/// number does not exist, or a triangle has no area.
+bool AngleBetweenFaces(const Mesh& m, int triA, int triB, float& degrees);
+/// The angle in degrees between two edges, each given by its two vertex numbers. When they share a corner it is
+/// the angle at that corner (0..180). When they do not, it is the angle between the two lines (0..90: a line has
+/// no direction). False (degrees untouched) for a vertex number that does not exist or an edge with no length.
+bool AngleBetweenEdges(const Mesh& m, int a0, int a1, int b0, int b1, float& degrees);
 
 enum class SnapTarget { Grid = 0, Vertex = 1, Edge = 2, Face = 3 };
 const char* SnapTargetName(SnapTarget t);

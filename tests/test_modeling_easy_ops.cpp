@@ -105,6 +105,49 @@ int main() {
         for (std::size_t i = 0; i < m.vertices.size(); ++i) CHECK(m.vertices[i].x == orig.vertices[i].x && m.vertices[i].z == orig.vertices[i].z);
         CHECK(!pv.End(m));                                                                         // nothing to end twice
     }
+    // The Easy tools are rows of the engine's table of modeling operations (okay/Modeling/ModelOps.hpp). With no amounts
+    // given they keep their old fixed numbers; a caller can now give its own.
+    { okay::Mesh m = okay::Mesh::Cube(1.0f); ToolArgs b; b.faces = FrontTris(m);
+      const float d = m.Size().z; auto r = RunMeshTool(m, "push.out", b);
+      CHECK(r.ok && r.message.empty() && std::fabs(m.Size().z - (d + 0.3f)) < 1e-6f); }                      // push out is still 0.3
+    { okay::Mesh m = okay::Mesh::Cube(1.0f); ToolArgs b; b.faces = FrontTris(m);
+      okay::modeling::ModelOpArgs amt; amt.Set("distance", 2.0);
+      const float d = m.Size().z; auto r = RunMeshTool(m, "push.out", b, &amt);
+      CHECK(r.ok && m.Size().z == d + 2.0f); }                                                                // ... or what the caller says
+    { okay::Mesh thin = okay::Mesh::Cube(1.0f), mine = thin, same = thin; ToolArgs none;
+      RunMeshTool(thin, "hollow", none); same.Solidify(0.1f);
+      CHECK(thin.vertices.size() == same.vertices.size() && thin.triangles == same.triangles);                // hollow is still 0.1 thick
+      for (std::size_t i = 0; i < thin.vertices.size() && i < same.vertices.size(); ++i) CHECK(thin.vertices[i].x == same.vertices[i].x && thin.vertices[i].y == same.vertices[i].y);
+      okay::modeling::ModelOpArgs amt; amt.Set("thickness", 0.3);
+      CHECK(RunMeshTool(mine, "hollow", none, &amt).ok);
+      bool differs = false;
+      for (std::size_t i = 0; i < mine.vertices.size() && i < thin.vertices.size(); ++i) differs = differs || mine.vertices[i].x != thin.vertices[i].x;
+      CHECK(differs); }
+    { okay::Mesh a = okay::Mesh::Cube(1.0f), b = a; ToolArgs none;                                             // a given direction replaces the Easy default (squash is across the height, Y)
+      okay::modeling::ModelOpArgs amt; amt.Set("axis", 1);
+      CHECK(RunMeshTool(a, "squash", none, &amt).ok); CHECK(a.Size().y < 1.0f);
+      okay::modeling::ModelOpArgs wide; wide.Set("axis", 0);
+      CHECK(RunMeshTool(b, "squash", none, &wide).ok); CHECK(b.Size().x < 1.0f && b.Size().y == 1.0f); }
+    { okay::Mesh m = okay::Mesh::Cube(1.0f); ToolArgs b; b.faces = FrontTris(m);                                // a bad amount is refused, named, and changes nothing
+      okay::modeling::ModelOpArgs amt; amt.Set("distance", (double)NAN);
+      auto r = RunMeshTool(m, "push.out", b, &amt);
+      CHECK(!r.ok && r.message.find("distance") != std::string::npos && m.TriangleCount() == 12);
+      okay::modeling::ModelOpArgs odd; odd.Set("height", 2.0);
+      CHECK(!RunMeshTool(m, "push.out", b, &odd).ok && m.TriangleCount() == 12); }
+    // Every old Easy id, and every id model.apply used to build from a button label, still names a row.
+    for (const char* id : {"squash", "smooth", "mirror", "cut.half", "detail.add", "round.it", "hollow", "push.out", "make.hole", "delete.faces", "round.corners", "paint.all", "paint.faces", "fix.problems", "on.ground",
+                           "shape.subdivide", "shape.subdiv_+_smooth", "shape.smooth", "shape.weld", "shape.recenter", "shape.ground", "shape.fit_1u"})
+        CHECK(okay::modeling::FindModelOp(id) != nullptr);
+    // One name per job: an Easy tool that simply is a row of the engine's table carries the row's name. The Easy tools that
+    // are a row with fixed amounts under a beginner's own name are listed here, so a new difference is a decision, not drift.
+    { const std::set<std::string> ownName = {"squash", "smooth", "cut.half", "round.corners", "paint.all", "paint.faces"};
+      for (const Tool& t : Tools()) {
+          const EasyRow e = EasyRowFor(t.id, ToolArgs());
+          if (e.row.empty()) continue;
+          const okay::modeling::ModelOpDef* row = okay::modeling::FindModelOp(e.row);
+          CHECK(row != nullptr);
+          if (row && (std::string(t.name) == row->name) == (ownName.count(t.id) > 0)) { std::printf("FAIL name: Easy '%s' is '%s', its row '%s' is '%s'\n", t.id, t.name, row->id, row->name); ++fails; }
+      } }
     CHECK(UsesStrength("smooth") && UsesStrength("round.corners") && !UsesStrength("mirror"));
     if (fails) { std::printf("%d failure(s)\n", fails); return 1; }
     std::printf("modeling_easy_ops: all passed\n");

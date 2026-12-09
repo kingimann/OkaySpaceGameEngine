@@ -27,7 +27,9 @@
 #include "okay/Core/Json.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/Time.hpp"
+#include "okay/Physics/Collider3D.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Modeling/Guided.hpp"
 #include "okay/Platform/Account/AccountDetail.hpp"   // NapMs
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
@@ -212,6 +214,14 @@ void TestRegistry() {
                              "play.step", "viewport.screenshot", "model.apply", "vs.connect", "ui.create", "physics.raycast",
                              "anim.sample", "log.read", "prefab.instantiate", "api.functions"})
         if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
+    // The modeling commands (editor/AutomationModeling.cpp): every name is in the table, and the table refused none
+    // (a taken or malformed name would otherwise simply not exist).
+    CHECK(oked::automation::ModelingCommandsRefused() == 0);
+    for (const char* need : {"model.guide", "model.ops", "model.apply", "model.info", "model.faces", "model.pick", "model.check", "model.shape",
+                             "model.template.list", "model.template.make", "model.template.set", "model.template.randomise",
+                             "model.template.check", "model.save", "model.parts"})
+        if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
+    CHECK(all.List("model.").size() == 15);
 }
 
 /// Run a command on the editor host, report a failure in the test output.
@@ -410,6 +420,121 @@ void TestAnimationModelUi(Driver& d) {
     CHECK(found);
     r = d.Run("ui.create", R"({"type":"Light"})");
     CHECK(!r.ok);
+}
+
+/// The modeling commands through the table on the editor's state: what the mesh-only halves (tests/test_model_commands.cpp)
+/// cannot show: the object, one undo step for a whole list, the collider refit, Shape editing, files in a project.
+void TestModeling(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("Modeling commands: real sizes, read-back, steps as one undo step, collider refit, templates, Model Files");
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    auto meshOf = [&](const char* name) -> Mesh* {
+        GameObject* g = d.ed.scene().Find(name);
+        auto* mr = g ? g->GetComponent<MeshRenderer>() : nullptr;
+        return mr ? &mr->mesh : nullptr;
+    };
+    auto topOf = [&](const char* name) { Vec3 lo{0, 0, 0}, hi{0, 0, 0}; if (Mesh* m = meshOf(name)) m->Bounds(lo, hi); return hi.y; };
+    auto collider = [&](const char* name) { GameObject* g = d.ed.scene().Find(name); return g ? g->GetComponent<BoxCollider3D>() : nullptr; };
+
+    Result r = d.Run("model.shape", R"({"kind":"box","width":2,"height":3,"depth":4,"name":"House","position":{"x":0,"y":1.5,"z":0}})");
+    CHECK(r.ok && meshOf("House") && meshOf("House")->TriangleCount() == 12 && d.ed.selected() == d.ed.scene().Find("House"));
+    CHECK(d.ed.scene().Find("House") && d.ed.scene().Find("House")->transform->localPosition.y == 1.5f);
+    CHECK(collider("House") && std::fabs(collider("House")->size.x - 2.0f) < 1e-4f && std::fabs(collider("House")->size.y - 3.0f) < 1e-4f && std::fabs(collider("House")->size.z - 4.0f) < 1e-4f);
+    int depth = d.ed.UndoDepth();
+
+    r = d.Run("model.faces", R"({"object":"House"})");
+    CHECK(r.ok && r.data.Get("totalFaces")->number == 6 && r.data.Get("faces")->array.size() == 6);
+    r = d.Run("model.pick", R"({"object":"House","rule":{"side":"+y"}})");
+    CHECK(r.ok && r.data.Get("triangles")->array.size() == 2);
+    CHECK(d.ed.UndoDepth() == depth);   // reading changes nothing
+
+    r = d.Run("model.apply", R"({"object":"House","op":"push_out","pick":{"side":"+y"},"args":{"distance":1.5}})");
+    CHECK(r.ok && r.data.Get("changed")->boolean && r.data.Get("colliderRefitted")->boolean && r.data.Get("problems")->array.empty());
+    CHECK(std::fabs(topOf("House") - 3.0f) < 1e-4f && d.ed.UndoDepth() == depth + 1);
+    CHECK(collider("House") && std::fabs(collider("House")->size.y - 4.5f) < 1e-4f);   // the collider follows the new bounds
+    CHECK(d.Run("undo.undo").ok);
+    CHECK(std::fabs(topOf("House") - 1.5f) < 1e-4f && meshOf("House") && meshOf("House")->TriangleCount() == 12);
+
+    // Four steps are ONE undo step; one Undo takes all four back.
+    depth = d.ed.UndoDepth();
+    r = d.Run("model.apply", R"({"object":"House","steps":[
+        {"op":"push_out","pick":{"side":"+y"},"args":{"distance":1}},
+        {"op":"inset","pick":{"side":"+z"},"args":{"width":0.4}},
+        {"op":"stretch","args":{"axis":"x","factor":2}},
+        {"op":"ground"}]})");
+    CHECK(r.ok && r.data.Get("steps")->array.size() == 4 && d.ed.UndoDepth() == depth + 1);
+    CHECK(meshOf("House") && meshOf("House")->TriangleCount() > 12);
+    CHECK(d.Run("undo.undo").ok);
+    CHECK(meshOf("House") && meshOf("House")->TriangleCount() == 12 && std::fabs(topOf("House") - 1.5f) < 1e-4f);
+
+    // A refused step keeps none of the steps; hostile input fails with a reason and changes nothing.
+    const std::string before = SceneSerializer::Serialize(d.ed.scene());
+    r = d.Run("model.apply", R"({"object":"House","steps":[{"op":"push_out","pick":{"side":"+y"}},{"op":"grid_array","args":{"count_x":100,"count_y":100,"count_z":100}}]})");
+    CHECK(!r.ok && r.error.code == automation::code::Failed);
+    r = d.Run("model.apply", R"({"object":"House","op":"push_out","faces":[1e300]})");
+    CHECK(!r.ok && r.error.code == automation::code::Failed);
+    r = d.Run("model.apply", R"({"object":"House","op":"no_such_thing"})");
+    CHECK(!r.ok && r.error.code == automation::code::InvalidParams);
+    r = d.Run("model.apply", R"({"object":"Nobody","op":"ground"})");
+    CHECK(!r.ok && r.error.code == automation::code::NotFound);
+    CHECK(SceneSerializer::Serialize(d.ed.scene()) == before);
+
+    // An object in Shape editing is left alone (the editor program says which one that is).
+    static GameObject* s_editing = nullptr;
+    s_editing = d.ed.scene().Find("House");
+    oked::automation::ShapeEditedObject() = []() -> GameObject* { return s_editing; };
+    r = d.Run("model.apply", R"({"object":"House","op":"ground"})");
+    CHECK(!r.ok && r.error.code == automation::code::Refused && r.error.message.find("Shape editing") != std::string::npos);
+    oked::automation::ShapeEditedObject() = nullptr;
+    s_editing = nullptr;
+
+    // The older ids, the report and the guide.
+    CHECK(d.Run("model.apply", R"({"object":"House","op":"push.out","faces":[0]})").ok);
+    CHECK(d.Run("model.apply", R"({"object":"House","op":"shape.subdiv_+_smooth"})").ok);
+    r = d.Run("model.check", R"({"object":"House"})");
+    CHECK(r.ok && r.data.Get("checks")->array.size() == 9);
+    r = d.Run("model.info", R"({"object":"House"})");
+    CHECK(r.ok && r.data.Get("faces")->number > 6 && r.data.Get("text")->string.size() > 5);
+    r = d.Run("model.guide");
+    CHECK(r.ok && r.data.Get("text")->string.find("+y is up") != std::string::npos);
+    r = d.Run("model.ops", R"({"op":"push_out"})");
+    CHECK(r.ok && r.data.Get("op")->Get("settings")->array.size() == 3);
+
+    // Guided templates. With no project the model is made but its design is not kept with it.
+    r = d.Run("model.template.list");
+    CHECK(r.ok && r.data.Get("templates")->array.size() >= 3);
+    r = d.Run("model.template.make", R"({"template":"fence","seed":7,"name":"FenceA"})");
+    CHECK(r.ok && !r.data.Get("followsTemplate")->boolean);
+    Result again = d.Run("model.template.make", R"({"template":"fence","seed":7,"name":"FenceB"})");
+    CHECK(r.ok && again.ok && r.data.Get("vertices")->number == again.data.Get("vertices")->number && r.data.Get("vertices")->number > 8);
+    r = d.Run("model.template.check", R"({"template":"fence","seed":7})");
+    CHECK(r.ok && r.data.Get("ok")->boolean);
+    r = d.Run("model.template.set", R"({"object":"FenceA","setting":"detail","value":0})");
+    CHECK(!r.ok && r.error.code == automation::code::Refused);   // it follows no template
+
+    // In a project the Model File and the design are saved, and the design can be changed and varied afterwards.
+    const std::string project = tmp.Sub("model_project");
+    fs::create_directories(project + "/Assets");
+    d.ed.setProjectDir(project);
+    r = d.Run("model.template.make", R"({"template":"fence","name":"FenceC","values":{"detail":1}})");
+    CHECK(r.ok && r.data.Get("followsTemplate")->boolean);
+    const std::string file = r.ok && r.data.Get("file") ? r.data.Get("file")->string : std::string();
+    CHECK(!file.empty() && fs::exists(file) && fs::exists(modeling::guided::SidecarPath(file)));
+    r = d.Run("model.template.check", R"({"object":"FenceC"})");
+    CHECK(r.ok && r.data.Get("ok")->boolean);
+    const std::size_t fenceVerts = meshOf("FenceC") ? meshOf("FenceC")->vertices.size() : 0;
+    depth = d.ed.UndoDepth();
+    r = d.Run("model.template.set", R"({"object":"FenceC","setting":"length","value":12})");
+    CHECK(r.ok && d.ed.UndoDepth() == depth + 1 && meshOf("FenceC") && meshOf("FenceC")->vertices.size() > fenceVerts);   // a longer fence has more posts
+    r = d.Run("model.template.set", R"({"object":"FenceC","setting":"no_such_setting","value":1})");
+    CHECK(!r.ok && r.error.code == automation::code::InvalidParams);
+    CHECK(d.Run("model.template.randomise", R"({"object":"FenceC","seed":3})").ok);
+    r = d.Run("model.save", R"({"object":"House","name":"house part"})");
+    CHECK(r.ok && fs::exists(r.data.Get("file")->string));
+    r = d.Run("model.parts");
+    CHECK(r.ok && r.data.Get("total")->number >= 2);
+    r = d.Run("model.parts", R"({"filter":"house"})");
+    CHECK(r.ok && r.data.Get("parts")->array.size() == 1);
+    d.ed.setProjectDir("");
 }
 
 void TestScreenshotLogValidate(Driver& d, const TempDir& tmp) {
@@ -2216,6 +2341,7 @@ int main() {
         TestScriptsAndReflection(d);
         TestPhysicsAndPlay(d);
         TestAnimationModelUi(d);
+        TestModeling(d, tmp);
         TestScreenshotLogValidate(d, tmp);
         TestVisualScripts(d, tmp);
         TestMcp(d, tmp);

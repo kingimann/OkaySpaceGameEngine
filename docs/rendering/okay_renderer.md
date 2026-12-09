@@ -1882,7 +1882,7 @@ exactly one of the two, opaque: no blending, so depth is written as always and n
   flicker for the 8 frames without TAA, and with TAA it would feed the history a new noise each frame. With the fixed
   pattern a pixel changes owner exactly once in the fade (the threshold only rises), and under TAA's sub-pixel jitter
   the two levels, whose colours are close, simply mix in the history. Measured below: 16 frames after a fade under TAA
-  the picture is 0.029 from the one a hard switch gives, 0 pixels off by more than 40.
+  the picture is 0.026 from the one a hard switch gives, 0 pixels off by more than 40.
 - *lit.okayshader* carries two marked blocks ("LOD cross-fade: begin / end"): the uniform just above `fragment {`, and
   nine lines at the top of the fragment stage that discard the other level's pixels. The uniform is zero outside the
   two draws of a fading object (set to zero with the frame's uniforms, and again after those draws).
@@ -1924,8 +1924,8 @@ then one; the renderer follows the two new switches. `okay_renderer_gl` (OpenGL 
 from its full mesh to level 3 with the camera still: without anti-aliasing the pictures of the two levels are 1.869
 apart (1,123 pixels by more than 40); frames 1, 4, 8 of the fade are 0.371, 0.900, 1.654 from the old level's picture
 and 1.549, 1.002, 0.223 from the new one's; 0 pixels are unlike both (no holes); afterwards 0.000 from a hard switch.
-With TAA: 0.158, 0.412, 1.019 and 1.664, 1.469, 0.671; at most 240 pixels unlike both (the history's mix at the
-outline; the limit is half the pixels in which the two levels differ, plus 40); afterwards 0.029, 0 pixels. With the
+With TAA: 0.152, 0.364, 0.991 and 1.661, 1.380, 0.635; at most 252 pixels unlike both (the history's mix at the
+outline; the limit is half the pixels in which the two levels differ, plus 40); afterwards 0.026, 0 pixels. With the
 leaving level's side of the dither broken on purpose (both levels drawing the same pixels; lit edited through
 `OKAY_SHADER_DIR`, not committed) the same step fails: 28,784 pixels unlike both levels without anti-aliasing, 32,558 with TAA. The streaming step now watches each ball
 with no LOD Group and its shadow: 33 of 60 balls (22 of 48 with rocks) have a shadow pixel the camera sees; ball and

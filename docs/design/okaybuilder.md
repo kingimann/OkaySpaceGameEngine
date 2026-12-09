@@ -668,7 +668,7 @@ Counts are not a hope. The rules:
 ### 9.7 The regression store and compatibility
 
 - `tests/builder/cases/`: every shrunk failure as a setup plus its expected result. Replayed in the fast tier for ever.
-- `tests/builder/golden/`: for each built-in rule with default answers, the generated `.okayvs`. Compared on Linux **and** in the
+- `tests/golden/okaybuilder/`: for each built-in rule with default answers, the generated `.okayvs`. Compared on Linux **and** in the
   Windows test job, so the output is the same text on both.
 - `tests/builder/versions/<rule>@<n>/`: when a rule's version goes up, the earlier generation is frozen with a seeded hand edit. The
   fast tier regenerates it with the newest rule; the hand edit must survive and the scenario must pass. A version bump without a
@@ -1029,7 +1029,7 @@ problem, topics are headings of the app's "What do you want to do?" list; the bo
 each with its line, REPEAT numbering and `@prev` / `@first` / `@last`, an empty list, the 64-item limit, FN); 24 rule files the loader
 must refuse, each for its stated reason, and an error hidden in a branch the defaults skip; a duplicate id refused; Move With Keys
 byte for byte; Collect Coin On Touch still scores and hides; setups; the resolver (auto-added provider first, hidden questions,
-parts, plan order independent of setup order, ten problem cases); eight goldens (`tests/builder/golden/*.okayvs`, text graphs:
+parts, plan order independent of setup order, ten problem cases); eight goldens (`tests/golden/okaybuilder/*.okayvs`, text graphs:
 `OKAY_UPDATE_GOLDENS=1` rewrites them), each with no checker problem, a byte-identical round trip, records, and the content check;
 section ids across two builds; the person's blocks kept in place with their own problems not blocking; a refused setup and a clashing
 variable changing nothing; an adopted variable; the gate refusing a build whose own On Start does nothing (REPEAT over an empty list);

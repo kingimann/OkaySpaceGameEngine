@@ -8,7 +8,7 @@
 //  - A shipped graph has no `#ob` editor records (export), and the records never make a graph fail the content check.
 // Stage 3 (TestStage3): the built-in rules load; the one body language (IF, FN, REPEAT, labels); what the loader refuses; the
 // Quick blocks the rules cover expand as before; setups; the resolver's problems in plain sentences; the generated graphs equal
-// their goldens (tests/builder/golden/, OKAY_UPDATE_GOLDENS=1 rewrites them), pass the gate and really do their job in a scene.
+// their goldens (tests/golden/okaybuilder/, OKAY_UPDATE_GOLDENS=1 rewrites them), pass the gate and really do their job in a scene.
 #include "test_framework.hpp"
 #include "VisualScriptModel.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
@@ -127,9 +127,9 @@ std::string BuildFresh(const std::string& setup, ob::BuildResult* out = nullptr)
     if (out) *out = r;
     return r.ok ? g.toText() : std::string();
 }
-/// The text equals tests/builder/golden/<name>.okayvs (OKAY_UPDATE_GOLDENS=1 writes it instead).
+/// The text equals tests/golden/okaybuilder/<name>.okayvs (OKAY_UPDATE_GOLDENS=1 writes it instead).
 bool Golden(const std::string& name, const std::string& text) {
-    const std::string path = kSrc + "/tests/builder/golden/" + name + ".okayvs";
+    const std::string path = kSrc + "/tests/golden/okaybuilder/" + name + ".okayvs";
     if (std::getenv("OKAY_UPDATE_GOLDENS")) { std::ofstream o(path, std::ios::binary); o << text; std::printf("  golden written: %s\n", path.c_str()); return true; }
     const std::string want = ReadFile(path);
     if (want != text) std::printf("  golden %s differs:\n--- want\n%s--- got\n%s", name.c_str(), want.c_str(), text.c_str());

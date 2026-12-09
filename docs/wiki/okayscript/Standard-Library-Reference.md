@@ -1605,6 +1605,11 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `TryReceive` | `function TryReceive(this, ref T out) -> bool` | design note 118, **Implemented**: the next item only if one is there now; `false` when empty (open or closed: `Closed()` says which) | |
 | `ReceiveFor` | `function ReceiveFor(this, ref T out, long ms) -> bool` | design note 118, **Implemented**: waits at most `ms` milliseconds for an item; `false` when the time ran out, or closed and empty | |
 | `Closed`, `Length` | `function Closed(this) -> bool` | design note 118, **Implemented**: whether `Close` was called; how many items wait now (for reports: other threads change it at once) | |
+| `Select` | `public struct Select` | design note 120, **Implemented**: waits on several channels at once; cases are `Receive` calls inside `while (sel.Next())`; the first ready case written wins | |
+| `Select(ms)` | `constructor(long ms = -1)` | at most `ms` milliseconds; 0 only looks once (the default branch); negative: no limit | |
+| `Select.Next` | `function Next(ref this) -> bool` | starts the next round; waits until a channel changes when the last round received nothing; `false` once a case received, the time ran out or every channel is closed and empty | |
+| `Select.Receive` | `function Receive<T>(ref this, Channel<T> c, ref T out) -> bool` | one case: the next item of `c` into `out` if it has one now and no earlier case of the round received | |
+| `Which`, `TimedOut`, `AllClosed` | `function Which(this) -> long` | the case that received (or -1); whether the time ran out; whether every case's channel was closed and empty | |
 | `Shared<T>` | `public shareable class Shared<T>` | one T on the heap read by many threads; ends with its last owner | |
 | `Shared<T>(v)` | `constructor(own T v)` | | |
 | `Clone` | `function Clone(this) -> Shared<T>` | another owner (an atomic count) | |

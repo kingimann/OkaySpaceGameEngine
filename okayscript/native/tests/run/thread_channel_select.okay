@@ -1,0 +1,120 @@
+module thread_channel_select
+import okay.thread
+import okay.sync
+
+// Select over channels (design note 120): wait on several channels at once and receive from whichever has an item
+// first, with an optional time limit (0: only look, the "default" branch). First on one thread (a ready channel, none
+// ready, a time limit that runs out, every channel closed), then two producers on two channels and one consumer that
+// selects until both are closed: 1..3000 on `nums` (sum 4501500) and 1000 words of 4 bytes on `words` (4000 bytes).
+// Expected values worked out by hand. A wait that must succeed has no time limit or 60 seconds.
+
+function SendNumbers(own sync.Shared<sync.Channel<long>> ch, long n) {
+    for (long i = 1; i <= n; i++) {
+        ch.Get().Send(i)
+    }
+    ch.Get().Close()
+}
+
+function SendWords(own sync.Shared<sync.Channel<string>> ch, long n) {
+    for (long i = 0; i < n; i++) {
+        ch.Get().Send(string("word"))
+    }
+    ch.Get().Close()
+}
+
+function Collect(own sync.Shared<sync.Channel<long>> nums, own sync.Shared<sync.Channel<string>> words) -> long {
+    long sum = 0
+    long bytes = 0
+    long got = 0
+    string w = string("")
+    while (true) {
+        sync.Select sel = sync.Select()
+        while (sel.Next()) {
+            if (sel.Receive(nums.Get(), ref got)) {
+                sum += got
+            } else if (sel.Receive(words.Get(), ref w)) {
+                bytes += w.Length() as long
+            }
+        }
+        if (sel.AllClosed()) {
+            break
+        }
+    }
+    return sum * 10000 + bytes
+}
+
+function main() {
+    sync.Channel<long> a = sync.Channel<long>(2)
+    sync.Channel<string> b = sync.Channel<string>(2)
+    long x = 0
+    string s = string("")
+
+    b.Send(string("hello"))
+    sync.Select one = sync.Select(0)
+    while (one.Next()) {
+        if (one.Receive(a, ref x)) {
+            print("a")
+        } else if (one.Receive(b, ref s)) {
+            print($"b: {s.AsStr()}")
+        }
+    }
+    print($"which {one.Which()} timed out {one.TimedOut()} all closed {one.AllClosed()}")
+
+    a.Send(7)
+    b.Send(string("both"))
+    sync.Select first = sync.Select(0)
+    while (first.Next()) {
+        if (first.Receive(a, ref x)) {
+            print($"a: {x}")
+        } else if (first.Receive(b, ref s)) {
+            print("b")
+        }
+    }
+    print($"which {first.Which()}; b still has {b.Length()}")
+    b.TryReceive(ref s)
+
+    sync.Select none = sync.Select(0)
+    while (none.Next()) {
+        if (none.Receive(a, ref x) || none.Receive(b, ref s)) {
+            print("unexpected")
+        }
+    }
+    print($"default: which {none.Which()} timed out {none.TimedOut()} all closed {none.AllClosed()}")
+
+    sync.Select late = sync.Select(30)
+    while (late.Next()) {
+        if (late.Receive(a, ref x) || late.Receive(b, ref s)) {
+            print("unexpected")
+        }
+    }
+    print($"30 ms: which {late.Which()} timed out {late.TimedOut()} all closed {late.AllClosed()}")
+
+    a.Send(9)
+    a.Close()
+    b.Close()
+    long rounds = 0
+    while (true) {
+        sync.Select sel = sync.Select(60000)
+        while (sel.Next()) {
+            if (sel.Receive(a, ref x)) {
+                print($"left in a: {x}")
+            } else if (sel.Receive(b, ref s)) {
+                print("unexpected")
+            }
+        }
+        rounds++
+        if (sel.AllClosed() || sel.TimedOut()) {
+            print($"closed: which {sel.Which()} timed out {sel.TimedOut()} all closed {sel.AllClosed()} after {rounds}")
+            break
+        }
+    }
+
+    var nums = sync.Shared<sync.Channel<long>>(sync.Channel<long>(4))
+    var words = sync.Shared<sync.Channel<string>>(sync.Channel<string>(4))
+    var consumer = spawn Collect(nums.Clone(), words.Clone())
+    var p1 = spawn SendNumbers(nums.Clone(), 3000)
+    var p2 = spawn SendWords(words.Clone(), 1000)
+    p1.Join()
+    p2.Join()
+    print($"sum and bytes: {consumer.Join()}")
+}

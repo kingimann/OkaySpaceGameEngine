@@ -10382,3 +10382,36 @@ server sent one diagnostic and refused references, highlights, signature help, w
 - **Written from** our own compiler code; the textbook dynamic-programming definition of edit distance (with
   neighbour swaps); the Language Server Protocol 3.17 specification for the message shapes. Our own code; no other
   compiler's or language server's code. **Possible IP conflicts:** none found.
+
+## 120. Select over channels, UTC dates, Base64 and CRC-32 in the standard library (2026-12-09)
+
+**Select (okay.sync, `sync.Select`).** Waiting on several channels at once, receiving from whichever has an item first,
+with a time limit or none, and a "default" branch (a limit of 0 only looks once).
+
+- **A library type, not syntax.** A case is a call, `sel.Receive(channel, ref out)`, inside `while (sel.Next())`; the
+  first case of a round that receives ends the select (`Which()`), and the `if` / `else if` chain the user writes is the
+  case list. Why a library call: `Channel<T>` is a library type, every case only needs its `TryReceive` and `Closed`,
+  and a generic method takes channels of any item type, so a select needs no grammar, checker or lowering work, runs on
+  every target the library runs on, and the thread checker sees ordinary method calls (it already knows a Channel is
+  Shareable). Syntax (`select { case x = <-a: .. }` in other languages) would have needed a new statement in the
+  parser, the checker, the lowering, the formatter and the language server for the same behaviour.
+- **Waiting.** A futex waits on one word, so all channels share one notice word, `selectNotice`. A Channel bumps it
+  (and wakes its sleepers) after an item goes in or it closes, only while a select is counted in `selectWaiting`; a
+  Send with no select waiting pays one atomic load. A select that found nothing counts itself in, reads the notice,
+  tries its cases again, and only then sleeps while the notice is unchanged. The Channel's lock release (an exchange)
+  comes before its load of `selectWaiting`, and the select's add to `selectWaiting` before its load of the notice and
+  its look at the channels (each a lock exchange), all sequentially consistent: either the Channel sees the waiter and
+  bumps the notice (the sleep returns at once or is woken), or the select's look finds the item. Changes on channels
+  the select does not watch wake it too; it looks again and sleeps again. On Windows the futex calls go through the OS
+  layer's emulation (WindowsOs.cpp) as every okay.sync wait does.
+- **Closed channels.** A case reads `Closed()` before `TryReceive`; a channel closed before the look and still empty
+  after it can never get another item, so it does not count as open. When no case of a full round is open, the select
+  ends with `AllClosed()`.
+- **Order.** The cases are tried in the order written: when several have items, the first wins (no rotation; the
+  safe, predictable default, written down in the wiki). Sending cases are not done.
+- **Tests.** `run/thread_channel_select` (a ready case, two ready cases, the default branch, a 30 ms limit, closed
+  channels with an item left, and a consumer that selects over two producers' channels until both close: 1..3000 and
+  1,000 words), run by `run_tests.sh` on the three targets and by `thread_stress.sh`; 300 runs on linux-x64 and three
+  simulator seeds on linux-arm64 by hand. Benchmarks: no count more than 2% above its baseline (the benchmarks use no
+  Channel).
+- **Written from** the futex(2) manual page and our own okay.sync code. **Possible IP conflicts:** none found.

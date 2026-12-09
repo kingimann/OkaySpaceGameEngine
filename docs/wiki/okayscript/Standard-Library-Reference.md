@@ -22,12 +22,15 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.collections (prelude)](#okaycollections-prelude)
 - [okay.text (prelude)](#okaytext-prelude)
 - [okay.hash](#okayhash)
+- [okay.checksum](#okaychecksum)
+- [okay.base64](#okaybase64)
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
 - [okay.binary](#okaybinary)
 - [okay.math](#okaymath)
 - [okay.meta](#okaymeta)
 - [okay.random](#okayrandom)
+- [okay.time](#okaytime)
 - [okay.test](#okaytest)
 - [okay.os](#okayos)
 - [okay.fs](#okayfs)
@@ -629,6 +632,72 @@ print($"{hash.Fnv1a(""):x} {hash.Mix(0):x}")
 cbf29ce484222325 e220a8397b1dcdaf
 ```
 
+## okay.checksum
+
+File: `okayscript/okay/checksum.okay`; `import okay.checksum`. **Implemented** (design note 120) on all three targets.
+CRC-32 and Adler-32, moved here from `engine.core.checksum` (the port of the engine's C++ ones; that module keeps
+only its C interface and the FLAC CRCs on top of this one, and `checksum_compare` still checks both against the C++).
+A module of its own rather than okay.hash, which is in every program: the CRC table would add 1 KB to each. **Not for
+secrets**: anyone can make two inputs with the same checksum.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Crc32` | `function Crc32(unsigned char[] bytes, unsigned int crc = 0) -> unsigned int` | CRC-32 of ISO 3309 / ITU-T V.42 (reflected polynomial `0xEDB88320`, bits flipped at the start and end: what PNG, gzip and ZIP carry); `crc` is an earlier result to go on from |
+| `Crc32Str` | `function Crc32Str(string_view s, unsigned int crc = 0) -> unsigned int` | the same over a text's bytes |
+| `Adler32` | `function Adler32(unsigned char[] bytes, unsigned int adler = 1) -> unsigned int` | Adler-32 of RFC 1950 section 8.2 (zlib's); `adler` an earlier result (1 to start) |
+| `Adler32Str` | `function Adler32Str(string_view s, unsigned int adler = 1) -> unsigned int` | the same over a text's bytes |
+
+```okayscript run
+import okay.checksum
+print($"{checksum.Crc32Str("123456789"):x}")
+print($"{checksum.Crc32Str("6789", checksum.Crc32Str("12345")):x}")
+print($"{checksum.Adler32Str("Wikipedia"):x}")
+```
+
+```output
+cbf43926
+cbf43926
+11e60398
+```
+
+## okay.base64
+
+File: `okayscript/okay/base64.okay`; `import okay.base64`. **Implemented** (design note 120) on all three targets.
+Base64 of RFC 4648: the standard alphabet with `=` padding (section 4), the URL and file name alphabet (`-` and `_`,
+section 5) and text without padding (section 3.2). Moved here from `engine.core.base64` (the port of the engine's
+`okay::base64`; that module keeps only its C interface, and `base64_compare` still checks every function against the
+C++). `EncodeText` and `DecodeText` work on whole texts; the slice functions write into a buffer the caller gives.
+
+| Name | Signature | What it does | Panics |
+|---|---|---|---|
+| `STANDARD`, `URL` | `public const int` | the two alphabets (0 and 1) | |
+| `EncodeText` | `function EncodeText(string_view bytes, int alphabet = STANDARD, bool pad = true) -> string` | the Base64 text of the bytes | |
+| `DecodeText` | `function DecodeText(string_view text, ref string out, int alphabet = STANDARD, bool pad = true) -> bool` | the bytes back, strictly (`DecodePadded`'s or `DecodeUnpadded`'s rules; no spaces or line breaks); `false` and `out` unchanged on broken text | |
+| `EncodedLength` | `function EncodedLength(unsigned long n, bool pad) -> unsigned long` | how many characters `n` bytes make | |
+| `Encode` | `function Encode(unsigned char[] bytes, unsigned char[] out, int alphabet = STANDARD, bool pad = true) -> unsigned long` | writes the text into `out`; the count | `out` too small |
+| `DecodedLimit` | `function DecodedLimit(unsigned long n) -> unsigned long` | the most bytes a decoder writes for `n` characters | |
+| `DecodeLenient` | `function DecodeLenient(unsigned char[] text, unsigned char[] out, int alphabet = STANDARD) -> unsigned long` | decodes, skipping every character outside the alphabet; the count | `out` smaller than `DecodedLimit` |
+| `DecodePadded` | `function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = STANDARD) -> bool` | strict: alphabet characters, at most two `=` at the end, a length that is a multiple of 4 | as above |
+| `DecodeUnpadded` | `function DecodeUnpadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = URL) -> bool` | strict without `=`: a length not 1 more than a multiple of 4, the last character's unused bits zero | `out` too small |
+| `Value`, `Chars` | `function Value(unsigned char c, int alphabet) -> int` | a character's value 0 to 63 (or -1); the 64 characters of an alphabet | |
+
+```okayscript run
+import okay.base64
+string text = base64.EncodeText("foobar!")
+print(text.AsStr())
+print(base64.EncodeText("foobar!", base64.URL, false).AsStr())
+string back = string()
+print($"{base64.DecodeText(text.AsStr(), ref back)} {back.AsStr()}")
+print(base64.DecodeText("Zm9v YmFy", ref back))
+```
+
+```output
+Zm9vYmFyIQ==
+Zm9vYmFyIQ
+true foobar!
+false
+```
+
 ## okay.dynamic
 
 File: `okayscript/okay/dynamic.okay`. Since 2026-12-04 (design note section 62). All three targets. The module is part of
@@ -1104,6 +1173,54 @@ print(deck)
 a15c02b7
 true
 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+```
+
+## okay.time
+
+File: `okayscript/okay/time.okay`; `import okay.time`. **Implemented** (design note 120) on all three targets. Calendar
+dates and times in **UTC only**: a Unix time to a date and back, the weekday, the day of the year, and ISO 8601 text
+both ways. There are no time zones (the project adds no time-zone database, CLAUDE.md rule 19a): a parsed offset such
+as `+01:00` is turned into UTC, and a time with neither `Z` nor an offset is refused. The calendar is the Gregorian
+one carried back before 1582 (proleptic); years are numbered as ISO 8601 does (year 0 is 1 BC, `-0001` is 2 BC). Unix
+time has no leap seconds, so a second of 60 is refused. For the time now: `time.FromUnixNs(os.UnixTimeNs())` (okay.time
+does not import okay.os). The calendar part is the one engine.okayguard.backend uses (moved here; one copy).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `DateTime` | `public struct DateTime : Equality, Copying` | `year` (long), `month` 1 to 12, `day`, `hour`, `minute`, `second`, `nanosecond` (int); the default is 1970-01-01T00:00:00Z; fields may be set directly (`time.DateTime { year = 2024, month = 2, day = 29 }`) |
+| `UnixSeconds` | `function UnixSeconds(this) -> long` | seconds since 1970-01-01T00:00:00Z (negative before), without the nanoseconds |
+| `UnixNs` | `function UnixNs(this) -> long` | nanoseconds since then; a `long` holds the years 1678 to 2262 |
+| `Weekday` | `function Weekday(this) -> int` | ISO 8601's: 1 Monday to 7 Sunday |
+| `DayOfYear` | `function DayOfYear(this) -> int` | 1 for 1 January, up to 366 |
+| `Valid` | `function Valid(this) -> bool` | every field in range, the day inside its month |
+| `Iso` | `function Iso(this) -> string` | `2023-11-14T22:13:20Z`; with nanoseconds a fraction of 3, 6 or 9 digits; a year outside 0000 to 9999 with a sign (`+10000`, `-0001`) |
+| `FromUnix` | `function FromUnix(long seconds, long nanosecond = 0) -> DateTime` | the date and time `seconds` after 1970-01-01T00:00:00Z |
+| `FromUnixNs` | `function FromUnixNs(long ns) -> DateTime` | the same from nanoseconds |
+| `FromDays` | `function FromDays(long days) -> DateTime` | the date `days` days after 1970-01-01, at midnight |
+| `DaysFromCivil` | `function DaysFromCivil(long year, int month, int day) -> long` | days from 1970-01-01 to a date (not checked: day 32 counts on into the next month) |
+| `IsLeapYear` | `function IsLeapYear(long year) -> bool` | every 4th year, not every 100th, but every 400th |
+| `DaysInMonth` | `function DaysInMonth(long year, int month) -> int` | 28 to 31; 0 for a month outside 1 to 12 |
+| `ParseIso` | `function ParseIso(string_view s, ref DateTime out) -> bool` | reads `2023-11-14` (midnight) or `2023-11-14T22:13:20Z` with an optional fraction (up to 9 digits kept), `t` or a space for `T`, `z`, or an offset `+HH:MM` / `-HH:MM`; `false` (and `out` unchanged) for anything else |
+| `NS_PER_SECOND`, `SECONDS_PER_DAY` | `public const long` | 1000000000 and 86400 |
+
+```okayscript run
+import okay.time
+
+time.DateTime t = time.FromUnix(1700000000)
+print($"{t.Iso()} weekday {t.Weekday()} day {t.DayOfYear()}")
+time.DateTime p = time.DateTime()
+if (time.ParseIso("2024-02-29T08:30:00.25+02:00", ref p)) {
+    print($"{p.Iso()} = {p.UnixSeconds()} s, {p.nanosecond} ns")
+}
+print(time.ParseIso("2023-02-29", ref p))
+print(time.FromUnixNs(-1).Iso())
+```
+
+```output
+2023-11-14T22:13:20Z weekday 2 day 318
+2024-02-29T06:30:00.250Z = 1709188200 s, 250000000 ns
+false
+1969-12-31T23:59:59.999999999Z
 ```
 
 ## okay.test
@@ -1605,6 +1722,11 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `TryReceive` | `function TryReceive(this, ref T out) -> bool` | design note 118, **Implemented**: the next item only if one is there now; `false` when empty (open or closed: `Closed()` says which) | |
 | `ReceiveFor` | `function ReceiveFor(this, ref T out, long ms) -> bool` | design note 118, **Implemented**: waits at most `ms` milliseconds for an item; `false` when the time ran out, or closed and empty | |
 | `Closed`, `Length` | `function Closed(this) -> bool` | design note 118, **Implemented**: whether `Close` was called; how many items wait now (for reports: other threads change it at once) | |
+| `Select` | `public struct Select` | design note 120, **Implemented**: waits on several channels at once; cases are `Receive` calls inside `while (sel.Next())`; the first ready case written wins | |
+| `Select(ms)` | `constructor(long ms = -1)` | at most `ms` milliseconds; 0 only looks once (the default branch); negative: no limit | |
+| `Select.Next` | `function Next(ref this) -> bool` | starts the next round; waits until a channel changes when the last round received nothing; `false` once a case received, the time ran out or every channel is closed and empty | |
+| `Select.Receive` | `function Receive<T>(ref this, Channel<T> c, ref T out) -> bool` | one case: the next item of `c` into `out` if it has one now and no earlier case of the round received | |
+| `Which`, `TimedOut`, `AllClosed` | `function Which(this) -> long` | the case that received (or -1); whether the time ran out; whether every case's channel was closed and empty | |
 | `Shared<T>` | `public shareable class Shared<T>` | one T on the heap read by many threads; ends with its last owner | |
 | `Shared<T>(v)` | `constructor(own T v)` | | |
 | `Clone` | `function Clone(this) -> Shared<T>` | another owner (an atomic count) | |
@@ -2093,8 +2215,8 @@ written by a system call
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- TLS (encrypted connections; encryption stays with libsodium), `okay.time` (dates, calendars and time zones),
-  regular expressions.
+- TLS (encrypted connections; encryption stays with libsodium), time zones and local time (okay.time is UTC only:
+  no time-zone database, rule 19a), regular expressions.
 - `File.Truncate`, `File.Sync` (they need the `ftruncate` and `fsync` system calls in the compiler's table, design note
   115), file permissions, symbolic links, file locks.
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
@@ -2131,7 +2253,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,

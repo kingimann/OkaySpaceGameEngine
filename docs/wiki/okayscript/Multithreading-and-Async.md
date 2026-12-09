@@ -425,6 +425,73 @@ true 1 false false
 false true
 ```
 
+**Waiting on several channels at once: `sync.Select`** (design note 120, **Implemented** on all three targets; on
+linux-arm64 in the project's simulator, on windows-x64 through the stand-ins). A select receives from whichever channel
+has an item first. Each case is a call, `sel.Receive(channel, ref out)`, inside a `while (sel.Next())` loop:
+
+- Each round tries the cases in the order they are written; the first channel that has an item moves it into its `out`
+  and ends the select. A case's `Receive` gives `true` for that one case (write the cases as `if` / `else if`).
+- When no case had an item, `Next()` sleeps until any channel gets an item or is closed, then the loop tries the cases
+  again. Cases are not taken in turn: when several channels have items, the first written wins.
+- `sync.Select()` waits as long as it takes; `sync.Select(ms)` waits at most `ms` milliseconds; `sync.Select(0)` only
+  looks once (the "default" branch: no channel had an item).
+- After the loop: `Which()` is the case that received (0 for the first written) or -1; `TimedOut()` says the time ran
+  out (or, with 0, that nothing was there); `AllClosed()` says every case's channel was closed and empty.
+- Channels of different item types can be cases of one select. A `Send` pays one extra load while no select waits.
+
+It is a library type, not new syntax: a case is an ordinary method call on an ordinary `Channel<T>`, so no grammar was
+needed and the thread checker treats it as it treats `TryReceive`.
+
+```okayscript run
+import okay.thread
+import okay.sync
+
+function Numbers(own sync.Shared<sync.Channel<long>> ch) {
+    for (long i = 1; i <= 100; i++) {
+        ch.Get().Send(i)
+    }
+    ch.Get().Close()
+}
+
+var nums = sync.Shared<sync.Channel<long>>(sync.Channel<long>(4))
+sync.Channel<string> words = sync.Channel<string>(4)
+words.Send(string("hi"))
+words.Close()
+var p = spawn Numbers(nums.Clone())
+long sum = 0
+long n = 0
+string w = string("")
+while (true) {
+    sync.Select sel = sync.Select(60000)
+    while (sel.Next()) {
+        if (sel.Receive(nums.Get(), ref n)) {
+            sum += n
+        } else if (sel.Receive(words, ref w)) {
+            print($"word: {w.AsStr()}")
+        }
+    }
+    if (sel.AllClosed() || sel.TimedOut()) {
+        break
+    }
+}
+p.Join()
+print(sum)
+
+sync.Select look = sync.Select(0)
+while (look.Next()) {
+    if (look.Receive(words, ref w)) {
+        print("not reached")
+    }
+}
+print($"{look.Which()} {look.TimedOut()} {look.AllClosed()}")
+```
+
+```output
+word: hi
+5050
+-1 false true
+```
+
 ## Shared
 
 **Status: Implemented** on all three targets.
@@ -1298,6 +1365,8 @@ engine test `test_scripting_examples` plays the shipped scene.)
 - In objects: stopping okay.async's threads (they run until the process ends); a shared library loaded with `dlopen`
   that uses `threadlocal` relies on the C library's spare static TLS room (initial-exec model, design note 96); real
   ARM64 and Windows runs of the object tests.
+- `sync.Select` sending cases (a case that sends when there is room) and taking ready cases in turn (today the first
+  written wins).
 - A message when a thread runs off its stack.
 - A heap lock that sleeps (it spins; with more threads than cores a waiting thread waits out the holder's time slice).
 - A Guard and a Mutex in a struct field: the checker ties a Guard to the variable its Mutex is in, so replacing another

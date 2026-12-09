@@ -633,6 +633,7 @@ public struct Channel<T> {
         *c = count + 1
         Notify(&notEmpty)
         UnlockWord(&lock)
+        NotifySelects()
         return true
     }
     // The next item into `out` (its old value is cleaned up), or false once the channel is closed and empty.
@@ -709,6 +710,7 @@ public struct Channel<T> {
             Notify(&notEmpty)
             Notify(&notFull)
             UnlockWord(&lock)
+            NotifySelects()
         }
     }
     destructor() {
@@ -721,6 +723,138 @@ public struct Channel<T> {
                 }
                 mem.Free(items as ptr<unsigned char>, room * SizeOf<T>())
                 items = 0 as ptr<T>
+            }
+        }
+    }
+}
+
+// ---- Select: wait on several channels at once (2026-12-09, design note 120). A library type, not syntax: a case is a
+// call, `sel.Receive(channel, ref out)`, inside a `while (sel.Next())` loop, so every Channel<T> can be a case with no
+// new grammar and the thread checker sees ordinary method calls. Each round tries the cases in the order written; the
+// first channel with an item gives it to its `out` and ends the select (Which() names the case). When no case had
+// one, Next waits until any channel changes, then tries them again; it ends without one when the time limit runs out
+// (TimedOut) or every case's channel is closed and empty (AllClosed). A time limit of 0 only looks once (the "default"
+// branch: what follows the loop when Which() is -1); a negative one waits as long as it takes.
+//
+// The waiting: one notice word for the whole program, selectNotice, that a Channel bumps after an item goes in or it
+// closes, only while some Select is waiting (selectWaiting > 0), so a Send with no Select waiting pays one load. A
+// waiting Select counts itself in, reads the notice, tries its cases, and sleeps while the notice is unchanged; a
+// Channel's "item in, then read selectWaiting" and the Select's "count in, then read the notice, then look" are
+// sequentially consistent atomic operations (the lock word's exchange; the count's add), so either the Channel sees
+// the waiter and bumps the notice, or the Select finds the item. Other channels' changes wake it too; it looks again.
+// Our own code, from the futex(2) manual page and the design note.
+unsigned int selectNotice = 0
+unsigned int selectWaiting = 0  // Selects counted in (they may be asleep on selectNotice)
+
+// After a Channel changed (an item in, or Close): wake the Selects that wait, if any.
+unsafe function NotifySelects() {
+    if (sys.AtomicLoad(&selectWaiting) != 0) {
+        sys.AtomicAdd(&selectNotice, 1)
+        WakeWord(&selectNotice, 2147483647)
+    }
+}
+
+public struct Select {
+    long limit       // the time limit in milliseconds (negative: none)
+    long deadline    // on the monotonic clock, once a wait starts
+    unsigned int seen  // selectNotice when this round began
+    long fired       // the case that received, or -1
+    long cases       // cases tried in this round
+    long open        // of those, the ones whose channel was open
+    int state        // 0 before the first round, 1 in a round, 2 ended
+    bool waiting     // counted in selectWaiting
+    bool timedOut
+    bool allClosed
+
+    // A Select that waits at most `ms` milliseconds (0: only looks once; negative, the default: no limit).
+    public constructor(long ms = -1) {
+        limit = ms
+        fired = -1
+    }
+    // Start the next round of cases: true while the select goes on. The first round starts at once; a later one waits
+    // until a channel changes. False once a case received, the time ran out, or every channel is closed and empty.
+    public function Next(ref this) -> bool {
+        unsafe {
+            if (state == 0) {
+                state = 1
+                if (limit > 0) {
+                    deadline = DeadlineIn(limit)
+                }
+                return true
+            }
+            if (state == 2) {
+                return false
+            }
+            if (fired >= 0) {
+                return End()
+            }
+            if (open == 0) {
+                allClosed = true
+                return End()
+            }
+            if (limit == 0) {
+                timedOut = true
+                return End()
+            }
+            if (!waiting) {
+                // count in, then read the notice and look once more before the first sleep
+                waiting = true
+                sys.AtomicAdd(&selectWaiting, 1)
+            } else if (limit < 0) {
+                WaitWord(&selectNotice, seen)
+            } else if (!WaitWordUntil(&selectNotice, seen, deadline)) {
+                timedOut = true
+                return End()
+            }
+            seen = sys.AtomicLoad(&selectNotice)
+            cases = 0
+            open = 0
+            return true
+        }
+    }
+    // One case: the next item of `c` into `out` if it has one now and no earlier case of this round received (true:
+    // this case is the one; `out`'s old value is cleaned up). A channel that was closed before it was looked at, and
+    // is empty, takes no further part.
+    public function Receive<T>(ref this, Channel<T> c, ref T out) -> bool {
+        long index = cases
+        cases = index + 1
+        if (fired >= 0 || state != 1) {
+            return false
+        }
+        bool wasClosed = c.Closed()
+        if (c.TryReceive(ref out)) {
+            fired = index
+            return true
+        }
+        if (!wasClosed) {
+            open = open + 1
+        }
+        return false
+    }
+    // The case that received (0 for the first written), or -1 when none did.
+    public function Which(this) -> long {
+        return fired
+    }
+    // Did the select end because its time limit ran out (or, with a limit of 0, because no channel had an item)?
+    public function TimedOut(this) -> bool {
+        return timedOut
+    }
+    // Did it end because every case's channel was closed and empty?
+    public function AllClosed(this) -> bool {
+        return allClosed
+    }
+    unsafe function End(ref this) -> bool {
+        state = 2
+        if (waiting) {
+            waiting = false
+            sys.AtomicAdd(&selectWaiting, 4294967295 as unsigned int)  // - 1
+        }
+        return false
+    }
+    destructor() {
+        unsafe {
+            if (waiting) {
+                sys.AtomicAdd(&selectWaiting, 4294967295 as unsigned int)  // - 1
             }
         }
     }

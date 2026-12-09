@@ -13,6 +13,8 @@ char Lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + '
 
 // The fewest single-letter edits (add, remove, change, swap two neighbours) that turn a into b; more than `most`
 // is given as most + 1.
+// dup-allow: the engine's script::checker_detail::EditDistance cannot be linked here (this compiler is built alone);
+// listed in docs/engine/shared_code.md
 int Distance(const std::string& a, const std::string& b, int most) {
     const int n = static_cast<int>(a.size()), m = static_cast<int>(b.size());
     if (n - m > most || m - n > most) return most + 1;

@@ -485,6 +485,9 @@ struct CurMenu {
     // Kept inside the display: the list starts higher when last frame's height would run past the bottom; when it is taller than the
     // display it shows the band [clipY0, clipY1) and scrolls by whole rows (the wheel over it, or the keyboard highlight).
     float clipY0 = 0.0f, clipY1 = 0.0f;
+    // A sub-menu taller than the display (UI round 10, audit item 38) is 10 px wider than its content: its scroll bar's own room at the
+    // right, so the bar never covers a row's end or a widget. Rows and widgets stop `barRoom` short of the list's right edge.
+    float barRoom = 0.0f;
     float virtTop = 0.0f;                        // where row 0 would be (itemStartY minus the scroll)
     float* heightSlot = nullptr;                 // the list's full height last frame
     float* scrollSlot = nullptr;                 // its scroll offset in pixels

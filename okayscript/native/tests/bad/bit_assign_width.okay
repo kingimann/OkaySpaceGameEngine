@@ -1,0 +1,7 @@
+module bad
+
+function main() {
+    unsigned char c = 1
+    int wide = 300
+    c |= wide
+}

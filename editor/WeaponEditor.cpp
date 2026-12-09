@@ -161,7 +161,7 @@ void WeaponEditorDevHooks(okay::editor::EditorState&) {
 }
 
 void DrawWeaponEditor(okay::editor::EditorState& ed) {
-    ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(760.0f, 520.0f);   // UI round 16: grows with the UI scale, inside the editor window (as item 57)
     if (!ImGui::Begin("Weapons", &g_showWeapons)) { g_focused = false; ImGui::End(); return; }
     g_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     okay::WeaponBook& book = okay::WeaponBook::Get();
@@ -218,9 +218,14 @@ void DrawWeaponEditor(okay::editor::EditorState& ed) {
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("##weaponedit", ImVec2(0, 0), true);
+    // OKAY_UI_WEAPON=<id> (UI round 17, a developer setting for screenshots): select that weapon while none is selected
+    if (g_sel.empty()) if (const char* pick = std::getenv("OKAY_UI_WEAPON")) g_sel = pick;
     okay::WeaponDefinition* w = book.FindMutable(g_sel);
     if (!w) ImGui::TextDisabled("Select a weapon, or add one.");
     else {
+        // UI round 17 (audit item 67): the Inspector's look, labels in a column on the left and every box starting at the same x (before,
+        // each label came after its field)
+        oked::PushInspectorForm();
         auto edited = [&](bool ch) { if (ch) CommitGesture(); };
         auto text = [&](const char* label, std::string& v, const char* tip) {
             char buf[256];
@@ -316,6 +321,7 @@ void DrawWeaponEditor(okay::editor::EditorState& ed) {
                 num("Projectile speed", w->projectileSpeed, 0.1f, 0.0f, 1000.0f, "How fast that projectile flies.");
             }
         }
+        oked::PopInspectorForm();
         ImGui::Separator();
         if (ImGui::Button("Duplicate")) {
             PushNow();

@@ -52,6 +52,13 @@ public:
                 if (t_[i].text == "struct" || t_[i].text == "class") structs_.insert(t_[i + 1].text);
                 types_.insert(t_[i + 1].text);
             }
+        // a type alias (design note 116.3) may name a struct or a generic type: `Point { .. }`, `Many<int>` through it
+        for (std::size_t i = 0; i + 2 < t_.size(); ++i)
+            if (t_[i].type == Tok::Ident && t_[i].text == "type" && t_[i + 1].type == Tok::Ident &&
+                t_[i + 1].line == t_[i].line && (t_[i + 2].type == Tok::Assign || t_[i + 2].type == Tok::Lt)) {
+                structs_.insert(t_[i + 1].text);
+                types_.insert(t_[i + 1].text);
+            }
         for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (okay.core)
         // `dynamic` (design note 62): okay.dynamic's type, loaded only for programs that write the word
         types_.insert("dynamic");
@@ -387,11 +394,61 @@ public:
             Peek(1).type == Tok::Ident)
             return true;
         if (IsWord("shareable") && IsWord("class", 1)) return true;
+        if (AtTypeAlias()) return true;
         if (IsWord("async") && Peek(1).type == Tok::Function) return true;  // design note 73 (async)
         if (AtVisibility()) return true;  // design note 75 (visibility)
         if (IsWord("unsafe") && Peek(1).type != Tok::LBrace) return true;  // `unsafe { }` is a statement
         if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
         return false;
+    }
+    // `const assert(condition, "message")` (design note 116.4): `const`, `assert` and `(` on one line. A constant is
+    // `const [Type] name = value`, so nothing else starts this way.
+    bool AtConstAssert() const {
+        return IsWord("const") && IsWord("assert", 1) && Peek(1).line == Peek().line && Peek(2).type == Tok::LParen &&
+               Peek(2).line == Peek().line;
+    }
+    ExprP ConstAssertParts(std::string& message) {
+        Next();  // const
+        Next();  // assert
+        Expect(Tok::LParen);
+        ++depth_;
+        ExprP cond = Expression();
+        if (Is(Tok::Comma)) {
+            Next();
+            if (!Is(Tok::String))
+                Expected("the message of `const assert`, a text in quotes (`const assert(SIZE == 8, \"SIZE must be 8\")`)");
+            message = Next().text;
+        }
+        --depth_;
+        Expect(Tok::RParen);
+        EndOfStatement();
+        return cond;
+    }
+    // `type Name = ..` and `type Name<T> = ..` (design note 116.3): `type`, a name and `=` or `<` on one line (so
+    // `type` stays a usable name: `type = 1`, `kind type`).
+    bool AtTypeAlias() const {
+        return IsWord("type") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line &&
+               (Peek(2).type == Tok::Assign || Peek(2).type == Tok::Lt) && Peek(2).line == Peek().line;
+    }
+    void TypeAlias(ModuleFile& m, bool isPublic) {
+        Next();  // type
+        AliasDecl a;
+        a.isPublic = isPublic;
+        a.line = Peek().line;
+        a.col = Peek().column;
+        a.name = ExpectPlainIdent("a name for the type");
+        if (Is(Tok::Lt)) a.typeParams = TypeParams();
+        for (const TypeParam& tp : a.typeParams)
+            if (!tp.constraints.empty())
+                Fail("OS2261", tp.line, tp.col,
+                     "a type alias's parameter takes no constraint (`" + tp.name + "` is checked by the type the alias "
+                     "names)");
+        if (!Is(Tok::Assign)) Expected("'=' and the type `" + a.name + "` names");
+        Next();
+        TypeScope scope(*this, a.typeParams);
+        a.target = Type();
+        EndOfStatement();
+        m.aliases.push_back(std::move(a));
     }
     // `defer statement` (round E8): `defer`, then on the same line a name, `{` or `if` (so `defer` stays a usable name)
     bool AtDefer() const {
@@ -1170,6 +1227,23 @@ private:
             m.attributes.push_back(std::move(d));
             return;
         }
+        if (AtConstAssert()) {
+            NoAttributes(pending_, "`const assert`");
+            if (visWritten)
+                Fail("OS2262", visAt.line, visAt.column, "`" + visAt.text + "` does not go with `const assert`: it is a check, not a name");
+            AssertDecl a;
+            a.line = Peek().line;
+            a.col = Peek().column;
+            a.cond = ConstAssertParts(a.message);
+            m.asserts.push_back(std::move(a));
+            return;
+        }
+        if (AtTypeAlias()) {
+            NoAttributes(pending_, "a type alias");
+            if (c != 0) Fail("OS2040", Peek().line, Peek().column, "`extern \"C\"` and `export \"C\"` go with functions");
+            TypeAlias(m, isPublic);
+            return;
+        }
         if (IsWord("struct")) {
             Struct(m, isPublic);
             return;
@@ -1865,6 +1939,18 @@ private:
             if (terminated) EndOfStatement();
             return s;
         }
+        if (const char* bitOp = BitAssign()) {  // a <<= b, a >>= b, a &= b, a |= b, a ^= b (design note 116)
+            StmtP s = NewStmt(StmtKind::Assign, at);
+            s->opLine = Peek().line;
+            s->opCol = Peek().column;
+            Next();
+            Next();
+            s->op = bitOp;
+            s->target = std::move(e);
+            s->expr = Expression();
+            if (terminated) EndOfStatement();
+            return s;
+        }
         if (Is(Tok::Assign) || Is(Tok::PlusEq) || Is(Tok::MinusEq) || Is(Tok::StarEq) || Is(Tok::SlashEq) ||
             Is(Tok::PercentEq)) {
             StmtP s = NewStmt(StmtKind::Assign, at);
@@ -1948,6 +2034,25 @@ private:
             });
             return kept;
         }
+        if (AtTypeAlias())
+            Fail("OS2261", at.line, at.column, "a type alias is declared in the module, outside functions");
+        if (AtLoopName()) {
+            // `rows: for ..` (design note 116.2): the loop's name, for `break rows` and `continue rows` inside it
+            const Token name = Next();
+            Next();  // :
+            const Token& loopAt = Peek();
+            const bool loop = Is(Tok::For) || Is(Tok::While) || IsWord("foreach") || AtRepeat() ||
+                              (IsWord("do") && (Peek(1).type == Tok::LBrace || Peek(1).type == Tok::Ident));
+            if (!loop)
+                Fail("OS2260", name.line, name.column,
+                     "`" + name.text + ":` names a loop: `for`, `foreach`, `while`, `do` or `repeat` comes after it, found " +
+                         Describe(loopAt));
+            StmtP s = Statement();
+            s->label = name.text;
+            s->labelLine = name.line;
+            s->labelCol = name.column;
+            return s;
+        }
         if (AtRepeat()) return RepeatStatement(at);
         // `defer statement` (round E8, X25): `defer` alone at the start, then a statement on the same line (so `defer`
         // stays a usable name: `defer = 1`, `defer(x)`)
@@ -2012,11 +2117,17 @@ private:
         if (Is(Tok::For)) return ForStatement(at);
         if (IsWord("foreach")) return ForEachStatement(at);
         if (IsWord("switch") && Peek(1).type == Tok::LParen) return SwitchStatement(at);
+        if (AtConstAssert()) {
+            StmtP s = NewStmt(StmtKind::ConstAssert, at);
+            s->expr = ConstAssertParts(s->name);
+            return s;
+        }
         if (IsWord("const") && Peek(1).type == Tok::Ident) return ConstStatement(at);
         if (IsWord("match") && Peek(1).type == Tok::LParen) return MatchStatement(at);
         if (Is(Tok::Break) || Is(Tok::Continue)) {
             StmtP s = NewStmt(Is(Tok::Break) ? StmtKind::Break : StmtKind::Continue, at);
             Next();
+            LeaveName(*s, at.line);
             EndOfStatement();
             return s;
         }
@@ -2193,6 +2304,19 @@ private:
     }
 
     // match (value) { pattern [if guard] => statement ... }: arms end at a new line, a ';' or a ','.
+    // A loop's name (design note 116.2): a plain name and a `:` on one line at the start of a statement. Nothing else
+    // starts that way (`case X:` and `default:` are read by the switch, a named argument is inside a call).
+    bool AtLoopName() const {
+        return Is(Tok::Ident) && Peek(1).type == Tok::Colon && Peek(1).line == Peek().line && !IsWord("default") &&
+               !IsWord("case");
+    }
+    // `break rows`, `continue rows`: the name of the loop to leave or go on with, on the line of the keyword.
+    void LeaveName(Stmt& s, int line) {
+        if (!Is(Tok::Ident) || Peek().line != line || IsWord("until")) return;
+        s.labelLine = Peek().line;
+        s.labelCol = Peek().column;
+        s.label = Next().text;
+    }
     // `repeat` starts a loop (design note 112) only at the start of a statement and followed, on the same line, by `{`
     // (`repeat { } until (c)`) or by the start of a count: a number, a name, `-`, `~`, or a `(` when a `{` outside
     // brackets comes later on that line before any `=` (`repeat (n) {`, `repeat (P { n = 1 }).n {`). So `repeat`
@@ -2450,6 +2574,18 @@ private:
         return Peek().type == k && Peek(1).type == Tok::PercentEq && Peek(1).line == Peek().line &&
                Peek(1).column == Peek().column + 1;
     }
+    // `<<=`, `>>=`, `&=`, `|=`, `^=` (design note 116): the lexer has no tokens for them, so they are read as it
+    // gives them, side by side with nothing between: '<' '<=', '>' '>=', and '&', '|' or '^' then '='. No expression
+    // has those pairs, so the binary operators stop before them. Returns the statement's operator, or null.
+    const char* BitAssign() const {
+        const Token& a = Peek();
+        const Token& b = Peek(1);
+        if (b.line != a.line || b.column != a.column + 1) return nullptr;
+        if (a.type == Tok::Lt && b.type == Tok::Le) return "<<=";
+        if (a.type == Tok::Gt && b.type == Tok::Ge) return ">>=";
+        if (b.type != Tok::Assign) return nullptr;
+        return a.type == Tok::BitAnd ? "&=" : a.type == Tok::BitOr ? "|=" : a.type == Tok::BitXor ? "^=" : nullptr;
+    }
 
     ExprP Or() {
         ExprP l = And();
@@ -2474,7 +2610,7 @@ private:
     ExprP BitOr() {
         ExprP l = BitXor();
         Deeper chain(*this);
-        while (Is(Tok::BitOr) && Continues()) {
+        while (Is(Tok::BitOr) && !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             l = Binary(std::move(l), op, "|", BitXor());
@@ -2484,7 +2620,7 @@ private:
     ExprP BitXor() {
         ExprP l = BitAnd();
         Deeper chain(*this);
-        while (Is(Tok::BitXor) && Continues()) {
+        while (Is(Tok::BitXor) && !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             l = Binary(std::move(l), op, "^", BitAnd());
@@ -2494,7 +2630,7 @@ private:
     ExprP BitAnd() {
         ExprP l = Equality();
         Deeper chain(*this);
-        while (Is(Tok::BitAnd) && Continues()) {
+        while (Is(Tok::BitAnd) && !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             l = Binary(std::move(l), op, "&", Equality());
@@ -2515,7 +2651,7 @@ private:
         ExprP l = Shift();
         Deeper chain(*this);
         while ((Is(Tok::Lt) || Is(Tok::Gt) || Is(Tok::Le) || Is(Tok::Ge)) && !IsShift(Tok::Lt) && !IsShift(Tok::Gt) &&
-               Continues()) {
+               !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             const char* s = op.type == Tok::Lt ? "<" : op.type == Tok::Gt ? ">" : op.type == Tok::Le ? "<=" : ">=";
@@ -2802,6 +2938,7 @@ private:
                     st->kind = w.type == Tok::Return ? StmtKind::Return : w.type == Tok::Break ? StmtKind::Break : StmtKind::Continue;
                     st->line = w.line;
                     st->col = w.column;
+                    if (w.type != Tok::Return) LeaveName(*st, w.line);
                     if (w.type == Tok::Return && Peek().line == w.line && !Is(Tok::RParen) && !Is(Tok::RBrace) &&
                         !Is(Tok::Comma) && !Is(Tok::Semicolon) && !Is(Tok::End))
                         st->expr = Expression();

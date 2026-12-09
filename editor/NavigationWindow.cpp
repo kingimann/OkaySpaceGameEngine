@@ -341,7 +341,7 @@ struct View {
 void DrawNavigationWindow(EditorState& ed) {
     if (!g_showNavigation) return;
     NavMeshSurface::SetAssetBaseDir(ed.projectDir());
-    ImGui::SetNextWindowSize(ImVec2(400, 620), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(400.0f, 620.0f);   // UI round 17: grows with the UI scale, inside the editor window (audit item 68)
     if (!ImGui::Begin("Navigation", &g_showNavigation)) { ImGui::End(); return; }
     Scene& sc = ed.scene();
     NavMeshSurface* ns = SurfaceFor(ed);
@@ -361,7 +361,11 @@ void DrawNavigationWindow(EditorState& ed) {
     }
     if (ns->gameObject) ImGui::TextDisabled("Surface on \"%s\"", ns->gameObject->name.c_str());
     ImGui::SeparatorText("Bake Settings");
+    // UI round 17 (audit item 67): the same fields as the Nav Mesh Surface's part in the Inspector, so the same look here (labels in a
+    // column on the left; before, each label came after its field)
+    oked::PushInspectorForm();
     BakeSettingsUI(ed, ns, "navwin");
+    oked::PopInspectorForm();
     AreasUI(ed, ns, "navwinareas");
     ImGui::Spacing();
     if (ns->IsBaking()) {
@@ -393,6 +397,7 @@ void DrawNavigationWindow(EditorState& ed) {
     ImGui::SeparatorText("Baked Mesh");
     StatsUI(ns);
     {
+        oked::PushInspectorForm();   // round 17: in the label column too
         char fp[512]; std::strncpy(fp, ns->navPath.c_str(), sizeof(fp) - 1); fp[sizeof(fp) - 1] = '\0';
         if (ImGui::InputText("File", fp, sizeof(fp))) { ns->navPath = fp; ed.dirty = true; }
         Tip("The .okaynav the scene loads (next to the scene file by default). Edit to share a bake between scenes.");
@@ -400,6 +405,7 @@ void DrawNavigationWindow(EditorState& ed) {
             ImGui::SameLine();
             if (ImGui::SmallButton("Load")) { std::string err; if (!ns->Load(std::string(), &err)) ConsoleLog("Navigation: " + err, 2); }
         }
+        oked::PopInspectorForm();
     }
     ImGui::SeparatorText("Scene View");
     ImGui::Checkbox("Show Nav Mesh", &s_showMesh); ImGui::SameLine();

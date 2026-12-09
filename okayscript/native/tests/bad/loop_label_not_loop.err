@@ -1,0 +1,1 @@
+bad/loop_label_not_loop.okay:5:5: error OS2260: `block:` names a loop: `for`, `foreach`, `while`, `do` or `repeat` comes after it, found 'if'

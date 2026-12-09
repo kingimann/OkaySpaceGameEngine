@@ -41,6 +41,7 @@ struct HRig {
     P::HierarchyIntent seen;       // the last intent with anything in it
     bool focused = true;
     int reveal = -1;
+    float uiScale = 1.0f;          // the model's UI scale (UI round 15, audit item 8)
     std::string extType, extText; bool extReleased = false;
     HRig(hierfix::Scene s, float w = 420.0f, float h = 520.0f) : sim(w, h), scene(std::move(s)) {
         Reset(); UI::UseLauncherLook(true); UI::Style().caretBlink = false;
@@ -50,7 +51,7 @@ struct HRig {
         sim.Frame([&] {
             UI::PushTextScale(S::kEditorTextScale);
             P::HierarchyModel m = scene.Model(st.filter);
-            m.focused = focused; m.revealRow = reveal; reveal = -1;
+            m.focused = focused; m.revealRow = reveal; reveal = -1; m.uiScale = uiScale;
             m.externalDragType = extType; m.externalDragText = extText; m.externalDragReleased = extReleased;
             res = S::DrawHierarchy(m, st, 16.0f, 12.0f, sim.W - 32.0f, sim.H - 24.0f);
             UI::PopTextScale();
@@ -131,6 +132,24 @@ int main() {
         CHECK(house1.x > houses.x + 15.0f);                       // indented one level
         CHECK(r.res.arrows[(std::size_t)r.RowOfName("Houses")].w > 0.0f && r.res.arrows[(std::size_t)r.RowOfName("Sun")].w == 0.0f);
         Check("hierarchy_tree", r.Draw());
+    }
+    {   // UI round 15 (audit item 8): at a UI scale the list's fixed sizes grow with it; at 1 they are the old numbers
+        HRig a(hierfix::Village()), b(hierfix::Village());
+        b.uiScale = 1.5f;
+        a.At(-50.0f, -50.0f); a.Frames(2);
+        b.At(-50.0f, -50.0f); b.Frames(2);
+        const float indentA = a.RowNamed("House 1").x - a.RowNamed("Houses").x, indentB = b.RowNamed("House 1").x - b.RowNamed("Houses").x;
+        CHECK(indentA == 22.0f && indentB == 33.0f);                         // one level: 22 px at 100%, 33 at 150%
+        const std::size_t ha = (std::size_t)a.RowOfName("Houses"), hb = (std::size_t)b.RowOfName("Houses");
+        CHECK(a.res.eyes[ha].w == P::kHierEyeW && b.res.eyes[hb].w == 30.0f);  // the eye's (and the padlock's) zone
+        CHECK(a.res.locks[ha].w == 20.0f && b.res.locks[hb].w == 30.0f);
+        CHECK(b.res.arrows[hb].w == a.res.arrows[ha].w + 12.0f);              // the arrow's room: the text plus 24 px, 36 at 150%
+        CHECK(b.res.eyes[hb].x + b.res.eyes[hb].w == b.res.rows[hb].x + b.res.rows[hb].w);   // still at the row's right end
+        // a bad scale counts as 1: the same rows as at 100%
+        HRig c(hierfix::Village());
+        c.uiScale = std::nanf("");
+        c.At(-50.0f, -50.0f); c.Frames(2);
+        CHECK(c.RowNamed("House 1").x - c.RowNamed("Houses").x == 22.0f && c.res.eyes[ha].w == 20.0f);
     }
 
     // ================= selection: click, Ctrl, Shift; the arrow; the eye; the padlock =================
@@ -518,7 +537,7 @@ int main() {
         CHECK(ext.empty() && !UI::IsDragging());
         sim.blocked = false;
     }
-    {   // Menus in a short window: the row menu opened at the bottom moves up to fit; a sub-menu longer than the display starts at the
+    {   // Menus in a short window: the row menu opened at the bottom moves up to fit; a sub-menu longer than the display starts 12 px under the
         // top and scrolls (the wheel), with rows as tall as the popup's own (Dear ImGui's menu rows); Escape closes the open sub-menu,
         // then the menu; what lies under a menu does not show through it.
         HRig r(hierfix::Village(), 720.0f, 320.0f);
@@ -551,10 +570,12 @@ int main() {
         };
         openSub();
         UI::Rect list = subList();
-        CHECK(list.w > 50.0f && list.y >= -0.5f && list.y + list.h <= 320.5f && list.h > 300.0f);   // inside the display, filling it
+        // inside the display, filling it but 12 px from its top and bottom (UI round 10, audit item 38: the box 8 px clear of the edges)
+        CHECK(list.w > 50.0f && list.y >= 12.0f - 0.5f && list.y + list.h <= 320.0f - 12.0f + 0.5f && list.h > 320.0f - 24.0f - 1.0f);
         {   // opaque: on a white canvas the list's background is exactly the menu colour
             const Bitmap& b = r.sim.Draw(255, 255, 255);
-            const unsigned px = PixelAt(b, (int)(list.x + list.w - 4.0f), (int)(list.y + copy.h * 0.5f));
+            // (14 px in from the right: since round 10 the list's last 10 px hold its scroll bar)
+            const unsigned px = PixelAt(b, (int)(list.x + list.w - 14.0f), (int)(list.y + copy.h * 0.5f));
             const unsigned char* ov = UI::Style().overlay;   // the design's popover surface
             CHECK((px >> 8) == (((unsigned)ov[0] << 16) | ((unsigned)ov[1] << 8) | (unsigned)ov[2]));
         }

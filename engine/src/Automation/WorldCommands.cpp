@@ -7,6 +7,7 @@
 //   world.distance       the gap between two objects
 //   world.place          many objects in one call and one undo step
 //   world.snap_to_ground rest objects on the ground
+//   world.scatter        plant a nature shape over a terrain (the Terrain inspector's Scatter)
 //   world.check / fix    floating, sunk, overlapping, on a steep slope, under water; fix settles what can be settled
 //   scene.environment    read or set the sky, fog and base light
 //   view.get / view.set  the Scene view's camera: an eye and a target, or an object / box framed from a named side
@@ -330,6 +331,34 @@ void AddWorld(Registry& r) {
                   for (GameObject* g : list) { if (world::SnapToGround(c.scene(), *g, (float)lift)) ++moved; else none.Push(Value::Str(g->Path())); }
                   return Result::Ok(Value::Obj().Set("moved", Value::Num(moved)).Set("noGround", std::move(none)));
               }, {code::NotFound, code::Ambiguous}));
+
+    r.Add(MakeCommand("world.scatter", "Plant many copies of a nature shape over a terrain at random, as the Terrain's Scatter button does (one undo step): they go into the terrain's layer for that shape (\"Scatter Tree\"), drawn in chunks, so thousands of plants stay cheap. Keep them off steep ground with maxSlope and out of water with minHeight.",
+              {Arg("terrain", ParamType::String, "The object with the Terrain.", true),
+               ArgChoice("kind", {"Tree", "Pine", "PalmTree", "DeadTree", "Bush", "Rock", "Mushroom", "Cactus", "Crystal"}, "What to plant.", "Tree"),
+               ArgDefault("count", ParamType::Integer, "How many to try to plant (1 to 20000; places that are too steep or outside the height band are skipped).", Value::Num(80)),
+               ArgDefault("minScale", ParamType::Number, "Smallest size (1 = the shape's own size).", Value::Num(0.7)),
+               ArgDefault("maxScale", ParamType::Number, "Largest size.", Value::Num(1.5)),
+               ArgDefault("maxSlope", ParamType::Number, "Skip ground steeper than this (degrees).", Value::Num(35)),
+               Arg("minHeight", ParamType::Number, "Only plant above this world height (for example just above the water)."),
+               Arg("maxHeight", ParamType::Number, "Only plant below this world height (for example below the snow)."),
+               ArgDefault("seed", ParamType::Integer, "The same seed plants the same places.", Value::Num(1))},
+              "{planted, total, layer}", flag::Undoable, [](Call& c) {
+                  Error e;
+                  GameObject* g = FindObject(c.scene(), c.Str("terrain"), e);
+                  if (!g) return Fail(e);
+                  world::ScatterOptions o;
+                  o.mesh = c.Str("kind", "Tree");
+                  o.count = (int)std::min<long long>(1000000, std::max<long long>(-1, c.Int("count", 80)));
+                  o.minScale = (float)c.Num("minScale", 0.7);
+                  o.maxScale = (float)c.Num("maxScale", 1.5);
+                  o.maxSlope = (float)c.Num("maxSlope", 35);
+                  o.minHeight = (float)c.Num("minHeight", -10000);
+                  o.maxHeight = (float)c.Num("maxHeight", 10000);
+                  o.seed = (unsigned)(c.Int("seed", 1) & 0x7fffffff);
+                  const world::ScatterResult res = world::Scatter(c.scene(), *g, o);
+                  if (!res.layer) return Result::Fail(res.error.find("no Terrain") != std::string::npos ? code::NotFound : code::InvalidParams, res.error + ".");
+                  return Result::Ok(Value::Obj().Set("planted", Value::Num(res.planted)).Set("total", Value::Num(res.total)).Set("layer", Value::Str(res.layer->Path())));
+              }, {code::NotFound, code::Ambiguous, code::InvalidParams}));
 
     r.Add(MakeCommand("world.check", "Check how things are placed: floating above the ground, sunk into it, solid things inside each other, buildings on steep slopes, things under water or past the edge of the ground. Run it after building and before saying a level is finished; world.fix settles the floating and sunk ones.",
               CheckParams(), "{ok, checked, problems, counts: {floating, sunk, overlap, steep_slope, under_water, no_ground, far_away}, listed, issues: [{problem, object, other, amount, fixable, message}]}", 0, [](Call& c) {

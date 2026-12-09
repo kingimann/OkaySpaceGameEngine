@@ -1999,6 +1999,33 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     r = d.Run("world.check");
     CHECK(r.ok && d.D(r, "ok")->boolean && d.D(r, "problems")->number == 0);
 
+    // A forest over a terrain: the engine's scatter (the Terrain inspector's button calls the same function).
+    {
+        GameObject* land = d.ed.scene().CreateGameObject("Land");
+        land->transform->SetPosition(Vec3{200, 0, 200});
+        land->AddComponent<MeshRenderer>();
+        auto* t = land->AddComponent<Terrain>();
+        t->size = 80.0f;
+        t->Flatten(2.0f);
+        t->Apply();
+        d.ed.CaptureUnannouncedEdits();
+        const int before = d.ed.UndoDepth();
+        r = d.Run("world.scatter", R"({"terrain":"Land","kind":"Pine","count":300,"seed":7})");
+        CHECK(r.ok && d.D(r, "planted")->number > 200 && d.D(r, "total")->number == d.D(r, "planted")->number && d.D(r, "layer")->string == "Land/Scatter Pine");
+        CHECK(d.ed.UndoDepth() == before + 1);
+        const double first = r.ok ? d.D(r, "planted")->number : 0;
+        r = d.Run("world.scatter", R"({"terrain":"Land","kind":"Pine","count":100,"seed":8})");   // more into the same layer
+        CHECK(r.ok && d.D(r, "total")->number == first + d.D(r, "planted")->number);
+        r = d.Run("world.scatter", R"({"terrain":"Land","kind":"Pine","count":50,"minHeight":50})");   // nothing is that high
+        CHECK(r.ok && d.D(r, "planted")->number == 0);
+        CHECK(!automation::Commands().Run(d.host, "world.scatter", J(R"({"terrain":"House 1"})")).ok);              // not a terrain
+        CHECK(!automation::Commands().Run(d.host, "world.scatter", J(R"({"terrain":"Land","count":0})")).ok);
+        CHECK(!automation::Commands().Run(d.host, "world.scatter", J(R"({"terrain":"Land","minScale":2,"maxScale":1})")).ok);
+        r = d.Run("world.objects", R"({"kind":"Foliage"})");
+        CHECK(r.ok && d.D(r, "total")->number == 1);
+        CHECK(d.Run("world.check").ok && d.D(d.Run("world.check"), "ok")->boolean);   // the plants and the far terrain raise no false alarm
+    }
+
     // Sky, fog and base light: read, change as one undo step, refuse a bad value whole.
     r = d.Run("scene.environment");
     CHECK(r.ok && d.D(r, "fog")->boolean == false && d.D(r, "skyTop")->string.size() == 7);
@@ -2037,6 +2064,24 @@ void TestWorld(Driver& d, const TempDir& tmp) {
         CHECK(done.ok && done.attachments.size() == 1 && fs::file_size(tmp.Sub("job.png")) == (std::uintmax_t)done.data.Get("bytes")->number);
     }
 
+    {
+        // What one command costs in a big scene: every undoable command closes an undo step, and the editor finds what
+        // changed by writing the whole scene out and comparing. 1,500 objects one at a time is 1,500 of those; in one
+        // world.place it is one. The numbers are printed for the audit note (docs/design/claude_integration_audit.md).
+        std::string many;
+        for (int i = 0; i < 1500; ++i) many += std::string(i ? "," : "") + "{\"kind\":\"mesh:Rock\",\"position\":[" + std::to_string(i % 50 * 3 - 75) + ",0," + std::to_string(i / 50 * 3 + 40) + "]}";
+        const auto t0 = std::chrono::steady_clock::now();
+        r = d.Run("world.place", "{\"items\":[" + many + "],\"parent\":\"Rocks\"}");
+        const double batchMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(r.ok && d.D(r, "placed")->number == 1500 && !d.D(r, "objects"));   // a big batch answers with a count and a box, not 1,500 paths
+        const auto t1 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 5; ++i) CHECK(d.Run("object.create", R"({"kind":"cube","name":"One More"})").ok);
+        const double oneMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() / 5.0;
+        std::printf("  1,500 rocks in one world.place: %.0f ms (one undo step). One object.create in that scene: %.1f ms each, so 1,500 of them: about %.0f s\n",
+                    batchMs, oneMs, oneMs * 1500.0 / 1000.0);
+        CHECK(batchMs < oneMs * 1500.0);
+    }
+
     RUN_SUITE("Regressions: sizes and numbers a command must refuse instead of freezing or breaking the scene");
     // 4096 x 4096 at supersample 4 was a gigabyte of pixels drawn on the editor's thread.
     r = automation::Commands().Run(d.host, "viewport.screenshot", J(R"({"width":4096,"height":4096,"supersample":4})"));
@@ -2060,7 +2105,7 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     r = d.Run("registry.get", R"({"section":"commands"})");
     CHECK(r.ok && d.D(r, "names") && d.D(r, "names")->array.size() == (std::size_t)d.D(r, "count")->number && json::Write(r.data).size() < 6000);
     r = d.Run("registry.get", R"({"section":"commands","filter":"world."})");
-    CHECK(r.ok && d.D(r, "entries") && d.D(r, "count")->number == 8 && d.D(r, "entries")->array[0].Get("about"));
+    CHECK(r.ok && d.D(r, "entries") && d.D(r, "count")->number == 9 && d.D(r, "entries")->array[0].Get("about"));
     r = d.Run("registry.get", R"({"section":"components","name":"Light"})");
     bool range = false;
     if (r.ok) for (const Value& p : d.D(r, "entry")->Get("properties")->array) range |= p.Get("min") != nullptr && p.Get("max") != nullptr;

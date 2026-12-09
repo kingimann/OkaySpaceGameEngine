@@ -304,3 +304,27 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
 - **Seen as:** far away textures shimmer or look dark; cut-out leaves vanish in the distance; I need one picture from many sprites; textures use too much memory
 - **Ask me like:** "Pack these icons into one atlas"; "Make mipmaps and compress this picture"; "Which mip does this texture need at 100 pixels?"
 
+
+### 2.14 World building (placing, ground queries, placement check)
+- **System:** World Building - The engine's own functions for building and checking a level with no window and no AI: what can be placed and how big it is, the scene read back compactly, the ground under a point, many objects placed at once, plants scattered on a terrain, and a check for floating, sunk and overlapping things.
+  Home: `engine/include/okay/Scene/WorldBuild.hpp`, `engine/src/Scene/WorldBuild.cpp`. Entry: `engine/include/okay/Scene/WorldBuild.hpp`. Doc: `docs/design/claude_integration_audit.md`. Also called: okay::world, world.place, world.check, world commands, map building, level building, placement check, WorldKinds.
+- **What:** One set of functions three callers share: the automation commands (`world.*`, `view.*`: the AI assistant and MCP clients), scripts (through `automation_call` today), and a future rule-based map generator. Units: 1 unit = 1 metre, +Y up, Euler degrees.
+- **Parts:**
+  - 2.14.1 Kinds - `Scene/WorldKinds.hpp`, `Scene/WorldBuild` (`Kinds`, `FindKind`) - the ready-made shapes (primitives, nature, props, structures: the tables the editor's add menus read, moved here from `editor/SceneAddMenu.hpp`), lights and the empty object, each with its size and lowest point measured from its mesh
+  - 2.14.2 Reading the scene back - `ListObjects`, `Describe`, `ObjectBounds` - path, kind, world position, rotation, world box, parent, children; filters (name, kind, below an object, a box, top level) and paging
+  - 2.14.3 Spatial queries - `GroundAt` (a ray down through colliders and terrains: height, slope, what it is, water above it), `Distance`, `OverlapDepth`, `ObjectsInBox`
+  - 2.14.4 Placing - `Place` (many items: a kind or a prefab file, position, rotation, scale, colour, parent, rest on the ground; a bad item is skipped and reported), `MakeShape` (the one maker for a ready-made shape; `EditorState::CreateMesh` calls it), `SnapToGround`, `CheckItem`
+  - 2.14.5 Vegetation - `Scatter`, `ScatterLayer` - a nature shape planted over a terrain into its Foliage layer (`Foliage::ScatterOnTerrain`); the Terrain inspector's Scatter button calls it
+  - 2.14.6 Placement check - `Check`, `Fix` - floating, sunk, overlapping solid things, a building on a steep slope, under water, no ground, far away; `Fix` settles the floating and sunk ones
+  - 2.14.7 Views - `ViewAngles`, `FrameBox`, `ViewFromEye` - where a camera stands to fit a box from a named side (top, front, back, left, right, corner, low)
+- **Code:** `Scene/WorldBuild`, `Scene/WorldKinds.hpp`, `engine/src/Automation/WorldCommands.cpp` (the commands), `editor/SceneAddMenu.hpp` (aliases the tables), `editor/LevelTools.cpp` (Scatter button), `editor/EditorState.cpp` (`CreateMesh`)
+- **API:** `okay::world::Kinds`, `FindKind`, `ListObjects`, `ObjectBounds`, `GroundAt`, `Distance`, `Place`, `MakeShape`, `SnapToGround`, `Scatter`, `Check`, `Fix`, `FrameBox`; commands `world.objects`, `world.bounds`, `world.ground`, `world.distance`, `world.place`, `world.snap_to_ground`, `world.scatter`, `world.check`, `world.fix`
+- **Editor:** no window of its own: the Scene view's add menus and the Terrain inspector's Scatter button use it; the AI chat (View > Automation Link) calls the commands
+- **Docs:** `docs/design/claude_integration_audit.md`
+- **Tests:** `world_build` (`tests/test_world_build.cpp`: sizes, placing and reading back, the ground on a floor and a terrain, water, the check and its fix, a steep ramp, view framing), `automation` (the commands on the editor's state with undo counts), `scene_add_menu` (the menus on the moved tables)
+- **Status:** Partial - stage 1 of the owner's 2026-12-09 request; built and tested headless on Linux, the Windows build syntax-checked with MinGW only; nothing run in the editor window
+- **Open:** terrain and water creation and whole-terrain generation as functions here; roads along a path; buildings from parts; keep-out areas for scatter; the Okay API `World` area for scripts; project asset sizes; boxes are axis-aligned (a turned long object has a bigger box than its shape); the plan is in `docs/design/claude_integration_audit.md` part D
+- **Related:** 2.6, 2.11, 41.15, 15.3
+- **Words:** world building, level building, map generator, place objects, batch place, ground height, snap to ground, bounds, overlap, floating objects, scatter trees, placement check, frame view
+- **Seen as:** objects float above the terrain or sink into it; trees inside houses; the AI builds a grey, messy map; I want to place hundreds of things from a script
+- **Ask me like:** "Place 200 trees on the terrain but not in the water"; "Which objects are floating?"; "How tall is the Tower shape?"

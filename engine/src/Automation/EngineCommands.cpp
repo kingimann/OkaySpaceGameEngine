@@ -1041,8 +1041,10 @@ void AddViewport(Registry& r) {
                   std::string path = c.Str("path");
                   std::error_code ec;
                   if (path.empty()) {
+                      // 32 names used in turn: a long build that looks at its work hundreds of times leaves 32 files in the
+                      // temporary folder, not one per look for ever.
                       static int shot = 0;
-                      path = (std::filesystem::temp_directory_path(ec) / ("okay_automation_shot_" + std::to_string(++shot) + ".png")).string();
+                      path = (std::filesystem::temp_directory_path(ec) / ("okay_automation_shot_" + std::to_string(shot++ % 32 + 1) + ".png")).string();
                   }
                   const bool inlinePicture = c.Bool("inline", true);
                   if (c.background()) return c.StartJob(std::make_unique<ShotEncodeJob>(std::move(img), path, inlinePicture, drawn));

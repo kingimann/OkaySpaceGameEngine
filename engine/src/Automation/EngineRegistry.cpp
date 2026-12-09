@@ -238,6 +238,7 @@ std::string EngineRegistrySummary(const Registry& r) {
         s += "Building a level: place many things per call with " + tool("world.place") + " (items with kind, name, position, rotation, scale, color; onGround rests them on the ground; group them under a parent). "
              "Do not create objects one at a time and do not leave shapes grey: give each a colour that fits it.";
         if (has("terrain.stroke")) s += " Shape the land with " + tool("terrain.stroke") + ";";
+        if (has("world.scatter")) s += " plant forests with " + tool("world.scatter") + " (thousands of plants in one layer);";
         if (has("world.ground")) s += " ask " + tool("world.ground") + " for heights before placing on a terrain.";
         if (has("scene.environment")) s += " Set the sky, fog and base light with " + tool("scene.environment") + "; the sun is a directional Light (turn it to move shadows).";
         s += "\n";

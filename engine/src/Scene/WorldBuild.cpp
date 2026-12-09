@@ -4,6 +4,7 @@
 #include "okay/Scene/WorldBuild.hpp"
 
 #include "okay/Components/Camera.hpp"
+#include "okay/Components/Foliage.hpp"
 #include "okay/Components/Light.hpp"
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/Terrain.hpp"
@@ -83,6 +84,7 @@ std::vector<Kind> BuildKinds() {
 std::string KindOf(const GameObject& go) {
     if (go.GetComponent<Terrain>()) return "Terrain";
     if (go.GetComponent<Water>()) return "Water";
+    if (go.GetComponent<Foliage>()) return "Foliage";
     if (const auto* mr = go.GetComponent<MeshRenderer>()) return mr->mesh.name.empty() ? std::string("Mesh") : mr->mesh.name;
     if (go.GetComponent<Light>()) return "Light";
     if (go.GetComponent<Camera>()) return "Camera";
@@ -416,6 +418,45 @@ PlaceResult Place(Scene& scene, const std::vector<PlaceItem>& items) {
         }
         out.objects.push_back(go);
     }
+    return out;
+}
+
+// ---- Vegetation --------------------------------------------------------------------------------------------------------
+
+GameObject* ScatterLayer(GameObject& terrain, const std::string& mesh) {
+    if (!terrain.transform) return nullptr;
+    const std::string name = "Scatter " + mesh;
+    for (Transform* ch : terrain.transform->Children())
+        if (ch && Live(ch->gameObject) && ch->gameObject->name == name && ch->gameObject->GetComponent<Foliage>()) return ch->gameObject;
+    return nullptr;
+}
+
+ScatterResult Scatter(Scene& scene, GameObject& terrain, const ScatterOptions& o) {
+    ScatterResult out;
+    auto* t = terrain.GetComponent<Terrain>();
+    if (!t || !terrain.transform) { out.error = "'" + terrain.name + "' has no Terrain"; return out; }
+    bool nature = false;
+    for (const ShapeEntry& e : kNature) nature |= o.mesh == e.mesh;
+    if (!nature) { out.error = "'" + o.mesh + "' is not a nature shape (Tree, Pine, PalmTree, DeadTree, Bush, Rock, Mushroom, Cactus, Crystal)"; return out; }
+    if (o.count < 1 || o.count > 20000) { out.error = "count must be 1 to 20000"; return out; }
+    if (!(o.minScale > 0.0f) || !(o.maxScale >= o.minScale) || !(o.maxScale <= 100.0f)) { out.error = "the scales must be above 0, at most 100, and minScale not above maxScale"; return out; }
+    if (!(o.maxSlope >= 0.0f && o.maxSlope <= 90.0f) || !std::isfinite(o.minHeight) || !std::isfinite(o.maxHeight) || o.minHeight > o.maxHeight) {
+        out.error = "maxSlope must be 0 to 90 degrees and minHeight not above maxHeight";
+        return out;
+    }
+    GameObject* layer = ScatterLayer(terrain, o.mesh);
+    if (!layer) {
+        layer = scene.CreateGameObject("Scatter " + o.mesh);
+        layer->transform->SetParent(terrain.transform, false);
+        layer->AddComponent<Foliage>()->mesh = o.mesh;
+    }
+    auto* f = layer->GetComponent<Foliage>();
+    f->minScale = o.minScale; f->maxScale = o.maxScale; f->maxSlope = o.maxSlope;
+    f->minHeight = o.minHeight; f->maxHeight = o.maxHeight;
+    out.planted = f->ScatterOnTerrain(*t, o.count, o.seed);
+    f->EnsureBuilt();
+    out.layer = layer;
+    out.total = f->Count();
     return out;
 }
 

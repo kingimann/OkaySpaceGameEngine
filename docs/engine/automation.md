@@ -170,6 +170,21 @@ The AI Agent tab became a chat (owner, 2026-12: "the chat like a real ai chat", 
 - `OKAY_AI_API_KEY` is read before `ANTHROPIC_API_KEY` and is also kept out of Claude Code's environment.
 - `OKAY_AI_CHAT_OPEN=1` opens the window when the editor starts.
 
+## World building, the engine registry, stability (round 5, owner 2026-12-09)
+
+Audit, decisions and the plan: `docs/design/claude_integration_audit.md`. In short:
+- `okay/Scene/WorldBuild.hpp` (`okay::world`, feature map 2.14) holds the functions with no editor and no AI in them;
+  `WorldCommands.cpp` wraps them: world.objects / bounds / ground / distance / place / snap_to_ground / scatter / check /
+  fix, plus scene.environment and view.get / view.set (`Host::SetEditorView`).
+- `okay/Automation/EngineRegistry.hpp`: one document from the live tables (commands, editor actions, components,
+  script API, kinds, environment, asset kinds, materials), `registry.get`, the snapshot `scripts/okay_registry.json`
+  (`test_engine_registry --write`; the `engine_registry` test fails on a name the snapshot lacks), and
+  `EngineRegistrySummary`: the world part of the assistant's system prompt and of MCP's instructions.
+- `viewport.screenshot`: `frame` + `side`, at most 2048 x 2048 drawn pixels, the picture returned unless `inline` is
+  false, PNG and base64 on a worker when the command runs in the background.
+- The agent runs a turn's commands a few milliseconds per tick and keeps only the newest pictures in the conversation.
+- Numbers that are not finite as a float are refused for every command (`ReadVec3`, `Fits`).
+
 ## Where the commands live (each calls the system that already does the work)
 
 | Group | File | Calls |
@@ -181,6 +196,8 @@ The AI Agent tab became a chat (owner, 2026-12: "the chat like a real ai chat", 
 | op.list, op.run, op.<menu item id> | `editor/AutomationOps.cpp` | the menu models, main.cpp's menu functions (`Hooks()`), `editor/MenuActions.cpp`, the toolbar model (`ToolbarModel.hpp`) |
 | job, light, nav, material, terrain, animgraph, timeline | `engine/src/Automation/SystemCommands.cpp` | the host's JobTable, SceneLightBake, NavMeshSurface::StartBake / PollBake, Material (.okaymat), Terrain's brushes, AnimStateMachine, Sequence (.okayseq) |
 | prefab.open / save / revert / close / state, editor.tools | `editor/AutomationEditor.cpp` | EditorState's prefab mode (OpenPrefab, SavePrefab, RevertPrefab, ClosePrefab), the toolbar model |
+| world.*, scene.environment, view.* | `engine/src/Automation/WorldCommands.cpp` | `okay::world` (WorldBuild.hpp), `Scene::RenderSettings`, `Host::EditorView` / `SetEditorView` |
+| registry.get | `engine/src/Automation/EngineRegistry.cpp` | the command table, component.types / describe, `OkayApiEntries`, `world::Kinds`, the asset type table |
 | script.run | `engine/src/Automation/ScriptRun.cpp` | `CreateScriptVM` (OkayScriptVM, LuaScriptVM, JavaScriptVM), the shared script table |
 
 `component.call`, `component.get/set` and `script.call` reach every bound class and method (the generated script

@@ -141,6 +141,29 @@ GameObject* MakeShape(Scene& scene, const std::string& mesh, const std::string& 
 /// False when there is no ground there or it has no transform.
 bool SnapToGround(Scene& scene, GameObject& go, float lift = 0.0f);
 
+// ---- Vegetation --------------------------------------------------------------------------------------------------------
+
+struct ScatterOptions {
+    std::string mesh = "Tree";      ///< a nature shape (Tree, Pine, PalmTree, DeadTree, Bush, Rock, Mushroom, Cactus, Crystal)
+    int count = 80;                 ///< how many to try to plant (1 to 20000)
+    float minScale = 0.7f, maxScale = 1.5f;
+    float maxSlope = 35.0f;         ///< skip ground steeper than this many degrees
+    float minHeight = -10000.0f, maxHeight = 10000.0f;   ///< the world-Y band that may be planted (keep plants out of water: minHeight above it)
+    unsigned seed = 1;              ///< the same seed plants the same places
+};
+struct ScatterResult {
+    GameObject* layer = nullptr;    ///< the Foliage layer under the terrain ("Scatter Tree"), made when missing
+    int planted = 0;                ///< how many this call added
+    int total = 0;                  ///< how many the layer holds now
+    std::string error;              ///< why nothing could be done ("" when fine)
+};
+/// Plant copies of a nature shape over a terrain, into the terrain's Foliage layer for that shape (one layer per shape,
+/// drawn in chunks: thousands of plants are a handful of objects). The Terrain inspector's Scatter button and
+/// world.scatter both call this.
+ScatterResult Scatter(Scene& scene, GameObject& terrain, const ScatterOptions& options);
+/// The terrain's scatter layer for `mesh`, or null.
+GameObject* ScatterLayer(GameObject& terrain, const std::string& mesh);
+
 // ---- Checking ----------------------------------------------------------------------------------------------------------
 
 enum class Problem { Floating, Sunk, Overlap, SteepSlope, UnderWater, NoGround, FarAway };

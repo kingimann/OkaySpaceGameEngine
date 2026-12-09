@@ -1,0 +1,5 @@
+// okay.text's character classes take a char (a code point), not a byte of the text: `foreach (c in s)` gives chars,
+// and a byte is turned into one with `b as unsigned int as char` (design note 118).
+import okay.text
+string_view s = "a1"
+print(text.IsDigit(s[1]))

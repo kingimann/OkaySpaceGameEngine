@@ -1,0 +1,37 @@
+[a/b/../c] -> [a/c]
+[./a//b/./] -> [a/b]
+[../../x] -> [../../x]
+[a/..] -> [.]
+[/a/../../b] -> [/b]
+[] -> [.]
+[.] -> [.]
+[a/b/c/../../..] -> [.]
+[/] -> [/]
+[x/../../y] -> [../y]
+true false false
+a/b to a/c: ../c
+a/b to a/b/c/d: c/d
+a/b/c to a: ../..
+/x/y to /x/y: .
+/x to y: y
+a to ../b: ../../b
+../a to b: b
+. to a/b: a/b
+a/b to .: ../..
+windows forms: true
+absolute: true
+true
+copy: 200000 true
+empty copy: 0
+Copy missing: no such file or folder
+Copy a folder: a folder
+TempDir is the test folder: true
+two temp folders: true true true 17 true
+temp files: temp text true true 14 true
+walk 1 false a.txt
+walk 1 true inner
+walk 2 true inner/deep
+walk 3 false inner/deep/f.txt
+walk of the first: 2
+removed: false false
+Walk of a file: not a folder

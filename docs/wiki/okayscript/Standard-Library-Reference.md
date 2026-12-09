@@ -2,7 +2,7 @@
 
 This page lists every public type, function, method and constant of the OkayScript standard library for compiled
 module files: the files in `okayscript/okay/` (`core`, `mem`, `collections`, `text`, `dynamic`, `json`, `binary`, `math`,
-`meta`, `os`, `fs`, `sync`, `thread`, `os/cmdline`, and the per-system layer `os/linux` and `os/windows`), plus the compiler's built-in functions
+`meta`, `os`, `fs`, `io`, `sync`, `thread`, `os/cmdline`, and the per-system layer `os/linux` and `os/windows`), plus the compiler's built-in functions
 and the low-level module `okay.arch.linux_x64`. For each it gives the signature, what it does, how it fails (an error
 value you must handle, or a panic that stops the program), and on which targets it works. Examples are compiled and
 run by the wiki checker.
@@ -27,9 +27,11 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.binary](#okaybinary)
 - [okay.math](#okaymath)
 - [okay.meta](#okaymeta)
+- [okay.random](#okayrandom)
 - [okay.test](#okaytest)
 - [okay.os](#okayos)
 - [okay.fs](#okayfs)
+- [okay.io](#okayio)
 - [okay.sync](#okaysync)
 - [okay.thread](#okaythread)
 - [okay.async](#okayasync)
@@ -304,6 +306,48 @@ of an empty one are all zero, so it can be a field of a struct that starts as ze
 | `PriorityQueue<T>` | `public struct PriorityQueue<T>` | a binary heap: `Push(own T)` and `Pop() -> T` in O(log n), `Peek() -> ref T` (the item Pop would give), `Length`, `Clear`; the **smallest** item by `<` comes out first; equal items in no promised order. Empty is all zeros | `Pop on an empty PriorityQueue`, `Peek on an empty PriorityQueue` |
 | `PriorityQueueBy<T>` | `public struct PriorityQueueBy<T>` with `constructor(own (T, T) => bool order)` | the same, in the order a function value gives: `order(a, b)` is true when `a` must come out before `b` (`(a, b) => a > b`: the largest first). Made by its constructor (a lambda that keeps nothing, a named function or an `own` lambda), so a struct field of this type is given one where the struct is made (OS2054 otherwise) | as PriorityQueue |
 
+**More collections** (design note 118, **Implemented** on all three targets; in the prelude, no import):
+
+| Name | Signature | What it does | Panics |
+|---|---|---|---|
+| `Set<T>` | `public struct Set<T>` | each value at most once, found by its hash (a `Map<T, bool>` underneath: the same hashing and `==`): `Add(own T value) -> bool` (true when new), `Has`, `Remove(T) -> bool`, `Length`, `IsEmpty`, `Clear`; walked by slot as a Map (`Slots`, `Filled`, `KeyAt`); `Equals`, `Copy`, text `{a, b}` in slot order. No order: `SortedSet<K>` keeps one | |
+| `Deque<T>` | `public struct Deque<T>` | a queue open at both ends (a ring buffer, doubling when full): `PushFront`, `PushBack`, `PopFront`, `PopBack` in constant time, `Front`, `Back`, `At(i)` (to change; `Get(i)` to read) counted from the front, `Length`, `IsEmpty`, `Clear`. Empty is all zeros | `PopFront on an empty Deque` (and PopBack, Front, Back); `index out of bounds` |
+| `StableSort`, `StableSortBy` | `function StableSortBy<F: (T, T) => bool>(ref this, F before)` on a `List<T>` | sorts keeping equal items in the order they had (a merge sort: runs of 16 by insertion, then merged through a buffer of n items; O(n log n) for every input). `Sort` and `SortBy` are faster and not stable | `out of memory` |
+| `LowerBound`, `UpperBound` | `function LowerBound<T>(T[] a, T value) -> unsigned long` | on a slice sorted ascending by `<`: the first index whose item is not below `value` (above it, for UpperBound); `a.length` when there is none | |
+| `BinarySearch` | `function BinarySearch<T>(T[] a, T value) -> long` | the first index of an item equal to `value`, or -1. An unsorted slice gives some answer, not a panic | |
+| `SwapItems` | `function SwapItems<T>(T[] a, unsigned long i, unsigned long j)` | swaps two items of a slice | `index out of bounds` |
+
+```okayscript run
+Set<string_view> tags = Set<string_view>()
+tags.Add("red")
+tags.Add("blue")
+print($"{tags.Add("red")} {tags.Length()} {tags.Has("blue")}")
+
+Deque<int> line = Deque<int>()
+line.PushBack(2)
+line.PushBack(3)
+line.PushFront(1)
+print($"{line.PopFront()} {line.PopBack()} {line.Length()}")
+
+long[6] sorted = [1, 3, 3, 5, 8, 13]
+print($"{LowerBound(sorted[0..6], 3)} {UpperBound(sorted[0..6], 3)} {BinarySearch(sorted[0..6], 8)} {BinarySearch(sorted[0..6], 4)}")
+
+List<string_view> words = List<string_view>()
+foreach (w in ["pear", "fig", "kiwi", "date"]) {
+    words.Push(w)
+}
+words.StableSortBy((a, b) => a.length < b.length)
+print(words)
+```
+
+```output
+false 2 true
+1 3 1
+1 3 4 -1
+[fig, pear, kiwi, date]
+```
+
+
 ```okayscript run
 SortedMap<string_view, int> stock = SortedMap<string_view, int>()
 stock.Set("pear", 4)
@@ -459,6 +503,12 @@ cuts at any byte (design note 101).
 | `ParseHex` | `function ParseHex(string_view s) -> unsigned long throws ParseError` | hex digits `0-9 a-f A-F` (no `0x`); `OutOfRange` past 64 bits |
 | `ParseError` | `public enum ParseError { NotANumber, OutOfRange }` | why a Parse function failed |
 | `List<T>.Join` | in [okay.collections](#okaycollections-prelude) | the items with a separator between them |
+| `CharCount` | `function CharCount(string_view s) -> unsigned long` | design note 118, **Implemented**: how many characters (what `foreach (c in s)` visits), not bytes; a broken UTF-8 piece counts as one U+FFFD |
+| `IsValidUtf8` | `function IsValidUtf8(string_view s) -> bool` | design note 118, **Implemented**: is `s` whole UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF, nothing cut short). Text the compiler made always is; text from a file or the system may not be |
+| `Chars` | `function Chars(string_view s) -> List<char>` | design note 118, **Implemented**: the characters in a List, as `foreach` reads them (U+FFFD for a broken piece) |
+| `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsUpper`, `IsLower`, `IsHexDigit`, `IsSpace`, `IsControl`, `IsPunctuation`, `IsAscii` | `function IsDigit(char c) -> bool` | design note 118, **Implemented**: ASCII character classes, the sets of C's `<ctype.h>` in the "C" locale (10 digits, 52 letters, 22 hex digits, 6 spaces, 33 control characters, 32 punctuation marks); a character above 127 is in none of them (Unicode's tables are left out, CLAUDE.md rule 19a). They take a `char`: a byte `b` is `b as unsigned int as char` |
+| `UpperChar`, `LowerChar` | `function UpperChar(char c) -> char` | design note 118, **Implemented**: an ASCII letter in the other case; any other character as it is |
+| `DigitOf`, `HexDigitOf` | `function DigitOf(char c) -> int` | design note 118, **Implemented**: the value of a decimal (hex: `0-9 a-f A-F`) digit, or -1 |
 
 ```okayscript run
 import okay.collections
@@ -524,6 +574,31 @@ true
 2
 inf
 false
+```
+
+Characters (design note 118):
+
+```okayscript run
+import okay.text
+string_view s = "naïve 42"
+print($"{s.length} bytes, {s.CharCount()} characters, valid UTF-8: {s.IsValidUtf8()}")
+long digits = 0
+long letters = 0
+foreach (c in s) {
+    if (text.IsDigit(c)) { digits++ }
+    if (text.IsLetter(c)) { letters++ }
+}
+print($"{digits} digits, {letters} ASCII letters")
+print($"{text.UpperChar('q')} {text.HexDigitOf('f')} {text.DigitOf('x')}")
+List<char> cs = s.Chars()
+print(cs[2] as unsigned int)
+```
+
+```output
+9 bytes, 8 characters, valid UTF-8: true
+2 digits, 4 ASCII letters
+Q 15 -1
+239
 ```
 
 ## okay.hash
@@ -974,6 +1049,63 @@ id
 2
 ```
 
+## okay.random
+
+File: `okayscript/okay/random.okay`; `import okay.random`. **Implemented** (design note 118) on all three targets.
+`random.Rng` is the engine's deterministic generator (`okay::Rng` in `engine/include/okay/Core/Rng.hpp`), moved here
+from `engine.core.rng` so there is one copy (the engine module keeps only its C interface on top of it). PCG32 (M. E.
+O'Neill, 2014): the same sequence on every platform for the same seed and stream; `Rng(42, 54)` gives O'Neill's published
+reference output (`a15c02b7 7b47f409 ...`). Ranges draw again instead of taking the remainder of a biased value, so every
+result is equally likely (no modulo bias). **Not for secrets**: PCG32 can be predicted from its output (cryptography
+stays with libsodium, CLAUDE.md rule 18). For a different sequence each run, seed from the clock:
+`random.Rng(os.UnixTimeNs() as unsigned long)`.
+
+| Name | Signature | What it does | Panics |
+|---|---|---|---|
+| `Rng` | `public struct Rng` with `constructor(unsigned long seed, unsigned long stream = 0)` | a generator; two with the same seed and stream give the same numbers | |
+| `Seed` | `function Seed(ref this, unsigned long seed, unsigned long stream = 0)` | start again | |
+| `NextUInt32`, `NextUInt64` | `function NextUInt32(ref this) -> unsigned int` | raw output (64 bits: two draws) | |
+| `Below`, `Below64` | `function Below(ref this, unsigned int n) -> unsigned int`; `Below64(unsigned long n)` | a whole number in `[0, n)` without modulo bias (n of 0 or 1 gives 0) | |
+| `RangeI32`, `RangeI64` | `function RangeI64(ref this, long min, long max) -> long` | an integer in `[min, max)`; `max <= min` gives `min` | |
+| `Between` | `function Between(ref this, long min, long max) -> long` | an integer in `[min, max]`, both ends included (the whole 64-bit range works) | |
+| `Value`, `ValueDouble` | `function Value(ref this) -> float` | a float in `[0, 1)` (24 bits), a double (53 bits) | |
+| `RangeF32`, `RangeF64` | `function RangeF64(ref this, double min, double max) -> double` | in `[min, max)` | |
+| `Bool`, `Chance` | `function Chance(ref this, float p) -> bool` | a coin; true with probability `p` | |
+| `Gaussian` | `function Gaussian(ref this, float mean = 0.0, float stddev = 1.0) -> float` | normal distribution (Box-Muller, two draws) | |
+| `Shuffle`, `ShuffleList` | `function Shuffle<T>(ref this, T[] items)`; `ShuffleList<T>(ref this, ref List<T> items)` | every order equally likely (Fisher-Yates); `ShuffleI32` is the C interface's form | |
+| `Pick` | `function Pick<T>(ref this, T[] items) -> T` | one item, chosen evenly | `Pick from an empty slice` |
+| `WeightedIndex` | `function WeightedIndex(ref this, float[] weights) -> int` | an index with probability in proportion to its weight; -1 when no weight is positive | |
+| `Fork`, `ForkNamed` | `function Fork(this, unsigned long id) -> Rng` | a generator of its own stream, made from this one's seed and stream (not its position); the same id gives the same child | |
+| `GetState`, `SetState`, `STATE_TEXT_LENGTH` | `function GetState(this, unsigned char[] out) -> unsigned long` | the state as 73 bytes of text (`pcg32:` and four 16-digit hex numbers), and back (`false`, nothing changed, for text that is not one) | |
+| `Equals` | `function Equals(this, Rng o) -> bool` | the same position in the same stream | |
+
+```okayscript run
+import okay.random
+
+random.Rng r = random.Rng(42, 54)
+print($"{r.NextUInt32():x8}")
+random.Rng dice = random.Rng(7)
+bool ok = true
+for i in 0..1000 {
+    long d = dice.Between(1, 6)
+    if (d < 1 || d > 6) { ok = false }
+}
+print(ok)
+List<long> deck = List<long>()
+for i in 0..10 {
+    deck.Push(i as long)
+}
+dice.ShuffleList(ref deck)
+deck.Sort()
+print(deck)
+```
+
+```output
+a15c02b7
+true
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+```
+
 ## okay.test
 
 File: `okayscript/okay/test.okay` (design note 114, **Implemented** 2026-12-08, run by `okayscript test` on Linux
@@ -1023,13 +1155,17 @@ use. All three targets; the work is done by `okay.os.layer` (one file per system
 | `Args` | `function Args() -> List<string>` | the program's arguments: `[0]` the program as started, then each argument. Linux: the bytes the system gave. Windows: the command line split by Microsoft's rules. **Empty in an object** (`--emit obj`) on Linux. | |
 | `Write` | `function Write(long fd, string_view text)` | writes all of `text` to descriptor `fd` (1 output, 2 error), no newline | errors are ignored |
 | `Env` | `function Env(string_view name, ref string out) -> bool` | appends the value of environment variable `name` to `out`; `false` if not set. Names: exact on Linux, any case on Windows. | |
+| `SetEnv` | `function SetEnv(string_view name, string_view value) throws IoError` | sets variable `name` to `value` (made when missing) for this program and the programs it starts with `Run`. Linux: the program's own copy of its environment (made at the first change; safe from several threads); Windows: `SetEnvironmentVariableW`. | `InvalidArgument` (empty name, `=` in the name, a 0 byte) |
+| `UnsetEnv` | `function UnsetEnv(string_view name) throws IoError` | removes variable `name`; one that is not set is fine | `InvalidArgument` |
 | `EnvList` | `function EnvList() -> List<string>` | every variable as `"NAME=value"` (Windows' hidden `=C:` entries left out) | |
 | `MonotonicNs` | `function MonotonicNs() -> long` | nanoseconds on a clock that never goes back (for measuring time) | |
 | `UnixTimeNs` | `function UnixTimeNs() -> long` | the wall clock: nanoseconds since 1970-01-01 00:00:00 UTC | |
 | `SleepMs` | `function SleepMs(long ms)` | waits `ms` milliseconds (0 or less: returns at once) | |
-| `Exit` | `function Exit(int code)` | ends the program now with `code` (0 to 255 on Linux). **Nothing is cleaned up** (no destructor runs, no leak report); output already written is kept (writes are not buffered). | |
+| `Exit` | `function Exit(int code)` | ends the program now with `code` (0 to 255 on Linux). **Nothing is cleaned up** (no destructor runs, no leak report); output already written is kept (`print` and `os.Write` are not buffered; an `io.Writer`'s buffer is lost unless flushed first). | |
 | `Run` | `function Run(string_view program, List<string> args) -> long throws IoError` | runs a program, waits, returns its exit code (128 + the signal number if a signal ended it, Linux). A name without `/` is looked up in `PATH` (Linux); Windows searches as `CreateProcessW` documents and adds `.exe`. | `NotFound`, other IoErrors |
 | `RunCapture` | `function RunCapture(string_view program, List<string> args, ref string output) -> long throws IoError` | like `Run`, and appends what the program writes to its standard output to `output` | same |
+| `RunIn` | `function RunIn(string_view folder, string_view program, List<string> args) -> long throws IoError` | like `Run`, with `folder` as the program's current folder (Linux `chdir` in the started copy; Windows `CreateProcessW`'s current directory). A relative `program` path is from `folder` on Linux; give a full path or a name found through `PATH`. | `NotFound` (no folder), `NotAFolder`, as `Run` |
+| `RunCaptureIn` | `function RunCaptureIn(string_view folder, string_view program, List<string> args, ref string output) -> long throws IoError` | `RunIn` with the output captured as `RunCapture` does | same |
 | `CurrentDir` | `function CurrentDir() -> string throws IoError` | the current folder, a full path | IoError |
 | `CpuCount` | `function CpuCount() -> long` | how many CPUs this program may run on (at least 1) | |
 | `CommandLine` | `function CommandLine(string_view program, List<string> args) -> string` | the Windows command line `Run` would use (quotes added as needed) | |
@@ -1116,10 +1252,16 @@ from the current folder.
 | `Open` | `function Open(string_view path) -> File throws os.IoError` | opens to read | IoError |
 | `Create` | `function Create(string_view path) -> File throws os.IoError` | opens to write; made if missing, emptied if there | IoError |
 | `OpenAppend` | `function OpenAppend(string_view path) -> File throws os.IoError` | opens to add at the end; made if missing | IoError |
+| `OpenReadWrite` | `function OpenReadWrite(string_view path) -> File throws os.IoError` | opens to read and write anywhere in it; made if missing, kept as it is if there | IoError |
 | `File.IsOpen` | `function IsOpen(this) -> bool` | is it open | |
 | `File.Read` | `function Read(ref this, ref string out, unsigned long max) -> unsigned long throws os.IoError` | appends up to `max` bytes to `out`; returns how many (0 at the end) | `NotOpen` after Close |
 | `File.Write` | `function Write(ref this, string_view data) throws os.IoError` | writes all of `data` | IoError |
 | `File.Close` | `function Close(ref this) throws os.IoError` | closes now; closing a closed File does nothing | IoError |
+| `File.Seek` | `function Seek(ref this, long offset, SeekFrom from) -> unsigned long throws os.IoError` | moves the position the next `Read`/`Write` starts at, `offset` bytes from the start, the current position or the end; returns the new position. A position past the end is allowed (a write there makes the file longer, the gap reads as zero bytes). Linux `lseek`; Windows `SetFilePointerEx`. | `InvalidArgument` (before the start), `NotOpen` |
+| `File.Position` | `function Position(ref this) -> unsigned long throws os.IoError` | where the next `Read`/`Write` starts | `NotOpen` |
+| `File.ReadAt` | `function ReadAt(ref this, ref string out, unsigned long max, unsigned long offset) -> unsigned long throws os.IoError` | appends up to `max` bytes from byte `offset` to `out` without moving the position; how many (0 at or past the end). Linux `pread64`; Windows keeps the position, reads there and puts it back (not one step: another thread moving the same File's position meanwhile is not kept apart). | `NotOpen`, IoError |
+| `File.WriteAt` | `function WriteAt(ref this, string_view data, unsigned long offset) throws os.IoError` | writes all of `data` at byte `offset` (the file grows when needed) without moving the position. Linux `pwrite64` (a File from `OpenAppend` writes at the end there whatever the offset: use `OpenReadWrite`). | `NotOpen`, IoError |
+| `SeekFrom` | `enum SeekFrom { Start, Current, End }` | where `Seek` counts from | |
 | `File` constructor | `constructor()` | **internal**: a closed File (`fs.File()`); use `Open`, `Create`, `OpenAppend` | |
 | `Info` | `struct Info { long size; bool isDir; long modifiedNs }` | what a path is: size in bytes, folder or not, last change (ns since 1970 UTC) | |
 | `Stat` | `function Stat(string_view path) -> Info throws os.IoError` | the Info of `path` (follows symbolic links) | `NotFound` |
@@ -1136,6 +1278,16 @@ from the current folder.
 | `FileName` | `function FileName(string_view path) -> string_view` | the last name: `"c.txt"` of `"a/b/c.txt"`, `"b"` of `"a/b/"` | |
 | `Parent` | `function Parent(string_view path) -> string_view` | the folder part: `"a/b"` of `"a/b/c.txt"`, `""` of `"c.txt"`, `"/"` of `"/c"` | |
 | `Extension` | `function Extension(string_view path) -> string_view` | the last name's extension with its dot: `".gz"` of `"a.tar.gz"`, `""` of `".profile"` | |
+| `Copy` | `function Copy(string_view from, string_view to) throws os.IoError` | design note 118, **Implemented**: the file's bytes into `to` (made if missing, emptied if there), 64 KiB at a time; not its permissions or times | `IsAFolder` for a folder, `NotFound`, IoError |
+| `TempDir` | `function TempDir() -> string` | design note 118, **Implemented**: the folder for temporary files: Linux `$TMPDIR`, else `/tmp`; Windows `TMP`, `TEMP`, `USERPROFILE`, else the Windows folder (GetTempPath2W's order) | |
+| `MakeTempDir` | `function MakeTempDir(string_view prefix, string_view folder = "") -> string throws os.IoError` | design note 118, **Implemented**: makes a new empty folder `prefix` + 12 random letters and digits in `folder` (`TempDir()` when empty) and gives its path; only this call made it. Removing it is yours (`RemoveAll`) | IoError; `AlreadyExists` after 100 names taken |
+| `CreateTemp` | `function CreateTemp(string_view prefix, ref string path, string_view folder = "") -> File throws os.IoError` | design note 118, **Implemented**: makes a new empty file the same way (opened "a new file only": Linux `O_EXCL`, Windows `CREATE_NEW`), open to read and write; its path into `path` | as MakeTempDir |
+| `IsAbsolute` | `function IsAbsolute(string_view path) -> bool` | design note 118, **Implemented**: does the path not depend on the current folder: `/a`; on Windows `C:\a` and `\\server\share\a` (not `\a` or `C:a`) | |
+| `Normalize` | `function Normalize(string_view path) -> string` | design note 118, **Implemented**, text only: `.` and empty names left out, each `..` takes the name before it away (at the root it is dropped; at the start of a relative path it stays); names joined with `/` on every target, a root kept as written; `.` when nothing is left. A `..` after a symbolic link is taken as written | |
+| `Absolute` | `function Absolute(string_view path) -> string throws os.IoError` | design note 118, **Implemented**: the path from the current folder (`os.CurrentDir`), normalized; on Windows `\a` takes the current drive, `C:a` is joined to the current folder as written | IoError of `CurrentDir` |
+| `Relative` | `function Relative(string_view base, string_view target) -> string` | design note 118, **Implemented**, text only: the path from folder `base` to `target` (both normalized): `../c` from `a/b` to `a/c`, `.` for the same. Different roots (absolute and relative, or two drives), or a base that climbs with `..` past where the target starts, give the normalized `target` back. Windows compares names without ASCII case | |
+| `Walk` | `function Walk(string_view root) -> List<WalkEntry> throws os.IoError` | design note 118, **Implemented**: everything below the folder `root`, depth first, each folder's names in `ListDir` order, a folder before what is in it. Symbolic links are followed (as `Stat`); deeper than 64 folders stops | `NotAFolder`; `InvalidArgument` past 64 levels |
+| `WalkEntry` | `struct WalkEntry { string path; bool isDir; unsigned long depth }` | one thing a Walk found: `root` joined with the names below it, whether it is a folder, its depth (1 for the root's own entries) | |
 
 `Join`, `FileName`, `Parent` and `Extension` only look at the text; they do not touch the disk.
 
@@ -1225,11 +1377,185 @@ try {
 0,1,2,3,4,
 ```
 
+Changing a file in place and reading it at an offset:
+
+```okayscript run
+import okay.os
+import okay.fs
+
+string base = string("")
+if (!os.Env("OKAY_TEST_DIR", ref base)) {
+    base.Append(".")
+}
+string path = fs.Join(base.AsStr(), "record.bin")
+try {
+    try fs.WriteAll(path.AsStr(), "name=old;size=10")
+    fs.File f = try fs.OpenReadWrite(path.AsStr())
+    try f.WriteAt("new", 5)
+    string part = string("")
+    try f.ReadAt(ref part, 7, 9)
+    print(part.AsStr())
+    print(try f.Position())
+    print(try f.Seek(-2, fs.SeekFrom.End))
+    string tail = string("")
+    try f.Read(ref tail, 10)
+    print(tail.AsStr())
+    try f.Close()
+    print(try fs.ReadAll(path.AsStr()))
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+```
+
+```output
+size=10
+0
+14
+10
+name=new;size=10
+```
+
+Copying, temporary folders, path helpers and a walk (design note 118):
+
+```okayscript run
+import okay.os
+import okay.fs
+
+string base = string("")
+if (!os.Env("OKAY_TEST_DIR", ref base)) {
+    base.Append(".")
+}
+try {
+    string dir = try fs.MakeTempDir("demo-", base.AsStr())
+    try fs.WriteAll(fs.Join(dir.AsStr(), "a.txt").AsStr(), "hello")
+    try fs.MakeDir(fs.Join(dir.AsStr(), "sub").AsStr())
+    try fs.Copy(fs.Join(dir.AsStr(), "a.txt").AsStr(), fs.Join(dir.AsStr(), "sub/b.txt").AsStr())
+    foreach (e in try fs.Walk(dir.AsStr())) {
+        print($"{e.depth} {e.isDir} {fs.Relative(dir.AsStr(), e.path.AsStr())}")
+    }
+    try fs.RemoveAll(dir.AsStr())
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+print(fs.Normalize("a/./b/../c//d"))
+print(fs.Relative("game/levels", "game/art/sky.png"))
+```
+
+```output
+1 false a.txt
+1 true sub
+2 false sub/b.txt
+a/c/d
+../art/sky.png
+```
+
+## okay.io
+
+File: `okayscript/okay/io.okay`; `import okay.io` (and `import okay.os` to name `os.IoError`). Buffered reading and
+writing: a `Reader` takes bytes from a file or standard input in 64 KiB reads and hands them out a line or a count at
+a time; a `Writer` gathers small writes and gives them to the system in large ones. All three targets (Linux `read` and
+`write`, Windows `ReadFile` and `WriteFile`). A Reader or a Writer belongs to one thread at a time. `print` and
+`os.Write` are not buffered and go around a Writer's buffer: `Flush` a Writer of standard output before you `print`.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Reader` | `public struct Reader` | a buffered reader; one from `OpenReader` or `ReaderOf` closes its file when it ends | |
+| `OpenReader` | `function OpenReader(string_view path) -> Reader throws os.IoError` | a Reader of the file at `path` | `NotFound`, as `fs.Open` |
+| `ReaderOf` | `function ReaderOf(own fs.File f) -> Reader` | a Reader of an open File (the Reader closes it) | |
+| `Stdin` | `function Stdin() -> Reader` | a Reader of standard input (left open) | |
+| `PrintError` | `function PrintError<T>(T value)` | design note 118, **Implemented**: the value's text (its `AppendText`, as `print` shows it) and a line end on standard error, written at once; for messages that must not mix with a program's output. All of standard input at once: `io.Stdin().ReadAll(ref text)` | |
+| `Reader.ReadLine` | `function ReadLine(ref this, ref string line) -> bool throws os.IoError` | the next line into `line` (cleared first), without its `\n` and without a `\r` just before it; `false` at the end when nothing was left. A last line without `\n` is a line. | `NotOpen` after `Close`, IoError |
+| `Reader.ReadBytes` | `function ReadBytes(ref this, ref string out, unsigned long n) -> unsigned long throws os.IoError` | appends up to `n` bytes to `out`: `n`, fewer only at the end. Large reads go straight into `out`. | same |
+| `Reader.ReadAll` | `function ReadAll(ref this, ref string out) -> unsigned long throws os.IoError` | appends everything left; how many bytes | same |
+| `Reader.Close` | `function Close(ref this) throws os.IoError` | closes the file the Reader owns (standard input stays open); reading after it is `NotOpen` | IoError |
+| `Reader` constructor | `constructor(own fs.File f)` | what `ReaderOf` calls | |
+| `Writer` | `public struct Writer` | a buffered writer; what is written reaches the file at `Flush`, when the buffer is full, at `Close`, or when the Writer ends (errors there are lost: `Flush` or `Close` to see them) | |
+| `CreateWriter` | `function CreateWriter(string_view path) -> Writer throws os.IoError` | a Writer of the file at `path`, made if missing, emptied if there | IoError |
+| `AppendWriter` | `function AppendWriter(string_view path) -> Writer throws os.IoError` | a Writer that adds to the end of the file, made if missing | IoError |
+| `WriterOf` | `function WriterOf(own fs.File f) -> Writer` | a Writer of an open File (the Writer closes it) | |
+| `Stdout`, `Stderr` | `function Stdout() -> Writer` | a Writer of standard output or error (left open) | |
+| `Writer.Write` | `function Write(ref this, string_view data) throws os.IoError` | all of `data`, into the buffer (straight to the file when it is 64 KiB or more) | `NotOpen`, IoError |
+| `Writer.WriteLine` | `function WriteLine(ref this, string_view data) throws os.IoError` | `data` and `\n` | same |
+| `Writer.Flush` | `function Flush(ref this) throws os.IoError` | the buffer to the file now | IoError |
+| `Writer.Close` | `function Close(ref this) throws os.IoError` | `Flush`, then close the file the Writer owns | IoError |
+| `Writer` constructor | `constructor(own fs.File f)` | what `WriterOf` calls | |
+
+```okayscript run
+import okay.os
+import okay.fs
+import okay.io
+
+string base = string("")
+if (!os.Env("OKAY_TEST_DIR", ref base)) {
+    base.Append(".")
+}
+string path = fs.Join(base.AsStr(), "log.txt")
+try {
+    io.Writer w = try io.CreateWriter(path.AsStr())
+    for (long i = 1; i <= 1000; i++) {
+        try w.WriteLine($"entry {i}")
+    }
+    try w.Write("windows line end\r\n")
+    try w.Close()
+    io.Reader r = try io.OpenReader(path.AsStr())
+    string line = string("")
+    long lines = 0
+    string last = string("")
+    while (try r.ReadLine(ref line)) {
+        lines++
+        last = string(line.AsStr())
+    }
+    print(lines)
+    print(last.AsStr())
+    print(last.Length())
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+io.Writer out = io.Stdout()
+try {
+    try out.Write("buffered ")
+    try out.WriteLine("output")
+    try out.Flush()
+} catch (os.IoError e) {
+    print(os.ErrorText(e))
+}
+```
+
+```output
+1001
+windows line end
+16
+buffered output
+```
+
+Reading standard input line by line (compiled only: the wiki checker gives a program no input):
+
+```okayscript check
+module main
+import okay.os
+import okay.io
+
+function main() {
+    io.Reader input = io.Stdin()
+    string line = string("")
+    long count = 0
+    try {
+        while (try input.ReadLine(ref line)) {
+            count++
+        }
+    } catch (os.IoError e) {
+        print(os.ErrorText(e))
+    }
+    print(count)
+}
+```
+
 ## okay.sync
 
 File: `okayscript/okay/sync.okay`; `import okay.sync`. Tools to share data between threads. All three targets (locks
-wait with `futex` on Linux, with SRW locks and condition variables on Windows). Rules and examples:
-[Multithreading and Async](Multithreading-and-Async).
+wait with `futex` on Linux, with SRW locks and condition variables on Windows). Timed waits (`LockFor`, `WaitFor`,
+`ReadFor`, `WriteFor`) take milliseconds and measure them on the monotonic clock (`clock_gettime`; on Windows
+`QueryPerformanceCounter`). Rules and examples: [Multithreading and Async](Multithreading-and-Async).
 
 | Name | Signature | What it does | Panics |
 |---|---|---|---|
@@ -1248,17 +1574,79 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `Lock` | `function Lock(this) -> Guard<T>` | waits for the lock; holds it until the Guard ends | |
 | `Guard<T>` | `public struct Guard<T>` | access while the lock is held; cannot leave the function that locked (OS2088) | |
 | `Guard.At` | `function At(ref this) -> ref T` | the data, to change, inside one statement | |
-| `Guard.Get` | `function Get(this) -> ref T` | the data, to read, inside one statement | |
+| `Guard.Get` | `function Get(this) -> ref T` | the data, to read, inside one statement | when the Guard does not hold its lock |
+| `Guard.Held` | `function Held(this) -> bool` | does the Guard hold its lock? (`false` only from `LockFor` or `TryLock` when the lock was not got) | |
+| `LockFor` | `function LockFor(this, long ms) -> Guard<T>` | waits at most `ms` milliseconds for the lock; check `Held()` | |
+| `TryLock` | `function TryLock(this) -> Guard<T>` | takes the lock only if it is free now; check `Held()` | |
+| `Condition` | `public struct Condition` | threads wait for a change to a Mutex's data; check the data again in a loop (a wait can end without a Notify) | |
+| `Condition.Wait` | `function Wait<T>(this, ref Guard<T> g)` | lets the lock go and sleeps in one step; holds the lock again when it returns | when `g` does not hold its lock |
+| `Condition.WaitFor` | `function WaitFor<T>(this, ref Guard<T> g, long ms) -> bool` | as `Wait`, at most `ms` milliseconds: `false` when the time ran out | as `Wait` |
+| `NotifyAll`, `NotifyOne` | `function NotifyAll(this)` | wakes every waiter (at least one) | |
+| `Once` | `public struct Once` | work done once, by whichever thread asks first | |
+| `Once.Do` | `function Do<F: () => void>(this, F f)` | runs `f()` if no `Do` ran before; returns once it has run (others wait) | |
+| `Once.Done` | `function Done(this) -> bool` | has the work been done? | |
+| `WaitGroup` | `public struct WaitGroup` | waits until a count of pieces of work is done | |
+| `Add`, `Done` | `function Add(this, unsigned int n)` | `n` more pieces; `Done()`: one piece ended | `Done` more often than `Add` |
+| `WaitGroup.Wait`, `WaitFor` | `function WaitFor(this, long ms) -> bool` | until the count is 0 (`WaitFor`: at most `ms` milliseconds; `false` when the time ran out) | |
+| `Count` | `function Count(this) -> unsigned int` | the pieces not done yet | |
+| `RwLock<T>` | `public struct RwLock<T>` | many readers at once or one writer, with the data inside (T Transferable and Shareable: OS2082, OS2083). A waiting writer keeps new readers out. | |
+| `RwLock<T>(value)` | `constructor(own T value)` | | |
+| `Read`, `ReadFor` | `function Read(this) -> ReadGuard<T>` | read access until the ReadGuard ends; `ReadFor(ms)` waits at most `ms` milliseconds (check `Held()`) | |
+| `Write`, `WriteFor` | `function Write(this) -> Guard<T>` | write access, as `Mutex.Lock`; `WriteFor(ms)` waits at most `ms` milliseconds (check `Held()`) | |
+| `ReadGuard<T>` | `public struct ReadGuard<T>` | read access; `Get()` and `Held()`; cannot leave the function that took it (OS2088) | `Get` when not held |
 | `Guard` constructor | `constructor(ptr<T> d, ptr<unsigned int> l)` | **internal** (what `Lock` calls) | |
 | `Channel<T>` | `public struct Channel<T>` | a bounded queue between threads (many senders, many receivers) | |
 | `Channel<T>(capacity)` | `constructor(unsigned long capacity)` | | `a Channel needs room for at least 1 item` |
 | `Send` | `function Send(this, own T value) -> bool` | waits while full; `false` (and the value cleaned up) after `Close` | |
 | `Receive` | `function Receive(this, ref T out) -> bool` | waits while empty; the next item into `out`; `false` once closed and empty | |
 | `Close` | `function Close(this)` | no more sends; receivers get the items left, then `false` | |
+| `TrySend` | `function TrySend(this, own T value) -> bool` | design note 118, **Implemented**: sends only if there is room now; `false` when full or closed (the value is cleaned up then) | |
+| `SendFor` | `function SendFor(this, own T value, long ms) -> bool` | design note 118, **Implemented**: waits at most `ms` milliseconds for room; `false` when the time ran out or the channel is closed (the value cleaned up) | |
+| `TryReceive` | `function TryReceive(this, ref T out) -> bool` | design note 118, **Implemented**: the next item only if one is there now; `false` when empty (open or closed: `Closed()` says which) | |
+| `ReceiveFor` | `function ReceiveFor(this, ref T out, long ms) -> bool` | design note 118, **Implemented**: waits at most `ms` milliseconds for an item; `false` when the time ran out, or closed and empty | |
+| `Closed`, `Length` | `function Closed(this) -> bool` | design note 118, **Implemented**: whether `Close` was called; how many items wait now (for reports: other threads change it at once) | |
 | `Shared<T>` | `public shareable class Shared<T>` | one T on the heap read by many threads; ends with its last owner | |
 | `Shared<T>(v)` | `constructor(own T v)` | | |
 | `Clone` | `function Clone(this) -> Shared<T>` | another owner (an atomic count) | |
 | `Get` | `function Get(this) -> ref T` | the T, to read only (changing it through `Get` is OS2006) | |
+
+```okayscript run
+module sync_example
+import okay.thread
+import okay.sync
+
+sync.Once once
+sync.WaitGroup group
+sync.Mutex<long> total
+
+function Piece(long n) {
+    {
+        var g = total.Lock()
+        g.At() += n
+    }
+    group.Done()
+}
+
+function main() {
+    once.Do(() => print("once"))
+    once.Do(() => print("not again"))
+    group.Add(3)
+    var a = spawn Piece(1)
+    var b = spawn Piece(2)
+    var c = spawn Piece(3)
+    print(group.WaitFor(5000))
+    var g = total.Lock()
+    print(g.Get())
+    print(total.TryLock().Held())
+}
+```
+
+```output
+once
+true
+6
+false
+```
 
 ## okay.thread
 
@@ -1280,6 +1668,12 @@ File: `okayscript/okay/thread.okay`; `import okay.thread` (required to use `spaw
 | `Tasks` | `public struct Tasks` | a Scope's tasks; only lent to the Scope's lambda (it cannot be kept or given to a task) |
 | `Start<F>` | `function Start<F: () => void>(this, F task)` | starts `task()` on a thread of its own; the Scope waits for it |
 | `GatherThrowing`, `EachThrowing`, `ScopeThrowing`, `Tasks.StartThrowing` | (as above, with `throws E`) | what a call of `Gather`, `Each`, `Scope` or `Start` becomes when its lambda throws: every task ends, then the first error in task order is thrown. Written as `Gather` (..) in programs. |
+| `Pool` | `public struct Pool` | a fixed set of worker threads that run jobs; when it ends its workers finish and are joined |
+| `Pool(count)` | `constructor(unsigned long count)` | starts `count` workers (at least 1) |
+| `Pool.Gather` | `function Gather<R, F: (unsigned long) => R>(this, unsigned long count, F task) -> List<R>` | as `thread.Gather`, but the jobs run on the pool's workers (no thread started per call); the same lambda rules |
+| `Pool.Each` | `function Each<F: (unsigned long, unsigned long) => void>(this, unsigned long count, unsigned long parts, F task)` | as `thread.Each`, on the pool's workers |
+| `Pool.Workers` | `function Workers(this) -> unsigned long` | how many workers |
+| `Pool.GatherThrowing`, `Pool.EachThrowing` | (with `throws E`) | what `pool.Gather` and `pool.Each` become when the lambda throws: every job ends, then the first error in job order |
 | `RunOwned`, `RunOwnedNothing` | `function RunOwned<R, F: () => R>(own F task) -> R` | **internal**: what `spawn () => body` starts |
 | `SpawnBlock`, `SpawnStart`, `ThreadEnter`, `ThreadLeave` | `unsafe` | **internal**: what the compiler's `spawn` calls |
 
@@ -1307,6 +1701,28 @@ print(thread.Current())
 2
 499999500000
 0
+```
+
+A Pool keeps its workers between calls, so many small rounds of work do not start a thread each time:
+
+```okayscript run
+import okay.thread
+
+var pool = thread.Pool(4)
+long total = 0
+for round in 0..3 {
+    List<long> squares = pool.Gather(10, (i) => (i * i) as long)
+    foreach (v in squares) {
+        total += v
+    }
+}
+print(pool.Workers())
+print(total)
+```
+
+```output
+4
+855
 ```
 
 ## okay.async
@@ -1597,15 +2013,18 @@ use those instead. Each function returns 0 or a count when it works and a negati
 |---|---|---|
 | `IsSeparator(unsigned char)` | `/` | `/` and `\` |
 | `Args()` | the start code's argc/argv | `GetCommandLineW` and `cmdline.Split` |
-| `Environment()`, `Env(name, ref out)` | the start code's environment | `GetEnvironmentStringsW`, `GetEnvironmentVariableW` |
+| `Environment()`, `Env(name, ref out)` | the start code's environment, or the program's own copy after a change | `GetEnvironmentStringsW`, `GetEnvironmentVariableW` |
+| `SetEnv(name, value)`, `UnsetEnv(name)`, `ValidVar(name, value)` | the program's own copy (a List on the heap, a spin lock) | `SetEnvironmentVariableW` |
+| `StdHandle(which)` | the descriptor 0, 1 or 2 | `GetStdHandle` |
+| `Seek(file, offset, from)`, `ReadAt`, `WriteAt` | `lseek`, `pread64`, `pwrite64` | `SetFilePointerEx` with `ReadFile`/`WriteFile` |
 | `MonotonicNs()`, `UnixTimeNs()` | `clock_gettime` | `QueryPerformanceCounter`, `GetSystemTimePreciseAsFileTime` |
 | `SleepMs(ms)` | `nanosleep` | `Sleep` |
 | `CpuCount()` | `sched_getaffinity` | `GetSystemInfo` |
 | `CurrentDir(ref out)` | `getcwd` | `GetCurrentDirectoryW` |
-| `Open(path, mode)`, `Read`, `Write`, `Close` | `openat`, `read`, `write`, `close` | `CreateFileW`, `ReadFile`, `WriteFile`, `CloseHandle` |
+| `Open(path, mode)` (0 read, 1 create, 2 append, 3 read and write), `Read`, `Write`, `Close` | `openat`, `read`, `write`, `close` | `CreateFileW`, `ReadFile`, `WriteFile`, `CloseHandle` |
 | `Stat(path, ref size, ref isDir, ref modifiedNs)` | `statx` | `GetFileAttributesExW` |
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
-| `Run(program, args, capture, ref output)` | `pipe2`, `clone`, `dup3`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
+| `Run(program, args, folder, capture, ref output)` | `pipe2`, `clone`, `dup3`, `chdir`, `execve`, `wait4` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess` |
 | `Spawn(program, args, pipes, ids)`, `ChildTryEnd`, `ChildWaitEnd`, `ChildKill`, `ChildRelease` (okay.process) | `pipe2`, `clone`, `dup3`, `execve`, `pidfd_open`, `ppoll`, `wait4` (WNOHANG), `pidfd_send_signal` or `kill` | `CreatePipe`, `CreateProcessW`, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` |
 
 ## okay.net.layer (internal)
@@ -1640,7 +2059,7 @@ use `okay.os` and `okay.fs`.
 - Call-number constants with the Linux x86-64 names: `READ`, `WRITE`, `OPEN`, `CLOSE`, `OPENAT`, `WRITEV`, `GETPID`,
   `EXIT`, `EXIT_GROUP`, `MMAP`, `MUNMAP`, `FUTEX`, `SCHED_YIELD`, `MPROTECT`, `GETDENTS64`, `STATX`, `MKDIRAT`,
   `UNLINKAT`, `RENAMEAT2`, `GETCWD`, `CLOCK_GETTIME`, `NANOSLEEP`, `SCHED_GETAFFINITY`, `PIPE2`, `DUP3`, `CLONE`,
-  `EXECVE`, `WAIT4`, and for `okay.net`: `SOCKET`, `CONNECT`, `ACCEPT4`, `SENDTO`, `RECVFROM`, `SHUTDOWN`, `BIND`,
+  `EXECVE`, `WAIT4`, `LSEEK`, `PREAD64`, `PWRITE64`, `CHDIR`, and for `okay.net`: `SOCKET`, `CONNECT`, `ACCEPT4`, `SENDTO`, `RECVFROM`, `SHUTDOWN`, `BIND`,
   `LISTEN`, `GETSOCKNAME`, `GETPEERNAME`, `SETSOCKOPT`, `GETSOCKOPT`, `FCNTL`, `PPOLL`, `EPOLL_CREATE1`, `EPOLL_CTL`,
   `EPOLL_PWAIT`, `EVENTFD2`, and for `okay.process`: `PIDFD_OPEN`, `PIDFD_SEND_SIGNAL`.
 - **Targets.** On linux-x64 any number works. On linux-arm64 the number must be one of these constants (the compiler
@@ -1674,13 +2093,12 @@ written by a system call
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- `okay.io` (buffered readers and writers), TLS (encrypted connections; encryption stays with libsodium),
-  `okay.time` (dates, calendars and time zones),
-  regular expressions, random numbers (write a generator with `*%` and `+%`), a hash `Set<T>` (`SortedSet<T>`
-  keeps keys in order; `Map<T, bool>` hashes them).
+- TLS (encrypted connections; encryption stays with libsodium), `okay.time` (dates, calendars and time zones),
+  regular expressions.
+- `File.Truncate`, `File.Sync` (they need the `ftruncate` and `fsync` system calls in the compiler's table, design note
+  115), file permissions, symbolic links, file locks.
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
-- `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (design note 30.7).
 - Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and
   the operators `+%`, `-%`, `*%` cover wrapping on purpose.
 - Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data
@@ -1713,7 +2131,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `os.okay`, `fs.okay`,
+  `math.okay`, `meta.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
@@ -1723,4 +2141,4 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
   (okay.sync, okay.thread), 35 (IoError), 43 (`float` math), 62 (okay.dynamic), 67 (okay.meta), 68 (okay.json,
   okay.binary).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
-  `thread_*`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).
+  `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).

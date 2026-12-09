@@ -1,0 +1,86 @@
+module fs_seek
+import okay.os
+import okay.fs
+
+// okay.fs File.Seek, Position, ReadAt and WriteAt on every target (2026-12-05): a file opened to read and write,
+// changed in the middle, read at offsets without moving the position, sought from the start, the current position and
+// the end, written past its end (the gap reads as zero bytes), and the errors. Linux: lseek, pread64, pwrite64;
+// Windows: SetFilePointerEx with ReadFile and WriteFile. The expected output is the same on every target.
+
+function Failed(string_view what, os.IoError e) {
+    print($"{what}: {os.ErrorText(e)}")
+}
+
+function main() {
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    string path = fs.Join(base.AsStr(), "okay_fs_seek.bin")
+    try {
+        try fs.WriteAll(path.AsStr(), "0123456789abcdefghij")
+        fs.File f = try fs.OpenReadWrite(path.AsStr())
+        print(try f.Position())
+        string got = string("")
+        try f.Read(ref got, 4)
+        print(got.AsStr())
+        print(try f.Position())
+        // read at an offset: the position stays at 4
+        string at = string("")
+        print(try f.ReadAt(ref at, 5, 10))
+        print(at.AsStr())
+        print(try f.Position())
+        // write in the middle: the position stays too
+        try f.WriteAt("XYZ", 7)
+        print(try f.Position())
+        got.Clear()
+        try f.Read(ref got, 6)
+        print(got.AsStr())
+        // seek from the end, from the current position, from the start
+        print(try f.Seek(-3, fs.SeekFrom.End))
+        got.Clear()
+        try f.Read(ref got, 10)
+        print(got.AsStr())
+        print(try f.Seek(-5, fs.SeekFrom.Current))
+        print(try f.Seek(2, fs.SeekFrom.Start))
+        try f.Write("--")
+        print(try f.Position())
+        // past the end: 0 bytes there; a write there makes the file longer with zero bytes between
+        string none = string("")
+        print(try f.ReadAt(ref none, 8, 100))
+        try f.WriteAt("end", 24)
+        try f.Close()
+        string all = try fs.ReadAll(path.AsStr())
+        print(all.Length())
+        string shown = string("")
+        for (unsigned long i = 0; i < all.Length(); i++) {
+            unsigned char c = all.AsStr()[i]
+            if (c == 0) {
+                shown.Append(".")
+            } else {
+                shown.PushByte(c)
+            }
+        }
+        print(shown.AsStr())
+    } catch (os.IoError e) {
+        Failed("seek", e)
+    }
+    // a position before the start
+    try {
+        fs.File f = try fs.Open(path.AsStr())
+        try f.Seek(-1, fs.SeekFrom.Start)
+        print("not reached")
+    } catch (os.IoError e) {
+        Failed("Seek before the start", e)
+    }
+    // a File that is not open
+    try {
+        fs.File f = fs.File()
+        string out = string("")
+        try f.ReadAt(ref out, 1, 0)
+        print("not reached")
+    } catch (os.IoError e) {
+        Failed("ReadAt of a closed File", e)
+    }
+    try { try fs.Remove(path.AsStr()) } catch (os.IoError e) { Failed("Remove", e) }
+}

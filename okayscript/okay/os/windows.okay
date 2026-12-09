@@ -45,6 +45,8 @@ extern "C" {
     function WaitForSingleObject(unsigned long handle, unsigned int ms) -> unsigned int
     function GetExitCodeProcess(unsigned long process, ptr<unsigned int> code) -> int
     function TerminateProcess(unsigned long process, unsigned int code) -> int
+    function SetEnvironmentVariableW(ptr<unsigned short> name, ptr<unsigned short> value) -> int
+    function SetFilePointerEx(unsigned long file, long distance, ptr<long> position, unsigned int method) -> int
 }
 
 const unsigned long kInvalidHandle = 18446744073709551615  // INVALID_HANDLE_VALUE, (HANDLE)-1
@@ -78,6 +80,7 @@ function Errno() -> long {
         206 => return -36   // ERROR_FILENAME_EXCED_RANGE: ENAMETOOLONG
         267 => return -20   // ERROR_DIRECTORY: ENOTDIR
         4 => return -24     // ERROR_TOO_MANY_OPEN_FILES: EMFILE
+        131 => return -22   // ERROR_NEGATIVE_SEEK: EINVAL, as lseek(2) says of a position before the start
         _ => return -5
     }
 }
@@ -189,6 +192,56 @@ public function Env(string_view name, ref string out) -> bool {
     return false
 }
 
+// Can `name` be the name of a variable, and `value` its value? Not empty, no '=' in the name, no 0 byte in either
+// (the same rule as the Linux layer's).
+public function ValidVar(string_view name, string_view value) -> bool {
+    if (name.length == 0) {
+        return false
+    }
+    for (unsigned long i = 0; i < name.length; i++) {
+        if (name[i] == 61 || name[i] == 0) {
+            return false
+        }
+    }
+    for (unsigned long i = 0; i < value.length; i++) {
+        if (value[i] == 0) {
+            return false
+        }
+    }
+    return true
+}
+
+// SetEnvironmentVariableW(name, value): Windows keeps the process's environment, so Env, Environment and a program
+// started with Run (CreateProcessW with no environment of its own: a copy of ours) see the change. 0 or the error.
+public function SetEnv(string_view name, string_view value) -> long {
+    List<unsigned short> n = List<unsigned short>()
+    List<unsigned short> v = List<unsigned short>()
+    if (!ValidVar(name, value) || !Wide(name, ref n) || !Wide(value, ref v)) {
+        return -22
+    }
+    unsafe {
+        if (SetEnvironmentVariableW(Units(ref n), Units(ref v)) == 0) {
+            return Errno()
+        }
+    }
+    return 0
+}
+
+// SetEnvironmentVariableW(name, NULL) removes the variable; one that is not set is not an error here (as on Linux).
+public function UnsetEnv(string_view name) -> long {
+    List<unsigned short> n = List<unsigned short>()
+    if (!ValidVar(name, "") || !Wide(name, ref n)) {
+        return -22
+    }
+    unsafe {
+        if (SetEnvironmentVariableW(Units(ref n), 0 as ptr<unsigned short>) == 0) {
+            long e = Errno()
+            return if (GetLastError() == 203) 0 else e  // ERROR_ENVVAR_NOT_FOUND
+        }
+    }
+    return 0
+}
+
 // QueryPerformanceCounter's ticks as nanoseconds (split so that ticks * 1e9 cannot overflow).
 public function MonotonicNs() -> long {
     long count = 0
@@ -285,8 +338,15 @@ public function Stat(string_view path, ref long size, ref bool isDir, ref long m
     return if (!Wide(path, ref w)) -22 else Attributes(ref w, ref size, ref isDir, ref modifiedNs)
 }
 
+// The handle of standard input (0), output (1) or error (2): GetStdHandle(STD_INPUT_HANDLE -10, -11, -12).
+public function StdHandle(long which) -> long {
+    unsafe {
+        return GetStdHandle((4294967286 - which) as unsigned int) as long
+    }
+}
+
 // CreateFileW: mode 0 GENERIC_READ and OPEN_EXISTING; 1 GENERIC_WRITE and CREATE_ALWAYS (made or emptied); 2
-// FILE_APPEND_DATA and OPEN_ALWAYS (every write goes to the end). Others may read, write and delete it meanwhile
+// FILE_APPEND_DATA and OPEN_ALWAYS (every write goes to the end); 3 GENERIC_READ | GENERIC_WRITE and OPEN_ALWAYS. Others may read, write and delete it meanwhile
 // (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), as on Linux. A folder gives -21, as reading one does there.
 public function Open(string_view path, long mode) -> long {
     List<unsigned short> w = List<unsigned short>()
@@ -301,6 +361,12 @@ public function Open(string_view path, long mode) -> long {
     } else if (mode == 2) {
         access = 4           // FILE_APPEND_DATA
         disposition = 4      // OPEN_ALWAYS
+    } else if (mode == 3) {
+        access = 3221225472  // GENERIC_READ | GENERIC_WRITE
+        disposition = 4      // OPEN_ALWAYS
+    } else if (mode == 4) {
+        access = 3221225472  // GENERIC_READ | GENERIC_WRITE
+        disposition = 1      // CREATE_NEW: a new file only (ERROR_FILE_EXISTS when it is there)
     }
     unsigned long h = 0
     unsafe {
@@ -346,6 +412,50 @@ public function Close(long file) -> long {
         }
     }
     return 0
+}
+
+// SetFilePointerEx with FILE_BEGIN (0), FILE_CURRENT (1) or FILE_END (2), the same numbers as lseek's whence: the new
+// position, or the error (ERROR_NEGATIVE_SEEK is -22).
+public function Seek(long file, long offset, long from) -> long {
+    long at = 0
+    unsafe {
+        if (SetFilePointerEx(file as unsigned long, offset, &at, from as unsigned int) == 0) {
+            return Errno()
+        }
+    }
+    return at
+}
+
+// Windows has no pread for a handle opened without FILE_FLAG_OVERLAPPED that leaves the position alone (ReadFile with
+// an OVERLAPPED offset moves it), so: the position kept, SetFilePointerEx to `offset`, ReadFile, the position put
+// back. Another thread that moves the same File's position meanwhile is not kept apart (Linux's pread is one call).
+public unsafe function ReadAt(long file, ptr<unsigned char> p, unsigned long n, unsigned long offset) -> long {
+    long was = Seek(file, 0, 1)
+    if (was < 0) {
+        return was
+    }
+    long r = Seek(file, offset as long, 0)
+    if (r < 0) {
+        return r
+    }
+    long got = Read(file, p, n)
+    Seek(file, was, 0)
+    return got
+}
+
+// WriteFile at `offset` the same way, the position put back after.
+public unsafe function WriteAt(long file, ptr<unsigned char> p, unsigned long n, unsigned long offset) -> long {
+    long was = Seek(file, 0, 1)
+    if (was < 0) {
+        return was
+    }
+    long r = Seek(file, offset as long, 0)
+    if (r < 0) {
+        return r
+    }
+    long done = Write(file, p, n)
+    Seek(file, was, 0)
+    return done
 }
 
 // CreateDirectoryW; ERROR_ALREADY_EXISTS is -17, a missing parent (ERROR_PATH_NOT_FOUND) -2.
@@ -461,10 +571,15 @@ public function ListDir(string_view path, ref List<string> names) -> long {
 // (GetExitCodeProcess). Its standard handles are ours (STARTF_USESTDHANDLES, inherited), except standard output with
 // `capture`: the write end of a pipe (CreatePipe with an inheritable SECURITY_ATTRIBUTES; our read end is made not
 // inheritable with SetHandleInformation), read here until the child's end closes (ERROR_BROKEN_PIPE).
-public function Run(string_view program, List<string> args, bool capture, ref string output) -> long {
+// With a `folder` that is not "", the program starts in that folder (CreateProcessW's lpCurrentDirectory).
+public function Run(string_view program, List<string> args, string_view folder, bool capture, ref string output) -> long {
     string line = cmdline.Join(program, args)
     List<unsigned short> w = List<unsigned short>()
     if (!Wide(line.AsStr(), ref w)) {
+        return -22
+    }
+    List<unsigned short> dir = List<unsigned short>()
+    if (folder.length > 0 && !Wide(folder, ref dir)) {
         return -22
     }
     unsigned long[3] security                  // SECURITY_ATTRIBUTES: nLength 24, no descriptor, bInheritHandle TRUE
@@ -490,7 +605,11 @@ public function Run(string_view program, List<string> args, bool capture, ref st
             SetHandleInformation(readEnd, 1, 0)
             startup[11] = writeEnd
         }
-        int ok = CreateProcessW(0 as ptr<unsigned short>, Units(ref w), 0, 0, 1, 0, 0, 0, &startup[0] as ptr<unsigned char>, &info[0] as ptr<unsigned char>)
+        unsigned long where = 0
+        if (folder.length > 0) {
+            where = Units(ref dir) as unsigned long
+        }
+        int ok = CreateProcessW(0 as ptr<unsigned short>, Units(ref w), 0, 0, 1, 0, 0, where, &startup[0] as ptr<unsigned char>, &info[0] as ptr<unsigned char>)
         long e = 0
         if (ok == 0) {
             e = Errno()
@@ -672,4 +791,20 @@ public function ChildRelease(long waitable) {
             CloseHandle(waitable as unsigned long)
         }
     }
+}
+
+// The folder for temporary files, in the order Microsoft's GetTempPath2W page gives: the TMP variable, TEMP,
+// USERPROFILE, then the Windows folder (SystemRoot, else C:\Windows); without the separator at the end.
+public function TempFolder(ref string out) {
+    foreach (name in ["TMP", "TEMP", "USERPROFILE", "SystemRoot"]) {
+        string v = string("")
+        if (Env(name, ref v) && v.Length() > 0) {
+            while (v.Length() > 3 && IsSeparator(v.AsStr()[v.Length() - 1])) {
+                v = string(v.AsStr()[0..v.Length() - 1])
+            }
+            out = v
+            return
+        }
+    }
+    out = string("C:\\Windows")
 }

@@ -343,8 +343,12 @@ function main() {
 ```
 
 Locks are a 32-bit word with three states (free, held, held with waiters); a thread that waits sleeps in the
-operating system (`futex` on Linux; an SRW lock and condition variable on Windows). There are no timed waits, no
-read-write locks and no recursive locking: locking a Mutex twice on one thread waits forever.
+operating system (`futex` on Linux; an SRW lock and condition variable on Windows). There is no recursive locking:
+locking a Mutex twice on one thread waits forever. Since 2026-12-06 `okay.sync` also has timed waits
+(`Mutex.LockFor(ms)`, `TryLock()`; check the Guard's `Held()`), `Condition` (`Wait`, `WaitFor`, `NotifyAll`,
+`NotifyOne`), `Once`, `WaitGroup` and `RwLock<T>` (many readers or one writer), and `okay.thread` has `Pool` (fixed
+worker threads with `pool.Gather` and `pool.Each`, the same lambda rules as `thread.Gather` and `thread.Each`). See
+[Standard Library Reference](Standard-Library-Reference#okaysync).
 
 ## Channel
 
@@ -392,6 +396,33 @@ print(c.Join())
 
 ```output
 692
+```
+
+**Without waiting, or waiting a limited time** (design note 118, **Implemented** on all three targets; on linux-arm64 in
+the project's simulator, on windows-x64 through the stand-ins):
+
+- `TrySend(value)` sends only if there is room now; `SendFor(value, ms)` waits at most `ms` milliseconds for room. Both
+  give `false` when they did not send (full, or closed), and the value is cleaned up then, as `Send` does after
+  `Close`: keep a copy if it must be sent again.
+- `TryReceive(ref out)` takes an item only if one is there now; `ReceiveFor(ref out, ms)` waits at most `ms`
+  milliseconds. Both give `false` when nothing came (`Closed()` tells an empty open channel from a closed one).
+- `Length()` is how many items wait now (others change it at once: for reports, not decisions).
+
+```okayscript run
+import okay.sync
+
+sync.Channel<long> c = sync.Channel<long>(1)
+print($"{c.TrySend(1)} {c.TrySend(2)} {c.SendFor(3, 10)}")
+long v = 0
+print($"{c.TryReceive(ref v)} {v} {c.ReceiveFor(ref v, 10)} {c.Closed()}")
+c.Close()
+print($"{c.ReceiveFor(ref v, 60000)} {c.Closed()}")
+```
+
+```output
+true false false
+true 1 false false
+false true
 ```
 
 ## Shared
@@ -1259,9 +1290,10 @@ engine test `test_scripting_examples` plays the shipped scene.)
 - `async` tasks reusing the `Scope` shape (owner default 11 of the expressiveness plan); async methods; `await` inside
   a larger expression in compiled code; I/O completion ports and io_uring (async files and programs use a blocking
   pool), timeouts and UDP for the async socket calls.
-- Starting a structured task costs a new OS thread each time (a stack from `mmap`); a pool of reusable threads is not
-  done.
-- `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (a jobs system).
+- Starting a structured task costs a new OS thread each time (a stack from `mmap`); `thread.Pool` reuses its workers,
+  but `Scope` does not use a pool.
+- A `Mutex` or `RwLock` passed to a function as a plain parameter is copied (the function locks its own copy): use a
+  module variable, a `Shared`, or the lock from a lambda of `Gather`, `Each`, `Scope` or a Pool.
 - Thread-local variables that need cleanup.
 - In objects: stopping okay.async's threads (they run until the process ends); a shared library loaded with `dlopen`
   that uses `threadlocal` relies on the C library's spare static TLS room (initial-exec model, design note 96); real

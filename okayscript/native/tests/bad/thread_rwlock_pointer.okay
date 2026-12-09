@@ -1,0 +1,8 @@
+module thread_rwlock_pointer
+import okay.sync
+
+// An RwLock's data is read by many threads and handed between them: a raw pointer is not checked across threads.
+sync.RwLock<ptr<unsigned char>> l
+
+function main() {
+}

@@ -729,15 +729,14 @@ std::vector<PausedButton> PausedButtons(bool openIts, bool stopPlay) {
     if (stopPlay) b.push_back({"Stop Play", "Stop Play", "Stop the game"});
     return b;
 }
-float SmallButtonW(const char* label) { return UI::CalcTextWidth(label) + 12.0f; }   // OkayUI's SmallButton: the text and 6 px a side
 }  // namespace
 
 PausedBarFit VisualScriptApp::Impl::pausedBarFit(float W) const {
     const vsed::VsDebugView& dv = vsed::DebugView();
     std::vector<float> longW, shortW;
     for (const PausedButton& b : PausedButtons(dv.key != vsed::State().g.path, (bool)cfg.stopPlay)) {
-        longW.push_back(SmallButtonW(b.label));
-        shortW.push_back(SmallButtonW(b.brief));
+        longW.push_back(SmallButtonWidth(b.label));
+        shortW.push_back(SmallButtonWidth(b.brief));
     }
     return FitPausedBar(longW, shortW, px(6.0f), W, px(10.0f), px(160.0f));
 }
@@ -768,7 +767,7 @@ void VisualScriptApp::Impl::drawDebugBar(float X, float Y, float W, float h) {
             UI::SetCursorScreenPos(UI::Vec2(bx, by));
             const std::string label = std::string(fit.shortLabels ? b.brief : b.label) + "##vsapp_dbg" + std::to_string(i);
             const bool hit = UI::SmallButton(label.c_str());
-            debugButtons.push_back(Rect{bx, by, bx + SmallButtonW(fit.shortLabels ? b.brief : b.label), by + bh});
+            debugButtons.push_back(Rect{bx, by, bx + SmallButtonWidth(fit.shortLabels ? b.brief : b.label), by + bh});
             if (UI::IsItemHovered()) UI::SetTooltip("%s", b.tip);
             if (!hit) continue;
             const std::string what = b.label;
@@ -1047,6 +1046,9 @@ void VisualScriptApp::Impl::followCustomNodes(bool rescan) {
 
 void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     struct InFrame { bool& b; explicit InFrame(bool& x) : b(x) { b = true; } ~InFrame() { b = false; } } inFrameScope(inFrame);
+    app = Rect{X, Y, X + W, Y + H};
+    lastMenu = Rect{};      // what a test reads back of this frame: set again when drawn
+    pickRows.clear();
     pumpWork(cfg.workBudgetMs);   // the loading bars' work: a slice of it every frame
     const bool modal = modalOpen();
     // UI round 23 (VS-19): the canvas has the keys from the start, and takes them back when a graph is opened or made, a dialog
@@ -1172,6 +1174,14 @@ void VisualScriptApp::OpenPalette(float worldX, float worldY) {
 }
 bool VisualScriptApp::PaletteOpen() const { return m->palOpen; }
 int VisualScriptApp::PaletteFirstShown() const { return m->palFirst; }
+bool VisualScriptApp::MenuOnScreen(float& x0, float& y0, float& x1, float& y1, bool& scrolls) const {
+    const Impl::Rect& r = m->lastMenu;
+    if (r.x1 <= r.x0) return false;
+    x0 = r.x0; y0 = r.y0; x1 = r.x1; y1 = r.y1; scrolls = m->lastMenuScrolls;
+    return true;
+}
+std::vector<std::string> VisualScriptApp::PickerRows() const { return m->pickRows; }
+std::string VisualScriptApp::PickerQuery() const { return m->pickQ; }
 bool VisualScriptApp::PausedButtonOnScreen(int i, float& x0, float& y0, float& x1, float& y1) const {
     if (i < 0 || i >= (int)m->debugButtons.size() || !vsed::DebugView().stopped) return false;
     const Impl::Rect& r = m->debugButtons[(std::size_t)i];

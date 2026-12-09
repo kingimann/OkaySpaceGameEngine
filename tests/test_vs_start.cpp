@@ -69,6 +69,36 @@ int main() {
     }
     CHECK(VsStartLayout(0, 800, 600).empty());
 
+    // UI round 24 (audit item VS-12): the columns follow the width (4, 2 or 1; a card at least 180 px times the scale) and the sizes
+    // follow the UI scale; in a wide canvas at 100% every card is where it was before.
+    {
+        auto cols = [](const std::vector<VsStartRect>& r) { int n = 0; for (const auto& q : r) if (q.y == r.front().y) ++n; return n; };
+        CHECK(cols(VsStartLayout(8, 1000, 700)) == 4);
+        CHECK(cols(VsStartLayout(8, 450, 700)) == 2);
+        CHECK(cols(VsStartLayout(8, 300, 900)) == 1);
+        CHECK(cols(VsStartLayout(8, 1400, 900, 110, 70, 4, 14, 1.5f)) == 4);
+        CHECK(cols(VsStartLayout(8, 1000, 900, 110, 70, 4, 14, 1.5f)) == 2);   // 4 cards of 180 x 1.5 do not fit in 1000 px
+        for (float w : {300.0f, 450.0f, 700.0f, 1000.0f, 1400.0f})
+            for (float sc : {1.0f, 1.5f}) {
+                const auto r = VsStartLayout(8, w, 900, 110, 70, 4, 14, sc);
+                for (const auto& q : r) CHECK(q.w >= std::min(180.0f * sc, w - 48.0f * sc) - 0.01f && q.x >= 0 && q.x + q.w <= w + 0.01f);
+            }
+        const auto big = VsStartLayout(8, 1400, 900, 110, 70, 4, 14, 1.5f), small = VsStartLayout(8, 1400, 900);
+        CHECK(big.front().w == 250.0f * 1.5f && small.front().w == 250.0f);
+        // the layout before round 24 at 1000 and 1400 px, 100%
+        for (float w : {1000.0f, 1400.0f}) {
+            const float h = 700.0f, gap = 14.0f;
+            const int c = 4, rows = 2;
+            const float cw = std::max(std::min(250.0f, (w - 48.0f - gap * (c - 1)) / (float)c), 60.0f);
+            const float ch = std::max(std::min(150.0f, (h - 110.0f - 70.0f - gap * (rows - 1)) / (float)rows), 50.0f);
+            const float x0 = (w - (cw * c + gap * (c - 1))) * 0.5f, y0 = std::max(110.0f, (h - (ch * rows + gap)) * 0.5f - 10.0f);
+            const auto r = VsStartLayout(8, w, h);
+            CHECK(r.size() == 8);
+            for (int i = 0; i < (int)r.size(); ++i)
+                CHECK(r[(std::size_t)i].x == x0 + (i % c) * (cw + gap) && r[(std::size_t)i].y == y0 + (i / c) * (ch + gap) && r[(std::size_t)i].w == cw && r[(std::size_t)i].h == ch);
+        }
+    }
+
     // What is remembered: text round trip, bad lines ignored, a file round trip.
     {
         VsUsagePrefs p; p.hideStart = true; p.hintsDone = 5;

@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <set>
@@ -125,6 +126,30 @@ inline PausedBarFit FitPausedBar(const std::vector<float>& longW, const std::vec
     f.textRoom = std::max(0.0f, W - 2.0f * pad);
     return f;
 }
+/// UI round 24 (audit items VS-09, VS-16): a right-click menu's box. Its rows are `contentH` tall and it is `w` wide; asked for at
+/// (px, py), it is kept inside the area (ax0, ay0)-(ax1, ay1) less `margin`: moved left or up, and when the rows are taller than the
+/// area, cut to the area's height (`scrolls`: its rows then scroll).
+struct MenuBoxFit { float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f; bool scrolls = false; };
+inline MenuBoxFit FitMenuBox(float px, float py, float w, float contentH, float ax0, float ay0, float ax1, float ay1, float margin) {
+    MenuBoxFit f;
+    const float roomW = std::max(1.0f, ax1 - ax0 - 2.0f * margin), roomH = std::max(1.0f, ay1 - ay0 - 2.0f * margin);
+    f.w = std::min(w, roomW);
+    f.h = std::min(contentH, roomH);
+    f.scrolls = contentH > f.h + 0.5f;
+    f.x = std::clamp(px, ax0 + margin, ax0 + margin + roomW - f.w);
+    f.y = std::clamp(py, ay0 + margin, ay0 + margin + roomH - f.h);
+    return f;
+}
+/// OkayUI's SmallButton width for `label`: its text and 6 px a side (okayui/src/OkayUI.cpp SmallButton).
+inline float SmallButtonWidth(const char* label) { return UI::CalcTextWidth(label) + 12.0f; }
+/// UI round 24 (audit item VS-22): what a row `width` wide leaves for a field after `buttons` (their widths), with `gap` before each.
+inline float RestOfRow(float width, std::initializer_list<float> buttons, float gap) {
+    float rest = width;
+    for (float b : buttons) rest -= b + gap;
+    return std::max(40.0f, rest);
+}
+/// A menu row that starts with this is a heading: drawn dim, never picked (menuBox).
+constexpr const char* kMenuHeading = "\x02";
 /// The file name of a path ("Untitled" for none).
 inline std::string FileName(const std::string& path) {
     return path.empty() ? std::string("Untitled") : fs::u8path(path).filename().u8string();
@@ -298,6 +323,13 @@ struct VisualScriptApp::Impl {
     bool attachSelected();
     void toggleBreakpointOn(int id);   // a breakpoint on a step (said in words when it cannot go there)
     int menuBox(const std::string& id, float px, float py, const std::vector<std::string>& rows, bool& close);
+    Rect app;                                     // the app's rectangle this frame (menus are kept inside it)
+    std::map<std::string, float> menuScroll;      // each menu's scroll (pixels)
+    Rect lastMenu;                                // the last menu drawn (tests)
+    bool lastMenuScrolls = false;
+    char pickQ[64] = "";                          // the object / file picker's search (emptied each time a picker opens)
+    bool pickFocus = false;                       // the picker's search field takes the keyboard once it opens
+    std::vector<std::string> pickRows;            // the picker's rows as last drawn (tests)
     bool connectFrom(int node, std::size_t row);
     bool AddNextStepAt(std::size_t index);
     bool TryBlock();

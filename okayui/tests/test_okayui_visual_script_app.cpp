@@ -1167,6 +1167,118 @@ int main() {
     CHECK(okayscriptide::CountOf(1, "wire", "wires") == "1 wire");
     CHECK(okayscriptide::CountOf(2, "wire", "wires") == "2 wires");
 
+    // ---- UI round 24 (group 6): right-click menus, the slot pickers, the start cards, the Details pane ----
+    // VS-09, VS-16: a menu stays inside the app; one taller than the app is cut to it and scrolls
+    {
+        const vsapp::detail::MenuBoxFit a = vsapp::detail::FitMenuBox(900.0f, 700.0f, 270.0f, 17 * 33.0f + 12.0f, 0, 0, 1000, 800, 6.0f);
+        CHECK(a.x >= 6.0f && a.x + a.w <= 994.0f && a.y >= 6.0f && a.y + a.h <= 794.0f && !a.scrolls && a.h == 17 * 33.0f + 12.0f);
+        const vsapp::detail::MenuBoxFit b = vsapp::detail::FitMenuBox(100.0f, 300.0f, 270.0f, 30 * 33.0f + 12.0f, 0, 0, 1000, 800, 6.0f);
+        CHECK(b.y >= 6.0f && b.y + b.h <= 794.0f + 0.01f && b.scrolls);
+        // drawn: a block's menu opened near the bottom of an 800 px tall app at 150%
+        vsed::Session() = vsed::VsSession{};
+        const float W = 1000, H = 800;
+        Sim sim(W, H);
+        vsapp::VisualScriptApp::Config c = cfg;
+        c.settingsPath.clear();
+        c.idPrefix = "##test_vs_menus";
+        vsapp::VisualScriptApp app(c);
+        app.SetUiScale(1.5f);
+        auto ui = [&] { app.Frame(0, 0, W, H); };
+        app.NewGraph(true);
+        app.FinishWork();
+        sim.Move(5, H - 5);
+        sim.Frames(3, ui);
+        const int blk = app.Active().g.nodes.front().id;
+        CHECK(app.NodeMenuRows(blk).size() >= 12);
+        app.OpenNodeMenu(blk, 300, H - 40);
+        sim.Frames(2, ui);
+        float m0 = 0, m1 = 0, m2 = 0, m3 = 0;
+        bool scrolls = false;
+        CHECK(app.MenuOnScreen(m0, m1, m2, m3, scrolls));
+        CHECK(m0 >= 0 && m1 >= 0 && m2 <= W && m3 <= H);
+        if (std::getenv("OKAY_SHOT_DIR")) WritePng(std::string(std::getenv("OKAY_SHOT_DIR")) + "/vs_block_menu_800_150.png", Picture(sim, 24, 26, 31));
+        Tap(sim, UI::KeyId_Escape, ui);
+        // a heading row (Connect to...'s first) cannot be picked: clicking it keeps the menu and opens nothing
+        CHECK(app.PickNodeMenuRow(blk, "Connect to..."));
+        sim.Frames(2, ui);
+        CHECK(app.MenuOnScreen(m0, m1, m2, m3, scrolls));
+        app.ShowSideTab(0);
+        sim.Frames(1, ui);
+        sim.Click(m0 + 40.0f, m1 + 4.0f * 1.5f + (UI::GetTextLineHeight() + 9.0f) * 0.5f, ui);
+        CHECK(app.MenuOnScreen(m0, m1, m2, m3, scrolls));
+        CHECK(!app.PaletteOpen());
+        Tap(sim, UI::KeyId_Escape, ui);
+
+        // VS-10: with no scene (the program) the object picker offers "Find ... by name" after typing; the next picker opened starts
+        // with an empty search
+        int move = -1;
+        for (const auto& n : app.Active().g.nodes) if (n.type == "Translate") move = n.id;
+        CHECK(move >= 0);
+        app.Active().sel = {move}; app.Active().selected = move;
+        app.SetUiScale(1.0f);
+        sim.Frames(3, ui);
+        float f0 = 0, f1 = 0, f2 = 0, f3 = 0;
+        std::string slot;
+        for (int pin = 0; pin < 6 && slot.empty(); ++pin)
+            if (app.FieldOnScreen("pin" + std::to_string(move) + "_" + std::to_string(pin), f0, f1, f2, f3) &&
+                vsed::VsInPinType(app.Active().g, move, pin) == okay::vs::PinType::Object)
+                slot = "pin" + std::to_string(move) + "_" + std::to_string(pin);
+        CHECK(!slot.empty());
+        if (!slot.empty()) {
+            CHECK(app.FieldOnScreen(slot, f0, f1, f2, f3));
+            sim.Click(f0 + 20.0f, (f1 + f3) * 0.5f, ui);
+            sim.Frames(1, ui);
+            sim.Type("ship");
+            sim.Frames(2, ui);
+            const std::vector<std::string> rows = app.PickerRows();
+            bool find = false;
+            for (const std::string& r : rows) if (r == "Find \"ship\" by name") find = true;
+            CHECK(find);
+            CHECK(app.PickerQuery() == "ship");
+            Tap(sim, UI::KeyId_Escape, ui);
+            sim.Frames(1, ui);
+            CHECK(app.FieldOnScreen(slot, f0, f1, f2, f3));
+            sim.Click(f0 + 20.0f, (f1 + f3) * 0.5f, ui);
+            sim.Frames(1, ui);
+            CHECK(app.PickerQuery().empty());   // opened again: an empty search, so every row shows
+            CHECK(app.PickerRows().size() >= 2);
+            Tap(sim, UI::KeyId_Escape, ui);
+        }
+    }
+    // VS-22: the quick block's name field takes what its two measured buttons leave
+    {
+        Sim sim(400, 200);
+        sim.Frame([&] {
+            for (float sc : {1.0f, 1.5f}) {
+                const float width = 300.0f * sc, gap = 4.0f * sc;
+                const float a = vsapp::detail::SmallButtonWidth("v"), b = vsapp::detail::SmallButtonWidth("Only me");
+                const float box = vsapp::detail::RestOfRow(width, {a, b}, gap);
+                CHECK(std::fabs(box + a + b + 2.0f * gap - width) < 0.01f);
+            }
+        });
+    }
+    // VS-12: the start cards in a narrow window and at 150% (pictures only; the layout's numbers are in tests/test_vs_start.cpp)
+    for (float sc : {1.0f, 1.5f}) {
+        vsed::Session() = vsed::VsSession{};
+        const float W = 640, H = 600;
+        Sim sim(W, H);
+        vsapp::VisualScriptApp::Config c = cfg;
+        c.settingsPath.clear();
+        c.idPrefix = "##test_vs_cards";
+        vsapp::VisualScriptApp app(c);
+        app.SetUiScale(sc);
+        auto ui = [&] { app.Frame(0, 0, W, H); };
+        app.NewGraph(false);
+        app.FinishWork();
+        sim.Move(5, H - 5);
+        sim.Frames(3, ui);
+        CHECK(app.StartCardsShown());
+        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        for (int i = 0; app.StartCardOnScreen(i, x0, y0, x1, y1); ++i) CHECK(x0 >= 0.0f && x1 <= W && x1 - x0 >= 60.0f * sc);
+        if (std::getenv("OKAY_SHOT_DIR"))
+            WritePng(std::string(std::getenv("OKAY_SHOT_DIR")) + "/vs_start_cards_640_" + std::to_string((int)(sc * 100)) + ".png", Picture(sim, 24, 26, 31));
+    }
+
     // ---- closing the tab on screen with a click inside the frame (crash 9189c5556c2cf192) ----
     // The tab's x (or a middle click) closes it while the app draws the tabs; the end of that same frame then tracked undo on the
     // tab the frame started with, which was gone: freed memory read as a graph (the report: memcmp reading 0xFFFFFFFFFFFFFFFF in

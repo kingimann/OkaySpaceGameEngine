@@ -258,6 +258,12 @@ public:
     /// Where the paused game's bar drew its button `i` last frame (Open Its Graph when shown, Continue, Step, Step Into, Step Out, Stop
     /// Play when the host has it). False when not drawn.
     bool PausedButtonOnScreen(int i, float& x0, float& y0, float& x1, float& y1) const;
+    /// The right-click menu drawn last frame (a block's, a tab's, a comment frame's, Connect to...): where, and whether its rows
+    /// scroll (they are taller than the app). False when no menu was drawn.
+    bool MenuOnScreen(float& x0, float& y0, float& x1, float& y1, bool& scrolls) const;
+    /// The rows of an object or file picker opened from a block's slot, as drawn last frame (empty when none is open), and its search.
+    std::vector<std::string> PickerRows() const;
+    std::string PickerQuery() const;
 
     // ---- loading bars ----
     /// The work running now, one bar each: loading a large graph ("n of N nodes", then its wires), checking a large graph ("n of N

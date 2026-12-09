@@ -2,62 +2,62 @@
 #ob 1 ids 26 s 4
 decl score Number scene "1"
 node 1 OnUpdate
-pos 1 1184 82
+pos 1 1224 82
 entry OnUpdate 1
 node 2 Key "right exact"
 pos 2 64 82
 node 3 Key "right exact"
-pos 3 64 186
+pos 3 64 226
 node 4 Or
-pos 4 344 82
+pos 4 354 82
 node 5 Key "left exact"
-pos 5 64 290
+pos 5 64 370
 node 6 Key "left exact"
-pos 6 64 394
+pos 6 64 514
 node 7 Or
-pos 7 344 210
+pos 7 354 222
 node 8 Sub
-pos 8 624 82
+pos 8 644 82
 node 9 Mul
 default 9 1 5
-pos 9 904 82
+pos 9 934 82
 node 10 FrameTime
-pos 10 904 210
+pos 10 934 222
 node 11 Mul
-pos 11 1184 186
+pos 11 1224 196
 node 12 Key "up exact"
-pos 12 64 498
+pos 12 64 658
 node 13 Key "up exact"
-pos 13 64 602
+pos 13 64 802
 node 14 Or
-pos 14 344 338
+pos 14 354 362
 node 15 Key "down exact"
-pos 15 64 706
+pos 15 64 946
 node 16 Key "down exact"
-pos 16 64 810
+pos 16 64 1090
 node 17 Or
-pos 17 344 466
+pos 17 354 502
 node 18 Sub
-pos 18 624 210
+pos 18 644 222
 node 19 Mul
 default 19 1 5
-pos 19 904 314
+pos 19 934 336
 node 20 Mul
-pos 20 1184 314
+pos 20 1224 336
 node 21 MoveByXYZ
 default 21 2 0
-pos 21 1464 82
+pos 21 1514 82
 node 22 OnOverlapBegin
-pos 22 64 1106
+pos 22 64 1428
 entry OnOverlapBegin 22
 node 23 AddSceneVar score
 default 23 0 3
-pos 23 344 1106
+pos 23 354 1428
 node 24 SetOn self
 default 24 0 0
-pos 24 904 1106
+pos 24 934 1428
 node 25 PlaySound
-pos 25 624 1106
+pos 25 644 1428
 exec 1 0 21
 exec 22 0 23
 exec 23 0 25
@@ -82,8 +82,8 @@ data 20 0 19 0
 data 20 1 10 0
 data 21 0 11 0
 data 21 1 20 0
-comment 40 40 1668 944 2 "Move with keys: arrows, 5 steps a second"
-comment 40 1064 1108 168 1 "Collect: gives 3 point(s), then hides"
+comment 40 40 1728 1266 2 "Move with keys: arrows, 5 steps a second"
+comment 40 1386 1148 236 1 "Collect: gives 3 point(s), then hides"
 #ob section s1 okay.core/move.keys 1 "axes=all;keys=arrows;speed=5" parts -
 #ob node 1 s1 u OnUpdate live "" ""
 #ob node 2 s1 ra Key live "right exact" ""
@@ -127,7 +127,7 @@ comment 40 1064 1108 168 1 "Collect: gives 3 point(s), then hides"
 #ob wire s1 w t 0 f 0 live
 #ob wire s1 w t 1 k 0 live
 #ob wire s1 x u 0 t live
-#ob frame s1 0 40 40 1668 944 "Move with keys: arrows, 5 steps a second" 3b1c
+#ob frame s1 0 40 40 1728 1266 "Move with keys: arrows, 5 steps a second" 25c7
 #ob section s2 okay.core/score.keep 1 "start=1" parts -
 #ob section s3 okay.core/pickup.score 1 "points=3;sound=yes;who=anything" parts Trigger,Audio
 #ob node 22 s3 touch OnOverlapBegin live "" ""
@@ -137,5 +137,5 @@ comment 40 1064 1108 168 1 "Collect: gives 3 point(s), then hides"
 #ob wire s3 x touch 0 add live
 #ob wire s3 x add 0 play live
 #ob wire s3 x play 0 hide live
-#ob frame s3 1 40 1064 1108 168 "Collect: gives 3 point(s), then hides" 2242
+#ob frame s3 1 40 1386 1148 236 "Collect: gives 3 point(s), then hides" 1c3e
 #ob var score.total scene score s2,s3 "1"

@@ -1,33 +1,33 @@
 # OkayVS graph (edited in the Visual Script editor)
 #ob 1 ids 13 s 2
 node 1 OnUpdate
-pos 1 1184 82
+pos 1 1224 82
 entry OnUpdate 1
 node 2 Key "d exact"
 pos 2 64 82
 node 3 Key "d exact"
-pos 3 64 186
+pos 3 64 226
 node 4 Or
-pos 4 344 82
+pos 4 354 82
 node 5 Key "a exact"
-pos 5 64 290
+pos 5 64 370
 node 6 Key "a exact"
-pos 6 64 394
+pos 6 64 514
 node 7 Or
-pos 7 344 210
+pos 7 354 222
 node 8 Sub
-pos 8 624 82
+pos 8 644 82
 node 9 Mul
 default 9 1 3
-pos 9 904 82
+pos 9 934 82
 node 10 FrameTime
-pos 10 904 210
+pos 10 934 222
 node 11 Mul
-pos 11 1184 186
+pos 11 1224 196
 node 12 MoveByXYZ
 default 12 1 0
 default 12 2 0
-pos 12 1464 82
+pos 12 1514 82
 exec 1 0 12
 data 4 0 2 0
 data 4 1 3 0
@@ -39,7 +39,7 @@ data 9 0 8 0
 data 11 0 9 0
 data 11 1 10 0
 data 12 0 11 0
-comment 40 40 1668 528 2 "Move with keys: wasd, 3 steps a second"
+comment 40 40 1728 690 2 "Move with keys: wasd, 3 steps a second"
 #ob section s1 okay.core/move.keys 1 "axes=lr;keys=wasd;speed=3" parts -
 #ob node 1 s1 u OnUpdate live "" ""
 #ob node 2 s1 ra Key live "d exact" ""
@@ -64,4 +64,4 @@ comment 40 40 1668 528 2 "Move with keys: wasd, 3 steps a second"
 #ob wire s1 w f 1 e 0 live
 #ob wire s1 w t 0 f 0 live
 #ob wire s1 x u 0 t live
-#ob frame s1 0 40 40 1668 528 "Move with keys: wasd, 3 steps a second" 49d3
+#ob frame s1 0 40 40 1728 690 "Move with keys: wasd, 3 steps a second" c54d

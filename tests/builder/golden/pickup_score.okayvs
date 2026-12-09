@@ -6,16 +6,16 @@ pos 1 64 82
 entry OnOverlapBegin 1
 node 2 AddSceneVar score
 default 2 0 2
-pos 2 344 82
+pos 2 354 82
 node 3 SetOn self
 default 3 0 0
-pos 3 904 82
+pos 3 934 82
 node 4 PlaySound
-pos 4 624 82
+pos 4 644 82
 exec 1 0 2
 exec 2 0 4
 exec 4 0 3
-comment 40 40 1108 168 1 "Collect: gives 2 point(s), then hides"
+comment 40 40 1148 236 1 "Collect: gives 2 point(s), then hides"
 #ob section s1 okay.core/score.keep 1 "start=0" parts -
 #ob section s2 okay.core/pickup.score 1 "points=2;sound=yes;who=anything" parts Trigger,Audio
 #ob node 1 s2 touch OnOverlapBegin live "" ""
@@ -25,5 +25,5 @@ comment 40 40 1108 168 1 "Collect: gives 2 point(s), then hides"
 #ob wire s2 x touch 0 add live
 #ob wire s2 x add 0 play live
 #ob wire s2 x play 0 hide live
-#ob frame s2 0 40 40 1108 168 "Collect: gives 2 point(s), then hides" 72dc
+#ob frame s2 0 40 40 1148 236 "Collect: gives 2 point(s), then hides" ca4a
 #ob var score.total scene score s1,s2 "0"

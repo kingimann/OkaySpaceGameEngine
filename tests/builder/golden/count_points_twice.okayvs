@@ -5,32 +5,32 @@ decl counted_total_2 Number scene "0"
 node 1 FunctionStart "AddUp(amount: Number)"
 pos 1 64 82
 node 2 AddSceneVar counted_total
-pos 2 344 82
+pos 2 354 82
 node 3 OnStart
-pos 3 64 186
+pos 3 64 226
 entry OnStart 3
 node 4 CallFunction AddUp
 default 4 0 1
-pos 4 344 186
+pos 4 354 252
 node 5 CallFunction AddUp
 default 5 0 2
-pos 5 624 82
+pos 5 644 82
 node 6 CallFunction AddUp
 default 6 0 3
-pos 6 904 82
+pos 6 934 82
 node 7 FunctionStart "AddUp2(amount: Number)"
-pos 7 64 410
+pos 7 64 542
 node 8 AddSceneVar counted_total_2
-pos 8 344 410
+pos 8 354 542
 node 9 OnStart
-pos 9 64 514
+pos 9 64 686
 entry OnStart 9
 node 10 CallFunction AddUp2
 default 10 0 10
-pos 10 344 514
+pos 10 354 712
 node 11 CallFunction AddUp2
 default 11 0 20
-pos 11 624 410
+pos 11 644 542
 exec 1 0 2
 exec 4 0 5
 exec 5 0 6
@@ -40,8 +40,8 @@ exec 10 0 11
 exec 9 0 10
 data 2 0 1 0
 data 8 0 7 0
-comment 40 40 1108 248 5 "Count points: 1;2;3"
-comment 40 368 828 248 5 "Count points: 10;20"
+comment 40 40 1148 380 5 "Count points: 1;2;3"
+comment 40 500 858 380 5 "Count points: 10;20"
 #ob section s1 test/count.points 1 "amounts=1\\;2\\;3" parts -
 #ob var total scene counted_total s1 "0" private
 #ob node 1 s1 AddUp FunctionStart live "AddUp(amount: Number)" ""
@@ -55,7 +55,7 @@ comment 40 368 828 248 5 "Count points: 10;20"
 #ob wire s1 x call_1 0 call_2 live
 #ob wire s1 x call_2 0 call_3 live
 #ob wire s1 x start 0 call_1 live
-#ob frame s1 0 40 40 1108 248 "Count points: 1;2;3" ea0b
+#ob frame s1 0 40 40 1148 380 "Count points: 1;2;3" 41f5
 #ob section s2 test/count.points 1 "amounts=10\\;20" parts -
 #ob var total scene counted_total_2 s2 "0" private
 #ob node 7 s2 AddUp FunctionStart live "AddUp2(amount: Number)" ""
@@ -67,4 +67,4 @@ comment 40 368 828 248 5 "Count points: 10;20"
 #ob wire s2 x AddUp 0 add live
 #ob wire s2 x call_1 0 call_2 live
 #ob wire s2 x start 0 call_1 live
-#ob frame s2 1 40 368 828 248 "Count points: 10;20" 5cc0
+#ob frame s2 1 40 500 858 380 "Count points: 10;20" 0423

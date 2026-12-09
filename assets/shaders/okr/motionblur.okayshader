@@ -2,7 +2,8 @@
 // strongest motion around it (TAA's motion picture, motion.okayshader MODE 0: picture units, v = 0 at the bottom) scaled by
 // the shutter (0.5: half the frame time open), centred on the pixel, at most u_mb.y pixels long: its own motion, or a
 // moving neighbour's within 16 pixels, and then only the reads whose own smear reaches this pixel count (the rest keep its
-// colour), so a moving edge smears over the still background behind it too. Pixels with no surface (the sky) do not move.
+// colour), so a moving edge smears over the still background behind it too. Pixels with no surface move by the sky's
+// motion (alpha 0.25: the camera's turning, SceneRenderer::DrawSkyMotion; round 8), or not at all (alpha 0).
 // Our own code, from the definition of a shutter integrating the image over its open time.
 shader "Okay/MotionBlur";
 program;
@@ -24,7 +25,7 @@ fragment {
     vec2 uv = v_uv;
     vec2 px = vec2(1.0) / u_mb.zw;   // one pixel in picture units
     vec4 mo = sampleLevel(motion, fl + uv * one, 0.0);
-    vec2 vc = mo.a > 0.5 ? mo.rg * u_mb.x : vec2(0.0);
+    vec2 vc = mo.a > 0.1 ? mo.rg * u_mb.x : vec2(0.0);
     float lc = length(vc * u_mb.zw);
     if (lc > u_mb.y) { vc *= u_mb.y / lc; lc = u_mb.y; }
     // The strongest motion around the pixel (24 probes: 8 directions at 3, 8 and 16 pixels): a still pixel next to a moving
@@ -38,7 +39,7 @@ fragment {
         float ang = (fk - ring * 8.0) * 0.7853982;
         vec2 pu = uv + vec2(cos(ang), sin(ang)) * rad * px;
         vec4 pm = sampleLevel(motion, fl + pu * one, 0.0);
-        vec2 pv = pm.a > 0.5 ? pm.rg * u_mb.x : vec2(0.0);
+        vec2 pv = pm.a > 0.1 ? pm.rg * u_mb.x : vec2(0.0);
         float pl = length(pv * u_mb.zw);
         if (pl > ln) { vn = pv; ln = pl; }
     }
@@ -50,7 +51,7 @@ fragment {
             float t = (k + 0.5) / 12.0 - 0.5;
             vec2 su = uv - vn * t;
             vec4 sm = sampleLevel(motion, fl + su * one, 0.0);
-            float sl = sm.a > 0.5 ? length(sm.rg * u_mb.x * u_mb.zw) : 0.0;
+            float sl = sm.a > 0.1 ? length(sm.rg * u_mb.x * u_mb.zw) : 0.0;
             // A read counts when this pixel moves itself, or when the read's own smear reaches this pixel; otherwise this
             // pixel's own colour stands in (a still background keeps its colour where nothing passed over it).
             bool counts = lc > 0.5 || sl * 0.5 >= abs(t) * ln;

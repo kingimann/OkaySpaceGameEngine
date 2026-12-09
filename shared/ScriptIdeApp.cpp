@@ -6,6 +6,7 @@
 // the OkayUI and OkayUI::CodeEdit interfaces; no code, names, icons or look from any other editor (rule 19a).
 #include "okay/UI/OkayUIDesign.hpp"
 #include "ScriptIdeAppImpl.hpp"
+#include "ScriptIdeRows.hpp"   // the menu row, tabs and status line grow when their text would be cut (UI round 10)
 
 #include "okay/Components/ScriptComponent.hpp"   // TestRunScript: the script on a sandbox object
 #include "okay/Scene/Scene.hpp"
@@ -396,7 +397,16 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
             drawHelpMenu();
             UI::EndMenuBar();
         }
-        if (W > 680) drawRunToolbar(X + W - runToolbarWidth(), Y, runToolbarWidth(), h, modalOpen());   // Run as, Run and Stop at the right
+        // Run as, Run and Stop at the right. At another UI scale than 1 (UI round 11) a narrow row gives the toolbar what the menu's
+        // words leave, its Run as list down to 110 px (times the scale), rather than hiding it.
+        float tw = runToolbarWidth();
+        bool showRun = W > sz.menuRunMinW;
+        if (!showRun && uiScale != 1.0f) {
+            const float words = UI::CalcTextWidth("FileEditGoViewRunInsertHelp") + 8.0f * px(16.0f);
+            tw = std::min(tw, W - words);
+            showRun = tw >= sz.runToolbarW - (sz.runAsW - px(110.0f));
+        }
+        if (showRun) drawRunToolbar(X + W - tw, Y, tw, h, modalOpen());
     }
     UI::End();
 }
@@ -410,7 +420,7 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
         dl->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + H), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         const std::string head = folder.empty() ? std::string("No folder open") : fs::u8path(folder).filename().u8string();
-        UI::TextUnformatted(Fit(head, W - (folder.empty() ? 16 : 72)).c_str());
+        UI::TextUnformatted(Fit(head, W - (folder.empty() ? 16 : px(72))).c_str());
         UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
         if (folder.empty()) {
             UI::TextDisabled("File > Open Folder");
@@ -421,11 +431,11 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
             // right-click menu has the same)
             {
                 const UI::Vec2 back = UI::GetCursorScreenPos();
-                const float bw = 22.0f, by = Y + 4;
-                UI::SetCursorScreenPos(UI::Vec2(X + W - 8 - bw * 2 - 4, by));
+                const float bw = sz.headButtonW, by = Y + px(4);
+                UI::SetCursorScreenPos(UI::Vec2(X + W - px(8) - bw * 2 - px(4), by));
                 if (UI::SmallButton("+##treenew") && !modal) UI::OpenPopup("##treenewpop");
                 if (UI::IsItemHovered()) UI::SetTooltip("New File or New Folder");
-                UI::SetCursorScreenPos(UI::Vec2(X + W - 8 - bw, by));
+                UI::SetCursorScreenPos(UI::Vec2(X + W - px(8) - bw, by));
                 UI::BeginDisabled(treeSel.empty() || !insideProject(treeSel));
                 if (UI::SmallButton("...##treemore") && !modal) UI::OpenPopup("##treemorepop");
                 UI::EndDisabled();
@@ -462,7 +472,7 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
                     if (hiddenBelow >= 0 && r.depth > hiddenBelow) continue;
                     hiddenBelow = -1;
                     const bool shut = r.folder && treeFilter[0] == 0 && collapsed.count(r.path) != 0;
-                    UI::Indent((float)r.depth * 12.0f);
+                    UI::Indent((float)r.depth * sz.treeIndent);
                     // Room for a chevron before the name; folders get the design's chevron (down when open) and every row
                     // faint indent guides under its parents' chevrons.
                     const std::string label = "      " + r.name + "##" + r.path;
@@ -479,13 +489,13 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
                         const UI::Rect ir = UI::GetItemRect();
                         const auto& tdl = UI::GetWindowDrawList();
                         const float cy = ir.y + ir.h * 0.5f;
-                        if (r.folder) UI::DrawChevron(tdl, UI::Vec2(ir.x + 15.0f, cy), 8.0f, shut ? 0 : 1, kDim);
+                        if (r.folder) UI::DrawChevron(tdl, UI::Vec2(ir.x + px(15.0f), cy), px(8.0f), shut ? 0 : 1, kDim);
                         for (int d = 0; d < r.depth; ++d) {
-                            const float gx = ir.x + 15.0f - 12.0f * (float)(r.depth - d);
+                            const float gx = ir.x + px(15.0f) - sz.treeIndent * (float)(r.depth - d);
                             tdl->AddLine(UI::Vec2(gx, ir.y), UI::Vec2(gx, ir.y + ir.h), (kLine & 0x00ffffffu) | 0xc0000000u, 1.0f);
                         }
                     }
-                    UI::Unindent((float)r.depth * 12.0f);
+                    UI::Unindent((float)r.depth * sz.treeIndent);
                     if (shut) hiddenBelow = r.depth;
                 }
                 if (rows.empty()) UI::TextDisabled(treeFilter[0] ? "Nothing matches" : "No scripts in this folder");
@@ -731,7 +741,7 @@ void ScriptIdeApp::Impl::drawGoToFile(float X, float Y, float W, float H) {
     if (UI::Begin((pre + "_goto").c_str(), X, Y, W, H)) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + H), Rgb(0, 0, 0, 90));
-        const float bw = std::min(560.0f, W - 40), bh = std::min(360.0f, H - 60);
+        const float bw = std::min(px(560.0f), W - 40), bh = std::min(px(360.0f), H - 60);
         const float bx = X + (W - bw) * 0.5f, by = Y + 40;
         dl->AddRectFilled(UI::Vec2(bx, by), UI::Vec2(bx + bw, by + bh), kPanel, 6.0f);
         dl->AddRect(UI::Vec2(bx, by), UI::Vec2(bx + bw, by + bh), kLine, 6.0f, 1.0f);
@@ -767,7 +777,7 @@ void ScriptIdeApp::Impl::drawOpenFolder(float X, float Y, float W, float H) {
     if (UI::Begin((pre + "_openfolder").c_str(), X, Y, W, H)) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + H), Rgb(0, 0, 0, 90));
-        const float bw = std::min(620.0f, W - 40), bh = 120.0f;
+        const float bw = std::min(px(620.0f), W - 40), bh = px(120.0f);
         const float bx = X + (W - bw) * 0.5f, by = Y + 60;
         dl->AddRectFilled(UI::Vec2(bx, by), UI::Vec2(bx + bw, by + bh), kPanel, 6.0f);
         dl->AddRect(UI::Vec2(bx, by), UI::Vec2(bx + bw, by + bh), kLine, 6.0f, 1.0f);
@@ -872,8 +882,14 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
 
     pumpWork(cfg.workBudgetMs);   // the loading bars' work: a slice of it every frame
     pumpRun();                    // a running program's new output
-    const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f + workHeight();
-    const float panelH = panel == P_None ? 0.0f : std::min(240.0f, std::max(120.0f, H * 0.3f));
+    // The menu row, the tab strip and the status line grow when their text would be cut (UI round 10, audit item 40, ScriptIdeRows.hpp):
+    // in the editor at 150% the text line is 27 px and the menu bar 48, so the 26 px menu row cut the menu's words in half.
+    const okayscriptide::FixedRows rows = okayscriptide::FitFixedRows(UI::GetTextLineHeight(), UI::GetFrameHeight());
+    // The other fixed sizes follow the host's UI scale (UI round 11, audit item 42, ScriptIdeRows.hpp): the same numbers at 1.
+    sz = okayscriptide::FitIdeSizes(uiScale, settings.codeFontPx);
+    fbRows = okayscriptide::FitFindBar(UI::GetFrameHeight(), uiScale);
+    const float menuH = rows.menu, tabH = rows.tabs, stH = rows.status, statusH = stH + workHeight();
+    const float panelH = panel == P_None ? 0.0f : std::min(sz.panelMax, std::max(sz.panelMin, H * 0.3f));
     const float treeW = sideWidthFor(W);   // the sidebar (ScriptIdeAppSide.cpp): a thin rail when it is collapsed
     const float bodyY = Y + menuH, bodyH = std::max(40.0f, H - menuH - statusH);
     drawMenu(X, Y, W, menuH);
@@ -886,8 +902,8 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (cfH > 0) drawConflict(cx, bodyY + tabH + fbH, cw, cfH, modal);
     if (panelH > 0) drawPanel(cx, bodyY + bodyH - panelH, cw, panelH, modal);
     if (settings.showTree && treeW > 0) drawSideSplitter(X + treeW, bodyY, bodyH, treeW, modal);   // over the code's edge, so it gets the pointer
-    if (statusH > 24.0f) drawWork(X, Y + H - statusH, W, statusH - 24.0f);
-    drawStatus(X, Y + H - 24.0f, W, 24.0f);
+    if (statusH > stH) drawWork(X, Y + H - statusH, W, statusH - stH);
+    drawStatus(X, Y + H - stH, W, stH);
     if (goOpen) drawGoToFile(X, Y, W, H);
     if (folderOpen) drawOpenFolder(X, Y, W, H);
     if (newOpen) drawNewScript(X, Y, W, H);
@@ -1001,5 +1017,12 @@ void ScriptIdeApp::CheckActiveNow() { if (Impl::Doc* d = m->activeDoc()) m->chec
 const std::string& ScriptIdeApp::Notice() const { return m->notice; }
 AppSettings& ScriptIdeApp::Settings() { return m->settings; }
 void ScriptIdeApp::ApplySettings() { for (auto& doc : m->docs) m->applyView(*doc); }
+void ScriptIdeApp::SetUiScale(float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    scale = std::min(scale, 8.0f);
+    if (scale == m->uiScale) return;
+    m->uiScale = scale;
+    for (auto& doc : m->docs) m->applyView(*doc);   // the code text at the new scale
+}
 
 } // namespace scriptide

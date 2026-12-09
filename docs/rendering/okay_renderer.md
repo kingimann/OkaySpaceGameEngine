@@ -131,20 +131,21 @@ has run here (no Vulkan driver, no Mac): unverified.
 | Views | What | Program |
 |---|---|---|
 | 0-3 | the sun's cascades in one depth atlas (`PlanShadows`; a cascade nothing in which moved is kept from the last frame and not drawn: the shadow cache, "Shadows: soft by distance, contact shadows, stable cascades, the cache"); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
-| 4-67 | spot / point / area light tiles, one view per tile (kept like the cascades when nothing in them moved), 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame view 4 is the traces' smoothing, 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `rtresolve`, `raytrace` MODE 4, `ddgi` |
-| 68 | the opaque scene's full-size distances drawn before the colour pass, when contact shadows run (`kEarlyDistView`; the water and the volumetric fog reuse them that frame) | `lineardepth` |
+| 4-67 | spot / point / area light tiles, one view per tile (kept like the cascades when nothing in them moved), 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame (at most 56 tiles then) 60-61 the water's normals and mirror rays (round 7, `kRtWaterNormalView`, `kRtWaterView`), 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `lit` `WATER` 2, `raytrace` MODE 1 `WATER`, MODE 4, `ddgi` |
+| 68 | in a ray-traced frame first the traces' smoothing (compute, `kRtResolveView`; view 4 until round 6); the opaque scene's full-size distances drawn before the colour pass, when contact shadows run (`kEarlyDistView`; the water and the volumetric fog reuse them that frame; copies of one mesh in one draw since round 7) | `rtresolve`; `lineardepth` (+ `INSTANCED`) |
 | 69 | the screen shadows (`kScreenShadowView`, round 6): per pixel the contact shadows toward the sun and the two strongest shadowed local lights, with last frame's AO carried to this frame's pixels, into the picture lit reads in its screenAo slot (this frame's: no lag) | `gtao` MODE 3 |
-| 70-72 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
-| 73 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
-| 74-78 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
+| 70 | the screen shadows' temporal smoothing (`kScreenShadowHistView`, round 7): last frame's smoothed picture read where each point was, clamped to this frame's 3 x 3 neighbourhood, blended in; lit reads this one | `gtao` MODE 4 |
+| 71-73 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
+| 74 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
+| 75-79 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
 | 0 (dispatches) | the FFT oceans of the visible Waters (section "Water"; one per distinct spectrum and time, up to 4): 16 compute dispatches each before the view's draws | `ocean` MODE 0, 1, 2 (compute) |
-| 79 | the opaque scene's full-size distances for the water when view 68 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
-| 80 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
-| 81 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
-| 82 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
-| 83+ | the motion / SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
-| 83+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
-| (after the post chain) | the Water surfaces' own motion into the motion picture (round 6; its depth kept, so what is in front hides them), when TAA runs | `motion` (`DEFORMED`) |
+| 80 | the opaque scene's full-size distances for the water when view 68 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
+| 81 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
+| 82 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
+| 83 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
+| 84+ | the motion / SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
+| 84+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
+| (after the post chain) | the Water surfaces' own motion into the motion picture (round 6; its depth kept, so what is in front hides them), when TAA runs and motion blur did not draw it already | `motion` (`DEFORMED`) |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
 | last - 2 | the occluders' small depth (`OcclusionCull`) | `lineardepth` |
@@ -1644,9 +1645,7 @@ underwater, `Water.hpp`/`.cpp`, `SceneRenderer`), no second copy.
   before 19.50, it took the Gerstner stand-in and no caustics); the same spectrum twice: 1 FFT. `Stats::oceanFfts`,
   `causticWaters`.
 
-**Not done:** ray-traced reflections on water (the trace passes keep 4 records a pixel; the see-through record is
-(sun share, 1, distance, 1) with no room for a colour, so it needs a fifth record, raytrace MODE 1 draws for the water
-and lit WATER reading it; left for its own round); the contact pre-pass draws items one by one (not instanced; the
+**Not done:** ray-traced reflections on water (done in round 7, below); the contact pre-pass draws items one by one (not instanced; the
 instancing unit test now turns contact shadows off), and the contact shadows have no temporal smoothing of their own
 (TAA smooths them); the water's motion is its mesh's (heave, its object), not the waves' travelling pattern, and motion
 blur does not see it; more than 4 spectra or 4 Waters a frame take the old fallbacks. Direct3D, Vulkan, Metal: unverified.
@@ -1655,6 +1654,60 @@ Written from: R. Fernando, "Percentage-Closer Soft Shadows" (2005) and the survi
 golden-ratio sequence for staggering (low-discrepancy sampling as generally described); the pinhole projection's
 derivative for the cube face's texel size; McGuire and Mara 2014 for the contact rays (as round 5); motion vectors as
 in motion.okayshader. Our own code; no other project's code read.
+
+## Round 7: ray-traced reflections on water, the water in motion blur, the distance pass instanced, smoothed contact shadows (branch `local/okayrenderer-r7`, 2026-12-08)
+
+**What existed:** rounds 5 and 6 above ("Ray tracing", "Water", "Round 6"); extended in place (raytrace, rtresolve, lit
+`WATER`, lineardepth, gtao, `SceneRenderer`, `PostPasses`), no second copy. Views from the clouds on moved up by 1 (table above).
+
+- **Ray-traced reflections on water.** The trace passes' results gain a fifth record per pixel (`kRtRecordsPerPixel`):
+  the nearest water surface's traced reflection (colour, 1 where its ray hit). It lives in the same buffer lit RAYTRACED
+  already reads (the light clusters' lists, or `m_rtOut`), so lit's CLUSTERED + RAYTRACED + WATER program stays at 13
+  textures + 3 buffers = 16 stages: no sampler was added, so none had to be freed (`okr_shaders` checks the 13 + 3 and
+  that the water reads one record more than plain lit). When a Water is in a traced frame, two extra passes run before
+  the resolve: lit `WATER 2` (the same water program, writing the normal it shades each pixel with: the waves per pixel,
+  the ripples) into an RGBA16F picture (view 60, `kRtWaterNormalView`), then raytrace `MODE 1 WATER` (one mirror ray per
+  water pixel along that normal, water's roughness 0.05, no SSR mask) into another (view 61, `kRtWaterView`). The resolve
+  (moved from view 4 to view 68, `kRtResolveView`, so it runs after both) writes the record; lit WATER mixes it over the
+  environment / probe by the share that hit, and its own screen-space march still goes on top where it hits. A water the
+  camera is under is not traced (from below lit WATER shows the air and mirrors the water). In a traced frame local
+  shadow tiles stop at 56 (views 60-61 are the water's). `Stats::rtWater`, `rtWaterDraws`.
+- **Motion blur sees the water.** `PostTargets::beforeMotionBlur`: the post chain calls the renderer just before motion
+  blur, after the ambient occlusion, and the Water surfaces' own motion is drawn into the motion picture there (the same
+  draw as round 6's, once a frame); TAA after the chain then reads it too (when motion blur is off it is drawn just
+  before TAA, as before). SSR and the AO still read the opaque scene under the water.
+- **The distance pass is instanced.** `lineardepth INSTANCED`; `DrawLinearDepth` draws through `DrawOpaqueItems` (the
+  trace passes' grouping by mesh entry), so the contact shadows' pre-pass (view 68), the water's and the fog's distances
+  and the occluders' picture draw copies of one mesh in one draw. `Stats::distanceDraws`, `distanceInstancedDraws`. The
+  `okay_renderer` instancing step runs with contact shadows on again: 24 cubes, 1 distance draw.
+- **Contact shadows smoothed over time.** `gtao MODE 4` (view 70, `kScreenShadowHistView`) right after MODE 3: last
+  frame's smoothed picture read where the pixel's point was then (last frame's view-projection), clamped to this frame's
+  3 x 3 minimum and maximum, and `ScreenSettings::contactHistory` (0.8) of it kept, less where the clamped history differs
+  from the 3 x 3 mean by 0.3 to 0.6, none past that. Two RGBA8 pictures swapped each frame; lit reads the newest. Started
+  again after a frame without it or a size change. `Stats::contactHistory`.
+
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb; each new check failed before the change):
+`okay_renderer_gl`: a red glowing block above the top of the view: the water at its mirror image is red 124 / 0 / 0
+traced, 2 / 2 / 2 without the rays (before: 2 / 2 / 2 traced too); rows with red: 16 flat, 69 with the ripples' normals
+(the rays follow lit's per-pixel normal), 0 without the rays. A sea of still waves moved 0.4 m a frame with motion blur
+and no TAA: the frame against the same without blur differs by 3.15 (before 0.00: the water was not in the motion
+picture), a still sea 0.00. Contact shadows without TAA on a still scene: the mean frame-to-frame change of a pixel around
+the cube 1.939 raw, 0.384 smoothed (before 1.966 and 1.921: no smoothing); the cube moved 0.3 m: on the first frame the shadow behind it
+reads 170 against 150 unsmoothed (open floor 208, the old spot 207.3: no ghost). `okay_renderer` (Noop): 1 distance draw of
+24 copies with contact shadows on (before: 24 draws, the check failed). `okr_shaders`: lit WATER 2, raytrace MODE 1 WATER,
+rtresolve's `rtWater`, lineardepth INSTANCED, gtao MODE 4 build in every target (5 new checks failed before).
+
+**Not done:** the waves' own travel in the motion vectors: lit WATER shades at each point's rest position, where the pattern
+is a sum of waves running at different speeds and ways (deep-water dispersion), so no single motion per pixel moves all of it;
+an estimate (the slopes' optical flow, exact for one wave) was not built; the motion picture keeps the mesh's own motion (the
+heave, the object). The water's traced reflection has no temporal history or spatial smoothing (a mirror at roughness 0.05;
+foam's roughness is not traced); one water normal per pixel (the nearest water). The contact shadows' smoothing trades a
+little lag on a shadow's first frame (170 against 150 above) for about 80 % less flicker. Direct3D, Vulkan, Metal: unverified (not
+run here). Speed not measured (owner: speed later).
+
+Written from: the law of reflection and Schlick's Fresnel (as rounds 5 and 6); B. Karis, "High Quality Temporal
+Supersampling" (SIGGRAPH 2014) for the neighbourhood clamp; motion blur's input as the round-6 water motion. Our own code;
+no other project's code read.
 
 ## Next: the plan after stage 3 (item 6)
 

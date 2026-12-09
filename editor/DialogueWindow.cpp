@@ -10,6 +10,8 @@
 #include "DialogueWindow.hpp"
 #include "ConsolePanel.hpp"             // ConsoleLog
 #include "EditorWidgets.hpp"            // AccentCol
+#include "EditorLayoutMath.hpp"         // CanvasUiScale: the node canvas at the UI scale (UI round 13)
+#include "MainShared.hpp"               // g_uiScaleAll
 #include "okay/Components/DialogueGraph.hpp"
 #include "okay/Components/DialogueRunner.hpp"
 #include "okay/Components/QuestLog.hpp"
@@ -742,7 +744,7 @@ void DrawProblems(EditorState& ed) {
         std::string label = i.node >= 0 ? "#" + std::to_string(i.node) + ": " + i.text : i.text;
         if (ImGui::Selectable(label.c_str(), i.node >= 0 && u.primary == i.node) && i.node >= 0) {
             Select(u, i.node); u.forceSideTab = 0;
-            if (const DialogueNode* n = u.graph.Find(i.node)) { u.pan = ImVec2(200.0f - n->x * u.zoom, 200.0f - n->y * u.zoom); }
+            if (const DialogueNode* n = u.graph.Find(i.node)) { const float zs = u.zoom * okay::edlayout::CanvasUiScale(g_uiScaleAll); u.pan = ImVec2(200.0f - n->x * zs, 200.0f - n->y * zs); }
         }
         ImGui::PopID();
     }
@@ -868,20 +870,37 @@ void DrawCanvas(EditorState& ed, ImVec2 size) {
     const bool keys = windowFocused && !io.WantTextInput;
     const ImVec2 mouse = io.MousePos;
 
+    // UI round 13 (audit item 51): the graph is drawn the UI scale bigger (u.zoom is the zoom the person sees, 100% = 1), so a node
+    // holds its larger text the way it does at 100%. At 100% nothing moves.
+    const float uiS = okay::edlayout::CanvasUiScale(g_uiScaleAll);
     if (canvasHovered && io.MouseWheel != 0.0f && !io.KeyCtrl) {
-        const ImVec2 gpt = (mouse - org - u.pan) / u.zoom;
+        const ImVec2 gpt = (mouse - org - u.pan) / (u.zoom * uiS);
         u.zoom = std::clamp(u.zoom * (io.MouseWheel > 0.0f ? 1.12f : 1.0f / 1.12f), 0.25f, 2.5f);
-        u.pan = mouse - org - gpt * u.zoom;
+        u.pan = mouse - org - gpt * (u.zoom * uiS);
     }
+    // The minimap in the canvas's bottom-right corner (drawn below; its size and margins follow the UI scale, UI round 15), and the
+    // block Frame All keeps the nodes off: the map, its margin to the edges and the same gap on its other two sides (audit item 58).
+    const bool mapShown = u.minimap && csz.x > oked::UiPx(360.0f) && csz.y > oked::UiPx(220.0f) && !g.nodes.empty();
+    const ImVec2 msz(oked::UiPx(170.0f), oked::UiPx(110.0f));
+    const okay::edlayout::CanvasCorner mapCorner = mapShown ? okay::edlayout::CanvasCorner{msz.x + 2.0f * oked::UiPx(10.0f), msz.y + 2.0f * oked::UiPx(10.0f)}
+                                                            : okay::edlayout::CanvasCorner{};
     auto frameAll = [&]() {
         if (g.nodes.empty()) { u.pan = ImVec2(60, 60); u.zoom = 1.0f; return; }
-        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
-        for (const auto& n : g.nodes) { x0 = std::min(x0, n.x); y0 = std::min(y0, n.y); x1 = std::max(x1, n.x + kNodeW); y1 = std::max(y1, n.y + NodeH(n)); }
-        u.zoom = std::clamp(std::min((csz.x - 80.0f) / std::max(x1 - x0, 1.0f), (csz.y - 80.0f) / std::max(y1 - y0, 1.0f)), 0.25f, 1.25f);
-        u.pan = ImVec2(csz.x * 0.5f - (x0 + x1) * 0.5f * u.zoom, csz.y * 0.5f - (y0 + y1) * 0.5f * u.zoom);
+        // UI round 14 (audit item 55): never smaller on screen than Frame All at 100% (the side panel keeps its width here); when the
+        // graph is then bigger than the canvas, the selected node (or the start node) stays in view.
+        const DialogueNode* an = u.primary >= 0 ? g.Find(u.primary) : nullptr;
+        if (!an) an = g.Find(g.start);
+        // UI round 15 (audit item 58): and no node lands under the minimap (its corner is left out when it covers a node).
+        std::vector<okay::edlayout::Rc> boxes;
+        boxes.reserve(g.nodes.size());
+        for (const auto& n : g.nodes) boxes.push_back(okay::edlayout::MakeRc(n.x, n.y, kNodeW, NodeH(n)));
+        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasClear(boxes, csz.x, csz.y, uiS, 0.0f, an != nullptr,
+                                                                               an ? okay::edlayout::MakeRc(an->x, an->y, kNodeW, NodeH(*an)) : okay::edlayout::Rc{},
+                                                                               mapCorner);
+        u.zoom = f.zoom; u.pan = ImVec2(f.panX, f.panY);
     };
     if (u.frameReq && csz.x > 10.0f) { u.frameReq = false; frameAll(); }
-    const float Z = u.zoom;
+    const float Z = u.zoom * uiS;   // graph units to pixels
     auto toScreen = [&](ImVec2 p) { return org + u.pan + p * Z; };
     auto toGraph = [&](ImVec2 s) { return (s - org - u.pan) / Z; };
     auto centreOn = [&](ImVec2 p) { u.pan = ImVec2(csz.x * 0.5f - p.x * Z, csz.y * 0.5f - p.y * Z); };
@@ -901,7 +920,7 @@ void DrawCanvas(EditorState& ed, ImVec2 size) {
     }
 
     ImFont* font = ImGui::GetFont();
-    const float fs = ImGui::GetFontSize() * std::clamp(Z, 0.55f, 1.3f);
+    const float fs = ImGui::GetFontSize() * std::clamp(u.zoom, 0.55f, 1.3f);   // the font is already at the UI scale
     auto nodeRect = [&](const DialogueNode& n) { const ImVec2 p = toScreen(ImVec2(n.x, n.y)); return ImRect(p, p + ImVec2(kNodeW * Z, NodeH(n) * Z)); };
     auto inPort = [&](const DialogueNode& n) { return toScreen(ImVec2(n.x, n.y + kHeadH * 0.5f)); };
     auto outPort = [&](const DialogueNode& n, int i) { return toScreen(ImVec2(n.x + kNodeW, n.y + PortY(n, i))); };
@@ -1177,9 +1196,8 @@ void DrawCanvas(EditorState& ed, ImVec2 size) {
 
     // ---- minimap ----
     const bool spaceHeld = keys && ImGui::IsKeyDown(ImGuiKey_Space);
-    if (u.minimap && csz.x > 360.0f && csz.y > 220.0f && !g.nodes.empty()) {
-        const ImVec2 msz(170.0f, 110.0f);
-        const ImVec2 m0(org.x + csz.x - msz.x - 10.0f, org.y + csz.y - msz.y - 10.0f);
+    if (mapShown) {
+        const ImVec2 m0(org.x + csz.x - msz.x - oked::UiPx(10.0f), org.y + csz.y - msz.y - oked::UiPx(10.0f));
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
         for (const auto& n : g.nodes) { x0 = std::min(x0, n.x); y0 = std::min(y0, n.y); x1 = std::max(x1, n.x + kNodeW); y1 = std::max(y1, n.y + NodeH(n)); }
         const ImVec2 v0 = toGraph(org), v1 = toGraph(org + csz);
@@ -1309,8 +1327,13 @@ void DrawCanvas(EditorState& ed, ImVec2 size) {
         else if (u.sel.size() > 1) s = std::to_string(u.sel.size()) + " nodes selected  \xC2\xB7  drag to move, Delete, Ctrl+C / Ctrl+D";
         else s = "drag: move  \xC2\xB7  drag a port: link  \xC2\xB7  drag empty: box select  \xC2\xB7  wheel: zoom  \xC2\xB7  middle / right / Space drag: pan  \xC2\xB7  double-click: edit / add";
         const float ofs = ImGui::GetFontSize() * 0.92f;
+        // UI round 15 (audit item 59): as the Animator's (round 13), the line keeps left of the minimap and inside the canvas; when it
+        // is too long, its last hints are left out, whole, instead of running under the minimap or off the edge.
+        const float hintRight = mapShown ? csz.x - msz.x - oked::UiPx(10.0f) - oked::UiPx(8.0f) : csz.x;
+        s = okay::edlayout::FitHintLine(std::move(s), hintRight - oked::UiPx(8.0f) - oked::UiPx(8.0f),
+                                        [&](const std::string& t) { return font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, t.c_str()).x; });
         const ImVec2 ts = font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, s.c_str());
-        const ImVec2 at(org.x + 8.0f, org.y + csz.y - ts.y - 6.0f);
+        const ImVec2 at(org.x + oked::UiPx(8.0f), org.y + csz.y - ts.y - oked::UiPx(6.0f));
         dl->AddRectFilled(at - ImVec2(4, 2), at + ts + ImVec2(4, 2), ImGui::GetColorU32(ImGuiCol_WindowBg, 0.75f), 3.0f);
         dl->AddText(font, ofs, at, ImGui::GetColorU32(ImGuiCol_TextDisabled), s.c_str());
         const std::string zs = std::to_string((int)std::lround(u.zoom * 100.0f)) + "%";
@@ -1763,7 +1786,7 @@ void DrawDialogueWindow(EditorState& ed) {
     if (std::getenv("OKAY_UI_DIALOGUE")) {
         ImGui::SetNextWindowPos(ImVec2(24, 48), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(1400, 800), ImGuiCond_Always);
-    } else ImGui::SetNextWindowSize(ImVec2(1200, 700), ImGuiCond_FirstUseEver);
+    } else oked::SetFirstUseToolWindowSize(1200.0f, 700.0f);   // UI round 14 (audit item 57): grows with the UI scale
     const std::string title = std::string("Dialogue") + (u.dirty || u.questDirty ? "*" : "") + "###Dialogue";
     if (!ImGui::Begin(title.c_str(), &g_showDialogue)) { ImGui::End(); return; }
     g_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);

@@ -2,7 +2,7 @@
 
 # Code index: okayui
 
-Back to the [code index](../code_index.md). 15 headers, 731 names.
+Back to the [code index](../code_index.md). 16 headers, 739 names.
 
 ## `okayui/include/okay/UI/OkayUI.hpp`
 
@@ -738,6 +738,17 @@ Back to the [code index](../code_index.md). 15 headers, 731 names.
 - `FlagMap` struct, line 26: One pair in a flag or enum table: the host's value and OkayUI's.
 - `MapFlags` function, line 30: OR together the 'to' of every pair whose 'from' bits are all set in 'flags' (a pair with from == 0 is skipped). Bits no pair
 - `MapEnum` function, line 41: Exact lookup of an enum value; 'fallback' when no pair has it.
+
+## `okayui/include/okay/UI/OkayUIPopupFit.hpp`
+
+- `SetPopupRowHeight` function, line 24: The height of a plain popup's rows in Dear ImGui's look (MenuItem and BeginMenu inside BeginPopup / BeginPopupContext*), in pixels.
+- `GetPopupRowHeight` function, line 25
+- `SetPopupPadding` function, line 30: The padding round a plain popup's content (a right-click menu, the small list a button opens, a combo's list), left and right and
+- `GetPopupPadding` function, line 31
+- `Padding` function, line 37: A plain popup's padding: 'asked' when above 0 and finite (at most 40), otherwise 6 px (the old padding).
+- `RowHeight` function, line 42: A popup row's height: 'asked' (when above 0 and finite), never under 'textH + spacingY'.
+- `TallBox` struct, line 50: Where a plain popup's box goes when it may be taller than the display. 'y' is where it would start, 'contentH' its content's
+- `FitTallPopup` function, line 51
 
 ## `okayui/include/okay/UI/OkayUIRender.hpp`
 

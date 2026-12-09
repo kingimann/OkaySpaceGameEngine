@@ -1034,9 +1034,9 @@ void DevEmuSave() {
 }
 
 // ---- the Game view ----
-bool DevEmuToolbar(bool playing) {
+bool DevEmuToolbar(bool playing, float deviceW) {
     const dm::DeviceSpec* d = Device();
-    ImGui::SetNextItemWidth(oked::UiPx(170));
+    ImGui::SetNextItemWidth(deviceW > 0.0f && std::isfinite(deviceW) ? deviceW : oked::UiPx(170));
     if (BeginDropdown("##device", d ? d->name.c_str() : "Device: off")) { DeviceMenu(); ImGui::EndCombo(); }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Device simulator: play the game on a phone or tablet screen: its real resolution and pixel density,\n"

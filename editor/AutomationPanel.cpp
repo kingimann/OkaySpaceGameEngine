@@ -835,7 +835,7 @@ void DrawConnectPanel(okay::editor::EditorState& ed, const std::string& exeDir) 
     s_exeDir = exeDir;
     bool& open = PanelFlag();
     if (!open) return;
-    ImGui::SetNextWindowSize(ImVec2(820, 700), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(820.0f, 700.0f);   // UI round 17: grows with the UI scale, inside the editor window (audit item 68)
     if (!ImGui::Begin("Connect to Claude", &open)) { ImGui::End(); return; }
     if (!ImGui::BeginTabBar("##claudetabs")) { ImGui::End(); return; }
     if (ImGui::BeginTabItem("AI Agent")) {

@@ -57,12 +57,13 @@
 //          RAYTRACED (1: this frame's ray-traced results may stand in for the sun's shadow map, add ambient occlusion and
 //          give the mirror reflection (docs/rendering/okay_renderer.md, "Ray tracing"): raytrace.okayshader traced them
 //          per pixel before this pass and rtresolve.okayshader smoothed them into the `clusters` buffer from record
-//          u_rt.z, four records per pixel: (sun visible share, ambient not blocked, distance from the eye, 1 where a
+//          u_rt.z, five records per pixel: (sun visible share, ambient not blocked, distance from the eye, 1 where a
 //          surface was traced), (the reflected rays' mean colour, the share that hit), (the visibility of the four traced local
-//          lights, u_rtLocal), (the nearest see-through surface's sun share, 1, its distance, 1 where one was traced). A
-//          pixel uses the first three when its own distance is the traced one, the last when its distance is the
-//          see-through surface's, and the plain light otherwise. With u_rt.x 0 the frame has none and the shadow map path
-//          runs as before.)
+//          lights, u_rtLocal), (the nearest see-through surface's sun share, 1, its distance, 1 where one was traced), (the
+//          nearest water surface's traced reflection: colour, the share that hit; round 7). A pixel uses the first three
+//          when its own distance is the traced one, the fourth when its distance is the see-through surface's, and the
+//          plain light otherwise; WATER takes the fifth in front of its screen-space reflection. With u_rt.x 0 the frame
+//          has none and the shadow map path runs as before.)
 //          WATER (1: a Water component's surface, docs/rendering/okay_renderer.md "Water"; drawn after the frame copy, as
 //          the see-through items are). The waves per pixel (u_water.x: 1 the Gerstner waves of the Ocean and Calm styles in
 //          u_waterWave, 2 the Spectrum style's short waves as Gerstner waves on the mesh's normal, 3 the FFT ocean's two
@@ -74,7 +75,10 @@
 //          scene's distances, then the environment or a probe. Seen from below: the bent picture of the air above, total
 //          internal reflection past the critical angle. The material slots it does not use carry its pictures: mrMap the
 //          opaque scene's distances (lineardepth.okayshader), emissiveMap the caustics (caustics.okayshader). Our own code
-//          from Tessendorf 2001, Snell's law, the Beer-Lambert law and Schlick's Fresnel.)
+//          from Tessendorf 2001, Snell's law, the Beer-Lambert law and Schlick's Fresnel.
+//          WATER 2 (round 7, ray tracing): the same surface, but the pixel's colour is its world normal (the waves per
+//          pixel, the ripples; as the lighting would use it) and 1: raytrace.okayshader's water pass (MODE 1 WATER) reads it
+//          to send each water pixel's mirror ray along the normal lit shades with.)
 //
 // Engine uniforms (the renderer fills them; vec4 unless noted):
 //   u_eye.xyz camera position          u_time.x seconds
@@ -633,7 +637,7 @@ fragment {
         vec4 rtC = vec4(1.0);   // the traced local lights' visibility (u_rtLocal's slots)
         if (RAYTRACED > 0.5) {   // (decided when compiling: without RAYTRACED nothing here reads a buffer)
             if (u_rt.x > 0.5) {
-                float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 4.0;
+                float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 5.0;
                 rtA = clusters[rtRec];
                 float own = length(u_eye.xyz - v_world);
                 if (rtA.w > 0.5 && abs(rtA.z - own) < own * 0.03 + 0.05) {
@@ -1600,6 +1604,16 @@ fragment {
                             bg *= 1.0 + u_waterOpts.z * smoothstep(0.0, 0.3, under) * exp(-under / (wc * 2.0)) * (cb - 1.0);
                         }
                     }
+                    if (RAYTRACED > 0.5) {   // (decided when compiling) the ray-traced reflection of this water pixel
+                        if (u_rt.x > 0.5) {
+                            vec4 rtW = clusters[u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 5.0 + 4.0];
+                            if (rtW.w > 0.0) {
+                                vec3 rtwc = rtW.rgb;
+                                if (lin) rtwc = pow(max(rtwc, vec3(0.0)), vec3(2.2));
+                                envS = mix(envS, rtwc, clamp(rtW.w, 0.0, 1.0));
+                            }
+                        }
+                    }
                     if (wSsrHit > 0.0) envS = mix(envS, wSsr, wSsrHit);   // screen-space first, the environment behind it
                 }
                 trCol = (bg * wT + wIn * (vec3(1.0) - wT)) * (vec3(1.0) - envE);
@@ -1650,4 +1664,5 @@ fragment {
         }
     }
     color = vec4(col, alpha);
+    if (WATER > 1.5) color = vec4(N, 1.0);   // WATER 2: the normal the water is shaded with (the traced reflections' rays)
 }

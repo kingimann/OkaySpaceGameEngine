@@ -1812,6 +1812,13 @@ proportion (x 0.7 when moving: 2.25 / 2.88), which confirmed it.
   riding); six waves still 0.49, running 2.43 (4.08). Round 8's own step now: carried 2.77 (was 4.57), six waves 1.57
   (4.24). What is left over the still sea (about 1.5 grey levels) is TAA's softness on anything moving at fractions of a
   pixel, the same for the rigid sea; less of it would mean less history, so less smoothing of moving edges.
+  Those are single frames. A moving picture's error swings with the frame's place in the jitter cycle (the newest
+  frame counts for more now, and it is drawn up to half a pixel off): the running wave 2.02 to 3.45 over the 8 places,
+  the moved sea 1.87 to 3.25 (old weight: 3.97 to 4.35 and 3.69 to 4.10); at two of the eight places the weighting
+  takes only a fifth off, not a third. The step now takes each number as the mean over a whole cycle (the test's
+  `RunningSeaTaaError`): moved 2.46 to 2.53 (old weight 3.94 to 4.10), running 2.55 to 2.60 (4.11 to 4.26), six waves
+  2.11 to 2.14 (4.32 to 4.37), whatever was drawn before; with single frames it failed on Direct3D 11 (WARP) and with
+  `OKAY_TEST_SHOTS`. Not looked at yet: whether that swing shows as a shimmer on moving water.
 
 **2. Lens flare** (`flare.okayshader`, `PostPasses::RecordLensFlare`; the CPU form in `CameraEffects.hpp`: `SunInPicture`,
 `FlareEdgeFade`, `SunVisibility`, `FlareGhostMag`). In the frame's linear light, after bloom and before the uber pass:

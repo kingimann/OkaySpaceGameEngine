@@ -1,0 +1,11 @@
+module thread_rwlock_class
+import okay.sync
+
+// An RwLock's data goes from one thread to another: a plain class (its count is not atomic) cannot.
+class Node {
+    long value
+}
+
+function main() {
+    var l = sync.RwLock<Node>(Node())
+}

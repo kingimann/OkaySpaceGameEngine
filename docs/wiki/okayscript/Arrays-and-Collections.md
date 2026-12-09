@@ -19,6 +19,7 @@ All of it is **Implemented** on linux-x64, linux-arm64 and windows-x64, for modu
 - [string_view as bytes and characters](#string_view-as-bytes-and-characters)
 - [List](#list)
 - [Sorting](#sorting)
+- [Set and Deque](#set-and-deque)
 - [Map](#map)
 - [Map keys and hashing](#map-keys-and-hashing)
 - [string](#string)
@@ -528,6 +529,78 @@ cy
 ann
 ```
 
+**Stable sort and binary search** (design note 118, **Implemented** on all three targets). `StableSort()` and
+`StableSortBy(before)` keep items that compare equal in the order they had (a merge sort with a buffer of n items, O(n log
+n) for every input; items are moved, never copied). On a slice sorted ascending by `<`, `LowerBound(a, v)` is the first
+index whose item is not below `v`, `UpperBound(a, v)` the first above it, and `BinarySearch(a, v)` the first index of an
+item equal to `v` or -1. A List gives its slice with `Items()`.
+
+```okayscript run
+struct Entry {
+    public string_view team
+    public int points
+}
+
+List<Entry> table = List<Entry>()
+table.Push(Entry { team = "red", points = 3 })
+table.Push(Entry { team = "blue", points = 5 })
+table.Push(Entry { team = "gold", points = 3 })
+table.Push(Entry { team = "teal", points = 5 })
+table.StableSortBy((a, b) => a.points > b.points)
+foreach (e in table) {
+    print($"{e.team} {e.points}")
+}
+List<int> ids = List<int>()
+foreach (x in [2, 4, 4, 9]) {
+    ids.Push(x)
+}
+print($"{LowerBound(ids.Items(), 4)} {UpperBound(ids.Items(), 4)} {BinarySearch(ids.Items(), 9)} {BinarySearch(ids.Items(), 5)}")
+```
+
+```output
+blue 5
+teal 5
+red 3
+gold 3
+1 3 3 -1
+```
+
+## Set and Deque
+
+**Status: Implemented** (design note 118) on all three targets; in the prelude.
+
+`Set<T>` holds each value at most once and finds it by its hash (a `Map<T, bool>` underneath, so the same keys work:
+numbers, text, and structs with `Hash` and `==`). `Add(value)` gives `true` when the value is new. It has no order;
+`SortedSet<K>` keeps one. `Deque<T>` is a queue open at both ends (a ring buffer): `PushFront`, `PushBack`, `PopFront`,
+`PopBack`, `Front`, `Back` and `At(i)` (from the front) take constant time. A Pop, Front or Back of an empty Deque
+panics (`PopFront on an empty Deque`).
+
+```okayscript run
+Set<string> seen = Set<string>()
+foreach (w in "to be or not to be".Split(" ")) {
+    if (!seen.Add(string(w))) {
+        print($"again: {w}")
+    }
+}
+print(seen.Length())
+
+Deque<int> recent = Deque<int>()
+for i in 1..8 {
+    recent.PushBack(i as int)
+    if (recent.Length() > 3) {
+        recent.PopFront()
+    }
+}
+print($"{recent.Front()} {recent.At(1)} {recent.Back()}")
+```
+
+```output
+again: to
+again: be
+4
+5 6 7
+```
+
 ## Map
 
 **Status: Implemented.**
@@ -814,6 +887,8 @@ main.okay:2:14: error OS2165: a query view is walked where it is written: walk i
 | look up by a key | `Map<K, V>` |
 | keys kept in order, "the first key at or after x" | `SortedMap<K, V>`, `SortedSet<K>` ([Standard Library Reference](Standard-Library-Reference#okaycollections-prelude)) |
 | always take out the smallest (or the first by your own order) | `PriorityQueue<T>`, `PriorityQueueBy<T>` (same page) |
+| "have I seen this value?" | `Set<T>` ([Set and Deque](#set-and-deque)) |
+| add and take at both ends (a queue, a window of the last n items) | `Deque<T>` |
 | text that is built or changed | `string`; pass it on as `string_view` with `AsStr()` |
 | one value on the heap, or a recursive type | `Box<T>` ([Memory Management](Memory-Management#box)) |
 | objects that several owners share | a `class` and `List<C>` ([Structures and Objects](Structures-and-Objects#classes)) |
@@ -830,7 +905,7 @@ main.okay:2:14: error OS2165: a query view is walked where it is written: walk i
 - Arrays over 1 MiB, growable byte buffers other than `List<unsigned char>` (design note 23.2 row 23).
 - `==` on arrays (OS2012).
 - Allocators as a type parameter of the collections (design note 3.3).
-- `Set<T>`, double-ended queues and other collections: not in the library.
+- Collections not in the library: linked lists, bit sets, a multi-map (a `Map<K, List<V>>` does that job).
 
 ## Sources
 

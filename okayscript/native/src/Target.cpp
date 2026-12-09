@@ -56,7 +56,9 @@ const std::vector<OsCall>& OsCalls() {
         {"UNLINKAT", 263, 35, nullptr, 3, nullptr},
         {"RENAMEAT2", 316, 276, nullptr, 5, nullptr},
         {"GETCWD", 79, 17, nullptr, 2, nullptr},
-        {"CLOCK_GETTIME", 228, 113, nullptr, 2, nullptr},
+        // clock_gettime(clock, ts); on windows-x64 CLOCK_MONOTONIC only, with the thread part of the OS layer
+        // (QueryPerformanceCounter, WindowsOs.cpp): okay.sync's timed waits measure the time left with it.
+        {"CLOCK_GETTIME", 228, 113, "__okay_os_clock_gettime", 2, nullptr},
         {"NANOSLEEP", 35, 101, nullptr, 2, nullptr},
         {"SCHED_GETAFFINITY", 204, 123, nullptr, 3, nullptr},
         {"PIPE2", 293, 59, nullptr, 2, nullptr},
@@ -64,6 +66,12 @@ const std::vector<OsCall>& OsCalls() {
         {"CLONE", 56, 220, nullptr, 5, nullptr},
         {"EXECVE", 59, 221, nullptr, 3, nullptr},
         {"WAIT4", 61, 260, nullptr, 4, nullptr},
+        // okay.fs File.Seek/ReadAt/WriteAt and a started program's working folder (2026-12-05): lseek(fd, offset,
+        // whence), pread64 and pwrite64(fd, buffer, count, offset), chdir(path) in the started copy before execve.
+        {"LSEEK", 8, 62, nullptr, 3, nullptr},
+        {"PREAD64", 17, 67, nullptr, 4, nullptr},
+        {"PWRITE64", 18, 68, nullptr, 4, nullptr},
+        {"CHDIR", 80, 49, nullptr, 1, nullptr},
         // the stack overflow handler of okay.core (Linux only; Windows has no such calls here): rt_sigaction(sig, act,
         // old, 8), sigaltstack(new, old), kill(pid, sig)
         {"RT_SIGACTION", 13, 134, nullptr, 4, nullptr},

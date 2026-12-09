@@ -1,6 +1,8 @@
 module okay.fs
 import okay.os.layer as layer
 import okay.os as os
+import okay.random
+import okay.hash
 
 // Files and folders (design note 8, okay.fs; design note 28). The same on linux-x64, linux-arm64 and windows-x64: the
 // work is done by okay.os.layer, one file per operating system. A function that can fail says `throws os.IoError`
@@ -102,6 +104,61 @@ public struct File {
             done = done + n as unsigned long
         }
     }
+    // Move the position the next Read or Write starts at: `offset` bytes from the start, from where it is now, or from
+    // the end (`from`); the new position from the start. InvalidArgument for a position before the start; a position
+    // past the end is allowed (a Write there makes the file longer, the gap reads as 0 bytes).
+    public function Seek(ref this, long offset, SeekFrom from) -> unsigned long throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        long whence = 0
+        match (from) {
+            Start => whence = 0
+            Current => whence = 1
+            End => whence = 2
+        }
+        return try os.Checked(layer.Seek(handle, offset, whence)) as unsigned long
+    }
+    // Where the next Read or Write starts, from the start of the file.
+    public function Position(ref this) -> unsigned long throws os.IoError {
+        return try Seek(0, SeekFrom.Current)
+    }
+    // Up to `max` bytes from byte `offset` of the file appended to `out`, without moving the position (Linux pread;
+    // on Windows the position is kept and put back): how many (0 at or past the end).
+    public function ReadAt(ref this, ref string out, unsigned long max, unsigned long offset) -> unsigned long throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        out.Reserve(out.Length() + max)
+        long n = 0
+        unsafe {
+            ptr<unsigned char> end = out.AsStr().Data() + out.Length()
+            n = layer.ReadAt(handle, end, max, offset)
+            if (n > 0) {
+                out.AppendBytes(end, n as unsigned long)  // the bytes are already in place: this only counts them
+            }
+        }
+        return try os.Checked(n) as unsigned long
+    }
+    // All of `data` at byte `offset` of the file (made longer when needed), without moving the position. A File opened
+    // with OpenAppend writes at the end on Linux whatever the offset (pwrite(2)); open with OpenReadWrite instead.
+    public function WriteAt(ref this, string_view data, unsigned long offset) throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        unsigned long done = 0
+        while (done < data.length) {
+            long n = 0
+            unsafe {
+                n = layer.WriteAt(handle, data.Data() + done, data.length - done, offset + done)
+            }
+            try os.Checked(n)
+            if (n == 0) {
+                throw os.IoError.DeviceFailed
+            }
+            done = done + n as unsigned long
+        }
+    }
     // Close it now. Closing a File that is not open does nothing.
     public function Close(ref this) throws os.IoError {
         if (handle < 0) {
@@ -139,6 +196,14 @@ public function Create(string_view path) -> File throws os.IoError {
 public function OpenAppend(string_view path) -> File throws os.IoError {
     return try OpenMode(path, 2)
 }
+
+// `path` opened to read and write anywhere in it (Seek, ReadAt, WriteAt), made if missing, kept as it is if there.
+public function OpenReadWrite(string_view path) -> File throws os.IoError {
+    return try OpenMode(path, 3)
+}
+
+// Where File.Seek counts from.
+public enum SeekFrom { Start, Current, End }
 
 // ---- what is there
 
@@ -307,4 +372,301 @@ public function Extension(string_view path) -> string_view {
         }
     }
     return name[0..0]
+}
+
+// ---- design note 118: copying, temporary files and folders, more path helpers, a walk through a folder tree.
+
+// Copy the file `from` to `to` (made if missing, emptied if there), 64 KiB at a time. A folder is not copied
+// (IsAFolder). The copy gets the bytes only, not the permissions or times.
+public function Copy(string_view from, string_view to) throws os.IoError {
+    if (IsDir(from)) {
+        throw os.IoError.IsAFolder
+    }
+    File src = try Open(from)
+    File dst = try Create(to)
+    string chunk = string("")
+    while (true) {
+        chunk.Clear()
+        unsigned long n = try src.Read(ref chunk, 65536)
+        if (n == 0) {
+            break
+        }
+        try dst.Write(chunk.AsStr())
+    }
+    try dst.Close()
+    try src.Close()
+}
+
+// The folder for temporary files: on Linux $TMPDIR when set, else /tmp; on Windows the TMP, TEMP or USERPROFILE
+// variable, else the Windows folder (the order of GetTempPath2W). It is not checked to exist.
+public function TempDir() -> string {
+    string out = string("")
+    layer.TempFolder(ref out)
+    return out
+}
+
+// A name for something new in `folder`: `prefix` and 12 letters and digits drawn from a generator seeded from the clocks
+// and the caller's stack address (so threads that ask at the same moment differ).
+function TempName(string_view folder, string_view prefix, ref random.Rng r) -> string {
+    string name = string(prefix)
+    string_view digits = "abcdefghijklmnopqrstuvwxyz0123456789"
+    for i in 0..12 {
+        name.PushByte(digits[r.Below(36) as unsigned long])
+    }
+    return Join(folder, name.AsStr())
+}
+function TempRng() -> random.Rng {
+    unsigned long here = 0
+    unsafe {
+        here = &here as unsigned long
+    }
+    unsigned long seed = hash.Mix((os.MonotonicNs() as unsigned long) ^ hash.Mix(os.UnixTimeNs() as unsigned long))
+    return random.Rng(seed ^ hash.Mix(here), here)
+}
+
+// Make a new, empty folder `prefix` + 12 random letters and digits in `folder` (TempDir() when empty), and give its
+// path. Only this call made it (MakeDir refuses a folder that is there; another name is drawn then, up to 100 times).
+// Removing it is the caller's work (RemoveAll).
+public function MakeTempDir(string_view prefix, string_view folder = "") -> string throws os.IoError {
+    string base = if (folder.length == 0) TempDir() else string(folder)
+    random.Rng r = TempRng()
+    for attempt in 0..100 {
+        string path = TempName(base.AsStr(), prefix, ref r)
+        long done = layer.MakeDir(path.AsStr())
+        if (done != -17) {
+            try os.Checked(done)
+            return path
+        }
+    }
+    throw os.IoError.AlreadyExists
+}
+
+// Make a new, empty file `prefix` + 12 random letters and digits in `folder` (TempDir() when empty), open to read and
+// write; its path goes into `path`. Only this call made it (it is opened with "a new file only": O_EXCL on Linux,
+// CREATE_NEW on Windows; another name is drawn when one is taken, up to 100 times). Removing it is the caller's work.
+public function CreateTemp(string_view prefix, ref string path, string_view folder = "") -> File throws os.IoError {
+    string base = if (folder.length == 0) TempDir() else string(folder)
+    random.Rng r = TempRng()
+    for attempt in 0..100 {
+        path = TempName(base.AsStr(), prefix, ref r)
+        long h = layer.Open(path.AsStr(), 4)
+        if (h != -17) {
+            File f = File()
+            f.handle = try os.Checked(h)
+            return f
+        }
+    }
+    throw os.IoError.AlreadyExists
+}
+
+// ---- paths: absolute, normalized and relative (text only, except Absolute, which asks for the current folder).
+// Our own code, from POSIX's path resolution (XBD 4.13) and Microsoft's "File path formats on Windows systems" page.
+
+function OnWindows() -> bool {
+    return layer.IsSeparator(92)
+}
+
+// How long the root of `path` is: 1 for "/x" (and "\x" on Windows); on Windows 3 for "C:\x", 2 for "C:x" (a drive
+// with no root folder), and the length of "\\server\share\" for a UNC path. 0 for a relative path.
+function RootLength(string_view path) -> unsigned long {
+    if (path.length == 0) {
+        return 0
+    }
+    if (OnWindows()) {
+        if (path.length >= 2 && path[1] == 58 && ((path[0] >= 65 && path[0] <= 90) || (path[0] >= 97 && path[0] <= 122))) {
+            return if (path.length >= 3 && IsSeparator(path[2])) 3 else 2
+        }
+        if (path.length >= 2 && IsSeparator(path[0]) && IsSeparator(path[1])) {
+            // \\server\share\: two names after the two separators
+            unsigned long at = 2
+            for part in 0..2 {
+                while (at < path.length && !IsSeparator(path[at])) {
+                    at++
+                }
+                if (at < path.length) {
+                    at++
+                }
+            }
+            return at
+        }
+    }
+    return if (IsSeparator(path[0])) 1 else 0
+}
+
+// Is `path` absolute: it does not depend on the current folder? "/a" on Linux; "C:\a" and "\\server\share\a" on
+// Windows ("\a" and "C:a" depend on the current drive or its folder there, so they are not).
+public function IsAbsolute(string_view path) -> bool {
+    unsigned long root = RootLength(path)
+    if (!OnWindows()) {
+        return root == 1
+    }
+    return root >= 3 || (root == 2 && IsSeparator(path[0]))
+}
+
+// `path` with "." names and empty names left out and each ".." taking the name before it away, without asking the
+// file system (so a ".." after a symbolic link is taken as written). Names are joined with '/' on every target (Windows
+// takes '/' too); a root keeps its own form ("C:\", "\\server\share\"). ".." at the root is dropped; at the start of a
+// relative path it stays. An empty result is ".".
+public function Normalize(string_view path) -> string {
+    unsigned long root = RootLength(path)
+    string out = string(path[0..root])
+    List<string_view> names = List<string_view>()
+    unsigned long at = root
+    while (at < path.length) {
+        unsigned long end = at
+        while (end < path.length && !IsSeparator(path[end])) {
+            end++
+        }
+        string_view name = path[at..end]
+        if (name == ".." ) {
+            if (names.Length() > 0 && names[names.Length() - 1] != "..") {
+                names.Pop()
+            } else if (root == 0) {
+                names.Push(name)
+            }
+        } else if (name.length > 0 && name != ".") {
+            names.Push(name)
+        }
+        at = end + 1
+    }
+    for i in 0..names.Length() {
+        if (i > 0) {
+            out.PushByte(47)
+        }
+        out.Append(names[i])
+    }
+    if (out.Length() == 0) {
+        out.Append(".")
+    }
+    return out
+}
+
+// `path` made absolute from the current folder (when it is not already), then normalized. On Windows "\a" takes the
+// current folder's drive; "C:a" is joined to the current folder as written (Windows keeps a current folder per drive,
+// which is not asked for).
+public function Absolute(string_view path) -> string throws os.IoError {
+    if (IsAbsolute(path)) {
+        return Normalize(path)
+    }
+    string here = try os.CurrentDir()
+    if (OnWindows() && path.length > 0 && IsSeparator(path[0])) {
+        string drive = string(here.AsStr()[0..RootLength(here.AsStr())])
+        drive.Append(path[1..path.length])
+        return Normalize(drive.AsStr())
+    }
+    string joined = Join(here.AsStr(), path)
+    return Normalize(joined.AsStr())
+}
+
+// Do two names match? Byte for byte; on Windows also ASCII letters without case, as its file systems compare them.
+function SameName(string_view a, string_view b) -> bool {
+    if (a.length != b.length) {
+        return false
+    }
+    bool fold = OnWindows()
+    for i in 0..a.length {
+        unsigned char x = a[i]
+        unsigned char y = b[i]
+        if (fold && x >= 65 && x <= 90) {
+            x = x + 32
+        }
+        if (fold && y >= 65 && y <= 90) {
+            y = y + 32
+        }
+        if (x != y) {
+            return false
+        }
+    }
+    return true
+}
+
+// The path that leads from folder `base` to `target`, both normalized first: "../c" from "a/b" to "a/c", "." when
+// they are the same. Both must be absolute or both relative, with the same root (drive); otherwise `target` normalized
+// is given back as it is (no relative path exists). Text only: symbolic links are not followed.
+public function Relative(string_view base, string_view target) -> string {
+    string b = Normalize(base)
+    string t = Normalize(target)
+    unsigned long rb = RootLength(b.AsStr())
+    unsigned long rt = RootLength(t.AsStr())
+    if (!SameName(b.AsStr()[0..rb], t.AsStr()[0..rt])) {
+        return t
+    }
+    List<string_view> bn = List<string_view>()
+    List<string_view> tn = List<string_view>()
+    if (b.AsStr() != ".") {
+        foreach (part in b.AsStr()[rb..b.Length()].Split("/")) {
+            if (part.length > 0) {
+                bn.Push(part)
+            }
+        }
+    }
+    if (t.AsStr() != ".") {
+        foreach (part in t.AsStr()[rt..t.Length()].Split("/")) {
+            if (part.length > 0) {
+                tn.Push(part)
+            }
+        }
+    }
+    unsigned long same = 0
+    while (same < bn.Length() && same < tn.Length() && SameName(bn[same], tn[same])) {
+        same++
+    }
+    string out = string("")
+    for i in same..bn.Length() {
+        if (out.Length() > 0) {
+            out.PushByte(47)
+        }
+        if (bn[i] == "..") {
+            return t  // the base climbs above its start: no relative path can be written without the file system
+        }
+        out.Append("..")
+    }
+    for i in same..tn.Length() {
+        if (out.Length() > 0) {
+            out.PushByte(47)
+        }
+        out.Append(tn[i])
+    }
+    if (out.Length() == 0) {
+        out.Append(".")
+    }
+    return out
+}
+
+// ---- a walk through a folder tree
+
+// One thing a Walk found: its path (the walk's root joined with the names below it), whether it is a folder, and how
+// deep it is (1 for the root's own entries).
+public struct WalkEntry {
+    public string path
+    public bool isDir
+    public unsigned long depth
+}
+
+// Everything below the folder `root` (not the root itself), depth first: each folder's entries in ListDir's order
+// (sorted by bytes), a folder before what is in it. NotAFolder when `root` is not a folder. Symbolic links are
+// followed (Stat follows them), so a link to a folder above it would go round: a walk deeper than 64 folders stops with
+// InvalidArgument.
+public function Walk(string_view root) -> List<WalkEntry> throws os.IoError {
+    List<WalkEntry> out = List<WalkEntry>()
+    Info info = try Stat(root)
+    if (!info.isDir) {
+        throw os.IoError.NotAFolder
+    }
+    try WalkInto(root, 1, ref out)
+    return out
+}
+function WalkInto(string_view folder, unsigned long depth, ref List<WalkEntry> out) throws os.IoError {
+    if (depth > 64) {
+        throw os.IoError.InvalidArgument
+    }
+    List<string> names = try ListDir(folder)
+    foreach (name in names) {
+        string path = Join(folder, name.AsStr())
+        Info info = try Stat(path.AsStr())
+        out.Push(WalkEntry { path = string(path.AsStr()), isDir = info.isDir, depth = depth })
+        if (info.isDir) {
+            try WalkInto(path.AsStr(), depth + 1, ref out)
+        }
+    }
 }

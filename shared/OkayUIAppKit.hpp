@@ -60,23 +60,39 @@ inline bool BeginDialog(const std::string& id, float X, float Y, float W, float 
     return true;
 }
 
-/// What a click on a tab strip did: the tab clicked (-1 none), the tab to close (its x or a middle click; -1 none), the tab
-/// right-clicked (its menu; -1 none), and where the strip's tabs end (a host draws a "+" there).
+/// What a click on a tab strip did: the tab clicked (-1 none; also a tab picked in the "N more" list), the tab to close (its x or
+/// a middle click; -1 none), the tab right-clicked (its menu; -1 none), and where the strip's tabs end (a host draws a "+" there).
 struct TabStripResult { int clicked = -1, close = -1, menu = -1; float endX = 0; };
+/// What a host may add to its tab strip: `tips` (one line per tab, shown under the pointer: the file's whole path; an empty one
+/// shows nothing), `firstShown` (the host's own number, kept between frames: where the run of drawn tabs starts when they do not
+/// all fit), and the host's UI `scale` (1: the standalone programs).
+struct TabStripMore { const std::vector<std::string>* tips = nullptr; int* firstShown = nullptr; float scale = 1.0f; };
 /// A strip of document tabs in (X, Y, W, h), drawn in the current window: each label (already with its "* " when changed) with
-/// a close "x", the `active` one marked. `fit(text, maxW)` cuts a label to a width. Clicks count unless `modal`.
+/// a close "x", the `active` one marked. `fit(text, maxW)` cuts a label to a width. Clicks count unless `modal`. `roomRight` is
+/// kept free at the right (a host's "+"). Tabs that do not fit whole get narrower (the open one last); when they do not fit even
+/// then, the open tab stays in view and an "N more" button at the right lists every tab (okayscriptide::FitTabStrip,
+/// shared/ScriptIdeRows.hpp, has the rule; it is the one strip of both apps, rule 19c). No tab is drawn past the strip.
 template <class Fit>
 TabStripResult DrawTabStrip(float X, float Y, float W, float h, const std::vector<std::string>& labels, int active, bool modal, Fit fit,
-                            float roomRight = 40.0f) {
+                            float roomRight = 4.0f, const TabStripMore& more = TabStripMore()) {
     TabStripResult r;
     const auto& dl = UI::GetWindowDrawList();
     dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + h), kStrip);
     const UI::Vec2 m = UI::GetMousePos();
     const float lh = UI::GetTextLineHeight();
+    auto sp = [&](float v) { return okayscriptide::IdePx(v, more.scale); };
+    std::vector<float> full;
+    for (const std::string& label : labels) full.push_back(std::min(sp(220.0f), UI::CalcTextWidth(label.c_str()) + 40.0f));
+    const std::string moreWorst = std::to_string(labels.size()) + " more";
+    const float moreW = UI::CalcTextWidth(moreWorst.c_str()) + sp(16.0f);
+    const okayscriptide::TabStripFit f = okayscriptide::FitTabStrip(full, sp(96.0f), 2.0f, W - 4.0f - roomRight, moreW, active,
+                                                                    more.firstShown ? *more.firstShown : 0);
+    if (more.firstShown) *more.firstShown = f.first;
     float x = X + 4;
-    for (std::size_t i = 0; i < labels.size() && x < X + W - roomRight; ++i) {
+    for (int n = 0; n < f.count; ++n) {
+        const std::size_t i = (std::size_t)(f.first + n);
         const std::string& label = labels[i];
-        const float tw = std::min(220.0f, UI::CalcTextWidth(label.c_str()) + 40.0f);
+        const float tw = f.width[i];
         const bool on = (int)i == active;
         const bool hover = m.x >= x && m.x < x + tw && m.y >= Y && m.y < Y + h;
         dl->AddRectFilled(UI::Vec2(x, Y + 3), UI::Vec2(x + tw, Y + h), on ? kTabOn : (hover ? kHover : kStrip), 4.0f);
@@ -88,7 +104,28 @@ TabStripResult DrawTabStrip(float X, float Y, float W, float h, const std::vecto
         if (hover && !modal && UI::IsMouseClicked(0)) { if (overClose) r.close = (int)i; else r.clicked = (int)i; }
         if (hover && !modal && UI::IsMouseClicked(2)) r.close = (int)i;
         if (hover && !modal && UI::IsMouseClicked(1)) r.menu = (int)i;
+        if (hover && !modal) {
+            if (overClose) UI::SetTooltip("Close");
+            else if (more.tips && i < more.tips->size() && !(*more.tips)[i].empty()) UI::SetTooltip("%s", (*more.tips)[i].c_str());
+        }
         x += tw + 2;
+    }
+    if (f.more) {   // the tabs that are not drawn: a button that lists every tab
+        const std::string text = std::to_string(f.hidden) + " more";
+        const float bw = UI::CalcTextWidth(text.c_str()) + sp(16.0f);
+        const bool hover = m.x >= x && m.x < x + bw && m.y >= Y && m.y < Y + h;
+        dl->AddRectFilled(UI::Vec2(x, Y + 3), UI::Vec2(x + bw, Y + h), hover ? kHover : kStrip, 4.0f);
+        dl->AddText(UI::Vec2(x + sp(8.0f), Y + (h - lh) * 0.5f + 1), hover ? kText : kDim, text.c_str());
+        if (hover && !modal) {
+            UI::SetTooltip("%d open tabs do not fit here. Click to list them all.", f.hidden);
+            if (UI::IsMouseClicked(0)) UI::OpenPopup("##tabstrip_more");
+        }
+        x += bw + 2;
+    }
+    if (UI::BeginPopup("##tabstrip_more")) {
+        for (std::size_t i = 0; i < labels.size(); ++i)
+            if (UI::Selectable((labels[i] + "##tabstrip_more" + std::to_string(i)).c_str(), (int)i == active) && !modal) r.clicked = (int)i;
+        UI::EndPopup();
     }
     r.endX = x;
     return r;

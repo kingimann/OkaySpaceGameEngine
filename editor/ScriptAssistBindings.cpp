@@ -3,6 +3,7 @@
 #include "ScriptAssistBindings.hpp"
 
 #include "okay/Scene/PropertyRegistry.hpp"
+#include "okay/Scripting/OkayApi.hpp"
 #include "okay/Scripting/ScriptBindings.hpp"
 
 #include <algorithm>
@@ -203,5 +204,26 @@ const std::string* BoundMethodSignature(const std::string& method) {
 }
 
 const std::map<std::string, std::string>& BoundDocs() { return Built().docs; }
+
+const std::vector<ScriptReferenceRow>& ScriptReferenceHooks() {
+    static const std::vector<ScriptReferenceRow> rows = [] {
+        std::vector<ScriptReferenceRow> out;
+        // the engine's events in the order they happen to an object; each row's name and words come from the API table
+        static const char* const kEvents[] = {"Awake", "on_enable", "Start", "Update", "on_fixed_update", "on_disable", "on_destroy"};
+        for (const char* event : kEvents)
+            for (const okay::OkayApiHook& h : okay::OkayApiHooks())
+                if (std::string(h.event) == event) {
+                    out.push_back({std::string(h.hook) + "(" + h.args + ")", h.doc});
+                    break;
+                }
+        for (const okay::ScriptApiEntry* e : okay::OkayApiEntries())   // the frame's time, by its API name
+            if (e && e->area == "Time" && okay::OkayApiName(*e, okay::ApiCase::Snake) == "Okay.Time.delta") {
+                out.push_back({"Okay.Time.delta", e->doc});
+                break;
+            }
+        return out;
+    }();
+    return rows;
+}
 
 } // namespace oked

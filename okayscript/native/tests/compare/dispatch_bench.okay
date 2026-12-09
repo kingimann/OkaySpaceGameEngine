@@ -1,6 +1,6 @@
 module dispatch_bench
 import okay.math
-import okay.mem
+
 
 // Comparative test (section 22, 32): the same work as dispatch_bench.cpp, same checksums. Calls through an interface
 // (a List of shapes of three kinds, each asked for its area and grown, 2,000 times over 3,000 shapes) and through

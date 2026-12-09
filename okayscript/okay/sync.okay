@@ -50,29 +50,29 @@ public struct Atomic<T> {
         }
     }
     // The value before; v is stored.
-    public function Exchange(this, T v, Order order) -> T {
+    public function Exchange(this, T v, Order order) -> T {  // allow(OS3002): the shape is fixed
         unsafe {
             return sys.AtomicExchange(&value, v)
         }
     }
     // If the value is `expected`, it becomes `desired`. The value before either way (equal to expected when it changed).
-    public function CompareExchange(this, T expected, T desired, Order order) -> T {
+    public function CompareExchange(this, T expected, T desired, Order order) -> T {  // allow(OS3002): the shape is fixed
         unsafe {
             return sys.AtomicCompareExchange(&value, expected, desired)
         }
     }
     // Whole numbers: the value before; the value plus (minus) v is stored, wrapping as two's complement does.
-    public function Add(this, T v, Order order) -> T {
+    public function Add(this, T v, Order order) -> T {  // allow(OS3002): the shape is fixed
         unsafe {
             return sys.AtomicAdd(&value, v)
         }
     }
-    public function Sub(this, T v, Order order) -> T {
+    public function Sub(this, T v, Order order) -> T {  // allow(OS3002): the shape is fixed
         unsafe {
             return sys.AtomicAdd(&value, T() -% v)
         }
     }
-    public function And(this, T v, Order order) -> T {
+    public function And(this, T v, Order order) -> T {  // allow(OS3002): the shape is fixed
         unsafe {
             T old = sys.AtomicLoad(&value)
             while (true) {
@@ -84,7 +84,7 @@ public struct Atomic<T> {
             }
         }
     }
-    public function Or(this, T v, Order order) -> T {
+    public function Or(this, T v, Order order) -> T {  // allow(OS3002): the shape is fixed
         unsafe {
             T old = sys.AtomicLoad(&value)
             while (true) {
@@ -96,7 +96,7 @@ public struct Atomic<T> {
             }
         }
     }
-    public function Xor(this, T v, Order order) -> T {
+    public function Xor(this, T v, Order order) -> T {  // allow(OS3002): the shape is fixed
         unsafe {
             T old = sys.AtomicLoad(&value)
             while (true) {
@@ -111,7 +111,7 @@ public struct Atomic<T> {
 }
 
 // A fence: what comes before it in this thread is seen by others before what comes after it.
-public function Fence(Order order) {
+public function Fence(Order order) {  // allow(OS3002): the shape is fixed
     unsafe {
         sys.AtomicFence()
     }

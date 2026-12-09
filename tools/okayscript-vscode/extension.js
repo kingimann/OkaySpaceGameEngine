@@ -132,8 +132,13 @@ class Client {
                     documentSymbol: { hierarchicalDocumentSymbolSupport: true },
                     formatting: {},
                     rename: { prepareSupport: true },
+                    references: {},
+                    documentHighlight: {},
+                    signatureHelp: { signatureInformation: { parameterInformation: { labelOffsetSupport: false } } },
+                    codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } } },
                     publishDiagnostics: {}
-                }
+                },
+                workspace: { symbol: {} }
             }
         }).then(() => {
             this.notify('initialized', {});
@@ -328,6 +333,80 @@ function activate(context) {
                 return edit;
             }
         }),
+        // Find All References (Shift+F12), the highlights of the name under the cursor, the parameter hints inside a
+        // call, Go to Symbol in Workspace (Ctrl+T) and the quick fix of a "did you mean" (design note 117)
+        vscode.languages.registerReferenceProvider(selector, {
+            async provideReferences(doc, position, context) {
+                if (!client || !client.ready || !client.proc) return [];
+                await client.ready;
+                try {
+                    const r = await client.request('textDocument/references', {
+                        textDocument: { uri: doc.uri.toString() }, position: { line: position.line, character: position.character },
+                        context: { includeDeclaration: !!(context && context.includeDeclaration) } });
+                    return (r || []).map((l) => new vscode.Location(vscode.Uri.parse(l.uri), toRange(l.range)));
+                } catch (e) {
+                    return [];
+                }
+            }
+        }),
+        vscode.languages.registerDocumentHighlightProvider(selector, {
+            async provideDocumentHighlights(doc, position) {
+                const r = client && await client.at('textDocument/documentHighlight', doc, position);
+                return (r || []).map((h) => new vscode.DocumentHighlight(toRange(h.range)));
+            }
+        }),
+        vscode.languages.registerSignatureHelpProvider(selector, {
+            async provideSignatureHelp(doc, position) {
+                const r = client && await client.at('textDocument/signatureHelp', doc, position);
+                if (!r || !r.signatures || !r.signatures.length) return null;
+                const help = new vscode.SignatureHelp();
+                help.signatures = r.signatures.map((sg) => {
+                    const info = new vscode.SignatureInformation(sg.label);
+                    info.parameters = (sg.parameters || []).map((p) => new vscode.ParameterInformation(p.label));
+                    return info;
+                });
+                help.activeSignature = r.activeSignature || 0;
+                help.activeParameter = r.activeParameter || 0;
+                return help;
+            }
+        }, '(', ','),
+        vscode.languages.registerWorkspaceSymbolProvider({
+            async provideWorkspaceSymbols(query) {
+                if (!client || !client.ready || !client.proc) return [];
+                await client.ready;
+                try {
+                    const r = await client.request('workspace/symbol', { query });
+                    return (r || []).map((y) => new vscode.SymbolInformation(y.name, y.kind - 1, y.containerName || '',
+                        new vscode.Location(vscode.Uri.parse(y.location.uri), toRange(y.location.range))));
+                } catch (e) {
+                    return [];
+                }
+            }
+        }),
+        vscode.languages.registerCodeActionsProvider(selector, {
+            async provideCodeActions(doc, range) {
+                if (!client || !client.ready || !client.proc) return [];
+                await client.ready;
+                try {
+                    const r = await client.request('textDocument/codeAction', {
+                        textDocument: { uri: doc.uri.toString() },
+                        range: { start: { line: range.start.line, character: range.start.character },
+                                 end: { line: range.end.line, character: range.end.character } },
+                        context: { diagnostics: [] } });
+                    return (r || []).map((a) => {
+                        const action = new vscode.CodeAction(a.title, vscode.CodeActionKind.QuickFix);
+                        const edit = new vscode.WorkspaceEdit();
+                        for (const uri of Object.keys((a.edit && a.edit.changes) || {}))
+                            for (const e of a.edit.changes[uri]) edit.replace(vscode.Uri.parse(uri), toRange(e.range), e.newText);
+                        action.edit = edit;
+                        action.isPreferred = !!a.isPreferred;
+                        return action;
+                    });
+                } catch (e) {
+                    return [];
+                }
+            }
+        }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
         vscode.commands.registerCommand('okayscript.build', () => runCommand('build')),
         vscode.commands.registerCommand('okayscript.run', () => runCommand('run')),
         vscode.commands.registerCommand('okayscript.check', () => runCommand('check')),

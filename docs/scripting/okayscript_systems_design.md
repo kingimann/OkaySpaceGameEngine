@@ -9926,3 +9926,76 @@ their condition in parentheses, so the clash cannot happen there. What was left 
 - **Written from** our own compiler code and these rules: the hexadecimal escape of C11 6.4.4.4 (one byte), fixed at
   two digits, and the Unicode standard's definition of a scalar value for characters; the loops from the owner's point 6. Our own code; no
   other project's code. **Possible IP conflicts:** none found.
+
+## 117. Compiler reports: several mistakes per run, warnings, "did you mean", and the language server's missing requests (2026-12-09)
+
+Work order step 13 of `okayscript/LANGUAGE_COMPLETENESS.md` (rows D-9, D-12, D-16, D-17, D-18, D-19). Before: the
+compiler stopped at the first mistake, had no warnings, said only "unknown name" for a misspelt word, and the language
+server sent one diagnostic and refused references, highlights, signature help, workspace symbols and code actions.
+
+- **Mistakes stay thrown; some places catch.** Inside the parser and the checker a mistake is still a thrown
+  `CompileError` (`Diag.hpp`), so the 13,000 lines that find mistakes did not change. What changed is who catches:
+  - *Parser* (`ModuleParser.cpp`, `Recovering`): one top-level declaration (or top-level statement of a program file)
+    at a time. After a mistake the parser's small state is cleared and reading goes on at the next token in the first
+    column that starts a declaration (a program file: any token there that does not close something). The first column
+    is used, not brace counting, because the usual syntax mistake is a missing or extra brace. `ParseModule` still
+    throws the first mistake; the later ones are in an optional list. A file with a syntax mistake is not checked.
+  - *Checker* (`Check.cpp`), with a `CheckReport`: `Item` wraps one item of a pass (a file's declarations, a struct's
+    layout, a function's signature, a constant, a function body), `BlockStmts` wraps each statement. `Record` keeps
+    the mistake; `StatementFailed` puts the checker's per-function state back to where the statement began (scope,
+    loop, try, defer and lambda stacks by their sizes; the flow facts become "everything is set, nothing moved, this
+    place is reached", so nothing after the statement is refused for what it might have done).
+  - A declaration pass that found mistakes ends the run (`PassEnd`): the next pass builds on what it made. Function
+    bodies, constants and module variables are the passes whose mistakes are all reported together.
+- **No follow-on mistakes** ("poison"). What depends on something that failed ends quietly, with a `CompileError`
+  marked `silent` that is counted but never printed: a use of a variable whose declaration failed (`poisoned_`, asked
+  only where "unknown name" would be said); a struct, enum, interface, constant or module variable left "in progress"
+  by a mistake (state 3); a function body with a failed statement (its end-of-body checks, "can reach its end
+  without returning", are skipped, and a body asked for in the middle of another one, for a compile-time call, is not
+  used); a lambda with a failed statement (the statement it is in ends). A `try` block with a failed statement is not
+  told "nothing in it can fail". Values worked out by running code and the thread race check run only when no
+  statement failed. One mistake per place, and per message inside copies of generics, is kept.
+- **Order and cap.** The first mistake found is printed first: it is exactly the one mistake the compiler gave
+  before, so the first line of every older `bad/` test is unchanged (the 688 of them pass unedited). The rest follow
+  in file order. 20 are printed, then `... and N more errors`; the checker stops looking after 100. Not chosen:
+  sorting all of them, which would have put a later-found mistake of an earlier line first and changed what existing
+  tests and users see first.
+- **Inside copies made for a field or a case** (`when foreach`, design note 67) the statement level does not catch:
+  the mistake must pass `FieldLoop`, which adds which copy it was.
+- **Warnings** (`Warn.hpp`, `Warn.cpp`): codes OS3001 to OS3006, printed after the mistakes with the word `warning`;
+  exit code unchanged (0 for a correct program). `--warnings-as-errors` (exit 2) and `--no-warnings`. OS3001 to
+  OS3005 are found on the syntax tree as the parser made it, before the checker rewrites it: one walk per file of the
+  program's own files, with a scope stack (no name hides another in OkayScript, so a use is the innermost
+  declaration of that name). The checker adds what needs types: it marks the unused variables it met and drops the
+  ones whose type has cleanup (`NoteWarnVars`), and finds OS3006 (`AlwaysCompare`). A name starting with `_` and a
+  line with `// allow(CODE)` are the two ways to silence one. Choices that keep warnings true: a parameter is only
+  reported where nothing else fixes the function's shape; an import is used when `alias.` is written anywhere after
+  the import lines (comments and strings count: a warning that is wrong is worse than one that is missing), and
+  `okay.thread`, `okay.async` and modules that add `extend` methods, attributes or C functions are never reported;
+  unreachable code is only what follows a `return`, `break`, `continue`, `throw` or `panic(..)` in the same block;
+  OS3006 is only an unsigned value against a literal 0, outside generics.
+- **"Did you mean"** (`Diag.cpp`, `ClosestName`): the edit distance with swaps of neighbours over the names that
+  could have been meant (locals, the module's names, the prelude's public functions, imports; a type's fields and
+  methods; an enum's cases; a call's parameter names; an imported module's names; the library's modules). Allowed
+  distance 1 for words up to 4 letters, 2 up to 8, else 3; a suggestion only when one name is strictly the closest.
+  It is a second line (`note`), so first lines do not change. The names are gathered only when a mistake is made.
+- **Language server** (`Lsp.cpp`): all diagnostics of the run (severity 1 and 2); a module file without `main`
+  checked as a module; the Program of a run whose only mistakes are in bodies (`FrontendResult::partial`) is used for
+  hover, definition and completion, so they work in a file with a mistake; `textDocument/references` and
+  `documentHighlight` over rename's `PlacesOf`; `signatureHelp` from the text before the cursor (the open parenthesis,
+  the name before it), because a call being typed does not check; `workspace/symbol` over the parsed trees of the
+  open documents' folders; `codeAction` for a "did you mean"; incremental `didChange` (TextDocumentSyncKind 2).
+  The message shapes are the Language Server Protocol 3.17 specification's (interface facts); the code is ours.
+- **Speed** (rule 2b): `okayscript check` of an 18,107-line file, best of 15 runs, measured twice: 0.136 and 0.139 s before, 0.133 and 0.147 s after (the same within this shared machine's noise). A statement costs one
+  small state copy more; the warning walk is one pass over the program's own files.
+- **Tests.** `bad/multi_*` and `bad/meant_*` with the whole report in `NAME.errs` (`run_tests.sh` compares it when the
+  file is there); `warn/` (a new folder: everything `okayscript check` prints, and the exit code);
+  `tests/lsp/test_lsp.py`; `scripts/wiki_examples.py` has a `warning=CODE` block and refuses an example that is meant
+  to compile and warns. Seen passing on linux-x64 on 2026-12-09: native 343, panic 77, bad 697, warn 9, zero cost 2, same code 7; `test_lsp.py` 123 checks; `commands.sh` 29; `run_fmt.sh`; `wiki_examples.py` 436 of 436; `bench_check.py` unchanged counts; and a scratch run of 35,205 hover, definition, highlight, signature-help and completion requests at every word of 236 `bad/` programs, all answered (it found one crash, hover on a field of a generic struct's own declaration, fixed and now a `test_lsp.py` check). linux-arm64 and windows-x64 suites were not run for this change (unverified).
+- **Not done.** Semantic tokens and inlay hints in the language server; `--explain CODE`; a JSON report; more than
+  one syntax mistake inside one declaration; going on after a mistake in a declaration pass; warnings for unused
+  functions, fields and constants, for code unreachable for other reasons, and for comparisons against other
+  constants; the script VM has none of this (it reports as before).
+- **Written from** our own compiler code; the textbook dynamic-programming definition of edit distance (with
+  neighbour swaps); the Language Server Protocol 3.17 specification for the message shapes. Our own code; no other
+  compiler's or language server's code. **Possible IP conflicts:** none found.

@@ -18,7 +18,8 @@ uniform vec4 u_uwPlane;    // x the surface's height at the camera, y dh/dx, z d
 uniform vec4 u_uwColor;    // rgb the water's scattered colour (the frame's light), w 1
 uniform vec4 u_uwSigma;    // rgb absorption per metre
 uniform vec4 u_uwCaustic;  // xy the caustics square's corner (world x, z), z its side, w strength (0: none)
-uniform vec4 u_uwCaustic2; // x the depth (metres) below which the caustics fade, y the clarity
+uniform vec4 u_uwCaustic2; // x the depth (metres) below which the caustics fade, y the clarity, zw the camera's water's tile in the
+                           // caustics atlas (its texture origin; a tile is half the atlas each way)
 texture src;               // the frame
 texture dist;              // the opaque scene's distance from the camera (lineardepth: r + g / 255, times u_uwEye.w)
 texture caustic;           // r: brightness / 4
@@ -53,7 +54,7 @@ fragment {
             vec3 wp = u_uwEye.xyz + dir * sceneDist;
             vec2 cuv = (wp.xz - u_uwCaustic.xy) / u_uwCaustic.z;
             if (cuv.x > 0.0 && cuv.x < 1.0 && cuv.y > 0.0 && cuv.y < 1.0) {
-                float cb = sampleLevel(caustic, cuv, 0.0).r * 4.0;
+                float cb = sampleLevel(caustic, u_uwCaustic2.zw + clamp(cuv, vec2(0.002), vec2(0.998)) * 0.5, 0.0).r * 4.0;
                 float under = u_uwPlane.w - wp.y;
                 float k = u_uwCaustic.w * smoothstep(0.0, 0.3, under) * exp(-under / max(u_uwCaustic2.y * 2.0, 0.1));
                 col *= 1.0 + k * (cb - 1.0);

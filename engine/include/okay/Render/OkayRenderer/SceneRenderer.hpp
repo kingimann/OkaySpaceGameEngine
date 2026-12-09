@@ -145,8 +145,11 @@ public:
         std::uint32_t shadowViewsCached = 0;  ///< cascades and local tiles kept from an earlier frame (nothing in them moved)
         std::uint32_t cascadesDrawn = 0;      ///< bit c: cascade c was drawn this frame (not kept)
         std::uint64_t localTilesDrawn = 0;    ///< bit t: local tile t was drawn this frame (not kept)
+        float cascadeSphere[4][4] = {};       ///< the sun cascades' spheres (centre xyz, radius w) lit picked them by
+        float cascadeTexel[4] = {};           ///< the world size of one shadow texel in each cascade
         bool softShadows = false;             ///< lit widened the shadow edges by the gap to the caster (blocker search)
-        bool screenContactShadows = false;    ///< the horizon pass marched the sun's contact shadows (lit reads them next frame)
+        bool screenContactShadows = false;    ///< the screen-shadow pass marched contact shadows before the colour pass
+        std::uint32_t contactLights = 0;      ///< local lights (0-2) given contact shadows this frame, besides the sun
         bool sky = false;                  ///< the sky pass ran
         bool atmosphere = false;           ///< the physical atmosphere drew the sky (Sky.hpp; the Procedural mode)
         bool clouds = false;               ///< the volumetric clouds were drawn (and cast their shadow)
@@ -233,6 +236,9 @@ public:
         bool waterGerstner = false;              ///< a water surface summed Gerstner waves per pixel instead
         bool caustics = false;                   ///< the caustics picture was drawn
         bool underwater = false;                 ///< the camera was under a water surface: the underwater pass ran
+        std::uint32_t oceanFfts = 0;             ///< FFT oceans computed this frame (one per distinct spectrum and time)
+        std::uint32_t causticWaters = 0;         ///< Water surfaces whose caustics were drawn this frame (one atlas tile each)
+        std::uint32_t waterMotion = 0;           ///< Water surfaces drawn into the motion picture (their own motion for TAA)
         bool waterReflections = false;           ///< the water marched its screen-space reflections
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
@@ -514,10 +520,21 @@ private:
     std::unordered_map<std::string, UniformHandle> m_waterU;    // its own uniforms (u_water*)
     std::vector<std::size_t> m_waterItems;                      // this frame's water surfaces (indices into the drawn list)
     struct WaterFrame {
-        const void* main = nullptr;    // the Water whose ocean and caustics this frame computed
-        bool fft = false;              // its FFT ocean is in m_water's buffer
-        bool caustics = false;
-        float causticRect[3] = {0, 0, 0};
+        // Per Water surface this frame (up to kMaxWaters; later ones take the Gerstner stand-in and no caustics): its FFT
+        // ocean's slot in m_water (-1: none) and its caustics tile (-1: none) with the tile's square on the water.
+        static constexpr int kMaxWaters = 8;
+        struct PerWater {
+            const void* water = nullptr;
+            int ocean = -1;
+            int causticTile = -1;
+            float causticRect[3] = {0, 0, 0};
+        } waters[kMaxWaters];
+        int count = 0;
+        const PerWater* Find(const void* w) const {
+            for (int i = 0; i < count; ++i) if (waters[i].water == w) return &waters[i];
+            return nullptr;
+        }
+        const void* main = nullptr;    // the Water the camera is under (else the first): the underwater pass's
         bool under = false;            // the camera is under the main water's surface
         float plane[4] = {0, 0, 0, 0}; // its surface at the camera: height, dh/dx, dh/dz, its level
         bool distance = false;         // m_fogDepthRt holds this frame's distances (drawn before the see-through view)
@@ -529,11 +546,20 @@ private:
     VolumetricFog m_volFog;
     bool m_volTried = false, m_volOk = false;
     RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)
+    // The screen shadows (gtao.okayshader MODE 3; docs "Shadows"): drawn before the colour pass from this frame's distances
+    // (m_fogDepthRt, drawn first): last frame's AO carried to this frame's pixels and the contact shadows toward the sun
+    // and the two strongest local lights. m_distanceEarly: m_fogDepthRt already holds this frame's distances.
+    PassProgram m_screenShadowProg;
+    bool m_ssTried = false, m_ssOk = false;
+    RenderTargetHandle m_ssRt;
+    int m_ssW = 0, m_ssH = 0;
+    TextureFormat m_ssF = TextureFormat::RGBA8;
+    bool m_distanceEarly = false;
     int m_fdw = 0, m_fdh = 0;
     PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
     PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
     bool DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp,
-                            const Vec3& eye);
+                            const Vec3& eye, bool water = false);
     bool m_screenTried = false, m_screenOk = false;
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
     // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.

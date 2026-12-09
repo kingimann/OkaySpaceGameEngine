@@ -743,7 +743,7 @@ unsafe function CloseBoth(ptr<unsigned long> mine, ptr<unsigned long> theirs) {
 
 // Has the program ended (WaitForSingleObject with 0 ms)? 1 and its exit code in `code` (GetExitCodeProcess), 0 while
 // it runs, or the error.
-public function ChildTryEnd(long pid, long waitable, ref long code) -> long {
+public function ChildTryEnd(long pid, long waitable, ref long code) -> long {  // allow(OS3002): the shape is fixed
     unsafe {
         unsigned int r = WaitForSingleObject(waitable as unsigned long, 0)
         if (r == 258) {  // WAIT_TIMEOUT
@@ -762,7 +762,7 @@ public function ChildTryEnd(long pid, long waitable, ref long code) -> long {
 }
 
 // Wait at most `ms` milliseconds (less than 0: INFINITE) for the program to end: 1 when it has, 0 when the time ran out.
-public function ChildWaitEnd(long waitable, long ms, long slept) -> long {
+public function ChildWaitEnd(long waitable, long ms, long slept) -> long {  // allow(OS3002): the shape is fixed
     unsafe {
         unsigned int r = WaitForSingleObject(waitable as unsigned long, if (ms < 0) 4294967295 else ms as unsigned int)
         if (r == 258) {
@@ -775,7 +775,7 @@ public function ChildWaitEnd(long waitable, long ms, long slept) -> long {
 
 // End the program now: TerminateProcess with exit code 137, the code a program ended this way has on Linux (128 +
 // SIGKILL), so a program reads the same code on every system. 0 or the error.
-public function ChildKill(long pid, long waitable) -> long {
+public function ChildKill(long pid, long waitable) -> long {  // allow(OS3002): the shape is fixed
     unsafe {
         if (TerminateProcess(waitable as unsigned long, 137) == 0) {
             return Errno()

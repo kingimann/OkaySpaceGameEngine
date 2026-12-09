@@ -60,17 +60,32 @@ void ScriptIdeApp::Impl::checkDisk() {
     }
 }
 
+// The "changed on disk" bar (UI round 19, okayscriptide::FitNoticeBar): as tall as its buttons need (it was a fixed 34 px, which cut
+// the editor's 32 px buttons, and 48 px ones at 150%); the buttons are pinned at the right and the sentence is fitted to the room left
+// of them, or the buttons go under the sentence in a narrow panel, so "Keep Mine" is never off the edge.
+namespace { const char* const kLoadExternal = "Load External##conflict"; const char* const kKeepMine = "Keep Mine##conflict"; }
+static std::string conflictSentence(const std::string& label) { return label + " changed on disk, and this tab has edits."; }
+
+float ScriptIdeApp::Impl::conflictHeight(float W) {
+    const Doc* d = activeDoc();
+    if (!d || !d->conflict) return 0.0f;
+    cfFit = okayscriptide::FitNoticeBar(W, UI::GetFrameHeight(), UI::GetTextLineHeight(), UI::CalcTextWidth(conflictSentence(d->label).c_str()),
+                                        buttonW(kLoadExternal) + px(8.0f) + buttonW(kKeepMine), uiScale);
+    return cfFit.height;
+}
+
 void ScriptIdeApp::Impl::drawConflict(float X, float Y, float W, float h, bool modal) {
     Doc* d = activeDoc();
     UI::BareNextWindow();
     if (UI::Begin((cfg.idPrefix + "_conflict").c_str(), X, Y, W, h) && d) {
         UI::GetWindowDrawList()->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + h), Rgb(90, 66, 30));
-        UI::SetCursorScreenPos(UI::Vec2(X + 10, Y + 5));
-        UI::TextUnformatted((d->label + " changed on disk, and this tab has edits.").c_str());
-        UI::SameLine();
-        const bool load = UI::Button("Load External##conflict");
-        UI::SameLine();
-        const bool keep = UI::Button("Keep Mine##conflict");
+        fittedText(X + cfFit.textX, Y + cfFit.textY, cfFit.textW, Rgb(240, 240, 240), conflictSentence(d->label));
+        UI::SetCursorScreenPos(UI::Vec2(X + cfFit.buttonsX, Y + cfFit.buttonsY));
+        const bool load = UI::Button(kLoadExternal);
+        if (UI::IsItemHovered()) UI::SetTooltip("Throw away this tab's edits and show the file as it is on disk now.");
+        UI::SameLine(0.0f, px(8.0f));
+        const bool keep = UI::Button(kKeepMine);
+        if (UI::IsItemHovered()) UI::SetTooltip("Keep this tab's edits. The next save writes over the change made outside.");
         if (!modal && load) reloadFromDisk(*d);
         if (!modal && keep) d->conflict = false;   // the next save writes over the outside change
     }

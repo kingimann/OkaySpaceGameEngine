@@ -643,16 +643,25 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
     if (okayuiapp::BeginFilled(pre + "_panel", X, Y, W, H, kPanel, true)) {
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         if (panel == P_Find) {
+            // UI round 19 (okayscriptide::FitFindFilesRow): Search comes right after the field (it was last, and cut off in a
+            // 900 px window); the field takes the room left; the options wrap to the next line when they do not fit.
+            const float left = X + px(8.0f), top = Y + px(6.0f), gap = px(8.0f), lineStep = UI::GetFrameHeight() + px(4.0f);
+            float longW[3], shortW[3];
+            findOptionWidths(longW, shortW);
+            const okayscriptide::FindFilesFit ff = okayscriptide::FitFindFilesRow(W - px(16.0f), gap, UI::CalcTextWidth("Find in Files"), px(160.0f),
+                                                                                  px(360.0f), buttonW("Search"), longW, shortW);
+            UI::SetCursorScreenPos(UI::Vec2(left, top));
             UI::TextUnformatted("Find in Files");
-            UI::SameLine();
-            UI::SetNextItemWidth(std::min(360.0f, W * 0.4f));
+            UI::SetCursorScreenPos(UI::Vec2(left + ff.fieldX, top));
+            UI::SetNextItemWidth(ff.fieldW);
             if (findFocus) { UI::SetKeyboardFocusHere(); findFocus = false; }
             const bool enter = UI::InputText("##fif", findBuf, (int)sizeof findBuf, UI::InputText_EnterReturnsTrue);
-            UI::SameLine(); UI::Checkbox("Match case", &findOpt.matchCase);
-            UI::SameLine(); UI::Checkbox("Whole word", &findOpt.wholeWord);
-            UI::SameLine(); UI::Checkbox("Regex", &findOpt.regex);
-            UI::SameLine();
-            if ((UI::Button("Search") || enter) && !modal) findInFiles(findBuf, findOpt);
+            UI::SetCursorScreenPos(UI::Vec2(left + ff.searchX, top));
+            const bool search = UI::Button("Search");
+            if (UI::IsItemHovered()) UI::SetTooltip("Find this text in every script of the project (Enter)");
+            for (int i = 0; i < 3; ++i)   // the last one drawn is on the last line, so the row after starts under it
+                drawFindOption(i, "fif", findOpt, ff.opts.shortWords, left + ff.opts.flow.x[(std::size_t)i], top + lineStep * (float)ff.opts.flow.line[(std::size_t)i]);
+            if ((search || enter) && !modal) findInFiles(findBuf, findOpt);
             UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
             UI::TextDisabled("Replace with");
             UI::SameLine();
@@ -740,18 +749,31 @@ void ScriptIdeApp::Impl::drawStatus(float X, float Y, float W, float h) {
         if (d) {
             const UI::CodePos c = d->code.Edit().Caret();
             right("Ln " + std::to_string(c.line + 1) + ", Col " + std::to_string(d->code.Edit().ByteToColumn(c.line, c.col) + 1), kDim);
-            right(d->language.empty() ? std::string("text") : d->language, kDim);
+            // the language by the name the Language menu shows ("OkayScript (.okay)"), not the internal id ("okayscript"); without
+            // the file ending, which the tab shows already: the notice at the left needs the room
+            std::string language = d->language.empty() ? std::string("Plain text") : LanguageTitle(d->language);
+            if (const std::size_t ending = language.find(" (."); ending != std::string::npos) language.erase(ending);
+            right(language, kDim);
             int errors = 0, warnings = 0;
             for (const Diagnostic& p : d->problems) (p.severity == 0 ? errors : warnings)++;
             if (warnings) right(std::to_string(warnings) + (warnings == 1 ? " warning" : " warnings"), kWarn);
             if (errors) right(std::to_string(errors) + (errors == 1 ? " error" : " errors"), kError);
             if (!errors && !warnings) right("no problems", kAdd);
         }
-        std::string left = notice.empty() ? (d ? (d->path.empty() ? d->label : relative(d->path)) : folder) : notice;
-        if (notice.empty() && d) {   // the breadcrumb: the block the caret is in
-            if (const Symbol* s = enclosing(*const_cast<Doc*>(d), d->code.Edit().Caret().line)) left += "  >  " + s->display;
+        // The left text has the room that is really there (okayscriptide::StatusLeftRoom; it kept 40 px and could draw over the
+        // right side's words). A notice that is cut shows whole in a tooltip: results are reported only here. Without a notice the
+        // block the caret is in is left out before the file's name is cut.
+        const float room = okayscriptide::StatusLeftRoom(rx + 18 - X);
+        if (!notice.empty()) fittedText(X + 10, ty, room, kText, notice);
+        else {
+            const std::string file = d ? (d->path.empty() ? d->label : relative(d->path)) : folder;
+            std::string both = file;
+            if (d) {   // the breadcrumb: the block the caret is in
+                if (const Symbol* s = enclosing(*const_cast<Doc*>(d), d->code.Edit().Caret().line)) both += "  >  " + s->display;
+            }
+            const int parts = okayscriptide::StatusLeftParts(room, both.size() == file.size() ? 0.0f : UI::CalcTextWidth(both.c_str()));
+            if (parts) fittedText(X + 10, ty, room, kDim, parts == 2 ? both : file);
         }
-        dl->AddText(UI::Vec2(X + 10, ty), notice.empty() ? kDim : kText, Fit(left, std::max(40.0f, rx - X - 20)).c_str());
     }
     UI::End();
 }
@@ -922,7 +944,8 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (treeW > 0) drawSide(X, bodyY, treeW, bodyH, modal);
     const float cx = X + treeW, cw = std::max(40.0f, W - treeW);
     drawTabs(cx, bodyY, cw, tabH, modal);
-    const float fbH = activeDoc() ? findBarHeight() : 0.0f, cfH = conflictHeight();
+    if (barOpen) fbFit = fitFindBar(cw);   // the find bar's rows at this width (UI round 19): its height follows them
+    const float fbH = activeDoc() ? findBarHeight() : 0.0f, cfH = conflictHeight(cw);
     drawCode(cx, bodyY + tabH + fbH + cfH, cw, std::max(20.0f, bodyH - tabH - panelH - fbH - cfH), modal);
     if (fbH > 0) drawFindBar(cx, bodyY + tabH, cw, fbH, modal);   // after the code, so its field can take the keyboard from it
     if (cfH > 0) drawConflict(cx, bodyY + tabH + fbH, cw, cfH, modal);

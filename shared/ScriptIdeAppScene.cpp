@@ -8,12 +8,10 @@
 
 namespace scriptide {
 
-namespace {
-std::string LanguageTitle(const std::string& l) {
+std::string LanguageTitle(const std::string& l) {   // the New Script dialog's, the Language menu's and the status line's
     return l == "okayscript" ? "OkayScript (.okay)" : l == "lua" ? "Lua (.lua)" : l == "javascript" ? "JavaScript (.js)"
          : l == "csharp" ? "C# (.cs)" : l;
 }
-} // namespace
 
 std::vector<std::string> ScriptIdeApp::Impl::languages() const {
     std::vector<std::string> l = cfg.languages.empty() ? okay::AvailableScriptLanguages() : cfg.languages;

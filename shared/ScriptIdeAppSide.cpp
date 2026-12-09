@@ -351,15 +351,19 @@ void ScriptIdeApp::Impl::drawFindResults(const std::string& id, float X, float W
 
 void ScriptIdeApp::Impl::drawSearchPage(float X, float Y, float W, float H, bool modal) {
     UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
-    UI::TextUnformatted("Find in Files");
+    UI::TextUnformatted(kSideNames[ScriptIdeApp::Side_Search]);   // the page's name on the rail and in View > Sidebar (it said "Find in Files" here)
     UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
     UI::SetNextItemWidth(W - 16);
     if (findFocus && panel != P_Find) { UI::SetKeyboardFocusHere(); findFocus = false; }
-    const bool enter = UI::InputTextWithHint("##sidefind", "text to find (Enter)", findBuf, (int)sizeof findBuf, UI::InputText_EnterReturnsTrue);
-    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
-    UI::Checkbox("Case##sf", &findOpt.matchCase);
-    UI::SameLine(); UI::Checkbox("Word##sf", &findOpt.wholeWord);
-    UI::SameLine(); UI::Checkbox("Regex##sf", &findOpt.regex);
+    const bool enter = UI::InputTextWithHint("##sidefind", "find in every script (Enter)", findBuf, (int)sizeof findBuf, UI::InputText_EnterReturnsTrue);
+    {   // the three options, with the same words and tooltips as the find bar and Find in Files; they wrap in a narrow sidebar
+        float longW[3], shortW[3];
+        findOptionWidths(longW, shortW);
+        const okayscriptide::FindOptionsFit fit = okayscriptide::FitFindOptions(longW, shortW, px(8.0f), 0.0f, W - 16);
+        const float top = UI::GetCursorScreenPos().y + 2, lineStep = UI::GetFrameHeight() + px(2.0f);
+        for (int i = 0; i < 3; ++i)
+            drawFindOption(i, "sf", findOpt, fit.shortWords, X + 8 + fit.flow.x[(std::size_t)i], top + lineStep * (float)fit.flow.line[(std::size_t)i]);
+    }
     UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
     if ((UI::SmallButton("Search##sf") || enter) && !modal) findInFiles(findBuf, findOpt);
     UI::SameLine();

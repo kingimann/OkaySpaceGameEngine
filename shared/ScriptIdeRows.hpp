@@ -6,10 +6,12 @@
 // it as drawn, so the standalone Script Editor and the editor at 100% are unchanged; it grows only when the text would be cut.
 // Written by us; no code from another project.
 #include "okay/UI/OkayUITabFit.hpp"   // tabfit::FitTabs: which tabs give up room first (the editor's dock strip uses it too)
+#include "EditorPanelModels.hpp"      // okaypanels::FitsOnLine: the editor's one "does it still fit on this line" rule
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace okayscriptide {
@@ -304,6 +306,250 @@ inline MoreRowsMark FitMoreRowsMark(int first, int shown, int total, float track
     m.len = std::min(trackH, std::max(std::isfinite(minLen) && minLen > 0.0f ? minLen : 0.0f, trackH * (float)shown / (float)total));
     m.y0 = (trackH - m.len) * (float)first / (float)(total - shown);
     return m;
+}
+
+// ---- UI round 19 (the owner's "fix the UI for my visual script and script editor", group 2) --------------------------------------
+// The Script Editor's bars and its bottom panel: the find bar, Find in Files, the "changed on disk" bar, the loading bars, the
+// Debugger and the status line. Every row is laid out here from measured widths, so that nothing is cut or pushed off the edge in a
+// narrow panel or at 150%, and the tests can ask where each thing went (tests/test_editor_layout.cpp).
+
+/// Items put left to right in lines that wrap (okaypanels::FitsOnLine, the rule of the editor's oked::SameLineIfFits). `w` are the
+/// items' widths, `gap` the room between two on a line, `room` a line's width. The first line starts at `firstX` (what stands before
+/// the items there; 0 when nothing does); an item that does not fit after it starts the next line at 0. An item wider than a whole
+/// line gets a line of its own. `x[i]` and `line[i]` say where item i went; `lines` counts the lines (the first one included, even
+/// when no item stayed on it); `right` is where the last item ends.
+struct FlowFit { std::vector<float> x; std::vector<int> line; int lines = 0; float right = 0.0f; };
+inline FlowFit FitFlow(const std::vector<float>& w, float gap, float firstX, float room) {
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    gap = ok(gap); firstX = ok(firstX); room = ok(room);
+    FlowFit f;
+    f.x.assign(w.size(), 0.0f);
+    f.line.assign(w.size(), 0);
+    f.lines = 1;
+    float right = firstX;      // where the last thing on this line ends
+    int line = 0;
+    bool fresh = true;         // none of our items is on this line yet
+    for (std::size_t i = 0; i < w.size(); ++i) {
+        const float wi = ok(w[i]);
+        if (fresh) {
+            if (line == 0 && firstX > 0.0f && !okaypanels::FitsOnLine(firstX, 0.0f, wi, room)) { ++line; right = 0.0f; }
+            f.x[i] = right;
+        } else if (okaypanels::FitsOnLine(right, gap, wi, room)) {
+            f.x[i] = right + gap;
+        } else {
+            ++line;
+            f.x[i] = 0.0f;
+        }
+        f.line[i] = line;
+        right = f.x[i] + wi;
+        fresh = false;
+    }
+    f.lines = line + 1;
+    f.right = right;
+    return f;
+}
+
+/// The three find options (Match case, Whole word, Pattern) wherever they are drawn: the find bar, the sidebar's Search page and
+/// Find in Files. `longW` are the widths of the check boxes with their whole words, `shortW` with the short words (Case, Word,
+/// Pattern). The whole words are used whenever each fits on a line by itself, wrapping to more lines (FitFlow); the short words only
+/// when a whole one is wider than a line.
+struct FindOptionsFit { bool shortWords = false; FlowFit flow; };
+inline FindOptionsFit FitFindOptions(const float longW[3], const float shortW[3], float gap, float firstX, float room) {
+    FindOptionsFit r;
+    const std::vector<float> l(longW, longW + 3), s(shortW, shortW + 3);
+    auto fin = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    const float widest = std::max(fin(l[0]), std::max(fin(l[1]), fin(l[2])));
+    r.shortWords = !(widest <= fin(room) + 0.5f);
+    r.flow = FitFlow(r.shortWords ? s : l, gap, firstX, room);
+    return r;
+}
+
+/// The find bar's first row and what follows it (Edit > Find / Replace), in a bar `rowW` wide. The row is laid out from the right:
+/// the close button and the "Replace..." toggle are pinned at the right edge (`closeW`, `toggleW`), so they are never cut; the Find
+/// field takes what is left of them, at least `fieldMin` and at most `fieldMax`. After the field come the three options (`optW`)
+/// and then Previous, Next and the count as one group (`navW`):
+///   * all of it on the first row when it fits beside a field of `fieldMin`;
+///   * else the options stay and Previous / Next / the count go to a second row;
+///   * else the field has the first row to itself and the options and the group wrap under it (FitFlow).
+/// Every x is from the bar's left edge. `lines` is how many rows the bar needs before the Replace row (FindBarHeight).
+struct FindBarFit {
+    float fieldX = 0.0f, fieldW = 0.0f, toggleX = 0.0f, closeX = 0.0f;
+    float optX[3] = {0.0f, 0.0f, 0.0f}; int optLine[3] = {0, 0, 0};
+    float navX = 0.0f; int navLine = 0;
+    int lines = 1;
+};
+inline FindBarFit FitFindBarRow(float rowW, float pad, float gap, float fieldMin, float fieldMax, const float optW[3], float navW,
+                                float toggleW, float closeW) {
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    rowW = ok(rowW); pad = ok(pad); gap = ok(gap); fieldMin = ok(fieldMin); fieldMax = std::max(fieldMin, ok(fieldMax));
+    navW = ok(navW); toggleW = ok(toggleW); closeW = ok(closeW);
+    const float o[3] = {ok(optW[0]), ok(optW[1]), ok(optW[2])};
+    const float optsW = o[0] + gap + o[1] + gap + o[2];
+    FindBarFit r;
+    r.fieldX = pad;
+    r.closeX = std::max(pad, rowW - pad - closeW);
+    r.toggleX = std::max(pad, r.closeX - gap - toggleW);
+    const float room = std::max(0.0f, r.toggleX - gap - pad);   // the first row, left of the pinned buttons
+    auto optsAfterField = [&] {
+        float x = r.fieldX + r.fieldW + gap;
+        for (int i = 0; i < 3; ++i) { r.optX[i] = x; r.optLine[i] = 0; x += o[i] + gap; }
+        return x;
+    };
+    if (fieldMin + gap + optsW + gap + navW <= room + 0.5f) {
+        r.fieldW = std::min(fieldMax, room - (gap + optsW + gap + navW));
+        r.navX = optsAfterField();
+        r.navLine = 0;
+        r.lines = 1;
+    } else if (fieldMin + gap + optsW <= room + 0.5f) {
+        r.fieldW = std::min(fieldMax, room - (gap + optsW));
+        optsAfterField();
+        r.navX = pad;
+        r.navLine = 1;
+        r.lines = 2;
+    } else {
+        r.fieldW = std::min(fieldMax, room);
+        const FlowFit f = FitFlow({o[0], o[1], o[2], navW}, gap, 0.0f, std::max(0.0f, rowW - pad * 2.0f));
+        for (int i = 0; i < 3; ++i) { r.optX[i] = pad + f.x[(std::size_t)i]; r.optLine[i] = 1 + f.line[(std::size_t)i]; }
+        r.navX = pad + f.x[3];
+        r.navLine = 1 + f.line[3];
+        r.lines = 1 + f.lines;
+    }
+    return r;
+}
+/// The find bar's height with `lines` rows (FitFindBarRow) and the Replace row under them, from FitFindBar's rows: one row is
+/// `rows.one`, each further row `rows.step` more. One line and Replace: exactly `rows.two`, as before.
+inline float FindBarHeight(const FindBarRows& rows, int lines, bool replace) {
+    return rows.one + rows.step * (float)(std::clamp(lines, 1, 8) - 1 + (replace ? 1 : 0));
+}
+
+/// Find in Files' first row in the bottom panel, `rowW` wide inside its margins: the "Find in Files" label (`labelW`), the field,
+/// the Search button (`searchW`) right after the field because it is the row's main action, then the three options. Everything is
+/// on one line when it fits beside a field of `fieldMin`; otherwise the field takes the room left of Search (at most `fieldMax`)
+/// and the options wrap to the next line (FitFindOptions). Every x is from the row's left; `opts.flow.line` 0 is the field's line.
+struct FindFilesFit { float fieldX = 0.0f, fieldW = 0.0f, searchX = 0.0f; FindOptionsFit opts; int lines = 1; };
+inline FindFilesFit FitFindFilesRow(float rowW, float gap, float labelW, float fieldMin, float fieldMax, float searchW,
+                                    const float longW[3], const float shortW[3]) {
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    rowW = ok(rowW); gap = ok(gap); labelW = ok(labelW); fieldMin = ok(fieldMin); fieldMax = std::max(fieldMin, ok(fieldMax)); searchW = ok(searchW);
+    FindFilesFit r;
+    r.fieldX = labelW > 0.0f ? labelW + gap : 0.0f;
+    const float optsW = ok(longW[0]) + gap + ok(longW[1]) + gap + ok(longW[2]);
+    const float rest = gap + searchW + gap + optsW;
+    const float forField = rowW - r.fieldX - gap - searchW;   // with nothing after Search
+    if (r.fieldX + fieldMin + rest <= rowW + 0.5f) r.fieldW = std::min(fieldMax, rowW - r.fieldX - rest);
+    else r.fieldW = std::min(fieldMax, std::max(0.0f, forField));
+    r.searchX = r.fieldX + r.fieldW + gap;
+    r.opts = FitFindOptions(longW, shortW, gap, r.searchX + searchW + gap, rowW);
+    r.lines = r.opts.flow.lines;
+    return r;
+}
+
+/// A bar with a sentence and buttons (the "changed on disk" bar): as tall as its buttons need (`frameH`: a button's height) with
+/// 5 px above and below, never under the 34 px it had. The buttons (`buttonsW` together) are pinned at the right and the sentence
+/// (`textW`) is fitted to the room left of them; when under 200 px (or the sentence's width, if less) would be left for it, the
+/// sentence gets the first line and the buttons go under it at the left. Sizes written for 100% are times `scale`.
+struct NoticeBarFit { float height = 34.0f; bool below = false; float textX = 0.0f, textY = 0.0f, textW = 0.0f, buttonsX = 0.0f, buttonsY = 0.0f; };
+inline NoticeBarFit FitNoticeBar(float rowW, float frameH, float lineH, float textW, float buttonsW, float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    rowW = ok(rowW); frameH = std::ceil(ok(frameH)); lineH = std::ceil(ok(lineH)); textW = ok(textW); buttonsW = ok(buttonsW);
+    const float padX = IdePx(10.0f, scale), padY = IdePx(5.0f, scale);
+    NoticeBarFit r;
+    r.textX = padX;
+    const float right = std::max(padX, rowW - padX - buttonsW);
+    const float beside = right - padX - padX;
+    if (beside + 0.5f >= std::min(textW, IdePx(200.0f, scale))) {
+        r.height = std::max(IdePx(34.0f, scale), padY + frameH + padY);
+        r.buttonsX = right;
+        r.buttonsY = std::floor((r.height - frameH) * 0.5f);
+        r.textY = std::floor((r.height - lineH) * 0.5f);
+        r.textW = std::max(0.0f, std::min(textW, beside));
+    } else {
+        r.below = true;
+        r.textY = padY;
+        r.textW = std::max(0.0f, std::min(textW, rowW - padX * 2.0f));
+        r.buttonsX = padX;
+        r.buttonsY = padY + lineH + IdePx(4.0f, scale);
+        r.height = std::max(IdePx(34.0f, scale), r.buttonsY + frameH + padY);
+    }
+    return r;
+}
+
+/// One loading bar's row above the status line, in a strip `rowW` wide: the row is a field's height (`frameH`) and 6 px, never
+/// under the 28 px it had; the title's column is 260 px or 30% of the strip, whichever is less; the Cancel button is as wide as its
+/// text (`cancelW`) at the right; the bar takes the room between, at least 40 px. Sizes written for 100% are times `scale`.
+struct WorkRowFit { float rowH = 28.0f, itemH = 20.0f, labelW = 0.0f, barX = 0.0f, barW = 0.0f, cancelX = 0.0f; };
+inline WorkRowFit FitWorkRow(float rowW, float frameH, float cancelW, float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    rowW = ok(rowW); frameH = std::ceil(ok(frameH)); cancelW = ok(cancelW);
+    WorkRowFit r;
+    r.itemH = std::max(IdePx(20.0f, scale), frameH);
+    r.rowH = std::max(IdePx(28.0f, scale), r.itemH + IdePx(6.0f, scale));
+    r.labelW = std::min(IdePx(260.0f, scale), rowW * 0.3f);
+    r.barX = r.labelW;
+    r.cancelX = std::max(0.0f, rowW - IdePx(10.0f, scale) - cancelW);
+    r.barW = std::max(IdePx(40.0f, scale), r.cancelX - IdePx(14.0f, scale) - r.barX);
+    return r;
+}
+
+/// The Debugger panel's three boxes (Call stack, Locals, Watch) in a panel `W` wide with `H` of height under its head line. Side
+/// by side while each is at least `minW` wide (as before: a third of the width less the gaps); otherwise two on a line and Watch
+/// under them across the panel, or one under the other, and then the boxes are at least `minH` tall and the area scrolls
+/// (`scroll`) when they do not fit in `H`. A box is never narrower than `minW`.
+struct DebugColumnsFit { int perRow = 3, rows = 1; float colW = 0.0f, colH = 0.0f, gap = 4.0f; bool scroll = false; };
+inline DebugColumnsFit FitDebugColumns(float W, float H, float minW, float minH) {
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    W = ok(W); H = ok(H); minW = ok(minW); minH = ok(minH);
+    DebugColumnsFit r;
+    auto widthFor = [&](int n) { return (W - 16.0f - r.gap * (float)(n - 1)) / (float)n; };
+    r.perRow = widthFor(3) >= minW ? 3 : widthFor(2) >= minW ? 2 : 1;
+    r.rows = r.perRow == 3 ? 1 : r.perRow == 2 ? 2 : 3;
+    r.colW = std::max(minW, widthFor(r.perRow));
+    if (r.rows == 1) r.colH = std::max(20.0f, H);
+    else {
+        r.colH = std::max(minH, std::floor((H - r.gap * (float)(r.rows - 1)) / (float)r.rows));
+        r.scroll = r.colH * (float)r.rows + r.gap * (float)(r.rows - 1) > H + 0.5f;
+    }
+    return r;
+}
+
+/// The status line's left text (the notice, or the file and the block the caret is in): the room it really has, from 10 px inside
+/// the line's left edge to 20 px before the leftmost of the right side's words at `rightX` (both from the line's left). 0 when the
+/// right side leaves none: then nothing is drawn there (it kept 40 px and drew over the right side's words).
+inline float StatusLeftRoom(float rightX) {
+    return std::isfinite(rightX) ? std::max(0.0f, rightX - 10.0f - 20.0f) : 0.0f;
+}
+/// What the left text shows without a notice: the file and the block the caret is in when both fit (2, `bothW` is their width);
+/// otherwise the block is left out first and the file alone is shown, cut when it has to be (1); nothing when there is no room (0).
+inline int StatusLeftParts(float room, float bothW) {
+    if (!(room > 0.0f)) return 0;
+    return std::isfinite(bothW) && bothW <= room + 0.5f ? 2 : 1;
+}
+
+/// `text` for a tooltip: lines of at most `perLine` characters, broken at a space where there is one (a tooltip does not wrap by
+/// itself, so a long output line or notice would run off the screen), never inside a UTF-8 character, and at most about 900 bytes
+/// (a tooltip holds 1 KB), ending in "..." when it was longer.
+inline std::string TipLines(const std::string& text, std::size_t perLine = 90) {
+    std::string out;
+    std::size_t i = 0, onLine = 0, lastSpace = std::string::npos;
+    const std::size_t most = 900;
+    while (i < text.size() && out.size() < most) {
+        std::size_t n = 1;
+        while (i + n < text.size() && ((unsigned char)text[i + n] & 0xC0) == 0x80) ++n;   // one whole character
+        if (text[i] == '\n') { onLine = 0; lastSpace = std::string::npos; out += '\n'; i += n; continue; }
+        if (onLine >= perLine) {
+            if (lastSpace != std::string::npos) { out[lastSpace] = '\n'; onLine = out.size() - lastSpace - 1; }
+            else { out += '\n'; onLine = 0; }
+            lastSpace = std::string::npos;
+        }
+        if (text[i] == ' ') lastSpace = out.size();
+        out.append(text, i, n);
+        ++onLine;
+        i += n;
+    }
+    if (i < text.size()) out += "...";
+    return out;
 }
 
 } // namespace okayscriptide

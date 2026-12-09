@@ -363,16 +363,20 @@ void ScriptIdeApp::Impl::drawOutputPanel(float X, float Y, float W, float H, boo
         else if (r->stopped) head += "  stopped";
         else if (r->kind != RunKind::GameScript) head += "  exit code " + std::to_string(r->exitCode);
     }
-    UI::TextUnformatted(Fit(head, std::max(60.0f, W - 260)).c_str());
-    UI::SameLine();
+    // UI round 19: the head line has the room its three buttons leave (measured; it kept a fixed 260 px for them whatever the scale).
+    const float gap = px(8.0f), buttonsW = smallButtonW("Run (F5)") + smallButtonW("Stop") + smallButtonW("Clear") + gap * 3.0f;
+    const std::string headShown = Fit(head, std::max(px(60.0f), W - px(16.0f) - buttonsW));
+    UI::TextUnformatted(headShown.c_str());
+    if (headShown != head && UI::IsItemHovered()) UI::SetTooltip("%s", TipLines(head).c_str());
+    UI::SameLine(0.0f, gap);
     UI::BeginDisabled(!activeDoc() || proc != nullptr);
     if (UI::SmallButton("Run (F5)##outrun") && !modal) runActive();
     UI::EndDisabled();
-    UI::SameLine();
+    UI::SameLine(0.0f, gap);
     UI::BeginDisabled(!proc);
     if (UI::SmallButton("Stop##outstop") && !modal) stopRun();
     UI::EndDisabled();
-    UI::SameLine();
+    UI::SameLine(0.0f, gap);
     UI::BeginDisabled(runs.empty() || proc != nullptr);
     if (UI::SmallButton("Clear##outclear") && !modal) { runs.clear(); runShown = 0; }
     UI::EndDisabled();
@@ -382,23 +386,35 @@ void ScriptIdeApp::Impl::drawOutputPanel(float X, float Y, float W, float H, boo
         if (!r) UI::TextDisabled("Nothing has run yet. Press Run (F5) or the Run button at the top right.");
         int pick = -1;
         if (r) {
+            // UI round 19: the lines are a log, each a text line and 2 px (they took a field's height and the full item spacing,
+            // about 39 px, so the panel showed three lines of a program's output). A line longer than the list is cut at its edge
+            // and shows whole in a tooltip.
             const auto& dl = UI::GetWindowDrawList();
+            const float lineH = UI::GetTextLineHeight(), listW = UI::GetContentRegionAvail().x;
+            UI::PushStyleVar(UI::StyleVar_ItemSpacing, UI::Vec2(px(8.0f), 2.0f));
+            UI::PushStyleVar(UI::StyleVar_TextRowHeight, lineH);
             for (std::size_t i = 0; i < r->output.size(); ++i) {
                 const RunOutputLine& l = r->output[i];
                 const UI::Color32 col = l.stream == 2 ? kError : l.stream == 0 ? kDim : l.stream == 3 ? Rgb(206, 214, 160) : kText;
                 if (!l.file.empty()) {
-                    if (UI::Selectable(("##ol" + std::to_string(i)).c_str(), false) && !modal) pick = (int)i;
+                    if (UI::Selectable(("##ol" + std::to_string(i)).c_str(), false, 0u, UI::Vec2(0.0f, lineH)) && !modal) pick = (int)i;
                     const UI::Rect ir = UI::GetItemRect();
+                    dl->PushClipRect(UI::Vec2(ir.x, ir.y), UI::Vec2(ir.x + ir.w, ir.y + ir.h + 2.0f), true);
                     dl->AddText(UI::Vec2(ir.x + 2, ir.y), col, l.text.c_str());
-                    const float tw = UI::CalcTextWidth(l.text.c_str());
                     if (UI::IsItemHovered()) {
-                        dl->AddLine(UI::Vec2(ir.x + 2, ir.y + ir.h - 2), UI::Vec2(ir.x + 2 + tw, ir.y + ir.h - 2), col, 1.0f);
-                        UI::SetTooltip("Go to %s:%d", fs::u8path(l.file).filename().u8string().c_str(), l.line);
+                        const float tw = UI::CalcTextWidth(l.text.c_str()), shownW = std::min(tw, ir.w - 4.0f);
+                        dl->AddLine(UI::Vec2(ir.x + 2, ir.y + ir.h - 1), UI::Vec2(ir.x + 2 + shownW, ir.y + ir.h - 1), col, 1.0f);
+                        const std::string file = fs::u8path(l.file).filename().u8string();
+                        if (tw > ir.w - 4.0f) UI::SetTooltip("%s\nGo to %s:%d", TipLines(l.text).c_str(), file.c_str(), l.line);
+                        else UI::SetTooltip("Go to %s:%d", file.c_str(), l.line);
                     }
+                    dl->PopClipRect();
                 } else {
                     UI::TextColored((int)((col >> 0) & 255), (int)((col >> 8) & 255), (int)((col >> 16) & 255), l.text.empty() ? " " : l.text.c_str());
+                    if (UI::IsItemHovered() && UI::CalcTextWidth(l.text.c_str()) > listW) UI::SetTooltip("%s", TipLines(l.text).c_str());
                 }
             }
+            UI::PopStyleVar(2);
             // keep the end in view while lines come in, unless the person scrolled up; when a run ends (or ended between two
             // frames) the list goes to its end once, so what is shown does not depend on how the lines and the frames fell
             if (UI::GetScrollY() < UI::GetScrollMaxY() - 4) { if (r->running && !outputToEnd) outputFollow = false; }

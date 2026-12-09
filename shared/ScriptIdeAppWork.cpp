@@ -179,19 +179,22 @@ void ScriptIdeApp::Impl::drawWork(float X, float Y, float W, float H) {
         dl->AddLine(UI::Vec2(X, Y), UI::Vec2(X + W, Y), kLine);
         const std::vector<WorkProgress> list = work();
         std::string cancel;
-        float y = Y + 3;
+        // UI round 19 (okayscriptide::FitWorkRow): a row is a field's height and 6 px, the bar and the button a field's height, and
+        // Cancel as wide as its text (they were 28, 20 and 70 px whatever the scale: at 150% the title touched the next row and
+        // "Cancel" did not fit its button).
+        const okayscriptide::WorkRowFit row = okayscriptide::FitWorkRow(W, UI::GetFrameHeight(), buttonW("Cancel"), uiScale);
+        float y = Y + std::floor((row.rowH - row.itemH) * 0.5f);
         for (std::size_t i = 0; i < list.size(); ++i) {
             const WorkProgress& p = list[i];
-            const float labelW = std::min(260.0f, W * 0.3f), buttonW = 70.0f;
-            dl->AddText(UI::Vec2(X + 10, y + 3), kText, Fit(p.title, labelW - 10).c_str());
-            UI::SetCursorScreenPos(UI::Vec2(X + labelW, y));
+            fittedText(X + px(10.0f), y + std::floor((row.itemH - UI::GetTextLineHeight()) * 0.5f), row.labelW - px(16.0f), kText, p.title);
+            UI::SetCursorScreenPos(UI::Vec2(X + row.barX, y));
             const std::string overlay = p.Text() + (p.current.empty() || p.title.find(p.current) != std::string::npos ? std::string() : "  " + p.current);
-            UI::ProgressBar(p.Fraction(), UI::Vec2(std::max(40.0f, W - labelW - buttonW - 24), 20), overlay.c_str());
+            UI::ProgressBar(p.Fraction(), UI::Vec2(row.barW, row.itemH), overlay.c_str());
             if (p.cancellable) {
-                UI::SetCursorScreenPos(UI::Vec2(X + W - buttonW - 10, y));
-                if (UI::Button(("Cancel##work" + std::to_string(i)).c_str(), UI::Vec2(buttonW, 20))) cancel = p.title;
+                UI::SetCursorScreenPos(UI::Vec2(X + row.cancelX, y));
+                if (UI::Button(("Cancel##work" + std::to_string(i)).c_str(), UI::Vec2(buttonW("Cancel"), row.itemH))) cancel = p.title;
             }
-            y += 28.0f;
+            y += row.rowH;
         }
         if (!cancel.empty()) cancelWork(cancel);
     }
@@ -202,57 +205,98 @@ void ScriptIdeApp::Impl::drawDebugPanel(float X, float Y, float W, float H, bool
     const std::string pre = cfg.idPrefix;
     if (!cfg.debugView || !cfg.debug) { UI::TextDisabled("No debugger here: the editor's Script Editor debugs scripts during Play"); return; }
     const DebugView v = cfg.debugView();
+    // UI round 19: the buttons come first, at the left, where they stay whatever the message's length (the message was first and a
+    // long one, or a narrow panel, pushed Continue and the step buttons off the edge just when they were needed). The buttons wrap
+    // (FitFlow); the message follows them when it fits whole, or gets a line of its own, and shows whole in a tooltip when cut.
+    struct HeadButton { const char* label; const char* cmd; const char* tip; };
+    std::vector<HeadButton> buttons;
+    std::string head;
     if (!v.stopped) {
-        UI::TextDisabled("Running. Set a breakpoint (click the gutter or F9) and press Play; Pause stops at the next line.");
-        UI::SameLine();
-        if (UI::SmallButton("Pause##dbgp") && !modal) cfg.debug("pause");
+        buttons.push_back({"Pause##dbgp", "pause", "Stop at the next line a script runs"});
+        head = "Running. Set a breakpoint (click the gutter or F9) and press Play; Pause stops at the next line.";
     } else {
-        std::string head = "Stopped (" + v.reason + ") at " + relative(v.file) + ":" + std::to_string(v.line);
+        buttons.push_back({"Continue (F8)", "continue", "Run on until the next breakpoint"});
+        buttons.push_back({"Step Over (F10)", "step", "Run this line and stop at the next one"});
+        buttons.push_back({"Step Into (F11)", "into", "Go into the function this line calls"});
+        buttons.push_back({"Step Out (Shift+F11)", "out", "Run to the end of this function and stop where it was called"});
+        head = "Stopped (" + v.reason + ") at " + relative(v.file) + ":" + std::to_string(v.line);
         if (!v.message.empty()) head += "  " + v.message;
-        UI::TextUnformatted(head.c_str());
-        auto button = [&](const char* label, const char* cmd) { UI::SameLine(); if (UI::SmallButton(label) && !modal) cfg.debug(cmd); };
-        button("Continue (F8)", "continue");
-        button("Step Over (F10)", "step");
-        button("Step Into (F11)", "into");
-        button("Step Out (Shift+F11)", "out");
     }
-    const float top = UI::GetCursorScreenPos().y + 2, colW = (W - 24) / 3.0f, colH = std::max(20.0f, Y + H - top - 4);
-    UI::SetCursorScreenPos(UI::Vec2(X + 4, top));
-    if (UI::BeginChild((pre + "_dbgstack").c_str(), colW, colH, true)) {
-        UI::TextDisabled("Call stack");
-        for (std::size_t i = 0; i < v.frames.size(); ++i) {
-            const DebugFrameRow& f = v.frames[i];
-            const std::string label = f.function + "  " + relative(f.file) + ":" + std::to_string(f.line) + "##fr" + std::to_string(i);
-            if (UI::Selectable(label.c_str(), (int)i == v.frame) && !modal) {
-                cfg.debug("frame " + std::to_string(i));
-                if (!f.file.empty()) jumpTo(f.file, f.line);
+    const float left = X + px(8.0f), room = std::max(0.0f, W - px(16.0f)), gap = px(6.0f);
+    const float lineH = UI::GetTextLineHeight(), buttonH = lineH + 6.0f, lineStep = buttonH + px(4.0f), y0 = UI::GetCursorScreenPos().y;
+    std::vector<float> widths;
+    for (const HeadButton& b : buttons) widths.push_back(smallButtonW(b.label));
+    const okayscriptide::FlowFit flow = okayscriptide::FitFlow(widths, gap, 0.0f, room);
+    for (std::size_t i = 0; i < buttons.size(); ++i) {
+        UI::SetCursorScreenPos(UI::Vec2(left + flow.x[i], y0 + lineStep * (float)flow.line[i]));
+        if (UI::SmallButton(buttons[i].label) && !modal) cfg.debug(buttons[i].cmd);
+        if (UI::IsItemHovered()) UI::SetTooltip("%s", buttons[i].tip);
+    }
+    const float headW = UI::CalcTextWidth(head.c_str()), afterX = flow.right + px(10.0f);
+    const bool beside = headW <= room - afterX + 0.5f;   // whole beside the buttons, or on a line of its own where it has the panel's width
+    const float headY = y0 + lineStep * (float)(flow.lines - 1 + (beside ? 0 : 1));
+    fittedText(left + (beside ? afterX : 0.0f), headY + (beside ? 3.0f : 0.0f), beside ? room - afterX : room, v.stopped ? kText : kDim, head);
+    const float top = headY + (beside ? lineStep : lineH + px(4.0f)) + 2;
+    const float areaH = std::max(20.0f, Y + H - top - 4);
+    // Call stack, Locals and Watch: side by side while each is at least 180 px wide (times the UI scale); in a narrower panel they
+    // go under one another in an area that scrolls (okayscriptide::FitDebugColumns), instead of three slivers.
+    const okayscriptide::DebugColumnsFit cols = okayscriptide::FitDebugColumns(W, areaH, px(180.0f), px(96.0f));
+    auto stackBox = [&](float w, float h) {
+        if (UI::BeginChild((pre + "_dbgstack").c_str(), w, h, true)) {
+            UI::TextDisabled("Call stack");
+            for (std::size_t i = 0; i < v.frames.size(); ++i) {
+                const DebugFrameRow& f = v.frames[i];
+                const std::string label = f.function + "  " + relative(f.file) + ":" + std::to_string(f.line) + "##fr" + std::to_string(i);
+                if (UI::Selectable(label.c_str(), (int)i == v.frame) && !modal) {
+                    cfg.debug("frame " + std::to_string(i));
+                    if (!f.file.empty()) jumpTo(f.file, f.line);
+                }
             }
         }
-    }
-    UI::EndChild();
-    UI::SetCursorScreenPos(UI::Vec2(X + 8 + colW, top));
-    if (UI::BeginChild((pre + "_dbglocals").c_str(), colW, colH, true)) {
-        UI::TextDisabled("Locals");
-        for (const DebugVar& l : v.locals) UI::TextUnformatted((l.name + " = " + l.value + "   (" + l.type + ")").c_str());
-    }
-    UI::EndChild();
-    UI::SetCursorScreenPos(UI::Vec2(X + 12 + 2 * colW, top));
-    if (UI::BeginChild((pre + "_dbgwatch").c_str(), colW, colH, true)) {
-        UI::TextDisabled("Watch");
-        UI::SetNextItemWidth(colW - 70);
-        const bool enter = UI::InputText(("##watchin" + pre).c_str(), watchBuf, (int)sizeof watchBuf, UI::InputText_EnterReturnsTrue);
-        UI::SameLine();
-        if ((UI::SmallButton("Add##watch") || enter) && watchBuf[0] && !modal) { cfg.debug(std::string("watch ") + watchBuf); watchBuf[0] = 0; }
-        std::string drop;
-        for (std::size_t i = 0; i < v.watches.size(); ++i) {
-            const DebugVar& w = v.watches[i];
-            if (UI::SmallButton(("x##wd" + std::to_string(i)).c_str()) && !modal) drop = w.name;
-            UI::SameLine();
-            UI::TextUnformatted((w.name + " = " + (w.type == "error" ? "(" + w.value + ")" : w.value)).c_str());
+        UI::EndChild();
+    };
+    auto localsBox = [&](float w, float h) {
+        if (UI::BeginChild((pre + "_dbglocals").c_str(), w, h, true)) {
+            UI::TextDisabled("Locals");
+            for (const DebugVar& l : v.locals) UI::TextUnformatted((l.name + " = " + l.value + "   (" + l.type + ")").c_str());
         }
-        if (!drop.empty()) cfg.debug("unwatch " + drop);
+        UI::EndChild();
+    };
+    auto watchBox = [&](float w, float h) {
+        if (UI::BeginChild((pre + "_dbgwatch").c_str(), w, h, true)) {
+            UI::TextDisabled("Watch");
+            UI::SetNextItemWidth(std::max(px(60.0f), w - smallButtonW("Add") - px(28.0f)));   // the box's padding, the gap and the Add button
+            const bool enter = UI::InputText(("##watchin" + pre).c_str(), watchBuf, (int)sizeof watchBuf, UI::InputText_EnterReturnsTrue);
+            UI::SameLine();
+            if ((UI::SmallButton("Add##watch") || enter) && watchBuf[0] && !modal) { cfg.debug(std::string("watch ") + watchBuf); watchBuf[0] = 0; }
+            std::string drop;
+            for (std::size_t i = 0; i < v.watches.size(); ++i) {
+                const DebugVar& w2 = v.watches[i];
+                if (UI::SmallButton(("x##wd" + std::to_string(i)).c_str()) && !modal) drop = w2.name;
+                UI::SameLine();
+                UI::TextUnformatted((w2.name + " = " + (w2.type == "error" ? "(" + w2.value + ")" : w2.value)).c_str());
+            }
+            if (!drop.empty()) cfg.debug("unwatch " + drop);
+        }
+        UI::EndChild();
+    };
+    if (cols.rows == 1) {   // as before
+        UI::SetCursorScreenPos(UI::Vec2(X + 4, top));
+        stackBox(cols.colW, cols.colH);
+        UI::SetCursorScreenPos(UI::Vec2(X + 8 + cols.colW, top));
+        localsBox(cols.colW, cols.colH);
+        UI::SetCursorScreenPos(UI::Vec2(X + 12 + 2 * cols.colW, top));
+        watchBox(cols.colW, cols.colH);
+    } else {
+        UI::SetCursorScreenPos(UI::Vec2(X + 4, top));
+        if (UI::BeginChild((pre + "_dbgcols").c_str(), W - 8, areaH, false)) {
+            stackBox(cols.colW, cols.colH);
+            if (cols.perRow == 2) UI::SameLine(0.0f, cols.gap);
+            localsBox(cols.colW, cols.colH);
+            watchBox(cols.perRow == 2 ? cols.colW * 2.0f + cols.gap : cols.colW, cols.colH);
+        }
+        UI::EndChild();
     }
-    UI::EndChild();
 }
 
 // ---- ScriptIdeApp ----------------------------------------------------------------------------------------------------------

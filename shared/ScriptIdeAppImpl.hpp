@@ -34,6 +34,7 @@ namespace fs = std::filesystem;
 namespace UI = OkayUI;
 
 std::string EngineLanguageOf(const std::string& path);   // ScriptIdeApp.cpp
+std::string LanguageTitle(const std::string& language);  // ScriptIdeAppScene.cpp: "OkayScript (.okay)" for "okayscript"
 
 namespace appdetail {
 // The colours, the dialog box and the tab strip are the OkayUI apps' shared ones (OkayUIAppKit.hpp); the colours follow the design in
@@ -77,6 +78,8 @@ inline bool WriteText(const std::string& path, const std::string& text) {
 inline std::string Fit(const std::string& text, float maxW) {
     return okaypanels::HierEllipsize(text, maxW, [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); }, "...", -1.0e30f);
 }
+
+using okayscriptide::TipLines;   // a long text broken into lines for a tooltip (ScriptIdeRows.hpp)
 
 inline std::string TimeText(std::int64_t ms) {
     const std::time_t t = (std::time_t)(ms / 1000);
@@ -143,6 +146,36 @@ struct ScriptIdeApp::Impl {
     float appX = 0.0f, appY = 0.0f, appW = 0.0f, appH = 0.0f;
     int tabFirst = 0;
     okayscriptide::RunToolbarFit runFit;
+    // UI round 19: the rows of the bars and the bottom panel are laid out from measured widths (ScriptIdeRows.hpp: FitFindBarRow,
+    // FitFindFilesRow, FitNoticeBar, FitWorkRow, FitDebugColumns). The widths OkayUI gives its controls: a button is its text and
+    // 12 px on each side, a small button 6 px, a check box its square, 8 px and its text. The square's size is learned from the
+    // last check box drawn (a text line and 6 px until then, which is its size unless a host changes the frame padding).
+    float checkBoxW = 0.0f;
+    static float textW(const char* label) {   // the part of a label that is shown (before "##")
+        const char* cut = label ? std::strstr(label, "##") : nullptr;
+        return !label ? 0.0f : cut ? UI::CalcTextWidth(std::string(label, cut).c_str()) : UI::CalcTextWidth(label);
+    }
+    static float buttonW(const char* label) { return textW(label) + 24.0f; }
+    static float smallButtonW(const char* label) { return textW(label) + 12.0f; }
+    float checkW(const char* label) const { return (checkBoxW > 0.0f ? checkBoxW : UI::GetTextLineHeight() + 6.0f) + 8.0f + textW(label); }
+    /// The pointer is over this rectangle of the window being drawn (for a tooltip on text drawn by hand).
+    static bool hoverRect(float x, float y, float w, float h) {
+        return w > 0.0f && h > 0.0f && UI::IsWindowHovered() && UI::IsMouseHoveringRect(UI::Vec2(x, y), UI::Vec2(x + w, y + h));
+    }
+    /// `text` drawn at (x, y) cut to `maxW` with "..."; when it had to be cut, the whole text shows in a tooltip over it.
+    void fittedText(float x, float y, float maxW, UI::Color32 col, const std::string& text) const {
+        if (!(maxW > 0.0f) || text.empty()) return;
+        const std::string shown = Fit(text, maxW);
+        UI::GetWindowDrawList()->AddText(UI::Vec2(x, y), col, shown.c_str());
+        if (shown != text && hoverRect(x, y, maxW, UI::GetTextLineHeight())) UI::SetTooltip("%s", TipLines(text).c_str());
+    }
+    // The three find options, drawn by one helper in the find bar, the sidebar's Search page and Find in Files (ScriptIdeAppNav.cpp).
+    void findOptionWidths(float longW[3], float shortW[3]) const;
+    void drawFindOption(int which, const char* idTail, FindOptions& opt, bool shortWords, float x, float y);
+    okayscriptide::FindBarFit fbFit;       // the find bar's rows for this frame's width (fitFindBar)
+    okayscriptide::NoticeBarFit cfFit;     // the "changed on disk" bar's (conflictHeight)
+    float fbToggleW = 0.0f;                // the Replace toggle's width: the wider of its two labels, so it does not move
+    okayscriptide::FindBarFit fitFindBar(float W);
     std::string settingsWritten;
     std::string folder;
     std::vector<std::string> scripts;
@@ -260,7 +293,7 @@ struct ScriptIdeApp::Impl {
     void drawOverlays(Doc& d);
     float minimapWidth() const { return settings.showMinimap ? 72.0f : 0.0f; }
     void drawMinimap(Doc& d, float X, float Y, float W, float H, bool modal);
-    float conflictHeight() const { const Doc* d = activeDoc(); return d && d->conflict ? 34.0f : 0.0f; }
+    float conflictHeight(float W);   // works out cfFit for a bar W wide; 0 when the open tab has no conflict
     void drawConflict(float X, float Y, float W, float h, bool modal);
     void drawQuickReference(float X, float Y, float W, float H);
     void drawInsertMenu(Doc* d);
@@ -368,7 +401,7 @@ struct ScriptIdeApp::Impl {
     int replaceAllInDoc();
     std::size_t replaceInFiles(const std::string& needle, const std::string& with, const FindOptions& opt);
     void drawFindBar(float X, float Y, float W, float h, bool modal);
-    float findBarHeight() const { return barOpen ? (barReplace ? fbRows.two : fbRows.one) : 0.0f; }
+    float findBarHeight() const { return barOpen ? okayscriptide::FindBarHeight(fbRows, fbFit.lines, barReplace) : 0.0f; }   // after fitFindBar
     std::string wordAt(const Doc& d, UI::CodePos p) const;
     SymbolIndex buildIndex() const;
     bool jumpTo(const std::string& keyOrPath, int line, bool record = true);
@@ -422,7 +455,10 @@ struct ScriptIdeApp::Impl {
     void cancelWork(const std::string& title);
     void pumpWork(double budgetMs);
     std::vector<WorkProgress> work() const;
-    float workHeight() const { return work().empty() ? 0.0f : 28.0f * (float)work().size(); }
+    float workHeight() const {   // a row each, a field's height and 6 px (okayscriptide::FitWorkRow)
+        const std::size_t n = work().size();
+        return n == 0 ? 0.0f : okayscriptide::FitWorkRow(0.0f, UI::GetFrameHeight(), 0.0f, uiScale).rowH * (float)n;
+    }
     void drawWork(float X, float Y, float W, float H);
 
     explicit Impl(Config c) : cfg(std::move(c)) {

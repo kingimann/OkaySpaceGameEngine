@@ -195,6 +195,7 @@ public:
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
         bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
         bool volumetricFogKept = false;        ///< ... with last frame's cells (nothing they are made from changed)
+        bool distanceKept = false;             ///< the full-size distance picture kept from last frame (OpaqueDistanceKey)
         bool aoHorizon = false;                ///< the ambient occlusion was the horizon-based one this frame
         std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
         std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
@@ -594,6 +595,7 @@ private:
     int m_ssHistSize[2] = {0, 0};
     Mat4 m_ssPrevVp;                   // the view-projection the newest history was made with (OpenGL clip space)
     bool m_distanceEarly = false;
+    std::uint64_t m_earlyDistKey = 0;  // OpaqueDistanceKey of what m_fogDepthRt holds (0: nothing known; any other draw into it)
     int m_fdw = 0, m_fdh = 0;
     PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
     PassProgram m_motionInstProg[3];                    // ... and INSTANCED (Caps::instancing)
@@ -730,6 +732,10 @@ private:
     /// when it cannot be kept (a skinned or deforming caster in it): drawn every frame.
     std::uint64_t ShadowViewKey(const Scene& scene, const GameObject* ignore, const Mat4& lightVp, const Mat4& toDevice,
                                 const LightSample* range, float minDiameter, std::uint64_t atlas) const;
+    /// The key of the full-size distance picture (DrawLinearDepth into m_fogDepthRt without the water): the camera, the size
+    /// and every opaque item it draws (object, place, mesh and its device copy). 0 when it cannot be kept (a skinned,
+    /// deforming or not yet uploaded mesh): drawn every frame. Editor speed round 3.
+    std::uint64_t OpaqueDistanceKey(const Mat4& vp, const Vec3& eye, int w, int h) const;
     // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
     ScreenQuad m_quad;
     SkyPass m_sky;

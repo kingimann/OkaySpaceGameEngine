@@ -389,20 +389,22 @@ adds what OkayUI adds: 24 px for a button, 12 for a small one, the square and 8 
 `editor/EditorWidgets.cpp`, which the standalone Script Editor does not have, so the shared app uses `okayscriptide::FitFlow`,
 which applies the same rule (`okaypanels::FitsOnLine`, not a second copy).
 
-What was run: `test_editor_layout` (11,421 checks, 0 failures; the new ones feed the row functions widths at 100% and 150%). g++
-and MinGW `-fsyntax-only` on every changed file and the files that include the changed headers: clean (the two OkayUI test programs
-are not built for Windows). `dup_lint`: 0 errors. The two Script Editor test programs were built outside CMake (the full build does
-not fit on the shared machine): this branch's OkayUI, Script Editor and test sources, linked with the only engine library left on
-the machine, **a week old** (2 December; today's build trees were deleted while this was being done). `test_okayui_script_ide_work`:
-607 checks, 0 failures. `test_okayui_script_ide_app`: 398 checks, 4 failures, all from the old library and the same four with and
-without this change (three pictures whose code colours or completion rows come from the engine, and one check of a newer starter
-script); with today's engine it is **not run**.
+What was run: `test_editor_layout` (12,094 checks, 0 failures; the row functions are fed widths at 100% and 150%, down to 40 px).
+g++ and MinGW `-fsyntax-only` on the Script Editor's sources, its editor host and the layout test: clean (the two OkayUI test
+programs are not built for Windows). `dup_lint`: 0 errors. The two Script Editor test programs were built outside CMake (the full
+build does not fit on the shared machine) with the real build's compile flags: this branch's OkayUI, Script Editor and test
+sources, linked with **today's engine libraries** from another branch's CMake build on this machine (`claude/okaybuilder`, main of
+9 December and that branch's work; the Script Editor's objects were compiled against that branch's engine headers so the two
+match). `test_okayui_script_ide_app`: 398 checks, 0 failures. `test_okayui_script_ide_work`: 624 checks, 0 failures. It is not
+main's own CI build: that is still to run.
 
 Seen, in pictures made outside the repository: the find bar at 900 and 600 px (one to four rows, nothing cut), Find in Files,
 the sidebar's Search page, the Output panel, the status line, and, from a scratch program (not committed) that forces the panel
 open, the Debugger panel at 900 and 600 px (boxes side by side, and stacked with a scroll bar), the "changed on disk" bar on one
 line and on two, and a loading bar. The scratch program's "150%" sets the Script Editor's UI scale only: **the editor's real 150%
-was not seen**. Tooltips are **not seen** (no picture has the pointer over them).
+was not seen**. Tooltips are **not seen** (no picture has the pointer over them). The review's fixes (the very narrow
+bars, the status line leaving out a word on the right, the sidebar page's heading and short words) are **not seen** in a picture:
+they are checked by `test_editor_layout` only.
 
 Golden pictures: all 14 `script_ide_app*` change, each looked at.
 - All 14: the status line's language word ("lua" is now "Lua", "okayscript" "OkayScript").
@@ -410,15 +412,13 @@ Golden pictures: all 14 `script_ide_app*` change, each looked at.
   and "x" whole); the code starts 35 px lower.
 - `script_ide_app_find`: Find in Files' row (Search after the field, "Pattern", nothing cut).
 - `script_ide_app_output`, `script_ide_app_sidebar_outline`: the Output panel's lines as a log (four lines where three showed).
-How they were made, because the old library cannot draw four of them as today's engine does: for the ten pictures that the build
-of the commit before this one reproduced pixel for pixel, the new picture is the test's own (`OKAYUI_ACTUAL_DIR`). `_scene` and
-`_references` are the committed picture with only the pixels this change moved (the status line's word). `_find_bar` is the new
-picture with the 774 engine-coloured code pixels taken from the committed one, 35 px lower (checked: at every one of them the new
-build is the old build moved 35 px). `_sidebar_outline` needs a game script's printed lines, which the old library does not pass
-on: a scratch copy of the run code added the two lines; with it the build of the commit before reproduced the committed picture
-pixel for pixel, so the same copy drew the new one. After the pictures were replaced, the new build fails exactly where the old
-build failed before (the same four, the same pixel counts). **They must still be confirmed by a real build** (`ctest -R
-okayui_script_ide_app`; `OKAYUI_UPDATE_GOLDEN=1` rewrites them if a pixel is off).
+How they were made: the first pictures of this batch were drawn with a week-old engine library, and four of them (`_scene`,
+`_references`, `_find_bar`, `_sidebar_outline`) were completed by hand from the committed pictures because that library could not
+draw them whole. The review asked for them to be made the test's own way. With today's engine libraries (above) the test passes
+on all 14, and `OKAYUI_UPDATE_GOLDEN=1` then rewrote them: **no pixel changed in any of the 14** (12 files changed in their PNG
+bytes only, checked pixel by pixel; `script_ide_app` and `_references` came out byte for byte the same). The committed files are
+now the test's own. The review's fixes change none of them (they act under about 250 px of width, in tooltips and on the
+sidebar's Search page, which no picture shows).
 
 | # | Where | Problem | Fix | Test |
 |---|---|---|---|---|

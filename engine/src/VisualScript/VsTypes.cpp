@@ -1,4 +1,5 @@
 #include "okay/VisualScript/VsTypes.hpp"
+#include "okay/VisualScript/NodeAliases.hpp"
 #include "okay/VisualScript/QuickBlocks.hpp"
 #include "okay/VisualScript/NodeGraph.hpp"
 #include "okay/VisualScript/VsApi.hpp"
@@ -52,10 +53,10 @@ const Row kRows[] = {
         {"AxisX", false, "", "N"},
         {"AxisY", false, "", "N"},
         {"Time", false, "", "N"},
-        {"DeltaTime", false, "", "N"},
+        {"FrameTime", false, "", "N"},
         {"GetX", false, "", "N"},
         {"GetY", false, "", "N"},
-        {"Translate", true, "NNN", ""},
+        {"MoveByXYZ", true, "NNN", ""},
         {"SetPosition", true, "NNN", ""},
         {"Rotate", true, "N", ""},
         {"Print", true, "TA", ""},
@@ -109,7 +110,7 @@ const Row kRows[] = {
         {"EaseOut", false, "N", "N"},
         {"EaseInOut", false, "N", "N"},
         {"OnCollision", false, "", ""},
-        {"OnTrigger", false, "", ""},
+        {"OnOverlapBegin", false, "", ""},
         {"OnClick", false, "", ""},
         {"OnAnimEvent", false, "", ""},
         {"AnimEventName", false, "", "T"},
@@ -145,7 +146,7 @@ const Row kRows[] = {
         {"SelfName", false, "", "T"},
         {"LookAt", true, "O", ""},
         {"MoveTowards", true, "NO", ""},
-        {"SetActive", true, "BO", ""},
+        {"SetOn", true, "BO", ""},
         {"SetText", true, "TO", ""},
         {"LoadScene", true, "", ""},
         {"MouseButton", false, "", "B"},
@@ -310,7 +311,7 @@ const Row kRows[] = {
         {"OnTimer", false, "", ""},
         {"OnEvent", false, "", "A"},
         {"OnCollisionExit", false, "", ""},
-        {"OnTriggerExit", false, "", ""},
+        {"OnOverlapEnd", false, "", ""},
         {"OnMouseEnter", false, "", ""},
         {"OnMouseDown", false, "", ""},
         {"OnMouseUp", false, "", ""},
@@ -465,7 +466,7 @@ const Row kRows[] = {
         {"EveryN", true, "N", ""},
         {"ShowUI", true, "", ""},
         {"HideUI", true, "", ""},
-        {"OnTriggerStay", false, "", ""},
+        {"OnOverlapContinue", false, "", ""},
         {"Raycast3D", false, "VVNB", "BVVNO"},
         {"SphereCast3D", false, "VVNN", "BVVNO"},
         {"RaycastAll3D", false, "VVN", "NLO"},
@@ -684,6 +685,21 @@ std::vector<std::string> AllNodeTypes() {
     return v;
 }
 
+std::string StripEditorRecords(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    std::size_t at = 0;
+    while (at < text.size()) {
+        std::size_t end = text.find('\n', at);
+        end = end == std::string::npos ? text.size() : end + 1;
+        std::string_view line(text.data() + at, end - at);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.remove_suffix(1);
+        if (!IsEditorRecordLine(line)) out.append(text, at, end - at);
+        at = end;
+    }
+    return out;
+}
+
 const NodeSignature* SignatureFor(const std::string& type) {
     auto it = Table().find(type);
     if (it != Table().end()) return &it->second;
@@ -695,6 +711,7 @@ const NodeSignature* SignatureFor(const std::string& type) {
     }
     if (const VsApiEntry* e = VsApiFind(type)) return &e->sig;
     if (IsBuiltinNode(type)) return &BuiltinSignature();
+    if (const std::string canon = CanonicalNodeType(type); canon != type) return SignatureFor(canon);   // a renamed block
     if (type == "GetProperty") { static const NodeSignature s{true, "TO", "A"}; return &s; }
     if (type == "SetProperty") { static const NodeSignature s{true, "ATO", ""}; return &s; }
     if (type == "CallMethod")  { static const NodeSignature s{true, "AAAAT", "A"}; return &s; }
@@ -919,7 +936,7 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
         if (t.empty()) continue;
         try {
             if (t[0] == "node" && t.size() >= 3) {
-                N n{t[2], ""};
+                N n{CanonicalNodeType(t[2]), ""};   // a renamed block is checked as its current name
                 for (std::size_t i = 3; i < t.size(); ++i) n.arg += (i > 3 ? " " : "") + t[i];
                 if (n.type != "Const") n.arg = Unquote(n.arg);
                 nodes[std::stoi(t[1])] = n;

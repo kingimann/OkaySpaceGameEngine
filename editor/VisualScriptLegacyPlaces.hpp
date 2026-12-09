@@ -201,7 +201,7 @@ inline VsPlace VsLegacyPlaceForNode(const char* type) {
     // Events that belong with the thing they listen to.
     if (VsPre(type, "OnKey")) return VsAt("Input", "Keys");
     if (VsPre(type, "OnMouse") || VsIs(type, "OnClick")) return VsAt("Input", "Mouse");
-    if (VsPre(type, "OnCollision") || VsPre(type, "OnTrigger")) return VsAt("Physics", "Collisions");
+    if (VsPre(type, "OnCollision") || VsPre(type, "OnOverlap")) return VsAt("Physics", "Collisions");
     if (VsIs(type, "OnFixedUpdate")) return VsAt("Physics");
     if (VsIs(type, "OnAnimEvent") || VsIs(type, "OnSequenceEvent")) return VsAt("Animation");
     if (VsPre(type, "OnDialogue") || VsPre(type, "OnQuest") || VsIs(type, "OnObjectiveCompleted")) return VsAt("Scene", "Story");
@@ -268,7 +268,7 @@ inline VsPlace VsLegacyPlaceForNode(const char* type) {
     // Lists
     if (VsIs(type, "NewList") || VsPre(type, "List")) return VsAt("Lists & Maps", "Lists");
     // Time
-    if (VsIs(type, "Time") || VsIs(type, "DeltaTime") || VsIs(type, "TimeScale") || VsIs(type, "FrameCount") ||
+    if (VsIs(type, "Time") || VsIs(type, "FrameTime") || VsIs(type, "TimeScale") || VsIs(type, "FrameCount") ||
         VsIs(type, "SetTimeScale")) return VsAt("Time");
     // Input
     if (VsPre(type, "Key")) return VsAt("Input", "Keys");
@@ -320,7 +320,7 @@ inline VsPlace VsLegacyPlaceForNode(const char* type) {
     if (VsIs(type, "SwingWeapon") || VsIs(type, "FireWeapon") || VsIs(type, "ReloadWeapon") ||
         VsIs(type, "WeaponAmmo") || VsIs(type, "SetWeapon"))
         return VsAt("Objects", "Combat");
-    if (VsIs(type, "Spawn") || VsIs(type, "Destroy") || VsIs(type, "SetActive") || VsIs(type, "SetVisible") ||
+    if (VsIs(type, "Spawn") || VsIs(type, "Destroy") || VsIs(type, "SetOn") || VsIs(type, "SetVisible") ||
         VsIs(type, "SetColor") || VsPre(type, "Particle") || VsIs(type, "SetLinePoints") || VsIs(type, "ClearTrail") ||
         VsIs(type, "GetSplinePoint") || VsIs(type, "SplineLength") || VsIs(type, "ObjectExists") ||
         VsIs(type, "ObjectPosition") || VsIs(type, "DistanceTo") || VsIs(type, "SelfName") || VsIs(type, "Self") ||
@@ -333,7 +333,7 @@ inline VsPlace VsLegacyPlaceForNode(const char* type) {
         VsIs(type, "Rotate") || VsIs(type, "Rotate3") || VsIs(type, "LookAt")) return VsAt("Movement", "Turn");
     if (VsIs(type, "GetScale") || VsIs(type, "SetScale")) return VsAt("Movement", "Size");
     if (VsIs(type, "GetX") || VsIs(type, "GetY") || VsIs(type, "GetZ") || VsIs(type, "GetPosition") ||
-        VsIs(type, "SetPosition") || VsIs(type, "SetPositionVec") || VsIs(type, "Translate") ||
+        VsIs(type, "SetPosition") || VsIs(type, "SetPositionVec") || VsIs(type, "MoveByXYZ") ||
         VsIs(type, "MoveBy") || VsIs(type, "MoveTowards") || VsIs(type, "Teleport")) return VsAt("Movement");
     if (VsPlace extra = VsLegacyPlaceForNewNode(type); extra.category) return extra;
     return {};

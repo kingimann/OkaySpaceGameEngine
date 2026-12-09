@@ -338,7 +338,7 @@ NodeGraph::RunStatus NodeGraph::Run(int entryNode, VsContext& ctx, bool resume, 
 
 int TargetPinFor(const std::string& type) {
     static const std::unordered_map<std::string, int> kPins = {
-        {"Translate", 3}, {"SetPosition", 3}, {"Rotate", 1}, {"SetScale", 3}, {"SetRotation", 1},
+        {"MoveByXYZ", 3}, {"SetPosition", 3}, {"Rotate", 1}, {"SetScale", 3}, {"SetRotation", 1},
         {"SetPositionVec", 1}, {"MoveBy", 1}, {"Rotate3", 3}, {"SetRotation3", 3},
         {"GetPosition", 0}, {"GetX", 0}, {"GetY", 0}, {"GetZ", 0}, {"GetScale", 0}, {"GetRotation", 0},
         {"ForwardVector", 0}, {"RightVector", 0}, {"UpVector", 0},
@@ -432,13 +432,13 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     if (auto api = MakeApiNode(type)) return api;
     // Fn.<builtin> and the property / method / snippet escape hatches.
     if (auto cov = MakeCoverageNode(type, args)) return cov;
-    if (type == "OnStart" || type == "OnUpdate" || type == "OnCollision" || type == "OnTrigger" || type == "OnClick" || type == "OnAnimEvent" ||
+    if (type == "OnStart" || type == "OnUpdate" || type == "OnCollision" || type == "OnOverlapBegin" || type == "OnClick" || type == "OnAnimEvent" ||
         type == "OnKey" || type == "OnKeyUp" || type == "OnTimer" || type == "OnCollisionExit" ||
         type == "OnTap" || type == "OnDoubleTap" || type == "OnLongPress" || type == "OnSwipe" ||
         type == "OnPinch" || type == "OnRotate" ||
-        type == "OnTriggerExit" || type == "OnMouseEnter" || type == "OnMouseExit" ||
+        type == "OnOverlapEnd" || type == "OnMouseEnter" || type == "OnMouseExit" ||
         type == "OnMouseDown" || type == "OnMouseUp" || type == "OnMouseOver" ||
-        type == "OnCollisionStay" || type == "OnLateUpdate" || type == "OnTriggerStay" ||
+        type == "OnCollisionStay" || type == "OnLateUpdate" || type == "OnOverlapContinue" ||
         type == "OnObjectPlaced" || type == "OnObjectRemoved" || type == "OnLogicSignal" ||
         type == "OnCheatDetected" || type == "OnValidateRpc" || type == "OnValidateHit" ||
         type == "OnItemAdded" || type == "OnItemRemoved" || type == "OnInventoryFull" ||
@@ -531,7 +531,7 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     if (type == "GetVar")  { if (!need(1)) return nullptr; return std::make_unique<GetVarNode>(args[0]); }
     if (type == "SetVar")  { if (!need(1)) return nullptr; return std::make_unique<SetVarNode>(args[0]); }
     if (type == "Time")      return std::make_unique<TimeNode>();
-    if (type == "DeltaTime") return std::make_unique<DeltaTimeNode>();
+    if (type == "FrameTime") return std::make_unique<DeltaTimeNode>();
     if (type == "AxisX")     return std::make_unique<AxisXNode>();
     if (type == "AxisY")     return std::make_unique<AxisYNode>();
     if (type == "Add") return std::make_unique<BinaryOpNode>(BinaryOpNode::Op::Add);
@@ -604,7 +604,7 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     if (type == "GetZ") return std::make_unique<GetAxisNode>(2);
 
     if (type == "Print")       return std::make_unique<PrintNode>();
-    if (type == "Translate")   return std::make_unique<TranslateNode>();
+    if (type == "MoveByXYZ")   return std::make_unique<TranslateNode>();
     if (type == "SetPosition") return std::make_unique<SetPositionNode>();
     if (type == "Rotate")      return std::make_unique<RotateNode>();
     if (type == "Branch")      return std::make_unique<BranchNode>();
@@ -836,7 +836,7 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     }
     if (type == "LookAt")          return std::make_unique<LookAtNode>(argOr(""));
     if (type == "MoveTowards")     return std::make_unique<MoveTowardsObjectNode>(argOr(""));
-    if (type == "SetActive")       return std::make_unique<SetActiveNode>(argOr("self"));
+    if (type == "SetOn")       return std::make_unique<SetActiveNode>(argOr("self"));
     if (type == "SetText")         return std::make_unique<SetTextNode>(argOr("self"));
     if (type == "LoadScene")       return std::make_unique<LoadSceneNode>(argOr(""));
     if (type == "Cooldown")        return std::make_unique<CooldownNode>(args.empty() ? 1.0f : ParseValue(args[0]).AsFloat());
@@ -1092,7 +1092,7 @@ std::unique_ptr<NodeGraph> NodeGraph::Parse(const std::string& savedText, std::s
             if (!num(tok[2], id)) return fail("bad node id '" + tok[2] + "'");
             std::string name = tok[1];
             if (name.size() >= 2 && name.front() == '"' && name.back() == '"') name = name.substr(1, name.size() - 2);
-            entries.push_back({name, id});
+            entries.push_back({CanonicalNodeType(name), id});   // a renamed event ("OnTrigger") runs under its new name
         } else if (kind == "default") {
             // default <node> <inPin> <value>: an unconnected input's typed value.
             if (tok.size() < 4) return fail("default needs <node> <pin> <value>");

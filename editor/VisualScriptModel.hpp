@@ -12,6 +12,7 @@
 #include "okay/Components/ActionList.hpp"
 #include "okay/VisualScript/ActionGraph.hpp"
 #include "okay/VisualScript/VsTypes.hpp"
+#include "okay/VisualScript/NodeAliases.hpp"   // CanonicalNodeType: renamed blocks load as their current name
 #include "okay/VisualScript/VsRefs.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Animation/HumanoidActions.hpp"
@@ -318,11 +319,11 @@ inline std::vector<VsDef> VsBuiltinRegistry() {
         {"AxisX",   "Axis X",    CAT_INPUT, false, {}, {}, {"X"}, 0, nullptr},
         {"AxisY",   "Axis Y",    CAT_INPUT, false, {}, {}, {"Y"}, 0, nullptr},
         {"Time",      "Time",      CAT_INPUT, false, {}, {}, {"t"}, 0, nullptr},
-        {"DeltaTime", "Delta Time",CAT_INPUT, false, {}, {}, {"dt"}, 0, nullptr},
+        {"FrameTime", "Frame Time",CAT_INPUT, false, {}, {}, {"dt"}, 0, nullptr},
         // Transform
         {"GetX", "Get X", CAT_XFORM, false, {}, {}, {"X"}, 0, nullptr},
         {"GetY", "Get Y", CAT_XFORM, false, {}, {}, {"Y"}, 0, nullptr},
-        {"Translate",   "Translate",   CAT_XFORM, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
+        {"MoveByXYZ",   "Move By X Y Z",   CAT_XFORM, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
         {"SetPosition", "Set Position", CAT_XFORM, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
         {"Rotate",      "Rotate",      CAT_XFORM, true, {""}, {"Deg"}, {}, 0, nullptr},
         // Actions
@@ -387,7 +388,7 @@ inline std::vector<VsDef> VsBuiltinRegistry() {
         {"EaseInOut", "Ease In-Out", CAT_MATH, false, {}, {"T"}, {"Out"}, 0, nullptr},
         // --- More events ---
         {"OnCollision", "On Collision", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnTrigger",   "On Trigger",   CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnOverlapBegin",   "On Area Entered",   CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         {"OnClick",     "On Click",     CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         {"OnAnimEvent", "On Anim Event", CAT_EVENT, false, {""}, {}, {}, 1, "event (blank = any)"},
         {"AnimEventName", "Anim Event Name", CAT_DATA, false, {}, {}, {"Name"}, 0, nullptr},
@@ -427,7 +428,7 @@ inline std::vector<VsDef> VsBuiltinRegistry() {
         {"SelfName",      "Self Name",      CAT_XFORM, false, {}, {}, {"Name"}, 0, nullptr},
         {"LookAt",        "Look At",        CAT_XFORM, true, {""}, {"Object"}, {}, 1, "name / other"},
         {"MoveTowards",   "Move Towards",   CAT_XFORM, true, {""}, {"Speed","Object"}, {}, 1, "name / other"},
-        {"SetActive",     "Set Active",     CAT_ACTION, true, {""}, {"On","Object"}, {}, 1, "name / self / other"},
+        {"SetOn",     "Switch On Or Off",     CAT_ACTION, true, {""}, {"On","Object"}, {}, 1, "name / self / other"},
         {"SetText",       "Set Text",       CAT_ACTION, true, {""}, {"Text","Object"}, {}, 1, "text object name"},
         {"LoadScene",     "Load Scene",     CAT_ACTION, true, {""}, {}, {}, 1, "scene name"},
         // --- Input / flow ---
@@ -760,7 +761,7 @@ inline std::vector<VsDef> VsBuiltinRegistry() {
         {"OnTimer",         "On Timer",         CAT_EVENT, false, {""}, {}, {}, 1, "every N seconds"},
         {"OnEvent",         "On Custom Event",  CAT_EVENT, false, {""}, {}, {"Value"}, 1, "event name"},
         {"OnCollisionExit", "On Collision Exit", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnTriggerExit",   "On Trigger Exit",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnOverlapEnd",   "On Area Left",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         {"OnMouseEnter",    "On Mouse Enter",   CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         {"OnMouseDown",     "On Mouse Down",    CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         {"OnMouseUp",       "On Mouse Up",      CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
@@ -884,7 +885,7 @@ inline std::vector<VsDef> VsBuiltinRegistry() {
         {"ShowUI",          "Show UI",          CAT_ACTION, true, {""}, {}, {}, 1, "UI object (self)"},
         {"HideUI",          "Hide UI",          CAT_ACTION, true, {""}, {}, {}, 1, "UI object (self)"},
         // Physics: trigger stay, 3D casts / overlaps (setting = layer list), contact details.
-        {"OnTriggerStay",   "On Trigger Stay",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
+        {"OnOverlapContinue",   "On Still in Area",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
         {"Raycast3D",       "Raycast 3D",       CAT_INPUT, false, {}, {"Origin", "Direction", "Max Dist", "Ignore Triggers"},
                                                 {"Hit", "Point", "Normal", "Distance", "Object"}, 1, "layers (blank = all)"},
         {"SphereCast3D",    "Sphere Cast",      CAT_INPUT, false, {}, {"Origin", "Direction", "Radius", "Max Dist"},
@@ -1088,11 +1089,11 @@ inline std::string VsEntryName(const std::string& type, const std::string& arg) 
         for (char& c : v) if (c == ' ' || c == '\t') c = '_';
         return v;
     };
-    if (type == "OnStart" || type == "OnUpdate" || type == "OnCollision" || type == "OnTrigger" ||
-        type == "OnClick" || type == "OnCollisionExit" || type == "OnTriggerExit" ||
+    if (type == "OnStart" || type == "OnUpdate" || type == "OnCollision" || type == "OnOverlapBegin" ||
+        type == "OnClick" || type == "OnCollisionExit" || type == "OnOverlapEnd" ||
         type == "OnMouseEnter" || type == "OnMouseExit" || type == "OnMouseDown" || type == "OnMouseUp" ||
         type == "OnMouseOver" || type == "OnCollisionStay" || type == "OnLateUpdate" ||
-        type == "OnTriggerStay" ||
+        type == "OnOverlapContinue" ||
         type == "OnFixedUpdate" || type == "OnDestroy" || type == "OnEnable" || type == "OnDisable" ||
         type == "OnObjectPlaced" || type == "OnObjectRemoved" || type == "OnLogicSignal" ||
         type == "OnCheatDetected" || type == "OnValidateRpc" || type == "OnValidateHit" ||
@@ -1188,8 +1189,8 @@ public:
     VsEditNode* find(int id) { for (auto& n : nodes) if (n.id == id) return &n; return nullptr; }
     const VsEditNode* find(int id) const { for (const auto& n : nodes) if (n.id == id) return &n; return nullptr; }
     int add(const std::string& type, float x, float y) {
-        VsEditNode n; n.id = nextId++; n.type = type; n.x = x; n.y = y;
-        const VsDef* d = FindDef(type);
+        VsEditNode n; n.id = nextId++; n.type = okay::vs::CanonicalNodeType(type); n.x = x; n.y = y;   // a renamed block: its current name
+        const VsDef* d = FindDef(n.type);
         // Sensible starting values for nodes that need a name / number.
         static const std::map<std::string, std::string> kArg = {
             {"Compare", ">"}, {"Timer", "1"}, {"Const", "0"}, {"OnKey", "space"}, {"OnKeyUp", "space"},
@@ -1552,6 +1553,7 @@ public:
             if (kind == "node") {
                 VsEditNode n;
                 if (!(ls >> n.id >> n.type) || n.id < 0 || n.id == std::numeric_limits<int>::max()) return;   // no id to give the next node
+                n.type = okay::vs::CanonicalNodeType(n.type);   // a renamed block ("Translate") loads, and is saved, as its current name
                 n.arg = restOf(ls);
                 st.index.emplace(n.id, nodes.size());   // the first node with an id is the one found, as before
                 nodes.push_back(n); maxId = std::max(maxId, n.id);
@@ -1697,10 +1699,10 @@ inline void SeedStarterGraph(VsEditGraph& g) {
     const int print = g.add("Print", 300, 40);
     if (auto* n = g.find(print)) n->pinDefault[0] = "Ready! Move with WASD or the arrow keys";
     const int update = g.add("OnUpdate", 40, 200);
-    const int move = g.add("Translate", 820, 200);
+    const int move = g.add("MoveByXYZ", 820, 200);
     const int speed = g.add("Const", 40, 340);
     if (auto* n = g.find(speed)) n->arg = "5";
-    const int ax = g.add("AxisX", 40, 440), ay = g.add("AxisY", 40, 540), dt = g.add("DeltaTime", 40, 640);
+    const int ax = g.add("AxisX", 40, 440), ay = g.add("AxisY", 40, 540), dt = g.add("FrameTime", 40, 640);
     const int mx = g.add("Mul", 300, 380), my = g.add("Mul", 300, 540);
     const int mxdt = g.add("Mul", 560, 380), mydt = g.add("Mul", 560, 540);
     g.linkExec(start, 0, print);
@@ -2018,7 +2020,7 @@ inline std::string VsDataExpr(const VsEditGraph& g, int nodeId, int outPin) {
     if (t == "MouseX")     return "mouse_x()";
     if (t == "MouseY")     return "mouse_y()";
     if (t == "Time")       return "time()";
-    if (t == "DeltaTime")  return "Okay.Time.delta()";
+    if (t == "FrameTime")  return "Okay.Time.delta()";
     if (t == "VelX")       return "velocity_x()";
     if (t == "VelY")       return "velocity_y()";
     if (t == "VelZ")       return "velocity_z()";
@@ -2341,7 +2343,7 @@ inline void VsEmitNode(const VsEditGraph& g, int nodeId, std::string& out,
                        : VsInputLinkedOrSet(g,nodeId,1) ? in(1,"\"\"") : in(0,"\"\"")) + ")\n";
     else if (t=="LogWarn")     out += ind + "Okay.warn(" + in(0,"\"\"") + ")\n";
     else if (t=="LogError")    out += ind + "Okay.error(" + in(0,"\"\"") + ")\n";
-    else if (t=="Translate")   out += ind + "move3(" + in(0)+", "+in(1)+", "+in(2)+")\n";
+    else if (t=="MoveByXYZ")   out += ind + "move3(" + in(0)+", "+in(1)+", "+in(2)+")\n";
     else if (t=="SetPosition") out += ind + "set_pos3(" + in(0)+", "+in(1)+", "+in(2, "transform.localPosition.z")+")\n";
     else if (t=="Rotate")      out += ind + "rotate(" + in(0) + ")\n";
     else if (t=="SetRotation") out += ind + "transform.eulerAngles.z = " + in(0) + "\n";
@@ -2373,7 +2375,7 @@ inline void VsEmitNode(const VsEditGraph& g, int nodeId, std::string& out,
     }
     else if (t=="LookAt")      out += ind + "face(" + q(arg("")) + ")\n";
     else if (t=="MoveTowards") out += ind + "move_toward_object(" + q(arg("")) + ", " + in(0, "2") + ")\n";
-    else if (t=="SetActive")   out += ind + "set_active_of(" + q(arg("self")) + ", " + in(0, "true") + ")\n";
+    else if (t=="SetOn")   out += ind + "set_active_of(" + q(arg("self")) + ", " + in(0, "true") + ")\n";
     else if (t=="SetText")     out += ind + "set_text_of(" + q(arg("self")) + ", " + in(0, "\"\"") + ")\n";
     else if (t=="LoadScene")   out += ind + "load_scene_name(" + q(arg("")) + ")\n";
     else if (t=="SetLanguage") out += ind + "set_language(" + (VsInputLinkedOrSet(g, nodeId, 0) ? in(0) : q(arg("fr"))) + ")\n";
@@ -2772,8 +2774,8 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
     static const std::pair<const char*, const char*> kEvents[] = {
         {"OnCollision",     "function on_hit_begin(string other)"},   // other = the other object's name
         {"OnCollisionExit", "function on_hit_end(string other)"},
-        {"OnTrigger",       "function on_overlap_begin(string other)"},
-        {"OnTriggerExit",   "function on_overlap_end(string other)"},
+        {"OnOverlapBegin",       "function on_overlap_begin(string other)"},
+        {"OnOverlapEnd",   "function on_overlap_end(string other)"},
         {"OnClick",         "function on_pointer_press()"},
         {"OnMouseEnter",    "function on_pointer_enter()"},
         {"OnMouseExit",     "function on_pointer_leave()"},
@@ -2781,7 +2783,7 @@ inline std::string CompileToOkayScript(const VsEditGraph& g, std::vector<okay::v
         {"OnMouseUp",       "function on_pointer_release()"},
         {"OnMouseOver",     "function on_pointer_over()"},
         {"OnCollisionStay", "function on_hit_continue(string other)"},
-        {"OnTriggerStay",   "function on_overlap_continue(string other)"},
+        {"OnOverlapContinue",   "function on_overlap_continue(string other)"},
         {"OnLateUpdate",    "function on_after_update()"},
         {"OnFixedUpdate",   "function on_step()"},
         {"OnEnable",        "function on_switch_on()"},
@@ -3755,7 +3757,7 @@ inline int VsPinFitRank(const VsDef& d, bool exec, bool fromOutput, okay::vs::Pi
 inline okay::vs::VsRefKind VsArgKind(const std::string& type) {
     if (type == "FindObject" || type == "ObjectExists" || type == "ObjectPosition" ||
         type == "DistanceTo" || type == "LookAt" || type == "MoveTowards" ||
-        type == "SetActive" || type == "SetText" || type == "Teleport" ||
+        type == "SetOn" || type == "SetText" || type == "Teleport" ||
         type == "ShowUI" || type == "HideUI") return okay::vs::VsRefKind::Object;
     if (type == "Spawn" || type == "NetSpawnOwned") return okay::vs::VsRefKind::Prefab;
     if (type == "LoadScene") return okay::vs::VsRefKind::Scene;
@@ -3764,7 +3766,7 @@ inline okay::vs::VsRefKind VsArgKind(const std::string& type) {
     return okay::vs::VsRefKind::None;
 }
 inline bool VsArgDefaultsSelf(const std::string& type) {
-    return type == "Teleport" || type == "ShowUI" || type == "HideUI" || type == "SetActive" || type == "ObjectPosition";
+    return type == "Teleport" || type == "ShowUI" || type == "HideUI" || type == "SetOn" || type == "ObjectPosition";
 }
 inline okay::vs::VsRefKind VsKindFromWords(const char* words) {
     if (!words || !words[0]) return okay::vs::VsRefKind::None;

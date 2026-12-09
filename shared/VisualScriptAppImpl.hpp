@@ -224,6 +224,7 @@ struct VisualScriptApp::Impl {
     float eventBannerH = 0.0f;                    // the "Nothing runs yet" banner's bottom below the canvas's top (0: not shown)
     Rect refuseBox, fixButton;                    // the refused-wire box and its Fix it button as drawn (empty: not shown)
     int palFirst = 0;                             // the Blocks list's first row shown (its scroll, in rows)
+    std::string palFirstFor;                      // the rows palFirst was kept for (palBuiltFor)
     int palHover = -1;                            // the Blocks list's row under the pointer (its description shows), -1 none
     float drawnScale = 1.4f;                      // screen pixels per stored unit as drawn (kLayout x zoom x the UI scale)
     float uiScale = 1.0f;                         // the host's UI scale (SetUiScale; 1 in the standalone program)

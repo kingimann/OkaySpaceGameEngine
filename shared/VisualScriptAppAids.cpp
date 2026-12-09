@@ -131,7 +131,12 @@ void VisualScriptApp::Impl::drawStartCards(float X, float Y, float W, float H, b
     centred("Pick one. It appears already connected, and you can change it.", fs, kDim, 1.25f);
     const float headerH100 = std::max(110.0f, (ty + px(16.0f)) / uiScale);   // the cards start under the headings
     const std::vector<vsed::VsStartCard> cards = vsed::VsStartCards();
-    const std::vector<vsed::VsStartRect> rects = vsed::VsStartLayout((int)cards.size(), W, H, headerH100, 70.0f, 4, 14.0f, uiScale);
+    // as many cards as fit above the buttons (a short window at 150% showed eight cards too small to read, under "Start empty")
+    std::vector<vsed::VsStartRect> rects;
+    for (int shown = (int)cards.size(); shown > 0; --shown) {
+        rects = vsed::VsStartLayout(shown, W, H, headerH100, 70.0f, 4, 14.0f, uiScale);
+        if (shown == 1 || rects.back().y + rects.back().h + px(66.0f) <= H) break;
+    }
     const UI::Vec2 m = UI::GetMousePos();
     const bool click = !overlay && UI::IsMouseClicked(0);
     int picked = -1;

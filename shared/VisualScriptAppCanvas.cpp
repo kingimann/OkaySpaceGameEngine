@@ -960,7 +960,7 @@ void VisualScriptApp::Impl::runNodeMenu(int id, const std::string& pick) {
 void VisualScriptApp::Impl::openPalette(float sx, float sy, float wx, float wy) {
     vsed::VsEditState& s = st();
     s.paletteWorld = vsed::VsPoint(wx, wy);
-    palOpen = true; palFocus = true; palBuf[0] = 0; palSel = 0; palPlaced = true; palPicks = 0;
+    palOpen = true; palFocus = true; palBuf[0] = 0; palSel = 0; palFirst = 0; palPlaced = true; palPicks = 0;
     palX = sx; palY = sy;
     palShowAll = false; palSearchAll = false;
     if (s.linkPending) palSide = -3;   // a wire dropped on empty space: the whole list, the blocks that fit it
@@ -1171,7 +1171,9 @@ void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
         if (palFocus) { UI::SetKeyboardFocusHere(); palFocus = false; }
         const std::string before = palBuf;
         const bool enter = UI::InputTextWithHint("##vsapp_palq", "search: move, wait, key, add...", palBuf, (int)sizeof palBuf, UI::InputText_EnterReturnsTrue);
-        const bool keys = UI::IsItemActive() || enter;   // the list's keys only while its search field has the keyboard (the canvas keeps its own)
+        // the list's keys only while its search field has the keyboard (the canvas keeps its own). UI round 22 (VS-01): "has the keyboard"
+        // is IsItemFocused; IsItemActive is only true while the field is pressed, so Up and Down never moved the highlight
+        const bool keys = UI::IsItemFocused() || UI::IsItemActive() || enter;
         if (before != palBuf) { palSel = 0; palSearchAll = false; }
         // what the list shows: a topic and a level, two plain dropdowns side by side (one under the other in a narrow pane)
         UI::SetCursorScreenPos(UI::Vec2(x + pad, UI::GetCursorScreenPos().y + 6));
@@ -1228,7 +1230,8 @@ void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
         const UI::Vec2 m = UI::GetMousePos();
         const int count = (int)palRows.size();
         const bool overList = m.x >= x && m.x < x + pw && m.y >= listY && m.y < listY + rowH * (float)fitRows;
-        if (palSel != selBefore || palSel < palFirst) palFirst = sn::RevealRow(palFirst, palSel, count, fitRows);
+        if (palSel != selBefore || palBuiltFor != palFirstFor) palFirst = sn::RevealRow(palBuiltFor != palFirstFor ? 0 : palFirst, palSel, count, fitRows);
+        palFirstFor = palBuiltFor;   // the rows were made again (a new search, topic or level): the list starts at its top
         if (overList && UI::IsWindowHovered() && UI::GetFrameInput().wheel != 0.0f) palFirst = sn::WheelFirstRow(palFirst, UI::GetFrameInput().wheel, count, fitRows);
         palFirst = sn::FirstRowClamp(palFirst, count, fitRows);
         const int first = palFirst;

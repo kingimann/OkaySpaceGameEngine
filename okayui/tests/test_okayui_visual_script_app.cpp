@@ -1035,14 +1035,18 @@ int main() {
                 CHECK(app.PaletteFirstShown() == 0);
                 sim.wheel = 1.0f; sim.Frame(ui); sim.Frame(ui);
                 CHECK(app.PaletteFirstShown() == 0);   // stops at the top
-                for (int k = 0; k < 400 && app.PaletteFirstShown() < rows; ++k) { sim.wheel = -5.0f; sim.Frame(ui); }
+                for (int k = 0, was = -1; k < 400 && app.PaletteFirstShown() != was; ++k) { was = app.PaletteFirstShown(); sim.wheel = -5.0f; sim.Frame(ui); }
                 const int last = app.PaletteFirstShown();
                 CHECK(last > 0 && last < rows);
                 sim.wheel = -1.0f; sim.Frame(ui); sim.Frame(ui);
                 CHECK(app.PaletteFirstShown() == last);   // stops at the bottom
-                // the keys: the highlighted row (the first) is brought back into view
-                app.OpenPalette(0, 0);
+                // the keys: the highlighted row (the first) is brought back into view. The list opened with Space, as a person does
+                // (its search field then has the keyboard, and the list's keys work while it has)
+                app.ShowSideTab(0);
                 sim.Frames(2, ui);
+                Tap(sim, UI::KeyId_Space, ui);
+                sim.Frames(1, ui);
+                CHECK(app.PaletteOpen());
                 CHECK(app.PaletteFirstShown() == 0);
                 for (int k = 0; k < 30; ++k) { sim.Hold(UI::KeyId_Down, true); sim.Frame(ui); sim.Hold(UI::KeyId_Down, false); sim.Frame(ui); }
                 CHECK(app.PaletteHighlight() == 30);
@@ -1235,8 +1239,9 @@ int main() {
             for (const std::string& r : rows) if (r == "Find \"ship\" by name") find = true;
             CHECK(find);
             CHECK(app.PickerQuery() == "ship");
-            Tap(sim, UI::KeyId_Escape, ui);
+            sim.Click(W - 10.0f, H - 5.0f, ui);   // a click outside closes the picker
             sim.Frames(1, ui);
+            CHECK(app.PickerRows().empty());
             CHECK(app.FieldOnScreen(slot, f0, f1, f2, f3));
             sim.Click(f0 + 20.0f, (f1 + f3) * 0.5f, ui);
             sim.Frames(1, ui);

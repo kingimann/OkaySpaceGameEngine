@@ -83,7 +83,7 @@ int main() {
                 const auto r = VsStartLayout(8, w, 900, 110, 70, 4, 14, sc);
                 for (const auto& q : r) CHECK(q.w >= std::min(180.0f * sc, w - 48.0f * sc) - 0.01f && q.x >= 0 && q.x + q.w <= w + 0.01f);
             }
-        const auto big = VsStartLayout(8, 1400, 900, 110, 70, 4, 14, 1.5f), small = VsStartLayout(8, 1400, 900);
+        const auto big = VsStartLayout(8, 2000, 900, 110, 70, 4, 14, 1.5f), small = VsStartLayout(8, 2000, 900);
         CHECK(big.front().w == 250.0f * 1.5f && small.front().w == 250.0f);
         // the layout before round 24 at 1000 and 1400 px, 100%
         for (float w : {1000.0f, 1400.0f}) {

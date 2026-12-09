@@ -1,0 +1,8 @@
+module p
+
+function main() {
+    long v = 1
+    int s = 64
+    v <<= s
+    print(v)
+}

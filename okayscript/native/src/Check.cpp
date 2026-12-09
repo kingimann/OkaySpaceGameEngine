@@ -297,6 +297,9 @@ std::unique_ptr<Stmt> CloneStmt(const Stmt* s) {
     c->names = s->names;  // round E6
     c->rangeVar = s->rangeVar;
     c->byRef = s->byRef;
+    c->label = s->label;  // design note 116.2
+    c->labelLine = s->labelLine;
+    c->labelCol = s->labelCol;
     return c;
 }
 FuncDecl CloneFunc(const FuncDecl& f) {
@@ -437,6 +440,7 @@ struct ModScope {
     std::map<std::string, int> ifaces;           // name -> index into Program::ifaces
     std::map<std::string, std::string> imports;  // alias -> module path
     std::map<std::string, int> attrs;            // `attribute name` (round E3): name -> index into the checker's attrInfos_
+    std::map<std::string, int> aliases;          // `type Name = ..` (design note 116.3): name -> index into aliasInfos_
 };
 
 // The most bytes one value on the stack may take (a local, a parameter, a result, an array literal): stack frames stay
@@ -492,6 +496,11 @@ public:
         for (std::size_t i = 0; i < P.files.size(); ++i) Item(static_cast<int>(i), [&] { DeclareExtends(mods[i], *P.files[i]); });
         PassEnd();
         for (std::size_t i = 0; i < P.files.size(); ++i) Item(static_cast<int>(i), [&] { ResolveAttributes(mods[i], *P.files[i]); });
+        PassEnd();
+        for (std::size_t i = 0; i < aliasInfos_.size(); ++i)  // design note 116.3: a wrong alias is an error where it is written
+            if (aliasInfos_[i].decl->typeParams.empty())
+                Item(ScopeOf(aliasInfos_[i].module).file,
+                     [&] { AliasOf(static_cast<int>(i), {}, aliasInfos_[i].decl->line, aliasInfos_[i].decl->col); });
         PassEnd();
         for (std::size_t i = 0; i < P.structs.size(); ++i)
             if (!P.structs[i].isGeneric) Item(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
@@ -558,6 +567,19 @@ public:
             P.preludeFn["OsMap"] = it->second;
             P.funcs[static_cast<std::size_t>(it->second)].used = true;
         }
+        // `const assert(..)` at module level (design note 116.4), once every declaration is known
+        for (std::size_t i = 0; i < P.files.size(); ++i)
+            for (const AssertDecl& a : P.files[i]->asserts) {
+                Context saved = SaveContext();
+                try {
+                    EnterModule(mods[i].name);
+                    Item(static_cast<int>(i), [&] { ConstAssert(*const_cast<AssertDecl&>(a).cond, a.message); });
+                } catch (...) {
+                    RestoreContext(saved);
+                    throw;
+                }
+                RestoreContext(saved);
+            }
         // Instances of generics made while checking a body are added at the end, and checked when the loop gets there.
         // Methods of instances wait until a checked body calls them, so this goes round until nothing new is used.
         for (bool again = true; again;) {
@@ -844,10 +866,28 @@ private:
     // What `break` and `continue` leave: the flows at each of them, merged where the loop or switch ends.
     struct LoopCtx {
         bool isSwitch = false;
+        std::string label;  // the loop's name (`rows: for ..`), or empty (design note 116.2)
         std::vector<Flow> breaks;
         std::vector<Flow> continues;
     };
     std::vector<LoopCtx> loops;
+    // The loop just pushed on `loops` takes its statement's name; a loop around it with that name is OS2260 (the
+    // inner one would hide it from `break name`).
+    // A loop the checker makes in place of the written one (`for i in a..b`, a walk with Next(), a query's loop)
+    // keeps its name.
+    static void NameFrom(Stmt& made, const Stmt& written) {
+        made.label = written.label;
+        made.labelLine = written.labelLine;
+        made.labelCol = written.labelCol;
+    }
+    void NameLoop(const Stmt& s) {
+        if (s.label.empty()) return;
+        for (std::size_t i = 0; i + 1 < loops.size(); ++i)
+            if (loops[i].label == s.label)
+                Fail("OS2260", s.labelLine, s.labelCol,
+                     "a loop around this one is already named `" + s.label + "`: give this loop another name");
+        loops.back().label = s.label;
+    }
     // The `try { } catch (E e)` blocks around the statement being checked (design note 35), innermost last: the error
     // type their `try` calls and `throw`s must give, and the flow at each of those (merged where the catch starts).
     struct TryCtx {
@@ -1079,6 +1119,14 @@ private:
     static bool CPointerValue(const Type* t) {
         return t->kind == Type::Kind::Int || t->kind == Type::Kind::Float || t->kind == Type::Kind::Bool ||
                t->kind == Type::Kind::Ptr || t->kind == Type::Kind::CFunc;
+    }
+    // Design note 116.6: nothing can be read, written or stepped over through a `ptr<void>`, since what it points at has
+    // no type and so no size: OS2263, naming what was tried.
+    void NotThroughVoid(const Type* t, int line, int col, const std::string& what) {
+        if (t->kind == Type::Kind::Ptr && t->elem == voidT)
+            Fail("OS2263", line, col,
+                 what + " needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first "
+                 "(`p as ptr<T>`)");
     }
     void NeedCPointerValue(const Type* t, int line, int col) {
         if (!CPointerValue(t))
@@ -1337,8 +1385,8 @@ private:
             return ArrayOf(el, static_cast<long long>(n));
         }
         if (r.kind == TypeRef::Kind::Ptr) {
-            if (r.elem->kind == TypeRef::Kind::Named && r.elem->name == "void")
-                Fail("OS2011", r.elem->line, r.elem->col, "`ptr<void>` is not in the language yet (stage 5)");
+            // `ptr<void>` (design note 116.6): a pointer to memory of no known type. `void` is a type only here.
+            if (r.elem->kind == TypeRef::Kind::Named && r.elem->name == "void" && r.elem->args.empty()) return PtrTo(voidT);
             return PtrTo(Resolve(*r.elem, ms));
         }
         std::string n = r.name;
@@ -1367,6 +1415,17 @@ private:
         if (n == "float") return f32T;
         if (n == "double") return f64T;
         if (n == "char") return charT;
+        if (int ai = FindAlias(n, ms, r.line, r.col); ai >= 0) {  // `type Name = ..` (design note 116.3)
+            const AliasDecl& ad = *aliasInfos_[static_cast<std::size_t>(ai)].decl;
+            if (ad.typeParams.empty() && !r.args.empty()) Fail("OS2056", r.line, r.col, "`" + ad.name + "` takes no type arguments");
+            if (r.args.size() != ad.typeParams.size())
+                Fail("OS2056", r.line, r.col,
+                     "`" + ad.name + "` takes " + Plural(ad.typeParams.size(), "type argument") + " (" + ad.name + "<" +
+                         ParamList(ad.typeParams) + ">), got " + std::to_string(r.args.size()));
+            std::vector<const Type*> args;
+            for (const auto& ta : r.args) args.push_back(Resolve(*ta, ms));
+            return AliasOf(ai, args, r.line, r.col);
+        }
         RefuseOldTypeName(n, r.line, r.col);
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
         {  // an interface (a generic one makes the instance for its type arguments)
@@ -2425,6 +2484,7 @@ private:
             ms.enums[ed.name] = static_cast<int>(P.enums.size());
             P.enums.push_back(std::move(ei));
         }
+        DeclareAliases(ms, file);
         for (const FuncDecl& fd : file.funcs) {
             auto dup = ms.funcs.find(fd.name);
             if (dup != ms.funcs.end())
@@ -3351,6 +3411,38 @@ private:
         c.fvalue = init.fvalue;
         c.isFloat = c.type->IsFloat();
     }
+    // ---- `const assert(condition, "message")` (design note 116.4): the condition is worked out while compiling, as a
+    // constant's value is (constants, SizeOf, and code run by the compile-time evaluator); false is OS2262 with the
+    // message. In a generic checked against its constraints only (type arguments that are the parameters themselves)
+    // the condition is type-checked and not worked out: each instance works out its own.
+    const Expr* NotKnownEarly(const Expr& e) const {
+        if (e.kind == ExprKind::Name && !e.isConst && (e.var >= 0 || e.global >= 0)) return &e;
+        for (const auto& k : e.kids)
+            if (k)
+                if (const Expr* bad = NotKnownEarly(*k)) return bad;
+        return nullptr;
+    }
+    void ConstAssert(Expr& cond, const std::string& message) {
+        const Type* t = Check(cond, boolT);
+        if (t != boolT) FailAt("OS2012", cond, "`const assert` needs a bool condition, found " + t->name);
+        if (bind)
+            for (const auto& b : *bind)
+                if (b.second->kind == Type::Kind::Param) return;
+        if (!cond.isConst) {
+            if (const Expr* v = NotKnownEarly(cond))
+                FailAt("OS2262", *v, "`const assert` is checked while compiling, and `" + v->text + "` is a variable: its "
+                                     "value is only known when the program runs (use constants, or `if` and `panic`)");
+            ConstInfo c;
+            c.name = "the condition of `const assert`";
+            c.file = fn ? fn->file : mod->file;
+            ConstFromCall(c, cond);
+        }
+        if (cond.value == 0) {
+            std::string where;
+            if (fn && bind && !bind->empty()) where = " (in " + fn->display + ")";
+            FailAt("OS2262", cond, "const assert failed" + (message.empty() ? std::string() : ": " + message) + where);
+        }
+    }
     // A constant whose value is a call of the program's functions: the call runs while compiling (CompileTime.cpp, the
     // interpreter of module variables' starting values, design note 57); the functions it reaches are checked first
     // (the loop over bodies may not have got to them).
@@ -3639,7 +3731,120 @@ private:
             if (im.second != kArchModule) out.push_back(&ScopeOf(im.second));
         return out;
     }
+    // ---- type aliases (design note 116.3): `type Name = Existing`, `type Many<T> = List<T>`. An alias is the type it
+    // names (the same Type object), worked out the first time it is needed, in its own module's scope.
+    struct AliasInfo {
+        const AliasDecl* decl = nullptr;
+        std::string module;
+        int state = 0;               // not generic: 0 not worked out, 1 being worked out, 2 done
+        const Type* type = nullptr;  // not generic: the type, once done
+    };
+    std::vector<AliasInfo> aliasInfos_;
+    std::vector<int> aliasStack_;    // the aliases being worked out, outermost first (a cycle's message, its limit)
+    void DeclareAliases(ModScope& ms, const ModuleFile& file) {
+        static const char* const builtIn[] = {"int", "long", "short", "char", "bool", "float", "double", "string_view",
+                                              "void", "signed", "unsigned", "Self", "dynamic"};
+        for (const AliasDecl& d : file.aliases) {
+            for (const char* b : builtIn)
+                if (d.name == b)
+                    Fail("OS2261", d.line, d.col, "`" + d.name + "` is a type of the language: give the alias another name");
+            int prev = 0;
+            if (ms.structs.count(d.name)) prev = P.structs[static_cast<std::size_t>(ms.structs[d.name])].decl->line;
+            if (ms.enums.count(d.name)) prev = P.enums[static_cast<std::size_t>(ms.enums[d.name])].decl->line;
+            if (ms.ifaces.count(d.name)) prev = P.ifaces[static_cast<std::size_t>(ms.ifaces[d.name])].decl->line;
+            if (ms.aliases.count(d.name)) prev = aliasInfos_[static_cast<std::size_t>(ms.aliases[d.name])].decl->line;
+            if (prev) Fail("OS2004", d.line, d.col, "`" + d.name + "` is already defined (line " + std::to_string(prev) + ")");
+            ms.aliases[d.name] = static_cast<int>(aliasInfos_.size());
+            AliasInfo ai;
+            ai.decl = &d;
+            ai.module = ms.name;
+            aliasInfos_.push_back(ai);
+        }
+    }
+    // The alias a (maybe qualified) type name stands for where module `ms` writes it: the module's own, a public one
+    // of an imported module (`alias.Name`), or a public one of the prelude. -1: not an alias.
+    int FindAlias(const std::string& name, const ModScope& ms, int line, int col) {
+        if (aliasInfos_.empty()) return -1;
+        const std::size_t dot = name.rfind('.');
+        if (dot != std::string::npos) {
+            auto imp = ms.imports.find(name.substr(0, dot));
+            if (imp == ms.imports.end() || imp->second == kArchModule) return -1;
+            const ModScope& owner = ScopeOf(imp->second);
+            auto a = owner.aliases.find(name.substr(dot + 1));
+            if (a == owner.aliases.end()) return -1;
+            if (&owner != &ms)
+                NeedPublic(aliasInfos_[static_cast<std::size_t>(a->second)].decl->isPublic, name.substr(dot + 1), owner, line, col);
+            return a->second;
+        }
+        auto own = ms.aliases.find(name);
+        if (own != ms.aliases.end()) return own->second;
+        if (ms.structs.count(name) || ms.enums.count(name) || ms.ifaces.count(name)) return -1;  // the module's own hide the prelude's
+        for (const ModScope* pre : PreludeScopes()) {
+            if (pre == &ms) continue;
+            auto f = pre->aliases.find(name);
+            if (f != pre->aliases.end() && aliasInfos_[static_cast<std::size_t>(f->second)].decl->isPublic) return f->second;
+        }
+        return -1;
+    }
+    // The type alias `ai` names, with `args` for its type parameters. An alias that names itself, straight or through
+    // others, is OS2261 (a generic one that grows each time is stopped at 32 levels).
+    const Type* AliasOf(int ai, const std::vector<const Type*>& args, int line, int col) {
+        AliasInfo& info = aliasInfos_[static_cast<std::size_t>(ai)];
+        const AliasDecl& d = *info.decl;
+        const bool generic = !d.typeParams.empty();
+        if (!generic && info.state == 2) return info.type;
+        if ((!generic && info.state == 1) || aliasStack_.size() > 32) {
+            std::string chain;
+            std::size_t from = 0;
+            for (std::size_t i = 0; i < aliasStack_.size(); ++i)
+                if (aliasStack_[i] == ai) { from = i; break; }
+            for (std::size_t i = from; i < aliasStack_.size() && i < from + 4; ++i)
+                chain += aliasInfos_[static_cast<std::size_t>(aliasStack_[i])].decl->name + " -> ";
+            if (aliasStack_.size() > from + 4) chain += "... -> ";
+            Fail("OS2261", line, col,
+                 "the type alias `" + d.name + "` names itself (" + chain + d.name + "): an alias is another name for a "
+                 "type that exists without it");
+        }
+        std::map<std::string, const Type*> tb;
+        for (std::size_t i = 0; i < d.typeParams.size(); ++i) tb[d.typeParams[i].name] = args[i];
+        const auto* savedBind = bind;
+        const std::size_t depth = aliasStack_.size();
+        info.state = generic ? 0 : 1;
+        aliasStack_.push_back(ai);
+        const Type* t = nullptr;
+        try {
+            bind = generic ? &tb : nullptr;
+            const ModScope& own = ScopeOf(info.module);
+            InFile(own.file, [&] { t = Resolve(*d.target, own); });
+        } catch (...) {
+            bind = savedBind;
+            aliasStack_.resize(depth);
+            info.state = 0;
+            throw;
+        }
+        bind = savedBind;
+        aliasStack_.resize(depth);
+        if (!generic) {
+            info.state = 2;
+            info.type = t;
+        }
+        return t;
+    }
+    // The struct, enum or interface an alias without type parameters names, as FindNamed gives them (`Point { .. }`,
+    // `Shade.Green`, `Scores()` through an alias); -1 when the name is no such alias.
+    int AliasNamed(const std::string& name, const ModScope& ms, int which, int line, int col) {
+        if (which != kFindStruct && which != kFindEnum && which != kFindIface) return -1;
+        const int ai = FindAlias(name, ms, line, col);
+        if (ai < 0 || !aliasInfos_[static_cast<std::size_t>(ai)].decl->typeParams.empty()) return -1;
+        const Type* t = AliasOf(ai, {}, line, col);
+        if (which == kFindStruct && t->kind == Type::Kind::Struct) return t->structId;
+        if (which == kFindEnum && t->kind == Type::Kind::Enum) return t->enumId;
+        if (which == kFindIface && t->kind == Type::Kind::Iface) return t->ifaceId;
+        return -1;
+    }
     int FindNamed(const std::string& name, const ModScope& ms, int which, int line, int col) {
+        if (!aliasInfos_.empty())
+            if (int a = AliasNamed(name, ms, which, line, col); a >= 0) return a;
         std::size_t dot = name.rfind('.');
         const ModScope* owner = &ms;
         std::string plain = name;
@@ -4822,7 +5027,7 @@ private:
             } else if (t->kind == Type::Kind::Struct && !WrapOpName(s.op.substr(0, s.op.size() - 1))) {
                 // `a += b` on a struct: `a = a + b` (the operator's method, section 29)
                 auto sum = std::make_unique<Expr>(MakeNode(ExprKind::Binary, s.opLine, s.opCol));
-                sum->op = s.op.substr(0, 1);
+                sum->op = s.op.substr(0, s.op.size() - 1);
                 sum->kids.push_back(CloneExpr(&target));
                 sum->kids.push_back(std::move(s.expr));
                 s.expr = std::move(sum);
@@ -4834,9 +5039,17 @@ private:
                 if (WrapOpName(op) && !t->IsInt())
                     FailAt("OS2012", target, "`" + s.op + "` wraps whole numbers, found " + t->name);
                 if (t->kind == Type::Kind::Ptr && (op == "+" || op == "-")) {
+                    NotThroughVoid(t, s.opLine, s.opCol, "pointer arithmetic");
                     NeedUnsafe(s.line, s.col, "pointer arithmetic");
                     const Type* rt = Check(*s.expr, nullptr);
                     if (!rt->IsInt()) FailAt("OS2002", *s.expr, "expected an integer, found " + rt->name);
+                } else if (op == "<<" || op == ">>") {
+                    // `a <<= n` (design note 116): the count is any integer, with the checks of `a << n`
+                    if (!t->IsInt()) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
+                    const Type* rt = Check(*s.expr, nullptr);
+                    if (!rt->IsInt()) FailAt("OS2002", *s.expr, "expected an integer, found " + rt->name);
+                    if (s.expr->isConst && (s.expr->value < 0 || s.expr->value >= t->size * 8))
+                        FailAt("OS2015", *s.expr, "shift by " + Dec(s.expr->value) + " is past the width of " + t->name);
                 } else {
                     bool floatOk = t->IsFloat() && op != "%" && op != "&" && op != "|" && op != "^";
                     if (!t->IsInt() && !floatOk) FailAt("OS2012", target, "`" + s.op + "` needs an integer, found " + t->name);
@@ -4901,6 +5114,7 @@ private:
             }
             Flow before = flow;
             loops.emplace_back();
+            NameLoop(s);
             Scoped(*s.loop);
             if (binds) scopes.pop_back();
             LoopCtx ctx = std::move(loops.back());
@@ -4920,6 +5134,7 @@ private:
             Flow before = flow;
             std::size_t outer = fn->vars.size();
             loops.emplace_back();
+            NameLoop(s);
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
@@ -4944,6 +5159,7 @@ private:
             Flow before = flow;
             std::size_t outer = fn->vars.size();
             loops.emplace_back();
+            NameLoop(s);
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
@@ -5053,6 +5269,7 @@ private:
             MarkSet(s.var);
             Flow before = flow;
             loops.emplace_back();
+            NameLoop(s);
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
@@ -5065,15 +5282,29 @@ private:
             if (frozen >= 0) fn->vars[static_cast<std::size_t>(frozen)].frozenAt = 0;
             return;
         }
+        case StmtKind::ConstAssert:
+            ConstAssert(*s.expr, s.name);
+            s.kind = StmtKind::Block;  // nothing is left of it in the program
+            s.expr.reset();
+            return;
         case StmtKind::Break:
         case StmtKind::Continue: {
             bool isBreak = s.kind == StmtKind::Break;
             int at = -1;
             for (std::size_t i = loops.size(); i-- > 0;) {
-                if (isBreak || !loops[i].isSwitch) {
+                if (!s.label.empty() ? loops[i].label == s.label : (isBreak || !loops[i].isSwitch)) {
                     at = static_cast<int>(i);
                     break;
                 }
+            }
+            if (at < 0 && !s.label.empty()) {
+                // design note 116.2: the name must be of a loop this statement is in (a loop outside a lambda or a
+                // `defer` around the statement does not count: the code cannot leave those that way)
+                const std::string word = isBreak ? "break" : "continue";
+                if (deferDepth_ > 0) LeaveDefer(s.line, s.col, "`" + word + " " + s.label + "` would leave the `defer`");
+                Fail("OS2260", s.labelLine, s.labelCol,
+                     "no loop around this `" + word + "` is named `" + s.label + "` (a loop is named with `" + s.label +
+                         ": for ..` before it)");
             }
             if (at < 0 && deferDepth_ > 0) LeaveDefer(s.line, s.col, isBreak ? "`break` would leave the `defer`" : "`continue` would leave the `defer`");
             if (at < 0)
@@ -6562,6 +6793,7 @@ private:
             Consume(*e.kids[0], false);
             Expr& ix = *e.kids[1];
             if (bt->kind == Type::Kind::Ptr) {
+                NotThroughVoid(bt, e.line, e.col, "indexing (`p[i]`)");
                 NeedUnsafe(e.line, e.col, "indexing a pointer");
                 const Type* it = Check(ix, nullptr);
                 if (!it->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + it->name);
@@ -6594,6 +6826,7 @@ private:
         case ExprKind::Slice: {
             const Type* bt = Check(*e.kids[0], nullptr);
             if (bt->kind == Type::Kind::Ptr) {  // round E6 (X22): `p[a..b]` in unsafe code, the slice of b - a items at p + a
+                NotThroughVoid(bt, e.line, e.col, "a slice (`p[a..b]`)");
                 if (unsafeDepth == 0)
                     Fail("OS2009", e.line, e.col, "a slice of a pointer (`p[a..b]`) needs an `unsafe` block: nothing checks "
                                                   "that the items are there");
@@ -6734,6 +6967,7 @@ private:
             NeedUnsafe(e.line, e.col, "`*`");
             const Type* t = Check(k, nullptr);
             if (t->kind != Type::Kind::Ptr) Fail("OS2012", e.line, e.col, "`*` needs a pointer, found " + t->name);
+            NotThroughVoid(t, e.line, e.col, "reading or writing through it (`*p`)");
             return t->elem;
         }
         // &x
@@ -6955,8 +7189,23 @@ private:
                 return ParamBinary(e, want);
             }
             if (a->kind == Type::Kind::Ptr && (op == "+" || op == "-")) {
+                NotThroughVoid(a, e.line, e.col, "pointer arithmetic");
                 NeedUnsafe(e.line, e.col, "pointer arithmetic");
                 const Type* b = Check(r, nullptr);
+                if (b->kind == Type::Kind::Ptr) {
+                    // `q - p` (design note 116.6): how many elements p is before q, a long (negative when q is first).
+                    // Both point into one array, which is the unsafe code's promise, as in every pointer use.
+                    if (op == "+") Fail("OS2012", e.line, e.col, "two pointers cannot be added (`q - p` is how far apart they are)");
+                    if (b != a)
+                        Fail("OS2002", e.line, e.col,
+                             "`-` between pointers needs two pointers of one type, found " + a->name + " and " + b->name);
+                    if (a->elem->kind == Type::Kind::Struct) Layout(a->elem->structId);
+                    if (a->elem->kind == Type::Kind::Enum) LayoutEnum(a->elem->enumId);
+                    if (a->elem->size == 0)
+                        Fail("OS2012", e.line, e.col, a->elem->name + " takes no bytes, so pointers to it are no distance apart");
+                    e.builtin = kPtrDiff;
+                    return i64;
+                }
                 if (!b->IsInt()) FailAt("OS2002", r, "expected an integer, found " + b->name);
                 return a;
             }
@@ -7180,8 +7429,9 @@ private:
             if (fi == t.funcs.end() && path == "okay.math") {
                 if (const Type* r = MathIntrinsic(e, member, callee)) return r;
             }
-            if (fi == t.funcs.end() && t.structs.count(member)) {
-                // `sync.Shared<T>(v)`: another module's type made like a local one (its name kept qualified)
+            if (fi == t.funcs.end() && (t.structs.count(member) || t.aliases.count(member))) {
+                // `sync.Shared<T>(v)`: another module's type made like a local one (its name kept qualified); also
+                // through a type alias of that module (design note 116.3)
                 std::string qualified = base.text + "." + member;
                 callee.kind = ExprKind::Name;
                 callee.text = qualified;
@@ -7997,7 +8247,8 @@ private:
             r.line = callee.line;
             r.col = callee.col;
             r.args = CloneTypes(callee.typeArgs);
-            bool known = sid >= 0 || FindNamed(name, *mod, kFindEnum, callee.line, callee.col) >= 0 || (bind && bind->count(name));
+            bool known = sid >= 0 || FindNamed(name, *mod, kFindEnum, callee.line, callee.col) >= 0 || (bind && bind->count(name)) ||
+                         FindAlias(name, *mod, callee.line, callee.col) >= 0;  // `Many<int>()`, `Id(5)` through an alias
             // the primitive types (a multi-word name is one token: `unsigned int(5)`), and the old names, which Resolve
             // refuses with the new spelling (OS2100)
             static const std::set<std::string> prims = {"signed char", "short", "int", "long", "unsigned char", "unsigned short",
@@ -9280,6 +9531,103 @@ private:
                                                               std::string("unsigned int (a float's bits) or unsigned long (a double's)")) +
                                           ", found " + t->name);
             return CallFunction(e, ScopeOf("okay.math").funcs.at(body), callee, member);
+        }
+        if (member == "AddOverflows" || member == "SubOverflows" || member == "MulOverflows" || member == "DivOverflows") {
+            // design note 116.5: whether the exact result of a op b is no value of their (one) integer type. The
+            // code generator reads the CPU's overflow or carry flag for 64-bit operands (Lower.cpp).
+            if (nargs != 2) Fail("OS2005", callee.line, callee.col, "`" + full + "` takes 2 arguments, got " + std::to_string(nargs));
+            Expr& a = *e.kids[1];
+            Expr& b = *e.kids[2];
+            const Type* t = IsAnyLiteral(a) && !IsAnyLiteral(b) ? Check(b, nullptr) : Check(a, nullptr);
+            if (t->kind == Type::Kind::Param) {
+                NeedParam(t, kInteger, "`" + full + "`", callee.line, callee.col);
+            } else if (!t->IsInt()) {
+                FailAt("OS2002", IsAnyLiteral(a) && !IsAnyLiteral(b) ? b : a,
+                       "`" + full + "` takes two whole numbers of one type, found " + t->name);
+            }
+            if (IsAnyLiteral(a) && !IsAnyLiteral(b)) {
+                b.prechecked = true;
+                Require(a, Check(a, t), t);
+            } else {
+                a.prechecked = true;
+                Require(b, Check(b, t), t);
+            }
+            e.builtin = member == "AddOverflows" ? kAddOverflows : member == "SubOverflows" ? kSubOverflows
+                        : member == "MulOverflows" ? kMulOverflows : kDivOverflows;
+            if (t->IsInt() && a.isConst && b.isConst) {
+                e.isConst = true;
+                e.value = IntIntrinsicValue(e.builtin, t->size, t->isSigned, a.value, b.value);
+            }
+            return boolT;
+        }
+        if (member == "CountOnes" || member == "LeadingZeros" || member == "TrailingZeros" || member == "SwapBytes" ||
+            member == "RotateLeft" || member == "RotateRight") {
+            // design note 116.7: the bit functions, for every integer type; the counts give an int, the others the
+            // operand's type; a rotate's count is any whole number, taken modulo the width
+            const bool rotate = member == "RotateLeft" || member == "RotateRight";
+            const std::size_t takes = rotate ? 2 : 1;
+            if (nargs != takes)
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + full + "` takes " + Plural(takes, "argument") + ", got " + std::to_string(nargs));
+            Expr& x = *e.kids[1];
+            const Type* t = Check(x, nullptr);
+            const bool count = member == "CountOnes" || member == "LeadingZeros" || member == "TrailingZeros";
+            if (t->kind == Type::Kind::Param) NeedParam(t, kInteger, "`" + full + "`", callee.line, callee.col);
+            else if (!t->IsInt()) FailAt("OS2002", x, "`" + full + "` takes a whole number, found " + t->name);
+            if (rotate) {
+                const Type* nt = Check(*e.kids[2], nullptr);
+                if (nt->kind == Type::Kind::Param) NeedParam(nt, kInteger, "the count of `" + full + "`", callee.line, callee.col);
+                else if (!nt->IsInt()) FailAt("OS2002", *e.kids[2], "the count of `" + full + "` is a whole number, found " + nt->name);
+            }
+            e.builtin = member == "CountOnes" ? kCountOnes : member == "LeadingZeros" ? kLeadingZeros
+                        : member == "TrailingZeros" ? kTrailingZeros : member == "SwapBytes" ? kSwapBytes
+                        : member == "RotateLeft" ? kRotateLeft : kRotateRight;
+            if (t->IsInt() && x.isConst && (!rotate || e.kids[2]->isConst)) {
+                e.isConst = true;
+                e.value = IntIntrinsicValue(e.builtin, t->size, t->isSigned, x.value, rotate ? e.kids[2]->value : 0);
+            }
+            return count ? i32 : t;
+        }
+        if (member == "MinValue" || member == "MaxValue") {
+            // the smallest and the largest value of an integer type, constants (design note 116.5)
+            if (callee.typeArgs.size() != 1)
+                Fail("OS2056", callee.line, callee.col, "`" + full + "` takes one type argument: " + full + "<T>()");
+            if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`" + full + "<T>()` takes no arguments");
+            const Type* t = Resolve(*callee.typeArgs[0], *mod);
+            if (t->kind == Type::Kind::Param) {
+                NeedParam(t, kInteger, "`" + full + "`", callee.line, callee.col);
+                return t;
+            }
+            if (!t->IsInt())
+                Fail("OS2002", callee.typeArgs[0]->line, callee.typeArgs[0]->col,
+                     "`" + full + "<T>()` is for the whole-number types, found " + t->name);
+            const int bits = t->size * 8;
+            e.builtin = kIntLimit;
+            e.isConst = true;
+            if (member == "MinValue") e.value = t->isSigned ? -(static_cast<i128>(1) << (bits - 1)) : 0;
+            else e.value = (static_cast<i128>(1) << (t->isSigned ? bits - 1 : bits)) - 1;
+            return t;
+        }
+        if (member == "Narrow") {
+            // math.Narrow<To>(x): x as To when To has that value, else None (design note 116.5). The body is
+            // okay.math's NarrowFrom<To, From>, with From the argument's type.
+            if (callee.typeArgs.size() != 1)
+                Fail("OS2056", callee.line, callee.col,
+                     "`" + full + "` takes the type to convert to: " + full + "<unsigned char>(x)");
+            if (nargs != 1) Fail("OS2005", callee.line, callee.col, "`" + full + "` takes 1 argument, got " + std::to_string(nargs));
+            const Type* to = Resolve(*callee.typeArgs[0], *mod);
+            if (to->kind != Type::Kind::Param && !to->IsInt())
+                Fail("OS2002", callee.typeArgs[0]->line, callee.typeArgs[0]->col,
+                     "`" + full + "<To>(x)` converts between whole-number types, and " + to->name + " is not one (a float "
+                     "to a whole number is `x as To`, which stops at the type's limits)");
+            Expr& arg = *e.kids[1];
+            const Type* from = Check(arg, nullptr);
+            arg.prechecked = true;
+            if (from->kind != Type::Kind::Param && !from->IsInt())
+                FailAt("OS2002", arg, "`" + full + "<To>(x)` converts a whole number, found " + from->name);
+            Expr& name = const_cast<Expr&>(callee);
+            name.typeArgs.push_back(TypeRefOf(from, arg.line, arg.col));
+            return CallFunction(e, ScopeOf("okay.math").funcs.at("NarrowFrom"), callee, member);
         }
         OldMathName(member, callee.line, callee.col);
         if (member == "WrappingAdd" || member == "WrappingSub" || member == "WrappingMul") {
@@ -11471,6 +11819,7 @@ private:
         loop->step->opCol = col;
         loop->step->target = NameNode(s.name, line, col);
         loop->loop = std::move(s.loop);
+        NameFrom(*loop, s);
         block->body.push_back(std::move(loop));
         s = std::move(*block);
         Statement(s);
@@ -12378,6 +12727,7 @@ private:
         };
         std::vector<std::unique_ptr<Stmt>> all;
         auto loop = QLoop(q, src, sink, reversed, reversed ? 1 : 0);
+        NameFrom(*loop, s);
         for (auto& p : q.pre) all.push_back(std::move(p));
         all.push_back(std::move(loop));
         auto block = QBlock(std::move(all), at);
@@ -12756,6 +13106,8 @@ private:
         pat->subs.push_back(std::move(item));
         loop->expr->pattern = pat;
         loop->loop = std::move(s.loop);
+        NameFrom(*loop, s);
+        s.label.clear();
         s.kind = StmtKind::Block;
         s.body.clear();
         s.body.push_back(std::move(decl));

@@ -848,7 +848,7 @@ bootstrap from source until the owner decides to drop it (default: keep it froze
 | Language server | `okayscript lsp` over the checker: errors as you type, completion, go to definition, rename, hover types. The Script Editor's completion (#1517's `Complete.cpp`) moves onto the checker for module files instead of growing a second one. **Done 2026-12-03 except rename** (section 31): diagnostics, hover, definition, completion, document symbols; script files use `Complete.cpp` and `ValidateSource`. | Checker (`Frontend.hpp`), `Complete.cpp` |
 | Editor | The engine's Script Editor (module files get checker errors and completion); the LSP for other editors. **VS Code extension 2026-12-03** (section 31, `tools/okayscript-vscode/`, unverified in VS Code). | Script Editor |
 | Formatter | `okayscript fmt`, one fixed style, on the syntax tree. | Parser |
-| Docs | `okayscript doc` writes internal reference pages from `///` comments (rule 5: internal use). | Checker |
+| Docs | `okayscript doc` writes internal reference pages from `///` comments (rule 5: internal use). **Done 2026-12-08** (section 114), with `okayscript test` and okay.test. | Checker |
 
 ---
 
@@ -9583,6 +9583,134 @@ encoder was read or run, and no FLAC tool made any of the test's streams. Our ow
 found (FLAC is an open, royalty-free format; the rate table and the fixed predictor coefficients are format facts from
 the RFC, as in the C++).
 
+## 114. `okayscript test` and `okayscript doc` (2026-12-08)
+
+Two tools of design note 10 that were Planned (owner, 2026-12-08: "Just focus on expanding okayscript we will port once
+it's done").
+
+### 114.1 What was there
+
+`okayscript fmt` walked files and folders (`Format.cpp`'s `Collect`, private), the language server wrote a
+declaration's text for hover (`Lsp.cpp`'s `Signature`, `StructText`, `EnumText`..., private), the driver compiled one
+file read from disk, and attributes declared by a module (`attribute json`, round E3) were read only by okay.meta.
+Nothing found test functions or read `///` comments (`find_existing.py test runner doc comments`: no runner, no doc
+tool, no okay.test).
+
+### 114.2 The design
+
+- **Reused, not copied:** the file walk is now `OkayFilesOf` (Format.hpp) for `fmt`, `test` and `doc`; the declaration
+  text moved unchanged from Lsp.cpp to `DeclText.hpp/.cpp`, used by hover and by `doc`; the driver's `Compile` takes the
+  source text from the caller (`Options::haveSource`) instead of the disk.
+- **Marking a test:** okay.test (`okayscript/okay/test.okay`, one new small module) declares `public attribute test`, so
+  `@test` before a function is ordinary OkayScript (an imported module's public attribute, round E3); no new syntax, no
+  checker change, no name from another language (rule 19g). With `import okay.test as t`, `@t.test` works too. The
+  runner finds the marks with the parser only (`ParseModule`), in files whose text names `okay.test`.
+- **Running:** each test file is compiled once (for this machine, `--release` if asked) with a `main` appended after its
+  last line: one `if (test.RunnerPicked("Name")) { Name() }` per test, so line and column numbers stay the file's.
+  The program is started once per test with standard output and error sent to temporary files (POSIX `fork`, `dup2`,
+  `execv`; on Windows the C runtime's `_dup2` and `_spawnv`). Exit 0 is a pass. A separate process per test is what makes
+  a panic (any run-time check) fail one test without stopping the others, with no unwinding in the language.
+- **Checks:** `test.Equal<T>(got, want)` (`==` and `AppendText`), `test.True(condition)`, `test.Near(got, want,
+  within)`. `panic` takes only a literal message, so a failed check first writes `check failed: <what>` on standard
+  error, then panics; the runner reads that line, or else the `panic:` line, and the first stack-trace frame in the test
+  file for the line and column. Under `--release`, where small calls are inlined, the frames still name the check's line
+  (checked by the release case of the tests).
+- **Doc comments:** the `///` lines right above a declaration's first line, attribute lines allowed between, read from
+  the source text (the lexer drops comments; no lexer change). The file is checked as `check --emit obj` first, and a
+  constant's value and a variable's type come from the checker's `ConstInfo` / `GlobalInfo`. One Markdown page per
+  module (CLAUDE.md rule 5: internal pages, no website), to standard output or `-o <folder>/<module>.md`.
+
+### 114.3 Tests and results
+
+`tests/testcmd/run_testcmd.sh` (in `build.sh --test`), 12 cases, all pass on Linux x86-64: `shapes_test.okay`'s 8 tests
+(4 pass; failing `Equal`, `Near`, `True`; an integer overflow panic; a test after the panic still runs) against
+`shapes_test.expected`, exit 1; the same with `--release` (the overflow wraps, so that test fails its check instead);
+`--filter Near`; `okay.test` imported `as t`; refused files (`bad/`: a test with a parameter, a file with its own
+`main`), exit 2; a filter matching nothing, exit 0; usage, exit 64; `doc` of `tests/doc/geometry.okay` (a module doc,
+a struct with public and private fields and methods, an enum, an interface, typed, untyped and float constants, a
+module variable, an attribute line between comment and function, a generic function with no doc) to standard output and
+with `-o`, both equal to `geometry.expected.md`; a module with a mistake, exit 2. Unchanged: the language server's 89
+checks, `fmt` (383 files), `commands.sh` (20), the linux-x64 native set, the wiki's examples (426), the benchmark check
+(no benchmark above its baseline; the compiler's code generation was not touched).
+
+### 114.4 Not done, unverified
+
+Windows: the changed files compile with the MinGW release compiler (`-fsyntax-only`), but `okayscript test` has not run
+there (`_spawnv` with redirected descriptors: unverified). No time limit for a test that never ends; tests run one
+after another; no `--target` (only this machine). `doc`: no pages for methods added by `extend`, no links between
+pages, a `///` inside a multi-line string just above a declaration would be read as a comment.
+
+### 114.5 Written from, and IP
+
+Our own design and code, from the POSIX descriptions of `fork`, `execv`, `dup2` and `waitpid` and Microsoft's public C
+runtime documentation of `_dup`, `_dup2`, `_spawnv` and `_mkdir`. The `@test` mark, the check names and the report
+format are our own words. **Possible IP conflicts:** none found.
+
+## 113. Standard library growth: ordered collections, a priority queue, List helpers, number prefixes (2026-12-08)
+
+Owner, 2026-12-08: "Just focus on expanding okayscript we will port once it's done". Library work only: no compiler
+change (another branch works in `okayscript/native/src/`). Each addition was written test-first (the `run/` program
+failed to compile before the library had it).
+
+**113.1 SortedMap<K, V> and SortedSet<K>** (`okay/collections.okay`). Keys in order by their `Compare` (`K:
+Ordered`), in an AA tree (A. Andersson, "Balanced search trees made simple", 1993: a level per node, leaves at 1, a
+left child one level down, a right child at most one level down and never two right steps on one level; skew and split
+repair it). Nodes are slots in three arrays (keys, values, links of left, right, parent and level as 32-bit numbers);
+slot 0 is the "no node" sentinel at level 0, so an all-zero SortedMap is empty and needs no constructor; removed slots
+are chained for reuse. Our own choices on top of the paper: parent links, so `Next`/`Prev` walk in amortized O(1) with
+no stack; insertion and removal are loops that walk back up through the parent links; and removal **relinks** the
+node before the doomed one (always a leaf in an AA tree) into its place instead of moving keys, so no key is compared
+after it is found (a key passed by reference into the map itself, as `m.Remove(m.KeyAt(p))`, stays safe) and every
+other position stays good. The walk is by positions (`First`, `Next`, `End` = 0, `KeyAt`, `ValueAt`) like `Map`'s
+slots; range queries `AtOrAfter`, `After`, `AtOrBefore`, `Before`. `SortedSet` is a `SortedMap<K, bool>` with set
+names (one copy of the tree code). `CheckShape()` checks every rule; `run/sorted_map` runs 10,000 random inserts and
+removes against a sorted List and checks the shape every 2,000 steps.
+
+**113.2 PriorityQueue<T> and PriorityQueueBy<T>.** A binary heap in a `List` (J. W. J. Williams, 1964), smallest
+first by `<`, or in the order of a stored function value (`order(a, b)`: a comes out first). Two types because one
+type with a default order would instantiate `a < b` for item types that have no `Compare` (OS2012 in the
+constructor's default lambda), and a stored function value has no zero, so `PriorityQueueBy` is made by its
+constructor (a struct field of that type gets one where the struct is made; OS2054 says so). The sift steps are
+generic over the sort's own `NaturalOrder` and `OrderByFunction`, so nothing is duplicated.
+
+**113.3 List helpers.** `List.Resize(n, fill)`, `List.Fill(value)` and `ListOf(n, value)`; each new item is its
+own `Copy()`. `fill`/`value` may be one of the List's own items: it is copied before the List grows (a Realloc would
+move it) or the item is cleaned up.
+
+**113.4 Number prefixes** (`okay/text.okay`). `ReadF32Prefix` is C's `strtof`: `ReadF64Prefix`'s scanner (note 94)
+now reads into the bits of either width (`ReadFloatPrefix`), a decimal number goes through `ParseF32Status` (one
+rounding from the exact value) and a hexadecimal one through `HexBits`, now written for any IEEE 754 binary format
+(precision 24 or 53, its exponent range), so a float is never a double rounded again. `ReadI64Prefix` and
+`ReadU64Prefix` are C23's `strtoll`/`strtoull` (7.24.1.7): bases 2 to 36 and 0, `0x` in base 16, `0b` in base 2 (new in
+C23; glibc 2.39 follows it), clamping with status 2 on overflow, status 1 for a bad base, and `-` negating in unsigned
+arithmetic for the unsigned one as C says. `interop/strtod_prefix` now also compares them with the C library: 300,000
+strtof texts and 200,000 strtoll/strtoull texts. One reference fix: glibc 2.39's `strtof` rounds a hexadecimal text
+whose result is subnormal as if the bits past the float's last place were not there (`0x1.cd4e11p-130` gives
+`0x1.cd4ep-130`; the decimal text of the same value gives the nearest, `0x1.cd4e2p-130`), so there the reference is
+`strtold`'s value rounded once to a float.
+
+**113.5 Already there.** Float and double bit casts are `math.Bits`/`math.FromBits` (either width) and
+round-half-to-even is `math.RoundEven` (note 82); nothing was added for them.
+
+**113.6 Not done.** Buffered readers and writers (`okay.io`): the open branch `claude2/okayscript-stdlib-gaps` has an
+`okay/io.okay` with buffered reads and writes and its test (`run/io_buffered`); writing another here would be a second
+copy (CLAUDE.md rule 19d), so it waits for that branch.
+
+**113.7 Language gaps found** (not fixed here: the compiler is another branch's): (1) a `List<T>` is not taken where a
+`T[]` is wanted (OS2002, "expected long[], found List<long>"): `Items()` is the way; (2) `foreach` cannot walk a
+SortedMap: a walker struct would have to lend each key (`ref` items from `Next()`) or hold a view of the map, which
+the view rule allows only for slices and strings; (3) a struct cannot have a static function (`List<T>.Filled(n, v)`),
+so `ListOf` is a free function; (4) a constructor parameter cannot share a field's name (OS2004 says it is already a
+field). None blocked the work.
+
+**Speed** (rule 2b): the benchmark check (`tests/bench/bench_check.py`) after these changes: see the PR's Speed line;
+no benchmark uses the new types, and `ReadF64Prefix` (moved behind `ReadFloatPrefix`) is in none of them.
+
+**Written from** A. Andersson's 1993 paper (AA tree rules), the textbook binary heap (Williams 1964), IEEE 754-2019
+(binary32 and binary64 formats, rounding to nearest with ties to even), and the C standard's descriptions of strtod,
+strtof, strtol and strtoull (C23 7.24.1.5 to 7.24.1.7). Our own code; no other project's code. **Possible IP
+conflicts:** none found.
+
 ## 112. Language gaps from the ports, part 3: `~` on vectors, `\xHH`, `repeat`, views of a sibling field, float literals, `1.2.3`, polymorphic recursion (2026-12-08)
 
 Owner, 2026-12-08: "Just focus on expanding okayscript we will port once it's done". The gaps the recent ports wrote
@@ -9699,6 +9827,326 @@ their condition in parentheses, so the clash cannot happen there. What was left 
 - **Written from** our own compiler code and these rules: the hexadecimal escape of C11 6.4.4.4 (one byte), fixed at
   two digits, and the Unicode standard's definition of a scalar value for characters; the loops from the owner's point 6. Our own code; no
   other project's code. **Possible IP conflicts:** none found.
+
+## 115. Compile time and memory: the inlining budget, unreachable functions left out, `-O` (2026-12-08)
+
+Work order step 13 of `okayscript/LANGUAGE_COMPLETENESS.md` (rows O-5, O-25, O-2, D-20, D-22; O-27 for the wiki).
+
+**The problem.** The audit of main 2877ea1ca: a 14,000-line file that is a chain of 2,000 functions, each calling the
+next, took 354 s, 1.1 GB and made a 14.8 MB program with `--release`; a one-line program took 1.9 s with `--release`
+(0.22 s by default) and the 52-line json_bench 6.4 s. On this machine the same shapes measured 10.65 s, 925 MB and
+12.3 MB (the chain), 0.94 s (hello world) and 2.92 s (json_bench): the size and memory match the audit, the time does
+not (a busier machine then; the chain file of the audit was a scratch file and is not in the repository, ours is
+`tests/compile_time/gen_stress.py chain 2000`). `OKAYCODEGEN_TIME=1` (new, `PhaseClock` in `ir/ir.hpp`) printed each
+phase's time and peak memory and showed four causes.
+
+**1. Inlining had no total.** `opt/inline.cpp` limits what one pass adds to one caller (1,200 instructions), and
+`opt/opt.cpp` runs up to four passes. In a chain each function inlines the next, the next's callee and so on until
+its 1,200 are used, so every function of the program grows by that much. Now `InlineBudget` (`opt/opt.hpp`) is one
+total for the whole optimization: three times the module's instructions (outside cold blocks) when the first pass
+starts, at least 40,000; every inlined copy draws on it, and a call whose copy no longer fits stays a call. The
+numbers came from the 19 benchmarks: the most any used was json_typed's 17,372 instructions added to a module of 8,306
+(2.1x), string_bench 2.9x of a small module; 40,000 or 3x leaves all of them untouched (their `--release --ir` is the
+same), while the chain stops at 40,000 added instructions instead of 2.4 million. Callers take the budget in module
+order; that only matters for a program that reaches the total, which none of the benchmarks or tests does. A per-caller
+cap across passes was considered and not taken: it changes the benchmarks' code for nothing the total does not
+already bound. test_opt's 400-function chain failed first (2,396 -> 132,296 instructions) and now passes (14,704).
+
+**2. The standard library went through the optimizer every build.** Lowering emits every function of every module
+imported (187 functions for hello world), and nothing removed the unused ones before the optimizer and the writer.
+`PruneExecutable` (`SharedRuntime.cpp`, beside `PruneRuntime`, using the same `KeepReachable`) keeps, for an
+executable, the functions reached from `main` and the compiler's own `__okay*` functions (the start code's
+initializers and finalizers, the Windows layer and stand-ins, which program writers call by name), through calls,
+symbol addresses and every data item's relocations; every data item stays (the writer fills some by name). Hello
+world goes to 16 functions. This replaces the cache the work order named (D-20 stays Missing): with the unused library
+gone, hello world's `--release` build is 0.09 s, so a cache would save little and would need invalidation. Objects
+(`--emit obj`, `--emit runtime`) are not pruned this way: their functions are called from outside.
+
+**3. Constant propagation on big functions.** `propagate` (`opt/scalar.cpp`) repeats rounds over every block, each
+walk copying and joining a state of every register; json_bench's `main` after inlining has 363 blocks, 1,751 registers
+and needs 17 rounds. A block is now walked again only when a predecessor's facts (state, reachable successors) changed
+after its last walk: its walk would give the same result, so the rounds, their count (the round budget) and the code
+are unchanged. `Cell` went from 24 to 16 bytes (field order).
+
+**4. Quadratic memory.** The redundancy pass (`opt/cse.cpp`) copied its table into each dominator-tree child; a long
+chain of blocks (overflow checks: each splits the block) held one growing copy per level. The last child now gets the
+parent's table moved in (the parent needs only its marks afterwards). `splice` in `opt/inline.cpp` cut a block at each
+inlined call and kept the old capacity each time (46 MB per caller with 300 inlined calls); it now gives it back.
+
+All four are checked to change no code: the `--ir` of every function kept, compared against main's compiler for the
+19 benchmarks and 414 test programs (`run/`, `run/*/main.okay`, `panic/`), default and `--release`: no difference. The
+ARM64 instruction counts of `bench_check.py` equal main's (json_bench +0.63% and json_typed_bench +0.83% against the
+stored baseline are main's too, under the 2% limit); `run_compare.sh` (3 runs) all 19 outputs the same bytes, every
+benchmark within 2x, geometric mean 0.98 (main 1.04 in the same session: noise).
+
+**Results** (best of 3, wall clock, peak memory, program size; shared machine): hello world `--release` 0.94 s ->
+0.09 s, 0.35 -> 0.05 MB; json_bench `--release` 2.92 s -> 1.21 s; chain 250 `--release` 1.80 s -> 0.23 s; chain 500
+2.97 s, 241 MB -> 0.23 s, 48 MB; chain 2,000 10.65 s, 925 MB, 12.31 MB -> 0.32 s, 67 MB, 0.80 MB; fan-out 300 default
+2.42 s, 263 MB -> 1.14 s, 159 MB, `--release` 2.74 s, 369 MB -> 1.02 s, 114 MB.
+
+**`-O`.** `--release` was the only way to get level 2 and also made overflow wrap. `-O` (also `--optimize`) is level 2
+with every check of a debug build (overflow panics, the leak report, `debug` true for `when`); `--release` is unchanged.
+Only `Driver.cpp`'s choice of level reads it, so the shared runtime's mark (which names `--release`) is the same as a
+debug build's. Fan-out 300 with `-O` takes 3.2 s and 160 MB: its four big functions keep their overflow blocks, and
+the scalar passes' state is per block per register.
+
+**Test.** `tests/compile_time/run_compile_time.py` (in `build.sh --test`) builds the 2,000-deep chain and the
+300-wide fan-out with `--no-opt`, `-O` and `--release`, runs them (the printed number is worked out by the generator),
+and fails a build over 30 s, over 300 MB, or an optimized program over 3 times the `--no-opt` one. Main's compiler fails
+it on the chain's memory (925 MB) and size (9.5x); today's builds take at most 3.4 s and 160 MB, so the limits leave
+room for a loaded machine while still catching the old growth.
+
+**Not done.** Several errors per run, warnings, "did you mean" and the language-server requests of step 13; a cache
+or incremental build (D-20); the scalar passes' dense per-block state (big single functions still cost seconds).
+
+**Written from** our own compiler's code and measurements; the inlining budget is the general idea of a unit growth
+limit (any optimizing compiler textbook's size-limited inlining; Aho, Lam, Sethi, Ullman, "Compilers", procedure
+calls), reachability is a plain graph walk. No other compiler's code or tool was read or run. Our own code.
+**Possible IP conflicts:** none found.
+
+## 116. Language and systems gaps, part 4: bit assignments, loop names, type aliases, static checks, checked arithmetic, opaque pointers, bit functions (2026-12-09)
+
+Owner, 2026-12-09: "keep going full force on expanding okayscript". Work order steps 11 and 12 of
+`okayscript/LANGUAGE_COMPLETENESS.md`, native compiler only (the script VM has none of these yet, so the tracker rows
+say "native only"). Each part has its tests on linux-x64, the windows-x64 stand-ins and the linux-arm64 simulator.
+
+### 116.1 Bit assignments `<<= >>= &= |= ^=` (tracker row S-39)
+
+- **What.** `a <<= n` is `a = a << n` with the place `a` worked out once (`arr[Index()] |= 1` calls `Index` once), and
+  the same for `>>=`, `&=`, `|=`, `^=`. Locals, fields, elements, class fields, places behind pointers; in generics
+  (`T: math.Integer`) and while compiling.
+- **Reading.** The shared lexer has no tokens for them and is not changed (another branch is moving literal reading
+  there). The parser reads the pairs the lexer already gives, side by side with nothing between: `<` `<=`, `>` `>=`,
+  and `&`, `|` or `^` then `=` (`BitAssign` in `ModuleParser.cpp`, the way `+%=` is read). No expression has those
+  pairs, so the binary operator loops stop before them. `a & = b` (a space inside) stays OS1002.
+- **Checking.** The place must be a whole number (OS2012 on a float). `&= |= ^=` take a value of the place's type
+  (OS2002 otherwise, as `+=`). The shifts take a count of any integer type; a constant count below zero or not below
+  the width is OS2015, the words of `<<`. A constant place is OS2022.
+- **Code.** Nothing new: the statement reaches `Arith` in `Lower.cpp` with the operator without its `=`, which already
+  had the shift panic ("shift past the width of long (count 64)"), the cut to the place's width after `<<` and the
+  arithmetic `>>` of signed values. The compile-time evaluator's `Arith` is shared the same way.
+- **Formatter.** `okayscript fmt` knows the five operators (one piece each, a space either side).
+- **Tests.** `run/bit_assign`; `bad/bit_assign_float`, `_shift_wide`, `_shift_float`, `_const`, `_width`, `_spaced`;
+  `panic/bit_assign_shift`; `tests/fmt/cases/statements`. The first build of this branch already had the change, so
+  the run test was not seen failing first; before, the tracker's audit recorded the parse error.
+
+### 116.2 Named loops: `name: loop`, `break name`, `continue name` (tracker row S-61)
+
+- **Syntax chosen.** `rows: for y in 0..4 { .. }`: a plain name and a `:` on one line, then the loop (on that line
+  or the next); `break rows` and `continue rows` with the name on the keyword's line. Other forms were weighed: a
+  word after the loop head (`for .. named rows {`: more to type, and `x in list as rows` already means a
+  conversion), a count (`break 2`: breaks silently when a loop is added in between), and the loop variable as the
+  name (`break y`: `while` and `repeat` have none). A name and a colon is the least to learn and is the common shape
+  of labels in many languages, not one language's; there is no `goto` and a name goes only on a loop.
+- **Reading.** `AtLoopName` (a name, then `:` on its line, at the start of a statement; `case` and `default` are
+  left to the switch) reads the name, checks that a loop follows (OS2260 otherwise) and puts it on the loop's
+  statement (`Stmt::label`). `LeaveName` reads the name after `break`/`continue`, also in `F(x) catch break rows`.
+  `repeat` loops are made into `for`/`do` loops by the parser and keep the name.
+- **Checking.** `LoopCtx` has the name. A loop whose name an enclosing loop has is OS2260. `break name` finds the
+  innermost loop of that name on the checker's loop stack and adds its flow to that loop's breaks (or continues), so
+  the move, view and "set on every path" rules see the jump as they see a plain one (`bad/loop_label_moved`: a value
+  moved before `continue rows` is OS2059, the plain rule). The stack is emptied for a lambda and for a `defer`'s
+  statement, so a name outside them is not found (OS2260; OS2184 in a `defer`, the plain rule's words). The loops
+  the checker makes in place of the written one (`for i in a..b`, a walk with `Next()`, a query's loop) take the
+  name over (`NameFrom`).
+- **Code.** `LoopLabels` in `Lower.cpp` has the name. `break`/`continue` picks the loop by name, runs `CleanTo` down
+  to that loop's mark and jumps to its label. `owned_` already holds, in order, every value and `defer` of the blocks
+  in between, so they end innermost first with no new mechanism. No new IR: the same code as leaving through flags
+  and `if`s, less the flags.
+- **Compile time.** The evaluator keeps the name of a `break`/`continue` on its way out (`leave_`); a loop passes it
+  on unless it is its own (`Passes`), and a `switch` ends on a plain `break` only.
+- **Tools.** `okayscript fmt` writes `name: loop` (no space before the `:`, one after) and now checks that the pairs
+  of 116.1 stay side by side. The language server: hover on a loop's name, and definition from the name in `break` /
+  `continue` to the loop (`Hit::LoopName`); `tests/lsp/newsyntax.okay`.
+- **Tests** (seen failing first with OS1002 at the `:`): `run/loop_labels` (C-style `for`, ranges, `while`, `do`,
+  `foreach` over an array literal, a List of Lists, `text.Split`, a string, a query; `repeat` both ways; a `switch`
+  inside; `catch break name`; destructors and `defer`s on two levels with the order worked out by hand; a name used
+  twice in a row; a value moved before `break name`; a constant made at compile time), also with `--release` and
+  `--no-opt` by hand; eight `bad/loop_label_*`.
+- **Not done.** `break` with a value and a `loop` keyword (the other halves of row S-61): not planned, `while (true)`
+  with a variable does the same. The VM side.
+
+### 116.2a A check asked for by the coordinator: a float literal right of a whole-number variable
+
+`var x = 5; print(x / 2.0)` (printed 0 on main) and `int i = 3; print(i * 1.5)` (an overflow panic on main) were
+tried on this branch, with every arithmetic and comparison operator and the compound assignments: all are refused
+(OS2012 "mixes int and double: convert one side with `as`", "compares int and double"; OS2002 "expected int, found
+double" for `i *= 1.5`), since note 112's fix handles the literal on either side. No code change. Twelve refusal
+tests keep it so: `bad/float_literal_right_*`.
+
+### 116.3 Type aliases: `type Name = Existing` (tracker row T-55)
+
+- **What.** `type Id = unsigned long`, `public type Words = c.List<int>`, `type Handler = (int) => int`,
+  `type Row = int[3]`, and with parameters `type Many<T> = c.List<T>`. Module level only. A pure alias: `Resolve`
+  returns the very `Type` object the target resolves to, so nothing else in the checker, the lowering or the debug
+  information knows an alias was written (messages and debuggers show the type's own name).
+- **Reading.** `type` is not reserved: it starts an alias only when a name and then `=` or `<` follow on its line
+  (`AtTypeAlias`), so `type = 1` and a field named `type` stay. The parser's first pass over the tokens (the one that
+  collects struct names, so `Name {` can be read as a struct literal and `Name<` as a type) also takes alias names.
+  `AliasDecl` in `ModuleAst.hpp`; `ModuleFile::aliases`.
+- **Checking.** `DeclareAliases` registers each alias in its module's scope after structs, enums and interfaces (a
+  second declaration of a name is OS2004; the name of a type of the language is OS2261). `Resolve` asks `FindAlias`
+  after type parameters and the built-in types and before interfaces, structs and enums: the module's own alias, a
+  public one of an imported module (`names.Meters`; a private one is OS2030), a public one of the prelude.
+  `AliasOf` resolves the target in the alias's own module scope and file (`InFile`), once for an alias without
+  parameters (`state` 0, 1, 2), each time with the arguments bound for a generic one (`bind`, as a generic struct's
+  fields are resolved). Aliases without parameters are all resolved once after the declarations, so a wrong target
+  is an error where the alias is written even when nothing uses it.
+- **Cycles.** An alias met again while it is being resolved is OS2261 with the chain (`A -> B -> C -> A`), also
+  through a type argument (`type Nest = c.List<Nest>`). A generic alias that names a bigger instance of itself each
+  time (`type Wrap<T> = Wrap<ptr<T>>`) is stopped when 32 aliases are being resolved at once, the same message. A
+  struct whose field names an alias of a type that holds the struct by value is the existing OS2018.
+- **Names used as values.** `FindNamed` (what `Point { .. }`, `Scores()`, `Shade.Green`, `x is Pet`, `extend Pet`
+  and constraints `T: Speaker` look names up with) asks `AliasNamed` first: an alias without parameters whose type is
+  a struct, enum or interface stands for that one. `TypeCallee` knows alias names, so `Many<int>()` and
+  `names.Words()` make the value. Programs with no alias anywhere skip the lookups (`aliasInfos_.empty()`).
+- **Tools.** The language server: hover (`type Many<T> = c.List<T>`) and definition on an alias of the file, and
+  aliases in the outline. `okayscript fmt`: nothing new needed (`tests/fmt/cases/layout`).
+- **Tests** (seen failing first with OS2001 "unknown type `type`"): `run/type_alias` (two modules), eleven
+  `bad/type_alias_*`. By hand: `extend` through an alias, an alias of an interface as a constraint and as a value's
+  type, `is` and `as` with aliases, a program file.
+- **Not done.** An alias inside a function; an alias that makes a new distinct type; the VM side. A generic alias
+  cannot be used without its arguments (`Many()` does not work out `T`).
+
+### 116.4 Checks while compiling: `const assert(condition, "message")` (tracker row C-7)
+
+- **Syntax chosen.** `const assert(LIMIT % 8 == 0, "LIMIT must be a multiple of 8")`. `const` is the language's word
+  for "known while compiling", and a constant is `const [Type] name = value`, so `const assert (` starts nothing
+  else and no word is reserved (`assert` stays a usable name). The message is a plain text literal and may be left
+  out.
+- **Where.** In a module (`AssertDecl`, `ModuleFile::asserts`; checked once all declarations are known, before the
+  bodies), in a function (`StmtKind::ConstAssert`), and in generics.
+- **How it is worked out** (`ConstAssert` in `Check.cpp`). The condition is checked as a `bool` (OS2012 otherwise).
+  If the checker has not folded it already (literals, constants, `SizeOf<T>()`, operators on those), the existing
+  compile-time evaluator runs it (`ConstFromCall`, the path a constant's value takes; it now gets any expression,
+  not only a call at the top, so `Later() == 7` works here). A panic or something the evaluator does not do is its
+  OS2020 at that place. A condition that reads a local or module variable is refused before the evaluator sees it
+  (OS2262, naming the variable). False is OS2262 "const assert failed: message", with " (in Small<Big>)" in a
+  generic instance. The statement then becomes an empty block: no code, no data.
+- **Generics.** Bodies are checked per instance on their own copy, so the condition is worked out with the real
+  types. The one check of a constrained generic against its constraints (type arguments that are the parameters
+  themselves, where `SizeOf<T>()` has no meaning) type-checks the condition and stops there. Inside
+  `when T == double { } else { }` only the chosen block's assertion is reached.
+- **Tools.** The language server walks module-level conditions (hover on a constant in one) and shows a failing
+  assertion as a diagnostic; `okayscript fmt` needs nothing new.
+- **Tests** (seen failing first: OS1002 "expected '='"): `run/const_assert`; nine `bad/const_assert_*`.
+- **Not done.** A message built from values (interpolation); the VM side.
+
+- **With note 117 (several mistakes per run), after the merge of 2026-12-09:** each module-level `const assert` is
+  one item of the report, so every one that fails is listed in one run (`bad/const_assert_two`, the whole report);
+  the alias pass of 116.3 is an item pass too.
+
+### 116.5 Checked and saturating whole-number arithmetic (tracker rows T-13, T-14, M-22, L-49)
+
+- **Shape chosen.** One shape, an Optional: `math.CheckedAdd(a, b) -> T?` (`CheckedSub`, `CheckedMul`,
+  `CheckedDiv`) is None when the exact result is no value of `T`; it goes with `??`, `match` and `if (x is Has(v))`
+  like every other `T?`. The saturating ones give a `T` (`SaturatingAdd`, `SaturatingSub`, `SaturatingMul`). Under
+  both are four tests that give only the `bool` (`math.AddOverflows(a, b)`, `SubOverflows`, `MulOverflows`,
+  `DivOverflows`) and the limits `math.MinValue<T>()`, `math.MaxValue<T>()`. `math.Narrow<To>(x) -> To?` is the
+  checked conversion between integer types. All for every integer type; none panics or wraps, in any build.
+- **Library** (`okay/math.okay`, one block at the end of the file): the seven generic functions are a test and a
+  wrapping operator (`if (AddOverflows(a, b)) { return None } return a +% b`); saturation picks the end from the
+  signs (a sum can only pass the end `b` points to; a product that does not fit is the largest value when the signs
+  agree). `NarrowFrom<To, From>` is `Narrow`'s body: `x as To` kept when converting back gives `x` and the sign did
+  not change (that pair of tests is right for every pair of widths and signs, tried by hand on each kind of pair and
+  in the test). `math.Narrow<To>(x)` is rewritten by the checker to `NarrowFrom<To, From>(x)` with `From` the
+  argument's type, since a call gives either all type arguments or none.
+- **Compiler** (`MathIntrinsic` in `Check.cpp`): the tests take two whole numbers of one type (a literal takes the
+  other side's type; OS2002 otherwise; OS2124 on a type parameter without `math.Integer`) and fold when both are
+  constants (`IntIntrinsicValue` in `Check.hpp`, exact 128-bit arithmetic, shared with the compile-time evaluator,
+  so `const assert(!math.AddOverflows(LIMIT, 1))` works). `MinValue`/`MaxValue` are constants.
+- **Code** (`IntOverflows` in `Lower.cpp`). Under 8 bytes both operands are exact in a 64-bit register, so the
+  operation is done once in 64 bits and the result fits when cutting it back to the type changes nothing (three
+  instructions, no branch). For 8 bytes the new IR instruction `Op::Bit` with `AddOv`, `SubOv` or `MulOv` reads the
+  flags of the operation itself: x86-64 `add`/`sub` then `seto` (signed) or `setc` (unsigned: a carry out or a
+  borrow), `imul` then `seto`, `mul` then `seto` (the high half is not zero); AArch64 `adds`/`subs` then `cset vs`,
+  `cs` or `cc`, `smulh` compared with the low half's sign, `umulh` compared with 0. `DivOverflows` is two compares.
+  The debug build's own overflow panics (`Checked` in `Lower.cpp`) were left as they are, so no benchmark changes.
+- **`Op::Bit` in OkayCodegen** (`tools/okaycodegen/ir/ir.hpp`): one new IR operation for bit counts, byte order,
+  rotates and the three overflow tests; which one is kept with the width in `extra` (`makeBitExtra`), so the passes
+  that compare instructions by their fields tell them apart with no change. It is pure (`pureOp`), so dead ones go,
+  equal ones are shared and invariant ones leave loops; `foldBit` gives its value for constant operands
+  (`opt/scalar.cpp` and `opt/ctfe.cpp`); `opt/select.cpp` does not count it as cheap. Selection: `emitBit` in
+  `x64/select.cpp`, a case in `arm64/select.cpp`; new encoders `rbit`, `rev`, `clz`, `rorv`, `cnt16b`, `addv16b`;
+  the AArch64 simulator learned RBIT, REV, CLZ and CNT. The bit kinds are used by 116.7.
+- **Tests** (seen failing first: OS2001 "`math.SaturatingAdd` is not in okay.math"): `run/checked_math`, 274 lines:
+  every function at the edges of all eight integer types, then every pair from lists of run-time values (module
+  variables, so nothing folds) for `long`, `unsigned long`, `int` and `unsigned char` through the tests, the checked
+  and the saturating functions, then signed corners, division and 17 conversions. The expected lines were worked out
+  with exact integers by a script outside the repository, not by the compiler. The same output with `--release`
+  and `--no-opt`, on linux-x64, the windows-x64 stand-ins and the linux-arm64 simulator (both build modes each).
+  Six refusal tests.
+- **Written from** the two's complement rules of the language (section 2), the Intel SDM vol. 2 (ADD, SUB, IMUL,
+  MUL, SETcc and their flags) and the Arm ARM C6.2 (ADDS, SUBS, SMULH, UMULH, CSET). Our own code.
+- **Not done.** Checked shift, negate and remainder; a checked float to integer conversion; the debug build's
+  overflow panics through the flags (it would shorten them; kept for a change of its own with the benchmarks); the
+  VM side.
+
+### 116.6 Pointer gaps: `ptr<void>`, pointer minus pointer, comparisons (tracker rows Y-2, Y-3)
+
+- **`ptr<void>`.** A pointer to memory of no known type, C's `void*`: `Resolve` makes it `PtrTo(voidT)` (`void`
+  stays no type of value anywhere else). It is held, passed, returned, kept in fields, compared, and cast to and
+  from `ptr<T>` and whole numbers with `as` in `unsafe` (the existing pointer casts). No conversion happens by
+  itself in either direction (`ptr<void> w = p` is OS2002): the cast is the place the reader sees the type change.
+  What needs the pointed-at type is OS2263 through `NotThroughVoid`: `*p`, `p[i]`, `p[a..b]`, `p + n`, `p += n`,
+  `q - p`. Nothing changes in the lowering (a pointer is 8 bytes whatever it points at) or in the debug
+  information checks (`check_dwarf`, `check_pdb` pass on the test program).
+- **`q - p`.** Two pointers of one type, in `unsafe` (it is pointer arithmetic): how many elements `q` is after `p`,
+  a `long`, negative when `q` is first. `kPtrDiff` on the Binary; `Lower.cpp` subtracts the addresses and divides
+  by the element's size (signed; the optimizer makes it a shift for a power of two; no division for one byte).
+  Two pointer types are OS2002, two pointers added OS2012, an element type of no bytes OS2012. That both point into
+  one array is the unsafe code's promise, as for every pointer use. Not run by the compile-time evaluator.
+- **Comparisons.** `== != < <= > >=` on two pointers of one type were already accepted (the audit's row said not);
+  they compare addresses as unsigned numbers and need no `unsafe` (nothing is read). Now tested; two pointer types
+  are OS2012.
+- **Tests** (the `ptr<void>` ones seen failing first with OS2011 "not in the language yet"): `run/pointer_gaps`
+  (distances in `int`, `long`, 3-byte struct and byte elements; every comparison; `ptr<void>` as a parameter, a
+  field, a result of casts, through the allocator; `ptr<ptr<void>>`), fifteen refusal tests. By hand: an object with
+  `ptr<void>` in `extern "C"` and `export "C"` signatures compiles.
+- **Not done.** A `null` word; comparing a pointer with a literal 0; the library's raw-memory functions still take
+  `ptr<unsigned char>`.
+
+### 116.7 Bit functions: `math.CountOnes`, `LeadingZeros`, `TrailingZeros`, `RotateLeft`, `RotateRight`, `SwapBytes` (tracker row Y-8)
+
+- **Names.** Plain words for what each gives: the count of 1 bits, the zeros above and below, the bits turned
+  round, the bytes swapped. For every integer type, in the value's own width. The counts give an `int`; the others
+  the operand's type. `LeadingZeros` and `TrailingZeros` of 0 are the width; a rotate's count is any whole number,
+  taken modulo the width (so a negative one turns the other way, and no count panics).
+- **Compiler.** `MathIntrinsic` (OS2002 for a float or `bool`; OS2124 on a type parameter without `math.Integer`);
+  constants fold in the checker and the compile-time evaluator runs them, both through `IntIntrinsicValue`.
+- **Code** (`BitFunction` in `Lower.cpp`, `Op::Bit` of 116.5). `Op::Bit` counts and swaps 64 bits and rotates 64 or
+  32; a narrower value is zero-extended first and the answer corrected: leading zeros less the `64 - w` gained,
+  trailing zeros of the value with bit `w` set (so 0 gives `w`), the 64-bit byte swap moved down from the top, 8 and
+  16 bit rotates as two shifts and an OR.
+  - AArch64 (base instruction set, Arm ARM C6.2 and C7.2): `clz`; `rbit` + `clz`; `rev`; `rorv` (left is right by
+    the negated count); the count of ones is `fmov` to a vector register, `cnt` per byte, `addv`, `fmov` back.
+  - x86-64 (Intel SDM vol. 2): `bswap`, `rol`/`ror` by `cl` or a constant (the 32-bit forms for `int`); `bsr`/`bsf`
+    with `cmovz` for the 0 case (their result is undefined for 0) and `xor 63` to turn an index into a count. The
+    target baseline decides the rest: `popcnt`, `lzcnt` and `tzcnt` are CPUID feature bits that the first x86-64
+    processors lack, the compiler has no CPU feature switch, and every other instruction it emits is in the
+    baseline (SSE2 at most, note 61), so the count of ones is the in-word parallel sum: pairs, fours, bytes, then
+    one multiply adds the bytes (20 instructions, no branch, no table). A `popcnt` path behind a feature switch
+    is listed as not done.
+  - The optimizer folds constant operands (`foldBit`), shares equal ones and moves invariant ones out of loops.
+- **Tests.** `run/bit_functions`: every function on 11 to 14 values of each of the eight integer types (edges, bit
+  patterns), each value rotated both ways by 14 counts (0, in range, the width, past it, negative): 3,207 lines
+  against exact integers from a script outside the repository; the values come from module variables so the
+  instructions run. Then constants (`const`, seven `const assert`s), a function run by the compile-time evaluator
+  and again at run time, a hash step. The same output with `--release` and `--no-opt` on linux-x64 and with
+  `--release` in the simulator and the stand-ins. Five refusal tests. The run test was written before the code but
+  first run after it (one build for 116.6 and 116.7, the build queue being long), so it was not seen failing.
+- **A second run test, added when the work was checked (2026-12-09):** `run/bit_functions_mixed`, the paths the
+  first one leaves out: rotates by a count written in the program on run-time values (the x86-64 `rol`/`ror`
+  immediate forms, 31 of them over all eight types), the overflow tests with one side written in the program (the
+  `imul` immediate form, powers of two), eight values alive across each bit function, a loop with invariant and
+  changing operands, the functions on `T: math.Integer`, and the bit assignments of 116.1 with them. 95 lines
+  against exact integers from a script outside the repository. It passed when first run (it found no bug), in the
+  debug build, `--release` and `--no-opt`, on linux-x64, the simulator and the stand-ins.
+- **Written from** the definitions of the operations, the Intel SDM vol. 2 and the Arm ARM instruction pages named
+  above, and the parallel bit count as a general method (Warren, "Hacker's Delight", chapter 5; no code taken).
+- **Possible IP conflicts for 116 as a whole:** none found. No data tables, no other project's code or names.
+- **Not done.** `popcnt`/`lzcnt`/`tzcnt` behind a CPU feature switch; a bit reverse; one-instruction 8 and 16 bit
+  rotates; runs on real Windows and ARM64 hardware (the simulator and the stand-ins only); the VM side.
 
 ## 117. Compiler reports: several mistakes per run, warnings, "did you mean", and the language server's missing requests (2026-12-09)
 

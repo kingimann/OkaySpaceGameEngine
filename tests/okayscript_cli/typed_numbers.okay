@@ -1,0 +1,19 @@
+// The typed number model of `okayscript script` (2026-12-08, LANGUAGE_COMPLETENESS U-1): the native compiler's numbers.
+int a = 7
+int b = 2
+print(a / b)
+long big = 5000000000
+print(big * 3)
+unsigned char c = 250
+print(c + 5)
+double d = 0.1
+print(d + 0.2)
+float f = 0.1
+print(f)
+print(1.0 / 0.0)
+print(1e20)
+char ch = 'é'
+print(ch)
+print(ch as unsigned int)
+print(-1 as unsigned long)
+print($"{big / 2} {d * 10}")

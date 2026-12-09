@@ -1,0 +1,11 @@
+module bad
+
+function main() {
+    rows: for y in 0..3 {
+        var f = (int x) => {
+            if (x == 2) break rows
+            return x
+        }
+        print(f(y))
+    }
+}

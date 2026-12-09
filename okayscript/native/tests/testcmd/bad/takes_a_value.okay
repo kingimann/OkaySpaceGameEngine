@@ -1,0 +1,7 @@
+module takes_a_value
+import okay.test
+
+@test
+function NeedsAValue(int x) {
+    test.True(x > 0)
+}

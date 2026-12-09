@@ -1,0 +1,48 @@
+0
+true
+true
+false
+9
+333
+201
+true
+false
+10 20 30 40 50 60 70 80 90 
+90 80 70 60 50 40 30 20 10 
+40
+40
+50
+40
+30
+true
+true
+100
+7
+true
+false
+8
+{10: 100, 20: 201, 30: 333, 40: 400, 60: 600, 70: 700, 80: 800, 90: 7}
+0
+{}
+{apple: yellow, fig: purple, pear: green}
+yellow
+fig
+true
+true
+false
+{apple: yellow, kiwi: brown, pear: green}
+true
+true
+false
+true
+3
+true
+{a, b, c}
+c
+true
+false
+{b, c}
+true
+true
+true
+0

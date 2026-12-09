@@ -5,6 +5,7 @@
 // (rule 19c). Written for this project from the OkayUI interface.
 #include "okay/UI/OkayUI.hpp"
 #include "okay/UI/OkayUIDesign.hpp"   // Packed / PackedMix: the design's colours
+#include "ScriptIdeRows.hpp"            // FitDialogBox: a dialog box's place and padding at a UI scale
 
 #include <algorithm>
 #include <cstdio>
@@ -44,16 +45,18 @@ inline bool BeginFilled(const std::string& id, float X, float Y, float W, float 
 }
 
 /// A dialog box of about bw x bh over the app's rectangle (X, Y, W, H), which is dimmed; (bx, by) is where its content starts.
-/// Call UI::End() after, whatever it returns.
-inline bool BeginDialog(const std::string& id, float X, float Y, float W, float H, float bw, float bh, float& bx, float& by) {
+/// `scale` is the host's UI scale (the Script Editor in the editor; 1 everywhere else): the box's margins, its padding and its
+/// corners follow it (FitDialogBox, shared/ScriptIdeRows.hpp); `bw` and `bh` are already in pixels. Call UI::End() after,
+/// whatever it returns.
+inline bool BeginDialog(const std::string& id, float X, float Y, float W, float H, float bw, float bh, float& bx, float& by,
+                        float scale = 1.0f) {
     if (!BeginFilled(id, X, Y, W, H, Rgb(0, 0, 0, 90))) return false;
     const auto& dl = UI::GetWindowDrawList();
-    bw = std::min(bw, W - 20.0f);
-    const float x0 = X + (W - bw) * 0.5f, y0 = Y + std::max(20.0f, std::min(60.0f, (H - bh) * 0.3f));
-    dl->AddRectFilled(UI::Vec2(x0, y0), UI::Vec2(x0 + bw, y0 + bh), kPanel, 6.0f);
-    dl->AddRect(UI::Vec2(x0, y0), UI::Vec2(x0 + bw, y0 + bh), kLine, 6.0f, 1.0f);
-    bx = x0 + 14.0f;
-    by = y0 + 12.0f;
+    const okayscriptide::DialogBox b = okayscriptide::FitDialogBox(X, Y, W, H, bw, bh, scale);
+    dl->AddRectFilled(UI::Vec2(b.x0, b.y0), UI::Vec2(b.x0 + b.w, b.y0 + b.h), kPanel, b.round);
+    dl->AddRect(UI::Vec2(b.x0, b.y0), UI::Vec2(b.x0 + b.w, b.y0 + b.h), kLine, b.round, 1.0f);
+    bx = b.x0 + b.padX;
+    by = b.y0 + b.padY;
     return true;
 }
 

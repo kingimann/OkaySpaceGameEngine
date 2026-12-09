@@ -1,0 +1,1 @@
+bad/type_alias_cycle.okay:5:10: error OS2261: the type alias `A` names itself (A -> B -> C -> A): an alias is another name for a type that exists without it

@@ -1067,6 +1067,73 @@ void MenuKeyTests() {
     openFile(); key(Key_Enter); CHECK(picked == 0 && fileOpen);
 }
 
+// A sub-menu taller than the display (UI round 10, audit item 38; the editor's Edit > Appearance at 150% in a 1280 x 800 window): its box
+// keeps 8 px clear of the display's top and bottom (its rows 12), it is 10 px wider for a scroll bar of its own, the wheel scrolls it to
+// its last row, and a widget scrolled out of its band is not drawn outside it. A sub-menu that fits is not changed.
+void TallSubMenuTests() {
+    Rig r; UI::Rect bar, first{}, last{}, btn{};
+    bool fileOpen = false, subOpen = false, withBtn = false; int n = 40, picked = -1;
+    r.body = [&] {
+        UI::BeginMenuBar(); bar = UI::GetItemRect();
+        fileOpen = UI::BeginMenu("File");
+        if (fileOpen) {
+            UI::MenuItem("New");
+            subOpen = UI::BeginMenu("Long");
+            if (subOpen) {
+                if (withBtn) { UI::Button("Top button"); btn = UI::GetItemRect(); }
+                for (int i = 0; i < n; ++i) {
+                    char b[16]; std::snprintf(b, sizeof b, "Item %d", i);
+                    if (UI::MenuItem(b)) picked = i;
+                    if (i == 0) first = UI::GetItemRect();
+                    if (i == n - 1) last = UI::GetItemRect();
+                }
+                UI::EndMenu();
+            }
+            UI::EndMenu();
+        } else subOpen = false;
+        UI::EndMenuBar();
+    };
+    r.Frames(2);
+    const float h = bar.h, listX = bar.x, rowY0 = bar.y + h;
+    auto open = [&] { r.Click(bar.x + 10, bar.y + h * 0.5f); r.Frame(); r.MoveTo(listX + 30, rowY0 + h * 1.5f); r.Frames(3); };
+    // a short sub-menu: beside its row, level with it, as wide as before
+    n = 3; open();
+    CHECK(fileOpen && subOpen);
+    CHECK(std::fabs(first.y - (rowY0 + h)) < 0.5f && std::fabs(first.w - 180.0f) < 0.5f);
+    // a tall one: rows from 12 px down, 10 px narrower than the list (the bar's room)
+    r.Click(5, 470); r.Frames(2); CHECK(!fileOpen);
+    n = 40; open();
+    CHECK(subOpen);
+    CHECK(std::fabs(first.y - 12.0f) < 0.5f);
+    CHECK(std::fabs(first.w - 180.0f) < 0.5f && first.x >= listX + 180.0f - 0.5f);   // the rows keep their width; the list is 10 px wider
+    const float subX = first.x;
+    r.MoveTo(subX + 20, 240);
+    for (int k = 0; k < 40; ++k) { r.sim.wheel = -3.0f; r.Frame(); }
+    r.sim.wheel = 0.0f; r.Frames(2);
+    CHECK(subOpen);
+    CHECK(std::fabs(last.y + last.h - (480.0f - 12.0f)) < 0.5f);                  // scrolled to the end: the last row ends 12 px up
+    {   // the bar is drawn in its own room, right of the rows (the thumb is at the bottom now)
+        const auto& bmp = r.sim.Draw();
+        const int bx = (int)(last.x + last.w + 5.0f), by = (int)(last.y + last.h * 0.5f);
+        CHECK(PixelAt(bmp, bx, by) != PixelAt(bmp, (int)(last.x + last.w - 30.0f), by));
+    }
+    r.Click(subX + 20, last.y + last.h * 0.5f); r.Frame();
+    CHECK(picked == n - 1 && !fileOpen);
+    // a widget at the top of a tall sub-menu, scrolled one row up: nothing of it is drawn above the list's box
+    withBtn = true; open();
+    CHECK(subOpen);
+    r.MoveTo(subX + 20, 240);
+    for (int k = 0; k < 40; ++k) { r.sim.wheel = 3.0f; r.Frame(); }                 // (it opens where it was left: back to the top)
+    r.sim.wheel = 0.0f; r.Frames(2);
+    CHECK(std::fabs(btn.y - 12.0f) < 0.5f);
+    r.sim.wheel = -1.0f / 3.0f; r.Frame(); r.sim.wheel = 0.0f; r.Frames(2);
+    CHECK(subOpen && btn.y < 8.0f && btn.y + btn.h > 0.0f);                       // the button reaches into the margin above the box
+    const auto& bmp = r.sim.Draw();
+    const unsigned clear = PixelAt(bmp, 2, 2);                                     // the display's clear colour (nothing drawn there)
+    CHECK(CountNot(bmp, (int)btn.x + 2, 0, (int)(btn.x + btn.w) - 2, 7, clear) == 0);
+    r.Click(5, 470); r.Frames(2);
+}
+
 void SubMenuTests() {
     Rig r; UI::Rect bar; bool fileOpen = false, subOpen = false, subSubOpen = false, a = false, b = false, deep = false;
     r.body = [&] {
@@ -1243,6 +1310,7 @@ int main() {
     ClipboardTests();
     MenuTests();
     SubMenuTests();
+    TallSubMenuTests();
     MenuKeyTests();
     TableTests();
     ModalTests();

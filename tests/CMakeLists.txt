@@ -2224,6 +2224,23 @@ if(TARGET Threads::Threads)
 endif()
 add_test(NAME script_ide COMMAND test_script_ide)
 
+# The Script Editor's compiled OkayScript (shared/ScriptIdeRunKinds.hpp, shared/ScriptIdeLanguageServer.hpp): game scripts, programs
+# and module files told apart (the repository's own files), what okayscript is asked for each, the New Program / Module starters,
+# the language server protocol's pieces, and the client against a stand-in server (this test run with --fake-lsp: it answers, dies,
+# is started again, shuts down). OKAY_TEST_OKAYSCRIPT=<okayscript from okayscript/native/build.sh> also tries the real compiler.
+add_executable(test_script_ide_compiled test_script_ide_compiled.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeRunKinds.cpp
+               ${CMAKE_SOURCE_DIR}/shared/ScriptIdeLanguageServer.cpp ${CMAKE_SOURCE_DIR}/shared/ChildProcess.cpp
+               ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp ${CMAKE_SOURCE_DIR}/editor/PluginRegistry.cpp)
+target_include_directories(test_script_ide_compiled PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/tools/okay-cli
+                           ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_script_ide_compiled PRIVATE cxx_std_17)
+target_compile_definitions(test_script_ide_compiled PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(TARGET Threads::Threads)
+    target_link_libraries(test_script_ide_compiled PRIVATE Threads::Threads)
+endif()
+add_test(NAME script_ide_compiled COMMAND test_script_ide_compiled)
+set_tests_properties(script_ide_compiled PROPERTIES TIMEOUT 120)
+
 add_executable(test_anim_state_machine test_anim_state_machine.cpp)
 target_link_libraries(test_anim_state_machine PRIVATE okay::engine)
 add_test(NAME anim_state_machine COMMAND test_anim_state_machine)
@@ -5732,6 +5749,13 @@ add_executable(test_modeling_tool_index test_modeling_tool_index.cpp)
 target_include_directories(test_modeling_tool_index PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_compile_definitions(test_modeling_tool_index PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME modeling_tool_index COMMAND test_modeling_tool_index)
+
+# The Lighting window (editor/LightingPanelModel.hpp): a renderer's caveat only while that renderer draws the views. Also reads
+# editor/main.cpp (OKAY_SOURCE_DIR): the window keeps the Inspector's rows and headers, and every setting it had.
+add_executable(test_lighting_panel_model test_lighting_panel_model.cpp)
+target_include_directories(test_lighting_panel_model PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_definitions(test_lighting_panel_model PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME lighting_panel_model COMMAND test_lighting_panel_model)
 
 # Fold state and width maths of the Modeling window's page list (editor/ModelingSidebar.hpp), its settings key and strip labels.
 add_executable(test_modeling_sidebar test_modeling_sidebar.cpp)

@@ -1,7 +1,7 @@
 # Compiler Commands and Options
 
 This page lists every command and option of the `okayscript` program: the native compiler's `build`, `check`, `run`,
-`fmt`, `profile`, `debug` and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
+`fmt`, `test`, `doc`, `profile`, `debug` and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
 one environment variable, the default output names, and how the VS Code extension calls the compiler. Every option
 below was run with the compiler built from this repository on 2026-12-04; outputs shown are copied from those runs.
 
@@ -14,7 +14,7 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [okayscript run](#okayscript-run)
 - [Program files and module files](#program-files-and-module-files)
 - [Targets: --target](#targets---target)
-- [Debug and release builds: --release, --no-opt](#debug-and-release-builds---release---no-opt)
+- [Debug and release builds: --release, -O, --no-opt](#debug-and-release-builds---release--o---no-opt)
 - [Looking inside: --ir, --asm, --map](#looking-inside---ir---asm---map)
 - [Objects for C and C++: --emit obj](#objects-for-c-and-c---emit-obj)
 - [Test-only option: --windows-stand-ins](#test-only-option---windows-stand-ins)
@@ -24,6 +24,8 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [Imports and where files are found](#imports-and-where-files-are-found)
 - [Environment variables](#environment-variables)
 - [okayscript fmt](#okayscript-fmt)
+- [okayscript test](#okayscript-test)
+- [okayscript doc](#okayscript-doc)
 - [Debugging with gdb](#debugging-with-gdb)
 - [Debugging on Windows: the PDB](#debugging-on-windows-the-pdb)
 - [okayscript debug](#okayscript-debug)
@@ -108,7 +110,7 @@ is the benchmark check's instruction counter ([Performance and Benchmarks](Perfo
 ## okayscript build
 
 ```text
-okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
+okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [-O] [--release]
                              [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]
                              [--warnings-as-errors] [--no-warnings]
 ```
@@ -121,7 +123,8 @@ other files are found through `import` ("one source file at a time" is a usage e
 | `-o <file>` | the output file | the input name without `.okay`; `.exe` added for windows-x64; `.o` for `--emit obj` |
 | `--target <t>` | `linux-x64`, `linux-arm64` or `windows-x64` | the machine the compiler runs on (`windows-x64` for `okayscript.exe`, `linux-x64` everywhere else, also on ARM64 Linux) |
 | `--release` | integer overflow wraps (two's complement) instead of panicking; the optimizer also inlines and moves loop-invariant code | off (a debug build) |
-| `--no-opt` | skip the optimizer (every pass) | off |
+| `-O` (also `--optimize`) | the full optimizer (inlining, loop-invariant code motion), as `--release`, but integer overflow still panics: a debug build's checks with release speed elsewhere | off |
+| `--no-opt` | skip the optimizer (every pass); wins over `-O` and `--release`'s optimizing | off |
 | `--ir` | print the program's IR (after optimization) on standard output | off |
 | `--asm` | print the x86-64 code as a listing on standard output (linux-x64 only; prints nothing for other targets) | off |
 | `--map <file>` | write a link map: every function and data symbol and the module it came from | none |
@@ -179,12 +182,12 @@ print("Hello, world!")
 ## okayscript run
 
 ```text
-okayscript run [--target <t>] [--release] [--no-opt] <file.okay> [args...]
+okayscript run [--target <t>] [--release] [-O] [--no-opt] <file.okay> [args...]
 ```
 
 Builds the program into a private temporary file, runs it, deletes it, and ends with the program's own exit code.
 Everything after the file name goes to the program, **options included**: `okayscript run prog.okay --release`
-passes `--release` to the program. Put `--release` and `--no-opt` before the file. `run` only runs programs for the
+passes `--release` to the program. Put `--release`, `-O` and `--no-opt` before the file. `run` only runs programs for the
 machine it is on: `--target linux-arm64` on Linux x86-64 is a usage error that tells you to `build` instead.
 
 ```okayscript run exit=3
@@ -258,17 +261,24 @@ The same program checks cleanly for linux-x64.
 test, so a program can choose code per target without any option of its own
 ([when](Functions-and-Control-Flow#when-choices-made-while-compiling)).
 
-## Debug and release builds: --release, --no-opt
+## Debug and release builds: --release, -O, --no-opt
 
-**Status: Implemented** on all three targets.
+**Status: Implemented** on all three targets (`-O` since 2026-12-08, design note 115).
 
-| | Debug (default) | `--release` |
-|---|---|---|
-| `+ - *` and unary `-` on integers | panic when the result does not fit the type | wrap (two's complement) |
-| Array and slice bounds, division by zero, `MIN / -1`, shifts past the width | panic | panic (the same) |
-| Optimizer | level 1: folding, propagation, redundancy and dead code removal, loop rotation; every call kept, so a panic's stack trace lists every frame | level 2: also inlining and loop-invariant code motion (an inlined call has no frame in a trace) |
-| Leak report for class objects | on (each object 8 bytes bigger) | off |
-| Build constants for `when` | `debug` true, `release` false | `release` true, `debug` false |
+| | Debug (default) | `-O` | `--release` |
+|---|---|---|---|
+| `+ - *` and unary `-` on integers | panic when the result does not fit the type | panic (as debug) | wrap (two's complement) |
+| Array and slice bounds, division by zero, `MIN / -1`, shifts past the width | panic | panic | panic (the same) |
+| Optimizer | level 1: folding, propagation, redundancy and dead code removal, loop rotation; every call kept, so a panic's stack trace lists every frame | level 2: also inlining and loop-invariant code motion (an inlined call has no frame in a trace) | level 2, as `-O` |
+| Leak report for class objects | on (each object 8 bytes bigger) | on | off |
+| Build constants for `when` | `debug` true, `release` false | as debug | `release` true, `debug` false |
+
+`-O` changes only how much the optimizer does, never what a program means: the same output and the same panics as a
+debug build (only a panic's stack trace can have fewer frames). `--release` is `-O` plus wrapping overflow and no leak
+report. Every executable leaves out the functions `main` cannot reach before it is optimized (most of the standard
+library in a small program), and the optimizer's inlining has a total budget for the whole program, so neither option
+makes a build slow or large: a one-line program builds in about 0.15 s with `--release`, and a 2,000-function call chain
+in about 0.5 s ([Performance and Benchmarks](Performance-and-Benchmarks#compile-time)).
 
 `--no-opt` turns the optimizer off in either build. Output must be the same with and without it; the test suite checks
 that.
@@ -286,6 +296,22 @@ print(Grow(big))
 panic: integer overflow in int multiplication
   at program.Grow (main.okay:2:14)
   at main (main.okay:6:7)
+```
+
+With `-O` it still panics (the same message; `Grow` may be inlined, so the trace can be shorter):
+
+```okayscript panic flags=-O
+function Grow(int x) -> int {
+    return x * 2
+}
+
+int big = 2000000000
+print(Grow(big))
+```
+
+```text
+panic: integer overflow in int multiplication
+  at main (main.okay:2:14)
 ```
 
 The same program with `--release` wraps:
@@ -727,8 +753,9 @@ function main() {
 | `TEMP` | `okayscript run` on Windows | where the temporary `.exe` is written (else the current folder) |
 | `OKAYSCRIPT_DEBUGGER` | `okayscript debug` | the debugger to start (a full path; `--debugger` wins over it). Without it: gdb on `PATH` (Linux); WinDbg, Visual Studio, then the Windows SDK's windbg and cdb (Windows) |
 | `PATH`, `LOCALAPPDATA`, `ProgramFiles(x86)` | `okayscript debug` | where it looks for gdb (Linux), and for WinDbg, `vswhere` and the Windows SDK debuggers (Windows) |
+| `OKAYCODEGEN_TIME` | `okayscript build`, `run` | set (to anything): print each compile phase's time and the peak memory so far on standard error (`time: check 0.046 s (peak 37 MB)`, ...), and the inlining budget (`inline: module 7274 instructions, budget 40000, used 15233`). For finding where a slow build goes; design note 115 |
 
-The compiler reads no other variables (`debug` reads the three above to find a debugger). A compiled program reads only what its own code asks for (`os.Env`). The test
+The compiler reads no other variables (`debug` reads the three above to find a debugger; `OKAYCODEGEN_TIME` only adds the report). A compiled program reads only what its own code asks for (`os.Env`). The test
 scripts use their own: `OKAY_TEST_DIR` (an empty folder per test program), `TARGETS`/`OKAYSCRIPT_TARGET` (which
 targets the suite runs), `OKAY_ARM64_STEPS=1` (the simulator prints its step count), `OKAYSCRIPT` (the compiler
 `scripts/wiki_examples.py` uses).
@@ -791,6 +818,157 @@ function main() {
 | 66 / 73 | a file cannot be read / written |
 
 The language server does the same for **Format Document** (`textDocument/formatting`, below).
+
+## okayscript test
+
+**Status: Implemented** 2026-12-08 (native compiler; tested on Linux x86-64 by `tests/testcmd/run_testcmd.sh`: passing
+tests, failing `Equal`, `True` and `Near` checks, a panic, `--release`, `--filter`, an import alias, refused files. Not
+yet run on Windows, where it starts each test with `_spawnv`: unverified).
+
+```text
+okayscript test [file.okay | folder]... [--filter text] [--release]
+```
+
+Runs the tests of module files. A test is a function marked `@test` (an attribute of
+[okay.test](Standard-Library-Reference#okaytest)) with no parameters and no result, in a module file that imports
+`okay.test`; its checks are `test.Equal(got, want)`, `test.True(condition)` and `test.Near(got, want, within)`. A
+folder means every `.okay` file under it; with no file, the current folder. Files that do not import `okay.test` are
+skipped.
+
+```okayscript obj
+module shapes_test
+import okay.test
+
+function Grow(int x) -> int {
+    return x + 1
+}
+
+@test
+function GrowsByOne() {
+    test.Equal(Grow(2), 3)
+}
+
+@test
+function NearEnough() {
+    test.Near(0.1 + 0.2, 0.3, 0.000001)
+}
+```
+
+How it runs: each test file is compiled once for this machine, with a `main` added after its last line (so every line
+and column stays the file's own) that runs the test named by the program's first argument. The program is then started
+once per test, with its output kept: exit code 0 is a pass. A failed check writes `check failed: ...` and panics; a
+panic of any kind ends only that test's process, so the other tests still run. The report gives the message and the
+line and column in the test file (the first frame of the panic's stack trace that is in the file); what a failed test
+printed is shown under it. `--filter text` runs only the tests whose name contains the text. `--release` builds the
+tests as `okayscript build --release` does (integer overflow wraps there instead of panicking).
+
+Example, as run (`tests/testcmd/shapes_test.okay` of the repository, 8 tests):
+
+```text
+$ okayscript test shapes_test.okay
+shapes_test.okay
+  pass  AreaOfABox
+  pass  TextsAreEqual
+  FAIL  AreaIsWrong  shapes_test.okay:32:10: Equal: got 10, want 11
+        | about to check
+  pass  NearEnough
+  FAIL  NotNear  shapes_test.okay:42:10: Near: got 1.5, want 1.25 (within 0.1)
+  FAIL  NotTrue  shapes_test.okay:47:10: True: the condition is false
+  FAIL  Overflows  shapes_test.okay:14:14: panic: integer overflow in int addition
+  pass  StillRunsAfterAPanic
+8 tests: 4 passed, 4 failed
+```
+
+A test file may not have a `main` of its own, and must be a module file; a `@test` function with parameters or a result
+is refused. Not done yet: a time limit for a test that never ends; tests of other targets (`--target`); running tests
+at the same time.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | every test passed (or none was found: it says `no tests found`) |
+| 1 | a test failed |
+| 2 | a test file has a mistake (the other files still run) |
+| 64 | usage: an unknown option, `--filter` with no text |
+| 66 / 73 | a file cannot be read / the test program cannot be written |
+
+## okayscript doc
+
+**Status: Implemented** 2026-12-08 (native compiler; tested on Linux x86-64 by `tests/testcmd/run_testcmd.sh`, the
+page compared with `tests/doc/geometry.expected.md`). The pages are for our own use (CLAUDE.md rule 5): plain Markdown,
+no website.
+
+```text
+okayscript doc <file.okay | folder>... [-o <folder>]
+```
+
+Writes one reference page per module file from the `///` comments on its public declarations. A doc comment is the run
+of `///` lines right above a declaration (attribute lines may stand between); `//` comments are not doc comments. The
+`///` lines above the `module` line describe the module. Each file is checked first, as `okayscript check --emit obj`
+checks it, so a page is only made for code that compiles; program files (no `module` line) are left out.
+
+A page lists the public types (structs and classes with their public fields, properties and methods; enums with their
+cases; interfaces with their methods), the public constants and module variables, and the public functions, in written
+order within each group. Each entry shows its declaration as the compiler sees it (the same text as the language
+server's hover; a constant's value and a variable's type are the checker's) and then its doc comment; a public
+declaration with no doc comment is listed too. With `-o` the pages go to that folder as `<module name>.md` (the folder
+is made if missing); without it, to standard output.
+
+```okayscript obj
+/// Shapes on a flat plane.
+module geometry_doc
+
+/// A point on the plane.
+public struct Point {
+    /// Across, from the left.
+    public double x
+    public double y
+}
+
+/// The largest side a shape may have.
+public const int kMaxSide = 1000
+```
+
+Part of its page, as run:
+
+```text
+$ okayscript doc geometry_doc.okay
+# Module `geometry_doc`
+
+`geometry_doc.okay`, made by `okayscript doc` from its `///` comments.
+
+Shapes on a flat plane.
+
+## Types
+
+### `Point`
+
+    public struct Point
+
+A point on the plane.
+
+Fields:
+
+- `public double x`: Across, from the left.
+- `public double y`
+
+## Constants and module variables
+
+### `kMaxSide`
+
+    public const int kMaxSide = 1000
+
+The largest side a shape may have.
+```
+
+(On the real page each declaration is in a fenced `okayscript` block; it is indented here so it reads inside this
+example.) Not done yet: the methods an `extend` block adds, links between pages.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | done |
+| 2 | a file has a mistake (the other files are still done) |
+| 64 | usage: no file, an unknown option |
+| 66 / 73 | a file cannot be read / a page cannot be written |
 
 ## Debugging with gdb
 
@@ -1145,7 +1323,10 @@ front of the file too, and refuses `build`, `run`, `check` and `lsp` with "this 
 - Commands, options, exit codes, output names: `okayscript/native/src/Driver.cpp` (the usage text and `NativeMain`).
 - Targets and system calls: `okayscript/native/src/Target.hpp`, `Target.cpp`; Windows layer `WindowsOs.cpp`.
 - Import search: `okayscript/native/src/Frontend.cpp` (`FindModule`, `LoadImports`).
-- Optimizer levels: `tools/okaycodegen/opt/opt.cpp` (`run`), chosen in `Driver.cpp` (`optimizeModule(m, release ? 2 : 1)`).
+- Optimizer levels: `tools/okaycodegen/opt/opt.cpp` (`run`), chosen in `Driver.cpp` (`optimizeModule(m, release || fullOpt ? 2 : 1)`;
+  `fullOpt` is `-O`). Unreachable functions left out: `PruneExecutable` in `okayscript/native/src/SharedRuntime.cpp`.
+  The inlining budget: `InlineBudget` in `tools/okaycodegen/opt/opt.hpp`, `opt/inline.cpp`. Compile-time tests:
+  `okayscript/native/tests/compile_time/`.
 - Language server: `okayscript/native/src/Lsp.cpp`, tests `okayscript/native/tests/lsp/test_lsp.py`; design note section 31.
 - `okayscript fmt`: `okayscript/native/src/Format.cpp`, tests `okayscript/native/tests/fmt/`; `okayscript profile`:
   `Profile.cpp`; debug information: `DebugTypes.cpp`, `tools/okaycodegen/obj/debug_info.cpp`, `x64/select.cpp`

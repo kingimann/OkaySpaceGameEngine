@@ -1,0 +1,4 @@
+shapes_test.okay
+  pass  NearEnough
+  FAIL  NotNear  shapes_test.okay:42:10: Near: got 1.5, want 1.25 (within 0.1)
+2 tests: 1 passed, 1 failed

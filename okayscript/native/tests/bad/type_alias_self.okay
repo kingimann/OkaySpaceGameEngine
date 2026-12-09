@@ -1,0 +1,9 @@
+module bad
+
+import okay.collections as c
+
+type Nest = c.List<Nest>
+
+function main() {
+    Nest n = Nest()
+}

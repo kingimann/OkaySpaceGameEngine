@@ -3,6 +3,7 @@
 #include "test_framework.hpp"
 #include "OkayUITestKit.hpp"
 #include "okay/UI/OkayUICompat.hpp"
+#include "okay/UI/OkayUIPopupFit.hpp"   // SetPopupRowHeight (UI round 9)
 
 #include <cmath>
 #include <cstdio>
@@ -186,6 +187,154 @@ int main() {
         CHECK(UI::KeepWindowsOnDisplay() < 0.0f);
         sim.Frames(2, win("Off2", UI::Vec2{100, 100}, UI::Vec2{800, 600}, UI::Cond_FirstUseEver));
         CHECK(pos.x == 100 && size.x == 800);
+    }
+    {   // SetPopupPadding: a plain popup's padding (UI round 11, audit item 41; okay/UI/OkayUIPopupFit.hpp)
+        Reset();
+        UI::SetPopupPadding(0.0f);
+        CHECK(UI::GetPopupPadding() == 6.0f);                      // off: the old 6 px
+        Sim sim(640, 480);
+        UI::Rect first{};
+        bool openIt = true, pushPad = false;
+        auto ui = [&] {
+            UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);   // Dear ImGui's look, as the editor draws
+            UI::BareNextWindow();
+            if (UI::Begin("host", 0, 0, 640, 480)) {
+                if (openIt) { UI::OpenPopup("pad"); openIt = false; }
+                if (pushPad) UI::PushStyleVar(UI::StyleVar_PopupPadding, UI::Vec2{2.0f, 2.0f});
+                if (UI::BeginPopup("pad")) {
+                    UI::MenuItem("First");
+                    first = UI::GetItemRect();
+                    UI::MenuItem("Second");
+                    UI::EndPopup();
+                }
+                if (pushPad) UI::PopStyleVar();
+            }
+            UI::End();
+            UI::PopStyleVar();
+        };
+        sim.Move(100, 60);
+        sim.Frames(3, ui);
+        const float x6 = first.x, y6 = first.y;
+        CHECK(first.w > 0.0f);
+        UI::SetPopupPadding(12.0f);                                // the editor at 200%
+        CHECK(UI::GetPopupPadding() == 12.0f);
+        sim.Frames(2, ui);
+        CHECK(std::fabs(first.x - x6 - 6.0f) < 0.01f);             // the rows sit 6 px further in from the left
+        CHECK(std::fabs(first.y - y6 - 6.0f) < 0.01f);             // and from the top
+        pushPad = true;                                            // a pushed StyleVar_PopupPadding still wins
+        sim.Frames(2, ui);
+        CHECK(std::fabs(first.x - (x6 - 4.0f)) < 0.01f);
+        pushPad = false;
+        UI::SetPopupPadding(500.0f);                               // at most 40
+        CHECK(UI::GetPopupPadding() == 40.0f);
+        UI::SetPopupPadding(std::numeric_limits<float>::quiet_NaN());   // a bad padding turns it off
+        CHECK(UI::GetPopupPadding() == 6.0f);
+        sim.Frames(2, ui);
+        CHECK(std::fabs(first.x - x6) < 0.01f && std::fabs(first.y - y6) < 0.01f);   // back where it was
+        UI::SetPopupPadding(-1.0f);
+        CHECK(UI::GetPopupPadding() == 6.0f);
+        sim.Press(Key_Escape); sim.Frame(ui);
+    }
+    {   // SetPopupRowHeight and a plain popup taller than the display (UI round 9, audit item 29; okay/UI/OkayUIPopupFit.hpp)
+        Reset();
+        UI::SetPopupRowHeight(0.0f);
+        Sim sim(640, 480);
+        CHECK(UI::GetPopupRowHeight() == 0.0f);
+        std::vector<UI::Rect> rows;
+        int nRows = 8, picked = -1;
+        bool openIt = true;
+        auto ui = [&] {
+            UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);   // Dear ImGui's look, as the editor draws
+            UI::BareNextWindow();
+            if (UI::Begin("host", 0, 0, 640, 480)) {
+                if (openIt) { UI::OpenPopup("ctx"); openIt = false; }
+                if (UI::BeginPopup("ctx")) {
+                    rows.clear();
+                    for (int i = 0; i < nRows; ++i) {
+                        char b[16]; std::snprintf(b, sizeof b, "Item %d", i);
+                        if (UI::MenuItem(b)) picked = i;
+                        rows.push_back(UI::GetItemRect());
+                    }
+                    UI::EndPopup();
+                }
+            }
+            UI::End();
+            UI::PopStyleVar();
+        };
+        sim.Move(100, 60);
+        sim.Frames(3, ui);
+        CHECK((int)rows.size() == 8);
+        const float oldH = rows[1].y - rows[0].y;                 // off: a text line and the item spacing, rows touching
+        CHECK(oldH > 0.0f && std::fabs(rows[0].h - oldH) < 0.01f);
+        const float oldTop = rows[0].y;
+        UI::SetPopupRowHeight(40.0f);
+        CHECK(UI::GetPopupRowHeight() == 40.0f);
+        sim.Frames(2, ui);
+        CHECK(std::fabs(rows[1].y - rows[0].y - 40.0f) < 0.01f);   // on: each row is 40 px, its highlight filling it
+        CHECK(std::fabs(rows[0].h - 40.0f) < 0.01f);
+        CHECK(std::fabs(rows[0].y - oldTop) < 0.01f);              // the first row starts where it did
+        sim.Click(120, rows[2].y + 3.0f, ui);                      // a click in a row's added room picks that row
+        CHECK(picked == 2);
+        // 30 rows of 40 px do not fit a 480 px display: the box is the display less 8 px above and below, and its rows scroll
+        nRows = 30; picked = -1; openIt = true;
+        sim.Move(100, 300);
+        sim.Frames(3, ui);
+        CHECK(rows[0].y >= 8.0f && rows[0].y < 8.0f + (oldTop - 60.0f) + 0.5f);   // the box starts 8 px down (the first row as far under it as before)
+        const float firstTop = rows[0].y;
+        sim.Move(150, 200); sim.wheel = -3.0f;                     // the wheel over the box scrolls it
+        sim.Frames(2, ui);
+        CHECK(rows[0].y < firstTop - 1.0f);
+        for (int k = 0; k < 40; ++k) { sim.wheel = -3.0f; sim.Frame(ui); }   // to the end: the last row is inside the box
+        sim.Frames(2, ui);
+        CHECK(rows.back().y + rows.back().h <= 480.0f - 8.0f + 0.5f);
+        CHECK(rows.back().y + rows.back().h >= 480.0f - 8.0f - 20.0f);
+        sim.Click(150, CenterY(rows[29]), ui);                     // and it can be picked
+        CHECK(picked == 29);
+        {   // a sub-menu opened from a row of the scrolled popup draws its own box (the popup's clip must not cut it away)
+            UI::Rect subRow{}, subItem{};
+            bool subOpen = false;
+            auto sub = [&] {
+                UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f);
+                UI::BareNextWindow();
+                if (UI::Begin("host", 0, 0, 640, 480)) {
+                    if (openIt) { UI::OpenPopup("ctx2"); openIt = false; }
+                    if (UI::BeginPopup("ctx2")) {
+                        for (int i = 0; i < 30; ++i) {
+                            char b[16]; std::snprintf(b, sizeof b, "Row %d", i);
+                            if (i == 3) {
+                                subOpen = UI::BeginMenu("More");
+                                subRow = UI::GetItemRect();
+                                if (subOpen) { UI::MenuItem("Inner one"); subItem = UI::GetItemRect(); UI::MenuItem("Inner two"); UI::EndMenu(); }
+                            } else UI::MenuItem(b);
+                        }
+                        UI::EndPopup();
+                    }
+                }
+                UI::End();
+                UI::PopStyleVar();
+            };
+            openIt = true;
+            sim.Move(60, 300);
+            sim.Frames(3, sub);
+            sim.Move(CenterX(subRow), CenterY(subRow));
+            sim.Frames(4, sub);
+            CHECK(subOpen);
+            CHECK(subItem.x >= subRow.x + subRow.w - 1.0f);                  // the list is beside the popup
+            const Bitmap& bm = sim.Draw();
+            const unsigned px = PixelAt(bm, (int)(subItem.x + subItem.w - 6.0f), (int)(subItem.y + subItem.h * 0.5f));
+            CHECK((px >> 8) != 0u);                                          // its box is drawn there (the clear colour is black)
+            sim.Press(Key_Escape); sim.Frame(sub); sim.Press(Key_Escape); sim.Frame(sub);
+        }
+        UI::SetPopupRowHeight(std::numeric_limits<float>::quiet_NaN());     // a bad height turns it off
+        CHECK(UI::GetPopupRowHeight() == 0.0f);
+        UI::SetPopupRowHeight(-3.0f);
+        CHECK(UI::GetPopupRowHeight() == 0.0f);
+        // off again: 15 text-line rows fit the display, so nothing scrolls and the box stays where it was opened
+        nRows = 15; openIt = true;
+        sim.Move(100, 40);
+        sim.Frames(3, ui);
+        CHECK(std::fabs(rows[1].y - rows[0].y - oldH) < 0.01f);
+        CHECK(std::fabs((rows[0].y - 40.0f) - (oldTop - 60.0f)) < 0.01f);   // the box opened where the pointer was
     }
     {   // text field callbacks: Up / Down call the history callback, Tab the completion one, only while the field has the keyboard
         Reset();

@@ -436,6 +436,101 @@ void aluWith(Image& im, Inst::Op op, int acc, const Operand& b) {
     else aluReg(im, rmOp, acc, r);
 }
 
+// Op::Bit (ir/ir.hpp; OkayScript design note 116): bit counts, byte order, rotates and the overflow tests. Worked out
+// in rax with rcx and rdx as scratch (no value lives in them), then stored. Only instructions every x86-64 processor
+// has (Intel SDM vol. 2: BSF, BSR, BSWAP, ROL, ROR, SETcc, CMOVcc, MUL, IMUL, and the flags ADD, SUB and the multiplies
+// leave). POPCNT, LZCNT and TZCNT came later than the first x86-64 processors (they are CPUID feature bits, SDM vol. 2
+// "CPUID"), and the executables run everywhere, so the count of 1 bits is summed in parallel inside the word instead:
+// pairs, then fours, then bytes, then the byte sums added by one multiply (the "counting bits set, in parallel"
+// method; Warren, Hacker's Delight, chapter 5).
+void emitBit(Image& im, const Inst& in) {
+    const Inst::BitOp k = bitOp(in);
+    auto raw = [&](const char* text, std::initializer_list<int> bytes) {
+        note(im, [&] { return std::string(text); });
+        for (int b : bytes) u8(im, b);
+    };
+    switch (k) {
+    case Inst::BitOp::Popcnt:
+        loadReg(im, Rax, in.a);
+        movReg(im, Rcx, Rax);  // x -= (x >> 1) & 0x55..: each pair of bits holds its count
+        shiftImm(im, Rcx, 5, 1);
+        movImm(im, Rdx, 0x5555555555555555LL);
+        aluReg(im, 0x21, Rcx, Rdx);
+        aluReg(im, 0x29, Rax, Rcx);
+        movReg(im, Rcx, Rax);  // x = (x & 0x33..) + ((x >> 2) & 0x33..): each four bits
+        shiftImm(im, Rcx, 5, 2);
+        movImm(im, Rdx, 0x3333333333333333LL);
+        aluReg(im, 0x21, Rcx, Rdx);
+        aluReg(im, 0x21, Rax, Rdx);
+        aluReg(im, 0x01, Rax, Rcx);
+        movReg(im, Rcx, Rax);  // x = (x + (x >> 4)) & 0x0f..: each byte
+        shiftImm(im, Rcx, 5, 4);
+        aluReg(im, 0x01, Rax, Rcx);
+        movImm(im, Rdx, 0x0f0f0f0f0f0f0f0fLL);
+        aluReg(im, 0x21, Rax, Rdx);
+        movImm(im, Rdx, 0x0101010101010101LL);  // the eight byte counts summed into the top byte
+        imulReg(im, Rax, Rdx);
+        shiftImm(im, Rax, 5, 56);
+        storeReg(im, in.dst, Rax);
+        return;
+    case Inst::BitOp::Clz:
+    case Inst::BitOp::Ctz:
+        // BSR / BSF give the index of the highest / lowest 1 bit and set ZF for 0 (the result is then undefined):
+        // CMOVZ puts in the value that makes the answer 64. 63 - index is index ^ 63 for 0..63, and 127 ^ 63 is 64.
+        loadReg(im, Rax, in.a);
+        movImm(im, Rdx, k == Inst::BitOp::Clz ? 127 : 64);
+        if (k == Inst::BitOp::Clz) raw("bsr rcx, rax", {0x48, 0x0F, 0xBD, modrm(3, Rcx, Rax)});
+        else raw("bsf rcx, rax", {0x48, 0x0F, 0xBC, modrm(3, Rcx, Rax)});
+        cmovReg(im, 0x4, Rcx, Rdx);
+        if (k == Inst::BitOp::Clz) aluImm(im, Rcx, 63, 6);
+        storeReg(im, in.dst, Rcx);
+        return;
+    case Inst::BitOp::Bswap:
+        loadReg(im, Rax, in.a);
+        raw("bswap rax", {0x48, 0x0F, 0xC8});
+        storeReg(im, in.dst, Rax);
+        return;
+    case Inst::BitOp::Rotl:
+    case Inst::BitOp::Rotr: {
+        const int ext = k == Inst::BitOp::Rotl ? 0 : 1;  // ROL /0, ROR /1 (the count is taken mod the width)
+        const bool wide = bitWidth(in) == 8;
+        loadReg(im, Rax, in.a);
+        if (in.b.kind == Operand::Kind::Imm) {
+            if (wide) shiftImm(im, Rax, ext, static_cast<int>(in.b.imm & 63));
+            else raw(ext ? "ror eax, imm" : "rol eax, imm", {0xC1, modrm(3, ext, Rax), static_cast<int>(in.b.imm & 31)});
+        } else {
+            loadRcx(im, in.b);
+            if (wide) shiftCl(im, Rax, ext);
+            else raw(ext ? "ror eax, cl" : "rol eax, cl", {0xD3, modrm(3, ext, Rax)});
+        }
+        if (!wide) raw("mov eax, eax", {0x89, modrm(3, Rax, Rax)});  // the upper half 0, whatever the count was
+        storeReg(im, in.dst, Rax);
+        return;
+    }
+    case Inst::BitOp::AddOv:
+    case Inst::BitOp::SubOv:
+        // the flags of the ADD or SUB itself: OF for signed, CF (a carry out, or a borrow) for unsigned
+        loadReg(im, Rax, in.a);
+        aluWith(im, k == Inst::BitOp::AddOv ? Inst::Op::Add : Inst::Op::Sub, Rax, in.b);
+        setccReg(im, in.uns ? 0x2 : 0x0, Rcx);
+        storeReg(im, in.dst, Rcx);
+        return;
+    case Inst::BitOp::MulOv:
+        // IMUL sets OF when the signed product does not fit 64 bits; MUL (rdx:rax = rax * rcx) when the high half is
+        // not 0
+        loadReg(im, Rax, in.a);
+        if (in.uns) {
+            loadRcx(im, in.b);
+            unaryF7(im, Rcx, 4);
+        } else {
+            aluWith(im, Inst::Op::Mul, Rax, in.b);
+        }
+        setccReg(im, 0x0, Rcx);
+        storeReg(im, in.dst, Rcx);
+        return;
+    }
+}
+
 // The same on the low 32 bits, the upper half of acc zero (fuseLow32).
 void aluWith32(Image& im, Inst::Op op, int acc, const Operand& b) {
     int rmOp = 0x01, ext = 0;
@@ -1227,6 +1322,9 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         storeReg(im, in.dst, in.op == Inst::Op::Div ? Rax : Rdx);
         break;
     }
+    case Inst::Op::Bit:
+        emitBit(im, in);
+        break;
     case Inst::Op::Neg:
     case Inst::Op::Not: {
         int acc = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;

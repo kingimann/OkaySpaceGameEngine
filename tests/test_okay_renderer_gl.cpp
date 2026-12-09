@@ -131,6 +131,88 @@ float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
     return at + 2 < px.size() ? 0.2126f * px[at] + 0.7152f * px[at + 1] + 0.0722f * px[at + 2] : -1.0f;
 }
 
+// A sea of still waves (wave speed 0: a fixed pattern of foam and glints) under a sun, no sky and no tone mapping: the scene
+// of the water's TAA and motion-blur steps, which carry it sideways or set its waves running. Gives the sea's object.
+GameObject* StillSea(Scene& sc) {
+    GameObject* go = sc.CreateGameObject("Sea");
+    auto* w = go->AddComponent<Water>();
+    w->size = 60.0f; w->resolution = 96;
+    w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+    w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f; w->waveCount = 6;
+    w->waveSpeed = 0.0f;
+    w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
+    w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
+    GameObject* sun = sc.CreateGameObject("Sun");
+    auto* l = sun->AddComponent<Light>();
+    l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
+    sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
+    sc.renderSettings.skybox = false;
+    sc.renderSettings.tonemap = false;
+    return go;
+}
+
+// The mean difference in brightness between two W x H frames over their lower two thirds (the sea close to the camera in
+// those steps, where the pattern is a few pixels across).
+double LowerDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, int W, int H) {
+    double e = 0.0;
+    int n = 0;
+    for (int y = H / 3; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const std::size_t i = ((std::size_t)y * W + x) * 4;
+            e += std::fabs(Luma(a, i) - Luma(b, i)); ++n;
+        }
+    return e / std::max(n, 1);
+}
+
+// One measurement of the running-sea steps (rounds 8 and 9): the still sea with `count` waves toward the camera (down the
+// picture), frames of 1/30 s with TAA, the waves running at `speed` and the sea itself carried `move` metres a frame toward
+// the camera. Gives TAA's mean error (LowerDiff) against the same frames drawn without anti-aliasing, as the mean over one
+// whole jitter cycle (the 8 frames after 16 to fill the history). One frame is not enough: a moving picture leans toward
+// the newest frame, which is drawn up to half a pixel off (the jitter), so its error against the frame without jitter
+// swings with the place in the cycle (measured for one running wave: 2.02 to 3.45 over the 8 places), and the place
+// depends on how many frames were drawn before (other steps, pictures saved, a backend that skips steps). Each
+// measurement also starts from SceneRenderer::RestartHistory (the jitter cycle at its start, nothing kept from earlier
+// frames), so the same sea gives the same number wherever a step asks (the still seas: 0.85 and 0.48 in both steps).
+// `pattern`: the motion picture carries the waves' travel (round 8); `subTexel`: TaaSettings::subTexel (round 9).
+// `patternItems`: the last TAA frame's count of pattern-carried waters.
+double RunningSeaTaaError(OkayRenderer& r, SceneRenderer& sr, int count, float speed, float move, bool pattern, float subTexel,
+                          std::uint32_t* patternItems = nullptr) {
+    const int W = 160, H = 96;
+    const Vec3 eye{0.0f, 7.0f, 7.0f};
+    const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+    Scene sc{"running sea"};
+    GameObject* go = StillSea(sc);
+    auto* w = go->GetComponent<Water>();
+    w->waveCount = count; w->waveDirection = 90.0f;   // toward +z: toward the camera, down the picture
+    w->waveSpeed = speed;
+    sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+    const SceneRenderer::ScreenSettings keepS = sr.Screen();
+    const float black[4] = {0, 0, 0, 1};
+    sr.RestartHistory();   // the jitter cycle from its start, no history of the frames before: the same numbers wherever a step calls this
+    sr.Screen().water.patternMotion = pattern;
+    sr.Screen().taa.subTexel = subTexel;
+    const int fill = 16, cycle = std::max(sr.Screen().taa.jitterFrames, 1);
+    auto frame = [&](int f) {
+        w->SetWaveTime(2.0f + (float)f * speed / 30.0f);
+        go->transform->localPosition = Vec3{0.0f, 0.0f, move * (float)f};
+        sc.Update(0.0f);   // the mesh at that time
+        return rhitest::Bytes(r.RenderScene(sc, vp, eye, W, H, black), W, H);
+    };
+    // The cycle's frames without anti-aliasing first (a frame without TAA empties the history, so not in between).
+    sr.Screen().antiAliasing = AntiAliasing::Off;
+    std::vector<std::vector<std::uint8_t>> plain;
+    for (int f = fill; f < fill + cycle; ++f) plain.push_back(frame(f));
+    sr.Screen().antiAliasing = AntiAliasing::Temporal;
+    double e = 0.0;
+    for (int f = 0; f < fill + cycle; ++f) {
+        const std::vector<std::uint8_t> taa = frame(f);
+        if (f >= fill) e += LowerDiff(taa, plain[(std::size_t)(f - fill)], W, H);
+    }
+    if (patternItems) *patternItems = sr.LastStats().waterPatternMotion;
+    sr.Screen() = keepS;
+    return e / cycle;
+}
+
 // Draw one full-screen pass of `program` (an .okayshader program text with `attribute vec2 a_position;` and a texture
 // slot `tex`) into a w x 1 RGBA8 target and read it back: the device-level probe of the texture checks (cube faces and
 // levels, compressed formats). `lod` goes to the program's u_lod.x. Empty when anything fails (printed).
@@ -2240,20 +2322,7 @@ int main() {
             const Vec3 eye{0.0f, 7.0f, 7.0f};
             const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
             Scene sc{"moving sea"};
-            GameObject* go = sc.CreateGameObject("Sea");
-            auto* w = go->AddComponent<Water>();
-            w->size = 60.0f; w->resolution = 96;
-            w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
-            w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f; w->waveCount = 6;
-            w->waveSpeed = 0.0f;
-            w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
-            w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
-            GameObject* sun = sc.CreateGameObject("Sun");
-            auto* l = sun->AddComponent<Light>();
-            l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
-            sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
-            sc.renderSettings.skybox = false;
-            sc.renderSettings.tonemap = false;
+            GameObject* go = StillSea(sc);
             sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
             const SceneRenderer::ScreenSettings keepS = wsc->Screen();
             const float black[4] = {0, 0, 0, 1};
@@ -2268,15 +2337,7 @@ int main() {
                 motionItems = wsc->LastStats().waterMotion;
                 wsc->Screen().antiAliasing = AntiAliasing::Off;
                 const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-                // The sea's lower two thirds (the near water, where the pattern is a few pixels across).
-                double e = 0.0;
-                int n = 0;
-                for (int y = H / 3; y < H; ++y)
-                    for (int x = 0; x < W; ++x) {
-                        const std::size_t i = ((std::size_t)y * W + x) * 4;
-                        e += std::fabs(Luma(taa, i) - Luma(ref, i)); ++n;
-                    }
-                return std::make_pair(e / std::max(n, 1), taa);
+                return std::make_pair(LowerDiff(taa, ref, W, H), taa);
             };
             std::uint32_t mStill = 0, mMove = 0;
             const auto still = run(0.0f, mStill);
@@ -2298,20 +2359,7 @@ int main() {
             const Vec3 eye{0.0f, 7.0f, 7.0f};
             const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
             Scene sc{"blurred sea"};
-            GameObject* go = sc.CreateGameObject("Sea");
-            auto* w = go->AddComponent<Water>();
-            w->size = 60.0f; w->resolution = 96;
-            w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
-            w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f; w->waveCount = 6;
-            w->waveSpeed = 0.0f;
-            w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
-            w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
-            GameObject* sun = sc.CreateGameObject("Sun");
-            auto* l = sun->AddComponent<Light>();
-            l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
-            sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
-            sc.renderSettings.skybox = false;
-            sc.renderSettings.tonemap = false;
+            GameObject* go = StillSea(sc);
             sc.renderSettings.post.motionBlurShutter = 0.5f;
             sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
             const SceneRenderer::ScreenSettings keepS = wsc->Screen();
@@ -2333,14 +2381,7 @@ int main() {
             const std::vector<std::uint8_t> stillBlur = run(0.0f, true, nullptr), stillPlain = run(0.0f, false, nullptr);
             wsc->Screen() = keepS;
             sc.renderSettings.post.motionBlur = false;
-            auto lower = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
-                double e = 0.0;
-                int n = 0;
-                for (int y = H / 3; y < H; ++y)
-                    for (int x = 0; x < W; ++x) { const std::size_t i = ((std::size_t)y * W + x) * 4; e += std::fabs(Luma(a, i) - Luma(b, i)); ++n; }
-                return e / std::max(n, 1);
-            };
-            const double dMove = lower(moveBlur, movePlain), dStill = lower(stillBlur, stillPlain);
+            const double dMove = LowerDiff(moveBlur, movePlain, W, H), dStill = LowerDiff(stillBlur, stillPlain, W, H);
             std::printf("  motion blur against the same frame without it: sea moving 0.4 m a frame %.2f, still sea %.2f; blur ran %d;"
                         " water in the motion picture %u\n", dMove, dStill, (int)stMove.motionBlur, stMove.waterMotion);
             CHECK(stMove.motionBlur && stMove.waterMotion == 1);
@@ -2376,49 +2417,8 @@ int main() {
             // GPU: a sea whose waves run (the sea itself still), TAA on: against the same frame without anti-aliasing, the
             // pattern carried by its own travel stays as close as a sea of still waves; carried by the corners' heave only
             // (before round 8) the history is read where the pattern no longer is, and it smears.
-            const int W = 160, H = 96;
-            const Vec3 eye{0.0f, 7.0f, 7.0f};
-            const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
             auto runSea = [&](int count, float speed, bool pattern, std::uint32_t* patternItems) {
-                Scene sc{"running sea"};
-                GameObject* go = sc.CreateGameObject("Sea");
-                auto* w = go->AddComponent<Water>();
-                w->size = 60.0f; w->resolution = 96;
-                w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
-                w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f;
-                w->waveCount = count; w->waveDirection = 90.0f;   // toward +z: toward the camera, down the picture
-                w->waveSpeed = speed;
-                w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
-                w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
-                GameObject* sun = sc.CreateGameObject("Sun");
-                auto* l = sun->AddComponent<Light>();
-                l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
-                sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
-                sc.renderSettings.skybox = false;
-                sc.renderSettings.tonemap = false;
-                sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
-                const SceneRenderer::ScreenSettings keepS = wsc->Screen();
-                const float black[4] = {0, 0, 0, 1};
-                wsc->Screen().antiAliasing = AntiAliasing::Temporal;
-                wsc->Screen().water.patternMotion = pattern;
-                std::vector<std::uint8_t> taa;
-                for (int f = 0; f < 16; ++f) {
-                    w->SetWaveTime(2.0f + (float)f * speed / 30.0f);
-                    sc.Update(0.0f);   // the mesh at that time
-                    taa = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-                }
-                if (patternItems) *patternItems = wsc->LastStats().waterPatternMotion;
-                wsc->Screen().antiAliasing = AntiAliasing::Off;
-                const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-                wsc->Screen() = keepS;
-                double e = 0.0;
-                int n = 0;
-                for (int y = H / 3; y < H; ++y)
-                    for (int x = 0; x < W; ++x) {
-                        const std::size_t i = ((std::size_t)y * W + x) * 4;
-                        e += std::fabs(Luma(taa, i) - Luma(ref, i)); ++n;
-                    }
-                return e / std::max(n, 1);
+                return RunningSeaTaaError(*r, *wsc, count, speed, 0.0f, pattern, wsc->Screen().taa.subTexel, patternItems);
             };
             std::uint32_t pOn = 0, pOff = 0;
             const double still1 = runSea(1, 0.0f, true, nullptr);
@@ -2438,8 +2438,9 @@ int main() {
             // of the smear goes; what is left (about 4 grey levels over the still sea, also with a mesh of 256 x 256 cells:
             // 1.02 / 6.63 / 4.45) is not explained yet (see okay_renderer.md, round 8). Margins: half and 0.6 of the heave's
             // error (llvmpipe gives 0.36 and 0.39), so WARP's slightly different rasterizing of the crests does not tip it.
-            // Round 9 (the history's loss between its texels, the foam riding the waves; its own step below): carried 2.77
-            // and 1.57 here, heave only 9.59 / 9.38.
+            // Round 9 (the history's loss between its texels, the foam riding the waves; its own step below), and each
+            // number now the mean over a whole jitter cycle from a restarted history (RunningSeaTaaError): one wave
+            // 0.85 / 7.90 / 2.59, six waves 0.48 / 7.53 / 2.13 (carried: 0.33 and 0.28 of the heave's error).
             CHECK(carried1 < heave1 * 0.5);
             CHECK(carried6 < heave6 * 0.6);
         }
@@ -6115,77 +6116,119 @@ int main() {
     {
         // A ball of 768 triangles (a tree several levels deep), its top half on a second joint moved 2.5 m along x: the
         // GPU's skinning and level-by-level refit give the same picture as the CPU copy they replace.
-        Scene s{"rt gpu skin"};
-        AddLightFloor(s, 16.0f);
-        GameObject* rig = s.CreateGameObject("Rig");
-        GameObject* hip = s.CreateGameObject("Hip");
-        GameObject* top = s.CreateGameObject("Top");
-        hip->transform->SetParent(rig->transform);
-        top->transform->SetParent(rig->transform);
-        auto* mr = rig->AddComponent<MeshRenderer>();
-        Mesh ball = Mesh::Sphere(0.7f, 16, 24);
-        for (Vec3& v : ball.vertices) v.y += 1.5f;
-        mr->mesh = ball;
-        auto* sk = rig->AddComponent<SkinnedMesh>();
-        sk->bind = ball;
-        sk->jointIdx.assign(ball.vertices.size(), {0, 1, 0, 0});
-        sk->jointWt.assign(ball.vertices.size(), {1.0f, 0.0f, 0.0f, 0.0f});
-        for (std::size_t v = 0; v < ball.vertices.size(); ++v) {
-            const float t = std::min(std::max((ball.vertices[v].y - 1.4f) / 0.2f, 0.0f), 1.0f);   // blended across the middle
-            sk->jointWt[v] = {1.0f - t, t, 0.0f, 0.0f};
-        }
-        sk->joints = {hip->transform, top->transform};
-        sk->inverseBind = {Mat4::Identity(), Mat4::Identity()};
-        GameObject* sun = rtSun(s, 90.0f, 0.0f, 0.1f);
-        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
-        s.renderSettings.skybox = false;
-        const bool gpuSkin = SkinnedMesh::GpuSkinning();
-        SkinnedMesh::GpuSkinning() = r->SupportsGpuSkinning();
+        // The step is run three times, with 0, 3 and 6 other frames drawn before it (what earlier steps do: with
+        // OKAY_TEST_SHOTS set they draw a different number). Its numbers must not depend on that. (Measured with 0 to 7
+        // frames before the fix: 15 to 117 channels against 24 to 75; after it 78 against 90 every time.)
+        struct SkinRun { SceneRenderer::Stats sg, sc; double noise = 0, diff = 0; int bigNoise = 0, big = 0; float under = 0, open = 0;
+                         std::vector<std::uint8_t> gpu; };
         const int W = 160, H = 120;
-        const Vec3 eye{0, 9, 6};
-        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        s.Start();
-        top->transform->localPosition = Vec3{2.5f, 0, 0};
-        s.Update(0.0f);
-        sk->Skin();
-        ApplySceneLight(s);
-        const bool wasOn = ShadowsEnabled();
-        ShadowsEnabled() = true;
-        const float keep = SceneRenderer::RayTracedHistory();
-        SceneRenderer::RayTracedHistory() = 0.0f;   // each picture on its own (no history from the other path)
-        // Two GPU frames first: the trace's noise turns every frame, so their difference is what noise alone gives.
-        std::vector<std::uint8_t> gpu0 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        std::vector<std::uint8_t> gpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        const SceneRenderer::Stats sg = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
-        SceneRenderer::RayTracedGpuSkinning() = false;
-        std::vector<std::uint8_t> cpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        const SceneRenderer::Stats sc = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
-        SceneRenderer::RayTracedGpuSkinning() = true;
-        SceneRenderer::RayTracedHistory() = keep;
-        ShadowsEnabled() = wasOn;
-        SkinnedMesh::GpuSkinning() = gpuSkin;
-        const auto compare = [](const std::vector<std::uint8_t>& x, const std::vector<std::uint8_t>& y, int& big) {
-            double sum = 0.0;
-            big = 0;
-            for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) {
-                const int dd = std::abs((int)x[i] - (int)y[i]);
-                sum += dd;
-                big += dd > 24 ? 1 : 0;
+        auto skinRun = [&](int framesBefore) {
+            SkinRun out;
+            {
+                Scene other{"rt other frames"};
+                AddLightFloor(other, 8.0f);
+                rtSun(other, 60.0f, 20.0f, 0.1f);
+                other.Start(); other.Update(0.0f);
+                ApplySceneLight(other);
+                const Vec3 oe{0, 4, 5};
+                const Mat4 ovp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(oe, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                for (int f = 0; f < framesBefore; ++f) r->RenderScene(other, ovp, oe, W, H, clear);
             }
-            return sum / (double)std::max<std::size_t>(x.size(), 1);
+            // The step starts from a known state: no history of the frames before, the sequences at their start
+            // (SceneRenderer::RestartHistory). Without it the trace's noise and the TAA jitter of the three frames below
+            // are wherever the renderer's frame count stood, and the numbers moved with it (15 to 117 against 24 to 75).
+            if (r->Scene3D()) r->Scene3D()->RestartHistory();
+            Scene s{"rt gpu skin"};
+            AddLightFloor(s, 16.0f);
+            GameObject* rig = s.CreateGameObject("Rig");
+            GameObject* hip = s.CreateGameObject("Hip");
+            GameObject* top = s.CreateGameObject("Top");
+            hip->transform->SetParent(rig->transform);
+            top->transform->SetParent(rig->transform);
+            auto* mr = rig->AddComponent<MeshRenderer>();
+            Mesh ball = Mesh::Sphere(0.7f, 16, 24);
+            for (Vec3& v : ball.vertices) v.y += 1.5f;
+            mr->mesh = ball;
+            auto* sk = rig->AddComponent<SkinnedMesh>();
+            sk->bind = ball;
+            sk->jointIdx.assign(ball.vertices.size(), {0, 1, 0, 0});
+            sk->jointWt.assign(ball.vertices.size(), {1.0f, 0.0f, 0.0f, 0.0f});
+            for (std::size_t v = 0; v < ball.vertices.size(); ++v) {
+                const float t = std::min(std::max((ball.vertices[v].y - 1.4f) / 0.2f, 0.0f), 1.0f);   // blended across the middle
+                sk->jointWt[v] = {1.0f - t, t, 0.0f, 0.0f};
+            }
+            sk->joints = {hip->transform, top->transform};
+            sk->inverseBind = {Mat4::Identity(), Mat4::Identity()};
+            GameObject* sun = rtSun(s, 90.0f, 0.0f, 0.1f);
+            if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+            s.renderSettings.skybox = false;
+            const bool gpuSkin = SkinnedMesh::GpuSkinning();
+            SkinnedMesh::GpuSkinning() = r->SupportsGpuSkinning();
+            const Vec3 eye{0, 9, 6};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            s.Start();
+            top->transform->localPosition = Vec3{2.5f, 0, 0};
+            s.Update(0.0f);
+            sk->Skin();
+            ApplySceneLight(s);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            const float keep = SceneRenderer::RayTracedHistory();
+            SceneRenderer::RayTracedHistory() = 0.0f;   // each picture on its own (no history from the other path)
+            // Two GPU frames first: the trace's noise turns every frame, so their difference is what noise alone gives.
+            std::vector<std::uint8_t> gpu0 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.gpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.sg = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+            SceneRenderer::RayTracedGpuSkinning() = false;
+            std::vector<std::uint8_t> cpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.sc = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+            SceneRenderer::RayTracedGpuSkinning() = true;
+            SceneRenderer::RayTracedHistory() = keep;
+            ShadowsEnabled() = wasOn;
+            SkinnedMesh::GpuSkinning() = gpuSkin;
+            const auto compare = [](const std::vector<std::uint8_t>& x, const std::vector<std::uint8_t>& y, int& big) {
+                double sum = 0.0;
+                big = 0;
+                for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) {
+                    const int dd = std::abs((int)x[i] - (int)y[i]);
+                    sum += dd;
+                    big += dd > 24 ? 1 : 0;
+                }
+                return sum / (double)std::max<std::size_t>(x.size(), 1);
+            };
+            out.noise = compare(gpu0, out.gpu, out.bigNoise);
+            out.diff = compare(out.gpu, cpu, out.big);
+            out.under = Luma(out.gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, -0.35f}));
+            out.open = Luma(out.gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, 2.5f}));
+            return out;
         };
-        int bigNoise = 0, big = 0;
-        const double noise = compare(gpu0, gpu, bigNoise), diff = compare(gpu, cpu, big);
-        const float under = Luma(gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, -0.35f}));
-        const float open = Luma(gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, 2.5f}));
+        const SkinRun first = skinRun(0);
+        const SceneRenderer::Stats& sg = first.sg;
+        const SceneRenderer::Stats& sc = first.sc;
         std::printf("  GPU path: %u mesh(es), %u dispatches, %u deforming; CPU path: %u on the GPU; mean difference %.2f,"
                     " channels off by more than 24: %d (two GPU frames: %.2f, %d); floor under the moved top %.1f, open floor %.1f\n",
-                    sg.rtGpuSkinned, sg.rtSkinDispatches, sg.rtDeforming, sc.rtGpuSkinned, diff, big, noise, bigNoise, under, open);
+                    sg.rtGpuSkinned, sg.rtSkinDispatches, sg.rtDeforming, sc.rtGpuSkinned, first.diff, first.big, first.noise,
+                    first.bigNoise, first.under, first.open);
         CHECK(sg.rayTraced && sc.rayTraced);
         CHECK(sg.rtGpuSkinned == 1 && sg.rtSkinDispatches >= 4 && sc.rtGpuSkinned == 0);
-        CHECK(diff < 1.0 && big <= bigNoise * 2 + 40);   // no more than the frames' own noise
-        CHECK(under < open - 25.0f);
-        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gpu_skin.png", rhitest::FlipRows(gpu.data(), W, H), W, H);
+        CHECK(first.diff < 1.0 && first.big <= first.bigNoise * 2 + 40);   // no more than the frames' own noise
+        CHECK(first.under < first.open - 25.0f);
+        int bigMin = first.big, bigMax = first.big, noiseMin = first.bigNoise, noiseMax = first.bigNoise, over = 0;
+        std::printf("  with 0, 3, 6 other frames drawn before: GPU against CPU / two GPU frames, channels off by more than 24: %d / %d",
+                    first.big, first.bigNoise);
+        for (int before = 3; before <= 6; before += 3) {
+            const SkinRun again = skinRun(before);
+            std::printf(", %d / %d", again.big, again.bigNoise);
+            bigMin = std::min(bigMin, again.big); bigMax = std::max(bigMax, again.big);
+            noiseMin = std::min(noiseMin, again.bigNoise); noiseMax = std::max(noiseMax, again.bigNoise);
+            over += !(again.diff < 1.0 && again.big <= again.bigNoise * 2 + 40);
+        }
+        std::printf("\n  spread: %d to %d against %d to %d; runs over the limit: %d\n", bigMin, bigMax, noiseMin, noiseMax, over);
+        CHECK(over == 0);
+        // From the same start the three runs draw the same frames (a few channels are allowed for a driver that is not
+        // exact from run to run; llvmpipe gives the same numbers every time).
+        CHECK(bigMax - bigMin <= 6 && noiseMax - noiseMin <= 6);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gpu_skin.png", rhitest::FlipRows(first.gpu.data(), W, H), W, H);
     }
 
     TEST_STEP("ray tracing, round 2: a non-caster shows in the mirror; a see-through surface gets the sun's traced shadow");
@@ -7699,47 +7742,8 @@ int main() {
         // the foam's break-up pattern standing still while the crests ran through it (now it rides them). The same sea
         // as round 8's step, its waves running toward the camera (the crests move down the picture); "moved": still
         // waves, the sea itself carried toward the camera by the phase speed each frame.
-        const int W = 160, H = 96;
-        const Vec3 eye{0.0f, 7.0f, 7.0f};
-        const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
         auto runSea = [&](int count, float speed, float move, float subTexel) {
-            Scene sc{"running sea 9"};
-            GameObject* go = sc.CreateGameObject("Sea");
-            auto* w = go->AddComponent<Water>();
-            w->size = 60.0f; w->resolution = 96;
-            w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
-            w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f;
-            w->waveCount = count; w->waveDirection = 90.0f;
-            w->waveSpeed = speed;
-            w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
-            w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
-            GameObject* sun = sc.CreateGameObject("Sun");
-            auto* l = sun->AddComponent<Light>();
-            l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
-            sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
-            sc.renderSettings.skybox = false;
-            sc.renderSettings.tonemap = false;
-            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
-            const SceneRenderer::ScreenSettings keepS = rs9->Screen();
-            const float black[4] = {0, 0, 0, 1};
-            rs9->Screen().antiAliasing = AntiAliasing::Temporal;
-            rs9->Screen().water.patternMotion = true;
-            rs9->Screen().taa.subTexel = subTexel;
-            std::vector<std::uint8_t> taa;
-            for (int f = 0; f < 16; ++f) {
-                w->SetWaveTime(2.0f + (float)f * speed / 30.0f);
-                go->transform->localPosition = Vec3{0.0f, 0.0f, move * (float)f};
-                sc.Update(0.0f);
-                taa = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-            }
-            rs9->Screen().antiAliasing = AntiAliasing::Off;
-            const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-            rs9->Screen() = keepS;
-            double e = 0.0;
-            int n = 0;
-            for (int y = H / 3; y < H; ++y)
-                for (int x = 0; x < W; ++x) { const std::size_t i = ((std::size_t)y * W + x) * 4; e += std::fabs(Luma(taa, i) - Luma(ref, i)); ++n; }
-            return e / std::max(n, 1);
+            return RunningSeaTaaError(*r, *rs9, count, speed, move, true, subTexel);
         };
         const float phase = std::sqrt(9.81f * 4.0f / 6.2831853f) / 30.0f;   // the 4 m wave's phase speed x one frame (1/30 s)
         const float sub = TaaSettings().subTexel;
@@ -7749,18 +7753,26 @@ int main() {
         std::printf("  TAA against the frame without it, one wave: still %.2f, the sea moved rigidly %.2f (history's full weight"
                     " between texels, before: %.2f), its waves running %.2f (before: %.2f); six waves still %.2f, running %.2f"
                     " (before: %.2f)\n", still1, moved1, movedOld, carried1, carriedOld, still6, carried6, carried6Old);
-        // Measured on llvmpipe here: still 0.77, moved 2.22 (4.01 before), running 2.54 (3.98 before); six waves still
-        // 0.49, running 2.43 (before: see the line above). The still sea's own error depends on where in the jitter cycle the
-        // last frame falls (how many frames the steps before drew: 0.77 to 0.97 for the same sea), so the checks compare
-        // seas drawn in the same place of this step: a running wave within 1.3 x + 0.3 of the rigidly moved sea (the
-        // waves' own motion adds little now; before round 9 the foam added about 0.4), and the history's weighting takes
-        // at least a third off the error of each (measured: 45 %, 36 %, see above). Margins for WARP (it rasterizes the
-        // crests a little differently): about 25 %.
+        // Every number is the mean over a whole jitter cycle (RunningSeaTaaError). One frame's error swings with its place
+        // in the cycle, and the place depends on how many frames were drawn before this step: measured for the 8 places,
+        // the moved sea 1.87 to 3.25 and the running wave 2.02 to 3.45 (before round 9's weighting: 3.69 to 4.10 and 3.97
+        // to 4.35); with one frame each, and each sea a frame further along the cycle, the checks failed on Direct3D 11
+        // and with OKAY_TEST_SHOTS, which draw a different number of frames before this step. Measured on llvmpipe with
+        // 0 to 7 frames drawn before the step (the 8 places to start in): moved 2.46 to 2.53 (before: 3.94 to 4.10),
+        // running 2.55 to 2.60 (before: 4.11 to 4.26); six waves running 2.11 to 2.14 (before: 4.32 to 4.37); the still
+        // seas 0.71 to 1.15 and 0.45 to 0.77 (16 frames do not quite settle a still picture's history). Since each
+        // measurement restarts the history and the cycle, one place only: still 0.85 and 0.48, moved 2.51 (before: 3.98),
+        // running 2.59 (before: 4.16), six waves running 2.13 (before: 4.33), the same in every run. The checks: a
+        // running wave within 1.3 x + 0.3 of the rigidly moved sea (the waves' own motion adds little now; before round 9
+        // the foam added about 0.4), and the history's weighting takes at least a quarter off the error of each (measured:
+        // 36 to 40 % off the moved sea and the running wave, half off the six waves). The moved sea's limit was 0.67,
+        // set from one frame at a kind place of the cycle (0.55); over the cycle it is 0.60 to 0.64, so 0.75 as the others.
+        // Margins for WARP (it rasterizes the crests a little differently): 15 % or more.
         CHECK(carried1 < moved1 * 1.3 + 0.3);
-        CHECK(moved1 < movedOld * 0.67);
+        CHECK(moved1 < movedOld * 0.75);
         CHECK(carried1 < carriedOld * 0.75);
         CHECK(carried6 < carried6Old * 0.75);
-        CHECK(carried1 < still1 * 4.0 + 0.3);   // before round 9: 3.98 against 3.38
+        CHECK(carried1 < still1 * 4.0 + 0.3);   // before round 9: 4.11 to 4.26 against 3.14 to 4.9 (the still sea's 0.71 to 1.15)
     }
 
     TEST_STEP("round 9: lens flare (ghosts and a halo of the bright parts, the sun's star while it shows; the switch turns it off)");

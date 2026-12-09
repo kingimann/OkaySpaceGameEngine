@@ -18,6 +18,10 @@ add_library(okay_script_editor_app STATIC
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppRun.cpp          # Run: a game script in a sandbox scene, a program through okayscript, the Output panel
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppSide.cpp         # the sidebar: Files, Outline, Problems, Search, Run, Examples
     ${CMAKE_SOURCE_DIR}/shared/ChildProcess.cpp             # a program started with its output read while it runs (no shell)
+    ${CMAKE_SOURCE_DIR}/shared/ScriptIdeRunKinds.cpp        # game scripts, OkayScript programs and module files; what okayscript does with each
+    ${CMAKE_SOURCE_DIR}/shared/ScriptIdeLanguageServer.cpp  # the client of okayscript lsp (its worker thread, the protocol)
+    ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppCompiled.cpp     # programs and modules: the compiler's checks, completion and hover, Build, New Program / Module
+    ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp          # okay's one process starter (okaycli::Child with a pipe to the server's input)
     ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp                # the headless model: script list, tree, Go to File, find, lint, Local History
     ${CMAKE_SOURCE_DIR}/editor/ScriptEditorCodeEdit.cpp)    # OkayUI::CodeEdit with a script language's words and the code font
 target_include_directories(okay_script_editor_app PUBLIC ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/editor)

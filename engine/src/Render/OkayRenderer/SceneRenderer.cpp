@@ -1250,6 +1250,22 @@ std::uint32_t SceneRenderer::DrawShadowTint(std::uint16_t view, const Mat4& ligh
     return draws;
 }
 
+// Start afresh in time (SceneRenderer.hpp): every view's history forgotten, the frame-by-frame sequences from their start.
+void SceneRenderer::RestartHistory() {
+    for (int i = 0; i < ScreenEffects::kViews; ++i) {
+        m_views[i] = ViewState{};
+        m_screenFx.ResetHistory(i);
+        m_post.ResetAoHistory(i);
+        m_post.ResetExposure(i);
+    }
+    m_ssHistValid = false;    // the contact shadows' history
+    m_rtHistValid = false;    // the ray tracing's temporal denoise
+    m_giReset = true;         // the ray-traced probes: every probe "never updated"
+    m_giNext = 0;
+    m_giTurn = 0;
+    m_sequenceStart = m_frame;   // the jitter cycle and the noise's turns from their start (SequenceFrame)
+}
+
 // Opaque meshes as packed linear distance at half size (the post chain's ambient occlusion and depth of field read it),
 // the OpenGL renderer's DrawLinearDepth: transparent and wireframe materials are left out; the far plane is "no occlusion".
 // The view slot of this frame's camera: the slot of the same size whose last view-projection is close to this one (a
@@ -2878,7 +2894,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     Mat4 cvp = vp;
     float jx = 0.0f, jy = 0.0f;   // in drawn pixels
     if (taaOn) {
-        TaaJitter(m_frame, JitterFramesFor(m_screenSettings.taa.jitterFrames, scale), &jx, &jy);
+        TaaJitter(SequenceFrame(), JitterFramesFor(m_screenSettings.taa.jitterFrames, scale), &jx, &jy);
         cvp = JitterMatrix(2.0f * jx / (float)w, 2.0f * jy / (float)h) * vp;
     }
     // The volumetric clouds (Sky.hpp), in the views before the colour view: a quarter of the pixels, steadied over frames
@@ -2888,7 +2904,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         cf.vp = vp;
         cf.eye = eye;
         cf.width = w; cf.height = h;
-        cf.frame = m_frame;
+        cf.frame = SequenceFrame();
         const int slot = FindViewSlot(vp, outW, outH);
         cf.slot = slot >= 0 ? slot : 0;
         cf.prevVp = slot >= 0 ? m_views[slot].vp : vp;
@@ -3069,7 +3085,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_dev.SetView(kScreenShadowView, sv);
             PassProgram& p = m_screenShadowProg;
             const Mat4 inv = vp.Inverse();
-            const double g = (double)(m_frame % 1024u) * 0.6180339887;
+            const double g = (double)(SequenceFrame() % 1024u) * 0.6180339887;
             p.Uniform4("u_uvFlip", caps.originBottomLeft ? 0.0f : 1.0f);
             p.Uniform("u_aoInvViewProj", inv.m);
             p.Uniform4("u_aoEye", eye.x, eye.y, eye.z, (float)w / (float)h);
@@ -3790,7 +3806,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     PostTargets pt;
     pt.frame = m_colorTarget; pt.w = w; pt.h = h; pt.hdr = hdr; pt.out = m_out;
     pt.camera = m_screenSettings.camera;
-    pt.frameNumber = m_frame;
+    pt.frameNumber = SequenceFrame();
     {
         const float fixed = ExposureFrameSeconds();
         const float dt = fixed >= 0.0f ? fixed : Time::DeltaTime();
@@ -3855,7 +3871,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             pt.eye = eye;
             pt.focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);   // P[1][1] / 2
             pt.slot = m_viewSlot;
-            pt.frameNumber = m_frame;
+            pt.frameNumber = SequenceFrame();
         }
         if (ssrOn) {
             DrawMotion(postView++, 2, cvp, vp, eye, w, h);
@@ -3866,7 +3882,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             };
             float top[3], hor[3], bot[3];
             col(sky.top, top); col(sky.horizon, hor); col(sky.bottom, bot);
-            const float start = taaOn ? Halton((std::uint32_t)(m_frame % 8u) + 1u, 5) : 0.5f;
+            const float start = taaOn ? Halton((std::uint32_t)(SequenceFrame() % 8u) + 1u, 5) : 0.5f;
             m_screenFx.WantSsrMask(m_rtFrame);   // ray tracing: its reflection pass reads where SSR hit, next frame
             const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
@@ -4728,7 +4744,7 @@ void SceneRenderer::RayTraceUniforms(PassProgram& p, const visibility::Item& it,
     const float rough = water ? 0.05f
                               : imr ? std::min(std::max(std::pow(2.0f / (std::max(imr->shininess, 0.0f) + 2.0f), 0.25f), 0.045f), 1.0f) : 1.0f;
     const bool mask = !water && F.ssrMask.Valid();
-    const float frameU[4] = {(float)std::fmod((double)m_frame * 0.6180339887, 1.0), rough, mask ? 1.0f : 0.0f,
+    const float frameU[4] = {(float)std::fmod((double)SequenceFrame() * 0.6180339887, 1.0), rough, mask ? 1.0f : 0.0f,
                              m_dev.GetCaps().originBottomLeft ? 1.0f : 0.0f};
     p.Uniform("u_rtFrame", frameU);
     p.Uniform("u_rtPrevVP", m_rtPrevVp.m);

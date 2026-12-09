@@ -286,7 +286,8 @@ Words with a meaning in module files:
 | `dynamic` | the type of a [value whose kind is known while running](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) (okay.dynamic) |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
-`using`, `typedef` or `sizeof`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
+`using`, `typedef` or `sizeof` (a type gets another name with
+[`type Name = Existing`](Data-Types-and-Variables#type-aliases)). Using one is an unknown name (OS2001) or a syntax error (OS1002).
 
 ## Literals
 
@@ -300,8 +301,14 @@ Status: **Implemented**.
 | hexadecimal | `0xFF`, `0X1f` | digits `0-9a-fA-F`; at most 64 bits (OS1001 otherwise) |
 | binary | `0b1010` | digits `0` and `1` |
 
-- There are no digit separators (`1_000` is OS1002), no octal form, and no suffixes (`5L`, `2u`, `1.0f` are OS2011:
-  "a number suffix is not in the language").
+- There are no digit separators (`1_000` is OS1001: `'1_000' is not a number`), no octal form, and no suffixes (`5L`,
+  `2u`, `1.0f` are OS2011: "a number suffix is not in the language").
+- A malformed number is refused where it is written (OS1001): two points (`1.2.3`), a letter glued on (`12abc`), a digit
+  that is not of the base (`0x12G4`, `0b102`), a hex or binary number past 64 bits, a value too large for a double
+  (`1e999`). Compiled programs and game scripts read numbers, escapes and character literals with the same code (one
+  lexer, since 2026-12-08), so they take the same values and give the same errors; `okayscript script` gives the value
+  the same type too, while game scripts in the engine keep it as a 32-bit float
+  ([Scripts and Programs](Scripts-and-Programs#the-same-text-the-same-numbers)).
 - A whole-number literal has no fixed type. It takes the type it is used as: the declared type of the variable, the
   parameter's type, or the other operand's type (`unsigned char a ...; a + 1000` makes `1000` an `unsigned char`, which does not fit:
   OS2003). When nothing decides, it is `int` (`var a = 5` is an `int`; `var a = 3000000000` is OS2003).
@@ -349,13 +356,14 @@ Escapes in normal strings and character literals:
 
 Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`).
 
-`\xHH` (native compiler, since 2026-12-08) puts one byte in the text. `\x00` to `\x7F` are the ASCII characters (the
+`\xHH` (since 2026-12-08; the native compiler and `okayscript script` read it with the same code) puts one byte in the
+text. `\x00` to `\x7F` are the ASCII characters (the
 same as `\u{0}` to `\u{7F}`). `\x80` to `\xFF` are single bytes, not characters: `"\xFF"` is one byte long, while
 `"\u{FF}"` is `ÿ`, two bytes of UTF-8. So a string with them is valid UTF-8 only when its bytes make whole UTF-8
 sequences (`"caf\xC3\xA9"` is `"café"`); the compiler does not check that, and `.length` counts bytes. This is for
 binary data written as text, such as a file signature (`"\x89PNG\r\n\x1a\n"`). In a character literal only `\x00` to
 `\x7F` are allowed (a `char` holds a Unicode character, so `'\xE9'` is OS1001, which says to write `'\u{E9}'`). Fewer
-than two hex digits (`"\x4"`) is OS1001. The script VM does not read `\x` yet. A string literal has type `string_view`.
+than two hex digits (`"\x4"`) is OS1001. A string literal has type `string_view`.
 A `string` is read as its `string_view` wherever a `string_view` is wanted (round E5, X28), under the view rule
 ([Memory Management](Memory-Management#views-of-strings)).
 
@@ -482,7 +490,8 @@ OkayScript has exactly these names (since 2026-12-04, before which the types wer
 A type word cannot be the name of a variable declared right after another type word: `long signed = 1` is read as
 the type `long signed` and refused (OS2001 "unknown name \`long signed\`"). Pick another name.
 
-`void` is not a type of value (OS2002); `ptr<void>` is **Planned** (OS2011). `dynamic` is **Implemented** (okay.dynamic, [Data Types](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)).
+`void` is not a type of value (OS2002), except in `ptr<void>`, a pointer to memory of no known type
+([Memory Management](Memory-Management#unsafe-and-raw-pointers), design note 116). `dynamic` is **Implemented** (okay.dynamic, [Data Types](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)).
 
 ## Operators and precedence
 
@@ -515,7 +524,7 @@ From the tightest binding (1) to the loosest (13). Operators on one row group le
 float, `bool` (use `!`), `char` or a float vector it is OS2012. Constants with `~` are worked out while compiling.
 
 Not operators in OkayScript (each is refused): the ternary `c ? a : b`, `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
-`<<=`, `>>=`, `&=`, `|=`, `^=`, `**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as long` is
+`**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as long` is
 `a * (2 as long)`.
 
 Rules for the operands:
@@ -533,6 +542,15 @@ Rules for the operands:
 - **Shifts**: an `unsigned char` or `unsigned short` shifted left by a constant not below its width, where a wider
   unsigned type is wanted, is computed in that type (`unsigned int w = b << 24`, round E1); otherwise a constant shift
   past the width is OS2015.
+- **Bit assignments** `<<= >>= &= |= ^=` (**Implemented** in the native compiler, design note 116; the script VM
+  does not have them): `a <<= n` is `a = a << n` with the place `a` read once, and the same for the others. The place
+  must be a whole number (a float is OS2012); `&= |= ^=` take a value of the place's type, the shifts a count of any
+  integer type, with the checks of `<<` and `>>` (a constant count past the width is OS2015, a run-time one panics).
+  The operator is written with nothing between its characters (`a & = b` is OS1002).
+- **Bit functions** (**Implemented** in the native compiler, design note 116): what has no operator is in okay.math:
+  `math.CountOnes(x)`, `math.LeadingZeros(x)`, `math.TrailingZeros(x)`, `math.RotateLeft(x, n)`,
+  `math.RotateRight(x, n)`, `math.SwapBytes(x)`, for every integer type
+  ([Standard Library Reference](Standard-Library-Reference#built-in-functions-compiler-intrinsics)).
 - **Optionals** `??`, `?.` need a `T?` on the left (OS2002).
 - **Structs** have operators only through methods with fixed names: `Plus` (`+`), `Minus` (`-`), `Times` (`*`),
   `Divide` (`/`), `Remainder` (`%`), `Negate` (unary `-`), `Equals` (`==`, `!=`), `Compare` (`<`, `<=`, `>`, `>=`; it
@@ -546,6 +564,20 @@ Rules for the operands:
   result does not fit (integer overflow). `--release` makes the overflow cases wrap (two's complement); the others
   always panic. Float operations never panic (`1.0 / 0.0` is `inf`).
 - **At compile time**: a constant division by zero or shift past the width is OS2015.
+
+```okayscript run
+unsigned int flags = 1
+flags <<= 4      // 16
+flags |= 3       // 19
+flags ^= 1       // 18
+flags &= 0x1E    // 18
+flags >>= 1      // 9
+print(flags)
+```
+
+```output
+9
+```
 
 ```okayscript run
 print(2 + 3 * 4)
@@ -1155,7 +1187,7 @@ Status: **Implemented**.
 
 These need an `unsafe { }` block or an `unsafe` function (OS2009 otherwise): `&x` (address of a variable, field,
 element), `*p` (read or write through a pointer), `p[i]`, `p[a..b]` (a slice from a pointer), `p + n`, `p - n` (in
-elements), `as` between pointers and integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
+elements), `q - p` (the elements between two pointers of one type), `as` between pointers and integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
 `CleanupAt`, and the raw system calls `sys.Syscall0` to `sys.Syscall6` of `okay.arch.linux_x64`. Holding or copying a
 pointer needs no `unsafe`. Round E8: slices, `ref` parameters, `math.Bits` and `export "C"` lists do most of what
 pointers were used for, without `unsafe` ([Safe forms instead of pointers](Memory-Management#safe-forms-instead-of-pointers)).

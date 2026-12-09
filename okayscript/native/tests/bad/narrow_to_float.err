@@ -1,0 +1,1 @@
+bad/narrow_to_float.okay:7:25: error OS2002: `math.Narrow<To>(x)` converts between whole-number types, and float is not one (a float to a whole number is `x as To`, which stops at the type's limits)

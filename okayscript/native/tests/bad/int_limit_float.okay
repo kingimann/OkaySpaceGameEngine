@@ -1,0 +1,7 @@
+module bad
+
+import okay.math as math
+
+function main() {
+    print(math.MaxValue<double>())
+}

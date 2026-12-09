@@ -60,6 +60,7 @@ int main() {
     si::ScriptIdeApp::Config cfg;
     cfg.idPrefix = "##test_work";
     cfg.useCodeFont = false;
+    cfg.languageServer = false;   // no okayscript lsp started by an okayscript on PATH (tests/test_script_ide_compiled.cpp tests it)
     cfg.workBudgetMs = 2.0;
     cfg.largeFileBytes = 64 * 1024;
     si::ScriptIdeApp app(cfg);

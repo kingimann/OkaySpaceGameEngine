@@ -185,7 +185,7 @@ public:
                 continue;
             }
             const int c = ks[top.next++];
-            State s = enter(top.block, c, top.state);
+            State s = top.next == ks.size() ? enter(top.block, c, std::move(top.state)) : enter(top.block, c, top.state);
             stack.push_back({c, std::move(s), 0, {}});
             Frame& now = stack.back();
             visit(now.block, now.state, now.marked);
@@ -518,7 +518,9 @@ private:
     }
 
     // The table a dominator-tree child c of p starts with.
-    State enter(int p, int c, const State& at) const {
+    // `at` by value: the walk moves the parent's state in for its last child, which it no longer needs (design note
+    // 115: a long chain of blocks, each the one child of the one before, copied its whole table at every step).
+    State enter(int p, int c, State at) const {
         const auto& preds = g_.pred[static_cast<std::size_t>(c)];
         if (preds.size() != 1 || preds[0] != p) {
             State s;
@@ -530,7 +532,7 @@ private:
                 if (x.lasting) s.ranges.push_back(x);
             return s;
         }
-        State s = at;
+        State s = std::move(at);
         const Block& pb = f_.blocks[static_cast<std::size_t>(p)];
         const Inst* br = nullptr;
         for (const Inst& in : pb.code)
@@ -542,7 +544,7 @@ private:
             const std::string& name = f_.blocks[static_cast<std::size_t>(c)].name;
             const bool taken = name == br->label;
             const int cond = br->a.reg;
-            for (const Entry& e : at.entries) {
+            for (const Entry& e : s.entries) {  // the parent's entries: this loop adds only facts and ranges
                 if (e.dst != cond || e.memory || !isCompare(static_cast<Inst::Op>(e.key.op))) continue;
                 if ((e.key.flags & 2) != 0) {
                     edgeRange(s, e.key, taken);

@@ -160,18 +160,25 @@ void VisualScriptApp::Impl::drawHelpCard(bool modal) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(x, y), UI::Vec2(x + w, y + h), kCard, 8.0f);
         dl->AddRect(UI::Vec2(x, y), UI::Vec2(x + w, y + h), kAccent, 8.0f, 1.0f);
-        dl->AddText(UI::Vec2(x + 12, y + 8), kAccent, Fit(helpTitle, w - 80).c_str());
+        // UI round 16 (audit item 62): the title, the Hide / Show button and the body's margins follow the UI scale; the button is as
+        // wide as its word and as tall as a line (at 150% the 44 x 22 px button cut "Hide"). At 100% the same pixels as before.
         const UI::Vec2 m = UI::GetMousePos();
         const char* tog = open ? "Hide" : "Show";
-        helpToggle = {x + w - 52, y + 5, x + w - 8, y + 27};
+        const bool grown = uiScale > 1.0f;   // at 100% and under: the old 44 x 22 button, text 3 px down
+        const float togW = std::max(px(44.0f), grown ? std::ceil(std::max(UI::CalcTextWidth("Hide"), UI::CalcTextWidth("Show"))) + px(16.0f) : 0.0f);
+        const float togH = std::max(px(22.0f), grown ? std::ceil(UI::GetTextLineHeight()) + px(4.0f) : 0.0f);
+        const float togTextY = grown ? std::floor((togH - UI::GetTextLineHeight()) * 0.5f + 0.5f) : 3.0f;
+        dl->AddText(UI::Vec2(x + px(12.0f), y + px(8.0f)), kAccent, Fit(helpTitle, w - togW - px(36.0f)).c_str());
+        helpToggle = {x + w - px(8.0f) - togW, y + px(5.0f), x + w - px(8.0f), y + px(5.0f) + togH};
         const bool overTog = helpToggle.in(m.x, m.y);
         dl->AddRectFilled(UI::Vec2(helpToggle.x0, helpToggle.y0), UI::Vec2(helpToggle.x1, helpToggle.y1), overTog ? kHover : kTabOn, 4.0f);
-        dl->AddText(UI::Vec2(helpToggle.x0 + 8, helpToggle.y0 + 3), kText, tog);
+        dl->AddText(UI::Vec2(helpToggle.x0 + px(8.0f), helpToggle.y0 + togTextY), kText, tog);
         if (overTog && !modal && UI::IsMouseClicked(0)) { vsed::VsPrefs().helpCardOpen = !open; vsed::VsPrefsSave(); }
         if (open) {
-            UI::SetCursorScreenPos(UI::Vec2(x + 12, y + 34));
-            if (UI::BeginChild((cfg.idPrefix + "_helpcardbody").c_str(), w - 20, h - 42, false)) {
-                UI::PushTextWrapPos(w - 40);
+            const float top = helpToggle.y1 - y + px(7.0f);   // under the title row (34 px at 100%)
+            UI::SetCursorScreenPos(UI::Vec2(x + px(12.0f), y + top));
+            if (UI::BeginChild((cfg.idPrefix + "_helpcardbody").c_str(), w - px(20.0f), h - top - px(8.0f), false)) {
+                UI::PushTextWrapPos(w - px(40.0f));
                 const vsed::VsHelpCard c = vsed::VsHelpCardFor(*d, &vsed::Registry());
                 UI::TextWrapped(c.does.c_str());
                 UI::Spacing(4);
@@ -306,27 +313,28 @@ bool VisualScriptApp::Impl::pickRecipe(std::size_t index) {
 
 void VisualScriptApp::Impl::drawRecipeBox(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    const float bw = 520.0f, bh = std::min(H - 40.0f, 460.0f);
+    const float bw = px(520.0f), bh = std::min(H - px(40.0f), px(460.0f));   // UI round 13 (audit item 49): 100% sizes times the UI scale, once
     if (beginDialog(cfg.idPrefix + "_recipes", X, Y, W, H, bw, bh, bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("Pick a recipe");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
         UI::TextDisabled("Start here. One click adds a small working graph.");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        if (UI::BeginChild((cfg.idPrefix + "_recipelist").c_str(), std::min(bw, W - 20.0f) - 28.0f, bh - 110.0f, true)) {
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
+        const float listH = dialogListHeight(bh, px(110.0f), by, UI::GetCursorScreenPos().y);
+        if (UI::BeginChild((cfg.idPrefix + "_recipelist").c_str(), std::min(bw, W - px(20.0f)) - px(28.0f), listH, true)) {
             const auto& main = vsed::VsRecipes();
             for (std::size_t i = 0; i < main.size(); ++i) {
                 if (UI::Selectable((std::string(main[i].name) + "##vsapp_rc" + std::to_string(i)).c_str(), false)) { pickRecipe(i); break; }
                 if (UI::IsItemHovered()) UI::SetTooltip("%s%s%s", main[i].blurb, main[i].needs[0] ? "\n" : "", main[i].needs);
             }
-            UI::Spacing(4);
+            UI::Spacing(px(4.0f));
             UI::TextDisabled("More recipes");
             const auto& more = vsed::VsExtraRecipes();
             for (std::size_t i = 0; i < more.size(); ++i)
                 if (UI::Selectable((std::string(more[i].name) + "##vsapp_rm" + std::to_string(i)).c_str(), false)) { pickRecipe(main.size() + i); break; }
         }
         UI::EndChild();
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         if (UI::Button("Close##vsapp_recipes") || UI::IsKeyPressed(UI::KeyId_Escape, false)) recipeBox = false;
     }
     UI::End();
@@ -334,30 +342,30 @@ void VisualScriptApp::Impl::drawRecipeBox(float X, float Y, float W, float H) {
 
 void VisualScriptApp::Impl::drawTemplateBox(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    const float bw = 600.0f, bh = std::min(H - 40.0f, 560.0f);
+    const float bw = px(600.0f), bh = std::min(H - px(40.0f), px(560.0f));   // UI round 13 (audit item 49): 100% sizes times the UI scale, once
     if (beginDialog(cfg.idPrefix + "_templates", X, Y, W, H, bw, bh, bx, by)) {
-        const float iw = std::min(bw, W - 20.0f) - 28.0f;
+        const float iw = std::min(bw, W - px(20.0f)) - px(28.0f);
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("Templates");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
         UI::TextDisabled(ed() ? "Replaces this graph. If an object is selected, it runs the graph and gets the parts it needs."
                               : "Replaces this graph (not saved until you save it).");
         UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
         UI::SetNextItemWidth(iw);
         UI::InputTextWithHint("##vsapp_tplq", "Search templates", tplBuf, (int)sizeof tplBuf);
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
         for (int i = 0; i < 4; ++i) {
             if (i) UI::SameLine();
             const std::string label = std::string(tplLevel == i ? "> " : "") + vsed::VsLevelFilterName((vsed::VsLevelFilter)i) + "##vsapp_tl";
             if (UI::SmallButton(label.c_str())) tplLevel = i;
         }
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
         const vsed::VsTemplate* picked = nullptr;
-        if (UI::BeginChild((cfg.idPrefix + "_tpllist").c_str(), iw, bh - 150.0f, true)) {
+        if (UI::BeginChild((cfg.idPrefix + "_tpllist").c_str(), iw, dialogListHeight(bh, px(150.0f), by, UI::GetCursorScreenPos().y), true)) {
             const char* group = nullptr;
             int row = 0;
             for (const vsed::VsTemplate* t : vsed::VsTemplateMatches(tplBuf, tplLevel)) {
-                if (!group || std::strcmp(group, t->category) != 0) { group = t->category; UI::Spacing(4); UI::TextDisabled(t->category); }
+                if (!group || std::strcmp(group, t->category) != 0) { group = t->category; UI::Spacing(px(4.0f)); UI::TextDisabled(t->category); }
                 const std::string label = std::string(t->name) + "   [" + vsed::VsLevelBadge(t->level) + "]##vsapp_tp" + std::to_string(row++);
                 if (UI::Selectable(label.c_str(), false)) picked = t;
                 if (UI::IsItemHovered()) UI::SetTooltip("%s%s%s", t->blurb, t->needs && t->needs[0] ? "\n" : "", t->needs ? t->needs : "");
@@ -365,7 +373,7 @@ void VisualScriptApp::Impl::drawTemplateBox(float X, float Y, float W, float H) 
             if (row == 0) UI::TextDisabled("No template matches.");
         }
         UI::EndChild();
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         if (UI::Button("Close##vsapp_templates") || UI::IsKeyPressed(UI::KeyId_Escape, false)) templateBox = false;
         if (picked) { vsed::VsApplyTemplate(ed(), st(), *picked); templateBox = false; note(std::string("Template: ") + picked->name); }
     }

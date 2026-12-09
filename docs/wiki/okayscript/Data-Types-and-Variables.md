@@ -28,7 +28,11 @@ Contents
 
 ## Integers
 
-Status: **Implemented** (linux-x64, linux-arm64, windows-x64).
+Status: **Implemented** (linux-x64, linux-arm64, windows-x64). Since 2026-12-08 the command-line script runner
+(`okayscript script`) has these types too, with the same ranges, overflow panics, division and printing as a compiled
+program ([Scripts and Programs](Scripts-and-Programs#the-same-text-the-same-numbers)); game scripts in the engine still
+keep every number as a 32-bit float. The script runner does not yet refuse a mix the compiler refuses (`int` with
+`unsigned int`): it takes the wider type.
 
 | Type | Bytes | Smallest | Largest |
 |---|---|---|---|
@@ -152,6 +156,129 @@ print(h *% 3)
 3410065408
 ```
 
+### Checked and saturating arithmetic
+
+Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); the script VM does
+not have it.
+
+When a result that does not fit is something the program must handle, not a bug to stop on, okay.math has functions
+that neither panic nor wrap, in any build, for every integer type:
+
+- `math.CheckedAdd(a, b)`, `CheckedSub`, `CheckedMul`, `CheckedDiv` give a `T?`: the result, or `None` when it is no
+  value of the type (`CheckedDiv`: a zero divisor, or the smallest signed value divided by -1).
+- `math.SaturatingAdd(a, b)`, `SaturatingSub`, `SaturatingMul` give the result, or the nearest value the type has.
+- `math.AddOverflows(a, b)`, `SubOverflows`, `MulOverflows`, `DivOverflows` give only the `bool`.
+- `math.MinValue<T>()` and `math.MaxValue<T>()` are the type's limits, as constants.
+- `math.Narrow<To>(x)` converts to a smaller or differently signed integer type and gives `None` when `x` is not a
+  value of it (`x as To` keeps the low bits and says nothing).
+
+Both operands have one type (a literal takes the other side's). The tests cost a few instructions and no loop: for
+64-bit operands the compiler reads the CPU's overflow or carry flag after the operation (x86-64 and ARM64); narrower
+types are worked out exactly in 64 bits and compared.
+
+```okayscript run
+import okay.math
+
+function Show(int? v) {
+    match (v) {
+        Has(x) => print(x)
+        None => print("none")
+    }
+}
+
+int big = 2000000000
+Show(math.CheckedAdd(big, big))
+Show(math.CheckedAdd(big, 5))
+Show(math.CheckedDiv(big, 0))
+print(math.SaturatingAdd(big, big))
+print(math.SaturatingSub(-big, big))
+print(math.MulOverflows(big, 2))
+
+unsigned char level = 250
+print(math.SaturatingAdd(level, 10))
+print(math.MaxValue<short>())
+
+int wide = 300
+match (math.Narrow<unsigned char>(wide)) {
+    Has(b) => print(b)
+    None => print("300 is not an unsigned char")
+}
+print(math.Narrow<unsigned char>(200) ?? 0)
+```
+
+```output
+none
+2000000005
+none
+2147483647
+-2147483648
+true
+255
+32767
+300 is not an unsigned char
+200
+```
+
+A float is refused (OS2002, or OS2124 for the generic functions); `math.Narrow` is for whole numbers (a float to a
+whole number is `x as T`, which stops at the type's limits).
+
+### Bit functions
+
+Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); the script VM does
+not have them.
+
+Besides the operators `& | ^ ~ << >>`, okay.math has the bit operations that are one instruction on a CPU, for
+every integer type, in the value's own width:
+
+| Call | Gives |
+|---|---|
+| `math.CountOnes(x)` | how many bits are 1, an `int` |
+| `math.LeadingZeros(x)` | the 0 bits above the highest 1 bit, an `int` (the width for 0: 8, 16, 32 or 64) |
+| `math.TrailingZeros(x)` | the 0 bits below the lowest 1 bit, an `int` (the width for 0) |
+| `math.RotateLeft(x, n)`, `math.RotateRight(x, n)` | the bits turned round by `n` places; what leaves one end comes in at the other. `n` is taken modulo the width, so a negative `n` turns the other way |
+| `math.SwapBytes(x)` | the bytes in the opposite order (a 4-byte big-endian number read on a little-endian machine) |
+
+On ARM64 each is one or two instructions (`clz`, `rbit`, `rev`, `ror`, and `cnt` for the count of ones). On x86-64
+the rotates and the byte swap are one instruction, the zero counts are `bsr`/`bsf` with a fix for 0, and the count
+of ones is about twenty plain instructions with no loop: the `popcnt` instruction is not in every x86-64 processor,
+and a compiled program must run on all of them. With constant arguments the result is worked out while compiling.
+
+```okayscript run
+import okay.math
+
+unsigned int flags = 0x00F0
+print(math.CountOnes(flags))
+print(math.LeadingZeros(flags))
+print(math.TrailingZeros(flags))
+print(math.RotateLeft(flags, 28))
+print(math.RotateRight(flags, 4))
+
+unsigned char b = 0x81
+print(math.RotateLeft(b, 1))
+print(math.LeadingZeros(b))
+
+unsigned int big = 0x11223344
+print(math.SwapBytes(big) == 0x44332211)
+
+long none = 0
+print(math.TrailingZeros(none))
+const assert(math.CountOnes(255) == 8, "worked out while compiling")
+```
+
+```output
+4
+24
+4
+15
+15
+3
+0
+true
+64
+```
+
+A float or a `bool` is refused (OS2002).
+
 ## Mixing integer types
 
 Status: **Implemented**.
@@ -182,7 +309,8 @@ Fix: `var c = a + (b as int)` or `var c = (a as unsigned int) + b`.
 
 ## Floats
 
-Status: **Implemented**.
+Status: **Implemented**. `okayscript script` has `double` and `float` with these rules and this printing since
+2026-12-08; game scripts in the engine keep 32-bit floats.
 
 `float` (4 bytes, IEEE 754 binary32) and `double` (8 bytes, IEEE 754 binary64) are the floating point types, the same
 on every target. There is no `long double` (OS2100: write `double`). A literal with a `.` or an exponent is a `double`
@@ -241,7 +369,8 @@ integer cannot become a `bool` with `as` (OS2016).
 
 ## char
 
-Status: **Implemented**.
+Status: **Implemented**. In `okayscript script` a `char` is a code point too (since 2026-12-08); in game scripts in
+the engine it is text of one character.
 
 `char` is one Unicode scalar value: a code point from `U+0000` to `U+10FFFF`, not a surrogate (`U+D800` to `U+DFFF`).
 It is stored in 4 bytes as an unsigned number (its value is never negative), on every target. Text (`string_view`,
@@ -705,6 +834,91 @@ Not done yet: conversions between `unsigned long` lanes and floats, from floats 
 code runs on every x86-64 processor). Some operations SSE2 lacks (8-bit and 64-bit multiplies, 64-bit compares,
 min and max) go one lane at a time on x86-64 and are slower there.
 
+## Type aliases
+
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09); the script VM does not have them.
+
+`type Name = Existing` gives a type another name. It goes in the module, outside functions, and may be `public`. The
+alias **is** the type it names, not a new one: values pass between the two with no conversion, and the alias has
+everything the type has (its struct literal, constructor, enum cases, methods, `extend`). Error messages show the
+type's own name. An alias may be used before the line that declares it.
+
+With type parameters, an alias names a family of types: `type Many<T> = c.List<T>` makes `Many<int>` the type
+`c.List<int>`. The parameters take no constraints (the type the alias names checks them).
+
+```okayscript run
+import okay.collections as c
+
+struct Vec2 {
+    public int x
+    public int y
+}
+
+type Id = unsigned long
+type Point = Vec2
+type Handler = (int) => int
+type Row = int[3]
+type Many<T> = c.List<T>
+
+function Next(unsigned long n) -> Id {
+    return n + 1
+}
+
+function Twice(int v) -> int {
+    return v * 2
+}
+
+Id a = Next(40)
+unsigned long plain = a            // the same type: no `as`
+print(plain)
+
+Point p = Point { x = 3, y = 4 }   // the struct literal under the alias's name
+Vec2 q = p
+print(q.x + q.y)
+
+Handler h = Twice
+print(h(21))
+
+Row r = [1, 2, 3]
+print(r[2])
+
+Many<Id> ids = Many<Id>()
+ids.Push(a)
+print(ids.Length())
+```
+
+```output
+41
+7
+42
+3
+1
+```
+
+An alias that names itself, straight or through other aliases, is OS2261; so is an alias with the name of a type of
+the language (`type int = long`), and one written inside a function. Two declarations of one name in a module are
+OS2004. Using another module's alias needs `public` there (OS2030).
+
+```okayscript error=OS2261
+module cycle
+
+type A = B
+type B = A
+
+function main() {
+    A x = 1
+}
+```
+
+```text
+cycle.okay:4:10: error OS2261: the type alias `A` names itself (A -> B -> A): an alias is another name for a type that exists without it
+    type B = A
+             ^
+```
+
+Not there: an alias that makes a new, separate type (a `Meters` that does not mix with `Feet`); use a struct with
+one field for that.
+
 ## Sizes
 
 Status: **Implemented**. These sizes are the same on every target (linux-x64, linux-arm64, windows-x64).
@@ -901,6 +1115,79 @@ const int[] kTable = [1, 2, 3]
 
 kTable[0] = 9
 ```
+
+### Checks while compiling: const assert
+
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09); the script VM does not have it.
+
+`const assert(condition, "message")` is checked while the program is compiled. When the condition is false the
+compile stops with OS2262 and the message; when it is true nothing of it is left in the program. The condition is a
+`bool` known while compiling: constants, `SizeOf<T>()`, and calls of functions the compiler can run itself (the same
+ones a constant's value may call). The message is a text in quotes and may be left out.
+
+It may stand in the module (beside the constants and types it checks), in a function, and in a generic function or a
+method of a generic struct, where it is checked for every type the generic is used with.
+
+```okayscript run
+struct Header {
+    public unsigned int magic
+    public unsigned short version
+    public unsigned short flags
+}
+
+const int LIMIT = 64
+
+const assert(SizeOf<Header>() == 8, "Header is 8 bytes in the file format")
+const assert(IsPowerOfTwo(LIMIT), "LIMIT must be a power of two")
+
+function IsPowerOfTwo(int n) -> bool {
+    return n > 0 && (n & (n - 1)) == 0
+}
+
+// any type of at most one machine word
+function Small<T>(T v) -> T {
+    const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+    return v
+}
+
+print(Small(5))
+print(Small(2.5))
+```
+
+```output
+5
+2.5
+```
+
+```okayscript error=OS2262
+module sizes
+
+struct Big {
+    public long a
+    public long b
+}
+
+function Small<T>(T v) -> T {
+    const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+    return v
+}
+
+function main() {
+    Big b = Big { a = 1, b = 2 }
+    Big c = Small(b)
+    print(c.a)
+}
+```
+
+```text
+sizes.okay:9:18: error OS2262: const assert failed: Small takes values of at most 8 bytes (in Small<Big>)
+        const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+                     ^
+```
+
+A condition that reads a variable is OS2262 too ("`n` is a variable"): for a check when the program runs, write
+`if` and `panic`. A condition that is not a `bool` is OS2012. In a generic function with constraints, the body is
+also checked once without real types; a `const assert` is only worked out for real ones.
 
 ## Module variables
 

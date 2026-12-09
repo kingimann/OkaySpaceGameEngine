@@ -819,7 +819,9 @@ jobs:
   #     modes, a custom .okayshader, statistics) on Direct3D 11; the old GL renderer's comparisons are skipped (no GL here);
   #   * okay-render-bench on all nine scenes, every picture "close" to tests/render_bench/baseline/gl
   #     (tools/render_bench/check_backend.py; the run must name Direct3D 11: a software fallback fails).
-  # Direct3D 12 on WARP runs the same steps, continue-on-error until it has been seen green (never run before).
+  # Direct3D 12 on WARP runs the same steps, continue-on-error until it has been seen green. Its first run (48188614179,
+  # 2026-12-09) started on WARP and failed 13 of 567 pixel checks and 6 of 9 bench pictures: docs/rendering/okay_renderer.md,
+  # "Direct3D 12 on WARP". A failed Direct3D 12 step leaves the job green, so it also writes a warning and a summary.
   # No compiling here (the MinGW build comes from windows-cross and its compiler cache), so a run takes a few minutes.
   windows-okayrenderer:
     # Full suite (nightly, on main, any dispatch), or alone after the cross-compile: dispatch on a branch with
@@ -868,9 +870,23 @@ jobs:
         shell: pwsh
         env:
           OKAY_RENDERER_TEST_BACKEND: d3d12
+        # Not required, so a failure would be easy to miss (the job stays green): the failed checks also go to the run's
+        # summary page and into a warning, and the whole log is uploaded with the bench pictures below.
         run: |
-          & "winbuild/win-tests/test_okay_renderer_gl.exe"
-          if ($LASTEXITCODE -ne 0) { throw "test_okay_renderer_gl on Direct3D 12 failed ($LASTEXITCODE)" }
+          $log = "$env:RUNNER_TEMP/okr-d3d12-log/test_okay_renderer_gl.log"
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/okr-d3d12-log" | Out-Null
+          # (through cmd: it joins the test's two output streams, the failed checks are on the second, before PowerShell reads them)
+          cmd /c "winbuild\win-tests\test_okay_renderer_gl.exe 2>&1" | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          $bad = @(Select-String -Path $log -Pattern '^\s*FAIL: ' | ForEach-Object { $_.Line.Trim() })
+          $total = @(Select-String -Path $log -Pattern '^\d+ checks, \d+ failures' | ForEach-Object { $_.Line })
+          $started = @(Select-String -Path $log -Pattern '^\s*renderer ' | Select-Object -First 1 | ForEach-Object { $_.Line.Trim() })
+          $lines = @("### OkayRenderer pixel checks on Direct3D 12 (WARP, not required yet)", "", "Started: $started", "", "Result: $total (exit code $code)", "") + ($bad | ForEach-Object { "- $_" })
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          if ($code -ne 0) {
+            Write-Host "::warning title=Direct3D 12 (not required yet)::test_okay_renderer_gl on Direct3D 12: $total, exit code $code"
+            throw "test_okay_renderer_gl on Direct3D 12 failed ($code)"
+          }
 
       - name: Bench on Direct3D 12 (WARP, not required yet)
         continue-on-error: true
@@ -879,7 +895,10 @@ jobs:
           OKAY_RENDERER: d3d12
         run: |
           python tools/render_bench/check_backend.py --bench winbuild/build-win-dist/Tools/okay-render-bench.exe --expect "Direct3D 12" --baseline tests/render_bench/baseline/gl --out "$env:RUNNER_TEMP/bench-d3d12"
-          if ($LASTEXITCODE -ne 0) { throw "the Direct3D 12 bench check failed" }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning title=Direct3D 12 (not required yet)::the Direct3D 12 bench pictures differ from the GL baseline (see this step's log and the uploaded diff pictures)"
+            throw "the Direct3D 12 bench check failed"
+          }
 
       - name: Upload the bench pictures and diffs
         if: always()
@@ -889,6 +908,7 @@ jobs:
           path: |
             ${{ runner.temp }}/bench-d3d11/
             ${{ runner.temp }}/bench-d3d12/
+            ${{ runner.temp }}/okr-d3d12-log/
           if-no-files-found: ignore
           retention-days: 7
 

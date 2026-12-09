@@ -65,6 +65,32 @@ static Mat4 TestView(const Vec3& eye) {
     return Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
 }
 
+// A streaming cell behind the test camera: six crates of different meshes (`salt` makes their content new to the device)
+// under one root, 250 units behind the eye (past the shadows' reach; they cast none, so only the camera would see them),
+// and a cube in front. `front` looks at the cube, `back` at the crates.
+struct CellBehind { GameObject* cell = nullptr; Vec3 eye; Mat4 front, back; };
+static CellBehind BuildCellBehind(Scene& ps, int salt) {
+    CellBehind out;
+    out.cell = ps.CreateGameObject("Cell");
+    for (int i = 0; i < 6; ++i) {
+        GameObject* go = ps.CreateGameObject("Crate");
+        auto* cmr = go->AddComponent<MeshRenderer>();
+        cmr->mesh = Mesh::Sphere(0.4f, 24);
+        for (Vec3& v : cmr->mesh.vertices) v.y += 0.001f * (float)(salt + i);
+        cmr->castShadows = false;
+        go->transform->SetParent(out.cell->transform);
+        go->transform->localPosition = Vec3{(float)i * 4.0f - 10.0f, 0.0f, -250.0f};
+    }
+    GameObject* here = ps.CreateGameObject("Here");
+    here->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+    here->transform->localPosition = Vec3{0, 0, 10};
+    SunAndStart(ps);
+    out.eye = Vec3{0, 2, 5};
+    out.front = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(out.eye, Vec3{0, 0, 10}, Vec3{0, 1, 0});
+    out.back = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(out.eye, Vec3{0, 0, -250}, Vec3{0, 1, 0});
+    return out;
+}
+
 int main() {
     RUN_SUITE("okay_renderer");
     SetEnv("OKAY_RENDERER", nullptr);   // the developer's own setting must not decide these results
@@ -632,22 +658,10 @@ int main() {
                 CHECK(sc->LastStats().meshUploads > 0);
                 // 4. Loaded cells first: objects behind the camera, handed over as a loaded cell, are uploaded before they show.
                 Scene ps{"cell"};
-                GameObject* cell = ps.CreateGameObject("Cell");
-                for (int i = 0; i < 6; ++i) {
-                    GameObject* go = ps.CreateGameObject("Crate");
-                    auto* cmr = go->AddComponent<MeshRenderer>();
-                    cmr->mesh = distinct(100 + i);
-                    cmr->castShadows = false;   // only the camera would see them
-                    go->transform->SetParent(cell->transform);
-                    go->transform->localPosition = Vec3{(float)i * 4.0f - 10.0f, 0.0f, -250.0f};   // past the shadows' reach
-                }
-                GameObject* here = ps.CreateGameObject("Here");
-                here->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
-                here->transform->localPosition = Vec3{0, 0, 10};   // in front of the first view
-                SunAndStart(ps);
-                const Vec3 pe{0, 2, 5};
-                const Mat4 front = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, 10}, Vec3{0, 1, 0});
-                const Mat4 back = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, -250}, Vec3{0, 1, 0});
+                const CellBehind cb = BuildCellBehind(ps, 100);
+                GameObject* cell = cb.cell;
+                const Vec3 pe = cb.eye;
+                const Mat4 front = cb.front, back = cb.back;
                 r->RenderScene(ps, front, pe, 64, 48, clear);   // the crates are behind: not drawn, not uploaded
                 WorldStreamer::LoadedCellRoots().push_back(cell->InstanceId());
                 r->RenderScene(ps, front, pe, 64, 48, clear);
@@ -804,22 +818,10 @@ int main() {
                 // 2. A loaded cell behind the camera, prefetched, then not looked at for 700 frames (more than twice the 300
                 // frames after which an unseen mesh is forgotten): its meshes are still on the device when it shows.
                 Scene ps{"old cell"};
-                GameObject* cell = ps.CreateGameObject("Cell");
-                for (int i = 0; i < 6; ++i) {
-                    GameObject* go = ps.CreateGameObject("Crate");
-                    auto* cmr = go->AddComponent<MeshRenderer>();
-                    cmr->mesh = distinct(400 + i);
-                    cmr->castShadows = false;
-                    go->transform->SetParent(cell->transform);
-                    go->transform->localPosition = Vec3{(float)i * 4.0f - 10.0f, 0.0f, -250.0f};
-                }
-                GameObject* here = ps.CreateGameObject("Here");
-                here->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
-                here->transform->localPosition = Vec3{0, 0, 10};
-                SunAndStart(ps);
-                const Vec3 pe{0, 2, 5};
-                const Mat4 front = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, 10}, Vec3{0, 1, 0});
-                const Mat4 back = Mat4::Perspective(50.0f, 4.0f / 3.0f, 0.1f, 400.0f) * Mat4::LookAt(pe, Vec3{0, 0, -250}, Vec3{0, 1, 0});
+                const CellBehind cb = BuildCellBehind(ps, 400);
+                GameObject* cell = cb.cell;
+                const Vec3 pe = cb.eye;
+                const Mat4 front = cb.front, back = cb.back;
                 WorldStreamer::LoadedCellRoots().push_back(cell->InstanceId());
                 r->RenderScene(ps, front, pe, 64, 48, clear);
                 const std::uint32_t prefetched = sc->LastStats().meshPrefetched;

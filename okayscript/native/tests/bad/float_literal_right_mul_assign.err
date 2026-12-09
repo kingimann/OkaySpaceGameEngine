@@ -1,0 +1,1 @@
+bad/float_literal_right_mul_assign.okay:6:10: error OS2002: expected int, found double

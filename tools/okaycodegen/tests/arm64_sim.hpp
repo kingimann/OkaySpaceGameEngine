@@ -901,6 +901,15 @@ inline bool Machine::simdOp(std::uint32_t w) {
     if ((w & 0x9F3E0C00u) == 0x0E200800u) {  // two-register miscellaneous
         unsigned opcode = (w >> 12) & 31;
         if (!q) fail("64-bit SIMD form not supported");
+        if (opcode == 0x05 && !uBit && size == 0) {  // CNT: each byte its count of 1 bits
+            for (int i = 0; i < 16; ++i) {
+                unsigned n = 0;
+                for (unsigned v = a[i]; v != 0; v &= v - 1) ++n;
+                r[i] = static_cast<unsigned char>(n);
+            }
+            writeBack();
+            return true;
+        }
         if (opcode == 0x05 && uBit && size == 0) {  // NOT
             for (int i = 0; i < 16; ++i) r[i] = static_cast<unsigned char>(~a[i]);
             writeBack();
@@ -1132,6 +1141,20 @@ inline void Machine::step() {
             z_ = r == 0;
             c_ = false;
             v_ = false;
+        }
+        setX(rd, r, sf);
+    } else if (((w >> 21) & 0xFF) == 0xD6 && ((w >> 30) & 1) && ((w >> 16) & 31) == 0) {  // one source
+        unsigned opcode = (w >> 10) & 0x3F;
+        const int bits = sf ? 64 : 32;
+        std::uint64_t a = getX(rn, sf), r = 0;
+        if (opcode == 0) {  // RBIT
+            for (int i = 0; i < bits; ++i) r |= ((a >> i) & 1) << (bits - 1 - i);
+        } else if (opcode == (sf ? 3u : 2u)) {  // REV
+            for (int i = 0; i < bits / 8; ++i) r |= ((a >> (8 * i)) & 0xFF) << (bits - 8 - 8 * i);
+        } else if (opcode == 4) {  // CLZ
+            while (r < static_cast<std::uint64_t>(bits) && !((a >> (bits - 1 - r)) & 1)) ++r;
+        } else {
+            fail("unsupported one-source operation");
         }
         setX(rd, r, sf);
     } else if (((w >> 21) & 0xFF) == 0xD6 && !((w >> 30) & 1)) {  // two sources

@@ -1,0 +1,1 @@
+bad/checked_math_float.okay:7:29: error OS2002: `math.AddOverflows` takes two whole numbers of one type, found double

@@ -1,0 +1,18 @@
+module bad
+
+import okay.collections as c
+
+function Take(own c.List<int> l) {
+}
+
+function main() {
+    c.List<int> items = c.List<int>()
+    rows: for y in 0..3 {
+        for x in 0..3 {
+            if (x == 1) {
+                Take(items)
+                continue rows
+            }
+        }
+    }
+}

@@ -417,42 +417,42 @@ Back to the [code index](../code_index.md). 82 headers, 794 names.
 - `Backend` enum, line 24: The graphics API a device runs on. Auto is only a request ("pick for me"); a running device is never Auto.
 - `ShaderLanguage` enum, line 37: The shading language a device takes program sources in.
 - `Caps` struct, line 46: What the running device can do. Filled once after it starts.
-- `VertexBufferHandle` struct, line 76: Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
-- `IndexBufferHandle` struct, line 77
-- `TextureHandle` struct, line 78
-- `RenderTargetHandle` struct, line 79
-- `ProgramHandle` struct, line 80
-- `UniformHandle` struct, line 81
-- `Attrib` enum, line 84: Vertex inputs. Indices and Weight: four joint indices and four weights (GPU skinning), read as a_indices / a_weight.
-- `VertexLayout` struct, line 87: One vertex stream: float attributes, packed in order.
-- `TextureFormat` enum, line 99: Colour, depth and block-compressed formats. The block formats (4 x 4 texels a block, CreateTextureLevels only):
-- `TextureLevel` struct, line 103: ---- Compressed, cube and partly resident textures (CreateTextureLevels; docs/rendering/okay_renderer.md "Textures") ----
-- `TextureLevelBytes` function, line 109: Bytes of one w x h level of 'f': RGBA8 4 a texel, RGBA16F 8 (rows top-down, no padding); a block format 8 or 16 per
-- `IsBlockFormat` function, line 111: True for BC1 ... BC7.
-- `TextureFormatNative` function, line 112
-- `TextureFormatUsable` function, line 114: The device takes 'f' at all (natively or decoded at creation); 'cube': as a cube texture.
-- `SamplerDesc` struct, line 121: Sampling of a texture stage.
-- `TextureDesc` struct, line 130
-- `RenderTargetDesc` struct, line 145: An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
-- `UniformType` enum, line 160: Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
-- `UniformDecl` struct, line 162
-- `ProgramBinary` struct, line 171: Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
-- `ProgramDesc` struct, line 176
-- `ViewDesc` struct, line 183: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
-- `RenderState` struct, line 203: Fixed-function state of one draw.
-- `ViewTiming` struct, line 223: The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
-- `FrameStats` struct, line 230: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
-- `DeviceOptions` struct, line 253: How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
-- `ComputeBufferHandle` struct, line 276: ---- Compute and indirect draws (GPU-driven rendering, docs/rendering/okay_renderer.md "Stage 5") -------------------
-- `IndirectBufferHandle` struct, line 277
-- `BufferAccess` enum, line 278
-- `ComputeCaps` struct, line 280: What the device can do here (bgfx's BGFX_CAPS_COMPUTE, BGFX_CAPS_DRAW_INDIRECT).
-- `ComputeBinary` struct, line 285: One compute stage in one language: a bgfx compute container (ShaderBinary.hpp, kind 'C').
-- `ComputeProgramDesc` struct, line 289
-- `Device` class, line 298: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
-- `BackendName` function, line 421
-- `ParseBackend` function, line 423: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
-- `ShaderLanguageName` function, line 424
+- `VertexBufferHandle` struct, line 78: Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
+- `IndexBufferHandle` struct, line 79
+- `TextureHandle` struct, line 80
+- `RenderTargetHandle` struct, line 81
+- `ProgramHandle` struct, line 82
+- `UniformHandle` struct, line 83
+- `Attrib` enum, line 86: Vertex inputs. Indices and Weight: four joint indices and four weights (GPU skinning), read as a_indices / a_weight.
+- `VertexLayout` struct, line 89: One vertex stream: float attributes, packed in order.
+- `TextureFormat` enum, line 103: Colour, depth and block-compressed formats. The block formats (4 x 4 texels a block, CreateTextureLevels only):
+- `TextureLevel` struct, line 107: ---- Compressed, cube and partly resident textures (CreateTextureLevels; docs/rendering/okay_renderer.md "Textures") ----
+- `TextureLevelBytes` function, line 113: Bytes of one w x h level of 'f': RGBA8 4 a texel, RGBA16F 8, RGBA32F 16 (rows top-down, no padding); a block format 8 or 16 per
+- `IsBlockFormat` function, line 115: True for BC1 ... BC7.
+- `TextureFormatNative` function, line 116
+- `TextureFormatUsable` function, line 118: The device takes 'f' at all (natively or decoded at creation); 'cube': as a cube texture.
+- `SamplerDesc` struct, line 125: Sampling of a texture stage.
+- `TextureDesc` struct, line 134
+- `RenderTargetDesc` struct, line 149: An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
+- `UniformType` enum, line 164: Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
+- `UniformDecl` struct, line 166
+- `ProgramBinary` struct, line 175: Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
+- `ProgramDesc` struct, line 180
+- `ViewDesc` struct, line 187: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
+- `RenderState` struct, line 207: Fixed-function state of one draw.
+- `ViewTiming` struct, line 227: The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
+- `FrameStats` struct, line 234: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
+- `DeviceOptions` struct, line 257: How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
+- `ComputeBufferHandle` struct, line 280: ---- Compute and indirect draws (GPU-driven rendering, docs/rendering/okay_renderer.md "Stage 5") -------------------
+- `IndirectBufferHandle` struct, line 281
+- `BufferAccess` enum, line 282
+- `ComputeCaps` struct, line 284: What the device can do here (bgfx's BGFX_CAPS_COMPUTE, BGFX_CAPS_DRAW_INDIRECT).
+- `ComputeBinary` struct, line 289: One compute stage in one language: a bgfx compute container (ShaderBinary.hpp, kind 'C').
+- `ComputeProgramDesc` struct, line 293
+- `Device` class, line 302: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
+- `BackendName` function, line 425
+- `ParseBackend` function, line 427: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
+- `ShaderLanguageName` function, line 428
 
 ## `engine/include/okay/Render/OkayRenderer/EngineShaders.hpp`
 
@@ -633,10 +633,10 @@ Back to the [code index](../code_index.md). 82 headers, 794 names.
 ## `engine/include/okay/Render/OkayRenderer/Water.hpp`
 
 - `WaterSettings` struct, line 32: Which water pieces this renderer draws (DisplaySettings' water switches; SceneRenderer::ScreenSettings::water).
-- `PackGerstnerWaves` function, line 43: Up to 8 Gerstner waves as lit (u_waterWave) and the caustics pass read them: per wave (dir x, dir z, k, amplitude),
-- `CausticsInput` struct, line 46: The caustics pass's input.
-- `UnderwaterInput` struct, line 59: The underwater pass's input.
-- `WaterPasses` class, line 74
+- `PackGerstnerWaves` function, line 44: Up to 8 Gerstner waves as lit (u_waterWave) and the caustics pass read them: per wave (dir x, dir z, k, amplitude),
+- `CausticsInput` struct, line 47: The caustics pass's input.
+- `UnderwaterInput` struct, line 60: The underwater pass's input.
+- `WaterPasses` class, line 75
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 

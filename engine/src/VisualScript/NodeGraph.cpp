@@ -1134,8 +1134,8 @@ std::unique_ptr<NodeGraph> NodeGraph::Parse(const std::string& savedText, std::s
             pendingDecls.push_back({lineNo, d, type, lit, tok.size() > 4 && !lit.empty()});   // a blank default = the type's default
         } else if (kind == "nodelib") {
             // A custom-node script the graph uses: loaded before the nodes (above).
-        } else if (kind == "pos" || kind == "comment" || kind == "knot") {   // editor layout only
-            // Editor layout (node positions, comment frames): nothing to run.
+        } else if (IsLayoutLineKind(kind)) {
+            // Editor layout and records (node positions, comment frames, OkayBuilder's lines): nothing to run.
         } else {
             // A directive from a newer editor: skip it rather than refusing the
             // whole graph.

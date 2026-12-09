@@ -1,0 +1,8 @@
+// An integer overflow is a panic, as in a compiled program: "panic: ..." and exit code 70; `try` does not catch it.
+int big = 2147483647
+print(big)
+try {
+    print(big + 1)
+} catch (e) {
+    print("caught")
+}

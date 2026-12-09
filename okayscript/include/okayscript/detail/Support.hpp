@@ -4,6 +4,7 @@
 // OkayScriptVM's (written for this project).
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
+#include "okayscript/detail/TypedNumbers.hpp"   // the typed number model (standalone value only)
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -30,6 +31,16 @@ template <class V> inline const std::int64_t* IntOf(const V& v) {
 template <class V> inline V MakeInt(std::int64_t i) {
     if constexpr (HasInt<V>::value) return V::Int(i);
     else return V{(float)i};
+}
+/// A number of the typed number model (a whole number with its type, or a Real); always false for the engine's value.
+template <class V> inline bool TypedNum(const V& v) {
+    if constexpr (HasInt<V>::value) return v.IsTypedNumber();
+    else { (void)v; return false; }
+}
+/// A literal with no type yet, stored where no type is declared, settles (an int, a double): detail/TypedNumbers.hpp.
+template <class V> inline void Settle(V& v) {
+    if constexpr (HasInt<V>::value) { if (v.IsTypedNumber()) SettleLiteral(v); }
+    else (void)v;
 }
 
 // Number -> integer without undefined behaviour: NaN is 0, out-of-range values clamp.
@@ -108,6 +119,12 @@ template <class V> bool IsNullish(const V& v) {
 /// `==` in scripts. Class objects are equal only to themselves; a handle equals the same handle, its name as text, or
 // null once its object is gone; text compares as text; anything else as numbers (so two lists of one length are equal).
 template <class V> bool ValuesEqual(const V& a, const V& b) {
+    if constexpr (detail::HasInt<V>::value) {   // the typed number model: by value, whatever the types
+        if (a.IsTypedNumber() || b.IsTypedNumber()) {
+            V r;
+            if (detail::TypedBinary(Tok::Eq, a, b, r)) return r.AsBool();
+        }
+    }
     if (const std::int64_t* x = detail::IntOf(a)) {
         if (const std::int64_t* y = detail::IntOf(b)) return *x == *y;
         if (b.IsNumber() || b.IsBool()) return (double)*x == (double)b.AsFloat();
@@ -144,10 +161,18 @@ template <class V> const char* ValueKindName(const V& v) {
 
 /// Convert `v` for a variable `name` of `kind`, or throw a RuntimeError (line 0: the statement fills it in).
 template <class V> V CoerceToKind(unsigned char kind, const V& v, const std::string& name) {
+    if constexpr (detail::HasInt<V>::value) {   // the typed number model: the exact type, range-checked
+        if (IsExactNumberKind(kind) && detail::TypedNumbersOn()) {
+            V out;
+            if (detail::TypedCoerce(kind, v, out)) return out;
+            if (v.IsString() || v.IsBool() || v.IsArray() || v.IsMap() || v.IsVec3())
+                throw RuntimeError("'" + name + "' is " + KindName(kind, true) + ", so it can't hold " + detail::ValueKindName(v), 0);
+        }
+    }
     auto fail = [&](const char* hint) -> V {
         throw RuntimeError("'" + name + "' is " + KindName(kind) + ", so it can't hold " + detail::ValueKindName(v) + hint, 0);
     };
-    switch (kind & 0x0F) {
+    switch (CoarseKind(kind)) {
         case KInt:
             if (detail::IntOf(v)) return v;   // a whole number already
             if (v.IsNumber()) return V{(float)detail::SafeInt64(v.AsFloat())};   // drops the fraction, like (int)
@@ -171,8 +196,14 @@ template <class V> V CoerceToKind(unsigned char kind, const V& v, const std::str
     }
 }
 template <class V> V DefaultForKind(unsigned char kind) {
-    switch (kind & 0x0F) { case KBool: return V{false}; case KString: return V{std::string()};
-                           default: return V{}; }
+    if constexpr (detail::HasInt<V>::value) {   // the typed number model: a zero of the exact type
+        if (IsExactNumberKind(kind) && detail::TypedNumbersOn()) {
+            V out;
+            if (detail::TypedCoerce(kind, V::Int(0, IntKind::Lit), out)) return out;
+        }
+    }
+    switch (CoarseKind(kind)) { case KBool: return V{false}; case KString: return V{std::string()};
+                                default: return V{}; }
 }
 
 namespace detail {

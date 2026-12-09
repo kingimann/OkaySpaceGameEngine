@@ -2295,6 +2295,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Game Loop and Time (1.1)
 - Game pack reader (17.18, 17.18.9)
 - Game Player (42.6)
+- Game scripts and compiled OkayScript side by side (13.5.15)
 - Game server kits (41.5.5)
 - Game UI (12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.7, 12.8, 12.9, 12.10, 12.11, 12.12, 12.13)
 - Game UI's HTML mode (17.18.8)

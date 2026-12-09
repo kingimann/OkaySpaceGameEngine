@@ -1,2 +1,4 @@
 ReadF64Prefix: 300000 compared, 0 differ (44143 out of range, 95644 with no number)
+ReadF32Prefix: 300000 compared, 0 differ (46340 out of range, 95561 with no number)
+ReadI64Prefix and ReadU64Prefix: 200000 compared, 0 differ (10699 out of range, 105311 with no number)
 identical

@@ -11,11 +11,38 @@ namespace okayscript {
 /// `int`/`float`/`bool`/`string` convert on assignment (an int drops its fraction) or fail with an error;
 /// `const`/`readonly` cannot change after they are set; `static` is shared by every run of the same source;
 /// `var` holds anything.
-enum VarKind : unsigned char { KAny = 0, KInt = 1, KFloat = 2, KBool = 3, KString = 4, KConst = 0x10, KStatic = 0x20 };
+///
+/// Since 2026-12-08 a declaration's kind names its exact number type (KI8 ... KChar: the native compiler's types).
+/// The engine's rules see each as the kind it belongs to (CoarseKind: a whole-number type is KInt, float and double are
+/// KFloat, char holds anything), so they are unchanged; the typed number model of `okayscript script`
+/// (Limits::nativeNumbers) converts to the exact type and checks its range (detail/TypedNumbers.hpp). KInt and KFloat
+/// themselves stay for bytecode files made before.
+enum VarKind : unsigned char {
+    KAny = 0, KInt = 1, KFloat = 2, KBool = 3, KString = 4,
+    KI8 = 5, KI16 = 6, KI32 = 7, KI64 = 8, KU8 = 9, KU16 = 10, KU32 = 11, KU64 = 12, KF32 = 13, KF64 = 14, KChar = 15,
+    KConst = 0x10, KStatic = 0x20
+};
+
+/// The engine-rule kind of a kind (its low four bits): KInt for every whole-number type, KFloat for float and double,
+/// KAny for char; the others as they are.
+inline unsigned char CoarseKind(unsigned char kind) {
+    const unsigned char k = (unsigned char)(kind & 0x0F);
+    if (k >= KI8 && k <= KU64) return KInt;
+    if (k == KF32 || k == KF64) return KFloat;
+    if (k == KChar) return KAny;
+    return k;
+}
+/// `kind` with its type made the engine-rule one (CoarseKind), its const and static flags kept.
+inline unsigned char CoarseKindWithFlags(unsigned char kind) {
+    return (unsigned char)((kind & 0xF0) | CoarseKind(kind));
+}
+/// Whether the kind names an exact number type (KI8 ... KChar).
+inline bool IsExactNumberKind(unsigned char kind) { return (kind & 0x0F) >= KI8; }
 
 /// The kind for a type name ("int", "double", "string", "unsigned int", ...); KAny for any other word.
 unsigned char TypeKind(const std::string& typeWord);
-/// "an int", "a float", "a bool", "a string" or "a variable".
-const char* KindName(unsigned char kind);
+/// "an int", "a float", "a bool", "a string" or "a variable" (the engine's rules); with `exact`, the type's own name
+/// for an exact number kind ("an unsigned char", "a double").
+const char* KindName(unsigned char kind, bool exact = false);
 
 } // namespace okayscript

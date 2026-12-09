@@ -109,7 +109,7 @@ AppSettings AppSettings::Parse(const std::string& text) {
     if (const okay::json::Value* k = v.Get("runKinds"); k && k->IsObject())
         for (const auto& kv : k->object) {
             std::uint64_t u = 0;
-            if (!kv.first.empty() && kv.second.AsIndex(u) && u >= 1 && u <= 3 && s.runKinds.size() < 200) s.runKinds[kv.first] = (int)u;
+            if (!kv.first.empty() && kv.second.AsIndex(u) && u >= 1 && u <= (std::uint64_t)kRunKindLast && s.runKinds.size() < 200) s.runKinds[kv.first] = (int)u;
         }
     return s;
 }
@@ -292,7 +292,12 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
         Doc* d = activeDoc();
         if (UI::BeginMenuBar()) {
             if (UI::BeginMenu("File")) {
-                if (UI::MenuItem("New Script...", nullptr, false, !folder.empty())) openNewScript();
+                if (UI::MenuItem("New Game Script...", nullptr, false, !folder.empty())) openNewScript();
+                if (UI::IsItemHovered()) UI::SetTooltip("A script for an object: the engine runs it in the game (OkayScript, Lua, JavaScript or C#)");
+                if (UI::MenuItem("New OkayScript Program...", nullptr, false, !folder.empty())) { openNewScript(); newKind = (int)RunKind::Program; std::snprintf(newName, sizeof newName, "%s", "NewProgram"); }
+                if (UI::IsItemHovered()) UI::SetTooltip("%s", RunKindHelp(RunKind::Program));
+                if (UI::MenuItem("New OkayScript Module...", nullptr, false, !folder.empty())) { openNewScript(); newKind = (int)RunKind::Module; std::snprintf(newName, sizeof newName, "%s", "NewModule"); }
+                if (UI::IsItemHovered()) UI::SetTooltip("%s", RunKindHelp(RunKind::Module));
                 if (UI::MenuItem("Open Folder...", "Ctrl+O")) { folderOpen = true; folderFocus = true; std::snprintf(folderBuf, sizeof folderBuf, "%s", folder.c_str()); }
                 if (UI::MenuItem("Go to File...", "Ctrl+Shift+N", false, !folder.empty())) { goOpen = true; goBuf[0] = 0; goSel = 0; }
                 if (UI::BeginMenu("Open Recent Folder")) {
@@ -375,6 +380,14 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
             if (UI::BeginMenu("Run")) {
                 if (UI::MenuItem("Check", "F7", false, d != nullptr)) { if (d) { check(*d); notice = std::to_string(d->problems.size()) + " problems"; } }
                 if (UI::MenuItem(cfg.runLabel.c_str(), "F5", false, d != nullptr && !proc)) run();
+                {   // a program or a module: made into a file by the compiler
+                    const bool canBuild = d && !proc && d->language == "okayscript" && kindFor(*d) != RunKind::GameScript;
+                    if (UI::MenuItem("Build", nullptr, false, canBuild)) buildActive();
+                    if (UI::IsItemHovered())
+                        UI::SetTooltip("%s", d && kindFor(*d) == RunKind::Module
+                                                 ? "Make this module's object file with the OkayScript compiler (okayscript build --emit obj)"
+                                                 : "Make this program into a program file with the OkayScript compiler (okayscript build)");
+                }
                 if (UI::MenuItem("Stop", "Shift+F5", false, proc != nullptr)) stopRun();
                 if (UI::MenuItem("Output Panel", nullptr, panel == P_Output)) openPanel(P_Output);
                 if (UI::MenuItem("Run Settings (sidebar)")) { settings.sideTab = ScriptIdeApp::Side_Run; settings.showTree = true; saveSettings(); }
@@ -556,6 +569,7 @@ void ScriptIdeApp::Impl::drawCode(float X, float Y, float W, float H, bool modal
             e.SetReadOnly(false);
             e.SetHandleKeyboardInput(true);
             drawOverlays(*d);
+            hoverCompiled(*d, modal);   // a program or module: the word under the pointer explained by the compiler
             if (mmW > 0) drawMinimap(*d, X + W - mmW, Y, mmW, H, modal);
             {   // Ctrl+wheel over the code: bigger or smaller code text
                 const UI::Input& zi = UI::GetFrameInput();
@@ -882,6 +896,7 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
 
     pumpWork(cfg.workBudgetMs);   // the loading bars' work: a slice of it every frame
     pumpRun();                    // a running program's new output
+    pumpLanguageServer();         // compiled OkayScript: the texts to the compiler's language server, its answers back
     // The menu row, the tab strip and the status line grow when their text would be cut (UI round 10, audit item 40, ScriptIdeRows.hpp):
     // in the editor at 150% the text line is 27 px and the menu bar 48, so the 26 px menu row cut the menu's words in half.
     const okayscriptide::FixedRows rows = okayscriptide::FitFixedRows(UI::GetTextLineHeight(), UI::GetFrameHeight());
@@ -917,7 +932,12 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
 // ---- ScriptIdeApp -----------------------------------------------------------------------------------------------------------
 
 ScriptIdeApp::ScriptIdeApp(Config config) : m(new Impl(std::move(config))) {}
-ScriptIdeApp::~ScriptIdeApp() { m->stopRun(); m->saveSettings(); }
+ScriptIdeApp::~ScriptIdeApp() {
+    m->stopRun();
+    m->lsp.reset();          // asks the language server to shut down (a second at most) and waits for its worker
+    m->lspRetired.clear();
+    m->saveSettings();
+}
 
 bool ScriptIdeApp::OpenFolder(const std::string& folder) { return m->openFolder(folder); }
 bool ScriptIdeApp::OpenFile(const std::string& path, int line) { return m->openFile(path, line); }

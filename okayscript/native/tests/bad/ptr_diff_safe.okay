@@ -1,0 +1,8 @@
+module bad
+
+function Gap(ptr<int> a, ptr<int> b) -> long {
+    return b - a
+}
+
+function main() {
+}

@@ -1,0 +1,1 @@
+bad/type_alias_twice.okay:7:6: error OS2004: `Id` is already defined (line 3)

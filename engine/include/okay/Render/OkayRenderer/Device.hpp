@@ -70,6 +70,8 @@ struct Caps {
     std::uint32_t cubeFormats = 0;
     /// Bit set (1 << TextureFormat): CreateCubeTarget can make cube render targets of that format (cube render target block).
     std::uint32_t cubeTargetFormats = 0;
+    /// Bit set (1 << TextureFormat): 2D render targets of that format can be drawn into and sampled (round 8: RGBA32F).
+    std::uint32_t targetFormats = 0;
 };
 
 /// Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
@@ -96,7 +98,9 @@ struct VertexLayout {
 /// BC1 (RGB + 1-bit alpha, 8 bytes a block), BC2 (explicit 4-bit alpha, 16), BC3 (interpolated alpha, 16), BC4 (one
 /// channel, read as red, 8), BC5 (two channels, red and green, 16), BC6H (unsigned half-float RGB, HDR, 16), BC7 (RGBA,
 /// 16). Which ones a device has: Caps::textureFormats / emulatedFormats (TextureFormatUsable).
-enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F, BC1, BC2, BC3, BC4, BC5, BC6H, BC7 };
+/// RGBA32F (last, so the earlier values stay the C interface's okr_format): four 32-bit floats, render targets that hold
+/// whole numbers exactly (the screen shadows pack three 8-bit values in each channel; round 8).
+enum class TextureFormat : std::uint8_t { RGBA8, RGBA16F, Depth24, Depth32F, BC1, BC2, BC3, BC4, BC5, BC6H, BC7, RGBA32F };
 
 // ---- Compressed, cube and partly resident textures (CreateTextureLevels; docs/rendering/okay_renderer.md "Textures") ----
 /// One level of one face for CreateTextureLevels: its bytes in the texture's format (TextureLevelBytes).
@@ -104,7 +108,7 @@ struct TextureLevel {
     const void* data = nullptr;
     std::uint32_t bytes = 0;
 };
-/// Bytes of one w x h level of `f`: RGBA8 4 a texel, RGBA16F 8 (rows top-down, no padding); a block format 8 or 16 per
+/// Bytes of one w x h level of `f`: RGBA8 4 a texel, RGBA16F 8, RGBA32F 16 (rows top-down, no padding); a block format 8 or 16 per
 /// 4 x 4 block, edge blocks whole (a 1 x 1 level is one block). 0 for depth formats or a bad size.
 std::uint32_t TextureLevelBytes(TextureFormat f, int w, int h);
 /// True for BC1 ... BC7.

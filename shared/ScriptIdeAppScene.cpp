@@ -118,6 +118,7 @@ void ScriptIdeApp::Impl::openNewScript() {
     newFocus = true;
     newAttach = false;
     newTpl = 0;
+    newKind = (int)RunKind::GameScript;   // File > New OkayScript Program / Module set it after
     std::snprintf(newName, sizeof newName, "%s", "NewScript");
     const std::vector<std::string> langs = languages();
     if (newLang < 0 || newLang >= (int)langs.size()) newLang = 0;
@@ -151,6 +152,7 @@ bool ScriptIdeApp::Impl::createScript(const std::string& typed, const std::strin
 }
 
 void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
+    if (IsCompiledKind((RunKind)newKind)) { drawNewCompiled(X, Y, W, H); return; }   // a program or a module (ScriptIdeAppCompiled.cpp)
     float bx = 0, by = 0;
     const std::string target = cfg.attachTarget ? cfg.attachTarget() : std::string();
     const std::vector<std::string> langs = languages();

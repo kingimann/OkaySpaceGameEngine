@@ -62,6 +62,13 @@ bool ScriptIdeApp::Impl::startCheckAll() {
             text = FileText(file, ok);
             if (!ok) return;
         }
+        // a module file is compiled OkayScript: the script checker cannot read it (every line would be a "mistake"); an open one
+        // has the compiler's own diagnostics, a closed one is checked when it is opened
+        if (language == "okayscript" && DetectRunKind(language, text) == RunKind::Module) {
+            for (const auto& d : docs)
+                if (d->path == file && d->lspChecked && !d->problems.empty()) projectProblems[file] = d->problems;
+            return;
+        }
         std::vector<Diagnostic> p = cfg.check ? cfg.check(language, file, text) : CheckScript(language, text);
         if (cfg.moreProblems) p = cfg.moreProblems(language, file, text, std::move(p));
         if (!p.empty()) projectProblems[file] = std::move(p);

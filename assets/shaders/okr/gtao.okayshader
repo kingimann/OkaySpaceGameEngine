@@ -12,9 +12,11 @@
 //           multiply blend onto the frame.
 //   MODE 3 (the screen shadows, before the colour pass, from this frame's distance picture `dist`, lineardepth.okayshader's
 //           packing): r last frame's resolved occlusion (`hist`) read where the point was then (u_aoPrevVP; 1 with
-//           u_ssInfo.x 0), so lit reads one picture at its own pixel; b, g, a the contact shadows (1 = lit) toward the
-//           sun (u_ssRay[0]: the direction) and two local lights (u_ssRay[1], [2]: their positions), w each ray's length
-//           (0: none). A short ray from the point toward the light, 16 steps through the distance picture; where a step
+//           u_ssInfo.x 0), so lit reads one picture at its own pixel; b the contact shadow (1 = lit) toward the sun
+//           (u_ssRay[0]: the direction), g and a those toward up to six local lights (u_ssRay[1..6]: their positions), w
+//           each ray's length (0: none). Round 8: with u_ssInfo.w 1 the picture is RGBA32F and g holds lamps 1-3, a lamps
+//           4-6, each 8 bits of one whole number (q1 65536 + q2 256 + q3, q = round(255 lit)); u_ssInfo.w 0 (RGBA8, a
+//           device that cannot draw into RGBA32F): g and a lamps 1 and 2 as before. A short ray from the point toward the light, 16 steps through the distance picture; where a step
 //           falls behind a nearer surface (by less than a thickness, so a far wall in front does not count) the point is in
 //           a small shadow the shadow map may be too coarse for; near steps count fully, the far end and the picture's
 //           border fade. The normal from the neighbouring distances (the side that stays on the surface). The same idea as
@@ -43,8 +45,9 @@ uniform vec4 u_aoTexel;         // xy one texel, z strength, w power
 uniform mat4 u_aoViewProj;      // MODE 3: the camera's view-projection, OpenGL clip space, no jitter (the contact rays)
 uniform mat4 u_aoPrevVP;        // MODE 3: last frame's view-projection, OpenGL clip space (where the point was in `hist`)
 uniform vec4 u_ssInfo;          // MODE 3: x 1 `hist` holds last frame's occlusion, y the far distance (the packing's 1.0);
-                                // MODE 4: x 1 `hist` holds last frame's smoothed screen shadows, y as MODE 3, z the share kept
-uniform vec4 u_ssRay[3];        // MODE 3: the contact rays: [0] xyz toward the sun, [1] and [2] xyz the lights' positions; w length
+                                // MODE 4: x 1 `hist` holds last frame's smoothed screen shadows, y as MODE 3, z the share kept;
+                                // MODE 3 and 4: w 1 the packed RGBA32F layout (six lamps; round 8)
+uniform vec4 u_ssRay[7];        // MODE 3: the contact rays: [0] xyz toward the sun, [1..6] xyz the lights' positions; w length
 texture dist;                   // MODE 3: this frame's distances (lineardepth.okayshader: r + g / 255 of the far distance)
 texture motion;
 texture surface;
@@ -210,8 +213,10 @@ fragment {
             }
             float ign = fract(fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))) * 52.9829189 + u_aoParams.z);
             float jitter = fract(ign * 7.31 + 0.5);
-            vec3 cs = vec3(1.0);
-            for r in 0..3 {
+            float csSun = 1.0;
+            vec3 csA = vec3(1.0);   // lamps 1-3 (u_ssRay[1..3])
+            vec3 csB = vec3(1.0);   // lamps 4-6 (u_ssRay[4..6])
+            for r in 0..7 {
                 vec4 ray = u_ssRay[r];
                 vec3 L = r < 0.5 ? ray.xyz : normalize(ray.xyz - P);
                 float len = r < 0.5 ? ray.w : min(ray.w, 0.9 * length(ray.xyz - P));
@@ -237,10 +242,20 @@ fragment {
                             }
                         }
                     }
-                    if (r < 0.5) cs.x = 1.0 - occ; else if (r < 1.5) cs.y = 1.0 - occ; else cs.z = 1.0 - occ;
+                    float lit1 = 1.0 - occ;
+                    if (r < 0.5) csSun = lit1;
+                    else if (r < 1.5) csA.x = lit1; else if (r < 2.5) csA.y = lit1; else if (r < 3.5) csA.z = lit1;
+                    else if (r < 4.5) csB.x = lit1; else if (r < 5.5) csB.y = lit1; else csB.z = lit1;
                 }
             }
-            color = vec4(aoR, cs.y, cs.x, cs.z);
+            if (u_ssInfo.w > 0.5) {
+                // RGBA32F (round 8): three lamps a channel, 8 bits each, as one whole number (exact in a 32-bit float).
+                vec3 qa = floor(clamp(csA, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
+                vec3 qb = floor(clamp(csB, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
+                color = vec4(aoR, qa.x * 65536.0 + qa.y * 256.0 + qa.z, csSun, qb.x * 65536.0 + qb.y * 256.0 + qb.z);
+            } else {
+                color = vec4(aoR, csA.x, csSun, csA.y);   // RGBA8: two lamps
+            }
         }
     } else {
         vec4 raw = sampleLevel(ao, fl + uv * one, 0.0);
@@ -255,7 +270,80 @@ fragment {
             vec4 pc = u_aoPrevVP * vec4(P, 1.0);
             if (pc.w > 0.00001) {
                 vec2 pu = pc.xy / pc.w * 0.5 + 0.5;
-                if (pu.x >= 0.0 && pu.x <= 1.0 && pu.y >= 0.0 && pu.y <= 1.0) {
+                if (pu.x >= 0.0 && pu.x <= 1.0 && pu.y >= 0.0 && pu.y <= 1.0 && u_ssInfo.w > 0.5) {
+                    // The packed RGBA32F layout (round 8; MODE 3): the sun (b) and six lamps (g, a: three 8-bit numbers
+                    // each), each taken apart before it is clamped, blended and put back. `hist` is read texel by texel
+                    // (a filtered read would mix the packed numbers) and blended bilinearly here.
+                    float ra1 = floor((raw.g + 0.5) / 65536.0);
+                    float rar = raw.g - ra1 * 65536.0;
+                    float ra2 = floor((rar + 0.5) / 256.0);
+                    vec3 rA = vec3(ra1, ra2, rar - ra2 * 256.0) / 255.0;
+                    float rb1 = floor((raw.a + 0.5) / 65536.0);
+                    float rbr = raw.a - rb1 * 65536.0;
+                    float rb2 = floor((rbr + 0.5) / 256.0);
+                    vec3 rB = vec3(rb1, rb2, rbr - rb2 * 256.0) / 255.0;
+                    float sLo = raw.b;
+                    float sHi = raw.b;
+                    float sMean = 0.0;
+                    vec3 aLo = rA;
+                    vec3 aHi = rA;
+                    vec3 aMean = vec3(0.0);
+                    vec3 bLo = rB;
+                    vec3 bHi = rB;
+                    vec3 bMean = vec3(0.0);
+                    for k in 0..9 {
+                        vec2 o = vec2(mod(k, 3.0) - 1.0, floor(k / 3.0) - 1.0) * t;
+                        vec4 nb = sampleLevel(ao, fl + (uv + o) * one, 0.0);
+                        float na1 = floor((nb.g + 0.5) / 65536.0);
+                        float nar = nb.g - na1 * 65536.0;
+                        float na2 = floor((nar + 0.5) / 256.0);
+                        vec3 nA = vec3(na1, na2, nar - na2 * 256.0) / 255.0;
+                        float nb1 = floor((nb.a + 0.5) / 65536.0);
+                        float nbr = nb.a - nb1 * 65536.0;
+                        float nb2 = floor((nbr + 0.5) / 256.0);
+                        vec3 nB = vec3(nb1, nb2, nbr - nb2 * 256.0) / 255.0;
+                        sLo = min(sLo, nb.b);
+                        sHi = max(sHi, nb.b);
+                        sMean += nb.b / 9.0;
+                        aLo = min(aLo, nA);
+                        aHi = max(aHi, nA);
+                        aMean += nA / 9.0;
+                        bLo = min(bLo, nB);
+                        bHi = max(bHi, nB);
+                        bMean += nB / 9.0;
+                    }
+                    vec2 hp = pu / t - 0.5;
+                    vec2 hb = floor(hp);
+                    vec2 hf = hp - hb;
+                    float hS = 0.0;
+                    vec3 hA = vec3(0.0);
+                    vec3 hB = vec3(0.0);
+                    for k in 0..4 {
+                        vec2 o = vec2(mod(k, 2.0), floor(k / 2.0));
+                        vec2 wv = mix(vec2(1.0) - hf, hf, o);
+                        float wk = wv.x * wv.y;
+                        vec2 su = clamp((hb + o + 0.5) * t, t * 0.5, vec2(1.0) - t * 0.5);
+                        vec4 hv = sampleLevel(hist, fl + su * one, 0.0);
+                        float ha1 = floor((hv.g + 0.5) / 65536.0);
+                        float har = hv.g - ha1 * 65536.0;
+                        float ha2 = floor((har + 0.5) / 256.0);
+                        float hb1 = floor((hv.a + 0.5) / 65536.0);
+                        float hbr = hv.a - hb1 * 65536.0;
+                        float hb2 = floor((hbr + 0.5) / 256.0);
+                        hS += hv.b * wk;
+                        hA += vec3(ha1, ha2, har - ha2 * 256.0) / 255.0 * wk;
+                        hB += vec3(hb1, hb2, hbr - hb2 * 256.0) / 255.0 * wk;
+                    }
+                    hS = clamp(hS, sLo, sHi);
+                    hA = clamp(hA, aLo, aHi);
+                    hB = clamp(hB, bLo, bHi);
+                    float kS = u_ssInfo.z * (1.0 - smoothstep(0.3, 0.6, abs(hS - sMean)));
+                    vec3 kA = vec3(u_ssInfo.z) * (vec3(1.0) - smoothstep(vec3(0.3), vec3(0.6), abs(hA - aMean)));
+                    vec3 kB = vec3(u_ssInfo.z) * (vec3(1.0) - smoothstep(vec3(0.3), vec3(0.6), abs(hB - bMean)));
+                    vec3 qa = floor(clamp(mix(rA, hA, kA), vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
+                    vec3 qb = floor(clamp(mix(rB, hB, kB), vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
+                    color = vec4(raw.r, qa.x * 65536.0 + qa.y * 256.0 + qa.z, mix(raw.b, hS, kS), qb.x * 65536.0 + qb.y * 256.0 + qb.z);
+                } else if (pu.x >= 0.0 && pu.x <= 1.0 && pu.y >= 0.0 && pu.y <= 1.0) {
                     vec3 lo = raw.gba;
                     vec3 hi = raw.gba;
                     vec3 mean = vec3(0.0);

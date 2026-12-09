@@ -2,7 +2,7 @@
 
 # Code index: engine-Environment
 
-Back to the [code index](../code_index.md). 5 headers, 67 names.
+Back to the [code index](../code_index.md). 5 headers, 69 names.
 
 ## `engine/include/okay/Environment/WaterShading.hpp`
 
@@ -43,19 +43,21 @@ Back to the [code index](../code_index.md). 5 headers, 67 names.
 
 - `Params` struct, line 35: The few numbers a person sets. Everything else follows from them and the seed.
 - `Sample` struct, line 52: What the surface does at one place and time.
-- `Field` class, line 58
-- `SpectrumKind` enum, line 202: ---- The ocean from a wave spectrum (the "FFT ocean") -------------------------------------------------------------------
-- `SpectrumParams` struct, line 204
-- `PhillipsSpectrum` function, line 232: Phillips spectrum (variance density, m^4) at wave vector (kx, kz): A exp(-1 / (k L)^2) / k^4 cos^2(angle to the
-- `JonswapAlpha` function, line 242: JONSWAP's alpha and peak angular frequency from the wind and the fetch (Hasselmann et al. 1973's fit).
-- `JonswapPeak` function, line 246
-- `JonswapOmega` function, line 252: JONSWAP frequency spectrum S(w) (m^2 s): alpha g^2 / w^5 exp(-5/4 (wp / w)^4) gamma^r, r = exp(-(w - wp)^2 / (2 s^2
-- `JonswapSpectrum` function, line 262: JONSWAP over the wave-vector plane: S(w) (dw/dk) / k times the spreading D(theta) = (2 / pi) cos^2(theta) downwind
-- `SpectrumAt` function, line 271
-- `Fft` function, line 278: In-place radix-2 FFT of n (a power of two) complex values: sum_j x_j e^(sign 2 pi i j k / n), no scaling.
-- `OceanField` enum, line 298: The fields a cascade gives at each point of its grid (water-local metres, per metre or per second).
-- `OceanCascade` class, line 300
-- `Ocean` class, line 478: The whole sea from a spectrum: cascade 0 on the CPU's grid moves the mesh and floats things (the same Displace / At
+- `PatternFlow` struct, line 68: How the waves' pattern travels as a whole: the one sideways velocity (water-local metres per second of water time)
+- `PatternFlowFit` class, line 72
+- `Field` class, line 101
+- `SpectrumKind` enum, line 251: ---- The ocean from a wave spectrum (the "FFT ocean") -------------------------------------------------------------------
+- `SpectrumParams` struct, line 253
+- `PhillipsSpectrum` function, line 281: Phillips spectrum (variance density, m^4) at wave vector (kx, kz): A exp(-1 / (k L)^2) / k^4 cos^2(angle to the
+- `JonswapAlpha` function, line 291: JONSWAP's alpha and peak angular frequency from the wind and the fetch (Hasselmann et al. 1973's fit).
+- `JonswapPeak` function, line 295
+- `JonswapOmega` function, line 301: JONSWAP frequency spectrum S(w) (m^2 s): alpha g^2 / w^5 exp(-5/4 (wp / w)^4) gamma^r, r = exp(-(w - wp)^2 / (2 s^2
+- `JonswapSpectrum` function, line 311: JONSWAP over the wave-vector plane: S(w) (dw/dk) / k times the spreading D(theta) = (2 / pi) cos^2(theta) downwind
+- `SpectrumAt` function, line 320
+- `Fft` function, line 327: In-place radix-2 FFT of n (a power of two) complex values: sum_j x_j e^(sign 2 pi i j k / n), no scaling.
+- `OceanField` enum, line 347: The fields a cascade gives at each point of its grid (water-local metres, per metre or per second).
+- `OceanCascade` class, line 349
+- `Ocean` class, line 537: The whole sea from a spectrum: cascade 0 on the CPU's grid moves the mesh and floats things (the same Displace / At
 
 ## `engine/include/okay/Environment/Weather.hpp`
 

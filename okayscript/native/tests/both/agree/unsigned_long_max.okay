@@ -1,0 +1,1 @@
+unsigned long u = 18446744073709551615; print(u); print(u / 2)

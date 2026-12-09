@@ -681,18 +681,21 @@ int main() {
                 Scene ls{"lod rows"};
                 const Mesh ball = Mesh::Sphere(0.5f, 32);
                 std::vector<LODGroup*> groups;
-                for (int i = 0; i < 24; ++i) {
-                    GameObject* go = ls.CreateGameObject("Ball");
-                    auto* mr = go->AddComponent<MeshRenderer>();
+                // A ball with its own LOD Group chosen by screen size, with round switch points for the test: below 8 %,
+                // 4 % and 2 % of the view's height.
+                auto lodBall = [&ball](Scene& into) {
+                    auto* mr = into.CreateGameObject("Ball")->AddComponent<MeshRenderer>();
                     mr->mesh = ball;
                     mr->castShadows = false;
-                    auto* g = go->AddComponent<LODGroup>();
+                    auto* g = mr->gameObject->AddComponent<LODGroup>();
                     g->Generate(mr->mesh);
                     g->useScreenSize = true; g->cullScreen = 0.0f; g->cullDistance = 0.0f;
-                    // Round switch points for the test: below 8 %, 4 % and 2 % of the view's height.
                     for (std::size_t k = 0; k < g->levels.size(); ++k) g->levels[k].screenSize = 0.08f / (float)(1 << k);
-                    groups.push_back(g);
-                    go->transform->localPosition = Vec3{(float)(i % 12) * 0.8f - 4.4f, 0.0f, i < 12 ? 0.0f : -60.0f};
+                    return g;
+                };
+                for (int i = 0; i < 24; ++i) {
+                    groups.push_back(lodBall(ls));
+                    groups.back()->gameObject->transform->localPosition = Vec3{(float)(i % 12) * 0.8f - 4.4f, 0.0f, i < 12 ? 0.0f : -60.0f};
                 }
                 SunAndStart(ls);
                 const Vec3 eye{0, 1, 9};
@@ -733,13 +736,7 @@ int main() {
                 // Hysteresis: one ball, the camera walking out and back. The level is left farther out than it comes back,
                 // and a camera trembling inside that band changes nothing (without hysteresis it flips every frame).
                 Scene hs{"lod walk"};
-                GameObject* one = hs.CreateGameObject("Ball");
-                auto* omr = one->AddComponent<MeshRenderer>();
-                omr->mesh = ball; omr->castShadows = false;
-                auto* og = one->AddComponent<LODGroup>();
-                og->Generate(omr->mesh);
-                og->useScreenSize = true; og->cullScreen = 0.0f; og->cullDistance = 0.0f;
-                for (std::size_t k = 0; k < og->levels.size(); ++k) og->levels[k].screenSize = 0.08f / (float)(1 << k);
+                LODGroup* og = lodBall(hs);
                 SunAndStart(hs);
                 auto levelAt = [&](float z) {
                     const Vec3 e{0, 0, z};

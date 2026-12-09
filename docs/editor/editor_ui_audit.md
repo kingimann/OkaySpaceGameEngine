@@ -509,11 +509,18 @@ then passes) and each looked at. The other 9 came out byte for byte the same.
 Same owner request (2026-12-09, "fix the UI for my visual script and script editor"), group 4 of 6, the first of the Visual Script
 editor. Found by reading the code and the committed golden pictures; nothing here was seen in the real Windows editor.
 
-RESULTS_G4
+What was run (all three groups, on Linux, from a real CMake build of this branch with main merged in): `test_okayui_visual_script_app`
+555 checks, 0 failures; `test_okayui_visual_script_work` 67 checks, 0 failures; `test_vs_start` 303 checks, 0 failures;
+`test_vs_editor_model` 2061 checks, 0 failures; g++ and MinGW syntax checks of every changed Visual Script file. Narrow windows and
+150% were drawn by the tests (the standalone test font does not grow with the scale, so 150% shows the sizes, not the bigger words).
+
+Goldens redrawn, each one looked at: `visual_script_app` and `visual_script_app_palette` (the starter graph is spaced out and opens at
+65%, so a larger part of it shows; titles and sentences are no longer cut; the typed value ends inside its block; the status line says
+"Zoom 65%"); `visual_script_app_hosted` (the titles and the "not connected" band are whole, "1 wire", "1 warning", "Zoom 77%").
 
 | # | Where | Problem | Fix | Test |
 |---|---|---|---|---|
-| 101 | `shared/VisualScriptAppCanvas.cpp` `drawPalette`; `searchnav::WheelFirstRow`, `RevealRow`, `FirstRowClamp` (VS-01, VS-13) | The Blocks list could not be scrolled with the wheel: rows under its bottom were reached only with the arrow keys. The text under the list always described the highlighted row, even while the pointer was on another one. A cut row had no tooltip. | The list keeps its own first row. The wheel over it moves three rows a notch and stops at both ends; the keys keep the highlighted row in view; a thin bar on the right shows where the shown rows are. The description follows the row under the pointer. A cut row shows its whole name and topic in a tooltip. | `test_okayui_visual_script_app`: the wheel moves the first row by 3, back to 0, stops at the top and at the bottom; 30 Down keys keep the highlighted row in view; the scroll rules at their edges. At 1000 and 700 px, 100% and 150%. |
+| 101 | `shared/VisualScriptAppCanvas.cpp` `drawPalette`; `searchnav::WheelFirstRow`, `RevealRow`, `FirstRowClamp` (VS-01, VS-13) | The Blocks list could not be scrolled with the wheel, and its arrow keys did nothing either (they waited for `IsItemActive`, which a text field only is while pressed): rows under its bottom could not be reached. The text under the list always described the highlighted row, even while the pointer was on another one. A cut row had no tooltip. | The keys work while the search field has the keyboard (`IsItemFocused`). The list keeps its own first row. The wheel over it moves three rows a notch and stops at both ends; the keys keep the highlighted row in view; a thin bar on the right shows where the shown rows are. The description follows the row under the pointer. A cut row shows its whole name and topic in a tooltip. | `test_okayui_visual_script_app`: the wheel moves the first row by 3, back to 0, stops at the top and at the bottom; 30 Down keys keep the highlighted row in view; the scroll rules at their edges. At 1000 and 700 px, 100% and 150%. |
 | 102 | `shared/VisualScriptAppCanvas.cpp` (block title, sentence, setting, message band); `FitAt` (VS-02) | A block's words are drawn at the zoom's size but were cut by the UI font's size, and the title kept room for the widest badge. Zoomed out (the first view, 43%), titles that fitted were cut ("On Every Fr...", "Multiply Nu..."); zoomed in, a long title ran under the badge. | `FitAt(text, room, size)` measures at the drawn size (the shared `HierEllipsize`, whole UTF-8 characters). The title ends before its own badge. | `test_okayui_visual_script_app`: at 0.43 a title with room is kept whole (the old cut cut it); at 1.5 a long title ends inside its room. |
 | 103 | `editor/VisualScriptModel.hpp` `SeedStarterGraph` (VS-03) | A new graph's starter blocks overlapped: "Type in a Value" (Const) covered "Axis X", and at Spacious more of them touched. | The places are spaced for Spacious, the tallest density. Only new graphs change; saved graphs keep their places. | `test_okayui_visual_script_app`: no two of the 12 starter blocks overlap at Compact, Comfortable and Spacious, at 100% and 150%, in a 1000 and a 700 px window. |
 | 104 | `shared/VisualScriptAppCanvas.cpp` `fitBox`; `FrameAllZoomFloor`; `shared/VisualScriptApp.cpp` status line (VS-04) | Frame All showed the starter graph at 43%: the words were about 7 px tall and could not be read. The status line's last number was a bare "43%". | Frame All never goes under 65% (at 150%, the same size on screen). A graph too big for that keeps its leftmost block, where the flow starts, in view; the person pans to the rest. The status line says "Zoom 65%". | `test_okayui_visual_script_app`: Frame All on the starter graph gives at least the floor and its leftmost block is on the canvas, in every window and scale above. |
@@ -525,7 +532,7 @@ RESULTS_G4
 
 Group 5 of 6.
 
-RESULTS_G5
+What was run: see batch 22. No golden changed for this group alone beyond the counts in `visual_script_app_hosted`.
 
 | # | Where | Problem | Fix | Test |
 |---|---|---|---|---|
@@ -540,7 +547,7 @@ RESULTS_G5
 
 Group 6 of 6.
 
-RESULTS_G6
+What was run: see batch 22. No golden shows the menus or the start cards; they were looked at in pictures made by the tests.
 
 | # | Where | Problem | Fix | Test |
 |---|---|---|---|---|

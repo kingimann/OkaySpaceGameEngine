@@ -2221,16 +2221,9 @@ int main() {
             std::printf("  (no compute here: the FFT ocean was not run)\n");
         }
 
-        TEST_STEP("water: TAA follows the water's own motion (a moving sea leaves no smear; the motion picture holds the surface)");
-        {
-            // A sea of still waves (wave speed 0: a fixed pattern of foam and glints) carried sideways 0.12 m a frame, seen
-            // from above at an angle against the empty sky (nothing behind it in the motion picture). With TAA the frame
-            // must stay as close to the same frame without anti-aliasing as when the sea stands still: the history follows
-            // the surface. Without the water's motion the history was read where the sea was, and its pattern smeared.
-            const int W = 160, H = 96;
-            const Vec3 eye{0.0f, 7.0f, 7.0f};
-            const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-            Scene sc{"moving sea"};
+        // A sea of still waves (wave speed 0: a fixed pattern of foam and glints) under a sun, no sky and no tone mapping:
+        // the scene of the two steps below, which carry it sideways. Gives the sea's object.
+        auto stillSea = [](Scene& sc) {
             GameObject* go = sc.CreateGameObject("Sea");
             auto* w = go->AddComponent<Water>();
             w->size = 60.0f; w->resolution = 96;
@@ -2245,6 +2238,20 @@ int main() {
             sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
             sc.renderSettings.skybox = false;
             sc.renderSettings.tonemap = false;
+            return go;
+        };
+
+        TEST_STEP("water: TAA follows the water's own motion (a moving sea leaves no smear; the motion picture holds the surface)");
+        {
+            // A sea of still waves (wave speed 0: a fixed pattern of foam and glints) carried sideways 0.12 m a frame, seen
+            // from above at an angle against the empty sky (nothing behind it in the motion picture). With TAA the frame
+            // must stay as close to the same frame without anti-aliasing as when the sea stands still: the history follows
+            // the surface. Without the water's motion the history was read where the sea was, and its pattern smeared.
+            const int W = 160, H = 96;
+            const Vec3 eye{0.0f, 7.0f, 7.0f};
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            Scene sc{"moving sea"};
+            GameObject* go = stillSea(sc);
             sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
             const SceneRenderer::ScreenSettings keepS = wsc->Screen();
             const float black[4] = {0, 0, 0, 1};
@@ -2289,20 +2296,7 @@ int main() {
             const Vec3 eye{0.0f, 7.0f, 7.0f};
             const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
             Scene sc{"blurred sea"};
-            GameObject* go = sc.CreateGameObject("Sea");
-            auto* w = go->AddComponent<Water>();
-            w->size = 60.0f; w->resolution = 96;
-            w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
-            w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f; w->waveCount = 6;
-            w->waveSpeed = 0.0f;
-            w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
-            w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
-            GameObject* sun = sc.CreateGameObject("Sun");
-            auto* l = sun->AddComponent<Light>();
-            l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
-            sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
-            sc.renderSettings.skybox = false;
-            sc.renderSettings.tonemap = false;
+            GameObject* go = stillSea(sc);
             sc.renderSettings.post.motionBlurShutter = 0.5f;
             sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
             const SceneRenderer::ScreenSettings keepS = wsc->Screen();

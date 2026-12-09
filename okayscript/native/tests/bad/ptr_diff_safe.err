@@ -1,0 +1,1 @@
+bad/ptr_diff_safe.okay:4:14: error OS2009: pointer arithmetic needs an `unsafe` block

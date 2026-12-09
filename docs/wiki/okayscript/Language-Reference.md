@@ -483,7 +483,8 @@ OkayScript has exactly these names (since 2026-12-04, before which the types wer
 A type word cannot be the name of a variable declared right after another type word: `long signed = 1` is read as
 the type `long signed` and refused (OS2001 "unknown name \`long signed\`"). Pick another name.
 
-`void` is not a type of value (OS2002); `ptr<void>` is **Planned** (OS2011). `dynamic` is **Implemented** (okay.dynamic, [Data Types](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)).
+`void` is not a type of value (OS2002), except in `ptr<void>`, a pointer to memory of no known type
+([Memory Management](Memory-Management#unsafe-and-raw-pointers), design note 116). `dynamic` is **Implemented** (okay.dynamic, [Data Types](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)).
 
 ## Operators and precedence
 
@@ -539,6 +540,10 @@ Rules for the operands:
   must be a whole number (a float is OS2012); `&= |= ^=` take a value of the place's type, the shifts a count of any
   integer type, with the checks of `<<` and `>>` (a constant count past the width is OS2015, a run-time one panics).
   The operator is written with nothing between its characters (`a & = b` is OS1002).
+- **Bit functions** (**Implemented** in the native compiler, design note 116): what has no operator is in okay.math:
+  `math.CountOnes(x)`, `math.LeadingZeros(x)`, `math.TrailingZeros(x)`, `math.RotateLeft(x, n)`,
+  `math.RotateRight(x, n)`, `math.SwapBytes(x)`, for every integer type
+  ([Standard Library Reference](Standard-Library-Reference#built-in-functions-compiler-intrinsics)).
 - **Optionals** `??`, `?.` need a `T?` on the left (OS2002).
 - **Structs** have operators only through methods with fixed names: `Plus` (`+`), `Minus` (`-`), `Times` (`*`),
   `Divide` (`/`), `Remainder` (`%`), `Negate` (unary `-`), `Equals` (`==`, `!=`), `Compare` (`<`, `<=`, `>`, `>=`; it
@@ -1175,7 +1180,7 @@ Status: **Implemented**.
 
 These need an `unsafe { }` block or an `unsafe` function (OS2009 otherwise): `&x` (address of a variable, field,
 element), `*p` (read or write through a pointer), `p[i]`, `p[a..b]` (a slice from a pointer), `p + n`, `p - n` (in
-elements), `as` between pointers and integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
+elements), `q - p` (the elements between two pointers of one type), `as` between pointers and integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
 `CleanupAt`, and the raw system calls `sys.Syscall0` to `sys.Syscall6` of `okay.arch.linux_x64`. Holding or copying a
 pointer needs no `unsafe`. Round E8: slices, `ref` parameters, `math.Bits` and `export "C"` lists do most of what
 pointers were used for, without `unsafe` ([Safe forms instead of pointers](Memory-Management#safe-forms-instead-of-pointers)).

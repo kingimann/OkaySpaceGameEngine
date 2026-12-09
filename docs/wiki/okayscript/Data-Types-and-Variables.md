@@ -220,6 +220,63 @@ true
 A float is refused (OS2002, or OS2124 for the generic functions); `math.Narrow` is for whole numbers (a float to a
 whole number is `x as T`, which stops at the type's limits).
 
+### Bit functions
+
+Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); the script VM does
+not have them.
+
+Besides the operators `& | ^ ~ << >>`, okay.math has the bit operations that are one instruction on a CPU, for
+every integer type, in the value's own width:
+
+| Call | Gives |
+|---|---|
+| `math.CountOnes(x)` | how many bits are 1, an `int` |
+| `math.LeadingZeros(x)` | the 0 bits above the highest 1 bit, an `int` (the width for 0: 8, 16, 32 or 64) |
+| `math.TrailingZeros(x)` | the 0 bits below the lowest 1 bit, an `int` (the width for 0) |
+| `math.RotateLeft(x, n)`, `math.RotateRight(x, n)` | the bits turned round by `n` places; what leaves one end comes in at the other. `n` is taken modulo the width, so a negative `n` turns the other way |
+| `math.SwapBytes(x)` | the bytes in the opposite order (a 4-byte big-endian number read on a little-endian machine) |
+
+On ARM64 each is one or two instructions (`clz`, `rbit`, `rev`, `ror`, and `cnt` for the count of ones). On x86-64
+the rotates and the byte swap are one instruction, the zero counts are `bsr`/`bsf` with a fix for 0, and the count
+of ones is about twenty plain instructions with no loop: the `popcnt` instruction is not in every x86-64 processor,
+and a compiled program must run on all of them. With constant arguments the result is worked out while compiling.
+
+```okayscript run
+import okay.math
+
+unsigned int flags = 0x00F0
+print(math.CountOnes(flags))
+print(math.LeadingZeros(flags))
+print(math.TrailingZeros(flags))
+print(math.RotateLeft(flags, 28))
+print(math.RotateRight(flags, 4))
+
+unsigned char b = 0x81
+print(math.RotateLeft(b, 1))
+print(math.LeadingZeros(b))
+
+unsigned int big = 0x11223344
+print(math.SwapBytes(big) == 0x44332211)
+
+long none = 0
+print(math.TrailingZeros(none))
+const assert(math.CountOnes(255) == 8, "worked out while compiling")
+```
+
+```output
+4
+24
+4
+15
+15
+3
+0
+true
+64
+```
+
+A float or a `bool` is refused (OS2002).
+
 ## Mixing integer types
 
 Status: **Implemented**.

@@ -86,6 +86,9 @@ These are handled by the compiler itself; they are not in any `.okay` file. **Im
 | `math.Sqrt(x)` | square root of a `float` or `double`, correctly rounded (one CPU instruction) | OS2002 for an integer |
 | `math.Floor(x)` | the largest whole number not above `x` (`float` or `double`; -0.0, NaN and infinities are returned unchanged) | |
 | `math.AddOverflows(a, b)`, `SubOverflows`, `MulOverflows`, `DivOverflows` | whether the exact result of `a + b` (`-`, `*`, `/`) is no value of the operands' integer type, a `bool` (design note 116; the CPU's overflow or carry flag for 64-bit operands) | OS2002 for a float or two different types |
+| `math.CountOnes(x)`, `math.LeadingZeros(x)`, `math.TrailingZeros(x)` | design note 116: how many bits of a whole number are 1; how many 0 bits are above its highest 1 bit; below its lowest 1 bit (the type's width for 0). An `int`. One or two CPU instructions where the CPU has them | OS2002 for a float or a `bool` |
+| `math.RotateLeft(x, n)`, `math.RotateRight(x, n)` | the bits of a whole number turned round by `n` places, in its own width; `n` is any whole number, taken modulo the width (a negative `n` turns the other way). One instruction for 32 and 64 bits | OS2002 |
+| `math.SwapBytes(x)` | the bytes of a whole number in the opposite order (big-endian to little-endian and back) | OS2002 |
 | `math.MinValue<T>()`, `math.MaxValue<T>()` | the smallest and largest value of an integer type, constants (design note 116) | OS2002 for another type |
 | `math.Narrow<To>(x)` | a whole number as another integer type, `None` when `To` does not have that value (design note 116) | OS2002 for a float; OS2056 without `<To>` |
 | `math.WrappingAdd`, `math.WrappingSub`, `math.WrappingMul` | **Removed** (round E1): the operators `a +% b`, `a -% b`, `a *% b` of the language do this (OS2109 names the operator) | OS2109 |
@@ -713,6 +716,8 @@ target.
 | `AddOverflows`, `SubOverflows`, `MulOverflows`, `DivOverflows` | `math.AddOverflows(a, b) -> bool` (two whole numbers of one type) | design note 116, compiler intrinsics: whether `a + b` (`-`, `*`, `/`) has no value in the operands' type. For 64-bit operands the CPU's overflow or carry flag of the operation itself; a constant when both operands are |
 | `MinValue`, `MaxValue` | `math.MinValue<T>() -> T`, `math.MaxValue<T>() -> T` (an integer type) | design note 116, compiler intrinsics: the smallest and the largest value of `T`, constants (`math.MaxValue<short>()` is 32767) |
 | `Narrow` | `math.Narrow<To>(x) -> To?` (`x` and `To` whole-number types) | design note 116: `x` as a `To` when `To` has that value, else `None` (`x as To` keeps the low bits without a word). Its body is `NarrowFrom<To, From>` |
+| `CountOnes`, `LeadingZeros`, `TrailingZeros` | `math.CountOnes(x) -> int` (any integer type) | design note 116, compiler intrinsics ([above](#built-in-functions-compiler-intrinsics)): bit counts in the value's own width; `LeadingZeros` and `TrailingZeros` of 0 are the width |
+| `RotateLeft`, `RotateRight`, `SwapBytes` | `math.RotateLeft(x, n) -> T`, `math.SwapBytes(x) -> T` | design note 116, compiler intrinsics: the bits turned round by `n` modulo the width; the bytes reversed. Worked out while compiling for constants |
 | `Trunc`, `Ceil` | `function Trunc<T: Floating>(T x) -> T` | round toward zero / up |
 | `Round` | `function Round<T: Floating>(T x) -> T` | nearest whole number, halves away from zero (as C's `round`) |
 | `RoundEven` | `function RoundEven<T: Floating>(T x) -> T` | design note 82: nearest whole number, halves to the **even** one (IEEE 754 roundToIntegralTiesToEven; C's `nearbyint`/`rint` in the default rounding mode): 0.5 and -0.5 give 0.0 and -0.0, 1.5 and 2.5 give 2.0; infinities and whole numbers stay, a NaN comes back quiet |

@@ -3630,6 +3630,61 @@ private:
         return R(Bin(Op::Shr, a, b, false, !uns));  // >>: arithmetic for signed values, logical for unsigned
     }
 
+    // One Op::Bit instruction (tools/okaycodegen/ir/ir.hpp): a bit count, a byte swap or a rotate.
+    int BitInst(Inst::BitOp k, Operand a, Operand b = Operand(), int width = 8) {
+        Inst in;
+        in.op = Op::Bit;
+        in.extra = okaycodegen::makeBitExtra(k, width);
+        in.dst = NewReg();
+        in.a = a;
+        in.b = b;
+        return Emit(in).dst;
+    }
+    // math.CountOnes, LeadingZeros, TrailingZeros, SwapBytes, RotateLeft, RotateRight (design note 116.7). Op::Bit works
+    // on 64 bits (and rotates 32); a narrower value is first made a plain 64-bit number of its bits (zero-extended),
+    // and the counts corrected for the width:
+    //   leading zeros of w bits  = those of the 64-bit number, less the 64 - w it gained
+    //   trailing zeros of w bits = those of the number with bit w set, so 0 gives w
+    //   bytes swapped            = the 64-bit swap, moved down from the top
+    //   8 and 16 bit rotates     = two shifts and an OR on the zero-extended value (the count mod the width)
+    Operand BitFunction(const Expr& e) {
+        const Type* t = e.kids[1]->ty;
+        Operand x = Value(*e.kids[1]);
+        Operand n = e.kids.size() > 2 ? Value(*e.kids[2]) : Operand();
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const int w = t->size, bits = w * 8;
+        const bool wide = w == 8;
+        auto zext = [&]() { return wide ? x : R(Mov(x, w, true)); };
+        switch (e.builtin) {
+        case kCountOnes: return R(BitInst(Inst::BitOp::Popcnt, zext()));
+        case kLeadingZeros: {
+            int c = BitInst(Inst::BitOp::Clz, zext());
+            return wide ? R(c) : R(Bin(Op::Sub, R(c), I(64 - bits)));
+        }
+        case kTrailingZeros:
+            if (wide) return R(BitInst(Inst::BitOp::Ctz, x));
+            return R(BitInst(Inst::BitOp::Ctz, R(Bin(Op::Or, zext(), I(std::int64_t{1} << bits)))));
+        case kSwapBytes: {
+            if (w == 1) return x;
+            int s = BitInst(Inst::BitOp::Bswap, x);
+            if (wide) return R(s);
+            return Fit(Bin(Op::Shr, R(s), I(64 - bits)), t);
+        }
+        default: break;
+        }
+        const bool left = e.builtin == kRotateLeft;
+        if (w >= 4) {
+            int r = BitInst(left ? Inst::BitOp::Rotl : Inst::BitOp::Rotr, w == 4 ? zext() : x, n, w);
+            return w == 4 ? Fit(r, t) : R(r);
+        }
+        Operand z = zext();
+        int by = Bin(Op::And, n, I(bits - 1));
+        int back = Bin(Op::And, R(Bin(Op::Sub, I(bits), R(by))), I(bits - 1));
+        int hi = Bin(left ? Op::Shl : Op::Shr, z, R(by));
+        int lo = Bin(left ? Op::Shr : Op::Shl, z, R(back));
+        return Fit(Bin(Op::Or, R(hi), R(lo)), t);
+    }
+
     // math.AddOverflows(a, b) and the like (design note 116.5): 1 when the exact result is no value of the operands'
     // type. Under 8 bytes both operands are exact in 64 bits, so is the result, and it fits when cutting it back to
     // the type changes nothing. For 8 bytes the code generator reads the flags of the operation itself (Op::Bit:
@@ -4333,6 +4388,16 @@ private:
         const Expr& r = *e.kids[1];
         const std::string& op = e.op;
         if (e.builtin == kVecOp) return VecCall(e);
+        if (e.builtin == kPtrDiff) {
+            // `q - p` (design note 116.6): the bytes between them over the element's size (a signed division: the
+            // optimizer makes it a shift for a power of two; the bytes are a whole number of elements)
+            Operand a = Value(l);
+            Operand b = Value(r);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            const int size = l.ty->elem->size;
+            int bytes = Bin(Op::Sub, a, b);
+            return size == 1 ? R(bytes) : R(Bin(Op::Div, R(bytes), I(size)));
+        }
         if (op == "&&" || op == "||") {
             int res = NewReg();
             Operand a = Value(l);
@@ -4662,6 +4727,7 @@ private:
             return R(SymAddr(okaycodegen::kTraceGlobal));
         }
         if (e.builtin >= kAddOverflows && e.builtin <= kDivOverflows) return IntOverflows(e);
+        if (e.builtin >= kCountOnes && e.builtin <= kSwapBytes) return BitFunction(e);
         if (e.builtin == kMathSqrt || e.builtin == kMathFloor) {
             Operand v = Value(*e.kids[1]);
             const int w = e.kids[1]->ty->size;

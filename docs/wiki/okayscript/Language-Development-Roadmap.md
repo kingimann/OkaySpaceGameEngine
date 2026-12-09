@@ -15,6 +15,19 @@ safety holes or wrong-code bugs that are being fixed first. The work order there
 that runs the same programs through both the native compiler and the VM, then one lexer, one number model, one parser
 and one checker for both sides, then the library and language gaps.
 
+**Language and systems gaps closed on 2026-12-09** (design note 116; native compiler, on linux-x64, the windows-x64
+stand-ins and the linux-arm64 simulator; none of it is in the script VM yet, so the tracker rows stay Incomplete):
+the bit assignments `<<= >>= &= |= ^=` ([Language Reference](Language-Reference#operators-and-precedence)); named
+loops, `rows: for ..` with `break rows` and `continue rows`
+([Functions and Control Flow](Functions-and-Control-Flow#named-loops)); type aliases, `type Name = Existing`
+([Data Types](Data-Types-and-Variables#type-aliases)); checks while compiling, `const assert(condition, "message")`
+([Data Types](Data-Types-and-Variables#checks-while-compiling-const-assert)); checked and saturating whole-number
+arithmetic and `math.Narrow` ([Data Types](Data-Types-and-Variables#checked-and-saturating-arithmetic)); `ptr<void>`
+and pointer differences ([Memory Management](Memory-Management#unsafe-and-raw-pointers)); the bit functions
+`math.CountOnes`, `LeadingZeros`, `TrailingZeros`, `RotateLeft`, `RotateRight`, `SwapBytes`
+([Data Types](Data-Types-and-Variables#bit-functions)). **Planned** from the same list, not started: the VM side of
+each; `popcnt`/`lzcnt` on x86-64 behind a CPU level; an alias inside a function; `break` with a value.
+
 **Contents**
 
 - [Where things stand (2026-12-06)](#where-things-stand-2026-12-06)
@@ -208,7 +221,7 @@ in priority order. State on 2026-12-04:
 | 1 | C interop (`export "C"`, `extern "C"`, `--emit obj`) | **Done** on all three targets as objects |
 | 2 | Windows x64 and ARM64 targets | **Done** (Experimental on real hardware) |
 | 3 | `okay.math` | **Done**; speed about 2.1x the C library in wall clock (goal 2x) |
-| 4 | Wrapping and checked integer operations per operation | **Partly**: the wrapping operators `+%`, `-%`, `*%` (round E1; they replaced `math.Wrapping*`); checked operations that return an overflow flag do not |
+| 4 | Wrapping and checked integer operations per operation | **Done** in the native compiler: the wrapping operators `+%`, `-%`, `*%` (round E1; they replaced `math.Wrapping*`); since 2026-12-09 `math.CheckedAdd` and the like (a `T?`), `math.SaturatingAdd` and the like, `math.AddOverflows` and the like (a `bool`, from the CPU's flags for 64-bit operands) and `math.Narrow<To>(x)` (design note 116) |
 | 5 | Methods on structs, field starting values | **Done** |
 | 6 | Enums with data, `match` with coverage check | **Done** |
 | 7 | Generics, constraints `T: I` | **Done** |

@@ -766,6 +766,17 @@ private:
             const i128 a = ReadInt(Eval(*e.kids[1]).data(), t), b = ReadInt(Eval(*e.kids[2]).data(), t);
             return Bool(IntIntrinsicValue(e.builtin, t->size, t->isSigned, a, b) != 0);
         }
+        case kCountOnes: case kLeadingZeros: case kTrailingZeros: case kSwapBytes: case kRotateLeft:
+        case kRotateRight: {  // design note 116.7
+            const Type* t = Eff(*e.kids[1]);
+            const i128 x = ReadInt(Eval(*e.kids[1]).data(), t);
+            const bool rotate = e.builtin == kRotateLeft || e.builtin == kRotateRight;
+            const i128 n = rotate ? ReadInt(Eval(*e.kids[2]).data(), Eff(*e.kids[2])) : 0;
+            const Type* rt = e.ty;
+            Bytes out(static_cast<std::size_t>(rt->size), 0);
+            WriteInt(out.data(), rt->size, IntIntrinsicValue(e.builtin, t->size, t->isSigned, x, n));
+            return out;
+        }
         case kPanic: Stop(e, "it panics: " + (e.kids.size() > 1 ? e.kids[1]->text : std::string()));
         case kCleanupAt: Eval(*e.kids[1]); return Bytes();  // nothing to give back while compiling
         case kStrLength:

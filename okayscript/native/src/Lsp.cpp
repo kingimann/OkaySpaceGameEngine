@@ -1555,6 +1555,13 @@ private:
                         items.push_back({"SubOverflows", 3, "function SubOverflows<T: Integer>(T a, T b) -> bool"});
                         items.push_back({"MulOverflows", 3, "function MulOverflows<T: Integer>(T a, T b) -> bool"});
                         items.push_back({"DivOverflows", 3, "function DivOverflows<T: Integer>(T a, T b) -> bool"});
+                        // design note 116.7: the bit functions
+                        items.push_back({"CountOnes", 3, "function CountOnes<T: Integer>(T x) -> int   // how many bits are 1"});
+                        items.push_back({"LeadingZeros", 3, "function LeadingZeros<T: Integer>(T x) -> int   // the width for 0"});
+                        items.push_back({"TrailingZeros", 3, "function TrailingZeros<T: Integer>(T x) -> int   // the width for 0"});
+                        items.push_back({"RotateLeft", 3, "function RotateLeft<T: Integer>(T x, int n) -> T   // n modulo the width"});
+                        items.push_back({"RotateRight", 3, "function RotateRight<T: Integer>(T x, int n) -> T"});
+                        items.push_back({"SwapBytes", 3, "function SwapBytes<T: Integer>(T x) -> T   // the bytes in the opposite order"});
                         items.push_back({"MinValue", 3, "function MinValue<T: Integer>() -> T"});
                         items.push_back({"MaxValue", 3, "function MaxValue<T: Integer>() -> T"});
                         items.push_back({"Narrow", 3, "function Narrow<To: Integer>(x) -> To?   // None when x is not a value of To"});

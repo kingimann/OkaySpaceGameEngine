@@ -9737,3 +9737,62 @@ tests keep it so: `bad/float_literal_right_*`.
 - **Not done.** Checked shift, negate and remainder; a checked float to integer conversion; the debug build's
   overflow panics through the flags (it would shorten them; kept for a change of its own with the benchmarks); the
   VM side.
+
+### 116.6 Pointer gaps: `ptr<void>`, pointer minus pointer, comparisons (tracker rows Y-2, Y-3)
+
+- **`ptr<void>`.** A pointer to memory of no known type, C's `void*`: `Resolve` makes it `PtrTo(voidT)` (`void`
+  stays no type of value anywhere else). It is held, passed, returned, kept in fields, compared, and cast to and
+  from `ptr<T>` and whole numbers with `as` in `unsafe` (the existing pointer casts). No conversion happens by
+  itself in either direction (`ptr<void> w = p` is OS2002): the cast is the place the reader sees the type change.
+  What needs the pointed-at type is OS2263 through `NotThroughVoid`: `*p`, `p[i]`, `p[a..b]`, `p + n`, `p += n`,
+  `q - p`. Nothing changes in the lowering (a pointer is 8 bytes whatever it points at) or in the debug
+  information checks (`check_dwarf`, `check_pdb` pass on the test program).
+- **`q - p`.** Two pointers of one type, in `unsafe` (it is pointer arithmetic): how many elements `q` is after `p`,
+  a `long`, negative when `q` is first. `kPtrDiff` on the Binary; `Lower.cpp` subtracts the addresses and divides
+  by the element's size (signed; the optimizer makes it a shift for a power of two; no division for one byte).
+  Two pointer types are OS2002, two pointers added OS2012, an element type of no bytes OS2012. That both point into
+  one array is the unsafe code's promise, as for every pointer use. Not run by the compile-time evaluator.
+- **Comparisons.** `== != < <= > >=` on two pointers of one type were already accepted (the audit's row said not);
+  they compare addresses as unsigned numbers and need no `unsafe` (nothing is read). Now tested; two pointer types
+  are OS2012.
+- **Tests** (the `ptr<void>` ones seen failing first with OS2011 "not in the language yet"): `run/pointer_gaps`
+  (distances in `int`, `long`, 3-byte struct and byte elements; every comparison; `ptr<void>` as a parameter, a
+  field, a result of casts, through the allocator; `ptr<ptr<void>>`), fifteen refusal tests. By hand: an object with
+  `ptr<void>` in `extern "C"` and `export "C"` signatures compiles.
+- **Not done.** A `null` word; comparing a pointer with a literal 0; the library's raw-memory functions still take
+  `ptr<unsigned char>`.
+
+### 116.7 Bit functions: `math.CountOnes`, `LeadingZeros`, `TrailingZeros`, `RotateLeft`, `RotateRight`, `SwapBytes` (tracker row Y-8)
+
+- **Names.** Plain words for what each gives: the count of 1 bits, the zeros above and below, the bits turned
+  round, the bytes swapped. For every integer type, in the value's own width. The counts give an `int`; the others
+  the operand's type. `LeadingZeros` and `TrailingZeros` of 0 are the width; a rotate's count is any whole number,
+  taken modulo the width (so a negative one turns the other way, and no count panics).
+- **Compiler.** `MathIntrinsic` (OS2002 for a float or `bool`; OS2124 on a type parameter without `math.Integer`);
+  constants fold in the checker and the compile-time evaluator runs them, both through `IntIntrinsicValue`.
+- **Code** (`BitFunction` in `Lower.cpp`, `Op::Bit` of 116.5). `Op::Bit` counts and swaps 64 bits and rotates 64 or
+  32; a narrower value is zero-extended first and the answer corrected: leading zeros less the `64 - w` gained,
+  trailing zeros of the value with bit `w` set (so 0 gives `w`), the 64-bit byte swap moved down from the top, 8 and
+  16 bit rotates as two shifts and an OR.
+  - AArch64 (base instruction set, Arm ARM C6.2 and C7.2): `clz`; `rbit` + `clz`; `rev`; `rorv` (left is right by
+    the negated count); the count of ones is `fmov` to a vector register, `cnt` per byte, `addv`, `fmov` back.
+  - x86-64 (Intel SDM vol. 2): `bswap`, `rol`/`ror` by `cl` or a constant (the 32-bit forms for `int`); `bsr`/`bsf`
+    with `cmovz` for the 0 case (their result is undefined for 0) and `xor 63` to turn an index into a count. The
+    target baseline decides the rest: `popcnt`, `lzcnt` and `tzcnt` are CPUID feature bits that the first x86-64
+    processors lack, the compiler has no CPU feature switch, and every other instruction it emits is in the
+    baseline (SSE2 at most, note 61), so the count of ones is the in-word parallel sum: pairs, fours, bytes, then
+    one multiply adds the bytes (20 instructions, no branch, no table). A `popcnt` path behind a feature switch
+    is listed as not done.
+  - The optimizer folds constant operands (`foldBit`), shares equal ones and moves invariant ones out of loops.
+- **Tests.** `run/bit_functions`: every function on 11 to 14 values of each of the eight integer types (edges, bit
+  patterns), each value rotated both ways by 14 counts (0, in range, the width, past it, negative): 3,207 lines
+  against exact integers from a script outside the repository; the values come from module variables so the
+  instructions run. Then constants (`const`, seven `const assert`s), a function run by the compile-time evaluator
+  and again at run time, a hash step. The same output with `--release` and `--no-opt` on linux-x64 and with
+  `--release` in the simulator and the stand-ins. Five refusal tests. The run test was written before the code but
+  first run after it (one build for 116.6 and 116.7, the build queue being long), so it was not seen failing.
+- **Written from** the definitions of the operations, the Intel SDM vol. 2 and the Arm ARM instruction pages named
+  above, and the parallel bit count as a general method (Warren, "Hacker's Delight", chapter 5; no code taken).
+- **Possible IP conflicts for 116 as a whole:** none found. No data tables, no other project's code or names.
+- **Not done.** `popcnt`/`lzcnt`/`tzcnt` behind a CPU feature switch; a bit reverse; one-instruction 8 and 16 bit
+  rotates; runs on real Windows and ARM64 hardware (the simulator and the stand-ins only); the VM side.

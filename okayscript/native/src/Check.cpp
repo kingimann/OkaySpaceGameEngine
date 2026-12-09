@@ -901,6 +901,14 @@ private:
         return t->kind == Type::Kind::Int || t->kind == Type::Kind::Float || t->kind == Type::Kind::Bool ||
                t->kind == Type::Kind::Ptr || t->kind == Type::Kind::CFunc;
     }
+    // Design note 116.6: nothing can be read, written or stepped over through a `ptr<void>`, since what it points at has
+    // no type and so no size: OS2263, naming what was tried.
+    void NotThroughVoid(const Type* t, int line, int col, const std::string& what) {
+        if (t->kind == Type::Kind::Ptr && t->elem == voidT)
+            Fail("OS2263", line, col,
+                 what + " needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first "
+                 "(`p as ptr<T>`)");
+    }
     void NeedCPointerValue(const Type* t, int line, int col) {
         if (!CPointerValue(t))
             Fail("OS2041", line, col,
@@ -1158,8 +1166,8 @@ private:
             return ArrayOf(el, static_cast<long long>(n));
         }
         if (r.kind == TypeRef::Kind::Ptr) {
-            if (r.elem->kind == TypeRef::Kind::Named && r.elem->name == "void")
-                Fail("OS2011", r.elem->line, r.elem->col, "`ptr<void>` is not in the language yet (stage 5)");
+            // `ptr<void>` (design note 116.6): a pointer to memory of no known type. `void` is a type only here.
+            if (r.elem->kind == TypeRef::Kind::Named && r.elem->name == "void" && r.elem->args.empty()) return PtrTo(voidT);
             return PtrTo(Resolve(*r.elem, ms));
         }
         std::string n = r.name;
@@ -4706,6 +4714,7 @@ private:
                 if (WrapOpName(op) && !t->IsInt())
                     FailAt("OS2012", target, "`" + s.op + "` wraps whole numbers, found " + t->name);
                 if (t->kind == Type::Kind::Ptr && (op == "+" || op == "-")) {
+                    NotThroughVoid(t, s.opLine, s.opCol, "pointer arithmetic");
                     NeedUnsafe(s.line, s.col, "pointer arithmetic");
                     const Type* rt = Check(*s.expr, nullptr);
                     if (!rt->IsInt()) FailAt("OS2002", *s.expr, "expected an integer, found " + rt->name);
@@ -6454,6 +6463,7 @@ private:
             Consume(*e.kids[0], false);
             Expr& ix = *e.kids[1];
             if (bt->kind == Type::Kind::Ptr) {
+                NotThroughVoid(bt, e.line, e.col, "indexing (`p[i]`)");
                 NeedUnsafe(e.line, e.col, "indexing a pointer");
                 const Type* it = Check(ix, nullptr);
                 if (!it->IsInt()) FailAt("OS2002", ix, "expected an integer, found " + it->name);
@@ -6486,6 +6496,7 @@ private:
         case ExprKind::Slice: {
             const Type* bt = Check(*e.kids[0], nullptr);
             if (bt->kind == Type::Kind::Ptr) {  // round E6 (X22): `p[a..b]` in unsafe code, the slice of b - a items at p + a
+                NotThroughVoid(bt, e.line, e.col, "a slice (`p[a..b]`)");
                 if (unsafeDepth == 0)
                     Fail("OS2009", e.line, e.col, "a slice of a pointer (`p[a..b]`) needs an `unsafe` block: nothing checks "
                                                   "that the items are there");
@@ -6626,6 +6637,7 @@ private:
             NeedUnsafe(e.line, e.col, "`*`");
             const Type* t = Check(k, nullptr);
             if (t->kind != Type::Kind::Ptr) Fail("OS2012", e.line, e.col, "`*` needs a pointer, found " + t->name);
+            NotThroughVoid(t, e.line, e.col, "reading or writing through it (`*p`)");
             return t->elem;
         }
         // &x
@@ -6821,8 +6833,23 @@ private:
                 return ParamBinary(e, want);
             }
             if (a->kind == Type::Kind::Ptr && (op == "+" || op == "-")) {
+                NotThroughVoid(a, e.line, e.col, "pointer arithmetic");
                 NeedUnsafe(e.line, e.col, "pointer arithmetic");
                 const Type* b = Check(r, nullptr);
+                if (b->kind == Type::Kind::Ptr) {
+                    // `q - p` (design note 116.6): how many elements p is before q, a long (negative when q is first).
+                    // Both point into one array, which is the unsafe code's promise, as in every pointer use.
+                    if (op == "+") Fail("OS2012", e.line, e.col, "two pointers cannot be added (`q - p` is how far apart they are)");
+                    if (b != a)
+                        Fail("OS2002", e.line, e.col,
+                             "`-` between pointers needs two pointers of one type, found " + a->name + " and " + b->name);
+                    if (a->elem->kind == Type::Kind::Struct) Layout(a->elem->structId);
+                    if (a->elem->kind == Type::Kind::Enum) LayoutEnum(a->elem->enumId);
+                    if (a->elem->size == 0)
+                        Fail("OS2012", e.line, e.col, a->elem->name + " takes no bytes, so pointers to it are no distance apart");
+                    e.builtin = kPtrDiff;
+                    return i64;
+                }
                 if (!b->IsInt()) FailAt("OS2002", r, "expected an integer, found " + b->name);
                 return a;
             }
@@ -9172,6 +9199,34 @@ private:
                 e.value = IntIntrinsicValue(e.builtin, t->size, t->isSigned, a.value, b.value);
             }
             return boolT;
+        }
+        if (member == "CountOnes" || member == "LeadingZeros" || member == "TrailingZeros" || member == "SwapBytes" ||
+            member == "RotateLeft" || member == "RotateRight") {
+            // design note 116.7: the bit functions, for every integer type; the counts give an int, the others the
+            // operand's type; a rotate's count is any whole number, taken modulo the width
+            const bool rotate = member == "RotateLeft" || member == "RotateRight";
+            const std::size_t takes = rotate ? 2 : 1;
+            if (nargs != takes)
+                Fail("OS2005", callee.line, callee.col,
+                     "`" + full + "` takes " + Plural(takes, "argument") + ", got " + std::to_string(nargs));
+            Expr& x = *e.kids[1];
+            const Type* t = Check(x, nullptr);
+            const bool count = member == "CountOnes" || member == "LeadingZeros" || member == "TrailingZeros";
+            if (t->kind == Type::Kind::Param) NeedParam(t, kInteger, "`" + full + "`", callee.line, callee.col);
+            else if (!t->IsInt()) FailAt("OS2002", x, "`" + full + "` takes a whole number, found " + t->name);
+            if (rotate) {
+                const Type* nt = Check(*e.kids[2], nullptr);
+                if (nt->kind == Type::Kind::Param) NeedParam(nt, kInteger, "the count of `" + full + "`", callee.line, callee.col);
+                else if (!nt->IsInt()) FailAt("OS2002", *e.kids[2], "the count of `" + full + "` is a whole number, found " + nt->name);
+            }
+            e.builtin = member == "CountOnes" ? kCountOnes : member == "LeadingZeros" ? kLeadingZeros
+                        : member == "TrailingZeros" ? kTrailingZeros : member == "SwapBytes" ? kSwapBytes
+                        : member == "RotateLeft" ? kRotateLeft : kRotateRight;
+            if (t->IsInt() && x.isConst && (!rotate || e.kids[2]->isConst)) {
+                e.isConst = true;
+                e.value = IntIntrinsicValue(e.builtin, t->size, t->isSigned, x.value, rotate ? e.kids[2]->value : 0);
+            }
+            return count ? i32 : t;
         }
         if (member == "MinValue" || member == "MaxValue") {
             // the smallest and the largest value of an integer type, constants (design note 116.5)

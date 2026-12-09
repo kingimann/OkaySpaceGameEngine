@@ -267,9 +267,11 @@ public:
     /// Geometry streaming (stage 4 part 5): at most this many mesh bytes go to the device in one frame (the first mesh of
     /// a frame always goes, so a big one still arrives); the rest wait for the next frames, and an object with an LOD
     /// Group draws with a coarser level that is already there meanwhile (levels upload coarsest first).
-    static std::uint64_t& MeshUploadCapBytes() { static std::uint64_t bytes = 32ull << 20; return bytes; }
+    /// 32 MB; OKAY_MESH_STREAM_UPLOAD_MB gives another size at start (tests, comparisons), as the pictures' cap has.
+    static std::uint64_t& MeshUploadCapBytes();
     /// Mesh memory on the device: past this, the entries unused for longest (not drawn this frame) are dropped.
-    static std::uint64_t& MeshBudgetBytes() { static std::uint64_t bytes = 512ull << 20; return bytes; }
+    /// 512 MB; OKAY_MESH_STREAM_MB gives another size at start.
+    static std::uint64_t& MeshBudgetBytes();
     /// The sun's instanceable casters culled on the GPU (stage 5, piece 4): gathered once per frame instead of tested on
     /// the CPU against every cascade; a compute pass (assets/shaders/okr/cull.okayshader) tests each against each
     /// cascade's frustum and the small-caster rule and writes the draw commands and copies; one indirect draw per mesh
@@ -450,8 +452,15 @@ private:
     void GpuCastersDraw(std::uint16_t view, int c, const Mat4& toDeviceLightVp);
     const MeshEntry* MeshFor(const Mesh& mesh, bool dynamic);
     /// The mesh an object draws with this frame: `mesh` when it is on the device or may go up now, else a coarser level
-    /// of its LOD Group that is (or fits) — the coarsest first. Null when neither (drawn when it arrives).
+    /// of its LOD Group: first one that is on the device already (the nearest level to the one wanted, finer or coarser,
+    /// so an object that was drawn last frame is drawn this frame too), else a coarser one that fits, the coarsest
+    /// first. Null when neither (an object with no LOD Group, or none of its levels: drawn when its mesh arrives).
     const MeshEntry* MeshForStreamed(const GameObject* go, const Mesh& mesh);
+    /// `mesh`'s entry when it is on the device as it was last looked up (no upload, no hashing); null otherwise.
+    const MeshEntry* ResidentMesh(const Mesh& mesh);
+    /// The meshes object `go` can draw with, in upload order: its LOD Group's levels coarsest first, then its own mesh.
+    /// Empty for a skinned or Character object (those are not cached).
+    static void StreamedMeshesOf(const GameObject& go, std::vector<const Mesh*>& order);
     /// Geometry streaming's per-frame work: meshes of newly loaded cells uploaded before they are seen (with the upload
     /// left in this frame's cap), and the memory budget kept by dropping the least recently drawn entries.
     void StreamMeshes();
@@ -663,6 +672,7 @@ private:
     std::uint64_t m_meshBytes = 0;          // mesh bytes on the device
     bool m_lastDeferred = false;            // the last MeshFor put its upload off (the cap)
     std::vector<std::uint64_t> m_prefetchRoots;   // loaded cells' roots still to upload (WorldStreamer::LoadedCellRoots)
+    std::vector<std::uint64_t> m_cellRoots;       // every loaded cell's root while it lives: its meshes are not forgotten by age
     // The capped light list's choice (ShadowSetup.hpp ChooseLights): steady across frames
     std::vector<std::uint8_t> m_lightKept;
     std::vector<std::uint8_t> m_fogLightKept;   // the volumetric fog's choice last frame (VolumetricFog::ChooseLights)

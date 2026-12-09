@@ -242,7 +242,7 @@ int main() {
         CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25);
         // The shadow switches, appended after the render scale: soft shadows by distance from Medium, contact shadows from
         // High (with the detailed corner shading they ride on, also from High), the shadow cache at every level.
-        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 35);
+        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 36);
         {
             const RS sh[] = {RS::SoftShadows, RS::ContactShadows, RS::ShadowCache};
             const char* keys[] = {"soft_shadows", "contact_shadows", "shadow_cache"};
@@ -260,7 +260,14 @@ int main() {
             CHECK(DisplaySettings::EnvOverride(RS::SoftShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ContactShadows, "on") == 1);
         }
         // The water's switches: appended after the shadow switches, with their keys and variables.
-        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 35);
+        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 36);
+        // Detail of far objects (LOD), appended after the water: Low keeps each level half as far, Ultra twice as far.
+        CHECK((int)RS::ObjectDetail == 35 && std::string(DisplaySettings::SwitchInfo(RS::ObjectDetail).key) == "object_detail" &&
+              DisplaySettings::SwitchInfo(RS::ObjectDetail).values == 4);
+        for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) CHECK(DisplaySettings::Preset(q).features[(int)RS::ObjectDetail] == q);
+        CHECK(DisplaySettings::RendererSwitchValue(RS::ObjectDetail) == 2);   // nobody chose: the groups' own thresholds
+        CHECK(DisplaySettings::LodBiasOf(0) == 0.5f && DisplaySettings::LodBiasOf(1) == 0.75f && DisplaySettings::LodBiasOf(2) == 1.0f &&
+              DisplaySettings::LodBiasOf(3) == 2.0f && DisplaySettings::LodBiasOf(-4) == 0.5f && DisplaySettings::LodBiasOf(9) == 2.0f);
         {
             const RS water[] = {RS::OceanWaves, RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater};
             const char* keys[] = {"ocean_waves", "water_refraction", "water_reflections", "water_foam", "caustics", "underwater"};

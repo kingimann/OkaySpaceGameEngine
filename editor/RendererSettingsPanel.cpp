@@ -94,6 +94,7 @@ bool DrawRendererSwitches() {
     ImGui::TextDisabled("Speed and memory");
     changed |= DrawSwitch(RendererSwitch::GpuCulling);
     changed |= DrawSwitch(RendererSwitch::TextureMemory);
+    changed |= DrawSwitch(RendererSwitch::ObjectDetail);
     ImGui::TextDisabled("Ray tracing (Ultra)");
     changed |= DrawSwitch(RendererSwitch::RayTracing);
     changed |= DrawSwitch(RendererSwitch::RayTracedOcclusion, RendererSwitch::RayTracing);

@@ -73,6 +73,11 @@ inline bool& OcclusionCullingEnabled() { static bool on = true; return on; }
 /// shadow passes draw every caster once per cascade and tile (docs/rendering/okay_renderer.md, stage 4 part 4). A caster
 /// the camera's frustum dropped (no level chosen this frame) counts as level 0.
 inline int& ShadowLodBias() { static int levels = 1; return levels; }
+/// How much detail LOD Groups keep with distance (the quality level's "Detail of far objects", DisplaySettings
+/// RendererSwitch::ObjectDetail): an object is judged as if it were this many times bigger on screen (screen-size
+/// groups) or this many times closer (distance groups). 1: the groups' own thresholds; 2: every level is left twice
+/// as far away; 0.5: at half the distance. Cull distances scale the same way. Forced levels ignore it.
+inline float& LodBias() { static float bias = 1.0f; return bias; }
 inline bool& StaticBatchingEnabled() { static bool on = true; return on; }
 inline bool& DynamicBatchingEnabled() { static bool on = true; return on; }
 

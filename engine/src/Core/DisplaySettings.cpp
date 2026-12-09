@@ -58,11 +58,12 @@ const DisplayResolution kStandard[] = {
 // corner shading, which starts there), the shadow cache at every level (the same picture, less drawing).
 // The water: the FFT ocean and the caustics from High (Gerstner waves per pixel below), its screen-space reflections from
 // Medium, refraction, foam and the underwater view at every level.
+// Detail of far objects (LOD): Low at Low up to Ultra at Ultra (LodBiasOf: each level kept 0.5 / 0.75 / 1 / 2 times as far).
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1}},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1}},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
-    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3}},
 };
 
 // OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
@@ -72,6 +73,7 @@ const char* const kShadowChoices[] = {"Off", "Low", "Medium", "High", "Ultra"};
 const char* const kTextureChoices[] = {"256 MB", "512 MB", "1 GB", "2 GB"};
 const char* const kScaleChoices[] = {"100 %", "85 %", "67 %", "50 %"};
 const char* const kDynamicChoices[] = {"Off", "30 fps", "60 fps", "120 fps"};
+const char* const kDetailChoices[] = {"Low", "Medium", "High", "Ultra"};
 const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"aa", 4, "Smooth edges",
      "Anti-aliasing. Quick: edge smoothing on the finished picture (FXAA-style). Multisample: MSAA, 4 samples a pixel. "
@@ -180,6 +182,10 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"underwater", 2, "Underwater view",
      "Under the surface: the light fades with distance through the water and takes its colour, with a clean line where "
      "the camera crosses the surface. Used where the water turns its underwater look on.", nullptr, "OKAY_UNDERWATER"},
+    {"object_detail", 4, "Detail of far objects",
+     "Level of detail (LOD): how far away objects that have simpler versions of their mesh switch to them. Low switches "
+     "at half the distance, Medium at three quarters, High at the distances the objects were set up with, Ultra at twice "
+     "those. Shadows draw one version simpler than the view.", kDetailChoices, nullptr},
 };
 
 int  g_switch[kRendererSwitches] = {};
@@ -201,7 +207,7 @@ int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1)
 
 // The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High,
 // each camera effect as the scene sets it, full render scale, no dynamic resolution.
-const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2};
 
 // Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
 struct ShadowLevel { int resolution; float distance; int cascades; float softness; };
@@ -839,6 +845,11 @@ float DisplaySettings::RenderScaleOf(int value) {
 float DisplaySettings::DynamicResolutionTargetMs(int value) {
     static const float kMs[4] = {0.0f, 1000.0f / 30.0f, 1000.0f / 60.0f, 1000.0f / 120.0f};
     return kMs[std::clamp(value, 0, 3)];
+}
+
+float DisplaySettings::LodBiasOf(int value) {
+    static const float kBias[4] = {0.5f, 0.75f, 1.0f, 2.0f};
+    return kBias[std::clamp(value, 0, 3)];
 }
 
 float DisplaySettings::TextureBudgetBytes(int level) {

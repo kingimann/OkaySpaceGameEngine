@@ -383,7 +383,7 @@ it from level 2. Direct3D 11 / 12, Vulkan and Metal: compiled or written only, n
 pixel checks). Not measured on a GPU. Not done: the C interface (`OkayRendererC.h`) has no compressed or cube textures
 yet; .dds files with BC6H, BC7 or cube faces are not read (the DDS reader refuses them).
 
-**Geometry streaming (plan, not built).** What exists: `WorldStreamer` (a grid of cell prefabs loaded and unloaded around a
+**Geometry streaming (the plan; built since in stage 6 piece 1).** What existed then: `WorldStreamer` (a grid of cell prefabs loaded and unloaded around a
 target, decided by `optimize::StreamingGrid`, made a few objects a frame through the asset streamer), and OkayRenderer
 uploads a mesh the first time it draws it and forgets meshes not drawn for 300 frames. So cells already stream through
 OkayRenderer; what is missing, in this order: (1) an upload cap per frame for meshes, like the texture cap (a cell's
@@ -1775,6 +1775,71 @@ Written from: the optical-flow constraint (brightness constancy, B. Horn and B. 
 (as round 5); the perspective projection of a direction (a point infinitely far moves only with the camera's turning);
 whole numbers in IEEE 754 single precision (24-bit significand) for the packing. Our own code; no other project's code read.
 
+## LOD and geometry streaming: the gaps closed (branch `local/okayrenderer-lod`, 2026-12-09)
+
+Both were built already; this round looked for what was missing against the plan ("Next", item 2) and the old row in
+"What is still not done", and finished that. Nothing new was made beside the existing parts: the LOD Group component and
+`Render/Visibility` choose the level, `SceneRenderer`'s mesh cache streams.
+
+**What existed.** LOD Groups with levels from our simplifier, chosen per camera by distance or by size on screen with
+hysteresis (`visibility::Build`, shared by every renderer); shadows one level coarser (`ShadowLodBias`); levels made at
+import; instanced draws grouped per mesh, so per level; the mesh upload cap, coarse levels drawn while a full mesh
+waits, the memory budget dropping the least recently drawn first, and the prefetch of loaded cells (stage 6 piece 1).
+
+**What was missing, and is done now.**
+
+1. **Imported LOD Groups are chosen by their size on screen** (`ImportModelScene` sets `useScreenSize`, no cull size).
+   They were chosen by a distance measured on the unscaled mesh, so a rock placed ten times bigger switched to its
+   coarse mesh at the same distance as the small one. By screen size the bigger one keeps its detail ten times as far,
+   and a zoomed or larger view keeps more. Hand-made groups keep what their author chose.
+2. **A quality setting: "Detail of far objects"** (`RendererSwitch::ObjectDetail`, key `object_detail`, in the Graphics
+   features window under "Speed and memory", part of the quality level). Low / Medium / High / Ultra keep every LOD
+   level 0.5 / 0.75 / 1 / 2 times as far (`DisplaySettings::LodBiasOf` -> `visibility::LodBias()`, which `ChooseLod`
+   passes to `SelectLod` for screen-size groups and divides the distance by for distance groups). High is the groups'
+   own switch points, so nothing changes until someone picks another level. It is the shared rule: the old renderers
+   follow it too.
+3. **An object whose level changes while the upload cap is spent keeps drawing.** `MeshForStreamed` only looked at
+   coarser levels, so an object going from its full mesh to a coarser level that was not on the device yet vanished for
+   the frames that level waited. It now first takes a level that is on the device already, the nearest to the one
+   wanted, finer ones included (`ResidentMesh`), and only then uploads a coarser one, coarsest first.
+4. **A loaded cell's meshes are kept while the cell lives.** The prefetch uploaded them, but a mesh not looked up for
+   300 frames is forgotten, so a cell loaded behind the camera uploaded again when it was finally seen. `StreamMeshes`
+   now keeps every loaded cell's root (`m_cellRoots`) and refreshes its meshes' age every 100 frames; only the budget
+   drops them (least recently drawn first), and an unloaded cell's meshes age out like any deleted object's.
+5. **A shadow drawn while a caster's mesh waited is not kept.** The shadow cache's key did not know whether a caster
+   was really drawn: a cascade (or lamp face) drawn in a frame in which a caster's mesh still waited for the cap was
+   kept, and that object's shadow stayed missing until something moved. Such a view's key is now cleared, so it is
+   drawn again next frame. Found by the new picture test (5,793 of 129,600 pixels wrong before).
+6. **The sizes can be set at start**, as the pictures' can: `OKAY_MESH_STREAM_UPLOAD_MB` (the cap per frame, 32) and
+   `OKAY_MESH_STREAM_MB` (the budget, 512), read by the shared `okr::EnvMegabytes`.
+
+**What is drawn while a mesh waits for the cap.** An object with an LOD Group: the level it has on the device (the one
+it drew last frame, or its coarsest, which goes up first). An object with no LOD Group: nothing until its mesh arrives
+(the first new mesh of a frame always goes, so every object arrives; with the default 32 MB cap a frame takes many
+meshes). Its shadow appears in the same frame as the object. Nothing that was drawn stops being drawn.
+
+**Checked.** `okay_renderer` (Noop): 24 balls with screen-size groups in a near and a far row draw with levels 0 and 3
+in 2 instanced draws of 12 copies each; the detail setting moves the near row to level 1 at Low and the far row to
+level 2 at Ultra; a ball's level 0 is left at 12.1 units and comes back at 9.8, and a camera trembling 2 % between
+them changes the level 0 times in 40 frames (40 times with hysteresis 0); a level change with the cap spent still
+draws the object (before: 1 of 2 items drawn); a loaded cell unseen for 700 frames draws with 0 uploads (before: 6),
+and its meshes are gone 700 frames after it is unloaded; the switches step checks that the renderer follows the
+setting (bias 2 at Ultra, 1 at High, 0.5 at Low). `okay_renderer_gl` (OpenGL on llvmpipe): a bumpy rock far away drawn
+with level 3 (216 of 2,160 triangles) against its full mesh: mean difference 0.058, 29 of 172,800 pixels off by more
+than 40 (its outline and its shadow's edge; the same level up close: 1.88 and 1,187 pixels, so the choice matters);
+60 new meshes under a cap of two a frame: with balls only, settled after 30 frames, 0 pixels that reached their final
+colour changed again and the count of unfinished pixels never rose; with 12 of them rocks with LOD Groups, 27 frames,
+32 such pixels (rock outlines and shadow edges as the levels refine), never a rise; the settled picture equals one
+drawn afresh without the shadow cache (0.000). `import_settings_real`: an imported grid's group is by screen size with
+falling thresholds. `display_settings`: the switch's key, values and levels. The nine bench scenes have no LOD Group
+and stay close (`check_backend.py --expect OpenGL`: 9 compared, 0 different).
+
+**Not done, honestly.** The remembered level is one per LOD Group, not per camera (table below). An object with no LOD
+Group still appears late under a spent cap. Levels are whole meshes: there is no finer-grained streaming of one mesh.
+Cross-fading between levels (the selector can report a fade) is not drawn by OkayRenderer: a level change is a switch.
+The picture limits leave room for Direct3D 11 on WARP but were only measured on OpenGL; Direct3D, Vulkan and Metal are
+unverified. Speed was not measured (owner: features first).
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -1785,9 +1850,10 @@ In this order, each behind a switch that is off until it matches the pictures, t
    full-screen pass) and a test per object's bounding box against it; first on the CPU from a small read-back (one frame
    late, no stall), later as a compute pass writing an indirect draw list (`bgfx::dispatch`, indirect buffers) where the
    backend has compute. Written from the hierarchical-Z papers (Greene, Kass, Miller 1993) and the API documentation.
-2. **LOD.** A `MeshLOD` list per mesh (the import makes 2-3 simplified meshes with our own edge-collapse simplifier, from
-   Garland and Heckbert 1997), chosen per object by its screen size with a little hysteresis; shadows use one step coarser.
-   Instancing groups per LOD.
+2. **LOD** (built: stage 4 part 4 slice 1, stage 5 piece 5 and "LOD and geometry streaming: the gaps closed" above). The
+   levels are the LOD Group component's (the import makes 100 / 50 / 25 / 10 % meshes with our own edge-collapse
+   simplifier, from Garland and Heckbert 1997), chosen per object by its screen size with hysteresis; shadows use one
+   step coarser. Instancing groups per level. There is no separate `MeshLOD` list: the LOD Group already was that list.
 3. **A render graph.** Passes declare what they read and write (shadow atlas, colour, depth, post pictures); the graph
    orders them, gives each its view id, reuses targets whose lifetimes do not overlap, and skips passes nobody reads. This
    replaces today's fixed view numbers (0-3, 4-67, 68-70, 71, 72-76, 77-79, 80, 81+) and makes per-pass timing and new passes cheap to add.
@@ -1814,7 +1880,8 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). On llvmpipe: 31.9 against 42.3 ms at 160 x 120 (no cascades to draw), about 200-270 against 70-95 ms at 960 x 540 (rays per pixel in a fragment program); the bench scenes 0.5-1.2x the fps (the trace passes draw every item one by one, no instancing yet). `OKAY_RAYTRACING=0` gives the shadow maps. Not measured on a GPU ("Ray tracing") |
 | Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
-| Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | planned (stage 4 part 5, "Geometry streaming"); meshes already go up on first draw and are dropped after 300 frames unseen |
+| Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | **done** (stage 6 piece 1; "LOD and geometry streaming: the gaps closed"). Left: an object with no LOD Group is not drawn until its mesh arrives (it appears a few frames late under a spent cap, it never flickers); a mesh outside a loaded cell is still forgotten after 300 frames unseen; no setting in the Graphics features window for the mesh budget (512 MB, `OKAY_MESH_STREAM_MB`) |
+| LOD: one remembered level per LOD Group, not per camera | - | with two cameras drawing the same scene (the editor's Scene and Game views, split screen) each camera's hysteresis starts from the other's last level: the choice is still steady while both stand still, but a camera moving through a switch band gets no hysteresis. Needs a camera id in `visibility::Build` |
 | BC6H / BC7 decoded on the CPU (software renderer, decode fallback) | - | waits on the owner's approval of the BPTC tables (rule 19a); GPUs that sample them draw them |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |
 
@@ -1884,7 +1951,7 @@ programs; both a present path instead of read-back.
 | 2 | The rest of the look: maps, shading modes, custom surfaces, local shadows, area panels, masks, contact shadows, sky, post chain, MSAA, particles, GPU skinning, statistics and GPU timing; benchmark parity with the old GL renderer; on by default | **Done on Linux / OpenGL** (this branch): all nine benchmark scenes close. Windows never run |
 | 3 | Present without read-back, instancing and index buffers, per-pass timing, the shader tool chain, no fallback to the old renderers; then the owner's Windows run; fixes; a WARP CI test; one release later delete the old backends (list above) | **Built on Linux / OpenGL** (`claude2/okayrenderer-3`): window present, instancing, timing, tool chain, no fallback. Not done: the Windows run (and the `OKAY_RENDERER_DIRECT=1` trial), speed parity shown, the deletion |
 | 5 | GPU-driven rendering: compute and indirect draws, small casters per cascade, Hi-Z occlusion, culling in a compute pass, LOD at import | **Pieces 1-5 done** (compute and indirect draws, tested on OpenGL; small casters out of a cascade; occlusion against an earlier frame's occluders; the sun's casters culled in a compute pass writing the indirect draws); piece 5 (LOD at import) done |
-| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below); 5: compressed, cube and streamed textures; 6: TAA and SSR | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done, slices 2-5 not started. Part 5: BC1-BC7, cube textures, DDS pictures compressed on the device, partial mip residency, tested on Linux / OpenGL; geometry streaming planned only. Part 6: TAA as an anti-aliasing mode (not the default) and SSR (off by default), tested on Linux / OpenGL |
+| 4 | 1: the WARP CI job; 2: the shadow compare sampler; 3: speed parity; 4: GPU culling and LOD ("Next" below); 5: compressed, cube and streamed textures; 6: TAA and SSR | **Parts 1-3 built** (section "Stage 4"): the job is written and runnable on a branch, **never run**; the compare sampler is tested on Linux / OpenGL; part 3 fixed three causes (on par or ahead on 6 of 9 scenes here, behind on water, particles, sky_fog). Part 4: plan written, slice 1 (shadow LOD) done here, slices 2-5 done in stage 5; LOD by screen size for imported meshes and the detail setting in "LOD and geometry streaming: the gaps closed". Part 5: BC1-BC7, cube textures, DDS pictures compressed on the device, partial mip residency, tested on Linux / OpenGL; geometry streaming built in stage 6 piece 1. Part 6: TAA as an anti-aliasing mode (not the default) and SSR (off by default), tested on Linux / OpenGL |
 
 ## Tests
 
@@ -1895,6 +1962,7 @@ programs; both a present path instead of read-back.
 | `okay_renderer_gl` (physically based light) | a smooth white metal's sun highlight brighter and at least 4x smaller than a rough one's; a red metal's highlight red and no diffuse, a non-metal's white; `MeshRenderer::roughness` 1 wins over shininess 256; white furnace (no light, an even grey sky and the same ambient: non-metals and a rough white metal show the grey, the metal thanks to the multiple-scattering compensation); the reflection shows the sky above and the ground below, the cube is not baked again for a still scene and is for a changed sky; light probes colour the ambient as `LightProbeGrid::Ambient` does on the CPU, uploaded only when the grid changes; a mirror ball in a red room reflects the room with a reflection probe and the blue sky without, the probe baked once, again when moved and on `Rebake()` | Linux with Xvfb |
 | `okr_shaders` (physically based maths) | `Pbr.hpp`: the shininess mapping, GGX integrates to 1, the split-sum table against a numeric integral of the BRDF, the cube face table and its inverse, cube texel solid angles summing to 4 pi, the data picture's packing (table and probes); `envlight` (two cubes and a picture) and the sky's `CUBE` variant built for every target |
 | `okay_renderer` (roughness field) | a glTF with roughness 0 and 1 imports as `MeshRenderer::roughness` 0 and 1; save, load, save gives the same text; an older material stays -1 | headless, every platform |
+| `okay_renderer`, `okay_renderer_gl` (LOD and geometry streaming) | Noop: levels by screen size, one instanced draw per level, hysteresis, the detail setting, a level change under a spent cap, a loaded cell kept for 700 frames, `EnvMegabytes`. OpenGL: a far coarse level against the full mesh; the upload cap spreading 60 meshes with no pixel going back and the settled shadows equal to fresh ones | headless; Linux with Xvfb |
 | `okay_renderer_isolation` | `branch_lint.py bgfx` over the tree | everywhere with Python |
 | `okr_shaders` (compare textures) | `texture <name> compare;` and `sampleCompare` in every target (GLSL `sampler2DShadow`, HLSL `SampleCmpLevelZero`, MSL `sample_compare`, SPIR-V `OpImageSampleDrefExplicitLod` through our checker), the container's compare bit, `UniformsOf` giving `ShadowSampler`, and the misuse errors; lit's two atlases are compare textures | headless, every platform |
 | Textures (part 5) | `okr_shaders`: cube textures in every target (GLSL `samplerCube`, HLSL `TextureCube`, MSL `texturecube`, SPIR-V Dim Cube through our checker), the container's dimension, misuse errors. `okay_renderer` (Noop): levels and sizes, refusals, streaming far / near, `PlanDdsUpload` (a short chain completed, from a later level, a size not a multiple of 4 decoded). `okay_renderer_gl`: six cube faces x three levels sampled by direction (face row order), RGBA16F, a solid block of each BC format against our decoder, BC1 / BC3 .dds in a scene against RGBA8 and the old GL renderer, streaming far / near / upload cap / budget | headless; Linux with Xvfb |

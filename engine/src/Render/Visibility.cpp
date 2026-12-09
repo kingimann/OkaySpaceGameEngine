@@ -12,6 +12,7 @@
 #include "okay/Render/SoftwareRenderer.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Transform.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -149,6 +150,7 @@ const Mesh* ChooseLod(GameObject* go, MeshRenderer* mr, const Vec3& eye, float f
         c = go->transform->Position();
         r = 0.5f;
     }
+    const float bias = std::clamp(LodBias(), 0.05f, 20.0f);
     const float dist = (c - eye).Magnitude();
     const int n = std::min((int)group->levels.size(), LODGroup::kMaxLevels);
     optimize::LodSelection sel;
@@ -169,13 +171,13 @@ const Mesh* ChooseLod(GameObject* go, MeshRenderer* mr, const Vec3& eye, float f
         if (n >= 2 && g.cullScreenHeight >= g.levels[(std::size_t)(n - 2)].screenHeight)
             g.cullScreenHeight = g.levels[(std::size_t)(n - 2)].screenHeight * 0.5f;
         if (!g.Valid()) return &src;
-        sel = optimize::SelectLod(g, dist, view, 1.0f, group->lodState);
+        sel = optimize::SelectLod(g, dist, view, bias, group->lodState);
     } else {
         // Distance mode compares the camera distance with the typed distances directly, whatever the
         // object's size (issue #888, finding 77: a screen-height conversion clamped short distances away).
         std::vector<float> d((std::size_t)n);
         for (int i = 0; i < n; ++i) d[(std::size_t)i] = group->levels[(std::size_t)i].distance;
-        sel = optimize::SelectLodByDistance(d, group->cullDistance, group->hysteresis, dist, group->lodState);
+        sel = optimize::SelectLodByDistance(d, group->cullDistance, group->hysteresis, dist / bias, group->lodState);
     }
     group->lodState = sel.state;
     if (sel.culled) { culled = true; group->activeLevel = -1; return nullptr; }

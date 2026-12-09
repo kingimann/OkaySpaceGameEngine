@@ -152,6 +152,7 @@ the next frame after `Generation()` moves).
 | `water_foam` | Foam on waves and shores | on | on | on | on |
 | `caustics` | Light patterns under water | off | off | on | on |
 | `underwater` | Underwater view (fading and colour under the surface, a clean waterline) | on | on | on | on |
+| `object_detail` | Detail of far objects: Low / Medium / High / Ultra (level of detail: LOD Groups keep each level 0.5 / 0.75 / 1 / 2 times as far, `visibility::LodBias`) | Low | Medium | High | Ultra |
 
 The camera effects' switches allow what the scene's post settings ask for: a scene with no motion blur or film grain
 (the default for a new scene; grain is an artistic choice) draws none at any level. Low smooths edges over time (TAA)

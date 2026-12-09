@@ -47,6 +47,8 @@ enum class RendererSwitch : int {
     WaterFoam,            ///< foam on wave crests and along the shore (OKAY_WATER_FOAM)
     Caustics,             ///< light patterns on the bottom under the waves (OKAY_CAUSTICS)
     Underwater,           ///< the view from under the surface: absorption and the water's colour (OKAY_UNDERWATER)
+    // Level of detail (visibility::LodBias, read by every renderer's LOD Group choice).
+    ObjectDetail,         ///< how far objects keep their detailed meshes: 0 low (half), 1 medium, 2 high, 3 ultra (twice)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;
@@ -276,6 +278,9 @@ struct DisplaySettings {
     static void ApplyShadowQuality(int level);
     /// Texture streaming budget in bytes for TextureMemory level `level`.
     static float TextureBudgetBytes(int level);
+    /// visibility::LodBias() for ObjectDetail value `value` (0.5, 0.75, 1, 2): how many times farther than its own
+    /// thresholds an LOD Group keeps each level.
+    static float LodBiasOf(int value);
     /// The share of the width and height drawn for RenderScale value `value` (1, 0.85, 0.67, 0.5).
     static float RenderScaleOf(int value);
     /// The frame time in milliseconds DynamicResolution value `value` aims for (0 when off: 33.3, 16.7, 8.3).

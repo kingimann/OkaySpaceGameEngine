@@ -716,6 +716,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want to commit from the editor | [28.1](20-35-planned.md#281-git-integration) Git integration |
 | I want to make and build a game from a terminal | [41.14](41-build-tools-infra.md#4114-okay-command-line-with-git-underneath) okay command line (with Git underneath) |
 | I want to paint forests | [29.2](20-35-planned.md#292-vegetation-painting) Vegetation painting |
+| I want to place hundreds of things from a script | [2.14](02-rendering-world.md#214-world-building-placing-ground-queries-placement-check) World building (placing, ground queries, placement check) |
 | I want to play on my TV from the sofa | [17.22](17-launcher-platform.md#1722-okayconsole-the-fullscreen-controller-first-home-for-a-tv) OkayConsole: the fullscreen, controller-first home for a TV |
 | I want to run my own account server | [42.4](42-examples-samples.md#424-account-server-example) Account server example |
 | I want to see the engine run without the editor | [42.1](42-examples-samples.md#421-sandbox-demo-solar-system) Sandbox demo (solar system) |
@@ -868,6 +869,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | objects entering water make no ripples | [52.3](43-proposals.md#523-fluids) Fluids |
 | objects fall through a thin floor | [6.2](06-physics.md#62-3d-bodies-and-colliders-collider-fit) 3D bodies and colliders, collider fit |
 | objects float above the ground | [44.1](43-proposals.md#441-blockout-and-grid-placement) Blockout and grid placement |
+| objects float above the terrain or sink into it | [2.14](02-rendering-world.md#214-world-building-placing-ground-queries-placement-check) World building (placing, ground queries, placement check) |
 | objects pop when they change detail | [27.1](20-35-planned.md#271-lod-generation) LOD generation |
 | objects rotate around the wrong axis | [36.2](36-math-geometry.md#362-quaternions-and-matrices) Quaternions and matrices |
 | objects shake far from the centre | [45.2](43-proposals.md#452-large-world-coordinates) Large world coordinates |
@@ -1069,6 +1071,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the 3D view draws with a different API than expected | [38.13](38-render-backends.md#3813-okayrenderer-one-rendering-system-on-bgfx) OkayRenderer (one rendering system on bgfx) |
 | the 3D view is black or very slow | [38.1](38-render-backends.md#381-renderer-interface-and-backend-selection) Renderer interface and backend selection |
 | the About popup lists the stack | [41.11](41-build-tools-infra.md#4111-own-stack-dogfood-switch-and-startup-line) Own-stack dogfood switch and startup line |
+| the AI builds a grey, messy map | [2.14](02-rendering-world.md#214-world-building-placing-ground-queries-placement-check) World building (placing, ground queries, placement check) |
 | the Animation tab loses a key | [15.5](15-editor.md#155-animator-animation-tab-timeline) Animator, Animation tab, Timeline |
 | the API page diverges from the engine | [19.1](19-docs-tests-health.md#191-readme-and-docs) README and docs |
 | the app and the editor's window disagree about a graph | [14.9](14-visual-scripting.md#149-visual-script-app-and-program) Visual Script app and program |
@@ -1339,6 +1342,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | touch controls do not work on a phone | [37.5](37-platform-windowing.md#375-web-and-mobile-shims) Web and mobile shims |
 | transition does not fire or fires at once | [5.1](05-animation-ik.md#51-animator-and-state-machines) Animator and state machines |
 | trees and grass stand still in the wind | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
+| trees inside houses | [2.14](02-rendering-world.md#214-world-building-placing-ground-queries-placement-check) World building (placing, ground queries, placement check) |
 | triggers act as buttons too early or late | [8.2](08-input.md#82-gamepad) Gamepad |
 | tumbles through the floor | [5.8](05-animation-ik.md#58-ragdolls-and-hit-reactions) Ragdolls and hit reactions |
 | turns skip a unit | [11.6](11-gameplay-systems.md#116-spawners-turn-manager-minimap) Spawners, turn manager, minimap |

@@ -1,0 +1,20 @@
+bad/meant_member.okay:15:13: error OS2010: Point has no field `heigth`
+        print(p.heigth)
+                ^
+    did you mean `height`?
+bad/meant_member.okay:16:13: error OS2010: Point has no method `Lenght`
+        print(p.Lenght())
+                ^
+    did you mean `Length`?
+bad/meant_member.okay:17:21: error OS2010: Color has no case `Gren` (its cases: Red, Green, Blue)
+        Color c = Color.Gren
+                        ^
+    did you mean `Green`?
+bad/meant_member.okay:18:26: error OS2193: `Area` has no parameter `hieght` (its parameters: width, height)
+        print(Area(width: 2, hieght: 3))
+                             ^
+    did you mean `height`?
+bad/meant_member.okay:19:30: error OS2010: Point has no field `heihgt`
+        Point q = Point { x = 1, heihgt = 2 }
+                                 ^
+    did you mean `height`?

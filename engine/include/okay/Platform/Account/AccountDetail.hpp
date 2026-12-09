@@ -34,6 +34,7 @@
 #endif
 #include "okay/Core/StringUtil.hpp" // okay::str::HexDigitValue (detail::FromHex)
 #include "okay/Core/Json.hpp"       // okay::json::Escape (detail::JsonEscape)
+#include "okay/Core/NumberParse.hpp" // okay::numparse (detail::JsonNumberValues; Atol for the community headers' rows)
 #include "okay/Crypto/Sha256.hpp"   // the engine's one SHA-256 / HMAC / PBKDF2
 
 namespace okay::account {
@@ -303,8 +304,8 @@ inline std::vector<std::string> JsonFieldValues(const std::string& json, const s
 
 // Collect the numeric value of every "key":<number> occurrence (unquoted), for a
 // PostgREST array like [{"score":500},{"score":300}] -> [500, 300].
-inline std::vector<long> JsonNumberValues(const std::string& json, const std::string& key) {
-    std::vector<long> out;
+inline std::vector<std::int64_t> JsonNumberValues(const std::string& json, const std::string& key) {
+    std::vector<std::int64_t> out;
     std::string needle = "\"" + key + "\"";
     std::size_t pos = 0;
     while ((pos = json.find(needle, pos)) != std::string::npos) {
@@ -316,7 +317,12 @@ inline std::vector<long> JsonNumberValues(const std::string& json, const std::st
         std::size_t start = i;
         if (i < json.size() && (json[i] == '-' || json[i] == '+')) ++i;
         while (i < json.size() && std::isdigit((unsigned char)json[i])) ++i;
-        if (i > start) { try { out.push_back(std::stol(json.substr(start, i - start))); } catch (...) {} }
+        if (i > start) {   // std::stoll's rule, the text read by okay::numparse: a number past 64 bits is left out (64 bits on every platform: `long` is 32 on Windows)
+            std::int64_t v = 0;
+            bool range = false;
+            if (okay::numparse::ReadLong(std::string_view(json).substr(start, i - start), v, &range) > 0 && !range)
+                out.push_back(v);
+        }
         pos = i;
     }
     return out;

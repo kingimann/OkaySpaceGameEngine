@@ -11,6 +11,7 @@
 #include "okay/Core/DisplaySettings.hpp"
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
+#include "okay/Components/Water.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/ModelImport.hpp"
@@ -711,7 +712,11 @@ int main() {
                 SunAndStart(many);
                 const Vec3 eye{0, 6, 8};
                 const Mat4 vp = TestView(eye);
+                // Without the contact shadows' distance pre-pass (round 6), which draws the items one by one (not instanced).
+                const bool contactKeep = sc ? sc->Screen().contactShadows : false;
+                if (sc) sc->Screen().contactShadows = false;
                 CHECK(r->RenderScene(many, vp, eye, 64, 48, clear) != nullptr);
+                if (sc) sc->Screen().contactShadows = contactKeep;
                 if (sc) {
                     const SceneRenderer::Stats& st = sc->LastStats();
                     std::printf("  items %u: colour draws %u, shadow draws %u, instanced draws %u, copies %u\n",
@@ -804,6 +809,41 @@ int main() {
                         frame();
                         CHECK(cam.physicalBloom && cam.lut && cam.bokeh && cam.motionBlur && cam.filmGrain && cam.autoExposure == compute);
                         CHECK(up.renderScale == 0.85f && up.sharpen == UpscaleSettings().sharpen && !up.dynamic);
+                    }
+                    // The water's switches (Water.hpp): followed the same way; the FFT ocean needs compute.
+                    {
+                        const WaterSettings& wat = sc->Screen().water;
+                        CHECK(DisplaySettings::RendererSupported(RS::OceanWaves) == compute);
+                        CHECK(wat.fftWaves == compute && wat.refraction && wat.reflections && wat.foam && wat.caustics && wat.underwater);
+                        for (RS c : {RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater})
+                            CHECK(DisplaySettings::SetRendererSwitch(c, 0));
+                        frame();
+                        CHECK(!wat.refraction && !wat.reflections && !wat.foam && !wat.caustics && !wat.underwater);
+                        for (RS c : {RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater})
+                            CHECK(DisplaySettings::SetRendererSwitch(c, 1));
+                        frame();
+                        CHECK(wat.refraction && wat.reflections && wat.foam && wat.caustics && wat.underwater);
+                        // A sea with the Ocean spectrum draws with lit WATER (the FFT ocean where there is compute), from
+                        // above and from under the surface; OKAY_WATER's switch off draws it as before.
+                        Scene sea{"water on Noop"};
+                        GameObject* go = sea.CreateGameObject("Sea");
+                        auto* w = go->AddComponent<Water>();
+                        w->style = Water::WaveStyle::Spectrum; w->size = 200.0f; w->resolution = 32; w->underwaterEffect = true; w->depth = 20.0f;
+                        GameObject* sun = sea.CreateGameObject("Sun");
+                        sun->AddComponent<Light>();
+                        sea.Start(); sea.Update(0.1f); ApplySceneLight(sea);
+                        const Vec3 high{0.0f, 6.0f, 8.0f}, low{0.0f, -3.0f, 8.0f};
+                        CHECK(r->RenderScene(sea, TestView(high), high, 64, 48, clear) != nullptr);
+                        std::printf("  water on Noop: %u water surfaces, FFT ocean %s, caustics %s\n", sc->LastStats().waterItems,
+                                    sc->LastStats().oceanFft ? "yes" : "no", sc->LastStats().caustics ? "yes" : "no");
+                        CHECK(sc->LastStats().waterItems == 1 && sc->LastStats().oceanFft == compute);
+                        CHECK(r->RenderScene(sea, TestView(low), low, 64, 48, clear) != nullptr);
+                        CHECK(sc->LastStats().waterItems == 1);
+                        SceneRenderer::WaterSurfaces() = false;
+                        CHECK(r->RenderScene(sea, TestView(high), high, 64, 48, clear) != nullptr);
+                        CHECK(sc->LastStats().waterItems == 0);
+                        SceneRenderer::WaterSurfaces() = true;
+                        ApplySceneLight(lamps);   // the steps below draw the lamps again
                     }
                     if (compute) {   // the light clusters off and on again: lit is built again between two frames
                         CHECK(DisplaySettings::SetRendererSwitch(RS::ManyLights, 0));
@@ -1550,6 +1590,31 @@ int main() {
         CHECK(q2.lutStrength == 0.75f && q2.dofFStop == 2.8f && q2.dofFocalLength == 85.0f && q2.dofSensorHeight == 15.6f);
         CHECK(q2.motionBlur && q2.motionBlurShutter == 0.25f && q2.filmGrain == 0.2f && q2.grainSize == 2.0f);
         CHECK(SceneSerializer::Serialize(b2) == text);
+    }
+
+    TEST_STEP("soft shadows' maths (ShadowMath.hpp): the light's size, the penumbra by similar triangles, a round light's edge");
+    {
+        // The sun's half angle from Soft Edges (0: about the real sun's 0.27 degrees) and a lamp's radius; the same numbers
+        // the ray-traced shadows use.
+        CHECK(std::fabs(shadowmath::SunHalfAngle(0.0f) - 0.0047f) < 1e-6f && std::fabs(shadowmath::SunHalfAngle(1.0f) - 0.0447f) < 1e-6f);
+        CHECK(shadowmath::SunHalfAngle(-1.0f) == shadowmath::SunHalfAngle(0.0f) && shadowmath::SunHalfAngle(5.0f) == shadowmath::SunHalfAngle(1.0f));
+        CHECK(std::fabs(shadowmath::LightSourceRadius(0.0f) - 0.02f) < 1e-6f && std::fabs(shadowmath::LightSourceRadius(1.0f) - 0.32f) < 1e-6f);
+        // Similar triangles: a 1 m light 10 m away, a blocker 2 m in front of the receiver: 1 x 2 / 8 = 0.25 m; touching: 0.
+        CHECK(std::fabs(shadowmath::PenumbraWidth(1.0f, 10.0f, 2.0f) - 0.25f) < 1e-6f && shadowmath::PenumbraWidth(1.0f, 10.0f, 0.0f) == 0.0f);
+        CHECK(shadowmath::PenumbraWidth(0.5f, 10.0f, 4.0f) > shadowmath::PenumbraWidth(0.5f, 10.0f, 2.0f));
+        // The sun: 2 tan(half angle) x gap (0.1 rad, 3 m: 0.6027 m).
+        CHECK(std::fabs(shadowmath::SunPenumbraWidth(0.1f, 3.0f) - 2.0f * std::tan(0.1f) * 3.0f) < 1e-6f);
+        // A round light's covered share across an edge: 1/2 at the centre, 0 and 1 past the rim, and 10 % / 90 % at
+        // +/-0.687 of its radius (the 10-90 % width the GL test compares with: 0.687 of the penumbra's full width).
+        CHECK(std::fabs(shadowmath::DiscCoveredShare(0.0f, 1.0f) - 0.5f) < 1e-6f);
+        CHECK(shadowmath::DiscCoveredShare(1.2f, 1.0f) == 0.0f && shadowmath::DiscCoveredShare(-1.2f, 1.0f) == 1.0f);
+        CHECK(std::fabs(shadowmath::DiscCoveredShare(0.687f, 1.0f) - 0.1f) < 0.002f && std::fabs(shadowmath::DiscCoveredShare(-0.687f, 1.0f) - 0.9f) < 0.002f);
+        float prev = 1.0f;
+        for (int k = -10; k <= 10; ++k) {   // falls all the way across
+            const float v = shadowmath::DiscCoveredShare(k * 0.1f, 1.0f);
+            CHECK(v <= prev + 1e-6f);
+            prev = v;
+        }
     }
 
     TEST_MAIN_RESULT();

@@ -1,5 +1,5 @@
 module text_order
-import okay.text
+
 import okay.collections
 
 // Round E2 (design note 66): text is ordered by its bytes, which for UTF-8 is the order of the characters (code

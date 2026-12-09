@@ -1,6 +1,7 @@
 // OkayConsole's pages drawn (PagesDraw.hpp). Our own drawing: rounded boxes and text in the theme's colours, the shared drawing
 // kit of the home screen (HomeDraw.hpp: Pen, Ring, OnAccent), the launcher's no-cover art for store items and its name colours
 // for pictures nobody uploaded (shared/CoverArt.hpp). Text on a fill is the fill's own "on" colour (4.5:1 or better).
+#include <cstdint>
 #include "PagesDraw.hpp"
 #include "SplashSteps.hpp"   // shared/: okay::SplashCube, the splash's OkaySpace mark
 #include "OkayTheme.hpp"
@@ -94,8 +95,8 @@ std::vector<std::string> Wrap(const Pen& pen, const std::string& text, float px,
 
 }  // namespace
 
-std::string AgoText(long when, long now) {
-    long s = now - when; if (s < 0) s = 0;
+std::string AgoText(std::int64_t when, std::int64_t now) {
+    std::int64_t s = now - when; if (s < 0) s = 0;
     if (s < 3600) return s < 120 ? "just now" : std::to_string(s / 60) + " minutes ago";
     if (s < 86400) return std::to_string(s / 3600) + (s < 7200 ? " hour ago" : " hours ago");
     return std::to_string(s / 86400) + (s < 172800 ? " day ago" : " days ago");

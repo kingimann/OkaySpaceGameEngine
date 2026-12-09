@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 81 headers, 784 names.
+Back to the [code index](../code_index.md). 82 headers, 794 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -524,7 +524,7 @@ Back to the [code index](../code_index.md). 81 headers, 784 names.
 
 - `CameraEffectSwitches` struct, line 29: OkayRenderer's camera effects (docs/rendering/okay_renderer.md "Camera effects"; CameraEffects.hpp): which of them
 - `PostTargets` struct, line 40: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
-- `PostPasses` class, line 62
+- `PostPasses` class, line 65
 
 ## `engine/include/okay/Render/OkayRenderer/RayTracing.hpp`
 
@@ -536,11 +536,11 @@ Back to the [code index](../code_index.md). 81 headers, 784 names.
 
 ## `engine/include/okay/Render/OkayRenderer/SceneRenderer.hpp`
 
-- `ScenePrecompileNames` function, line 78: The engine program and surface names PrecompileScenePrograms covers (a test checks every file of assets/shaders/okr is
-- `SceneVertexLayout` function, line 84: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
-- `ExpandMesh` function, line 91: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
-- `PassOfView` function, line 103: The pass a view of SceneRenderer's frame belongs to, for per-pass timing (FrameStats::viewTimes): "shadows" (sun cascades
-- `SceneRenderer` class, line 105
+- `ScenePrecompileNames` function, line 80: The engine program and surface names PrecompileScenePrograms covers (a test checks every file of assets/shaders/okr is
+- `SceneVertexLayout` function, line 86: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
+- `ExpandMesh` function, line 93: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
+- `PassOfView` function, line 105: The pass a view of SceneRenderer's frame belongs to, for per-pass timing (FrameStats::viewTimes): "shadows" (sun cascades
+- `SceneRenderer` class, line 107
 
 ## `engine/include/okay/Render/OkayRenderer/ScreenEffects.hpp`
 
@@ -629,6 +629,14 @@ Back to the [code index](../code_index.md). 81 headers, 784 names.
 - `VolumetricFogSettings` struct, line 25
 - `VolumetricFogInput` struct, line 36: What one frame's fog needs from the scene renderer (the frame's light: linear when the frame is).
 - `VolumetricFog` class, line 78
+
+## `engine/include/okay/Render/OkayRenderer/Water.hpp`
+
+- `WaterSettings` struct, line 32: Which water pieces this renderer draws (DisplaySettings' water switches; SceneRenderer::ScreenSettings::water).
+- `PackGerstnerWaves` function, line 43: Up to 8 Gerstner waves as lit (u_waterWave) and the caustics pass read them: per wave (dir x, dir z, k, amplitude),
+- `CausticsInput` struct, line 46: The caustics pass's input.
+- `UnderwaterInput` struct, line 59: The underwater pass's input.
+- `WaterPasses` class, line 74
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 
@@ -823,7 +831,12 @@ Back to the [code index](../code_index.md). 81 headers, 784 names.
 - `DepthBias` function, line 70: Depth bias in WORLD units (along the light direction). A filter that reads 'filterTexels' away from the centre
 - `DistanceFade` function, line 78: 1 close to the camera, falling smoothly to 0 at 'distance'; the last 'fadeFraction' of the range is the fade.
 - `PenumbraTexels` function, line 90: Soft-shadow filter radius in texels. 'gapWorld' is the average distance between the blocker and the receiver
-- `DiscTap` function, line 100: The k-th of n filter taps on a disc of radius 1 (golden-angle spiral: even coverage for any n, no random numbers,
+- `SunHalfAngle` function, line 102: The light's size for soft shadows whose softness follows the gap between the caster and the receiver (OkayRenderer's
+- `LightSourceRadius` function, line 106
+- `PenumbraWidth` function, line 115: The width of the half-lit band (the penumbra) at a receiver, by similar triangles (R. Fernando, "Percentage-Closer Soft
+- `SunPenumbraWidth` function, line 120
+- `DiscCoveredShare` function, line 125: The share of a round light's disc of radius 'radius' that is hidden behind a straight edge whose line passes 'x' from the
+- `DiscTap` function, line 135: The k-th of n filter taps on a disc of radius 1 (golden-angle spiral: even coverage for any n, no random numbers,
 
 ## `engine/include/okay/Render/ShadowSetup.hpp`
 

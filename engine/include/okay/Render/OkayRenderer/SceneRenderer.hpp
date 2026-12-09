@@ -29,6 +29,7 @@
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Render/OkayRenderer/ScreenEffects.hpp"
 #include "okay/Render/OkayRenderer/VolumetricFog.hpp"
+#include "okay/Render/OkayRenderer/Water.hpp"
 #include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Math/Mat4.hpp"
@@ -39,6 +40,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <string>
@@ -139,6 +141,15 @@ public:
         std::uint32_t meshUploads = 0;     ///< static meshes uploaded this frame
         std::uint32_t textures = 0;        ///< pictures on the device
         std::uint32_t localShadowTiles = 0;   ///< spot / point / area shadow tiles drawn
+        std::uint32_t shadowViewsDrawn = 0;   ///< cascades and local tiles whose casters were drawn this frame
+        std::uint32_t shadowViewsCached = 0;  ///< cascades and local tiles kept from an earlier frame (nothing in them moved)
+        std::uint32_t cascadesDrawn = 0;      ///< bit c: cascade c was drawn this frame (not kept)
+        std::uint64_t localTilesDrawn = 0;    ///< bit t: local tile t was drawn this frame (not kept)
+        float cascadeSphere[4][4] = {};       ///< the sun cascades' spheres (centre xyz, radius w) lit picked them by
+        float cascadeTexel[4] = {};           ///< the world size of one shadow texel in each cascade
+        bool softShadows = false;             ///< lit widened the shadow edges by the gap to the caster (blocker search)
+        bool screenContactShadows = false;    ///< the screen-shadow pass marched contact shadows before the colour pass
+        std::uint32_t contactLights = 0;      ///< local lights (0-2) given contact shadows this frame, besides the sun
         bool sky = false;                  ///< the sky pass ran
         bool atmosphere = false;           ///< the physical atmosphere drew the sky (Sky.hpp; the Procedural mode)
         bool clouds = false;               ///< the volumetric clouds were drawn (and cast their shadow)
@@ -219,6 +230,16 @@ public:
         bool decalsClustered = false;            ///< the decals went through the light clusters (lit CLUSTERED)
         std::uint32_t transmissive = 0;          ///< see-through items (MeshRenderer::transmission) drawn after the copy
         bool refraction = false;                 ///< the frame behind them was copied for them to refract
+        // ---- water (Water.hpp; docs/rendering/okay_renderer.md "Water") ----
+        std::uint32_t waterItems = 0;            ///< Water surfaces drawn with lit WATER (after the frame copy)
+        bool oceanFft = false;                   ///< the FFT ocean ran on the GPU this frame (ocean.okayshader)
+        bool waterGerstner = false;              ///< a water surface summed Gerstner waves per pixel instead
+        bool caustics = false;                   ///< the caustics picture was drawn
+        bool underwater = false;                 ///< the camera was under a water surface: the underwater pass ran
+        std::uint32_t oceanFfts = 0;             ///< FFT oceans computed this frame (one per distinct spectrum and time)
+        std::uint32_t causticWaters = 0;         ///< Water surfaces whose caustics were drawn this frame (one atlas tile each)
+        std::uint32_t waterMotion = 0;           ///< Water surfaces drawn into the motion picture (their own motion for TAA)
+        bool waterReflections = false;           ///< the water marched its screen-space reflections
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
     std::uint32_t EnvironmentBakes() const { return m_env.Bakes(); }
@@ -309,6 +330,10 @@ public:
     /// The ray-traced programs were built (the device has compute and the driver took them).
     bool RayTracingReady() const { return m_rtOn; }
     // ---- end of the ray tracing block ----
+    /// Water surfaces drawn by lit WATER (Water.hpp: the waves per pixel, refraction, absorption, reflections, foam,
+    /// caustics and the underwater view). Off (this switch, or OKAY_WATER=0 when the program starts): the Water's mesh drawn
+    /// as any alpha-blended item, as before.
+    static bool& WaterSurfaces() { static bool on = !(std::getenv("OKAY_WATER") && std::string(std::getenv("OKAY_WATER")) == "0"); return on; }
     const Stats& LastStats() const { return m_stats; }
     /// The pictures on the device: DDS pictures block-compressed, every picture streamed by mip level (Textures.hpp).
     TextureStreamer& Textures() { return *m_streamer; }
@@ -326,8 +351,18 @@ public:
         bool aoHorizon = true;
         /// Ambient occlusion at all (DisplaySettings' "Shading in corners" Off turns it off even where the scene asks).
         bool ao = true;
+        /// Shadows (DisplaySettings' Shadows switches): soft shadows whose edge widens with the gap between caster and
+        /// receiver (a blocker search, then a filter sized by the penumbra); contact shadows (a short ray toward the sun
+        /// through the depth picture, `contactLength` metres, in the horizon AO pass: they need `aoHorizon`); the shadow
+        /// cache (a cascade or a local tile is drawn again only when what is in it moved).
+        bool softShadows = true;
+        bool contactShadows = true;
+        float contactLength = 0.4f;
+        bool shadowCache = true;
         /// The camera effects this renderer may run (a scene's post settings choose which a frame uses).
         CameraEffectSwitches camera;
+        /// The water pieces (DisplaySettings' water switches).
+        WaterSettings water;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -419,7 +454,11 @@ private:
     bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched, const MeshEntry** entry = nullptr);
     /// Opaque items' distance from `eye` into `target` (w x h) in `view`; `minScreen` > 0 keeps only the items covering at
     /// least that fraction of the view height (the occluders).
-    void DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h, float minScreen);
+    /// `skipWater`: leave the Water surfaces out (the water's own picture of what is behind it).
+    void DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h, float minScreen,
+                         bool skipWater = false);
+    /// m_fogDepthRt at w x h (the frame's full-size distance picture: the volumetric fog's and the water's).
+    bool EnsureFullDepthTarget(int w, int h);
     /// Occlusion culling: the occluder depth that has arrived becomes m_occ; the items it hides are left out of m_occItems;
     /// this frame's occluders are drawn and their read-back started. Returns the colour pass's item list.
     const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye);
@@ -473,14 +512,54 @@ private:
     // ---- screen effects (TAA, SSR): the motion / surface passes and the previous frame's matrices ----
     ScreenSettings m_screenSettings;
     ScreenEffects m_screenFx;
+    // ---- water (Water.hpp): lit WATER, the ocean, caustics and underwater passes; this frame's water ----
+    WaterPasses m_water;
+    bool m_waterTried = false, m_waterOk = false;
+    ProgramHandle m_waterProg;                                  // lit with WATER (and this renderer's CLUSTERED / RAYTRACED)
+    std::unordered_map<std::string, std::uint8_t> m_waterStage; // its texture and buffer stages
+    std::unordered_map<std::string, UniformHandle> m_waterU;    // its own uniforms (u_water*)
+    std::vector<std::size_t> m_waterItems;                      // this frame's water surfaces (indices into the drawn list)
+    struct WaterFrame {
+        // Per Water surface this frame (up to kMaxWaters; later ones take the Gerstner stand-in and no caustics): its FFT
+        // ocean's slot in m_water (-1: none) and its caustics tile (-1: none) with the tile's square on the water.
+        static constexpr int kMaxWaters = 8;
+        struct PerWater {
+            const void* water = nullptr;
+            int ocean = -1;
+            int causticTile = -1;
+            float causticRect[3] = {0, 0, 0};
+        } waters[kMaxWaters];
+        int count = 0;
+        const PerWater* Find(const void* w) const {
+            for (int i = 0; i < count; ++i) if (waters[i].water == w) return &waters[i];
+            return nullptr;
+        }
+        const void* main = nullptr;    // the Water the camera is under (else the first): the underwater pass's
+        bool under = false;            // the camera is under the main water's surface
+        float plane[4] = {0, 0, 0, 0}; // its surface at the camera: height, dh/dx, dh/dz, its level
+        bool distance = false;         // m_fogDepthRt holds this frame's distances (drawn before the see-through view)
+    } m_waterFrame;
+    Vec3 m_eyeFrame{0, 0, 0};          // this frame's camera (the water's under-the-surface test per item)
+    bool BuildWaterProgram();
+    void PrepareWater(const Scene& scene, const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye, int w, int h);
+    void SetWaterUniforms(const visibility::Item& it);
     VolumetricFog m_volFog;
     bool m_volTried = false, m_volOk = false;
     RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)
+    // The screen shadows (gtao.okayshader MODE 3; docs "Shadows"): drawn before the colour pass from this frame's distances
+    // (m_fogDepthRt, drawn first): last frame's AO carried to this frame's pixels and the contact shadows toward the sun
+    // and the two strongest local lights. m_distanceEarly: m_fogDepthRt already holds this frame's distances.
+    PassProgram m_screenShadowProg;
+    bool m_ssTried = false, m_ssOk = false;
+    RenderTargetHandle m_ssRt;
+    int m_ssW = 0, m_ssH = 0;
+    TextureFormat m_ssF = TextureFormat::RGBA8;
+    bool m_distanceEarly = false;
     int m_fdw = 0, m_fdh = 0;
     PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
     PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
     bool DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp,
-                            const Vec3& eye);
+                            const Vec3& eye, bool water = false);
     bool m_screenTried = false, m_screenOk = false;
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
     // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
@@ -593,6 +672,14 @@ private:
     int m_dw = 0, m_dh = 0;
     RenderTargetHandle m_local;               // spot / point / area shadow tiles
     int m_localSize = 0;
+    // The shadow cache (ScreenSettings::shadowCache): per cascade tile and per local tile, the key of what was drawn there
+    // last (0: nothing valid). An atlas made again forgets its keys.
+    std::uint64_t m_cascadeKey[4] = {};
+    std::uint64_t m_localKey[64] = {};      // ShadowPlan::kMaxLocalTilesAll (checked in the .cpp)
+    /// The key of one shadow view's content: its matrices, the atlas, and every caster in it (object, place, mesh). 0
+    /// when it cannot be kept (a skinned or deforming caster in it): drawn every frame.
+    std::uint64_t ShadowViewKey(const Scene& scene, const GameObject* ignore, const Mat4& lightVp, const Mat4& toDevice,
+                                const LightSample* range, float minDiameter, std::uint64_t atlas) const;
     // The frame passes (made on first use; a pass that fails is not tried again until the renderer is made again).
     ScreenQuad m_quad;
     SkyPass m_sky;

@@ -1,0 +1,97 @@
+// OkayRenderer: caustics, the bright moving net of sunlight on the bottom under waves (docs/rendering/okay_renderer.md,
+// "Water"). One full-screen pass into a small square picture that lies on the water around the camera (u_cauRect); lit
+// (WATER) reads it on the bottom seen through the surface and underwater.okayshader on the bottom seen from below.
+// Per texel, the same sums as the CPU form (Environment/WaterShading.hpp CausticIntensity): sunlight bent by the surface
+// (Snell's law into water, 1 / 1.333) lands on a flat bottom u_cauSun.w metres down; the brightness there is the ratio
+// of the areas, 1 / |det dQ/dP| for the landing point Q of the surface point P, P taken as Q moved back by the offset at Q
+// and the derivatives by central differences. The surface normals come from the waves themselves: the Gerstner waves in
+// u_cauWave (MODE 0) or the FFT ocean's slopes in `ocean` (MODE 1, ocean.okayshader's records; the sideways shift is left
+// out here). Written as r = brightness / 4 (1 on flat water is 0.25). Each water a frame has its own tile of a 2 x 2 atlas
+// (u_cauTile: the full-screen quad shrunk onto the tile; v_uv stays the tile's own 0..1). Our own code.
+shader "Okay/Caustics";
+program;
+define MODE = 0;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;
+uniform mat4 u_cauLocal;     // world -> the water's own space
+uniform vec4 u_cauRect;      // xy the square's corner (world x, z), z its side (metres), w the surface's world height
+uniform vec4 u_cauSun;       // xyz toward the sun in the water's space, w the bottom's depth (metres)
+uniform vec4 u_cauInfo;      // x time, y waves (MODE 0), z the derivative step (metres), w N (MODE 1)
+uniform vec4 u_cauSize;      // MODE 1: x cascade 0's square, y cascade 1's, z cascades
+uniform vec4 u_cauWave[16];  // MODE 0: per wave (dir x, dir z, k, amplitude), (omega, phase, Q, 0)
+uniform vec4 u_cauTile;      // the tile of the atlas this water's picture goes to: xy its centre in clip space, z its scale (0.5)
+buffer ocean read;           // MODE 1
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position * u_cauTile.z + u_cauTile.xy, 0.0, 1.0);
+}
+fragment {
+    vec2 uv = vec2(v_uv.x, u_uvFlip.x > 0.5 ? 1.0 - v_uv.y : v_uv.y);
+    vec3 wp = vec3(u_cauRect.x + uv.x * u_cauRect.z, u_cauRect.w, u_cauRect.y + uv.y * u_cauRect.z);
+    vec2 q = (u_cauLocal * vec4(wp, 1.0)).xz;
+    float e = u_cauInfo.z;
+    float depth = u_cauSun.w;
+    vec3 inc = -normalize(u_cauSun.xyz);
+    vec2 p = q;
+    vec2 qa = vec2(0.0);   // the landing points of P + (e, 0), P - (e, 0), P + (0, e), P - (0, e)
+    vec2 qb = vec2(0.0);
+    vec2 qc = vec2(0.0);
+    vec2 qd = vec2(0.0);
+    for s in 0..5 {
+        vec2 at = p;
+        if (s > 0.5 && s < 1.5) at = p + vec2(e, 0.0);
+        if (s > 1.5 && s < 2.5) at = p - vec2(e, 0.0);
+        if (s > 2.5 && s < 3.5) at = p + vec2(0.0, e);
+        if (s > 3.5) at = p - vec2(0.0, e);
+        // the slope of the surface at `at`
+        float gx = 0.0;
+        float gz = 0.0;
+        if (MODE < 0.5) {
+            for i in 0..8 {
+                if (i < u_cauInfo.y) {
+                    vec4 a = u_cauWave[i * 2.0];
+                    vec4 b = u_cauWave[i * 2.0 + 1.0];
+                    float c = cos(a.z * (a.x * at.x + a.y * at.y) - b.x * u_cauInfo.x + b.y) * a.z * a.w;
+                    gx += a.x * c;
+                    gz += a.y * c;
+                }
+            }
+        } else {
+            float N = u_cauInfo.w;
+            for cc in 0..2 {
+                if (cc < u_cauSize.z) {
+                    vec2 g = at / (cc < 0.5 ? u_cauSize.x : u_cauSize.y) * N;
+                    vec2 f = fract(g);
+                    vec2 i0 = mod(floor(g), N);
+                    vec2 i1 = mod(i0 + 1.0, N);
+                    float base = cc * N * N;
+                    vec4 t00 = ocean[(base + i0.y * N + i0.x) * 2.0];
+                    vec4 t10 = ocean[(base + i0.y * N + i1.x) * 2.0];
+                    vec4 t01 = ocean[(base + i1.y * N + i0.x) * 2.0];
+                    vec4 t11 = ocean[(base + i1.y * N + i1.x) * 2.0];
+                    vec4 t = mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
+                    gx += t.x;
+                    gz += t.y;
+                }
+            }
+        }
+        vec3 n = normalize(vec3(-gx, 1.0, -gz));
+        float ci = -dot(inc, n);   // Snell's law into water (eta = 1 / 1.333; never total reflection from air)
+        float kk = 1.0 - 0.5627813 * (1.0 - ci * ci);
+        vec3 r = inc * 0.7501875 + n * (0.7501875 * ci - sqrt(max(kk, 0.0)));
+        vec2 off = r.y < -0.05 ? r.xz * (depth / -r.y) : vec2(0.0);
+        if (s < 0.5) p = q - off;   // the surface point whose light lands at q (one step)
+        if (s > 0.5 && s < 1.5) qa = at + off;
+        if (s > 1.5 && s < 2.5) qb = at + off;
+        if (s > 2.5 && s < 3.5) qc = at + off;
+        if (s > 3.5) qd = at + off;
+    }
+    vec2 dqx = (qa - qb) / (2.0 * e);
+    vec2 dqz = (qc - qd) / (2.0 * e);
+    float det = abs(dqx.x * dqz.y - dqz.x * dqx.y);
+    float bright = min(8.0, 1.0 / max(det, 0.125));
+    color = vec4(bright * 0.25, 0.0, 0.0, 1.0);
+}

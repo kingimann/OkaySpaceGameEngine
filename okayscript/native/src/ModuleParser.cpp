@@ -98,14 +98,58 @@ public:
             m.imports.push_back(std::move(im));
         }
         if (!m.isProgram) {
-            while (Peek().type != Tok::End) TopItem(m);
+            while (Peek().type != Tok::End) Recovering([&] { TopItem(m); }, false);
+            ThrowFirst();
             return m;
         }
         m.name = ProgramName(path, m.imports);
         std::vector<StmtP> body;
-        while (Peek().type != Tok::End) TopLevel(m, body);
+        while (Peek().type != Tok::End) Recovering([&] { TopLevel(m, body); }, true);
+        ThrowFirst();
         GeneratedMain(m, body);
         return m;
+    }
+
+    // ---- Several mistakes per run (design note 117). With a list to fill (SetErrors), a mistake in one top-level
+    // declaration (or top-level statement of a program file) is kept, and reading goes on at the next one: the next
+    // token in the first column that starts a declaration (in a program file: any token there that does not close
+    // something). The file's first mistake is still thrown at the end, with the later ones in the list.
+    void SetErrors(std::vector<CompileError>* errors) { errors_ = errors; }
+    template <class Fn>
+    void Recovering(Fn read, bool program) {
+        if (!errors_) {
+            read();
+            return;
+        }
+        const std::size_t start = pos_;
+        try {
+            read();
+            return;
+        } catch (const CompileError& e) {
+            if (!first_) first_ = std::make_unique<CompileError>(e);
+            else if (static_cast<int>(errors_->size()) < kMaxErrorsKept) errors_->push_back(e);
+        }
+        depth_ = 0;
+        noStructAt_ = -1;
+        refusedLit_ = false;
+        nest_ = 0;
+        pending_.clear();
+        typeScope_.clear();
+        inArm_ = doBody_ = awaitOperand_ = noLambda_ = false;
+        if (pos_ <= start) pos_ = start + 1;
+        if (pos_ > t_.size() - 1) pos_ = t_.size() - 1;
+        while (Peek().type != Tok::End) {
+            if (Peek().column == 1) {
+                if (AtDeclaration() || AtWhen()) break;
+                if (program && !Is(Tok::RBrace) && !Is(Tok::RParen) && !Is(Tok::RBracket) && !Is(Tok::Else) &&
+                    !IsWord("catch") && !IsWord("case") && !IsWord("default"))
+                    break;
+            }
+            ++pos_;
+        }
+    }
+    void ThrowFirst() {
+        if (first_) throw *first_;
     }
 
     // ---- `when` (design note 23.4, 48): a choice made while compiling, from the build constants. Every branch is
@@ -482,6 +526,8 @@ public:
 private:
     const std::vector<Token>& t_;
     BuildConstants build_;
+    std::vector<CompileError>* errors_ = nullptr;  // design note 117: the mistakes after the first (Recovering)
+    std::unique_ptr<CompileError> first_;
     const std::string* src_ = nullptr;
     std::vector<std::size_t> lineStart_;
     std::size_t pos_ = 0;
@@ -3511,11 +3557,12 @@ void MergeTypeWords(std::vector<Token>& toks) {
 }
 
 ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build, FileRole role,
-                       const std::string& importedAs) {
+                       const std::string& importedAs, std::vector<CompileError>* more) {
     std::vector<Token> toks = Lex(source);
     MergeTypeWords(toks);
     Parser p(toks, build);
     p.SetSource(&source);
+    p.SetErrors(more);
     return p.File(path, role, importedAs);
 }
 

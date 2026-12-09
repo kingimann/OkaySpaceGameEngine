@@ -14,6 +14,7 @@
 #include "EditorWidgets.hpp"            // AccentCol, SearchField
 #include "EditorLayoutMath.hpp"         // AnimStateSubLineY
 #include "AnimationTab.hpp"             // AddAnimationsFromFilesUI
+#include "MainShared.hpp"               // g_uiScaleAll
 #include "okay/Animation/ClipGraph.hpp"       // an Animator graph from an imported model's clips
 #include "okay/Animation/HumanoidLibrary.hpp" // built-in clip names, the default humanoid graph
 #include "okay/Components/AnimStateMachine.hpp"
@@ -314,7 +315,8 @@ struct Ui {
     int renaming = -1; char renameBuf[64] = ""; bool renameFocus = false;
     int hovState = -1;
     // side panel
-    float sideW = 380.0f;
+    float sideW = 380.0f;               // the side panel's width at 100% (drawn times the UI scale; UI round 13)
+    float canvasMore100 = 0.0f;         // how much wider the canvas is with the side panel at its 100% width (Frame All's floor; UI round 14)
     int forceSideTab = -1;              // 0 Inspector, 1 Parameters, 2 Layer, 3 Problems, 4 Clips
     char find[48] = "";
     char paramFilter[48] = "";
@@ -607,23 +609,43 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
     const ImVec2 mouse = io.MousePos;
     int n = (int)sm.states.size();
 
+    // UI round 13 (audit item 48): the graph is drawn the UI scale bigger (u.zoom is the zoom the person sees, 100% = 1), so a node
+    // holds its title and clip line at 150% the way it does at 100%. At 100% nothing moves.
+    const float uiS = okay::edlayout::CanvasUiScale(g_uiScaleAll);
     // ---- view: wheel zoom about the mouse, frame, find ----
     if (canvasHovered && io.MouseWheel != 0.0f && !io.KeyCtrl) {
-        const ImVec2 g = (mouse - org - u.pan) / u.zoom;
+        const ImVec2 g = (mouse - org - u.pan) / (u.zoom * uiS);
         u.zoom = std::clamp(u.zoom * (io.MouseWheel > 0.0f ? 1.12f : 1.0f / 1.12f), 0.25f, 2.5f);
-        u.pan = mouse - org - g * u.zoom;
+        u.pan = mouse - org - g * (u.zoom * uiS);
     }
+    // The minimap in the canvas's bottom-right corner (drawn below), and the block Frame All keeps the states off: the map, its margin
+    // to the edges and the same gap on its other two sides (UI round 15, audit item 58).
+    const bool mapShown = u.minimap && csz.x > UiPx(360.0f) && csz.y > UiPx(220.0f) && (n > 0);
+    const ImVec2 msz(UiPx(170.0f), UiPx(110.0f));
+    const okay::edlayout::CanvasCorner mapCorner = mapShown ? okay::edlayout::CanvasCorner{msz.x + 2.0f * UiPx(10.0f), msz.y + 2.0f * UiPx(10.0f)}
+                                                            : okay::edlayout::CanvasCorner{};
     auto frameAll = [&]() {
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
         for (const auto& st : sm.states) { x0 = std::min(x0, st.nx); y0 = std::min(y0, st.ny); x1 = std::max(x1, st.nx + kNodeW); y1 = std::max(y1, st.ny + kNodeH); }
         const ImVec2 ap = AnyPos(sm);
         x0 = std::min(x0, ap.x); y0 = std::min(y0, ap.y); x1 = std::max(x1, ap.x + kAnyW); y1 = std::max(y1, ap.y + kAnyH);
         if (x1 < x0) return;
-        u.zoom = std::clamp(std::min((csz.x - 80.0f) / std::max(x1 - x0, 1.0f), (csz.y - 80.0f) / std::max(y1 - y0, 1.0f)), 0.25f, 1.25f);
-        u.pan = ImVec2(csz.x * 0.5f - (x0 + x1) * 0.5f * u.zoom, csz.y * 0.5f - (y0 + y1) * 0.5f * u.zoom);
+        // UI round 14 (audit item 55): never smaller on screen than Frame All at 100% in this window; when the graph is then bigger
+        // than the canvas, the selected state (or the entry state) stays in view.
+        const int entryAt = sm.entry.empty() ? 0 : c.StateIndex(sm.entry);
+        const int anchor = u.primary >= 0 && u.primary < n ? u.primary : entryAt >= 0 && entryAt < n ? entryAt : -1;
+        const float ax = anchor >= 0 ? sm.states[anchor].nx : 0.0f, ay = anchor >= 0 ? sm.states[anchor].ny : 0.0f;
+        // UI round 15 (audit item 58): and no state lands under the minimap (its corner is left out when it covers a node).
+        std::vector<okay::edlayout::Rc> boxes;
+        boxes.reserve(sm.states.size() + 1);
+        for (const auto& st : sm.states) boxes.push_back(okay::edlayout::MakeRc(st.nx, st.ny, kNodeW, kNodeH));
+        boxes.push_back(okay::edlayout::MakeRc(ap.x, ap.y, kAnyW, kAnyH));
+        const okay::edlayout::CanvasFrame f = okay::edlayout::FrameCanvasClear(boxes, csz.x, csz.y, uiS, csz.x + u.canvasMore100, anchor >= 0,
+                                                                               okay::edlayout::MakeRc(ax, ay, kNodeW, kNodeH), mapCorner);
+        u.zoom = f.zoom; u.pan = ImVec2(f.panX, f.panY);
     };
     if (u.frameReq) { u.frameReq = false; frameAll(); }
-    const float Z = u.zoom;
+    const float Z = u.zoom * uiS;   // graph units to pixels
     auto toScreen = [&](ImVec2 g) { return org + u.pan + g * Z; };
     auto toGraph = [&](ImVec2 s) { return (s - org - u.pan) / Z; };
     auto centreOn = [&](ImVec2 g) { u.pan = ImVec2(csz.x * 0.5f - g.x * Z, csz.y * 0.5f - g.y * Z); };
@@ -651,7 +673,7 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
     const ImRect anyRect(anyScreen, anyScreen + ImVec2(kAnyW * Z, kAnyH * Z));
     auto rectOf = [&](int i) { return i == -2 ? anyRect : nodeRect(i); };
     ImFont* font = ImGui::GetFont();
-    const float fs = ImGui::GetFontSize() * std::clamp(Z, 0.55f, 1.3f);
+    const float fs = ImGui::GetFontSize() * std::clamp(u.zoom, 0.55f, 1.3f);   // the font is already at the UI scale
 
     // ---- Play state ----
     int curIdx = -1, fromIdx = -1;
@@ -751,7 +773,7 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         // The blend in progress: a dot travelling from the source to the target.
         if (playing && trProgress >= 0.0f && !any && e.from == fromIdx && e.to == curIdx)
             dl->AddCircleFilled(Bez(e.p, trProgress), std::max(3.0f, 5.0f * Z), PlayCol());
-        if (first && ((u.labels && Z >= 0.55f) || selected || e.hovered)) {
+        if (first && ((u.labels && okay::edlayout::CanvasLabelsReadable(u.zoom, uiS)) || selected || e.hovered)) {
             std::string lb = TransitionLabel(*first);
             if (e.trs.size() > 1 && !selected) lb += "  (+" + std::to_string(e.trs.size() - 1) + ")";
             const float lfs = fs * 0.82f;
@@ -994,9 +1016,10 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
 
     // ---- minimap ----
     const bool spaceHeld = keys && ImGui::IsKeyDown(ImGuiKey_Space);
-    if (u.minimap && csz.x > 360.0f && csz.y > 220.0f && (n > 0)) {
-        const ImVec2 msz(170.0f, 110.0f);
-        const ImVec2 m0(org.x + csz.x - msz.x - 10.0f, org.y + csz.y - msz.y - 10.0f);
+    float hintRight = csz.x;   // the help line at the bottom stops left of the minimap (UI round 13)
+    if (mapShown) {
+        hintRight = csz.x - msz.x - UiPx(10.0f) - UiPx(8.0f);
+        const ImVec2 m0(org.x + csz.x - msz.x - UiPx(10.0f), org.y + csz.y - msz.y - UiPx(10.0f));
         const ImRect mr(m0, m0 + msz);
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
         for (const auto& st : sm.states) { x0 = std::min(x0, st.nx); y0 = std::min(y0, st.ny); x1 = std::max(x1, st.nx + kNodeW); y1 = std::max(y1, st.ny + kNodeH); }
@@ -1173,8 +1196,12 @@ void DrawCanvas(Ctx& c, Ui& u, ImVec2 size) {
         } else if (!u.sel.empty() && u.sel.size() > 1) s = std::to_string(u.sel.size()) + " states selected  \xC2\xB7  drag to move, Delete, Ctrl+C / Ctrl+D";
         else s = "drag: move  \xC2\xB7  drag empty: box select  \xC2\xB7  wheel: zoom  \xC2\xB7  middle / right / Space drag: pan  \xC2\xB7  double-click: rename / add";
         const float ofs = ImGui::GetFontSize() * 0.92f;
+        // UI round 13 (audit item 48): the line keeps left of the minimap and inside the canvas; when it is too long, the last
+        // hints ("... · double-click: rename / add") are left out, whole, instead of running under the minimap or off the edge.
+        s = okay::edlayout::FitHintLine(std::move(s), hintRight - UiPx(8.0f) - UiPx(8.0f),
+                                        [&](const std::string& t) { return font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, t.c_str()).x; });
         const ImVec2 ts = font->CalcTextSizeA(ofs, FLT_MAX, 0.0f, s.c_str());
-        const ImVec2 at(org.x + 8.0f, org.y + csz.y - ts.y - 6.0f);
+        const ImVec2 at(org.x + UiPx(8.0f), org.y + csz.y - ts.y - UiPx(6.0f));
         dl->AddRectFilled(at - ImVec2(4, 2), at + ts + ImVec2(4, 2), ImGui::GetColorU32(ImGuiCol_WindowBg, 0.75f), 3.0f);
         dl->AddText(font, ofs, at, playing ? PlayCol() : ImGui::GetColorU32(ImGuiCol_TextDisabled), s.c_str());
         const std::string zs = std::to_string((int)std::lround(u.zoom * 100.0f)) + "%";
@@ -2159,7 +2186,7 @@ void DrawMachineInspector(Ctx& c, Ui& u) {
 void DrawParameters(Ctx& c, Ui& u) {
     EditorState& ed = c.ed;
     SM& base = *c.base;
-    SearchField("##agpf", u.paramFilter, sizeof(u.paramFilter), "Filter parameters", -90.0f);
+    SearchField("##agpf", u.paramFilter, sizeof(u.paramFilter), "Filter parameters", -UiPx(90.0f));   // room for "+ Add" at any UI scale
     ImGui::SameLine();
     if (ImGui::Button("+ Add##agpadd", ImVec2(-1, 0))) ImGui::OpenPopup("##agpaddmenu");
     if (ImGui::BeginPopup("##agpaddmenu")) {
@@ -2199,13 +2226,16 @@ void DrawParameters(Ctx& c, Ui& u) {
     const bool playing = c.playing;
     const int cols = playing ? 7 : 6;
     if (!ImGui::BeginTable("##agparams", cols, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_NoSavedSettings)) return;
-    ImGui::TableSetupColumn("##h", ImGuiTableColumnFlags_WidthFixed, 14.0f);
-    ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 76.0f);
+    // UI round 13 (audit item 48): the fixed columns follow the UI scale ("Trigger" and "Used" were cut at 150%).
+    ImGui::TableSetupColumn("##h", ImGuiTableColumnFlags_WidthFixed, UiPx(14.0f));
+    // the Type column holds its longest choice, "Trigger", with the combo's padding and arrow (it showed "Floa" / "Trig", at 100% too)
+    const float typeW = std::max(UiPx(76.0f), ImGui::CalcTextSize("Trigger").x + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFrameHeight() + ImGui::GetStyle().CellPadding.x * 2.0f);
+    ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, typeW);
     ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 1.4f);
     ImGui::TableSetupColumn("Default", ImGuiTableColumnFlags_WidthStretch, 0.8f);
     if (playing) ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1.3f);
-    ImGui::TableSetupColumn("Used", ImGuiTableColumnFlags_WidthFixed, 44.0f);
-    ImGui::TableSetupColumn("##x", ImGuiTableColumnFlags_WidthFixed, 20.0f);
+    ImGui::TableSetupColumn("Used", ImGuiTableColumnFlags_WidthFixed, UiPx(44.0f));
+    ImGui::TableSetupColumn("##x", ImGuiTableColumnFlags_WidthFixed, UiPx(20.0f));
     ImGui::TableHeadersRow();
     int del = -1, moveFrom = -1, moveTo = -1;
     for (int pi = 0; pi < (int)base.params.size(); ++pi) {
@@ -2214,7 +2244,7 @@ void DrawParameters(Ctx& c, Ui& u) {
         ImGui::PushID(pi);
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
-        ImGui::Selectable(":##drag", false, ImGuiSelectableFlags_None, ImVec2(12.0f, 0));
+        ImGui::Selectable(":##drag", false, ImGuiSelectableFlags_None, ImVec2(UiPx(12.0f), ImGui::GetFrameHeight()));   // a row tall (UI round 15)
         if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
             ImGui::SetDragDropPayload("AG_PARAM", &pi, sizeof(int));
             ImGui::Text("Move %s", p.name.c_str());
@@ -2266,7 +2296,7 @@ void DrawParameters(Ctx& c, Ui& u) {
         if (p.type == 0) DragF(ed, "##pd", p.def, 0.05f, 0.0f, 0.0f, "%.2f");
         else if (p.type == 1) { bool b = p.def != 0.0f; if (ImGui::Checkbox("##pdb", &b)) { EditPush(ed); p.def = b ? 1.0f : 0.0f; ed.dirty = true; } }
         else if (p.type == 3) { int v = (int)std::lround(p.def); if (ImGui::DragInt("##pdi", &v, 0.1f)) { EditPush(ed); p.def = (float)v; ed.dirty = true; } }
-        else ImGui::TextDisabled("-");
+        else { ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("-"); }   // level with the row's fields (UI round 15)
         if (ImGui::IsItemHovered() && p.type != 2) ImGui::SetTooltip("The value when the machine starts (unless gameplay set one already).");
         if (playing) {
             ImGui::TableSetColumnIndex(4);
@@ -2281,13 +2311,15 @@ void DrawParameters(Ctx& c, Ui& u) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Live value: drive the machine by hand while it plays.");
         }
         ImGui::TableSetColumnIndex(playing ? 5 : 4);
+        ImGui::AlignTextToFramePadding();   // "yes" / "no" level with the row's fields (UI round 13)
         if (c.ParamUsed(p.name)) { ImGui::TextDisabled("yes"); }
         else {
             ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.25f, 1.0f), "no");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Unused: no transition, blend tree or speed multiplier reads it.");
         }
         ImGui::TableSetColumnIndex(playing ? 6 : 5);
-        if (ImGui::SmallButton("x##pd")) del = pi;
+        // UI round 15 (audit item 61): a frame-tall "x", level with the row's fields (a small button sat at the row's top)
+        if (ImGui::Button("x##pd", ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight()))) del = pi;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove the declaration (transitions keep the name).");
         ImGui::PopID();
     }
@@ -2300,7 +2332,10 @@ void DrawParameters(Ctx& c, Ui& u) {
         base.params.insert(base.params.begin() + moveTo, moved);
         ed.dirty = true;
     }
-    ImGui::TextDisabled("Defaults apply when the machine starts. Rename a parameter and every\ncondition, blend tree and speed multiplier that reads it follows.");
+    // UI round 13 (audit item 48): wrapped at the panel's edge, so a narrow panel (or 150%) does not cut it
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Defaults apply when the machine starts. Rename a parameter and every condition, blend tree and speed multiplier that reads it follows.");
+    ImGui::PopStyleColor();
 }
 
 // ---------------------------------------------------------------------------
@@ -2407,7 +2442,11 @@ void DrawLayerTab(Ctx& c, Ui& u) {
     if (sm.maskBone.empty() && sm.maskBones.empty()) ImGui::TextWrapped("Whole body. Tick a bone to limit the layer to it and the bones under it (the spine for upper-body actions).");
     std::vector<int> roots;
     const std::vector<BoneNode> nodes = BoneNodes(c, roots);
-    if (nodes.empty()) ImGui::TextDisabled("No bones to pick from: the model has no animated nodes yet.");
+    if (nodes.empty()) {   // wrapped at the panel's edge (UI round 13)
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("No bones to pick from: the model has no animated nodes yet.");
+        ImGui::PopStyleColor();
+    }
     else if (ImGui::BeginChild("##agmask", ImVec2(0, std::min(UiPx(320.0f), UiPx(22.0f) * (float)nodes.size() + UiPx(8.0f))), ImGuiChildFlags_Borders)) {
         for (int r : roots) DrawBoneTree(c, sm, nodes, r, false);
     }
@@ -2521,7 +2560,7 @@ void DrawClipsTab(Ctx& c, Ui& u) {
                 for (const auto& m : st.motions) if (m.clip == n) used = true;
             }
             if (!playable) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::Selectable(n.c_str(), used, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(ImGui::GetContentRegionAvail().x - 26.0f, 0));
+            ImGui::Selectable(n.c_str(), used, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(ImGui::GetContentRegionAvail().x - UiPx(26.0f), 0));
             if (!playable) ImGui::PopStyleColor();
             if (ImGui::BeginDragDropSource()) {
                 char buf[96]; std::snprintf(buf, sizeof(buf), "%s", n.c_str());
@@ -2712,17 +2751,51 @@ void DrawToolbar(Ctx& c, Ui& u) {
 // ---------------------------------------------------------------------------
 bool AnimatorGraphFocused() { return g_showAnimatorGraph && g_focused; }
 
+void FillSampleAnimGraph(AnimStateMachine& m, const std::string& idleClip, const std::string& walkClip, const std::string& runClip,
+                         const std::string& jumpClip) {
+    m.params = {{"speed", 0}, {"jump", 2}, {"grounded", 1}};
+    SM::State idle; idle.name = "Idle"; idle.clip = idleClip; idle.nx = 20; idle.ny = 130;
+    SM::State move; move.name = "Locomotion"; move.blendTree = true; move.blendParam = "speed";
+    move.motions = {{idleClip, 0.0f}, {walkClip, 1.5f}, {runClip, 5.0f}}; move.nx = 300; move.ny = 130;
+    SM::State jump; jump.name = "Jump"; jump.clip = jumpClip; jump.loop = false; jump.nx = 300; jump.ny = 10;
+    jump.ikWeight = 0.0f; jump.enterEvent = "jump"; jump.exitEvent = "land";
+    SM::Transition t1; t1.to = "Locomotion"; t1.cond = SM::Cond::FloatGreater; t1.param = "speed"; t1.value = 0.1f;
+    SM::Transition t2; t2.to = "Idle"; t2.cond = SM::Cond::FloatLess; t2.param = "speed"; t2.value = 0.1f;
+    SM::Transition t3; t3.to = "Locomotion"; t3.cond = SM::Cond::BoolTrue; t3.param = "grounded";
+    t3.hasExitTime = true; t3.exitTime = 0.8f; t3.offset = 0.25f;
+    SM::Transition any; any.to = "Jump"; any.cond = SM::Cond::Trigger; any.param = "jump";
+    idle.transitions = {t1}; move.transitions = {t2}; jump.transitions = {t3};
+    m.states = {idle, move, jump}; m.anyState = {any}; m.entry = "Idle";
+}
+
 void DrawAnimatorGraph(EditorState& ed) {
     g_focused = false;
     if (!g_showAnimatorGraph) return;
-    if (std::getenv("OKAY_UI_ANIMGRAPH")) {
+    if (const char* ag = std::getenv("OKAY_UI_ANIMGRAPH")) {
         ImGui::SetNextWindowPos(ImVec2(24, 48), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(1280, 780), ImGuiCond_Always);
+        const ImVec2 vp = ImGui::GetMainViewport()->Size;   // =demo: inside the editor's window, whatever its size
+        ImGui::SetNextWindowSize(std::strcmp(ag, "demo") == 0 ? ImVec2(std::min(1280.0f, vp.x - 48.0f), std::min(780.0f, vp.y - 72.0f))
+                                                             : ImVec2(1280, 780), ImGuiCond_Always);
     } else {
-        ImGui::SetNextWindowSize(ImVec2(1100, 640), ImGuiCond_FirstUseEver);
+        oked::SetFirstUseToolWindowSize(1100.0f, 640.0f);   // UI round 14 (audit item 57): grows with the UI scale
     }
     if (!ImGui::Begin("Animator", &g_showAnimatorGraph)) { ImGui::End(); return; }
     g_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    // OKAY_UI_ANIMGRAPH=demo (dev screenshots, UI round 13): give the selected object a small sample machine (three states, a blend
+    // tree, transitions, Any State, four parameters) and an "Upper Body" layer, so the window has something to show without a model.
+    if (const char* e = std::getenv("OKAY_UI_ANIMGRAPH"); e && std::strcmp(e, "demo") == 0)
+        if (GameObject* go = ed.selected(); go && !go->GetComponent<SM>()) {
+            auto* m = go->AddComponent<SM>();
+            FillSampleAnimGraph(*m, "idle", "walk", "run", "jump");
+            m->params.push_back({"weapon", 3});
+            auto* up = go->AddComponent<SM>();
+            up->layer = 1; up->layerName = "Upper Body"; up->maskBone = "Spine"; up->layerWeight = 0.8f;
+            SM::State none; none.name = "Empty"; none.nx = 20; none.ny = 60;
+            SM::State aim; aim.name = "Aim"; aim.clip = "aim"; aim.nx = 300; aim.ny = 60;
+            SM::Transition a1; a1.to = "Aim"; a1.cond = SM::Cond::IntEquals; a1.param = "weapon"; a1.value = 1.0f;
+            none.transitions = {a1};
+            up->states = {none, aim}; up->entry = "Empty";
+        }
 
     // Resolve the machine from the selection: self, then ancestors, then
     // descendants (a player selected with the machine on the model root).
@@ -2830,28 +2903,41 @@ void DrawAnimatorGraph(EditorState& ed) {
     ClampSel(u, *sm);
 
     // ---- canvas | splitter | side panel ----
+    // UI round 13 (audit item 48): the side panel's width (u.sideW, at 100%) and its splitter follow the UI scale, so the inspector's
+    // labels and fields keep the room they have at 100%. At 100% it is the same 380 px (240 at least, 60% of the window at most).
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    u.sideW = std::clamp(u.sideW, 240.0f, std::max(240.0f, avail.x * 0.6f));
-    DrawCanvas(c, u, ImVec2(avail.x - u.sideW - 8.0f, avail.y));
+    const float sideS = okay::edlayout::CanvasUiScale(g_uiScaleAll);
+    const okay::edlayout::SideSplit sp = okay::edlayout::LaySideSplit(u.sideW, avail.x, sideS);
+    u.sideW = sp.sideW100;
+    const float splitW = sp.splitW;
+    // UI round 14 (audit item 55): how much wider the canvas is with the side panel and splitter at 100% (Frame All draws no smaller
+    // than Frame All at 100% would); 0 at 100%.
+    u.canvasMore100 = std::max(0.0f, sp.sidePx + splitW - okay::edlayout::LaySideSplit(u.sideW, avail.x, 1.0f).sidePx - 8.0f);
+    DrawCanvas(c, u, ImVec2(avail.x - sp.sidePx - splitW, avail.y));
     ImGui::SameLine(0, 0);
-    ImGui::InvisibleButton("##agsplit", ImVec2(8.0f, avail.y));
+    ImGui::InvisibleButton("##agsplit", ImVec2(splitW, avail.y));
     if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    if (ImGui::IsItemActive()) u.sideW = std::clamp(u.sideW - ImGui::GetIO().MouseDelta.x, 240.0f, std::max(240.0f, avail.x * 0.6f));
+    float sidePx = sp.sidePx;
+    if (ImGui::IsItemActive() && ImGui::GetIO().MouseDelta.x != 0.0f) {
+        const okay::edlayout::SideSplit d = okay::edlayout::LaySideSplit((sp.sidePx - ImGui::GetIO().MouseDelta.x) / sideS, avail.x, sideS);
+        u.sideW = d.sideW100; sidePx = d.sidePx;
+    }
     {
         const ImRect r(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-        ImGui::GetWindowDrawList()->AddLine(ImVec2(r.Min.x + 4, r.Min.y + 8), ImVec2(r.Min.x + 4, r.Max.y - 8),
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(r.Min.x + std::round(splitW * 0.5f), r.Min.y + 8), ImVec2(r.Min.x + std::round(splitW * 0.5f), r.Max.y - 8),
                                             ImGui::GetColorU32(ImGui::IsItemActive() ? ImGuiCol_SeparatorActive : ImGui::IsItemHovered() ? ImGuiCol_SeparatorHovered : ImGuiCol_Separator), 2.0f);
     }
     ImGui::SameLine(0, 0);
-    ImGui::BeginChild("##agside", ImVec2(u.sideW, avail.y), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##agside", ImVec2(sidePx, avail.y), ImGuiChildFlags_Borders);
     ClampSel(u, *sm);
     // A state chosen through Find / Problems: bring it into view.
     if (u.lastFocusX > 0.0f && u.primary >= 0) {
         u.lastFocusX = 0.0f;
-        const ImVec2 canvasSz(avail.x - u.sideW - 8.0f, avail.y);
-        u.pan = ImVec2(canvasSz.x * 0.5f - (sm->states[u.primary].nx + kNodeW * 0.5f) * u.zoom, canvasSz.y * 0.5f - (sm->states[u.primary].ny + kNodeH * 0.5f) * u.zoom);
+        const ImVec2 canvasSz(avail.x - sidePx - splitW, avail.y);
+        const float zs = u.zoom * okay::edlayout::CanvasUiScale(g_uiScaleAll);   // the canvas draws the graph the UI scale bigger
+        u.pan = ImVec2(canvasSz.x * 0.5f - (sm->states[u.primary].nx + kNodeW * 0.5f) * zs, canvasSz.y * 0.5f - (sm->states[u.primary].ny + kNodeH * 0.5f) * zs);
     }
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7.0f, ImGui::GetStyle().FramePadding.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(UiPx(7.0f), ImGui::GetStyle().FramePadding.y));
     const bool sideTabs = ImGui::BeginTabBar("##agsidetabs", ImGuiTabBarFlags_FittingPolicyResizeDown);
     ImGui::PopStyleVar();
     if (sideTabs) {

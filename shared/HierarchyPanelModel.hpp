@@ -139,6 +139,9 @@ struct HierarchyModel {
     /// A drag that began outside the panel (the Project panel's files): its type ("ASSET_PATH") and text; empty when none.
     std::string externalDragType, externalDragText;
     bool externalDragReleased = false;   ///< the button was let go this frame (the drop happens now)
+    /// The UI scale the list's fixed sizes are drawn at (the indent, the arrow's and icon's room, the eye and padlock, the marks; UI
+    /// round 15, audit item 8). Text sizes come from the font. At 1 (the default) the drawing is exactly as before.
+    float uiScale = 1.0f;
 };
 
 /// What the panel keeps between frames (owned by the host, one per panel).

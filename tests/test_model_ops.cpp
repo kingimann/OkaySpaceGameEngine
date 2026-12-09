@@ -8,6 +8,8 @@
 #include "okay/Modeling/SelectOps.hpp"
 #include "okay/Modeling/ShapeOps.hpp"
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <set>
 #include <string>
@@ -479,6 +481,244 @@ static void StepListsAreAllOrNothing() {
     }
 }
 
+// ---- Review fixes (2026-12-09) -------------------------------------------------------------------------------
+
+// Twice the area of triangle `f`, signed: above 0 while it still faces `facing`.
+static float SignedArea2(const Mesh& m, int f, const Vec3& facing) {
+    const Vec3& a = m.vertices[(std::size_t)m.triangles[(std::size_t)f * 3]];
+    const Vec3& b = m.vertices[(std::size_t)m.triangles[(std::size_t)f * 3 + 1]];
+    const Vec3& c = m.vertices[(std::size_t)m.triangles[(std::size_t)f * 3 + 2]];
+    return Vec3::Dot(Vec3::Cross(b - a, c - a), facing);
+}
+// The first number that follows `after` in `text` (0 when there is none).
+static double NumberAfter(const std::string& text, const char* after) {
+    const std::size_t at = text.find(after);
+    return at == std::string::npos ? 0.0 : std::atof(text.c_str() + at + std::strlen(after));
+}
+
+static void InsetNeverTurnsInsideOut() {
+    RUN_SUITE("inset: one triangle and a short side");
+    const Mesh cube = Mesh::Cube(1.0f);
+    const std::vector<int> front = FacesFacing(cube, Vec3{0, 0, 1});
+    CHECK(front.size() == 2);
+    const ModelOpSelection one{{front[0]}, {}, {}};
+    const float inradius = (2.0f - std::sqrt(2.0f)) * 0.5f;   // legs 1 and 1: (a + b - c) / 2 = 0.2929
+    const float full = SignedArea2(cube, front[0], Vec3{0, 0, 1});
+    CHECK_NEAR(full, 1.0f, 1e-5f);
+    {   // under the limit: exact, and no "cut down" message
+        Mesh m = cube;
+        const ModelOpResult r = RunModelOp(m, "inset", ModelOpArgs().Set("width", 0.2), one);
+        CHECK(r.ok && !Has(r.message, "not 0.2"));
+        const float k = 1.0f - 0.2f / inradius;
+        CHECK_NEAR(SignedArea2(m, front[0], Vec3{0, 0, 1}), full * k * k, 1e-4f);
+    }
+    for (double w : {0.3, 0.34, 0.5, 5.0}) {   // above the triangle's inradius: cut down, never turned inside out
+        Mesh m = cube;
+        const ModelOpResult r = RunModelOp(m, "inset", ModelOpArgs().Set("width", w), one);
+        CHECK(r.ok && Has(r.message, "wide, not"));
+        const double used = NumberAfter(r.message, "was made ");
+        CHECK(used > 0.27 && used < (double)inradius);
+        const float k = 1.0f - (float)used / inradius;
+        CHECK_NEAR(SignedArea2(m, front[0], Vec3{0, 0, 1}), full * k * k, 1e-4f);   // still facing out, the size the width gives
+        for (int f : r.newFaces) CHECK(SignedArea2(m, f, Vec3{0, 0, 1}) > 0.0f);   // every border face faces out too
+        CHECK(m.Topology().Closed());
+    }
+    {   // the plain function reports the width it used
+        Mesh m = cube;
+        float used = 0;
+        CHECK(InsetFacesByWidth(m, one.faces, 5.0f, 0.0f, nullptr, &used));
+        CHECK_NEAR(used, inradius * 0.98f, 1e-4f);
+    }
+    {   // a hole with a frame that is too wide: the frame is narrower, says so, and does not cross
+        Mesh m = cube;
+        const ModelOpResult r = RunModelOp(m, "make_hole", ModelOpArgs().Set("width", 5.0), one);
+        CHECK(r.ok && Has(r.message, "wide, not") && m.Topology().boundaryEdges == 3);
+        int frame = 0;
+        for (int f = 0; f < m.TriangleCount(); ++f) {
+            const float a2 = SignedArea2(m, f, Vec3{0, 0, 1});
+            if (std::fabs(a2) > 1e-7f && m.vertices[(std::size_t)m.triangles[(std::size_t)f * 3]].z > 0.49f) { CHECK(a2 > 0.0f); ++frame; }
+        }
+        CHECK(frame >= 6);
+    }
+    {   // a four-sided face with one very short side: that side runs out long before half the height (0.49)
+        Mesh quad;
+        quad.vertices = {{0, 0, 0}, {4, 0, 0}, {2.05f, 1, 0}, {1.95f, 1, 0}};
+        quad.triangles = {0, 1, 2, 0, 2, 3};
+        float used = 0;
+        Mesh m = quad;
+        CHECK(InsetFacesByWidth(m, {0, 1}, 0.4f, 0.0f, nullptr, &used));
+        CHECK(used > 0.15f && used < 0.21f);                                       // the short side is gone at about 0.207
+        CHECK(SignedArea2(m, 0, Vec3{0, 0, 1}) > 0.0f && SignedArea2(m, 1, Vec3{0, 0, 1}) > 0.0f);
+        // Face 0 is corners (0, 1, 2) of the outline and face 1 is (0, 2, 3): read the inner corners through them.
+        const Vec3 c0 = m.vertices[(std::size_t)m.triangles[0]], c2 = m.vertices[(std::size_t)m.triangles[2]], c3 = m.vertices[(std::size_t)m.triangles[5]];
+        CHECK(c2.x > c3.x);                                                       // the short side did not swap ends
+        CHECK_NEAR(c0.y, used, 1e-5f);                                            // and the border is the width used
+        CHECK_NEAR(1.0f - c2.y, used, 1e-5f);
+    }
+}
+
+static void SubdivideReportsTheRightFaces() {
+    RUN_SUITE("subdivide: face numbers");
+    const Mesh cube = Mesh::Cube(1.0f);
+    CHECK(!FindModelOp("subdivide")->keepsFaceNumbers);   // every later triangle moves, so it must not promise this
+    {
+        Mesh m = cube;
+        const ModelOpResult r = RunModelOp(m, "subdivide", ModelOpArgs(), ModelOpSelection{{0}, {}, {}});
+        CHECK(r.ok && m.TriangleCount() == 15 && r.newFaces.size() == 4);
+        // The four reported triangles are the pieces of old triangle 0: same plane, and together its area.
+        const Vec3 n = Vec3::Cross(cube.vertices[(std::size_t)cube.triangles[1]] - cube.vertices[(std::size_t)cube.triangles[0]],
+                                   cube.vertices[(std::size_t)cube.triangles[2]] - cube.vertices[(std::size_t)cube.triangles[0]]);
+        float sum = 0;
+        for (int f : r.newFaces) {
+            CHECK(f >= 0 && f < m.TriangleCount());
+            if (f < 0 || f >= m.TriangleCount()) continue;
+            sum += SignedArea2(m, f, n);
+            for (int k = 0; k < 3; ++k) {
+                const Vec3 p = m.vertices[(std::size_t)m.triangles[(std::size_t)f * 3 + k]];
+                bool onOld = false;   // each corner is a corner of old triangle 0 or the middle of one of its sides
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b) {
+                        const Vec3 mid = (cube.vertices[(std::size_t)cube.triangles[(std::size_t)a]] + cube.vertices[(std::size_t)cube.triangles[(std::size_t)b]]) * 0.5f;
+                        if ((mid - p).Magnitude() < 1e-6f) onOld = true;
+                    }
+                CHECK(onOld);
+            }
+        }
+        CHECK_NEAR(sum, Vec3::Dot(n, n), 1e-5f);
+    }
+    {   // two picked faces, given out of order and one twice
+        Mesh m = cube;
+        const ModelOpResult r = RunModelOp(m, "subdivide", ModelOpArgs(), ModelOpSelection{{5, 2, 5}, {}, {}});
+        CHECK(r.ok && m.TriangleCount() == 18 && r.newFaces.size() == 8);
+        CHECK((r.newFaces == std::vector<int>{2, 3, 4, 5, 8, 9, 10, 11}));
+    }
+    {   // nothing picked: every triangle was replaced, and every one is reported
+        Mesh m = cube;
+        const ModelOpResult r = RunModelOp(m, "subdivide");
+        CHECK(r.ok && m.TriangleCount() == 48 && r.newFaces.size() == 48);
+    }
+}
+
+static void BooleanSaysTheBlockSizeItUsed() {
+    RUN_SUITE("boolean: real block size");
+    auto shortestEdge = [](const Mesh& m) {
+        float best = 1e30f;
+        for (std::size_t i = 0; i + 2 < m.triangles.size(); i += 3)
+            for (int k = 0; k < 3; ++k) {
+                const float l = (m.vertices[(std::size_t)m.triangles[i + (std::size_t)k]] - m.vertices[(std::size_t)m.triangles[i + (std::size_t)((k + 1) % 3)]]).Magnitude();
+                if (l > 1e-6f && l < best) best = l;
+            }
+        return best;
+    };
+    {   // big models: the grid has at most 96 blocks a side, so the blocks are much bigger than asked
+        Mesh m = Mesh::Cube(10.0f);
+        const Mesh other = Mesh::Cube(10.0f).Transformed(Vec3{1, 1, 1}, Vec3{0.4f, 0.3f, 0.2f});
+        const ModelOpResult r = RunModelOp(m, "boolean", ModelOpArgs().Set("detail", 0.005).With(other));
+        CHECK(r.ok);
+        const float real = shortestEdge(m);
+        CHECK(real > 0.05f);
+        CHECK(!Has(r.message, "blocks 0.005 wide"));
+        CHECK(Has(r.message, "not 0.005"));
+        CHECK(std::fabs(NumberAfter(r.message, "blocks ") - (double)real) < 0.02 * (double)real);
+    }
+    {   // small models: the size asked for is the size used, and nothing else is claimed
+        Mesh m = Mesh::Cube(1.0f);
+        const Mesh other = Mesh::Cube(1.0f).Transformed(Vec3{1, 1, 1}, Vec3{0.4f, 0.3f, 0.2f});
+        const ModelOpResult r = RunModelOp(m, "boolean", ModelOpArgs().Set("detail", 0.04).With(other));
+        CHECK(r.ok && Has(r.message, "blocks 0.04 wide") && !Has(r.message, ", not "));
+        CHECK_NEAR(shortestEdge(m), 0.04f, 1e-4f);
+    }
+}
+
+static void BigModelsAreNotRefusedOnAGuess() {
+    RUN_SUITE("budget: big models");
+    const Mesh big = Mesh::Grid(10.0f, 10.0f, 548, 548);   // 600,608 triangles: over a third of the budget
+    CHECK(big.TriangleCount() > Mesh::kMaxTriangles / 3 && big.TriangleCount() < Mesh::kMaxTriangles / 2);
+    {   // copy to the other side: at most twice the model
+        Mesh m = big;
+        const ModelOpResult r = RunModelOp(m, "mirror", ModelOpArgs().Set("axis", "x"));
+        if (!r.ok) std::printf("  mirror: %s\n", r.message.c_str());
+        CHECK(r.ok && m.TriangleCount() <= big.TriangleCount() * 2 && Valid(m));
+    }
+    {   // a cut only splits the triangles it crosses (two cuts, so that neither falls on a line of the grid)
+        Mesh m = big;
+        const ModelOpResult r = RunModelOp(m, "slice", ModelOpArgs().Set("axis", "x").Set("count", 2));
+        if (!r.ok) std::printf("  slice: %s\n", r.message.c_str());
+        CHECK(r.ok && m.TriangleCount() > big.TriangleCount() && m.TriangleCount() <= big.TriangleCount() + 2 * 4 * 548 && Valid(m));
+    }
+    {   // hollow: twice the model plus the rim
+        Mesh m = big;
+        const ModelOpResult r = RunModelOp(m, "hollow", ModelOpArgs().Set("thickness", 0.1));
+        if (!r.ok) std::printf("  hollow: %s\n", r.message.c_str());
+        CHECK(r.ok && m.TriangleCount() >= big.TriangleCount() * 2 && Valid(m));
+    }
+    {   // a slice that really would pass the budget is still refused, and nothing changes
+        Mesh many;
+        for (int i = 0; i < 30000; ++i) {
+            const float z = (float)i * 0.01f;
+            const int b = (int)many.vertices.size();
+            many.vertices.push_back({0, 0, z}); many.vertices.push_back({10, 0, z}); many.vertices.push_back({10, 1, z});
+            many.triangles.insert(many.triangles.end(), {b, b + 1, b + 2});
+        }
+        Mesh m = many;
+        const ModelOpResult r = RunModelOp(m, "slice", ModelOpArgs().Set("axis", "x").Set("count", 64));
+        CHECK(!r.ok && Has(r.message, "Too many triangles") && SameMesh(m, many));
+        Mesh direct = many;
+        std::string why;
+        CHECK(!direct.SliceAxis(0, 64, &why) && Has(why, "Too many triangles") && SameMesh(direct, many));   // the mesh function itself, no table
+        CHECK(direct.SliceAxis(0, 2) && direct.TriangleCount() > many.TriangleCount());
+    }
+}
+
+static void WeldNeverEmptiesTheModel() {
+    RUN_SUITE("weld: too far");
+    const Mesh cube = Mesh::Cube(1.0f);
+    {
+        Mesh m = cube;
+        const ModelOpResult r = RunModelOp(m, "weld", ModelOpArgs().Set("distance", 10.0));
+        CHECK(!r.ok && !r.changed && SameMesh(m, cube) && r.triangles == 12);
+        CHECK(Has(r.message, "'distance'") && Has(r.message, "nothing was changed"));
+        CHECK(RunModelOp(m, "smooth").ok);   // the model is still there for the next operation
+    }
+    {   // in a step list the whole list is refused
+        Mesh m = cube;
+        std::vector<ModelStep> steps(2);
+        steps[0].op = "weld"; steps[0].args.Set("distance", 10.0);
+        steps[1].op = "smooth";
+        const std::vector<ModelOpResult> out = RunModelSteps(m, steps);
+        CHECK(out.size() == 1 && !out[0].ok && SameMesh(m, cube));
+    }
+    {   // a weld that flattens part of the model says how many faces it cost
+        Mesh m = Mesh::Box(4.0f, 1.0f, 0.2f);
+        const int before = m.TriangleCount();
+        const ModelOpResult r = RunModelOp(m, "weld", ModelOpArgs().Set("distance", 0.5));
+        CHECK(r.ok && m.TriangleCount() > 0 && m.TriangleCount() < before);
+        CHECK(Has(r.message, std::to_string(before - m.TriangleCount()).c_str()) && Has(r.message, "faces"));
+    }
+    {   // the ordinary clean-up weld is as before
+        Mesh m = cube;
+        const ModelOpResult r = RunModelOp(m, "weld");
+        CHECK(r.ok && m.TriangleCount() == 12 && Has(r.message, "Joined") && !Has(r.message, "faces"));
+    }
+}
+
+static void ShapeButtonsAndRowsAreOneThing() {
+    RUN_SUITE("shape buttons = rows");
+    for (int i = 0; i < (int)ShapeOp::Count; ++i) {
+        const ShapeOp op = (ShapeOp)i;
+        // One home for the words: the row's name and tip are the ones in ShapeOps.hpp, and the button's tooltip
+        // (the same tip) starts with the plain name, so "Smooth" the button reads "Make round: ...".
+        const ModelOpDef* row = FindModelOp(ShapeOpId(op));
+        CHECK(row && std::string(row->name) == ShapeOpName(op) && std::string(row->tip) == ShapeOpTip(op));
+        CHECK(std::string(ShapeOpTip(op)).rfind(std::string(ShapeOpName(op)) + ":", 0) == 0);
+        Mesh viaButton = Mesh::Box(2.0f, 1.0f, 0.5f).Transformed(Vec3{1, 1, 1}, Vec3{0.4f, 0.3f, 0.2f}), viaRow = viaButton;
+        const std::string said = ApplyShapeOp(viaButton, op);
+        const ModelOpResult r = RunModelOp(viaRow, ShapeOpId(op));
+        CHECK(r.ok && SameMesh(viaButton, viaRow));                 // the same code, the same amounts
+        if (!said.empty()) CHECK(r.message == said);                // and the same words
+    }
+}
+
 int main() {
     TableIsWellFormed();
     EveryRowRunsOnACube();
@@ -488,5 +728,11 @@ int main() {
     RowsOverExistingFunctions();
     HostileInputIsRefused();
     StepListsAreAllOrNothing();
+    InsetNeverTurnsInsideOut();
+    SubdivideReportsTheRightFaces();
+    BooleanSaysTheBlockSizeItUsed();
+    BigModelsAreNotRefusedOnAGuess();
+    WeldNeverEmptiesTheModel();
+    ShapeButtonsAndRowsAreOneThing();
     TEST_MAIN_RESULT();
 }

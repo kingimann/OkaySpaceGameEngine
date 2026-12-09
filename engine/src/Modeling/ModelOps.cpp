@@ -123,19 +123,9 @@ bool InsetFacesByWidth(Mesh& m, const std::vector<int>& tris, float width, float
     }
     out = Unit(out);
     const std::vector<int> cap = CornersOfFaces(m, faces);
-    // How far in each rim edge can see: the narrowest of those is the narrowest part of the region. Half of it
-    // is where two opposite sides would meet.
-    float narrow = -1.0f;
-    for (const RimEdge& e : rim) {
-        float deep = 0.0f;
-        for (int v : cap) deep = std::max(deep, Vec3::Dot(m.vertices[(std::size_t)v] - m.vertices[(std::size_t)e.a], e.inward));
-        if (narrow < 0.0f || deep < narrow) narrow = deep;
-    }
-    float w = width;
-    if (narrow >= 0.0f) w = std::min(w, narrow * 0.49f);
-    if (usedWidth) *usedWidth = w;
     // Each rim corner sits between an edge that arrives and an edge that leaves. Moving it by
-    // w * (in1 + in2) / (1 + in1 . in2) puts it exactly w from both edge lines (a mitre).
+    // w * (in1 + in2) / (1 + in1 . in2) puts it exactly w from both edge lines (a mitre). `slide` is that move
+    // for a width of 1.
     std::map<int, std::pair<Vec3, Vec3>> at;   // corner -> (inward of one edge, inward of the other)
     std::map<int, int> have;
     for (const RimEdge& e : rim)
@@ -144,16 +134,39 @@ bool InsetFacesByWidth(Mesh& m, const std::vector<int>& tris, float width, float
             if (n == 0) at[v].first = e.inward; else if (n == 1) at[v].second = e.inward;
             ++n;
         }
+    std::map<int, Vec3> slide;
     for (const auto& kv : at) {
         const Vec3 i1 = kv.second.first;
-        Vec3 move = i1 * w;
+        Vec3 move = i1;
         if (have[kv.first] >= 2) {
             const Vec3 i2 = kv.second.second;
             const float d = std::max(0.1f, 1.0f + Vec3::Dot(i1, i2));   // a hairpin corner is not pushed to infinity
-            move = (i1 + i2) * (w / d);
+            move = (i1 + i2) * (1.0f / d);
         }
-        m.vertices[(std::size_t)kv.first] += move;
+        slide[kv.first] = move;
     }
+    // Two things stop the border. (1) Opposite sides meet: how far in each rim edge can see is the width of the
+    // region there, and half the narrowest of those is where two opposite sides would touch. (2) A side runs
+    // out: the two ends of a rim edge slide toward each other as the border widens, and at some width the edge
+    // has no length left. Past that the inner face is turned inside out. On a triangle all three sides run out
+    // together at the radius of the circle that fits inside it, well before half its height; a short side of a
+    // longer outline runs out even sooner. The width used stays just under both.
+    float narrow = -1.0f, runsOut = -1.0f;
+    for (const RimEdge& e : rim) {
+        float deep = 0.0f;
+        for (int v : cap) deep = std::max(deep, Vec3::Dot(m.vertices[(std::size_t)v] - m.vertices[(std::size_t)e.a], e.inward));
+        if (narrow < 0.0f || deep < narrow) narrow = deep;
+        const Vec3 along = m.vertices[(std::size_t)e.b] - m.vertices[(std::size_t)e.a];
+        const float length = along.Magnitude();
+        if (!(length > 1e-12f)) continue;
+        const float closing = -Vec3::Dot(slide[e.b] - slide[e.a], along) / length;   // length lost for each unit of width
+        if (closing > 1e-6f && (runsOut < 0.0f || length / closing < runsOut)) runsOut = length / closing;
+    }
+    float w = width;
+    if (narrow >= 0.0f) w = std::min(w, narrow * 0.49f);
+    if (runsOut >= 0.0f) w = std::min(w, runsOut * 0.98f);
+    if (usedWidth) *usedWidth = w;
+    for (const auto& kv : slide) m.vertices[(std::size_t)kv.first] += kv.second * w;
     if (depth != 0.0f) for (int v : cap) m.vertices[(std::size_t)v] -= out * depth;
     m.RefreshNormals();
     return true;
@@ -263,14 +276,17 @@ ModelOpDef Row(const char* id, const char* name, const char* tip, N needs, std::
 ModelOpDef Uses(ModelOpDef d, N also) { d.alsoUses = also; return d; }
 ModelOpDef Keeps(ModelOpDef d) { d.keepsFaceNumbers = true; return d; }
 
+// One of the seven Shape operations, through the function the Shape buttons run (ShapeOps.hpp). The row's
+// settings, where it has any, replace the buttons' fixed amounts.
 bool Shape(Mesh& m, ShapeOp op, const ModelOpCall& c, std::string& msg) {
-    const int before = m.TriangleCount();
-    const std::string said = ApplyShapeOp(m, op, c.picked.faces);
-    // ApplyShapeOp answers with one line: a reason when it refused (the mesh is then as it was), a note otherwise.
-    const bool grows = op == ShapeOp::Subdivide || op == ShapeOp::SubdivSmooth || op == ShapeOp::SmoothRound;
-    if (grows && m.TriangleCount() == before && !said.empty()) { msg = said; return false; }
-    msg = said;
-    return true;
+    ShapeAmounts amounts;
+    if (c.def && c.def->Param("rounds")) amounts.rounds = c.Int("rounds");
+    if (c.def && c.def->Param("amount")) amounts.relax = c.F("amount");
+    if (c.def && c.def->Param("distance")) amounts.weldDistance = c.F("distance");
+    if (c.def && c.def->Param("size")) amounts.fitSize = c.F("size");
+    bool done = true;
+    msg = ApplyShapeOp(m, op, c.picked.faces, amounts, &done);
+    return done;
 }
 // The polygon tools work on a PolyMesh; this is the round trip the editor's edge tools use.
 PolyMesh AsPoly(const Mesh& m, std::vector<int>* triFace = nullptr) { return PolyMesh::FromMesh(m, {false, true, 1.0f}, triFace); }
@@ -289,7 +305,7 @@ std::vector<ModelOpDef> BuildTable() {
             return ExtrudeFacesAlong(m, c.picked.faces, kDirs[c.Int("direction")], c.F("distance"), c.F("end_scale"), &msg);
         }, {"push.out"})));
     t.push_back(Keeps(Row("inset", "Inset", "Make a smaller copy of the picked faces inside them, with a border of the same width on every side.", N::Faces,
-        {Len("width", "Border width", "How wide the border is, in units. It is cut down by itself if the two sides would meet.", 0, 1000, 0.1, 0.1),
+        {Len("width", "Border width", "How wide the border is, in units. It is cut down by itself to what fits (on one triangle, less than half its shortest height); the result says so.", 0, 1000, 0.1, 0.1),
          Len("depth", "Sink in", "How far the inner face sinks into the model, in units. 0 keeps it level; a minus number raises it.", -1000, 1000, 0)},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) {
             float used = 0;
@@ -297,13 +313,15 @@ std::vector<ModelOpDef> BuildTable() {
             if (used < c.F("width")) msg = "The border was made " + Num(used) + " wide, not " + Num(c.Num("width")) + ", so its sides do not cross.";
             return true;
         })));
-    t.push_back(Row("make_hole", "Make a hole", "Cut an opening in the picked faces and leave a frame around it. The model is open there afterwards.", N::Faces,
-        {Len("width", "Frame width", "How wide the frame is, in units. 0 uses the Frame share instead.", 0, 1000, 0),
+    t.push_back(Row("make_hole", "Make hole", "Cut an opening in the picked faces and leave a frame around it. The model is open there afterwards.", N::Faces,
+        {Len("width", "Frame width", "How wide the frame is, in units; cut down by itself to what fits. 0 uses the Frame share instead.", 0, 1000, 0),
          Val(U::Fraction, "border", "Frame share", "Used when Frame width is 0: how far the opening's edge moves toward the middle of the picked faces, 0 to 1.", 0.05, 0.95, 0.3)},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) {
             if (c.Num("width") > 0) {
-                if (!InsetFacesByWidth(m, c.picked.faces, c.F("width"), 0.0f, &msg)) return false;
+                float used = 0;
+                if (!InsetFacesByWidth(m, c.picked.faces, c.F("width"), 0.0f, &msg, &used)) return false;
                 m.DeleteFaces(c.picked.faces);
+                if (used < c.F("width")) msg = "The frame was made " + Num(used) + " wide, not " + Num(c.Num("width")) + ", so its sides do not cross.";
                 return true;
             }
             return MakeWindowHole(m, c.picked.faces, c.F("border"), &msg);
@@ -339,18 +357,12 @@ std::vector<ModelOpDef> BuildTable() {
     // ---- The whole model ----
     t.push_back(Row("hollow", "Make hollow", "Give a thin surface real thickness: an inner copy is added and joined at the rim.", N::Nothing,
         {Len("thickness", "Wall thickness", "How thick the wall is, in units.", 0.001, 1000, 0.1, 0.05)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            if (Mesh::WouldExceedBudget((long long)m.TriangleCount() * 3)) { msg = Mesh::BudgetText(); return false; }
-            m.Solidify(c.F("thickness"));
-            return true;
-        }));
+        // No guess at the size beforehand here or in "mirror": both at most double the model plus a rim, and
+        // RunModelOp refuses a result that really passes the triangle budget.
+        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Solidify(c.F("thickness")); return true; }));
     t.push_back(Row("mirror", "Copy to other side", "Cut the model at its pivot and copy the + side onto the other side, joined in the middle (mirror).", N::Nothing,
         {Axis("Which side is copied: X is left and right, Y is up and down, Z is front and back.", 0)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            if (Mesh::WouldExceedBudget((long long)m.TriangleCount() * 3)) { msg = Mesh::BudgetText(); return false; }
-            m.Mirror(c.Int("axis"), true);
-            return true;
-        }));
+        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Mirror(c.Int("axis"), true); return true; }));
     t.push_back(Row("stretch", "Stretch", "Make the model longer or shorter along one direction, about its middle.", N::Nothing,
         {Axis("Which way to stretch: X is width, Y is height, Z is depth.", 1),
          Val(U::Factor, "factor", "How much", "1 keeps the size, 2 is twice as long, 0.5 is half.", 0.01, 100, 0.75)},
@@ -358,11 +370,8 @@ std::vector<ModelOpDef> BuildTable() {
     t.push_back(Row("slice", "Slice", "Cut the whole model with evenly spaced flat cuts, so there are more faces to shape.", N::Nothing,
         {Axis("The cuts go across this direction.", 1),
          Val(U::Count, "count", "How many cuts", "The number of cuts.", 1, 64, 1)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            if (Mesh::WouldExceedBudget((long long)m.TriangleCount() * (1 + 2 * (long long)c.Int("count")))) { msg = Mesh::BudgetText(); return false; }
-            m.SliceAxis(c.Int("axis"), c.Int("count"));
-            return true;
-        }, {"cut.half"}));
+        // Mesh::SliceAxis counts the triangles each cut really crosses and refuses (mesh as it was) over the budget.
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) { m.SliceAxis(c.Int("axis"), c.Int("count"), &msg); return msg.empty(); }, {"cut.half"}));
     t.push_back(Row("twist", "Twist", "Wring the model around one direction.", N::Nothing,
         {Axis("The direction it turns around.", 1),
          Val(U::Degrees, "degrees", "Turn per unit", "How many degrees it turns for each unit of length along that direction.", -3600, 3600, 45)},
@@ -412,14 +421,18 @@ std::vector<ModelOpDef> BuildTable() {
     {
         ModelOpDef d = Row("boolean", "Combine two models", "Join a second model on, cut it away, or keep only where the two overlap. This rebuilds the whole surface out of small blocks, so picture wrap, slots, face colours and sharp low-poly faces are not kept.", N::Nothing,
             {Pick(U::Choice, "operation", "What to do", "Join adds the second model, Cut removes it from this one, Overlap keeps only the shared part.", {"join", "cut", "overlap"}, 0),
-             Len("detail", "Block size", "The size of the blocks the result is built from, in units. Smaller is sharper and slower.", 0.005, 100, 0.04, 0.03)},
+             Len("detail", "Block size", "The size of the blocks the result is built from, in units. Smaller is sharper and slower, but there are never more than 96 blocks along the longest side, so on a big model the blocks are bigger than asked; the result says the size that was used.", 0.005, 100, 0.04, 0.03)},
             [](Mesh& m, const ModelOpCall& c, std::string& msg) {
                 const Mesh::BoolOp ops[] = {Mesh::BoolOp::Union, Mesh::BoolOp::Difference, Mesh::BoolOp::Intersect};
-                Mesh out = Mesh::Boolean(m, *c.other, ops[c.Int("operation")], c.F("detail"));
+                float used = 0;
+                Mesh out = Mesh::Boolean(m, *c.other, ops[c.Int("operation")], c.F("detail"), 96, &used);
                 if (out.triangles.empty()) { msg = "Nothing would be left of the model."; return false; }
                 CarryHiddenFaces(out, m);
                 m = std::move(out);
-                msg = "The surface was rebuilt from blocks " + Num(c.Num("detail")) + " wide: picture wrap, slots and face colours were not kept.";
+                // The size that was really used: the grid is capped, so a big model gets bigger blocks than asked.
+                const bool asAsked = used <= c.F("detail") * 1.001f;
+                msg = "The surface was rebuilt from blocks " + (asAsked ? Num(c.Num("detail")) : Num(used) + " wide, not " + Num(c.Num("detail")) + " (a model this big is cut into at most 96 blocks a side)");
+                msg += asAsked ? " wide: picture wrap, slots and face colours were not kept." : ": picture wrap, slots and face colours were not kept.";
                 return true;
             });
         d.needsOther = true;
@@ -427,31 +440,47 @@ std::vector<ModelOpDef> BuildTable() {
         t.push_back(std::move(d));
     }
 
-    // ---- Detail and clean-up (the seven Shape buttons are rows here, run by ApplyShapeOp) ----
-    t.push_back(Keeps(Uses(Row(ShapeOpId(ShapeOp::Subdivide), "Add detail", "Split every face into 4 (subdivide). With faces picked, only those.", N::Nothing, {},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::Subdivide, c, msg); }, {"shape.subdivide", "detail.add"}), N::Faces)));
-    t.push_back(Row(ShapeOpId(ShapeOp::SubdivSmooth), "Round all edges", "Split every face into 4 and relax the result, which rounds a blocky model.", N::Nothing,
+    // ---- Detail and clean-up ----
+    // The seven Shape buttons (ShapeOps.hpp) are rows here. Their id, name and tip are read from ShapeOps.hpp and
+    // every one runs ApplyShapeOp, the function the buttons run, so a button and its row cannot drift apart.
+    auto shapeRow = [](ShapeOp op, std::vector<P> params, bool (*run)(Mesh&, const ModelOpCall&, std::string&), std::vector<const char*> aliases) {
+        return Row(ShapeOpId(op), ShapeOpName(op), ShapeOpTip(op), N::Nothing, std::move(params), run, std::move(aliases));
+    };
+    t.push_back(Uses(shapeRow(ShapeOp::Subdivide, {},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            // Not a "keeps face numbers" row: the 4 pieces of a picked triangle take its place in the list, so
+            // every later triangle moves up by 3. The pieces are reported under their new numbers.
+            std::vector<int> order = c.picked.faces;
+            std::sort(order.begin(), order.end());
+            if (!Shape(m, ShapeOp::Subdivide, c, msg)) return false;
+            if (!c.made) return true;
+            if (order.empty()) for (int f = 0; f < m.TriangleCount(); ++f) c.made->push_back(f);   // every triangle was replaced
+            for (std::size_t i = 0; i < order.size(); ++i)
+                for (int k = 0; k < 4; ++k) c.made->push_back(order[i] + 3 * (int)i + k);
+            return true;
+        }, {"shape.subdivide", "detail.add"}), N::Faces));
+    t.push_back(shapeRow(ShapeOp::SubdivSmooth,
         {Val(U::Count, "rounds", "Rounds", "Each round makes 4 times the triangles.", 1, 4, 1),
          Val(U::Fraction, "amount", "How round", "How strongly each round relaxes the surface, 0 to 1.", 0, 1, 0.5)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return m.SubdivideSmooth(c.Int("rounds"), c.F("amount"), &msg); }, {"shape.subdiv_+_smooth", "round.it"}));
-    t.push_back(Row(ShapeOpId(ShapeOp::SmoothRound), "Make round", "Split every face into 4 and push every corner onto a ball: rounds a cube into a sphere.", N::Nothing, {},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::SubdivSmooth, c, msg); }, {"shape.subdiv_+_smooth", "round.it"}));
+    t.push_back(shapeRow(ShapeOp::SmoothRound, {},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::SmoothRound, c, msg); }, {"shape.smooth"}));
-    t.push_back(Row(ShapeOpId(ShapeOp::Weld), "Join close corners", "Merge corners that sit at the same point (weld). Cleans up imported and combined models.", N::Nothing,
-        {Len("distance", "How close", "Corners nearer than this, in units, become one.", 0, 10, 0.00001)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) { msg = "Joined " + std::to_string(m.WeldVertices(c.F("distance"))) + " corners."; return true; }, {"shape.weld"}));
+    t.push_back(shapeRow(ShapeOp::Weld,
+        {Len("distance", "How close", "Corners nearer than this, in units, become one. Keep it far smaller than the model: a distance that would fold every face flat is refused.", 0, 10, 0.00001)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::Weld, c, msg); }, {"shape.weld"}));
     t.push_back(Row("repair", "Fix problems", "Join doubled corners, close holes and make every face point outward.", N::Nothing, {},
         [](Mesh& m, const ModelOpCall&, std::string& msg) {
             const Mesh::RepairReport r = m.Repair();
             msg = r.ClosedAfter() ? "The model is closed." : "The model still has " + std::to_string(r.openEdgesAfter) + " open edges.";
             return true;
         }, {"fix.problems"}));
-    t.push_back(Row(ShapeOpId(ShapeOp::Recenter), "Centre the pivot", "Move the model so its middle is at the pivot (the point it turns around).", N::Nothing, {},
+    t.push_back(shapeRow(ShapeOp::Recenter, {},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::Recenter, c, msg); }, {"shape.recenter"}));
-    t.push_back(Row(ShapeOpId(ShapeOp::Ground), "Put on ground", "Move the model so its lowest point is at height 0 and it is centred over the pivot.", N::Nothing, {},
+    t.push_back(shapeRow(ShapeOp::Ground, {},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::Ground, c, msg); }, {"shape.ground", "on.ground"}));
-    t.push_back(Row(ShapeOpId(ShapeOp::Fit1u), "Fit to size", "Resize the whole model evenly so its longest side is the size you give.", N::Nothing,
+    t.push_back(shapeRow(ShapeOp::Fit1u,
         {Len("size", "Longest side", "The new length of the longest side, in units.", 0.001, 10000, 1)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.ScaleToFit(c.F("size")); return true; }, {"shape.fit_1u"}));
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::Fit1u, c, msg); }, {"shape.fit_1u"}));
 
     // ---- Looks ----
     t.push_back(Row("project_wrap", "Wrap a picture simply", "Lay a picture over the model from outside (replaces the model's picture wrap, its UVs).", N::Nothing,
@@ -616,6 +645,8 @@ ModelOpResult RunModelOp(Mesh& m, const std::string& id, const ModelOpArgs& args
     ModelOpResult r;
     Mesh before;
     bool copied = false;
+    std::vector<int> made;   // filled by a row that numbers the faces again (subdivide)
+    call.made = &made;
     try {
         before = m;
         copied = true;
@@ -630,6 +661,7 @@ ModelOpResult RunModelOp(Mesh& m, const std::string& id, const ModelOpArgs& args
         r.changed = !SameMesh(before, m);
         r.message = !said.empty() ? said : std::string(d->name) + (r.changed ? ": done." : ": nothing needed changing.");
         if (d->keepsFaceNumbers) for (int f = before.TriangleCount(); f < m.TriangleCount(); ++f) r.newFaces.push_back(f);
+        else for (int f : made) if (f >= 0 && f < m.TriangleCount()) r.newFaces.push_back(f);
     } catch (...) {
         // Out of memory or anything else a mesh function threw: the copy taken first goes back.
         if (copied) m = std::move(before);

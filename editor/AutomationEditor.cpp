@@ -4,7 +4,7 @@
 //   prefab.instantiate          SceneSerializer::InstantiateFromFile (the Project panel's drop)
 //   undo.*                      EditorState::Undo / Redo and its history (okay::UndoStack under SceneDeltaCommand)
 //   play.*                      EditorState::Play / Stop / PlayFrame (the editor's Play loop), input fed as PlayTest feeds it
-//   model.*                     the Modeling window's tools: oked::easymodel::RunMeshTool and okay::modeling::ApplyShapeOp
+//   model.*                     the Modeling window's tools: oked::easymodel::RunMeshTool and the engine's table (okay::modeling::RunModelOp)
 //   ui.*                        the UI widget components, GetUIRect / GetUIScreenRect (the editor's UI selection code)
 // The link (View > Automation Link) runs okay::automation::McpServer on the editor's own state, between frames.
 // Our own code, written on those APIs.
@@ -548,8 +548,8 @@ std::vector<int> IntList(Call& c, const char* name) {
 }
 
 void AddModelCommands(Registry& r) {
-    r.Add(EditorCommand("model.ops", "List the modeling operations model.apply runs: the Modeling window's tools and its detail / pivot buttons.",
-              {}, "{ops: [{id, label, needs, about}]}", 0, [](Call&, EditorState&) {
+    r.Add(EditorCommand("model.ops", "List the modeling operations model.apply runs: the Modeling window's Easy tools (each names the row of the engine's table it runs, with the Easy amounts) and its detail / pivot operations, which are rows of that table.",
+              {}, "{ops: [{id, label, needs, about, row}]}", 0, [](Call&, EditorState&) {
                   Value ops = Value::Arr();
                   okay::Mesh probe = okay::Mesh::FromName("Cube");
                   for (const auto& t : oked::easymodel::Tools()) {
@@ -559,18 +559,19 @@ void AddModelCommands(Registry& r) {
                       a.corners = {0};
                       if (!oked::easymodel::RunMeshTool(m, t.id, a).handled) continue;   // tools the window runs itself (shapes, gizmos, save)
                       const char* needs = t.needs == oked::easymodel::Needs::Faces ? "faces" : t.needs == oked::easymodel::Needs::Corners ? "corners" : "model";
-                      ops.Push(Value::Obj().Set("id", Value::Str(t.id)).Set("label", Value::Str(t.name)).Set("needs", Value::Str(needs)).Set("about", Value::Str(t.tip)));
+                      ops.Push(Value::Obj().Set("id", Value::Str(t.id)).Set("label", Value::Str(t.name)).Set("needs", Value::Str(needs)).Set("about", Value::Str(t.tip))
+                                   .Set("row", Value::Str(oked::easymodel::EasyRowFor(t.id, a).row)));
                   }
+                  // The detail / pivot operations are rows of the engine's table (okay/Modeling/ModelOps.hpp): its id, name and tip, not a second list.
                   for (int i = 0; i < (int)okay::modeling::ShapeOp::Count; ++i) {
-                      const auto op = (okay::modeling::ShapeOp)i;
-                      std::string id = okay::modeling::ShapeOpLabel(op);
-                      for (char& ch : id) ch = ch == ' ' ? '_' : (char)std::tolower((unsigned char)ch);
-                      ops.Push(Value::Obj().Set("id", Value::Str("shape." + id)).Set("label", Value::Str(okay::modeling::ShapeOpLabel(op)))
-                                   .Set("needs", Value::Str("model")).Set("about", Value::Str(okay::modeling::ShapeOpTip(op))));
+                      const okay::modeling::ModelOpDef* row = okay::modeling::FindModelOp(okay::modeling::ShapeOpId((okay::modeling::ShapeOp)i));
+                      if (!row) continue;
+                      ops.Push(Value::Obj().Set("id", Value::Str(row->id)).Set("label", Value::Str(row->name))
+                                   .Set("needs", Value::Str("model")).Set("about", Value::Str(row->tip)).Set("row", Value::Str(row->id)));
                   }
                   return Result::Ok(Value::Obj().Set("ops", std::move(ops)));
               }));
-    r.Add(EditorCommand("model.apply", "Run a modeling operation on an object's mesh (model.ops lists them: smooth, push.out, round.it, shape.subdivide ...), as one undo step.",
+    r.Add(EditorCommand("model.apply", "Run a modeling operation on an object's mesh (model.ops lists them: smooth, push.out, round.it, subdivide ...; an older id such as shape.subdivide still works), as one undo step.",
               {kObject, Arg("op", ParamType::String, "The operation's id.", true),
                ArgDefault("faces", ParamType::Array, "Triangle numbers for the face tools.", Value::Arr()),
                ArgDefault("corners", ParamType::Array, "Vertex numbers for the corner tools.", Value::Arr()),
@@ -583,30 +584,29 @@ void AddModelCommands(Registry& r) {
                   const std::string op = c.Str("op");
                   const okay::Mesh before = mr->mesh;
                   std::string message;
-                  if (op.rfind("shape.", 0) == 0) {
-                      bool found = false;
-                      for (int i = 0; i < (int)okay::modeling::ShapeOp::Count && !found; ++i) {
-                          std::string id = okay::modeling::ShapeOpLabel((okay::modeling::ShapeOp)i);
-                          for (char& ch : id) ch = ch == ' ' ? '_' : (char)std::tolower((unsigned char)ch);
-                          if ("shape." + id != op) continue;
-                          found = true;
-                          message = okay::modeling::ApplyShapeOp(mr->mesh, (okay::modeling::ShapeOp)i, IntList(c, "faces"));
-                      }
-                      if (!found) return Result::Fail(code::NotFound, "There is no operation '" + op + "' (model.ops lists them).");
-                  } else {
-                      oked::easymodel::ToolArgs a;
-                      a.faces = IntList(c, "faces");
-                      a.corners = IntList(c, "corners");
-                      a.strength = (float)c.Num("strength", 0.5);
-                      if (const Value* col = c.Get("color")) {
-                          if (const Value* v = col->Get("r")) if (v->IsNumber()) a.r = (float)v->number;
-                          if (const Value* v = col->Get("g")) if (v->IsNumber()) a.g = (float)v->number;
-                          if (const Value* v = col->Get("b")) if (v->IsNumber()) a.b = (float)v->number;
-                      }
-                      const oked::easymodel::ToolResult tr = oked::easymodel::RunMeshTool(mr->mesh, op, a);
-                      if (!tr.handled) return Result::Fail(code::NotFound, "There is no operation '" + op + "' (model.ops lists them).");
+                  oked::easymodel::ToolArgs a;
+                  a.faces = IntList(c, "faces");
+                  a.corners = IntList(c, "corners");
+                  a.strength = (float)c.Num("strength", 0.5);
+                  if (const Value* col = c.Get("color")) {
+                      if (const Value* v = col->Get("r")) if (v->IsNumber()) a.r = (float)v->number;
+                      if (const Value* v = col->Get("g")) if (v->IsNumber()) a.g = (float)v->number;
+                      if (const Value* v = col->Get("b")) if (v->IsNumber()) a.b = (float)v->number;
+                  }
+                  const oked::easymodel::ToolResult tr = oked::easymodel::RunMeshTool(mr->mesh, op, a);
+                  if (tr.handled) {
                       if (!tr.ok) { mr->mesh = before; return Result::Fail(code::Failed, tr.message.empty() ? "The operation did not work on this mesh." : tr.message); }
                       message = tr.message;
+                  } else {
+                      // Not an Easy tool: a row of the engine's table by its id or an older id ("shape.subdivide"), run by the
+                      // one function every caller uses. A refusal leaves the mesh as it was and says why.
+                      if (!okay::modeling::FindModelOp(op)) return Result::Fail(code::NotFound, "There is no operation '" + op + "' (model.ops lists them).");
+                      okay::modeling::ModelOpSelection picked;
+                      picked.faces = a.faces;
+                      picked.corners = a.corners;
+                      const okay::modeling::ModelOpResult done = okay::modeling::RunModelOp(mr->mesh, op, okay::modeling::ModelOpArgs(), picked);
+                      if (!done.ok) return Result::Fail(code::Failed, done.message);
+                      message = done.message;
                   }
                   mr->modifiedMesh.reset();   // the drawn mesh is rebuilt from the edited one
                   const bool changed = !okay::modeling::SameMesh(before, mr->mesh);

@@ -27,6 +27,9 @@ inline float ClampStrength(float s) { return !(s == s) ? 0.5f : (s < 0.1f ? 0.1f
 /// The Easy tool `id` as a row of the engine's table of modeling operations (okay/Modeling/ModelOps.hpp), with the
 /// amounts the Easy buttons have always used: push out 0.3, hollow 0.1 thick, a hole with a 0.3 frame share, one
 /// cut across the height, copy to the other side across X. `row` is empty for an id that is not a table row here.
+/// Names: an Easy tool that simply is the row carries the row's name ("Push out", "Make hole", "Add detail" ...). Six are a
+/// row with fixed amounts under a beginner's own name (Squash = Stretch made shorter, Smooth it, Cut in half = one Slice,
+/// Round picked corners, Paint faces / Paint all = Colour faces); tests/test_modeling_easy_ops.cpp holds that list.
 struct EasyRow { std::string row; okay::modeling::ModelOpArgs amounts; bool faces = false, corners = false; };
 inline EasyRow EasyRowFor(const std::string& id, const ToolArgs& a) {
     EasyRow e;

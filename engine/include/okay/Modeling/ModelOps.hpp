@@ -75,9 +75,12 @@ struct ModelOpResult {
     bool changed = false;   ///< true: the mesh is different now
     std::string message;    ///< always a plain sentence; on a refusal it names the setting or what to pick
     int vertices = 0, triangles = 0;   ///< the mesh after the call
-    /// The triangles this call added (numbers at or above the old triangle count). Only filled by operations
-    /// that keep the old triangle numbers (push out, inset, subdivide picked faces ...); the picked faces
-    /// themselves stay valid for those and are the moved or inner face.
+    /// The triangles this call made, under the numbers they have NOW. For an operation that keeps the old
+    /// triangle numbers (ModelOpDef::keepsFaceNumbers: push out, inset) these are the added ones, at or above
+    /// the old triangle count, and the picked faces stay valid and are the moved or inner face. "subdivide"
+    /// does not keep numbers (the 4 pieces of a picked triangle take its place, so every later triangle moves
+    /// up): it lists the pieces of the picked faces, 4 each in the order of the old numbers, or every triangle
+    /// when nothing was picked. After any other operation read the faces again before using a remembered number.
     std::vector<int> newFaces;
 };
 
@@ -89,6 +92,7 @@ struct ModelOpCall {
     std::vector<double> values;          ///< parallel to def->params
     ModelOpSelection picked;
     const Mesh* other = nullptr;
+    std::vector<int>* made = nullptr;    ///< a row that numbers the faces again puts the faces it made here (ModelOpResult::newFaces)
     double Num(const char* id) const;    ///< the value of setting `id` (its default if a row has no such setting: 0)
     float F(const char* id) const { return (float)Num(id); }
     int Int(const char* id) const { return (int)(Num(id) < 0 ? Num(id) - 0.5 : Num(id) + 0.5); }
@@ -103,7 +107,7 @@ struct ModelOpDef {
     ModelOpNeeds alsoUses = ModelOpNeeds::Nothing;  ///< read when picked, the whole model otherwise
     bool needsOther = false;                        ///< takes a second model (ModelOpArgs::other)
     bool dropsSurfaceData = false;                  ///< throws away picture wrap, slots and colours
-    bool keepsFaceNumbers = false;                  ///< old triangles keep their numbers (newFaces is filled)
+    bool keepsFaceNumbers = false;                  ///< every old triangle keeps its number (newFaces = the added ones)
     std::vector<ModelOpParam> params;
     std::vector<const char*> aliases;               ///< older ids that still resolve to this row
     /// Returns false with `message` set when it cannot do the job. The mesh may be half changed then:
@@ -154,9 +158,12 @@ bool ExtrudeFacesAlong(Mesh& m, const std::vector<int>& tris, const Vec3& direct
 /// Inset the picked faces by an even `width` in units: the rim of the picked region moves inward by that
 /// distance on every side (a mitre at each corner keeps the border the same width along both edges), unlike
 /// Mesh::InsetFaces whose amount is a share of the way to the middle. `depth` then sinks the inner face in by
-/// that many units (negative raises it). A width that would make opposite sides meet is cut down to just
-/// under half the narrowest part; `usedWidth` receives the width that was used. Exact on flat, outward-bulging
-/// (convex) regions; a region with a notch can still fold at the notch. The picked triangle numbers stay valid
+/// that many units (negative raises it). A width that does not fit is cut down, and `usedWidth` receives the
+/// width that was used: just under half the narrowest part (where opposite sides would meet) and just under
+/// the width at which the first side of the outline runs out of length (on a single triangle that is the
+/// radius of the circle that fits inside it, between a third and a half of its shortest height). Up to that
+/// width the result is exact on flat, outward-bulging (convex) regions, a single triangle included; a region
+/// with a notch can still fold at the notch. The picked triangle numbers stay valid
 /// and are the inner face. Returns true when the mesh changed.
 bool InsetFacesByWidth(Mesh& m, const std::vector<int>& tris, float width, float depth = 0.0f,
                        std::string* error = nullptr, float* usedWidth = nullptr);

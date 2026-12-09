@@ -2562,7 +2562,9 @@ public:
     /// (A−B), or intersect (A∩B), via a shared voxel grid. Robust on any closed
     /// input (no fragile coplanar-triangle clipping); the result is blocky at the
     /// voxel scale, so pick `voxel` small for crisp seams and Smooth() to taste.
-    static Mesh Boolean(const Mesh& a, const Mesh& b, BoolOp op, float voxel, int maxDim = 96);
+    /// The grid has at most `maxDim` cells a side, so on big models the cells are bigger than `voxel`:
+    /// `usedVoxel` receives the cell size that was really used (0 when nothing was built).
+    static Mesh Boolean(const Mesh& a, const Mesh& b, BoolOp op, float voxel, int maxDim = 96, float* usedVoxel = nullptr);
 
     /// Convex Hull: the tight convex shell around a set of points (incremental
     /// algorithm). Great for turning a scan/blockout into a clean collider or a
@@ -2738,16 +2740,40 @@ public:
     /// (0=X 1=Y 2=Z) and weld the cut vertices into rings — adds editable divisions
     /// to a wall/box/extruded shape on any topology. (This was called "Loop Cut";
     /// the real edge-ring Loop Cut is modeling::LoopCut, Ctrl+R in Edit Mesh.)
-    void SliceAxis(int axis, int count) {
-        if (axis < 0 || axis > 2 || count < 1 || vertices.empty()) return;
+    /// Returns true when it cut. Each cut makes 3 triangles of every triangle it crosses, so before each cut the
+    /// crossed triangles are counted: a result over kMaxTriangles is refused, the mesh is put back as it was and
+    /// `error` says why (a guess from the triangle count alone refused big models that one cut hardly grows).
+    bool SliceAxis(int axis, int count, std::string* error = nullptr) {
+        if (axis < 0 || axis > 2 || count < 1 || vertices.empty()) return false;
         Vec3 lo, hi; Bounds(lo, hi);
         float a0 = (&lo.x)[axis], a1 = (&hi.x)[axis];
-        if (a1 - a0 < 1e-5f) return;
-        for (int k = 1; k <= count; ++k)
-            SplitByPlane(axis, a0 + (a1 - a0) * (float)k / (float)(count + 1));
+        if (a1 - a0 < 1e-5f) return false;
+        // The most a triangle can become under `count` parallel cuts is (count + 1) squared pieces. Only a mesh
+        // that could pass the budget at that rate pays for the copy and the counting.
+        const bool check = WouldExceedBudget((long long)TriangleCount() * ((long long)count + 1) * ((long long)count + 1));
+        Mesh before;
+        if (check) before = *this;
+        for (int k = 1; k <= count; ++k) {
+            const float coord = a0 + (a1 - a0) * (float)k / (float)(count + 1);
+            if (check) {
+                long long crossed = 0;   // the same "really crosses" test as SplitByPlane
+                for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
+                    const float s0 = (&vertices[(std::size_t)triangles[i]].x)[axis] - coord, s1 = (&vertices[(std::size_t)triangles[i + 1]].x)[axis] - coord,
+                                s2 = (&vertices[(std::size_t)triangles[i + 2]].x)[axis] - coord;
+                    if (std::fmin(s0, std::fmin(s1, s2)) < -1e-5f && std::fmax(s0, std::fmax(s1, s2)) > 1e-5f) ++crossed;
+                }
+                if (WouldExceedBudget((long long)TriangleCount() + 2 * crossed)) {
+                    *this = std::move(before);
+                    if (error) *error = BudgetText();
+                    return false;
+                }
+            }
+            SplitByPlane(axis, coord);
+        }
         WeldVertices();                                         // merge coincident cut verts into loops
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Chamfer the listed vertices: each selected corner is cut back by `amount`

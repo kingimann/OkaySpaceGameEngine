@@ -138,6 +138,16 @@ int main() {
     for (const char* id : {"squash", "smooth", "mirror", "cut.half", "detail.add", "round.it", "hollow", "push.out", "make.hole", "delete.faces", "round.corners", "paint.all", "paint.faces", "fix.problems", "on.ground",
                            "shape.subdivide", "shape.subdiv_+_smooth", "shape.smooth", "shape.weld", "shape.recenter", "shape.ground", "shape.fit_1u"})
         CHECK(okay::modeling::FindModelOp(id) != nullptr);
+    // One name per job: an Easy tool that simply is a row of the engine's table carries the row's name. The Easy tools that
+    // are a row with fixed amounts under a beginner's own name are listed here, so a new difference is a decision, not drift.
+    { const std::set<std::string> ownName = {"squash", "smooth", "cut.half", "round.corners", "paint.all", "paint.faces"};
+      for (const Tool& t : Tools()) {
+          const EasyRow e = EasyRowFor(t.id, ToolArgs());
+          if (e.row.empty()) continue;
+          const okay::modeling::ModelOpDef* row = okay::modeling::FindModelOp(e.row);
+          CHECK(row != nullptr);
+          if (row && (std::string(t.name) == row->name) == (ownName.count(t.id) > 0)) { std::printf("FAIL name: Easy '%s' is '%s', its row '%s' is '%s'\n", t.id, t.name, row->id, row->name); ++fails; }
+      } }
     CHECK(UsesStrength("smooth") && UsesStrength("round.corners") && !UsesStrength("mirror"));
     if (fails) { std::printf("%d failure(s)\n", fails); return 1; }
     std::printf("modeling_easy_ops: all passed\n");

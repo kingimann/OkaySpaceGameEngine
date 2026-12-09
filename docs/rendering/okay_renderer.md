@@ -1779,6 +1779,10 @@ The causes, largest first (llvmpipe, same run unless said):
 | island + sea + fog, camera moving (cascades drawn) | 78 (before 1,625) | 33 | 2.50 (before 5.15) |
 | island + sea at Medium | 35 (before 817) | 12 | 1.96 (before 3.72) |
 
+Measured again after main's rounds 6 and 7 were merged in (round 7 adds a distance pass for contact shadows): island
+54 draws and 1.92 ms, island + sea 61 and 2.25 ms, island + sea + fog 65 and 2.32 ms, the same with the camera moving
+81 and 2.27 ms, island + sea at Medium 36 and 1.82 ms. (No "before" exists for that merged state.)
+
 The profile's frame went from 25.5 to 13.8 million instructions. On llvmpipe the frame times did not change beyond
 the noise: there the pixels cost, not the draws. What fewer draws save in Direct3D 11's driver is **not measured**.
 

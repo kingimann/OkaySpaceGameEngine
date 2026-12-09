@@ -211,6 +211,8 @@ bool PostPasses::RecordHorizonAo(std::uint16_t& view, const PostTargets& t, Set&
         p.Uniform4("u_aoEye", t.eye.x, t.eye.y, t.eye.z, (float)t.w / (float)t.h);
         p.Uniform4("u_aoParams", radius, t.focalHalf, turn, s.hValid[t.slot] ? 0.9f : 0.0f);
         p.Uniform4("u_aoTexel", 1.0f / (float)t.w, 1.0f / (float)t.h, strength, power);
+        p.Uniform("u_aoViewProj", t.viewProj.m);
+        p.Uniform4("u_aoContact", t.contact[0], t.contact[1], t.contact[2], t.contact[3]);
     }
     auto bindIn = [&](PassProgram& p) {
         SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;

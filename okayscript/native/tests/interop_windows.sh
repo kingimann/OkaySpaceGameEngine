@@ -40,11 +40,13 @@ for cpp in "${programs[@]}"; do
     objs+=("$obj")
   fi
   # -lws2_32: Winsock's import library, for the programs whose OkayScript side uses okay.net (net_obj); unused otherwise
+  # -lwinhttp: WinHTTP's import library, for the C++ sides that include the engine's HTTP seam (platform_chat_compare:
+  # HttpCache.hpp reaches NativeHttp.hpp's WinHTTP client); unused otherwise
   # interop/NAME.cxxflags: extra options for the C++ side, as run_interop.sh gives them (paths from this folder)
   CXXF=()
   [[ -f "$base.cxxflags" ]] && read -r -a CXXF < "$base.cxxflags"
   "$CXX" -std=c++17 -O2 -Wall -static "${INTEROP_INCLUDES[@]}" "${CXXF[@]}" -Wl,--fatal-warnings -o "$OUT/$name.exe" "$cpp" "${objs[@]}" \
-    -lws2_32
+    -lws2_32 -lwinhttp
   # interop/NAME.library: a DLL the program loads while it runs (okay.dylib, design note 60), beside it as NAME_lib.dll
   if [[ -f "$base.library" ]]; then
     "$CXX" -std=c++17 -O2 -Wall -shared -static -Wl,--fatal-warnings -o "$OUT/${name}_lib.dll" -x c++ "$base.library"

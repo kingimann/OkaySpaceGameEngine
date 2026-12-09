@@ -1,0 +1,243 @@
+module engine.platform.mobile
+import engine.platform.desktop as dk
+
+// The Mobile system's pure rules in OkayScript (design note 110 of docs/scripting/okayscript_systems_design.md), a
+// comparative port of our own C++ engine/include/okay/Platform/MobilePower.hpp (okay::mobile::DecidePower: the frame cap
+// and quality level from the battery, charging, low power mode, heat and idle time) and Lifecycle.hpp
+// (okay::platform::Lifecycle, the app's suspend and resume state machine shared by Android, iOS and the Xbox UWP app;
+// LifecycleEvents; AppRunState, what the game loop does with those events). The OS callbacks that feed them stay C++.
+// tests/okayscript_compare/interop/platform_mobile_compare.cpp checks both give the same answers. Written from our own
+// C++, itself written from the platforms' public documentation of the app lifecycle (Android's Activity lifecycle and
+// onTrimMemory, Apple's UIApplicationDelegate, Microsoft's UWP CoreApplication Suspending / Resuming); our own code.
+
+// ---- battery saving (MobilePower.hpp)
+
+public struct PowerSettings {
+    public int fpsCap
+    public bool lowerQualityOnBattery
+    public float lowBatteryLevel
+    public bool lowerQualityWhenHot
+    public bool pauseRenderingWhenIdle
+    public float idleSeconds
+}
+public function DefaultPowerSettings() -> PowerSettings {
+    return PowerSettings { fpsCap = 60, lowerQualityOnBattery = true, lowBatteryLevel = 0.2, lowerQualityWhenHot = true,
+                           pauseRenderingWhenIdle = true, idleSeconds = 30.0 }
+}
+// Thermal state: 0 Nominal, 1 Fair, 2 Serious, 3 Critical (hw::ThermalState).
+public struct PowerInputs {
+    public float batteryLevel
+    public bool charging
+    public bool lowPowerMode
+    public int thermal
+    public float secondsSinceInput
+    public bool keepDrawing
+    public int baseQuality
+}
+public struct PowerDecision {
+    public int fpsCap      // 0 uncapped, 1 idle (one frame a second)
+    public int quality     // 0 Low, 1 Medium, 2 High
+    public bool idle
+    public string reason
+}
+function CapAt(ref PowerDecision d, int c) {
+    if (d.fpsCap == 0 || d.fpsCap > c) { d.fpsCap = c }
+}
+function Note(ref PowerDecision d, string_view r) {
+    if (d.reason.Length() > 0) { d.reason.Append("; ") }
+    d.reason.Append(r)
+}
+public function DecidePower(PowerInputs i, PowerSettings s) -> PowerDecision {
+    int q = if (i.baseQuality < 0) 0 else if (i.baseQuality > 2) 2 else i.baseQuality
+    PowerDecision d = PowerDecision { fpsCap = if (s.fpsCap == 30 || s.fpsCap == 60) s.fpsCap else 0, quality = q, idle = false,
+                                      reason = string() }
+    bool lowBattery = !i.charging && i.batteryLevel >= 0.0 && i.batteryLevel < s.lowBatteryLevel
+    if (i.lowPowerMode || (s.lowerQualityOnBattery && lowBattery)) {
+        CapAt(ref d, 30)
+        if (s.lowerQualityOnBattery) { d.quality-- }
+        Note(ref d, if (i.lowPowerMode) "low power mode" else "battery low")
+    }
+    if (s.lowerQualityWhenHot) {
+        if (i.thermal == 3) {
+            CapAt(ref d, 30)
+            d.quality = 0
+            Note(ref d, "device critically hot")
+        } else if (i.thermal == 2) {
+            CapAt(ref d, 30)
+            d.quality--
+            Note(ref d, "device hot")
+        }
+    }
+    if (d.quality < 0) { d.quality = 0 }
+    if (s.pauseRenderingWhenIdle && !i.keepDrawing && i.secondsSinceInput >= s.idleSeconds) {
+        d.fpsCap = 1
+        d.idle = true
+        Note(ref d, "idle")
+    }
+    if (d.reason.Length() == 0) { d.reason = string("normal") }
+    return d
+}
+
+// ---- the app lifecycle (Lifecycle.hpp)
+
+// AppPhase: 0 Created, 1 Active, 2 Inactive, 3 Hidden, 4 Suspended, 5 Closing.
+public const int CREATED = 0
+public const int ACTIVE = 1
+public const int INACTIVE = 2
+public const int HIDDEN = 3
+public const int SUSPENDED = 4
+public const int CLOSING = 5
+
+public struct Pending {
+    public bool willSuspend
+    public bool saveState
+    public bool trimGpu
+    public bool resumed
+    public bool lowMemory
+    public bool exitRequested
+    public bool back
+    public bool resized
+}
+public function NoPending() -> Pending {
+    return Pending { willSuspend = false, saveState = false, trimGpu = false, resumed = false, lowMemory = false, exitRequested = false,
+                     back = false, resized = false }
+}
+public function Any(Pending p) -> bool {
+    return p.willSuspend || p.saveState || p.trimGpu || p.resumed || p.lowMemory || p.exitRequested || p.resized || p.back
+}
+
+public struct Lifecycle {
+    public int phase
+    public bool visible
+    public bool focused
+    public bool saveDone
+    public int width
+    public int height
+    public float dpi
+    public unsigned long suspendAt
+    public unsigned long deadline
+    public Pending p
+}
+public function NewLifecycle() -> Lifecycle {
+    return Lifecycle { phase = CREATED, visible = true, focused = true, saveDone = true, width = 0, height = 0, dpi = 96.0, suspendAt = 0,
+                       deadline = 5000, p = NoPending() }
+}
+public function ShouldRender(Lifecycle l) -> bool { return l.phase == ACTIVE || l.phase == INACTIVE }
+public function ShouldRunLogic(Lifecycle l) -> bool { return l.phase == ACTIVE || l.phase == HIDDEN || l.phase == CREATED }
+public function Launched(ref Lifecycle l) {
+    if (l.phase == CREATED) { l.phase = if (l.visible) ACTIVE else HIDDEN }
+}
+public function Activated(ref Lifecycle l, bool windowActive) {
+    if (l.phase == SUSPENDED || l.phase == CLOSING) { return }
+    l.focused = windowActive
+}
+public function VisibilityChanged(ref Lifecycle l, bool visible) {
+    l.visible = visible
+    if (l.phase == SUSPENDED || l.phase == CLOSING) { return }
+    l.phase = if (visible) ACTIVE else HIDDEN
+}
+public function Resized(ref Lifecycle l, float dipsW, float dipsH, float dpi) {
+    l.dpi = if (dpi > 0.0) dpi else 96.0
+    int w = dk.DipsToPixels(dipsW, l.dpi)
+    int h = dk.DipsToPixels(dipsH, l.dpi)
+    if (w != l.width || h != l.height) {
+        l.width = w
+        l.height = h
+        l.p.resized = true
+    }
+}
+public function WillSuspend(ref Lifecycle l) {
+    if (l.phase != ACTIVE && l.phase != CREATED) { return }
+    l.phase = INACTIVE
+    l.p.willSuspend = true
+}
+public function Suspending(ref Lifecycle l, unsigned long nowMs, unsigned long deadlineMs) {
+    if (l.phase == SUSPENDED || l.phase == CLOSING) { return }
+    l.phase = SUSPENDED
+    l.p.saveState = true
+    l.p.trimGpu = true
+    l.saveDone = false
+    l.suspendAt = nowMs
+    l.deadline = deadlineMs
+}
+public function SaveDone(ref Lifecycle l) { l.saveDone = true }
+public function SuspendReady(Lifecycle l) -> bool { return l.phase != SUSPENDED || l.saveDone }
+// The save takes longer than the deadline allows (half a second kept back); the sum wraps as the C++'s unsigned sum does.
+public function SuspendOverdue(Lifecycle l, unsigned long nowMs) -> bool {
+    unsigned long keep = if (l.deadline > 500) l.deadline - 500 else 0
+    return l.phase == SUSPENDED && !l.saveDone && nowMs >= l.suspendAt +% keep
+}
+public function Resuming(ref Lifecycle l) {
+    if (l.phase != SUSPENDED && l.phase != INACTIVE) { return }
+    l.phase = if (l.visible) ACTIVE else HIDDEN
+    l.p.resumed = true
+}
+public function LowMemory(ref Lifecycle l) {
+    if (l.phase != CLOSING) { l.p.lowMemory = true }
+}
+public function BackRequested(ref Lifecycle l) {
+    if (l.phase != CLOSING && l.phase != SUSPENDED) { l.p.back = true }
+}
+public function WindowClosed(ref Lifecycle l) {
+    l.phase = CLOSING
+    l.p.exitRequested = true
+}
+public function Take(ref Lifecycle l) -> Pending {
+    Pending t = l.p
+    l.p = NoPending()
+    return t
+}
+
+// okay::platform::EventType numbers of the lifecycle events.
+public const int APP_WILL_SUSPEND = 24
+public const int APP_SUSPENDED = 25
+public const int APP_WILL_RESUME = 26
+public const int APP_RESUMED = 27
+public const int APP_LOW_MEMORY = 28
+public const int APP_TERMINATING = 29
+
+// The engine events for what changed, in the order a game sees them, added to `out`.
+public function LifecycleEvents(Pending p, ref List<int> out) {
+    if (p.willSuspend || p.saveState) { out.Push(APP_WILL_SUSPEND) }
+    if (p.saveState) { out.Push(APP_SUSPENDED) }
+    if (p.resumed) { out.Push(APP_RESUMED) }
+    if (p.lowMemory) { out.Push(APP_LOW_MEMORY) }
+}
+
+// What the game loop does with the lifecycle events (AppRunState).
+public struct RunState {
+    public bool covered
+    public bool background
+}
+public struct Actions {
+    public bool saveNow
+    public bool freeMemory
+    public bool pauseChanged
+    public bool resetFrameClock
+}
+public function Paused(RunState s) -> bool { return s.covered || s.background }
+public function OnEvent(ref RunState s, int t) -> Actions {
+    Actions a = Actions { saveNow = false, freeMemory = false, pauseChanged = false, resetFrameClock = false }
+    bool wasPaused = Paused(s)
+    switch (t) {
+        case APP_WILL_SUSPEND: s.covered = true
+        case APP_SUSPENDED: {
+            s.covered = true
+            s.background = true
+            a.saveNow = true
+        }
+        case APP_TERMINATING: {
+            s.background = true
+            a.saveNow = true
+        }
+        case APP_RESUMED: {
+            if (s.covered || s.background) { a.resetFrameClock = true }
+            s.covered = false
+            s.background = false
+        }
+        case APP_LOW_MEMORY: a.freeMemory = true
+        default: {}
+    }
+    a.pauseChanged = wasPaused != Paused(s)
+    return a
+}

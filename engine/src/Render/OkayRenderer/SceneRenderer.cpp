@@ -15,6 +15,7 @@
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Components/SkinnedMesh.hpp"
+#include "okay/Components/Water.hpp"
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Render/Atmosphere.hpp"
@@ -50,18 +51,22 @@ namespace okr {
 
 namespace {
 constexpr std::uint16_t kLocalViewBase = 4;
+static_assert(ShadowPlan::kMaxLocalTilesAll == 64, "SceneRenderer::m_localKey holds one key per local tile");
 // Views (okay_renderer.md, "Views"): 0..3 the sun's cascades; 4..67 the local lights' shadow tiles (up to 8 x 8), of which a
 // ray-traced frame gives the last two to the GI probes; 68..70 the clouds' three passes (Sky.hpp); 71 the colour pass;
-// 72..76 the opaque frame copied for the see-through items; 77 the see-through items; 78 the linear depth; 79 on the
-// screen effects and the post chain; 120 the probe captures' face copy (ReflectionProbes.cpp); the occluder, present and
-// read-back views at the end.
+// 72..76 the opaque frame copied for the see-through items; 77 the water's distance picture; 78 the caustics (Water.hpp;
+// the FFT ocean's dispatches go in view 0, before both); 79 the see-through items and the water; 80 the linear depth; 81 on
+// the screen effects and the post chain; 120 the probe captures' face copy (ReflectionProbes.cpp); the occluder, present
+// and read-back views at the end.
 constexpr std::uint16_t kSkyViewBase = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;   // 68: after up to 64 local tiles,
                                                                                         // the clouds' three passes (Sky.hpp)
 constexpr std::uint16_t kColorView = kSkyViewBase + 3;     // 71
 constexpr std::uint16_t kRefractView = kColorView + 1;   // 5 views: the opaque frame copied for the see-through items
-constexpr std::uint16_t kTransView = kColorView + 6;     // the see-through items (MeshRenderer::transmission), after it
-constexpr std::uint16_t kDepthView = kColorView + 7;     // linear depth for the post chain
-constexpr std::uint16_t kPostView = kColorView + 8;      // the post chain's first pass
+constexpr std::uint16_t kWaterDistView = kColorView + 6;      // the opaque scene's distances for the water (Water.hpp)
+constexpr std::uint16_t kWaterCausticView = kColorView + 7;   // the caustics picture
+constexpr std::uint16_t kTransView = kColorView + 8;     // the see-through items (MeshRenderer::transmission) and the water
+constexpr std::uint16_t kDepthView = kColorView + 9;     // linear depth for the post chain
+constexpr std::uint16_t kPostView = kColorView + 10;     // the post chain's first pass
 // Ray-traced global illumination: the probes' rays and their update take the last two local-tile views (a traced frame
 // then draws at most 62 local tiles).
 constexpr std::uint16_t kGIRayView = kSkyViewBase - 2, kGIUpdateView = kSkyViewBase - 1;
@@ -283,6 +288,14 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     list.push_back({"lit", "", traced, "lit (CLUSTERED, RAYTRACED)", ""});
     list.push_back({"lit", "", tracedSkinned, "lit (SKINNED, CLUSTERED, RAYTRACED)", ""});
     list.push_back({"lit", "", tracedInstanced, "lit (INSTANCED, CLUSTERED, RAYTRACED)", ""});
+    // The water surface (Water.hpp): lit WATER with each of the renderer's light setups, the FFT ocean (compute), the
+    // caustics (Gerstner and FFT) and the underwater pass.
+    list.push_back({"lit", "", {{"WATER", 1.0f}}, "lit (WATER)", ""});
+    list.push_back({"lit", "", {{"WATER", 1.0f}, {"CLUSTERED", 1.0f}}, "lit (WATER, CLUSTERED)", ""});
+    list.push_back({"lit", "", {{"WATER", 1.0f}, {"CLUSTERED", 1.0f}, {"RAYTRACED", 1.0f}}, "lit (WATER, CLUSTERED, RAYTRACED)", ""});
+    for (float mode : {0.0f, 1.0f, 2.0f}) list.push_back({"ocean", "", {{"MODE", mode}}, "ocean (MODE " + std::to_string((int)mode) + ")", ""});
+    for (float mode : {0.0f, 1.0f}) list.push_back({"caustics", "", {{"MODE", mode}}, "caustics (MODE " + std::to_string((int)mode) + ")", ""});
+    list.push_back({"underwater", "", none, "underwater", ""});
     for (float mode : {0.0f, 1.0f, 3.0f}) {
         const std::string m = std::to_string((int)mode);
         list.push_back({"raytrace", "", {{"MODE", mode}}, "raytrace (MODE " + m + ")", ""});
@@ -409,6 +422,9 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     s.sky.atmosphere = DisplaySettings::EffectiveRendererSwitch(RS::Atmosphere) != 0;
     s.sky.clouds = DisplaySettings::EffectiveRendererSwitch(RS::Clouds) != 0;
     s.sky.cloudShadows = DisplaySettings::EffectiveRendererSwitch(RS::CloudShadows) != 0;
+    s.softShadows = DisplaySettings::EffectiveRendererSwitch(RS::SoftShadows) != 0;
+    s.contactShadows = DisplaySettings::EffectiveRendererSwitch(RS::ContactShadows) != 0;
+    s.shadowCache = DisplaySettings::EffectiveRendererSwitch(RS::ShadowCache) != 0;
     // The camera effects: each allows what the scene's post settings ask for (its variable, 0 / off, turns it off).
     CameraEffectSwitches& cam = s.camera;
     cam.autoExposure = DisplaySettings::EffectiveRendererSwitch(RS::AutoExposure) != 0;
@@ -417,6 +433,14 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     cam.bokeh = DisplaySettings::EffectiveRendererSwitch(RS::DepthOfField) != 0;
     cam.motionBlur = DisplaySettings::EffectiveRendererSwitch(RS::MotionBlur) != 0;
     cam.filmGrain = DisplaySettings::EffectiveRendererSwitch(RS::FilmGrain) != 0;
+    // The water pieces (Water.hpp).
+    WaterSettings& wat = s.water;
+    wat.fftWaves = DisplaySettings::EffectiveRendererSwitch(RS::OceanWaves) != 0;
+    wat.refraction = DisplaySettings::EffectiveRendererSwitch(RS::WaterRefraction) != 0;
+    wat.reflections = DisplaySettings::EffectiveRendererSwitch(RS::WaterReflections) != 0;
+    wat.foam = DisplaySettings::EffectiveRendererSwitch(RS::WaterFoam) != 0;
+    wat.caustics = DisplaySettings::EffectiveRendererSwitch(RS::Caustics) != 0;
+    wat.underwater = DisplaySettings::EffectiveRendererSwitch(RS::Underwater) != 0;
     // The render scale, its sharpening and dynamic resolution from the switches; their variables give exact values
     // (OKAY_RENDER_SCALE=0.6, OKAY_SHARPEN=0.5, OKAY_DYNAMIC_RESOLUTION=12) for tests and comparisons.
     UpscaleSettings& up = s.upscale;
@@ -449,6 +473,8 @@ SceneRenderer::~SceneRenderer() {
     m_streamer->Clear();
     m_screenFx.Destroy();
     m_volFog.Destroy();
+    m_water.Destroy();
+    m_dev.Destroy(m_waterProg);
     m_dev.Destroy(m_fogDepthRt);
     m_sky.Destroy();
     m_post.Destroy();
@@ -579,7 +605,8 @@ bool SceneRenderer::Init() {
 // The SKINNED and INSTANCED variants of lit and shadow (and the SKINNED linear depth and contact shadow), built from the
 // engine programs' current text: at start, and again when lit or shadow is reloaded from OKAY_SHADER_DIR.
 void SceneRenderer::BuildVariants() {
-    for (ProgramHandle* h : {&m_skinProg, &m_skinShadowProg, &m_instProg, &m_instShadowProg}) { m_dev.Destroy(*h); *h = ProgramHandle{}; }
+    for (ProgramHandle* h : {&m_skinProg, &m_skinShadowProg, &m_instProg, &m_instShadowProg, &m_waterProg}) { m_dev.Destroy(*h); *h = ProgramHandle{}; }
+    m_waterTried = false;   // lit WATER is built again on the next frame with water (BuildWaterProgram)
     m_skinDepthProg.Destroy();
     m_skinContactProg.Destroy();
     // The SKINNED variants (GPU skinning). Without them skinned meshes are drawn deformed on the CPU, as before; the
@@ -823,6 +850,7 @@ bool SceneRenderer::EnsureLocalAtlas(int size) {
     d.color = false; d.depth = true; d.depthSampled = true; d.depthFormat = TextureFormat::Depth24;
     m_local = m_dev.CreateRenderTarget(d);
     m_localSize = size;
+    for (std::uint64_t& k : m_localKey) k = 0;   // a new atlas holds nothing yet
     return m_local.Valid();
 }
 
@@ -951,6 +979,27 @@ void SceneRenderer::BindEntry(const MeshEntry& e, std::uint32_t first, std::uint
 
 // One shadow view's casters. Copies of one static mesh go in one instanced draw (their matrices as per-instance data; the
 // depth picture does not depend on the order); skinned, deformed and single casters draw one by one as before.
+namespace {
+// One caster of a shadow view by the rules DrawCasters and the shadow cache share: what every GPU renderer draws
+// (visibility::Frame::ShadowCaster), inside a local light's range, not narrower than the cascade's `minDiameter`. Its
+// mesh, or null; `small`: left out for being narrower.
+const Mesh* ViewCaster(const visibility::Frame& vis, GameObject* go, const GameObject* ignore, const Frustum& lightFr,
+                       const LightSample* range, float minDiameter, bool* small) {
+    if (small) *small = false;
+    const MeshRenderer* cmr = nullptr;
+    const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);   // the casters every GPU renderer draws
+    if (!mesh) return nullptr;
+    if (range || minDiameter > 0.0f) {
+        Vec3 cc; float cr;
+        if (ObjectWorldSphere(go, cmr, cc, cr)) {
+            if (range && !CasterInLightRange(*range, cc, cr)) return nullptr;
+            if (2.0f * cr < minDiameter) { if (small) *small = true; return nullptr; }
+        }
+    }
+    return mesh;
+}
+} // namespace
+
 void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
                                 const Mat4& toDevice, const LightSample* range, float minDiameter) {
     const visibility::Frame& vis = visibility::Current();
@@ -974,17 +1023,10 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
     };
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
-        const MeshRenderer* cmr = nullptr;
         if (m_cullActive && range == nullptr && m_cullOnGpu.count(go)) continue;   // the GPU culls and draws it (GpuCastersDraw)
-        const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);   // the casters every GPU renderer draws
-        if (!mesh) continue;
-        if (range || minDiameter > 0.0f) {
-            Vec3 cc; float cr;
-            if (ObjectWorldSphere(go, cmr, cc, cr)) {
-                if (range && !CasterInLightRange(*range, cc, cr)) continue;
-                if (2.0f * cr < minDiameter) { ++m_stats.smallCastersSkipped; continue; }
-            }
-        }
+        bool small = false;
+        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, &small);
+        if (!mesh) { if (small) ++m_stats.smallCastersSkipped; continue; }
         ++m_stats.shadowCasters;
         const Mat4 casterModel = go->transform->LocalToWorldMatrix();
         const bool dynamic = go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr;
@@ -1031,6 +1073,36 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
             ++m_stats.shadowDraws;
         }
     }
+}
+
+// The shadow cache's key of one view: everything DrawCasters (and the GPU culling of the same casters) would draw there,
+// with the same tests, hashed (meshhash::Bytes, chained). A view whose key equals the one drawn last time holds the same
+// depths already. A skinned or Character caster changes every frame without moving: such a view is never kept (0).
+std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject* ignore, const Mat4& lightVp, const Mat4& toDevice,
+                                           const LightSample* range, float minDiameter, std::uint64_t atlas) const {
+    const visibility::Frame& vis = visibility::Current();
+    const Frustum lightFr = Frustum::FromVP(lightVp);
+    std::uint64_t h = meshhash::Bytes(lightVp.m, sizeof lightVp.m);
+    h = meshhash::Bytes(toDevice.m, sizeof toDevice.m, h);
+    h = meshhash::Bytes(&minDiameter, sizeof minDiameter, h);
+    h = meshhash::Bytes(&atlas, sizeof atlas, h);
+    h = meshhash::Bytes(&ignore, sizeof ignore, h);
+    if (range) {
+        const float r[4] = {range->pos.x, range->pos.y, range->pos.z, range->range};
+        h = meshhash::Bytes(r, sizeof r, h);
+    }
+    for (const auto& up : scene.Objects()) {
+        GameObject* go = up.get();
+        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, nullptr);
+        if (!mesh) continue;
+        if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) return 0;
+        const Mat4 model = go->transform->LocalToWorldMatrix();
+        const void* ids[4] = {go, mesh, mesh->vertices.data(), mesh->triangles.data()};
+        h = meshhash::Bytes(ids, sizeof ids, h);
+        h = meshhash::Bytes(model.m, sizeof model.m, h);
+        h = meshhash::Fold(h, meshhash::MeshSample(*mesh));
+    }
+    return h | 1u;   // never 0 (0: nothing kept)
 }
 
 // Opaque meshes as packed linear distance at half size (the post chain's ambient occlusion and depth of field read it),
@@ -1204,7 +1276,7 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
 }
 
 void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h,
-                                    float minScreen) {
+                                    float minScreen, bool skipWater) {
     ViewDesc v;
     v.target = target;
     v.width = w; v.height = h;
@@ -1222,6 +1294,7 @@ void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle targe
             if (d > r && r < minScreen * d * tanHalf) continue;
             ++m_stats.occluders;
         }
+        if (skipWater && it.go && !it.batched && it.go->GetComponent<Water>() != nullptr) continue;   // the water's own picture
         PassProgram* pp = BindOpaqueItem(it, m_depthProg, m_skinDepthProg);
         if (!pp) continue;
         PassProgram& prog = *pp;
@@ -1234,6 +1307,168 @@ void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle targe
         st.cull = RenderState::Cull::None;
         prog.Submit(view, st);
     }
+}
+
+bool SceneRenderer::EnsureFullDepthTarget(int w, int h) {
+    if (m_fogDepthRt.Valid() && m_fdw == w && m_fdh == h) return true;
+    m_dev.Destroy(m_fogDepthRt);
+    RenderTargetDesc d;
+    d.width = w; d.height = h; d.color = true; d.depth = true;
+    m_fogDepthRt = m_dev.CreateRenderTarget(d);
+    m_fdw = w; m_fdh = h;
+    return m_fogDepthRt.Valid();
+}
+
+// ---- water (Water.hpp; docs/rendering/okay_renderer.md, "Water") ----------------------------------------------------
+// lit WATER with this renderer's light setup, and the water passes. Built on the first frame with a Water in view (and
+// again after lit is rebuilt: BuildVariants clears it). Where lit WATER cannot be built the water draws as before (lit,
+// alpha blended).
+bool SceneRenderer::BuildWaterProgram() {
+    if (m_waterTried) return m_waterProg.Valid();
+    m_waterTried = true;
+    m_waterStage.clear();
+    m_waterU.clear();
+    std::string src, path;
+    if (!EngineShaderSource("lit", src, &path)) return false;
+    oshader::ProgramOptions o;
+    o.defines = LitDefines({{"WATER", 1.0f}});
+    o.spirv = m_target == ShaderTarget::Spirv;
+    const ProgramBinaries b = BuildProgram(src, o, m_target, path.empty() ? "lit.okayshader (WATER)" : path);
+    if (!b.ok) { Log::Warning("[OkayRenderer] water surface: ", b.error, " (drawn as before)"); return false; }
+    const ProgramDesc desc = ToProgramDesc(b);
+    m_waterProg = m_dev.CreateProgram(desc);
+    if (!m_waterProg.Valid()) { Log::Warning("[OkayRenderer] water surface: ", m_dev.LastError(), " (drawn as before)"); return false; }
+    for (std::size_t i = 0; i < b.info.textures.size(); ++i) m_waterStage["s_" + b.info.textures[i].name] = (std::uint8_t)i;
+    for (const oshader::ProgramBuffer& pb : b.info.buffers)
+        if (pb.inFragment) m_waterStage["b_" + pb.name] = (std::uint8_t)pb.stage;
+    for (const UniformDecl& u : desc.uniforms)
+        if (u.name.compare(0, 7, "u_water") == 0) m_waterU[u.name] = m_dev.FindUniform(m_waterProg, u.name);
+    if (!m_water.Ready() && !((m_quad.Valid() || m_quad.Make(m_dev)) && m_water.Init(m_dev)))
+        Log::Warning("[OkayRenderer] water passes: ", m_water.Error(), " (no caustics or underwater view)");
+    return true;
+}
+
+namespace {
+// The camera under a Water's surface (inside its square, above its floor when it has a depth): the surface there.
+bool CameraUnder(const Water& wt, const Vec3& eye, Water::Surface& s) {
+    if (!wt.SurfaceAt(eye, s, 0.0f)) return false;
+    return eye.y < s.height && (wt.depth <= 0.0f || eye.y > s.floorY);
+}
+}
+
+void SceneRenderer::PrepareWater(const Scene& scene, const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye,
+                                 int w, int h) {
+    (void)scene; (void)vp; (void)w; (void)h;
+    m_waterFrame = WaterFrame{};
+    if (m_waterItems.empty()) return;
+    const visibility::Item& first = items[m_waterItems[0]];
+    const Water* main = first.go ? first.go->GetComponent<Water>() : nullptr;
+    if (!main || !main->transform) return;
+    m_waterFrame.main = main;
+    const WaterSettings& ws = m_screenSettings.water;
+    const float t = main->WaveTime();
+    // The FFT ocean (compute, view 0: before the caustics and the water draw).
+    if (main->style == Water::WaveStyle::Spectrum && ws.fftWaves && m_water.OceanReady())
+        m_waterFrame.fft = m_water.UpdateOcean(0, main->SpectrumNow(), t);
+    m_stats.oceanFft = m_waterFrame.fft;
+    // The camera under the surface: the tangent plane of the waves there (the underwater pass splits the view at it).
+    Water::Surface su;
+    if (CameraUnder(*main, eye, su)) {
+        m_waterFrame.under = true;
+        const float ny = std::max(su.normal.y, 0.05f);
+        m_waterFrame.plane[0] = su.height;
+        m_waterFrame.plane[1] = -su.normal.x / ny;
+        m_waterFrame.plane[2] = -su.normal.z / ny;
+        m_waterFrame.plane[3] = main->transform->Position().y;
+    }
+    // The caustics: a square on the water around the camera, snapped to its texels (the pattern does not swim).
+    if (ws.caustics && main->causticStrength > 0.0f && main->style != Water::WaveStyle::Classic && m_water.Ready() && !m_bakingProbe) {
+        CausticsInput ci;
+        const float side = 40.0f, texel = side / (float)WaterPasses::kCausticSize;
+        ci.rect[0] = std::floor((eye.x - side * 0.5f) / texel) * texel;
+        ci.rect[1] = std::floor((eye.z - side * 0.5f) / texel) * texel;
+        ci.rect[2] = side;
+        ci.surfaceY = main->transform->Position().y;
+        const Mat4 toWorld = main->transform->LocalToWorldMatrix();
+        ci.worldToLocal = toWorld.Inverse();
+        const LightSample* sun = SceneLights::Sun();
+        Vec3 toSun = sun ? sun->dir * -1.0f : Vec3{0.3f, 0.9f, 0.2f};
+        toSun = main->transform->InverseTransformDirection(toSun);
+        const float sl = std::sqrt(toSun.x * toSun.x + toSun.y * toSun.y + toSun.z * toSun.z);
+        ci.toSunLocal = sl > 1e-6f ? Vec3{toSun.x / sl, toSun.y / sl, toSun.z / sl} : Vec3{0, 1, 0};
+        if (ci.toSunLocal.y < 0.1f) ci.toSunLocal = Vec3{0, 1, 0};   // a sun under the horizon: straight down
+        ci.depth = main->causticDepth;
+        ci.time = t;
+        ci.fft = m_waterFrame.fft;
+        waves::Field::Wave wv[8];
+        int n = 0;
+        if (main->style == Water::WaveStyle::Spectrum) {
+            const waves::Ocean& oc = main->OceanNow();
+            n = oc.Cascade(0).StrongestWaves(8, wv);   // (the short cascade is finer than the picture's texels)
+        } else {
+            const waves::Field& f = main->WavesNow();
+            n = std::min(f.count(), 8);
+            for (int i = 0; i < n; ++i) wv[i] = f.wave(i);
+        }
+        ci.waveCount = PackGerstnerWaves(wv, n, ci.waves);
+        m_waterFrame.caustics = m_water.DrawCaustics(kWaterCausticView, ci, m_water.OceanBuffer(), main->SpectrumNow(), m_quad);
+        std::copy(ci.rect, ci.rect + 3, m_waterFrame.causticRect);
+    }
+    m_stats.caustics = m_waterFrame.caustics;
+}
+
+void SceneRenderer::SetWaterUniforms(const visibility::Item& it) {
+    const Water* wt = it.go ? it.go->GetComponent<Water>() : nullptr;
+    if (!wt) return;
+    auto set = [&](const char* name, const float* v, std::uint16_t n = 1) {
+        auto u = m_waterU.find(name);
+        if (u != m_waterU.end() && u->second.Valid()) m_dev.SetUniform(u->second, v, n);
+    };
+    const WaterSettings& ws = m_screenSettings.water;
+    const bool main = wt == m_waterFrame.main;
+    // The waves per pixel: the Ocean and Calm styles' own Gerstner waves; the Spectrum style's FFT ocean (the main water,
+    // where it ran) or its eight strongest short waves on the mesh's normal; nothing for Classic.
+    float mode = 0.0f;
+    waves::Field::Wave wv[8];
+    int n = 0;
+    if (wt->style == Water::WaveStyle::Spectrum) {
+        if (main && m_waterFrame.fft) mode = 3.0f;
+        else { mode = 2.0f; n = wt->OceanNow().Cascade(1).StrongestWaves(8, wv); }
+    } else if (wt->style != Water::WaveStyle::Classic) {
+        mode = 1.0f;
+        const waves::Field& f = wt->WavesNow();
+        n = std::min(f.count(), 8);
+        for (int i = 0; i < n; ++i) wv[i] = f.wave(i);
+    }
+    if (mode > 0.5f && mode < 2.5f) m_stats.waterGerstner = true;
+    float packed[64];
+    n = PackGerstnerWaves(wv, n, packed);
+    Water::Surface su;
+    const bool under = CameraUnder(*wt, m_eyeFrame, su);
+    const Mat4 toLocal = it.model.Inverse();
+    set("u_waterLocal", toLocal.m);
+    const float waterU[4] = {mode, wt->WaveTime(), (float)n, under ? 1.0f : 0.0f};
+    set("u_water", waterU);
+    set("u_waterWave", packed, 16);
+    const waves::SpectrumParams sp = wt->SpectrumNow();
+    const float fftU[4] = {(float)WaterPasses::kGpuGrid, sp.patch, sp.detailPatch, 2.0f};
+    set("u_waterFft", fftU);
+    const Color deep = wt->realisticLook ? wt->deepColor : wt->color;
+    const Color shallow = wt->realisticLook ? wt->shallowColor : wt->color;
+    const float deepU[4] = {deep.r, deep.g, deep.b, std::max(wt->clarity, 0.05f)};
+    set("u_waterDeep", deepU);
+    const float shallowU[4] = {shallow.r, shallow.g, shallow.b, std::max(wt->refractionStrength, 0.0f)};
+    set("u_waterShallow", shallowU);
+    const float foamU[4] = {std::max(wt->foamAmount, 0.0f), wt->foamThreshold, std::max(wt->shoreFoamWidth, 0.0f), ws.foam ? 1.0f : 0.0f};
+    set("u_waterFoam", foamU);
+    const float foamColU[4] = {wt->foamColor.r, wt->foamColor.g, wt->foamColor.b, ssao::kFar};
+    set("u_waterFoamColor", foamColU);
+    const bool caus = main && m_waterFrame.caustics;
+    const float optsU[4] = {ws.refraction ? 1.0f : 0.0f, ws.reflections ? 1.0f : 0.0f, caus ? std::max(wt->causticStrength, 0.0f) : 0.0f,
+                            wt->depth > 0.0f ? wt->depth : std::max(wt->assumedDepth, 0.0f)};
+    set("u_waterOpts", optsU);
+    const float causU[4] = {m_waterFrame.causticRect[0], m_waterFrame.causticRect[1], std::max(m_waterFrame.causticRect[2], 0.001f), caus ? 1.0f : 0.0f};
+    set("u_waterCaustic", causU);
 }
 
 void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
@@ -1430,6 +1665,8 @@ void SceneRenderer::FollowSettings(bool force) {
             DisplaySettings::SetRendererSupport(r, cc.compute, noCompute);
         // Automatic exposure measures the picture in compute passes (without them the scene's fixed exposure is used).
         DisplaySettings::SetRendererSupport(RS::AutoExposure, cc.compute, noCompute + " The scene's fixed exposure is used.");
+        // The FFT ocean runs in compute passes (without them the waves are summed per pixel as Gerstner waves).
+        DisplaySettings::SetRendererSupport(RS::OceanWaves, cc.compute, noCompute + " The waves are summed per pixel instead.");
     }
     const int gen = DisplaySettings::Generation();
     if (!force && gen == m_settingsGen) return;
@@ -1658,6 +1895,7 @@ bool SceneRenderer::EnsureShadowAtlas(int w, int h) {
     d.color = false; d.depth = true; d.depthSampled = true; d.depthFormat = TextureFormat::Depth24;
     m_shadow = m_dev.CreateRenderTarget(d);
     m_sw = w; m_sh = h;
+    for (std::uint64_t& k : m_cascadeKey) k = 0;   // a new atlas holds nothing yet
     return m_shadow.Valid();
 }
 
@@ -1944,6 +2182,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     }
     m_error.clear();
     m_stats = Stats{};
+    m_eyeFrame = eye;
+    m_waterFrame = WaterFrame{};
     if (!m_bakingProbe) {
         m_stats.reflectionProbes = (std::uint32_t)m_frameProbes.size();
         m_stats.reflectionProbeBakes = m_probeBakesThisFrame;
@@ -1953,6 +2193,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     m_frameUploadBytes = 0;
     ReloadChanged();   // OKAY_SHADER_DIR: an edited program (lit, shadow, their variants, a pass) is built again
     FollowSettings(false);   // DisplaySettings' renderer switches changed (the editor, a game's options): from this frame
+    // This renderer draws the view under the water itself: the Water component then leaves the scene's fog alone.
+    if (!m_bakingProbe) Water::RendererDrawsUnderwater() = m_screenSettings.water.underwater && WaterSurfaces();
     if (!m_prog.Valid()) { m_error = "Init() did not succeed"; return false; }
     const Caps& caps = m_dev.GetCaps();
     const auto& rs = scene.renderSettings;
@@ -2060,6 +2302,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     for (const visibility::Item& it : vis.items)
         if (it.mr && it.mesh && it.mr->shader == MeshRenderer::Shader::Custom)
             CustomFor(it.mr->customShader, it.go && GpuSkin(it.go, *it.mesh, it.batched) != nullptr);
+    // The water's programs (lit WATER, the ocean, the caustics, the underwater pass), when a Water is in view: built now.
+    for (const visibility::Item& it : vis.items)
+        if (WaterSurfaces() && it.go && !it.batched && it.mr && it.go->GetComponent<Water>() != nullptr) { BuildWaterProgram(); break; }
 
     // ---- image-based light and light probes ----------------------------------------------------------------------------
     // The ambient colours (also the environment of a scene without a sky), then the environment atlas, baked again only when
@@ -2171,19 +2416,44 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             fogCascades = m_rtFrame;
             const std::uint16_t view0 = m_rtFrame ? kFogCascadeView : 0;
             m_cullActive = GpuShadowCulling() && GpuCastersPrepare(scene, ignore, plan);
+            // The shadow cache: a cascade whose key (its matrices and every caster in it) equals the one last drawn in its
+            // tile keeps its depths. When all are drawn, one clear for the atlas as before; when only some are, each of
+            // those is drawn in a view the size of its tile, cleared alone (bgfx clears a view's whole rectangle).
+            const std::uint64_t atlasId = ((std::uint64_t)m_shadow.id << 32) ^ (std::uint64_t)(S * plan.cascades) ^ ((std::uint64_t)S << 16);
+            std::uint64_t key[4] = {0, 0, 0, 0};
+            bool keep[4] = {false, false, false, false};
+            int kept = 0;
+            for (int c = 0; c < plan.cascades && c < 4; ++c) {
+                const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;
+                if (m_screenSettings.shadowCache)
+                    key[c] = ShadowViewKey(scene, ignore, plan.cascade[c].vp, cascadeToDevice, nullptr,
+                                           SmallCasterTexels() * plan.cascade[c].texelWorld, atlasId);
+                keep[c] = key[c] != 0 && key[c] == m_cascadeKey[c];   // (a traced frame's fog cascades are the same depths)
+                kept += keep[c] ? 1 : 0;
+            }
             for (int c = 0; c < plan.cascades; ++c) {
-                // Every cascade view covers the whole atlas, scissored to its tile; the first clears the atlas once.
+                const std::uint16_t cv0 = (std::uint16_t)(view0 + c);
+                const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;
                 ViewDesc v;
                 v.target = m_shadow;
-                v.width = S * plan.cascades; v.height = S;
-                v.scissorX = c * S; v.scissorY = 0; v.scissorWidth = S; v.scissorHeight = S;
-                v.clearDepth = c == 0;
-                const std::uint16_t cv0 = (std::uint16_t)(view0 + c);
+                if (kept == 0) {
+                    // Every cascade view covers the whole atlas, scissored to its tile; the first clears the atlas once.
+                    v.width = S * plan.cascades; v.height = S;
+                    v.scissorX = c * S; v.scissorY = 0; v.scissorWidth = S; v.scissorHeight = S;
+                    v.clearDepth = c == 0;
+                } else {
+                    v.x = c * S; v.y = 0; v.width = S; v.height = S;   // its own tile only (kept: nothing drawn, no clear)
+                    v.clearDepth = !keep[c];
+                }
                 m_dev.SetView(cv0, v);
-                const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;
-                DrawCasters(cv0, scene, ignore, plan.cascade[c].vp, cascadeToDevice, nullptr,
+                if (keep[c]) { ++m_stats.shadowViewsCached; continue; }
+                ++m_stats.shadowViewsDrawn;
+                m_stats.cascadesDrawn |= 1u << c;
+                m_cascadeKey[c] = key[c];
+                const Mat4 drawToDevice = kept == 0 ? cascadeToDevice : toDevice;
+                DrawCasters(cv0, scene, ignore, plan.cascade[c].vp, drawToDevice, nullptr,
                             SmallCasterTexels() * plan.cascade[c].texelWorld);
-                if (m_cullActive) GpuCastersDraw(cv0, c, cascadeToDevice * plan.cascade[c].vp);
+                if (m_cullActive) GpuCastersDraw(cv0, c, drawToDevice * plan.cascade[c].vp);
             }
             m_cullActive = false;
             (shadowOn ? m_stats.cascades : m_stats.fogCascades) = (std::uint32_t)plan.cascades;
@@ -2194,6 +2464,34 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (!plan.local.empty() && T > 0 && EnsureLocalAtlas(T * G)) {
             localOn = true;
             const auto& L = SceneLights::List();
+            // The shadow cache, as for the cascades: per tile the key of what it holds; a partial redraw draws each changed
+            // tile in a view the size of the tile, cleared alone.
+            const std::uint64_t atlasId = ((std::uint64_t)m_local.id << 32) ^ (std::uint64_t)(T * G) ^ ((std::uint64_t)G << 16);
+            std::uint64_t tileKey[ShadowPlan::kMaxLocalTilesAll] = {};
+            bool tileWanted[ShadowPlan::kMaxLocalTilesAll] = {};
+            int tilesKept = 0, tilesWanted = 0;
+            for (const LocalShadowGpu& ls : plan.local) {
+                if (ls.light < 0 || ls.light >= (int)L.size()) continue;
+                bool traced = false;
+                for (int k = 0; k < 4; ++k) traced = traced || m_rtLocal[k] == ls.light;
+                for (int f = 0; f < ls.tiles; ++f) {
+                    const int t = ls.firstTile + f;
+                    if (t < 0 || t >= G * G) continue;
+                    if (traced || (m_giFrame && kLocalViewBase + t >= kGIRayView) || (fogCascades && kLocalViewBase + t >= kFogCascadeView)) {
+                        m_localKey[t] = 0;   // not drawn this frame: whatever is there is not this tile's
+                        continue;
+                    }
+                    tileWanted[t] = true;
+                    ++tilesWanted;
+                    if (m_screenSettings.shadowCache)
+                        tileKey[t] = ShadowViewKey(scene, ignore, ls.vp[f], toDevice, &L[ls.light], 0.0f,
+                                                   atlasId ^ ((std::uint64_t)t << 40));
+                    if (tileKey[t] != 0 && tileKey[t] == m_localKey[t]) ++tilesKept;
+                }
+            }
+            const bool partial = tilesKept > 0;
+            if (!partial && tilesWanted > 0)   // the first drawn tile clears the whole atlas: no other tile keeps its depths
+                for (int t = 0; t < ShadowPlan::kMaxLocalTilesAll; ++t) if (!tileWanted[t]) m_localKey[t] = 0;
             for (const LocalShadowGpu& ls : plan.local) {
                 if (ls.light < 0 || ls.light >= (int)L.size()) continue;
                 bool traced = false;   // ray tracing: its shadow is traced instead
@@ -2205,14 +2503,24 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     if (fogCascades && kLocalViewBase + t >= kFogCascadeView) continue;   // (and these the fog's cascades)
                     if (t < 0 || t >= G * G) continue;
                     const std::uint16_t view = (std::uint16_t)(kLocalViewBase + t);
-                    ViewDesc v;   // the whole atlas, scissored to the tile; the first tile's view clears it once
+                    const bool keepTile = tileWanted[t] && tileKey[t] != 0 && tileKey[t] == m_localKey[t];
+                    ViewDesc v;
                     v.target = m_local;
-                    v.width = T * G; v.height = T * G;
-                    v.scissorX = (t % G) * T; v.scissorY = (t / G) * T; v.scissorWidth = T; v.scissorHeight = T;
-                    v.clearDepth = m_stats.localShadowTiles == 0;
+                    if (!partial) {   // the whole atlas, scissored to the tile; the first tile's view clears it once
+                        v.width = T * G; v.height = T * G;
+                        v.scissorX = (t % G) * T; v.scissorY = (t / G) * T; v.scissorWidth = T; v.scissorHeight = T;
+                        v.clearDepth = m_stats.localShadowTiles == 0;
+                    } else {          // the tile's own rectangle, cleared alone when it is drawn again
+                        v.x = (t % G) * T; v.y = (t / G) * T; v.width = T; v.height = T;
+                        v.clearDepth = !keepTile;
+                    }
                     m_dev.SetView(view, v);
                     ++m_stats.localShadowTiles;
-                    DrawCasters(view, scene, ignore, ls.vp[f], AtlasTileClip(t % G, t / G, G, G) * toDevice, &L[ls.light]);
+                    if (keepTile) { ++m_stats.shadowViewsCached; continue; }
+                    ++m_stats.shadowViewsDrawn;
+                    m_stats.localTilesDrawn |= std::uint64_t{1} << t;
+                    m_localKey[t] = tileKey[t];
+                    DrawCasters(view, scene, ignore, ls.vp[f], partial ? toDevice : AtlasTileClip(t % G, t / G, G, G) * toDevice, &L[ls.light]);
                 }
             }
         }
@@ -2319,7 +2627,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const LightSample& ls = lights[(std::size_t)i];
         lrect[i * 4 + 0] = ls.halfW; lrect[i * 4 + 1] = ls.halfH;
         lrect[i * 4 + 2] = (ls.cookie >= 0 && ls.cookie < kMaskRows) ? (float)(ls.cookie + 1) : 0.0f;
-        lrect[i * 4 + 3] = ls.cookieScale;
+        // w: the sun's mask scale; a spot / point / area light's radius instead (soft shadows; lit's sun-only mask reads it
+        // for directional lights alone).
+        lrect[i * 4 + 3] = ls.type == 0 ? ls.cookieScale : shadowmath::LightSourceRadius(ls.shadowSoftness);
         if (lrect[i * 4 + 2] > 0.5f) anyMask = true;
         lright[i * 4 + 0] = ls.right.x; lright[i * 4 + 1] = ls.right.y; lright[i * 4 + 2] = ls.right.z;
         lup[i * 4 + 0] = ls.up.x; lup[i * 4 + 1] = ls.up.y; lup[i * 4 + 2] = ls.up.z;
@@ -2342,7 +2652,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                                  cloudRect ? std::max(cloudRect[2], 1e-3f) : 1.0f, 0.0f};
     float ldClouds[4] = {0, 0, 0, 0};
     if (m_lightData.Valid()) m_lightData.RectOf(4, ldClouds);
-    const float sunSoftU[4] = {sun ? sun->shadowSoftness : 0.5f, 0, 0, 0};
+    // y: contact shadows in the AO picture's blue (the horizon pass marched them last frame for this view), z: tan of the
+    // sun's half angle, w: soft shadows by distance (lit.okayshader's blocker search).
+    const bool contactInLit = m_screenSettings.contactShadows && litAoU[0] > 0.5f;
+    m_stats.softShadows = m_screenSettings.softShadows && (shadowOn || localOn);
+    const float sunSoftU[4] = {sun ? sun->shadowSoftness : 0.5f, contactInLit ? 1.0f : 0.0f,
+                               std::tan(shadowmath::SunHalfAngle(sun ? sun->shadowSoftness : 0.5f)),
+                               m_screenSettings.softShadows ? 1.0f : 0.0f};
     float casM[16 * 4], casSphere[16], casInfo[16];
     std::memset(casM, 0, sizeof casM); std::memset(casSphere, 0, sizeof casSphere); std::memset(casInfo, 0, sizeof casInfo);
     const Mat4 toTexture = ShadowTexture(caps);
@@ -2619,6 +2935,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         return it.mr && it.mr->transmission > 0.0f && !it.mr->unlit && it.mr->shader != MeshRenderer::Shader::Unlit;
     };
     m_transItems.clear();
+    m_waterItems.clear();
+    // A Water component's surface: drawn with lit WATER after the frame copy (Water.hpp), when that program was built.
+    auto waterOf = [&](const visibility::Item& it) -> const Water* {
+        if (!WaterSurfaces() || !m_waterProg.Valid() || !it.go || it.batched || !it.mr || it.mr->shader == MeshRenderer::Shader::Custom) return nullptr;
+        const Water* wt = it.go->GetComponent<Water>();
+        return (wt && wt->enabled) ? wt : nullptr;
+    };
     // Whether an item may share an instanced draw: a static mesh (not deformed, not skinned), opaque, the Standard
     // material without per-slot pictures, and no ground contact shadow drawn after it.
     auto instanceable = [&](const visibility::Item& it, const MeshEntry** entry) -> bool {
@@ -2626,7 +2949,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const MeshRenderer* mr = it.mr;
         if (mr->shader == MeshRenderer::Shader::Custom || mr->color.a < 0.999f) return false;
         if (it.mesh->vertices.empty() || it.mesh->triangles.size() < 3) return false;
-        if (leftOut(it) || transmissive(it)) return false;
+        if (leftOut(it) || transmissive(it) || waterOf(it)) return false;
         if (it.go->GetComponent<Character>() != nullptr || it.go->GetComponent<SkinnedMesh>() != nullptr) return false;
         const MeshEntry* e = MeshFor(*it.mesh, false);
         if (!e) return false;
@@ -2658,19 +2981,32 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         // A custom surface: its own lit program (a file that does not compile draws with the Standard material).
         CustomLit* cust = mr->shader == MeshRenderer::Shader::Custom ? CustomFor(mr->customShader, gpuSkin != nullptr) : nullptr;
         const bool custBad = mr->shader == MeshRenderer::Shader::Custom && !cust;
+        const bool water = !cust && !gpuSkin && waterOf(it) != nullptr;   // lit WATER (Water.hpp)
         Material mat;
         material(it, custBad, mat);
         const TextureHandle tex{mat.tex[0]};
         const float alpha = mr->color.a;
-        m_bindStage = cust ? &cust->stage : nullptr;
-        m_bindProg = cust ? cust->prog : ProgramHandle{};
+        m_bindStage = cust ? &cust->stage : water ? &m_waterStage : nullptr;
+        m_bindProg = cust ? cust->prog : water ? m_waterProg : ProgramHandle{};
         setFrameUniforms();
         Uniform("u_object", model.m);
         setMaterial(mat);
+        if (water) SetWaterUniforms(it);
         // Every binding of one draw (bgfx forgets them after each submit): the material's pictures, the shadow atlases, the
         // masks, a custom surface's own, then the state and the submit. Called once, or once per material slot.
         auto drawWith = [&](TextureHandle albedo) {
             bindPictures(mat, albedo);
+            if (water) {   // the slots lit WATER uses for its own pictures, and the FFT ocean
+                SamplerDesc nearest;
+                nearest.clamp = true; nearest.linear = false;
+                SamplerDesc lin;
+                lin.clamp = true; lin.linear = true;
+                Bind("s_mrMap", m_waterFrame.distance && m_refractBound ? m_dev.RenderTargetColor(m_fogDepthRt) : m_white, nearest);
+                const TextureHandle ct = m_water.Caustics();
+                Bind("s_emissiveMap", m_waterFrame.caustics && ct.Valid() ? ct : m_white, lin);
+                auto ob = m_waterStage.find("b_ocean");
+                if (ob != m_waterStage.end()) m_dev.SetComputeBuffer(ob->second, m_water.OceanBuffer(), BufferAccess::Read);
+            }
             if (cust) {   // the surface's own properties and pictures (MeshRenderer::shaderParams)
                 const oshader::ShaderFile sf = oshader::LoadShaderFile(mr->customShader);
                 if (sf.compiled && sf.compiled->ok) {
@@ -2690,10 +3026,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_bindProg = ProgramHandle{};
             RenderState st;
             st.depth = RenderState::Depth::LessEqual;
-            if (alpha < 0.999f || (cust && cust->writesAlpha)) { st.alphaBlend = true; st.depthWrite = false; }
+            // (the water draws what is behind it itself: no blending, and its depth is written)
+            if (!water && (alpha < 0.999f || (cust && cust->writesAlpha))) { st.alphaBlend = true; st.depthWrite = false; }
             st.cull = RenderState::Cull::None;   // as the GL renderer: both faces (it never culls)
             m_dev.SetState(st);
-            m_dev.Submit(colorView, cust ? cust->prog : (gpuSkin ? m_skinProg : m_prog));
+            m_dev.Submit(colorView, cust ? cust->prog : water ? m_waterProg : (gpuSkin ? m_skinProg : m_prog));
             ++m_stats.colorDraws;
         };
         if (entry && !entry->slotRanges.empty() && !mr->slotTextures.empty() && !custBad) {
@@ -2789,6 +3126,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
         if (m_drawn[i]) { ++i; continue; }   // drawn in an instanced group before the instance space ran out
         const visibility::Item& it = items[i++];
+        if (waterOf(it)) { m_waterItems.push_back(i - 1); continue; }        // after the copy of the frame (below)
         if (transmissive(it)) { m_transItems.push_back(i - 1); continue; }   // after the copy of the frame (below)
         drawItem(it, kColorView);
     }
@@ -2820,7 +3158,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // particles) copied at full, half and quarter size (SSR's blur chain, ScreenEffects::RefractionCopies), then these
     // items drawn over it in a view of their own, reading the copy where their refracted rays leave (in lit's screenAo slot). With
     // no copy (reflection probe captures, a device that cannot make it) they read the environment instead. ---------------
-    if (!m_transItems.empty()) {
+    // ---- water (Water.hpp): the FFT ocean (view 0), the opaque scene's distances and the caustics, before the copy's view --
+    if (!m_waterItems.empty()) {
+        PrepareWater(scene, items, vp, eye, w, h);
+        if (!m_bakingProbe && linearDepthReady() && EnsureFullDepthTarget(w, h)) {
+            DrawLinearDepth(kWaterDistView, m_fogDepthRt, vp, eye, w, h, 0.0f, true);
+            m_waterFrame.distance = true;
+        }
+    }
+    if (!m_transItems.empty() || !m_waterItems.empty()) {
         bool copied = false;
         float rects[12] = {};
         const TextureFormat cf = hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8;
@@ -2851,9 +3197,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_refractVP", refractVp.m);
         if (copied) { const float noAo[4] = {0.0f, 0.0f, 0.0f, 0.0f}; Uniform("u_aoInfo", noAo); }   // the slot holds the copy
         m_refractBound = copied;
+        for (std::size_t idx : m_waterItems) drawItem(items[idx], kTransView);   // the water first: glass may stand in it
         for (std::size_t idx : m_transItems) drawItem(items[idx], kTransView);
         m_refractBound = false;
         m_stats.transmissive = (std::uint32_t)m_transItems.size();
+        m_stats.waterItems = (std::uint32_t)m_waterItems.size();
+        m_stats.waterReflections = copied && !m_waterItems.empty() && m_waterFrame.distance && m_screenSettings.water.reflections;
         m_stats.refraction = copied;
     }
 
@@ -2909,6 +3258,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             pt.focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);   // P[1][1] / 2
             pt.slot = m_viewSlot;
             pt.frameNumber = m_frame;
+            // Contact shadows ride on this pass (its blue channel): a ray toward the sun from each pixel. Lit reads them next frame.
+            pt.viewProj = vp;
+            const bool contactOn = m_screenSettings.contactShadows && ShadowsEnabled() && sun && sun->type == 0 && sun->castShadows &&
+                                   sun->shadowStrength > 0.0f && m_screenSettings.contactLength > 0.0f;
+            pt.contact[0] = toSun.x; pt.contact[1] = toSun.y; pt.contact[2] = toSun.z;
+            pt.contact[3] = contactOn ? m_screenSettings.contactLength : 0.0f;
+            m_stats.screenContactShadows = contactOn;
         }
         if (ssrOn) {
             DrawMotion(postView++, 2, cvp, vp, eye, w, h);
@@ -2936,17 +3292,39 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // Its own full-size distance picture (the post chain's is half size, which leaves halos at the edges of near objects).
     auto fogDepth = [&]() {
         if (!linearDepthReady()) return false;
-        if (!m_fogDepthRt.Valid() || m_fdw != w || m_fdh != h) {
-            m_dev.Destroy(m_fogDepthRt);
-            RenderTargetDesc d;
-            d.width = w; d.height = h; d.color = true; d.depth = true;
-            m_fogDepthRt = m_dev.CreateRenderTarget(d);
-            m_fdw = w; m_fdh = h;
-            if (!m_fogDepthRt.Valid()) return false;
-        }
+        if (m_waterFrame.distance) return true;   // drawn for the water this frame (the same opaque scene)
+        if (!EnsureFullDepthTarget(w, h)) return false;
         DrawLinearDepth(postView++, m_fogDepthRt, vp, eye, w, h, 0.0f);
         return true;
     };
+    // ---- the view under the water (Water.hpp, underwater.okayshader): before the fog and the chain ----------------------
+    if (m_waterFrame.under && m_waterFrame.distance && m_screenSettings.water.underwater && !m_bakingProbe && m_water.Ready()) {
+        const Water* wt = static_cast<const Water*>(m_waterFrame.main);
+        if (wt && wt->underwaterEffect) {
+            UnderwaterInput ui;
+            ui.invViewProj = vp.Inverse();
+            ui.eye = eye;
+            ui.farDist = ssao::kFar;
+            std::copy(m_waterFrame.plane, m_waterFrame.plane + 4, ui.plane);
+            const watershade::RGB shallowC{wt->shallowColor.r, wt->shallowColor.g, wt->shallowColor.b};
+            const watershade::RGB deepC{wt->deepColor.r, wt->deepColor.g, wt->deepColor.b};
+            const watershade::UnderwaterFog uf = watershade::UnderwaterFogFor(shallowC, deepC, wt->clarity, m_waterFrame.plane[0] - eye.y);
+            const float fc3[3] = {uf.color.r, uf.color.g, uf.color.b};
+            for (int k = 0; k < 3; ++k) ui.color[k] = hdr ? std::pow(std::max(fc3[k], 0.0f), 2.2f) : fc3[k];
+            const watershade::RGB sg = watershade::Absorption(wt->clarity);
+            ui.sigma[0] = sg.r; ui.sigma[1] = sg.g; ui.sigma[2] = sg.b;
+            std::copy(m_waterFrame.causticRect, m_waterFrame.causticRect + 3, ui.causticRect);
+            ui.causticStrength = m_waterFrame.caustics ? wt->causticStrength : 0.0f;
+            ui.clarity = wt->clarity;
+            ui.distance = m_dev.RenderTargetColor(m_fogDepthRt);
+            const TextureHandle ct = m_water.Caustics();
+            ui.caustics = ct.Valid() ? ct : m_white;
+            const RenderTargetHandle o = m_water.ApplyUnderwater(postView++, m_dev.RenderTargetColor(pt.frame), w, h,
+                                                                 hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, ui, m_quad);
+            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.underwater = true; ++m_stats.screenPasses; }
+            else Log::Error("[OkayRenderer] underwater: ", m_water.Error());
+        }
+    }
     if (volOn && fogDepth()) {
         VolumetricFogInput vi;
         vi.vp = vp;
@@ -3553,7 +3931,7 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     float halfAngle = 0.0f;
     if (sun && sun->type == 0) {
         toSun = sun->dir.Normalized() * -1.0f;
-        halfAngle = 0.0047f + 0.04f * std::min(std::max(sun->shadowSoftness, 0.0f), 1.0f);
+        halfAngle = shadowmath::SunHalfAngle(sun->shadowSoftness);   // the soft shadow maps use the same size
     }
     const auto& L = SceneLights::List();
     const float sceneU[4] = {(float)m_rt->TopRoot(), (float)m_rt->TopEnd(), 2000.0f, 1.0f};
@@ -3570,7 +3948,7 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
         if (li < 0 || li >= (int)L.size()) continue;
         const LightSample& ls = L[(std::size_t)li];
         localPos[k * 4] = ls.pos.x; localPos[k * 4 + 1] = ls.pos.y; localPos[k * 4 + 2] = ls.pos.z; localPos[k * 4 + 3] = ls.range;
-        localSize[k * 4] = 0.02f + 0.3f * std::min(std::max(ls.shadowSoftness, 0.0f), 1.0f);
+        localSize[k * 4] = shadowmath::LightSourceRadius(ls.shadowSoftness);
     }
     // The results buffer: the light clusters' (after their lists) or the rays' own; the probes first, then the pixels.
     const std::uint32_t giBase = m_stats.clustered ? kClusterTiles * kClusterTilesY * kClusterSlices * (1 + kMaxClusterList) : 0u;

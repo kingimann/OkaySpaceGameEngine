@@ -16,7 +16,10 @@ import engine.okayinput.text_bytes as tb
 //   after the count "n:"), percent_decode(text, out) ("1"/"0" then the text), uri_paths(text, out),
 //   tray_event(code), tray_decode(lParam, version, wParam, out), taskbar_created(msg, registered) -> bool,
 //   tray_action(event), dips_to_pixels(dips, dpi), ui_scale(dpi) -> float, reclaim_focus(...), active_rate(...),
-//   attention_flash(...), background_window(...)
+//   attention_flash(...), background_window(...), click_new() -> uint64_t, click_free(h), click_down(h, button, x, y,
+//   timeMs, maxGapMs, boxW, boxH) -> int32_t, click_up(h, button), swallow_syscommand(wParam, lParam) -> bool,
+//   menuchar_reply() -> int64_t, bmp32(rgba, w, h, out) and bmp32_bgra(pixels, w, h, pitch, out) ("1" and the file's
+//   bytes, or "0")
 // Our own code.
 
 function Refresh(unsigned long dot, unsigned int h, unsigned int v, bool ds, bool il) -> int { return d.RefreshFromModeLine(dot, h, v, ds, il) }
@@ -167,7 +170,54 @@ function ActiveRate(bool a, bool b, bool c) -> bool { return d.IsActiveForFrameR
 function AttentionFlash(bool a, bool b) -> bool { return d.NeedsAttentionFlash(a, b) }
 function BackgroundWindow(bool a, bool b) -> bool { return d.IsBackgroundWindow(a, b) }
 
+struct ClickHandle {
+    internal d.ClickCounter c
+}
+function ClickNew() -> unsigned long {
+    unsafe {
+        ptr<ClickHandle> p = mem.Alloc(SizeOf<ClickHandle>()) as ptr<ClickHandle>
+        *p = ClickHandle { c = d.NewClickCounter() }
+        return p as unsigned long
+    }
+}
+function ClickFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe { mem.Free(h as ptr<unsigned char>, SizeOf<ClickHandle>()) }
+}
+unsafe function C(unsigned long h) -> ptr<ClickHandle> { return h as ptr<ClickHandle> }
+function ClickDown(unsigned long h, int button, int x, int y, unsigned int t, unsigned int gap, int bw, int bh) -> int {
+    unsafe { return d.ClickDown(ref (*C(h)).c, button, x, y, t, gap, bw, bh) }
+}
+function ClickUp(unsigned long h, int button) -> int { unsafe { return d.ClickUp((*C(h)).c, button) } }
+function SwallowSysCommand(unsigned long w, long l) -> bool { return d.SwallowSysCommand(w, l) }
+function MenuCharReply() -> long { return d.MenuCharReply() }
+// The file's bytes after a "1", or "0" when refused.
+function BmpText(bool ok, List<unsigned char> b, unsigned char[] out) -> unsigned long {
+    string s = string(if (ok) "1" else "0")
+    s.Reserve(b.Length() + 1)
+    for (unsigned long i = 0; i < b.Length(); i++) { s.PushByte(b[i]) }
+    return tb.ToC(s, out)
+}
+function Bmp32(unsigned char[] rgba, int w, int h, unsigned char[] out) -> unsigned long {
+    List<unsigned char> b = List<unsigned char>()
+    bool ok = d.EncodeBmp32(rgba, w, h, ref b)
+    return BmpText(ok, b, out)
+}
+function Bmp32Bgra(unsigned char[] px, int w, int h, int pitch, unsigned char[] out) -> unsigned long {
+    List<unsigned char> b = List<unsigned char>()
+    bool ok = d.EncodeBmp32Bgra(px, w, h, pitch, ref b)
+    return BmpText(ok, b, out)
+}
+
 export "C" "okay_platform_desktop_" {
+    click_new = ClickNew
+    click_free = ClickFree
+    click_down = ClickDown
+    click_up = ClickUp
+    swallow_syscommand = SwallowSysCommand
+    menuchar_reply = MenuCharReply
+    bmp32 = Bmp32
+    bmp32_bgra = Bmp32Bgra
     refresh = Refresh
     current_first = CurrentFirst
     x11_cursor = X11Cursor

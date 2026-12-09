@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 82 headers, 799 names.
+Back to the [code index](../code_index.md). 82 headers, 800 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -59,9 +59,10 @@ Back to the [code index](../code_index.md). 82 headers, 799 names.
 - `CullCounters` struct, line 31: Last main-pass counts from whichever renderer drew most recently (Stats panel).
 - `LastCullCounters` function, line 39
 - `Frustum` struct, line 43: Six planes from a view-projection matrix (column-major, clip = vp * p).
-- `MeshLocalSphere` function, line 84: Local-space bounding sphere of a mesh (box centre, farthest vertex), cached.
-- `ObjectWorldSphere` function, line 114: World-space bounding sphere of what a renderer draws for 'go'. False when it
-- `CulledByFrustum` function, line 150: True when 'go' should be skipped for a camera / light frustum.
+- `MeshLocalSphere` function, line 119: Local-space bounding sphere of a mesh (box centre, farthest vertex), cached.
+- `MeshLocalBox` function, line 126: Local-space box of a mesh (the values of Mesh::Bounds), from the same cache: the per-frame callers (the visible list's
+- `ObjectWorldSphere` function, line 133: World-space bounding sphere of what a renderer draws for 'go'. False when it
+- `CulledByFrustum` function, line 169: True when 'go' should be skipped for a camera / light frustum.
 
 ## `engine/include/okay/Render/D3D11Draw2D.hpp`
 

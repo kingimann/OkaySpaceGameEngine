@@ -276,6 +276,7 @@ GroundHit GroundAt(Scene& scene, float x, float z, GameObject* ignore, float fro
     const float reach = std::fabs(fromY) + 5000.0f;
     for (const RaycastHit3D& h : scene.physics3D().RaycastAll(scene, Vec3{x, fromY, z}, Vec3{0.0f, -1.0f, 0.0f}, reach, ignore, Physics3D::kAllLayers, false)) {
         if (!h.hit || !Finite(h.point)) continue;
+        if (h.distance < 1e-3f) continue;   // the ray began inside this collider (a thing standing inside another): not ground
         if (ignore && h.gameObject && IsUnder(*h.gameObject, *ignore)) continue;
         const float ny = h.normal.y;
         if (ny < 0.2588f) continue;   // steeper than 75 degrees (cos 75): a wall, not ground

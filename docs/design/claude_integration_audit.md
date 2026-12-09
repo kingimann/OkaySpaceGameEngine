@@ -66,8 +66,8 @@ units and axes are well known to the model. Ours, ranked by how much each one hu
 2. **One object per call, and each call is expensive.** `object.create` takes a kind, a name and a position; rotation,
    scale and colour are each another call. A town of 200 things was about 600 commands against a limit of 40. Each
    command is also one undo step, and the editor closes an undo step by writing the whole scene out as text and
-   comparing it with the last one (`EditorState::SyncHistory`), so the cost of a step grows with the scene.
-   Measured by `test_automation` on this machine: see "Measured" below. Fixed for building: `world.place`.
+   comparing it with the last one (`EditorState::SyncHistory`), so the cost of a step grows with the scene: about half
+   a second per command in a 1,500-object scene (see "Measured"). Fixed for building: `world.place`.
 3. **Everything was grey.** A new shape gets the neutral grey (`Color 200,200,205`); nothing told Claude to colour
    things and colouring was one more call per object. Fixed: `color` in `world.place`, and the prompt says so.
 4. **No picture unless asked, and not the picture the person sees.** `viewport.screenshot` returned a file path;
@@ -75,8 +75,8 @@ units and axes are well known to the model. Ours, ranked by how much each one hu
    Half fixed: the image now comes back by default and can frame the scene or an object from named sides; the
    renderer is the same one (plan, stage 3).
 5. **Reading the scene back flooded the context.** `scene.hierarchy` gives a tree of objects with ids, paths and
-   component lists; the assistant cuts every answer at 8,000 characters, so a scene of about 40 objects already came
-   back as broken JSON. Fixed: `world.objects` (rows, filters, paging).
+   component lists; the assistant cuts every answer at 8,000 characters, so a scene of 44 objects (19,925 characters
+   with transforms) already came back as broken JSON. Fixed: `world.objects` (rows, filters, paging).
 6. **The prompt said nothing about the world.** No units, axes, pivots or way of working. Fixed: the world notes are
    built from the registry (`EngineRegistrySummary`) and sent to the assistant and to MCP clients.
 7. **Terrain, roads and vegetation were out of reach in practice.** The engine has them (Terrain with brushes,
@@ -126,11 +126,14 @@ Unconfirmed (suspected from reading, not reproduced; needs the real editor on Wi
 
 ### Measured
 
-Printed by `test_automation` (the lines starting with a number); filled in from the run on 2026-12-09, Linux, Release:
+Printed by `test_automation` on 2026-12-09 (Linux, Release build, a shared and busy machine: read the sizes, not the
+exact milliseconds):
 
-- 44 objects read back: `world.objects` MEASURE_COMPACT characters, `scene.hierarchy` with transforms MEASURE_TREE.
-- 1,500 rocks in one `world.place`: MEASURE_BATCH ms and one undo step. One `object.create` in that scene:
-  MEASURE_ONE ms each, so 1,500 of them one at a time would take about MEASURE_TOTAL s.
+- 44 objects read back: `world.objects` 3,008 characters; `scene.hierarchy` with transforms 19,925 characters (the
+  assistant cuts an answer at 8,000, so that one arrived as broken JSON).
+- 1,500 rocks in one `world.place`: about 0.4 s and one undo step. One `object.create` in that scene: about 0.49 s
+  each (the whole scene is written out and compared for every undo step), so the same 1,500 one at a time would take
+  about 12 minutes of frozen frames, and far more than the 40-command limit.
 
 ## B. The engine registry
 

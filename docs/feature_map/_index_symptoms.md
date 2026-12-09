@@ -5,6 +5,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 
 | You see or say | Sub-area |
 |---|---|
+| (nothing shipped yet) | [14.10](14-visual-scripting.md#1410-okaybuilder-guided-generation-of-visual-scripts) OkayBuilder (guided generation of visual scripts) |
 | (test build)" after a version | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
 | -- OkaySpace: 39 engine modules | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
 | ... files of okay_engine in modules` while configuring | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |

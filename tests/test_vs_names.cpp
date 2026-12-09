@@ -97,9 +97,11 @@ int main() {
         CHECK(why.empty());
         if (!why.empty()) std::printf("  table %s \"%s\": %s\n", n.type, n.title, why.c_str());
     }
-    // Pin and flow-exit labels live in the engine's block table (OkayBuilder Stage 2): every one there follows the pin rules
-    // too, shown in the editor or not.
+    // Pin and flow-exit labels live in the engine's block table (OkayBuilder Stage 2): in the finished groups every one there
+    // follows the pin rules too, shown in the editor or not. (The other groups still have short labels such as "B"; they are
+    // renamed group by group, like the titles.)
     for (const okay::vs::BlockInfo& b : okay::vs::BlockTable()) {
+        if (!Gated(b.cat)) continue;
         for (const okay::vs::BlockPin& p : b.ins) {
             const std::string why = LintVsPin(p.label.c_str());
             CHECK(why.empty());

@@ -236,10 +236,50 @@ int main() {
                  {{"CLUSTERED", 1.0f}}, {{"CLUSTERED", 1.0f}, {"SKINNED", 1.0f}}, {{"CLUSTERED", 1.0f}, {"INSTANCED", 1.0f}}}) {
             const CompiledProgram cl = CompileFile("lit", "", defs);
             CheckProgram(cl, "lit clustered");
-            CHECK(cl.buffers.size() == 2 && cl.buffers[0].name == "lights" && cl.buffers[0].inFragment && cl.buffers[1].inFragment &&
+            // (the third, WATER's `ocean`, is read by no stage here: it takes none)
+            CHECK(cl.buffers.size() == 3 && cl.buffers[0].name == "lights" && cl.buffers[0].inFragment && cl.buffers[1].inFragment &&
                   cl.buffers[0].stage == (int)cl.textures.size() && cl.buffers[1].stage == (int)cl.textures.size() + 1 &&
-                  cl.buffers[1].stage < 16);
+                  cl.buffers[1].stage < 16 && cl.buffers[2].name == "ocean" && cl.buffers[2].stage == -1);
             CHECK(Has(cl.fragment.glsl, "okb_clusters") && !Has(cl.fragment.glsl, "u_lightPos") && !Has(cl.fragment.glsl, "u_localShadow"));
+        }
+        // WATER (the Water's surface): its FFT ocean is the third buffer, the 16th stage with the clusters' two.
+        {
+            const CompiledProgram wt = CompileFile("lit", "", {{"CLUSTERED", 1.0f}, {"RAYTRACED", 1.0f}, {"WATER", 1.0f}});
+            CheckProgram(wt, "lit clustered raytraced water");
+            CHECK(wt.buffers.size() == 3 && wt.buffers[2].name == "ocean" && wt.buffers[2].inFragment && wt.buffers[2].stage == 15);
+            // Round 7, ray-traced reflections on water: no sampler more. The water's traced colour is the fifth record per pixel
+            // in the `clusters` buffer lit RAYTRACED already reads (stride 5), so lit CLUSTERED RAYTRACED WATER stays at 13
+            // textures + 3 buffers = 16 stages; WATER 2 (the normals pass) is the same program with its normal as the colour.
+            auto reads = [](const std::string& t) {
+                std::size_t n = 0;
+                for (std::size_t at = t.find("okb_clusters["); at != std::string::npos; at = t.find("okb_clusters[", at + 1)) ++n;
+                return n;
+            };
+            const CompiledProgram lt = CompileFile("lit", "", {{"CLUSTERED", 1.0f}, {"RAYTRACED", 1.0f}});
+            std::printf("  lit clustered raytraced: %zu reads of the clusters buffer, with WATER %zu (the water's own traced record)\n",
+                        reads(lt.fragment.glsl), reads(wt.fragment.glsl));
+            CHECK(wt.textures.size() == 13 && reads(wt.fragment.glsl) == reads(lt.fragment.glsl) + 1);
+            const CompiledProgram wn = CompileFile("lit", "", {{"CLUSTERED", 1.0f}, {"RAYTRACED", 1.0f}, {"WATER", 2.0f}});
+            CheckProgram(wn, "lit clustered raytraced water 2");
+            CHECK(wn.textures.size() == 13 && wn.buffers.size() == 3 && wn.buffers[2].stage == 15);
+            // The water's mirror rays: raytrace MODE 1 WATER reads the normals picture; the plain MODE 1 has no such sampler.
+            const CompiledProgram rw = CompileFile("raytrace", "", {{"MODE", 1.0f}, {"WATER", 1.0f}});
+            const CompiledProgram r1 = CompileFile("raytrace", "", {{"MODE", 1.0f}});
+            CheckProgram(rw, "raytrace MODE 1 WATER");
+            auto samples = [](const CompiledProgram& p, const char* n) { return Has(p.fragment.glsl, std::string("s_") + n); };
+            CHECK(samples(rw, "waterNormal") && !samples(r1, "waterNormal"));
+            // The resolve writes it (rtWater, the fifth record) and the distance pass has an instanced variant (round 7).
+            const CompiledProgram rr = CompileFile("rtresolve");
+            bool hasWater = false;
+            for (const auto& t : rr.textures) hasWater = hasWater || t.name == "rtWater";
+            CHECK(rr.ok && hasWater);
+            const CompiledProgram ldi = CompileFile("lineardepth", "", {{"INSTANCED", 1.0f}});
+            CheckProgram(ldi, "lineardepth INSTANCED");
+            CHECK(Has(ldi.vertex.glsl, "i_data0") && !Has(CompileFile("lineardepth").vertex.glsl, "i_data0"));
+            // The screen shadows' temporal smoothing (gtao MODE 4) reads this frame's picture, its history and the distances.
+            const CompiledProgram g4 = CompileFile("gtao", "", {{"MODE", 4.0f}});
+            CheckProgram(g4, "gtao MODE 4");
+            CHECK(samples(g4, "ao") && samples(g4, "hist") && samples(g4, "dist") && !samples(g4, "motion"));
         }
         const CompiledProgram fixed = CompileFile("lit");
         CHECK(!Has(fixed.fragment.glsl, "okb_") && Has(fixed.fragment.glsl, "u_lightPos") && !Has(fixed.fragment.glsl, "u_clusterGrid"));

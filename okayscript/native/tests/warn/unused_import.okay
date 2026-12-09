@@ -1,0 +1,18 @@
+// OS3003 (design note 117): an import whose name is never written. Not reported: one that is used (`math.`), one
+// used through its `as` name, and okay.thread, which `spawn` needs without naming it.
+module unused_import
+import okay.math
+import okay.fs
+import okay.hash as h
+import okay.process as proc
+import okay.thread
+
+function Work() {
+}
+
+function main() {
+    print(math.Abs(-2))
+    print(h.HashU64(1) != 0)
+    var t = spawn Work()
+    t.Join()
+}

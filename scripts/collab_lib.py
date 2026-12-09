@@ -232,6 +232,28 @@ def parse_claims(comments, lanes=None):
     return claims, events
 
 
+def agreements(comments, lanes=None):
+    """Every 'Agree: <branch>' on the claims issue, whether or not that branch has a claim of its own:
+    branch -> {"agreed": bool, "agreed_by": [lanes]} (the shape agreed_by() reads). A branch whose claim has expired
+    or was never posted (a PR taken over from another session) can still be agreed to by the lane whose claim it touches."""
+    out = {}
+    for c in sorted(comments, key=lambda x: x.get("created_at", "")):
+        body = c.get("body") or ""
+        for m in CLAIM_RE.finditer(body):
+            if m.group(1).lower() != "agree":
+                continue
+            tail = body[m.end():]
+            nxt = CLAIM_RE.search(tail)
+            f = split_fields(tail[:nxt.start()] if nxt else tail)
+            e = out.setdefault(norm_branch(m.group(3)), {"agreed": False, "agreed_by": []})
+            by = _named_lane(m, f, lanes)
+            if by is None:
+                e["agreed"] = True
+            elif by not in e["agreed_by"]:
+                e["agreed_by"].append(by)
+    return out
+
+
 def agreed_by(claim, lane):
     """Did `lane` agree to this claim? A plain 'Agree:' (no lane named) or claim['agreed'] = True counts for every lane."""
     return bool(claim.get("agreed")) or lane in claim.get("agreed_by", [])

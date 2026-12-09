@@ -24,6 +24,7 @@
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Render/Visibility.hpp"
+#include "okay/Render/ShadowSetup.hpp"   // PlanShadows, shadowmath (the shadow steps)
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
@@ -34,6 +35,8 @@
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
 #include "okay/Components/ReflectionProbe.hpp"
 #include "okay/Components/Decal.hpp"
+#include "okay/Components/Water.hpp"
+#include "okay/Environment/WaterShading.hpp"
 #include "okay/Render/LightProbeBake.hpp"
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Texture/Bc.hpp"
@@ -54,6 +57,7 @@
 
 using namespace okay;
 using namespace okay::okr;
+namespace ws = okay::watershade;
 
 namespace {
 
@@ -724,6 +728,9 @@ int main() {
         sc0->Screen().fog.on = false;   // the old renderers' fog is the analytic one
         sc0->Screen().sky.atmosphere = false;   // the old renderers' procedural sky is the analytic gradient
         sc0->Screen().sky.clouds = false;
+        // ... nor soft shadows by distance nor contact shadows (the shadow steps below turn them on and measure them).
+        sc0->Screen().softShadows = false;
+        sc0->Screen().contactShadows = false;
     }
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
@@ -1139,6 +1146,10 @@ int main() {
         const bool wasOn = ShadowsEnabled();
         ShadowsEnabled() = true;
         SceneRenderer::GpuShadowCulling() = false;   // the CPU path: its triangle counts (indirect draws are not counted)
+        // The shadow cache off: this step counts the shadow views' triangles, and a still scene's views are kept (not drawn)
+        // after the first frame, which would leave only the colour pass's triangles to count.
+        const bool cacheWas = r->Scene3D() ? r->Scene3D()->Screen().shadowCache : false;
+        if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = false;
         auto run = [&](int bias, std::vector<std::uint8_t>& px, double& ms, std::uint64_t& tris) {
             visibility::ShadowLodBias() = bias;
             px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // warm-up
@@ -1164,6 +1175,7 @@ int main() {
         visibility::ShadowLodBias() = 1;
         SceneRenderer::GpuShadowCulling() = true;
         ShadowsEnabled() = wasOn;
+        if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = cacheWas;
     }
 
     // ---- physically based light: GGX highlights, metals, energy, the environment and the light probes ----
@@ -1739,6 +1751,644 @@ int main() {
             CHECK(wRough >= wSmooth + 2.0f);
             if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_glass_rough.png", rhitest::FlipRows(p1.data(), GW, GH), GW, GH);
         }
+    }
+
+    // ---- water (Render/OkayRenderer/Water.hpp, lit WATER; docs/rendering/okay_renderer.md "Water") ----
+    {
+        SceneRenderer* wsc = r->Scene3D();
+        // A water square at y = 0 (its look neutral unless a step sets it), lit by a flat ambient only, no sky.
+        auto waterOnly = [&](Scene& sc, float ambient) {
+            GameObject* go = sc.CreateGameObject("Water");
+            auto* w = go->AddComponent<Water>();
+            w->size = 40.0f; w->resolution = 64;
+            w->realisticLook = true; w->ripples = 0.0f;
+            w->style = Water::WaveStyle::Calm; w->waveHeight = 0.0f;
+            w->shallowColor = Color::Black; w->deepColor = Color::Black; w->foamColor = Color::White;
+            w->clarity = 4.0f; w->foamAmount = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+            w->underwaterEffect = false; w->interactive = false;
+            GameObject* sun = sc.CreateGameObject("Sun");
+            auto* l = sun->AddComponent<Light>();
+            l->intensity = 0.0f; l->ambient = ambient; l->castShadows = false;
+            sc.renderSettings.skybox = false;
+            sc.renderSettings.tonemap = false;
+            sc.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+            return w;
+        };
+        auto floorAt = [&](Scene& sc, float topY, float x0, float x1, Color c) {
+            GameObject* f = sc.CreateGameObject("Floor");
+            auto* m = f->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Cube(1.0f); m->unlit = true; m->color = c;
+            f->transform->localScale = Vec3{x1 - x0, 0.2f, 40.0f};
+            f->transform->localPosition = Vec3{(x0 + x1) * 0.5f, topY - 0.1f, 0.0f};
+        };
+        auto renderAt = [&](Scene& sc, const Mat4& vp, const Vec3& eye, int W, int H) {
+            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+            return rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, clear), W, H);
+        };
+        const bool waterKeep = SceneRenderer::WaterSurfaces();
+        SceneRenderer::WaterSurfaces() = true;
+
+        TEST_STEP("water: absorption follows Beer-Lambert across depths (white bottom seen straight down through clear water)");
+        {
+            const int W = 32, H = 32;
+            const Vec3 eye{0.0f, 6.0f, 0.0f};
+            const Mat4 vp = Mat4::Perspective(20.0f, 1.0f, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+            const ws::RGB sigma = ws::Absorption(4.0f);
+            const float depths[4] = {0.5f, 1.0f, 2.0f, 3.0f};
+            for (float d : depths) {
+                Scene sc{"absorption"};
+                waterOnly(sc, 0.0f);
+                floorAt(sc, -d, -20.0f, 20.0f, Color::White);
+                const std::vector<std::uint8_t> px = renderAt(sc, vp, eye, W, H);
+                const std::size_t at = ((std::size_t)(H / 2) * W + W / 2) * 4;
+                // The pixel is the bottom's white x T (no water colour scattered in: it is black) x (1 - the 2 % reflected).
+                const float want[3] = {255.0f * std::exp(-sigma.r * d) * 0.98f, 255.0f * std::exp(-sigma.g * d) * 0.98f, 255.0f * std::exp(-sigma.b * d) * 0.98f};
+                std::printf("  %.1f m of water: %d %d %d (Beer-Lambert %.0f %.0f %.0f); water items %u, distances %d\n", d, px[at], px[at + 1], px[at + 2],
+                            want[0], want[1], want[2], wsc->LastStats().waterItems, (int)wsc->LastStats().refraction);
+                CHECK(wsc->LastStats().waterItems == 1);
+                for (int c = 0; c < 3; ++c) CHECK(std::fabs((float)px[at + c] - want[c]) <= 5.0f);
+            }
+        }
+
+        TEST_STEP("water: refraction moves an edge on the bottom to the row Snell's law (1.333) gives; off, it stays put");
+        {
+            const int W = 64, H = 128;
+            const Vec3 eye{0.0f, 3.0f, 0.0f};
+            const Vec3 at{2.0f, -1.0f, 0.0f};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+            const Mat4 inv = vp.Inverse();
+            const float d = 1.5f, edgeX = 2.5f;
+            auto shot = [&](bool refr) {
+                Scene sc{"refraction"};
+                Water* w = waterOnly(sc, 0.0f);
+                w->clarity = 1000.0f;   // (clear: the edge's contrast stays)
+                floorAt(sc, -d, -20.0f, edgeX, Color::Black);
+                floorAt(sc, -d, edgeX, 20.0f, Color::White);
+                wsc->Screen().water.refraction = refr;
+                const std::vector<std::uint8_t> px = renderAt(sc, vp, eye, W, H);
+                wsc->Screen().water.refraction = true;
+                return px;
+            };
+            // The middle column (looking along +x: lower rows are nearer, black; higher rows reach past the edge, white):
+            // the fractional row (counted from the bottom) where green crosses 128.
+            auto edgeCol = [&](const std::vector<std::uint8_t>& px) {
+                for (int y = 0; y + 1 < H; ++y) {
+                    const int ra = H - 1 - y, rb = H - 2 - y;   // rows from the top
+                    const float a = px[((std::size_t)ra * W + W / 2) * 4 + 1], b = px[((std::size_t)rb * W + W / 2) * 4 + 1];
+                    if (a < 128.0f && b >= 128.0f) return y + 0.5f + (128.0f - a) / std::max(b - a, 1.0f);
+                }
+                return -1.0f;
+            };
+            // Where the edge should show: the row whose ray, bent at y = 0 by Snell's law into water, lands at x = edgeX.
+            auto predict = [&](bool refr) {
+                float prev = -1e9f, prevY = 0.0f;
+                for (float y = 0.0f; y < (float)H; y += 0.01f) {
+                    const float ndc = y / H * 2.0f - 1.0f;
+                    const Vec4 a = inv * Vec4{0.0f, ndc, -1.0f, 1.0f}, b = inv * Vec4{0.0f, ndc, 1.0f, 1.0f};
+                    const Vec3 pa{a.x / a.w, a.y / a.w, a.z / a.w}, pb{b.x / b.w, b.y / b.w, b.z / b.w};
+                    const Vec3 dv = (pb - pa).Normalized();
+                    if (dv.y >= -1e-4f) break;
+                    const Vec3 hit = pa + dv * (-pa.y / dv.y);
+                    Vec3 t = dv;
+                    if (refr) {
+                        const float eta = 1.0f / 1.333f, ci = dv.y * -1.0f;   // normal (0, 1, 0), -dot(d, n)
+                        const float kk = 1.0f - eta * eta * (1.0f - ci * ci);
+                        t = (dv * eta + Vec3{0, 1, 0} * (eta * ci - std::sqrt(kk))).Normalized();
+                    }
+                    const Vec3 bottom = hit + t * (d / -t.y);
+                    const float diff = bottom.x - edgeX;
+                    if (prev < 0.0f && diff >= 0.0f) return prevY + (y - prevY) * (-prev / std::max(diff - prev, 1e-6f));
+                    prev = diff; prevY = y;
+                }
+                return -1.0f;
+            };
+            const std::vector<std::uint8_t> bent = shot(true), straight = shot(false);
+            const float mb = edgeCol(bent), ms = edgeCol(straight), pb = predict(true), ps = predict(false);
+            std::printf("  the bottom's edge: bent at row %.2f (Snell %.2f), straight %.2f (no refraction %.2f)\n", mb, pb, ms, ps);
+            CHECK(std::fabs(mb - pb) < 1.0f && std::fabs(ms - ps) < 1.0f && std::fabs(pb - ps) > 3.0f);
+        }
+
+        // An orthographic camera straight down over [-10, 10]^2: a pixel's centre is world (x, z) exactly.
+        const int FW = 128, FH = 128;
+        const Vec3 fEye{0.0f, 20.0f, 0.0f};
+        const Mat4 fVp = Mat4::Ortho(-10.0f, 10.0f, -10.0f, 10.0f, 0.1f, 60.0f) * Mat4::LookAt(fEye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+        auto pixelXZ = [&](int px, int py, float& x, float& z) { x = -10.0f + (px + 0.5f) / FW * 20.0f; z = -10.0f + (py + 0.5f) / FH * 20.0f; };
+        // How well the foam follows the Jacobian: pixels with J below threshold - 0.45 should be foam (bright), pixels with J
+        // above threshold + 0.05 not.
+        struct FoamScore { int foamWant = 0, foamGot = 0, clearWant = 0, clearGot = 0; };
+        auto scoreFoam = [&](const std::vector<std::uint8_t>& px, float threshold, const std::function<float(float, float)>& jacobian) {
+            FoamScore s;
+            for (int py = 0; py < FH; ++py)
+                for (int pxi = 0; pxi < FW; ++pxi) {
+                    float x, z;
+                    pixelXZ(pxi, py, x, z);
+                    const float J = jacobian(x, z);
+                    const int v = px[((std::size_t)py * FW + pxi) * 4 + 1];
+                    if (J < threshold - 0.45f) { ++s.foamWant; if (v > 60) ++s.foamGot; }
+                    if (J > threshold + 0.05f) { ++s.clearWant; if (v < 12) ++s.clearGot; }
+                }
+            return s;
+        };
+
+        TEST_STEP("water: foam where the Jacobian is below its threshold, none on flat water (Gerstner waves per pixel)");
+        {
+            auto shot = [&](float height, Water** keep) {
+                Scene sc{"foam"};
+                Water* w = waterOnly(sc, 0.8f);
+                w->style = Water::WaveStyle::Ocean; w->waveCount = 1; w->waveHeight = height; w->waveLength = 6.0f;
+                w->waveSteepness = 1.0f; w->foamAmount = 1.0f; w->foamThreshold = 0.6f;
+                std::vector<std::uint8_t> px = renderAt(sc, fVp, fEye, FW, FH);
+                if (keep) *keep = nullptr;
+                // The CPU's Jacobian at each pixel: the rest point under the sideways shift (two fixed-point steps, as lit),
+                // then (1 + Jxx)(1 + Jzz) - Jxz^2 of the one wave.
+                const waves::Field& f = w->WavesNow();
+                const waves::Field::Wave wv = f.wave(0);
+                const float t = w->WaveTime();
+                auto J = [&](float x, float z) {
+                    float rx = x, rz = z;
+                    for (int it = 0; it < 2; ++it) {
+                        const float th = wv.k * (wv.dx * rx + wv.dz * rz) - wv.omega * t + wv.phase;
+                        rx = x - wv.Q * wv.A * wv.dx * std::cos(th);
+                        rz = z - wv.Q * wv.A * wv.dz * std::cos(th);
+                    }
+                    const float qs = wv.Q * wv.k * wv.A * std::sin(wv.k * (wv.dx * rx + wv.dz * rz) - wv.omega * t + wv.phase);
+                    const float jxx = -qs * wv.dx * wv.dx, jzz = -qs * wv.dz * wv.dz, jxz = -qs * wv.dx * wv.dz;
+                    return (1.0f + jxx) * (1.0f + jzz) - jxz * jxz;
+                };
+                const FoamScore s = scoreFoam(px, 0.6f, J);
+                return std::make_pair(px, s);
+            };
+            const auto rough = shot(0.9f, nullptr);
+            const auto flat = shot(0.0f, nullptr);
+            const FoamScore& a = rough.second;
+            const FoamScore& b = flat.second;
+            std::printf("  steep wave: foam where J < 0.15 at %d of %d pixels, clear where J > 0.65 at %d of %d; flat water: clear at %d of %d"
+                        " (Gerstner per pixel %d)\n", a.foamGot, a.foamWant, a.clearGot, a.clearWant, b.clearGot, b.clearWant,
+                        (int)wsc->LastStats().waterGerstner);
+            CHECK(a.foamWant > 200 && a.clearWant > 200);
+            CHECK(a.foamGot >= a.foamWant * 95 / 100 && a.clearGot >= a.clearWant * 95 / 100);
+            CHECK(b.foamWant == 0 && b.clearGot == b.clearWant && b.clearWant == FW * FH);
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_water_foam_gerstner.png", rhitest::FlipRows(rough.first.data(), FW, FH), FW, FH);
+        }
+
+        TEST_STEP("water: the FFT ocean on the GPU puts the foam where the CPU's FFT of the same waves gives J below the threshold");
+        if (r->GetDevice()->GetComputeCaps().compute) {
+            Scene sc{"fft"};
+            Water* w = waterOnly(sc, 0.8f);
+            w->style = Water::WaveStyle::Spectrum; w->windSpeed = 12.0f; w->patchSize = 40.0f; w->choppiness = 1.6f;
+            w->foamAmount = 1.0f; w->foamThreshold = 0.9f;
+            w->SetWaveTime(3.0f);
+            sc.Start(); w->SetWaveTime(3.0f);
+            std::vector<std::uint8_t> px = renderAt(sc, fVp, fEye, FW, FH);
+            const SceneRenderer::Stats st = wsc->LastStats();
+            // The same waves on the CPU: both cascades on the GPU's grid, evaluated at the water's time.
+            const waves::SpectrumParams sp = w->SpectrumNow();
+            waves::OceanCascade c0, c1;
+            c0.Build(sp, 0, WaterPasses::kGpuGrid); c1.Build(sp, 1, WaterPasses::kGpuGrid);
+            c0.Evaluate(w->WaveTime()); c1.Evaluate(w->WaveTime());
+            auto fields = [&](float x, float z, float* f) {
+                float a[waves::kOceanFields], b[waves::kOceanFields];
+                c0.Sample(x, z, a); c1.Sample(x, z, b);
+                for (int k = 0; k < waves::kOceanFields; ++k) f[k] = a[k] + b[k];
+            };
+            auto J = [&](float x, float z) {
+                float rx = x, rz = z, f[waves::kOceanFields];
+                for (int it = 0; it < 2; ++it) { fields(rx, rz, f); rx = x - f[waves::kODx]; rz = z - f[waves::kODz]; }
+                fields(rx, rz, f);
+                return waves::Ocean::Jacobian(f);
+            };
+            const FoamScore s = scoreFoam(px, 0.9f, J);
+            std::printf("  FFT ocean (GPU %d, %d x %d per cascade): foam where J < 0.45 at %d of %d pixels, clear where J > 0.95 at %d of %d\n",
+                        (int)st.oceanFft, WaterPasses::kGpuGrid, WaterPasses::kGpuGrid, s.foamGot, s.foamWant, s.clearGot, s.clearWant);
+            CHECK(st.oceanFft && st.waterItems == 1);
+            CHECK(s.foamWant > 30 && s.clearWant > 2000);
+            CHECK(s.foamGot >= s.foamWant * 90 / 100 && s.clearGot >= s.clearWant * 95 / 100);
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_water_foam_fft.png", rhitest::FlipRows(px.data(), FW, FH), FW, FH);
+            // Flat (no wind's height): no foam anywhere.
+            w->spectrumScale = 0.0f;
+            px = renderAt(sc, fVp, fEye, FW, FH);
+            int bright = 0;
+            for (std::size_t i = 1; i < px.size(); i += 4) bright += px[i] > 12;
+            std::printf("  the same with the wave heights at 0: %d foam pixels\n", bright);
+            CHECK(bright == 0);
+            // The Gerstner stand-in (the switch off): the strongest short waves summed per pixel, no FFT.
+            w->spectrumScale = 1.0f;
+            wsc->Screen().water.fftWaves = false;
+            renderAt(sc, fVp, fEye, FW, FH);
+            CHECK(!wsc->LastStats().oceanFft && wsc->LastStats().waterGerstner);
+            wsc->Screen().water.fftWaves = true;
+        } else {
+            std::printf("  (no compute here: the FFT ocean was not run)\n");
+        }
+
+        TEST_STEP("water: caustics brighten and darken the bottom in a moving net, keeping its mean");
+        {
+            const int W = 96, H = 96;
+            const Vec3 eye{0.0f, 8.0f, 0.0f};
+            const Mat4 vp = Mat4::Perspective(30.0f, 1.0f, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+            auto shot = [&](float strength) {
+                Scene sc{"caustics"};
+                Water* w = waterOnly(sc, 0.0f);
+                w->style = Water::WaveStyle::Ocean; w->waveCount = 4; w->waveHeight = 0.25f; w->waveLength = 3.0f; w->waveSteepness = 0.3f;
+                w->clarity = 1000.0f; w->causticStrength = strength; w->causticDepth = 2.0f;
+                floorAt(sc, -2.0f, -20.0f, 20.0f, Color{0.6f, 0.6f, 0.6f, 1.0f});
+                wsc->Screen().water.refraction = false;   // (the bottom straight through: only the caustics change it)
+                const std::vector<std::uint8_t> px = renderAt(sc, vp, eye, W, H);
+                wsc->Screen().water.refraction = true;
+                return px;
+            };
+            const std::vector<std::uint8_t> off = shot(0.0f), on = shot(1.0f);
+            const bool drawn = wsc->LastStats().caustics;
+            auto stats = [&](const std::vector<std::uint8_t>& px, double& mean, double& var) {
+                double s1 = 0, s2 = 0; int n = 0;
+                for (int y = H / 4; y < 3 * H / 4; ++y)
+                    for (int x = W / 4; x < 3 * W / 4; ++x) { const double v = px[((std::size_t)y * W + x) * 4 + 1]; s1 += v; s2 += v * v; ++n; }
+                mean = s1 / n; var = s2 / n - mean * mean;
+            };
+            double m0, v0, m1, v1;
+            stats(off, m0, v0); stats(on, m1, v1);
+            std::printf("  the bottom without caustics: mean %.1f, variance %.1f; with: mean %.1f, variance %.1f (drawn %d)\n", m0, v0, m1, v1, (int)drawn);
+            CHECK(drawn);
+            CHECK(v1 > v0 + 50.0);
+            CHECK(std::fabs(m1 - m0) < 0.15 * m0);
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_water_caustics.png", rhitest::FlipRows(on.data(), W, H), W, H);
+        }
+
+        TEST_STEP("water: screen-space reflections show a red block above the water in it; off, the sky's place stays dark");
+        {
+            const int W = 96, H = 64;
+            const Vec3 eye{0.0f, 0.5f, 6.0f};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+            auto shot = [&](bool ssr) {
+                Scene sc{"reflections"};
+                waterOnly(sc, 0.0f);
+                GameObject* b = sc.CreateGameObject("Red");
+                auto* m = b->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f); m->unlit = true; m->color = Color{1.0f, 0.0f, 0.0f, 1.0f};
+                b->transform->localScale = Vec3{2.0f, 2.0f, 0.5f};
+                b->transform->localPosition = Vec3{0.0f, 1.5f, -2.0f};   // from y 0.5 to 2.5
+                wsc->Screen().water.reflections = ssr;
+                const std::vector<std::uint8_t> px = renderAt(sc, vp, eye, W, H);
+                wsc->Screen().water.reflections = true;
+                return px;
+            };
+            const std::vector<std::uint8_t> on = shot(true), off = shot(false);
+            // The mirror image of the block's middle: where the ray from the eye to (0, -1.5, -2) crosses y = 0.
+            const Vec4 c = vp * Vec4{0.0f, -1.5f, -2.0f, 1.0f};
+            const int px = (int)((c.x / c.w * 0.5f + 0.5f) * W), py = (int)((1.0f - (c.y / c.w * 0.5f + 0.5f)) * H);
+            const std::size_t at = ((std::size_t)py * W + px) * 4;
+            std::printf("  in the water under the block (pixel %d, %d): with reflections red %d green %d, without red %d\n", px, py, on[at], on[at + 1], off[at]);
+            CHECK(py > H / 2 && py < H);
+            CHECK(on[at] >= off[at] + 15 && on[at] > on[at + 1] * 3 + 10 && off[at] <= on[at + 1] + 15);   // (off: the sky gradient's red only)
+            CHECK(wsc->LastStats().waterReflections == false);   // (the last frame had them off)
+        }
+
+        TEST_STEP("water: under the surface the view fogs by Beer-Lambert with the water's colour, starting exactly at the surface");
+        {
+            const int W = 64, H = 64;
+            auto shot = [&](float camY, bool under) {
+                Scene sc{"underwater"};
+                Water* w = waterOnly(sc, 0.0f);
+                w->underwaterEffect = true; w->depth = 10.0f; w->clarity = 3.0f;
+                w->shallowColor = Color{0.2f, 0.6f, 0.6f, 1.0f}; w->deepColor = Color{0.0f, 0.2f, 0.4f, 1.0f};
+                GameObject* wall = sc.CreateGameObject("Wall");
+                auto* m = wall->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f); m->unlit = true; m->color = Color::White;
+                wall->transform->localScale = Vec3{20.0f, 20.0f, 0.2f};
+                wall->transform->localPosition = Vec3{0.0f, 0.0f, -5.1f};
+                const Vec3 eye{0.0f, camY, 0.0f};
+                const Mat4 vp = Mat4::Perspective(45.0f, 1.0f, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0.0f, camY, -1.0f}, Vec3{0, 1, 0});
+                wsc->Screen().water.underwater = under;
+                const std::vector<std::uint8_t> px = renderAt(sc, vp, eye, W, H);
+                wsc->Screen().water.underwater = true;
+                return std::make_pair(px, w);
+            };
+            const auto below = shot(-0.06f, true), above = shot(0.06f, true), off = shot(-0.06f, false);
+            const std::size_t mid = ((std::size_t)(H / 2) * W + W / 2) * 4;
+            const ws::RGB sg = ws::Absorption(3.0f);
+            const ws::UnderwaterFog uf = ws::UnderwaterFogFor(ws::RGB{0.2f, 0.6f, 0.6f}, ws::RGB{0.0f, 0.2f, 0.4f}, 3.0f, 0.06f);
+            const float dist = 5.0f;   // the wall straight ahead
+            const float s3[3] = {sg.r, sg.g, sg.b}, f3[3] = {uf.color.r, uf.color.g, uf.color.b};
+            float want[3];
+            for (int c = 0; c < 3; ++c) { const float T = std::exp(-s3[c] * dist); want[c] = 255.0f * (T + f3[c] * (1.0f - T)); }
+            std::printf("  the white wall 5 m ahead: from 6 cm under %d %d %d (expected %.0f %.0f %.0f), 6 cm over %d %d %d, under with the switch off %d %d %d\n",
+                        below.first[mid], below.first[mid + 1], below.first[mid + 2], want[0], want[1], want[2], above.first[mid],
+                        above.first[mid + 1], above.first[mid + 2], off.first[mid], off.first[mid + 1], off.first[mid + 2]);
+            for (int c = 0; c < 3; ++c) CHECK(std::fabs((float)below.first[mid + c] - want[c]) <= 6.0f);
+            CHECK(above.first[mid] >= 250 && above.first[mid + 1] >= 250 && above.first[mid + 2] >= 250);
+            CHECK(off.first[mid] >= 250);
+            // Straddling: the camera 5 mm under, so the near plane (0.1 m, 45 degrees: 4.1 cm half height) is cut by the surface
+            // at a row; above it the wall is white, below it fogged, and the change happens within one row of that line.
+            const auto cut = shot(-0.005f, true);
+            const float halfH = 0.1f * std::tan(22.5f * 3.14159265f / 180.0f);
+            const float lineRow = (1.0f - (0.005f / halfH * 0.5f + 0.5f)) * H;   // where the near plane's y is 0
+            int first = -1;
+            for (int y = 0; y < H; ++y) if (cut.first[((std::size_t)y * W + W / 2) * 4] < 200) { first = y; break; }
+            std::printf("  camera 5 mm under: the fog starts at row %d (the surface crosses the near plane at row %.1f)\n", first, lineRow);
+            CHECK(first >= 0 && std::fabs((float)first - lineRow) <= 1.5f);
+            CHECK(wsc->LastStats().underwater);
+            if (shots) {
+                rhitest::SaveUpright(std::string(shots) + "/okr_water_waterline.png", rhitest::FlipRows(cut.first.data(), W, H), W, H);
+            }
+        }
+        TEST_STEP("water: from under the surface, the empty sky below the horizon takes the water's colour and is opaque (no see-through band)");
+        {
+            const int W = 160, H = 90;
+            const bool atmoKeep = wsc->Screen().sky.atmosphere;
+            wsc->Screen().sky.atmosphere = true;
+            Scene sc{"under the sea, nothing below"};
+            GameObject* go = sc.CreateGameObject("Sea");
+            auto* w = go->AddComponent<Water>();
+            // The showcase's sea: wind waves, so the surface over the camera slopes (the band showed where the slope's
+            // plane, carried to the horizon, met rays going down).
+            w->ApplyPreset(7);
+            w->style = Water::WaveStyle::Spectrum; w->windSpeed = 7.0f; w->patchSize = 40.0f; w->choppiness = 1.2f;
+            w->size = 400.0f; w->resolution = 64; w->lod = false; w->infinite = false; w->depth = 30.0f; w->underwaterEffect = true;
+            w->foamAmount = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+            w->SetWaveTime(4.0f);
+            GameObject* sun = sc.CreateGameObject("Sun");
+            auto* l = sun->AddComponent<Light>();
+            l->intensity = 1.1f; l->ambient = 0.35f;
+            sun->transform->localRotation = Quat::Euler(50.0f, 30.0f, 0.0f);
+            sc.renderSettings.skybox = true;
+            // Looking along +x, the way the surface over the camera rises (its normal leans to -x).
+            const Vec3 eye{0.0f, -1.2f, 9.0f}, look{9.0f, -0.6f, 9.0f};
+            const Mat4 vp = Mat4::Perspective(60.0f, (float)W / H, 0.1f, 300.0f) * Mat4::LookAt(eye, look, Vec3{0, 1, 0});
+            sc.Start(); w->SetWaveTime(4.0f);
+            const std::vector<std::uint8_t> px = renderAt(sc, vp, eye, W, H);
+            Water::Surface su;
+            w->SurfaceAt(eye, su);
+            std::printf("  the surface over the camera: %.3f m, normal %.3f %.3f %.3f\n", su.height, su.normal.x, su.normal.y, su.normal.z);
+            // The horizon's row: a point far away at the camera's height.
+            const Vec4 hc = vp * Vec4{eye.x + 1000.0f, eye.y, eye.z, 1.0f};
+            const int horizon = (int)((1.0f - (hc.y / hc.w * 0.5f + 0.5f)) * H);
+            // Below it every ray goes down into open water and meets nothing: all of it is the water's colour, as in the
+            // bottom row (the most water in front).
+            // The band was these pixels left see-through: the sky there is drawn with the clear colour's alpha 0 (so a host's
+            // own sky can show), and the fog kept it, so the host's backdrop (white in a picture file) showed instead of the
+            // water. Water in front makes them opaque.
+            int worst = 0, worstRow = -1, minAlpha = 255;
+            const std::size_t ref = ((std::size_t)(H - 1) * W + W / 2) * 4;
+            for (int y = std::max(horizon + 3, 0); y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const std::size_t at = ((std::size_t)y * W + x) * 4;
+                    minAlpha = std::min(minAlpha, (int)px[at + 3]);
+                    for (int c = 0; c < 3; ++c) {
+                        const int d = (int)px[at + c] - (int)px[ref + c];
+                        if (d > worst) { worst = d; worstRow = y; }
+                    }
+                }
+            std::printf("  under the sea, horizon at row %d: the water's colour %d %d %d; brightest above it by %d (row %d); least opaque %d of 255;"
+                        " underwater %d\n", horizon, px[ref], px[ref + 1], px[ref + 2], worst, worstRow, minAlpha, (int)wsc->LastStats().underwater);
+            CHECK(wsc->LastStats().underwater);
+            CHECK(horizon > 0 && horizon < H - 10);
+            CHECK(worst <= 8);
+            CHECK(minAlpha >= 250);
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_water_under_horizon.png", rhitest::FlipRows(px.data(), W, H), W, H);
+            wsc->Screen().sky.atmosphere = atmoKeep;
+        }
+
+        TEST_STEP("water: two Spectrum waters in one frame each get their own FFT ocean and caustics (as each drawn alone)");
+        if (r->GetDevice()->GetComputeCaps().compute) {
+            // Two seas side by side (different winds), a white floor 1.5 m under both, seen from above. The second sea's half
+            // of the picture must be what it is when that sea is drawn alone (then it is the frame's only water): its own FFT
+            // waves and caustics, not the first sea's, and not the Gerstner stand-in.
+            const int W = 192, H = 96;
+            const Vec3 eye{0.0f, 9.0f, 0.001f};
+            const Mat4 vp = Mat4::Perspective(40.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+            auto sea = [&](Scene& sc, float x, float wind, int seed) {
+                GameObject* go = sc.CreateGameObject("Sea");
+                auto* w = go->AddComponent<Water>();
+                w->size = 10.0f; w->resolution = 64;
+                w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f;
+                w->style = Water::WaveStyle::Spectrum; w->windSpeed = wind; w->patchSize = 20.0f; w->choppiness = 1.4f; w->waveSeed = seed;
+                w->foamAmount = 1.0f; w->foamThreshold = 0.8f; w->causticStrength = 1.0f; w->causticDepth = 1.5f;
+                w->shallowColor = Color::FromBytes(20, 60, 80); w->deepColor = Color::FromBytes(5, 20, 40); w->clarity = 8.0f;
+                go->transform->localPosition = Vec3{x, 0.0f, 0.0f};
+                return w;
+            };
+            auto scene = [&](Scene& sc, bool first) {
+                if (first) sea(sc, -5.2f, 14.0f, 3);
+                sea(sc, 5.2f, 8.0f, 11);
+                floorAt(sc, -1.5f, -20.0f, 20.0f, Color::White);
+                GameObject* sun = sc.CreateGameObject("Sun");
+                auto* l = sun->AddComponent<Light>();
+                l->intensity = 1.0f; l->ambient = 0.3f; l->castShadows = false;
+                sun->transform->localRotation = Quat::Euler(60.0f, 20.0f, 0.0f);
+                sc.renderSettings.skybox = false;
+                sc.renderSettings.tonemap = false;
+                sc.Start();
+                for (Water* w : sc.FindObjectsOfType<Water>()) w->SetWaveTime(2.5f);
+            };
+            Scene both{"two seas"}, one{"one sea"};
+            scene(both, true);
+            scene(one, false);
+            const std::vector<std::uint8_t> pb = rhitest::Bytes(r->RenderScene(both, vp, eye, W, H, clear), W, H);
+            const SceneRenderer::Stats sb = wsc->LastStats();
+            const std::vector<std::uint8_t> po = rhitest::Bytes(r->RenderScene(one, vp, eye, W, H, clear), W, H);
+            const SceneRenderer::Stats so = wsc->LastStats();
+            // The second sea's half (x > 0.3 m on the water, the columns right of the gap), its mean difference and spread.
+            double diff = 0.0, spread = 0.0, mean = 0.0;
+            int n = 0;
+            std::vector<double> lum;
+            for (int y = H / 8; y < H * 7 / 8; ++y)
+                for (int x = W / 2 + W / 16; x < W - W / 16; ++x) {
+                    const std::size_t i = ((std::size_t)y * W + x) * 4;
+                    for (int c = 0; c < 3; ++c) diff += std::abs((int)pb[i + c] - (int)po[i + c]);
+                    lum.push_back(Luma(po, i)); mean += Luma(po, i); ++n;
+                }
+            diff /= std::max(1, n * 3); mean /= std::max(1, n);
+            for (double v : lum) spread += (v - mean) * (v - mean);
+            spread = std::sqrt(spread / std::max(1, n));
+            std::printf("  two seas: FFT oceans %u, caustics %u, water items %u; one sea: FFT %u, caustics %u; the second sea's half"
+                        " differs by %.2f (its own spread %.1f)\n", sb.oceanFfts, sb.causticWaters, sb.waterItems, so.oceanFfts, so.causticWaters,
+                        diff, spread);
+            CHECK(sb.waterItems == 2 && so.waterItems == 1);
+            CHECK(sb.oceanFfts == 2 && so.oceanFfts == 1);
+            CHECK(sb.causticWaters == 2 && so.causticWaters == 1);
+            CHECK(spread > 4.0);     // the half shows waves and caustics, not a flat colour
+            CHECK(diff < 1.0);
+            // Two seas with the same spectrum and time share one FFT.
+            for (Water* w : both.FindObjectsOfType<Water>()) { w->windSpeed = 8.0f; w->waveSeed = 11; }
+            r->RenderScene(both, vp, eye, W, H, clear);
+            std::printf("  the same spectrum twice: FFT oceans %u\n", wsc->LastStats().oceanFfts);
+            CHECK(wsc->LastStats().oceanFfts == 1 && wsc->LastStats().causticWaters == 2);
+            if (shots) {
+                rhitest::SaveUpright(std::string(shots) + "/okr_water_two_seas.png", rhitest::FlipRows(pb.data(), W, H), W, H);
+                rhitest::SaveUpright(std::string(shots) + "/okr_water_one_sea.png", rhitest::FlipRows(po.data(), W, H), W, H);
+            }
+        } else {
+            std::printf("  (no compute here: the FFT ocean was not run)\n");
+        }
+
+        // A sea of still waves (wave speed 0: a fixed pattern of foam and glints) under a sun, no sky and no tone mapping:
+        // the scene of the two steps below, which carry it sideways. Gives the sea's object.
+        auto stillSea = [](Scene& sc) {
+            GameObject* go = sc.CreateGameObject("Sea");
+            auto* w = go->AddComponent<Water>();
+            w->size = 60.0f; w->resolution = 96;
+            w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+            w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f; w->waveCount = 6;
+            w->waveSpeed = 0.0f;
+            w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
+            w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
+            GameObject* sun = sc.CreateGameObject("Sun");
+            auto* l = sun->AddComponent<Light>();
+            l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
+            sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
+            sc.renderSettings.skybox = false;
+            sc.renderSettings.tonemap = false;
+            return go;
+        };
+
+        TEST_STEP("water: TAA follows the water's own motion (a moving sea leaves no smear; the motion picture holds the surface)");
+        {
+            // A sea of still waves (wave speed 0: a fixed pattern of foam and glints) carried sideways 0.12 m a frame, seen
+            // from above at an angle against the empty sky (nothing behind it in the motion picture). With TAA the frame
+            // must stay as close to the same frame without anti-aliasing as when the sea stands still: the history follows
+            // the surface. Without the water's motion the history was read where the sea was, and its pattern smeared.
+            const int W = 160, H = 96;
+            const Vec3 eye{0.0f, 7.0f, 7.0f};
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            Scene sc{"moving sea"};
+            GameObject* go = stillSea(sc);
+            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+            const SceneRenderer::ScreenSettings keepS = wsc->Screen();
+            const float black[4] = {0, 0, 0, 1};
+            auto run = [&](float step, std::uint32_t& motionItems) {
+                wsc->Screen().antiAliasing = AntiAliasing::Temporal;
+                std::vector<std::uint8_t> taa;
+                for (int f = 0; f < 16; ++f) {
+                    go->transform->localPosition = Vec3{step * (float)f, 0.0f, 0.0f};
+                    sc.Update(0.0f);
+                    taa = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
+                }
+                motionItems = wsc->LastStats().waterMotion;
+                wsc->Screen().antiAliasing = AntiAliasing::Off;
+                const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
+                // The sea's lower two thirds (the near water, where the pattern is a few pixels across).
+                double e = 0.0;
+                int n = 0;
+                for (int y = H / 3; y < H; ++y)
+                    for (int x = 0; x < W; ++x) {
+                        const std::size_t i = ((std::size_t)y * W + x) * 4;
+                        e += std::fabs(Luma(taa, i) - Luma(ref, i)); ++n;
+                    }
+                return std::make_pair(e / std::max(n, 1), taa);
+            };
+            std::uint32_t mStill = 0, mMove = 0;
+            const auto still = run(0.0f, mStill);
+            const auto moving = run(0.12f, mMove);
+            wsc->Screen() = keepS;
+            std::printf("  TAA against the frame without it: still sea %.2f, sea moving 0.12 m a frame %.2f; water in the motion picture %u\n",
+                        still.first, moving.first, mMove);
+            CHECK(mMove == 1);
+            CHECK(moving.first < still.first * 1.5 + 1.0);
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_water_taa_moving.png", rhitest::FlipRows(moving.second.data(), W, H), W, H);
+        }
+
+        TEST_STEP("water, round 7: motion blur sees the water's own motion (a moving sea blurs; a still one does not)");
+        {
+            // The sea of still waves above, carried sideways 0.4 m a frame, without TAA: motion blur reads the motion picture,
+            // which now holds the water (drawn into it just before motion blur, after the ambient occlusion). Against the
+            // same frame without motion blur the moving sea's pattern changes; the still sea's does not.
+            const int W = 160, H = 96;
+            const Vec3 eye{0.0f, 7.0f, 7.0f};
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            Scene sc{"blurred sea"};
+            GameObject* go = stillSea(sc);
+            sc.renderSettings.post.motionBlurShutter = 0.5f;
+            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+            const SceneRenderer::ScreenSettings keepS = wsc->Screen();
+            wsc->Screen().antiAliasing = AntiAliasing::Off;
+            const float black[4] = {0, 0, 0, 1};
+            auto run = [&](float step, bool blur, SceneRenderer::Stats* st) {
+                sc.renderSettings.post.motionBlur = blur;
+                std::vector<std::uint8_t> px;
+                for (int f = 0; f < 3; ++f) {
+                    go->transform->localPosition = Vec3{step * (float)f, 0.0f, 0.0f};
+                    sc.Update(0.0f);
+                    px = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
+                }
+                if (st) *st = wsc->LastStats();
+                return px;
+            };
+            SceneRenderer::Stats stMove;
+            const std::vector<std::uint8_t> moveBlur = run(0.4f, true, &stMove), movePlain = run(0.4f, false, nullptr);
+            const std::vector<std::uint8_t> stillBlur = run(0.0f, true, nullptr), stillPlain = run(0.0f, false, nullptr);
+            wsc->Screen() = keepS;
+            sc.renderSettings.post.motionBlur = false;
+            auto lower = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+                double e = 0.0;
+                int n = 0;
+                for (int y = H / 3; y < H; ++y)
+                    for (int x = 0; x < W; ++x) { const std::size_t i = ((std::size_t)y * W + x) * 4; e += std::fabs(Luma(a, i) - Luma(b, i)); ++n; }
+                return e / std::max(n, 1);
+            };
+            const double dMove = lower(moveBlur, movePlain), dStill = lower(stillBlur, stillPlain);
+            std::printf("  motion blur against the same frame without it: sea moving 0.4 m a frame %.2f, still sea %.2f; blur ran %d;"
+                        " water in the motion picture %u\n", dMove, dStill, (int)stMove.motionBlur, stMove.waterMotion);
+            CHECK(stMove.motionBlur && stMove.waterMotion == 1);
+            CHECK(dStill < 0.5);
+            CHECK(dMove > dStill + 1.0);
+        }
+
+        // The pictures for the owner (only with OKAY_TEST_SHOTS): a tropical sea with the Ocean spectrum over a sloping sand
+        // bottom and a few blocks, from above and from under the surface, with the water drawn as before (OKAY_WATER=0's
+        // path) and as now.
+        if (shots) {
+            const int W = 640, H = 360;
+            const bool atmoKeep = wsc->Screen().sky.atmosphere;
+            wsc->Screen().sky.atmosphere = true;
+            for (int view = 0; view < 2; ++view)
+                for (int pass = 0; pass < 2; ++pass) {
+                    const bool now = pass == 1;
+                    Scene sc{"water showcase"};
+                    GameObject* sand = sc.CreateGameObject("Sand");
+                    auto* sm = sand->AddComponent<MeshRenderer>();
+                    sm->mesh = Mesh::Cube(1.0f); sm->color = Color{0.85f, 0.76f, 0.55f, 1.0f};
+                    sand->transform->localScale = Vec3{300.0f, 1.0f, 300.0f};
+                    sand->transform->localRotation = Quat::Euler(-6.0f, 0.0f, 0.0f);   // rising toward -z: a shore
+                    sand->transform->localPosition = Vec3{0.0f, -3.5f, 0.0f};
+                    const Color blocks[3] = {Color{0.8f, 0.2f, 0.15f, 1.0f}, Color{0.2f, 0.6f, 0.3f, 1.0f}, Color{0.9f, 0.8f, 0.2f, 1.0f}};
+                    const Vec3 at[3] = {Vec3{-3.0f, -2.2f, 2.0f}, Vec3{2.5f, -1.5f, -1.0f}, Vec3{0.5f, 0.4f, -4.0f}};
+                    for (int k = 0; k < 3; ++k) {
+                        GameObject* b = sc.CreateGameObject("Block");
+                        auto* m = b->AddComponent<MeshRenderer>();
+                        m->mesh = Mesh::Cube(1.0f); m->color = blocks[k];
+                        b->transform->localScale = Vec3{1.5f, 1.5f, 1.5f};
+                        b->transform->localPosition = at[k];
+                    }
+                    GameObject* go = sc.CreateGameObject("Sea");
+                    auto* w = go->AddComponent<Water>();
+                    w->ApplyPreset(7);   // Tropical
+                    w->style = Water::WaveStyle::Spectrum; w->windSpeed = 7.0f; w->patchSize = 40.0f; w->choppiness = 1.2f;
+                    w->size = 300.0f; w->resolution = 160; w->lod = false; w->infinite = false; w->depth = 8.0f;
+                    w->underwaterEffect = true; w->causticStrength = 1.0f; w->causticDepth = 2.5f;
+                    w->SetWaveTime(4.0f);
+                    GameObject* sun = sc.CreateGameObject("Sun");
+                    auto* l = sun->AddComponent<Light>();
+                    l->intensity = 1.1f; l->ambient = 0.35f;
+                    sun->transform->localRotation = Quat::Euler(50.0f, 30.0f, 0.0f);
+                    sc.renderSettings.skybox = true;
+                    const Vec3 eye = view == 0 ? Vec3{0.0f, 2.5f, 12.0f} : Vec3{0.0f, -1.2f, 9.0f};
+                    const Vec3 look = view == 0 ? Vec3{0.0f, -0.5f, 0.0f} : Vec3{0.0f, -0.6f, 0.0f};
+                    GameObject* camGo = sc.CreateGameObject("Camera");
+                    camGo->transform->localPosition = eye;
+                    sc.mainCamera = camGo->AddComponent<Camera>();   // (the older look's underwater fog follows the main camera)
+                    SceneRenderer::WaterSurfaces() = now;
+                    const Mat4 vp = Mat4::Perspective(60.0f, (float)W / H, 0.1f, 300.0f) * Mat4::LookAt(eye, look, Vec3{0, 1, 0});
+                    sc.Start(); w->SetWaveTime(4.0f); sc.Update(0.02f); ApplySceneLight(sc);
+                    std::vector<std::uint8_t> px;
+                    for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, clear), W, H);
+                    const std::string name = std::string(shots) + "/okr_water_" + (view == 0 ? "above_" : "under_") + (now ? "after" : "before") + ".png";
+                    rhitest::SaveUpright(name, rhitest::FlipRows(px.data(), W, H), W, H);
+                    std::printf("  wrote %s (water items %u, FFT %d, caustics %d, underwater %d)\n", name.c_str(), wsc->LastStats().waterItems,
+                                (int)wsc->LastStats().oceanFft, (int)wsc->LastStats().caustics, (int)wsc->LastStats().underwater);
+                }
+            wsc->Screen().sky.atmosphere = atmoKeep;
+        }
+        SceneRenderer::WaterSurfaces() = waterKeep;
     }
 
     TEST_STEP("clustered decals: 64 decals on a wall, each in its cluster's list; the ranked 8 without clusters");
@@ -3913,6 +4563,10 @@ int main() {
         const bool wasOn = ShadowsEnabled();
         ShadowsEnabled() = true;
         SceneRenderer::GpuShadowCulling() = false;   // the CPU path counts what it leaves out (the GPU path is checked below)
+        // The shadow cache off: this step counts the casters each frame draws, and a still scene's cascades are kept (not
+        // drawn, nothing counted) after the first frame.
+        const bool cacheWas = r->Scene3D() ? r->Scene3D()->Screen().shadowCache : false;
+        if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = false;
         auto run = [&](float texels, std::vector<std::uint8_t>& px, double& ms, SceneRenderer::Stats& st) {
             SceneRenderer::SmallCasterTexels() = texels;
             px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);   // warm-up
@@ -3958,6 +4612,7 @@ int main() {
         }
         (void)meanG;
         ShadowsEnabled() = wasOn;
+        if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = cacheWas;
     }
 
     TEST_STEP("occlusion: items behind an earlier frame's big occluders are left out of the colour pass");
@@ -4341,6 +4996,532 @@ int main() {
         sun->transform->localRotation = Quat::Euler(pitch, yaw, 0);
         return sun;
     };
+
+    // ---- shadows: soft by distance, contact shadows, stable cascades, the cache (docs/rendering/okay_renderer.md,
+    // "Shadows: soft by distance, contact shadows, stable cascades, the cache"). The shadow maps (no rays) for all of them.
+    SceneRenderer::RayTracing() = false;
+    // The 10 % to 90 % width (metres) of a shadow edge across the floor at `at`, along `across` (unit, on the floor), each
+    // sample the mean of 9 samples 5 cm apart along `along` (the filter's per-pixel noise averages out); and the contrast.
+    auto shadowEdge = [&](const std::vector<std::uint8_t>& px, const Mat4& vp, int W, int H, Vec3 at, Vec3 across, Vec3 along) {
+        std::vector<float> l;
+        for (int k = 0; k <= 200; ++k) {
+            float sum = 0.0f;
+            for (int j = -4; j <= 4; ++j) sum += Luma(px, rtScenePixel(vp, W, H, at + across * (-1.0f + k * 0.01f) + along * (0.05f * j)));
+            l.push_back(sum / 9.0f);
+        }
+        float lo = 255.0f, hi = 0.0f;
+        for (float v : l) { lo = std::min(lo, v); hi = std::max(hi, v); }
+        const float a = lo + 0.1f * (hi - lo), b = lo + 0.9f * (hi - lo);
+        // From the dark side (-across) outward: the first sample above 10 % and the first above 90 %.
+        std::size_t k10 = 0, k90 = 0;
+        while (k10 + 1 < l.size() && l[k10] < a) ++k10;
+        while (k90 + 1 < l.size() && l[k90] < b) ++k90;
+        return std::make_pair((float)(k90 - k10) * 0.01f, hi - lo);
+    };
+
+    TEST_STEP("soft shadows: the sun's penumbra widens with the gap to the caster, as 2 tan(half angle) x gap");
+    if (SceneRenderer* shs = r->Scene3D()) {
+        // A thin wall (3 m wide, 5 m tall) across the sun's way, the sun 40 degrees up with Soft Edges 1, seen from above:
+        // the wall's side edge casts a line along the shadow; across it the edge's 10-90 % width is measured 0.8, 2 and 4 m
+        // from the wall's foot. A round light's edge goes 10 % to 90 % over 0.687 of the penumbra's full width
+        // (shadowmath::DiscCoveredShare), and the penumbra is 2 tan(half angle) x gap (shadowmath::SunPenumbraWidth).
+        Scene s{"pcss sun"};
+        AddLightFloor(s, 24.0f);
+        rtSun(s, 40.0f, 0.0f, 1.0f);
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const Vec3 sunDir = SceneLight::Direction().Normalized();
+        Vec3 away{sunDir.x, 0.0f, sunDir.z};
+        away = away.Normalized();
+        const Vec3 across = Vec3::Cross(Vec3{0, 1, 0}, away).Normalized();
+        const float elev = std::asin(std::min(1.0f, std::max(-sunDir.y, 0.0f)));
+        GameObject* wall = s.CreateGameObject("Wall");
+        wall->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        const bool alongZ = std::fabs(away.z) > std::fabs(away.x);
+        wall->transform->localScale = alongZ ? Vec3{3.0f, 5.0f, 0.1f} : Vec3{0.1f, 5.0f, 3.0f};
+        const Vec3 foot = away * -2.5f;
+        wall->transform->localPosition = foot + Vec3{0, 2.5f, 0};
+        s.Update(0.0f);
+        const int W = 384, H = 384;
+        const Vec3 eye{0.0f, 14.0f, 0.001f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const SceneRenderer::ScreenSettings keep = shs->Screen();
+        auto draw = [&](bool soft) {
+            shs->Screen().softShadows = soft;
+            std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            return px;
+        };
+        std::vector<std::uint8_t> hard = draw(false);
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<std::uint8_t> soft = draw(true);
+        const double msSoft = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const SceneRenderer::Stats st = shs->LastStats();
+        const auto t1 = std::chrono::steady_clock::now();
+        draw(false);
+        const double msHard = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+        shs->Screen() = keep;
+        ShadowsEnabled() = wasOn;
+        // The edge: the wall's side (+across) at 1.5 m from its middle line.
+        const float half = shadowmath::SunHalfAngle(1.0f);
+        const float alongAt[3] = {0.8f, 2.0f, 4.0f};
+        float wSoft[3], wHard[3], want[3], cSoft[3];
+        for (int i = 0; i < 3; ++i) {
+            const Vec3 at = foot + away * alongAt[i] + across * 1.5f;
+            const auto ps = shadowEdge(soft, vp, W, H, at, across, away), ph = shadowEdge(hard, vp, W, H, at, across, away);
+            wSoft[i] = ps.first; cSoft[i] = ps.second; wHard[i] = ph.first;
+            want[i] = 0.687f * shadowmath::SunPenumbraWidth(half, alongAt[i] / std::max(std::cos(elev), 0.1f));
+            std::printf("  %.1f m from the wall: the edge's 10-90 %% width %.3f m soft (contrast %.0f), %.3f m without; the formula %.3f m\n",
+                        alongAt[i], wSoft[i], cSoft[i], wHard[i], want[i]);
+        }
+        std::printf("  soft shadows by distance: %s; %.1f ms a frame with them, %.1f ms without (llvmpipe, one frame each)\n",
+                    st.softShadows ? "on" : "off", msSoft, msHard);
+        CHECK(st.softShadows && st.cascades >= 1);
+        for (int i = 0; i < 3; ++i) CHECK(cSoft[i] > 40.0f);
+        // Close to the formula where the penumbra is wider than the filter's floor (2 and 4 m), and growing with the gap.
+        CHECK(wSoft[1] > 0.6f * want[1] && wSoft[1] < 1.5f * want[1] + 0.03f);
+        CHECK(wSoft[2] > 0.6f * want[2] && wSoft[2] < 1.5f * want[2] + 0.03f);
+        CHECK(wSoft[2] > 2.0f * wSoft[0] && wSoft[1] > wSoft[0]);
+        // Without them the edge keeps about the same width all along (the old filter), much narrower far away.
+        CHECK(wHard[2] < 0.6f * wSoft[2]);
+        // All along the edge (2 to 5 m from the wall, every 0.25 m; nearer, the edge is a few pixels wide): the width over the formula's, and the cascade each
+        // point is in (the first whose sphere holds it, as lit picks). The width must follow the formula smoothly (round
+        // 5's blocker search gave a staircase: one ladder of penumbra steps for every tap, the width jumping by a third at
+        // each rung) and must not jump where the cascade changes (the search and the filter work in the same metres on
+        // both sides). Seen from above (one cascade here), and from a low camera beside the shadow looking along it (the
+        // edge from about 1.5 to 4 m away, across the first two cascades).
+        {
+            const Vec3 eye2 = foot + away * 1.0f + across * 2.2f + Vec3{0, 1.2f, 0};
+            const Mat4 vp2 = Mat4::Perspective(70.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye2, foot + away * 5.0f + across * 1.5f, Vec3{0, 1, 0});
+            ShadowsEnabled() = true;
+            shs->Screen().softShadows = true;
+            const std::vector<std::uint8_t> soft2 = rhitest::Bytes(r->RenderScene(s, vp2, eye2, 512, 512, clear), 512, 512);
+            const SceneRenderer::Stats st2 = shs->LastStats();
+            shs->Screen() = keep;
+            ShadowsEnabled() = wasOn;
+            if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_soft_shadows_along.png", rhitest::FlipRows(soft2.data(), 512, 512), 512, 512);
+            auto scan = [&](const char* label, const std::vector<std::uint8_t>& px, const Mat4& m, int PW, const SceneRenderer::Stats& sst,
+                            float& worstJump, float& worstSeamJump, float& lo, float& hi, int& seams) {
+                worstJump = worstSeamJump = 0.0f; lo = 10.0f; hi = 0.0f; seams = 0;
+                int prevCas = -1;
+                float prevRatio = 0.0f;
+                std::string line;
+                for (float d = 2.0f; d <= 5.001f; d += 0.25f) {
+                    const Vec3 at = foot + away * d + across * 1.5f;
+                    const float wnt = 0.687f * shadowmath::SunPenumbraWidth(half, d / std::max(std::cos(elev), 0.1f));
+                    const float ratio = shadowEdge(px, m, PW, PW, at, across, away).first / wnt;
+                    int cas = -1;
+                    for (int c = 0; c < (int)sst.cascades && c < 4 && cas < 0; ++c)
+                        if ((at - Vec3{sst.cascadeSphere[c][0], sst.cascadeSphere[c][1], sst.cascadeSphere[c][2]}).Magnitude() < sst.cascadeSphere[c][3]) cas = c;
+                    if (prevCas >= 0) {
+                        const float jump = std::fabs(ratio - prevRatio);
+                        worstJump = std::max(worstJump, jump);
+                        if (cas != prevCas) { ++seams; worstSeamJump = std::max(worstSeamJump, jump); }
+                    }
+                    lo = std::min(lo, ratio); hi = std::max(hi, ratio);
+                    char b[48];
+                    std::snprintf(b, sizeof b, " %.2f(c%d)", ratio, cas);
+                    line += b;
+                    prevCas = cas; prevRatio = ratio;
+                }
+                std::printf("  %s: width / formula along the edge, 2 to 5 m:%s\n    cascade texels %.4f %.4f %.4f %.4f m; %d seams crossed;"
+                            " largest step between neighbours %.2f (at a seam %.2f); ratio %.2f to %.2f\n", label, line.c_str(),
+                            sst.cascadeTexel[0], sst.cascadeTexel[1], sst.cascadeTexel[2], sst.cascadeTexel[3], seams, worstJump, worstSeamJump, lo, hi);
+                for (int c = 0; c < (int)sst.cascades && c < 4; ++c)
+                    std::printf("    cascade %d: centre %.2f %.2f %.2f, radius %.2f\n", c, sst.cascadeSphere[c][0], sst.cascadeSphere[c][1], sst.cascadeSphere[c][2], sst.cascadeSphere[c][3]);
+            };
+            float j1, sj1, lo1, hi1, j2, sj2, lo2, hi2;
+            int seams1, seams2;
+            scan("from above", soft, vp, W, st, j1, sj1, lo1, hi1, seams1);
+            scan("along the shadow", soft2, vp2, 512, st2, j2, sj2, lo2, hi2, seams2);
+            // A step of 0.2 between neighbours: the old staircase of fixed penumbra steps gave 0.35. Direct3D 11 (WARP)
+            // measured 0.18 at one sample from above (1.00, 0.82, 1.00), OpenGL 0.10: one edge sample is noisy there.
+            CHECK(j1 < 0.2f && lo1 > 0.75f && hi1 < 1.3f);
+            CHECK(seams2 >= 1);
+            CHECK(j2 < 0.2f && sj2 < 0.12f);   // (the low view's samples are noisier: fewer pixels across far edges)
+            CHECK(lo2 > 0.78f && hi2 < 1.3f);
+        }
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_soft_shadows_off.png", rhitest::FlipRows(hard.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_soft_shadows_on.png", rhitest::FlipRows(soft.data(), W, H), W, H);
+        }
+    }
+
+    TEST_STEP("soft shadows: a point light's penumbra widens with the gap, as diameter x gap / (distance - gap)");
+    if (SceneRenderer* shs = r->Scene3D()) {
+        // The same wall (3 m wide across x, at z = 0), a point light 7 m up and 3 m in front of it with Soft Edges 1 (a
+        // 0.32 m ball). The wall's +x edge throws the line x = 1.5 - 0.5 z on the floor behind it (z < 0); across that line
+        // (along (1, 0.5), which is square to the light's rays there) the edge's width is measured at z = -0.5 and -2.5.
+        Scene s{"pcss point"};
+        AddLightFloor(s, 24.0f);
+        GameObject* wall = s.CreateGameObject("Wall");
+        wall->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        wall->transform->localScale = Vec3{3.0f, 5.0f, 0.1f};
+        wall->transform->localPosition = Vec3{0, 2.5f, 0};
+        GameObject* lamp = s.CreateGameObject("Lamp");
+        Light* ll = lamp->AddComponent<Light>();
+        ll->type = Light::Type::Point;
+        ll->range = 40.0f; ll->intensity = 2.0f; ll->ambient = 0.1f;
+        ll->shadowSoftness = 1.0f;
+        const Vec3 lpos{0, 7.0f, 3.0f};
+        lamp->transform->localPosition = lpos;
+        s.renderSettings.skybox = false;
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const int W = 384, H = 384;
+        const Vec3 eye{1.5f, 14.0f, -1.0f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{1.5f, 0, -1.001f}, Vec3{0, 0, -1});
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const SceneRenderer::ScreenSettings keep = shs->Screen();
+        shs->Screen().softShadows = true;
+        std::vector<std::uint8_t> soft = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const SceneRenderer::Stats st = shs->LastStats();
+        shs->Screen().softShadows = false;
+        std::vector<std::uint8_t> hard = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        shs->Screen() = keep;
+        ShadowsEnabled() = wasOn;
+        const Vec3 lineDir = Vec3{-0.5f, 0, 1.0f}.Normalized();   // along the edge's line on the floor
+        const Vec3 crossDir = Vec3{1.0f, 0, 0.5f}.Normalized();   // across it, away from the shadow
+        const float zs[2] = {-0.5f, -2.5f};
+        float wSoft[2], wHard[2], want[2], cSoft[2];
+        for (int i = 0; i < 2; ++i) {
+            const Vec3 f{1.5f - 0.5f * zs[i], 0.0f, zs[i]};
+            const float dist = (lpos - f).Magnitude();
+            const float gap = dist * (-zs[i]) / (lpos.z - zs[i]);   // where the ray to the lamp crosses the wall (z = 0)
+            want[i] = 0.687f * shadowmath::PenumbraWidth(2.0f * shadowmath::LightSourceRadius(1.0f), dist, gap);
+            const auto ps = shadowEdge(soft, vp, W, H, f, crossDir, lineDir), ph = shadowEdge(hard, vp, W, H, f, crossDir, lineDir);
+            wSoft[i] = ps.first; cSoft[i] = ps.second; wHard[i] = ph.first;
+            std::printf("  z %.1f (gap %.2f m of %.2f m): the edge's 10-90 %% width %.3f m soft (contrast %.0f), %.3f m without; the formula %.3f m\n",
+                        zs[i], gap, dist, wSoft[i], cSoft[i], wHard[i], want[i]);
+        }
+        CHECK(st.softShadows && st.localShadowTiles >= 1);
+        CHECK(cSoft[0] > 30.0f && cSoft[1] > 20.0f);
+        // The filter's taps are placed on the disc square to the light's ray at the receiver and carried into the tile by
+        // the map's own scale there (a cube face's texel is smaller off its axis), so the width follows the formula.
+        std::printf("  width / formula at the larger gap: %.2f\n", wSoft[1] / std::max(want[1], 1e-6f));
+        CHECK(wSoft[1] > 0.85f * want[1] && wSoft[1] < 1.2f * want[1]);
+        CHECK(wSoft[1] > 1.8f * wSoft[0]);
+        CHECK(wHard[1] < 0.7f * wSoft[1]);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_soft_point_off.png", rhitest::FlipRows(hard.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_soft_point_on.png", rhitest::FlipRows(soft.data(), W, H), W, H);
+        }
+    }
+
+    TEST_STEP("contact shadows: a small object the shadow map leaves out still darkens the floor beside it");
+    if (SceneRenderer* shs = r->Scene3D()) {
+        // A 6 cm cube on the floor; the cascades leave out casters narrower than 1000 of their texels (SmallCasterTexels, set
+        // high here so the map misses it, as a coarse cascade misses small detail: the near cascade's texel here is well
+        // under a millimetre, so 40 texels still kept the cube's 10 cm bounding sphere). The shadow cache is off so the last
+        // frame's statistics count the casters left out (a kept cascade counts none). The contact ray (0.4 m toward the sun,
+        // through the depth picture) still finds it: the floor just behind it, away from the sun, is darker; open floor is not.
+        Scene s{"contact"};
+        AddLightFloor(s, 12.0f);
+        GameObject* pebble = s.CreateGameObject("Pebble");
+        auto* pr = pebble->AddComponent<MeshRenderer>();
+        pr->mesh = Mesh::Cube(1.0f);
+        pr->color = Color::FromBytes(200, 200, 200);
+        pebble->transform->localScale = Vec3{0.06f, 0.06f, 0.06f};
+        pebble->transform->localPosition = Vec3{0, 0.03f, 0};
+        GameObject* sun = rtSun(s, 35.0f, 30.0f, 0.2f);
+        sun->GetComponent<Light>()->ambient = 0.15f;
+        s.renderSettings.skybox = false;
+        s.renderSettings.post.ssao = true;   // the horizon pass the contact rays ride on
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const int W = 256, H = 256;
+        const Vec3 eye{0.0f, 1.2f, 0.9f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        const bool wasOn = ShadowsEnabled();
+        const float smallWas = SceneRenderer::SmallCasterTexels();
+        ShadowsEnabled() = true;
+        SceneRenderer::SmallCasterTexels() = 1000.0f;
+        const SceneRenderer::ScreenSettings keep = shs->Screen();
+        shs->Screen().shadowCache = false;
+        shs->Screen().aoHorizon = true;
+        shs->Screen().ao = true;
+        auto frames = [&](bool contact) {
+            shs->Screen().contactShadows = contact;
+            std::vector<std::uint8_t> px;
+            for (int f = 0; f < 6; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            return px;
+        };
+        std::vector<std::uint8_t> off = frames(false);
+        const SceneRenderer::Stats stOff = shs->LastStats();
+        std::vector<std::uint8_t> on = frames(true);
+        const SceneRenderer::Stats stOn = shs->LastStats();
+        Vec3 away = SceneLight::Direction();
+        away.y = 0.0f;
+        away = away.Normalized();
+        const Vec3 side = Vec3::Cross(Vec3{0, 1, 0}, away).Normalized();
+        // The strip just behind a cube at `at` (5 cm past its far side, three points across it), away from the light along `dir`.
+        auto strip = [&](const std::vector<std::uint8_t>& px, Vec3 at, Vec3 dir) {
+            float sum = 0.0f;
+            const Vec3 sd = Vec3::Cross(Vec3{0, 1, 0}, dir).Normalized();
+            for (int k = -1; k <= 1; ++k) sum += Luma(px, rtScenePixel(vp, W, H, at + dir * 0.08f + sd * (0.015f * k))) / 3.0f;
+            return sum;
+        };
+        // Just behind the cube, and open floor 1 m to the side.
+        const Vec3 open = side * 1.0f;
+        const float offB = strip(off, Vec3{0, 0, 0}, away), onB = strip(on, Vec3{0, 0, 0}, away);
+        const float offO = Luma(off, rtScenePixel(vp, W, H, open)), onO = Luma(on, rtScenePixel(vp, W, H, open));
+        std::printf("  small casters left out of the cascades: %u; behind the cube %.1f without contact shadows, %.1f with; open floor %.1f / %.1f;"
+                    " marched: %d, in lit: %d\n", stOff.smallCastersSkipped, offB, onB, offO, onO, (int)stOn.screenContactShadows, (int)stOn.aoInLit);
+        CHECK(stOff.smallCastersSkipped >= 1 && stOn.screenContactShadows && stOn.aoInLit && !stOff.screenContactShadows);
+        CHECK(onB < offB - 15.0f);
+        CHECK(std::fabs(onO - offO) < 3.0f);
+        // No lag: the cube moved 0.3 m sideways for one frame. The contact shadow is behind it where it is now (drawn
+        // before this frame's colour pass from this frame's distances), none where it stood a frame ago.
+        pebble->transform->localPosition = side * 0.3f + Vec3{0, 0.03f, 0};
+        s.Update(0.0f);
+        const std::vector<std::uint8_t> moved = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        const float nowB = strip(moved, side * 0.3f, away), wasB = strip(moved, Vec3{0, 0, 0}, away);
+        std::printf("  the cube moved 0.3 m: behind it now %.1f, behind where it was %.1f (open floor %.1f)\n", nowB, wasB, onO);
+        CHECK(nowB < onO - 15.0f);
+        CHECK(nowB < onO - 30.0f);   // round 7: with the contact shadows' own smoothing, most of the new shadow on its first frame
+        CHECK(wasB > onO - 6.0f);
+        pebble->transform->localPosition = Vec3{0, 0.03f, 0};
+        // Round 7: the contact shadows' own temporal smoothing. Without TAA, a still scene's contact shadow changes from frame
+        // to frame (each frame's rays start at another step offset); with the smoothing (last frame's picture read where the
+        // point was, clamped to this frame's neighbourhood) the mean change of a pixel around the cube falls. The moved cube
+        // above ran with it on: no lag either way.
+        {
+            const AntiAliasing aaKeep = shs->Screen().antiAliasing;
+            const float histKeep = shs->Screen().contactHistory;
+            const bool aoKeep = shs->Screen().ao;
+            shs->Screen().antiAliasing = AntiAliasing::Off;
+            shs->Screen().ao = false;   // (the horizon AO turns every frame too: only the contact shadows' change is measured)
+            s.Update(0.0f);
+            auto flicker = [&](float history, bool* smoothed) {
+                shs->Screen().contactHistory = history;
+                std::vector<std::uint8_t> prev;
+                double sum = 0.0;
+                int n = 0;
+                const std::size_t c = rtScenePixel(vp, W, H, away * 0.05f);
+                const int cx = (int)((c / 4) % (std::size_t)W), cy = (int)((c / 4) / (std::size_t)W);
+                for (int f = 0; f < 10; ++f) {
+                    std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+                    if (f >= 4)
+                        for (int y = std::max(cy - 24, 0); y <= std::min(cy + 24, H - 1); ++y)
+                            for (int x = std::max(cx - 24, 0); x <= std::min(cx + 24, W - 1); ++x) {
+                                const std::size_t i = ((std::size_t)y * W + x) * 4;
+                                sum += std::fabs(Luma(px, i) - Luma(prev, i));
+                                ++n;
+                            }
+                    prev = std::move(px);
+                }
+                *smoothed = shs->LastStats().contactHistory;
+                return sum / std::max(n, 1);
+            };
+            bool sm0 = false, sm1 = false;
+            const double raw = flicker(0.0f, &sm0), smooth = flicker(0.8f, &sm1);
+            std::printf("  without TAA, a still scene: the mean change of a pixel around the cube from frame to frame %.3f without the"
+                        " contact shadows' smoothing, %.3f with it (smoothed %d / %d)\n", raw, smooth, (int)sm0, (int)sm1);
+            CHECK(!sm0 && sm1);
+            CHECK(raw > 0.05);              // (there is flicker to remove)
+            CHECK(smooth < raw * 0.6);
+            shs->Screen().antiAliasing = aaKeep;
+            shs->Screen().contactHistory = histKeep;
+            shs->Screen().ao = aoKeep;
+        }
+        // A point light's contact shadow: the sun off, a lamp 1.5 m to the side and 0.6 m up; the cube casts no shadow-map
+        // shadow (MeshRenderer::castShadows off), so only the contact ray toward the lamp can darken the floor behind it.
+        {
+            Light* sl = sun->GetComponent<Light>();
+            const float sunI = sl->intensity;
+            sl->intensity = 0.0f;
+            pr->castShadows = false;
+            GameObject* lamp = s.CreateGameObject("Lamp");
+            Light* ll = lamp->AddComponent<Light>();
+            ll->type = Light::Type::Point;
+            ll->range = 8.0f; ll->intensity = 3.0f; ll->ambient = 0.0f;
+            const Vec3 lampAt{-1.5f, 0.6f, -0.3f};
+            lamp->transform->localPosition = lampAt;
+            s.Update(0.0f);
+            ApplySceneLight(s);
+            const std::vector<std::uint8_t> lOff = frames(false);
+            const std::vector<std::uint8_t> lOn = frames(true);
+            const SceneRenderer::Stats stL = shs->LastStats();
+            Vec3 fromLamp = Vec3{0, 0, 0} - Vec3{lampAt.x, 0.0f, lampAt.z};
+            fromLamp = fromLamp.Normalized();
+            const float bOff = strip(lOff, Vec3{0, 0, 0}, fromLamp), bOn = strip(lOn, Vec3{0, 0, 0}, fromLamp);
+            const Vec3 open2 = Vec3::Cross(Vec3{0, 1, 0}, fromLamp).Normalized() * 0.5f;
+            const float oOff = Luma(lOff, rtScenePixel(vp, W, H, open2)), oOn = Luma(lOn, rtScenePixel(vp, W, H, open2));
+            std::printf("  a point lamp: behind the cube %.1f without contact shadows, %.1f with; open floor %.1f / %.1f; local lights"
+                        " with contact shadows %u\n", bOff, bOn, oOff, oOn, stL.contactLights);
+            CHECK(stL.contactLights == 1 && stL.screenContactShadows);
+            CHECK(bOn < bOff - 15.0f);
+            CHECK(std::fabs(oOn - oOff) < 3.0f);
+            if (shots) {
+                rhitest::SaveUpright(std::string(shots) + "/okr_gl_contact_lamp_off.png", rhitest::FlipRows(lOff.data(), W, H), W, H);
+                rhitest::SaveUpright(std::string(shots) + "/okr_gl_contact_lamp_on.png", rhitest::FlipRows(lOn.data(), W, H), W, H);
+            }
+            sl->intensity = sunI;
+        }
+        shs->Screen() = keep;
+        SceneRenderer::SmallCasterTexels() = smallWas;
+        ShadowsEnabled() = wasOn;
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_contact_off.png", rhitest::FlipRows(off.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_gl_contact_on.png", rhitest::FlipRows(on.data(), W, H), W, H);
+        }
+    }
+
+    TEST_STEP("stable cascades: moving the camera by less than a shadow texel changes no pixel of a still scene");
+    if (r->Scene3D()) {
+        // A big floor (the cascades follow the camera, not the scene's box) with posts and boxes, seen straight down by an
+        // orthographic camera 4 m across at 256 pixels: one pixel is 1/64 m exactly. The camera moves one pixel sideways;
+        // the cascade's texel is bigger than that (256 texels across). Where the shadows' grid is tied to the world
+        // (shadowmath::CascadeSnapShift) the picture is the same picture moved by one pixel. Hard edges (softness 0) so the
+        // per-pixel turn of the filter does not enter; one cascade, compared inside its inner part (the last 18 % fades).
+        Scene s{"stable"};
+        AddLightFloor(s, 200.0f);
+        for (int i = 0; i < 6; ++i) {
+            GameObject* p = s.CreateGameObject("Post");
+            p->AddComponent<MeshRenderer>()->mesh = i % 2 ? Mesh::Cube(1.0f) : Mesh::Sphere(0.5f, 16, 12);
+            p->transform->localScale = Vec3{0.25f + 0.1f * i, 0.4f + 0.3f * i, 0.25f + 0.05f * i};
+            p->transform->localPosition = Vec3{-1.2f + 0.5f * i, 0.2f + 0.15f * i, (i % 3 - 1) * 0.7f};
+            p->transform->localRotation = Quat::Euler(0.0f, 17.0f * i, 0.0f);
+        }
+        rtSun(s, 50.0f, 30.0f, 0.0f);
+        s.renderSettings.skybox = false;
+        s.renderSettings.post.ssao = false;   // nothing that changes from frame to frame
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const int W = 256, H = 256;
+        const float px = 1.0f / 64.0f;
+        const bool wasOn = ShadowsEnabled();
+        const float softWas = ShadowSoftness();
+        const int resWas = ShadowMapResolution(), casWas = ShadowCascades();
+        ShadowsEnabled() = true;
+        ShadowSoftness() = 0.0f;
+        ShadowMapResolution() = 256;
+        ShadowCascades() = 1;
+        auto shot = [&](float dx) {
+            const Vec3 eye{0.25f + dx, 20.0f, 0.25f};
+            const Mat4 vp = Mat4::Ortho(-2.0f, 2.0f, -2.0f, 2.0f, 0.1f, 60.0f) * Mat4::LookAt(eye, eye - Vec3{0, 20.0f, 0}, Vec3{0, 0, -1});
+            r->RenderScene(s, vp, eye, W, H, clear);
+            return rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+        };
+        const std::vector<std::uint8_t> a = shot(0.0f), b = shot(px);
+        ShadowPlan plan;
+        {
+            const Vec3 eye{0.25f, 20.0f, 0.25f};
+            const Mat4 vp = Mat4::Ortho(-2.0f, 2.0f, -2.0f, 2.0f, 0.1f, 60.0f) * Mat4::LookAt(eye, eye - Vec3{0, 20.0f, 0}, Vec3{0, 0, -1});
+            PlanShadows(s, vp, eye, plan);
+        }
+        const SceneRenderer::Stats st = r->Scene3D()->LastStats();
+        ShadowsEnabled() = wasOn;
+        ShadowSoftness() = softWas;
+        ShadowMapResolution() = resWas;
+        ShadowCascades() = casWas;
+        // b's pixel x shows what a's pixel x + 1 showed (or x - 1: whichever matches; the check is that one does).
+        auto compare = [&](int shift, int* worst, int* off) {
+            double sum = 0.0; int n = 0; *worst = 0; *off = 0;
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const float wx = (x + 0.5f) / W * 4.0f - 2.0f, wy = (y + 0.5f) / H * 4.0f - 2.0f;
+                    if (wx * wx + wy * wy > 1.6f * 1.6f) continue;   // inside the cascade's inner part
+                    const int xa = x + shift;
+                    if (xa < 0 || xa >= W) continue;
+                    for (int k = 0; k < 3; ++k) {
+                        const int d = std::abs((int)a[((std::size_t)y * W + xa) * 4 + k] - (int)b[((std::size_t)y * W + x) * 4 + k]);
+                        sum += d; *worst = std::max(*worst, d);
+                        *off += d > 3;
+                    }
+                    ++n;
+                }
+            return n ? sum / (3.0 * n) : 255.0;
+        };
+        int w1, o1, w2, o2, w0, o0;
+        const double m1 = compare(1, &w1, &o1), m2 = compare(-1, &w2, &o2), m0 = compare(0, &w0, &o0);
+        const bool firstMatches = m1 <= m2;
+        const double m = firstMatches ? m1 : m2;
+        const int worst = firstMatches ? w1 : w2, off = firstMatches ? o1 : o2;
+        std::printf("  cascade texel %.4f m, the camera moved %.4f m: moved picture against the first, mean %.3f, worst %d, %d values off by"
+                    " more than 3 (not moved back: mean %.2f); cascades %u\n", plan.cascades ? plan.cascade[0].texelWorld : 0.0f, px, m, worst,
+                    off, m0, st.cascades);
+        CHECK(plan.cascades == 1 && plan.cascade[0].texelWorld > px);
+        CHECK(st.cascades == 1);
+        CHECK(m0 > 0.5);                 // the scene is not flat: an unshifted comparison does differ
+        CHECK(m < 0.05 && worst <= 3);   // shifted back by the pixel, the shadows are where they were
+    }
+
+    TEST_STEP("shadow cache: nothing moved, no shadow view is drawn again; one box moved, only the views it is in");
+    if (SceneRenderer* shs = r->Scene3D()) {
+        // The sun's cascades and a point lamp's six faces. Box A is beside the lamp on +x (the +X face), box B on -x.
+        Scene s{"cache"};
+        AddLightFloor(s, 20.0f);
+        GameObject* boxA = s.CreateGameObject("A");
+        boxA->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        boxA->transform->localScale = Vec3{0.4f, 0.4f, 0.4f};
+        boxA->transform->localPosition = Vec3{2.5f, 1.4f, 0.0f};
+        GameObject* boxB = s.CreateGameObject("B");
+        boxB->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+        boxB->transform->localScale = Vec3{0.4f, 0.4f, 0.4f};
+        boxB->transform->localPosition = Vec3{-2.5f, 1.4f, 0.0f};
+        rtSun(s, 55.0f, 30.0f, 0.3f);
+        GameObject* lamp = s.CreateGameObject("Lamp");
+        Light* ll = lamp->AddComponent<Light>();
+        ll->type = Light::Type::Point;
+        ll->range = 12.0f; ll->intensity = 1.5f;
+        lamp->transform->localPosition = Vec3{0, 1.5f, 0};
+        s.renderSettings.skybox = false;
+        s.renderSettings.post.ssao = false;   // nothing that changes from frame to frame
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const int W = 192, H = 144;
+        const Vec3 eye{0, 6.0f, 7.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const SceneRenderer::ScreenSettings keep = shs->Screen();
+        shs->Screen().shadowCache = true;
+        auto frame = [&]() { return rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H); };
+        const std::vector<std::uint8_t> f1 = frame();
+        const SceneRenderer::Stats s1 = shs->LastStats();
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::vector<std::uint8_t> f2 = frame();
+        const double msCached = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const SceneRenderer::Stats s2 = shs->LastStats();
+        boxA->transform->localPosition = Vec3{2.5f, 1.4f, 0.3f};
+        s.Update(0.0f);
+        const std::vector<std::uint8_t> f3 = frame();
+        const SceneRenderer::Stats s3 = shs->LastStats();
+        shs->Screen().shadowCache = false;
+        const auto t1 = std::chrono::steady_clock::now();
+        const std::vector<std::uint8_t> f4 = frame();   // the same scene, every view drawn
+        const double msAll = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+        const SceneRenderer::Stats s4 = shs->LastStats();
+        shs->Screen() = keep;
+        ShadowsEnabled() = wasOn;
+        // Which local tile is which face: the plan's first tile for the lamp, the faces in the order +X -X +Y -Y +Z -Z.
+        ShadowPlan plan;
+        PlanShadows(s, vp, eye, plan, 8192, ShadowPlan::kMaxLocalGrid);
+        const int first = plan.local.empty() ? 0 : plan.local[0].firstTile;
+        int big12 = 0, big34 = 0;
+        const double d12 = MeanAbs(f1, f2, &big12), d34 = MeanAbs(f3, f4, &big34);
+        std::printf("  frame 1: drawn %u, kept %u (%u draws); frame 2 (still): drawn %u, kept %u (%u shadow draws); box A moved: drawn %u"
+                    " (cascades 0x%x, tiles 0x%llx), kept %u; cache off: drawn %u\n", s1.shadowViewsDrawn, s1.shadowViewsCached, s1.shadowDraws,
+                    s2.shadowViewsDrawn, s2.shadowViewsCached, s2.shadowDraws, s3.shadowViewsDrawn, s3.cascadesDrawn,
+                    (unsigned long long)s3.localTilesDrawn, s3.shadowViewsCached, s4.shadowViewsDrawn);
+        std::printf("  pictures: still frame against the first, mean %.3f (%d off by > 40); after the move, cached against all drawn, mean %.3f"
+                    " (%d); %.1f ms a frame kept, %.1f ms all drawn (llvmpipe, one frame each)\n", d12, big12, d34, big34, msCached, msAll);
+        const std::uint32_t views = s1.cascades + 6u;
+        CHECK(s1.localShadowTiles == 6 && s1.shadowViewsDrawn == views);
+        CHECK(s2.shadowViewsDrawn == 0 && s2.shadowViewsCached == views && s2.shadowDraws == 0);
+        CHECK(((s3.localTilesDrawn >> (first + 0)) & 1u) == 1u);   // +X: box A is there
+        CHECK(((s3.localTilesDrawn >> (first + 1)) & 1u) == 0u);   // -X: only box B, which did not move
+        CHECK(s3.shadowViewsDrawn >= 2 && s3.shadowViewsDrawn < views && s3.shadowViewsCached >= 1);
+        CHECK(s4.shadowViewsDrawn == views && s4.shadowViewsCached == 0);
+        CHECK(d12 == 0.0 && big12 == 0);
+        CHECK(d34 < 0.05 && big34 == 0);
+    }
+
+    SceneRenderer::RayTracing() = rtDefault;
 
     TEST_STEP("ray tracing: the GPU's walk of the hierarchy finds what the CPU's walk finds");
     if (Device* dev = r->GetDevice()) {
@@ -5543,6 +6724,86 @@ int main() {
         }
         ShadowsEnabled() = wasOn;
         sc->Screen() = keep;
+    }
+
+    TEST_STEP("ray tracing, round 7: water reflects a block above the view by its traced rays (no screen-space hit there)");
+    if (SceneRenderer* wsc = r->Scene3D()) {
+        // A flat, dark, clear water; a red block that glows (emission: its traced hit is red whatever lights it) above the
+        // top of the view, so the water's screen-space march cannot find it. With the rays the water shows it where the
+        // mirror image's centre is seen; without them (the shadow maps' frame) the water keeps the environment there. Then
+        // the ripples' picture (lit WATER's per-pixel normal, not the flat mesh's): the traced image breaks up over more rows.
+        const bool waterKeep = SceneRenderer::WaterSurfaces();
+        SceneRenderer::WaterSurfaces() = true;
+        const int W = 160, H = 120;
+        const Vec3 eye{0.0f, 3.0f, 8.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        auto shot = [&](bool traced, float ripples, SceneRenderer::Stats* st) {
+            Scene s{"rt water"};
+            GameObject* go = s.CreateGameObject("Water");
+            auto* w = go->AddComponent<Water>();
+            w->size = 40.0f; w->resolution = 8;
+            w->realisticLook = true; w->ripples = ripples;
+            w->style = Water::WaveStyle::Calm; w->waveHeight = 0.0f;
+            w->shallowColor = Color::Black; w->deepColor = Color::Black; w->foamColor = Color::White;
+            w->clarity = 4.0f; w->foamAmount = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+            w->underwaterEffect = false; w->interactive = false;
+            GameObject* b = s.CreateGameObject("Red");
+            auto* m = b->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Cube(1.0f);
+            m->color = Color{1.0f, 0.0f, 0.0f, 1.0f};
+            m->emissive = Color{16.0f, 0.0f, 0.0f, 1.0f};   // bright: water reflects 2-6 % at these angles
+            b->transform->localScale = Vec3{6.0f, 2.0f, 0.5f};
+            b->transform->localPosition = Vec3{0.0f, 6.0f, -6.0f};   // from y 5 to 7, 14 m ahead: above the view's top
+            GameObject* sun = rtSun(s, 50.0f, 20.0f, 0.2f);
+            sun->GetComponent<Light>()->intensity = 0.0f;
+            sun->GetComponent<Light>()->ambient = 0.2f;
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = false;
+            s.renderSettings.ambientMode = Scene::RenderSettings::AmbientFlat;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            SceneRenderer::RayTracing() = traced;
+            std::vector<std::uint8_t> px;
+            for (int f = 0; f < 3; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            SceneRenderer::RayTracing() = true;
+            if (st) *st = wsc->LastStats();
+            return px;
+        };
+        SceneRenderer::Stats stOn, stOff, stRip;
+        const std::vector<std::uint8_t> on = shot(true, 0.0f, &stOn), off = shot(false, 0.0f, &stOff), rip = shot(true, 1.0f, &stRip);
+        // The block's centre (0, 6, -6) mirrored in y = 0 is (0, -6, -6): the ray from the eye to it crosses the water at t = 1/3.
+        const Vec3 image{0.0f, -6.0f, -6.0f};
+        const Vec3 onWater = eye + (image - eye) * (eye.y / (eye.y - image.y));
+        const std::size_t at = rtScenePixel(vp, W, H, onWater);
+        const Vec4 top = vp * Vec4{0.0f, 5.0f, -6.0f, 1.0f};
+        auto redness = [&](const std::vector<std::uint8_t>& px, std::size_t q) { return (int)px[q] - std::max((int)px[q + 1], (int)px[q + 2]); };
+        // The rows with a clearly red pixel (the traced image's height on screen).
+        auto redRows = [&](const std::vector<std::uint8_t>& px) {
+            int rows = 0;
+            for (int y = 0; y < H; ++y) {
+                bool any = false;
+                for (int x = 0; x < W && !any; ++x) any = redness(px, ((std::size_t)y * W + x) * 4) > 25;
+                rows += any ? 1 : 0;
+            }
+            return rows;
+        };
+        const int rOn = redRows(on), rOff = redRows(off), rRip = redRows(rip);
+        std::printf("  the block's lowest edge at clip y %.2f (above the view); the water at its mirror image: traced %d %d %d (red %d), without"
+                    " the rays %d %d %d (red %d); water traced %d (%u draws), without the rays traced %d / %d; rows with red: flat %d,"
+                    " rippled %d, without the rays %d\n",
+                    top.y / top.w, on[at], on[at + 1], on[at + 2], redness(on, at), off[at], off[at + 1], off[at + 2], redness(off, at),
+                    (int)stOn.rtWater, stOn.rtWaterDraws, (int)stOff.rayTraced, (int)stOff.rtWater, rOn, rRip, rOff);
+        CHECK(top.y / top.w > 1.0f);
+        CHECK(stOn.rayTraced && stOn.rtWater && stOn.rtWaterDraws == 1 && !stOff.rayTraced && !stOff.rtWater);
+        CHECK(redness(on, at) >= 25);    // the block, red in the water
+        CHECK(redness(off, at) < 10);    // without the rays: the environment's grey
+        CHECK(rOff == 0 && rOn >= 3);
+        CHECK(stRip.rtWater && rRip >= rOn + 3);   // the ripples' normals spread the traced image
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_rt_water_on.png", rhitest::FlipRows(on.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_rt_water_off.png", rhitest::FlipRows(off.data(), W, H), W, H);
+            rhitest::SaveUpright(std::string(shots) + "/okr_rt_water_ripples.png", rhitest::FlipRows(rip.data(), W, H), W, H);
+        }
+        SceneRenderer::WaterSurfaces() = waterKeep;
     }
 
     TEST_STEP("ray tracing: large pictures for people to look at (only with OKAY_TEST_SHOTS)");

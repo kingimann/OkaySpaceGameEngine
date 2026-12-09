@@ -293,6 +293,7 @@ page shows them as working code. Each moves into the tables above when it merges
 | `claude2/okayscript-vectorize-2` | a loop vectorizer and `--cpu` levels |
 | `claude2/okayscript-pgo-lto` | profile-guided builds, whole-program removal of unused code, code alignment |
 | `claude/handover-syntax-w3` | the `public` step of `okayscript migrate` |
+| `claude/okayscript-compile-speed` | faster and smaller builds: a total budget for inlining, the functions `main` cannot reach left out before optimizing (a one-line `--release` build 0.94 s -> 0.09 s), `-O` (full optimizer, overflow checks kept), `OKAYCODEGEN_TIME`; design note 115 |
 
 ## Tools
 
@@ -302,7 +303,8 @@ The plan for the `okayscript` command (design note 10):
 |---|---|
 | `okayscript build`, `check`, `run` | **Done** |
 | `okayscript script` (the script VM; the command picks the way, 2026-12-05) | **Done** |
-| `okayscript lsp` | **Done** except find references, signature help, incremental sync, several diagnostics at once (rename and formatting since 2026-12-05) |
+| `okayscript lsp` | **Done** except semantic tokens, inlay hints and code lenses (rename and formatting since 2026-12-05; several diagnostics per file with warnings, find references, highlights, signature help, workspace symbols, incremental sync and the "did you mean" quick fix since 2026-12-09). Experimental: never tried in a real editor session |
+| Compiler reports | **Done** 2026-12-09: every independent mistake of a run (up to 20), warnings `OS3001` to `OS3006` with `--warnings-as-errors` and `--no-warnings`, "did you mean" for unknown names. Not done: `--explain CODE`, a JSON report |
 | VS Code extension | **Written**, unverified in VS Code |
 | `okayscript test` | **Planned** |
 | `okayscript fmt` (one fixed style) | **Done** 2026-12-05: `okayscript fmt [--check] <files or folders>`, and Format Document in the language server |

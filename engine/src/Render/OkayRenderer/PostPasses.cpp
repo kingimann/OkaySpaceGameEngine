@@ -211,6 +211,8 @@ bool PostPasses::RecordHorizonAo(std::uint16_t& view, const PostTargets& t, Set&
         p.Uniform4("u_aoEye", t.eye.x, t.eye.y, t.eye.z, (float)t.w / (float)t.h);
         p.Uniform4("u_aoParams", radius, t.focalHalf, turn, s.hValid[t.slot] ? 0.9f : 0.0f);
         p.Uniform4("u_aoTexel", 1.0f / (float)t.w, 1.0f / (float)t.h, strength, power);
+        p.Uniform("u_aoViewProj", t.viewProj.m);
+        p.Uniform4("u_aoContact", t.contact[0], t.contact[1], t.contact[2], t.contact[3]);
     }
     auto bindIn = [&](PassProgram& p) {
         SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
@@ -485,6 +487,7 @@ std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, c
     // 1c) motion blur, into the first of the two full-size pictures
     int fxNext = 0;
     if (mbOn) {
+        if (t.beforeMotionBlur) view = t.beforeMotionBlur(view);   // the water's own motion (SceneRenderer), after the AO
         SamplerDesc lin; lin.clamp = true; lin.linear = true;
         SamplerDesc nearest; nearest.clamp = true; nearest.linear = false;
         m_motionBlur.Texture("frame", frame, lin);

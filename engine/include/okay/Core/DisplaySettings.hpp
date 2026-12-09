@@ -36,6 +36,17 @@ enum class RendererSwitch : int {
     RenderScale,          ///< 0 100 %, 1 85 %, 2 67 %, 3 50 % of the width and height drawn (OKAY_RENDER_SCALE)
     Sharpening,           ///< the adaptive sharpening after the upscale, below full scale (OKAY_SHARPEN)
     DynamicResolution,    ///< 0 off, 1 keep 30, 2 keep 60, 3 keep 120 frames a second (OKAY_DYNAMIC_RESOLUTION)
+    // Shadows (SceneRenderer::ScreenSettings): softness by distance, small contact shadows, still shadows kept.
+    SoftShadows,          ///< soft shadows whose edge widens with the gap to the caster (blocker search; OKAY_SOFT_SHADOWS)
+    ContactShadows,       ///< screen-space contact shadows from the sun, with detailed corner shading (OKAY_CONTACT_SHADOWS)
+    ShadowCache,          ///< shadow cascades and lamp faces drawn again only when something in them moved (OKAY_SHADOW_CACHE)
+    // The water (SceneRenderer::ScreenSettings::water; Render/OkayRenderer/Water.hpp).
+    OceanWaves,           ///< 0 Gerstner waves summed per pixel, 1 the FFT ocean in compute (OKAY_OCEAN_FFT)
+    WaterRefraction,      ///< what is under the water bent by its surface (else straight through) (OKAY_WATER_REFRACTION)
+    WaterReflections,     ///< screen-space reflections on the water (else the sky or a probe) (OKAY_WATER_SSR)
+    WaterFoam,            ///< foam on wave crests and along the shore (OKAY_WATER_FOAM)
+    Caustics,             ///< light patterns on the bottom under the waves (OKAY_CAUSTICS)
+    Underwater,           ///< the view from under the surface: absorption and the water's colour (OKAY_UNDERWATER)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;

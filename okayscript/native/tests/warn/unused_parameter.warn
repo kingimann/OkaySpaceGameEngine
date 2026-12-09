@@ -1,0 +1,3 @@
+warn/unused_parameter.okay:15:30: warning OS3002: the parameter `unused` is never used (name it `_unused` if that is meant)
+    function Plain(int used, int unused) -> int {
+                                 ^

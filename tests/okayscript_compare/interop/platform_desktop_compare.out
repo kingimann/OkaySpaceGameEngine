@@ -9,4 +9,7 @@ uri lists: 60000 compared, 0 differ
 paths found: 5839
 tray callbacks: 200000 compared, 0 differ
 window rules: 220008 compared, 0 differ
+window messages: 220001 compared, 0 differ
+double clicks: 10359
+bmp files: 3000 compared, 0 differ
 identical

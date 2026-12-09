@@ -12,6 +12,7 @@
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/GameObject.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <iterator>
@@ -1053,7 +1054,7 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
         std::string err;
         // A graph's custom-node scripts (nodelib lines) are looked for beside it.
         parsedGraph = NodeGraph::Parse(text, &err, baseDir.empty() ? std::string() : baseDir + "/graph.okayvs");
-        if (!parsedGraph) { issues.push_back({0, -1, "the graph can't be loaded: " + err}); return issues; }
+        if (!parsedGraph) { issues.push_back({0, -1, "the graph can't be loaded: " + err, -1, 0, "graph.unreadable"}); return issues; }
     }
     const std::vector<VarDecl>& decls = parsedGraph->Decls();
     const std::vector<StructDef>& structDefs = parsedGraph->Structs();
@@ -1106,8 +1107,8 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
     for (const auto& kv : nodes) {
         if (kv.second.type != "FunctionStart") continue;
         FunctionSig sig; std::string err;
-        if (!ParseFunctionSignature(kv.second.arg, sig, &err)) { issues.push_back({0, kv.first, "bad function signature: " + err}); continue; }
-        if (fns.count(sig.name)) { issues.push_back({0, kv.first, "there's already a function named '" + sig.name + "'"}); continue; }
+        if (!ParseFunctionSignature(kv.second.arg, sig, &err)) { issues.push_back({0, kv.first, "bad function signature: " + err, -1, 0, "function.signature.bad"}); continue; }
+        if (fns.count(sig.name)) { issues.push_back({0, kv.first, "there's already a function named '" + sig.name + "'", -1, 0, "function.name.repeated"}); continue; }
         fns[sig.name] = sig; fnNode[sig.name] = kv.first;
     }
     auto fnOf = [&](const N& n) -> const FunctionSig* {
@@ -1207,21 +1208,21 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
             const std::size_t n = !f ? 0 : p->second.type == "FunctionStart" ? f->params.size() : f->returns.size();
             if (f && d.outPin >= (int)n)
                 issues.push_back({0, d.consumer, "it's wired to " + std::string(p->second.type == "FunctionStart" ? "parameter" : "return value") +
-                                                 " #" + std::to_string(d.outPin + 1) + " of '" + f->name + "', which it doesn't have (any more)"});
+                                                 " #" + std::to_string(d.outPin + 1) + " of '" + f->name + "', which it doesn't have (any more)", -1, 0, "function.output.missing"});
         }
         if (c->second.type == "Return" || c->second.type == "CallFunction") {
             const FunctionSig* f = fnOf(c->second);
             const std::size_t n = !f ? 0 : c->second.type == "Return" ? f->returns.size() : f->params.size();
             if (f && d.inPin >= (int)n)
                 issues.push_back({0, d.consumer, "a wire goes into " + std::string(c->second.type == "Return" ? "return value" : "parameter") +
-                                                 " #" + std::to_string(d.inPin + 1) + " of '" + f->name + "', which it doesn't have (any more)"});
+                                                 " #" + std::to_string(d.inPin + 1) + " of '" + f->name + "', which it doesn't have (any more)", -1, 0, "function.input.missing"});
         }
     }
     for (const auto& kv : nodes)
         if (kv.second.type == "CallFunction" || kv.second.type == "Return") {
             const std::string f = FunctionNameOf(kv.second.arg);
-            if (f.empty()) issues.push_back({0, kv.first, "no function is picked"});
-            else if (!fns.count(f)) issues.push_back({0, kv.first, "there's no function named '" + f + "' in this graph"});
+            if (f.empty()) issues.push_back({0, kv.first, "no function is picked", -1, 0, "function.unpicked"});
+            else if (!fns.count(f)) issues.push_back({0, kv.first, "there's no function named '" + f + "' in this graph", -1, 0, "function.unknown"});
         }
 
     // 1a) Wires to a pin the block does not have. Warnings, each with a code that never changes. Value pins are counted from the
@@ -1276,7 +1277,7 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
                         " is wired into an input that needs a " + PinTypeName(to);
         const std::string hint = ConversionHint(from, to);
         if (!hint.empty()) m += " - " + hint;
-        issues.push_back({0, d.consumer, m, d.inPin, 0});
+        issues.push_back({0, d.consumer, m, d.inPin, 0, "wire.type.mismatch"});
     }
 
     // 2) Exec nodes no event (or function) reaches never run.
@@ -1298,17 +1299,17 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
     for (const auto& kv : nodes) {
         const NodeSignature* s = SignatureFor(kv.second.type);
         if (s && s->execIn && !reached.count(kv.first))
-            issues.push_back({1, kv.first, "nothing runs this node: no event's chain leads to it"});
+            issues.push_back({1, kv.first, "nothing runs this node: no event's chain leads to it", -1, 0, "block.unreached"});
         if (IsEventType(kv.second.type) && !hasExecOut.count(kv.first))
-            issues.push_back({1, kv.first, "this event does nothing: nothing is wired to it"});
+            issues.push_back({1, kv.first, "this event does nothing: nothing is wired to it", -1, 0, "event.empty"});
     }
 
     // 2b) Function rules: where Return / locals / pauses may be, and whether it's called.
     std::set<std::string> called;
     for (const auto& kv : nodes) if (kv.second.type == "CallFunction") called.insert(FunctionNameOf(kv.second.arg));
     for (const auto& kv : fnNode) {
-        if (!called.count(kv.first)) issues.push_back({1, kv.second, "function '" + kv.first + "' is never called"});
-        if (!hasExecOut.count(kv.second)) issues.push_back({1, kv.second, "function '" + kv.first + "' does nothing: nothing is wired to it"});
+        if (!called.count(kv.first)) issues.push_back({1, kv.second, "function '" + kv.first + "' is never called", -1, 0, "function.uncalled"});
+        if (!hasExecOut.count(kv.second)) issues.push_back({1, kv.second, "function '" + kv.first + "' does nothing: nothing is wired to it", -1, 0, "function.empty"});
     }
     for (const auto& kv : nodes) {
         const std::string& t = kv.second.type;
@@ -1316,12 +1317,12 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
         for (const auto& f : inFn) if (f.second.count(kv.first)) { owner = f.first; break; }
         if (t == "Return") {
             if (owner.empty() && fromEvents.count(kv.first))
-                issues.push_back({0, kv.first, "Return is outside a function (an event's chain reaches it)"});
+                issues.push_back({0, kv.first, "Return is outside a function (an event's chain reaches it)", -1, 0, "return.outside"});
             else if (!owner.empty() && FunctionNameOf(kv.second.arg) != owner)
-                issues.push_back({0, kv.first, "this Return is in function '" + owner + "' but returns from '" + FunctionNameOf(kv.second.arg) + "'"});
+                issues.push_back({0, kv.first, "this Return is in function '" + owner + "' but returns from '" + FunctionNameOf(kv.second.arg) + "'", -1, 0, "return.wrong"});
         }
         if (t == "SetLocal" && owner.empty() && fromEvents.count(kv.first))
-            issues.push_back({0, kv.first, "Set Local only works inside a function - use Set Var for graph variables"});
+            issues.push_back({0, kv.first, "Set Local only works inside a function - use Set Var for graph variables", -1, 0, "local.outside"});
     }
     {   // 2c) Break / Continue act on the loop whose Body runs them.
         auto isLoop = [&](int id) {
@@ -1339,10 +1340,10 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
             const std::string& t = kv.second.type;
             if ((t == "Break" || t == "Continue") && reached.count(kv.first) && !inLoop.count(kv.first))
                 issues.push_back({0, kv.first, t + " isn't inside the Body of a loop (For Loop, Repeat, While, For Each, For Each Map), "
-                                                   "so it does nothing"});
+                                                   "so it does nothing", -1, 0, "loop.control.outside"});
             if ((t == "While" || t == "ForEach" || t == "ForEachMap") && reached.count(kv.first) && !hasBody.count(kv.first))
                 issues.push_back({1, kv.first, "nothing is wired to Body, so the loop does nothing" +
-                                               std::string(t == "While" ? " (or never ends, while Cond is true)" : "")});
+                                               std::string(t == "While" ? " (or never ends, while Cond is true)" : ""), -1, 0, "loop.body.empty"});
         }
     }
     {   // Data nodes take the context of the exec nodes that read them.
@@ -1360,11 +1361,11 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
         const std::set<int> eventData = readers(fromEvents);
         for (const auto& kv : nodes) {
             if (kv.second.type == "GetLocal" && eventData.count(kv.first))
-                issues.push_back({0, kv.first, "Get Local only works inside a function (an event's chain reads it) - use Get Var"});
+                issues.push_back({0, kv.first, "Get Local only works inside a function (an event's chain reads it) - use Get Var", -1, 0, "local.outside"});
             if (kv.second.type == "FunctionStart" && eventData.count(kv.first)) {
                 const FunctionSig* f = fnOf(kv.second);
                 issues.push_back({0, kv.first, "a parameter of function '" + (f ? f->name : std::string("?")) +
-                                               "' is read by an event's chain, outside the function (it reads 0)"});
+                                               "' is read by an event's chain, outside the function (it reads 0)", -1, 0, "function.parameter.outside"});
             }
         }
         for (const auto& f : inFn) {
@@ -1372,7 +1373,7 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
             for (const auto& g2 : fnNode)
                 if (g2.first != f.first && fd.count(g2.second))
                     issues.push_back({0, g2.second, "a parameter of function '" + g2.first + "' is read inside function '" +
-                                                    f.first + "', where it has no value"});
+                                                    f.first + "', where it has no value", -1, 0, "function.parameter.outside"});
         }
     }
 
@@ -1387,7 +1388,7 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
             const std::string v = kv.second.arg.empty() ? "x" : kv.second.arg;
             if (!written.count(v))
                 issues.push_back({1, kv.first, "variable '" + v + "' is read but this graph never sets it "
-                                               "(it reads 0 unless another graph or a script sets it)"});
+                                               "(it reads 0 unless another graph or a script sets it)", -1, 0, "variable.unset"});
         }
 
     // 4) Key names that would silently mean a different key.
@@ -1400,7 +1401,7 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
                 issues.push_back({0, kv.first, "'" + k + "' isn't a key name OkaySpace knows - it would act as '" +
                                                std::string(1, (char)std::tolower((unsigned char)k[0])) +
                                                "'. Use one letter or digit, space, enter, escape, tab, backspace, "
-                                               "shift, ctrl or an arrow (up / down / left / right)"});
+                                               "shift, ctrl or an arrow (up / down / left / right)", -1, 0, "key.unknown"});
         }
     }
 
@@ -1423,7 +1424,7 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
             }
             if (!known) continue;
             const std::string why = VsApiCheckLiteral(kv.second.type, pin, lit);
-            if (!why.empty()) issues.push_back({0, kv.first, "input '" + e->ins[(std::size_t)pin].name + "': " + why});
+            if (!why.empty()) issues.push_back({0, kv.first, "input '" + e->ins[(std::size_t)pin].name + "': " + why, -1, 0, "input.value.bad"});
         }
     }
 
@@ -1432,16 +1433,102 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
         for (const Data& d : datas) if (d.consumer == id && d.inPin == pin) return true;
         return typed.count({id, pin}) != 0;
     };
+    // Which inputs and text fields a block needs comes from the block table (`!` on a pin, `argRequired`). A block with both reads
+    // them as alternatives (Move Towards: the object typed in the field, or wired in). The words for the six blocks that had a
+    // message of their own stay theirs.
+    auto requiredWords = [](const std::string& t, const std::string& label) -> std::string {
+        if (t == "PlayClip") return "Required: clip name. Pick one from the list, or drop a clip file.";
+        if (t == "Branch") return "Required: condition. Wire a true/false value into Condition.";
+        if (t == "MoveTowards") return "Required: object to move toward. Drop an object on the slot or wire one in.";
+        if (t == "LoadScene") return "Required: scene.";
+        if (t == "GetVar" || t == "SetVar") return "Required: variable name.";
+        return label.empty() ? std::string("Required: a name or number in the block's text field.")
+                             : "Required: " + label + ". Wire a value into it or type one.";
+    };
     for (const auto& kv : nodes) {
-        const std::string& t = kv.second.type;
-        if (t == "PlayClip" && kv.second.arg.empty())
-            issues.push_back({1, kv.first, "Required: clip name. Pick one from the list, or drop a clip file."});
-        if (t == "Branch" && !wired(kv.first, 0))
-            issues.push_back({1, kv.first, "Required: condition. Wire a true/false value into Condition."});
-        if (t == "MoveTowards" && kv.second.arg.empty() && !wired(kv.first, 1))
-            issues.push_back({1, kv.first, "Required: object to move toward. Drop an object on the slot or wire one in."});
-        if ((t == "LoadScene" || t == "GetVar" || t == "SetVar") && kv.second.arg.empty())
-            issues.push_back({1, kv.first, "Required: " + std::string(t == "LoadScene" ? "scene" : "variable name") + "."});
+        const BlockInfo* b = FindBlock(kv.second.type);
+        if (!b) continue;
+        int missingPin = -1;
+        bool anyRequiredPin = false, anyWired = false;
+        for (std::size_t i = 0; i < b->ins.size(); ++i) {
+            if (!b->ins[i].required) continue;
+            anyRequiredPin = true;
+            if (wired(kv.first, (int)i)) anyWired = true;
+            else if (missingPin < 0) missingPin = (int)i;
+        }
+        const bool fieldEmpty = b->argRequired && kv.second.arg.empty();
+        if (b->argRequired && anyRequiredPin) {   // alternatives: one of them is enough
+            if (fieldEmpty && !anyWired)
+                issues.push_back({1, kv.first, requiredWords(b->type, b->ins[(std::size_t)missingPin].label), -1, 0, "input.required"});
+            continue;
+        }
+        if (fieldEmpty) issues.push_back({1, kv.first, requiredWords(b->type, ""), -1, 0, "field.required"});
+        if (missingPin >= 0)
+            issues.push_back({1, kv.first, requiredWords(b->type, b->ins[(std::size_t)missingPin].label), -1, 0, "input.required"});
+    }
+
+    // 4d) A value typed into an input that cannot mean what the input needs: a word in a number input, or in a true-or-false input
+    // (a number counts as true or false). The game reads it as 0 / false without a word. Warnings, code value.type.mismatch.
+    for (const auto& kv : typed) {
+        const int id = kv.first.first, pin = kv.first.second;
+        auto n = nodes.find(id);
+        if (n == nodes.end() || kv.second.empty() || FindQuickBlock(n->second.type) || IsCustomNodeType(n->second.type)) continue;
+        bool linked = false;
+        for (const Data& d : datas) if (d.consumer == id && d.inPin == pin) linked = true;
+        if (linked) continue;   // the wire's value is used, not the typed one
+        const PinType want = inType(id, pin);
+        if (want != PinType::Number && want != PinType::Bool) continue;
+        float f = 0;
+        const std::string& v = kv.second;
+        if (VsParseFinite(v, f) || v == "true" || v == "false") continue;
+        issues.push_back({1, id, "the value '" + v + "' typed into input #" + std::to_string(pin + 1) + " of " + title(id) + " isn't " +
+                                 (want == PinType::Number ? "a number, so it counts as 0" : "true or false (or a number), so it counts as false"),
+                          pin, 0, "value.type.mismatch"});
+    }
+
+    // 4e) Value wires in a loop: a block's value is worked out from itself, so the game could never finish reading it. One warning
+    // per loop, on its lowest block id. Code wire.loop.
+    {
+        std::map<int, std::vector<int>> reads;   // consumer -> the producers it reads
+        for (const Data& d : datas)
+            if (nodes.count(d.consumer) && nodes.count(d.producer)) reads[d.consumer].push_back(d.producer);
+        // Tarjan's strongly connected components, without recursion (a long chain must not overflow the stack).
+        std::map<int, int> index, low;
+        std::set<int> onStack;
+        std::vector<int> stack;
+        int next = 0;
+        for (const auto& start : nodes) {
+            if (index.count(start.first)) continue;
+            std::vector<std::pair<int, std::size_t>> work{{start.first, 0}};
+            index[start.first] = low[start.first] = next++;
+            stack.push_back(start.first); onStack.insert(start.first);
+            while (!work.empty()) {
+                const int v = work.back().first;
+                std::size_t& at = work.back().second;
+                const std::vector<int>& out = reads[v];
+                if (at < out.size()) {
+                    const int w = out[at++];
+                    if (!index.count(w)) {
+                        index[w] = low[w] = next++;
+                        stack.push_back(w); onStack.insert(w);
+                        work.push_back({w, 0});
+                    } else if (onStack.count(w)) low[v] = std::min(low[v], index[w]);
+                    continue;
+                }
+                work.pop_back();
+                if (!work.empty()) low[work.back().first] = std::min(low[work.back().first], low[v]);
+                if (low[v] != index[v]) continue;
+                std::vector<int> part;
+                for (;;) { const int w = stack.back(); stack.pop_back(); onStack.erase(w); part.push_back(w); if (w == v) break; }
+                bool self = false;
+                for (int w : reads[v]) if (w == v) self = true;
+                if (part.size() < 2 && !self) continue;
+                const int first = *std::min_element(part.begin(), part.end());
+                issues.push_back({1, first, "the value of " + title(first) + " is worked out from itself through a loop of " +
+                                            std::to_string(part.size()) + (part.size() == 1 ? " block" : " blocks") +
+                                            ", so the game can never finish reading it", -1, 0, "wire.loop"});
+            }
+        }
     }
 
     // 5) Prefabs that aren't there.
@@ -1452,9 +1539,9 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
                 std::error_code ec;
                 fs::path p(kv.second.arg);
                 if (kv.second.arg.empty())
-                    issues.push_back({0, kv.first, "no prefab file is set"});
+                    issues.push_back({0, kv.first, "no prefab file is set", -1, 0, "prefab.unset"});
                 else if (!fs::exists(p, ec) && !fs::exists(fs::path(baseDir) / p, ec))
-                    issues.push_back({0, kv.first, "prefab file '" + kv.second.arg + "' doesn't exist"});
+                    issues.push_back({0, kv.first, "prefab file '" + kv.second.arg + "' doesn't exist", -1, 0, "prefab.missing"});
             }
     return issues;
 }

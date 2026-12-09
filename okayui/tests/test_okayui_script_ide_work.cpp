@@ -209,6 +209,11 @@ int main() {
         UI::CodeEdit* e = keys.ActiveEdit();
         CHECK(e != nullptr);
         if (e) {
+            auto keyOf = [&](const char* title) {   // the key the command list (Ctrl+Shift+P) shows beside a command
+                for (const si::AppCommand& c : keys.Commands()) if (c.title == title) return c.shortcut;
+                return std::string("(no such command)");
+            };
+            auto pressF9 = [&] { ksim.Hold(UI::KeyId_F9, true); ksim.Frame(kui); ksim.Hold(UI::KeyId_F9, false); ksim.Frame(kui); };
             auto press = [&](bool shift) {
                 ksim.shift = shift;
                 ksim.Hold(UI::KeyId_F11, true); ksim.Frame(kui); ksim.Hold(UI::KeyId_F11, false);
@@ -235,9 +240,19 @@ int main() {
             CHECK(debugCalls == (std::vector<std::string>{"into", "out"}));
             CHECK(keys.PickerOpen() == 0);
             CHECK(keys.Breakpoints(spec.key) == std::vector<int>{2});
+            // while paused F9 still takes away and adds the mark on the caret's line (the marks are the breakpoints), and the
+            // command list shows the keys that work now, as the Go menu does: F9, and no key for the Bookmarks list
+            CHECK(keyOf("Toggle Bookmark") == "F9" && keyOf("Bookmarks...").empty());
+            e->SetCaret(UI::CodePos{1, 0});
+            pressF9();
+            CHECK(keys.Breakpoints(spec.key).empty());
+            pressF9();
+            CHECK(keys.Breakpoints(spec.key) == std::vector<int>{2});
+            CHECK(debugCalls.size() == 2);
             // running again: the same keys are the bookmark keys again
             CHECK(keys.SetExecutionLine(spec.key, 0));
             ksim.Frames(2, kui);
+            CHECK(keyOf("Toggle Bookmark") == "F11" && keyOf("Bookmarks...") == "Shift+F11");
             e->SetCaret(UI::CodePos{3, 0});
             press(false);
             CHECK(keys.Breakpoints(spec.key) == (std::vector<int>{2, 4}));

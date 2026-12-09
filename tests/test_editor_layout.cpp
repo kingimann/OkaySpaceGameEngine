@@ -1390,6 +1390,63 @@ int main() {
         const CaretPopup bad = PlaceCaretPopup(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""),
                                                std::nanf(""), std::nanf(""), std::nanf(""));
         CHECK(std::isfinite(bad.x) && std::isfinite(bad.y));
+
+        // An open list keeps its side of the line while it fits there. Near the bottom a 10-row list (180 px) opens above the
+        // line; typed letters cut it to 2 rows (40 px), which would fit under: it stays above, its bottom still on the line.
+        const CaretPopup tall = PlaceCaretPopup(300.0f, 600.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+        CHECK(tall.above);
+        const CaretPopup fresh = PlaceCaretPopup(300.0f, 600.0f, lineH, 220.0f, 40.0f, ax, ay, aw, ah);
+        CHECK(!fresh.above);                                              // newly opened, it goes under (there is room)
+        const CaretPopup kept = PlaceCaretPopup(300.0f, 600.0f, lineH, 220.0f, 40.0f, ax, ay, aw, ah, false, 0.0f, CaretSide_Above);
+        CHECK(kept.above && kept.y + 40.0f == 600.0f - lineH);
+        // and the other way: open under the line near the top, it stays under when it grows, while it still fits there
+        const CaretPopup keptUnder = PlaceCaretPopup(300.0f, 120.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah, false, 0.0f, CaretSide_Under);
+        CHECK(!keptUnder.above && keptUnder.y == 120.0f);
+        // a kept side that no longer fits is given up: the box must stay inside the app
+        const CaretPopup gaveUp = PlaceCaretPopup(300.0f, 640.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah, false, 0.0f, CaretSide_Under);
+        CHECK(gaveUp.above && gaveUp.y + 180.0f <= ay + ah);
+        const CaretPopup gaveUp2 = PlaceCaretPopup(300.0f, 90.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah, false, 0.0f, CaretSide_Above);
+        CHECK(!gaveUp2.above && gaveUp2.y >= ay);
+
+        // Signature help with the completion list open at the same caret (PlaceCaretNote): the two never cover each other.
+        auto apart = [](const CaretPopup& note, float noteH, const CaretPopup& list, float listH) {
+            return note.y + noteH <= list.y || note.y >= list.y + listH;
+        };
+        {   // the usual place: the list under the line, the note above it, exactly where each was drawn before
+            const CaretPopup list = PlaceCaretPopup(300.0f, 300.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+            const CaretPopup note = PlaceCaretNote(300.0f, 300.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, 2.0f, list, 180.0f);
+            CHECK(!list.above && note.shown && note.above && note.y == sig.y && apart(note, 30.0f, list, 180.0f));
+        }
+        {   // the last lines: the list went above the line, where the note was; the note goes under the line when it fits there
+            const CaretPopup list = PlaceCaretPopup(300.0f, 600.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+            const CaretPopup note = PlaceCaretNote(300.0f, 600.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, 2.0f, list, 180.0f);
+            CHECK(list.above && note.shown && !note.above && note.y == 602.0f && note.y + 30.0f <= ay + ah);
+            CHECK(apart(note, 30.0f, list, 180.0f));
+        }
+        {   // the very last line: no room under it, so the note sits on top of the list (the list's rows beside the caret stay clear)
+            const CaretPopup list = PlaceCaretPopup(300.0f, 648.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+            const CaretPopup note = PlaceCaretNote(300.0f, 648.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, 2.0f, list, 180.0f);
+            CHECK(list.above && note.shown && note.above && note.y == list.y - 30.0f - 2.0f && apart(note, 30.0f, list, 180.0f));
+        }
+        {   // line 1: the note cannot go above (the tabs), the list is under the line: the note goes under the list
+            const CaretPopup list = PlaceCaretPopup(300.0f, 70.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+            const CaretPopup note = PlaceCaretNote(300.0f, 70.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, 2.0f, list, 180.0f);
+            CHECK(!list.above && note.shown && !note.above && note.y == list.y + 180.0f + 2.0f && apart(note, 30.0f, list, 180.0f));
+        }
+        {   // a short app where the list fills what there is: the note is left out rather than drawn over the list
+            const CaretPopup list = PlaceCaretPopup(300.0f, 70.0f, lineH, 220.0f, 180.0f, ax, ay, aw, 210.0f);
+            const CaretPopup note = PlaceCaretNote(300.0f, 70.0f, lineH, 260.0f, 30.0f, ax, ay, aw, 210.0f, 2.0f, list, 180.0f);
+            CHECK(!note.shown);
+        }
+        for (float by = 60.0f; by <= 660.0f; by += 7.0f)                 // every caret line, three list heights: never one on the other
+            for (float lh2 : {40.0f, 180.0f, 400.0f}) {
+                const CaretPopup list = PlaceCaretPopup(300.0f, by, lineH, 220.0f, lh2, ax, ay, aw, ah);
+                const CaretPopup note = PlaceCaretNote(300.0f, by, lineH, 260.0f, 30.0f, ax, ay, aw, ah, 2.0f, list, lh2);
+                CHECK(!note.shown || (apart(note, 30.0f, list, lh2) && note.y >= ay && note.y + 30.0f <= ay + ah));
+            }
+        const CaretPopup badNote = PlaceCaretNote(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""),
+                                                  std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), bad, std::nanf(""));
+        CHECK(std::isfinite(badNote.x) && std::isfinite(badNote.y));
     }
     {   // UI round 18: the mark for "more rows than shown" in the completion list and the pickers (FitMoreRowsMark)
         using namespace okayscriptide;

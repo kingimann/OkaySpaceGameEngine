@@ -455,6 +455,12 @@ struct ScriptIdeApp::Impl {
 
     Doc* activeDoc() { return active >= 0 && active < (int)docs.size() ? docs[(std::size_t)active].get() : nullptr; }
     const Doc* activeDoc() const { return active >= 0 && active < (int)docs.size() ? docs[(std::size_t)active].get() : nullptr; }
+    // F11 and Shift+F11 are Step Into and Step Out right now (the open script is paused in the debugger), not the bookmark keys.
+    bool stepKeysNow() const { const Doc* d = activeDoc(); return cfg.debug && d && d->execLine > 0; }
+    // The keys shown beside "Toggle Bookmark" and "Bookmarks..." (the Go menu and the command list): the ones that work right now.
+    // F9 toggles the same mark on the caret's line at all times, so it is the key shown while F11 steps; `list` is null then.
+    struct BookmarkKeys { const char* toggle; const char* list; };
+    BookmarkKeys bookmarkKeys() const { return stepKeysNow() ? BookmarkKeys{"F9", nullptr} : BookmarkKeys{"F11", "Shift+F11"}; }
 
     std::string relative(const std::string& path) const {
         if (!folder.empty() && path.size() > folder.size() + 1 && path.compare(0, folder.size(), folder) == 0 && path[folder.size()] == '/')
@@ -814,11 +820,22 @@ struct ScriptIdeApp::Impl {
     // Where a box of (w, h) beside the caret of `e` goes: under the caret's line, or above it when it would leave the app's
     // rectangle; never past the rectangle's right edge (okayscriptide::PlaceCaretPopup). `preferAbove`: signature help. A box above
     // the line stops at the top of the code (it never covers the tabs or the menu row).
-    okayscriptide::CaretPopup caretBox(UI::CodeEdit& e, float w, float h, bool preferAbove = false, float gap = 0.0f) const {
+    // `keep`: the side the box had last frame while it stays open (it stays there while it fits; okayscriptide::CaretSide).
+    okayscriptide::CaretPopup caretBox(UI::CodeEdit& e, float w, float h, bool preferAbove = false, float gap = 0.0f, int keep = 0) const {
         const UI::Vec2 at = e.CaretScreenPosBelow();
         const float top = std::min(appY + appH, std::max(appY, e.ViewRect().y));
-        return okayscriptide::PlaceCaretPopup(at.x, at.y, e.LineHeight(), w, h, appX, top, appW, appY + appH - top, preferAbove, gap);
+        return okayscriptide::PlaceCaretPopup(at.x, at.y, e.LineHeight(), w, h, appX, top, appW, appY + appH - top, preferAbove, gap, keep);
     }
+    // A note beside the caret (signature help) while a list is open there too this frame (`caretList`): never on top of the list.
+    okayscriptide::CaretPopup caretNote(UI::CodeEdit& e, float w, float h, float gap) const {
+        if (!caretList.on) return caretBox(e, w, h, true, gap);
+        const UI::Vec2 at = e.CaretScreenPosBelow();
+        const float top = std::min(appY + appH, std::max(appY, e.ViewRect().y));
+        return okayscriptide::PlaceCaretNote(at.x, at.y, e.LineHeight(), w, h, appX, top, appW, appY + appH - top, gap, caretList.at, caretList.h);
+    }
+    // The list drawn at the caret this frame (the completion list or the quick fixes), for caretNote; cleared before each frame's boxes.
+    struct CaretList { bool on = false; okayscriptide::CaretPopup at; float h = 0.0f; } caretList;
+    int acSide = 0;   // the side of the caret's line the completion list is on while it stays open (okayscriptide::CaretSide; 0 closed)
     // The row under the pointer in a list: a lighter fill than the chosen row's (which the keyboard moves).
     static UI::Color32 RowHoverFill() { return (kHover & 0x00FFFFFFu) | (((kHover >> 24) / 2u) << 24); }   // half as solid
     // A list that holds more rows than it shows: a thin bar at its right edge, its lit part the rows shown.
@@ -849,7 +866,11 @@ struct ScriptIdeApp::Impl {
             w = std::max(w, UI::CalcTextWidth(acItems[(std::size_t)i].label.c_str()) + UI::CalcTextWidth(acItems[(std::size_t)i].detail.c_str()) + 60.0f);
         w = std::min(w, std::max(px(220.0f), std::min(px(520.0f), appW)));
         const float h = rowH * (float)shown + 8.0f;
-        const okayscriptide::CaretPopup at = caretBox(d.code.Edit(), w, h);   // under the caret; above it at the app's bottom edge
+        // under the caret; above it at the app's bottom edge. It keeps its side while it stays open: typing makes it shorter, and a
+        // list that then fits under the line must not jump there from above it
+        const okayscriptide::CaretPopup at = caretBox(d.code.Edit(), w, h, false, 0.0f, acSide);
+        acSide = at.above ? okayscriptide::CaretSide_Above : okayscriptide::CaretSide_Under;
+        caretList.on = true; caretList.at = at; caretList.h = h;
         const auto& fg = PopupBox(at.x, at.y, w, h);
         const UI::Vec2 m = UI::GetMousePos();
         int click = -1;

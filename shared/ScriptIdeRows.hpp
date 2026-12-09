@@ -247,9 +247,13 @@ inline RunToolbarFit FitRunToolbar(const IdeSizes& sz, float scale, float rowW, 
 /// the rectangle's bottom it goes above the line instead. A note that belongs above the line (`preferAbove`: signature help, `gap`
 /// px clear of the line) goes under it when there is no room above. With room on neither side it takes the side with more room and
 /// is held inside. x is moved left until the box's right edge is inside, and never left of the rectangle.
-struct CaretPopup { float x = 0.0f, y = 0.0f; bool above = false; };
+/// `keep` is the side the box had on the frame before, while it stays open (CaretSide_None when it has just opened): it stays on
+/// that side for as long as it fits there, so a list that gets shorter while the person types does not jump across the line.
+/// `shown` is false only from PlaceCaretNote, when a note has no free place.
+enum CaretSide { CaretSide_None = 0, CaretSide_Under = 1, CaretSide_Above = 2 };
+struct CaretPopup { float x = 0.0f, y = 0.0f; bool above = false; bool shown = true; };
 inline CaretPopup PlaceCaretPopup(float caretX, float belowY, float lineH, float w, float h, float ax, float ay, float aw, float ah,
-                                  bool preferAbove = false, float gap = 0.0f) {
+                                  bool preferAbove = false, float gap = 0.0f, int keep = CaretSide_None) {
     auto fin = [](float v) { return std::isfinite(v) ? v : 0.0f; };
     caretX = fin(caretX); belowY = fin(belowY); ax = fin(ax); ay = fin(ay);
     lineH = std::max(0.0f, fin(lineH)); w = std::max(0.0f, fin(w)); h = std::max(0.0f, fin(h));
@@ -257,11 +261,36 @@ inline CaretPopup PlaceCaretPopup(float caretX, float belowY, float lineH, float
     CaretPopup p;
     const float under = belowY + (preferAbove ? gap : 0.0f), over = belowY - lineH - h - gap;
     const bool fitsUnder = under + h <= ay + ah, fitsOver = over >= ay;
-    if (preferAbove) p.above = fitsOver || (!fitsUnder && over - ay >= ay + ah - (under + h));
+    if (keep == CaretSide_Above && fitsOver) p.above = true;
+    else if (keep == CaretSide_Under && fitsUnder) p.above = false;
+    else if (preferAbove) p.above = fitsOver || (!fitsUnder && over - ay >= ay + ah - (under + h));
     else p.above = !fitsUnder && (fitsOver || over - ay > ay + ah - (under + h));
     p.y = p.above ? over : under;
     if (!fitsUnder && !fitsOver) p.y = std::max(ay, std::min(p.y, ay + ah - h));
     p.x = std::max(ax, std::min(caretX, ax + aw - w));
+    return p;
+}
+
+/// Where a note beside the caret (signature help, `gap` px clear) goes while a list is open at the caret too (`list`, `listH` tall,
+/// from PlaceCaretPopup), so that the two never cover each other: on the other side of the caret's line from the list; with no room
+/// there, past the list's far edge; with no room there either it is not shown (`shown` false: the list is what the person is
+/// using). With the list under the line and the note above it, this is where both always were.
+inline CaretPopup PlaceCaretNote(float caretX, float belowY, float lineH, float w, float h, float ax, float ay, float aw, float ah,
+                                 float gap, const CaretPopup& list, float listH) {
+    auto fin = [](float v) { return std::isfinite(v) ? v : 0.0f; };
+    caretX = fin(caretX); belowY = fin(belowY); ax = fin(ax); ay = fin(ay);
+    lineH = std::max(0.0f, fin(lineH)); w = std::max(0.0f, fin(w)); h = std::max(0.0f, fin(h));
+    aw = std::max(0.0f, fin(aw)); ah = std::max(0.0f, fin(ah)); gap = std::max(0.0f, fin(gap)); listH = std::max(0.0f, fin(listH));
+    const float listY = fin(list.y);
+    const float under = belowY + gap, over = belowY - lineH - h - gap;
+    const float first = list.above ? under : over;                                 // across the line from the list
+    const float second = list.above ? listY - h - gap : listY + listH + gap;      // past the list's far edge
+    auto free = [&](float y) { return y >= ay && y + h <= ay + ah && (y + h <= listY || y >= listY + listH); };
+    CaretPopup p;
+    p.x = std::max(ax, std::min(caretX, ax + aw - w));
+    if (free(first)) { p.y = first; p.above = !list.above; }
+    else if (free(second)) { p.y = second; p.above = list.above; }
+    else { p.y = first; p.above = !list.above; p.shown = false; }
     return p;
 }
 

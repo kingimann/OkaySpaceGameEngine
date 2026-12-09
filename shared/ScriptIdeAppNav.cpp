@@ -373,8 +373,9 @@ std::vector<AppCommand> ScriptIdeApp::Impl::commands() {
     add("Back", "Alt+Left", [this] { goBack(false); });
     add("Forward", "Alt+Right", [this] { goBack(true); });
     add("Switch Tab...", "Ctrl+E", [this] { openPicker(K_Switch); });
-    add("Bookmarks...", "Shift+F11", [this] { openPicker(K_Bookmarks); });
-    add("Toggle Bookmark", "F11", [this] { if (Doc* d = activeDoc()) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line); });
+    const BookmarkKeys bk = bookmarkKeys();   // the keys that work right now, the same as the Go menu shows
+    add("Bookmarks...", bk.list ? bk.list : "", [this] { openPicker(K_Bookmarks); });
+    add("Toggle Bookmark", bk.toggle, [this] { if (Doc* d = activeDoc()) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line); });
     add("Find...", "Ctrl+F", [this] { openFindBar(false); });
     add("Replace...", "Ctrl+H", [this] { openFindBar(true); });
     add("Find in Files", "Ctrl+Shift+F", [this] { panel = P_Find; findFocus = true; });
@@ -555,7 +556,9 @@ void ScriptIdeApp::Impl::drawPicker(float X, float Y, float W, float H) {
         MoreRowsBar(dl, bx + bw - px(19.0f), listTop, rowH * (float)rows, first, rows, (int)items.size(), px(2.0f));
         if (items.empty())
             dl->AddText(UI::Vec2(bx, y + textDy), kDim,
-                        picker == K_Bookmarks ? Fit("No bookmarks. F11 marks the caret's line (while a script is paused, F11 is Step Into).", bw - px(30.0f)).c_str()
+                        picker == K_Bookmarks ? Fit(bookmarkKeys().list ? "No bookmarks. F11 or F9 marks the caret's line."
+                                                                              : "No bookmarks. F9 marks the caret's line (F11 is Step Into while a script is paused).",
+                                                       bw - px(30.0f)).c_str()
                                               : "Nothing matches");
         if (enter && !items.empty()) pick = pickSel;
         if (UI::IsKeyPressed(UI::KeyId_Escape, false)) picker = K_None;

@@ -351,10 +351,10 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
                 if (UI::MenuItem("Back", "Alt+Left", false, !back.empty())) goBack(false);
                 if (UI::MenuItem("Forward", "Alt+Right", false, !forward.empty())) goBack(true);
                 if (UI::MenuItem("Switch Tab...", "Ctrl+E", false, !docs.empty())) openPicker(K_Switch);
-                {   // while a script is paused F11 and Shift+F11 are Step Into and Step Out (the Run menu), so no key is shown here
-                    const bool stepKeys = cfg.debug && d && d->execLine > 0;
-                    if (UI::MenuItem("Toggle Bookmark", stepKeys ? nullptr : "F11", false, d != nullptr)) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
-                    if (UI::MenuItem("Bookmarks...", stepKeys ? nullptr : "Shift+F11")) openPicker(K_Bookmarks);
+                {   // the keys that work right now (bookmarkKeys): F11 and Shift+F11, or F9 and none while a script is paused
+                    const BookmarkKeys bk = bookmarkKeys();
+                    if (UI::MenuItem("Toggle Bookmark", bk.toggle, false, d != nullptr)) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
+                    if (UI::MenuItem("Bookmarks...", bk.list)) openPicker(K_Bookmarks);
                 }
                 UI::EndMenu();
             }
@@ -624,7 +624,9 @@ void ScriptIdeApp::Impl::drawCode(float X, float Y, float W, float H, bool modal
                     if (std::isalnum((unsigned char)c) || c == '_') startCompletion(*d, false);
                 }
             } else if (!e.Focused()) acOpen = false;
+            caretList.on = false;   // set again by the list drawn at the caret this frame; signature help keeps clear of it
             if (acOpen) drawCompletion(*d);
+            else acSide = 0;
             if (!modal) {
                 drawLightBulb(*d);
                 if (fixesOpen) drawQuickFixes();
@@ -862,8 +864,9 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
         else if (alt && key(UI::KeyId_Right)) { goBack(true); keysTaken = true; }
         // F11 and Shift+F11 are the debugger's Step Into and Step Out while a script is paused (the Run menu and the Debugger panel
         // say so); at any other time they are the bookmark keys. The bookmark keys used to come first, so the step keys never worked.
-        else if (shift && key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("out");
-        else if (key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("into");
+        // F9 (further down) toggles the same mark on the caret's line at all times, paused or not.
+        else if (shift && key(UI::KeyId_F11) && stepKeysNow()) cfg.debug("out");
+        else if (key(UI::KeyId_F11) && stepKeysNow()) cfg.debug("into");
         else if (shift && key(UI::KeyId_F11)) openPicker(K_Bookmarks);
         else if (key(UI::KeyId_F11) && d) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
         else if (ctrl && !shift && key(UI::KeyId_O)) { folderOpen = true; folderFocus = true; std::snprintf(folderBuf, sizeof folderBuf, "%s", folder.c_str()); }

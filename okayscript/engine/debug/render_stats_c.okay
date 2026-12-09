@@ -101,7 +101,7 @@ function Frame(unsigned long h, double total, double cpu, double gpu) {
     r.totalMs = total
     r.cpuMs = cpu
     r.gpuMs = gpu
-    unsafe { unsigned long seq = fh.Push(ref (*P(h)).frames, r) }
+    unsafe { unsigned long _seq = fh.Push(ref (*P(h)).frames, r) }
 }
 function CategoryC(unsigned long h, unsigned char[] name) -> int { unsafe { return mt.Category(ref (*P(h)).memory, tb.FromC(name)) } }
 function Memory(unsigned long h, int op, int category, long bytes, long count) {

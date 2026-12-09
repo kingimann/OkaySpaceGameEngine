@@ -179,7 +179,7 @@ public function Parse(string_view text, ref Settings out, ref string error) -> b
         while (sp < line.length && line[sp] != 32 && line[sp] != 9) { sp++ }
         string_view key = line.ByteRange(0, sp)
         string_view val = Trim(line.ByteRange(sp, line.length))
-        bool ok = true
+        bool _ok = true
         if (key == "enabled") {
             if (!ds.ParseB(val, ref s.enabled)) { return Fail(ref error, lineNo, "enabled needs true or false") }
         } else if (key == "spawn") {

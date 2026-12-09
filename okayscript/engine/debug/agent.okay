@@ -514,7 +514,7 @@ public function ToolsJson(au.Registry r) -> js.Value {
         au.InputSchema(ref schema, c)
         js.Value sv = js.Null()
         string err = string()
-        unsafe { bool ok = js.Parse(schema.AsStr().Data()[0..schema.Length()], ref sv, ref err) }
+        unsafe { bool _ok = js.Parse(schema.AsStr().Data()[0..schema.Length()], ref sv, ref err) }
         js.Value t = js.Obj()
         js.Set(ref t, "name", js.Str(mcp.ToolName(c.name)))
         js.Set(ref t, "description", js.Str(desc))
@@ -529,7 +529,7 @@ public function EstimateTokens(js.Value messages) -> long { return (js.WriteText
 
 function TypeOf(js.Value b) -> string {
     string t = string()
-    bool got = js.GetText(b, "type", ref t)
+    bool _got = js.GetText(b, "type", ref t)
     return t
 }
 function HasText(List<string> v, string_view s) -> bool {
@@ -922,10 +922,10 @@ function FailAnswer(string_view code, string_view message) -> mcp.Answer {
 function ErrorMessage(string_view resultJson) -> string {
     js.Value v = js.Null()
     string err = string()
-    unsafe { bool ok = js.Parse(resultJson.Data()[0..resultJson.length], ref v, ref err) }
+    unsafe { bool _ok = js.Parse(resultJson.Data()[0..resultJson.length], ref v, ref err) }
     long ek = js.Index(v, "error")
     string m = string()
-    if (ek >= 0) { bool got = js.GetText(v.object[ek as unsigned long].value, "message", ref m) }
+    if (ek >= 0) { bool _got = js.GetText(v.object[ek as unsigned long].value, "message", ref m) }
     return m
 }
 
@@ -970,7 +970,7 @@ function FinishTool<H: Hooks>(ref Agent a, ref H h, unsigned long si, own mcp.An
     if (!r.ok) { js.Set(ref tr, "is_error", js.Boolean(true)) }
     js.Push(ref a.pendingResults, tr)
     a.steps.At(si).result = r
-    if (a.queue.Length() > 0) { unsigned long gone = a.queue.RemoveAt(0) }
+    if (a.queue.Length() > 0) { unsigned long _gone = a.queue.RemoveAt(0) }
     if (a.state != RUNNING && a.state != WAITING_APPROVAL) { return }   // stopped meanwhile
     a.state = RUNNING
     if (a.queue.Length() > 0) {
@@ -1088,7 +1088,7 @@ function TakeResponse<H: Hooks>(ref Agent a, ref H h, Response r) {
         string msg = string()
         if (parsed) {
             long ek = js.Index(v, "error")
-            if (ek >= 0) { bool got = js.GetText(v.object[ek as unsigned long].value, "message", ref msg) }
+            if (ek >= 0) { bool _got = js.GetText(v.object[ek as unsigned long].value, "message", ref msg) }
         }
         string_view hint = ""
         if (r.status == 401) {
@@ -1128,7 +1128,7 @@ function TakeResponse<H: Hooks>(ref Agent a, ref H h, Response r) {
         a.usage.output = a.usage.output + got.output
     }
     string stopReason = string()
-    bool hasStop = js.GetText(v, "stop_reason", ref stopReason)
+    bool _hasStop = js.GetText(v, "stop_reason", ref stopReason)
     if (stopReason == "refusal") {
         Finish(ref a, ref h, FAILED, "The model declined this task.")
         return
@@ -1215,7 +1215,7 @@ function StepOf(Agent a, js.Value b, bool claudeCode) -> Step {
     string id = string()
     if (js.GetText(b, "id", ref id)) { s.toolUseId = id }
     string tool = string()
-    bool got = js.GetText(b, "name", ref tool)
+    bool _got = js.GetText(b, "name", ref tool)
     s.command = tool.Copy()
     for (unsigned long i = 0; i < a.registry.commands.Length(); i++) {
         string n = if (claudeCode) ClaudeCodeToolName(a.registry.commands[i].name) else mcp.ToolName(a.registry.commands[i].name)
@@ -1713,7 +1713,7 @@ function TakeClaudeCodeEvent(ref Agent a, js.Value ev) {
                     long ok2 = js.Index(parsed, "ok")
                     if (ok2 >= 0 && parsed.object[ok2 as unsigned long].value.type == js.BOOL) { ok = ok && parsed.object[ok2 as unsigned long].value.boolean }
                     long ek2 = js.Index(parsed, "error")
-                    if (ek2 >= 0) { bool got = js.GetText(parsed.object[ek2 as unsigned long].value, "message", ref why) }
+                    if (ek2 >= 0) { bool _got = js.GetText(parsed.object[ek2 as unsigned long].value, "message", ref why) }
                     if (ok) {
                         long dk = js.Index(parsed, "data")
                         js.Value r = js.Obj()
@@ -1754,7 +1754,7 @@ function TakeClaudeCodeEvent(ref Agent a, js.Value ev) {
             RefreshTokens(ref a)
         }
         string text = string()
-        bool hasText = js.GetText(ev, "result", ref text)
+        bool _hasText = js.GetText(ev, "result", ref text)
         long ek = js.Index(ev, "is_error")
         bool isErr = ek >= 0 && ev.object[ek as unsigned long].value.type == js.BOOL && ev.object[ek as unsigned long].value.boolean
         string sub = string()

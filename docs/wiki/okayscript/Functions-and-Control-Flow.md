@@ -1198,8 +1198,6 @@ Fix: `print(Get(1) catch 0)`, or a `try { print(try Get(1)) } catch (E e) { ... 
 Errors with data, an interface method, a lambda and a `ref` result that throw:
 
 ```okayscript run
-import okay.mem
-
 // An error with a lot of data (24 bytes here) and one that owns a String: both are allowed.
 enum ParseError {
     Empty,

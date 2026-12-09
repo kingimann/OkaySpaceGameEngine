@@ -7,8 +7,10 @@
 // Design note 6.6 puts the checker in okayscript/src/Check*.cpp inside okayscript_lang (built by CMake, used by the
 // editor too). It lives here until PR #1517 merges, because the checker reads the syntax tree that #1517 changes;
 // then it moves there unchanged in behaviour (only its includes change).
+#include "Diag.hpp"
 #include "ModuleAst.hpp"
 #include "Target.hpp"
+#include "Warn.hpp"
 
 #include <deque>
 #include <map>
@@ -410,8 +412,19 @@ struct Program {
 // modules it imports. The trees are moved into the returned Program.
 // `files` is the program (file 0), the prelude (file 1), then every module they import, directly or not.
 // `target`: on linux-arm64 and windows-x64 each system call must be one the target has (Target.hpp, error OS2031).
+// `report` (design note 117): with one, the checker goes on after a mistake where that is safe (the next item of a
+// declaration pass, the next statement, the next function) and never throws CompileError: every mistake is in
+// report->errors, in the order found (the first is the one a run without a report throws). The Program is then for
+// reading only (hover, completion), and only when report->bodiesOnly says the declarations were all right.
+struct CheckReport {
+    std::vector<CompileError> errors;
+    std::vector<Diagnostic> warnings;        // the checker's own warnings (OS3006)
+    std::vector<WarnList>* warn = nullptr;   // per file: Warn.cpp's variables; the checker marks the ones it met
+    bool bodiesOnly = false;                 // every mistake is inside a function body, a constant or a variable
+};
 std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
-                                      Target target = Target::LinuxX64, bool objectMode = false);
+                                      Target target = Target::LinuxX64, bool objectMode = false,
+                                      CheckReport* report = nullptr);
 // objectMode: the files become an object file for a C or C++ program (`--emit obj`, section 21), not an executable.
 
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value

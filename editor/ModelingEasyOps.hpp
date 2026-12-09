@@ -54,6 +54,26 @@ inline EasyRow EasyRowFor(const std::string& id, const ToolArgs& a) {
     return e;
 }
 
+/// EasyRowFor with the caller's `amounts` (may be null) laid over the Easy defaults: a setting the caller gives replaces
+/// the Easy default for that setting, every other setting keeps it. RunMeshTool and the model.apply command both use it.
+inline EasyRow EasyRowWith(const std::string& id, const ToolArgs& a, const okay::modeling::ModelOpArgs* amounts) {
+    EasyRow e = EasyRowFor(id, a);
+    if (e.row.empty() || !amounts) return e;
+    auto given = [&](const std::string& setting) {
+        for (const auto& kv : amounts->numbers) if (kv.first == setting) return true;
+        for (const auto& kv : amounts->words) if (kv.first == setting) return true;
+        return false;
+    };
+    okay::modeling::ModelOpArgs all;
+    for (const auto& kv : e.amounts.numbers) if (!given(kv.first)) all.numbers.push_back(kv);
+    for (const auto& kv : e.amounts.words) if (!given(kv.first)) all.words.push_back(kv);
+    all.numbers.insert(all.numbers.end(), amounts->numbers.begin(), amounts->numbers.end());
+    all.words.insert(all.words.end(), amounts->words.begin(), amounts->words.end());
+    all.other = amounts->other;
+    e.amounts = all;
+    return e;
+}
+
 /// Run a mesh-only tool. `handled` is false for ids that belong to the window (adding shapes, move / turn / bigger, collision, save).
 /// Every tool but "fix.problems" is a row of the engine's table and runs through okay::modeling::RunModelOp, so the window,
 /// scripts and the Claude tools all run the same function. `amounts` (optional) replaces the Easy defaults setting by
@@ -71,27 +91,13 @@ inline ToolResult RunMeshTool(okay::Mesh& m, const std::string& id, const ToolAr
         r.ok = rep.ClosedAfter();
         return r;
     }
-    EasyRow e = EasyRowFor(id, a);
+    EasyRow e = EasyRowWith(id, a, amounts);
     if (e.row.empty()) { r.handled = false; return r; }
     if (e.faces && !validFaces()) { r.ok = false; r.message = "Select at least one face first."; return r; }
     if (e.corners && a.corners.empty()) { r.ok = false; r.message = "Select at least one corner first."; return r; }
     okay::modeling::ModelOpSelection picked;
     if (e.faces || (id == "detail.add" && validFaces())) picked.faces = a.faces;   // "Add detail": the picked faces, or the whole model
     if (e.corners) picked.corners = a.corners;
-    if (amounts) {   // a setting the caller gives replaces the Easy default for that setting
-        auto given = [&](const std::string& setting) {
-            for (const auto& kv : amounts->numbers) if (kv.first == setting) return true;
-            for (const auto& kv : amounts->words) if (kv.first == setting) return true;
-            return false;
-        };
-        okay::modeling::ModelOpArgs all;
-        for (const auto& kv : e.amounts.numbers) if (!given(kv.first)) all.numbers.push_back(kv);
-        for (const auto& kv : e.amounts.words) if (!given(kv.first)) all.words.push_back(kv);
-        all.numbers.insert(all.numbers.end(), amounts->numbers.begin(), amounts->numbers.end());
-        all.words.insert(all.words.end(), amounts->words.begin(), amounts->words.end());
-        all.other = amounts->other;
-        e.amounts = all;
-    }
     const okay::modeling::ModelOpResult done = okay::modeling::RunModelOp(m, e.row, e.amounts, picked);
     r.ok = done.ok;
     if (!done.ok) r.message = done.message;   // a finished tool stays quiet, as before

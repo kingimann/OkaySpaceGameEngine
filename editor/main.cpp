@@ -26485,6 +26485,7 @@ int main(int argc, char** argv) {
     okay::editor::EditorState::onObjectsRebuilt = &okay::filedialog::CancelBuiltin;   // a scene rebuild drops queued built-in dialogs (#732)
 #if defined(OKAY_HAVE_CLI_PANEL)
     oked::automation::MoreEditorCommands() = &okaycli::AddAutomationCommands;   // okay's own commands join the editor's
+    oked::automation::ShapeEditedObject() = []() -> okay::GameObject* { return g_meshEdit ? g_meshEditObj : nullptr; };   // model.* leaves a shape that is being edited alone
 #endif
     okay::StartupMark("[startup] editor", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
     okay::editor::ExamplesExeDir() = OkayExeDir();   // File > Examples finds the shipped "examples" folder beside the program

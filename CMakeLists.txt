@@ -405,6 +405,7 @@ endif()
 # with the programs that use them. A host that shows file dialogs hands EditorState::onObjectsRebuilt their cancel.
 add_library(okay_editor_core STATIC
     editor/EditorState.cpp editor/AutomationEditor.cpp editor/AutomationVs.cpp editor/AutomationOps.cpp
+    editor/AutomationModeling.cpp
     editor/MenuActions.cpp editor/InspectorModel.cpp editor/PrefabEdit.cpp editor/ProjectBrowser.cpp editor/ProjectUpgrade.cpp
     # header-only parts, listed so they show with the library: the template table, the Visual Script model, the Scene
     # view's maths, the toolbar, the scene's undo commands, recovery, autosave

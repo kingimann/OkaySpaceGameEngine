@@ -6307,3 +6307,11 @@ add_test(NAME model_ops COMMAND test_model_ops)
 add_executable(test_mesh_describe test_mesh_describe.cpp)
 target_link_libraries(test_mesh_describe PRIVATE okay::engine)
 add_test(NAME mesh_describe COMMAND test_mesh_describe)
+
+# The mesh-only half of the model.* automation commands (editor/AutomationModeling.cpp, oked::automation::modelcmd):
+# real sizes, faces read back and picked by rule, steps all or nothing, hostile input, the older ids, answers under
+# the AI agent's cut-off, guided templates by seed. The commands on the editor's state are in test_automation.
+add_executable(test_model_commands test_model_commands.cpp)
+target_include_directories(test_model_commands PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_commands PRIVATE okay_editor_core okay::engine)
+add_test(NAME model_commands COMMAND test_model_commands)

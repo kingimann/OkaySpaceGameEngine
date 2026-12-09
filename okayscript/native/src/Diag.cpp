@@ -3,13 +3,12 @@
 #include "Diag.hpp"
 
 #include <algorithm>
+#include <cctype>
 
 namespace okayscript {
 namespace native {
 
 namespace {
-
-char Lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
 // The fewest single-letter edits (add, remove, change, swap two neighbours) that turn a into b; more than `most`
 // is given as most + 1.
@@ -46,14 +45,14 @@ std::string ClosestName(const std::string& word, const std::vector<std::string>&
     if (word.empty()) return "";
     const int most = word.size() <= 4 ? 1 : word.size() <= 8 ? 2 : 3;
     std::string lowWord = word;
-    for (char& c : lowWord) c = Lower(c);
+    for (char& c : lowWord) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     int best = most + 1, second = most + 1;
     const std::string* bestName = nullptr;
     for (const std::string& n : names) {
         if (n.empty() || n == word || n.find('$') != std::string::npos) continue;
         if (bestName && *bestName == n) continue;  // the same name listed twice
         std::string low = n;
-        for (char& c : low) c = Lower(c);
+        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         // the same word in other capitals is the closest there is
         const int d = low == lowWord ? 0 : std::max(1, Distance(word, n, most));
         if (d < best) {
@@ -66,7 +65,8 @@ std::string ClosestName(const std::string& word, const std::vector<std::string>&
     }
     if (!bestName || best > most || second == best) return "";
     // a short word must share its first letter: `a` is not a likely slip for `b`
-    if (word.size() <= 2 && Lower(word[0]) != Lower((*bestName)[0])) return "";
+    if (word.size() <= 2 && std::tolower(static_cast<unsigned char>(word[0])) != std::tolower(static_cast<unsigned char>((*bestName)[0])))
+        return "";
     return *bestName;
 }
 

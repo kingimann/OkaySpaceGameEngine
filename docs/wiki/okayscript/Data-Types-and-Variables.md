@@ -657,7 +657,8 @@ x86-64 processor has SSE2); on ARM64, NEON.
   another vector type). A vector made only of constants can be a module variable.
 - **Storing:** `v.Store(arrayOrSlice, i)`. `Load` and `Store` check the bounds and panic outside them.
 - **Operators:** `+ - *` on every type, `/` on float lanes, `& | ^` on integer lanes, `<<` and `>>` by a whole number
-  (checked: at most the lane size minus one), unary `-`. `==` and `!=` compare whole vectors and give a `bool`.
+  (checked: at most the lane size minus one), unary `-`, and `~` on integer lanes (every bit turned around, the same
+  as `Not()`; design note 112). `==` and `!=` compare whole vectors and give a `bool`.
 - **Lanes:** `v[i]` reads or writes one lane.
 - **Masks:** `a.Equal(b)`, `NotEqual`, `Less`, `LessOrEqual`, `Greater`, `GreaterOrEqual` give a vector of integer
   lanes of the same size, all ones where it holds; `mask.Select(x, y)` takes `x`'s lane where the mask is set and `y`'s
@@ -702,7 +703,7 @@ false
 ```
 
 Not done yet: conversions between `unsigned long` lanes and floats, from floats to `unsigned int`/`unsigned long` lanes and between `f32x4` and
-`f64x2`; `~` on a vector (`Not()` does it); array literals as vector values; SSE4.1 and AVX (only SSE2 is used, so the
+`f64x2`; array literals as vector values; SSE4.1 and AVX (only SSE2 is used, so the
 code runs on every x86-64 processor). Some operations SSE2 lacks (8-bit and 64-bit multiplies, 64-bit compares,
 min and max) go one lane at a time on x86-64 and are slower there.
 

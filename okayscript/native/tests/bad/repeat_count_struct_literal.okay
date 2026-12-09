@@ -1,0 +1,11 @@
+module bad
+
+struct P {
+    public int n
+}
+
+function main() {
+    repeat P { n = 2 }.n {
+        print(1)
+    }
+}

@@ -1,0 +1,829 @@
+module engine.platform.social
+import engine.core.json as js
+import engine.net.join_link as jl
+import engine.platform.account_text as at
+import engine.platform.chat_delivery as cd
+import engine.platform.privacy as pv
+import engine.platform.social_rows as sr
+import engine.okayinput.text_bytes as tb
+
+// The community features' request builders and answer readers in OkayScript (design note 110 of
+// docs/scripting/okayscript_systems_design.md), a comparative port of the pure parts of our own C++
+// engine/include/okay/Platform/Friends.hpp (the activity panel's lines), Admin.hpp (ranks), Parties.hpp (the party
+// invite message), Messages.hpp (client ids in a send, the missing-column and missing-table tests, a direct or group
+// message row, the file message, sizes, file types), Workshop.hpp (platforms, the publish fields, a listing row, our own
+// storage links) and Invites.hpp (invite cards, answers, events, the friend join check, the invite request and row).
+// Each reads rows with its own header's Field and writes with its own JStr (engine.platform.social_rows). Not ported:
+// the network calls around them (they stay C++, through OkayBackend), and the clock (an invite's expiry text, read from
+// the clock in the C++, is not built here). tests/okayscript_compare/interop/platform_social_compare.cpp checks it
+// against the C++. Written from our own C++ and our SQL rules (docs/sql/social.sql, chat_invites.sql, admin.sql,
+// workshop_platforms.sql); our own code.
+
+function Starts(string_view s, string_view p) -> bool { return s.length >= p.length && s.ByteRange(0, p.length) == p }
+function Cut(string_view v, unsigned long n) -> string_view { return if (v.length > n) v.ByteRange(0, n) else v }
+function Num(long v) -> string {
+    string s = string()
+    s.AppendI64(v)
+    return s
+}
+function Atol(string_view s) -> long {
+    unsigned long end = 0
+    return tb.Strtol(tb.CStr(s), 0, ref end)
+}
+
+// ---- Friends: the activity panel (GroupFeed)
+
+public struct FriendEvent {
+    public string actor
+    public string actorId
+    public string kind
+    public string detail
+    public long when
+}
+public struct FeedLine {
+    public FriendEvent latest
+    public int count
+    public int thisWeek
+}
+function CopyEvent(FriendEvent e) -> FriendEvent {
+    return FriendEvent { actor = e.actor.Copy(), actorId = e.actorId.Copy(), kind = e.kind.Copy(), detail = e.detail.Copy(), when = e.when }
+}
+function Who(FriendEvent e) -> string_view { return if (e.actorId.Length() == 0) e.actor.AsStr() else e.actorId.AsStr() }
+// My own events left out; repeats (same person, kind and detail) made one line at the first one's place, holding the
+// newest, the count and how many were in the last 7 days.
+public function GroupFeed(List<FriendEvent> evs, string_view myId, string_view myName, long now) -> List<FeedLine> {
+    List<FeedLine> out = List<FeedLine>()
+    for (unsigned long i = 0; i < evs.Length(); i++) {
+        ref var e = evs.Get(i)
+        string_view aid = e.actorId
+        string_view actor = e.actor
+        if (myId.length > 0 && aid == myId) { continue }
+        if (aid.length == 0 && myName.length > 0 && actor == myName) { continue }
+        string_view who = Who(e)
+        bool week = e.when > 0 && now - e.when <= 604800
+        long same = -1
+        for (unsigned long k = 0; k < out.Length(); k++) {
+            ref var l = out.Get(k)
+            if (Who(l.latest) == who && l.latest.kind.Equals(e.kind) && l.latest.detail.Equals(e.detail)) {
+                same = k as long
+                break
+            }
+        }
+        if (same >= 0) {
+            ref var l = out.At(same as unsigned long)
+            l.count++
+            if (week) { l.thisWeek++ }
+            if (e.when > l.latest.when) { l.latest = CopyEvent(e) }
+            continue
+        }
+        out.Push(FeedLine { latest = CopyEvent(e), count = 1, thisWeek = if (week) 1 else 0 })
+    }
+    return out
+}
+
+// ---- Admin
+
+public function RankOf(List<string> badges) -> int {
+    int r = 0
+    for (unsigned long i = 0; i < badges.Length(); i++) {
+        string_view b = badges[i]
+        int v = if (b == "admin") 3 else if (b == "staff") 2 else if (b == "moderator") 1 else 0
+        if (v > r) { r = v }
+    }
+    return r
+}
+public function RankName(int r) -> string_view { return if (r >= 3) "Admin" else if (r == 2) "Staff" else if (r == 1) "Moderator" else "Player" }
+
+// ---- Parties: "[Party] <id>\n<from>"
+
+public function InviteBody(string_view partyId, string_view from) -> string {
+    string s = string("[Party] ")
+    s.Append(partyId)
+    s.PushByte(10)
+    s.Append(from)
+    return s
+}
+public function ParseInvite(string_view body, ref string partyId, ref string from) -> bool {
+    if (!Starts(body, "[Party] ")) { return false }
+    long nl = tb.FindByte(body, 10, 0)
+    string_view id = if (nl < 0) body.ByteRange(8, body.length) else body.ByteRange(8, nl as unsigned long)
+    from = if (nl < 0) string() else string(body.ByteRange(nl as unsigned long + 1, body.length))
+    unsigned long n = id.length
+    while (n > 0 && (id[n - 1] == 32 || id[n - 1] == 13)) { n-- }
+    partyId = string(id.ByteRange(0, n))
+    return n >= 32
+}
+
+// ---- Messages
+
+public function ClientIdField(string_view clientId) -> string {
+    if (!cd.IsClientId(clientId)) { return string() }
+    string s = string(",\"client_id\":\"")
+    s.Append(clientId)
+    s.PushByte(34)
+    return s
+}
+public function ClientIdColumnMissing(long status, string_view body) -> bool {
+    if (status != 400) { return false }
+    return tb.FindText(body, "client_id", 0) >= 0 && (tb.FindText(body, "PGRST204", 0) >= 0 || tb.FindText(body, "42703", 0) >= 0)
+}
+// Messages' own test (the receipts tables): 404, or a 400 naming 42P01, PGRST205 or "does not exist".
+public function MessagesMissingTable(long status, string_view body) -> bool {
+    if (status == 404) { return true }
+    if (status == 400) {
+        return tb.FindText(body, "42P01", 0) >= 0 || tb.FindText(body, "PGRST205", 0) >= 0 || tb.FindText(body, "does not exist", 0) >= 0
+    }
+    return false
+}
+public function ReceiptsSetupNote() -> string_view { return "Not set up on the server yet: the server owner must run docs/sql/chat_receipts.sql once." }
+
+public struct DirectMessage {
+    public long id
+    public string body
+    public long when
+    public bool mine
+    public bool edited
+    public long replyTo
+}
+function F(string_view o, string_view k) -> string { return sr.Field(o, k, sr.FIELD_NT) }
+function Iso(string_view t) -> long { return at.ParseIsoUtc(t) }
+// A messages row; any sender but `friendUid` is me.
+public function DmFromRow(string_view obj, string_view friendUid) -> DirectMessage {
+    string sender = F(obj, "sender")
+    string_view s = sender
+    return DirectMessage { id = Atol(F(obj, "id")), body = F(obj, "body"), when = Iso(F(obj, "created_at")), mine = !(s == friendUid),
+                           edited = F(obj, "edited").Equals(string("true")), replyTo = Atol(F(obj, "reply_to")) }
+}
+public struct GroupMessage {
+    public long id
+    public string body
+    public string sender
+    public string senderName
+    public long when
+    public bool mine
+    public bool edited
+    public long replyTo
+}
+public function GroupFromRow(string_view o, string_view mine) -> GroupMessage {
+    string sender = F(o, "sender")
+    string_view s = sender
+    bool isMine = mine.length > 0 && s == mine
+    return GroupMessage { id = Atol(F(o, "id")), body = F(o, "body"), sender = sender.Copy(),
+                          senderName = at.PublicName(F(o, "sender_name"), ""), when = Iso(F(o, "created_at")), mine = isMine,
+                          edited = F(o, "edited").Equals(string("true")), replyTo = Atol(F(o, "reply_to")) }
+}
+// "12 B", "1.5 KB", "2.0 MB", "1.25 GB" (printf's "%.1f" and "%.2f").
+public function HumanSize(unsigned long b) -> string {
+    string s = string()
+    if (b < 1024) {
+        s.AppendU64(b)
+        s.Append(" B")
+    } else if (b < 1048576) {
+        s.AppendFixed((b as double) / 1024.0, 1)
+        s.Append(" KB")
+    } else if (b < 1073741824) {
+        s.AppendFixed((b as double) / 1048576.0, 1)
+        s.Append(" MB")
+    } else {
+        s.AppendFixed((b as double) / 1073741824.0, 2)
+        s.Append(" GB")
+    }
+    return s
+}
+public function FileMessageBody(string_view name, unsigned long bytes, string_view url) -> string {
+    string s = string("[File] ")
+    s.Append(name)
+    s.Append(" (")
+    s.Append(HumanSize(bytes))
+    s.Append(") ")
+    s.Append(url)
+    return s
+}
+// std::filesystem::path(name).extension() with POSIX paths: the last part after a '/', from its last '.' (not a leading
+// one; "." and ".." have none).
+public function Extension(string_view name) -> string_view {
+    long slash = tb.FindLastByte(name, 47)
+    string_view f = if (slash < 0) name else name.ByteRange(slash as unsigned long + 1, name.length)
+    if (f == "." || f == "..") { return "" }
+    long dot = tb.FindLastByte(f, 46)
+    if (dot <= 0) { return "" }
+    return f.ByteRange(dot as unsigned long, f.length)
+}
+public function MimeFor(string_view name) -> string_view {
+    string e = string()
+    string_view x = Extension(name)
+    for (unsigned long i = 0; i < x.length; i++) {
+        unsigned char c = x[i]
+        e.PushByte(if (c >= 65 && c <= 90) c + 32 else c)
+    }
+    string_view ext = e
+    if (ext == ".png") { return "image/png" }
+    if (ext == ".jpg" || ext == ".jpeg") { return "image/jpeg" }
+    if (ext == ".gif") { return "image/gif" }
+    if (ext == ".webp") { return "image/webp" }
+    if (ext == ".bmp") { return "image/bmp" }
+    if (ext == ".pdf") { return "application/pdf" }
+    if (ext == ".txt" || ext == ".log" || ext == ".md") { return "text/plain" }
+    if (ext == ".json") { return "application/json" }
+    if (ext == ".zip") { return "application/zip" }
+    if (ext == ".wav") { return "audio/wav" }
+    if (ext == ".mp3") { return "audio/mpeg" }
+    if (ext == ".ogg") { return "audio/ogg" }
+    return "application/octet-stream"
+}
+
+// ---- Workshop
+
+public struct WorkshopItem {
+    public long id
+    public string title
+    public string author
+    public string description
+    public string kind
+    public string url
+    public long downloads
+    public string status
+    public string reviewNote
+    public string authorId
+    public bool reviewsLocked
+    public bool featured
+    public long created
+    public List<string> platforms
+    public string packageKind
+}
+public function NewItem() -> WorkshopItem {
+    List<string> p = List<string>()
+    p.Push(string("windows"))
+    return WorkshopItem { id = 0, title = string(), author = string(), description = string(), kind = string(), url = string(),
+                          downloads = 0, status = string("approved"), reviewNote = string(), authorId = string(),
+                          reviewsLocked = false, featured = false, created = 0, platforms = p, packageKind = string("windows_exe") }
+}
+public function IsPlatform(string_view p) -> bool { return p == "windows" || p == "android" || p == "ios" || p == "web" }
+// Can `platform` run the listing: a game naming it; off Windows, a data-folder game whose file is not an .exe.
+public function RunsOn(string_view kind, List<string> platforms, string_view packageKind, string_view url, string_view platform) -> bool {
+    if (!(kind == "game") || !IsPlatform(platform)) { return false }
+    bool named = false
+    for (unsigned long i = 0; i < platforms.Length(); i++) {
+        string_view p = platforms[i]
+        named = named || p == platform
+    }
+    if (!named) { return false }
+    if (platform == "windows") { return true }
+    bool exe = false
+    if (url.length >= 4) {
+        string_view t = url.ByteRange(url.length - 4, url.length)
+        exe = (t[0] == 46) && (t[1] | 32) == 101 && (t[2] | 32) == 120 && (t[3] | 32) == 101
+    }
+    return packageKind == "data" && !exe
+}
+// PublishFor's extra fields (",\"platforms\":[...],\"package_kind\":\"...\""), or "" with `why`.
+public function PlatformFields(List<string> platforms, string_view packageKind, string_view url, ref string why) -> string {
+    if (platforms.Length() == 0) {
+        why = string("Pick at least one platform.")
+        return string()
+    }
+    if (!(packageKind == "windows_exe") && !(packageKind == "data")) {
+        why = string("Unknown package kind.")
+        return string()
+    }
+    string list = string()
+    for (unsigned long i = 0; i < platforms.Length(); i++) {
+        string_view p = platforms[i]
+        if (!IsPlatform(p)) {
+            why = string("Unknown platform.")
+            return string()
+        }
+        if (!RunsOn("game", platforms, packageKind, url, p)) {
+            why = string("Phones and the web run only data-folder games (no Windows program): export the game as a data folder.")
+            return string()
+        }
+        if (list.Length() > 0) { list.PushByte(44) }
+        list.Append(sr.JStr(p, sr.JSTR_DROP_CR))
+    }
+    string s = string(",\"platforms\":[")
+    s.Append(list)
+    s.Append("],\"package_kind\":")
+    s.Append(sr.JStr(packageKind, sr.JSTR_DROP_CR))
+    return s
+}
+// okay::backend::supabase::routes::IsServerPublicObjectUrl: a public object in `bucket` on our own http(s) server, with
+// a path, no "..", no backslash, no white space, quotes, angle brackets, control bytes or DEL.
+public function IsServerPublicObjectUrl(string_view serverUrl, string_view bucket, string_view url) -> bool {
+    unsigned long n = serverUrl.length
+    while (n > 0 && serverUrl[n - 1] == 47) { n-- }
+    string_view s = serverUrl.ByteRange(0, n)
+    if (s.length == 0 || bucket.length == 0 || (!Starts(s, "https://") && !Starts(s, "http://"))) { return false }
+    string prefix = string(s)
+    prefix.Append("/storage/v1/object/public/")
+    prefix.Append(bucket)
+    prefix.PushByte(47)
+    if (url.length <= prefix.Length() || !Starts(url, prefix)) { return false }
+    if (tb.FindText(url, "..", 0) >= 0 || tb.FindByte(url, 92, 0) >= 0) { return false }
+    for (unsigned long i = 0; i < url.length; i++) {
+        unsigned char c = url[i]
+        if (c <= 32 || c == 34 || c == 39 || c == 60 || c == 62 || c == 127) { return false }
+    }
+    return true
+}
+// platforms / package_kind of one row (read as JSON); a row without them keeps the Windows defaults.
+public function ReadPlatforms(string_view obj, ref WorkshopItem w) {
+    js.Value v = js.Null()
+    string err = string()
+    bool ok = false
+    unsafe { ok = js.Parse(obj.Data()[0..obj.length], ref v, ref err) }
+    if (!ok || v.type != js.OBJECT) { return }
+    long p = js.Index(v, "platforms")
+    if (p >= 0) {
+        ref var pv0 = v.object.Get(p as unsigned long).value
+        if (pv0.type == js.ARRAY) {
+            List<string> list = List<string>()
+            for (unsigned long i = 0; i < pv0.array.Length(); i++) {
+                ref var e = pv0.array.Get(i)
+                if (e.type == js.STRING && IsPlatform(e.text)) { list.Push(e.text.Copy()) }
+            }
+            if (list.Length() > 0) { w.platforms = list }
+        }
+    }
+    long k = js.Index(v, "package_kind")
+    if (k >= 0) {
+        ref var kv = v.object.Get(k as unsigned long).value
+        if (kv.type == js.STRING && kv.text.Length() > 0) { w.packageKind = kv.text.Copy() }
+    }
+}
+// The listings of a PostgREST answer; a link is kept only when it is a file in our own 'workshop' bucket.
+public function ParseItems(string_view body, string_view serverUrl, bool review) -> List<WorkshopItem> {
+    List<WorkshopItem> out = List<WorkshopItem>()
+    List<string> objs = sr.SplitObjects(body, sr.SPLIT_GUARDED)
+    for (unsigned long i = 0; i < objs.Length(); i++) {
+        string_view obj = objs[i]
+        WorkshopItem w = NewItem()
+        w.authorId = sr.Field(obj, "author", sr.FIELD_JSON)
+        w.created = Iso(sr.Field(obj, "created_at", sr.FIELD_JSON))
+        if (review) {
+            w.status = sr.Field(obj, "status", sr.FIELD_JSON)
+            if (w.status.Length() == 0) { w.status = string("approved") }
+            w.reviewNote = sr.Field(obj, "review_note", sr.FIELD_JSON)
+            w.reviewsLocked = sr.Field(obj, "reviews_locked", sr.FIELD_JSON).Equals(string("true"))
+            w.featured = sr.Field(obj, "featured", sr.FIELD_JSON).Equals(string("true"))
+        }
+        w.id = Atol(sr.Field(obj, "id", sr.FIELD_JSON))
+        w.author = at.PublicName(sr.Field(obj, "author_name", sr.FIELD_JSON), "")
+        w.title = sr.Field(obj, "title", sr.FIELD_JSON)
+        w.description = sr.Field(obj, "description", sr.FIELD_JSON)
+        w.kind = sr.Field(obj, "kind", sr.FIELD_JSON)
+        w.url = sr.Field(obj, "storage_path", sr.FIELD_JSON)
+        if (!IsServerPublicObjectUrl(serverUrl, "workshop", w.url)) { w.url = string() }
+        w.downloads = Atol(sr.Field(obj, "downloads", sr.FIELD_JSON))
+        ReadPlatforms(obj, ref w)
+        if (w.title.Length() > 0) { out.Push(w) }
+    }
+    return out
+}
+
+// ---- Invites
+
+public struct GameInvite {
+    public long id
+    public string senderId
+    public string recipientId
+    public string senderName
+    public string kind
+    public string title
+    public string link
+    public string gameVersion
+    public string target
+    public string status
+    public long created
+    public long expires
+}
+public function NewInvite() -> GameInvite {
+    return GameInvite { id = 0, senderId = string(), recipientId = string(), senderName = string(), kind = string("game"),
+                        title = string(), link = string(), gameVersion = string(), target = string(), status = string("pending"),
+                        created = 0, expires = 0 }
+}
+public function CopyInvite(GameInvite g) -> GameInvite {
+    return GameInvite { id = g.id, senderId = g.senderId.Copy(), recipientId = g.recipientId.Copy(), senderName = g.senderName.Copy(),
+                        kind = g.kind.Copy(), title = g.title.Copy(), link = g.link.Copy(), gameVersion = g.gameVersion.Copy(),
+                        target = g.target.Copy(), status = g.status.Copy(), created = g.created, expires = g.expires }
+}
+
+// InviteState: 0 Pending, 1 Accepted, 2 Declined, 3 Cancelled, 4 Expired, 5 Ended.
+public const int INVITE_PENDING = 0
+public const int INVITE_ACCEPTED = 1
+public const int INVITE_DECLINED = 2
+public const int INVITE_CANCELLED = 3
+public const int INVITE_EXPIRED = 4
+public const int INVITE_ENDED = 5
+
+public struct InviteView {
+    public int state
+    public bool canAccept
+    public string text
+    public string sub
+}
+function NewView() -> InviteView { return InviteView { state = INVITE_PENDING, canAccept = false, text = string(), sub = string() } }
+
+// "less than a minute", "12 min", "2 h", "1 h 20 min".
+public function Left(long secs) -> string {
+    if (secs < 60) { return string("less than a minute") }
+    long m = secs / 60
+    long h = m / 60
+    string s = string()
+    if (h == 0) {
+        s.AppendI64(m)
+        s.Append(" min")
+        return s
+    }
+    s.AppendI64(h)
+    s.Append(" h")
+    if (m % 60 != 0) {
+        s.PushByte(32)
+        s.AppendI64(m % 60)
+        s.Append(" min")
+    }
+    return s
+}
+public function What(string_view kind, string_view title) -> string {
+    if (kind == "party") { return string("to their party") }
+    string s = string()
+    if (kind == "server") {
+        s.Append("to the server ")
+        s.Append(title)
+        return s
+    }
+    if (kind == "room") {
+        s.Append("to a room")
+        if (title.length > 0) {
+            s.Append(" in ")
+            s.Append(title)
+        }
+        return s
+    }
+    s.Append("to play ")
+    s.Append(if (title.length == 0) "a game" else title)
+    return s
+}
+function Status(GameInvite g, string_view s) -> bool {
+    string_view t = g.status
+    return t == s
+}
+// The card for `inv` at `now`; `seenKnown` and `senderLink` are the sender's presence (read, and its join link).
+public function ViewInvite(GameInvite inv, long now, bool seenKnown, string_view senderLink) -> InviteView {
+    InviteView v = NewView()
+    string who = if (inv.senderName.Length() == 0) string("A friend") else at.PublicName(inv.senderName, inv.senderId)
+    v.text = who.Copy()
+    v.text.Append(" invited you ")
+    v.text.Append(What(inv.kind, inv.title))
+    if (Status(inv, "accepted")) {
+        v.state = INVITE_ACCEPTED
+        v.sub = string("You accepted this invite.")
+        return v
+    }
+    if (Status(inv, "declined")) {
+        v.state = INVITE_DECLINED
+        v.sub = string("You declined this invite.")
+        v.text.Append(" (declined)")
+        return v
+    }
+    if (Status(inv, "cancelled")) {
+        v.state = INVITE_CANCELLED
+        v.text = string("This invite from ")
+        v.text.Append(who)
+        v.text.Append(" was withdrawn.")
+        return v
+    }
+    if (inv.expires > 0 && now >= inv.expires) {
+        v.state = INVITE_EXPIRED
+        v.text = string("This invite from ")
+        v.text.Append(who)
+        v.text.Append(" has expired.")
+        return v
+    }
+    jl.JoinLink mine = jl.Empty()
+    jl.JoinLink theirs = jl.Empty()
+    string_view kind = inv.kind
+    bool isJoin = kind == "game" && jl.Parse(inv.link, ref mine)
+    if (isJoin && seenKnown) {
+        if (!jl.Parse(senderLink, ref theirs) || !jl.SameSession(theirs, mine)) {
+            v.state = INVITE_ENDED
+            v.text = who.Copy()
+            v.text.Append(" is no longer in that match.")
+            v.sub = string("The invite is out of date.")
+            return v
+        }
+    }
+    v.state = INVITE_PENDING
+    v.canAccept = true
+    if (isJoin && seenKnown && jl.Full(theirs)) {
+        v.sub = string("The match is full (")
+        v.sub.AppendI64(theirs.players as long)
+        v.sub.PushByte(47)
+        v.sub.AppendI64(theirs.maxPlayers as long)
+        v.sub.Append(") right now.")
+    } else if (inv.expires > 0) {
+        v.sub = string("Expires in ")
+        v.sub.Append(Left(inv.expires - now))
+        v.sub.PushByte(46)
+    }
+    return v
+}
+// A chat invite with no record: only its age is known; older than 6 hours is expired.
+public function ViewLegacyInvite(string_view senderName, string_view title, long sent, long now) -> InviteView {
+    GameInvite g = NewInvite()
+    g.senderName = string(senderName)
+    g.title = string(title)
+    g.created = sent
+    g.expires = if (sent > 0) sent + 21600 else 0
+    InviteView v = ViewInvite(g, now, false, "")
+    if (v.state == INVITE_PENDING) {
+        v.sub = string("Sent ")
+        v.sub.Append(Left(now - sent))
+        v.sub.Append(" ago.")
+    }
+    return v
+}
+// The sender's own copy of the card.
+public function ViewSentInvite(GameInvite inv, long now, string_view recipientName) -> InviteView {
+    InviteView v = NewView()
+    string who = if (recipientName.length == 0) string("your friend") else at.PublicName(recipientName, inv.recipientId)
+    v.text = string("You invited ")
+    v.text.Append(who)
+    v.text.PushByte(32)
+    v.text.Append(What(inv.kind, inv.title))
+    if (Status(inv, "accepted")) {
+        v.state = INVITE_ACCEPTED
+        v.sub = who.Copy()
+        v.sub.Append(" accepted.")
+        return v
+    }
+    if (Status(inv, "declined")) {
+        v.state = INVITE_DECLINED
+        v.sub = who.Copy()
+        v.sub.Append(" declined.")
+        return v
+    }
+    if (Status(inv, "cancelled")) {
+        v.state = INVITE_CANCELLED
+        v.sub = string("You withdrew this invite.")
+        return v
+    }
+    if (inv.expires > 0 && now >= inv.expires) {
+        v.state = INVITE_EXPIRED
+        v.sub = string("This invite has expired.")
+        return v
+    }
+    v.state = INVITE_PENDING
+    if (inv.expires > 0) {
+        v.sub = string("Waiting for an answer ")
+        v.sub.PushByte(194)   // U+00B7 middle dot
+        v.sub.PushByte(183)
+        v.sub.Append(" expires in ")
+        v.sub.Append(Left(inv.expires - now))
+        v.sub.PushByte(46)
+    } else {
+        v.sub = string("Waiting for an answer.")
+    }
+    return v
+}
+
+public struct InviteCard {
+    public InviteView view
+    public bool fromRecord
+    public bool accept
+    public bool decline
+    public bool withdraw
+    public bool join
+    public string joinLabel
+}
+// One invite card in chat: `hasRec` and `rec` are the game_invites record the card's link names (none, or id 0: no
+// record).
+public function CardForInvite(string_view title, bool mine, string_view senderName, string_view recipientName, bool hasRec,
+                              GameInvite rec, long sent, long now, bool seenKnown, string_view senderLink) -> InviteCard {
+    InviteCard c = InviteCard { view = NewView(), fromRecord = false, accept = false, decline = false, withdraw = false, join = false,
+                                joinLabel = string() }
+    if (hasRec && rec.id > 0) {
+        c.fromRecord = true
+        if (mine) {
+            c.view = ViewSentInvite(rec, now, recipientName)
+            c.withdraw = c.view.state == INVITE_PENDING
+        } else {
+            GameInvite g = CopyInvite(rec)
+            if (g.senderName.Length() == 0) { g.senderName = string(senderName) }
+            c.view = ViewInvite(g, now, seenKnown, senderLink)
+            c.accept = c.view.canAccept
+            c.decline = c.view.canAccept
+        }
+        return c
+    }
+    if (mine) {
+        c.view.text = string("You sent an invite ")
+        c.view.text.Append(What("game", title))
+        if (sent > 0) {
+            c.view.sub = string("Sent ")
+            c.view.sub.Append(Left(now - sent))
+            c.view.sub.Append(" ago.")
+        }
+        return c
+    }
+    c.view = ViewLegacyInvite(senderName, title, sent, now)
+    c.join = true
+    c.joinLabel = string(if (c.view.state == INVITE_EXPIRED) "Try to join" else "Join game")
+    return c
+}
+
+// A pair of a key and a text (the C++'s std::map<long, std::string> and std::map<std::string, std::string>).
+public struct IdText {
+    public long id
+    public string text
+}
+public struct KeyText {
+    public string key
+    public string text
+}
+// Events for invites I sent that were pending last time (`known`) and are now accepted or declined, oldest first.
+public function AnsweredInviteEvents(List<GameInvite> sent, List<IdText> known, List<KeyText> names) -> List<cd.Event> {
+    List<cd.Event> out = List<cd.Event>()
+    unsigned long i = sent.Length()
+    while (i > 0) {
+        i--
+        ref var g = sent.Get(i)
+        long k = -1
+        for (unsigned long j = 0; j < known.Length(); j++) {
+            if (known[j].id == g.id) {
+                k = j as long
+                break
+            }
+        }
+        if (k < 0) { continue }
+        string_view was = known[k as unsigned long].text
+        if (!(was == "pending")) { continue }
+        if (!Status(g, "accepted") && !Status(g, "declined")) { continue }
+        string_view name = ""
+        for (unsigned long j = 0; j < names.Length(); j++) {
+            if (names[j].key.Equals(g.recipientId)) {
+                name = names[j].text
+                break
+            }
+        }
+        string who = at.PublicName(name, g.recipientId)
+        cd.Event e = cd.NewEvent(3)
+        e.fromUid = g.recipientId.Copy()
+        e.fromName = who.Copy()
+        e.peerUid = g.recipientId.Copy()
+        e.inviteId = g.id
+        e.text = who.Copy()
+        e.text.Append(if (Status(g, "accepted")) " accepted" else " declined")
+        e.text.Append(" your invite ")
+        e.text.Append(What(g.kind, g.title))
+        e.text.PushByte(46)
+        out.Push(e)
+    }
+    return out
+}
+public function InviteAnswerOk(string_view a) -> bool { return a == "accepted" || a == "declined" || a == "cancelled" }
+public function InviteAnswerText(string_view a) -> string {
+    if (a == "accepted") { return string("Invite accepted.") }
+    if (a == "declined") { return string("Invite declined.") }
+    if (a == "cancelled") { return string("Invite withdrawn.") }
+    if (a == "expired") { return string("This invite has expired. Ask for a new one.") }
+    if (a == "gone") { return string("This invite is no longer there.") }
+    if (Starts(a, "already_")) {
+        string s = string("This invite was already ")
+        s.Append(a.ByteRange(8, a.length))
+        s.PushByte(46)
+        return s
+    }
+    string tagged = string("okay_rule:")
+    tagged.Append(a)
+    int r = pv.ParseRule(tagged)
+    if (r != pv.RULE_NONE && r != pv.RULE_UNKNOWN) { return string(pv.RuleText(r)) }
+    return string("The invite could not be answered. Try again.")
+}
+// Events for invites newer than `seenId` still worth showing (pending, not expired), oldest first.
+public function InviteEventsSince(List<GameInvite> invites, long seenId, long now) -> List<cd.Event> {
+    List<cd.Event> out = List<cd.Event>()
+    unsigned long i = invites.Length()
+    while (i > 0) {
+        i--
+        ref var g = invites.Get(i)
+        if (g.id <= seenId) { continue }
+        InviteView v = ViewInvite(g, now, false, "")
+        if (!v.canAccept) { continue }
+        cd.Event e = cd.NewEvent(2)
+        e.fromUid = g.senderId.Copy()
+        e.fromName = at.PublicName(g.senderName, g.senderId)
+        e.text = v.text.Copy()
+        e.peerUid = g.senderId.Copy()
+        e.inviteId = g.id
+        out.Push(e)
+    }
+    return out
+}
+
+// The friend fields "Join game" looks at.
+public struct FriendView {
+    public string id
+    public string username
+    public string display
+    public string status
+    public bool online
+    public string sessionCode
+}
+public struct JoinCheck {
+    public bool ok
+    public jl.JoinLink link
+    public string text
+    public string bareCode
+}
+public function CheckJoinFriend(FriendView f, bool blocked) -> JoinCheck {
+    JoinCheck c = JoinCheck { ok = false, link = jl.Empty(), text = string(), bareCode = string() }
+    string name = if (f.display.Length() == 0) at.PublicName(f.username, f.id) else f.display.Copy()
+    if (blocked) {
+        c.text = string("You can't join ")
+        c.text.Append(name)
+        c.text.Append(": one of you blocked the other.")
+        return c
+    }
+    string_view st = f.status
+    if (!(st == "accepted")) {
+        c.text = string("You can only join friends' games. Add ")
+        c.text.Append(name)
+        c.text.Append(" as a friend first.")
+        return c
+    }
+    if (!f.online) {
+        c.text = name.Copy()
+        c.text.Append(" is offline.")
+        return c
+    }
+    if (f.sessionCode.Length() == 0) {
+        c.text = name.Copy()
+        c.text.Append(" isn't in a game you can join right now.")
+        return c
+    }
+    if (!jl.Parse(f.sessionCode, ref c.link)) {
+        c.bareCode = f.sessionCode.Copy()
+        c.text = name.Copy()
+        c.text.Append(" uses an older launcher: copy the session code ")
+        c.text.Append(f.sessionCode)
+        c.text.Append(" and join with it in the game.")
+        return c
+    }
+    if (jl.Full(c.link)) {
+        c.text = name.Copy()
+        c.text.Append("'s match is full (")
+        c.text.AppendI64(c.link.players as long)
+        c.text.PushByte(47)
+        c.text.AppendI64(c.link.maxPlayers as long)
+        c.text.Append(").")
+        return c
+    }
+    c.ok = true
+    return c
+}
+
+public function ValidKind(string_view k) -> bool { return k == "game" || k == "party" || k == "server" || k == "room" }
+public function InvitesSetupNote() -> string_view { return "Not set up on the server yet: the server owner must run docs/sql/chat_invites.sql once." }
+function J(string_view s) -> string { return sr.JStr(s, sr.JSTR_FULL) }
+// The invite request (Invites::SendBody) without an expiry: the C++ adds "expires_at" from the clock when the invite
+// has one (expires > created > 0); this port leaves that part to the caller.
+public function SendBody(string_view recipientUid, GameInvite inv) -> string {
+    string j = string("{\"recipient\":")
+    j.Append(J(recipientUid))
+    j.Append(",\"kind\":")
+    j.Append(J(inv.kind))
+    j.Append(",\"title\":")
+    j.Append(J(Cut(inv.title, 120)))
+    j.Append(",\"link\":")
+    j.Append(J(inv.link))
+    j.Append(",\"game_version\":")
+    j.Append(J(Cut(inv.gameVersion, 40)))
+    j.Append(",\"target\":")
+    j.Append(J(inv.target))
+    j.PushByte(125)
+    return j
+}
+function FD(string_view o, string_view k) -> string { return sr.Field(o, k, sr.FIELD_DECODE) }
+public function FromRow(string_view o) -> GameInvite {
+    GameInvite g = NewInvite()
+    g.id = Atol(FD(o, "id"))
+    g.senderId = FD(o, "sender")
+    g.recipientId = FD(o, "recipient")
+    g.kind = FD(o, "kind")
+    g.title = FD(o, "title")
+    g.link = FD(o, "link")
+    g.gameVersion = FD(o, "game_version")
+    g.target = FD(o, "target")
+    g.status = FD(o, "status")
+    g.created = Iso(FD(o, "created_at"))
+    g.expires = Iso(FD(o, "expires_at"))
+    return g
+}
+// An RPC's text answer without its JSON quotes (line ends and spaces at the end dropped first).
+public function RpcAnswer(string_view body) -> string {
+    unsigned long n = body.length
+    while (n > 0 && (body[n - 1] == 10 || body[n - 1] == 32)) { n-- }
+    string_view b = body.ByteRange(0, n)
+    if (b.length >= 2 && b[0] == 34 && b[b.length - 1] == 34) { return string(b.ByteRange(1, b.length - 1)) }
+    return string(b)
+}

@@ -9365,6 +9365,142 @@ window messages and Shell_NotifyIcon; the C standard's descriptions of the integ
 no other project's code. **Possible IP conflicts:** none found (the cursor ids, scan codes and message numbers are
 interface facts from public documentation, as in the C++).
 
+## 110. Platform layer port, step 2: the community request builders and answer readers, privacy, chat delivery, the text filter, the HTTP cache rules, battery saving, the app lifecycle (2026-12-08)
+
+The second step of the "Platform layer and windowing" row (`docs/status/okayscript_migration.md`), from note 109's "Next"
+list in its order: the pure text and JSON parts of the online-service headers first, then the chat, filter and cache rules,
+then the small Mobile and Windows rules. Comparative, as step 1: nothing is switched on in the engine.
+
+**What the community headers hold.** Their pure parts are of three kinds. (1) `Account/AccountDetail.hpp`'s text helpers,
+used by every header and the backend. (2) Each header's own row helpers: `SplitObjects`, `Field` and `JStr` are copied into
+Admin, Forums, Friends, Messages, Parties, Profiles, Servers and Workshop, and the copies differ: Admin's `SplitObjects`
+counts a `}` with nothing open (the depth goes below 0); Friends reads a string with `JsonReadString` (every escape, `\u`
+as UTF-8), Admin, Forums, Messages and Servers read only `\n` and `\t`, Parties only `\n`, Profiles skips any white space
+and trims the value, Workshop parses the row as JSON and writes a number with `%.17g`; Friends' `JStr` is
+`okay::json::Escape`, the others drop `\r` (Parties also leaves a tab raw). Each port follows its own C++ (note 109), so the
+differences are kept as a "kind" argument (`FIELD_NT`, `FIELD_DECODE`, `FIELD_N`, `FIELD_PROFILES`, `FIELD_JSON`;
+`JSTR_FULL`, `JSTR_DROP_CR`, `JSTR_PARTIES`; `SPLIT_GUARDED`, `SPLIT_ADMIN`) named after the headers that use them, and
+the test compares every header's copy with its kind. Making the C++ copies one is a separate decision (it changes what
+damaged rows read as); listed below. (3) Builders and readers callable without the network: the static and free functions.
+Readers that sit inside a network call (Forums', Servers' and Profiles' row loops, most of Messages) are not reachable
+without a server; they are listed for a later split into pure readers.
+
+**Modules** in `okayscript/engine/platform/`, each with a C interface:
+
+- **`account_text.okay`**: `PublicName`, `JsonEscape`, `JsonReadString`, `JsonField`, `JsonStringArray`,
+  `JsonFieldValues`, `JsonNumberValues`, `ParseIsoUtc`, `PercentEncode`, `PlainNetReason` (the WinHTTP codes, our own
+  client's error names, "?..." parts cut, 160 bytes), `NotReachedMessage`, `ChooseServerUrl`. Not ported: SHA-256, HMAC,
+  PBKDF2, the password records, OS random bytes (rule 18) and the file writes.
+- **`social_rows.okay`**: the row helpers above with their kinds; Profiles' `RawField`, `FlatObject`, `Array`; `Trim`,
+  `Upper`, `Url`.
+- **`privacy.okay`**: `Privacy.hpp` but `ProfilesGet` (a network read): the missing-table test, the `okay_rule:` refusals
+  and their sentences, the settings JSON both ways, the offline block-list changes (`QueueOp`, `ApplyPending` on a sorted
+  set, `EncodeOp`, `DecodeOp`) and the old list's move.
+- **`social.okay`**: Friends' `GroupFeed`; Admin's `RankOf`, `RankName`; Parties' invite message; Messages' client-id
+  field and missing-column test, its own missing-table test, `DmFromRow`, `GroupFromRow`, `HumanSize` (`%.1f`, `%.2f`
+  through `AppendFixed`), `FileMessageBody`, `MimeFor` (POSIX path rules for the extension: the file names are local ones,
+  and Windows' `\` and drive letters are where the C++ itself differs by platform); Workshop's `IsPlatform`, `RunsOn`,
+  `PlatformFields`, `ReadPlatforms`, `ParseItems` with `IsServerPublicObjectUrl` (from `Backend/SupabaseRoutes.hpp`);
+  Invites' cards (`ViewInvite`, `ViewLegacyInvite`, `ViewSentInvite`, `CardForInvite`), answers, events, `CheckJoinFriend`,
+  `ValidKind`, `SendBody` (without its expiry, which the C++ reads from the clock), `FromRow`, `RpcAnswer`.
+- **`chat_delivery.okay`**: `ChatDelivery.hpp` but `MakeClientId` (the C++'s seeded generator): client ids, retries, the
+  "okaychatq1" queue file, `MergeById` and `OldestId` (for a row of an id and a text), the scroll rule, unread counts,
+  pictures and file messages, badges, the link rules (with the C++'s quirk kept: `strchr` finds a zero byte, so a link may
+  hold one), `CheckOutgoing` (characters counted with `engine.core.utf8`), the event.
+- **`text_filter.okay`**: `TextFilter.hpp`; the player's list goes in and out as text (`LoadUserText`, `SaveUserText`),
+  the files stay C++.
+- **`http_cache.okay`**: `HttpCache.hpp`'s record text, Cache-Control, and `ResponseCache::Get`'s rules over a list in
+  memory: the key (the C++'s SHA-256 of the address and headers) and the network answer are inputs, the clock an argument,
+  and Get says what it would have asked (the conditional headers). Eviction by age, then sequence, the new entry last.
+- **`mobile.okay`**: `MobilePower.hpp`'s `DecidePower`; `Lifecycle.hpp`'s state machine (sizes through step 1's
+  `DipsToPixels`), `LifecycleEvents` and `AppRunState`.
+- **`desktop.okay`** (extended): `Win32Messages.hpp` (the click counter across the 32-bit message time wrap, `SC_KEYMENU`,
+  `WM_MENUCHAR`) and `BmpWriter.hpp` (both encoders).
+- **`okayscript/engine/net/join_link.okay`**: `Net/JoinLink.hpp`, which the invite cards and the join check read (its home is
+  the Networking row's folder).
+
+**C interfaces.** The community, chat, filter and cache modules are many functions of short texts, so their `*_c.okay`
+files are one call by number each (`okay_platform_social_call`, `okay_platform_chat_call`, and with a handle
+`okay_platform_text_filter_call`, `okay_platform_http_cache_call`); inputs and answers are fields framed as
+`<length>:<bytes>` by the new `engine.platform.c_fields` (any byte may be in a text, which damaged inputs need;
+`debug_util`'s `Records` / `Fields` use separator bytes). Listed in `docs/engine/shared_code.md`. `mobile_c.okay` and the
+desktop additions are plain functions, as in step 1. A switch in the engine would give each function its own entry.
+
+**C++ fixed first** (the brief's rule: a platform-dependent number reader is fixed before it is compared; `-fsyntax-only`
+with g++ and MinGW, and compiled into the tests): the community headers read numbers with `std::atol` and `std::atoi` (in
+74 places), their eight copies of `ParseIso` used `sscanf` and `timegm` / `_mkgmtime` (Windows' `_mkgmtime` refuses what
+`timegm` normalises, and both differ from the hand-counted reader on damaged times), `JsonNumberValues` used `std::stol`
+(32-bit `long` on Windows), ChatDelivery's queue reader `strtol`, HttpCache's record reader `std::stoll`. Now: a new
+`okay::numparse::Atol` (strtol held to this platform's `long`), `Atoi`, `ReadLong`, and `ParseIsoUtc` for every
+`ParseIso`. Server times with a space for the T now read (PostgREST may send either); a time that is not one reads as 0
+everywhere. Tests: `tests/test_number_parse.cpp` (Atol by hand and against glibc's `atol`) and `tests/test_friends_json.cpp`
+(good, zoned and damaged times; three of its checks failed before). `HttpCache.hpp`'s max-age reader kept multiplying a
+`long long` along a run of digits it had already refused (overflow, undefined behaviour); it now stops counting there. The
+compare runs these on the C++ side, so the C++ and the port agree on the fixed readers. `MatchResults.hpp` (Networking) keeps
+its own copy of the old `ParseIso`; listed.
+
+**Results** (`tests/okayscript_compare/interop/platform_social_compare.cpp`, `platform_chat_compare.cpp`,
+`platform_mobile_compare.cpp`, new sections of `platform_desktop_compare.cpp`): 2,818,429 community answers: 60,000 names and
+escapes; 150,000 JSON-reader calls on PostgREST answers built from rows of every field the headers read (strings with every
+escape, numbers past a long, nested objects and arrays, braces in strings) and damaged; 280,000 times, encodings, reasons and
+server addresses; 900,000 row-helper calls against each header's own copy; 446,000 privacy checks with 6,000 block-list
+sessions; 240,000 join-link checks (15,149 links read); 368,000 feed, rank, party and message checks; 80,000 workshop
+checks (7,951 listings read); 294,429 invite checks. 952,725 chat, filter and cache answers: 325,000 client-id, retry and
+queue-file checks (16,540 queued messages read back from damaged files), 60,000 history, scroll and unread checks, 360,000
+picture, file, link and limit checks, 88,078 filter answers over 2,000 sessions (14,865 texts refused; the player's list
+read and written through real files on the C++ side), 119,647 cache answers: 30,000 record and Cache-Control checks and
+600 sessions of 25 steps where the C++ `ResponseCache` works on a folder of files with a scripted network and clock and the
+port on its list, compared after every step (the answer, the conditional headers asked, and every stored record's text).
+450,000 mobile answers (200,000 power decisions, 4,000 lifecycle sessions of 40 steps, 3,000 run-state sessions),
+220,001 window-message checks (10,359 double clicks) and 3,000 BMP files. 0 differences. Run as linux-x64 objects, as a
+shared library and as windows-x64 code through the stand-ins; the four programs linked for windows-x64 by MinGW and checked
+by `check_pe` (not run; `interop_windows.sh` now also links WinHTTP's import library, which `HttpCache.hpp`'s seam needs);
+the linux-arm64 objects build (not run). Random draws are one per statement (the ARM64 trap of note 105).
+
+**Planted bugs.** 23 one-line changes: the seconds' limit of a time, the reason's 160 bytes, Parties' tab escape, Admin's
+unguarded `}`, the join link's 13 digits, the rule word's end, the minute of `Left`, Workshop's `.exe` test, the zero byte
+of a link, the retry delay's cap, the endings' shortest word, the joined single letters, the freshness edge, the eviction
+order, the max-age's 12 digits, the file size's last byte, `DecidePower`'s critical heat, the suspend deadline's 500 ms,
+`Resuming` from Inactive, the frame-clock reset, the double-click gap, the BMP's channel order, `SC_KEYMENU`'s mask. 21
+caught; four of them only after stronger inputs (13-digit counts with a cap past 13 digits, invites sent exactly a minute
+ago, two-letter user words, cache steps in the same second). Two change no answer: the retry cap at 6 tries instead of 5
+(2 << 5 is 64, held to 60 either way) and the deadline test at `>= 500` (500 - 500 is 0 either way).
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C interfaces): a text through the filter 1.5x the C++
+time, a 200-row message page split and read 4.8x, a 200-message queue file 5.2x, a join link 6.9x. Most of the gap is
+the call-by-number framing at the C boundary (each answer is written as fields and read back by the C++); not tuned.
+
+**Language and library gaps found** (worked around; the compiler and library not changed, so the wiki is unchanged):
+(1) no `\x..` escape in a string (notes 106 and 109): `PushByte` for the middle dot; (2) `string.Slice` asks for UTF-8
+character boundaries and panics inside a character: byte work uses `ByteRange` (a trap more than a gap: the port's first
+run panicked on a JSON escape); (3) no ordered map or set (`std::map`, `std::set`): sorted `List`s with a binary search
+(`privacy.SetInsert`, `chat_delivery.PeerSet`); (4) no float-to-bits builtin: a pointer cast in `unsafe`; (5) as in
+note 109, `ref var` from `List.Get` reads only (`At` to change); (6) checked integer arithmetic panics where the C++ wraps
+or has undefined behaviour (HttpCache's max-age, found this way; `+%`, `-%`, `*%` where the C++ wraps on purpose:
+unsigned times, BMP sizes).
+
+**Still C++, and why.** Everything of note 109's list; the network calls of every community header (OkayBackend's
+Database and Storage), `MakeClientId`'s generator, the clock in `SendBody`'s expiry, the files of the cache and the filter,
+SHA-256 for the cache key (rule 18).
+
+**Not done** (next steps): `ProjectSync`'s plans (hashes as inputs), `MobileSettings.cpp`, `Mobile.cpp`'s rules,
+`SuspendSave`, the row readers inside Forums', Servers', Profiles' and Notifications' network calls (a split into pure
+readers first), `TestSessions` (its header reaches `shared/OfficialGame.hpp`, outside the interop include path), `PlayFab`,
+`PullAudio`, `AudioPump`, `WebInput`, `Win32PadIdentity`, `Win32XInput`, `HardwareModel.cpp`, `TrianglePainter.cpp`,
+`Fetch`'s redirect loop; making the headers' row-helper copies one (an owner-visible change for damaged rows); the same
+`ParseIso` fix in `Net/MatchResults.hpp`; switches in the engine. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/Platform/Account/AccountDetail.hpp`, `Privacy.hpp`, `Friends.hpp`,
+`Admin.hpp`, `Forums.hpp`, `Messages.hpp`, `Parties.hpp`, `Profiles.hpp`, `Servers.hpp`, `Workshop.hpp`, `Invites.hpp`,
+`ChatDelivery.hpp`, `TextFilter.hpp`, `HttpCache.hpp`, `MobilePower.hpp`, `Lifecycle.hpp`, `BmpWriter.hpp`,
+`engine/src/Platform/Win32Messages.hpp`, `engine/include/okay/Net/JoinLink.hpp`, `Backend/SupabaseRoutes.hpp`), itself
+written from RFC 8259, RFC 3629, RFC 3986, RFC 4122, RFC 9111 and RFC 7232, the BMP file format description, Microsoft's
+documentation of WM_SYSCOMMAND, WM_MENUCHAR, GetDoubleClickTime and the WinHTTP error codes, Apple's App Review guideline
+1.2, the platforms' public app-lifecycle documentation, and our SQL rules (`docs/sql/`); the C standard's descriptions of
+strtol, atol and atoi. Our own code; no other project's code. The filter's word list is the engine's own (written for it,
+not a third-party list). **Possible IP conflicts:** none found (WinHTTP error numbers and window-message numbers are
+interface facts from public documentation, as in the C++).
+
 ## 111. Audio port, step 2: the FLAC decoder (2026-12-08)
 
 The next step of the "Audio" row (`docs/status/okayscript_migration.md`): `engine/src/Audio/FlacDecoder.cpp` and its
@@ -9652,3 +9788,120 @@ resolution) and 8.3 (TMPDIR); the Filesystem Hierarchy Standard 3.0 (/tmp); Linu
 futex(2); Microsoft's pages "File path formats on Windows systems", GetTempPath2W and CreateFileW (CREATE_NEW). Our own
 code; no other project's code. **Possible IP conflicts:** none found. PCG32 is a published algorithm (we know of no patent on it;
 unverified); its reference numbers are used only as test data.
+
+## 112. Language gaps from the ports, part 3: `~` on vectors, `\xHH`, `repeat`, views of a sibling field, float literals, `1.2.3`, polymorphic recursion (2026-12-08)
+
+Owner, 2026-12-08: "Just focus on expanding okayscript we will port once it's done". The gaps the recent ports wrote
+down (notes 101, 106, 109) and the syntax tracker's point 6, closed in the native compiler (`okayscript/native/`).
+The script VM is not changed. Native programs on linux-x64, linux-arm64 and windows-x64.
+
+Two of the five asked for were already closed by note 82 (2026-12-06), and nothing more was needed there: `~x` on every
+integer type with folded constants (`run/bit_not`), and the `for i in 0..fx.LINES {` head
+(`run/for_range_qualified/`, `bad/for_head_struct_literal*`). `if`, `while`, `switch`, `match` and `foreach` keep
+their condition in parentheses, so the clash cannot happen there. What was left of `~` is below.
+
+- **`~` on integer SIMD vectors.** The integer vector types have `&`, `|` and `^` (note 61), and `~v` was OS2012
+  pointing to `v.Not()`. Now `~v` is `v.Not()`: every bit of every lane turned around, the result of `v`'s type, the same
+  vector instruction (the checker marks the unary node as the vector operation `kVNot`, which the lowering already
+  had). A float vector stays OS2012 (its message points to `T.FromBits`). Vectors are not constants, so nothing folds.
+- **`\xHH` escapes.** In a string (normal or interpolated) `\x` and exactly two hex digits (either case) put that one
+  byte in the text. `\x00` to `\x7F` are the ASCII characters, as `\u{0}` to `\u{7F}`. `\x80` to `\xFF` are single
+  bytes, not characters: `"\xFF"` is one byte, `"\u{FF}"` is two (UTF-8 of U+00FF). So a string with them is UTF-8
+  only when its bytes form whole sequences (`"caf\xC3\xA9" == "café"`); the compiler does not check that, as C does
+  not, because the use is binary data written as text (a file signature, `"\x89PNG\r\n\x1a\n"`; note 106's and 109's
+  ports wrote these with `PushByte`). A `char` holds a Unicode scalar value, so in a character literal only `\x00` to
+  `\x7F` are allowed; `'\xE9'` is OS1001 and says to write `'\u{E9}'`. Fewer than two hex digits is OS1001 ("`\x`
+  needs two hex digits, as in \x41"), at the literal's position as the other escape errors are (inside an interpolated
+  string, at the escape). Rust's rule is the same for characters; for strings Rust refuses `\x80` and up, which would
+  leave binary text no way in, so the byte is kept as in C. The escape is read in `ReadEscape` (`ModuleParser.cpp`),
+  which now says whether the value is a raw byte; the shared lexer (`okayscript/src/Lexer.cpp`) is not changed (it
+  reads `\x` as `x` and the native compiler reads the literal again from the source, as for `\u{..}`). The OkayScript
+  lexer (`selfhost/lexer.okay`, note 27) got the same rule, and the self-hosting comparison's random pieces
+  (`tests/selfhost/lexdump.cpp`) gained `\x` strings and characters, good and bad, so the two lexers are compared on
+  them.
+- **`repeat N { }` and `repeat { } until (c)`** (owner point 6). The tracker named the two forms without a shape; the
+  shape chosen: the count form takes any whole-number expression, worked out once before the first round, and zero or a
+  negative count runs the block no time; the `until` form runs the block, then stops once the condition is true (so at
+  least once), the condition in parentheses as `while (c)` and `do .. while (c)` have it. Both need a block. The parser
+  makes them into loops the checker already has, so they add no new code below it and cost what those cost:
+  `repeat N { B }` is `for $repeatK in 0..N { B }` (a hidden name with `$`, which no program name has; the range's
+  type rules, so `N` may be any integer type), and `repeat { B } until (C)` is `do { B } while (!(C))` (`continue`
+  goes to the condition, `break` leaves). The count is read with note 82's head rule (`noStructAt_`): a `{` after it
+  starts the block, and a struct literal goes in parentheses (OS1002 says so). Messages name the form: a count that
+  is not a whole number is OS2002 "`repeat` needs a whole number of times, found double", a condition that is not a
+  bool OS2012 "`until` needs a bool condition, found int", a missing `until` OS1002. `repeat` and `until` are not
+  reserved: `repeat` starts a loop only at the start of a statement followed on its line by `{`, a number, a name, `-`,
+  `~`, or `( .. )` that a `{` follows (so `int repeat`, `repeat += 1`, `repeat++`, `e.repeat`, `repeat(x)` are as
+  before; the engine ports use `repeat` as a field and a local). The language server offers both words. The script VM
+  still refuses `repeat` (since 2026-12-04, "not in OkayScript yet"); its parser's comment guessed `repeat until (c)
+  { }`, and the VM should take the native shape when it gets the loop (point 13, one syntax), so point 6 stays
+  **Incomplete**.
+- **A method on one field given a view of a sibling field** (OS2049, OS2155). `r.dec.Open(r.bytes.Items())` was
+  refused: `r.dec` is lent to be changed (`ref this`), and the argument names `r`, so the call check (note 98's
+  `ExclusiveCheck`) said "`r` is lent to be changed in this call, so it cannot be used again in it", and the view check
+  (`ViewCallCheck`) said the view "looks into `r`, which the same call may change". Both now ask whether the argument
+  reaches the variable only through places apart from the lent one (`UsesOnlyApart`): every use of `r` inside the
+  argument is a chain of struct fields and array items (no class object crossed, a method's receiver counted as the
+  place it is called on) that note 98's `Compare` finds apart from the lent place (different fields, array items at
+  different constant indexes). Then nothing the call changes can move the bytes the view looks at, nor change what the
+  argument reads, and the call is allowed. The lent place must itself be in the variable's own storage (`OwnRoot`,
+  not a `ref` local, not through a List item or a class object). Refused as before: the same field or one inside the
+  other (`r.dec.Open(r.dec.buf.Items())`), array items at indexes not known while compiling, anything through a class
+  object (two fields can refer to one object), a lambda or a `match` value that names the variable, and a view taken
+  first into a local (`var v = r.bytes.Items()` then `r.dec.Open(v)`, OS2155). That last one is the design left: a
+  view local keeps the variables it looks into (`VarInfo::viewRoots`, whole variables), so the checker cannot tell
+  that `v` looks only into `r.bytes`. The step is to keep, per root, the place it was taken from (a `Loc`, note 98)
+  and to end the view only on a change of a place that is not apart from it (both the "changed in this call" check and
+  the "changed, then used" check at `ExprKind::Name`); a place that is not known stays the whole variable, so nothing
+  that is refused now becomes allowed by accident. It touches every place that adds a view root (assignments, calls,
+  `ref` results, lambdas), so it was left for its own change.
+- **A float literal beside a whole number** (found by the language audit; silent wrong answers). In `+ - * / % & | ^`
+  with a literal on one side, the checker checked the literal as the other side's type and took that type, without
+  looking at what the check gave: `7.5 % 2` printed 1, `9.9 % 4` 1, `long a = 2; 7.5 % a` 0, `7.5 & 2` 1, and
+  `7.5 + a` printed 4620130267728707586 (the double's bits added as a long). (`7.5 + 2` was right: arithmetic on
+  literals alone is folded as a float constant.) Now (`FloatLiteralSide` in `Check.cpp`): beside an integer variable
+  it is the mix two variables give, OS2012 "`%` mixes long and double: convert one side with `as`"; beside a
+  whole-number literal the operation is a double one, so `%` and the bit operators give OS2012 "`%` needs integers,
+  found double", the rule `7.5 % 2.0` and `double % double` already had (refused, not computed: there is no `%` on
+  floats in the language; the remainder of floats is `math.Fmod`).
+- **Numbers with more than one `.`** (the same audit). The shared lexer reads digits and dots as one number, so
+  `print(1.2.3.4)` printed 1.2 and `double x = 1.2.3` was 1.2 in compiled programs (the script VM already refused
+  them). `SplitRanges` (`ModuleParser.cpp`), after it has split the ranges (`0..3`), refuses a number text with more
+  than one `.` with OS1001 "'1.2.3' is not a number (more than one '.')", the VM's words, at the number. A text that
+  starts with `.` follows a value (`t.0.1`, a tuple's items) and is left to the parser. `0...3` and `1.2..3` (a float
+  range) are refused the same way. `selfhost/lexer.okay` has the same rule (the self-hosting comparison checks it).
+- **Polymorphic recursion in generics** (tracker rows T-50, C-17). A generic function that calls itself with a type one
+  level bigger each time (`Deep<T>` calling `Deep(W<T> { inner = value }, n - 1)`) needs a new instance per depth, and
+  `okayscript check` (and the language server, which runs the same checker) never ended. Before each call instantiates
+  a generic function, `InstanceDepthCheck` measures how deeply its type arguments nest (type arguments of struct and
+  enum instances, element types of pointers, arrays and slices, function parameter and result types); more than 32
+  levels (`kMaxInstanceDepth`) is OS2240 at the call, naming the function and the first three instances made
+  (`Deep<int> -> Deep<W<int>> -> Deep<W<W<int>>> -> ...`). It stops in about 0.1 s, also through `okayscript lsp`
+  (checked by hand with a didOpen request). Real code nests a few levels; a recursion whose type does not grow makes
+  one instance and is not affected. A generic struct whose field names a bigger instance of itself
+  (`struct W<T> { Box<W<W<T>>>? next }`) does not hang: it is OS2018 "struct W<int> contains itself" (tried by hand,
+  not made a test). Not added: a cap on the total number of instances was not added
+  (the depth is what grows in this shape).
+- **Tests** (written before the code; not run against an unchanged compiler, since no build of main was at hand and
+  the disk is tight): `run/bit_not_vector` (every integer vector type against `Not()`, lanes worked out by hand, `~~v`,
+  `~m & v`); `run/hex_escape` (ASCII and high bytes, upper and lower case digits, the bytes of `é`, `\xFF` one byte
+  against `\u{FF}` two, a file signature, characters `\x00`/`\x41`/`\x7F`, one compared with an `unsigned char`, an
+  interpolated string); `run/repeat_loops` (counts from a literal, a call read once, `unsigned long`, a constant, zero,
+  a negative number, a field, a struct literal in parentheses; `break`, `continue`, nesting; `until` with a body that
+  runs once, `continue` to the condition, `break`; `repeat` still a function and a local's name);
+  `run/field_view_apart` (a method on a field with a List view and a string view of siblings, `ref` to a field in a
+  plain call, array items at different constant indexes). Bad programs: `bit_not_vector` (now a float vector),
+  `hex_escape_short`, `_not_hex`, `_char_high`, `_interp`, `repeat_count_float`, `repeat_until_not_bool`,
+  `repeat_no_until`, `repeat_count_struct_literal`, `field_view_same_field`, `field_view_unknown_index`,
+  `field_view_apart_then_same` (OS2049) and `field_view_local` (OS2155). `run/float_literal_mix` (the mixes that stay: a literal with
+  a float variable either side, `7.5 + 2`, `10.0 / 4`, whole numbers), `bad/float_literal_mod_int`, `_and_int`,
+  `_mod_var`, `_plus_var`, `_or_var`, `bad/number_two_dots`, `_decl`. `bad/generic_deep_recursion` (OS2240; before the change
+  `check` ran until a 10 s timeout stopped it). `tests/fmt/cases/statements` has both loops
+  (`okayscript fmt` keeps the space written between `repeat`/`until` and `(`, as either may be a name). RUNRESULTS
+- **Not done.** The VM side of `repeat` and `\x`; the view-local case above. Other gaps the ports noted and this note
+  did not take: an `export "C"` function of an imported module used as a C function pointer on windows-x64, `in` as a
+  parameter name, `[0; N]` array repeats, `.Copy()` of a struct with a `string` field, `ref var` through `(*p).`, and
+  `List.Set` (note 109's list).
+- **Written from** our own compiler code and these rules: the hexadecimal escape of C11 6.4.4.4 (one byte), fixed at
+  two digits, and the Unicode standard's definition of a scalar value for characters; the loops from the owner's point 6. Our own code; no
+  other project's code. **Possible IP conflicts:** none found.

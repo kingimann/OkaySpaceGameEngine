@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <set>
 #include <utility>
 
@@ -1966,6 +1967,44 @@ private:
         enumInst[key] = id;
         LayoutEnum(id);
         return P.enums[static_cast<std::size_t>(id)].type;
+    }
+
+    // Design note 112: how deeply a type nests type arguments and element types (`W<W<int>>` is 2, `List<int>[]` 2).
+    // A generic that calls itself with a bigger type each time (`Deep(W<T> { .. })` inside `Deep<T>`, polymorphic
+    // recursion) would make instances without end; kMaxInstanceDepth stops it with a message. Real code nests a few
+    // levels.
+    static constexpr int kMaxInstanceDepth = 32;
+    int TypeDepth(const Type* t, int limit) const {
+        if (!t || limit <= 0) return 0;
+        int inner = 0;
+        if (t->elem) inner = TypeDepth(t->elem, limit - 1);
+        const std::vector<const Type*>* targs = nullptr;
+        if (t->kind == Type::Kind::Struct && t->structId >= 0) targs = &P.structs[static_cast<std::size_t>(t->structId)].targs;
+        if (t->kind == Type::Kind::Enum && t->enumId >= 0) targs = &P.enums[static_cast<std::size_t>(t->enumId)].targs;
+        if (targs)
+            for (const Type* a : *targs) inner = std::max(inner, TypeDepth(a, limit - 1));
+        for (const Type* a : t->fparams) inner = std::max(inner, TypeDepth(a, limit - 1));
+        if (t->fresult) inner = std::max(inner, TypeDepth(t->fresult, limit - 1));
+        const bool wraps = t->elem || (targs && !targs->empty()) || t->kind == Type::Kind::Func;
+        return inner + (wraps ? 1 : 0);
+    }
+    void InstanceDepthCheck(const Expr& at, int templ, const std::vector<const Type*>& args) {
+        int depth = 0;
+        for (const Type* a : args) depth = std::max(depth, TypeDepth(a, kMaxInstanceDepth + 2));
+        if (depth <= kMaxInstanceDepth) return;
+        // the chain: the instances of this generic made so far, in the order they were made (the first three)
+        std::vector<int> made;
+        for (const auto& kv : funcInst)
+            if (kv.first.first == templ) made.push_back(kv.second);
+        std::sort(made.begin(), made.end());
+        std::string chain;
+        for (std::size_t i = 0; i < made.size() && i < 3; ++i)
+            chain += P.funcs[static_cast<std::size_t>(made[i])].display + " -> ";
+        const FuncInfo& tp = P.funcs[static_cast<std::size_t>(templ)];
+        Fail("OS2240", at.line, at.col,
+             "`" + tp.name + "` would be made for a type nested more than " + std::to_string(kMaxInstanceDepth) +
+                 " levels deep (" + chain + "...): a generic function that calls itself with a bigger type each time "
+                 "never runs out of instances to make; call it with the same type (or a fixed one)");
     }
 
     // An instance of the generic function `templ`; `at` says where it was first used (for messages).
@@ -6340,7 +6379,9 @@ private:
         }
         if (e.op == "!") {
             const Type* t = Check(k, boolT);
-            if (t != boolT) Fail("OS2012", e.line, e.col, "`!` needs a bool, found " + t->name);
+            if (t != boolT)
+                Fail("OS2012", e.line, e.col, (e.text == "until" ? "`until` needs a bool condition, found " :
+                                                                     "`!` needs a bool, found ") + t->name);
             return boolT;
         }
         if (e.op == "~") {  // every bit turned around (design note 82); the result has the operand's type
@@ -6350,9 +6391,16 @@ private:
                 return t;
             }
             if (t == boolT) Fail("OS2012", e.line, e.col, "`~` needs a whole number, found bool (`!` turns a bool around)");
-            if (t->simd)
-                Fail("OS2012", e.line, e.col, "`~` needs a whole number, found " + t->name +
-                                              " (a vector's bits are turned around with its Not())");
+            if (t->simd) {  // every bit of every lane turned around, as v.Not() (design note 112)
+                if (VecFloat(t))
+                    Fail("OS2012", e.line, e.col, "`~` needs a whole number, found " + t->name +
+                                                  " (float lanes: `T.FromBits` gives an integer vector of the same bits)");
+                Consume(k, false);
+                e.builtin = kVecOp;
+                e.vecOp = kVNot;
+                e.made = t;
+                return t;
+            }
             if (!t->IsInt()) Fail("OS2012", e.line, e.col, "`~` needs a whole number, found " + t->name);
             return t;
         }
@@ -6547,8 +6595,7 @@ private:
                 return ParamBinary(e, want);
             }
             if (!b->IsInt() && !b->IsFloat()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + b->name);
-            Check(l, b);
-            t = b;
+            t = FloatLiteralSide(e, b, Check(l, b), IsAnyLiteral(r));
         } else {
             const Type* a = Check(l, want);
             if (a->kind == Type::Kind::Param) {
@@ -6563,8 +6610,7 @@ private:
             }
             if (IsAnyLiteral(r)) {
                 if (!a->IsInt() && !a->IsFloat()) Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + a->name);
-                Check(r, a);
-                t = a;
+                t = FloatLiteralSide(e, a, Check(r, a), false);
             } else {
                 t = Unify(e, a, Check(r, want));
             }
@@ -6573,6 +6619,17 @@ private:
             Fail("OS2012", e.line, e.col, "`" + op + "` needs integers, found " + t->name);
         if ((op == "/" || op == "%") && t->IsInt() && r.isConst && r.value == 0) FailAt("OS2015", r, "division by zero");
         return t;
+    }
+
+    // Design note 112: a float literal beside a whole number in `+ - * / % & | ^` (`7.5 % 2`, `7.5 + a` with a long a)
+    // was given the whole number's type, so the operation ran on the float's bits. `other` is the other side's type,
+    // `lit` what the literal side was checked as. Beside an integer variable it is the mix any two variables give
+    // (OS2012, "convert one side with `as`"); beside another literal (`7.5 % 2`) the operation is on double, so `%`
+    // and the bit operators say they need integers, as `7.5 % 2.0` does.
+    const Type* FloatLiteralSide(Expr& e, const Type* other, const Type* lit, bool otherIsLiteral) {
+        if (!lit->IsFloat() || !other->IsInt()) return other;
+        if (otherIsLiteral) return lit;
+        return Unify(e, other, lit);
     }
 
     // ---- operators on structs (23.4: only value structs; arithmetic, comparison and indexing; each one a method with
@@ -8662,16 +8719,99 @@ private:
                     FailAt("OS2049", *o, "`" + name + "` is lent to be changed in this call, so it cannot be used again in it");
                 }
                 if (lentToo) continue;  // two places of different variables (or one not known here)
+                // design note 112: a value made only from fields of the variable apart from the lent one (`s.dec.Open(
+                // s.bytes.Items())`) cannot be changed through the lent place, nor change it
+                const bool apart = l.direct == l.loc.root && OwnRoot(l.e) == l.loc.root && UsesOnlyApart(*o, l.loc);
                 std::vector<int> used;
                 Roots(*o, used);
                 for (int u : used) {
                     const VarInfo& uv = fn->vars[static_cast<std::size_t>(u)];
+                    if (apart && u == l.loc.root) continue;
                     if (u == l.loc.root || u == l.direct || (uv.refLocal && uv.lentFrom == l.loc.root))
                         FailAt("OS2049", *o, "`" + fn->vars[static_cast<std::size_t>(u)].name +
                                                  "` is lent to be changed in this call, so it cannot be used again in it");
                 }
             }
         }
+    }
+    // Design note 112: a view argument that looks only into fields of c apart from `lent`, the place of c lent with
+    // `ref` in the same call (`s.dec.Open(s.bytes.Items())`): the call cannot move its bytes. The view must name c
+    // itself; one taken earlier into a local (`var v = s.bytes.Items()`) only knows it looks into c (OS2155 stays).
+    bool ViewApart(const Expr& view, const Expr& lent, int c) const {
+        if (OwnRoot(&lent) != c || RootVar(&lent) != c) return false;
+        const Loc at = LocOf(&lent, true);
+        if (at.root != c) return false;
+        std::vector<int> used;
+        Roots(view, used);
+        for (int u : used) {
+            if (u == c) continue;
+            const std::vector<int>& vr = fn->vars[static_cast<std::size_t>(u)].viewRoots;
+            if (std::find(vr.begin(), vr.end(), c) != vr.end()) return false;
+            if (fn->vars[static_cast<std::size_t>(u)].refLocal && fn->vars[static_cast<std::size_t>(u)].lentFrom == c) return false;
+        }
+        return UsesOnlyApart(view, at);
+    }
+    // Design note 112: whether every use of lent.root inside e is a place in that variable's own storage (fields and
+    // array items, no class object crossed) apart from `lent` (Compare): a method's receiver counts as the place it
+    // is called on (`s.bytes.Items()` reads s.bytes); a lambda, a `match` value or anything else that names the
+    // variable in another way answers no.
+    bool UsesOnlyApart(const Expr& e, const Loc& lent) const {
+        const int root = lent.root;
+        bool ok = true;
+        std::function<void(const Expr&, const Expr*)> walk = [&](const Expr& x, const Expr* top) {
+            if (!ok) return;
+            switch (x.kind) {
+            case ExprKind::Name:
+                if (x.var == root) {
+                    const Expr* place = top ? top : &x;
+                    if (OwnRoot(place) != root || Compare(lent, LocOf(place, true)) != Rel::Apart) ok = false;
+                }
+                return;
+            case ExprKind::Field:
+                if (x.variant < 0 && x.caseField < 0 && !x.isLength && x.kids.size() == 1 && x.kids[0]) {
+                    walk(*x.kids[0], top ? top : &x);
+                    return;
+                }
+                break;
+            case ExprKind::Index:
+                if (x.kids.size() == 2 && x.kids[0] && x.kids[1] && x.kids[0]->ty && x.kids[0]->ty->kind == Type::Kind::Array) {
+                    walk(*x.kids[0], top ? top : &x);
+                    walk(*x.kids[1], nullptr);
+                    return;
+                }
+                break;
+            case ExprKind::Call:
+                if (!x.kids.empty() && x.kids[0] && x.kids[0]->kind == ExprKind::Field && x.thisMode >= 0 &&
+                    x.kids[0]->kids.size() == 1 && x.kids[0]->kids[0]) {
+                    walk(*x.kids[0]->kids[0], nullptr);  // the receiver, as its own place
+                    for (std::size_t i = 1; i < x.kids.size(); ++i)
+                        if (x.kids[i]) walk(*x.kids[i], nullptr);
+                    if (x.orElse) walk(*x.orElse, nullptr);
+                    return;
+                }
+                break;
+            case ExprKind::Lambda:
+            case ExprKind::MatchExpr: {
+                std::vector<int> used;
+                Roots(x, used);
+                for (int u : used)
+                    if (u == root) ok = false;
+                if (x.stmt) ok = false;
+                return;
+            }
+            default:
+                break;
+            }
+            if (x.stmt) {  // code that runs statements of its own (a `match` value's arms): not looked into here
+                ok = false;
+                return;
+            }
+            for (const auto& k : x.kids)
+                if (k) walk(*k, nullptr);
+            if (x.orElse) walk(*x.orElse, nullptr);
+        };
+        walk(e, nullptr);
+        return ok;
     }
     // Design note 101: a place reached through a call with a `ref` result (a List's At, a Map's At): its storage can
     // move when its variable changes. A place of fields and array items only is in the variable itself, which stays.
@@ -8984,6 +9124,7 @@ private:
             idx = f->second;
             targs.erase(targs.begin());
         }
+        InstanceDepthCheck(e, idx, targs);
         const int inst = InstFunc(idx, targs, Where(callee));
         if (use) {  // a ..Throwing twin is shown in messages and traces by the name the program wrote (Gather, Each, ..)
             std::string& d = P.funcs[static_cast<std::size_t>(inst)].display;
@@ -10837,7 +10978,8 @@ private:
                 for (int c : fn->vars[static_cast<std::size_t>(a.var)].closureCaps) changed.push_back(c);
             for (int c : changed)
                 for (std::size_t j = 0; j < args.size(); ++j)
-                    if (j != i && BytesMove(c) && std::find(roots[j].begin(), roots[j].end(), c) != roots[j].end())
+                    if (j != i && BytesMove(c) && std::find(roots[j].begin(), roots[j].end(), c) != roots[j].end() &&
+                        !(args[i].ref && ViewApart(*args[j].e, a, c)))
                         FailAt("OS2155", *args[j].e, "this view looks into `" + fn->vars[static_cast<std::size_t>(c)].name +
                                                          "`, which the same call may change (its bytes may move): copy the "
                                                          "text first (string(..))");
@@ -10911,7 +11053,9 @@ private:
         if (lt && ht && lt != ht)
             FailAt("OS2002", r, "the two ends of a range have different types (" + lt->name + " and " + ht->name +
                                     "): convert one with `as`");
-        if (!t->IsInt()) FailAt("OS2002", r, "a range walks whole numbers, found " + t->name);
+        if (!t->IsInt())
+            FailAt("OS2002", r, (r.text == "repeat" ? "`repeat` needs a whole number of times, found " :
+                                                      "a range walks whole numbers, found ") + t->name);
         return t;
     }
     std::unique_ptr<Expr> NameNode(const std::string& name, int line, int col) {

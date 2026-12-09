@@ -6337,6 +6337,7 @@ static void DrawLookSections(EditorState& ed) {
         v.gradingLut = post.gradingLut; v.lutStrength = post.lutStrength;
         v.dofFStop = post.dofFStop; v.dofFocalLength = post.dofFocalLength; v.dofSensorHeight = post.dofSensorHeight;
         v.motionBlur = post.motionBlur; v.motionBlurShutter = post.motionBlurShutter; v.filmGrain = post.filmGrain; v.grainSize = post.grainSize;
+        v.lensFlare = post.lensFlare; v.lensFlareStrength = post.lensFlareStrength;
         okaypanels::PostProcessModel pm;
         pm.v = &v;
         int presetCount = 0;
@@ -6364,6 +6365,7 @@ static void DrawLookSections(EditorState& ed) {
             post.gradingLut = v.gradingLut; post.lutStrength = v.lutStrength;
             post.dofFStop = v.dofFStop; post.dofFocalLength = v.dofFocalLength; post.dofSensorHeight = v.dofSensorHeight;
             post.motionBlur = v.motionBlur; post.motionBlurShutter = v.motionBlurShutter; post.filmGrain = v.filmGrain; post.grainSize = v.grainSize;
+            post.lensFlare = v.lensFlare; post.lensFlareStrength = v.lensFlareStrength;
             ed.dirty = true;
         }
         if (pin.preset >= 0 && pin.preset < presetCount) ApplyLookPresetToScene(ed, presets[pin.preset]);

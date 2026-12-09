@@ -1151,6 +1151,10 @@ PostProcessResult DrawPostProcess(PostProcessModel& m, float x, float y, float w
         slider("Film Grain", &p.filmGrain, 0.0f, 1.0f, "%.2f");
         tip("Fine moving noise like film's grain, strongest in the mid-tones. 0 is off.");
         if (p.filmGrain > 0.0f) slider("Grain Size", &p.grainSize, 0.5f, 4.0f, "%.1f");
+        box("Lens Flare", &p.lensFlare);
+        tip("Faint coloured copies and a ring of the brightest light, as a camera lens reflects it inside, and a star of rays "
+            "around the sun while it is in view and not hidden (OkayRenderer).");
+        if (p.lensFlare) slider("Flare Strength", &p.lensFlareStrength, 0.0f, 4.0f, "%.2f");
         UI::Spacing(0.0f);
         UI::PushTextWrapPos(0.0f);
         UI::TextDisabled(kPostRendererNote);

@@ -162,6 +162,8 @@ public:
         std::uint32_t postPasses = 0;
         // The camera effects the post chain ran (PostPasses; docs/rendering/okay_renderer.md "Camera effects").
         bool autoExposure = false, physicalBloom = false, colorLut = false, bokeh = false, motionBlur = false, filmGrain = false;
+        bool lensFlare = false;            ///< the lens flare ran (round 9)
+        bool sunStar = false;              ///< ... with the sun's star (the sun in front of the camera, near the picture)
         bool hdr = false;                  ///< the colour pass was linear light (RGBA16F)
         std::uint32_t samples = 1;         ///< MSAA samples asked for the colour pass
         std::uint32_t particles = 0;       ///< particles drawn inside the frame

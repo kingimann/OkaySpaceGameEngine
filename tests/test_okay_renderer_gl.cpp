@@ -731,6 +731,8 @@ int main() {
         // ... nor soft shadows by distance nor contact shadows (the shadow steps below turn them on and measure them).
         sc0->Screen().softShadows = false;
         sc0->Screen().contactShadows = false;
+        // ... nor a lens flare (round 9; its own step at the end turns it on and measures it).
+        sc0->Screen().camera.lensFlare = false;
     }
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
@@ -2429,6 +2431,8 @@ int main() {
             // of the smear goes; what is left (about 4 grey levels over the still sea, also with a mesh of 256 x 256 cells:
             // 1.02 / 6.63 / 4.45) is not explained yet (see okay_renderer.md, round 8). Margins: half and 0.6 of the heave's
             // error (llvmpipe gives 0.36 and 0.39), so WARP's slightly different rasterizing of the crests does not tip it.
+            // Round 9 (the history's loss between its texels, the foam riding the waves; its own step below): carried 2.77
+            // and 1.57 here, heave only 9.59 / 9.38.
             CHECK(carried1 < heave1 * 0.5);
             CHECK(carried6 < heave6 * 0.6);
         }
@@ -3631,6 +3635,10 @@ int main() {
         CHECK(defaults.antiAliasing == AntiAliasing::Temporal && defaults.ssr.on);
         rhitest::BoxScene bb;
         sc->Screen() = defaults;
+        // (Round 9: the defaults have the lens flare on, and the box scene's sun is in view; the host's mode here has it
+        // off, so this comparison of TAA and SSR leaves it out: its own step measures it. With it the mean was 3.33.)
+        CHECK(defaults.camera.lensFlare);
+        sc->Screen().camera.lensFlare = false;
         std::vector<std::uint8_t> d;
         for (int f = 0; f < 8; ++f) d = rhitest::Bytes(r->RenderScene(bb.s, bb.vp, bb.eye, bb.W, bb.H, clear), bb.W, bb.H);
         CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().samples == 1);
@@ -7654,7 +7662,7 @@ int main() {
                 p.motionBlur = moving;
                 s.renderSettings.vignette = after ? 0.35f : 0.0f;
                 SceneRenderer::ScreenSettings keep = cs->Screen();
-                if (!after) cs->Screen().camera = CameraEffectSwitches{false, false, false, false, false, false};
+                if (!after) cs->Screen().camera = CameraEffectSwitches{false, false, false, false, false, false, false};
                 cs->ResetExposure();
                 s.Start();
                 std::vector<std::uint8_t> px;
@@ -7673,6 +7681,224 @@ int main() {
             show(true, true, "okr_camera_effects_motion_blur.png");
             SceneRenderer::ExposureFrameSeconds() = keepSec;
         }
+    }
+
+    TEST_STEP("round 9: running waves under TAA as sharp as a sea moved rigidly (the history's loss between its texels; foam rides the waves)");
+    if (SceneRenderer* rs9 = r->Scene3D()) {
+        // Round 8 left about 4 grey levels of TAA error on a running wave over still waves. The cause, measured: not the
+        // waves' motion (a sea of still waves moved rigidly at the same speed on screen, about a pixel a frame, has the
+        // same error) but the history read between its texels every frame: the filter's small loss of fine detail, kept
+        // frame after frame (the history's weight 0.9), blurs anything moving (TaaSettings::subTexel); and a little from
+        // the foam's break-up pattern standing still while the crests ran through it (now it rides them). The same sea
+        // as round 8's step, its waves running toward the camera (the crests move down the picture); "moved": still
+        // waves, the sea itself carried toward the camera by the phase speed each frame.
+        const int W = 160, H = 96;
+        const Vec3 eye{0.0f, 7.0f, 7.0f};
+        const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        auto runSea = [&](int count, float speed, float move, float subTexel) {
+            Scene sc{"running sea 9"};
+            GameObject* go = sc.CreateGameObject("Sea");
+            auto* w = go->AddComponent<Water>();
+            w->size = 60.0f; w->resolution = 96;
+            w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+            w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f;
+            w->waveCount = count; w->waveDirection = 90.0f;
+            w->waveSpeed = speed;
+            w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
+            w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
+            GameObject* sun = sc.CreateGameObject("Sun");
+            auto* l = sun->AddComponent<Light>();
+            l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
+            sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
+            sc.renderSettings.skybox = false;
+            sc.renderSettings.tonemap = false;
+            sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
+            const SceneRenderer::ScreenSettings keepS = rs9->Screen();
+            const float black[4] = {0, 0, 0, 1};
+            rs9->Screen().antiAliasing = AntiAliasing::Temporal;
+            rs9->Screen().water.patternMotion = true;
+            rs9->Screen().taa.subTexel = subTexel;
+            std::vector<std::uint8_t> taa;
+            for (int f = 0; f < 16; ++f) {
+                w->SetWaveTime(2.0f + (float)f * speed / 30.0f);
+                go->transform->localPosition = Vec3{0.0f, 0.0f, move * (float)f};
+                sc.Update(0.0f);
+                taa = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
+            }
+            rs9->Screen().antiAliasing = AntiAliasing::Off;
+            const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
+            rs9->Screen() = keepS;
+            double e = 0.0;
+            int n = 0;
+            for (int y = H / 3; y < H; ++y)
+                for (int x = 0; x < W; ++x) { const std::size_t i = ((std::size_t)y * W + x) * 4; e += std::fabs(Luma(taa, i) - Luma(ref, i)); ++n; }
+            return e / std::max(n, 1);
+        };
+        const float phase = std::sqrt(9.81f * 4.0f / 6.2831853f) / 30.0f;   // the 4 m wave's phase speed x one frame (1/30 s)
+        const float sub = TaaSettings().subTexel;
+        const double still1 = runSea(1, 0.0f, 0.0f, sub), moved1 = runSea(1, 0.0f, phase, sub), carried1 = runSea(1, 1.0f, 0.0f, sub);
+        const double movedOld = runSea(1, 0.0f, phase, 0.0f), carriedOld = runSea(1, 1.0f, 0.0f, 0.0f);
+        const double carried6 = runSea(6, 1.0f, 0.0f, sub), still6 = runSea(6, 0.0f, 0.0f, sub), carried6Old = runSea(6, 1.0f, 0.0f, 0.0f);
+        std::printf("  TAA against the frame without it, one wave: still %.2f, the sea moved rigidly %.2f (history's full weight"
+                    " between texels, before: %.2f), its waves running %.2f (before: %.2f); six waves still %.2f, running %.2f"
+                    " (before: %.2f)\n", still1, moved1, movedOld, carried1, carriedOld, still6, carried6, carried6Old);
+        // Measured on llvmpipe here: still 0.77, moved 2.22 (4.01 before), running 2.54 (3.98 before); six waves still
+        // 0.49, running 2.43 (before: see the line above). The still sea's own error depends on where in the jitter cycle the
+        // last frame falls (how many frames the steps before drew: 0.77 to 0.97 for the same sea), so the checks compare
+        // seas drawn in the same place of this step: a running wave within 1.3 x + 0.3 of the rigidly moved sea (the
+        // waves' own motion adds little now; before round 9 the foam added about 0.4), and the history's weighting takes
+        // at least a third off the error of each (measured: 45 %, 36 %, see above). Margins for WARP (it rasterizes the
+        // crests a little differently): about 25 %.
+        CHECK(carried1 < moved1 * 1.3 + 0.3);
+        CHECK(moved1 < movedOld * 0.67);
+        CHECK(carried1 < carriedOld * 0.75);
+        CHECK(carried6 < carried6Old * 0.75);
+        CHECK(carried1 < still1 * 4.0 + 0.3);   // before round 9: 3.98 against 3.38
+    }
+
+    TEST_STEP("round 9: lens flare (ghosts and a halo of the bright parts, the sun's star while it shows; the switch turns it off)");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        // CPU: the sun's place in the picture (camfx::SunInPicture) for a sun straight ahead and one behind the camera.
+        {
+            const Mat4 vpC = Mat4::Perspective(60.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(Vec3{0, 0, 0}, Vec3{0, 0, -1}, Vec3{0, 1, 0});
+            const camfx::SunPlace ahead = camfx::SunInPicture(vpC.m, 0.0f, 0.0f, -1.0f, 0.01f);
+            const camfx::SunPlace behind = camfx::SunInPicture(vpC.m, 0.0f, 0.0f, 1.0f, 0.01f);
+            // tan(30 deg) to the side: the picture's right edge (60 degrees across).
+            const camfx::SunPlace edge = camfx::SunInPicture(vpC.m, std::tan(0.5235988f), 0.0f, -1.0f, 0.01f);
+            std::printf("  the sun ahead at (%.3f, %.3f) radius %.4f picture heights; at 30 degrees right u %.3f; behind: in front %d\n",
+                        ahead.u, ahead.v, ahead.radius, edge.u, (int)behind.inFront);
+            CHECK(ahead.inFront && std::fabs(ahead.u - 0.5f) < 1e-4f && std::fabs(ahead.v - 0.5f) < 1e-4f);
+            CHECK(std::fabs(ahead.radius - std::tan(0.01f) / (2.0f * std::tan(0.5235988f))) < 1e-4f);
+            CHECK(std::fabs(edge.u - 1.0f) < 1e-3f && camfx::FlareEdgeFade(edge) == 1.0f);
+            CHECK(!behind.inFront && camfx::FlareEdgeFade(behind) == 0.0f);
+            camfx::SunPlace out = ahead; out.u = 1.2f;
+            CHECK(std::fabs(camfx::FlareEdgeFade(out) - 0.2f) < 1e-4f);
+            CHECK(camfx::SunVisibility(ahead, 1.0f, [](float, float) { return true; }) == 1.0f);
+            CHECK(camfx::SunVisibility(ahead, 1.0f, [&](float u, float) { return u > ahead.u; }) > 0.3f &&
+                  camfx::SunVisibility(ahead, 1.0f, [&](float u, float) { return u > ahead.u; }) < 0.7f);
+        }
+        // GPU: the procedural sky (its air off: the gradient sky, the same on every device here) with its sun disc up and to
+        // the right of the picture's centre; a wall can be put in front of the sun. The flare on (the scene's default)
+        // against the same frame with the scene's flare off.
+        const int FW = 192, FH = 108;
+        const float black[4] = {0, 0, 0, 1};
+        const SceneRenderer::ScreenSettings keepF = fs->Screen();
+        fs->Screen().antiAliasing = AntiAliasing::Off;
+        fs->Screen().camera.lensFlare = true;   // (off for the comparisons with the old renderer above)
+        // The physical sky: its sun's disc is as bright as the sun (thousands), the gradient sky's only about 10 (its
+        // ghosts barely show).
+        fs->Screen().sky.atmosphere = true;
+        const Vec3 eyeF{0, 1, 0};
+        Vec3 toSunF;
+        Mat4 vpF;
+        auto shoot = [&](bool flare, bool wall, bool sunBehind, SceneRenderer::Stats* st) {
+            Scene s{"flare"};
+            s.renderSettings.skybox = true;
+            s.renderSettings.skyMode = Scene::RenderSettings::SkyProcedural;
+            s.renderSettings.skySunDisc = 2.0f;
+            s.renderSettings.tonemap = true;
+            s.renderSettings.post.lensFlare = flare;
+            // Both frames through the HDR chain (an exposure a hair from 1 starts it): only the flare differs, not the path.
+            // (Not with the sun behind: that frame checks the flare does not start the chain by itself.)
+            s.renderSettings.post.exposure = sunBehind ? 1.0f : 1.001f;
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 1.0f; sl->castShadows = false;
+            sun->transform->localRotation = Quat::Euler(18.0f, 25.0f, 0.0f);
+            toSunF = (sun->transform->Forward() * -1.0f).Normalized();
+            if (wall) {   // square to the view, 3 m along the line to the sun
+                GameObject* wgo = s.CreateGameObject("Wall");
+                auto* wm = wgo->AddComponent<MeshRenderer>();
+                wm->mesh = Mesh::Cube(1.0f); wm->color = Color::FromBytes(90, 90, 90);
+                wgo->transform->localScale = Vec3{1.6f, 1.6f, 0.1f};
+                wgo->transform->localPosition = eyeF + toSunF * 3.0f;
+                wgo->transform->localRotation = Quat::LookRotation(toSunF * -1.0f, Vec3{0, 1, 0});
+            }
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            // The camera looks 12 degrees left of and 7 degrees below the sun: the sun sits up and to the right of the centre.
+            const float yaw = std::atan2(toSunF.x, -toSunF.z) - (sunBehind ? 3.1415927f : 0.2094395f);
+            const float pit = std::asin(std::max(-1.0f, std::min(1.0f, toSunF.y))) - (sunBehind ? 0.0f : 0.1221730f);
+            const Vec3 look{std::sin(yaw) * std::cos(pit), std::sin(pit), -std::cos(yaw) * std::cos(pit)};
+            vpF = Mat4::Perspective(55.0f, (float)FW / FH, 0.1f, 100.0f) * Mat4::LookAt(eyeF, eyeF + look, Vec3{0, 1, 0});
+            const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vpF, eyeF, FW, FH, black), FW, FH);
+            if (st) *st = fs->LastStats();
+            return px;
+        };
+        SceneRenderer::Stats stOn{}, stOff{}, stWall{}, stBehind{};
+        const std::vector<std::uint8_t> on = shoot(true, false, false, &stOn), off = shoot(false, false, false, &stOff);
+        const camfx::SunPlace sp = camfx::SunInPicture(vpF.m, toSunF.x, toSunF.y, toSunF.z, 2.0f * 0.0174533f);
+        const std::vector<std::uint8_t> wallOn = shoot(true, true, false, &stWall), wallOff = shoot(false, true, false, nullptr);
+        const std::vector<std::uint8_t> behindOn = shoot(true, false, true, &stBehind);
+        // The sun's place in the frame's pixels (Bytes reads row 0 at the top) and the brightest pixel there: the disc.
+        const double sx = sp.u * FW - 0.5, sy = (1.0 - sp.v) * FH - 0.5;
+        const int sxi = (int)std::lround(sx), syi = (int)std::lround(sy);
+        const double sunGrey = sxi >= 0 && sxi < FW && syi >= 0 && syi < FH ? Luma(off, ((std::size_t)syi * FW + sxi) * 4) : 0.0;
+        // Where the flare shows: the star's ring around the sun (2 to 10 disc radii) and the ghosts' side (the half of the
+        // picture beyond the centre from the sun); the mean change in grey levels against the frame without it.
+        const double rPx = sp.radius * FH;
+        auto region = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, int which) {
+            double e = 0.0;
+            int n = 0;
+            for (int y = 0; y < FH; ++y)
+                for (int x = 0; x < FW; ++x) {
+                    const double dx = x - sx, dy = y - sy, d = std::sqrt(dx * dx + dy * dy);
+                    const bool ring = d > 2.0 * rPx && d < 10.0 * rPx;
+                    const bool beyond = (x - FW * 0.5) * (sx - FW * 0.5) + (y - FH * 0.5) * (sy - FH * 0.5) < 0.0;
+                    if (which == 0 ? !ring : !beyond) continue;
+                    const std::size_t i = ((std::size_t)y * FW + x) * 4;
+                    e += std::fabs(Luma(a, i) - Luma(b, i)); ++n;
+                }
+            return e / std::max(n, 1);
+        };
+        const double starOpen = region(on, off, 0), ghostsOpen = region(on, off, 1);
+        const double starWall = region(wallOn, wallOff, 0), ghostsWall = region(wallOn, wallOff, 1);
+        std::printf("  the sun at (%.1f, %.1f) px, radius %.1f px, grey %.0f there\n", sx, sy, rPx, sunGrey);
+        std::printf("  flare on against off (grey levels): the star's ring %.2f, the ghosts' side %.2f; with a wall over the sun"
+                    " %.2f / %.2f; ran %d / %d, star %d, wall star %d; off %d\n", starOpen, ghostsOpen, starWall, ghostsWall,
+                    (int)stOn.lensFlare, (int)stWall.lensFlare, (int)stOn.sunStar, (int)stWall.sunStar, (int)stOff.lensFlare);
+        CHECK(sunGrey > 250.0);                          // the disc where SunInPicture puts it
+        CHECK(sx > FW * 0.55 && sy < FH * 0.45);         // up and to the right of the centre
+        CHECK(stOn.lensFlare && stOn.sunStar && !stOff.lensFlare);
+        // Measured on llvmpipe: the star's ring 3.70, the ghosts' side 6.47; with the wall 0.01 / 0.00 (the wall hides the
+        // disc: no star, and nothing above the bright pass's threshold left for ghosts). Margins: at least 1.5 and 2.0 grey
+        // levels (about 40 % and 70 % under the measured), with the wall at most a fifth (WARP rasterizes the wall's edge
+        // and filters the quarter-size pictures a little differently).
+        CHECK(starOpen > 1.5);
+        CHECK(ghostsOpen > 2.0);
+        CHECK(starWall < starOpen * 0.2);
+        CHECK(ghostsWall < ghostsOpen * 0.2);
+        // The sun behind the camera and no other post effect: the flare does not start the post chain.
+        std::printf("  the sun behind the camera: post chain %d, flare %d\n", (int)stBehind.postChain, (int)stBehind.lensFlare);
+        CHECK(!stBehind.postChain && !stBehind.lensFlare);
+        (void)behindOn;
+        // The player's "Lens flare" switch (DisplaySettings, OKAY_LENS_FLARE) off: the renderer follows it and nothing is drawn;
+        // on again, the flare is back.
+        CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::LensFlare, 0));
+        fs->FollowSettingsNow();
+        const bool camOff = fs->Screen().camera.lensFlare;
+        {
+            const SceneRenderer::ScreenSettings now = fs->Screen();
+            fs->Screen() = keepF;
+            fs->Screen().antiAliasing = AntiAliasing::Off;
+            fs->Screen().sky.atmosphere = true;
+            fs->Screen().camera = now.camera;
+        }
+        SceneRenderer::Stats stSw{};
+        const std::vector<std::uint8_t> switchedOff = shoot(true, false, false, &stSw);
+        const double swStar = region(switchedOff, off, 0) + region(switchedOff, off, 1);
+        CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::LensFlare, 1));
+        fs->FollowSettingsNow();
+        const bool camOn = fs->Screen().camera.lensFlare;
+        DisplaySettings::ClearRendererChoices();
+        std::printf("  the Lens flare switch off: camera switch %d, flare ran %d, change against the scene's flare off %.3f; on again %d\n",
+                    (int)camOff, (int)stSw.lensFlare, swStar, (int)camOn);
+        CHECK(!camOff && !stSw.lensFlare && swStar < 0.05 && camOn);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_flare_on.png", rhitest::FlipRows(on.data(), FW, FH), FW, FH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_flare_off.png", rhitest::FlipRows(off.data(), FW, FH), FW, FH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_flare_wall.png", rhitest::FlipRows(wallOn.data(), FW, FH), FW, FH);
+        }
+        fs->Screen() = keepF;
     }
 
     TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");

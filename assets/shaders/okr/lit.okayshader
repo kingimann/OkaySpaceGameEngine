@@ -235,6 +235,8 @@ uniform vec4 u_waterFft;          // WATER: x N, y cascade 0's square, z cascade
 uniform vec4 u_waterDeep;         // WATER: rgb deep colour, w clarity (metres)
 uniform vec4 u_waterShallow;      // WATER: rgb shallow colour, w refraction strength
 uniform vec4 u_waterFoam;         // WATER: x amount, y Jacobian threshold, z shore width (metres), w 1 foam on
+uniform vec4 u_waterFlow;         // WATER: xy the waves' pattern's drift in the water's own space (m/s, x its coherence;
+                                  // waves::PatternFlow, round 9): the foam's break-up pattern rides it
 uniform vec4 u_waterFoamColor;    // WATER: rgb foam colour, w the distances' far distance (depth 1.0)
 uniform vec4 u_waterOpts;         // WATER: x 1 refraction on, y 1 screen-space reflections on, z caustics strength, w the
                                   // depth used where nothing is under the surface
@@ -508,8 +510,10 @@ fragment {
             wDepthV = max(v_world.y - wbot.y, 0.0);
         }
         // Foam: on crests where the surface bunches up (the Jacobian under its threshold) and along the shore, broken up
-        // by a drifting pattern.
-        float wpat = noise(rp * 1.3 + vec2(u_water.y * 0.11, -u_water.y * 0.07)) * 0.6 + noise(rp * 3.7 - vec2(u_water.y * 0.19, u_water.y * 0.13)) * 0.4;
+        // by a drifting pattern that travels with the waves' pattern (round 9: it stood still while the crests ran
+        // through it, which the motion picture, carrying the pattern, could not follow: part of TAA's smear).
+        vec2 fp = rp - u_waterFlow.xy * u_water.y;
+        float wpat = noise(fp * 1.3 + vec2(u_water.y * 0.11, -u_water.y * 0.07)) * 0.6 + noise(fp * 3.7 - vec2(u_water.y * 0.19, u_water.y * 0.13)) * 0.4;
         float crestFoam = smoothstep(u_waterFoam.y, u_waterFoam.y - 0.35, wJ) * u_waterFoam.x;
         float shoreFoam = u_waterFoam.z > 0.0 ? (1.0 - smoothstep(0.0, u_waterFoam.z, wDepthV)) * 0.8 : 0.0;
         if (wUnder > 0.5) shoreFoam = 0.0;

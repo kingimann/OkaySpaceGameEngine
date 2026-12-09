@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------------------------------------------------
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
+#include "okay/Render/OkayRenderer/CameraEffects.hpp"
 #include "okay/Render/OkayRenderer/EngineShaders.hpp"
 #include "okay/Render/OkayRenderer/Pbr.hpp"
 #include "okay/Render/OkayRenderer/ShaderCache.hpp"
@@ -344,11 +345,13 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     modes("atmosphere", "MODE", 3, false);
     modes("clouds", "MODE", 5, false);
     modes("cull", "RESET", 2, false);    // compute
-    // The camera effects (PostPasses): bloom, bokeh, automatic exposure (compute), its apply pass, motion blur, the finish.
+    // The camera effects (PostPasses): bloom, bokeh, automatic exposure (compute), its apply pass, motion blur, the finish,
+    // the lens flare.
     modes("bloom", "MODE", 4, false);
     modes("bokeh", "MODE", 2, false);
     modes("exposure", "MODE", 3, false);   // compute
     for (const char* n : {"exposure_apply", "motionblur", "finish"}) list.push_back({n, "", none, n, ""});
+    modes("flare", "MODE", 3, false);      // lens flare (round 9): bright pass, ghosts and halo, composite
     for (const rhi::PostSource& ps : rhi::PostSources()) list.push_back({"post", ps.text, none, std::string("post: ") + ps.name, ""});
     list.push_back({"post", kPresentSurfaceText, none, "post: present", ""});
     // The engine's own surfaces (terrain, water) spliced into lit, as a custom surface is.
@@ -448,6 +451,7 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     cam.bokeh = DisplaySettings::EffectiveRendererSwitch(RS::DepthOfField) != 0;
     cam.motionBlur = DisplaySettings::EffectiveRendererSwitch(RS::MotionBlur) != 0;
     cam.filmGrain = DisplaySettings::EffectiveRendererSwitch(RS::FilmGrain) != 0;
+    cam.lensFlare = DisplaySettings::EffectiveRendererSwitch(RS::LensFlare) != 0;
     // The water pieces (Water.hpp).
     WaterSettings& wat = s.water;
     wat.fftWaves = DisplaySettings::EffectiveRendererSwitch(RS::OceanWaves) != 0;
@@ -476,6 +480,9 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
         up.renderScale = std::min(std::max(f > 1.0f ? f / 100.0f : f, 0.5f), 1.0f);
     if (number("OKAY_SHARPEN", f)) up.sharpen = std::min(std::max(f, 0.0f), 1.0f);
     if (number("OKAY_DYNAMIC_RESOLUTION", f) && f > 0.0f) up.targetMs = f;   // the target frame time in ms
+    // The water's look and motion carried by its waves' pattern (round 8 / 9; no player switch): 0 for comparisons with the
+    // old renderers, whose foam stands still (tools/render_bench/check_backend.py).
+    if (number("OKAY_WATER_PATTERN_MOTION", f)) wat.patternMotion = f != 0.0f;
 }
 } // namespace
 
@@ -1592,6 +1599,12 @@ void SceneRenderer::SetWaterUniforms(const visibility::Item& it) {
     set("u_waterShallow", shallowU);
     const float foamU[4] = {std::max(wt->foamAmount, 0.0f), wt->foamThreshold, std::max(wt->shoreFoamWidth, 0.0f), ws.foam ? 1.0f : 0.0f};
     set("u_waterFoam", foamU);
+    // Round 9: the foam's break-up pattern rides the waves' pattern (the velocity the motion picture carries it by, times
+    // how much of the pattern that velocity explains), with the pattern's motion on (WaterSettings::patternMotion; with
+    // any anti-aliasing: the look does not depend on TAA). Off: it stands still, as the old renderers' foam.
+    const waves::PatternFlow pfl = ws.patternMotion ? wt->PatternFlowNow() : waves::PatternFlow{};
+    const float flowU[4] = {pfl.vx * pfl.coherence, pfl.vz * pfl.coherence, pfl.coherence, 0.0f};
+    set("u_waterFlow", flowU);
     const float foamColU[4] = {wt->foamColor.r, wt->foamColor.g, wt->foamColor.b, ssao::kFar};
     set("u_waterFoamColor", foamColU);
     const bool caus = pw && pw->causticTile >= 0;
@@ -2380,8 +2393,18 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // Volumetric fog wanted (built below): with the filmic curve it needs the frame in linear light (the HDR chain), so
     // the fog is added before the tone curve, as lit adds its analytic fog.
     const bool volWanted = !m_bakingProbe && m_screenSettings.fog.on && FogActive(rs) && m_dev.GetComputeCaps().compute;
+    // The lens flare (round 9) runs inside the chain; on its own it starts the chain only while the sun is in front of the
+    // camera, near or in the picture (camfx::FlareEdgeFade), and the sky is drawn: other bright light flares wherever the
+    // chain runs anyway, so a scene with no post effects and no sun in view keeps the plain path.
+    const LightSample* flareSunL = SceneLights::Sun();
+    camfx::SunPlace flareSun;
+    if (flareSunL && rs.skybox && rs.post.lensFlare && rs.post.lensFlareStrength > 0.0f && m_screenSettings.camera.lensFlare) {
+        const Vec3 ts = flareSunL->dir.Normalized() * -1.0f;
+        flareSun = camfx::SunInPicture(vp.m, ts.x, ts.y, ts.z, rs.skySunDisc * 0.0174532925f);
+    }
+    const bool flareSunWanted = !m_bakingProbe && camfx::FlareEdgeFade(flareSun) > 0.0f;
     const bool chain = !m_bakingProbe &&   // a probe's pictures: the lit colours, no post effects
-        (PostActive(rs) || aa == AntiAliasing::EdgeSmoothing || (volWanted && rs.tonemap)) &&
+        (PostActive(rs) || aa == AntiAliasing::EdgeSmoothing || (volWanted && rs.tonemap) || flareSunWanted) &&
         ensure(m_postTried, m_postOk, "post chain", [&](std::string& why) { const bool k = m_post.Init(m_dev); if (!k) why = m_post.Error(); return k; });
     const bool hdr = chain && rs.tonemap;
     // Volumetric fog (VolumetricFog.hpp) where the scene has fog and the device has compute: it replaces lit's analytic fog
@@ -2459,6 +2482,18 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     m_skyFrame.model.groundAlbedo = Vec3{rs.skyGroundAlbedo.r, rs.skyGroundAlbedo.g, rs.skyGroundAlbedo.b};
     const bool physSky = m_skyOk && m_sky.UpdatePhysical(scene, m_skyFrame, eye, m_quad);
     m_stats.atmosphere = physSky;
+    // The sun's light as it reaches the camera: its colour (taken as the overhead sun's) through the air's transmittance for
+    // its height now over the overhead one's (reddened toward the horizon) with the physical sky; as it is otherwise. The
+    // volumetric fog's sunlight and the lens flare's star.
+    auto SunLightThroughAir = [&](const Vec3& color, const Vec3& towardSun) {
+        if (!physSky || !m_sky.Parts()) return color;
+        const SkySettings& ss = m_skyFrame;
+        const float alt = std::max(eye.y * ss.metresPerUnit * 0.001f, 0.002f);
+        const Vec3 tNow = atmosphere::SunTransmittance(ss.model, alt, towardSun);
+        const Vec3 tUp = atmosphere::SunTransmittance(ss.model, alt, Vec3{0, 1, 0});
+        return Vec3{color.x * tNow.x / std::max(tUp.x, 1e-4f), color.y * tNow.y / std::max(tUp.y, 1e-4f),
+                    color.z * tNow.z / std::max(tUp.z, 1e-4f)};
+    };
     const std::uint32_t bakesBefore = m_env.Bakes();
     const bool envOn = m_envOk && m_skyOk && m_env.Update(scene, ambSky, ambGround, m_sky, m_quad);
     m_stats.environment = envOn;
@@ -3680,18 +3715,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (sun) {
             vi.sun = true;
             vi.toSun = toSun;
-            vi.sunColor[0] = sun->color.x; vi.sunColor[1] = sun->color.y; vi.sunColor[2] = sun->color.z;
-            if (physSky && m_sky.Parts()) {
-                // The sun's colour through the atmosphere: the light's colour is taken as the overhead sun's, the air's
-                // transmittance for the sun's height now (over the overhead one's) reddens it towards the horizon.
-                const SkySettings& ss = m_skyFrame;
-                const float alt = std::max(eye.y * ss.metresPerUnit * 0.001f, 0.002f);
-                const Vec3 tNow = atmosphere::SunTransmittance(ss.model, alt, toSun);
-                const Vec3 tUp = atmosphere::SunTransmittance(ss.model, alt, Vec3{0, 1, 0});
-                vi.sunColor[0] *= tNow.x / std::max(tUp.x, 1e-4f);
-                vi.sunColor[1] *= tNow.y / std::max(tUp.y, 1e-4f);
-                vi.sunColor[2] *= tNow.z / std::max(tUp.z, 1e-4f);
-            }
+            const Vec3 sl = SunLightThroughAir(sun->color, toSun);
+            vi.sunColor[0] = sl.x; vi.sunColor[1] = sl.y; vi.sunColor[2] = sl.z;
         }
         if (physSky && m_sky.Parts()) {
             vi.atmosphere = &m_sky.Parts()->luts;
@@ -3745,6 +3770,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const rhi::PostChainSettings ps = rhi::PostSettingsFor(rs, hdr);
         if (ps.ao || ps.dof) withDepth();
         rhi::PostChainSettings psa = ps;
+        // The lens flare's sun (its star; the depth picture gives how much of its disc shows).
+        if (psa.lensFlare > 0.0f && m_screenSettings.camera.lensFlare && flareSunWanted && (pt.depth.Valid() || withDepth())) {
+            pt.sunStar = true;
+            pt.sunUv[0] = flareSun.u; pt.sunUv[1] = flareSun.v;
+            pt.sunRadius = flareSun.radius;
+            pt.sunFade = camfx::FlareEdgeFade(flareSun);
+            const Vec3 sl = SunLightThroughAir(flareSunL->color, flareSunL->dir.Normalized() * -1.0f);
+            pt.sunLight[0] = sl.x; pt.sunLight[1] = sl.y; pt.sunLight[2] = sl.z;
+        }
         if (!m_screenSettings.ao) psa.ao = false;   // "Shading in corners: Off"
         if (aa == AntiAliasing::EdgeSmoothing) psa.edgeSmooth = true;
         else if (aa != AntiAliasing::Host) psa.edgeSmooth = false;
@@ -3757,6 +3791,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const PostPasses::CameraEffectsRan& fx = m_post.LastCameraEffects();
         m_stats.autoExposure = fx.autoExposure; m_stats.physicalBloom = fx.physicalBloom; m_stats.colorLut = fx.lut;
         m_stats.bokeh = fx.bokeh; m_stats.motionBlur = fx.motionBlur; m_stats.filmGrain = fx.grain;
+        m_stats.lensFlare = fx.lensFlare; m_stats.sunStar = fx.sunStar;
         readFrom = m_out;
     } else {
         // Without the chain: ambient occlusion, then the glow, from the process-wide switches (View > Lighting), as the

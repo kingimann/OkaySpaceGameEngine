@@ -264,7 +264,9 @@ std::string Space(const Piece& a, const Piece& b) {
     if (ap && a.text == "!") return "";
     if (ap && MaybeUnary(a.text) && a.unary) return a.lineStart ? Written(b) : "";
     if (bp && b.text == "(") {
-        if (a.kind == PK::Word) return KeywordWord(a.text) ? " " : "";
+        // `repeat (n) {` and `} until (c)` are loops, `repeat(x)` a call of something named repeat (design note 112):
+        // those two words keep the space as written
+        if (a.kind == PK::Word) return KeywordWord(a.text) ? " " : In(a.text, {"repeat", "until"}) ? Written(b) : "";
         if (ap && In(a.text, {")", "]"})) return "";
     }
     if (bp && b.text == "[" && EndsValue(a)) return "";

@@ -691,6 +691,23 @@ function SplitRanges(own List<Token> input, ref List<Token> out, ref LexError er
                 continue
             }
         }
+        // `1.2.3` is not a number (design note 112); a text that starts with '.' follows a value (`t.0.1`)
+        if (tk.kind == Tok.Number && tk.text.Length() > 0 && tk.text.AsStr()[0] != DOT) {
+            unsigned long dots = 0
+            string_view digits = tk.text.AsStr()
+            for i in 0..digits.length {
+                if (digits[i] == DOT) {
+                    dots++
+                }
+            }
+            if (dots > 1) {
+                string message = string("'")
+                message.Append(tk.text.AsStr())
+                message.Append("' is not a number (more than one '.')")
+                SetError(ref err, "OS1001", message.AsStr(), tk.line, tk.column)
+                return false
+            }
+        }
         out.Push(tk)
     }
     return true
@@ -719,9 +736,20 @@ function DecodeUtf8At(string_view s, ref unsigned long i, ref unsigned long cp) 
     return true
 }
 
-// The escape at s[i] (a backslash) into cp, with i moved past it; "" or the message into `problem`.
-function ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, string_view what, ref string problem) -> bool {
+// The value of one hex digit (IsXDigit is true for it).
+function HexDigit(unsigned char d) -> unsigned long {
+    if (d <= 57) {
+        return (d - 48) as unsigned long
+    }
+    return ((d | 32) - 87) as unsigned long
+}
+
+// The escape at s[i] (a backslash) into cp, with i moved past it; "" or the message into `problem`. `\xHH` above \x7F
+// is one byte (raw set) where allowRaw (a string), refused where not (a character literal); design note 112.
+function ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, string_view what, bool allowRaw, ref bool raw,
+                    ref string problem) -> bool {
     unsigned long start = i
+    raw = false
     i++
     if (i >= s.length) {
         problem.Append($"unterminated {what}")
@@ -744,6 +772,29 @@ function ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, st
     } else if (c == BACKSLASH || c == QUOTE || c == APOS) {
         cp = c as unsigned long
         return true
+    } else if (c == 120) {
+        // \xHH
+        if (i + 1 >= s.length || !IsXDigit(s[i]) || !IsXDigit(s[i + 1])) {
+            problem.Append("`\\x` needs two hex digits, as in \\x41")
+            return false
+        }
+        cp = HexDigit(s[i]) * 16 + HexDigit(s[i + 1])
+        i = i + 2
+        if (cp < 128) {
+            return true
+        }
+        if (!allowRaw) {
+            string_view digits = "0123456789ABCDEF"
+            problem.Append("`")
+            AppendRange(ref problem, s, start, i)
+            problem.Append($"` is above \\x7F: a {what} holds one Unicode character, which is written \\u{{")
+            problem.PushByte(digits[cp / 16])
+            problem.PushByte(digits[cp % 16])
+            problem.Append("}")
+            return false
+        }
+        raw = true
+        return true
     } else if (c != 117) {
         problem.Append("unknown escape `\\")
         problem.PushByte(c)
@@ -759,13 +810,8 @@ function ReadEscape(string_view s, ref unsigned long i, ref unsigned long cp, st
     unsigned long v = 0
     unsigned long digits = 0
     while (i < s.length && IsXDigit(s[i])) {
-        unsigned char d = s[i]
+        v = v * 16 + HexDigit(s[i])
         i++
-        if (d <= 57) {
-            v = v * 16 + (d - 48) as unsigned long
-        } else {
-            v = v * 16 + ((d | 32) - 87) as unsigned long
-        }
         digits++
         if (digits > 8) {
             break
@@ -895,7 +941,8 @@ function FixLiterals(own List<Token> input, string_view src, ref List<Token> out
                 }
                 if (src[j] == BACKSLASH) {
                     string problem = string("")
-                    if (!ReadEscape(src, ref j, ref cp, "character literal", ref problem)) {
+                    bool raw = false
+                    if (!ReadEscape(src, ref j, ref cp, "character literal", false, ref raw, ref problem)) {
                         return FailToken(ref err, ref tk, problem.AsStr())
                     }
                 } else if (!DecodeUtf8At(src, ref j, ref cp)) {
@@ -915,10 +962,15 @@ function FixLiterals(own List<Token> input, string_view src, ref List<Token> out
                     if (src[j] == BACKSLASH) {
                         unsigned long cp = 0
                         string problem = string("")
-                        if (!ReadEscape(src, ref j, ref cp, "string", ref problem)) {
+                        bool raw = false
+                        if (!ReadEscape(src, ref j, ref cp, "string", true, ref raw, ref problem)) {
                             return FailToken(ref err, ref tk, problem.AsStr())
                         }
-                        bytes.Push((cp as unsigned int) as char)
+                        if (raw) {
+                            bytes.PushByte(cp as unsigned char)
+                        } else {
+                            bytes.Push((cp as unsigned int) as char)
+                        }
                     } else {
                         bytes.PushByte(src[j])
                         j++

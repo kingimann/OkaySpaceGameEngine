@@ -267,6 +267,7 @@ Words with a meaning in module files:
 | `is` | `x is T`, `if (x is T name)` on interface values; `x is Has(v)`, `x is None`, `t is Token.Number(n)` on enum values (round E1) |
 | `throws`, `throw`, `try`, `catch` | typed errors; `throw` also as a branch's value, `catch return` / `catch continue` / `catch break` (round E1) |
 | `with` | `v with { f = x }`: a changed copy of a struct value (round E1); not reserved (only after a value, before `{`) |
+| `repeat`, `until` | `repeat N { }` and `repeat { } until (c)` loops (design note 112, [details](Functions-and-Control-Flow#repeat)); not reserved (`repeat` only at the start of a statement before `{` or a count, `until` only after the block) |
 | `from` | `Case(from E e)` in an error enum: the case a `try` call's error `E` becomes (round E1); not reserved |
 | `None` | alone where a `T?` is wanted: the empty optional (round E1); a name otherwise |
 | `spawn` | `spawn F(args)` runs F on a new thread |
@@ -311,6 +312,11 @@ Status: **Implemented**.
 
 `1.5`, `0.25`, `.5`, `2e10`, `1.5e-7`, `3E+2`. A literal with `.` or an exponent is a float. It takes `double` unless the
 place it goes to is `float`. A `float` literal that does not fit is OS2003 (`3.5e38 does not fit in float`).
+A number with more than one `.` (`1.2.3`) is OS1001 (since 2026-12-08, design note 112; it was read as `1.2`).
+A float literal beside a whole-number variable is the same mix as two variables (`long a; 7.5 + a` is OS2012, "`+`
+mixes long and double: convert one side with `as`"), and beside a whole-number literal it makes the operation a double
+one, so `%`, `&`, `|`, `^` refuse it (`7.5 % 2` is OS2012, "`%` needs integers, found double", as `7.5 % 2.0` is);
+before 2026-12-08 both ran the operation on the float's bits as a whole number (design note 112).
 
 ### Booleans
 
@@ -339,8 +345,17 @@ Escapes in normal strings and character literals:
 | `\0` | the zero byte |
 | `\\`, `\"`, `\'` | backslash, double quote, single quote |
 | `\u{X...}` | the Unicode character with that hexadecimal number (1 to 8 hex digits) |
+| `\xHH` | the byte with that hexadecimal value (exactly two hex digits; design note 112) |
 
-Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`). A string literal has type `string_view`.
+Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`).
+
+`\xHH` (native compiler, since 2026-12-08) puts one byte in the text. `\x00` to `\x7F` are the ASCII characters (the
+same as `\u{0}` to `\u{7F}`). `\x80` to `\xFF` are single bytes, not characters: `"\xFF"` is one byte long, while
+`"\u{FF}"` is `ÿ`, two bytes of UTF-8. So a string with them is valid UTF-8 only when its bytes make whole UTF-8
+sequences (`"caf\xC3\xA9"` is `"café"`); the compiler does not check that, and `.length` counts bytes. This is for
+binary data written as text, such as a file signature (`"\x89PNG\r\n\x1a\n"`). In a character literal only `\x00` to
+`\x7F` are allowed (a `char` holds a Unicode character, so `'\xE9'` is OS1001, which says to write `'\u{E9}'`). Fewer
+than two hex digits (`"\x4"`) is OS1001. The script VM does not read `\x` yet. A string literal has type `string_view`.
 A `string` is read as its `string_view` wherever a `string_view` is wanted (round E5, X28), under the view rule
 ([Memory Management](Memory-Management#views-of-strings)).
 
@@ -354,6 +369,7 @@ function main() {
     print(2.5e-3)
     print('x')
     print("tab\there \"quoted\" \u{41}")
+    print("\x48\x69 caf\xC3\xA9")
     print(@"no\escapes")
     print("""two
 lines""")
@@ -367,6 +383,7 @@ lines""")
 0.0025
 x
 tab	here "quoted" A
+Hi café
 no\escapes
 two
 lines
@@ -494,8 +511,8 @@ From the tightest binding (1) to the loosest (13). Operators on one row group le
 
 `~x` (bitwise not, design note 82) turns every bit of a whole number around; the result has `x`'s type (`~0` is
 4294967295 as an `unsigned int`, -1 as an `int`). It takes any integer type, and a type parameter with
-`T: math.Integer`; on a float, `bool` (use `!`), `char` or a SIMD vector (use its `Not()`) it is OS2012. Constants
-with `~` are worked out while compiling.
+`T: math.Integer`, and every integer SIMD vector (`~v` is `v.Not()`, every bit of every lane; design note 112); on a
+float, `bool` (use `!`), `char` or a float vector it is OS2012. Constants with `~` are worked out while compiling.
 
 Not operators in OkayScript (each is refused): the ternary `c ? a : b`, `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
 `<<=`, `>>=`, `&=`, `|=`, `^=`, `**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as long` is
@@ -639,6 +656,7 @@ Status: **Implemented** unless marked.
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
 | `defer` | `defer stmt` | round E8: `stmt` runs at every way out of the block (its end, `return`, `break`, `continue`, an error), the latest `defer` first; only directly in a block (OS2183); it cannot leave its own code (OS2184), and what it uses cannot move before it runs (OS2185) or be a view or a name pointing into another variable (OS2186). A panic does not run it. Details: [Memory Management](Memory-Management#defer-code-that-runs-when-a-block-is-left) |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
+| `repeat` | `repeat N { ... }`, `repeat { ... } until (cond)` | design note 112, native compiler: N (a whole number, worked out once) rounds, none for zero or less, the `for i in a..b` head rule for the `{`; the `until` form runs the block once before the condition is first tested and stops when it is `true`; `continue` goes to the condition ([details](Functions-and-Control-Flow#repeat)) |
 | `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`, `panic_hook`, `object`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 | `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
 

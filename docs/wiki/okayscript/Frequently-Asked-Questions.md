@@ -175,7 +175,7 @@ Game scripts have no network access. See [Standard Library Reference](Standard-L
 
 **What else is not there yet?**
 `const` type parameters, number suffixes, the conditional operator `a ? b : c` (use
-`if` as a value), `repeat`, named arguments and properties in compiled programs, async methods, a cycle collector for
+`if` as a value), `repeat` in the script VM (compiled programs have it since 2026-12-08), async methods, a cycle collector for
 classes (on purpose: use `weak`). Each is refused with an error rather than half working. Plans and their order:
 [Language Development Roadmap](Language-Development-Roadmap).
 

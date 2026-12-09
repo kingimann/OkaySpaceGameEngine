@@ -1,0 +1,1 @@
+bad/float_literal_or_var.okay:5:13: error OS2012: `|` mixes long and double: convert one side with `as`

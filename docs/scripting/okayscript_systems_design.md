@@ -9574,3 +9574,120 @@ no benchmark uses the new types, and `ReadF64Prefix` (moved behind `ReadFloatPre
 (binary32 and binary64 formats, rounding to nearest with ties to even), and the C standard's descriptions of strtod,
 strtof, strtol and strtoull (C23 7.24.1.5 to 7.24.1.7). Our own code; no other project's code. **Possible IP
 conflicts:** none found.
+
+## 112. Language gaps from the ports, part 3: `~` on vectors, `\xHH`, `repeat`, views of a sibling field, float literals, `1.2.3`, polymorphic recursion (2026-12-08)
+
+Owner, 2026-12-08: "Just focus on expanding okayscript we will port once it's done". The gaps the recent ports wrote
+down (notes 101, 106, 109) and the syntax tracker's point 6, closed in the native compiler (`okayscript/native/`).
+The script VM is not changed. Native programs on linux-x64, linux-arm64 and windows-x64.
+
+Two of the five asked for were already closed by note 82 (2026-12-06), and nothing more was needed there: `~x` on every
+integer type with folded constants (`run/bit_not`), and the `for i in 0..fx.LINES {` head
+(`run/for_range_qualified/`, `bad/for_head_struct_literal*`). `if`, `while`, `switch`, `match` and `foreach` keep
+their condition in parentheses, so the clash cannot happen there. What was left of `~` is below.
+
+- **`~` on integer SIMD vectors.** The integer vector types have `&`, `|` and `^` (note 61), and `~v` was OS2012
+  pointing to `v.Not()`. Now `~v` is `v.Not()`: every bit of every lane turned around, the result of `v`'s type, the same
+  vector instruction (the checker marks the unary node as the vector operation `kVNot`, which the lowering already
+  had). A float vector stays OS2012 (its message points to `T.FromBits`). Vectors are not constants, so nothing folds.
+- **`\xHH` escapes.** In a string (normal or interpolated) `\x` and exactly two hex digits (either case) put that one
+  byte in the text. `\x00` to `\x7F` are the ASCII characters, as `\u{0}` to `\u{7F}`. `\x80` to `\xFF` are single
+  bytes, not characters: `"\xFF"` is one byte, `"\u{FF}"` is two (UTF-8 of U+00FF). So a string with them is UTF-8
+  only when its bytes form whole sequences (`"caf\xC3\xA9" == "café"`); the compiler does not check that, as C does
+  not, because the use is binary data written as text (a file signature, `"\x89PNG\r\n\x1a\n"`; note 106's and 109's
+  ports wrote these with `PushByte`). A `char` holds a Unicode scalar value, so in a character literal only `\x00` to
+  `\x7F` are allowed; `'\xE9'` is OS1001 and says to write `'\u{E9}'`. Fewer than two hex digits is OS1001 ("`\x`
+  needs two hex digits, as in \x41"), at the literal's position as the other escape errors are (inside an interpolated
+  string, at the escape). Rust's rule is the same for characters; for strings Rust refuses `\x80` and up, which would
+  leave binary text no way in, so the byte is kept as in C. The escape is read in `ReadEscape` (`ModuleParser.cpp`),
+  which now says whether the value is a raw byte; the shared lexer (`okayscript/src/Lexer.cpp`) is not changed (it
+  reads `\x` as `x` and the native compiler reads the literal again from the source, as for `\u{..}`). The OkayScript
+  lexer (`selfhost/lexer.okay`, note 27) got the same rule, and the self-hosting comparison's random pieces
+  (`tests/selfhost/lexdump.cpp`) gained `\x` strings and characters, good and bad, so the two lexers are compared on
+  them.
+- **`repeat N { }` and `repeat { } until (c)`** (owner point 6). The tracker named the two forms without a shape; the
+  shape chosen: the count form takes any whole-number expression, worked out once before the first round, and zero or a
+  negative count runs the block no time; the `until` form runs the block, then stops once the condition is true (so at
+  least once), the condition in parentheses as `while (c)` and `do .. while (c)` have it. Both need a block. The parser
+  makes them into loops the checker already has, so they add no new code below it and cost what those cost:
+  `repeat N { B }` is `for $repeatK in 0..N { B }` (a hidden name with `$`, which no program name has; the range's
+  type rules, so `N` may be any integer type), and `repeat { B } until (C)` is `do { B } while (!(C))` (`continue`
+  goes to the condition, `break` leaves). The count is read with note 82's head rule (`noStructAt_`): a `{` after it
+  starts the block, and a struct literal goes in parentheses (OS1002 says so). Messages name the form: a count that
+  is not a whole number is OS2002 "`repeat` needs a whole number of times, found double", a condition that is not a
+  bool OS2012 "`until` needs a bool condition, found int", a missing `until` OS1002. `repeat` and `until` are not
+  reserved: `repeat` starts a loop only at the start of a statement followed on its line by `{`, a number, a name, `-`,
+  `~`, or `( .. )` that a `{` follows (so `int repeat`, `repeat += 1`, `repeat++`, `e.repeat`, `repeat(x)` are as
+  before; the engine ports use `repeat` as a field and a local). The language server offers both words. The script VM
+  still refuses `repeat` (since 2026-12-04, "not in OkayScript yet"); its parser's comment guessed `repeat until (c)
+  { }`, and the VM should take the native shape when it gets the loop (point 13, one syntax), so point 6 stays
+  **Incomplete**.
+- **A method on one field given a view of a sibling field** (OS2049, OS2155). `r.dec.Open(r.bytes.Items())` was
+  refused: `r.dec` is lent to be changed (`ref this`), and the argument names `r`, so the call check (note 98's
+  `ExclusiveCheck`) said "`r` is lent to be changed in this call, so it cannot be used again in it", and the view check
+  (`ViewCallCheck`) said the view "looks into `r`, which the same call may change". Both now ask whether the argument
+  reaches the variable only through places apart from the lent one (`UsesOnlyApart`): every use of `r` inside the
+  argument is a chain of struct fields and array items (no class object crossed, a method's receiver counted as the
+  place it is called on) that note 98's `Compare` finds apart from the lent place (different fields, array items at
+  different constant indexes). Then nothing the call changes can move the bytes the view looks at, nor change what the
+  argument reads, and the call is allowed. The lent place must itself be in the variable's own storage (`OwnRoot`,
+  not a `ref` local, not through a List item or a class object). Refused as before: the same field or one inside the
+  other (`r.dec.Open(r.dec.buf.Items())`), array items at indexes not known while compiling, anything through a class
+  object (two fields can refer to one object), a lambda or a `match` value that names the variable, and a view taken
+  first into a local (`var v = r.bytes.Items()` then `r.dec.Open(v)`, OS2155). That last one is the design left: a
+  view local keeps the variables it looks into (`VarInfo::viewRoots`, whole variables), so the checker cannot tell
+  that `v` looks only into `r.bytes`. The step is to keep, per root, the place it was taken from (a `Loc`, note 98)
+  and to end the view only on a change of a place that is not apart from it (both the "changed in this call" check and
+  the "changed, then used" check at `ExprKind::Name`); a place that is not known stays the whole variable, so nothing
+  that is refused now becomes allowed by accident. It touches every place that adds a view root (assignments, calls,
+  `ref` results, lambdas), so it was left for its own change.
+- **A float literal beside a whole number** (found by the language audit; silent wrong answers). In `+ - * / % & | ^`
+  with a literal on one side, the checker checked the literal as the other side's type and took that type, without
+  looking at what the check gave: `7.5 % 2` printed 1, `9.9 % 4` 1, `long a = 2; 7.5 % a` 0, `7.5 & 2` 1, and
+  `7.5 + a` printed 4620130267728707586 (the double's bits added as a long). (`7.5 + 2` was right: arithmetic on
+  literals alone is folded as a float constant.) Now (`FloatLiteralSide` in `Check.cpp`): beside an integer variable
+  it is the mix two variables give, OS2012 "`%` mixes long and double: convert one side with `as`"; beside a
+  whole-number literal the operation is a double one, so `%` and the bit operators give OS2012 "`%` needs integers,
+  found double", the rule `7.5 % 2.0` and `double % double` already had (refused, not computed: there is no `%` on
+  floats in the language; the remainder of floats is `math.Fmod`).
+- **Numbers with more than one `.`** (the same audit). The shared lexer reads digits and dots as one number, so
+  `print(1.2.3.4)` printed 1.2 and `double x = 1.2.3` was 1.2 in compiled programs (the script VM already refused
+  them). `SplitRanges` (`ModuleParser.cpp`), after it has split the ranges (`0..3`), refuses a number text with more
+  than one `.` with OS1001 "'1.2.3' is not a number (more than one '.')", the VM's words, at the number. A text that
+  starts with `.` follows a value (`t.0.1`, a tuple's items) and is left to the parser. `0...3` and `1.2..3` (a float
+  range) are refused the same way. `selfhost/lexer.okay` has the same rule (the self-hosting comparison checks it).
+- **Polymorphic recursion in generics** (tracker rows T-50, C-17). A generic function that calls itself with a type one
+  level bigger each time (`Deep<T>` calling `Deep(W<T> { inner = value }, n - 1)`) needs a new instance per depth, and
+  `okayscript check` (and the language server, which runs the same checker) never ended. Before each call instantiates
+  a generic function, `InstanceDepthCheck` measures how deeply its type arguments nest (type arguments of struct and
+  enum instances, element types of pointers, arrays and slices, function parameter and result types); more than 32
+  levels (`kMaxInstanceDepth`) is OS2240 at the call, naming the function and the first three instances made
+  (`Deep<int> -> Deep<W<int>> -> Deep<W<W<int>>> -> ...`). It stops in about 0.1 s, also through `okayscript lsp`
+  (checked by hand with a didOpen request). Real code nests a few levels; a recursion whose type does not grow makes
+  one instance and is not affected. A generic struct whose field names a bigger instance of itself
+  (`struct W<T> { Box<W<W<T>>>? next }`) does not hang: it is OS2018 "struct W<int> contains itself" (tried by hand,
+  not made a test). Not added: a cap on the total number of instances was not added
+  (the depth is what grows in this shape).
+- **Tests** (written before the code; not run against an unchanged compiler, since no build of main was at hand and
+  the disk is tight): `run/bit_not_vector` (every integer vector type against `Not()`, lanes worked out by hand, `~~v`,
+  `~m & v`); `run/hex_escape` (ASCII and high bytes, upper and lower case digits, the bytes of `é`, `\xFF` one byte
+  against `\u{FF}` two, a file signature, characters `\x00`/`\x41`/`\x7F`, one compared with an `unsigned char`, an
+  interpolated string); `run/repeat_loops` (counts from a literal, a call read once, `unsigned long`, a constant, zero,
+  a negative number, a field, a struct literal in parentheses; `break`, `continue`, nesting; `until` with a body that
+  runs once, `continue` to the condition, `break`; `repeat` still a function and a local's name);
+  `run/field_view_apart` (a method on a field with a List view and a string view of siblings, `ref` to a field in a
+  plain call, array items at different constant indexes). Bad programs: `bit_not_vector` (now a float vector),
+  `hex_escape_short`, `_not_hex`, `_char_high`, `_interp`, `repeat_count_float`, `repeat_until_not_bool`,
+  `repeat_no_until`, `repeat_count_struct_literal`, `field_view_same_field`, `field_view_unknown_index`,
+  `field_view_apart_then_same` (OS2049) and `field_view_local` (OS2155). `run/float_literal_mix` (the mixes that stay: a literal with
+  a float variable either side, `7.5 + 2`, `10.0 / 4`, whole numbers), `bad/float_literal_mod_int`, `_and_int`,
+  `_mod_var`, `_plus_var`, `_or_var`, `bad/number_two_dots`, `_decl`. `bad/generic_deep_recursion` (OS2240; before the change
+  `check` ran until a 10 s timeout stopped it). `tests/fmt/cases/statements` has both loops
+  (`okayscript fmt` keeps the space written between `repeat`/`until` and `(`, as either may be a name). RUNRESULTS
+- **Not done.** The VM side of `repeat` and `\x`; the view-local case above. Other gaps the ports noted and this note
+  did not take: an `export "C"` function of an imported module used as a C function pointer on windows-x64, `in` as a
+  parameter name, `[0; N]` array repeats, `.Copy()` of a struct with a `string` field, `ref var` through `(*p).`, and
+  `List.Set` (note 109's list).
+- **Written from** our own compiler code and these rules: the hexadecimal escape of C11 6.4.4.4 (one byte), fixed at
+  two digits, and the Unicode standard's definition of a scalar value for characters; the loops from the owner's point 6. Our own code; no
+  other project's code. **Possible IP conflicts:** none found.

@@ -10382,3 +10382,81 @@ server sent one diagnostic and refused references, highlights, signature help, w
 - **Written from** our own compiler code; the textbook dynamic-programming definition of edit distance (with
   neighbour swaps); the Language Server Protocol 3.17 specification for the message shapes. Our own code; no other
   compiler's or language server's code. **Possible IP conflicts:** none found.
+
+## 120. Select over channels, UTC dates, Base64 and CRC-32 in the standard library (2026-12-09)
+
+**Select (okay.sync, `sync.Select`).** Waiting on several channels at once, receiving from whichever has an item first,
+with a time limit or none, and a "default" branch (a limit of 0 only looks once).
+
+- **A library type, not syntax.** A case is a call, `sel.Receive(channel, ref out)`, inside `while (sel.Next())`; the
+  first case of a round that receives ends the select (`Which()`), and the `if` / `else if` chain the user writes is the
+  case list. Why a library call: `Channel<T>` is a library type, every case only needs its `TryReceive` and `Closed`,
+  and a generic method takes channels of any item type, so a select needs no grammar, checker or lowering work, runs on
+  every target the library runs on, and the thread checker sees ordinary method calls (it already knows a Channel is
+  Shareable). Syntax (`select { case x = <-a: .. }` in other languages) would have needed a new statement in the
+  parser, the checker, the lowering, the formatter and the language server for the same behaviour.
+- **Waiting.** A futex waits on one word, so all channels share one notice word, `selectNotice`. A Channel bumps it
+  (and wakes its sleepers) after an item goes in or it closes, only while a select is counted in `selectWaiting`; a
+  Send with no select waiting pays one atomic load. A select that found nothing counts itself in, reads the notice,
+  tries its cases again, and only then sleeps while the notice is unchanged. The Channel's lock release (an exchange)
+  comes before its load of `selectWaiting`, and the select's add to `selectWaiting` before its load of the notice and
+  its look at the channels (each a lock exchange), all sequentially consistent: either the Channel sees the waiter and
+  bumps the notice (the sleep returns at once or is woken), or the select's look finds the item. Changes on channels
+  the select does not watch wake it too; it looks again and sleeps again. On Windows the futex calls go through the OS
+  layer's emulation (WindowsOs.cpp) as every okay.sync wait does.
+- **Closed channels.** A case reads `Closed()` before `TryReceive`; a channel closed before the look and still empty
+  after it can never get another item, so it does not count as open. When no case of a full round is open, the select
+  ends with `AllClosed()`.
+- **Order.** The cases are tried in the order written: when several have items, the first wins (no rotation; the
+  safe, predictable default, written down in the wiki). Sending cases are not done.
+- **Tests.** `run/thread_channel_select` (a ready case, two ready cases, the default branch, a 30 ms limit, closed
+  channels with an item left, and a consumer that selects over two producers' channels until both close: 1..3000 and
+  1,000 words), run by `run_tests.sh` on the three targets and by `thread_stress.sh`; 300 runs on linux-x64 and three
+  simulator seeds on linux-arm64 by hand. Benchmarks: no count more than 2% above its baseline (the benchmarks use no
+  Channel).
+- **Written from** the futex(2) manual page and our own okay.sync code. **Possible IP conflicts:** none found.
+
+**Dates (okay.time).** UTC calendar dates and times: `time.DateTime` (year, month, day, hour, minute, second,
+nanosecond), `FromUnix`, `FromUnixNs`, `FromDays`, `UnixSeconds`, `UnixNs`, `Weekday` (ISO: 1 Monday), `DayOfYear`,
+`Valid`, `IsLeapYear`, `DaysInMonth`, `DaysFromCivil`, `Iso()` and `ParseIso`.
+
+- **UTC only.** No time-zone database (rule 19a forbids adding one): a parsed offset (`+01:00`) is turned into UTC; a
+  date and time with neither `Z` nor an offset is refused instead of guessed. A date alone is midnight UTC.
+- **Calendar.** The proleptic Gregorian calendar counted in 400-year cycles of 146097 days, each year started on
+  1 March so the leap day is the year's last day. engine.okayguard.backend had the same day counting (a port of the
+  engine's AntiCheatBackend.hpp); it moved here and the backend calls it (one copy; `okayguard_backend_compare`
+  still gives the C++'s answers, 1 of 1 on linux-x64). Years are ISO 8601's (year 0 is 1 BC); outside 0000 to 9999
+  `Iso()` writes ISO's expanded form with a sign (`+10000`, `-0001`); `ParseIso` reads a sign and 4 to 12 digits.
+- **Text.** `Iso()` writes `YYYY-MM-DDTHH:MM:SSZ`, and a fraction of 3, 6 or 9 digits when the nanoseconds are not 0.
+  `ParseIso` takes RFC 3339's profile: `T`, `t` or a space; `Z` or `z`; `+HH:MM`/`-HH:MM`; a fraction of any length
+  (9 digits kept). Second 60 is refused (Unix time has no leap seconds); hour 24 too.
+- **Why not in okay.os:** okay.time imports nothing, so a C object of it carries no operating system layer (as
+  okay.random); the time now is `time.FromUnixNs(os.UnixTimeNs())`.
+- **Tests.** `run/time_dates` (hand-worked values: 1970, 1969, 2000-02-29, 2023, 9999-12-31, +10000, 0001, -0001,
+  -0002; nanoseconds; leap years; 25 texts read, 11 of them refused; every day of 4,000 years turned into a date and
+  back, and each the next day of the one before).
+- **Written from** the Gregorian calendar's rules (Pope Gregory XIII's reform: leap years every 4 years, not every
+  100, but every 400), ISO 8601 and RFC 3339's descriptions of the text, and our own engine port. **Possible IP
+  conflicts:** none found.
+
+**Base64 and CRC-32 (okay.base64, okay.checksum).** The engine ports already had both, our own and checked against
+the C++ (`engine.core.base64`, `engine.core.checksum`, design notes 23.3, 58, 59). Rules 19c and 19d: the code moved
+into the library, as okay.random did from engine.core.rng (design note 118), and the engine modules keep only their C
+interfaces (one-line functions calling the library's, since an export list names functions of its own module); every
+engine caller (`engine.core.inflate`, `engine.okayguard.server_checks`) imports the library module.
+
+- **okay.base64**: everything engine.core.base64 had (`Encode`, `EncodedLength`, `DecodeLenient`, `DecodePadded`,
+  `DecodeUnpadded`, `DecodedLimit`, `Value`, `Chars`, the two alphabets), and for programs `EncodeText` (a string) and
+  `DecodeText` (strict: the padded or unpadded decoder's rules; `out` unchanged on broken text), which write straight
+  into the string's block (the library is one module for `internal`).
+- **okay.checksum**: CRC-32 (`Crc32`, `Crc32Str`) and Adler-32 (`Adler32`, `Adler32Str`). Not okay.hash: the prelude
+  loads okay.hash into every program, and the CRC table made a one-line program 1,264 bytes bigger (90,592 to 91,856;
+  `--release` 47,376 to 48,520). In a module of its own it costs only the programs that import it (90,592 again). The
+  FLAC CRC-8 and CRC-16 stay in engine.core.checksum (only the FLAC decoder uses them).
+- **Tests.** `run/base64_crc32` (RFC 4648 section 10's vectors padded and unpadded, the URL alphabet, eight broken
+  texts refused; CRC-32's check value CBF43926 of "123456789", a running CRC, the empty input, 414FA339; Adler-32 of
+  "Wikipedia" 11E60398, worked out by hand); the interop comparisons with the C++ that use the moved code:
+  `base64_compare`, `checksum_compare`, `inflate_compare`, `flac_compare`, `okayguard_backend_compare`,
+  `okayguard_server_compare`.
+- **Written from** RFC 4648, ISO 3309 / ITU-T V.42 and RFC 1950 section 8.2 (through the ports, which were). **Possible
+  IP conflicts:** none found.

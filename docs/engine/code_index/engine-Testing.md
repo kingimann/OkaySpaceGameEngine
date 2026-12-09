@@ -2,7 +2,7 @@
 
 # Code index: engine-Testing
 
-Back to the [code index](../code_index.md). 5 headers, 43 names.
+Back to the [code index](../code_index.md). 5 headers, 45 names.
 
 ## `engine/include/okay/Testing/ObjectPath.hpp`
 
@@ -16,6 +16,8 @@ Back to the [code index](../code_index.md). 5 headers, 43 names.
 - `PlayTest` class, line 60
 - `EventRecorder` class, line 192: Records every event of type E published on a bus, for assertions:
 - `EventProbe` class, line 212: A component that records the engine messages its object receives, so a test can
+- `ResetProcessState` function, line 252: Put back the process-wide state a game run can change, so one run in a test program cannot leak into the next (OkayBuilder
+- `LiftAllFingers` function, line 254: Lift every finger still on the touch screen where it is (part of ResetProcessState; a gesture test uses it alone).
 
 ## `engine/include/okay/Testing/Regression.hpp`
 

@@ -1,0 +1,9 @@
+b: hello
+which 1 timed out false all closed false
+a: 7
+which 0; b still has 1
+default: which -1 timed out true all closed false
+30 ms: which -1 timed out true all closed false
+left in a: 9
+closed: which -1 timed out false all closed true after 2
+sum and bytes: 45015004000

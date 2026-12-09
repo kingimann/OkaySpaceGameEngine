@@ -5,7 +5,9 @@
 #include "okay/VisualScript/ActionGraph.hpp"
 #include "okay/VisualScript/VsTypes.hpp"
 #include "okay/VisualScript/VsApi.hpp"
+#include "okay/VisualScript/VsEditGraph.hpp"   // the editable graph, with no editor code (OkayBuilder Stage 2)
 #include <cmath>
+#include <set>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -540,6 +542,33 @@ entry OnStart 0
         if (WithCode(dyn, "flow.exit.missing")) for (const auto& i : dyn) std::printf("  %d #%d %s\n", i.severity, i.node, i.message.c_str());
         const auto seq = ValidateGraphText("node 1 OnStart\nentry OnStart 1\nnode 2 Sequence 2\nexec 1 0 2\nnode 3 Print\nexec 2 2 3\n");
         CHECK(WithCode(seq, "flow.exit.missing", 2) == 1);   // a Sequence of 2 has exits 0 and 1
+    }
+
+
+    // ---- The editable graph is engine code (OkayBuilder Stage 2): a program with no editor in it builds a graph, saves it as
+    // text, reads it back and runs it through the game's own parser. ----
+    {
+        okay::vs::VsEditGraph g;
+        const int start = g.add("OnStart", 10, 20), print = g.add("Print", 300, 20), k = g.add("Const", 10, 120);
+        g.find(k)->arg = "7";
+        g.linkExec(start, 0, print);
+        g.linkData(print, 0, k, 0);
+        g.comments.push_back({0, 0, 400, 200, "Say seven", 1});
+        const std::string text = g.toText();
+        okay::vs::VsEditGraph back;
+        back.fromText(text);
+        CHECK(back.toText() == text);
+        CHECK(back.nodes.size() == 3 && back.execLinks.size() == 1 && back.dataLinks.size() == 1 && back.comments.size() == 1);
+        CHECK(back.nextId == 4);
+        std::string err;
+        CHECK(okay::vs::NodeGraph::Parse(text, &err) != nullptr);
+        CHECK(okay::vs::VsEntryName("OnKey", "") == "OnKey:space");
+        CHECK(okay::vs::VsOutPinType(back, k, 0) == okay::vs::PinType::Number);
+        CHECK(ValidateGraphText(text).empty());
+        // Paste gives fresh ids and keeps the wires between the pasted blocks.
+        const std::set<int> made = okay::vs::VsPasteText(back, okay::vs::VsSelectionText(back, {start, print}), 0, 400);
+        CHECK(made.size() == 2 && back.nodes.size() == 5 && back.execLinks.size() == 2);
+        CHECK(!made.count(start) && !made.count(print));
     }
 
     TEST_MAIN_RESULT();

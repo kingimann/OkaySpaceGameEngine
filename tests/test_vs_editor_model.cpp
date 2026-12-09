@@ -19,6 +19,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <type_traits>
 
 using namespace okay;
 using namespace okay::editor::vsed;
@@ -1115,6 +1116,24 @@ int main() {
 
     Log::sink = sink;
     CHECK(sandbox.Verify());   // nothing was written into the source tree
+
+    // ---- The editable graph moved to the engine (OkayBuilder Stage 2): the editor's names are the same types and functions ----
+    {
+        static_assert(std::is_same<VsEditGraph, okay::vs::VsEditGraph>::value, "the editor's graph is the engine's");
+        static_assert(std::is_same<VsEditNode, okay::vs::VsEditNode>::value, "the editor's block is the engine's");
+        // The hand-kept list of starting texts names only blocks the editor lists (the move dropped a registry lookup in add();
+        // this keeps that lookup from having mattered), and add() gives each its text.
+        int unknown = 0;
+        for (const auto& kv : VsEditGraph::StartArgs()) {
+            if (FindDef(kv.first)) continue;
+            ++unknown;
+            std::printf("  starting text for %s, which the editor does not list\n", kv.first.c_str());
+        }
+        CHECK(unknown == 0);
+        VsEditGraph g;
+        for (const auto& kv : VsEditGraph::StartArgs()) CHECK(g.find(g.add(kv.first, 0, 0))->arg == kv.second);
+    }
+
     TEST_MAIN_RESULT();
 }
 

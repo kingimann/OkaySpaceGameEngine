@@ -780,6 +780,66 @@ void TestVillage() {
     }
 }
 
+/// The first place two scene texts differ, printed for a person.
+void ShowDiff(const char* what, const std::string& a, const std::string& b) {
+    if (a == b) return;
+    std::size_t at = 0;
+    while (at < a.size() && at < b.size() && a[at] == b[at]) ++at;
+    const std::size_t from = a.rfind('\n', at) == std::string::npos ? 0 : a.rfind('\n', at) + 1;
+    std::printf("  %s: round trip differs at %zu:\n    saved:  %s\n    loaded: %s\n", what, at, a.substr(from, 200).c_str(), b.substr(from, 200).c_str());
+}
+
+void TestRoundTrip() {
+    RUN_SUITE("Everything the building functions make reads back from a saved scene as the same text (undo and redo replay the scene as text)");
+    Scene s("Round Trip");
+    Floor(s);
+    std::vector<world::PlaceItem> items;
+    for (int i = 0; i < 6; ++i) {
+        world::PlaceItem it = Item(i % 2 ? "mesh:Tree" : "mesh:Pine", ("T" + std::to_string(i)).c_str(), Vec3{-10.0f + 2.5f * (float)i, 0, 8}, true);
+        it.rotation = Vec3{0, (float)(i * 20), 0};
+        it.scale = Vec3{1.2f, 1.2f, 1.2f};
+        it.hasColor = true;
+        it.color = Color{0.2f, 0.5f, 0.2f, 1.0f};
+        items.push_back(it);
+    }
+    items.push_back(Item("light:point", "Lamp", Vec3{0, 3, 0}));
+    world::Place(s, items);
+    world::BuildingOptions bo;
+    bo.name = "Hall";
+    bo.position = Vec3{-10, 0, -10};
+    bo.door = "east";
+    bo.roof = "hip";
+    bo.floors = 2;
+    world::MakeBuilding(s, bo);
+    world::WaterOptions wo;
+    wo.center = Vec3{100, 1, 0};
+    wo.preset = "pond";
+    wo.size = 30.0f;
+    world::MakeWater(s, wo);
+    world::TerrainOptions to;
+    to.name = "Isle";
+    to.center = Vec3{0, 0, 200};
+    to.size = 100.0f;
+    to.resolution = 48;
+    to.shape.generate = "islands";
+    to.shape.height = 10.0f;
+    GameObject* isle = world::MakeTerrain(s, to);
+    world::ScatterOptions so;
+    so.mesh = "Pine";
+    so.count = 200;
+    world::Scatter(s, *isle, so);
+    // Something made after the plants: the layer's chunks are not saved, and must not shift the numbers of what follows.
+    world::Place(s, {Item("mesh:Rock", "Late Rock", Vec3{5, 0, 5}, true)});
+    s.renderSettings.fog = true;
+    s.renderSettings.fogStart = 40.0f;
+    const std::string text = SceneSerializer::Serialize(s);
+    Scene back("Back");
+    CHECK(SceneSerializer::Deserialize(back, text));
+    const std::string again = SceneSerializer::Serialize(back);
+    ShowDiff("mixed scene", text, again);
+    CHECK(again == text);
+}
+
 } // namespace
 
 int main() {
@@ -796,5 +856,6 @@ int main() {
     TestStreet();
     TestLighting();
     TestVillage();
+    TestRoundTrip();
     TEST_MAIN_RESULT();
 }

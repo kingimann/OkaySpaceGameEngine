@@ -2217,7 +2217,7 @@
   },
   {
    "name": "object.create",
-   "summary": "Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera or a sprite; it is selected. object.kinds lists every kind.",
+   "summary": "Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera, a sprite, a terrain (80 m of rolling hills) or water (an 80 m lake); it is selected. object.kinds lists every kind.",
    "flags": [
     "mutates",
     "undoable",
@@ -2228,7 +2228,7 @@
      "name": "kind",
      "type": "string",
      "required": false,
-     "description": "What to make: empty, cube, sphere, plane, cylinder, pyramid, camera, sprite, or an id object.kinds lists (\"mesh:Torus\", \"light:point\", \"2d:sprite\"). Default empty."
+     "description": "What to make: empty, cube, sphere, plane, cylinder, pyramid, camera, sprite, terrain, water, or an id object.kinds lists (\"mesh:Torus\", \"light:point\", \"2d:sprite\"). Default empty."
     },
     {
      "name": "name",
@@ -2254,7 +2254,7 @@
     "properties": {
      "kind": {
       "type": "string",
-      "description": "What to make: empty, cube, sphere, plane, cylinder, pyramid, camera, sprite, or an id object.kinds lists (\"mesh:Torus\", \"light:point\", \"2d:sprite\"). Default empty."
+      "description": "What to make: empty, cube, sphere, plane, cylinder, pyramid, camera, sprite, terrain, water, or an id object.kinds lists (\"mesh:Torus\", \"light:point\", \"2d:sprite\"). Default empty."
      },
      "name": {
       "type": "string",
@@ -6501,6 +6501,287 @@
    ]
   },
   {
+   "name": "world.build",
+   "summary": "Run several building commands in one call and ONE undo step: a whole plan (terrain, water, roads, buildings, streets, placing, scattering, sky) at once, so a level takes a few calls instead of dozens. Each step is {\"command\":\"world.road\", \"params\":{...}}; allowed: world.*, scene.environment, terrain.*, object.*, transform.*, component.*, material.*, model.*, prefab.instantiate. Steps run in order; it stops at the first failure unless keepGoing.",
+   "flags": [
+    "mutates",
+    "undoable"
+   ],
+   "params": [
+    {
+     "name": "steps",
+     "type": "array",
+     "required": true,
+     "description": "The commands to run, in order (1 to 40): [{\"command\":\"world.terrain\",\"params\":{...}}, ...]."
+    },
+    {
+     "name": "keepGoing",
+     "type": "boolean",
+     "required": false,
+     "description": "Run the remaining steps after one fails.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "steps": {
+      "type": "array",
+      "description": "The commands to run, in order (1 to 40): [{\"command\":\"world.terrain\",\"params\":{...}}, ...]."
+     },
+     "keepGoing": {
+      "type": "boolean",
+      "description": "Run the remaining steps after one fails.",
+      "default": false
+     }
+    },
+    "required": [
+     "steps"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{ran, failed, steps: [{command, ok, result or error}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
+    "failed"
+   ]
+  },
+  {
+   "name": "world.building",
+   "summary": "Make a building from parts as one object and one undo step: walls with a doorway and a door, windows on every floor, a ceiling and a roof, standing on the ground (a terrain under it is levelled). Turn its door to a side or towards a point such as a road. For a row of them along a road use world.street.",
+   "flags": [
+    "mutates",
+    "undoable"
+   ],
+   "params": [
+    {
+     "name": "position",
+     "type": "vec3",
+     "required": true,
+     "description": "The middle of its footprint (with onGround, y is a lift above the ground)."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "Its name (default Building)."
+    },
+    {
+     "name": "width",
+     "type": "number",
+     "required": false,
+     "description": "Along the door's wall, metres (3 to 100).",
+     "default": 8
+    },
+    {
+     "name": "depth",
+     "type": "number",
+     "required": false,
+     "description": "From the door's wall to the back, metres (3 to 100).",
+     "default": 6
+    },
+    {
+     "name": "floors",
+     "type": "integer",
+     "required": false,
+     "description": "1 to 30.",
+     "default": 1
+    },
+    {
+     "name": "floorHeight",
+     "type": "number",
+     "required": false,
+     "description": "Metres per floor (2.4 to 8).",
+     "default": 3
+    },
+    {
+     "name": "roof",
+     "type": "string",
+     "required": false,
+     "description": "gable: two slopes; hip: four slopes; flat.",
+     "options": [
+      "gable",
+      "hip",
+      "flat"
+     ],
+     "default": "gable"
+    },
+    {
+     "name": "windows",
+     "type": "boolean",
+     "required": false,
+     "description": "A row of windows on every wall of every floor.",
+     "default": true
+    },
+    {
+     "name": "wallColor",
+     "type": "any",
+     "required": false,
+     "description": "\"#rrggbb\" (default: a light plaster)."
+    },
+    {
+     "name": "roofColor",
+     "type": "any",
+     "required": false,
+     "description": "\"#rrggbb\" (default: a tile red)."
+    },
+    {
+     "name": "yaw",
+     "type": "number",
+     "required": false,
+     "description": "Degrees around the up axis; 0 puts the door on the +Z side.",
+     "default": 0
+    },
+    {
+     "name": "door",
+     "type": "string",
+     "required": false,
+     "description": "Instead of yaw: the door faces north (+Z), south (-Z), east (+X) or west (-X)."
+    },
+    {
+     "name": "toward",
+     "type": "vec3",
+     "required": false,
+     "description": "Instead of both: turn the door towards this point (a road, a square)."
+    },
+    {
+     "name": "onGround",
+     "type": "boolean",
+     "required": false,
+     "description": "Stand it on the ground (a terrain under it is levelled).",
+     "default": true
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "Put it under this object."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "position": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "The middle of its footprint (with onGround, y is a lift above the ground)."
+     },
+     "name": {
+      "type": "string",
+      "description": "Its name (default Building)."
+     },
+     "width": {
+      "type": "number",
+      "description": "Along the door's wall, metres (3 to 100).",
+      "default": 8
+     },
+     "depth": {
+      "type": "number",
+      "description": "From the door's wall to the back, metres (3 to 100).",
+      "default": 6
+     },
+     "floors": {
+      "type": "integer",
+      "description": "1 to 30.",
+      "default": 1
+     },
+     "floorHeight": {
+      "type": "number",
+      "description": "Metres per floor (2.4 to 8).",
+      "default": 3
+     },
+     "roof": {
+      "type": "string",
+      "description": "gable: two slopes; hip: four slopes; flat.",
+      "enum": [
+       "gable",
+       "hip",
+       "flat"
+      ],
+      "default": "gable"
+     },
+     "windows": {
+      "type": "boolean",
+      "description": "A row of windows on every wall of every floor.",
+      "default": true
+     },
+     "wallColor": {
+      "description": "\"#rrggbb\" (default: a light plaster)."
+     },
+     "roofColor": {
+      "description": "\"#rrggbb\" (default: a tile red)."
+     },
+     "yaw": {
+      "type": "number",
+      "description": "Degrees around the up axis; 0 puts the door on the +Z side.",
+      "default": 0
+     },
+     "door": {
+      "type": "string",
+      "description": "Instead of yaw: the door faces north (+Z), south (-Z), east (+X) or west (-X)."
+     },
+     "toward": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Instead of both: turn the door towards this point (a road, a square)."
+     },
+     "onGround": {
+      "type": "boolean",
+      "description": "Stand it on the ground (a terrain under it is levelled).",
+      "default": true
+     },
+     "parent": {
+      "type": "string",
+      "description": "Put it under this object."
+     }
+    },
+    "required": [
+     "position"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{path, parts, box: {min, max, size}, door, doorFacing}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
+    "ambiguous",
+    "failed"
+   ]
+  },
+  {
    "name": "world.check",
    "summary": "Check how things are placed: floating above the ground, sunk into it, solid things inside each other, buildings on steep slopes, things under water or past the edge of the ground. Run it after building and before saying a level is finished; world.fix settles the floating and sunk ones.",
    "flags": [],
@@ -6760,6 +7041,36 @@
    ]
   },
   {
+   "name": "world.lighting",
+   "summary": "How the scene is lit, with plain advice: the sun (the brightest directional light: how high it stands, where it comes from, its strength, shadows), the other lights, the base light, fog and sky, and from a small picture of the whole scene how much is nearly black or blown out to white.",
+   "flags": [],
+   "params": [
+    {
+     "name": "look",
+     "type": "boolean",
+     "required": false,
+     "description": "Draw a small picture of the scene (software renderer, from a corner) and measure it.",
+     "default": true
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "look": {
+      "type": "boolean",
+      "description": "Draw a small picture of the scene (software renderer, from a corner) and measure it.",
+      "default": true
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{sun: {path, elevation, heading, intensity, shadows} or null, otherLights, ambient, fog, sky, picture: {dark, bright, mean} or null, advice: [text]}",
+   "errors": [
+    "invalid_params",
+    "internal"
+   ]
+  },
+  {
    "name": "world.objects",
    "summary": "The scene read back in a compact form for building and checking a level: one row per object with its path, kind, world position, rotation and the size of its box. Filter by name, kind, parent or a box; page with offset and limit. Use this instead of scene.hierarchy on a big scene.",
    "flags": [],
@@ -6969,6 +7280,115 @@
    ]
   },
   {
+   "name": "world.road",
+   "summary": "Lay a road or a path along points so it lies on the ground: a terrain under it is levelled across its width and smoothed along it, then one object sweeps the road's shape along a curve through the points. It is ground for world.check, which reports trees and buildings standing on it.",
+   "flags": [
+    "mutates",
+    "undoable"
+   ],
+   "params": [
+    {
+     "name": "points",
+     "type": "array",
+     "required": true,
+     "description": "Where it goes, in order: [[x, z], ...] (y is ignored; 2 to 256 points)."
+    },
+    {
+     "name": "width",
+     "type": "number",
+     "required": false,
+     "description": "Metres across (0.5 to 40; a street 6 to 8, a lane 4, a path 1.5 to 2).",
+     "default": 4
+    },
+    {
+     "name": "style",
+     "type": "string",
+     "required": false,
+     "description": "road: a slab with sides; path: a thin strip.",
+     "options": [
+      "road",
+      "path"
+     ],
+     "default": "road"
+    },
+    {
+     "name": "flatten",
+     "type": "boolean",
+     "required": false,
+     "description": "Level a terrain under it.",
+     "default": true
+    },
+    {
+     "name": "color",
+     "type": "any",
+     "required": false,
+     "description": "\"#rrggbb\" (default: asphalt grey, or earth brown for a path)."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "Its name (default Road or Path)."
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "Put it under this object."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "points": {
+      "type": "array",
+      "description": "Where it goes, in order: [[x, z], ...] (y is ignored; 2 to 256 points)."
+     },
+     "width": {
+      "type": "number",
+      "description": "Metres across (0.5 to 40; a street 6 to 8, a lane 4, a path 1.5 to 2).",
+      "default": 4
+     },
+     "style": {
+      "type": "string",
+      "description": "road: a slab with sides; path: a thin strip.",
+      "enum": [
+       "road",
+       "path"
+      ],
+      "default": "road"
+     },
+     "flatten": {
+      "type": "boolean",
+      "description": "Level a terrain under it.",
+      "default": true
+     },
+     "color": {
+      "description": "\"#rrggbb\" (default: asphalt grey, or earth brown for a path)."
+     },
+     "name": {
+      "type": "string",
+      "description": "Its name (default Road or Path)."
+     },
+     "parent": {
+      "type": "string",
+      "description": "Put it under this object."
+     }
+    },
+    "required": [
+     "points"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{path, length, samples, worstGap}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
+    "ambiguous"
+   ]
+  },
+  {
    "name": "world.scatter",
    "summary": "Plant many copies of a nature shape over a terrain at random, as the Terrain's Scatter button does (one undo step): they go into the terrain's layer for that shape (\"Scatter Tree\"), drawn in chunks, so thousands of plants stay cheap. Keep them off steep ground with maxSlope and out of water with minHeight.",
    "flags": [
@@ -7046,6 +7466,33 @@
      "required": false,
      "description": "The same seed plants the same places.",
      "default": 1
+    },
+    {
+     "name": "keepOut",
+     "type": "array",
+     "required": false,
+     "description": "Areas left bare: [{\"min\":[x,y,z],\"max\":[x,y,z]}, ...] (only x and z count; at most 100)."
+    },
+    {
+     "name": "avoidRoads",
+     "type": "boolean",
+     "required": false,
+     "description": "Nothing on a road or path, nor within a metre of it.",
+     "default": true
+    },
+    {
+     "name": "avoidBuildings",
+     "type": "boolean",
+     "required": false,
+     "description": "Nothing in or right beside a building or structure.",
+     "default": true
+    },
+    {
+     "name": "avoidWater",
+     "type": "boolean",
+     "required": false,
+     "description": "Nothing where water covers the ground.",
+     "default": true
     }
    ],
    "inputSchema": {
@@ -7103,6 +7550,25 @@
       "type": "integer",
       "description": "The same seed plants the same places.",
       "default": 1
+     },
+     "keepOut": {
+      "type": "array",
+      "description": "Areas left bare: [{\"min\":[x,y,z],\"max\":[x,y,z]}, ...] (only x and z count; at most 100)."
+     },
+     "avoidRoads": {
+      "type": "boolean",
+      "description": "Nothing on a road or path, nor within a metre of it.",
+      "default": true
+     },
+     "avoidBuildings": {
+      "type": "boolean",
+      "description": "Nothing in or right beside a building or structure.",
+      "default": true
+     },
+     "avoidWater": {
+      "type": "boolean",
+      "description": "Nothing where water covers the ground.",
+      "default": true
      }
     },
     "required": [
@@ -7110,7 +7576,7 @@
     ],
     "additionalProperties": false
    },
-   "result": "{planted, total, layer}",
+   "result": "{planted, keptOut, total, layer}",
    "errors": [
     "invalid_params",
     "internal",
@@ -7165,6 +7631,641 @@
     "internal",
     "refused",
     "not_found",
+    "ambiguous"
+   ]
+  },
+  {
+   "name": "world.street",
+   "summary": "Line a road with buildings, as one undo step: lots at a regular spacing on one or both sides, every door facing the road, set back from its edge. A lot where something already stands, the ground is steeper than 20 degrees or under water, or there is no ground, is left empty (skipped).",
+   "flags": [
+    "mutates",
+    "undoable"
+   ],
+   "params": [
+    {
+     "name": "road",
+     "type": "string",
+     "required": true,
+     "description": "The road to line (a world.road object)."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The buildings are called this and a number.",
+     "default": "House"
+    },
+    {
+     "name": "width",
+     "type": "number",
+     "required": false,
+     "description": "Along the door's wall, metres (3 to 100).",
+     "default": 8
+    },
+    {
+     "name": "depth",
+     "type": "number",
+     "required": false,
+     "description": "From the door's wall to the back, metres (3 to 100).",
+     "default": 6
+    },
+    {
+     "name": "floors",
+     "type": "integer",
+     "required": false,
+     "description": "1 to 30.",
+     "default": 1
+    },
+    {
+     "name": "floorHeight",
+     "type": "number",
+     "required": false,
+     "description": "Metres per floor (2.4 to 8).",
+     "default": 3
+    },
+    {
+     "name": "roof",
+     "type": "string",
+     "required": false,
+     "description": "gable: two slopes; hip: four slopes; flat.",
+     "options": [
+      "gable",
+      "hip",
+      "flat"
+     ],
+     "default": "gable"
+    },
+    {
+     "name": "windows",
+     "type": "boolean",
+     "required": false,
+     "description": "A row of windows on every wall of every floor.",
+     "default": true
+    },
+    {
+     "name": "wallColor",
+     "type": "any",
+     "required": false,
+     "description": "\"#rrggbb\" (default: a light plaster)."
+    },
+    {
+     "name": "roofColor",
+     "type": "any",
+     "required": false,
+     "description": "\"#rrggbb\" (default: a tile red)."
+    },
+    {
+     "name": "spacing",
+     "type": "number",
+     "required": false,
+     "description": "Gap between neighbours along the road, metres (0 to 100).",
+     "default": 3
+    },
+    {
+     "name": "setback",
+     "type": "number",
+     "required": false,
+     "description": "Gap between the road's edge and the door wall, metres (0 to 100).",
+     "default": 2
+    },
+    {
+     "name": "sides",
+     "type": "string",
+     "required": false,
+     "description": "Which sides of the road.",
+     "options": [
+      "both",
+      "left",
+      "right"
+     ],
+     "default": "both"
+    },
+    {
+     "name": "max",
+     "type": "integer",
+     "required": false,
+     "description": "At most this many buildings (1 to 200).",
+     "default": 20
+    },
+    {
+     "name": "vary",
+     "type": "boolean",
+     "required": false,
+     "description": "Vary the colours and floors a little from house to house.",
+     "default": true
+    },
+    {
+     "name": "seed",
+     "type": "integer",
+     "required": false,
+     "description": "The same seed gives the same variation.",
+     "default": 1
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "Put them under this object (made when missing)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "road": {
+      "type": "string",
+      "description": "The road to line (a world.road object)."
+     },
+     "name": {
+      "type": "string",
+      "description": "The buildings are called this and a number.",
+      "default": "House"
+     },
+     "width": {
+      "type": "number",
+      "description": "Along the door's wall, metres (3 to 100).",
+      "default": 8
+     },
+     "depth": {
+      "type": "number",
+      "description": "From the door's wall to the back, metres (3 to 100).",
+      "default": 6
+     },
+     "floors": {
+      "type": "integer",
+      "description": "1 to 30.",
+      "default": 1
+     },
+     "floorHeight": {
+      "type": "number",
+      "description": "Metres per floor (2.4 to 8).",
+      "default": 3
+     },
+     "roof": {
+      "type": "string",
+      "description": "gable: two slopes; hip: four slopes; flat.",
+      "enum": [
+       "gable",
+       "hip",
+       "flat"
+      ],
+      "default": "gable"
+     },
+     "windows": {
+      "type": "boolean",
+      "description": "A row of windows on every wall of every floor.",
+      "default": true
+     },
+     "wallColor": {
+      "description": "\"#rrggbb\" (default: a light plaster)."
+     },
+     "roofColor": {
+      "description": "\"#rrggbb\" (default: a tile red)."
+     },
+     "spacing": {
+      "type": "number",
+      "description": "Gap between neighbours along the road, metres (0 to 100).",
+      "default": 3
+     },
+     "setback": {
+      "type": "number",
+      "description": "Gap between the road's edge and the door wall, metres (0 to 100).",
+      "default": 2
+     },
+     "sides": {
+      "type": "string",
+      "description": "Which sides of the road.",
+      "enum": [
+       "both",
+       "left",
+       "right"
+      ],
+      "default": "both"
+     },
+     "max": {
+      "type": "integer",
+      "description": "At most this many buildings (1 to 200).",
+      "default": 20
+     },
+     "vary": {
+      "type": "boolean",
+      "description": "Vary the colours and floors a little from house to house.",
+      "default": true
+     },
+     "seed": {
+      "type": "integer",
+      "description": "The same seed gives the same variation.",
+      "default": 1
+     },
+     "parent": {
+      "type": "string",
+      "description": "Put them under this object (made when missing)."
+     }
+    },
+    "required": [
+     "road"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{built, skipped, buildings: [{path, door, doorFacing}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
+    "not_found",
+    "ambiguous"
+   ]
+  },
+  {
+   "name": "world.terrain",
+   "summary": "Make a terrain (land you can sculpt, with hills, erosion and colour bands), or with `object` reshape the whole of an existing one: generate a shape from a seed, erode it, smooth it, cut it into terraces and fit it into a height range, as one undo step. Then world.ground gives heights on it.",
+   "flags": [
+    "mutates",
+    "undoable"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": false,
+     "description": "Reshape this existing terrain instead of making one."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "A new terrain's name (default Terrain)."
+    },
+    {
+     "name": "center",
+     "type": "vec3",
+     "required": false,
+     "description": "A new terrain's middle; heights are measured from its y (default [0, 0, 0])."
+    },
+    {
+     "name": "size",
+     "type": "number",
+     "required": false,
+     "description": "A new terrain's width and depth in metres (4 to 8000).",
+     "default": 200
+    },
+    {
+     "name": "resolution",
+     "type": "integer",
+     "required": false,
+     "description": "A new terrain's cells per side (8 to 512): detail is size / resolution metres.",
+     "default": 128
+    },
+    {
+     "name": "shape",
+     "type": "string",
+     "required": false,
+     "description": "What to generate (for an existing terrain: leave out to keep its heights).",
+     "options": [
+      "hills",
+      "mountains",
+      "plains",
+      "plateau",
+      "islands",
+      "ridges",
+      "canyons",
+      "flat"
+     ],
+     "default": "hills"
+    },
+    {
+     "name": "height",
+     "type": "number",
+     "required": false,
+     "description": "How tall the generated land is, metres (0 to 2000); for flat the ground's height.",
+     "default": 20
+    },
+    {
+     "name": "frequency",
+     "type": "number",
+     "required": false,
+     "description": "How many hills across the map (0.2 to 64).",
+     "default": 3
+    },
+    {
+     "name": "octaves",
+     "type": "integer",
+     "required": false,
+     "description": "Layers of detail (1 to 10).",
+     "default": 5
+    },
+    {
+     "name": "seed",
+     "type": "integer",
+     "required": false,
+     "description": "The same seed makes the same land.",
+     "default": 1
+    },
+    {
+     "name": "erosion",
+     "type": "integer",
+     "required": false,
+     "description": "Rain drops of erosion that carve valleys (0 to 300000; 20000 is a good start).",
+     "default": 0
+    },
+    {
+     "name": "erosionStrength",
+     "type": "number",
+     "required": false,
+     "description": "0 to 1.",
+     "default": 0.3
+    },
+    {
+     "name": "thermal",
+     "type": "integer",
+     "required": false,
+     "description": "Passes of slumping that soften cliffs into scree (0 to 200).",
+     "default": 0
+    },
+    {
+     "name": "smooth",
+     "type": "integer",
+     "required": false,
+     "description": "Smoothing passes over the whole map (0 to 50).",
+     "default": 0
+    },
+    {
+     "name": "terrace",
+     "type": "integer",
+     "required": false,
+     "description": "Cut into this many flat bands (0 = none, else 2 to 64).",
+     "default": 0
+    },
+    {
+     "name": "low",
+     "type": "number",
+     "required": false,
+     "description": "With high: fit the heights so the lowest point is low and the highest high (metres above center)."
+    },
+    {
+     "name": "high",
+     "type": "number",
+     "required": false,
+     "description": "See low."
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "Put a new terrain under this object."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "Reshape this existing terrain instead of making one."
+     },
+     "name": {
+      "type": "string",
+      "description": "A new terrain's name (default Terrain)."
+     },
+     "center": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "A new terrain's middle; heights are measured from its y (default [0, 0, 0])."
+     },
+     "size": {
+      "type": "number",
+      "description": "A new terrain's width and depth in metres (4 to 8000).",
+      "default": 200
+     },
+     "resolution": {
+      "type": "integer",
+      "description": "A new terrain's cells per side (8 to 512): detail is size / resolution metres.",
+      "default": 128
+     },
+     "shape": {
+      "type": "string",
+      "description": "What to generate (for an existing terrain: leave out to keep its heights).",
+      "enum": [
+       "hills",
+       "mountains",
+       "plains",
+       "plateau",
+       "islands",
+       "ridges",
+       "canyons",
+       "flat"
+      ],
+      "default": "hills"
+     },
+     "height": {
+      "type": "number",
+      "description": "How tall the generated land is, metres (0 to 2000); for flat the ground's height.",
+      "default": 20
+     },
+     "frequency": {
+      "type": "number",
+      "description": "How many hills across the map (0.2 to 64).",
+      "default": 3
+     },
+     "octaves": {
+      "type": "integer",
+      "description": "Layers of detail (1 to 10).",
+      "default": 5
+     },
+     "seed": {
+      "type": "integer",
+      "description": "The same seed makes the same land.",
+      "default": 1
+     },
+     "erosion": {
+      "type": "integer",
+      "description": "Rain drops of erosion that carve valleys (0 to 300000; 20000 is a good start).",
+      "default": 0
+     },
+     "erosionStrength": {
+      "type": "number",
+      "description": "0 to 1.",
+      "default": 0.3
+     },
+     "thermal": {
+      "type": "integer",
+      "description": "Passes of slumping that soften cliffs into scree (0 to 200).",
+      "default": 0
+     },
+     "smooth": {
+      "type": "integer",
+      "description": "Smoothing passes over the whole map (0 to 50).",
+      "default": 0
+     },
+     "terrace": {
+      "type": "integer",
+      "description": "Cut into this many flat bands (0 = none, else 2 to 64).",
+      "default": 0
+     },
+     "low": {
+      "type": "number",
+      "description": "With high: fit the heights so the lowest point is low and the highest high (metres above center)."
+     },
+     "high": {
+      "type": "number",
+      "description": "See low."
+     },
+     "parent": {
+      "type": "string",
+      "description": "Put a new terrain under this object."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{path, size, resolution, low, high}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
+    "not_found",
+    "ambiguous"
+   ]
+  },
+  {
+   "name": "world.water",
+   "summary": "Make a water surface (a lake, pond, sea or river look) at a height, as one undo step. Things below its level are under water (world.check reports them); keep plants out with world.scatter's avoidWater.",
+   "flags": [
+    "mutates",
+    "undoable"
+   ],
+   "params": [
+    {
+     "name": "center",
+     "type": "vec3",
+     "required": true,
+     "description": "The middle of the surface; its y is the water level."
+    },
+    {
+     "name": "size",
+     "type": "number",
+     "required": false,
+     "description": "Width and depth in metres (1 to 20000).",
+     "default": 100
+    },
+    {
+     "name": "depth",
+     "type": "number",
+     "required": false,
+     "description": "How deep things sink and swim, metres (0 to 1000).",
+     "default": 4
+    },
+    {
+     "name": "preset",
+     "type": "string",
+     "required": false,
+     "description": "The look and the waves.",
+     "options": [
+      "lake",
+      "pond",
+      "ocean",
+      "stormy",
+      "river",
+      "swamp",
+      "tropical",
+      "icy",
+      "plain"
+     ],
+     "default": "lake"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "Its name (default: the preset's)."
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "Put it under this object."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "center": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "The middle of the surface; its y is the water level."
+     },
+     "size": {
+      "type": "number",
+      "description": "Width and depth in metres (1 to 20000).",
+      "default": 100
+     },
+     "depth": {
+      "type": "number",
+      "description": "How deep things sink and swim, metres (0 to 1000).",
+      "default": 4
+     },
+     "preset": {
+      "type": "string",
+      "description": "The look and the waves.",
+      "enum": [
+       "lake",
+       "pond",
+       "ocean",
+       "stormy",
+       "river",
+       "swamp",
+       "tropical",
+       "icy",
+       "plain"
+      ],
+      "default": "lake"
+     },
+     "name": {
+      "type": "string",
+      "description": "Its name (default: the preset's)."
+     },
+     "parent": {
+      "type": "string",
+      "description": "Put it under this object."
+     }
+    },
+    "required": [
+     "center"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{path, level, size}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
     "ambiguous"
    ]
   }
@@ -7278,7 +8379,7 @@
   },
   {
    "name": "op.go.empty",
-   "summary": "Same as object.create: Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera or a sprite; it is selected. object.kinds lists every kind.",
+   "summary": "Same as object.create: Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera, a sprite, a terrain (80 m of rolling hills) or water (an 80 m lake); it is selected. object.kinds lists every kind.",
    "aliasOf": "object.create"
   },
   {
@@ -7327,7 +8428,7 @@
   },
   {
    "name": "op.h.createempty",
-   "summary": "Same as object.create: Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera or a sprite; it is selected. object.kinds lists every kind.",
+   "summary": "Same as object.create: Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera, a sprite, a terrain (80 m of rolling hills) or water (an 80 m lake); it is selected. object.kinds lists every kind.",
    "aliasOf": "object.create"
   },
   {
@@ -7623,7 +8724,7 @@
   },
   {
    "name": "op.scene.empty",
-   "summary": "Same as object.create: Same as object.create: Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera or a sprite; it is selected. object.kinds lists every kind.",
+   "summary": "Same as object.create: Same as object.create: Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera, a sprite, a terrain (80 m of rolling hills) or water (an 80 m lake); it is selected. object.kinds lists every kind.",
    "aliasOf": "object.create"
   },
   {
@@ -27423,12 +28524,14 @@
     },
     {
      "name": "spectrumKind",
-     "type": "Int",
-     "tooltip": "Ocean spectrum: 0 Phillips, 1 JONSWAP (a sea still growing with the distance the wind has blown)",
-     "min": 0,
-     "max": 1,
+     "type": "Enum",
+     "tooltip": "Ocean spectrum: which formula turns the wind into waves. JONSWAP is a sea still growing with the distance the wind has blown",
+     "options": [
+      "Phillips",
+      "JONSWAP"
+     ],
      "readOnly": false,
-     "default": 1
+     "default": "JONSWAP"
     },
     {
      "name": "windSpeed",
@@ -48191,6 +49294,298 @@
    ],
    "returns": "bool",
    "doc": "Stop the object's behavior tree."
+  },
+  {
+   "name": "World.ground_height",
+   "area": "World",
+   "params": [
+    {
+     "name": "x",
+     "type": "number"
+    },
+    {
+     "name": "z",
+     "type": "number"
+    }
+   ],
+   "returns": "number",
+   "doc": "The height of the ground at x, z: the highest terrain, floor or other solid surface there (0 when there is none)."
+  },
+  {
+   "name": "World.ground_slope",
+   "area": "World",
+   "params": [
+    {
+     "name": "x",
+     "type": "number"
+    },
+    {
+     "name": "z",
+     "type": "number"
+    }
+   ],
+   "returns": "number",
+   "doc": "How steep the ground is at x, z in degrees (0 flat, 90 a wall; 0 when there is no ground)."
+  },
+  {
+   "name": "World.has_ground",
+   "area": "World",
+   "params": [
+    {
+     "name": "x",
+     "type": "number"
+    },
+    {
+     "name": "z",
+     "type": "number"
+    }
+   ],
+   "returns": "bool",
+   "doc": "True when there is ground under x, z (not past the edge of the terrain or floor)."
+  },
+  {
+   "name": "World.size_of",
+   "area": "World",
+   "params": [
+    {
+     "name": "target",
+     "type": "object",
+     "optional": true
+    }
+   ],
+   "returns": "vector",
+   "doc": "The size of the object's box in metres (width, height, depth), with what is below it; zero for a light or an empty object."
+  },
+  {
+   "name": "World.center_of",
+   "area": "World",
+   "params": [
+    {
+     "name": "target",
+     "type": "object",
+     "optional": true
+    }
+   ],
+   "returns": "vector",
+   "doc": "The middle of the object's box in the world (its position when it has no size)."
+  },
+  {
+   "name": "World.gap_between",
+   "area": "World",
+   "params": [
+    {
+     "name": "other",
+     "type": "object"
+    },
+    {
+     "name": "target",
+     "type": "object",
+     "optional": true
+    }
+   ],
+   "returns": "number",
+   "doc": "The gap in metres between two objects' boxes (0 when they touch or overlap)."
+  },
+  {
+   "name": "World.place",
+   "area": "World",
+   "params": [
+    {
+     "name": "kind",
+     "type": "text"
+    },
+    {
+     "name": "position",
+     "type": "vector"
+    },
+    {
+     "name": "on_ground",
+     "type": "bool",
+     "optional": true
+    }
+   ],
+   "returns": "object",
+   "doc": "Make a ready-made shape, light or empty object (a kind such as \"mesh:Tree\" or \"cube\"); with on_ground it rests on the ground under the position."
+  },
+  {
+   "name": "World.rest_on_ground",
+   "area": "World",
+   "params": [
+    {
+     "name": "target",
+     "type": "object",
+     "optional": true
+    }
+   ],
+   "returns": "bool",
+   "doc": "Move the object straight up or down so it rests on the ground under it. False when there is no ground there."
+  },
+  {
+   "name": "World.scatter",
+   "area": "World",
+   "params": [
+    {
+     "name": "kind",
+     "type": "text"
+    },
+    {
+     "name": "count",
+     "type": "int",
+     "optional": true
+    },
+    {
+     "name": "seed",
+     "type": "int",
+     "optional": true
+    },
+    {
+     "name": "target",
+     "type": "object",
+     "optional": true
+    }
+   ],
+   "returns": "int",
+   "doc": "Plant copies of a nature shape (Tree, Pine, Bush, Rock ...) over this terrain, kept off roads, buildings and water. How many were planted."
+  },
+  {
+   "name": "World.make_terrain",
+   "area": "World",
+   "params": [
+    {
+     "name": "position",
+     "type": "vector",
+     "optional": true
+    },
+    {
+     "name": "size",
+     "type": "number",
+     "optional": true
+    },
+    {
+     "name": "shape",
+     "type": "text",
+     "optional": true
+    },
+    {
+     "name": "height",
+     "type": "number",
+     "optional": true
+    },
+    {
+     "name": "seed",
+     "type": "int",
+     "optional": true
+    }
+   ],
+   "returns": "object",
+   "doc": "Make a terrain: hills, mountains, plains, plateau, islands, ridges, canyons or flat, size metres across and about height metres tall."
+  },
+  {
+   "name": "World.make_water",
+   "area": "World",
+   "params": [
+    {
+     "name": "position",
+     "type": "vector"
+    },
+    {
+     "name": "size",
+     "type": "number",
+     "optional": true
+    },
+    {
+     "name": "look",
+     "type": "text",
+     "optional": true
+    }
+   ],
+   "returns": "object",
+   "doc": "Make a water surface whose level is the position's height: lake, pond, ocean, stormy, river, swamp, tropical, icy or plain."
+  },
+  {
+   "name": "World.make_road",
+   "area": "World",
+   "params": [
+    {
+     "name": "points",
+     "type": "list"
+    },
+    {
+     "name": "width",
+     "type": "number",
+     "optional": true
+    }
+   ],
+   "returns": "object",
+   "doc": "Lay a road along a list of points (vectors; only x and z count) so it lies on the ground, levelling a terrain under it."
+  },
+  {
+   "name": "World.make_building",
+   "area": "World",
+   "params": [
+    {
+     "name": "position",
+     "type": "vector"
+    },
+    {
+     "name": "width",
+     "type": "number",
+     "optional": true
+    },
+    {
+     "name": "depth",
+     "type": "number",
+     "optional": true
+    },
+    {
+     "name": "floors",
+     "type": "int",
+     "optional": true
+    },
+    {
+     "name": "door",
+     "type": "text",
+     "optional": true
+    }
+   ],
+   "returns": "object",
+   "doc": "Make a building from parts (walls, door, windows, roof) standing on the ground, its door facing north, south, east or west."
+  },
+  {
+   "name": "World.on_road",
+   "area": "World",
+   "params": [
+    {
+     "name": "x",
+     "type": "number"
+    },
+    {
+     "name": "z",
+     "type": "number"
+    }
+   ],
+   "returns": "bool",
+   "doc": "True when x, z is on a road or path."
+  },
+  {
+   "name": "World.problem_count",
+   "area": "World",
+   "params": [],
+   "returns": "int",
+   "doc": "How many placement problems the level has now: floating, sunk, overlapping, on a steep slope, under water, on a road."
+  },
+  {
+   "name": "World.problems",
+   "area": "World",
+   "params": [
+    {
+     "name": "most",
+     "type": "int",
+     "optional": true
+    }
+   ],
+   "returns": "list",
+   "doc": "The placement problems as sentences, at most this many."
   },
   {
    "name": "Math.random",

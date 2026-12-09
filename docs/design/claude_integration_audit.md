@@ -205,10 +205,12 @@ step; `registry.get` lists them all.
 | - | `world.build` | - | Up to 40 building commands in one call and ONE undo step (world.*, scene.environment, terrain.*, object.*, transform.*, component.*, material.*, model.*, prefab.instantiate); every step is checked before any runs; a 20 second budget |
 | - | - | `size_of`, `center_of`, `gap_between`, `place`, `rest_on_ground` | Stage 1's functions for scripts |
 
-Also: the system prompt and MCP instructions (`EngineRegistrySummary`) name the new commands; a road made by
-`world.road` reads back from a saved scene as the same text and draws at once (`SceneSerializerParse.cpp` builds a
-SplineMesh whose curve is on its own object when it is read; before, the saved placeholder was a cube until the next
-rebuild, and the editor could not redo an undo step over a scene with a road).
+Also: the system prompt and MCP instructions (`EngineRegistrySummary`) name the new commands. Two bugs found by the
+new tests and fixed, both "a scene does not read back as the same text", which made the editor refuse Redo (undo and
+redo replay the scene as text): a road's SplineMesh was saved as a cube placeholder until its next rebuild
+(`SceneSerializerParse.cpp` now builds it when it is read, when its curve is on its own object), and the objects were
+numbered with the scene's own positions, so the unsaved chunks of a plant layer (stage 1's `world.scatter`) left gaps
+that a reloaded scene did not have (`SceneSerializer.cpp` now numbers only the written objects).
 
 Tests: `world_build` (land heights against hand-worked values, the same seed gives the same land; roads on a floor
 and over hills, measured against the ground every half metre and across their width; two roads meeting; the check's

@@ -2081,15 +2081,23 @@ void TestWorld(Driver& d, const TempDir& tmp) {
         CHECK(!r.ok && r.error.message.find("Step 1") == 0 && d.ed.scene().Objects().size() == objects && d.ed.UndoDepth() == before);
         CHECK(!automation::Commands().Run(d.host, "world.build", J(R"({"steps":[{"command":"scene.new","params":{}}]})")).ok);   // not a building command
         CHECK(!automation::Commands().Run(d.host, "world.build", J(R"({"steps":[{"command":"world.road","params":{"width":3}}]})")).ok);   // points missing
+        const std::string liveBefore = SceneSerializer::Serialize(d.ed.scene());
         r = d.Run("world.build", R"({"steps":[
             {"command":"world.terrain","params":{"name":"Isle","center":[0,0,400],"size":120,"resolution":64,"shape":"islands","height":10,"seed":4}},
             {"command":"world_water","params":{"center":[0,1.5,400],"size":160,"preset":"ocean"}},
             {"command":"world.building","params":{"name":"Hut","position":[0,0,400],"width":5,"depth":4}},
-            {"command":"scene.environment","params":{"fog":true,"fogStart":40,"fogEnd":300}}]})");
+            {"command":"scene.environment","params":{"skySun":true}}]})");
         CHECK(r.ok && d.D(r, "ran")->number == 4 && d.D(r, "failed")->number == 0 && d.ed.UndoDepth() == before + 1);
         CHECK(d.ed.scene().Find("Isle") && d.ed.scene().Find("Ocean") && d.ed.scene().Find("Hut"));
         CHECK(d.Run("undo.undo").ok && !d.ed.scene().Find("Isle") && !d.ed.scene().Find("Hut"));   // the whole plan goes in one Undo
+        {
+            // The scene before the plan reads back as the same text (the plant layers' chunks once shifted the numbers,
+            // and Redo was refused).
+            Scene back("Back");
+            CHECK(SceneSerializer::Deserialize(back, liveBefore) && SceneSerializer::Serialize(back) == liveBefore);
+        }
         CHECK(d.Run("undo.redo").ok && d.ed.scene().Find("Hut"));
+        house = d.ed.scene().Find("House 1");   // undo and redo read the scene back: every object is a new one
     }
 
     // Sky, fog and base light: read, change as one undo step, refuse a bad value whole.

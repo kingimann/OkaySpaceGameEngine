@@ -197,8 +197,9 @@ facing a side or a point), world.street (a row along a road, doors facing it), w
 buildings, water, given areas), world.check's `on_road`, world.lighting (the sun, base light and a picture's dark and
 blown-out share, with advice) and world.build (up to 40 of these in one call and one undo step; every step checked
 first; a 20 second budget). `object.create` makes `terrain` and `water` with the same engine makers. Scripts have the
-same functions as the Okay API's `World` area. A road's SplineMesh is rebuilt when a scene is read, so undo and redo
-(which replay the scene as text) work over a scene with roads.
+same functions as the Okay API's `World` area. A road's SplineMesh is rebuilt when a scene is read, and objects are
+numbered over the written ones only (a plant layer's chunks left gaps), so undo and redo (which replay the scene as
+text) work over a scene with roads and forests.
 
 ## Where the commands live (each calls the system that already does the work)
 

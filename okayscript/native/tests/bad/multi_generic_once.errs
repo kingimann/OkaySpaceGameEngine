@@ -1,0 +1,6 @@
+bad/multi_generic_once.okay:5:16: error OS2001: unknown name `nothing` (in Pick<int>, used at bad/multi_generic_once.okay:9:11)
+        return a + nothing
+                   ^
+bad/multi_generic_once.okay:4:25: warning OS3002: the parameter `b` is never used (name it `_b` if that is meant)
+    function Pick<T>(T a, T b) -> T {
+                            ^

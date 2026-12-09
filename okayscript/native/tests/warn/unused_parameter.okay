@@ -1,0 +1,35 @@
+// OS3002 (design note 117): a parameter that is never used. Not reported: a name that starts with `_`, a `ref`
+// parameter that is only set (setting it is its use), a method of a type that lists an interface (the interface gives
+// its shape), a lambda's parameter, and a line with `// allow(OS3002)`.
+module unused_parameter
+
+interface Shape {
+    function Area(this, int scale) -> int
+}
+struct Square : Shape {
+    public int side
+    public function Area(this, int scale) -> int { return side * side }
+    public function Grow(ref this, int by, int unused) { side = side + by }
+}
+
+function Plain(int used, int unused) -> int {
+    return used
+}
+function Marked(int used, int _unused) -> int {
+    return used
+}
+function Out(int v, ref int result) {
+    result = v
+}
+function Allowed(int used, int later) -> int {  // allow(OS3002): kept for callers
+    return used
+}
+
+function main() {
+    Square s = Square { side = 2 }
+    s.Grow(1, 0)
+    int r = 0
+    Out(s.Area(1), ref r)
+    var f = (int x, int y) => x
+    print(Plain(r, 0) + Marked(1, 2) + Allowed(3, 4) + f(5, 6))
+}

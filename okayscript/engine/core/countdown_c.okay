@@ -1,5 +1,4 @@
 module engine.core.countdown_c
-import okay.text
 import engine.core.countdown as cd
 
 // The C interface of countdown.okay (docs/scripting/okayscript_systems_design.md section 88), in its own file (OS2040).

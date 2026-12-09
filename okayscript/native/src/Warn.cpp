@@ -74,6 +74,7 @@ private:
         for (int idx : scopes_.back()) {
             const Decl& d = decls_[static_cast<std::size_t>(idx)];
             if (d.reads > 0) continue;
+            if (d.param && d.writes > 0) continue;  // a `ref` parameter that is only set: setting it is its use
             if (d.param) {
                 out_.ready.push_back(Make("OS3002", d.line, d.col,
                                           "the parameter `" + d.name + "` is never used (name it `_" + d.name +
@@ -228,7 +229,9 @@ bool UsedByImporting(const ModuleFile& m) {
 
 void Imports(const ModuleFile& m, int file, const std::string& source, const std::vector<const ModuleFile*>& imported,
              WarnList& out) {
-    if (m.imports.empty()) return;
+    // The standard library's own files import modules the compiler looks into by name (okay.core's okay.hash for a
+    // Map's keys): those imports are in use without being written.
+    if (m.imports.empty() || IsLibraryModule(m.name)) return;
     // the text after the last import line (the imports themselves do not count as uses)
     std::size_t from = 0;
     int lastLine = 0;
@@ -243,6 +246,8 @@ void Imports(const ModuleFile& m, int file, const std::string& source, const std
         const std::size_t dot = im.path.rfind('.');
         const std::string alias = !im.alias.empty() ? im.alias : dot == std::string::npos ? im.path : im.path.substr(dot + 1);
         if (alias.empty() || alias[0] == '_') continue;
+        // `spawn` and a call of an `async function` need their module imported and never write its name
+        if (im.path == "okay.thread" || im.path == "okay.async") continue;
         bool used = false;
         for (std::size_t at = source.find(alias, from); at != std::string::npos && !used; at = source.find(alias, at + 1)) {
             const std::size_t end = at + alias.size();

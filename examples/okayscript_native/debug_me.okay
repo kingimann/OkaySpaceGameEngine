@@ -1,5 +1,5 @@
 import okay.collections
-import okay.text
+
 
 // A program to try `okayscript debug` on (docs/try_it.md, "osdebug"): stop at the `print` line of Score and look at
 // the parameters, the locals, a struct, a List, a Map and a string.

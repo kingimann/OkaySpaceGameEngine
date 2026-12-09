@@ -659,8 +659,15 @@ private:
             if (g.state == 1) g.state = 3;
         if (e.silent) return;
         const int f = e.file >= 0 ? e.file : file;
-        for (const CompileError& have : report_->errors)
-            if (have.file == f && have.line == e.line && have.col == e.col && have.code == e.code) return;
+        // one mistake per place (a generic's body is checked once against its constraints and once per copy), and one
+        // per message inside copies of generics (the same missing method, met in two of a library type's methods)
+        const std::string text = e.what();
+        const std::size_t in = text.find(" (in ");
+        for (const CompileError& have : report_->errors) {
+            if (have.file == f && have.line == e.line && have.col == e.col) return;
+            const std::string was = have.what();
+            if (in != std::string::npos && have.code == e.code && was.compare(0, in + 5, text, 0, in + 5) == 0) return;
+        }
         report_->errors.push_back(e);
         report_->errors.back().file = f;
         if (static_cast<int>(report_->errors.size()) >= kMaxErrorsKept) throw Stop{};
@@ -778,6 +785,8 @@ private:
         AddNames(ms.globals, out);
         AddNames(ms.structs, out);
         AddNames(ms.enums, out);
+        if (ms.name == "okay.math")  // the compiler's own okay.math calls
+            for (const char* w : {"Sqrt", "Floor"}) out.push_back(w);
         return out;
     }
     std::vector<std::string> MemberNames(const StructInfo& si, bool fields, bool methods) const {
@@ -5132,9 +5141,12 @@ private:
             const Type* et = Resolve(*s.declType, *mod);
             ErrorType(et, s.declType->line, s.declType->col);
             tries.push_back(TryCtx{et, {}});
+            const int failsBefore = failCount_;
             Scoped(*s.thenS);
             TryCtx ctx = std::move(tries.back());
             tries.pop_back();
+            // design note 117: a statement of the block failed, and it may have been the one that can fail
+            if (ctx.fails.empty() && failCount_ != failsBefore) ctx.fails.push_back(flow);
             if (ctx.fails.empty())
                 Fail("OS2094", s.line, s.col, "nothing in this `try` block can fail with " + et->name +
                                                   " (no `try` call or `throw` in it)");

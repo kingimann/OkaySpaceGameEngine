@@ -1,0 +1,4 @@
+function T() -> bool { print("T"); return true }
+function F() -> bool { print("F"); return false }
+print(F() && T())
+print(T() || F())

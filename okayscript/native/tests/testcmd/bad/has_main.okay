@@ -1,0 +1,10 @@
+module has_main
+import okay.test
+
+@test
+function Fine() {
+    test.True(true)
+}
+
+function main() {
+}

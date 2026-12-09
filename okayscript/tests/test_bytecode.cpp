@@ -110,6 +110,37 @@ int main() {
         okayscript::ReadBytecode(Compile("print(1)"), q, &info);
         CHECK_EQ((int)info.valueKind, 0);
     }
+    TEST("a file compiled for the typed number model (okayscript --compile) keeps its literals' types; value kind 2");
+    {
+        const char* src = "long a = 5000000000\nprint(a * 3)\nprint(7 / 2)\nprint(0.1 + 0.2)\nprint('x')\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "typed.okay");
+        }
+        okayscript::Program p;
+        okayscript::BytecodeInfo info;
+        okayscript::ReadBytecode(typedBytes, p, &info);
+        CHECK_EQ((int)info.valueKind, 2);
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("15000000000\n3\n0.30000000000000004\nx\n"));
+        // with the model off, a file keeps the engine's kinds (an `int` declaration is KInt, as before 2026-12-08)
+        // and no types on its literals
+        CHECK(Compile(src) != typedBytes);
+        okayscript::Program q;
+        okayscript::ReadBytecode(Compile("int n = 3\nprint(n)"), q, &info);
+        CHECK_EQ((int)info.valueKind, 0);
+        int kinds = 0;
+        for (const okayscript::Instr& i : q.topCode->code) {
+            if (i.op == okayscript::Op::DefineTyped) { CHECK_EQ(i.b, (int)okayscript::KInt); ++kinds; }
+            if (i.op == okayscript::Op::PushInt || i.op == okayscript::Op::PushReal) CHECK(false);
+        }
+        CHECK_EQ(kinds, 1);
+    }
     TEST("loaded chunks hold the same instructions as compiled ones");
     {
         okayscript::Program src;
@@ -143,11 +174,12 @@ int main() {
         PutU16(b, 8, 0);
         FixChecksum(b);
         const std::string why = RefusalOf(b);
-        CHECK(Has(why, "file format 0.0"));
+        const std::string minor = std::to_string(okayscript::kBytecodeFormatMinor);
+        CHECK(Has(why, "file format 0." + minor));
         CHECK(Has(why, "compile the script again from its source"));
         PutU16(b, 8, okayscript::kBytecodeFormatMajor + 1);
         FixChecksum(b);
-        CHECK(Has(RefusalOf(b), "file format 2.0"));
+        CHECK(Has(RefusalOf(b), "file format 2." + minor));
     }
     TEST("another language version is refused");
     {

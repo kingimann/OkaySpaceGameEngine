@@ -900,7 +900,7 @@ template <class V> void BindParam(BasicRuntime<V>& rt, const Chunk& code, Frame<
                                   unsigned char kind, const std::string& name) {
     const int at = code.paramSlot[i];
     if (at < 0) { BoxDeclare(rt.scopes.back(), name, v, kind); return; }
-    if (!kind) { frame.slots[at] = std::move(v); frame.state[at] = kDeclared; return; }
+    if (!kind) { Settle(v); frame.slots[at] = std::move(v); frame.state[at] = kDeclared; return; }
     frame.slots[at] = (kind & 0x0F) ? CoerceToKind<V>(kind, v, name) : std::move(v);
     frame.state[at] = (unsigned char)(kDeclared | (kind & 0x1F));
 }

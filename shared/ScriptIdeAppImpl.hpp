@@ -173,6 +173,7 @@ struct ScriptIdeApp::Impl {
     void findOptionWidths(float longW[3], float shortW[3]) const;
     void drawFindOption(int which, const char* idTail, FindOptions& opt, bool shortWords, float x, float y);
     okayscriptide::FindBarFit fbFit;       // the find bar's rows for this frame's width (fitFindBar)
+    okayscriptide::ReplaceRowFit fbReplace;   // and its Replace row's (fitFindBar)
     okayscriptide::NoticeBarFit cfFit;     // the "changed on disk" bar's (conflictHeight)
     float fbToggleW = 0.0f;                // the Replace toggle's width: the wider of its two labels, so it does not move
     okayscriptide::FindBarFit fitFindBar(float W);
@@ -401,7 +402,7 @@ struct ScriptIdeApp::Impl {
     int replaceAllInDoc();
     std::size_t replaceInFiles(const std::string& needle, const std::string& with, const FindOptions& opt);
     void drawFindBar(float X, float Y, float W, float h, bool modal);
-    float findBarHeight() const { return barOpen ? okayscriptide::FindBarHeight(fbRows, fbFit.lines, barReplace) : 0.0f; }   // after fitFindBar
+    float findBarHeight() const { return barOpen ? okayscriptide::FindBarHeight(fbRows, fbFit.lines + (barReplace && fbReplace.below ? 1 : 0), barReplace) : 0.0f; }   // after fitFindBar
     std::string wordAt(const Doc& d, UI::CodePos p) const;
     SymbolIndex buildIndex() const;
     bool jumpTo(const std::string& keyOrPath, int line, bool record = true);

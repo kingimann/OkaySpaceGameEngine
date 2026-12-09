@@ -214,14 +214,14 @@ std::size_t ScriptIdeApp::Impl::replaceInFiles(const std::string& needle, const 
 
 namespace {
 // One set of words for the three options wherever they are drawn (they were "Aa / Word / .*", "Case / Word / Regex" and
-// "Match case / Whole word / Regex"). The short words are used only where a whole one does not fit on a line; the tooltip says
-// what the option does either way, with the precise term for Pattern.
+// "Match case / Whole word / Regex"). The short words are used only where they save a line or a whole one does not fit on one
+// (FitFindOptions); the tooltip says what the option does either way, with the precise term for Pattern.
 const char* const kFindOptLong[3] = {"Match case", "Whole word", "Pattern"};
 const char* const kFindOptShort[3] = {"Case", "Word", "Pattern"};
 const char* const kFindOptTip[3] = {
     "Match case: capital and small letters must be the same, so \"Health\" does not find \"health\".",
     "Whole word: finds the text only as a word by itself, so \"hit\" does not find \"white\".",
-    "Pattern: the text is a pattern (a regular expression), not plain text.\nFor example h.t finds hit, hat and hot, and ^var finds lines that start with var."};
+    "Pattern: the text is a pattern (a regular expression), not plain text.\nFor example h.t finds hit, hat and hot, and [0-9]+ finds any whole number."};
 } // namespace
 
 void ScriptIdeApp::Impl::findOptionWidths(float longW[3], float shortW[3]) const {
@@ -247,7 +247,11 @@ okayscriptide::FindBarFit ScriptIdeApp::Impl::fitFindBar(float W) {
     const float countW = std::max(UI::CalcTextWidth("9999 of 9999"), std::max(UI::CalcTextWidth("bad pattern"), UI::CalcTextWidth("no matches")));
     const float navW = buttonW("Previous") + gap + buttonW("Next") + gap + countW;
     fbToggleW = std::max(buttonW("Hide Replace"), buttonW("Replace..."));
-    return okayscriptide::FitFindBarRow(W, px(8.0f), gap, px(120.0f), px(480.0f), optW, navW, fbToggleW, buttonW("x"));
+    const okayscriptide::FindBarFit f = okayscriptide::FitFindBarRow(W, px(8.0f), gap, px(120.0f), px(480.0f), optW, navW, fbToggleW, buttonW("x"));
+    // the Replace row: the field as wide as the Find field (120 px at least) when Replace and Replace All fit after it; in a very
+    // narrow bar the two buttons go under the field (FitReplaceRow), and the bar is a row taller (findBarHeight)
+    fbReplace = okayscriptide::FitReplaceRow(W, px(8.0f), gap, std::max(f.fieldW, px(120.0f)), px(60.0f), buttonW("Replace") + gap + buttonW("Replace All"));
+    return f;
 }
 
 void ScriptIdeApp::Impl::drawFindBar(float X, float Y, float W, float h, bool modal) {
@@ -261,10 +265,12 @@ void ScriptIdeApp::Impl::drawFindBar(float X, float Y, float W, float h, bool mo
         // row 30 px under the one before while a field and 4 px fit in that. UI round 19 (FitFindBarRow, worked out in frame() for
         // this width): the row is laid out from the right, so the close button and the Replace toggle are never cut; the field
         // takes what is left; Previous, Next and the count, and then the options, move to a row of their own when they do not fit.
+        // The field's width is never 0 (OkayUI reads 0 as "to the right edge"): in a bar too narrow for it beside the pinned
+        // buttons it has the row under them (f.fieldLine).
         const okayscriptide::FindBarFit& f = fbFit;
         const float gap = px(8.0f);
         auto at = [&](float x, int line) { UI::SetCursorScreenPos(UI::Vec2(X + x, Y + fbRows.top + fbRows.step * (float)line)); };
-        at(f.fieldX, 0);
+        at(f.fieldX, f.fieldLine);
         UI::SetNextItemWidth(f.fieldW);
         if (barFocus) { UI::SetKeyboardFocusHere(); barFocus = false; }
         const bool enter = UI::InputTextWithHint("##barfind", "Find", barFind, (int)sizeof barFind, UI::InputText_EnterReturnsTrue);
@@ -295,10 +301,10 @@ void ScriptIdeApp::Impl::drawFindBar(float X, float Y, float W, float h, bool mo
         bool doOne = false, doAll = false;
         if (barReplace) {
             at(f.fieldX, f.lines);
-            const float room = W - f.fieldX - px(8.0f) - gap * 2.0f - buttonW("Replace") - buttonW("Replace All");
-            UI::SetNextItemWidth(std::max(0.0f, std::min(std::max(f.fieldW, px(120.0f)), room)));
+            UI::SetNextItemWidth(fbReplace.fieldW);
             const bool enterR = UI::InputTextWithHint("##barwith", "Replace with", barWith, (int)sizeof barWith, UI::InputText_EnterReturnsTrue);
-            UI::SameLine(0.0f, gap);
+            if (fbReplace.below) at(f.fieldX, f.lines + 1);
+            else UI::SameLine(0.0f, gap);
             doOne = UI::Button("Replace##bar") || enterR;
             UI::SameLine(0.0f, gap);
             doAll = UI::Button("Replace All##bar");

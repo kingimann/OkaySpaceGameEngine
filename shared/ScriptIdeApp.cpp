@@ -644,7 +644,8 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         if (panel == P_Find) {
             // UI round 19 (okayscriptide::FitFindFilesRow): Search comes right after the field (it was last, and cut off in a
-            // 900 px window); the field takes the room left; the options wrap to the next line when they do not fit.
+            // 900 px window); the field takes the room left; the options wrap to the next line when they do not fit. In a panel
+            // too narrow for a field between the label and Search, the field and Search go under the label (ff.fieldLine).
             const float left = X + px(8.0f), top = Y + px(6.0f), gap = px(8.0f), lineStep = UI::GetFrameHeight() + px(4.0f);
             float longW[3], shortW[3];
             findOptionWidths(longW, shortW);
@@ -652,15 +653,16 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
                                                                                   px(360.0f), buttonW("Search"), longW, shortW);
             UI::SetCursorScreenPos(UI::Vec2(left, top));
             UI::TextUnformatted("Find in Files");
-            UI::SetCursorScreenPos(UI::Vec2(left + ff.fieldX, top));
+            const float fieldTop = top + lineStep * (float)ff.fieldLine;
+            UI::SetCursorScreenPos(UI::Vec2(left + ff.fieldX, fieldTop));
             UI::SetNextItemWidth(ff.fieldW);
             if (findFocus) { UI::SetKeyboardFocusHere(); findFocus = false; }
             const bool enter = UI::InputText("##fif", findBuf, (int)sizeof findBuf, UI::InputText_EnterReturnsTrue);
-            UI::SetCursorScreenPos(UI::Vec2(left + ff.searchX, top));
+            UI::SetCursorScreenPos(UI::Vec2(left + ff.searchX, fieldTop));
             const bool search = UI::Button("Search");
             if (UI::IsItemHovered()) UI::SetTooltip("Find this text in every script of the project (Enter)");
             for (int i = 0; i < 3; ++i)   // the last one drawn is on the last line, so the row after starts under it
-                drawFindOption(i, "fif", findOpt, ff.opts.shortWords, left + ff.opts.flow.x[(std::size_t)i], top + lineStep * (float)ff.opts.flow.line[(std::size_t)i]);
+                drawFindOption(i, "fif", findOpt, ff.opts.shortWords, left + ff.opts.flow.x[(std::size_t)i], fieldTop + lineStep * (float)ff.opts.flow.line[(std::size_t)i]);
             if ((search || enter) && !modal) findInFiles(findBuf, findOpt);
             UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
             UI::TextDisabled("Replace with");
@@ -741,8 +743,15 @@ void ScriptIdeApp::Impl::drawStatus(float X, float Y, float W, float h) {
         const float ty = Y + (h - UI::GetTextLineHeight()) * 0.5f;
         const Doc* d = activeDoc();
         float rx = X + W - 10;
+        // The left text keeps 40 px, as it always did (results are reported only there). It kept them by drawing over the right
+        // side's words; now a word on the right that would take them is left out, and the ones after it
+        // (okayscriptide::StatusRightWordFits).
+        const float leftLeast = px(40.0f);
+        bool rightFull = false;
         auto right = [&](const std::string& t, UI::Color32 c) {
-            rx -= UI::CalcTextWidth(t.c_str());
+            const float w = UI::CalcTextWidth(t.c_str());
+            if (rightFull || !okayscriptide::StatusRightWordFits(rx - X, w, leftLeast)) { rightFull = true; return; }
+            rx -= w;
             dl->AddText(UI::Vec2(rx, ty), c, t.c_str());
             rx -= 18;
         };
@@ -760,10 +769,10 @@ void ScriptIdeApp::Impl::drawStatus(float X, float Y, float W, float h) {
             if (errors) right(std::to_string(errors) + (errors == 1 ? " error" : " errors"), kError);
             if (!errors && !warnings) right("no problems", kAdd);
         }
-        // The left text has the room that is really there (okayscriptide::StatusLeftRoom; it kept 40 px and could draw over the
-        // right side's words). A notice that is cut shows whole in a tooltip: results are reported only here. Without a notice the
-        // block the caret is in is left out before the file's name is cut.
-        const float room = okayscriptide::StatusLeftRoom(rx + 18 - X);
+        // The left text has the room the right side's words leave (okayscriptide::StatusLeftRoom), and never under its 40 px while
+        // the line is that wide. A notice that is cut shows whole in a tooltip: results are reported only here. Without a notice
+        // the block the caret is in is left out before the file's name is cut.
+        const float room = std::max(okayscriptide::StatusLeftRoom(rx + 18 - X), std::min(leftLeast, W - 20.0f));
         if (!notice.empty()) fittedText(X + 10, ty, room, kText, notice);
         else {
             const std::string file = d ? (d->path.empty() ? d->label : relative(d->path)) : folder;

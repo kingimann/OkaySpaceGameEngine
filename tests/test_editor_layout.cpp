@@ -1509,6 +1509,32 @@ int main() {
             } else {            // 150%: two rows at 900 px; at 600 the options and Previous / Next each get a row
                 CHECK(linesAt(1400.0f) == 1 && linesAt(900.0f) == 2 && linesAt(600.0f) == 3);
             }
+            // A very narrow bar (review of batch 19): the field's width is never 0, which OkayUI reads as "to the right edge" (the
+            // field was drawn across the pinned buttons under about 183 px at 100%). Beside the pinned buttons it keeps half its
+            // least width; with less, it has the row under them and the options start on the row after.
+            bool sawUnder = false, sawBeside = false;
+            for (float W = 40.0f; W <= 420.0f; W += 10.0f) {
+                const FindBarFit f = FitFindBarRow(W, pad, gap, 120.0f * sc, 480.0f * sc, longW, navW, toggleW, closeW);
+                CHECK(f.fieldW >= 1.0f && f.fieldW <= 480.0f * sc);
+                if (f.fieldLine == 0) { sawBeside = true; CHECK(f.fieldW >= 60.0f * sc - 0.5f && f.fieldX + f.fieldW + gap <= f.toggleX + 0.5f); }
+                else {
+                    sawUnder = true;
+                    CHECK(f.fieldLine == 1 && f.optLine[0] == 2 && f.navLine >= 2 && f.lines == f.navLine + 1);
+                    if (W >= pad * 2.0f + 1.0f) CHECK(f.fieldX + f.fieldW <= W - pad + 0.5f);
+                }
+            }
+            CHECK(sawUnder && sawBeside);
+            CHECK(FitFindBarRow(180.0f, pad, gap, 120.0f * sc, 480.0f * sc, longW, navW, toggleW, closeW).fieldLine == 1);   // the review's case
+            // the Replace row: the field and the two buttons on one row while the field keeps 60 px; else the buttons under it
+            const float replW = button("Replace", sc) + gap + button("Replace All", sc);
+            for (float W = 40.0f; W <= 900.0f; W += 20.0f) {
+                const ReplaceRowFit r = FitReplaceRow(W, pad, gap, 120.0f * sc, 60.0f * sc, replW);
+                CHECK(r.fieldW >= 1.0f && r.fieldW <= 120.0f * sc);
+                if (!r.below) CHECK(r.fieldW >= 60.0f * sc - 0.5f && pad + r.fieldW + gap + replW <= W - pad + 0.5f);
+                else if (W >= pad * 2.0f + 1.0f) CHECK(pad + r.fieldW <= W - pad + 0.5f);
+            }
+            CHECK(!FitReplaceRow(900.0f, pad, gap, 300.0f * sc, 60.0f * sc, replW).below && FitReplaceRow(900.0f, pad, gap, 300.0f * sc, 60.0f * sc, replW).fieldW == 300.0f * sc);
+            CHECK(FitReplaceRow(pad * 2.0f + gap + replW + 20.0f * sc, pad, gap, 120.0f * sc, 60.0f * sc, replW).below);
             // the bar's height counts those rows; one row with Replace is FitFindBar's "two" exactly, as before
             const FindBarRows rows = FitFindBar(frameH, sc);
             CHECK(FindBarHeight(rows, 1, false) == rows.one && FindBarHeight(rows, 1, true) == rows.two);
@@ -1524,6 +1550,11 @@ int main() {
             const FindOptionsFit sideTiny = FitFindOptions(longW, shortW, gap, 0.0f, longW[1] - 2.0f);     // a whole word does not fit: the short ones
             CHECK(sideTiny.shortWords);
             for (int i = 0; i < 3; ++i) CHECK(sideTiny.flow.x[(std::size_t)i] + shortW[i] <= longW[1] - 2.0f + 0.5f || sideTiny.flow.x[(std::size_t)i] == 0.0f);
+            // the short words also when they save a line: on one line where the whole words need two (the sidebar had them on one)
+            const float shortRow = shortW[0] + gap + shortW[1] + gap + shortW[2];
+            const FindOptionsFit sideShort = FitFindOptions(longW, shortW, gap, 0.0f, shortRow + 1.0f);
+            CHECK(sideShort.shortWords && sideShort.flow.lines == 1 && sideShort.flow.x[2] + shortW[2] <= shortRow + 1.5f);
+            CHECK(!FitFindOptions(longW, shortW, gap, 0.0f, shortRow - 2.0f).shortWords);   // no line saved: the whole words, on two lines
 
             // ---- Find in Files: Search right after the field and inside the row; the options wrap ----
             const float labelW = text("Find in Files", sc), searchW = button("Search", sc);
@@ -1541,6 +1572,20 @@ int main() {
             }
             CHECK(FitFindFilesRow(1400.0f, gap, labelW, 160.0f * sc, 360.0f * sc, searchW, longW, shortW).lines == 1);
             CHECK(FitFindFilesRow(600.0f - 16.0f * sc, gap, labelW, 160.0f * sc, 360.0f * sc, searchW, longW, shortW).lines == 2);
+            // a very narrow panel (review of batch 19): the field's width is never 0; with under half its least width between the
+            // label and Search, the field and Search go under the label
+            bool filesUnder = false;
+            for (float rowW = 40.0f; rowW <= 600.0f; rowW += 10.0f) {
+                const FindFilesFit ff = FitFindFilesRow(rowW, gap, labelW, 160.0f * sc, 360.0f * sc, searchW, longW, shortW);
+                CHECK(ff.fieldW >= 1.0f && ff.searchX == ff.fieldX + ff.fieldW + gap && ff.lines == ff.fieldLine + ff.opts.flow.lines);
+                if (ff.fieldLine == 0) CHECK(ff.fieldX == labelW + gap && ff.fieldW >= 80.0f * sc - 0.5f && ff.searchX + searchW <= rowW + 0.5f);
+                else {
+                    filesUnder = true;
+                    CHECK(ff.fieldLine == 1 && ff.fieldX == 0.0f);
+                    if (rowW >= searchW + gap + 1.0f) CHECK(ff.searchX + searchW <= rowW + 0.5f);
+                }
+            }
+            CHECK(filesUnder);
 
             // ---- the "changed on disk" bar: as tall as its buttons, the buttons inside it ----
             const float buttonsW = button("Load External", sc) + gap + button("Keep Mine", sc);
@@ -1596,6 +1641,9 @@ int main() {
 
         // ---- the status line: the left text has the room that is there and no more; the block is left out before the file is cut ----
         CHECK(StatusLeftRoom(500.0f) == 470.0f && StatusLeftRoom(30.0f) == 0.0f && StatusLeftRoom(12.0f) == 0.0f && StatusLeftRoom(std::nanf("")) == 0.0f);
+        // the right side's words: one is drawn only while the left text keeps its 40 px after it (it always had them, by drawing over)
+        CHECK(StatusRightWordFits(500.0f, 100.0f, 40.0f) && StatusRightWordFits(170.0f, 100.0f, 40.0f) && !StatusRightWordFits(169.0f, 100.0f, 40.0f));
+        CHECK(!StatusRightWordFits(60.0f, 100.0f, 40.0f) && !StatusRightWordFits(std::nanf(""), 10.0f, 40.0f) && !StatusRightWordFits(500.0f, std::nanf(""), 40.0f));
         CHECK(StatusLeftParts(470.0f, 300.0f) == 2 && StatusLeftParts(470.0f, 471.0f) == 1 && StatusLeftParts(0.0f, 10.0f) == 0);
 
         // ---- a long text in a tooltip: lines of at most 90 characters, broken at spaces, whole characters ----

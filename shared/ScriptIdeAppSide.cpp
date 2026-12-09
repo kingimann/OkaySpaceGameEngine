@@ -351,12 +351,13 @@ void ScriptIdeApp::Impl::drawFindResults(const std::string& id, float X, float W
 
 void ScriptIdeApp::Impl::drawSearchPage(float X, float Y, float W, float H, bool modal) {
     UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
-    UI::TextUnformatted(kSideNames[ScriptIdeApp::Side_Search]);   // the page's name on the rail and in View > Sidebar (it said "Find in Files" here)
+    UI::TextUnformatted("Find in Files");   // the feature's name, as in the bottom panel and the Edit menu (the rail calls the page "Search")
     UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
     UI::SetNextItemWidth(W - 16);
     if (findFocus && panel != P_Find) { UI::SetKeyboardFocusHere(); findFocus = false; }
-    const bool enter = UI::InputTextWithHint("##sidefind", "find in every script (Enter)", findBuf, (int)sizeof findBuf, UI::InputText_EnterReturnsTrue);
-    {   // the three options, with the same words and tooltips as the find bar and Find in Files; they wrap in a narrow sidebar
+    const bool enter = UI::InputTextWithHint("##sidefind", "text to find (Enter)", findBuf, (int)sizeof findBuf, UI::InputText_EnterReturnsTrue);
+    {   // the three options, with the same words and tooltips as the find bar and Find in Files; the short words when they save a
+        // line (as the sidebar had them), and they wrap in a narrow sidebar
         float longW[3], shortW[3];
         findOptionWidths(longW, shortW);
         const okayscriptide::FindOptionsFit fit = okayscriptide::FitFindOptions(longW, shortW, px(8.0f), 0.0f, W - 16);

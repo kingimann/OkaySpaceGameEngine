@@ -351,7 +351,8 @@ inline FlowFit FitFlow(const std::vector<float>& w, float gap, float firstX, flo
 
 /// The three find options (Match case, Whole word, Pattern) wherever they are drawn: the find bar, the sidebar's Search page and
 /// Find in Files. `longW` are the widths of the check boxes with their whole words, `shortW` with the short words (Case, Word,
-/// Pattern). The whole words are used whenever each fits on a line by itself, wrapping to more lines (FitFlow); the short words only
+/// Pattern). The whole words are used when they take no more lines than the short ones, wrapping when they have to (FitFlow). The
+/// short words are used when they save a line (the sidebar showed them on one line, and its list of results starts under them), and
 /// when a whole one is wider than a line.
 struct FindOptionsFit { bool shortWords = false; FlowFit flow; };
 inline FindOptionsFit FitFindOptions(const float longW[3], const float shortW[3], float gap, float firstX, float room) {
@@ -359,8 +360,9 @@ inline FindOptionsFit FitFindOptions(const float longW[3], const float shortW[3]
     const std::vector<float> l(longW, longW + 3), s(shortW, shortW + 3);
     auto fin = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
     const float widest = std::max(fin(l[0]), std::max(fin(l[1]), fin(l[2])));
-    r.shortWords = !(widest <= fin(room) + 0.5f);
-    r.flow = FitFlow(r.shortWords ? s : l, gap, firstX, room);
+    FlowFit whole = FitFlow(l, gap, firstX, room), brief = FitFlow(s, gap, firstX, room);
+    r.shortWords = !(widest <= fin(room) + 0.5f) || brief.lines < whole.lines;
+    r.flow = r.shortWords ? std::move(brief) : std::move(whole);
     return r;
 }
 
@@ -370,10 +372,13 @@ inline FindOptionsFit FitFindOptions(const float longW[3], const float shortW[3]
 /// and then Previous, Next and the count as one group (`navW`):
 ///   * all of it on the first row when it fits beside a field of `fieldMin`;
 ///   * else the options stay and Previous / Next / the count go to a second row;
-///   * else the field has the first row to itself and the options and the group wrap under it (FitFlow).
+///   * else the field has the first row to itself and the options and the group wrap under it (FitFlow);
+///   * and when the pinned buttons leave the field under half of `fieldMin`, the field goes to a row of its own under them
+///     (`fieldLine` 1) with the bar's width, and the options and the group follow from the row after.
+/// `fieldW` is never under 1: OkayUI reads a width of 0 as "to the right edge", which drew the field across the pinned buttons.
 /// Every x is from the bar's left edge. `lines` is how many rows the bar needs before the Replace row (FindBarHeight).
 struct FindBarFit {
-    float fieldX = 0.0f, fieldW = 0.0f, toggleX = 0.0f, closeX = 0.0f;
+    float fieldX = 0.0f, fieldW = 0.0f, toggleX = 0.0f, closeX = 0.0f; int fieldLine = 0;
     float optX[3] = {0.0f, 0.0f, 0.0f}; int optLine[3] = {0, 0, 0};
     float navX = 0.0f; int navLine = 0;
     int lines = 1;
@@ -407,13 +412,31 @@ inline FindBarFit FitFindBarRow(float rowW, float pad, float gap, float fieldMin
         r.navLine = 1;
         r.lines = 2;
     } else {
-        r.fieldW = std::min(fieldMax, room);
-        const FlowFit f = FitFlow({o[0], o[1], o[2], navW}, gap, 0.0f, std::max(0.0f, rowW - pad * 2.0f));
-        for (int i = 0; i < 3; ++i) { r.optX[i] = pad + f.x[(std::size_t)i]; r.optLine[i] = 1 + f.line[(std::size_t)i]; }
+        const float inside = std::max(0.0f, rowW - pad * 2.0f);
+        if (room + 0.5f >= fieldMin * 0.5f) r.fieldW = std::min(fieldMax, room);
+        else { r.fieldLine = 1; r.fieldW = std::min(fieldMax, inside); }
+        const int first = r.fieldLine + 1;
+        const FlowFit f = FitFlow({o[0], o[1], o[2], navW}, gap, 0.0f, inside);
+        for (int i = 0; i < 3; ++i) { r.optX[i] = pad + f.x[(std::size_t)i]; r.optLine[i] = first + f.line[(std::size_t)i]; }
         r.navX = pad + f.x[3];
-        r.navLine = 1 + f.line[3];
-        r.lines = 1 + f.lines;
+        r.navLine = first + f.line[3];
+        r.lines = first + f.lines;
     }
+    r.fieldW = std::max(1.0f, r.fieldW);
+    return r;
+}
+/// The find bar's Replace row in a bar `rowW` wide: the field (`wantW` wide when there is room) and after it the Replace and
+/// Replace All buttons (`buttonsW` together, with the gap between them). The field takes the room the buttons leave; when that is
+/// under `leastW`, the buttons go under the field at the left (`below`: the bar needs one more row) and the field has the bar's
+/// width. `fieldW` is never under 1 (see FindBarFit).
+struct ReplaceRowFit { float fieldW = 1.0f; bool below = false; };
+inline ReplaceRowFit FitReplaceRow(float rowW, float pad, float gap, float wantW, float leastW, float buttonsW) {
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    rowW = ok(rowW); pad = ok(pad); gap = ok(gap); wantW = ok(wantW); leastW = ok(leastW); buttonsW = ok(buttonsW);
+    ReplaceRowFit r;
+    const float beside = rowW - pad * 2.0f - gap - buttonsW;
+    r.below = beside + 0.5f < std::min(leastW, wantW);
+    r.fieldW = std::max(1.0f, std::min(wantW, r.below ? rowW - pad * 2.0f : beside));
     return r;
 }
 /// The find bar's height with `lines` rows (FitFindBarRow) and the Replace row under them, from FitFindBar's rows: one row is
@@ -425,8 +448,10 @@ inline float FindBarHeight(const FindBarRows& rows, int lines, bool replace) {
 /// Find in Files' first row in the bottom panel, `rowW` wide inside its margins: the "Find in Files" label (`labelW`), the field,
 /// the Search button (`searchW`) right after the field because it is the row's main action, then the three options. Everything is
 /// on one line when it fits beside a field of `fieldMin`; otherwise the field takes the room left of Search (at most `fieldMax`)
-/// and the options wrap to the next line (FitFindOptions). Every x is from the row's left; `opts.flow.line` 0 is the field's line.
-struct FindFilesFit { float fieldX = 0.0f, fieldW = 0.0f, searchX = 0.0f; FindOptionsFit opts; int lines = 1; };
+/// and the options wrap to the next line (FitFindOptions). When the label and Search leave the field under half of `fieldMin`, the
+/// label keeps the first line and the field and Search go under it from the left (`fieldLine` 1). `fieldW` is never under 1
+/// (see FindBarFit). Every x is from the row's left; `opts.flow.line` 0 is the field's line; `lines` counts the label's line too.
+struct FindFilesFit { float fieldX = 0.0f, fieldW = 0.0f, searchX = 0.0f; int fieldLine = 0; FindOptionsFit opts; int lines = 1; };
 inline FindFilesFit FitFindFilesRow(float rowW, float gap, float labelW, float fieldMin, float fieldMax, float searchW,
                                     const float longW[3], const float shortW[3]) {
     auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
@@ -437,10 +462,12 @@ inline FindFilesFit FitFindFilesRow(float rowW, float gap, float labelW, float f
     const float rest = gap + searchW + gap + optsW;
     const float forField = rowW - r.fieldX - gap - searchW;   // with nothing after Search
     if (r.fieldX + fieldMin + rest <= rowW + 0.5f) r.fieldW = std::min(fieldMax, rowW - r.fieldX - rest);
-    else r.fieldW = std::min(fieldMax, std::max(0.0f, forField));
+    else if (forField + 0.5f >= fieldMin * 0.5f) r.fieldW = std::min(fieldMax, forField);
+    else { r.fieldLine = 1; r.fieldX = 0.0f; r.fieldW = std::min(fieldMax, rowW - gap - searchW); }
+    r.fieldW = std::max(1.0f, r.fieldW);
     r.searchX = r.fieldX + r.fieldW + gap;
     r.opts = FitFindOptions(longW, shortW, gap, r.searchX + searchW + gap, rowW);
-    r.lines = r.opts.flow.lines;
+    r.lines = r.fieldLine + r.opts.flow.lines;
     return r;
 }
 
@@ -515,10 +542,15 @@ inline DebugColumnsFit FitDebugColumns(float W, float H, float minW, float minH)
 }
 
 /// The status line's left text (the notice, or the file and the block the caret is in): the room it really has, from 10 px inside
-/// the line's left edge to 20 px before the leftmost of the right side's words at `rightX` (both from the line's left). 0 when the
-/// right side leaves none: then nothing is drawn there (it kept 40 px and drew over the right side's words).
+/// the line's left edge to 20 px before the leftmost of the right side's words at `rightX` (both from the line's left).
 inline float StatusLeftRoom(float rightX) {
     return std::isfinite(rightX) ? std::max(0.0f, rightX - 10.0f - 20.0f) : 0.0f;
+}
+/// Whether one more word, `wordW` wide and ending at `rightEnd` (from the line's left), may be drawn on the right side: only while
+/// the left text keeps `leftLeast` after it. The left text always had 40 px, because results are reported only there; it kept them
+/// by drawing over the right side's words. Now a word that would take them is left out instead, and so are the words after it.
+inline bool StatusRightWordFits(float rightEnd, float wordW, float leftLeast) {
+    return std::isfinite(rightEnd) && std::isfinite(wordW) && StatusLeftRoom(rightEnd - wordW) + 0.5f >= leftLeast;
 }
 /// What the left text shows without a notice: the file and the block the caret is in when both fit (2, `bothW` is their width);
 /// otherwise the block is left out first and the file alone is shown, cut when it has to be (1); nothing when there is no room (0).

@@ -107,6 +107,19 @@ void Lexer::ScriptEscape(std::string& out, int line, int col, bool interp) {
         case '"': out += '"'; return;
         case '\'': out += '\''; return;
         case 'u': break;
+        case 'x': {
+            // \xHH: exactly two hex digits, one byte of the string (00 to 7F are the ASCII characters; 80 to FF are
+            // single bytes, so the text is UTF-8 only if such bytes form whole sequences). The native rule (note 112).
+            auto hex = [](char d) { return d <= '9' ? d - '0' : (d | 0x20) - 'a' + 10; };
+            if (!std::isxdigit((unsigned char)Peek()) || !std::isxdigit((unsigned char)Peek(1)))
+                throw ScriptError("`\\x` needs two hex digits, as in \\x41", line, col);
+            const char hi = Advance();
+            const char lo = Advance();
+            const char byte = (char)(hex(hi) * 16 + hex(lo));
+            if (interp && (byte == '{' || byte == '}')) out += byte;   // doubled: the template's {{ / }}
+            out += byte;
+            return;
+        }
         default:
             if (interp && (e == '{' || e == '}'))
                 throw ScriptError("write `{{` or `}}` for a brace in an interpolated string, not a backslash", line, col);

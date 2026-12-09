@@ -250,7 +250,7 @@ void AddVsCommands(Registry& reg) {
                   });
               }, {code::Refused, code::Failed}));
     r.Add(EditorCommand("vs.add_node", "Add a node to a graph (vs.node_types lists the types), with its text field and where it sits.",
-              {kGraph, okay::automation::Arg("type", ParamType::String, "The node type (\"OnStart\", \"Print\", \"Translate\" ...).", true),
+              {kGraph, okay::automation::Arg("type", ParamType::String, "The node type (\"OnStart\", \"Print\", \"MoveByXYZ\" ...).", true),
                okay::automation::Arg("arg", ParamType::String, "Its text field (a key name, a number, an event name ...)."),
                okay::automation::Arg("x", ParamType::Number, "Where it sits on the canvas."), okay::automation::Arg("y", ParamType::Number, "Where it sits on the canvas."),
                okay::automation::Arg("after", ParamType::Integer, "A block to join it to, as the Add Block list does with the selected block: placed beside it and wired when a plug fits.")},

@@ -331,10 +331,10 @@ int main() {
         CHECK(app.RunCommand("vs.toggleBookmark"));
         CHECK(vsed::Bookmarks().has(player, print));
 
-        // ---- collapse to function: the Translate step becomes one Call Function block and a function body ----
+        // ---- collapse to function: the MoveByXYZ step becomes one Call Function block and a function body ----
         {
             int move = -1;
-            for (const auto& n : app.Active().g.nodes) if (n.type == "Translate") move = n.id;
+            for (const auto& n : app.Active().g.nodes) if (n.type == "MoveByXYZ") move = n.id;
             app.Active().sel = {move}; app.Active().selected = move;
             const bool collapsed = app.RunCommand("vs.collapseToFunction");
             CHECK(collapsed);

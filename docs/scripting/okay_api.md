@@ -17,7 +17,8 @@
 > failed (cause not looked at); about 120 other test programs whose inline scripts were moved to the new names were
 > not run (each test binary is 570 MB and the disk is tight); `origin/main` not merged; `scripts/precheck.sh` not run.
 > Not done: the typed table's older C#-shaped types (`Input.GetKey`, `Debug.Log` ...) for the C# branch to retire;
-> visual-script node names that copy the other engine (SendMessage, OnTriggerStay ...); the Script Editor's C# quick
+> visual-script node names that copy the other engine (SendMessage, OnCollisionStay ...; six were renamed on 2026-12-09 with
+> aliases: the area events, SetActive, Translate, DeltaTime, `docs/design/okaybuilder.md` 11.2); the Script Editor's C# quick
 > reference; Lua, JavaScript and C# starter scripts (their branches).
 
 ## Why

@@ -5,10 +5,10 @@ times, encoding, reasons: 280000 compared, 0 differ
 row helpers of every header: 900000 compared, 0 differ
 privacy rules, settings, block lists: 446000 compared, 0 differ
 join links: 240000 compared, 0 differ
-links read: 15149
+links read: 15128
 feed, ranks, parties, messages: 368000 compared, 0 differ
 workshop: 80000 compared, 0 differ
-listings read: 7951
-invites: 294429 compared, 0 differ
-joins allowed: 2660
+listings read: 7954
+invites: 294422 compared, 0 differ
+joins allowed: 2665
 identical

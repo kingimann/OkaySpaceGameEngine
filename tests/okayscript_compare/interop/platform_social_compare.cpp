@@ -374,7 +374,8 @@ int main() {
         for (const auto& kv : okay::Profiles::FlatObject(obj)) flat += P(kv.first) + P(kv.second);
         Same(P(flat), 25, P(obj), "Profiles::FlatObject");
         Same(PL(okay::Profiles::Array(obj, key)), 26, in, "Profiles::Array");
-        const std::string t = Text(r) + (r.Below(2) ? "\r\t\n" : "");
+        std::string t = Text(r);   // one draw per statement: g++ and clang order two draws in one expression differently
+        if (r.Below(2)) t += "\r\t\n";
         Same(P(okay::Admin::JStr(t)), 22, P(t) + PI(1), "Admin::JStr");
         for (const auto& other : {okay::Forums::JStr(t), okay::Messages::JStr(t), okay::Profiles::JStr(t), okay::Servers::JStr(t),
                                   okay::Workshop::JStr(t)})

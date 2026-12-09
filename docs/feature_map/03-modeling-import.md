@@ -66,7 +66,7 @@ No open pull request touches `Modeling/*`. The animation PR #554 (merged 2026-11
 - **Docs:** `docs/editor/modeling.md`
 - **Tests:** `modifiers`, `modeling`
 - **Status:** Works - modifiers test covers each type, apply, reorder, Boolean targets and save/reload
-- **Open:** Subdivision refuses a result above 1.5 million faces; Boolean is voxel based so cost and detail depend on voxel size (per docs); the modifier list is fixed at 8 types (enum is append-only because scenes store the number)
+- **Open:** Subdivision refuses a result above 1.5 million faces; Boolean is voxel based so cost and detail depend on voxel size (per docs); the modifier list is fixed at 9 types (Mirror, Array, Subdivision, Solidify, Bevel, Boolean, Decimate, Displace, CurveArray; the enum is append-only because scenes store the number)
 - **Related:** 3.2, 3.5, 6.2
 - **Words:** modifier, Mirror, Array, Subdivision Surface, Solidify, Bevel, Boolean, Decimate, Displace, remesh, cutter, Mesh Modifiers
 - **Seen as:** a boolean cut does not follow a moved cutter; a modifier shows red text and is skipped; the collider ignores the modified mesh; Apply bakes the wrong modifier
@@ -114,15 +114,16 @@ No open pull request touches `Modeling/*`. The animation PR #554 (merged 2026-11
   - 3.5.16 Per-slot GPU drawing - `Render/GLRenderer`, `Render/D3D11Renderer`, `Render/D3D12Renderer`, `Render/Mesh` (GroupBySlot) - one draw range per material slot with its own picture; never run on a GPU
   - 3.5.17 Reference images, Bezier curves, bevel weights - `Modeling/Reference`, `Modeling/Curve`, `Modeling/Modifiers` (useBevelWeights), `Render/Mesh` (bevelWeights) - blueprint planes saved in the scene (`refimage`), pipe / ribbon / swept profile from a curve, weighted Bevel modifier, pink creased and green weighted edges in Edit Mesh
   - 3.5.18 Quad Remesh - `Modeling/Remesh` - TrisToQuads, QuadRemesh (simplify, pair, split, relax, snap); Edit Mesh > Quads target, Ctrl+K "Quad Remesh"
+  - 3.5.19 Mesh safety limits - `Render/Mesh`, `Render/MeshShapes`, `Modeling/PolyOps` - one triangle budget (Mesh::kMaxTriangles = 1,500,000, WouldExceedBudget) that Subdivide, SubdivideSmooth, Array, Icosphere, CatmullClark (CatmullClarkFits), LoopCut and the Subdivision modifier share: over it the tool refuses (returns false or the same mesh) and nothing changes; the face tools (ExtrudeFaces, InsetFaces and their Individual forms) count a repeated triangle number once and skip triangles whose vertex numbers are out of range (UsableFaces); the round shapes pull segment counts into 3..512 around and 2..256 rows; LoopCut takes at most 64 cuts; SplitEdge keeps t in 0..1; Mesh::Box(width, height, depth), which Cube calls
   - 3.5.8 Repair Mesh - `Render/Mesh` - Mesh::Repair: merge doubles, drop collapsed triangles, cap holes, orient outward; Edit Mesh > Repair Mesh
   - 3.5.6 OBJ export and import helpers - `Render/Mesh` - SaveOBJ, LoadOBJ (UVs, vn normals), RecenterToOrigin, ScaleToFit, NormalizeImportScale
 - **Code:** `Render/Mesh`, `Modeling/MeshAsset`, `Modeling/PolyMesh`, `editor/EditorState.*`
-- **API:** `Mesh::Cube/Sphere/...`, `Mesh::FromName`, `LoadMeshAsset`, `SaveMeshAsset`, `GeometryHash`, `MeshRenderer::meshPath`; Inspector "Mesh File" field
+- **API:** `Mesh::Cube/Box/Sphere/...`, `Mesh::kMaxTriangles`, `Mesh::WouldExceedBudget`, `Mesh::UsableFaces`, `Mesh::FromName`, `LoadMeshAsset`, `SaveMeshAsset`, `GeometryHash`, `MeshRenderer::meshPath`; Inspector "Mesh File" field
 - **Editor:** GameObject > 3D Object menu (every primitive); Modeling > Import tab and Edit Mesh > Save as Mesh Asset; Mesh Renderer inspector
 - **Docs:** `docs/editor/modeling.md`
-- **Tests:** `mesh3d`, `mesh_asset`, `mesh_variant_hash`, `meshedit`, `polymesh`, `obj_import`, `modeling_more`, `modeling_more_scene`, `modeling_fuzz`, `modifiers`
-- **Status:** Partial - primitives and file round-trips are tested; material slots (a colour per slot) are built; per-slot textures and renderer submeshes are not; the inside-out claim below is unconfirmed
-- **Open:** M5b: slots carry a colour only, not a texture or shader, and are drawn through per-face colours, not separate renderer submeshes; some triangle-level Mesh tools drop slot membership; old map says Sphere, Cylinder, Cone, Tube, Torus, TorusKnot and Capsule can be inside out (possible bug, unverified: mesh3d checks normals "regardless of winding")
+- **Tests:** `mesh3d`, `mesh_asset`, `mesh_variant_hash`, `meshedit`, `polymesh`, `obj_import`, `modeling_more`, `modeling_more_scene`, `modeling_fuzz`, `modifiers`, `mesh_safety`
+- **Status:** Partial - primitives and file round-trips are tested; material slots (a colour per slot) are built; per-slot textures and renderer submeshes are not
+- **Open:** M5b: slots carry a colour only, not a texture or shader, and are drawn through per-face colours, not separate renderer submeshes; some triangle-level Mesh tools drop slot membership; the old note that Sphere, Cylinder, Cone, Tube, Torus, TorusKnot and Capsule can be inside out is cleared (2026-12-09: `mesh_safety` measures every closed shape's signed volume and all are above 0, so their faces point out); Lathe, Screw and SliceAxis check a lowest count but still have no highest one
 - **Related:** 3.1, 3.6, 2.1, 2.2, 1.5
 - **Words:** mesh, primitive, okaymesh, Mesh File, meshPath, OBJ, wedge, gear, icosphere, quad, polygon mesh, mesh asset
 - **Seen as:** a primitive is dark or inside out; an edited mesh reverts after reopening the scene; the exported game cannot find the mesh file; every object using the shared file changes at once

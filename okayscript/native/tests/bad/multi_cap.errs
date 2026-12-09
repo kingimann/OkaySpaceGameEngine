@@ -1,0 +1,61 @@
+bad/multi_cap.okay:5:11: error OS2001: unknown name `missing00`
+        print(missing00)
+              ^
+bad/multi_cap.okay:6:11: error OS2001: unknown name `missing01`
+        print(missing01)
+              ^
+bad/multi_cap.okay:7:11: error OS2001: unknown name `missing02`
+        print(missing02)
+              ^
+bad/multi_cap.okay:8:11: error OS2001: unknown name `missing03`
+        print(missing03)
+              ^
+bad/multi_cap.okay:9:11: error OS2001: unknown name `missing04`
+        print(missing04)
+              ^
+bad/multi_cap.okay:10:11: error OS2001: unknown name `missing05`
+        print(missing05)
+              ^
+bad/multi_cap.okay:11:11: error OS2001: unknown name `missing06`
+        print(missing06)
+              ^
+bad/multi_cap.okay:12:11: error OS2001: unknown name `missing07`
+        print(missing07)
+              ^
+bad/multi_cap.okay:13:11: error OS2001: unknown name `missing08`
+        print(missing08)
+              ^
+bad/multi_cap.okay:14:11: error OS2001: unknown name `missing09`
+        print(missing09)
+              ^
+bad/multi_cap.okay:15:11: error OS2001: unknown name `missing10`
+        print(missing10)
+              ^
+bad/multi_cap.okay:16:11: error OS2001: unknown name `missing11`
+        print(missing11)
+              ^
+bad/multi_cap.okay:17:11: error OS2001: unknown name `missing12`
+        print(missing12)
+              ^
+bad/multi_cap.okay:18:11: error OS2001: unknown name `missing13`
+        print(missing13)
+              ^
+bad/multi_cap.okay:19:11: error OS2001: unknown name `missing14`
+        print(missing14)
+              ^
+bad/multi_cap.okay:20:11: error OS2001: unknown name `missing15`
+        print(missing15)
+              ^
+bad/multi_cap.okay:21:11: error OS2001: unknown name `missing16`
+        print(missing16)
+              ^
+bad/multi_cap.okay:22:11: error OS2001: unknown name `missing17`
+        print(missing17)
+              ^
+bad/multi_cap.okay:23:11: error OS2001: unknown name `missing18`
+        print(missing18)
+              ^
+bad/multi_cap.okay:24:11: error OS2001: unknown name `missing19`
+        print(missing19)
+              ^
+... and 5 more errors (the first 20 are shown)

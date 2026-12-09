@@ -280,9 +280,20 @@ struct Document {
     // an engine script; else the script VM's checks.
     bool native = false;
     // The last version that parsed (for symbols and names) and the last one that checked (types, hover, definition).
+    // `good` is the last check that gave a Program: a clean one (`clean`), or one whose only mistakes are inside
+    // function bodies (design note 117: the checker goes on, so hover, definition and completion work in a file that
+    // has a mistake elsewhere).
     std::unique_ptr<ModuleFile> parsed;
     std::unique_ptr<FrontendResult> good;
+    bool clean = false;
     std::set<std::string> published;  // URIs this document's diagnostics went to
+    // The quick fixes of the last check (design note 117, "did you mean"): the word `from` on 1-based `line` nearest
+    // byte column `col` becomes `to`.
+    struct Fix {
+        int line = 0, col = 0;
+        std::string from, to, code;
+    };
+    std::vector<Fix> fixes;
 };
 
 // The standard library's files, parsed once (completion after `alias.` and of the prelude's names).
@@ -955,10 +966,14 @@ private:
                 const std::string kind = GetStr(*o, "fileKind");
                 if (kind == "program" || kind == "script" || kind == "auto") fileKind_ = kind;
             }
+            // change 2: TextDocumentSyncKind.Incremental (each change is a range and its new text, or the whole text)
             return "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,"
-                   "\"change\":1,\"save\":{\"includeText\":false}},\"hoverProvider\":true,\"definitionProvider\":true,"
+                   "\"change\":2,\"save\":{\"includeText\":false}},\"hoverProvider\":true,\"definitionProvider\":true,"
                    "\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"documentSymbolProvider\":true,"
-                   "\"documentFormattingProvider\":true,\"renameProvider\":{\"prepareProvider\":true}},"
+                   "\"documentFormattingProvider\":true,\"renameProvider\":{\"prepareProvider\":true},"
+                   "\"referencesProvider\":true,\"documentHighlightProvider\":true,"
+                   "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
+                   "\"workspaceSymbolProvider\":true,\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}},"
                    "\"serverInfo\":{\"name\":\"okayscript\"}}";
         }
         if (method == "shutdown") {
@@ -974,6 +989,23 @@ private:
         if (method == "textDocument/completion")
             return doc && pos ? Completion(*doc, GetInt(*pos, "line"), GetInt(*pos, "character")) : "[]";
         if (method == "textDocument/documentSymbol") return doc ? Symbols(*doc) : "[]";
+        if (method == "textDocument/references") {
+            const Json* ctx = Get(p, "context");
+            const Json* incl = ctx ? Get(*ctx, "includeDeclaration") : nullptr;
+            const bool withDecl = !incl || !incl->IsBool() || incl->AsBool();
+            return doc && pos ? References(*doc, GetInt(*pos, "line"), GetInt(*pos, "character"), withDecl) : "[]";
+        }
+        if (method == "textDocument/documentHighlight")
+            return doc && pos ? Highlights(*doc, GetInt(*pos, "line"), GetInt(*pos, "character")) : "[]";
+        if (method == "textDocument/signatureHelp")
+            return doc && pos ? SignatureHelp(*doc, GetInt(*pos, "line"), GetInt(*pos, "character")) : "null";
+        if (method == "workspace/symbol") return WorkspaceSymbols(GetStr(p, "query"));
+        if (method == "textDocument/codeAction") {
+            const Json* range = Get(p, "range");
+            const Json* a = range ? Get(*range, "start") : nullptr;
+            const Json* b = range ? Get(*range, "end") : nullptr;
+            return doc && a && b ? CodeActions(*doc, GetInt(*a, "line"), GetInt(*b, "line")) : "[]";
+        }
         if (method == "textDocument/formatting") {
             if (doc) return Formatting(*doc, code, error);
             code = -32803;
@@ -1010,7 +1042,20 @@ private:
             Document* d = Find(uri);
             const Json* changes = Get(p, "contentChanges");
             if (!d || !changes || !changes->AsArray()) return;
-            for (const Json& c : *changes->AsArray()) d->text = GetStr(c, "text");  // whole text each time (change 1)
+            // each change in order: a range and the text that replaces it (TextDocumentSyncKind.Incremental), or, with
+            // no range, the whole new text
+            for (const Json& c : *changes->AsArray()) {
+                const Json* range = Get(c, "range");
+                const Json* a = range ? Get(*range, "start") : nullptr;
+                const Json* b = range ? Get(*range, "end") : nullptr;
+                if (!a || !b) {
+                    d->text = GetStr(c, "text");
+                    continue;
+                }
+                const std::size_t from = OffsetOf(d->text, GetInt(*a, "line"), GetInt(*a, "character"));
+                const std::size_t to = OffsetOf(d->text, GetInt(*b, "line"), GetInt(*b, "character"));
+                if (from <= to) d->text.replace(from, to - from, GetStr(c, "text"));
+            }
             Analyse(*d);
         } else if (method == "textDocument/didClose") {
             Document* d = Find(uri);
@@ -1028,6 +1073,27 @@ private:
     void Publish(const std::string& uri, const std::string& diagnostics) {
         WriteMessage("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + Q(uri) +
                      ",\"diagnostics\":" + diagnostics + "}}");
+    }
+
+    // The byte offset in `text` of a protocol position (0-based line, UTF-16 column); past the end of a line is its
+    // end, past the last line is the end of the text.
+    static std::size_t OffsetOf(const std::string& text, int line0, int ch) {
+        std::size_t off = 0;
+        for (int l = 0; l < line0; ++l) {
+            const std::size_t nl = text.find('\n', off);
+            if (nl == std::string::npos) return text.size();
+            off = nl + 1;
+        }
+        std::size_t end = text.find('\n', off);
+        if (end == std::string::npos) end = text.size();
+        std::string lt = text.substr(off, end - off);
+        if (!lt.empty() && lt.back() == '\r') lt.pop_back();
+        return off + static_cast<std::size_t>(ByteCol(lt, ch));
+    }
+    static bool HasMain(const ModuleFile& m) {
+        for (const FuncDecl& f : m.funcs)
+            if (f.name == "main") return true;
+        return false;
     }
 
     static std::string Diagnostic(const std::string& range, int severity, const std::string& code, const std::string& message) {
@@ -1059,23 +1125,35 @@ private:
                     }
                 return ReadFileFromDisk(path, text);
             };
+            // A module file (`module name`) without `main` is checked as a module, as `okayscript check --emit obj`
+            // does: it has nothing to run, and that is not a mistake (a program file is checked as a program).
+            const bool object = IsModuleSource(d.text) && d.parsed && !HasMain(*d.parsed);
             auto r = std::make_unique<FrontendResult>();
             try {
-                *r = CheckSource(d.path, d.text, HostTarget(), false, read);
+                *r = CheckSource(d.path, d.text, HostTarget(), object, read);
             } catch (const std::exception& e) {
                 r->status = 70;
                 r->message = std::string("the checker stopped: ") + e.what();
             }
+            d.fixes.clear();
             if (r->status == 70) {
                 out[d.uri].push_back(Diagnostic(RangeJson(0, 0, 0), 1, "", r->message));
-            } else if (r->status == 2) {
-                const SourceFile& sf = r->files[static_cast<std::size_t>(r->errorFile)];
-                if (r->errorFile == 0) {
-                    out[d.uri].push_back(Diagnostic(WordRange(d.text, r->line, r->col), 1, r->code, r->message));
-                } else {
-                    std::string where = sf.path + ":" + std::to_string(r->line) + ":" + std::to_string(r->col);
+            } else {
+                // every mistake of the run (design note 117), then the warnings (severity 2)
+                auto text = [](const okayscript::native::Diagnostic& g) {
+                    return g.note.empty() ? g.message : g.message + "\n" + g.note;
+                };
+                for (const okayscript::native::Diagnostic& g : r->errors) {
+                    if (g.file < 0 || static_cast<std::size_t>(g.file) >= r->files.size()) continue;
+                    const SourceFile& sf = r->files[static_cast<std::size_t>(g.file)];
+                    if (g.file == 0) {
+                        out[d.uri].push_back(Diagnostic(WordRange(d.text, g.line, g.col), 1, g.code, text(g)));
+                        if (!g.fix.empty()) d.fixes.push_back(Document::Fix{g.line, g.col, g.fixOf, g.fix, g.code});
+                        continue;
+                    }
+                    std::string where = sf.path + ":" + std::to_string(g.line) + ":" + std::to_string(g.col);
                     if (!IsLibraryPath(sf.path))
-                        out[PathToUri(sf.path)].push_back(Diagnostic(WordRange(sf.source, r->line, r->col), 1, r->code, r->message));
+                        out[PathToUri(sf.path)].push_back(Diagnostic(WordRange(sf.source, g.line, g.col), 1, g.code, text(g)));
                     // and at the import that brought the file in (or the `module` line)
                     int line = 1, col = 1;
                     if (d.parsed) {
@@ -1093,10 +1171,22 @@ private:
                             }
                         }
                     }
-                    out[d.uri].push_back(Diagnostic(WordRange(d.text, line, col), 1, r->code, "in " + where + ": " + r->message));
+                    out[d.uri].push_back(Diagnostic(WordRange(d.text, line, col), 1, g.code, "in " + where + ": " + g.message));
                 }
+                if (r->moreErrors > 0)
+                    out[d.uri].push_back(Diagnostic(RangeJson(0, 0, 0), 3, "",
+                                                    "and " + std::to_string(r->moreErrors) + " more mistakes (the first " +
+                                                        std::to_string(r->errors.size()) + " are shown)"));
+                for (const okayscript::native::Diagnostic& g : r->warnings)
+                    if (g.file == 0) out[d.uri].push_back(Diagnostic(WordRange(d.text, g.line, g.col), 2, g.code, text(g)));
             }
-            if (r->status == 0 && r->program) d.good = std::move(r);
+            if (r->program || r->partial) {
+                d.clean = r->status == 0;
+                if (!r->program) r->program = std::move(r->partial);
+                d.good = std::move(r);
+            } else {
+                d.clean = false;
+            }
         }
         for (const std::string& u : d.published)
             if (!out.count(u)) out[u];
@@ -1222,10 +1312,49 @@ private:
         if (!params.empty()) params += ">";
         return "type " + a.name + params + " = " + TypeRefText(a.target.get());
     }
+    // `alias.Name` at a position, read from the text and the imported module's own file: what hover says when the
+    // checker has nothing for the word (the statement it is in has a mistake, or the name is one of okay.math's calls
+    // the compiler makes itself, which have no declaration: Sqrt and Floor). "" when it is not that.
+    std::string ModuleMemberText(Document& d, int line0, int ch) {
+        if (!d.native) return "";
+        int line, col;
+        std::string lt;
+        ToSource(d.text, line0, ch, line, col, lt);
+        int ws, we;
+        if (!WordAt(lt, col - 1, ws, we) || ws < 2 || lt[static_cast<std::size_t>(ws - 1)] != '.') return "";
+        int qb = ws - 1;
+        while (qb > 0 && IsWordChar(lt[static_cast<std::size_t>(qb - 1)])) --qb;
+        const std::string alias = lt.substr(static_cast<std::size_t>(qb), static_cast<std::size_t>(ws - 1 - qb));
+        const std::string name = lt.substr(static_cast<std::size_t>(ws), static_cast<std::size_t>(we - ws));
+        const ModuleFile* self = d.parsed ? d.parsed.get() : d.good && d.good->program ? d.good->program->files[0].get() : nullptr;
+        if (!self) return "";
+        for (const ImportDecl& im : self->imports) {
+            const std::string a = im.alias.empty() ? im.path.substr(im.path.rfind('.') + 1) : im.alias;
+            if (a != alias) continue;
+            if (im.path == "okay.math" && (name == "Sqrt" || name == "Floor"))
+                return "function " + name + "(double x) -> double   // okay.math; also float (the compiler's own call)";
+            std::unique_ptr<ModuleFile> keep;
+            const ModuleFile* m = ModuleTree(d, im.path, keep);
+            if (!m) return "";
+            for (const FuncDecl& f : m->funcs)
+                if (f.name == name && f.isPublic) return Signature(f) + "   // " + im.path;
+            for (const StructDecl& st : m->structs)
+                if (st.name == name && st.isPublic) return StructText(st) + "   // " + im.path;
+            for (const GlobalDecl& g : m->globals)
+                if (g.name == name && g.isPublic)
+                    return std::string(g.isConst ? "const " : "") + (g.type ? TypeRefText(g.type.get()) + " " : std::string()) + g.name + "   // " + im.path;
+        }
+        return "";
+    }
+
     std::string Hover(Document& d, int line0, int ch) {
         Hit h;
         std::string word;
-        if (!Lookup(d, line0, ch, h, word)) return PrimitiveHover(d, line0, ch);
+        if (!Lookup(d, line0, ch, h, word)) {
+            const std::string member = ModuleMemberText(d, line0, ch);
+            if (!member.empty()) return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Q("```okayscript\n" + member + "\n```") + "}}";
+            return PrimitiveHover(d, line0, ch);
+        }
         const Program& P = *d.good->program;
         std::string text;
         switch (h.kind) {
@@ -1276,6 +1405,14 @@ private:
         }
         case Hit::Field: {
             const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
+            // a generic struct's own declaration has no laid-out fields (each instance has): the field as written
+            if (h.sub < 0 || static_cast<std::size_t>(h.sub) >= s.fields.size()) {
+                if (s.decl)
+                    for (const FieldDecl& fd : s.decl->fields)
+                        if (fd.name == word) text = TypeRefText(fd.type.get()) + " " + s.name + "." + fd.name;
+                if (text.empty()) return "null";
+                break;
+            }
             const FieldInfo& f = s.fields[static_cast<std::size_t>(h.sub)];
             text = (f.type ? f.type->name : "?") + " " + s.name + "." + f.name + "   // offset " + std::to_string(f.offset);
             break;
@@ -1350,7 +1487,9 @@ private:
         }
         case Hit::Field: {
             const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
-            const std::string& name = s.fields[static_cast<std::size_t>(h.sub)].name;
+            const std::string name = h.sub >= 0 && static_cast<std::size_t>(h.sub) < s.fields.size()
+                                         ? s.fields[static_cast<std::size_t>(h.sub)].name
+                                         : word;  // a generic struct's own declaration: the field as written
             if (s.decl)
                 for (const FieldDecl& f : s.decl->fields)
                     if (f.name == name) return Location(r, FileOfStruct(P, h.index), f.line, f.col, f.name);
@@ -1907,6 +2046,10 @@ private:
     bool RenameTarget(Document& d, int line0, int ch, SymbolId& id, std::string& range, std::string& why) {
         Hit h;
         std::string word;
+        if (d.native && d.good && !d.clean) {
+            why = "the file has a mistake; fix it first";
+            return false;
+        }
         if (!Lookup(d, line0, ch, h, word)) {
             why = d.native && !d.good ? "the file has a mistake; fix it first" : "there is no name here that can be renamed";
             return false;
@@ -2087,6 +2230,259 @@ private:
         }
         code = 0;
         return "{\"changes\":{" + changes + "}}";
+    }
+
+    // ---- references and highlights (textDocument/references, textDocument/documentHighlight): the places rename
+    // would change (PlacesOf), listed instead of changed.
+
+    // The places of the name at a position: in this document only (`project` false), or in every native file of
+    // its folder tree that checks cleanly and sees the declaration. Each is (uri, text, line, byte column).
+    struct Place {
+        std::string uri;
+        int line0 = 0, start = 0, end = 0;  // protocol units
+    };
+    std::vector<Place> PlacesAt(Document& d, int line0, int ch, bool project) {
+        std::vector<Place> out;
+        Hit h;
+        std::string word;
+        if (!Lookup(d, line0, ch, h, word)) return out;
+        const Program& P0 = *d.good->program;
+        const SymbolId id = IdOf(P0, h);
+        if (id.kind == Hit::None || id.name != word) return out;
+        auto add = [&](const std::string& uri, const std::string& text, const std::vector<std::pair<int, int>>& places) {
+            for (const auto& pl : places) {
+                const std::string lt = LineAt(text, pl.first);
+                out.push_back(Place{uri, pl.first - 1, Utf16Col(lt, pl.second - 1),
+                                    Utf16Col(lt, pl.second - 1 + static_cast<int>(id.name.size()))});
+            }
+        };
+        add(d.uri, d.text, PlacesOf(P0, d.text, id));
+        if (!project || id.kind == Hit::Var) return out;
+        for (const ProjectFile& pf : ProjectFiles(d)) {
+            if (pf.path == d.path || !pf.ok()) continue;
+            if (pf.text.find(id.name) == std::string::npos) continue;
+            const Program& P = *pf.r->program;
+            if (FileOfModule(P, id.module) < 0) continue;  // it does not see the declaration
+            add(pf.uri, pf.text, PlacesOf(P, pf.text, id));
+        }
+        return out;
+    }
+    std::string References(Document& d, int line0, int ch, bool withDeclaration) {
+        const std::string decl = withDeclaration ? std::string() : Definition(d, line0, ch);
+        std::string out = "[";
+        bool first = true;
+        for (const Place& pl : PlacesAt(d, line0, ch, true)) {
+            const std::string loc = "{\"uri\":" + Q(pl.uri) + ",\"range\":" + RangeJson(pl.line0, pl.start, pl.end) + "}";
+            if (loc == decl) continue;
+            out += (first ? "" : ",") + loc;
+            first = false;
+        }
+        return out + "]";
+    }
+    std::string Highlights(Document& d, int line0, int ch) {
+        std::string out = "[";
+        bool first = true;
+        for (const Place& pl : PlacesAt(d, line0, ch, false)) {
+            out += std::string(first ? "" : ",") + "{\"range\":" + RangeJson(pl.line0, pl.start, pl.end) + ",\"kind\":1}";  // 1: Text
+            first = false;
+        }
+        return out + "]";
+    }
+
+    // ---- signature help (textDocument/signatureHelp): the function whose call the cursor is inside, and which of its
+    // parameters the cursor is at. Found from the text (the open parenthesis before the cursor, the name before it),
+    // because a call that is still being typed does not check.
+    static const FuncDecl* FuncIn(const ModuleFile& m, const std::string& name, bool onlyPublic, std::string& owner) {
+        for (const FuncDecl& f : m.funcs)
+            if (f.name == name && !f.generated && (!onlyPublic || f.isPublic)) return &f;
+        for (const StructDecl& st : m.structs)  // `Name(..)`: the constructor
+            if (st.name == name && (!onlyPublic || st.isPublic))
+                for (const FuncDecl& f : st.methods)
+                    if (f.name == "Init") {
+                        owner = st.name;
+                        return &f;
+                    }
+        return nullptr;
+    }
+    std::string SignatureHelp(Document& d, int line0, int ch) {
+        if (!d.native) return "null";
+        const std::string& t = d.text;
+        const std::size_t cursor = OffsetOf(t, line0, ch);
+        // back to the parenthesis that is open at the cursor, counting the commas on the way
+        int depth = 0, commas = 0;
+        std::size_t i = cursor;
+        bool found = false;
+        for (int steps = 0; i > 0 && steps < 4000; --i, ++steps) {
+            const char c = t[i - 1];
+            if (c == ')' || c == ']' || c == '}') {
+                ++depth;
+            } else if (c == '(' || c == '[' || c == '{') {
+                if (depth == 0) {
+                    found = c == '(';
+                    break;
+                }
+                --depth;
+            } else if (c == ',' && depth == 0) {
+                ++commas;
+            } else if (c == ';' && depth == 0) {
+                break;
+            }
+        }
+        if (!found) return "null";
+        std::size_t e = i - 1;  // the '('
+        while (e > 0 && t[e - 1] == ' ') --e;
+        std::size_t b = e;
+        while (b > 0 && IsWordChar(t[b - 1])) --b;
+        if (b == e) return "null";
+        const std::string name = t.substr(b, e - b);
+        std::string base;
+        if (b > 0 && t[b - 1] == '.') {
+            std::size_t qb = b - 1;
+            while (qb > 0 && IsWordChar(t[qb - 1])) --qb;
+            base = t.substr(qb, b - 1 - qb);
+        }
+        const FuncDecl* f = nullptr;
+        std::string owner;
+        // 1. what the checker says the name is (a method call on a value needs its type)
+        if (d.good && d.good->program) {
+            int line = 1;
+            std::size_t ls = 0;
+            for (std::size_t k = 0; k < b; ++k)
+                if (t[k] == '\n') {
+                    ++line;
+                    ls = k + 1;
+                }
+            Hit h = Finder(*d.good->program, line, static_cast<int>(b - ls) + 1).Run();
+            if (h.kind == Hit::Func) {
+                const FuncInfo& fi = d.good->program->funcs[static_cast<std::size_t>(h.index)];
+                if (fi.decl && fi.decl->name == name) {
+                    f = fi.decl;
+                    if (fi.methodOf >= 0) owner = d.good->program->structs[static_cast<std::size_t>(fi.methodOf)].name;
+                }
+            }
+        }
+        // 2. by name: this file's function or type, `alias.Name` of an imported module, the prelude; a method name
+        // that only one type of this file has
+        const ModuleFile* self = d.parsed ? d.parsed.get() : d.good && d.good->program ? d.good->program->files[0].get() : nullptr;
+        std::unique_ptr<ModuleFile> keep;
+        if (!f && self && base.empty()) f = FuncIn(*self, name, false, owner);
+        if (!f && base.empty())
+            if (const ModuleFile* core = StdTree("okay.core")) f = FuncIn(*core, name, true, owner);
+        if (!f && self && !base.empty()) {
+            for (const ImportDecl& im : self->imports) {
+                const std::string a = im.alias.empty() ? im.path.substr(im.path.rfind('.') + 1) : im.alias;
+                if (a != base) continue;
+                if (const ModuleFile* m = ModuleTree(d, im.path, keep)) f = FuncIn(*m, name, true, owner);
+            }
+            if (!f) {
+                int count = 0;
+                for (const StructDecl& st : self->structs)
+                    for (const FuncDecl& m : st.methods)
+                        if (m.name == name) {
+                            ++count;
+                            f = &m;
+                            owner = st.name;
+                        }
+                if (count != 1) f = nullptr;
+            }
+        }
+        if (!f) return "null";
+        std::string params;
+        for (std::size_t k = 0; k < f->params.size(); ++k) {
+            const Param& pr = f->params[k];
+            params += std::string(k ? "," : "") + "{\"label\":" + Q(ModeWord(pr.mode) + TypeRefText(pr.type.get()) + " " + pr.name) + "}";
+        }
+        int active = commas;
+        if (!f->params.empty() && active >= static_cast<int>(f->params.size()) && !f->variadic)
+            active = static_cast<int>(f->params.size()) - 1;
+        return "{\"signatures\":[{\"label\":" + Q(Signature(*f, owner)) + ",\"parameters\":[" + params +
+               "]}],\"activeSignature\":0,\"activeParameter\":" + std::to_string(active) + "}";
+    }
+
+    // ---- workspace symbols (workspace/symbol): the top-level names of every native OkayScript file in the folders
+    // of the open documents (and the folders under them) that contain the query, whatever the capitals.
+    std::string WorkspaceSymbols(const std::string& query) {
+        std::string low = query;
+        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        std::vector<std::string> paths;
+        std::set<std::string> seen;
+        for (const auto& kv : docs_) {
+            if (!kv.second->native) continue;
+            if (seen.insert(kv.second->path).second) paths.push_back(kv.second->path);
+            std::vector<std::string> files;
+            const std::string dir = DirectoryOf(kv.second->path);
+            ListOkayFiles(dir.empty() ? "./" : dir, 0, files);
+            for (const std::string& f : files)
+                if (seen.insert(f).second) paths.push_back(f);
+        }
+        std::string out = "[";
+        int count = 0;
+        for (const std::string& path : paths) {
+            std::string text, uri = PathToUri(path);
+            bool open = false;
+            for (const auto& kv : docs_)
+                if (kv.second->path == path) {
+                    text = kv.second->text;
+                    uri = kv.first;
+                    open = true;
+                }
+            if (!open && !ReadFileFromDisk(path, text)) continue;
+            if (!IsModuleSource(text) && !NativeProgram(path)) continue;
+            std::unique_ptr<ModuleFile> tree;
+            try {
+                tree = std::make_unique<ModuleFile>(ParseModule(text, path, BuildConstants(), FileRole::Program));
+            } catch (...) {
+                continue;
+            }
+            auto add = [&](const std::string& name, int kind, int line, int col, const std::string& container) {
+                std::string n = name;
+                for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (n.find(low) == std::string::npos || count >= 500) return;
+                const std::string lt = LineAt(text, line);
+                out += std::string(count ? "," : "") + "{\"name\":" + Q(name) + ",\"kind\":" + std::to_string(kind) +
+                       ",\"location\":{\"uri\":" + Q(uri) + ",\"range\":" +
+                       RangeJson(line - 1, Utf16Col(lt, col - 1), Utf16Col(lt, col - 1 + static_cast<int>(name.size()))) +
+                       "},\"containerName\":" + Q(container) + "}";
+                ++count;
+            };
+            for (const StructDecl& st : tree->structs) {
+                add(st.name, st.isClass ? 5 : 23, st.line, st.col, tree->name);
+                for (const FuncDecl& m : st.methods)
+                    if (m.propertyOf.empty() && m.name != "Init" && m.name != "Cleanup") add(m.name, 6, m.line, m.col, st.name);
+            }
+            for (const EnumDecl& en : tree->enums) add(en.name, 10, en.line, en.col, tree->name);
+            for (const InterfaceDecl& in : tree->interfaces) add(in.name, 11, in.line, in.col, tree->name);
+            for (const FuncDecl& fn : tree->funcs)
+                if (!fn.generated) add(fn.name, 12, fn.line, fn.col, tree->name);
+            for (const GlobalDecl& g : tree->globals) add(g.name, g.isConst ? 14 : 13, g.line, g.col, tree->name);
+        }
+        return out + "]";
+    }
+
+    // ---- code actions (textDocument/codeAction): the quick fix of a "did you mean" (design note 117) on the lines
+    // asked about: the misspelt word becomes the name the compiler suggests.
+    std::string CodeActions(Document& d, int fromLine0, int toLine0) {
+        std::string out = "[";
+        bool first = true;
+        for (const Document::Fix& fx : d.fixes) {
+            if (fx.line - 1 < fromLine0 || fx.line - 1 > toLine0 || fx.from.empty()) continue;
+            const std::string lt = LineAt(d.text, fx.line);
+            // the word nearest the column the mistake points at
+            int best = -1;
+            for (std::size_t at = lt.find(fx.from); at != std::string::npos; at = lt.find(fx.from, at + 1)) {
+                if (at > 0 && IsWordChar(lt[at - 1])) continue;
+                if (at + fx.from.size() < lt.size() && IsWordChar(lt[at + fx.from.size()])) continue;
+                const int a = static_cast<int>(at);
+                if (best < 0 || std::abs(a - (fx.col - 1)) < std::abs(best - (fx.col - 1))) best = a;
+            }
+            if (best < 0) continue;
+            const std::string range = RangeJson(fx.line - 1, Utf16Col(lt, best), Utf16Col(lt, best + static_cast<int>(fx.from.size())));
+            out += std::string(first ? "" : ",") + "{\"title\":" + Q("Change `" + fx.from + "` to `" + fx.to + "`") +
+                   ",\"kind\":\"quickfix\",\"isPreferred\":true,\"edit\":{\"changes\":{" + Q(d.uri) + ":[{\"range\":" + range +
+                   ",\"newText\":" + Q(fx.to) + "}]}}}";
+            first = false;
+        }
+        return out + "]";
     }
 
     std::string Symbols(Document& d) {

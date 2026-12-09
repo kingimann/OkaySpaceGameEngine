@@ -1090,7 +1090,7 @@ public function ConversationJson(Conversation c) -> js.Value {
 
 function TextOr(js.Value v, string_view key) -> string {
     string s = string()
-    bool got = js.GetText(v, key, ref s)
+    bool _got = js.GetText(v, key, ref s)
     return s
 }
 function BoolAt(js.Value v, string_view key) -> bool {

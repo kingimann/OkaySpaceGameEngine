@@ -3071,6 +3071,7 @@ private:
         switch (s.kind) {
         case StmtKind::TypeChoice:  // the checker put the chosen block in its place (round E2): never reached
         case StmtKind::FieldLoop:   // the checker put its copies in its place (round E3): never reached
+        case StmtKind::ConstAssert:  // checked while compiling (design note 116.4): no code
             return;
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;

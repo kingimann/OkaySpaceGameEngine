@@ -604,7 +604,7 @@ unsafe function CloseEnds(ptr<int> ends) {
 // Has the program ended? Reaps it when it has (wait4 with WNOHANG): 1 and its exit code in `code` (0 to 255, or 128 +
 // the signal that ended it), 0 while it runs, or the error. Called under okay.process's lock, so a Kill never reaches
 // a process number that was given back.
-public function ChildTryEnd(long pid, long waitable, ref long code) -> long {
+public function ChildTryEnd(long pid, long waitable, ref long code) -> long {  // allow(OS3002): the shape is fixed
     int st = 0
     long r = 0
     unsafe {

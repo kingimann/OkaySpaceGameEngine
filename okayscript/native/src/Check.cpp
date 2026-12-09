@@ -453,7 +453,7 @@ constexpr int kObjectHeader = 16;
 
 class Checker {
 public:
-    Checker(Program& p, native::Target t) : P(p), target(t) {
+    Checker(Program& p, native::Target t, CheckReport* report = nullptr) : report_(report), P(p), target(t) {
         i8 = Int("signed char", 1, true);
         i16 = Int("short", 2, true);
         i32 = Int("int", 4, true);
@@ -489,25 +489,36 @@ public:
             mods.push_back(ms);
         }
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { LoaderNeedsC(*P.files[i]); });
-        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
-        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { DeclareExtends(mods[i], *P.files[i]); });
-        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { ResolveAttributes(mods[i], *P.files[i]); });
+        // Design note 117: each pass over the declarations goes on after a mistake in one item (Item); the next pass
+        // runs only when this one found none (PassEnd), since it builds on what this one made.
+        for (std::size_t i = 0; i < P.files.size(); ++i) Item(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
+        PassEnd();
+        for (std::size_t i = 0; i < P.files.size(); ++i) Item(static_cast<int>(i), [&] { DeclareExtends(mods[i], *P.files[i]); });
+        PassEnd();
+        for (std::size_t i = 0; i < P.files.size(); ++i) Item(static_cast<int>(i), [&] { ResolveAttributes(mods[i], *P.files[i]); });
+        PassEnd();
         for (std::size_t i = 0; i < aliasInfos_.size(); ++i)  // design note 116.3: a wrong alias is an error where it is written
             if (aliasInfos_[i].decl->typeParams.empty())
-                InFile(ScopeOf(aliasInfos_[i].module).file,
-                       [&] { AliasOf(static_cast<int>(i), {}, aliasInfos_[i].decl->line, aliasInfos_[i].decl->col); });
+                Item(ScopeOf(aliasInfos_[i].module).file,
+                     [&] { AliasOf(static_cast<int>(i), {}, aliasInfos_[i].decl->line, aliasInfos_[i].decl->col); });
+        PassEnd();
         for (std::size_t i = 0; i < P.structs.size(); ++i)
-            if (!P.structs[i].isGeneric) InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
+            if (!P.structs[i].isGeneric) Item(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
         for (std::size_t i = 0; i < P.enums.size(); ++i)
-            if (!P.enums[i].isGeneric) InFile(ScopeOf(P.enums[i].module).file, [&] { LayoutEnum(static_cast<int>(i)); });
+            if (!P.enums[i].isGeneric) Item(ScopeOf(P.enums[i].module).file, [&] { LayoutEnum(static_cast<int>(i)); });
+        PassEnd();
         for (std::size_t i = 0; i < P.ifaces.size(); ++i)
-            if (!P.ifaces[i].isGeneric) InFile(ScopeOf(P.ifaces[i].module).file, [&] { IfaceMethods(P.ifaces[i]); });
+            if (!P.ifaces[i].isGeneric) Item(ScopeOf(P.ifaces[i].module).file, [&] { IfaceMethods(P.ifaces[i]); });
+        PassEnd();
         for (std::size_t i = 0; i < P.funcs.size(); ++i)
-            if (!P.funcs[i].isGeneric && P.funcs[i].classDropOf < 0) InFile(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
+            if (!P.funcs[i].isGeneric && P.funcs[i].classDropOf < 0) Item(P.funcs[i].file, [&] { Signature(P.funcs[i]); });
+        PassEnd();
         signaturesDone = true;
         for (std::size_t i = 0; i < P.structs.size(); ++i)
-            InFile(ScopeOf(P.structs[i].module).file, [&] { Implements(static_cast<int>(i)); });
-        for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { ExportLists(mods[i], *P.files[i]); });
+            Item(ScopeOf(P.structs[i].module).file, [&] { Implements(static_cast<int>(i)); });
+        PassEnd();
+        for (std::size_t i = 0; i < P.files.size(); ++i) Item(static_cast<int>(i), [&] { ExportLists(mods[i], *P.files[i]); });
+        PassEnd();
         // a generic function with constraints is checked once against them (design note 2.3): an instance whose type
         // arguments are the type parameters themselves, which have only what their interfaces give (never compiled)
         for (std::size_t i = 0, n = P.funcs.size(); i < n; ++i) {
@@ -516,13 +527,16 @@ public:
             bool constrained = false;
             for (const TypeParam& tp : f.decl->typeParams) constrained = constrained || !tp.constraints.empty();
             if (!constrained) continue;
-            std::vector<const Type*> args;
-            InFile(f.file, [&] {
-                args = ParamTypes(f.decl->typeParams, ScopeOf(f.module));
+            Item(f.file, [&] {
+                std::vector<const Type*> args;
+                InFile(f.file, [&] {
+                    args = ParamTypes(f.decl->typeParams, ScopeOf(f.module));
+                });
+                const int inst = InstFunc(static_cast<int>(i), args, "");
+                if (!P.funcs[static_cast<std::size_t>(inst)].used) P.funcs[static_cast<std::size_t>(inst)].templateCheck = true;
             });
-            const int inst = InstFunc(static_cast<int>(i), args, "");
-            if (!P.funcs[static_cast<std::size_t>(inst)].used) P.funcs[static_cast<std::size_t>(inst)].templateCheck = true;
         }
+        PassEnd();
         // The prelude's print helpers and the panic function.
         ModScope& core = mods[1];
         for (const char* n : {"PrintI64", "PrintU64", "PrintBool", "PrintStr", "PrintNewline", "PanicSite", "PrintF64",
@@ -542,8 +556,10 @@ public:
             if (it == core.funcs.end()) Fail("OS2001", 1, 1, std::string("the prelude okay.core has no ") + n);
             P.preludeFn[n] = it->second;
         }
-        for (std::size_t i = 0; i < P.consts.size(); ++i) EnsureConst(static_cast<int>(i));
-        for (std::size_t i = 0; i < P.globals.size(); ++i) EnsureGlobal(static_cast<int>(i));
+        // from here on a mistake leaves the declarations whole (design note 117): the Program can still be read
+        if (report_) report_->bodiesOnly = true;
+        for (std::size_t i = 0; i < P.consts.size(); ++i) Item(P.consts[i].file, [&] { EnsureConst(static_cast<int>(i)); });
+        for (std::size_t i = 0; i < P.globals.size(); ++i) Item(P.globals[i].file, [&] { EnsureGlobal(static_cast<int>(i)); });
         if (P.usesMappedGlobals) {  // design note 60: main maps the memory of module variables over 1 MiB with OsMap
             ModScope& memScope = ScopeOf("okay.mem");
             auto it = memScope.funcs.find("OsMap");
@@ -557,7 +573,7 @@ public:
                 Context saved = SaveContext();
                 try {
                     EnterModule(mods[i].name);
-                    InFile(static_cast<int>(i), [&] { ConstAssert(*const_cast<AssertDecl&>(a).cond, a.message); });
+                    Item(static_cast<int>(i), [&] { ConstAssert(*const_cast<AssertDecl&>(a).cond, a.message); });
                 } catch (...) {
                     RestoreContext(saved);
                     throw;
@@ -573,11 +589,14 @@ public:
                 if (f.isGeneric || f.isExtern || f.checked || (f.lazy && !f.used)) continue;
                 f.checked = true;
                 again = true;
-                InFile(f.file, [&] { InInstance(f, [&] { Body(f); }); });
+                Item(f.file, [&] { InInstance(f, [&] { Body(f); }); });
             }
         }
-        RunCompileTimeCalls();
-        ThreadsDone();
+        // values worked out by running code, and the race check, need every body whole
+        if (failCount_ == 0) {
+            RunCompileTimeCalls();
+            ThreadsDone();
+        }
         if (P.objectMode) return;  // an object for a C or C++ program: its `main` is the host's
         const ModuleFile& prog = *P.files[0];
         auto it = mods[0].funcs.find("main");
@@ -595,6 +614,23 @@ public:
         P.mainFunc = it->second;
     }
 
+    // Run with a report (design note 117): every mistake is kept there; none is thrown.
+    void RunKeeping() {
+        try {
+            Run();
+        } catch (const Stop&) {
+        } catch (const CompileError& e) {
+            const bool whole = report_->bodiesOnly;
+            try {
+                Record(e, 0);
+            } catch (const Stop&) {
+            }
+            report_->bodiesOnly = whole;
+        }
+        if (!report_->errors.empty() || failCount_ > 0) return;
+        report_->bodiesOnly = false;
+    }
+
 private:
     // A mistake found while `run` works on file `file` is reported in that file.
     template <class Fn>
@@ -605,6 +641,189 @@ private:
             if (e.file < 0) e.file = file;
             throw;
         }
+    }
+
+    // ---- Several mistakes per run (design note 117). With a report, a mistake in one item of a pass, one statement
+    // or one function body is kept (Record) and checking goes on with the next. What depends on something that failed
+    // ends quietly (Poisoned: a CompileError marked `silent`, never printed): a variable whose declaration failed, a
+    // struct whose layout failed, a constant that could not be worked out, a function body with a mistake in it.
+    struct Stop {};  // enough mistakes kept (kMaxErrorsKept), or a declaration pass found some: checking ends
+    CheckReport* report_ = nullptr;
+    int failCount_ = 0;                // the statements, items and bodies that failed so far (quiet ones too)
+    std::set<std::string> poisoned_;   // names of the function being checked whose declaration failed
+    const FuncInfo* instFn_ = nullptr; // the function InInstance is in (its "(in F<int>, used at ..)" note)
+    [[noreturn]] static void Poisoned() {
+        CompileError e("", 0, 0, "depends on an earlier mistake");
+        e.silent = true;
+        throw e;
+    }
+    static CompileError WithMessage(const CompileError& e, const std::string& message) {
+        CompileError again(e.code, e.line, e.col, message);
+        again.file = e.file;
+        again.silent = e.silent;
+        again.note = e.note;
+        again.fix = e.fix;
+        again.fixOf = e.fixOf;
+        return again;
+    }
+    void Record(const CompileError& e, int file) {
+        ++failCount_;
+        // what was being laid out or worked out when the mistake came is not "in progress" any more: it failed
+        for (StructInfo& si : P.structs)
+            if (si.state == 1) si.state = 3;
+        for (EnumInfo& en : P.enums)
+            if (en.state == 1) en.state = 3;
+        for (IfaceInfo& ii : P.ifaces)
+            if (ii.state == 1) ii.state = 3;
+        for (ConstInfo& c : P.consts)
+            if (c.state == 1) c.state = 3;
+        for (GlobalInfo& g : P.globals)
+            if (g.state == 1) g.state = 3;
+        if (e.silent) return;
+        const int f = e.file >= 0 ? e.file : file;
+        // one mistake per place (a generic's body is checked once against its constraints and once per copy), and one
+        // per message inside copies of generics (the same missing method, met in two of a library type's methods)
+        const std::string text = e.what();
+        const std::size_t in = text.find(" (in ");
+        for (const CompileError& have : report_->errors) {
+            if (have.file == f && have.line == e.line && have.col == e.col) return;
+            const std::string was = have.what();
+            if (in != std::string::npos && have.code == e.code && was.compare(0, in + 5, text, 0, in + 5) == 0) return;
+        }
+        report_->errors.push_back(e);
+        report_->errors.back().file = f;
+        if (static_cast<int>(report_->errors.size()) >= kMaxErrorsKept) throw Stop{};
+    }
+    // One item of a pass (a file's declarations, one struct's layout, one function's signature or body).
+    template <class Fn>
+    void Item(int file, Fn run) {
+        if (!report_) {
+            InFile(file, run);
+            return;
+        }
+        try {
+            InFile(file, run);
+        } catch (const CompileError& e) {
+            Record(e, file);
+            ResetContext();
+        }
+    }
+    void PassEnd() {
+        if (failCount_ > 0) throw Stop{};
+    }
+    // After a mistake that left a function body from deep inside: nothing is being checked.
+    void ResetContext() {
+        EnterModule(mods[0].name);
+        mod = nullptr;
+        frames.clear();
+        deferDepth_ = 0;
+        defers_.clear();
+        deferSets_.clear();
+        ctorFields_.clear();
+        ctorFn_ = nullptr;
+        instFn_ = nullptr;
+        metaItems_.clear();
+        viewLoops_.clear();
+        pointerLoopReads_.clear();
+        ClearTransient();
+    }
+    // What one statement sets while it is checked and clears when it is done.
+    void ClearTransient() {
+        topTarget_ = nullptr;
+        thisFieldBase_ = false;
+        bindAt_ = nullptr;
+        bindRoot_ = -1;
+        bindViews_.clear();
+        returning_ = false;
+        awaitAt_ = nullptr;
+        discardAt_ = nullptr;
+        lambdaHint_ = nullptr;
+        taskArg_ = nullptr;
+        scopedViews_ = false;
+        visiting_.clear();
+    }
+
+    // ---- "Did you mean" (design note 117): a mistake about a word that is not known, with the one known name that
+    // is clearly the closest (Diag.hpp, ClosestName) as a second line of the report. The first line stays as it was.
+    [[noreturn]] void FailMeant(const char* code, int line, int col, const std::string& msg, const std::string& word,
+                                const std::vector<std::string>& names) {
+        CompileError e(code, line, col, msg);
+        const std::string best = ClosestName(word, names);
+        if (!best.empty()) {
+            e.note = "did you mean `" + best + "`?";
+            e.fix = best;
+            e.fixOf = word;
+        }
+        throw e;
+    }
+    template <class Map>
+    static void AddNames(const Map& m, std::vector<std::string>& out) {
+        for (const auto& kv : m)
+            if (kv.first.find_first_of(".$< ") == std::string::npos) out.push_back(kv.first);
+    }
+    // The names a plain word could have meant here: locals, the module's own names, the prelude's functions, imports.
+    std::vector<std::string> NamesHere() const {
+        std::vector<std::string> out;
+        if (!report_ || !mod) return out;
+        for (const auto& sc : scopes) AddNames(sc, out);
+        for (const LambdaFrame& fr : frames)
+            for (const auto& sc : fr.outside.scopes) AddNames(sc, out);
+        AddNames(mod->consts, out);
+        AddNames(mod->globals, out);
+        AddNames(mod->funcs, out);
+        AddNames(mod->structs, out);
+        AddNames(mod->enums, out);
+        AddNames(mod->imports, out);
+        if (mods.size() > 1 && mod != &mods[1])
+            for (const auto& kv : mods[1].funcs)
+                if (P.funcs[static_cast<std::size_t>(kv.second)].decl && P.funcs[static_cast<std::size_t>(kv.second)].decl->isPublic &&
+                    kv.first.find_first_of(".$< ") == std::string::npos)
+                    out.push_back(kv.first);
+        for (const char* w : {"print", "panic", "true", "false", "None", "this"}) out.push_back(w);
+        return out;
+    }
+    // The type names a word could have meant in module `ms`.
+    std::vector<std::string> TypeNamesIn(const ModScope& ms) const {
+        std::vector<std::string> out;
+        if (!report_) return out;
+        for (const ModScope* m : {&ms, mods.size() > 1 ? &mods[1] : &ms}) {
+            AddNames(m->structs, out);
+            AddNames(m->enums, out);
+            AddNames(m->ifaces, out);
+        }
+        if (bind)
+            for (const auto& kv : *bind) out.push_back(kv.first);
+        for (const char* w : {"int", "long", "short", "char", "bool", "float", "double", "string", "string_view", "void",
+                              "List", "Map", "Box", "Optional"})
+            out.push_back(w);
+        return out;
+    }
+    // What module `ms` gives its importers.
+    std::vector<std::string> ModuleNames(const ModScope& ms) const {
+        std::vector<std::string> out;
+        if (!report_) return out;
+        AddNames(ms.funcs, out);
+        AddNames(ms.consts, out);
+        AddNames(ms.globals, out);
+        AddNames(ms.structs, out);
+        AddNames(ms.enums, out);
+        if (ms.name == "okay.math")  // the compiler's own okay.math calls
+            for (const char* w : {"Sqrt", "Floor"}) out.push_back(w);
+        return out;
+    }
+    std::vector<std::string> MemberNames(const StructInfo& si, bool fields, bool methods) const {
+        std::vector<std::string> out;
+        if (!report_) return out;
+        if (fields)
+            for (const FieldInfo& f : si.fields) out.push_back(f.name);
+        if (methods) AddNames(si.methods, out);
+        return out;
+    }
+    std::vector<std::string> CaseNames(const EnumInfo& en) const {
+        std::vector<std::string> out;
+        if (!report_) return out;
+        for (const VariantInfo& v : en.variants) out.push_back(v.name);
+        return out;
     }
 
     Program& P;
@@ -1285,7 +1504,7 @@ private:
             Fail("OS2100", r.line, r.col, "`String` is not a type in OkayScript any more: write `string`");
         if (IsOldLibraryName(r.name))  // `std.collections.List<long>`: the module is okay.collections now
             Fail("OS2102", r.line, r.col, OldLibraryMessage(r.name.substr(0, r.name.rfind('.'))));
-        Fail("OS2001", r.line, r.col, "unknown type `" + r.name + "`");
+        FailMeant("OS2001", r.line, r.col, "unknown type `" + r.name + "`", r.name, TypeNamesIn(ms));
     }
 
     // "a " or "an " and the type's name, as messages say it: an int, an unsigned char, a string_view, an Item.
@@ -1358,6 +1577,7 @@ private:
     // The methods an interface lists: each one's parameters and result, as a FuncInfo that calls are checked against.
     void IfaceMethods(IfaceInfo& ii) {
         if (ii.state == 2) return;
+        if (ii.state == 3) Poisoned();  // it failed before (design note 117)
         const ModScope& ms = ScopeOf(ii.module);
         const auto* savedBind = bind;
         std::map<std::string, const Type*> withSelf = ii.tbind;  // an instance of a generic interface reads T as its argument
@@ -2794,10 +3014,13 @@ private:
             deferDepth_ = 0;  // round E8: a lambda's `return` leaves the lambda, not a `defer` around it
             defers_.clear();
             deferSets_.clear();
+            const int failsBefore = failCount_;
             BlockStmts(*d.body);
+            if (failCount_ != failsBefore) Poisoned();  // design note 117: the statement the lambda is in ends quietly
             if (!L.result) L.result = voidT;
             if (!flow.dead && L.result != voidT)
                 Fail("OS2008", d.line, d.col, "this lambda can reach its end without returning a value");
+            NoteWarnVars(L);
         } catch (...) {
             RestoreContext(frames.back().outside);
             frames.pop_back();
@@ -3030,6 +3253,12 @@ private:
     // A mistake inside an instance of a generic says which instance and where it was first used.
     template <class Fn>
     void InInstance(const FuncInfo& f, Fn run) {
+        struct Mark {  // design note 117: a statement that fails inside says the same (StatementFailed)
+            const FuncInfo*& at;
+            const FuncInfo* was;
+            ~Mark() { at = was; }
+        } mark{instFn_, instFn_};
+        instFn_ = &f;
         if (f.usedAt.empty()) {
             run();
             return;
@@ -3037,11 +3266,8 @@ private:
         try {
             run();
         } catch (CompileError& e) {
-            if (std::string(e.what()).find(" (in ") == std::string::npos) {
-                CompileError again(e.code, e.line, e.col, std::string(e.what()) + " (in " + f.display + ", used at " + f.usedAt + ")");
-                again.file = e.file;
-                throw again;
-            }
+            if (!e.silent && std::string(e.what()).find(" (in ") == std::string::npos)
+                throw WithMessage(e, std::string(e.what()) + " (in " + f.display + ", used at " + f.usedAt + ")");
             throw;
         }
     }
@@ -3136,6 +3362,7 @@ private:
     void EnsureConst(int idx) {
         ConstInfo& c = P.consts[static_cast<std::size_t>(idx)];
         if (c.state == 2) return;
+        if (c.state == 3) Poisoned();  // it failed before (design note 117)
         if (c.state == 1)
             Fail("OS2020", c.decl->line, c.decl->col, "`" + c.name + "` is worked out from itself");
         c.state = 1;
@@ -3268,6 +3495,7 @@ private:
     void EnsureGlobal(int idx) {
         GlobalInfo& g = P.globals[static_cast<std::size_t>(idx)];
         if (g.state == 2) return;
+        if (g.state == 3) Poisoned();  // it failed before (design note 117)
         if (g.state == 1) Fail("OS2020", g.decl->line, g.decl->col, "`" + g.name + "` is worked out from itself");
         g.state = 1;
         Context saved = SaveContext();
@@ -3460,7 +3688,7 @@ private:
             Fail("OS2001", e.line, e.col, "`" + alias + "." + n + "` is a type, not a value");
         } else {
             if (path == "okay.math") OldMathName(n, e.line, e.col);
-            Fail("OS2001", e.line, e.col, "`" + alias + "." + n + "` is not in " + path);
+            FailMeant("OS2001", e.line, e.col, "`" + alias + "." + n + "` is not in " + path, n, ModuleNames(t));
         }
         e.kind = ExprKind::Name;
         e.qual = t.name;
@@ -3663,6 +3891,7 @@ private:
     void Layout(int id) {
         StructInfo& si = P.structs[static_cast<std::size_t>(id)];
         if (si.state == 2) return;
+        if (si.state == 3) Poisoned();  // its layout failed before (design note 117)
         if (si.state == 1 && si.isClass) return;  // a reference to an object being laid out: its size is a word (section 38)
         if (si.state == 1) Fail("OS2018", si.decl->line, si.decl->col, "struct " + si.name + " contains itself");
         si.state = 1;
@@ -3740,6 +3969,7 @@ private:
     void LayoutEnum(int id) {
         EnumInfo& en = P.enums[static_cast<std::size_t>(id)];
         if (en.state == 2) return;
+        if (en.state == 3) Poisoned();  // its layout failed before (design note 117)
         if (en.state == 1) Fail("OS2018", en.decl->line, en.decl->col, "enum " + en.name + " contains itself");
         en.state = 1;
         const ModScope& ms = ScopeOf(en.module);
@@ -4023,6 +4253,14 @@ private:
 
     // ---- bodies
     void Body(FuncInfo& f) {
+        const int failsBefore = failCount_;
+        std::set<std::string> outerPoisoned;
+        outerPoisoned.swap(poisoned_);  // a body checked in the middle of another (a constant's call) has its own names
+        struct PutBack {
+            std::set<std::string>& into;
+            std::set<std::string>& from;
+            ~PutBack() { into.swap(from); }
+        } putBack{poisoned_, outerPoisoned};
         fn = &f;
         mod = &ScopeOf(f.module);
         bind = f.tbind.empty() ? nullptr : &f.tbind;
@@ -4048,6 +4286,16 @@ private:
         const int unrolledBefore = unrolled_;
         CtorFieldsBegin(f);
         BlockStmts(*f.decl->body);
+        // design note 117: a statement of the body failed (and was kept): the body is not whole, so what is said about
+        // its end would only follow from that, and whoever asked for this body must not use it
+        if (failCount_ != failsBefore) {
+            NoteWarnVars(f);  // the variables its good statements declared are still known
+            ctorFields_.clear();
+            ctorFn_ = nullptr;
+            fn = nullptr;
+            bind = nullptr;
+            Poisoned();
+        }
         if (!flow.dead) CtorFieldsSetCheck(f.decl->line, f.decl->col, "can reach its end");
         ctorFields_.clear();
         ctorFn_ = nullptr;
@@ -4056,8 +4304,23 @@ private:
             Fail("OS2008", f.decl->line, f.decl->col, "`" + f.display + "` can reach its end without returning a value");
         if (unrolled_ != unrolledBefore) Tidy(*f.decl->body);  // round E3: the unrolled copies as code written by hand
         f.viewsChecked = true;
+        NoteWarnVars(f);
         fn = nullptr;
         bind = nullptr;
+    }
+    // Design note 117 (warnings): the variables Warn.cpp would report as unused that this function declares: met, and
+    // whether holding one is its use (its type has cleanup: a lock's guard, a file, anything that frees).
+    void NoteWarnVars(const FuncInfo& f) {
+        if (!report_ || !report_->warn || f.file < 0 || static_cast<std::size_t>(f.file) >= report_->warn->size()) return;
+        std::vector<WarnVar>& vars = (*report_->warn)[static_cast<std::size_t>(f.file)].vars;
+        for (WarnVar& w : vars) {
+            if (w.cleanup) continue;
+            for (const VarInfo& v : f.vars)
+                if (v.line == w.d.line && v.name == w.name) {
+                    w.seen = true;
+                    if (!v.type || v.isRef || v.refLocal || NeedsCleanup(v.type)) w.cleanup = true;
+                }
+        }
     }
 
     // Design note 22.1, "Fields a constructor sets": `T(args)` starts as zeros and then runs the constructor. A field
@@ -4405,11 +4668,73 @@ private:
         scopes.emplace_back();
         const std::size_t defersBefore = defers_.size();
         for (const auto& s : block.body) {
+            // design note 117: a mistake in one statement is kept and the next statement is checked. Not inside a copy
+            // made for a field or a case (FieldLoop adds which one to the message as the mistake passes it).
+            if (report_ && metaItems_.empty()) {
+                const StmtState before = SaveStmtState();
+                try {
+                    if (s->kind == StmtKind::Defer) DeferStmt(*s);
+                    else Statement(*s);
+                } catch (const CompileError& e) {
+                    StatementFailed(*s, e, before);
+                }
+                continue;
+            }
             if (s->kind == StmtKind::Defer) DeferStmt(*s);  // round E8: only here, directly in a block
             else Statement(*s);
         }
         defers_.resize(defersBefore);  // the block's `defer`s have run: what they used may move again
         scopes.pop_back();
+    }
+
+    // Design note 117: where the checker stood before a statement, to go back to after a mistake inside it.
+    struct StmtState {
+        FuncInfo* fn;
+        ModScope* mod;
+        const std::map<std::string, const Type*>* bind;
+        std::size_t scopes, loops, tries, defers, deferSets, frames, viewLoops, pointerLoops;
+        int unsafeDepth, deferDepth;
+        const FuncInfo* instFn;
+    };
+    StmtState SaveStmtState() const {
+        return StmtState{fn, mod, bind, scopes.size(), loops.size(), tries.size(), defers_.size(), deferSets_.size(),
+                         frames.size(), viewLoops_.size(), pointerLoopReads_.size(), unsafeDepth, deferDepth_, instFn_};
+    }
+    void StatementFailed(const Stmt& s, const CompileError& e, const StmtState& st) {
+        // a mistake that left a lambda, a constant or a default value on its way here restored their own context;
+        // what is left is this function's, cut back to where the statement began
+        fn = st.fn;
+        mod = st.mod;
+        bind = st.bind;
+        instFn_ = st.instFn;
+        if (scopes.size() > st.scopes) scopes.resize(st.scopes);
+        if (loops.size() > st.loops) loops.resize(st.loops);
+        if (tries.size() > st.tries) tries.resize(st.tries);
+        if (defers_.size() > st.defers) defers_.resize(st.defers);
+        if (deferSets_.size() > st.deferSets) deferSets_.resize(st.deferSets);
+        while (frames.size() > st.frames) frames.pop_back();
+        if (viewLoops_.size() > st.viewLoops) viewLoops_.resize(st.viewLoops);
+        if (pointerLoopReads_.size() > st.pointerLoops) pointerLoopReads_.resize(st.pointerLoops);
+        unsafeDepth = st.unsafeDepth;
+        deferDepth_ = st.deferDepth;
+        ClearTransient();
+        // the statement may have set, moved or left anything: nothing after it is refused for what it might have done
+        flow.dead = false;
+        flow.set.assign(fn ? fn->vars.size() : 0, 1);
+        flow.moved.clear();
+        // a name it was to declare is not there: uses of it are not mistakes of their own
+        if (s.kind == StmtKind::VarDecl || s.kind == StmtKind::Const) {
+            if (!s.name.empty() && Lookup(s.name) == -1) poisoned_.insert(s.name);
+            for (const std::string& n : s.names)
+                if (Lookup(n) == -1) poisoned_.insert(n);
+        }
+        if (e.silent || !instFn_ || instFn_->usedAt.empty() || std::string(e.what()).find(" (in ") != std::string::npos) {
+            Record(e, fn ? fn->file : 0);
+            return;
+        }
+        // as InInstance says it when the mistake passes it
+        Record(WithMessage(e, std::string(e.what()) + " (in " + instFn_->display + ", used at " + instFn_->usedAt + ")"),
+               fn ? fn->file : 0);
     }
 
     // ---- `defer` (round E8, X25)
@@ -5048,9 +5373,12 @@ private:
             const Type* et = Resolve(*s.declType, *mod);
             ErrorType(et, s.declType->line, s.declType->col);
             tries.push_back(TryCtx{et, {}});
+            const int failsBefore = failCount_;
             Scoped(*s.thenS);
             TryCtx ctx = std::move(tries.back());
             tries.pop_back();
+            // design note 117: a statement of the block failed, and it may have been the one that can fail
+            if (ctx.fails.empty() && failCount_ != failsBefore) ctx.fails.push_back(flow);
             if (ctx.fails.empty())
                 Fail("OS2094", s.line, s.col, "nothing in this `try` block can fail with " + et->name +
                                                   " (no `try` call or `throw` in it)");
@@ -5351,7 +5679,8 @@ private:
             }
             int vi = VariantIndex(en, PatternCase(p.name));
             if (vi < 0)
-                Fail("OS2052", p.line, p.col, en.name + " has no case `" + PatternCase(p.name) + "` (its cases: " + CaseList(en) + ")");
+                FailMeant("OS2052", p.line, p.col, en.name + " has no case `" + PatternCase(p.name) + "` (its cases: " + CaseList(en) + ")",
+                          PatternCase(p.name), CaseNames(en));
             const VariantInfo& v = en.variants[static_cast<std::size_t>(vi)];
             p.variant = vi;
             if (p.hasParens || !p.subs.empty()) {
@@ -6345,7 +6674,8 @@ private:
                 DefaultUnseenField(e.text, e.line, e.col);
                 if (e.text == "std") Fail("OS2102", e.line, e.col, OldLibraryMessage("std"));  // `std.math.Sqrt(x)`
                 TopLevelVariable(e.text, e.line, e.col);
-                Fail("OS2001", e.line, e.col, "unknown name `" + e.text + "`");
+                if (poisoned_.count(e.text)) Poisoned();  // its declaration failed: said there (design note 117)
+                FailMeant("OS2001", e.line, e.col, "unknown name `" + e.text + "`", e.text, NamesHere());
             }
             if (!IsSet(v)) Fail("OS2007", e.line, e.col, "`" + e.text + "` is used before it is set");
             if (!fn->vars[static_cast<std::size_t>(v)].viewRoots.empty())
@@ -6436,7 +6766,7 @@ private:
                 }
                 if (HasAccessor(si, e.text, true) || HasAccessor(si, e.text, false))
                     return PropertyRead(e, bt);  // design note 75
-                Fail("OS2010", e.line, e.col, si.name + " has no field `" + e.text + "`");
+                FailMeant("OS2010", e.line, e.col, si.name + " has no field `" + e.text + "`", e.text, MemberNames(si, true, true));
             }
             if (bt->kind == Type::Kind::Ptr)
                 Fail("OS2010", e.line, e.col, "a pointer has no fields: write (*p)." + e.text);
@@ -6661,6 +6991,31 @@ private:
         return PtrTo(inner);
     }
 
+    // Design note 117 (warning OS3006): a comparison whose answer the type already gives: an unsigned value is never
+    // below 0 and always at least 0. Only for a literal 0 written beside a value that is not a constant, in code a
+    // person wrote for one type (not a generic's copy).
+    void AlwaysCompare(const Expr& e, const Expr& l, const Expr& r, const Type* a, const Type* b) {
+        if (!fn || !a->IsInt() || !b->IsInt()) return;
+        const auto zero = [](const Expr& x) { return x.kind == ExprKind::Int && x.isConst && x.value == 0; };
+        const char* answer = nullptr;
+        const Type* t = nullptr;
+        if (zero(r) && !l.isConst && !a->isSigned) {
+            t = a;
+            answer = e.op == "<" ? "false" : e.op == ">=" ? "true" : nullptr;
+        } else if (zero(l) && !r.isConst && !b->isSigned) {
+            t = b;
+            answer = e.op == ">" ? "false" : e.op == "<=" ? "true" : nullptr;
+        }
+        if (!answer) return;
+        Diagnostic d;
+        d.code = "OS3006";
+        d.file = fn->file;
+        d.line = e.line;
+        d.col = e.col;
+        d.warning = true;
+        d.message = std::string("this comparison is always ") + answer + ": " + A(t->name) + " is never below 0";
+        report_->warnings.push_back(std::move(d));
+    }
     const Type* Binary(Expr& e, const Type* want) {
         Expr& l = *e.kids[0];
         Expr& r = *e.kids[1];
@@ -6782,6 +7137,7 @@ private:
                 Unify(e, a, b);
             } else if (a->IsInt() || b->IsInt()) {
                 Unify(e, a, b);
+                if (report_ && !bind && metaItems_.empty()) AlwaysCompare(e, l, r, a, b);
             } else if (a != b) {
                 Fail("OS2012", e.line, e.col, "`" + op + "` compares " + a->name + " and " + b->name);
             } else if (a == strT && (op == "==" || op == "!=")) {
@@ -7053,7 +7409,8 @@ private:
             DefaultUnseenField(name, callee.line, callee.col);
             if (name == "std") Fail("OS2102", callee.line, callee.col, OldLibraryMessage("std"));
             TopLevelVariable(name, callee.line, callee.col);
-            Fail("OS2001", callee.line, callee.col, "unknown name `" + name + "`");
+            if (poisoned_.count(name)) Poisoned();  // its declaration failed: said there (design note 117)
+            FailMeant("OS2001", callee.line, callee.col, "unknown name `" + name + "`", name, NamesHere());
         }
         // callee is a field: a module member (sys.Syscall3) or a method (s.Length())
         if (QueryViewOp(callee.text) || QueryResultOp(callee.text))  // a query (round E6, X9): one loop
@@ -7084,7 +7441,8 @@ private:
             if (fi == t.funcs.end()) {
                 if (t.structs.count(member))
                     Fail("OS2001", callee.line, callee.col, "`" + base.text + "." + member + "` is a type, not a function");
-                Fail("OS2001", callee.line, callee.col, "`" + base.text + "." + member + "` is not in " + path);
+                FailMeant("OS2001", callee.line, callee.col, "`" + base.text + "." + member + "` is not in " + path, member,
+                          ModuleNames(t));
             }
             NeedPublic(P.funcs[static_cast<std::size_t>(fi->second)].decl->isPublic, member, t, callee.line, callee.col);
             return CallFunction(e, fi->second, callee, member);
@@ -7196,7 +7554,8 @@ private:
                 if (HasAccessor(si, member, true))
                     Fail("OS2198", callee.line, callee.col, "`" + member + "` is a property of " + si.name +
                                                                 ": read it without parentheses (`x." + member + "`)");
-                Fail("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`");
+                FailMeant("OS2010", callee.line, callee.col, si.name + " has no method `" + member + "`", member,
+                          MemberNames(si, false, true));
             }
             int mid = m->second;
             NameArgs(e, ParamsOf(*P.funcs[static_cast<std::size_t>(mid)].decl), P.funcs[static_cast<std::size_t>(mid)].display,
@@ -7384,7 +7743,8 @@ private:
         LayoutEnum(en.type->enumId);
         int vi = VariantIndex(en, field.text);
         if (vi < 0)
-            Fail("OS2010", field.line, field.col, en.name + " has no case `" + field.text + "` (its cases: " + CaseList(en) + ")");
+            FailMeant("OS2010", field.line, field.col, en.name + " has no case `" + field.text + "` (its cases: " + CaseList(en) + ")",
+                      field.text, CaseNames(en));
         const VariantInfo& v = en.variants[static_cast<std::size_t>(vi)];
         std::size_t nargs = call ? e.kids.size() - 1 : 0;
         if (!call && !v.fields.empty())
@@ -9596,8 +9956,11 @@ private:
             std::size_t at = params.size();
             for (std::size_t k = 0; k < params.size(); ++k)
                 if (params[k]->name == n) at = k;
-            if (at == params.size())
-                Fail("OS2193", nl, nc, "`" + shown + "` has no parameter `" + n + "` (its parameters: " + list() + ")");
+            if (at == params.size()) {
+                std::vector<std::string> names;
+                for (const Param* pp : params) names.push_back(pp->name);
+                FailMeant("OS2193", nl, nc, "`" + shown + "` has no parameter `" + n + "` (its parameters: " + list() + ")", n, names);
+            }
             if (slot[at])
                 Fail("OS2194", nl, nc, "`" + n + "` is given twice in the call of `" + shown + "`" +
                                            (written[at] < static_cast<int>(i) && (e.argNames.size() <= static_cast<std::size_t>(written[at]) ||
@@ -11757,7 +12120,7 @@ private:
     }
     // ---- events (design note 73, section 73.9) -------------------------------------------------------------------
     // `event Name(T a)` is okay.core's Event<(T) => void>; `+=` and `-=` on one call Subscribe and Unsubscribe; `emit`
-    // is written out here as the loop over its handlers. Error codes OS2220-OS2229.
+    // is written out here as the loop over its handlers. Error codes OS2220-OS2224 (OS2225-OS2229 are kept free).
     const Type* EventOf(const TypeRef& r, const ModScope& ms) {
         const ModScope& core = ScopeOf("okay.core");
         auto t = core.structs.find("Event");
@@ -13747,7 +14110,7 @@ private:
         const StructInfo* found = e.text.compare(0, 5, "$type") == 0 && typeRefs_.count(e.text)  // made by the checker
                                       ? &P.structs[static_cast<std::size_t>(typeRefs_.at(e.text)->structId)]
                                       : FindStruct(e.text, *mod, e.line, e.col);
-        if (!found) Fail("OS2001", e.line, e.col, "unknown type `" + e.text + "`");
+        if (!found) FailMeant("OS2001", e.line, e.col, "unknown type `" + e.text + "`", e.text, TypeNamesIn(*mod));
         if (found->isGeneric || !e.typeArgs.empty()) {
             if (found->isGeneric && e.typeArgs.empty())
                 Fail("OS2053", e.line, e.col, "write the type arguments: " + found->name + "<" + ParamList(found->decl->typeParams) + "> { .. }");
@@ -13772,7 +14135,7 @@ private:
                 f = &si.fields[k];
                 at = k;
             }
-        if (!f) Fail("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`");
+        if (!f) FailMeant("OS2010", e.fieldLines[i], e.fieldCols[i], si.name + " has no field `" + n + "`", n, MemberNames(si, true, false));
         // design note 75: a value made or copied here sets only the fields this code may use (a tuple's items have no
         // names to use: OS2162)
         if (si.name.compare(0, 1, "(") != 0)
@@ -13821,12 +14184,17 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files, Target target, bool objectMode) {
+std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files, Target target, bool objectMode,
+                                      CheckReport* report) {
     auto p = std::make_unique<Program>();
     p->files = std::move(files);
     p->objectMode = objectMode;
-    Checker c(*p, target);
-    c.Run();
+    Checker c(*p, target, report);
+    if (!report) {
+        c.Run();
+        return p;
+    }
+    c.RunKeeping();
     return p;
 }
 

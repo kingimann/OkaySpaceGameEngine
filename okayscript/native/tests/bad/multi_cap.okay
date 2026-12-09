@@ -1,0 +1,30 @@
+// More mistakes than one run prints (design note 117): the first 20, then how many more there are.
+module multi_cap
+
+function main() {
+    print(missing00)
+    print(missing01)
+    print(missing02)
+    print(missing03)
+    print(missing04)
+    print(missing05)
+    print(missing06)
+    print(missing07)
+    print(missing08)
+    print(missing09)
+    print(missing10)
+    print(missing11)
+    print(missing12)
+    print(missing13)
+    print(missing14)
+    print(missing15)
+    print(missing16)
+    print(missing17)
+    print(missing18)
+    print(missing19)
+    print(missing20)
+    print(missing21)
+    print(missing22)
+    print(missing23)
+    print(missing24)
+}

@@ -931,8 +931,6 @@ print(Heavy<Cube>(c))
   interface needs is refused where it is first used (OS2063, naming the instance).
 
 ```okayscript run
-import okay.mem
-
 interface Source<T> {
     function Next(ref this, ref T out) -> bool
 }
@@ -1121,7 +1119,6 @@ public struct Rect {
 
 ```okayscript run
 module main
-import okay.mem
 import geometry
 
 interface Shape {

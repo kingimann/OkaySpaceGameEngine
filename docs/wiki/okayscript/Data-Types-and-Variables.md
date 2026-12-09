@@ -142,8 +142,6 @@ native compiler, all three targets, expressiveness round E1). They take whole nu
 rewrites old calls. The script VM does not have them.
 
 ```okayscript run
-import okay.math
-
 unsigned int h = 4000000000
 print(h +% 500000000)
 print(h *% 3)

@@ -1,0 +1,12 @@
+// A mistake in a generic function is reported once, not once per copy (design note 117).
+module multi_generic_once
+
+function Pick<T>(T a, T b) -> T {
+    return a + nothing
+}
+
+function main() {
+    print(Pick<int>(1, 2))
+    print(Pick<long>(1, 2))
+    print(Pick<double>(1.0, 2.0))
+}

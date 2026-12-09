@@ -19,6 +19,7 @@
 #include "okay/Platform/ChatDelivery.hpp"
 #include "okay/Net/JoinLink.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -27,7 +28,7 @@
 namespace okay {
 
 struct GameInvite {
-    long id = 0;
+    std::int64_t id = 0;
     std::string senderId, recipientId;
     std::string senderName;      ///< filled by the caller from the friend list (a public name)
     std::string kind = "game";   ///< game | party | server | room
@@ -36,7 +37,7 @@ struct GameInvite {
     std::string gameVersion;     ///< the inviter's game version ("" = unknown)
     std::string target;          ///< "" | exported | project | dedicated
     std::string status = "pending";   ///< pending | accepted | declined | cancelled
-    long created = 0, expires = 0;    ///< unix seconds (server clock)
+    std::int64_t created = 0, expires = 0;    ///< unix seconds (server clock)
 };
 
 enum class InviteState { Pending, Accepted, Declined, Cancelled, Expired, Ended };
@@ -51,9 +52,9 @@ struct InviteView {
 };
 
 namespace invitedetail {
-inline std::string Left(long secs) {
+inline std::string Left(std::int64_t secs) {
     if (secs < 60) return "less than a minute";
-    const long m = secs / 60, h = m / 60;
+    const std::int64_t m = secs / 60, h = m / 60;
     if (h == 0) return std::to_string(m) + " min";
     return std::to_string(h) + " h" + (m % 60 ? " " + std::to_string(m % 60) + " min" : std::string());
 }
@@ -67,7 +68,7 @@ inline std::string What(const std::string& kind, const std::string& title) {
 
 /// What the card for `inv` says at `now`. For a game invite, `senderLink` is the sender's current presence
 /// join link: a different session (or none, when `seen` is Known) means the match the invite was for is over.
-inline InviteView ViewInvite(const GameInvite& inv, long now, PresenceSeen seen, const std::string& senderLink) {
+inline InviteView ViewInvite(const GameInvite& inv, std::int64_t now, PresenceSeen seen, const std::string& senderLink) {
     InviteView v;
     const std::string who = inv.senderName.empty() ? std::string("A friend") : okay::account::PublicName(inv.senderName, inv.senderId);
     v.text = who + " invited you " + invitedetail::What(inv.kind, inv.title);
@@ -94,7 +95,7 @@ inline InviteView ViewInvite(const GameInvite& inv, long now, PresenceSeen seen,
 }
 /// A chat invite with no record (an older launcher, or before chat_invites.sql ran): only its age is known.
 /// Older than 6 hours counts as expired.
-inline InviteView ViewLegacyInvite(const std::string& senderName, const std::string& title, long sent, long now) {
+inline InviteView ViewLegacyInvite(const std::string& senderName, const std::string& title, std::int64_t sent, std::int64_t now) {
     GameInvite g; g.senderName = senderName; g.title = title; g.created = sent; g.expires = sent > 0 ? sent + 6 * 3600 : 0;
     InviteView v = ViewInvite(g, now, PresenceSeen::Unknown, "");
     if (v.state == InviteState::Pending) v.sub = "Sent " + invitedetail::Left(now - sent) + " ago.";
@@ -102,7 +103,7 @@ inline InviteView ViewLegacyInvite(const std::string& senderName, const std::str
 }
 
 /// The sender's own copy of an invite card: what happened to the invite they sent to `recipientName`.
-inline InviteView ViewSentInvite(const GameInvite& inv, long now, const std::string& recipientName) {
+inline InviteView ViewSentInvite(const GameInvite& inv, std::int64_t now, const std::string& recipientName) {
     InviteView v;
     const std::string who = recipientName.empty() ? std::string("your friend") : okay::account::PublicName(recipientName, inv.recipientId);
     v.text = "You invited " + who + " " + invitedetail::What(inv.kind, inv.title);
@@ -128,7 +129,7 @@ struct InviteCard {
     std::string joinLabel;     ///< "Join game" / "Try to join"
 };
 inline InviteCard CardForInvite(const std::string& title, bool mine, const std::string& senderName, const std::string& recipientName,
-                                const GameInvite* rec, long sent, long now, PresenceSeen seen, const std::string& senderLink) {
+                                const GameInvite* rec, std::int64_t sent, std::int64_t now, PresenceSeen seen, const std::string& senderLink) {
     InviteCard c;
     if (rec && rec->id > 0) {
         c.fromRecord = true;
@@ -157,7 +158,7 @@ inline InviteCard CardForInvite(const std::string& title, bool mine, const std::
 /// Invite answered: notification events for invites I sent that were pending last time (`known`: id -> the status
 /// seen then) and are now accepted or declined. Invites not in `known` (the first look) give no event.
 /// `names`: recipient uid -> public name.
-inline std::vector<chat::Event> AnsweredInviteEvents(const std::vector<GameInvite>& sent, const std::map<long, std::string>& known,
+inline std::vector<chat::Event> AnsweredInviteEvents(const std::vector<GameInvite>& sent, const std::map<std::int64_t, std::string>& known,
                                                      const std::map<std::string, std::string>& names) {
     std::vector<chat::Event> out;
     for (auto it = sent.rbegin(); it != sent.rend(); ++it) {
@@ -192,7 +193,7 @@ inline std::string InviteAnswerText(const std::string& a) {
 
 /// The notification event for invites that are new since `seenId` and still worth showing at `now`
 /// (pending, not expired), oldest first. The notification module decides how to show them.
-inline std::vector<chat::Event> InviteEventsSince(const std::vector<GameInvite>& invites, long seenId, long now) {
+inline std::vector<chat::Event> InviteEventsSince(const std::vector<GameInvite>& invites, std::int64_t seenId, std::int64_t now) {
     std::vector<chat::Event> out;
     for (auto it = invites.rbegin(); it != invites.rend(); ++it) {
         const GameInvite& g = *it;
@@ -249,17 +250,17 @@ public:
 
     /// Send an invite to a friend. Returns the new record's id; 0 on failure with `err` in words.
     /// Support() turns Missing when chat_invites.sql has not been run: send the chat message alone then.
-    long Send(const std::string& recipientUid, const GameInvite& inv, std::string* err = nullptr) {
+    std::int64_t Send(const std::string& recipientUid, const GameInvite& inv, std::string* err = nullptr) {
         if (!acct_.IsLoggedIn()) { if (err) *err = "Sign in first."; return 0; }
         if (recipientUid.empty() || inv.link.empty() || !ValidKind(inv.kind)) { if (err) *err = "That invite is not complete."; return 0; }
         auto r = acct_.Db().From("game_invites").Returning(okay::backend::Return::Representation).Insert(SendBody(recipientUid, inv));
         Note(r);
         if (!r.ok) { if (err) *err = support_ == Support::Missing ? std::string() : privacy::FailureText(r, "The invite could not be sent."); return 0; }
         const auto rows = Friends::SplitObjects(r.body);
-        return rows.empty() ? 0 : std::atol(Friends::Field(rows[0], "id").c_str());
+        return rows.empty() ? 0 : okay::numparse::Atol(Friends::Field(rows[0], "id").c_str());
     }
     /// Invites sent to me with an id above `sinceId`, newest first (pending and answered).
-    std::vector<GameInvite> Incoming(long sinceId = 0, int limit = 30) {
+    std::vector<GameInvite> Incoming(std::int64_t sinceId = 0, int limit = 30) {
         const std::string me = acct_.UserId();
         return List([&](okay::backend::Query& q) { q.Eq("recipient", me).Gt("id", std::to_string(sinceId)); }, limit);
     }
@@ -269,17 +270,17 @@ public:
         return List([&](okay::backend::Query& q) { q.Eq("sender", me); }, limit);
     }
     /// One invite (an invite card looks up the record its link names). id 0 when not found or not mine.
-    GameInvite Get(long id) {
+    GameInvite Get(std::int64_t id) {
         const auto v = List([id](okay::backend::Query& q) { q.Eq("id", std::to_string(id)); }, 1);
         return v.empty() ? GameInvite{} : v[0];
     }
     /// Accept or decline (recipient). Returns the server's answer word ("accepted", "expired", ...; see
     /// InviteAnswerText), or "" when the server was not reached / the SQL has not been run.
-    std::string Respond(long id, bool accept) {
+    std::string Respond(std::int64_t id, bool accept) {
         return Rpc("respond_invite", "{\"p_id\":" + std::to_string(id) + ",\"p_accept\":" + (accept ? "true" : "false") + "}");
     }
     /// Withdraw an invite I sent.
-    std::string Cancel(long id) { return Rpc("cancel_invite", "{\"p_id\":" + std::to_string(id) + "}"); }
+    std::string Cancel(std::int64_t id) { return Rpc("cancel_invite", "{\"p_id\":" + std::to_string(id) + "}"); }
     Support SupportState() const { return support_; }
     static const char* SetupNote() { return "Not set up on the server yet: the server owner must run docs/sql/chat_invites.sql once."; }
 
@@ -295,7 +296,7 @@ public:
     }
     static GameInvite FromRow(const std::string& o) {
         GameInvite g;   // dup-allow: column-to-field mapping of game_invites, not the reports table
-        g.id = std::atol(Friends::Field(o, "id").c_str());
+        g.id = okay::numparse::Atol(Friends::Field(o, "id").c_str());
         g.senderId = Friends::Field(o, "sender"); g.recipientId = Friends::Field(o, "recipient");
         g.kind = Friends::Field(o, "kind"); g.title = Friends::Field(o, "title"); g.link = Friends::Field(o, "link");
         g.gameVersion = Friends::Field(o, "game_version"); g.target = Friends::Field(o, "target");
@@ -344,7 +345,7 @@ private:
         return RpcAnswer(r.body);
     }
     // An expiry `secs` from now on this PC's clock; the server clamps it to 1 minute .. 24 hours of its own clock.
-    static std::string IsoAfter(long secs) {
+    static std::string IsoAfter(std::int64_t secs) {
         std::time_t t = std::time(nullptr) + secs;
         std::tm tm{};
 #if defined(_WIN32)

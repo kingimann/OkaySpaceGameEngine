@@ -24,10 +24,10 @@ SeenMarks ReadSeen(const fs::path& file) { return SeenFromText(okayfile::ReadAll
 SeenMarks SeenFromText(const std::string& text) {
     SeenMarks m;
     std::istringstream f(text);
-    std::string kind, key; long id = 0;
+    std::string kind, key; std::int64_t id = 0;
     while (f >> kind >> key >> id) {
         if (kind == "d") m.dm[key] = id;
-        else if (kind == "g") { try { m.group[std::stol(key)] = id; } catch (...) {} }
+        else if (kind == "g") { try { m.group[std::stoll(key)] = id; } catch (...) {} }
         else if (kind == "f") { m.floor = id; m.haveFloor = true; }
     }
     return m;
@@ -48,17 +48,17 @@ bool WriteSeen(const fs::path& file, const SeenMarks& marks) {
     });
 }
 
-long SeenChecksum(const SeenMarks& m) {
-    long h = (long)(m.dm.size() * 31 + m.group.size()) + m.floor * 7;
-    for (const auto& [k, v] : m.dm) h = h * 131 + v + (long)k.size();
+std::int64_t SeenChecksum(const SeenMarks& m) {
+    std::int64_t h = (std::int64_t)(m.dm.size() * 31 + m.group.size()) + m.floor * 7;
+    for (const auto& [k, v] : m.dm) h = h * 131 + v + (std::int64_t)k.size();
     for (const auto& [k, v] : m.group) h = h * 131 + v + k;
     return h;
 }
 
 bool MergeSeen(SeenMarks& mine, const SeenMarks& other) {
     bool changed = false;
-    for (const auto& [k, v] : other.dm) { long& at = mine.dm[k]; if (v > at) { at = v; changed = true; } }
-    for (const auto& [k, v] : other.group) { long& at = mine.group[k]; if (v > at) { at = v; changed = true; } }
+    for (const auto& [k, v] : other.dm) { std::int64_t& at = mine.dm[k]; if (v > at) { at = v; changed = true; } }
+    for (const auto& [k, v] : other.group) { std::int64_t& at = mine.group[k]; if (v > at) { at = v; changed = true; } }
     if (other.floor > mine.floor) { mine.floor = other.floor; changed = true; }
     if (other.haveFloor && !mine.haveFloor) { mine.haveFloor = true; changed = true; }
     return changed;

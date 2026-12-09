@@ -50,5 +50,15 @@ int main() {
     objs = F::SplitObjects("[{\"bio\":" + F::JStr(bio) + "}]");
     CHECK(objs.size() == 1 && F::Field(objs[0], "bio") == bio);
 
+    // Server times: counted by hand (detail::ParseIsoUtc), so every platform reads the same number. A fraction and a zone are
+    // read as UTC; anything that is not "YYYY-MM-DDTHH:MM:SS" (short fields, signs, out-of-range parts, before 1970) is 0,
+    // where sscanf and timegm / _mkgmtime used to differ by platform.
+    CHECK(F::ParseIso("2023-11-14T22:13:20") == 1700000000L);
+    CHECK(F::ParseIso("2023-11-14T22:13:20.123456+00:00") == 1700000000L);
+    CHECK(F::ParseIso("2023-11-14 22:13:20Z") == 1700000000L);
+    CHECK(F::ParseIso("2024-02-29T00:00:00") == 1709164800L);
+    CHECK(F::ParseIso("2023-1-14T22:13:20xx") == 0 && F::ParseIso("2023-13-01T00:00:00") == 0);
+    CHECK(F::ParseIso("1969-12-31T23:59:59") == 0 && F::ParseIso("+023-11-14T22:13:20") == 0 && F::ParseIso("") == 0);
+
     TEST_MAIN_RESULT();
 }

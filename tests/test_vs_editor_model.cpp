@@ -966,6 +966,124 @@ int main() {
         }
     }
 
+    // ---- Lines the editor does not maintain are kept, and ids are never given out twice (OkayBuilder Stage 1) ----
+    {
+        // A graph as the editor writes it...
+        VsEditGraph g;
+        const int ev = g.add("OnStart", 40, 40), pr = g.add("Print", 280, 40), k = g.add("Const", 40, 200);
+        g.find(k)->arg = "7";
+        g.find(pr)->pinDefault[0] = "hi # there";
+        g.linkExec(ev, 0, pr);
+        g.linkData(pr, 1, k, 0);
+        g.comments.push_back({16, 8, 300, 90, "says hi", 1});
+        const std::string base = g.toText();
+        CHECK(base.find("\nids ") == std::string::npos);   // no `ids` line while "highest id + 1" is right
+        // ...with OkayBuilder's four layout-only kinds and lines from an editor that does not exist yet, after it.
+        const std::string extra =
+            "format 1\n"
+            "section s1 okay.core/pickup.score 1 \"points=1;who=tag;tag=Player\" parts Trigger\n"
+            "own node 2 s1 add live \"{slot:score.total}\" \"Amount=1\"\n"
+            "own wire s1 x touch 0 add live\n"
+            "hologram 3 \"a # is text here\"   spaced   out\n"
+            "ids 9 and more words\n";   // not the shape this editor writes: kept as it is, not read
+        const std::string head = "# OkayVS graph (edited in the Visual Script editor)\n";
+        CHECK(base.compare(0, head.size(), head) == 0);
+        const std::string file = head + "ids 40\n" + base.substr(head.size()) + extra;
+        VsEditGraph a; a.fromText(file);
+        CHECK(a.keptLines.size() == 6);
+        CHECK(a.nextId == 40);
+        const std::string saved = a.toText();
+        CHECK(saved == file);                                // byte for byte
+        if (saved != file) std::printf("--- read\n%s--- saved\n%s", file.c_str(), saved.c_str());
+        VsEditGraph b; b.fromText(saved);
+        CHECK(b.toText() == file);
+        // Windows line ends do not get into the kept lines.
+        std::string crlf;
+        for (char c : file) { if (c == '\n') crlf += '\r'; crlf += c; }
+        VsEditGraph c; c.fromText(crlf);
+        CHECK(c.toText() == file);
+        // The loading bar's loader (node lines first, then the rest) keeps them in the same order.
+        {
+            VsEditGraph viaJob;
+            VsEditGraph::LoadState st;
+            viaJob.beginText(file);
+            std::vector<std::string> lines; { std::istringstream f(file); std::string l; while (std::getline(f, l)) lines.push_back(l); }
+            for (const auto& l : lines) if (VsEditGraph::IsNodeLine(l)) viaJob.textLine(l, st);
+            for (const auto& l : lines) if (!VsEditGraph::IsNodeLine(l)) viaJob.textLine(l, st);
+            viaJob.endText(st);
+            CHECK(viaJob.toText() == file);
+        }
+        // Editing keeps them; undo and redo are text snapshots, so they come back too.
+        a.find(pr)->x = 300;
+        CHECK(a.toText().find(extra) != std::string::npos);
+        a.clear();
+        CHECK(a.keptLines.empty() && a.nextId == 1);
+        // Paste takes the blocks, not another file's records.
+        VsEditGraph into;
+        VsPasteText(into, file, 0, 0);
+        CHECK(into.nodes.size() == 3 && into.keptLines.empty());
+
+        // The checker's key leaves the four layout-only kinds out (changing one does not re-run the checker); a line of an
+        // unknown kind stays in it.
+        const std::string key = VsCheckKey(file);
+        for (const char* gone : {"format 1", "section s1", "own node", "own wire", "ids 40", "ids 9", "pos ", "comment "})
+            CHECK(key.find(gone) == std::string::npos);
+        CHECK(key.find("hologram 3") != std::string::npos && key.find("node 2 Print") != std::string::npos);
+        for (const char* kind : {"pos", "comment", "knot", "format", "ids", "section", "own"}) CHECK(okay::vs::IsLayoutLineKind(kind) && okay::vs::IsGraphLineKind(kind));
+        for (const char* kind : {"node", "exec", "data", "entry", "default", "var", "decl", "struct", "nodelib"}) CHECK(okay::vs::IsGraphLineKind(kind) && !okay::vs::IsLayoutLineKind(kind));
+        CHECK(!okay::vs::IsGraphLineKind("hologram") && !okay::vs::IsGraphLineKind("") && !okay::vs::IsGraphLineKind("nodes"));
+
+        // The game runs the file: no warning for the four kinds (one for the kind nobody knows, as before), and Print prints.
+        {
+            std::vector<std::string> warnings, printed;
+            auto was = Log::sink;
+            Log::sink = [&](Log::Level lv, const std::string& m) { (lv == Log::Level::Warning || lv == Log::Level::Error ? warnings : printed).push_back(m); };
+            Scene sc("Kept");
+            auto* v = sc.CreateGameObject("K")->AddComponent<VisualScriptComponent>();
+            std::string err;
+            CHECK(v->LoadFromText(file, &err));
+            sc.Start();
+            Log::sink = was;
+            int unknown = 0;
+            for (const std::string& w : warnings) {
+                if (w.find("'hologram'") != std::string::npos) { ++unknown; continue; }
+                for (const char* kind : {"'format'", "'ids'", "'section'", "'own'"}) CHECK(w.find(kind) == std::string::npos);
+            }
+            CHECK(unknown == 1);
+            CHECK((int)warnings.size() == unknown);
+            for (const std::string& w : warnings) if (w.find("'hologram'") == std::string::npos) std::printf("  unexpected: %s\n", w.c_str());
+            bool said = false;
+            for (const std::string& m : printed) if (m.find("hi # there: 7") != std::string::npos) said = true;
+            CHECK(said);
+        }
+
+        // Ids. Deleting the highest block and saving must not let the next block take its id after a load.
+        VsEditGraph d;
+        const int n1 = d.add("OnStart", 0, 0), n2 = d.add("Print", 200, 0), n3 = d.add("Print", 400, 0);
+        CHECK(n1 == 1 && n2 == 2 && n3 == 3 && d.idsLineValue() == 0);
+        d.removeNode(n3);
+        CHECK(d.idsLineValue() == 4);
+        const std::string afterDelete = d.toText();
+        CHECK(afterDelete.find("\nids 4\n") != std::string::npos);
+        VsEditGraph e; e.fromText(afterDelete);
+        CHECK(e.nextId == 4);
+        CHECK(e.add("Print", 400, 0) == 4);                  // not 3 again
+        CHECK(e.toText().find("\nids ") == std::string::npos);   // 4 is the highest again: the line is not needed
+        CHECK(e.toText().find("node 4 Print") != std::string::npos);
+        // A stored value lower than the blocks in the file cannot bring an id back; the highest id + 1 wins.
+        VsEditGraph f; f.fromText("ids 2\nnode 5 OnStart\nnode 9 Print\n");
+        CHECK(f.nextId == 10 && f.keptLines.empty());
+        // Two lines: the higher one. Zero, a negative number or no number is not an `ids` line this editor wrote: kept.
+        VsEditGraph h; h.fromText("ids 30\nids 12\nnode 1 OnStart\n");
+        CHECK(h.nextId == 30 && h.keptLines.empty());
+        VsEditGraph bad; bad.fromText("ids 0\nids -4\nids\nids many\nnode 1 OnStart\n");
+        CHECK(bad.nextId == 2 && bad.keptLines.size() == 4);
+        // Deleting a block in the middle needs no line.
+        VsEditGraph mid; mid.add("OnStart", 0, 0); const int m2 = mid.add("Print", 0, 0); mid.add("Print", 0, 0);
+        mid.removeNode(m2);
+        CHECK(mid.idsLineValue() == 0);
+    }
+
     Log::sink = sink;
     CHECK(sandbox.Verify());   // nothing was written into the source tree
     TEST_MAIN_RESULT();

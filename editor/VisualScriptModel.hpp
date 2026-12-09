@@ -1155,6 +1155,10 @@ struct VsEditGraph {
     /// The `nodelib` lines the file had (custom-node scripts). Saved again while a node of a missing type is in the graph;
     /// the scripts of the custom nodes it has are always saved (nodeLibText).
     std::vector<std::string> nodeLibs;
+    /// Lines of a kind this editor does not maintain (a newer editor's, and OkayBuilder's `format` / `section` / `own` records,
+    /// docs/design/okaybuilder.md 6.1): kept as they were read and saved again unchanged after everything else, in file order,
+    /// so saving a file from another version does not damage it. Nothing here writes them.
+    std::vector<std::string> keptLines;
 private:
     mutable std::string m_declKey, m_declError;
     mutable std::vector<okay::vs::VarDecl> m_decls;
@@ -1420,9 +1424,17 @@ public:
         for (const auto& l : libs) o += "nodelib " + okay::vs::QuoteText(l) + "\n";
         return o;
     }
+    /// The id the next block gets, when it is more than "the highest id + 1" (the highest blocks were deleted): the `ids` line
+    /// that keeps a deleted block's id from being given to a new one after a save and load. 0 = no line is needed.
+    int idsLineValue() const {
+        int maxId = 0;
+        for (const auto& n : nodes) maxId = std::max(maxId, n.id);
+        return nextId > maxId + 1 ? nextId : 0;
+    }
     std::string toText() const {
         std::ostringstream o;
         o << "# OkayVS graph (edited in the Visual Script editor)\n";
+        if (const int ids = idsLineValue()) o << "ids " << ids << "\n";
         o << nodeLibText();
         o << declText();
         for (const auto& n : nodes) {
@@ -1443,6 +1455,7 @@ public:
             o << "comment " << VsCoord(c.x) << ' ' << VsCoord(c.y) << ' ' << VsCoord(c.w) << ' ' << VsCoord(c.h) << ' ' << c.color << ' ' << VsQuoted(c.text) << "\n";
         for (const auto& k : knots)
             if (knotWireExists(k)) o << "knot " << (k.exec ? 'e' : 'd') << ' ' << k.a << ' ' << k.b << ' ' << k.c << ' ' << VsCoord(k.x) << ' ' << VsCoord(k.y) << "\n";
+        for (const auto& l : keptLines) o << l << "\n";
         return o.str();
     }
     bool save(const std::string& p) {
@@ -1461,7 +1474,7 @@ public:
     void pruneKnots() {
         knots.erase(std::remove_if(knots.begin(), knots.end(), [&](const VsKnot& k) { return !knotWireExists(k); }), knots.end());
     }
-    void clear() { nodes.clear(); execLinks.clear(); dataLinks.clear(); comments.clear(); knots.clear(); vars.clear(); structs.clear(); nodeLibs.clear(); m_declKey.clear(); nextId = 1; path.clear(); dirty = false; }
+    void clear() { nodes.clear(); execLinks.clear(); dataLinks.clear(); comments.clear(); knots.clear(); vars.clear(); structs.clear(); nodeLibs.clear(); keptLines.clear(); m_declKey.clear(); nextId = 1; path.clear(); dirty = false; }
     bool load(const std::string& p) {
         std::ifstream f(p, std::ios::binary);
         if (!f) return false;
@@ -1481,8 +1494,9 @@ public:
         while (std::getline(f, line)) textLine(line, st);
         endText(st);
     }
-    /// What a load keeps between lines: the highest id, and each node's index by id (a lookup per line instead of a search).
-    struct LoadState { int maxId = 0; std::unordered_map<int, std::size_t> index; };
+    /// What a load keeps between lines: the highest id, the `ids` line's value (the id the next block gets, when the file says),
+    /// and each node's index by id (a lookup per line instead of a search).
+    struct LoadState { int maxId = 0; int storedNext = 0; std::unordered_map<int, std::size_t> index; };
     void beginText(const std::string& text) {
         std::string keepPath = path;
         clear(); path = keepPath;
@@ -1581,8 +1595,21 @@ public:
                 if (!(ls >> what >> k.a >> k.b >> k.c) || (what != "e" && what != "d") || !VsReadCoord(ls, k.x) || !VsReadCoord(ls, k.y)) return;
                 k.exec = what == "e";
                 knots.push_back(k);
+            } else if (kind == "ids") {
+                // `ids <n>`: the id the next block gets (never one a deleted block had). Any other shape is not ours: kept as read.
+                int n = 0; std::string more;
+                if ((ls >> n) && n > 0 && !(ls >> more)) st.storedNext = std::max(st.storedNext, n);
+                else keepLine(line);
+            } else if (kind != "entry" && kind != "nodelib" && !kind.empty()) {
+                // (`entry` lines are written again from the event blocks, `nodelib` lines were read in beginText.)
+                keepLine(line);
             }
         }
+    }
+    /// Remember a line this editor does not maintain, as it was read (without the line end).
+    void keepLine(std::string line) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        keptLines.push_back(std::move(line));
     }
     void endText(LoadState& st) {
         const int maxId = st.maxId;
@@ -1615,7 +1642,7 @@ public:
                 n.type = newType; n.arg.clear(); n.pinDefault = newPins;
             }
         }
-        nextId = maxId + 1;
+        nextId = std::max(maxId + 1, st.storedNext);   // an id is never given out twice: the `ids` line wins when it is higher
     }
 };
 
@@ -2993,7 +3020,8 @@ struct VsEditState {
     int tabId = 0;
 };
 
-/// What the graph checker reads, out of the graph's text: everything but where the nodes and comment frames sit on the canvas.
+/// What the graph checker reads, out of the graph's text: everything but where the nodes and comment frames sit on the canvas
+/// and the other lines only an editor reads (okay::vs::IsLayoutLineKind).
 /// Dragging a node changes its "pos" line every frame; the checker (ValidateGraphText: a full parse, and a look on disk for every
 /// prefab a node names; then the whole OkayScript export) ran in every frame of a drag, which is where the owner's log saw the
 /// Visual Script panel at 263-352 ms a frame (2026-11-25). Neither the checks nor the export depend on positions.
@@ -3004,7 +3032,9 @@ inline std::string VsCheckKey(const std::string& text) {
     while (a < text.size()) {
         std::size_t e = text.find('\n', a);
         if (e == std::string::npos) e = text.size();
-        if (text.compare(a, 4, "pos ") != 0 && text.compare(a, 8, "comment ") != 0 && text.compare(a, 5, "knot ") != 0) key.append(text, a, e - a + (e < text.size() ? 1 : 0));
+        std::size_t w = a;   // the line's first word says its kind; the layout-only kinds are not part of the key
+        while (w < e && text[w] != ' ' && text[w] != '\t' && text[w] != '\r') ++w;
+        if (!okay::vs::IsLayoutLineKind(std::string_view(text.data() + a, w - a))) key.append(text, a, e - a + (e < text.size() ? 1 : 0));
         a = e + 1;
     }
     return key;

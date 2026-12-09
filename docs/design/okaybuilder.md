@@ -4,9 +4,10 @@ Internal record. Owner request 2026-12-09: "a system called OkayBuilder that aut
 user selections. This is NOT an AI system. It must be entirely deterministic, rule-based, offline and require no external services."
 The audit of what exists is in [okaybuilder_audit.md](okaybuilder_audit.md). Feature map: 14.10.
 
-**State.** This is a design. Nothing was built and nothing was run. Claims about existing code come from reading it; line numbers
-are from branch `claude/okaybuilder`. The design was reviewed three times for flaws; section 14 lists each flaw and where it is
-answered.
+**State.** This is a design. Stage 0 (measure) and the file-safety half of Stage 1 were built and run on 2026-12-09; section 11.1
+says exactly what, with the numbers. Nothing generates a script yet. Other claims about existing code come from reading it; line
+numbers are from branch `claude/okaybuilder` before that work. The design was reviewed three times for flaws; section 14 lists
+each flaw and where it is answered.
 
 ## 1. Name, home, entry (rule 19e)
 
@@ -723,12 +724,68 @@ Every change carries `Speed:` (generation runs only on change; per-graph cost fr
 `Security:` (rules are data, no code runs on load, size limits, File answers kept inside the project) lines. No `<mutex>` or
 `<thread>` in the new headers (rule 21a).
 
+### 11.1 Stages 0 and 1 as built (2026-12-09)
+
+Built on Linux, Release, and run there. Not run on Windows; the editor program itself was not built or opened.
+
+**Stage 0, measured.**
+
+- **The checker gap was real.** Before the fix `ValidateGraphText` said nothing at all about a value wire into an input the block
+  does not have, a value wire from an output it does not have, or a flow wire from an exit it does not have (three graphs, zero
+  problems each). It now gives a warning for each, with a code that never changes: `wire.input.missing`, `wire.output.missing`,
+  `flow.exit.missing` (`VsIssue::code`, new; the other checks have no code yet). Value pins are counted from the pin-type table.
+  Flow exits are counted from the node the game itself builds (`VsNode::ExecOutCount`), so no second list of exits was needed for
+  this. Function blocks, Quick blocks and custom blocks are not judged; an old Switch file's Default on exit 4 is allowed.
+- **They are warnings, not errors** (safe default; the owner or the gate can tighten it). An error would make installed players
+  refuse a downloaded graph, and the value-pin count rests on a hand-kept table. OkayBuilder's gate reads the codes, not the severity.
+- **Nothing that was clean turned yellow.** All 72 `.okayvs` files in the repository, the 16 + 5 recipes and the 30 templates give
+  none of the three (`vs_saved_graphs` now checks this on every run). The same test checks that the editor's pin list and the
+  pin-type table agree on the number of value pins for every block: they do today (0 differences).
+- **Cost of one case** (build the text with the editor's model, check it, attach it to an object, run 60 frames with `PlayTest`,
+  take `DigestScene`), mean of 100, Release, on the shared build machine while other builds ran: **about 0.3 ms for a 9-block graph
+  and 0.7 ms for 72 blocks** (two runs: 0.24 and 0.35 ms; 0.64 and 0.84 ms; in the slower run the check was 0.04 / 0.28 ms and
+  the 60 frames 0.27 / 0.35 ms). So 2,000 cases cost about 2 seconds of running; compiling the test program is the cost
+  that matters, as the audit said. `tests/test_vs_builder.cpp` prints the numbers on every run.
+- **Same case twice** gives the same scene fingerprint, the same variable values and the same position, and one frame more gives a
+  different fingerprint. (The fingerprint still does not cover variables; the test compares them beside it.)
+- **Not done in Stage 0:** the failing test for Action List score against scene score, and the claim on #422.
+
+**Stage 1, file safety. This is where the build differs from section 6.1, and the difference is not settled.**
+
+- Section 6.1 keeps the record in `#ob` comment lines and drops "the editor keeps unknown lines". What was asked for and built
+  instead: four **layout-only line kinds**, `format`, `ids`, `section`, `own`, read and skipped exactly like `pos`, `comment` and
+  `knot` by the game's parser (no warning), by the editor's checker key (`VsCheckKey`) and by the content check; and the editor now
+  **keeps every line of a kind it does not maintain** and writes it back unchanged, after the knots, in file order
+  (`VsEditGraph::keptLines`). One list says what the kinds are (`okay::vs::IsLayoutLineKind` / `IsGraphLineKind`,
+  `VsTypes.hpp`); the parser and the content check both read it, so they cannot drift apart again.
+- **The cost 6.1 warned about is real and stays:** a player released before this change refuses a downloaded graph that has any of
+  the four kinds (its content check does not know them), and an editor from before this change drops them on save. To keep that
+  small, **the editor writes an `ids` line only when it carries information** (the next id is more than "highest id + 1", that is,
+  after the highest blocks were deleted). A graph that never had its last block deleted saves exactly as before. Nothing writes
+  `format`, `section` or `own` yet. Before anything does, either the lines are stripped on export and publish (as 6.1 says for
+  `#ob`) or 6.1 is rewritten; that choice is open.
+- **Ids are never reused across a save.** `ids <n>` is the id the next block gets; on load the next id is the larger of that and
+  "highest id + 1". Undo and redo are text snapshots, so the value comes back with them. An `ids` line of any other shape is not
+  ours and is kept as it is.
+- **`nodelib` and the content check.** The check's list really had no `nodelib` (audit 1.2), so a downloaded graph with custom
+  blocks is refused. It was **left refused, on purpose, with a test**: a `nodelib` line makes the loader read a script by path,
+  custom-block scripts can be Lua or C#, and those files do not go through the content check. Whether to allow it is a security
+  decision (rule 2b), not a format fix.
+- **The phone editor** has no reader of `.okayvs` text (`rust/src/launcher_app/editor/logic.rs` draws what `vs.inspect` returns and
+  edits through `vs.*` commands), so it keeps unknown lines exactly as the desktop model does. Nothing was changed there.
+- **A side effect to know:** a line of a kind nobody knows used to vanish at the first save. It now stays, so the game's "ignoring
+  unknown line" warning for it repeats on every load until someone removes the line.
+- **Not done in Stage 1:** block names (owner decision 2), stripping on export and publish, anything that writes `section` or `own`.
+- Tests: `vs_saved_graphs` (every repository graph, recipe and template saves, loads and saves as the same text, with no unknown
+  line), `vs_editor_model` (a file with the four kinds and unknown lines round-trips byte for byte, through the loading-bar loader
+  too; the game runs it with no warning for the four kinds; ids), `content_validators`, `vs_types` (the three codes).
+
 **What the owner's request does not get until when.** A page to click: Stage 6. Functions made automatically: Stage 3.
 "Thousands of graphs": Stage 5. General-purpose logic and the larger areas: Stage 8. Developer-made rules: Stage 9.
 
 ## 12. Accepted limits
 
-1. Nothing was built or run. Still unverified: the checker gap on pin numbers, the per-graph cost, Action List score vs scene
+1. Only Stage 0 and the file-safety half of Stage 1 were built and run (11.1). Still unverified: Action List score vs scene
    score, open claims on #422, most pin labels beyond the worked example.
 2. A lot of groundwork lands before the owner can try anything. Stages 1 and 2 touch a 3,910-line header used by about 30 files
    and 60 tests. The page arrives at Stage 6.
@@ -756,7 +813,8 @@ Every change carries `Speed:` (generation runs only on change; per-graph cost fr
 14. Converting the recipes and templates changes what beginners get: several real blocks instead of one Quick block. This follows
     the owner's request but is visible.
 15. Rules are limited to blocks that exist. Vehicles, building and multiplayer will be thin at first. There are no sub-graphs.
-16. Values are re-read with no caching (`NodeGraph.cpp:66-113`). The speed of large generated graphs is unmeasured until Stage 0.
+16. Values are re-read with no caching (`NodeGraph.cpp:66-113`). Measured in Stage 0 up to 72 blocks only (0.27 to 0.35 ms for 60
+    frames, 11.1); larger generated graphs are unmeasured.
 17. Headless tests cannot prove real window input or network delivery.
 
 ## 13. Decisions that are the owner's, with the safe default taken

@@ -3840,6 +3840,12 @@ add_executable(test_world_build test_world_build.cpp)
 target_link_libraries(test_world_build PRIVATE okay::engine)
 add_test(NAME world_build COMMAND test_world_build)
 set_tests_properties(world_build PROPERTIES TIMEOUT 120)
+# Three maps built by rules from those functions (a village, a forest valley with a lake, a road town): each must pass the placement
+# check and fill its pictures; OKAY_SHOT_DIR=<folder> writes the pictures for a person to judge (never into the repository).
+add_executable(test_world_maps test_world_maps.cpp)
+target_link_libraries(test_world_maps PRIVATE okay::engine)
+add_test(NAME world_maps COMMAND test_world_maps)
+set_tests_properties(world_maps PROPERTIES TIMEOUT 300)
 
 # The engine registry (okay/Automation/EngineRegistry.hpp) against its checked-in snapshot scripts/okay_registry.json: a command, a
 # component, a script API entry or a shape that exists in code but not in the snapshot fails (run the program with --write to refresh

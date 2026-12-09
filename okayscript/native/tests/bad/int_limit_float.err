@@ -1,0 +1,1 @@
+bad/int_limit_float.okay:6:25: error OS2002: `math.MaxValue<T>()` is for the whole-number types, found double

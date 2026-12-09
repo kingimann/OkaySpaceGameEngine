@@ -1,0 +1,1 @@
+bad/ptr_diff_types.okay:10:17: error OS2002: `-` between pointers needs two pointers of one type, found ptr<int> and ptr<long>

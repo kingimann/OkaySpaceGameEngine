@@ -17,7 +17,8 @@
 // Defines: SKINNED (1: skinned on the GPU, the world position and normal blended from four of bgfx's u_model matrices;
 // its last-frame position from the same four of last frame's joint matrices, u_mPrevJoints, so an animated arm has its
 // own motion and TAA does not smear it). DEFORMED (1: a mesh deformed on the CPU, a CPU-skinned rig: each vertex also
-// carries its world position of last frame, a_texcoord1, which the renderer kept). INSTANCED (1: many copies of one mesh
+// carries its world position of last frame, a_texcoord1, which the renderer kept; also the Water's surface, and the sky's
+// motion from the camera's turning, round 8, written with alpha 0.25). INSTANCED (1: many copies of one mesh
 // in one draw, each copy's model matrix in i_data0..i_data3 as shadow.okayshader's INSTANCED; the renderer groups only
 // copies that did not move since the last frame and share u_mMat and u_mBase, so u_mPrevFromCur is the identity for all).
 // Written from the usual definition of screen-space motion vectors (the clip position under this and the last frame's
@@ -86,7 +87,10 @@ fragment {
     if (MODE < 0.5) {
         vec2 cur = v_cur.xy / v_cur.w;
         vec2 prev = v_prev.xy / v_prev.w;
-        color = vec4((cur - prev) * 0.5, length(v_world - u_mEye.xyz), 1.0);
+        // DEFORMED with u_mMat.w -1: the sky's motion (SceneRenderer::DrawSkyMotion), alpha 0.25: no surface here (AO,
+        // SSR and the contact shadows test a > 0.5), but the pixel moves (TAA and motion blur test a > 0.1).
+        float a = (DEFORMED > 0.5 && u_mMat.w < -0.5) ? 0.25 : 1.0;
+        color = vec4((cur - prev) * 0.5, length(v_world - u_mEye.xyz), a);
     } else if (MODE < 1.5) {
         color = vec4(normalize(v_normal), u_mMat.w);
     } else {

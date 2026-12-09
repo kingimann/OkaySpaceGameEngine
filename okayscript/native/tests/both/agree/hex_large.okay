@@ -1,0 +1,1 @@
+unsigned int k = 0x9E3779B1; print(k); unsigned long h = 0xFFFFFFFFFFFFFFFF; print(h)

@@ -1,0 +1,1 @@
+bad/bit_function_float.okay:7:26: error OS2002: `math.CountOnes` takes a whole number, found double

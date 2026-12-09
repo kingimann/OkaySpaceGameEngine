@@ -459,6 +459,8 @@ private:
         while (m_toks[i].type == Tok::LBracket) {
             std::size_t j = i + 1;
             while (m_toks[j].type == Tok::Comma) ++j;
+            // `int[3] cells`: a fixed-size array type, as natively (the script's list does not keep the size)
+            if (j == i + 1 && m_toks[j].type == Tok::Number && m_toks[j + 1].type == Tok::RBracket) ++j;
             if (m_toks[j].type != Tok::RBracket) break;
             i = j + 1;
         }
@@ -531,6 +533,17 @@ private:
 
     // Shared by `function f(...)`, local functions and `function (..) { }` values: parse the parameter list
     // (params may be bare `a` or typed `int a`), the result type after `->` when `result` allows one, and the body.
+    // `ref int n`: a script function gets a copy of a number or text, so a change could not reach the caller; the
+    // VM refuses it rather than ignore the word (`ref this` stays: a script's objects are shared already). The native
+    // compiler has `ref` parameters (the caller writes `F(ref x)`).
+    void RefuseRefParameter() const {
+        if (!Check(Tok::Ident) || Peek().text != "ref") return;
+        const Token& n = m_toks[m_pos + 1];
+        if (n.type != Tok::Ident || n.text == "this") return;   // `ref` alone is a parameter's name; `ref this` is fine
+        throw ScriptError("`ref` parameters are not in script files yet: a script function gets a copy, so the change "
+                          "would not reach the caller; return the new value instead (`n = F(n)`), or compile the "
+                          "program with `okayscript run`", Peek().line, Peek().column);
+    }
     FunctionDecl ParseParamsAndBody(bool result = false) {
         FunctionDecl decl;
         Expect(Tok::LParen, "'('");
@@ -538,6 +551,7 @@ private:
             do {
                 // `dt`, `float dt`, `List<int> xs`, `ref int n` — the last identifier is the name.
                 const unsigned char pk = (unsigned char)(DeclKindAhead() & 0x0F);
+                RefuseRefParameter();
                 std::string p = ConsumeIdentRun("parameter");
                 ExprPtr def;
                 if (Match(Tok::Assign)) def = ParseExpression();   // `void Heal(int hp, int bonus = 2)`
@@ -608,7 +622,9 @@ private:
         if (auto* c = dynamic_cast<CallExpr*>(e.get())) {
             for (const std::string& n : c->argNames)
                 if (!n.empty()) throw ScriptError("`emit` passes its arguments in order, without names", line, col);
-            out->args.push_back(std::make_unique<VarExpr>(c->name));
+            auto target = std::make_unique<VarExpr>(c->name);
+            target->emitTarget = true;
+            out->args.push_back(std::move(target));
             for (auto& a : c->args) out->args.push_back(std::move(a));
         } else if (auto* m = dynamic_cast<MethodCallExpr*>(e.get())) {
             out->args.push_back(std::make_unique<MemberExpr>(std::move(m->obj), m->name, m->safe));
@@ -658,6 +674,11 @@ private:
             const std::string& w = m_toks[run[r].first].text;
             if (w == "const" || w == "readonly") flags |= KConst;
             else if (w == "static") flags |= KStatic;
+            else if ((w == "signed" || w == "unsigned") && r + 2 < run.size() && !run[r + 1].second &&
+                     TypeKind(w + " " + m_toks[run[r + 1].first].text)) {
+                kind = TypeKind(w + " " + m_toks[run[r + 1].first].text);   // `unsigned int`, `signed char`: one type
+                ++r;
+            }
             else if (!run[r].second && TypeKind(w)) kind = TypeKind(w);
         }
         return (unsigned char)(kind | flags);
@@ -665,7 +686,7 @@ private:
     // Catch the obvious mistakes while typing: `int lives = "three";`,
     // `string name = 5;`, `int half = 0.5;` (becomes 0).
     void CheckLiteralInit(unsigned char kind, const std::string& name, Expr* init, int line, int column) {
-        const unsigned char t = kind & 0x0F;
+        const unsigned char t = CoarseKind(kind);
         if (!t || !init) return;
         const bool isStr = dynamic_cast<StringExpr*>(init) || dynamic_cast<InterpStringExpr*>(init);
         auto* num = dynamic_cast<NumberExpr*>(init);
@@ -1068,6 +1089,20 @@ private:
             }
             return st;
         }
+        // `import okay.async`: the native compiler's async library, which the VM has built in (nothing to load)
+        if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
+            m_toks[m_pos + 1].text == "okay.async" && m_toks[m_pos + 1].line == Peek().line) {
+            m_pos += 2;
+            Match(Tok::Semicolon);
+            return std::make_unique<BlockStmt>();
+        }
+        // `import util` (a module file's import) would read as a variable `util` of a type `import`: refuse it
+        if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
+            m_toks[m_pos + 1].line == Peek().line) {
+            throw ScriptError("`import " + m_toks[m_pos + 1].text + "` names a module, which `okayscript run` compiles; "
+                              "a script file imports another script by its path: `import \"file.okay\" as name`",
+                              Peek().line, Peek().column);
+        }
         // import "file.okay" [as name]
         if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::String) {
             ++m_pos;
@@ -1232,11 +1267,15 @@ private:
             auto st = std::make_unique<ForStmt>();
             // init: a var declaration (var or typed), an expression, or empty.
             if (!Match(Tok::Semicolon)) {
-                if (Match(Tok::Var) || IsTypedVarDeclAhead()) {
+                const bool isVar = Match(Tok::Var);
+                if (isVar || IsTypedVarDeclAhead()) {
+                    const unsigned char kind = isVar ? (unsigned char)KAny : DeclKindAhead();
                     std::string name = ConsumeIdentRun("variable name");
                     ExprPtr in;
                     if (Match(Tok::Assign)) in = ParseExpression();
-                    st->init = std::make_unique<VarDeclStmt>(name, std::move(in));
+                    auto decl = std::make_unique<VarDeclStmt>(name, std::move(in), kind);
+                    decl->loopInit = true;
+                    st->init = std::move(decl);
                 } else {
                     st->init = std::make_unique<ExprStmt>(ParseExpression());
                 }
@@ -1658,8 +1697,8 @@ private:
         return l;
     }
     ExprPtr ParseFactor() {
-        auto l = ParseUnary();
-        while (Check(Tok::Star) || Check(Tok::Slash) || Check(Tok::Percent)) { Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseUnary()); }
+        auto l = ParseAsCast();
+        while (Check(Tok::Star) || Check(Tok::Slash) || Check(Tok::Percent)) { Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseAsCast()); }
         return l;
     }
     ExprPtr ParseUnary() {
@@ -1703,6 +1742,19 @@ private:
             return call;
         }
         return std::make_unique<MemberExpr>(std::move(e), parts.back(), safe);
+    }
+    // `value as T` (the native compiler's conversion, between unary and * / %: `-1 as unsigned long` converts -1): T a
+    // number type, char, bool or string; the same node as `(T)x`.
+    ExprPtr ParseAsCast() {
+        ExprPtr e = ParseUnary();
+        while (Check(Tok::Ident) && Peek().text == "as" && Peek().line == Prev().line) {
+            std::string type;
+            const int n = BuiltinTypeAt(m_pos + 1, type);
+            if (!n || type == "void" || type == "string_view") break;
+            m_pos += 1 + (std::size_t)n;
+            e = std::make_unique<CastExpr>(type, std::move(e));
+        }
+        return e;
     }
     ExprPtr ParsePostfix() {
         ExprPtr e = ParsePrimary();
@@ -1861,21 +1913,26 @@ private:
 
     ExprPtr ParsePrimary() {
         if (Match(Tok::Number)) {
-            // The lexer reads digits and dots as one number: `0..3` would be 0 and `1.2.3` 1.2, without a word.
-            const std::string& text = Prev().text;
-            if (text.find("..") != std::string::npos)
-                throw ScriptError("ranges (`" + text + "`) are not in OkayScript script files yet: use range(from, to) "
-                                  "(`for i in range(0, 3)`)", Prev().line, Prev().column);
-            if (std::count(text.begin(), text.end(), '.') > 1)
-                throw ScriptError("'" + text + "' is not a number (more than one '.')", Prev().line, Prev().column);
-            // A name glued to the number (`1e5`, `0x10`, `1_000`): the lexer stops at the letter, so this was the number
-            // 1 (or 0) and a separate name, without a word.
-            const Token& glued = Peek();
-            const int numberEnd = Prev().column + (int)text.size() + (Prev().suffix || Prev().isLong ? 1 : 0);
-            if (glued.type == Tok::Ident && glued.line == Prev().line && glued.column == numberEnd)
-                throw ScriptError("'" + text + glued.text + "' is not a number script files can read (no exponents, hex "
-                                  "or '_' in numbers yet): write the plain digits", Prev().line, Prev().column);
+            // The shared lexer read the number (decimal, exponent, hex, binary) and refused a malformed one. `0..3` is
+            // the number 0 and two dots: a range, which script files do not have yet.
+            const Token& num = Prev();
+            if (Check(Tok::Dot) && m_toks[m_pos + 1].type == Tok::Dot && Peek().line == num.line &&
+                m_toks[m_pos + 1].column == Peek().column + 1)
+            {
+                const Token& end = m_toks[m_pos + 2];
+                const bool endNumber = end.type == Tok::Number && end.line == num.line && end.column == Peek().column + 2;
+                throw ScriptError("ranges (`" + num.text + ".." + (endNumber ? end.text : std::string()) + "`) are not in "
+                                  "OkayScript script files yet: use range(from, to) (`for i in range(0, 3)`)",
+                                  num.line, num.column);
+            }
             auto n = std::make_unique<NumberExpr>(Prev().number);
+            n->isWhole = false;
+            if (!num.isFloat && !num.suffix) {   // a whole number: its text is decimal digits (the lexer's rule)
+                n->isWhole = true;
+                errno = 0;
+                n->whole = (std::uint64_t)std::strtoull(num.text.c_str(), nullptr, 10);
+                n->wholeFits = errno != ERANGE;
+            }
             if (Prev().isLong) {
                 errno = 0;
                 const long long iv = std::strtoll(Prev().text.c_str(), nullptr, 10);
@@ -1886,6 +1943,14 @@ private:
             return n;
         }
         if (Match(Tok::String)) return std::make_unique<StringExpr>(Prev().text);
+        // A character literal: the lexer read it (one character, its code point and UTF-8 bytes). The script VM keeps
+        // it as text of that one character.
+        if (Match(Tok::Char)) {
+            auto c = std::make_unique<StringExpr>(Prev().text);
+            c->isChar = true;
+            c->codePoint = (std::uint32_t)Prev().number;
+            return c;
+        }
         // `function (a, b) { ... }` as a value: the same as the lambda `(a, b) => { ... }`.
         if (Check(Tok::Function) && m_toks[m_pos + 1].type == Tok::LParen) {
             ++m_pos;
@@ -1904,7 +1969,7 @@ private:
             const std::size_t close = two ? w1 + 2 : w1 + 1;
             const Tok after = m_toks[close + 1].type;
             const bool operand = after == Tok::Ident || after == Tok::Number || after == Tok::LParen ||
-                                 after == Tok::String || after == Tok::Minus || after == Tok::Not;
+                                 after == Tok::String || after == Tok::Char || after == Tok::Minus || after == Tok::Not;
             if (m_toks[close].type == Tok::RParen && operand) {
                 const std::string& ty = m_toks[w1].text;
                 if (two || kCastTypes.count(ty) || RemovedTypeWord(ty) || ty == "signed" || ty == "unsigned") {
@@ -1928,6 +1993,7 @@ private:
             return arr;
         }
         if (Check(Tok::Ident)) {
+            const int nameLine = Peek().line, nameCol = Peek().column;
             std::string name = m_toks[m_pos++].text;
             // C#-style `new Vector3(...)`, `new List<int>()`, `new int[] { 1, 2 }`.
             if (name == "new") return ParseNew();
@@ -1968,7 +2034,10 @@ private:
             }
             if (auto it = m_enumValues.find(name); it != m_enumValues.end())
                 return std::make_unique<NumberExpr>(it->second);   // State.Run -> 1
-            return std::make_unique<VarExpr>(name);
+            auto var = std::make_unique<VarExpr>(name);
+            var->line = nameLine;
+            var->column = nameCol;
+            return var;
         }
         throw ScriptError("parse error: unexpected " + GotText(), Peek().line, Peek().column);
     }

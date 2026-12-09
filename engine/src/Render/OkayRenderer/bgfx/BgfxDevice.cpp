@@ -133,6 +133,7 @@ bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
     switch (f) {
         case TextureFormat::RGBA8:    return bgfx::TextureFormat::RGBA8;
         case TextureFormat::RGBA16F:  return bgfx::TextureFormat::RGBA16F;
+        case TextureFormat::RGBA32F:  return bgfx::TextureFormat::RGBA32F;
         case TextureFormat::Depth24: {
             // Depth only (no stencil: nothing here uses one), where the device can draw into it and sample it: 32-bit
             // float, else 24-bit. The float one first so every API keeps the same depth precision (OpenGL on Mesa offers no
@@ -161,7 +162,7 @@ bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
 // The colour formats a texture can have (Caps::textureFormats, CreateTextureLevels).
 constexpr TextureFormat kColorFormats[] = {TextureFormat::RGBA8, TextureFormat::RGBA16F, TextureFormat::BC1, TextureFormat::BC2,
                                            TextureFormat::BC3, TextureFormat::BC4, TextureFormat::BC5, TextureFormat::BC6H,
-                                           TextureFormat::BC7};
+                                           TextureFormat::BC7, TextureFormat::RGBA32F};
 
 std::uint64_t SamplerFlags(const SamplerDesc& s) {
     std::uint64_t f = BGFX_SAMPLER_NONE;
@@ -378,6 +379,7 @@ public:
             if (fc & (BGFX_CAPS_FORMAT_TEXTURE_CUBE | BGFX_CAPS_FORMAT_TEXTURE_CUBE_EMULATED)) m_caps.cubeFormats |= bit;
             // Cube render targets: a native cube format the API can also draw into.
             if ((fc & BGFX_CAPS_FORMAT_TEXTURE_CUBE) && (fc & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)) m_caps.cubeTargetFormats |= bit;
+            if ((fc & BGFX_CAPS_FORMAT_TEXTURE_2D) && (fc & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)) m_caps.targetFormats |= bit;
         }
         m_compute.compute = (c->supported & BGFX_CAPS_COMPUTE) != 0;
         m_compute.drawIndirect = (c->supported & BGFX_CAPS_DRAW_INDIRECT) != 0;
@@ -744,6 +746,7 @@ public:
     }
     void SubmitIndirect(std::uint16_t view, ProgramHandle program, IndirectBufferHandle indirect, std::uint32_t first, std::uint32_t count) override {
         if (program.id >= m_programs.size() || !m_programs[program.id].used || !indirect.Valid() || !m_compute.drawIndirect) { bgfx::discard(); return; }
+        ScissorFor(view);
         bgfx::submit((bgfx::ViewId)view, m_programs[program.id].program, bgfx::IndirectBufferHandle{indirect.id}, first, count);
         ++m_draws;
     }
@@ -779,7 +782,17 @@ public:
         bgfx::setViewFrameBuffer(v, t ? t->fb : bgfx::FrameBufferHandle{bgfx::kInvalidHandle});
         if (t && t->present) ++m_presents;
         bgfx::setViewRect(v, (std::int16_t)d.x, (std::int16_t)d.y, (std::uint16_t)d.width, (std::uint16_t)d.height);
-        if (d.scissorWidth > 0 && d.scissorHeight > 0)
+        // ViewDesc: the clear covers the whole view rectangle, whatever the scissor. bgfx's Direct3D 11, OpenGL and Metal
+        // clear that way, but its Direct3D 12 and Vulkan clear only the view rectangle cut by the view's scissor (seen on
+        // WARP, run 48188614179: a shadow atlas whose first view clears "all of it" kept every tile but the first
+        // uncleared, so cascades 2 and up and most local tiles read as all in shadow). So a view that both clears and
+        // has a scissor gets no view scissor: each of its draws carries the rectangle instead (ScissorFor), on every backend.
+        const bool scissored = d.scissorWidth > 0 && d.scissorHeight > 0, clears = d.clearColor || d.clearDepth;
+        for (std::size_t i = 0; i < m_drawScissor.size(); ++i)
+            if (m_drawScissor[i].view == v) { m_drawScissor[i] = m_drawScissor.back(); m_drawScissor.pop_back(); break; }
+        if (scissored && clears)
+            m_drawScissor.push_back({v, (std::uint16_t)d.scissorX, (std::uint16_t)d.scissorY, (std::uint16_t)d.scissorWidth, (std::uint16_t)d.scissorHeight, UINT16_MAX});
+        if (scissored && !clears)
             bgfx::setViewScissor(v, (std::uint16_t)d.scissorX, (std::uint16_t)d.scissorY, (std::uint16_t)d.scissorWidth, (std::uint16_t)d.scissorHeight);
         else
             bgfx::setViewScissor(v);   // none
@@ -840,6 +853,7 @@ public:
     void SetState(const RenderState& s) override { bgfx::setState(StateBits(s)); }
     void Submit(std::uint16_t view, ProgramHandle program) override {
         if (program.id >= m_programs.size() || !m_programs[program.id].used) { bgfx::discard(); return; }
+        ScissorFor(view);
         bgfx::submit((bgfx::ViewId)view, m_programs[program.id].program);
         ++m_draws;
     }
@@ -918,12 +932,23 @@ public:
     }
 
 private:
+    // The next draw's scissor when its view keeps one per draw (SetView). bgfx stores a frame's rectangles in a table of
+    // limited size, so the view's rectangle goes in once a frame and its other draws name that entry.
+    void ScissorFor(std::uint16_t view) {
+        for (DrawScissor& ds : m_drawScissor) {
+            if (ds.view != view) continue;
+            if (ds.cache == UINT16_MAX) ds.cache = bgfx::setScissor(ds.x, ds.y, ds.w, ds.h);
+            else bgfx::setScissor(ds.cache);
+            return;
+        }
+    }
     std::uint32_t RunFrame() {
         for (const bgfx::ViewId v : m_touch) bgfx::touch(v);
         m_touch.clear();
         if (m_gl) m_guard.Enter();
         const std::uint32_t n = bgfx::frame();
         if (m_gl) m_guard.Leave();
+        for (DrawScissor& ds : m_drawScissor) ds.cache = UINT16_MAX;   // bgfx's table of rectangles is per frame
         m_apiFrame = n;
         for (std::size_t i = 0; i < m_lateReads.size();)
             if (m_lateReads[i].first <= n) { m_lateReads[i] = m_lateReads.back(); m_lateReads.pop_back(); } else ++i;
@@ -1058,6 +1083,8 @@ private:
     std::vector<std::pair<std::uint32_t, std::shared_ptr<std::vector<std::uint8_t>>>> m_lateReads;   // destroyed targets' reads in flight
     bool m_shared = false, m_swapChains = false, m_profiling = false;
     std::vector<bgfx::ViewId> m_touch;   // views set this frame (touched just before bgfx::frame so their clears run)
+    struct DrawScissor { bgfx::ViewId view; std::uint16_t x, y, w, h, cache; };   // cache: bgfx's entry this frame, UINT16_MAX none yet
+    std::vector<DrawScissor> m_drawScissor;   // views whose scissor goes with each draw (they clear: SetView); kept like bgfx keeps a view
     std::uint64_t m_uploadBytes = 0;
     struct GpuResult { std::uint64_t frame = 0; double ms = 0.0; };
     static constexpr std::size_t kGpuRing = 16;

@@ -37,18 +37,19 @@ struct Piece {
     bool unary = false;   // Punct `+ - * &` used as a prefix operator
     bool lineStart = false;  // ... first on its line: `x = x` then `+ 10` may be a sum, so its spacing is kept
     bool condClose = false;  // the `)` that ends the condition of `if (...)`, `while (...)` and the like: a value follows
+    bool loopName = false;   // the `:` after a loop's name (`rows: for ..`, design note 116.2): `name: loop`
 };
 
 bool IsWordStart(char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; }
 bool IsWordChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
 bool IsDigit(char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }
 
-// The operators, longest first (the lexer's own set, plus `+%`, `-%`, `*%` and their `=` forms, which the parser reads
-// from two tokens side by side and which must stay side by side).
-const char* const kOps[] = {"...", "..=", "..", "+%=", "-%=", "*%=", "?\?=", "+%", "-%", "*%", "??", "?.", "->", "=>", "==", "!=", "<=",
-                            ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "+", "-", "*", "/", "%",
-                            "^", "~", "(", ")", "{", "}", "[", "]", "?", ":", ",", ";", ".", "=", "!", "<", ">",
-                            "&", "|", "@"};
+// The operators, longest first (the lexer's own set, plus `+%`, `-%`, `*%` and their `=` forms and `<<=`, `>>=`, `&=`,
+// `|=`, `^=`, which the parser reads from two tokens side by side and which must stay side by side).
+const char* const kOps[] = {"...", "..=", "..", "+%=", "-%=", "*%=", "<<=", ">>=", "?\?=", "&=", "|=", "^=", "+%",
+                            "-%", "*%", "??", "?.", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=",
+                            "-=", "*=", "/=", "%=", "+", "-", "*", "/", "%", "^", "~", "(", ")", "{", "}", "[", "]",
+                            "?", ":", ",", ";", ".", "=", "!", "<", ">", "&", "|", "@"};
 
 bool Scan(const std::string& s, std::vector<Piece>& out, std::string& why) {
     std::size_t i = 0;
@@ -241,7 +242,7 @@ bool EndsValue(const Piece& p) {
 
 bool Binary(const std::string& t) {
     return In(t, {"=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "??", "?\?=", "=>", "->", "|", "^", "/",
-                  "%", "+%", "-%", "*%", "+%=", "-%=", "*%="});
+                  "%", "+%", "-%", "*%", "+%=", "-%=", "*%=", "<<=", ">>=", "&=", "|=", "^="});
 }
 bool MaybeUnary(const std::string& t) { return In(t, {"+", "-", "*", "&"}); }
 // Written spacing kept (see Format.hpp).
@@ -256,6 +257,8 @@ std::string Space(const Piece& a, const Piece& b) {
     if (b.kind == PK::LineComment) return b.gap.empty() ? " " : b.gap;
     if (a.kind == PK::BlockComment || b.kind == PK::BlockComment) return Written(b);
     const bool ap = a.kind == PK::Punct, bp = b.kind == PK::Punct;
+    if (bp && b.loopName) return "";
+    if (ap && a.loopName) return " ";
     if ((ap && Kept(a.text)) || (bp && Kept(b.text))) return Written(b);
     if (ap && bp && a.text == ";" && b.text == ";") return Written(b);  // `for (int i = 0; ; i++)`, `for (;;)`
     if (bp && In(b.text, {")", "]", ",", ";"})) return "";
@@ -317,10 +320,14 @@ std::vector<TokKey> Keys(const std::vector<Token>& toks) {
     for (std::size_t i = 0; i < toks.size(); ++i) {
         const Token& t = toks[i];
         TokKey k{static_cast<int>(t.type), t.text, t.number, t.suffix, t.isLong, i > 0 && toks[i - 1].line == t.line, false};
-        // the pairs the parser joins when they touch: `<<` `>>` `..` `.5` `+%` `-%` `*%` (and `%=`) `@name`
+        // the pairs the parser joins when they touch: `<<` `>>` `..` `.5` `+%` `-%` `*%` (and `%=`) `@name`, and
+        // `<<=` `>>=` `&=` `|=` `^=` (design note 116.1)
         if (i + 1 < toks.size()) {
             const Tok n = toks[i + 1].type;
-            const bool pair = (t.type == Tok::Lt && n == Tok::Lt) || (t.type == Tok::Gt && n == Tok::Gt) ||
+            const bool pair = (t.type == Tok::Lt && (n == Tok::Lt || n == Tok::Le)) ||
+                              (t.type == Tok::Gt && (n == Tok::Gt || n == Tok::Ge)) ||
+                              ((t.type == Tok::BitAnd || t.type == Tok::BitOr || t.type == Tok::BitXor) &&
+                               n == Tok::Assign) ||
                               (t.type == Tok::Dot && (n == Tok::Dot || n == Tok::Number)) ||
                               ((t.type == Tok::Plus || t.type == Tok::Minus || t.type == Tok::Star) &&
                                (n == Tok::Percent || n == Tok::PercentEq)) ||
@@ -391,6 +398,12 @@ FormatResult FormatSource(const std::string& source) {
             prev = &p;
         }
     }
+    // a loop's name: a word first on its line, `:` on that line, then a loop
+    for (std::size_t i = 1; i + 1 < ps.size(); ++i)
+        if (ps[i].kind == PK::Punct && ps[i].text == ":" && ps[i].newlines == 0 && ps[i - 1].kind == PK::Word &&
+            (i == 1 || ps[i - 1].newlines > 0) && !In(ps[i - 1].text, {"default", "case"}) &&
+            ps[i + 1].kind == PK::Word && In(ps[i + 1].text, {"for", "foreach", "while", "do", "repeat"}))
+            ps[i].loopName = true;
     // prefix or binary: `+ - * &` after something that ends a value is binary
     for (std::size_t i = 0; i < ps.size(); ++i)
         if (ps[i].kind == PK::Punct && MaybeUnary(ps[i].text)) {
@@ -528,6 +541,15 @@ void Collect(const std::string& dir, std::vector<std::string>& out) {
 
 }  // namespace
 
+std::vector<std::string> OkayFilesOf(const std::vector<std::string>& inputs) {
+    std::vector<std::string> files;
+    for (const std::string& in : inputs) {
+        if (IsFolder(in)) Collect(in, files);
+        else files.push_back(in);
+    }
+    return files;
+}
+
 int FormatCommand(int argc, char** argv) {
     bool check = false;
     std::vector<std::string> inputs;
@@ -548,11 +570,7 @@ int FormatCommand(int argc, char** argv) {
         std::cerr << "okayscript: fmt needs a file or a folder (okayscript fmt --help)\n";
         return 64;
     }
-    std::vector<std::string> files;
-    for (const std::string& in : inputs) {
-        if (IsFolder(in)) Collect(in, files);
-        else files.push_back(in);
-    }
+    std::vector<std::string> files = OkayFilesOf(inputs);
     int rc = 0, changed = 0, refused = 0;
     for (const std::string& f : files) {
         std::string text;

@@ -1215,11 +1215,38 @@ bool SceneRenderer::DrawDeformedMotion(std::uint16_t view, const visibility::Ite
     auto f = vs.corners.find(go);
     const bool havePrev = f != vs.corners.end() && f->second.frame == vs.lastFrame && f->second.world.size() == world.size();
     const std::vector<float>& prev = havePrev ? f->second.world : world;
+    // Round 8: a Water's look (lit WATER shades its waves per pixel at each point's rest place) travels with its waves'
+    // pattern, not with its corners' heave: the point now at local p showed, last frame, at p - v dt (v the pattern's best
+    // single velocity, waves::PatternFlow; dt the water time between the frames), carried by last frame's model matrix.
+    // Mixed with the corners' own last positions by how much of the pattern that one velocity explains (its coherence: 1
+    // for one wave, where it is exact; a sea running every way keeps more of the heave).
+    const Water* wt = water ? go->GetComponent<Water>() : nullptr;
+    const float waterTime = wt ? wt->WaveTime() : 0.0f;
+    float pat = 0.0f, pdx = 0.0f, pdz = 0.0f;
+    Mat4 prevFromCur;
+    if (wt && havePrev && m_screenSettings.water.patternMotion) {
+        const waves::PatternFlow pf = wt->PatternFlowNow();
+        const float dt = waterTime - f->second.waterTime;
+        if (pf.coherence > 0.0f && std::isfinite(dt) && std::fabs(dt) < 1.0f) {
+            pat = pf.coherence;
+            pdx = pf.vx * dt; pdz = pf.vz * dt;
+            prevFromCur = f->second.model * it.model.Inverse();
+            ++m_stats.waterPatternMotion;
+        }
+    }
     std::vector<float> data(corners * 9);
     for (std::size_t c = 0; c < corners; ++c) {
         const float* v = &m_scratch[c * kFloatsPerVertex];
         for (int k = 0; k < 6; ++k) data[c * 9 + (std::size_t)k] = v[k];   // position, normal
-        for (int k = 0; k < 3; ++k) data[c * 9 + 6 + (std::size_t)k] = prev[c * 3 + (std::size_t)k];
+        float* o = &data[c * 9 + 6];
+        for (int k = 0; k < 3; ++k) o[k] = prev[c * 3 + (std::size_t)k];
+        if (pat > 0.0f) {
+            // Last frame's model applied to (local - pattern shift) = prevFromCur * world - prevModel's 3 x 3 * shift.
+            const Vec4 pw = prevFromCur * Vec4{world[c * 3 + 0], world[c * 3 + 1], world[c * 3 + 2], 1.0f};
+            const Vec4 sh = f->second.model * Vec4{pdx, 0.0f, pdz, 0.0f};
+            const float px[3] = {pw.x - sh.x, pw.y - sh.y, pw.z - sh.z};
+            for (int k = 0; k < 3; ++k) o[k] += (px[k] - o[k]) * pat;
+        }
     }
     VertexLayout L;
     L.Add(Attrib::Position, 3).Add(Attrib::Normal, 3).Add(Attrib::TexCoord1, 3);
@@ -1232,6 +1259,7 @@ bool SceneRenderer::DrawDeformedMotion(std::uint16_t view, const visibility::Ite
     prog.Uniform("u_mModel", it.model.m);
     prog.Uniform("u_mPrevFromCur", id.m);
     prog.Uniform4("u_mEye", eye.x, eye.y, eye.z, 0.0f);
+    prog.Uniform4("u_mMat", 0.0f, 0.0f, 0.0f, 0.0f);   // a surface (w -1 marks the sky: DrawSkyMotion)
     RenderState st;
     st.depth = RenderState::Depth::LessEqual;
     st.cull = RenderState::Cull::None;
@@ -1239,7 +1267,55 @@ bool SceneRenderer::DrawDeformedMotion(std::uint16_t view, const visibility::Ite
     ViewState::PrevCorners& rec = vs.corners[go];
     rec.world = std::move(world);
     rec.frame = m_frame;
+    rec.model = it.model;
+    rec.waterTime = waterTime;
     return true;
+}
+
+// Round 8: the sky's motion. Where the motion pass drew nothing, the sky: a quad over the whole view just inside the far
+// plane (its corners on the frustum's far corners, 0.999 of the way from the eye), each corner's last-frame place the same
+// offset from last frame's eye. So the sky moves on screen by the camera's turning only (a point infinitely far does not
+// shift when the camera moves; at its offset from the eye the projection is that of the direction alone), and the
+// interpolated motion is exact per pixel (the corners' last places map to last frame's clip space linearly). Depth-tested
+// against the opaque scene's motion depth, so it fills only the empty pixels. Alpha 0.25 (motion.okayshader, u_mMat.w -1):
+// below every reader's 0.5 "a surface is here" test (AO, SSR, the contact shadows' history), above TAA's and motion blur's
+// 0.1 "this pixel moves" test.
+void SceneRenderer::DrawSkyMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp, const Vec3& eye,
+                                  const Vec3& prevEye) {
+    if (!m_motionDeformProg.Valid()) return;
+    const Mat4 inv = vp.Inverse();
+    float data[6 * 9];
+    static const float kXY[6][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}};
+    for (int c = 0; c < 6; ++c) {
+        // The far plane's corner (OpenGL clip: z = 1), a little past the view's edge so the jittered quad still covers it.
+        Vec4 q = inv * Vec4{kXY[c][0] * 1.05f, kXY[c][1] * 1.05f, 1.0f, 1.0f};
+        if (std::fabs(q.w) < 1e-12f) return;
+        const Vec3 farPt{q.x / q.w, q.y / q.w, q.z / q.w};
+        const Vec3 off = (farPt - eye) * 0.999f;
+        const Vec3 cur = eye + off, prev = prevEye + off;
+        float* d = &data[c * 9];
+        d[0] = cur.x; d[1] = cur.y; d[2] = cur.z;
+        d[3] = 0.0f; d[4] = 1.0f; d[5] = 0.0f;
+        d[6] = prev.x; d[7] = prev.y; d[8] = prev.z;
+    }
+    VertexLayout L;
+    L.Add(Attrib::Position, 3).Add(Attrib::Normal, 3).Add(Attrib::TexCoord1, 3);
+    if (!m_dev.SetTransientVertices(L, data, 6)) return;
+    PassProgram& prog = m_motionDeformProg;
+    const Mat4 id;
+    prog.Uniform("u_mJitViewProj", jitDevice.m);
+    prog.Uniform("u_mViewProj", vp.m);
+    prog.Uniform("u_mPrevViewProj", prevVp.m);
+    prog.Uniform("u_mModel", id.m);
+    prog.Uniform("u_mPrevFromCur", id.m);
+    prog.Uniform4("u_mEye", eye.x, eye.y, eye.z, 0.0f);
+    prog.Uniform4("u_mMat", 0.0f, 0.0f, 0.0f, -1.0f);
+    RenderState st;
+    st.depth = RenderState::Depth::LessEqual;
+    st.depthWrite = false;
+    st.cull = RenderState::Cull::None;
+    prog.Submit(view, st);
+    m_stats.skyMotion = true;
 }
 
 // The motion pass (mode 0: screen motion and distance) or the surface pass (mode 1: normal and how much it mirrors) of
@@ -1340,6 +1416,7 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
     };
     DrawOpaqueItems(view, m_motionProg[mode], m_motionSkinProg[mode], pick, set, &m_motionInstProg[mode], false, &m_stats.motionDraws,
                     &m_stats.motionInstancedDraws, false, &key);
+    if (mode == 0 && vs.lastFrame && m_screenSettings.skyMotion) DrawSkyMotion(view, jit, vp, prevVp, eye, vs.eye);
 }
 
 void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h,
@@ -2775,21 +2852,43 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     if (m_lightData.Valid()) m_lightData.RectOf(4, ldClouds);
     // ---- the screen shadows (gtao.okayshader MODE 3; docs "Shadows"), before the colour pass: the opaque scene's distances
     // (view kEarlyDistView; the water and the volumetric fog then reuse them), then per pixel the contact shadows toward the
-    // sun and the two strongest local lights that cast shadows, with last frame's AO carried to this frame's pixels, into
-    // one picture lit reads at its own pixel (the screenAo slot: no sampler more). This frame's, so no lag.
-    float contactLightsU[4] = {0, 0, 0, 0};
+    // sun and the strongest local lights that cast shadows (six in an RGBA32F picture, round 8; two where the device cannot
+    // draw RGBA32F), with last frame's AO carried to this frame's pixels, into one picture lit reads at its own pixel (the
+    // screenAo slot: no sampler more). This frame's, so no lag.
+    float contactLightsU[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    bool screenShadowsPacked = false;
     bool screenShadows = false;
     {
         const bool sunRay = sun && sun->type == 0 && sun->castShadows && sun->shadowStrength > 0.0f;
-        int pickL[2] = {-1, -1};
-        float best[2] = {0.0f, 0.0f};
-        for (std::size_t i = 0; i < lights.size(); ++i) {   // the shadowed local lights brightest at the camera
+        // The packed layout needs RGBA32F render targets (gtao.okayshader MODE 3); else the two-lamp RGBA8 one.
+        const int lampsWanted = std::max(0, std::min(m_screenSettings.contactLamps, kContactLamps));
+        bool packedOk = (caps.targetFormats & (1u << (unsigned)TextureFormat::RGBA32F)) != 0 && m_ssPackedOk && lampsWanted > 2;
+        TextureFormat ssFormat = packedOk ? TextureFormat::RGBA32F : TextureFormat::RGBA8;
+        int lampSlots = std::min(lampsWanted, packedOk ? kContactLamps : 2);
+        // The picture: RGBA32F, else (it could not be made: from then on) RGBA8 and two lamps.
+        auto ensureSs = [&]() {
+            if (EnsureFrameTarget(m_dev, m_ssRt, m_ssW, m_ssH, m_ssF, w, h, ssFormat)) return true;
+            if (!packedOk) return false;
+            Log::Warning("[OkayRenderer] screen shadows: no RGBA32F picture (", m_dev.LastError(), "): contact shadows for two lamps");
+            m_ssPackedOk = false;
+            packedOk = false;
+            ssFormat = TextureFormat::RGBA8;
+            lampSlots = std::min(lampSlots, 2);
+            return EnsureFrameTarget(m_dev, m_ssRt, m_ssW, m_ssH, m_ssF, w, h, ssFormat);
+        };
+        int pickL[kContactLamps];
+        float best[kContactLamps];
+        for (int k = 0; k < kContactLamps; ++k) { pickL[k] = -1; best[k] = 0.0f; }
+        for (std::size_t i = 0; i < lights.size(); ++i) {   // the shadowed local lights brightest at the camera, best first
             const LightSample& ls = lights[i];
             if ((ls.type != 1 && ls.type != 2) || !ls.castShadows || ls.shadowStrength <= 0.0f) continue;
             const float d = (ls.pos - eye).Magnitude();
             const float score = (ls.color.x + ls.color.y + ls.color.z) / std::max(d * d, 1.0f);
-            if (score > best[0]) { best[1] = best[0]; pickL[1] = pickL[0]; best[0] = score; pickL[0] = (int)i; }
-            else if (score > best[1]) { best[1] = score; pickL[1] = (int)i; }
+            int at = lampSlots;
+            while (at > 0 && score > best[at - 1]) --at;
+            if (at >= lampSlots) continue;
+            for (int k = lampSlots - 1; k > at; --k) { best[k] = best[k - 1]; pickL[k] = pickL[k - 1]; }
+            best[at] = score; pickL[at] = (int)i;
         }
         const float len = m_screenSettings.contactLength;
         const bool want = m_screenSettings.contactShadows && ShadowsEnabled() && !m_bakingProbe && len > 0.0f && (sunRay || pickL[0] >= 0) &&
@@ -2799,7 +2898,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 if (!k) why = m_screenShadowProg.Error();
                 return k;
             }) &&
-            EnsureFrameTarget(m_dev, m_ssRt, m_ssW, m_ssH, m_ssF, w, h, TextureFormat::RGBA8);
+            ensureSs();
         if (want) {
             DrawLinearDepth(kEarlyDistView, m_fogDepthRt, vp, eye, w, h, 0.0f, true);
             m_distanceEarly = true;
@@ -2817,17 +2916,22 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             p.Uniform4("u_aoTexel", 1.0f / (float)w, 1.0f / (float)h, 0.0f, 0.0f);
             p.Uniform("u_aoViewProj", vp.m);
             p.Uniform("u_aoPrevVP", litAoPrevVp.m);
-            p.Uniform4("u_ssInfo", litAoTex.Valid() ? 1.0f : 0.0f, ssao::kFar, 0.0f, 0.0f);
-            float rays[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+            p.Uniform4("u_ssInfo", litAoTex.Valid() ? 1.0f : 0.0f, ssao::kFar, 0.0f, packedOk ? 1.0f : 0.0f);
+            float rays[4 * (1 + kContactLamps)];
+            std::memset(rays, 0, sizeof rays);
             if (sunRay) { rays[0] = toSun.x; rays[1] = toSun.y; rays[2] = toSun.z; rays[3] = len; }
-            for (int k = 0; k < 2; ++k) {
+            // lit's u_contactLights: [0] xyzw, [1] xy the lamps' places + 1; [1] z the packed layout; [2], [3] strengths.
+            for (int k = 0; k < lampSlots; ++k) {
                 if (pickL[k] < 0) continue;
                 const LightSample& ls = lights[(std::size_t)pickL[k]];
-                rays[4 + k * 4 + 0] = ls.pos.x; rays[4 + k * 4 + 1] = ls.pos.y; rays[4 + k * 4 + 2] = ls.pos.z; rays[4 + k * 4 + 3] = len;
+                float* ray = &rays[4 + k * 4];
+                ray[0] = ls.pos.x; ray[1] = ls.pos.y; ray[2] = ls.pos.z; ray[3] = len;
                 contactLightsU[k] = (float)(pickL[k] + 1);
-                contactLightsU[2 + k] = ls.shadowStrength;
+                contactLightsU[8 + k] = ls.shadowStrength;
             }
-            p.Uniform("u_ssRay", rays, 3);
+            contactLightsU[6] = packedOk ? 1.0f : 0.0f;
+            screenShadowsPacked = packedOk;
+            p.Uniform("u_ssRay", rays, 1 + kContactLamps);
             SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
             SamplerDesc linear; linear.clamp = true;
             p.Texture("dist", m_dev.RenderTargetColor(m_fogDepthRt), nearest);
@@ -2849,11 +2953,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     if (!k) why = m_ssHistProg.Error();
                     return k;
                 }) &&
-                EnsureFrameTarget(m_dev, m_ssHist[0], m_ssHistW[0], m_ssHistH[0], m_ssHistF[0], w, h, TextureFormat::RGBA8) &&
-                EnsureFrameTarget(m_dev, m_ssHist[1], m_ssHistW[1], m_ssHistH[1], m_ssHistF[1], w, h, TextureFormat::RGBA8);
+                EnsureFrameTarget(m_dev, m_ssHist[0], m_ssHistW[0], m_ssHistH[0], m_ssHistF[0], w, h, ssFormat) &&
+                EnsureFrameTarget(m_dev, m_ssHist[1], m_ssHistW[1], m_ssHistH[1], m_ssHistF[1], w, h, ssFormat);
             if (histWanted) {
                 // The history is last frame's, of this size: else this frame starts it again.
-                const bool histOk = m_ssHistValid && m_ssHistFrame + 1 == m_frame && m_ssHistSize[0] == w && m_ssHistSize[1] == h;
+                const bool histOk = m_ssHistValid && m_ssHistFrame + 1 == m_frame && m_ssHistSize[0] == w && m_ssHistSize[1] == h &&
+                                    m_ssHistPacked == packedOk;
                 const int cur = m_ssHistCur ^ 1;
                 ViewDesc hv;
                 hv.target = m_ssHist[cur];
@@ -2865,10 +2970,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 hp.Uniform4("u_aoEye", eye.x, eye.y, eye.z, (float)w / (float)h);
                 hp.Uniform4("u_aoTexel", 1.0f / (float)w, 1.0f / (float)h, 0.0f, 0.0f);
                 hp.Uniform("u_aoPrevVP", m_ssPrevVp.m);
-                hp.Uniform4("u_ssInfo", histOk ? 1.0f : 0.0f, ssao::kFar, std::min(std::max(m_screenSettings.contactHistory, 0.0f), 0.95f), 0.0f);
+                hp.Uniform4("u_ssInfo", histOk ? 1.0f : 0.0f, ssao::kFar, std::min(std::max(m_screenSettings.contactHistory, 0.0f), 0.95f),
+                            packedOk ? 1.0f : 0.0f);
                 hp.Texture("dist", m_dev.RenderTargetColor(m_fogDepthRt), nearest);
                 hp.Texture("ao", m_dev.RenderTargetColor(m_ssRt), nearest);
-                hp.Texture("hist", m_dev.RenderTargetColor(m_ssHist[m_ssHistCur]), linear);
+                // The packed layout is read texel by texel (MODE 4 blends it bilinearly itself, after taking it apart).
+                hp.Texture("hist", m_dev.RenderTargetColor(m_ssHist[m_ssHistCur]), packedOk ? nearest : linear);
                 m_quad.Bind();
                 hp.Submit(kScreenShadowHistView, st);
                 ssOut = m_dev.RenderTargetColor(m_ssHist[cur]);
@@ -2876,6 +2983,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 m_ssHistValid = true;
                 m_ssHistFrame = m_frame;
                 m_ssHistSize[0] = w; m_ssHistSize[1] = h;
+                m_ssHistPacked = packedOk;
                 m_ssPrevVp = vp;
                 m_stats.contactHistory = histOk;
             } else {
@@ -2889,7 +2997,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             litAoTex = ssOut;
             screenShadows = true;
             m_stats.screenContactShadows = true;
-            m_stats.contactLights = (std::uint32_t)((pickL[0] >= 0 ? 1 : 0) + (pickL[1] >= 0 ? 1 : 0));
+            m_stats.contactLights = 0;
+            for (int k = 0; k < lampSlots; ++k) m_stats.contactLights += pickL[k] >= 0 ? 1u : 0u;
+            m_stats.contactPacked = packedOk;
         }
     }
     // y: this frame's screen shadows in the screenAo slot (above), z: tan of the sun's half angle, w: soft shadows by
@@ -3037,7 +3147,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_refract", noRefract);
         Uniform("u_aoInfo", litAoU);
         Uniform("u_aoPrevVP", litAoPrevVp.m);
-        Uniform("u_contactLights", contactLightsU);
+        Uniform("u_contactLights", contactLightsU, 4);
     };
 
     // One item's material: the lit program's properties (uniform okp_<name>) and its pictures. Two items whose
@@ -3155,6 +3265,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Bind("s_envMap", envTex, envSmp);
         Bind("s_lightData", lightDataTex, envSmp);
         SamplerDesc aoSmp; aoSmp.clamp = true; aoSmp.linear = true;
+        // The packed screen shadows (round 8) are read texel by texel: a filtered read would mix the packed numbers.
+        if (!m_refractBound && litAoTex.Valid() && screenShadowsPacked) aoSmp.linear = false;
         // The screen picture slot: the AO picture, or while the see-through items draw the opaque frame's copy (they take
         // no screen AO; the 16 samplers of lit CLUSTERED are all in use).
         Bind("s_screenAo", m_refractBound ? m_dev.RenderTargetColor(m_refractTarget) : (litAoTex.Valid() ? litAoTex : m_white), aoSmp);
@@ -3749,7 +3861,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     }
     if (screenFx) {
         ViewState& vs = m_views[m_viewSlot];
-        vs.vp = vp; vs.w = outW; vs.h = outH; vs.lastFrame = m_frame;
+        vs.vp = vp; vs.eye = eye; vs.w = outW; vs.h = outH; vs.lastFrame = m_frame;
         if ((m_frame % 300u) == 0u)
             for (auto it = vs.models.begin(); it != vs.models.end();)
                 it = m_frame - it->second.frame > 300u ? vs.models.erase(it) : std::next(it);

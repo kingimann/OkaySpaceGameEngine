@@ -1,0 +1,9 @@
+module bad
+
+type A = B
+type B = C
+type C = A
+
+function main() {
+    A x = 1
+}

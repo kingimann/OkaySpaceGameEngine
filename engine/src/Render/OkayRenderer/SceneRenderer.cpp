@@ -3819,10 +3819,14 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             vi.lightCone[k * 4 + 0] = ls.cosOuter; vi.lightCone[k * 4 + 1] = ls.cosInner;
         }
         vi.depthFar = ssao::kFar;
+        vi.shadowsKept = m_stats.cascadesDrawn == 0 && m_stats.localTilesDrawn == 0;   // the shadow cache kept every view
         const RenderTargetHandle o = m_volFog.Apply(postView, m_screenSettings.fog, vi, m_dev.RenderTargetColor(pt.frame),
                                                     m_dev.RenderTargetColor(m_fogDepthRt), w, h,
                                                     hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8);
-        if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.volumetricFog = true; m_stats.screenPasses += (std::uint32_t)m_volFog.LastPasses(); }
+        if (o.Valid()) {
+            pt.frame = o; readFrom = o; m_stats.volumetricFog = true; m_stats.screenPasses += (std::uint32_t)m_volFog.LastPasses();
+            m_stats.volumetricFogKept = m_volFog.LastReused();
+        }
         else Log::Error("[OkayRenderer] volumetric fog: ", m_volFog.Error());
     }
     std::uint16_t postEnd = postView;

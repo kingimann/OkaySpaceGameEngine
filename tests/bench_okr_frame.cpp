@@ -109,7 +109,7 @@ void Run(OkayRenderer& r, const Args& a, const Variant& v) {
                 v.name, isl.meshObjects, fs.draws, st.colorDraws, st.shadowDraws, (st.distanceDraws + st.motionDraws), st.instancedDraws, st.instances,
                 st.shadowViewsDrawn, st.shadowViewsCached, Median(ms), Median(devMs));
     if (!gpuMs.empty()) std::printf("  gpu %.2f ms", Median(gpuMs));
-    std::printf("%s%s%s%s\n", st.volumetricFog ? "  [froxel fog]" : "", st.waterItems ? "  [water]" : "", sc->RayTracingReady() ? "  [ray tracing built]" : "",
+    std::printf("%s%s%s%s\n", st.volumetricFog ? (st.volumetricFogKept ? "  [froxel fog, cells kept]" : "  [froxel fog]") : "", st.waterItems ? "  [water]" : "", sc->RayTracingReady() ? "  [ray tracing built]" : "",
                 st.rtDraws ? "  [traced frame]" : "");
     std::printf("      views: shadow cascades %u, fog-only cascades %u, screen passes %u, post passes %u, traced draws %u (instanced %u), items %u\n",
                 st.cascades, st.fogCascades, st.screenPasses, st.postPasses, st.rtDraws, st.rtInstancedDraws, st.items);

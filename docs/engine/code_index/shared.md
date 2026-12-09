@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 96 headers, 1233 names.
+Back to the [code index](../code_index.md). 96 headers, 1283 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -707,19 +707,19 @@ Back to the [code index](../code_index.md). 96 headers, 1233 names.
 - `HierEyeTip` function, line 237
 - `HierLockTip` function, line 240
 - `HierDragLabel` function, line 246: The text that follows the pointer while rows are dragged.
-- `HierEllipsize` function, line 254: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
-- `HierRange` function, line 268: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
-- `HierClipRange` struct, line 283: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
-- `HierVisibleRange` function, line 287
-- `HierRevealScroll` function, line 303: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
-- `HierDrawAppIcon` function, line 322: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
-- `HierDrawIcon` function, line 562: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
-- `HierDrawPrefabMark` function, line 703: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
-- `HierRowMetrics` struct, line 724: The sizes of a row's right-hand marks (component letters, the problems marker, the padlock and the eye) at a UI scale. At 100%
-- `HierMetrics` function, line 733
-- `HierDrawEye` function, line 775: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
-- `HierDrawLock` function, line 786: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
-- `HierDrawDiag` function, line 798: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
+- `HierEllipsize` function, line 257: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe: never cut inside a character), measured by
+- `HierRange` function, line 273: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
+- `HierClipRange` struct, line 288: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
+- `HierVisibleRange` function, line 292
+- `HierRevealScroll` function, line 308: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
+- `HierDrawAppIcon` function, line 327: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
+- `HierDrawIcon` function, line 567: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
+- `HierDrawPrefabMark` function, line 708: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
+- `HierRowMetrics` struct, line 729: The sizes of a row's right-hand marks (component letters, the problems marker, the padlock and the eye) at a UI scale. At 100%
+- `HierMetrics` function, line 738
+- `HierDrawEye` function, line 780: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
+- `HierDrawLock` function, line 791: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
+- `HierDrawDiag` function, line 803: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
 
 ## `shared/ImGuiDropdown.hpp`
 
@@ -918,8 +918,9 @@ Back to the [code index](../code_index.md). 96 headers, 1233 names.
 - `Rgb` function, line 20
 - `FollowDesignColours` function, line 27
 - `BeginFilled` function, line 38: A bare OkayUI window over (X, Y, W, H) filled with 'fill', with a line along its top edge when 'topLine'. Call UI::End() after,
-- `TabStripResult` struct, line 65: What a click on a tab strip did: the tab clicked (-1 none), the tab to close (its x or a middle click; -1 none), the tab
-- `ParseProgramArgs` function, line 100: A window program's command line: words that do not start with '-' are paths, "--frames N" ends the program after N frames
+- `TabStripResult` struct, line 65: What a click on a tab strip did: the tab clicked (-1 none; also a tab picked in the "N more" list), the tab to close (its x or
+- `TabStripMore` struct, line 69: What a host may add to its tab strip: 'tips' (one line per tab, shown under the pointer: the file's whole path; an empty one
+- `ParseProgramArgs` function, line 137: A window program's command line: words that do not start with '-' are paths, "--frames N" ends the program after N frames
 
 ## `shared/OkayUIFrame.hpp`
 
@@ -1292,13 +1293,14 @@ Back to the [code index](../code_index.md). 96 headers, 1233 names.
 
 ## `shared/ScriptIdeAppImpl.hpp`
 
-- `EngineLanguageOf` function, line 35
-- `FileText` function, line 45
-- `WriteText` function, line 60
-- `Fit` function, line 74
-- `TimeText` function, line 81
-- `Normal` function, line 88
-- `ScriptIdeApp` struct, line 99
+- `EngineLanguageOf` function, line 37
+- `LanguageTitle` function, line 38
+- `FileText` function, line 48
+- `WriteText` function, line 63
+- `Fit` function, line 79: 'text' cut to 'maxW' pixels of the UI font, with "..." (the shared helper: whole characters only, so a name with an accented or
+- `TimeText` function, line 86
+- `Normal` function, line 93
+- `ScriptIdeApp` struct, line 104
 
 ## `shared/ScriptIdeLanguageServer.hpp`
 
@@ -1316,18 +1318,66 @@ Back to the [code index](../code_index.md). 96 headers, 1233 names.
 
 ## `shared/ScriptIdeRows.hpp`
 
-- `FixedRows` struct, line 13
-- `FitFixedRows` function, line 18: 'lineH': the text line's height; 'barH': the menu bar's height (a frame's height), whose text is centred in it.
-- `IdePx` function, line 34: A size written for 100%, at the UI scale 'scale', in whole pixels. At 1 (or a bad scale) it is 'px' itself, unrounded.
-- `IdeSizes` struct, line 41: The Script Editor's fixed sizes at a UI scale. Every default is the size at 100%.
-- `FitIdeSizes` function, line 59: 'codeFontSetting' is View > Larger / Smaller Code Text (10 to 32 px, kept at 100% in the settings file both hosts share).
-- `FindBarRows` struct, line 84: The find bar's rows (Edit > Find / Replace), for fields 'frameH' tall. At 100% in the standalone Script Editor: the fields 5 px down,
-- `FitFindBar` function, line 85
-- `DialogBox` struct, line 100: ---- UI round 12: the Script Editor's dialogs (New Script, Rename, Go to File, the file dialogs, the C# Quick Reference) -----------
-- `FitDialogBox` function, line 101
-- `NewScriptDialogHeight` function, line 119: The New Script dialog's height: 300 px at 100% (340 with the "Also attach it to" box), or what its rows need when they are taller:
-- `SimpleDialogHeight` function, line 135: UI round 13 (audit item 49): a plain dialog's height (the Visual Script editor's Save As, Comment name, "Save changes?"): a line of
-- `DialogListHeight` function, line 148: UI round 13 (audit item 49): how tall a dialog's list may be. It was the box's height 'bh' less 'below' (the room for the rows
+- `FixedRows` struct, line 19
+- `FitFixedRows` function, line 24: 'lineH': the text line's height; 'barH': the menu bar's height (a frame's height), whose text is centred in it.
+- `IdePx` function, line 40: A size written for 100%, at the UI scale 'scale', in whole pixels. At 1 (or a bad scale) it is 'px' itself, unrounded.
+- `IdeSizes` struct, line 47: The Script Editor's fixed sizes at a UI scale. Every default is the size at 100%.
+- `FitIdeSizes` function, line 65: 'codeFontSetting' is View > Larger / Smaller Code Text (10 to 32 px, kept at 100% in the settings file both hosts share).
+- `FindBarRows` struct, line 90: The find bar's rows (Edit > Find / Replace), for fields 'frameH' tall. At 100% in the standalone Script Editor: the fields 5 px down,
+- `FitFindBar` function, line 91
+- `DialogBox` struct, line 106: ---- UI round 12: the Script Editor's dialogs (New Script, Rename, Go to File, the file dialogs, the C# Quick Reference) -----------
+- `FitDialogBox` function, line 107
+- `NewScriptDialogHeight` function, line 125: The New Script dialog's height: 300 px at 100% (340 with the "Also attach it to" box), or what its rows need when they are taller:
+- `SimpleDialogHeight` function, line 141: UI round 13 (audit item 49): a plain dialog's height (the Visual Script editor's Save As, Comment name, "Save changes?"): a line of
+- `DialogListHeight` function, line 154: UI round 13 (audit item 49): how tall a dialog's list may be. It was the box's height 'bh' less 'below' (the room for the rows
+- `TabStripFit` struct, line 175: Which tabs a strip draws and how wide. 'full[i]' is the width tab i wants (its whole label), 'minW' the narrowest a tab may get,
+- `FitTabStrip` function, line 181
+- `RunToolbarFit` struct, line 226: The Script Editor's Run toolbar (the Run as list, Run, Stop at the right of the menu row) in a row 'rowW' wide whose menu words
+- `FitRunToolbar` function, line 227
+- `CaretSide` enum, line 255: Where a box beside the caret goes so that it stays inside the app's rectangle (ax, ay, aw, ah). 'caretX' and 'belowY' are the
+- `CaretPopup` struct, line 256
+- `MoreRowsMark` struct, line 301: The mark at a list's right edge when it holds more rows than it shows: a bar 'trackH' tall stands for all 'total' rows; the part
+- `FitMoreRowsMark` function, line 302
+- `FlowFit` struct, line 321: Items put left to right in lines that wrap (okaypanels::FitsOnLine, the rule of the editor's oked::SameLineIfFits). 'w' are the
+- `FitFlow` function, line 322
+- `FindOptionsFit` struct, line 357: The three find options (Match case, Whole word, Pattern) wherever they are drawn: the find bar, the sidebar's Search page and
+- `FitFindOptions` function, line 358
+- `FindBarFit` struct, line 380: The find bar's first row and what follows it (Edit > Find / Replace), in a bar 'rowW' wide. The row is laid out from the right:
+- `ReplaceRowFit` struct, line 432: The find bar's Replace row in a bar 'rowW' wide: the field ('wantW' wide when there is room) and after it the Replace and
+- `FitReplaceRow` function, line 433
+- `FindBarHeight` function, line 444: The find bar's height with 'lines' rows (FitFindBarRow) and the Replace row under them, from FitFindBar's rows: one row is
+- `FindFilesFit` struct, line 454: Find in Files' first row in the bottom panel, 'rowW' wide inside its margins: the "Find in Files" label ('labelW'), the field,
+- `NoticeBarFit` struct, line 478: A bar with a sentence and buttons (the "changed on disk" bar): as tall as its buttons need ('frameH': a button's height) with
+- `FitNoticeBar` function, line 479
+- `WorkRowFit` struct, line 508: One loading bar's row above the status line, in a strip 'rowW' wide: the row is a field's height ('frameH') and 6 px, never
+- `FitWorkRow` function, line 509
+- `DebugColumnsFit` struct, line 527: The Debugger panel's three boxes (Call stack, Locals, Watch) in a panel 'W' wide with 'H' of height under its head line. Side
+- `FitDebugColumns` function, line 528
+- `StatusLeftRoom` function, line 546: The status line's left text (the notice, or the file and the block the caret is in): the room it really has, from 10 px inside
+- `StatusRightWordFits` function, line 552: Whether one more word, 'wordW' wide and ending at 'rightEnd' (from the line's left), may be drawn on the right side: only while
+- `StatusLeftParts` function, line 557: What the left text shows without a notice: the file and the block the caret is in when both fit (2, 'bothW' is their width);
+- `TipLines` function, line 565: 'text' for a tooltip: lines of at most 'perLine' characters, broken at a space where there is one (a tooltip does not wrap by
+- `DialogInnerWidth` function, line 593: The room a dialog box's rows have: the box okayuiapp::BeginDialog draws for a wanted width 'bw' in an app 'W' wide
+- `LabelledFieldWidth` function, line 600: A field's width in a row 'inner' wide when its label stands after it ('labelW': the widest label of the box's fields, so they
+- `SplitHintLine` function, line 609: A line of hints written as pairs four spaces apart ("Go to File: Ctrl+Shift+N    Find in Files: Ctrl+Shift+F"), for a room
+- `ListRowFit` struct, line 631: One row of a list that names a place (the Problems list, Find results, Uses): a small mark at the left ('mark': the row has
+- `FitListRow` function, line 637
+- `ListMark` enum, line 661: The words of one row of those lists (FitListRow draws them). 'main' comes first, 'right' is the place in full and 'rightShort'
+- `ListRowWords` struct, line 662
+- `ListRowFileName` function, line 664: The file's name without its folders ("Assets/Scripts/Player.okay" gives "Player.okay").
+- `MakeProblemRow` function, line 672: A problem: 'severity' 0 is an error and anything else a warning (the list always called a note a warning, and the status line
+- `MakePlaceRow` function, line 683: A place found by Find in Files or Uses: the line's text without the spaces it starts with comes first, the file and line after.
+- `ListGroupsByFile` function, line 696: Whether a list of places in several files (Find results, Uses, other files' problems) names each file once, on a dim line
+- `HistoryRowText` function, line 705: A Local History row in a list 'room' wide: 'time' is "2025-11-24 16:31:02" and 'label' what the copy is ("saved"). All of it
+- `OutlineRowFit` struct, line 715: The Outline page's row sizes from the text line's height 'lineH' (they were 14 / 14 / 20 / 8 px at every size, so at 150% the
+- `FitOutlineRow` function, line 722
+- `OutlineNameRoom` function, line 734: The room an Outline row's name has: from where it starts ('startX' from the row's left: the pad, a member's indent and
+- `TreeNameRoom` function, line 742: The room a name has in a row of the Files tree: the row's width less its own inset ('inset') and what stands before the name
+- `TidyCutName` function, line 747: A file name cut right after its dot ("Enemy." and "...") reads as four dots: the name's own dot is left out there.
+- `AskOnce` struct, line 755: An answer that costs a look at the disk ("is there a file with this name?"), asked again only when the question changes (a
+- `BreakOutputLine` function, line 775: A line of a program's output in a list 'room' wide: the pieces it is drawn in, one row each (the Output panel wraps; it cut a
+- `CountOf` function, line 808: "1 script", "2 scripts" (the count and the word that goes with it). The editor's own is okaypb::ctx::Plural
+- `CheckAllNotice` function, line 812: The status line after Check All Scripts: "Checked 3 scripts: 2 errors, 1 warning in 2 files" (one of each is said in the
 
 ## `shared/ScriptIdeRunKinds.hpp`
 

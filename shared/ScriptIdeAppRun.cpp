@@ -435,7 +435,12 @@ void ScriptIdeApp::Impl::drawRunPage(float X, float Y, float W, float H, bool mo
     if (UI::Button("Stop##runpage") && !modal) stopRun();
     UI::EndDisabled();
     if (d && d->language == "okayscript" && kindFor(*d) != RunKind::GameScript) {   // a program or module: made into a file
+        // beside Stop while the whole button fits in the page; otherwise on its own row (at the sidebar's first width it was
+        // cut off after 8 px). Its width: its text and the room Stop has around its own text.
+        const UI::Vec2 stopMin = UI::GetItemRectMin(), stopMax = UI::GetItemRectMax();
+        const float buildW = UI::CalcTextWidth("Build") + (stopMax.x - stopMin.x) - UI::CalcTextWidth("Stop");
         UI::SameLine();
+        if (UI::GetCursorScreenPos().x + buildW > X + W - 8) UI::SetCursorScreenPos(UI::Vec2(X + 8, stopMax.y + 4));
         UI::BeginDisabled(proc != nullptr);
         if (UI::Button("Build##runpage") && !modal) buildActive();
         UI::EndDisabled();

@@ -133,7 +133,7 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 0-3 | the sun's cascades in one depth atlas (`PlanShadows`; a cascade nothing in which moved is kept from the last frame and not drawn: the shadow cache, "Shadows: soft by distance, contact shadows, stable cascades, the cache"); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
 | 4-67 | spot / point / area light tiles, one view per tile (kept like the cascades when nothing in them moved), 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame (at most 56 tiles then) 60-61 the water's normals and mirror rays (round 7, `kRtWaterNormalView`, `kRtWaterView`), 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `lit` `WATER` 2, `raytrace` MODE 1 `WATER`, MODE 4, `ddgi` |
 | 68 | in a ray-traced frame first the traces' smoothing (compute, `kRtResolveView`; view 4 until round 6); the opaque scene's full-size distances drawn before the colour pass, when contact shadows run (`kEarlyDistView`; the water and the volumetric fog reuse them that frame; copies of one mesh in one draw since round 7) | `rtresolve`; `lineardepth` (+ `INSTANCED`) |
-| 69 | the screen shadows (`kScreenShadowView`, round 6): per pixel the contact shadows toward the sun and the two strongest shadowed local lights, with last frame's AO carried to this frame's pixels, into the picture lit reads in its screenAo slot (this frame's: no lag) | `gtao` MODE 3 |
+| 69 | the screen shadows (`kScreenShadowView`, round 6): per pixel the contact shadows toward the sun and the six strongest shadowed local lights (round 8: an RGBA32F picture, three lamps a channel; two lamps in RGBA8 where RGBA32F cannot be drawn), with last frame's AO carried to this frame's pixels, into the picture lit reads in its screenAo slot (this frame's: no lag) | `gtao` MODE 3 |
 | 70 | the screen shadows' temporal smoothing (`kScreenShadowHistView`, round 7): last frame's smoothed picture read where each point was, clamped to this frame's 3 x 3 neighbourhood, blended in; lit reads this one | `gtao` MODE 4 |
 | 71-73 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
 | 74 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
@@ -143,7 +143,7 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 81 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
 | 82 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
 | 83 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
-| 84+ | the motion / SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
+| 84+ | the motion / SSR passes (round 8: the motion pass ends with the sky's motion, the camera's turning, where it drew nothing), the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
 | 84+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
 | (after the post chain) | the Water surfaces' own motion into the motion picture (round 6; its depth kept, so what is in front hides them), when TAA runs and motion blur did not draw it already | `motion` (`DEFORMED`) |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
@@ -1708,6 +1708,72 @@ run here). Speed not measured (owner: speed later).
 Written from: the law of reflection and Schlick's Fresnel (as rounds 5 and 6); B. Karis, "High Quality Temporal
 Supersampling" (SIGGRAPH 2014) for the neighbourhood clamp; motion blur's input as the round-6 water motion. Our own code;
 no other project's code read.
+
+## Round 8: the waves' travel in the motion picture, the sky's motion, contact shadows for six lamps (branch `local/okayrenderer-r8`, 2026-12-09)
+
+**Chosen** from round 7's "not done" and the UNFINISHED row (none about speed or Direct3D / Vulkan / Metal checks): the
+water's look smeared by TAA when its waves run (a visible smear on every running sea, the biggest visible gap left in
+the water); the sky not moving in the motion picture when the camera turns (TAA left a trail of the sun and clouds, and
+motion blur never blurred the sky: a camera effect a game shows at once); contact shadows for only two lamps (a room with
+more lamps lost them). Lens flare (not built) was left for a later round: it needs a scene setting, a switch, the editor
+and the saved record, and these three were smaller and closer to work already open.
+
+**What existed** (searched with `grep`: flow, optical, motion, phase speed, sky motion, camera rotation, contactLights, RGBA32F):
+round 6's water motion (`DrawDeformedMotion`: each corner's last world position), the motion pass (`DrawMotion`,
+`motion.okayshader`) leaving the sky empty (alpha 0), TAA and motion blur treating alpha 0 as "does not move", and the
+screen-shadow picture (`gtao` MODE 3 / 4) in RGBA8 with two lamp channels. Extended in place; no second copy.
+
+- **The waves' travelling pattern in the motion picture.** `waves::PatternFlow` / `PatternFlowFit` (`WaterWaves.hpp`):
+  the one sideways velocity that best carries the surface's slopes from one moment to the next, by least squares on the
+  optical-flow constraint over the sum of waves: (sum W k k^T) v = sum W w k with W = A^2 |k|^2 (each wave's slope), a
+  2 x 2 system; exact for one wave (its phase speed along it), with a coherence (the share of the pattern's change it
+  explains; 0 for two equal waves running opposite ways). `Field::Flow()` for the Ocean and Calm styles, `Ocean::Flow()`
+  (both cascades' 8,192 modes, worked out once per spectrum) for Spectrum, `Water::PatternFlowNow()`. In
+  `DrawDeformedMotion` a Water's corner's last-frame place is its place now carried back by v x (the water time between
+  the frames) through last frame's model matrix, mixed with the corner's own last place by the coherence.
+  `WaterSettings::patternMotion` (on), `Stats::waterPatternMotion`.
+- **The sky's motion.** `SceneRenderer::DrawSkyMotion`: at the end of the motion pass a quad over the view just inside
+  the far plane, each corner's last place the same offset from last frame's eye (so its motion is the camera's turning
+  only, exact per pixel), depth-tested so it fills only the empty pixels, written with alpha 0.25: below the 0.5 that AO,
+  SSR and the contact shadows read as "a surface", above the 0.1 that TAA (when no surface is in its 3 x 3) and motion
+  blur now read as "moves". `ScreenSettings::skyMotion` (on), `Stats::skyMotion`, `ViewState::eye`.
+- **Contact shadows for six lamps.** The screen-shadow picture is RGBA32F (`TextureFormat::RGBA32F` added to the device;
+  `Caps::targetFormats`): red the AO, blue the sun, green lamps 1-3 and alpha lamps 4-6, each lamp 8 bits of one whole
+  number (q1 65536 + q2 256 + q3, exact in a 32-bit float). `gtao` MODE 3 marches 7 rays; MODE 4 takes the numbers
+  apart, reads its history texel by texel and blends it bilinearly itself, clamps and blends each lamp, and packs again;
+  lit reads its screenAo slot unfiltered when packed and takes the numbers apart (`u_contactLights[4]`: places, the
+  packed flag, strengths). No sampler added. Where the device cannot draw RGBA32F (or making it fails), the RGBA8 layout
+  with two lamps as before. `ScreenSettings::contactLamps` (6), `Stats::contactPacked`.
+
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb, `okay_renderer_gl`, 630 checks, 0 failures; the "before" numbers
+are the same scenes with the new switch off, which is the old path):
+- One running wave (Ocean style, 4 m), TAA against the same frame without it: still waves 0.97, heave only (before) 12.54,
+  carried by the pattern 4.57; six waves (coherence 0.98): 0.72 / 10.77 / 4.24. CPU: one wave's flow equals its phase
+  speed along it (coherence 1.0000); two opposite waves 0 (coherence 0.0000); the default JONSWAP sea (1.553, 0.007) m/s,
+  coherence 0.878.
+- The camera turning 4 degrees a frame toward the procedural sky's sun, motion blur against a still camera's blurred frame:
+  79 pixels changed by more than 8 grey levels with the sky's motion, 0 without (before); TAA against the frame without it
+  while turning 1.5 degrees a frame: 0.34 with, 1.41 without (still camera 0.67).
+- Six lamps on a ring around a 6 cm cube with no map shadow: behind the cube away from each lamp the floor is darker with
+  contact shadows for all six (6 of 6 darkened by more than 8 grey levels, e.g. 232.0 -> 222.0), 0 of 6 with the two-lamp
+  layout (each strip there gets only a few levels from the two picked lamps); `Stats::contactLights` 6 / 2.
+- Round 7's moved-cube check (the contact shadow's strength on its first frame) is now the mean of four moves: single
+  moves measured 123 to 179 depending on the frame number (the rays' jitter and the 3 x 3 clamp), so adding steps before it
+  made it fail; the mean 157.5 (open floor 208).
+- `PassProgram::AllUnboundDraws()` 0.
+
+**Not done / unverified:** the running waves keep about 4 grey levels of error over still waves under TAA (also with a
+mesh of 256 x 256 cells: still 1.02, heave 6.63, carried 4.45), not explained yet (the view-dependent glints, which do
+not travel with the pattern, are the first suspect; not measured). A spectrum running every way (Phillips, symmetric
+about the wind) has a low coherence and keeps more of the heave. The sky's motion does not include clouds' own drift.
+Contact shadows: at most six lamps (the brightest at the camera), seven rays of 16 steps a pixel (not measured for speed;
+owner: speed later); RGBA32F render targets are not checked on Direct3D, Vulkan or Metal here (bgfx reports them on
+all; the RGBA8 fallback is used where the caps say no). Direct3D, Vulkan, Metal: unverified.
+
+Written from: the optical-flow constraint (brightness constancy, B. Horn and B. Schunck, "Determining Optical Flow",
+1981) and least squares, worked out here for a sum of travelling waves; the deep-water dispersion relation w^2 = g k
+(as round 5); the perspective projection of a direction (a point infinitely far moves only with the camera's turning);
+whole numbers in IEEE 754 single precision (24-bit significand) for the packing. Our own code; no other project's code read.
 
 ## Next: the plan after stage 3 (item 6)
 

@@ -133,6 +133,7 @@ bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
     switch (f) {
         case TextureFormat::RGBA8:    return bgfx::TextureFormat::RGBA8;
         case TextureFormat::RGBA16F:  return bgfx::TextureFormat::RGBA16F;
+        case TextureFormat::RGBA32F:  return bgfx::TextureFormat::RGBA32F;
         case TextureFormat::Depth24: {
             // Depth only (no stencil: nothing here uses one), where the device can draw into it and sample it: 32-bit
             // float, else 24-bit. The float one first so every API keeps the same depth precision (OpenGL on Mesa offers no
@@ -161,7 +162,7 @@ bgfx::TextureFormat::Enum ToBgfx(TextureFormat f) {
 // The colour formats a texture can have (Caps::textureFormats, CreateTextureLevels).
 constexpr TextureFormat kColorFormats[] = {TextureFormat::RGBA8, TextureFormat::RGBA16F, TextureFormat::BC1, TextureFormat::BC2,
                                            TextureFormat::BC3, TextureFormat::BC4, TextureFormat::BC5, TextureFormat::BC6H,
-                                           TextureFormat::BC7};
+                                           TextureFormat::BC7, TextureFormat::RGBA32F};
 
 std::uint64_t SamplerFlags(const SamplerDesc& s) {
     std::uint64_t f = BGFX_SAMPLER_NONE;
@@ -378,6 +379,7 @@ public:
             if (fc & (BGFX_CAPS_FORMAT_TEXTURE_CUBE | BGFX_CAPS_FORMAT_TEXTURE_CUBE_EMULATED)) m_caps.cubeFormats |= bit;
             // Cube render targets: a native cube format the API can also draw into.
             if ((fc & BGFX_CAPS_FORMAT_TEXTURE_CUBE) && (fc & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)) m_caps.cubeTargetFormats |= bit;
+            if ((fc & BGFX_CAPS_FORMAT_TEXTURE_2D) && (fc & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)) m_caps.targetFormats |= bit;
         }
         m_compute.compute = (c->supported & BGFX_CAPS_COMPUTE) != 0;
         m_compute.drawIndirect = (c->supported & BGFX_CAPS_DRAW_INDIRECT) != 0;

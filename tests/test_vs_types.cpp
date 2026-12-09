@@ -740,7 +740,7 @@ entry OnStart 0
         // Every check gives a code: graphs that trip most of them.
         const char* kBad[] = {
             "node 1 OnStart\nnode 2 Print\n",                                                               // event.empty, block.unreached
-            "node 1 OnStart\nentry OnStart 1\nnode 2 Branch\nexec 1 0 2\nnode 3 Time\ndata 2 0 3 0\n",     // wire type
+            "node 1 OnStart\nentry OnStart 1\nnode 2 Branch\nexec 1 0 2\nnode 3 GetPosition\ndata 2 0 3 0\n",  // wire type
             "node 1 OnStart\nentry OnStart 1\nnode 2 GetVar\nnode 3 Print\nexec 1 0 3\ndata 3 0 2 0\n",    // field.required
             "node 1 OnStart\nentry OnStart 1\nnode 2 GetVar hp\nnode 3 Print\nexec 1 0 3\ndata 3 0 2 0\n", // variable.unset
             "node 1 OnStart\nentry OnStart 1\nnode 2 Return\nexec 1 0 2\n",

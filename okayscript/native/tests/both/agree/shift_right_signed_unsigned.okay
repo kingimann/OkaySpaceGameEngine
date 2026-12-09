@@ -1,0 +1,1 @@
+int x = -8; print(x >> 1); unsigned int y = 4294967295; print(y >> 1)

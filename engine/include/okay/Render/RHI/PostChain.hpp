@@ -66,6 +66,7 @@ struct PostChainSettings {
     bool  motionBlur = false;
     float motionShutter = 0.5f;
     float grain = 0.0f, grainSize = 1.0f;
+    float lensFlare = 0.0f;        ///< the lens flare's strength (0: none)
 };
 
 /// The textures one frame of the chain reads and writes (all made by the caller or wrapped from a renderer).

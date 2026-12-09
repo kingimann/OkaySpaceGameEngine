@@ -72,6 +72,16 @@ struct AgentSettings {
     /// The chat's options (Chat.hpp): reply length, custom instructions, which tools are offered (chat only, look only,
     /// look and change; tool groups), effort, temperature, streaming. Fewer tools mean fewer tokens on every request.
     chat::ChatSettings chat;
+    /// What the model is told about the world it builds in (units, axes, the shapes with their sizes, the build - check -
+    /// look - fix loop): the command table's Registry::WorldNotes (EngineRegistrySummary), filled in by the Agent when
+    /// left empty. Sent after the short system prompt whenever tools are offered.
+    std::string worldNotes;
+    /// Pictures (screenshots) kept in the conversation: when more than twice this many are in it, the oldest are
+    /// replaced by a short note so a long build does not send every old picture again with each request (0 = keep all).
+    int keepImages = 4;
+    /// How long one Tick may spend running commands (milliseconds): the rest of a turn's commands run on the next
+    /// ticks, so a turn with many tool calls never holds the editor's frame.
+    double tickBudgetMs = 6.0;
 };
 
 /// One HTTP request and its answer, for AgentTransport.
@@ -270,6 +280,14 @@ public:
     /// saw, so an edited history must not replay it). Returns whether anything changed. Done once, when a follow-up
     /// starts, never in the middle of a reply's tool calls.
     static bool TrimOldResults(json::Value& messages, long long overTokens, int keep);
+    /// The note an old picture is replaced with.
+    static constexpr const char* kRemovedImage = "(earlier picture removed to save tokens; take a new screenshot to look again)";
+    /// If `messages` holds more than 2 * `keep` pictures (image blocks inside tool results), replace all but the newest
+    /// `keep` with kRemovedImage. Returns how many were replaced.
+    static int DropOldImages(json::Value& messages, int keep);
+    /// The system prompt for these settings: the short prompt, the world notes when tools are offered, the chat's own
+    /// instructions.
+    static std::string SystemPrompt(const AgentSettings& s);
     /// `s` cut to `n` bytes (never inside a UTF-8 character), with a note saying how much was cut.
     static std::string CutResult(const std::string& s, std::size_t n);
     static const char* StateName(State s);

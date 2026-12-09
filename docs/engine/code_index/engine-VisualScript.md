@@ -2,7 +2,7 @@
 
 # Code index: engine-VisualScript
 
-Back to the [code index](../code_index.md). 33 headers, 659 names.
+Back to the [code index](../code_index.md). 33 headers, 661 names.
 
 ## `engine/include/okay/VisualScript/ActionGraph.hpp`
 
@@ -719,25 +719,27 @@ Back to the [code index](../code_index.md). 33 headers, 659 names.
 
 ## `engine/include/okay/VisualScript/VsTypes.hpp`
 
-- `NodeSignature` struct, line 17: A node type's pins: whether it has an exec input, then one PinType letter per
-- `SignatureFor` function, line 22: nullptr for an unknown type.
-- `AllNodeTypes` function, line 24: Every node type in the table (the editor's palette, by type name).
-- `ConstType` function, line 26: The type a Const node's typed value has ("3" number, "true" bool, else text).
-- `OutputType` function, line 28: The output type of 'type''s pin 'pin' given the node's text field (Const).
-- `InputType` function, line 29
-- `PinTypeFromName` function, line 32: A pin type from its name as a function signature or a custom node writes it ("Number", "float", "Text", "Vector3",
-- `DeclOutType` function, line 37: Pin types that come from declared variables: Get Var / Get Scene Var / Get Global Var
-- `DeclInType` function, line 38
-- `PinCompatible` function, line 43: Can a value of type 'from' feed an input of type 'to' and mean something?
-- `PinTypeName` function, line 44
-- `ConversionHint` function, line 46: What to use instead when 'from' can't feed 'to' ("" when there's no tip).
-- `FunctionSig` struct, line 52: A visual-script function's signature, written in its Function node's text
-- `ParseFunctionSignature` function, line 58: False (with 'error' saying what's wrong) when 'text' isn't a valid signature.
-- `FunctionNameOf` function, line 60: The function name a signature text starts with (whatever is before '('), trimmed.
-- `VsIssue` struct, line 66: One problem found in a graph. 'node' is the node's id in the file/editor
-- `ValidateGraphText` function, line 77: Check a graph (OkayVS text): wires between pins that don't fit, nodes no
-- `SceneGraphIssue` struct, line 81: Every visual script in a scene, checked. 'object' names the GameObject, 'graph'
-- `ValidateSceneGraphs` function, line 87
+- `IsLayoutLineKind` function, line 19: ---- The kinds of line a .okayvs file has (its first word). One list, read by the game's parser, the checker's key in the
+- `IsGraphLineKind` function, line 24: Every kind of line the game's parser (NodeGraph::Parse) reads without a warning.
+- `NodeSignature` struct, line 32: A node type's pins: whether it has an exec input, then one PinType letter per
+- `SignatureFor` function, line 37: nullptr for an unknown type.
+- `AllNodeTypes` function, line 39: Every node type in the table (the editor's palette, by type name).
+- `ConstType` function, line 41: The type a Const node's typed value has ("3" number, "true" bool, else text).
+- `OutputType` function, line 43: The output type of 'type''s pin 'pin' given the node's text field (Const).
+- `InputType` function, line 44
+- `PinTypeFromName` function, line 47: A pin type from its name as a function signature or a custom node writes it ("Number", "float", "Text", "Vector3",
+- `DeclOutType` function, line 52: Pin types that come from declared variables: Get Var / Get Scene Var / Get Global Var
+- `DeclInType` function, line 53
+- `PinCompatible` function, line 58: Can a value of type 'from' feed an input of type 'to' and mean something?
+- `PinTypeName` function, line 59
+- `ConversionHint` function, line 61: What to use instead when 'from' can't feed 'to' ("" when there's no tip).
+- `FunctionSig` struct, line 67: A visual-script function's signature, written in its Function node's text
+- `ParseFunctionSignature` function, line 73: False (with 'error' saying what's wrong) when 'text' isn't a valid signature.
+- `FunctionNameOf` function, line 75: The function name a signature text starts with (whatever is before '('), trimmed.
+- `VsIssue` struct, line 81: One problem found in a graph. 'node' is the node's id in the file/editor
+- `ValidateGraphText` function, line 96: Check a graph (OkayVS text): wires between pins that don't fit, nodes no
+- `SceneGraphIssue` struct, line 100: Every visual script in a scene, checked. 'object' names the GameObject, 'graph'
+- `ValidateSceneGraphs` function, line 106
 
 ## `engine/include/okay/VisualScript/VsValue.hpp`
 

@@ -11,6 +11,7 @@
 #include "OkayUIAppTestKit.hpp"   // WriteFile, ReadFile, Picture (the apps' tests share them)
 #include "OkayUI_SoftPainter.hpp"
 #include "VisualScriptApp.hpp"
+#include "VisualScriptAppImpl.hpp"   // the canvas's cut (FitAt) and Frame All's readable floor (UI round 22)
 #include "VisualScriptModel.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -964,6 +965,123 @@ int main() {
         app.FinishWork();
         sim.Frames(2, ui);
         CHECK(app.Active().pan.x == panned && app.Active().pan.y == pannedY);
+    }
+
+    // ---- UI round 22 (group 4 of the editor UI audit): the canvas and the Blocks list ----
+    // VS-03: a new graph's starter blocks never overlap, at every Density, at 100% and 150%. VS-04: Frame All on it is readable
+    // (zoom at or above the floor) and keeps its leftmost block on the canvas. Pictures at a narrow window and at 150%.
+    {
+        const float ww[2] = {1000.0f, 700.0f}, hh[2] = {640.0f, 560.0f}, scales[2] = {1.0f, 1.5f};
+        for (int wi = 0; wi < 2; ++wi)
+            for (int si = 0; si < 2; ++si) {
+                vsed::Session() = vsed::VsSession{};
+                const float W = ww[wi], H = hh[wi];
+                Sim sim(W, H);
+                vsapp::VisualScriptApp::Config c = cfg;
+                c.settingsPath.clear();
+                c.idPrefix = "##test_vs_round22";
+                vsapp::VisualScriptApp app(c);
+                app.SetUiScale(scales[si]);
+                auto ui = [&] { app.Frame(0, 0, W, H); };
+                app.NewGraph(true);
+                app.FinishWork();
+                sim.Move(5, H - 5);
+                sim.Frames(2, ui);
+                CHECK(app.Active().g.nodes.size() == 12);
+                for (int d = 0; d < 3; ++d) {
+                    oked::scriptui::SetDensity(d);
+                    app.FrameAll();
+                    sim.Frames(3, ui);
+                    int overlaps = 0;
+                    const auto& ns = app.Active().g.nodes;
+                    for (std::size_t i = 0; i < ns.size(); ++i)
+                        for (std::size_t j = i + 1; j < ns.size(); ++j) {
+                            float a0 = 0, a1 = 0, a2 = 0, a3 = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+                            if (!app.BlockOnScreen(ns[i].id, a0, a1, a2, a3) || !app.BlockOnScreen(ns[j].id, b0, b1, b2, b3)) { ++overlaps; continue; }
+                            if (a0 < b2 && b0 < a2 && a1 < b3 && b1 < a3) {
+                                ++overlaps;
+                                std::cout << "  starter blocks overlap: " << ns[i].type << " and " << ns[j].type << " (density " << d << ")\n";
+                            }
+                        }
+                    CHECK(overlaps == 0);
+                    // Frame All: readable, and the leftmost block (On Start's column) on the canvas
+                    CHECK(app.Active().zoom >= vsapp::detail::FrameAllZoomFloor(scales[si]) - 1e-4f);
+                    int leftmost = -1;
+                    for (const auto& n : ns) if (leftmost < 0 || n.x < app.Active().g.find(leftmost)->x) leftmost = n.id;
+                    float l0 = 0, l1 = 0, l2 = 0, l3 = 0;
+                    CHECK(app.BlockOnScreen(leftmost, l0, l1, l2, l3));
+                    CHECK(l0 >= 0.0f && l1 >= 40.0f && l2 <= W * 0.75f && l3 <= H);
+                    if (d == 0 && std::getenv("OKAY_SHOT_DIR"))
+                        WritePng(std::string(std::getenv("OKAY_SHOT_DIR")) + "/vs_starter_" + std::to_string((int)W) + "_" + std::to_string((int)(scales[si] * 100)) + ".png",
+                                 Picture(sim, 24, 26, 31));
+                }
+                oked::scriptui::SetDensity(0);
+                (void)oked::scriptui::TakeDensityChanged();
+
+                // VS-01, VS-13: the Blocks list scrolls with the wheel (three rows a notch, stopping at both ends); the arrow keys keep
+                // the highlighted row in view; the description under the list follows the row under the pointer
+                app.OpenPalette(0, 0);
+                app.SetPaletteQuery("");
+                sim.Frames(3, ui);
+                const int rows = (int)app.PaletteRows().size();
+                CHECK(rows > 20);
+                CHECK(app.PaletteFirstShown() == 0);
+                const float qx0 = W - 80.0f, qy0 = H * 0.6f;   // a point on the list: the right pane, under its search field and dropdowns
+                sim.Move(qx0, qy0);
+                sim.Frame(ui);
+                sim.wheel = -1.0f; sim.Frame(ui); sim.Frame(ui);
+                CHECK(app.PaletteFirstShown() == 3);
+                sim.wheel = 1.0f; sim.Frame(ui); sim.Frame(ui);
+                CHECK(app.PaletteFirstShown() == 0);
+                sim.wheel = 1.0f; sim.Frame(ui); sim.Frame(ui);
+                CHECK(app.PaletteFirstShown() == 0);   // stops at the top
+                for (int k = 0; k < 400 && app.PaletteFirstShown() < rows; ++k) { sim.wheel = -5.0f; sim.Frame(ui); }
+                const int last = app.PaletteFirstShown();
+                CHECK(last > 0 && last < rows);
+                sim.wheel = -1.0f; sim.Frame(ui); sim.Frame(ui);
+                CHECK(app.PaletteFirstShown() == last);   // stops at the bottom
+                // the keys: the highlighted row (the first) is brought back into view
+                app.OpenPalette(0, 0);
+                sim.Frames(2, ui);
+                CHECK(app.PaletteFirstShown() == 0);
+                for (int k = 0; k < 30; ++k) { sim.Hold(UI::KeyId_Down, true); sim.Frame(ui); sim.Hold(UI::KeyId_Down, false); sim.Frame(ui); }
+                CHECK(app.PaletteHighlight() == 30);
+                CHECK(app.PaletteFirstShown() > 0 && app.PaletteFirstShown() <= 30);
+                if (std::getenv("OKAY_SHOT_DIR"))
+                    WritePng(std::string(std::getenv("OKAY_SHOT_DIR")) + "/vs_blocks_list_" + std::to_string((int)W) + "_" + std::to_string((int)(scales[si] * 100)) + ".png",
+                             Picture(sim, 24, 26, 31));
+            }
+    }
+    // VS-02: a block's words are cut at the size they are drawn. Zoomed out (0.43), a title with room for it is kept whole (the old cut,
+    // measured at the UI font's size, cut it); zoomed in (1.5), a long title ends inside the room before the badge.
+    {
+        Sim sim(400, 200);
+        sim.Frame([&] {
+            const float base = UI::GetFontSize();
+            const std::string title = "On Every Frame";
+            const float small = base * 0.43f, room = vsapp::detail::TextW(small, title.c_str()) + 1.0f;
+            CHECK(vsapp::detail::FitAt(title, room, small) == title);
+            CHECK(vsapp::detail::Fit(title, room) != title);   // what the canvas did before
+            const std::string longTitle = "Set The Speed Of Every Object Named Asteroid";
+            const float big = base * 1.5f, room2 = vsapp::detail::TextW(big, "Set The Speed");
+            const std::string cut = vsapp::detail::FitAt(longTitle, room2, big);
+            CHECK(cut != longTitle && !cut.empty());
+            CHECK(vsapp::detail::TextW(big, cut.c_str()) <= room2 + 0.01f);
+        });
+    }
+    // the Blocks list's scroll rules (VisualScriptSearchNav.hpp): three rows a notch, clamped; a row brought into view moves it the least
+    {
+        namespace sn = vsed::searchnav;
+        CHECK(sn::WheelFirstRow(0, -1.0f, 50, 10) == 3);
+        CHECK(sn::WheelFirstRow(3, 1.0f, 50, 10) == 0);
+        CHECK(sn::WheelFirstRow(0, 2.0f, 50, 10) == 0);
+        CHECK(sn::WheelFirstRow(39, -1.0f, 50, 10) == 40);
+        CHECK(sn::WheelFirstRow(40, -1.0f, 50, 10) == 40);
+        CHECK(sn::WheelFirstRow(0, -1.0f, 5, 10) == 0);   // a list shorter than the room does not scroll
+        CHECK(sn::RevealRow(0, 9, 50, 10) == 0);
+        CHECK(sn::RevealRow(0, 10, 50, 10) == 1);
+        CHECK(sn::RevealRow(20, 5, 50, 10) == 5);
+        CHECK(sn::RevealRow(20, 25, 50, 10) == 20);
     }
 
     // ---- closing the tab on screen with a click inside the frame (crash 9189c5556c2cf192) ----

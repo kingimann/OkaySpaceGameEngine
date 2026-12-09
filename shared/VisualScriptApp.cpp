@@ -741,7 +741,7 @@ void VisualScriptApp::Impl::drawStatus(float X, float Y, float W, float h) {
         int errors = 0, warnings = 0;
         for (const auto& is : s.issues) (is.severity == 0 ? errors : warnings)++;
         char right[160];
-        std::snprintf(right, sizeof right, "%d blocks   %d errors, %d warnings   %d%%", (int)s.g.nodes.size(), errors, warnings, (int)(s.zoom * 100.0f + 0.5f));
+        std::snprintf(right, sizeof right, "%d blocks   %d errors, %d warnings   Zoom %d%%", (int)s.g.nodes.size(), errors, warnings, (int)(s.zoom * 100.0f + 0.5f));
         const float rw = UI::CalcTextWidth(right);
         const float ty = Y + (h - UI::GetTextLineHeight()) * 0.5f;
         dl->AddText(UI::Vec2(X + W - rw - 10, ty), errors ? kError : kDim, right);
@@ -1108,6 +1108,8 @@ void VisualScriptApp::OpenPalette(float worldX, float worldY) {
     m->openPalette(p.x, p.y, worldX, worldY);
 }
 bool VisualScriptApp::PaletteOpen() const { return m->palOpen; }
+int VisualScriptApp::PaletteFirstShown() const { return m->palFirst; }
+int VisualScriptApp::PaletteHighlight() const { return m->palSel; }
 int VisualScriptApp::SideTab() const { return m->palOpen ? 1 : 0; }
 void VisualScriptApp::ShowSideTab(int tab) {
     if (tab == 1 && !m->palOpen) m->openPalette(0, 0, 0, 0), m->palPlaced = false;

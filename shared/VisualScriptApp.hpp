@@ -145,6 +145,9 @@ public:
     /// Browse one topic of the list (as clicking it in the sidebar does): "Custom" lists the project's own nodes. False for no such topic.
     bool ShowPaletteTopic(const std::string& topic);
     std::vector<std::string> PaletteRows() const;
+    /// The list's first row shown (its scroll, in rows: the wheel moves it three a notch) and the highlighted row (as last drawn).
+    int PaletteFirstShown() const;
+    int PaletteHighlight() const;
     std::vector<std::string> PaletteTypes() const;
     bool PickPaletteRow(std::size_t index);
     /// Add a block of `type` at (x, y) as the list does: selected, and wired to the selected block (or the one added last) when

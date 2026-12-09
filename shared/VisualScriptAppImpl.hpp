@@ -10,7 +10,9 @@
 #include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: text cut to a width with an ellipsis
 #include "okay/UI/OkayUI.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -46,6 +48,22 @@ inline void FollowDesignColours() {
 /// `text` cut to `maxW` pixels of the UI font, with an ellipsis.
 inline std::string Fit(const std::string& text, float maxW) {
     return okaypanels::HierEllipsize(text, maxW, [](const std::string& s) { return UI::CalcTextWidth(s.c_str()); });
+}
+/// `t`'s width drawn at `size` pixels: the UI font's own measure scaled (Font::CalcTextSizeA is a fixed-width estimate, too wide for
+/// the proportional UI font, which made blocks wider than their text).
+inline float TextW(float size, const char* t) { const float base = UI::GetFontSize(); return base > 0.0f ? UI::CalcTextWidth(t) * size / base : 0.0f; }
+/// UI round 22 (audit item VS-02): `text` cut to `maxW` pixels of the UI font drawn at `size` pixels (the canvas draws its words at the
+/// zoom's size). Fit measures at the UI font's own size, so on a zoomed-out canvas it cut titles that fitted, and on a zoomed-in one
+/// it let them run under the badge.
+inline std::string FitAt(const std::string& text, float maxW, float size) {
+    return okaypanels::HierEllipsize(text, std::max(0.0f, maxW), [size](const std::string& s) { return TextW(size, s.c_str()); }, "\xE2\x80\xA6", 0.0f);
+}
+/// UI round 22 (audit item VS-04): the smallest zoom Frame All gives (the person's zoom, the one shown), so a block's words are drawn
+/// at least 0.65 of the UI font's size on screen at any UI scale. A graph too big for the canvas at that size keeps its leftmost block
+/// (where the flow starts) in view and the person pans to the rest. Before, the starter graph opened at 43%, too small to read.
+inline float FrameAllZoomFloor(float uiScale) {
+    if (!(uiScale > 0.0f) || !std::isfinite(uiScale)) uiScale = 1.0f;
+    return std::clamp(0.65f / uiScale, 0.28f, 1.2f);
 }
 /// The file name of a path ("Untitled" for none).
 inline std::string FileName(const std::string& path) {
@@ -118,6 +136,10 @@ struct VisualScriptApp::Impl {
     std::map<int, Rect> blockRects;
     std::vector<Plug> plugs;
     Rect canvas;                                  // the canvas's rectangle on screen
+    float eventBannerH = 0.0f;                    // the "Nothing runs yet" banner's bottom below the canvas's top (0: not shown)
+    Rect refuseBox, fixButton;                    // the refused-wire box and its Fix it button as drawn (empty: not shown)
+    int palFirst = 0;                             // the Blocks list's first row shown (its scroll, in rows)
+    int palHover = -1;                            // the Blocks list's row under the pointer (its description shows), -1 none
     float drawnScale = 1.4f;                      // screen pixels per stored unit as drawn (kLayout x zoom x the UI scale)
     float uiScale = 1.0f;                         // the host's UI scale (SetUiScale; 1 in the standalone program)
     float px(float v) const { return okayscriptide::IdePx(v, uiScale); }   // a size written for 100%, at the UI scale

@@ -1691,18 +1691,21 @@ inline std::vector<std::string> VsUsedValueNames(const VsEditGraph& g) {
 // script does, so every node is doing a job. On Start prints that the object is
 // ready; On Update moves it with WASD / the arrow keys at `speed` units a second
 // (Axis x speed x Delta Time on each axis).
+// UI round 22 (audit item VS-03): the places are spaced for the tallest Density (Spacious: a block is about 250 units wide, and Translate
+// with its five plug rows about 250 tall), so no two blocks overlap at any density. Before, Const and Axis X overlapped. Only new graphs
+// change; a saved graph keeps its own places.
 inline void SeedStarterGraph(VsEditGraph& g) {
     g.clear();
     const int start = g.add("OnStart", 40, 40);
-    const int print = g.add("Print", 300, 40);
+    const int print = g.add("Print", 380, 40);
     if (auto* n = g.find(print)) n->pinDefault[0] = "Ready! Move with WASD or the arrow keys";
-    const int update = g.add("OnUpdate", 40, 200);
-    const int move = g.add("Translate", 820, 200);
-    const int speed = g.add("Const", 40, 340);
+    const int update = g.add("OnUpdate", 40, 220);
+    const int move = g.add("Translate", 1060, 220);
+    const int speed = g.add("Const", 40, 400);
     if (auto* n = g.find(speed)) n->arg = "5";
-    const int ax = g.add("AxisX", 40, 440), ay = g.add("AxisY", 40, 540), dt = g.add("DeltaTime", 40, 640);
-    const int mx = g.add("Mul", 300, 380), my = g.add("Mul", 300, 540);
-    const int mxdt = g.add("Mul", 560, 380), mydt = g.add("Mul", 560, 540);
+    const int ax = g.add("AxisX", 40, 600), ay = g.add("AxisY", 40, 760), dt = g.add("DeltaTime", 40, 920);
+    const int mx = g.add("Mul", 380, 560), my = g.add("Mul", 380, 760);
+    const int mxdt = g.add("Mul", 720, 560), mydt = g.add("Mul", 720, 760);
     g.linkExec(start, 0, print);
     g.linkExec(update, 0, move);
     g.linkData(mx, 0, ax, 0);   g.linkData(mx, 1, speed, 0);

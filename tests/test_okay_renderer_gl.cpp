@@ -170,7 +170,9 @@ double LowerDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint
 // whole jitter cycle (the 8 frames after 16 to fill the history). One frame is not enough: a moving picture leans toward
 // the newest frame, which is drawn up to half a pixel off (the jitter), so its error against the frame without jitter
 // swings with the place in the cycle (measured for one running wave: 2.02 to 3.45 over the 8 places), and the place
-// depends on how many frames were drawn before (other steps, pictures saved, a backend that skips steps).
+// depends on how many frames were drawn before (other steps, pictures saved, a backend that skips steps). Each
+// measurement also starts from SceneRenderer::RestartHistory (the jitter cycle at its start, nothing kept from earlier
+// frames), so the same sea gives the same number wherever a step asks (the still seas: 0.85 and 0.48 in both steps).
 // `pattern`: the motion picture carries the waves' travel (round 8); `subTexel`: TaaSettings::subTexel (round 9).
 // `patternItems`: the last TAA frame's count of pattern-carried waters.
 double RunningSeaTaaError(OkayRenderer& r, SceneRenderer& sr, int count, float speed, float move, bool pattern, float subTexel,
@@ -186,6 +188,7 @@ double RunningSeaTaaError(OkayRenderer& r, SceneRenderer& sr, int count, float s
     sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
     const SceneRenderer::ScreenSettings keepS = sr.Screen();
     const float black[4] = {0, 0, 0, 1};
+    sr.RestartHistory();   // the jitter cycle from its start, no history of the frames before: the same numbers wherever a step calls this
     sr.Screen().water.patternMotion = pattern;
     sr.Screen().taa.subTexel = subTexel;
     const int fill = 16, cycle = std::max(sr.Screen().taa.jitterFrames, 1);
@@ -2433,8 +2436,8 @@ int main() {
             // 1.02 / 6.63 / 4.45) is not explained yet (see okay_renderer.md, round 8). Margins: half and 0.6 of the heave's
             // error (llvmpipe gives 0.36 and 0.39), so WARP's slightly different rasterizing of the crests does not tip it.
             // Round 9 (the history's loss between its texels, the foam riding the waves; its own step below), and each
-            // number now the mean over a whole jitter cycle (RunningSeaTaaError): one wave 0.97 / 7.89 / 2.59, six waves
-            // 0.59 / 7.53 / 2.11 (carried: 0.33 and 0.28 of the heave's error).
+            // number now the mean over a whole jitter cycle from a restarted history (RunningSeaTaaError): one wave
+            // 0.85 / 7.90 / 2.59, six waves 0.48 / 7.53 / 2.13 (carried: 0.33 and 0.28 of the heave's error).
             CHECK(carried1 < heave1 * 0.5);
             CHECK(carried6 < heave6 * 0.6);
         }
@@ -6110,77 +6113,119 @@ int main() {
     {
         // A ball of 768 triangles (a tree several levels deep), its top half on a second joint moved 2.5 m along x: the
         // GPU's skinning and level-by-level refit give the same picture as the CPU copy they replace.
-        Scene s{"rt gpu skin"};
-        AddLightFloor(s, 16.0f);
-        GameObject* rig = s.CreateGameObject("Rig");
-        GameObject* hip = s.CreateGameObject("Hip");
-        GameObject* top = s.CreateGameObject("Top");
-        hip->transform->SetParent(rig->transform);
-        top->transform->SetParent(rig->transform);
-        auto* mr = rig->AddComponent<MeshRenderer>();
-        Mesh ball = Mesh::Sphere(0.7f, 16, 24);
-        for (Vec3& v : ball.vertices) v.y += 1.5f;
-        mr->mesh = ball;
-        auto* sk = rig->AddComponent<SkinnedMesh>();
-        sk->bind = ball;
-        sk->jointIdx.assign(ball.vertices.size(), {0, 1, 0, 0});
-        sk->jointWt.assign(ball.vertices.size(), {1.0f, 0.0f, 0.0f, 0.0f});
-        for (std::size_t v = 0; v < ball.vertices.size(); ++v) {
-            const float t = std::min(std::max((ball.vertices[v].y - 1.4f) / 0.2f, 0.0f), 1.0f);   // blended across the middle
-            sk->jointWt[v] = {1.0f - t, t, 0.0f, 0.0f};
-        }
-        sk->joints = {hip->transform, top->transform};
-        sk->inverseBind = {Mat4::Identity(), Mat4::Identity()};
-        GameObject* sun = rtSun(s, 90.0f, 0.0f, 0.1f);
-        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
-        s.renderSettings.skybox = false;
-        const bool gpuSkin = SkinnedMesh::GpuSkinning();
-        SkinnedMesh::GpuSkinning() = r->SupportsGpuSkinning();
+        // The step is run three times, with 0, 3 and 6 other frames drawn before it (what earlier steps do: with
+        // OKAY_TEST_SHOTS set they draw a different number). Its numbers must not depend on that. (Measured with 0 to 7
+        // frames before the fix: 15 to 117 channels against 24 to 75; after it 78 against 90 every time.)
+        struct SkinRun { SceneRenderer::Stats sg, sc; double noise = 0, diff = 0; int bigNoise = 0, big = 0; float under = 0, open = 0;
+                         std::vector<std::uint8_t> gpu; };
         const int W = 160, H = 120;
-        const Vec3 eye{0, 9, 6};
-        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        s.Start();
-        top->transform->localPosition = Vec3{2.5f, 0, 0};
-        s.Update(0.0f);
-        sk->Skin();
-        ApplySceneLight(s);
-        const bool wasOn = ShadowsEnabled();
-        ShadowsEnabled() = true;
-        const float keep = SceneRenderer::RayTracedHistory();
-        SceneRenderer::RayTracedHistory() = 0.0f;   // each picture on its own (no history from the other path)
-        // Two GPU frames first: the trace's noise turns every frame, so their difference is what noise alone gives.
-        std::vector<std::uint8_t> gpu0 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        std::vector<std::uint8_t> gpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        const SceneRenderer::Stats sg = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
-        SceneRenderer::RayTracedGpuSkinning() = false;
-        std::vector<std::uint8_t> cpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        const SceneRenderer::Stats sc = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
-        SceneRenderer::RayTracedGpuSkinning() = true;
-        SceneRenderer::RayTracedHistory() = keep;
-        ShadowsEnabled() = wasOn;
-        SkinnedMesh::GpuSkinning() = gpuSkin;
-        const auto compare = [](const std::vector<std::uint8_t>& x, const std::vector<std::uint8_t>& y, int& big) {
-            double sum = 0.0;
-            big = 0;
-            for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) {
-                const int dd = std::abs((int)x[i] - (int)y[i]);
-                sum += dd;
-                big += dd > 24 ? 1 : 0;
+        auto skinRun = [&](int framesBefore) {
+            SkinRun out;
+            {
+                Scene other{"rt other frames"};
+                AddLightFloor(other, 8.0f);
+                rtSun(other, 60.0f, 20.0f, 0.1f);
+                other.Start(); other.Update(0.0f);
+                ApplySceneLight(other);
+                const Vec3 oe{0, 4, 5};
+                const Mat4 ovp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(oe, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                for (int f = 0; f < framesBefore; ++f) r->RenderScene(other, ovp, oe, W, H, clear);
             }
-            return sum / (double)std::max<std::size_t>(x.size(), 1);
+            // The step starts from a known state: no history of the frames before, the sequences at their start
+            // (SceneRenderer::RestartHistory). Without it the trace's noise and the TAA jitter of the three frames below
+            // are wherever the renderer's frame count stood, and the numbers moved with it (15 to 117 against 24 to 75).
+            if (r->Scene3D()) r->Scene3D()->RestartHistory();
+            Scene s{"rt gpu skin"};
+            AddLightFloor(s, 16.0f);
+            GameObject* rig = s.CreateGameObject("Rig");
+            GameObject* hip = s.CreateGameObject("Hip");
+            GameObject* top = s.CreateGameObject("Top");
+            hip->transform->SetParent(rig->transform);
+            top->transform->SetParent(rig->transform);
+            auto* mr = rig->AddComponent<MeshRenderer>();
+            Mesh ball = Mesh::Sphere(0.7f, 16, 24);
+            for (Vec3& v : ball.vertices) v.y += 1.5f;
+            mr->mesh = ball;
+            auto* sk = rig->AddComponent<SkinnedMesh>();
+            sk->bind = ball;
+            sk->jointIdx.assign(ball.vertices.size(), {0, 1, 0, 0});
+            sk->jointWt.assign(ball.vertices.size(), {1.0f, 0.0f, 0.0f, 0.0f});
+            for (std::size_t v = 0; v < ball.vertices.size(); ++v) {
+                const float t = std::min(std::max((ball.vertices[v].y - 1.4f) / 0.2f, 0.0f), 1.0f);   // blended across the middle
+                sk->jointWt[v] = {1.0f - t, t, 0.0f, 0.0f};
+            }
+            sk->joints = {hip->transform, top->transform};
+            sk->inverseBind = {Mat4::Identity(), Mat4::Identity()};
+            GameObject* sun = rtSun(s, 90.0f, 0.0f, 0.1f);
+            if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+            s.renderSettings.skybox = false;
+            const bool gpuSkin = SkinnedMesh::GpuSkinning();
+            SkinnedMesh::GpuSkinning() = r->SupportsGpuSkinning();
+            const Vec3 eye{0, 9, 6};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            s.Start();
+            top->transform->localPosition = Vec3{2.5f, 0, 0};
+            s.Update(0.0f);
+            sk->Skin();
+            ApplySceneLight(s);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            const float keep = SceneRenderer::RayTracedHistory();
+            SceneRenderer::RayTracedHistory() = 0.0f;   // each picture on its own (no history from the other path)
+            // Two GPU frames first: the trace's noise turns every frame, so their difference is what noise alone gives.
+            std::vector<std::uint8_t> gpu0 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.gpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.sg = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+            SceneRenderer::RayTracedGpuSkinning() = false;
+            std::vector<std::uint8_t> cpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.sc = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+            SceneRenderer::RayTracedGpuSkinning() = true;
+            SceneRenderer::RayTracedHistory() = keep;
+            ShadowsEnabled() = wasOn;
+            SkinnedMesh::GpuSkinning() = gpuSkin;
+            const auto compare = [](const std::vector<std::uint8_t>& x, const std::vector<std::uint8_t>& y, int& big) {
+                double sum = 0.0;
+                big = 0;
+                for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) {
+                    const int dd = std::abs((int)x[i] - (int)y[i]);
+                    sum += dd;
+                    big += dd > 24 ? 1 : 0;
+                }
+                return sum / (double)std::max<std::size_t>(x.size(), 1);
+            };
+            out.noise = compare(gpu0, out.gpu, out.bigNoise);
+            out.diff = compare(out.gpu, cpu, out.big);
+            out.under = Luma(out.gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, -0.35f}));
+            out.open = Luma(out.gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, 2.5f}));
+            return out;
         };
-        int bigNoise = 0, big = 0;
-        const double noise = compare(gpu0, gpu, bigNoise), diff = compare(gpu, cpu, big);
-        const float under = Luma(gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, -0.35f}));
-        const float open = Luma(gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, 2.5f}));
+        const SkinRun first = skinRun(0);
+        const SceneRenderer::Stats& sg = first.sg;
+        const SceneRenderer::Stats& sc = first.sc;
         std::printf("  GPU path: %u mesh(es), %u dispatches, %u deforming; CPU path: %u on the GPU; mean difference %.2f,"
                     " channels off by more than 24: %d (two GPU frames: %.2f, %d); floor under the moved top %.1f, open floor %.1f\n",
-                    sg.rtGpuSkinned, sg.rtSkinDispatches, sg.rtDeforming, sc.rtGpuSkinned, diff, big, noise, bigNoise, under, open);
+                    sg.rtGpuSkinned, sg.rtSkinDispatches, sg.rtDeforming, sc.rtGpuSkinned, first.diff, first.big, first.noise,
+                    first.bigNoise, first.under, first.open);
         CHECK(sg.rayTraced && sc.rayTraced);
         CHECK(sg.rtGpuSkinned == 1 && sg.rtSkinDispatches >= 4 && sc.rtGpuSkinned == 0);
-        CHECK(diff < 1.0 && big <= bigNoise * 2 + 40);   // no more than the frames' own noise
-        CHECK(under < open - 25.0f);
-        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gpu_skin.png", rhitest::FlipRows(gpu.data(), W, H), W, H);
+        CHECK(first.diff < 1.0 && first.big <= first.bigNoise * 2 + 40);   // no more than the frames' own noise
+        CHECK(first.under < first.open - 25.0f);
+        int bigMin = first.big, bigMax = first.big, noiseMin = first.bigNoise, noiseMax = first.bigNoise, over = 0;
+        std::printf("  with 0, 3, 6 other frames drawn before: GPU against CPU / two GPU frames, channels off by more than 24: %d / %d",
+                    first.big, first.bigNoise);
+        for (int before = 3; before <= 6; before += 3) {
+            const SkinRun again = skinRun(before);
+            std::printf(", %d / %d", again.big, again.bigNoise);
+            bigMin = std::min(bigMin, again.big); bigMax = std::max(bigMax, again.big);
+            noiseMin = std::min(noiseMin, again.bigNoise); noiseMax = std::max(noiseMax, again.bigNoise);
+            over += !(again.diff < 1.0 && again.big <= again.bigNoise * 2 + 40);
+        }
+        std::printf("\n  spread: %d to %d against %d to %d; runs over the limit: %d\n", bigMin, bigMax, noiseMin, noiseMax, over);
+        CHECK(over == 0);
+        // From the same start the three runs draw the same frames (a few channels are allowed for a driver that is not
+        // exact from run to run; llvmpipe gives the same numbers every time).
+        CHECK(bigMax - bigMin <= 6 && noiseMax - noiseMin <= 6);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gpu_skin.png", rhitest::FlipRows(first.gpu.data(), W, H), W, H);
     }
 
     TEST_STEP("ray tracing, round 2: a non-caster shows in the mirror; a see-through surface gets the sun's traced shadow");
@@ -7712,7 +7757,9 @@ int main() {
         // and with OKAY_TEST_SHOTS, which draw a different number of frames before this step. Measured on llvmpipe with
         // 0 to 7 frames drawn before the step (the 8 places to start in): moved 2.46 to 2.53 (before: 3.94 to 4.10),
         // running 2.55 to 2.60 (before: 4.11 to 4.26); six waves running 2.11 to 2.14 (before: 4.32 to 4.37); the still
-        // seas 0.71 to 1.15 and 0.45 to 0.77 (16 frames do not quite settle a still picture's history). The checks: a
+        // seas 0.71 to 1.15 and 0.45 to 0.77 (16 frames do not quite settle a still picture's history). Since each
+        // measurement restarts the history and the cycle, one place only: still 0.85 and 0.48, moved 2.51 (before: 3.98),
+        // running 2.59 (before: 4.16), six waves running 2.13 (before: 4.33), the same in every run. The checks: a
         // running wave within 1.3 x + 0.3 of the rigidly moved sea (the waves' own motion adds little now; before round 9
         // the foam added about 0.4), and the history's weighting takes at least a quarter off the error of each (measured:
         // 36 to 40 % off the moved sea and the running wave, half off the six waves). The moved sea's limit was 0.67,

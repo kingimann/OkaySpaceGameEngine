@@ -463,6 +463,7 @@ int main(int argc, char** argv) {
 #include "AnimatorPreview.hpp"          // inspector / graph live preview (not the Animation window's)
 #include "imgui_internal.h" // DockBuilder for the default layout
 #include "okay/UI/OkayUIDock.hpp"   // GetDockTabs: which docked tab is being dragged (its icon is drawn over its neighbours')
+#include "okay/UI/OkayUIPopupFit.hpp"   // SetPopupRowHeight: the right-click menus' row height (UI round 9, audit item 29)
 #include "EditorTabs.hpp"   // panel tabs: saved layouts, presets, Ctrl+Tab order
 #include "SignInGate.hpp"   // the OkaySpace sign-in the editor needs before a project opens
 #include "ModalGuard.hpp"   // one question at a time; undrawn or hidden modals closed or named; clicks that land nowhere logged
@@ -1638,7 +1639,7 @@ ImGuiID g_dockspaceId = 0;       // the main dockspace (so panels can dock into 
 ImGuiID g_sceneDockId = 0;        // the Scene dock node (the demo opens the graph here)
 bool g_scriptAutoPair = true;      // Script Editor: auto-close ( [ { " '
 int  g_scriptTabWidth = 4;         // Script Editor: View > Tab Width (the spaces Tab inserts and a tab character's width)
-int  g_scriptDockReq = 0;        // 0 none, 1 float (undock), 2 dock into center as a tab
+int  g_scriptDockReq = 0;        // 0 none, 1 float (undock), 2 dock into center as a tab, 3 (after 1) size and place the floated window
 bool g_paused = false;           // pause the simulation while staying in Play
 // Visual-script debugger: while a breakpoint is set (or a step is pending) the game
 // tick runs on this fiber, so a breakpoint can freeze it mid-frame and the editor
@@ -3841,6 +3842,12 @@ static void ApplyEditorSpacing() {
     // editor's window, 8 px (times the UI scale) from its edges, so at 150% in a small editor window no close box or button opens off
     // screen. One rule for every floating window (OkayUI's Begin, okay/UI/OkayUIWindowFit.hpp); a window already on screen is not moved.
     OkayUI::SetKeepWindowsOnDisplay(std::round(8.0f * g_uiScaleAll));
+    // UI round 9 (audit item 29): right-click menus' rows are a text line with one spacing step above and below (26 px at 100%), and a
+    // menu taller than the window scrolls (OkayUI's BeginPopup, okay/UI/OkayUIPopupFit.hpp).
+    OkayUI::SetPopupRowHeight(sp.popupRowHeight);
+    // UI round 11 (audit item 41): their padding (and every plain popup's: the Game view's "..." list, the panel switcher, combo lists)
+    // grows with the UI scale: 6 px at 100%, 9 at 150%.
+    OkayUI::SetPopupPadding(sp.popupPadding);
     OkayUI::DockLook look;
     look.seamless = true; look.tabGap = sp.tabGap; look.stripInset = sp.tabInset; look.tabTopGap = sp.tabTopGap; look.tabRightPad = sp.tabRightPad;
     look.tabCloseWidth = sp.tabCloseWidth;
@@ -5191,10 +5198,44 @@ static void DrawMenuSlot(EditorState& ed, const std::string& id) {
     else if (id == "view.rendering") DrawRenderingMenuItems(ed);
     else if (id == "view.layout") DrawLayoutMenuItems();
     else if (id == "edit.appearance") {   // the design picker and the person's options (shared/AppearanceUI.hpp, as the launcher's Settings)
-        ImGui::TextDisabled("Design");
-        bool changed = okayappearance::DesignPicker(560.0f);
-        ImGui::Separator();
-        changed = okayappearance::Customization(560.0f, true, false) || changed;   // no Density row: the editor has one look (UI round 5)
+        // Sized with the UI scale (UI round 10, audit item 37): at 150% the names ran over the cards' bottom edges and "Corner roundness"
+        // into its slider. Taller than the window, the list keeps 8 px clear of its edges and scrolls with a thin bar (audit item 38).
+        // UI round 11 (audit item 43): when the whole list is taller than the window (at 150% in an 800 px window it was about 1350 px),
+        // it shows as two sections under headers, "Design" and "Options", one open at a time, and the cards get smaller (more to a row,
+        // never so small that a name leaves its card) to fit the room. A window with room for everything shows it as before.
+        const float w = UiPx(560.0f), sc = g_uiScaleAll;
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float rowStep = ImGui::GetFrameHeight() + st.ItemSpacing.y;
+        static float s_optH = 0.0f;   // the options' height as last drawn, with the separator above them
+        const float optH = s_optH > 0.0f ? s_optH : 8.0f * rowStep + UiPx(4.0f) + 2.0f * st.ItemSpacing.y + 1.0f;   // 7 rows and Reset
+        const float room = ImGui::GetIO().DisplaySize.y - 16.0f - UiPx(32.0f);   // the list keeps 8 px clear of the top and bottom
+        const float labelH = ImGui::GetTextLineHeight() + st.ItemSpacing.y;
+        const float cardsH = okayappearance::DesignPickerHeight(w, sc) + st.ItemSpacing.y;
+        bool changed = false;
+        if (!okayappearance::AppearanceNeedsSections(room, labelH, cardsH, optH)) {
+            ImGui::TextDisabled("Design");
+            changed = okayappearance::DesignPicker(w, sc);
+            const float y0 = ImGui::GetCursorScreenPos().y;
+            ImGui::Separator();
+            changed = okayappearance::Customization(w, true, false, sc) || changed;   // no Density row: the editor has one look (UI round 5)
+            s_optH = ImGui::GetCursorScreenPos().y - y0;
+        } else {
+            static int s_open = 0;   // the open section: 0 Design, 1 Options, -1 neither
+            ImGui::SetNextItemOpen(s_open == 0);
+            const bool designOpen = ImGui::CollapsingHeader("Design");
+            if (designOpen != (s_open == 0)) s_open = designOpen ? 0 : -1;
+            if (ImGui::IsItemHovered() && !designOpen) ImGui::SetTooltip("The designs (%s now)", OkayUI::design::DesignAt(OkayUI::design::DesignIndexOf(OkayUI::design::Current())).name);
+            if (designOpen) changed = okayappearance::DesignPicker(w, sc, std::max(rowStep, room - 2.0f * rowStep - st.ItemSpacing.y));
+            ImGui::SetNextItemOpen(s_open == 1);
+            const bool optionsOpen = ImGui::CollapsingHeader("Options");
+            if (optionsOpen != (s_open == 1)) s_open = optionsOpen ? 1 : -1;
+            if (ImGui::IsItemHovered() && !optionsOpen) ImGui::SetTooltip("Light or dark, accent colour, corners, UI scale, text size, shadows, motion");
+            if (optionsOpen) {
+                const float y0 = ImGui::GetCursorScreenPos().y;
+                changed = okayappearance::Customization(w, true, false, sc) || changed;
+                s_optH = ImGui::GetCursorScreenPos().y - y0 + 2.0f * st.ItemSpacing.y + 1.0f;   // and the separator it has when not in sections
+            }
+        }
         if (changed) ApplyTheme();
     }
     else if (id.rfind("create.", 0) == 0) DrawCreateSlot(ed, id, nullptr);
@@ -5297,7 +5338,10 @@ void DrawMenuAndToolbar(EditorState& ed) {
     const ImU32 kIconWhite = IM_COL32(255, 255, 255, 235);
     const float tb = ImGui::GetFrameHeight();
     const float bw = tb * 1.7f;                  // transport button width (a real hit target)
-    const float buildW = ImGui::CalcTextSize("Build").x + tb * 0.9f + 10.0f;
+    // The Build button: its box glyph, a gap and the word, laid out by width (UI round 9: the glyph was placed by the button's height and
+    // the word centred with two spaces before it, so at 150% the glyph touched the "B"). EditorLayoutMath.hpp IconLabelRow.
+    const okay::edlayout::IconLabelRow buildRow = okay::edlayout::LayIconLabel(tb * 0.34f, ImGui::CalcTextSize("Build").x, UiPx(10), UiPx(8), UiPx(12));
+    const float buildW = buildRow.width;
     ImGui::SameLine(ImGui::GetWindowWidth() * 0.5f - (bw * 3.0f) * 0.5f);
     {
         ImVec2 gp = ImGui::GetCursorScreenPos();
@@ -5393,13 +5437,14 @@ void DrawMenuAndToolbar(EditorState& ed) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetStyleColorVec4(ImGuiCol_Separator));
-    if (ImGui::Button("  Build", ImVec2(buildW, tb))) g_showBuildGame = true;
-    {   // little hammer-ish box glyph: a package outline
+    if (ImGui::Button("##tbbuild", ImVec2(buildW, tb))) g_showBuildGame = true;
+    {   // little hammer-ish box glyph: a package outline, then the word
         ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
         float s = tb * 0.17f;
-        ImVec2 c(mn.x + tb * 0.45f, (mn.y + mx.y) * 0.5f);
+        ImVec2 c(mn.x + buildRow.iconX + s, (mn.y + mx.y) * 0.5f);
         ImU32 col = ImGui::GetColorU32(ImGuiCol_Text, 0.85f);
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddText(ImVec2(mn.x + buildRow.labelX, std::floor((mn.y + mx.y - ImGui::GetTextLineHeight()) * 0.5f)), ImGui::GetColorU32(ImGuiCol_Text), "Build");
         dl->AddRect(ImVec2(c.x - s, c.y - s * 0.7f), ImVec2(c.x + s, c.y + s), col, 1.0f, 0, 1.4f);
         dl->AddLine(ImVec2(c.x - s, c.y - s * 0.7f), ImVec2(c.x - s * 0.6f, c.y - s * 1.3f), col, 1.4f);
         dl->AddLine(ImVec2(c.x + s, c.y - s * 0.7f), ImVec2(c.x + s * 0.6f, c.y - s * 1.3f), col, 1.4f);
@@ -7432,9 +7477,19 @@ void DrawFileDialogs(EditorState& ed) {
         bctx.androidBuild = [](int then) { s_androidThen = then; };
         bctx.mobile = &g_project.mobile;                   // one set of Android values: Project Settings > Mobile
         bctx.mobileChanged = [] { SaveProjectSettings(); };
-        if (g_buildPlatform == 3) ImGui::TextDisabled("Export a dedicated server:  the game with no window, plus server.cfg and deploy scripts");
-        else ImGui::TextDisabled("Export a standalone game:  <Name>.exe + <Name>_Data/ (scenes, only the assets they use, StreamingAssets, build.json)");
-        ImGui::Spacing();
+        // UI round 9 (audit item 30): when the page columns would be short (150% in a small editor window), this one-line description is
+        // left out and shown as the Platform label's tooltip instead, and its room goes to the columns (EditorLayoutMath.hpp
+        // FitBuildDialog). Decided from last frame's room with the line shown, so it does not flip from frame to frame.
+        static float s_buildIntroH = 0.0f;       // the line and its spacing, as drawn (0: not drawn yet)
+        static bool s_buildIntroHidden = false;  // last frame's choice
+        const char* buildIntro = g_buildPlatform == 3 ? "Export a dedicated server:  the game with no window, plus server.cfg and deploy scripts"
+                                                      : "Export a standalone game:  <Name>.exe + <Name>_Data/ (scenes, only the assets they use, StreamingAssets, build.json)";
+        if (!s_buildIntroHidden) {
+            const float introTop = ImGui::GetCursorPosY();
+            ImGui::TextDisabled("%s", buildIntro);
+            ImGui::Spacing();
+            s_buildIntroH = ImGui::GetCursorPosY() - introTop;
+        }
 
         // ---- Build profiles bar ----------------
         // Save the whole dialog as a named profile and switch between setups.
@@ -7534,6 +7589,7 @@ void DrawFileDialogs(EditorState& ed) {
                 "EXPERIMENTAL, UNVERIFIED. A UWP package folder for an Xbox One in Developer Mode.\n"
                 "Not a native console game, not for publishing, never tested on hardware."};
             ImGui::TextDisabled("Platform");
+            if (s_buildIntroHidden && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", buildIntro);   // the description line, when there is no room for it
             ImGui::SameLine();
             for (int pi = 0; pi < kPlatCount; ++pi) {
                 if (pi) ImGui::SameLine(0, 2);
@@ -7603,9 +7659,17 @@ void DrawFileDialogs(EditorState& ed) {
         // window the estimate is used, so nothing moves there.
         static float s_buildFootRest = 0.0f;   // last frame's footer without its summary box (0: not drawn yet)
         const float bpaneAvail = ImGui::GetContentRegionAvail().y, bpaneLeast = ImGui::GetFrameHeightWithSpacing() * 4.0f;
-        const float bfooter = s_buildFootRest > 0.0f && bpaneAvail - buildFooterH < bpaneLeast ? s_buildFootRest + UiPx(140) : buildFooterH;
-        const okay::edlayout::BuildPaneSplit bsplit = okay::edlayout::SplitBuildPanes(bpaneAvail, bfooter,
-            UiPx(140), ImGui::GetTextLineHeightWithSpacing() * 2.0f + UiPx(12), bpaneLeast);
+        const float bpaneAvailShown = bpaneAvail - (s_buildIntroHidden ? s_buildIntroH : 0.0f);   // as it would be with the description line
+        const float bfooter = s_buildFootRest > 0.0f && bpaneAvailShown - buildFooterH < bpaneLeast ? s_buildFootRest + UiPx(140) : buildFooterH;
+        // UI round 9 (audit item 30): the summary box may shrink to its heading row alone (it scrolls), then the description line goes.
+        const float bsumLeast = ImGui::GetFrameHeight() + UiPx(8);
+        const okay::edlayout::BuildDialogFit bfit = okay::edlayout::FitBuildDialog(bpaneAvailShown, s_buildIntroH, bfooter, UiPx(140), bsumLeast, bpaneLeast);
+        okay::edlayout::BuildDialogFit bsplit = bfit;
+        if (bfit.introHidden != s_buildIntroHidden) {   // the line is above, already drawn or left out: the change shows from next frame
+            const okay::edlayout::BuildPaneSplit now = okay::edlayout::SplitBuildPanes(bpaneAvail, bfooter, UiPx(140), bsumLeast, bpaneLeast);
+            bsplit.pane = now.pane; bsplit.summary = now.summary;
+        }
+        s_buildIntroHidden = bfit.introHidden;
         ImGui::BeginChild("##bnav", ImVec2(UiPx(200), bsplit.pane), ImGuiChildFlags_Borders);
         oked::DrawBuildNav(bctx, s_buildSec);   // search box, pages with a dot when changed
         ImGui::EndChild();
@@ -8621,6 +8685,19 @@ static std::string FitPathEnd(const std::string& where, float maxW) {
     }
     return dots + where.substr(cut);
 }
+// A line that keeps its start: cut at the end with "..." to fit `maxW` (a template's note in the New Project form, UI round 10).
+static std::string FitTextStart(const char* text, float maxW) {
+    if (!text) return std::string();
+    if (ImGui::CalcTextSize(text).x <= maxW) return text;
+    const std::string dots = "\xE2\x80\xA6", all = text;
+    std::size_t keep = all.size();
+    while (keep > 0) {
+        do { --keep; } while (keep > 0 && ((unsigned char)all[keep] & 0xC0) == 0x80);   // one whole character less
+        while (keep > 0 && all[keep - 1] == ' ') --keep;                                // no space before the dots
+        if (ImGui::CalcTextSize((all.substr(0, keep) + dots).c_str()).x <= maxW) break;
+    }
+    return all.substr(0, keep) + dots;
+}
 // Draw the form. True on the frame "Create project" is pressed with a usable plan (f.plan, and the template in f.tpl).
 static bool DrawNewProjectForm(NewProjectForm& f) {
     // the label column: 84 pixels, or the widest label and a gap when the text is bigger (at 150% "Location" ran into its field)
@@ -8689,8 +8766,14 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
     ImGui::Dummy(ImVec2(0, oked::UiPx(6.0f)));
     ImGui::TextDisabled("TEMPLATE");
     // The list takes what is left of the window (the dialog never taller than the editor window, or it would
-    // spill into an OS window of its own), at most 178 px and at least 72; the Create row below needs ~64.
-    const float listH = std::min(178.0f, std::max(72.0f, ImGui::GetMainViewport()->Size.y - 24.0f - ImGui::GetCursorPosY() - 64.0f - 26.0f));   // 26: the Modules line
+    // spill into an OS window of its own), at most 178 px (times the UI scale); the Create row below needs ~64 and the Modules line 26.
+    // At least its first heading and three rows (UI round 10, audit item 36: it was at least 72 px, a heading and one row, so in a
+    // 800 px window the list showed one template at 100% and less than two at 150%).
+    const float lineH = ImGui::GetTextLineHeight();
+    const okay::edlayout::TitleNoteRow rowL = okay::edlayout::LayTitleNoteRow(lineH, 0.0f, g_uiScaleAll);
+    const float listLeast = std::max(UiPx(72.0f), UiPx(2.0f) + lineH + 3.0f * (rowL.h + ImGui::GetStyle().ItemSpacing.y) + 2.0f * ImGui::GetStyle().WindowPadding.y);
+    const float listH = std::min(std::max(UiPx(178.0f), listLeast),
+                                 std::max(listLeast, ImGui::GetMainViewport()->Size.y - 24.0f - ImGui::GetCursorPosY() - UiPx(64.0f) - UiPx(26.0f)));
     ImGui::BeginChild("##nptpl", ImVec2(0, listH), ImGuiChildFlags_Borders);
     {
         const auto& all = okayproj::Templates();
@@ -8701,11 +8784,18 @@ static bool DrawNewProjectForm(NewProjectForm& f) {
             for (int i = 0; i < (int)all.size(); ++i) {
                 if (all[(std::size_t)i].group != g) continue;
                 ImGui::PushID(i);
-                if (ImGui::Selectable("##tpl", f.tpl == i, 0, ImVec2(0, 22))) f.tpl = i;
-                const ImVec2 mn = ImGui::GetItemRectMin();
+                // The row fits its text at every UI scale, and a long name pushes its note right instead of running into it (UI round 10,
+                // audit item 36: rows were a fixed 22 px and notes started at a fixed 196 px). A note too long for the row ends in "...".
+                const okay::edlayout::TitleNoteRow L = okay::edlayout::LayTitleNoteRow(lineH, ImGui::CalcTextSize(all[(std::size_t)i].title).x, g_uiScaleAll);
+                if (ImGui::Selectable("##tpl", f.tpl == i, 0, ImVec2(0, L.h))) f.tpl = i;
+                const bool rowHovered = ImGui::IsItemHovered();
+                const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
                 ImDrawList* dl = ImGui::GetWindowDrawList();
-                dl->AddText(ImVec2(mn.x + 8, mn.y + 3), ImGui::GetColorU32(ImGuiCol_Text), all[(std::size_t)i].title);
-                dl->AddText(ImVec2(mn.x + 196, mn.y + 3), ImGui::GetColorU32(ImGuiCol_TextDisabled), all[(std::size_t)i].blurb);
+                dl->AddText(ImVec2(mn.x + L.titleX, mn.y + L.textY), ImGui::GetColorU32(ImGuiCol_Text), all[(std::size_t)i].title);
+                const float noteRoom = (mx.x - mn.x) - L.noteX - L.titleX;
+                const std::string note = FitTextStart(all[(std::size_t)i].blurb, noteRoom);
+                dl->AddText(ImVec2(mn.x + L.noteX, mn.y + L.textY), ImGui::GetColorU32(ImGuiCol_TextDisabled), note.c_str());
+                if (rowHovered && note != all[(std::size_t)i].blurb) ImGui::SetTooltip("%s", all[(std::size_t)i].blurb);
                 ImGui::PopID();
             }
         }
@@ -9730,16 +9820,18 @@ void DrawHierarchy(EditorState& ed) {
         if (!filter.PathText().empty())
             for (GameObject* g : ed.scene().FindAllByPath(filter.PathText())) pathHits.insert(g);
         int hits = 0;
+        // Room for the type icon before each result's name (as the tree's rows, below; UI round 9).
+        const std::string searchLead((std::size_t)okay::edlayout::LeadSpaces(2.0f + ImGui::GetFontSize() * 0.86f + UiPx(5.0f), ImGui::CalcTextSize(" ").x, 5), ' ');
         for (const auto& up : ed.scene().Objects()) {
             GameObject* go = up.get();
             if (!filter.Matches(*go, &pathHits)) continue;
             ++hits;
             bool sel = ed.IsSelected(go);
             ImGui::PushID(go);
-            const float searchRoom = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("     ").x -
+            const float searchRoom = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(searchLead.c_str()).x -
                                      (ObjectHasDiag(go) ? 28.0f : 6.0f);
             const std::string searchName = EllipsizeToWidth(go->name, searchRoom);
-            if (ImGui::Selectable(("     " + searchName).c_str(), sel)) {
+            if (ImGui::Selectable((searchLead + searchName).c_str(), sel)) {
                 if (ImGui::GetIO().KeyCtrl) ed.ToggleSelect(go);   // add to / remove from the selection
                 else ed.Select(go);
             }
@@ -9758,7 +9850,7 @@ void DrawHierarchy(EditorState& ed) {
                     if (t->gameObject) ppath = t->gameObject->name + (ppath.empty() ? "" : " / ") + ppath;
                 if (!ppath.empty()) {
                     ImVec2 smn = ImGui::GetItemRectMin();
-                    float nx = smn.x + ImGui::CalcTextSize(("     " + searchName).c_str()).x + 12.0f;
+                    float nx = smn.x + ImGui::CalcTextSize((searchLead + searchName).c_str()).x + 12.0f;
                     ImGui::GetWindowDrawList()->AddText(ImVec2(nx, smn.y + 1.0f),
                         ImGui::GetColorU32(ImGuiCol_TextDisabled, 0.75f),
                         ("in " + ppath).c_str());
@@ -9841,6 +9933,10 @@ void DrawHierarchy(EditorState& ed) {
         // folding: top-level objects start open, everything deeper starts
         // closed (a prebuilt UI screen or an imported model no longer floods the list),
         // and selecting an object opens its parents so it's visible (revealSel, above).
+        // The room for the type icon in front of each name: spaces, as many as put the name 5 px (times the UI scale) after the icon's
+        // drawn right edge (HierKindIcon draws within 86% of a font size). UI round 9: five spaces left 2 to 4 px, and at 150% the
+        // icon touched the name.
+        const std::string hierLead((std::size_t)okay::edlayout::LeadSpaces(ImGui::GetFontSize() * 0.86f + UiPx(5.0f), ImGui::CalcTextSize(" ").x, 5), ' ');
         std::function<void(GameObject*)> drawNode = [&](GameObject* node) {
             ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
                                        ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding;   // a frame-tall row
@@ -9886,12 +9982,12 @@ void DrawHierarchy(EditorState& ed) {
             const bool diag = rowShown && ObjectHasDiag(node);
             const float nameRoom = rowShown ? ImGui::GetContentRegionAvail().x
                 - (ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f)
-                - ImGui::CalcTextSize("     ").x
+                - ImGui::CalcTextSize(hierLead.c_str()).x
                 - ImGui::CalcTextSize(tail.c_str()).x
                 - HierNameReserve()
                 - (diag ? HierRowMarks().diagReserve() : 0.0f) : 0.0f;
             const std::string shown = rowShown ? EllipsizeToWidth(node->name, nameRoom) : node->name;
-            bool open = ImGui::TreeNodeEx(node, flags, "     %s%s", shown.c_str(), tail.c_str());
+            bool open = ImGui::TreeNodeEx(node, flags, "%s%s%s", hierLead.c_str(), shown.c_str(), tail.c_str());
             if (shown != node->name && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", node->name.c_str());
             if (dim || prefabRoot) ImGui::PopStyleColor();
             ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
@@ -9907,7 +10003,7 @@ void DrawHierarchy(EditorState& ed) {
             // wider bar drawn here.)
             if (rowShown) {   // badges only where the name leaves room
                 const float labelEnd = rowMin.x + ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f +
-                                       ImGui::CalcTextSize(("     " + shown + tail).c_str()).x + 8.0f;
+                                       ImGui::CalcTextSize((hierLead + shown + tail).c_str()).x + 8.0f;
                 const okaypanels::HierRowMetrics marks = HierRowMarks();
                 if (g_hierNarrow) {   // no eye column: the letters run to the row's end, a set padlock sits there instead
                     const bool locked = node->editorLocked;
@@ -10696,19 +10792,16 @@ void DrawInspector(EditorState& ed) {
     // (EditorLayoutMath.hpp ComputeInspectorMetrics): 34 px rows with 10 px between them at 100%, one label column. Until UI round 5
     // the Inspector always drew with the old Compact numbers (rows the text + 8 px): a setting meant to say Comfortable said 0.
     {
-        const auto im = okay::edlayout::ComputeInspectorMetrics(g_uiScaleAll, ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().x);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(im.itemSpacing.x, im.itemSpacing.y));
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,     ImVec2(im.framePadding.x, im.framePadding.y));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(im.innerSpacing.x, im.innerSpacing.y));
+        // The spacing, padding and the labels on the left, in one column (OkayUI's label column): every field that starts a row has its
+        // label at the left edge and its box where the value column starts, so the boxes line up (round 6). A panel too narrow for both
+        // side by side keeps the plain layout. One function (EditorWidgets.cpp) for this and the plain forms of other windows (round 17).
+        okay::edlayout::InspectorMetrics im;
+        oked::PushInspectorForm(&im);
         g_inspSectionGap = im.sectionGap;
         if (!im.stacked) {   // the value column's width; Begin() set the 65% default
             ImGuiWindow* iw = ImGui::GetCurrentWindow();
             iw->DC.ItemWidthDefault = im.valueWidth; iw->DC.ItemWidth = im.valueWidth;
         }
-        // The labels on the left, in one column (OkayUI's label column): every field that starts a row has its label at the left edge and
-        // its box where the value column starts, so the boxes line up (round 6). A panel too narrow for both side by side keeps the
-        // plain layout (0: off).
-        OkayUI::PushStyleVar(OkayUI::StyleVar_LabelColumn, im.stacked ? 0.0f : im.labelWidth + im.innerSpacing.x);
     }
     oked::DrawPlayModeNote(ed);   // "Changes made here are not saved" while playing
 
@@ -24442,7 +24535,17 @@ static okay::ui2d::Tex SpriteEdTexture(okay::Image& img, okay::ui2d::Tex& tex, i
 // to an SDL texture for a crisp nearest-neighbour preview.
 void DrawSpriteEditor(EditorState& ed) {
     namespace fs = std::filesystem;
+    // UI round 12 (audit item 45): a first size that holds the tool rows and a 32 x 32 canvas at 12x (OkayUI's default for a window
+    // never sized is 320 x 240, which cut the rows at every UI scale)
+    ImGui::SetNextWindowSize(ImVec2(UiPx(720), UiPx(620)), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Sprite Editor", &g_showSpriteEditor)) { ImGui::End(); return; }
+    // the rows below wrap rather than run past the window's right edge (a narrow window, a large UI scale)
+    const float spRight = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    auto spSameLine = [&](float w) {
+        if (okay::edlayout::FitsOnRow(ImGui::GetItemRectMax().x, ImGui::GetStyle().ItemSpacing.x, w, spRight)) { ImGui::SameLine(); return true; }
+        return false;
+    };
+    auto spButtonW = [](const char* label) { return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f; };
     static okay::Image img(32, 32);
     static okay::ui2d::Tex tex = nullptr; static int texW = 0, texH = 0; static bool texDirty = true;
     static float pri[4] = {0.90f, 0.32f, 0.36f, 1.0f};
@@ -24468,10 +24571,10 @@ void DrawSpriteEditor(EditorState& ed) {
     if (ImGui::Button("Clear")) { pushUndo(); img.Fill(okay::Color(0, 0, 0, 0)); texDirty = true; ed.dirty = true; }
     ImGui::SameLine();
     if (ImGui::Button("Undo") && !undo.empty()) { img = undo.back(); undo.pop_back(); texDirty = true; ed.dirty = true; }
-    ImGui::SameLine(); ImGui::TextDisabled("|"); ImGui::SameLine();
+    if (spSameLine(ImGui::CalcTextSize("|").x + ImGui::GetStyle().ItemSpacing.x + UiPx(130))) { ImGui::TextDisabled("|"); ImGui::SameLine(); }
     ImGui::SetNextItemWidth(UiPx(130));
     ImGui::Combo("##spshape", &shape, "Square\0Circle\0Triangle\0Diamond\0Star\0Ring\0Heart\0Rounded Square\0Pentagon\0Hexagon\0");
-    ImGui::SameLine();
+    spSameLine(spButtonW("Fill Shape"));
     if (ImGui::Button("Fill Shape")) { pushUndo(); img.Fill(okay::Color(0, 0, 0, 0)); PaintSpriteShape(img, shape, curCol()); texDirty = true; ed.dirty = true; }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Replace the canvas with the selected shape in the current colour");
 
@@ -24479,7 +24582,7 @@ void DrawSpriteEditor(EditorState& ed) {
     const char* toolNames[4] = {"Pencil", "Eraser", "Fill", "Pick"};
     const char* toolKeys[4]  = {"P", "E", "F", "I"};
     for (int i = 0; i < 4; ++i) {
-        if (i) ImGui::SameLine();
+        if (i) spSameLine(spButtonW(toolNames[i]));
         bool on = (tool == i);
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, AccentCol(0.85f));   // follow the accent theme
         if (ImGui::Button(toolNames[i])) tool = i;
@@ -24497,7 +24600,7 @@ void DrawSpriteEditor(EditorState& ed) {
             img = undo.back(); undo.pop_back(); texDirty = true; ed.dirty = true;
         }
     }
-    ImGui::SameLine(); ImGui::SetNextItemWidth(UiPx(220));
+    spSameLine(ImGui::GetFrameHeight()); ImGui::SetNextItemWidth(ImGui::GetFrameHeight());   // (no inputs: one swatch; it was given 220 px, a gap after it)
     ImGui::ColorEdit4("##spcol", pri, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_NoInputs);
     // Small preset palette.
     static const ImU32 kPal[] = {
@@ -24505,7 +24608,7 @@ void DrawSpriteEditor(EditorState& ed) {
         IM_COL32(245,220,60,255), IM_COL32(90,200,90,255), IM_COL32(60,150,240,255), IM_COL32(150,90,220,255),
         IM_COL32(120,80,50,255), IM_COL32(150,150,160,255), IM_COL32(250,180,200,255), IM_COL32(0,0,0,0) };
     for (int i = 0; i < (int)(sizeof(kPal) / sizeof(kPal[0])); ++i) {
-        ImGui::SameLine();
+        spSameLine(UiPx(16));
         ImVec4 c = ImGui::ColorConvertU32ToFloat4(kPal[i]);
         ImGui::PushID(1000 + i);
         if (ImGui::ColorButton("##pal", c, ImGuiColorEditFlags_AlphaPreview, ImVec2(UiPx(16), UiPx(16)))) { pri[0] = c.x; pri[1] = c.y; pri[2] = c.z; pri[3] = c.w; }
@@ -24651,6 +24754,7 @@ void DrawSpriteEditor(EditorState& ed) {
 }
 
 void DrawUIThemer(EditorState& ed) {
+    ImGui::SetNextWindowSize(ImVec2(UiPx(560), UiPx(560)), ImGuiCond_FirstUseEver);   // UI round 12: not OkayUI's 320 x 240 default
     if (!ImGui::Begin("UI Theme", &g_showUIThemer)) { ImGui::End(); return; }
     oked::DrawUIThemeWindowBody(ed);   // editor/UIRuntimeTools.cpp: 12 looks, roles, apply, save / load
     ImGui::End();
@@ -24799,12 +24903,24 @@ void DrawGameView(EditorState& ed) {
     // The toolbar: the Device dropdown and, with a device picked, its own controls (DeviceEmulator.cpp), else the Screen
     // dropdown; then on / off switches that show their state (ToggleChip); what does not fit the row moves into a "..."
     // menu (PlanToolbar, like the Scene toolbar), so nothing runs off the right edge.
-    const bool devOn = DevEmuToolbar(ed.isPlaying());
+    // With no device the row starts with two dropdowns (Device, Screen). In a narrow Game view at 150% they took the whole row and the
+    // "..." button the switches fold into was past the view's right edge, so Capture mouse, Stats and Physics could not be reached (UI
+    // round 10, audit item 39). Now both give up room by the same factor (never under 96 px, times the UI scale) so "..." stays on the
+    // row; a dropdown that is narrower than its text cuts the text, and its tooltip says what it is. In a wide view nothing changes.
+    char resPv[64]; std::snprintf(resPv, sizeof resPv, "Screen: %s", kGameResPresets[s_aspect].name);
+    float devDropW = UiPx(170.0f), resDropW = std::max(150.0f, ImGui::CalcTextSize(resPv).x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2);
+    if (!DevEmuActive()) {
+        const float sx = ImGui::GetStyle().ItemSpacing.x;
+        const okay::edlayout::SideColumns fit = okay::edlayout::FitSideColumns(ImGui::GetContentRegionAvail().x, devDropW, resDropW, ImGui::GetFrameHeight() + sx, UiPx(96.0f), 2.0f * sx);
+        devDropW = fit.left; resDropW = fit.right;
+        if (ImGui::CalcTextSize(resPv).x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2 > resDropW)   // narrowed: the name alone
+            std::snprintf(resPv, sizeof resPv, "%s", kGameResPresets[s_aspect].name);
+    }
+    const bool devOn = DevEmuToolbar(ed.isPlaying(), devDropW);
     ImGui::SameLine();
     int curW = 0, curH = 0;
     if (!devOn) {
-    char resPv[64]; std::snprintf(resPv, sizeof resPv, "Screen: %s", kGameResPresets[s_aspect].name);
-    ImGui::SetNextItemWidth(std::max(150.0f, ImGui::CalcTextSize(resPv).x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2));
+    ImGui::SetNextItemWidth(resDropW);
     if (BeginDropdown("##gameres", resPv)) {
         for (int i = 0; i < kGameResCount; ++i) {
             if (i == 1 || i == 8 || i == kGameResCustomIdx) ImGui::Separator();  // group: aspects / fixed / custom
@@ -27985,6 +28101,25 @@ int main(int argc, char** argv) {
             // OKAY_UI_DEMO_ANIM=1: give the selection an Animator with a few keys and open
             // the Animation window (screenshots of the timeline).
             if (std::getenv("OKAY_UI_ASSETS") && s_focusFrames == 31) g_showAssetManager = true;
+            // OKAY_UI_PANEL="Sprite Editor,Animator": open those panels (their labels in Window > Panels) and bring them forward
+            // (UI round 12: screenshots of windows no other hook opens).
+            // UI round 16: a label with a comma in it ("Items, Loot & Recipes") is matched whole first, so it opens too.
+            if (const char* pn = std::getenv("OKAY_UI_PANEL"); pn && s_focusFrames > 30 && s_focusFrames < 90) {
+                int npd = 0; const DockPanelDef* pd = DockPanels(npd);
+                auto openPanel = [&](const std::string& name) {
+                    bool hit = false;
+                    for (int i = 0; i < npd; ++i)
+                        if (name == pd[i].label && pd[i].open) { hit = true; *pd[i].open = true; if (s_focusFrames > 32) ImGui::SetWindowFocus(pd[i].window); }
+                    return hit;
+                };
+                std::string all = pn, cur;
+                if (!openPanel(all))
+                    for (char c : all + ",") {
+                        if (c != ',') { cur += c; continue; }
+                        openPanel(cur);
+                        cur.clear();
+                    }
+            }
             // OKAY_UI_SCRIPT=1: give the selection a starter C# script and open the Script
             // Editor; OKAY_UI_VS=1: open the node editor on a small demo graph (screenshots).
             // OKAY_UI_TYPE="text": type it into whatever has focus, a character every 3
@@ -28022,7 +28157,7 @@ int main(int argc, char** argv) {
             if (const char* pop = std::getenv("OKAY_UI_IDE_POPUP"); pop && s_focusFrames == 75) {
                 ImGui::SetWindowFocus("Script Editor");
                 const std::string p = pop;
-                ScriptEditorDemo(p);   // quickopen | palette | search | rename | quickfix
+                ScriptEditorDemo(p);   // quickopen | palette | search | rename | quickfix | quickref
             }
             // OKAY_UI_SCRIPT=open: the selection's own script; =lua: a Lua starter script; =luaerr: a Lua
             // script with a syntax error and a misspelled engine name (the checks, in screenshots).
@@ -28254,6 +28389,8 @@ int main(int argc, char** argv) {
                 okay::editor::vsed::State().frameAll = true;
                 g_showVisualScript = true;
             }
+            // OKAY_UI_VS_POPUP=open|saveas|prompt|rename|recipes|templates: open that Visual Script dialog (UI round 13 screenshots).
+            if (const char* vp = std::getenv("OKAY_UI_VS_POPUP"); vp && s_focusFrames == 60) VisualScriptAppDemoDialog(vp);
             if (const char* tp = std::getenv("OKAY_UI_VSTPL"); tp && std::strcmp(tp, "picker") == 0 && s_focusFrames == 55) {
                 g_showVisualScript = true;
                 okay::editor::vsed::State().openTemplates = true;
@@ -28389,6 +28526,8 @@ int main(int argc, char** argv) {
                     okay::editor::vsed::State().frameAll = true;
                 }
                 okay::editor::vsed::State().frameAll = true;
+                // OKAY_UI_VSSEL=1: select the Say Text block, so its "What is this?" card shows (UI round 16 screenshots)
+                if (std::getenv("OKAY_UI_VSSEL")) { okay::editor::vsed::State().sel = {pr}; okay::editor::vsed::State().selected = pr; }
                 g_showVisualScript = true;
             }
             // OKAY_UI_CHARMODEL=model.glb: a Third Person player wearing that model,
@@ -28442,22 +28581,9 @@ int main(int argc, char** argv) {
                         // A small sample machine from the model's clips (screenshots).
                         auto* mx = r->GetComponent<ModelAnimator>();
                         if (mx && mx->ClipCount() >= 3) {
-                            using SM = AnimStateMachine;
                             auto names = mx->ClipNames();
-                            asmx->params = {{"speed", 0}, {"jump", 2}, {"grounded", 1}};
-                            SM::State idle; idle.name = "Idle"; idle.clip = names[0]; idle.nx = 20; idle.ny = 130;
-                            idle.ikCurve = {{0.0f, 1.0f}, {0.45f, 0.2f}, {1.0f, 1.0f}};
-                            SM::State move; move.name = "Locomotion"; move.blendTree = true; move.blendParam = "speed";
-                            move.motions = {{names[0], 0.0f}, {names[1], 1.5f}, {names[2], 5.0f}}; move.nx = 300; move.ny = 130;
-                            SM::State jump; jump.name = "Jump"; jump.clip = names[2]; jump.loop = false; jump.nx = 300; jump.ny = 10;
-                            jump.ikWeight = 0.0f; jump.enterEvent = "jump"; jump.exitEvent = "land";
-                            SM::Transition t1; t1.to = "Locomotion"; t1.cond = SM::Cond::FloatGreater; t1.param = "speed"; t1.value = 0.1f;
-                            SM::Transition t2; t2.to = "Idle"; t2.cond = SM::Cond::FloatLess; t2.param = "speed"; t2.value = 0.1f;
-                            SM::Transition t3; t3.to = "Locomotion"; t3.cond = SM::Cond::BoolTrue; t3.param = "grounded";
-                            t3.hasExitTime = true; t3.exitTime = 0.8f; t3.offset = 0.25f;
-                            SM::Transition any; any.to = "Jump"; any.cond = SM::Cond::Trigger; any.param = "jump";
-                            idle.transitions = {t1}; move.transitions = {t2}; jump.transitions = {t3};
-                            asmx->states = {idle, move, jump}; asmx->anyState = {any}; asmx->entry = "Idle";
+                            FillSampleAnimGraph(*asmx, names[0], names[1], names[2], names[2]);
+                            asmx->states[0].ikCurve = {{0.0f, 1.0f}, {0.45f, 0.2f}, {1.0f, 1.0f}};
                         }
                     }
                 }

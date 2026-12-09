@@ -79,9 +79,11 @@ void ForEachUse(const okaycodegen::Global& g, F&& use) {
 }
 
 // Keep only the functions and data reachable from the roots: every global symbol, the names `root` says yes to, and
-// the bodies of `export "C"` functions (OkayCodegen's C entries call them from outside the module).
+// the bodies of `export "C"` functions (OkayCodegen's C entries call them from outside the module). For an executable
+// (`executable`), whose functions are all global symbols but which nothing outside calls, only the functions `root`
+// names are roots, and every data item is kept (the code generator fills some by name, such as the trace table).
 template <class Root>
-void KeepReachable(okaycodegen::Module& m, Root root) {
+void KeepReachable(okaycodegen::Module& m, Root root, bool executable = false) {
     std::map<std::string, const okaycodegen::Function*> funcs;
     std::map<std::string, const okaycodegen::Global*> globals;
     for (const okaycodegen::Function& f : m.funcs) funcs[f.name] = &f;
@@ -92,9 +94,10 @@ void KeepReachable(okaycodegen::Module& m, Root root) {
         if (seen.insert(n).second) work.push_back(n);
     };
     for (const okaycodegen::Function& f : m.funcs)
-        if (!f.localSym || root(f.name) || StartsWith(f.name, okaycodegen::x64::kExportBodyPrefix)) reach(f.name);
+        if ((!f.localSym && !executable) || root(f.name) || StartsWith(f.name, okaycodegen::x64::kExportBodyPrefix))
+            reach(f.name);
     for (const okaycodegen::Global& g : m.globals)
-        if (!g.localSym && (g.name.empty() || g.name[0] != '.')) reach(g.name);
+        if (executable || (!g.localSym && (g.name.empty() || g.name[0] != '.'))) reach(g.name);
         else if (root(g.name)) reach(g.name);
     while (!work.empty()) {
         std::string n = work.back();
@@ -187,6 +190,12 @@ void PruneRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::
     for (const GlobalInfo& gi : p.globals)
         if (systems.count(gi.module)) roots.insert(gi.symbol);
     KeepReachable(m, [&](const std::string& name) { return roots.count(name) != 0; });
+}
+
+void PruneExecutable(okaycodegen::Module& m) {
+    // main, and the compiler's own functions (__okay_*: global initializers and finalizers the start code calls, the
+    // operating system layer and stand-ins of windows-x64 that the program writer calls by name)
+    KeepReachable(m, [](const std::string& name) { return name == "main" || StartsWith(name, "__okay"); }, true);
 }
 
 void FinishRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::string>& systems,

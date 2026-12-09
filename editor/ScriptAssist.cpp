@@ -22,7 +22,7 @@ namespace oked {
 // the app. Opened from Help > Scripting Reference or the Script Editor's Docs.
 void DrawScriptDocs() {
     if (!g_showScriptDocs) return;
-    ImGui::SetNextWindowSize(ImVec2(680, 720), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(680.0f, 720.0f);   // UI round 17: grows with the UI scale, inside the editor window (audit item 68)
     if (!ImGui::Begin("Scripting Reference", &g_showScriptDocs)) { ImGui::End(); return; }
 
     auto header = [](const char* s) {

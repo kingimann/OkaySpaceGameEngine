@@ -1283,7 +1283,6 @@ public function QueryDns(string_view name, Address server, long ms) -> List<Addr
     List<Address> out = List<Address>()
     UdpSocket u = try BindUdp(if (server.family == 6) Any6(0) else Any4(0))
     u.SetTimeout(ms)
-    bool exists = false
     for (unsigned long pass = 0; pass < 2; pass++) {
         unsigned short type = if (pass == 0) dns.kTypeA else dns.kTypeAaaa
         unsigned short id = NextId()
@@ -1317,7 +1316,6 @@ public function QueryDns(string_view name, Address server, long ms) -> List<Addr
         if (reply.rcode != 0) {
             throw NetError.BadReply
         }
-        exists = true
         List<string> raw = List<string>()
         dns.AddressesFor(reply, name, type, ref raw)
         for (unsigned long i = 0; i < raw.Length(); i++) {

@@ -6,7 +6,8 @@
 // of the areas, 1 / |det dQ/dP| for the landing point Q of the surface point P, P taken as Q moved back by the offset at Q
 // and the derivatives by central differences. The surface normals come from the waves themselves: the Gerstner waves in
 // u_cauWave (MODE 0) or the FFT ocean's slopes in `ocean` (MODE 1, ocean.okayshader's records; the sideways shift is left
-// out here). Written as r = brightness / 4 (1 on flat water is 0.25). Our own code.
+// out here). Written as r = brightness / 4 (1 on flat water is 0.25). Each water a frame has its own tile of a 2 x 2 atlas
+// (u_cauTile: the full-screen quad shrunk onto the tile; v_uv stays the tile's own 0..1). Our own code.
 shader "Okay/Caustics";
 program;
 define MODE = 0;
@@ -20,11 +21,12 @@ uniform vec4 u_cauSun;       // xyz toward the sun in the water's space, w the b
 uniform vec4 u_cauInfo;      // x time, y waves (MODE 0), z the derivative step (metres), w N (MODE 1)
 uniform vec4 u_cauSize;      // MODE 1: x cascade 0's square, y cascade 1's, z cascades
 uniform vec4 u_cauWave[16];  // MODE 0: per wave (dir x, dir z, k, amplitude), (omega, phase, Q, 0)
+uniform vec4 u_cauTile;      // the tile of the atlas this water's picture goes to: xy its centre in clip space, z its scale (0.5)
 buffer ocean read;           // MODE 1
 
 vertex {
     v_uv = a_position * 0.5 + 0.5;
-    clip = vec4(a_position, 0.0, 1.0);
+    clip = vec4(a_position * u_cauTile.z + u_cauTile.xy, 0.0, 1.0);
 }
 fragment {
     vec2 uv = vec2(v_uv.x, u_uvFlip.x > 0.5 ? 1.0 - v_uv.y : v_uv.y);

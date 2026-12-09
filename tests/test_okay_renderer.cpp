@@ -713,11 +713,17 @@ int main() {
                 SunAndStart(many);
                 const Vec3 eye{0, 6, 8};
                 const Mat4 vp = TestView(eye);
+                // With the contact shadows' distance pre-pass on (round 7: its copies are instanced too; round 6 had to turn
+                // it off here, as it drew the items one by one).
+                if (sc) sc->Screen().contactShadows = true;
                 CHECK(r->RenderScene(many, vp, eye, 64, 48, clear) != nullptr);
                 if (sc) {
                     const SceneRenderer::Stats& st = sc->LastStats();
-                    std::printf("  items %u: colour draws %u, shadow draws %u, instanced draws %u, copies %u\n",
-                                st.items, st.colorDraws, st.shadowDraws, st.instancedDraws, st.instances);
+                    std::printf("  items %u: colour draws %u, shadow draws %u, instanced draws %u, copies %u; contact shadows %d,"
+                                " distance draws %u (%u instanced)\n", st.items, st.colorDraws, st.shadowDraws, st.instancedDraws,
+                                st.instances, (int)st.screenContactShadows, st.distanceDraws, st.distanceInstancedDraws);
+                    CHECK(st.screenContactShadows);
+                    CHECK(st.distanceDraws == 1 && st.distanceInstancedDraws == 1);   // the 24 copies' distances in one draw
                     CHECK(st.items == 24);
                     CHECK(st.colorDraws == 1);                 // all 24 in one draw
                     CHECK(st.instancedDraws >= 2);             // the colour pass and at least one cascade
@@ -742,27 +748,28 @@ int main() {
                 sc->Screen().ao = sc->Screen().aoHorizon = true;
                 const Mat4 ivp = Mat4::Perspective(60.0f, 16.0f / 9.0f, 0.1f, 500.0f) * Mat4::LookAt(info.eye, info.lookAt, Vec3{0, 1, 0});
                 SceneRenderer::Stats st{};
+                auto passDraws = [&]() { return sc->LastStats().distanceDraws + sc->LastStats().motionDraws; };
                 for (int f = 0; f < 3; ++f) {   // the third frame: every object has a last frame in this view
                     CHECK(r->RenderScene(isl, ivp, info.eye, 160, 90, clear) != nullptr);
                     st = sc->LastStats();
                 }
                 std::printf("  island: %d mesh objects, items %u, colour draws %u, distance and motion draws %u, screen passes %u, "
-                            "device draws %u\n", info.meshObjects, st.items, st.colorDraws, st.passDraws, st.screenPasses, dev->LastFrame().draws);
+                            "device draws %u\n", info.meshObjects, st.items, st.colorDraws, passDraws(), st.screenPasses, dev->LastFrame().draws);
                 CHECK(st.items >= 350);
                 CHECK(st.screenPasses >= 3);              // the three motion passes ran
-                CHECK(st.passDraws >= 4);                 // ... and drew
-                CHECK(st.passDraws <= 100);               // a few draws per pass, not one per item
+                CHECK(passDraws() >= 4 && st.motionInstancedDraws >= 3);                 // ... and drew
+                CHECK(passDraws() <= 100);               // a few draws per pass, not one per item
                 CHECK(dev->LastFrame().draws <= 160);
                 // One tree moves: it alone leaves its group in the motion pass (its own last-frame matrix), nothing else.
-                const std::uint32_t still = st.passDraws;
+                const std::uint32_t still = passDraws();
                 for (const auto& up : isl.Objects())
                     if (up->name == "Tree") { up->transform->localPosition.x += 0.25f; break; }
                 isl.Update(0.0f);
                 CHECK(r->RenderScene(isl, ivp, info.eye, 160, 90, clear) != nullptr);
-                std::printf("  one tree moved: distance and motion draws %u\n", sc->LastStats().passDraws);
-                CHECK(sc->LastStats().passDraws >= still && sc->LastStats().passDraws <= still + 2);
+                std::printf("  one tree moved: distance and motion draws %u\n", passDraws());
+                CHECK(passDraws() >= still && passDraws() <= still + 2);
                 CHECK(r->RenderScene(isl, ivp, info.eye, 160, 90, clear) != nullptr);   // it stands again
-                CHECK(sc->LastStats().passDraws == still);
+                CHECK(passDraws() == still);
                 sc->Screen() = saved;
             }
 

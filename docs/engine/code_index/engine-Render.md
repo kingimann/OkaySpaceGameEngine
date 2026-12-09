@@ -522,9 +522,9 @@ Back to the [code index](../code_index.md). 82 headers, 794 names.
 
 ## `engine/include/okay/Render/OkayRenderer/PostPasses.hpp`
 
-- `CameraEffectSwitches` struct, line 29: OkayRenderer's camera effects (docs/rendering/okay_renderer.md "Camera effects"; CameraEffects.hpp): which of them
-- `PostTargets` struct, line 40: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
-- `PostPasses` class, line 65
+- `CameraEffectSwitches` struct, line 30: OkayRenderer's camera effects (docs/rendering/okay_renderer.md "Camera effects"; CameraEffects.hpp): which of them
+- `PostTargets` struct, line 41: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
+- `PostPasses` class, line 69
 
 ## `engine/include/okay/Render/OkayRenderer/RayTracing.hpp`
 
@@ -632,11 +632,11 @@ Back to the [code index](../code_index.md). 82 headers, 794 names.
 
 ## `engine/include/okay/Render/OkayRenderer/Water.hpp`
 
-- `WaterSettings` struct, line 29: Which water pieces this renderer draws (DisplaySettings' water switches; SceneRenderer::ScreenSettings::water).
-- `PackGerstnerWaves` function, line 40: Up to 8 Gerstner waves as lit (u_waterWave) and the caustics pass read them: per wave (dir x, dir z, k, amplitude),
-- `CausticsInput` struct, line 43: The caustics pass's input.
-- `UnderwaterInput` struct, line 56: The underwater pass's input.
-- `WaterPasses` class, line 70
+- `WaterSettings` struct, line 32: Which water pieces this renderer draws (DisplaySettings' water switches; SceneRenderer::ScreenSettings::water).
+- `PackGerstnerWaves` function, line 43: Up to 8 Gerstner waves as lit (u_waterWave) and the caustics pass read them: per wave (dir x, dir z, k, amplitude),
+- `CausticsInput` struct, line 46: The caustics pass's input.
+- `UnderwaterInput` struct, line 59: The underwater pass's input.
+- `WaterPasses` class, line 74
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 

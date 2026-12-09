@@ -10,6 +10,7 @@
 #include "ScriptIdeApp.hpp"
 #include "ChildProcess.hpp"   // Run of a program: `okayscript run`, its output read while it runs
 #include "OkayUIAppKit.hpp"   // the colours, the dialog box, the tab strip
+#include "ScriptIdeRows.hpp"  // IdeSizes, FitFindBar: the fixed sizes at the host's UI scale (UI round 11)
 #include "okay/UI/OkayUI.hpp"
 
 #include <algorithm>
@@ -120,6 +121,12 @@ struct ScriptIdeApp::Impl {
 
     Config cfg;
     AppSettings settings;
+    // The host's UI scale (SetUiScale; the editor's, UI round 11, audit item 42): the fixed sizes below are written for 100% and
+    // follow it. The standalone Script Editor leaves it at 1, so its sizes are the old numbers exactly.
+    float uiScale = 1.0f;
+    okayscriptide::IdeSizes sz;
+    okayscriptide::FindBarRows fbRows;
+    float px(float v) const { return okayscriptide::IdePx(v, uiScale); }
     std::string settingsWritten;
     std::string folder;
     std::vector<std::string> scripts;
@@ -198,6 +205,7 @@ struct ScriptIdeApp::Impl {
 
     // ---- edits (ScriptIdeAppEdit.cpp) ----
     bool renameOpen = false, renameFocus = false, renameAll = true;
+    float renameBelow = 0.0f;   // UI round 12: how far the Rename box's buttons ran past its padding last frame (kept; 0 at 100%)
     char renameBuf[128] = "";
     std::string renameFrom;
     RenamePlan renamePlan;
@@ -314,7 +322,7 @@ struct ScriptIdeApp::Impl {
     int replaceAllInDoc();
     std::size_t replaceInFiles(const std::string& needle, const std::string& with, const FindOptions& opt);
     void drawFindBar(float X, float Y, float W, float h, bool modal);
-    float findBarHeight() const { return barOpen ? (barReplace ? 66.0f : 36.0f) : 0.0f; }
+    float findBarHeight() const { return barOpen ? (barReplace ? fbRows.two : fbRows.one) : 0.0f; }
     std::string wordAt(const Doc& d, UI::CodePos p) const;
     SymbolIndex buildIndex() const;
     bool jumpTo(const std::string& keyOrPath, int line, bool record = true);
@@ -440,7 +448,7 @@ struct ScriptIdeApp::Impl {
         d.code.SetAutoClose(settings.autoClose);
         static const float kSpacing[3] = {1.3f, 1.55f, 1.85f};   // compact, comfortable, spacious
         d.code.SetLineSpacing(kSpacing[std::min(std::max(settings.density, 0), 2)]);
-        if (cfg.useCodeFont) d.code.UseCodeFont(settings.codeFontPx);
+        if (cfg.useCodeFont) d.code.UseCodeFont(okayscriptide::FitIdeSizes(uiScale, settings.codeFontPx).codeFontPx);   // at the host's UI scale
     }
 
     bool openFile(const std::string& rawPath, int line) {

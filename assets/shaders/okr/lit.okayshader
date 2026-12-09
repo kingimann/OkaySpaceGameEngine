@@ -32,14 +32,19 @@
 // then one filter whose radius is the penumbra the blockers give by similar triangles: 2 tan(sun half angle) x gap for
 // the sun, light diameter x gap / (distance - gap) for a spot / point / area light (the light's radius in u_lightRect.w).
 // Our variant reads only the compare samplers (no extra raw-depth sampler; the 16 are full): each search tap is compared
-// at the receiver's depth and again at six depths moved toward the light, the six gaps whose penumbras are 1, 3, 8, 20,
-// 50 and 120 texels; the share of blocked taps that are still blocked at each gives the spread of the blockers' gaps,
-// and its integral (the mean of a quantity from its survival function) the mean penumbra width. Search and filter
+// at the receiver's depth and again at six depths moved toward the light, the gaps whose penumbras are l x 2.6^j texels
+// (j 0..5; l = 1.2 x 2.6^u, u staggered over the taps by the golden ratio, so the estimate moves smoothly with the gap);
+// per tap the integral of "still blocked" over the penumbra (the mean of a quantity from its survival function, by
+// trapezoids), summed over the blocked taps, is the mean penumbra width (over 1.158, the trapezoids' mean overshoot).
+// The sun's steps, reach and floor are in txRef metres (the picked cascade's texel, moving to the next one's across the
+// blend band); a lamp's filter disc lies square to its ray and is carried into the tile by the map's own scale there.
+// Search and filter
 // taps lie on a golden-angle spiral (Vogel's disc, H. Vogel 1979), turned per pixel, and each compares against the
 // receiver's plane at the tap (the receiver-plane depth of shadowmath::ReceiverPlaneShift, worked out here from two
 // tangents projected into the map), so a wide filter on sloped ground does not shadow itself.
-// Contact shadows (u_sunSoft.y 1): the horizon pass's contact ray (gtao.okayshader MODE 0, blue channel), last frame's,
-// read where the point was then, darkens the sun's light only.
+// Contact shadows (u_sunSoft.y 1): the screen-shadow pass (gtao.okayshader MODE 3) drew this frame's before this pass,
+// from a distance picture of the opaque scene drawn first: a short ray toward the sun (blue) and toward up to two local
+// lights (green, alpha; u_contactLights), each darkening only its own light.
 // The Standard shader's modes (toon, gradient, fresnel, iridescent, hologram, posterize, velvet) are here.
 //
 // Defines: SKINNED (1: blend up to four of bgfx's u_model matrices by a_indices / a_weight; at most 32 joints).
@@ -52,12 +57,13 @@
 //          RAYTRACED (1: this frame's ray-traced results may stand in for the sun's shadow map, add ambient occlusion and
 //          give the mirror reflection (docs/rendering/okay_renderer.md, "Ray tracing"): raytrace.okayshader traced them
 //          per pixel before this pass and rtresolve.okayshader smoothed them into the `clusters` buffer from record
-//          u_rt.z, four records per pixel: (sun visible share, ambient not blocked, distance from the eye, 1 where a
+//          u_rt.z, five records per pixel: (sun visible share, ambient not blocked, distance from the eye, 1 where a
 //          surface was traced), (the reflected rays' mean colour, the share that hit), (the visibility of the four traced local
-//          lights, u_rtLocal), (the nearest see-through surface's sun share, 1, its distance, 1 where one was traced). A
-//          pixel uses the first three when its own distance is the traced one, the last when its distance is the
-//          see-through surface's, and the plain light otherwise. With u_rt.x 0 the frame has none and the shadow map path
-//          runs as before.)
+//          lights, u_rtLocal), (the nearest see-through surface's sun share, 1, its distance, 1 where one was traced), (the
+//          nearest water surface's traced reflection: colour, the share that hit; round 7). A pixel uses the first three
+//          when its own distance is the traced one, the fourth when its distance is the see-through surface's, and the
+//          plain light otherwise; WATER takes the fifth in front of its screen-space reflection. With u_rt.x 0 the frame
+//          has none and the shadow map path runs as before.)
 //          WATER (1: a Water component's surface, docs/rendering/okay_renderer.md "Water"; drawn after the frame copy, as
 //          the see-through items are). The waves per pixel (u_water.x: 1 the Gerstner waves of the Ocean and Calm styles in
 //          u_waterWave, 2 the Spectrum style's short waves as Gerstner waves on the mesh's normal, 3 the FFT ocean's two
@@ -69,7 +75,10 @@
 //          scene's distances, then the environment or a probe. Seen from below: the bent picture of the air above, total
 //          internal reflection past the critical angle. The material slots it does not use carry its pictures: mrMap the
 //          opaque scene's distances (lineardepth.okayshader), emissiveMap the caustics (caustics.okayshader). Our own code
-//          from Tessendorf 2001, Snell's law, the Beer-Lambert law and Schlick's Fresnel.)
+//          from Tessendorf 2001, Snell's law, the Beer-Lambert law and Schlick's Fresnel.
+//          WATER 2 (round 7, ray tracing): the same surface, but the pixel's colour is its world normal (the waves per
+//          pixel, the ripples; as the lighting would use it) and 1: raytrace.okayshader's water pass (MODE 1 WATER) reads it
+//          to send each water pixel's mirror ray along the normal lit shades with.)
 //
 // Engine uniforms (the renderer fills them; vec4 unless noted):
 //   u_eye.xyz camera position          u_time.x seconds
@@ -152,8 +161,11 @@ uniform vec4 u_frame;
 uniform vec4 u_shadow;
 uniform vec4 u_shadowSun;
 uniform vec4 u_sunDir;
-uniform vec4 u_sunSoft;   // x the sun's Soft Edges (LightSample::shadowSoftness), y 1: contact shadows in screenAo's blue,
+uniform vec4 u_sunSoft;   // x the sun's Soft Edges (LightSample::shadowSoftness), y 1: screenAo holds this frame's screen
+                          // shadows (gtao.okayshader MODE 3: contact shadows in blue, green, alpha; the AO in red),
                           // z tan of the sun's half angle (shadowmath::SunHalfAngle), w 1: soft shadows by distance
+uniform vec4 u_contactLights;   // the local lights with contact shadows: x, y 1 + their place in the light list (0: none),
+                                // z, w their shadow strengths (green and alpha of screenAo)
 uniform mat4 u_cascadeMatrix[4];
 uniform vec4 u_cascadeSphere[4];
 uniform vec4 u_cascadeInfo[4];
@@ -224,7 +236,8 @@ uniform vec4 u_waterFoam;         // WATER: x amount, y Jacobian threshold, z sh
 uniform vec4 u_waterFoamColor;    // WATER: rgb foam colour, w the distances' far distance (depth 1.0)
 uniform vec4 u_waterOpts;         // WATER: x 1 refraction on, y 1 screen-space reflections on, z caustics strength, w the
                                   // depth used where nothing is under the surface
-uniform vec4 u_waterCaustic;      // WATER: xy the caustics square's corner (world x, z), z its side, w 1 drawn
+uniform vec4 u_waterCaustic;      // WATER: xy the caustics square's corner (world x, z), z its side, w 1 + its tile in the
+                                  // caustics atlas (2 x 2 tiles; 0: none drawn)
 
 property color baseColor = (1, 1, 1);
 property color emissiveColor = (0, 0, 0);
@@ -276,7 +289,8 @@ texture localShadowMap compare;
 texture glossMap;
 texture envMap cube;  // the environment cube (envlight.okayshader; linear light, RGBA16F; levels: u_env)
 texture lightData;    // the split-sum table, the light masks and the light probes (LightDataTarget; RGBA16F)
-texture screenAo;     // last frame's resolved horizon AO (r: 1 open); read where the point was then (u_aoPrevVP). While the
+texture screenAo;     // last frame's resolved horizon AO (r: 1 open); read where the point was then (u_aoPrevVP). With the
+                      // screen shadows (u_sunSoft.y) this frame's picture of them instead, AO carried over in red. While the
                       // see-through items draw (u_refract.x 1; they take no screen AO), the same slot holds the opaque frame's
                       // copy at full, half and quarter size side by side (u_refractRect): the 16-sampler budget is full
 texture reflProbe0 cube;   // the draw's reflection probes (ReflectionProbe; prefiltered like envMap; a black cube when none)
@@ -623,7 +637,7 @@ fragment {
         vec4 rtC = vec4(1.0);   // the traced local lights' visibility (u_rtLocal's slots)
         if (RAYTRACED > 0.5) {   // (decided when compiling: without RAYTRACED nothing here reads a buffer)
             if (u_rt.x > 0.5) {
-                float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 4.0;
+                float rtRec = u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 5.0;
                 rtA = clusters[rtRec];
                 float own = length(u_eye.xyz - v_world);
                 if (rtA.w > 0.5 && abs(rtA.z - own) < own * 0.03 + 0.05) {
@@ -941,10 +955,22 @@ fragment {
                 float rs = sin(rot);
                 float sPick = 1.0;
                 float sNext = 1.0;
+                // Soft shadows' world scale: the blocker search's penumbra steps, its reach and the filter's floor are in
+                // units of txRef metres, the picked cascade's texel, moving to the next cascade's across the blend band
+                // (so both cascades of the band measure in the same metres, and the band's far end is the next one's own
+                // scale: no step in the edge's width at the seam).
+                float txPick = 0.0;
+                float txNext = 0.0;
+                for c in 0..4 {
+                    if (c == pick) txPick = u_cascadeInfo[c].x;
+                    if (c == pick + 1.0 && c < u_shadow.y) txNext = u_cascadeInfo[c].x;
+                }
+                float txRef = txNext > 0.0 ? mix(txPick, txNext, blendF) : txPick;
                 for c in 0..4 {
                     bool want = c == pick || (blendF > 0.0 && c == pick + 1.0 && c < u_shadow.y);
                     if (want) {
                         float tx = u_cascadeInfo[c].x;
+                        float sc = txRef / max(tx, 0.000001);   // this cascade's texels per txRef
                         float ndl0 = clamp(dot(n0, u_sunDir.xyz), 0.0, 1.0);
                         float sinT = sqrt(max(1.0 - ndl0 * ndl0, 0.0));
                         vec3 p = v_world + n0 * (tx * (0.6 + 1.6 * sinT + 0.6 * u_shadow.w) * u_shadowSun.z) + u_sunDir.xyz * (tx * 0.75 * u_shadowSun.z);
@@ -966,36 +992,40 @@ fragment {
                             float gl = length(grad) * e;
                             float gcap = 6.0 * tx * abs(dzm);
                             if (gl > gcap) grad *= gcap / gl;
-                            float mpt = tx / max(2.0 * u_sunSoft.z, 0.0001);
+                            float mpt = txRef / max(2.0 * u_sunSoft.z, 0.0001);
+                            // Each tap compares at the receiver's depth and at six depths moved toward the light, the gaps
+                            // whose penumbras are l1..l6 txRef texels: a ladder of ratio 2.6 whose start (1.2 x 2.6^u) the
+                            // taps stagger (u by the golden ratio over the taps), so the mean penumbra moves smoothly
+                            // with the gap (one ladder for every tap gave a staircase: the width along an edge jumped by
+                            // a third at each rung, round 5).
                             float b0 = 0.0;
-                            float b1 = 0.0;
-                            float b2 = 0.0;
-                            float b3 = 0.0;
-                            float b4 = 0.0;
-                            float b5 = 0.0;
-                            float b6 = 0.0;
+                            float integ = 0.0;
                             for k in 0..17 {   // the centre, then 16 taps on a spiral out to 60 texels (the widest penumbra's half)
                                 float kr = k / 16.0;
                                 float ka = k * 2.3999632 + rot;
-                                vec2 o = vec2(cos(ka), sin(ka)) * (60.0 * kr * kr * e);
+                                vec2 o = vec2(cos(ka), sin(ka)) * (60.0 * kr * kr * sc * e);
                                 vec2 tp = clamp(q.xy + o, vec2(e), vec2(1.0 - e));
                                 vec2 at = vec2((c + tp.x) / u_shadow.y, tp.y);
                                 float z0 = q.z + dot(grad, tp - q.xy);
-                                b0 += 1.0 - sampleCompare(shadowMap, at, z0);
-                                b1 += 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * 1.0);
-                                b2 += 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * 3.0);
-                                b3 += 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * 8.0);
-                                b4 += 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * 20.0);
-                                b5 += 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * 50.0);
-                                b6 += 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * 120.0);
+                                float l1 = 1.2 * pow(2.6, fract(k * 0.618034 + 0.5));
+                                float c0 = 1.0 - sampleCompare(shadowMap, at, z0);
+                                float c1 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1);
+                                float c2 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 2.6);
+                                float c3 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 6.76);
+                                float c4 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 17.576);
+                                float c5 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 45.6976);
+                                float c6 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 118.8138);
+                                b0 += c0;
+                                // This tap's share of the integral over w of "still blocked at a penumbra of w" (trapezoids).
+                                integ += l1 * (0.5 * (c0 + c1) + 0.5 * (c1 + c2) * 1.6 + 0.5 * (c2 + c3) * 4.16 + 0.5 * (c3 + c4) * 10.816
+                                             + 0.5 * (c4 + c5) * 28.1216 + 0.5 * (c5 + c6) * 73.1162);
                             }
                             s = 12.0;   // no blocker found: lit
                             if (b0 > 0.02) {
-                                // The mean penumbra (texels): the integral over w of the share of blockers whose gap gives more.
-                                float ib = 1.0 / b0;
-                                float pw = 0.5 * (1.0 + b1 * ib) * 1.0 + 0.5 * (b1 + b2) * ib * 2.0 + 0.5 * (b2 + b3) * ib * 5.0
-                                         + 0.5 * (b3 + b4) * ib * 12.0 + 0.5 * (b4 + b5) * ib * 30.0 + 0.5 * (b5 + b6) * ib * 70.0;
-                                float r = max(0.5 * pw, max(u_shadow.w, 1.0)) * e;   // the filter's radius: half the penumbra
+                                // The mean penumbra (texels): the blockers' integral over their count, over 1.131 (the
+                                // trapezoids' mean overshoot for a sharp step, worked out over the staggered starts: 1.10 to 1.22).
+                                float pw = integ / b0 / 1.158;
+                                float r = max(0.5 * pw, max(u_shadow.w, 1.0)) * sc * e;   // the filter's radius: half the penumbra
                                 float lsum = 0.0;
                                 for k in 0..32 {   // 32 taps of Vogel's disc, turned per pixel
                                     float kr = sqrt((k + 0.5) / 32.0);
@@ -1042,19 +1072,19 @@ fragment {
                 sunShadow = 1.0 - u_shadowSun.y * fade * (1.0 - lit0);
             }
         }
-        if (rtHere && mod(u_rt.w, 2.0) > 0.5 && receiveShadows > 0.5) sunShadow = 1.0 - u_shadowSun.y * (1.0 - rtA.x);   // traced
-        else if (u_sunSoft.y > 0.5 && u_aoInfo.x > 0.5 && receiveShadows > 0.5) {
-            // Contact shadows: the horizon pass's contact ray (gtao.okayshader, blue), last frame's, where this point was then.
+        // Contact shadows (gtao.okayshader MODE 3, this frame's, drawn before this pass; u_aoPrevVP is then this frame's
+        // matrix): blue the sun's, green and alpha the two local lights u_contactLights names.
+        vec4 contactSh = vec4(1.0);
+        if (u_sunSoft.y > 0.5 && u_aoInfo.x > 0.5 && receiveShadows > 0.5) {
             vec4 cpc = u_aoPrevVP * vec4(v_world, 1.0);
             if (cpc.w > 0.00001) {
                 vec2 cuv = cpc.xy / cpc.w * 0.5 + 0.5;
                 if (u_aoInfo.w > 0.5) cuv.y = 1.0 - cuv.y;
-                if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
-                    float csh = clamp(sampleLevel(screenAo, cuv, 0.0).b, 0.0, 1.0);
-                    sunShadow = min(sunShadow, 1.0 - u_shadowSun.y * (1.0 - csh));
-                }
+                if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) contactSh = clamp(sampleLevel(screenAo, cuv, 0.0), vec4(0.0), vec4(1.0));
             }
         }
+        if (rtHere && mod(u_rt.w, 2.0) > 0.5 && receiveShadows > 0.5) sunShadow = 1.0 - u_shadowSun.y * (1.0 - rtA.x);   // traced
+        else sunShadow = min(sunShadow, 1.0 - u_shadowSun.y * (1.0 - contactSh.b));
 
         // ---- the lights ----
         // CLUSTERED: the cluster this pixel is in (the same sums as cluster.okayshader) and its light count.
@@ -1267,42 +1297,55 @@ fragment {
                                 if (gl > gcap) grad *= gcap / gl;
                                 float lsz = 2.0 * max(lrc.w, 0.001);
                                 float dl = max(distance(lp.xyz, sp0), 0.0001);
+                                // The same staggered ladder as the sun's (above), per tap: the gaps whose penumbras are
+                                // l1 x (1, 2.6, ... 2.6^5) tw, by perspective along the ray to the light.
                                 float lb0 = 0.0;
-                                float lb1 = 0.0;
-                                float lb2 = 0.0;
-                                float lb3 = 0.0;
-                                float lb4 = 0.0;
-                                float lb5 = 0.0;
-                                float lb6 = 0.0;
-                                for k in 0..7 {   // the compare depths of the six gaps (perspective: moved along the ray to the light)
-                                    float wk = k < 0.5 ? 0.0 : k < 1.5 ? 1.0 : k < 2.5 ? 3.0 : k < 3.5 ? 8.0 : k < 4.5 ? 20.0 : k < 5.5 ? 50.0 : 120.0;
-                                    float gk = min(wk * tw * dl / (lsz + wk * tw), dl * 0.98);
-                                    vec3 pk = sp0 + Lp * gk;
-                                    vec4 hk = tileM0 * pk.x + tileM1 * pk.y + tileM2 * pk.z + tileM3;
-                                    float zk = hk.z / max(hk.w, 0.00001);
-                                    float bk = 0.0;
-                                    for j in 0..17 {   // the centre, then 16 taps on a spiral out to 60 texels
-                                        float kr = j / 16.0;
-                                        float ka = j * 2.3999632 + lrot;
-                                        vec2 o = vec2(cos(ka), sin(ka)) * (60.0 * kr * kr * le);
-                                        vec2 tp = clamp(lq.xy + o, vec2(le), vec2(1.0 - le));
-                                        float zr = dot(grad, tp - lq.xy);
-                                        bk += 1.0 - sampleCompare(localShadowMap, org + tp / lgrid, zk + zr);
+                                float linteg = 0.0;
+                                for j in 0..17 {   // the centre, then 16 taps on a spiral out to 60 texels
+                                    float kr = j / 16.0;
+                                    float ka = j * 2.3999632 + lrot;
+                                    vec2 o = vec2(cos(ka), sin(ka)) * (60.0 * kr * kr * le);
+                                    vec2 tp = clamp(lq.xy + o, vec2(le), vec2(1.0 - le));
+                                    float zr = dot(grad, tp - lq.xy);
+                                    vec2 lat = org + tp / lgrid;
+                                    float l1 = 1.2 * pow(2.6, fract(j * 0.618034 + 0.5));
+                                    float cprev = 1.0 - sampleCompare(localShadowMap, lat, lq.z + zr);
+                                    lb0 += cprev;
+                                    float wprev = 0.0;
+                                    float wk = l1;
+                                    for k in 0..6 {   // the compare depths of the six gaps (perspective: moved along the ray to the light)
+                                        float gk = min(wk * tw * dl / (lsz + wk * tw), dl * 0.98);
+                                        vec3 pk = sp0 + Lp * gk;
+                                        vec4 hk = tileM0 * pk.x + tileM1 * pk.y + tileM2 * pk.z + tileM3;
+                                        float ck = 1.0 - sampleCompare(localShadowMap, lat, hk.z / max(hk.w, 0.00001) + zr);
+                                        linteg += 0.5 * (cprev + ck) * (wk - wprev);
+                                        cprev = ck;
+                                        wprev = wk;
+                                        wk *= 2.6;
                                     }
-                                    if (k < 0.5) lb0 = bk; else if (k < 1.5) lb1 = bk; else if (k < 2.5) lb2 = bk; else if (k < 3.5) lb3 = bk;
-                                    else if (k < 4.5) lb4 = bk; else if (k < 5.5) lb5 = bk; else lb6 = bk;
                                 }
                                 ls = 12.0;
                                 if (lb0 > 0.02) {
-                                    float ib = 1.0 / lb0;
-                                    float pw = 0.5 * (1.0 + lb1 * ib) * 1.0 + 0.5 * (lb1 + lb2) * ib * 2.0 + 0.5 * (lb2 + lb3) * ib * 5.0
-                                             + 0.5 * (lb3 + lb4) * ib * 12.0 + 0.5 * (lb4 + lb5) * ib * 30.0 + 0.5 * (lb5 + lb6) * ib * 70.0;
-                                    float lr2 = max(0.5 * pw, max(u_shadow.w, 1.0)) * le;
+                                    float pw = linteg / lb0 / 1.158;
+                                    // The filter's disc lies square to the ray at the receiver (where the penumbra is
+                                    // measured, in units of tw); each tap is carried into the tile by the map's own scale
+                                    // there: one tw along a1 and a2 moves (j1, j2) in the tile. A cube face's or a spot's
+                                    // texel is smaller than tw off its axis (cos of the angle across, cos squared along it),
+                                    // so a radius in tile texels gave too narrow an edge (0.71 of the formula, round 5).
+                                    vec3 a1 = normalize(cross(Lp, abs(Lp.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+                                    vec3 a2 = cross(Lp, a1);
+                                    vec4 ha1 = tileM0 * (sp0.x + a1.x * tw) + tileM1 * (sp0.y + a1.y * tw) + tileM2 * (sp0.z + a1.z * tw) + tileM3;
+                                    vec4 ha2 = tileM0 * (sp0.x + a2.x * tw) + tileM1 * (sp0.y + a2.y * tw) + tileM2 * (sp0.z + a2.z * tw) + tileM3;
+                                    vec2 j1 = ha1.xy / max(ha1.w, 0.00001) - lq.xy;
+                                    vec2 j2 = ha2.xy / max(ha2.w, 0.00001) - lq.xy;
+                                    float js = sqrt(max(abs(j1.x * j2.y - j1.y * j2.x), 1e-20));   // the mean tile distance of one tw
+                                    float lr2 = max(0.5 * pw, max(u_shadow.w, 1.0) * le / js);   // in tw; the floor in tile texels
                                     float lsum = 0.0;
                                     for k in 0..32 {
                                         float kr = sqrt((k + 0.5) / 32.0);
                                         float ka = k * 2.3999632 + lrot;
-                                        vec2 o = vec2(cos(ka), sin(ka)) * (lr2 * kr);
+                                        vec2 od = vec2(cos(ka), sin(ka)) * (lr2 * kr);
+                                        vec2 o = j1 * od.x + j2 * od.y;
                                         vec2 tp = clamp(lq.xy + o, vec2(le), vec2(1.0 - le));
                                         float zr = dot(grad, tp - lq.xy);
                                         lsum += sampleCompare(localShadowMap, org + tp / lgrid, lq.z + zr);
@@ -1333,6 +1376,9 @@ fragment {
                     if (traced) lsh = 1.0 - linfo.y * (1.0 - rv);
                 }
                 vec3 fl = f0;
+                // A local light's contact shadow (one of the two the screen-shadow pass marched toward).
+                if (abs(i + 1.0 - u_contactLights.x) < 0.5) lsh = min(lsh, 1.0 - u_contactLights.z * (1.0 - contactSh.g));
+                if (abs(i + 1.0 - u_contactLights.y) < 0.5) lsh = min(lsh, 1.0 - u_contactLights.w * (1.0 - contactSh.a));
                 if ((specOn || ccK > 0.0 || sheenOn) && at * lsh > 0.0) {   // the coat and the sheen also on a material with no specular
                     // GGX x height-correlated Smith x Schlick (Pbr.hpp SpecularTerm), times pi: the light colours carry
                     // the 1 / pi of a Lambert surface.
@@ -1551,9 +1597,21 @@ fragment {
                     if (u_waterOpts.z > 0.0 && u_waterCaustic.w > 0.5) {
                         vec2 cuv = (exitP.xz - u_waterCaustic.xy) / u_waterCaustic.z;
                         if (cuv.x > 0.0 && cuv.x < 1.0 && cuv.y > 0.0 && cuv.y < 1.0) {
-                            float cb = sampleLevel(emissiveMap, cuv, 0.0).r * 4.0;   // WATER: emissiveMap holds the caustics
+                            float ctile = u_waterCaustic.w - 1.0;   // WATER: emissiveMap holds the caustics atlas
+                            vec2 corg = vec2(mod(ctile, 2.0), floor(ctile / 2.0 + 0.01)) * 0.5;
+                            float cb = sampleLevel(emissiveMap, corg + clamp(cuv, vec2(0.002), vec2(0.998)) * 0.5, 0.0).r * 4.0;
                             float under = max(v_world.y - exitP.y, 0.0);
                             bg *= 1.0 + u_waterOpts.z * smoothstep(0.0, 0.3, under) * exp(-under / (wc * 2.0)) * (cb - 1.0);
+                        }
+                    }
+                    if (RAYTRACED > 0.5) {   // (decided when compiling) the ray-traced reflection of this water pixel
+                        if (u_rt.x > 0.5) {
+                            vec4 rtW = clusters[u_rt.z + (floor(fragcoord.y) * u_rt.y + floor(fragcoord.x)) * 5.0 + 4.0];
+                            if (rtW.w > 0.0) {
+                                vec3 rtwc = rtW.rgb;
+                                if (lin) rtwc = pow(max(rtwc, vec3(0.0)), vec3(2.2));
+                                envS = mix(envS, rtwc, clamp(rtW.w, 0.0, 1.0));
+                            }
                         }
                     }
                     if (wSsrHit > 0.0) envS = mix(envS, wSsr, wSsrHit);   // screen-space first, the environment behind it
@@ -1606,4 +1664,5 @@ fragment {
         }
     }
     color = vec4(col, alpha);
+    if (WATER > 1.5) color = vec4(N, 1.0);   // WATER 2: the normal the water is shaded with (the traced reflections' rays)
 }

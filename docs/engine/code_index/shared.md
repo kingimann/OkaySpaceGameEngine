@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 92 headers, 1196 names.
+Back to the [code index](../code_index.md). 94 headers, 1216 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -48,14 +48,26 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 - `StartHelper` function, line 771: Starts the helper and returns. The caller must exit so the wait can finish.
 - `DispatchHelper` function, line 790: Run as the first thing in main. Returns -1 when this is a normal launch.
 
+## `shared/AppearanceLayout.hpp`
+
+- `CardLayout` struct, line 18: The design cards: how many in a row, each card's size and the strip at its bottom that holds the design's name.
+- `FitDesignCards` function, line 19
+- `OptionColumns` struct, line 37: The options under the cards: a label column, then the control. The label column is 170 px (times 'scale') or 36% of 'width',
+- `FitOptionColumns` function, line 38
+- `CardsHeight` function, line 55: The height of 'count' cards laid out as 'c', with 'rowGap' between their rows.
+- `FitDesignCardsToHeight` function, line 66: The cards in 'width', as FitDesignCards, but when they are taller than 'maxH' (above 0) more go on a row, so they are smaller and
+- `AppearanceNeedsSections` function, line 88: Whether the list shows as two sections, one open at a time: when the label, the cards (at FitDesignCards' size) and the options
+
 ## `shared/AppearanceUI.hpp`
 
-- `Commit` function, line 22: Make 'o' the live choice and save it (when the program follows the per-user file).
-- `DrawPreview` function, line 26: A small picture of a design at 'p' (w x h): its page, header rail, side list, a card with text lines, an accent button,
-- `DesignPicker` function, line 74: The design cards. Returns true when the person picked another design (already applied and saved).
-- `AccentChoice` struct, line 106: The accents offered besides the design's own (our own picks; one row of swatches).
-- `AccentChoices` function, line 107
-- `Customization` function, line 119: The person's options. 'showScale': the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
+- `Commit` function, line 23: Make 'o' the live choice and save it (when the program follows the per-user file).
+- `DrawPreview` function, line 27: A small picture of a design at 'p' (w x h): its page, header rail, side list, a card with text lines, an accent button,
+- `WidestDesignName` function, line 75: The widest design name, as drawn.
+- `DesignPickerHeight` function, line 82: The cards' height at a width and scale, as DesignPicker draws them (FitDesignCardsToHeight with 'maxH'; 0: no limit).
+- `DesignPicker` function, line 92: The design cards. Returns true when the person picked another design (already applied and saved). 'scale' is the UI scale the
+- `AccentChoice` struct, line 126: The accents offered besides the design's own (our own picks; one row of swatches).
+- `AccentChoices` function, line 127
+- `Customization` function, line 140: The person's options. 'showScale': the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
 
 ## `shared/BrowserApp.hpp`
 
@@ -685,29 +697,29 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 - `HierMenuKind` enum, line 109: Which menu is open.
 - `HierOptionsMenu` function, line 112: The options button's popup (Expand all, Collapse all, Sort A-Z): the same in both versions, so it is data here.
 - `HierarchyModel` struct, line 121
-- `HierarchyState` struct, line 145: What the panel keeps between frames (owned by the host, one per panel).
-- `HierarchyIntent` struct, line 159
-- `HierTail` function, line 185: After the name: the child count of a parent and an "(off)" marker.
-- `HierHeaderLabel` function, line 192: A combined scene's group title: the main scene's name with " (main)" (or "Main Scene"), else the source scene's name.
-- `HierSceneTitle` function, line 198: The strip above the list: the scene's name and the unsaved marker.
-- `HierSearchFooter` function, line 203: The line under the search results.
-- `HierWrapWords` function, line 217: 'text' broken into lines no wider than 'maxW' at the spaces (a word longer than that keeps its own line), measured by
-- `HierEyeTip` function, line 234
-- `HierLockTip` function, line 237
-- `HierDragLabel` function, line 243: The text that follows the pointer while rows are dragged.
-- `HierEllipsize` function, line 251: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
-- `HierRange` function, line 265: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
-- `HierClipRange` struct, line 280: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
-- `HierVisibleRange` function, line 284
-- `HierRevealScroll` function, line 300: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
-- `HierDrawAppIcon` function, line 319: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
-- `HierDrawIcon` function, line 559: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
-- `HierDrawPrefabMark` function, line 700: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
-- `HierRowMetrics` struct, line 721: The sizes of a row's right-hand marks (component letters, the problems marker, the padlock and the eye) at a UI scale. At 100%
-- `HierMetrics` function, line 730
-- `HierDrawEye` function, line 772: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
-- `HierDrawLock` function, line 783: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
-- `HierDrawDiag` function, line 795: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
+- `HierarchyState` struct, line 148: What the panel keeps between frames (owned by the host, one per panel).
+- `HierarchyIntent` struct, line 162
+- `HierTail` function, line 188: After the name: the child count of a parent and an "(off)" marker.
+- `HierHeaderLabel` function, line 195: A combined scene's group title: the main scene's name with " (main)" (or "Main Scene"), else the source scene's name.
+- `HierSceneTitle` function, line 201: The strip above the list: the scene's name and the unsaved marker.
+- `HierSearchFooter` function, line 206: The line under the search results.
+- `HierWrapWords` function, line 220: 'text' broken into lines no wider than 'maxW' at the spaces (a word longer than that keeps its own line), measured by
+- `HierEyeTip` function, line 237
+- `HierLockTip` function, line 240
+- `HierDragLabel` function, line 246: The text that follows the pointer while rows are dragged.
+- `HierEllipsize` function, line 254: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
+- `HierRange` function, line 268: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
+- `HierClipRange` struct, line 283: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
+- `HierVisibleRange` function, line 287
+- `HierRevealScroll` function, line 303: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
+- `HierDrawAppIcon` function, line 322: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
+- `HierDrawIcon` function, line 562: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
+- `HierDrawPrefabMark` function, line 703: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
+- `HierRowMetrics` struct, line 724: The sizes of a row's right-hand marks (component letters, the problems marker, the padlock and the eye) at a UI scale. At 100%
+- `HierMetrics` function, line 733
+- `HierDrawEye` function, line 775: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
+- `HierDrawLock` function, line 786: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
+- `HierDrawDiag` function, line 798: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
 
 ## `shared/ImGuiDropdown.hpp`
 
@@ -903,12 +915,11 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/OkayUIAppKit.hpp`
 
-- `Rgb` function, line 19
-- `FollowDesignColours` function, line 26
-- `BeginFilled` function, line 37: A bare OkayUI window over (X, Y, W, H) filled with 'fill', with a line along its top edge when 'topLine'. Call UI::End() after,
-- `BeginDialog` function, line 48: A dialog box of about bw x bh over the app's rectangle (X, Y, W, H), which is dimmed; (bx, by) is where its content starts.
-- `TabStripResult` struct, line 62: What a click on a tab strip did: the tab clicked (-1 none), the tab to close (its x or a middle click; -1 none), the tab
-- `ParseProgramArgs` function, line 97: A window program's command line: words that do not start with '-' are paths, "--frames N" ends the program after N frames
+- `Rgb` function, line 20
+- `FollowDesignColours` function, line 27
+- `BeginFilled` function, line 38: A bare OkayUI window over (X, Y, W, H) filled with 'fill', with a line along its top edge when 'topLine'. Call UI::End() after,
+- `TabStripResult` struct, line 65: What a click on a tab strip did: the tab clicked (-1 none), the tab to close (its x or a middle click; -1 none), the tab
+- `ParseProgramArgs` function, line 100: A window program's command line: words that do not start with '-' are paths, "--frames N" ends the program after N frames
 
 ## `shared/OkayUIFrame.hpp`
 
@@ -1289,13 +1300,28 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/ScriptIdeAppImpl.hpp`
 
-- `EngineLanguageOf` function, line 33
-- `FileText` function, line 43
-- `WriteText` function, line 58
-- `Fit` function, line 72
-- `TimeText` function, line 79
-- `Normal` function, line 86
-- `ScriptIdeApp` struct, line 97
+- `EngineLanguageOf` function, line 34
+- `FileText` function, line 44
+- `WriteText` function, line 59
+- `Fit` function, line 73
+- `TimeText` function, line 80
+- `Normal` function, line 87
+- `ScriptIdeApp` struct, line 98
+
+## `shared/ScriptIdeRows.hpp`
+
+- `FixedRows` struct, line 13
+- `FitFixedRows` function, line 18: 'lineH': the text line's height; 'barH': the menu bar's height (a frame's height), whose text is centred in it.
+- `IdePx` function, line 34: A size written for 100%, at the UI scale 'scale', in whole pixels. At 1 (or a bad scale) it is 'px' itself, unrounded.
+- `IdeSizes` struct, line 41: The Script Editor's fixed sizes at a UI scale. Every default is the size at 100%.
+- `FitIdeSizes` function, line 59: 'codeFontSetting' is View > Larger / Smaller Code Text (10 to 32 px, kept at 100% in the settings file both hosts share).
+- `FindBarRows` struct, line 84: The find bar's rows (Edit > Find / Replace), for fields 'frameH' tall. At 100% in the standalone Script Editor: the fields 5 px down,
+- `FitFindBar` function, line 85
+- `DialogBox` struct, line 100: ---- UI round 12: the Script Editor's dialogs (New Script, Rename, Go to File, the file dialogs, the C# Quick Reference) -----------
+- `FitDialogBox` function, line 101
+- `NewScriptDialogHeight` function, line 119: The New Script dialog's height: 300 px at 100% (340 with the "Also attach it to" box), or what its rows need when they are taller:
+- `SimpleDialogHeight` function, line 135: UI round 13 (audit item 49): a plain dialog's height (the Visual Script editor's Save As, Comment name, "Save changes?"): a line of
+- `DialogListHeight` function, line 148: UI round 13 (audit item 49): how tall a dialog's list may be. It was the box's height 'bh' less 'below' (the room for the rows
 
 ## `shared/SelfUpdate.hpp`
 

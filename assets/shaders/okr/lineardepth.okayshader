@@ -3,8 +3,8 @@
 // u_ldEye.w (the chain's far distance, ssao::kFar) is packed in two 8-bit channels: r the coarse value, g the
 // remainder times 255, so the passes read r + g / 255 with 16 bits of precision from an RGBA8 picture.
 // Defines: SKINNED (1: skinned on the GPU, the world position blended from four of bgfx's u_model matrices).
-// INSTANCED (1: many copies of one mesh in one draw: each copy's model matrix is per-instance data, its columns in
-// i_data0..i_data3, as shadow.okayshader's INSTANCED; u_ldModel is not used).
+//          INSTANCED (1: many copies of one mesh in one draw, each copy's model matrix as per-instance data in
+//          i_data0..i_data3, column by column, as lit's INSTANCED; u_ldModel is not used).
 shader "Okay/LinearDepth";
 program;
 define SKINNED = 0;

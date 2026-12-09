@@ -22660,9 +22660,24 @@ int main(int argc, char** argv) {
         // ---- Footer (pinned to the bottom of the content panel; the welcome screen shows the version itself) ----
         if (gateOpen) {
             float fy = ImGui::GetWindowHeight() - (PageFooterH() - 8.0f);   // the pages leave PageFooterH() free for it
-            if (fy > ImGui::GetCursorPosY()) ImGui::SetCursorPosY(fy);
-            ImGui::Separator();
-            ImGui::TextDisabled("OkaySpace v%s%s", OKAY_ENGINE_VERSION, okay::testbuild::Suffix(OKAY_ENGINE_VERSION).c_str());
+            char footer[96];
+            std::snprintf(footer, sizeof footer, "OkaySpace v%s%s", OKAY_ENGINE_VERSION, okay::testbuild::Suffix(OKAY_ENGINE_VERSION).c_str());
+            if (fy > ImGui::GetCursorPosY()) {
+                // UI round 12 (audit item 44): drawn where it always was, but not laid out. As items, the line and the version took
+                // two item spacings and a text line below fy, 15 px more than the panel had under it at 100%, so every page whose
+                // body fills the panel (Settings, Play, ...) was 15 px too tall: a second scroll bar showed at the window's right edge
+                // and the wheel moved the page's title. Drawn, they take no room, so only the page's own list scrolls.
+                ImDrawList* footDl = ImGui::GetWindowDrawList();
+                const ImVec2 cur = ImGui::GetCursorScreenPos();   // a new line: its x is the panel's content left edge
+                const float top = cur.y - ImGui::GetCursorPosY() + fy;   // fy on screen
+                const float sy = ImGui::GetStyle().ItemSpacing.y, right = cur.x + ImGui::GetContentRegionAvail().x;
+                const float lineY = top + std::floor(sy * 0.5f) + 0.5f;
+                footDl->AddLine(ImVec2(cur.x, lineY), ImVec2(right, lineY), ImGui::GetColorU32(ImGuiCol_Separator), 1.0f);
+                footDl->AddText(ImVec2(cur.x, top + sy * 2.0f), ImGui::GetColorU32(ImGuiCol_TextDisabled), footer);
+            } else {   // a page taller than the panel (it scrolls): the line follows its end, as before
+                ImGui::Separator();
+                ImGui::TextDisabled("%s", footer);
+            }
         }
 
         ImGui::EndChild();

@@ -532,6 +532,11 @@ public:
     AppSettings& Settings();
     /// Apply Settings() to every open tab now, after a host changed them (the editor's shared Density sets `density`).
     void ApplySettings();
+    /// The host's UI scale (the editor's, which it sets every frame; UI round 11): the app's fixed sizes (the page rail, the sidebar,
+    /// the run toolbar, the find bar, the bottom panel) and the code text are written for 100% and follow it. 1 (the default, and
+    /// what the standalone Script Editor keeps) draws them as before. A bad scale counts as 1. (The find bar's rows follow the fields'
+    /// height at every scale: FitFindBar in ScriptIdeRows.hpp.)
+    void SetUiScale(float scale);
 
     struct Impl;
 

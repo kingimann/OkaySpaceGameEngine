@@ -45,7 +45,7 @@ function main() {
     })
     print(best.Lock().Get())                     // 9
     sync.Channel<long> ch = sync.Channel<long>(4)
-    long got = 0
+    long _got = 0
     thread.Scope((s) => {
         for k in 0..3 {
             s.Start(() => { ch.Send(data[0]) })

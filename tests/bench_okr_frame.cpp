@@ -96,7 +96,7 @@ void Run(OkayRenderer& r, const Args& a, const Variant& v) {
     }
     std::printf("  %-14s objects %3d  device draws %5u  (colour %3u, shadow %3u, depth+motion %4u; instanced %3u with %5u copies)  "
                 "shadow views drawn %u kept %u  frame %.2f ms  device %.2f ms",
-                v.name, isl.meshObjects, fs.draws, st.colorDraws, st.shadowDraws, st.passDraws, st.instancedDraws, st.instances,
+                v.name, isl.meshObjects, fs.draws, st.colorDraws, st.shadowDraws, (st.distanceDraws + st.motionDraws), st.instancedDraws, st.instances,
                 st.shadowViewsDrawn, st.shadowViewsCached, Median(ms), Median(devMs));
     if (!gpuMs.empty()) std::printf("  gpu %.2f ms", Median(gpuMs));
     std::printf("%s%s%s%s\n", st.volumetricFog ? "  [froxel fog]" : "", st.waterItems ? "  [water]" : "", sc->RayTracingReady() ? "  [ray tracing built]" : "",
@@ -104,7 +104,7 @@ void Run(OkayRenderer& r, const Args& a, const Variant& v) {
     std::printf("      views: shadow cascades %u, fog-only cascades %u, screen passes %u, post passes %u, traced draws %u (instanced %u), items %u\n",
                 st.cascades, st.fogCascades, st.screenPasses, st.postPasses, st.rtDraws, st.rtInstancedDraws, st.items);
     std::printf("BENCH okr_frame %s draws=%u colour=%u shadow=%u pass=%u frame_ms=%.3f\n", v.name, fs.draws, st.colorDraws,
-                st.shadowDraws, st.passDraws, Median(ms));
+                st.shadowDraws, (st.distanceDraws + st.motionDraws), Median(ms));
     if (a.views)
         for (const ViewTiming& vt : fs.viewTimes)
             if (vt.cpuMs > 0.05 || vt.gpuMs > 0.05)
